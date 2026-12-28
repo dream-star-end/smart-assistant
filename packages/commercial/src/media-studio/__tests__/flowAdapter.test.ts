@@ -445,14 +445,19 @@ it('quotes catalog image models, per-second clips and the Veo ceiling; plans use
   assert.deepEqual(catalog.find((p) => p.id === 'flow-video')!.models[0]!.pricing, {
     mode: 'per_second',
     creditsPerSec: 30,
+    additionalRate: { afterSec: 10, creditsPerSec: 60 },
     minSec: 3,
     maxSec: 15,
   })
   for (const [sec, credits] of [
     [2, 90],
     [6.1, 210],
-    [15, 450],
-    [16, 450],
+    [10, 300],
+    [10.1, 360],
+    [11, 360],
+    [12, 420],
+    [15, 600],
+    [16, 600],
   ] as const)
     assert.equal(
       video.estimateMaxCost({ op: 'video.from_image', durationSec: sec }),
@@ -987,6 +992,50 @@ it('OCV5-1590: durable Flow failure never loops or creates a second paid identit
     assert.equal(await hub.poll(session_id, 0), null)
     await hub.stop()
   }
+})
+
+it('OCV5-1681: pooled preflight exposes only known quote reasons, without retries or billing', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-quotes-'))
+  const { hub, settlements } = bridge(dir, false, new FlowServicePool(dir, async () => true))
+  t.after(async () => { await hub.stop(); await rm(dir, { recursive: true, force: true }) })
+  const { session_id } = await hub.hello({ credentialId: 'worker', bridgeVersion: POOL_VERSION, hostnameHash: null })
+  await hub.configurePool(1, true)
+  const video = registry(hub).get('flow-video')!
+  const request = { op: 'video.from_text', model: 'omni-1.2-flash', prompt: 'Pollen', durationSec: 15, aspect: '16:9' } as const
+  // A queued request with the old reservation must not silently submit at a higher price.
+  await assert.rejects(video.run({ ...context, maxCostCredits: 450n }, request), { code: 'RESERVATION_TOO_SMALL' })
+  assert.equal(await hub.poll(session_id, 0), null)
+  for (const [upstream, code, text] of [
+    ['QUOTE_UNREADABLE', 'FLOW_POOL_QUOTE_UNREADABLE', '未能读取'],
+    ['QUOTE_OVER_CAP', 'FLOW_POOL_QUOTE_OVER_CAP', '超过'],
+    ['QUOTE_CHANGED', 'FLOW_POOL_QUOTE_CHANGED', '发生变化'],
+    ['QUOTE_CHANGED: private', 'FLOW_POOL_PREFLIGHT', '提交前检查'],
+  ] as const) {
+    const ctx = { ...context, execRequestId: randomUUID(), maxCostCredits: 600n }
+    const run = () => assert.rejects(video.run(ctx, request), { code, retryable: false })
+    const pending = run()
+    const job = await hub.poll(session_id, 1000)
+    assert.ok(job)
+    assert.equal(job.max_flow_credits, 60)
+    await hub.result(job.job_id, session_id, {
+      ok: false, job_nonce: job.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_SETUP',
+      upstream_error_code: upstream, flow_project_id: 'private_project', flow_media_ids: ['private_media'],
+      ...(upstream === 'QUOTE_UNREADABLE' ? { empty_seal: 'a'.repeat(64) } : {}),
+    })
+    await pending
+    await run()
+    const view = await hub.view(user.id, job.job_id, 0)
+    assert.equal(view?.error_code, code)
+    assert.equal(view?.upstream_error_code, null)
+    assert.doesNotMatch(JSON.stringify(view), /private/)
+    assert.equal(pausesProvider(code), true)
+    assert.ok(providerPauseMessage(code).includes(text))
+    assert.match(flowCandidateFailure(code), /未提交生成/)
+    assert.equal(await hub.poll(session_id, 0), null)
+    assert.equal(hub.poolView()?.members[0]?.status, 'active')
+  }
+  assert.deepEqual(settlements, [])
+  assert.equal((await readdir(join(dir, 'pool-retention-v1'))).length, 1)
 })
 
 it('OCV5-1590: waiting for an unassigned slot is not a terminal job or a running generation', async (t) => {

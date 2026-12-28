@@ -16,6 +16,8 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 process.env.OPENCLAUDE_HOME = await mkdtemp(join(tmpdir(), 'oc-projctx-prompt-'))
 process.env.OC_PROJECT_CONTEXT = '1'
 delete process.env.OPENCLAUDE_PLATFORM_PROMPTS_DIR
+const { installProjectInspection } = await import('../projectContextPreview.js')
+installProjectInspection()
 
 const { PROJECT_CONTEXT_PATH } = await import('@openclaude/protocol')
 const { loadFrozenProjectContext, paths, writeProjectInstructions } = await import('@openclaude/storage')

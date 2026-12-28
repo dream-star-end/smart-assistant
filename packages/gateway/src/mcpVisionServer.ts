@@ -36,7 +36,7 @@ import {
   getModelCatalogClient,
   triggerLocalCatalogRefreshOnConfigChanged,
 } from './modelCatalogClient.js'
-import { resolveConnectorEndpoint } from './ocConnectorsClient.js'
+import { resolveConnectorEndpoint } from './transport/connectorEndpoint.js'
 
 const DEFAULT_MODEL = DEFAULT_CODEX_ENGINE_MODEL
 const DEFAULT_TIMEOUT_MS = reg('gateway.mcp_vision.default_timeout_ms', 120_000, 'ms', 'Default vision request timeout before aborting upstream inference')

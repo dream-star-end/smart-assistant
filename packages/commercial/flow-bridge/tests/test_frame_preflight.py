@@ -26,6 +26,67 @@ class Source(io.BytesIO):
 
 
 class FramePreflightTest(unittest.TestCase):
+    def test_quote_diagnostics_are_pooled_setup_only_and_never_replay_or_leak(self):
+        ready = dict(code="READY", project="project_test", quote=45)
+        sealed = dict(project="project_test", empty_seal="a" * 64)
+        cases = [
+            ([], {}, "QUOTE_UNREADABLE", "QUOTE_UNREADABLE"),
+            ([], sealed, "QUOTE_OVER_CAP", "QUOTE_OVER_CAP"),
+            ([ready], sealed, "QUOTE_CHANGED", "QUOTE_CHANGED"),
+            ([], {"stage": "duration"}, "QUOTE_UNREADABLE", None),
+            ([], {"code": "BUSY"}, "QUOTE_UNREADABLE", None),
+            ([], {}, "QUOTE_CHANGED\nprivate", None),
+            ([], {}, ["QUOTE_CHANGED"], None),
+            ([ready, {"code": "SENT", "before": 0}], {}, "QUOTE_CHANGED", None),
+        ]
+        for previous, extra, reason, expected in cases:
+            for pooled in (True, False):
+                with self.subTest(previous=previous, extra=extra, reason=reason, pooled=pooled):
+                    job = dict(job_id="testjob", job_nonce="-", kind="video", mode="t2v", aspect="16:9",
+                               duration_sec=15, max_flow_credits=45, model="omni-1.2-flash", timeout_sec=90,
+                               studio_browser=True, source_refs=[], prompt="private")
+                    if pooled:
+                        job["pool_slot"] = 1
+                    client = Mock(studio=("driver", "program"))
+                    client.call.return_value = {"cancel": False}
+                    task = bridge.Assignment(client, job, threading.Event(), 5, bridge.LIMITS)
+                    task.cancel.wait = Mock()
+                    failure = dict(code="SETUP", stage="credits", reason=reason, message="private")
+                    failure.update(extra)
+                    task.studio_action = Mock(side_effect=[*previous, failure])
+                    with self.assertLogs(bridge.LOG, "WARNING") as captured:
+                        task.execute("legacy", "default")
+                    self.assertEqual(task.studio_action.call_count, len(previous) + 1)
+                    results = [c.args[2] for c in client.call.call_args_list if c.args[1].endswith("/result")]
+                    status = "UNCERTAIN" if len(previous) == 2 else failure["code"]
+                    reply = dict(ok=False, job_nonce="-", error_code="FLOW_STUDIO_BROWSER_" + status)
+                    if pooled and expected:
+                        reply["upstream_error_code"] = expected
+                    if pooled and not previous and "empty_seal" in extra:
+                        reply.update(flow_project_id=extra["project"], empty_seal=extra["empty_seal"])
+                    self.assertEqual(results, [reply])
+                    log = "\n".join(captured.output)
+                    self.assertNotIn("private", log)
+                    if pooled and expected:
+                        self.assertIn("reason=" + expected, log)
+                    else:
+                        self.assertNotIn("reason=", log)
+
+    def test_split_prepare_preserves_only_a_quote_reason_on_credit_setup_failure(self):
+        job = {"slot": 1, "deadline": 9999999999999, "inputs": [{"file": "first", "role": "initial_frame"}]}
+        for phase in ("begin", "finish"):
+            for reason in ("QUOTE_OVER_CAP", "QUOTE_UNREADABLE", "private"):
+                previous = [] if phase == "begin" else [
+                    {"code": "PREFLIGHT"}, {"code": "PICKER"}, {"code": "UPLOADED"}
+                ]
+                failed = {"code": "SETUP", "stage": "credits", "reason": reason, "message": "private"}
+                with patch.object(runner, "browser", side_effect=[*previous, failed]), patch.object(
+                        runner, "upload_file", return_value={"code": "UPLOADED"}):
+                    reply = runner.prepare_with_uploads("program", job, Path("unused"))
+                self.assertEqual(reply["phase"], phase)
+                self.assertEqual(reply.get("reason"), None if reason == "private" else reason)
+                self.assertNotIn("private", json.dumps(reply))
+
     def test_only_verified_identical_pair_in_pool_is_eligible_and_never_exposes_digest_or_browser_text(self):
         first = b"\x89PNG\r\n\x1a\nfirst"
         for slot, second, eligible in [(1, first, True), (1, first + b"other", False), (None, first, False)]:

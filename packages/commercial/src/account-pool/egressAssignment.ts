@@ -112,6 +112,19 @@ export async function reassignEgressHost(
     return null;
   }
   // 显式 hostId — 校验后再写
+  await assertEligibleEgressHost(hostId);
+  await getPool().query(
+    `UPDATE claude_accounts
+        SET egress_host_uuid = $1, updated_at = NOW()
+      WHERE id = $2`,
+    [hostId, String(accountId)],
+  );
+  return hostId;
+}
+
+/** The same eligibility predicate is required before storing an admin patch
+ * and again at assignment time, since a host can fail between those writes. */
+export async function assertEligibleEgressHost(hostId: string): Promise<void> {
   const r = await getPool().query<{ id: string }>(
     `SELECT id FROM compute_hosts
       WHERE id = $1
@@ -126,11 +139,4 @@ export async function reassignEgressHost(
   if (r.rowCount === 0) {
     throw new RangeError("egress_host_not_eligible");
   }
-  await getPool().query(
-    `UPDATE claude_accounts
-        SET egress_host_uuid = $1, updated_at = NOW()
-      WHERE id = $2`,
-    [hostId, String(accountId)],
-  );
-  return hostId;
 }

@@ -413,12 +413,40 @@ export default defineConfig(() => {
               // matching all Lucide imports pulls unused code into unrelated pages.
               {
                 name: "lucide-workspace",
-                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:app-window|archive|arrow-down|chart-column|cloud|command|compass|folder|folder-input|globe|inbox|list-checks|notebook-pen|panel-left|panels-top-left|paperclip|pin|pin-off|plug|radar|smartphone|square-check|trending-up|wifi-off)\.mjs$/,
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:app-window|archive|arrow-down|chart-column|cloud|command|compass|folder|image-off|minimize-2|rocket|folder-input|globe|inbox|list-checks|notebook-pen|panel-left|panels-top-left|paperclip|pin|pin-off|plug|radar|smartphone|square-check|trending-up|wifi-off)\.mjs$/,
                 priority: 14,
               },
               {
                 name: "lucide-timeline",
-                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:camera|file-plus|hash|list-todo|panel-right|rectangle-ellipsis|target|thumbs-down|thumbs-up|type)\.mjs$/,
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:camera|chevron-up|file-plus|hash|keyboard|quote|video|list-todo|panel-right|rectangle-ellipsis|target|thumbs-down|thumbs-up|type)\.mjs$/,
+                priority: 14,
+              },
+              // Cluster tiny files by common route sets in the build manifest. Do not
+              // mix the workspace, history-only or public/login paths: the first
+              // session should not add downloads on unrelated entrypoints.
+              {
+                name: "lucide-workspace-admin",
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:bell|chevrons-up-down|file-archive|file-spreadsheet|panel-left-close|pencil|search|shield-alert)\.mjs$/,
+                priority: 14,
+              },
+              {
+                name: "lucide-workspace-studio",
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:chevron-down|ellipsis|image|maximize-2|mic|plus|settings-2|trash-2)\.mjs$/,
+                priority: 14,
+              },
+              {
+                name: "lucide-workspace-admin-studio",
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:chevron-right|file-text|panel-right-open|pen-line|rotate-ccw)\.mjs$/,
+                priority: 14,
+              },
+              {
+                name: "lucide-timeline-admin",
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:boxes|history|send|wallet|wrench)\.mjs$/,
+                priority: 14,
+              },
+              {
+                name: "lucide-timeline-studio",
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:bookmark-plus|mouse-pointer-2|music|volume-2)\.mjs$/,
                 priority: 14,
               },
               {

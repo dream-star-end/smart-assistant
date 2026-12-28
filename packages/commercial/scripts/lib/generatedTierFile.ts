@@ -12,12 +12,12 @@ import {
   unlink,
 } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import type { ColdVolumeFileBlobStore } from '../../src/agent-sandbox/coldVolumeFiles.js'
 import {
+  SEALED_MAX_BYTES,
   putSealedGenerated,
   readSealedGenerated,
-  SEALED_MAX_BYTES,
 } from '../../src/agent-sandbox/coldGeneratedStore.js'
+import type { ColdVolumeFileBlobStore } from '../../src/agent-sandbox/coldVolumeFiles.js'
 import { type GeneratedCandidate, isSafeGeneratedCandidatePath } from './generatedColdCandidates.js'
 
 export type ColdReceipt = {
@@ -33,6 +33,8 @@ export type ColdProof = Pick<ColdReceipt, 'uid' | 'relPath' | 'sha256'> & {
   access: 'proxy-only'
   expiresMs: number
   restoredRef: string
+  /** Commercial operator attestation from an isolated, same-version agent recall drill. */
+  agentRecall?: { via: 'oc-archive-v1'; ref: string; sha256: string; checkedMs: number }
 }
 export type ColdJob = {
   uid: number
@@ -84,7 +86,6 @@ function matches(s: Stats, f: GeneratedCandidate, moved = false) {
     s.ino === f.ino &&
     s.size === f.size &&
     s.mtimeMs === f.mtimeMs &&
-    s.atimeMs === f.atimeMs &&
     (moved || s.ctimeMs === f.ctimeMs)
   )
 }

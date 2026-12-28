@@ -249,6 +249,7 @@ export function createChannelsAndConnectorsModule(args: {
         flavorIdentity.status === "ok" ? flavorIdentity.flavor : undefined,
       );
       const { userChatBridge, recoveryDecisionBroadcast } = createCommercialUserChatBridge({
+        channelStates: chatApps?.channelStates.bind(chatApps),
         onTaskFinal: chatApps?.onTaskFinal.bind(chatApps),
         env,
         cfg,

@@ -68,6 +68,32 @@ describe('Toast 轨道(shell 审计 S-20:顶距与头部高度解耦)', () => {
     spy.mockRestore()
   })
 
+  it('空轨道不读布局，首条提示绘制前仍使用最新顶栏高度，退场后清理', () => {
+    let toast: ReturnType<typeof useToast> = () => {}
+    const measure = vi.fn(() => ({ bottom: 124 }) as DOMRect)
+    function Header() {
+      const ref = useRef<HTMLElement | null>(null)
+      useToastAnchor(ref)
+      return <header ref={node => {
+        ref.current = node
+        if (node) node.getBoundingClientRect = measure
+      }}>顶栏</header>
+    }
+    const { unmount } = render(
+      <ToastProvider>
+        <Header />
+        <Probe onReady={fn => { toast = fn }} />
+      </ToastProvider>,
+    )
+    const root = document.documentElement
+    expect(measure).not.toHaveBeenCalled()
+    act(() => toast('重要提示', 'error'))
+    expect(screen.getByRole('alert')).toHaveTextContent('重要提示')
+    expect(root.style.getPropertyValue('--oc-toast-top')).toBe('132px')
+    unmount()
+    expect(root.style.getPropertyValue('--oc-toast-top')).toBe('')
+  })
+
   it('error 用 alert/assertive 打断朗读;success / info 用 status/polite', () => {
     let toast: ReturnType<typeof useToast> = () => {}
     render(
@@ -248,3 +274,11 @@ describe('Toast 追踪号(UI-SPEC §1.1 C6:跟踪号不进正文)', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })
+
+it("桌面端拦截下载或用户取消时有可见提示", () => {
+  render(<ToastProvider><span /></ToastProvider>);
+  act(() => { window.dispatchEvent(new CustomEvent("clarvy:download-blocked")); });
+  expect(screen.getByText("下载来源不受信任，已拦截下载")).toBeVisible();
+  act(() => { window.dispatchEvent(new CustomEvent("clarvy:download-blocked", { detail: "cancelled" })); });
+  expect(screen.getByText("已取消下载")).toBeVisible();
+});

@@ -1,7 +1,7 @@
 import { antigravityCliBin } from '../settings/toolProcesses.js'
 import { denyNativeAtDepth } from './nativeAdmission.js'
-import { renewAntigravityRouteLeaseDetailed } from '../delegateAntigravityRoute.js'
-import { engineSwarmReads } from '../remoteSwarmRuntime.js'
+import { renewAntigravityRouteLeaseDetailed } from './antigravityRouteRenewal.js'
+import { engineSwarmReads } from './swarmMcpView.js'
 import { injectSwarmDirective } from '../swarmCommand.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
@@ -31,9 +31,8 @@ import { buildCodexEnv } from './codexShared.js'
 import { createLogger } from '../logger.js'
 import { TURN_REAP_TAG_ENV } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
-import { persistRunContextSnapshot } from '../runContextPersist.js'
 import { LocalTurnHints } from './localTurnHints.js'
-import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
+import { bindLaunchPrompt, buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
@@ -527,7 +526,13 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     ctx.nativeBinding = await prepareNativeTrajectoryForTurn(this.dispatchHost, ctx, bin, conversationsDir, line)
     if (this.retireIfAborted(ctx)) return
     if (ctx.requestedConversationId && ctx.nativeBinding.baseline === null) {
-      throw new Error('ANTIGRAVITY_RESUME_BASELINE_UNKNOWN: native launch boundary unavailable')
+      log.warn('antigravity resume baseline unavailable; using stdout only', {
+        sessionKey: this.opts.sessionKey,
+        reason: ctx.nativeBinding.reason,
+      })
+      // Never recover from unanchored SQLite rows. Stream attribution still
+      // requires a user_input boundary for a resumed launch.
+      ctx.nativeBinding = null
     }
     const args = buildAntigravityCliArgs(cliModel, ctx.requestedConversationId)
     ctx.workspaceCwd = cwdDecision.cwd
@@ -659,14 +664,14 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       return cached
     }
     try {
-      const platform = await buildPromptContext({
+      const { platform, persistRunContextSnapshot } = bindLaunchPrompt(await buildPromptContext({
         agentId: this.opts.agentId, sessionKey: this.opts.sessionKey, persona: this.opts.persona,
         identityCompat: this.opts.identityCompat?.assets, provider: 'antigravity', model,
         repoSnapshot: repoSnapshot ?? undefined, availableMcpTools,
         skillEvalExclude: this.opts.skillEvalExclude, skillEvalDraft: this.opts.skillEvalDraft,
         sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
         projectId: this.opts.projectId,
-      })
+      }))
       const runContextKey = createHash('sha256')
         .update(
           JSON.stringify([
@@ -681,8 +686,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
         .digest('hex')
       if (this.composeCache.shouldPersistRunContext(runContextKey)) {
         await persistRunContextSnapshot({
-          descriptor: this.opts.runContext, applied: platform.applied, promptContentSha256: platform.contentSha256,
-          frozen: platform.frozenProjectContext, cwd: cwdDecision.cwd, cwdSource: cwdDecision.source,
+          descriptor: this.opts.runContext, cwd: cwdDecision.cwd, cwdSource: cwdDecision.source,
           sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
         })
         this.composeCache.markRunContextPersisted(runContextKey)
@@ -759,6 +763,12 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     }
     this.nativeId = valid
   }
+  needsRestartForConfigChange(changes: { modelChanged: boolean; toolsetsChanged: boolean; effortChanged: boolean }): boolean {
+    // No --effort flag. If effort selects a different --model variant,
+    // spawnTurn's effective launch fingerprint retires the old process.
+    return changes.modelChanged || changes.toolsetsChanged
+  }
+
   setModel(model: string | undefined): void {
     if (model !== this.currentModel) this.composeCache.invalidate()
     this.currentModel = model

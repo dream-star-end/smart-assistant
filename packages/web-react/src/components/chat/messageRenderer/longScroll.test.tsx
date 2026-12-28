@@ -3,12 +3,89 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStickToBottomController } from "../../../lib/chat/stickToBottom";
 import { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import type { ChatMessage } from "../../../lib/chat/model";
+import { useScrollToBottomVisibility } from "../ScrollToBottomButton";
 import { createPaintGeometry } from "./paintGeometry";
 import { computeTimelinePaintWindow } from "./useTimelinePagingAndWindow";
-import { useScrollerPagingAndExpandEffect } from "./viewportScrollEffects";
+import { useScrollerPagingAndExpandEffect, useScrollPaintRangeEffect } from "./viewportScrollEffects";
 import { isStreamingAppend, subscribeWhileReading } from "../../../lib/chat/readingSubscription";
 
 afterEach(() => { vi.useRealTimers(); });
+
+it("derives each visible key once and reads only the geometry needed for the current paint mode", () => {
+  const scrollParent = document.createElement("div");
+  const height = vi.fn(() => 725);
+  const top = vi.fn(() => 0);
+  Object.defineProperties(scrollParent, { clientHeight: { get: height }, scrollTop: { get: top } });
+  const cache = new Map<string, number>();
+  let keyReads = 0;
+  const renderItems = Array.from({ length: 100 }, (_, idx) => ({
+    kind: "single" as const, idx, isLast: idx === 99,
+    m: {
+      id: String(idx), role: "user" as const, text: "hi", ts: idx,
+      get _timelineUnitKey() { keyReads++; return `row:${idx}`; },
+    },
+  }));
+  const followBottomRef = { current: true };
+  const params = {
+    scrollParent, renderItems, paintGeometry: createPaintGeometry(cache),
+    sending: false, archiveLoading: false, archiveQueued: false, expandSnapshot: null,
+    findPin: null, paintRange: { start: 0, end: 80 }, followBottomRef,
+    itemCountRef: { current: 0 }, visibleCountRef: { current: 0 }, visibleKeysRef: { current: [] },
+    startOverrideRef: { current: null }, eagerPayloadKeysRef: { current: null },
+    eagerMediaKeysRef: { current: null }, pinStartRef: { current: undefined },
+    rowHeightCacheRef: { current: cache },
+  };
+  const tail = computeTimelinePaintWindow(params);
+  expect(keyReads).toBe(80);
+  expect(height).toHaveBeenCalledTimes(1);
+  expect(top).not.toHaveBeenCalled();
+  expect(tail.paintedItems.at(-1)).toBe(renderItems.at(-1));
+  expect(tail.topSpacerPx).toBeGreaterThan(0);
+  expect(params.eagerMediaKeysRef.current).toEqual(new Set(["row:98", "row:99"]));
+
+  const { unmount } = renderHook(() => useScrollPaintRangeEffect({
+    ...params, sessionId: "tail", windowVersion: 0, messagesLength: renderItems.length,
+    listRootRef: { current: document.createElement("div") }, followBottomRefBox: { current: followBottomRef },
+    lastViewportAnchorRef: { current: null }, forcedPaintRangeRef: { current: null },
+    syncPaintRangeRef: { current: null }, setPaintRange: vi.fn(),
+  }));
+  expect(top).not.toHaveBeenCalled();
+  unmount();
+
+  followBottomRef.current = false;
+  const reading = computeTimelinePaintWindow(params);
+  expect(top).toHaveBeenCalledTimes(1);
+  expect(reading.paintedItems[0]).toBe(renderItems[20]);
+  expect(reading.bottomSpacerPx).toBeGreaterThan(0);
+  height.mockClear();
+  expect(computeTimelinePaintWindow({ ...params, archiveLoading: true }).paintedItems).toHaveLength(80);
+  expect(height).not.toHaveBeenCalled();
+});
+
+it("the jump button skips layout when following or empty, and measures again when reading", () => {
+  const scrollParent = document.createElement("div");
+  const height = vi.fn(() => 1500);
+  Object.defineProperties(scrollParent, { scrollHeight: { get: height }, clientHeight: { value: 600 } });
+  const followBottomRef = { current: true };
+  const listRootRef = { current: null };
+  const { result, rerender, unmount } = renderHook(
+    (messageCount: number) => useScrollToBottomVisibility({
+      scrollParent, listRootRef, followBottomRef, sessionId: "jump", messageCount,
+    }),
+    { initialProps: 20 },
+  );
+  expect(result.current[0]).toBe(false);
+  expect(height).not.toHaveBeenCalled();
+  followBottomRef.current = false;
+  rerender(21);
+  expect(result.current[0]).toBe(true);
+  expect(height).toHaveBeenCalled();
+  height.mockClear();
+  rerender(0);
+  expect(result.current[0]).toBe(false);
+  expect(height).not.toHaveBeenCalled();
+  unmount();
+});
 
 it("prepaints enough compact rows above a prepend anchor without changing spacer estimates", () => {
   const scrollParent = document.createElement("div");

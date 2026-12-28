@@ -14,8 +14,10 @@ import "../styles/prose.css";
 import {
   Children,
   cloneElement,
+  createContext,
   isValidElement,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -303,7 +305,7 @@ function extractRowCellTexts(tr: ReactElementWithChildren): string[] {
 
 function inspectMarkdownTable(children: ReactNode): {
   headers: string[];
-  allRows: string[][];
+  getRows: () => string[][];
   totalBodyRows: number;
   colCount: number;
   collapseChildren: () => ReactNode;
@@ -333,8 +335,8 @@ function inspectMarkdownTable(children: ReactNode): {
     }
   }
 
-  const allRows = bodyRowEls.map(extractRowCellTexts);
-  const colCount = headers.length || allRows[0]?.length || 0;
+  // Copy and dock need every cell's text; painting a streamed row only needs the dimensions.
+  const colCount = headers.length || (bodyRowEls[0] ? extractRowCellTexts(bodyRowEls[0]).length : 0);
 
   const collapseChildren = () => {
     if (tbodyIndex < 0 || !tbodyElement || bodyRowEls.length <= TABLE_COLLAPSE_VISIBLE_ROWS) {
@@ -346,7 +348,7 @@ function inspectMarkdownTable(children: ReactNode): {
 
   return {
     headers,
-    allRows,
+    getRows: () => bodyRowEls.map(extractRowCellTexts),
     totalBodyRows: bodyRowEls.length,
     colCount,
     collapseChildren,
@@ -400,7 +402,7 @@ function MarkdownTable({
   const showHint = overflowing && !dismissed;
 
   const handleCopyTable = async () => {
-    const tsv = formatTableAsTsv(tableInfo.headers, tableInfo.allRows);
+    const tsv = formatTableAsTsv(tableInfo.headers, tableInfo.getRows());
     try {
       await navigator.clipboard.writeText(tsv);
       setCopied(true);
@@ -415,11 +417,12 @@ function MarkdownTable({
   };
 
   const handleDockTable = () => {
-    const tsv = formatTableAsTsv(tableInfo.headers, tableInfo.allRows);
+    const rows = tableInfo.getRows();
+    const tsv = formatTableAsTsv(tableInfo.headers, rows);
     dispatchWorkbenchProjection({
       kind: "table",
       headers: tableInfo.headers,
-      rows: tableInfo.allRows,
+      rows,
       copyText: tsv,
     });
   };
@@ -705,6 +708,37 @@ function prepareMarkdownRenderSource(
   return { rendered: prepared.markdown, token: prepared.token, heldMath };
 }
 
+// Reuse a real parse only once its committed <code> has confirmed a plain, open
+// column-zero fence. No placeholders or independent Markdown parser. An append
+// inside that fence changes only the text node; all markup still goes through
+// the normal parser on closure, edits, labelled fences or language detection.
+type OpenCode = { source: string; start: number };
+type CodeStream = {
+  parsed: string;
+  confirmed: { current: OpenCode | null };
+  append: { start: number; text: string } | null;
+};
+const CodeStreamContext = createContext<CodeStream | null>(null);
+
+function plainCodeText(source: string, start: number): string | null {
+  if (start > 0 && source[start - 1] !== "\n") return null;
+  if (!source.startsWith("```\n", start)) return null;
+  const body = source.slice(start + 4);
+  if (!body || body.includes("\r") || body.includes("\0") || body.includes("```")) return null;
+  return body.endsWith("\n") ? body : body + "\n";
+}
+
+function useStreamedCode(children: ReactNode, start: number | undefined): ReactNode {
+  const stream = useContext(CodeStreamContext);
+  useEffect(() => {
+    if (!stream || stream.append || start === undefined || typeof children !== "string") return;
+    if (plainCodeText(stream.parsed, start) === children) {
+      stream.confirmed.current = { source: stream.parsed, start };
+    }
+  }, [children, start, stream]);
+  return stream?.append && stream.append.start === start ? stream.append.text : children;
+}
+
 function createCodeComponent({
   tutorialImage,
   readOnly,
@@ -713,8 +747,9 @@ function createCodeComponent({
   answerOffset = 0,
   iuiEnabled,
 }: Pick<MarkdownProps, "tutorialImage" | "readOnly" | "answerId" | "answerOffset"> & { iuiEnabled: boolean; getLive: () => boolean | undefined }): Components["code"] {
-  return function MarkdownCode({ className, children, node: _node, ...props }) {
+  return function MarkdownCode({ className, children: parsed, node: _node, ...props }) {
     const label = /language-(\S+)/.exec(className || "")?.[1];
+    const children = useStreamedCode(parsed, label ? undefined : _node?.position?.start.offset);
     const lang = label?.toLowerCase();
     const isBlock = className?.includes("language-") || String(children).includes("\n");
     const liveNow = getLive();
@@ -752,7 +787,7 @@ function createCodeComponent({
       if (lang === "options") return <OptionsBlock code={raw} readOnly={readOnly} />;
       if (!readOnly && (lang === "html" || lang === "htmlpreview")) return <HtmlPreview code={raw} live={liveNow} />;
       return (
-        <CodeBlock language={label} live={liveNow} lineCount={countLines(children)} dockable={!readOnly}>
+        <CodeBlock language={label} live={liveNow} lineCount={countRawLines(raw)} dockable={!readOnly}>
           <span className={className} {...props}>{children}</span>
         </CodeBlock>
       );
@@ -815,9 +850,7 @@ export default function MarkdownImpl({
   const liveRef = useRef(live);
   liveRef.current = live;
   const getLive = useCallback(() => liveRef.current, []);
-  const detailsTokenRef = useRef<string | null>(null);
-  const getDetailsToken = useCallback(() => detailsTokenRef.current, []);
-  const [, setDetectedCount] = useState(0);
+  const [detectedCount, setDetectedCount] = useState(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -852,7 +885,6 @@ export default function MarkdownImpl({
     [signMedia, blockImages, readOnly, tutorialImage, getLive, iuiEnabled, answerId, answerOffset],
   );
   const prepared = prepareMarkdownRenderSource(children, { live, tutorialImage, iuiEnabled, readOnly });
-  detailsTokenRef.current = prepared.token;
   const needsMath = typeof children === "string" && (prepared.heldMath >= 0 || mayContainMath(prepared.rendered));
   const [mathPlugins, setMathPlugins] = useState<MarkdownMathPlugins | null>(() => getLoadedMathPlugins());
   const activeMathPlugins = mathPlugins ?? getLoadedMathPlugins();
@@ -876,11 +908,28 @@ export default function MarkdownImpl({
     () => (useMath ? [remarkGfm, activeMathPlugins.remarkMath] : REMARK_PLUGINS_BASE),
     [useMath, activeMathPlugins],
   );
+  const confirmed = useRef<OpenCode | null>(null);
+  const streaming = live && !autoDetectCode && !prepared.token && !needsMath && typeof children === "string";
+  const previous = streaming ? confirmed.current : null;
+  const nextCode = previous && prepared.rendered.startsWith(previous.source)
+    ? plainCodeText(prepared.rendered, previous.start) : null;
+  const append = previous && nextCode ? { start: previous.start, text: nextCode } : null;
+  const parsed = append && previous ? previous.source : prepared.rendered;
+  useEffect(() => {
+    if (!streaming || confirmed.current?.source !== parsed) confirmed.current = null;
+  }, [streaming, parsed]);
+  const stream = streaming ? { parsed, confirmed, append } : null;
+  const input = typeof children === "string" ? parsed : children;
+  // Gate on the actual parser input, not on a code-only append. Entity decoding
+  // (&#47;) and generated math text can introduce paths without a literal slash.
+  const scanBreaks = parsed.includes("<");
+  const detailsToken = prepared.token;
+  const scanMedia = signMedia && !readOnly && (useMath || parsed.includes("/") || parsed.includes("&"));
   const skipRichHighlight: SkipRichHighlightMode = tutorialImage ? false : readOnly ? "non-html" : "all";
   const rehypePlugins = useMemo(
     () => [
-      rehypeBareBreaks,
-      [rehypeDetails, { getToken: getDetailsToken }],
+      ...(scanBreaks ? [rehypeBareBreaks] : []),
+      ...(detailsToken ? [[rehypeDetails, { getToken: () => detailsToken }]] : []),
       [rehypeHighlightShared, {
         detect: autoDetectCode,
         onPendingDetect,
@@ -889,21 +938,28 @@ export default function MarkdownImpl({
         skipRichBlocks: skipRichHighlight,
       }],
       ...(useMath ? [[activeMathPlugins.rehypeKatex, REHYPE_KATEX_OPTIONS]] : []),
-      ...(signMedia && !readOnly ? [rehypeEmbedMedia] : []),
+      ...(scanMedia ? [rehypeEmbedMedia] : []),
       ...(caret ? [rehypeLiveCaret] : []),
     ] as ComponentProps<typeof ReactMarkdown>["rehypePlugins"],
-    [autoDetectCode, getDetailsToken, onPendingDetect, knownLanguage, live, prefetchDetect, skipRichHighlight, useMath, activeMathPlugins, signMedia, readOnly, caret],
+    [scanBreaks, detailsToken, autoDetectCode, onPendingDetect, knownLanguage, live, prefetchDetect, skipRichHighlight, useMath, activeMathPlugins, scanMedia, caret],
   );
-  const body = (
-    <>
+  // A completed asynchronous language detection must still force a fresh parse.
+  const markdown = useMemo(
+    () => (
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
         components={components}
         urlTransform={tutorialImage ? tutorialUrlTransform : undefined}
       >
-        {typeof children === "string" ? prepared.rendered : children}
+        {input}
       </ReactMarkdown>
+    ),
+    [input, components, remarkPlugins, rehypePlugins, tutorialImage, detectedCount],
+  );
+  const body = (
+    <>
+      <CodeStreamContext.Provider value={stream}>{markdown}</CodeStreamContext.Provider>
       {prepared.heldMath >= 0 && (
         <p className="text-meta text-faint" data-math-pending="true">
           公式生成中…
@@ -918,18 +974,9 @@ export default function MarkdownImpl({
  * rehype-highlight 每次被挂进处理器都会 `createLowlight(common)`:新建一个 highlight.js 实例,
  * 用到的语法全部重新编译。react-markdown 每次渲染都重建处理器,于是每个 delta、每次重渲都要
  * 重新编译语法(OCV5-421 实测是流式时的头号开销)。返回的转换函数只闭包了 lowlight,无每次运行的
- * 状态,按配置缓存复用即可。
+ * 状态。探测由外层负责，第一次真的需要分词时才创建唯一的 detect:false 实例。
  */
-const highlightTransformers = new Map<string, ReturnType<typeof rehypeHighlight>>();
-function sharedHighlight(options: Parameters<typeof rehypeHighlight>[0]) {
-  const key = JSON.stringify(options ?? {});
-  let transformer = highlightTransformers.get(key);
-  if (!transformer) {
-    transformer = rehypeHighlight(options);
-    highlightTransformers.set(key, transformer);
-  }
-  return transformer;
-}
+let sharedHighlight: ReturnType<typeof rehypeHighlight> | undefined;
 
 type SkipRichHighlightMode = false | "non-html" | "all";
 
@@ -960,35 +1007,34 @@ function richBlockLanguage(node: HastNode): string | null {
   return null;
 }
 
-function collectSkippedRichBlocks(tree: HastNode, mode: SkipRichHighlightMode): { node: HastNode; classes: unknown[] }[] {
-  if (!mode) return [];
-  const skipSet = mode === "all" ? RICH_ALL_LANGS : RICH_NON_HTML_LANGS;
+// One pass over the real tree covers indented and nested fences as well.
+// In particular, inline code and GFM tables alone never need a highlight pass.
+function collectCodeBlocks(tree: HastNode, mode: SkipRichHighlightMode) {
+  const skipSet = mode === "all" ? RICH_ALL_LANGS : mode ? RICH_NON_HTML_LANGS : null;
   const skipped: { node: HastNode; classes: unknown[] }[] = [];
-  const walk = (node: HastNode, parent: HastNode | null) => {
-    if (node.type === "element" && node.tagName === "code" && parent?.type === "element" && parent.tagName === "pre") {
-      const lang = richBlockLanguage(node);
-      if (lang && skipSet.has(lang)) {
-        const classes = codeClassNames(node) ?? [];
-        node.properties = { ...node.properties, className: [...classes, "no-highlight"] };
-        skipped.push({ node, classes });
+  const unlabelled: HastNode[] = [];
+  let labelled = false;
+  const walk = (parent: HastNode) => {
+    if (!parent.children) return;
+    for (const node of parent.children) {
+      if (node.type !== "element") continue;
+      if (node.tagName === "code" && parent.tagName === "pre") {
+        const lang = richBlockLanguage(node);
+        if (lang && skipSet?.has(lang)) skipped.push({ node, classes: codeClassNames(node) ?? [] });
+        else if (!hasLanguageClass(node)) unlabelled.push(node);
+        else labelled = true;
       }
+      if (node.children?.length) walk(node);
     }
-    for (const child of node.children ?? []) walk(child, node);
   };
-  walk(tree, null);
-  return skipped;
-}
-
-function restoreSkippedRichBlocks(skipped: { node: HastNode; classes: unknown[] }[]): void {
-  for (const item of skipped) {
-    item.node.properties = { ...item.node.properties, className: item.classes };
-  }
+  walk(tree);
+  return { labelled, unlabelled, skipped };
 }
 
 /**
  * 高亮插件。有标注的代码块照常交给 rehype-highlight（富块语言提前跳过分词）；无标注的块(detect 开时)由
  * lib/codeLanguageDetect 定语言(OCV5-422):已知或小块 → 按该语言高亮一次,与 rehype-highlight 自带探测选中该语言
- * 时的输出相同(类名 hljs、language-x);都不像(null)→ 借 plaintext 跳过探测,再还原成「自动探测无结果」的样子
+ * 时的输出相同(类名 hljs、language-x);都不像(null)→ 直接保留「自动探测无结果」的样子
  * (只加 hljs,正文原样);大块且还没探测过 → 本次按不探测渲染(与流式尾段相同的纯文本代码块),交给 onPendingDetect
  * 分片探测,结果出来后调用方重渲一次上色。attacher 每次渲染都会被调用(react-markdown 每次重建处理器),所以回调按本次渲染闭包。
  */
@@ -998,46 +1044,47 @@ function rehypeHighlightShared({
   knownLanguage,
   prefetchDetect,
   skipRichBlocks = false,
-}: HighlightOptions = {}) {
-  const base = sharedHighlight({ detect: false });
-  if (!detect && !prefetchDetect && !skipRichBlocks) return base;
-  return (tree: Parameters<typeof base>[0], file: Parameters<typeof base>[1]) => {
+}: HighlightOptions = {}): ReturnType<typeof rehypeHighlight> {
+  return (tree, file) => {
     const root = tree as unknown as HastNode;
-    const skipped = collectSkippedRichBlocks(root, skipRichBlocks);
-    try {
-      if (!detect) {
-        if (prefetchDetect) {
-          const tail = lastTextNode(root);
-          for (const node of unlabelledCodeBlocks(root)) {
-            if (tail && containsNode(node, tail)) continue; // 正文以它结尾:可能还没闭合
-            const text = hastText(node);
-            if (text.length > SYNC_DETECT_MAX_CHARS && cachedCodeLanguage(text) === undefined) prefetchDetect(text);
-          }
-        }
-        base(tree, file);
-        return;
+    const { labelled, unlabelled, skipped } = collectCodeBlocks(root, skipRichBlocks);
+    let needsHighlight = labelled;
+    if (!detect && prefetchDetect && unlabelled.length) {
+      const tail = lastTextNode(root);
+      for (const node of unlabelled) {
+        if (tail && containsNode(node, tail)) continue; // 正文以它结尾:可能还没闭合
+        const text = hastText(node);
+        if (text.length > SYNC_DETECT_MAX_CHARS && cachedCodeLanguage(text) === undefined) prefetchDetect(text);
       }
-      const blocks = unlabelledCodeBlocks(root).map((node) => {
+    }
+    if (detect) {
+      for (const node of unlabelled) {
         const text = hastText(node);
         const classes = codeClassNames(node) ?? [];
         let language = knownLanguage?.(text);
         if (language === undefined) language = cachedCodeLanguage(text);
         if (language === undefined && text.length <= SYNC_DETECT_MAX_CHARS) language = detectCodeLanguageNow(text);
         if (language === undefined) onPendingDetect?.(text);
-        node.properties = { ...node.properties, className: [...classes, `language-${language ?? "plaintext"}`] };
-        return { node, language, classes, children: node.children };
-      });
-      base(tree, file);
-      for (const block of blocks) {
-        if (typeof block.language === "string") continue;
-        block.node.children = block.children;
-        block.node.properties = {
-          ...block.node.properties,
-          className: block.language === null ? ["hljs", ...block.classes.filter((name) => name !== "hljs")] : block.classes,
-        };
+        // detect:false leaves unlabelled nodes untouched even in mixed documents.
+        let className = classes;
+        if (typeof language === "string") {
+          needsHighlight = true;
+          className = [...classes, `language-${language}`];
+        } else if (language === null) {
+          className = ["hljs", ...classes.filter((name) => name !== "hljs")];
+        }
+        node.properties = { ...node.properties, className };
       }
+    }
+    if (!needsHighlight) return;
+    try {
+      for (const { node, classes } of skipped) {
+        node.properties = { ...node.properties, className: [...classes, "no-highlight"] };
+      }
+      sharedHighlight ??= rehypeHighlight({ detect: false });
+      sharedHighlight(tree, file);
     } finally {
-      restoreSkippedRichBlocks(skipped);
+      for (const { node, classes } of skipped) node.properties = { ...node.properties, className: classes };
     }
   };
 }
@@ -1069,21 +1116,12 @@ function hasLanguageClass(node: HastNode): boolean {
   });
 }
 
-function unlabelledCodeBlocks(tree: HastNode): HastNode[] {
-  const found: HastNode[] = [];
-  const walk = (node: HastNode, parent: HastNode | null) => {
-    if (node.type === "element" && node.tagName === "code" && parent?.type === "element" && parent.tagName === "pre") {
-      if (!hasLanguageClass(node)) found.push(node);
-    }
-    for (const child of node.children ?? []) walk(child, node);
-  };
-  walk(tree, null);
-  return found;
-}
-
 /** 代码块行数(highlight 之后 children 是 span 树,取原文数换行)。 */
 function countLines(children: ReactNode): number {
-  const text = nodeText(children).replace(/\n$/, "");
+  return countRawLines(nodeText(children).replace(/\n$/, ""));
+}
+
+function countRawLines(text: string): number {
   let n = 1;
   for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) n++;
   return n;

@@ -2,6 +2,7 @@
 // live clip/final preview monitor, video clip reorder/trim/transition/add-remove,
 // voice/music/sfx audio mixer (0~200% gain, mute, voice ducking), and export controls.
 
+import { useConfirm } from "../../ui/ConfirmDialog";
 import {
   AlertCircle,
   ArrowLeft,
@@ -286,6 +287,7 @@ const TrackAudioMonitor = memo(function TrackAudioMonitor(props: {
 });
 
 export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
+  const [confirm, confirmEl] = useConfirm();
   const {
     auth,
     view,
@@ -312,8 +314,13 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
   });
   const composeNode = nodes.find(n => n.kind === "compose_cut" && n.id === composeId);
   const differentCut = !!timeline.composeNodeId && timeline.composeNodeId !== composeId;
-  const confirmOverwrite = () => !differentCut || (!timeline.clips.length && !timeline.audioTracks.length) ||
-    window.confirm("项目已保存另一组成片的剪辑。这次保存会替换项目时间轴，但不会删除已生成的成片。继续吗？");
+  const needsOverwrite = differentCut && (timeline.clips.length > 0 || timeline.audioTracks.length > 0);
+  const confirmOverwrite = () => confirm({
+    title: "替换项目时间轴？",
+    body: "项目已保存另一组成片的剪辑。这次保存会替换项目时间轴，但不会删除已生成的成片。",
+    confirmText: "替换时间轴",
+    danger: true,
+  });
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
   // Discover video, ready image, and audio source nodes from compose_cut incoming edges first, then graph-wide
@@ -734,7 +741,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
   const handleSave = async (): Promise<boolean> => {
     if (saving) return false;
-    if (!confirmOverwrite()) return false;
+    if (needsOverwrite && !(await confirmOverwrite())) return false;
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -753,7 +760,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
   const handleExport = async () => {
     if (exporting) return;
-    if (!confirmOverwrite()) return;
+    if (needsOverwrite && !(await confirmOverwrite())) return;
     setExporting(true);
     setErrorMsg(null);
     try {
@@ -843,6 +850,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
       className="flex flex-col size-full min-h-0 bg-bg text-fg overflow-hidden"
       data-testid="studio-timeline-editor"
     >
+      {confirmEl}
       {/* Top Preview Monitor */}
       <div className="flex flex-col flex-[1_1_46%] min-h-[200px] bg-[color-mix(in_oklch,var(--sidebar)_55%,var(--bg))] border-b border-border">
         <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-border bg-surface">

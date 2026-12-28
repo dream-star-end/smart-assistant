@@ -40,19 +40,14 @@
 import type Docker from "dockerode";
 import { query } from "../db/queries.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
+import type { V3SupervisorDeps } from "../agent-sandbox/v3supervisor.js";
+import { PROVISION_INFLIGHT_GRACE_MS } from "../types/containerProvision.js";
 import {
-  containerNameFor,
-  removeContainer as supRemove,
-  stopContainer as supStop,
-} from "../agent-sandbox/supervisor.js";
-import {
-  PROVISION_INFLIGHT_GRACE_MS,
-  getV3ContainerStatus,
-  stopAndRemoveV3Container,
-  type V3SupervisorDeps,
-} from "../agent-sandbox/v3supervisor.js";
-import { requestRuntimeRecycleDrain } from "../agent-sandbox/v3ensureRunning.js";
-import { isV5Channel } from "../runtimeChannel.js";
+  applyAdminContainerOperation,
+  V3SupervisorMissingError,
+  V3ContainerBusyError,
+  type ContainerLookup,
+} from "../agent-sandbox/adminContainerOperations.js";
 import { writeAdminAuditBestEffort } from "./audit.js";
 import type { AdminAuditAction } from "./auditActions.js";
 import type { AdminAuditCtx } from "./accounts.js";
@@ -255,35 +250,7 @@ export class ContainerNotFoundError extends Error {
   constructor(id: bigint | string) { super(`agent_container not found: ${String(id)}`); this.name = "ContainerNotFoundError"; }
 }
 
-/**
- * v3 行(docker_name=NULL)需要 V3SupervisorDeps 才能 stop+remove。caller 没注入
- * (生产 OC_RUNTIME_IMAGE 没配 / gateway 启动时跳过 v3 路径) → 抛此错。
- * http 层应翻 503 SUPERVISOR_NOT_READY,文案告诉 admin "确认 OC_RUNTIME_IMAGE 已配"。
- */
-export class V3SupervisorMissingError extends Error {
-  constructor(id: bigint | string) {
-    super(`agent_container ${String(id)} is a v3 row but V3SupervisorDeps not wired (check OC_RUNTIME_IMAGE)`);
-    this.name = "V3SupervisorMissingError";
-  }
-}
-
-export class V3ContainerBusyError extends Error {
-  constructor(id: bigint | string, reason: string) {
-    super(`agent_container ${String(id)} has active or unverified work (${reason})`);
-    this.name = "V3ContainerBusyError";
-  }
-}
-
-/**
- * 行类型 dispatch:
- *   - v2:docker_name 非空,直接走 supervisor 系列
- *   - v3:docker_name=NULL,走 v3supervisor.stopAndRemoveV3Container
- *
- * 两类共享 user_id(可能用 NULL? user_id 在 v3 也是 INSERT 时填的,正常非空)
- */
-type ContainerLookup =
-  | { kind: "v2"; userId: number; dockerName: string }
-  | { kind: "v3"; userId: number; rowId: number; containerInternalId: string | null };
+export { V3SupervisorMissingError, V3ContainerBusyError };
 
 /** 由 id 查 user_id(num)+ docker_name + container_internal_id。 */
 async function lookupContainer(id: bigint | string): Promise<ContainerLookup | null> {
@@ -330,29 +297,6 @@ async function lookupContainer(id: bigint | string): Promise<ContainerLookup | n
   if (!Number.isInteger(rowIdNum) || rowIdNum <= 0) throw new RangeError("invalid_container_id_in_row");
   if (!Number.isInteger(userIdNum) || userIdNum <= 0) throw new RangeError("invalid_user_id_in_row");
   return { kind: "v3", userId: userIdNum, rowId: rowIdNum, containerInternalId: row.container_internal_id };
-}
-
-async function drainV3BeforeAdminMutation(
-  id: bigint | string,
-  info: Extract<ContainerLookup, { kind: "v3" }>,
-  deps: V3SupervisorDeps,
-): Promise<void> {
-  if (!isV5Channel()) return;
-  const status = await getV3ContainerStatus(deps, info.userId);
-  if (!status || status.containerId !== info.rowId) return;
-  if (status.state === "provisioning") {
-    throw new V3ContainerBusyError(id, "container_generation_changed");
-  }
-  if (status.state !== "running") return;
-  if (status.dockerContainerId !== (info.containerInternalId ?? "")) {
-    throw new V3ContainerBusyError(id, "container_generation_changed");
-  }
-  const drained = deps.adminRuntimeRecycleDrain
-    ? await deps.adminRuntimeRecycleDrain(status)
-    : await requestRuntimeRecycleDrain(deps, status);
-  if (drained !== "accepted") {
-    throw new V3ContainerBusyError(id, drained === "busy" ? "active_turn" : "drain_failed");
-  }
 }
 
 // 失败行为已收口到 audit.ts writeAdminAuditBestEffort(整改批);本函数只剩
@@ -584,26 +528,10 @@ export async function adminRestartContainer(
 ): Promise<void> {
   const info = await lookupContainer(id);
   if (!info) throw new ContainerNotFoundError(id);
-  if (info.kind === "v2") {
-    await docker.getContainer(info.dockerName).restart({ t: 5 });
-    await auditBestEffort(ctx, "agent_container.restart", String(id), {
-      kind: "v2",
-      docker_name: info.dockerName,
-    });
-    return;
-  }
-  // v3:restart = stop+remove,触发下一次 ensureRunning 自动 reprovision
-  if (!v3Deps) throw new V3SupervisorMissingError(id);
-  await drainV3BeforeAdminMutation(id, info, v3Deps);
-  await stopAndRemoveV3Container(v3Deps, {
-    id: info.rowId,
-    container_internal_id: info.containerInternalId,
-  }, 5);
-  await auditBestEffort(ctx, "agent_container.restart", String(id), {
-    kind: "v3",
-    container_internal_id: info.containerInternalId,
-    semantic: "stop_remove_then_reprovision",
-  });
+  await applyAdminContainerOperation(
+    "restart", id, info, docker, v3Deps,
+    (extra) => auditBestEffort(ctx, "agent_container.restart", String(id), extra),
+  );
 }
 
 // ─── stop ─────────────────────────────────────────────────────────
@@ -616,32 +544,10 @@ export async function adminStopContainer(
 ): Promise<void> {
   const info = await lookupContainer(id);
   if (!info) throw new ContainerNotFoundError(id);
-  if (info.kind === "v2") {
-    await supStop(docker, info.userId, 5);
-    await auditBestEffort(ctx, "agent_container.stop", String(id), {
-      kind: "v2",
-      docker_name: info.dockerName,
-    });
-    // 名称一致性断言(防御):supervisor 的 containerNameFor(uid) 应该 == DB 的 docker_name
-    // 不符说明数据或命名规则漂移,记日志不抛错。
-    const expectedName = containerNameFor(info.userId);
-    if (expectedName !== info.dockerName) {
-      // eslint-disable-next-line no-console
-      console.warn(`[admin/containers] docker_name mismatch id=${id}: db=${info.dockerName} expected=${expectedName}`);
-    }
-    return;
-  }
-  // v3:stop = stop+remove(ephemeral 没有持久 stopped 态)
-  if (!v3Deps) throw new V3SupervisorMissingError(id);
-  await drainV3BeforeAdminMutation(id, info, v3Deps);
-  await stopAndRemoveV3Container(v3Deps, {
-    id: info.rowId,
-    container_internal_id: info.containerInternalId,
-  }, 5);
-  await auditBestEffort(ctx, "agent_container.stop", String(id), {
-    kind: "v3",
-    container_internal_id: info.containerInternalId,
-  });
+  await applyAdminContainerOperation(
+    "stop", id, info, docker, v3Deps,
+    (extra) => auditBestEffort(ctx, "agent_container.stop", String(id), extra),
+  );
 }
 
 // ─── remove ───────────────────────────────────────────────────────
@@ -654,23 +560,8 @@ export async function adminRemoveContainer(
 ): Promise<void> {
   const info = await lookupContainer(id);
   if (!info) throw new ContainerNotFoundError(id);
-  if (info.kind === "v2") {
-    await supRemove(docker, info.userId);
-    await auditBestEffort(ctx, "agent_container.remove", String(id), {
-      kind: "v2",
-      docker_name: info.dockerName,
-    });
-    return;
-  }
-  // v3:remove = stop+remove,与 stop 等价(ephemeral 模型语义合并)
-  if (!v3Deps) throw new V3SupervisorMissingError(id);
-  await drainV3BeforeAdminMutation(id, info, v3Deps);
-  await stopAndRemoveV3Container(v3Deps, {
-    id: info.rowId,
-    container_internal_id: info.containerInternalId,
-  }, 5);
-  await auditBestEffort(ctx, "agent_container.remove", String(id), {
-    kind: "v3",
-    container_internal_id: info.containerInternalId,
-  });
+  await applyAdminContainerOperation(
+    "remove", id, info, docker, v3Deps,
+    (extra) => auditBestEffort(ctx, "agent_container.remove", String(id), extra),
+  );
 }

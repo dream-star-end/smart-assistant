@@ -83,6 +83,8 @@ function writeSkill(dir: string, name: string, description: string, priority?: n
 
 const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
 GatewayRuntimeState.installFeaturePorts()
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
 const { installMemoryControlsPort } = await import('../memoryTurnObserver.js')
 installMemoryControlsPort()
 

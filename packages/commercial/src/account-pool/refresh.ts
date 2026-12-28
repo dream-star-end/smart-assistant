@@ -37,7 +37,7 @@ import { cliVersionForOAuth } from '../configRegistry/claudeRuntime.js'
 import type { Pool, PoolClient } from 'pg'
 
 import { EVENTS } from '../types/alertEvents.js'
-import { safeEnqueueAlert } from '../admin/alertOutbox.js'
+import { safeEnqueueAlert } from '../db/alertEnqueue.js'
 import { loadKmsKey } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
 import { AccountHealthTracker, InMemoryHealthRedis } from './health.js'

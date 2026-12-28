@@ -1,3 +1,4 @@
+import { externalDestination, extractNormalizedHost, isContactLink, isEmbeddedDocument } from '../utils/ExternalLink';
 import { webview } from '@kit.ArkWeb';
 import { promptAction } from '@kit.ArkUI';
 import { common, Want } from '@kit.AbilityKit';
@@ -433,56 +434,13 @@ export struct WorkbenchView {
     return lower.startsWith('http://') || lower.startsWith('https://');
   }
 
-  private extractNormalizedHost(rawUrl: string): string {
-    const trimmed: string = rawUrl.trim();
-    const lower: string = trimmed.toLowerCase();
-    let scheme: string = '';
-    if (lower.startsWith('https://')) {
-      scheme = 'https';
-    } else if (lower.startsWith('http://')) {
-      scheme = 'http';
-    } else {
-      return '';
-    }
-    const rest: string = trimmed.substring(scheme.length + 3);
-    if (rest.length === 0) {
-      return '';
-    }
-    let endIdx: number = rest.length;
-    for (let i: number = 0; i < rest.length; i++) {
-      const ch: string = rest.charAt(i);
-      if (ch === '\\') {
-        return '';
-      }
-      if (ch === '/' || ch === '?' || ch === '#') {
-        endIdx = i;
-        break;
-      }
-    }
-    let authority: string = rest.substring(0, endIdx);
-    const atIdx: number = authority.lastIndexOf('@');
-    if (atIdx >= 0) {
-      authority = authority.substring(atIdx + 1);
-    }
-    authority = authority.toLowerCase().trim();
-    if (authority.length === 0) {
-      return '';
-    }
-    if (scheme === 'https' && authority.endsWith(':443')) {
-      authority = authority.substring(0, authority.length - 4);
-    } else if (scheme === 'http' && authority.endsWith(':80')) {
-      authority = authority.substring(0, authority.length - 3);
-    }
-    return authority;
-  }
-
   private isSameOriginUrl(rawUrl: string): boolean {
     if (!this.isHttpOrHttps(rawUrl)) {
       return false;
     }
     const baseOrigin: string = this.getEffectiveBaseUrl();
-    const targetHost: string = this.extractNormalizedHost(rawUrl);
-    const baseHost: string = this.extractNormalizedHost(baseOrigin);
+    const targetHost: string = extractNormalizedHost(rawUrl);
+    const baseHost: string = extractNormalizedHost(baseOrigin);
     if (targetHost.length === 0 || baseHost.length === 0 || targetHost !== baseHost) {
       return false;
     }
@@ -516,7 +474,7 @@ export struct WorkbenchView {
       return false;
     }
     const trimmed: string = rawUrl.trim();
-    if (trimmed.length === 0 || trimmed === 'about:blank') {
+    if (trimmed.length === 0 || isEmbeddedDocument(trimmed)) {
       return false;
     }
     if (this.isSafeSameOriginBlob(trimmed)) {
@@ -528,8 +486,15 @@ export struct WorkbenchView {
       }
       return true;
     }
+    if (isContactLink(trimmed)) {
+      if (event.data.isRequestGesture()) {
+        this.confirmAndOpenExternalUrl(trimmed);
+      }
+      return true;
+    }
     if (this.isHttpOrHttps(trimmed)) {
-      if (this.isSameOriginUrl(trimmed) || this.allowExternalInWebView) {
+      // Keep explicit preview loads and their redirects embedded, not outgoing link taps.
+      if (this.isSameOriginUrl(trimmed) || (this.allowExternalInWebView && !event.data.isRequestGesture())) {
         return false;
       }
       if (event.data.isMainFrame()) {
@@ -560,11 +525,15 @@ export struct WorkbenchView {
     const targetUrl: string = event.targetUrl !== undefined && event.targetUrl !== null
       ? event.targetUrl.trim()
       : '';
-    if (targetUrl.length === 0 || targetUrl === 'about:blank') {
+    if (targetUrl.length === 0 || isEmbeddedDocument(targetUrl)) {
       return;
     }
     if (this.isDangerousScheme(targetUrl)) {
       this.showToastSafe('已拦截不安全的链接', 2000);
+      return;
+    }
+    if (isContactLink(targetUrl)) {
+      this.confirmAndOpenExternalUrl(targetUrl);
       return;
     }
     if (this.isHttpOrHttps(targetUrl)) {
@@ -587,16 +556,25 @@ export struct WorkbenchView {
   }
 
   private confirmAndOpenExternalUrl(url: string): void {
+    const destination: string = externalDestination(url);
+    if (destination.length === 0) {
+      this.showToastSafe('无效的外部链接', 1800);
+      return;
+    }
+    if (url.toLowerCase().startsWith('https://')) {
+      this.openExternalInSystemBrowser(url);
+      return;
+    }
     if (this.externalPromptingUrl === url) {
       return;
     }
     this.externalPromptingUrl = url;
     const dialogOptions: promptAction.ShowDialogOptions = {
-      title: '前往外部网页',
-      message: '即将使用系统浏览器打开外部链接，是否继续？',
+      title: '打开外部链接',
+      message: '即将在系统应用中打开 ' + destination + '，是否继续？',
       buttons: [
         { text: '取消', color: this.colors.muted },
-        { text: '在浏览器打开', color: this.colors.accent }
+        { text: '继续打开', color: this.colors.accent }
       ]
     };
     try {
@@ -626,7 +604,7 @@ export struct WorkbenchView {
       ? this.currentUrl
       : this.buildFullUrl(this.activeRoute);
     if (this.isHttpOrHttps(target)) {
-      this.openExternalInSystemBrowser(target);
+      this.confirmAndOpenExternalUrl(target);
     }
   }
 
@@ -634,21 +612,21 @@ export struct WorkbenchView {
     try {
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
       const want: Want = {
-        action: 'ohos.want.action.viewData',
-        entities: ['entity.system.browsable'],
+        action: url.toLowerCase().startsWith('tel:') ? 'ohos.want.action.dial' : 'ohos.want.action.viewData',
+        entities: isContactLink(url) ? [] : ['entity.system.browsable'],
         uri: url
       };
       ctx.startAbility(want).then(() => {
         // Launched external browser
       }).catch((err: BusinessError) => {
         if (err.code !== 0) {
-          this.showToastSafe('无法打开系统浏览器', 2000);
+          this.showToastSafe('无法打开系统应用', 2000);
         }
       });
     } catch (err) {
       const e: BusinessError = err as BusinessError;
       if (e.code !== 0) {
-        this.showToastSafe('无法打开系统浏览器', 2000);
+        this.showToastSafe('无法打开系统应用', 2000);
       }
     }
   }
@@ -970,7 +948,7 @@ export struct WorkbenchView {
     if (this.loadProgress < 15) {
       this.loadProgress = 15;
     }
-    if (url.length > 0) {
+    if (url.length > 0 && !isEmbeddedDocument(url)) {
       this.currentUrl = url;
     }
     this.syncThemeToWebPage();
@@ -979,7 +957,7 @@ export struct WorkbenchView {
   private handlePageEnd(url: string): void {
     this.isLoading = false;
     this.loadProgress = 100;
-    if (url.length > 0) {
+    if (url.length > 0 && !isEmbeddedDocument(url)) {
       this.currentUrl = url;
     }
     this.syncThemeToWebPage();
@@ -998,7 +976,7 @@ export struct WorkbenchView {
       trimmed.length > 0 &&
       !trimmed.startsWith('http://') &&
       !trimmed.startsWith('https://') &&
-      trimmed !== 'about:blank'
+      !isEmbeddedDocument(trimmed)
     ) {
       this.pageTitle = trimmed;
     }

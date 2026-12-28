@@ -4,7 +4,8 @@
 import { requiresNativeCodex } from './engine/providerPin.js'
 import { resolveGatewayPort } from './gatewayTypes.js'
 import { beginIdleWait, endIdleWait } from './engine/idleWait.js'
-import { recoverUnconfirmedIdle } from './boxIdleRecovery.js'
+import { beginSubmitInputs, readRunnerPromptRevision, submitInputCleanup } from './executionInputs.js'
+import { boxIdleAdmission, buildBoxIdleDeps } from './boxIdleRecovery.js'
 import {
   BOX_NATIVE_CONTEXT_OWNER,
   SESSION_COMPACT_IN_PROGRESS,
@@ -15,27 +16,18 @@ import {
   type ServiceTier,
   type TurnPromptProof,
 } from '@openclaude/protocol'
-import { decideEngineCwd } from './engineCwd.js'
-import { readAssistantTail, readTurnRecallIndex, withAssistantTail } from './assistant/contextPort.js'
 import { isCcbSlashCommandPrompt } from './ccbNativeCompaction.js'
 import { restartRunnerForConfigChange } from './engine/runnerConfigRestart.js'
-import { BOX_IDLE_PRE_EXPIRY_MIN_TOKENS, boxIdlePreExpiryMs, cancelIdlePreExpiry } from './engine/boxContextBudget.js'
+import { cancelIdlePreExpiry } from './engine/boxContextBudget.js'
 import { cc5SessionBackend, assertFreshCc5Session } from './engine/remoteSessionScope.js'
 import { buildModeTitle, withBuildModeWorkflow } from './inbound/appDevelopmentMode.js'
-import { attachHistoricalContextImages, buildHistoricalContextPayload, buildHistoricalContextPrompt } from './historicalContextPayload.js'
 import { getSystemHelpRelay, isSystemHelpBrokerEngineSupported } from './contracts/systemHelpBinding.js'
 import {
-  prepareRunnerPromptPrivacy,
   refreshRunnerPromptPrivacy,
   assertRunnerPromptPrivacyStopped,
   clearRunnerPromptPrivacy,
   type PromptPrivacyRunner,
 } from './promptPrivacyRuntime.js'
-import {
-  getDesiredIntelligentUi,
-  intelligentUiNeedsRestart,
-  isIntelligentUiApplied,
-} from './intelligentUiDesired.js'
 import {
   resolveRuntimeExecutionAgent,
   IdentityAssetsError,
@@ -49,42 +41,6 @@ import {
   paths,
   type KernelFileLock,
 } from '@openclaude/storage'
-import {
-  advanceIdleOp,
-  boxTurnMayIdle,
-  currentIdleSource,
-  idleAbandonReason,
-  idleCandidateAgedOut,
-  idleOpSettled,
-  idleProofWaitMs,
-  pruneIdleOps,
-  sourceNeedsIdleOp,
-  idleCompactAlways,
-  IDLE_COMPACT_PROMPT,
-  IdleCompactRejected,
-  idleHistoryStillBlocked,
-  idleRecoveryRemainingMs,
-  idleSummaryAccepted,
-  idleNativePath,
-  nativeShortForOp,
-  clearIdleCandidate,
-  readIdleCandidate,
-  readIdleNative,
-  readIdleOp,
-  readPendingIdle,
-  startIdleOp,
-  withIncarnationShutdown,
-  writeIdleCandidate,
-  writeIdleNative,
-  writeIdleOp,
-} from './boxIdleCompact.js'
-import {
-  BOX_IDLE_TURN_TIMEOUT_MS,
-  boxIdleTurnTimeoutMs,
-  IdleTurnTimeoutError,
-  runBoxIdleTurn,
-  shutdownIdleRunner,
-} from './boxIdleTurn.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
 import {
   createEngine,
@@ -105,8 +61,7 @@ import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { memoryControls } from './contracts/featurePorts.js'
 import { contextAuthorities, type ContextTurnHandle } from './contextAuthority.js'
-import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEfficiencyGuard.js'
-import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
+import { parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { log } from './sessionManagerLog.js'
 import { LogicalTurnInterruptError, type PreInjectHistoryGuard } from './sessionTurnCancel.js'
 import { watchCompactStop } from './session/compactStop.js'
@@ -159,7 +114,6 @@ import {
 } from './session/submitAdmission.js'
 import {
   prepareSubmitRunnerPayload,
-  type SubmitContextPrepDeps,
 } from './session/submitContextPrep.js'
 import {
   ackTurnCheckpointOnSuccess,
@@ -171,7 +125,7 @@ import {
   wrapOnEventForHeadlessPermissionAutoDeny,
   type SubmitCleanupDeps,
 } from './session/submitLifecycle.js'
-import { finishIdleUnderLockFlow, type BoxIdleFlowDeps } from './session/boxIdleFlow.js'
+import { finishIdleUnderLockFlow } from './session/boxIdleFlow.js'
 import {
   attachSessionRunnerListeners,
   computeCanIdentityRefresh,
@@ -245,89 +199,24 @@ function persistServerAuthoredTurn(
   return persistServerAuthoredTurnOutcome(args).then((r) => r === 'acked' || r === 'skipped')
 }
 
-function buildContextPrepDeps(host: SessionSubmitHost): SubmitContextPrepDeps {
-  return {
-    // Build-mode helpers travel with this exact submit generation. The media
-    // adapter and runner lifecycle stay on their resident host modules.
-    buildModeTitle, withBuildModeWorkflow, attachHistoricalContextImages,
-    isRemoteV4ResumeId,
-    parseRemoteV4ResumeId,
-    buildHistoricalContextPrompt,
-    buildHistoricalContextPayload,
-    prepareEfficiencyTurnNote,
-    getResumeMapId: (key) => host._resumeMap.get(key),
-    getResumeHeadPromotedFromHistory: (key) => host._resumeHeadPromotedFromHistory.get(key),
-    forgetResumeEntry: (key) => host._forgetResumeEntry(key),
-    saveResumeMap: () => host._saveResumeMap(),
-    awaitResumeMapFlush: () => host.awaitResumeMapFlush(),
-    buildWorkspaceForSession: (s) => decideEngineCwd({
-      agentBaseDir: s.workspaceCwd,
-      repoSnapshot: host._getRepoSnapshot?.(s.repoSessionId ?? s.peerId),
-      projectBound: Boolean(s.projectId),
-    }).cwd,
-    cursorWorkspacePathForSession: (s) => host._cursorWorkspacePathForSession(s),
-    ccbJsonlExists: (id) => host._ccbJsonlExists(id),
-    resumeIdFor: (key, wantProvider, cwd) => host._resumeIdFor(key, wantProvider, cwd),
-  }
-}
-
 function buildCleanupDeps(host: SessionSubmitHost): SubmitCleanupDeps {
   return {
-    clearRunnerPromptPrivacy,
+    ...submitInputCleanup,
     getTurnActiveCheckpointGeneration,
     clearTurnOverflowContext,
-    finalizeEfficiencyTurn,
-    boxTurnMayIdle,
-    writeIdleCandidate,
+    boxTurnMayIdle: boxIdleAdmission.boxTurnMayIdle,
+    writeIdleCandidate: boxIdleAdmission.writeIdleCandidate,
     currentIdleSource: (dir, sessionKey) => {
       const s = host.sessions.get(sessionKey)
       if (s && !mayHaveBoxIdleState(s, undefined)) return undefined
-      return currentIdleSource(dir, sessionKey)
+      return boxIdleAdmission.currentIdleSource(dir, sessionKey)
     },
-    isIdleCompactRejected: (err) => err instanceof IdleCompactRejected,
+    isIdleCompactRejected: boxIdleAdmission.isRejected,
     releasePromptQueueSession: (s) => {
       host._promptQueueExecutions.delete(s)
       host._promptQueueExecutionKeys.delete(s.sessionKey)
     },
     scheduleIdleDrain: (s) => host.scheduleIdleDrain(s),
-  }
-}
-
-function buildBoxIdleDeps(): BoxIdleFlowDeps {
-  return {
-    BOX_IDLE_PRE_EXPIRY_MIN_TOKENS,
-    BOX_IDLE_TURN_TIMEOUT_MS,
-    IDLE_COMPACT_PROMPT,
-    boxIdlePreExpiryMs,
-    boxIdleTurnTimeoutMs,
-    advanceIdleOp,
-    clearIdleCandidate,
-    idleAbandonReason,
-    idleCandidateAgedOut,
-    idleCompactAlways,
-    idleNativePath,
-    idleOpSettled,
-    idleProofWaitMs,
-    idleSummaryAccepted,
-    nativeShortForOp,
-    pruneIdleOps,
-    readIdleCandidate,
-    readIdleNative,
-    readIdleOp,
-    readPendingIdle,
-    sourceNeedsIdleOp,
-    startIdleOp,
-    withIncarnationShutdown,
-    writeIdleNative,
-    writeIdleOp,
-    recoverUnconfirmedIdle,
-    runBoxIdleTurn,
-    shutdownIdleRunner,
-    createIdleTurnTimeoutError: (killed) => new IdleTurnTimeoutError(killed),
-    isIdleTurnTimeoutError: (err): err is IdleTurnTimeoutError => err instanceof IdleTurnTimeoutError,
-    createIdleCompactRejected: (code) => new IdleCompactRejected(code),
-    refreshRunnerPromptPrivacy,
-    clearRunnerPromptPrivacy,
   }
 }
 
@@ -404,24 +293,16 @@ async function resolveIdleRecoveryUnderLock(
 ): Promise<void> {
   if (closeIdleWait || mayHaveBoxIdleState(session, opts, model)) {
     if (opts?.modelSwitchInternal === undefined) await host.applyIdleResetIfRequested(session)
-    const pendingIdle = readPendingIdle(paths.home, session.sessionKey)
-    const idleCandidate = readIdleCandidate(paths.home, session.sessionKey)
-    if ((pendingIdle || idleCandidate) && opts?.modelSwitchInternal === undefined) {
+    const barrier = boxIdleAdmission.readBarrier(paths.home, session.sessionKey)
+    if (barrier && opts?.modelSwitchInternal === undefined) {
       try {
-        await host.finishIdleUnderLock(session, {
-          sessionId: pendingIdle?.sourceSessionId ?? idleCandidate!.sessionId,
-          turnKey: pendingIdle?.sourceTurnKey ?? idleCandidate!.turnKey,
-        })
+        await host.finishIdleUnderLock(session, barrier.source)
       } catch (error) {
         if (error instanceof Error && error.message === 'IDLE_RECOVERY_CORRUPT') throw error
         log.warn('box idle recovery remains unsafe', { sessionKey: session.sessionKey }, error)
-        throw new IdleCompactRejected('IDLE_RECOVERY_PENDING', idleRecoveryRemainingMs(paths.home, pendingIdle))
+        throw barrier.rejection()
       }
-      const still = readIdleCandidate(paths.home, session.sessionKey)
-      const recovered = pendingIdle ? readIdleOp(paths.home, session.sessionKey, pendingIdle.revision) : undefined
-      if (idleHistoryStillBlocked({ candidate: still, pending: pendingIdle, recovered })) {
-        throw new IdleCompactRejected('IDLE_RECOVERY_PENDING', idleRecoveryRemainingMs(paths.home, recovered ?? pendingIdle))
-      }
+      barrier.assertReleased()
     }
   }
   endIdleWait(session)
@@ -513,15 +394,8 @@ async function syncRunnerConfigBeforeTurn(args: {
   if (traceId !== undefined) session.runner.setTraceId(traceId)
   else session.runner.setTraceId?.(undefined)
   session._currentTurnTraceId = traceId
-  const iuiApplied = (session.runner as { promptIntelligentUi?: unknown }).promptIntelligentUi
-  const checkIui = isIntelligentUiApplied(iuiApplied)
-  const [privacyChanged, desiredIui] = await Promise.all([
-    prepareRunnerPromptPrivacy(session.runner, session.peerId, {
-      assertCurrent: assertSessionCurrent,
-    }, args.promptProof),
-    checkIui && !args.promptProof ? getDesiredIntelligentUi(session.sessionKey).catch(() => undefined)
-      : Promise.resolve(args.promptProof?.intelligentUi ?? undefined),
-  ])
+  const revision = readRunnerPromptRevision(session, assertSessionCurrent, args.promptProof)
+  const [privacyChanged, desiredIui] = await revision.pending
   applyEngineRoutes(session.runner, opts)
   const prevEffort = session.runner.effortLevel
   const prevModel = session.runner.model
@@ -534,7 +408,7 @@ async function syncRunnerConfigBeforeTurn(args: {
     Object.prototype.hasOwnProperty.call(opts ?? {}, 'toolsets') &&
     typeof maybeSetToolsets === 'function' &&
     !sameToolsetsForCompare((session.runner as any).toolsets, desiredToolsets)
-  const iuiChanged = checkIui && intelligentUiNeedsRestart(iuiApplied, desiredIui)
+  const iuiChanged = revision.needsUiRestart(desiredIui)
   assertSessionCurrent()
   if (effortChanged) session.runner.setEffortLevel(desiredEffort)
   if (modelChanged) {
@@ -630,7 +504,7 @@ function shouldBeginIdleWait(session: AgentSession, opts: SubmitOpts | undefined
     return true
   }
   if (!mayHaveBoxIdleState(session, opts, model)) return false
-  return Boolean(currentIdleSource(paths.home, session.sessionKey))
+  return Boolean(boxIdleAdmission.currentIdleSource(paths.home, session.sessionKey))
 }
 
 export async function submit(
@@ -831,15 +705,9 @@ export async function submit(
     promptScope = beginMemoryPromptScope(session.sessionKey, session.agentId, memoryTurnPolicy.allowed, narrow)
     await promptScope.prepareRunner(session.runner, restartRunnerForConfigChange)
     assertSessionCurrent()
-    const efficiencyNotePromise: Promise<string | null> | null = skipEfficiencyNote
-      ? null
-      : prepareEfficiencyTurnNote(session, session.currentUserText ?? '').catch((err) => {
-          log.debug('efficiency guard prepare failed', {
-            sessionKey: session.sessionKey,
-            err: String(err),
-          })
-          return null
-        })
+    const inputs = beginSubmitInputs(this, session, turnUserText, memoryTurnPolicy.allowed, skipEfficiencyNote, (err) => {
+      log.debug('efficiency guard prepare failed', { sessionKey: session.sessionKey, err: String(err) })
+    })
     memoryTurnPolicyLease = await startMemoryTurnPolicyLease({
       sessionKey: session.sessionKey, decision: memoryTurnPolicy, logicalTurnAbort,
       interrupt: () => session.runner.interrupt(),
@@ -853,10 +721,7 @@ export async function submit(
     if (!session._turnInternalCompact) session.currentAssistantBuf = ''
     session.runner.lastActivityAt = Date.now()
     if (session.turns === 0) session.turns = initialTurns
-    const contextPrepDeps = buildContextPrepDeps(this)
-    if (efficiencyNotePromise) {
-      contextPrepDeps.prepareEfficiencyTurnNote = () => efficiencyNotePromise
-    }
+    const contextPrepDeps = inputs.context({ buildModeTitle, withBuildModeWorkflow })
     // Overlap optional local recall with normal payload preparation. The
     // submit lock owns this scope, including overflow retries and aborts.
     const authority = contextAuthorities.mintTurn(session.sessionKey)?.authority
@@ -866,7 +731,7 @@ export async function submit(
     if (bindHints) {
       const semantic = {}
       turnRecall = session.runner.bindTurnRecall?.(
-        turnUserText, memoryTurnPolicy.allowed && current(), () => readTurnRecallIndex(session.sessionKey, turnUserText, semantic),
+        turnUserText, memoryTurnPolicy.allowed && current(), () => inputs.readRecall(semantic),
         { current, onProvided: count => { provided = count }, narrow, semantic },
       )
       // Prevent premature unhandledRejection while prepareSubmitRunnerPayload awaits before `await turnRecall`.
@@ -878,7 +743,7 @@ export async function submit(
     }
     let assistantTail = skipEfficiencyNote || consumingModelSwitch
       ? undefined
-      : await readAssistantTail(this, session, turnUserText, memoryTurnPolicy.allowed)
+      : await inputs.readTail()
     if (turnRecall) await turnRecall
     if (assistantTail?.withoutMemory !== undefined && !current())
       assistantTail = { ...assistantTail, text: assistantTail.withoutMemory ?? '', providedMemoryCount: 0 }
@@ -891,9 +756,9 @@ export async function submit(
     beginTurnOverflowContext(session, userTextOrBlocks, pendingCheckpoint?.generation, prep.effectiveMasterHistoricalMessages ?? undefined)
     const effectiveOnEvent = wrapOnEventForHeadlessPermissionAutoDeny({ session, onEvent })
     logicalTurnRun = this.runOneTurnWithRetry(
-      session, withAssistantTail(prep.runnerPayload, assistantTail), effectiveOnEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
+      session, inputs.withAssistantTail(prep.runnerPayload, assistantTail), effectiveOnEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
       opts?.replayLifecycle?.clientMessageId, opts?.dispatchContext, opts?.queueLifecycle, logicalTurnAbort.signal,
-      consumingModelSwitch ? [] : prep.contextOverflowRetryInputs.map(input => withAssistantTail(input, assistantTail)),
+      consumingModelSwitch ? [] : prep.contextOverflowRetryInputs.map(input => inputs.withAssistantTail(input, assistantTail)),
       opts?.automaticRetryState,
       consumingModelSwitch ? transition : undefined, opts?.grokExecutionDescriptor, historyGuard?.restore,
     )
@@ -1504,7 +1369,10 @@ export async function finishIdleUnderLock(
   recoveryDir: string = paths.home,
   mode: 'after_turn' | 'pre_expiry' = 'after_turn',
 ): Promise<'deferred' | void> {
-  return finishIdleUnderLockFlow(buildBoxIdleDeps(), session, source, recoveryDir, mode)
+  return finishIdleUnderLockFlow(
+    buildBoxIdleDeps({ refreshRunnerPromptPrivacy, clearRunnerPromptPrivacy }),
+    session, source, recoveryDir, mode,
+  )
 }
 
 export async function recordExternalTurn(

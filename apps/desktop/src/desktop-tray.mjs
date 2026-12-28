@@ -170,6 +170,7 @@ export function buildTrayMenuTemplate({
   onHide,
   onOpenRecentProject,
   onOpenPilot,
+  onStopComputer,
   onOpenSettings,
   onCheckUpdates,
   onInstallUpdate,
@@ -188,6 +189,7 @@ export function buildTrayMenuTemplate({
     },
   ]
   if (onOpenPilot) items.push({ label: '从简桌面助手', click: onOpenPilot })
+  if (onStopComputer) items.push({ label: '停止操作电脑', click: onStopComputer })
   if (
     Array.isArray(recentWorkspaces) &&
     recentWorkspaces.length > 0 &&
@@ -243,6 +245,7 @@ export function createDesktopTray({
   onHide,
   onOpenRecentProject,
   onOpenPilot,
+  onStopComputer,
   onOpenSettings,
   onCheckUpdates,
   onInstallUpdate,
@@ -266,6 +269,7 @@ export function createDesktopTray({
           onHide,
           onOpenRecentProject,
           onOpenPilot,
+          onStopComputer: state.computerActive ? onStopComputer : undefined,
           onOpenSettings,
           onCheckUpdates,
           onInstallUpdate,

@@ -17,7 +17,6 @@ async function dispatch(req: IncomingMessage, res: ServerResponse) {
   const invalid = () => new NativeFailure(400, '无效的原生插件请求。')
   if (url.pathname !== '/api/codex-native') throw invalid()
   const { workspace } = defaultPaths
-  if (writing) throw new NativeFailure(409, '正在变更插件，请稍后刷新。')
   if (req.method === 'GET') {
     if (keys.length === 1 && view === 'catalog') {
       return withCodexNativeRpc(workspace, rpc => readNativeCatalog(rpc, defaultPaths))
@@ -33,6 +32,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method !== 'POST' || keys.length ||
       !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) throw invalid()
+  if (writing) throw new NativeFailure(409, '正在变更插件，请稍后刷新。')
   const raw = await readBoundedJson(req, 4096, { fatalUtf8: true }).catch(() => { throw invalid() })
   const action = parseNativeAction(raw)
   if (writing) throw new NativeFailure(409, '正在变更插件，请稍后刷新。')

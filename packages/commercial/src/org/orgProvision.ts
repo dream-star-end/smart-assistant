@@ -23,7 +23,7 @@ import { createOrg } from "./orgs.js";
 import { recordOrgAuditEvent } from "./orgAudit.js";
 import { getOrgLedgerPort } from "../db/orgLedgerPort.js";
 import { grantOrgSubscriptionTx } from "./orgSubscriptions.js";
-import { enqueueAlert } from "../admin/alertOutbox.js";
+import { enqueueAlert } from "../db/alertEnqueue.js";
 import { EVENTS } from "../types/alertEvents.js";
 
 /**

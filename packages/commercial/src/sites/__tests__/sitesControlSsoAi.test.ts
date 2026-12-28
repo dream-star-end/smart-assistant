@@ -523,14 +523,19 @@ describe('Slice 2: Control-Plane Overhaul, Hardened SSO, Real Visitor AI Proxy, 
     )
   })
 
-  test('assertReadOnlySiteSql allows SELECT/WITH/EXPLAIN and blocks mutations, PRAGMA, multi-statements', () => {
+  test('assertReadOnlySiteSql allows SELECT/WITH/EXPLAIN and inspection PRAGMAs but blocks writes and multi-statements', () => {
     assert.equal(assertReadOnlySiteSql('  SELECT * FROM items LIMIT 10; '), 'SELECT * FROM items LIMIT 10')
     assert.equal(assertReadOnlySiteSql("SELECT 'DELETE FROM fake' AS note FROM items"), "SELECT 'DELETE FROM fake' AS note FROM items")
     assert.equal(assertReadOnlySiteSql('WITH cte AS (SELECT id FROM items) SELECT * FROM cte'), 'WITH cte AS (SELECT id FROM items) SELECT * FROM cte')
+    for (const query of ["SELECT REPLACE(name, 'a', 'b') FROM items", 'PRAGMA table_info(items)', 'PRAGMA user_version']) {
+      assert.equal(assertReadOnlySiteSql(query), query)
+    }
     assert.equal(assertReadOnlySiteSql('EXPLAIN QUERY PLAN SELECT * FROM items'), 'EXPLAIN QUERY PLAN SELECT * FROM items')
     for (const sql of [
       'DELETE FROM items', 'UPDATE items SET x = 1', 'INSERT INTO items VALUES (1)', 'DROP TABLE items',
-      'PRAGMA table_info(items)', 'ATTACH DATABASE "/tmp/x.db" AS x', 'SELECT 1; DROP TABLE items',
+      'PRAGMA "main".synchronous = OFF', 'PRAGMA "synchronous" = OFF',
+      'PRAGMA [synchronous] = OFF', 'PRAGMA [user_version] = 999',
+      'PRAGMA user_version=1', 'PRAGMA synchronous(OFF)', 'PRAGMA writable_schema', 'ATTACH DATABASE "/tmp/x.db" AS x', 'SELECT 1; DROP TABLE items',
       'WITH t AS (SELECT 1) DELETE FROM items', 'SELECT load_extension("evil")', '/* unterminated SELECT 1',
     ]) {
       assert.throws(() => assertReadOnlySiteSql(sql), SitesError, `should block: ${sql}`)

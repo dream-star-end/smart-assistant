@@ -6,7 +6,8 @@ import { assertResolvedIdentity, identityIsCurrent, type ResolvedIdentity } from
  * Moved verbatim out of App() (App.tsx) — FINDINGS §10, OCV5-472. App calls this hook at the
  * exact position the statements had, so React hook order and every value are unchanged.
  */
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { triggerDesktopShellAction } from "../lib/desktopClientEnv";
 import { findStopTarget } from "../lib/implicitFeedback";
 import { api } from "../lib/api";
 import type { FeedbackContext, CardCallbacks } from "../components/chat/cards";
@@ -236,6 +237,16 @@ export function useChatCardActions({
     fetchUserMessagePayload,
     peekUserMessagePayload,
   } = chat;
+  // Stop local input immediately on navigation, without cancelling unrelated
+  // background work, a cloud turn, or another PC's session.
+  const hereId = !demo && activeId && chat.execution?.sessionId === activeId &&
+    chat.execution.deviceId && chat.execution.deviceId === chat.execution.nativeLocal?.device_id
+    ? activeId : undefined;
+  const runningHere = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (runningHere.current && runningHere.current !== activeId) triggerDesktopShellAction("computer-stop");
+    runningHere.current = sending ? hereId : undefined;
+  }, [activeId, hereId, sending]);
   // 停止当前轮：demo 本地停回放；非 demo 发 inbound.control.stop 并本地收尾。
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); sendImplicitRatingRef, setBusy, setChatError, setStreamText, stopRef, stoppedTurnRef are App useState setter/useRef passed in, stable
   const stopTurnTarget = useCallback((expectedClientMessageId?: string, humanAssistance = false) => {
@@ -255,10 +266,14 @@ export function useChatCardActions({
       if (stopTarget) sendImplicitRatingRef.current?.(stopTarget, { reason: "中途打断" });
       // 本轮由用户主动打断 → 不做完成脉冲高亮（nudge effect 消费该标记后清）。
       stoppedTurnRef.current = true;
+      if (hereId && chatIsSending(activeId)) {
+        runningHere.current = undefined;
+        triggerDesktopShellAction("computer-stop");
+      }
       chatStop(activeId, expectedClientMessageId);
     }
     setChatError(null);
-  }, [demo, activeId, chatIsSending, chatGetSession, chatGetMessages, chatStop]);
+  }, [demo, activeId, hereId, chatIsSending, chatGetSession, chatGetMessages, chatStop]);
   // Keep event-facing callbacks argument-free (React may supply a click event).
   const stopTurn = useCallback(() => stopTurnTarget(), [stopTurnTarget]);
   // Helping with a browser step is not a negative rating. Only stop the turn we observed.

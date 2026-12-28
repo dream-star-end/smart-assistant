@@ -30,6 +30,8 @@ export type ToastTone = "success" | "error" | "info";
  * 只能自己去找哪里能重试。带 action 的 toast 让失败即可原地重试。
  */
 export type ToastOptions = {
+  /** 临时操作提示在操作完成或失效时提前收起。 */
+  signal?: AbortSignal;
   actionLabel?: string;
   onAction?: () => void;
   /** 追踪号。不进正文,收进「复制追踪号」按钮;message 尾部的「（追踪号 …）」会自动剥出来放这里。 */
@@ -70,6 +72,9 @@ export function splitTraceId(message: string): { text: string; traceId?: string 
 
 /** 轨道与顶栏下沿之间的间距(px)。 */
 const TOAST_GAP_PX = 8;
+// Do not force a document layout at header mount just to position an empty
+// rail. Isolated headers without a provider retain their existing behavior.
+const ToastRailVisible = createContext(true);
 
 /**
  * 顶栏把自己的实测下沿登记成 toast 轨道的顶距(--oc-toast-top),toast 就落在顶栏下面、不压住它。
@@ -77,13 +82,16 @@ const TOAST_GAP_PX = 8;
  * 由 ResizeObserver 跟上。卸载时撤掉,回落到 styles.css 的默认值。
  */
 export function useToastAnchor(ref: RefObject<HTMLElement | null>) {
+  const visible = useContext(ToastRailVisible);
   useLayoutEffect(() => {
+    if (!visible) return;
     const el = ref.current;
     if (!el) return;
     const root = document.documentElement;
     const publish = () => {
       const bottom = Math.ceil(el.getBoundingClientRect().bottom);
-      root.style.setProperty("--oc-toast-top", `${bottom + TOAST_GAP_PX}px`);
+      const top = `${bottom + TOAST_GAP_PX}px`;
+      if (root.style.getPropertyValue("--oc-toast-top") !== top) root.style.setProperty("--oc-toast-top", top);
     };
     publish();
     const ro = new ResizeObserver(publish);
@@ -92,7 +100,7 @@ export function useToastAnchor(ref: RefObject<HTMLElement | null>) {
       ro.disconnect();
       root.style.removeProperty("--oc-toast-top");
     };
-  }, [ref]);
+  }, [ref, visible]);
 }
 
 /** 「复制追踪号」。剪贴板不可用(非安全上下文)时把号码直接亮出来,反馈时仍然拿得到。 */
@@ -218,7 +226,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const toast = useCallback<ToastFn>(
     // tone 的默认值在体内取(而非默认参数):options 排在它后面,默认参数不能在必填/可选参数之前。
     (message, toneArg, options) => {
-      if (!message) return;
+      if (!message || options?.signal?.aborted) return;
       const split = splitTraceId(message);
       const traceId = options?.traceId ?? split.traceId;
       const tone = toneArg ?? "info";
@@ -262,13 +270,22 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       // 用户可点 X 关闭)。带动作的提示同理 —— 等着用户做决定的东西不能自己溜走。
       // 其余成功/信息类保持短暂自隐。
       if (autoDismiss) schedule(id);
+      options?.signal?.addEventListener("abort", () => dismiss(id), { once: true });
     },
-    [schedule],
+    [schedule, dismiss],
   );
+
+  useEffect(() => {
+    const onDownloadBlocked = (event: Event) => {
+      toast((event as CustomEvent).detail === "cancelled" ? "已取消下载" : "下载来源不受信任，已拦截下载");
+    };
+    window.addEventListener("clarvy:download-blocked", onDownloadBlocked);
+    return () => window.removeEventListener("clarvy:download-blocked", onDownloadBlocked);
+  }, [toast]);
 
   return (
     <ToastContext.Provider value={toast}>
-      {children}
+      <ToastRailVisible.Provider value={items.length > 0}>{children}</ToastRailVisible.Provider>
       {/* 顶部居中堆叠，pointer-events 仅落在卡片上，不挡下层交互。
           顶距走 --oc-toast-top:有顶栏时是顶栏实测下沿(useToastAnchor),否则取 styles.css 的默认值。
           不再写死 top-16(shell 审计 S-20),也不再自带安全区内边距(实测下沿已经包含)。 */}

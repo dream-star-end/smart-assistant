@@ -33,6 +33,20 @@ describe('studio format (OCV5-593)', () => {
     expect(budgetPercent('1', '0', '0')).toBe(0)
   })
 
+  test('OCV5-1681: quote errors are distinct from balance, input and login failures', () => {
+    for (const [code, reason] of [
+      ['FLOW_POOL_QUOTE_UNREADABLE', '未能读取'],
+      ['FLOW_POOL_QUOTE_OVER_CAP', '超过'],
+      ['FLOW_POOL_QUOTE_CHANGED', '发生变化'],
+    ] as const) {
+      const text = workflowFailureText(code + ': provider debug')
+      expect(text).toBe(workflowFailureText(code))
+      expect(text).toContain(reason)
+      expect(text).toContain('未提交生成')
+      expect(text).not.toMatch(/provider debug|余额不足|上传|登录|首尾帧/)
+    }
+  })
+
   test('OCV5-1590: pre-submit failures are not evidence of a bad model or a failed login', () => {
     const preflight = workflowFailureText('FLOW_POOL_PREFLIGHT: provider debug')
     expect(preflight).toContain('未提交生成')

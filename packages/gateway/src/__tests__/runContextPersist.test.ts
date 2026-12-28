@@ -15,6 +15,8 @@ process.env.OC_PROJECT_CONTEXT = '1'
 const { persistRunContextSnapshot, createRunContextDescriptor, webchatRunId, readProjectRunContextFile, adoptRunContext } =
   await import('../runContextPersist.js')
 const { getTaskboardDb } = await import('../taskboard/db/index.js')
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
 const { createProject } = await import('../taskboard/db/projects.js')
 const { createTicket } = await import('../taskboard/db/tickets.js')
 const { insertRun, getRun } = await import('../taskboard/db/runs.js')

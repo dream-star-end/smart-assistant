@@ -38,7 +38,16 @@ describe('action-parity-inventory (PR-0 mechanical gate)', () => {
       summary.bySurface.http_org >= 35,
       `expected http_org >= 35, got ${summary.bySurface.http_org}`,
     )
-    // The 53 universal operations are unchanged. Owner controls require personal services.
+    const directSelfService = currentInventory.entries.filter(entry =>
+      entry.sourceSurface === 'system_operation' && entry.owner === 'system-assistant' &&
+      entry.businessCapability === 'direct_writable')
+    assert.deepEqual(directSelfService.map(entry => entry.actionKey).sort(), [
+      'system_operation:notifications.mark-read', 'system_operation:notifications.read-all',
+      'system_operation:preferences.update', 'system_operation:projects.create',
+      'system_operation:projects.restore', 'system_operation:projects.update',
+      'system_operation:sessions.archive.update', 'system_operation:sessions.project.move',
+    ])
+    // Owner controls require personal services.
     const ownerOps = currentInventory.entries.filter(e => e.actionKey.startsWith('system_operation:admin.pools.flow-') ||
       e.actionKey === 'system_operation:admin.pools.antigravity-reverify')
     assert.deepEqual(ownerOps.map(e => [e.actionKey, e.businessCapability, e.businessHandler]).sort(), [

@@ -16,6 +16,7 @@
  * again, falling back to it (`reuseLastOnFailure`) instead of building a
  * prompt without the project.
  */
+import { persistRunContextSnapshot, type PersistRunContextInput } from './runContextPersist.js'
 import { usesLiveSettings } from './settings/sessionPolicy.js'
 import {
   containerOwnerSetting,
@@ -36,6 +37,7 @@ import {
   seedProjectInstructionsIfEmpty,
   type ProjectAsset,
   type ProjectContextSnapshot,
+  type SqlDb,
 } from '@openclaude/storage'
 import { type MasterRequest, readMasterStream } from './transport/masterRpc.js'
 
@@ -115,6 +117,14 @@ interface MasterBody {
  */
 const NEW_BOARD_WORKSPACE = { kind: 'isolated' } as const
 
+const loadProjectBoardDb = () => import('./taskboard/db/index.js')
+
+// Resolve the current handle on every live read, including after a board reopen.
+export async function projectPromptDb(): Promise<SqlDb> {
+  const { getTaskboardDb } = await loadProjectBoardDb()
+  return getTaskboardDb()
+}
+
 /**
  * The chat project reserved this work-project id in the master database; the
  * board lives in this container and is created here on first use. Only when
@@ -124,7 +134,7 @@ const NEW_BOARD_WORKSPACE = { kind: 'isolated' } as const
 async function ensureBoardForProject(boardProjectId: string, remote: MasterBody | null): Promise<boolean> {
   if (!remote?.name) return true
   try {
-    const { ensureProjectById, getTaskboardDb } = await import('./taskboard/db/index.js')
+    const { ensureProjectById, getTaskboardDb } = await loadProjectBoardDb()
     ensureProjectById(getTaskboardDb(), {
       id: boardProjectId,
       name: remote.name,
@@ -386,4 +396,24 @@ export async function resolveTurnProjectContext(
     }
   }
   return null
+}
+
+export type LaunchRunTarget = Pick<PersistRunContextInput, 'descriptor' | 'cwd' | 'cwdSource' | 'sessionRepoOverlay'>
+
+/** Persist the actual selected slot set, not a fresh projection reconstructed
+ * from the project's current state. The descriptor may be adopted between turns. */
+export function recordProjectRunContext(target: LaunchRunTarget, prompt: {
+  applied: PersistRunContextInput['applied']
+  contentSha256: string
+  frozenProjectContext?: PersistRunContextInput['frozen']
+}) {
+  return persistRunContextSnapshot({
+    descriptor: target.descriptor,
+    applied: prompt.applied,
+    promptContentSha256: prompt.contentSha256,
+    frozen: prompt.frozenProjectContext,
+    cwd: target.cwd,
+    cwdSource: target.cwdSource,
+    sessionRepoOverlay: target.sessionRepoOverlay,
+  })
 }

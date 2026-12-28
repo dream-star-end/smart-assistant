@@ -29,6 +29,8 @@ import {
   startSubscriptionRolloverSweeper,
   type SubscriptionRolloverHandle,
 } from "../billing/subscriptionRolloverSweeper.js";
+import { rolloverExpiredOrgSubscriptions } from "../org/orgSubscriptions.js";
+import { sweepOrgLowBalance } from "../org/orgLowBalance.js";
 import type { CommercialConfig } from "../config.js";
 import {
   isProviderHealthDisabled,
@@ -409,6 +411,38 @@ export function startCodexFanoutAndDriftReconciler(args: {
   return undefined;
 }
 
+/** Register the subscription and account maintenance jobs in their original
+ * order; the org sweep runs only in the subscription owner's tick. */
+function startAccountMaintenance(args: {
+  env: NodeJS.ProcessEnv;
+  controlPlaneEnabled: boolean;
+  runtimeChannel: string;
+  scheduler: AccountScheduler;
+  trackScheduler: TrackSchedulerFn;
+}) {
+  const { env, controlPlaneEnabled, runtimeChannel, scheduler, trackScheduler } = args;
+  let subscriptionRolloverSweeper: SubscriptionRolloverHandle | undefined;
+  if ((controlPlaneEnabled || runtimeChannel === "v5") && env.COMMERCIAL_SUBSCRIPTION_ROLLOVER_DISABLED !== "1") {
+    const intervalMs = parseInterval(env.COMMERCIAL_SUBSCRIPTION_ROLLOVER_INTERVAL_MS, 1000, 300_000);
+    subscriptionRolloverSweeper = trackScheduler(
+      "subscriptionRollover",
+      "v5-owned",
+      startSubscriptionRolloverSweeper({
+        intervalMs,
+        orgRolloverFn: rolloverExpiredOrgSubscriptions,
+        lowBalanceFn: () => sweepOrgLowBalance(),
+      }),
+    );
+  }
+
+  let accountSlotReaper: SlotReaperHandle | undefined;
+  if (env.COMMERCIAL_ACCOUNT_SLOT_REAPER_DISABLED !== "1") {
+    const intervalMs = parseInterval(env.COMMERCIAL_ACCOUNT_SLOT_REAPER_INTERVAL_MS, 1000, 60_000);
+    accountSlotReaper = trackScheduler("accountSlotReaper", "local", startAccountSlotReaper({ scheduler, intervalMs }));
+  }
+  return { subscriptionRolloverSweeper, accountSlotReaper };
+}
+
 export function startEagerDomainSchedulers(args: {
   scienceBroadcast?: (uid: bigint, payload: unknown) => void;
   env: NodeJS.ProcessEnv;
@@ -444,21 +478,9 @@ export function startEagerDomainSchedulers(args: {
     );
   }
 
-  let subscriptionRolloverSweeper: SubscriptionRolloverHandle | undefined;
-  if ((controlPlaneEnabled || runtimeChannel === "v5") && env.COMMERCIAL_SUBSCRIPTION_ROLLOVER_DISABLED !== "1") {
-    const intervalMs = parseInterval(env.COMMERCIAL_SUBSCRIPTION_ROLLOVER_INTERVAL_MS, 1000, 300_000);
-    subscriptionRolloverSweeper = trackScheduler(
-      "subscriptionRollover",
-      "v5-owned",
-      startSubscriptionRolloverSweeper({ intervalMs }),
-    );
-  }
-
-  let accountSlotReaper: SlotReaperHandle | undefined;
-  if (env.COMMERCIAL_ACCOUNT_SLOT_REAPER_DISABLED !== "1") {
-    const intervalMs = parseInterval(env.COMMERCIAL_ACCOUNT_SLOT_REAPER_INTERVAL_MS, 1000, 60_000);
-    accountSlotReaper = trackScheduler("accountSlotReaper", "local", startAccountSlotReaper({ scheduler, intervalMs }));
-  }
+  const { subscriptionRolloverSweeper, accountSlotReaper } = startAccountMaintenance({
+    env, controlPlaneEnabled, runtimeChannel, scheduler, trackScheduler,
+  });
 
   let researchJobScheduler: ResearchJobSchedulerHandle | undefined;
   if ((controlPlaneEnabled || runtimeChannel === "v5") && env.COMMERCIAL_RESEARCH_JOBS_DISABLED !== "1") {

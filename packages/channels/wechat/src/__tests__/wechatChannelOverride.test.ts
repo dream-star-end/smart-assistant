@@ -21,11 +21,22 @@ import { describe, it } from 'node:test'
 import type { WechatBinding } from '@openclaude/storage'
 import {
   routeWechatInbound,
+  splitText,
   type WechatInboundOverrideEvent,
   type WechatInboundRouterDeps,
   extractIlinkItemTypes,
 } from '../manager.js'
 import type { InboundEvent } from '../worker.js'
+
+it('splits on lines then whitespace without dropping text or bisecting emoji', () => {
+  assert.deepEqual(splitText('line1\nx yyy', 8), ['line1\n', 'x yyy'])
+  assert.deepEqual(splitText('hello there', 8), ['hello ', 'there'])
+  assert.deepEqual(splitText('abc😀xyz', 4), ['abc', '😀xy', 'z'])
+  const text = `${'中'.repeat(1799)}😀结束`
+  const parts = splitText(text, 1800)
+  assert.equal(parts.join(''), text)
+  assert.ok(parts.every(part => part.length <= 1800 && !/\p{Surrogate}/u.test(part)))
+})
 
 const NOW = 1_700_000_000_000
 

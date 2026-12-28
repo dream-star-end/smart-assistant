@@ -582,6 +582,25 @@ describe("ROW_GAP_PX alignment, live height cache sync, and spacer lockout recov
     expect(chosen.end).toBeGreaterThan(80);
   });
 
+  test("a boxless spacer cannot mask an actual opposite-side gap after switching", () => {
+    const scroller = document.createElement("div");
+    Object.defineProperty(scroller, "clientHeight", { value: 600 });
+    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+    const root = document.createElement("div");
+    const top = document.createElement("div");
+    const bottom = document.createElement("div");
+    top.dataset.testid = "timeline-paint-spacer-top";
+    bottom.dataset.testid = "timeline-paint-spacer-bottom";
+    top.style.height = bottom.style.height = "12000px";
+    root.append(top, bottom);
+    expect(checkDomPaintCoverage(scroller, root).desynced).toBe(false);
+    bottom.getBoundingClientRect = () => new DOMRect(0, -4000, 800, 12000);
+    expect(checkDomPaintCoverage(scroller, root).reason).toBe("bottom_spacer_in_viewport");
+    // A measured width still allows the CSS-height fallback.
+    top.getBoundingClientRect = () => new DOMRect(0, -600, 800, 0);
+    expect(checkDomPaintCoverage(scroller, root).reason).toBe("top_spacer_in_viewport");
+  });
+
   test("checkDomPaintCoverage + computeSpacerRecoveryRange break lockout even when an offscreen row stays stale in cache", () => {
     const count = 160;
     const ids = keys(count);

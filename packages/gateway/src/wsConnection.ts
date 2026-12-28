@@ -9,7 +9,7 @@
  * `_consumeFrameAuthority`, `handleControlSessionCompactFrame`).
  */
 import type { IncomingMessage } from 'node:http'
-import { getUserError, isClientMessageId, SESSION_COMPACT_IN_PROGRESS, takeSystemHelpBootstrap, withUserError } from '@openclaude/protocol'
+import { getUserError, isClientMessageId, SESSION_COMPACT_IN_PROGRESS, takeSystemHelpBootstrap, type TurnErrorCode, withUserError } from '@openclaude/protocol'
 import { isReservedToolBrokerFrame, isToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
 import { WebSocket } from 'ws'
 import { outboundRingSizeBytes } from './metrics.js'
@@ -53,6 +53,34 @@ import {
   isWsInboundHelloFrame,
   isWsPingFrame,
 } from './wsHandshake.js'
+
+// Preserve the admission reason separately: OutboundError.code is the shared
+// TurnErrorCode enum, not the (larger) HTTP/admission error catalog.
+const admissionErrors = new Map<string, TurnErrorCode>([
+  [SESSION_COMPACT_IN_PROGRESS, 'session_compact_in_progress'],
+  ['SYSTEM_INTERRUPT', 'system_interrupt'],
+  ['DURABLE_DISPATCH_UNAVAILABLE', 'durable_dispatch_unavailable'],
+  ['RUNTIME_RECYCLE_DRAINING', 'admission_restart_unexecuted'],
+  ['MODEL_SWITCH_IN_PROGRESS', 'model_config_changed_retry_turn'],
+  ['MODEL_SWITCH_EXPIRED', 'model_not_available'],
+  ['COMPAT_CONFIG_CONFLICT', 'model_config_changed_retry_turn'],
+  ['CODEX_PERSISTENT_UNAVAILABLE', 'model_not_available'],
+  ['CC5_BACKEND_SCOPE_CHANGED', 'new_session_required'],
+])
+
+function admissionRefusal(err: unknown) {
+  // Older submitters throw Error(CODE) or Error(CODE: diagnostic). Never
+  // surface the suffix, and never infer a refusal from arbitrary prose.
+  const reason = isRecord(err) && err.code !== undefined ? err.code
+    : err instanceof Error ? err.message.split(':', 1)[0] : undefined
+  if (typeof reason !== 'string') return
+  const code = admissionErrors.get(reason)
+  if (!code) return
+  const notice = reason === 'MODEL_SWITCH_IN_PROGRESS' || reason === 'MODEL_SWITCH_EXPIRED'
+    ? getUserError(reason) : getUserError(code)
+  const retryable = notice.retryable || reason === 'MODEL_SWITCH_IN_PROGRESS'
+  return { code, message: notice.message, admissionCode: reason, userError: { ...notice, retryable } }
+}
 
 export type { AutoResumeFromHelloPeers, DeliverOut, HandleStopFrame, WsConnectionHost }
 export {
@@ -294,9 +322,7 @@ export function handleWsConnection(
       }
     } catch (err: unknown) {
       // Only structured, known pre-start rejections are safe to publish.
-      const reason = inboundMessageFrame && isRecord(err) ? err.code : undefined
-      const refusal = reason === SESSION_COMPACT_IN_PROGRESS || reason === 'SYSTEM_INTERRUPT' ||
-        reason === 'DURABLE_DISPATCH_UNAVAILABLE' ? getUserError(reason) : undefined
+      const refusal = inboundMessageFrame ? admissionRefusal(err) : undefined
       if (refusal) this.log.info('ws-message admission interrupted', { code: refusal.code })
       else this.log.error('ws-message unhandled error', undefined, err)
       const message = refusal?.message ?? '服务内部错误，请稍后重试'
@@ -317,24 +343,26 @@ export function handleWsConnection(
           const sessionKey = `agent:${agentId}:${channel}:${peerKind}:${peerId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
           if (!this._outboundRing?.isTurnFenced?.(sessionKey, clientMessageId)) {
             ws.send(
-              JSON.stringify(
-                withUserError({
-                  type: 'outbound.error',
-                  sessionKey,
-                  channel,
-                  peer: { id: peerId, kind: peerKind },
-                  clientMessageId,
-                  code: refusal?.code ?? 'internal_error',
-                  recoveryDisposition: 'terminal',
-                  message,
-                  isFinal: false,
-                }),
-              ),
+              JSON.stringify({
+                type: 'outbound.error',
+                sessionKey,
+                channel,
+                peer: { id: peerId, kind: peerKind },
+                clientMessageId,
+                code: refusal?.code ?? 'internal_error',
+                ...(refusal ? { admissionCode: refusal.admissionCode } : {}),
+                userError: refusal?.userError ?? getUserError('internal_error'),
+                recoveryDisposition: refusal?.userError.retryable ? 'retryable' : 'terminal',
+                message,
+                isFinal: false,
+              }),
             )
           }
         } else {
           ws.send(
-            JSON.stringify(withUserError({ type: 'error', error: message, ...(refusal ? { code: refusal.code } : {}) })),
+            JSON.stringify(refusal
+              ? { type: 'error', error: message, code: refusal.code, admissionCode: refusal.admissionCode, userError: refusal.userError }
+              : withUserError({ type: 'error', error: message })),
           )
         }
       } catch {

@@ -10,9 +10,8 @@ import { callbackUserId } from './settings/containerRuntime.js'
 import { managedCallback, type AssistantCallbackDelivery } from './assistant/callbackDelivery.js'
 import type { AssistantCallbackInbox } from './assistant/callbackInbox.js'
 import { isAssistantOrchestratorSession } from './assistant/orchestratorGuard.js'
-import { clientSessionIsActive } from './routes/clientSessions.js'
 import { isDelegateTerminalState } from '@openclaude/protocol'
-import { appendServerAuthoredMessage } from '@openclaude/storage'
+import { appendServerAuthoredMessage, clientSessionIsActive, getTurnDispatchByLogicalKey } from '@openclaude/storage'
 import { parseOriginWebchatSessionKey } from './contracts/originWebchatSession.js'
 import { ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE, type CronOriginFireResult } from './originInjectBackoff.js'
 import {
@@ -58,7 +57,7 @@ import { isFlagOffJobOwnedOriginInject } from './delegateCallbackOwner.js'
 import { dispatchJobTerminalNotify, retryPendingNotifies } from './delegateNotifyDispatch.js'
 import { parseParentEngine } from './contracts/callbackPolicy.js'
 import { delegateCallbackMessageId, persistDelegateJobSnapshots } from './delegateCompleter.js'
-import { getTurnDispatchState, normalizeDispatchUserId } from './turnDispatchInbox.js'
+import { normalizeDispatchUserId } from './contracts/routeDispatchFrames.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import type { RunDelegateInput } from './delegatePolicy.js'
 
@@ -1010,11 +1009,9 @@ export async function _sendToAgentCallbackTurnAlreadyQueued(
     | undefined
   if (live?._currentDispatch?.clientMessageId === args.clientMessageId) return true
   try {
-    const row = await getTurnDispatchState({
-      userId: normalizeDispatchUserId(args.userId),
-      sessionId: args.sessionId,
-      clientMessageId: args.clientMessageId,
-    })
+    const row = await getTurnDispatchByLogicalKey(
+      normalizeDispatchUserId(args.userId), args.sessionId, args.clientMessageId,
+    )
     if (!row) return false
     return row.state !== 'rejected'
   } catch {

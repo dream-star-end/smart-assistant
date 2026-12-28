@@ -8,7 +8,7 @@ import {
   type LiveFrameInput,
   type LiveUnitState,
 } from "@openclaude/protocol";
-import { liveUnitCheckpointEvents } from "../admin/metrics.js";
+import { liveUnitCheckpointEvents } from "../observability/counter.js";
 
 export const LIVE_UNIT_CHECKPOINT_DEBOUNCE_MS = 200;
 export const LIVE_UNIT_CHECKPOINT_DEBOUNCE_FRAMES = 50;

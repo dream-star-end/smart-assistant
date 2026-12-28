@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { hasTrustedConnectorReview } from '../../../plugins/contracts/verification.js'
-import { compilePluginBlueprint } from '../../../marketplace/pluginBlueprint.js'
-import { prepareConnectorPublish } from '../../../marketplace/publishConnectorPipeline.js'
+import { compilePluginBlueprint } from '../pluginBlueprint.js'
+import { prepareConnectorPublish } from '../publishConnectorPipeline.js'
 import type { DnsResolver } from '../../outboundPolicy.js'
 import {
   OpenApiImportError,

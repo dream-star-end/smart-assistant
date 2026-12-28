@@ -1,6 +1,6 @@
 import { automaticRetryStatus, type SessionSnapshot, type TurnTokenUsageSnapshot } from '@openclaude/protocol'
 import type { Pool, PoolClient } from 'pg'
-import { readDispatchSettledCredits } from '../billing/dispatchSettledCredits.js'
+import { readDispatchSettledCredits } from './settledCredits.js'
 import {
   HELLO_PENDING_PERMISSION_MAX_SESSIONS,
   HELLO_PENDING_PERMISSION_MAX_TOTAL_ROWS,

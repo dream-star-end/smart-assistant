@@ -8,8 +8,9 @@
  * `BrokerBashJobManager` (S1 active/finished capacity separation), `ToolBrokerServer`,
  * bridge WS `ContainerLinkToolBrokerHost`, Antigravity/CCB/Cursor hook providers, and Gate 4 approval.
  */
+import { registerAntigravityLocalToolCheck } from './engine/antigravityBrokerHook.js'
 import { assistantInvokeDenial, assistantToolDenial } from './assistant/orchestratorGuard.js'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
   computeSchemaFilteredArgsSha256, computeToolIdempotencyKey,
@@ -263,8 +264,8 @@ export class GatewayToolBrokerRuntime {
   }
 
   loadAuthoritativeActionPolicy(): LoadedActionPolicy {
-    if (this.explicitLoadedActionPolicy) return this.explicitLoadedActionPolicy
-    return loadActionPolicy(this.actionPolicyPath ? { policyPath: this.actionPolicyPath } : undefined)
+    // Keep disk-backed policies hot-reloadable; only loadActionPolicy caches by file identity.
+    return this.explicitLoadedActionPolicy ?? loadActionPolicy({ policyPath: this.actionPolicyPath })
   }
 
   get activeTurnKeepaliveCount(): number { return this.turnKeepalives.activeCount }
@@ -286,7 +287,7 @@ export class GatewayToolBrokerRuntime {
 
   registerAsAntigravityHookProvider(): () => void {
     this.unregisterAntigravityHook?.()
-    this.unregisterAntigravityHook = registerRuntimeAntigravityHookProvider({
+    const unregister = registerRuntimeAntigravityHookProvider({
       turnTokens: this.turnTokens,
       turnRuntimeEnv: this.turnRuntimeEnv,
       turnKeepalives: this.turnKeepalives,
@@ -295,6 +296,19 @@ export class GatewayToolBrokerRuntime {
       issueTurnMcpToken: (input) => this.issueTurnMcpToken(input),
       renewActiveTurnToken: (tokenId) => this.renewActiveTurnToken(tokenId),
     })
+    const unregisterCheck = registerAntigravityLocalToolCheck((sessionKey) => {
+      const policy = this.sessionLeases.getBaselinePolicy(sessionKey)
+      const mode = this.effectiveSessionMode(sessionKey, 'normal')
+      const action = this.loadAuthoritativeActionPolicy()
+      const localToolsAllowed = mode === 'normal' && !policy.allowedTools.length && !policy.deniedTools?.length &&
+        policy.allowNetworkEgress && policy.allowWorkspaceWrite && policy.allowSubprocessSpawn &&
+        policy.maxToolCallsPerTurn === undefined && !this.explicitLoadedActionPolicy && action.source === 'default'
+      const policyFingerprint = createHash('sha256').update(JSON.stringify([
+        mode, policy, action.source, action.source === 'file' || this.explicitLoadedActionPolicy ? action.policy : null,
+      ])).digest('hex')
+      return { localToolsAllowed, policyFingerprint }
+    })
+    this.unregisterAntigravityHook = () => { unregisterCheck(); unregister() }
     return () => { this.unregisterAntigravityHook?.(); this.unregisterAntigravityHook = null }
   }
 

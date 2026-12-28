@@ -24,11 +24,8 @@ import {
   searchClientSessions,
   upsertClientSession,
 } from '@openclaude/storage'
-import { cancelSingleDelegateJob } from '../delegateCancel.js'
-import { handleInflightDelegatesRequest } from '../delegateInflightSurface.js'
-import { isDelegateInflightSurfaceEffective } from '../gatewayRuntimeSettings.js'
+import { bindClientBackgroundWork } from '../delegateSessionWork.js'
 import { attachPermissionSnapshotIfMissing, parsePermissionLookupQuery } from '../contracts/permissionProjection.js'
-import { cancelSessionBgCommand, listSessionBgCommands } from '../sessionBgCommands.js'
 import { isPatrolSessionKey } from '../contracts/patrolSessionKey.js'
 import { handleChatProjectsHttp } from './chatProjects.js'
 import * as archiveRoutes from './clientSessionsArchive.js'
@@ -204,6 +201,8 @@ function handleTimelineRoute(
   return true
 }
 
+const clientWork = bindClientBackgroundWork(clientSessionIsActive)
+
 function dispatchSessionRuntimeRoutes(
   io: ClientSessionsHttpIo,
   req: IncomingMessage,
@@ -214,17 +213,15 @@ function dispatchSessionRuntimeRoutes(
   if (inflightDelegatesMatch) {
     const sessId = inflightDelegatesMatch[1]!
     const userId = io.getUserId(req)
-    const enabled = isDelegateInflightSurfaceEffective()
-    handleInflightDelegatesRequest({
+    const enabled = clientWork.isDelegateInflightSurfaceEffective()
+    clientWork.handleInflightDelegatesRequest({
       method: req.method ?? 'GET',
       sessionId: sessId,
       userId,
       enabled,
       searchParams: url.searchParams,
       loadSession: async (id, uid) => ((await clientSessionIsActive(id, uid)) ? { id, userId: uid } : null),
-      store: enabled ? io.ensureDelegateInflightSurface() : null,
-      overlayJobs: () => io.delegateJobs()?.listNonTerminal() ?? [],
-      resolveJob: (jobId) => io.delegateJobs()?.snapshotOf(jobId),
+      ...clientWork.clientSources(io, enabled),
     })
       .then((result) => io.sendJson(res, result.status, result.body))
       .catch((error: unknown) => io.sendSessionReadFailure(res, error, sessId, 'inflight delegates read failed'))
@@ -232,27 +229,19 @@ function dispatchSessionRuntimeRoutes(
   }
   const delegateCancelMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/inflight-delegates\/([^/]{1,180})\/cancel$/)
   if (delegateCancelMatch) {
-    return crudRoutes.handleSessionDelegateCancelRoute(io, req, res, delegateCancelMatch[1]!, delegateCancelMatch[2]!, {
-      isSessionActive: clientSessionIsActive, cancelSingleDelegateJob,
-    })
+    return crudRoutes.handleSessionDelegateCancelRoute(io, req, res, delegateCancelMatch[1]!, delegateCancelMatch[2]!, clientWork)
   }
   const bgCommandsMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/bg-commands$/)
   if (bgCommandsMatch) {
-    return crudRoutes.handleSessionBgCommandsRoute(io, req, res, bgCommandsMatch[1]!, {
-      isSessionActive: clientSessionIsActive, listSessionBgCommands,
-    })
+    return crudRoutes.handleSessionBgCommandsRoute(io, req, res, bgCommandsMatch[1]!, clientWork)
   }
   const bgCommandCancelMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/bg-commands\/([^/]{1,128})\/cancel$/)
   if (bgCommandCancelMatch) {
-    return crudRoutes.handleSessionBgCommandCancelRoute(io, req, res, bgCommandCancelMatch[1]!, bgCommandCancelMatch[2]!, {
-      isSessionActive: clientSessionIsActive, cancelSessionBgCommand,
-    })
+    return crudRoutes.handleSessionBgCommandCancelRoute(io, req, res, bgCommandCancelMatch[1]!, bgCommandCancelMatch[2]!, clientWork)
   }
   const backgroundTasksMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/background-tasks$/)
   if (backgroundTasksMatch) {
-    return crudRoutes.handleSessionBackgroundTasksRoute(io, req, res, url, backgroundTasksMatch[1]!, {
-      isSessionActive: clientSessionIsActive, isDelegateInflightSurfaceEffective, handleInflightDelegatesRequest, listSessionBgCommands,
-    })
+    return crudRoutes.handleSessionBackgroundTasksRoute(io, req, res, url, backgroundTasksMatch[1]!, clientWork)
   }
   const sessionReadMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/read$/)
   if (sessionReadMatch) {

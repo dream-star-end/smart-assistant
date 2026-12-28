@@ -183,6 +183,7 @@ export const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] =
   l0AnchorSpec('OC_DESKTOP_MAC_ARM64_SIZE', 'Infra/Boot', 'interface-http', 'File size in bytes for advertised macOS arm64 desktop installer', 'T0'),
   l0AnchorSpec('OC_DESKTOP_MAC_X64_SHA256', 'Infra/Boot', 'interface-http', 'SHA-256 checksum for advertised macOS x64 desktop installer', 'T0'),
   l0AnchorSpec('OC_DESKTOP_MAC_X64_SIZE', 'Infra/Boot', 'interface-http', 'File size in bytes for advertised macOS x64 desktop installer', 'T0'),
+  l0AnchorSpec('OC_DESKTOP_COMPUTER_USE', 'Container/Sandbox/RemotePool', 'identity', 'Desktop Gateway capability marker issued by Electron only when the private Computer parent port is attached', 'T1'),
   l0AnchorSpec('OPENCLAUDE_DESKTOP_EXEC_ENV', 'Container/Sandbox/RemotePool', 'identity', 'Desktop local execution environment marker for remote-pool-only gateway runtime', 'T1'),
   l0AnchorSpec('OPENCLAUDE_REMOTE_RELAY_URL', 'Container/Sandbox/RemotePool', 'interface-http', 'Master HTTPS remote-relay proxy base URL for desktop remote-pool lanes', 'T2'),
   l0AnchorSpec('OPENCLAUDE_GIT_BASH', 'Container/Sandbox/RemotePool', 'app-container', 'Optional explicit Windows Git Bash executable path for desktop Node toolhost', 'T1'),

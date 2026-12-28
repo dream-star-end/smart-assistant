@@ -646,7 +646,7 @@ export function DesktopDevicesSection({
               {deviceLimit && <p className="text-caption text-muted">最多绑定 {deviceLimit} 台，还可添加 {deviceLimit - devices.length} 台。</p>}
               <ol className="list-decimal space-y-1.5 pl-5 text-caption leading-relaxed text-muted">
                 <li>在目标电脑安装并打开{BRAND.name}桌面版，登录同一账号。</li>
-                <li>在目标电脑的「设置 → 我的电脑」添加文件夹，确认本机已就绪。</li>
+                <li>在目标电脑的「设置 → 我的电脑」按提示启用，确认本机已就绪。</li>
                 <li>如需从其他设备使用它，在目标电脑开启「允许同账号跨设备访问」。</li>
               </ol>
               {!env.isDesktopApp && (

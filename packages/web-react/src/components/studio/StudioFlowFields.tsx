@@ -19,6 +19,7 @@ import { shotLabel } from '../../lib/studio/model'
 import type {
   ProviderInfo,
   ProviderModel,
+  ProviderModelPricing,
   ProvidersView,
   StudioProject,
   StudioShot,
@@ -204,6 +205,19 @@ export function durationSpecFor(model: ProviderModel | null, endFrame = false): 
   return { min, max, defaultSec }
 }
 
+// Share the split between the amount submitted and the formula shown next to the slider.
+function durationCharges(
+  pricing: Extract<ProviderModelPricing, { mode: 'per_second' }>,
+  seconds: number,
+) {
+  const extra = pricing.additionalRate
+  if (!extra || seconds <= extra.afterSec) return [{ seconds, rate: pricing.creditsPerSec }]
+  return [
+    { seconds: extra.afterSec, rate: pricing.creditsPerSec },
+    { seconds: seconds - extra.afterSec, rate: extra.creditsPerSec },
+  ]
+}
+
 export function computeMaxCredits(
   kind: 'image' | 'video',
   model: ProviderModel | null,
@@ -218,7 +232,8 @@ export function computeMaxCredits(
   }
   if (pricing.mode === 'per_second') {
     const spec = durationSpecFor(model)
-    return clampInt(durationSec, spec.min, spec.max) * pricing.creditsPerSec
+    return durationCharges(pricing, clampInt(durationSec, spec.min, spec.max))
+      .reduce((total, { seconds, rate }) => total + seconds * rate, 0)
   }
   if (pricing.mode === 'quote') return pricing.maxCredits
   if (pricing.mode === 'fixed') return pricing.credits
@@ -425,7 +440,9 @@ export function DurationField(props: {
   const pricing = model?.pricing
   const note =
     pricing?.mode === 'per_second' && maxCredits !== null
-      ? `${durationSec} 秒 × ${formatCredits(pricing.creditsPerSec)} = ${formatCredits(maxCredits)} 积分`
+      ? durationCharges(pricing, durationSec)
+          .map(({ seconds, rate }) => `${seconds} 秒 × ${formatCredits(rate)}`)
+          .join(' + ') + ` = ${formatCredits(maxCredits)} 积分`
       : pricing?.mode === 'quote' && maxCredits !== null
         ? `报价上限 ≤${formatCredits(maxCredits)} 积分`
         : `${durationSec} 秒`

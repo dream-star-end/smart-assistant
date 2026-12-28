@@ -1,4 +1,6 @@
 /** Recovery, notifier and retry wiring for a gateway’s persisted delegate jobs. */
+import { formatJobTerminalMarkdown as formatTerminal } from './terminalMarkdown.js'
+import { injectPayloadFromJobTerminal as terminalPayload } from './contracts/callbackPolicy.js'
 import type { GatewayLifecycleHost } from './gatewayLifecycle.js'
 import { getClientSession } from '@openclaude/storage'
 import { delegateNotifyTotal, delegateNotifyLatencyMs } from './metrics.js'
@@ -23,8 +25,10 @@ import { delegateCallbackMessageId, restoreDelegateJobSnapshots } from './delega
 import { handedOffDelegateRetryDelay, retryHandedOffDelegateNotifies } from './delegateWaitHandoff.js'
 
 const ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE = 'ORIGIN_MESSAGE_PREVIOUSLY_FAILED'
-type TerminalAdapter = Pick<typeof import('./jobTerminal.js'),
-  'formatJobTerminalMarkdown' | 'injectPayloadFromJobTerminal'>
+const defaultTerminal = {
+  formatJobTerminalMarkdown: formatTerminal,
+  injectPayloadFromJobTerminal: terminalPayload,
+}
 
 /**
  * Reconcile persisted delegate state on gateway boot.
@@ -79,7 +83,7 @@ type NotifierHost = Pick<GatewayLifecycleHost,
 
 export function ensureEngineNotifier(
   this: NotifierHost,
-  { formatJobTerminalMarkdown, injectPayloadFromJobTerminal }: TerminalAdapter,
+  { formatJobTerminalMarkdown, injectPayloadFromJobTerminal } = defaultTerminal,
 ): DefaultEngineNotifier | undefined {
   if (!isDelegateNotifierEffective()) return undefined
   if (this._engineNotifier) return this._engineNotifier

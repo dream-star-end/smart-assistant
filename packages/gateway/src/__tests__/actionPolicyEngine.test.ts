@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -103,6 +103,20 @@ describe('actionPolicyEngine — default policy, compound commands & strict YAML
       { loaded },
     )
     assert.equal(pubAndWipe.tier, 'deny')
+  })
+
+  it('isolates cached snapshots and invalidates a policy on disk changes', () => {
+    const policyPath = join(TEST_HOME, 'cached.yaml')
+    writeFileSync(policyPath, 'version: 1\nrules: []\n')
+    utimesSync(policyPath, 1, 1)
+    const first = loadActionPolicy({ policyPath })
+    assert.equal(first.source, 'file')
+    first.warnings.push('mutated')
+    assert.deepEqual(loadActionPolicy({ policyPath }).warnings, [])
+    writeFileSync(policyPath, 'version: 1\nrules: {}\n')
+    assert.equal(loadActionPolicy({ policyPath }).source, 'invalid')
+    writeFileSync(policyPath, '')
+    assert.equal(loadActionPolicy({ policyPath }).ok, false)
   })
 
   it('loads custom target-restricted YAML rules and fails closed on empty/broken/unknown-key configs', async () => {

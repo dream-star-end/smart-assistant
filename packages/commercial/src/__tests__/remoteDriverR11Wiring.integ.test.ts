@@ -341,9 +341,9 @@ test('Group 1: applyRemoteNodeProbeResult isolates v4 profiles and countEligible
     codexV4Id,
   ])
   assert.equal(await countEligibleEnabledRemoteOffers(CODEX_CANONICAL, pool), 0)
-  // 2) Stale probe (> 10 min) -> 0 even when execution_ready=TRUE
+  // 2) Stale probe (> 30 min) -> 0 even when execution_ready=TRUE
   await pool.query(
-    `UPDATE remote_agent_profiles SET execution_ready = TRUE, last_probe_ok_at = NOW() - INTERVAL '15 minutes' WHERE id = $1`,
+    `UPDATE remote_agent_profiles SET execution_ready = TRUE, last_probe_ok_at = NOW() - INTERVAL '31 minutes' WHERE id = $1`,
     [codexV4Id],
   )
   assert.equal(await countEligibleEnabledRemoteOffers(CODEX_CANONICAL, pool), 0)

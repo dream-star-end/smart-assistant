@@ -48,7 +48,6 @@ import type { ExpertTeamPreset } from "./lib/expertCatalog";
 import { apiErrorMessage } from "./lib/api";
 import type { RepoBindErrorWire, RepoStatusWire } from "./lib/chat/frames";
 import { imageByteCache } from "./lib/chat/imageBytes";
-import { teardownComposerDrafts } from "./lib/composerDraft";
 import type { ImplicitTarget } from "./lib/implicitFeedback";
 import { effectiveEffortModelId, effortForModel, sessionServiceTierFor } from "./lib/modelPreferences";
 import { projectChipsBoardId } from "./lib/projectChips";
@@ -63,6 +62,7 @@ import type { ChatProject, Message, ToolCard } from "./lib/types";
 /** Account, route and session state shared by the live controllers and the view. */
 export function useWorkspaceSession({
   authState,
+  initialSessionList,
   themeState,
   view,
   setView,
@@ -164,7 +164,6 @@ export function useWorkspaceSession({
     onClearAuth: () => {
       catalog.clearModelCatalog();
       clearDesktopExecutionEnvStore();
-      teardownComposerDrafts(user?.id);
       clearAssistantReturnTarget(user?.id);
       resetComposerAttachmentCache();
       imageByteCache.clear({ clearPersistent: true });
@@ -248,6 +247,7 @@ export function useWorkspaceSession({
   }, []);
 
   const sessionList = useSessionList({
+    initialSessionList,
     demo, auth, authSession: authRef.current, user, agentId: agent.id, sockRef, confirmDialog, promptText,
     clearChatError: () => setChatError(null),
     onDemoSelect: (id) => {

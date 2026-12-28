@@ -21,8 +21,12 @@ import { supportsLiteratureSkillSlot } from './engine/engineAdapter.js'
 import { createLogger } from './logger.js'
 import {
   SPAWN_REUSE_TURN_READ_MS,
+  type LaunchRunTarget,
+  projectPromptDb,
+  recordProjectRunContext,
   resolveTurnProjectContext,
 } from './projectContextRuntime.js'
+import { selectLaunchPrompt, type LaunchSelection } from './promptLaunchSelection.js'
 import { promptContentMetrics } from './promptContentMetrics.js'
 import { buildEnvSlot } from './promptEnvProbe.js'
 import { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
@@ -248,13 +252,7 @@ export function buildProjectAssetsSection(
   return buildProjectAssetsSectionWithBudget(assets, opts, PROJECT_ASSETS_INJECT_EXCERPT_MAX)
 }
 
-// Keep the board connection lazy: a frozen prompt must never read a newer
-// ledger. Only this composition layer knows how to open the board database.
-async function projectPromptDb() {
-  const { getTaskboardDb } = await import('./taskboard/db/index.js')
-  return getTaskboardDb()
-}
-
+// Only live reads open the board; frozen prompts must not read a newer ledger.
 export function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
   return buildProjectMemorySlotWithLedger(ctx, async boardId =>
     new ProjectMemoryLedger(await projectPromptDb()).listOfficial(boardId),
@@ -686,4 +684,16 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
     frozenProjectContext,
     contextStartedAt,
   })
+}
+
+/** Keep the snapshot writer outside the serializable prompt and freeze record.
+ * Selecting a prompt is synchronous. Adapters retain the original pre-spawn
+ * commit point, including Antigravity's per-turn duplicate suppression. */
+export function bindLaunchPrompt(fresh: PromptContextResult, selection?: LaunchSelection) {
+  const { platform, preamble } = selectLaunchPrompt(fresh, selection)
+  return {
+    platform,
+    preamble,
+    persistRunContextSnapshot: (target: LaunchRunTarget) => recordProjectRunContext(target, platform),
+  }
 }

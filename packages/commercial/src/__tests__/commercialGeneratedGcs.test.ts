@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { parseTierPolicy } from '../../scripts/generated-cold-tier.js'
 import {
   isGeneratedRef,
@@ -20,6 +24,7 @@ import {
   GCS_PREFIX,
   commercialGeneratedGcs,
 } from '../agent-sandbox/commercialGeneratedGcs.js'
+import { makeInternalArtifactBlobsHandler } from '../http/internalArtifactBlobs.js'
 
 const bucket = 'oc-commercial-test-only'
 const hostname = 'commercial-fixture'
@@ -302,8 +307,69 @@ test('archived GCS files restore by original path; never consult legacy CAS for 
   assert.equal((await missing.rehydrateForContainerPath(input)).status, 'integrity_error')
   assert.equal(marked, false)
   const configured = createColdVolumeFileRehydrator({ ...opts, gcsStore: f.reader })
-  assert.equal((await configured.rehydrateForContainerPath(input)).status, 'rehydrated')
+  // Simulate the provider, DB and bridge identity only. Use the real CLI,
+  // internal endpoint, rehydrator, encrypted envelope and file publication.
+  const handle = makeInternalArtifactBlobsHandler({
+    getStore: () => undefined,
+    verify: async (req) => {
+      assert.equal(req.headers.authorization, 'Bearer local-test')
+      return { userId: input.uid, hostUuid: 'fixture' }
+    },
+    generatedRecall: { hostUuid: 'fixture', getReader: () => configured },
+  })
+  let posts = 0
+  const server = createServer((req, res) => {
+    posts++
+    void handle(req, res, { hostUuid: 'fixture', boundIp: '127.0.0.1' })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  const addr = server.address()
+  assert.ok(addr && typeof addr === 'object')
+  const script = fileURLToPath(
+    new URL('../../agent-sandbox/platform-runtime/bin/oc-archive.py', import.meta.url),
+  )
+  const harness = `
+import pathlib, runpy, sys
+main = runpy.run_path(sys.argv[1])['main']
+main.__globals__.update(HOME=pathlib.Path(sys.argv[2]), PORT=int(sys.argv[3]),
+                        _bridge=lambda: ('127.0.0.1', 'local-test'))
+sys.exit(main(['recall', sys.argv[4]]))
+`
+  for (let i = 0; i < 2; i++) {
+    const result: { stdout: string } = await promisify(execFile)(
+      'python3',
+      ['-I', '-B', '-c', harness, script, dir, String(addr.port), input.containerPath],
+      { timeout: 15000, encoding: 'utf8' },
+    )
+    assert.equal(result.stdout.trim(), input.containerPath)
+    assert.deepEqual(await readFile(join(dir, ctx.relPath)), plain)
+  }
+  assert.equal(posts, 1)
+  assert.deepEqual(
+    f.calls.map((c) => c.method),
+    ['POST', 'GET', 'GET'],
+  )
   assert.equal(marked, true)
   assert.equal(legacy, 0)
-  assert.deepEqual(await readFile(join(dir, ctx.relPath)), plain)
+  // A separate clean destination exercises the non-Agent download path.
+  const proxyRoot = await mkdtemp(join(tmpdir(), 'oc-gcs-proxy-'))
+  t.after(() => rm(proxyRoot, { recursive: true, force: true }))
+  const proxy = createColdVolumeFileRehydrator({
+    ...opts,
+    gcsStore: f.reader,
+    volumeDataDirForUid: () => proxyRoot,
+  })
+  const send = f.io.request
+  f.io.request = async () => new Response('private-diagnostic', { status: 503 })
+  assert.equal((await proxy.rehydrateForContainerPath(input)).status, 'transient_error')
+  f.io.request = async () => {
+    throw new TypeError('private-diagnostic')
+  }
+  assert.equal((await proxy.rehydrateForContainerPath(input)).status, 'transient_error')
+  await assert.rejects(readFile(join(proxyRoot, ctx.relPath)), { code: 'ENOENT' })
+  f.io.request = send
+  assert.equal((await proxy.rehydrateForContainerPath(input)).status, 'rehydrated')
+  assert.deepEqual(await readFile(join(proxyRoot, ctx.relPath)), plain)
+  assert.equal(legacy, 0)
 })

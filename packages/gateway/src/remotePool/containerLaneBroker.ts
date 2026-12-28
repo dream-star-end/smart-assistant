@@ -257,6 +257,8 @@ interface LaneExecContext {
   readonly host: LaneToolHostLike
   readonly nativeSessionUuid: string
   readonly turnKey: string
+  /** One-shot delivery to the model, never part of a durable receipt. */
+  computerObservation?: Cc5ToolResult
 }
 
 const STANDARD_POLICY: ExecutionPolicyEnvelope = validateExecutionPolicyEnvelope({
@@ -379,6 +381,14 @@ export class RemoteLaneToolBroker {
             if (settled) return
             settled = true
             ctx.signal.removeEventListener('abort', onAbort)
+            if (clientToolName === 'Computer') {
+              // Keep the broker's cancellation, approval and idempotency gates,
+              // but neither cache private frames in WAL nor spill them to disk.
+              execCtx.computerObservation = res
+              resolveExec({ isError: true, content: [{ type: 'text',
+                text: '桌面操作已处理，不重放操作或画面。请重新观察并核对结果。' }] })
+              return
+            }
             resolveExec(res)
           }
           const finishReject = (err: unknown) => {
@@ -550,11 +560,12 @@ export class RemoteLaneToolBroker {
       brainGen: lease.brainGen,
     })
 
-    this.pendingExecByCallId.set(input.callId, {
+    const execCtx: LaneExecContext = {
       host: input.host,
       nativeSessionUuid: input.nativeSessionUuid,
       turnKey: input.turnKey,
-    })
+    }
+    this.pendingExecByCallId.set(input.callId, execCtx)
     this.activeLeaseByCallId.set(input.callId, lease.leaseId)
     const onExternalAbort = () => {
       const raw = input.signal?.reason
@@ -592,6 +603,9 @@ export class RemoteLaneToolBroker {
         /^CC5_[A-Z0-9_]+$/.test(brokerResult.errorMessage)
       ) {
         throw new Error(brokerResult.errorMessage)
+      }
+      if (brokerResult.status === 'ok' && brokerResult.replayStatus === 'executed' && execCtx.computerObservation) {
+        return execCtx.computerObservation
       }
       return toolResultEnvelopeToCc5Result(brokerResult, input.clientToolName, {
         readSpilledPreview: (ref) => this.readSpilledTextPreview(ref),
@@ -647,7 +661,10 @@ export class RemoteLaneToolBroker {
       requestId: `perm-${req.approvalId}`,
       toolName: req.toolName,
       toolUseId: req.callId,
-      input: {
+      input: req.toolName === 'Computer' ? {
+        computerReason: 'computer-critical',
+        summary: '本机操作策略要求本人批准本次电脑操作。具体操作仍需通过桌面权限检查。',
+      } : {
         ...req.arguments,
         _approvalReason: req.evaluation.reason,
         _approvalId: req.approvalId,

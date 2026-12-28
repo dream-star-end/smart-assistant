@@ -5,7 +5,7 @@ import {
 } from './engine/engineAdapter.js'
 import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import { engineFailureJournal } from './engine/failureJournal.js'
-import { withFreshPromptPrivacy } from './promptPrivacyRuntime.js'
+import { withFreshPromptPrivacy, retireRunnerPrompt } from './promptPrivacyRuntime.js'
 import {
   type PreheatPreparation,
   reserveUnusedPreheat,
@@ -70,7 +70,6 @@ import {
 } from './boxIdleCompact.js'
 import { boxIdlePreExpiryMs, cancelIdlePreExpiry } from './engine/boxContextBudget.js'
 import { decideEngineCwd } from './engineCwd.js'
-import { clearFrozenPrompt } from './promptFreeze.js'
 import { type ExecutionTarget, RemoteTargetUnavailableError } from './contracts/remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { log } from './sessionManagerLog.js'
@@ -833,10 +832,7 @@ export async function destroySession(
     this._sessionIdToKey.delete(s.peerId)
   }
   // OCV5-755: a destroyed conversation must not inherit the old prompt snapshot.
-  clearFrozenPrompt(paths.home, sessionKey)
-  if (s) {
-    cancelIdlePreExpiry(s)
-  }
+  retireRunnerPrompt(paths.home, sessionKey, s)
   clearPendingCheckpoint(sessionKey)
   clearSessionAutoCompactState(sessionKey)
   // OCV5-840 (B4): clean up ONLY artifacts and context references owned by this exact full sessionKey.
@@ -1015,8 +1011,7 @@ export async function applyIdleResetIfRequested(
   }
   if (session.runner.isRunning) await session.runner.shutdown().catch(() => {})
   const sessionKey = session.sessionKey
-  clearFrozenPrompt(paths.home, sessionKey)
-  cancelIdlePreExpiry(session)
+  retireRunnerPrompt(paths.home, sessionKey, session)
   forgetResumeEntryOnHost(this, sessionKey)
   session.ccbSessionId = null
   session.runner.clearSessionId?.()

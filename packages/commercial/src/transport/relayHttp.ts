@@ -1,4 +1,5 @@
-import { request as httpRequest, type IncomingMessage } from 'node:http'
+import { createServer, request as httpRequest, type IncomingMessage, type RequestListener } from 'node:http'
+import { request as undiciRequest } from 'undici'
 
 /** Preserve connection pooling for live streams only. Buffered retries use
  * a fresh connection so they cannot inherit a stale upstream socket. */
@@ -105,3 +106,52 @@ export const requestMasterSearch: SearchRequestFn = (url, init) =>
     req.on('error', reject)
     req.end(init.body)
   })
+
+/** Egress direct providers explicitly override this dispatcher on individual requests. */
+export async function installEgressProxyFromEnvironment(): Promise<void> {
+  const { setGlobalDispatcher, EnvHttpProxyAgent } = await import('undici')
+  setGlobalDispatcher(new EnvHttpProxyAgent())
+}
+
+/** Shared stream listener. A long-lived LLM stream must not hit a request timeout. */
+export function createEgressStreamListener(handle: RequestListener) {
+  const server = createServer(handle)
+  server.requestTimeout = 0
+  server.keepAliveTimeout = 120_000
+  server.headersTimeout = 125_000
+  return server
+}
+
+/** A private slot serves probes only. Inflight and drain state are read per GET. */
+export function createEgressHealthListener(snapshot: () => object) {
+  return createServer((req, res) => {
+    const path = (req.url ?? '/').split('?')[0]
+    if (req.method === 'GET' && (path === '/internal/v5/egress-slot-health' || path === '/healthz')) {
+      res.statusCode = 200
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify(snapshot()))
+      return
+    }
+    res.statusCode = 404
+    res.end()
+  })
+}
+
+export type CostEventRequest = typeof undiciRequest
+
+/** One request per event, not a batch. A failed response must leave the durable
+ * receipt untouched; the queue owner handles retries and fsync. */
+export async function postMasterCostEvent(
+  url: string, authHeader: string, secret: string, event: unknown, timeoutMs: number,
+  send: CostEventRequest = undiciRequest,
+): Promise<void> {
+  const response = await send(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', [authHeader]: secret },
+    body: JSON.stringify({ events: [event] }),
+    headersTimeout: timeoutMs,
+    bodyTimeout: timeoutMs,
+  })
+  await response.body.text().catch(() => '')
+  if (response.statusCode !== 200) throw new Error(`HTTP ${response.statusCode}`)
+}

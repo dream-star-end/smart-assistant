@@ -30,7 +30,6 @@ import { PatrolEngine } from './taskboard/patrol.js'
 import { TaskboardNotifier } from './taskboard/notify.js'
 import { isDelegateSmEnabled } from './gatewayRuntimeSettings.js'
 import type { DefaultEngineNotifier } from './engineNotifier.js'
-import { formatJobTerminalMarkdown, injectPayloadFromJobTerminal } from './jobTerminal.js'
 import { eventBus } from './eventBus.js'
 import { buildSessionCrashNotice } from './contracts/sessionCrashNotice.js'
 import { outboundRingSizeBytes } from './metrics.js'
@@ -1037,7 +1036,7 @@ export async function _runTurnDispatchRecoverySweep(
 export function _ensureEngineNotifier(
   this: GatewayLifecycleHost,
 ): DefaultEngineNotifier | undefined {
-  return ensureEngineNotifier.call(this, { formatJobTerminalMarkdown, injectPayloadFromJobTerminal })
+  return ensureEngineNotifier.call(this)
 }
 
 /** Check schedule-triggered tasks and fire if cron matches */
@@ -1049,11 +1048,10 @@ export async function _tickScheduledTasks(this: GatewayLifecycleHost): Promise<v
     // Simple minute-level dedup: skip if ran in this minute
     const minuteKey = Math.floor(now.getTime() / 60_000)
     if (t.lastRunAt && Math.floor(t.lastRunAt / 60_000) === minuteKey) continue
-    // Import cronMatches from cron.ts is complex — use a simple check
-    // Delegate to CronScheduler's cronMatches by re-importing
+    // Task triggers already supply a wall clock, so no scheduler or timezone fallback is needed.
     try {
-      const { cronMatches } = await import('./cron.js')
-      if (cronMatches(t.schedule, now)) {
+      const { matchesCronWallClock } = await import('./contracts/cronSchedule.js')
+      if (matchesCronWallClock(t.schedule, now)) {
         this._triggerTask(t.id).catch(() => {})
       }
     } catch {}

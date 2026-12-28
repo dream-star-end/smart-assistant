@@ -1555,7 +1555,7 @@ test('createRemoteBrainPoolAdapter.listMembers & listRemotePoolOverview project 
       profile_name: 'ready-prof',
       execution_ready: true,
       verified_fingerprint: verifiedFp,
-      last_probe_ok_at: new Date(),
+      last_probe_ok_at: new Date(Date.now() - 15 * 60_000),
       last_error: null,
     },
     {
@@ -1582,7 +1582,7 @@ test('createRemoteBrainPoolAdapter.listMembers & listRemotePoolOverview project 
       profile_name: 'stale-prof',
       execution_ready: true,
       verified_fingerprint: verifiedFp,
-      last_probe_ok_at: new Date(Date.now() - 15 * 60_000), // > 10m -> stale
+      last_probe_ok_at: new Date(Date.now() - 31 * 60_000), // > 30m -> stale
       last_error: null,
     },
   ]
@@ -1628,7 +1628,7 @@ test('createRemoteBrainPoolAdapter.listMembers & listRemotePoolOverview project 
   assert.equal(stale.status, 'degraded')
   assert.equal(stale.hints.readiness, 'stale')
   assert.equal(stale.hints.execution_ready, 'false')
-  assert.equal(stale.lastError, 'REMOTE_DRIVER_PROBE_STALE（远端探针已过期超过 10 分钟）')
+  assert.equal(stale.lastError, 'REMOTE_DRIVER_PROBE_STALE（远端探针已过期超过 30 分钟）')
 
   // Verify listRemotePoolOverview also projects real boolean execution_ready for antigravity v4 profiles
   const overview = await listRemotePoolOverview(mockRunner)

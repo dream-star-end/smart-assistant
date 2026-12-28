@@ -131,6 +131,7 @@ export function commercialGeneratedGcs(
     version?: string,
   ) {
     const authorization = await bearer(io, role, targetBucket)
+    let status: number | undefined
     try {
       const response = await io.request(url, {
         method: payload ? 'POST' : 'GET',
@@ -143,6 +144,7 @@ export function commercialGeneratedGcs(
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       })
+      status = response.status
       const gen = response.headers.get('x-goog-generation')
       if (
         response.status !== 200 ||
@@ -155,8 +157,17 @@ export function commercialGeneratedGcs(
         throw new Error('Unexpected GCS response')
       }
       return await bounded(response, length, !payload)
-    } catch {
-      throw new Error('Commercial GCS transfer failed')
+    } catch (cause) {
+      // Preserve the proxy's outage/integrity distinction, never provider text,
+      // ticket contents or response headers. No automatic retry here.
+      const failure = new Error('Commercial GCS transfer failed')
+      if (status !== undefined && status >= 400 && status < 600)
+        throw Object.assign(failure, { status })
+      if (cause instanceof Error && ['AbortError', 'TimeoutError'].includes(cause.name))
+        throw Object.assign(failure, { code: 'TIMEOUT' })
+      if (status === undefined || cause instanceof TypeError)
+        throw Object.assign(failure, { code: 'NETWORK' })
+      throw failure
     }
   }
 

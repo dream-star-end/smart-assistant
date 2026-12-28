@@ -11,6 +11,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { verifyGatewayHealth } from '../src/host/desktopExecution.mjs'
+import { attachComputerChannel } from '../src/computer-channel.mjs'
+import { createComputerController } from '../src/pilot/computer.mjs'
 import { DESKTOP_ROUTE_CONTRACT_VERSION, DESKTOP_ROUTE_VERSION_HEADER } from '../src/host/desktopRouteContract.mjs'
 import { createIdentityBridge } from '../src/host/identityBridge.mjs'
 import { spkiSha256Base64FromPem } from '../src/tunnel/bootstrap.mjs'
@@ -42,8 +44,8 @@ const listen = async server => {
   return server.address().port
 }
 
-async function smoke(root, bound, pem) {
-  const sessionId = 'webdesktop' + (bound ? 'bound' : 'isolated')
+async function smoke(root, bound, pem, noFolders = false) {
+  const sessionId = 'webdesktop' + (noFolders ? 'empty' : bound ? 'bound' : 'isolated')
   const profile = path.join(root, 'profile')
   const project = path.join(root, '测试 project')
   const isolated = path.join(profile, 'workspace', 'sessions', sessionId)
@@ -55,11 +57,15 @@ async function smoke(root, bound, pem) {
   fs.mkdirSync(project)
   // Real Host sets a device-wide cwd even when this *chat* has no binding.
   // Neither that folder nor the process cwd should capture relative writes.
-  const device = buildWorkspaceEnv({ roots: bound ? [deviceDefault, project] : [deviceDefault] })
+  const device = buildWorkspaceEnv({ roots: noFolders ? [] : bound ? [deviceDefault, project] : [deviceDefault] })
   fs.writeFileSync(roots, JSON.stringify({ version: 1, projects: bound ? { example: project } : {} }))
   fs.writeFileSync(outside, 'untouched')
   const content = 'fixture-' + randomUUID()
   const replyText = 'PONG-' + randomUUID()
+  // Leave one run strictly headless. The other uses the real Gateway tool,
+  // RPC, permission frames and frame ownership, with a simulated OS adapter.
+  let desktopApprovals = 0
+  const computer = bound || noFolders
   const calls = [
     { name: 'Write', args: { file_path: 'note.txt', content }, check(result) {
       assert.ok(!result.isError, result.content[0].text)
@@ -82,6 +88,15 @@ async function smoke(root, bound, pem) {
       },
     })),
   ]
+  if (computer) calls.push({
+    name: 'Computer', args: { action: 'list' },
+    check(result) {
+      assert.ok(!result.isError, result.content[0].text)
+      const view = JSON.parse(result.content[0].text)
+      assert.deepEqual(view.windows, [{ ref: 'w1', app: 'Editor' }])
+      assert.equal(typeof view.frame, 'string')
+    },
+  })
   const queue = path.join(profile, 'v3-master-retry.d')
   const pending = () => fs.readdirSync(queue).filter(name => name.endsWith('.json'))
   const relay = createTurnRelay({
@@ -148,7 +163,13 @@ async function smoke(root, bound, pem) {
             send(relay.message(frame.connectionChallenge))
           }
           const permission = permissionRequestFromFrame(frame)
-          if (permission) {
+          if (permission?.toolName === 'Computer') {
+            assert.equal(computer, true)
+            assert.equal(++desktopApprovals, 1)
+            assert.equal(permission.input.computerReason, 'computer-access')
+            assert.equal(typeof permission.input.summary, 'string')
+            send(buildPermissionResponse(permission, { approved: true }))
+          } else if (permission) {
             assert.equal(permission.toolName, 'Write')
             const approved = approvalCount === 0
             assert.deepEqual(permission.input, calls[approved ? 0 : 2].args)
@@ -182,9 +203,23 @@ async function smoke(root, bound, pem) {
       broker: {
         spawn({ entryPath, env, cwd }) {
           assert.equal(path.normalize(entryPath), gatewayEntry)
-          const child = spawn(process.execPath, [entryPath], {
-            env, cwd, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true,
+          const portShim = new URL('../test/fixtures/desktop-parent-port.mjs', import.meta.url)
+          const child = spawn(process.execPath, computer ? ['--import', portShim.href, entryPath] : [entryPath], {
+            env: computer ? { ...env, OC_DESKTOP_COMPUTER_USE: '1' } : env, cwd,
+            stdio: computer ? ['ignore', 'ignore', 'inherit', 'ipc'] : ['ignore', 'ignore', 'inherit'], windowsHide: true,
           })
+          if (computer) {
+            const channel = attachComputerChannel({
+              child: Object.assign(child, { postMessage: msg => child.send(msg) }),
+              enabled: () => true, controller: createComputerController({
+                platform: 'win32', driver: {
+                  listWindows: async () => [{ id: '1:2', app: 'Editor', title: 'Not shared' }],
+                  stop() {}, dispose() {},
+                },
+              }),
+            })
+            child.once('exit', channel.dispose)
+          }
           return {
             pid: child.pid,
             kill() { child.kill() },
@@ -209,6 +244,8 @@ async function smoke(root, bound, pem) {
     relay.verify()
     assert.deepEqual(pending(), [], 'retry queue not cleared after acknowledged delivery')
     assert.equal(approvalCount, 2)
+    assert.equal(desktopApprovals, computer ? 1 : 0)
+    if (computer) console.log('[desktop-turn] Computer list permission and sanitized window receipt verified')
     assert.equal(gateway.spawnLog.length, 1)
     assert.equal(fs.existsSync(isolated), !bound)
     assert.equal(fs.existsSync(path.join(deviceDefault, 'note.txt')), false)
@@ -228,6 +265,7 @@ try {
   const tls = generateTlsFixtures(path.join(temp, 'tls'))
   const pem = name => fs.readFileSync(path.join(tls, name), 'utf8')
   for (const bound of [false, true]) await smoke(fs.mkdtempSync(path.join(temp, 'account-')), bound, pem)
+  await smoke(fs.mkdtempSync(path.join(temp, 'account-')), false, pem, true)
 } finally {
   fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5 })
 }

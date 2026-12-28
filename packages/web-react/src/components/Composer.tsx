@@ -5,6 +5,7 @@ import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Paperclip, X } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useComposerDraft } from "../hooks/useComposerDraft";
+import { type DesktopComputerOwner, useDesktopComputerInput } from "../hooks/useDesktopComputerInput";
 import { useOptionalAuth } from "../hooks/useProjectScope";
 import type { VoiceState } from "../hooks/useVoiceInput";
 import type { Agent } from "../lib/agents";
@@ -115,6 +116,7 @@ const toggleByKey = <T,>(prev: T[], item: T, keyOf: (x: T) => string): T[] => {
 };
 
 export type ComposerProps = {
+  computerInput?: DesktopComputerOwner | null;
   assistantMode?: boolean;
   /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照 + 可选物化目标会话。 */
   onSend: (
@@ -269,6 +271,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, []);
 
   const [value, setValue] = useComposerDraft(draftKey);
+  const appendAppDraft = useCallback((brief: string) => {
+    setValue((old) => old.trim() ? `${old}\n\n${brief}` : brief);
+  }, [setValue]);
   const [coarsePointer] = useState(
     () =>
       typeof window !== "undefined" &&
@@ -482,18 +487,19 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, [assistantMode, prefill, mergeTasks]);
 
   const draftBusyRef = useRef(false);
-  draftBusyRef.current = value.trim().length > 0 || attachments.length > 0 || !!replyTo;
+  const hasText = value.trim().length > 0;
+  draftBusyRef.current = hasText || attachments.length > 0 || !!replyTo;
   useEffect(() => appUpdate.registerBusyProbe(() => draftBusyRef.current), []);
 
-  const hasRunningDraft = Boolean(value.trim() || attachments.length > 0 || hasMountedContext);
+  const hasRunningDraft = hasText || attachments.length > 0 || hasMountedContext;
   const showRunningSend = Boolean(busy && !stopping && hasRunningDraft);
   const showPrimaryStop = Boolean(busy && !stopping && !hasRunningDraft);
   const canSend =
-    (value.trim().length > 0 || doneMedia.length > 0 || !!predSendable || hasMountedContext) &&
+    (hasText || doneMedia.length > 0 || !!predSendable || hasMountedContext) &&
     !uploading &&
     !attachFailed &&
     !overTotal;
-  const draftVolatile = !!draftKey && draftExceedsStorage(value);
+  const draftVolatile = useMemo(() => !!draftKey && draftExceedsStorage(value), [draftKey, value]);
 
   const submitOwnerKey = draftKey ?? "__default__";
   const submittingKeysRef = useRef<Set<string>>(new Set());
@@ -511,6 +517,19 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       !swarmMode && !goalDraftActive && !editingInfo && !roundtableHandoff && !hasMountedContext &&
       !replyTo && !attachments.length && !build.app && !build.website,
   );
+
+  useDesktopComputerInput({
+    owner: props.computerInput,
+    disabled: Boolean(disabled || stopping || submitting || actionReply.pending || voiceState !== "idle" || composing),
+    occupied: Boolean(value || attachments.length || replyTo || hasMountedContext ||
+      goalDraftActive || editingInfo || roundtableHandoff || build.app || build.website),
+    busy: Boolean(busy),
+    send: onSend,
+    stage: (text) => {
+      setValue((old) => old || text);
+      ref.current?.focus();
+    },
+  });
 
   // Handle the explicit browser gesture locally, never via queued or reconstructed chat.
   const submitFromUser = (trusted: boolean, prediction = false) => {
@@ -535,7 +554,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
 
   const submit = (sendPrediction = false, onAccepted?: () => void, goalOnly = false) => {
     if (disabled || !canSend || submittingKeysRef.current.has(submitOwnerKey)) return;
-    const typed = value.trim().length > 0 || doneMedia.length > 0 || hasMountedContext;
+    const typed = hasText || doneMedia.length > 0 || hasMountedContext;
     if (!typed && !sendPrediction) return;
     const rawText = typed ? value.trim() : (predSendable ?? "").trim();
     // An obsolete shortcut must not turn into an unintended, billable chat send.
@@ -703,9 +722,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       appMode={build.app}
       onToggleAppMode={build.toggleApp}
       appDraftKey={props.buildModeKey ?? draftKey}
-      onAppDraft={(brief) => {
-        setValue((old) => old.trim() ? `${old}\n\n${brief}` : brief);
-      }}
+      onAppDraft={appendAppDraft}
       activePlugins={activePlugins}
       knownAgents={knownAgents}
       currentAgentId={currentAgentId ?? activeExpert?.slug}

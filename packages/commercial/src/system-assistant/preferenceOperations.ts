@@ -53,14 +53,15 @@ const LABELS: Readonly<Record<string, string>> = Object.freeze({
   system_assistant_recommendations: '主动推荐',
 })
 
-/**
- * P0 v2.1 §4.2 card #1: no preference field is eligible for L1 direct apply in P0.
- * Single-field `theme` remains L2 until CAS + window rate-limit + cross-call cap are proven.
- */
-export const LOW_RISK_PREFERENCE_KEYS: ReadonlySet<string> = new Set()
+// Only display and keyboard settings; mixed or unknown patches still need confirmation.
+export const LOW_RISK_PREFERENCE_KEYS: ReadonlySet<string> = new Set([
+  'theme', 'hotkeys', 'intelligent_ui',
+])
 
-export function resolvePreferencesRiskTier(_raw: unknown): 'low' | 'medium' {
-  return 'medium'
+export function resolvePreferencesRiskTier(raw: unknown): 'low' | 'medium' {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'medium'
+  const keys = Object.keys(raw)
+  return keys.length > 0 && keys.every(key => LOW_RISK_PREFERENCE_KEYS.has(key)) ? 'low' : 'medium'
 }
 
 const PREFERENCES_VERSION_RE = /^[1-9][0-9]{0,19}$/
@@ -313,14 +314,14 @@ export function createPreferencesUpdateSpec(
       type: 'object',
       patch: Object.keys(PreferencesPatchSchema.shape),
       null: '恢复默认值',
-      lowRiskFields: [],
-      note: 'P0 阶段所有偏好变更（含单字段 theme）均归 L2，需走 prepare + confirm 确认',
+      lowRiskFields: [...LOW_RISK_PREFERENCE_KEYS],
+      note: '仅修改 lowRiskFields 中的界面偏好可直接应用，其他变更需确认',
     },
     publicInputSchema: preferencesUpdatePublicInputSchema,
     frozenArgsSchema: preferencesUpdateFrozenArgsSchema,
     receiptSchema: preferencesUpdateReceiptSchema,
     maxRiskTier: 'medium',
-    baseRiskTier: 'medium',
+    baseRiskTier: 'low',
     concurrencyPolicy: 'optimistic_cas',
     auditSpec: {
       action: 'system_action.preferences.update',
@@ -331,7 +332,7 @@ export function createPreferencesUpdateSpec(
       await deps.authorize(actor)
     },
     loadSnapshot: async actor => read(actor.userId),
-    evaluateRiskTier: (_actor, _input, _snapshot) => 'medium',
+    evaluateRiskTier: (_actor, input) => resolvePreferencesRiskTier(input),
     freeze: async (actor, input, snapshot, riskTier) => {
       const normalized = await validateForFreeze(actor, input)
       const fields = Object.keys(normalized).sort()
@@ -361,7 +362,7 @@ export function createPreferencesUpdateSpec(
         resourceKey: `preferences:${actor.userId}`,
         preview: {
           title: '更改偏好设置',
-          description: '请核对本次修改；状态变化会使这次审批失效。',
+          description: '仅修改列出的偏好；如果设置已发生变化，请重试。',
           scope: '本人账号偏好',
           before: fields.map(k => ({
             label: LABELS[k] ?? k,
@@ -382,7 +383,7 @@ export function createPreferencesUpdateSpec(
         },
       }
     },
-    evaluateExecutionRiskTier: () => 'medium',
+    evaluateExecutionRiskTier: (_actor, execution) => resolvePreferencesRiskTier(execution.args.patch),
     recheckRiskOnExecute: false,
     authorizeExecution: async (actor, execution) => {
       await deps.authorize(actor)

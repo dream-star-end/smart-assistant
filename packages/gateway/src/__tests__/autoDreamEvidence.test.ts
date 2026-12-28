@@ -13,6 +13,8 @@ import { installMemoryControlsPort } from '../memoryTurnObserver.js'
 import { verifiedMemoryOrigin } from '../memoryProvenance.js'
 
 GatewayRuntimeState.installFeaturePorts()
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
 installMemoryControlsPort()
 
 const userId = 'c:401'
@@ -159,4 +161,18 @@ test('week-specific language switch stays temporary despite a short quotation', 
   const trigger = await turn(agent, 1, '本周单独用英文撰写周报，下期恢复中文。')
   await extractor([note('language.md', '周报长期用英文', '用英文撰写周报')]).create().maybeSchedule(trigger)
   assert.equal(await new MemoryDir(agent).read('language.md'), null)
+})
+
+test('one temporary turn does not veto unrelated unquoted notes in the same batch', async () => {
+  const agent = 'mixed-unquoted'
+  await turn(agent, 1, '仅限这一次，周报统一改成英文。')
+  const trigger = await turn(agent, 2, '今后所有表格保留两位小数。')
+  const runner = extractor([
+    note('locale.md', '用户的周报语言为英文'),
+    note('precision.md', '表格保留两位小数'),
+  ])
+  await runner.create().maybeSchedule(trigger)
+  const dir = new MemoryDir(agent)
+  assert.ok(await dir.read('precision.md'))
+  assert.equal(await dir.read('locale.md'), null)
 })

@@ -17,6 +17,7 @@ import {
   type PersistedCheckpointRecord,
 } from '../sessionCheckpointStore.js'
 import { log } from '../sessionManagerLog.js'
+import { personalChatSuffix } from './personalChatContext.js'
 import type { AgentSession } from '../sessionTypes.js'
 import {
   buildNativeModelHandoffPayload,
@@ -475,9 +476,9 @@ export async function prepareSubmitRunnerPayload(args: {
   const { session, opts, consumingModelSwitch, transition, deps, onHistoryGuard } = args
   // Only the runner gets this turn's tools, guidance and observations. Build
   // history and reduced retries from the same input without persisting them.
-  const mode = opts?.modelSwitchInternal === undefined && !session._turnInternalCompact &&
+  const interactive = opts?.modelSwitchInternal === undefined && !session._turnInternalCompact &&
     !session.parentSessionKey && !session._advisorTurn && session.channel === 'webchat'
-    ? opts?.buildMode : undefined
+  const mode = interactive ? opts?.buildMode : undefined
   let userTextOrBlocks = args.userTextOrBlocks
   if (mode === 'app' || mode === 'website') {
     const local = session.executionTarget?.kind === 'local'
@@ -555,10 +556,16 @@ export async function prepareSubmitRunnerPayload(args: {
     const title = titleText.slice(0, 50).replace(/\s+/g, ' ').trim()
     if (title) session.title = title
   }
+  const suffix = interactive && allowContextInjection && !session.projectId && !session.turnChatProjectId
+    ? personalChatSuffix(opts?.personalChatContext) : ''
+  if (suffix) {
+    runnerPayload = typeof runnerPayload === 'string' ? runnerPayload + suffix
+      : [...runnerPayload, { type: 'text', text: suffix }]
+  }
   return {
     runnerPayload,
     pendingCheckpoint,
     effectiveMasterHistoricalMessages,
-    contextOverflowRetryInputs,
+    contextOverflowRetryInputs: suffix ? contextOverflowRetryInputs.map(prompt => prompt + suffix) : contextOverflowRetryInputs,
   }
 }

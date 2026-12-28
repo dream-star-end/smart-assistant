@@ -3,17 +3,35 @@
  * 键前缀与 components/tutorials/blog/blogLib.ts 保持完全一致，
  * 拆成极轻量模块避免 useAuth 静态拉入整份 332 行 blogLib 到首屏闭包。
  */
-export function clearAllBlogLocalDrafts(): void {
+const DRAFT_OWNER = "oc:draft-owner";
+
+function cleanBlogDrafts(owner: string | null): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.removeItem("oc:blog-draft");
-    const keys: string[] = [];
-    for (let i = 0; i < window.localStorage.length; i += 1) {
-      const key = window.localStorage.key(i);
-      if (key && (key.startsWith("oc:blog-draft:") || key.startsWith("oc:blog-edit:"))) keys.push(key);
+    const storage = window.localStorage;
+    // 编辑草稿只以文章 ID 为键，只有上次已验证的归属一致时才能保留。
+    const keepEdits = !!owner && storage.getItem(DRAFT_OWNER) === owner;
+    const keepDraft = owner ? `oc:blog-draft:${owner}` : null;
+    storage.removeItem("oc:blog-draft");
+    for (let i = storage.length - 1; i >= 0; i--) {
+      const key = storage.key(i);
+      if (!key) continue;
+      if ((key.startsWith("oc:blog-draft:") && key !== keepDraft) ||
+          (key.startsWith("oc:blog-edit:") && !keepEdits)) {
+        storage.removeItem(key);
+      }
     }
-    for (const key of keys) window.localStorage.removeItem(key);
+    if (!owner) storage.removeItem(DRAFT_OWNER);
+    else if (!keepEdits) storage.setItem(DRAFT_OWNER, owner);
   } catch {
     /* private mode */
   }
+}
+
+export function purgeForeignBlogLocalDrafts(accountId: string): void {
+  cleanBlogDrafts(accountId);
+}
+
+export function clearAllBlogLocalDrafts(): void {
+  cleanBlogDrafts(null);
 }

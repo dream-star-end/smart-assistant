@@ -1,3 +1,4 @@
+import { isPlatformPresetPaused } from "../marketplace/seedPlatformAgents.js";
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
@@ -392,6 +393,7 @@ describe("delegate admit wiring", () => {
     let lookups = 0;
     let ctx: any = null;
     const runtime = createDelegateEngineBillingRuntime({
+      isPlatformPresetPaused,
       getPool: () => ({ async query() {
         return { rows: [], rowCount: 0 };
       } }) as any,

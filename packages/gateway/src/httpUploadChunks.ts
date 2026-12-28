@@ -30,7 +30,7 @@ import {
   uploadQuotaMessage,
   shouldDeleteAgedUpload,
 } from '@openclaude/protocol'
-import { paths } from '@openclaude/storage'
+import { paths, scanRecentClientSessionMessages } from '@openclaude/storage'
 import { isUploadMimeAllowed, uploadExtForMime } from './files/mediaAccess.js'
 import type { HttpMiscHandlersHost } from './httpMiscHandlers.js'
 import { publishOpenedUpload } from './httpMiscHandlers.js'
@@ -56,7 +56,9 @@ import {
   writeMeta,
   type UploadSessionMeta,
 } from './uploadChunkStore.js'
-import { scanRefsForUploads } from './uploadRetention.js'
+import { bindUploadReferenceScan } from './files/uploadReferences.js'
+
+const scanRefsForUploads = bindUploadReferenceScan(scanRecentClientSessionMessages)
 
 const PUBLISHED_NAME = /^[a-f0-9]{64}\.[a-z0-9]{1,32}$/
 const INIT_BODY_MAX = 65536

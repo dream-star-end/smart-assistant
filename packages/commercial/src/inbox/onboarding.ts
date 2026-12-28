@@ -40,7 +40,7 @@
  */
 
 import type { PoolClient } from "pg";
-import { getSystemSetting } from "../admin/systemSettings.js";
+import { readFeatureSetting } from "../db/featureSettingRead.js";
 import { getPool } from "../db/index.js";
 import { query } from "../db/queries.js";
 
@@ -373,12 +373,12 @@ export interface RunTickOptions {
  * 调度器侧只记 warn,不抛,下一 tick 自动重试。
  */
 export async function runOnboardingTick(opts: RunTickOptions = {}): Promise<TickResult> {
-  const enabled = opts.enabled ?? (await getSystemSetting("onboarding_enabled")).value;
+  const enabled = opts.enabled ?? (await readFeatureSetting("onboarding_enabled")).value;
   if (!enabled) {
     return { ran: false, dryRun: false, results: [], skipReason: "disabled" };
   }
   const dryRun =
-    opts.dryRun ?? (await getSystemSetting("onboarding_dry_run")).value;
+    opts.dryRun ?? (await readFeatureSetting("onboarding_dry_run")).value;
 
   const adminId =
     opts.systemAdminId !== undefined ? opts.systemAdminId : await resolveSystemAdminId();

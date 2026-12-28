@@ -20,6 +20,25 @@ const temporary = [
 ]
 const oneOff = (text: string) => temporary.some(rule => rule.test(text))
 
+// Legacy proposals need not carry a quote. Scope a temporary override to
+// matching notes only; word overlap is a veto, never evidence of provenance.
+function temporaryUnbound(row: ProposalUpsert, slices: string[]) {
+  const fields = [row.name, row.description, row.body, row.evidence ?? '']
+  if (fields.some(oneOff)) return true
+  const temporarySlices = slices.filter(oneOff)
+  if (!temporarySlices.length) return false
+  if (temporarySlices.length === slices.length) return true
+  const matching = slices.filter(text => fields.some(field => field.length >= 2 && text.includes(field)))
+  if (matching.length) return matching.some(oneOff)
+  const words = new Intl.Segmenter('zh', { granularity: 'word' })
+  const tokens = new Set([...words.segment(fields.join(' ').toLowerCase())]
+    .filter(part => part.isWordLike && part.segment.length >= 2).map(part => part.segment))
+  const related = slices.filter(text => [...words.segment(text.toLowerCase())]
+    .some(part => tokens.has(part.segment)))
+  // Without any matching context, a paraphrased exception is still ambiguous.
+  return !related.length || related.some(oneOff)
+}
+
 function sourceFingerprint(row: ProposalUpsert, source: Source, quote: string): string {
   return sha256Hex(JSON.stringify([row.file, row.content, source.seq, source.userHash, quote]))
 }
@@ -45,13 +64,12 @@ export function bindLearningEvidence(
 ): EvidenceAnchors {
   const anchors: EvidenceAnchors = {}
   const { userSlices, selected } = batch
-  const uncertainScope = userSlices.length ? userSlices.some(oneOff) : oneOff(fallback)
+  const slices = userSlices.length ? userSlices : [fallback]
   proposal.upserts = proposal.upserts.filter(row => {
     const anchor = replay?.[row.file]
     if (anchor) row.evidence = replayQuote(row, batch, anchor)
-    if (!row.evidence) return !uncertainScope
     const source = memoryControls().matchMemorySource(row.evidence, userSlices, selected)
-    if (!source) return !uncertainScope
+    if (!source || !row.evidence) return !temporaryUnbound(row, slices)
     const text = userSlices[selected.indexOf(source)]!
     if (oneOff(text)) return false
     anchors[row.file] = {

@@ -1,18 +1,13 @@
 import { billingLane } from '../providers/billingLanes.js'
 import { getModelCatalogCache } from './modelCatalogRuntime.js'
 
-export const TERRA_AUTO_DREAM_MODEL = 'gpt-5.6-terra'
-export const DEEPSEEK_AUTO_DREAM_MODEL = 'deepseek-v4-flash'
-export const MINIMAX_AUTO_DREAM_MODEL = 'MiniMax-M3'
+import { autoDreamOptimizerRuntime, DEEPSEEK_AUTO_DREAM_MODEL } from '@openclaude/protocol'
+export { DEEPSEEK_AUTO_DREAM_MODEL }
+export { MINIMAX_AUTO_DREAM_MODEL, TERRA_AUTO_DREAM_MODEL } from '@openclaude/protocol'
 // OCV5-322: the default and the legacy organizer moved off MiniMax M3 so that model can be taken offline.
-// MiniMax stays in the optimizer map below: a row that still names it resolves while the model is active.
+// MiniMax stays in the optimizer map: a row that still names it resolves while the model is active.
 export const DEFAULT_AUTO_DREAM_MODEL = DEEPSEEK_AUTO_DREAM_MODEL
 export const LEGACY_AUTO_DREAM_MODEL = DEEPSEEK_AUTO_DREAM_MODEL
-const AUTO_DREAM_OPTIMIZER_ENGINES = new Map<string, 'codex' | 'ccb'>([
-  [TERRA_AUTO_DREAM_MODEL, 'codex'],
-  [DEEPSEEK_AUTO_DREAM_MODEL, 'ccb'],
-  [MINIMAX_AUTO_DREAM_MODEL, 'ccb'],
-])
 
 export interface AutoDreamModelOption {
   value: string
@@ -24,7 +19,7 @@ export function isAutoDreamOptimizerModel(
   canonicalModel: string,
   engine: string,
 ): boolean {
-  return canonicalModel === modelId && AUTO_DREAM_OPTIMIZER_ENGINES.get(modelId) === engine
+  return canonicalModel === modelId && autoDreamOptimizerRuntime(modelId)?.engine === engine
 }
 
 /** Auto-Dream defaults to DeepSeek V4 Flash while retaining the other rollback-compatible models. */

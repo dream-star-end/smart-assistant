@@ -17,14 +17,22 @@ import {
   updateProjectAsset,
   deleteProjectAsset,
   parseProjectAssetName,
+  parseProjectAssetContainerPath,
+  parseProjectAssetExcerpt,
+  PROJECT_ASSET_EXCERPT_MAX,
+  PROJECT_ASSET_URL_RE,
   parseProjectAssetSource,
   parseProjectAssetUrl,
   parseProjectAssetOptionalContainerPath,
   parseProjectAssetProjectId,
   PROJECT_ASSET_PER_PROJECT_LIMIT,
 } from '@openclaude/storage'
-import { tryExtractProjectAssetExcerpt } from '../projectAssetCollector.js'
+import { bindProjectExcerpt } from '../files/projectExcerpt.js'
 import type { GatewayHttpIo } from './httpIo.js'
+
+const { tryExtractProjectAssetExcerpt } = bindProjectExcerpt({
+  parseProjectAssetContainerPath, parseProjectAssetExcerpt, PROJECT_ASSET_EXCERPT_MAX, PROJECT_ASSET_URL_RE,
+})
 
 /** Returns true when the request was handled (a response was or will be sent). */
 export function handleProjectAssetsHttp(io: GatewayHttpIo, req: IncomingMessage, res: ServerResponse, url: URL): boolean {

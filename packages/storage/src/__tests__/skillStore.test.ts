@@ -485,7 +485,7 @@ describe('SkillStore — four-layer overlay (baseline > agent-seed > shared > le
     const userStore = new SkillStore('main', { baselineDir, sharedDir, aggregateLegacy: true })
     const r = await userStore.save({ name: 'reserved-seed', description: 'x' }, 'b')
     assert.equal(r.ok, false)
-    assert.match(r.error ?? '', /reserved for a platform agent-seed/)
+    assert.match(r.error ?? '', /reserved for a platform agent-seed skill .*agent: scientist/)
     assert.ok(!existsSync(join(sharedDir, 'reserved-seed')), 'must not have written a shadowed shared skill')
   })
 })

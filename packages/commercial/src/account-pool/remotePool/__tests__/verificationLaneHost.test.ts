@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { randomUUID } from 'node:crypto'
+import { readdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { remoteCanonicalSha256 } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { verificationTurnRequestId } from '../driftCoordinator.js'
 import type { VerificationSubLaneHandle, VerificationTurnResult } from '../verificationCases.js'
-import { createSubLaneOperations, resolveVerificationTurnOutcome } from '../verificationLaneHost.js'
+import { createSubLaneOperations, openVerificationWorkerSession, resolveVerificationTurnOutcome } from '../verificationLaneHost.js'
 import type { VerificationWorkerController } from '../verificationTypes.js'
 
 const RUN_ID = '11111111-2222-4333-8444-555555555555'
@@ -342,4 +346,49 @@ describe('verificationLaneHost outcome resolution (Wave 5B Root Cause A)', () =>
     assert.equal(terminalOutcomes.length, 1)
     assert.equal(terminalOutcomes[0]?.outcome, 'executed_error')
   })
+})
+
+test('a worker startup rejection leaves no verification journal and preserves the original error', async () => {
+  const id = randomUUID()
+  const directories = async () =>
+    (await readdir(tmpdir())).filter((name) => name.startsWith(`oc-v4-verify-journal-${id.slice(0, 8)}-`))
+  const error = new Error('fixture worker refused')
+  const before = await directories()
+  let observed = false
+  await assert.rejects(openVerificationWorkerSession({
+    keyring: () => new Map(),
+    fixtures: {
+      async spawnWorker({ runId, relays }) {
+        observed = true
+        assert.equal(runId, id)
+        assert.equal(relays.size, 0)
+        assert.equal((await directories()).length, before.length + 1)
+        throw error
+      },
+    },
+  }, id, 'container-fixture'), (reason) => reason === error)
+  assert.equal(observed, true)
+  assert.deepEqual(await directories(), before)
+})
+
+test('S1 uses a scoped live observation gate and rejects a Write without a matching observation', async () => {
+  const { pool } = makeFakeSubLanePool()
+  const ops = makeSubLaneCtx(pool, async () => { throw new Error('unexpected worker submission') })
+  const lane = makeLane([])
+  const gate = ops.beginUnobservedWriteCheck(lane)
+  const args = { file_path: `${lane.laneCwd}/unobs.txt`, content: 'BAD' }
+  const input = {
+    rpcId: 1, callId: 'call_unobserved', nativeSessionId: 's1-unobserved-sess',
+    server: 'ocbridge' as const, name: 'Write', arguments: args, argsHash: remoteCanonicalSha256(args),
+    operationId: lane.binding.operationId, generation: lane.binding.generation,
+    profileId: lane.binding.profileId, authEpoch: lane.binding.authEpoch,
+  }
+  await assert.rejects(gate.authorize({ ...input, generation: '2' }), /REMOTE_TOOL_SCOPE_MISMATCH/)
+  // The production authorization timer is unref'd; hold only this test alive.
+  const timer = setTimeout(() => {}, 2_000)
+  try {
+    await assert.rejects(gate.authorize(input), /REMOTE_TOOL_NOT_OBSERVED/)
+  } finally {
+    clearTimeout(timer)
+  }
 })

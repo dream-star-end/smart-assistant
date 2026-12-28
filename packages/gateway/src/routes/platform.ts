@@ -23,14 +23,14 @@ import {
   beginDelegateCutover,
   endDelegateCutover,
   resolveDelegateCutoverFreezeMs,
-} from '../delegateCutover.js'
+} from '../cutover/delegateFreeze.js'
 import { handleOpenAIRequest } from '../openaiCompat.js'
 import type { LocalExecutionPort } from '../contracts/gatewayPorts.js'
 import type { SessionRegistryPort } from '../contracts/sessionRegistryPort.js'
 import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import type { RunLog } from '../runLog.js'
-import { RuntimeRecycleDrainCoordinator } from '../runtimeRecycleDrain.js'
+import { RuntimeRecycleDrainCoordinator } from '../contracts/recycleCoordinator.js'
 import { OFFICE_PREVIEW_INTERNAL_ROUTES } from './officePreviewRoute.js'
 import { SWARM_COMMAND_INTERNAL_ROUTES } from './swarmCommandRoute.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'

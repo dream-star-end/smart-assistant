@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process'
 import { constants as fsConstants } from 'node:fs'
 import { access, readdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { isVideoCanvas, isVideoFps, type VideoFps } from '../videoFormat.js'
 
 export const HYPERFRAMES_ENGINE_META = {
   name: 'hyperframes',
@@ -28,7 +29,7 @@ export type MotionTemplateKind = (typeof MOTION_TEMPLATE_KINDS)[number]
 export const MOTION_THEMES = ['dark', 'light', 'cinema'] as const
 export type MotionTheme = (typeof MOTION_THEMES)[number]
 
-export type MotionFps = 24 | 25 | 30
+export type MotionFps = VideoFps
 
 export interface MotionMetricItem {
   label: string
@@ -112,27 +113,10 @@ const SPEC_BOUNDS = {
   metricItems: 8,
 } as const
 
-const ALLOWED_FPS = new Set<number>([24, 25, 30])
 const ALLOWED_TEMPLATES = new Set<string>(MOTION_TEMPLATE_KINDS)
 const ALLOWED_THEMES = new Set<string>(MOTION_THEMES)
 const ALLOWED_ACTIONS = new Set<string>(['init', 'lint', 'check', 'render'])
 const ALLOWED_QUALITIES = new Set<string>(['draft', 'looks', 'delivery'])
-
-/** Common 16:9, 9:16, and 1:1 broadcast/social resolutions. */
-const ALLOWED_RESOLUTIONS = new Set<string>([
-  '1280x720',
-  '1920x1080',
-  '2560x1440',
-  '3840x2160',
-  '720x1280',
-  '1080x1920',
-  '1440x2560',
-  '2160x3840',
-  '720x720',
-  '1080x1080',
-  '1440x1440',
-  '2160x2160',
-])
 
 const CHROME_CANDIDATES = [
   '/usr/bin/google-chrome',
@@ -269,24 +253,13 @@ export function validateMotionOverlaySpec(raw: unknown): ValidatedMotionOverlayS
   }
   const durationSec = round3(durationRaw)
 
-  const fpsRaw = input.fps
-  if (typeof fpsRaw !== 'number' || !Number.isInteger(fpsRaw) || !ALLOWED_FPS.has(fpsRaw)) {
-    throw new MotionSpecError('fps must be 24, 25, or 30')
-  }
-  const fps = fpsRaw as MotionFps
+  const fps = input.fps
+  if (!isVideoFps(fps)) throw new MotionSpecError('fps must be 24, 25, 30, 50 or 60')
 
   const widthRaw = input.width
   const heightRaw = input.height
-  if (
-    typeof widthRaw !== 'number' ||
-    typeof heightRaw !== 'number' ||
-    !Number.isInteger(widthRaw) ||
-    !Number.isInteger(heightRaw) ||
-    !ALLOWED_RESOLUTIONS.has(`${widthRaw}x${heightRaw}`)
-  ) {
-    throw new MotionSpecError(
-      `resolution ${String(widthRaw)}x${String(heightRaw)} is not a supported 16:9, 9:16, or 1:1 canvas`,
-    )
+  if (typeof widthRaw !== 'number' || typeof heightRaw !== 'number' || !isVideoCanvas(widthRaw, heightRaw)) {
+    throw new MotionSpecError('unsupported resolution: use an even-pixel standard canvas up to 4K')
   }
 
   const themeRaw = input.theme ?? 'dark'
@@ -614,8 +587,8 @@ export function buildHyperframesCliArgs(
     argv.push('--quality', opts.quality)
   }
   if (opts.fps !== undefined) {
-    if (!ALLOWED_FPS.has(opts.fps)) {
-      throw new MotionSpecError('fps must be 24, 25, or 30')
+    if (!isVideoFps(opts.fps)) {
+      throw new MotionSpecError('fps must be 24, 25, 30, 50 or 60')
     }
     argv.push('--fps', String(opts.fps))
   }

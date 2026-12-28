@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { type TestContext, test } from 'node:test'
@@ -17,6 +18,7 @@ import {
   type ColdVolumeFileState,
   createColdVolumeFileRehydrator,
 } from '../agent-sandbox/coldVolumeFiles.js'
+import { makeInternalArtifactBlobsHandler } from '../http/internalArtifactBlobs.js'
 
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 
@@ -134,9 +136,11 @@ async function fixture(t: TestContext) {
       return copy
     },
   })
+  const warnings: unknown[] = []
   const restore = (id = uid, path = relPath) =>
     reader.rehydrateForContainerPath({
       uid: id,
+      log: { warn: (_, meta) => warnings.push(meta) },
       containerPath: '/home/agent/.openclaude/' + path,
     })
   async function copy() {
@@ -154,8 +158,137 @@ async function fixture(t: TestContext) {
     const release: ColdJob = { ...job, mode: 'release', proof }
     return { row, proof, release }
   }
-  return { job, copy, ledger, counts, src, bytes, objects, store, restore, issuedKeys, volume }
+  return {
+    job,
+    warnings,
+    copy,
+    ledger,
+    counts,
+    src,
+    bytes,
+    objects,
+    store,
+    restore,
+    issuedKeys,
+    volume,
+    reader,
+  }
 }
+
+async function startRecall(t: TestContext, f: Awaited<ReturnType<typeof fixture>>) {
+  let enabled = false
+  const handle = makeInternalArtifactBlobsHandler({
+    getStore: () => undefined,
+    verify: async (req) => {
+      if (req.headers.authorization === 'Bearer fixture')
+        return { userId: BigInt(f.job.uid), hostUuid: 'local' }
+      if (req.headers.authorization === 'Bearer remote')
+        return { userId: f.job.uid, hostUuid: 'elsewhere' }
+      if (req.headers.authorization === 'Bearer other')
+        return { userId: f.job.uid + 1, hostUuid: 'local' }
+      throw new Error('unverified')
+    },
+    generatedRecall: { hostUuid: 'local', getReader: () => (enabled ? f.reader : null) },
+  })
+  const server = createServer((req, res) => {
+    void handle(req, res, { hostUuid: 'local', boundIp: '127.0.0.1' })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  const addr = server.address()
+  assert.ok(addr && typeof addr === 'object')
+  const post = async (body: unknown, caller = 'fixture') => {
+    const res = await fetch(
+      `http://127.0.0.1:${addr.port}/internal/v3/artifact-blobs/recall-generated`,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${caller}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    )
+    return { status: res.status, body: await res.json() }
+  }
+  return {
+    post,
+    enable: () => {
+      enabled = true
+    },
+  }
+}
+
+test('agent recalls only its own archived generated ciphertext at the original path', async (t) => {
+  const f = await fixture(t)
+  const { release, row } = await f.copy()
+  const { post, enable } = await startRecall(t, f)
+  const input = { containerPath: `/home/agent/.openclaude/${row.relPath}` }
+  assert.equal((await post(input)).status, 503)
+  enable()
+  assert.equal((await post(input)).status, 404) // backed up, not archived
+  assert.equal(await tierOneGenerated(release), 'released')
+  assert.equal((await post(input, 'anonymous')).status, 401)
+  assert.equal((await post(input, 'remote')).status, 403)
+  assert.equal((await post(input, 'other')).status, 404)
+  assert.equal((await post({ ...input, uid: 42 })).status, 400)
+  for (const bad of [
+    'uploads/a.pdf',
+    'workspace/a.pdf',
+    'generated/.a',
+    'generated//a',
+    'generated/../a',
+  ]) {
+    assert.equal((await post({ containerPath: `/home/agent/.openclaude/${bad}` })).status, 404)
+  }
+  f.ledger.row = { ...row, ref: row.sha256 }
+  assert.equal((await post(input)).status, 404)
+  f.ledger.row = row
+  await assert.rejects(lstat(f.src), { code: 'ENOENT' })
+  assert.deepEqual(await post(input), { status: 200, body: { ok: true, status: 'rehydrated' } })
+  assert.deepEqual(await readFile(f.src), f.bytes)
+  assert.equal(f.ledger.state, 'rehydrated')
+  assert.equal(f.counts.fallback, 0)
+  await rm(f.src)
+  assert.equal((await post(input)).status, 404)
+})
+
+test('agent recall does not reveal object errors, cannot overwrite newer work and releases its slot', async (t) => {
+  const f = await fixture(t)
+  const { release, row } = await f.copy()
+  const { post, enable } = await startRecall(t, f)
+  enable()
+  const input = { containerPath: `/home/agent/.openclaude/${row.relPath}` }
+  assert.equal(await tierOneGenerated(release), 'released')
+  let enter!: () => void
+  let finish!: () => void
+  const entered = new Promise<void>((r) => {
+    enter = r
+  })
+  const wait = new Promise<void>((r) => {
+    finish = r
+  })
+  f.store.verifyTargetPhysicalObject = async () => {
+    enter()
+    await wait
+    throw Error('sensitive object error')
+  }
+  const pending = post(input)
+  await entered
+  try {
+    assert.equal((await post(input)).status, 429)
+  } finally {
+    finish()
+  }
+  const failure = await pending
+  assert.equal(failure.status, 503)
+  assert.doesNotMatch(JSON.stringify(failure.body), /sensitive|\.pdf|ocv1:/)
+  await assert.rejects(lstat(f.src), { code: 'ENOENT' })
+  assert.equal(f.ledger.state, 'archived')
+  await writeFile(f.src, 'new content')
+  assert.deepEqual(await post(input), {
+    status: 200,
+    body: { ok: true, status: 'already_present' },
+  })
+  assert.equal(await readFile(f.src, 'utf8'), 'new content')
+})
 
 test('copy verifies ciphertext on the target, retains the source and deduplicates retries', async (t) => {
   const f = await fixture(t)
@@ -293,4 +426,28 @@ test('hydration does not replace a new local file published during the object re
   assert.equal(await readFile(f.src, 'utf8'), 'new local data')
   assert.deepEqual(await readdir(dirname(f.src)), ['样张.pdf'])
   assert.equal(f.ledger.state, 'rehydrated')
+})
+
+test('relatime drift alone does not invalidate a scan', async t => {
+  const { job } = await fixture(t)
+  assert.equal(await tierOneGenerated({ ...job, file: { ...job.file, atimeMs: job.file.atimeMs - 1 } }), 'verified')
+})
+
+test('transient transport failures retain the archive, scrub logs and permit retry', async t => {
+  const f = await fixture(t)
+  const { release, row } = await f.copy()
+  assert.equal(await tierOneGenerated(release), 'released')
+  const read = f.store.verifyTargetPhysicalObject
+  for (const err of [new Error('HTTP 429 token=private'), Object.assign(new Error('secret'), { code: 'ECONNRESET' }),
+    Object.assign(new Error('stderr'), { code: 'RCLONE_EXIT_5' })]) {
+    f.store.verifyTargetPhysicalObject = async () => { throw err }
+    assert.equal((await f.restore()).status, 'transient_error')
+    assert.equal(f.ledger.state, 'archived')
+    await assert.rejects(lstat(f.src), { code: 'ENOENT' })
+  }
+  assert.deepEqual(f.warnings.at(-1), { uid: String(row.uid), relPath: row.relPath,
+    code: 'RCLONE_EXIT_5', status: 'transient_error' })
+  assert.doesNotMatch(JSON.stringify(f.warnings), /private|secret|stderr/)
+  f.store.verifyTargetPhysicalObject = read
+  assert.equal((await f.restore()).status, 'rehydrated')
 })

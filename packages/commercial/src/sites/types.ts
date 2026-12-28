@@ -1,4 +1,6 @@
-import { createHash, randomBytes, scryptSync } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { sitePasswordDigest, verifySitePassword } from '../crypto/siteMaterial.js'
+export { verifySitePassword }
 import { hmacSha256BufUtf8, hmacSha256HexUtf8, timingSafeBufEqual } from '../crypto/digest.js'
 import { gunzipSync, gzipSync } from 'node:zlib'
 
@@ -93,7 +95,7 @@ const DISALLOWED_CUSTOM_DOMAIN_TLDS = new Set(['local', 'localhost', 'internal',
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
 const BLOCKED_ENV_KEYS = new Set([
   'PATH', 'HOME', 'NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD',
-  'LD_LIBRARY_PATH', 'UV_THREADPOOL_SIZE', 'OC_SITES_EDGE_SECRET', 'DATABASE_URL',
+  'LD_LIBRARY_PATH', 'UV_THREADPOOL_SIZE', 'OC_SITES_EDGE_SECRET',
 ])
 
 export function validateCustomDomain(raw: string, baseDomain: string): string {
@@ -178,7 +180,7 @@ export function normalizeRelativeAssetPath(relPath: string): string {
     if (IGNORED_SEGMENT_NAMES.has(seg)) {
       throw new SitesError('INVALID_BUNDLE', `不允许包含敏感或依赖目录 (${seg}): ${relPath}`, 400)
     }
-    if (seg === '.env' || seg.startsWith('.env.')) {
+    if (/^\.env(?:\.|$)/i.test(seg) && !/^\.env\.(?:example|sample|template)$/.test(seg)) {
       throw new SitesError('INVALID_BUNDLE', `安全拦截：禁止上传环境变量文件 ${relPath}`, 400)
     }
   }
@@ -411,15 +413,8 @@ export function validateSitePasswordInput(password: unknown): string {
 export function hashSitePassword(password: string): { salt: string; hash: string } {
   const valid = validateSitePasswordInput(password)
   const salt = randomBytes(16).toString('hex')
-  const hash = scryptSync(valid, salt, 64).toString('hex')
+  const hash = sitePasswordDigest(valid, salt).toString('hex')
   return { salt, hash }
-}
-
-export function verifySitePassword(password: string, salt: string, expectedHash: string): boolean {
-  if (!password || !salt || !/^[a-f0-9]{128}$/.test(expectedHash)) return false
-  const actual = scryptSync(password, salt, 64)
-  const expected = Buffer.from(expectedHash, 'hex')
-  return timingSafeBufEqual(actual, expected)
 }
 
 export function normalizeSiteTitle(raw: unknown, fallbackSlug: string): string {

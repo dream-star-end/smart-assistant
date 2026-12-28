@@ -515,7 +515,7 @@ export async function distributePreheatToAllHosts(
         while (queue.length > 0) {
           const row = queue.shift();
           if (!row) break;
-          results.push(await _distributeOne(row, image, opts.timeoutMs, logger));
+          results.push(await distributeHostImage(row, image, opts.timeoutMs, logger));
         }
       })(),
     );
@@ -524,11 +524,15 @@ export async function distributePreheatToAllHosts(
   return results;
 }
 
-async function _distributeOne(
+/** Shared SSH transfer path. The caller has already checked host eligibility.
+ * A manual request fails the command on decryption error; batch preheat
+ * reports individual failures and continues with the remaining hosts. */
+export async function distributeHostImage(
   row: ComputeHostRow,
   image: string,
   timeoutMs: number | undefined,
   logger: Logger,
+  manual?: { decryptFailed: (reason: string) => never },
 ): Promise<DistributeHostResult> {
   const startedAt = Date.now();
   let password: Buffer | null = null;
@@ -537,6 +541,7 @@ async function _distributeOne(
       password = decryptSshPassword(row.id, row.ssh_password_nonce, row.ssh_password_ct);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      if (manual) manual.decryptFailed(msg);
       return {
         hostId: row.id,
         hostName: row.name,
@@ -575,7 +580,7 @@ async function _distributeOne(
       };
     } catch (e) {
       if (e instanceof ImageDistributeError) {
-        logger.warn?.("[image-distribute] host failed", {
+        if (!manual) logger.warn?.("[image-distribute] host failed", {
           hostId: row.id, hostName: row.name, source: e.source,
           saveExit: e.saveExitCode, sshExit: e.sshExitCode,
           stderrTail: e.stderrTail, durationMs: e.durationMs,
@@ -591,14 +596,14 @@ async function _distributeOne(
         };
       }
       const msg = e instanceof Error ? e.message : String(e);
-      logger.warn?.("[image-distribute] host failed (non-DistributeError)", {
+      if (!manual) logger.warn?.("[image-distribute] host failed (non-DistributeError)", {
         hostId: row.id, hostName: row.name, error: msg,
       });
       return {
         hostId: row.id,
         hostName: row.name,
         outcome: "error",
-        durationMs: Date.now() - startedAt,
+        durationMs: manual ? 0 : Date.now() - startedAt,
         error: msg,
       };
     }

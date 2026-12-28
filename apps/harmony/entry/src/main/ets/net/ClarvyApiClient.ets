@@ -696,6 +696,11 @@ function mapCronJson(raw: CronJobJson): CronJob {
   return c;
 }
 
+function isTerminalRefreshError(code: string | undefined): boolean {
+  return code === 'INVALID_REFRESH' || code === 'TOKEN_REVOKED' ||
+    code === 'ACCOUNT_DISABLED' || code === 'VALIDATION';
+}
+
 function parseErrorBody(statusCode: number, body: string, fallbackMsg: string): ErrorDetailJson {
   const out: ErrorDetailJson = {
     code: statusCode > 0 ? 'HTTP_' + statusCode.toString() : 'NETWORK_ERROR',
@@ -1465,18 +1470,21 @@ export class ClarvyApiClient {
         return false;
       }
     }
-    if (raw.statusCode === 401) {
+    if (raw.statusCode >= 400 && raw.statusCode < 500) {
       const errInfo: ErrorDetailJson = parseErrorBody(raw.statusCode, raw.body, '登录已过期');
       if (errInfo.code === 'REFRESH_RACE') {
         await delayMs(250);
         const latestAccess: string = this.store.getAccessToken();
         return latestAccess.length > 0 && (failedAccessToken.length === 0 || latestAccess !== failedAccessToken);
       }
+      if (!isTerminalRefreshError(errInfo.code) || this.store.getRefreshToken() !== currentRefresh) {
+        return false;
+      }
       await this.store.clearAuth();
       if (this.authExpiredHandler !== null) {
         const rawCode: string = errInfo.code !== undefined ? errInfo.code : 'UNAUTHORIZED';
         const rawMsg: string = errInfo.message !== undefined ? errInfo.message : '登录状态已过期，请重新登录';
-        this.authExpiredHandler(humanizeError(401, rawCode, rawMsg));
+        this.authExpiredHandler(humanizeError(raw.statusCode, rawCode, rawMsg));
       }
     }
     return false;

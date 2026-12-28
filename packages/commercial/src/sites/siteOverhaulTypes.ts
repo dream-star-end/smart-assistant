@@ -1,4 +1,5 @@
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+import { READONLY_FORBIDDEN_KW_RE, READONLY_PRAGMA_RE } from './edgeSharedTypes.js'
 import type { SitesEdgeClient } from './edgeClient.js'
 import { SitesError, type SitesErrorCode, type SiteVisibility } from './types.js'
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.sites_overhaul', tier, unit, rationale, onHit, owner: 'commercial-sites', value }), _lim.resolve(id))
@@ -220,8 +221,6 @@ export interface SitesEdgeClientExtended extends SitesEdgeClient {
 }
 
 const READONLY_ALLOWED_LEAD_RE = /^(?:SELECT|WITH|EXPLAIN)\b/i
-const READONLY_FORBIDDEN_KW_RE =
-  /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|ANALYZE|LOAD_EXTENSION)\b/i
 const MAX_READONLY_SQL_BYTES = reg('commercial.sites_overhaul.max_readonly_sql_bytes', 8 * 1024, 'bytes', 'Cap read-only SQL query string length before validation', 'L0_physical')
 
 function skipQuotedSqlLiteral(sql: string, start: number, quote: string): number {
@@ -299,10 +298,11 @@ export function assertReadOnlySiteSql(rawSql: unknown): string {
   if (hasExtraStatement) {
     throw new SitesError('INVALID_INPUT', '只读查询仅允许单条 SQL 语句，禁止分号拼接多语句', 400)
   }
+  if (READONLY_PRAGMA_RE.test(stripped)) return trimmed.replace(/;\s*$/, '')
   if (!READONLY_ALLOWED_LEAD_RE.test(stripped)) {
     throw new SitesError(
       'INVALID_INPUT',
-      '浏览器数据库控制台仅支持只读 SELECT / WITH / EXPLAIN 查询',
+      '浏览器数据库控制台仅支持 SELECT / WITH / EXPLAIN 或只读 PRAGMA 查询',
       400,
     )
   }

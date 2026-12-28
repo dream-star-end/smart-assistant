@@ -276,7 +276,10 @@
     "packages/commercial/src/providers/accountConnections.ts",
     "packages/commercial/src/providers/searchTransport.ts",
     "packages/commercial/src/providers/literatureConfigRead.ts",
-    "packages/commercial/src/providers/remoteLane.ts"
+    "packages/commercial/src/providers/remoteLane.ts",
+    "packages/commercial/src/providers/cursorSessionUsage.ts",
+    "packages/commercial/src/providers/grokAccountUsage.ts",
+    "packages/commercial/src/providers/usageSnapshotCache.ts"
    ],
    "scope": [
     "master",
@@ -2144,7 +2147,9 @@
     "packages/commercial/src/transport/relayHttp.ts",
     "packages/commercial/src/transport/accountUsage.ts",
     "packages/commercial/src/transport/providerGrant.ts",
-    "packages/commercial/src/transport/directEgress.ts"
+    "packages/commercial/src/transport/directEgress.ts",
+    "packages/commercial/src/transport/cursorUsage.ts",
+    "packages/commercial/src/transport/remoteDrainSocket.ts"
    ],
    "scope": [
     "master",
@@ -2403,6 +2408,91 @@
     "special-case"
    ],
    "note": "Shared tool exposure and question routing decisions. No IO or tool execution."
+  },
+  "storage-session-read": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/sessionRead.ts",
+    "packages/storage/src/sessionReadContext.ts",
+    "packages/storage/src/sessionReadUploads.ts"
+   ],
+   "scope": [
+    "master",
+    "egress",
+    "container"
+   ],
+   "note": "Pure read-side projections for SQLite and PostgreSQL session views. Imports no database handles, migrations or session backend. Kernel is used only for the shared read budgets.",
+   "allow": [
+    "kernel"
+   ]
+  },
+  "gateway-box-resources": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/engine/boxExecWire.ts"
+   ],
+   "scope": [
+    "master",
+    "egress",
+    "container"
+   ],
+   "note": "Strict Connect framing for bounded Box responses. No CLI, runner state, credentials, network, account selection or script assembly."
+  },
+  "gateway-file-projections": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/files/projectExcerpt.ts",
+    "packages/gateway/src/files/uploadReferences.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Bounded project excerpts and upload reference projections. Callers supply read ports. No backend selection, deletion or writes."
+  },
+  "gateway-cutover-operations": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/cutover/delegateFreeze.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Delegation drain state and freeze decisions shared with the HTTP control surface. No worker or HTTP server."
+  },
+  "gateway-context-operations": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/context/controlPlane.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Context health operations consume a narrow storage port. Authentication and route mounting stay with the gateway."
+  },
+  "account-pool-inventory": {
+   "layer": "L2",
+   "match": [
+    "packages/commercial/src/providers/poolInventory.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Registered provider inventory and availability projection, without mutation of circuit state or recovery decisions."
+  },
+  "gateway-bridge-request": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/transport/internalBridgeRequest.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Canonical request wire format for the internal bridge client and verifier. No routing, configuration, replay state or permission decisions."
   }
  }
 }

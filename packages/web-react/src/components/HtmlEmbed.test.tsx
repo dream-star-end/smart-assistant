@@ -152,6 +152,22 @@ describe("embedDoc 注入", () => {
     expect(embedFileName("<div/>")).toBe("interactive.html");
   });
 
+  it.each([true, false])("忽略注释、内联文本和图标，但不忽略实际依赖 DOM=%s", (dom) => {
+    if (!dom) vi.stubGlobal("DOMParser", undefined);
+    try {
+      expect(isSelfContainedHtml([
+        '<link rel="shortcut icon" href="favicon.ico"><link href="icon.png" rel=icon>',
+        '<!-- <img src="ignore.png"> --><style>/* <img src="x"> */</style>',
+        "<script>const html = '<img src=local.png>';</script>",
+        '<img data-oc-src="/home/agent/.openclaude/generated/a.png">',
+      ].join(""))).toBe(true);
+      expect(isSelfContainedHtml("<script src=app.js></script>")).toBe(false);
+      expect(isSelfContainedHtml("<img src=img/a.png>")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("引用相对路径资源的 HTML 文件不算自包含", () => {
     expect(isSelfContainedHtml(PAGE)).toBe(true);
     expect(isSelfContainedHtml('<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"></script>')).toBe(true);
@@ -162,10 +178,10 @@ describe("embedDoc 注入", () => {
 });
 
 describe("HtmlPreview 无缝嵌入", () => {
-  it("没有标题栏;iframe 只开 allow-scripts,srcdoc 带 CSP;下方一行写明是沙盒里的交互内容", () => {
+  it("没有标题栏;iframe 只开脚本和下载,srcdoc 带 CSP;下方一行写明是沙盒里的交互内容", () => {
     const { container } = render(<HtmlPreview code={PAGE} />);
     const f = frame(container);
-    expect(f).toHaveAttribute("sandbox", "allow-scripts");
+    expect(f).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
     expect(f).toHaveAttribute("referrerpolicy", "no-referrer");
     expect(f.getAttribute("srcdoc")).toContain("Content-Security-Policy");
     expect(container.textContent).not.toContain("HTML 预览");
@@ -268,7 +284,9 @@ describe("HtmlPreview 无缝嵌入", () => {
     vi.useFakeTimers();
     const { container } = render(<HtmlPreview code={PAGE} />);
     fireEvent.load(frame(container));
-    act(() => vi.advanceTimersByTime(1600));
+    act(() => vi.advanceTimersByTime(3999));
+    expect(container.querySelector("iframe")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(1));
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.textContent).toContain("已停止运行");
   });
@@ -279,7 +297,7 @@ describe("HtmlPreview 无缝嵌入", () => {
     const f = frame(container);
     fromFrame(f, { oc: "embed", token: tokenOf(f), type: "ready" });
     fireEvent.load(f);
-    act(() => vi.advanceTimersByTime(1600));
+    act(() => vi.advanceTimersByTime(4100));
     expect(container.querySelector("iframe")).toBeTruthy();
   });
 
@@ -290,6 +308,7 @@ describe("HtmlPreview 无缝嵌入", () => {
     fireEvent.click(screen.getByRole("button", { name: "全屏放大预览" }));
     const fullFrame = () => document.querySelector('iframe[title="交互内容(全屏)"]') as HTMLIFrameElement;
     const f1 = fullFrame();
+    expect(f1).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
     fromFrame(f1, { oc: "embed", token: tokenOf(f1), type: "ready" });
     fireEvent.load(f1);
     rerender(<HtmlPreview code="<div>AB</div>" />);
@@ -297,7 +316,7 @@ describe("HtmlPreview 无缝嵌入", () => {
     expect(f2).not.toBe(f1);
     fromFrame(f2, { oc: "embed", token: tokenOf(f2), type: "ready" });
     fireEvent.load(f2);
-    act(() => vi.advanceTimersByTime(1600));
+    act(() => vi.advanceTimersByTime(4100));
     expect(fullFrame()).toBeTruthy();
     expect(container.textContent).not.toContain("已停止运行");
   });

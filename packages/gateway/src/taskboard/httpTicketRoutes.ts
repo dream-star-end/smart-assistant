@@ -267,12 +267,14 @@ export async function handleTicketAction(
   ctx: TaskboardHttpContext,
 ): Promise<void> {
   const ticket = requireTicket(db, idOrIdent)
+  // Comments and the separate field-only PATCH never start or transition a run.
+  if (action === 'comment') return handleComment(res, body, db, actor, ticket)
   const activeExecution = getActiveLease(db, ticket.id)
   const control = activeExecution?.leaseOwner
     ? taskboardRunControls.get(activeExecution.id, ticket.id, activeExecution.leaseOwner)
     : undefined
   const runningControl = control ?? taskboardRunControls.getActiveForTicket(ticket.id)
-  if (actor !== 'human' && action !== 'comment' && runningControl?.signal.aborted) {
+  if (actor !== 'human' && runningControl?.signal.aborted) {
     return sendError(res, 409, '本次执行已停止', { code: 'USER_CANCELLED' })
   }
   const cancelRunningRun = asBoolean(body.cancelRunningRun) ?? false
@@ -287,7 +289,7 @@ export async function handleTicketAction(
     }
     const activeRun = getActiveLease(db, ticket.id)
     if (!activeRun) {
-      return sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution' })
+      return sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution', retryAfterMs: 2_000 })
     }
     const stopped = requestHumanRunStop(db, ticket.id, expectedVersion, activeRun.id)
     if (stopped.kind === 'conflict') {
@@ -295,15 +297,15 @@ export async function handleTicketAction(
     }
     if (stopped.kind !== 'terminal') {
       return sendError(res, 409, '已请求停止本次执行，收尾完成后请再次操作。', {
-        code: 'stop_pending',
+        code: 'stop_pending', retryAfterMs: 2_000,
         detail: { ticket: stopped.ticket, runId: activeRun.id },
       })
     }
     if (hasPendingTaskboardExecution(db, ticket.id)) {
-      return sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution' })
+      return sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution', retryAfterMs: 2_000 })
     }
   } else if (
-    ((actor === 'human' && !['comment', 'patrol', 'stop', 'move'].includes(action)) ||
+    ((actor === 'human' && action !== 'stop' && action !== 'move') ||
       (actor === 'agent' &&
         action === 'cancel' &&
         (ctx.allowAgentCancelWithAudit ?? isEngineLocalTurnExempt())) ||
@@ -312,10 +314,12 @@ export async function handleTicketAction(
         (ctx.allowAgentVerbalApprove ?? isEngineLocalTurnExempt()))) &&
     hasPendingTaskboardExecution(db, ticket.id)
   ) {
-    return sendError(res, 409, '请先停止本次执行，收尾完成后再操作', { code: 'active_execution' })
+    const message = activeExecution && !runningControl?.signal.aborted
+      ? '请先停止本次执行，收尾完成后再操作'
+      : '上一轮执行仍在收尾，请稍后刷新工单再重试'
+    return sendError(res, 409, message, { code: 'active_execution', retryAfterMs: 2_000 })
   }
-  if (action === 'comment') handleComment(res, body, db, actor, ticket)
-  else if (action === 'patrol') await handlePatrol(res, body, db, actor, ticket, ctx)
+  if (action === 'patrol') await handlePatrol(res, body, db, actor, ticket, ctx)
   else if (action === 'stop') handleStop(res, body, db, actor, ticket)
   else if (action === 'claim') handleClaim(res, body, db, actor, ticket)
   else if (action === 'ready') handleReady(res, body, db, actor, ticket)
@@ -395,7 +399,7 @@ function handleReady(
     })
     .immediate()
   if (!updated) {
-    sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution' })
+    sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution', retryAfterMs: 2_000 })
     return
   }
   sendJson(res, 200, { ok: true, ticket: updated })

@@ -28,9 +28,14 @@ export function useScrollToBottomVisibility(opts: {
     let frame = 0;
     const sync = () => {
       frame = 0;
+      const following = followBottomRef.current;
+      if (following || messageCount === 0) {
+        setVisible(false);
+        return;
+      }
       setVisible(
         shouldShowScrollToBottom(
-          followBottomRef.current,
+          following,
           messageCount,
           el.scrollHeight - el.clientHeight - el.scrollTop,
         ),

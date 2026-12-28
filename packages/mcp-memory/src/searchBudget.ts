@@ -5,7 +5,7 @@ const id = 'mcp_memory.search.interactive_semantic_ms'
 const offlineIndexId = 'mcp_memory.search.offline_index_ms'
 limits.register({
   id, domain: 'mcp_memory.search', tier: 'L2_budget', unit: 'ms',
-  owner: 'mcp-memory', tunable: true, onHit: 'fail_loud', value: 2_000,
+  owner: 'mcp-memory', tunable: true, onHit: 'fail_loud', value: 5_000, // limit-registered: mcp_memory.search.interactive_semantic_ms
   rationale: 'Bound interactive vector work across all batches; an explicit --deep search retains backend deadlines',
 })
 limits.register({

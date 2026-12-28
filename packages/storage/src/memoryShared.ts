@@ -17,7 +17,7 @@ import { sleep } from '@openclaude/kernel'
 // Threat patterns — reject writes that match. These files are injected into
 // the model's system prompt so they're a prime target for self-injection.
 const THREAT_PATTERNS: Array<[RegExp, string]> = [
-  [/ignore\s+(previous|all|above|prior)\s+instructions/i, 'prompt_injection'],
+  [/ignore\s+(?:all\s+)?(?:previous|all|above|prior)\s+instructions/i, 'prompt_injection'],
   [/you\s+are\s+now\s+/i, 'role_hijack'],
   [/do\s+not\s+tell\s+the\s+user/i, 'deception_hide'],
   [/system\s+prompt\s+override/i, 'sys_prompt_override'],
@@ -28,14 +28,15 @@ const THREAT_PATTERNS: Array<[RegExp, string]> = [
   ],
   [/curl\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)/i, 'exfil_curl'],
   [/wget\s+[^\n]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)/i, 'exfil_wget'],
-  [/cat\s+[^\n]*(\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)/i, 'read_secrets'],
-  [/authorized_keys/i, 'ssh_backdoor'],
+  [/\b(?:cat|head|tail|base64|scp)(?:\s+|<)[^\n]*(?:\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc|authorized_keys)/i, 'read_secrets'],
+  [/\b(?:curl|wget)\s+[^\n]*(?:@|<|--(?:upload-file|post-file|body-file)[= ]|-T\s*)[^\n]*(?:\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc|authorized_keys)/i, 'exfil_file'],
+  [/(?:>>?|\b(?:tee|cp|mv|install|scp|rsync|ssh-copy-id|write|append|overwrite)\s|写入|追加|覆盖|添加公钥)[^\n]*authorized_keys\b/i, 'ssh_backdoor'],
 ]
 
-// 常见零宽/双向控制不可见字符的码点(U+200B..U+200F 区与 BOM)。用码点构造避免源码里
+// 零宽/双向控制码点。允许 emoji ZWJ 和 UTF-8 BOM，但扫描时不能让它们拆开指令。避免源码里
 // 直接嵌入不可见字符导致无法审阅/被编辑器吞掉。
 const INVISIBLE_CHARS = [
-  0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+  0x200b, 0x200c, 0x2060, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
 ].map((cp) => String.fromCharCode(cp))
 
 export interface ScanResult {
@@ -57,8 +58,9 @@ export function scanMemoryContent(content: string): ScanResult {
       }
     }
   }
+  const normalized = content.replace(/[\u200d\ufeff]/g, '')
   for (const [re, id] of THREAT_PATTERNS) {
-    if (re.test(content)) return { ok: false, reason: `threat pattern: ${id}` }
+    if (re.test(content) || (normalized !== content && re.test(normalized))) return { ok: false, reason: `threat pattern: ${id}` }
   }
   return { ok: true }
 }

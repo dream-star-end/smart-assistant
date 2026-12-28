@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { WebSocket, type RawData } from 'ws'
 import { InvalidBot, post, type Channel } from './protocol.js'
+import { dingCards } from './dingCard.js'
 
 type Stream = {
   open?: (ws: WebSocket) => void
@@ -92,11 +93,11 @@ export async function wecom(c: Channel, connect = stream) {
     const pending = new Map<string, (ok: boolean) => void>()
     const frame = (cmd: string, body: object, req_id: string = randomUUID()) =>
       JSON.stringify({ cmd, headers: { req_id }, body })
-    function send(ws: WebSocket, chatid: string, group: boolean, text: string) {
+    function acknowledged(ws: WebSocket, key: string, packet: string) {
       return new Promise<void>((resolve, reject) => {
-        if (ws.readyState !== WebSocket.OPEN) return reject(new Error('closed'))
-        const key = randomUUID()
-        const timer = setTimeout(() => done(false), 10000)
+        if (c.signal.aborted || ws.readyState !== WebSocket.OPEN || pending.has(key))
+          return reject(new Error('unavailable'))
+        const timer = setTimeout(() => done(false), 5000)
         function done(ok: boolean) {
           clearTimeout(timer)
           pending.delete(key)
@@ -104,14 +105,17 @@ export async function wecom(c: Channel, connect = stream) {
           else reject(new Error('send failed'))
         }
         pending.set(key, done)
-        ws.send(
-          frame(
-            'aibot_send_msg',
-            { chatid, chat_type: group ? 2 : 1, msgtype: 'markdown', markdown: { content: text } },
-            key,
-          ),
-        )
+        try {
+          ws.send(packet)
+        } catch {
+          done(false)
+        }
       })
+    }
+    function send(ws: WebSocket, chatid: string, group: boolean, text: string) {
+      const key = randomUUID()
+      const body = { chatid, chat_type: group ? 2 : 1, msgtype: 'markdown', markdown: { content: text } }
+      return acknowledged(ws, key, frame('aibot_send_msg', body, key))
     }
     return {
       open: (ws) =>
@@ -133,7 +137,9 @@ export async function wecom(c: Channel, connect = stream) {
           })
           return online()
         }
-        if (pending.has(id)) return pending.get(id)!((r.errcode ?? b?.errcode) === 0)
+        // A redelivered callback is NOT an ACK, even with the same req_id.
+        if (pending.has(id) && r.cmd !== 'aibot_msg_callback')
+          return pending.get(id)!((r.errcode ?? b?.errcode) === 0)
         if (
           r.cmd !== 'aibot_msg_callback' ||
           !b?.from?.userid ||
@@ -142,13 +148,18 @@ export async function wecom(c: Channel, connect = stream) {
           return
         const group = b.chattype === 'group'
         const chatid = b.chatid || (!group ? b.from.userid : null)
-        if (!chatid) return
+        if (!chatid || typeof id !== 'string') return
+        const streamId = randomUUID()
         void c.deliver({
           id: b.msgid,
           sender: b.from.userid,
           text: b.text?.content ?? '',
           group: group ? chatid : undefined,
           reply: (text) => send(ws, chatid, group, text),
+          stream: (content, finish) => {
+            const body = { msgtype: 'stream', stream: { id: streamId, content, finish } }
+            return acknowledged(ws, id, frame('aibot_respond_msg', body, id))
+          },
         })
       },
     }
@@ -181,6 +192,7 @@ export async function dingtalk(c: Channel, connect = stream) {
   if (!r.ticket || !r.endpoint) throw new InvalidBot()
   const url = new URL(r.endpoint)
   url.searchParams.set('ticket', r.ticket)
+  const card = dingCards(c)
   await connect(c, url, 'dingtalk.com', (online) => ({
     open: () =>
       c.notify(async (text) => {
@@ -204,6 +216,7 @@ export async function dingtalk(c: Channel, connect = stream) {
       if (m.type !== 'CALLBACK' || m.headers.topic !== topic) return
       const b = JSON.parse(m.data)
       if (!['1', '2'].includes(b.conversationType) || !b.senderId || !b.sessionWebhook) return
+      if (b.robotCode && b.robotCode !== c.bot.id) return
       const group = b.conversationType === '2'
       if (group && (!b.isInAtList || !b.conversationId)) return
       const dest = dingDestination(b.sessionWebhook)
@@ -214,6 +227,7 @@ export async function dingtalk(c: Channel, connect = stream) {
         group: group ? b.conversationId : undefined,
         dmToken: group ? undefined : dest,
         reply: (text) => dingSend(dest, text),
+        stream: card(b),
       })
     },
   }))

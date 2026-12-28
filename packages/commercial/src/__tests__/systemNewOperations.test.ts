@@ -8,6 +8,7 @@ import { SystemActionStore } from '../../../storage/src/systemActions.js'
 import type { BrowserConfirmationPrincipal } from '../auth/browserConfirmation.js'
 import type { QueryRunner } from '../db/queries.js'
 import { SystemOperationRegistry, SystemOperationRejected, type SystemActor, type SystemOperation } from '../system-assistant/operations.js'
+import { wrapLegacyWriteOperations } from '../system-assistant/legacyWriteAdapter.js'
 import { SystemActionsService } from '../system-assistant/service.js'
 import { preferenceOperations, resolvePreferencesRiskTier } from '../system-assistant/preferenceOperations.js'
 import { sessionWriteOperations } from '../system-assistant/sessionWriteOperations.js'
@@ -28,9 +29,23 @@ const principal: BrowserConfirmationPrincipal = {
 function makeService(t: import('node:test').TestContext, ops: SystemOperation[]) {
   const ledger = new SystemActionStore({ dbPath: join(mkdtempSync(join(tmpdir(), 'oc-sys-new-')), 'ledger.sqlite'), key: randomBytes(32) })
   t.after(() => ledger.close())
-  const registry = new SystemOperationRegistry(ops)
+  const registry = new SystemOperationRegistry(wrapLegacyWriteOperations(ops))
   const service = new SystemActionsService(ledger, registry, randomUUID())
   return { ledger, registry, service }
+}
+
+async function applyOnce(service: SystemActionsService, operationId: string, args: unknown) {
+  const key = randomUUID()
+  const applied = await service.applyDirect(actor, operationId, args, key)
+  assert.equal(applied.state, 'succeeded')
+  return {
+    applied,
+    replay: async () => {
+      const replay = await service.applyDirect(actor, operationId, args, key)
+      assert.equal(replay.id, applied.id)
+      assert.equal(replay.state, 'succeeded')
+    },
+  }
 }
 
 async function prepareAndConfirm(
@@ -57,8 +72,11 @@ const directEffect = async (
   work: (runner: QueryRunner) => Promise<import('@openclaude/protocol').SystemActionResult>,
 ) => work(dummyRunner)
 
-test('preferences.update enforces L2 confirmation for all fields including single-field theme and replays idempotently', async t => {
-  assert.equal(resolvePreferencesRiskTier({ theme: 'dark' }), 'medium')
+test('preferences.update applies UI-only changes directly and replays idempotently', async t => {
+  assert.equal(resolvePreferencesRiskTier({ theme: 'dark' }), 'low')
+  assert.equal(resolvePreferencesRiskTier({ theme: null, intelligent_ui: true, hotkeys: {} }), 'low')
+  assert.equal(resolvePreferencesRiskTier({}), 'medium')
+  assert.equal(resolvePreferencesRiskTier({ theme: 'dark', unknown: true }), 'medium')
   assert.equal(resolvePreferencesRiskTier({ theme: 'dark', notify_email: false }), 'medium')
   assert.equal(resolvePreferencesRiskTier({ theme: 'dark', default_model: 'gpt-5' }), 'medium')
   assert.equal(resolvePreferencesRiskTier({ auto_dream_enabled: true }), 'medium')
@@ -77,20 +95,11 @@ test('preferences.update enforces L2 confirmation for all fields including singl
     effect: directEffect,
   }))
 
-  await assert.rejects(
-    service.applyDirect(actor, 'preferences.update', { theme: 'dark' }, randomUUID()),
-    e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  assert.equal(writes.length, 0)
-
-  const themeFlow = await prepareAndConfirm(service, actor, principal, 'preferences.update', { theme: 'dark' })
-  assert.equal(themeFlow.detail.preview?.riskTier, 'medium')
-  assert.equal(themeFlow.confirmed.state, 'succeeded')
-  assert.equal(themeFlow.confirmed.result?.summary, '已将「界面主题」设为 dark。')
-  assert.deepEqual(themeFlow.confirmed.result?.changes, [{ label: '界面主题', before: 'light', after: 'dark' }])
+  const themeFlow = await applyOnce(service, 'preferences.update', { theme: 'dark' })
+  assert.equal(themeFlow.applied.result?.summary, '已将「界面主题」设为 dark。')
+  assert.deepEqual(themeFlow.applied.result?.changes, [{ label: '界面主题', before: 'light', after: 'dark' }])
   assert.equal(writes.length, 1)
-  const themeReplay = await service.confirm(principal, themeFlow.prepared.id, themeFlow.proof)
-  assert.equal('state' in themeReplay && themeReplay.state, 'succeeded')
+  await themeFlow.replay()
   assert.equal(writes.length, 1)
 
   await assert.rejects(
@@ -107,7 +116,7 @@ test('preferences.update enforces L2 confirmation for all fields including singl
   assert.equal(writes.length, 2)
 })
 
-test('session write operations enforce medium/high tiers, reject applyDirect, and emit session effectReference', async t => {
+test('session write operations apply archive/move directly, confirm model/delete, and emit session effectReference', async t => {
   const patched: unknown[] = []
   const deletedNotify: string[][] = []
   const { service } = makeService(t, sessionWriteOperations({
@@ -123,46 +132,31 @@ test('session write operations enforce medium/high tiers, reject applyDirect, an
     effect: directEffect,
   }))
 
-  // Upgraded L2 archive rejects applyDirect, completes prepare -> confirm once
-  await assert.rejects(
-    service.applyDirect(actor, 'sessions.archive.update', { sessionId: 'sess-owned-01', archived: true }, randomUUID()),
-    e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  assert.equal(patched.length, 0)
-  const archivedFlow = await prepareAndConfirm(service, actor, principal, 'sessions.archive.update', { sessionId: 'sess-owned-01', archived: true })
-  assert.equal(archivedFlow.detail.preview?.riskTier, 'medium')
-  assert.equal(archivedFlow.confirmed.state, 'succeeded')
-  assert.equal(archivedFlow.confirmed.result?.summary, '已归档会话「研究讨论」。')
-  assert.deepEqual(archivedFlow.confirmed.result?.changes, [
+  const archivedFlow = await applyOnce(service, 'sessions.archive.update', { sessionId: 'sess-owned-01', archived: true })
+  assert.equal(archivedFlow.applied.result?.summary, '已归档会话「研究讨论」。')
+  assert.deepEqual(archivedFlow.applied.result?.changes, [
     { label: '会话', after: '研究讨论' },
     { label: '归档状态', before: '未归档', after: '已归档' },
   ])
-  assert.equal(archivedFlow.confirmed.result?.effectReference, 'session:sess-owned-01')
+  assert.equal(archivedFlow.applied.result?.effectReference, 'session:sess-owned-01')
   assert.equal(patched.length, 1)
-  await service.confirm(principal, archivedFlow.prepared.id, archivedFlow.proof)
+  await archivedFlow.replay()
   assert.equal(patched.length, 1)
 
-  // Upgraded L2 project move rejects applyDirect + missing project NOT_FOUND + prepare -> confirm once
+  // Project move still verifies ownership before direct execution
   await assert.rejects(
     service.prepare(actor, 'sessions.project.move', { sessionId: 'sess-owned-01', projectId: 'proj-missing1' }, randomUUID()),
     e => e instanceof SystemOperationRejected && e.code === 'NOT_FOUND',
   )
-  await assert.rejects(
-    service.applyDirect(actor, 'sessions.project.move', { sessionId: 'sess-owned-01', projectId: 'proj-12345678' }, randomUUID()),
-    e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  assert.equal(patched.length, 1)
-  const movedFlow = await prepareAndConfirm(service, actor, principal, 'sessions.project.move', { sessionId: 'sess-owned-01', projectId: 'proj-12345678' })
-  assert.equal(movedFlow.detail.preview?.riskTier, 'medium')
-  assert.equal(movedFlow.confirmed.state, 'succeeded')
-  assert.equal(movedFlow.confirmed.result?.summary, '已将会话「研究讨论」移入项目「AI 调研」。')
-  assert.deepEqual(movedFlow.confirmed.result?.changes, [
+  const movedFlow = await applyOnce(service, 'sessions.project.move', { sessionId: 'sess-owned-01', projectId: 'proj-12345678' })
+  assert.equal(movedFlow.applied.result?.summary, '已将会话「研究讨论」移入项目「AI 调研」。')
+  assert.deepEqual(movedFlow.applied.result?.changes, [
     { label: '会话', after: '研究讨论' },
     { label: '所属项目', before: '未分组', after: 'AI 调研' },
   ])
-  assert.equal(movedFlow.confirmed.result?.effectReference, 'session:sess-owned-01')
+  assert.equal(movedFlow.applied.result?.effectReference, 'session:sess-owned-01')
   assert.equal(patched.length, 2)
-  await service.confirm(principal, movedFlow.prepared.id, movedFlow.proof)
+  await movedFlow.replay()
   assert.equal(patched.length, 2)
 
   // Upgraded L2 model update rejects applyDirect, completes prepare -> confirm once
@@ -193,7 +187,7 @@ test('session write operations enforce medium/high tiers, reject applyDirect, an
   assert.equal(patched.length, 3)
 })
 
-test('project write operations handle create/update/restore (medium L2) and soft-delete (high)', async t => {
+test('project write operations handle create/update/restore (low) and soft-delete (high)', async t => {
   const sqlLog: string[] = []
   const fakeRunner: QueryRunner = {
     async query(sql) {
@@ -220,35 +214,21 @@ test('project write operations handle create/update/restore (medium L2) and soft
     effect: async (_a, _e, work) => work(fakeRunner),
   }))
 
-  await assert.rejects(
-    service.applyDirect(actor, 'projects.create', { name: '新项目', color: 'green' }, randomUUID()),
-    e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  assert.equal(sqlLog.length, 0)
-  const created = await prepareAndConfirm(service, actor, principal, 'projects.create', { name: '新项目', color: 'green' })
-  assert.equal(created.detail.preview?.riskTier, 'medium')
-  assert.equal(created.confirmed.state, 'succeeded')
-  assert.match(created.confirmed.result?.effectReference ?? '', /^project:[0-9a-f-]{36}$/)
+  const created = await applyOnce(service, 'projects.create', { name: '新项目', color: 'green' })
+  assert.match(created.applied.result?.effectReference ?? '', /^project:[0-9a-f-]{36}$/)
   const sqlAfterCreate = sqlLog.length
-  await service.confirm(principal, created.prepared.id, created.proof)
+  await created.replay()
   assert.equal(sqlLog.length, sqlAfterCreate)
 
-  await assert.rejects(
-    service.applyDirect(actor, 'projects.update', { projectId: 'proj-12345678', patch: { pinned: true, name: '改名项目' } }, randomUUID()),
-    e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  assert.equal(sqlLog.length, sqlAfterCreate)
-  const updated = await prepareAndConfirm(service, actor, principal, 'projects.update', { projectId: 'proj-12345678', patch: { pinned: true, name: '改名项目' } })
-  assert.equal(updated.detail.preview?.riskTier, 'medium')
-  assert.equal(updated.confirmed.state, 'succeeded')
-  assert.equal(updated.confirmed.result?.summary, '已更新项目「我的项目」：更名为「改名项目」、已置顶。')
-  assert.deepEqual(updated.confirmed.result?.changes, [
+  const updated = await applyOnce(service, 'projects.update', { projectId: 'proj-12345678', patch: { pinned: true, name: '改名项目' } })
+  assert.equal(updated.applied.result?.summary, '已更新项目「我的项目」：更名为「改名项目」、已置顶。')
+  assert.deepEqual(updated.applied.result?.changes, [
     { label: '项目名称', before: '我的项目', after: '改名项目' },
     { label: '置顶', before: '否', after: '是' },
   ])
-  assert.equal(updated.confirmed.result?.effectReference, 'project:proj-12345678')
+  assert.equal(updated.applied.result?.effectReference, 'project:proj-12345678')
   const sqlAfterUpdate = sqlLog.length
-  await service.confirm(principal, updated.prepared.id, updated.proof)
+  await updated.replay()
   assert.equal(sqlLog.length, sqlAfterUpdate)
 
   const archivedProj = await prepareAndConfirm(service, actor, principal, 'projects.update', { projectId: 'proj-12345678', patch: { archived: true } })
@@ -259,16 +239,10 @@ test('project write operations handle create/update/restore (medium L2) and soft
     { label: '归档', before: '否', after: '是' },
   ])
 
-  await assert.rejects(
-    service.applyDirect(actor, 'projects.restore', { projectId: 'proj-deleted1' }, randomUUID()),
-    e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  const restored = await prepareAndConfirm(service, actor, principal, 'projects.restore', { projectId: 'proj-deleted1' })
-  assert.equal(restored.detail.preview?.riskTier, 'medium')
-  assert.equal(restored.confirmed.state, 'succeeded')
-  assert.equal(restored.confirmed.result?.effectReference, 'project:proj-deleted1')
+  const restored = await applyOnce(service, 'projects.restore', { projectId: 'proj-deleted1' })
+  assert.equal(restored.applied.result?.effectReference, 'project:proj-deleted1')
   const sqlAfterRestore = sqlLog.length
-  await service.confirm(principal, restored.prepared.id, restored.proof)
+  await restored.replay()
   assert.equal(sqlLog.length, sqlAfterRestore)
 
   // Default research project cannot be deleted

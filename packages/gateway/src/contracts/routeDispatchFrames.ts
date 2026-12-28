@@ -120,3 +120,12 @@ export function notePrivacyRejection(frame: object): void {
 export function wasPrivacyRejected(context: DispatchTurnContext): boolean {
   return privacyRejected.has(context)
 }
+
+/**
+ * inbox/tombstone 逻辑键的 user_id 归一(B1)—— 统一为**裸 uid**(与 descriptor.uid / OC_USER_ID
+ * 同源)。master 端点若漏传 `c:<uid>` 前缀形态(commercial userChatBridge 会话用 c: 前缀),
+ * 归一到裸 uid,避免同一用户在 inbox 里裂成两把键(准入去重失效)。已是裸形态 → 原样返回。
+ */
+export function normalizeDispatchUserId(userId: string): string {
+  return userId.startsWith('c:') ? userId.slice(2) : userId
+}

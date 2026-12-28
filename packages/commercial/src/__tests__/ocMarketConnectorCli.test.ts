@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { compileSpec } from '../connectors/spec/compiler.js'
-import { compilePluginBlueprint } from '../marketplace/pluginBlueprint.js'
+import { compilePluginBlueprint } from '../connectors/spec/pluginBlueprint.js'
 
 const SCRIPT = resolve('packages/commercial/agent-sandbox/platform-runtime/bin/oc-market.sh')
 

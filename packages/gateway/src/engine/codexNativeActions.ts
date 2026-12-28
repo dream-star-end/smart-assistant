@@ -65,6 +65,7 @@ export async function applyNativeAction(rpc: CodexNativeRpc, paths: NativePaths,
         const active = (await readSkills(rpc, paths)).items.some(v => v.pluginId === pluginId)
         const entry = (await localMarket(rpc, paths)).entries.get(p.name)
         if (result.status !== 'ok' || entry?.installed !== true || entry.enabled !== value || active !== value) uncertain()
+        bumpCodexNativeGeneration()
         return { ok: true } as const
       }
       if (uninstall) {
@@ -86,13 +87,12 @@ export async function applyNativeAction(rpc: CodexNativeRpc, paths: NativePaths,
         uncertain()
       }
     }
+    bumpCodexNativeGeneration()
     return { ok: true } as const
   } catch (error) {
     // Never retry an uncertain third-party or filesystem mutation.
     if (attempted && !(error instanceof NativeFailure)) uncertain()
     throw error
-  } finally {
-    if (attempted) bumpCodexNativeGeneration()
   }
 }
 

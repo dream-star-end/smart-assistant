@@ -1,3 +1,4 @@
+import type { PromptSlot } from './contracts/platformPrompt.js'
 import { promptAudience } from './gatewayRuntimeSettings.js'
 import { createHash } from 'node:crypto'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
@@ -153,10 +154,7 @@ export interface PromptSlotContext {
   ocp07DbPath?: string
 }
 
-export interface PromptSlot {
-  name: string
-  content: string
-}
+export type { PromptSlot } from './contracts/platformPrompt.js'
 
 // ── 记忆与槽位注入预算(OCV5-840:按 UTF-8 字节限流,消除中文 3 倍膨胀)──
 export const SOUL_INJECT_SOFT_BYTES = 4 * 1024
@@ -174,7 +172,7 @@ export const PROJECT_WORLD_STATE_MAX_BYTES = 1_500
 export const SKILLS_DESCRIPTION_MAX_CHARS = 160
 export const SKILLS_SLOT_MAX_BYTES = 3_600
 export const PROMPT_TOTAL_MAX_BYTES = 44_000
-export const USER_PROFILE_INJECT_MAX_CHARS = 0
+export { USER_PROFILE_INJECT_MAX_CHARS } from './contracts/platformPrompt.js'
 export const PROJECT_INSTRUCTIONS_START = '<!-- oc-project-instructions:start -->'
 export const PROJECT_INSTRUCTIONS_END = '<!-- oc-project-instructions:end -->'
 export const PROJECT_ASSETS_START = '<!-- oc-project-assets:start -->'

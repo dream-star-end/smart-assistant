@@ -50,9 +50,8 @@ import { createLogger } from '../logger.js'
 import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWithin } from '../processGroupShutdown.js'
 import { grokProductToolInput, grokProductToolName, grokProductToolOutput } from './grokToolNormalize.js'
 import { decideEngineCwd } from '../engineCwd.js'
-import { persistRunContextSnapshot } from '../runContextPersist.js'
 import { LocalTurnHints } from './localTurnHints.js'
-import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
+import { bindLaunchPrompt, buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { GROK_PREAMBLE, prepareGrokHome, projectGrokPlatform } from './grokPlatform.js'
 import {
   buildResumedEnvelopeInputsKey,
@@ -148,7 +147,7 @@ const PROCESS_KEEPALIVE_INTERVAL_MAX_MS = 120_000
 // Liveness adds its ordinary idle window after the last heartbeat. Cap the
 // synthetic portion so that both together fit inside the silence budget.
 const PID_GRACE_MS = Math.max(0, pickTurnSilentBackstopMs('grok') - ENGINE_IDLE_TIMEOUT_MS.grok)
-const FIRST_STDOUT_DEFAULT_MS = 90_000
+const FIRST_STDOUT_DEFAULT_MS = 180_000
 const FIRST_STDOUT_MIN_MS = 20
 const FIRST_STDOUT_MAX_MS = 600_000
 
@@ -1015,7 +1014,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
   ): Promise<{ fullPrompt: string; resumedPrompt: string; inputsKey: string | null; platformBytes: number }> {
     const input = promptText(params.input)
     try {
-      const platform = await buildPromptContext({
+      const { platform, persistRunContextSnapshot } = bindLaunchPrompt(await buildPromptContext({
         agentId: this.opts.agentId,
         sessionKey: this.opts.sessionKey,
         persona: this.opts.persona,
@@ -1028,12 +1027,9 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
         skillEvalDraft: this.opts.skillEvalDraft,
         sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
         projectId: this.opts.projectId,
-      })
+      }))
       await persistRunContextSnapshot({
         descriptor: this.opts.runContext,
-        applied: platform.applied,
-        promptContentSha256: platform.contentSha256,
-        frozen: platform.frozenProjectContext,
         cwd: cwdDecision.cwd,
         cwdSource: cwdDecision.source,
         sessionRepoOverlay: cwdDecision.sessionRepoOverlay,

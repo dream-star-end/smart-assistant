@@ -225,6 +225,7 @@ export type LocalFallbackCodexRouteDecision =
 
 export interface BridgeLocalFallbackTransportContext {
   readonly localExec: LocalFallbackResolvedExec;
+  readonly dropNativeOptions?: boolean
   readonly billingRequestId?: string;
   readonly authorityTurnId?: string;
   readonly uid: bigint;
@@ -457,17 +458,20 @@ async function prepareCodexLocalFallbackTransport(
       return null;
     }
 
+    // Signing may have cleared a conflicting tier after this lane captured the frame.
+    // Never reuse a premium journal for a downgrade either.
+    const gatewaySupportsSpeedTiers = !ctx.dropNativeOptions && ctx.containerHasCodexSpeedTiers
     let { pricing: derivedPricing, serviceTier: turnServiceTier } = composeCodexTurnPricing(
       modelPricing,
       agentMul,
       effectiveModel,
-      ctx.enrichedParsed.serviceTier,
+      ctx.dropNativeOptions ? undefined : ctx.enrichedParsed.serviceTier,
       {
         agentId: ctx.agentId ?? "main",
         collabMode: ctx.enrichedParsed.collabMode,
         advisorModel: ctx.enrichedParsed.advisorModel,
         text: extractInboundPromptText(ctx.enrichedParsed),
-        gatewaySupportsSpeedTiers: ctx.containerHasCodexSpeedTiers,
+        gatewaySupportsSpeedTiers,
       },
     );
 
@@ -558,11 +562,11 @@ async function prepareCodexLocalFallbackTransport(
             dispatchId: ctx.dispatchRecord.dispatchId,
             attemptNo: ctx.dispatchRecord.attemptNo,
             model: effectiveModel,
-            gatewaySupportsSpeedTiers: ctx.containerHasCodexSpeedTiers,
+            gatewaySupportsSpeedTiers,
           },
           (tier) =>
             composeCodexTurnPricing(modelPricing, agentMul, effectiveModel, tier, {
-              gatewaySupportsSpeedTiers: ctx.containerHasCodexSpeedTiers,
+              gatewaySupportsSpeedTiers,
             }).pricing,
         );
         if (takeover.kind === "reuse") {

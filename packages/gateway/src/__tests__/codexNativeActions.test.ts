@@ -110,6 +110,7 @@ test('disable and re-enable the reviewed package only; reject stale enablement',
   const { paths, rpc, detail, install } = await fixture(t)
   await install((await detail()).revision)
   const first = await detail()
+  const before = getCodexNativeGeneration()
   const disable = { action: 'disable', name: 'example', revision: first.revision, confirmed: true } as const
   await applyNativeAction(rpc, paths, disable)
   await assert.rejects(applyNativeAction(rpc, paths, disable), /刷新/)
@@ -118,6 +119,7 @@ test('disable and re-enable the reviewed package only; reject stale enablement',
   assert.equal(next.skills[0].toggleable, false)
   await applyNativeAction(rpc, paths, { ...disable, action: 'enable', revision: next.revision })
   assert.equal((await detail()).plugin.enabled, true)
+  assert.equal(getCodexNativeGeneration(), before + 2)
 })
 
 test('never write system or linked skills; resolve standalone IDs only on the server', async t => {
@@ -151,7 +153,7 @@ test('reject stale review, extra paths, MCP startup, hooks and ineligible instal
   assert.equal(state.counter, 0)
 })
 
-test('do not assume RPC success or leak upstream errors; bump after uncertain writes only', async t => {
+test('do not assume RPC success or leak upstream errors; keep warm generation on failed or unconfirmed writes', async t => {
   const { state, install, detail } = await fixture(t)
   const before = getCodexNativeGeneration()
   state.ignore = true
@@ -159,7 +161,7 @@ test('do not assume RPC success or leak upstream errors; bump after uncertain wr
   state.fail = true
   await assert.rejects(install((await detail()).revision), /未证实/)
   assert.equal(state.counter, 2)
-  assert.equal(getCodexNativeGeneration(), before + 2)
+  assert.equal(getCodexNativeGeneration(), before)
 })
 
 test('mutation schema has no generic rpc, file path, URL or implicit approval', () => {
@@ -179,4 +181,16 @@ test('apps failure and placeholder registry cannot be presented as an authorized
   assert.equal(result.remote, 'unavailable')
   assert.equal(result.toolCount, null)
   assert.ok(!JSON.stringify(result).includes('private'))
+})
+
+test('review skips linked subtrees without following them; a replaced regular skill invalidates review', async t => {
+  const { detail, dir, origin, install, state } = await fixture(t)
+  await symlink(dir, join(dir, 'cycle'))
+  await symlink(join(dir, 'missing'), join(dir, 'broken'))
+  const first = await detail()
+  assert.equal(first.plugin.blocked, null)
+  await rm(origin)
+  await symlink(state.local, origin)
+  await assert.rejects(install(first.revision), /刷新/)
+  assert.equal(state.counter, 0)
 })

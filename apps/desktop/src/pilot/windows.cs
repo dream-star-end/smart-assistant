@@ -22,6 +22,7 @@ public static partial class PilotWindows {
         public string id { get; set; }
         public string targetId { get; set; }
         public string text { get; set; }
+        public bool verifyInput { get; set; }
         public int[] keys { get; set; }
         public int? x { get; set; }
         public int? y { get; set; }
@@ -39,6 +40,9 @@ public static partial class PilotWindows {
         return stopped || (current > 0 && cancelSeq >= current);
     }
     static readonly Dictionary<string, IntPtr> windows = new Dictionary<string, IntPtr>();
+    // Independent of the observed controls/window used by act and restore.
+    static readonly Dictionary<string, ListedWindow> discovered = new Dictionary<string, ListedWindow>();
+    sealed class ListedWindow { public IntPtr Handle; public string Title; }
     static readonly Dictionary<string, AutomationElement> controls = new Dictionary<string, AutomationElement>();
     static string observed;
 
@@ -49,6 +53,7 @@ public static partial class PilotWindows {
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder title, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int flag, out int value, int length);
@@ -81,9 +86,18 @@ public static partial class PilotWindows {
         return pid + ":" + hwnd.ToInt64();
     }
 
-    static object Describe(IntPtr hwnd, string id) {
+    static string Caption(IntPtr hwnd) {
         var title = new StringBuilder(201);
         GetWindowText(hwnd, title, title.Capacity);
+        return title.ToString();
+    }
+
+    static bool Cloaked(IntPtr hwnd) {
+        int cloaked;
+        return DwmGetWindowAttribute(hwnd, 14, out cloaked, sizeof(int)) == 0 && cloaked != 0;
+    }
+
+    static object Describe(IntPtr hwnd, string id, string title = null, bool listing = false) {
         string app = "";
         int pid;
         GetWindowThreadProcessId(hwnd, out pid);
@@ -93,7 +107,8 @@ public static partial class PilotWindows {
         catch (System.ComponentModel.Win32Exception) { /* A protected process may not have a readable name. */ }
         Rect r;
         if (DwmFrame(hwnd, 9, out r, Marshal.SizeOf(typeof(Rect))) != 0) GetWindowRect(hwnd, out r);
-        return new { id = id, title = title.ToString(), app = app,
+        if (listing && (String.IsNullOrWhiteSpace(app) || r.Right <= r.Left || r.Bottom <= r.Top)) return null;
+        return new { id = id, title = title ?? Caption(hwnd), app = app,
             bounds = new { x = r.Left, y = r.Top, width = r.Right-r.Left, height = r.Bottom-r.Top } };
     }
 
@@ -238,6 +253,28 @@ public static partial class PilotWindows {
         return result;
     }
 
+    static List<object> Enumerate(Request req, IntPtr hwnd) {
+        var listing = hwnd == IntPtr.Zero;
+        var shell = GetShellWindow();
+        if (listing) discovered.Clear();
+        var list = new List<object>();
+        EnumWindows(delegate(IntPtr w, IntPtr param) {
+            if (Cancelled()) return false;
+            var key = WindowId(w, req.excludePid);
+            if (key == null || Cloaked(w) || (listing && w == shell)) return true;
+            var title = Caption(w);
+            if (String.IsNullOrWhiteSpace(title) && w != hwnd) return true;
+            var row = Describe(w, key, title, listing);
+            if (row == null || WindowId(w, req.excludePid) != key) return true;
+            if (listing) discovered[key] = new ListedWindow { Handle = w, Title = title };
+            else windows[key] = w;
+            list.Add(row);
+            return !Cancelled() && list.Count < 80;
+        }, IntPtr.Zero);
+        if (Cancelled()) throw new Failure("PILOT_CANCELLED");
+        return list;
+    }
+
     static object Observe(Request req) {
         var hwnd = GetForegroundWindow();
         var id = WindowId(hwnd, req.excludePid);
@@ -246,19 +283,7 @@ public static partial class PilotWindows {
         controls.Clear();
         windows.Clear();
         windows[id] = hwnd;
-        var list = new List<object>();
-        EnumWindows(delegate(IntPtr w, IntPtr param) {
-            var key = WindowId(w, req.excludePid);
-            if (key == null) return true;
-            int cloaked;
-            if (DwmGetWindowAttribute(w, 14, out cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
-            var caption = new StringBuilder(2);
-            if (GetWindowText(w, caption, 2) == 0 && w != hwnd) return true;
-            windows[key] = w;
-            list.Add(Describe(w, key));
-            return !Cancelled() && list.Count < 80;
-        }, IntPtr.Zero);
-        if (Cancelled()) throw new Failure("PILOT_CANCELLED");
+        var list = Enumerate(req, hwnd);
         var window = Describe(hwnd, id);
         List<object> entries;
         bool truncated = false;
@@ -287,19 +312,37 @@ public static partial class PilotWindows {
         return hwnd;
     }
 
-    static void Focus(Request req) {
-        IntPtr window;
-        if (req.id == null || !windows.TryGetValue(req.id, out window) || WindowId(window, req.excludePid) != req.id)
+    static void Activate(Request req, IntPtr window) {
+        if (WindowId(window, req.excludePid) != req.id || Cloaked(window))
             throw new Failure("PILOT_INVALID_WINDOW");
+        if (Cancelled()) throw new Failure("PILOT_CANCELLED");
         if (IsIconic(window)) ShowWindowAsync(window, 9);
         if (Cancelled()) throw new Failure("PILOT_CANCELLED");
         SetForegroundWindow(window);
         for (int i = 0; i < 25 && !Cancelled(); i++) {
-            if (GetForegroundWindow() == window && !IsIconic(window)) return;
+            if (GetForegroundWindow() == window && !IsIconic(window) && WindowId(window, req.excludePid) == req.id) return;
             Thread.Sleep(12);
         }
         if (Cancelled()) throw new Failure("PILOT_CANCELLED");
         throw new Failure("PILOT_FOCUS_FAILED");
+    }
+
+    static void Focus(Request req) {
+        IntPtr window;
+        if (req.id == null || !windows.TryGetValue(req.id, out window))
+            throw new Failure("PILOT_INVALID_WINDOW");
+        Activate(req, window);
+    }
+
+    static object FocusListed(Request req) {
+        ListedWindow target;
+        if (req.id == null || !discovered.TryGetValue(req.id, out target))
+            throw new Failure("PILOT_INVALID_WINDOW");
+        discovered.Clear();
+        if (target.Handle == GetShellWindow() || Caption(target.Handle) != target.Title)
+            throw new Failure("PILOT_INVALID_WINDOW");
+        Activate(req, target.Handle);
+        return new { ok = true };
     }
 
     static Input Mouse(uint flags, int wheel = 0) {
@@ -320,10 +363,55 @@ public static partial class PilotWindows {
             throw new Failure("PILOT_INPUT_REJECTED");
     }
 
-    static void TypeOrPress(Request req) {
+    // Keep input values inside this helper. No value, length or hash is returned.
+    // Notepad on Windows 11 exposes a RichEdit document rather than an Edit.
+    static string InputValue(AutomationElement field) {
+        try {
+            var info = field.Current;
+            if (info.IsPassword || !info.IsEnabled || !info.HasKeyboardFocus) return null;
+            if (info.ControlType != ControlType.Edit) {
+                if (info.ControlType != ControlType.Document) return null;
+                using (var process = Process.GetProcessById(info.ProcessId)) {
+                    if (!String.Equals(process.ProcessName, "notepad", StringComparison.OrdinalIgnoreCase)) return null;
+                }
+            }
+            object pattern;
+            string value;
+            if (field.TryGetCurrentPattern(TextPattern.Pattern, out pattern))
+                value = ((TextPattern)pattern).DocumentRange.GetText(16385);
+            else if (info.ControlType == ControlType.Edit && field.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)) {
+                var input = ((ValuePattern)pattern).Current;
+                if (input.IsReadOnly) return null;
+                value = input.Value;
+            } else return null;
+            return value != null && value.Length <= 16384 ? value : null;
+        } catch (Exception) { return null; } // Optional readback cannot turn a completed write into a retry.
+    }
+
+    // Accept only a single insertion or selected-text replacement; a pre-existing
+    // match, truncated text or an unrelated edit is not a receipt.
+    static bool Inserted(string before, string after, string text) {
+        if (after == null || before == after || after.Length < text.Length || after.Length - text.Length > before.Length)
+            return false;
+        int left = 0, right = 0;
+        int rest = after.Length - text.Length;
+        while (left < rest && before[left] == after[left]) left++;
+        while (right < rest && before[before.Length-1-right] == after[after.Length-1-right]) right++;
+        if (left + right < rest) return false;
+        int match = after.IndexOf(text, rest - right, StringComparison.Ordinal);
+        return match >= 0 && match <= left;
+    }
+
+    static bool TypeOrPress(Request req) {
         var focus = AutomationElement.FocusedElement;
         if (focus == null || focus.Current.IsPassword || focus.Current.ProcessId == req.excludePid)
             throw new Failure("PILOT_PRIVATE_INPUT");
+        string before = req.verifyInput && req.type == "type" ? InputValue(focus) : null;
+        if (req.verifyInput) {
+            var live = AutomationElement.FocusedElement;
+            if (live == null || live.Current.IsPassword || !Automation.Compare(live, focus))
+                throw new Failure("PILOT_TARGET_CHANGED");
+        }
         Front(req);
         foreach (int modifier in new int[] { 16, 17, 18, 91, 92 }) {
             if (GetAsyncKeyState(modifier) < 0) throw new Failure("PILOT_USER_INPUT");
@@ -333,7 +421,7 @@ public static partial class PilotWindows {
             foreach (int vk in req.keys) events.Add(Key(vk, false));
             for (int i = req.keys.Length - 1; i >= 0; i--) events.Add(Key(req.keys[i], true));
             Emit(events.ToArray());
-            return;
+            return false;
         }
         var text = req.text.Replace("\r\n", "\n").Replace('\r', '\n');
         for (int i = 0; i < text.Length; i++) {
@@ -354,10 +442,32 @@ public static partial class PilotWindows {
                     throw new Failure("PILOT_TARGET_CHANGED");
             }
         }
+        if (before != null) {
+            for (int i = 0; i < 3; i++) {
+                Thread.Sleep(30);
+                Front(req);
+                var current = AutomationElement.FocusedElement;
+                if (current == null || !Automation.Compare(current, focus)) break;
+                string after = InputValue(current);
+                if (after == null) break;
+                if (Inserted(before, after, text)) {
+                    Front(req);
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     static void Hit(IntPtr window, Point point) {
         if (GetAncestor(WindowFromPoint(point), 2) != window) throw new Failure("PILOT_TARGET_CHANGED");
+    }
+
+    static void CheckPrivatePoint(Point point) {
+        // A cropped image may represent controls outside the bounded UIA scan.
+        // Recheck at native, per-monitor physical coordinates before dispatch.
+        var hit = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y));
+        if (hit == null || hit.Current.IsPassword) throw new Failure("PILOT_PRIVATE_INPUT");
     }
 
     static void Pointer(Request req, IntPtr hwnd) {
@@ -387,8 +497,14 @@ public static partial class PilotWindows {
             if (!GetCursorPos(out p) || GetAncestor(WindowFromPoint(p), 2) != hwnd)
                 p = new Point { X = (r.Left + r.Right) / 2, Y = (r.Top + r.Bottom) / 2 };
         }
-        Front(req);
-        Hit(hwnd, p);
+        Hit(Front(req), p);
+        if (req.targetId == null) CheckPrivatePoint(p);
+        if (req.type == "drag") {
+            Point end = new Point { X = req.toX, Y = req.toY };
+            Hit(hwnd, end);
+            CheckPrivatePoint(end);
+        }
+        Hit(Front(req), p);
         if (!SetCursorPos(p.X, p.Y)) throw new Failure("PILOT_INPUT_REJECTED");
         if (req.type == "move") return;
         Point actual;
@@ -428,7 +544,9 @@ public static partial class PilotWindows {
         var hwnd = Front(req);
         if (req.type == "excel") return Excel(req, hwnd);
         if (req.type == "focus") Focus(req);
-        else if (req.type == "type" || req.type == "key") TypeOrPress(req);
+        else if (req.type == "type" || req.type == "key") {
+            if (TypeOrPress(req)) return new { ok = true, inputVerified = true };
+        }
         else Pointer(req, hwnd);
         return new { ok = true };
     }
@@ -473,7 +591,10 @@ public static partial class PilotWindows {
             object response;
             try {
                 if (Cancelled()) throw new Failure("PILOT_CANCELLED");
-                object result = req.type == "observe" ? Observe(req) : Act(req);
+                object result;
+                if (req.type == "listWindows") result = new { windows = Enumerate(req, IntPtr.Zero) };
+                else if (req.type == "focusWindow") result = FocusListed(req);
+                else result = req.type == "observe" ? Observe(req) : Act(req);
                 response = new { seq = req.seq, result = result };
             } catch (ExcelFailure error) {
                 response = new { seq = req.seq, error = "PILOT_EXCEL_FAILED", message = error.Message };

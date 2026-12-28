@@ -13,3 +13,17 @@ export function webhookMacHex(secret: string, body: string): string {
 export function signedWireTag(secret: Buffer, body: string): string {
   return createHmac('sha256', secret).update(body, 'utf8').digest('base64url')
 }
+
+/** The bridge signature has its own key domain. The caller canonicalizes the
+ * route, request metadata and body digest before signing. */
+export function internalBridgeV2Signature(sharedContainerSecretHex: string, payload: string): string {
+  const signingKey = createHmac('sha256', Buffer.from(sharedContainerSecretHex, 'hex'))
+    .update('openclaude:internal-bridge-sig:v2')
+    .digest()
+  return createHmac('sha256', signingKey).update(payload).digest('hex')
+}
+
+/** Memory events use a text key, not a decoded hex key, and a normalized ID. */
+export function memoryUsageLookupTag(key: string, value: string): string {
+  return createHmac('sha256', key).update(value.normalize('NFKC').trim()).digest('hex')
+}
