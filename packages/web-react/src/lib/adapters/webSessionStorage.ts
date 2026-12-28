@@ -773,37 +773,41 @@ class IdbKV {
       (tx, ctx) => {
         const settledStore = tx.objectStore(SETTLED_DISPATCH_STORE);
         const pendingStore = tx.objectStore(PENDING_DISPATCH_STORE);
+        // A stream may acknowledge the same dispatch on every delta. Queue both
+        // reads in the original transaction; neither depends on the other.
         const prevReq = settledStore.get(key);
-        ctx.guardRequest(prevReq, "read_settled", (rawPrev) => {
-          const prevSettled = rawPrev as SettledDispatchRecord | undefined;
-          const pendingReq = pendingStore.get(key);
-          ctx.guardRequest(pendingReq, "read_pending", (rawPending) => {
-            const existingPending = rawPending as StoredPendingDispatchRecord | undefined;
-            const decision = decideDispatchSettlement(
-              key,
-              settledAt,
-              prevSettled,
-              existingPending,
-              opts,
-            );
-            deletedPending = decision.shouldDeletePending;
-            if (!ctx.isActive()) return;
-            const putReq = settledStore.put(decision.nextSettled, key);
-            if (putReq) {
-              putReq.onerror = () => {
-                if (ctx.isActive()) ctx.fail(putReq.error, "put_settled");
+        const pendingReq = pendingStore.get(key);
+        let readsLeft = 2;
+        const settleWhenReady = () => {
+          if (--readsLeft !== 0 || !ctx.isActive()) return;
+          const existingPending = pendingReq.result as StoredPendingDispatchRecord | undefined;
+          const decision = decideDispatchSettlement(
+            key,
+            settledAt,
+            prevReq.result as SettledDispatchRecord | undefined,
+            existingPending,
+            opts,
+          );
+          // Even if this journal has no row, the caller must still clean up
+          // v2 and inline entries. Never skip the durable settlement itself.
+          deletedPending = decision.shouldDeletePending;
+          const putReq = settledStore.put(decision.nextSettled, key);
+          if (putReq) {
+            putReq.onerror = () => {
+              if (ctx.isActive()) ctx.fail(putReq.error, "put_settled");
+            };
+          }
+          if (existingPending !== undefined && decision.shouldDeletePending && ctx.isActive()) {
+            const delReq = pendingStore.delete(key);
+            if (delReq) {
+              delReq.onerror = () => {
+                if (ctx.isActive()) ctx.fail(delReq.error, "delete_pending");
               };
             }
-            if (decision.shouldDeletePending && ctx.isActive()) {
-              const delReq = pendingStore.delete(key);
-              if (delReq) {
-                delReq.onerror = () => {
-                  if (ctx.isActive()) ctx.fail(delReq.error, "delete_pending");
-                };
-              }
-            }
-          });
-        });
+          }
+        };
+        ctx.guardRequest(prevReq, "read_settled", settleWhenReady);
+        ctx.guardRequest(pendingReq, "read_pending", settleWhenReady);
         return prevReq;
       },
     ).then(() => deletedPending);
