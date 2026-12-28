@@ -29,6 +29,7 @@ import type { DurableAgentGroup } from '@openclaude/protocol'
 import { resolveDelegateInflightSurfaceDbPath } from './gatewayRuntimeSettings.js'
 import { DEFAULT_DELEGATE_JOB_TTL_MS, type DelegateJobSnapshot } from './delegateJobs.js'
 import { createLogger } from './logger.js'
+import { clampText, summarizeInflightView } from './delegateInflightSummary.js'
 
 const log = createLogger({ module: 'delegate-inflight-surface' })
 
@@ -90,7 +91,7 @@ export function isDeferredExactProcessStub(group: unknown): boolean {
 export function stripDeferredStubBit<T extends object>(group: T): T {
   if (!('_payloadDeferred' in group)) return group
   const clone = { ...group } as T & { _payloadDeferred?: unknown }
-  delete clone._payloadDeferred
+  Reflect.deleteProperty(clone, '_payloadDeferred')
   return clone
 }
 
@@ -118,11 +119,6 @@ export type InflightEnqueueInput = {
 
 function defaultRunId(jobId: string): string {
   return `dlg-${jobId}`
-}
-
-function clampText(value: string | undefined, max: number): string {
-  if (!value) return ''
-  return value.length <= max ? value : value.slice(0, max)
 }
 
 function cloneSurface(row: SurfaceRow): InflightDelegateSurface {
@@ -175,7 +171,7 @@ export function boundFoldedGroup(
   const clone = stripDeferredStubBit(structuredClone(group))
   // Never persist the INC deferred-stub bit: a truncated summary is not exact process.
   if ('_payloadDeferred' in clone) {
-    delete (clone as { _payloadDeferred?: unknown })._payloadDeferred
+    Reflect.deleteProperty(clone, '_payloadDeferred')
   }
   if (clone.goal) clone.goal = clampText(clone.goal, INFLIGHT_GOAL_MAX_CHARS)
   if (clone.resultSummary) {
@@ -633,7 +629,7 @@ export class DelegateInflightSurfaceStore {
         : {}),
     }
     if (!isDelegateTerminalState(next.state)) {
-      delete next.foldedGroup
+      Reflect.deleteProperty(next, 'foldedGroup')
       next.truncated = undefined
       next.payloadBytes = 0
       next.expiresAt = null
@@ -699,7 +695,7 @@ export class DelegateInflightSurfaceStore {
     if (isDelegateTerminalState(next.state)) {
       next.expiresAt = next.expiresAt ?? this.now() + this.terminalTtlMs
     } else {
-      delete next.foldedGroup
+      Reflect.deleteProperty(next, 'foldedGroup')
       next.truncated = undefined
       next.payloadBytes = 0
       next.expiresAt = null
@@ -1339,7 +1335,7 @@ export class DelegateInflightSurfaceStore {
     try {
       const rows = this.db
         .prepare(
-          `SELECT job_id FROM inflight_delegate_surface WHERE IFNULL(tombstoned, 0) = 1`,
+          'SELECT job_id FROM inflight_delegate_surface WHERE IFNULL(tombstoned, 0) = 1',
         )
         .all() as Array<{ job_id: string }>
       for (const row of rows) {
@@ -1556,33 +1552,6 @@ function fromRow(row: Record<string, unknown>): SurfaceRow | null {
     tombstoned: Number(row.tombstoned ?? 0) === 1,
     ...(foldedGroup ? { foldedGroup } : {}),
   }
-}
-
-function summarizeInflightView(view: InflightDelegateSurface): InflightDelegateSurface {
-  const folded = view.foldedGroup
-  const summary: InflightDelegateSurface = {
-    jobId: view.jobId,
-    runId: view.runId,
-    agentId: view.agentId,
-    goal: view.goal,
-    state: view.state,
-    liveHint: view.liveHint,
-    updatedAt: view.updatedAt,
-    parentSessionKey: view.parentSessionKey,
-    truncated: true,
-  }
-  if (view.nested) summary.nested = true
-  if (view.ownerRunId) summary.ownerRunId = view.ownerRunId
-  if (folded) {
-    summary.foldedGroup = {
-      runId: folded.runId,
-      agentId: folded.agentId,
-      goal: clampText(folded.goal, 256),
-      status: folded.status,
-      completedAt: folded.completedAt,
-    }
-  }
-  return summary
 }
 
 export type InflightDelegatesHttpResult = {
