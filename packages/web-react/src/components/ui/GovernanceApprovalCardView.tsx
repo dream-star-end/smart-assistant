@@ -1,4 +1,4 @@
-import { userFacingError } from "../../lib/userErrorView";
+import { displayErrorText } from "../../lib/ui/errorText";
 import type {
   GovernanceAgentAuditResult,
   GovernanceApprovalDecision,
@@ -490,10 +490,10 @@ function ResolvedDecisionBanner({
     : resolveRejectedHeadline(isAgentAuditor, agentAudit);
 
   // 仅出错的自动审批可能把同一条异常复制到结论、依据或备注；人工决定不改写。
-  const display = (value?: string | null) => isAgentError ? userFacingError(value, "") : value?.trim();
+  const display = (value?: string | null) => isAgentError ? displayErrorText(value, "") : value?.trim();
   const summaryText = display(agentAudit?.summary);
   const reasonText = display(agentAudit?.reason);
-  const errorText = userFacingError(agentAudit?.error, "");
+  const errorText = displayErrorText(agentAudit?.error, "");
   const noteText = display(decision?.note);
   const showDecisionNote = Boolean(
     noteText && noteText !== summaryText && noteText !== reasonText && noteText !== errorText,

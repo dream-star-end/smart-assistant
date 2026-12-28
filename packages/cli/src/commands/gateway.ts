@@ -14,10 +14,9 @@ import {
   makeV3WechatOutboundAdapter,
   makeV3QqbotOutboundAdapter,
   readV3WechatOutboundConfig,
-  resolveV5WebAssetsPool,
-  resolveV5WebRoot,
   type CommercialHook,
 } from '@openclaude/gateway'
+import { resolveV5WebAssetsPool, resolveV5WebRoot } from '@openclaude/gateway/web-assets'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import { type OpenClaudeConfig, readAgentsConfig, readConfig } from '@openclaude/storage'
 

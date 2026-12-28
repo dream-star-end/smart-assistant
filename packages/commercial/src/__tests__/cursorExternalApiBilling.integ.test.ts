@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import protobuf from "protobufjs";
-import { CursorSandRelay } from "@openclaude/gateway";
+import { CursorSandRelay } from "@openclaude/gateway/cursor-sand";
 import { generatePersona } from "../account-pool/persona.js";
 import type { AccountRow, CursorTokenSnapshot } from "../account-pool/store.js";
 import type { ModelPricing, PricingCache } from "../billing/pricing.js";
@@ -57,9 +57,14 @@ const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../../../", import.meta
 const SOURCE_FILES = [
   "packages/commercial/src/billing/cursorExternalApiOutbox.ts",
   "packages/commercial/src/http/proxy/cursorExternal.ts",
+  "packages/commercial/src/http/proxy/cursorExternalPool.ts",
+  "packages/gateway/src/catalogBoundSandRelay.ts",
   "packages/gateway/src/engine/cursorSandRelay.ts",
   "packages/commercial/src/__tests__/cursorExternalApiBilling.integ.test.ts",
   "packages/commercial/src/__tests__/helpers/cursorExternalApiDiagnostics.ts",
+  "packages/commercial/src/__tests__/helpers/cursorExternalApiCrash.worker.ts",
+  "packages/commercial/src/__tests__/helpers/cursorExternalApiOldF1.worker.ts",
+  "packages/commercial/src/__tests__/helpers/cursorExternalApiOutboxRecoverWorker.ts",
 ];
 
 const diag = createBillingDiagnostics("cursorExternalApiBilling");
@@ -1662,24 +1667,44 @@ describe("OCV5-188 A cursor external API billing", { timeout: 180_000 }, () => {
     const appName = `ocv5-188-a-crash-${process.pid}-${Date.now()}`;
     const before = await counts(uid, accountId, apiKeyId);
     const worker = fileURLToPath(new URL("./helpers/cursorExternalApiCrash.worker.ts", import.meta.url));
+    let childClosed = false;
     const childP = spawnBounded(
       [worker, dir, db.url, marker, uid.toString(), accountId.toString(), apiKeyId.toString(), appName],
       { ...process.env, REQUIRE_TEST_DB: "1", TEST_DATABASE_URL: db.url },
       25_000,
-    );
-    const waitUntil = Date.now() + 8_000;
-    while (Date.now() < waitUntil) {
-      try {
-        await readFile(marker);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 40));
+    ).finally(() => { childClosed = true; });
+    // The child deadline includes cold imports. Start the interruption window only
+    // once that child has a real connection, and never target a sibling connection.
+    let backendPid: number | null = null;
+    let interrupted = false;
+    let waitUntil = 0;
+    while (!childClosed) {
+      if (backendPid === null) {
+        const markerText = await readFile(marker, "utf8").catch((err: NodeJS.ErrnoException) => {
+          if (err.code !== "ENOENT") throw err;
+          return "";
+        });
+        if (/^[1-9]\d*$/.test(markerText)) {
+          backendPid = Number(markerText);
+          waitUntil = Date.now() + 8_000;
+        }
       }
+      if (backendPid !== null) {
+        if (Date.now() >= waitUntil) break;
+        const hit = await query<{ pid: number; terminated: boolean }>(
+          `SELECT pid, pg_terminate_backend(pid) AS terminated FROM pg_stat_activity
+           WHERE application_name=$1 AND pid=$2 AND pid <> pg_backend_pid()
+             AND datname=current_database() AND usename=current_user
+             AND state='active' AND query='SELECT pg_sleep(8)'`,
+          [appName, backendPid],
+        );
+        if (hit.rows.length > 0) {
+          interrupted = hit.rows.length === 1 && hit.rows[0]?.pid === backendPid && hit.rows[0].terminated === true;
+          break;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
     }
-    await query(
-      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name=$1 AND pid <> pg_backend_pid()",
-      [appName],
-    ).catch(() => undefined);
     const child = await childP;
     let childUpstream = 0;
     try {
@@ -1718,12 +1743,13 @@ describe("OCV5-188 A cursor external API billing", { timeout: 180_000 }, () => {
     record({
       id: "route-pg-interrupt-recover",
       expected: "real route left ready/intent after dedicated-pool kill; new process recovered same billingId once; usage+1 no double debit",
-      actual: `child=${child.code} leftover=${leftover.observations.map((o) => o.kind).join(",")} recovered=${JSON.stringify(recovered)} usage ${before.usageN}->${after.usageN} ledger ${before.ledgerDelta}->${after.ledgerDelta} spent ${before.keySpent}->${after.keySpent} success ${before.success}->${after.success} rows=${JSON.stringify(usageRows.rows)} gone=${gone?.phase ?? "unlinked"} app=${appName} inferenceCalls=${childUpstream}`,
+      actual: `child=${child.code} backend=${backendPid} interrupted=${interrupted} leftover=${leftover.observations.map((o) => o.kind).join(",")} recovered=${JSON.stringify(recovered)} usage ${before.usageN}->${after.usageN} ledger ${before.ledgerDelta}->${after.ledgerDelta} spent ${before.keySpent}->${after.keySpent} success ${before.success}->${after.success} rows=${JSON.stringify(usageRows.rows)} gone=${gone?.phase ?? "unlinked"} app=${appName} inferenceCalls=${childUpstream}`,
       upstreamCalls: childUpstream,
       usage: after,
       ledger: after.ledgerDelta,
       pass:
-        readyOrIntent.length >= 1
+        interrupted
+        && readyOrIntent.length >= 1
         && recoveredOk
         && usagePlus === 1
         && usageRows.rows.length === 1

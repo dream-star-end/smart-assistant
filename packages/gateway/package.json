@@ -9,6 +9,26 @@
     "build": "npm run build:cli"
   },
   "exports": {
+    "./web-assets": {
+      "types": "./src/webRootOverlay.ts",
+      "openclaude-precompiled": "./dist/webRootOverlay.js",
+      "default": "./src/webRootOverlay.ts"
+    },
+    "./box-interactive": {
+      "types": "./src/engine/cursorBoxCcInteractive.ts",
+      "openclaude-precompiled": "./dist/engine/cursorBoxCcInteractive.js",
+      "default": "./src/engine/cursorBoxCcInteractive.ts"
+    },
+    "./provider-binding": {
+      "types": "./src/contracts/hostProviderBinding.ts",
+      "openclaude-precompiled": "./dist/contracts/hostProviderBinding.js",
+      "default": "./src/contracts/hostProviderBinding.ts"
+    },
+    "./cursor-sand": {
+      "types": "./src/catalogBoundSandRelay.ts",
+      "openclaude-precompiled": "./dist/catalogBoundSandRelay.js",
+      "default": "./src/catalogBoundSandRelay.ts"
+    },
     ".": {
       "types": "./src/index.ts",
       "openclaude-precompiled": "./dist/index.js",

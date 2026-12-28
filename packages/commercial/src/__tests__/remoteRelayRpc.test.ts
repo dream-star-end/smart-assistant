@@ -16,11 +16,15 @@ import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test, type TestContext } from 'node:test'
-import type {
-  Cc5PreparedContainer,
-  RemoteLaneRequest,
+import {
+  type Cc5PreparedContainer,
+  type RemoteLaneRequest,
+  remoteLaneStopProofs,
 } from '@openclaude/gateway/cc5-container-runtime'
 import { REMOTE_DRIVER_BACKEND, type RemoteExecutionBackend } from '@openclaude/protocol'
+import {
+  commissionPort, probePort, recoveryPort, verificationPort,
+} from '../account-pool/remotePool/masterPorts.js'
 import { RemoteReleaseDrainCoordinator } from '../account-pool/remotePool/drainGate.js'
 import {
   createRemoteRelayClient,
@@ -32,6 +36,7 @@ import {
   OwnLaneGenerationTracker,
   REMOTE_RELAY_DRAIN_TIMEOUT_EXIT_CODE,
   countOwnUnsettledJournals,
+  createRemoteRelayPlaceHook,
   executeGracefulShutdownDrain,
   reconcileActiveSymlinkOnStartup,
 } from '../remoteRelay/main.js'
@@ -206,6 +211,25 @@ function relayFixture(t: TestContext) {
   })
   return { dir, servers, extraClosers }
 }
+
+test('standalone relay binds only the shared stop proofs before either placement retry', () => {
+  assert.throws(() => recoveryPort.get(), /REMOTE_RECOVERY_PORT_UNCONFIGURED/)
+  const deps = {
+    getPool: () => { throw new Error('creating a hook must not query the database') },
+    drainGate: new RemoteReleaseDrainCoordinator(),
+    controllerPath: '/nonexistent/controller.py',
+  }
+  createRemoteRelayPlaceHook(deps)
+  const recovery = recoveryPort.get()
+  assert.equal(recovery, remoteLaneStopProofs)
+  assert.equal(Object.isFrozen(recovery), true)
+  assert.deepEqual(Object.keys(recovery).sort(), ['stopDriver', 'stopLegacyCc'])
+  createRemoteRelayPlaceHook(deps)
+  assert.equal(recoveryPort.get(), recovery)
+  assert.throws(() => commissionPort.get(), /CODEX_COMMISSION_PORT_UNCONFIGURED/)
+  assert.throws(() => verificationPort.get(), /REMOTE_VERIFICATION_PORT_UNCONFIGURED/)
+  assert.throws(() => probePort.get(), /REMOTE_PROBE_PORT_UNCONFIGURED/)
+})
 
 describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
   test('round-trips all 7 RemoteLaneRuntimePort methods and deserializes frozen Cc5PreparedContainer', async (t) => {

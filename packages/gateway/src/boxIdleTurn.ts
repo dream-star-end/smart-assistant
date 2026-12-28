@@ -130,3 +130,14 @@ export async function shutdownIdleRunner(runner: EngineAdapter, ms = BOX_IDLE_TU
   }).catch(() => false)
   return await withinIdleBudget(stopped, Math.max(0, ms)) === true
 }
+
+/** Internal turn adapter. The timeout identity and child-stop semantics travel
+ * together, including for independently invoked idle work. */
+export const boxIdleTurnDriver = Object.freeze({
+  BOX_IDLE_TURN_TIMEOUT_MS,
+  boxIdleTurnTimeoutMs,
+  runBoxIdleTurn,
+  shutdownIdleRunner,
+  createIdleTurnTimeoutError: (killed: boolean) => new IdleTurnTimeoutError(killed),
+  isIdleTurnTimeoutError: (err: unknown): err is IdleTurnTimeoutError => err instanceof IdleTurnTimeoutError,
+})

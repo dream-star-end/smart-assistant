@@ -66,7 +66,7 @@ import {
   CREDIT_EXHAUSTED_DETAIL,
   runningCostFenForUsage,
   shouldAbortForCreditBudget,
-} from '../creditExhaustion.js'
+} from './turnCredit.js'
 
 const log = createLogger({ module: 'grokAdapter' })
 

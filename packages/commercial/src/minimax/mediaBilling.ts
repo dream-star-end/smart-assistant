@@ -1,7 +1,7 @@
 import type { Pool } from 'pg'
 
 import { lockSpendRows, spendTwoBucket } from '../billing/spend.js'
-import { resolveOrgBillingContext } from '../org/orgBilling.js'
+import { resolveOrgBillingContext } from '../db/orgBillingReads.js'
 import type { MiniMaxMediaCostResult } from './mediaPricing.js'
 
 export interface MiniMaxMediaSettleInput {

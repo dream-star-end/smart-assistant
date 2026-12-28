@@ -19,26 +19,38 @@ export type WebRootDecision = { webRoot: string; overlay: boolean; reason: strin
 
 const RELEASE_DIR_RE = /^rel-[A-Za-z0-9._-]+$/
 
+type OverlayReader = {
+  realpath(path: string): string
+  isLink(path: string): boolean
+  isFile(path: string): boolean
+}
+
+const disk: OverlayReader = {
+  realpath: (path) => realpathSync(path),
+  isLink: (path) => lstatSync(path).isSymbolicLink(),
+  isFile: (path) => statSync(path).isFile(),
+}
+
 export function resolveV5WebRoot(opts: {
   releaseDist: string
   releaseRoot: string
   overlayRoot: string | undefined
-}): WebRootDecision {
+}, reader: OverlayReader = disk): WebRootDecision {
   const { releaseDist, releaseRoot } = opts
   const overlayRoot = opts.overlayRoot?.trim()
   const fallback = (reason: string): WebRootDecision => ({ webRoot: releaseDist, overlay: false, reason })
   if (!overlayRoot) return fallback('OC_V5_WEB_OVERLAY_ROOT unset')
   let key: string
   try {
-    key = basename(realpathSync(releaseRoot))
+    key = basename(reader.realpath(releaseRoot))
   } catch {
     return fallback(`release root unresolved: ${releaseRoot}`)
   }
   if (!RELEASE_DIR_RE.test(key)) return fallback(`not running from a rel-* release (${key})`)
   const pointer = join(overlayRoot, key, 'current')
   try {
-    if (!lstatSync(pointer).isSymbolicLink()) return fallback(`${pointer} is not a symlink`)
-    if (!statSync(join(pointer, 'index.html')).isFile()) return fallback(`${pointer}/index.html missing`)
+    if (!reader.isLink(pointer)) return fallback(`${pointer} is not a symlink`)
+    if (!reader.isFile(join(pointer, 'index.html'))) return fallback(`${pointer}/index.html missing`)
   } catch {
     return fallback(`no overlay pointer at ${pointer}`)
   }

@@ -10,6 +10,7 @@ import './engine/zcodeAdapter.js'
 import './engine/antigravityAdapter.js'
 import './remotePool/registerRemoteDriver.js'
 import { buildPromptContext, readProjectPromptSlots } from './promptSlots.js'
+import { residentTurnServices } from './residentTurnServices.js'
 import { resolveExecutionModel } from './localExecution.js'
 import { classifyRunError } from './execEnv/errorClassify.js'
 import type { PiSessionServices } from './engine/piAdapter.js'
@@ -24,6 +25,7 @@ export function assembleSessionRunners(
   }
   return Object.freeze({
     pi: Object.freeze(pi),
+    residentTurnServices,
     resolveExecutionModel,
     readProjectPromptSlots,
   })

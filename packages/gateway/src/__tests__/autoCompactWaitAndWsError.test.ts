@@ -22,6 +22,7 @@ import {
   waitForAutoCompaction,
 } from '../sessionCheckpointStore.js'
 import { type SessionLifecycleHost, compactSession } from '../sessionLifecycle.js'
+import { residentTurnServices } from '../residentTurnServices.js'
 import { type SessionSubmitHost, submit } from '../sessionSubmit.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { type WsConnectionHost, handleWsConnection } from '../wsConnection.js'
@@ -100,6 +101,7 @@ function makeSubmitHost(
   runOneTurnImpl: (s: AgentSession, payload: unknown) => Promise<void>,
 ): SessionSubmitHost {
   return {
+    _turnServices: residentTurnServices,
     sessions: new Map([[session.sessionKey, session]]),
     _resumeMap: new Map(),
     _resumeMapTimestamps: new Map(),

@@ -12,7 +12,7 @@ import { codexBackend } from '@openclaude/gateway/native-receipt'
 import type { Pool } from 'pg'
 import type { AuthoritySigner } from '../ws/authoritySigner.js'
 import type { RemoteNativeTurnFinanceDeps } from '../billing/remoteNativeTurnBilling.js'
-import { createRemoteNativeTurnFinance } from '../billing/remoteNativeTurnBilling.js'
+import { commissionPort } from './remotePool/masterPorts.js'
 import { bindAuthorityTurnDispatch } from '../db/bindAuthorityDispatch.js'
 import { recordRemoteLaneState, recordRemoteStartAttempt, recordRemoteNativeThread } from './remoteBrainPool.js'
 import { CommissionEvidence,evidenceHash } from './codexCommissioningEvidence.js'
@@ -124,7 +124,7 @@ export class CodexCommissioning {
       await recordRemoteLaneState(run.binding.operationId,'running',this.deps.pool,'1')
       const rawFrames:Array<{channel:string;sha256:string;bytes:number}>=[]
       relay=new CodexRemoteRelay(run.binding,this.deps.signer.publicKeyring(),host,run.spec,join(this.evidence.dir(run.id),'relay'),
-        createRemoteNativeTurnFinance({...this.deps,catalog,upstreamModel:'gpt-6-luna'}),
+        commissionPort.get().createRemoteNativeTurnFinance({...this.deps,catalog,upstreamModel:'gpt-6-luna'}),
         (id: string)=>recordRemoteNativeThread(run.binding.operationId,'1',id,this.deps.pool),
         ()=>recordRemoteStartAttempt(run.binding.operationId,'1',this.deps.pool),
         (channel: string, frame: unknown)=>{requireCommission(rawFrames.length<100000,'FRAME_LIMIT');const raw=JSON.stringify(frame);rawFrames.push({channel,sha256:evidenceHash(raw),bytes:Buffer.byteLength(raw)})})

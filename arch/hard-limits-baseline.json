@@ -3,8 +3,8 @@
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
   "generatedFrom": "28dace703",
   "summary": {
-    "totalEntries": 1106,
-    "totalFiles": 663
+    "totalEntries": 1104,
+    "totalFiles": 662
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -86,8 +86,6 @@
     "packages/commercial/src/account-pool/apiKeyPool.ts|SNAPSHOT_TTL_MS": 1,
     "packages/commercial/src/account-pool/cursorQuota.ts|CURSOR_SLOT_WEIGHT_MAX": 1,
     "packages/commercial/src/account-pool/cursorSandState.ts|MAX_STATE_BYTES": 1,
-    "packages/commercial/src/account-pool/egressDispatcher.ts|EGRESS_DISPATCHER_CACHE_MAX": 1,
-    "packages/commercial/src/account-pool/egressDispatcher.ts|EGRESS_DISPATCHER_CLOSE_TIMEOUT_MS": 1,
     "packages/commercial/src/account-pool/groups.ts|GROK_DELEGATE_ROUTE_TTL_MS": 1,
     "packages/commercial/src/account-pool/groups.ts|GROK_ROUTE_ORPHAN_TTL_MS": 1,
     "packages/commercial/src/account-pool/groups.ts|MAX_DELEGATE_GROK_LEASES_PER_CONTAINER": 1,

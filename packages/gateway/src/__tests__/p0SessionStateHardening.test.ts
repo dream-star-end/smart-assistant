@@ -23,6 +23,7 @@ import {
   recordSessionContextWatermark,
 } from '../sessionAutoCompact.js'
 import type { SessionLifecycleHost } from '../sessionLifecycle.js'
+import { residentTurnServices } from '../residentTurnServices.js'
 import { submit, type SessionSubmitHost } from '../sessionSubmit.js'
 import { _runOneTurn, type TurnRunnerHost } from '../sessionTurnRunner.js'
 import { createTurnAttemptState, type TurnAttemptParams, type TurnRunnerDeps } from '../session/turnState.js'
@@ -132,6 +133,7 @@ function makeSubmitHost(
   runOneTurnImpl: (s: AgentSession, payload: unknown) => Promise<void>,
 ): SessionSubmitHost {
   return {
+    _turnServices: residentTurnServices,
     sessions: new Map([[session.sessionKey, session]]),
     _sessionIdToKey: new Map([[session.peerId, session.sessionKey]]),
     _resumeMap: new Map(),
@@ -379,6 +381,7 @@ describe('P0-4: turn terminal state machine hardening', () => {
     })
 
     const host: TurnRunnerHost = {
+      _turnServices: residentTurnServices,
       getByKey: (k) => (k === session.sessionKey ? session : undefined),
       _awaitBoundedOutputDrain: async () => {},
       _dispatchPostTerminalRuntimeEvent: () => {},

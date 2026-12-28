@@ -1103,6 +1103,8 @@ for (const pkg of ['commercial', 'gateway', 'protocol', 'kernel', 'storage']) {
 const aSourceFiles = [...A_EXTERNAL_FILES,
   'packages/commercial/src/billing/cursorExternalApiOutbox.ts',
   'packages/commercial/src/http/proxy/cursorExternal.ts',
+  'packages/commercial/src/http/proxy/cursorExternalPool.ts',
+  'packages/gateway/src/catalogBoundSandRelay.ts',
   'packages/gateway/src/engine/cursorSandRelay.ts',
   'packages/gateway/src/engine/cursorSandInference.proto',
   'packages/commercial/src/__tests__/helpers/cursorExternalApiShortwrite.worker.ts'];

@@ -7,8 +7,9 @@ import type { Pool } from 'pg'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { remoteCcTargetFromPool,remoteNodeExecKeyDir,type RemoteAgentNodeView,type RemoteAgentProfileView,type RemoteModelOfferView } from './remoteBrainPool.js'
-import { Cc5SshHost, CodexSshHost, type CodexLaneSpec, type RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
-import { RemotePoolSshHost, type RemotePoolLaneSpec } from '@openclaude/gateway/remote-pool'
+import { CodexSshHost, type CodexLaneSpec, type RemoteCcTarget } from '@openclaude/gateway/codex-commissioning'
+import type { RemotePoolLaneSpec } from '@openclaude/gateway/remote-pool'
+import { recoveryPort } from './remotePool/masterPorts.js'
 import { REMOTE_DRIVER_BACKEND, remoteCanonicalSha256 } from '@openclaude/protocol'
 const exec = promisify(execFile)
 const need = (ok: unknown): void => { if (!ok) throw new Error('REMOTE_LANE_RECOVERY_UNPROVEN') }
@@ -88,7 +89,7 @@ export async function reconcileRemoteLane(pool: Pick<Pool, 'query'>, operationId
     await (fixtures.proveLocal ?? proveRemoteLaneContainerStopped)(row.docker_id)
     const proof = fixtures.proveRemoteV4
       ? await fixtures.proveRemoteV4(recovery)
-      : await RemotePoolSshHost.forSshTarget(target, spec, undefined, true).stop()
+      : await recoveryPort.get().stopDriver(target, spec)
     need(proof?.remoteStopped === true)
     await automaticV4?.beforeRelease()
     const updated = await pool.query(`UPDATE remote_agent_bindings
@@ -146,8 +147,8 @@ export async function reconcileRemoteLane(pool: Pick<Pool, 'query'>, operationId
     noHostEffect = (await new CodexSshHost(spec.target,spec.codex!,fixtures.spawnLegacyCodexSsh,true).stop()).noHostEffect === true
   } else {
     need(ccLane && !spec.codex)
-    await new Cc5SshHost({ target:spec.target,taskRoot:spec.taskRoot,operationId,runId:spec.runId,
-      controllerPath:resolveLegacyCcControllerPath(spec.controllerPath),toolSocketPath:'/run/oc-remote-recovery-unused.sock' }).stop()
+    await recoveryPort.get().stopLegacyCc({ target:spec.target,taskRoot:spec.taskRoot,operationId,runId:spec.runId,
+      controllerPath:resolveLegacyCcControllerPath(spec.controllerPath),toolSocketPath:'/run/oc-remote-recovery-unused.sock' })
   }
   const updated = await pool.query(`UPDATE remote_agent_bindings SET state='released',no_host_effect_proven=$5,updated_at=NOW()
     WHERE operation_id=$1 AND generation=$2 AND docker_id=$3 AND recovery_spec=$4::jsonb AND state<>'released'`,

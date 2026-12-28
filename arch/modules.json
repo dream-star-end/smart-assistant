@@ -252,7 +252,7 @@
    "layer": "L2",
    "match": [
     "packages/commercial/src/containerNet.ts",
-    "packages/commercial/src/projectLayerHostPorts.ts",
+    "packages/commercial/src/projectLayerHostIo.ts",
     "packages/commercial/src/runtimeChannel.ts"
    ],
    "scope": [
@@ -282,7 +282,8 @@
     "packages/commercial/src/providers/usageSnapshotCache.ts",
     "packages/commercial/src/providers/literatureReaderPolicy.ts",
     "packages/commercial/src/providers/routingHealth.ts",
-    "packages/commercial/src/providers/providerAvailability.ts"
+    "packages/commercial/src/providers/providerAvailability.ts",
+    "packages/commercial/src/providers/accountEgress.ts"
    ],
    "scope": [
     "master",
@@ -431,7 +432,8 @@
     "packages/gateway/src/engineCwd.ts",
     "packages/gateway/src/engineNotifier.ts",
     "packages/gateway/src/terminalBackend.ts",
-    "packages/gateway/src/terminalStreamFence.ts"
+    "packages/gateway/src/terminalStreamFence.ts",
+    "packages/gateway/src/boxIdleTurn.ts"
    ],
    "scope": [
     "container"
@@ -461,7 +463,10 @@
   "gateway-mcp": {
    "layer": "L2",
    "match": [
-    "packages/gateway/src/mcp*.ts"
+    "packages/gateway/src/mcp*.ts",
+    "packages/gateway/src/webContextSafety.ts",
+    "packages/gateway/src/webContextBrowser.ts",
+    "packages/gateway/src/webContextBlockDetect.ts"
    ],
    "scope": [
     "container"
@@ -890,8 +895,7 @@
     "packages/gateway/src/askUser*.ts",
     "packages/gateway/src/detachedAskUser.ts",
     "packages/gateway/src/pathAcl.ts",
-    "packages/gateway/src/gatewayFilePolicy.ts",
-    "packages/gateway/src/bridgeApiAllowlist.ts"
+    "packages/gateway/src/gatewayFilePolicy.ts"
    ],
    "scope": [
     "container"
@@ -1074,7 +1078,8 @@
     "packages/commercial/src/mcp/http.ts",
     "packages/commercial/src/research/libraryRoutes.ts",
     "packages/commercial/src/tutorials/communityTutorialRoutes.ts",
-    "packages/commercial/src/tutorials/tutorialEvalRoutes.ts"
+    "packages/commercial/src/tutorials/tutorialEvalRoutes.ts",
+    "packages/commercial/src/http/proxy/cursorExternal.ts"
    ],
    "scope": [
     "master"
@@ -2750,6 +2755,85 @@
     "container"
    ],
    "note": "Compose the iLink channel with active storage operations at package entry. Direct sessions and admin alerts have no session-store dependency."
+  },
+  "protocol-node-assertions": {
+   "layer": "L1",
+   "match": [
+    "packages/protocol/src/node/agentRemote.ts",
+    "packages/protocol/src/node/agentRemoteState.ts",
+    "packages/protocol/src/node/containerPreviewAuth.ts"
+   ],
+   "scope": [
+    "master",
+    "egress",
+    "container"
+   ],
+   "note": "Node-only assertion signing and verification; wire declarations and pure validation remain in protocol."
+  },
+  "storage-session-file": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/sessionFileIo.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Narrow session file I/O; no storage backend, engine or runtime state."
+  },
+  "gateway-engine-artifacts": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/engine/contextReference.ts",
+    "packages/gateway/src/engine/sessionArtifacts.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Bounded artifact references and per-session persistence shared by engines and MCP."
+  },
+  "gateway-idle-state": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/boxIdleCompact.ts",
+    "packages/gateway/src/boxIdleRecovery.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Box idle journal, rollback anchor matching and admission state. Runner and credential effects belong to the session host."
+  },
+  "project-migration-ports": {
+   "layer": "L3",
+   "match": [
+    "packages/commercial/src/projectLayerHostPorts.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Project migration orchestration: enforce live-read script identity before composing storage, host I/O and project asset ports."
+  },
+  "gateway-web-assets": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/webRootOverlay.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Read-only SPA overlay and assets pool selection with explicit inputs. No server lifecycle dependencies."
+  },
+  "gateway-bridge-policy": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/bridgeApiAllowlist.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Pure route/method policy shared by the commercial proxy and the container gateway. No credential checks or bridge bypass state."
   }
  }
 }

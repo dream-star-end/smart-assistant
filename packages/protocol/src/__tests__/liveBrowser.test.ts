@@ -28,7 +28,7 @@ import {
   signLiveBrowserAssertion,
   verifyContainerPreviewAssertion,
   verifyLiveBrowserAssertion,
-} from '../containerPreviewAuth.js'
+} from '@openclaude/protocol/containerPreviewAuth'
 
 function makeEd25519Keypair(keyId = 'mak1_0123456789abcdef') {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
@@ -189,6 +189,55 @@ describe('liveBrowser protocol framing', () => {
 })
 
 describe('liveBrowser bridge assertion', () => {
+  test('keeps browser signing bytes stable and rejects malformed payloads before signing', () => {
+    const payload = {
+      v: LIVE_BROWSER_PROTOCOL_VERSION,
+      keyId: 'mak1_0123456789abcdef',
+      uid: 42,
+      containerId: 7,
+      agentId: 'main',
+      sessionId: 'a'.repeat(32),
+      issuedAt: 100,
+      expiresAt: 200,
+    } as const
+    const ordered = {
+      agentId: 'main',
+      containerId: 7,
+      expiresAt: 200,
+      issuedAt: 100,
+      keyId: payload.keyId,
+      sessionId: payload.sessionId,
+      uid: 42,
+      v: 1,
+    }
+    const signature = Buffer.alloc(64, 2)
+    const envelope = signLiveBrowserAssertion(payload, (input) => {
+      assert.deepEqual(input, Buffer.from(`oc-live-browser-bridge-v1\n${JSON.stringify(ordered)}`))
+      return signature
+    })
+    const expected = {
+      kind: 'live-browser',
+      payload: ordered,
+      sig: signature.toString('base64url'),
+      v: 1,
+    }
+    assert.equal(envelope, Buffer.from(JSON.stringify(expected)).toString('base64url'))
+    const signer = (): never => assert.fail('invalid payload reached signer')
+    for (const invalid of [
+      { ...payload, targetHash: 'b'.repeat(64) },
+      { ...payload, agentId: '' },
+      { ...payload, issuedAt: -1 },
+    ]) {
+      assert.throws(
+        () => signLiveBrowserAssertion(invalid, signer),
+        (err: unknown) => err instanceof ContainerPreviewAssertionError && err.code === 'BadShape',
+      )
+    }
+    const nonPlain = { ...payload }
+    Object.setPrototypeOf(nonPlain, {})
+    assert.throws(() => signLiveBrowserAssertion(nonPlain, signer), /canonicalize: non-plain object/)
+  })
+
   test('signs and verifies Ed25519 live-browser assertion and isolates from container-preview', () => {
     const { keyId, privateKey, keyring } = makeEd25519Keypair()
     const now = 1_700_000_000_000

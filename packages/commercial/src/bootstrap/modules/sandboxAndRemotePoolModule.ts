@@ -4,6 +4,7 @@
  * sshMux remote deps, container helpers/preview, systemActions, commissioning,
  * remoteDriverV4, and pendingDecisions runtime.
  */
+import { installMasterRemotePoolPorts } from "../remotePoolBindings.js";
 import { defaultRemoteCcTarget } from "@openclaude/gateway/cc5-container-runtime";
 import { CodexCommissioning } from "../../account-pool/codexCommissioning.js";
 import { makeAdminCommissionContainerSource } from "../../agent-sandbox/commissionContainer.js";
@@ -96,6 +97,15 @@ export function resolveSystemActionsStateParent(args: {
   );
 }
 
+function bindRemotePoolPorts(hooks: CommercialBootstrapContext["gatewayHooks"]): void {
+  installMasterRemotePoolPorts();
+  configureRemoteCcGatewayPort({
+    assertRemoteCcInteractiveRunner: hooks.assertRemoteCcInteractiveRunner,
+    loadBoxBridgeMod: hooks.loadBoxBridgeMod,
+    defaultRemoteCcTarget,
+  });
+}
+
 export function createSandboxAndRemotePoolModule(args: {
   maybeStartV3BaselineServer: (
     v3Deps: V3SupervisorDeps | undefined,
@@ -107,11 +117,7 @@ export function createSandboxAndRemotePoolModule(args: {
     async register(ctx) {
       const { env, cfg, runtimeChannel, controlPlaneEnabled, flavorIdentity, trackScheduler } = ctx;
 
-      configureRemoteCcGatewayPort({
-        assertRemoteCcInteractiveRunner: ctx.gatewayHooks.assertRemoteCcInteractiveRunner,
-        loadBoxBridgeMod: ctx.gatewayHooks.loadBoxBridgeMod,
-        defaultRemoteCcTarget,
-      });
+      bindRemotePoolPorts(ctx.gatewayHooks);
 
       const authority = await bootstrapMailerBridgeAndAuthority({ env });
       ctx.mailerBridgeAuthority = authority;

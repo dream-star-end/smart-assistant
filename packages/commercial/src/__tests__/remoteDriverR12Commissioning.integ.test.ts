@@ -3,6 +3,7 @@
  * Covers all 6 required test groups (`modelResolution`, `verificationBudget`, `verificationCatalog`,
  * `sandboxRedProof`, full 8-item `RemoteDriverV4CommissioningService` cutover + rollback, and `driftScheduler`).
  */
+import { installMasterRemotePoolPorts } from '../bootstrap/remotePoolBindings.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -64,6 +65,8 @@ import { admitDispatch } from '../dispatch/turnDispatchStore.js'
 import { createLogger } from '../logging/logger.js'
 import { AuthoritySigner } from '../ws/authoritySigner.js'
 import { resetAndMigrateBefore } from './helpers/db.js'
+
+installMasterRemotePoolPorts()
 
 const url = process.env.TEST_DATABASE_URL
 assert.ok(

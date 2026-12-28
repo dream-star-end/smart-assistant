@@ -1,29 +1,16 @@
 import { redactText } from '@openclaude/kernel'
 import { GeminiEmbeddingProvider } from './embedding.js'
 import { scanMemoryContent } from './memoryShared.js'
-import {
-  configFromEnv, GEMINI_EMBEDDING_2_MODEL, GEMINI_EMBEDDING_2_DIMENSIONS,
-  GEMINI_EMBEDDING_BASE_URL, GEMINI_EMBEDDING_BATCH_SIZE,
-} from './embeddingSettings.js'
+import { personalMemoryEmbeddingConfig } from './embeddingSettings.js'
 
-type Env = Readonly<NodeJS.ProcessEnv>
-
-export function isPersonalMemoryRuntime(env: Env = process.env) {
-  return env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1'
-}
+export { isPersonalMemoryRuntime } from './embeddingSettings.js'
 
 /** Only the provider assigned by the sandbox supervisor. Never borrow a
  * developer key, the process singleton or a different session's credentials. */
-export function memoryGeminiProvider(env: Env = process.env): GeminiEmbeddingProvider | null {
-  if (!isPersonalMemoryRuntime(env) || env.EMBEDDING_PROVIDER !== 'gemini' ||
-    !env.EMBEDDING_API_KEY?.trim() || env.OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC === '0') return null
+export function memoryGeminiProvider(env?: Readonly<NodeJS.ProcessEnv>): GeminiEmbeddingProvider | null {
   try {
-    const cfg = configFromEnv(env)
-    if (cfg.model !== GEMINI_EMBEDDING_2_MODEL || cfg.dimensions !== GEMINI_EMBEDDING_2_DIMENSIONS ||
-      cfg.baseUrl !== GEMINI_EMBEDDING_BASE_URL) return null
-    return new GeminiEmbeddingProvider({
-      ...cfg, batchSize: Math.min(cfg.batchSize ?? GEMINI_EMBEDDING_BATCH_SIZE, GEMINI_EMBEDDING_BATCH_SIZE),
-    })
+    const cfg = personalMemoryEmbeddingConfig(env)
+    return cfg ? new GeminiEmbeddingProvider(cfg) : null
   } catch {
     return null
   }

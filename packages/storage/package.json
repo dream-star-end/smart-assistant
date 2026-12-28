@@ -5,6 +5,11 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
+    "./session-file": {
+      "types": "./src/sessionFileIo.ts",
+      "openclaude-precompiled": "./dist/sessionFileIo.js",
+      "default": "./src/sessionFileIo.ts"
+    },
     ".": {
       "types": "./src/index.ts",
       "openclaude-precompiled": "./dist/index.js",

@@ -37,7 +37,7 @@ import {
 } from "../../account-pool/policy/requestHandoff.js";
 import { cursorModelFamily } from "../../account-pool/cursorQuota.js";
 import type { PoolOutcome } from "../../account-pool/policy/outcome.js";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Pool } from "pg";
 import {
@@ -45,10 +45,9 @@ import {
   isNonRetryableUpstreamReason,
   stripNonRetryableMarker,
   type CursorSandServeResult,
-  type RelayCredentialKind,
   type ServeMessagesOptions,
   type TerminalEvidence,
-} from "@openclaude/gateway";
+} from "@openclaude/gateway/cursor-sand";
 import type { Logger } from "../../logging/logger.js";
 import {
   defaultCutoverInFlightTracker,
@@ -86,42 +85,9 @@ import {
   type AccountRow,
   type CursorTokenSnapshot,
 } from "../../account-pool/store.js";
-import { cursorSelectableAccounts, selectCursorAccount } from "../../account-pool/cursorAccountSelection.js";
-import { affinitySettings, resolveAffinity, underRateCap, noteAdmission } from "../../account-pool/policy/affinity.js";
+import { createCursorExternalPool, type CursorExternalRelayFactoryArgs, type CursorSandRelayLike } from "./cursorExternalPool.js";
+import { affinitySettings, underRateCap } from "../../account-pool/policy/affinity.js";
 
-/**
- * OCV5-424 user affinity for the Cursor pool: the user's bound account among the
- * selectable ones (spill/migrate per the shared rules). Null → the previous sticky /
- * weighted pick decides. Best-effort: never blocks a request.
- */
-async function cursorUserAffinity(
-  uid: bigint,
-  args: { accounts: AccountRow[]; model: string; now: Date; cooled: ReadonlySet<string> },
-): Promise<bigint | null> {
-  try {
-    const caps = await affinitySettings();
-    const selectable = cursorSelectableAccounts(args).filter(({ row }) =>
-      underRateCap("cursor", row.id.toString(), caps.ratePerMin));
-    if (selectable.length === 0) return null;
-    const resolved = await resolveAffinity({
-      service: "cursor",
-      userId: uid,
-      candidates: selectable.map(({ row, weight }) => ({ memberKind: "account" as const, id: row.id.toString(), capacity: weight })),
-      maxUsers: caps.maxUsersPerSubscription,
-      boundState: async (b) => {
-        const row = args.accounts.find((r) => r.id.toString() === b.memberId);
-        if (!row) return { status: null, cooldownReason: null, cooldownUntil: null };
-        if (args.cooled.has(b.memberId)) return { status: "cooldown", cooldownReason: null, cooldownUntil: null };
-        return { status: row.status, cooldownReason: null, cooldownUntil: row.cooldown_until ?? null };
-      },
-    });
-    if (!resolved) return null;
-    noteAdmission("cursor", resolved.member.id);
-    return BigInt(resolved.member.id);
-  } catch {
-    return null;
-  }
-}
 export { selectCursorAccount, CURSOR_EXTERNAL_SESSION_MIN_REMAINING_MS } from
   "../../account-pool/cursorAccountSelection.js";
 import { incrAnthropicProxyReject, incrAnthropicProxySettle } from "../../admin/metrics.js";
@@ -135,23 +101,7 @@ import {
 
 // ─── public types ──────────────────────────────────────────────────────────
 
-/** Minimal relay surface used here; lets tests inject a fake without Sand. */
-export interface CursorSandRelayLike {
-  serveMessages(
-    body: Record<string, unknown>,
-    res: ServerResponse,
-    signal: AbortSignal,
-    options?: ServeMessagesOptions,
-  ): Promise<CursorSandServeResult>;
-  close(): Promise<void>;
-}
-
-export interface CursorExternalRelayFactoryArgs {
-  credentialKind: RelayCredentialKind;
-  machineId: string | null;
-  readApiKey: () => Buffer;
-  fetchImpl?: typeof fetch;
-}
+export type { CursorExternalRelayFactoryArgs, CursorSandRelayLike } from "./cursorExternalPool.js";
 
 export interface CursorExternalDeps {
   pgPool: Pool;
@@ -251,30 +201,63 @@ export const CURSOR_EXTERNAL_CREDENTIAL_COOLDOWN_MS = 10 * 60_000;
 
 // ─── implementation ────────────────────────────────────────────────────────
 
-interface CachedRelay {
-  relay: CursorSandRelayLike;
-  fingerprint: string;
-  token: Buffer;
-}
-
-interface StickyPick {
-  accountId: bigint;
-  expiresAt: number;
-}
-
-function tokenFingerprint(token: Buffer, machineId: string | null, kind: string): string {
-  return createHash("sha256")
-    .update(kind)
-    .update("\u0000")
-    .update(machineId ?? "")
-    .update("\u0000")
-    .update(token)
-    .digest("hex");
-}
-
 function isAbortLike(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   return err.name === "AbortError" || /abort/i.test(err.message);
+}
+
+/** Reject before account selection or credential access. Every rejection writes its response. */
+async function admitCursorRequest(
+  args: CursorExternalHandleArgs,
+  model: string,
+  requestedModel: string,
+  catalog: PricingCache,
+  readBalance: NonNullable<CursorExternalDeps["readBalance"]>,
+): Promise<ModelPricing | null> {
+  const { uid, res, requestId, userLog } = args;
+  // 1) pricing — unknown / disabled cursor model
+  const pricing = catalog.get(model);
+  if (!pricing || !pricing.enabled) {
+    userLog.warn("proxy_unknown_model", { model, cursorExternal: true });
+    incrAnthropicProxyReject("unknown_model");
+    sendJsonError(res, 400, "UNKNOWN_MODEL", `model '${requestedModel}' not enabled`, requestId);
+    return null;
+  }
+
+  // 2) authorization (role / grants / min_plan / visibility) — same strategy as
+  //    the regular path; API-key access is governed by this alone.
+  try {
+    await args.authorize(pricing);
+  } catch (err) {
+    if (err instanceof AuthzLoadError) {
+      userLog.error("proxy_authz_load_failed", { err: errSummary(err.cause), cursorExternal: true });
+      sendJsonError(res, 500, "INTERNAL", "internal error", requestId);
+      return null;
+    }
+    if (err instanceof AuthzDeniedError) {
+      userLog.warn("proxy_unauthorized_model", { model: err.modelId, role: err.role, cursorExternal: true });
+      incrAnthropicProxyReject("unauthorized_model");
+      sendJsonError(res, 403, "NOT_AUTHORIZED", "model not authorized", requestId);
+      return null;
+    }
+    throw err;
+  }
+
+  // 3) balance pre-check — no reservation, just refuse an empty wallet.
+  const balance = await readBalance(uid);
+  if (balance <= 0n) {
+    userLog.warn("proxy_insufficient_credits", { balance: balance.toString(), cursorExternal: true });
+    incrAnthropicProxyReject("insufficient");
+    sendJsonError(
+      res,
+      402,
+      "INSUFFICIENT_CREDITS",
+      `insufficient credits: balance=${balance.toString()} required=1`,
+      requestId,
+    );
+    return null;
+  }
+  return pricing;
 }
 
 export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExternalRoute {
@@ -308,73 +291,9 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
         upstreamLabel: CURSOR_EXTERNAL_UPSTREAM_LABEL,
       }));
 
-  const relays = new Map<string, CachedRelay>();
-  const sticky = new Map<string, StickyPick>();
-  const cooled = new Map<string, number>();
-  let closed = false;
-
-  function pruneCooldowns(nowMs: number): Set<string> {
-    const active = new Set<string>();
-    for (const [id, until] of cooled) {
-      if (until <= nowMs) cooled.delete(id);
-      else active.add(id);
-    }
-    return active;
-  }
-
-  function stickyFor(uid: bigint, nowMs: number): bigint | null {
-    const hit = sticky.get(uid.toString());
-    if (!hit) return null;
-    if (hit.expiresAt <= nowMs) {
-      sticky.delete(uid.toString());
-      return null;
-    }
-    return hit.accountId;
-  }
-
-  async function relayFor(account: AccountRow): Promise<CursorSandRelayLike | null> {
-    const snapshot = await loadSnapshot(account.id);
-    if (!snapshot) return null;
-    try {
-      if (snapshot.id !== account.id) return null;
-      if (snapshot.credential_kind === "session" && !snapshot.machine_id) {
-        log?.warn("cursor_external_session_machine_id_missing", { accountId: account.id.toString() });
-        return null;
-      }
-      const fingerprint = tokenFingerprint(snapshot.token, snapshot.machine_id, snapshot.credential_kind);
-      const key = account.id.toString();
-      const cached = relays.get(key);
-      if (cached && cached.fingerprint === fingerprint) return cached.relay;
-      if (cached) {
-        relays.delete(key);
-        cached.token.fill(0);
-        void cached.relay.close().catch(() => undefined);
-      }
-      const token = Buffer.from(snapshot.token);
-      let relay: CursorSandRelayLike;
-      try {
-        relay = relayFactory({
-          credentialKind: snapshot.credential_kind,
-          machineId: snapshot.machine_id,
-          readApiKey: () => Buffer.from(token),
-          fetchImpl: deps.fetchImpl,
-        });
-      } catch (err) {
-        token.fill(0);
-        log?.warn("cursor_external_relay_build_failed", {
-          accountId: key,
-          credentialKind: snapshot.credential_kind,
-          err: errSummary(err),
-        });
-        return null;
-      }
-      relays.set(key, { relay, fingerprint, token });
-      return relay;
-    } finally {
-      snapshot.token.fill(0);
-      snapshot.refresh?.fill(0);
-    }
-  }
+  const pool = createCursorExternalPool({
+    log, now, loadSnapshot, relayFactory, get fetchImpl() { return deps.fetchImpl; },
+  });
 
   async function handle(args: CursorExternalHandleArgs): Promise<void> {
     const { req, res, requestId, uid, body, userLog } = args;
@@ -382,71 +301,14 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
     const requestedModel = args.requestedModel ?? model;
     const nowMs = now();
 
-    // 1) pricing — unknown / disabled cursor model
-    const pricing = deps.pricing.get(model);
-    if (!pricing || !pricing.enabled) {
-      userLog.warn("proxy_unknown_model", { model, cursorExternal: true });
-      incrAnthropicProxyReject("unknown_model");
-      sendJsonError(res, 400, "UNKNOWN_MODEL", `model '${requestedModel}' not enabled`, requestId);
-      return;
-    }
-
-    // 2) authorization (role / grants / min_plan / visibility) — same strategy as
-    //    the regular path; API-key access is governed by this alone.
-    try {
-      await args.authorize(pricing);
-    } catch (err) {
-      if (err instanceof AuthzLoadError) {
-        userLog.error("proxy_authz_load_failed", { err: errSummary(err.cause), cursorExternal: true });
-        sendJsonError(res, 500, "INTERNAL", "internal error", requestId);
-        return;
-      }
-      if (err instanceof AuthzDeniedError) {
-        userLog.warn("proxy_unauthorized_model", { model: err.modelId, role: err.role, cursorExternal: true });
-        incrAnthropicProxyReject("unauthorized_model");
-        sendJsonError(res, 403, "NOT_AUTHORIZED", "model not authorized", requestId);
-        return;
-      }
-      throw err;
-    }
-
-    // 3) balance pre-check — no reservation, just refuse an empty wallet.
-    const balance = await readBalance(uid);
-    if (balance <= 0n) {
-      userLog.warn("proxy_insufficient_credits", { balance: balance.toString(), cursorExternal: true });
-      incrAnthropicProxyReject("insufficient");
-      sendJsonError(
-        res,
-        402,
-        "INSUFFICIENT_CREDITS",
-        `insufficient credits: balance=${balance.toString()} required=1`,
-        requestId,
-      );
-      return;
-    }
+    const pricing = await admitCursorRequest(args, model, requestedModel, deps.pricing, readBalance);
+    if (!pricing) return;
 
     // 4) pick an eligible cursor pool row (+ build/reuse its relay). A row whose
     //    credential cannot be materialised is dropped and we try the next one.
     const accounts = await listCursorAccounts();
-    const excluded = pruneCooldowns(nowMs);
-    const choose = async (rows: AccountRow[]) => {
-      const at = now();
-      const date = new Date(at);
-      for (;;) {
-        const candidate = selectCursorAccount({
-          accounts: rows, model, now: date, cooled: excluded,
-          sticky: (await cursorUserAffinity(uid, { accounts: rows, model, now: date, cooled: excluded })) ?? stickyFor(uid, at),
-        });
-        if (!candidate) return null;
-        try {
-          const relay = await relayFor(candidate);
-          if (relay) return { account: candidate, relay };
-        } catch (err) {
-          userLog.warn("cursor_external_snapshot_failed", { accountId: candidate.id.toString(), err: errSummary(err) });
-        }
-        excluded.add(candidate.id.toString());
-      }
-    };
+    const excluded = pool.pruneCooldowns(nowMs);
+    const choose = pool.selection(uid, model, userLog, excluded);
     const chosen = await choose(accounts);
     const account = chosen?.account;
     const relay = chosen?.relay;
@@ -469,7 +331,7 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
       return;
     }
     let accountId = account.id;
-    sticky.set(uid.toString(), { accountId, expiresAt: nowMs + stickyTtl });
+    pool.remember(uid, accountId, nowMs + stickyTtl);
 
     // 5) run the relay. Anthropic semantics: missing `stream` = non-streaming.
     trackModelRequestStart(model);
@@ -579,7 +441,7 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
     let failure: unknown = null;
     const startedAt = nowMs;
     let exhausted: bigint | null = null;
-    const committed = () => closed || req.aborted || res.destroyed || res.writableEnded || res.headersSent || !!sealPromise;
+    const committed = () => pool.isClosed() || req.aborted || res.destroyed || res.writableEnded || res.headersSent || !!sealPromise;
     const serve = (target: CursorSandRelayLike, attempt: 0 | 1): Promise<CursorSandServeResult> => {
       const options: ServeMessagesOptions = {
         echoModel: requestedModel,
@@ -592,9 +454,9 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
           const refusal = { status: response.status, headers: response.headers, body: await readHandoffPreview(response) };
           if (!isQuotaRefusal(refusal)) return null;
           exhausted = accountId;
-          cooled.set(accountId.toString(), now() + cooldownMs);
+          pool.cooldown(accountId, now() + cooldownMs);
           excluded.add(accountId.toString());
-          if (sticky.get(uid.toString())?.accountId === accountId) sticky.delete(uid.toString());
+          pool.forget(uid, accountId);
           void reportAccountOutcome(accountId, { kind: "quota_exhausted" }).catch(() => {});
           if (!canHandoffRequest({ ...refusal, signal: ac.signal, committed: committed(), attempt }) ||
               !isSelfContainedRequest(relayBody)) return null;
@@ -607,17 +469,15 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
             if (committed() || ac.signal.aborted) return null;
             const caps = await affinitySettings();
             const at = now();
-            for (const id of pruneCooldowns(at)) excluded.add(id);
+            for (const id of pool.pruneCooldowns(at)) excluded.add(id);
             next = await choose(rows.filter(row =>
               row.group_id === account.group_id && row.runtime_channel === account.runtime_channel &&
               !/BLOCKED/i.test(row.cursor_sand_access_state ?? "") &&
-              ((row.cursor_sand_usage_pct ?? 0) < 100 || (row.cursor_sand_next_reset_at?.getTime() ?? Infinity) <= at) &&
+              ((row.cursor_sand_usage_pct ?? 0) < 100 || (row.cursor_sand_next_reset_at?.getTime() ?? Number.POSITIVE_INFINITY) <= at) &&
               (cursorModelFamily(model) !== "other_models" || row.cursor_quota_class !== "cursor_only") &&
               underRateCap("cursor", row.id.toString(), caps.ratePerMin)));
             if (!next || committed() || ac.signal.aborted) return null;
-            const prior = relays.get(accountId.toString());
-            const replacement = relays.get(next.account.id.toString());
-            if (!prior || !replacement || prior.token.equals(replacement.token)) return null;
+            if (!pool.distinctCredentials(accountId, next.account.id)) return null;
             // Same logical billing id. writeIntent refuses to replace a ready record.
             await outbox?.writeIntent({ ...intent, accountId: next.account.id.toString() });
           } catch {
@@ -626,7 +486,7 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
           }
           if (committed() || ac.signal.aborted) return null;
           accountId = next.account.id;
-          sticky.set(uid.toString(), { accountId, expiresAt: now() + stickyTtl });
+          pool.remember(uid, accountId, now() + stickyTtl);
           void response.body?.cancel().catch(() => {});
           userLog.info("cursor_external_quota_handoff", { model, requestId, nextAccountId: accountId.toString() });
           return serve(next.relay, 1);
@@ -678,8 +538,8 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
       const reason = stripNonRetryableMarker(result.reason);
       const nonRetryable = isNonRetryableUpstreamReason(result.reason);
       if (result.status === 401) {
-        cooled.set(accountId.toString(), nowMs + cooldownMs);
-        sticky.delete(uid.toString());
+        pool.cooldown(accountId, nowMs + cooldownMs);
+        pool.forget(uid);
         void reportAccountOutcome(accountId, { kind: "auth_invalid", detail: "cursor_http_401" }).catch(() => {});
         userLog.warn("cursor_external_credential_rejected", {
           model,
@@ -899,24 +759,6 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
     });
   }
 
-  async function close(): Promise<void> {
-    if (closed) return;
-    closed = true;
-    const entries = [...relays.values()];
-    relays.clear();
-    sticky.clear();
-    cooled.clear();
-    await Promise.all(
-      entries.map(async (entry) => {
-        try {
-          await entry.relay.close();
-        } finally {
-          entry.token.fill(0);
-        }
-      }),
-    );
-  }
-
   return {
     handle: async (args: CursorExternalHandleArgs): Promise<void> => {
       if (rejectIfCutoverFencing(args.res)) return;
@@ -927,7 +769,7 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
         release();
       }
     },
-    close,
-    _cooledAccountIds: () => [...cooled.keys()].map((id) => BigInt(id)),
+    close: pool.close,
+    _cooledAccountIds: pool.cooledAccountIds,
   };
 }

@@ -314,6 +314,7 @@ export class SessionManager {
   private readonly _preheatInFlight = new Map<string, Promise<PreheatOutcome>>()
   private _preheatActive = 0
   private get _resolveDefaultWorkspaceCwd() { return resolveDefaultWorkspaceCwd }
+  private get _turnServices() { return runners.residentTurnServices }
   private get _resolveExecutionModel() { return runners.resolveExecutionModel }
   private get _isTempSessionKey() { return isTempSessionKey }
   private get _resolveEnginePreheatDeadlineMs() { return resolveEnginePreheatDeadlineMs }

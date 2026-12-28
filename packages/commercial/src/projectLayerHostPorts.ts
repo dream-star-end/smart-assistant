@@ -8,13 +8,18 @@ import { postProjectAsset, removeProjectAsset } from './transport/projectAssets.
 import {
   projectLayerApiToken,
   projectLayerApiBase,
-  hostBin,
   applyArmed,
   allowLiveReadOverride,
   liveReadScriptOverride,
   projectManifestRoot,
 } from './configRegistry/projectLayerSettings.js'
-import { spawn } from 'node:child_process'
+import {
+  UID3_CONTAINER, UID3_VOLUME_DATA, containerToHostPath, liveReadScriptPathForHost, runHost,
+} from './projectLayerHostIo.js'
+export {
+  CANONICAL_CONTAINER_HOME, UID3_VOLUME_DATA, UID3_CONTAINER,
+  containerToHostPath, hostToContainerPath, hostBin, liveReadScriptPathForHost, runHost,
+} from './projectLayerHostIo.js'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -38,10 +43,6 @@ const USAGE_ROW_ID_RE = /^\d{1,20}$/
 export const CANONICAL_HOST_LIVE_READ_SCRIPT =
   '/opt/openclaude/openclaude-v5-selfhost/packages/commercial/scripts/ocv5-project-layer-live-read.py'
 
-export const CANONICAL_CONTAINER_HOME = '/home/agent/.openclaude'
-export const UID3_VOLUME_DATA = '/var/lib/docker/volumes/oc-v5-data-u3/_data'
-export const UID3_CONTAINER = 'oc-v5-u3'
-
 export type LiveReadScriptKind = 'host' | 'container'
 
 export type LiveReadHandle = {
@@ -57,22 +58,6 @@ export function parseUsageRowId(raw: unknown): string | null {
   return USAGE_ROW_ID_RE.test(s) ? s : null
 }
 
-export function containerToHostPath(containerPath: string): string {
-  if (containerPath.startsWith(UID3_VOLUME_DATA)) return containerPath
-  if (containerPath.startsWith(CANONICAL_CONTAINER_HOME)) {
-    return UID3_VOLUME_DATA + containerPath.slice(CANONICAL_CONTAINER_HOME.length)
-  }
-  throw new Error('path_not_in_allow_roots')
-}
-
-export function hostToContainerPath(hostPath: string): string {
-  if (hostPath.startsWith(CANONICAL_CONTAINER_HOME)) return hostPath
-  if (hostPath.startsWith(UID3_VOLUME_DATA)) {
-    return CANONICAL_CONTAINER_HOME + hostPath.slice(UID3_VOLUME_DATA.length)
-  }
-  throw new Error('path_not_in_allow_roots')
-}
-
 function sha256FileSync(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
@@ -83,7 +68,7 @@ function sha256FileSync(path: string): string {
  */
 export function resolveLiveReadScript(explicit?: string): string {
   const path =
-    (explicit && explicit.trim()) ||
+    explicit?.trim() ||
     liveReadScriptOverride() ||
     CANONICAL_HOST_LIVE_READ_SCRIPT
   if (!existsSync(path)) throw new Error(`live_read_script_missing:${path}`)
@@ -157,51 +142,6 @@ export type LiveSnapshot = {
     candidateFiles: string[]
   }
   applyModesWired?: string[]
-}
-
-export { hostBin }
-
-/** Coordinator runs in the uid3 container; host python must see the host path. */
-export function liveReadScriptPathForHost(path: string): string {
-  try {
-    return containerToHostPath(path)
-  } catch {
-    return path
-  }
-}
-
-export function runHost(args: string[], stdin: string, timeoutMs = 120_000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(hostBin(), args, { stdio: ['pipe', 'pipe', 'pipe'] })
-    const out: Buffer[] = []
-    const err: Buffer[] = []
-    const t = setTimeout(() => {
-      child.kill('SIGTERM')
-      reject(new Error('host_timeout'))
-    }, timeoutMs)
-    child.stdout.on('data', (c) => out.push(c as Buffer))
-    child.stderr.on('data', (c) => err.push(c as Buffer))
-    child.stdin.on('error', (e: NodeJS.ErrnoException) => {
-      if (e.code === 'EPIPE' || e.code === 'ERR_STREAM_DESTROYED') return
-      clearTimeout(t)
-      reject(e)
-    })
-    child.on('error', (e) => {
-      clearTimeout(t)
-      reject(e)
-    })
-    child.on('close', (code) => {
-      clearTimeout(t)
-      const stdout = Buffer.concat(out).toString('utf8')
-      const stderr = Buffer.concat(err).toString('utf8')
-      if (code !== 0) {
-        reject(new Error(`host_exit_${code}: ${stderr || stdout}`))
-        return
-      }
-      resolve(stdout)
-    })
-    child.stdin.end(stdin ?? '')
-  })
 }
 
 export async function fetchLiveSnapshot(opts: {

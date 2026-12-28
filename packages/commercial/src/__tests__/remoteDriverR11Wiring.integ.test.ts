@@ -6,6 +6,7 @@
  * - Group 4: `convertProfileToDriverV4` / `revertDriverV4ProfileToLegacy` P0-1 CAS cutover & rollback
  * - Group 5: `scripts/v5-remote-driver-probe.ts` read-only CLI flag & argument enforcement
  */
+import { installRemoteProbePort } from '../bootstrap/remoteControllerPorts.js'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -73,6 +74,8 @@ import { REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION } from '../billing/remoteNati
 import { closePool, setPoolOverride } from '../db/index.js'
 import { runMigrations } from '../db/migrate.js'
 import { resetAndMigrateBefore } from './helpers/db.js'
+
+installRemoteProbePort()
 
 const execFileAsync = promisify(execFile)
 const url = process.env.TEST_DATABASE_URL

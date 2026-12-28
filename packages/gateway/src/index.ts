@@ -196,24 +196,8 @@ export { classifyCodexErrorKind, buildCodexBillingEvent, CodexAdapter } from './
 export { GrokAdapter, readLatestGrokNativeHandoff, type GrokRouteOverride } from './engine/grokAdapter.js'
 // Cursor Sand relay: the master's external API-key proxy drives it directly
 // (serveMessages) to run cursor-* models for local Claude Code clients.
-import {
-  CursorSandRelay as CursorSandRelayBase,
-  CURSOR_SAND_DIRECT_CLIENT_VERSION,
-  CURSOR_SAND_DIRECT_CLIENT_SOURCE,
-  classifyRelayTerminalCode,
-  isSandRoutableModel,
-  isNonRetryableUpstreamReason,
-  stripNonRetryableMarker,
-  describeUpstreamError,
-  type CursorSandServeResult,
-  type CursorSandUsage,
-  type RelayCredentialKind,
-  type UpstreamErrorInfo,
-  type ServeMessagesOptions,
-  type UsageEvidence,
-  type TerminalEvidence,
-} from './engine/cursorSandRelay.js'
 export {
+  CursorSandRelay,
   CURSOR_SAND_DIRECT_CLIENT_VERSION,
   CURSOR_SAND_DIRECT_CLIENT_SOURCE,
   classifyRelayTerminalCode,
@@ -228,7 +212,7 @@ export {
   type ServeMessagesOptions,
   type UsageEvidence,
   type TerminalEvidence,
-}
+} from './catalogBoundSandRelay.js'
 export { ZcodeAdapter, ZCODE_MAX_PROMPT_ARG_BYTES, type ZcodeRouteOverride } from './engine/zcodeAdapter.js'
 // The public Pi adapter, platform and prompt API are assembled by sessionManager above.
 export {
@@ -254,26 +238,6 @@ export {
 // 容器侧 catalog client(本地路径 cron/synthetic/delegate 的判定源)+ 上游请求凭据 header
 // 的 wire 常量。commercial 的 fence(http/proxy/modelAuthorityGate.ts)另持一份同名常量
 // (两包不互相 import 生产代码),漂移由 commercial 的 parity 测试硬断言锁定。
-import {
-  AUTHORITY_HEADER,
-  DEFAULT_CONFIG_CHANGED_COOLDOWN_MS,
-  LOCAL_CATALOG_HEADER,
-  LOCAL_CATALOG_KIND,
-  MODEL_CATALOG_EPOCH_PATH,
-  MODEL_CATALOG_PATH,
-  ModelCatalogClient,
-  ModelCatalogUnavailableError,
-  TURN_LEASE_HEADER,
-  _setModelCatalogClientForTests,
-  getLocalCatalogToken,
-  getLocalCatalogView,
-  getModelCatalogClient,
-  invalidateModelCatalogOnConfigChanged,
-  parseCatalogResponse,
-  triggerLocalCatalogRefreshOnConfigChanged,
-  type LocalCatalogModel,
-  type LocalCatalogView,
-} from './modelCatalogClient.js'
 export {
   AUTHORITY_HEADER,
   DEFAULT_CONFIG_CHANGED_COOLDOWN_MS,
@@ -293,14 +257,7 @@ export {
   triggerLocalCatalogRefreshOnConfigChanged,
   type LocalCatalogModel,
   type LocalCatalogView,
-}
-// Both gateway consumers (container and external proxy) always share the
-// catalog client's synchronous invalidation trigger, even on passthrough.
-export class CursorSandRelay extends CursorSandRelayBase {
-  protected onConfigChanged(): void {
-    triggerLocalCatalogRefreshOnConfigChanged('cursor_relay_passthrough_409')
-  }
-}
+} from './modelCatalogClient.js'
 export { RateLimiter } from './rateLimit.js'
 export type { RateLimitConfig } from './rateLimit.js'
 export {

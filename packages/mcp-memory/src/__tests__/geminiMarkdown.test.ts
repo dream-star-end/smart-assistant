@@ -2,16 +2,22 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, test } from 'node:test'
+import { after, beforeEach, test } from 'node:test'
 import Database from 'better-sqlite3'
 
 const home = mkdtempSync(join(tmpdir(), 'oc-cloud-markdown-'))
 process.env.OPENCLAUDE_HOME = home
 process.env.OC_MEMORY_POLICY_HOME = home
 const { handleCoreSearch, handleProjectSearch } = await import('../memoryTools.js')
-const { memoryGeminiProvider, ProjectMemoryLedger, ensureProjectMemoryLedger } = await import('@openclaude/storage')
+const { memoryGeminiProvider, ProjectMemoryLedger, ensureProjectMemoryLedger, writeMemoryTurnPolicy, paths } = await import('@openclaude/storage')
 const agentId = 'sample'
+assert.equal(paths.home, home)
+const sessionKey = 'agent:sample:webchat:dm:gemini-markdown'
+beforeEach(async () => {
+  await writeMemoryTurnPolicy(sessionKey, { allowed: true, reason: 'explicit_continuity' })
+})
 const env = {
+  OPENCLAUDE_SESSION_KEY: sessionKey,
   OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', EMBEDDING_PROVIDER: 'gemini',
   EMBEDDING_API_KEY: 'fixture-only', EMBEDDING_MODEL: 'gemini-embedding-2', EMBEDDING_DIMENSIONS: '1536',
 }
@@ -106,4 +112,14 @@ test('project search embeds only verified ledger sources, and excludes changed b
   const count = calls.length
   assert.equal((await handleProjectSearch(args)).telemetry?.outcome, 'no_match')
   assert.equal(calls.length, count)
+})
+
+test('archival disclosure policy gates personal embeddings but preserves other backends', async () => {
+  const { allowsArchivalEmbedding } = await import('../toolEnginePolicy.js')
+  const seen: string[] = []
+  const check = (value: string) => { seen.push(value); return value === 'public' }
+  assert.equal(allowsArchivalEmbedding('gemini', 'private', check), false)
+  assert.equal(allowsArchivalEmbedding('gemini', 'public', check), true)
+  assert.equal(allowsArchivalEmbedding('local', 'other', check), true)
+  assert.deepEqual(seen, ['private', 'public'])
 })

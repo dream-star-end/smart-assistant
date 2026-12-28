@@ -12,7 +12,7 @@ import {
   reportApiKeyOutcome,
   selectApiKey,
 } from '../../account-pool/apiKeyPool.js'
-import { type PoolOutcome, classifyHttpOutcome } from '../../account-pool/policy/outcome.js'
+import { type PoolOutcome, classifyHttpOutcome } from '../../types/poolOutcome.js'
 import type { ModelExecutionDescriptor } from '../../billing/modelCatalog.js'
 import { getModelCatalogCache } from '../../billing/modelCatalogRuntime.js'
 import {

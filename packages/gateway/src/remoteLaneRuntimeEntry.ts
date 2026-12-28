@@ -13,6 +13,9 @@ import {
   readProcessStartTicks,
   scanLivePeerOwnedLanesSync,
 } from './cc5LaneOwnership.js'
+import { Cc5SshHost, type Cc5SshHostConfig, type RemoteCcTarget } from './cc5SshHost.js'
+import { RemotePoolSshHost } from './remotePool/sshTransport.js'
+import type { RemotePoolLaneSpec } from './remotePool/types.js'
 import type { RemoteFinanceFactory } from './remoteFinance.js'
 import {
   createNonRootRemoteLaneRuntimeWithOwnership,
@@ -24,6 +27,14 @@ import type {
   RemoteLaneRuntimePort,
   RuntimeOptions,
 } from './remotePool/laneRuntimeTypes.js'
+
+// Master, operator CLI and standalone relay share only the frozen stop-proof capability.
+// Restore the existing driver generation; never provision a new one during recovery.
+export const remoteLaneStopProofs = Object.freeze({
+  stopDriver: (target: RemoteCcTarget, spec: RemotePoolLaneSpec) =>
+    RemotePoolSshHost.forSshTarget(target, spec, undefined, true).stop(),
+  stopLegacyCc: (spec: Readonly<Cc5SshHostConfig>) => new Cc5SshHost(spec).stop(),
+})
 
 const DEFAULT_LANE_OWNERSHIP: LaneOwnershipPort = Object.freeze({
   readProcessStartTicks,
@@ -92,5 +103,6 @@ export {
   type SshMuxLease,
 } from './remotePool/sshMuxPool.js'
 export { cc5ControlRequest, type Cc5BridgeBinding } from './cc5BridgePort.js'
-export { Cc5SshHost, defaultRemoteCcTarget } from './cc5SshHost.js'
+export { Cc5SshHost }
+export { defaultRemoteCcTarget } from './cc5SshHost.js'
 export { CodexSshHost, type CodexLaneSpec } from './codexCommissioning.js'

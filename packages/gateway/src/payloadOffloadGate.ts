@@ -14,6 +14,7 @@ import { contextPayloadOffloadsTotal } from './metrics.js'
 
 import { safeSliceHead, safeSliceTail } from './contracts/previewSlice.js'
 import { SESSION_ARTIFACTS_DIR_NAME, sessionArtifactScopeId } from './engine/sessionArtifacts.js'
+
 export { SESSION_ARTIFACTS_DIR_NAME, sessionArtifactScopeId, safeSliceHead, safeSliceTail }
 export { truncateUtf8Safe } from './contracts/previewSlice.js'
 export { cleanupSessionArtifacts } from './engine/sessionArtifacts.js'
@@ -45,6 +46,57 @@ function sanitizeSlug(raw: string, fallback: string): string {
   return cleaned.slice(0, 32) || fallback
 }
 
+function resolveArtifactDirectory(opts: OffloadPayloadOptions) {
+  mkdirSync(opts.workspaceDir, { recursive: true, mode: 0o700 })
+  const wsStat = lstatSync(opts.workspaceDir)
+  if (wsStat.isSymbolicLink() || !wsStat.isDirectory()) {
+    throw new Error('ARTIFACT_WORKSPACE_UNSAFE')
+  }
+  const realWs = realpathSync(opts.workspaceDir)
+  const rootDir = join(opts.workspaceDir, SESSION_ARTIFACTS_DIR_NAME)
+  mkdirSync(rootDir, { recursive: true, mode: 0o700 })
+  const rootStat = lstatSync(rootDir)
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error('ARTIFACT_ROOT_UNSAFE')
+  }
+  const realRoot = realpathSync(rootDir)
+  if (realRoot !== realWs && !realRoot.startsWith(`${realWs}${sep}`)) {
+    throw new Error('ARTIFACT_ROOT_ESCAPE')
+  }
+  const targetDir = opts.sessionKey
+    ? join(rootDir, sessionArtifactScopeId(opts.sessionKey))
+    : rootDir
+  if (targetDir !== rootDir) {
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    const scopeStat = lstatSync(targetDir)
+    if (scopeStat.isSymbolicLink() || !scopeStat.isDirectory()) {
+      throw new Error('ARTIFACT_SCOPE_UNSAFE')
+    }
+    const realScope = realpathSync(targetDir)
+    if (!realScope.startsWith(`${realRoot}${sep}`)) {
+      throw new Error('ARTIFACT_SCOPE_ESCAPE')
+    }
+  }
+  return { realRoot, targetDir }
+}
+
+function writePayloadArtifact(opts: OffloadPayloadOptions, category: string, content: string): string {
+  const { realRoot, targetDir } = resolveArtifactDirectory(opts)
+  const sessTag = opts.sessionId ? `-${sanitizeSlug(opts.sessionId, 's').slice(0, 12)}` : ''
+  const rand = randomBytes(4).toString('hex')
+  const filename = `${category}${sessTag}-${Date.now()}-${rand}.txt`
+  const finalPath = join(targetDir, filename)
+  const tmpPath = `${finalPath}.${process.pid}.tmp`
+  writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 })
+  const realTmp = realpathSync(tmpPath)
+  if (!realTmp.startsWith(`${realRoot}${sep}`)) {
+    rmSync(tmpPath, { force: true })
+    throw new Error('ARTIFACT_TMP_ESCAPE')
+  }
+  renameSync(tmpPath, finalPath)
+  return finalPath
+}
+
 export function offloadPayloadIfOversized(opts: OffloadPayloadOptions): OffloadPayloadResult {
   const content = opts.content ?? ''
   const originalChars = content.length
@@ -70,49 +122,7 @@ export function offloadPayloadIfOversized(opts: OffloadPayloadOptions): OffloadP
   let artifactPath: string | undefined
   if (opts.workspaceDir) {
     try {
-      mkdirSync(opts.workspaceDir, { recursive: true, mode: 0o700 })
-      const wsStat = lstatSync(opts.workspaceDir)
-      if (wsStat.isSymbolicLink() || !wsStat.isDirectory()) {
-        throw new Error('ARTIFACT_WORKSPACE_UNSAFE')
-      }
-      const realWs = realpathSync(opts.workspaceDir)
-      const rootDir = join(opts.workspaceDir, SESSION_ARTIFACTS_DIR_NAME)
-      mkdirSync(rootDir, { recursive: true, mode: 0o700 })
-      const rootStat = lstatSync(rootDir)
-      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-        throw new Error('ARTIFACT_ROOT_UNSAFE')
-      }
-      const realRoot = realpathSync(rootDir)
-      if (realRoot !== realWs && !realRoot.startsWith(`${realWs}${sep}`)) {
-        throw new Error('ARTIFACT_ROOT_ESCAPE')
-      }
-      const targetDir = opts.sessionKey
-        ? join(rootDir, sessionArtifactScopeId(opts.sessionKey))
-        : rootDir
-      if (targetDir !== rootDir) {
-        mkdirSync(targetDir, { recursive: true, mode: 0o700 })
-        const scopeStat = lstatSync(targetDir)
-        if (scopeStat.isSymbolicLink() || !scopeStat.isDirectory()) {
-          throw new Error('ARTIFACT_SCOPE_UNSAFE')
-        }
-        const realScope = realpathSync(targetDir)
-        if (!realScope.startsWith(`${realRoot}${sep}`)) {
-          throw new Error('ARTIFACT_SCOPE_ESCAPE')
-        }
-      }
-      const sessTag = opts.sessionId ? `-${sanitizeSlug(opts.sessionId, 's').slice(0, 12)}` : ''
-      const rand = randomBytes(4).toString('hex')
-      const filename = `${category}${sessTag}-${Date.now()}-${rand}.txt`
-      const finalPath = join(targetDir, filename)
-      const tmpPath = `${finalPath}.${process.pid}.tmp`
-      writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 })
-      const realTmp = realpathSync(tmpPath)
-      if (!realTmp.startsWith(`${realRoot}${sep}`)) {
-        rmSync(tmpPath, { force: true })
-        throw new Error('ARTIFACT_TMP_ESCAPE')
-      }
-      renameSync(tmpPath, finalPath)
-      artifactPath = finalPath
+      artifactPath = writePayloadArtifact(opts, category, content)
     } catch {
       // Fail-open: still return bounded preview even if artifact write fails.
       artifactPath = undefined

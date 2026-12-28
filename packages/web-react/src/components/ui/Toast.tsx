@@ -1,4 +1,4 @@
-import { userFacingError } from "../../lib/userErrorView";
+import { displayErrorText } from "../../lib/ui/errorText";
 import { CheckCircle2, Info, TriangleAlert, X } from "lucide-react";
 import {
   createContext,
@@ -237,7 +237,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       setItems((cur) => {
         const item: ToastItem = {
           id,
-          message: tone === "error" ? userFacingError(split.text, "操作未完成，请稍后再试。") : split.text,
+          message: tone === "error" ? displayErrorText(split.text, "操作未完成，请稍后再试。") : split.text,
           traceId,
           tone,
           actionLabel: actionable ? options?.actionLabel : undefined,

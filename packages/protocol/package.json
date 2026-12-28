@@ -72,9 +72,9 @@
       "default": "./src/changelog.ts"
     },
     "./containerPreviewAuth": {
-      "types": "./src/containerPreviewAuth.ts",
-      "openclaude-precompiled": "./dist/containerPreviewAuth.js",
-      "default": "./src/containerPreviewAuth.ts"
+      "types": "./src/node/containerPreviewAuth.ts",
+      "openclaude-precompiled": "./dist/node/containerPreviewAuth.js",
+      "default": "./src/node/containerPreviewAuth.ts"
     },
     "./nodeLogTiming": {
       "types": "./src/node/logTiming.ts",
@@ -82,14 +82,14 @@
       "default": "./src/node/logTiming.ts"
     },
     "./agentRemote": {
-      "types": "./src/agentRemote.ts",
-      "openclaude-precompiled": "./dist/agentRemote.js",
-      "default": "./src/agentRemote.ts"
+      "types": "./src/node/agentRemote.ts",
+      "openclaude-precompiled": "./dist/node/agentRemote.js",
+      "default": "./src/node/agentRemote.ts"
     },
     "./agentRemoteState": {
-      "types": "./src/agentRemoteState.ts",
-      "openclaude-precompiled": "./dist/agentRemoteState.js",
-      "default": "./src/agentRemoteState.ts"
+      "types": "./src/node/agentRemoteState.ts",
+      "openclaude-precompiled": "./dist/node/agentRemoteState.js",
+      "default": "./src/node/agentRemoteState.ts"
     },
     "./storage-seam": {
       "types": "./src/storage-seam/index.ts",

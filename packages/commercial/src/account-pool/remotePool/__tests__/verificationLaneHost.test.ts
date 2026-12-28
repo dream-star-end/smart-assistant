@@ -1,14 +1,32 @@
+import { installMasterRemotePoolPorts } from '../../../bootstrap/remotePoolBindings.js'
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { remoteLaneStopProofs } from '@openclaude/gateway/cc5-container-runtime'
 import { remoteCanonicalSha256 } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { verificationTurnRequestId } from '../driftCoordinator.js'
+import { commissionPort, probePort, recoveryPort, verificationPort } from '../masterPorts.js'
 import type { VerificationSubLaneHandle, VerificationTurnResult } from '../verificationCases.js'
 import { createSubLaneOperations, openVerificationWorkerSession, resolveVerificationTurnOutcome } from '../verificationLaneHost.js'
 import type { VerificationWorkerController } from '../verificationTypes.js'
+
+installMasterRemotePoolPorts()
+
+test('master bindings are idempotent, immutable and cannot be replaced during a verification run', () => {
+  const verification = verificationPort.get()
+  installMasterRemotePoolPorts()
+  assert.equal(verificationPort.get(), verification)
+  for (const binding of [verification, commissionPort.get(), probePort.get(), recoveryPort.get()]) {
+    assert.equal(Object.isFrozen(binding), true)
+  }
+  assert.throws(() => verificationPort.install({ ...verification }), /REMOTE_VERIFICATION_PORT_ALREADY_BOUND/)
+  assert.equal(verificationPort.get(), verification)
+  assert.equal(recoveryPort.get(), remoteLaneStopProofs)
+  assert.deepEqual(Object.keys(recoveryPort.get()).sort(), ['stopDriver', 'stopLegacyCc'])
+})
 
 const RUN_ID = '11111111-2222-4333-8444-555555555555'
 const OP_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'

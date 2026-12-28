@@ -74,6 +74,7 @@ import {
   type AgentSession,
 } from '../sessionManager.js'
 import { clearSessionAutoCompactState, recordSessionContextWatermark } from '../sessionAutoCompact.js'
+import { residentTurnServices } from '../residentTurnServices.js'
 import { submit, type SessionSubmitHost } from '../sessionSubmit.js'
 import { enrichContextPressure } from '../sessionTurnRunner.js'
 import { handleControlSessionCompactFrame } from '../wsConnection.js'
@@ -855,6 +856,7 @@ describe('OCV5-840 T2 Blocker Counter-Examples (B1/B2 API, B3, B4, B5, B6, B7, B
     runOneTurnImpl: (s: AgentSession, payload: unknown) => Promise<void>,
   ): SessionSubmitHost {
     return {
+      _turnServices: residentTurnServices,
       sessions: new Map([[session.sessionKey, session]]),
       _resumeMap: new Map(),
       _resumeMapTimestamps: new Map(),
@@ -1465,6 +1467,7 @@ process.stdout.write(JSON.stringify({ ok: true, markdown: sliced, truncated: raw
     // 4. Real destroySession(keyA) (evicted-session branch, matching T2 verification)
     const destroyHost = {
       ...makeFakeHost(),
+      _turnServices: residentTurnServices,
       _sessionIdToKey: new Map(),
       onSessionDestroyed: () => {},
     } as unknown as SessionLifecycleHost

@@ -20,6 +20,7 @@
  * 返回结构刻意沿用旧 MCP handler 的 `{ content:[{type:'text',text}], isError? }`
  * ——CLI 直接取 content[0].text 打印,isError 决定退出码;单一返回形状不分叉。
  */
+import { allowsArchivalEmbedding } from './toolEnginePolicy.js'
 import { policySessionKey, currentProjectId } from './memoryRuntimeSettings.js'
 import { retrieveSessions } from './sessionLocalRecall.js'
 import {
@@ -1142,7 +1143,7 @@ export async function handleArchivalAdd(
 
   // Generate embedding and store vector (fire-and-forget to avoid blocking response).
   // Tracked in pendingEmbeds so archival_delete / CLI drain can await before cleanup.
-  if (ctx.embeddingProvider && (ctx.embeddingProvider.providerId !== 'gemini' || canEmbedMemoryText(args.content))) {
+  if (ctx.embeddingProvider && allowsArchivalEmbedding(ctx.embeddingProvider.providerId, args.content, canEmbedMemoryText)) {
     const provider = ctx.embeddingProvider
     const task = (async () => {
       try {
@@ -1183,7 +1184,7 @@ export async function handleArchivalSearch(
     return toolError('archival_search requires a non-empty query string')
   }
   const limit = args.limit ?? 5
-  const authorized = ctx.embeddingProvider?.providerId === 'gemini' && !canEmbedMemoryText(args.query)
+  const authorized = ctx.embeddingProvider && !allowsArchivalEmbedding(ctx.embeddingProvider.providerId, args.query, canEmbedMemoryText)
     ? null : ctx.embeddingProvider
   const results = await hybridArchivalSearch(ctx.agentId, args.query, authorized, limit)
   if (results.length === 0) return toolOk(`No archival entries match "${args.query}".`, {

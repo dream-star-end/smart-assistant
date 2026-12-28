@@ -54,8 +54,8 @@ import {
 import {
   getDispatcherForAccount,
   resolveAccountEgressDispatcher,
-  directEgressDispatcher,
-} from "../../account-pool/egressDispatcher.js";
+} from "../../providers/accountEgress.js";
+import { directEgressDispatcher } from "./upstreamDirectEgress.js";
 import { STATIC_PROVIDER_META } from "../../types/staticProviderCommercial.js";
 import { getHealthDegradedProviders } from "../../providers/providerAvailability.js";
 import type { SelectedApiKey } from "../../account-pool/apiKeyPool.js";

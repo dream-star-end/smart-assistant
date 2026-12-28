@@ -34,7 +34,7 @@ import type {
 } from './engineEvents.js'
 import { type EngineCreateOpts, registerEngine } from './registry.js'
 import { BINARY_BLOCK_OMITTED_NOTICE, countBinaryInputBlocks, isBinaryInputBlock } from './promptInput.js'
-import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
+import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from './turnCredit.js'
 import { classifyRunError } from '../execEnv/errorClassify.js'
 import { createLogger } from '../logger.js'
 import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWithin } from '../processGroupShutdown.js'

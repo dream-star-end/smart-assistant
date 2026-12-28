@@ -71,7 +71,7 @@ describe('resolveLiveReadScript', () => {
       '/opt/openclaude/openclaude-v5-selfhost/packages/commercial/scripts/ocv5-project-layer-live-read.py',
     )
     const prev = process.env.OC_OCV5_LIVE_READ_SCRIPT
-    delete process.env.OC_OCV5_LIVE_READ_SCRIPT
+    Reflect.deleteProperty(process.env, 'OC_OCV5_LIVE_READ_SCRIPT')
     try {
       const p = resolveLiveReadScript()
       assert.equal(p, CANONICAL_HOST_LIVE_READ_SCRIPT)
@@ -82,7 +82,7 @@ describe('resolveLiveReadScript', () => {
         true,
       )
     } finally {
-      if (prev === undefined) delete process.env.OC_OCV5_LIVE_READ_SCRIPT
+      if (prev === undefined) Reflect.deleteProperty(process.env, 'OC_OCV5_LIVE_READ_SCRIPT')
       else process.env.OC_OCV5_LIVE_READ_SCRIPT = prev
     }
   })
@@ -98,7 +98,8 @@ describe('resolveLiveReadScript', () => {
   })
 
   test('does not silently pick cwd or feature worktree', () => {
-    const src = readFileSync(join(here, '../projectLayerHostPorts.ts'), 'utf8')
+    const src = ['projectLayerHostPorts.ts', 'projectLayerHostIo.ts']
+      .map(name => readFileSync(join(here, '..', name), 'utf8')).join('\n')
     assert.equal(src.includes('process.cwd()'), false)
     assert.equal(src.includes('/opt/openclaude/wt-ocv5-project-layer'), false)
     assert.match(src, /hostApply\(\s*script,/)

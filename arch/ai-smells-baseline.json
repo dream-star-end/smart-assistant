@@ -9,11 +9,11 @@
     "lintSuppress"
   ],
   "totals": {
-    "emptyCatch": 1331,
-    "typeEscape": 646,
-    "syncIo": 1944,
-    "lintSuppress": 163,
-    "all": 4084
+    "emptyCatch": 1209,
+    "typeEscape": 631,
+    "syncIo": 1865,
+    "lintSuppress": 141,
+    "all": 3846
   },
   "files": {
     "packages/channels/feishu/src/client.ts": {
@@ -156,12 +156,6 @@
     },
     "packages/commercial/src/account-pool/egressAssignment.ts": {
       "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/commercial/src/account-pool/egressDispatcher.ts": {
-      "emptyCatch": 5,
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
@@ -2437,7 +2431,7 @@
     "packages/gateway/src/engine/zcodeAdapter.ts": {
       "emptyCatch": 7,
       "typeEscape": 2,
-      "syncIo": 10,
+      "syncIo": 8,
       "lintSuppress": 0
     },
     "packages/gateway/src/engine/zcodePlatform.ts": {
@@ -2747,7 +2741,7 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/payloadOffloadGate.ts": {
-      "emptyCatch": 1,
+      "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 13,
       "lintSuppress": 0
@@ -3326,12 +3320,6 @@
       "emptyCatch": 1,
       "typeEscape": 0,
       "syncIo": 1,
-      "lintSuppress": 0
-    },
-    "packages/protocol/src/containerPreviewAuth.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 6,
-      "syncIo": 0,
       "lintSuppress": 0
     },
     "packages/protocol/src/cursorSessionAuth.ts": {
