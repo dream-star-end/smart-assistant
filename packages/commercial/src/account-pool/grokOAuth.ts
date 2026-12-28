@@ -2,6 +2,7 @@
 import type { Pool } from 'pg'
 import type { request, Dispatcher } from 'undici'
 import { postProviderGrant } from '../transport/providerGrant.js'
+import { query } from '../db/queries.js'
 import { getPool } from '../db/index.js'
 import { directEgressDispatcher } from './egressDispatcher.js'
 import { AccountHealthTracker, InMemoryHealthRedis } from './health.js'
@@ -119,5 +120,30 @@ export async function getFreshGrokAccessToken(
     snapshot?.token.fill(0)
     snapshot?.refresh?.fill(0)
     client.release()
+  }
+}
+
+async function selectVisionAccount(): Promise<string | undefined> {
+  const account = await query<{ id: string }>(
+    `SELECT id::text AS id FROM claude_accounts
+      WHERE provider = 'grok' AND status = 'active'
+      ORDER BY last_used_at ASC NULLS FIRST LIMIT 1`,
+  )
+  return account.rows[0]?.id
+}
+
+// Keep account choice and the token lifetime in the account layer, including rejected requests.
+export async function withActiveGrokVisionToken<T>(
+  use: (token: Buffer) => Promise<T>,
+  load = getFreshGrokAccessToken,
+  select = selectVisionAccount,
+): Promise<T | null> {
+  const id = await select()
+  if (!id) return null
+  const token = await load(BigInt(id))
+  try {
+    return await use(token)
+  } finally {
+    token.fill(0)
   }
 }

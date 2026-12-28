@@ -26,7 +26,7 @@ import {
   type ContainerIdentityRepo,
   makeContainerRequestVerifier,
 } from '../crypto/containerVerifier.js'
-import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from '../http/util.js'
+import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from '../http/primitives.js'
 import { rootLogger } from '../logging/logger.js'
 import type { OcrJob, OcrJobStatus, OcrJobStore } from './ocrStore.js'
 import {

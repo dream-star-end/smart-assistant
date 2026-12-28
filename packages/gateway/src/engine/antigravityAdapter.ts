@@ -7,7 +7,6 @@ import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
 import { identityCompatEnvironment } from '@openclaude/storage/launch'
 import { paths } from '@openclaude/storage/paths'
-import { probeEnvFacts } from '../envProbe.js'
 /**
  * Official Google Antigravity CLI adapter (OCV5-415, experimental, hidden).
  *
@@ -25,14 +24,13 @@ import type { ExecutionTarget } from '../remoteTarget.js'
 import { observeForcedUnattendedPermissionMode, type EngineAdapter, type EngineCapabilities, type EngineTurnRun, type PermissionModeDegradationNotice, type TurnParams } from './engineAdapter.js'
 import type { EngineEvent, PartialSnapshot, TurnSummary } from './engineEvents.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
-import { SubprocessRunner, recordContextEvalEvent } from '../subprocessRunner.js'
+import { SubprocessRunner, launchPrompts, recordContextEvalEvent } from '../subprocessRunner.js'
 import { type EngineCreateOpts, registerEngine, registerEngineRemoteContext } from './registry.js'
 import { buildCodexEnv } from './codexShared.js'
 import { createLogger } from '../logger.js'
 import { TURN_REAP_TAG_ENV } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { LocalTurnHints } from './localTurnHints.js'
-import { bindLaunchPrompt, buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
@@ -174,7 +172,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       opts: this.opts,
       deliveryDeps: this.deliveryDeps,
       lifecycleHost: this.lifecycleHost,
-      resolveHostBin: () => probeEnvFacts().hostBin,
+      resolveHostBin: launchPrompts.resolveHostBin,
       getTimingHooks: () => timingTestHooks,
       getRoute: () => this.route,
       getNativeId: () => this.nativeId,
@@ -626,7 +624,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     const effort = overrides?.effort ?? this.currentEffort
     const hermeticNoTools = this.opts.hermeticNoTools === true
     const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
-    const memFp = memoryInstructionsFingerprint(this.opts.agentId, this.opts.sessionKey)
+    const memFp = launchPrompts.memoryFingerprint(this.opts.agentId, this.opts.sessionKey)
     const openClaudeHome = dirname(antigravityRoot())
     const cacheFingerprint = buildComposePlatformFingerprint({
       assetPaths: paths,
@@ -664,14 +662,9 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       return cached
     }
     try {
-      const { platform, persistRunContextSnapshot } = bindLaunchPrompt(await buildPromptContext({
-        agentId: this.opts.agentId, sessionKey: this.opts.sessionKey, persona: this.opts.persona,
-        identityCompat: this.opts.identityCompat?.assets, provider: 'antigravity', model,
-        repoSnapshot: repoSnapshot ?? undefined, availableMcpTools,
-        skillEvalExclude: this.opts.skillEvalExclude, skillEvalDraft: this.opts.skillEvalDraft,
-        sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
-        projectId: this.opts.projectId,
-      }))
+      const { platform, persistRunContextSnapshot } = await launchPrompts.native({
+        engine: 'antigravity', opts: this.opts, model, repoSnapshot, availableMcpTools,
+      })
       const runContextKey = createHash('sha256')
         .update(
           JSON.stringify([

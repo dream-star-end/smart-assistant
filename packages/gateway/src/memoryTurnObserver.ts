@@ -1,6 +1,6 @@
-import { readdir, realpath, stat } from 'node:fs/promises'
-import { join } from 'node:path'
-
+import {
+  bindTurnMemoryJournal, claimTurnSnapshot, pendingMemoryTurns, resolveMemoryDirRealPath,
+} from './turnMemoryJournal.js'
 import type { ToolCalledEvent, TurnCompletedEvent } from '@openclaude/protocol'
 import {
   MemoryDir,
@@ -28,8 +28,14 @@ import { consolidation } from './contracts/featurePorts.js'
 
 const log = createLogger({ module: 'memoryTurnObserver' })
 
-type Snapshot = { core: Map<string, string>; profile: string | null; dirRealPath: string | null }
-const activeSnapshots = new Map<string, Snapshot>()
+export const {
+  beginMemoryTurnTracking, captureMemorySnapshot, recordProvidedMemoryHints,
+} = bindTurnMemoryJournal({
+  memoryDir: agentId => new MemoryDir(agentId).dirPath(),
+  profilePath: () => paths.sharedUserMd,
+  ignoresMemory, beginMemoryTurnObservation, recordMemoryUsageEvent,
+})
+
 const sharedDirLoggedAgents = new Set<string>()
 
 function turnSnapshotMetadata(shared: boolean): Record<string, unknown> {
@@ -54,14 +60,6 @@ function logSharedMemoryDirOnce(
   })
 }
 
-async function resolveMemoryDirRealPath(dirPath: string): Promise<string | null> {
-  try {
-    return await realpath(dirPath)
-  } catch {
-    return null
-  }
-}
-
 async function isSharedMemoryDir(agentId: string): Promise<boolean> {
   const dirPath = new MemoryDir(agentId).dirPath()
   const dirRealPath = await resolveMemoryDirRealPath(dirPath)
@@ -70,74 +68,10 @@ async function isSharedMemoryDir(agentId: string): Promise<boolean> {
   return shared
 }
 
-function key(sessionKey: string, turnIndex: number): string {
-  return `${sessionKey}\u0000${turnIndex}`
-}
-
-async function fileStamp(path: string): Promise<string | null> {
-  try {
-    const value = await stat(path, { bigint: true })
-    return `${value.size}:${value.mtimeNs}:${value.ctimeNs}`
-  } catch {
-    return null
-  }
-}
-
-export async function captureMemorySnapshot(agentId: string): Promise<Snapshot> {
-  const dir = new MemoryDir(agentId).dirPath()
-  const dirRealPath = await resolveMemoryDirRealPath(dir)
-  const core = new Map<string, string>()
-  try {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.md$/.test(entry.name)) continue
-      const stamp = await fileStamp(join(dir, entry.name))
-      if (stamp) core.set(entry.name, stamp)
-    }
-  } catch {
-    // Empty/missing memory directory is a valid snapshot.
-  }
-  return { core, profile: await fileStamp(paths.sharedUserMd), dirRealPath }
-}
-
-export async function beginMemoryTurnTracking(input: {
-  sessionKey: string
-  turnIndex: number
-  agentId: string
-  userText: string
-}): Promise<void> {
-  if (ignoresMemory(input.sessionKey)) return
-  const snapshot = await captureMemorySnapshot(input.agentId)
-  await beginMemoryTurnObservation({
-    ...input,
-    softReminderActive: true,
-  })
-  activeSnapshots.set(key(input.sessionKey, input.turnIndex), snapshot)
-  while (activeSnapshots.size > 512) {
-    const oldest = activeSnapshots.keys().next().value
-    if (typeof oldest !== 'string') break
-    activeSnapshots.delete(oldest)
-  }
-}
-
-// Count only selected, budget-fitting pointers after a completed delivery.
-// No raw title, identifier, prompt or query. This is not evidence of adoption.
-export async function recordProvidedMemoryHints(
-  sessionKey: string, agentId: string, turnIndex: number, resultCount: number,
-): Promise<void> {
-  if (!Number.isSafeInteger(resultCount) || resultCount <= 0 || ignoresMemory(sessionKey)) return
-  await recordMemoryUsageEvent({
-    sessionKey, agentId, turnIndex, resultCount, operation: 'index_injected',
-    outcome: 'success', memoryType: 'system', policyReason: 'turn_hints_provided',
-    metadata: { source: 'turn_hints', stage: 'provided' },
-  }).catch(err => log.warn('failed to record memory hint delivery', { sessionKey, turnIndex }, err))
-}
-
 export async function recordSnapshotDiff(
   event: Pick<TurnCompletedEvent, 'sessionKey' | 'turnIndex' | 'agentId'>,
 ): Promise<void> {
-  const snapshotKey = key(event.sessionKey, event.turnIndex)
-  const before = activeSnapshots.get(snapshotKey)
-  activeSnapshots.delete(snapshotKey)
+  const before = claimTurnSnapshot(event.sessionKey, event.turnIndex)
   if (!before) return
   const after = await captureMemorySnapshot(event.agentId)
   const metadata = turnSnapshotMetadata(await isSharedMemoryDir(event.agentId))
@@ -247,14 +181,7 @@ export function startMemoryTurnObserver(bus: Pick<GatewayEventBus, 'on'> = event
     )
   })
   bus.on('session.crashed', (event) => {
-    const prefix = `${event.sessionKey}\u0000`
-    for (const snapshotKey of [...activeSnapshots.keys()]) {
-      if (!snapshotKey.startsWith(prefix)) continue
-      const turnIndex = Number(snapshotKey.slice(prefix.length))
-      if (!Number.isSafeInteger(turnIndex) || turnIndex < 1) {
-        activeSnapshots.delete(snapshotKey)
-        continue
-      }
+    for (const turnIndex of pendingMemoryTurns(event.sessionKey)) {
       void (async () => {
         await recordSnapshotDiff({
           sessionKey: event.sessionKey,

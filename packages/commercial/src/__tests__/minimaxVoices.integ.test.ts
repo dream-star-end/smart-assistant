@@ -14,6 +14,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { installMiniMaxWallet } from '../billing/miniMaxWallet.js'
 import { randomUUID } from 'node:crypto'
 import { after, before, beforeEach, describe, test } from 'node:test'
 
@@ -54,6 +55,7 @@ async function probe(): Promise<boolean> {
 }
 
 before(async () => {
+  installMiniMaxWallet()
   pgAvailable = await probe()
   if (!pgAvailable) {
     if (REQUIRE_TEST_DB) throw new Error('Postgres test fixture required')

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 95,
-    "totalCount": 280,
+    "totalEntries": 94,
+    "totalCount": 276,
     "byRule": {
-      "CFG-NEW-HARDCODED-MODEL": 280
+      "CFG-NEW-HARDCODED-MODEL": 276
     },
     "directProcessEnvNonEntrypoint": 373
   },
@@ -23,7 +23,7 @@
     "packages/commercial/src/account-pool/remotePool/verificationBudget.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/commercial/src/admin/openCodeGoCatalog.ts|CFG-NEW-HARDCODED-MODEL": 9,
     "packages/commercial/src/admin/selfhostGovernanceService.ts|CFG-NEW-HARDCODED-MODEL": 1,
-    "packages/commercial/src/admin/zcodeCanonicalSwitch.ts|CFG-NEW-HARDCODED-MODEL": 4,
+    "packages/commercial/src/admin/zcodeCanonicalSwitch.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/commercial/src/auth/userModelAuthz.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/billing/imageModels.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/billing/remoteNativeTurnBilling.ts|CFG-NEW-HARDCODED-MODEL": 1,
@@ -74,7 +74,6 @@
     "packages/gateway/src/roundtable/judgeRunner.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/gateway/src/roundtable/rosterBuilder.ts|CFG-NEW-HARDCODED-MODEL": 3,
     "packages/gateway/src/skillTrain.ts|CFG-NEW-HARDCODED-MODEL": 2,
-    "packages/gateway/src/subprocessRunner.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/gateway/src/subprocessSpawnConfig.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/gateway/src/teamMode.ts|CFG-NEW-HARDCODED-MODEL": 4,
     "packages/protocol/src/antigravityFailover.ts|CFG-NEW-HARDCODED-MODEL": 3,

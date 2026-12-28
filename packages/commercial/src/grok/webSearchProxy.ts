@@ -18,15 +18,14 @@ import {
 } from "../crypto/containerVerifier.js";
 import { pickGrokAccountId, recordGrokAccountStatus } from "./accountFeedback.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
+import { HttpError, readJsonBody } from "../transport/requestBody.js";
 import {
   ensureRequestId,
-  HttpError,
-  readJsonBody,
   REQUEST_ID_HEADER,
   sendError,
   sendJson,
   setSecurityHeaders,
-} from "../http/util.js";
+} from "../http/primitives.js";
 
 export const GROK_WEB_SEARCH_PATH = "/internal/v3/grok-search";
 export { GROK_SEARCH_UPSTREAM, type OrganicHit } from "../providers/searchTransport.js";

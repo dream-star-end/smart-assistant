@@ -1,8 +1,19 @@
-import type { Pool } from 'pg'
-
-import { lockSpendRows, spendTwoBucket } from '../billing/spend.js'
-import { resolveOrgBillingContext } from '../db/orgBillingReads.js'
+import type { Pool, PoolClient } from 'pg'
+import { requiredPort } from '../types/requiredPort.js'
 import type { MiniMaxMediaCostResult } from './mediaPricing.js'
+
+interface DebitResult {
+  clamped: boolean
+  totalAfter: bigint
+  debited: bigint
+  primaryLedgerId: bigint | null
+}
+
+// The provider can settle only its own usage; it cannot choose a ledger reason, wallet or reference.
+export const miniMaxWallet = requiredPort<{
+  prepare(client: PoolClient, userId: bigint, credits: bigint):
+    Promise<((usageId: bigint) => Promise<DebitResult>) | null>
+}>('MINIMAX_MEDIA_WALLET')
 
 export interface MiniMaxMediaSettleInput {
   userId: bigint
@@ -44,30 +55,12 @@ export async function settleMiniMaxMediaSuccess(
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    // org 归属解析(0112 企业版):billing_enabled=true 的成员 → org 钱包为第 0 优先桶。
-    // minimax_media_usage_records 无 org_id 列(0112 未加),org 归属经 credit_ledger.org_id
-    // (org_wallet 流水)表达 —— §5 报表按 usage_records 聚合用量 / credit_ledger 聚合流水,
-    // 媒体用量不进 /api/org/usage,故媒体侧无需 usage 表打戳。
-    const orgCtx = await resolveOrgBillingContext(client, input.userId)
+    const debit = await miniMaxWallet.get().prepare(client, input.userId, input.cost.costCredits)
     let usageId: bigint
     let ledgerId: bigint | null = null
     let clamped = false
     let balanceAfter: bigint | null = null
     let debitedCredits: bigint | null = null
-    // P2b P6 (OCV5-631), same as F8 in settleUsageAndLedger: take the wallet row locks before the
-    // INSERT. Its user_id foreign key share-locks the users row; taking FOR UPDATE only afterwards
-    // (in spendTwoBucket) let two concurrent settles of one user deadlock on the lock upgrade.
-    // lockSpendRows only locks the org while it is active and runs twice in this transaction, so
-    // lock the paying org row first regardless of status, as F8 does: an org suspended and resumed
-    // between the two calls would otherwise be locked after users (users → orgs, 40P01).
-    const spendOrgId = orgCtx?.billingEnabled ? orgCtx.orgId : undefined
-    if (input.cost.costCredits > 0n) {
-      if (spendOrgId !== undefined) {
-        await client.query('SELECT 1 FROM orgs WHERE id = $1::bigint FOR UPDATE', [spendOrgId])
-      }
-      await lockSpendRows(client, { userId: input.userId, orgId: spendOrgId })
-    }
-
     try {
       const ins = await client.query<{ id: string }>(
         `INSERT INTO minimax_media_usage_records
@@ -125,18 +118,8 @@ export async function settleMiniMaxMediaSuccess(
       throw err
     }
 
-    if (input.cost.costCredits > 0n) {
-      // 双钱包扣费收口（0096）：先扣 period_credits 期内桶再扣 users.credits 持久钱包。
-      const spend = await spendTwoBucket(client, {
-        userId: input.userId,
-        amount: input.cost.costCredits,
-        reason: 'minimax_media',
-        ref: { type: 'minimax_media_usage_record', id: usageId.toString() },
-        memo: `cost=${input.cost.costCredits}`,
-        orgId: spendOrgId,
-        // 成员月度 org 预算(§17.4):随 orgId 一并传入,org 桶超限静默落个人桶。
-        monthlyOrgBudget: orgCtx && orgCtx.billingEnabled ? orgCtx.monthlyOrgBudget : undefined,
-      })
+    if (debit) {
+      const spend = await debit(usageId)
       clamped = spend.clamped
       balanceAfter = spend.totalAfter
       debitedCredits = spend.debited

@@ -36,7 +36,7 @@ import type { Dispatcher } from "undici";
 
 import type { Logger } from "../../logging/logger.js";
 import type { AccountGroupKind, AccountGroupProvider, AccountGroupRow } from "../../account-pool/groups.js";
-import { errMessageShort, errSummary } from "../util.js";
+import { errMessageShort, errSummary } from "../primitives.js";
 import {
   AccountPoolBusyError,
   AccountPoolUnavailableError,
@@ -44,13 +44,8 @@ import {
   SessionPinTemporarilyUnavailableError,
 } from "../../types/poolAdmissionErrors.js";
 import type { AccountScheduler, PickResult, SessionPinMode } from "../../account-pool/scheduler.js";
-import {
-  shouldRefresh,
-  refreshAccountToken,
-  RefreshError,
-  DEFAULT_REFRESH_SKEW_MS,
-  type RefreshDeps,
-} from "../../account-pool/refresh.js";
+import type { RefreshDeps, refreshAccountToken } from "../../account-pool/refresh.js";
+import { DEFAULT_REFRESH_SKEW_MS, RefreshError, shouldRefresh } from "../../types/accountRefresh.js";
 import {
   getDispatcherForAccount,
   resolveAccountEgressDispatcher,
@@ -86,7 +81,7 @@ import {
 import { isUuidLike } from "../../types/anthropicAccountId.js";
 import type { ProxyBody } from "./shared.js";
 import { isSelfhostLocalCcDisabled } from "../../configRegistry/modelAvailability.js";
-import { HttpError } from "../util.js";
+import { HttpError } from "../../transport/requestBody.js";
 import { ClaudeIdentityGuardError } from "../../types/claudeIdentityFailure.js";
 
 // ─── 路由决策 + 早拒绝 ────────────────────────────────────────────────────────
@@ -494,17 +489,7 @@ export interface PickUpstreamDeps {
    * 真的被传给 refreshAccountToken(HIGH#5 同出口锚定)。
    */
   getDispatcher?: typeof getDispatcherForAccount;
-  /**
-   * refreshAccountToken test seam。Production wiring **不**注入,upstream 层走默认
-   * `refreshAccountToken`(内部要 PG + KMS,unit test 拉这套依赖代价过高)。
-   *
-   * 仅测试场景注入:用于直接验证"upstream 层在 refresh 成功/transient/non-transient
-   * 各分支下的协调行为"(release kind / token zeroization / dispatcher 覆盖),
-   * 不再耦合到真实 refresh 实现的 DB / KMS / OAuth http 细节(那是 refresh.ts 自己的
-   * unit/integ 责任)。
-   *
-   * 真实 refresh 行为本身由 refresh.ts 的测试覆盖,本 seam 只验"调用边界"。
-   */
+  /** Injected by the proxy admission stage; no PG, KMS or OAuth persistence in the wire adapter. */
   refreshAccountTokenImpl?: typeof refreshAccountToken;
   /**
    * Phase 6 H6 — `phase6_account_uuid_enforce` 运行时 getter(v1.0.207 起从
@@ -1147,6 +1132,13 @@ export async function pickStaticFallbackUpstream(
   );
 }
 
+function requireRefresh(deps: PickUpstreamDeps): typeof refreshAccountToken {
+  if (!deps.refreshAccountTokenImpl) {
+    throw new RefreshError("network_transient", "upstream refresh not configured");
+  }
+  return deps.refreshAccountTokenImpl;
+}
+
 /** OAuth 订阅号层(原 pickUpstream 主体,OCV5-424 抽出以便接 API-key 层)。 */
 async function pickOAuthUpstream(
   deps: PickUpstreamDeps,
@@ -1347,7 +1339,7 @@ async function pickOAuthUpstream(
       try {
         // HIGH#5:同 account 的 chat 与 refresh 必须从同一出口 IP 出去 —— 显式覆盖
         // refreshDeps.dispatcher,即使 caller 塞了别的 dispatcher 也用 account 固定出口。
-        const refreshImpl = deps.refreshAccountTokenImpl ?? refreshAccountToken;
+        const refreshImpl = requireRefresh(deps);
         const r = await refreshImpl(pick.account_id, {
           ...deps.refreshDeps,
           dispatcher,

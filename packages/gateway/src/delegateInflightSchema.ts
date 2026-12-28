@@ -1,4 +1,6 @@
 import type Database from 'better-sqlite3'
+import { sessionIdFromParentKey } from './contracts/sessionBackground.js'
+export { sessionIdFromParentKey }
 
 export const SURFACE_SCHEMA_VERSION = 3
 
@@ -32,12 +34,6 @@ CREATE INDEX IF NOT EXISTS idx_inflight_surface_user_session
 CREATE INDEX IF NOT EXISTS idx_inflight_surface_expires
   ON inflight_delegate_surface(expires_at);
 `
-
-export function sessionIdFromParentKey(parentSessionKey: string): string {
-  if (!parentSessionKey) return ''
-  const last = parentSessionKey.split(':').pop()
-  return last || parentSessionKey
-}
 
 export function migrateInflightSurface(db: InstanceType<typeof Database>): void {
   const current = Number(db.pragma('user_version', { simple: true }) ?? 0)

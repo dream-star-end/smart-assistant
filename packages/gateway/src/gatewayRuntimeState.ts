@@ -1,3 +1,6 @@
+import { handleInternalOfficePreview, handleInternalOfficePreviewPage } from './routes/officePreviewRoute.js'
+import { handleInternalSwarmCommand } from './routes/swarmCommandRoute.js'
+import type { ContainerBridgeRoutes } from './contracts/containerRoutes.js'
 import { paths } from '@openclaude/storage/paths'
 import type { SessionRegistryPort } from './contracts/sessionRegistryPort.js'
 import type { DelegateRuntimeHost } from './delegate/runtimeTypes.js'
@@ -72,6 +75,11 @@ export abstract class GatewayRuntimeState {
   abstract sendJson(res: ServerResponse, code: number, body: unknown): void
   abstract sendError(res: ServerResponse, code: number, message: string): void
 
+  /** @internal */ readonly containerBridgeRoutes: ContainerBridgeRoutes = Object.freeze({
+    handleInternalOfficePreview,
+    handleInternalOfficePreviewPage,
+    handleInternalSwarmCommand,
+  })
   protected _containerPreview!: ContainerPreviewHandler
   protected readonly liveBrowser = new LiveBrowserController()
 

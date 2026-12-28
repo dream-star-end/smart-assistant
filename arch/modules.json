@@ -913,7 +913,9 @@
   "gateway-runtime": {
    "layer": "L3",
    "match": [
-    "packages/gateway/src/**"
+    "packages/gateway/src/**",
+    "packages/gateway/src/routes/officePreviewRoute.ts",
+    "packages/gateway/src/routes/swarmCommandRoute.ts"
    ],
    "scope": [
     "container"
@@ -980,7 +982,9 @@
    "layer": "L4",
    "match": [
     "packages/commercial/src/agent-sandbox/**",
-    "packages/commercial/src/platform/**"
+    "packages/commercial/src/platform/**",
+    "packages/commercial/src/ws/desktopRegister.ts",
+    "packages/commercial/src/ws/desktopMux.ts"
    ],
    "scope": [
     "master"
@@ -1000,7 +1004,8 @@
    "match": [
     "packages/commercial/src/autoDream/**",
     "packages/commercial/src/r7-backup/**",
-    "packages/commercial/src/grok/application.ts"
+    "packages/commercial/src/grok/application.ts",
+    "packages/commercial/src/marketplace/seedOfficialConnectors.ts"
    ],
    "scope": [
     "master"
@@ -1024,7 +1029,8 @@
    "match": [
     "packages/gateway/src/delegate*.ts",
     "packages/gateway/src/sendToAgent*.ts",
-    "packages/gateway/src/collaboratorAgents.ts"
+    "packages/gateway/src/collaboratorAgents.ts",
+    "packages/gateway/src/routes/sessionBackgroundRoute.ts"
    ],
    "scope": [
     "container"
@@ -1648,7 +1654,7 @@
   "platform-http": {
    "layer": "L1",
    "match": [
-    "packages/commercial/src/http/util.ts",
+    "packages/commercial/src/http/primitives.ts",
     "packages/commercial/src/http/egressTrace.ts"
    ],
    "scope": [
@@ -2164,7 +2170,8 @@
     "packages/commercial/src/transport/directEgress.ts",
     "packages/commercial/src/transport/cursorUsage.ts",
     "packages/commercial/src/transport/remoteDrainSocket.ts",
-    "packages/commercial/src/transport/computeClientAddresses.ts"
+    "packages/commercial/src/transport/computeClientAddresses.ts",
+    "packages/commercial/src/transport/clientAddress.ts"
    ],
    "scope": [
     "master",
@@ -2277,7 +2284,8 @@
   "service-transfer-limits": {
    "layer": "L1",
    "match": [
-    "packages/commercial/src/transport/transferLimits.ts"
+    "packages/commercial/src/transport/transferLimits.ts",
+    "packages/commercial/src/transport/requestBody.ts"
    ],
    "scope": [
     "master",
@@ -2502,13 +2510,14 @@
   "gateway-bridge-request": {
    "layer": "L2",
    "match": [
-    "packages/gateway/src/transport/internalBridgeRequest.ts"
+    "packages/gateway/src/transport/internalBridgeRequest.ts",
+    "packages/gateway/src/routes/internalBridgeAuth.ts"
    ],
    "scope": [
     "master",
     "container"
    ],
-   "note": "Canonical request wire format for the internal bridge client and verifier. No routing, configuration, replay state or permission decisions."
+   "note": "Shared signed request contract, peer checks and replay protection. No endpoint dispatch or business effects."
   },
   "gateway-box-bundle": {
    "layer": "L1",
@@ -2834,6 +2843,71 @@
     "container"
    ],
    "note": "Pure route/method policy shared by the commercial proxy and the container gateway. No credential checks or bridge bypass state."
+  },
+  "gateway-turn-memory-journal": {
+   "layer": "L2",
+   "scope": [
+    "container"
+   ],
+   "match": [
+    "packages/gateway/src/turnMemoryJournal.ts"
+   ],
+   "note": "Turn-local snapshot consumption and delivery counts shared by the observer and session runtime; no session or store ownership."
+  },
+  "gateway-build-workflow": {
+   "layer": "L2",
+   "scope": [
+    "container"
+   ],
+   "match": [
+    "packages/gateway/src/inbound/appDevelopmentMode.ts",
+    "packages/gateway/src/inbound/buildModeSkills.ts",
+    "packages/gateway/src/inbound/buildModeContext.ts"
+   ],
+   "note": "Hot turn workflow projection; current owner and explicit inputs, without live session or assistant runtime dependencies."
+  },
+  "app-model-administration": {
+   "layer": "L4",
+   "scope": [
+    "master"
+   ],
+   "match": [
+    "packages/commercial/src/admin/modelCatalogOps.ts",
+    "packages/commercial/src/admin/zcodeCanonicalSwitch.ts"
+   ],
+   "note": "Orchestrates audited catalog transactions and publication of committed versions only."
+  },
+  "platform-request-origin": {
+   "layer": "L2",
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "match": [
+    "packages/commercial/src/http/util.ts"
+   ],
+   "note": "Request origin trust chain and legacy HTTP surface. Wire address validation and body limits live below the policy."
+  },
+  "gateway-ultra-decision": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/routes/codexUltraConsent.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Only the authorized container session may consume its live model consent slot. No route dispatch or network."
+  },
+  "gateway-review-persistence": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/contentReviewStore.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Local review DB with distinct intake operations for the reviewer and administrative queries for the master. No remote API, credential or permission handling."
   }
  }
 }

@@ -3,8 +3,8 @@
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
   "generatedFrom": "28dace703",
   "summary": {
-    "totalEntries": 1104,
-    "totalFiles": 662
+    "totalEntries": 1103,
+    "totalFiles": 661
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -403,7 +403,6 @@
     "packages/commercial/src/http/siteVisitorAiAdapter.ts|MAX_SSE_EVENT_BUFFER_BYTES": 1,
     "packages/commercial/src/http/siteVisitorAiAdapter.ts|VISITOR_AI_IDLE_TIMEOUT_MS": 1,
     "packages/commercial/src/http/tunnelHealthzProbe.ts|HEALTHZ_BODY_CAP": 1,
-    "packages/commercial/src/http/util.ts|MAX_BODY_BYTES": 1,
     "packages/commercial/src/http/webhooksProxy.ts|MAX_WEBHOOK_INGRESS_BODY_BYTES": 1,
     "packages/commercial/src/http/wechatLive.ts|MAX_MESSAGES": 1,
     "packages/commercial/src/http/wechatLive.ts|MAX_MESSAGE_TEXT_CHARS": 1,

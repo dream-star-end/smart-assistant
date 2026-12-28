@@ -120,7 +120,10 @@ export {
 export {
   isBoxContinuationRejectedDetail, isCcbUserCancellationDiagnostic, classifyCcbErrorKind, asCcbSessionTotals,
   FENCED_TURN_LEASE_CODES, FENCED_TURN_SHUTDOWN_GRACE_MS, type CcbSessionTotals, CcbAdapter,
-} from './engine/ccbAdapter.js'
+  classifyCodexErrorKind, buildCodexBillingEvent, CodexAdapter,
+  GrokAdapter, readLatestGrokNativeHandoff, type GrokRouteOverride,
+  ZcodeAdapter, ZCODE_MAX_PROMPT_ARG_BYTES, type ZcodeRouteOverride,
+} from './engine/builtins.js'
 export { Router } from './router.js'
 export type { RouteResult } from './router.js'
 export {
@@ -190,10 +193,6 @@ export {
 export {
   registerReleaseRide, getReleaseStatus, ReleaseBridgeError, type ReleaseBridgeClientOptions,
 } from './ocReleaseBridgeClient.js'
-export { classifyCodexErrorKind, buildCodexBillingEvent, CodexAdapter } from './engine/codexAdapter.js'
-// P3-19 — grok/zcode adapter 的对称导出(与 ccb/codex 对齐)。模块各自导出
-// 测试用 `_internals`,star re-export 会互相歧义,故具名导出。
-export { GrokAdapter, readLatestGrokNativeHandoff, type GrokRouteOverride } from './engine/grokAdapter.js'
 // Cursor Sand relay: the master's external API-key proxy drives it directly
 // (serveMessages) to run cursor-* models for local Claude Code clients.
 export {
@@ -213,7 +212,6 @@ export {
   type UsageEvidence,
   type TerminalEvidence,
 } from './catalogBoundSandRelay.js'
-export { ZcodeAdapter, ZCODE_MAX_PROMPT_ARG_BYTES, type ZcodeRouteOverride } from './engine/zcodeAdapter.js'
 // The public Pi adapter, platform and prompt API are assembled by sessionManager above.
 export {
   BINARY_BLOCK_OMITTED_NOTICE, countBinaryInputBlocks, isBinaryInputBlock,
@@ -328,7 +326,7 @@ export {
 export {
   INTERNAL_SESSION_BG_CMD_CANCEL_RE, INTERNAL_SESSION_BG_STATE_RE, INTERNAL_SESSION_DELEGATE_CANCEL_RE,
   listSessionOriginCrons, type CronJobsWithMetaReader, type SessionOriginCronItem,
-} from './routes/sessionBackgroundRoute.js'
+} from './contracts/sessionBackground.js'
 export {
   DEPRECATED_PROVIDERS, LEGACY_MODEL_POINTER_ALIASES, gcCronOccurrenceTapes, gcDelegateInflightSurface,
   gcRetryQueueQuarantine, gcStaleBakFiles, healConfigModelPointers, resolveHealedModelPointer,

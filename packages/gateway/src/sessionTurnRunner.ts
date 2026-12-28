@@ -39,7 +39,7 @@ import {
   tryUniversalOverflowAutoCompact,
 } from './sessionAutoCompact.js'
 import type { SessionLifecycleHost } from './sessionLifecycle.js'
-import { beginMemoryTurnTracking } from './memoryTurnObserver.js'
+import { beginMemoryTurnTracking } from './session/turnMemory.js'
 import {
   createTurnUsageRecorder,
   mapTurnTerminalStatus,

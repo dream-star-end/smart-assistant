@@ -9,11 +9,13 @@ import {
   advanceRawEvidenceDigest,
   authoritySigningInput,
   buildRemoteReceiptV4,
+  computeDispatchRequestHash,
   computeRawEvidenceDigest,
   encodeAuthorityEnvelope,
   isRemoteBackendAuthority,
   isRemoteDriverGenerationAdvance,
   isRemoteExecutionGenerationAdvance,
+  losslessBillingAnchorId,
   normalizeUsageWithPolicy,
   parseRemoteExecutionBackend,
   remoteCanonicalJson,
@@ -60,6 +62,47 @@ test('canonical JSON matches cross-language UTF-8 byte-order golden vectors and 
   ]) {
     assert.throws(() => remoteCanonicalJson(bad), /REMOTE_CANONICAL_JSON_INVALID/)
   }
+})
+
+test('wire evidence keeps dispatch, tape and remote-frame byte formats independent', () => {
+  const media = [
+    { kind: 'file', base64: 'AP8=' },
+    { kind: 'image', url: 'a/b' },
+    { kind: 'image', base64: 'ABBA' },
+  ]
+  for (const items of [media, [...media].reverse()]) {
+    assert.equal(
+      computeDispatchRequestHash({ text: '档案\0📎', media: items }),
+      '2cf556ec04f55582ec9f156ab8101b97fd8248571f7d1f44ade15804a4975a35',
+    )
+  }
+  const tape = { sessionId: 'case', agentId: 'main', turnIndex: 2 }
+  assert.equal(
+    losslessBillingAnchorId({ ...tape, structuredBlocks: [{ kind: 'goal', platformGoalId: '☀' }] }),
+    'srv-case-main-t2-goal-afa4a1aafc38b6093a2c4d422c732ef904fa711d444a181ef35a350e5ebf0c2b',
+  )
+  assert.equal(
+    losslessBillingAnchorId({
+      ...tape,
+      runtimeBatching: true,
+      runtimeEvents: Array.from({ length: 16 }, (_, i) => ({
+        ordinal: i + 1,
+        payload: { text: `中${i}` },
+      })),
+    }),
+    'srv-case-main-t2-runtime-batch-1-16-698b8e55c772',
+  )
+  assert.equal(
+    computeRawEvidenceDigest([
+      { channel: 'native_stdout', seq: 1, rawBytes: new Uint8Array([0, 0xff, 0x80, 0x7f]) },
+      { channel: 'fixed_mcp', seq: 2, rawBytes: '你好\0🌱' },
+    ]),
+    'c19a1ae90dd62056b45b89edc6cfbd85fb0a4498dbfefb85488ecca1dab626f7',
+  )
+  assert.equal(
+    remoteCanonicalSha256({ b: '🍎', a: '果' }),
+    '565c55016668220b18bba81d621ae4ba95be050d4efa5ec5d146579e958f6758',
+  )
 })
 
 test('raw evidence hash chain binds ordered raw frame bytes without JSON re-encoding', () => {

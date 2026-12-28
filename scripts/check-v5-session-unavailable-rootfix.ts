@@ -25,6 +25,10 @@ const reconciler = readFileSync(
 // verbatim move between these files keeps them meaningful.
 const gatewaySource = [
   'server.ts',
+  'turnHost.ts',
+  'turnDecisions.ts',
+  'delegateGatewayWork.ts',
+  'routes/containerBridgeRoutes.ts',
   'routes/preAuth.ts',
   'routes/platform.ts',
   'routes/system.ts',
@@ -286,9 +290,12 @@ if (!boxTerminalRecovery.includes('winner.boxState === "terminal" && winner.proo
   || !boxTerminalRecovery.includes('winner.proofReason !== "worker_complete"')) {
   throw new Error('[box-tool-success-recovery] winner check no longer requires a parsed Box terminal proof')
 }
+const boxBootSettings = readFileSync(join(root, 'packages/commercial/src/configRegistry/bootSettings.ts'), 'utf8')
 if (!boxCleanup.includes('allowWakeIfHibernated: false')
   || !boxCleanup.includes('readBoxStagedToolCatalog')
-  || !boxIndex.includes('writeRecoveryMessage: createBoxReplayRecoveryWriter(process.env.OC_PLATFORM_ROOT)')) {
+  || !boxIndex.includes('writeRecoveryMessage: createBoxReplayRecoveryWriter(platformRoot())')
+  || !/^import \{[^}]*\bplatformRoot\s*\} from "\.\/configRegistry\/bootSettings\.js";$/m.test(boxIndex)
+  || !/^export function platformRoot\(env: NodeJS\.ProcessEnv = process\.env\): string \| undefined \{\s*return env\.OC_PLATFORM_ROOT\s*\}$/m.test(boxBootSettings)) {
   throw new Error('[box-tool-success-recovery] cleanup worker no longer reuses the no-wake recovery writer')
 }
 console.log('INC-20260928-BOX-TOOL-SUCCESS-RECOVERY source regression guard, not end-to-end proof')
@@ -916,7 +923,11 @@ for (const [name, src, marker] of [
     throw new Error(`[late-delegate-owner] ${name} lost exact-owner contract: ${marker}`)
   }
 }
-if (!lateDelegateHelperSrc.includes('.update(\'oc-late-delegate-run-v1\\0\')')) {
+const lateIdentitySrc = readFileSync(join(root, 'packages/gateway/src/contracts/lateDelegateIdentity.ts'), 'utf8')
+const lateIdentityFunction = lateIdentitySrc.match(/export function deriveLateDelegateRunKey\([\s\S]*?\n\}/)?.[0]
+if (!lateDelegateHelperSrc.includes("import { deriveLateDelegateRunKey, type DelegateOwnerTurnLocator } from './contracts/lateDelegateIdentity.js'")
+  || !lateDelegateHelperSrc.includes('return deriveLateDelegateRunKey(owner, runId)')
+  || !lateIdentityFunction?.includes("return createHash('sha256')\n    .update('oc-late-delegate-run-v1\\0')\n    .update(owner.parentTurnKey)\n    .update('\\0')\n    .update(runId)\n    .digest('hex')")) {
   throw new Error('[late-delegate-owner] tape key must derive from the logical run, not the content hash')
 }
 console.log('[late-delegate-owner] PASS — INC-20260908-LATE-DELEGATE-OWNER: source regression guard, not end-to-end proof.')

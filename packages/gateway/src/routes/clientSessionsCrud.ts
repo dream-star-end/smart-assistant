@@ -24,7 +24,7 @@ import type { attachPermissionSnapshotIfMissing } from '../contracts/permissionP
 import type { cancelSessionBgCommand, listSessionBgCommands } from '../sessionBgCommands.js'
 import type { SessionRegistryPort as SessionManager } from '../contracts/sessionRegistryPort.js'
 import type { GatewayHttpIo } from './httpIo.js'
-import { listSessionOriginCrons, type CronJobsWithMetaReader } from './sessionBackgroundRoute.js'
+import { listSessionOriginCrons, type CronJobsWithMetaReader } from '../contracts/sessionBackground.js'
 
 export interface ClientSessionsHttpIo extends GatewayHttpIo {
   readonly clientBackgroundWork: ReturnType<typeof import('../delegateSessionWork.js').bindClientBackgroundWork>

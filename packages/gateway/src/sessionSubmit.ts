@@ -55,7 +55,7 @@ import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
 import { acquireMemoryTurnLease } from './contracts/turnPolicyLease.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
-import { memoryControls } from './contracts/featurePorts.js'
+import { recordProvidedMemoryHints } from './session/turnMemory.js'
 import type { ContextTurnHandle } from './contextAuthority.js'
 import { parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { log } from './sessionManagerLog.js'
@@ -762,7 +762,7 @@ export async function submit(
       if (!logicalTurnAbort.signal.aborted && hasCompletedTurnReceipt(session)) {
         assistantTail?.acknowledge?.()
         const count = provided + (assistantTail?.providedMemoryCount ?? 0)
-        if (count && session._currentTurnIndex) this._trackPersistence(memoryControls().recordProvidedMemoryHints(
+        if (count && session._currentTurnIndex) this._trackPersistence(recordProvidedMemoryHints(
           session.sessionKey, session.agentId, session._currentTurnIndex, count,
         ))
       }

@@ -9,11 +9,11 @@
     "lintSuppress"
   ],
   "totals": {
-    "emptyCatch": 1209,
-    "typeEscape": 631,
+    "emptyCatch": 1192,
+    "typeEscape": 581,
     "syncIo": 1865,
     "lintSuppress": 141,
-    "all": 3846
+    "all": 3779
   },
   "files": {
     "packages/channels/feishu/src/client.ts": {
@@ -1931,7 +1931,7 @@
       "lintSuppress": 0
     },
     "packages/commercial/src/ws/desktopRegister.ts": {
-      "emptyCatch": 7,
+      "emptyCatch": 5,
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
@@ -2614,12 +2614,6 @@
       "syncIo": 7,
       "lintSuppress": 0
     },
-    "packages/gateway/src/memoryTurnObserver.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/gateway/src/modelCatalogClient.ts": {
       "emptyCatch": 3,
       "typeEscape": 0,
@@ -2890,18 +2884,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/gateway/src/routes/preAuth.ts": {
-      "emptyCatch": 10,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/routes/sessionBackgroundRoute.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/gateway/src/routes/swarmCommandRoute.ts": {
       "emptyCatch": 1,
       "typeEscape": 2,
@@ -2928,7 +2910,7 @@
     },
     "packages/gateway/src/server.ts": {
       "emptyCatch": 0,
-      "typeEscape": 138,
+      "typeEscape": 88,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -3035,7 +3017,7 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/subprocessRunner.ts": {
-      "emptyCatch": 6,
+      "emptyCatch": 3,
       "typeEscape": 1,
       "syncIo": 4,
       "lintSuppress": 0

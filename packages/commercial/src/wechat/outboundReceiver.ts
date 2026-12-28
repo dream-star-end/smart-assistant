@@ -39,12 +39,8 @@ import {
   type ContainerIdentity,
   type ContainerIdentityRepo,
 } from "../crypto/containerVerifier.js"
-import {
-  HttpError,
-  REQUEST_ID_HEADER,
-  ensureRequestId,
-  setSecurityHeaders,
-} from "./../http/util.js"
+import { HttpError } from "../transport/requestBody.js"
+import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from "../http/primitives.js"
 import { rootLogger, type Logger } from "../logging/logger.js"
 import { enqueue, type EnqueueOutcome } from "./outboxStore.js"
 import { splitText, WECHAT_MAX_TEXT } from "./rendererPipeline.js"

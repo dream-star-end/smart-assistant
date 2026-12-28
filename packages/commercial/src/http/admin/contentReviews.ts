@@ -5,7 +5,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { getContentReviewStore } from '@openclaude/gateway/review-store'
+import { reviewAdministration } from '@openclaude/gateway/review-store'
 
 import { patchUser } from '../../admin/users.js'
 import { admitRequest } from '../../middleware/requestAdmission.js'
@@ -32,7 +32,7 @@ export async function handleAdminListContentReviews(
 ): Promise<void> {
   await admitRequest('admin-read', req, deps)
   const limit = Number(new URL(req.url ?? '/', 'http://x').searchParams.get('limit') ?? '50')
-  sendJson(res, 200, { items: getContentReviewStore().list(Number.isFinite(limit) ? limit : 50) })
+  sendJson(res, 200, { items: reviewAdministration.list(Number.isFinite(limit) ? limit : 50) })
 }
 
 export async function handleAdminNotifyContentReview(
@@ -44,7 +44,7 @@ export async function handleAdminNotifyContentReview(
   const admin = await admitRequest('admin-live', req, deps)
   const match = new URL(req.url ?? '/', 'http://x').pathname.match(/\/api\/admin\/content-reviews\/(\d+)\/notify$/)
   if (!match) throw new HttpError(404, 'NOT_FOUND', 'not found')
-  const review = getContentReviewStore().get(Number(match[1]))
+  const review = reviewAdministration.get(Number(match[1]))
   if (!review) throw new HttpError(404, 'NOT_FOUND', 'review not found')
   if (!review.thresholdMet || review.choice !== 'policy_violation') {
     throw new HttpError(400, 'VALIDATION', 'only a confirmed policy violation can be sent')
@@ -57,7 +57,7 @@ export async function handleAdminNotifyContentReview(
       sessionKey: review.sessionKey,
       excerpt: review.excerpt,
     }, reviewedStatusFor(String(admin.id)))
-    getContentReviewStore().markNotified(review.id)
+    reviewAdministration.markNotified(review.id)
     sendJson(res, 200, { ok: true, ...result })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'notice failed'

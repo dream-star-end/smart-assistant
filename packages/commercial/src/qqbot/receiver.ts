@@ -8,15 +8,14 @@ import {
   type ContainerIdentityRepo,
   makeContainerRequestVerifier,
 } from '../crypto/containerVerifier.js'
+import { HttpError, readJsonBody } from '../transport/requestBody.js'
 import {
-  HttpError,
   REQUEST_ID_HEADER,
   ensureRequestId,
-  readJsonBody,
   sendError,
   sendJson,
   setSecurityHeaders,
-} from '../http/util.js'
+} from '../http/primitives.js'
 import type { WechatCodexBillingBody } from '../wechat/outboundReceiver.js'
 import { expandTextWithQqMediaParts } from './outboundMedia.js'
 import { enqueueQqDelivery } from './outbox.js'

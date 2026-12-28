@@ -108,6 +108,10 @@ test('only writable personal app leaders request current builds, including swarm
   }
   const readonly = await prepare(admission(frame()), request, request, { userId: '3' })
   assert.doesNotMatch(String(readonly.runnerPayload), /蜂群队长|native_preview\.py/)
+  process.env.OC_USER_ID = '33'
+  const differentOwner = await prepare(opts, request, request, { userId: '3' })
+  assert.doesNotMatch(String(differentOwner.runnerPayload), /蜂群队长|native_preview\.py/)
+  process.env.OC_USER_ID = '3'
   process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '0'
   const commercial = await prepare(opts, request, request, { userId: '3' })
   assert.doesNotMatch(String(commercial.runnerPayload), /蜂群队长|native_preview\.py/)

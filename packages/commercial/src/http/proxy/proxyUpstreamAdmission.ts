@@ -1,4 +1,5 @@
 /** Post-preCheck proxy stages: upstream selection, dispatch/sponsorship admission, journal write, and round-trip dispatch. */
+import { refreshAccountToken } from '../../account-pool/refresh.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type StaticRouteFallback, staticRouteFallback } from '@openclaude/protocol'
 import {
@@ -121,6 +122,21 @@ export async function openProxySettlementUnit(args: {
   return settlement
 }
 
+function admissionPickDeps(deps: AnthropicProxyDeps, poolWiring: Partial<ApiKeyPoolWiring>): PickUpstreamDeps {
+  return {
+    scheduler: deps.scheduler,
+    refreshDeps: deps.refreshDeps,
+    refreshAccountTokenImpl: refreshAccountToken,
+    staticProviderKeys: deps.staticProviderKeys,
+    selectApiKey: poolWiring.selectApiKey,
+    apiKeyPoolHasMembers: poolWiring.apiKeyPoolHasMembers,
+    upstreamEndpoint: deps.upstreamEndpoint,
+    getPhase6AccountUuidEnforce: deps.getPhase6AccountUuidEnforce,
+    getSessionPinMode: deps.getSessionPinMode,
+    listEnabledAccountGroupsForModel: deps.listEnabledAccountGroupsForModel,
+  }
+}
+
 export async function pickAndClassifyUpstream(args: {
   deps: AnthropicProxyDeps
   poolWiring: Partial<ApiKeyPoolWiring>
@@ -154,17 +170,7 @@ export async function pickAndClassifyUpstream(args: {
     typeof forceRepinHeader === 'string' &&
     (forceRepinHeader === '1' || forceRepinHeader.toLowerCase() === 'true')
 
-  const pickDeps: PickUpstreamDeps = {
-    scheduler: deps.scheduler,
-    refreshDeps: deps.refreshDeps,
-    staticProviderKeys: deps.staticProviderKeys,
-    selectApiKey: poolWiring.selectApiKey,
-    apiKeyPoolHasMembers: poolWiring.apiKeyPoolHasMembers,
-    upstreamEndpoint: deps.upstreamEndpoint,
-    getPhase6AccountUuidEnforce: deps.getPhase6AccountUuidEnforce,
-    getSessionPinMode: deps.getSessionPinMode,
-    listEnabledAccountGroupsForModel: deps.listEnabledAccountGroupsForModel,
-  }
+  const pickDeps = admissionPickDeps(deps, poolWiring)
   stageTiming('upstream_prepare_started')
   let pickRes: Awaited<ReturnType<typeof pickUpstream>>
   try {

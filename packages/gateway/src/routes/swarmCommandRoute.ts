@@ -14,7 +14,7 @@
  *     100% authoritative.
  */
 
-import { INTERNAL_SWARM_COMMAND_PATH, INTERNAL_SWARM_USER_ID_HEADER } from '../contracts/containerRoutes.js'
+import { INTERNAL_SWARM_COMMAND_PATH, INTERNAL_SWARM_COMMAND_PATH_RE, INTERNAL_SWARM_USER_ID_HEADER } from '../contracts/containerRoutes.js'
 import { lstatSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
@@ -44,11 +44,8 @@ import {
   type InternalBridgeAuthResult,
   type InternalBridgeReplayCache,
 } from './internalBridgeAuth.js'
-import type { PlatformRoutesIo } from './platform.js'
-import { type HttpRoute, predicateRoute } from './routeTable.js'
 
-export { INTERNAL_SWARM_COMMAND_PATH, INTERNAL_SWARM_USER_ID_HEADER }
-export const INTERNAL_SWARM_COMMAND_PATH_RE = /^\/internal\/swarm\/command(?:\/([^/]+))?\/?$/
+export { INTERNAL_SWARM_COMMAND_PATH, INTERNAL_SWARM_COMMAND_PATH_RE, INTERNAL_SWARM_USER_ID_HEADER }
 
 const CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SAFE_USER_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/
@@ -448,21 +445,3 @@ export async function handleInternalSwarmCommand(
     now: deps.now,
   })
 }
-
-export const SWARM_COMMAND_INTERNAL_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
-  predicateRoute(
-    'POST /internal/swarm/command',
-    (req, url) => INTERNAL_SWARM_COMMAND_PATH_RE.test(url.pathname) && req.method === 'POST',
-    (io, req, res, url) => {
-      handleInternalSwarmCommand(req, res, url, {
-        lookupSessionTarget: (sid) => io.sessions.resolveAntigravitySwarmTarget(sid),
-      }).catch((err) => {
-        io.log.error('internal swarm command handler crashed', undefined, err as Error)
-        if (!res.headersSent) {
-          sendJson(res, 500, { ok: false, code: 'INTERNAL', error: 'internal swarm command error' })
-        }
-      })
-      return true
-    },
-  ),
-]

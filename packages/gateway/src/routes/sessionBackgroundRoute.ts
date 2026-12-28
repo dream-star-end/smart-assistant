@@ -18,28 +18,32 @@ import { decideUltraConsent } from './codexUltraConsent.js'
 import {
   cancelVerifiedCommand,
   cancelVerifiedDelegate,
-  listSessionOriginCrons,
   readVerifiedSessionWork,
-  type CronJobsWithMetaReader,
   type VerifiedSessionWorkDeps,
 } from '../delegateSessionWork.js'
-export { listSessionOriginCrons, type CronJobsWithMetaReader }
-export type { SessionOriginCronItem } from '../delegateSessionWork.js'
 import {
   verifyInternalBridgeAuthDetailed,
   verifyInternalBridgeHeaderPrecheck,
   type InternalBridgeAuthResult,
   type InternalBridgeReplayCache,
 } from './internalBridgeAuth.js'
-import type { PreAuthRoutesIo } from './preAuth.js'
-import { type HttpRoute, predicateRoute } from './routeTable.js'
+import type { UltraSessionLookup } from '../contracts/ultraConsentPort.js'
 
-export const INTERNAL_SESSION_BG_STATE_RE =
-  /^\/internal\/sessions\/([^/]+)\/background-state$/
-export const INTERNAL_SESSION_DELEGATE_CANCEL_RE =
-  /^\/internal\/sessions\/([^/]+)\/inflight-delegates\/([^/]+)\/cancel$/
-export const INTERNAL_SESSION_BG_CMD_CANCEL_RE =
-  /^\/internal\/sessions\/([^/]+)\/bg-commands\/([^/]+)\/cancel$/
+import {
+  INTERNAL_SESSION_BG_STATE_RE,
+  INTERNAL_SESSION_DELEGATE_CANCEL_RE,
+  INTERNAL_SESSION_BG_CMD_CANCEL_RE,
+  INTERNAL_SESSION_ULTRA_RE,
+  listSessionOriginCrons,
+} from '../contracts/sessionBackground.js'
+export {
+  INTERNAL_SESSION_BG_STATE_RE,
+  INTERNAL_SESSION_DELEGATE_CANCEL_RE,
+  INTERNAL_SESSION_BG_CMD_CANCEL_RE,
+  listSessionOriginCrons,
+  type CronJobsWithMetaReader,
+  type SessionOriginCronItem,
+} from '../contracts/sessionBackground.js'
 
 const MAX_INTERNAL_CONTROL_BODY_BYTES = 8 * 1024
 
@@ -136,16 +140,14 @@ async function verifyRequest(
   return true
 }
 
-const ULTRA_RE = /^\/internal\/sessions\/([^/]+)\/codex-ultra$/
-
 export async function handleInternalUltraConsent(
   req: IncomingMessage, res: ServerResponse, url: URL,
-  deps: Pick<InternalSessionBackgroundDeps, 'env' | 'now' | 'replayCache'> & Pick<PreAuthRoutesIo, 'ultraSession' | 'ultraOwner'>,
+  deps: Pick<InternalSessionBackgroundDeps, 'env' | 'now' | 'replayCache'> & { ultraSession?: UltraSessionLookup; ultraOwner?: () => string | undefined },
 ) {
   let body = ''
   if (!await verifyRequest(req, res, { env: deps.env, now: deps.now, replayCache: deps.replayCache },
     true, raw => { body = raw.toString('utf8') })) return
-  const sid = ULTRA_RE.exec(url.pathname)?.[1]
+  const sid = INTERNAL_SESSION_ULTRA_RE.exec(url.pathname)?.[1]
   let input: Record<string, unknown>
   try { input = JSON.parse(body) } catch { return sendJson(res, 400, { error: 'invalid JSON' }) }
   const request = parseUltraConsentRequest(input?.request)
@@ -250,61 +252,3 @@ export async function handleInternalSessionBgCmdCancel(
   }
   sendJson(res, 200, result)
 }
-
-export const SESSION_BACKGROUND_INTERNAL_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
-  predicateRoute(
-    'POST /internal/sessions/:id/codex-ultra',
-    (req, url) => req.method === 'POST' && ULTRA_RE.test(url.pathname),
-    (io, req, res, url) => {
-      handleInternalUltraConsent(req, res, url, { ultraSession: io.ultraSession, ultraOwner: io.ultraOwner }).catch(() => {
-        if (!res.headersSent) sendJson(res, 500, { error: 'consent unavailable' })
-      })
-      return true
-    },
-  ),
-  predicateRoute(
-    'GET /internal/sessions/:id/background-state',
-    (req, url) => INTERNAL_SESSION_BG_STATE_RE.test(url.pathname) && req.method === 'GET',
-    (io, req, res, url) => {
-      handleInternalSessionBackgroundState(req, res, url, {
-        delegateJobs: io.delegateJobs,
-        ensureDelegateInflightSurface: io.ensureDelegateInflightSurface,
-        listCronJobsWithMeta: io.listCronJobsWithMeta,
-      }).catch((err) => {
-        io.log.error('internal session background-state handler crashed', undefined, err as Error)
-        if (!res.headersSent) {
-          sendJson(res, 500, { ok: false, code: 'INTERNAL', error: 'internal background state error' })
-        }
-      })
-      return true
-    },
-  ),
-  predicateRoute(
-    'POST /internal/sessions/:id/inflight-delegates/:jobId/cancel',
-    (req, url) => INTERNAL_SESSION_DELEGATE_CANCEL_RE.test(url.pathname) && req.method === 'POST',
-    (io, req, res, url) => {
-      handleInternalSessionDelegateCancel(req, res, url, {
-        delegateCancelHost: io.delegateCancelHost,
-      }).catch((err) => {
-        io.log.error('internal delegate cancel handler crashed', undefined, err as Error)
-        if (!res.headersSent) {
-          sendJson(res, 500, { ok: false, code: 'INTERNAL', error: 'internal delegate cancel error' })
-        }
-      })
-      return true
-    },
-  ),
-  predicateRoute(
-    'POST /internal/sessions/:id/bg-commands/:jobId/cancel',
-    (req, url) => INTERNAL_SESSION_BG_CMD_CANCEL_RE.test(url.pathname) && req.method === 'POST',
-    (io, req, res, url) => {
-      handleInternalSessionBgCmdCancel(req, res, url).catch((err) => {
-        io.log.error('internal bg-command cancel handler crashed', undefined, err as Error)
-        if (!res.headersSent) {
-          sendJson(res, 500, { ok: false, code: 'INTERNAL', error: 'internal bg command cancel error' })
-        }
-      })
-      return true
-    },
-  ),
-]

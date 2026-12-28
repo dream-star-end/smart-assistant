@@ -10,15 +10,14 @@ import {
   defaultCutoverInFlightTracker,
 } from "../logging/cutoverInFlight.js";
 import { directEgressDispatcher } from "../http/proxy/upstreamDirectEgress.js";
+import { readJsonBody, HttpError } from "../transport/requestBody.js";
 import {
   REQUEST_ID_HEADER,
   ensureRequestId,
   setSecurityHeaders,
-  readJsonBody,
   sendError,
   sendJson,
-  HttpError,
-} from "../http/util.js";
+} from "../http/primitives.js";
 import {
   ContainerIdentityError,
   makeContainerRequestVerifier,

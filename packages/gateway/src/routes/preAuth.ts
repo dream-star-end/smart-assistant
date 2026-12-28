@@ -26,13 +26,13 @@ import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import type { RateLimiter } from '../rateLimit.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
-import {
-  SESSION_BACKGROUND_INTERNAL_ROUTES,
-  type CronJobsWithMetaReader,
-} from './sessionBackgroundRoute.js'
+import type { VerifiedSessionRoutes } from '../contracts/containerRoutes.js'
+import type { CronJobsWithMetaReader } from '../contracts/sessionBackground.js'
+import { SESSION_BACKGROUND_INTERNAL_ROUTES } from './containerBridgeRoutes.js'
 import { TOOL_BROKER_LOCAL_ROUTES } from './toolBrokerLocalRoute.js'
 
 export interface PreAuthRoutesIo {
+  readonly verifiedSessionRoutes: VerifiedSessionRoutes
   dispatchLocalRelay: ReturnType<typeof bindGatewayTools>['dispatchLocalRelay']
   searchProject: (input: import('../projectSearchLocal.js').ProjectSearchLocalRequest) =>
     Promise<import('../projectSearchLocal.js').ProjectSearchLocalResult>

@@ -13,7 +13,7 @@ import { asRecord } from '@openclaude/kernel'
 
 import { createLogger } from './logger.js'
 import {
-  getContentReviewStore,
+  reviewIntake,
   type ContentReviewRecord,
 } from './contentReviewStore.js'
 
@@ -71,7 +71,7 @@ export function inboundSessionKey(frame: {
 export function isContentReviewSessionBanned(userId: string, sessionKey: string): boolean {
   if (!userId || !sessionKey) return false
   try {
-    return getContentReviewStore().isBanned(userId, sessionKey)
+    return reviewIntake.isBanned(userId, sessionKey)
   } catch {
     return false
   }
@@ -173,7 +173,7 @@ async function persistReview(
   parsed: { choice: string | null; confidence: number | null; thresholdMet: boolean },
   note?: string,
 ): Promise<ContentReviewRecord | null> {
-  const record = getContentReviewStore().insert({
+  const record = reviewIntake.insert({
     userId: input.userId.slice(0, 80),
     sessionKey: input.sessionKey,
     textHash: createHash('sha256').update(text).digest('hex'),
@@ -201,7 +201,7 @@ async function persistReview(
       ].filter((line): line is string => typeof line === 'string').join('\n'),
     }
     await alerter(event)
-    getContentReviewStore().markAlerted(record.id)
+    reviewIntake.markAlerted(record.id)
   }
   return record
 }

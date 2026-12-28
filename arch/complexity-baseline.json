@@ -6,9 +6,9 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1710,
-    "overLines": 1087,
-    "overCcDirect": 1140,
+    "exceedingFunctions": 1707,
+    "overLines": 1085,
+    "overCcDirect": 1138,
     "overMaxNesting": 44
   },
   "functions": {
@@ -108,8 +108,8 @@
       "maxNesting": 2
     },
     "packages/commercial/src/account-pool/grokOAuth.ts::getFreshGrokAccessToken": {
-      "lines": 95,
-      "ccDirect": 31,
+      "lines": 92,
+      "ccDirect": 30,
       "maxNesting": 4
     },
     "packages/commercial/src/account-pool/policy/affinity.ts::resolveAffinity": {
@@ -121,11 +121,6 @@
       "lines": 100,
       "ccDirect": 24,
       "maxNesting": 4
-    },
-    "packages/commercial/src/account-pool/refresh.ts::refreshAccountTokenInner": {
-      "lines": 146,
-      "ccDirect": 21,
-      "maxNesting": 2
     },
     "packages/commercial/src/account-pool/refresh.ts::refreshCodexAccountTokenInnerLocked": {
       "lines": 151,
@@ -430,11 +425,6 @@
     "packages/commercial/src/admin/literatureConfig.ts::patchLiteratureConfig": {
       "lines": 180,
       "ccDirect": 17,
-      "maxNesting": 2
-    },
-    "packages/commercial/src/admin/modelCatalogOps.ts::normalizeVersionInput": {
-      "lines": 60,
-      "ccDirect": 32,
       "maxNesting": 2
     },
     "packages/commercial/src/admin/modelOps.ts::listProvidersOverview": {
@@ -1418,7 +1408,7 @@
       "maxNesting": 0
     },
     "packages/commercial/src/grok/webSearchProxy.ts::makeGrokWebSearchHandler": {
-      "lines": 128,
+      "lines": 115,
       "ccDirect": 6,
       "maxNesting": 0
     },
@@ -2339,7 +2329,7 @@
     },
     "packages/commercial/src/http/proxy/upstream.ts::pickOAuthUpstream": {
       "lines": 322,
-      "ccDirect": 43,
+      "ccDirect": 42,
       "maxNesting": 4
     },
     "packages/commercial/src/http/proxy/upstream.ts::pickUpstream": {
@@ -2511,11 +2501,6 @@
       "lines": 96,
       "ccDirect": 22,
       "maxNesting": 3
-    },
-    "packages/commercial/src/marketplace/seedOfficialConnectors.ts::seedOfficialMarketConnector": {
-      "lines": 143,
-      "ccDirect": 16,
-      "maxNesting": 2
     },
     "packages/commercial/src/marketplace/seedWeiboPlugin.ts::seedWeiboPlugin": {
       "lines": 123,
@@ -2698,8 +2683,8 @@
       "maxNesting": 2
     },
     "packages/commercial/src/minimax/mediaBilling.ts::settleMiniMaxMediaSuccess": {
-      "lines": 133,
-      "ccDirect": 19,
+      "lines": 105,
+      "ccDirect": 14,
       "maxNesting": 4
     },
     "packages/commercial/src/minimax/mediaClient.ts::sanitizeVoiceSetting": {
@@ -2798,8 +2783,8 @@
       "maxNesting": 0
     },
     "packages/commercial/src/ocr/ocrProxy.ts::makeOcrProxyHandler": {
-      "lines": 447,
-      "ccDirect": 14,
+      "lines": 445,
+      "ccDirect": 8,
       "maxNesting": 2
     },
     "packages/commercial/src/org/memberships.ts::updateMember": {
@@ -3613,7 +3598,7 @@
       "maxNesting": 1
     },
     "packages/commercial/src/wechat/outboundReceiver.ts::makeOutboundReceiverHandler": {
-      "lines": 174,
+      "lines": 170,
       "ccDirect": 3,
       "maxNesting": 0
     },
@@ -5358,8 +5343,8 @@
       "maxNesting": 2
     },
     "packages/gateway/src/subprocessRunner.ts::SubprocessRunner._startInternal": {
-      "lines": 544,
-      "ccDirect": 87,
+      "lines": 438,
+      "ccDirect": 81,
       "maxNesting": 6
     },
     "packages/gateway/src/subprocessRunner.ts::SubprocessRunner.buildLearningContext": {
@@ -5368,7 +5353,7 @@
       "maxNesting": 2
     },
     "packages/gateway/src/subprocessRunner.ts::SubprocessRunner.submit": {
-      "lines": 133,
+      "lines": 128,
       "ccDirect": 30,
       "maxNesting": 2
     },

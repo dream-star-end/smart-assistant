@@ -655,7 +655,8 @@
         "packages/gateway/src/__tests__/showcaseFrameHeaders.test.ts",
         "packages/gateway/src/__tests__/staticAssetsPool.test.ts",
         "packages/gateway/src/__tests__/webRootOverlay.test.ts",
-        "packages/commercial/src/__tests__/w2MediaCasR2Closure.test.ts"
+        "packages/commercial/src/__tests__/w2MediaCasR2Closure.test.ts",
+        "packages/gateway/src/__tests__/containerBridgeRuntime.test.ts"
       ],
       "targets": [
         "Gateway HTTP/WS 服务",
@@ -788,7 +789,8 @@
         "packages/gateway/src/__tests__/controllerFraming.test.ts",
         "packages/gateway/src/__tests__/internalOfficeAndSwarmRoutes.test.ts",
         "packages/gateway/src/remotePool/desktopComputer.test.ts",
-        "packages/gateway/src/engine/__tests__/turnCredit.test.ts"
+        "packages/gateway/src/engine/__tests__/turnCredit.test.ts",
+        "packages/gateway/src/engine/__tests__/launchPrompt.test.ts"
       ],
       "targets": [
         "Gateway 引擎适配层",
@@ -811,7 +813,9 @@
         "gateway-runtime",
         "gateway-wire-io",
         "gateway-relay-tracing",
-        "gateway-web-assets"
+        "gateway-web-assets",
+        "gateway-build-workflow",
+        "gateway-review-persistence"
       ],
       "journey": "Agent 触发工具调用、圆桌讨论、自主助理编排或远程执行泳道 → execEnv（动作策略/能力令牌/COW 沙箱/凭证代理）、roundtable、assistant、remotePool、inferencePool 与 storageSeam 协同调度 → 在隔离边界内完成执行并回传可审计收据与胶囊状态",
       "expect": "高危工具受动作策略与沙箱隔离约束、圆桌与远程泳道可独立启停并保持状态一致性、凭证代理不向子进程泄漏明文密钥",
@@ -911,7 +915,8 @@
       "title": "交互式用户确认、路径 ACL 与桥接白名单门控",
       "modules": [
         "gateway-permissions",
-        "gateway-bridge-policy"
+        "gateway-bridge-policy",
+        "gateway-ultra-decision"
       ],
       "journey": "Agent 发起敏感文件读写、内部桥接调用或需用户拍板的交互提问 → pathAcl/gatewayFilePolicy/bridgeApiAllowlist 执行边界拦截，askUserWaiter 与 detachedAskUser 挂起并在客户端断连时持久化待决问题 → 用户确认或拒绝后恢复执行或阻断操作",
       "expect": "未授权路径与非白名单桥接 API 被严格拦截，用户确认卡在断线重连后仍可正常提交并精确结算等待者",
@@ -1032,7 +1037,8 @@
       "title": "轮次记忆观测与 Auto-Dream 自动沉淀整理",
       "modules": [
         "gateway-memory",
-        "gateway-autodream"
+        "gateway-autodream",
+        "gateway-turn-memory-journal"
       ],
       "journey": "对话轮次结束触发 memoryTurnObserver 快照比对与策略租约校验 → 上报记忆使用证据并桥接至 Auto-Dream 调度器 → autoDream 与语义合并器在限额与卫生策略下自动去重、沉淀并整理 L1/L2 长期记忆",
       "expect": "长期记忆变动可准确观测归因（含共享软链目录识别），Auto-Dream 按节流策略静默整理且不破坏核心记忆索引",
@@ -1043,7 +1049,8 @@
         "packages/gateway/src/__tests__/memoryUsageReporter.test.ts",
         "packages/gateway/src/__tests__/autoDream.test.ts",
         "packages/gateway/src/__tests__/autoDreamL1L2Hygiene.test.ts",
-        "packages/gateway/src/__tests__/ocp07MemoryBridge.test.ts"
+        "packages/gateway/src/__tests__/ocp07MemoryBridge.test.ts",
+        "packages/gateway/src/__tests__/sessionTurnMemory.test.ts"
       ],
       "targets": [
         "Gateway 记忆观测器与 Auto-Dream 服务",
@@ -1568,7 +1575,8 @@
         "packages/commercial/src/__tests__/httpAdmissionOrder.test.ts",
         "packages/commercial/src/__tests__/orgBillingControls.integ.test.ts",
         "packages/commercial/src/__tests__/orgBillingAuditAndLowBalance.unit.test.ts",
-        "packages/commercial/src/__tests__/autoDreamEntitlement.test.ts"
+        "packages/commercial/src/__tests__/autoDreamEntitlement.test.ts",
+        "packages/commercial/src/__tests__/refreshClientIp.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1709,7 +1717,8 @@
         "packages/commercial/src/__tests__/antigravityOAuthRetryAndLogging.test.ts",
         "packages/commercial/src/__tests__/cursorExternalApiBilling.integ.test.ts",
         "packages/commercial/src/__tests__/remoteDriverR11Wiring.integ.test.ts",
-        "packages/commercial/src/http/proxy/boxMediaHistory.test.ts"
+        "packages/commercial/src/http/proxy/boxMediaHistory.test.ts",
+        "packages/commercial/src/__tests__/providerOperations.test.ts"
       ],
       "targets": [
         "Commercial Egress/Proxy",
@@ -1745,7 +1754,9 @@
         "packages/commercial/src/__tests__/modelCatalogPublication.test.ts",
         "packages/commercial/src/__tests__/modelCatalog.test.ts",
         "packages/commercial/src/__tests__/modelAuthorityDbGuards.integ.test.ts",
-        "packages/commercial/src/__tests__/boxGptWebCommercial.test.ts"
+        "packages/commercial/src/__tests__/boxGptWebCommercial.test.ts",
+        "packages/commercial/src/__tests__/settleUsageConcurrent.integ.test.ts",
+        "packages/commercial/src/__tests__/minimaxVoices.integ.test.ts"
       ],
       "targets": [
         "Web 模型选择器与账单页",
@@ -2107,7 +2118,8 @@
         "config-sync",
         "audit-write",
         "app-account-administration",
-        "app-ops-alerts"
+        "app-ops-alerts",
+        "app-model-administration"
       ],
       "journey": "运维管理员执行账号/定价/容器管理、部署自愈与告警规则配置 → 管理域落库审计并通过 PG LISTEN/NOTIFY 配置总线推送至 Master 与 Egress → 变更跨进程实时生效并支持回滚预览",
       "expect": "管理端诊断统计、告警投递与配置热同步一致可靠，每次高风险运维写操作均产生可检索审计记录",
@@ -2118,7 +2130,8 @@
         "packages/commercial/src/__tests__/opsMonitorConditionContract.test.ts",
         "packages/commercial/src/admin/__tests__/configSyncBus.unit.test.ts",
         "packages/commercial/src/admin/__tests__/systemSettingsRollbackPreview.unit.test.ts",
-        "packages/commercial/src/__tests__/alertRules.test.ts"
+        "packages/commercial/src/__tests__/alertRules.test.ts",
+        "packages/commercial/src/__tests__/modelCatalogCommit.test.ts"
       ],
       "targets": [
         "Web 管理后台",
@@ -2241,7 +2254,8 @@
         "commercial-upstream-wire",
         "commercial-pinned-sockets",
         "service-transfer-limits",
-        "platform-envelope-signals"
+        "platform-envelope-signals",
+        "platform-request-origin"
       ],
       "journey": "跨进程 HTTP 请求与后台任务运行 → 注入请求 ID/安全头/出口追踪头、构建平台提示信封、输出结构化日志与运行态遥测事件并共享基础类型声明 → 全链路可观测、可脱敏且信封语义一致",
       "expect": "出口追踪头与安全响应头统一注入，日志遵循 kernel 级别与数据安全脱敏规范，平台信封按环境与能力准确组装",

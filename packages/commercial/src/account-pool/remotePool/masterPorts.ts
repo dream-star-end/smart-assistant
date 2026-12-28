@@ -19,19 +19,7 @@ import type {
   admitDispatch, admitDispatchTx, casToTerminal, heartbeatLease,
 } from '../../dispatch/turnDispatchStore.js'
 
-function requiredPort<T extends object>(name: string) {
-  let installed: Readonly<T> | undefined
-  return Object.freeze({
-    install(port: T): void {
-      if (installed && installed !== port) throw new Error(`${name}_ALREADY_BOUND`)
-      installed = Object.freeze(port)
-    },
-    get(): Readonly<T> {
-      if (!installed) throw new Error(`${name}_UNCONFIGURED`)
-      return installed
-    },
-  })
-}
+import { requiredPort } from '../../types/requiredPort.js'
 
 export interface RecoveryPort {
   stopDriver(target: RemoteCcTarget, spec: RemotePoolLaneSpec): ReturnType<RemotePoolSshHost['stop']>

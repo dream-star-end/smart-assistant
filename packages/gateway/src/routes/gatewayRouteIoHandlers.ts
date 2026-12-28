@@ -39,6 +39,7 @@ export function buildPreAuthRoutesIo(
 ): PreAuthRoutesIo {
   return {
     ...localHandlers,
+    get verifiedSessionRoutes() { return gw.verifiedSessionRoutes },
     ultraSession(key, sid) {
       const doc = gw.advisorConfigStore().read()
       return { session: gw.sessions.getByKey(key), mode: doc.sessions[sid]?.mode ?? doc.defaultMode, rev: doc.rev }
@@ -72,6 +73,7 @@ export function buildPreAuthRoutesIo(
 
 export function buildPlatformRoutesIo(gw: Gateway): PlatformRoutesIo {
   return {
+    get containerBridgeRoutes() { return gw.containerBridgeRoutes },
     _delegateRunnerIdle: (...args) => gw._delegateRunnerIdle(...args),
     _ensureDelegateJobStore: (...args) => gw._ensureDelegateJobStore(...args),
     _getAgentsConfigUserView: (...args) => gw._getAgentsConfigUserView(...args),
