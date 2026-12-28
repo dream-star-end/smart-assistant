@@ -1,5 +1,6 @@
 /** Per-gateway delegation controls. Admission, cancellation and notification
  * must all reference the same owner as trace waits and durable callbacks. */
+import { reconcileDelegateBootState, recoverInterruptedDelegates, ensureEngineNotifier, _armNotifyRetryScheduler } from './delegateGatewayLifecycle.js'
 import { clientSessionIsActive } from '@openclaude/storage'
 import type { DelegateRuntimeHost } from './delegate/runtimeTypes.js'
 import type { DelegateCancelHost } from './delegateCancel.js'
@@ -82,9 +83,18 @@ export const delegationPolicy = {
 }
 
 export type DelegationOwner = DelegateRuntimeHost & DelegateGuardHost & DelegateSupervisionHost & DelegateCallbacksHost
+  & Parameters<typeof reconcileDelegateBootState>[0] & ThisParameterType<typeof recoverInterruptedDelegates>
+  & ThisParameterType<typeof ensureEngineNotifier> & ThisParameterType<typeof _armNotifyRetryScheduler>
 
 export function bindDelegatedWork(owner: DelegationOwner) {
   return {
+    // Reconcile the persisted jobs before any intent can be replayed.
+    async recoverAtBoot() {
+      await reconcileDelegateBootState(owner)
+      return recoverInterruptedDelegates.call(owner)
+    },
+    ensureEngineNotifier: ensureEngineNotifier.bind(owner),
+    armNotifyRetryScheduler: _armNotifyRetryScheduler.bind(owner),
     isDelegateHttpPath: _isDelegateHttpPath.bind(owner),
     hasValidDelegateContext: _hasValidDelegateContext.bind(owner),
     ensureDelegateJobStore: _ensureDelegateJobStore.bind(owner),

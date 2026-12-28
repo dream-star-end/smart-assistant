@@ -40,7 +40,7 @@ import { createLogger } from '../logger.js'
 import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWithin } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { LocalTurnHints } from './localTurnHints.js'
-import { launchPrompts } from '../subprocessRunner.js'
+import { launchPrompts } from '../learningContextBuilder.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import {
   clearResumedEnvelopeState,

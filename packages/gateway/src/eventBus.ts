@@ -26,7 +26,7 @@ import type {
   VerificationResultEvent,
   CostRecordedEvent,
 } from '@openclaude/protocol'
-import { EVENTS_SCHEMA_VERSION } from '@openclaude/protocol'
+import { EVENTS_SCHEMA_VERSION } from '@openclaude/protocol/portable'
 
 // ── Event type → payload mapping ────────────────
 type EventPayloadMap = {

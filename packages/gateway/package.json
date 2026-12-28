@@ -143,6 +143,26 @@
       "types": "./src/nativeWire/codexReceipt.ts",
       "openclaude-precompiled": "./dist/nativeWire/codexReceipt.js",
       "default": "./src/nativeWire/codexReceipt.ts"
+    },
+    "./taskboard-policy": {
+      "types": "./src/taskboard/feature.ts",
+      "openclaude-precompiled": "./dist/taskboard/feature.js",
+      "default": "./src/taskboard/feature.ts"
+    },
+    "./launch": {
+      "types": "./src/launch.ts",
+      "openclaude-precompiled": "./dist/launch.js",
+      "default": "./src/launch.ts"
+    },
+    "./worker": {
+      "types": "./src/worker.ts",
+      "openclaude-precompiled": "./dist/worker.js",
+      "default": "./src/worker.ts"
+    },
+    "./embedded": {
+      "types": "./src/embedded.ts",
+      "openclaude-precompiled": "./dist/embedded.js",
+      "default": "./src/embedded.ts"
     }
   },
   "dependencies": {

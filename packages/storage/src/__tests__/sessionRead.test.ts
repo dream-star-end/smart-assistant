@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import * as read from '@openclaude/storage/session-read'
+import { sessionPlans } from '@openclaude/storage/session-plans'
 import * as legacy from '../index.js'
 import { MEMORY_FILE_RE } from '../launch.js'
 
@@ -20,6 +21,28 @@ test('SQLite and PostgreSQL use the same session projection functions and limits
   for (const name of ['../note.md', 'a.b.md', 'a.md.bak', `${'a'.repeat(65)}.md`]) {
     assert.equal(MEMORY_FILE_RE.test(name), false)
   }
+})
+
+test('the PG plan surface holds the same decisions and error constructors as the SQLite API', () => {
+  assert.ok(Object.isFrozen(sessionPlans))
+  for (const key of Object.keys(sessionPlans) as (keyof typeof sessionPlans)[]) {
+    assert.notEqual(sessionPlans[key], undefined, key)
+    assert.equal(sessionPlans[key], legacy[key], key)
+  }
+  assert.ok(new sessionPlans.WechatAccountAlreadyBoundError('id') instanceof legacy.WechatAccountAlreadyBoundError)
+  assert.deepEqual([
+    sessionPlans.SESSION_SEARCH_LIMIT_MAX, sessionPlans.SESSION_BATCH_IDS_MAX,
+    sessionPlans.SESSION_SEARCH_JSON_CANDIDATE_MAX, legacy.SEARCH_SNIPPET_MAX,
+  ], [50, 200, 80, 160])
+  assert.deepEqual(sessionPlans.parseSessionBatchInput({
+    ids: Array(201).fill('same'), action: 'delete',
+  }), { ok: false, error: 'ids_limit' })
+  assert.deepEqual(sessionPlans.parseSessionBatchInput({
+    ids: ['k', 'k'], action: 'move', expectedSessions: [{ id: 'other', updatedAt: 1 }],
+  }), { ok: false, error: 'stale_session', staleIds: ['other'] })
+  assert.deepEqual(sessionPlans.parseProjectAssetCreateInput({
+    name: 'item', source: 'upload', url: 'not-an-asset', size: -1,
+  }), { ok: false, error: 'invalid_url' })
 })
 
 test('read projections keep archive ordering independent of message revision and leave rows intact', () => {

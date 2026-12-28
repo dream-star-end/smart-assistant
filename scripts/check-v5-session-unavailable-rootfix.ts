@@ -25,6 +25,8 @@ const reconciler = readFileSync(
 // verbatim move between these files keeps them meaningful.
 const gatewaySource = [
   'server.ts',
+  'gatewayApplication.ts',
+  'gatewayBindings.ts',
   'turnHost.ts',
   'turnDecisions.ts',
   'delegateGatewayWork.ts',

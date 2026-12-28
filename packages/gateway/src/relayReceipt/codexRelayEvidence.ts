@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { IncomingHttpHeaders } from 'node:http'
-import { createLogger } from '../logger.js'
-import { isEngineLocalTurnExempt as observeNativeDelegation } from '../gatewayRuntimeSettings.js'
+import { createLogger, isNativeLinkLoggingEnabled } from '../logger.js'
 
 const log = createLogger({ module: 'codexRelayEvidence' })
 const digest = (...ids: string[]) => createHash('sha256').update(JSON.stringify(ids)).digest('hex')
@@ -33,7 +32,7 @@ export class CodexRelayEvidence {
    * codex_relay_timing account/usage records. Skip caller supplied ids. */
   observe(headers: IncomingHttpHeaders, requestId: string | null): void {
     try {
-      if (!observeNativeDelegation()) return
+      if (!isNativeLinkLoggingEnabled()) return
       const raw = headers['x-codex-turn-metadata']
       if (typeof raw !== 'string' || raw.length > 8192) return
       const p = JSON.parse(raw)
@@ -57,7 +56,7 @@ export class CodexRelayEvidence {
 
   bound(parent: string, turn: string, child: string, childTurn: string, state: string, tokens?: number): void {
     try {
-      if (!observeNativeDelegation() || ![parent, turn, child, childTurn].every(id) ||
+      if (!isNativeLinkLoggingEnabled() || ![parent, turn, child, childTurn].every(id) ||
           child === parent || childTurn === turn) return
       const root = digest('root', parent, turn)
       const member = digest(root, child, childTurn)

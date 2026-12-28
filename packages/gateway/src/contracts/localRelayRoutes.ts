@@ -2,7 +2,7 @@ import type { IncomingMessage } from 'node:http'
 import {
   ANTIGRAVITY_RELAY_PREFIX, CODEX_RELAY_PREFIX, GROK_RELAY_PREFIX,
   MARKETPLACE_LOCAL_RELAY_PREFIX, ZCODE_RELAY_PREFIX,
-} from '@openclaude/protocol'
+} from '@openclaude/protocol/portable'
 
 function path<Id extends string>(id: Id, prefix: string) {
   return {

@@ -1,5 +1,5 @@
 /** Public catalog capability schema shared by import and admin validation. */
-import { PLATFORM_REASONING_EFFORTS, type PlatformReasoningEffort } from '@openclaude/protocol'
+import { PLATFORM_REASONING_EFFORTS, type PlatformReasoningEffort } from '@openclaude/protocol/engineModels'
 
 /**
  * 本进程能理解的 capability_profile schema 版本上限。

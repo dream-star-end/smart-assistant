@@ -1,7 +1,7 @@
 // Lengths are UTF-8, estimates use the same algorithm as history. Never send
 // prompt bodies to the observer or treat these as provider billing receipts.
 import { createHash } from 'node:crypto'
-import { estimateModelHistoryTokens } from '@openclaude/protocol'
+import { estimateModelHistoryTokens } from '@openclaude/protocol/portable'
 import { PROMPT_SESSION_CONTEXT_MARKER } from './platformPrompt.js'
 
 export function promptAmounts(content: string) {

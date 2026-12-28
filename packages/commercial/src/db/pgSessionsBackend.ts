@@ -9,33 +9,11 @@ import type {
   LosslessTurnTapeVisibleRequest,
 } from "@openclaude/protocol";
 import {
-  scanUploadReferenceRows, hydrateUploadReferenceMessages,
-  UPLOAD_REFERENCE_MAX_BYTES, UPLOAD_REFERENCE_MAX_MS, UPLOAD_REFERENCE_MAX_ROWS,
-  compareMessagesByOrder, deriveArchivedOrderSeqsForRead, deriveOrderSeqsForRead, MAX_SESSION_BYTES,
-  normalizeAndAssignOrderSeqs, LAST_MESSAGE_PREVIEW_TAIL_MAX, SESSION_LIST_LIMIT_MAX,
-  toLastMessagePreview, selectEngineContextSuffix, type MessageLike,
-} from "@openclaude/storage/session-read";
-import {
-  ClientTimelineCursorStaleError, CHAT_PROJECT_COLOR_MAX, CHAT_PROJECT_INSTRUCTIONS_MAX,
-  CHAT_PROJECT_PER_USER_LIMIT, PROJECT_ASSET_LIST_LIMIT_DEFAULT, PROJECT_ASSET_LIST_LIMIT_MAX,
-  PROJECT_ASSET_SEARCH_LIMIT_DEFAULT, PROJECT_ASSET_SEARCH_LIMIT_MAX, PROJECT_ASSET_SEARCH_QUERY_MAX,
-  PROJECT_ASSET_PER_PROJECT_LIMIT, PROJECT_ASSET_PINNED_INJECT_MAX, PROJECT_ASSET_VERSION_GROUP_SQL,
-  hasInvisibleHistoryMutation, hasInvisibleMessageRemoval, mapClientSessionLastOutcome,
-  mergePreservingServerAuthored, normalizeAndAssignSeqs,
-  _warnSeqAnomaly, buildSearchSnippet, escapeLikePattern, normalizeChatProjectAssetSearch,
-  parseBoardProjectId, assetsRevision, parseChatProjectName, parseChatProjectOptionalText,
-  parseChatProjectSortOrder, parseChatProjectTemplate, parseDeletedManifest,
-  CHAT_PROJECT_RESTORE_WINDOW_MS, parseProjectAssetCreateInput, parseProjectAssetName,
-  parseProjectAssetProjectId, withVersionCount, parseSessionBatchInput, rankSessionSearchHits,
-  sanitizeProjectInstructions, CLIENT_SESSION_UNREAD_OUTCOMES,
-  lastReadAtWatermarkMsSql, SESSION_BATCH_IDS_MAX,
-  SESSION_SEARCH_JSON_CANDIDATE_MAX, SESSION_SEARCH_JSON_EXPAND_MAX_BYTES,
-  SESSION_SEARCH_LIMIT_DEFAULT, SESSION_SEARCH_LIMIT_MAX,
-  planAppendServerAuthored, planAppendServerAuthoredBatch, planReplaceServerAuthoredKeepingOrderSlots,
-  planCostPatch, planDelegateCostMerge, planSpillOverflow,
-  _stripClientPutMessages, WechatAccountAlreadyBoundError,
-  type ChatProject, type ServerAuthoredAppendResult,
-} from "@openclaude/storage";
+  sessionPlans,
+  type ChatProject,
+  type MessageLike,
+  type ServerAuthoredAppendResult,
+} from "@openclaude/storage/session-plans";
 import {
   canonicalPublishedAgentGroupRecordFingerprint, computeGoalTokensUsed,
   isLosslessRuntimeBatchingEnabled, materializeLosslessTurn,
@@ -122,29 +100,7 @@ function directTapeHeaderContinuation(
 }
 
 const PG_SESSIONS_DEPS: PgSessionsDeps = {
-  storage: {
-    scanUploadReferenceRows, hydrateUploadReferenceMessages,
-    UPLOAD_REFERENCE_MAX_BYTES, UPLOAD_REFERENCE_MAX_MS, UPLOAD_REFERENCE_MAX_ROWS,
-    ClientTimelineCursorStaleError, CHAT_PROJECT_COLOR_MAX, CHAT_PROJECT_INSTRUCTIONS_MAX,
-    CHAT_PROJECT_PER_USER_LIMIT, PROJECT_ASSET_LIST_LIMIT_DEFAULT, PROJECT_ASSET_LIST_LIMIT_MAX,
-    PROJECT_ASSET_SEARCH_LIMIT_DEFAULT, PROJECT_ASSET_SEARCH_LIMIT_MAX, PROJECT_ASSET_SEARCH_QUERY_MAX,
-    PROJECT_ASSET_PER_PROJECT_LIMIT, PROJECT_ASSET_PINNED_INJECT_MAX, PROJECT_ASSET_VERSION_GROUP_SQL,
-    compareMessagesByOrder, deriveArchivedOrderSeqsForRead, deriveOrderSeqsForRead, MAX_SESSION_BYTES,
-    hasInvisibleHistoryMutation, hasInvisibleMessageRemoval, mapClientSessionLastOutcome,
-    mergePreservingServerAuthored, normalizeAndAssignOrderSeqs, normalizeAndAssignSeqs,
-    _warnSeqAnomaly, buildSearchSnippet, escapeLikePattern, normalizeChatProjectAssetSearch,
-    parseBoardProjectId, assetsRevision, parseChatProjectName, parseChatProjectOptionalText,
-    parseChatProjectSortOrder, parseChatProjectTemplate, parseDeletedManifest,
-    CHAT_PROJECT_RESTORE_WINDOW_MS, parseProjectAssetCreateInput, parseProjectAssetName,
-    parseProjectAssetProjectId, withVersionCount, parseSessionBatchInput, rankSessionSearchHits,
-    sanitizeProjectInstructions, LAST_MESSAGE_PREVIEW_TAIL_MAX, CLIENT_SESSION_UNREAD_OUTCOMES,
-    lastReadAtWatermarkMsSql, SESSION_BATCH_IDS_MAX, SESSION_LIST_LIMIT_MAX,
-    SESSION_SEARCH_JSON_CANDIDATE_MAX, SESSION_SEARCH_JSON_EXPAND_MAX_BYTES,
-    SESSION_SEARCH_LIMIT_DEFAULT, SESSION_SEARCH_LIMIT_MAX, toLastMessagePreview,
-    planAppendServerAuthored, planAppendServerAuthoredBatch, planReplaceServerAuthoredKeepingOrderSlots,
-    planCostPatch, planDelegateCostMerge, planSpillOverflow, selectEngineContextSuffix,
-    _stripClientPutMessages, WechatAccountAlreadyBoundError,
-  },
+  storage: sessionPlans,
   lossless: {
     canonicalPublishedAgentGroupRecordFingerprint, computeGoalTokensUsed,
     isLosslessRuntimeBatchingEnabled, materializeLosslessTurn,

@@ -20,6 +20,16 @@
       "openclaude-precompiled": "./dist/sessionRead.js",
       "default": "./src/sessionRead.ts"
     },
+    "./project-board-schema": {
+      "types": "./src/projectBoardSchema.ts",
+      "openclaude-precompiled": "./dist/projectBoardSchema.js",
+      "default": "./src/projectBoardSchema.ts"
+    },
+    "./session-plans": {
+      "types": "./src/sessionPlans.ts",
+      "openclaude-precompiled": "./dist/sessionPlans.js",
+      "default": "./src/sessionPlans.ts"
+    },
     "./launch": {
       "types": "./src/launch.ts",
       "openclaude-precompiled": "./dist/launch.js",

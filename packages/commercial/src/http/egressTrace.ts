@@ -14,7 +14,7 @@
  * OCV5-599)把请求挂回回合 trace(dispatchTraceFallback)。
  */
 import type { IncomingMessage } from 'node:http'
-import { TRACE_ID_HEADER, parseTraceIdCandidate } from '@openclaude/protocol'
+import { TRACE_ID_HEADER, parseTraceIdCandidate } from '@openclaude/protocol/traceId'
 
 export type EgressTurnRoute =
   | 'messages'

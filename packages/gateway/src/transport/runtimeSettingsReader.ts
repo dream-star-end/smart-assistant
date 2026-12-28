@@ -7,7 +7,7 @@ import {
   SERVER_FEATURE_KEYS, isEnvFlagOn, readServerFeatures,
   type OptionalServerFeatureKey, type RuntimeConfigWirePayload, type ServerFeatureKey,
   type ServerFeatures,
-} from '@openclaude/protocol'
+} from '@openclaude/protocol/portable'
 import { resolveConnectorEndpoint } from './connectorEndpoint.js'
 
 const CORE_FEATURE_KEYS: readonly ServerFeatureKey[] = SERVER_FEATURE_KEYS

@@ -1,4 +1,4 @@
-import { boxClaudeRunner, type ModelAuthorityEngine } from '@openclaude/protocol'
+import { boxClaudeRunner, type ModelAuthorityEngine } from '@openclaude/protocol/portable'
 
 /** Session warm-up is not a turn. Only a route-pinned thread must wait for
  * the matching route before startup/reconnect can consult the rollout store.

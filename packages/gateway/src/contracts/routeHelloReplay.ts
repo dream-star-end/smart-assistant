@@ -1,6 +1,6 @@
 /** Reconnect projections and predicates. Callers own the ring, session and per-socket state. */
 import { createLimitRegistry } from '@openclaude/kernel'
-import { isClientMessageId } from '@openclaude/protocol'
+import { isClientMessageId } from '@openclaude/protocol/frames'
 import type { GatewayTurnPhase, TurnRetryMeta } from '../ccbMessageParser.js'
 
 // ── active-turn cold replay candidate matching ──

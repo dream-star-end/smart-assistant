@@ -10,6 +10,11 @@
       "types": "./src/index.ts",
       "openclaude-precompiled": "./dist/index.js",
       "default": "./src/index.ts"
+    },
+    "./registration": {
+      "types": "./src/registration.ts",
+      "openclaude-precompiled": "./dist/registration.js",
+      "default": "./src/registration.ts"
     }
   },
   "dependencies": {

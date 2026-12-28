@@ -9,13 +9,12 @@ import { installGatewayHttpProxy } from '../runtime/gatewayTransport.js'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  Gateway,
-  log,
-  makeV3WechatOutboundAdapter,
-  makeV3QqbotOutboundAdapter,
-  readV3WechatOutboundConfig,
   type CommercialHook,
-} from '@openclaude/gateway'
+  type Gateway,
+  log,
+  prepareGateway,
+  readV3WechatOutboundConfig,
+} from '@openclaude/gateway/launch'
 import { resolveV5WebAssetsPool, resolveV5WebRoot } from '@openclaude/gateway/web-assets'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import { type OpenClaudeConfig, readAgentsConfig, readConfig } from '@openclaude/storage'
@@ -110,8 +109,115 @@ export function resolveGatewayStaticOptions(
   }
 }
 
-export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
-  let gw: Gateway | null = null
+type ChannelFactory = (deps: { config: OpenClaudeConfig }) => ChannelAdapter
+
+// Role and commercial registration are independent. A partially configured
+// container is not a worker; an explicit worker may also host commercial hooks.
+async function loadGatewayRole() {
+  const outbound = readV3WechatOutboundConfig()
+  if (!outbound) {
+    const { gatewayRuntime } = await import('@openclaude/gateway/embedded')
+    return { create: await prepareGateway(gatewayRuntime), wireOutbound: undefined }
+  }
+
+  const { gatewayRuntime, makeV3WechatOutboundAdapter, makeV3QqbotOutboundAdapter } =
+    await import('@openclaude/gateway/worker')
+  return {
+    create: await prepareGateway(gatewayRuntime),
+    wireOutbound(factories: ChannelFactory[]) {
+      // Keep the endpoint in the two factories, not in the web or commercial options.
+      factories.push(() => makeV3WechatOutboundAdapter({ config: outbound }))
+      factories.push(() => makeV3QqbotOutboundAdapter({ config: outbound }))
+      console.log('[cli] v3 wechat outbound adapter wired (container mode)')
+      console.log('[cli] v3 qqbot outbound adapter wired (container mode)')
+    },
+  }
+}
+
+// Register before constructing WeChat: inbound traffic must never escape the
+// broker into a personal session. Standalone launches do not load commercial.
+async function registerLaunchHooks(
+  webDistDir: string | undefined,
+  effectivePort: () => number,
+): Promise<CommercialHook | undefined> {
+  if (!acceptsCommercialTraffic()) return undefined
+  try {
+    const { registerCommercial } = await import('@openclaude/commercial/registration')
+    // Read the live slot override after module loading, not at CLI parse time.
+    const commercial = await registerCommercial(null, { webDistDir, gatewayPort: effectivePort() })
+    console.log('[cli] commercial module registered (v3 mode)')
+    return commercial
+  } catch (err) {
+    console.error('[cli] COMMERCIAL_ENABLED=1 但 registerCommercial 失败:', err)
+    process.exit(1)
+  }
+}
+
+async function configuredChannelFactories(
+  channels: OpenClaudeConfig['channels'],
+  commercial: Pick<CommercialHook, 'wechatBroker'> | undefined,
+): Promise<ChannelFactory[]> {
+  const channelFactories: ChannelFactory[] = []
+  // WeChat (iLink): enabled when channels.wechat.enabled = true.
+  // Bindings are per-user and live in the wechat_bindings table — no static
+  // config token. The manager picks them up on init() + reconcile interval.
+  //
+  // P1.7 slice 7c — commercial.wechatBroker 存在时,把 broker.onInbound 作为
+  // override hook 注入 manager;由 broker 接管 inbound 并按 wsess-* 命名空间
+  // 走自己的 dispatcher → container 链路。broker 未启用(WECHAT_BROKER_ENABLED!=1
+  // / personal / commercial 未挂)时 override 为 undefined,manager 走 legacy
+  // ctx.dispatch 原路径,行为不变。
+  const wxCfg = channels.wechat
+  if (wxCfg?.enabled) {
+    try {
+      const mod = await import('@openclaude/channel-wechat')
+      const broker = commercial?.wechatBroker
+      channelFactories.push(() =>
+        mod.wechatChannelFactory({
+          onInboundOverride: broker ? (evt) => broker.onInbound(evt) : undefined,
+        }),
+      )
+      console.log(
+        broker
+          ? '[cli] wechat (iLink) channel wired up (broker override active)'
+          : '[cli] wechat (iLink) channel wired up',
+      )
+    } catch (err) {
+      console.error('[cli] failed to load @openclaude/channel-wechat:', err)
+    }
+  }
+
+  // Telegram (optional): enabled when channels.telegram.enabled = true AND token is provided
+  // Legacy profiles may supply the inline token and mention preference.
+  const tgCfg: (NonNullable<OpenClaudeConfig['channels']['telegram']> & {
+    botToken?: string
+    mentionRequired?: boolean
+  }) | undefined = channels.telegram
+  if (tgCfg?.enabled) {
+    const token = tgCfg.botToken || telegramFallbackToken()
+    if (!token) {
+      console.warn(
+        '[cli] telegram channel is enabled but no botToken found; skip. Run `openclaude pairing telegram add <token>` first.',
+      )
+    } else {
+      try {
+        const mod = await import('@openclaude/channel-telegram')
+        channelFactories.push(() =>
+          mod.telegramChannelFactory({
+            botToken: token,
+            mentionRequired: tgCfg.mentionRequired !== false,
+          }),
+        )
+        console.log('[cli] telegram channel wired up')
+      } catch (err) {
+        console.error('[cli] failed to load @openclaude/channel-telegram:', err)
+      }
+    }
+  }
+  return channelFactories
+}
+
+function installEmergencyHandlers(currentGateway: () => Pick<Gateway, 'shutdown'> | null): void {
   let emergencyActive = false
 
   // Hard-deadline for emergency shutdown. Clamped to [500ms, 30s].
@@ -157,7 +263,7 @@ export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
     }, fatalShutdownTimeoutMs)
 
     const finish = () => process.exit(1)
-    const g = gw
+    const g = currentGateway()
     if (g) {
       // exit=false so we control the final exit code (1, not 0)
       g.shutdown(false)
@@ -175,7 +281,14 @@ export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
   // Install handlers BEFORE any async work so bootstrap failures are caught too
   process.on('uncaughtException', (err) => emergencyExit('uncaughtException', err))
   process.on('unhandledRejection', (reason) => emergencyExit('unhandledRejection', reason))
+}
 
+export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
+  let gw: Gateway | null = null
+  installEmergencyHandlers(() => gw)
+
+  // The selected entry installs gateway ports before any commercial bootstrap.
+  const role = await loadGatewayRole()
   if (hasHttpProxy()) {
     await installGatewayHttpProxy()
     log.info('gateway: routing fetch via HTTP_PROXY (EnvHttpProxyAgent)')
@@ -204,107 +317,13 @@ export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
     log.info(`gateway: static web disabled (${webRootReason})`)
   }
 
-  const channelFactories: Array<(deps: { config: OpenClaudeConfig }) => ChannelAdapter> = []
+  const commercial = await registerLaunchHooks(
+    staticMode === 'spa' ? webRoot : undefined,
+    () => resolveEffectiveGatewayPort(config.gateway.port, v5WebEnv),
+  )
+  const channelFactories = await configuredChannelFactories(config.channels, commercial)
+  role.wireOutbound?.(channelFactories)
 
-  // V3 Phase 2 Task 2H: 仅当 COMMERCIAL_ENABLED=1 时挂商业化模块。
-  // dynamic-import 是为了让 personal 部署不背负 commercial 包的副作用 import(pg/redis/dockerode)。
-  //
-  // P1.7 slice 7c — commercial 必须先于 wechatChannelFactory 完成 register,
-  // 因为 wechat manager 的 `onInboundOverride` 需要把 `commercial.wechatBroker.onInbound`
-  // 透传进去(broker 替代 ctx.dispatch 路径,见 RFC §4.1)。两者顺序倒过来就会
-  // 出现"commercial 还未 ready 时 wechat worker 已开始长轮询"的窗口:这段时间
-  // 的 inbound 会走 legacy ctx.dispatch 进 personal-OC session 命名空间,而不是
-  // broker 的 wsess-* 命名空间 —— session 串场无法回退。
-  let commercial: CommercialHook | undefined
-  if (acceptsCommercialTraffic()) {
-    try {
-      const mod = await import('@openclaude/commercial')
-      // webDistDir:版本握手用的前端 dist 目录。路径权威 = 上面的 webRoot 决策
-      // (spa=web-react/dist);透传避免 commercial 侧二次推导。vanilla(v3)不传 → 功能 inert。
-      commercial = await mod.registerCommercial(null, {
-        webDistDir: staticMode === 'spa' ? webRoot : undefined,
-        // 双 slot 的 gateway.port 不同(A=18791/B=18795,经 OPENCLAUDE_GATEWAY_PORT 覆盖)。
-        // Quick Tunnel 必须回源到当前进程的实际监听端口,不能由 commercial 侧猜 slot。
-        gatewayPort: resolveEffectiveGatewayPort(config.gateway.port, v5WebEnv),
-      })
-      console.log('[cli] commercial module registered (v3 mode)')
-    } catch (err) {
-      console.error('[cli] COMMERCIAL_ENABLED=1 但 registerCommercial 失败:', err)
-      process.exit(1)
-    }
-  }
-
-  // WeChat (iLink): enabled when channels.wechat.enabled = true.
-  // Bindings are per-user and live in the wechat_bindings table — no static
-  // config token. The manager picks them up on init() + reconcile interval.
-  //
-  // P1.7 slice 7c — commercial.wechatBroker 存在时,把 broker.onInbound 作为
-  // override hook 注入 manager;由 broker 接管 inbound 并按 wsess-* 命名空间
-  // 走自己的 dispatcher → container 链路。broker 未启用(WECHAT_BROKER_ENABLED!=1
-  // / personal / commercial 未挂)时 override 为 undefined,manager 走 legacy
-  // ctx.dispatch 原路径,行为不变。
-  const wxCfg = (config.channels as any).wechat
-  if (wxCfg?.enabled) {
-    try {
-      const mod = await import('@openclaude/channel-wechat')
-      const broker = commercial?.wechatBroker
-      channelFactories.push(() =>
-        mod.wechatChannelFactory({
-          onInboundOverride: broker ? (evt) => broker.onInbound(evt) : undefined,
-        }),
-      )
-      console.log(
-        broker
-          ? '[cli] wechat (iLink) channel wired up (broker override active)'
-          : '[cli] wechat (iLink) channel wired up',
-      )
-    } catch (err) {
-      console.error('[cli] failed to load @openclaude/channel-wechat:', err)
-    }
-  }
-
-  // Telegram (optional): enabled when channels.telegram.enabled = true AND token is provided
-  const tgCfg = (config.channels as any).telegram
-  if (tgCfg?.enabled) {
-    const token = tgCfg.botToken || telegramFallbackToken()
-    if (!token) {
-      console.warn(
-        '[cli] telegram channel is enabled but no botToken found; skip. Run `openclaude pairing telegram add <token>` first.',
-      )
-    } else {
-      try {
-        const mod = await import('@openclaude/channel-telegram')
-        channelFactories.push(() =>
-          mod.telegramChannelFactory({
-            botToken: token,
-            mentionRequired: tgCfg.mentionRequired !== false,
-          }),
-        )
-        console.log('[cli] telegram channel wired up')
-      } catch (err) {
-        console.error('[cli] failed to load @openclaude/channel-telegram:', err)
-      }
-    }
-  }
-
-  // P1.7 slice 7c — 容器侧 WeChat outbound 适配器。
-  //
-  // 仅当 OPENCLAUDE_V3_MASTER_BASE_URL + OPENCLAUDE_V3_CONTAINER_TOKEN 同时存在
-  // (即本进程是 v3 commercial 容器)时挂载;此 adapter 把 ChannelMessage.channel='wechat'
-  // 的 OutboundMessage 通过 POST /internal/v3/wechat-outbound 回传给 master broker,
-  // master 再走 manager.send → iLink。
-  //
-  // personal / dev / master 进程缺这两个 env,readV3WechatOutboundConfig 返回 null,
-  // 不挂载;adapter id = "v3-wechat-outbound",与 master 侧 wechatChannelFactory 的
-  // "wechat" 共存不冲突(channel 字段决定路由,但 master 容器内同时只有一个)。
-  const v3WxOut = readV3WechatOutboundConfig()
-  if (v3WxOut) {
-    channelFactories.push(() => makeV3WechatOutboundAdapter({ config: v3WxOut }))
-    channelFactories.push(() => makeV3QqbotOutboundAdapter({ config: v3WxOut }))
-    console.log('[cli] v3 wechat outbound adapter wired (container mode)')
-    console.log('[cli] v3 qqbot outbound adapter wired (container mode)')
-  }
-
-  gw = new Gateway({ config, agentsConfig, webRoot, staticMode, webAssetsPool, channelFactories, commercial })
+  gw = role.create({ config, agentsConfig, webRoot, staticMode, webAssetsPool, channelFactories, commercial })
   await gw.start()
 }

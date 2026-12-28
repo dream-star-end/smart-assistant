@@ -5,7 +5,7 @@ import {
   DURABLE_TURN_DISPATCH_CAPABILITY,
   attachmentTotalExceededFailureCode,
   parseAttachmentTotalExceeded,
-} from '@openclaude/protocol'
+} from '@openclaude/protocol/portable'
 import type { TurnDispatchInboxRow } from '@openclaude/storage'
 import type { DispatchTurnContext } from '../turnDispatchInbox.js'
 

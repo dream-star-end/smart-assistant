@@ -15,7 +15,8 @@
 
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { ensureProjectMemoryLedger, ensureProjectSkillLedger, paths } from '@openclaude/storage'
+import { ensureProjectMemoryLedger, ensureProjectSkillLedger } from '@openclaude/storage/project-board-schema'
+import { paths } from '@openclaude/storage/paths'
 import Database from 'better-sqlite3'
 import {
   TASKBOARD_DDL_V1,

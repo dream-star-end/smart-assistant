@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import type { ServerResponse } from 'node:http'
 import { test } from 'node:test'
 import type { Pool } from 'pg'
+import { installLoginSubscription } from '../billing/subscription.js'
 import * as ledger from '../connectors/canonicalJson.js'
 import { buildWriteSummary as connectorSummary } from '../connectors/service.js'
 import { ConnectorSpecError as oldConnectorError } from '../connectors/spec/types.js'
@@ -57,6 +58,7 @@ test('ledger and plugin consumers share the v1 canonical record, including failu
 })
 
 test('login reads both buckets only after subscription admission and propagates failure', async () => {
+  installLoginSubscription()
   const queries: string[] = []
   const denied = new Error('cannot read subscription')
   let fail = false

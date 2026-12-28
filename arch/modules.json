@@ -79,7 +79,8 @@
     "packages/gateway/src/settings/containerRuntime.ts",
     "packages/gateway/src/settings/contextGovernance.ts",
     "packages/gateway/src/settings/sessionPolicy.ts",
-    "packages/gateway/src/settings/toolProcesses.ts"
+    "packages/gateway/src/settings/toolProcesses.ts",
+    "packages/gateway/src/settings/outboundIdentity.ts"
    ],
    "scope": [
     "master",
@@ -121,7 +122,8 @@
     "container"
    ],
    "allow": [
-    "kernel"
+    "kernel",
+    "gateway-settings"
    ],
    "subdomains": {
     "core-types": {
@@ -344,7 +346,7 @@
    ]
   },
   "adapters-gemini": {
-   "layer": "L2",
+   "layer": "L1",
    "match": [
     "packages/commercial/src/gemini/poolLookup.ts"
    ],
@@ -356,19 +358,33 @@
   "adapters-openai": {
    "layer": "L2",
    "match": [
-    "packages/commercial/src/openai/**"
+    "packages/commercial/src/gemini/geminiPlatformKey.ts",
+    "packages/commercial/src/openai/openAiPlatformKey.ts",
+    "packages/commercial/src/openai/platformSkillEmbedding.ts"
    ],
    "scope": [
     "master"
-   ],
-   "authorities": [
-    "net"
    ],
    "allow": [
     "platform-config",
     "storage"
    ],
-   "note": "OpenAI platform key and omni-moderation adapter."
+   "note": "Auxiliary OpenAI and Gemini key adapters and embedding factory. No account-pool implementation or HTTP calls. Shared lookup policy is pure; each selector retains its own cache and fallback.",
+   "subdomains": {
+    "selection": {
+     "rank": 0,
+     "match": [
+      "packages/commercial/src/gemini/geminiPlatformKey.ts",
+      "packages/commercial/src/openai/openAiPlatformKey.ts"
+     ]
+    },
+    "embedding": {
+     "rank": 1,
+     "match": [
+      "packages/commercial/src/openai/platformSkillEmbedding.ts"
+     ]
+    }
+   }
   },
   "storage": {
    "layer": "L2",
@@ -425,11 +441,9 @@
    "layer": "L2",
    "match": [
     "packages/gateway/src/engine/**",
-    "packages/gateway/src/subprocessRunner.ts",
     "packages/gateway/src/subprocessSpawnConfig.ts",
     "packages/gateway/src/processGroupShutdown.ts",
     "packages/gateway/src/ccb*.ts",
-    "packages/gateway/src/codexLaunchOverrides.ts",
     "packages/gateway/src/engineCwd.ts",
     "packages/gateway/src/engineNotifier.ts",
     "packages/gateway/src/terminalBackend.ts",
@@ -448,7 +462,6 @@
    "match": [
     "packages/gateway/src/v3*.ts",
     "packages/gateway/src/v5*Relay.ts",
-    "packages/gateway/src/modelCatalogClient.ts",
     "packages/gateway/src/runtimeConfigClient.ts",
     "packages/gateway/src/oc*Client.ts",
     "packages/gateway/src/promptQueueClient.ts",
@@ -916,7 +929,19 @@
    "match": [
     "packages/gateway/src/**",
     "packages/gateway/src/routes/officePreviewRoute.ts",
-    "packages/gateway/src/routes/swarmCommandRoute.ts"
+    "packages/gateway/src/routes/swarmCommandRoute.ts",
+    "packages/gateway/src/engine/antigravity/residentSwarm.ts",
+    "packages/gateway/src/subprocessRunner.ts",
+    "packages/gateway/src/codexLaunchOverrides.ts",
+    "packages/gateway/src/engine/antigravityAdapter.ts",
+    "packages/gateway/src/engine/ccbAdapter.ts",
+    "packages/gateway/src/engine/codexAdapter.ts",
+    "packages/gateway/src/engine/grokAdapter.ts",
+    "packages/gateway/src/engine/zcodeAdapter.ts",
+    "packages/gateway/src/engine/codexAppServerRunner.ts",
+    "packages/gateway/src/engine/codexRpcTransport.ts",
+    "packages/gateway/src/engine/ccbFactory.ts",
+    "packages/gateway/src/engine/builtins.ts"
    ],
    "scope": [
     "container"
@@ -939,14 +964,22 @@
      "note": "CC5/CCB container runtime & bridge internals"
     },
     "rt-codex-remote": {
-     "rank": 1,
+     "rank": 6,
      "match": [
       "packages/gateway/src/codex*.ts",
       "packages/gateway/src/remotePool/**",
       "packages/gateway/src/agentRemote/**",
       "packages/gateway/src/inferencePool/**"
      ],
-     "note": "Codex remote lanes, remote pool & inference pool internals"
+     "note": "Codex remote lanes, remote pool & inference pool internals",
+     "deny": [
+      "rt-cc5",
+      "rt-context-policy",
+      "rt-swarm-storage",
+      "rt-swarm-command",
+      "rt-stall-delivery",
+      "rt-launch-context"
+     ]
     },
     "rt-context-policy": {
      "rank": 1,
@@ -960,11 +993,128 @@
      "note": "Context governance, action policy, prompt slots & model authority"
     },
     "rt-misc": {
-     "rank": 2,
+     "rank": 7,
      "match": [
       "packages/gateway/src/**"
      ],
      "note": "Remaining flat-root gateway-runtime helpers"
+    },
+    "rt-swarm-storage": {
+     "rank": 1,
+     "match": [
+      "packages/gateway/src/remoteSwarmLocks.ts",
+      "packages/gateway/src/swarmFileMutex.ts",
+      "packages/gateway/src/swarmDirDiscovery.ts",
+      "packages/gateway/src/swarmSteerIdempotency.ts"
+     ],
+     "note": "Board file locking, directory validation and durable receipts; no command, adapter or host dependencies.",
+     "deny": [
+      "rt-exec-env"
+     ]
+    },
+    "rt-swarm-command": {
+     "rank": 2,
+     "match": [
+      "packages/gateway/src/swarmCommand.ts"
+     ],
+     "note": "Swarm steering and termination with board serialization. The watcher never calls the raw command API.",
+     "deny": [
+      "rt-exec-env",
+      "rt-cc5",
+      "rt-context-policy"
+     ]
+    },
+    "rt-launch-context": {
+     "rank": 2,
+     "match": [
+      "packages/gateway/src/learningContextBuilder.ts"
+     ],
+     "note": "Bound prompt builders and immutable native launch selection; no process transport or active engine instances.",
+     "deny": [
+      "rt-cc5",
+      "rt-swarm-storage"
+     ]
+    },
+    "rt-stall-delivery": {
+     "rank": 3,
+     "match": [
+      "packages/gateway/src/engine/antigravity/residentSwarm.ts"
+     ],
+     "note": "Watchers can only submit monitor-authored stall directives. No human steering or lock controls.",
+     "deny": [
+      "rt-exec-env",
+      "rt-cc5",
+      "rt-context-policy",
+      "rt-swarm-storage",
+      "rt-launch-context"
+     ]
+    },
+    "rt-process-launch": {
+     "rank": 3,
+     "match": [
+      "packages/gateway/src/subprocessRunner.ts",
+      "packages/gateway/src/codexLaunchOverrides.ts"
+     ],
+     "note": "Construct launch requests with the shared context projection. Neither launcher imports concrete adapters or board commands.",
+     "deny": [
+      "rt-exec-env",
+      "rt-cc5",
+      "rt-context-policy",
+      "rt-swarm-storage",
+      "rt-swarm-command"
+     ]
+    },
+    "rt-engine-host": {
+     "rank": 4,
+     "match": [
+      "packages/gateway/src/engine/antigravityAdapter.ts",
+      "packages/gateway/src/engine/ccbAdapter.ts",
+      "packages/gateway/src/engine/codexAdapter.ts",
+      "packages/gateway/src/engine/grokAdapter.ts",
+      "packages/gateway/src/engine/zcodeAdapter.ts",
+      "packages/gateway/src/engine/codexAppServerRunner.ts",
+      "packages/gateway/src/engine/codexRpcTransport.ts"
+     ],
+     "note": "Concrete orchestration of local process launches, prompt selection and per-turn lifecycle. Primitive protocols, parsers and policies stay in gateway-engines.",
+     "deny": [
+      "rt-exec-env",
+      "rt-cc5",
+      "rt-context-policy",
+      "rt-swarm-storage",
+      "rt-swarm-command"
+     ]
+    },
+    "rt-engine-registration": {
+     "rank": 5,
+     "match": [
+      "packages/gateway/src/engine/ccbFactory.ts",
+      "packages/gateway/src/engine/builtins.ts"
+     ],
+     "note": "Register concrete engine factories before the remote wrapper is installed.",
+     "deny": [
+      "rt-exec-env",
+      "rt-cc5",
+      "rt-context-policy",
+      "rt-swarm-storage",
+      "rt-swarm-command",
+      "rt-stall-delivery",
+      "rt-launch-context"
+     ]
+    },
+    "rt-runner-assembly": {
+     "rank": 8,
+     "match": [
+      "packages/gateway/src/runnerAssembly.ts"
+     ],
+     "note": "Resident session inputs assembled after local engine registration and remote installation. No lower layer depends on this entry point.",
+     "deny": [
+      "rt-swarm-storage",
+      "rt-swarm-command",
+      "rt-stall-delivery",
+      "rt-launch-context",
+      "rt-process-launch",
+      "rt-engine-host"
+     ]
     }
    },
    "note": "the rest of gateway's flat root; split in P7"
@@ -1056,11 +1206,28 @@
     "packages/gateway/src/inboundDispatch.ts",
     "packages/gateway/src/jobTerminal.ts",
     "packages/gateway/src/emptyCompletedTurn.ts",
-    "packages/gateway/src/boxIdle*.ts"
+    "packages/gateway/src/boxIdle*.ts",
+    "packages/gateway/src/sessionManager.ts"
    ],
    "scope": [
     "container"
-   ]
+   ],
+   "subdomains": {
+    "session-host": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/sessionManager.ts"
+     ],
+     "note": "Process composition of resident session services, per-engine registration, project inspection and initial turn core. Does not depend on dispatch handlers."
+    },
+    "turn-dispatch": {
+     "rank": 1,
+     "match": [
+      "packages/gateway/src/**"
+     ],
+     "note": "Turn dispatch owns the SessionManager instance and must not be required by its constructor or boot code."
+    }
+   }
   },
   "interface-http": {
    "layer": "L5",
@@ -1220,7 +1387,12 @@
     "packages/gateway/src/webhooks.ts",
     "packages/gateway/src/auth.ts",
     "packages/gateway/src/localBridgeAuth.ts",
-    "packages/gateway/src/rateLimit.ts"
+    "packages/gateway/src/rateLimit.ts",
+    "packages/gateway/src/gatewayBind.ts",
+    "packages/gateway/src/gatewayLifecycle.ts",
+    "packages/gateway/src/gatewayApplication.ts",
+    "packages/gateway/src/launch.ts",
+    "packages/gateway/src/gatewayBindings.ts"
    ],
    "scope": [
     "master",
@@ -1228,7 +1400,71 @@
    ],
    "authorities": [
     "handler-auth"
-   ]
+   ],
+   "subdomains": {
+    "http-ws": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/routes/**",
+      "packages/gateway/src/router.ts",
+      "packages/gateway/src/gatewayHttp.ts",
+      "packages/gateway/src/wsConnection.ts",
+      "packages/gateway/src/wsFrameDelivery.ts",
+      "packages/gateway/src/wsAutoResume.ts",
+      "packages/gateway/src/wsHandshake.ts",
+      "packages/gateway/src/*Handlers.ts",
+      "packages/gateway/src/http*.ts",
+      "packages/gateway/src/openaiCompat.ts",
+      "packages/gateway/src/webhooks.ts",
+      "packages/gateway/src/auth.ts",
+      "packages/gateway/src/localBridgeAuth.ts",
+      "packages/gateway/src/rateLimit.ts"
+     ]
+    },
+    "listen": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/gatewayBind.ts"
+     ]
+    },
+    "lifecycle": {
+     "rank": 1,
+     "match": [
+      "packages/gateway/src/gatewayLifecycle.ts"
+     ]
+    },
+    "application": {
+     "rank": 2,
+     "match": [
+      "packages/gateway/src/gatewayApplication.ts"
+     ],
+     "deny": [
+      "listen"
+     ]
+    },
+    "launch": {
+     "rank": 3,
+     "match": [
+      "packages/gateway/src/launch.ts"
+     ],
+     "deny": [
+      "http-ws",
+      "lifecycle",
+      "listen",
+      "bindings"
+     ]
+    },
+    "bindings": {
+     "rank": 1,
+     "match": [
+      "packages/gateway/src/gatewayBindings.ts"
+     ],
+     "deny": [
+      "listen"
+     ]
+    }
+   },
+   "note": "Shared HTTP/WS and lifecycle implementation. The application consumes a preselected immutable runtime; it cannot import an execution role. Launch is the only asynchronous application loader."
   },
   "commercial-bootstrap": {
    "layer": "L6",
@@ -1236,11 +1472,61 @@
     "packages/commercial/src/index.ts",
     "packages/commercial/src/commercialRegistrationTypes.ts",
     "packages/commercial/src/runtimeStatus.ts",
-    "packages/commercial/src/bootstrap/**"
+    "packages/commercial/src/bootstrap/**",
+    "packages/commercial/src/registration.ts",
+    "packages/cli/src/commands/gateway.ts",
+    "packages/cli/src/index.ts"
    ],
    "scope": [
     "master"
-   ]
+   ],
+   "subdomains": {
+    "services": {
+     "rank": 0,
+     "match": [
+      "packages/commercial/src/commercialRegistrationTypes.ts",
+      "packages/commercial/src/runtimeStatus.ts",
+      "packages/commercial/src/bootstrap/**"
+     ]
+    },
+    "registry": {
+     "rank": 1,
+     "match": [
+      "packages/commercial/src/index.ts"
+     ]
+    },
+    "registration": {
+     "rank": 2,
+     "match": [
+      "packages/commercial/src/registration.ts"
+     ],
+     "deny": [
+      "services"
+     ]
+    },
+    "gateway-command": {
+     "rank": 3,
+     "match": [
+      "packages/cli/src/commands/gateway.ts"
+     ],
+     "deny": [
+      "services",
+      "registry"
+     ]
+    },
+    "executable": {
+     "rank": 4,
+     "match": [
+      "packages/cli/src/index.ts"
+     ],
+     "deny": [
+      "services",
+      "registry",
+      "registration"
+     ]
+    }
+   },
+   "note": "Backend composition root. Optional commercial operations are loaded only by the gateway command. Neither registration nor service wiring can reach the CLI."
   },
   "egress": {
    "layer": "L6",
@@ -1298,16 +1584,38 @@
   },
   "gateway-shell": {
    "layer": "L6",
-   "match": [
-    "packages/gateway/src/server.ts",
-    "packages/gateway/src/index.ts",
-    "packages/gateway/src/gatewayLifecycle.ts",
-    "packages/gateway/src/gatewayBind.ts"
-   ],
    "scope": [
-    "master",
     "container"
-   ]
+   ],
+   "match": [
+    "packages/gateway/src/standaloneRuntime.ts",
+    "packages/gateway/src/server.ts",
+    "packages/gateway/src/index.ts"
+   ],
+   "note": "Standalone execution SDK only. Source consumers get the full worker API synchronously. Deployed CLI roles use narrow entries and never import the SDK.",
+   "subdomains": {
+    "standalone": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/standaloneRuntime.ts"
+     ]
+    },
+    "server": {
+     "rank": 1,
+     "match": [
+      "packages/gateway/src/server.ts"
+     ]
+    },
+    "sdk": {
+     "rank": 2,
+     "match": [
+      "packages/gateway/src/index.ts"
+     ],
+     "deny": [
+      "standalone"
+     ]
+    }
+   }
   },
   "gateway-cli-tools": {
    "layer": "L6",
@@ -1320,13 +1628,14 @@
    "note": "executables run by engines inside the container"
   },
   "cli": {
-   "layer": "L6",
+   "layer": "L5",
    "match": [
     "packages/cli/src/**"
    ],
    "scope": [
     "master"
-   ]
+   ],
+   "note": "Interactive commands independent of backend initialization; executable and gateway composition belong to the launch root."
   },
   "web-app": {
    "layer": "F5",
@@ -1345,7 +1654,8 @@
     "packages/web-react/src/components/LandingTutorialOverlay.tsx",
     "packages/web-react/src/admin/main.tsx",
     "packages/web-react/src/admin/AdminApp.tsx",
-    "packages/web-react/src/admin/AdminShell.tsx"
+    "packages/web-react/src/admin/AdminShell.tsx",
+    "packages/web-react/src/components/chat/ChatDeliveryDialog.tsx"
    ],
    "scope": [
     "browser"
@@ -1445,7 +1755,8 @@
     "packages/web-react/src/components/chat/OutputsAuxParts.tsx",
     "packages/web-react/src/components/chat/DeliverableRichPreview.tsx",
     "packages/web-react/src/components/chat/deliverablePreview.ts",
-    "packages/web-react/src/components/chat/OfficeRichPreview.tsx"
+    "packages/web-react/src/components/chat/OfficeRichPreview.tsx",
+    "packages/web-react/src/components/chat/ChatDeliveryPreview.tsx"
    ],
    "scope": [
     "browser"
@@ -1927,8 +2238,7 @@
    ],
    "note": "Single-process relay acknowledgements shared between engine and transport; logger and deployment flag only.",
    "allow": [
-    "gateway-core",
-    "gateway-settings"
+    "gateway-core"
    ]
   },
   "platform-instance-directories": {
@@ -1973,17 +2283,6 @@
     "net"
    ]
   },
-  "storage-paths": {
-   "layer": "L1",
-   "match": [
-    "packages/storage/src/paths.ts"
-   ],
-   "scope": [
-    "master",
-    "container"
-   ],
-   "note": "Storage paths are fixed at first import; no database or session-store bootstrap."
-  },
   "gateway-connector-settings": {
    "layer": "L1",
    "match": [
@@ -2001,7 +2300,8 @@
   "gateway-remote-mcp-wire": {
    "layer": "L1",
    "match": [
-    "packages/gateway/src/transport/remoteMcpRpc.ts"
+    "packages/gateway/src/transport/remoteMcpRpc.ts",
+    "packages/gateway/src/transport/catalogRpc.ts"
    ],
    "scope": [
     "container"
@@ -2013,7 +2313,21 @@
    "allow": [
     "gateway-connector-settings",
     "kernel"
-   ]
+   ],
+   "subdomains": {
+    "mcp-wire": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/transport/remoteMcpRpc.ts"
+     ]
+    },
+    "catalog-wire": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/transport/catalogRpc.ts"
+     ]
+    }
+   }
   },
   "memory-session-context": {
    "layer": "L1",
@@ -2042,20 +2356,6 @@
    ],
    "allow": [
     "memory-session-context"
-   ]
-  },
-  "platform-embedding": {
-   "layer": "L3",
-   "match": [
-    "packages/commercial/src/gemini/geminiPlatformKey.ts",
-    "packages/commercial/src/openai/platformSkillEmbedding.ts"
-   ],
-   "scope": [
-    "master"
-   ],
-   "note": "Master-only selection and embedding provider construction. No raw pool access from research or marketplace.",
-   "allow": [
-    "accounts"
    ]
   },
   "chat-apps-orchestration": {
@@ -2102,7 +2402,8 @@
     "packages/storage/src/storageRuntimeSettings.ts",
     "packages/storage/src/embeddingSettings.ts",
     "packages/storage/src/retrievalSettings.ts",
-    "packages/storage/src/launch.ts"
+    "packages/storage/src/launch.ts",
+    "packages/storage/src/paths.ts"
    ],
    "scope": [
     "master",
@@ -2300,24 +2601,50 @@
   "gateway-remote-mcp-launch": {
    "layer": "L1",
    "match": [
-    "packages/gateway/src/remoteMcpLaunch.ts"
+    "packages/gateway/src/remoteMcpLaunch.ts",
+    "packages/gateway/src/modelCatalogClient.ts",
+    "packages/gateway/src/localCatalogInputs.ts"
    ],
    "scope": [
     "container"
    ],
-   "note": "Resolve the executable and project child environment for remote MCP workers. No engine loading or dispatch.",
+   "note": "Isolated worker launch inputs. MCP launch and catalog snapshots are peers; local model views only sample the existing snapshot.",
    "allow": [
     "gateway-settings",
     "gateway-core",
     "gateway-remote-mcp-wire"
-   ]
+   ],
+   "subdomains": {
+    "mcp-launch": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/remoteMcpLaunch.ts"
+     ]
+    },
+    "catalog-snapshot": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/modelCatalogClient.ts"
+     ]
+    },
+    "catalog-inputs": {
+     "rank": 1,
+     "match": [
+      "packages/gateway/src/localCatalogInputs.ts"
+     ],
+     "deny": [
+      "mcp-launch"
+     ]
+    }
+   }
   },
   "gateway-file-access": {
    "layer": "L2",
    "match": [
     "packages/gateway/src/files/pathAccess.ts",
     "packages/gateway/src/files/mediaAccess.ts",
-    "packages/gateway/src/files/uploadReservations.ts"
+    "packages/gateway/src/files/uploadReservations.ts",
+    "packages/gateway/src/files/chatDelivery.ts"
    ],
    "scope": [
     "master",
@@ -2439,14 +2766,22 @@
    "match": [
     "packages/storage/src/sessionRead.ts",
     "packages/storage/src/sessionReadContext.ts",
-    "packages/storage/src/sessionReadUploads.ts"
+    "packages/storage/src/sessionReadUploads.ts",
+    "packages/storage/src/sessionPlans.ts",
+    "packages/storage/src/sessionProjectRules.ts",
+    "packages/storage/src/sessionSidebarRules.ts",
+    "packages/storage/src/sessionsDbProjectsLimits.ts",
+    "packages/storage/src/clientSessionsPlan.ts",
+    "packages/storage/src/sessions/types.ts",
+    "packages/storage/src/sessions/orderAndSeq.ts",
+    "packages/storage/src/sessions/mergeAndStrip.ts"
    ],
    "scope": [
     "master",
     "egress",
     "container"
    ],
-   "note": "Pure read-side projections for SQLite and PostgreSQL session views. Imports no database handles, migrations or session backend. Kernel is used only for the shared read budgets.",
+   "note": "Backend-neutral session projections, validators, order, merge, budgets and write plans. No DB handles, driver initialization, migrations or file access.",
    "allow": [
     "kernel"
    ]
@@ -2769,16 +3104,81 @@
   "protocol-node-assertions": {
    "layer": "L1",
    "match": [
+    "packages/protocol/src/modelAuthority.ts",
+    "packages/protocol/src/remotePool/canonical.ts",
+    "packages/protocol/src/dispatchAuthority.ts",
     "packages/protocol/src/node/agentRemote.ts",
+    "packages/protocol/src/node/containerPreviewAuth.ts",
+    "packages/protocol/src/losslessTurnTape.ts",
+    "packages/protocol/src/exec-env/validators.ts",
+    "packages/protocol/src/inference-pool/validators.ts",
+    "packages/protocol/src/remotePool/events.ts",
+    "packages/protocol/src/remotePool/receipt.ts",
+    "packages/protocol/src/storage-seam/validators.ts",
     "packages/protocol/src/node/agentRemoteState.ts",
-    "packages/protocol/src/node/containerPreviewAuth.ts"
+    "packages/protocol/src/inference-pool/receiptBridge.ts",
+    "packages/protocol/src/remotePool/binding.ts",
+    "packages/protocol/src/exec-env/index.ts",
+    "packages/protocol/src/inference-pool/index.ts",
+    "packages/protocol/src/remotePool/index.ts",
+    "packages/protocol/src/storage-seam/index.ts",
+    "packages/protocol/src/index.ts"
    ],
    "scope": [
     "master",
     "egress",
     "container"
    ],
-   "note": "Node-only assertion signing and verification; wire declarations and pure validation remain in protocol."
+   "note": "Node-only authority and receipt verification, assertion signing, evidence and wire digest consumers, complete Node facade. Portable contracts and browser entry stay in L0. Only the root may re-export the live-units host input.",
+   "subdomains": {
+    "evidence-primitives": {
+     "rank": 0,
+     "match": [
+      "packages/protocol/src/modelAuthority.ts",
+      "packages/protocol/src/remotePool/canonical.ts"
+     ]
+    },
+    "assertions": {
+     "rank": 1,
+     "match": [
+      "packages/protocol/src/dispatchAuthority.ts",
+      "packages/protocol/src/node/agentRemote.ts",
+      "packages/protocol/src/node/containerPreviewAuth.ts",
+      "packages/protocol/src/losslessTurnTape.ts",
+      "packages/protocol/src/exec-env/validators.ts",
+      "packages/protocol/src/inference-pool/validators.ts",
+      "packages/protocol/src/remotePool/events.ts",
+      "packages/protocol/src/remotePool/receipt.ts",
+      "packages/protocol/src/storage-seam/validators.ts"
+     ]
+    },
+    "verification": {
+     "rank": 2,
+     "match": [
+      "packages/protocol/src/node/agentRemoteState.ts",
+      "packages/protocol/src/inference-pool/receiptBridge.ts",
+      "packages/protocol/src/remotePool/binding.ts"
+     ]
+    },
+    "service-entries": {
+     "rank": 3,
+     "match": [
+      "packages/protocol/src/exec-env/index.ts",
+      "packages/protocol/src/inference-pool/index.ts",
+      "packages/protocol/src/remotePool/index.ts",
+      "packages/protocol/src/storage-seam/index.ts"
+     ]
+    },
+    "node-entry": {
+     "rank": 4,
+     "match": [
+      "packages/protocol/src/index.ts"
+     ]
+    }
+   },
+   "allow": [
+    "protocol-live-units-input"
+   ]
   },
   "storage-session-file": {
    "layer": "L1",
@@ -2795,7 +3195,8 @@
    "layer": "L1",
    "match": [
     "packages/gateway/src/engine/contextReference.ts",
-    "packages/gateway/src/engine/sessionArtifacts.ts"
+    "packages/gateway/src/engine/sessionArtifacts.ts",
+    "packages/gateway/src/engine/payloadSpool.ts"
    ],
    "scope": [
     "container"
@@ -2909,6 +3310,142 @@
     "container"
    ],
    "note": "Local review DB with distinct intake operations for the reviewer and administrative queries for the master. No remote API, credential or permission handling."
+  },
+  "commercial-flavor-host": {
+   "layer": "L2",
+   "match": [
+    "packages/commercial/src/flavor/assertFlavor.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Host manifest IO and identity inputs; flavor decision and error identity stay in the pure L1 policy."
+  },
+  "storage-project-board-schema": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/projectBoardSchema.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Shared workspace and project ledger definitions; no database creation or session-store imports."
+  },
+  "gateway-project-persistence": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/taskboard/domain.ts",
+    "packages/gateway/src/taskboard/patrolWindow.ts",
+    "packages/gateway/src/taskboard/db/**",
+    "packages/gateway/src/context/projectResolution.ts",
+    "packages/gateway/src/context/projectSnapshot.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Board storage and project-context read projections. Ranked to keep the SQLite store independent of readers; prompt launch and live sessions supply their own storage inputs.",
+   "subdomains": {
+    "board-store": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/taskboard/domain.ts",
+      "packages/gateway/src/taskboard/patrolWindow.ts",
+      "packages/gateway/src/taskboard/db/**"
+     ]
+    },
+    "project-projections": {
+     "rank": 1,
+     "match": [
+      "packages/gateway/src/context/projectResolution.ts",
+      "packages/gateway/src/context/projectSnapshot.ts"
+     ]
+    }
+   }
+  },
+  "gateway-box-launch": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/engine/boxCcLaunch.ts",
+    "packages/gateway/src/engine/boxClaudeFlags.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Box command envelope, fixed process paths and safe argument projection; no execution, environment, transport or model selection."
+  },
+  "gateway-box-plans": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/engine/cursorBoxCcExec.ts",
+    "packages/gateway/src/engine/cursorBoxCcInteractive.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Box exec plans and bridge asset validation consumed by master and the container adapter. No adapter instance, credential or transport."
+  },
+  "gateway-taskboard-policy": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/taskboard/feature.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Shared taskboard toggle parsing for master injection and container boot; no board store, notification or patrol dependency."
+  },
+  "adapters-openai-moderation": {
+   "layer": "L2",
+   "match": [
+    "packages/commercial/src/openai/omniModeration.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "authorities": [
+    "net"
+   ],
+   "note": "Only the moderation adapter issues HTTP requests. It accepts an explicit key, never a pool or embedding config."
+  },
+  "protocol-live-units-input": {
+   "layer": "L1",
+   "scope": [
+    "master",
+    "egress",
+    "container"
+   ],
+   "match": [
+    "packages/protocol/src/node/liveUnits.ts"
+   ],
+   "authorities": [
+    "env"
+   ],
+   "note": "Only OC_LIVE_FRAMES_UNITS, projected on each omitted-argument call. Browser and portable consumers never import the Node input. Shape and one consumer pinned by test."
+  },
+  "gateway-embedded-entry": {
+   "layer": "L5",
+   "scope": [
+    "master"
+   ],
+   "match": [
+    "packages/gateway/src/embedded.ts"
+   ],
+   "note": "Assemble the local execution services of a standalone/master process. No outbound adapter, SDK barrel or account bindings."
+  },
+  "gateway-worker-entry": {
+   "layer": "L5",
+   "scope": [
+    "container"
+   ],
+   "match": [
+    "packages/gateway/src/worker.ts"
+   ],
+   "note": "Worker execution and broker channel factories. Never imports the master registration or the SDK barrel."
   }
  }
 }

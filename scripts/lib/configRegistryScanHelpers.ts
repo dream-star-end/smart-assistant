@@ -59,6 +59,7 @@ export function isConfigEntrypointFile(relPosix: string): boolean {
     norm.startsWith('packages/commercial/src/bootstrap/') ||
     norm === 'packages/commercial/src/egress/main.ts' ||
     norm === 'packages/gateway/src/server.ts' ||
+    norm === 'packages/gateway/src/gatewayApplication.ts' ||
     norm.startsWith('packages/cli/src/')
   ) {
     return true

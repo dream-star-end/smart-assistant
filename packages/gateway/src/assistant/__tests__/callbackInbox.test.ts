@@ -14,7 +14,8 @@ import {
   type DelegateCallbacksHost,
   type InjectSendToAgentCallbackArgs,
 } from '../../delegateCallbacks.js'
-import { _ensureEngineNotifier, type GatewayLifecycleHost } from '../../gatewayLifecycle.js'
+import type { GatewayLifecycleHost } from '../../gatewayLifecycle.js'
+import { ensureEngineNotifier } from '../../delegateGatewayLifecycle.js'
 import type { DelegateJobSnapshot } from '../../delegateJobs.js'
 import type { GatewayRouteBuilderHost } from '../../contracts/gatewayHostPort.js'
 import { DecisionRouter } from '../decisionRouter.js'
@@ -162,7 +163,7 @@ test('layered delivery: immediate replays after busy, quiet_pill stays pending w
   }
 })
 
-test('gatewayLifecycle _ensureEngineNotifier blocks inlinePush bypass for assistant orchestrator sessions', async () => {
+test('delegate lifecycle notifier blocks inlinePush bypass for assistant orchestrator sessions', async () => {
   const prevSm = process.env.OC_DELEGATE_SM
   const prevDurable = process.env.OC_DELEGATE_DURABLE
   const prevNotifier = process.env.OC_DELEGATE_NOTIFIER
@@ -196,7 +197,7 @@ test('gatewayLifecycle _ensureEngineNotifier blocks inlinePush bypass for assist
     },
   } as unknown as GatewayLifecycleHost
   try {
-    const notifier = _ensureEngineNotifier.call(lifecycleHost)
+    const notifier = ensureEngineNotifier.call(lifecycleHost)
     assert.ok(notifier)
     const quietDecision = await new DecisionRouter().route({ goal: 'bg', notifyPolicy: 'quiet_pill' })
     inbox.upsertOperation({ ...op, operationId: 'op-bypass', jobId: 'job-bypass', routeDecision: quietDecision })

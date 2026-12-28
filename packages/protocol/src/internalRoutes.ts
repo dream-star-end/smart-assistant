@@ -463,7 +463,7 @@ export const INTERNAL_ROUTES = [
     path: PROJECT_CONTEXT_PATH,
     match: 'exact',
     plane: 'v3',
-    sources: ['gateway/src/projectContextRuntime.ts', 'commercial/src/http/internalProjectContext.ts'],
+    sources: ['gateway/src/projectContextRuntime.ts', 'gateway/src/context/projectResolution.ts', 'commercial/src/http/internalProjectContext.ts'],
   },
   {
     path: PROJECT_ASSETS_REGISTER_PATH,

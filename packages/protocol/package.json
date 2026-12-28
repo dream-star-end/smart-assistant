@@ -198,7 +198,9 @@
     },
     "./liveUnits": {
       "types": "./src/liveUnits.ts",
-      "openclaude-precompiled": "./dist/liveUnits.js",
+      "browser": "./src/liveUnits.ts",
+      "openclaude-precompiled": "./dist/node/liveUnits.js",
+      "node": "./src/node/liveUnits.ts",
       "default": "./src/liveUnits.ts"
     },
     "./timelineLifecycle": {
@@ -295,6 +297,11 @@
       "types": "./src/nodeLogTiming.ts",
       "openclaude-precompiled": "./dist/nodeLogTiming.js",
       "default": "./src/nodeLogTiming.ts"
+    },
+    "./portable": {
+      "types": "./src/portable.ts",
+      "openclaude-precompiled": "./dist/portable.js",
+      "default": "./src/portable.ts"
     }
   },
   "dependencies": {

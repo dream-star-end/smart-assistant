@@ -45,6 +45,7 @@ import {
   readAuthzEpochStrict,
   recordRevokedActionScope,
 } from '../auth/revocationEpochs.js'
+import { installLoginSubscription } from '../billing/subscription.js'
 import { socialLoginOrCreate } from '../auth/socialLogin.js'
 import {
   confirmPasswordReset,
@@ -133,6 +134,7 @@ async function getFamilyIdForRawRefresh(rawToken: string): Promise<string> {
 
 describe('PR-2b §2.4 全量 18 处撤权写点与 ABA 证明（真实 PG）', () => {
   before(async () => {
+    installLoginSubscription()
     assert.ok(db.available, 'PostgreSQL required')
     await warmupLoginDummyHash()
   })

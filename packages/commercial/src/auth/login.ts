@@ -31,7 +31,7 @@ import { rotationGraceSeconds } from "../configRegistry/loginSettings.js";
 import { z } from "zod";
 import { query, tx } from "../db/queries.js";
 import { getBalanceBreakdown } from "../db/balanceBreakdown.js";
-import { ensureFreeSubscription } from "../billing/subscription.js";
+import { loginSubscription } from "../types/billingOperations.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 import { signAccess, issueRefresh, refreshTokenHash, REFRESH_TOKEN_TTL_SECONDS } from "./jwt.js";
 import { validClientIp } from "./clientIp.js";
@@ -204,7 +204,7 @@ function nowSec(deps?: { now?: () => number }): number {
  * balance read must reject login, never return a guessed wallet balance.
  */
 export async function prepareLoginCredits(userId: string): Promise<bigint> {
-  await ensureFreeSubscription(userId);
+  await loginSubscription.get().ensureFreeSubscription(userId);
   return (await getBalanceBreakdown(userId)).total;
 }
 

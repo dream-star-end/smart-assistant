@@ -7,7 +7,7 @@ import { isPersistedClientMessageId } from '@openclaude/protocol'
 import { _parseHistoryRevisionCursor } from '../server.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const source = readFileSync(join(here, '..', 'server.ts'), 'utf8')
+const source = readFileSync(join(here, '..', 'gatewayApplication.ts'), 'utf8')
 // OCV5-465: the client session routes moved to routes/clientSessions.ts (whole file).
 const routes = readFileSync(join(here, '..', 'routes', 'clientSessions.ts'), 'utf8')
 const start = routes.indexOf('// ── Client session sync (cross-device, multi-user) ──')

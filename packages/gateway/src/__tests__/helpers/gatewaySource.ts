@@ -12,6 +12,8 @@ const gatewaySrc = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 const BASE_GATEWAY_SOURCE_FILES: readonly string[] = [
   'server.ts',
+  'gatewayApplication.ts',
+  'gatewayBindings.ts',
   'gatewayRuntimeState.ts',
   'turnSessionRuntime.ts',
   'turnHost.ts',
@@ -142,13 +144,13 @@ function findExportedFunctionBody(files: readonly string[], fnName: string): str
  * Ends at the next top-level declaration / class member, like the per-test extractors this replaces.
  */
 export function gatewayMethodBody(name: string): string {
-  const splitFiles = resolveGatewaySourceFiles().filter((x) => x !== 'server.ts')
+  const splitFiles = resolveGatewaySourceFiles().filter((x) => x !== 'gatewayApplication.ts')
   const exact = findExportedFunctionBody(splitFiles, name)
   if (exact !== null) return exact
   const impl = findExportedFunctionBody(splitFiles, `${name}Impl`)
   if (impl !== null) return impl
 
-  const src = readFileSync(join(gatewaySrc, 'server.ts'), 'utf8')
+  const src = readFileSync(join(gatewaySrc, 'gatewayApplication.ts'), 'utf8')
   const m = new RegExp(`^ {2}(?:private |public |protected )?(?:async )?${name}\\(`, 'm').exec(src)
   if (!m) throw new Error(`method ${name} not found in the Gateway source set`)
   const rest = src.slice(m.index + m[0].length)

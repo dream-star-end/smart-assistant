@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseImageModelPolicy } from '../../billing/imageModels.js'
+import type { CommercialConfig } from '../../config.js'
+import { commercialRegistrationPlan } from '../controlPlane.js'
 import {
   autoMigrateSetting,
   baselineServerSettings,
@@ -33,6 +35,23 @@ function isolated(env: NodeJS.ProcessEnv, run: () => void) {
     process.env = previous
   }
 }
+
+test('boot policy is fixed before migrations; modules retain the post-migration environment identity', () => {
+  isolated({ OC_RUNTIME_CHANNEL: ' v5 ', OC_CONTROL_PLANE_LEADER: '1' }, () => {
+    const cfg = {} as CommercialConfig
+    const plan = commercialRegistrationPlan(cfg)
+    assert.equal(plan.runtimeChannel, 'v5')
+    assert.equal(plan.controlPlaneEnabled, true)
+    const current = { OC_RUNTIME_CHANNEL: 'v3', OC_CONTROL_PLANE_LEADER: '0' }
+    process.env = current
+    const modules = plan.moduleSettings(false)
+    assert.equal(modules.env, current)
+    assert.equal(modules.cfg, cfg)
+    assert.equal(modules.runtimeChannel, 'v5')
+    assert.equal(modules.controlPlaneEnabled, true)
+    assert.equal(modules.autoMigrateEffective, false)
+  })
+})
 
 test('boot inputs preserve empty overrides, listener identity, and proxy short-circuit order', () => {
   const env = {

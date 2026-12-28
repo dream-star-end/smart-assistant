@@ -2,7 +2,7 @@ import {
   modelHistoryRoleLabel,
   projectModelHistoryForReplay,
   type ModelHistorySemanticRole,
-} from '@openclaude/protocol'
+} from '@openclaude/protocol/modelHistory'
 import { trimTrailingCurrentUserMessages } from './historyWindow.js'
 import { renderHistoricalContextJsonPrompt } from './historicalContextPrompt.js'
 import { foldRepeatedToolOutputs } from './toolReplay.js'

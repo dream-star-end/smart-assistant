@@ -6,9 +6,10 @@ export * from './idleRecoveryError.js'
  * that every node-free module of the root entry is also exported here.
  *
  * The root entry (`@openclaude/protocol`) stays the complete entry for Node (master, gateway,
- * egress, scripts); it additionally exports the modules that need node:crypto: traceId (id
- * generation), modelAuthority / dispatchAuthority (signature verification) and losslessTurnTape.
+ * egress, scripts); it additionally exports the Node-only authority, signature and digest
+ * runtimes and reads the live-units flag lazily. Here the flag always takes an explicit projection.
  */
+export { PERSONAL_CHAT_PLATFORMS, PERSONAL_CHAT_LABELS, PersonalChatContext } from './personalChatContext.js'
 export * from './frames.js'
 export * from './swarm.js'
 export { extractSwarmSteerIdempotencyKey, normalizeSwarmIdempotencyKey } from './swarmIdempotency.js'

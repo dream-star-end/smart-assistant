@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const SERVER_TS = readFileSync(join(__dirname, '..', 'server.ts'), 'utf-8')
+const SERVER_TS = readFileSync(join(__dirname, '..', 'gatewayApplication.ts'), 'utf-8')
 
 function extractMethodBody(source: string, methodName: string): string {
   // `(` after the name: the Gateway's route io adapters list `name: (...args) => …` too

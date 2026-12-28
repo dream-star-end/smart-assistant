@@ -5,7 +5,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
+import { scrubToolBrokerEnv } from '@openclaude/protocol/portable'
 
 type MemoryEnv = Readonly<NodeJS.ProcessEnv>
 

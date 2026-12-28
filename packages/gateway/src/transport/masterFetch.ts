@@ -1,4 +1,4 @@
-import { CODEX_RELAY_PREFIX } from '@openclaude/protocol'
+import { CODEX_RELAY_PREFIX } from '@openclaude/protocol/portable'
 /** Web Fetch wire formats. Resolve the endpoint at each call site, keep
  * cancellation alive through consumption, and do not buffer the response. */
 import { createReadStream } from 'node:fs'

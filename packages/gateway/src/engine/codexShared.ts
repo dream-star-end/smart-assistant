@@ -35,6 +35,12 @@ export function isPersonalAstra(model: string | undefined): boolean {
     codexTransportModelId(model) === codexTransportModelId(CODEX_ASTRA_400K_ID)
 }
 
+// Guide elision was reviewed only for the personal Astra transport.
+// An Astra model string alone does not identify the active adapter.
+export function supportsCompactPersonalGuide(engine: string | null, model: string | undefined): boolean {
+  return engine === 'codex' && isPersonalAstra(model)
+}
+
 const QWEN38_CODEX_MODEL_ID = 'qwen3.8-max'
 const QWEN38_CODEX_REASONING_EFFORTS: ReadonlySet<PlatformReasoningEffort> = new Set([
   'low',

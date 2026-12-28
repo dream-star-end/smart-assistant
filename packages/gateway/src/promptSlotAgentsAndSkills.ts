@@ -15,7 +15,7 @@ import {
   renderDelegateModelSection,
 } from './promptDelegateModelCatalog.js'
 import { isMinimaxPromptProvider } from './contracts/engineProfiles.js'
-import { isPersonalAstra } from './engine/codexShared.js'
+import { supportsCompactPersonalGuide } from './engine/codexShared.js'
 import { getModelCatalogClient } from './modelCatalogClient.js'
 import { getPlatformPrompt } from './promptPlatformBundle.js'
 import { type EnvFacts, probeEnvFacts } from './promptEnvProbe.js'
@@ -228,8 +228,7 @@ export async function buildAgentsSlotPartsWithBudget(
     ctx.deferCollaborators &&
     contextFeature('compactGuide') &&
     ctx.cacheLayout === 'static-first' &&
-    engine === 'codex' &&
-    isPersonalAstra(ctx.model) &&
+    supportsCompactPersonalGuide(engine, ctx.model) &&
     !ctx.skillEvalDraft &&
     !ctx.skillEvalExclude &&
     ctx.availableMcpTools !== undefined &&

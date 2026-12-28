@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { sessionPlans } from '@openclaude/storage/session-plans'
 import { readPgSessionsBackendSource } from './helpers/pgSessionsSource.js'
 import { readSqliteSessionsSource } from './helpers/sqliteSessionsSource.js'
 
@@ -80,9 +81,10 @@ describe('session sidebar PG/SQLite 契约对齐', () => {
     assert.match(sqliteSrc, /cs\.messages LIKE \? ESCAPE/)
     assert.match(sqliteSrc, /length\(CAST\(cs\.messages AS BLOB\)\)/)
     assert.match(sqliteSrc, /ch\.messages LIKE \? ESCAPE/)
-    assert.match(sqliteSrc, /SESSION_SEARCH_JSON_CANDIDATE_MAX = 80/)
+    assert.equal(sessionPlans.SESSION_SEARCH_JSON_CANDIDATE_MAX, 80)
+    assert.match(sqliteSrc, /const candMax = SESSION_SEARCH_JSON_CANDIDATE_MAX\b/)
+    assert.match(backendSrc, /const candMax = deps\.storage\.SESSION_SEARCH_JSON_CANDIDATE_MAX\b/)
     assert.match(sqliteSrc, /SESSION_SEARCH_JSON_EXPAND_MAX_BYTES = 2 \* 1024 \* 1024/)
-    assert.match(backendSrc, /SESSION_SEARCH_JSON_CANDIDATE_MAX/)
     assert.match(backendSrc, /SESSION_SEARCH_JSON_EXPAND_MAX_BYTES/)
   })
 })

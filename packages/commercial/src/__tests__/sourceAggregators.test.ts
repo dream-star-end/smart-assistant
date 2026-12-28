@@ -50,4 +50,18 @@ describe('OCV5-928 commercial source aggregators', () => {
     const sqliteSrc = readSqliteSessionsSource()
     assert.match(sqliteSrc, /export function rankSessionSearchHits/)
   })
+
+  test('SQLite aggregation includes each extracted project and sidebar implementation exactly once', () => {
+    const sqliteSrc = readSqliteSessionsSource()
+    for (const name of [
+      'parseChatProjectTemplate',
+      'parseProjectAssetCreateInput',
+      'parseSessionBatchInput',
+      'rankSessionSearchHits',
+    ]) {
+      assert.equal(sqliteSrc.match(new RegExp(`^export function ${name}\\b`, 'gm'))?.length, 1, name)
+    }
+    assert.match(sqliteSrc, /from '\.\/sessionProjectRules\.js'/)
+    assert.match(sqliteSrc, /from '\.\/sessionSidebarRules\.js'/)
+  })
 })

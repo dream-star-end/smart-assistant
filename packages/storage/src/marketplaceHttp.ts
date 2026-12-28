@@ -1,4 +1,4 @@
-import { TURN_PROMPT_SCOPE_HEADER } from '@openclaude/protocol'
+import { TURN_PROMPT_SCOPE_HEADER } from '@openclaude/protocol/promptPrivacy'
 
 // Only the fixed Master sync route. Full reconciliation and identity-only
 // admission use different headers and deadlines; never interchange them.

@@ -18,11 +18,7 @@
  */
 import { cleanKey, queryPoolService } from './poolLookup.js'
 import { geminiFallbackSetting } from '../configRegistry/integrationSettings.js'
-import {
-  apiKeyPoolHasMembers,
-  apiKeyPoolShouldQuery,
-  selectApiKey,
-} from '../account-pool/apiKeyPool.js'
+import { currentApiKeySelection, requireApiKeySelection } from '../types/platformApiKeys.js'
 
 export const GEMINI_PLATFORM_POOL_SERVICE = 'platform-gemini'
 export const GEMINI_LEGACY_POOL_SERVICE = 'gemini'
@@ -55,9 +51,11 @@ export async function selectGeminiPlatformKey(
   sticky = 'platform-gemini',
   deps?: GeminiPlatformKeyDeps,
 ): Promise<string | null> {
-  const shouldQuery = deps?.shouldQuery ?? apiKeyPoolShouldQuery
-  const hasMembers = deps?.hasMembers ?? apiKeyPoolHasMembers
-  const selectKey = deps?.selectKey ?? selectApiKey
+  // The pool publishes its selector before its first snapshot. Before that,
+  // shouldQuery and hasMembers both return false, just as on a cold pool.
+  const shouldQuery = deps?.shouldQuery ?? ((service) => currentApiKeySelection()?.shouldQuery(service) ?? false)
+  const hasMembers = deps?.hasMembers ?? ((service) => currentApiKeySelection()?.hasMembers(service) ?? false)
+  const selectKey = deps?.selectKey ?? ((service, key) => requireApiKeySelection().selectKey(service, key))
   const now = (deps?.now ?? Date.now)()
   const env = deps?.env
 

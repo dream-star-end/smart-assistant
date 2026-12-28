@@ -5,7 +5,7 @@
 import { nativeRuns } from '../engine/nativeRuns.js'
 import { assessTurnRecoveryTape, hasMeaningfulAutomaticRecoveryProgress } from '@openclaude/protocol'
 import type { GatewayTerminalErrorCode } from '../ccbMessageParser.js'
-import { isCcbUserCancellationDiagnostic } from '../engine/ccbAdapter.js'
+import { isCcbUserCancellationDiagnostic } from '../engine/ccbCancellation.js'
 import type { TurnSummary } from '../engine/engineEvents.js'
 import { triggerLocalCatalogRefreshOnConfigChanged } from '../modelCatalogClient.js'
 import { markCheckpointTurnOutcome } from '../sessionCheckpointStore.js'

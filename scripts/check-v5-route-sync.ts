@@ -277,6 +277,9 @@ export function extractGatewayRoutes(root: string): GatewayRoute[] {
   const routesDirAbs = path.join(root, GATEWAY_ROUTES_DIR_REL)
   const files: { rel: string; abs: string }[] = []
   if (existsSync(serverAbs)) files.push({ rel: GATEWAY_SERVER_REL, abs: serverAbs })
+  const application = 'packages/gateway/src/gatewayApplication.ts'
+  const applicationAbs = path.join(root, application)
+  if (existsSync(applicationAbs)) files.push({ rel: application, abs: applicationAbs })
   if (existsSync(routesDirAbs)) {
     for (const name of readdirSync(routesDirAbs).sort()) {
       if (name.endsWith('.ts') && !name.endsWith('.test.ts')) {

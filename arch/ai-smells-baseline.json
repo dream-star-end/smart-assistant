@@ -9,11 +9,11 @@
     "lintSuppress"
   ],
   "totals": {
-    "emptyCatch": 1192,
-    "typeEscape": 581,
-    "syncIo": 1865,
+    "emptyCatch": 1190,
+    "typeEscape": 491,
+    "syncIo": 1859,
     "lintSuppress": 141,
-    "all": 3779
+    "all": 3681
   },
   "files": {
     "packages/channels/feishu/src/client.ts": {
@@ -54,7 +54,7 @@
     },
     "packages/cli/src/commands/gateway.ts": {
       "emptyCatch": 1,
-      "typeEscape": 2,
+      "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -2615,7 +2615,7 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/modelCatalogClient.ts": {
-      "emptyCatch": 3,
+      "emptyCatch": 2,
       "typeEscape": 0,
       "syncIo": 5,
       "lintSuppress": 0
@@ -2737,7 +2737,7 @@
     "packages/gateway/src/payloadOffloadGate.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
-      "syncIo": 13,
+      "syncIo": 7,
       "lintSuppress": 0
     },
     "packages/gateway/src/platformPrompts.ts": {
@@ -2899,18 +2899,6 @@
     "packages/gateway/src/routes/workspaceApi.ts": {
       "emptyCatch": 3,
       "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/runContextPersist.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/server.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 88,
       "syncIo": 0,
       "lintSuppress": 0
     },

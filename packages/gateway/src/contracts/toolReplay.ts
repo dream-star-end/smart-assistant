@@ -1,5 +1,5 @@
 import { asRecord } from '@openclaude/kernel'
-import { modelHistorySemanticText, type ProjectedModelHistoryRow } from '@openclaude/protocol'
+import { modelHistorySemanticText, type ProjectedModelHistoryRow } from '@openclaude/protocol/portable'
 
 // A savings threshold, not a truncation limit. Unique outputs are never capped.
 const MIN_REPEATED_OUTPUT_CHARS = 4_096

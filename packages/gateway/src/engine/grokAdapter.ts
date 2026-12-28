@@ -51,7 +51,7 @@ import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWith
 import { grokProductToolInput, grokProductToolName, grokProductToolOutput } from './grokToolNormalize.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { LocalTurnHints } from './localTurnHints.js'
-import { launchPrompts } from '../subprocessRunner.js'
+import { launchPrompts } from '../learningContextBuilder.js'
 import { GROK_PREAMBLE, prepareGrokHome, projectGrokPlatform } from './grokPlatform.js'
 import {
   clearResumedEnvelopeState,

@@ -14,11 +14,8 @@
 //   - **DB 读**(会话行 SELECT、archived_ids 命中查、_filterOutArchivedIncoming):按引擎方言,
 //     留在各 backend。plan 只吃"已读好的当前行快照 + 增量参数"。
 //
-// 与 sessionsDb.ts 的关系是**运行时环**(intentional runtime-only cycle):本文件在函数体内
-// 调用 sessionsDb 的纯 helper(appendServerAuthoredPure / merge / normalize)与常量;sessionsDb
-// 在 _spillOverflowCore / _appendServerAuthoredCore 的函数体内调用本文件的 plan。两向引用都在
-// 函数体内(运行时),模块顶层不互相解引用 → ES module 环安全(function 声明实例化即就绪,
-// 常量在首次 API 调用时早已初始化)。
+// Session value contracts, ordering and merge helpers are storage-neutral
+// leaves. Importing the plans must never initialize either persistence backend.
 
 import type { MessageUsageDelegate } from '@openclaude/protocol/teamCards'
 import {

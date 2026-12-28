@@ -32,6 +32,7 @@ import {
   VerifyError,
 } from "../../auth/verify.js";
 import { login, LoginError, logout, refresh, RefreshError } from "../../auth/login.js";
+import { installLoginSubscription } from "../../billing/subscription.js";
 import { recordProductFrictionEvent } from "../../productFriction/events.js";
 import { query, tx, type QueryRunner } from "../../db/queries.js";
 import { refreshTokenHash, signAccess, verifyAccess } from "../../auth/jwt.js";
@@ -66,6 +67,9 @@ import {
   type RequestContext,
 } from "./shared.js";
 import type { RateLimitConfig } from "../../middleware/rateLimit.js";
+
+// Routes are also composed without the full master in standalone HTTP applications.
+installLoginSubscription();
 
 function parseFunnelUserId(raw: string | bigint | null | undefined): bigint | null {
   if (raw == null) return null;

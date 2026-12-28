@@ -28,7 +28,9 @@ import { checkWebContextBrowserHealth } from './webContextBrowser.js'
 import { readRenderedPage, readStaticPage } from './mcpWebContextRead.js'
 import { isFileBlocked } from './contracts/fileDenyList.js'
 import { MCP_WEB_CONTEXT_LIMIT_IDS, mcpWebContextLimits } from './mcpWebContextLimits.js'
-import { offloadPayloadIfOversized } from './payloadOffloadGate.js'
+import { planPayload } from './contracts/payloadPreview.js'
+import { spoolPayload } from './engine/payloadSpool.js'
+import { contextPayloadOffloadsTotal } from './metrics.js'
 
 export const OPENCLAUDE_WEB_CONTEXT_MCP_ID = 'web-context'
 export const WEB_CONTEXT_EXTRACT_URL_TOOL = 'web_context_extract_url'
@@ -250,21 +252,27 @@ function webContextSessionKey(): string | undefined {
   return key || undefined
 }
 
-function boundWebContextOutput(
+async function boundWebContextOutput(
   value: unknown,
   maxChars: number,
   label: string,
-): { text: string; truncated: boolean; artifactPath?: string } {
+): Promise<{ text: string; truncated: boolean; artifactPath?: string }> {
   const raw = typeof value === 'string' ? value : ''
   if (raw.length <= maxChars) return { text: raw, truncated: false }
-  const gated = offloadPayloadIfOversized({
+  const sink = {
     workspaceDir: webContextArtifactWorkspace(),
     sessionKey: webContextSessionKey(),
     category: 'web-context',
     label,
     content: raw,
     inlineMaxChars: maxChars,
-  })
+  }
+  const plan = planPayload(sink)
+  if (!plan.offloaded) return { text: plan.text, truncated: true }
+  // Extracting a large document must not block unrelated requests on filesystem I/O.
+  const file = sink.workspaceDir ? await spoolPayload(sink, plan).catch(() => undefined) : undefined
+  contextPayloadOffloadsTotal.inc({ category: plan.category })
+  const gated = plan.preview(file)
   return {
     text: gated.text,
     truncated: true,
@@ -329,7 +337,7 @@ async function runExtractorOnBody(params: {
       },
       params.timeoutMs,
     )
-    const out = boundWebContextOutput(child.markdown ?? child.text, params.maxChars, params.finalUrl)
+    const out = await boundWebContextOutput(child.markdown ?? child.text, params.maxChars, params.finalUrl)
     const markerMiss = out.text.trim().length < 120 && params.kind === 'html'
     return {
       ...child,
@@ -547,7 +555,7 @@ export async function parseFile(args: WebContextParseFileArgs): Promise<Record<s
     },
     input.timeoutMs,
   )
-  const out = boundWebContextOutput(child.markdown ?? child.text, input.maxChars, basename(input.filePath))
+  const out = await boundWebContextOutput(child.markdown ?? child.text, input.maxChars, basename(input.filePath))
   return {
     ...child,
     file_path: input.filePath,

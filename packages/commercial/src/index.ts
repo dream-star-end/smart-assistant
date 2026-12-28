@@ -12,8 +12,8 @@
  *   5. channelsAndConnectors — HTTP router、预览桥、Codex/WeChat/QQ、UserChatBridge、语音
  *   6. governanceAndOps — 池适配器、后台调度器、leader 收口、内容审核与运行时状态
  */
-import { isProcessControlPlaneLeader } from "./configRegistry/controlPlane.js";
-import { autoMigrateSetting, baselineServerSettings, commercialBootChannel, followerGuardSettings, platformRoot } from "./configRegistry/bootSettings.js";
+import { commercialRegistrationPlan } from "./configRegistry/controlPlane.js";
+import { autoMigrateSetting, baselineServerSettings, followerGuardSettings, platformRoot } from "./configRegistry/bootSettings.js";
 import { randomBytes } from "node:crypto";
 import { timingSafeBufEqual, hmacSha256HexUtf8 } from "./crypto/digest.js";
 import { internalProxyListeners } from "./transport/serviceListeners.js";
@@ -123,9 +123,8 @@ export async function registerCommercial(
       : null;
 
   await bindCandidateRuntime(flavorIdentity);
-  const cfg = loadConfig();
-  const runtimeChannel = commercialBootChannel();
-  const controlPlaneEnabled = isProcessControlPlaneLeader(runtimeChannel);
+  const plan = commercialRegistrationPlan(loadConfig());
+  const { runtimeChannel, controlPlaneEnabled } = plan;
 
   validateV5FollowerGuards(runtimeChannel, followerGuardSettings());
 
@@ -140,7 +139,7 @@ export async function registerCommercial(
   });
 
   const ctx = createBootstrapContext({
-    env: process.env,
+    ...plan.moduleSettings(autoMigrateEffective),
     options,
     gatewayHooks: {
       allowedInboundModels: ALLOWED_INBOUND_MODELS,
@@ -154,10 +153,6 @@ export async function registerCommercial(
     },
     flavorIdentity,
     cursorExternalOutboxDir,
-    cfg,
-    runtimeChannel,
-    controlPlaneEnabled,
-    autoMigrateEffective,
   });
 
   // Wave 2 (OCV5-1155): 日志级别由 ConfigRegistry + ConfigSyncBus 毫秒级事件驱动，替换旧 5s 轮询。

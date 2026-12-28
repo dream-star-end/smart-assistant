@@ -1,6 +1,6 @@
 /** WebSocket upgrade and outbound routing rules, independent of any engine or turn runtime. */
 import type { IncomingHttpHeaders } from 'node:http'
-import { newTraceId, parseTraceIdCandidate } from '@openclaude/protocol'
+import { newTraceId, parseTraceIdCandidate } from '@openclaude/protocol/traceId'
 import type { Logger } from '../logger.js'
 
 // ── V3 S12e CG6 — connection-level trace helpers ──

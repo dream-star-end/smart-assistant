@@ -15,6 +15,7 @@
  * B3: ~/.openclaude/projects is DATA. It is never an allowed cwd root.
  */
 
+import type { ProjectWorkspace } from './projectBoardSchema.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -31,7 +32,9 @@ import {
   ProjectSkillLedger,
   type SkillTreeFile,
 } from './projectSkillLedger.js'
+import { BOARD_PROJECT_ID_RE, parseBoardProjectId } from './sessionProjectRules.js'
 
+export { BOARD_PROJECT_ID_RE, parseBoardProjectId, assetsRevision } from './sessionProjectRules.js'
 export {
   PROJECT_CONTEXT_FLAG,
   PROJECT_SEARCH_FLAG,
@@ -40,46 +43,9 @@ export {
 } from './storageRuntimeSettings.js'
 export const PROJECT_ID_ENV = 'OPENCLAUDE_PROJECT_ID'
 export const PROJECT_CONTEXT_SCHEMA_VERSION = 1
-export const BOARD_PROJECT_ID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const PROJECT_INSTRUCTIONS_MAX = 4000
 
-export function parseBoardProjectId(value: unknown):
-  | { present: false }
-  | { present: true; value: string | null }
-  | { invalid: true } {
-  if (value === undefined) return { present: false }
-  if (value === null) return { present: true, value: null }
-  if (typeof value !== 'string') return { invalid: true }
-  const trimmed = value.trim()
-  if (trimmed === '') return { present: true, value: null }
-  if (!BOARD_PROJECT_ID_RE.test(trimmed)) return { invalid: true }
-  return { present: true, value: trimmed.toLowerCase() }
-}
-
-export type ProjectWorkspace =
-  | { kind: 'default' }
-  | { kind: 'isolated' }
-  | { kind: 'container_path'; path: string }
-
-export function parseProjectWorkspace(raw: unknown): ProjectWorkspace | null {
-  if (raw == null) return null
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim()
-    if (!trimmed) return null
-    if (trimmed === 'default') return { kind: 'default' }
-    if (trimmed === 'isolated') return { kind: 'isolated' }
-    return { kind: 'container_path', path: trimmed }
-  }
-  if (typeof raw !== 'object') return null
-  const obj = raw as { kind?: unknown; path?: unknown }
-  if (obj.kind === 'default') return { kind: 'default' }
-  if (obj.kind === 'isolated') return { kind: 'isolated' }
-  if (obj.kind === 'container_path' && typeof obj.path === 'string' && obj.path.trim()) {
-    return { kind: 'container_path', path: obj.path.trim() }
-  }
-  return null
-}
+export { parseProjectWorkspace, type ProjectWorkspace } from './projectBoardSchema.js'
 
 export interface ProjectSkillManifestEntry {
   name: string
@@ -847,15 +813,6 @@ function resolveContainerPathCwd(inputPath: string): CwdResolution | CwdRejectio
     return allowed
   }
   return allowed
-}
-
-export function assetsRevision(assets: Array<{ updatedAt?: number; createdAt?: number }>): number {
-  let max = 0
-  for (const a of assets) {
-    const n = Number(a.updatedAt ?? a.createdAt ?? 0)
-    if (Number.isFinite(n) && n > max) max = n
-  }
-  return max
 }
 
 /** Copy a shared skill directory into the project overlay (no global sidecar mutation). */

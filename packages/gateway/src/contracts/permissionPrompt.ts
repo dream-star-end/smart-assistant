@@ -1,4 +1,4 @@
-import { AUTHORITY_TURN_MAX_LIFETIME_MS } from '@openclaude/protocol'
+import { AUTHORITY_TURN_MAX_LIFETIME_MS } from '@openclaude/protocol/portable'
 import { createLimitRegistry } from '@openclaude/kernel'
 
 // Shared by the issuing engine and the reconnect snapshot. Blocking human

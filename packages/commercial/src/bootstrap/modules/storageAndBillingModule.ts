@@ -18,6 +18,8 @@ import {
   ocInternalProxyPortForChannel,
 } from "../../agent-sandbox/v3supervisor.js";
 import { warmupLoginDummyHash } from "../../auth/login.js";
+import { installAutoDreamSelection } from "../../billing/autoDreamModels.js";
+import { installLoginSubscription } from "../../billing/subscription.js";
 import { installOrgLedgerPort } from "../../billing/orgLedger.js";
 import { releasePreCheck, wrapIoredisForPreCheck } from "../../billing/preCheck.js";
 import { createModelHintProvider, PricingCache } from "../../billing/pricing.js";
@@ -109,6 +111,8 @@ export async function runAutoMigrationsIfEnabled(args: {
 }
 
 function installMasterStoragePorts(): void {
+  installLoginSubscription();
+  installAutoDreamSelection();
   installOrgLedgerPort();
   installPgSessionsRuntimeDeps();
   installMasterProviderOperations();

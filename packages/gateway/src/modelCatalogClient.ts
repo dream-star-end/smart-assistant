@@ -33,17 +33,16 @@
  */
 
 import { allowsCatalogContextOwner, isCodexCatalogEngine } from './contracts/engineProfiles.js'
-import { directMasterSettings, hasDirectMaster } from './gatewayRuntimeSettings.js'
+import { directMasterSettings } from './gatewayRuntimeSettings.js'
 import { connectorSettings } from './settings/containerRuntime.js'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { Value } from '@sinclair/typebox/value'
-import { MODEL_CATALOG_PATH, MODEL_CATALOG_EPOCH_PATH, MODEL_CATALOG_PROJECTION_FORMAT, type BOX_NATIVE_CONTEXT_OWNER, PublicModelEngineSchema } from '@openclaude/protocol'
-import { type MasterRequest, readMasterStream } from './transport/masterRpc.js'
+import { MODEL_CATALOG_PATH, MODEL_CATALOG_EPOCH_PATH, MODEL_CATALOG_PROJECTION_FORMAT, type BOX_NATIVE_CONTEXT_OWNER, PublicModelEngineSchema } from '@openclaude/protocol/portable'
+import { bindCatalogRpc, type CatalogRequest, type CatalogPath, type CatalogRpc } from './transport/catalogRpc.js'
 import { createLogger } from './logger.js'
-import { resolveConnectorEndpoint } from './ocConnectorsClient.js'
 
 const catalogLog = createLogger({ module: 'modelCatalog' })
 
@@ -159,7 +158,7 @@ interface Snapshot {
 
 export interface ModelCatalogClientDeps {
   env?: NodeJS.ProcessEnv
-  fetcher?: MasterRequest
+  fetcher?: CatalogRequest
   now?: () => number
   /** LKG 落盘路径覆盖(测试)。生产 = `$OPENCLAUDE_HOME/model-catalog-lkg.json`。 */
   lkgPath?: string
@@ -214,8 +213,7 @@ export class ModelCatalogClient {
     }
   }
 
-  private readonly env?: NodeJS.ProcessEnv
-  private readonly fetcher?: MasterRequest
+  private readonly rpc: CatalogRpc
   private readonly now: () => number
   private readonly lkgPath: string
   private readonly ttlMs: number
@@ -224,21 +222,9 @@ export class ModelCatalogClient {
   private readonly log: (event: string, fields: Record<string, unknown>) => void
 
   constructor(deps: ModelCatalogClientDeps = {}) {
-    const sourceEnv = deps.env ?? connectorSettings()
-    // A resolved credential pair is pinned. On a miss only, retain the live source.
-    let resolvedEnv = deps.env
-    try {
-      const endpoint = resolveConnectorEndpoint(sourceEnv)
-      resolvedEnv = {
-        OPENCLAUDE_V3_MASTER_BASE_URL: endpoint.masterBaseUrl,
-        OPENCLAUDE_V3_CONTAINER_TOKEN: endpoint.containerToken,
-      }
-    } catch {
-      // Personal/non-container paths intentionally remain unconfigured. The caller
-      // still fails closed through `configured`/ModelCatalogUnavailableError.
-    }
-    this.env = resolvedEnv
-    this.fetcher = deps.fetcher
+    const env = deps.env
+    const sourceEnv = env ?? connectorSettings()
+    this.rpc = bindCatalogRpc(sourceEnv, () => directMasterSettings(env), deps.fetcher?.bind(this))
     this.now = deps.now ?? Date.now
     this.lkgPath = deps.lkgPath ?? defaultLkgPath(sourceEnv)
     this.ttlMs = deps.ttlMs ?? CATALOG_TTL_MS
@@ -252,7 +238,7 @@ export class ModelCatalogClient {
 
   /** 装配就绪?(env 不齐 = 个人版 / 非托管容器 → 调用方走本地既有判定,不经本客户端。) */
   get configured(): boolean {
-    return hasDirectMaster(this.env)
+    return this.rpc.configured
   }
 
   /**
@@ -587,13 +573,11 @@ export class ModelCatalogClient {
     }
   }
 
-  private async getJson(path: string): Promise<unknown> {
-    const { baseUrl, bearer = '' } = directMasterSettings(this.env)
-    const base = (baseUrl ?? '').replace(/\/+$/, '')
+  private async getJson(path: CatalogPath): Promise<unknown> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
-      const res = await readMasterStream(`${base}${path}`, bearer, controller.signal, this.fetcher?.bind(this))
+      const res = await this.rpc.read(path, controller.signal)
       const text = await readBoundedText(res.body, MAX_BODY_BYTES)
       if (res.statusCode !== 200) {
         throw new ModelCatalogUnavailableError(`master returned ${res.statusCode}`)

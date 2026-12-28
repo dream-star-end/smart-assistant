@@ -7,20 +7,11 @@
  * `PoolClient` / `Queryable` and NEVER start an inner transaction.
  */
 
-import type { PoolClient, QueryResult, QueryResultRow } from "pg";
+import type { PoolClient } from "pg";
+import type { AbortedJournalRowRef, JournalQueryable } from "../types/billingOperations.js";
 import { permanentCodexWaiverReason } from "./billingContracts.js";
 
-export interface JournalQueryable {
-  query<T extends QueryResultRow = QueryResultRow>(
-    text: string,
-    values?: unknown[],
-  ): Promise<QueryResult<T>>;
-}
-
-export interface AbortedJournalRowRef {
-  userId: string;
-  requestId: string;
-}
+export type { AbortedJournalRowRef, JournalQueryable } from "../types/billingOperations.js";
 
 /**
  * CAS a dispatch's `inflight` journal rows to permanent no-execution waiver `aborted` inside the

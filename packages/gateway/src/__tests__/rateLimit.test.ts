@@ -12,7 +12,7 @@ describe('direct tape reads do not impose a conversation-length rate ceiling', (
     // OCV5-465: the tape record routes moved to routes/clientSessions.ts; a limiter in
     // either file would count, so check both.
     const source =
-      readFileSync(new URL('../server.ts', import.meta.url), 'utf8') +
+      readFileSync(new URL('../gatewayApplication.ts', import.meta.url), 'utf8') +
       readFileSync(new URL('../routes/clientSessions.ts', import.meta.url), 'utf8')
 
     assert.doesNotMatch(source, /tapeRecordsRateLimiter/)

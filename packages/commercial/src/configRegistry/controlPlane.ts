@@ -1,3 +1,5 @@
+import type { CommercialConfig } from "../config.js";
+import { commercialBootChannel } from "./bootSettings.js";
 import { configRegistry } from "./registry.js";
 
 /**
@@ -26,4 +28,22 @@ export function resolveControlPlaneLeader(
 
 export function isProcessControlPlaneLeader(runtimeChannel: string): boolean {
   return resolveControlPlaneLeader(process.env, runtimeChannel);
+}
+
+/**
+ * The channel and leader decision must be identical before and after the
+ * migration barrier. Bind the module environment only once that barrier has
+ * completed: the registry distinguishes the real process from injected maps
+ * by identity (a copy would silently disable database overrides).
+ */
+export function commercialRegistrationPlan(cfg: CommercialConfig) {
+  const runtimeChannel = commercialBootChannel();
+  const controlPlaneEnabled = isProcessControlPlaneLeader(runtimeChannel);
+  return {
+    runtimeChannel,
+    controlPlaneEnabled,
+    moduleSettings(autoMigrateEffective: boolean) {
+      return { cfg, runtimeChannel, controlPlaneEnabled, autoMigrateEffective, env: process.env };
+    },
+  };
 }

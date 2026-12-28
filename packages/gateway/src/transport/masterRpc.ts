@@ -1,4 +1,4 @@
-import { TURN_LEASE_RENEW_PATH } from '@openclaude/protocol'
+import { TURN_LEASE_RENEW_PATH } from '@openclaude/protocol/portable'
 import { request } from 'undici'
 
 export type MasterRequest = typeof request

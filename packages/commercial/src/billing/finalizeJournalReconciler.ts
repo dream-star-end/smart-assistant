@@ -34,6 +34,7 @@
  * ('inflight','finalizing')` 保证幂等(蓝绿重叠 / 与真实 finalize 并发时二次执行 no-op)。
  */
 
+import type { Pool } from 'pg'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { query } from '../db/queries.js'
 import {
@@ -47,16 +48,22 @@ import {
 import { transitionProductFrictionEventIfPresent } from '../db/productFrictionWrites.js'
 import { safeEnqueueAlert } from '../db/alertEnqueue.js'
 import { EVENTS } from '../types/alertEvents.js'
+import {
+  dispatchJournal,
+  GATEWAY_EXITED_AT_CTX_KEY,
+  GATEWAY_EXIT_REASON_CTX_KEY,
+} from '../types/billingOperations.js'
+import {
+  abortNeverExecutedJournalForDispatchInTx,
+  abortSessionDeletedJournalForDispatchInTx,
+} from './requestFinalizeJournal.js'
 
 export {
   DEFAULT_TERMINAL_NO_BILLING_GRACE_MS,
   reconcileDrainedCodexJournal,
   type DrainedCodexJournalOutcome,
 } from './finalizeTerminalNoBilling.js'
-export {
-  abortNeverExecutedJournalForDispatchInTx,
-  abortSessionDeletedJournalForDispatchInTx,
-} from './requestFinalizeJournal.js'
+export { abortNeverExecutedJournalForDispatchInTx, abortSessionDeletedJournalForDispatchInTx }
 
 const _lim = createLimitRegistry()
 const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.billing_finalize_reconciler', tier, unit, rationale, onHit, owner: 'commercial-billing', value }); return _lim.resolve(id) }
@@ -88,13 +95,7 @@ export const DEFAULT_GC_INTERVAL_MS = 3_600_000 // GC 比 reconcile 稀疏
 export const DEFAULT_GC_LIMIT = reg('commercial.billing_finalize_reconciler.default_gc_limit', 5_000, 'rows', 'Batch deletion cap per finalize journal GC tick to bound lock duration', 'L2_budget', 'truncate_with_ref') // 单次 GC 批量上限,避免一刀大删
 /** stuck 阈值上限 24h:防 env 写 1e100 之类(指数记法 / 丢精度会把 $1::bigint 打挂)。 */
 export const MAX_STUCK_THRESHOLD_MS = reg('commercial.billing_finalize_reconciler.max_stuck_threshold_ms', 86_400_000, 'ms', 'Maximum stuck threshold ceiling safe for Postgres bigint query parameters')
-/**
- * journal.ctx 键:承载该行的 gateway 进程在该时刻退出(优雅停机或即将被杀)。
- * 这不是「turn 已死」——引擎可能仍在容器里跑。重启后的对账用它走秒~分钟级快路径,
- * 仍必须先看容器/租约,绝不能单凭此键 abort 一轮还在跑的 accepted turn。
- */
-export const GATEWAY_EXITED_AT_CTX_KEY = 'gatewayExitedAt'
-export const GATEWAY_EXIT_REASON_CTX_KEY = 'gatewayExitReason'
+export { GATEWAY_EXITED_AT_CTX_KEY, GATEWAY_EXIT_REASON_CTX_KEY }
 
 /**
  * durable `finalizing` 老化告警阈值(二级检测,2026-07-17 batch G)。
@@ -185,6 +186,22 @@ export async function clearGatewayShutdownEvidenceByDispatchIds(
     [ids, GATEWAY_EXITED_AT_CTX_KEY, GATEWAY_EXIT_REASON_CTX_KEY],
   )
   return res.rowCount ?? res.rows.length
+}
+
+const dispatchOperations = {
+  abortNeverExecutedInTx: abortNeverExecutedJournalForDispatchInTx,
+  abortSessionDeletedInTx: abortSessionDeletedJournalForDispatchInTx,
+  markShutdown: () => markGatewayShutdownEvidence({ reason: 'process_shutdown' }),
+  clearShutdown(pool: Pool, dispatchId: string) {
+    return clearGatewayShutdownEvidenceByDispatchIds([dispatchId], async (sql, params) => {
+      const res = await pool.query<{ request_id: string }>(sql, params ?? [])
+      return { rows: res.rows, rowCount: res.rowCount }
+    })
+  },
+}
+
+export function installDispatchJournal(): void {
+  dispatchJournal.install(dispatchOperations)
 }
 
 /**

@@ -750,7 +750,9 @@
       "title": "多推理引擎适配、常驻进程与流式解析",
       "modules": [
         "gateway-engines",
+        "gateway-box-plans",
         "gateway-box-resources",
+        "gateway-box-launch",
         "gateway-box-bundle",
         "native-turn-wire-records",
         "gateway-terminal-process",
@@ -975,7 +977,9 @@
       "id": "gate-taskboard-workflow",
       "title": "任务看板工单状态机、流水线与巡检执行",
       "modules": [
-        "gateway-taskboard"
+        "gateway-taskboard",
+        "gateway-taskboard-policy",
+        "gateway-project-persistence"
       ],
       "journey": "用户或 Agent 通过任务看板 HTTP 接口或 oc-task 创建/移动工单、发表评论与触发流水线 → guardrails、entryCondition 与 taskboard/db 校验状态流转与准入条件，驱动运行快照与巡检 → 看板列状态、成本统计与活动日志实时落库并通知相关方",
       "expect": "工单流转严格遵守 4 列状态机与护栏规则，支持项目归属、运行控制、成本汇总与定时巡检自愈",
@@ -1299,7 +1303,7 @@
       "modules": [
         "adapters-gemini",
         "adapters-openai",
-        "platform-embedding"
+        "adapters-openai-moderation"
       ],
       "journey": "非对话辅助任务（记忆/技能向量化、多模态索引、发布内容安全预检）请求平台密钥或审核接口 → geminiPlatformKey 严守 platform-gemini 专属池隔离，openAiPlatformKey/platformSkillEmbedding 与 omniModeration 执行预检与向量生成 → 返回硬命中审核分类或向量结果且密钥永不入日志",
       "expect": "专属平台密钥池配置后严格隔离不回退主对话池，omni-moderation 命中高危分类及时拦截且上游不可用时安全降级为 miss 交由既有审核器兜底",
@@ -1412,7 +1416,9 @@
         "gateway-transport-integrity",
         "gateway-listener-wire",
         "gateway-session-credentials",
-        "gateway-bridge-request"
+        "gateway-bridge-request",
+        "gateway-embedded-entry",
+        "gateway-worker-entry"
       ],
       "journey": "网关进程启动或收到停机信号 → gatewayBind 与 gatewayLifecycle 组装 server、gatewayPorts、eventBus、logger、metrics 与 runLog → 绑定安全监听地址暴露健康探针，停机时按序排空活跃子进程组与迟到委派",
       "expect": "监听地址绑定符合安全约束、核心事件总线与结构化日志协同工作、进程退出时彻底回收子进程组不留僵尸进程",
@@ -1480,12 +1486,12 @@
       "modules": [
         "storage",
         "embedding-http",
-        "storage-paths",
         "storage-process-settings",
         "storage-provider-http",
         "storage-marketplace-http",
         "storage-sync-binding",
         "storage-session-read",
+        "storage-project-board-schema",
         "storage-private-records",
         "storage-session-file"
       ],
@@ -1523,7 +1529,8 @@
         "protocol",
         "plugin-sdk",
         "node-log-timing",
-        "protocol-node-assertions"
+        "protocol-node-assertions",
+        "protocol-live-units-input"
       ],
       "journey": "Gateway、商业版服务端、客户端与第三方渠道插件共同依赖 kernel（错误/脱敏/追踪/限额注册表）、protocol（帧 Schema、HTTP/OCP/exec-env/remotePool/storage-seam 契约）与 plugin-sdk（Channel/Provider/Automation/Capability 接口）→ 跨端消息编解码、敏感信息脱敏与插件契约保持单一权威口径",
       "expect": "协议帧与契约 Schema 保持向后兼容，敏感字段统一脱敏不外泄，插件 SDK 稳定支撑渠道与能力扩展而无协议漂移",
@@ -2216,6 +2223,7 @@
       "modules": [
         "commercial-bootstrap",
         "commercial-flavor",
+        "commercial-flavor-host",
         "platform-config",
         "platform-instance-directories"
       ],

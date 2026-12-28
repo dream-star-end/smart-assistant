@@ -1,6 +1,5 @@
 import { preheatRequiresRoute } from './contracts/enginePreheat.js'
 import { gatewayBridgeIp, dispatchSweepPeriod, isEngineLocalTurnExempt } from './gatewayRuntimeSettings.js'
-import { createGatewayCron, bindCronOffice, bindScheduledTaskBridge, patrolDelivery, patrolExecution } from './cronGatewayDelivery.js'
 import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
 /**
  * Gateway lifecycle: start-up, shutdown, boot auto-resume, turn-dispatch inbox recovery, notifier and scheduler ticks
@@ -19,13 +18,8 @@ import { resolveGatewayListen } from './gatewayBind.js'
 import { type AgentDef, paths, healConfigModelPointers, readAgentsConfig, readConfig, turnDispatchInboxStats } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from '@openclaude/protocol'
 import { WebSocketServer } from 'ws'
-import { connectTurnJournal, releaseTurnJournal, startTurnObservers, _recoverTurnDispatchInbox } from './turnGatewayLifecycle.js'
-import { reconcileDelegateBootState, recoverInterruptedDelegates, ensureEngineNotifier, _armNotifyRetryScheduler } from './delegateGatewayLifecycle.js'
-export { reconcileDelegateBootState, _recoverTurnDispatchInbox, _armNotifyRetryScheduler }
 import { isTaskboardEnabled } from './taskboard/feature.js'
 import { wsPayloadSettings } from './settings/sessionPolicy.js'
-import { isDelegateSmEnabled } from './gatewayRuntimeSettings.js'
-import type { DefaultEngineNotifier } from './engineNotifier.js'
 import { eventBus } from './eventBus.js'
 import { buildSessionCrashNotice } from './contracts/sessionCrashNotice.js'
 import { outboundRingSizeBytes } from './metrics.js'
@@ -35,7 +29,31 @@ import { localExecutionRejectCode } from './contracts/executionRejection.js'
 import { PENDING_PERMISSION_SWEEP_MS } from './gatewayTypes.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
+// Only the application's private/protected fields prevent structural
+// assignability. This projection is an identity (not a proxy): callbacks,
+// receiver checks, and the original promises must all see the same owner.
+type PrivateHost =
+  | GatewayLifecycleHost
+  | import('./turnHost.js').TurnHandlerHost
+  | import('./turnHost.js').DecisionOwner
+  | import('./turnHost.js').SkillWorkOwner
+  | import('./delegateRuntime.js').DelegateRuntimeHost
+  | import('./delegateGatewayWork.js').DelegationOwner
+  | import('./agentHandlers.js').AgentHandlersHost
+  | import('./channelHandlers.js').ChannelHandlersHost
+  | import('./cronTaskWebhook.js').CronTaskWebhookHost
+  | import('./gatewayHttp.js').GatewayHttpHost
+  | import('./httpMiscHandlers.js').HttpMiscHandlersHost
+  | import('./wsConnection.js').WsConnectionHost
+
+export function gatewayHostView<T extends PrivateHost>(owner: import('./gatewayApplication.js').Gateway): T {
+  return owner as unknown as T
+}
+
 export interface GatewayLifecycleHost {
+  readonly turnLifecycle: ReturnType<typeof import('./turnHost.js').bindTurnLifecycle>
+  readonly delegatedWork: Pick<ReturnType<typeof import('./delegateGatewayWork.js').bindDelegatedWork>, 'recoverAtBoot'>
+  startScheduling(config: Gateway['deps']['config']): ReturnType<typeof import('./cronTaskWebhook.js').startGatewayScheduling>
   readonly _localExecution: Gateway['_localExecution']
   readonly catalogUpdates: Pick<ModelCatalogClient, 'configured' | 'onCatalogUpdated' | 'getView'>
   readonly boardAutomation: ReturnType<typeof import('./taskboard/hostBindings.js').bindBoardAutomation>
@@ -200,8 +218,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   }
 
   try {
-    await reconcileDelegateBootState(this)
-    const summary = await recoverInterruptedDelegates.call(this)
+    const summary = await this.delegatedWork.recoverAtBoot()
     if (summary.recovered > 0 || summary.retained > 0 || summary.malformed > 0) {
       this.log.info('send_to_agent intent recovery', summary)
     }
@@ -225,7 +242,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
     }
   }
   // Gate new ingress on the initial durable-inbox recovery, not observer startup.
-  await connectTurnJournal.call(this)
+  await this.turnLifecycle.connect()
 
   // OCV5-825: Non-blocking background `.tmp-*` orphan cleanup using fs/promises
   // so directory walks never block `httpServer.listen()` or event-loop readiness.
@@ -373,22 +390,14 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   })
 
   // Start cron scheduler for reflection jobs (L3)
-  this.cron = createGatewayCron.call(this, config)
-  this.cron.setProjectPorts(this.cronProjectPorts())
-  this.cron.lastActiveChannel = this.lastActiveChannel
-  this.cron.getRegisteredDeliverChannels = () => this.channels.keys()
-  const { office: officeBinding, rankReady } = bindCronOffice.call(this, this.cron)
-  this.cron.start().catch((err) => this.log.error('cron start failed', undefined, err))
-  if (isDelegateSmEnabled()) {
-    this.cron.delegateJobs = this._ensureDelegateJobStore()
-  }
-
-  startTurnObservers.call(this)
+  const scheduling = this.startScheduling(config)
+  const { office: officeBinding, rankReady } = scheduling
+  this.turnLifecycle.observe()
 
   // Start rate limiter cleanup
   this.rateLimiter.startCleanup()
 
-  bindScheduledTaskBridge.call(this)
+  scheduling.bindTaskBridge()
 
   // Start webhook router
   this.webhookRouter = new WebhookRouter()
@@ -518,10 +527,10 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
     const { PatrolEngine, TaskboardNotifier, setPatrolExecutionHandler } = this.boardAutomation
     // Taskboard 统一巡检 tick:一个 60s 定时器扫全部 stage,不按 stage 建 cron job。
     // 通知复用 onDeliver 瀑布(微信接管则不再推站内信);熔断 warning 走 createInboxMessage。
-    const taskboardNotify = new TaskboardNotifier(patrolDelivery.call(this))
+    const taskboardNotify = new TaskboardNotifier(scheduling.patrolDelivery())
     this._taskboardPatrol = new PatrolEngine({
       rankReady,
-      ...patrolExecution.call(this),
+      ...scheduling.patrolExecution(),
       notify: taskboardNotify,
       onAlert: (alert) => {
         this.log.warn('taskboard guardrail', {
@@ -854,7 +863,7 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
   // retry-on-next-boot. Now safe to disable the write path.
   // Codex R2 BLOCK-2 — kept the kill-switch out of stage 2 and put it
   // here after sessions are fully drained.
-  await releaseTurnJournal.call(this)
+  await this.turnLifecycle.release()
 
   // ── Stage 5: force-close remaining sockets ──
   // WS: terminate remaining clients so `wss.close()` callback fires promptly.
@@ -862,7 +871,7 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
   //       that would otherwise block the Stage 1 `close()` callback.
   if (this.httpServer) {
     try {
-      const closeAll = (this.httpServer as any).closeAllConnections
+      const closeAll = this.httpServer.closeAllConnections
       if (typeof closeAll === 'function') closeAll.call(this.httpServer)
     } catch (err) {
       this.log.warn('closeAllConnections error', undefined, err)
@@ -1031,12 +1040,6 @@ export async function _runTurnDispatchRecoverySweep(
   } finally {
     this._turnDispatchRecoveryInFlight = false
   }
-}
-
-export function _ensureEngineNotifier(
-  this: GatewayLifecycleHost,
-): DefaultEngineNotifier | undefined {
-  return ensureEngineNotifier.call(this)
 }
 
 /** Check schedule-triggered tasks and fire if cron matches */

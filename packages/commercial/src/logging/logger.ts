@@ -28,7 +28,7 @@ import {
   parseLogLevel,
   registerLevelRef,
 } from "@openclaude/kernel";
-import { measureLogWrite } from "@openclaude/protocol";
+import { measureLogWrite } from "@openclaude/protocol/portable";
 
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
 

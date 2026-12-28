@@ -64,7 +64,7 @@ import {
   isRegisteredAssistantOrchestrator,
   memoryInstructionsFingerprint,
 } from './promptSlots.js'
-import type { PromptRuntime } from './engine/launchPrompt.js'
+import { createLaunchPrompts, type PromptRuntime } from './engine/launchPrompt.js'
 import { probeEnvFacts } from './promptEnvProbe.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { buildCcbSessionSettings } from './engine/runner/spawnEnvBuilder.js'
@@ -88,6 +88,11 @@ export const learningPromptRuntime: PromptRuntime & { recordContextEvalEvent: ty
   memoryInstructionsFingerprint,
   recordContextEvalEvent,
 }
+
+// Native launches select the same prompt and snapshot writer without importing
+// a CCB runner or initializing its process-specific transport and test hooks.
+export const launchPrompts = createLaunchPrompts(learningPromptRuntime)
+export { recordContextEvalEvent }
 
 export function touchSessionPromptIfDue(sessionKey: string, previous: number, now: number): number {
   if (now - previous < PROMPT_FREEZE_TOUCH_MS) return previous

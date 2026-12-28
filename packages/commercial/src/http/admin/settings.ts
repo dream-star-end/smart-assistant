@@ -25,7 +25,9 @@ import {
 import { invalidateRuntimeFlagsCache } from "../../admin/runtimeFlags.js";
 import { applyLogLevelSetting, type LogLevelSetting } from "../../logging/logLevelSync.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
-import { listAutoDreamModelOptions } from "../../billing/autoDreamModels.js";
+import { installAutoDreamSelection, listAutoDreamModelOptions } from "../../billing/autoDreamModels.js";
+
+installAutoDreamSelection();
 
 function serializeSetting(
   row: SystemSettingRow<string>,

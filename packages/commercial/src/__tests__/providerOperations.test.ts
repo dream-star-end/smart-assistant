@@ -10,6 +10,7 @@ import {
 import { withActiveGrokVisionToken } from '../account-pool/grokOAuth.js'
 import { RefreshError, shouldRefresh } from '../account-pool/refresh.js'
 import { installMasterProviderOperations } from '../bootstrap/providerOperations.js'
+import { selectGeminiPlatformKey } from '../gemini/geminiPlatformKey.js'
 import { miniMaxWallet } from '../minimax/mediaBilling.js'
 import { selectOpenAiPlatformKey } from '../openai/openAiPlatformKey.js'
 import { RefreshError as WireRefreshError, shouldRefresh as wireShouldRefresh } from '../types/accountRefresh.js'
@@ -17,13 +18,19 @@ import { requireApiKeySelection } from '../types/platformApiKeys.js'
 import { officialReaderCatalog, reviewVisionAccount } from '../types/providerUse.js'
 
 test('an isolated key-pool snapshot retains disabled ownership without installing master operations', async () => {
-  installApiKeyPoolSnapshotForTests([{ service: 'platform-openai', status: 'disabled', id: 'off' }])
+  installApiKeyPoolSnapshotForTests([
+    { service: 'platform-openai', status: 'disabled', id: 'off' },
+    { service: 'platform-gemini', status: 'disabled', id: 'gem-off' },
+  ])
   try {
     const selection = requireApiKeySelection()
     assert.equal(selection.shouldQuery, apiKeyPoolShouldQuery)
     assert.equal(selection.hasMembers, apiKeyPoolHasMembers)
     assert.equal(await selectOpenAiPlatformKey('disabled-isolated', {
       env: { OPENAI_API_KEY: 'unused-test-fallback' },
+    }), null)
+    assert.equal(await selectGeminiPlatformKey('disabled-isolated', {
+      env: { GEMINI_API_KEY: 'unused-test-fallback' },
     }), null)
     assert.throws(() => miniMaxWallet.get(), /MINIMAX_MEDIA_WALLET_UNCONFIGURED/)
     assert.throws(() => reviewVisionAccount.get(), /REVIEW_VISION_ACCOUNT_UNCONFIGURED/)

@@ -13,14 +13,20 @@ const storageSrc = join(
 )
 
 /**
- * Aggregates `storage/src/sessionsDb*.ts` plus any submodules split into `storage/src/sessions/**\/*.ts`
- * (safely ignoring `sessions` when the directory does not exist yet).
+ * Keep the concrete SQLite adapters and their shared project/sidebar rules in
+ * the same source view. The adapters re-export these functions; a re-export
+ * alone cannot establish the implementation used by parity checks.
  */
 export function readSqliteSessionsSource(): string {
   return readAggregatedSource({
     baseDir: storageSrc,
-    requiredEntryFiles: ['sessionsDb.ts'],
-    optionalEntryFiles: ['sessionsDbProjects.ts', 'sessionsDbSidebar.ts'],
+    requiredEntryFiles: [
+      'sessionsDb.ts',
+      'sessionsDbProjects.ts',
+      'sessionsDbSidebar.ts',
+      'sessionProjectRules.ts',
+      'sessionSidebarRules.ts',
+    ],
     scanDirs: ['sessions'],
   })
 }

@@ -41,8 +41,10 @@ import {
 
 import { getProject } from './taskboard/db/projects.js'
 import { postCronOriginInject, readV3CronOriginInjectConfig } from './v3CronOriginInject.js'
+import type { GatewayLifecycleHost } from './gatewayLifecycle.js'
+import { createGatewayCron, bindCronOffice, bindScheduledTaskBridge, patrolDelivery, patrolExecution } from './cronGatewayDelivery.js'
 import { getTaskboardDb } from './taskboard/db/index.js'
-import { isDelegateDurableEffective, isDelegateNotifierEffective } from './gatewayRuntimeSettings.js'
+import { isDelegateDurableEffective, isDelegateNotifierEffective, isDelegateSmEnabled } from './gatewayRuntimeSettings.js'
 import { DefaultEngineNotifier } from './engineNotifier.js'
 import type { DelegateJobStore } from './delegateJobs.js'
 import { formatJobTerminalMarkdown } from './terminalMarkdown.js'
@@ -62,6 +64,32 @@ export interface CronTaskWebhookHost extends Pick<Gateway,
   | 'readBody' | 'sendError' | 'sendJson' | 'sessions' | 'stampCronProject' | 'webhookRouter'
 > {
   deps: Gateway['deps']
+}
+
+/** Bind scheduling and HTTP operations to one scheduler and office. Patrol
+ * dependencies stay lazy so disabled containers never start board work. */
+export function startGatewayScheduling(
+  host: GatewayLifecycleHost,
+  config: GatewayLifecycleHost['deps']['config'],
+): ReturnType<typeof bindCronOffice> & {
+  bindTaskBridge: () => void
+  patrolDelivery: () => ReturnType<typeof patrolDelivery>
+  patrolExecution: () => ReturnType<typeof patrolExecution>
+} {
+  const scheduler = createGatewayCron.call(host, config)
+  host.cron = scheduler
+  scheduler.setProjectPorts(host.cronProjectPorts())
+  scheduler.lastActiveChannel = host.lastActiveChannel
+  scheduler.getRegisteredDeliverChannels = () => host.channels.keys()
+  const { office, rankReady } = bindCronOffice.call(host, scheduler)
+  scheduler.start().catch((err) => host.log.error('cron start failed', undefined, err))
+  if (isDelegateSmEnabled()) scheduler.delegateJobs = host._ensureDelegateJobStore()
+  return {
+    office, rankReady,
+    bindTaskBridge: bindScheduledTaskBridge.bind(host),
+    patrolDelivery: patrolDelivery.bind(host),
+    patrolExecution: patrolExecution.bind(host),
+  }
 }
 
 export function restoreCronOccurrenceLinks(store: DelegateJobStore, log: CronTaskWebhookHost['log']): void {

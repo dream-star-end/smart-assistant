@@ -30,12 +30,8 @@ import { CODEX_TOKEN_REFRESH_PATH, DEFAULT_CODEX_ENGINE_MODEL, GROK_VISION_PATH 
 import { paths } from '@openclaude/storage/paths'
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.mcp_vision', tier, unit, rationale, onHit, owner: 'gateway-vision', value }), _lim.resolve(id))
 import { classifyRunError } from './execEnv/errorClassify.js'
-import {
-  LOCAL_CATALOG_HEADER,
-  getLocalCatalogToken,
-  getModelCatalogClient,
-  triggerLocalCatalogRefreshOnConfigChanged,
-} from './modelCatalogClient.js'
+import { LOCAL_CATALOG_HEADER } from './contracts/engineCatalogHeaders.js'
+import { visionCatalog } from './localCatalogInputs.js'
 import { resolveConnectorEndpoint } from './transport/connectorEndpoint.js'
 
 const DEFAULT_MODEL = DEFAULT_CODEX_ENGINE_MODEL
@@ -765,7 +761,7 @@ async function runMinimaxVision(
     // MODEL_AUTHORITY_INVALID 拒的根因(2026-07-16 巡检)。
     let catalogToken: string
     try {
-      catalogToken = await getLocalCatalogToken()
+      catalogToken = await visionCatalog.getToken()
     } catch (err) {
       throw new Error(
         `minimax vision backend unavailable: model catalog token unavailable (${
@@ -816,7 +812,7 @@ async function runMinimaxVision(
           classifyRunError(detail).code === 'model_config_changed_retry_turn' ||
           (resp.status === 409 && detail.includes('MODEL_CONFIG_CHANGED_RETRY_TURN'))
         ) {
-          triggerLocalCatalogRefreshOnConfigChanged('minimax_vision_http_409')
+          visionCatalog.onConfigChanged()
         }
         throw new Error(`minimax vision upstream ${resp.status}${detail ? `: ${detail}` : ''}`)
       }
@@ -863,18 +859,8 @@ function parseErrorCode(raw: string): string | null {
 
 async function pickFlagshipStaticVisionModel(): Promise<string> {
   try {
-    const client = getModelCatalogClient()
-    if (client.configured) {
-      const view = await client.getView()
-      for (const candidate of FLAGSHIP_STATIC_VISION_MODELS) {
-        const canonical = view.canonicalize(candidate)
-        if (!view.isRoutable(canonical)) continue
-        const resolved = view.resolve(canonical)
-        if (resolved?.supportsVision === true && resolved.available !== false) {
-          return canonical
-        }
-      }
-    }
+    const selected = await visionCatalog.select(FLAGSHIP_STATIC_VISION_MODELS)
+    if (selected !== null) return selected
   } catch {
     // Fall back to the canonical flagship static vision model; /v1/messages still enforces catalog authority.
   }

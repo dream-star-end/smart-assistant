@@ -40,3 +40,14 @@ export function resolveDefaultHarborArtifactDir(
 export function initialCommercialLogLevel(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return env.LOG_LEVEL
 }
+
+/** Limit ambient reads to the identity proof. Caller-supplied signals remain authoritative. */
+export function hostFlavorInputs(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return {
+    OC_SELFHOST_ENGINE_LOCAL_TURNS: env.OC_SELFHOST_ENGINE_LOCAL_TURNS,
+    SELFHOST_CURSOR_EGRESS: env.SELFHOST_CURSOR_EGRESS,
+    OC_SELFHOST_CURSOR_EGRESS: env.OC_SELFHOST_CURSOR_EGRESS,
+    PGOPTIONS: env.PGOPTIONS,
+    DATABASE_URL: env.DATABASE_URL,
+  }
+}

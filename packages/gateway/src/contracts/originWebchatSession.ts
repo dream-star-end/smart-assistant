@@ -1,5 +1,5 @@
 // Shared by assistant and scheduler. No delivery or dispatch imports.
-import { parseSessionKey } from '@openclaude/protocol'
+import { parseSessionKey } from '@openclaude/protocol/sessionKey'
 
 export type OriginWebchatSession = {
   sessionKey: string

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import type { Pool } from 'pg'
+import { installDispatchJournal } from '../billing/finalizeJournalReconciler.js'
 import { PERMANENT_CODEX_WAIVER_PREFIX } from '../billing/codexFinalizer.js'
 import { permanentCodexWaiverReason } from '../billing/codexFinalizer.js'
 import { isProducerFenced, resetProducerFenceForTests } from '../db/liveTurnFrames.js'
@@ -33,6 +34,8 @@ import {
 import { markOpenDispatchShutdownEvidence } from '../dispatch/turnDispatchStore.js'
 import { emitClosedVisibleOrphanSideEffects } from '../dispatch/visibleFallbackProjection.js'
 import { createLogger } from '../logging/logger.js'
+
+installDispatchJournal()
 
 /** OCV5-567: capture the reconciler's transition log lines. */
 function captureLog() {

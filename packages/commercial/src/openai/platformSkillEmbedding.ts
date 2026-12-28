@@ -1,4 +1,4 @@
-import { directEgressDispatcher } from "../http/proxy/upstreamDirectEgress.js";
+import { directEgressDispatcher } from "../transport/directEgress.js";
 import { getSkillEmbeddingProvider, skillEmbeddingBackendId, type EmbeddingProviderConfig, skillEmbeddingConfigFromEnv } from "@openclaude/storage";
 
 import { selectGeminiPlatformKey } from "../gemini/geminiPlatformKey.js";

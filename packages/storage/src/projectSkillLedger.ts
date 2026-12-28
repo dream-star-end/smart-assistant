@@ -9,25 +9,13 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import Database from 'better-sqlite3'
-import type { SqlDb } from './projectMemoryLedger.js'
+import { ensureProjectSkillLedger, type SqlDb } from './projectBoardSchema.js'
 import { paths } from './paths.js'
 
 const BOARD_PROJECT_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export const PROJECT_SKILL_LEDGER_DDL = `
-CREATE TABLE IF NOT EXISTS tb_project_skill (
-  project_id TEXT NOT NULL,
-  name TEXT NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1,
-  files_json TEXT NOT NULL,
-  tree_sha256 TEXT NOT NULL,
-  active INTEGER NOT NULL DEFAULT 1,
-  actor TEXT NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (project_id, name)
-);
-`
+export { PROJECT_SKILL_LEDGER_DDL, ensureProjectSkillLedger } from './projectBoardSchema.js'
 
 export interface SkillTreeFile {
   relativePath: string
@@ -49,10 +37,6 @@ function assertBoardId(id: string): string {
   const trimmed = id.trim().toLowerCase()
   if (!BOARD_PROJECT_ID_RE.test(trimmed)) throw new Error(`invalid boardProjectId: ${id}`)
   return trimmed
-}
-
-export function ensureProjectSkillLedger(db: SqlDb): void {
-  db.exec(PROJECT_SKILL_LEDGER_DDL)
 }
 
 export function hashSkillTree(

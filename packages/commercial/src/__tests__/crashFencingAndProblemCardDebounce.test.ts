@@ -13,6 +13,7 @@ import { afterEach, describe, test } from "node:test";
 import type { Pool, PoolClient } from "pg";
 import { WebSocket } from "ws";
 import type { MessageLike } from "@openclaude/storage";
+import { installDispatchJournal } from "../billing/finalizeJournalReconciler.js";
 import { resetPool, setPoolOverride } from "../db/index.js";
 import type { QueryRunner } from "../db/queries.js";
 import type { PgSessionsDeps } from "../db/sessions/deps.js";
@@ -58,6 +59,8 @@ import {
   recordOrDebounceRemoteNativeErrorFrame,
   sendErrorFrame,
 } from "../ws/userErrorFrames.js";
+
+installDispatchJournal();
 
 afterEach(() => {
   _resetContainerStopFenceForTest();

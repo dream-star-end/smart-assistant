@@ -38,7 +38,7 @@ import { resolveHostStaticProviderEnv } from './engine/hostStaticProviderEnv.js'
 import type { ServiceTier, StaticProviderKeys } from '@openclaude/protocol'
 import { AUTHORITY_HEADER, LOCAL_CATALOG_HEADER, TURN_LEASE_HEADER } from './contracts/engineCatalogHeaders.js'
 import { ModelCatalogUnavailableError } from './contracts/executionRejection.js'
-import { getModelCatalogClient } from './modelCatalogClient.js'
+import { launchCatalog, pricingCatalog } from './localCatalogInputs.js'
 import { createTurnPricing } from './engine/turnPricing.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
@@ -50,7 +50,7 @@ import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestrato
 
 // Both launch admission and the in-flight budget must read the same live
 // catalog. Keep the getter lazy across catalog replacements and test resets.
-export const turnPricing = createTurnPricing(getModelCatalogClient)
+export const turnPricing = createTurnPricing(pricingCatalog)
 
 // Pi intentionally inherits the host env (including the configured CLI runtime)
 // without CCB-specific proxy rewriting. Only the child sees the resulting env.
@@ -606,7 +606,7 @@ export async function resolveTurnRuntime(
     return { headers, descriptor: authority.executionDescriptor }
   }
   if (env[REQUIRE_AUTHORITY_ENV] !== '1') return {}
-  const client = getModelCatalogClient()
+  const client = launchCatalog()
   // flag 已开却没装配 catalog = 半开拓扑。此时写空串会让本地 turn 不带任何票据
   // 进入 egress；宁可本地拒绝，也不能把“非托管”当成授权旁路。
   if (!client.configured) {
@@ -653,7 +653,7 @@ export async function assertCcbAdvisorCatalogLock(input: {
   if (!lock || lock.engine !== 'ccb' || lock.profileVersion !== CCB_ADVISOR_PROFILE_VERSION) {
     throw new AdvisorExecutionLockError('ccb advisor requires a frozen model/provider/profile lock')
   }
-  const client = getModelCatalogClient()
+  const client = launchCatalog()
   if (!client.configured) {
     throw new AdvisorExecutionLockError('ccb advisor catalog ticket unavailable')
   }

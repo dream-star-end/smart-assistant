@@ -29,7 +29,14 @@ import {
 } from './catalog.js'
 import { StudioVoiceSearchEngine } from './search.js'
 
-export * from './catalog.js'
+export {
+  type StudioVoiceChannel, type StudioVoiceChannelFilter, type StudioVoiceSource,
+  type StudioVoiceGender, type StudioVoiceItem, type StudioVoicesResponse,
+  type GeminiTtsVoice, type OpenAiTtsVoice, type EdgeTtsVoice,
+  STUDIO_VOICE_CHANNELS, GEMINI_VOICE_CATALOG, OPENAI_VOICE_CATALOG, EDGE_VOICE_CATALOG,
+  matchCanonicalVoice, inferMiniMaxLanguage, inferMiniMaxGender,
+  mapMiniMaxSystemVoice, mapMiniMaxOwnedVoice, buildBuiltinChannelVoices,
+} from './catalog.js'
 export { StudioVoiceSearchEngine, computeLexicalScore, voiceEmbedText } from './search.js'
 
 const _voiceApiLimits = createLimitRegistry()

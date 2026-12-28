@@ -1,11 +1,28 @@
 /** Pure exec framing for the box-resident Claude bridge.
  * This file must stay free of gateway, credential, and protocol imports.
  * The bridge is spawned as plain node and cannot load that graph. */
+import {
+  BOX_CC_HOME,
+  BOX_CC_REAP_FUNCTION,
+  type BoxCcLaunchTarget,
+  boxCcLaunchEnvironment,
+  boxCcLaunchFrame,
+  boxCcProcessEnvironment,
+} from './boxCcLaunch.js'
+import { boxClaudeFlags } from './boxClaudeFlags.js'
+import type { BoxCcExecRequest, ExecFrame } from './boxExecWire.js'
+
+export { BOX_CC_HOME, BOX_CC_LAUNCH_SCRIPT, BOX_CC_REAP_FUNCTION } from './boxCcLaunch.js'
+export { boxReadOnlyClaudeArgs } from './boxClaudeFlags.js'
+export {
+  type BoxCcExecRequest,
+  type ExecFrame,
+  encodeExecRequest,
+  parseExecFramesStrict,
+} from './boxExecWire.js'
+
 export const BOX_CC_REMOTE_CLAUDE = '/home/box/.local/bin/claude'
 export const BOX_CC_CWD = '/workspace'
-export const BOX_CC_HOME = '/home/box'
-
-const SAFE_FLAG = new Set(['--model', '--resume', '--permission-mode'])
 
 const BOX_OFFICIAL_MODELS: Record<string, string> = {
   'box-claude-opus-5-5': 'claude-opus-5-5',
@@ -21,7 +38,8 @@ export function boxOfficialClaudeModel(model: string | undefined): string | unde
   if (!model) return undefined
   const exact = BOX_OFFICIAL_MODELS[model]
   if (exact) return exact
-  if (model.startsWith('cursor-opus-') || model.startsWith('cursor-fable-')) return 'claude-opus-5-5'
+  if (model.startsWith('cursor-opus-') || model.startsWith('cursor-fable-'))
+    return 'claude-opus-5-5'
   if (model.startsWith('cursor-sonnet-')) return 'claude-sonnet-5'
   if (model === 'cursor-haiku-4.5' || model.startsWith('cursor-haiku-')) return 'claude-haiku-4-5'
   return undefined
@@ -52,17 +70,6 @@ export function isBoxInteractiveCatalogModel(model: string | undefined): boolean
   return isBoxClaudeCatalogModel(model) || isBoxGptWebCatalogModel(model)
 }
 
-/** Container MCP files cannot be used on the Box. Preserve the exact
- * gateway-authored no-write builtin policy and close ambient remote MCPs. */
-export function boxReadOnlyClaudeArgs(argv: readonly string[]): string[] {
-  const index = argv.indexOf('--tools')
-  if (index < 0) return []
-  if (argv[index + 1] !== 'Read,Glob,Grep' || !argv.includes('--strict-mcp-config')) {
-    throw new Error('BOX_ADVISOR_READ_ONLY_POLICY_INVALID')
-  }
-  return ['--tools', 'Read,Glob,Grep', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
-}
-
 /** Official stream-json argv that is safe to run inside the box.
  * Container paths (--add-dir, --settings, --mcp-config, prompt files) are dropped. */
 export function remoteClaudeArgs(argv: readonly string[]): string[] {
@@ -75,78 +82,8 @@ export function remoteClaudeArgs(argv: readonly string[]): string[] {
     '--permission-prompt-tool',
     'stdio',
   ]
-  for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i]
-    if (!flag || !SAFE_FLAG.has(flag)) continue
-    const value = argv[i + 1]
-    if (!value || value.startsWith('-')) continue
-    const forwarded = flag === '--model' ? (boxOfficialClaudeModel(value) ?? value) : value
-    out.push(flag, forwarded)
-    i++
-    if (flag === '--permission-mode' && value === 'bypassPermissions') {
-      out.push('--dangerously-skip-permissions')
-    }
-  }
-  return [...out, ...boxReadOnlyClaudeArgs(argv)]
+  return [...out, ...boxClaudeFlags(argv, 'p', boxOfficialClaudeModel)]
 }
-
-/** End the Claude that reads one fifo: the process whose stdin is that path.
- * The match is the shell's own `[ A -ef B ]` (same device and inode), never a
- * readlink per process: that forked once for every process on the Box and took
- * seconds under load, which made every bridge close wait out the stop-exec
- * timeout (OCV5-538 / OCV5-488).
- * The launch script keeps the fifo open, so closing a writer never ends it.
- * dash applies a foreground redirect to itself while the command runs, so the
- * launch shell is a reader too and goes with its Claude; callers remove the
- * fifo. TERM first; KILL whatever still reads the fifo two seconds later. */
-export const BOX_CC_REAP_FUNCTION = [
-  'reap() {',
-  '  pids=""',
-  '  for d in /proc/[0-9]*; do',
-  '    if [ "$d/fd/0" -ef "$1" ]; then pids="$pids ${d#/proc/}"; fi',
-  '  done',
-  '  if [ -z "$pids" ]; then return 0; fi',
-  '  kill -TERM $pids 2>/dev/null || true',
-  '  n=0',
-  '  while [ "$n" -lt 20 ]; do',
-  '    alive=""',
-  '    for p in $pids; do',
-  '      if [ "/proc/$p/fd/0" -ef "$1" ]; then alive="$alive $p"; fi',
-  '    done',
-  '    if [ -z "$alive" ]; then return 0; fi',
-  '    sleep 0.1',
-  '    n=$((n + 1))',
-  '  done',
-  '  kill -KILL $alive 2>/dev/null || true',
-  '}',
-] as const
-
-export const BOX_CC_LAUNCH_SCRIPT = [
-  'set -eu',
-  'fifo="$1"',
-  'claude="$2"',
-  'shift 2',
-  ...BOX_CC_REAP_FUNCTION,
-  // A bridge that was killed leaves its Claude running on the old fifo, still
-  // attached to this session's transcript. One session keeps one Claude.
-  'for old in "${fifo%.*.fifo}".*.fifo; do',
-  '  if [ "$old" = "$fifo" ] || [ ! -p "$old" ]; then continue; fi',
-  '  reap "$old"',
-  '  rm -f "$old" "$old.in" "$old.seq" "$old.lock"',
-  'done',
-  'rm -f "$fifo" "$fifo.in" "$fifo.seq" "$fifo.lock"',
-  'mkfifo -m 600 "$fifo"',
-  // Hold both ends for the life of claude. A later writer then cannot block
-  // in open(), and closing that writer does not deliver EOF mid-turn.
-  'exec 3<>"$fifo"',
-  'set +e',
-  '"$claude" "$@" <"$fifo"',
-  'status=$?',
-  'set -e',
-  'exec 3>&-',
-  'rm -f "$fifo" "$fifo.in" "$fifo.seq" "$fifo.lock"',
-  'exit "$status"',
-].join('\n')
 
 export const BOX_CC_STOP_SCRIPT = [
   'set -eu',
@@ -160,42 +97,29 @@ const SPAWN_FIFO_NONCE = /^[a-f0-9]{8,32}$/
 /** One fifo name per bridge process. A writer blocked on the previous
  * process's fifo must not be able to miss the new inode after rm. */
 export function boxCcSpawnFifo(base: string, nonce: string): string {
-  if (!base.startsWith('/tmp/oc-box-cc-') || !base.endsWith('.fifo') || !SPAWN_FIFO_NONCE.test(nonce)) {
+  if (
+    !base.startsWith('/tmp/oc-box-cc-') ||
+    !base.endsWith('.fifo') ||
+    !SPAWN_FIFO_NONCE.test(nonce)
+  ) {
     throw new Error('BOX_CC_FIFO_INVALID')
   }
   return `${base.slice(0, -'.fifo'.length)}.${nonce}.fifo`
 }
 
-import type { BoxCcExecRequest, ExecFrame } from './boxExecWire.js'
-export { encodeExecRequest, parseExecFramesStrict, type BoxCcExecRequest, type ExecFrame } from './boxExecWire.js'
-
-export interface BoxCcControl {
+export interface BoxCcControl extends BoxCcLaunchTarget {
   execUrl: string
   execToken: string
   networkToken: string
-  remoteClaude: string
-  fifo: string
-  cwd: string
   /** Cursor account (decimal id) whose Box logins the master chooses from. Absent: default login. */
   accountId?: string
 }
-
-const BOX_CC_PATH = '/home/box/.local/bin:/home/box/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
 export function boxCcLaunchExec(
   control: BoxCcControl,
   remoteArgs: readonly string[],
 ): BoxCcExecRequest {
-  return {
-    command: 'sh',
-    args: ['-c', BOX_CC_LAUNCH_SCRIPT, 'sh', control.fifo, control.remoteClaude, ...remoteArgs],
-    cwd: control.cwd,
-    environment: {
-      HOME: BOX_CC_HOME,
-      PATH: BOX_CC_PATH,
-      LANG: 'C.UTF-8',
-    },
-  }
+  return boxCcLaunchFrame(control, remoteArgs, 'p', boxCcLaunchEnvironment())
 }
 
 /** Ends the Claude this bridge launched. Used when the gateway closes stdin. */
@@ -204,10 +128,7 @@ export function boxCcStopExec(control: BoxCcControl): BoxCcExecRequest {
     command: 'sh',
     args: ['-c', BOX_CC_STOP_SCRIPT, 'sh', control.fifo],
     cwd: control.cwd,
-    environment: {
-      HOME: BOX_CC_HOME,
-      PATH: BOX_CC_PATH,
-    },
+    environment: boxCcProcessEnvironment(),
   }
 }
 
@@ -280,7 +201,11 @@ export const BOX_CC_WRITE_PART_BYTES = 60_000
 export const BOX_CC_WRITE_PARTS_PER_EXEC = 4
 
 /** `seq` numbers the lines of one bridge process from 1. */
-export function boxCcWriteExecs(control: BoxCcControl, line: string, seq: number): BoxCcExecRequest[] {
+export function boxCcWriteExecs(
+  control: BoxCcControl,
+  line: string,
+  seq: number,
+): BoxCcExecRequest[] {
   if (!Number.isSafeInteger(seq) || seq < 1) throw new Error('BOX_CC_LINE_SEQ_INVALID')
   const bytes = Buffer.from(line.endsWith('\n') ? line : `${line}\n`, 'utf8')
   const perExec = BOX_CC_WRITE_PART_BYTES * BOX_CC_WRITE_PARTS_PER_EXEC
@@ -300,7 +225,12 @@ export function boxCcWriteExecs(control: BoxCcControl, line: string, seq: number
         .subarray(part * BOX_CC_WRITE_PART_BYTES, (part + 1) * BOX_CC_WRITE_PART_BYTES)
         .toString('base64')
     }
-    out.push({ command: 'python3', args: ['-c', BOX_CC_WRITE_SCRIPT], cwd: control.cwd, environment })
+    out.push({
+      command: 'python3',
+      args: ['-c', BOX_CC_WRITE_SCRIPT],
+      cwd: control.cwd,
+      environment,
+    })
   }
   return out
 }
@@ -340,13 +270,22 @@ export function parseExecFrames(buffer: Buffer): { events: ExecFrame[]; rest: Bu
     const stdout = record.stdoutEvent ?? record.stdout_event
     const stderr = record.stderrEvent ?? record.stderr_event
     const exit = record.exitEvent ?? record.exit_event
-    if (stdout && typeof stdout === 'object' && typeof (stdout as { data?: unknown }).data === 'string') {
+    if (
+      stdout &&
+      typeof stdout === 'object' &&
+      typeof (stdout as { data?: unknown }).data === 'string'
+    ) {
       events.push({ kind: 'stdout', data: (stdout as { data: string }).data })
-    } else if (stderr && typeof stderr === 'object' && typeof (stderr as { data?: unknown }).data === 'string') {
+    } else if (
+      stderr &&
+      typeof stderr === 'object' &&
+      typeof (stderr as { data?: unknown }).data === 'string'
+    ) {
       events.push({ kind: 'stderr', data: (stderr as { data: string }).data })
     } else if (exit && typeof exit === 'object') {
-      const code = (exit as { exitCode?: unknown; exit_code?: unknown }).exitCode
-        ?? (exit as { exit_code?: unknown }).exit_code
+      const code =
+        (exit as { exitCode?: unknown; exit_code?: unknown }).exitCode ??
+        (exit as { exit_code?: unknown }).exit_code
       events.push({ kind: 'exit', code: typeof code === 'number' ? code : 0 })
     }
   }

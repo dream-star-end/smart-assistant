@@ -1,6 +1,6 @@
 // Shared request/response semantics: neither the runtime nor other routes load the skill hub.
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { withUserError } from '@openclaude/protocol'
+import { withUserError } from '@openclaude/protocol/userErrorCatalog'
 import type { Logger } from '../logger.js'
 import { localExecutionRejectCode, type LocalExecutionRejectCode } from './executionRejection.js'
 

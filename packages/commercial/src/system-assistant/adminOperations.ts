@@ -24,6 +24,7 @@ import {
 } from '../admin/systemSettings.js'
 import { invalidateRuntimeFlagsCache } from '../admin/runtimeFlags.js'
 import { applyLogLevelSetting, type LogLevelSetting } from '../logging/logLevelSync.js'
+import { installAutoDreamSelection } from '../billing/autoDreamModels.js'
 import { getPool } from '../db/index.js'
 import { query, type QueryRunner } from '../db/queries.js'
 import {
@@ -251,6 +252,8 @@ function settingEditable(key: string, value: unknown): boolean {
   const kind = getSettingMeta(key)?.kind
   return kind !== 'json' && kind !== 'string_array' && (typeof value !== 'object' || value === null)
 }
+
+installAutoDreamSelection()
 
 export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
   const runner = (): QueryRunner => deps.runner ?? (getPool() as unknown as QueryRunner)

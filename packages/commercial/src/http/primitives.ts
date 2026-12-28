@@ -1,4 +1,4 @@
-import { withUserError } from '@openclaude/protocol'
+import { withUserError } from '@openclaude/protocol/userErrorCatalog'
 /**
  * 通用 HTTP helpers — 无框架依赖,只用 node:http 原生类型。
  */

@@ -6,22 +6,15 @@
  * Taskboard runs get context_* columns written when the descriptor runId
  * matches tb_ticket_run.id.
  */
+import * as storage from '@openclaude/storage'
 import {
-  classifySlot,
   createRunContextDescriptor,
-  emptyProjectRunSnapshot,
-  isProjectContextEnabled,
-  pruneProjectRunSnapshots,
-  realpathOrNull,
   readProjectRunContextFile,
-  safeRunIdSegment,
-  writeProjectRunContextFile,
   type ProjectRunCwdSource,
-  type ProjectRunSlotHash,
   type RunContextDescriptor,
 } from '@openclaude/storage'
 import type { EngineCwdDecision } from './engineCwd.js'
-import { projectBoard } from './contracts/projectBoardPort.js'
+import { writeRunSnapshot } from './context/projectSnapshot.js'
 
 export interface FrozenProjectContextDigests {
   contextVersion: number
@@ -92,71 +85,10 @@ export function adoptRunContext(
   return next
 }
 
-export async function persistRunContextSnapshot(
+export function persistRunContextSnapshot(
   input: PersistRunContextInput,
 ): Promise<PersistRunContextResult> {
-  try {
-    const desc = input.descriptor
-    if (!desc) return { wrote: false }
-    if (!isProjectContextEnabled()) return { wrote: false }
-    if (!desc.persistSnapshot || !desc.boardProjectId) return { wrote: false }
-
-    const slots: ProjectRunSlotHash[] = input.applied.map((s) => {
-      const { volatile, redacted } = classifySlot(s.name)
-      return { name: s.name, bytes: s.bytes, sha256: s.sha256, volatile, redacted }
-    })
-    const frozen = input.frozen
-    const cwd = input.cwd ?? desc.workspaceCwd
-    const snapshot = emptyProjectRunSnapshot({
-      runId: desc.runId,
-      boardProjectId: desc.boardProjectId,
-      contextVersion: frozen?.contextVersion ?? 0,
-      createdAt: Date.now(),
-      agentId: desc.agentId,
-      channel: desc.channel,
-      sessionKey: desc.sessionKey,
-      ticket: desc.ticket,
-      workspace: {
-        spec: desc.workspaceSpec,
-        cwd,
-        cwdRealpath: realpathOrNull(cwd),
-        cwdSource: input.cwdSource ?? desc.cwdSource,
-        sessionRepoOverlay: input.sessionRepoOverlay ?? desc.cwdSource === 'session_repo',
-        repo: input.repo,
-      },
-      hashes: {
-        promptContentSha256: input.promptContentSha256,
-        slots,
-        projectMdSha256: frozen?.projectMdSha256 ?? undefined,
-        projectSkillsSha256: frozen?.skillManifestSha256 ?? undefined,
-        officialMemoryManifestSha256: frozen?.officialMemoryManifestSha256 ?? null,
-      },
-      promotion: {
-        officialCount: 0,
-        officialManifestSha256: frozen?.officialMemoryManifestSha256 ?? null,
-      },
-    })
-    const written = await writeProjectRunContextFile(snapshot)
-    const snapshotId = safeRunIdSegment(desc.runId)
-    try {
-      projectBoard().recordRunSnapshot(desc.runId, {
-        contextSnapshotId: snapshotId,
-        contextSha256: written.sha256,
-        contextVersion: frozen?.contextVersion ?? 0,
-      })
-    } catch {
-      /* webchat / tests without matching run row */
-    }
-    void pruneProjectRunSnapshots(desc.boardProjectId).catch(() => {})
-    return {
-      wrote: true,
-      sha256: written.sha256,
-      snapshotId,
-      contextVersion: frozen?.contextVersion,
-    }
-  } catch (err) {
-    return { wrote: false, error: err instanceof Error ? err.message : String(err) }
-  }
+  return writeRunSnapshot(storage, input)
 }
 
 export function cwdFieldsFromDecision(decision: EngineCwdDecision): {

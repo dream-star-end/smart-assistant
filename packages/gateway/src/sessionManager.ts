@@ -118,15 +118,12 @@ export {
 } from './engine/piPlatform.js'
 export { hasPiGoogleUltraAuth, piAuthJsonPath, piRoot, projectPiPlatform, resolvePiCliBin } from './session/piPlatform.js'
 
-const runners = assembleSessionRunners({ persistRunContextSnapshot, projectPiPlatform })
-
 /** Assemble the adapter at the session boundary, never through per-process mutable hooks. */
 export class PiAdapter extends PiEngineAdapter {
   constructor(opts: EngineCreateOpts, deps: { skipAuthPrecheck?: boolean } = {}) {
     super(opts, runners.pi, deps)
   }
 }
-registerEngine('pi', (opts) => new PiAdapter(opts))
 
 export type { AgentSession } from './sessionTypes.js'
 export { persistInterruptedPromptQueueTurn, persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
@@ -240,13 +237,24 @@ export function resolveEnginePreheatDeadlineMs(env?: NodeJS.ProcessEnv): number 
   return enginePreheatDeadlineMs(ENGINE_PREHEAT_DEADLINE_DEFAULT_MS, env)
 }
 
-installProjectInspection(runners.readProjectPromptSlots)
-const bootCore = createBootTurnCore(submitImpl)
+// This is the one process composition point, not a constructor side effect.
+// Built-ins and remote wrappers are installed in runnerAssembly before Pi;
+// the boot projection and the resident service references stay pinned together.
+function installSessionHost() {
+  const { pi, residentTurnServices, readProjectPromptSlots, resolveExecutionModel } =
+    assembleSessionRunners({ persistRunContextSnapshot, projectPiPlatform })
+  registerEngine('pi', (opts) => new PiAdapter(opts))
+  installProjectInspection(readProjectPromptSlots)
+  const bootCore = createBootTurnCore(submitImpl)
+  registerGatewayPort('resolveDefaultWorkspaceCwd', resolveDefaultWorkspaceCwd)
+  registerGatewayPort('resolveExecutionModel', resolveExecutionModel)
+  registerGatewayPort('isTempSessionKey', isTempSessionKey)
+  registerGatewayPort('resolveEnginePreheatDeadlineMs', resolveEnginePreheatDeadlineMs)
+  return Object.freeze({ pi, residentTurnServices, resolveExecutionModel, bootCore })
+}
 
-registerGatewayPort('resolveDefaultWorkspaceCwd', resolveDefaultWorkspaceCwd)
-registerGatewayPort('resolveExecutionModel', runners.resolveExecutionModel)
-registerGatewayPort('isTempSessionKey', isTempSessionKey)
-registerGatewayPort('resolveEnginePreheatDeadlineMs', resolveEnginePreheatDeadlineMs)
+const runners = installSessionHost()
+const { bootCore } = runners
 
 export class SessionManager {
   /** The WS surface must not supply internal auto-compact or lock overrides. */

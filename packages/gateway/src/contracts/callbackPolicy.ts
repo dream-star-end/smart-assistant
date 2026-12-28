@@ -1,4 +1,4 @@
-import { classifyNotifyLane, isDelegateParentEngine, type DelegateParentEngine, type JobTerminal, type NotifyLane } from '@openclaude/protocol'
+import { classifyNotifyLane, isDelegateParentEngine, type DelegateParentEngine, type JobTerminal, type NotifyLane } from '@openclaude/protocol/delegation'
 import type { DelegateJobSnapshot } from '../delegateJobs.js'
 
 export function parseParentEngine(raw: unknown): DelegateParentEngine | undefined {
