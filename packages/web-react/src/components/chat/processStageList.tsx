@@ -34,7 +34,7 @@ import {
   resolveToolMeta,
   resolveToolStatus,
   timelineMessageKey,
-  toolStillRunning,
+  activeRunningTools,
   workKind,
   workSummary,
   type ProcessSection,
@@ -392,7 +392,7 @@ function groupNode(messages: readonly ChatMessage[], current: boolean): { kind: 
   }
   const top = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "tool";
   const last = messages.at(-1);
-  const live = current && (messages.some(toolStillRunning) || last?.role === "thinking");
+  const live = current && (activeRunningTools(messages).length > 0 || last?.role === "thinking");
   return { kind: top, tone: live ? "live" : "idle" };
 }
 
