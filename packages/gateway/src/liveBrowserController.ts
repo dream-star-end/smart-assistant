@@ -29,8 +29,9 @@ import type { Duplex } from 'node:stream'
 import { LIVE_BROWSER_MAX_URL_CHARS, LiveBrowserError, acquireHumanTakeoverLease, assertLiveBrowserUrlPublic, isPrivateOrReservedIp, readActiveHumanTakeoverLease, releaseHumanTakeoverLease, renewHumanTakeoverLease, validateLiveBrowserUrl } from './liveBrowserSecurity.js'
 import { readPngDimensions } from './liveBrowserCdpHelpers.js'
 import { LiveBrowserStreamManager, type LiveBrowserCdpEndpoint, type LiveBrowserCdpTransport } from './liveBrowserStream.js'
+import { type LiveBrowserTabInfo, parsePlaywrightTabList } from './liveBrowserTabList.js'
 
-export { readPngDimensions, LIVE_BROWSER_MAX_URL_CHARS, LiveBrowserError, acquireHumanTakeoverLease, assertLiveBrowserUrlPublic, isPrivateOrReservedIp, readActiveHumanTakeoverLease, releaseHumanTakeoverLease, renewHumanTakeoverLease, validateLiveBrowserUrl }
+export { readPngDimensions, LIVE_BROWSER_MAX_URL_CHARS, LiveBrowserError, acquireHumanTakeoverLease, assertLiveBrowserUrlPublic, isPrivateOrReservedIp, readActiveHumanTakeoverLease, releaseHumanTakeoverLease, renewHumanTakeoverLease, validateLiveBrowserUrl, type LiveBrowserTabInfo, parsePlaywrightTabList }
 
 export const LIVE_BROWSER_AGENT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
 export const LIVE_BROWSER_MAX_TYPE_CHARS = 2000
@@ -67,13 +68,6 @@ const ACTIVITY_LOCK_BUSY_RE = /activity lock busy/i
 function agentBusyErrorMessage(action?: string): string {
   const verb = action === 'open' ? '启动' : action === 'close' ? '关闭' : action === 'takeover' ? '接管' : '操作'
   return `助手正在操作浏览器，请等待当前浏览器操作完成后再${verb}`
-}
-
-export interface LiveBrowserTabInfo {
-  index: number
-  title: string
-  url: string
-  active: boolean
 }
 
 export interface LiveBrowserState {
@@ -382,47 +376,6 @@ export function sendPlaywrightDaemonRpc(
 ): Promise<PlaywrightDaemonRpcResult> {
   const maxBytes = opts.maxBytes ?? DAEMON_RPC_MAX_BYTES
   return runBrowserRpc(endpoint, args, opts, maxBytes)
-}
-
-const TAB_URL_SEP_RE = /\]\((?=(?:https?:|about:|chrome:|chrome-error:|file:|data:|blob:))/g
-
-/**
- * Parse `playwright-cli tab-list` output lines: `- 0: (current) [Title](https://...)`.
- * Picks the rightmost `](<scheme>` separator whose RHS is a valid URL, handling BOTH
- * markdown links inside the page title AND `](` inside query parameters (`?q=a](b)`).
- */
-export function parsePlaywrightTabList(text: string): LiveBrowserTabInfo[] {
-  const tabs: LiveBrowserTabInfo[] = []
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    const prefix = line.match(/^-\s+(\d+):\s+(?:(\(current\))\s+)?\[/)
-    if (!prefix || !line.endsWith(')')) continue
-    const rest = line.slice(prefix[0].length, -1)
-    let sep = -1
-    TAB_URL_SEP_RE.lastIndex = 0
-    for (let m = TAB_URL_SEP_RE.exec(rest); m !== null; m = TAB_URL_SEP_RE.exec(rest)) {
-      const candidateUrl = rest.slice(m.index + 2)
-      try {
-        // Ensure candidateUrl starts with a real parseable URL (not a fragment like `b)`).
-        // eslint-disable-next-line no-new
-        new URL(candidateUrl)
-        sep = m.index
-      } catch {
-        // Not a standalone URL — keep looking.
-      }
-    }
-    if (sep < 0) sep = rest.lastIndexOf('](')
-    if (sep < 0) continue
-    const index = Number.parseInt(prefix[1], 10)
-    if (!Number.isFinite(index)) continue
-    tabs.push({
-      index,
-      active: Boolean(prefix[2]),
-      title: rest.slice(0, sep).slice(0, 120),
-      url: rest.slice(sep + 2).slice(0, 512),
-    })
-  }
-  return tabs
 }
 
 function detectImageMime(buf: Buffer): 'image/png' | 'image/jpeg' {
