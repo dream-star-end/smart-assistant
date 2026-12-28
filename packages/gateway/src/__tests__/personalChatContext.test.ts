@@ -34,6 +34,20 @@ test('only enumerated per-turn facts reach the model; a group cannot include a p
     health: { wechat: { text: 'ok', send: 'limited' }, qq: { push: 'failed' } },
   })
   assert.match(observed, /微信:文字成功、发件受限；QQ:主动推送失败/)
+  const flags = {
+    notify: false,
+    quiet: true,
+    agent: 'expert',
+    sync: false,
+    route: 'backup',
+    observedAt: 1789000000000,
+  }
+  assert.match(
+    personalChatSuffix({ ...context, health: { qq: flags } }),
+    /完成提醒关.*备用通知.*免打扰中.*私聊助手=expert.*最近能力记录/,
+  )
+  assert.equal(personalChatSuffix({ ...context, health: { qq: { ...flags, agent: '<bad>' } } }), '')
+  assert.equal(personalChatSuffix({ group: true, platform: 'qq', health: { qq: flags } }), '')
   assert.equal(personalChatSuffix({ ...context, health: { qq: { other: 'secret' } } }), '')
   assert.equal(
     personalChatSuffix({ group: true, platform: 'qq', health: { qq: { text: 'ok' } } }),

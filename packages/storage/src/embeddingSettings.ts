@@ -3,7 +3,7 @@
  * The two namespaces never merge. In particular, pool overrides must be checked
  * before any read of that provider's fallback key (including null/blank overrides).
  */
-import { GEMINI_EMBEDDING_2_MODEL } from '@openclaude/protocol'
+import { GEMINI_EMBEDDING_2_MODEL } from '@openclaude/protocol/engineModels'
 
 export const OPENAI_EMBEDDING_BASE_URL = 'https://api.openai.com/v1'
 export const OPENAI_LARGE_EMBEDDING_MODEL = 'text-embedding-3-large'

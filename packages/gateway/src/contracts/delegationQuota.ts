@@ -1,5 +1,5 @@
 import { createLimitRegistry } from '@openclaude/kernel'
-import { ANTIGRAVITY_DEFAULT_STRONG_MODEL } from '@openclaude/protocol'
+import { ANTIGRAVITY_DEFAULT_STRONG_MODEL } from '@openclaude/protocol/portable'
 
 export const DELEGATE_GROK_FALLBACK_MODEL = ANTIGRAVITY_DEFAULT_STRONG_MODEL
 
@@ -32,7 +32,7 @@ export const MAX_HIDDEN_DELEGATIONS_PER_TURN = limits.resolve('gateway.delegate.
  *  同一批成员反复委派(失控的串行重试/发散拆分会烧钱且拖长 turn)。超限返回结构化
  *  错误引导队长收敛(见 _runDelegateTask member guard 分支),不是静默失败。
  *  与配置中心共用协议层默认值，避免 L2 下发覆盖网关时意外收紧配额。 */
-export { MEMBER_DELEGATIONS_PER_TURN_DEFAULT } from '@openclaude/protocol'
+export { MEMBER_DELEGATIONS_PER_TURN_DEFAULT } from '@openclaude/protocol/portable'
 
 /** 「每 turn、按父会话」的委派计数器 —— 一套通用机制,当前服务两条策略:
  *   1. hidden 审查员串行熔断(_hiddenDelegateGuard,上限 env 可配默认 MAX_HIDDEN_DELEGATIONS_PER_TURN);

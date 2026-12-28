@@ -12,7 +12,7 @@
 // 对 seed 漂移不免疫。这是"可展示/可协作"视图层，**不是授权层**(委派准入另有硬强制)。
 
 import type { AgentDef, AgentsConfig } from '@openclaude/storage'
-import { isHiddenSystemAgentId } from '@openclaude/protocol'
+import { isHiddenSystemAgentId } from '@openclaude/protocol/portable'
 
 export interface CollaboratorScope {
   /** 当前 agent 自己的 id,结果里排除它。 */

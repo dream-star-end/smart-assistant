@@ -2268,6 +2268,147 @@ describe("MessageList Manus 过程披露", () => {
       expect(screen.queryByTestId("process-live-tail")).not.toBeInTheDocument();
     });
 
+    test("早先悬空幽灵工具不劫持当前运行计时与标题（含 thinking 间隔与无 thinking 串行波次）", () => {
+      const twoHoursAgo = T0 - (2 * 60 + 41) * 60_000;
+      const ghost = row("ghost-135", "tool", "读取文件", {
+        _clientMessageId: "u",
+        toolName: "Read",
+        inputJson: { file_path: "/workspace/a.ts" },
+        _completed: false,
+        ts: twoHoursAgo,
+      });
+      const think1 = row("th-1", "thinking", "第一次重试", {
+        _clientMessageId: "u",
+        ts: twoHoursAgo + 60_000,
+      });
+      const doneMid = row("done-139", "tool", "读取文件", {
+        _clientMessageId: "u",
+        toolName: "Read",
+        inputJson: { file_path: "/workspace/a.ts" },
+        _completed: true,
+        output: "ok",
+        ts: twoHoursAgo + 61_000,
+        completedAt: twoHoursAgo + 64_000,
+      });
+      const think2 = row("th-2", "thinking", "准备跑测试", {
+        _clientMessageId: "u",
+        ts: T0 - 1_000,
+      });
+      const current = row("cur-bash", "tool", "终端", {
+        _clientMessageId: "u",
+        toolName: "Bash",
+        inputJson: { command: "npm test" },
+        _completed: false,
+        ts: T0,
+      });
+      const activity = { startedAt: twoHoursAgo - 10_000, lastFrameAt: T0, agentName: "助手" };
+
+      // (1) 有 thinking 间隔：[ghost(17:13), thinking(17:14), done(17:14), thinking(19:54), current(19:54)]
+      const view = renderList([user, ghost, think1, doneMid, think2, current], {
+        sending: true,
+        turnActivity: activity,
+      });
+      expect(screen.queryByTestId("process-step-running-for")).not.toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.getByTestId("process-step-running-for")).toHaveTextContent("已运行 5 秒");
+      expect(screen.getByTestId("process-step-running-for")).not.toHaveTextContent("小时");
+      expect(screen.getByTestId("process-step-live")).toHaveTextContent("正在运行命令");
+
+      // (2) 无 thinking 间隔：[ghost(T0-100s), retryDone(T0-63s..T0-60s), current(T0)]
+      const nowBase = Date.now();
+      const ghostNoThink = { ...ghost, id: "g-nt", ts: nowBase - 100_000 };
+      const retryNoThink = { ...doneMid, id: "r-nt", ts: nowBase - 63_000, completedAt: nowBase - 60_000 };
+      const currentNoThink = { ...current, id: "c-nt", ts: nowBase };
+      view.rerender(
+        <MessageList
+          processDisclosure
+          messages={[user, ghostNoThink, retryNoThink, currentNoThink]}
+          sending
+          sessionId="session-a"
+          cb={{}}
+          onRespondPermission={() => {}}
+          turnActivity={{ startedAt: nowBase - 120_000, lastFrameAt: nowBase, agentName: "助手" }}
+        />,
+      );
+      expect(screen.queryByTestId("process-step-running-for")).not.toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.getByTestId("process-step-running-for")).toHaveTextContent("已运行 5 秒");
+      expect(screen.getByTestId("process-step-live")).toHaveTextContent("正在运行命令");
+
+      // (3) current 结束后进入 thinking：不再被 ghost 劫持标题或计时
+      const afterThink = row("th-3", "thinking", "分析测试结果", {
+        _clientMessageId: "u",
+        ts: Date.now(),
+      });
+      view.rerender(
+        <MessageList
+          processDisclosure
+          messages={[user, ghostNoThink, retryNoThink, { ...currentNoThink, _completed: true, completedAt: Date.now() }, afterThink]}
+          sending
+          sessionId="session-a"
+          cb={{}}
+          onRespondPermission={() => {}}
+          turnActivity={{ startedAt: nowBase - 120_000, lastFrameAt: Date.now(), agentName: "助手" }}
+        />,
+      );
+      expect(screen.getByTestId("process-step-live")).toHaveTextContent("正在思考");
+      expect(screen.queryByTestId("process-step-running-for")).not.toBeInTheDocument();
+
+      // (4) current 结束后静默等待模型响应：不再被 ghost 阻断「等待模型响应」或维持分组 live 动画
+      const doneAt = Date.now() - 10_000;
+      const doneCurrent = { ...currentNoThink, _completed: true, output: "ok", ts: doneAt - 2_000, completedAt: doneAt };
+      view.rerender(
+        <MessageList
+          processDisclosure
+          messages={[user, ghostNoThink, retryNoThink, doneCurrent]}
+          sending
+          sessionId="session-a"
+          cb={{}}
+          onRespondPermission={() => {}}
+          turnActivity={{ startedAt: nowBase - 120_000, lastFrameAt: Date.now(), agentName: "助手" }}
+        />,
+      );
+      expect(screen.queryByTestId("process-step-running-for")).not.toBeInTheDocument();
+      expect(screen.getByTestId("process-live-tail")).toHaveTextContent("等待模型响应");
+      expect(screen.getByTestId("process-group-summary")).toHaveAttribute("data-live-working", "false");
+      const groupToggle = screen.getByTestId("process-detail-toggle");
+      expect(within(groupToggle).getByTestId("process-step-node")).toHaveAttribute("data-tone", "idle");
+    });
+
+    test("同批并发工具中快工具先结束、慢工具仍在跑时仍正常保留慢工具的「已运行 N 秒」", () => {
+      const slow = row("slow-bash", "tool", "终端", {
+        _clientMessageId: "u",
+        toolName: "Bash",
+        inputJson: { command: "npm test" },
+        _completed: false,
+        ts: T0,
+      });
+      const fast = row("fast-read", "tool", "读取文件", {
+        _clientMessageId: "u",
+        toolName: "Read",
+        inputJson: { file_path: "/workspace/a.ts" },
+        _completed: true,
+        output: "ok",
+        ts: T0 + 10,
+        completedAt: T0 + 100,
+      });
+      const activity = { startedAt: T0 - 5_000, lastFrameAt: T0 + 100, agentName: "助手" };
+      renderList([user, slow, fast], { sending: true, turnActivity: activity });
+
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.getByTestId("process-step-live")).toHaveTextContent("正在运行命令");
+      expect(screen.getByTestId("process-step-running-for")).toHaveTextContent("已运行 5 秒");
+      expect(screen.queryByTestId("process-live-tail")).not.toBeInTheDocument();
+      const groupToggle = screen.getByTestId("process-detail-toggle");
+      expect(within(groupToggle).getByTestId("process-step-node")).toHaveAttribute("data-tone", "live");
+    });
+
     test("没有会话级帧时刻(历史轮 / 缺省)时两种信号都不出现", () => {
       const mid = row("m", "assistant", "临时目录占了 1G。", { _clientMessageId: "u", ts: T0 - 60_000 });
       const running = row("c2", "tool", "终端", {

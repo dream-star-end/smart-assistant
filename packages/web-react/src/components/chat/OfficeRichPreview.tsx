@@ -53,8 +53,8 @@ export type OfficeRichPreviewProps = {
   name: string;
   auth: AuthSession;
   compact?: boolean;
-  onAnnotate: (anchor: AnnotationAnchor, excerpt?: string) => void;
-  fallback: ReactNode;
+  onAnnotate?: (anchor: AnnotationAnchor, excerpt?: string) => void;
+  fallback: ReactNode | ((error?: unknown) => ReactNode);
   /** 原生高保真预览就绪态回调，供父容器合并重复顶栏。 */
   onNativeReady?: (ready: boolean) => void;
   /** 并入单行控制条右侧的文件溢出菜单。 */
@@ -182,7 +182,7 @@ function OfficePagesView({
   qaIssues: OfficePreviewQaIssue[];
   compact: boolean;
   fileOverflow?: ReactNode;
-  onAnnotate: (anchor: AnnotationAnchor, excerpt?: string) => void;
+  onAnnotate?: (anchor: AnnotationAnchor, excerpt?: string) => void;
 }) {
   const [pageIdx, setPageIdx] = useState(0);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -300,22 +300,24 @@ function OfficePagesView({
               <ChevronRight size={14} />
             </IconButton>
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="accent"
-            data-testid="office-annotate-page"
-            className="oc-spring-press [@media(hover:none)]:min-h-10"
-            onClick={() =>
-              onAnnotate(
-                { kind: "slide", page: activePage.index, title: `${name} 第 ${activePage.index} 页` },
-                activePage.notes?.trim() || `${name} 第 ${activePage.index} 页`,
-              )
-            }
-          >
-            <PencilLine size={12} aria-hidden />
-            批注此页
-          </Button>
+          {onAnnotate && (
+            <Button
+              type="button"
+              size="sm"
+              variant="accent"
+              data-testid="office-annotate-page"
+              className="oc-spring-press [@media(hover:none)]:min-h-10"
+              onClick={() =>
+                onAnnotate(
+                  { kind: "slide", page: activePage.index, title: `${name} 第 ${activePage.index} 页` },
+                  activePage.notes?.trim() || `${name} 第 ${activePage.index} 页`,
+                )
+              }
+            >
+              <PencilLine size={12} aria-hidden />
+              批注此页
+            </Button>
+          )}
           {fileOverflow}
         </div>
       </div>
@@ -546,7 +548,7 @@ function OfficeXlsxView({
   fileOverflow?: ReactNode;
   annotateOpen?: boolean;
   onToggleFileAnnotate?: () => void;
-  onAnnotate: (anchor: AnnotationAnchor, excerpt?: string) => void;
+  onAnnotate?: (anchor: AnnotationAnchor, excerpt?: string) => void;
 }) {
   const [sheetIdx, setSheetIdx] = useState(0);
   const [mode, setMode] = useState<"values" | "formulas">("values");
@@ -720,31 +722,33 @@ function OfficeXlsxView({
               ? `${selectedCell.cell.formula} → ${formatXlsxCellDisplay(selectedCell.cell, "values")}`
               : formatXlsxCellDisplay(selectedCell.cell, "values") || "（空单元格）"}
           </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="accent"
-            data-testid="office-annotate-cell"
-            onClick={() => {
-              const displayVal = formatXlsxCellDisplay(selectedCell.cell, "values");
-              const excerpt = selectedCell.cell.formula
-                ? `${selectedCell.sheet}!${selectedCell.cell.cell} 公式 ${selectedCell.cell.formula}，当前值 ${displayVal}`
-                : `${selectedCell.sheet}!${selectedCell.cell.cell} = ${displayVal || "空"}`;
-              onAnnotate(
-                {
-                  kind: "cell",
-                  sheet: selectedCell.sheet,
-                  ref: selectedCell.cell.cell,
-                  value: displayVal,
-                  formula: selectedCell.cell.formula,
-                },
-                excerpt,
-              );
-            }}
-          >
-            <MessageSquarePlus size={12} aria-hidden />
-            批注此单元格
-          </Button>
+          {onAnnotate && (
+            <Button
+              type="button"
+              size="sm"
+              variant="accent"
+              data-testid="office-annotate-cell"
+              onClick={() => {
+                const displayVal = formatXlsxCellDisplay(selectedCell.cell, "values");
+                const excerpt = selectedCell.cell.formula
+                  ? `${selectedCell.sheet}!${selectedCell.cell.cell} 公式 ${selectedCell.cell.formula}，当前值 ${displayVal}`
+                  : `${selectedCell.sheet}!${selectedCell.cell.cell} = ${displayVal || "空"}`;
+                onAnnotate(
+                  {
+                    kind: "cell",
+                    sheet: selectedCell.sheet,
+                    ref: selectedCell.cell.cell,
+                    value: displayVal,
+                    formula: selectedCell.cell.formula,
+                  },
+                  excerpt,
+                );
+              }}
+            >
+              <MessageSquarePlus size={12} aria-hidden />
+              批注此单元格
+            </Button>
+          )}
         </div>
       )}
 
@@ -839,7 +843,7 @@ export function OfficeRichPreview({
   const [state, setState] = useState<
     | { phase: "loading" }
     | { phase: "ready"; payload: OfficePreviewPayload }
-    | { phase: "fallback" }
+    | { phase: "fallback"; error?: unknown }
   >({ phase: "loading" });
 
   useEffect(() => {
@@ -863,9 +867,9 @@ export function OfficeRichPreview({
         }
         setState({ phase: "ready", payload });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        setState({ phase: "fallback" });
+        setState({ phase: "fallback", error });
       });
 
     return () => controller.abort();
@@ -889,7 +893,7 @@ export function OfficeRichPreview({
   }
 
   if (state.phase === "fallback") {
-    return <>{fallback}</>;
+    return <>{typeof fallback === "function" ? fallback(state.error) : fallback}</>;
   }
 
   if (state.payload.kind === "xlsx") {

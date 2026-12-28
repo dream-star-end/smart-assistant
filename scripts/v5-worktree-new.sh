@@ -29,6 +29,7 @@ Options:
   --base-dir PATH       worktree 父目录(默认 /opt/openclaude)
   --branch NAME         新分支名(默认 feat/v5-<name>)
   --path PATH           worktree 路径(默认 <base-dir>/openclaude-v5-<name>)
+  --chown UID:GID       新建或 --heal 后将目标 worktree 递归归属给数字 UID:GID(不跟随软链)
   --fresh               不复用,在新 worktree 里 npm ci
   个人版主干以本次 origin 实取的分支为准，离线建树请显式指定已知提交 SHA。
   个人版建树需保留 8 GiB，软链另需 512 MiB，hardlink/--fresh 另需 2.5 GiB。
@@ -112,22 +113,27 @@ share_third_party_entries() {
   for entry in "$src"/*; do
     name="${entry##*/}"
     case "$name" in @openclaude|.cache|.vite|.vite-temp) continue ;; esac
-    if [[ -e "$dst/$name" || -L "$dst/$name" ]]; then
-      continue
-    fi
-    # A symlinked .bin belongs to the donor. Only split the new root
-    # directory before it exists; --heal never rewrites an existing bin.
+    # A symlinked .bin pointing to donor belongs to the donor: split it for
+    # managed personal/AUTO_ROOT worktrees, while preserving any custom .bin.
     if [[ "$name" == .bin && -n "${4:-}" && "$method" == symlink &&
           -d "$entry" && ! -L "$entry" && -x "$entry/tsc" &&
           "$entry/tsc" -ef "$src/typescript/bin/tsc" &&
           -f "$4/scripts/lib/build-v5-worktree-tsc-seed.mjs" &&
           -f "$4/scripts/lib/v5-worktree-tsc.cjs" ]]; then
-      mkdir "$dst/.bin"
-      local bin
-      for bin in "$entry"/*; do
-        [[ "${bin##*/}" == tsc ]] || ln -s "$bin" "$dst/.bin/${bin##*/}"
-      done
-      install -m 0755 "$(dirname "${BASH_SOURCE[0]}")/lib/v5-worktree-tsc.cjs" "$dst/.bin/tsc"
+      if [[ -L "$dst/.bin" && "$dst/.bin" -ef "$entry" ]]; then
+        rm -f "$dst/.bin"
+      fi
+      if [[ ! -e "$dst/.bin" && ! -L "$dst/.bin" ]]; then
+        mkdir "$dst/.bin"
+        local bin
+        for bin in "$entry"/*; do
+          [[ "${bin##*/}" == tsc ]] || ln -s "$bin" "$dst/.bin/${bin##*/}"
+        done
+        install -m 0755 "$(dirname "${BASH_SOURCE[0]}")/lib/v5-worktree-tsc.cjs" "$dst/.bin/tsc"
+        continue
+      fi
+    fi
+    if [[ -e "$dst/$name" || -L "$dst/$name" ]]; then
       continue
     fi
     link_third_party "$entry" "$dst/$name" "$method"
@@ -146,7 +152,7 @@ share_root_node_modules() {
   mkdir -p "$dst"
 
   local auto=""
-  if [[ "${3:-}" == symlink && "${4:-}" == create &&
+  if [[ "${3:-}" == symlink && ( "${4:-}" == create || "${4:-}" == heal ) &&
         ( "$donor" == /opt/openclaude/openclaude-v5-selfhost || "${OC_V5_WORKTREE_AUTO_ROOT:-}" == 1 ) &&
         "${OC_V5_WORKTREE_AUTO_ROOT:-}" != 0 ]]; then auto="$wt"; fi
   share_third_party_entries "$src" "$dst" "$method" "$auto"
@@ -165,10 +171,16 @@ rebind_workspace_packages() {
 
 share_package_node_modules() {
   local src="$1" dst="$2" method="$3"
-  if [[ -e "$dst" || -L "$dst" ]]; then
-    return 0
+  [[ -d "$src" && ! -L "$src" ]] || return 0
+  if [[ -L "$dst" ]]; then
+    if [[ "$dst" -ef "$src" ]]; then
+      rm -f "$dst"
+    else
+      die "拒绝写入非 donor 包级 node_modules 软链:$dst"
+    fi
+  elif [[ -e "$dst" && ! -d "$dst" ]]; then
+    die "包级 node_modules 不是目录:$dst"
   fi
-  [[ -e "$src" ]] || return 0
   # Whole directory links would import future donor installs and their caches.
   mkdir -p "$dst"
   share_third_party_entries "$src" "$dst" "$method"
@@ -319,6 +331,32 @@ create_worktree() {
   fi
 }
 
+worktree_tsc_outputs_absent() {
+  local wt="$1" dir entry
+  if [[ -e "$wt/packages/web-react/tsconfig.tsbuildinfo" || -L "$wt/packages/web-react/tsconfig.tsbuildinfo" ]]; then
+    return 1
+  fi
+  for dir in "$wt/packages" "$wt/packages/channels"; do
+    [[ -d "$dir" ]] || continue
+    for entry in "$dir"/*; do
+      [[ -d "$entry" || -L "$entry" ]] || continue
+      if [[ -e "$entry/dist-types" || -L "$entry/dist-types" ]]; then
+        return 1
+      fi
+    done
+  done
+  return 0
+}
+
+apply_chown() {
+  local target="$1"
+  [[ -n "${CHOWN_SPEC:-}" ]] || return 0
+  [[ ! -L "$target" && -d "$target" ]] || die "拒绝 chown 软链或非目录:$target"
+  need_tool chown
+  chown -hRP "$CHOWN_SPEC" -- "$target" || die "chown $CHOWN_SPEC 失败:$target"
+  echo "  · 已归属 worktree → $CHOWN_SPEC"
+}
+
 materialize_worktree() {
   local donor="$1" branch="$2" path="$3" start="$4" fresh="$5" method="$6" base_branch="$7"
   git -C "$donor" worktree add -b "$branch" "$path" "$start"
@@ -341,6 +379,7 @@ materialize_worktree() {
     install_tsc_cache "$path"
   fi
   write_stamp "$path" "$donor" "$method" "$head" "$base_branch" "$fresh"
+  apply_chown "$path"
   if [[ "$donor" == /opt/openclaude/openclaude-v5-selfhost &&
         -f "$path/scripts/v5-build-pool.py" ]]; then
     echo "  · 个人版无产物预检：在容器的独立树根运行 python3 -I -B scripts/v5-build-pool.py <profile>（见 docs/V5_BUILD_POOL.md）；需要产物仍用原命令"
@@ -350,23 +389,41 @@ materialize_worktree() {
 }
 
 infer_donor_from_tree() {
-  local wt="$1" explicit="$2"
-  if [[ -n "$explicit" && -d "$explicit/node_modules" ]]; then
+  local wt="$1" explicit="$2" explicit_set="${3:-0}"
+  if [[ "$explicit_set" == 1 && -n "$explicit" && -d "$explicit/node_modules" ]]; then
     printf '%s\n' "$explicit"
     return 0
   fi
   if [[ -f "$wt/$STAMP_NAME" ]]; then
-    python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('donor',''))" "$wt/$STAMP_NAME"
-    return 0
+    local stamped
+    stamped="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('donor',''))" "$wt/$STAMP_NAME" 2>/dev/null || true)"
+    if [[ -n "$stamped" && -d "$stamped/node_modules" ]]; then
+      printf '%s\n' "$stamped"
+      return 0
+    fi
   fi
   if [[ -L "$wt/node_modules" ]]; then
     local nm
-    nm="$(realpath "$wt/node_modules")"
-    printf '%s\n' "$(dirname "$nm")"
-    return 0
+    nm="$(realpath "$wt/node_modules" 2>/dev/null || true)"
+    if [[ -n "$nm" && -d "$nm" ]]; then
+      printf '%s\n' "$(dirname "$nm")"
+      return 0
+    fi
   fi
   if [[ -L "$wt/node_modules/typescript" ]]; then
-    printf '%s\n' "$(dirname "$(dirname "$(realpath "$wt/node_modules/typescript")")")"
+    local tsp
+    tsp="$(realpath "$wt/node_modules/typescript" 2>/dev/null || true)"
+    if [[ -n "$tsp" && -d "$tsp" ]]; then
+      printf '%s\n' "$(dirname "$(dirname "$tsp")")"
+      return 0
+    fi
+  fi
+  if [[ -n "$explicit" && -d "$explicit/node_modules" ]]; then
+    printf '%s\n' "$explicit"
+    return 0
+  fi
+  if [[ -d /opt/openclaude/openclaude-v5-selfhost/node_modules ]]; then
+    printf '%s\n' /opt/openclaude/openclaude-v5-selfhost
     return 0
   fi
   return 1
@@ -378,11 +435,14 @@ heal_worktree() {
 
   echo "══ heal $wt ══"
   local donor method=symlink
-  donor="$(infer_donor_from_tree "$wt" "$DONOR")" || {
+  donor="$(infer_donor_from_tree "$wt" "$DONOR" "${DONOR_EXPLICIT:-0}")" || {
     echo "✗ 无法推断 donor。请加 --donor /opt/openclaude/openclaude-v5-aurora" >&2
     return 2
   }
   donor="$(resolve_donor "$donor")"
+  if [[ "$donor" -ef /opt/openclaude/openclaude-v5-selfhost ]]; then
+    donor=/opt/openclaude/openclaude-v5-selfhost
+  fi
   if [[ -f "$wt/$STAMP_NAME" ]]; then
     method="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('method','symlink'))" "$wt/$STAMP_NAME" 2>/dev/null || echo symlink)"
   fi
@@ -394,21 +454,30 @@ heal_worktree() {
   if [[ -L "$wt/node_modules" ]]; then
     echo "  · 整棵 node_modules 是软链 — 拆开重绑"
   fi
-  share_all_node_modules "$donor" "$wt" "$method"
+  share_all_node_modules "$donor" "$wt" "$method" heal
   assert_workspace_self_point "$wt" "$donor" || die "heal 后自检仍失败"
 
-  local stamp_head current
+  local stamp_head current base_ref stamp_fresh=0
+  current="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
   if [[ -f "$wt/$STAMP_NAME" ]]; then
     stamp_head="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('head',''))" "$wt/$STAMP_NAME" 2>/dev/null || true)"
-    current="$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)"
+    stamp_fresh="$(python3 -c "import json,sys; print(int(bool(json.load(open(sys.argv[1])).get('fresh',0))))" "$wt/$STAMP_NAME" 2>/dev/null || echo 0)"
     if [[ -n "$stamp_head" && -n "$current" && "$stamp_head" != "$current" ]]; then
       echo "  · HEAD 已离开缓存桶($stamp_head → $current) — 丢弃本树 tsbuildinfo"
       find "$wt/packages" \( -name .tsbuildinfo -o -name tsconfig.tsbuildinfo \) \
         -not -path '*/node_modules/*' -delete 2>/dev/null || true
     fi
+  elif [[ ! -e "$wt/$STAMP_NAME" && ! -L "$wt/$STAMP_NAME" && "$current" =~ ^[0-9a-f]{40}$ ]]; then
+    base_ref="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || printf '%s' "$DEFAULT_BASE")"
+    write_stamp "$wt" "$donor" "$method" "$current" "$base_ref" 0
+    echo "  · 补写 $STAMP_NAME (HEAD=${current:0:12})"
   fi
 
   verify_bins "$wt"
+  if [[ "$stamp_fresh" == 0 ]] && worktree_tsc_outputs_absent "$wt"; then
+    install_tsc_cache "$wt"
+  fi
+  apply_chown "$wt"
   echo "✓ heal 完成(workspace 自指已修复,第三方仍共享 donor=$donor)"
   return 0
 }
@@ -941,6 +1010,8 @@ PY
 FRESH=0
 METHOD="${OC_V5_WORKTREE_METHOD:-symlink}"
 DONOR="$CANONICAL"
+DONOR_EXPLICIT=0
+CHOWN_SPEC=""
 HEAL_PATH=""
 SELF_CHECK_PATH=""
 DO_REPORT=0
@@ -972,7 +1043,8 @@ while [[ $# -gt 0 ]]; do
     --protected-name) GC_PROTECTED_NAMES="${GC_PROTECTED_NAMES} ${2:-}"; shift 2 ;;
     --json) GC_JSON=1; shift ;;
     --self-test-share) DO_SELFTEST=1; shift ;;
-    --donor) DONOR="${2:-}"; shift 2 ;;
+    --donor) [[ $# -ge 2 && -n "${2:-}" ]] || die "--donor 需要路径参数"; DONOR="$2"; DONOR_EXPLICIT=1; shift 2 ;;
+    --chown) [[ $# -ge 2 && -n "${2:-}" ]] || die "--chown 需要 <uid:gid> 参数"; CHOWN_SPEC="$2"; shift 2 ;;
     --method) METHOD="${2:-}"; shift 2 ;;
     --base-dir) BASE_DIR="${2:-}"; shift 2 ;;
     --branch) BRANCH_OVERRIDE="${2:-}"; shift 2 ;;
@@ -994,6 +1066,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$METHOD" == symlink || "$METHOD" == hardlink ]] || die "--method 只接受 symlink|hardlink"
+if [[ -n "$CHOWN_SPEC" ]]; then
+  [[ "$CHOWN_SPEC" =~ ^[0-9]+:[0-9]+$ ]] || die "--chown 必须是 <uid:gid> 数字格式(如 1000:1000):$CHOWN_SPEC"
+  if [[ "$DO_GC_STALE" == 1 || "$DO_REPORT" == 1 || "$DO_SELFTEST" == 1 || -n "$SELF_CHECK_PATH" ]]; then
+    die "--chown 仅支持新建 worktree 或 --heal"
+  fi
+fi
 
 if [[ "$DO_GC_STALE" == 1 ]]; then
   if [[ "$GC_DRY_EXPLICIT" == 1 && "$GC_APPLY" == 1 ]]; then
@@ -1017,7 +1095,7 @@ if [[ -n "$HEAL_PATH" ]]; then
 fi
 if [[ -n "$SELF_CHECK_PATH" ]]; then
   [[ -d "$SELF_CHECK_PATH" ]] || die "worktree 不存在:$SELF_CHECK_PATH"
-  donor="$(infer_donor_from_tree "$SELF_CHECK_PATH" "$DONOR" || true)"
+  donor="$(infer_donor_from_tree "$SELF_CHECK_PATH" "$DONOR" "$DONOR_EXPLICIT" || true)"
   assert_workspace_self_point "$SELF_CHECK_PATH" "$donor"
   exit $?
 fi

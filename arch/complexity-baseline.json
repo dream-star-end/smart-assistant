@@ -6,8 +6,8 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1704,
-    "overLines": 1084,
+    "exceedingFunctions": 1703,
+    "overLines": 1083,
     "overCcDirect": 1135,
     "overMaxNesting": 44
   },
@@ -54,11 +54,6 @@
     },
     "packages/cli/src/commands/doctor.ts::doctor": {
       "lines": 105,
-      "ccDirect": 19,
-      "maxNesting": 3
-    },
-    "packages/cli/src/commands/gateway.ts::gatewayCmd": {
-      "lines": 198,
       "ccDirect": 19,
       "maxNesting": 3
     },

@@ -1,4 +1,4 @@
-import { IdentityCompatError } from '@openclaude/protocol'
+import { IdentityCompatError } from '@openclaude/protocol/portable'
 import { requestIdentityProjection, requestMarketplaceSync } from './marketplaceHttp.js'
 
 // Credentials are captured per operation, never returned as settings or headers.

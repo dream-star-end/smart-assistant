@@ -1,4 +1,4 @@
-import { CANONICAL_SESSION_ID_RE, isCanonicalSessionId } from '@openclaude/protocol'
+import { CANONICAL_SESSION_ID_RE, isCanonicalSessionId } from '@openclaude/protocol/sessionKey'
 
 /** Master-authored collaboration parent identity. Never forwarded from the browser. */
 export const COLLAB_BRIDGE_SESSION_HEADER = 'x-openclaude-collab-session-id'

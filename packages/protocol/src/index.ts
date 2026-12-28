@@ -57,7 +57,7 @@ export {
   type LiveUnitsDegraded, type LivePayloadRef, type LiveChildBlock, type LiveUnitKind, type LiveUnit,
   type LiveFrameInput, type LiveUnitState, type LiveUnitsResume, type LiveUnitsPage,
   type ReduceLiveFramesOptions, type ServeLiveUnitsOptions, type LiveOrTapePayloadSource,
-} from './liveUnits.js'
+} from './node/liveUnits.js'
 export {
   packEpoch, unpackEpoch, packTapeSeq, timelineIdentity, streamGenerationFromLineage,
   streamGenerationFromStreamKey, mintLiveProcessKey, copyProcessKeyFromLiveUnits, deriveProcessKeyFromRecord,

@@ -2,7 +2,8 @@
 // stdout/stderr split as before; credentials and free text are now redacted, payload keys are not.
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'node:test'
-import { createLogger, gatewayLogLevel } from '../logger.js'
+import { setLogLevels } from '@openclaude/kernel'
+import { applyGatewayLogLevel, createLogger, gatewayLogLevel, isNativeLinkLoggingEnabled } from '../logger.js'
 
 const FAKE_SK = 'sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKE0123456789'
 
@@ -116,4 +117,37 @@ describe('gateway logger (kernel wrapper)', () => {
       ['kept'],
     )
   })
+})
+
+test('standalone logger: overrides pin the level but never the native-link policy', () => {
+  const previous = process.env.OPENCLAUDE_LOG_LEVEL
+  const native = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+  try {
+    process.env.OPENCLAUDE_LOG_LEVEL = ' WARNING '
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '0'
+    assert.equal(applyGatewayLogLevel('env'), 'warn')
+    assert.equal(isNativeLinkLoggingEnabled(), false)
+    process.env.OPENCLAUDE_LOG_LEVEL = 'trace'
+    assert.equal(gatewayLogLevel.get(), 'trace')
+
+    setLogLevels('error')
+    process.env.OPENCLAUDE_LOG_LEVEL = 'debug'
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
+    assert.equal(gatewayLogLevel.get(), 'error')
+    assert.equal(isNativeLinkLoggingEnabled(), true)
+
+    assert.equal(applyGatewayLogLevel(null), 'debug')
+    assert.equal(applyGatewayLogLevel(' warn '), 'warn')
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = 'on'
+    Reflect.deleteProperty(process.env, 'OPENCLAUDE_LOG_LEVEL')
+    assert.equal(gatewayLogLevel.get(), 'warn')
+    assert.equal(isNativeLinkLoggingEnabled(), false)
+    assert.equal(applyGatewayLogLevel(''), 'info')
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_LOG_LEVEL')
+    else process.env.OPENCLAUDE_LOG_LEVEL = previous
+    if (native === undefined) Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+    else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = native
+    applyGatewayLogLevel('env')
+  }
 })

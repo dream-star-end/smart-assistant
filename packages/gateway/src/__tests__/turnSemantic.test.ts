@@ -186,3 +186,63 @@ test('concurrent identical lookups share only in-flight work, with separate revo
   assert.equal(await index.find('owner', query, candidates), 'work.md')
   assert.deepEqual(calls, ['document', 'query', 'query'])
 })
+
+test('offline: an expired question cannot block the next authorized turn while E5 loads', async () => {
+  const docs: string[] = []
+  const asked: string[] = []
+  let ready!: () => void
+  let release!: () => void
+  const loading = new Promise<void>(resolve => { ready = resolve })
+  const resume = new Promise<void>(resolve => { release = resolve })
+  const index = new TurnSemanticIndex(async (kind, texts) => {
+    if (kind === 'document') {
+      docs.push(...texts)
+      ready()
+      await resume
+    } else asked.push(...texts)
+    return { modelId: 'local', vectors: texts.map((_, i) => i === 0 ? [1, 0] : [0, 1]) }
+  }, async () => null)
+  let active = true
+  const proof = { sessionId: 's', verify: async () => true }
+  const old = index.find('owner', query, candidates, () => active, proof)
+  await loading
+  active = false
+  const next = '工作回顾照我的喜好来，先说哪部分？'
+  const denied = { ...proof, sessionId: 'other' }
+  assert.equal(await index.find('owner', next, candidates, () => true, denied), undefined)
+  assert.equal(await index.find('another', next, candidates, () => true, proof), undefined)
+  const abort = new AbortController()
+  const cancelled = index.find('owner', `${next}呀`, candidates, () => true, { ...proof, signal: abort.signal })
+  await new Promise(resolve => setImmediate(resolve))
+  abort.abort()
+  const fresh = index.find('owner', next, candidates, () => true, proof)
+  await new Promise(resolve => setImmediate(resolve))
+  release()
+  assert.equal(await old, undefined)
+  assert.equal(await cancelled, undefined)
+  assert.equal(await fresh, 'work.md')
+  assert.equal(docs.length, candidates.length)
+  assert.deepEqual(asked, [next])
+})
+
+test('offline: a weak match driven by a routine aside needs the same winner without the aside', async () => {
+  const question = '要换通勤工具，照我的喜好，还要考虑什么？'
+  for (const mode of ['conflict', 'same', 'changed-model', 'clear', 'tie', 'cloud-abstains']) {
+    const seen: string[] = []
+    const index = new TurnSemanticIndex(async (kind, texts) => {
+      if (kind === 'document') return { modelId: 'e5', vectors: [[1, 0], [0, 1]] }
+      seen.push(...texts)
+      const first = mode === 'tie' ? [0.9, 0.9] : mode === 'clear' ? [0.92, 0.82] : [0.89, 0.882]
+      return {
+        modelId: seen.length > 1 && mode === 'changed-model' ? 'other' : 'e5',
+        vectors: [seen.length === 1 ? first : mode === 'conflict' ? [0.81, 0.94] : [0.95, 0.82]],
+      }
+    }, async () => mode === 'cloud-abstains' ? {} : null)
+    const hit = await index.find('agent', question, candidates, () => true,
+      { sessionId: 'same', verify: async () => true })
+    assert.equal(hit, mode === 'same' || mode === 'clear' ? 'work.md' : undefined, mode)
+    if (mode === 'cloud-abstains') assert.deepEqual(seen, [])
+    else if (mode === 'clear' || mode === 'tie') assert.deepEqual(seen, [question])
+    else assert.deepEqual(seen, [question, '要换通勤工具，还要考虑什么？'])
+  }
+})

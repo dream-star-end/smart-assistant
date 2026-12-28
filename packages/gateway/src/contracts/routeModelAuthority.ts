@@ -1,8 +1,7 @@
 // Shared frame contract. Only the existing authority consumer verifies a descriptor.
 // The per-frame identity must be the same for ingress and the later execution path.
-import { AUTHORITY_TTL_MS } from '@openclaude/protocol'
 import type { ConnectionAuthorityContext, ModelAuthorityConsumer, TurnExecutionDescriptor } from '../modelAuthority.js'
-export { MODEL_AUTHORITY_FIELD } from '@openclaude/protocol'
+export { MODEL_AUTHORITY_FIELD } from '@openclaude/protocol/portable'
 
 export type AuthorityRejectCode =
   /** 帧上没有 `__oc_model_authority`(且本进程要求必须有)。 */
@@ -102,7 +101,7 @@ export function buildContainerAttestFrame(
     capabilities: consumer.capabilities(),
     connectionChallenge: conn.challenge,
     containerId,
-    authorityTtlMs: AUTHORITY_TTL_MS,
+    authorityTtlMs: consumer.authorityTtlMs,
     keyIds: consumer.keyIds(),
     keyringFingerprint: consumer.keyringFingerprint(),
   }

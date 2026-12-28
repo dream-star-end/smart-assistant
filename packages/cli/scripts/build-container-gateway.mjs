@@ -193,7 +193,14 @@ function verifyGraphLoads() {
       "--conditions=openclaude-precompiled",
       "--input-type=module",
       "-e",
-      `await import(${JSON.stringify(pathToFileURL(GATEWAY_CMD).href)}); const child = await import(${JSON.stringify(pathToFileURL(CC5_BRIDGE_ENTRY).href)}); if (typeof child.runCc5StdioBridge !== "function") throw new Error("cc5 child entry missing"); const remoteMcp = await import(${JSON.stringify(pathToFileURL(REMOTE_MCP_BRIDGE_CORE).href)}); if (typeof remoteMcp.createRemoteMcpBridge !== "function") throw new Error("remote mcp bridge core missing");`,
+      `await import(${JSON.stringify(pathToFileURL(GATEWAY_CMD).href)});
+       const { prepareGateway } = await import("@openclaude/gateway/launch");
+       for (const role of ["@openclaude/gateway/embedded", "@openclaude/gateway/worker"]) {
+         const entry = await import(role);
+         const create = await prepareGateway(entry.gatewayRuntime);
+         if (typeof create !== "function") throw new Error("gateway factory missing: " + role);
+       }
+       const child = await import(${JSON.stringify(pathToFileURL(CC5_BRIDGE_ENTRY).href)}); if (typeof child.runCc5StdioBridge !== "function") throw new Error("cc5 child entry missing"); const remoteMcp = await import(${JSON.stringify(pathToFileURL(REMOTE_MCP_BRIDGE_CORE).href)}); if (typeof remoteMcp.createRemoteMcpBridge !== "function") throw new Error("remote mcp bridge core missing");`,
     ],
     { cwd: repoRoot, encoding: "utf8" },
   );

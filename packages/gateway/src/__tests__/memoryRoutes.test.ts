@@ -36,7 +36,7 @@ import {
 } from '../contextHealthApi.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const SERVER_TS = readFileSync(join(__dirname, '..', 'server.ts'), 'utf-8')
+const SERVER_TS = readFileSync(join(__dirname, '..', 'gatewayApplication.ts'), 'utf-8')
 // FINDINGS §7.6 S2: the memory / auto-dream handler bodies live in agentHandlers.ts
 const AGENT_HANDLERS_TS = readFileSync(join(__dirname, '..', 'agentHandlers.ts'), 'utf-8')
 

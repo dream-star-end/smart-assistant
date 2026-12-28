@@ -11,15 +11,27 @@
 //     公钥公开无妨 —— 同 uid 进程可读 /proc/*/environ 也伪造不出签名。这正是它优于
 //     「裸 header + 共享 nonce」的地方(R3-M5:裸 header 同 uid 可伪造)。
 //
-// 本文件是**零运行时依赖的 leaf**(仅 node:crypto),被 master(签发)与容器 gateway
+// Node-only authority: node:crypto 验签和线协议常量分离。由 master(签发)与容器 gateway
 // (验签)共同 import —— 签名格式、规范编码、错误语义必须单一权威,任何一侧另抄一份
 // 编码规则 = 签名互不认账。私钥逻辑**不在本文件**(master 独占)。
 
 import { BOX_API_MODELS } from './boxApiModels.js'
+import {
+  MODEL_AUTHORITY_FIELD,
+  TURN_LEASE_TTL_MS,
+  BOX_NATIVE_CONTEXT_OWNER,
+  type BoxNativeContextOwner,
+} from './authorityWire.js'
 import { type RemoteExecutionBackend, isRemoteBackendAuthority, parseRemoteExecutionBackend } from './remoteExecutionBackend.js'
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto'
 
 import type { PlatformReasoningEffort } from './engineModels.js'
+
+export {
+  MODEL_AUTHORITY_FIELD, PLATFORM_MAX_TURN_MS, TURN_LEASE_GRACE_MS, TURN_LEASE_TTL_MS,
+  AUTHORITY_TURN_MAX_LIFETIME_MS, TURN_LEASE_RENEW_AFTER_MS, BOX_NATIVE_CONTEXT_OWNER,
+  type BoxNativeContextOwner,
+} from './authorityWire.js'
 
 // ---------------------------------------------------------------------------
 // 常量(跨 master / gateway / supervisor / deploy 守卫的共享字面量)
@@ -27,15 +39,6 @@ import type { PlatformReasoningEffort } from './engineModels.js'
 
 /** 载荷版本。verify 只接受本版本;bump = 破坏性变更(需两侧同发版)。 */
 export const MODEL_AUTHORITY_VERSION = 1 as const
-
-/**
- * bridge 注入到 inbound.message 上的字段名。
- *
- * **一切入口先无条件 strip 同名字段**(方案 §2):bridge 先 strip 再注入;HTTP inbound /
- * cron / delegate / 本地 WS 只 strip 不注入 —— 客户端自带的同名字段必须永不被信任。
- * 收口成常量 = 任何入口漏 strip 都是一次 grep 可查的事实,而不是散落字面量。
- */
-export const MODEL_AUTHORITY_FIELD = '__oc_model_authority'
 
 /** supervisor 注入容器的**公钥 keyring** env 名(值格式见 encodeAuthorityKeyring)。 */
 export const MODEL_AUTHORITY_KEYRING_ENV = 'OC_MODEL_AUTHORITY_KEYRING'
@@ -52,24 +55,6 @@ export const MODEL_AUTHORITY_EGRESS_CAPABILITY = 'model_authority_v1-egress'
  * 长 turn 靠 turn lease(见下)存活;安全撤销靠每请求 epoch fence,不靠短 TTL。
  */
 export const AUTHORITY_TTL_MS = 120_000
-
-/**
- * turn lease 是 50min 的滚动签名窗口，不是 turn/delegate 总运行时长。
- * 活跃长 turn 在 30min 时续签，任务本身没有总墙钟期限。
- * 常量名为 wire 兼容保留。
- */
-export const PLATFORM_MAX_TURN_MS = 45 * 60_000
-export const TURN_LEASE_GRACE_MS = 5 * 60_000
-export const TURN_LEASE_TTL_MS = PLATFORM_MAX_TURN_MS + TURN_LEASE_GRACE_MS
-
-/**
- * 兼容既有 caller token / pending permission 的有限保留窗口。
- * 不是逻辑 turn 的总执行上限；活跃 turn 通过短 lease 与 caller token 滚动续期。
- */
-export const AUTHORITY_TURN_MAX_LIFETIME_MS = 12 * 60 * 60_000
-
-/** 首次续签时机。保留 20min 失败重试余量，不把瞬时 master 抖动变成用户故障。 */
-export const TURN_LEASE_RENEW_AFTER_MS = 30 * 60_000
 
 /** 签名域分离前缀 —— authority 与 lease 的签名字节前缀不同,签名不可跨类型复用。 */
 const AUTHORITY_SIGNING_DOMAIN = 'oc-model-authority-v1'
@@ -93,9 +78,6 @@ export type JsonValue =
 
 export type ModelAuthorityEngine = 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
 
-/** Signed Box context-owner token. Absent means the server did not issue it. */
-export const BOX_NATIVE_CONTEXT_OWNER = 'box-native-v1' as const
-export type BoxNativeContextOwner = typeof BOX_NATIVE_CONTEXT_OWNER
 /** One model that may carry the token, kept for fixtures and proofs. The
  * models that may carry it are BOX_API_MODELS; checks use isBoxApiModel. */
 export const BOX_NATIVE_CONTEXT_MODEL = BOX_API_MODELS[0].id

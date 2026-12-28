@@ -1,8 +1,9 @@
+import { contextFeature } from '../settings/contextGovernance.js'
+import { promptAmounts, promptPrefix } from '../contracts/contextAccounting.js'
 import { antigravityCliBin } from '../settings/toolProcesses.js'
 import { denyNativeAtDepth } from './nativeAdmission.js'
 import { renewAntigravityRouteLeaseDetailed } from './antigravityRouteRenewal.js'
-import { engineSwarmReads } from './swarmMcpView.js'
-import { injectSwarmDirective } from '../swarmCommand.js'
+import { residentSwarm } from './antigravity/residentSwarm.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
 import { identityCompatEnvironment } from '@openclaude/storage/launch'
@@ -24,7 +25,8 @@ import type { ExecutionTarget } from '../remoteTarget.js'
 import { observeForcedUnattendedPermissionMode, type EngineAdapter, type EngineCapabilities, type EngineTurnRun, type PermissionModeDegradationNotice, type TurnParams } from './engineAdapter.js'
 import type { EngineEvent, PartialSnapshot, TurnSummary } from './engineEvents.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
-import { SubprocessRunner, launchPrompts, recordContextEvalEvent } from '../subprocessRunner.js'
+import { SubprocessRunner } from '../subprocessRunner.js'
+import { launchPrompts, recordContextEvalEvent } from '../learningContextBuilder.js'
 import { type EngineCreateOpts, registerEngine, registerEngineRemoteContext } from './registry.js'
 import { buildCodexEnv } from './codexShared.js'
 import { createLogger } from '../logger.js'
@@ -198,7 +200,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
 
   private buildLifecycleHost(): AntigravityLifecycleHost {
     return {
-      delegates: engineSwarmReads.delegates,
+      delegates: residentSwarm.delegates,
       sessionKey: this.opts.sessionKey,
       deliveryDeps: this.deliveryDeps,
       getTimingHooks: () => timingTestHooks,
@@ -219,7 +221,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
         this.lastActivityAt = Date.now()
         this.emit('activity')
       },
-      injectSwarmDirective,
+      injectSwarmDirective: residentSwarm.postStallAlert,
       renewRouteLease: renewAntigravityRouteLeaseDetailed,
     }
   }
@@ -436,8 +438,9 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       traceId: ctx.params.traceId, engine: this.engineId, model: this.currentModel,
       decision: decisionKind, reason: elideDecision.reason,
       ...(changedSlots.length > 0 ? { changedSlots } : {}),
-      ...(composed.contentSha256 ? { staticPrefixSha256: composed.contentSha256 } : {}),
-      totalBytes: composed.totalBytes, tokensEstimate: Math.ceil(composed.totalBytes / 4),
+      ...(contextFeature('accounting')
+        ? { ...promptAmounts(composed.content), staticPrefixSha256: promptPrefix(composed.content).staticPrefixSha256 }
+        : { staticPrefixSha256: composed.contentSha256 ?? undefined, totalBytes: composed.totalBytes, tokensEstimate: Math.ceil(composed.totalBytes / 4) }),
     })
     const stdinLine = (input: string): string =>
       `${JSON.stringify({
@@ -832,7 +835,7 @@ registerEngineRemoteContext('antigravity', async ({ opts, supportsVision, prompt
   const { learning, profile, env, cleanup, refreshMcpCaller, refreshBrokerHook, revokeBrokerHook } =
     await runner.prepareRemoteToolContext({ supportsVision, promptOnly })
   const mergedEnv = await applyRemoteSwarmMcpEnvToProfile({
-    swarmCtx: engineSwarmReads.lookupMcpContext(opts.sessionKey),
+    swarmCtx: residentSwarm.lookupMcpContext(opts.sessionKey),
     env,
     mcpConfigPath: profile.mcpConfigPath ?? undefined,
     promptOnly,

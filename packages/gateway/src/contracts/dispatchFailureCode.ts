@@ -11,7 +11,7 @@
  *   3. Maps unknown crash error text to `'ENGINE_ERROR'` on write and filters legacy
  *      dirty stored strings to `undefined` on read.
  */
-import { canonicalUserFailureCode } from '@openclaude/protocol'
+import { canonicalUserFailureCode } from '@openclaude/protocol/idleRecoveryError'
 
 export const NORMALIZED_TURN_FAILURE_CODE_RE = /^[A-Z][A-Z0-9_]{2,63}$/
 

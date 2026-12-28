@@ -59,6 +59,7 @@ export {
 } from './contracts/routeModelAuthority.js'
 
 import {
+  AUTHORITY_TTL_MS,
   MODEL_AUTHORITY_CAPABILITY,
   MODEL_AUTHORITY_FIELD,
   MODEL_AUTHORITY_KEYRING_ENV,
@@ -305,6 +306,11 @@ export class ModelAuthorityConsumer {
    */
   get enabled(): boolean {
     return this.keyring.size > 0 && this.containerId !== undefined && this.uid !== undefined
+  }
+
+  /** Wire observation only; verification still uses the signed envelope. */
+  get authorityTtlMs(): number {
+    return AUTHORITY_TTL_MS
   }
 
   /** hello attestation 广播的 capability 列表(不 enabled → 空数组)。 */

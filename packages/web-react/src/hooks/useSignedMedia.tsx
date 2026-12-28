@@ -319,9 +319,9 @@ export function useMediaAuthKey() {
 
 /** 下载态机（SignedFileCard 用）：idle=可点；downloading=流式进度；error=失败(留重试+直接下载)。*/
 export type DownloadState =
-  | { phase: "idle" }
+  | { phase: "idle"; handed?: boolean }
   | { phase: "downloading"; loaded: number; total: number | null }
-  | { phase: "error" };
+  | { phase: "error"; reason?: "changed" | "expired" };
 
 /**
  * 大文件下载接线：点击 idle 卡 → **点击时**经 useFreshSignedUrl 解析签名 URL → fetch →
@@ -358,6 +358,8 @@ function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
 /** A delivery list may outlive its modal. Its owner, not a transient card,
  * manages the in-flight controller and progress. Ordinary cards remain local. */
 export interface SignedDownloadSlot {
+  /** Version-bound files may only use the signed preview, not a workspace lookup. */
+  preview?: false | (() => void);
   state: DownloadState;
   begin(): { controller: AbortController; update: (state: DownloadState) => void } | null;
   cancel(): void;
@@ -397,10 +399,21 @@ export function useSignedDownload(src: string | null, name: string, slot?: Signe
       if (sniff && didResign && res.ok) artifactDownloadFriction("RESIGN", "recovered", name);
       if (!res.ok) {
         if (sniff && didResign) artifactDownloadFriction("EXPIRED", "failed", name);
+        if (slot && (res.status === 409 || res.status === 410)) {
+          setState({ phase: "error", reason: res.status === 409 ? "changed" : "expired" });
+          return;
+        }
         throw new Error(`HTTP ${res.status}`);
       }
       const total = Number(res.headers.get("content-length")) || null;
       const type = res.headers.get("content-type") || "application/octet-stream";
+      // A stream may close cleanly after a partial body. Compare lengths only
+      // for unencoded transfers: fetch exposes decoded bytes for compressed data.
+      const encoding = res.headers.get("content-encoding");
+      const checkLength = (loaded: number) => {
+        if (slot && total && (!encoding || encoding === "identity") && loaded !== total)
+          throw new Error("incomplete delivery");
+      };
       const finishBytes = (bytes: Uint8Array, mime: string) => {
         if (sniff) {
           const verdict = sniffOfficeOrPdfMagic(bytes, name);
@@ -419,12 +432,13 @@ export function useSignedDownload(src: string | null, name: string, slot?: Signe
         if (sniff && (total == null || total < DOWNLOAD_STREAM_MAX_BYTES) && res.arrayBuffer) {
           const bytes = new Uint8Array(await res.arrayBuffer());
           controller.signal.throwIfAborted();
+          checkLength(bytes.byteLength);
           finishBytes(bytes, type);
           return;
         }
         controller.abort(); // 放弃流式：小文件几乎未下正文；超大文件不入 JS 内存
-        setState({ phase: "idle" });
         nativeDownload(url, name);
+        setState({ phase: "idle" });
         return;
       }
       const reader = res.body.getReader();
@@ -440,6 +454,7 @@ export function useSignedDownload(src: string | null, name: string, slot?: Signe
           setState({ phase: "downloading", loaded, total });
         }
       }
+      checkLength(loaded);
       if (sniff) {
         finishBytes(concatChunks(chunks, loaded), type);
         return;

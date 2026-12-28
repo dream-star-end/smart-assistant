@@ -21,6 +21,9 @@ import { describe, test } from 'node:test'
 
 import { MODEL_CATALOG_PROJECTION_FORMAT } from '@openclaude/protocol'
 
+import { launchCatalog, pricingCatalog, visionCatalog } from '../localCatalogInputs.js'
+import { bindCatalogRpc } from '../transport/catalogRpc.js'
+
 import {
   AGENT_COST_OVERRIDE_TTL_MS,
   DEFAULT_CONFIG_CHANGED_COOLDOWN_MS,
@@ -30,6 +33,7 @@ import {
   ModelCatalogClient,
   ModelCatalogUnavailableError,
   _setModelCatalogClientForTests,
+  getModelCatalogClient,
   invalidateModelCatalogOnConfigChanged,
   lookupCatalogAgentMultiplier,
   parseCatalogResponse,
@@ -1206,6 +1210,79 @@ describe('OCV5-745 — 409 MODEL_CONFIG_CHANGED_RETRY_TURN self-healing & anti-s
       assert.equal(fullFetches, 3)
     } finally {
       lkg.cleanup()
+    }
+  })
+})
+
+
+describe('container catalog input boundaries', () => {
+  test('fixed reads pin a resolved pair; a cold miss observes later direct injection', async () => {
+    const lkg = tmpLkg()
+    try {
+      const env: NodeJS.ProcessEnv = { OPENCLAUDE_HOME: lkg.path }
+      const calls: Call[] = []
+      const fetcher = fakeFetcher({ catalog: { status: 200, body: CATALOG_BODY }, calls })
+      const client = new ModelCatalogClient({ env, fetcher, lkgPath: lkg.path })
+      assert.equal(client.configured, false)
+      await assert.rejects(client.getView(), ModelCatalogUnavailableError)
+      assert.equal(calls.length, 0)
+      Object.assign(env, ENV)
+      assert.equal(client.configured, true)
+      assert.equal((await client.getView()).securityEpoch, '5')
+      const rpc = bindCatalogRpc(env, () => { throw new Error('must not re-read settings') }, fetcher)
+      env.OPENCLAUDE_V3_CONTAINER_TOKEN = undefined
+      assert.equal(rpc.configured, true)
+      assert.equal(client.configured, false)
+      assert.throws(() => Reflect.apply(rpc.read, rpc, ['/not-catalog', new AbortController().signal]),
+        /unsupported catalog operation/)
+      assert.deepEqual(calls, [{ path: MODEL_CATALOG_PATH }])
+    } finally {
+      lkg.cleanup()
+    }
+  })
+
+  test('vision, launch and pricing share one flight; replacements apply at the next operation', async () => {
+    const a = tmpLkg()
+    const b = tmpLkg()
+    const calls: Call[] = []
+    const models = CATALOG_BODY.models.map((row) => ({
+      ...row, supports_vision: row.model_id === 'glm-5.2',
+    }))
+    const client = new ModelCatalogClient({
+      env: ENV,
+      lkgPath: a.path,
+      fetcher: fakeFetcher({ calls, catalog: { status: 200, body: { ...CATALOG_BODY, models } } }),
+    })
+    try {
+      _setModelCatalogClientForTests(client)
+      const launch = launchCatalog()
+      const price = pricingCatalog()
+      assert.equal('getToken' in price, false)
+      assert.equal('invalidateOnConfigChanged' in launch, false)
+      const [model, view, prices] = await Promise.all([
+        visionCatalog.select(['missing', 'gpt-5.6-sol', 'glm-latest']),
+        launch.getView(),
+        price.getView(),
+      ])
+      assert.equal(model, 'glm-5.2')
+      assert.equal(view, await getModelCatalogClient().getView())
+      assert.deepEqual(Object.keys(prices.resolve('glm-5.2') ?? {}), ['pricing'])
+      assert.equal(prices.resolve(prices.canonicalize('glm-latest'))?.pricing.multiplier, '1.000')
+      assert.equal(calls.length, 1)
+      const next = new ModelCatalogClient({
+        env: ENV, lkgPath: b.path,
+        fetcher: fakeFetcher({ calls, catalog: { status: 200, body: { ...CATALOG_BODY, security_epoch: '6' } } }),
+      })
+      _setModelCatalogClientForTests(next)
+      assert.equal(await launch.getToken(), await client.getToken())
+      assert.notEqual(await launch.getToken(), await visionCatalog.getToken())
+      assert.equal(await launchCatalog().getToken(), await visionCatalog.getToken())
+      assert.equal(await visionCatalog.select(['glm-latest']), null)
+      assert.equal(calls.length, 2)
+    } finally {
+      _setModelCatalogClientForTests(null)
+      a.cleanup()
+      b.cleanup()
     }
   })
 })

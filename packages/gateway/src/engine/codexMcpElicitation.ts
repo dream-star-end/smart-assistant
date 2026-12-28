@@ -4,7 +4,7 @@
  * persistent grants are not represented by the ordinary permission card.
  */
 import { randomUUID } from 'node:crypto'
-import { shouldOmitPlatformMcp } from '../codexLaunchOverrides.js'
+import { shouldOmitPlatformMcp } from './codexMcpPolicy.js'
 import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import { GATEWAY_PENDING_PERMISSION_TTL_MS } from '../contracts/permissionPrompt.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'

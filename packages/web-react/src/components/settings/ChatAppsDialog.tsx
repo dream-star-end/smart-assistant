@@ -17,10 +17,12 @@ import { ApiError } from "../../lib/api/http";
 import { qrDataUrl } from "../../lib/qr";
 import { userFacingError } from "../../lib/userErrorView";
 import { Button, Modal, useConfirm } from "../ui";
-import { BeforePairing, ChannelCheck, hasCapabilityIssue, type Inspection } from "./ChatAppCapabilities";
+import { BeforePairing, ChannelCheck, type Inspection } from "./ChatAppCapabilities";
 import { ChatNotificationSettings, sameRouting } from "./ChatNotificationSettings";
 import { ChatAppControls } from "./ChatAppControls";
 import { ChatAppLogo } from "./ChatAppLogo";
+import { channelHint, readyAgent, useQuietHours } from "./chatAppStatus";
+import { useChatAppScan } from "./useChatAppScan";
 import { apps, sections, status } from "./chatAppPresentation";
 
 const field =
@@ -47,6 +49,8 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
   const [useShared, setUseShared] = useState(false);
   const [p, setP] = useState<ChatPlatform>();
   const [scan, setScan] = useState<Step>();
+  const [scanExpired, setScanExpired] = useState(false);
+  const [assistantSync, setAssistantSync] = useState<boolean>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
@@ -100,7 +104,10 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
       setRetry((x) => x + 1);
     }
   }
-  const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
+  const routing = preferencesFailed ? undefined : preferences;
+  const quiet = useQuietHours(routing?.quiet);
+  const bindingRef = useRef(revision);
+  bindingRef.current = revision;
 
   useEffect(() => {
     if (scan || confirm) return;
@@ -161,35 +168,14 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
     };
   }, [auth, current, p, retry, scan, confirm, revision]);
 
-  useEffect(() => {
-    if (!scan || !p) return;
-    const n = generation.current;
-    let stop = false;
-    let timer: number;
-    const poll = async () => {
-      if (stop || !current(n)) return;
-      try {
-        const result = await chatAppsApi.change(auth, p, "poll", { id: scan.id });
-        if (stop || !current(n)) return;
-        if (result.status === "wait") {
-          timer = window.setTimeout(poll, result.interval ?? scan.interval);
-          return;
-        }
-        if (result.status === "expired") setError("二维码已过期，请重新获取。");
-        setScan(undefined);
-      } catch (e) {
-        if (!stop && current(n)) {
-          setScan(undefined);
-          setError(errorText(e));
-        }
-      }
-    };
-    timer = window.setTimeout(poll, scan.interval);
-    return () => {
-      stop = true;
-      window.clearTimeout(timer);
-    };
-  }, [auth, current, p, scan]);
+  const scanGeneration = generation.current;
+  const scanCurrent = useCallback(() => current(scanGeneration), [current, scanGeneration]);
+  const scanFinished = useCallback((result: "expired" | "done" | ApiError) => {
+    setScan(undefined);
+    setScanExpired(result === "expired");
+    if (result instanceof ApiError) setError(errorText(result));
+  }, []);
+  const scanStatus = useChatAppScan(auth, p, scan, scanCurrent, scanFinished);
 
   useEffect(
     () => () => {
@@ -204,6 +190,8 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
   );
   function readRows(list: ChatAppList) {
     setRows(list.items);
+    setAssistantSync(list.assistantSync);
+    if (list.items.some((item) => item.platform === p)) setScanExpired(false);
     setShared(list.qqShared);
     setPreferencesFailed(list.preferences === null);
     if (list.preferences === null) return;
@@ -236,6 +224,7 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
       void chatAppsApi.change(auth, p, "cancel", { id: scan.id }).catch(() => {});
     setScan(undefined);
     setError("");
+    setScanExpired(false);
     setReadError("");
     setNotice("");
     setManual(false);
@@ -249,7 +238,7 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
     setP(next);
   }
   async function saveSettings(nextModel: string) {
-    if (!row) return;
+    if (!row || !readyAgent(agents, choice ?? row.agent)) return;
     const n = generation.current;
     if (group && !row.group) {
       const consent = await ask({
@@ -280,6 +269,7 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
       });
       if (!current(n)) return;
       if (result.status === "scan") {
+        setScanExpired(false);
         setScan(result);
         return;
       }
@@ -409,10 +399,11 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                 <h3 className="mb-2 px-1 text-meta font-medium text-muted">{section}</h3>
                 <div className="oc-surface-card divide-y divide-border overflow-hidden rounded-2xl border border-border">
                   {keys.map((k) => {
-                    const a = apps[k],
-                      binding = rows.find((r) => r.platform === k);
+                    const a = apps[k];
+                    const binding = rows.find((r) => r.platform === k);
                     const old = k === "qq" && shared?.bound;
                     const manage = !!binding || old;
+                    const hint = binding && channelHint(binding, agents, assistantSync, routing, quiet);
                     return (
                       <div key={k} className="flex items-center gap-3 px-3 py-3.5 sm:px-4">
                         <ChatAppLogo platform={k} />
@@ -430,10 +421,7 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                                 >
                                   {status(binding)}
                                 </span>
-                                {binding.verified ? " · " + agentName(binding.agent) : ""}
-                                {binding.verified && hasCapabilityIssue(binding) && (
-                                  <span className="text-warning"> · 部分功能受限</span>
-                                )}
+                                {hint && <span> · {hint}</span>}
                               </>
                             ) : old ? (
                               shared?.available ? (
@@ -518,12 +506,15 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
           </>
         )}
         {canConnect && p && !scan && <BeforePairing platform={p} />}
-        {canConnect && app && !model && (
+        {canConnect && !scan && scanExpired && (
+          <output className="block text-meta text-warning">二维码已过期，请重新获取。</output>
+        )}
+        {canConnect && app && !model && !scan && (
           <p role="status" className="rounded-xl bg-hover p-4 text-body text-muted">
             请先在对话页选择一个可用模型，再来连接{app.name}。之后可以在这里更换模型。
           </p>
         )}
-        {canConnect && p && app && model && (
+        {canConnect && p && app && (model || scan) && (
           <>
             {scan?.url ? (
               <div className="space-y-3 text-center">
@@ -534,8 +525,11 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                   alt={app.name + "授权二维码"}
                 />
                 <p className="text-meta text-muted" role="status">
-                  在手机上确认授权，完成后这里会自动更新。
+                  {scanStatus.notice || "在手机上确认授权，完成后这里会自动更新。"}
                 </p>
+                {scanStatus.notice && (
+                  <Button variant="secondary" onClick={scanStatus.retry}>重新查询</Button>
+                )}
                 <div className="flex justify-center gap-3">
                   {/^https:\/\/(open\.feishu\.cn|q\.qq\.com|liteapp\.weixin\.qq\.com)\//.test(
                     scan.url,
@@ -593,8 +587,10 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                 autoComplete="off"
                 onSubmit={(e) => {
                   e.preventDefault();
+                  if (lock.current) return;
                   const fd = new FormData(e.currentTarget);
-                  e.currentTarget.reset();
+                  const secret = e.currentTarget.elements.namedItem("secret");
+                  if (secret instanceof HTMLInputElement) secret.value = "";
                   void change("manual", { id: fd.get("app"), secret: fd.get("secret") });
                 }}
               >
@@ -613,12 +609,13 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                 </div>
                 <label className="block space-y-1.5">
                   <span>{keyName}</span>
-                  <input required maxLength={256} name="app" className={field} autoComplete="off" />
+                  <input required disabled={busy} maxLength={256} name="app" className={field} autoComplete="off" />
                 </label>
                 <label className="block space-y-1.5">
                   <span>{secretName}</span>
                   <input
                     required
+                    disabled={busy}
                     maxLength={1024}
                     type="password"
                     name="secret"
@@ -637,6 +634,7 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                     type="button"
                     className="w-full"
                     variant="ghost"
+                    disabled={busy}
                     onClick={() => setManual(false)}
                   >
                     改用扫码
@@ -733,11 +731,13 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                       size="sm"
                       variant="secondary"
                       onClick={async () => {
+                        const n = generation.current;
+                        const same = () => current(n) && bindingRef.current === row.revision;
                         try {
                           await navigator.clipboard.writeText(row.code!);
-                          setCopied(true);
+                          if (same()) setCopied(true);
                         } catch {
-                          setError("请长按选中并复制配对码。");
+                          if (same()) setError("请长按选中并复制配对码。");
                         }
                       }}
                     >
@@ -746,8 +746,8 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                     </Button>
                   </div>
                   <p className="text-caption text-muted">
-                    配对码有效期至 {new Date(row.expires!).toLocaleTimeString()}
-                    。收到回复后，这里会自动更新。
+                    {row.expires && `配对码有效期至 ${new Date(row.expires).toLocaleTimeString()}。`}
+                    发出后这里会自动更新，无需再点确认。看到“已连接”后即可提问。
                   </p>
                 </div>
               ) : (
@@ -756,6 +756,8 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                     row={row}
                     shared={shared}
                     agents={agents}
+                    assistantSync={assistantSync}
+                    quiet={quiet}
                     model={model}
                     busy={waiting}
                     dirty={dirtyBinding}

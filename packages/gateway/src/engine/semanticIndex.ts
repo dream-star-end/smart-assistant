@@ -73,19 +73,42 @@ function distinctSubject(query: string, rows: Candidate[]) {
 /** Only an unambiguous personal match can add ONE pointer. The output is
  * still subject to the live file scan, expiry and turn ownership checks. */
 export function selectTurnFile(query: string, rows: Candidate[], scores: number[]) {
-  if (!personal(query) || !rows.length || rows.length !== scores.length || scores.some(n => !Number.isFinite(n))) return
-  const ranked = rows.map((row, i) => ({ row, score: scores[i]! })).sort((a, b) => b.score - a.score)
+  if (!personal(query) || !rows.length || rows.length !== scores.length) return
+  const winner = localWinner(query, scores)
+  return winner && rows[winner.index]!.file
+}
+
+function localWinner(query: string, scores: number[]) {
+  if (!scores.length || scores.some(n => !Number.isFinite(n))) return
+  const ranked = scores.map((score, index) => ({ index, score })).sort((a, b) => b.score - a.score)
   const first = ranked[0]!
-  const chinese = /\p{Script=Han}/u.test(query)
-  const floor = chinese ? 0.865 : 0.815
+  const floor = /\p{Script=Han}/u.test(query) ? 0.865 : 0.815
   if (first.score < floor || (ranked.length === 1 && first.score < floor + 0.02)) return
-  if (ranked[1] && first.score - ranked[1].score < 0.006) return
-  return first.row.file
+  const gap = ranked[1] ? first.score - ranked[1].score : Number.POSITIVE_INFINITY
+  if (gap < 0.006) return
+  return { index: first.index, gap }
+}
+
+// Remove only an isolated instruction to reuse a routine, never a clause
+// naming its subject. This second view is local and can veto, not promote.
+const routineAside = /^(?:还|还是)?(?:照旧|老样子|(?:按(?:照)?|照|沿用|根据)(?:我(?:们)?|咱们?)?(?:平时|往常|之前|原来)?的?(?:老规矩|喜好|老?习惯|惯例|偏好|老办法|老样子)|as usual|as before)$/iu
+function topicOnly(query: string) {
+  const clauses = query.split(/[，,；;]/u)
+  const focused = clauses.filter(part => !routineAside.test(part.trim()))
+  if (focused.length === clauses.length) return
+  const text = focused.join('，').trim()
+  return /[\p{L}\p{N}]{2}/u.test(text) ? text : undefined
 }
 
 type Page = { key: string; vectors: Float32Array[] }
 type Projection = { scope: string; model: string; pages: Page[] }
-type Lookup = { id: string; work: Promise<number[] | undefined> }
+type Lookup = {
+  id: string
+  owner?: string
+  live: () => boolean
+  successor?: () => boolean
+  work: Promise<number[] | undefined>
+}
 
 // E5 fallback: one bounded projection and at most one local inference. An identical
 // request may join a running inference, but no query, answer or permission
@@ -107,21 +130,32 @@ export class TurnSemanticIndex {
       if (!current() || proof.signal?.aborted) return
       if (result !== null) return result.file
     }
-    return this.local(scope, query, rows, current)
+    return this.local(scope, query, rows, current, proof)
   }
 
-  private async local(scope: string, query: string, rows: Candidate[], current: () => boolean) {
+  private async local(scope: string, query: string, rows: Candidate[], current: () => boolean, proof?: RecallProof) {
+    const live = () => !proof?.signal?.aborted && current()
+    const owner = proof && digest(JSON.stringify([scope, proof.sessionId]))
     const texts = rows.map(r => `${r.title}\n${r.hook.slice(0, 220)}`)
     const id = digest(JSON.stringify([scope, query, texts]))
     let lookup = this.pending
+    if (lookup && owner && lookup.owner === owner && !lookup.live()) {
+      // A cold document batch can outlive its turn. One live successor
+      // may wait for that batch, but must issue its own authorized query.
+      if (lookup.successor?.()) return
+      lookup.successor = live
+      await lookup.work.catch(() => undefined)
+      if (!live()) return
+      lookup = this.pending
+    }
     if (lookup && lookup.id !== id) return
     if (!lookup) {
-      lookup = { id, work: this.scores(scope, query, texts, current) }
+      lookup = { id, owner, live, work: this.scores(scope, query, texts, live) }
       this.pending = lookup
     }
     try {
       const scores = await lookup.work
-      return scores && current() ? selectTurnFile(query, rows, scores) : undefined
+      return scores && live() ? selectTurnFile(query, rows, scores) : undefined
     } finally {
       if (this.pending === lookup) this.pending = undefined
     }
@@ -152,7 +186,19 @@ export class TurnSemanticIndex {
       view.pages[i] = { key, vectors: result.vectors.map(v => Float32Array.from(v)) }
     }
     if (!current()) return
-    const result = await this.embed('query', [query])
+    const original = await this.compare(view, query)
+    if (!original) return
+    const winner = localWinner(query, original)
+    if (!winner || winner.gap >= 0.02) return original
+    const topic = topicOnly(query)
+    if (!topic) return original
+    if (!current()) return
+    const second = await this.compare(view, topic)
+    return second && localWinner(query, second)?.index === winner.index ? original : undefined
+  }
+
+  private async compare(view: Projection, text: string) {
+    const result = await this.embed('query', [text])
     if (!result) return // busy is not evidence of a change of vector space
     if (result.modelId !== view.model) {
       this.projection = undefined

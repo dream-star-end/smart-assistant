@@ -3,7 +3,13 @@ import { EventEmitter } from 'node:events'
 import { WebSocket } from 'ws'
 import type { MediaRef } from '@openclaude/protocol'
 import type { ChatPendingReason } from '../../chatApps/chatTaskTypes.js'
-import { cardFiles, pairedStopFrame, visibleText } from './pairedAnswer.js'
+import {
+  answerLimit,
+  channelAnswer,
+  pairedStopFrame,
+  previewLimit,
+  visibleText,
+} from './pairedAnswer.js'
 import type { Platform } from '../../chatApps/protocol.js'
 import { parseClientTelemetryFromUserAgent } from '../turnPerformance.js'
 import type { BridgeSharedState } from './types.js'
@@ -99,22 +105,24 @@ export function collectAnswer(turn: PairedTurn, submit: () => void, done: (text:
         answer = ''
         changed = true
       }
-      if (block.kind === 'text' && typeof block.text === 'string' && answer.length < 64000) {
+      if (block.kind === 'text' && typeof block.text === 'string' && answer.length <= answerLimit) {
         // Keep the beginning, not a sliding tail that could lose the opening UI fence.
-        answer += block.text.slice(0, 64000 - answer.length)
-        changed = true
+        if (answer.length < previewLimit) changed = true
+        answer += block.text.slice(0, answerLimit + 1 - answer.length)
       }
     }
     if (!frame.isFinal) {
       if (changed) turn.onPreview?.(visibleText(answer, false))
       return
     }
-    const text = visibleText(answer, true)
+    const { text, files } = channelAnswer(
+      answer,
+      turn.source?.platform === 'qq' && !!turn.onPreview,
+    )
     if (frame.meta?.errorCode || frame.meta?.interrupted || text.startsWith('[error]'))
       return end('任务中断，请在从简查看详情。')
-    const files = turn.onFiles && cardFiles(answer)
-    if (files?.length) turn.onFiles?.(files)
-    end(text || (files?.length ? '' : '请打开从简查看本次任务的结果。'))
+    if (files.length) turn.onFiles?.(files)
+    end(text || (turn.onFiles && files.length ? '' : '请打开从简查看本次任务的结果。'))
   }
 }
 

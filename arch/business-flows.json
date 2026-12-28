@@ -87,7 +87,13 @@
         "packages/storage/src/clientSessionsPlan.ts",
         "packages/storage/src/sessions/types.ts",
         "packages/storage/src/sessionsDbSidebar.ts",
-        "packages/commercial/src/ws/bridge/connectionDispatch.ts"
+        "packages/commercial/src/ws/bridge/connectionDispatch.ts",
+        "packages/gateway/src/gatewayApplication.ts",
+        "packages/protocol/src/liveUnits.ts",
+        "packages/protocol/src/node/liveUnits.ts",
+        "packages/gateway/src/eventBus.ts",
+        "packages/gateway/src/gatewayBindings.ts",
+        "packages/commercial/src/__tests__/helpers/sqliteSessionsSource.ts"
       ],
       "reads": [
         "turn.final"
@@ -121,7 +127,13 @@
         "packages/gateway/src/__tests__/containerBridgeRuntime.test.ts",
         "packages/commercial/src/__tests__/pgSessionsBackend.integ.test.ts",
         "packages/commercial/src/__tests__/sessionUnread.integ.test.ts",
-        "packages/commercial/src/__tests__/sessionSidebarBackendParity.test.ts"
+        "packages/commercial/src/__tests__/sessionSidebarBackendParity.test.ts",
+        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
+        "packages/protocol/src/__tests__/protocolHostBoundary.test.ts",
+        "packages/gateway/src/__tests__/methodMoveForwarders.test.ts",
+        "packages/gateway/src/__tests__/rateLimit.test.ts",
+        "packages/gateway/src/__tests__/sessionTimelineRoutes.test.ts",
+        "packages/commercial/src/__tests__/sourceAggregators.test.ts"
       ],
       "targets": [
         "web",
@@ -181,7 +193,9 @@
         "packages/gateway/src/gatewayLifecycle.ts",
         "packages/commercial/src/dispatch/turnDispatchReconciler.ts",
         "packages/commercial/src/types/billingOperations.ts",
-        "packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.ts"
+        "packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.ts",
+        "packages/gateway/src/gatewayApplication.ts",
+        "packages/gateway/src/gatewayBindings.ts"
       ],
       "reads": [
         "turn.final"
@@ -206,7 +220,8 @@
         "packages/gateway/src/__tests__/lateDelegateShutdown.test.ts",
         "packages/commercial/src/__tests__/admissionRestartRecovery.integ.test.ts",
         "packages/commercial/src/__tests__/turnDispatchReconciler.test.ts",
-        "packages/commercial/src/__tests__/crashFencingAndProblemCardDebounce.test.ts"
+        "packages/commercial/src/__tests__/crashFencingAndProblemCardDebounce.test.ts",
+        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -372,7 +387,27 @@
         "packages/commercial/src/admin/catalogPolicy.ts",
         "packages/commercial/src/admin/zcodeSwitchPolicy.ts",
         "packages/commercial/src/admin/modelCatalogOps.ts",
-        "packages/commercial/src/admin/zcodeCanonicalSwitch.ts"
+        "packages/commercial/src/admin/zcodeCanonicalSwitch.ts",
+        "packages/gateway/src/transport/catalogRpc.ts",
+        "packages/gateway/src/localCatalogInputs.ts",
+        "packages/gateway/src/contracts/routeModelAuthority.ts",
+        "packages/gateway/src/engine/ccbCancellation.ts",
+        "packages/gateway/src/engine/codexMcpPolicy.ts",
+        "packages/gateway/src/engine/antigravity/residentSwarm.ts",
+        "packages/gateway/src/sessionManager.ts",
+        "packages/gateway/src/engine/ccbAdapter.ts",
+        "packages/gateway/src/engine/codexAdapter.ts",
+        "packages/gateway/src/engine/codexAppServerRunner.ts",
+        "packages/gateway/src/engine/codexRpcTransport.ts",
+        "packages/gateway/src/engine/ccbFactory.ts",
+        "packages/protocol/src/authorityWire.ts",
+        "packages/protocol/src/modelAuthority.ts",
+        "packages/gateway/src/contracts/enginePromptPrivacy.ts",
+        "packages/gateway/src/engine/antigravity/turnLifecycle.ts",
+        "packages/gateway/src/modelAuthority.ts",
+        "packages/gateway/src/subprocessSpawnConfig.ts",
+        "packages/gateway/src/promptSlotAgentsAndSkills.ts",
+        "packages/gateway/src/engine/codexShared.ts"
       ],
       "reads": [],
       "writes": [
@@ -446,7 +481,11 @@
         "packages/commercial/src/http/proxy/boxReplayMessageFile.test.ts",
         "packages/commercial/src/http/proxy/boxRemoteCleanupWorker.test.ts",
         "packages/commercial/src/__tests__/modelCatalogCommit.test.ts",
-        "packages/gateway/src/engine/__tests__/launchPrompt.test.ts"
+        "packages/gateway/src/engine/__tests__/launchPrompt.test.ts",
+        "packages/gateway/src/__tests__/modelCatalogClient.test.ts",
+        "packages/gateway/src/__tests__/modelAuthorityConsume.test.ts",
+        "packages/gateway/src/__tests__/swarmCommand.test.ts",
+        "packages/gateway/src/__tests__/contextGuideLayer.test.ts"
       ],
       "targets": [
         "candidate-image",
@@ -555,7 +594,8 @@
         "packages/gateway/src/engine/boxCcLaunch.ts",
         "packages/gateway/src/engine/boxClaudeFlags.ts",
         "packages/gateway/src/engine/cursorBoxCcExec.ts",
-        "packages/gateway/src/engine/engineIdleTimeouts.ts"
+        "packages/gateway/src/engine/engineIdleTimeouts.ts",
+        "packages/commercial/src/http/egressTrace.ts"
       ],
       "reads": [
         "model.catalog"
@@ -787,7 +827,8 @@
         "packages/commercial/src/dispatch/turnDispatchReconciler.ts",
         "packages/commercial/src/bootstrap/modules/storageAndBillingModule.ts",
         "packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.ts",
-        "packages/commercial/src/billing/subscription.ts"
+        "packages/commercial/src/billing/subscription.ts",
+        "packages/gateway/src/session/turnFinalizer.ts"
       ],
       "reads": [
         "remote.offer"
@@ -905,7 +946,8 @@
         "packages/commercial/src/types/billingOperations.ts",
         "packages/commercial/src/admin/systemSettings.ts",
         "packages/commercial/src/billing/autoDreamModels.ts",
-        "packages/commercial/src/http/admin/settings.ts"
+        "packages/commercial/src/http/admin/settings.ts",
+        "packages/gateway/src/callerIdentity.ts"
       ],
       "reads": [],
       "writes": [
@@ -1013,7 +1055,10 @@
         "packages/gateway/src/delegateLateCompletion.ts",
         "packages/gateway/src/contracts/collabBridgeIdentity.ts",
         "packages/gateway/src/gatewayLifecycle.ts",
-        "packages/gateway/src/server.ts"
+        "packages/gateway/src/server.ts",
+        "packages/gateway/src/gatewayApplication.ts",
+        "packages/gateway/src/contracts/visibleCollaborators.ts",
+        "packages/gateway/src/gatewayBindings.ts"
       ],
       "reads": [
         "turn.final"
@@ -1052,7 +1097,9 @@
         "packages/gateway/src/__tests__/lateDelegateShutdown.test.ts",
         "packages/gateway/src/__tests__/bridgeApiAllowlist.test.ts",
         "packages/gateway/src/__tests__/sessionBackgroundTasks.test.ts",
-        "packages/gateway/src/assistant/__tests__/callbackInbox.test.ts"
+        "packages/gateway/src/assistant/__tests__/callbackInbox.test.ts",
+        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
+        "packages/gateway/src/__tests__/methodMoveForwarders.test.ts"
       ],
       "targets": [
         "parent-tape"
@@ -1117,7 +1164,15 @@
         "packages/gateway/src/taskboard/feature.ts",
         "packages/gateway/src/server.ts",
         "packages/storage/src/sessions/wechatBindingsSqlite.ts",
-        "packages/commercial/src/flavor/commercialSchedulerPolicy.ts"
+        "packages/commercial/src/flavor/commercialSchedulerPolicy.ts",
+        "packages/gateway/src/gatewayApplication.ts",
+        "packages/gateway/src/settings/outboundIdentity.ts",
+        "packages/gateway/src/worker.ts",
+        "packages/gateway/src/v3WechatOutbound.ts",
+        "packages/gateway/src/gatewayBindings.ts",
+        "packages/gateway/src/files/chatDelivery.ts",
+        "packages/web-react/src/components/chat/ChatDeliveryPreview.tsx",
+        "packages/web-react/src/components/chat/ChatDeliveryDialog.tsx"
       ],
       "reads": [
         "delegate.notify"
@@ -1147,7 +1202,10 @@
         "packages/gateway/src/__tests__/delegateDurable.test.ts",
         "packages/gateway/src/taskboard/__tests__/patrolBinding.test.ts",
         "packages/gateway/src/taskboard/__tests__/feature.test.ts",
-        "packages/commercial/src/__tests__/taskboardEnv.test.ts"
+        "packages/commercial/src/__tests__/taskboardEnv.test.ts",
+        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
+        "packages/gateway/src/__tests__/wechatBindingRoutes.test.ts",
+        "packages/web-react/src/components/chat/ChatDeliveryDialog.test.tsx"
       ],
       "targets": [
         "isolated-delivery"
@@ -1242,7 +1300,12 @@
         "packages/gateway/src/promptSlots.ts",
         "packages/storage/src/projectSkillLedger.ts",
         "packages/commercial/src/gemini/geminiPlatformKey.ts",
-        "packages/commercial/src/openai/openAiPlatformKey.ts"
+        "packages/commercial/src/openai/openAiPlatformKey.ts",
+        "packages/gateway/src/contracts/historyWindow.ts",
+        "packages/gateway/src/contracts/contextAccounting.ts",
+        "packages/gateway/src/contracts/toolReplay.ts",
+        "packages/protocol/src/portable.ts",
+        "packages/gateway/src/engine/codexShared.ts"
       ],
       "reads": [],
       "writes": [
@@ -1292,7 +1355,8 @@
         "packages/mcp-memory/src/__tests__/geminiMarkdown.test.ts",
         "packages/gateway/src/__tests__/sessionTurnMemory.test.ts",
         "packages/gateway/src/__tests__/projectPromptLedger.test.ts",
-        "packages/commercial/src/__tests__/openAiApiKeyPool.test.ts"
+        "packages/commercial/src/__tests__/openAiApiKeyPool.test.ts",
+        "packages/gateway/src/__tests__/contextGuideLayer.test.ts"
       ],
       "targets": [
         "project-context"
@@ -1453,7 +1517,25 @@
         "packages/gateway/src/turnHost.ts",
         "packages/gateway/src/delegateGatewayWork.ts",
         "packages/commercial/src/db/migrateExecution.ts",
-        "packages/commercial/src/index.ts"
+        "packages/commercial/src/index.ts",
+        "packages/gateway/src/gatewayApplication.ts",
+        "packages/gateway/src/launch.ts",
+        "packages/gateway/src/standaloneRuntime.ts",
+        "packages/gateway/src/worker.ts",
+        "packages/gateway/src/embedded.ts",
+        "packages/gateway/src/contracts/runtimeInstallation.ts",
+        "packages/cli/src/index.ts",
+        "packages/cli/src/commands/gateway.ts",
+        "packages/commercial/src/registration.ts",
+        "packages/gateway/src/settings/outboundIdentity.ts",
+        "packages/gateway/src/index.ts",
+        "packages/gateway/src/logger.ts",
+        "packages/gateway/src/relayReceipt/codexRelayEvidence.ts",
+        "packages/gateway/src/gatewayRuntimeSettings.ts",
+        "scripts/lib/v5-selfhost-turn-rollout.sh",
+        "packages/commercial/src/logging/logger.ts",
+        "packages/gateway/src/transport/runtimeSettingsReader.ts",
+        "packages/gateway/src/gatewayBindings.ts"
       ],
       "reads": [],
       "writes": [
@@ -1480,7 +1562,15 @@
         "scripts/__tests__/v5ReleaseSafety.test.ts",
         "packages/gateway/src/__tests__/imageShutdownCapsules.test.ts",
         "packages/gateway/src/__tests__/gatewayShellAssembly.test.ts",
-        "packages/commercial/src/flavor/assertFlavor.test.ts"
+        "packages/commercial/src/flavor/assertFlavor.test.ts",
+        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
+        "packages/cli/src/__tests__/gatewayRole.test.ts",
+        "packages/cli/src/__tests__/gatewayPort.test.ts",
+        "packages/gateway/src/__tests__/loggerKernel.test.ts",
+        "scripts/__tests__/gatewayLogBoundary.test.ts",
+        "scripts/__tests__/gatewayComposition.test.ts",
+        "packages/commercial/src/__tests__/commercialLoggerKernel.test.ts",
+        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts"
       ],
       "targets": [
         "master",
@@ -1610,7 +1700,11 @@
         "packages/gateway/src/contracts/patrolSessionKey.ts",
         "packages/commercial/src/configRegistry/boxProbeSettings.ts",
         "packages/gateway/src/__tests__/helpers/gatewaySource.ts",
-        "package-lock.json"
+        "package-lock.json",
+        "scripts/check-v5-session-unavailable-rootfix.ts",
+        "scripts/check-v5-route-sync.ts",
+        "scripts/lib/configRegistryScanHelpers.ts",
+        "scripts/__tests__/gatewayLogBoundary.test.ts"
       ],
       "reads": [],
       "writes": [
@@ -1627,7 +1721,9 @@
         "scripts/__tests__/ciSyncPerfGates.test.ts",
         "scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts",
         "packages/commercial/src/configRegistry/__tests__/operationalInputs.unit.test.ts",
-        "packages/gateway/src/__tests__/gatewayComposition.test.ts"
+        "packages/gateway/src/__tests__/gatewayComposition.test.ts",
+        "scripts/__tests__/gatewayLogBoundary.test.ts",
+        "scripts/__tests__/gatewayComposition.test.ts"
       ],
       "targets": [
         "path-replay",
@@ -2089,7 +2185,23 @@
         "packages/protocol/src/internalRoutes.ts",
         "packages/storage/src/sessionPlans.ts",
         "packages/storage/src/projectBoardSchema.ts",
-        "packages/gateway/src/taskboard/feature.ts"
+        "packages/gateway/src/taskboard/feature.ts",
+        "packages/gateway/src/gatewayApplication.ts",
+        "packages/gateway/src/launch.ts",
+        "packages/gateway/src/standaloneRuntime.ts",
+        "packages/gateway/src/worker.ts",
+        "packages/gateway/src/embedded.ts",
+        "packages/gateway/src/contracts/runtimeInstallation.ts",
+        "packages/protocol/src/portable.ts",
+        "packages/protocol/src/browser.ts",
+        "packages/protocol/src/node/liveUnits.ts",
+        "packages/protocol/src/authorityWire.ts",
+        "packages/protocol/src/modelAuthority.ts",
+        "packages/protocol/src/dispatchAuthority.ts",
+        "packages/protocol/src/liveUnits.ts",
+        "packages/commercial/src/registration.ts",
+        "packages/commercial/package.json",
+        "packages/gateway/src/gatewayBindings.ts"
       ],
       "reads": [],
       "writes": [
@@ -2116,7 +2228,9 @@
         "packages/commercial/src/__tests__/proxyUpstream.unit.test.ts",
         "packages/commercial/src/__tests__/usageAttribution.test.ts",
         "packages/commercial/src/__tests__/persona.unit.test.ts",
-        "packages/storage/src/__tests__/sessionRead.test.ts"
+        "packages/storage/src/__tests__/sessionRead.test.ts",
+        "packages/protocol/src/__tests__/protocolHostBoundary.test.ts",
+        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts"
       ],
       "targets": [
         "protocol",

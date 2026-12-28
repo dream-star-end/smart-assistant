@@ -14,7 +14,7 @@
  * Anything else gets no trace (egress counts it as `relay-without-trace`); a guess is never sent.
  */
 import { createLimitRegistry } from '@openclaude/kernel'
-import { parseTraceIdCandidate } from '@openclaude/protocol'
+import { parseTraceIdCandidate } from '@openclaude/protocol/traceId'
 
 const limits = createLimitRegistry({
   initial: [

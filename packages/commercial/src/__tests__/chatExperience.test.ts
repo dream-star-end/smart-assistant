@@ -243,7 +243,7 @@ test('continue reads only the next page, scoped by group; no second model call',
   const r = await fixture(t, 'qq')
   r.flags.answer = `${'字'.repeat(1010)}最后的结论`
   await r.send('写长文')
-  assert.match(r.sent.at(-1)!, /回复“继续”/)
+  assert.match(r.sent.at(-1)!, /回复“继续阅读”/)
   await r.send('继续')
   assert.match(r.sent.at(-1)!, /最后的结论/)
   assert.equal(r.requests.length, 1)

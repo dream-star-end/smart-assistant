@@ -14,7 +14,6 @@ import {
   detachChildStdio, killProcessGroup, killProcessTreeAsync, shutdownTimeoutMs, waitForCloseWithin,
 } from '../../processGroupShutdown.js'
 import type { AntigravityRouteRenewResult } from '../../delegateAntigravityRoute.js'
-import type { injectSwarmDirective } from '../../swarmCommand.js'
 import { cleanupAntigravityLaunch } from '../antigravityPlatform.js'
 import { writeAntigravityPromptState } from '../antigravityPromptState.js'
 import { AntigravitySwarmWatcher, formatSwarmWorkingDetail, settleSwarmSnapshotTerminal } from '../antigravitySwarmWatcher.js'
@@ -53,7 +52,7 @@ export interface AntigravityLifecycleHost extends AntigravityStreamHost {
   clearActiveIf(ctx: TurnContext): void
   getDrain(): Promise<void>
   markActivity(): void
-  injectSwarmDirective: typeof injectSwarmDirective
+  injectSwarmDirective: Parameters<typeof dispatchAntigravitySwarmStallAlert>[0]['injectDirective']
   renewRouteLease: (routeToken: string) => Promise<AntigravityRouteRenewResult>
 }
 

@@ -49,7 +49,7 @@ import { issueDelegateContextToken } from './callerIdentity.js'
 import { modelHintAppliedTotal } from './metrics.js'
 import { PLATFORM_MCP_TOOL_NAMES } from './contracts/platformToolNames.js'
 import type { IntelligentUiApplied } from './promptSlots.js'
-import { launchPrompts } from './subprocessRunner.js'
+import { launchPrompts } from './learningContextBuilder.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { ADVISOR_READ_ONLY_MCP_TOOLS, ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
 import { buildAdvisorReadOnlyArgs } from './engine/codexAdvisorReadOnly.js'
@@ -65,16 +65,8 @@ import {
   resolveMcpRemoteBridgeLaunch,
 } from './remoteMcpLaunch.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
-import { isPatrolSessionKey } from './contracts/patrolSessionKey.js'
-
-/** 阶段 agent / 巡检会话不挂平台 MCP skills(TEST-10 / OCV5-46)。上下文走 prompt。 */
-export function shouldOmitPlatformMcp(agentId?: string, sessionKey?: string): boolean {
-  if (agentId?.startsWith('stage-')) return true
-  if (agentId === 'advisor') return true
-  if (sessionKey && isPatrolSessionKey(sessionKey)) return true
-  if (sessionKey?.startsWith('advisor:')) return true
-  return false
-}
+import { shouldOmitPlatformMcp } from './engine/codexMcpPolicy.js'
+export { shouldOmitPlatformMcp }
 
 const overridesLog = createLogger({ module: 'codexLaunchOverrides' })
 

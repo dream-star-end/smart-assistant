@@ -1,3 +1,5 @@
+import { contextFeature } from './settings/contextGovernance.js'
+import { launchLedger } from './contracts/contextAccounting.js'
 /**
  * L1/L2/L3 learning-loop context builder, MCP schema/config injection,
  * prompt-freeze orchestration, broker hook settings, delegate context token
@@ -62,7 +64,7 @@ import {
   isRegisteredAssistantOrchestrator,
   memoryInstructionsFingerprint,
 } from './promptSlots.js'
-import type { PromptRuntime } from './engine/launchPrompt.js'
+import { createLaunchPrompts, type PromptRuntime } from './engine/launchPrompt.js'
 import { probeEnvFacts } from './promptEnvProbe.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { buildCcbSessionSettings } from './engine/runner/spawnEnvBuilder.js'
@@ -86,6 +88,11 @@ export const learningPromptRuntime: PromptRuntime & { recordContextEvalEvent: ty
   memoryInstructionsFingerprint,
   recordContextEvalEvent,
 }
+
+// Native launches select the same prompt and snapshot writer without importing
+// a CCB runner or initializing its process-specific transport and test hooks.
+export const launchPrompts = createLaunchPrompts(learningPromptRuntime)
+export { recordContextEvalEvent }
 
 export function touchSessionPromptIfDue(sessionKey: string, previous: number, now: number): number {
   if (now - previous < PROMPT_FREEZE_TOUCH_MS) return previous
@@ -484,6 +491,7 @@ export async function finalizeExtraPromptArtifact(input: {
     sessionKey: opts.sessionKey,
     agentId: opts.agentId,
     backend: 'ccb',
+    ...(contextFeature('accounting') ? launchLedger(promptResult.content, freeze.chosen.content, mergedPrompt) : {}),
     prompt_bytes: Buffer.byteLength(mergedPrompt, 'utf8'),
     prompt_sha256: mergedPromptSha256.slice(0, 12),
     board_project_id: opts.runContext?.boardProjectId ?? opts.projectId ?? null,

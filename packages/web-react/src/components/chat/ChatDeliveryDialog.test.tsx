@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { chatAppsApi, type ChatDelivery } from "../../lib/api/chatApps";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { ApiError } from "../../lib/api/http";
+import * as office from "../../lib/api/wave4Api";
 import type { AuthSession } from "../../lib/types";
 import ChatDeliveryDialog from "./ChatDeliveryDialog";
 import { MediaSignProvider } from "./media";
@@ -105,7 +106,8 @@ test("签名缺失时可单件重试，工作台预览不会被附件弹窗挡�
 async function streamingList() {
   const identity = createMemoryAuthSession(() => {}, "fixture");
   const lookup = vi.spyOn(chatAppsApi, "delivery").mockResolvedValue({
-    ...data, files: [{ path: "/home/agent/.openclaude/generated/A.zip", filename: "A.zip" }, data.files[1]!],
+    ...data, sessionPath: `/s/im${"2".repeat(28)}`,
+    files: [{ path: `/home/agent/.openclaude/.chat-delivery/${id}/0/A.zip`, filename: "A.zip" }, data.files[1]!],
   });
   const signals: AbortSignal[] = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
@@ -174,10 +176,15 @@ test("收起清单后可继续保存，下载完成仍可返回领取其他文�
   const { signals, streams, save } = await streamingList();
   fireEvent.click(screen.getByText("收起，继续下载"));
   expect(signals[0]!.aborted).toBe(false);
-  await act(async () => { streams[0]!.close(); });
+  await act(async () => {
+    streams[0]!.enqueue(new Uint8Array(7680 * 1024));
+    streams[0]!.close();
+  });
   expect(save).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText("返回附件清单"));
   expect(await screen.findByText("插图.png")).toBeVisible();
+  expect(screen.getByText(/已交给浏览器/)).toBeVisible();
+  expect(screen.queryByText(/已保存/)).toBeNull();
 });
 
 test("到期禁止新下载，但不打断已在下载的文件", async () => {
@@ -189,7 +196,10 @@ test("到期禁止新下载，但不打断已在下载的文件", async () => {
   expect(signals).toHaveLength(1);
   expect(signals[0]!.aborted).toBe(false);
   expect(screen.getByText("6%")).toBeVisible();
-  await act(async () => { streams[0]!.close(); });
+  await act(async () => {
+    streams[0]!.enqueue(new Uint8Array(7680 * 1024));
+    streams[0]!.close();
+  });
   expect(save).toHaveBeenCalledTimes(1);
   expect(screen.getByText(/链接已过期或当前账号/)).toBeVisible();
 });
@@ -212,4 +222,104 @@ test("离开工作台后所有在途任务停止", async () => {
   await waitFor(() => expect(signals).toHaveLength(2));
   view.unmount();
   expect(signals.map(s => s.aborted)).toEqual([true, true]);
+});
+
+test("领取清单中变化或缺失的原件不签名，其他版本化附件仍可预览", async () => {
+  const path = `/home/agent/.openclaude/.chat-delivery/${id}/2/附件.txt`;
+  vi.spyOn(chatAppsApi, "delivery").mockResolvedValue({
+    ...data, sessionPath: "https://example.invalid/s/not-allowed",
+    files: [
+      { ...data.files[0]!, unavailable: "changed" },
+      { ...data.files[1]!, unavailable: "missing" },
+      { path, filename: "附件.txt" },
+    ],
+  });
+  openDialog();
+  expect(await screen.findByText(/原件已变化/)).toBeVisible();
+  expect(screen.getByText(/原件暂时无法取回/)).toBeVisible();
+  expect(await screen.findByRole("link", { name: /附件.txt/ })).toBeVisible();
+  expect(sign).toHaveBeenCalledTimes(1);
+  expect(sign).toHaveBeenCalledWith([path]);
+  expect(screen.queryByRole("link", { name: "回原会话" })).toBeNull();
+});
+
+test("签名后发现原件被覆盖时不允许直接下载替代版", async () => {
+  const request = vi.fn(async () => new Response(null, { status: 409 }));
+  vi.stubGlobal("fetch", request);
+  vi.spyOn(chatAppsApi, "delivery").mockResolvedValue({ ...data, sessionPath: "/s/web-assistant-primary" });
+  openDialog();
+  fireEvent.click(await screen.findByRole("link", { name: /演示报告/ }));
+  expect(await screen.findByText(/原件已变化/)).toBeVisible();
+  expect(screen.queryByText("直接下载")).toBeNull();
+  expect(screen.queryByRole("link", { name: /演示报告/ })).toBeNull();
+  expect(screen.getByRole("link", { name: "回原会话" })).toHaveAttribute("href", "/s/web-assistant-primary");
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+test.each(["断网", "提前截断"])("收起后%s，保留失败件数、重试与过期后的恢复入口", async (mode) => {
+  const { streams, save, lookup, identity } = await streamingList();
+  fireEvent.click(screen.getByText("收起，继续下载"));
+  await act(async () => {
+    if (mode === "断网") streams[0]!.error(new Error("offline"));
+    else streams[0]!.close();
+  });
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /返回附件清单.*1 项失败/ }));
+  expect(await screen.findByText("下载失败")).toBeVisible();
+  expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
+  expect(screen.getByRole("link", { name: "回原会话" })).toHaveAttribute("href", `/s/im${"2".repeat(28)}`);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.advanceTimersByTime(data.expiresInMs + 1);
+  fireEvent.click(screen.getByRole("link", { name: /插图/ }));
+  expect(screen.queryByText("插图.png")).toBeNull();
+  expect(screen.getByText("A.zip")).toBeVisible();
+  expect(screen.getByText(/下载失败，请重新领取/)).toBeVisible();
+  expect(screen.queryByText("直接下载")).toBeNull();
+  expect(lookup).toHaveBeenCalledTimes(1);
+  act(() => { identity.beginIdentity(); });
+  expect(screen.queryByText("A.zip")).toBeNull();
+});
+
+test("链接到期后已收起下载才失败，也不会丢失浮条和文件名", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { streams, save } = await streamingList();
+  vi.advanceTimersByTime(data.expiresInMs + 1);
+  fireEvent.click(screen.getByRole("link", { name: /插图/ }));
+  fireEvent.click(screen.getByText("收起，继续下载"));
+  await act(async () => { streams[0]!.error(new Error("offline")); });
+  fireEvent.click(screen.getByRole("button", { name: /返回附件清单.*1 项失败.*链接已过期/ }));
+  expect(screen.getByText("A.zip")).toBeVisible();
+  expect(screen.getByText(/下载失败，请重新领取/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+});
+
+test("带版本的文本预览仅使用签名下载，不按工作台文件名或助手接口读取", async () => {
+  const filename = "示例.txt";
+  const path = `/home/agent/.openclaude/.chat-delivery/${id}/0/${filename}`;
+  const request = vi.fn(async (_url: string) => new Response("这是领取的原件", { headers: { "Content-Type": "text/plain" } }));
+  vi.stubGlobal("fetch", request);
+  const lookup = vi.spyOn(chatAppsApi, "delivery").mockResolvedValue({ ...data, files: [{ path, filename }] });
+  openDialog();
+  fireEvent.click(await screen.findByRole("button", { name: /预览原件 示例.txt/ }));
+  expect(await screen.findByText(/这是领取的原件/, {}, { timeout: 10000 })).toBeVisible();
+  expect(request.mock.calls.map(([url]) => url)).toEqual(["/api/media-signed/test-0"]);
+  expect(screen.queryByText(/\.chat-delivery/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "返回附件清单" }));
+  expect(await screen.findByRole("link", { name: /示例.txt/ })).toBeVisible();
+  expect(lookup).toHaveBeenCalledTimes(1);
+});
+
+test("Office 预览透传版本化路径，已变化时不尝试读取同名替代品", async () => {
+  const filename = "计划.docx";
+  const path = `/home/agent/.openclaude/.chat-delivery/${id}/0/${filename}`;
+  const lookup = vi.spyOn(office, "fetchOfficePreview")
+    .mockRejectedValue(new ApiError({ status: 409, message: "changed" }));
+  vi.spyOn(chatAppsApi, "delivery").mockResolvedValue({ ...data, files: [{ path, filename }] });
+  openDialog();
+  fireEvent.click(await screen.findByRole("button", { name: /预览原件 计划.docx/ }));
+  expect(await screen.findByText(/原件已变化，请回原会话/)).toBeVisible();
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(lookup).toHaveBeenCalledWith(expect.anything(), path, expect.anything());
+  expect(screen.queryByText(/\.chat-delivery/)).toBeNull();
 });

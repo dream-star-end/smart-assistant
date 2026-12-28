@@ -6,6 +6,7 @@ import { ChatIssue } from '../chatApps/hub.js'
 import { platforms } from '../chatApps/protocol.js'
 import { authenticateActiveCommercialUser } from './activeUserAuth.js'
 import { extractBearer } from './auth.js'
+import { publicChatDelivery } from './chatDeliveryFiles.js'
 import type { RouteHandler } from './routes/shared.js'
 import { sendJson, readJsonBody, isObj, HttpError } from './util.js'
 
@@ -36,15 +37,17 @@ export const handleChatApps: RouteHandler = async (req, res, _ctx, deps) => {
       if (!result) {
         throw new HttpError(410, 'CHAT_APP_DELIVERY_EXPIRED', '链接已过期或当前账号无权查看，请回到原会话查看。')
       }
-      sendJson(res, 200, result, { 'Cache-Control': 'private, no-store' })
+      const view = await publicChatDelivery(delivery, result, hub.deliveryChecker(user.id))
+      sendJson(res, 200, view, { 'Cache-Control': 'private, no-store' })
       return
     }
-    const [items, qqShared, preferences] = await Promise.all([
+    const [items, qqShared, preferences, assistantSync] = await Promise.all([
       hub.list(user.id),
       sharedQq(user.id).catch(() => null),
       hub.preferences(user.id).catch(() => null),
+      hub.assistantSync(user.id),
     ])
-    sendJson(res, 200, { items, qqShared, preferences })
+    sendJson(res, 200, { items, qqShared, preferences, assistantSync })
     return
   }
   if (!req.headers['content-type']?.startsWith('application/json'))

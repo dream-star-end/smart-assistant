@@ -271,6 +271,9 @@ export interface AdapterTurnStreamState {
   readonly toolsById: Map<string, TurnToolEntry>
   readonly toolStartPerf: Map<string, number>
   readonly emittedToolResultIds: Set<string>
+  readonly executingToolCallIds: Set<string>
+  usageSequence: number
+  readonly observedAtUsageSeq: Map<string, number>
   readonly runtimeEvents: DurableRuntimeEvent[]
   readonly pendingPresentationThinkingDeltas: string[]
   readonly streamDeduper: SingleTrackStreamDeduper
@@ -299,6 +302,9 @@ export function createAdapterTurnStreamState(
     toolsById: new Map(),
     toolStartPerf: new Map(),
     emittedToolResultIds: new Set(),
+    executingToolCallIds: new Set(),
+    usageSequence: 0,
+    observedAtUsageSeq: new Map(),
     runtimeEvents: [],
     pendingPresentationThinkingDeltas: [],
     streamDeduper: new SingleTrackStreamDeduper(),
@@ -340,6 +346,7 @@ export function completeAdapterToolResult(input: {
   readonly finalized: boolean
   readonly nextOrdinal: () => number
   readonly onEvent: TurnParams['onEvent']
+  readonly skipStreamBarrier?: boolean
 }): void {
   const { state, callId, toolName, isError, meta } = input
   // The model receives the original result on the lane, not through this
@@ -349,7 +356,7 @@ export function completeAdapterToolResult(input: {
     : input.content
   if (state.emittedToolResultIds.has(callId)) return
   state.emittedToolResultIds.add(callId)
-  ensureStreamDeduper(state).onBarrier()
+  if (!input.skipStreamBarrier) ensureStreamDeduper(state).onBarrier()
   if (state.pendingToolCalls > 0) state.pendingToolCalls -= 1
   const fullOutput = renderToolResultText(content)
   const startedPerf = state.toolStartPerf.get(callId)
@@ -380,6 +387,51 @@ export function completeAdapterToolResult(input: {
     input.onEvent({ kind: 'block', block })
     input.onEvent({ kind: 'tool_result_detected', result: detected })
   }
+}
+
+export function markAdapterToolExecuting(state: AdapterTurnStreamState, callId: string): void {
+  state.executingToolCallIds.add(callId)
+}
+
+/**
+ * Reconcile observed-but-never-submitted tool calls (`toolCallObserved(started)` that never
+ * entered `onToolExecuting` over `tool-socket`) into neutral completed entries so they cannot
+ * leak `pendingToolCalls` or hijack live UI timers.
+ * Never touches any callId in `executingToolCallIds`.
+ */
+export function reconcileUnsubmittedObservedTools(input: {
+  readonly state: AdapterTurnStreamState
+  readonly params: TurnParams
+  readonly nextOrdinal: () => number
+  readonly finalized?: boolean
+  readonly requireUsageAdvance?: boolean
+  readonly excludeCallId?: string
+  readonly skipStreamBarrier?: boolean
+}): string[] {
+  const { state, params } = input
+  const reconciled: string[] = []
+  for (const [callId, entry] of state.toolsById) {
+    if (callId === input.excludeCallId) continue
+    if (entry.completed || state.emittedToolResultIds.has(callId)) continue
+    if (state.executingToolCallIds.has(callId)) continue
+    if (input.requireUsageAdvance) {
+      const observedSeq = state.observedAtUsageSeq.get(callId) ?? 0
+      if (state.usageSequence <= observedSeq) continue
+    }
+    completeAdapterToolResult({
+      callId,
+      toolName: entry.toolName,
+      content: [{ type: 'text', text: '' }],
+      isError: false,
+      state,
+      finalized: input.finalized ?? false,
+      nextOrdinal: input.nextOrdinal,
+      onEvent: params.onEvent,
+      skipStreamBarrier: input.skipStreamBarrier,
+    })
+    reconciled.push(callId)
+  }
+  return reconciled
 }
 
 function resolveUsageEventPolicy(
@@ -479,6 +531,7 @@ export function applyUsageSecurityEvent(input: {
   state.latestUsageByScope.set(scopeKey, scopeSnapshot)
 
   if (prevScope === undefined || deltaTotal > 0) {
+    state.usageSequence += 1
     const primaryTarget = params.assistantMessageId
       ? `${params.assistantMessageId}-s${state.currentTextSegmentIndex}`
       : payload.scopeId || payload.sampleId
@@ -518,6 +571,13 @@ export function applyToolCallObservedStarted(input: {
   readonly nextOrdinal: () => number
 }): void {
   const { callId, toolName, state, params } = input
+  reconcileUnsubmittedObservedTools({
+    state,
+    params,
+    nextOrdinal: input.nextOrdinal,
+    requireUsageAdvance: true,
+    excludeCallId: callId,
+  })
   const visibleArgs = toolName === 'Computer' ? computerActionPreview(input.arguments) : input.arguments
   const inputPreview = formatInputPreview(visibleArgs)
   const nowMs = Date.now()
@@ -528,6 +588,7 @@ export function applyToolCallObservedStarted(input: {
   if (state.thinkingSegments.length > 0) state.pendingThinkingBump = true
   state.pendingToolCalls += 1
   state.toolStartPerf.set(callId, performance.now())
+  state.observedAtUsageSeq.set(callId, state.usageSequence)
 
   state.toolsById.set(callId, {
     toolUseId: callId,
@@ -580,6 +641,12 @@ export function applyTextDeltaEvent(input: {
     source: input.source ?? 'security',
   })
   if (!normalized) return
+  reconcileUnsubmittedObservedTools({
+    state,
+    params,
+    nextOrdinal: input.nextOrdinal,
+    skipStreamBarrier: true,
+  })
   if (normalized.channel === 'answer') {
     state.pendingPresentationThinkingDeltas.length = 0
     if (state.pendingTextBump) {
@@ -834,6 +901,7 @@ export interface SettleTurnWithReceiptInput {
   readonly state: AdapterTurnStreamState
   readonly params: TurnParams
   readonly creditGuard: CreditBudgetGuard
+  readonly nextOrdinal?: () => number
   readonly commitSwarmBoard: (phase: SwarmPhase) => void
   readonly emitBilling: (event: ReturnType<typeof buildCodexBillingEvent>) => void
   readonly onThreadBaselineUpdate: (next: RawUsageCounters) => void
@@ -841,6 +909,11 @@ export interface SettleTurnWithReceiptInput {
 
 export function settleTurnWithReceipt(input: SettleTurnWithReceiptInput): TurnSummary {
   const { receipt, state, params, creditGuard } = input
+  reconcileUnsubmittedObservedTools({
+    state,
+    params,
+    nextOrdinal: input.nextOrdinal ?? params.nextDurableEventOrdinal ?? (() => 0),
+  })
   if (receipt.usageMode === 'cumulative' || input.billingMode === 'engine-reported') {
     const finalRaw = rawUsageFromCounters(receipt.countersFinal)
     input.onThreadBaselineUpdate(

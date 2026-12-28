@@ -50,7 +50,8 @@ function forwarders(file: string) {
         ts.isPropertyAccessExpression(expr.expression) &&
         expr.expression.name.text === 'call' &&
         /Impl$/.test(expr.expression.expression.getText(sf)) &&
-        expr.arguments[0]?.getText(sf).startsWith('this as unknown as ')
+        (expr.arguments[0]?.getText(sf).startsWith('this as unknown as ') ||
+          /^gatewayHostView<\w+>\(this\)$/.test(expr.arguments[0]?.getText(sf) ?? ''))
       ) {
         out.push({
           name: n.name.getText(sf),
@@ -69,7 +70,7 @@ function forwarders(file: string) {
 }
 
 describe('method-move forwarders keep the original promise timing', () => {
-  for (const file of ['server.ts', 'sessionManager.ts', 'engine/codexAppServerRunner.ts']) {
+  for (const file of ['gatewayApplication.ts', 'sessionManager.ts', 'engine/codexAppServerRunner.ts']) {
     it(`${file}: no async forwarder, no value returned from a void forwarder`, () => {
       const fwd = forwarders(file)
       assert.ok(fwd.length > 0, `${file} has no forwarders — the move pattern changed?`)

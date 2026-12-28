@@ -369,6 +369,7 @@ export const GATE_RULES: GateRule[] = [
     match: (f) =>
       f === "scripts/check-v5-route-sync.ts" ||
       f === "packages/gateway/src/server.ts" ||
+      f === "packages/gateway/src/gatewayApplication.ts" ||
       f.startsWith("packages/gateway/src/routes/") ||
       f === "packages/gateway/src/bridgeApiAllowlist.ts" ||
       f === "packages/commercial/src/http/router.ts" ||

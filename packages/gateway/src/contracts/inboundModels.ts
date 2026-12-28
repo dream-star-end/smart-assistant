@@ -10,7 +10,7 @@ import {
   PI_ENGINE_MODEL_IDS,
   STATIC_KEY_INBOUND_MODEL_IDS,
   ZCODE_ENGINE_MODEL_IDS,
-} from '@openclaude/protocol'
+} from '@openclaude/protocol/portable'
 
 export const ALLOWED_INBOUND_MODELS = new Set<string>([
   ...CODEX_ENGINE_MODEL_IDS,

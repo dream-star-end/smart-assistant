@@ -48,18 +48,18 @@ function replay(ts, probes, delta) {
     const actual = ts.sys[method](...absoluteNames(args).map(v => v === null ? undefined : v))
     if (stamp(method, actual) === expected) continue
     if (method === 'readDirectory' && delta?.added) {
-      // Guest-only: removing verified new source modules must reproduce the
-      // ENTIRE prior listing, in order. No exemptions for resolution probes.
+      // Removing verified new source modules must reproduce the ENTIRE prior
+      // listing, in order. No exemptions for resolution probes.
       const old = actual.filter(p => delta.sources.has(relativeNames(p)))
-      check(stamp(method, old) === expected, 'not an additive source listing')
+      check(stamp(method, old) === expected, 'input changed: not an additive source listing')
       for (const p of actual) {
         const name = relativeNames(p)
         if (delta.sources.has(name)) continue
         check(delta.pattern.test(name) && !name.endsWith('.d.ts') && !name.includes('/node_modules/') &&
-          fs.realpathSync(p) === p && fs.statSync(p).isFile(), 'not a regular source module')
+          fs.realpathSync(p) === p && fs.statSync(p).isFile(), 'input changed: not a regular source module')
         delta.added.add(p)
         delta.changed.add(name)
-        check(delta.changed.size <= 32, 'too many changed sources')
+        check(delta.changed.size <= 32, 'input changed: too many changed sources')
       }
       continue
     }
@@ -357,6 +357,14 @@ function replaceSnapshot(file, bytes) {
   }
 }
 
+function isolatedModule(ts, name) {
+  const file = ts.createSourceFile(name, fs.readFileSync(name, 'utf8'), ts.ScriptTarget.Latest)
+  const ambient = node => ts.isModuleDeclaration(node) || ts.forEachChild(node, ambient)
+  return ts.isExternalModule(file) && !file.isDeclarationFile && !file.hasNoDefaultLib &&
+    !file.referencedFiles.length && !file.libReferenceDirectives.length &&
+    !file.typeReferenceDirectives.length && !ambient(file)
+}
+
 function main(mode, web, installHere = false, plan) {
   check(mode === 'publish' || mode === 'restore', 'expected publish, publish-web, restore or restore-web')
   if (mode === 'publish') fs.mkdirSync(cache, { recursive: true, mode: 0o700 })
@@ -377,8 +385,16 @@ function main(mode, web, installHere = false, plan) {
   if (mode === 'publish') {
     const baseline = plan?.baseline
     if (baseline) check(baseline.identity === identity && installHere, 'stale incremental plan')
-    const data = build(ts, web, baseline)
+    const data = build(ts, web, baseline, baseline?.added)
     const groups = web ? validateWeb(ts, data) : validate(ts, data)
+    if (baseline?.added?.size) {
+      const checked = deltaCandidate(ts, false, data)
+      for (const name of baseline.added) {
+        const p = relativeNames(name)
+        check(checked?.sources.has(p) && data.probes.some(([method, [input], value]) =>
+          method === 'readFile' && input === p && typeof value === 'string'), 'new module not checked')
+      }
+    }
     if (installHere) {
       if (web) installWeb(ts, data)
       else install(ts, data, groups)
@@ -410,11 +426,19 @@ function main(mode, web, installHere = false, plan) {
       check(data.identity === identity, 'compiler or helper changed')
       groups = web ? validateWeb(ts, data) : validate(ts, data)
       const delta = plan && deltaCandidate(ts, web, data)
+      if (delta && !web) delta.added = new Set()
       replay(ts, data.probes, delta)
+      if (delta?.added) {
+        for (const name of delta.added) {
+          check(isolatedModule(ts, name), 'input changed: not an isolated module')
+        }
+      }
       if (delta?.changed.size) {
         const count = delta.changed.size
         if (!plan.baseline || plan.baseline.count > count) {
-          plan.baseline = web ? { text: data.files[0][1], count, identity } : { files: data.files, count, identity }
+          plan.baseline = web
+            ? { text: data.files[0][1], count, identity }
+            : { files: data.files, added: delta.added, count, identity }
         }
         // Still prefer an exact previous generation over incremental work.
         throw new Error('input changed: solution source text')

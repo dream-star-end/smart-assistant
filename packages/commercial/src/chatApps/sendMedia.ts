@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto'
+import { type RetryDelivery, deliveryQueue, deliveryStatus } from './deliveryQueue.js'
 import { UnsupportedDingFormat } from './dingFormats.js'
-import { MediaTooLarge, type Incoming, type Platform } from './protocol.js'
 import {
+  type DeliveryFile,
   LinkOnly,
+  type MediaServices,
   mediaBudget,
   mediaLimit,
-  type DeliveryFile,
-  type MediaServices,
 } from './mediaStore.js'
+import { type Incoming, MediaTooLarge, type Platform } from './protocol.js'
 import type { TurnGuard } from './receiveMedia.js'
+export { deliveryCommand, type RetryDelivery } from './deliveryQueue.js'
 
 const root = '/home/agent/.openclaude/'
 const dir = `${root}generated/`
@@ -76,14 +78,6 @@ export function extractArtifacts(text: string, cards: readonly string[]) {
   return { text: lines.join('\n').trim(), files: [...files.values()] }
 }
 
-export interface RetryDelivery {
-  peer: string
-  files: DeliveryFile[]
-  since: number
-  until: number
-  fingerprints?: Map<string, string>
-  notAfter?: number
-}
 interface SendOptions extends TurnGuard {
   platform: Platform
   message: Incoming
@@ -103,6 +97,7 @@ function names(files: DeliveryFile[], group: boolean) {
 type Report = {
   sent: number
   missing: number
+  changed: number
   failed: number
   tooLarge: number
   unsupported: DeliveryFile[]
@@ -115,6 +110,7 @@ function describe(r: Report, platform: Platform, group: boolean) {
   const status: string[] = []
   if (r.sent) status.push(`已发送${r.sent}个附件。`)
   if (r.missing) status.push(`${r.missing}个文件未能核实为本轮产物，请在从简查看。`)
+  if (r.changed) status.push(`${r.changed}个附件的原件已变化或未能核实，请在从简原会话查看。`)
   if (r.failed) status.push(`${r.failed}个附件未确认送达。`)
   if (r.tooLarge) status.push(`${r.tooLarge}个附件超过平台大小限制。`)
   if (r.unsupported.length)
@@ -143,6 +139,7 @@ export async function sendArtifacts(opts: SendOptions) {
   const report: Report = {
     sent: 0,
     missing: 0,
+    changed: 0,
     failed: 0,
     tooLarge: 0,
     unsupported: [],
@@ -152,45 +149,64 @@ export async function sendArtifacts(opts: SendOptions) {
   }
   let attempted = 0
   let remaining = mediaBudget
-  const retry: DeliveryFile[] = []
-  const archived: DeliveryFile[] = []
-  const fingerprints = new Map<string, string>()
   const fallback: DeliveryFile[] = []
   const count = group ? 5 : 20
-  for (const [index, file] of files.slice(0, count).entries()) {
+  const queue = deliveryQueue(delivery, count)
+  for (const candidate of files.slice(0, count)) {
     if (!(await current())) return
+    const index = queue.manifest.findIndex((i) => i.file.path === candidate.path)
+    const item = queue.manifest[index]
+    if (!item) continue
+    const original = item.file
     const extra = index >= 5
-    // Extra private files are checked for owner, freshness and provenance on
-    // the same path, but need neither an upload nor a second in-memory buffer.
+    const web = item.state === 'web'
+    const expected = delivery.fingerprints?.get(original.path)
+    let version: string | undefined
+    // File metadata is observed on the same authorized read as native bytes.
+    // Web-only originals and overflow require neither a pull nor a body buffer.
     const part = await services
-      ?.open(uid, file, since, extra, delivery.notAfter)
+      ?.open(
+        uid,
+        original,
+        since,
+        extra || (web && !!original.version),
+        delivery.notAfter,
+        (value) => {
+          version = value
+        },
+      )
       .catch((error) => (error instanceof LinkOnly ? null : undefined))
-    if ((part === null || (part && extra)) && !delivery.fingerprints) {
+    const digest = part ? createHash('sha256').update(part.content).digest('hex') : undefined
+    const changed =
+      (original.version && original.version !== version) ||
+      (expected && expected !== digest && !(web && original.version && part === null)) ||
+      (delivery.fingerprints && !expected && !web)
+    if (part === undefined || changed) {
+      if (delivery.manifest || delivery.fingerprints) report.changed++
+      else report.missing++
+      queue.record(item, original, 'missing')
+      continue
+    }
+    if (!(await current())) return
+    const file = version ? { ...original, version } : original
+    if (
+      !part ||
+      extra ||
+      web ||
+      !message.sendMedia ||
+      part.content.length > mediaLimit(part.kind)
+    ) {
       if (extra) report.extra++
       else report.limited++
-      fallback.push(file)
-      continue
-    }
-    if (!part || extra) {
-      report.missing++
-      continue
-    }
-    const digest = createHash('sha256').update(part.content).digest('hex')
-    if (delivery.fingerprints && delivery.fingerprints.get(file.path) !== digest) {
-      report.missing++
-      continue
-    }
-    if (!(await current())) return
-    if (!message.sendMedia || part.content.length > mediaLimit(part.kind)) {
-      report.limited++
+      queue.record(item, file, 'web', digest)
       fallback.push(file)
       continue
     }
     // QQ can spend one passive sequence on typing, one on the answer stream
     // and one on a terminal text fallback. Reserve only one native send.
     if ((platform === 'qq' && attempted > 0) || part.content.length > remaining) {
-      report.held.push(file)
-      retry.push(file)
+      if (item.state !== 'failed') report.held.push(file)
+      queue.record(item, file, 'held', digest)
       fallback.push(file)
     } else {
       attempted++
@@ -198,26 +214,24 @@ export async function sendArtifacts(opts: SendOptions) {
       try {
         await message.sendMedia(part, AbortSignal.any([signal, AbortSignal.timeout(45000)]))
         report.sent++
+        queue.record(item, file, 'sent', digest)
       } catch (error) {
         fallback.push(file)
-        if (error instanceof MediaTooLarge) {
-          report.tooLarge++
-          continue
-        }
-        if (error instanceof UnsupportedDingFormat) {
-          report.unsupported.push(file)
+        if (error instanceof MediaTooLarge || error instanceof UnsupportedDingFormat) {
+          if (error instanceof MediaTooLarge) report.tooLarge++
+          else report.unsupported.push(file)
+          queue.record(item, file, 'web', digest)
           continue
         }
         report.failed++
-        retry.push(file)
+        queue.record(item, file, 'failed', digest)
       }
     }
-    archived.push(file)
-    fingerprints.set(file.path, digest)
   }
 
   if (!(await current())) return
   const status = describe(report, platform, group)
+  const { archive, retry } = queue.result()
   if (files.length > count)
     status.push(group ? '其余请联系发起人在从简查看。' : '第21件起请在从简原会话查看。')
   if (fallback.length) {
@@ -226,22 +240,26 @@ export async function sendArtifacts(opts: SendOptions) {
         ? await services?.link?.({ uid, peer, files: fallback }).catch(() => undefined)
         : undefined
     status.push(retrieval(link, group))
-    const minutes = Math.ceil((delivery.until - Date.now()) / 60000)
-    if (retry.length && minutes > 0)
-      status.push(
-        `${report.failed ? '若未收到，' : ''}可在${minutes}分钟内回复“重发附件”${report.failed ? '' : '继续接收'}。`,
-      )
   }
+  const minutes = Math.ceil((delivery.until - Date.now()) / 60000)
+  if (retry && minutes > 0) {
+    const held = retry.manifest?.filter((i) => i.state === 'held').length ?? 0
+    status.push(
+      held
+        ? `可在${minutes}分钟内回复“下一份”继续接收，或回复“重发附件”优先领取未发件。`
+        : `若未收到，可在${minutes}分钟内回复“重发附件”。`,
+    )
+  }
+  const summary = deliveryStatus(archive, group)
+  if (summary && minutes > 0) status.push(summary)
   const mediaState: 'ok' | 'limited' | 'failed' =
-    report.failed || report.missing
+    report.failed ||
+    report.missing ||
+    report.changed ||
+    archive?.manifest?.some((i) => i.state === 'failed')
       ? 'failed'
-      : fallback.length || files.length > count
+      : fallback.length || files.length > count || archive?.pendingCount
         ? 'limited'
         : 'ok'
-  return {
-    mediaState,
-    notice: status.join('\n'),
-    retry: retry.length ? { ...delivery, files: retry, fingerprints } : undefined,
-    archive: archived.length ? { ...delivery, files: archived, fingerprints } : undefined,
-  }
+  return { mediaState, notice: status.join('\n'), retry, archive }
 }

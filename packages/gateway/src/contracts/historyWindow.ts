@@ -1,6 +1,6 @@
 // Shared replay boundaries for text and media. A pending user row or a server
 // notice must not move the model's last real turn in just one projection.
-import { modelHistorySemanticRole, modelHistorySemanticText } from '@openclaude/protocol'
+import { modelHistorySemanticRole, modelHistorySemanticText } from '@openclaude/protocol/modelHistory'
 import type { ChatHistoryMessage } from '../session/types.js'
 
 export function normForCompare(s: string): string {

@@ -1,4 +1,4 @@
-import { isHiddenSystemAgentId } from '@openclaude/protocol'
+import { isHiddenSystemAgentId } from '@openclaude/protocol/portable'
 
 /**
  * Whether an agent id is eligible to initiate top-level collaboration modes
@@ -12,4 +12,4 @@ export function isTopLevelCollabAgent(agentId: unknown): agentId is string {
 }
 
 // Owned by protocol so the commercial, gateway and native paths agree.
-export { isTopLevelInteractiveSessionKey } from '@openclaude/protocol'
+export { isTopLevelInteractiveSessionKey } from '@openclaude/protocol/portable'

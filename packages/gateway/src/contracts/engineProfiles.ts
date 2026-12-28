@@ -1,7 +1,7 @@
 // Canonical, immutable profiles shared by the runtime and catalog decoder.
 // Never interpret a provider alias as a catalog identity.
 import type { EventEmitter } from 'node:events'
-import { BOX_NATIVE_CONTEXT_OWNER, isBoxApiModel } from '@openclaude/protocol'
+import { BOX_NATIVE_CONTEXT_OWNER, isBoxApiModel } from '@openclaude/protocol/portable'
 
 /** 能力声明 —— 消灭 provider 字符串 if/else 散点;server/bridge/billing 按能力分支。 */
 export type PromptSlotProfile = 'ccb' | 'codex' | 'antigravity' | 'grok' | 'zcode' | 'pi'

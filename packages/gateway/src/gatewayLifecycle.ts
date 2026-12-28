@@ -29,6 +29,27 @@ import { localExecutionRejectCode } from './contracts/executionRejection.js'
 import { PENDING_PERMISSION_SWEEP_MS } from './gatewayTypes.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
+// Only the application's private/protected fields prevent structural
+// assignability. This projection is an identity (not a proxy): callbacks,
+// receiver checks, and the original promises must all see the same owner.
+type PrivateHost =
+  | GatewayLifecycleHost
+  | import('./turnHost.js').TurnHandlerHost
+  | import('./turnHost.js').DecisionOwner
+  | import('./turnHost.js').SkillWorkOwner
+  | import('./delegateRuntime.js').DelegateRuntimeHost
+  | import('./delegateGatewayWork.js').DelegationOwner
+  | import('./agentHandlers.js').AgentHandlersHost
+  | import('./channelHandlers.js').ChannelHandlersHost
+  | import('./cronTaskWebhook.js').CronTaskWebhookHost
+  | import('./gatewayHttp.js').GatewayHttpHost
+  | import('./httpMiscHandlers.js').HttpMiscHandlersHost
+  | import('./wsConnection.js').WsConnectionHost
+
+export function gatewayHostView<T extends PrivateHost>(owner: import('./gatewayApplication.js').Gateway): T {
+  return owner as unknown as T
+}
+
 export interface GatewayLifecycleHost {
   readonly turnLifecycle: ReturnType<typeof import('./turnHost.js').bindTurnLifecycle>
   readonly delegatedWork: Pick<ReturnType<typeof import('./delegateGatewayWork.js').bindDelegatedWork>, 'recoverAtBoot'>
@@ -850,7 +871,7 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
   //       that would otherwise block the Stage 1 `close()` callback.
   if (this.httpServer) {
     try {
-      const closeAll = (this.httpServer as any).closeAllConnections
+      const closeAll = this.httpServer.closeAllConnections
       if (typeof closeAll === 'function') closeAll.call(this.httpServer)
     } catch (err) {
       this.log.warn('closeAllConnections error', undefined, err)

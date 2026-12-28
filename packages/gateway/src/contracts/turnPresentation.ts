@@ -18,7 +18,7 @@ import {
   parseTraceIdCandidate,
   isDisplayableServerMessage,
   turnErrorSemantics,
-} from '@openclaude/protocol'
+} from '@openclaude/protocol/portable'
 import { classifiedMessageForCode, classifyRunError } from '../execEnv/errorClassify.js'
 import type {
   GatewayEngineErrorEvent,

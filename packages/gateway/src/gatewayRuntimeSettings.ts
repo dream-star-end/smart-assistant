@@ -174,6 +174,13 @@ export function isEngineLocalTurnExempt(env: NodeJS.ProcessEnv = process.env): b
   return env[SELFHOST_ENGINE_LOCAL_TURNS_ENV] === '1'
 }
 
+// Telemetry gets two live inputs, never a copy of the deployment environment.
+// A level override must not pin the native-link switch, or vice versa.
+export const gatewayLogInputs = Object.freeze({
+  level: (env: Env = process.env) => env.OPENCLAUDE_LOG_LEVEL,
+  nativeLinksEnabled: (env: Env = process.env) => isEngineLocalTurnExempt(env),
+})
+
 /**
  * OCV5-22 phase 0 / stage 1 feature flags.
  *
@@ -548,7 +555,7 @@ export function resolveDelegateJobsDbPath(env: NodeJS.ProcessEnv = process.env):
   return join(home, 'delegate-jobs.db')
 }
 
-import { MEMBER_DELEGATIONS_PER_TURN_DEFAULT, readServerFeatures } from '@openclaude/protocol'
+import { MEMBER_DELEGATIONS_PER_TURN_DEFAULT, readServerFeatures } from '@openclaude/protocol/portable'
 
 // Bind the gateway singleton once, not a snapshot. Every reservation sees the
 // current Master value (including LKG), then the live environment and protocol default.

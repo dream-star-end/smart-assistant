@@ -18,7 +18,8 @@ import {
   parseLogLevel,
   registerLevelRef,
 } from '@openclaude/kernel'
-import { measureLogWrite } from '@openclaude/protocol'
+import { gatewayLogInputs } from './gatewayRuntimeSettings.js'
+import { measureLogWrite } from '@openclaude/protocol/portable'
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
@@ -30,8 +31,9 @@ export interface LogContext {
   [key: string]: unknown
 }
 
-function readGatewayEnvLogLevel(): KernelLogLevel {
-  return parseLogLevel(process.env.OPENCLAUDE_LOG_LEVEL)
+/** Gate correlation collection itself, even when the output sink is muted. */
+export function isNativeLinkLoggingEnabled(): boolean {
+  return gatewayLogInputs.nativeLinksEnabled()
 }
 
 let gatewayLogLevelOverride: KernelLogLevel | null = null
@@ -41,7 +43,7 @@ let gatewayLogLevelOverride: KernelLogLevel | null = null
  * via `.set()`, `setLogLevels()`, or hot runtime config (`applyGatewayLogLevel`).
  */
 export const gatewayLogLevel: LevelRef = {
-  get: () => gatewayLogLevelOverride ?? readGatewayEnvLogLevel(),
+  get: () => gatewayLogLevelOverride ?? parseLogLevel(gatewayLogInputs.level()),
   set: (level) => {
     if (!(LOG_LEVELS as readonly string[]).includes(level)) {
       throw new TypeError(`unknown log level ${JSON.stringify(level)}`)
@@ -54,7 +56,7 @@ registerLevelRef('gateway', gatewayLogLevel)
 /**
  * Apply a hot runtime log-level setting (e.g. from Master runtime config).
  * Passing `'env'`, empty string, or `undefined`/`null` clears any runtime override
- * and restores lazy resolution from `process.env.OPENCLAUDE_LOG_LEVEL`.
+ * and restores lazy resolution from `OPENCLAUDE_LOG_LEVEL`.
  */
 export function applyGatewayLogLevel(raw: string | undefined | null): KernelLogLevel {
   const trimmed = (raw ?? '').trim().toLowerCase()

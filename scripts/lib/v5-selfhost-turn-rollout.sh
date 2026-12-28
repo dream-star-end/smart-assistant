@@ -11,6 +11,11 @@ selfhost_turn_probe() {
     --input-type=module -e '
       const timeout = setTimeout(() => process.exit(3), 10000)
       await import("./packages/cli/dist/commands/gateway.js")
+      // The command now selects a role at runtime. Resolve the worker and
+      // its application graph, without opening listeners or reading a user DB.
+      const {prepareGateway} = await import("./packages/gateway/dist/launch.js")
+      const {gatewayRuntime} = await import("./packages/gateway/dist/worker.js")
+      if (typeof await prepareGateway(gatewayRuntime) !== "function") throw new Error("worker factory missing")
       // Importing the gateway does not load native bindings. Exercise the
       // actual image ABI on an isolated, ephemeral DB before retiring a writer.
       const {createRequire} = await import("node:module")

@@ -594,6 +594,19 @@ describe("POST /internal/v3/assistant-sessions", () => {
       },
     ]);
 
+    // A valid RPC is not an acknowledgement from the selected IM platform.
+    const quietHandler = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: makeFakeStorage([]).storage,
+      sendAssistantPush: async () => ({ delivered: 0, outcome: "quiet" as const }),
+    });
+    res = makeRes();
+    await quietHandler(makeReq({
+      auth: `Bearer ${TOKEN_U42}`,
+      body: { action: "chat_apps_push", outboundId: "silent", kind: "callback", text: "完成" },
+    }), res, CTX);
+    assert.deepEqual(res.body, { ok: true, delivered: 0, outcome: "quiet" });
+
     // Feature disabled / no callback -> { ok: true, delivered: 0 }
     const disabledHandler = makeInternalAssistantSessionsHandler({
       identityRepo: repoFor(42),

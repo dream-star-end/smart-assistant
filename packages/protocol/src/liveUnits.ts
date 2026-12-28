@@ -1392,7 +1392,8 @@ export function fallbackLiveUnitsPage(meta: {
   }
 }
 
-export function isLiveUnitsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+/** Pure feature policy. Only the Node entry supplies the ambient setting. */
+export function isLiveUnitsEnabled(env: NodeJS.ProcessEnv = {}): boolean {
   const raw = env.OC_LIVE_FRAMES_UNITS
   if (raw === undefined || raw === '') return true
   return raw !== '0' && raw.toLowerCase() !== 'false'

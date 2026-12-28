@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { type CODEX_REMOTE_BACKEND, parseCodexExecutionBackend, type CodexExecutionBackend } from '@openclaude/protocol'
+import { type CODEX_REMOTE_BACKEND, parseCodexExecutionBackend, type CodexExecutionBackend } from '@openclaude/protocol/portable'
 import type { Cc5BridgeBinding } from '../cc5BridgePort.js'
 import type { Cc5NativeTerminalReceipt, Cc5NativeUsage } from '../cc5Finance.js'
 import { cc5ToolInputSha256 } from './toolRecord.js'

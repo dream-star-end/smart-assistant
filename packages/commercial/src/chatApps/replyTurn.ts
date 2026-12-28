@@ -1,4 +1,5 @@
 import { previewPage, replyPage } from './chatPages.js'
+import { ReplyOutcomeUnknown } from './replyOutcome.js'
 import type { Incoming, Platform } from './protocol.js'
 
 interface ReplyOptions {
@@ -20,25 +21,41 @@ function observe<T>(observer: ((value: T) => void) | undefined, value: T) {
   }
 }
 
-function typingIndicator({ platform, signal, current }: ReplyOptions, typing: Incoming['typing']) {
+function typingIndicator({ platform, signal, current }: ReplyOptions, message: Incoming) {
+  const { typing, progress } = message
+  let unavailable = false
   let stopped = false
   let active = false
   let timer: ReturnType<typeof setTimeout>
   async function start() {
     if (!typing || signal.aborted || !(await current()) || stopped) return
     active = true
-    await typing(true)
+    if ((await typing(true)) === false) {
+      unavailable = true
+      return
+    }
     // QQ's input indicator has its own TTL and consumes a reply sequence.
     if (!stopped && platform === 'wechat') timer = setTimeout(tick, 5000)
   }
   function tick() {
     void start().catch(() => {}) // A missing typing ticket must not affect the answer.
   }
+  // A missing ticket is a known lack of feedback; a lost START ACK isn't.
+  // The adapter can decline if a queue receipt already used this context.
+  async function acknowledge() {
+    if (!unavailable || stopped || signal.aborted) return
+    if ((await current()) && !stopped && !signal.aborted) await progress?.()
+  }
+  const quiet =
+    platform === 'wechat' && typing && progress && !message.group && !message.stream
+      ? setTimeout(() => void acknowledge().catch(() => {}), 12000)
+      : undefined
   if (typing) timer = setTimeout(tick, 700)
   return () => {
     if (stopped) return
     stopped = true
     clearTimeout(timer)
+    clearTimeout(quiet)
     if (typing && active && platform === 'wechat') {
       void current()
         .then(async (valid) => {
@@ -51,17 +68,10 @@ function typingIndicator({ platform, signal, current }: ReplyOptions, typing: In
 
 /** Per inbound message, never per bot. Only keep the newest snapshot while a
  * request is in flight. No preview or typing request blocks the model stream. */
-export async function replyTurn(
-  opts: ReplyOptions,
-  message: Incoming,
-  dispatch: (
-    preview: ((text: string) => void) | undefined,
-    drain: () => Promise<void>,
-  ) => Promise<string | { body: string; notice: string }>,
-): Promise<boolean> {
+function streamPreviews(opts: ReplyOptions, message: Incoming) {
   const { current, signal, platform } = opts
   const { stream } = message
-  const stopTyping = typingIndicator(opts, message.typing)
+  const stopTyping = typingIndicator(opts, message)
   let latest = ''
   let displayed = ''
   let closed = false
@@ -135,18 +145,41 @@ export async function replyTurn(
     clearTimeout(timer)
     stopTyping()
   }
+  async function drain() {
+    // Stop edits before giving WeCom's shared request id to native media.
+    closed = true
+    clearTimeout(idle)
+    clearTimeout(timer)
+    await flight
+  }
+  return {
+    preview,
+    drain,
+    close,
+    edit,
+    get displayed() {
+      return displayed
+    },
+  }
+}
+
+export async function replyTurn(
+  opts: ReplyOptions,
+  message: Incoming,
+  dispatch: (
+    preview: ((text: string) => void) | undefined,
+    drain: () => Promise<void>,
+  ) => Promise<string | { body: string; notice: string }>,
+): Promise<boolean> {
+  const { current, signal, platform } = opts
+  const { stream } = message
+  const previews = streamPreviews(opts, message)
+  const { preview, drain, close, edit } = previews
   signal.addEventListener('abort', close, { once: true })
   let answer: string
   let notice = ''
   try {
-    const result = await dispatch(stream ? preview : undefined, async () => {
-      // WeCom's media and stream ACKs use the same request id. Stop edits and
-      // drain the last in-flight edit before handing that id to native media.
-      closed = true
-      clearTimeout(idle)
-      clearTimeout(timer)
-      await flight
-    })
+    const result = await dispatch(stream ? preview : undefined, drain)
     if (typeof result === 'string') answer = result
     else {
       answer = result.body
@@ -159,8 +192,9 @@ export async function replyTurn(
     signal.removeEventListener('abort', close)
   }
   if ((!answer && !notice) || signal.aborted) return false
-  await flight
-  if (!(await current())) return false
+  await drain()
+  const { displayed } = previews
+  if (!(await current()) || signal.aborted) return false
   const page = replyPage(answer, notice, platform, displayed, Boolean(opts.onRemaining))
   let sent = false
   if (stream && displayed) {
@@ -168,8 +202,9 @@ export async function replyTurn(
       // Even after a rejected intermediate edit, try to finish the same card.
       await edit(page.text, true)
       sent = true
-    } catch {
-      if (!(await current())) return false
+    } catch (error) {
+      if (error instanceof ReplyOutcomeUnknown) throw error
+      if (!(await current()) || signal.aborted) return false
     }
   }
   if (!sent) await message.reply(page.text)

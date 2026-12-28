@@ -33,6 +33,7 @@ import {
   uploadQuotaMessage,
 } from '@openclaude/protocol'
 import { isTopLevelCollabAgent } from './contracts/engineCollaboration.js'
+import { chatDeliveryInput, matchesDeliveryVersion } from './files/chatDelivery.js'
 import { resolveOpenedPath } from './files/pathAccess.js'
 import { localSessionDir, remoteSessionDir, type UploadSessionFiles } from './files/uploadReservations.js'
 import { paths, readConfig, searchSessions, updateConfig } from '@openclaude/storage'
@@ -219,7 +220,14 @@ export async function handleApiFile(
   res: ServerResponse,
   url: URL,
 ): Promise<void> {
-  const filePath = url.searchParams.get('path')
+  const input = url.searchParams.get('path')
+  const delivery = chatDeliveryInput(input, url.searchParams)
+  if (delivery === null) {
+    res.writeHead(400)
+    res.end('bad delivery')
+    return
+  }
+  const filePath = delivery?.path ?? input
   if (!filePath) {
     res.writeHead(400)
     res.end('missing ?path=')
@@ -244,6 +252,11 @@ export async function handleApiFile(
   try {
     realPath = realpathSync(resolved)
   } catch {
+    if (delivery) {
+      res.writeHead(409)
+      res.end('original unavailable')
+      return
+    }
     // 2026-05-16 Phase 2:本地 realpathSync 失败时,若该路径文本上属于 remote-host
     // 用户的 docker volume uploads/generated 子目录(master 本机物理上没这个
     // volume — 用户被调度到远端 compute host),走 node-agent /files GET 拉远端
@@ -318,6 +331,12 @@ export async function handleApiFile(
     closeSync(fd)
     res.writeHead(404)
     res.end('not found')
+    return
+  }
+  if (delivery && (realPath !== resolved || !matchesDeliveryVersion(fileStat, delivery.version))) {
+    closeSync(fd)
+    res.writeHead(409)
+    res.end('original changed')
     return
   }
   const fileContentType = mimeFor(realPath)

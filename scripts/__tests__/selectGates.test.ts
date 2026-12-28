@@ -449,7 +449,7 @@ describe("check:v5:fast 不得削弱 CI", () => {
     const web = JSON.parse(readFileSync(join(REPO_ROOT, "packages/web-react/package.json"), "utf8")).scripts;
     assert.equal(
       web.build,
-      'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" tsc -b && NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" vite build',
+      'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4608}" tsc -b && NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4608}" vite build',
     );
     assert.equal(web.typecheck + " && " + web.bundle, web.build);
     assert.equal(pkg.scripts["build:web-react"], "npm run build --workspace packages/web-react");

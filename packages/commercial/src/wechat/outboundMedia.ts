@@ -33,7 +33,7 @@ export type ResolveOutboundMediaPartFn = (args: {
   /** Personal channel replies must not attach a previous turn's artifacts. */
   notBefore?: number;
   notAfter?: number;
-  checkLocalSize?: (size: number) => void;
+  checkLocalSize?: (size: number, stat: import("node:fs").Stats) => void;
 }) => Promise<ResolvedWechatOutboundMedia>;
 
 interface HostMediaPath {
@@ -169,7 +169,7 @@ async function readMediaBytes(
   pullRemoteHostMedia: OutboundMediaResolverDeps["pullRemoteHostMedia"],
   notBefore?: number,
   notAfter?: number,
-  checkLocalSize?: (size: number) => void,
+  checkLocalSize?: (size: number, stat: import("node:fs").Stats) => void,
 ): Promise<Buffer> {
   if (loc.kind === "fail") {
     if (!pullRemoteHostMedia) throw new Error("remote host media pull is unavailable");
@@ -193,7 +193,7 @@ async function readMediaBytes(
       throw new Error("artifact changed after completion");
     const fdReal = await realpath(`/proc/self/fd/${fh.fd}`);
     assertRealPathWithinBase(fdReal, baseReal);
-    checkLocalSize?.(st.size);
+    checkLocalSize?.(st.size, st);
     assertMediaSize(st.size);
     if (notBefore === undefined) return await fh.readFile();
     const content = Buffer.allocUnsafe(st.size);

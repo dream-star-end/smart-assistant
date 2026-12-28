@@ -603,6 +603,7 @@ describe('modelAuthority — 验签 + gateway 断言全集', () => {
     assert.equal(frame.type, 'outbound.control.container_attest')
     assert.deepEqual(frame.capabilities, [MODEL_AUTHORITY_CAPABILITY])
     assert.equal(frame.connectionChallenge, conn.challenge)
+    assert.equal(frame.authorityTtlMs, 120_000)
     assert.equal(frame.containerId, CONTAINER_ID)
   })
 

@@ -87,6 +87,40 @@ function makeRes() {
   };
 }
 
+it("resident stall alerts preserve the abort fence and cannot claim human identity or request IDs", async () => {
+  const { residentSwarm } = await import("../engine/antigravity/residentSwarm.js");
+  const { engineSwarmReads } = await import("../engine/swarmMcpView.js");
+  assert.equal(residentSwarm.delegates, engineSwarmReads.delegates);
+  assert.equal(residentSwarm.lookupMcpContext, engineSwarmReads.lookupMcpContext);
+  const brainDir = mkdtempSync(path.join(tmpdir(), "oc-stall-delivery-"));
+  try {
+    const dir = setupSwarmFixture(brainDir);
+    let aborted = true;
+    let wakes = 0;
+    const alert = {
+      brainDir, conversationId: COORD_CONV, target: "coordinator", message: "Resume",
+      channel: "main", sender: "human", controlKind: "stall" as const,
+      idempotencyKey: "human-replay", requestId: "user-provided", shouldAbort: () => aborted,
+      wakeTarget: () => { wakes++; return { status: "board_only_unwoken" as const }; },
+    };
+    const stopped = await residentSwarm.postStallAlert(alert);
+    assert.equal(stopped.ok, false);
+    if (!stopped.ok) assert.equal(stopped.code, "ABORTED");
+    assert.equal(wakes, 0);
+    aborted = false;
+    assert.equal((await residentSwarm.postStallAlert(alert)).ok, true);
+    assert.equal(wakes, 1);
+    const rows = readFileSync(path.join(dir, "board.jsonl"), "utf8").trim().split("\n");
+    assert.equal(rows.length, 2);
+    const row = JSON.parse(rows[1]!);
+    assert.equal(row.agent, "gateway-monitor");
+    assert.equal(row.control.kind, "stall");
+    assert.equal(row.request_id, undefined);
+  } finally {
+    rmSync(brainDir, { recursive: true, force: true });
+  }
+});
+
 describe("injectSwarmDirective", () => {
   it("injects @coordinator and @member directives into board.jsonl with monotonic seq under lock", async () => {
     const brainDir = mkdtempSync(path.join(tmpdir(), "oc-swarm-cmd-"));

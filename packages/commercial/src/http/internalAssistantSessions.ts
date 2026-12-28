@@ -244,7 +244,7 @@ export interface InternalAssistantSessionsDeps {
     outboundId: string,
     text: string,
     kind?: "confirmation" | "callback",
-  ) => Promise<number> | number;
+  ) => Promise<number | import("../chatApps/notifications.js").ChatPushReceipt> | number;
   readonly logger?: Logger;
 }
 
@@ -457,8 +457,13 @@ async function dispatchAssistantSessionsAction(
     const rawDelivered = deps.sendAssistantPush
       ? await deps.sendAssistantPush(canonicalUid, body.outboundId, body.text, body.kind)
       : 0;
-    const delivered = Number.isFinite(rawDelivered) ? Math.max(0, Math.floor(rawDelivered)) : 0;
-    sendJson(res, 200, { ok: true, delivered });
+    const count = typeof rawDelivered === "number" ? rawDelivered : rawDelivered.delivered;
+    const delivered = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    sendJson(res, 200, {
+      ok: true,
+      delivered,
+      ...(typeof rawDelivered === "object" ? { outcome: rawDelivered.outcome } : {}),
+    });
     return;
   }
 

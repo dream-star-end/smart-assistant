@@ -432,7 +432,7 @@ export function SignedFileCard({
   const FileIcon = ft.Icon;
   const titleText = typeof label === "string" ? label : name;
   const isInline = variant === "inline";
-  const canOpenInWorkbench = typeof src === "string" && src.startsWith("/");
+  const canOpenInWorkbench = typeof src === "string" && src.startsWith("/") && downloadSlot?.preview !== false;
 
   const openWorkbench = () => {
     if (!canOpenInWorkbench) return;
@@ -715,9 +715,9 @@ export function SignedFileCard({
       <button
         type="button"
         data-testid="signed-file-workbench-preview"
-        aria-label={`在右侧工作台预览 ${name}`}
-        title="在右侧工作台预览"
-        onClick={openWorkbench}
+        aria-label={downloadSlot?.preview ? `预览原件 ${name}` : `在右侧工作台预览 ${name}`}
+        title={downloadSlot?.preview ? "预览原件" : "在右侧工作台预览"}
+        onClick={downloadSlot?.preview || openWorkbench}
         className={
           isInline
             ? "inline-flex h-full w-6 shrink-0 items-center justify-center text-faint outline-none transition-colors hover:bg-accent-soft hover:text-accent focus-visible:ring-1 focus-visible:ring-ring group-hover/fc:text-muted [@media(hover:none)]:w-8"

@@ -55,7 +55,9 @@ export interface IlinkDirectMessage {
   ): Promise<void>
   readonly contextToken: string
   reply(text: string): Promise<void>
-  typing(active: boolean): Promise<void>
+  /** Only for a long wait without a typing ticket. */
+  progress(text: string): Promise<void>
+  typing(active: boolean): Promise<false | undefined>
 }
 
 export interface IlinkDirectSessionOptions {
@@ -82,8 +84,10 @@ export interface IlinkDirectSession {
 
 /** Keep replies bound to the message's own context, separately from proactive notifications. */
 export function createIlinkDirectSession(options: IlinkDirectSessionOptions): IlinkDirectSession {
-  async function send(senderId: string, contextToken: string, text: string) {
-    const ack = await sendIlinkText(options.botToken, senderId, contextToken, text)
+  const feedback: { idle?: symbol } = {}
+  async function send(senderId: string, contextToken: string, text: string, signal?: AbortSignal) {
+    feedback.idle = undefined
+    const ack = await sendIlinkText(options.botToken, senderId, contextToken, text, { signal })
     if (!ack || ack.ret || ack.errcode) throw new Error('ilink rejected')
   }
 
@@ -94,8 +98,78 @@ export function createIlinkDirectSession(options: IlinkDirectSessionOptions): Il
       await send(target.senderId, target.contextToken, text)
     },
     async run(inbox) {
-      return runInbox(options, inbox, send)
+      return runInbox(options, inbox, send, feedback)
     },
+  }
+}
+
+function directReceiver(
+  options: IlinkDirectSessionOptions,
+  inbox: IlinkDirectInbox,
+  send: (
+    senderId: string,
+    contextToken: string,
+    text: string,
+    signal?: AbortSignal,
+  ) => Promise<void>,
+  feedback: { idle?: symbol },
+  signal: AbortSignal,
+) {
+  const seen = new Set<string>()
+  return (message: any, pipeline: boolean) => {
+    if (
+      !message ||
+      typeof message.from_user_id !== 'string' ||
+      !message.context_token ||
+      message.group_id ||
+      message.room_id ||
+      message.from_user_id.endsWith('@im.bot')
+    )
+      return
+    const senderId = canonicalSenderId(message.from_user_id)
+    if (!/^[A-Za-z0-9_-]+$/.test(senderId)) return
+    const contextToken = message.context_token
+    const id = String(message.seq ?? message.message_id ?? message.client_id ?? '')
+    if (pipeline && id) {
+      const key = `${senderId}:${id}`
+      if (seen.has(key)) return
+      seen.add(key)
+      if (seen.size > 256) seen.delete(seen.values().next().value!)
+    }
+    // No provider quota endpoint. Allow only the latest, otherwise unused
+    // inbound context: queue receipts, media, notifications and uncertain
+    // writes all suppress the optional progress message. Never retry it.
+    const key = Symbol()
+    feedback.idle = key
+    return inbox.receive({
+      id,
+      senderId,
+      ...directContent(message.item_list, inbox.signal),
+      contextToken,
+      reply: (text) => send(senderId, contextToken, text),
+      async progress(text) {
+        if (feedback.idle !== key || signal.aborted) return
+        await send(
+          senderId,
+          contextToken,
+          text,
+          AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+        )
+      },
+      sendMedia: async ({ kind, filename, mimeType, content }, signal) => {
+        feedback.idle = undefined
+        const ack = await sendIlinkMedia(options.botToken, senderId, {
+          kind,
+          filename,
+          mimeType,
+          content,
+          contextToken,
+          signal: AbortSignal.any([inbox.signal, signal]),
+        })
+        if (!ack || ack.ret || ack.errcode) throw new Error('iLink media rejected')
+      },
+      typing: directTyping(options, inbox.signal, senderId, contextToken),
+    })
   }
 }
 
@@ -105,11 +179,17 @@ export function createIlinkDirectSession(options: IlinkDirectSessionOptions): Il
 async function runInbox(
   options: IlinkDirectSessionOptions,
   inbox: IlinkDirectInbox,
-  send: (senderId: string, contextToken: string, text: string) => Promise<void>,
+  send: (
+    senderId: string,
+    contextToken: string,
+    text: string,
+    signal?: AbortSignal,
+  ) => Promise<void>,
+  feedback: { idle?: symbol },
 ): Promise<'stopped' | 'expired'> {
   const failed = new AbortController()
   const signal = AbortSignal.any([inbox.signal, failed.signal])
-  const seen = new Set<string>()
+  const receive = directReceiver(options, inbox, send, feedback, signal)
   let cursor = options.cursor ?? ''
   let commit = Promise.resolve()
   let pending = 0
@@ -131,44 +211,8 @@ async function runInbox(
     const pipeline = !!inbox.canPipeline?.()
     const deliveries: Promise<void>[] = []
     for (const message of response.msgs ?? []) {
-      if (
-        !message ||
-        typeof message.from_user_id !== 'string' ||
-        !message.context_token ||
-        message.group_id ||
-        message.room_id ||
-        message.from_user_id.endsWith('@im.bot')
-      )
-        continue
-      const senderId = canonicalSenderId(message.from_user_id)
-      if (!/^[A-Za-z0-9_-]+$/.test(senderId)) continue
-      const contextToken = message.context_token
-      const id = String(message.seq ?? message.message_id ?? message.client_id ?? '')
-      if (pipeline && id) {
-        const key = `${senderId}:${id}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        if (seen.size > 256) seen.delete(seen.values().next().value!)
-      }
-      const delivery = inbox.receive({
-        id,
-        senderId,
-        ...directContent(message.item_list, inbox.signal),
-        contextToken,
-        reply: (text) => send(senderId, contextToken, text),
-        sendMedia: async ({ kind, filename, mimeType, content }, signal) => {
-          const ack = await sendIlinkMedia(options.botToken, senderId, {
-            kind,
-            filename,
-            mimeType,
-            content,
-            contextToken,
-            signal: AbortSignal.any([inbox.signal, signal]),
-          })
-          if (!ack || ack.ret || ack.errcode) throw new Error('iLink media rejected')
-        },
-        typing: directTyping(options, inbox.signal, senderId, contextToken),
-      })
+      const delivery = receive(message, pipeline)
+      if (!delivery) continue
       if (!pipeline) await delivery
       else deliveries.push(delivery.catch(reject))
       signal.throwIfAborted()
@@ -254,7 +298,7 @@ function directTyping(
       if (stopped || signal.aborted) return
       if (typeof ack.typing_ticket !== 'string' || !ack.typing_ticket) {
         stopped = true
-        return
+        return false as const
       }
       ticket = ack.typing_ticket
     }

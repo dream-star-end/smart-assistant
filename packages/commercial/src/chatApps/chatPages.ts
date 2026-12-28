@@ -191,10 +191,14 @@ export function replyPage(
       rest = answer.slice(crossing.end)
     } else rest = answer.slice(crossing.start)
   }
-  const hint = !rest.trim()
+  const hint = pageHint(rest, canContinue)
+  return { text: body + hint + suffix, rest: canContinue && hint ? rest : '' }
+}
+
+function pageHint(rest: string, canContinue: boolean) {
+  return !rest.trim()
     ? ''
     : canContinue
-      ? '\n\n（回复“继续”查看后文）'
+      ? '\n\n（回复“继续阅读”查看后文）'
       : '…（完整结果请在从简查看）'
-  return { text: body + hint + suffix, rest: canContinue && hint ? rest : '' }
 }

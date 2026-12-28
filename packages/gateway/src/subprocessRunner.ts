@@ -30,7 +30,6 @@ import { relocateCcbJsonlToCwd, relocateCcbJsonlToCwdManaged } from './engine/cc
 import { prepareLaneToolContext, type RemoteToolContext } from './engine/runner/remoteToolContext.js'
 import { projectCcbMcpAvailability } from './ccbMcpAvailability.js'
 import type { IntelligentUiApplied } from './promptSlots.js'
-import { createLaunchPrompts } from './engine/launchPrompt.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { applyOrchestratorCliArgs } from './engine/ccbSubprocessPolicy.js'
 import { resolveMcpMemoryLaunch } from './engine/memoryMcpLaunch.js'
@@ -40,7 +39,6 @@ import { type SpawnOpts, type TerminalBackend, createBackend } from './terminalB
 import {
   type LearningContextPaths,
   buildPromptContext,
-  learningPromptRuntime,
   touchSessionPromptIfDue,
   buildHermeticNoToolsContext,
   collectConfiguredMcpTools,
@@ -189,8 +187,7 @@ export {
 
 const runnerLog = createLogger({ module: 'subprocessRunner' })
 
-export const launchPrompts = createLaunchPrompts(learningPromptRuntime)
-export const { recordContextEvalEvent } = learningPromptRuntime
+export { launchPrompts, recordContextEvalEvent } from './learningContextBuilder.js'
 
 export type CcbSpawnForTests = (opts: SpawnOpts) => ChildProcessWithoutNullStreams
 let ccbSpawnForTests: CcbSpawnForTests | null = null

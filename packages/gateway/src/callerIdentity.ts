@@ -15,7 +15,7 @@ import {
   TURN_LEASE_GRACE_MS,
   isCollaborationMode,
   type CollaborationMode,
-} from '@openclaude/protocol'
+} from '@openclaude/protocol/portable'
 
 /**
  * Refreshed at every engine turn boundary. It must outlive the complete

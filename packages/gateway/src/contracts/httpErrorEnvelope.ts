@@ -12,7 +12,7 @@
  */
 import type { ServerResponse } from 'node:http'
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
-import { withUserError } from '@openclaude/protocol'
+import { withUserError } from '@openclaude/protocol/userErrorCatalog'
 
 export interface GatewayErrorIssue {
   readonly path: string
