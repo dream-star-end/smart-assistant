@@ -47,9 +47,10 @@ gateway（容器网关打包）、protocol / kernel / client-core / channels（�
   排障时用 `OC_V5_WORKTREE_AUTO_ROOT=0` 禁用预热；CI 和显式项目参数原样交给 tsc。
 - 个人宿主安装新版准入脚本后，受管 symlink 工作树的本机 `root-ts`（含无槽回落及
   `--local root-ts`）仍发出原始 `cd <树> && node_modules/.bin/tsc -b`，不加 shell 前缀。
-  此精确入口及其仅在末尾增加一个 ` --verbose` 的日志形式，在宿主未显式指定堆大小时，
-  给预热子进程和真实 CLI 同设 4608 MiB 老生代上限；不匹配其它参数或复合命令。
-  不是预分配内存，也不改变客机、CI、其它构建和 cgroup 限额。宿主 `MemAvailable`
+  未显式指定堆时，受管根编译给预热子进程和真实 CLI 同设 4608 MiB 老生代上限。
+  直接构建 `packages/commercial` 或引用它的 `packages/cli` 也按此预算，不运行根预热。
+  [宿主准入规则](ops/selfhost-test-train-priority.md)列出支持的单项目、命令形式与冷锁规则。
+  不是预分配内存，也不改变客机、CI 或 cgroup 限额。宿主 `MemAvailable`
   至少 6144 MiB，原门槛更高则从高；同一时刻最多一份自动提额任务，跨分支也生效。
   按 1536 MiB 一个权重计，自动提额任务记 3 而不是普通重任务的 2；有此任务时
   两池总权重通常不超过 5；仅在[动态第二席条件](ops/selfhost-test-train-priority.md)全部满足时，
