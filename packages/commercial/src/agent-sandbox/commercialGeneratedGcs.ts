@@ -66,19 +66,29 @@ async function readTicket(role: Role): Promise<Ticket> {
 
 async function bearer(io: Transport, role: Role, bucket: string) {
   try {
-    const t = await io.ticket(role)
-    const remaining = t.expiresMs - Date.now()
-    if (
+    // Refuse to create an object if we already know we can't check it. Don't
+    // cache the preflight reader: the generation GET must see any rotation.
+    const [ticket, reader] = await Promise.all([
+      io.ticket(role),
+      role === 'writer' ? io.ticket('reader') : undefined,
+    ])
+    const now = Date.now()
+    const usable = (t: Ticket, expected: Role, budget: number) =>
       t.hostname === io.hostname &&
       t.bucket === bucket &&
-      t.role === role &&
+      t.role === expected &&
       Number.isSafeInteger(t.expiresMs) &&
-      remaining > timeoutMs &&
-      remaining <= 3600000 &&
+      t.expiresMs - now > budget &&
+      t.expiresMs - now <= 3600000 &&
       typeof t.accessToken === 'string' &&
       /^[A-Za-z0-9._~+\/-]{16,8192}={0,2}$/.test(t.accessToken)
+
+    if (
+      usable(ticket, role, timeoutMs) &&
+      (role === 'reader' ||
+        (reader && usable(reader, 'reader', 2 * timeoutMs) && reader.accessToken !== ticket.accessToken))
     )
-      return `Bearer ${t.accessToken}`
+      return `Bearer ${ticket.accessToken}`
   } catch {
     // Never propagate parse errors containing credentials.
   }
