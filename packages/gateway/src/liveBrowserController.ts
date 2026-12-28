@@ -30,8 +30,9 @@ import { LIVE_BROWSER_MAX_URL_CHARS, LiveBrowserError, acquireHumanTakeoverLease
 import { readPngDimensions } from './liveBrowserCdpHelpers.js'
 import { LiveBrowserStreamManager, type LiveBrowserCdpEndpoint, type LiveBrowserCdpTransport } from './liveBrowserStream.js'
 import { type LiveBrowserTabInfo, parsePlaywrightTabList } from './liveBrowserTabList.js'
+import { parsePlaywrightRunCodeResult } from './liveBrowserRunCodeResult.js'
 
-export { readPngDimensions, LIVE_BROWSER_MAX_URL_CHARS, LiveBrowserError, acquireHumanTakeoverLease, assertLiveBrowserUrlPublic, isPrivateOrReservedIp, readActiveHumanTakeoverLease, releaseHumanTakeoverLease, renewHumanTakeoverLease, validateLiveBrowserUrl, type LiveBrowserTabInfo, parsePlaywrightTabList }
+export { readPngDimensions, LIVE_BROWSER_MAX_URL_CHARS, LiveBrowserError, acquireHumanTakeoverLease, assertLiveBrowserUrlPublic, isPrivateOrReservedIp, readActiveHumanTakeoverLease, releaseHumanTakeoverLease, renewHumanTakeoverLease, validateLiveBrowserUrl, type LiveBrowserTabInfo, parsePlaywrightTabList, parsePlaywrightRunCodeResult }
 
 export const LIVE_BROWSER_AGENT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/
 export const LIVE_BROWSER_MAX_TYPE_CHARS = 2000
@@ -600,35 +601,6 @@ export function validateLiveBrowserAction(raw: unknown): LiveBrowserAction {
     default:
       throw new LiveBrowserError(400, 'UNSUPPORTED_ACTION', `不支持的浏览器操作: ${action || '(空)'}`)
   }
-}
-
-/**
- * Extract the JSON payload emitted by `playwright-cli run-code` under `### Result`.
- */
-export function parsePlaywrightRunCodeResult(stdout: string): Record<string, unknown> | null {
-  const marker = '### Result'
-  const idx = stdout.indexOf(marker)
-  if (idx < 0) return null
-  const after = stdout.slice(idx + marker.length)
-  const nextSection = after.indexOf('\n### ')
-  const raw = (nextSection >= 0 ? after.slice(0, nextSection) : after).trim()
-  if (!raw) return null
-  try {
-    const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
-    }
-    // `run-code` may double-encode a JSON string if the function returned a string.
-    if (typeof parsed === 'string') {
-      const inner = JSON.parse(parsed)
-      if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
-        return inner as Record<string, unknown>
-      }
-    }
-  } catch {
-    return null
-  }
-  return null
 }
 
 /**
