@@ -5,6 +5,7 @@
 import type { Pool } from 'pg'
 
 import type { CommercialConfig } from '../../config.js'
+import type { LeaderBundle } from '../../deploy/leaderBundle.js'
 import type { GrokRunner } from '../../grok/visionProxy.js'
 import { rootLogger } from '../../logging/logger.js'
 import { fetchSystemVoices } from '../../minimax/mediaClient.js'
@@ -32,6 +33,8 @@ export function startStudioOrchestrator(input: {
   grokMaxCost?: (model?: string) => Promise<bigint | null>
   /** Settle a stored Grok answer again after a crash between answer and settle (idempotent). */
   grokResettle?: ExecuteDeps['grokResettle']
+  /** OCV5-1711: gate StudioWorker claiming/sweep/reconcile on active leadership while keeping HTTP routes live. */
+  leaderBundle?: LeaderBundle
 }): { stop: () => Promise<void> } | undefined {
   const { studio } = input
   if (!studio.providers) return undefined
@@ -81,12 +84,26 @@ export function startStudioOrchestrator(input: {
       qa,
     },
   )
-  worker.start()
+  if (input.leaderBundle) {
+    input.leaderBundle.add({
+      name: 'studioOrchestrator',
+      domain: 'v5-owned',
+      required: false,
+      start: () => {
+        worker.start()
+        // Keep leaderBundle drain well inside DEFAULT_DRAIN_MS (30s) so long in-flight renders never fail-stop cutover.
+        return { stop: () => worker.stop(15_000) }
+      },
+    })
+  } else {
+    worker.start()
+  }
   const stopPush = input.push
     ? startStudioEventPump({ pool: input.pool, send: input.push, log, everyMs: 500 })
     : () => {}
   log.info('studio_orchestrator_started', {
     owner: worker.owner,
+    workerMode: input.leaderBundle ? 'leaderBundle' : 'eager',
     planner: input.grok ? 'grok' : 'missing',
     compose: studio.compose?.configured() ? 'sandbox' : 'missing',
     qa: qa.enabled ? `on:${qa.bibleCandidates}` : 'off',

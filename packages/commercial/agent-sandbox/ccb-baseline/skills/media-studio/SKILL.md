@@ -32,7 +32,7 @@ priority: 5
 | **视频** | `flow-video` / `omni-1.2-flash`（**全时长主力**） | 画质、物理真实感、提示词遵循度、跨镜一致性与原生对白最优 | `16:9`/`9:16`；整数 **3–15s**（尾帧 **≤10s**）；≤6 图；禁混 `image_ref` | **3–15s 全时长默认首选主力**、卡口播秒数、多人对白、多图 `r2v` |
 | **视频** | `flow-video` / `veo-lite`（次选/仅指定或对比） | 浅景深光学质感与瞬态动作音效；首尾帧稳 | `16:9`/`9:16`；**仅 4/6/8s**（`r2v` 固定 8s）；≤3 图；**禁作短镜默认** | **仅当用户显式点名或 `compare_select` 多模型对比分支时使用** |
 | **视频** | `muse-video` / `muse-video` | 大动态连贯叙事自然；独有同源潜空间续作 | ~10s；`16:9`/`9:16`/`1:1`；≤4 图；**无尾帧**；独有 `video.extend` | 在线时的 ~10s 叙事镜、同源快照无缝续拍、1:1 方形视频 |
-| **配音** | MiniMax `minimax` / `speech-2.8-hd`（批产 `speech-2.8-turbo`） | 中文气口、情感起伏与复刻还原最细腻 | ≤3,000 字；`<#x#>` 停顿；**必显式填贴合题材 `voiceId`（勿留空回退青涩音）** | **中文高质首选 `speech-2.8-hd`**（如 `presenter_male`/`male-qn-jingying`） |
+| **配音** | MiniMax `minimax` / `speech-2.8-hd`（批产 `speech-2.8-turbo`） | 中文气口、情感起伏与复刻还原最细腻 | ≤3,000 字；`<#x#>` 停顿；**必显式填真实 `voiceId`（用 `oc-studio voices` 检索，勿留空回退青涩音）** | **中文高质首选 `speech-2.8-hd`**（如 `Chinese (Mandarin)_Radio_Host`/`male-qn-jingying`） |
 | **配音/对话** | Gemini `gemini` / `gemini-3.8-flash-tts` 或 `dialogue` | 原生双人互动；`Charon`/`Fenrir`/`Orus` 纪录播报、`Kore`/`Aoede` 女声 | 单人 ≤3,200 字；双人 ≤2,000 字（半角 `A:`/`B:` 且 `voice!==voice2`） | **双人对话唯一原生通道**、科普/纪录沉稳播报、强情绪台词 |
 | **配音** | OpenAI `openai` / `gpt-4o-mini-tts` | 母语级英文韵律与科技缩写发音自然 | ≤3,200 字；自然语言 `style`；优选 `cedar`/`marin`/`onyx` | **英文旁白、出海广告与双语科技专有名词解说** |
 | **订阅音频** | OpenAI Sound `sound`（仅点名时用） | 支持按目标秒数定长合成旁白、纯器乐与音效 | 需 `creative.sound` 就绪；配音写 `soundVoice`（`auto`/`female`/`male`，≤600 字、1–60s，禁 `voiceId`/`speed`/克隆）；配乐纯器乐 1–60s；音效 1–15s | 用户点名 Sound 时的定长旁白/纯器乐/音效 |

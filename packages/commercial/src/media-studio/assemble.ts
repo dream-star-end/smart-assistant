@@ -1,11 +1,22 @@
 import {
   apiKeyPoolHasActive,
   apiKeyPoolHasMembers,
+  apiKeyPoolShouldQuery,
   selectApiKey,
   reportApiKeyOutcome,
 } from '../account-pool/apiKeyPool.js'
-import { GEMINI_PLATFORM_POOL_SERVICE } from '../gemini/geminiPlatformKey.js'
-import { OPENAI_PLATFORM_POOL_SERVICE } from '../openai/openAiPlatformKey.js'
+import {
+  geminiFallbackSetting,
+  openAiFallbackReader,
+} from '../configRegistry/integrationSettings.js'
+import {
+  GEMINI_LEGACY_POOL_SERVICE,
+  GEMINI_PLATFORM_POOL_SERVICE,
+} from '../gemini/geminiPlatformKey.js'
+import {
+  OPENAI_LEGACY_POOL_SERVICE,
+  OPENAI_PLATFORM_POOL_SERVICE,
+} from '../openai/openAiPlatformKey.js'
 import { classifyHttpOutcome } from '../account-pool/policy/outcome.js'
 import { AUDIO_POOL, withGoogleAudio, type AudioPool } from './orchestrator/googleAudio.js'
 import { withOfficialSound } from './orchestrator/officialSound.js'
@@ -26,7 +37,9 @@ import { configRegistry } from '../configRegistry/index.js'
 import { generateMusic } from '../flow/music.js'
 import type { FlowBridgeHub } from '../flow/hub.js'
 import { rootLogger } from '../logging/logger.js'
+import { fetchSystemVoices } from '../minimax/mediaClient.js'
 import { resolveMiniMaxMediaKey } from '../minimax/mediaKey.js'
+import { SystemVoiceCache } from '../minimax/voices.js'
 import type { MuseBridgeHub } from '../muse/hub.js'
 import { studioAccess } from './access.js'
 
@@ -37,33 +50,94 @@ import type { StudioHttpDeps } from './http.js'
 import { BUILTIN_ADAPTERS, type BuiltinAdapterDeps } from './providers/adapters/index.js'
 import { createProviderRegistry, parseProviderConfig } from './providers/registry.js'
 import { StudioStore } from './store.js'
+import { bindStudioVoiceService, createStudioVoiceService } from './voices/index.js'
 import { StudioWorkflowStore } from './workflow/store.js'
 
-function service(route: 'music' | 'gemini' | 'openai' = 'music') {
-  return route === 'gemini'
-    ? GEMINI_PLATFORM_POOL_SERVICE
-    : route === 'openai'
-      ? OPENAI_PLATFORM_POOL_SERVICE
-      : AUDIO_POOL
+export type StudioAudioRoute = 'music' | 'gemini' | 'openai'
+
+const ENV_KEY_MEMBER_PREFIX = 'env:'
+
+function cleanEnvApiKey(value: string | null | undefined): string {
+  const key = (value ?? '').trim()
+  if (!key || /[\r\n\0]/.test(key)) return ''
+  return key
 }
-export const studioAudioPool: AudioPool = {
-  state: (route) =>
-    apiKeyPoolHasActive(service(route))
-      ? 'ready'
-      : apiKeyPoolHasMembers(service(route))
-        ? 'paused'
-        : 'empty',
-  select: (uid, route) => selectApiKey(service(route), `studio:${uid}`, undefined, { userId: uid }),
-  report: (id, result) =>
-    reportApiKeyOutcome(
-      id,
-      result === 'network'
-        ? { kind: 'network' }
-        : result === 'format'
-          ? { kind: 'upstream_error', detail: 'audio_format' }
-          : classifyHttpOutcome(result.status, result.headers, new Date()),
-    ),
+
+export interface StudioAudioPoolDeps {
+  hasActive?: (service: string) => boolean
+  hasMembers?: (service: string) => boolean
+  shouldQuery?: (service: string) => boolean
+  selectKey?: typeof selectApiKey
+  reportOutcome?: typeof reportApiKeyOutcome
+  env?: NodeJS.ProcessEnv
 }
+
+/**
+ * Audio API-key resolver with strict pool-authority isolation:
+ *   - `gemini`: `platform-gemini` → `gemini` → `GEMINI_API_KEY` env fallback
+ *   - `openai`: `platform-openai` → `openai` → `OPENAI_API_KEY` env fallback
+ *   - `music`: `google-audio`
+ * Once a higher-priority pool has any member row (active, cooling, or disabled),
+ * it owns the decision and never falls through to a lower-priority pool or env key.
+ */
+export function createStudioAudioPool(deps: StudioAudioPoolDeps = {}): AudioPool {
+  const hasActive = deps.hasActive ?? apiKeyPoolHasActive
+  const hasMembers = deps.hasMembers ?? apiKeyPoolHasMembers
+  const shouldQuery = deps.shouldQuery ?? apiKeyPoolShouldQuery
+  const selectKey = deps.selectKey ?? selectApiKey
+  const reportOutcome = deps.reportOutcome ?? reportApiKeyOutcome
+  const readOpenAiEnv = openAiFallbackReader(deps.env)
+
+  const servicesFor = (route: StudioAudioRoute = 'music'): readonly string[] =>
+    route === 'gemini'
+      ? [GEMINI_PLATFORM_POOL_SERVICE, GEMINI_LEGACY_POOL_SERVICE]
+      : route === 'openai'
+        ? [OPENAI_PLATFORM_POOL_SERVICE, OPENAI_LEGACY_POOL_SERVICE]
+        : [AUDIO_POOL]
+
+  const envFallbackFor = (route: StudioAudioRoute = 'music'): string =>
+    route === 'gemini'
+      ? cleanEnvApiKey(geminiFallbackSetting(deps.env))
+      : route === 'openai'
+        ? cleanEnvApiKey(readOpenAiEnv())
+        : ''
+
+  return {
+    state: (route: StudioAudioRoute = 'music') => {
+      for (const svc of servicesFor(route)) {
+        if (hasActive(svc)) return 'ready'
+        if (hasMembers(svc)) return 'paused'
+      }
+      return envFallbackFor(route) ? 'ready' : 'empty'
+    },
+    select: async (uid, route: StudioAudioRoute = 'music') => {
+      for (const svc of servicesFor(route)) {
+        if (!hasMembers(svc) && !shouldQuery(svc)) continue
+        const picked = await selectKey(svc, `studio:${uid}`, undefined, { userId: uid }).catch(
+          () => null,
+        )
+        if (picked?.apiKey) return picked
+        if (hasMembers(svc)) return null
+      }
+      const envKey = envFallbackFor(route)
+      if (!envKey) return null
+      return { memberId: `${ENV_KEY_MEMBER_PREFIX}${route}`, apiKey: envKey }
+    },
+    report: async (id, result) => {
+      if (id.startsWith(ENV_KEY_MEMBER_PREFIX)) return
+      await reportOutcome(
+        id,
+        result === 'network'
+          ? { kind: 'network' }
+          : result === 'format'
+            ? { kind: 'upstream_error', detail: 'audio_format' }
+            : classifyHttpOutcome(result.status, result.headers, new Date()),
+      )
+    },
+  }
+}
+
+export const studioAudioPool: AudioPool = createStudioAudioPool()
 
 export const STUDIO_DEFAULT_ROOT = '/var/lib/openclaude-v5/studio'
 
@@ -208,14 +282,29 @@ export async function createStudioFromConfig(
   void workflowStore
     .recoverStaleDirectorTurns(0)
     .catch((err) => log.warn('studio_director_turn_recovery_failed', { err: err as Error }))
-  return {
+  const finalCreative = creative && withOfficialSound(creative, personalStudio, root)
+  const minimaxKey = deps.minimax?.mediaKey?.key
+  const systemVoiceCache = minimaxKey
+    ? new SystemVoiceCache(() => fetchSystemVoices(fetch, minimaxKey))
+    : undefined
+  const studioDeps: StudioHttpDeps = {
     access,
     pool,
     store: new StudioStore(pool),
     workflowStore,
     blobs,
     providers,
-    creative: creative && withOfficialSound(creative, personalStudio, root),
+    creative: finalCreative,
     ...(compose ? { compose } : {}),
   }
+  bindStudioVoiceService(
+    studioDeps,
+    createStudioVoiceService({
+      pool,
+      providers,
+      creative: finalCreative,
+      ...(systemVoiceCache ? { systemVoiceCache } : {}),
+    }),
+  )
+  return studioDeps
 }

@@ -53,6 +53,12 @@ describe('studio format (OCV5-593)', () => {
     expect(preflight).toContain('上传和首尾帧绑定')
     expect(preflight).not.toMatch(/provider debug|切换模型/)
     expect(workflowFailureText('FLOW_POOL_BUSY: provider debug')).toContain('管理员核查')
+    expect(workflowFailureText('FLOW_POOL_RESUME_TIMEOUT: browser resume hung 45s')).toBe(
+      'Flow 浏览器启动或恢复超时，未提交生成，请稍后重试。',
+    )
+    expect(workflowFailureText('FLOW_POOL_RESUME_TIMEOUT')).toBe(
+      'Flow 浏览器启动或恢复超时，未提交生成，请稍后重试。',
+    )
     expect(workflowFailureText('FLOW_POOL_UNAVAILABLE: provider debug')).toContain('暂无可用通道')
     expect(workflowFailureText('FLOW_POOL_LOGIN: provider debug')).toContain('无需登录 Google')
     expect(workflowFailureText('FLOW_POOL_UNCERTAIN: provider debug')).toContain('不要重复提交')

@@ -60,6 +60,13 @@ import type { AuthSession } from "../../../lib/types";
 import { isFlowVideo, selectedVideo, videoRange } from "../../../lib/studio/videoOptions";
 import { resolveNodeTakes, resolvePreviewTake } from "../../../lib/studio/workflowMedia";
 import { NodeThumbnail } from "./WorkflowTakeViewer";
+import {
+  FALLBACK_VOICES_BY_CHANNEL,
+  VoicePicker,
+  isVoiceCompatibleWithChannel,
+  normalizeVoiceChannel,
+  useStudioChannelVoices,
+} from "./VoicePicker";
 import { MediaThumb } from "../MediaThumb";
 import {
   NODE_HEADER_HEIGHT,
@@ -162,38 +169,11 @@ const STATE_LABEL: Record<ProviderState, string> = {
   disabled: "已停用",
 };
 
-const TTS_VOICE_PRESETS: Record<string, ReadonlyArray<{ id: string; label: string }>> = {
-  minimax: [
-    { id: "male-qn-qingse", label: "青涩男声" },
-    { id: "female-shaonv", label: "甜美少女" },
-    { id: "female-yujie", label: "成熟御姐" },
-    { id: "presenter_male", label: "磁性男主播" },
-    { id: "presenter_female", label: "温婉女主播" },
-  ],
-  gemini: [
-    { id: "Kore", label: "Kore" },
-    { id: "Puck", label: "Puck" },
-    { id: "Charon", label: "Charon" },
-    { id: "Aoede", label: "Aoede" },
-    { id: "Fenrir", label: "Fenrir" },
-    { id: "Leda", label: "Leda" },
-    { id: "Orus", label: "Orus" },
-    { id: "Zephyr", label: "Zephyr" },
-  ],
-  openai: [
-    { id: "nova", label: "nova" },
-    { id: "coral", label: "coral" },
-    { id: "alloy", label: "alloy" },
-    { id: "onyx", label: "onyx" },
-    { id: "sage", label: "sage" },
-    { id: "marin", label: "marin" },
-    { id: "cedar", label: "cedar" },
-  ],
-  edge: [
-    { id: "zh-CN-XiaoxiaoNeural", label: "晓晓 (中文女)" },
-    { id: "zh-CN-YunxiNeural", label: "云希 (中文男)" },
-    { id: "en-US-JennyNeural", label: "Jenny (英文女)" },
-  ],
+export const TTS_VOICE_PRESETS: Record<string, ReadonlyArray<{ id: string; label: string }>> = {
+  minimax: FALLBACK_VOICES_BY_CHANNEL.minimax.map((v) => ({ id: v.id, label: v.name })),
+  gemini: FALLBACK_VOICES_BY_CHANNEL.gemini.map((v) => ({ id: v.id, label: v.name })),
+  openai: FALLBACK_VOICES_BY_CHANNEL.openai.map((v) => ({ id: v.id, label: v.name })),
+  edge: FALLBACK_VOICES_BY_CHANNEL.edge.map((v) => ({ id: v.id, label: v.name })),
 };
 
 function providerUnavailableText(state: ProviderState, reason?: string): string {
@@ -936,21 +916,25 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
       : (modelCatalog?.stateByKey.get(selectedModelVal) ?? "offline");
 
   const ttsChannel = asString(node.config.channel, "minimax");
+  const normalizedTtsChannel = normalizeVoiceChannel(ttsChannel);
   const ttsChannelState: ProviderState = ttsCatalog?.stateByValue.get(ttsChannel) ?? (soundSelected ? "offline" : "ready");
   const musicChannel = asString(node.config.channel, "flow-music");
   const musicChannelState: ProviderState = musicCatalog?.stateByValue.get(musicChannel) ?? (soundSelected ? "offline" : "ready");
 
-  const voicePresetOptions = useMemo(() => {
-    const base = [...(TTS_VOICE_PRESETS[ttsChannel] ?? TTS_VOICE_PRESETS.minimax!)];
-    if (ttsChannel === "minimax" && assets?.length) {
-      const seen = new Set(base.map((v) => v.id));
-      const projectVoices = assets
-        .filter((a) => a.kind === "voice" && a.voiceId && !seen.has(a.voiceId))
-        .map((a) => ({ id: a.voiceId!, label: `${a.name} (项目)` }));
-      return [...projectVoices, ...base];
-    }
-    return base;
-  }, [ttsChannel, assets]);
+  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+  const channelVoiceCatalog = useStudioChannelVoices(
+    auth,
+    node.kind === "gen_tts" && !soundSelected ? normalizedTtsChannel : null,
+    assets,
+  );
+  const selectedVoiceItem = useMemo(
+    () => channelVoiceCatalog.findVoice(voiceDraft),
+    [channelVoiceCatalog, voiceDraft],
+  );
+  const isCurrentVoiceInvalid = useMemo(
+    () => channelVoiceCatalog.isUnavailableVoice(voiceDraft),
+    [channelVoiceCatalog, voiceDraft],
+  );
 
   const succeededTakesCount = useMemo(
     () => nodeTakes.filter(t => t.status === "succeeded" && t.blobSha).length,
@@ -1500,10 +1484,18 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     value={ttsChannel}
                     onChange={(e) => {
                       const channel = e.target.value;
-                      if (channel === "sound") setVoiceDraft("");
-                      void patchConfig(channel === "sound"
-                        ? { channel, voice: "", voiceId: "", speed: 1 }
-                        : { channel });
+                      if (channel === "sound") {
+                        setVoiceDraft("");
+                        void patchConfig({ channel, voice: "", voiceId: "", speed: 1 });
+                        return;
+                      }
+                      const nextChan = normalizeVoiceChannel(channel);
+                      if (voiceDraft.trim() && !isVoiceCompatibleWithChannel(voiceDraft, nextChan)) {
+                        setVoiceDraft("");
+                        void patchConfig({ channel, voice: "", voiceId: "" });
+                      } else {
+                        void patchConfig({ channel });
+                      }
                     }}
                   >
                     {soundSelected && !soundReady && <option disabled value="sound">OpenAI Sound（不可用）</option>}
@@ -1526,39 +1518,64 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     <option value="male">男声</option>
                   </select>
                 ) : (
-                <div className="flex items-center gap-1.5">
-                  <select
-                    aria-label="常用音色"
-                    className={`${WF_SELECT} w-[112px] shrink-0`}
-                    value={voicePresetOptions.some((v) => v.id === voiceDraft) ? voiceDraft : ""}
-                    onChange={(e) => {
-                      const nextVoice = e.target.value;
-                      setVoiceDraft(nextVoice);
-                      void patchConfig({ voiceId: nextVoice, voice: nextVoice });
-                    }}
-                  >
-                    <option value="">默认音色</option>
-                    {voicePresetOptions.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    aria-label="音色"
-                    className={`${WF_INPUT} min-w-0 flex-1`}
-                    placeholder="自定义音色 ID"
-                    value={voiceDraft}
-                    onChange={(e) => setVoiceDraft(e.target.value)}
-                    onBlur={commitVoice}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.currentTarget.blur();
-                      }
-                    }}
-                  />
-                </div>
+                  <>
+                    <div className="flex items-center gap-1.5">
+                      <VoicePicker
+                        auth={auth}
+                        channel={normalizedTtsChannel}
+                        value={voiceDraft}
+                        voices={channelVoiceCatalog.voices}
+                        selectedItem={selectedVoiceItem}
+                        isInvalid={isCurrentVoiceInvalid}
+                        open={voicePickerOpen}
+                        onOpenChange={setVoicePickerOpen}
+                        onSelect={(nextVoice) => {
+                          setVoiceDraft(nextVoice);
+                          void patchConfig({ voiceId: nextVoice, voice: nextVoice });
+                        }}
+                        triggerClassName={`inline-flex items-center justify-between gap-1 rounded-sm border h-7 px-[7px] w-[136px] shrink-0 text-meta outline-none transition-colors duration-150 cursor-pointer ${
+                          isCurrentVoiceInvalid
+                            ? "border-accent/50 bg-accent-soft/40 text-accent"
+                            : "border-border-strong bg-bg text-fg hover:bg-hover focus:border-accent"
+                        }`}
+                      />
+                      <input
+                        type="text"
+                        aria-label="音色"
+                        className={`${WF_INPUT} min-w-0 flex-1`}
+                        placeholder="自定义音色 ID"
+                        value={voiceDraft}
+                        onChange={(e) => setVoiceDraft(e.target.value)}
+                        onBlur={commitVoice}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.currentTarget.blur();
+                          }
+                        }}
+                      />
+                    </div>
+                    {isCurrentVoiceInvalid && (
+                      <div
+                        role="status"
+                        className="flex items-center justify-between gap-1.5 rounded-sm border border-border-strong bg-hover/70 px-2 py-1 text-micro text-muted"
+                      >
+                        <span
+                          className="truncate"
+                          title={`当前音色「${voiceDraft.trim()}」已失效或不在可用列表`}
+                        >
+                          音色「{voiceDraft.trim()}」已失效或不可用
+                        </span>
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={() => setVoicePickerOpen(true)}
+                          className="shrink-0 font-medium text-accent hover:underline cursor-pointer"
+                        >
+                          一键重选
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}

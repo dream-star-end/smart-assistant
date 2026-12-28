@@ -16,6 +16,7 @@ import { type Logger, rootLogger } from '../logging/logger.js'
 import { StudioBlobTooLargeError, StudioQuotaError } from './blobs.js'
 import { type AudioEnvelopeAnalysis, analyzeAudioEnvelope } from './compose/analyze.js'
 import { STUDIO_UPLOAD_MAX_BYTES, type StudioHttpDeps, enrichCreativeCapabilities } from './studioCapabilities.js'
+import { getStudioVoiceService, parseVoiceSearchQuery } from './voices/index.js'
 import { audioDurationMs } from './music/audioLength.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
 import { enqueueWorkflowRun } from './workflow/runner.js'
@@ -315,6 +316,12 @@ async function handleStatusAndBlob(c: RouteCtx): Promise<boolean> {
     await studio.creative?.prepareSound?.(uid)
     const creative = enrichCreativeCapabilities(studio, uid) ?? null
     sendJson(res, 200, { enabled: true, providers, directorModels, creative, templates, nodeKinds: Object.values(WORKFLOW_NODE_SPECS) })
+    return true
+  }
+  if (method === 'GET' && sub === '/voices') {
+    const query = parseVoiceSearchQuery(c.url.searchParams)
+    const voiceService = getStudioVoiceService(studio)
+    sendJson(res, 200, await voiceService.search({ user, ...query }))
     return true
   }
   const blobMatch = BLOB_RE.exec(sub)

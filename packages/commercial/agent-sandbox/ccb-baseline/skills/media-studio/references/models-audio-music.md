@@ -33,9 +33,13 @@
 
 ---
 
-## 二、官方音色性格速查表
+## 二、全通道音色检索与官方音色速查表
 
-### 2.1 Gemini TTS 官方 9 音色（`gemini-3.8-flash-tts`）
+> **统一语义检索优先**：全通道现已整合 **MiniMax 327+ 系统音色与用户自定义音色 + Gemini 官方全量 30 音色 + OpenAI `gpt-4o-mini-tts` 官方全量 13 音色 + Edge 3 音色**。选音色前直接跑 `oc-studio voices --query "<题材/语气/性别>" [--channel all|minimax|gemini|openai|edge] --json`（画布导演调用 `search_voices` 工具），**只填返回结果中的真实 ID**，严禁手写编造或使用已失效的旧别名（`presenter_*`、`audiobook_*` 在 MiniMax 上游不存在，会报 `MINIMAX_VOICE_FORBIDDEN`）。
+
+### 2.1 Gemini TTS 官方全量 30 音色（`gemini-3.8-flash-tts`，支持 API Key 池与 `GEMINI_API_KEY`）
+
+**高频精选 9 音色**：
 
 | 音色 ID (`voice`) | 官方声线定调 | 性别/听感画像 | 推荐题材与角色定位 |
 |---|---|---|---|
@@ -49,7 +53,11 @@
 | `Zephyr` | Bright（明亮通透） | 清脆干净女声，辨识度高 | 产品功能导览、教育微课、片头欢快引导 |
 | `Erinome` | Clear（纯净清晰） | 均衡柔和女声，字正腔圆耐听 | 长篇知识播报、有声读物、医疗健康科普 |
 
-### 2.2 OpenAI TTS 官方 7 音色（`gpt-4o-mini-tts`）
+**其余 21 款官方全量音色**（均已支持，可用 `oc-studio voices --channel gemini --query "..."` 语义检索）：
+- 女声：`Callirrhoe`（随和自然）、`Autonoe`（爽朗明快）、`Despina`（柔顺优雅）、`Laomedeia`（热情洋溢）、`Achernar`（轻柔舒缓）、`Gacrux`（成熟知性）、`Pulcherrima`（进取干练）、`Vindemiatrix`（温婉柔和）、`Sulafat`（温暖治愈）。
+- 男声：`Enceladus`（气声低语）、`Iapetus`（清晰直率）、`Umbriel`（淡定从容）、`Algieba`（丝滑磁性）、`Algenib`（沙哑沧桑）、`Rasalgethi`（博学解说）、`Alnilam`（笃定有力）、`Schedar`（平稳均衡）、`Achird`（亲和友善）、`Zubenelgenubi`（轻松口语）、`Sadachbia`（生动活泼）、`Sadaltager`（睿智博学）。
+
+### 2.2 OpenAI TTS 官方全量 13 音色（`gpt-4o-mini-tts`，支持 API Key 池与 `OPENAI_API_KEY`）
 
 > OpenAI 官方明确推荐优先选用新一代高音质音色 **`marin`** 与 **`cedar`**；`style`（`instructions`）建议用简练英文或中文聚焦 1–2 个维度（如 `"Calm, patient narrator, slightly slow pace"`），避免矛盾形容词堆砌。
 
@@ -62,6 +70,12 @@
 | `coral` | 温暖友好女声，能量感适中、亲和力高 | 生活方式、客户引导、温暖品牌故事 |
 | `sage` | 柔和理性中性偏女声，温和有条理 | 知识科普、概念拆解、冥想与舒缓叙事 |
 | `alloy` | 中性平衡声线，无强烈倾向、稳健百搭 | 通用说明文、多角色对比基准音 |
+| `ash` | 清晰磁性有表现力男声 | 科技解读、深度访谈、品牌故事 |
+| `ballad` | 温润抒情叙事声线 | 有声书、文学故事、纪录人文独白 |
+| `echo` | 沉静温和圆润男声 | 知识讲解、播客旁白、长篇叙事 |
+| `fable` | 戏剧表现力英伦感声线 | 故事演绎、角色配音、创意广告 |
+| `shimmer` | 柔亮清澈轻盈女声 | 生活方式、美妆护肤、治愈解说 |
+| `verse` | 灵动多变强表演力声线 | 强情绪台词、广告配音、播客主持 |
 
 ### 2.3 OpenAI Sound 与 Edge TTS 音色表
 
@@ -70,18 +84,18 @@
 | **OpenAI Sound** (`--channel sound`) | `auto`（默认）、`female`、`male` | DAG 节点写 `config.soundVoice`（严禁写 `voice`/`voiceId`）；多段长文拆分时**必须显式锁死 `female` 或 `male`**，禁留 `auto` 防跨段变声 |
 | **Edge TTS** (`--channel edge`) | `zh-CN-XiaoxiaoNeural`（温暖女声，默认）、`zh-CN-YunxiNeural`（阳光男声）、`en-US-JennyNeural`（美式英语女声） | 仅在实例开通 `edge` 且用户点名 Edge 时选用 |
 
-### 2.4 MiniMax 常用系统音色与五大题材秒选表
+### 2.4 MiniMax 全量 327+ 系统音色与五大题材秒选表
 
-MiniMax 支持全量系统音色库（**铁律：必须显式填写贴合题材的 `voiceId`！未指定时底层会回退到 `male-qn-qingse` 青涩青年音色，严禁在科普、纪录片或商业大片中留空 `voiceId` 触发青涩音回退**）。高频实测优选 ID：
-- **男声精选**：`presenter_male`（专业沉稳男主持）、`male-qn-jingying`（精英干练男声）、`audiobook_male_1`（深沉浑厚男有声书）、`male-qn-qingse`（青涩自然青年，仅校园/青春题材用）。
-- **女声精选**：`presenter_female`（知性女主持）、`female-yujie`（成熟质感御姐）、`female-tianmei`（甜美亲和女声）、`female-shaonv`（灵动活力少女）、`audiobook_female_1`（温婉女有声书）。
+MiniMax 支持全量 327+ 系统音色与用户自定义音色（通过 `oc-studio voices --channel minimax --query "..."` 实时语义检索；**铁律：必须显式填写贴合题材的真实 `voiceId`，严禁留空回退 `male-qn-qingse` 青涩音，严禁使用失效的 `presenter_*`/`audiobook_*` ID**）。高频实测可用系统 ID：
+- **男声精选**：`Chinese (Mandarin)_Radio_Host`（沉稳磁性电台男主播）、`male-qn-jingying`（精英干练男声）、`male-qn-badao`（低沉张力霸道男声）、`male-qn-daxuesheng`（阳光青年男声）、`male-qn-qingse`（青涩自然青年，仅校园/青春题材用）。
+- **女声精选**：`Chinese (Mandarin)_News_Anchor`（专业知性新闻女声）、`Chinese (Mandarin)_Warm_Bestie`（温暖亲切女声）、`female-yujie`（成熟质感御姐）、`female-chengshu`（温婉沉稳成熟女声）、`female-tianmei`（甜美亲和女声）、`female-shaonv`（灵动活力少女）。
 
-**按题材跨通道秒选速查（非静音短片必显式选定）**：
-- **硬核科普 / 产品教程**：中文高质首选 MiniMax HD `presenter_male` / `male-qn-jingying` 或 Gemini `Charon`（沉稳理性播报）/ `Kore`（清晰坚定女声）；英文/双语选 OpenAI `cedar` / `marin`。
-- **商业广告 / 品牌大片**：中文高质首选 MiniMax HD `female-yujie` / `male-qn-jingying`；双语选 Gemini `Orus`（干练男声）/ `Kore` 或 OpenAI `onyx`。
-- **故事剧情 / 纪录人文**：中文高质首选 MiniMax HD `audiobook_male_1` / `audiobook_female_1`；Gemini 选 `Fenrir`（浑厚张力纪录）/ `Charon` / `Aoede`（温润舒展女声）。
+**按题材跨通道秒选速查（非静音短片必显式选定，更多声线先查 `oc-studio voices`）**：
+- **硬核科普 / 产品教程**：中文高质首选 MiniMax HD `Chinese (Mandarin)_Radio_Host` / `male-qn-jingying` / `Chinese (Mandarin)_News_Anchor` 或 Gemini `Charon`（沉稳理性播报）/ `Kore`（清晰坚定女声）；英文/双语选 OpenAI `cedar` / `marin`。
+- **商业广告 / 品牌大片**：中文高质首选 MiniMax HD `female-yujie` / `male-qn-jingying`；双语选 Gemini `Orus`（干练男声）/ `Algieba` / `Gacrux` 或 OpenAI `onyx`。
+- **故事剧情 / 纪录人文**：中文高质首选 MiniMax HD `female-chengshu` / `Chinese (Mandarin)_Radio_Host` / `Chinese (Mandarin)_Warm_Bestie`；Gemini 选 `Fenrir`（浑厚张力纪录）/ `Charon` / `Aoede`（温润舒展女声）/ `Sadaltager`。
 - **双人播客 / 观点碰撞**：唯一原生选 `oc-studio dialogue`，经典女男搭档 `Kore` + `Puck`（职场科技）或 `Aoede` + `Charon`（人文深聊）。
-- **新闻快讯 / 社媒种草**：资讯选 MiniMax HD `presenter_female` 或 Gemini `Zephyr`；快节奏种草选 MiniMax HD `female-shaonv`（极速批产可选 Turbo）或 Gemini `Leda`。
+- **新闻快讯 / 社媒种草**：资讯选 MiniMax HD `Chinese (Mandarin)_News_Anchor` 或 Gemini `Zephyr`；快节奏种草选 MiniMax HD `female-shaonv` / `female-tianmei`（极速批产可选 Turbo）或 Gemini `Leda` / `Laomedeia`。
 
 ---
 
@@ -196,12 +210,13 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 ### 5.1 `oc-studio` CLI 真实命令速查
 
 ```bash
-# 0. 先探活可用音频通道与定制音色能力
+# 0. 先探活可用音频通道并语义检索全通道音色（MiniMax 327+ / Gemini 30 / OpenAI 13 / Edge）
 oc-studio status --json
+oc-studio voices --query "沉稳磁性科普男主播" --channel all --limit 10 --json
 
-# 1. AI 配音：MiniMax Turbo / Gemini / OpenAI / OpenAI Sound / Edge（必须显式指定贴合题材音色）
+# 1. AI 配音：MiniMax Turbo / Gemini / OpenAI / OpenAI Sound / Edge（必须显式指定真实音色 ID）
 oc-studio tts "在深海两千米之下，<#0.6#>生命依然以惊人的方式繁衍。" \
-  --project <pid> --channel minimax --voice presenter_male --wait --download --json
+  --project <pid> --channel minimax --voice "Chinese (Mandarin)_Radio_Host" --wait --download --json
 
 oc-studio tts "欢迎来到从简媒体工坊，今天我们用三分钟拆解全流程。" \
   --project <pid> --channel gemini --voice Kore --style "沉稳知性的科技解说，语速适中" --wait --download --json
@@ -268,7 +283,7 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
         "channel": "minimax",
         "provider": "minimax-speech",
         "model": "speech-2.8-hd",
-        "voiceId": "presenter_male",
+        "voiceId": "Chinese (Mandarin)_Radio_Host",
         "text": "极光掠过冰原的瞬间，<#0.5#>整片夜空都被点亮了。"
       }
     },
@@ -380,7 +395,7 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
 
 ## 快速选型红线（1分钟速查）
 
-- **中文与题材音色选型**：中文高质量配音直接首选 MiniMax `speech-2.8-hd`（极速批产可选 `speech-2.8-turbo`），**必须显式填贴合题材的 `voiceId`（如 `presenter_male`/`male-qn-jingying`/`audiobook_male_1`/`presenter_female`，严禁留空回退 `male-qn-qingse` 青涩音）**；科普/纪录沉稳播报亦推荐 Gemini `Charon`/`Fenrir`/`Orus` 或女声 `Kore`/`Aoede`。
+- **中文与题材音色选型**：先用 `oc-studio voices --query "<题材/气质>"`（或导演 `search_voices`）检索全通道真实音色；中文高质量配音直接首选 MiniMax `speech-2.8-hd`（极速批产可选 `speech-2.8-turbo`），**必须显式填真实 `voiceId`（如 `Chinese (Mandarin)_Radio_Host`/`Chinese (Mandarin)_News_Anchor`/`male-qn-jingying`/`female-yujie`/`female-chengshu`，严禁留空回退 `male-qn-qingse` 青涩音，严禁使用失效的 `presenter_*`/`audiobook_*`）**；科普/纪录沉稳播报亦推荐 Gemini 30 音色中的 `Charon`/`Fenrir`/`Orus`/`Kore`/`Aoede`。
 - **双人对话与表演选型**：原生双人对谈唯一选 Gemini TTS `dialogue`（严格半角 `A:`/`B:` 换行且 `voice !== voice2`，≤2000 字），单人情绪表演用 `gemini-3.8-flash-tts` 并将语气放入 `style` 而非台词正文。
 - **英文与双语科技选型**：英文旁白或密集科技专有名词优先选 OpenAI `gpt-4o-mini-tts` 的 `marin`、`cedar` 或 `onyx` 音色，用 `style` 自然语言控语调语速。
 - **专属与受限通道纪律**：OpenAI Sound（`channel: "sound"`，配音用 `soundVoice` 单段 ≤600 字禁传 `voiceId`/`speed`，多段锁 `female`/`male`，配乐仅纯器乐）与 Edge TTS（`channel: "edge"`，3 款固定音色）仅在功能已就绪且用户明确点名时选用，离线或失败绝不静默换渠道。

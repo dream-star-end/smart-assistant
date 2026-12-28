@@ -11,6 +11,7 @@ import {
   audioOutput,
   edgeSpeech,
   localSound,
+  pcmWave,
 } from './creativeRunner.js'
 
 // Legacy Lyria only. Speech uses the existing platform API-key pools.
@@ -114,19 +115,31 @@ async function readLimited(response: Response, limit: number) {
   }
   return Buffer.concat(chunks)
 }
-async function decode(response: Response) {
+async function decode(response: Response): Promise<{ bytes: Buffer; rawPcm: boolean }> {
   const data = JSON.parse((await readLimited(response, 46 * 1024 * 1024)).toString('utf8')) as {
     status?: string
-    steps: { type: string; content?: { type: string; data?: string }[] }[]
+    steps?: { type: string; content?: { type: string; data?: string; mime_type?: string }[] }[]
+    outputs?: { type: string; data?: string; mime_type?: string }[]
   }
   if (data.status && data.status !== 'completed') throw new Error('INCOMPLETE')
-  const items = data.steps
-    .flatMap((step) => (step.type === 'model_output' ? (step.content ?? []) : []))
-    .filter((part) => part.type === 'audio')
+  const fromSteps = Array.isArray(data.steps)
+    ? data.steps
+        .flatMap((step) => (step.type === 'model_output' ? (step.content ?? []) : []))
+        .filter((part) => part.type === 'audio')
+    : []
+  const items =
+    fromSteps.length > 0
+      ? fromSteps
+      : Array.isArray(data.outputs)
+        ? data.outputs.filter((part) => part.type === 'audio')
+        : []
   if (items.length !== 1 || !items[0]?.data) throw new Error('FORMAT')
   const bytes = Buffer.from(items[0].data, 'base64')
   if (bytes.length > 32 * 1024 * 1024) throw new Error('SIZE')
-  return bytes
+  const mime = (items[0].mime_type ?? '').toLowerCase()
+  const isRiff = bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF'
+  const rawPcm = !isRiff && /^audio\/(?:pcm|l16)/i.test(mime)
+  return { bytes, rawPcm }
 }
 
 export interface SubscriptionAudio {
@@ -264,10 +277,12 @@ export function withGoogleAudio(
         return edgeSpeech(job, signal)
       }
       if (!shared) {
+        const routeConfigured =
+          job.kind === 'music' ? pool.state('music') !== 'empty' : pool.state('gemini') !== 'empty'
         if (
           (job.kind === 'voice' && (job.channel || job.prompt.length > 2000)) ||
           !privateRunner.allowed(uid) ||
-          (googleJob(job) && (managed || configured()))
+          (googleJob(job) && (managed || routeConfigured))
         )
           throw new Error('CREATIVE_DISABLED')
         return privateRunner.run(uid, job, source, signal)
@@ -330,15 +345,22 @@ export function withGoogleAudio(
             )
           )
             throw Error('FORMAT')
-          const bytes = openai
-            ? await readLimited(response, 32 * 1024 * 1024)
+          const decoded = openai
+            ? { bytes: await readLimited(response, 32 * 1024 * 1024), rawPcm: true }
             : await decode(response)
           if (job.kind !== 'voice') {
-            const output = audioOutput(bytes)
+            let wavBytes = decoded.bytes
+            if (decoded.rawPcm) {
+              if (wavBytes.length < 480 || wavBytes.length % 2) throw Error('FORMAT')
+              const wrapped = pcmWave(wavBytes.length / 2)
+              wavBytes.copy(wrapped, 44)
+              wavBytes = wrapped
+            }
+            const output = audioOutput(wavBytes)
             result = response
             return output
           }
-          const pcm = openai ? bytes : waveSamples(bytes)
+          const pcm = decoded.rawPcm ? decoded.bytes : waveSamples(decoded.bytes)
           size += pcm.length
           if (pcm.length < 480 || pcm.length % 2 || size > 64 * 1024 * 1024) throw Error('FORMAT')
           pieces.push(pcm)

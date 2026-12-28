@@ -72,6 +72,45 @@ class FramePreflightTest(unittest.TestCase):
                     else:
                         self.assertNotIn("reason=", log)
 
+    def test_resume_timeout_is_pooled_pre_submit_setup_only_and_never_leaks(self):
+        ready = dict(code="READY", project="project_test", quote=45)
+        cases = [
+            ([], {"phase": "resume", "stage": "resume"}, "RESUME_TIMEOUT", "RESUME_TIMEOUT"),
+            ([], {"phase": "resume", "stage": "editor"}, "RESUME_TIMEOUT", "RESUME_TIMEOUT"),
+            ([], {"phase": "begin", "stage": "editor"}, "RESUME_TIMEOUT", None),
+            ([ready], {"stage": "resume"}, "RESUME_TIMEOUT", None),
+            ([], {"phase": "resume", "stage": "resume", "code": "BUSY"}, "RESUME_TIMEOUT", None),
+            ([], {"phase": "resume", "stage": "resume"}, "RESUME_TIMEOUT\nprivate", None),
+        ]
+        for previous, extra, reason, expected in cases:
+            for pooled in (True, False):
+                with self.subTest(previous=previous, extra=extra, reason=reason, pooled=pooled):
+                    job = dict(job_id="testjob", job_nonce="-", kind="video", mode="t2v", aspect="16:9",
+                               duration_sec=15, max_flow_credits=45, model="omni-1.2-flash", timeout_sec=90,
+                               studio_browser=True, source_refs=[], prompt="private")
+                    if pooled:
+                        job["pool_slot"] = 2
+                    client = Mock(studio=("driver", "program"))
+                    client.call.return_value = {"cancel": False}
+                    task = bridge.Assignment(client, job, threading.Event(), 5, bridge.LIMITS)
+                    task.cancel.wait = Mock()
+                    failure = dict(code="SETUP", reason=reason, message="private")
+                    failure.update(extra)
+                    task.studio_action = Mock(side_effect=[*previous, failure])
+                    with self.assertLogs(bridge.LOG, "WARNING") as captured:
+                        task.execute("legacy", "default")
+                    results = [c.args[2] for c in client.call.call_args_list if c.args[1].endswith("/result")]
+                    reply = dict(ok=False, job_nonce="-", error_code="FLOW_STUDIO_BROWSER_" + failure["code"])
+                    if pooled and expected:
+                        reply["upstream_error_code"] = expected
+                    self.assertEqual(results, [reply])
+                    log = "\n".join(captured.output)
+                    self.assertNotIn("private", log)
+                    if pooled and expected:
+                        self.assertIn("reason=" + expected, log)
+                    else:
+                        self.assertNotIn("reason=", log)
+
     def test_split_prepare_preserves_only_a_quote_reason_on_credit_setup_failure(self):
         job = {"slot": 1, "deadline": 9999999999999, "inputs": [{"file": "first", "role": "initial_frame"}]}
         for phase in ("begin", "finish"):

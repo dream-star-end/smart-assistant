@@ -6,6 +6,7 @@ const flowIssues = new Map<string, string>([
   ['FLOW_POOL_QUOTE_UNREADABLE', '未能读取 Flow 本次生成所需的点数，未提交生成。请稍后重试。'],
   ['FLOW_POOL_QUOTE_OVER_CAP', 'Flow 报价超过本次点数上限，未提交生成。请联系管理员核对报价。'],
   ['FLOW_POOL_QUOTE_CHANGED', 'Flow 报价在提交前发生变化，未提交生成。请核对点数后再试。'],
+  ['FLOW_POOL_RESUME_TIMEOUT', 'Flow 浏览器启动或恢复超时，未提交生成，请稍后重试。'],
   ['FLOW_POOL_PREFLIGHT', 'Flow 提交前检查未通过，未提交生成。请核对素材上传与帧绑定、模型、时长、画幅和点数。'],
   ['FLOW_POOL_BUSY', '服务窗口正在使用或有未处理的草稿，请管理员检查并交还窗口。'],
   ['FLOW_POOL_LOGIN', '共享账号需要管理员验证登录，你不需要登录 Google。'],

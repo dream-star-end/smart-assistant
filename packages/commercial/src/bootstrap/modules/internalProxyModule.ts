@@ -73,6 +73,7 @@ export function createInternalProxyModule(args: {
         createHttpServer: args.createHttpServer,
         deployDesiredWatch: ctx.deployDesiredWatch,
         leaderLease: ctx.leaderLease,
+        leaderBundle: ctx.leaderBundle,
         slotRelayClient: ctx.slotRelayClient!,
         slotRelayLocalRef: ctx.slotRelayLocalRef,
         bridgeBroadcastRef: ctx.bridgeBroadcastRef,

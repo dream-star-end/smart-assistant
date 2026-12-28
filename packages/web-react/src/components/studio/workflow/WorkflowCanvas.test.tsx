@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { __resetBlobTickets } from "../../../hooks/useBlobUrl";
 import { createMemoryAuthSession } from "../../../lib/authSession";
 import { studioWorkflowApi } from "../../../lib/studio/workflowApi";
-import { studioApi } from "../../../lib/studio/api";
-import type { ProvidersView, StudioProjectView } from "../../../lib/studio/types";
+import { __resetStudioVoicesCache, studioApi } from "../../../lib/studio/api";
+import type { ProvidersView, StudioProjectView, StudioVoicesResponse } from "../../../lib/studio/types";
 import type {
   WorkflowEdge,
   WorkflowNode,
@@ -28,6 +28,7 @@ import {
 import { StudioTimelineEditor } from "./StudioTimelineEditor";
 import { WorkflowCanvas } from "./WorkflowCanvas";
 import { directorCamera, layoutDraft } from "./WorkflowDraft";
+import { TTS_VOICE_PRESETS, buildTtsChannelOptions } from "./WorkflowNode";
 
 const TEST_TOKEN = `header.${btoa(JSON.stringify({ sub: "42" }))}.sig`;
 
@@ -202,6 +203,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   __resetBlobTickets();
+  __resetStudioVoicesCache();
 });
 
 describe("graphLayout", () => {
@@ -1564,3 +1566,234 @@ test("结果不确定时，单节点重试须确认可能重复扣费", async ()
   fireEvent.click(screen.getByRole("button", { name: "再次生成" }));
   await waitFor(() => expect(onRunNodes).toHaveBeenCalledWith("single", ["uncertain"]));
 });
+
+describe("OCV5-1711 gen_tts voice catalog, semantic search, and legacy voice warning", () => {
+  test("TTS_VOICE_PRESETS removes retired presenter_* IDs and exposes full 30 Gemini & 13 OpenAI voices", () => {
+    const minimaxIds = TTS_VOICE_PRESETS.minimax!.map((v) => v.id);
+    expect(minimaxIds).not.toContain("presenter_male");
+    expect(minimaxIds).not.toContain("presenter_female");
+    expect(minimaxIds).toEqual(
+      expect.arrayContaining([
+        "Chinese (Mandarin)_News_Anchor",
+        "Chinese (Mandarin)_Radio_Host",
+        "Chinese (Mandarin)_Warm_Bestie",
+        "female-yujie",
+        "female-tianmei",
+        "female-shaonv",
+        "male-qn-jingying",
+        "male-qn-qingse",
+      ]),
+    );
+    expect(TTS_VOICE_PRESETS.gemini).toHaveLength(30);
+    expect(TTS_VOICE_PRESETS.openai).toHaveLength(13);
+
+    const hybridCaps = buildTtsChannelOptions({
+      kinds: [],
+      creative: {
+        sharedAudio: true,
+        audioReady: false,
+        openaiReady: true,
+        sfx: false,
+        engine: false,
+        edge: false,
+        upscale: false,
+      },
+    });
+    expect(hybridCaps.options.find((o) => o.value === "gemini")?.disabled).toBe(true);
+    expect(hybridCaps.options.find((o) => o.value === "openai")?.disabled).toBe(false);
+  });
+
+  test("studioApi.listVoices caches session catalog lists while keeping q semantic queries live and abortable", async () => {
+    const auth = makeAuth();
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      init?.signal?.throwIfAborted();
+      calls.push(String(url));
+      const parsed = new URL(String(url), "http://localhost");
+      const q = parsed.searchParams.get("q");
+      const body: StudioVoicesResponse = {
+        voices: [
+          {
+            id: q ? "Chinese (Mandarin)_Radio_Host" : "Chinese (Mandarin)_News_Anchor",
+            name: q ? "电台男主播" : "新闻女声",
+            channel: "minimax",
+            source: "system",
+            description: ["专业播报声线"],
+            ready: true,
+          },
+        ],
+        total: 1,
+        mode: q ? "semantic" : "list",
+        channels: {
+          minimax: { ready: true, count: 327 },
+          gemini: { ready: true, count: 30 },
+          openai: { ready: true, count: 13 },
+          edge: { ready: false, count: 3 },
+        },
+      };
+      return Response.json(body, { status: 200 });
+    });
+
+    const [first, second] = await Promise.all([
+      studioApi.listVoices(auth, { channel: "all", includeUnavailable: true }),
+      studioApi.listVoices(auth, { channel: "all", includeUnavailable: true }),
+    ]);
+    expect(first.voices[0]?.id).toBe("Chinese (Mandarin)_News_Anchor");
+    expect(second.voices[0]?.id).toBe("Chinese (Mandarin)_News_Anchor");
+    expect(calls).toHaveLength(1);
+
+    const searchRes = await studioApi.listVoices(auth, { channel: "minimax", q: "磁性男主播" });
+    expect(searchRes.mode).toBe("semantic");
+    expect(calls).toHaveLength(2);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(
+      studioApi.listVoices(auth, { channel: "minimax", q: "温婉女声" }, aborted.signal),
+    ).rejects.toThrow();
+    expect(calls).toHaveLength(2);
+    vi.unstubAllGlobals();
+  });
+
+  test("browses grouped owned + 327+ system voices, runs bilingual semantic search, and flags legacy presenter_female non-destructively", async () => {
+    const onPatchGraph = vi.fn();
+    const listSpy = vi.spyOn(studioApi, "listVoices").mockImplementation(async (_auth, params) => {
+      if (params?.q) {
+        return {
+          voices: [
+            {
+              id: "Chinese (Mandarin)_Gentle_Documentary",
+              name: "温婉纪录片女声",
+              channel: "minimax",
+              source: "system",
+              description: ["温柔克制的人文纪录片女旁白，适合历史与自然解说"],
+              language: "zh-CN",
+              gender: "female",
+              ready: true,
+              score: 0.94,
+            },
+          ],
+          total: 1,
+          mode: "semantic",
+          channels: {
+            minimax: { ready: true, count: 328 },
+            gemini: { ready: true, count: 30 },
+            openai: { ready: true, count: 13 },
+            edge: { ready: false, count: 3 },
+          },
+        };
+      }
+      return {
+        voices: [
+          {
+            id: "oc42xownedvoice1",
+            name: "品牌定制女声",
+            channel: "minimax",
+            source: "owned",
+            description: ["用户复刻音色"],
+            ready: true,
+          },
+          {
+            id: "Chinese (Mandarin)_News_Anchor",
+            name: "新闻女声",
+            channel: "minimax",
+            source: "system",
+            description: ["标准知性女主播声线"],
+            ready: true,
+          },
+          {
+            id: "Chinese (Mandarin)_Radio_Host",
+            name: "电台男主播",
+            channel: "minimax",
+            source: "system",
+            description: ["沉稳磁性男主播声线"],
+            ready: true,
+          },
+        ],
+        total: 3,
+        mode: "list",
+        channels: {
+          minimax: { ready: true, count: 3 },
+          gemini: { ready: true, count: 30 },
+          openai: { ready: true, count: 13 },
+          edge: { ready: false, count: 3 },
+        },
+      };
+    });
+
+    const legacyNode = makeNode("tts-legacy", "gen_tts", {
+      label: "主旁白",
+      config: { channel: "minimax", voiceId: "presenter_female", text: "开场旁白" },
+    });
+    const view = makeView({
+      assets: [
+        {
+          id: "asset-v1",
+          kind: "voice",
+          name: "导演试音复刻",
+          locked: false,
+          descriptor: "沉静电影感旁白",
+          blobSha: "sha-voice",
+          voiceId: "oc42xprojvoice02",
+          meta: {},
+          createdAt: "2026-12-20T00:00:00Z",
+        },
+      ],
+    });
+
+    render(
+      <WorkflowCanvas
+        auth={makeAuth()}
+        view={view}
+        providers={SAMPLE_PROVIDERS}
+        nodes={[legacyNode]}
+        edges={[]}
+        selectedNodeIds={[]}
+        onSelectNodes={vi.fn()}
+        onPatchGraph={onPatchGraph}
+        onRunNodes={vi.fn()}
+      />,
+    );
+
+    // Non-destructive warning for retired presenter_female: never mutates node config automatically
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(1));
+    expect(onPatchGraph).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("音色")).toHaveValue("presenter_female");
+    expect(screen.getByText(/presenter_female.*已失效或不可用/)).toBeInTheDocument();
+
+    // One-click reselect opens grouped voice picker Popover
+    fireEvent.click(screen.getByRole("button", { name: "一键重选" }));
+    expect(await screen.findByText(/我的音色 \/ 项目音色/)).toBeInTheDocument();
+    expect(screen.getByText("品牌定制女声")).toBeInTheDocument();
+    expect(screen.getByText("导演试音复刻")).toBeInTheDocument();
+    expect(screen.getByText(/MiniMax 系统音色/)).toBeInTheDocument();
+
+    // Semantic search debounces q= call and displays matched voice + description
+    const searchInput = screen.getByLabelText("搜索音色");
+    fireEvent.change(searchInput, { target: { value: "温婉纪录片女声" } });
+    expect(await screen.findByText("温婉纪录片女声")).toBeInTheDocument();
+    expect(screen.getByText(/语义匹配/)).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ channel: "minimax", q: "温婉纪录片女声" }),
+      expect.any(AbortSignal),
+    );
+
+    // Selecting the matched voice updates config cleanly
+    fireEvent.click(screen.getByRole("option", { name: /温婉纪录片女声/ }));
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [
+          expect.objectContaining({
+            id: "tts-legacy",
+            config: expect.objectContaining({
+              voiceId: "Chinese (Mandarin)_Gentle_Documentary",
+              voice: "Chinese (Mandarin)_Gentle_Documentary",
+            }),
+          }),
+        ],
+      }),
+    );
+  });
+});
+

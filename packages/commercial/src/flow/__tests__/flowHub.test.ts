@@ -864,4 +864,24 @@ describe('FlowBridgeHub + bridgeHttp end-to-end', () => {
       (err: unknown) => err instanceof FlowError && err.code === 'FLOW_QUOTA_HOURLY',
     )
   })
+
+  it('maps pooled RESUME_TIMEOUT preflight failure to FLOW_POOL_RESUME_TIMEOUT without holding slot or leaking upstream reason', async () => {
+    const { hub, poll, session } = await poolFixture(1)
+    const jobId = await hub.submit('1', null, gen('video'))
+    const wire = await poll()
+    assert.ok(wire)
+    await hub.result(jobId, session.session_id, {
+      ok: false,
+      job_nonce: wire.job_nonce,
+      error_code: 'FLOW_STUDIO_BROWSER_SETUP',
+      upstream_error_code: 'RESUME_TIMEOUT',
+      flow_project_id: 'private_project',
+    })
+    const view = await hub.view('1', jobId, 0)
+    assert.equal(view?.status, 'failed')
+    assert.equal(view?.error_code, 'FLOW_POOL_RESUME_TIMEOUT')
+    assert.equal(view?.upstream_error_code, null)
+    assert.equal(view?.debited_credits, null)
+    assert.equal(hub.poolView()?.members[0]?.status, 'active')
+  })
 })

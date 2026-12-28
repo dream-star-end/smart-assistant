@@ -93,6 +93,8 @@ export function workflowFailureText(error?: string | null): string {
       return 'Flow 提交前检查未通过，未提交生成。请核对模型、时长、画幅和点数；如有素材，也请检查上传和首尾帧绑定。'
     case 'FLOW_POOL_BUSY':
       return 'Flow 服务窗口被占用或有未处理的草稿。请联系管理员核查，窗口恢复后再重试。'
+    case 'FLOW_POOL_RESUME_TIMEOUT':
+      return 'Flow 浏览器启动或恢复超时，未提交生成，请稍后重试。'
     case 'FLOW_POOL_UNAVAILABLE':
       return 'Flow 暂无可用通道。请稍后重试，若仍不可用请联系管理员。'
     case 'FLOW_POOL_LOGIN':

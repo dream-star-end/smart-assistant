@@ -16,6 +16,8 @@ import type {
   StudioProject,
   StudioProjectPage,
   StudioProjectView,
+  StudioVoicesQuery,
+  StudioVoicesResponse,
 } from './types'
 
 export const STUDIO_API = '/api/studio'
@@ -73,8 +75,75 @@ export interface ProjectDraft {
   videoModel?: string | null
 }
 
+const VOICE_LIST_TTL_MS = 2 * 60_000 // limit-registered: web.studio.voice_list_cache_ttl_ms
+const voiceListCache = new Map<
+  string,
+  { expiresAt: number; value?: StudioVoicesResponse; pending?: Promise<StudioVoicesResponse> }
+>()
+
+function abortIfSignaled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+  }
+}
+
+/** Test seam & cache reset after voice clone/design. */
+export function __resetStudioVoicesCache(): void {
+  voiceListCache.clear()
+}
+
 export const studioApi = {
   providers: (auth: AuthSession) => call<ProvidersView>(auth, '/providers'),
+  /** OCV5-1711: list full voice catalog (cached per auth epoch) or run live semantic/lexical search. */
+  listVoices: async (
+    auth: AuthSession,
+    params?: StudioVoicesQuery,
+    signal?: AbortSignal,
+  ): Promise<StudioVoicesResponse> => {
+    const channel = params?.channel ?? 'all'
+    const q = (params?.q ?? '').trim().slice(0, 200)
+    const includeUnavailable = params?.includeUnavailable ?? !q
+    const sp = new URLSearchParams({ channel })
+    if (q) sp.set('q', q)
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit))
+    sp.set('includeUnavailable', includeUnavailable ? '1' : '0')
+    const path = `/voices?${sp.toString()}`
+
+    if (q) {
+      return call<StudioVoicesResponse>(auth, path, signal ? { signal } : undefined)
+    }
+
+    abortIfSignaled(signal)
+    const epoch = auth.snapshot().epoch
+    const cacheKey = `${epoch}:${path}`
+    const now = Date.now()
+    const hit = voiceListCache.get(cacheKey)
+    if (hit?.value && hit.expiresAt > now) {
+      return hit.value
+    }
+    if (hit?.pending) {
+      const res = await hit.pending
+      abortIfSignaled(signal)
+      return res
+    }
+    const pending = call<StudioVoicesResponse>(auth, path)
+      .then((res) => {
+        if (auth.snapshot().epoch === epoch) {
+          voiceListCache.set(cacheKey, { value: res, expiresAt: Date.now() + VOICE_LIST_TTL_MS })
+        } else {
+          voiceListCache.delete(cacheKey)
+        }
+        return res
+      })
+      .catch((err) => {
+        voiceListCache.delete(cacheKey)
+        throw err
+      })
+    voiceListCache.set(cacheKey, { expiresAt: 0, pending })
+    const res = await pending
+    abortIfSignaled(signal)
+    return res
+  },
   listProjects: (auth: AuthSession, before?: string) =>
     call<StudioProjectPage>(
       auth,
@@ -186,17 +255,24 @@ export const studioApi = {
       body: JSON.stringify(body),
     }),
   /** Design or clone a voice with MiniMax; it runs as a studio task (watch the voice asset). */
-  createVoice: (
+  createVoice: async (
     auth: AuthSession,
     projectId: string,
     body:
       | { mode: 'design'; name: string; prompt: string; previewText: string }
       | { mode: 'clone'; name: string; sampleAssetId: string; consent: true; previewText?: string },
-  ) =>
-    call<{ assetId: string }>(auth, `/projects/${encodeURIComponent(projectId)}/voices`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+  ) => {
+    const res = await call<{ assetId: string }>(
+      auth,
+      `/projects/${encodeURIComponent(projectId)}/voices`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    )
+    voiceListCache.clear()
+    return res
+  },
   useVoiceForNarration: (auth: AuthSession, assetId: string) =>
     call<{ projectId: string }>(auth, `/assets/${encodeURIComponent(assetId)}/narration`, {
       method: 'POST',

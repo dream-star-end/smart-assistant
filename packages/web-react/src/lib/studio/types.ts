@@ -238,6 +238,38 @@ export interface ProvidersView {
   directorModels?: DirectorModelOption[]
 }
 
+export type StudioVoiceChannel = 'minimax' | 'gemini' | 'openai' | 'edge'
+export type StudioVoiceChannelFilter = StudioVoiceChannel | 'all'
+export type StudioVoiceSource = 'system' | 'owned' | 'builtin'
+export type StudioVoiceGender = 'female' | 'male' | 'neutral'
+
+export interface StudioVoiceItem {
+  id: string
+  name: string
+  channel: StudioVoiceChannel
+  source: StudioVoiceSource
+  description: string[]
+  language?: string
+  gender?: StudioVoiceGender
+  tags?: string[]
+  ready: boolean
+  score?: number
+}
+
+export interface StudioVoicesResponse {
+  voices: StudioVoiceItem[]
+  total: number
+  mode: 'semantic' | 'lexical' | 'list'
+  channels: Record<StudioVoiceChannel, { ready: boolean; count: number }>
+}
+
+export interface StudioVoicesQuery {
+  channel?: StudioVoiceChannelFilter
+  q?: string
+  limit?: number
+  includeUnavailable?: boolean
+}
+
 export const ACTIVE_STATUSES: ReadonlySet<StudioStatus> = new Set([
   'planning',
   'running',

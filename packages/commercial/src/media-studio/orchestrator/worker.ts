@@ -27,12 +27,17 @@ export interface WorkerDeps extends ExecuteDeps, AdvanceDeps {
   museOnline: () => boolean
   log: Logger
   slot: string
+  pollMs?: number
+  idleMs?: number
 }
 
 export class StudioWorker {
   readonly owner: string
   private running = new Set<Promise<void>>()
-  private stopped = false
+  private active = false
+  private stopped = true
+  private runGen = 0
+  private inFlightClaim: Promise<void> | undefined
   private loopTimer: NodeJS.Timeout | undefined
   private timers: NodeJS.Timeout[] = []
 
@@ -40,31 +45,55 @@ export class StudioWorker {
     this.owner = `${deps.slot}:${process.pid}:${randomBytes(3).toString('hex')}`
   }
 
+  isRunning(): boolean {
+    return this.active
+  }
+
   start(): void {
+    if (this.active) return
+    this.active = true
+    this.stopped = false
+    const gen = ++this.runGen
+    const pollMs = this.deps.pollMs ?? WORKER_POLL_MS
+    const idleMs = this.deps.idleMs ?? WORKER_IDLE_MS
     const loop = async () => {
-      if (this.stopped) return
-      let next = WORKER_IDLE_MS
-      try {
-        const free = MAX_RUNNING_PER_PROCESS - this.running.size
-        if (free > 0) {
-          const tasks = await claimStudioTasks(this.deps.pool, {
-            owner: this.owner,
-            limit: Math.min(4, free),
-            museOnline: this.deps.museOnline(),
-          })
-          for (const t of tasks) this.track(this.run(t))
-          if (tasks.length) next = WORKER_POLL_MS
-        } else {
-          next = WORKER_POLL_MS
+      if (this.stopped || this.runGen !== gen) return
+      let next = idleMs
+      const claimPass = (async () => {
+        try {
+          const free = MAX_RUNNING_PER_PROCESS - this.running.size
+          if (free > 0) {
+            const tasks = await claimStudioTasks(this.deps.pool, {
+              owner: this.owner,
+              limit: Math.min(4, free),
+              museOnline: this.deps.museOnline(),
+            })
+            for (const t of tasks) this.track(this.run(t))
+            if (tasks.length) next = pollMs
+          } else {
+            next = pollMs
+          }
+        } catch (err) {
+          this.deps.log.warn('studio_claim_failed', { err: err as Error })
         }
-      } catch (err) {
-        this.deps.log.warn('studio_claim_failed', { err: err as Error })
+      })()
+      this.inFlightClaim = claimPass
+      try {
+        await claimPass
+      } finally {
+        if (this.inFlightClaim === claimPass) this.inFlightClaim = undefined
       }
-      if (!this.stopped) this.loopTimer = setTimeout(() => void loop(), next).unref()
+      if (!this.stopped && this.runGen === gen) {
+        this.loopTimer = setTimeout(() => void loop(), next)
+        this.loopTimer.unref()
+      }
     }
     void loop()
-    const sweep = setInterval(() => void this.sweep(), SWEEP_EVERY_MS)
+    const sweep = setInterval(() => {
+      if (!this.stopped && this.runGen === gen) void this.sweep()
+    }, SWEEP_EVERY_MS)
     const recon = setInterval(() => {
+      if (this.stopped || this.runGen !== gen) return
       void reconcileCharges(this.deps).catch((err) =>
         this.deps.log.warn('studio_reconcile_failed', { err: err as Error }),
       )
@@ -76,17 +105,32 @@ export class StudioWorker {
 
   /** Stop claiming; give in-flight tasks a moment, the rest expire to the other slot. */
   async stop(graceMs = 30_000): Promise<void> {
+    this.active = false
     this.stopped = true
+    this.runGen++
     if (this.loopTimer) {
       clearTimeout(this.loopTimer)
       this.loopTimer = undefined
     }
-    for (const t of this.timers) clearTimeout(t)
+    for (const t of this.timers) clearInterval(t)
     this.timers = []
-    await Promise.race([
-      Promise.allSettled([...this.running]),
-      new Promise((r) => setTimeout(r, graceMs).unref()),
-    ])
+    if (!this.inFlightClaim && this.running.size === 0) return
+    const waitAll = async () => {
+      if (this.inFlightClaim) await Promise.allSettled([this.inFlightClaim])
+      if (this.running.size > 0) await Promise.allSettled([...this.running])
+    }
+    let graceTimer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        waitAll(),
+        new Promise<void>((r) => {
+          graceTimer = setTimeout(r, graceMs)
+          graceTimer.unref()
+        }),
+      ])
+    } finally {
+      if (graceTimer) clearTimeout(graceTimer)
+    }
   }
 
   private track(p: Promise<void>) {

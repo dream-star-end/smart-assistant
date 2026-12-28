@@ -491,6 +491,54 @@ class ResumeTest(unittest.TestCase):
             self.assertEqual(self.runner.restore("code", self.deadline, self.root, None)["code"], "SETUP")
         self.assertEqual(personal_cmds, [["open", "https://flow.google.com/", "--raw"]])
 
+    def test_restore_preserves_allowlisted_resume_timeout_and_redacts_untrusted_fields(self):
+        # 1. Remaining budget < 3s triggers RESUME_TIMEOUT without invoking CLI.
+        expired = int(self.runner.time.time() * 1000) + 1000
+        with patch.object(subprocess, "run") as cli:
+            self.assertEqual(
+                self.runner.restore("code", expired, self.root, 2),
+                {"code": "SETUP", "stage": "resume", "reason": "RESUME_TIMEOUT"},
+            )
+            cli.assert_not_called()
+
+        # 2. oc-browser open TimeoutExpired returns RESUME_TIMEOUT.
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd="oc-browser", timeout=45)):
+            self.assertEqual(
+                self.runner.restore("code", self.deadline, self.root, 2),
+                {"code": "SETUP", "stage": "resume", "reason": "RESUME_TIMEOUT"},
+            )
+
+        # 3. browser() TimeoutExpired returns RESUME_TIMEOUT.
+        self.runner.browser = Mock(side_effect=subprocess.TimeoutExpired(cmd="oc-browser", timeout=30))
+        with patch.object(subprocess, "run", return_value=Mock(returncode=0)):
+            self.assertEqual(
+                self.runner.restore("code", self.deadline, self.root, 2),
+                {"code": "SETUP", "stage": "resume", "reason": "RESUME_TIMEOUT"},
+            )
+
+        # 4. Allowlisted stage + reason from studioBrowser are preserved; raw text / unknown reason are stripped.
+        for raw, expected in [
+            (
+                {"code": "SETUP", "stage": "resume", "reason": "RESUME_TIMEOUT", "message": "secret"},
+                {"code": "SETUP", "stage": "resume", "reason": "RESUME_TIMEOUT"},
+            ),
+            (
+                {"code": "SETUP", "stage": "editor", "reason": "RESUME_TIMEOUT", "project": "priv"},
+                {"code": "SETUP", "stage": "editor", "reason": "RESUME_TIMEOUT"},
+            ),
+            (
+                {"code": "SETUP", "stage": "resume", "reason": "UNEXPECTED_DOM", "url": "https://private"},
+                {"code": "SETUP", "stage": "resume"},
+            ),
+            (
+                {"code": "SETUP", "stage": "injected", "reason": "RESUME_TIMEOUT\nleak"},
+                {"code": "SETUP"},
+            ),
+        ]:
+            self.runner.browser = Mock(return_value=raw)
+            with patch.object(subprocess, "run", return_value=Mock(returncode=0)):
+                self.assertEqual(self.runner.restore("code", self.deadline, self.root, 2), expected)
+
     def test_browser_modal_state_error_distinguishes_pre_submit_and_submit(self):
         spec = importlib.util.spec_from_file_location("studio_runner_modal", BASE / "studio_runner.py")
         runner = importlib.util.module_from_spec(spec)

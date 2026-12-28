@@ -607,7 +607,7 @@ class Assignment:
                     r"resume|begin|finish|(?:first|end|source)_(?:picker|upload|attach)", step):
                 step = phase
             category = result.get("stage")
-            if category not in ("editor", "direct", "settings", "model", "mode", "duration", "aspect",
+            if category not in ("resume", "editor", "direct", "settings", "model", "mode", "duration", "aspect",
                                 "quantity", "credits", "picker", "attach", "frame_binding", "prompt", "permit"):
                 category = "runner"
             disposition = "returned" if result.get("returned") is True else "unchanged"
@@ -615,6 +615,9 @@ class Assignment:
             if slot and result["code"] == "SETUP":
                 reason = result.get("reason")
                 if category == "credits" and reason in ("QUOTE_UNREADABLE", "QUOTE_OVER_CAP", "QUOTE_CHANGED"):
+                    details["upstream_error_code"] = reason
+                elif (phase == "prepare" and (step == "resume" or category == "resume") and
+                        category in ("resume", "editor") and reason == "RESUME_TIMEOUT"):
                     details["upstream_error_code"] = reason
                 # Only a confirmed, untouched, pre-submit project is eligible.
                 if phase == "prepare" and not inputs and result.get("empty_seal"):

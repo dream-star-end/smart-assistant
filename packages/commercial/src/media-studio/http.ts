@@ -41,6 +41,7 @@ import { StudioBlobTooLargeError, StudioQuotaError } from './blobs.js'
 import { audioDurationMs } from './music/audioLength.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
 import { STUDIO_UPLOAD_MAX_BYTES, type StudioHttpDeps, enrichCreativeCapabilities } from './studioCapabilities.js'
+import { getStudioVoiceService, parseVoiceSearchQuery } from './voices/index.js'
 import { DIRECTOR_BODY_BYTES } from './workflow/directorAttachments.js'
 import { streamStudioDirector } from './workflow/directorStream.js'
 import { enqueueWorkflowRun } from './workflow/runner.js'
@@ -297,6 +298,13 @@ export async function dispatchStudioRoute(
     return
   }
 
+  if (path === '/voices' && method === 'GET') {
+    const query = parseVoiceSearchQuery(url.searchParams)
+    const voiceService = getStudioVoiceService(studio)
+    sendJson(res, 200, await voiceService.search({ user, ...query }))
+    return
+  }
+
   // OCV5-1378: Media Studio workflow templates (built-ins + user-owned)
   const tplMatch = WORKFLOW_TEMPLATE_RE.exec(path)
   if (tplMatch) {
@@ -443,6 +451,7 @@ export async function dispatchStudioRoute(
           blobs: studio.blobs,
           providers: studio.providers,
           creative: studio.creative,
+          voiceService: getStudioVoiceService(studio),
           grok: studio.grok,
           catalog: studio.catalog,
           userId: uid,

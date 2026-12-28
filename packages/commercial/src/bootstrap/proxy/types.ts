@@ -22,6 +22,7 @@ import type {
 } from "../../db/pgSessionsBackend.js";
 import type { ControlListener } from "../../deploy/controlListener.js";
 import type { DesiredWatch, Slot } from "../../deploy/deployState.js";
+import type { LeaderBundle } from "../../deploy/leaderBundle.js";
 import type { LeaderLeaseController } from "../../deploy/leaderLease.js";
 import type { createSlotRelayClient, SlotRelayLocal } from "../../deploy/slotRelay.js";
 import type { assertFlavorIdentity } from "../../flavor/assertFlavor.js";
@@ -98,6 +99,7 @@ export interface InternalProxyBootstrapDeps {
   createHttpServer: (handler: (req: IncomingMessage, res: ServerResponse) => void) => HttpServer;
   deployDesiredWatch: DesiredWatch | undefined;
   leaderLease: LeaderLeaseController | undefined;
+  leaderBundle?: LeaderBundle;
   slotRelayClient: ReturnType<typeof createSlotRelayClient>;
   slotRelayLocalRef: { current: SlotRelayLocal };
   bridgeBroadcastRef: { current: (uid: bigint, payload: unknown) => void };
