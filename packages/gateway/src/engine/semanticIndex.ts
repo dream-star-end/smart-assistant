@@ -1,6 +1,14 @@
 import { digest } from '../contracts/engineRecallTopic.js'
 
-interface Candidate { file: string; title: string; hook: string; rank: number }
+export interface Candidate { file: string; title: string; hook: string; rank: number }
+export interface RecallProof {
+  sessionId: string
+  verify(row: Candidate): Promise<boolean>
+  signal?: AbortSignal
+}
+type Primary = (
+  scope: string, query: string, rows: Candidate[], current: () => boolean, proof: RecallProof,
+) => Promise<{ file?: string } | null>
 type Embed = (kind: 'query' | 'document', texts: string[]) =>
   Promise<{ modelId: string; vectors: number[][] } | undefined>
 
@@ -23,7 +31,7 @@ export function generalQuestion(query: string) {
 
 // A deliberate request to reuse a convention can be short. One complete
 // subject word in exactly one title is more useful than three arbitrary
-// overlapping bigrams. A generic topic or ambiguous title still needs E5.
+// overlapping bigrams. A generic topic or ambiguous title still needs ranking.
 let segmenter: Intl.Segmenter | undefined
 const boilerplate = /^(?:之前|还有|原来|帮忙|帮我|上次|上回|我们|那个|这个|这次|这份|继续|如何|我的|处理|完成|修改|格式|办法|文件|项目|要求|偏好|惯例|方式|按原样|习惯|喜欢|风格|任务|数据|设置|方案|工作|内容|问题|一般|通常|现在|常用|做法|样子|规则|规矩|一下|需要|之前的|保持|还是|重新|一样|经常|平时)$/u
 function distinctSubject(query: string, rows: Candidate[]) {
@@ -56,19 +64,30 @@ type Page = { key: string; vectors: Float32Array[] }
 type Projection = { scope: string; model: string; pages: Page[] }
 type Lookup = { id: string; work: Promise<number[] | undefined> }
 
-// One bounded projection and at most one inference chain. An identical
+// E5 fallback: one bounded projection and at most one local inference. An identical
 // request may join a running inference, but no query, answer or permission
 // outlives it. The caller still verifies the winning file under its own turn.
 export class TurnSemanticIndex {
   private projection?: Projection
   private pending?: Lookup
 
-  constructor(private embed: Embed) {}
+  constructor(private embed: Embed, private primary?: Primary) {}
 
-  async find(scope: string, query: string, rows: Candidate[], current = () => true) {
+  async find(scope: string, query: string, rows: Candidate[], current = () => true, proof?: RecallProof) {
     if (!rows.length || !personal(query) || !current()) return
     const subject = distinctSubject(query, rows)
     if (subject) return subject
+    if (proof && this.primary) {
+      // Only an unavailable primary (null) can fall back. An ambiguous
+      // answer ({}) must not be replaced by a faster, less certain guess.
+      const result = await this.primary(scope, query, rows, current, proof).catch(() => null)
+      if (!current() || proof.signal?.aborted) return
+      if (result !== null) return result.file
+    }
+    return this.local(scope, query, rows, current)
+  }
+
+  private async local(scope: string, query: string, rows: Candidate[], current: () => boolean) {
     const texts = rows.map(r => `${r.title}\n${r.hook.slice(0, 220)}`)
     const id = digest(JSON.stringify([scope, query, texts]))
     let lookup = this.pending

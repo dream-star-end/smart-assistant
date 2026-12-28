@@ -33,7 +33,7 @@ const LOCAL_TOKENIZER_CANDIDATE_FILES = [
   'sentencepiece.bpe.model',
 ] as const
 
-export type QmdSemanticBackend = 'local-onnx' | 'fts-only'
+export type QmdSemanticBackend = 'local-onnx' | 'fts-only' | typeof import('@openclaude/protocol').GEMINI_EMBEDDING_2_MODEL
 
 export interface LocalQmdModelProbe {
   semanticBackend: QmdSemanticBackend

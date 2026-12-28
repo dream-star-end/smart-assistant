@@ -1,10 +1,11 @@
 /**
- * Only entered by an authorized deep session search. Keep any existing
- * populated provider index; never populate it from conversational text here.
- * The local fallback ranks a bounded live FTS pool and can add vector-only
- * hits solely for a verified same-owner, same-project conversation.
+ * Only entered by an authorized deep session search. Personal cloud rank
+ * uses verified user turns only. Unproven FTS snippets may be scored by the
+ * offline fallback, never sent to a remote provider.
  */
+import { createLimitRegistry } from '@openclaude/kernel'
 import {
+  canEmbedMemoryText, isPersonalMemoryRuntime, memoryGeminiProvider,
   classifyMemoryTurnPolicy, getSessionsDb, hasPersistentSessionVectors, hybridSessionSearch, isManagedAgentRuntime,
   readMemoryTurnPolicy, reciprocalRankFusion, scanMemoryContent, searchSessions, sessionRecallScope,
   type HistoryPassage, type HybridSessionResult, type SearchHit,
@@ -18,6 +19,14 @@ import { SearchBudget } from './searchBudget.js'
 import { masterProofReader } from './sessionMasterProof.js'
 import type { MemoryToolsContext, MemoryToolResult } from './memoryTools.js'
 
+const limits = createLimitRegistry()
+const cloudTime = 'mcp_memory.session_search.gemini_ms'
+limits.register({
+  id: cloudTime, domain: 'mcp_memory.session_search', tier: 'L2_budget', unit: 'ms',
+  owner: 'mcp-memory', tunable: true, onHit: 'backpressure', value: 3_000,
+  rationale: 'Reserve time for offline fallback within the existing interactive history search deadline',
+})
+
 type Scope = ReturnType<typeof sessionRecallScope>
 type Window = NonNullable<ReturnType<Scope['window']>> & { renew?: () => Promise<boolean> }
 type Candidate = { hit: SearchHit; text: string; vector?: Float32Array; source?: HistoryPassage }
@@ -27,6 +36,7 @@ type Search = {
   vectors: number
   embedded: number
   local: boolean
+  gemini?: boolean
   reason?: string
   valid?: (afterSummary?: boolean) => Promise<boolean>
 }
@@ -97,16 +107,18 @@ function poolOf(base: SearchHit[], passages: HistoryPassage[]): Candidate[] {
   return [...visible, ...passages.map(source => ({ hit: source.hit, text: source.text, vector: source.vector, source }))]
 }
 
-async function scoreLocal(
+async function scoreWindow(
   query: string, candidates: Candidate[], model: MarkdownHybridEmbedder, budget: SearchBudget, check: Check,
+  batchSize = candidates.length,
 ) {
   const [vector] = await budget.run(signal => model.embed([query.slice(0, 640)], 'query', signal))
   const fresh = candidates.filter(c => !c.vector)
-  if (fresh.length) {
+  for (let start = 0; start < fresh.length; start += batchSize) {
+    const batch = fresh.slice(start, start + batchSize)
     if (await check()) throw new Error('history access revoked')
-    const results = await budget.run(signal => model.embed(fresh.map(c => c.text), 'document', signal))
-    if (results.length !== fresh.length) throw new Error('incomplete batch')
-    fresh.forEach((candidate, i) => {
+    const results = await budget.run(signal => model.embed(batch.map(c => c.text), 'document', signal))
+    if (results.length !== batch.length) throw new Error('incomplete batch')
+    batch.forEach((candidate, i) => {
       candidate.vector = results[i]
       if (candidate.source) candidate.source.vector = results[i]
     })
@@ -139,7 +151,7 @@ async function renew(window: Window | undefined, key: string, env: Env) {
 }
 
 function finalize(
-  live: SearchHit[], scores: Awaited<ReturnType<typeof scoreLocal>>, current: Window | undefined, limit: number,
+  live: SearchHit[], scores: Awaited<ReturnType<typeof scoreWindow>>, current: Window | undefined, limit: number,
 ): Search {
   current?.commit()
   const ids = scores.vectorIds.filter(id => {
@@ -174,19 +186,71 @@ async function historyWindow(
   return scope.masterWindow(model.modelId, model.dimensions, prove)
 }
 
-async function localSearch(
+/** A provider failure discards the entire score set. The caller can start
+ * E5 again in a different vector space under the same outer clock. */
+async function geminiSearch(
+  ctx: MemoryToolsContext, key: string, query: string, limit: number, scope: Scope,
+  budget: SearchBudget, remote: boolean, authorized: () => Promise<boolean>, readVisible: () => Promise<SearchHit[]>,
+): Promise<Search | undefined> {
+  if (!canEmbedMemoryText(query) || !classifyMemoryTurnPolicy(query, 'webchat').allowed) return
+  const provider = memoryGeminiProvider(ctx.sessionEnv)
+  if (!provider) return
+  const cap = limits.resolve(cloudTime)
+  const clock = new SearchBudget(ctx.sessionBudgetMs === undefined ? cap : Math.min(cap, ctx.sessionBudgetMs * 0.6))
+  const model: MarkdownHybridEmbedder = {
+    modelId: `${provider.providerId}:${provider.backendId}:${provider.modelId}`,
+    dimensions: provider.dimensions,
+    embed: (texts, kind, outer) => clock.run(signal =>
+      provider.embed(texts, kind, outer ? AbortSignal.any([outer, signal]) : signal)),
+  }
+  const view = await historyWindow(ctx, model, scope, budget, remote, authorized)
+  if (!view || !await authorized()) return
+  // No FTS snippet, title, or assistant message enters this pool. The
+  // storage view caps fresh user turns at eight and binds their revisions.
+  const passages = view.passages.filter(p => canEmbedMemoryText(p.text) && view.valid(p))
+  if (!passages.length) {
+    view.commit()
+    return
+  }
+  const candidates = poolOf([], passages)
+  const scores = await scoreWindow(query, candidates, model, budget, async () => {
+    // The first request embeds only the query. Recheck after that await and
+    // before the document batch, not just before saving its result.
+    if (!await renew(view, key, ctx.sessionEnv) || !await authorized() ||
+      passages.some(p => !p.vector && !view.valid(p))) throw new Error('history access revoked')
+    return null
+  }, provider.maxBatchSize)
+  const live = await readVisible()
+  const current = await renew(view, key, ctx.sessionEnv)
+  if (!current || !await authorized()) return plain([], limit)
+  // local=true still denotes the scoped cache: a vector-only match never
+  // grants the caller permission to unfold the entire conversation.
+  return { ...finalize(live, scores, current, limit), gemini: true }
+}
+
+async function scopedSearch(
   ctx: MemoryToolsContext, key: string, query: string, limit: number, scope: Scope, check: Check,
-  bound: () => boolean,
+  bound: () => boolean, personal: boolean,
 ): Promise<Search> {
   const env = ctx.sessionEnv
   const readVisibleSessions = () => lexical(env, key, ctx.agentId, query, Math.max(limit, 8), scope)
-  const base = await readVisibleSessions()
+  let base = await readVisibleSessions()
   const budget = new SearchBudget(ctx.sessionBudgetMs)
   try {
     if (!scanMemoryContent(query).ok) return plain(base, limit, 'unsafe_query')
     // A reduced connection env can remove authority, never turn it into local trust.
     const remote = !!(semanticMasterBase(env) || semanticMasterBase())
     if (!base.length && !scope.current() && !remote) return plain(base, limit, 'no_local_candidates')
+    if (personal && ownerId(env) && await explicit(key, env, true)) {
+      const allowed = async () => bound() && await explicit(key, env, true) && !await check() && bound()
+      try {
+        const found = await geminiSearch(ctx, key, query, limit, scope, budget, remote, allowed, readVisibleSessions)
+        if (found) return found
+      } catch {
+        if (!await allowed()) return plain([], limit)
+        base = await readVisibleSessions()
+      }
+    }
     const model = ctx.sessionEmbedder === undefined
       ? await budget.run(() => loadLocalOnnxEmbedder()) : ctx.sessionEmbedder
     if (!model) return plain(base, limit, 'model_unavailable')
@@ -200,7 +264,7 @@ async function localSearch(
       return plain(base, limit, 'no_local_candidates')
     }
     if (!sameTurn(key, env) || await check()) return plain([], limit)
-    const scores = await scoreLocal(query, candidates, model, budget, async () => {
+    const scores = await scoreWindow(query, candidates, model, budget, async () => {
       if (window && !await authorized()) throw new Error('history access revoked')
       return check()
     })
@@ -226,13 +290,17 @@ export async function retrieveSessions(
   const scope = sessionRecallScope(db, { agentId: agent, key, owner, project })
   const current = () => sameTurn(key, env) && ownerId(env) === owner && (currentProjectId(env) ?? '') === project
   const bound = (result: Search) => ({
-    ...result, valid: async (afterSummary?: boolean) => current() && (!result.valid || await result.valid(afterSummary)) &&
+    ...result, valid: async (afterSummary?: boolean) => current() && (!result.gemini || await explicit(key, env, true)) &&
+      (!result.valid || await result.valid(afterSummary)) &&
       current() && result.hits.every(scope.visible),
   })
-  if (ctx.embeddingProvider && hasPersistentSessionVectors(db)) {
+  // Legacy sessions_vec rows do not carry a per-turn proof. A reduced
+  // connection environment must not re-enable the daemon's provider.
+  const personal = isPersonalMemoryRuntime(env) || isPersonalMemoryRuntime()
+  if (!personal && ctx.embeddingProvider && hasPersistentSessionVectors(db)) {
     const hits = (await hybridSessionSearch(query, ctx.embeddingProvider, limit, agent)).filter(h => scope.visible(h))
     return bound({ hits, vectors: hits.filter(h => h.vecRank !== null).length, embedded: 0, local: false })
   }
   if (agent !== ctx.agentId) return bound(plain(await lexical(env, key, agent, query, limit, scope), limit))
-  return bound(await localSearch(ctx, key, query, limit, scope, check, current))
+  return bound(await scopedSearch(ctx, key, query, limit, scope, check, current, personal))
 }

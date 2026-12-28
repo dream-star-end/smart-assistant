@@ -38,6 +38,7 @@ test('普通任务默认开放 Core+session，明确忽略拒绝，明确连续�
   for (const text of [
     '请根据我的偏好推荐一台电脑',
     '按我的习惯安排今天的任务',
+    '按我的老习惯，航班值机时选哪一侧？',
     '请用已保存的资料回答',
     'Based on what you know about me, recommend a laptop.',
   ]) {
@@ -61,6 +62,12 @@ test('普通任务默认开放 Core+session，明确忽略拒绝，明确连续�
     allowed: true,
     reason: 'trusted_cron',
   })
+})
+
+test('否定老习惯优先于句中的延续词', () => {
+  for (const text of ['不要按我的老习惯安排航班', '别按我的老习惯订票', '别再按我的老习惯订票', '这次不按我的老习惯，继续处理上次的任务']) {
+    assert.deepEqual(classifyMemoryTurnPolicy(text, 'webchat'), { allowed: false, reason: 'explicit_ignore' })
+  }
 })
 
 test('真实连续性口令「之前那个…继续推进」判为 continuity；忽略历史优先于 continuity', () => {
@@ -222,7 +229,7 @@ test('OC_MEMORY_POLICY_HOME 让读写不依赖模块加载时的 paths.home', as
     })
     await clearMemoryTurnPolicy('alt-key')
   } finally {
-    delete process.env.OC_MEMORY_POLICY_HOME
+    Reflect.deleteProperty(process.env, 'OC_MEMORY_POLICY_HOME')
   }
 })
 

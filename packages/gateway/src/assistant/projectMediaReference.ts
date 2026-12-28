@@ -1,15 +1,25 @@
 import { createHash } from 'node:crypto'
+import { createLimitRegistry } from '@openclaude/kernel'
 import { constants } from 'node:fs'
 import { open, realpath, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import {
   PROJECT_ASSET_CONTAINER_PREFIXES, PROJECT_ASSET_PINNED_INJECT_MAX, PROJECT_ASSET_URL_RE,
+  canEmbedMemoryText, memoryGeminiProvider, searchMediaByQuery, type MultimodalEmbeddingProvider,
   digestFromProjectAssetUrl, inferMediaMimeFromPath, normalizeMediaMime,
   parseProjectAssetContainerPath, paths, type ProjectAsset,
 } from '@openclaude/storage'
 import { isFileAllowed, MIME_MAP } from '../files/mediaAccess.js'
 import type { AssistantTail } from './contextPort.js'
 import { singleSubject, subjectIn } from './projectSubject.js'
+
+const limits = createLimitRegistry()
+const explicitMediaLookup = 'gateway.project_media.explicit_lookup_ms'
+limits.register({
+  id: explicitMediaLookup, domain: 'gateway.project_media', tier: 'L2_budget', unit: 'ms',
+  owner: 'gateway', tunable: true, onHit: 'backpressure', value: 3_000,
+  rationale: 'One budget for proof, optional content search and revalidation of an explicitly requested project original',
+})
 
 const locations = { image: '原图', pdf: '整份 PDF', audio: '整段音频', video: '整段视频' }
 type Media = keyof typeof locations
@@ -27,7 +37,7 @@ export function requestedMedia(text: string): MediaRequest | undefined {
     : operation.test(input) ? input.replace(operation, '') : undefined
   const match = object && previous.exec(object)
   if (!match) return
-  const name = match[1]!.trim()
+  const name = match[1]!.trim().replace(/(.{2,})的$/u, '$1')
   const subject = singleSubject(name)
   if (name && !subject) return
   const noun = match[2]!.toLowerCase()
@@ -77,14 +87,40 @@ function select(proof: unknown, { kind, subject }: MediaRequest, chat: string) {
   // A full page could hide another matching file. Count before checking
   // availability so a stale hit cannot silently redirect to a different one.
   if (!Array.isArray(assets) || assets.length >= PROJECT_ASSET_PINNED_INJECT_MAX || !Number.isSafeInteger(assetsRevision)) return
-  const matches = assets.filter(a => {
-    if (typeOf(normalizeMediaMime(a.mime ?? '')) !== kind &&
-      typeOf(fromExtension(a.containerPath ?? a.url ?? a.name)) !== kind) return false
-    return !subject || subjectIn(subject, a.name.replace(/\.[a-z0-9]+$/i, ''))
+  const typed = assets.filter(a => typeOf(normalizeMediaMime(a.mime ?? '')) === kind ||
+    typeOf(fromExtension(a.containerPath ?? a.url ?? a.name)) === kind)
+  const matches = subject ? typed.filter(a => subjectIn(subject, a.name.replace(/\.[a-z0-9]+$/i, ''))) : typed
+  if (matches.length === 1) {
+    const file = original(matches[0]!, kind, chat)
+    return file && { files: [file], assetsRevision, query: undefined }
+  }
+  // Ambiguous names, version numbers and identifiers are never resolved
+  // by visual similarity. Only send a short, safe description to Gemini.
+  if (matches.length || !typed.length || !subject || /[\p{N}_.-]|第|版本|旧版|新版|初稿|终稿/u.test(subject) ||
+    !canEmbedMemoryText(subject)) return
+  const files = typed.flatMap(a => original(a, kind, chat) ?? [])
+  if (files.length !== typed.length || new Set(files.map(f => f.path)).size !== files.length) return
+  return { files, assetsRevision, query: subject }
+}
+
+type Selection = NonNullable<ReturnType<typeof select>>
+
+async function byContent(
+  selection: Selection, kind: Media, valid: () => boolean, signal: AbortSignal, provider: MultimodalEmbeddingProvider,
+) {
+  const candidates = new Map(selection.files.map(f => [f.path, f.digest]))
+  const result = await searchMediaByQuery(selection.query!, {
+    provider, candidates, signal, existingIndexOnly: true, topK: candidates.size,
+    mimePrefix: kind === 'pdf' ? 'application/pdf' : `${kind}/`,
+    allowPath: path => valid() && candidates.has(path),
+    stillAllowed: async () => valid(),
   })
-  if (matches.length !== 1) return
-  const file = original(matches[0]!, kind, chat)
-  return file && { ...file, assetsRevision }
+  // A stale file must not promote the runner-up. Reject incomplete rankings.
+  const [best, next] = result.hits
+  if (!valid() || result.status !== 'ok' || result.hits.length !== candidates.size ||
+    result.hits.some(hit => candidates.get(hit.filePath) !== hit.sha256) ||
+    !best || best.score < 0.5 || (next && best.score - next.score < 0.05)) return
+  return selection.files.find(f => f.path === best.filePath)
 }
 
 /** Owner-scoped project endpoint only, never global media search. File bytes
@@ -92,11 +128,19 @@ function select(proof: unknown, { kind, subject }: MediaRequest, chat: string) {
 export async function locatePinnedMedia(
   request: MediaRequest, chat: string, turn: AbortSignal, current: () => boolean,
   read: (signal: AbortSignal) => Promise<unknown>,
+  resolveProvider: () => MultimodalEmbeddingProvider | null = memoryGeminiProvider,
 ): Promise<AssistantTail | undefined> {
-  const signal = AbortSignal.any([turn, AbortSignal.timeout(150)])
+  const signal = AbortSignal.any([turn, AbortSignal.timeout(limits.resolve(explicitMediaLookup))])
   const valid = () => !signal.aborted && current()
   const { kind } = request
-  const source = select(await read(signal), request, chat)
+  const selection = select(await read(signal), request, chat)
+  if (!selection || !valid()) return
+  const provider = selection.query && resolveProvider()
+  // A name match skips embedding. Content search requires complete existing
+  // coverage and shares the deadline with both membership reads and hashing.
+  const source = selection.query
+    ? provider && await byContent(selection, kind, valid, signal, provider)
+    : selection.files[0]
   if (!source || !valid() || await realpath(source.path) !== source.path) return
   const file = await open(source.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -117,7 +161,7 @@ export async function locatePinnedMedia(
     }
     if (!valid() || hash.digest('hex') !== source.digest) return
     const fresh = select(await read(signal), request, chat)
-    if (!valid() || JSON.stringify(fresh) !== JSON.stringify(source)) return
+    if (!valid() || JSON.stringify(fresh) !== JSON.stringify(selection)) return
     if (await realpath(source.path) !== source.path) return
     const after = await stat(source.path, { bigint: true })
     if (before.dev !== after.dev || before.ino !== after.ino || before.ctimeNs !== after.ctimeNs) return

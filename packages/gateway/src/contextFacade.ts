@@ -9,7 +9,7 @@
 import { contextFacadeSettings } from './settings/sessionPolicy.js'
 import { readFile } from 'node:fs/promises'
 import {
-  MEMORY_FILE_RE, isMemoryExpired, parseMemoryFrontmatter, parseMemoryAceMeta, scanMemoryContent,
+  MEMORY_FILE_RE, canEmbedMemoryText, isMemoryExpired, parseMemoryFrontmatter, parseMemoryAceMeta, scanMemoryContent,
   MemoryDir, memoryReferenceCandidates, memoryReferenceIds,
   isIdentityAssetsError,
   memoryCalendarDate,
@@ -21,10 +21,10 @@ import {
   type IdentityCompatAssets,
   type MemoryTurnPolicyDecision,
 } from '@openclaude/storage'
-import { generalQuestion, type TurnSemanticIndex } from './engine/semanticIndex.js'
+import { generalQuestion, type TurnSemanticIndex, type RecallProof } from './engine/semanticIndex.js'
 import { memoryRanker } from './engine/astraMemoryRanking.js'
 import { referenceProbe } from './engine/astraReferenceHints.js'
-import { mayProjectPersonalHints, memoryHintRevision } from './engine/memoryPromptPolicy.js'
+import { mayProjectPersonalHints, memoryHintRevision, type HintDelivery } from './engine/memoryPromptPolicy.js'
 import { contextAuthorities, type ContextAuthorityRegistry } from './contextAuthority.js'
 
 /** Gateway config only (the model cannot change the gateway's env). `0`/`off` turns the façade off. */
@@ -81,8 +81,8 @@ export async function readTurnContext(
  */
 export async function readRankedTurnContext(
   sessionId: string, pointer: RegExp, query: string,
-  semantic: { file?: string } | undefined, find: TurnSemanticIndex['find'],
-) {
+  semantic: HintDelivery['semantic'], find: TurnSemanticIndex['find'],
+): Promise<ContextSources | null> {
   let selected: string | undefined
   const revision = memoryHintRevision()
   let owner: string | undefined
@@ -116,7 +116,23 @@ export async function readRankedTurnContext(
           const authority = contextAuthorities.mintTurn(sessionId)?.authority
           const current = () => !!authority && !authority.revoked && authority.expiresAt > Date.now() &&
             mayProjectPersonalHints(agentId, sessionId, revision)
-          selected = await find(`${agentId}:${revision}`, query, entries, current).catch(() => undefined)
+          // A row in MEMORY.md is not proof the source is still live.
+          // Send only a verified title/hook, never the file body or its path.
+          const proof: RecallProof | undefined = authority?.memoryPolicy.reason === 'explicit_continuity' &&
+            sessionId.startsWith(`agent:${agentId}:webchat:dm:`) ? {
+              sessionId,
+              signal: semantic.signal,
+              async verify(row) {
+                if (!current()) return false
+                const note = await dir.readReadonly(row.file)
+                if (!note || !current() || !canEmbedMemoryText(note.content)) return false
+                const { fm } = parseMemoryFrontmatter(note.content)
+                const hook = row.hook.replace(/…$/u, '')
+                return fm.name === row.title && (!hook || !!fm.description?.startsWith(hook)) &&
+                  !isMemoryExpired(fm.expires, today) && parseMemoryAceMeta(fm).status !== 'superseded'
+              },
+            } : undefined
+          selected = await find(`${agentId}:${revision}`, query, entries, current, proof).catch(() => undefined)
           if (!mayProjectPersonalHints(agentId, sessionId, revision)) return null
         }
         const candidates = entries.filter(r => r.rank >= 6 || r.possible || r.file === selected)

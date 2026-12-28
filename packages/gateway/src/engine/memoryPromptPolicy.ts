@@ -49,7 +49,7 @@ const state: Restrictions = registry[key] ??= {
 // than leaving a cached hint addressable through another agent name.
 export function invalidateMemoryHints(_agentId: string): void {
   state.revision++
-  const tmp = marker + '.' + randomUUID()
+  const tmp = `${marker}.${randomUUID()}`
   try {
     writeFileSync(tmp, '', { flag: 'wx', mode: 0o600 })
     renameSync(tmp, marker)
@@ -78,7 +78,7 @@ export function memoryPromptMode(agentId: string, sessionKey?: string): Mode {
 
 export function memoryPromptCacheSalt(agentId: string, sessionKey?: string): string {
   const mode = memoryPromptMode(agentId, sessionKey)
-  return mode === 'full' && !state.stamp ? '' : ':' + mode + ':' + state.stamp
+  return mode === 'full' && !state.stamp ? '' : `:${mode}:${state.stamp}`
 }
 
 export function mayProjectPersonalHints(agentId: string, sessionKey: string, revision: number): boolean {
@@ -89,7 +89,7 @@ export function mayProjectPersonalHints(agentId: string, sessionKey: string, rev
 
 export interface HintDelivery {
   /** Internal, single-turn side channel. Never accept ranking marks in Markdown. */
-  semantic?: { file?: string }
+  semantic?: { file?: string; continuity?: boolean; signal?: AbortSignal }
   current(): boolean
   onProvided(count: number): void
   narrow: boolean
@@ -102,7 +102,7 @@ export interface HintDelivery {
  * restarting a process-bound prompt envelope. */
 function processEnvelopeSignature(scope: Scope): string {
   const boundary = scope.mode === 'full' || scope.mode === 'narrow' ? 'personal' : scope.mode
-  return boundary + ':' + scope.revision
+  return `${boundary}:${scope.revision}`
 }
 
 /** Under the submit lock. This only narrows the existing authority. */

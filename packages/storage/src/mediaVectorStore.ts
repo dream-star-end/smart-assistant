@@ -39,6 +39,7 @@ import {
   probeVideoDurationWithFfprobe,
 } from './mediaChunker.js'
 import { getSessionsDb } from './sessionsDb.js'
+import { closestMediaChunks, mediaScope } from './mediaVectorScope.js'
 import { initVectorStore, notePersistentVectorMutation } from './vectorStore.js'
 
 // ── Public Types ─────────────────────────────────────────
@@ -101,6 +102,9 @@ export interface SearchMediaOptions {
   existingIndexOnly?: boolean
   allowPath?: (path: string) => boolean
   stillAllowed?: () => Promise<boolean>
+  /** Pinned originals by canonical path and SHA-256. Implies existingIndexOnly. */
+  candidates?: ReadonlyMap<string, string>
+  signal?: AbortSignal
 }
 
 // ── Internal State & Helpers ─────────────────────────────
@@ -605,7 +609,7 @@ async function openSearchIndex(provider: EmbeddingProvider, existingOnly?: boole
 
 // Metadata alone cannot distinguish a same-size replacement. Hash only the ranked
 // files locally (once per PDF), bounding the read even if a file grows concurrently.
-async function fileMatches(row: MediaEmbeddingRow, allow?: SearchMediaOptions['allowPath']): Promise<boolean> {
+async function fileMatches(row: MediaEmbeddingRow, allow?: SearchMediaOptions['allowPath'], signal?: AbortSignal): Promise<boolean> {
   try {
     if (allow && !allow(row.file_path)) return false
     const path = await realpath(row.file_path)
@@ -615,7 +619,7 @@ async function fileMatches(row: MediaEmbeddingRow, allow?: SearchMediaOptions['a
       const before = await file.stat()
       if (!before.isFile() || before.size !== row.size_bytes || before.size === 0) return false
       const hash = createHash('sha256')
-      const stream = file.createReadStream({ autoClose: false, end: before.size - 1 })
+      const stream = file.createReadStream({ autoClose: false, end: before.size - 1, signal })
       for await (const chunk of stream) hash.update(chunk)
       if (hash.digest('hex') !== row.sha256 || await realpath(row.file_path) !== path) return false
       const after = await stat(path)
@@ -649,10 +653,16 @@ export async function searchMediaByQuery(
   const topK = Math.max(1, Math.min(50, Math.floor(Number.isFinite(rawTopK) ? rawTopK : 5)))
   const mimePrefix = opts?.mimePrefix?.trim().toLowerCase() ?? ''
 
+  const existing = opts?.existingIndexOnly || !!opts?.candidates
+  let files: ReturnType<typeof mediaScope>
   let db: Database.Database | null
   try {
-    db = await openSearchIndex(provider, opts?.existingIndexOnly)
-    if (!db || !db.prepare(
+    db = await openSearchIndex(provider, existing)
+    if (!db || opts?.signal?.aborted) return { status: 'ok', hits: [] }
+    if (opts?.candidates) {
+      files = mediaScope(db, opts.candidates, mimePrefix, provider.dimensions, opts.allowPath)
+      if (!files) return { status: 'ok', hits: [] }
+    } else if (!db.prepare(
       'SELECT 1 FROM media_embeddings JOIN media_vec USING(id) WHERE instr(lower(mime_type), ?) = 1 LIMIT 1',
     ).get(mimePrefix)) return { status: 'ok', hits: [] }
   } catch {
@@ -662,7 +672,8 @@ export async function searchMediaByQuery(
   if (opts?.stillAllowed && !(await opts.stillAllowed())) return { status: 'ok', hits: [] }
   let queryVec: Float32Array
   try {
-    const [rawVec] = await provider.embed([trimmed], 'query')
+    if (opts?.signal?.aborted) return { status: 'ok', hits: [] }
+    const [rawVec] = await provider.embed([trimmed], 'query', opts?.signal)
     if (!rawVec || rawVec.length !== provider.dimensions) {
       return { status: 'degraded', reason: 'embedding_dimension_mismatch', hits: [] }
     }
@@ -672,8 +683,9 @@ export async function searchMediaByQuery(
   }
 
   if (opts?.stillAllowed && !(await opts.stillAllowed())) return { status: 'ok', hits: [] }
-  if (opts?.existingIndexOnly && !indexMatches(db, provider)) return { status: 'ok', hits: [] }
-  return verifiedHits(db, queryVec, topK, mimePrefix, opts?.allowPath)
+  if (opts?.signal?.aborted || (existing && !indexMatches(db, provider))) return { status: 'ok', hits: [] }
+  const scope = files && closestMediaChunks(files, queryVec)
+  return verifiedHits(db, queryVec, topK, mimePrefix, opts?.allowPath, scope, opts?.signal)
 }
 
 async function verifiedHits(
@@ -682,9 +694,11 @@ async function verifiedHits(
   topK: number,
   mimePrefix: string,
   allowPath?: SearchMediaOptions['allowPath'],
+  scopedRows?: Array<{ id: string; distance: number }>,
+  signal?: AbortSignal,
 ): Promise<MediaSearchResult> {
   const fetchK = Math.min(200, Math.max(topK * 5, 50))
-  const vecRows = db
+  const vecRows = scopedRows ?? db
     .prepare(
       `SELECT id, distance
        FROM media_vec
@@ -711,11 +725,12 @@ async function verifiedHits(
   const verified = new Map<string, boolean>()
   const hits: MediaSearchHit[] = []
   for (const vecRow of vecRows) {
+    if (signal?.aborted) return { status: 'ok', hits: [] }
     const meta = metaById.get(vecRow.id)
     if (!meta) continue
     if (mimePrefix && !meta.mime_type.toLowerCase().startsWith(mimePrefix)) continue
     const key = `${meta.sha256}:${meta.file_path}`
-    if (!verified.has(key)) verified.set(key, await fileMatches(meta, allowPath))
+    if (!verified.has(key)) verified.set(key, await fileMatches(meta, allowPath, signal))
     if (!verified.get(key)) continue
     const { createdAt: _, ...record } = rowToRecord(meta)
     hits.push({ ...record, score: cosineDistanceToScore(vecRow.distance) })

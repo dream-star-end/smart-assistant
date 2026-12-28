@@ -56,14 +56,14 @@ const IGNORE_MEMORY_RE =
 // Do not match standalone negated tasks ('不用改之前的代码'). A denial
 // takes precedence even when another clause asks to continue earlier work.
 const SKIP_PREVIOUS_RE =
-  /(?:忽略|不(?:要|用|需|必|参考|调用|沿用|采用|依赖|使用)|别(?:再)?(?:用|参考|沿用|调用|采用|看|读|查|加载)|禁止).{0,10}(?:记忆|历史|(?:之前|上次|以前|过往|以往|既有|保存|原来|之前保存|我的|长期|旧)(?:的)?(?:偏好|习惯|要求|约定|对话|聊天|会话|记录|资料|上下文))|\b(?:ignore|without|do not|don['’]t|never|skip).{0,24}\b(?:history|memor(?:y|ies)|(?:my|past|last|previous|prior|saved|earlier|old) (?:preferences?|habits?|context|conversations?|chats?|records?|instructions?))\b/iu
+  /(?:忽略|不(?:要|用|需|必|按|参考|调用|沿用|采用|依赖|使用)|别(?:再)?(?:用|按|参考|沿用|调用|采用|看|读|查|加载)|禁止).{0,10}(?:记忆|历史|(?:之前|上次|以前|过往|以往|既有|保存|原来|之前保存|我的|长期|旧)(?:的)?(?:偏好|老?习惯|要求|约定|对话|聊天|会话|记录|资料|上下文))|\b(?:ignore|without|do not|don['’]t|never|skip).{0,24}\b(?:history|memor(?:y|ies)|(?:my|past|last|previous|prior|saved|earlier|old) (?:preferences?|habits?|context|conversations?|chats?|records?|instructions?))\b/iu
 const CONTINUITY_RES = [
   // Explicit references to prior work or stored user facts.
   /(?:之前|上次)(?:的)?(?:会话|讨论|决定|任务|结果|建议|方案)|过去(?:的)?(?:会话|讨论|决定)|(?:你)?还记得|回忆(?:一下)?(?:我们|我之前|上次)/u,
   // Deictic “that earlier one” and bounded 之前/上次 … 会话 (the live miss
   // “之前那个参照 dashi-taskboard … 的会话，继续推进” lives here).
   /(?:之前|上次|刚才|上一次)那个|(?:之前|上次|上一次).{0,48}(?:会话|讨论|任务)/u,
-  /(?:按|按照|根据)我的(?:偏好|习惯|要求|持仓|投资组合|病史|项目)|我的(?:持仓|投资组合|病史|长期偏好|长期习惯)/u,
+  /(?:按|按照|根据)我的(?:偏好|老?习惯|要求|持仓|投资组合|病史|项目)|我的(?:持仓|投资组合|病史|长期偏好|长期习惯)/u,
   /(?:用|使用|基于|根据|检索|查找|搜索).{0,12}(?:已保存(?:的)?(?:资料|记录|内容)?|记忆|历史|会话|记录|归档)/u,
   // Imperative/deictic continuation. Bare language keywords or nouns such as
   // “继续教育” / “continue in JavaScript” deliberately do not match.
