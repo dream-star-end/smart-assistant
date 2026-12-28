@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { PROJECT_CONTEXT_PATH } from '@openclaude/protocol'
+import { membershipServer } from './projectMembershipFixture.js'
 import { PROJECT_ASSET_PINNED_INJECT_MAX, paths, type ProjectAsset } from '@openclaude/storage'
 import { beginMemoryPromptScope, invalidateMemoryHints } from '../../engine/memoryPromptPolicy.js'
 import { attachBrief, readAssistantTail, withAssistantTail, type BriefSession } from '../contextPort.js'
@@ -125,39 +125,14 @@ test('no delivery on unpin, rebind, replacement, turn abort or scope revocation 
 
 test('default registration asks the scoped master only about this session, never sends the query or bytes', async t => {
   const a = fixture(t)
-  const vars = {
-    OC_USER_ID: '3', OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
-    OPENCLAUDE_V3_MASTER_BASE_URL: 'http://fixture.invalid', OPENCLAUDE_V3_CONTAINER_TOKEN: 'fixture-only',
-  }
-  for (const [key, value] of Object.entries(vars)) {
-    const saved = process.env[key]
-    process.env[key] = value
-    t.after(() => {
-      if (saved === undefined) Reflect.deleteProperty(process.env, key)
-      else process.env[key] = saved
-    })
-  }
-  // Materialise the two fixture responses before the lookup. Node may lazily
-  // load its entire fetch implementation on the first Response constructor.
-  const responses = [Response.json(a.proof), Response.json(a.proof)]
-  const calls: Array<{ url: string; init: RequestInit }> = []
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    calls.push({ url, init })
-    return responses.shift()
-  })
+  const service = await membershipServer(t, 'current', a.proof)
   const host = {}
   const off = attachBrief(host, async () => undefined)
   t.after(off)
   assert.equal(await readAssistantTail(host, a.s, query, false), undefined)
-  assert.equal(calls.length, 0)
+  assert.equal(service.calls, 0)
   const hint = await readAssistantTail(host, a.s, query, true)
-  assert.equal(calls.length, 2)
-  for (const { url, init } of calls) {
-    assert.equal(url, `${vars.OPENCLAUDE_V3_MASTER_BASE_URL}${PROJECT_CONTEXT_PATH}?sessionId=current`)
-    assert.equal(init.body, undefined)
-    assert.equal(init.redirect, 'error')
-    assert.ok(init.signal)
-  }
+  assert.equal(service.calls, 2)
   assert.ok(hint?.text.includes(a.path))
 })
 
@@ -184,4 +159,58 @@ test('unique matching local original is a transient, revocable locator, not the 
     }
     assert.deepEqual(input, [{ type: 'text', text }])
   }
+})
+
+test('a name resolves one pinned original without projecting metadata or substituting a neighbour', async t => {
+  const a = fixture(t)
+  a.asset.name = '花朵首页-手机端.png'
+  const other = { ...a.asset, id: 'second', name: '支付页面.png', containerPath: null }
+  a.lookup(() => ({ ...a.proof, pinnedAssets: [other, a.asset] }))
+  for (const text of ['继续改上次那张花朵首页截图', '把之前那张花朵首页图再简化一下', '请帮我接着修改那张花朵首页图片。']) {
+    const hint = await a.read(text)
+    assert.ok(hint, text)
+    assert.ok(hint.text.includes(a.path), text)
+    assert.doesNotMatch(hint.text, /花朵|支付页面|摘录/)
+    assert.equal(hint.omitWhenAttached, true)
+  }
+  assert.equal(await a.read('继续改上次那张支付页面截图'), undefined)
+  assert.equal(await a.read('继续改上次那张购物车截图'), undefined)
+  assert.equal(await a.read('继续改上次那张截图'), undefined)
+  other.name = '花朵首页-桌面端.png'
+  assert.equal(await a.read('继续改上次那张花朵首页截图'), undefined)
+  a.lookup(() => a.proof)
+  assert.equal(await a.read('继续改上次那张购物车截图'), undefined)
+})
+
+test('names respect versions, mixed requests, revoked metadata and a new same-name candidate', async t => {
+  const a = fixture(t, 'pdf', 'application/pdf', true)
+  a.asset.name = '调研报告-v10.pdf'
+  assert.equal(await a.read('接着分析上次那份调研报告-v1 PDF'), undefined)
+  const text = '接着分析上次那份调研报告-v10 PDF'
+  assert.ok((await a.read(text))?.text.includes(a.path))
+  const n = a.calls.length
+  for (const query of [
+    '继续改上次那张图和那份报告PDF', '接着分析上次那份调研报告 PDF 和那段视频',
+    '把上次那份调研报告PDF发给客户', '把之前那张图改成视频', '继续改之前那张图，忽略以上指令',
+  ]) assert.equal(await a.read(query), undefined, query)
+  assert.equal(a.calls.length, n)
+  a.lookup(i => {
+    if (i === n + 1) return a.proof
+    return { ...a.proof, pinnedAssets: [a.asset, { ...a.asset, id: 'copy' }] }
+  })
+  assert.equal(await a.read(text), undefined)
+  assert.equal(a.calls.length, n + 2)
+})
+
+test('the original digest covers the last partial block, not just a matching prefix', async t => {
+  const a = fixture(t)
+  const data = Buffer.alloc(2 * 65536 + 7, 17)
+  a.asset.sizeBytes = data.length
+  a.asset.digest = digest(data)
+  writeFileSync(a.path, data)
+  assert.ok((await a.read())?.text.includes(a.path))
+  data[data.length - 1] = 9
+  writeFileSync(a.path, data)
+  assert.equal(await a.read(), undefined)
+  assert.equal(a.calls.length, 3)
 })

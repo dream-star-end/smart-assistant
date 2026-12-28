@@ -9,21 +9,31 @@ import {
 } from '@openclaude/storage'
 import { isFileAllowed, MIME_MAP } from '../files/mediaAccess.js'
 import type { AssistantTail } from './contextPort.js'
+import { singleSubject, subjectIn } from './projectSubject.js'
 
 const locations = { image: '原图', pdf: '整份 PDF', audio: '整段音频', video: '整段视频' }
 type Media = keyof typeof locations
+type MediaRequest = { kind: Media; subject?: string }
 
 // Match a direct, singular reference, never a keyword in a quotation, attached
 // file description, a second instruction, or a request for a new asset.
-const previous = /^(?:请|请帮我|帮我|麻烦)?(?:继续|接着|再)(?:修改|编辑|调整|优化|处理|分析|整理|总结|剪辑|转写|改|修|剪|用|看)?(?:一下)?(?:本项目|当前项目|这个项目)?(?:里|中)?(?:的)?(?:(?:之前|上次|上回)(?:的)?(?:那一?[张幅份段个])?|那一?[张幅份段个])\s*(图片?|照片|海报|PDF|录音|音频|视频|影片)(?:吧)?[。！!]?$/iu
+const operation = /^(?:继续|接着|再)(?:修改|编辑|调整|优化|处理|分析|整理|总结|剪辑|转写|改|修|剪|用|看)?(?:一下)?/u
+const previous = /^(?:本项目|当前项目|这个项目)?[里中]?的?(?:(?:之前|上次|上回)的?(?:那一?[张幅份段个])?|那一?[张幅份段个])\s*([\p{L}\p{N} _.-]{0,40}?)(截图|图片?|照片|海报|PDF|录音|音频|视频|影片)$/iu
+const edit = /再?(?:(?:简化|修改|优化|调整|整理|润色|剪辑|转写)(?:一下|一点)?|改成[\p{L}\p{N}]{1,12}(?:版|布局|排版|样式|配色|风格|入口))$/u
 
-export function requestedMedia(text: string): Media | undefined {
-  const noun = previous.exec(text)?.[1]?.toLowerCase()
-  if (!noun) return
-  if (noun === 'pdf') return 'pdf'
-  if (noun === '音频' || noun === '录音') return 'audio'
-  if (noun === '视频' || noun === '影片') return 'video'
-  return 'image'
+export function requestedMedia(text: string): MediaRequest | undefined {
+  const input = text.replace(/^(?:请帮我|请|帮我|麻烦)/u, '').replace(/吧?[。！!]?$/u, '')
+  const object = input.startsWith('把') && edit.test(input) ? input.slice(1).replace(edit, '')
+    : operation.test(input) ? input.replace(operation, '') : undefined
+  const match = object && previous.exec(object)
+  if (!match) return
+  const name = match[1]!.trim()
+  const subject = singleSubject(name)
+  if (name && !subject) return
+  const noun = match[2]!.toLowerCase()
+  const kind = noun === 'pdf' ? 'pdf' : noun === '音频' || noun === '录音' ? 'audio'
+    : noun === '视频' || noun === '影片' ? 'video' : 'image'
+  return { kind, subject }
 }
 
 function typeOf(mime: string) {
@@ -61,15 +71,17 @@ function original(asset: ProjectAsset, kind: Media, chat: string) {
   return { id: asset.id, updated: asset.updatedAt, path, digest, size: asset.sizeBytes }
 }
 
-function select(proof: unknown, kind: Media, chat: string) {
+function select(proof: unknown, { kind, subject }: MediaRequest, chat: string) {
   if (!proof || typeof proof !== 'object') return
   const { pinnedAssets: assets, assetsRevision } = proof as { pinnedAssets?: ProjectAsset[]; assetsRevision?: number }
   // A full page could hide another matching file. Count before checking
   // availability so a stale hit cannot silently redirect to a different one.
   if (!Array.isArray(assets) || assets.length >= PROJECT_ASSET_PINNED_INJECT_MAX || !Number.isSafeInteger(assetsRevision)) return
-  const matches = assets.filter(a =>
-    typeOf(normalizeMediaMime(a.mime ?? '')) === kind ||
-    typeOf(fromExtension(a.containerPath ?? a.url ?? a.name)) === kind)
+  const matches = assets.filter(a => {
+    if (typeOf(normalizeMediaMime(a.mime ?? '')) !== kind &&
+      typeOf(fromExtension(a.containerPath ?? a.url ?? a.name)) !== kind) return false
+    return !subject || subjectIn(subject, a.name.replace(/\.[a-z0-9]+$/i, ''))
+  })
   if (matches.length !== 1) return
   const file = original(matches[0]!, kind, chat)
   return file && { ...file, assetsRevision }
@@ -78,22 +90,33 @@ function select(proof: unknown, kind: Media, chat: string) {
 /** Owner-scoped project endpoint only, never global media search. File bytes
  * stay local. A second master proof fences unpins and moves during hashing. */
 export async function locatePinnedMedia(
-  kind: Media, chat: string, turn: AbortSignal, current: () => boolean,
+  request: MediaRequest, chat: string, turn: AbortSignal, current: () => boolean,
   read: (signal: AbortSignal) => Promise<unknown>,
 ): Promise<AssistantTail | undefined> {
   const signal = AbortSignal.any([turn, AbortSignal.timeout(150)])
   const valid = () => !signal.aborted && current()
-  const source = select(await read(signal), kind, chat)
+  const { kind } = request
+  const source = select(await read(signal), request, chat)
   if (!source || !valid() || await realpath(source.path) !== source.path) return
   const file = await open(source.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const before = await file.stat({ bigint: true })
     if (!valid() || !before.isFile() || !before.size || (source.size != null && Number(before.size) !== source.size)) return
     const hash = createHash('sha256')
-    const stream = file.createReadStream({ signal, autoClose: false, end: Number(before.size) - 1 })
-    for await (const chunk of stream) hash.update(chunk)
+    // Small originals need only one disk read. For larger ones reuse a
+    // single bounded buffer and stop at the proven length, even on append.
+    const size = Number(before.size)
+    if (!Number.isSafeInteger(size)) return
+    const buffer = Buffer.alloc(Math.min(size, 64 * 1024))
+    for (let offset = 0; offset < size;) {
+      if (!valid()) return
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset)
+      if (!bytesRead) return
+      hash.update(buffer.subarray(0, bytesRead))
+      offset += bytesRead
+    }
     if (!valid() || hash.digest('hex') !== source.digest) return
-    const fresh = select(await read(signal), kind, chat)
+    const fresh = select(await read(signal), request, chat)
     if (!valid() || JSON.stringify(fresh) !== JSON.stringify(source)) return
     if (await realpath(source.path) !== source.path) return
     const after = await stat(source.path, { bigint: true })

@@ -70,3 +70,6 @@ pointers.mjs 在隔离 Core 目录走真实权限、50ms 等待和投递入口�
 
 ### 热态连发与跨任务改述
 `pointers.mjs --workflow` 加载冻结的工作流题（12 对，12 个负例，12 个关闭对照），不读用户目录。基线和候选用相同数据、相同机器，分别用 `--warm`、`--warm --paced`、`--background --paced`。热态仅预先计算索引而非测试问题；间隔设在请求外，保持投递时限。延迟和实际送达分开看：正例看前三条是否含目标，负例看 ids 是否为空，单列错投和空白。手工案例不是首次完成率。
+
+### 同项目续做：找对工单和原件
+`node --import tsx evals/memory/resume.mjs` 使用临时 HOME、内存任务板、本地回环 HTTP 证明夹具和磁盘文件，比较最终输入中的编号或原件路径。9 个正例和 12 个负例覆盖最新干扰项、已完成、阻塞、同名、多版本、附件优先、移出项目、禁用和内容替换。测试文件是校验用的合成字节，不评估多模态内容理解。旧版可在旧树的 `evals/memory` 目录以 `node --import tsx --input-type=module - --baseline < /path/to/new/evals/memory/resume.mjs` 回放相同题目并记录错项；新版不传 `--baseline`，任一错项都会失败。已编译树可传 `--compiled` 并使用预编译入口。结果不等于真实任务一次完成率。

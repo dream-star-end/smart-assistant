@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { openTaskboardDb } from '../../taskboard/db/index.js'
 import { registerGatewayPort } from '../../gatewayTypes.js'
-import { PROJECT_CONTEXT_PATH } from '@openclaude/protocol'
+import { membershipServer } from './projectMembershipFixture.js'
 import { beginMemoryPromptScope } from '../../engine/memoryPromptPolicy.js'
 import { attachBrief, readAssistantTail, type BriefSession } from '../contextPort.js'
 import { projectContinuationReader } from '../projectContinuation.js'
@@ -82,6 +82,7 @@ test('specific continuation picks the latest eligible running or ready pointer, 
   const a = setup(t)
   a.add('2', 'running')
   a.add('3', 'waiting_human')
+  a.db.exec("UPDATE tb_ticket SET title='登录改造' WHERE id='2'")
   a.db.prepare("UPDATE tb_ticket SET updated_at=? WHERE id='2'").run(now - 10)
   a.resolve(async () => {
     await new Promise(resolve => setTimeout(resolve, 75))
@@ -130,37 +131,80 @@ test('default registration uses only the personal gateway and scoped membership 
   const { db, session } = setup(t)
   const opened = Date.now() - 1_000
   db.prepare('UPDATE tb_ticket SET created_at=?, updated_at=?').run(opened, opened)
-  const vars = {
-    OC_USER_ID: '3', OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
-    OPENCLAUDE_V3_MASTER_BASE_URL: 'http://fixture.invalid', OPENCLAUDE_V3_CONTAINER_TOKEN: 'fixture-only',
-  }
-  for (const [key, value] of Object.entries(vars)) {
-    const before = process.env[key]
-    process.env[key] = value
-    t.after(() => {
-      if (before === undefined) delete process.env[key]
-      else process.env[key] = before
-    })
-  }
+  const service = await membershipServer(t, 'origin', { ...proof, instructions: '不可投影' })
   registerGatewayPort('assistantBoard', { open: () => db })
-  let requests = 0
-  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    requests++
-    assert.equal(url, `${vars.OPENCLAUDE_V3_MASTER_BASE_URL + PROJECT_CONTEXT_PATH}?sessionId=origin`)
-    assert.equal(init.redirect, 'error')
-    assert.ok(init.signal)
-    assert.equal(init.body, undefined)
-    return Response.json({ ...proof, instructions: '不可投影' })
-  })
   const host = {}
   const uninstall = attachBrief(host, async () => undefined)
   const hint = await readAssistantTail(host, session, '请接着本项目上次未完成的工作。', true)
   assert.match(hint?.text ?? '', /ABC-1/)
   assert.doesNotMatch(hint?.text ?? '', /不可投影/)
+  assert.equal(service.calls, 1)
+  service.redirect = true
+  assert.equal(await readAssistantTail(host, session, query, true), undefined)
+  assert.equal(service.calls, 2)
   uninstall()
   process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '0'
   const stop = attachBrief(host, async () => undefined)
   assert.equal(await readAssistantTail(host, session, query, true), undefined)
-  assert.equal(requests, 1)
+  assert.equal(service.calls, 2)
   stop()
+})
+
+test('a named continuation follows the requested task, never the board’s most recent distraction', async t => {
+  const a = setup(t)
+  a.add('11', 'running')
+  a.db.exec("UPDATE tb_ticket SET title='[设计] 导航栏改造与手机适配' WHERE id='1'")
+  a.db.exec("UPDATE tb_ticket SET title='支付服务维护', updated_at=updated_at+30 WHERE id='11'")
+  for (const text of [
+    '继续上次没做完的导航栏改造任务，先跑单测', '接着做上次的导航栏改造任务',
+    '继续上次未完成的 ABC-1 工单', '接着处理 abc-1', '继续推进工单 ABC-1。',
+  ]) {
+    const hint = await a.read(text)
+    assert.match(hint?.text ?? '', /ABC-1\b/, text)
+    assert.doesNotMatch(hint!.text, /导航栏|支付|不可投影/)
+  }
+  assert.match((await a.read())?.text ?? '', /ABC-11\b/)
+  const calls = a.reads()
+  for (const text of [
+    '继续上次没做完的发票导出任务', '继续上次没做完的ABC-19工单', '继续处理 ABC-1 和 ABC-11',
+    '继续上次没做完的 ABC-11 和 ABC-1 工单', '接着做上次的事', '继续上次的任务',
+    '继续上次没做完的 ABC-1.1 工单', '继续处理其他项目 ABC-1', '别继续上次的导航栏改造任务',
+  ]) assert.equal(await a.read(text), undefined, text)
+  a.db.exec("UPDATE tb_ticket SET status='done' WHERE id='1'")
+  assert.equal(await a.read('继续上次没做完的 ABC-1 工单'), undefined)
+  assert.equal(await a.read('继续上次没做完的导航栏改造任务'), undefined)
+  assert.equal(a.reads(), calls)
+})
+
+test('ambiguous names, changed task choice or origin during membership never deliver a pointer', async t => {
+  const a = setup(t)
+  a.add('2')
+  a.db.exec("UPDATE tb_ticket SET title='仪表盘适配桌面端' WHERE id='1'")
+  a.db.exec("UPDATE tb_ticket SET title='仪表盘适配移动端' WHERE id='2'")
+  const ask = '继续上次没做完的仪表盘适配任务'
+  assert.equal(await a.read(ask), undefined)
+  assert.equal(a.reads(), 0)
+  a.db.exec("UPDATE tb_ticket SET title='账号服务' WHERE id='2'")
+  a.resolve(async () => {
+    a.db.exec("UPDATE tb_ticket SET title='仪表盘适配新主题' WHERE id='2'")
+    return proof
+  })
+  assert.equal(await a.read(ask), undefined)
+  assert.equal(a.reads(), 1)
+  a.resolve(async () => {
+    a.db.exec("UPDATE tb_ticket SET origin_session_key='agent:main:webchat:dm:other' WHERE id='1'")
+    return proof
+  })
+  assert.equal(await a.read('接着处理 ABC-1'), undefined)
+  assert.equal(a.reads(), 2)
+})
+
+test('title selection is not a truncated latest page and follows whole tokens, not prefixes', async t => {
+  const a = setup(t)
+  a.db.exec("UPDATE tb_ticket SET title='API v1 规范' WHERE id='1'")
+  for (let n = 2; n <= 70; n++) a.add(String(n))
+  a.db.exec("UPDATE tb_ticket SET title='API v10 规范', updated_at=updated_at+1 WHERE id!='1'")
+  assert.match((await a.read('继续上次的 API v1 规范任务'))?.text ?? '', /ABC-1\b/)
+  assert.equal(await a.read('继续上次的 API 任务'), undefined)
+  assert.equal(a.reads(), 1)
 })
