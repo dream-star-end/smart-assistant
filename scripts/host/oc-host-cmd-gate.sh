@@ -841,7 +841,8 @@ _classify_pkg_runner() { # <cmd_base> <args...>
       _scan_pkg_subcommands ":--prefix:-C:--workspace:-w:--userconfig:--cache:" "${words[@]}"
       local sub="$_PKG_SUB" sub2="$_PKG_SUB2"
       case "$sub:$sub2" in
-        run:typecheck|run-script:typecheck|run:build:web-react|run-script:build:web-react|run:bundle|run-script:bundle) _TS_BUILD=2 ;;
+        run:typecheck|run-script:typecheck|run:build:web-react|run-script:build:web-react|\
+        run:bundle|run-script:bundle|run:bundle:web-react|run-script:bundle:web-react) _TS_BUILD=2 ;;
         run:build|run-script:build) [[ "$_INNER_CMD" != *web-react* ]] || _TS_BUILD=2 ;;
         exec:tsc|x:tsc) _note_ts_cli "${words[@]}" ;;
       esac
@@ -1800,7 +1801,8 @@ _pair_profile() {
   case "$cmd" in
     'node_modules/.bin/tsc -b'|'./node_modules/.bin/tsc -b'|'node_modules/.bin/tsc --build'|'./node_modules/.bin/tsc --build'|'npx tsc -b'|'npx tsc --build'|'npx --no-install tsc -b'|'npx --no-install tsc --build') ;;
     'npm run typecheck') heap=4096 ;;
-    'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react'|'npm run bundle --workspace packages/web-react') kind=web ;;
+    'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react'|\
+    'npm run bundle --workspace packages/web-react'|'npm run bundle:web-react'|'npm run-script bundle:web-react') kind=web ;;
     *) return 0 ;;
   esac
   [[ "$heap" =~ ^(3072|4096|4608)$ ]] || return 0
@@ -2795,8 +2797,9 @@ _root_tsc_holder() {
     case "$key:$val" in
       root_tsc_budget:1) return 0 ;;
       root_tsc_budget:0) small=1 ;;
-      # OCV5-1633: the previous gate wrote a zero even for Vite bundle.
-      cmd_kind:npm:run:bundle|cmd_kind:npm:run-script:bundle) return 0 ;;
+      # A pre-refresh holder may have recorded zero for Vite or its root alias.
+      cmd_kind:npm:run:bundle|cmd_kind:npm:run-script:bundle|\
+      cmd_kind:npm:run:bundle:web-react|cmd_kind:npm:run-script:bundle:web-react) return 0 ;;
       cmd_kind:*) legacy="$val" ;;
     esac
   done 2>/dev/null <"$1" || return 0

@@ -140,7 +140,9 @@ Web 构建（包括 `npm run bundle` / `npm run-script bundle`）、`tsc -b` / `
 
 - 仅限 UID 3 的不同受管 `wt-*` 工作树，核实真实路径、设备号与 inode。
   必须是单条 `cd <绝对路径> && <编译命令>`；支持直接根 tsc 构建、受管 npx tsc 构建、
-  根 typecheck 及明确的 Web workspace typecheck、build、bundle。复合命令、未知脚本、
+  根 typecheck 及明确的 Web workspace typecheck、build、bundle。根脚本
+  `npm run bundle:web-react` 和 `npm run-script bundle:web-react` 也按 Web bundle
+  记账；刷新前已启动且误记为零的旧槽仍占大编译名额，不用于配对。复合命令、未知脚本、
   自定义堆、旧版元数据、脱离任务、无 systemd、相同冷编译族不配对。
 - 不下调堆。按原命令预算 3072 / 4096 / 4608 MiB，另各留 512 MiB 非堆空间。
   在跑任务按其预算与真实 scope 峰值取大者；两份预算加其余组内占用（至少 256 MiB）
