@@ -525,11 +525,20 @@ async function studioBrowser(page, j) {
       const originalSize = /原始尺寸|原始大小|Original size|Original resolution/i
       // Portal menus are siblings, not descendants of the tile. Bind each
       // visible menu to the trigger we operated, not a global first match.
-      const popup = async trigger => {
-        const ref = await trigger.getAttribute('aria-controls', { timeout: 1200 })
-        if (!ref || !/^[\w:-]+$/.test(ref)) return null
-        const menu = menus.and(page.locator('[id="' + ref + '"]'))
-        return await menu.count() === 1 && await menu.isVisible() ? menu : null
+      // Angular Material can mount cdk-overlay-pane a tick before updating
+      // aria-controls on the trigger (or while animating visibility), so allow
+      // a bounded wait without ever relaxing trigger-to-menu ownership.
+      const popup = async (trigger, waitMs = 0) => {
+        const until = Date.now() + waitMs
+        while (true) {
+          const ref = await trigger.getAttribute('aria-controls', { timeout: 1200 }).catch(() => null)
+          if (ref && /^[\w:-]+$/.test(ref)) {
+            const menu = menus.and(page.locator('[id="' + ref + '"]'))
+            if (await menu.count() === 1 && await menu.isVisible()) return menu
+          }
+          if (Date.now() >= until || Date.now() >= j.deadline) return null
+          await page.waitForTimeout(50)
+        }
       }
       let item
       // Never dismiss an unrelated menu, prompt, consent or takeover. A portal
@@ -537,12 +546,13 @@ async function studioBrowser(page, j) {
       const releaseMenu = async () => {
         for (let i = 0; i < 2 && await menus.count(); i++) {
           if (!await matches()) return false
-          const root = await popup(more)
+          const root = await popup(more, 500)
           if (!root) return false
-          const sub = item && await item.count() === 1 && await popup(item)
+          const openCount = await menus.count()
+          const sub = item && await item.count() === 1 ? await popup(item, openCount > 1 ? 500 : 0) : null
           if (await menus.count() !== (sub ? 2 : 1)) return false
           await page.keyboard.press('Escape')
-          await (sub || root).waitFor({ state: 'hidden', timeout: 1200 })
+          await (sub || root).waitFor({ state: 'hidden', timeout: 2000 })
         }
         return !await menus.count()
       }
@@ -558,8 +568,8 @@ async function studioBrowser(page, j) {
         stage = 'menu'
         await click(more)
         await menus.waitFor({ state: 'visible', timeout: 3000 })
-        const options = await popup(more)
-        if (!options) return error('UNCERTAIN')
+        const options = await popup(more, 2000)
+        if (!options) return error(await matches() && await releaseMenu() ? 'RETRY' : 'UNCERTAIN')
         item = options.getByRole('menuitem', { name: download })
         await item.waitFor({ state: 'visible', timeout: 2000 }).catch(() => {})
         if (!await item.isVisible() || !await item.isEnabled()) {
@@ -569,8 +579,10 @@ async function studioBrowser(page, j) {
         await item.hover({ timeout: 3000 })
         stage = 'original'
         await page.getByRole('menuitem', { name: originalSize }).first().waitFor({ state: 'visible', timeout: 4000 })
-        const formats = await popup(item)
-        if (!formats || await menus.count() !== 2) return error('UNCERTAIN')
+        const formats = await popup(item, 2000)
+        if (!formats || await menus.count() !== 2) {
+          return error(await matches() && await releaseMenu() ? 'RETRY' : 'UNCERTAIN')
+        }
         const original = formats.getByRole('menuitem', { name: originalSize })
         stage = 'price'
         check(await original.count() === 1)
