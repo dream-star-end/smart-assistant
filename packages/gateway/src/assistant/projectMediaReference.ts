@@ -7,7 +7,7 @@ import {
   digestFromProjectAssetUrl, inferMediaMimeFromPath, normalizeMediaMime,
   parseProjectAssetContainerPath, paths, type ProjectAsset,
 } from '@openclaude/storage'
-import { isFileAllowed, MIME_MAP } from '../gatewayFilePolicy.js'
+import { isFileAllowed, MIME_MAP } from '../files/mediaAccess.js'
 import type { AssistantTail } from './contextPort.js'
 
 const locations = { image: '原图', pdf: '整份 PDF', audio: '整段音频', video: '整段视频' }
