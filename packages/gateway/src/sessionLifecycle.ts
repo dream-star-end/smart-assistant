@@ -1,4 +1,5 @@
 import { claudeProjectsDirectory } from './settings/toolProcesses.js'
+import { createLimitRegistry } from '@openclaude/kernel'
 import {
   getEngineCapabilities,
   resolveNativeCompactMode,
@@ -737,7 +738,15 @@ export function startEvictionLoop(this: SessionLifecycleHost, intervalMs = 60_00
   return () => clearInterval(t)
 }
 
-export async function shutdownAll(this: SessionLifecycleHost): Promise<void> {
+const capsuleLimits = createLimitRegistry()
+const shutdownExports = 'gateway.capsule.shutdown_exports'
+capsuleLimits.register({
+  id: shutdownExports, domain: 'gateway.capsule', tier: 'L2_budget', owner: 'gateway-session',
+  unit: 'sessions', value: 8, onHit: 'backpressure',
+  rationale: 'Bound concurrent staging and uploads; do not start hundreds of RPC clocks behind synchronous file scans.',
+})
+
+export async function shutdownAll(this: SessionLifecycleHost, handoff?: 'verified-local-image'): Promise<void> {
   clearUnusedPreheats(this)
   // Persist resume map BEFORE killing subprocesses — ensures state survives restart
   // (runner.shutdown() sets shuttingDown=true so the exit handler won't call _saveResumeMap)
@@ -774,8 +783,20 @@ export async function shutdownAll(this: SessionLifecycleHost): Promise<void> {
   await Promise.all([...this.sessions.values()].map((s) => this._flushTailFolding(s)))
   // B7: Consistent stopped-runner boundary capsule export for planned shutdown.
   if (this.capsuleRuntime?.isEnabled) {
-    await Promise.allSettled(
-      [...this.sessions.values()].map((s) =>
+    const started = Date.now()
+    const local = handoff === 'verified-local-image' && this._runtimeRecycleRetired === true
+    // Boot pre-warming constructs adapters for old web chats without ever
+    // starting the CLI. Their only head is already in the persisted resume
+    // map. Never infer that from isRunning (false for ALL stopped writers).
+    const pending = [...this.sessions.values()].filter(s => !(
+      local && s.channel === 'webchat' && s.executionTarget.kind === 'local' &&
+      s.providerTag === 'ccb' && s.turns === 0 && s.ccbSessionId === null &&
+      s.runner.nativeWriterNeverStarted === true
+    ))
+    const width = capsuleLimits.resolve(shutdownExports)
+    for (let i = 0; i < pending.length; i += width) {
+      if (i > 0) await new Promise<void>(resolve => setImmediate(resolve))
+      await Promise.allSettled(pending.slice(i, i + width).map((s) =>
         exportSessionCapsuleOnSafeBoundary({
           capsuleRuntime: this.capsuleRuntime,
           sessionKey: s.sessionKey,
@@ -783,8 +804,12 @@ export async function shutdownAll(this: SessionLifecycleHost): Promise<void> {
           nativeSessionId: s.ccbSessionId ?? this._resumeMap.get(s.sessionKey),
           sourceCwd: (s.runner as { cwd?: string } | undefined)?.cwd,
         }),
-      ),
-    )
+      ))
+    }
+    log.info('shutdown capsule drain complete', {
+      verifiedLocalImage: local, untouched: this.sessions.size - pending.length,
+      candidates: pending.length, elapsedMs: Date.now() - started,
+    })
   }
   // Drain server-authored persistence promises (turn-end fan-outs +
   // handleExit setTimeout-150ms partial flushes registered while the

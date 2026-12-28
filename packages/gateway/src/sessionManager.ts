@@ -1130,8 +1130,8 @@ export class SessionManager {
     }
   }
 
-  shutdownAll(): Promise<void> {
-    return shutdownAllImpl.call(asLifecycleHost(this))
+  shutdownAll(handoff?: 'verified-local-image'): Promise<void> {
+    return shutdownAllImpl.call(asLifecycleHost(this), handoff)
   }
 
   list(): {

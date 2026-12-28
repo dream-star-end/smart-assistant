@@ -451,6 +451,11 @@ export class SubprocessRunner extends EventEmitter {
     return this._boundRepoBinding
   }
 
+  /** Monotonic across exits, including shutdown; unlike isRunning this cannot reset. */
+  get neverStarted(): boolean {
+    return this.spawnGeneration === 0
+  }
+
   /** True if the subprocess is currently alive or being started */
   get isRunning(): boolean {
     return (this.proc !== null && !this.closed) || this.starting

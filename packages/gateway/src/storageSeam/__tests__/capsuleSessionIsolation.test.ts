@@ -68,6 +68,7 @@ describe('OCV5-913 T2 B1: per-session capsule file ownership & no cross-session 
       placementEpoch: 1,
       nativeSessionId: idA,
       sourceRoot,
+      maxFiles: 1, // sibling rollouts do not consume A's budget
     })
 
     assert.deepEqual(
@@ -93,6 +94,27 @@ describe('OCV5-913 T2 B1: per-session capsule file ownership & no cross-session 
       '{"session":"B","rev":"current"}\n',
       'existing sibling session B must remain byte-identical',
     )
+  })
+
+  it('bounds a CCB capsule by owned files, including todos, not by the shared projects tree', async () => {
+    const sourceRoot = makeDir('large-ccb')
+    const store = new UniversalEngineStateCapsuleStore({
+      blobStore: new InMemoryArtifactBlobStore(), stateRoot: makeDir('index'),
+    })
+    const nativeSessionId = '11111111-1111-4111-8111-111111111111'
+    const dir = join(sourceRoot, 'projects', 'shared')
+    mkdirSync(dir, { recursive: true })
+    for (let i = 0; i < 2049; i++) writeFileSync(join(dir, `other-${i}.jsonl`), 'sibling')
+    writeFileSync(join(dir, `${nativeSessionId}.jsonl`), 'owned')
+    const req = {
+      tenantId: 'c:42', sessionKey: 'sess:large', engine: 'ccb' as const, engineVersion: '1.0.0',
+      placementEpoch: 1, nativeSessionId, sourceRoot,
+    }
+    const result = await store.exportCapsule(req)
+    assert.deepEqual(result.manifest.files.map(f => f.logicalPath), [`projects/shared/${nativeSessionId}.jsonl`])
+    mkdirSync(join(sourceRoot, 'todos'))
+    writeFileSync(join(sourceRoot, 'todos', `${nativeSessionId}.json`), '[]')
+    await assert.rejects(store.exportCapsule({ ...req, maxFiles: 1 }), /STORAGE_CAPSULE_TOO_MANY_FILES/)
   })
 
   it('refuses legacy unfiltered capsule containing sibling session B before touching disk (degrades safely)', async () => {

@@ -193,7 +193,7 @@ export interface SessionRegistryPort {
   forgetResume(sessionKey: string): void
   quarantineSessionResume(sessionKey: string): void
   beginPlannedShutdown(): void
-  shutdownAll(): Promise<void>
+  shutdownAll(handoff?: 'verified-local-image'): Promise<void>
   list(): SessionSummaryRow[]
   runEvictionPass(): Promise<SessionEvictionPassResult>
   startEvictionLoop(intervalMs?: number): () => void

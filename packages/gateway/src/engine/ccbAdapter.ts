@@ -521,6 +521,10 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
 
   // ── lifecycle ──────────────────────────────────────────────────────────
 
+  get nativeWriterNeverStarted(): boolean {
+    return this.runner.neverStarted === true
+  }
+
   start(): Promise<void> {
     return this.runner.start()
   }

@@ -48,10 +48,12 @@ test('a failed spawn releases its exact restore capability before start rejects'
   __setCcbTranscriptRestoreSocketFactoryForTests(async () => cap)
   __setCcbSpawnForTests(() => { throw Error('SYNTHETIC_SPAWN_FAILURE') })
   const r = runner()
+  assert.equal(r.neverStarted, true)
   await assert.rejects(r.start(), /SYNTHETIC_SPAWN_FAILURE/)
   assert.equal(cap.closes, 1); assert.equal(r.isRunning, false)
   assert.equal(Reflect.get(r, 'transcriptRestoreSocket'), null)
   await r.shutdown()
+  assert.equal(r.neverStarted, false, 'even a failed start must not look like untouched boot pre-warm')
 })
 
 test('a late old capability closes itself without spawning or replacing the new generation', async () => {
@@ -77,6 +79,7 @@ test('a late old capability closes itself without spawning or replacing the new 
   assert.equal(b.closes, 1)
   assert.equal(r.isRunning, false); assert.equal(Reflect.get(r, 'transcriptRestoreSocket'), null)
   await r.shutdown()
+  assert.equal(r.neverStarted, false, 'an exited writer must still export its capsule')
 })
 
 test('an old start delayed before learning context cannot close the new generation socket', async () => {

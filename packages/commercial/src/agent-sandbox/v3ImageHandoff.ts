@@ -186,7 +186,10 @@ async function handoff(
   const gate = claimImagePeers(id);
   if (!gate) return defer();
   const row = { id, userId: status.userId, containerInternalId: status.dockerContainerId };
-  const owner = "image:" + id + ":" + randomUUID();
+  // Only the protected, just-verified five-volume path may attest continuity.
+  // Legacy gateways still see an opaque image: owner and do a full export.
+  const prefix = deps.protectLocalVolumes === true && isV5Channel() ? "image:local-volumes:" : "image:";
+  const owner = prefix + id + ":" + randomUUID();
   let finish: "wait" | "resume" | "replace" = "wait";
   let cancelOwner: string | undefined;
   try {
