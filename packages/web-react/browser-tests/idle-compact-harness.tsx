@@ -13,6 +13,14 @@ function Harness() {
   return <>
     <button type="button" onClick={() => setPhase('reply')}>finish safe recovery</button>
     <button type="button" onClick={() => setPhase('unsafe')}>unconfirmed stop</button>
+    <button type="button" onClick={() => setPhase('history')}>previous callback</button>
+    {phase === 'history' && <TurnStatusCard currentTurn msg={{
+      ...msg, _clientMessageId: 'lsc-test', _errorCode: 'SESSION_COMPACT_IN_PROGRESS',
+      _dispatchTerminal: true, _source: 'server',
+    }} cb={{
+      resolveInterruptedContinuation: () => ({}) as never,
+      onContinueInterrupted: () => setContinued(n => n + 1),
+    }} />}
     {phase === 'compacting' && <TurnActivity info={{
       startedAt: Date.now(), agentName: '助手', turnStatus: 'compacting',
     }} />}

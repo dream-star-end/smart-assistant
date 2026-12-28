@@ -36,6 +36,7 @@ const {
   closeSessionsDb,
 } = await import('@openclaude/storage')
 const { SessionManager } = await import('../sessionManager.js')
+const { compactSession } = await import('../sessionLifecycle.js')
 const { isSessionAutoCompacting, markSessionCompacting, unmarkSessionCompacting } = await import('../sessionCheckpointStore.js')
 const { CcbAdapter } = await import('../engine/ccbAdapter.js')
 const { setV3MasterSinkSingleton } = await import('../v3MasterSink.js')
@@ -43,6 +44,7 @@ const { handleTurnCancelIfQueued } = await import('../channelHandlers.js')
 const { channelDispatch, resolveInboxTerminalAck, runDurableDispatchAdmission, isTurnDispatchLive } = await import('../turnDispatchInbox.js')
 const { SafeUniversalOverflowRetryError } = await import('../sessionAutoCompact.js')
 import type { AgentSession } from '../sessionManager.js'
+import type { SessionLifecycleHost } from '../sessionLifecycle.js'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
 import type { SubprocessRunner } from '../subprocessRunner.js'
 import type { V3MasterSink, V3MasterSinkPayload } from '../v3MasterSink.js'
@@ -363,6 +365,89 @@ describe('OCV5-934: pre-start & retry-backoff Stop durable convergence', () => {
         clearTimeout(guard)
         unmarkSessionCompacting(session.sessionKey)
         release()
+        setV3MasterSinkSingleton(null)
+      }
+    })
+  }
+
+  for (const source of ['lease', 'interactive', 'stop'] as const) {
+    test(`OCV5-1697: durable ${source} survives the short wait for non-cancellable native compaction`, async () => {
+      const peerId = `compact-late-${source}`
+      const cmid = source === 'lease' ? 'lsc-1234567890abcdef12345678' : `m-1697-${source}`
+      const text = source === 'lease' ? '发布已上线，请复验' : '继续上一个问题'
+      const ctx = { uid: '4', sessionId: peerId, clientMessageId: cmid, dispatchId: `d-1697-${source}`,
+        attemptNo: 1, billingRequestId: 'a'.repeat(32), payloadHash: 'h' }
+      const sm = new SessionManager(makeConfig())
+      const runner = new FakeRunner((r) => setImmediate(() => {
+        r.text('已完成')
+        r.result({ usage: { input_tokens: 10, output_tokens: 5 } })
+      }))
+      const session = makeSession(runner, peerId)
+      sm.sessions.set(session.sessionKey, session)
+      // Exercise the real RPC handoff mutex, not an internal slash turn or a
+      // synthetic cancel hook: the old timeout could not preempt this owner.
+      let release!: () => void
+      const summary = new Promise<void>((resolve) => { release = resolve })
+      Object.assign(session.runner, {
+        capabilities: { ...session.runner.capabilities, nativeCompactMode: 'rpc_handoff' },
+        compactForHandoff: async () => { await summary; return { summaryText: 'native handoff' } },
+      })
+      const compact = compactSession.call(sm as unknown as SessionLifecycleHost, session, { mode: 'auto' })
+      const ownerLock = session.lock
+      const captured = makeAckingSink()
+      setV3MasterSinkSingleton(captured.sink)
+      let ready!: () => void
+      const waiting = new Promise<void>((resolve) => { ready = resolve })
+      const events: SessionStreamEvent[] = []
+      const deliver = () => runDurableDispatchAdmission({
+        ctx, sendReceipt(row) { assert.equal(row?.dispatchId, ctx.dispatchId) },
+        dispatch: () => sm.submit(session, text, (e) => {
+          events.push(e)
+          if (e.kind === 'turn_status' && e.status === 'compacting') ready()
+        }, undefined, undefined, ctx.billingRequestId, 'b'.repeat(32), {
+          dispatchContext: { userId: ctx.uid, sessionId: peerId, clientMessageId: cmid, dispatchId: ctx.dispatchId, attemptNo: 1 },
+          _autoCompactWaitTimeoutMs: 20,
+          replayLifecycle: { clientMessageId: cmid, onStart() {}, onBeforeRelease() {}, onEnd() {} },
+        }),
+      })
+      let guard!: ReturnType<typeof setTimeout>
+      const deadline = new Promise<never>((_, reject) => {
+        guard = setTimeout(() => reject(new Error('durable turn did not settle')), 5_000)
+      })
+      try {
+        const pending = deliver()
+        await Promise.race([waiting, pending, deadline])
+        await Promise.race([pending, new Promise<void>((resolve) => setTimeout(resolve, 80))])
+        assert.equal(session.lock, ownerLock)
+        assert.equal(isSessionAutoCompacting(session.sessionKey), true)
+        assert.equal(isTurnDispatchLive(ctx.dispatchId, 1), true)
+        assert.equal((await getTurnDispatchByDispatchId(ctx.dispatchId, 1))?.state, 'queued')
+        assert.equal(await deliver(), 'duplicate')
+        assert.equal(runner.submittedInputs.length, 0)
+        assert.equal(captured.payloads.length, 0)
+        if (source === 'stop') sm.fencePreStartStop(peerId, cmid)
+        else release()
+        assert.equal(await Promise.race([pending, deadline]), 'executed')
+        await sm.awaitPendingPersistence()
+        if (source === 'stop') assert.equal(isSessionAutoCompacting(session.sessionKey), true)
+        release()
+        assert.equal((await compact).strategy, 'native_summary')
+        assert.equal(await deliver(), 'duplicate')
+        assert.equal(isTurnDispatchLive(ctx.dispatchId, 1), false)
+        const row = await getTurnDispatchByDispatchId(ctx.dispatchId, 1)
+        assert.equal(row?.state, 'terminal')
+        assert.equal(row?.outcome, source === 'stop' ? 'interrupted' : 'completed')
+        assert.equal(runner.submittedInputs.length, source === 'stop' ? 0 : 1)
+        if (source !== 'stop') assert.ok(String(runner.submittedInputs[0]).includes(text))
+        assert.deepEqual(captured.payloads.map((p) => [p.dispatchId, p.clientMessageId, p.status]),
+          [[ctx.dispatchId, cmid, row?.outcome]])
+        assert.deepEqual(events.filter((e) => e.kind === 'error').map((e) => e.errorCode),
+          source === 'stop' ? ['user_cancelled'] : [])
+        assert.equal(session._idleWaiters?.size ?? 0, 0)
+      } finally {
+        clearTimeout(guard)
+        release()
+        await compact
         setV3MasterSinkSingleton(null)
       }
     })

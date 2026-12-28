@@ -121,8 +121,8 @@ function notifyBody(session: UnreadSessionInput): string {
     lastErrorCode: session.lastErrorCode,
   });
   if (kind === "stopped") return "已停止";
-  if (kind === "error" || kind === "interrupted" || kind === "service_restart") return "出错";
-  if (session.lastErrorCode) return "出错";
+  if (kind === "interrupted" || kind === "service_restart") return "已中断";
+  if (kind === "error" || session.lastErrorCode) return "出错";
   return "已完成";
 }
 
@@ -332,8 +332,10 @@ export function useUnreadSessions(args: {
         isSending: isSendingRef.current,
         liveTerminal: liveTerminalRef.current,
       });
-      const lastOutcome = live?.lastOutcome ?? s.lastOutcome ?? null;
-      const lastErrorCode = live?.lastErrorCode ?? s.lastErrorCode ?? null;
+      // 终态和错误码必须来自同一轮；本轮明确的 null 不能回退到列表里上一轮的错误。
+      const terminal = live ?? s;
+      const lastOutcome = terminal.lastOutcome ?? null;
+      const lastErrorCode = terminal.lastErrorCode ?? null;
       const hasState =
         s.runState !== undefined || s.lastOutcome !== undefined || sending || Boolean(live);
       const eff: EffectiveSessionState = {

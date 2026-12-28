@@ -6,7 +6,7 @@
  * state.js 已单独标注）。它们是 parity 验收的天然测试锚点：现网每个都有对应单测，
  * 漏掉/改坏任一个 = 重现一类历史已修 bug。
  */
-import { PROMPT_PRIVACY_MESSAGE, SESSION_COMPACT_MESSAGE } from "@openclaude/protocol/idleRecoveryError";
+import { isSystemCallbackClientMessageId, PROMPT_PRIVACY_MESSAGE, SESSION_COMPACT_MESSAGE } from "@openclaude/protocol/idleRecoveryError";
 import { EXPECTED_TURN_ERROR_CODES, isDisplayableServerMessage, isKnownTurnErrorCode, normalizeTurnErrorCode, REPORT_EXEMPT_TURN_ERROR_CODES, type TurnErrorCode, turnErrorSemantics } from "@openclaude/protocol/turnErrorTaxonomy";
 import { formatLiveActivityAction } from "./liveActivityLabel";
 import type {
@@ -402,9 +402,7 @@ export function isRecoveryTurnClientMessageId(value: unknown): value is string {
 
 /** Server-authored callback turns (`lsc-*` lease callbacks, `dlgcb-*` async
  * delegate callbacks, `cron-origin-*` origin-session cron injections). */
-export function isSystemCallbackClientMessageId(value: unknown): value is string {
-  return typeof value === "string" && /^(?:lsc-|dlgcb-|cron-origin-)/.test(value);
-}
+export { isSystemCallbackClientMessageId, isUnstartedSystemCallback } from "@openclaude/protocol/idleRecoveryError";
 
 export type SystemCallbackUserTurnLike = {
   id?: string;
@@ -444,7 +442,7 @@ export function summarizeSystemCallbackUserTurn(
       return "发布已上线";
     }
     if (/终态:\s*failed\b/.test(text) || text.includes("未通过") || text.includes("失败")) {
-      return "发布未通过，正在处理";
+      return "发布未通过";
     }
     return "发布状态已更新";
   }
@@ -573,7 +571,7 @@ export function computeTypingLabel(p: {
     detached = false,
   } = p;
   if (turnStatus === "compacting") {
-    return { text: `${name} 正在压缩上下文 (${secs}s)`, cls: "compacting" };
+    return { text: `${name} 正在整理对话 (${secs}s)`, cls: "compacting" };
   }
   // 引擎冷启动阶段(gateway 权威发射):模型尚未开始推理,如实告知在启动/恢复,
   // 避免 20-40s 冷启动被误标成「思考中/深度思考中」。

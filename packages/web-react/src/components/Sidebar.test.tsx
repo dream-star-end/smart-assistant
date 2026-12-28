@@ -1147,6 +1147,19 @@ function leadImgs(title: string): HTMLElement[] {
 }
 
 describe("Sidebar 会话状态点", () => {
+  it("本轮明确清空错误码后，未读点不沿用上轮的重启或停止标记", () => {
+    renderSidebar({
+      sessions: [
+        session({ id: "a", title: "本轮完成", lastOutcome: "crashed", lastErrorCode: "SERVICE_RESTART" }),
+        session({ id: "b", title: "本轮中断", lastOutcome: "interrupted", lastErrorCode: "USER_CANCELLED" }),
+      ],
+      unreadIds: new Set(["a", "b"]),
+      liveTerminal: (id) => ({ lastOutcome: id === "a" ? "completed" : "interrupted", lastErrorCode: null }),
+    });
+    expect(leadImgs("本轮完成")[0]).toHaveAccessibleName("未读");
+    expect(leadImgs("本轮中断")[0]).toHaveAccessibleName("未读");
+  });
+
   it("四种状态各自渲染唯一一个点且位置在标题左；已读完成不占可见点", () => {
     renderSidebar({
       sessions: [

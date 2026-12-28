@@ -2,6 +2,7 @@
  * Terminal turn error, deferred recovery soft-state, `resume_failed`, `cost_charged`, and `cost_waived` reducers.
  */
 import { AUTOMATIC_TURN_RETRY_MAX, supportsAutomaticTurnRecovery } from "@openclaude/protocol/turnErrorTaxonomy";
+import { idleRecoveryPendingMessage, isUnstartedSystemCallback, parseIdleRecoveryPending } from "@openclaude/protocol/idleRecoveryError";
 import type {
   CostChargedWire,
   CostWaivedWire,
@@ -449,7 +450,9 @@ function dispatchTerminalErrorPaint(
       code: normalized,
       outcome: "failed",
       path: "immediate",
-      presentation: problemCardPresentation(normalized, false),
+      presentation: normalized === "session_compact_in_progress" || parseIdleRecoveryPending(normalized) ||
+        isUnstartedSystemCallback({ _clientMessageId: activeOrFrameCmid, _errorCode: normalized })
+        ? "soft" : problemCardPresentation(normalized, false),
       traceId,
     });
   }
@@ -501,7 +504,10 @@ export function applyOutboundError(
     if (!acceptFrameSeq(sess, frame)) return;
     sess._suppressErrorBubbleAtSeq = frame.frameSeq + 1;
   }
-  const normalized =
+  const idle = frame.code === "session_compact_in_progress" && frame.admissionCode === "IDLE_RECOVERY_PENDING"
+    && typeof frame.idleRecoveryMinutes === "number"
+    ? parseIdleRecoveryPending(`IDLE_RECOVERY_PENDING:${frame.idleRecoveryMinutes}`) : undefined;
+  const normalized = idle ? `IDLE_RECOVERY_PENDING:${idle}` :
     normalizeBridgeErrorCode(frame.code) === "upstream_failed" && frame.detail === "本轮已由用户停止。"
       ? "user_cancelled"
       : normalizeBridgeErrorCode(frame.code);
@@ -509,7 +515,7 @@ export function applyOutboundError(
   const useGenericCcbInterruptCopy =
     isCcbTaskNotificationCmid(frame.clientMessageId) &&
     CCB_TASK_NOTIFICATION_GENERIC_INTERRUPT_CODES.has(normalized);
-  const text = useGenericCcbInterruptCopy
+  const text = idle ? idleRecoveryPendingMessage(idle) : useGenericCcbInterruptCopy
     ? CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT
     : friendlyBridgeErrorMessage(normalized, frame.message || "出错了");
   const userError =

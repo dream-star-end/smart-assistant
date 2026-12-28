@@ -89,6 +89,7 @@ import { Notice } from "../ui/Notice";
 import { formatDate } from "../ui/TimeAgo";
 import type { ErrorNoticeActionsInput } from "./errorNoticeActions";
 import { ErrorNotice } from "./lazyTurnErrorNotice";
+import { renderDeferredTurnStatus } from "./deferredTurnStatus";
 import { mergedFailureCauseNote, mergedFailureTechnicalDetail } from "./recoveryTimelineReconcile";
 import { agentDisplayName } from "./agentNames";
 import { Media } from "./media";
@@ -1228,6 +1229,8 @@ export function AssistantCard({
     !!msg.usage?.costCredits &&
     /^\d+$/.test(msg.usage.costCredits) &&
     msg.usage.costCredits !== "0";
+  const deferred = !positiveCharge && renderDeferredTurnStatus(msg, resolvedError, isLastTurn, errorActions.continueInterrupted);
+  if (deferred) return deferred;
   // 空正文 + 静默错误卡（不画 Alert）+ 无正向扣费：底栏只剩时间/免单/trace，不挂。
   const hideOrphanSilentMeta = suppressErrorAlert && !hasDisplayableBody && !positiveCharge;
   const speakerId = (msg.agentId || msg._delegateAgentId || "").trim();

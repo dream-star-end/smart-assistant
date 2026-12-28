@@ -4,6 +4,7 @@
  * 服务端 runState/lastOutcome 只做刷新与跨设备兜底。
  */
 import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
+import { isUnstartedSystemCallback } from "@openclaude/protocol/idleRecoveryError";
 import type { SessionLastOutcome } from "./types";
 import type { SidebarDotKind } from "./sidebarDot";
 
@@ -129,6 +130,7 @@ type TerminalCandidateMessage = {
   _dispatchOutcome?: string;
   _errorCode?: string;
   _turnStatusRecord?: boolean;
+  _clientMessageId?: string;
 };
 
 function finitePositiveMs(value: unknown): number | null {
@@ -145,6 +147,10 @@ function findLiveTerminalEntry(
   if (!messages?.length) return null;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
+    if ((m.role === "assistant" || m._turnStatusRecord) && isUnstartedSystemCallback(m)) {
+      const ts = Math.max(finitePositiveMs(m.completedAt) ?? 0, finitePositiveMs(m.ts) ?? 0);
+      return { lastOutcome: "interrupted", lastErrorCode: null, messageTimestamp: ts || null };
+    }
     if (m._turnStatusRecord) continue;
     const code = typeof m._errorCode === "string" && m._errorCode ? m._errorCode : null;
     // 折叠锚点用 _dispatchOutcome；展开后的服务端回复可能只带 status。

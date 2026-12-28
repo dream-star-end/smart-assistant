@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { errorPresentation, isDispatchLostCode, resolveErrorCardSnapshot } from "../chat/render";
+import { errorPresentation, isDispatchLostCode, messageSignature, resolveErrorCardSnapshot } from "../chat/render";
+import { deriveLiveTerminalFromMessages, resolveSidebarDot } from "../sessionStatus";
 import { friendlyBridgeErrorMessage } from "../chat/pure";
 import { createSession } from "../chat/model";
 import {
@@ -106,6 +107,28 @@ it("privacy gate error is stable across live and durable replay; manual retry ne
     assert.doesNotMatch(JSON.stringify(notice), /private-raw-detail/);
     assert.equal(isDispatchLostCode(code), true);
   }
+});
+
+it("a background refusal has the same non-error dot for live and hydrated rows, without hiding real failures", () => {
+  const row = {
+    id: "test", role: "assistant" as const, text: "", ts: 1,
+    _clientMessageId: "lsc-test", _errorCode: "SESSION_COMPACT_IN_PROGRESS", _dispatchOutcome: "not_accepted",
+  };
+  const ctx = { isLast: true, sending: false };
+  const before = messageSignature(row, ctx);
+  for (const m of [row, { ...row, role: "system", _turnStatusRecord: true }]) {
+    const terminal = deriveLiveTerminalFromMessages([m]);
+    assert.deepEqual(terminal, { lastOutcome: "interrupted", lastErrorCode: null });
+    assert.equal(resolveSidebarDot(terminal!, false), "none");
+    assert.equal(resolveSidebarDot(terminal!, true), "unread");
+  }
+  row._dispatchOutcome = "executed_error";
+  assert.notEqual(messageSignature(row, ctx), before);
+  assert.equal(resolveSidebarDot(deriveLiveTerminalFromMessages([row])!), "error");
+  row._dispatchOutcome = "not_accepted";
+  row._clientMessageId = "m-test";
+  assert.notEqual(messageSignature(row, ctx), before);
+  assert.equal(resolveSidebarDot(deriveLiveTerminalFromMessages([row])!), "error");
 });
 
 it("compaction rejection stays neutral in live and historical cards; Continue needs a new dispatch", () => {

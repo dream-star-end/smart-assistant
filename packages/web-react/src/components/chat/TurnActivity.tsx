@@ -3,7 +3,7 @@
  *
  * 动机（用户报障①）：模型慢时前台只有三个跳动的点、没有任何阶段信息，用户无从判断是
  * 卡死还是仍在思考。lib/chat/pure.ts 早已备好一整套阶段文案（computeTypingLabel：思考中 /
- * 正在生成内容 / 深度思考中 / 处理时间较长仍在思考 / 正在压缩上下文），却是全仓零消费的
+ * 正在生成内容 / 深度思考中 / 处理时间较长仍在思考 / 正在整理对话），却是全仓零消费的
  * 死代码。本组件激活它：自带 1s tick，读会话级 turn 计时（_turnStartedAt / _lastFrameAt /
  * _turnStatus）算出经过秒数与静默时长，渲染对应阶段文案 + 圆点。
  *
@@ -48,7 +48,7 @@ export type TurnActivityInfo = {
   /** This turn already has plated assistant text. Footer must not say 「思考中」. */
   hasPlated?: boolean;
   /** turn 非流式阶段态(判别联合,单一权威 model.ts TurnStatusState):
-   *  'compacting' → 「正在压缩上下文」;{kind:'retrying'} → 「正在自动重试…」,有服务端进度时
+   *  'compacting' → 「正在整理对话」;{kind:'retrying'} → 「正在自动重试…」,有服务端进度时
    *  「正在自动重试（n/N）」(见 retryStatus.activeTurnStatus)。 */
   turnStatus?: TurnStatusState | null;
   /** Browser/service recovery stays in this existing activity row instead of
@@ -332,7 +332,7 @@ export function TurnActivity({ info }: { info: TurnActivityInfo }) {
       detached: info.detached,
     }));
   } else if (info.turnStatus === "compacting") {
-    // 压缩上下文（即便团队模式）：computeTypingLabel 产出「正在压缩上下文 (Xs)」。
+    // 压缩上下文（即便团队模式）：computeTypingLabel 产出「正在整理对话 (Xs)」。
     // OCV5-704: seconds of this compaction, not of the whole turn.
     const compactSecs =
       typeof info.statusSince === "number" ? Math.max(0, Math.round((now - info.statusSince) / 1000)) : secs;

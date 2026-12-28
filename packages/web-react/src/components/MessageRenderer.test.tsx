@@ -4517,6 +4517,78 @@ test("real MessageList keeps one Continue on a terminal error before trailing tr
   expect(screen.getByText("已完成前半段")).toBeInTheDocument();
 });
 
+describe("OCV5-1697: unstarted system callbacks", () => {
+  const compact = "SESSION_COMPACT_IN_PROGRESS";
+  const cb = { onContinueInterrupted: vi.fn(), resolveInterruptedContinuation: () => mk("user"), onOpenModelPicker: vi.fn() };
+
+  test.each([
+    ["lsc-release", compact],
+    ["dlgcb-delegate", "dispatch_not_accepted"],
+    ["cron-origin-daily", "DISPATCH_LOST"],
+    ["lsc-restart", "admission_restart_unexecuted"],
+    ["lsc-idle", "IDLE_RECOVERY_PENDING:7"],
+  ])("%s: one quiet status for the live card and its durable replacement", (id, code) => {
+    const user = mk("user", { id, text: "已上线", status: "error", _systemCallback: true });
+    const live = mk("assistant", {
+      id: "live", _clientMessageId: id, _errorCode: code, usage: { traceId: "internal-trace" },
+      _errorCardSnapshot: { disposition: "card", tone: "yellow", title: "旧提示", message: "请稍后继续" },
+    });
+    const status = mk("system", {
+      id: "turn-status:durable", _clientMessageId: id, _source: "server", _turnStatusRecord: true,
+      _dispatchTerminal: true, _errorCode: code, _errorDetail: "internal-detail",
+    });
+    const list = (rows: ChatMessage[]) => (
+      <MessageList messages={[user, ...rows]} sending={false} cb={cb} onRespondPermission={() => {}} />
+    );
+    const view = render(list([live]));
+    for (const rows of [[live], [live, status], [status], [status, mk("user", { id: "next", text: "下一条" })]]) {
+      view.rerender(list(rows));
+      expect(screen.getAllByText("后台跟进未完成")).toHaveLength(1);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: /继续|重试|技术详情|切换模型/ })).toBeNull();
+      expect(document.body.textContent).not.toMatch(/internal-|旧提示|请稍后|未计费|发送失败/);
+    }
+    expect(live._errorCardSnapshot).toMatchObject({ title: "旧提示" });
+  });
+
+  test.each(["assistant", "system"] as const)("%s: keep the user's current action, not an alert or diagnostic", (role) => {
+    const onContinueInterrupted = vi.fn();
+    const msg = mk(role, {
+      _clientMessageId: "human", _turnStatusRecord: role === "system", _errorCode: compact,
+      text: "[系统通知 · 自进化租约列车结果]",
+    });
+    renderMsg(msg, { cb: { ...cb, onContinueInterrupted } });
+    expect(screen.getByRole("status")).toHaveTextContent("本条消息尚未处理");
+    expect(screen.getAllByText(/正在整理长对话/)).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("后台跟进未完成")).toBeNull();
+    expect(screen.queryByText("技术详情")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+    expect(onContinueInterrupted).toHaveBeenCalledWith(msg);
+  });
+
+  test.each(["assistant", "system"] as const)("%s: respect the idle wait and do not suggest an immediate retry", (role) => {
+    renderMsg(mk(role, { _clientMessageId: "human", _turnStatusRecord: role === "system", _errorCode: "IDLE_RECOVERY_PENDING:7" }), { cb });
+    expect(screen.getByRole("status")).toHaveTextContent("约 7 分钟后可继续");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  test.each([
+    ["lsc-crash", "ENGINE_ERROR", "crashed"],
+    ["dlgcb-unknown", "SESSION_COMPACT_IN_PROGRESS_OTHER", undefined],
+    ["lsc-contradiction", compact, "executed_error"],
+  ] as const)("%s: keep real errors and unknown execution states", (id, code, outcome) => {
+    renderMsg(mk("assistant", {
+      _clientMessageId: id, _errorCode: code, _dispatchOutcome: outcome,
+      text: "[系统通知 · 自进化租约列车结果]",
+      _errorCardSnapshot: { disposition: "card", tone: "red", title: "原始错误", message: "操作未完成" },
+    }), { cb });
+    expect(screen.getByRole("alert")).toHaveTextContent("原始错误");
+    expect(screen.queryByText("后台跟进未完成")).toBeNull();
+    expect(screen.getByRole("button", { name: "继续" })).toBeInTheDocument();
+  });
+});
+
 test("system callback user turn renders as lightweight divider without exposing raw prompt by default", () => {
   const rawCallbackText = [
     "[系统通知 · 自进化租约列车结果]",

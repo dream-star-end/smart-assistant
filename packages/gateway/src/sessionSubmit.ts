@@ -64,6 +64,7 @@ import { watchCompactStop } from './session/compactStop.js'
 import {
   AUTO_COMPACT_CANCEL_GRACE_MS,
   AUTO_COMPACT_WAIT_TIMEOUT_MS,
+  DURABLE_AUTO_COMPACT_DRAIN_MS,
   cancelAutoCompaction,
   isSessionAutoCompacting,
   isSessionCompacting,
@@ -523,7 +524,7 @@ export async function submit(
       // Subscribe before the durable read so a racing queued CAS cannot be lost.
       if (dispatch && await isDispatchCancelledBeforeStart(dispatch)) return
       if (!waiter.signal.aborted) finishWait = beginIdleWait(session, onEvent)
-      let released = await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs, waiter.signal)
+      const released = await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs, waiter.signal)
       if (await isDispatchCancelledBeforeStart(dispatch)) return
       stoppedClient = waiter.stoppedClient
       if (signal?.aborted) {
@@ -532,11 +533,18 @@ export async function submit(
       if (session._plannedTeardown || session._replacing || this.sessions.get(session.sessionKey) !== session) {
         throw Object.assign(new Error('SYSTEM_INTERRUPT'), { code: 'SYSTEM_INTERRUPT' })
       }
-      if (!released && !stoppedClient && isSessionAutoCompacting(session.sessionKey)) {
+      // The queued receipt has already acknowledged delivery. A non-cancellable
+      // native compact must not turn that same dispatch into a rejection at 30s.
+      // Wait outside session.lock with the original Stop/lease subscription; do
+      // not resubmit, mint a new ID or interrupt a successor compact generation.
+      if (!stoppedClient && isSessionAutoCompacting(session.sessionKey)) {
         const waitMs = opts?._autoCompactWaitTimeoutMs ?? AUTO_COMPACT_WAIT_TIMEOUT_MS
-        if (cancelInFlightAutoCompaction(session, waitMs)) {
-          const graceMs = Math.min(AUTO_COMPACT_CANCEL_GRACE_MS, Math.max(50, waitMs))
-          released = await waitForAutoCompaction(session.sessionKey, graceMs, waiter.signal)
+        const cancelled = !released && cancelInFlightAutoCompaction(session, waitMs)
+        if (dispatch || cancelled) {
+          const drainMs = dispatch
+            ? DURABLE_AUTO_COMPACT_DRAIN_MS
+            : Math.min(AUTO_COMPACT_CANCEL_GRACE_MS, Math.max(50, waitMs))
+          await waitForAutoCompaction(session.sessionKey, drainMs, waiter.signal)
           if (await isDispatchCancelledBeforeStart(dispatch)) return
           stoppedClient = waiter.stoppedClient
           if (signal?.aborted) {
@@ -547,7 +555,8 @@ export async function submit(
           }
         }
       }
-      if (!released && !stoppedClient) throw compactionInProgress()
+      // assertSessionSubmitReady below checks the current mutex, not a stale
+      // timeout result if the owner released during the durable cancellation read.
     } finally {
       waiter.dispose()
       finishWait?.()

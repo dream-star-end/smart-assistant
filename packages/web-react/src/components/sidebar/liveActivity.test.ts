@@ -96,6 +96,20 @@ describe("liveActivity 纯聚合模型", () => {
     expect(LIVE_BUCKET_META.unread_done.label).toBe("刚完成未查看");
   });
 
+  it("本轮已恢复的未读会话计入刚完成，中断不冒充完成", () => {
+    const summary = collectLiveActivity({
+      sessions: [
+        makeSession({ id: "done", unread: true, lastOutcome: "crashed", lastErrorCode: "SERVICE_RESTART" }),
+        makeSession({ id: "paused", unread: true, lastOutcome: "completed" }),
+        makeSession({ id: "remote", unread: true, lastOutcome: "interrupted" }),
+      ],
+      liveTerminal: (id) => id === "remote" ? undefined : {
+        lastOutcome: id === "done" ? "completed" : "interrupted", lastErrorCode: null,
+      },
+    });
+    expect(summary.byBucket.unread_done.map(item => item.session.id)).toEqual(["done"]);
+  });
+
   it("未传 unreadIds 时回退读取 session.unread；传空 Set 时清零未读", () => {
     const s = makeSession({ id: "s1", unread: true, lastOutcome: "completed" });
     expect(collectLiveActivity({ sessions: [s] }).counts.unread_done).toBe(1);

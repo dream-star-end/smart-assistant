@@ -64,7 +64,7 @@ describe("computeTypingLabel — calm human copy without engine/anxiety jargon",
 describe("pure friendly copy helpers (P1-5 / P0-1)", () => {
   test("summarizeSystemCallbackUserTurn uses concise human titles without 系统回调/发布列车/Agent", () => {
     expect(summarizeSystemCallbackUserTurn({ id: "lsc-1", text: "终态: committed" })).toBe("发布已上线");
-    expect(summarizeSystemCallbackUserTurn({ id: "lsc-2", text: "终态: failed" })).toBe("发布未通过，正在处理");
+    expect(summarizeSystemCallbackUserTurn({ id: "lsc-2", text: "终态: failed" })).toBe("发布未通过");
     expect(summarizeSystemCallbackUserTurn({ id: "lsc-3", text: "更新" })).toBe("发布状态已更新");
     expect(summarizeSystemCallbackUserTurn({ id: "dlgcb-1", text: "子任务已完成" })).toBe("后台任务已完成");
     expect(summarizeSystemCallbackUserTurn({ id: "cron-origin-1", text: "⏰" })).toBe("定时任务已触发");

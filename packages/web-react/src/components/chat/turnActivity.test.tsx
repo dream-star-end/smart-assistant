@@ -84,15 +84,15 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
     expect(screen.getByLabelText("生成中").textContent).toContain("10s");
   });
 
-  test("compacting → 正在压缩上下文", () => {
+  test("compacting → 正在整理对话", () => {
     renderTA({ startedAt: Date.now() - 3000, turnStatus: "compacting" });
-    expect(screen.getByLabelText("生成中").textContent).toContain("正在压缩上下文");
+    expect(screen.getByLabelText("生成中").textContent).toContain("正在整理对话");
   });
 
   test("compacting 秒数从压缩开始算,不从本轮开始算(OCV5-704)", () => {
     renderTA({ startedAt: Date.now() - 1_943_000, statusSince: Date.now() - 17_000, turnStatus: "compacting" });
     const text = screen.getByLabelText("生成中").textContent ?? "";
-    expect(text).toContain("正在压缩上下文");
+    expect(text).toContain("正在整理对话");
     expect(text).toContain("17s");
     expect(text).not.toContain("1943s");
   });
