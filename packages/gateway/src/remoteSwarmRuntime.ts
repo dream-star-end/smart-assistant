@@ -769,5 +769,5 @@ export class RemoteSwarmRuntime {
   }
 }
 
-export { getSwarmPlaybook, listSwarmPlaybooks } from './swarmCommand.js'
+export { getSwarmPlaybook, listSwarmPlaybooks } from './contracts/swarmPlaybooks.js'
 export { isClonedCoordinatorMismatch, isForkedWorkerGhostSwarm } from './swarmDirDiscovery.js'

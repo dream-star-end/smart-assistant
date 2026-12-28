@@ -1,7 +1,7 @@
 /**
  * Remote driver v4 upstream model alias & node default driverContext resolution (`OCV5-749`, R12).
  */
-import { loadBoxBridgeMod } from '@openclaude/gateway'
+import { readBoxBridgeMod, type BoxBridgeMod } from '@openclaude/gateway/box-bridge'
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
 
 export interface DefaultDriverContextForNodeInput {
@@ -62,9 +62,12 @@ export function resolveProbedUpstreamModel(
   return null
 }
 
-export function buildBridgeFilesForDriver(driverId: string): Record<string, string> | undefined {
+export async function buildBridgeFilesForDriver(driverId: string): Promise<Record<string, string> | undefined> {
   if (driverId !== 'cc') return undefined
-  const mod = loadBoxBridgeMod()
+  return bridgeFilesForBundle(await readBoxBridgeMod())
+}
+
+function bridgeFilesForBundle(mod: BoxBridgeMod): Record<string, string> {
   const bridgeFiles: Record<string, string> = {
     'host.py': Buffer.from(mod.hostPy, 'utf8').toString('base64'),
   }
@@ -74,8 +77,26 @@ export function buildBridgeFilesForDriver(driverId: string): Record<string, stri
   return bridgeFiles
 }
 
-export function buildDefaultDriverContextForNode(
+export async function buildDefaultDriverContextForNode(
   input: DefaultDriverContextForNodeInput,
+): Promise<Record<string, unknown>> {
+  const build = await prepareNodeContext(input)
+  return build(input.cliVersion)
+}
+
+/**
+ * A probe, its policy sample and its recorded driver context must describe
+ * the same bridge, even if the assets change during the external call.
+ * Bind one immutable-by-ownership bundle to this probe (not a global cache).
+ */
+export async function prepareNodeContext(input: DefaultDriverContextForNodeInput) {
+  const bundle = input.driverId === 'cc' ? await readBoxBridgeMod() : undefined
+  return (cliVersion?: string | null) => renderNodeContext({ ...input, cliVersion }, bundle)
+}
+
+function renderNodeContext(
+  input: DefaultDriverContextForNodeInput,
+  bundle: BoxBridgeMod | undefined,
 ): Record<string, unknown> {
   const home = input.sshUser === 'root' ? '/root' : `/home/${input.sshUser}`
   const mcpClientPath = `/opt/openclaude/remote-driver/${input.controllerSha256}/core/mcp_client.py`
@@ -84,13 +105,14 @@ export function buildDefaultDriverContextForNode(
       typeof input.cliVersion === 'string' && input.cliVersion.trim().length > 0
         ? input.cliVersion.trim()
         : '2.1.316'
-    const bridgeFiles = input.includeBridgeFiles ? buildBridgeFilesForDriver('cc') : undefined
+    if (!bundle) throw new Error('BOX_INTERACTIVE_MOD_MISSING')
+    const bridgeFiles = input.includeBridgeFiles ? bridgeFilesForBundle(bundle) : undefined
     return {
       mcpClientPath,
       cliPath: `${home}/.oc-remote-cc/claude-${cliVer}`,
       accountHome: home,
       profileName: input.profileName,
-      bridgeSha256: loadBoxBridgeMod().sha256,
+      bridgeSha256: bundle.sha256,
       ...(bridgeFiles ? { bridgeFiles } : {}),
     }
   }

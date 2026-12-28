@@ -86,3 +86,8 @@ export function boxGptWebContainerEnv(
   return `${BOX_GPT_WEB_CONTAINER_ALLOWED_ENV}=${isBoxGptWebAllowedUser(uid, env) ? "1" : "0"}`;
 }
 
+/** Only Cursor grants require explicit pool membership. Other
+ * engines never consult the pool. */
+export function cursorGrantAllowed(engine: string | undefined | null, uid: number | string | bigint): boolean {
+  return engine !== "cursor" || isCursorCredentialMember(uid);
+}

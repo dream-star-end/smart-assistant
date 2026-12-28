@@ -50,6 +50,7 @@ import {
   claimDelegateAntigravityMint,
   expireAntigravityRelayRoute,
   expireAntigravityRelayRouteForRequest,
+  mintAntigravityRelayRoute,
   persistDelegateAntigravityRouteToken,
   releaseDelegateAntigravityMintClaim,
   resolveAntigravityRelayRoute,
@@ -391,7 +392,7 @@ export function makeDelegateAntigravityRouteHandler(
               strictCapacity: true,
               ...(pricingOverride ? { pricingOverride } : {}),
             },
-            { clientSecret: deps.clientSecret },
+            { clientSecret: deps.clientSecret, mintRoute: mintAntigravityRelayRoute },
           )
         } catch (err) {
           await releaseMintClaim()

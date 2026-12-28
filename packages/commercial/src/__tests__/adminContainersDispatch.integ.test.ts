@@ -20,6 +20,11 @@
  *   - admin_audit 写入(best-effort,失败不阻塞;另有 audit.ts 单测)
  */
 
+import {
+  adminRestartContainer,
+  adminStopContainer,
+  adminRemoveContainer,
+} from "../agent-sandbox/adminContainerOperations.js";
 import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import type Docker from "dockerode";
@@ -27,9 +32,6 @@ import { createPool, closePool, setPoolOverride, resetPool, getPool } from "../d
 import { query } from "../db/queries.js";
 import { runMigrations } from "../db/migrate.js";
 import {
-  adminRestartContainer,
-  adminStopContainer,
-  adminRemoveContainer,
   ContainerNotFoundError,
   V3ContainerBusyError,
   V3SupervisorMissingError,

@@ -33,7 +33,7 @@ import {
   adminPatchAccount,
   adminDeleteAccount,
   adminResetCooldown,
-} from "../admin/accounts.js";
+} from "../admin/application/accounts.js";
 import {
   AccountHealthTracker,
   InMemoryHealthRedis,

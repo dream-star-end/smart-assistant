@@ -23,7 +23,7 @@ import { isDelegateInflightSurfaceEffective } from './gatewayRuntimeSettings.js'
 
 type SessionActive = (id: string, userId: string) => Promise<boolean>
 
-interface DelegateReaders {
+export interface DelegateReaders {
   delegateJobs(): DelegateJobStore | undefined
   ensureDelegateInflightSurface(): DelegateInflightSurfaceStore
 }

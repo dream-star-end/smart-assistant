@@ -2,6 +2,7 @@
  * identity, job/category selection, request IDs and per-user budget admission.
  * No model selection, account credentials or billing controls are client inputs.
  */
+import { makeGrokRunner } from '../grok/application.js'
 import { createLimitRegistry } from '@openclaude/kernel'
 import { antigravityCliModelId } from '@openclaude/protocol'
 import { antigravityModelCoolingUntil } from '../account-pool/antigravityModelCooldown.js'
@@ -11,7 +12,6 @@ import {
   type AntigravityDirectorInput,
   GrokRunError,
   type GrokVisionHandlerDeps,
-  makeGrokRunner,
 } from '../grok/visionProxy.js'
 import { canonicalUsageToGrokVisionUsage } from '../http/proxy/antigravityDirectorAdapter.js'
 import type { CanonicalUsage } from '../http/proxy/canonicalIr/index.js'

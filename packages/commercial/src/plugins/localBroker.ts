@@ -13,7 +13,8 @@ import { randomBytes } from 'node:crypto'
 import { timingSafeBufEqual } from '../crypto/digest.js'
 import { Resolver } from 'node:dns/promises'
 import { chmod, chown, lstat, mkdir, realpath, rm } from 'node:fs/promises'
-import { type Server, type Socket, createServer } from 'node:net'
+import type { Server, Socket } from 'node:net'
+import { closeServer, createBrokerSocket, listen } from '../transport/pluginSockets.js'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { ConnectorError } from '../types/connectorErrors.js'
@@ -616,7 +617,7 @@ export async function createLocalPluginBroker(args: {
     }
   }
 
-  const server: Server = createServer((socket: Socket) => {
+  const server: Server = createBrokerSocket((socket: Socket) => {
     if (closing || acceptedConnections >= connectionBudget) {
       socket.destroy()
       return
@@ -668,14 +669,7 @@ export async function createLocalPluginBroker(args: {
   })
 
   try {
-    await new Promise<void>((resolveListen, rejectListen) => {
-      const onError = (error: Error) => rejectListen(error)
-      server.once('error', onError)
-      server.listen(hostSocketPath, () => {
-        server.off('error', onError)
-        resolveListen()
-      })
-    })
+    await listen(server, hostSocketPath)
     await chown(hostSocketPath, socketUid, socketGid)
     await chmod(hostSocketPath, 0o600)
     // Keep the invocation directory root-only until the socket itself has its
@@ -741,8 +735,7 @@ export async function createLocalPluginBroker(args: {
     closing = true
     invocationController.abort()
     for (const socket of sockets) socket.destroy()
-    if (server.listening)
-      await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+    if (server.listening) await closeServer(server)
     await Promise.allSettled([...handlers])
     await rm(hostDirectory, { recursive: true, force: true }).catch(() => {})
     throw error

@@ -1,9 +1,3 @@
-import { readFeatureSetting } from '../db/featureSettingRead.js'
-import {
-  LEGACY_AUTO_DREAM_MODEL,
-  resolveAutoDreamModel,
-  resolveLegacyAutoDreamModel,
-} from '../billing/autoDreamModels.js'
 import { query } from '../db/queries.js'
 import {
   AUTO_DREAM_LEGACY_MIN_INTERVAL_HOURS,
@@ -13,7 +7,6 @@ import {
   type AutoDreamFeature,
   type AutoDreamMode,
   normalizeAutoDreamPreferencePatch,
-  registerAutoDreamFeatureResolver,
 } from './autoDreamPreferenceCodec.js'
 
 export {
@@ -25,37 +18,29 @@ export {
 }
 export type { AutoDreamFeature, AutoDreamMode }
 
-async function resolveConfiguredAutoDreamModel() {
-  const setting = await readFeatureSetting('auto_dream_model')
-  let model: Awaited<ReturnType<typeof resolveAutoDreamModel>> = null
-  try {
-    model = await resolveAutoDreamModel(setting.value)
-  } catch {
-    model = null
-  }
-  return { modelId: setting.value, model }
+type UserId = bigint | number | string
+
+/** The runtime supplies the same sources to the UI, the write preflight and
+ * the worker. Only the optimizer reads telemetry or installed plugins. */
+export interface AutoDreamFeatureReads {
+  eligible(userId: UserId): Promise<boolean>
+  model(mode: AutoDreamMode): Promise<{ modelId: string; model: { label: string } | null }>
+  telemetry(userId: UserId): Promise<{ ready: boolean; blockers: string[] }>
 }
 
-export async function resolveAutoDreamModelForMode(mode: AutoDreamMode) {
-  if (mode === 'legacy_memory_v1') {
-    let model: Awaited<ReturnType<typeof resolveLegacyAutoDreamModel>> = null
-    try {
-      model = await resolveLegacyAutoDreamModel()
-    } catch {
-      model = null
-    }
-    return { modelId: LEGACY_AUTO_DREAM_MODEL, model }
-  }
-  return resolveConfiguredAutoDreamModel()
+export interface AutoDreamPolicyReads extends AutoDreamFeatureReads {
+  snapshot(userId: string): ReturnType<typeof import('./preferences.js').getAutoDreamPreferences>
+  installed(userId: number): Promise<ReadonlyArray<{ slug: string; kind: string }>>
 }
 
 async function resolveAutoDreamEntitlement(
+  reads: AutoDreamFeatureReads,
   userId: bigint | number | string,
   mode: AutoDreamMode,
 ) {
   const [eligible, resolved] = await Promise.all([
-    isAutoDreamEligible(userId),
-    resolveAutoDreamModelForMode(mode),
+    reads.eligible(userId),
+    reads.model(mode),
   ])
   return { eligible, modelId: resolved.modelId, model: resolved.model }
 }
@@ -82,14 +67,17 @@ export async function isAutoDreamEligible(userId: bigint | number | string): Pro
 
 // Both the feature projection and the run policy must fail closed when
 // telemetry cannot be read. Legacy mode never invokes this dependency.
-function readOptimizerReadiness(userId: bigint | number | string) {
-  return import('../analytics/telemetryReadiness.js')
-    .then((mod) => mod.evaluateTelemetryReadiness(userId))
-    .catch(() => null)
+async function readOptimizerReadiness(reads: AutoDreamFeatureReads, userId: UserId) {
+  try {
+    return await reads.telemetry(userId)
+  } catch {
+    return null
+  }
 }
 
 /** GET/preferences projection. Catalog failures degrade to available=false. */
-export async function getAutoDreamFeature(
+export async function readAutoDreamFeature(
+  reads: AutoDreamFeatureReads,
   userId: bigint | number | string,
   enabled: boolean,
   optimizerEnabled = false,
@@ -100,9 +88,9 @@ export async function getAutoDreamFeature(
   // `optimizer_v2` ONLY when optimizer is active/requested, and `legacy_memory_v1`
   // otherwise — keeping display and PATCH validation 100% symmetric in both directions.
   const mode: AutoDreamMode = optimizerEnabled ? 'optimizer_v2' : 'legacy_memory_v1'
-  const { eligible, model } = await resolveAutoDreamEntitlement(userId, mode)
+  const { eligible, model } = await resolveAutoDreamEntitlement(reads, userId, mode)
   const available = model !== null
-  const readiness = optimizerEnabled ? await readOptimizerReadiness(userId) : null
+  const readiness = optimizerEnabled ? await readOptimizerReadiness(reads, userId) : null
   return {
     eligible,
     available,
@@ -141,20 +129,19 @@ export type AutoDreamPolicy =
       }
     }
 
-export async function getAutoDreamPolicy(userId: bigint | number | string): Promise<AutoDreamPolicy> {
-  const { getAutoDreamPreferences } = await import('./preferences.js')
-  const snap = await getAutoDreamPreferences(String(userId))
+export async function readAutoDreamPolicy(reads: AutoDreamPolicyReads, userId: UserId): Promise<AutoDreamPolicy> {
+  const snap = await reads.snapshot(String(userId))
   const optimizerEnabled = snap.prefs.auto_optimizer_enabled === true
   const legacyEnabled = snap.prefs.auto_dream_enabled === true
   if (!optimizerEnabled && !legacyEnabled) return { enabled: false }
   if (optimizerEnabled) {
-    const readiness = await readOptimizerReadiness(userId)
+    const readiness = await readOptimizerReadiness(reads, userId)
     if (!readiness?.ready) return { enabled: false }
   }
-  const eligible = await isAutoDreamEligible(userId)
+  const eligible = await reads.eligible(userId)
   if (!eligible) return { enabled: false }
   const mode: AutoDreamMode = optimizerEnabled ? 'optimizer_v2' : 'legacy_memory_v1'
-  const entitlement = await resolveAutoDreamModelForMode(mode)
+  const entitlement = await reads.model(mode)
   if (entitlement.model === null) return { enabled: false }
   let auditContext:
     | {
@@ -163,8 +150,7 @@ export async function getAutoDreamPolicy(userId: bigint | number | string): Prom
       }
     | undefined
   if (optimizerEnabled) {
-    const { listInstalled } = await import('../marketplace/marketplaceDb.js')
-    const installed = await listInstalled(Number(userId))
+    const installed = await reads.installed(Number(userId))
     const { auto_dream_enabled: _legacy, auto_dream_enhanced: _enhanced, auto_optimizer_enabled: _optimizer, ...preferences } =
       snap.prefs
     auditContext = {
@@ -187,5 +173,3 @@ export async function getAutoDreamPolicy(userId: bigint | number | string): Prom
     ...(auditContext ? { auditContext } : {}),
   }
 }
-
-registerAutoDreamFeatureResolver(getAutoDreamFeature)

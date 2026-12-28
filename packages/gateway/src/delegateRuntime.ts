@@ -4,7 +4,7 @@
  */
 export { assistantDelegation } from './delegateAssistantBridge.js'
 import { delegateUsagePolicy } from './engine/engineDelegateCapabilities.js'
-import { delegateDrainSettings, hiddenDelegationLimit } from './settings/sessionPolicy.js'
+import { delegateDrainSettings } from './settings/sessionPolicy.js'
 import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
 import { nativeRuns } from './engine/nativeRuns.js'
 import { readFileSync } from 'node:fs'
@@ -18,7 +18,8 @@ import {
 } from './cgroupMemoryGuard.js'
 import { notifyAssistantDelegateTerminal } from './assistant/runtime.js'
 import { mintDelegateTrace, registerDelegateTraceWait, cancelDelegateTraceWait } from './delegateTrace.js'
-import { resolveMemberDelegationsPerTurn, runtimeConfigClient } from './runtimeConfigClient.js'
+import { resolveMemberDelegationsPerTurn } from './runtimeConfigClient.js'
+import { resolveHiddenDelegationsPerTurn } from './delegateCapacity.js'
 import { listSessionBgCommands } from './sessionBgCommands.js'
 import { TaskboardCancelledError, taskboardRunControls } from './taskboard/runControl.js'
 import { readTaskboardDelegateBody, TaskboardBodyTimeoutError } from './taskboard/delegateBody.js'
@@ -26,7 +27,6 @@ import { DELEGATE_CONTEXT_HEADER, verifyDelegateContextToken } from './delegateC
 import { handoffDelegateWait } from './delegateWaitHandoff.js'
 import type { AgentSession } from './sessionTypes.js'
 import { parseVerificationVerdict } from './session/sessionUtils.js'
-import { backfillCronOccurrenceDelegateJobs } from './cron.js'
 import { isSendToAgentCallbackComplete } from './sendToAgentCallback.js'
 import {
   makeDelegateProgressBlock, makeDelegateUsageProgressBlock, makeDelegateBlockPassthrough,
@@ -54,7 +54,7 @@ import {
 } from './delegateModel.js'
 import { acquireDelegateGrokRoute, delegateGrokMintModelId, shouldMintDelegateGrokRoute } from './delegateGrokRoute.js'
 import { acquireDelegateAntigravityRoute } from './delegateAntigravityRoute.js'
-import { acquireDelegateRemoteLane } from './delegateRemoteLane.js'
+import { acquireDelegateRemoteLane } from './remotePool/workerLaneLease.js'
 import { parseAdvisorAdmitRoute } from './advisorCodexRoute.js'
 import {
   defaultDelegateEngineBilling, mapDelegateEngineBillingError,
@@ -65,7 +65,6 @@ import { isEngineLocalTurnExempt } from './modelAuthority.js'
 import { resolveLocalExecutionIfEnforced, localExecutionOverride } from './localExecution.js'
 import {
   DELEGATE_DEFAULT_PREFERRED_MODELS, DELEGATE_GROK_FALLBACK_MODEL, DELEGATE_QUEUE_MAX_WAITERS,
-  MAX_HIDDEN_DELEGATIONS_PER_TURN,
   PerTurnDelegationGuard, resolveDelegateParentClientSessionId, type RunDelegateInput,
 } from './delegatePolicy.js'
 import { parseDelegateQueueWaitMs } from './delegateCapacityRuntime.js'
@@ -141,18 +140,12 @@ function parseNonNegativeMs(name: string, fallback: number): number {
 
 export { resolveMemberDelegationsPerTurn }
 
-function resolveHiddenDelegationsPerTurn(): number {
-  const hot = runtimeConfigClient.getRuntimeValue('OPENCLAUDE_HIDDEN_DELEGATIONS_PER_TURN')
-  if (typeof hot === 'number' && Number.isFinite(hot) && hot >= 1) return Math.floor(hot)
-  if (typeof hot === 'string' && hot.trim() !== '') {
-    const parsedHot = Number(hot.trim())
-    if (Number.isFinite(parsedHot) && parsedHot >= 1) return Math.floor(parsedHot)
-  }
-  const raw = Number(hiddenDelegationLimit())
-  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : MAX_HIDDEN_DELEGATIONS_PER_TURN
-}
-
 const DELEGATE_CARD_DROPPED_MISSING_OWNER_MSG = 'delegate card dropped: missing frozen owner locator'
+
+export const advisorAdmissionDefaults = Object.freeze({
+  billing: defaultDelegateEngineBilling,
+  acquireAntigravity: acquireDelegateAntigravityRoute,
+})
 
 const DELEGATE_RUNTIME_DEPS: DelegateRuntimeDeps = {
   DELEGATE_CONTEXT_HEADER, DELEGATE_GOAL_REQUIRED_ERROR, DELEGATE_RESUME_OCCUPIED_MESSAGE,
@@ -199,7 +192,10 @@ export function _hasValidDelegateContext(this: DelegateRuntimeHost, req: Incomin
   return typeof token === 'string' && verifyDelegateContextToken(token) !== null
 }
 
-export function _ensureDelegateJobStore(this: DelegateRuntimeHost): DelegateJobStore {
+export function _ensureDelegateJobStore(
+  this: DelegateRuntimeHost,
+  restoreOccurrenceLinks: (store: DelegateJobStore, log: DelegateRuntimeHost['log']) => void,
+): DelegateJobStore {
   if (this._delegateJobs) return this._delegateJobs
   const durableOn = isDelegateDurableEffective()
   const durable = durableOn ? openDelegateDurableDb(this._delegateDurablePath) : undefined
@@ -226,8 +222,7 @@ export function _ensureDelegateJobStore(this: DelegateRuntimeHost): DelegateJobS
     })
     if (summary.scanned > 0) this.log.info('delegate durable reconcile', summary)
     restoreResumeOccupancyFromJobs(resume, store)
-    const filled = backfillCronOccurrenceDelegateJobs(store)
-    if (filled > 0) this.log.info('cron occurrence delegateJobId backfill', { filled })
+    restoreOccurrenceLinks(store, this.log)
     this._armDelegateReconcileFollowup(store, queueWaitMs)
     this._armDelegateReaper(store)
     this._delegateReconcileReady = true

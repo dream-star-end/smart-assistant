@@ -11,7 +11,7 @@ import { isPluginAvailable } from './catalogPolicy.js'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { type PluginManifest, formatPluginManifestErrors, parsePluginManifest } from '@openclaude/protocol'
-import { DEFAULT_V3_CCB_BASELINE_DIR, V3_CCB_BASELINE_SKILL_NAMES } from '../agent-sandbox/v3supervisor.js'
+import { DEFAULT_V3_CCB_BASELINE_DIR, V3_CCB_BASELINE_SKILL_NAMES } from '../platformDefaults.js'
 import { defaultOffPlugins, disabledPluginSet } from './enablement.js'
 
 /** defaultEnabled = false：默认关闭（env OC_PLUGINS_DEFAULT_OFF），用户打开时插件页要同时写 enabled_plugins。 */

@@ -1,4 +1,4 @@
-import { isBilledDelegateMasterAdmittedEngine } from './engine/engineDelegateCapabilities.js'
+import { isBilledDelegateMasterAdmittedEngine, requiresDelegateRouteProof } from './engine/engineDelegateCapabilities.js'
 import { masterRequestSettings } from './settings/containerRuntime.js'
 import { createHash } from 'node:crypto'
 import { freezeGrokExecutionDescriptor, type GrokExecutionDescriptor } from '@openclaude/protocol'
@@ -346,7 +346,7 @@ export function createDelegateEngineBillingClient(args?: {
       ) {
         throw new Error('DELEGATE_ENGINE_BILLING_ADMISSION_INVALID')
       }
-      const grokExecutionDescriptor = input.engine === 'grok'
+      const grokExecutionDescriptor = requiresDelegateRouteProof(input.engine)
         ? freezeGrokExecutionDescriptor(result.grokExecutionDescriptor as GrokExecutionDescriptor, {
             canonicalModel: input.model, billingRequestId: result.requestId,
             engineSessionId: result.engineSessionId,

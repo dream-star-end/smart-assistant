@@ -34,7 +34,7 @@ function sleep(ms: number): Promise<void> {
 
 function inVitest(): boolean {
   try {
-    return typeof process !== "undefined" && Boolean(process.env?.VITEST);
+    return Boolean(import.meta.env?.VITEST);
   } catch {
     return false;
   }

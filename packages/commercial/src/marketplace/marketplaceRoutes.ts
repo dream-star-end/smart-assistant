@@ -6,7 +6,7 @@ import { marketplaceArtifactCompatibility } from '@openclaude/protocol'
 import { marketplaceArtifactHash, skillContentHash } from '@openclaude/storage'
 import { ConnectorSpecError } from '../plugins/contracts/verification.js'
 
-import { writeAdminAuditBestEffort } from '../admin/audit.js'
+import { writeAdminAuditBestEffort } from '../admin/auditWrite.js'
 import { admitRequest } from '../auth/userAdmission.js'
 import { isSignalTrafficFilter, signalTrafficFilterValue } from '../types/signalTraffic.js'
 import { query } from '../db/queries.js'

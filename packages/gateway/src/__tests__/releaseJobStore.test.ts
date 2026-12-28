@@ -8,6 +8,7 @@ import {
   isReleaseJobId,
   parseReleaseJobOutput,
   publicReleaseJob,
+  readPublicReleaseJob,
   readReleaseJob,
   RELEASE_JOB_TRANSITIONS,
 } from '../releaseJobStore.js'
@@ -73,6 +74,10 @@ test('readReleaseJob refuses path traversal and projects a public card snapshot'
     mkdirSync(dir, { recursive: true })
     writeFileSync(path.join(dir, `${sample.id}.json`), JSON.stringify(sample))
     assert.equal(readReleaseJob(dir, '../secret'), null)
+    assert.equal(readPublicReleaseJob('../secret', dir), null)
+    const projection = readPublicReleaseJob(sample.id, dir)
+    assert.equal(projection?.id, sample.id)
+    assert.ok(projection && !('deployArgs' in projection) && !('owner' in projection) && !('supervisorPid' in projection))
     const job = readReleaseJob(dir, sample.id)
     assert.equal(job?.queueId, sample.queueId)
     const pub = publicReleaseJob(job!, Date.parse('2026-08-16T01:04:03Z'))

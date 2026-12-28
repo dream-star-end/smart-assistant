@@ -22,12 +22,7 @@ import { cancelIdlePreExpiry } from './engine/boxContextBudget.js'
 import { cc5SessionBackend, assertFreshCc5Session } from './engine/remoteSessionScope.js'
 import { buildModeTitle, withBuildModeWorkflow } from './inbound/appDevelopmentMode.js'
 import { getSystemHelpRelay, isSystemHelpBrokerEngineSupported } from './contracts/systemHelpBinding.js'
-import {
-  refreshRunnerPromptPrivacy,
-  assertRunnerPromptPrivacyStopped,
-  clearRunnerPromptPrivacy,
-  type PromptPrivacyRunner,
-} from './promptPrivacyRuntime.js'
+import type { PromptPrivacyRunner } from './promptPrivacyRuntime.js'
 import {
   resolveRuntimeExecutionAgent,
   IdentityAssetsError,
@@ -36,6 +31,7 @@ import {
   MemoryDir,
   type MemoryTurnPolicyDecision,
   classifyMemoryTurnPolicy,
+  memoryTurnPolicyRecords,
   inheritMemoryTurnPolicy,
   readMemoryTurnPolicy,
   paths,
@@ -56,11 +52,11 @@ import { pickIdleTimeoutMs } from './engine/engineIdleTimeouts.js'
 import { isCommercialManagedRuntime } from './v3MasterSink.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
-import { startMemoryTurnPolicyLease } from './memoryTurnPolicyLease.js'
+import { acquireMemoryTurnLease } from './contracts/turnPolicyLease.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { memoryControls } from './contracts/featurePorts.js'
-import { contextAuthorities, type ContextTurnHandle } from './contextAuthority.js'
+import type { ContextTurnHandle } from './contextAuthority.js'
 import { parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { log } from './sessionManagerLog.js'
 import { LogicalTurnInterruptError, type PreInjectHistoryGuard } from './sessionTurnCancel.js'
@@ -142,40 +138,22 @@ import {
   type ExternalTurnDeps,
 } from './session/externalTurn.js'
 
-export interface SessionSubmitHost {
+export interface SessionSubmitHost extends Pick<SessionManager,
+  | '_ccbJsonlExists' | '_costImpreciseFor' | '_cursorWorkspacePath'
+  | '_cursorWorkspacePathForSession' | '_forgetResumeEntry' | '_getOrCreateExclusive'
+  | '_getRepoSnapshot' | '_lastCostFor' | '_markResumeRejected' | '_ownsPromptQueueExecutionFence'
+  | '_promptQueueDispatchFences' | '_promptQueueExecutionKeys' | '_promptQueueExecutions'
+  | '_pushResumeHistory' | '_releaseGrokResumeHead' | '_resolveDurableResumeId' | '_resumeIdFor'
+  | '_resumeMap' | '_resumeMapCostImprecise' | '_resumeMapHistory'
+  | '_resumeHeadPromotedFromHistory' | '_resumeMapLastCost' | '_resumeMapProvider'
+  | '_resumeMapTimestamps' | '_resumeRejectedIds' | '_saveResumeMap' | '_sessionIdToKey'
+  | '_trackPersistence' | 'applyIdleResetIfRequested' | 'finishIdleUnderLock'
+  | 'runOneTurnWithRetry' | 'scheduleIdleDrain'
+> {
   _resolveDefaultWorkspaceCwd: SessionManager['_resolveDefaultWorkspaceCwd']
   _resolveExecutionModel: SessionManager['_resolveExecutionModel']
-  _ccbJsonlExists: SessionManager['_ccbJsonlExists']
-  _costImpreciseFor: SessionManager['_costImpreciseFor']
-  _cursorWorkspacePath: SessionManager['_cursorWorkspacePath']
-  _cursorWorkspacePathForSession: SessionManager['_cursorWorkspacePathForSession']
   _enterSessionCreateGate: SessionManager['_enterSessionCreateGate']
-  _forgetResumeEntry: SessionManager['_forgetResumeEntry']
-  _getOrCreateExclusive: SessionManager['_getOrCreateExclusive']
-  _getRepoSnapshot: SessionManager['_getRepoSnapshot']
-  _lastCostFor: SessionManager['_lastCostFor']
-  _markResumeRejected: SessionManager['_markResumeRejected']
-  _ownsPromptQueueExecutionFence: SessionManager['_ownsPromptQueueExecutionFence']
-  _promptQueueDispatchFences: SessionManager['_promptQueueDispatchFences']
-  _promptQueueExecutionKeys: SessionManager['_promptQueueExecutionKeys']
-  _promptQueueExecutions: SessionManager['_promptQueueExecutions']
-  _pushResumeHistory: SessionManager['_pushResumeHistory']
-  _releaseGrokResumeHead: SessionManager['_releaseGrokResumeHead']
-  _resolveDurableResumeId: SessionManager['_resolveDurableResumeId']
-  _resumeIdFor: SessionManager['_resumeIdFor']
-  _resumeMap: SessionManager['_resumeMap']
-  _resumeMapCostImprecise: SessionManager['_resumeMapCostImprecise']
-  _resumeMapHistory: SessionManager['_resumeMapHistory']
-  _resumeHeadPromotedFromHistory: SessionManager['_resumeHeadPromotedFromHistory']
-  _resumeMapLastCost: SessionManager['_resumeMapLastCost']
-  _resumeMapProvider: SessionManager['_resumeMapProvider']
-  _resumeMapTimestamps: SessionManager['_resumeMapTimestamps']
-  _resumeRejectedIds: SessionManager['_resumeRejectedIds']
-  _saveResumeMap: SessionManager['_saveResumeMap']
-  _sessionIdToKey: SessionManager['_sessionIdToKey']
   consumePreStartStop?(peerId: string, clientMessageId: string): boolean
-  _trackPersistence: SessionManager['_trackPersistence']
-  applyIdleResetIfRequested: SessionManager['applyIdleResetIfRequested']
   authorityStateRuntime?: SessionManager['authorityStateRuntime']
   capsuleRuntime?: SessionManager['capsuleRuntime']
   getResumeStore?: SessionManager['getResumeStore']
@@ -183,13 +161,10 @@ export interface SessionSubmitHost {
   beginClientTurn: SessionManager['beginClientTurn']
   config: SessionManager['config']
   endClientTurn: SessionManager['endClientTurn']
-  finishIdleUnderLock: SessionManager['finishIdleUnderLock']
   getOrCreate: SessionManager['getOrCreate']
   isRuntimeRecycleDraining: SessionManager['isRuntimeRecycleDraining']
   onCcbTaskNotification: SessionManager['onCcbTaskNotification']
   onCcbTaskNotificationDelivered: SessionManager['onCcbTaskNotificationDelivered']
-  runOneTurnWithRetry: SessionManager['runOneTurnWithRetry']
-  scheduleIdleDrain: SessionManager['scheduleIdleDrain']
   sessions: SessionManager['sessions']
 }
 
@@ -336,6 +311,7 @@ function applyRunnerServiceTier(
 async function restartRunnerIfConfigChanged(args: {
   session: AgentSession
   traceId: string | undefined
+  assertPrivacyStopped: () => void
   flags: {
     effortChanged: boolean
     modelChanged: boolean
@@ -363,7 +339,7 @@ async function restartRunnerIfConfigChanged(args: {
   })
   try {
     await restartRunnerForConfigChange(session.runner)
-    if (flags.privacyChanged) assertRunnerPromptPrivacyStopped(session.runner)
+    if (flags.privacyChanged) args.assertPrivacyStopped()
   } catch (err) {
     if (flags.privacyChanged) {
       throw new Error('助手隐私设置尚未生效，本轮未发送；请稍后重试或新建会话。', { cause: err })
@@ -378,6 +354,15 @@ async function restartRunnerIfConfigChanged(args: {
       ...(traceId ? { traceId } : {}),
     }, err)
   }
+}
+
+function runnerToolsetChange(session: AgentSession, opts: SubmitOpts | undefined) {
+  const runner = session.runner as { setToolsets?: (value: ReturnType<typeof normalizeToolsetListForCompare>) => void; toolsets?: unknown }
+  const set = runner.setToolsets
+  const desired = normalizeToolsetListForCompare(opts?.toolsets)
+  const changed = Object.prototype.hasOwnProperty.call(opts ?? {}, 'toolsets') &&
+    typeof set === 'function' && !sameToolsetsForCompare(runner.toolsets, desired)
+  return { changed, apply: () => set?.call(session.runner, desired) }
 }
 
 async function syncRunnerConfigBeforeTurn(args: {
@@ -402,12 +387,8 @@ async function syncRunnerConfigBeforeTurn(args: {
   const desiredEffort = effortLevel === null ? undefined : effortLevel
   const effortChanged = effortLevel !== undefined && prevEffort !== desiredEffort
   const modelChanged = model !== undefined && prevModel !== model
-  const maybeSetToolsets = (session.runner as any).setToolsets
-  const desiredToolsets = normalizeToolsetListForCompare(opts?.toolsets)
-  const toolsetsChanged =
-    Object.prototype.hasOwnProperty.call(opts ?? {}, 'toolsets') &&
-    typeof maybeSetToolsets === 'function' &&
-    !sameToolsetsForCompare((session.runner as any).toolsets, desiredToolsets)
+  const toolsets = runnerToolsetChange(session, opts)
+  const toolsetsChanged = toolsets.changed
   const iuiChanged = revision.needsUiRestart(desiredIui)
   assertSessionCurrent()
   if (effortChanged) session.runner.setEffortLevel(desiredEffort)
@@ -415,7 +396,7 @@ async function syncRunnerConfigBeforeTurn(args: {
     session.runner.setModel(model)
     session.model = model ?? host.config.defaults.model ?? session.model
   }
-  if (toolsetsChanged) maybeSetToolsets.call(session.runner, desiredToolsets)
+  if (toolsetsChanged) toolsets.apply()
   const serviceTierChanged = applyRunnerServiceTier(session, opts, modelChanged, model)
   const maybeNeedsRestart = (
     session.runner as {
@@ -444,6 +425,7 @@ async function syncRunnerConfigBeforeTurn(args: {
       : effortChanged || modelChanged || toolsetsChanged
   await restartRunnerIfConfigChanged({
     session, traceId,
+    assertPrivacyStopped: revision.assertPrivacyStopped,
     flags: {
       effortChanged: configParamRestartRequired && effortChanged,
       modelChanged: configParamRestartRequired && modelChanged,
@@ -708,13 +690,13 @@ export async function submit(
     const inputs = beginSubmitInputs(this, session, turnUserText, memoryTurnPolicy.allowed, skipEfficiencyNote, (err) => {
       log.debug('efficiency guard prepare failed', { sessionKey: session.sessionKey, err: String(err) })
     })
-    memoryTurnPolicyLease = await startMemoryTurnPolicyLease({
+    memoryTurnPolicyLease = await acquireMemoryTurnLease(memoryTurnPolicyRecords, {
       sessionKey: session.sessionKey, decision: memoryTurnPolicy, logicalTurnAbort,
       interrupt: () => session.runner.interrupt(),
       onRefreshFailure: (err) => log.error('memory turn policy refresh failed; interrupting turn', { sessionKey: session.sessionKey, reason: memoryTurnPolicy?.reason, err: String(err) }),
     })
+    const { contextAuthorities } = inputs
     contextTurn = contextAuthorities.beginTurn({
-      sessionId: session.sessionKey, agentId: session.agentId, chatProjectId: session.turnChatProjectId ?? null,
       memoryPolicy: memoryTurnPolicy, promptPrivacyFingerprint: (privacyRunner as PromptPrivacyRunner).promptPolicyFingerprint, identity: admission.context,
     })
     logicalTurnAbort.signal.addEventListener('abort', () => contextTurn?.rotate(), { once: true })
@@ -724,7 +706,7 @@ export async function submit(
     const contextPrepDeps = inputs.context({ buildModeTitle, withBuildModeWorkflow })
     // Overlap optional local recall with normal payload preparation. The
     // submit lock owns this scope, including overflow retries and aborts.
-    const authority = contextAuthorities.mintTurn(session.sessionKey)?.authority
+    const authority = contextAuthorities.mintTurn()
     const current = () => !!authority && !authority.revoked && !logicalTurnAbort.signal.aborted &&
       authority.expiresAt > Date.now() && !!promptScope?.current()
     let provided = 0
@@ -1370,7 +1352,7 @@ export async function finishIdleUnderLock(
   mode: 'after_turn' | 'pre_expiry' = 'after_turn',
 ): Promise<'deferred' | void> {
   return finishIdleUnderLockFlow(
-    buildBoxIdleDeps({ refreshRunnerPromptPrivacy, clearRunnerPromptPrivacy }),
+    buildBoxIdleDeps(),
     session, source, recoveryDir, mode,
   )
 }

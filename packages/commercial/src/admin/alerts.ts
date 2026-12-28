@@ -23,15 +23,12 @@
 import { postLegacyTelegramAlert } from "../transport/alertDelivery.js";
 import { telegramAlertSettings } from "../configRegistry/integrationSettings.js";
 import { snapshotForAlerts, type CollectDeps } from "./metrics.js";
-import { runRulesOnce, type RunRulesResult } from "./alertRules.js";
+import type { RunRulesResult } from "./alertRules.js";
 import {
   startIlinkAlertWorker,
   type IlinkWorkerHandle,
 } from "./ilinkAlertWorker.js";
-import {
-  startComputeHostDiskMonitor,
-  type DiskMonitorHandle,
-} from "../compute-pool/computeHostsDiskMonitor.js";
+import type { DiskMonitorHandle } from "../compute-pool/computeHostsDiskMonitor.js";
 
 // ─── 遗留类型(保留供旧测试 + snapshotForAlerts 消费)────────────────────
 
@@ -163,7 +160,10 @@ export { snapshotForAlerts };
 
 // ─── scheduler(T-63 新实现)──────────────────────────────────────────
 
-export function startAlertScheduler(opts: AlertSchedulerOptions = {}): AlertScheduler {
+export function createAlertScheduler(
+  opts: AlertSchedulerOptions,
+  services: { runRulesOnce(): Promise<RunRulesResult>; startDiskMonitor(): DiskMonitorHandle },
+): AlertScheduler {
   const interval = Math.max(1000, opts.intervalMs ?? 60_000);
   const onError = opts.onError ?? defaultOnError;
   let stopped = false;
@@ -171,7 +171,7 @@ export function startAlertScheduler(opts: AlertSchedulerOptions = {}): AlertSche
 
   async function runOneTick(): Promise<RunRulesResult> {
     try {
-      return await runRulesOnce();
+      return await services.runRulesOnce();
     } catch (err) {
       onError("runRulesOnce", err);
       return { evaluated: [], firings: [], resolutions: [], errors: [{ rule_id: "__top__", err: String(err) }] };
@@ -206,7 +206,7 @@ export function startAlertScheduler(opts: AlertSchedulerOptions = {}): AlertSche
   // compute_host 磁盘监控(5min 独立 interval,生产必开;测试可关)
   let diskMonitor: DiskMonitorHandle | null = null;
   if (!opts.disableDiskMonitor) {
-    diskMonitor = startComputeHostDiskMonitor({});
+    diskMonitor = services.startDiskMonitor();
   }
 
   return {

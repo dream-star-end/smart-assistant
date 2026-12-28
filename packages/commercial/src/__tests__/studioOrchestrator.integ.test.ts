@@ -16,6 +16,7 @@
  *      charge booked; the reconciler skips a provider that cannot read its ledger; a bible entry no
  *      provider can make hands the project to the user; GC keeps a take whose image an asset uses.
  */
+import { makeGrokRunner } from '../grok/application.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
@@ -28,7 +29,7 @@ import { runMigrations } from '../db/migrate.js'
 import { query, tx } from '../db/queries.js'
 import { InMemoryPreCheckRedis } from '../billing/preCheck.js'
 import { PricingCache } from '../billing/pricing.js'
-import { makeGrokRunner } from '../grok/visionProxy.js'
+
 import { PUBLIC_VISION_AUTHZ, grokVisionSnapshot, grokVisionUpstreamPayload } from './helpers/grokVisionFixtures.js'
 import { StudioBlobStore } from '../media-studio/blobs.js'
 import { runStudioGc } from '../media-studio/gc.js'

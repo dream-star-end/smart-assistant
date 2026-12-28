@@ -776,6 +776,7 @@ test('§3.1.1 external ProposalKeyring fails closed on runtime startup when PG a
       assert.throws(
         () =>
           openSystemActionsRuntime({
+            makeBrowserHandler: makeSystemActionsBrowserHandler,
             stateParent: dir,
             registry: new SystemOperationRegistry([]),
             jwtSecret: 'synthetic-pr4-jwt-secret',
@@ -796,6 +797,7 @@ test('§3.1.1 external ProposalKeyring fails closed on runtime startup when PG a
     assert.throws(
       () =>
         openSystemActionsRuntime({
+          makeBrowserHandler: makeSystemActionsBrowserHandler,
           stateParent: badDir,
           registry: new SystemOperationRegistry([]),
           jwtSecret: 'synthetic-pr4-jwt-secret',

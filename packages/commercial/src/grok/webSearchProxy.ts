@@ -11,7 +11,6 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extractGrokResults, requestGrokSearch, type OrganicHit, type SearchRequest } from "../providers/searchTransport.js";
 import { z } from "zod";
 
-import { getFreshGrokAccessToken } from "../account-pool/grokOAuth.js";
 import {
   ContainerIdentityError,
   makeContainerRequestVerifier,
@@ -98,10 +97,10 @@ export function __resetGrokWebSearchRateState(): void {
   rateState.clear();
 }
 
-export function makeGrokWebSearchHandler(deps: GrokWebSearchHandlerDeps): GrokWebSearchHandler {
+export function makeGrokWebSearchHandler(deps: GrokWebSearchHandlerDeps & Required<Pick<GrokWebSearchHandlerDeps, "freshToken">>): GrokWebSearchHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: "grokWebSearchProxy" });
   const pickAccountId = deps.pickAccountId ?? pickGrokAccountId;
-  const freshToken = deps.freshToken ?? ((id: bigint) => getFreshGrokAccessToken(id));
+  const { freshToken } = deps;
   const requestFn = deps.requestFn ?? undefined;
   const recordStatus = deps.recordStatus ??
     ((id: bigint, status: number) => recordGrokAccountStatus("search", id, status));

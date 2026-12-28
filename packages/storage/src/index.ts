@@ -25,7 +25,7 @@ export { MEMDIR_INDEX_MARKER, MEMORY_FILE_RE, MEMORY_HARD_LIMIT_BYTES, MEMORY_SO
 export type { CompactMemoryIndexOptions, CompactMemoryIndexResult, CoreMemoryPaths, ExclusiveMemoryLockOptions, MemoryAceDeltaInput, MemoryAutoAddResult, MemoryBatchDelete, MemoryBatchResult, MemoryBatchUpsert, MemoryFileMeta, MemorySharedBarrierOptions, MemoryType, MemoryWriteOptions, RemoveIfVersionResult, WriteResult } from './memoryDir.js'
 export { computeMemoryAceRankDelta, computeMemoryAceScoreMultiplier, hasNonDefaultMemoryAceMeta, parseMemoryAceMeta, upsertMemoryFrontmatterFields } from './memoryFrontmatter.js'
 export type { MemoryAceMeta, MemoryAceStatus } from './memoryFrontmatter.js'
-export { CURSOR_EPHEMERAL_HOME_RE, DEFAULT_MEMORY_SEARCH_POLICY, MANAGED_AGENT_OPENCLAUDE_HOME, MEMORY_TURN_POLICY_REFRESH_MS, MEMORY_TURN_POLICY_TTL_MS, classifyMemoryTurnPolicy, clearMemoryTurnPolicy, inheritMemoryTurnPolicy, isManagedAgentRuntime, readMemoryTurnPolicy, resolveMemoryTurnPolicyRoot, writeMemoryTurnPolicy } from './memoryTurnPolicy.js'
+export { CURSOR_EPHEMERAL_HOME_RE, DEFAULT_MEMORY_SEARCH_POLICY, MANAGED_AGENT_OPENCLAUDE_HOME, MEMORY_TURN_POLICY_REFRESH_MS, MEMORY_TURN_POLICY_TTL_MS, classifyMemoryTurnPolicy, clearMemoryTurnPolicy, inheritMemoryTurnPolicy, isManagedAgentRuntime, readMemoryTurnPolicy, resolveMemoryTurnPolicyRoot, writeMemoryTurnPolicy, memoryTurnPolicyRecords } from './memoryTurnPolicy.js'
 export type { MemoryTurnPolicyDecision, MemoryTurnPolicyReason } from './memoryTurnPolicy.js'
 export { profileSnapshot, readUserProfile, writeUserProfile, writeUserProfileAt } from './userProfile.js'
 export type { UserProfileSnapshot } from './userProfile.js'

@@ -14,11 +14,7 @@
  * 只在**行语义实际变化**时 bump(per Codex amendment),避免重复 PUT 同值刷版本号。
  */
 
-import {
-  classifyClientSessions,
-  type ClientSessionLifecycle,
-  type ClientSessionLifecycleRef,
-} from '@openclaude/storage'
+import type { ClientSessionLifecycle, ClientSessionLifecycleRef } from '@openclaude/storage'
 import type { Pool } from 'pg'
 
 export type GithubSelectionStatus = 'pending' | 'cloning' | 'ready' | 'failed' | 'cleared'
@@ -354,10 +350,8 @@ export interface GithubWorkspaceSweeperHandle {
  * error_message is always erased; only stable error_code stays. */
 export function startGithubWorkspaceSweeper(
   pool: Pool,
+  classify: (refs: readonly ClientSessionLifecycleRef[]) => Promise<ClientSessionLifecycle[]>,
   intervalMs = 5 * 60_000,
-  classify: (
-    refs: readonly ClientSessionLifecycleRef[],
-  ) => Promise<ClientSessionLifecycle[]> = classifyClientSessions,
 ): GithubWorkspaceSweeperHandle {
   let stopped = false
   let cursor: { updatedAt: Date; userId: string; sessionId: string } | null = null

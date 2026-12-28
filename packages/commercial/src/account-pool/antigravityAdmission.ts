@@ -1,5 +1,5 @@
-import {
-  type AntigravityRelayPricingOverride,
+import type {
+  AntigravityRelayPricingOverride,
   mintAntigravityRelayRoute,
 } from '../billing/antigravityRouteContext.js'
 /**
@@ -98,6 +98,15 @@ export function describeAntigravityAdmissionError(err: unknown): Record<string, 
   }
 }
 
+type AntigravityAdmissionPorts = {
+  clientSecret: string
+  pick?: typeof pickAntigravityAccount
+  modelCoolingUntil?: typeof antigravityModelCoolingUntil
+  mintLimited?: typeof mintAntigravityLimitedToken
+  /** Bound by the bridge/delegate composition root, never taken from the request. */
+  mintRoute: typeof mintAntigravityRelayRoute
+}
+
 export async function admitAntigravityTurn(
   args: {
     containerId: number
@@ -113,13 +122,7 @@ export async function admitAntigravityTurn(
     /** Delegate admission: hard per-minute limit; only commercial also hard-limits concurrent turns. */
     strictCapacity?: boolean
   },
-  deps: {
-    clientSecret: string
-    pick?: typeof pickAntigravityAccount
-    modelCoolingUntil?: typeof antigravityModelCoolingUntil
-    mintLimited?: typeof mintAntigravityLimitedToken
-    mintRoute?: typeof mintAntigravityRelayRoute
-  },
+  deps: AntigravityAdmissionPorts,
 ): Promise<AntigravityRouteGrant> {
   if (!deps.clientSecret) throw new AntigravityAdmissionError('ANTIGRAVITY_NOT_CONFIGURED')
   let cooled = false
@@ -199,7 +202,8 @@ export async function admitAntigravityTurn(
   }
   let route: Awaited<ReturnType<typeof mintAntigravityRelayRoute>>
   try {
-    route = await (deps.mintRoute ?? mintAntigravityRelayRoute)({
+    const { mintRoute } = deps
+    route = await mintRoute({
       containerId: args.containerId,
       userId: args.userId,
       requestId: args.requestId,

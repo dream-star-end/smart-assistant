@@ -1,8 +1,8 @@
 /** First-party browser surface. Container relay never receives these handlers or credentials. */
+import type { SystemActionBrowserBinding } from './runtime.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { SystemActionError } from '@openclaude/storage'
-import type { QueryRunner } from '../db/queries.js'
 import { admitRequest } from '../middleware/requestAdmission.js'
 import { HttpError, sendJson } from '../http/util.js'
 import {
@@ -15,7 +15,6 @@ import { issueNativeReauthChallenge, type ReauthOperation } from '../auth/native
 import { readSystemActionBody } from './httpLifetime.js'
 import { SystemOperationRejected, type SystemOperationRejectedCode } from './operations.js'
 import { ProposalKeyringError } from './proposalKeyring.js'
-import type { SystemActionsService } from './service.js'
 
 const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 const readPath = new RegExp(`^/api/me/system-actions/(${UUID})(/result)?$`)
@@ -56,14 +55,7 @@ function mapRejectedOperationToHttp(code: SystemOperationRejectedCode): { status
   }
 }
 
-export interface SystemActionsBrowserHttpDeps {
-  service: SystemActionsService
-  jwtSecret: string | Uint8Array
-  firstPartyOrigin: string | null
-  /** Provided exclusively by the personal master. Has no request input. */
-  personalConfirmationOrigin?: () => Promise<string | null>
-  runner: QueryRunner
-}
+export type SystemActionsBrowserHttpDeps = SystemActionBrowserBinding
 
 async function browserPrincipal(req: IncomingMessage, deps: SystemActionsBrowserHttpDeps) {
   const origin = deps.firstPartyOrigin

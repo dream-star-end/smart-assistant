@@ -8,7 +8,7 @@
  */
 
 import { rootLogger } from "../logging/logger.js";
-import { getDesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
+import { requestAttachedDesktop } from "../desktop/tunnelAccess.js";
 import type { ContainerTransport } from "./inboundDispatcher.js";
 
 export function makeDesktopContainerTransport(): ContainerTransport {
@@ -22,7 +22,7 @@ export function makeDesktopContainerTransport(): ContainerTransport {
       if (!Number.isInteger(containerId) || containerId <= 0) {
         throw new Error("desktop transport requires endpoint.containerId");
       }
-      const res = await getDesktopTunnelRegistry().http(
+      const res = await requestAttachedDesktop(
         containerId,
         method,
         path,

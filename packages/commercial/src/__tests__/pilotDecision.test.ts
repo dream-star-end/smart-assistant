@@ -1,3 +1,4 @@
+import { makeGrokRunner } from '../grok/application.js'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -10,7 +11,7 @@ import { pilotRoute, decide, pilotRequestId, runPilotModel } from '../http/route
 import { buildPilotPrompt, decision, parseProposal, pilotBounds, type Decision } from '../http/routes/pilotProtocol.js'
 import { HttpError } from '../http/util.js'
 import type { CommercialHttpDeps, RequestContext } from '../http/routes/shared.js'
-import { makeGrokRunner, type GrokRunner } from '../grok/visionProxy.js'
+import type { GrokRunner } from '../grok/visionProxy.js'
 import { CAPABILITY_SCHEMA_VERSION, ModelCatalogSnapshot } from '../billing/modelCatalog.js'
 import { PricingCache } from '../billing/pricing.js'
 import { InMemoryPreCheckRedis } from '../billing/preCheck.js'

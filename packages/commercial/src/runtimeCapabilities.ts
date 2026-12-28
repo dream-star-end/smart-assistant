@@ -35,7 +35,7 @@ import {
   MODEL_AUTHORITY_EGRESS_CAPABILITY,
 } from "@openclaude/protocol";
 
-import { isModelAuthorityEnforced } from "./billing/modelCatalogRuntime.js";
+import { isModelAuthorityEnforced } from "./configRegistry/v3SupervisorEnv.js";
 
 /** master 进程广播的 capability(→ /healthz.runtime.capabilities)。 */
 export const MASTER_CAPABILITIES: readonly string[] = [

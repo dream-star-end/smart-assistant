@@ -519,3 +519,10 @@ export function ccbDesktopHostPin(env: Env = process.env) {
   return typeof token === 'string' && /^oc-lah\.[0-9a-f]{64}$/i.test(token)
     ? { token, origin: env.ANTHROPIC_BASE_URL } : undefined
 }
+
+/** Local compatibility entry only. RemoteToolHost strips NODE_OPTIONS for
+ * injected sources as well. Never use this in place of lane/standby filtering. */
+export function localToolHostInheritance(source: Env = process.env): Env {
+  const { NODE_OPTIONS: _preloads, ...inherited } = source
+  return inherited
+}

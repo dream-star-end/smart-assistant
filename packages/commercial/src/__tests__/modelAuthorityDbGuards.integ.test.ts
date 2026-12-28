@@ -485,14 +485,35 @@ describe("0144 ② catalog 状态机边界", () => {
 
   test("平台运行必需模型不能被禁用或删价(事务最终态 deferred guard)", async (t) => {
     if (skipIfNoPg(t)) return;
-    await assert.rejects(
-      () => query("UPDATE model_pricing SET enabled=false WHERE model_id='glm-5.3'"),
-      /required runtime models must remain active and priced: glm-5\.3/i,
+    // 0315 moved the hidden reviewer off GLM; 20261212003000 replaced
+    // the old default Codex model. Verify the role bindings too: testing
+    // whatever happens to be present could silently accept a lost guard.
+    const expected = [
+      { requirement: "default_codex_engine", model_id: "gpt-6.3-astra" },
+      { requirement: "platform_default_and_hidden_reviewer", model_id: "deepseek-v4-flash" },
+    ];
+    const bindings = await query<{ requirement: string; model_id: string }>(
+      "SELECT requirement, model_id FROM model_runtime_requirements WHERE requirement=ANY($1::text[]) ORDER BY requirement, model_id",
+      [expected.map((row) => row.requirement)],
     );
-    await assert.rejects(
-      () => query("DELETE FROM model_pricing WHERE model_id='gpt-5.6-sol'"),
-      /required runtime models must remain active and priced: gpt-5\.6-sol/i,
-    );
+    assert.deepEqual(bindings.rows, expected);
+    for (const { requirement, model_id } of expected) {
+      const rejectedByGuard = (err: unknown) =>
+        err instanceof Error &&
+        "code" in err && err.code === "23514" &&
+        err.message.startsWith("required runtime models must remain active and priced: ") &&
+        err.message.includes(`${model_id}:${requirement}`);
+      await assert.rejects(
+        () => query("UPDATE model_pricing SET enabled=false WHERE model_id=$1", [model_id]),
+        rejectedByGuard,
+      );
+      await assert.rejects(
+        () => query("DELETE FROM model_pricing WHERE model_id=$1", [model_id]),
+        rejectedByGuard,
+      );
+      const row = await query<{ enabled: boolean }>("SELECT enabled FROM model_pricing WHERE model_id=$1", [model_id]);
+      assert.deepEqual(row.rows, [{ enabled: true }]);
+    }
   });
 });
 

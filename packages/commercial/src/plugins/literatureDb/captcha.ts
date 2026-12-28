@@ -1,4 +1,5 @@
 /** Site login OCR boundary. No model credentials, account data, tools or history. */
+import { type CaptchaProvider, approvedReader, isLocalReader } from '../../providers/literatureReaderPolicy.js'
 import sharp from 'sharp'
 import { LiteratureError, abortable } from './errors.js'
 
@@ -6,7 +7,7 @@ export interface CaptchaImage {
   data: Buffer
   mediaType: 'image/png' | 'image/jpeg'
 }
-export type CaptchaProvider = 'anthropic' | 'google' | 'local-ocr'
+export type { CaptchaProvider } from '../../providers/literatureReaderPolicy.js'
 export interface CaptchaReader {
   provider: CaptchaProvider
   model: string
@@ -62,14 +63,6 @@ export async function normalizeCaptchaImage(input: CaptchaImage): Promise<Captch
     throw new LiteratureError('INVALID_INPUT')
   }
 }
-function approved(reader: CaptchaReader): boolean {
-  if (!reader.usageApproved) return false
-  if (reader.provider === 'local-ocr') return /^ddddocr(?:[-/][A-Za-z0-9.-]+)?$/.test(reader.model)
-  if (reader.provider === 'anthropic')
-    return /^(?:anthropic\/)?claude-[a-z0-9.-]+$/.test(reader.model)
-  if (reader.provider === 'google') return /^(?:google\/)?gemini-[a-z0-9.-]+$/.test(reader.model)
-  return false // Includes OpenAI, GPT, Codex, aliases and unknown providers.
-}
 export class LiteratureCaptchaSolver {
   private readonly readers: readonly CaptchaReader[]
   constructor(
@@ -80,19 +73,19 @@ export class LiteratureCaptchaSolver {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15_000 || readers.length > 4)
       throw new LiteratureError('INVALID_INPUT')
     this.readers = readers
-      .filter(approved)
+      .filter(approvedReader)
       .map((reader) => {
         if (typeof reader.recognize !== 'function') throw new LiteratureError('INVALID_INPUT')
         return {
           provider: reader.provider,
           model: reader.model,
           usageApproved: reader.usageApproved,
-          drainsOnAbort: reader.provider === 'local-ocr' ? reader.drainsOnAbort : undefined,
+          drainsOnAbort: isLocalReader(reader.provider) ? reader.drainsOnAbort : undefined,
           recognize: reader.recognize.bind(reader),
         }
       })
       .sort((a, b) => {
-        const diff = Number(a.provider === 'local-ocr') - Number(b.provider === 'local-ocr')
+        const diff = Number(isLocalReader(a.provider)) - Number(isLocalReader(b.provider))
         return localFirst ? -diff : diff
       })
   }
@@ -108,7 +101,7 @@ export class LiteratureCaptchaSolver {
     const clean = await abortable(normalizeCaptchaImage(image), signal)
     for (const reader of this.readers) {
       if (signal.aborted) throw new LiteratureError('CANCELLED')
-      const cloud = reader.provider !== 'local-ocr'
+      const cloud = !isLocalReader(reader.provider)
       if (cloud && (budget.cloudRefused || budget.cloudCalls >= budget.maxCloudCalls)) continue
       if (cloud) budget.cloudCalls++
       const controller = new AbortController()

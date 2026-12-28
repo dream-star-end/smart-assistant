@@ -42,9 +42,8 @@ import {
   CAPABILITY_SCHEMA_VERSION,
   parseCapabilityProfile,
   type ModelCapabilityProfile,
-  type ModelCatalogState,
-  type ModelEngine,
-} from "../billing/modelCatalog.js";
+} from "../providers/modelCapability.js";
+import type { ModelCatalogState, ModelEngine } from "../billing/modelCatalog.js";
 import {
   getModelCatalogCache,
   isModelAuthorityEnforced,
@@ -396,7 +395,7 @@ export async function listCatalog(): Promise<CatalogOverview> {
  */
 async function activateSnapshotOrThrow(): Promise<void> {
   const cache = await getModelCatalogCache();
-  const snap = await cache.rebuild();
+  const snap = await cache.rebuildAfterWrite();
   const violations = checkSnapshotCapabilities(snap);
   if (violations.length > 0) {
     // 单行校验已挡住绝大多数;能到这里说明**存量行**有问题(如 provider spec 改窄了上限)。

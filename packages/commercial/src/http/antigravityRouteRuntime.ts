@@ -19,6 +19,7 @@ import {
   createIoredisAntigravityRelayKv,
   expireAntigravityRelayRoute,
   expireAntigravityRelayRouteForRequest,
+  mintAntigravityRelayRoute,
 } from '../billing/antigravityRouteContext.js'
 import type { PricingCache } from '../billing/pricing.js'
 import type { Logger } from '../logging/logger.js'
@@ -154,7 +155,7 @@ export function createAntigravityBridgeHooks(deps: {
           relayPort: deps.relayPort,
           ...(allowedModelIds && allowedModelIds.length > 0 ? { allowedModelIds } : {}),
         },
-        { clientSecret: deps.clientSecret },
+        { clientSecret: deps.clientSecret, mintRoute: mintAntigravityRelayRoute },
       ),
     expireAntigravityRoute: async (token) => {
       await expireAntigravityRelayRoute(token)

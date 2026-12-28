@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes } from "../../lib/chat/download";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Markdown } from "../../hooks/sharedRenderers";
-import { HtmlPreview } from "../HtmlEmbed";
+import { HtmlPreview } from "../../hooks/assets/HtmlPreview";
 import {
   CODE_HIGHLIGHT_MAX_CHARS,
   TEXT_PREVIEW_CHUNK_BYTES,

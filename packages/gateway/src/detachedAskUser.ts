@@ -6,7 +6,8 @@
  * ordinary user message. Nothing holds a process open past waitMs.
  */
 
-export const DETACHED_ASK_USER_TTL_MS = 24 * 60 * 60_000
+import { DETACHED_ASK_USER_TTL_MS } from './contracts/detachedAnswer.js'
+export { DETACHED_ASK_USER_TTL_MS, buildDetachedAskUserAnswerMessageId } from './contracts/detachedAnswer.js'
 export const DETACHED_ASK_USER_REQUEST_PREFIX = 'ask-user:'
 export const TOOL_BROKER_APPROVAL_REQUEST_PREFIX = 'ask-user:tb:'
 
@@ -239,10 +240,6 @@ export function buildDetachedAskUserResolvedSinkPayload(args: {
 export function agentIdFromAskUserSessionKey(sessionKey: string): string {
   const agentId = sessionKey.split(':')[1]
   return agentId && agentId.length > 0 ? agentId : 'main'
-}
-
-export function buildDetachedAskUserAnswerMessageId(requestId: string): string {
-  return `ask-ans-${requestId.replace(/[^A-Za-z0-9_-]/g, '').slice(-24)}`
 }
 
 export function findDetachedAskUserCardInMessages(

@@ -57,7 +57,7 @@ import {
   directEgressDispatcher,
 } from "../../account-pool/egressDispatcher.js";
 import { STATIC_PROVIDER_META } from "../../types/staticProviderCommercial.js";
-import { getHealthDegradedProviders } from "../../admin/providerHealthGate.js";
+import { getHealthDegradedProviders } from "../../providers/providerAvailability.js";
 import type { SelectedApiKey } from "../../account-pool/apiKeyPool.js";
 import {
   findRouteProviderForModel,
@@ -78,16 +78,14 @@ import {
 // upstream.js 取该类型的 caller/测试使用。
 export type { StaticProviderKeys };
 import {
-  DEFAULT_UPSTREAM_ENDPOINT,
-  extractSessionId,
-  injectPersonaHeaders,
-  isUuidLike,
-  rewriteMetadataAccountUuid,
-  rewriteMetadataDeviceId,
-  stripMalformedThinkingBlocks,
-  type ProxyBody,
-} from "./shared.js";
-import { isSelfhostLocalCcDisabled } from "../../billing/modelAvailability.js";
+  DEFAULT_UPSTREAM_ENDPOINT, injectPersonaHeaders, stripMalformedThinkingBlocks,
+} from "../../providers/anthropicPayload.js";
+import {
+  extractSessionId, rewriteMetadataAccountUuid, rewriteMetadataDeviceId,
+} from "../../providers/requestMetadata.js";
+import { isUuidLike } from "../../types/anthropicAccountId.js";
+import type { ProxyBody } from "./shared.js";
+import { isSelfhostLocalCcDisabled } from "../../configRegistry/modelAvailability.js";
 import { HttpError } from "../util.js";
 import { ClaudeIdentityGuardError } from "../../types/claudeIdentityFailure.js";
 

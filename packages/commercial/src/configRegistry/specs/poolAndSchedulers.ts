@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { ConfigKeySpec } from '../types.js'
 import {
   type PerUidPolicy,
+  l0AnchorSpec,
   l1BoolSpec,
   l1IntSpec,
   l1NumberSpec,
@@ -573,6 +574,19 @@ export const POOL_AND_SCHEDULER_SPECS: readonly ConfigKeySpec<any>[] = [
     },
     uiMeta: { kind: 'json' },
   } satisfies ConfigKeySpec<PerUidPolicy>,
+  // Boot-only compatibility switches, separate from the per-scheduler L1 policy.
+  l0AnchorSpec(
+    'OC_SELFHOST_RUN_COMMERCIAL_SCHEDULERS', 'Infra/Boot', 'commercial-bootstrap',
+    'Allow legacy commercial schedulers on selfhost when no explicit scheduler setting exists',
+  ),
+  l0AnchorSpec(
+    'COMMERCIAL_PENDING_ORDERS_EXPIRER_DISABLED', 'Payment/Billing', 'commercial-bootstrap',
+    'Disable expiry of pending orders regardless of the scheduler enable switch',
+  ),
+  l0AnchorSpec(
+    'OC_MARKETPLACE_AI_REVIEW_DISABLED', 'Infra/Boot', 'commercial-bootstrap',
+    'Disable the marketplace AI review scheduler regardless of the scheduler enable switch',
+  ),
   l1BoolSpec({
     id: 'scheduler_tutorial_moderation_enabled',
     envKey: 'OC_SCHEDULER_TUTORIAL_MODERATION_ENABLED',

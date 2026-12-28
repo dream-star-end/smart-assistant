@@ -16,7 +16,7 @@
  */
 
 import { query } from "../db/queries.js";
-import { listComputeHostsForAdmin } from "./computeHosts.js";
+import type { ComputeHostView } from "./computeHosts.js";
 
 // ─── DAU / WAU / MAU ──────────────────────────────────────────────────
 
@@ -492,8 +492,9 @@ export interface HostsUtilizationResult {
  *
  * Plan v10 P2 spec:dashboard 顶部 stacked bar,每个 host 一根柱子(active vs free)。
  */
-export async function getHostsUtilization(): Promise<HostsUtilizationResult> {
-  const hosts = await listComputeHostsForAdmin();
+export function summarizeHostsUtilization(
+  hosts: readonly Pick<ComputeHostView, "id" | "name" | "active_containers" | "max_containers" | "status">[],
+): HostsUtilizationResult {
   let used = 0;
   let capacity = 0;
   const per_host: HostUtilizationItem[] = hosts.map((h) => {

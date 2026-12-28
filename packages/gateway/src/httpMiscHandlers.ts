@@ -34,15 +34,9 @@ import {
 } from '@openclaude/protocol'
 import { isTopLevelCollabAgent } from './contracts/engineCollaboration.js'
 import { resolveOpenedPath } from './files/pathAccess.js'
-import { localSessionDir, remoteReservationRemainder, remoteSessionDir, sumUploadReservationBytes } from './uploadChunkStore.js'
+import { localSessionDir, remoteSessionDir, type UploadSessionFiles } from './files/uploadReservations.js'
 import { paths, readConfig, searchSessions, updateConfig } from '@openclaude/storage'
-import {
-  advisorParentConflict,
-  advisorSettings,
-  isAdvisorConfigError,
-  listAdvisorChoices,
-  resolveAdvisorChoice,
-} from './advisorSettings.js'
+import type { advisorChoices } from './advisorHandlers.js'
 import {
   handleMediaGetFailLocation,
   mediaCacheControlForFilename,
@@ -57,6 +51,7 @@ import type { GatewayFilePolicyPort } from './contracts/gatewayPorts.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface HttpMiscHandlersHost {
+  readonly uploadFiles: Readonly<UploadSessionFiles>
   _claudeOauthUserAgent?: string
   _filePolicy: GatewayFilePolicyPort
   OAUTH_PROVIDERS: Gateway['OAUTH_PROVIDERS']
@@ -67,6 +62,7 @@ export interface HttpMiscHandlersHost {
   _refreshPromise: Gateway['_refreshPromise']
   _resolveMediaDirs: Gateway['_resolveMediaDirs']
   _sendMediaResolveError: Gateway['_sendMediaResolveError']
+  readonly advisorChoices: typeof advisorChoices
   advisorConfigStore: Gateway['advisorConfigStore']
   deps: Gateway['deps']
   getUserId: Gateway['getUserId']
@@ -822,7 +818,7 @@ export async function handleUpload(
         hostUuid: remoteUpload.hostUuid,
         remoteDir: remoteUpload.remoteUploadsDir,
       })
-      quotaUsed = usage.usedBytes + remoteReservationRemainder(quotaSessionDir, {
+      quotaUsed = usage.usedBytes + this.uploadFiles.remoteReservationRemainder(quotaSessionDir, {
         hostUuid: remoteUpload.hostUuid,
         remoteUploadsDir: remoteUpload.remoteUploadsDir,
       })
@@ -833,7 +829,7 @@ export async function handleUpload(
       return
     }
   } else {
-    quotaUsed = sumUploadReservationBytes(baseReal, quotaSessionDir)
+    quotaUsed = this.uploadFiles.sumUploadReservationBytes(baseReal, quotaSessionDir)
   }
   if (declared !== undefined) {
     const declaredBytes = Number(declared)
@@ -1155,44 +1151,11 @@ export async function handleCollaborationConfig(
   // outer checkHttpAuth (or a valid bridge nonce). That identity owns this
   // uid-volume config; do not remap it onto another uid or treat it as anonymous.
   if (!userId) return this.sendError(res, 401, 'unauthorized')
+  const {
+    advisorParentConflict, advisorSettings, isAdvisorConfigError, listAdvisorChoices, resolveAdvisorChoice,
+  } = this.advisorChoices
   const store = this.advisorConfigStore()
-  if (req.method === 'GET') {
-    try {
-      const doc = store.read()
-      const sessionId = url.searchParams.get('sessionId') ?? undefined
-      let parentEngine: string | undefined
-      if (sessionId) {
-        const parent = await this._parentEngineForCollabSession({ sessionId, userId, req, url })
-        if (parent.missing) return this.sendError(res, 404, 'session not found')
-        if (!isTopLevelCollabAgent(parent.agentId))
-          return this.sendError(
-            res,
-            400,
-            'collaboration config is not available for internal system agents',
-          )
-        parentEngine = parent.engine
-      }
-      const settings = advisorSettings(doc, sessionId, true)
-      const listed = await listAdvisorChoices(store)
-      return this.sendJson(res, 200, {
-        ...settings,
-        advisorModels: listed.advisorModels,
-        ...this._collaborationCapabilityFields({ sessionId, engine: parentEngine }),
-        ...(listed.advisorUnavailableReason
-          ? { advisorUnavailableReason: listed.advisorUnavailableReason }
-          : {}),
-      })
-    } catch (err) {
-      if (isAdvisorConfigError(err) && err.code === 'CORRUPT') {
-        return this.sendError(
-          res,
-          500,
-          'collaboration config unreadable; original file left intact',
-        )
-      }
-      throw err
-    }
-  }
+  if (req.method === 'GET') return readCollaborationSettings.call(this, req, res, url, userId, store)
   if (req.method !== 'PUT') return this.sendError(res, 405, 'method not allowed')
   const body = await this.readBody(req)
   let parsed: unknown
@@ -1273,6 +1236,52 @@ export async function handleCollaborationConfig(
     if (isAdvisorConfigError(err)) {
       const status = err.code === 'CAS' ? 409 : err.code === 'VALIDATION' ? 400 : 500
       return this.sendError(res, status, err.message)
+    }
+    throw err
+  }
+}
+
+async function readCollaborationSettings(
+  this: HttpMiscHandlersHost,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  userId: string,
+  store: ReturnType<HttpMiscHandlersHost['advisorConfigStore']>,
+): Promise<void> {
+  const { advisorSettings, listAdvisorChoices, isAdvisorConfigError } = this.advisorChoices
+  try {
+    const doc = store.read()
+    const sessionId = url.searchParams.get('sessionId') ?? undefined
+    let parentEngine: string | undefined
+    if (sessionId) {
+      const parent = await this._parentEngineForCollabSession({ sessionId, userId, req, url })
+      if (parent.missing) return this.sendError(res, 404, 'session not found')
+      if (!isTopLevelCollabAgent(parent.agentId))
+        return this.sendError(
+          res,
+          400,
+          'collaboration config is not available for internal system agents',
+        )
+      parentEngine = parent.engine
+    }
+    const settings = advisorSettings(doc, sessionId, true)
+    const listed = await listAdvisorChoices(store)
+    return this.sendJson(res, 200, {
+      ...settings,
+      advisorModels: listed.advisorModels,
+      ...this._collaborationCapabilityFields({ sessionId, engine: parentEngine }),
+      ...(listed.advisorUnavailableReason
+        ? { advisorUnavailableReason: listed.advisorUnavailableReason }
+        : {}),
+    })
+  } catch (err) {
+    if (isAdvisorConfigError(err) && err.code === 'CORRUPT') {
+      return this.sendError(
+        res,
+        500,
+        'collaboration config unreadable; original file left intact',
+      )
     }
     throw err
   }

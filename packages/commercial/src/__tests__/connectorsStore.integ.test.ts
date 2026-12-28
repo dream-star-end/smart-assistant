@@ -15,6 +15,7 @@
  * 本测试 before/after 都会把 public schema 清空重建(_test 库名硬防护)。
  */
 
+import { onConnectorWritePendingCreated as subscribeFromPlugin } from '../plugins/writeLedger.js'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -24,6 +25,7 @@ import { startAuditRetentionSweeper } from '../admin/auditRetention.js'
 import { ConnectorError } from '../connectors/errors.js'
 import {
   NON_TERMINAL_LIMIT,
+  onConnectorWritePendingCreated,
   approveConfirmation,
   beginExecute,
   decryptLedgerParams,
@@ -430,6 +432,32 @@ describe('connector_write_ledger 状态机', () => {
       expectedProvider: provider,
       expectedAction: action,
     })
+
+  test('a subscriber cannot turn a committed proposal into a reported failure or strand later listeners', async (t) => {
+    if (skipIfNoDb(t)) return
+    const uid = await mkUser()
+    const { connection } = await mkConnection(uid)
+    const received: string[] = []
+    assert.equal(subscribeFromPlugin, onConnectorWritePendingCreated)
+    const offBroken = subscribeFromPlugin(() => { throw new Error('observer stopped') })
+    const offAsync = subscribeFromPlugin(async () => { throw new Error('observer offline') })
+    const offOk = onConnectorWritePendingCreated(evt => { received.push(evt.id) })
+    try {
+      const receipt = await mkProposal(uid, connection.id, connection.revision)
+      assert.deepEqual(received, [receipt.id])
+      assert.equal((await getLedgerRow(receipt.id, uid))?.status, 'pending')
+      const count = await query<{ n: string }>(
+        'SELECT count(*)::text AS n FROM connector_write_ledger WHERE user_id=$1', [uid],
+      )
+      assert.equal(count.rows[0]?.n, '1')
+    } finally {
+      offBroken()
+      offAsync()
+      offOk()
+    }
+    await mkProposal(uid, connection.id, connection.revision)
+    assert.equal(received.length, 1)
+  })
 
   test('propose → pending;params 加密 roundtrip + hash 复核', async (t) => {
     if (skipIfNoDb(t)) return

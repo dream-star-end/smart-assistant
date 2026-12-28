@@ -41,6 +41,7 @@
  *   - ctx === null 时仍写 system[N+1] 占位块(保 block 数恒定)
  */
 
+import { envelopeCliVersion, envelopeUserTimeZone } from "../configRegistry/envelopeSignals.js";
 import { hmacSha256BufUtf8, hmacSha256HexUtf8 } from "../crypto/requestDigest.js";
 
 import type { Logger } from "../logging/logger.js";
@@ -75,7 +76,7 @@ const CC_SYSPROMPT_PREFIXES: readonly string[] = [
  * 没设时 fallback 跟 account-pool/refresh.ts:89 同步。
  */
 function ccVersion(): string {
-  return process.env.OPENCLAUDE_CC_VERSION_FOR_OAUTH || "2.1.888";
+  return envelopeCliVersion() || "2.1.888";
 }
 
 /** 平台注入的 attribution block 占位文本 — `[platform-context-unavailable]` 用于 ctx=null。 */
@@ -234,7 +235,7 @@ function isValidTimeZone(tz: string): boolean {
  * `Asia/Shanghai`(**永不抛** —— 本文件在 proxy hot path,契约是 fail-safe)。
  */
 function resolveUserTimeZone(): string {
-  const raw = process.env.OC_USER_TZ?.trim();
+  const raw = envelopeUserTimeZone()?.trim();
   if (!raw) return DEFAULT_USER_TZ;
   return isValidTimeZone(raw) ? raw : DEFAULT_USER_TZ;
 }

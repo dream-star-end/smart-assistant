@@ -40,22 +40,12 @@ import {
   MAX_UPLOAD_CHUNK_COUNT,
   UPLOAD_ID_RE,
   confirmedReceived,
-  deleteSessionFiles,
-  freshUploadIds,
   isOrphanRemotePart,
-  listReceived,
   localSessionDir,
-  markChunkReceived,
-  newUploadId,
   partFileName,
-  readMeta,
-  remoteReservationRemainder,
   remoteSessionDir,
-  sumUploadReservationBytes,
-  writeLocalPart,
-  writeMeta,
   type UploadSessionMeta,
-} from './uploadChunkStore.js'
+} from './files/uploadReservations.js'
 import { bindUploadReferenceScan } from './files/uploadReferences.js'
 
 const scanRefsForUploads = bindUploadReferenceScan(scanRecentClientSessionMessages)
@@ -202,7 +192,7 @@ async function placeUpload(host: HttpMiscHandlersHost, userId: string, res: Serv
 }
 
 async function quotaUsed(host: HttpMiscHandlersHost, userId: string, placed: PlacedUpload): Promise<number | null> {
-  if (!placed.remote) return sumUploadReservationBytes(placed.baseReal, placed.sessionDir)
+  if (!placed.remote) return host.uploadFiles.sumUploadReservationBytes(placed.baseReal, placed.sessionDir)
   const sumRemote = host.deps.commercial?.sumRemoteUploadUsage
   if (!sumRemote) return null
   const usage = await sumRemote({
@@ -210,7 +200,7 @@ async function quotaUsed(host: HttpMiscHandlersHost, userId: string, placed: Pla
     remoteDir: placed.remote.remoteUploadsDir,
   })
   const usedAfterSweep = await sweepRemoteAged(host, userId, placed, usage)
-  return usedAfterSweep + remoteReservationRemainder(placed.sessionDir, placed.remote)
+  return usedAfterSweep + host.uploadFiles.remoteReservationRemainder(placed.sessionDir, placed.remote)
 }
 
 async function sweepRemoteAged(
@@ -224,7 +214,7 @@ async function sweepRemoteAged(
   if (!del) return usage.usedBytes
   let used = usage.usedBytes
   const now = Date.now()
-  const live = freshUploadIds(placed.sessionDir, now)
+  const live = host.uploadFiles.freshUploadIds(placed.sessionDir, now)
   if (live) {
     for (const file of usage.files) {
       if (!isOrphanRemotePart(file.name, live)) continue
@@ -284,7 +274,7 @@ function loadOwned(
   sessionDir: string,
   uploadId: string,
 ): UploadSessionMeta | null {
-  const meta = readMeta(sessionDir, uploadId)
+  const meta = host.uploadFiles.readMeta(sessionDir, uploadId)
   if (!meta || meta.userId !== userId) {
     host.sendError(res, 404, 'upload not found')
     return null
@@ -372,7 +362,7 @@ async function handleInit(host: HttpMiscHandlersHost, req: IncomingMessage, res:
     sendQuota(host, res, used, size)
     return
   }
-  const uploadId = newUploadId()
+  const uploadId = host.uploadFiles.newUploadId()
   const meta: UploadSessionMeta = {
     uploadId,
     userId,
@@ -387,7 +377,7 @@ async function handleInit(host: HttpMiscHandlersHost, req: IncomingMessage, res:
     remote: placed.remote,
   }
   try {
-    writeMeta(placed.sessionDir, meta)
+    host.uploadFiles.writeMeta(placed.sessionDir, meta)
   } catch (err) {
     host.log.error('chunked upload: meta write failed', { uploadId }, err)
     host.sendError(res, 500, 'storage unavailable')
@@ -426,7 +416,7 @@ async function handleStatus(host: HttpMiscHandlersHost, req: IncomingMessage, re
     host.sendJson(res, 200, statusBody(meta, received))
     return
   }
-  host.sendJson(res, 200, statusBody(meta, listReceived(placedReq.placed.sessionDir, meta)))
+  host.sendJson(res, 200, statusBody(meta, host.uploadFiles.listReceived(placedReq.placed.sessionDir, meta)))
 }
 
 async function remotePartNames(host: HttpMiscHandlersHost, meta: UploadSessionMeta): Promise<Set<string> | null> {
@@ -512,11 +502,11 @@ async function handleChunk(
   }
   const dir = placedReq.placed.sessionDir
   try {
-    const outcome = writeLocalPart(dir, meta, index, body)
+    const outcome = host.uploadFiles.writeLocalPart(dir, meta, index, body)
     if (meta.remote && (outcome === 'stored' || !meta.received.includes(index))) {
       await pushRemotePart(host, meta, index, body)
     }
-    markChunkReceived(dir, meta, index)
+    host.uploadFiles.markChunkReceived(dir, meta, index)
   } catch (err) {
     host.log.error('chunked upload: part write failed', { uploadId, index }, err)
     if (!res.headersSent) host.sendError(res, 502, meta.remote ? 'remote storage push failed' : 'storage write failed')
@@ -532,7 +522,7 @@ async function assembleLocal(
   meta: UploadSessionMeta,
   placed: PlacedUpload,
 ): Promise<void> {
-  const received = listReceived(placed.sessionDir, meta)
+  const received = host.uploadFiles.listReceived(placed.sessionDir, meta)
   if (received.length !== meta.chunkCount) {
     host.sendJson(res, 409, { error: 'upload incomplete', code: 'upload_incomplete', received })
     return
@@ -578,7 +568,7 @@ async function assembleLocal(
       sendError: (response, code, message) => host.sendError(response, code, message),
     })
     if (!published) return
-    deleteSessionFiles(placed.sessionDir, meta.uploadId, meta.chunkCount)
+    host.uploadFiles.deleteSessionFiles(placed.sessionDir, meta.uploadId, meta.chunkCount)
     host.sendJson(res, 200, {
       url: `/api/media/${finalName}`,
       digest,
@@ -634,7 +624,7 @@ async function assembleRemote(host: HttpMiscHandlersHost, res: ServerResponse, m
         return
       }
       await pushRemotePart(host, meta, index, body)
-      markChunkReceived(placed.sessionDir, meta, index)
+      host.uploadFiles.markChunkReceived(placed.sessionDir, meta, index)
       onAgent.add(name)
       received.push(index)
     }
@@ -654,7 +644,7 @@ async function assembleRemote(host: HttpMiscHandlersHost, res: ServerResponse, m
       host.sendError(res, 409, 'upload size mismatch')
       return
     }
-    deleteSessionFiles(placed.sessionDir, meta.uploadId, meta.chunkCount)
+    host.uploadFiles.deleteSessionFiles(placed.sessionDir, meta.uploadId, meta.chunkCount)
     host.sendJson(res, 200, {
       url: `/api/media/${assembled.sha256}.${meta.ext}`,
       digest: assembled.sha256,

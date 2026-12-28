@@ -19,3 +19,9 @@ export function isolatedLiteratureHop(url: URL, capture: (socket: Duplex) => voi
   }
   return { agent, request: plain ? httpRequest : httpsRequest }
 }
+
+/** CONNECT to the already-validated loopback proxy uses plain HTTP even
+ * for TLS destinations. This selection must not consult the target URL. */
+export function literatureProxyConnect(): typeof httpRequest {
+  return httpRequest
+}

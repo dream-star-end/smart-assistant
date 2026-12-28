@@ -2,6 +2,7 @@
 import type { GatewayLifecycleHost } from './gatewayLifecycle.js'
 import type { OutboundMessage } from '@openclaude/protocol'
 import { isHiddenSystemAgentId } from '@openclaude/protocol'
+import { assistantOfficeScheduling } from './gatewayAssistantHost.js'
 import { CronScheduler, deriveDefaultCronLabel } from './cron.js'
 import { deliverCronOutput, type CronDeliverDeps } from './cronDeliver.js'
 import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
@@ -150,4 +151,12 @@ export function patrolExecution(this: PatrolDeliveryHost): Pick<PatrolEngineOpti
     delegate: (input) => this._runTaskboardDelegate(input),
     log: (msg, extra) => this.log.info(msg, extra),
   }
+}
+
+/** Use the very same per-gateway office for scheduled delegates and
+ * patrol ordering. The office can be absent (for example on a personal CLI). */
+export function bindCronOffice(this: GatewayLifecycleHost, scheduler: CronScheduler): ReturnType<typeof assistantOfficeScheduling> {
+  const { office: officeBinding, rankReady } = assistantOfficeScheduling(this)
+  if (officeBinding) scheduler.setAssistantOffice({ ...officeBinding, run: input => this._runDelegateTask(input) })
+  return { office: officeBinding, rankReady }
 }

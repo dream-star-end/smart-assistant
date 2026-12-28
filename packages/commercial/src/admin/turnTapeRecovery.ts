@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import { lockTurnBillingKeys, lockTurnPersistenceKeys, numericCommercialUserId } from "../billing/turnLock.js";
+import { lockTurnBillingKeys, lockTurnPersistenceKeys, numericCommercialUserId } from "../db/turnLocks.js";
 import { getPool } from "../db/index.js";
 import { tx } from "../db/queries.js";
 import { writeAdminAudit } from "./audit.js";

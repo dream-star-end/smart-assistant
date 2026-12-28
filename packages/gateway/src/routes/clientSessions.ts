@@ -24,7 +24,6 @@ import {
   searchClientSessions,
   upsertClientSession,
 } from '@openclaude/storage'
-import { bindClientBackgroundWork } from '../delegateSessionWork.js'
 import { attachPermissionSnapshotIfMissing, parsePermissionLookupQuery } from '../contracts/permissionProjection.js'
 import { isPatrolSessionKey } from '../contracts/patrolSessionKey.js'
 import { handleChatProjectsHttp } from './chatProjects.js'
@@ -201,8 +200,6 @@ function handleTimelineRoute(
   return true
 }
 
-const clientWork = bindClientBackgroundWork(clientSessionIsActive)
-
 function dispatchSessionRuntimeRoutes(
   io: ClientSessionsHttpIo,
   req: IncomingMessage,
@@ -213,6 +210,7 @@ function dispatchSessionRuntimeRoutes(
   if (inflightDelegatesMatch) {
     const sessId = inflightDelegatesMatch[1]!
     const userId = io.getUserId(req)
+    const clientWork = io.clientBackgroundWork
     const enabled = clientWork.isDelegateInflightSurfaceEffective()
     clientWork.handleInflightDelegatesRequest({
       method: req.method ?? 'GET',
@@ -229,19 +227,19 @@ function dispatchSessionRuntimeRoutes(
   }
   const delegateCancelMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/inflight-delegates\/([^/]{1,180})\/cancel$/)
   if (delegateCancelMatch) {
-    return crudRoutes.handleSessionDelegateCancelRoute(io, req, res, delegateCancelMatch[1]!, delegateCancelMatch[2]!, clientWork)
+    return crudRoutes.handleSessionDelegateCancelRoute(io, req, res, delegateCancelMatch[1]!, delegateCancelMatch[2]!, io.clientBackgroundWork)
   }
   const bgCommandsMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/bg-commands$/)
   if (bgCommandsMatch) {
-    return crudRoutes.handleSessionBgCommandsRoute(io, req, res, bgCommandsMatch[1]!, clientWork)
+    return crudRoutes.handleSessionBgCommandsRoute(io, req, res, bgCommandsMatch[1]!, io.clientBackgroundWork)
   }
   const bgCommandCancelMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/bg-commands\/([^/]{1,128})\/cancel$/)
   if (bgCommandCancelMatch) {
-    return crudRoutes.handleSessionBgCommandCancelRoute(io, req, res, bgCommandCancelMatch[1]!, bgCommandCancelMatch[2]!, clientWork)
+    return crudRoutes.handleSessionBgCommandCancelRoute(io, req, res, bgCommandCancelMatch[1]!, bgCommandCancelMatch[2]!, io.clientBackgroundWork)
   }
   const backgroundTasksMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/background-tasks$/)
   if (backgroundTasksMatch) {
-    return crudRoutes.handleSessionBackgroundTasksRoute(io, req, res, url, backgroundTasksMatch[1]!, clientWork)
+    return crudRoutes.handleSessionBackgroundTasksRoute(io, req, res, url, backgroundTasksMatch[1]!, io.clientBackgroundWork)
   }
   const sessionReadMatch = url.pathname.match(/^\/api\/sessions\/([a-zA-Z0-9_-]{8,50})\/read$/)
   if (sessionReadMatch) {

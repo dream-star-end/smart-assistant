@@ -415,7 +415,6 @@ export class RemoteContainerLane {
           laneOptions: this.laneOptions,
           executionRoot: this.executionRoot,
           binding: this.binding,
-          baseEnv: process.env,
           supportsVision,
           frozenPolicy,
           existingSelfhostBinding: this.selfhostBrokerBinding,

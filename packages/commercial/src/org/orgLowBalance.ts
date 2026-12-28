@@ -16,16 +16,11 @@
  * **fail-open 铁律**:预警本身与计费主流程完全解耦,任何一步失败(邮件/站内信/单个 org)都
  * 不得中断 sweeper,更不影响扣费(sweeper 域内独立 try/catch,见 subscriptionRolloverSweeper)。
  *
- * **mailer 取舍**:sweeper 无 deps 注入形态(直接 import rolloverExpired* 函数,内部 getPool),
- * index.ts:3215 启动时不传 deps 且本批次不改 index.ts(文件所有权)。故本域**自建 mailer**——
- * 从 env(RESEND_API_KEY / MAIL_FROM)构造一次并 memoize,与 index.ts:1700-1704 同款选择逻辑
- * (env 已配 → Resend,否则 stub 打 stdout)。已知小重复,登记债:后续若 index.ts 改为给 sweeper
- * 注入 deps.mailer,把这里换成注入即可(测试已用 deps.mailer 注入,切换零成本)。
+ * 由 Master 定时任务装配站内信写入端口；邮件配置仍在首次扫描时按部署设置解析并缓存。
  */
 
 import { lowBalanceMailSettings } from "../configRegistry/integrationSettings.js";
 import { query } from "../db/queries.js";
-import { createInboxMessage } from "../inbox/inbox.js";
 import { stubMailer, createResendMailer, type Mailer } from "../auth/mail.js";
 
 /** memoize 的自建 mailer(与 index.ts 同款 env 选择)。 */
@@ -40,8 +35,14 @@ function envMailer(): Mailer {
 export interface SweepOrgLowBalanceDeps {
   /** 覆盖 mailer(测试注入;缺省从 env 构造)。 */
   mailer?: Mailer;
-  /** 覆盖站内信写入(测试注入;缺省 createInboxMessage)。 */
-  sendInbox?: typeof createInboxMessage;
+  /** Only a single-owner warning, not the full administrative inbox API. */
+  sendInbox(actor: string, message: {
+    audience: "user";
+    user_id: string;
+    title: string;
+    body_md: string;
+    level: "warning";
+  }): Promise<unknown>;
   /** 每批扫描上限(默认 500;低水位 org 稀有,单 tick 内 drain 完)。 */
   batchLimit?: number;
 }
@@ -71,9 +72,9 @@ interface LowOrgRow {
  *   3) UPDATE low_balance_notified_at = NOW()(WHERE 仍 IS NULL,幂等)
  * 单个 org 处理抛错被 try/catch 吞(fail-open),不影响其它 org / 不影响计费。
  */
-export async function sweepOrgLowBalance(deps: SweepOrgLowBalanceDeps = {}): Promise<number> {
+export async function sweepOrgLowBalance(deps: SweepOrgLowBalanceDeps): Promise<number> {
   const mailer = deps.mailer ?? envMailer();
-  const sendInbox = deps.sendInbox ?? createInboxMessage;
+  const { sendInbox } = deps;
   const batch = Math.min(Math.max(deps.batchLimit ?? 500, 1), 5000);
 
   let alerted = 0;
@@ -117,7 +118,7 @@ export async function sweepOrgLowBalance(deps: SweepOrgLowBalanceDeps = {}): Pro
 async function notifyOne(
   row: LowOrgRow,
   mailer: Mailer,
-  sendInbox: typeof createInboxMessage,
+  sendInbox: SweepOrgLowBalanceDeps["sendInbox"],
 ): Promise<void> {
   const balance = row.spendable;
   const threshold = row.threshold;

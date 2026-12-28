@@ -17,7 +17,6 @@ import {
   pollIlinkQrcodeStatus,
   sendIlinkText,
 } from './iLink.js'
-import { upsertWechatBinding } from '@openclaude/storage'
 
 interface PendingPair {
   qrcode: string
@@ -105,7 +104,11 @@ export type PairStatus =
  * we upsert the binding row and return its identifiers. Caller is expected
  * to keep calling this in a loop until status != 'waiting'/'scanned'.
  */
-export async function resumePairing(userId: string, qrcode: string): Promise<PairStatus> {
+export async function pollPairing(
+  userId: string,
+  qrcode: string,
+  commit: typeof import('@openclaude/storage').upsertWechatBinding,
+): Promise<PairStatus> {
   // Enforce the 10-min TTL on every poll, not just startPairing. Without
   // this, an abandoned qrcode lingers in memory and stays 'waiting' forever.
   gc()
@@ -150,7 +153,7 @@ export async function resumePairing(userId: string, qrcode: string): Promise<Pai
   // senders at the manager layer (any WeChat account that can reach the bot
   // can talk to it). The column is retained for backward compatibility /
   // future use but carries no runtime meaning.
-  await upsertWechatBinding({
+  await commit({
     userId,
     accountId: confirmed.account_id,
     loginUserId: confirmed.login_user_id,

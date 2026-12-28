@@ -1,3 +1,4 @@
+import { refreshRunnerPromptPrivacy, clearRunnerPromptPrivacy } from './engine/runnerPromptConsent.js'
 import { BOX_IDLE_PRE_EXPIRY_MIN_TOKENS, boxIdlePreExpiryMs } from './engine/boxContextBudget.js'
 import type { BoxIdleFlowDeps } from './session/boxIdleFlow.js'
 import {
@@ -105,7 +106,8 @@ export const boxIdleAdmission = Object.freeze({
 })
 
 export function buildBoxIdleDeps(
-  privacy: Pick<BoxIdleFlowDeps, 'refreshRunnerPromptPrivacy' | 'clearRunnerPromptPrivacy'>,
+  privacy: Pick<BoxIdleFlowDeps, 'refreshRunnerPromptPrivacy' | 'clearRunnerPromptPrivacy'> =
+    { refreshRunnerPromptPrivacy, clearRunnerPromptPrivacy },
 ): BoxIdleFlowDeps {
   return {
     BOX_IDLE_PRE_EXPIRY_MIN_TOKENS,

@@ -23,7 +23,7 @@ describe("GitHub workspace lifecycle sweeper", () => {
         return { rows: [], rowCount: 1 };
       },
     } as unknown as Pool;
-    const sweeper = startGithubWorkspaceSweeper(pool, undefined, async (refs) => {
+    const sweeper = startGithubWorkspaceSweeper(pool, async (refs) => {
       assert.deepEqual(refs.map((ref) => ref.userId), ["c:7", "c:8"]);
       return refs.map((ref) => ({
         ...ref,
@@ -69,7 +69,7 @@ describe("GitHub workspace lifecycle sweeper", () => {
         return { rows: [], rowCount: 1 };
       },
     } as unknown as Pool;
-    const sweeper = startGithubWorkspaceSweeper(pool, undefined, async (refs) => {
+    const sweeper = startGithubWorkspaceSweeper(pool, async (refs) => {
       assert.ok(refs.every((ref) => ref.userId.startsWith("c:")));
       return refs.map((ref) => ({
         ...ref,

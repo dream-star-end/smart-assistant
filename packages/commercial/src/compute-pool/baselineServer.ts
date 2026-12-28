@@ -38,7 +38,6 @@ import {
   ensureMasterLeaf,
   extractHostUuidFromSpiffe,
 } from "./certAuthority.js";
-import { resolveCcbBaselineMounts } from "../agent-sandbox/v3supervisor.js";
 
 export const DEFAULT_BASELINE_SERVER_BIND = "127.0.0.1";
 export const DEFAULT_BASELINE_SERVER_PORT = 18792;
@@ -51,6 +50,10 @@ export interface BaselineServerOpts {
   bind?: string;
   port?: number;
   /** 已通过 resolveCcbBaselineMounts 校验过的 baseline 绝对路径。 */
+  /** Revalidate the complete manifest and its filesystem invariants immediately before each tar. */
+  resolveCcbBaselineMounts: (directory: string) => {
+    agentsMdHostPath: string; claudeMdHostPath: string; skillsDirHostPath: string;
+  } | null;
   baselineDir: string;
   rebuildIntervalMs?: number;
 }
@@ -237,7 +240,7 @@ export class BaselineServer {
     if (this.buildInFlight) return;
     this.buildInFlight = true;
     try {
-      const mounts = resolveCcbBaselineMounts(this.opts.baselineDir);
+      const mounts = this.opts.resolveCcbBaselineMounts(this.opts.baselineDir);
       if (!mounts) {
         throw new Error(
           `baseline dir invalid or failed security validation: ${this.opts.baselineDir}`,

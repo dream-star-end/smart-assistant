@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, test } from 'node:test'
+import { after, afterEach, test } from 'node:test'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { EngineCapabilities, EngineTurnRun, TurnParams } from '../engine/engineAdapter.js'
 import type { PartialSnapshot, TurnSummary } from '../engine/engineEvents.js'
@@ -22,6 +22,16 @@ const { MinimalPrivacyRunner } = await import('./fixtures/minimalPrivacyRunner.j
 const { buildAdvisorSnapshot, ADVISOR_NO_WRITE_CONSTRAINT } = await import('../advisorMode.js')
 const { normalizeMessageReplyQuote } = await import('@openclaude/protocol')
 
+// Resume snapshots have their own serialized write queue, separate from the
+// turn tail. Neither may still be renaming files when the shared home is removed.
+const managers = new Set<InstanceType<typeof SessionManager>>()
+afterEach(async () => {
+  for (const manager of managers) {
+    await manager.awaitPendingPersistence()
+    await manager.awaitResumeMapFlush()
+    managers.delete(manager)
+  }
+})
 after(async () => {
   await closeSessionsDb()
   await rm(home, { recursive: true, force: true })
@@ -116,6 +126,7 @@ function fixture(engine: Engine) {
     defaults: { model: MODELS[engine] }, channels: { webchat: { enabled: true } },
   } as unknown as OpenClaudeConfig
   const manager = new SessionManager(config)
+  managers.add(manager)
   const runner = new RecordingEngine(engine)
   const session = {
     sessionKey, agentId: 'main', channel: 'unit', peerId, title: peerId,
@@ -144,7 +155,6 @@ for (const engine of Object.keys(MODELS) as Engine[]) {
     assert.equal(f.runner.calls[1]?.turnKey, f.runner.calls[2]?.turnKey, 'retry stays in the same logical turn')
     assert.notEqual(f.runner.calls[2]?.turnKey, f.runner.calls[3]?.turnKey)
     assert.equal(f.events.some(event => event.kind === 'error'), false, JSON.stringify(f.events))
-    await f.manager.awaitPendingPersistence()
   })
 }
 
@@ -169,7 +179,6 @@ test('a queued normal submit cannot clear the active restricted turn', { timeout
   }
   assert.deepEqual(f.runner.calls.map(call => call.readOnly), [true, false])
   assert.equal(f.session._turnReadOnly, undefined)
-  await f.manager.awaitPendingPersistence()
 })
 
 function gatewayFixture() {
@@ -204,7 +213,6 @@ test('actual inbound uses raw user no-write intent and only restricts advisor mo
   const normalAdvisorPayload = String(f.runner.calls[1]?.input)
   assert.match(normalAdvisorPayload, /用户禁止改文件或要求只读/, 'the mode preamble still carries its conditional no-write instruction')
   assert.equal(f.runner.calls[1]?.readOnly, false, 'the preamble must not turn an ordinary editing request read-only')
-  await f.manager.awaitPendingPersistence()
 })
 
 test('no-write text inside an injected attachment does not restrict an ordinary user editing request', { timeout: 15_000 }, async () => {
@@ -216,7 +224,6 @@ test('no-write text inside an injected attachment does not restrict an ordinary 
   assert.equal(f.runner.calls.length, 1)
   assert.match(String(f.runner.calls[0]?.input), /This is quoted attachment content/)
   assert.equal(f.runner.calls[0]?.readOnly, false)
-  await f.manager.awaitPendingPersistence()
 })
 
 test('a local file prohibition preserves authorized edits in the same advisor turn', { timeout: 15_000 }, async () => {
@@ -225,7 +232,6 @@ test('a local file prohibition preserves authorized edits in the same advisor tu
   assert.equal(f.runner.calls.length, 1)
   assert.equal(f.runner.calls[0]?.readOnly, false)
   assert.match(String(f.runner.calls[0]?.input), /不要改 README.md/)
-  await f.manager.awaitPendingPersistence()
 })
 
 test('reply history cannot change current no-write intent or the advisor user-task snapshot', { timeout: 15_000 }, async () => {
@@ -249,7 +255,6 @@ test('reply history cannot change current no-write intent or the advisor user-ta
     assert.equal(snapshot.constraints.includes(ADVISOR_NO_WRITE_CONSTRAINT), expectedReadOnly)
     assert.equal(snapshot.userTask, currentText)
   }
-  await f.manager.awaitPendingPersistence()
 })
 
 test('inbound preserves local read-only targets and enforces coordinated whole-turn bans', { timeout: 15_000 }, async () => {
@@ -291,5 +296,4 @@ test('inbound preserves local read-only targets and enforces coordinated whole-t
     })
     assert.equal(snapshot.constraints.includes(ADVISOR_NO_WRITE_CONSTRAINT), expectedReadOnly, text)
   }
-  await f.manager.awaitPendingPersistence()
 })

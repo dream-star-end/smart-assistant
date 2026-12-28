@@ -2149,11 +2149,11 @@ describe('v5 release safety lanes', () => {
         .match(/EXPECTED_SKILLS=\(\n([\s\S]*?)\n\)/)?.[1]
         .split(/\s+/)
         .filter(Boolean) ?? []
-    const tsSkills = [
-      ...(
-        supervisorSource.match(/V3_CCB_BASELINE_SKILL_NAMES = \[([\s\S]*?)\] as const/)?.[1] ?? ''
-      ).matchAll(/"([a-z0-9-]+)"/g),
-    ].map((match) => match[1])
+    const { V3_CCB_BASELINE_SKILL_NAMES: tsSkills } = await import('../../packages/commercial/src/platformDefaults.js')
+    assert.ok(tsSkills.length > 0)
+    assert.match(supervisorSource, /import \{ V3_CCB_BASELINE_SKILL_NAMES \} from ["']\.\.\/platformDefaults\.js["']/)
+    assert.match(supervisorSource, /resolveCcbBaselineMountsWithFs\(\s*HOST_SYNC_FS,\s*baselineDir,\s*V3_CCB_BASELINE_SKILL_NAMES,/)
+    assert.match(supervisorSource, /resolveProvisionBaselineMounts\(\s*deps,\s*HOST_SYNC_FS,\s*V3_CCB_BASELINE_SKILL_NAMES,/)
     assert.deepEqual(shellSkills, tsSkills)
 
     const dir = await mkdtemp(path.join(tmpdir(), 'v5-baseline-guard-'))

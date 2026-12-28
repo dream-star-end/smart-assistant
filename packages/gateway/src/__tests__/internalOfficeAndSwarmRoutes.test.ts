@@ -8,13 +8,13 @@
 
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { describe, it } from 'node:test'
-import { antigravitySessionBrainDir } from '../engine/antigravityPlatform.js'
+import { antigravityRoot, antigravitySessionBrainDir } from '../engine/antigravityPlatform.js'
 import { OfficePreviewError } from '../officePreview.js'
 import {
   InternalBridgeReplayCache,
@@ -483,6 +483,30 @@ describe('internal office-preview routes', () => {
 })
 
 describe('internal swarm command route (B6 + B7)', () => {
+  it('cold lookup does not create a launch directory and uses the engine’s exact session layout', () => {
+    const original = process.env.OPENCLAUDE_HOME
+    const home = mkdtempSync(path.join(tmpdir(), 'oc-read-swarm-'))
+    const root = path.join(home, 'antigravity-cli')
+    const sessionKey = 'agent:main:webchat:dm:verify-root'
+    const deps = { lookupSessionTarget: () => ({ sessionKey, conversationId: COORD_CONV }) }
+    try {
+      process.env.OPENCLAUDE_HOME = `  ${home}  `
+      assert.equal(resolveAuthoritativeSessionSwarm('verify-root', deps), null)
+      assert.equal(existsSync(root), false)
+      assert.equal(antigravityRoot(), root)
+      assert.equal(existsSync(root), true)
+      const brainDir = antigravitySessionBrainDir(root, sessionKey)
+      const dir = path.join(brainDir, COORD_CONV, '.system_generated', 'swarm')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(path.join(dir, 'members.json'), '{}')
+      assert.deepEqual(resolveAuthoritativeSessionSwarm('verify-root', deps), { brainDir, conversationId: COORD_CONV })
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_HOME')
+      else process.env.OPENCLAUDE_HOME = original
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('enforces signed anti-replay auth, resolves authoritative conversation, rejects client brainDir, and executes steer/terminate', async () => {
     const agyRoot = mkdtempSync(path.join(tmpdir(), 'oc-int-swarm-'))
     const sessionId = 'sess-w4-1'

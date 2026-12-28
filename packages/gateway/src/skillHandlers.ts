@@ -12,12 +12,7 @@ import { saveUserSkill } from './userSkillWrite.js'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
-import {
-  defaultReleaseJobDir,
-  isReleaseJobId,
-  publicReleaseJob,
-  readReleaseJob,
-} from './releaseJobStore.js'
+import type { PublicReleaseJob } from './releaseJobStore.js'
 import {
   parseSkillEvalsJson,
   serializeSkillEvals,
@@ -71,6 +66,10 @@ import type { LocalExecutionDecision, LocalExecutionPort } from './contracts/gat
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface SkillHandlersHost {
+  readonly releaseStatus: {
+    isReleaseJobId(id: string): boolean
+    readPublicReleaseJob(id: string): PublicReleaseJob | null
+  }
   _localExecution: LocalExecutionPort
   _collectGenSessionExcerpts: Gateway['_collectGenSessionExcerpts']
   _collectSkillFeedbackScenarios: Gateway['_collectSkillFeedbackScenarios']
@@ -662,12 +661,12 @@ export function _handleReleaseJobStatus(
   // biome-ignore lint/correctness/noVoidTypeReturn: moved verbatim from server.ts (OCV5-471); pre-existing there
   if (req.method !== 'GET') return this.sendError(res, 405, 'method not allowed')
   // biome-ignore lint/correctness/noVoidTypeReturn: moved verbatim from server.ts (OCV5-471); pre-existing there
-  if (!isReleaseJobId(id)) return this.sendError(res, 400, 'invalid release job id')
+  if (!this.releaseStatus.isReleaseJobId(id)) return this.sendError(res, 400, 'invalid release job id')
   this.getUserId(req)
-  const job = readReleaseJob(defaultReleaseJobDir(), id)
+  const job = this.releaseStatus.readPublicReleaseJob(id)
   // biome-ignore lint/correctness/noVoidTypeReturn: moved verbatim from server.ts (OCV5-471); pre-existing there
   if (!job) return this.sendError(res, 404, 'release job not found')
-  this.sendJson(res, 200, publicReleaseJob(job))
+  this.sendJson(res, 200, job)
 }
 
 /** 生成编排:采集素材 → 单个隔离 turn(deepseek,正常计费)→ 宽容解析+归一化+过格式权威。 */

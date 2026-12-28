@@ -31,11 +31,10 @@ import type { PricingCache } from "../billing/pricing.js";
 import type { Pool } from "pg";
 import { writeCodexContainerAuthFile } from "../codex-auth/codexAuthFile.js";
 import {
-  putRemoteCodexContainerAuth,
-  deleteRemoteCodexContainerAuth,
-} from "../codex-auth/remoteCodexAuth.js";
+  putRemoteCodexAuthViaServiceableHost,
+  deleteRemoteCodexAuthViaServiceableHost,
+} from "../compute-pool/codexContainerFiles.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
-import { resolveServiceableHostTarget } from "../compute-pool/nodeAgentClient.js";
 import { V3_AGENT_GID, V3_AGENT_UID } from "../agent-sandbox/constants.js";
 import {
   makeCodexTokenRefreshHandler,
@@ -52,39 +51,7 @@ export function readCodexContainerDir(): string {
   return readV3CodexContainerDir(DEFAULT_V3_CODEX_CONTAINER_DIR);
 }
 
-/**
- * 远端 host per-container codex auth 写入 helper —— 统一
- * getHostById → hostRowToTarget → put → finally psk.fill(0) 三件套。
- * 与 index.ts v3Deps.putRemoteCodexAuth 同实现(那份保留是 v3supervisor deps
- * 形状要求;两者都收敛调用 putRemoteCodexContainerAuth,无第二套协议)。
- */
-export async function putRemoteCodexAuthViaServiceableHost(
-  hostUuid: string,
-  containerId: string,
-  accessToken: string,
-  lastRefreshIso: string,
-): Promise<void> {
-  // A3 — service file-IO:revoked / 缺 fingerprint 的 host 直接拒。
-  const target = await resolveServiceableHostTarget(hostUuid);
-  try {
-    await putRemoteCodexContainerAuth(target, containerId, accessToken, lastRefreshIso);
-  } finally {
-    target.psk?.fill(0);
-  }
-}
-
-/** 对称删除(stopAndRemove / fanout 清理路径用)。 */
-export async function deleteRemoteCodexAuthViaServiceableHost(
-  hostUuid: string,
-  containerId: string,
-): Promise<void> {
-  const target = await resolveServiceableHostTarget(hostUuid);
-  try {
-    await deleteRemoteCodexContainerAuth(target, containerId);
-  } finally {
-    target.psk?.fill(0);
-  }
-}
+export { putRemoteCodexAuthViaServiceableHost, deleteRemoteCodexAuthViaServiceableHost };
 
 export interface CodexInternalHandlerDeps {
   identityRepo: ContainerIdentityRepo;

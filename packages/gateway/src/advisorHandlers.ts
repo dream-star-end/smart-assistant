@@ -6,6 +6,13 @@
  * `this.x` reads/writes are unchanged. AdvisorHandlersHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
+import {
+  advisorParentConflict,
+  advisorSettings,
+  isAdvisorConfigError,
+  listAdvisorChoices,
+  resolveAdvisorChoice,
+} from './advisorSettings.js'
 import { advisorNeedsProfileProof } from './engine/engineDelegateCapabilities.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
@@ -49,17 +56,17 @@ import {
 import { AdvisorConsultStore, hashEvidence, mintConsultId } from './advisorConsultStore.js'
 import { AdvisorConfigStore } from './advisorConfigStore.js'
 import type { DelegateJobStore } from './delegateJobs.js'
-import {
+import type {
   defaultDelegateEngineBilling,
-  type DelegateEngineBillingAdmission,
-  type DelegateEngineBillingSettlePayload,
+  DelegateEngineBillingAdmission,
+  DelegateEngineBillingSettlePayload,
 } from './delegateEngineBilling.js'
-import {
+import type {
   acquireDelegateAntigravityRoute,
-  type DelegateAntigravityRouteLease,
+  DelegateAntigravityRouteLease,
 } from './delegateAntigravityRoute.js'
 import { parseAdvisorAdmitRoute, type AdvisorAdmitRouteOk } from './advisorCodexRoute.js'
-import {
+import type {
   _buildCodexAdmitRouteOverride,
   _buildSafeAntigravityRouteOverride,
 } from './routeOverrides.js'
@@ -76,51 +83,39 @@ import { resolveGatewayPort } from './gatewayTypes.js'
 import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
-export interface AdvisorHandlersHost {
+export const advisorChoices = Object.freeze({
+  advisorParentConflict, advisorSettings, isAdvisorConfigError, listAdvisorChoices, resolveAdvisorChoice,
+})
+
+export interface AdvisorAdmissionPort {
+  billing: typeof defaultDelegateEngineBilling
+  acquireAntigravity: typeof acquireDelegateAntigravityRoute
+  codexRoute: typeof _buildCodexAdmitRouteOverride
+  antigravityRoute: typeof _buildSafeAntigravityRouteOverride
+}
+
+export interface AdvisorHandlersHost extends Pick<Gateway,
+  | '_acquireDelegateAntigravityRoute' | '_adviceFromConsult' | '_advisorConfig'
+  | '_advisorConsultAborts' | '_advisorConsultRouteOverride' | '_advisorConsults'
+  | '_closeStaleConsult' | '_consultBillingProjecting' | '_consultBillingRetryMs'
+  | '_consultBillingRetryTimer' | '_consultJobFailedState' | '_consultStillLive'
+  | '_consultWaitMs' | '_delegateEngineBilling' | '_delegateJobs'
+  | '_ensureConsultBillingProjection' | '_ensureDelegateJobStore' | '_getAgentsConfig'
+  | '_invocationFromLiveConsultTool' | '_loadClientSession' | '_loadConsultHistoryTape'
+  | '_presentConsultBody' | '_presentExistingConsult' | '_registerActiveDelegation'
+  | '_releaseDelegateSlot' | '_resolveAdvisorConsultExecution' | '_spawnAdvisorConsult'
+  | '_spawnCcbAdvisorConsult' | '_waitForDelegateCapacity' | 'advisorConfigStore'
+  | 'advisorConsultStore' | 'getUserId' | 'log' | 'readBody' | 'sendError' | 'sendJson'
+  | 'sessions'
+> {
+  readonly advisorAdmission: Readonly<AdvisorAdmissionPort>
   _localExecution: LocalExecutionPort
-  _acquireDelegateAntigravityRoute: Gateway['_acquireDelegateAntigravityRoute']
-  _adviceFromConsult: Gateway['_adviceFromConsult']
-  _advisorConfig: Gateway['_advisorConfig']
-  _advisorConsultAborts: Gateway['_advisorConsultAborts']
-  _advisorConsultRouteOverride: Gateway['_advisorConsultRouteOverride']
-  _advisorConsults: Gateway['_advisorConsults']
-  _closeStaleConsult: Gateway['_closeStaleConsult']
-  _consultBillingProjecting: Gateway['_consultBillingProjecting']
-  _consultBillingRetryMs: Gateway['_consultBillingRetryMs']
-  _consultBillingRetryTimer: Gateway['_consultBillingRetryTimer']
-  _consultJobFailedState: Gateway['_consultJobFailedState']
-  _consultStillLive: Gateway['_consultStillLive']
-  _consultWaitMs: Gateway['_consultWaitMs']
-  _delegateEngineBilling: Gateway['_delegateEngineBilling']
-  _delegateJobs: Gateway['_delegateJobs']
-  _ensureConsultBillingProjection: Gateway['_ensureConsultBillingProjection']
-  _ensureDelegateJobStore: Gateway['_ensureDelegateJobStore']
-  _getAgentsConfig: Gateway['_getAgentsConfig']
-  _invocationFromLiveConsultTool: Gateway['_invocationFromLiveConsultTool']
-  _loadClientSession: Gateway['_loadClientSession']
-  _loadConsultHistoryTape: Gateway['_loadConsultHistoryTape']
-  _presentConsultBody: Gateway['_presentConsultBody']
-  _presentExistingConsult: Gateway['_presentExistingConsult']
-  _registerActiveDelegation: Gateway['_registerActiveDelegation']
-  _releaseDelegateSlot: Gateway['_releaseDelegateSlot']
-  _resolveAdvisorConsultExecution: Gateway['_resolveAdvisorConsultExecution']
-  _spawnAdvisorConsult: Gateway['_spawnAdvisorConsult']
-  _spawnCcbAdvisorConsult: Gateway['_spawnCcbAdvisorConsult']
-  _waitForDelegateCapacity: Gateway['_waitForDelegateCapacity']
-  advisorConfigStore: Gateway['advisorConfigStore']
-  advisorConsultStore: Gateway['advisorConsultStore']
   deps: Gateway['deps']
-  getUserId: Gateway['getUserId']
-  log: Gateway['log']
-  readBody: Gateway['readBody']
-  sendError: Gateway['sendError']
-  sendJson: Gateway['sendJson']
-  sessions: Gateway['sessions']
 }
 
 export function advisorConsultStore(this: AdvisorHandlersHost): AdvisorConsultStore {
   const store = (this._advisorConsults ??= new AdvisorConsultStore())
-  const billing = this._delegateEngineBilling ?? defaultDelegateEngineBilling
+  const billing = this._delegateEngineBilling ?? this.advisorAdmission.billing
   this._ensureConsultBillingProjection(store, billing)
   return store
 }
@@ -487,7 +482,7 @@ async function acquireAdvisorConsultRoute(args: {
     return { ok: true, codexRoute }
   }
 
-  const acquired = await (host._acquireDelegateAntigravityRoute ?? acquireDelegateAntigravityRoute)({
+  const acquired = await (host._acquireDelegateAntigravityRoute ?? host.advisorAdmission.acquireAntigravity)({
     requestId: admission.requestId,
     log: host.log,
   })
@@ -543,7 +538,7 @@ async function acquireAdvisorConsultRoute(args: {
     }
   }
   const antigravityRoute = acquired.ok
-    ? _buildSafeAntigravityRouteOverride({
+    ? host.advisorAdmission.antigravityRoute({
         agent: { id: ADVISOR_AGENT_ID },
         model: modelId,
         rawRoute: acquired.lease.route,
@@ -847,7 +842,7 @@ export async function handleConsultAdvisor(
       return this.sendJson(res, 409, { error: 'parent Stop', state: 'cancelled', consultId })
     }
     store.update(inserted.record.consultId, { state: 'admission_attempt' })
-    const billingApi = this._delegateEngineBilling ?? defaultDelegateEngineBilling
+    const billingApi = this._delegateEngineBilling ?? this.advisorAdmission.billing
     let admission: DelegateEngineBillingAdmission
     try {
       admission = await billingApi.admit({
@@ -1382,7 +1377,7 @@ export function _advisorConsultRouteOverride(
   route: AdvisorAdmitRouteOk,
   model: string,
 ): import('./engine/codexShared.js').CodexProviderConfigOverride | null {
-  return _buildCodexAdmitRouteOverride({
+  return this.advisorAdmission.codexRoute({
     route,
     agentId: ADVISOR_AGENT_ID,
     model,

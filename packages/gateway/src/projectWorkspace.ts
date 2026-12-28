@@ -1,3 +1,4 @@
+import { projectBoard } from './contracts/projectBoardPort.js'
 /**
  * Bound-chat / taskboard cwd for a turn.
  *
@@ -57,8 +58,7 @@ const UNBOUND: ChatRunWorkspace = {
 
 async function defaultGetBoardProject(id: string): Promise<BoardProjectWorkspaceView | null> {
   try {
-    const { getProject, getTaskboardDb } = await import('./taskboard/db/index.js')
-    const project = getProject(getTaskboardDb(), id)
+    const project = projectBoard().readProject(id)
     if (!project) return null
     return {
       workspaceSpec: parseProjectWorkspace(project.workspaceSpec ?? project.workspace),

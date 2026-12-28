@@ -1,3 +1,4 @@
+import { makeGrokRunner } from '../grok/application.js'
 import { isPlatformPresetPaused } from "../marketplace/seedPlatformAgents.js";
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
@@ -26,7 +27,6 @@ import {
 } from "../billing/openTurnAttribution.js";
 import {
   __resetGrokVisionRateState,
-  makeGrokRunner,
 } from "../grok/visionProxy.js";
 import {
   PUBLIC_VISION_AUTHZ,

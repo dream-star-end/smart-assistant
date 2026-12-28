@@ -4,6 +4,7 @@
  * Modularized into `./v3supervisor/{types,namingAndLocks,dockerErrorsAndImages,containerEnv,mountsAndVolumes,dockerLifecycle}.ts`
  * (OCV5-928) while preserving 100% of public exports, container env contracts, and host authority boundaries.
  */
+import { V3_CCB_BASELINE_SKILL_NAMES } from "../platformDefaults.js";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
 import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-runtime";
@@ -187,24 +188,7 @@ export type {
   V3SupervisorDeps, V3VolumeBundle, V3VolumeRole, V5CursorAuthMountOptions, V5LocalCcbTransportEnvInput,
 };
 
-/** Keep in lock-step with EXPECTED_SKILLS in scripts/v5-baseline-security.sh. */
-export const V3_CCB_BASELINE_SKILL_NAMES = [
-  "system-info", "memory-management", "platform-capabilities",
-  "scheduled-tasks", "wechat-notify", "skill-management",
-  "skill-search", "scansci-pdf", "web-context",
-  "browser", "document-writing", "minimax-media",
-  "muse-media", "flow-media", "media-studio", "media-studio-editing", "market", "oc-lit",
-  "oc-cite", "oc-ingest", "oc-litrag",
-  "research-report", "scientific-writing", "scientific-figures",
-  "research-slides", "research-tournament", "multi-model-review",
-  "research-experiment-loop", "research-writing-style", "office-spreadsheet",
-  "office-pdf", "office-suite", "coding-suite",
-  "cursor-cli", "code-review", "debugging",
-  "testing", "skill-authoring", "app-connectors",
-  "connector-authoring", "manage-taskboard", "ssh",
-  "ths", "blog-writer", "site-publishing", "site-design-craft", "scientific-deep-audit",
-  "platform-guide", "intelligent-ui", "openui",
-] as const;
+export { V3_CCB_BASELINE_SKILL_NAMES };
 
 const HOST_SYNC_FS: SyncHostFsPort = {
   lstat: (targetPath) => lstatSync(targetPath),

@@ -432,6 +432,36 @@ export function desktopComputerTurnSettings(env: Env = process.env) {
   }
 }
 
+// Lane startup merges the host environment back in after prompt construction.
+// Never pass local IPC credentials, the egress proxy or Electron launch controls
+// through to an approved user command. Windows environment names ignore case.
+const PRIVATE_SHELL_ENV =
+  /^(?:OC_|OPENCLAUDE_|CLARVY_|ANTHROPIC_AUTH_TOKEN$|ANTHROPIC_BASE_URL$|NODE_OPTIONS$|ELECTRON_RUN_AS_NODE$)/i
+
+export function desktopShellEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(source).filter(([key]) => !PRIVATE_SHELL_ENV.test(key)))
+}
+
+// These controls are for the in-process native host, not its child shell.
+// Preserve the ordinary desktop environment and exact-case override ordering.
+// A second, stricter projection (desktopShellEnvironment) runs at every spawn.
+const DESKTOP_TOOL_HOST_CONTROLS = new Set([
+  'OPENCLAUDE_DESKTOP_EXEC_ENV', 'OC_DESKTOP_COMPUTER_USE', 'OPENCLAUDE_GIT_BASH',
+  'OPENCLAUDE_ENGINE_CWD', 'OPENCLAUDE_ADD_DIRS', 'OPENCLAUDE_PROJECT_ROOTS_FILE',
+  'OPENCLAUDE_DEFAULT_WORKSPACE',
+])
+
+export function desktopToolHostEnvironment(overlay: Env, base: Env = process.env): Env {
+  const merged = { ...base, ...overlay }
+  return Object.fromEntries(Object.entries(merged).filter(([key]) =>
+    DESKTOP_TOOL_HOST_CONTROLS.has(key) || !PRIVATE_SHELL_ENV.test(key),
+  ))
+}
+
+export function laneStandbySelection(env: Env = process.env) {
+  return { ...standbyToolHostSettings(env), OPENCLAUDE_DESKTOP_EXEC_ENV: env.OPENCLAUDE_DESKTOP_EXEC_ENV }
+}
+
 export function managedHookSettings(env: Env = process.env) {
   return { OC_CODEX_ADMISSION_PUBLIC: env.OC_CODEX_ADMISSION_PUBLIC }
 }

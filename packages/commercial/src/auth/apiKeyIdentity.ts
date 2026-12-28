@@ -37,7 +37,7 @@
  */
 
 import type { IncomingMessage } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeBufEqual } from "../crypto/digest.js";
 
 import {
   IdentityError,
@@ -212,10 +212,7 @@ export async function resolveApiKeyIdentity(
   }
 
   const candidate = hashApiKeySecret(secretHex);
-  if (
-    candidate.length !== row.keyHash.length ||
-    !timingSafeEqual(candidate, row.keyHash)
-  ) {
+  if (!timingSafeBufEqual(candidate, row.keyHash)) {
     throw new IdentityError(
       "API_KEY_INVALID",
       `secret mismatch for prefix=${keyPrefix}`,

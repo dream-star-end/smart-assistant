@@ -36,93 +36,19 @@ import type {
   TurnSummary,
 } from './engineEvents.js'
 
-import {
-  type EngineCapabilities,
-  type PromptSlotProfile,
-  type NativeCompactMode,
-  type AdvisorConsultRouteKind,
-  GROK_RESUME_KIND,
-  getEngineCapabilities,
-  normalizeKnownEngineId,
+import type {
+  CollabAgentPolicy, EngineCapabilities, EnginePermissionMode, PermissionModeDegradationNotice,
 } from '../contracts/engineProfiles.js'
 
 export {
-  type EngineCapabilities,
-  type PromptSlotProfile,
-  type NativeCompactMode,
-  type AdvisorConsultRouteKind,
-  getEngineCapabilities,
-  normalizeKnownEngineId,
-}
-export { getCatalogEngineCapabilities } from '../contracts/engineProfiles.js'
-export type EnginePermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions' | 'dontAsk' | 'plan'
-
-export interface PermissionModeDegradationNotice {
-  readonly engineId: string
-  readonly requestedPermissionMode: EnginePermissionMode
-  readonly effectivePermissionMode: 'bypassPermissions'
-  readonly permissionModel: 'forced-unattended'
-  readonly message: string
-}
-
-const KNOWN_ENGINE_PERMISSION_MODES: ReadonlySet<string> = new Set([
-  'default',
-  'acceptEdits',
-  'bypassPermissions',
-  'dontAsk',
-  'plan',
-])
-
-export function resolveForcedUnattendedPermissionDegradation(
-  engineId: string,
-  permissionModel: EngineCapabilities['permissionModel'],
-  requestedMode: string | undefined,
-): PermissionModeDegradationNotice | undefined {
-  if (permissionModel !== 'forced-unattended' || !requestedMode || requestedMode === 'bypassPermissions') {
-    return undefined
-  }
-  const normalizedMode = (KNOWN_ENGINE_PERMISSION_MODES.has(requestedMode)
-    ? requestedMode
-    : 'default') as EnginePermissionMode
-  return Object.freeze({
-    engineId,
-    requestedPermissionMode: normalizedMode,
-    effectivePermissionMode: 'bypassPermissions',
-    permissionModel: 'forced-unattended',
-    message: `当前引擎 (${engineId}) 为全自动无人值守模式 (forced-unattended)，请求的权限模式 "${normalizedMode}" 已降级为全自动放行 (bypassPermissions)`,
-  })
-}
-
-export function observeForcedUnattendedPermissionMode(args: {
-  adapter: EventEmitter & {
-    readonly engineId: string
-    readonly capabilities: EngineCapabilities
-    permissionModeDegradation?: PermissionModeDegradationNotice
-  }
-  sessionKey?: string
-  requestedMode: string | undefined
-  warn: (msg: string, meta: Record<string, unknown>) => void
-}): PermissionModeDegradationNotice | undefined {
-  const notice = resolveForcedUnattendedPermissionDegradation(
-    args.adapter.engineId,
-    args.adapter.capabilities.permissionModel,
-    args.requestedMode,
-  )
-  if (!notice) return undefined
-  const prev = args.adapter.permissionModeDegradation
-  const changed = !prev || prev.requestedPermissionMode !== notice.requestedPermissionMode
-  args.adapter.permissionModeDegradation = notice
-  if (changed) {
-    args.warn(`${args.adapter.engineId} engine is forced-unattended; requested permissionMode is ignored`, {
-      sessionKey: args.sessionKey,
-      permissionMode: notice.requestedPermissionMode,
-      effectivePermissionMode: notice.effectivePermissionMode,
-      permissionModel: notice.permissionModel,
-    })
-    args.adapter.emit('permission_mode_degraded', notice)
-  }
-  return notice
-}
+  resolveForcedUnattendedPermissionDegradation, observeForcedUnattendedPermissionMode, normalizeKnownEngineId,
+  getEngineCapabilities, getCatalogEngineCapabilities, isRemoteCodexEffortBackend, supportsNativeEffortEngine,
+  supportsLocalNativeEffortTarget, resolvePromptSlotProfile, matchesPromptEngineBlock, resolveNativeCompactMode,
+  supportsLiteratureSkillSlot, resolveAdvisorConsultKind, isMinimaxPromptProvider, isPersistentTurn,
+  isUltraTurn, type PromptSlotProfile, type NativeCompactMode, type AdvisorConsultRouteKind,
+  type EnginePermissionMode, type PermissionModeDegradationNotice,
+  type EngineCapabilities, type PersistentTurn, type CollabAgentPolicy,
+} from '../contracts/engineProfiles.js'
 
 export interface NativeModelHandoffArtifact {
   /** Native, model-authored continuation text already cleaned by the source engine. */
@@ -132,74 +58,6 @@ export interface NativeModelHandoffArtifact {
   source: 'ccb' | 'codex' | 'grok' | 'antigravity' | 'zcode' | 'pi'
   /** Epoch captured immediately before the native compact trigger. */
   compactStartedAt: number
-}
-
-const LEGACY_OTHER_PROFILES: ReadonlySet<string> = new Set(['antigravity', 'grok', 'zcode', 'pi'])
-
-/** Only a Codex V4 lane may carry remote native turn controls. This classifies
- * transport, not a grant: the caller must still check the signed model and
- * per-turn controls. Retired v1 lanes and provider aliases do not qualify. */
-export function isRemoteCodexEffortBackend(
-  backend: { readonly kind: string; readonly driverId?: string } | undefined,
-): backend is { readonly kind: 'remote-driver-v4'; readonly driverId: 'codex' } {
-  return backend?.kind === 'remote-driver-v4' && backend.driverId === 'codex'
-}
-
-export function supportsNativeEffortEngine(engine: string): boolean {
-  return engine === 'codex'
-}
-
-export function supportsLocalNativeEffortTarget(engine: string, executionBackend: unknown): boolean {
-  return supportsNativeEffortEngine(engine) && !executionBackend
-}
-
-export function resolvePromptSlotProfile(
-  providerOrEngine: string | undefined,
-  capabilities?: Partial<EngineCapabilities>,
-): PromptSlotProfile | null {
-  if (capabilities?.promptSlotProfile) return capabilities.promptSlotProfile
-  return normalizeKnownEngineId(providerOrEngine)
-}
-
-export function matchesPromptEngineBlock(blockEngines: readonly string[], engine: string | null): boolean {
-  if (engine === null) return true
-  if (blockEngines.includes(engine)) return true
-  return blockEngines.includes('other') && LEGACY_OTHER_PROFILES.has(engine)
-}
-
-export function resolveNativeCompactMode(
-  capabilities: Partial<EngineCapabilities> | undefined,
-  engineHint?: string,
-): NativeCompactMode {
-  if (capabilities?.supportsNativeCompact !== true) return 'none'
-  if (capabilities.nativeCompactMode) return capabilities.nativeCompactMode
-  if (capabilities.resumeKind === 'codex-thread' || capabilities.resumeKind === 'pi-session') return 'rpc_handoff'
-  if (capabilities.resumeKind === 'ccb-session' || capabilities.resumeKind === GROK_RESUME_KIND) {
-    return 'slash_compact'
-  }
-  return getEngineCapabilities(engineHint)?.nativeCompactMode ?? 'none'
-}
-
-export function supportsLiteratureSkillSlot(
-  providerOrEngine: string | undefined,
-  capabilities?: Partial<EngineCapabilities>,
-): boolean {
-  if (typeof capabilities?.supportsLiteratureSlot === 'boolean') {
-    return capabilities.supportsLiteratureSlot
-  }
-  const cap = getEngineCapabilities(providerOrEngine)
-  return cap ? cap.supportsLiteratureSlot !== false : true
-}
-
-export function resolveAdvisorConsultKind(
-  engineId: string | undefined,
-): AdvisorConsultRouteKind | null {
-  const cap = getEngineCapabilities(engineId)
-  return cap?.supportsAdvisor === true ? (cap.advisorConsultKind ?? null) : null
-}
-
-export function isMinimaxPromptProvider(provider: string | undefined): boolean {
-  return provider === 'minimax'
 }
 
 /**
@@ -212,18 +70,6 @@ export function isMinimaxPromptProvider(provider: string | undefined): boolean {
 export interface EngineSessionTotals {
   totalCostUSD: number
   turns: number
-}
-
-// Queued turns carry their own reasoning override and original delegation mode.
-export type PersistentTurn = Readonly<{ effort: 'persistent'; team: boolean }>
-export type CollabAgentPolicy = 'team-mode-prefer-delegate' | Readonly<{ effort: 'ultra'; team: boolean }> | PersistentTurn
-
-export function isPersistentTurn(policy?: CollabAgentPolicy): policy is PersistentTurn {
-  return typeof policy === 'object' && policy?.effort === 'persistent'
-}
-
-export function isUltraTurn(policy?: CollabAgentPolicy): boolean {
-  return typeof policy === 'object' && policy.effort === 'ultra'
 }
 
 /** Mutable turn-scoped counter shared by adapter-internal and orchestrator

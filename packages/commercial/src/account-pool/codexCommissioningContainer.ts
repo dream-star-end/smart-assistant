@@ -23,7 +23,7 @@
  * (empty docker id), or an incomplete identity all resolve to null, and the
  * caller rejects with CONTAINER_NOT_RUNNING. Nothing is taken from the request.
  */
-import { getV3ContainerStatus, type V3SupervisorDeps } from '../agent-sandbox/v3supervisor.js'
+import type { getV3ContainerStatus } from '../agent-sandbox/v3supervisor.js'
 
 export interface CommissionContainer {
   /** `agent_containers.id` as text — the same containerDbId the lane admission uses. */
@@ -34,13 +34,11 @@ export interface CommissionContainer {
 
 export type CommissionContainerSource = () => Promise<CommissionContainer | null>
 
-/** Selfhost admin container source backed by the authoritative v3 runtime status. */
-export function makeAdminCommissionContainerSource(
-  deps: V3SupervisorDeps,
-  uid = 3,
+export function commissionContainerSource(
+  readStatus: () => ReturnType<typeof getV3ContainerStatus>,
 ): CommissionContainerSource {
   return async () => {
-    const status = await getV3ContainerStatus(deps, uid)
+    const status = await readStatus()
     // state already folds in docker inspect: stopped/missing/provisioning are all unusable.
     if (!status || status.state !== 'running') return null
     if (!/^[1-9][0-9]*$/.test(String(status.containerId))) return null

@@ -11,7 +11,8 @@ import { resetTestSchemaForTest } from "../../commercial/src/__tests__/helpers/d
 import { createCommercialHandler } from "../../commercial/src/http/router.js";
 import { signAccess } from "../../commercial/src/auth/jwt.js";
 import { wrapIoredis } from "../../commercial/src/middleware/rateLimit.js";
-import { adminCreateAccount, adminPatchAccount } from "../../commercial/src/admin/accounts.js";
+import { snapshotForAudit } from "../../commercial/src/admin/accounts.js";
+import { adminCreateAccount, adminPatchAccount } from "../../commercial/src/admin/application/accounts.js";
 import { createEgressProxy } from "../../commercial/src/admin/egressProxies.js";
 
 const secret = "egress-browser-synthetic-jwt-".repeat(4);
@@ -74,7 +75,11 @@ export async function seed(kind: "disabled" | "active" | "non-claude") {
   const old = await adminCreateAccount({ label: `old-${kind}`, plan: "pro", provider: kind === "non-claude" ? "codex" : "claude",
     oauth_token: "synthetic-never-outbound", ...(kind === "non-claude" ? { oauth_refresh_token: "synthetic-refresh" } : {}), egress_proxy_id: String(proxy.id) }, { adminId: admin });
   if (kind === "disabled") await adminPatchAccount(old.id, { status: "disabled" }, { adminId: admin });
-  return { proxyId: String(proxy.id), oldId: String(old.id) };
+  const view = snapshotForAudit(old);
+  assert.equal(view.id, String(old.id));
+  assert.equal(view.egress_proxy_id, String(proxy.id));
+  assert.doesNotMatch(JSON.stringify(view), /synthetic-never-outbound|synthetic-refresh/);
+  return { proxyId: String(proxy.id), oldId: view.id };
 }
 
 export async function snapshot(proxyId: string) {

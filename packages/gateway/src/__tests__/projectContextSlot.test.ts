@@ -15,6 +15,9 @@ delete process.env.OPENCLAUDE_PLATFORM_PROMPTS_DIR
 delete process.env.OPENCLAUDE_V3_MASTER_BASE_URL
 delete process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
 
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
+
 const { buildProjectSlot, buildProjectMemorySlot, buildSkillsSlot } = await import('../promptSlots.js')
 
 describe('projectContext injection', () => {

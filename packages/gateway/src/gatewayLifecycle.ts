@@ -1,7 +1,6 @@
 import { preheatRequiresRoute } from './contracts/enginePreheat.js'
 import { gatewayBridgeIp, dispatchSweepPeriod } from './gatewayRuntimeSettings.js'
-import { assistantOfficeScheduling } from './gatewayAssistantHost.js'
-import { createGatewayCron, bindScheduledTaskBridge, patrolDelivery, patrolExecution } from './cronGatewayDelivery.js'
+import { createGatewayCron, bindCronOffice, bindScheduledTaskBridge, patrolDelivery, patrolExecution } from './cronGatewayDelivery.js'
 import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
 /**
  * Gateway lifecycle: start-up, shutdown, boot auto-resume, turn-dispatch inbox recovery, notifier and scheduler ticks
@@ -11,8 +10,7 @@ import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
  * `this.x` reads/writes are unchanged. GatewayLifecycleHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
-import { gatewayUploadMaintenance } from './gatewayUploadLifecycle.js'
-import { resolveWsMaxPayloadBytes } from './wsPayloadPolicy.js'
+import { wsPayloadBytes } from './contracts/wsPayload.js'
 import { createGatewayListener } from './transport/gatewayListener.js'
 import { join, resolve } from 'node:path'
 import type { ChannelContext } from '@openclaude/plugin-sdk'
@@ -24,26 +22,24 @@ import { WebSocketServer } from 'ws'
 import { connectTurnJournal, releaseTurnJournal, startTurnObservers, _recoverTurnDispatchInbox } from './turnGatewayLifecycle.js'
 import { reconcileDelegateBootState, recoverInterruptedDelegates, ensureEngineNotifier, _armNotifyRetryScheduler } from './delegateGatewayLifecycle.js'
 export { reconcileDelegateBootState, _recoverTurnDispatchInbox, _armNotifyRetryScheduler }
-import { setPatrolExecutionHandler } from './taskboard/http.js'
 import { isTaskboardEnabled } from './taskboard/feature.js'
-import { PatrolEngine } from './taskboard/patrol.js'
-import { TaskboardNotifier } from './taskboard/notify.js'
+import { wsPayloadSettings } from './settings/sessionPolicy.js'
 import { isDelegateSmEnabled } from './gatewayRuntimeSettings.js'
 import type { DefaultEngineNotifier } from './engineNotifier.js'
 import { eventBus } from './eventBus.js'
 import { buildSessionCrashNotice } from './contracts/sessionCrashNotice.js'
 import { outboundRingSizeBytes } from './metrics.js'
 import { WebhookRouter } from './webhooks.js'
-import { getModelCatalogClient, localExecutionRejectCode, type LocalCatalogView } from './modelCatalogClient.js'
-import {
-  resolveLocalExecutionIfEnforced,
-  localExecutionOverride,
-  resolveSyntheticTurnModel,
-} from './localExecution.js'
+import type { LocalCatalogView, ModelCatalogClient } from './modelCatalogClient.js'
+import { localExecutionRejectCode } from './contracts/executionRejection.js'
 import { PENDING_PERMISSION_SWEEP_MS } from './gatewayTypes.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface GatewayLifecycleHost {
+  readonly _localExecution: Gateway['_localExecution']
+  readonly catalogUpdates: Pick<ModelCatalogClient, 'configured' | 'onCatalogUpdated' | 'getView'>
+  readonly boardAutomation: ReturnType<typeof import('./taskboard/hostBindings.js').bindBoardAutomation>
+  readonly uploadMaintenance: typeof import('./gatewayUploadLifecycle.js').gatewayUploadMaintenance
   _activeSendToAgentCallbacks: Gateway['_activeSendToAgentCallbacks']
   _agentsConfigCache: Gateway['_agentsConfigCache']
   _agentsConfigMtime: Gateway['_agentsConfigMtime']
@@ -232,7 +228,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
 
   // OCV5-825: Non-blocking background `.tmp-*` orphan cleanup using fs/promises
   // so directory walks never block `httpServer.listen()` or event-loop readiness.
-  gatewayUploadMaintenance.start({
+  this.uploadMaintenance.start({
     uploadsDir: paths.uploadsDir,
     includePerUserVolumes: Boolean(this.deps.commercial?.isUserVolumeMediaPath),
     shouldAbort: () => this._shuttingDown,
@@ -245,7 +241,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   // ws lib 会对所有非 /ws 请求 socket.destroy(),把商业化路径吃掉。
   // OCV5-825: 现代客户端均走 HTTP `/api/uploads` + `/api/media/*` 引用,收紧 WS 单帧上限
   // 从 448 MiB 至安全默认 16 MiB (支持 OC_WS_MAX_PAYLOAD_BYTES 紧急回退),拆除单帧堆 OOM 炸弹。
-  const wsMaxPayload = resolveWsMaxPayloadBytes()
+  const wsMaxPayload = wsPayloadBytes(wsPayloadSettings())
   this.wss = new WebSocketServer({ noServer: true, maxPayload: wsMaxPayload })
   this.wss.on('error', (err) => {
     this.log.error('wss.server_error', undefined, err)
@@ -380,8 +376,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   this.cron.setProjectPorts(this.cronProjectPorts())
   this.cron.lastActiveChannel = this.lastActiveChannel
   this.cron.getRegisteredDeliverChannels = () => this.channels.keys()
-  const { office: officeBinding, rankReady } = assistantOfficeScheduling(this)
-  if (officeBinding) this.cron.setAssistantOffice({ ...officeBinding, run: input => this._runDelegateTask(input) })
+  const { office: officeBinding, rankReady } = bindCronOffice.call(this, this.cron)
   this.cron.start().catch((err) => this.log.error('cron start failed', undefined, err))
   if (isDelegateSmEnabled()) {
     this.cron.delegateJobs = this._ensureDelegateJobStore()
@@ -423,11 +418,11 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
         const sessionKey = `agent:${agentId}:webhook:${webhookId}:${Date.now()}`
         // 合成首帧路由字段补齐(同 cron):webhook 触发的会话首帧绕过 master bridge
         // 计费编排,落 codex 会被 CODEX_BILLING_GUARD 拒 → 解析为非 codex 执行模型。
-        const _whRoute = resolveSyntheticTurnModel(agent, this.deps.config.defaults.model)
+        const _whRoute = this._localExecution.resolveSyntheticTurnModel(agent, this.deps.config.defaults.model)
         // 模型权威 §3(无 envelope 的本地路径):flag 开 → 判定源换成 master catalog 投影
         // (归一 / 可用性 / engine 全取投影;拉不到 → 抛 → 本次 webhook 执行失败并记日志,
         // 不回落 baked)。flag 未开 → undefined,沿用上面的 baked 合成降级,零变化。
-        const _whExec = await resolveLocalExecutionIfEnforced({
+        const _whExec = await this._localExecution.resolveLocalExecutionIfEnforced({
           agent,
           kind: 'synthetic',
           model: _whRoute?.model,
@@ -438,7 +433,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
           sessionKey,
           agent,
           ...(_whModel ? { model: _whModel } : {}),
-          ...localExecutionOverride(_whExec),
+          ...this._localExecution.localExecutionOverride(_whExec),
           channel: 'webhook',
           peerId: webhookId,
           title: `[webhook] ${webhookId}`,
@@ -519,6 +514,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   // 商业版容器由 master 注入 OC_TASKBOARD_ENABLED=0(taskboardEnv.ts):不起巡检、不发简报。
   // 只关后台自动化,/api/board/* 仍在(project-context / MCP 复用)。
   if (isTaskboardEnabled()) {
+    const { PatrolEngine, TaskboardNotifier, setPatrolExecutionHandler } = this.boardAutomation
     // Taskboard 统一巡检 tick:一个 60s 定时器扫全部 stage,不按 stage 建 cron job。
     // 通知复用 onDeliver 瀑布(微信接管则不再推站内信);熔断 warning 走 createInboxMessage。
     const taskboardNotify = new TaskboardNotifier(patrolDelivery.call(this))
@@ -650,7 +646,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   this.bootAutoResume().catch((err) => this.log.error('auto-resume boot failed', undefined, err))
 
   // OCV5-883: Idempotent startup & catalog-refresh model pointer self-heal (fail-open, single-flight).
-  const catalogClient = getModelCatalogClient()
+  const catalogClient = this.catalogUpdates
   if (catalogClient.configured) {
     let healRunning = false
     let pendingView: LocalCatalogView | null = null
@@ -751,12 +747,12 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
   } catch {
     /* best-effort shutdown: runtimeConfigClient stops timers idempotently */
   }
-  gatewayUploadMaintenance.stop()
+  this.uploadMaintenance.stop()
   if (this._taskboardTickTimer !== null) {
     clearInterval(this._taskboardTickTimer)
     this._taskboardTickTimer = null
   }
-  setPatrolExecutionHandler(null)
+  this.boardAutomation.stop()
   this._taskboardPatrol = null
   if (this._oauthRefreshTimer !== null) {
     clearInterval(this._oauthRefreshTimer)
@@ -944,7 +940,7 @@ export async function bootAutoResume(this: GatewayLifecycleHost): Promise<void> 
     // 投影拉不到 → **跳过本次预热**(best-effort:预热失败不该炸 boot 循环;真正的 turn
     // 到来时会重新判定)。绝不回落 baked spawn。
     try {
-      const preExec = await resolveLocalExecutionIfEnforced({
+      const preExec = await this._localExecution.resolveLocalExecutionIfEnforced({
         agent,
         kind: 'prewarm',
         defaultModel: this.deps.config.defaults.model,
@@ -958,7 +954,7 @@ export async function bootAutoResume(this: GatewayLifecycleHost): Promise<void> 
       await this.sessions.getOrCreate({
         sessionKey,
         agent,
-        ...localExecutionOverride(preExec),
+        ...this._localExecution.localExecutionOverride(preExec),
         channel: 'webchat',
         peerId,
       })

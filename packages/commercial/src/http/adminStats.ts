@@ -13,6 +13,7 @@
  * 查询参数在 handler 侧 clamp,SQL 层再 clamp 一次(double-guard)。
  */
 
+import { getHostsUtilization } from "../admin/application/computeHosts.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -26,7 +27,6 @@ import {
   getRequestSeries,
   getAlertsSummary,
   getAccountPoolSnapshot,
-  getHostsUtilization,
   getAlertEvents7d,
   getLifetimeStats,
   type ActivityWindow,

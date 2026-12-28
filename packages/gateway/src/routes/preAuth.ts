@@ -14,14 +14,10 @@ import { SYSTEM_HELP_LOCAL_PATH } from '../contracts/systemHelpBinding.js'
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { checkToken, verifyPassword, signJwt } from '../auth.js'
-import { LOCAL_RELAY_BINDINGS } from '../v3LocalRelayBindings.js'
+import { LOCAL_RELAY_ROUTES } from '../contracts/localRelayRoutes.js'
 import { decideSkillLocalRelay, SKILL_LOCAL_RELAY_PREFIX } from '../contracts/skillLocalRelay.js'
-import { handleProjectSearchLocal, PROJECT_SEARCH_LOCAL_PATH } from '../projectSearchLocal.js'
-import {
-  handleQmdEmbedLocal,
-  QMD_EMBED_LOCAL_MAX_BODY_BYTES,
-  QMD_EMBED_LOCAL_PATH,
-} from '../qmdEmbedLocal.js'
+import { PROJECT_SEARCH_LOCAL_PATH, QMD_EMBED_LOCAL_PATH } from '@openclaude/protocol'
+import type { bindGatewayTools } from '../gatewayToolHost.js'
 import type { DelegateCancelHost } from '../delegateCancel.js'
 import type { DelegateInflightSurfaceStore } from '../delegateInflightSurface.js'
 import type { DelegateJobStore } from '../delegateJobs.js'
@@ -37,6 +33,10 @@ import {
 import { TOOL_BROKER_LOCAL_ROUTES } from './toolBrokerLocalRoute.js'
 
 export interface PreAuthRoutesIo {
+  dispatchLocalRelay: ReturnType<typeof bindGatewayTools>['dispatchLocalRelay']
+  searchProject: (input: import('../projectSearchLocal.js').ProjectSearchLocalRequest) =>
+    Promise<import('../projectSearchLocal.js').ProjectSearchLocalResult>
+  embedQuery: ReturnType<typeof bindGatewayTools>['embedQuery']
   handleSystemHelp?(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleRemoteSwarmLocal?(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
   handleToolBrokerLocal?(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
@@ -75,8 +75,8 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
     return true
   }),
   // The master's five loopback clients authenticate in their own handlers.
-  ...LOCAL_RELAY_BINDINGS.map(({ id, match, handle }) =>
-    predicateRoute<PreAuthRoutesIo>(id, match, handle),
+  ...LOCAL_RELAY_ROUTES.map(({ id, match }) =>
+    predicateRoute<PreAuthRoutesIo>(id, match, (io, req, res) => io.dispatchLocalRelay(id, io, req, res)),
   ),
   // oc-skill 对话内训练/评测生成:容器内 CLI(回环)打本 gateway 自己的 train/eval-gen
   // API。Codex 子进程 env 被擦拿不到 accessToken,故走这条 loopback-only 路径映射到既有
@@ -126,7 +126,7 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
     (_req, url) => url.pathname === PROJECT_SEARCH_LOCAL_PATH,
     (io, req, res, url) => {
       const authorized = checkToken(io.extractToken(req), io.deps.config.gateway.accessToken)
-      handleProjectSearchLocal({
+      io.searchProject({
         method: req.method ?? 'GET',
         url: req.url ?? '/',
         remoteAddress: req.socket.remoteAddress,
@@ -144,12 +144,11 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
     (_req, url) => url.pathname === QMD_EMBED_LOCAL_PATH,
     (io, req, res) => {
       const authorized = checkToken(io.extractToken(req), io.deps.config.gateway.accessToken)
-      handleQmdEmbedLocal({
+      io.embedQuery({
         method: req.method ?? 'GET',
         remoteAddress: req.socket.remoteAddress,
         authorized,
-        readBody: () => io.readBody(req, QMD_EMBED_LOCAL_MAX_BODY_BYTES),
-      })
+      }, (limit) => io.readBody(req, limit))
         .then((r) => io.sendJson(res, r.status, r.body))
         .catch((err) => io.sendInternalError(res, err))
       return true

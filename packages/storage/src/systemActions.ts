@@ -1,5 +1,6 @@
 /** Master-private durable action ledger. No implicit HOME, PG, network, or database at module import. */
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { digest, openAction, sameHash, sealAction } from './actionEnvelope.js'
 import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs'
 import { dirname, isAbsolute } from 'node:path'
 import Database from 'better-sqlite3'
@@ -122,7 +123,6 @@ interface Row {
   execution_hash: string | null; executor_id: string | null; result_json: string | null
 }
 interface Sealed { args: unknown; preview: SystemActionPreview }
-function digest(s: string): string { return createHash('sha256').update(s).digest('hex') }
 function canonical(value: unknown, depth = 0): string {
   if (depth > 64) throw new SystemActionError('INVALID_INPUT')
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value)
@@ -142,9 +142,6 @@ function hasControl(value: string, allowWhitespace = false): boolean {
 }
 function required(value: string, max = 512): void {
   if (typeof value !== 'string' || !value || value.length > max || hasControl(value)) throw new SystemActionError('INVALID_INPUT')
-}
-function sameHash(a: string | null, b: string): boolean {
-  return Boolean(typeof b === 'string' && b.length <= 128 && a && /^[a-f0-9]{64}$/.test(a) && timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(digest(b), 'hex')))
 }
 function content(value: string, max: number): void {
   if (typeof value !== 'string' || value.length > max || hasControl(value, true)) throw new SystemActionError('INVALID_INPUT')
@@ -244,19 +241,11 @@ export class SystemActionStore {
   private seal(value: Sealed, r: Pick<Row, 'id' | 'user_id' | 'input_hash'>): string {
     const plain = canonical(value)
     if (Buffer.byteLength(plain) > MAX_BYTES) throw new SystemActionError('INVALID_INPUT')
-    const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', this.key, iv)
-    cipher.setAAD(this.aad(r))
-    const out = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()])
-    return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), out.toString('base64url')].join('.')
+    return sealAction(plain, this.key, this.aad(r))
   }
   private open(r: Row): Sealed {
     if (!r.sealed) throw new SystemActionError('CONFLICT')
-    const [version, iv, tag, bytes] = r.sealed.split('.')
-    if (version !== 'v1' || !iv || !tag || !bytes) throw new Error('Invalid sealed action')
-    const cipher = createDecipheriv('aes-256-gcm', this.key, Buffer.from(iv, 'base64url'))
-    cipher.setAAD(this.aad(r)); cipher.setAuthTag(Buffer.from(tag, 'base64url'))
-    return JSON.parse(Buffer.concat([cipher.update(Buffer.from(bytes, 'base64url')), cipher.final()]).toString('utf8')) as Sealed
+    return JSON.parse(openAction(r.sealed, this.key, this.aad(r))) as Sealed
   }
   private summary(r: Row): SystemActionSummary {
     return { id: r.id, operationId: r.operation_id, title: r.title, state: r.state, executor: r.executor,

@@ -72,3 +72,8 @@ export const delegateUsagePolicy = {
 export function supportsSyntheticSubprocess(engine: unknown): engine is 'ccb' {
   return engine === 'ccb'
 }
+
+/** Grok alone requires an execution descriptor bound to the route token. */
+export function requiresDelegateRouteProof(engine: unknown): engine is 'grok' {
+  return engine === 'grok'
+}

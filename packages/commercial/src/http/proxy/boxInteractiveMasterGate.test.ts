@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { boxInteractiveMasterSettings } from "../../configRegistry/boxSettings.js";
 import { boxExecTargetEntitlement } from "../../cursor/access.js";
 import {
   BOX_EXEC_TARGET_PATH, BOX_LOGIN_PATH, BOX_LOGIN_SIGNALS_PATH,
@@ -38,7 +39,9 @@ function egressRoute(env: NodeJS.ProcessEnv, uid = 3n) {
   let builds = 0;
   const lookups: bigint[] = [];
   const identity = uid === 3n ? container : ({ resolve: async () => ({ uid, containerId: 7n }) } as never);
-  const route = boxInteractiveMasterRoute(env, () => {
+  const settings = boxInteractiveMasterSettings(env);
+  assert.deepEqual(settings, { OC_BOX_INTERACTIVE_MASTER: env.OC_BOX_INTERACTIVE_MASTER });
+  const route = boxInteractiveMasterRoute(settings, () => {
     builds++;
     return makeBoxLoginHandler({ identity,
       logins: { choose: async () => ({ kind: "login", profile: "default", reason: "affinity", alternatives: 0 }),
@@ -75,7 +78,7 @@ test("OCV5-380 the egress routes exactly the three interactive paths through the
   assert.equal(isBoxInteractiveMasterPath("/internal/box/stop"), false);
   assert.equal(isBoxInteractiveMasterPath("/internal/box/exec-target/"), false);
   const source = readFileSync(new URL("../../egress/main.ts", import.meta.url), "utf8");
-  assert.match(source, /const boxLoginHandler = boxInteractiveMasterRoute\(process\.env, \(\) => makeBoxLoginHandler\(/);
+  assert.match(source, /const boxLoginHandler = boxInteractiveMasterRoute\(boxInteractiveMasterSettings\(\), \(\) => makeBoxLoginHandler\(/);
   assert.match(source, /if \(isBoxInteractiveMasterPath\(path\)\) \{\n\s+Promise\.resolve\(boxLoginHandler\(req, res,/);
   assert.equal(source.match(/makeBoxLoginHandler\(/g)?.length, 1, "the handler is built in one place, behind the gate");
   assert.doesNotMatch(source, /isCursorCredentialEntitled/, "exec-target uses the wildcard-refusing entitlement");

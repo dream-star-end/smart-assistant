@@ -12,43 +12,18 @@
  */
 
 import { wsPayloadSettings } from './settings/sessionPolicy.js'
-export const DEFAULT_WS_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
-export const MIN_WS_MAX_PAYLOAD_BYTES = 256 * 1024
-export const MAX_WS_MAX_PAYLOAD_BYTES = 448 * 1024 * 1024
+import { inlineBase64Bytes, wsPayloadBytes } from './contracts/wsPayload.js'
+export {
+  DEFAULT_WS_MAX_PAYLOAD_BYTES, MIN_WS_MAX_PAYLOAD_BYTES, MAX_WS_MAX_PAYLOAD_BYTES,
+  DEFAULT_LEGACY_BASE64_MAX_BYTES,
+} from './contracts/wsPayload.js'
 
-export const DEFAULT_LEGACY_BASE64_MAX_BYTES = 8 * 1024 * 1024
-
-function parseNonNegativeInt(raw: string | undefined): number | null {
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  if (!/^\d+$/.test(trimmed)) return null
-  const parsed = Number.parseInt(trimmed, 10)
-  return Number.isSafeInteger(parsed) ? parsed : null
-}
-
-/**
- * Resolve `WebSocketServer` `maxPayload` in bytes.
- * Supports `OC_WS_MAX_PAYLOAD_BYTES` override for emergency rollback.
- */
 export function resolveWsMaxPayloadBytes(env: NodeJS.ProcessEnv = wsPayloadSettings()): number {
-  const parsed = parseNonNegativeInt(env.OC_WS_MAX_PAYLOAD_BYTES)
-  if (parsed === null || parsed < MIN_WS_MAX_PAYLOAD_BYTES) {
-    return DEFAULT_WS_MAX_PAYLOAD_BYTES
-  }
-  return Math.min(parsed, MAX_WS_MAX_PAYLOAD_BYTES)
+  return wsPayloadBytes(env)
 }
 
-/**
- * Resolve maximum decoded bytes allowed for legacy inline base64 WS attachments.
- * `OC_WS_LEGACY_BASE64_MAX_BYTES=0` disables inline base64 completely.
- */
 export function resolveLegacyBase64MaxBytes(env: NodeJS.ProcessEnv = wsPayloadSettings()): number {
-  const parsed = parseNonNegativeInt(env.OC_WS_LEGACY_BASE64_MAX_BYTES)
-  if (parsed !== null) {
-    return Math.min(parsed, MAX_WS_MAX_PAYLOAD_BYTES)
-  }
-  const wsCap = resolveWsMaxPayloadBytes(env)
-  return Math.min(DEFAULT_LEGACY_BASE64_MAX_BYTES, Math.floor(wsCap * 0.75))
+  return inlineBase64Bytes(env)
 }
 
 export function formatLegacyBase64OversizeError(byteLen: number, limitBytes: number): string {

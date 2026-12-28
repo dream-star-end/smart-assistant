@@ -1,8 +1,12 @@
-import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks'
 import { takeLogWriteTimingSnapshot } from './logWriteTiming.js'
 export interface LogTimingLogger { info(msg: string, fields?: Record<string, unknown>): void }
 
-type Histogram = Pick<IntervalHistogram, 'count' | 'max' | 'percentile' | 'reset'>
+interface Histogram {
+  readonly count: number
+  readonly max: number
+  percentile(value: number): number
+  reset(): void
+}
 /** Reset before emitting: the summary's own write belongs to the next window. */
 export function reportLogTiming(log: LogTimingLogger, histogram: Histogram): void {
   const fields = takeLogWriteTimingSnapshot()
@@ -20,9 +24,12 @@ export function reportLogTiming(log: LogTimingLogger, histogram: Histogram): voi
 
 let shared: { refs: number; stop: () => void } | undefined
 /** One process-wide reporter for gateway, commercial and egress clients. No import side effects. */
-export function startLogTimingReporter(log: LogTimingLogger): () => void {
+export function acquireLogTimingWindow(
+  log: LogTimingLogger,
+  createHistogram: (options: { resolution: number }) => Histogram & { enable(): void; disable(): void },
+): () => void {
   if (!shared) {
-    const histogram = monitorEventLoopDelay({ resolution: 100 })
+    const histogram = createHistogram({ resolution: 100 })
     histogram.enable()
     const timer = setInterval(() => reportLogTiming(log, histogram), 30_000)
     timer.unref()

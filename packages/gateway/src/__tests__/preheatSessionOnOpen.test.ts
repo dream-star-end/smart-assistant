@@ -43,6 +43,8 @@ function makeFake(overrides: Partial<Record<string, unknown>> = {}) {
     _sessionOpenPreheatAt: new Map<string, number>(),
     ...overrides,
   }
+  // Exercise the production turnHandlerHost getter; only replace external collaborators.
+  Object.setPrototypeOf(fake, Gateway.prototype)
   return { fake, calls }
 }
 

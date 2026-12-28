@@ -1,7 +1,7 @@
 import { findRouteProviderForModel } from '@openclaude/protocol'
 import { hostIdentitySettings } from './settings/containerRuntime.js'
 import { isV3ContainerRuntime } from './engine/containerIdentity.js'
-import { getHostStaticProviderKeys } from './engine/hostStaticProviderEnv.js'
+import { getHostStaticProviderKeys } from './contracts/hostProviderBinding.js'
 
 export { isV3ContainerRuntime, getHostStaticProviderKeys }
 export {

@@ -1,3 +1,5 @@
+import { antigravityRootPath, antigravitySessionBrainDir } from '../contracts/swarmDirectories.js'
+export { antigravitySessionBrainDir }
 import { antigravityStickyHomeSettings, stickyLaunchMode } from '../settings/toolProcesses.js'
 import {
   isEngineLocalTurnExempt, platformHome,
@@ -243,23 +245,12 @@ function projectHostPathDir(launchHome: string, hostBin: string | null | undefin
 }
 
 export function antigravityRoot(): string {
-  const openClaudeHome = platformHome()?.trim() || paths.home
-  return privateDir(join(openClaudeHome, 'antigravity-cli'))
+  return privateDir(antigravityRootPath(platformHome(), paths.home))
 }
 
 /** Stable CLI state shared by every launch of this container. */
 export function antigravityStableCliDir(root: string = antigravityRoot()): string {
   return join(root, 'home', '.gemini', 'antigravity-cli')
-}
-
-/** Per-OpenClaude-session persistent brain directory (OCV5-809). Isolates swarm
- *  rosters/boards and worker transcripts so session A cannot observe session B. */
-export function antigravitySessionBrainDir(
-  root: string,
-  sessionKey: string,
-): string {
-  const digest = createHash('sha256').update(sessionKey).digest('hex').slice(0, 32)
-  return join(root, 'session-brains', digest)
 }
 
 function linkShared(target: string, link: string): void {

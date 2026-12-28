@@ -7,7 +7,7 @@
  */
 
 import { canonicalSha256Hex } from '../artifactDigest.js'
-import type { ConnectorSpecT, SecurityDecisionT } from '../connectorSchema.js'
+import type { ConnectorSpecT, ExecContractT, SecurityDecisionT } from '../connectorSchema.js'
 import {
   BILI_CONNECTOR_SLUG,
   BILI_CONNECTOR_VERSION,
@@ -57,4 +57,14 @@ export function isOfficialMarketConnectorSlug(slug: string): boolean {
 /** 官方身份必须同时匹配保留 slug 与代码内置工件 hash。 */
 export function isOfficialConnectorArtifact(slug: string, artifactHash: string): boolean {
   return OFFICIAL_ARTIFACTS.get(slug) === artifactHash
+}
+
+/** 契约用到了只有官方工件才能用的能力(authMode none 或任何 builtin)。 */
+export function contractNeedsOfficialArtifact(contract: ExecContractT): boolean {
+  return (
+    contract.authMode === 'none' ||
+    contract.actions.some(
+      (a) => a.requestTransform !== undefined || a.resultTransform !== undefined,
+    )
+  )
 }

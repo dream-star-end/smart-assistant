@@ -1,16 +1,15 @@
-import { oauthCliVersion, personalBrowserSettings } from './settings/containerRuntime.js'
+import { bindDelegatedWork, type DelegationOwner } from './delegateGatewayWork.js'
+import { oauthCliVersion } from './settings/containerRuntime.js'
 import {
-  baselineSkillsDirSetting,
   containerOwnerSetting,
   hasContainerCatalogEnv,
 } from './gatewayRuntimeSettings.js'
-import { attachGatewayAssistant } from './gatewayAssistantHost.js'
-import { bindGatewayTools } from './gatewayToolHost.js'
-import { TurnSessionRuntime, HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig } from './turnSessionRuntime.js'
-import { createGatewayRemoteSwarmRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
+import { attachGatewayAssistant, notifyAssistantDecision } from './gatewayAssistantHost.js'
+import type { EngineCapsuleRuntime } from './inboundDispatch.js'
+import { type TurnHandlerHost, TurnSessionRuntime, HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig } from './turnSessionRuntime.js'
+import type { ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
 import { handleToolBrokerLocalHttp } from './routes/toolBrokerLocalRoute.js'
-import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
-import { createTaskboardPreflight, installAssistantBoardPort, projectTaskboardRunSnapshots } from './taskboard/hostBindings.js'
+import { bindBoardAutomation, bindWorkspaceBoard, createTaskboardPreflight, installAssistantBoardPort, projectTaskboardRunSnapshots } from './taskboard/hostBindings.js'
 import { runSessionPreheat, validateEnginePreheatBody } from './sessionPreheat.js'
 export { runSessionPreheat, validateEnginePreheatBody }
 export type { EnginePreheatBody, EnginePreheatValidation, SessionPreheatHost } from './sessionPreheat.js'
@@ -38,24 +37,21 @@ import { buildAppConfigRoutesIo, buildClientSessionsIo, buildPlatformRoutesIo, b
 import { buildAgentRoutesIo, syncMarketplaceHubSafe } from './routes/skillEvalHandlers.js'
 export { collectAvailableMcpToolNames }
 import { randomBytes } from 'node:crypto'
-import { stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
-import { type InboundFrame, type OutboundMessage, shouldServeInline, type JobTerminal } from '@openclaude/protocol'
+import { shouldServeInline, type JobTerminal } from '@openclaude/protocol'
 import { getDelegateMaxConcurrent, getDelegateReviewReservedSlots } from './delegateCapacity.js'
-import { ContainerPreviewHandler } from './containerPreview.js'
-import type { PromptQueueDispatchRequest, PromptQueueSessionContext } from './promptQueueCoordinator.js'
 import type { AgentSession } from './sessionManager.js'
 // The SDK and _initPromptQueueCoordinator must expose/use the same client and error constructor.
 export { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig }
-import { type AgentDef, type AgentsConfig, type OpenClaudeConfig, SkillDraftStore, TaskStore, paths, readAgentsConfig, readConfig } from '@openclaude/storage'
-import { DETACHED_ASK_USER_TTL_MS, buildDetachedAskUserAnswerMessageId, type pendingFromDetachedAskUserMessage } from './detachedAskUser.js'
+import { SkillDraftStore, TaskStore, paths, readAgentsConfig, readConfig } from '@openclaude/storage'
+import { DETACHED_ASK_USER_TTL_MS, buildDetachedAskUserAnswerMessageId } from './contracts/detachedAnswer.js'
+import type { pendingFromDetachedAskUserMessage } from './detachedAskUser.js'
 import type { AskUserWaiterAnswer } from './askUserWaiter.js'
-import { filterUserVisibleAgentsForManagement, filterUserVisibleRoutesForManagement, userVisibleDefaultAgentId } from '@openclaude/protocol'
 import type { AdvisorConsultStore } from './advisorConsultStore.js'
 import type { AdvisorConfigStore } from './advisorConfigStore.js'
 import type { SessionStreamEvent } from './ccbMessageParser.js'
-import { gatewaySkillJobs } from './skillGatewayJobs.js'
+import { bindSkillWork, gatewaySkillJobs, type SkillWorkOwner } from './skillGatewayJobs.js'
 import type { SkillTrainRun } from './skillTrainJobs.js'
 import type { SkillEvalRun } from './skillEvalJobs.js'
 import type { SkillEvalGenRun } from './skillEvalGenJobs.js'
@@ -80,29 +76,23 @@ import { RateLimiter } from './rateLimit.js'
 import type { EvictionStats } from './outboundRing.js'
 import { Router } from './router.js'
 import { RunLog } from './runLog.js'
-import type { SessionRepoBindFrame, SessionRepoStatusOut } from './sessionRepoWorkspace.js'
+import type { SessionRepoStatusOut } from './sessionRepoWorkspace.js'
 import type { WebhookRouter } from './webhooks.js'
-import type { DispatchTurnContext, admitTurnDispatch } from './turnDispatchInbox.js'
 import type { LocalExecutionRejectCode } from './modelCatalogClient.js'
-import { createDreamService, createDreamOptimizer } from './autoDreamGatewayServices.js'
+import { createDreamService, createDreamOptimizer, dreamOperations } from './autoDreamGatewayServices.js'
 import type { AutoDreamService, AutoDreamModelRun } from './autoDream.js'
 import type { AutoDreamOptimizerService, AutoDreamAuditDataset, AutoDreamOptimizerModelRun, AutoDreamOptimizerProposal } from './autoDreamOptimizer.js'
 import type { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 import { GATEWAY_PENDING_PERMISSION_TTL_MS } from './contracts/permissionPrompt.js'
-import { type AgentHandlersHost, handleAgentsCollection as handleAgentsCollectionImpl, handleAgentItem as handleAgentItemImpl, handlePersona as handlePersonaImpl, handleMemory as handleMemoryImpl, handleMemoryUsage as handleMemoryUsageImpl, handleMemoryContext as handleMemoryContextImpl, handleAutoDreamReport as handleAutoDreamReportImpl, handleAutoDreamOptimizer as handleAutoDreamOptimizerImpl, handleAutoDreamOptimizerCancel as handleAutoDreamOptimizerCancelImpl, handleAutoDreamOptimizerProposal as handleAutoDreamOptimizerProposalImpl, handleMemoryFile as handleMemoryFileImpl, _loadAutoDreamAuditDataset as _loadAutoDreamAuditDatasetImpl, _runAutoDreamOptimizerModel as _runAutoDreamOptimizerModelImpl, _hydrateAutoDreamOptimizerProposals as _hydrateAutoDreamOptimizerProposalsImpl, _applyAutoDreamOptimizerProposal as _applyAutoDreamOptimizerProposalImpl, _runAutoDreamModel as _runAutoDreamModelImpl } from './agentHandlers.js'
-import { type SkillHandlersHost, handleSkillsList as handleSkillsListImpl, handleSkillItem as handleSkillItemImpl, handleUserSkillsList as handleUserSkillsListImpl, _handleUserSkillFiles as _handleUserSkillFilesImpl, _handleUserSkillHistory as _handleUserSkillHistoryImpl, _handleUserSkillRestore as _handleUserSkillRestoreImpl, validateSkillAgentScopeInput as validateSkillAgentScopeInputImpl, handleUserSkillItem as handleUserSkillItemImpl, _handleSkillEvalsFile as _handleSkillEvalsFileImpl, _handleSkillEvalStart as _handleSkillEvalStartImpl, _handleSkillEvalRunStatus as _handleSkillEvalRunStatusImpl, _handleSkillEvalGenStart as _handleSkillEvalGenStartImpl, _handleSkillEvalGenStatus as _handleSkillEvalGenStatusImpl, _handleReleaseJobStatus as _handleReleaseJobStatusImpl, _runSkillEvalGen as _runSkillEvalGenImpl, _skillEvalTurn as _skillEvalTurnImpl, _runSkillEval as _runSkillEvalImpl, _startSkillAutoRegression as _startSkillAutoRegressionImpl, _skillAutoRegressionTick as _skillAutoRegressionTickImpl, _collectSkillFeedbackScenarios as _collectSkillFeedbackScenariosImpl, _handleSkillTrainStart as _handleSkillTrainStartImpl, _handleSkillTrainList as _handleSkillTrainListImpl, _handleSkillTrainRun as _handleSkillTrainRunImpl, _handleSkillTrainDrafts as _handleSkillTrainDraftsImpl, _handleSkillTrainDraftItem as _handleSkillTrainDraftItemImpl, _handleSkillTrainComment as _handleSkillTrainCommentImpl, _handleSkillTrainMerge as _handleSkillTrainMergeImpl } from './skillHandlers.js'
-import { type DelegateCallbacksHost, _dispatchDelegateNotify as _dispatchDelegateNotifyImpl, _adoptOrphanedStdoutWaitDelegates as _adoptOrphanedStdoutWaitDelegatesImpl, _retryDelegateNotifies as _retryDelegateNotifiesImpl, _persistSendToAgentIntent as _persistSendToAgentIntentImpl, _deliverInterruptedSendToAgentIntent as _deliverInterruptedSendToAgentIntentImpl, _persistInterruptedSendToAgentCallbacks as _persistInterruptedSendToAgentCallbacksImpl, _ensureDurableSendToAgentCallback as _ensureDurableSendToAgentCallbackImpl, handleCcbLocalAgentNotification as handleCcbLocalAgentNotificationImpl, handleCcbLocalAgentDelivered as handleCcbLocalAgentDeliveredImpl, flushCcbLocalAgentPendingOnFinalize as flushCcbLocalAgentPendingOnFinalizeImpl, queueCcbLocalAgentInject as queueCcbLocalAgentInjectImpl, injectCcbLocalAgentCallback as injectCcbLocalAgentCallbackImpl, tryCcbLocalAgentCallbackDispatch as tryCcbLocalAgentCallbackDispatchImpl, _queueSendToAgentCallback as _queueSendToAgentCallbackImpl, injectSendToAgentCallback as injectSendToAgentCallbackImpl, trySendToAgentCallbackDispatch as trySendToAgentCallbackDispatchImpl, _sendToAgentCallbackTurnAlreadyQueued as _sendToAgentCallbackTurnAlreadyQueuedImpl } from './delegateCallbacks.js'
-import { type DelegateSupervisionHost, _ensureDelegateInflightSurface as _ensureDelegateInflightSurfaceImpl, _projectDelegateInflightFromJob as _projectDelegateInflightFromJobImpl, _forgetDelegateInflight as _forgetDelegateInflightImpl, _dropDelegateInflightSurface as _dropDelegateInflightSurfaceImpl, _touchDelegateInflightSurface as _touchDelegateInflightSurfaceImpl, _armDelegateReconcileFollowup as _armDelegateReconcileFollowupImpl, _armDelegateReaper as _armDelegateReaperImpl, _delegateRunnerIdle as _delegateRunnerIdleImpl, _delegateChildAlive as _delegateChildAliveImpl, _forgetEvictedDelegateResumes as _forgetEvictedDelegateResumesImpl, _completeDelegateResumeClaim as _completeDelegateResumeClaimImpl, _persistAndCloseDelegateJobs as _persistAndCloseDelegateJobsImpl } from './delegateSupervision.js'
-import { assistantDelegation, type DelegateRuntimeHost, type DelegateTaskResult, _isDelegateHttpPath as _isDelegateHttpPathImpl, _hasValidDelegateContext as _hasValidDelegateContextImpl, _ensureDelegateJobStore as _ensureDelegateJobStoreImpl, _resolveDelegateParentEngine as _resolveDelegateParentEngineImpl, _resolveDelegateProgressTarget as _resolveDelegateProgressTargetImpl, _resolveDelegateParent as _resolveDelegateParentImpl, _markDelegateAncestorActivity as _markDelegateAncestorActivityImpl, handleDelegateTask as handleDelegateTaskImpl, _delegateResultToHttp as _delegateResultToHttpImpl, handleDelegateWait as handleDelegateWaitImpl, _runDelegateTask as _runDelegateTaskImpl, _runDelegateTaskCore as _runDelegateTaskCoreImpl, _runTaskboardDelegate as _runTaskboardDelegateImpl, _readDelegateMemoryPressure as _readDelegateMemoryPressureImpl, _tryReserveDelegateSlot as _tryReserveDelegateSlotImpl, _releaseDelegateSlot as _releaseDelegateSlotImpl, _waitForDelegateCapacity as _waitForDelegateCapacityImpl, _releasePreadmittedDelegateCapacity as _releasePreadmittedDelegateCapacityImpl, _admitDelegateCreate as _admitDelegateCreateImpl, _applyDelegateCapacityReject as _applyDelegateCapacityRejectImpl } from './delegateRuntime.js'
-import { type AdvisorHandlersHost, advisorConsultStore as advisorConsultStoreImpl, _ensureConsultBillingProjection as _ensureConsultBillingProjectionImpl, advisorConfigStore as advisorConfigStoreImpl, _projectAdvisorConsultSettled as _projectAdvisorConsultSettledImpl, _adviceFromConsult as _adviceFromConsultImpl, _advisorSessionKey as _advisorSessionKeyImpl, _closeStaleConsult as _closeStaleConsultImpl, _presentConsultBody as _presentConsultBodyImpl, _presentExistingConsult as _presentExistingConsultImpl, _freezeAdvisorTurn as _freezeAdvisorTurnImpl, _invocationFromLiveConsultTool as _invocationFromLiveConsultToolImpl, handleConsultAdvisor as handleConsultAdvisorImpl, _loadConsultHistoryTape as _loadConsultHistoryTapeImpl, _resolveAdvisorConsultExecution as _resolveAdvisorConsultExecutionImpl, _spawnCcbAdvisorConsult as _spawnCcbAdvisorConsultImpl, _advisorConsultRouteOverride as _advisorConsultRouteOverrideImpl, _spawnAdvisorConsult as _spawnAdvisorConsultImpl } from './advisorHandlers.js'
+import { type AgentHandlersHost, handleAgentsCollection as handleAgentsCollectionImpl, handleAgentItem as handleAgentItemImpl, handlePersona as handlePersonaImpl, handleMemory as handleMemoryImpl, handleMemoryUsage as handleMemoryUsageImpl, handleMemoryContext as handleMemoryContextImpl, handleAutoDreamReport as handleAutoDreamReportImpl, handleAutoDreamOptimizer as handleAutoDreamOptimizerImpl, handleAutoDreamOptimizerCancel as handleAutoDreamOptimizerCancelImpl, handleAutoDreamOptimizerProposal as handleAutoDreamOptimizerProposalImpl, handleMemoryFile as handleMemoryFileImpl, _loadAutoDreamAuditDataset as _loadAutoDreamAuditDatasetImpl, _applyAutoDreamOptimizerProposal as _applyAutoDreamOptimizerProposalImpl } from './agentHandlers.js'
+import { advisorAdmissionDefaults, assistantDelegation, type DelegateRuntimeHost, type DelegateTaskResult, _isDelegateHttpPath as _isDelegateHttpPathImpl, _hasValidDelegateContext as _hasValidDelegateContextImpl, _ensureDelegateJobStore as _ensureDelegateJobStoreImpl, _resolveDelegateParentEngine as _resolveDelegateParentEngineImpl, _resolveDelegateProgressTarget as _resolveDelegateProgressTargetImpl, _resolveDelegateParent as _resolveDelegateParentImpl, _markDelegateAncestorActivity as _markDelegateAncestorActivityImpl, handleDelegateTask as handleDelegateTaskImpl, _delegateResultToHttp as _delegateResultToHttpImpl, handleDelegateWait as handleDelegateWaitImpl, _runDelegateTask as _runDelegateTaskImpl, _runDelegateTaskCore as _runDelegateTaskCoreImpl, _runTaskboardDelegate as _runTaskboardDelegateImpl, _readDelegateMemoryPressure as _readDelegateMemoryPressureImpl, _tryReserveDelegateSlot as _tryReserveDelegateSlotImpl, _releaseDelegateSlot as _releaseDelegateSlotImpl, _waitForDelegateCapacity as _waitForDelegateCapacityImpl, _releasePreadmittedDelegateCapacity as _releasePreadmittedDelegateCapacityImpl, _admitDelegateCreate as _admitDelegateCreateImpl, _applyDelegateCapacityReject as _applyDelegateCapacityRejectImpl } from './delegateRuntime.js'
+import { advisorChoices, type AdvisorAdmissionPort, type AdvisorHandlersHost, advisorConsultStore as advisorConsultStoreImpl, _ensureConsultBillingProjection as _ensureConsultBillingProjectionImpl, advisorConfigStore as advisorConfigStoreImpl, _projectAdvisorConsultSettled as _projectAdvisorConsultSettledImpl, _adviceFromConsult as _adviceFromConsultImpl, _advisorSessionKey as _advisorSessionKeyImpl, _closeStaleConsult as _closeStaleConsultImpl, _presentConsultBody as _presentConsultBodyImpl, _presentExistingConsult as _presentExistingConsultImpl, _freezeAdvisorTurn as _freezeAdvisorTurnImpl, _invocationFromLiveConsultTool as _invocationFromLiveConsultToolImpl, handleConsultAdvisor as handleConsultAdvisorImpl, _loadConsultHistoryTape as _loadConsultHistoryTapeImpl, _resolveAdvisorConsultExecution as _resolveAdvisorConsultExecutionImpl, _spawnCcbAdvisorConsult as _spawnCcbAdvisorConsultImpl, _advisorConsultRouteOverride as _advisorConsultRouteOverrideImpl, _spawnAdvisorConsult as _spawnAdvisorConsultImpl } from './advisorHandlers.js'
 import { type AskUserPermissionsHost, DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests, handlePermissionResponse as handlePermissionResponseImpl, _broadcastPermissionSettled as _broadcastPermissionSettledImpl, handleEngineAskUser as handleEngineAskUserImpl, _finishInWindowAskUserWait as _finishInWindowAskUserWaitImpl, _compensateInWindowAskUserAnswer as _compensateInWindowAskUserAnswerImpl, _persistDetachedAskUserCard as _persistDetachedAskUserCardImpl, _patchDetachedAskUserResolved as _patchDetachedAskUserResolvedImpl, _loadDetachedAskUserCard as _loadDetachedAskUserCardImpl, _hydrateDetachedAskUserPending as _hydrateDetachedAskUserPendingImpl, _submitDetachedAskUserAnswer as _submitDetachedAskUserAnswerImpl, _forceDenyPendingPermission as _forceDenyPendingPermissionImpl, _reapCrashedSessionPendingPermissions as _reapCrashedSessionPendingPermissionsImpl, _settlePendingPermissionsForStop as _settlePendingPermissionsForStopImpl, _autoDenyPendingPermissions as _autoDenyPendingPermissionsImpl, _handlePeerBrowserPresence as _handlePeerBrowserPresenceImpl, _sweepStalePendingPermissions as _sweepStalePendingPermissionsImpl } from './askUserPermissions.js'
 export { DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests }
-import { type CronTaskWebhookHost, _drainFlagOffCronOriginNotifies as _drainFlagOffCronOriginNotifiesImpl, _handleWebhooksApi as _handleWebhooksApiImpl, _handleWebhook as _handleWebhookImpl, _handleWebhookTest as _handleWebhookTestImpl, _handleTasksApi as _handleTasksApiImpl, _handleTaskItem as _handleTaskItemImpl, _triggerTask as _triggerTaskImpl, injectCronOriginFromTerminal as injectCronOriginFromTerminalImpl, injectCronOriginSession as injectCronOriginSessionImpl, cronProjectPorts as cronProjectPortsImpl, stampCronProject as stampCronProjectImpl, handleCronChannels as handleCronChannelsImpl, handleCronApi as handleCronApiImpl, handleCronItem as handleCronItemImpl, handleCronRun as handleCronRunImpl, handleCronRuns as handleCronRunsImpl } from './cronTaskWebhook.js'
+import { restoreCronOccurrenceLinks, type CronTaskWebhookHost, _drainFlagOffCronOriginNotifies as _drainFlagOffCronOriginNotifiesImpl, _handleWebhooksApi as _handleWebhooksApiImpl, _handleWebhook as _handleWebhookImpl, _handleWebhookTest as _handleWebhookTestImpl, _handleTasksApi as _handleTasksApiImpl, _handleTaskItem as _handleTaskItemImpl, _triggerTask as _triggerTaskImpl, injectCronOriginFromTerminal as injectCronOriginFromTerminalImpl, injectCronOriginSession as injectCronOriginSessionImpl, cronProjectPorts as cronProjectPortsImpl, stampCronProject as stampCronProjectImpl, handleCronChannels as handleCronChannelsImpl, handleCronApi as handleCronApiImpl, handleCronItem as handleCronItemImpl, handleCronRun as handleCronRunImpl, handleCronRuns as handleCronRunsImpl } from './cronTaskWebhook.js'
 import { type HttpMiscHandlersHost, _resolveMediaDirs as _resolveMediaDirsImpl, _sendMediaResolveError as _sendMediaResolveErrorImpl, handleApiFile as handleApiFileImpl, handleMediaGet as handleMediaGetImpl, handleUpload as handleUploadImpl, handleCollaborationConfig as handleCollaborationConfigImpl, handleSearch as handleSearchImpl, handleOAuthStart as handleOAuthStartImpl, handleOAuthCallback as handleOAuthCallbackImpl, refreshClaudeOAuthIfNeeded as refreshClaudeOAuthIfNeededImpl } from './httpMiscHandlers.js'
 import { handleChunkedUpload as handleChunkedUploadImpl } from './httpUploadChunks.js'
-import { LiveBrowserController, handleLiveBrowserActionHttp, handleLiveBrowserLiveHttp, isPersonalStudioBrowser } from './liveBrowserController.js'
 import { type ChannelHandlersHost, _updateWechatIdempotency as _updateWechatIdempotencyImpl, checkInboundBypass as checkInboundBypassImpl, handleTurnCancelIfQueued as handleTurnCancelIfQueuedImpl, handleTurnRejectIfAbsent as handleTurnRejectIfAbsentImpl, handleTurnDispatchState as handleTurnDispatchStateImpl, handleWechatInbound as handleWechatInboundImpl, handleWechatStop as handleWechatStopImpl, handleWechatInboundCompensate as handleWechatInboundCompensateImpl, _handleWechat as _handleWechatImpl, handleEnginePreheat as handleEnginePreheatImpl } from './channelHandlers.js'
-import { type EngineCapsuleRuntime, type InboundDispatchHost, dispatchInbound as dispatchInboundImpl, installTurnAuthorityRuntime } from './inboundDispatch.js'
 import { type WsConnectionHost, handleWsConnection as handleWsConnectionImpl, autoResumeFromHello as autoResumeFromHelloImpl, handleStop as handleStopImpl, deliver as deliverImpl, _sendStatusFrame as _sendStatusFrameImpl, _sendStampedSessionFrame as _sendStampedSessionFrameImpl, _consumeFrameAuthority as _consumeFrameAuthorityImpl } from './wsConnection.js'
 import { FILE_BLOCKED_PATTERNS, isFileAllowed, FILE_ALLOWED_DIRS, MIME_MAP, uploadExtForMime, UPLOAD_MIME_TO_EXT, isUploadMimeAllowed, makeUserScopedMediaPredicate, COMMERCIAL_USER_VOLUME_MEDIA_GATE, MEDIA_EXTENSIONS, TRUSTED_CONTAINER_HOME, isTrustedContainerFileServeEnabled, OPT_OPENCLAUDE_EXPORT_RE, TEMP_PREFIX, isFileBlocked, safeUploadExtension } from './files/mediaAccess.js'
 export { FILE_BLOCKED_PATTERNS, isFileAllowed, FILE_ALLOWED_DIRS, MIME_MAP, uploadExtForMime, UPLOAD_MIME_TO_EXT, isUploadMimeAllowed, makeUserScopedMediaPredicate, COMMERCIAL_USER_VOLUME_MEDIA_GATE, MEDIA_EXTENSIONS, TRUSTED_CONTAINER_HOME, isTrustedContainerFileServeEnabled, OPT_OPENCLAUDE_EXPORT_RE, TEMP_PREFIX, isFileBlocked, safeUploadExtension }
@@ -127,52 +117,25 @@ import {
 export { _shouldPushTurnInterruptedFinal, _buildTurnTraceContext, _buildEngineErrorFrame, _earlyRejectErrorFrames, _inheritOutboundRouting, preparedModelSwitchCatchupFrame, _stripPrivateRoutingFields, _buildTurnStatusFrame, _turnStatusWireFields, _helloTurnStatusResendPhase, _buildContextRebuiltFrame, _matchActiveTurnReplayCandidate, _unservedActiveTurnReplay, _noteActiveTurnReplayServed, _shouldInterruptUnknownInFlight, GATEWAY_TERMINAL_CODE_MESSAGES, _safeErrorFrameDetail, _parseConnectionTraceIdFromUpgrade, ACTIVE_TURN_REPLAY_CANDIDATE_MAX }
 export type { PrivateRoutingFields } from './contracts/routeWireFrames.js'
 import {
-  JWT_TTL_SECONDS,
-  PENDING_PERMISSION_SWEEP_MS,
-  REPO_BIND_HELLO_GRACE_MS,
-  REPO_BIND_PENDING_TIMEOUT_MS,
-  SESSION_OPEN_PREHEAT_DEBOUNCE_MS,
-  V3_QQBOT_OUTBOUND_ADAPTER_ID,
-  V3_WECHAT_OUTBOUND_ADAPTER_ID,
-  makePeerKey,
-  registerGatewayPort,
-  type CommercialHook,
-  type GatewayDeps,
-  type LiveRunnerSessionView,
+  JWT_TTL_SECONDS, PENDING_PERMISSION_SWEEP_MS, REPO_BIND_HELLO_GRACE_MS, REPO_BIND_PENDING_TIMEOUT_MS,
+  makePeerKey, registerGatewayPort, type GatewayDeps,
 } from './gatewayTypes.js'
 export {
-  JWT_TTL_SECONDS,
-  PENDING_PERMISSION_SWEEP_MS,
-  REPO_BIND_HELLO_GRACE_MS,
-  REPO_BIND_PENDING_TIMEOUT_MS,
-  SESSION_OPEN_PREHEAT_DEBOUNCE_MS,
-  V3_QQBOT_OUTBOUND_ADAPTER_ID,
-  V3_WECHAT_OUTBOUND_ADAPTER_ID,
-  makePeerKey,
-  type CommercialHook,
-  type GatewayDeps,
-  type LiveRunnerSessionView,
-}
+  JWT_TTL_SECONDS, PENDING_PERMISSION_SWEEP_MS, REPO_BIND_HELLO_GRACE_MS, REPO_BIND_PENDING_TIMEOUT_MS,
+  SESSION_OPEN_PREHEAT_DEBOUNCE_MS, V3_QQBOT_OUTBOUND_ADAPTER_ID, V3_WECHAT_OUTBOUND_ADAPTER_ID,
+  makePeerKey, type GatewayDeps, type CommercialHook, type LiveRunnerSessionView,
+} from './gatewayTypes.js'
 import { type GatewayLifecycleHost, start as startImpl, _doShutdown as _doShutdownImpl, shutdown as shutdownImpl, bootAutoResume as bootAutoResumeImpl, _recoverTurnDispatchInbox as _recoverTurnDispatchInboxImpl, _startTurnDispatchRecoveryLoop as _startTurnDispatchRecoveryLoopImpl, _runTurnDispatchRecoverySweep as _runTurnDispatchRecoverySweepImpl, _ensureEngineNotifier as _ensureEngineNotifierImpl, _armNotifyRetryScheduler as _armNotifyRetrySchedulerImpl, _tickScheduledTasks as _tickScheduledTasksImpl } from './gatewayLifecycle.js'
 import { type GatewayHttpHost, handleHttp as handleHttpImpl, _handleHttpAfterCommercial as _handleHttpAfterCommercialImpl, _serveStaticCached as _serveStaticCachedImpl, _staticCacheFreshOnDisk as _staticCacheFreshOnDiskImpl, openFileHardened as openFileHardenedImpl, setSessionCookie as setSessionCookieImpl, _refreshToken as _refreshTokenImpl, verifyCommercialJwt as verifyCommercialJwtImpl, checkHttpAuth as checkHttpAuthImpl, extractToken as extractTokenImpl, isHttps as isHttpsImpl, getUserId as getUserIdImpl, readBody as readBodyImpl } from './gatewayHttp.js'
-import { type SessionRepoBindingHost, _handleSessionRepoBind as _handleSessionRepoBindImpl, _handleSessionRepoUnbind as _handleSessionRepoUnbindImpl, _checkRepoBindSession as _checkRepoBindSessionImpl, _flushPendingRepoBinds as _flushPendingRepoBindsImpl } from './sessionRepoBinding.js'
-import { type TurnDispatchHost, _notifyDispatchHooks as _notifyDispatchHooksImpl, _acquireSyntheticTurnBarrier as _acquireSyntheticTurnBarrierImpl, _rejectAuthority as _rejectAuthorityImpl, _sendTurnDispatchReceipt as _sendTurnDispatchReceiptImpl, _consumeDispatchAuthority as _consumeDispatchAuthorityImpl, _buildStatusCallback as _buildStatusCallbackImpl, _dispatchAdmittedClientTurn as _dispatchAdmittedClientTurnImpl, _recordSettlement as _recordSettlementImpl, _lookupSettlement as _lookupSettlementImpl } from './turnDispatch.js'
-import { type PromptQueueDispatchHost, _promptQueueContext as _promptQueueContextImpl, _registerPromptQueueClient as _registerPromptQueueClientImpl, _sendPromptQueueGrantCancellation as _sendPromptQueueGrantCancellationImpl, _broadcastPromptQueueSnapshot as _broadcastPromptQueueSnapshotImpl, _sendPromptQueueSnapshotToClient as _sendPromptQueueSnapshotToClientImpl, _sendPromptQueueDispatch as _sendPromptQueueDispatchImpl } from './promptQueueDispatch.js'
-import { type SkillTrainRunsHost, _collectGenSessionExcerpts as _collectGenSessionExcerptsImpl, _trainingAgent as _trainingAgentImpl, _ownedTrainRun as _ownedTrainRunImpl, _onTrainEvent as _onTrainEventImpl, _maybeAutoEvalTrainRun as _maybeAutoEvalTrainRunImpl } from './skillTrainRuns.js'
-import { type AgentMessageHost, handleAgentMessage as handleAgentMessageImpl, _sendAdapterOutboundMessage as _sendAdapterOutboundMessageImpl, checkBridgeBypass as checkBridgeBypassImpl, _preheatSessionOnOpen as _preheatSessionOnOpenImpl } from './agentMessage.js'
-import { type DelegateGuardHost, _checkDelegateResourceGate as _checkDelegateResourceGateImpl, _formatDelegateConcurrencyReject as _formatDelegateConcurrencyRejectImpl, _registerActiveDelegation as _registerActiveDelegationImpl, _interruptDelegationsForParent as _interruptDelegationsForParentImpl, _liveMainSessionForClient as _liveMainSessionForClientImpl, _catalogEngineForModel as _catalogEngineForModelImpl, _loadClientSession as _loadClientSessionImpl, _parentEngineForCollabSession as _parentEngineForCollabSessionImpl, _collaborationCapabilityFields as _collaborationCapabilityFieldsImpl, _consultWaitMs as _consultWaitMsImpl, _consultJobFailedState as _consultJobFailedStateImpl, _consultStillLive as _consultStillLiveImpl } from './delegateGuard.js'
-import {
-  ALLOWED_INBOUND_MODELS, DELEGATE_DEFAULT_PREFERRED_MODELS, DELEGATE_GROK_FALLBACK_MODEL,
-  assertKnownExplicitDelegateModel, DELEGATE_QUEUE_MAX_WAITERS, MAX_HIDDEN_DELEGATIONS_PER_TURN,
-  MEMBER_DELEGATIONS_PER_TURN_DEFAULT, PerTurnDelegationGuard, resolveDelegateParentClientSessionId,
-  type DelegateGateBlock, type RunDelegateInput,
-} from './delegatePolicy.js'
+import { PerTurnDelegationGuard } from './contracts/delegationQuota.js'
+import type { DelegateGateBlock, RunDelegateInput } from './delegatePolicy.js'
+export type { DelegateGateBlock, RunDelegateInput }
+export { ALLOWED_INBOUND_MODELS, DELEGATE_DEFAULT_PREFERRED_MODELS } from './contracts/inboundModels.js'
+export { assertKnownExplicitDelegateModel } from './contracts/delegateModelChoice.js'
 export {
-  ALLOWED_INBOUND_MODELS, DELEGATE_DEFAULT_PREFERRED_MODELS, DELEGATE_GROK_FALLBACK_MODEL,
-  assertKnownExplicitDelegateModel, DELEGATE_QUEUE_MAX_WAITERS, MAX_HIDDEN_DELEGATIONS_PER_TURN,
+  DELEGATE_GROK_FALLBACK_MODEL, DELEGATE_QUEUE_MAX_WAITERS, MAX_HIDDEN_DELEGATIONS_PER_TURN,
   MEMBER_DELEGATIONS_PER_TURN_DEFAULT, PerTurnDelegationGuard, resolveDelegateParentClientSessionId,
-  type DelegateGateBlock, type RunDelegateInput,
-}
+} from './contracts/delegationQuota.js'
 export { COMPENSATE_SESSION_ID_RE, COMPENSATE_BINDING_USER_ID_RE, COMPENSATE_TRACE_ID_MAX_LEN, validateWechatInboundCompensateBody } from './contracts/wechatCompensation.js'
 export type { WechatStartOutcome, WechatInboundCompensatePayload, WechatInboundCompensateValidation } from './contracts/wechatCompensation.js'
 import type { UpdateWechatIdempotencyPatch } from './channelHandlers.js'
@@ -183,15 +146,14 @@ import type { TouchDelegateInflightSurfaceInput } from './delegateSupervision.js
 import type { CheckDelegateResourceGateOpts, CollaborationCapabilityFieldsInput, ConsultJobFailedStateView, FormatDelegateConcurrencyRejectOpts, ParentEngineForCollabSessionInput } from './delegateGuard.js'
 import type { ApplyDelegateCapacityRejectArgs, ReleaseDelegateSlotOpts, ResolveDelegateParentArgs, ResolveDelegateParentResult, ResolveDelegateProgressTargetArgs, TryReserveDelegateSlotOpts, WaitForDelegateCapacityArgs, WaitForDelegateCapacityResult } from './delegateRuntime.js'
 import type { AdviceFromConsultRecord, InvocationFromLiveConsultToolParent, PresentExistingConsultInput, ResolveAdvisorConsultExecutionResult, SpawnAdvisorConsultInput, SpawnAdvisorConsultResult, SpawnCcbAdvisorConsultInput, SpawnCcbAdvisorConsultResult } from './advisorHandlers.js'
-import type { AcquireSyntheticTurnBarrierResult, LookupSettlementResult, RecordSettlementEntry } from './turnDispatch.js'
 import type { InjectCcbLocalAgentCallbackArgs, InjectSendToAgentCallbackArgs, SendToAgentCallbackTurnAlreadyQueuedArgs } from './delegateCallbacks.js'
 import type { AutoResumeFromHelloPeers, DeliverOut, HandleStopFrame } from './wsConnection.js'
 import type { BroadcastPermissionSettledPayload, CompensateInWindowAskUserAnswerPending, FinishInWindowAskUserWaitArgs, HandlePermissionResponseFrame, HydrateDetachedAskUserPendingFrame, PatchDetachedAskUserResolvedPending, PersistDetachedAskUserCardArgs, SubmitDetachedAskUserAnswerPending } from './askUserPermissions.js'
 export { MAX_UPLOAD_SINGLE, MAX_UPLOAD_TOTAL, MAX_UPLOAD_FILE, SAFE_UPLOAD_EXTENSION_RE, mimeFor, staticCacheControl, shouldLogHttpAccess } from './httpUploadStatic.js'
 export { AUTO_DREAM_SCHEDULE_KEYS, normalizeAutoDreamSchedule } from './contracts/scheduleRequest.js'
-export { sanitizeAskUserQuestionUpdatedInput, sanitizeEngineAskUserQuestions, ASK_USER_QUESTION_STRING_MAX_LEN } from './askUserSanitize.js'
-export type { EngineAskUserSettlement } from './askUserSanitize.js'
-import { _buildSafeCodexRouteOverride, _buildSafeAntigravityRouteOverride, _buildSafeZcodeRouteOverride, _buildSafeGrokRouteOverride, CODEX_OFFICIAL_RELAY_PROVIDER_ID, CODEX_API_RELAY_ROUTE_KEYS, CODEX_OFFICIAL_RELAY_BASE_PATH, CODEX_ROUTE_PROVIDER_ID_RE, CODEX_ROUTE_BASE_URL_MAX, CODEX_ROUTE_PROVIDER_NAME_MAX } from './routeOverrides.js'
+export { sanitizeAskUserQuestionUpdatedInput, sanitizeEngineAskUserQuestions, ASK_USER_QUESTION_STRING_MAX_LEN } from './contracts/askUserQuestions.js'
+export type { EngineAskUserSettlement } from './contracts/askUserQuestions.js'
+import { _buildCodexAdmitRouteOverride, _buildSafeCodexRouteOverride, _buildSafeAntigravityRouteOverride, _buildSafeZcodeRouteOverride, _buildSafeGrokRouteOverride, CODEX_OFFICIAL_RELAY_PROVIDER_ID, CODEX_API_RELAY_ROUTE_KEYS, CODEX_OFFICIAL_RELAY_BASE_PATH, CODEX_ROUTE_PROVIDER_ID_RE, CODEX_ROUTE_BASE_URL_MAX, CODEX_ROUTE_PROVIDER_NAME_MAX } from './routeOverrides.js'
 export { _buildSafeCodexRouteOverride, _buildSafeAntigravityRouteOverride, _buildSafeZcodeRouteOverride, _buildSafeGrokRouteOverride, CODEX_OFFICIAL_RELAY_PROVIDER_ID, CODEX_API_RELAY_ROUTE_KEYS, CODEX_OFFICIAL_RELAY_BASE_PATH, CODEX_ROUTE_PROVIDER_ID_RE, CODEX_ROUTE_BASE_URL_MAX, CODEX_ROUTE_PROVIDER_NAME_MAX }
 export {
   GATEWAY_PENDING_PERMISSION_TTL_MS, BLOCKING_USER_INPUT_TOOLS, _isBlockingUserInputTool,
@@ -207,6 +169,12 @@ export {
 void _stripPrivateRoutingFields
 
 export const CLAUDE_OAUTH_USER_AGENT = `claude-cli/${oauthCliVersion() || '2.1.888'} (external, cli)`
+
+const DEFAULT_ADVISOR_ADMISSION: Readonly<AdvisorAdmissionPort> = Object.freeze({
+  ...advisorAdmissionDefaults,
+  codexRoute: _buildCodexAdmitRouteOverride,
+  antigravityRoute: _buildSafeAntigravityRouteOverride,
+})
 
 const DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT: LocalExecutionPort = {
   resolveLocalExecutionIfEnforced,
@@ -239,6 +207,10 @@ registerGatewayPort('hasContainerCatalogEnv', hasContainerCatalogEnv)
 registerGatewayPort('buildTurnStatusFrame', _buildTurnStatusFrame)
 
 export class Gateway extends TurnSessionRuntime {
+  // Bind the private Gateway surface once, rather than casting it at every turn operation.
+  protected get turnHandlerHost(): TurnHandlerHost { return this as unknown as TurnHandlerHost }
+  /** @internal */ get advisorAdmission() { return DEFAULT_ADVISOR_ADMISSION }
+  /** @internal */ get advisorChoices() { return advisorChoices }
   /** @internal */ get _localExecution(): LocalExecutionPort { return DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT }
   /** @internal */ get _preheatPort(): SessionPreheatPort { return DEFAULT_GATEWAY_PREHEAT_PORT }
   /** @internal */ get _filePolicy(): GatewayFilePolicyPort { return DEFAULT_GATEWAY_FILE_POLICY_PORT }
@@ -259,13 +231,15 @@ export class Gateway extends TurnSessionRuntime {
   /** @internal */ webhookRouter: WebhookRouter | null = null
   /** @internal */ _taskStore = new TaskStore()
   /** @internal */ _runLog = new RunLog()
+  private _skillWork?: ReturnType<typeof bindSkillWork>
+  private get skillWork() {
+    return this._skillWork ??= bindSkillWork(this as unknown as SkillWorkOwner)
+  }
   private skillTrainJobs = gatewaySkillJobs.training()
   private skillEvalJobs = gatewaySkillJobs.evaluation()
   private skillEvalGenJobs = gatewaySkillJobs.generation()
   private skillDrafts = new SkillDraftStore()
   private channels = new Map<string, ChannelAdapter>()
-  private _containerPreview: ContainerPreviewHandler
-  private readonly liveBrowser = new LiveBrowserController()
   /** @internal */ rateLimiter = new RateLimiter()
 
   private _seenIdempotencyKeys = new Map<string, GatewayIdempotencyEntry>()
@@ -297,49 +271,11 @@ export class Gateway extends TurnSessionRuntime {
     this._cachedTasks = null
   }
 
-  private _agentsConfigCache: AgentsConfig | null = null
-  private _agentsConfigMtime: number = 0
-  private async _getAgentsConfig(): Promise<AgentsConfig> {
-    try {
-      const st = await stat(paths.agentsYaml)
-      if (this._agentsConfigCache && st.mtimeMs === this._agentsConfigMtime) {
-        return this._agentsConfigCache
-      }
-      this._agentsConfigCache = await readAgentsConfig()
-      this._agentsConfigMtime = st.mtimeMs
-      return this._agentsConfigCache
-    } catch {
-      this._agentsConfigCache = await readAgentsConfig()
-      this._agentsConfigMtime = 0
-      return this._agentsConfigCache
-    }
-  }
-
-  private _agentsConfigUserViewSource: AgentsConfig | null = null
-  private _agentsConfigUserViewCache: AgentsConfig | null = null
-  /** @internal */ async _getAgentsConfigUserView(): Promise<AgentsConfig> {
-    const cfg = await this._getAgentsConfig()
-    if (this._agentsConfigUserViewCache && this._agentsConfigUserViewSource === cfg) {
-      return this._agentsConfigUserViewCache
-    }
-    const view: AgentsConfig = {
-      ...cfg,
-      agents: filterUserVisibleAgentsForManagement(cfg.agents),
-      routes: filterUserVisibleRoutesForManagement(cfg.routes),
-      default: userVisibleDefaultAgentId(cfg.default),
-    }
-    this._agentsConfigUserViewSource = cfg
-    this._agentsConfigUserViewCache = view
-    return view
-  }
-
   private readonly assistantRoutesIo: ReturnType<typeof attachGatewayAssistant>
-  private readonly localTools: ReturnType<typeof bindGatewayTools>
   private readonly clientSessionsIo: ClientSessionsHttpIo = buildClientSessionsIo(this)
   private static readonly PENDING_PERMISSION_TTL_MS = GATEWAY_PENDING_PERMISSION_TTL_MS
   private static readonly DETACHED_ASK_USER_TTL_MS = DETACHED_ASK_USER_TTL_MS
   private static readonly PENDING_PERMISSION_SWEEP_MS = PENDING_PERMISSION_SWEEP_MS
-  /** @internal */ _hasSystemHelpRelay(): boolean { return this.localTools.hasSystemHelpRelay() }
   private static readonly REPO_BIND_HELLO_GRACE_MS = REPO_BIND_HELLO_GRACE_MS
   private static readonly REPO_BIND_PENDING_TIMEOUT_MS = REPO_BIND_PENDING_TIMEOUT_MS
 
@@ -360,28 +296,22 @@ export class Gateway extends TurnSessionRuntime {
       clients: () => this.wsClients,
       userId: ws => this.getWsUserId(ws),
     })
-    this.capsuleRuntime = installTurnAuthorityRuntime(this.sessions).capsuleRuntime
-    this.localTools = bindGatewayTools(this as unknown as DelegateRuntimeHost, () => this.sessions, () => this.log)
+    this.capsuleRuntime = this.attachTurnAuthority()
+    this.attachLocalTools(this as unknown as DelegateRuntimeHost)
     this.attachCcbNotifications(
       (session, payload) => { void this.handleCcbLocalAgentNotification(session, payload) },
       (session, payload) => this.handleCcbLocalAgentDelivered(session.sessionKey, payload.taskId),
     )
     this.autoDream = this._createAutoDreamService()
     this.autoDreamOptimizer = this._createAutoDreamOptimizerService()
-    this._containerPreview = new ContainerPreviewHandler({
-      log: {
-        info: (m, f) => this.log.info(m, f),
-        warn: (m, f) => this.log.warn(m, f),
-        error: (m, f, err) => this.log.error(m, f, err),
-      },
-    })
-    gatewaySkillJobs.restore(this.skillTrainJobs, this.skillEvalJobs, this.skillEvalGenJobs)
+    this.initContainerPreview(() => this.log)
+    this.skillWork.recover()
     this._startSkillAutoRegression()
     this.attachTurnLifecycle(
       () => this.refreshClaudeOAuthIfNeeded(true),
       () => this._initPromptQueueCoordinator(),
     )
-    setDefaultRemoteSwarmRuntimeFactory(() => this._ensureRemoteSwarmRuntime())
+    this.enableSwarmRuntime()
   }
 
   private _createAutoDreamService(): AutoDreamService {
@@ -413,16 +343,7 @@ export class Gateway extends TurnSessionRuntime {
     })
   }
 
-  private _ensureRemoteSwarmRuntime(): RemoteSwarmRuntime {
-    return (this._remoteSwarmRuntime ??= createGatewayRemoteSwarmRuntime({
-      sessions: this.sessions,
-      getAgentsConfig: () => this._getAgentsConfig(),
-      defaultModel: this.deps.config.defaults.model,
-      log: this.log,
-    }))
-  }
-
-  private _toolBrokerApprovalBridge(): ToolBrokerApprovalBridge {
+  protected _toolBrokerApprovalBridge(): ToolBrokerApprovalBridge {
     return createGatewayToolBrokerApprovalBridge({
       getSessionByKey: (sessionKey) => this.sessions.getByKey(sessionKey),
       makePeerKey,
@@ -441,42 +362,6 @@ export class Gateway extends TurnSessionRuntime {
     })
   }
 
-  private _isToolBrokerEnabled(): boolean {
-    return isGatewayToolBrokerSelfhostEnabled(this.deps.toolBrokerSelfhostEnabled)
-  }
-  private _ensureToolBrokerRuntime(): GatewayToolBrokerRuntime {
-    const baselineSkillsDir = baselineSkillsDirSetting()
-    return (this._toolBrokerRuntime ??= this.localTools.createBroker({
-      homeDir: paths.home,
-      defaultMainModel: this.deps.config.defaults.model,
-      approvalBridge: this._toolBrokerApprovalBridge(),
-      resolveGatewayPort: () => this._resolveToolBrokerGatewayPort(),
-      resolveGatewayPortAuthority: () => this._resolveToolBrokerGatewayPortAuthority(),
-      ...(baselineSkillsDir ? { baselineSkillsDir } : {}),
-      log: this.log,
-    }))
-  }
-  private _ensureToolBrokerRuntimeOrNull(): GatewayToolBrokerRuntime | null {
-    return this._isToolBrokerEnabled() ? this._ensureToolBrokerRuntime() : null
-  }
-  private _handleToolBrokerBridgeFrame(ws: WebSocket, frame: ToolBrokerWireFrame): void {
-    this._ensureToolBrokerRuntimeOrNull()?.handleBridgeWireFrame(ws, frame, (raw) => {
-      if (ws.readyState === ws.OPEN) ws.send(raw)
-    })
-  }
-  private _detachToolBrokerBridgeSocket(ws: WebSocket): void {
-    this._toolBrokerRuntime?.detachBridgeSocket(ws)
-  }
-  private _cancelToolBrokerSession(sessionKey: string, reason = 'user_stop'): void {
-    if (reason === 'user_stop') {
-      this._toolBrokerRuntime?.cancelActiveTurnCalls(sessionKey, reason)
-      return
-    }
-    this._toolBrokerRuntime?.cancelSessionCalls(sessionKey, reason)
-  }
-  private _interruptRemoteSwarmForSession(sessionKey: string, reason = 'user_stop'): Promise<boolean> {
-    return interruptGatewayRemoteSwarmSession(this._remoteSwarmRuntime, sessionKey, reason)
-  }
   private _recordRingEvictions(stats: EvictionStats): void {
     if (stats.entries) outboundRingEvictedTotal.inc({ cause: 'entries' }, stats.entries)
     if (stats.age) outboundRingEvictedTotal.inc({ cause: 'age' }, stats.age)
@@ -485,48 +370,34 @@ export class Gateway extends TurnSessionRuntime {
   }
 
   async start(): Promise<void> {
-    if (this._isToolBrokerEnabled()) this._ensureToolBrokerRuntime()
-    await reconcileGatewayRemoteSwarmOnBoot({ agentsConfig: this.deps.agentsConfig, log: this.log })
+    await this.prepareLocalTools()
     await startImpl.call(this as unknown as GatewayLifecycleHost)
-    this._resolveToolBrokerGatewayPortAuthority()
-    this.localTools.prewarmStandbyIfContainer(paths.home)
+    this.onLocalToolsListening()
   }
   public shutdown(exit = true): Promise<void> { return shutdownImpl.call(this as unknown as GatewayLifecycleHost, exit) }
   public get isShuttingDown(): boolean { return this._shuttingDown }
   private async _doShutdown(exit: boolean): Promise<void> {
-    this._toolBrokerRuntime?.dispose()
-    await this.localTools.disposeStandby()
+    await this.disposeLocalTools()
     this.assistantRoutesIo.stop()
     return _doShutdownImpl.call(this as unknown as GatewayLifecycleHost, exit).finally(() => this.assistantRoutesIo.inbox.close())
   }
   // ───────── HTTP ─────────
   private handleHttp(req: IncomingMessage, res: ServerResponse): void { handleHttpImpl.call(this as unknown as GatewayHttpHost, req, res) }
-  /** @internal */ _delegateCancelHost(): import('./delegateCancel.js').DelegateCancelHost {
-    return {
-      traceHost: this,
-      delegateJobs: () => this._delegateJobs,
-      delegateInflightSurface: () => this._ensureDelegateInflightSurface(),
-      sessions: this.sessions,
-      _delegateQueueWaiters: this._delegateQueueWaiters,
-      _activeDelegationsByParent: this._activeDelegationsByParent,
-      _interruptDelegationsForParent: (k: string) => this._interruptDelegationsForParent(k),
-    }
+  /** @internal */ _delegateCancelHost() {
+    return this.delegatedWork.cancelHost()
+  }
+  /** @internal */ get clientBackgroundWork() {
+    return this.delegatedWork.client
   }
   private readonly preAuthRoutesIo: PreAuthRoutesIo = buildPreAuthRoutesIo(
     this,
     {
+      dispatchLocalRelay: (...args) => this.localTools.dispatchLocalRelay(...args),
+      searchProject: (input) => this.searchProject(input),
+      embedQuery: (input, read) => this.localTools.embedQuery(input, read),
       ultraOwner: () => containerOwnerSetting(),
       handleSystemHelp: (req, res) => this.localTools.handleSystemHelp(req, res),
-      handleRemoteSwarmLocal: (req, res, url) =>
-        handleGatewayRemoteSwarmHttp({
-          req, res, url,
-          extractToken: (r) => this.extractToken(r),
-          accessToken: this.deps.config.gateway.accessToken,
-          readBody: (r, m) => this.readBody(r, m),
-          sendJson: (r, c, b) => this.sendJson(r, c, b),
-          runtime: this._ensureRemoteSwarmRuntime(),
-          sessions: this.sessions,
-        }),
+      handleRemoteSwarmLocal: (req, res, url) => this.serveRemoteSwarm(req, res, url),
       handleToolBrokerLocal: (req, res, url) => {
         const rt = this._ensureToolBrokerRuntimeOrNull()
         if (!rt) {
@@ -549,7 +420,11 @@ export class Gateway extends TurnSessionRuntime {
   private readonly agentRoutesIo: AgentRoutesIo = ((gw: Gateway): AgentRoutesIo =>
     buildAgentRoutesIo(gw, { handleMemoryFile: (...args) => gw.handleMemoryFile(...args) })
   )(this)
+  private readonly boardAutomation = bindBoardAutomation()
   private readonly workspaceApiRoutesIo: WorkspaceApiRoutesIo = buildWorkspaceApiRoutesIo(this, {
+    board: bindWorkspaceBoard(() => notifyAssistantDecision(this, (err) => {
+      this.log.warn('taskboard decision observer failed', { errorType: err instanceof Error ? err.name : typeof err })
+    })),
     handleCodexNative: (req, res) => this.localTools.handleCodexNative(req, res),
     preflightStages: (stages) => createTaskboardPreflight({
       getAgentsConfig: () => this._getAgentsConfig(),
@@ -565,7 +440,6 @@ export class Gateway extends TurnSessionRuntime {
   private _isDelegateHttpPath(pathname: string): boolean { return _isDelegateHttpPathImpl.call(this as unknown as DelegateRuntimeHost, pathname) }
   private _hasValidDelegateContext(req: IncomingMessage): boolean { return _hasValidDelegateContextImpl.call(this as unknown as DelegateRuntimeHost, req) }
   /** @internal */ checkHttpAuth(req: IncomingMessage): boolean { return checkHttpAuthImpl.call(this as unknown as GatewayHttpHost, req) }
-  /** @internal */ checkBridgeBypass(req: IncomingMessage, url: URL): boolean { return checkBridgeBypassImpl.call(this as unknown as AgentMessageHost, req, url) }
   /** @internal */ checkInboundBypass(req: IncomingMessage, url: URL): boolean { return checkInboundBypassImpl.call(this as unknown as ChannelHandlersHost, req, url) }
   /** @internal */ handleTurnCancelIfQueued(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleTurnCancelIfQueuedImpl.call(this as unknown as ChannelHandlersHost, req, res) }
   /** @internal */ handleTurnRejectIfAbsent(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleTurnRejectIfAbsentImpl.call(this as unknown as ChannelHandlersHost, req, res) }
@@ -622,16 +496,6 @@ export class Gateway extends TurnSessionRuntime {
   /** @internal */ handleAgentsCollection(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleAgentsCollectionImpl.call(this as unknown as AgentHandlersHost, req, res) }
   /** @internal */ handleAgentItem(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> { return handleAgentItemImpl.call(this as unknown as AgentHandlersHost, req, res, id) }
   /** @internal */ handlePersona(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> { return handlePersonaImpl.call(this as unknown as AgentHandlersHost, req, res, id) }
-  /** @internal */ handleLiveBrowserLive(req: IncomingMessage, res: ServerResponse, agentId: string, url: URL): Promise<void> { return handleLiveBrowserLiveHttp(this.liveBrowserHttpHost(), req, res, agentId, url) }
-  /** @internal */ handleLiveBrowserAction(req: IncomingMessage, res: ServerResponse, agentId: string): Promise<void> { return handleLiveBrowserActionHttp(this.liveBrowserHttpHost(), req, res, agentId) }
-  private liveBrowserHttpHost() {
-    return {
-      controller: this.liveBrowser,
-      hasAgent: async (id: string) => isPersonalStudioBrowser(id, personalBrowserSettings()) || (await this._getAgentsConfig()).agents.some((a) => a.id === id),
-      sendJson: (r: ServerResponse, c: number, b: unknown) => this.sendJson(r, c, b),
-      sendError: (r: ServerResponse, c: number, m: string) => this.sendError(r, c, m),
-    }
-  }
   /** @internal */ handleMemory(req: IncomingMessage, res: ServerResponse, agentId: string, target: 'memory' | 'user'): Promise<void> { return handleMemoryImpl.call(this as unknown as AgentHandlersHost, req, res, agentId, target) }
   /** @internal */ handleMemoryUsage(req: IncomingMessage, res: ServerResponse, agentId: string, url: URL): Promise<void> { return handleMemoryUsageImpl.call(this as unknown as AgentHandlersHost, req, res, agentId, url) }
   /** @internal */ handleMemoryContext(req: IncomingMessage, res: ServerResponse, agentId: string): Promise<void> { return handleMemoryContextImpl.call(this as unknown as AgentHandlersHost, req, res, agentId) }
@@ -640,99 +504,213 @@ export class Gateway extends TurnSessionRuntime {
   /** @internal */ handleAutoDreamOptimizerCancel(req: IncomingMessage, res: ServerResponse, agentId: string): Promise<void> { return handleAutoDreamOptimizerCancelImpl.call(this as unknown as AgentHandlersHost, req, res, agentId) }
   /** @internal */ handleAutoDreamOptimizerProposal(req: IncomingMessage, res: ServerResponse, agentId: string, proposalId: string, action: 'apply' | 'dismiss'): Promise<void> { return handleAutoDreamOptimizerProposalImpl.call(this as unknown as AgentHandlersHost, req, res, agentId, proposalId, action) }
   /** @internal */ handleMemoryFile(req: IncomingMessage, res: ServerResponse, agentId: string, file: string): Promise<void> { return handleMemoryFileImpl.call(this as unknown as AgentHandlersHost, req, res, agentId, file) }
-  /** @internal */ handleSkillsList(req: IncomingMessage, res: ServerResponse, agentId: string): Promise<void> { return handleSkillsListImpl.call(this as unknown as SkillHandlersHost, req, res, agentId) }
-  /** @internal */ handleSkillItem(req: IncomingMessage, res: ServerResponse, agentId: string, skillName: string): Promise<void> { return handleSkillItemImpl.call(this as unknown as SkillHandlersHost, req, res, agentId, skillName) }
-  /** @internal */ handleUserSkillsList(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleUserSkillsListImpl.call(this as unknown as SkillHandlersHost, req, res) }
+  /** @internal */ handleSkillsList(req: IncomingMessage, res: ServerResponse, agentId: string): Promise<void> {
+    return this.skillWork.handleSkillsList(req, res, agentId)
+  }
+  /** @internal */ handleSkillItem(req: IncomingMessage, res: ServerResponse, agentId: string, skillName: string): Promise<void> {
+    return this.skillWork.handleSkillItem(req, res, agentId, skillName)
+  }
+  /** @internal */ handleUserSkillsList(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    return this.skillWork.handleUserSkillsList(req, res)
+  }
   private syncMarketplaceHubForManagement(): Promise<void> { return syncMarketplaceHubSafe(4000) }
-  /** @internal */ _handleUserSkillFiles(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> { return _handleUserSkillFilesImpl.call(this as unknown as SkillHandlersHost, req, res, skillName) }
-  /** @internal */ _handleUserSkillHistory(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> { return _handleUserSkillHistoryImpl.call(this as unknown as SkillHandlersHost, req, res, skillName) }
-  /** @internal */ _handleUserSkillRestore(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> { return _handleUserSkillRestoreImpl.call(this as unknown as SkillHandlersHost, req, res, skillName) }
-  private validateSkillAgentScopeInput(input: unknown): Promise<string[] | { error: string }> { return validateSkillAgentScopeInputImpl.call(this as unknown as SkillHandlersHost, input) }
-  /** @internal */ handleUserSkillItem(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> { return handleUserSkillItemImpl.call(this as unknown as SkillHandlersHost, req, res, skillName) }
-  /** @internal */ _handleSkillEvalsFile(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> { return _handleSkillEvalsFileImpl.call(this as unknown as SkillHandlersHost, req, res, skillName) }
-  /** @internal */ _handleSkillEvalStart(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> { return _handleSkillEvalStartImpl.call(this as unknown as SkillHandlersHost, req, res, skillName) }
-  /** @internal */ _handleSkillEvalRunStatus(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> { return _handleSkillEvalRunStatusImpl.call(this as unknown as SkillHandlersHost, req, res, runId) }
-  /** @internal */ _handleSkillEvalGenStart(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> { return _handleSkillEvalGenStartImpl.call(this as unknown as SkillHandlersHost, req, res, skillName) }
-  /** @internal */ _handleSkillEvalGenStatus(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> { return _handleSkillEvalGenStatusImpl.call(this as unknown as SkillHandlersHost, req, res, runId) }
-  /** @internal */ _handleReleaseJobStatus(req: IncomingMessage, res: ServerResponse, id: string): void { _handleReleaseJobStatusImpl.call(this as unknown as SkillHandlersHost, req, res, id) }
-  private _collectGenSessionExcerpts(name: string, description: string): Promise<GenSessionExcerpt[]> { return _collectGenSessionExcerptsImpl.call(this as unknown as SkillTrainRunsHost, name, description) }
-  private _runSkillEvalGen(run: SkillEvalGenRun, input: { skillMd: string; description: string }): Promise<void> { return _runSkillEvalGenImpl.call(this as unknown as SkillHandlersHost, run, input) }
-  private _skillEvalTurn(sessionKey: string, userId: string, prompt: string, model: string, opts: SkillEvalTurnOpts): Promise<{ text: string; usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number } }> { return _skillEvalTurnImpl.call(this as unknown as SkillHandlersHost, sessionKey, userId, prompt, model, opts) }
+  /** @internal */ _handleUserSkillFiles(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> {
+    return this.skillWork.handleUserSkillFiles(req, res, skillName)
+  }
+  /** @internal */ _handleUserSkillHistory(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> {
+    return this.skillWork.handleUserSkillHistory(req, res, skillName)
+  }
+  /** @internal */ _handleUserSkillRestore(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> {
+    return this.skillWork.handleUserSkillRestore(req, res, skillName)
+  }
+  private validateSkillAgentScopeInput(input: unknown): Promise<string[] | { error: string }> {
+    return this.skillWork.validateSkillAgentScopeInput(input)
+  }
+  /** @internal */ handleUserSkillItem(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> {
+    return this.skillWork.handleUserSkillItem(req, res, skillName)
+  }
+  /** @internal */ _handleSkillEvalsFile(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> {
+    return this.skillWork.handleSkillEvalsFile(req, res, skillName)
+  }
+  /** @internal */ _handleSkillEvalStart(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> {
+    return this.skillWork.handleSkillEvalStart(req, res, skillName)
+  }
+  /** @internal */ _handleSkillEvalRunStatus(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> {
+    return this.skillWork.handleSkillEvalRunStatus(req, res, runId)
+  }
+  /** @internal */ _handleSkillEvalGenStart(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> {
+    return this.skillWork.handleSkillEvalGenStart(req, res, skillName)
+  }
+  /** @internal */ _handleSkillEvalGenStatus(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> {
+    return this.skillWork.handleSkillEvalGenStatus(req, res, runId)
+  }
+  /** @internal */ _handleReleaseJobStatus(req: IncomingMessage, res: ServerResponse, id: string): void {
+    this.skillWork.handleReleaseJobStatus(req, res, id)
+  }
+  private _collectGenSessionExcerpts(name: string, description: string): Promise<GenSessionExcerpt[]> {
+    return this.skillWork.collectGenSessionExcerpts(name, description)
+  }
+  private _runSkillEvalGen(run: SkillEvalGenRun, input: { skillMd: string; description: string }): Promise<void> {
+    return this.skillWork.runSkillEvalGen(run, input)
+  }
+  private _skillEvalTurn(sessionKey: string, userId: string, prompt: string, model: string, opts: SkillEvalTurnOpts): Promise<{ text: string; usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number } }> {
+    return this.skillWork.skillEvalTurn(sessionKey, userId, prompt, model, opts)
+  }
   private _loadAutoDreamAuditDataset(input: LoadAutoDreamAuditDatasetInput): Promise<AutoDreamAuditDataset> { return _loadAutoDreamAuditDatasetImpl.call(this as unknown as AgentHandlersHost, input) }
-  private _runAutoDreamOptimizerModel(input: AutoDreamOptimizerModelRun, client: AutoDreamOptimizerClient): Promise<string> { return _runAutoDreamOptimizerModelImpl.call(this as unknown as AgentHandlersHost, input, client) }
-  private _hydrateAutoDreamOptimizerProposals(input: HydrateAutoDreamOptimizerProposalsInput): Promise<AutoDreamOptimizerProposal[]> { return _hydrateAutoDreamOptimizerProposalsImpl.call(this as unknown as AgentHandlersHost, input) }
+  private _runAutoDreamOptimizerModel(input: AutoDreamOptimizerModelRun, client: AutoDreamOptimizerClient): Promise<string> { return dreamOperations.optimize.call(this as unknown as AgentHandlersHost, input, client) }
+  private _hydrateAutoDreamOptimizerProposals(input: HydrateAutoDreamOptimizerProposalsInput): Promise<AutoDreamOptimizerProposal[]> { return dreamOperations.hydrate.call(this as unknown as AgentHandlersHost, input) }
   private _applyAutoDreamOptimizerProposal(input: { agentId: string; proposal: AutoDreamOptimizerProposal }, client: AutoDreamOptimizerClient): Promise<{ ok: true; result?: string } | { ok: false; conflict: string }> { return _applyAutoDreamOptimizerProposalImpl.call(this as unknown as AgentHandlersHost, input, client) }
-  private _runAutoDreamModel(input: AutoDreamModelRun): Promise<string> { return _runAutoDreamModelImpl.call(this as unknown as AgentHandlersHost, input) }
-  private _runSkillEval(run: SkillEvalRun, opts: { draftDir?: string }): Promise<void> { return _runSkillEvalImpl.call(this as unknown as SkillHandlersHost, run, opts) }
-  private _startSkillAutoRegression(): void { _startSkillAutoRegressionImpl.call(this as unknown as SkillHandlersHost) }
-  private _skillAutoRegressionTick(minGapMs: number): Promise<void> { return _skillAutoRegressionTickImpl.call(this as unknown as SkillHandlersHost, minGapMs) }
-  private _trainingAgent() { return _trainingAgentImpl.call(this as unknown as SkillTrainRunsHost) }
-  private _ownedTrainRun(req: IncomingMessage, res: ServerResponse, runId: string): SkillTrainRun | null { return _ownedTrainRunImpl.call(this as unknown as SkillTrainRunsHost, req, res, runId) }
-  private _onTrainEvent(runId: string, e: SessionStreamEvent): void { _onTrainEventImpl.call(this as unknown as SkillTrainRunsHost, runId, e) }
-  private _maybeAutoEvalTrainRun(trainRunId: string): Promise<void> { return _maybeAutoEvalTrainRunImpl.call(this as unknown as SkillTrainRunsHost, trainRunId) }
-  private _collectSkillFeedbackScenarios(skillName: string): Promise<{ scenarios: FeedbackScenario[]; total: number }> { return _collectSkillFeedbackScenariosImpl.call(this as unknown as SkillHandlersHost, skillName) }
-  /** @internal */ _handleSkillTrainStart(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> { return _handleSkillTrainStartImpl.call(this as unknown as SkillHandlersHost, req, res, skillName) }
-  /** @internal */ _handleSkillTrainList(req: IncomingMessage, res: ServerResponse): Promise<void> { return _handleSkillTrainListImpl.call(this as unknown as SkillHandlersHost, req, res) }
-  /** @internal */ _handleSkillTrainRun(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> { return _handleSkillTrainRunImpl.call(this as unknown as SkillHandlersHost, req, res, runId) }
-  /** @internal */ _handleSkillTrainDrafts(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> { return _handleSkillTrainDraftsImpl.call(this as unknown as SkillHandlersHost, req, res, runId) }
-  /** @internal */ _handleSkillTrainDraftItem(req: IncomingMessage, res: ServerResponse, runId: string, skillName: string): Promise<void> { return _handleSkillTrainDraftItemImpl.call(this as unknown as SkillHandlersHost, req, res, runId, skillName) }
-  /** @internal */ _handleSkillTrainComment(req: IncomingMessage, res: ServerResponse, runId: string, skillName: string): Promise<void> { return _handleSkillTrainCommentImpl.call(this as unknown as SkillHandlersHost, req, res, runId, skillName) }
-  /** @internal */ _handleSkillTrainMerge(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> { return _handleSkillTrainMergeImpl.call(this as unknown as SkillHandlersHost, req, res, runId) }
-  /** @internal */ handleAgentMessage(req: IncomingMessage, res: ServerResponse, targetAgentId: string): Promise<void> { return handleAgentMessageImpl.call(this as unknown as AgentMessageHost, req, res, targetAgentId) }
+  private _runAutoDreamModel(input: AutoDreamModelRun): Promise<string> { return dreamOperations.run.call(this as unknown as AgentHandlersHost, input) }
+  private _runSkillEval(run: SkillEvalRun, opts: { draftDir?: string }): Promise<void> {
+    return this.skillWork.runSkillEval(run, opts)
+  }
+  private _startSkillAutoRegression(): void {
+    this.skillWork.startSkillAutoRegression()
+  }
+  private _skillAutoRegressionTick(minGapMs: number): Promise<void> {
+    return this.skillWork.skillAutoRegressionTick(minGapMs)
+  }
+  private _trainingAgent() {
+    return this.skillWork.trainingAgent()
+  }
+  private _ownedTrainRun(req: IncomingMessage, res: ServerResponse, runId: string): SkillTrainRun | null {
+    return this.skillWork.ownedTrainRun(req, res, runId)
+  }
+  private _onTrainEvent(runId: string, e: SessionStreamEvent): void {
+    this.skillWork.onTrainEvent(runId, e)
+  }
+  private _maybeAutoEvalTrainRun(trainRunId: string): Promise<void> {
+    return this.skillWork.maybeAutoEvalTrainRun(trainRunId)
+  }
+  private _collectSkillFeedbackScenarios(skillName: string): Promise<{ scenarios: FeedbackScenario[]; total: number }> {
+    return this.skillWork.collectSkillFeedbackScenarios(skillName)
+  }
+  /** @internal */ _handleSkillTrainStart(req: IncomingMessage, res: ServerResponse, skillName: string): Promise<void> {
+    return this.skillWork.handleSkillTrainStart(req, res, skillName)
+  }
+  /** @internal */ _handleSkillTrainList(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    return this.skillWork.handleSkillTrainList(req, res)
+  }
+  /** @internal */ _handleSkillTrainRun(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> {
+    return this.skillWork.handleSkillTrainRun(req, res, runId)
+  }
+  /** @internal */ _handleSkillTrainDrafts(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> {
+    return this.skillWork.handleSkillTrainDrafts(req, res, runId)
+  }
+  /** @internal */ _handleSkillTrainDraftItem(req: IncomingMessage, res: ServerResponse, runId: string, skillName: string): Promise<void> {
+    return this.skillWork.handleSkillTrainDraftItem(req, res, runId, skillName)
+  }
+  /** @internal */ _handleSkillTrainComment(req: IncomingMessage, res: ServerResponse, runId: string, skillName: string): Promise<void> {
+    return this.skillWork.handleSkillTrainComment(req, res, runId, skillName)
+  }
+  /** @internal */ _handleSkillTrainMerge(req: IncomingMessage, res: ServerResponse, runId: string): Promise<void> {
+    return this.skillWork.handleSkillTrainMerge(req, res, runId)
+  }
 
   private static get MAX_CONCURRENT_DELEGATIONS(): number { return getDelegateMaxConcurrent() }
   private static get DELEGATE_REVIEW_RESERVED_SLOTS(): number { return getDelegateReviewReservedSlots() }
+  private _delegatedWork?: ReturnType<typeof bindDelegatedWork>
+  private get delegatedWork() {
+    return this._delegatedWork ??= bindDelegatedWork(this as unknown as DelegationOwner)
+  }
   private _hiddenDelegateGuard = new PerTurnDelegationGuard()
 
-  /** @internal */ _ensureDelegateJobStore(): DelegateJobStore { return _ensureDelegateJobStoreImpl.call(this as unknown as DelegateRuntimeHost) }
-  /** @internal */ _ensureDelegateInflightSurface(): DelegateInflightSurfaceStore { return _ensureDelegateInflightSurfaceImpl.call(this as unknown as DelegateSupervisionHost) }
-  private _projectDelegateInflightFromJob(job: DelegateJobSnapshot): void { _projectDelegateInflightFromJobImpl.call(this as unknown as DelegateSupervisionHost, job) }
-  private _forgetDelegateInflight(jobId: string): void { _forgetDelegateInflightImpl.call(this as unknown as DelegateSupervisionHost, jobId) }
-  private _dropDelegateInflightSurface(jobId: string): void { _dropDelegateInflightSurfaceImpl.call(this as unknown as DelegateSupervisionHost, jobId) }
-  private _touchDelegateInflightSurface(input: TouchDelegateInflightSurfaceInput): void { _touchDelegateInflightSurfaceImpl.call(this as unknown as DelegateSupervisionHost, input) }
-  private _armDelegateReconcileFollowup(store: DelegateJobStore, queueWaitMs: number): void { _armDelegateReconcileFollowupImpl.call(this as unknown as DelegateSupervisionHost, store, queueWaitMs) }
-  private _armDelegateReaper(store: DelegateJobStore): void { _armDelegateReaperImpl.call(this as unknown as DelegateSupervisionHost, store) }
-  /** @internal */ _delegateRunnerIdle(job: DelegateJobSnapshot): boolean { return _delegateRunnerIdleImpl.call(this as unknown as DelegateSupervisionHost, job) }
-  private _delegateChildAlive(sessionKey: string | undefined): boolean | undefined { return _delegateChildAliveImpl.call(this as unknown as DelegateSupervisionHost, sessionKey) }
+  /** @internal */ _ensureDelegateJobStore(): DelegateJobStore { return _ensureDelegateJobStoreImpl.call(this as unknown as DelegateRuntimeHost, restoreCronOccurrenceLinks) }
+  /** @internal */ _ensureDelegateInflightSurface(): DelegateInflightSurfaceStore {
+    return this.delegatedWork.ensureDelegateInflightSurface()
+  }
+  private _projectDelegateInflightFromJob(job: DelegateJobSnapshot): void {
+    this.delegatedWork.projectDelegateInflightFromJob(job)
+  }
+  private _forgetDelegateInflight(jobId: string): void {
+    this.delegatedWork.forgetDelegateInflight(jobId)
+  }
+  private _dropDelegateInflightSurface(jobId: string): void {
+    this.delegatedWork.dropDelegateInflightSurface(jobId)
+  }
+  private _touchDelegateInflightSurface(input: TouchDelegateInflightSurfaceInput): void {
+    this.delegatedWork.touchDelegateInflightSurface(input)
+  }
+  private _armDelegateReconcileFollowup(store: DelegateJobStore, queueWaitMs: number): void {
+    this.delegatedWork.armDelegateReconcileFollowup(store, queueWaitMs)
+  }
+  private _armDelegateReaper(store: DelegateJobStore): void {
+    this.delegatedWork.armDelegateReaper(store)
+  }
+  /** @internal */ _delegateRunnerIdle(job: DelegateJobSnapshot): boolean {
+    return this.delegatedWork.delegateRunnerIdle(job)
+  }
+  private _delegateChildAlive(sessionKey: string | undefined): boolean | undefined {
+    return this.delegatedWork.delegateChildAlive(sessionKey)
+  }
   private _resolveDelegateParentEngine(sessionKey?: string): ReturnType<typeof parseParentEngine> { return _resolveDelegateParentEngineImpl.call(this as unknown as DelegateRuntimeHost, sessionKey) }
-  private _notifyDispatchHooks() { return _notifyDispatchHooksImpl.call(this as unknown as TurnDispatchHost) }
   private _ensureEngineNotifier(): DefaultEngineNotifier | undefined { return _ensureEngineNotifierImpl.call(this as unknown as GatewayLifecycleHost) }
-  private _dispatchDelegateNotify(job: DelegateJobSnapshot): Promise<void> { return _dispatchDelegateNotifyImpl.call(this as unknown as DelegateCallbacksHost, job) }
-  private _adoptOrphanedStdoutWaitDelegates(parentSessionKey: string | undefined, meta: { userId?: string; turnStartedAt?: number }): void { _adoptOrphanedStdoutWaitDelegatesImpl.call(this as unknown as DelegateCallbacksHost, parentSessionKey, meta) }
-  private _retryDelegateNotifies(opts: { dueOnly?: boolean } = {}): Promise<void> { return _retryDelegateNotifiesImpl.call(this as unknown as DelegateCallbacksHost, opts) }
-  private _drainFlagOffCronOriginNotifies(opts: { dueOnly?: boolean } = {}): Promise<void> { return _drainFlagOffCronOriginNotifiesImpl.call(this as unknown as CronTaskWebhookHost, opts) }
+  private _dispatchDelegateNotify(job: DelegateJobSnapshot): Promise<void> {
+    return this.delegatedWork.dispatchDelegateNotify(job)
+  }
+  private _adoptOrphanedStdoutWaitDelegates(parentSessionKey: string | undefined, meta: { userId?: string; turnStartedAt?: number }): void {
+    this.delegatedWork.adoptOrphanedStdoutWaitDelegates(parentSessionKey, meta)
+  }
+  private _retryDelegateNotifies(opts: { dueOnly?: boolean } = {}): Promise<void> {
+    return this.delegatedWork.retryDelegateNotifies(opts)
+  }
+  private _drainFlagOffCronOriginNotifies(opts: { dueOnly?: boolean } = {}): Promise<void> { return _drainFlagOffCronOriginNotifiesImpl.call(this as unknown as CronTaskWebhookHost, this.delegatedWork.retryCronOriginNotifies, opts) }
   private _armNotifyRetryScheduler(): void { _armNotifyRetrySchedulerImpl.call(this as unknown as GatewayLifecycleHost) }
 
 
   private _readDelegateMemoryPressure(): { current: number; max: number; ratio: number } | null { return _readDelegateMemoryPressureImpl.call(this as unknown as DelegateRuntimeHost) }
-  private _checkDelegateResourceGate(opts?: CheckDelegateResourceGateOpts): DelegateGateBlock | null { return _checkDelegateResourceGateImpl.call(this as unknown as DelegateGuardHost, opts) }
+  private _checkDelegateResourceGate(opts?: CheckDelegateResourceGateOpts): DelegateGateBlock | null {
+    return this.delegatedWork.checkDelegateResourceGate(opts)
+  }
   private _tryReserveDelegateSlot(opts?: TryReserveDelegateSlotOpts): DelegateGateBlock | null { return _tryReserveDelegateSlotImpl.call(this as unknown as DelegateRuntimeHost, opts) }
   private _releaseDelegateSlot(opts?: ReleaseDelegateSlotOpts): void { _releaseDelegateSlotImpl.call(this as unknown as DelegateRuntimeHost, opts) }
   private _waitForDelegateCapacity(args: WaitForDelegateCapacityArgs): Promise<WaitForDelegateCapacityResult> { return _waitForDelegateCapacityImpl.call(this as unknown as DelegateRuntimeHost, args) }
   private _releasePreadmittedDelegateCapacity(input: RunDelegateInput): void { _releasePreadmittedDelegateCapacityImpl.call(this as unknown as DelegateRuntimeHost, input) }
   private _admitDelegateCreate(sessionKey: string, opts: { parentBucketKey?: string; isReview?: boolean }): 'slot' | 'wait' | 'full' { return _admitDelegateCreateImpl.call(this as unknown as DelegateRuntimeHost, sessionKey, opts) }
-  private _formatDelegateConcurrencyReject(opts: FormatDelegateConcurrencyRejectOpts): string { return _formatDelegateConcurrencyRejectImpl.call(this as unknown as DelegateGuardHost, opts) }
+  private _formatDelegateConcurrencyReject(opts: FormatDelegateConcurrencyRejectOpts): string {
+    return this.delegatedWork.formatDelegateConcurrencyReject(opts)
+  }
   private _applyDelegateCapacityReject(input: RunDelegateInput, args: ApplyDelegateCapacityRejectArgs): DelegateTaskResult { return _applyDelegateCapacityRejectImpl.call(this as unknown as DelegateRuntimeHost, input, args) }
   private _resolveDelegateProgressTarget(args: ResolveDelegateProgressTargetArgs): DelegateProgressRouting | null { return _resolveDelegateProgressTargetImpl.call(this as unknown as DelegateRuntimeHost, args) }
   private _resolveDelegateParent(args: ResolveDelegateParentArgs): ResolveDelegateParentResult { return _resolveDelegateParentImpl.call(this as unknown as DelegateRuntimeHost, args) }
-  private _registerActiveDelegation(parentSessionKey: string | undefined, childSessionKey: string): (() => void) | null { return _registerActiveDelegationImpl.call(this as unknown as DelegateGuardHost, parentSessionKey, childSessionKey) }
+  private _registerActiveDelegation(parentSessionKey: string | undefined, childSessionKey: string): (() => void) | null {
+    return this.delegatedWork.registerActiveDelegation(parentSessionKey, childSessionKey)
+  }
   private _markDelegateAncestorActivity(parentSessionKey: string | undefined): void { _markDelegateAncestorActivityImpl.call(this as unknown as DelegateRuntimeHost, parentSessionKey) }
-  private _interruptDelegationsForParent(parentSessionKey: string, visited = new Set<string>()): boolean { return _interruptDelegationsForParentImpl.call(this as unknown as DelegateGuardHost, parentSessionKey, visited) }
+  private _interruptDelegationsForParent(parentSessionKey: string, visited = new Set<string>()): boolean {
+    return this.delegatedWork.interruptDelegationsForParent(parentSessionKey, visited)
+  }
 
   private advisorConsultStore(): AdvisorConsultStore { return advisorConsultStoreImpl.call(this as unknown as AdvisorHandlersHost) }
   private _ensureConsultBillingProjection(store: AdvisorConsultStore, billing: typeof defaultDelegateEngineBilling): void { _ensureConsultBillingProjectionImpl.call(this as unknown as AdvisorHandlersHost, store, billing) }
   /** @internal */ advisorConfigStore(): AdvisorConfigStore { return advisorConfigStoreImpl.call(this as unknown as AdvisorHandlersHost) }
-  private _liveMainSessionForClient(sessionId: string, userId: string, agentId?: string): AgentSession | undefined { return _liveMainSessionForClientImpl.call(this as unknown as DelegateGuardHost, sessionId, userId, agentId) }
-  private _catalogEngineForModel(modelId: string | undefined): Promise<string | undefined> { return _catalogEngineForModelImpl.call(this as unknown as DelegateGuardHost, modelId) }
-  private _loadClientSession(sessionId: string, userId: string) { return _loadClientSessionImpl.call(this as unknown as DelegateGuardHost, sessionId, userId) }
-  private _parentEngineForCollabSession(input: ParentEngineForCollabSessionInput): Promise<{ missing: boolean; agentId?: string; engine?: string }> { return _parentEngineForCollabSessionImpl.call(this as unknown as DelegateGuardHost, input) }
+  private _liveMainSessionForClient(sessionId: string, userId: string, agentId?: string): AgentSession | undefined {
+    return this.delegatedWork.liveMainSessionForClient(sessionId, userId, agentId)
+  }
+  private _catalogEngineForModel(modelId: string | undefined): Promise<string | undefined> {
+    return this.delegatedWork.catalogEngineForModel(modelId)
+  }
+  private _loadClientSession(sessionId: string, userId: string) {
+    return this.delegatedWork.loadClientSession(sessionId, userId)
+  }
+  private _parentEngineForCollabSession(input: ParentEngineForCollabSessionInput): Promise<{ missing: boolean; agentId?: string; engine?: string }> {
+    return this.delegatedWork.parentEngineForCollabSession(input)
+  }
   private _projectAdvisorConsultSettled(billing: { requestId?: string }): void { _projectAdvisorConsultSettledImpl.call(this as unknown as AdvisorHandlersHost, billing) }
-  private _collaborationCapabilityFields(input: CollaborationCapabilityFieldsInput): Record<string, unknown> { return _collaborationCapabilityFieldsImpl.call(this as unknown as DelegateGuardHost, input) }
-  private _consultWaitMs(): number { return _consultWaitMsImpl.call(this as unknown as DelegateGuardHost) }
+  private _collaborationCapabilityFields(input: CollaborationCapabilityFieldsInput): Record<string, unknown> {
+    return this.delegatedWork.collaborationCapabilityFields(input)
+  }
+  private _consultWaitMs(): number {
+    return this.delegatedWork.consultWaitMs()
+  }
   private _adviceFromConsult(record: AdviceFromConsultRecord): string { return _adviceFromConsultImpl.call(this as unknown as AdvisorHandlersHost, record) }
-  private _consultJobFailedState(view: ConsultJobFailedStateView): 'failed' | 'cancelled' | null { return _consultJobFailedStateImpl.call(this as unknown as DelegateGuardHost, view) }
+  private _consultJobFailedState(view: ConsultJobFailedStateView): 'failed' | 'cancelled' | null {
+    return this.delegatedWork.consultJobFailedState(view)
+  }
   private _advisorSessionKey(record: { originTurnKey: string; consultId: string }): string { return _advisorSessionKeyImpl.call(this as unknown as AdvisorHandlersHost, record) }
-  private _consultStillLive(record: { originTurnKey: string; consultId: string; jobId?: string | null }): boolean { return _consultStillLiveImpl.call(this as unknown as DelegateGuardHost, record) }
+  private _consultStillLive(record: { originTurnKey: string; consultId: string; jobId?: string | null }): boolean {
+    return this.delegatedWork.consultStillLive(record)
+  }
   private _closeStaleConsult(record: import('./advisorConsultStore.js').AdvisorConsultRecord): import('./advisorConsultStore.js').AdvisorConsultRecord { return _closeStaleConsultImpl.call(this as unknown as AdvisorHandlersHost, record) }
   private _presentConsultBody(current: import('./advisorConsultStore.js').AdvisorConsultRecord, extra: Record<string, unknown> = {}): Record<string, unknown> { return _presentConsultBodyImpl.call(this as unknown as AdvisorHandlersHost, current, extra) }
   private _presentExistingConsult(input: PresentExistingConsultInput): Promise<{ status: number; body: Record<string, unknown> }> { return _presentExistingConsultImpl.call(this as unknown as AdvisorHandlersHost, input) }
@@ -748,8 +726,12 @@ export class Gateway extends TurnSessionRuntime {
   /** @internal */ handleDelegateTask(req: IncomingMessage, res: ServerResponse, targetAgentId: string): Promise<void> { return handleDelegateTaskImpl.call(this as unknown as DelegateRuntimeHost, req, res, targetAgentId) }
   private _delegateResultToHttp(result: DelegateTaskResult, targetAgentId: string): DelegateJobHttpResult { return _delegateResultToHttpImpl.call(this as unknown as DelegateRuntimeHost, result, targetAgentId) }
   /** @internal */ handleDelegateWait(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleDelegateWaitImpl.call(this as unknown as DelegateRuntimeHost, req, res) }
-  private _forgetEvictedDelegateResumes(keys: string[]): void { _forgetEvictedDelegateResumesImpl.call(this as unknown as DelegateSupervisionHost, keys) }
-  private _completeDelegateResumeClaim(input: RunDelegateInput, sessionSpawned: boolean): Promise<void> { return _completeDelegateResumeClaimImpl.call(this as unknown as DelegateSupervisionHost, input, sessionSpawned) }
+  private _forgetEvictedDelegateResumes(keys: string[]): void {
+    this.delegatedWork.forgetEvictedDelegateResumes(keys)
+  }
+  private _completeDelegateResumeClaim(input: RunDelegateInput, sessionSpawned: boolean): Promise<void> {
+    return this.delegatedWork.completeDelegateResumeClaim(input, sessionSpawned)
+  }
   private _runDelegateTask(input: RunDelegateInput): Promise<DelegateTaskResult> { return _runDelegateTaskImpl.call(this as unknown as DelegateRuntimeHost, input) }
   private _runDelegateTaskCore(input: RunDelegateInput, hooks?: { onSessionSpawned?: () => void }): Promise<DelegateTaskResult> { return _runDelegateTaskCoreImpl.call(this as unknown as DelegateRuntimeHost, input, hooks) }
   private _runTaskboardDelegate(input: import('./taskboard/patrol.js').PatrolDelegateInput): Promise<import('./taskboard/patrol.js').PatrolDelegateResult> { return _runTaskboardDelegateImpl.call(this as unknown as DelegateRuntimeHost, input) }
@@ -765,22 +747,51 @@ export class Gateway extends TurnSessionRuntime {
   /** @internal */ handleSearch(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> { return handleSearchImpl.call(this as unknown as HttpMiscHandlersHost, req, res, url) }
   private injectCronOriginFromTerminal(event: JobTerminal): Promise<CronOriginFireResult> { return injectCronOriginFromTerminalImpl.call(this as unknown as CronTaskWebhookHost, event) }
   private injectCronOriginSession(job: CronJob, delivery: CronDeliveryContext, override?: { text?: string; clientMessageId?: string; idempotencyKey?: string }): Promise<CronOriginFireResult> { const run = () => injectCronOriginSessionImpl.call(this as unknown as CronTaskWebhookHost, job, delivery, override); return this.assistantRoutesIo?.wrapCronOriginInject ? this.assistantRoutesIo.wrapCronOriginInject(job, delivery, run) : run() }
-  private _acquireSyntheticTurnBarrier(sessionKey: string): Promise<AcquireSyntheticTurnBarrierResult> { return _acquireSyntheticTurnBarrierImpl.call(this as unknown as TurnDispatchHost, sessionKey) }
-  private _persistSendToAgentIntent(intent: SendToAgentIntent): Promise<void> { return _persistSendToAgentIntentImpl.call(this as unknown as DelegateCallbacksHost, intent) }
-  private _deliverInterruptedSendToAgentIntent(intent: SendToAgentIntent): Promise<boolean> { return _deliverInterruptedSendToAgentIntentImpl.call(this as unknown as DelegateCallbacksHost, intent) }
-  private _persistAndCloseDelegateJobs(): Promise<void> { return _persistAndCloseDelegateJobsImpl.call(this as unknown as DelegateSupervisionHost) }
-  private _persistInterruptedSendToAgentCallbacks(): Promise<void> { return _persistInterruptedSendToAgentCallbacksImpl.call(this as unknown as DelegateCallbacksHost) }
-  private _ensureDurableSendToAgentCallback(job: DelegateJobSnapshot, intent: SendToAgentIntent): Promise<boolean> { return _ensureDurableSendToAgentCallbackImpl.call(this as unknown as DelegateCallbacksHost, job, intent) }
-  private handleCcbLocalAgentNotification(session: { sessionKey: string; userId?: string; _activeTurnCount?: number; _activeClientTurnCount?: number }, payload: CcbLocalAgentNotification): void { handleCcbLocalAgentNotificationImpl.call(this as unknown as DelegateCallbacksHost, session, payload) }
-  private handleCcbLocalAgentDelivered(sessionKey: string, taskId: string): void { handleCcbLocalAgentDeliveredImpl.call(this as unknown as DelegateCallbacksHost, sessionKey, taskId) }
-  private flushCcbLocalAgentPendingOnFinalize(session: { sessionKey: string; userId?: string }): void { flushCcbLocalAgentPendingOnFinalizeImpl.call(this as unknown as DelegateCallbacksHost, session) }
-  private queueCcbLocalAgentInject(sessionKey: string, payload: CcbLocalAgentNotification, userId?: string): void { queueCcbLocalAgentInjectImpl.call(this as unknown as DelegateCallbacksHost, sessionKey, payload, userId) }
-  private injectCcbLocalAgentCallback(args: InjectCcbLocalAgentCallbackArgs): Promise<CronOriginFireResult> { return injectCcbLocalAgentCallbackImpl.call(this as unknown as DelegateCallbacksHost, args) }
-  private tryCcbLocalAgentCallbackDispatch(args: { origin: { sessionKey: string; agentId: string; channel: 'webchat'; peerKind: 'dm'; peerId: string }; userId: string; text: string; clientMessageId: string; taskId: string; sessionKey: string; barrierOwner?: string; onQueued?: () => void }): Promise<CronOriginFireResult> { return tryCcbLocalAgentCallbackDispatchImpl.call(this as unknown as DelegateCallbacksHost, args) }
-  private _queueSendToAgentCallback(runInput: RunDelegateInput, args: { jobId: string; agentId: string; goal: string; output?: string; error?: string }): void { _queueSendToAgentCallbackImpl.call(this as unknown as DelegateCallbacksHost, runInput, args) }
-  private injectSendToAgentCallback(args: InjectSendToAgentCallbackArgs): Promise<CronOriginFireResult> { return injectSendToAgentCallbackImpl.call(this as unknown as DelegateCallbacksHost, args) }
-  private trySendToAgentCallbackDispatch(args: { origin: { sessionKey: string; agentId: string; channel: 'webchat'; peerKind: 'dm'; peerId: string }; userId: string; text: string; clientMessageId: string; jobId: string; barrierOwner?: string; onQueued?: () => void }): Promise<CronOriginFireResult> { return trySendToAgentCallbackDispatchImpl.call(this as unknown as DelegateCallbacksHost, args) }
-  private _sendToAgentCallbackTurnAlreadyQueued(args: SendToAgentCallbackTurnAlreadyQueuedArgs): Promise<boolean> { return _sendToAgentCallbackTurnAlreadyQueuedImpl.call(this as unknown as DelegateCallbacksHost, args) }
+  private _persistSendToAgentIntent(intent: SendToAgentIntent): Promise<void> {
+    return this.delegatedWork.persistSendToAgentIntent(intent)
+  }
+  private _deliverInterruptedSendToAgentIntent(intent: SendToAgentIntent): Promise<boolean> {
+    return this.delegatedWork.deliverInterruptedSendToAgentIntent(intent)
+  }
+  private _persistAndCloseDelegateJobs(): Promise<void> {
+    return this.delegatedWork.persistAndCloseDelegateJobs()
+  }
+  private _persistInterruptedSendToAgentCallbacks(): Promise<void> {
+    return this.delegatedWork.persistInterruptedSendToAgentCallbacks()
+  }
+  private _ensureDurableSendToAgentCallback(job: DelegateJobSnapshot, intent: SendToAgentIntent): Promise<boolean> {
+    return this.delegatedWork.ensureDurableSendToAgentCallback(job, intent)
+  }
+  private handleCcbLocalAgentNotification(session: { sessionKey: string; userId?: string; _activeTurnCount?: number; _activeClientTurnCount?: number }, payload: CcbLocalAgentNotification): void {
+    this.delegatedWork.handleCcbLocalAgentNotification(session, payload)
+  }
+  private handleCcbLocalAgentDelivered(sessionKey: string, taskId: string): void {
+    this.delegatedWork.handleCcbLocalAgentDelivered(sessionKey, taskId)
+  }
+  private flushCcbLocalAgentPendingOnFinalize(session: { sessionKey: string; userId?: string }): void {
+    this.delegatedWork.flushCcbLocalAgentPendingOnFinalize(session)
+  }
+  private queueCcbLocalAgentInject(sessionKey: string, payload: CcbLocalAgentNotification, userId?: string): void {
+    this.delegatedWork.queueCcbLocalAgentInject(sessionKey, payload, userId)
+  }
+  private injectCcbLocalAgentCallback(args: InjectCcbLocalAgentCallbackArgs): Promise<CronOriginFireResult> {
+    return this.delegatedWork.injectCcbLocalAgentCallback(args)
+  }
+  private tryCcbLocalAgentCallbackDispatch(args: { origin: { sessionKey: string; agentId: string; channel: 'webchat'; peerKind: 'dm'; peerId: string }; userId: string; text: string; clientMessageId: string; taskId: string; sessionKey: string; barrierOwner?: string; onQueued?: () => void }): Promise<CronOriginFireResult> {
+    return this.delegatedWork.tryCcbLocalAgentCallbackDispatch(args)
+  }
+  private _queueSendToAgentCallback(runInput: RunDelegateInput, args: { jobId: string; agentId: string; goal: string; output?: string; error?: string }): void {
+    this.delegatedWork.queueSendToAgentCallback(runInput, args)
+  }
+  private injectSendToAgentCallback(args: InjectSendToAgentCallbackArgs): Promise<CronOriginFireResult> {
+    return this.delegatedWork.injectSendToAgentCallback(args)
+  }
+  private trySendToAgentCallbackDispatch(args: { origin: { sessionKey: string; agentId: string; channel: 'webchat'; peerKind: 'dm'; peerId: string }; userId: string; text: string; clientMessageId: string; jobId: string; barrierOwner?: string; onQueued?: () => void }): Promise<CronOriginFireResult> {
+    return this.delegatedWork.trySendToAgentCallbackDispatch(args)
+  }
+  private _sendToAgentCallbackTurnAlreadyQueued(args: SendToAgentCallbackTurnAlreadyQueuedArgs): Promise<boolean> {
+    return this.delegatedWork.sendToAgentCallbackTurnAlreadyQueued(args)
+  }
 
   private cronProjectPorts(): CronProjectPorts { return cronProjectPortsImpl.call(this as unknown as CronTaskWebhookHost) }
   private stampCronProject(parsed: { projectMode?: unknown; boardProjectId?: unknown }, originPeerId?: string): Promise<{ projectMode: 'follow_session' | 'fixed'; boardProjectId: string | null } | { error: string }> { return stampCronProjectImpl.call(this as unknown as CronTaskWebhookHost, parsed, originPeerId) }
@@ -808,22 +819,13 @@ export class Gateway extends TurnSessionRuntime {
   /** @internal */ readBody(req: IncomingMessage, maxBytes = 10 * 1024 * 1024): Promise<string> { return readBodyImpl.call(this as unknown as GatewayHttpHost, req, maxBytes) }
 
   private _consumeFrameAuthority(ws: WebSocket, frame: Record<string, unknown>, isFromBridge: boolean): boolean { return _consumeFrameAuthorityImpl.call(this as unknown as WsConnectionHost, ws, frame, isFromBridge) }
-  private _rejectAuthority(ws: WebSocket, code: string, detail: string, frame?: Record<string, unknown>): void { _rejectAuthorityImpl.call(this as unknown as TurnDispatchHost, ws, code, detail, frame) }
   private _recoverTurnDispatchInbox(queue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue): Promise<void> { return _recoverTurnDispatchInboxImpl.call(this as unknown as GatewayLifecycleHost, queue) }
   private _runTurnDispatchRecoverySweep(queue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue): Promise<void> { return _runTurnDispatchRecoverySweepImpl.call(this as unknown as GatewayLifecycleHost, queue) }
   private _startTurnDispatchRecoveryLoop(queue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue): void { _startTurnDispatchRecoveryLoopImpl.call(this as unknown as GatewayLifecycleHost, queue) }
-  private _sendTurnDispatchReceipt(ws: WebSocket, ctx: DispatchTurnContext, row: Awaited<ReturnType<typeof admitTurnDispatch>>['row']): void { _sendTurnDispatchReceiptImpl.call(this as unknown as TurnDispatchHost, ws, ctx, row) }
-  private _consumeDispatchAuthority(ws: WebSocket, frame: Record<string, unknown>, isFromBridge: boolean): boolean { return _consumeDispatchAuthorityImpl.call(this as unknown as TurnDispatchHost, ws, frame, isFromBridge) }
 
   // ───────── WS ─────────
   private handleWsConnection(ws: WebSocket, req: IncomingMessage): void { handleWsConnectionImpl.call(this as unknown as WsConnectionHost, ws, req) }
-  private _checkRepoBindSession(ws: WebSocket, sessionId: string): 'authorized' | 'queued' { return _checkRepoBindSessionImpl.call(this as unknown as SessionRepoBindingHost, ws, sessionId) }
-  private _handleSessionRepoBind(ws: WebSocket, frame: SessionRepoBindFrame): Promise<void> { return _handleSessionRepoBindImpl.call(this as unknown as SessionRepoBindingHost, ws, frame) }
-  private _buildStatusCallback(ws: WebSocket, sessionId: string): (frame: SessionRepoStatusOut) => void { return _buildStatusCallbackImpl.call(this as unknown as TurnDispatchHost, ws, sessionId) }
-  private _handleSessionRepoUnbind(ws: WebSocket, frame: { sessionId: string; selectionVersion?: number }): Promise<void> { return _handleSessionRepoUnbindImpl.call(this as unknown as SessionRepoBindingHost, ws, frame) }
-  private _flushPendingRepoBinds(ws: WebSocket, peerIds: Set<string>): void { _flushPendingRepoBindsImpl.call(this as unknown as SessionRepoBindingHost, ws, peerIds) }
   private _sendStatusFrame(ws: WebSocket, frame: SessionRepoStatusOut): void { _sendStatusFrameImpl.call(this as unknown as WsConnectionHost, ws, frame) }
-  private _dispatchAdmittedClientTurn(frame: InboundFrame): Promise<void> { return _dispatchAdmittedClientTurnImpl.call(this as unknown as TurnDispatchHost, frame) }
   private handleStop(frame: HandleStopFrame): Promise<boolean> { return handleStopImpl.call(this as unknown as WsConnectionHost, frame) }
   private handlePermissionResponse(frame: HandlePermissionResponseFrame): Promise<void> {
     if (this._toolBrokerRuntime?.handlePermissionResponse(frame)) return Promise.resolve()
@@ -831,14 +833,6 @@ export class Gateway extends TurnSessionRuntime {
   }
   private _broadcastPermissionSettled(peerKey: string, payload: BroadcastPermissionSettledPayload): void { _broadcastPermissionSettledImpl.call(this as unknown as AskUserPermissionsHost, peerKey, payload) }
   private _sendStampedSessionFrame(sessionKey: string, peerKey: string, wireFrame: Record<string, unknown>): void { _sendStampedSessionFrameImpl.call(this as unknown as WsConnectionHost, sessionKey, peerKey, wireFrame) }
-  private _promptQueueContext(userId: string, peerId: string, agentId: string): PromptQueueSessionContext { return _promptQueueContextImpl.call(this as unknown as PromptQueueDispatchHost, userId, peerId, agentId) }
-  private _registerPromptQueueClient(ws: WebSocket, context: PromptQueueSessionContext, browserConnected?: boolean): void { _registerPromptQueueClientImpl.call(this as unknown as PromptQueueDispatchHost, ws, context, browserConnected) }
-  private _sendPromptQueueGrantCancellation(ws: WebSocket, context: PromptQueueSessionContext, markerValue: unknown, reasonCode: string): boolean { return _sendPromptQueueGrantCancellationImpl.call(this as unknown as PromptQueueDispatchHost, ws, context, markerValue, reasonCode) }
-  private _broadcastPromptQueueSnapshot(context: PromptQueueSessionContext, snapshot: import('@openclaude/protocol').PromptQueueSnapshot): void { _broadcastPromptQueueSnapshotImpl.call(this as unknown as PromptQueueDispatchHost, context, snapshot) }
-  private _sendPromptQueueSnapshotToClient(_context: PromptQueueSessionContext, ws: WebSocket, snapshot: import('@openclaude/protocol').PromptQueueSnapshot): void { _sendPromptQueueSnapshotToClientImpl.call(this as unknown as PromptQueueDispatchHost, _context, ws, snapshot) }
-  private _sendPromptQueueDispatch(context: PromptQueueSessionContext, frame: PromptQueueDispatchRequest): boolean { return _sendPromptQueueDispatchImpl.call(this as unknown as PromptQueueDispatchHost, context, frame) }
-  private _recordSettlement(requestId: string, entry: RecordSettlementEntry): void { _recordSettlementImpl.call(this as unknown as TurnDispatchHost, requestId, entry) }
-  private _lookupSettlement(requestId: string): LookupSettlementResult { return _lookupSettlementImpl.call(this as unknown as TurnDispatchHost, requestId) }
   /** @internal */ handleEngineAskUser(req: IncomingMessage, res: ServerResponse, targetAgentId: string): Promise<void> { return handleEngineAskUserImpl.call(this as unknown as AskUserPermissionsHost, req, res, targetAgentId) }
   private _finishInWindowAskUserWait(args: FinishInWindowAskUserWaitArgs): Promise<void> { return _finishInWindowAskUserWaitImpl.call(this as unknown as AskUserPermissionsHost, args) }
   private _compensateInWindowAskUserAnswer(pending: CompensateInWindowAskUserAnswerPending, requestId: string, answer: AskUserWaiterAnswer): Promise<void> { return _compensateInWindowAskUserAnswerImpl.call(this as unknown as AskUserPermissionsHost, pending, requestId, answer) }
@@ -854,17 +848,12 @@ export class Gateway extends TurnSessionRuntime {
   private _handlePeerBrowserPresence(ws: object, peerKey: string | null, browserConnected: boolean): void { _handlePeerBrowserPresenceImpl.call(this as unknown as AskUserPermissionsHost, ws, peerKey, browserConnected) }
   private _sweepStalePendingPermissions(): void { _sweepStalePendingPermissionsImpl.call(this as unknown as AskUserPermissionsHost) }
   private bootAutoResume(): Promise<void> { return bootAutoResumeImpl.call(this as unknown as GatewayLifecycleHost) }
-  /** @internal */ _preheatSessionOnOpen(sessId: string, userId: string, row: { agentId?: string; modelId?: string }): void { _preheatSessionOnOpenImpl.call(this as unknown as AgentMessageHost, sessId, userId, row) }
   /** @internal */ handleEnginePreheat(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleEnginePreheatImpl.call(this as unknown as ChannelHandlersHost, req, res) }
   private autoResumeFromHello(peers: AutoResumeFromHelloPeers, ws: WebSocket): Promise<void> { return autoResumeFromHelloImpl.call(this as unknown as WsConnectionHost, peers, ws) }
-  private dispatchInbound(frame: InboundFrame, adapter?: ChannelAdapter): Promise<void> { return dispatchInboundImpl.call(this as unknown as InboundDispatchHost, frame, adapter) }
-  private _sendAdapterOutboundMessage(out: OutboundMessage, adapter: ChannelAdapter): Promise<void> { return _sendAdapterOutboundMessageImpl.call(this as unknown as AgentMessageHost, out, adapter) }
   private deliver(out: DeliverOut, adapter?: ChannelAdapter): void { deliverImpl.call(this as unknown as WsConnectionHost, out, adapter) }
 }
 
-export { hasContainerCatalogEnv }
-
-export { shouldServeInline }
+export { hasContainerCatalogEnv, shouldServeInline }
 
 export async function createGateway(opts?: Pick<GatewayDeps, 'webRoot' | 'desktopExecution'>): Promise<Gateway> {
   const config = await readConfig()

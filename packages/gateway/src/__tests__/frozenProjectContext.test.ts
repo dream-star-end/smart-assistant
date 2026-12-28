@@ -13,7 +13,6 @@ const home = mkdtempSync(join(tmpdir(), 'oc-frozen-pc-'))
 process.env.OPENCLAUDE_HOME = home
 process.env.OC_PROJECT_CONTEXT = '1'
 const { installProjectInspection } = await import('../projectContextPreview.js')
-installProjectInspection()
 
 const {
   commitProjectSkillOverlay,
@@ -21,8 +20,9 @@ const {
   loadFrozenProjectContext,
   writeProjectInstructions,
 } = await import('@openclaude/storage')
-const { buildPromptContext, buildProjectSlot, buildProjectMemorySlot, buildSkillsSlot } =
+const { readProjectPromptSlots, buildPromptContext, buildProjectSlot, buildProjectMemorySlot, buildSkillsSlot } =
   await import('../promptSlots.js')
+installProjectInspection(readProjectPromptSlots)
 const { persistRunContextSnapshot, createRunContextDescriptor } = await import('../runContextPersist.js')
 const { getTaskboardDb } = await import('../taskboard/db/index.js')
 const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')

@@ -30,7 +30,7 @@
 
 import type { PoolClient } from "pg";
 import { tx, query as rootQuery, type QueryRunner } from "../db/queries.js";
-import { writeAdminAudit } from "../admin/audit.js";
+import { writeAdminAudit } from "../admin/auditWrite.js";
 import { LEDGER_REASONS, type LedgerReason } from "../types/ledgerReasons.js";
 
 export { LEDGER_REASONS, type LedgerReason };

@@ -3,6 +3,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { AuthorityKeyringReader, PublicKeyringSource } from "../crypto/authorityKeyring.js";
+import { loadOrCreateBridgeSecret, readHostStateUpdate } from "../bridgeSecret.js";
 import * as signer from "../ws/authoritySigner.js";
 import * as journal from "../billing/boxJournalEvidence.js";
 import { assertWritableBoxHandoff, parseBoxStoredToolHandoff } from "../http/proxy/boxStoredToolHandoff.js";
@@ -12,6 +14,8 @@ test("public-only reader shares the signer API but cannot create, rotate, or sil
   const dir = mkdtempSync(join(tmpdir(), "public-ring-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "fixture.public");
+  assert.equal(AuthorityKeyringReader, signer.AuthorityKeyringReader);
+  assert.equal("write" in PublicKeyringSource.prototype, false);
   const reader = signer.AuthorityKeyringReader.open(file, () => {});
   assert.equal("rotate" in reader, false);
   assert.equal("sign" in reader, false);
@@ -36,4 +40,24 @@ test("recovery and proxy validate the same handoff and pointer before file or da
   assert.equal(journal.parseBoxReplayMessagePointer(valid), valid);
   assert.equal(journal.parseBoxReplayMessagePointer({ ...valid, bytes: valid.bytes + 1 }), null);
   assert.equal(journal.parseBoxReplayMessagePointer({ ...valid, roundNo: 129 }), null);
+});
+
+test("host state separates missing files, validated cache hits and broken reads", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "host-state-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "fixture");
+  const quiet = () => {};
+  assert.deepEqual(readHostStateUpdate(path, null), { kind: "missing" });
+  const first = loadOrCreateBridgeSecret(path, quiet);
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.equal(loadOrCreateBridgeSecret(path, quiet), first);
+  const initial = readHostStateUpdate(path, null);
+  assert.equal(initial.kind, "changed");
+  assert.deepEqual(readHostStateUpdate(path, initial.stamp), { kind: "unchanged" });
+  writeFileSync(path, "broken");
+  assert.equal(readHostStateUpdate(path, initial.stamp).kind, "changed");
+  const replacement = loadOrCreateBridgeSecret(path, quiet);
+  assert.match(replacement, /^[a-f0-9]{64}$/);
+  assert.notEqual(first, replacement);
+  assert.throws(() => readHostStateUpdate(dir, null), { code: "EISDIR" });
 });

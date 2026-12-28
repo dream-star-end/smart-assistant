@@ -194,6 +194,13 @@ export async function clearMemoryTurnPolicy(sessionKey: string): Promise<void> {
   await rm(policyPath(sessionKey), { force: true })
 }
 
+/** Record operations only. Cancellation and renewal belong to the live turn. */
+export const memoryTurnPolicyRecords = Object.freeze({
+  refreshMs: MEMORY_TURN_POLICY_REFRESH_MS,
+  write: writeMemoryTurnPolicy,
+  clear: clearMemoryTurnPolicy,
+})
+
 export function isManagedAgentRuntime(
   markerExists: (path: string) => boolean = existsSync,
   env?: NodeJS.ProcessEnv,

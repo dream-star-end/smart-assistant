@@ -14,10 +14,6 @@
 
 import type { ChannelContext } from '@openclaude/plugin-sdk'
 import type { WechatBinding } from '@openclaude/storage'
-import {
-  updateWechatBindingCursor,
-  updateWechatBindingStatus,
-} from '@openclaude/storage'
 import { canonicalSenderId } from './canonicalSenderId.js'
 import {
   extractIlinkText,
@@ -126,7 +122,15 @@ export interface InboundEvent {
 
 export type InboundHandler = (evt: InboundEvent) => void | Promise<void>
 
+// A worker may checkpoint its cursor or report expiry. It never provisions
+// a new binding or selects the database backend.
+interface BindingProgress {
+  cursor: typeof import('@openclaude/storage').updateWechatBindingCursor
+  status: typeof import('@openclaude/storage').updateWechatBindingStatus
+}
+
 export interface WechatWorkerOpts {
+  progress: BindingProgress
   binding: WechatBinding
   ctx: ChannelContext
   onInbound: InboundHandler
@@ -134,6 +138,7 @@ export interface WechatWorkerOpts {
 
 export class WechatWorker {
   private binding: WechatBinding
+  private readonly progress: BindingProgress
   private readonly ctx: ChannelContext
   private readonly onInbound: InboundHandler
   private stopFlag = false
@@ -150,6 +155,7 @@ export class WechatWorker {
 
   constructor(opts: WechatWorkerOpts) {
     this.binding = opts.binding
+    this.progress = opts.progress
     this.ctx = opts.ctx
     this.onInbound = opts.onInbound
     this.contextTokens = { ...(opts.binding.contextTokens || {}) }
@@ -247,6 +253,18 @@ export class WechatWorker {
     this.loopPromise = null
   }
 
+  private async persistExpiry(change: 'cursor' | 'status', now: number): Promise<void> {
+    try {
+      if (change === 'cursor') await this.progress.cursor(this.userId, '')
+      else await this.progress.status(this.userId, 'expired')
+    } catch {
+      // Suppress repeated cursor errors during backoff, not a terminal failure.
+      if (change === 'status' || shouldLogSessionExpired(this.sessionExpiredCount, now, this.nextSessionExpiredLogAt)) {
+        this.ctx.log.error(`[wechat:${this.userId}] could not persist expired session ${change}`)
+      }
+    }
+  }
+
   private async loop(): Promise<void> {
     let buf = this.binding.getUpdatesBuf || ''
     let retryMs = 2_000
@@ -276,9 +294,9 @@ export class WechatWorker {
         const nowMs = Date.now()
         const delayMs = sessionExpiredBackoffMs(this.sessionExpiredCount)
         buf = ''
-        try { await updateWechatBindingCursor(this.userId, '') } catch {}
+        await this.persistExpiry('cursor', nowMs)
         if (shouldMarkSessionExpiredTerminal(this.sessionExpiredCount)) {
-          try { await updateWechatBindingStatus(this.userId, 'expired') } catch {}
+          await this.persistExpiry('status', nowMs)
           this.ctx.log.error(
             `[wechat:${this.userId}] session expired persistently; count=${this.sessionExpiredCount}; marking expired and exiting`,
           )
@@ -299,7 +317,7 @@ export class WechatWorker {
         )
         // Hard-fatal auth errors: mark binding expired and stop worker.
         if (errcode === 40001 || errcode === 40014 || ret === 40001 || ret === 40014) {
-          try { await updateWechatBindingStatus(this.userId, 'expired') } catch {}
+          await this.persistExpiry('status', Date.now())
           this.ctx.log.error(`[wechat:${this.userId}] auth token invalid; marking expired and exiting`)
           break
         }
@@ -355,7 +373,7 @@ export class WechatWorker {
       if (nextBuf || ctxDirty) {
         buf = nextBuf || buf
         try {
-          await updateWechatBindingCursor(this.userId, buf, ctxDirty ? this.contextTokens : undefined)
+          await this.progress.cursor(this.userId, buf, ctxDirty ? this.contextTokens : undefined)
         } catch (err: any) {
           this.ctx.log.error(`[wechat:${this.userId}] cursor persist failed: ${err?.message || err}`)
         }

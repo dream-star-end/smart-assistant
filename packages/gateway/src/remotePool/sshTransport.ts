@@ -7,6 +7,8 @@
  * - Stop requires BOTH `fence-stop` and `prove-stopped` with matching `bootId`, empty cgroup (`populated === 0`),
  *   and verified `dev`/`inode` identity before returning `{ remoteStopped: true }`.
  */
+import { readJsonLines } from '../transport/remoteControllerFrames.js'
+export { readJsonLines }
 import { processHome } from '../settings/toolProcesses.js'
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { lstatSync } from 'node:fs'
@@ -23,49 +25,12 @@ import {
   remotePoolNeed,
 } from './types.js'
 
-const MAX_BUFFER_BYTES = 32 * 1024 * 1024
 const RETRYABLE_CONTROL_ROLES = new Set(['recycle-app', 'fence-stop', 'prove-stopped'])
 const DEFAULT_CONTROL_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000]
 
 type RemoteHostControlError = Error & {
   exitCode?: number | null
   rowCount?: number
-}
-
-export function readJsonLines(
-  child: ChildProcessWithoutNullStreams,
-  handle: (frame: any) => void,
-  fail: (error: Error) => void,
-): void {
-  const decoder = new TextDecoder('utf-8', { fatal: true })
-  let buffer = ''
-  child.stderr.resume()
-  child.stdout.on('data', (chunk: Buffer) => {
-    try {
-      buffer += decoder.decode(chunk, { stream: true })
-      remotePoolNeed(
-        Buffer.byteLength(buffer, 'utf8') <= MAX_BUFFER_BYTES,
-        'REMOTE_HOST_FRAME_OVERFLOW',
-      )
-      let split: number
-      while ((split = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, split)
-        buffer = buffer.slice(split + 1)
-        remotePoolNeed(line.length > 0, 'REMOTE_HOST_EMPTY_FRAME')
-        handle(JSON.parse(line))
-      }
-    } catch (err) {
-      fail(err instanceof Error ? err : new Error('REMOTE_HOST_FRAME_INVALID'))
-    }
-  })
-  child.once('error', fail)
-  child.once('close', () => {
-    try {
-      if (buffer || decoder.decode()) fail(new Error('REMOTE_HOST_FRAME_TRUNCATED'))
-    } catch {
-      fail(new Error('REMOTE_HOST_FRAME_TRUNCATED'))
-    }
-  })
 }
 
 export function buildPinnedSshArgs(

@@ -1,13 +1,13 @@
 /**
  * T-53 — Agent 容器 provisioning + 生命周期(两部分 Docker-coupled 逻辑)。
  *
- * 1. `provisionContainer(docker, uid, opts)` —
+ * 1. `provisionContainer(runtime, uid, opts)` —
  *    open API 成功写完 DB 之后 fire-and-forget 调这个。它去 docker 真正
  *    create + start 容器,回写 agent_containers.status = running 或 error。
  *    **不抛异常**(错误全部被 catch 后记到 DB,让状态 API 能读到),
  *    caller 用 `void provisionContainer(...)` 就好。
  *
- * 2. `runLifecycleTick(docker, opts)` — 每小时由 index.ts 的 setInterval 调用。
+ * 2. `runLifecycleTick(runtime, opts)` — 每小时由 index.ts 的 setInterval 调用。
  *    两步:
  *    a. markExpiredSubscriptions → 对每条 stopContainer + markContainerStoppedAfterExpiry
  *    b. listVolumeGcCandidates   → 对每条 removeContainer + removeUserVolumes + markContainerRemoved
@@ -17,13 +17,6 @@
  * 只记日志,下次 tick 继续。若真的 docker down 了,运维报警会先触发。
  */
 
-import type Docker from "dockerode";
-import {
-  createContainer,
-  stopContainer,
-  removeContainer,
-} from "../agent-sandbox/supervisor.js";
-import { removeUserVolumes } from "../agent-sandbox/volumes.js";
 import type { ProvisionOptions } from "../agent-sandbox/types.js";
 import { SupervisorError } from "../types/containerErrors.js";
 import {
@@ -38,6 +31,15 @@ import {
   type ExpiredSubscriptionRow,
   type GcCandidateRow,
 } from "./subscriptions.js";
+
+/** Lifecycle policy never owns a Docker connection. Cleanup happens only
+ * after the subscription ledger has selected a user for the operation. */
+export interface SubscriptionRuntime {
+  create(uid: number, options: ProvisionOptions & { image: string; network: string }): Promise<{ id: string }>;
+  stop(uid: number): Promise<void>;
+  remove(uid: number): Promise<void>;
+  removeVolumes(uid: number): Promise<void>;
+}
 
 export interface LifecycleLogger {
   info(msg: string, meta?: Record<string, unknown>): void;
@@ -84,13 +86,13 @@ export interface ProvisionContainerOptions {
  * 返回 void(Promise<void>),绝不 rethrow。caller 不 await 也安全。
  */
 export async function provisionContainer(
-  docker: Docker,
+  runtime: SubscriptionRuntime,
   uid: number,
   opts: ProvisionContainerOptions,
 ): Promise<void> {
   const logger = opts.logger ?? NOOP_LOGGER;
   try {
-    await doProvision(docker, uid, opts, /* isRetry */ false, logger);
+    await doProvision(runtime, uid, opts, /* isRetry */ false, logger);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.error("[agent/lifecycle] provision failed", { uid, error: msg });
@@ -106,14 +108,14 @@ export async function provisionContainer(
 }
 
 async function doProvision(
-  docker: Docker,
+  runtime: SubscriptionRuntime,
   uid: number,
   opts: ProvisionContainerOptions,
   isRetry: boolean,
   logger: LifecycleLogger,
 ): Promise<void> {
   try {
-    const result = await createContainer(docker, uid, {
+    const result = await runtime.create(uid, {
       image: opts.image,
       network: opts.network,
       proxyUrl: opts.proxyUrl,
@@ -137,12 +139,12 @@ async function doProvision(
       // 先 force remove,再重试一次。不递归 try {} 是为了 dead-simple 一次重试。
       logger.warn("[agent/lifecycle] name conflict, force removing then retrying", { uid });
       try {
-        await removeContainer(docker, uid);
+        await runtime.remove(uid);
       } catch (rmErr) {
         // 清理失败就别重试了,直接让上层记 error
         throw rmErr;
       }
-      await doProvision(docker, uid, opts, true, logger);
+      await doProvision(runtime, uid, opts, true, logger);
       return;
     }
     throw err;
@@ -180,7 +182,7 @@ export interface LifecycleTickResult {
  * 一次 lifecycle 扫描。返回每一步的成功/失败计数,供外部 metrics 上报。
  */
 export async function runLifecycleTick(
-  docker: Docker,
+  runtime: SubscriptionRuntime,
   opts: LifecycleTickOptions = {},
 ): Promise<LifecycleTickResult> {
   const logger = opts.logger ?? NOOP_LOGGER;
@@ -210,7 +212,7 @@ export async function runLifecycleTick(
   for (const row of expiredRows) {
     const uid = bigintToUidNum(row.user_id);
     try {
-      await stopContainer(docker, uid);
+      await runtime.stop(uid);
       await markContainerStoppedAfterExpiry(row.user_id, gcDays);
       result.expired += 1;
       logger.info("[agent/lifecycle] subscription expired, container stopped", {
@@ -247,8 +249,8 @@ export async function runLifecycleTick(
     const uid = bigintToUidNum(row.user_id);
     try {
       // remove container 不存在也 ok(supervisor.removeContainer 已幂等)
-      await removeContainer(docker, uid);
-      await removeUserVolumes(docker, uid);
+      await runtime.remove(uid);
+      await runtime.removeVolumes(uid);
       await markContainerRemoved(row.user_id);
       result.gc += 1;
       logger.info("[agent/lifecycle] volumes gced", {
@@ -318,7 +320,7 @@ export interface StartLifecycleSchedulerOptions extends LifecycleTickOptions {
 }
 
 export function startLifecycleScheduler(
-  docker: Docker,
+  runtime: SubscriptionRuntime,
   opts: StartLifecycleSchedulerOptions = {},
 ): LifecycleScheduler {
   const logger = opts.logger ?? NOOP_LOGGER;
@@ -331,7 +333,7 @@ export function startLifecycleScheduler(
     if (stopped) return;
     const startedAt = Date.now();
     try {
-      inflight = runLifecycleTick(docker, opts);
+      inflight = runLifecycleTick(runtime, opts);
       const r = await inflight;
       // 总结日志:T-62 metrics 上线前,日志就是唯一观测口。
       // 有任何一项 errors>0 或实际处理了行 → info;全零 → debug(通过 info 也行,
@@ -382,7 +384,7 @@ export function startLifecycleScheduler(
     async runOnce() {
       // 若正有 tick 在跑,等它完;避免并发扫描
       if (inflight) { try { await inflight; } catch { /* */ } }
-      return runLifecycleTick(docker, opts);
+      return runLifecycleTick(runtime, opts);
     },
   };
 }

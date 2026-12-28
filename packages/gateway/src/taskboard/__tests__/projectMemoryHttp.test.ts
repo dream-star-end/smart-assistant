@@ -13,7 +13,10 @@ const testHome = mkdtempSync(join(tmpdir(), 'oc-pmem-http-'))
 process.env.OPENCLAUDE_HOME = testHome
 
 const { installProjectInspection } = await import('../../projectContextPreview.js')
-installProjectInspection()
+const { readProjectPromptSlots } = await import('../../promptSlots.js')
+const { installAssistantBoardPort } = await import('../hostBindings.js')
+installAssistantBoardPort()
+installProjectInspection(readProjectPromptSlots)
 const { handleTaskboardApi } = await import('../http.js')
 const { openTaskboardDb } = await import('../db/index.js')
 const { ProjectMemoryDir } = await import('@openclaude/storage')

@@ -1,10 +1,17 @@
 /**
  * egressDispatcher 缓存行为单测(plain proxy 路径)。
  *
- * mTLS 路径需要 master TLS material(读 ./certs)+ KMS key + ProxyAgent 真发握手,
- * 走 e2e/集成测试更合适;此处只覆盖 plain HTTP proxy 与 cache LRU 行为。
+ * 另用独立临时 CA 校验 mTLS 版本与缓存。真实代理连接仍由集成验收负责。
  */
 
+import { computeClientAddresses } from "../transport/computeClientAddresses.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { getMasterTls, getMasterTlsForEgress, invalidateMasterTlsCache } from "../crypto/computeClientTls.js";
+import { getMasterTlsForEgress as compatEgress, invalidateMasterTlsCache as resetNodeTls } from "../compute-pool/nodeAgentClient.js";
+import { caDir, verifyPeerLeaf } from "../compute-pool/certAuthority.js";
 import { directEgressDispatcher as directUpstream } from "../http/proxy/upstreamDirectEgress.js";
 import { describe, test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -239,4 +246,47 @@ describe("resolveAccountEgressDispatcher", () => {
     assert.equal(r.kind, "unavailable");
     assert.equal(s.calls.length, 0);
   });
+});
+
+test("node RPC and egress share one verified certificate generation and invalidate together", async (t) => {
+  const tmp = await mkdtemp(join(tmpdir(), "compute-client-tls-"));
+  const prior = process.env.OPENCLAUDE_CA_DIR;
+  const priorSans = process.env.OPENCLAUDE_MASTER_CERT_IP_SANS;
+  t.after(async () => {
+    invalidateMasterTlsCache();
+    if (prior === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_CA_DIR");
+    else process.env.OPENCLAUDE_CA_DIR = prior;
+    if (priorSans === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_MASTER_CERT_IP_SANS");
+    else process.env.OPENCLAUDE_MASTER_CERT_IP_SANS = priorSans;
+    await rm(tmp, { recursive: true, force: true });
+  });
+  process.env.OPENCLAUDE_CA_DIR = tmp;
+  process.env.OPENCLAUDE_MASTER_CERT_IP_SANS = "127.0.0.1";
+  assert.equal(caDir(), tmp);
+  assert.equal(compatEgress, getMasterTlsForEgress);
+  assert.equal(resetNodeTls, invalidateMasterTlsCache);
+  resetNodeTls();
+  const first = await getMasterTls();
+  const outgoing = await compatEgress();
+  assert.ok(first.cert === outgoing.cert && first.key === outgoing.key && first.ca === outgoing.ca);
+  assert.equal(outgoing.version, createHash("sha256").update(first.cert).digest("hex").slice(0, 16));
+  const peer = await verifyPeerLeaf(outgoing.cert.toString("utf8"));
+  assert.equal(peer.isMaster, true);
+  assert.equal(peer.hostUuid, null);
+  resetNodeTls();
+  const reloaded = await getMasterTlsForEgress();
+  assert.ok(reloaded.cert !== first.cert);
+  assert.equal(reloaded.version, first.version);
+});
+
+test("certificate IP SANs accept only literals; trim and deduplicate without reordering", () => {
+  const seen: string[][] = [];
+  const warn = (...values: string[]) => { seen.push(values); };
+  assert.deepEqual(computeClientAddresses("  ", warn), []);
+  assert.equal(seen.length, 0);
+  assert.deepEqual(computeClientAddresses("::1, 127.0.0.1,localhost,::1,127.0.0.1:80", warn),
+    ["::1", "127.0.0.1"]);
+  assert.deepEqual(seen.map(row => row[1]), ["localhost", "127.0.0.1:80"]);
+  assert.deepEqual(computeClientAddresses("invalid", warn), []);
+  assert.equal(seen.length, 4);
 });

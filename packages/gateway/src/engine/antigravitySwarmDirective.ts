@@ -10,7 +10,7 @@
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  ANTIGRAVITY_ENGINE_MODELS, resolveCanonicalModelFamily, isAntigravitySwarmMemberModel, parseSwarmSlashCommand, type ExpertTeamPayload,
+  resolveCanonicalModelFamily, isAntigravitySwarmMemberModel, parseSwarmSlashCommand, type ExpertTeamPayload,
 } from '@openclaude/protocol'
 import { antigravityRoot, antigravitySessionBrainDir } from './antigravityPlatform.js'
 import { syncLocalAntigravitySwarmPlaybookPolicy } from './antigravitySwarmPlaybookGuard.js'
@@ -19,31 +19,13 @@ import {
   resolveSlashPlaybookPrompt, resolveTurnPlaybookPolicy, type TrustedSwarmPlaybookPolicy,
 } from './swarmPlaybookExpand.js'
 import {
-  extractRouteAllowedRemoteSwarmModels, filterAvailableRemoteSwarmModels, formatAvailableRemoteSwarmModelsHint,
-  getSwarmPlaybook, isClonedCoordinatorMismatch, isForkedWorkerGhostSwarm, listSwarmPlaybooks,
-  lookupRemoteSwarmRuntimeForSession, remoteSwarmLocationForSession,
-} from '../remoteSwarmRuntime.js'
-
-function formatLocalSwarmCliModelGroup(canonicalModelId: string): string | null {
-  const entry = ANTIGRAVITY_ENGINE_MODELS.find((m) => m.id === canonicalModelId)
-  if (!entry) return null
-  const cliModels = entry.cliModels as Readonly<Record<string, string>>
-  const efforts = entry.efforts as readonly string[]
-  if (efforts.length === 0) {
-    return cliModels[entry.defaultEffort] ?? Object.values(cliModels)[0] ?? null
-  }
-  const values = efforts.map((e) => cliModels[e]).filter((v): v is string => Boolean(v))
-  if (values.length === 0) return null
-  if (values.length === 1) return values[0]!
-  const first = values[0]!
-  const suffix = `-${efforts[0]}`
-  if (first.endsWith(suffix)) {
-    const prefix = first.slice(0, -suffix.length)
-    const allMatch = efforts.every((e, i) => values[i] === `${prefix}-${e}`)
-    if (allMatch) return `${prefix}-{${efforts.join(',')}}`
-  }
-  return values.join(' / ')
-}
+  formatLocalSwarmCliModelGroup, extractRouteAllowedRemoteSwarmModels,
+  filterAvailableRemoteSwarmModels, formatAvailableRemoteSwarmModelsHint,
+} from './remoteSwarmModels.js'
+import { getSwarmPlaybook, listSwarmPlaybooks } from '../contracts/swarmPlaybooks.js'
+import { isClonedCoordinatorMismatch, isForkedWorkerGhostSwarm } from './swarmRosterDiscovery.js'
+import { lookupRemoteSwarmRuntimeForSession } from '../contracts/remoteSwarmBinding.js'
+import { remoteSwarmLocationForSession } from './swarmSessionLocation.js'
 
 const MAX_ROUTE_SWARM_ALLOWED_MODELS = 32
 

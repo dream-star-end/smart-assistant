@@ -23,6 +23,7 @@ import {
   trustedStallAlertTarget,
   type RemoteSwarmOpsHost,
   type SwarmSessionState,
+  type SwarmWaitGeneration,
   type WaiterEntry,
   type WaiterResult,
 } from './types.js'
@@ -416,22 +417,36 @@ function matchesWaitFilterPost(
   return inChannel || mentioned
 }
 
+function waitInterruption(state: SwarmSessionState, epoch: SwarmWaitGeneration): WaiterResult | null {
+  if (!state.shuttingDown && state.interruptGeneration === epoch.generation && epoch.reason === undefined) return null
+  const reason = epoch.reason ?? (state.shuttingDown ? 'session_shutdown' : 'interrupted')
+  return { woke: false, posts: [], headSeq: state.boardSeqKnown, reason }
+}
+
+function waitResponse(waited: WaiterResult) {
+  return {
+    ok: true,
+    woke: waited.woke,
+    head_seq: waited.headSeq,
+    next_since: waited.nextSince ?? waited.headSeq,
+    has_more: Boolean(waited.hasMore),
+    posts: waited.posts,
+    reason: waited.reason,
+  }
+}
+
 function checkPostRegistrationWaitState(
   host: RemoteSwarmOpsHost,
   state: SwarmSessionState,
   opts: {
     caller: string
     since: number
-    waitStartGen: number
+    epoch: SwarmWaitGeneration
     matchSinglePost: (post: BoardPostRecord) => boolean
   },
 ): WaiterResult | null {
-  if (state.shuttingDown) {
-    return { woke: false, posts: [], headSeq: state.boardSeqKnown, reason: 'session_shutdown' }
-  }
-  if (state.interruptGeneration !== opts.waitStartGen) {
-    return { woke: false, posts: [], headSeq: state.boardSeqKnown, reason: 'interrupted' }
-  }
+  const interrupted = waitInterruption(state, opts.epoch)
+  if (interrupted) return interrupted
   const rechecked = host.boardCache.querySinceSeq(state.location.swarmDir, opts.since, {
     maxPosts: 256,
     filter: opts.matchSinglePost,
@@ -469,7 +484,7 @@ function awaitRegisteredBoardWaiter(
     mentionsOnly: boolean
     channel?: string
     timeoutMs: number
-    waitStartGen: number
+    epoch: SwarmWaitGeneration
     matchSinglePost: (post: BoardPostRecord) => boolean
   },
 ): Promise<WaiterResult> {
@@ -532,7 +547,10 @@ export async function executeSwarmWaitTool(
   args: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const { since, mentionsOnly, channel, timeoutMs } = resolveSwarmWaitArgs(args)
+  const epoch = state.waitGeneration ??= { generation: state.interruptGeneration }
   const roster = await host.readRoster(state)
+  const interrupted = waitInterruption(state, epoch)
+  if (interrupted) return waitResponse(interrupted)
   const memberChannels = roster.members[caller]?.channels ?? ['main']
   const matchSinglePost = (post: BoardPostRecord) =>
     matchesWaitFilterPost(post, { since, caller, channel, mentionsOnly, memberChannels })
@@ -566,8 +584,8 @@ export async function executeSwarmWaitTool(
     }
   }
 
-  const waitStartGen = state.interruptGeneration
   await host.mutateRoster(state, (r) => {
+    if (waitInterruption(state, epoch)) return
     const m = r.members[caller]
     if (m && !m.killed) {
       m.phase = 'WAITING'
@@ -583,7 +601,7 @@ export async function executeSwarmWaitTool(
       mentionsOnly,
       channel,
       timeoutMs,
-      waitStartGen,
+      epoch,
       matchSinglePost,
     })
   } finally {
@@ -591,20 +609,12 @@ export async function executeSwarmWaitTool(
       try {
         await host.mutateRoster(state, (resumeRoster) => {
           const resumeMember = resumeRoster.members[caller]
-          if (resumeMember && !resumeMember.killed) resumeMember.phase = 'RUNNING'
+          if (resumeMember?.phase === 'WAITING' && !resumeMember.killed) resumeMember.phase = 'RUNNING'
         })
       } catch (err) {
         void err
       }
     }
   }
-  return {
-    ok: true,
-    woke: waited.woke,
-    head_seq: waited.headSeq,
-    next_since: waited.nextSince ?? waited.headSeq,
-    has_more: Boolean(waited.hasMore),
-    posts: waited.posts,
-    reason: waited.reason,
-  }
+  return waitResponse(waited)
 }

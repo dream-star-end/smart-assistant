@@ -21,7 +21,9 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { isCanonicalSessionId } from '@openclaude/protocol'
-import { antigravityRoot, antigravitySessionBrainDir } from '../engine/antigravityPlatform.js'
+import { paths } from '@openclaude/storage/paths'
+import { platformHome } from '../gatewayRuntimeSettings.js'
+import { antigravityRootPath, antigravitySessionBrainDir } from '../contracts/swarmDirectories.js'
 import type { RemoteSwarmRuntime } from '../remoteSwarmRuntime.js'
 import {
   lookupRemoteSwarmRuntimeForSession,
@@ -136,7 +138,7 @@ export function resolveAuthoritativeSwarmBinding(
   const lookedUp = deps.lookupSessionTarget?.(sessionId) ?? null
   if (!lookedUp) return null
 
-  const root = deps.antigravityRootDir ? deps.antigravityRootDir() : antigravityRoot()
+  const root = deps.antigravityRootDir ? deps.antigravityRootDir() : antigravityRootPath(platformHome(), paths.home)
   const remoteLoc = lookedUp.sessionKey
     ? remoteSwarmLocationForSession(lookedUp.sessionKey, root)
     : null
