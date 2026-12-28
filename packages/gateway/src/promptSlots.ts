@@ -1,3 +1,6 @@
+import { assemblyLedger, launchLedger } from './contracts/contextAccounting.js'
+import { contextFeature } from './settings/contextGovernance.js'
+import { mapProjectIndex } from './contracts/promptBudgetSections.js'
 import { createHash } from 'node:crypto'
 import {
   DEFAULT_PROMPT_PRIVACY,
@@ -364,8 +367,11 @@ async function finalizePromptSlotsResult(args: {
   const budgeted =
     beforeBudgetBytes <= maxTotalBytes
       ? { slots: sanitizedSlots, staticCount: ordered.staticCount, degradedSteps: [] as string[] }
-      : enforceGlobalPromptBudget(sanitizedSlots, ordered.staticCount, maxTotalBytes)
-  const effectiveSlots = budgeted.slots
+      : enforceGlobalPromptBudget(sanitizedSlots, ordered.staticCount, maxTotalBytes, ctx.availableMcpTools)
+  // The fitter may create new text. Never rely on scrubbing only its inputs.
+  const effectiveSlots = budgeted.degradedSteps.length && contextFeature('toolClaims')
+    ? budgeted.slots.map(slot => ({ ...slot, content: sanitizeMcpClaims(slot.content) }))
+    : budgeted.slots
   let content =
     budgeted.degradedSteps.length === 0
       ? initialContent
@@ -386,6 +392,7 @@ async function finalizePromptSlotsResult(args: {
       steps: budgeted.degradedSteps,
     })
   }
+  const fittedBytes = budgeted.degradedSteps.length ? Buffer.byteLength(content) : beforeBudgetBytes
   if (resolvePromptUserRole(ctx) === 'admin') {
     content = stripBaselineRestrictions(content)
   }
@@ -400,6 +407,15 @@ async function finalizePromptSlotsResult(args: {
       }
       if ((s as ModelHintSlot).canonicalId !== undefined) {
         base.meta = { model_id: (s as ModelHintSlot).canonicalId }
+      }
+      if (s.name === 'SKILLS' && s.skillAuthoritySha256) {
+        base.meta = { authority_sha256: s.skillAuthoritySha256 }
+      }
+      if (s.name === 'PROJECT_MEMORY' && contextFeature('freezeRefresh')) {
+        // Changes to official facts/withdrawals invalidate cross-turn reuse.
+        // Reordering the flat search index alone is deliberately ignored.
+        const stable = mapProjectIndex(s.content, () => '')
+        base.meta = { state_sha256: createHash('sha256').update(stable).digest('hex') }
       }
       if (s.name === 'AGENTS') {
         base.meta = { ...(base.meta ?? {}), static_sha256: agentsStaticSha256 }
@@ -438,6 +454,7 @@ async function finalizePromptSlotsResult(args: {
     sessionKey: ctx.sessionKey,
     elapsedMs: performance.now() - contextStartedAt,
     tokensEstimate: contentMetrics.tokensEstimate,
+    ...(contextFeature('accounting') ? assemblyLedger(beforeBudgetBytes, fittedBytes, applied, content, maxTotalBytes) : {}),
     slotTokensEstimate,
   })
   return {
@@ -679,6 +696,13 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
  * commit point, including Antigravity's per-turn duplicate suppression. */
 export function bindLaunchPrompt(fresh: PromptContextResult, selection?: LaunchSelection) {
   const { platform, preamble } = selectLaunchPrompt(fresh, selection)
+  if (selection && contextFeature('accounting')) {
+    promptTimingLog.info('prompt_launch_ledger', {
+      sessionKey: selection.ctx.sessionKey,
+      backend: 'codex',
+      ...launchLedger(fresh.content, platform.content, preamble + platform.content),
+    })
+  }
   return {
     platform,
     preamble,

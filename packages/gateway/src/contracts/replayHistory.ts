@@ -5,6 +5,9 @@ import {
 } from '@openclaude/protocol'
 import { trimTrailingCurrentUserMessages } from './historyWindow.js'
 import { renderHistoricalContextJsonPrompt } from './historicalContextPrompt.js'
+import { foldRepeatedToolOutputs } from './toolReplay.js'
+
+type ReplayOptions = { foldRepeatedToolOutputs?: boolean }
 
 export type HistoricalJsonPromptRenderer = (
   messages: Array<{ role: string; text: string }>,
@@ -56,13 +59,12 @@ export function buildHistoricalContextPromptWithRenderer(
   maxHistoryChars?: number,
   maxPromptBytes?: number,
   includeCurrentUserText = true,
+  options?: ReplayOptions,
 ): string | null {
   const promptUserText = includeCurrentUserText ? currentUserText : ''
   const trimmed = trimTrailingCurrentUserMessages(messages, currentUserText)
-  const rows = projectModelHistoryForReplay(trimmed, { recentFullTurns: 2 }).map((item) => ({
-    role: item.role,
-    text: item.text,
-  }))
+  const projected = projectModelHistoryForReplay(trimmed, { recentFullTurns: 2 })
+  const rows = options?.foldRepeatedToolOutputs ? foldRepeatedToolOutputs(projected) : projected
   if (rows.length === 0) return null
   if (
     typeof maxPromptBytes === 'number' &&
@@ -93,6 +95,7 @@ export function buildHistoricalContextPrompt(
   maxHistoryChars?: number,
   maxPromptBytes?: number,
   includeCurrentUserText = true,
+  options?: ReplayOptions,
 ): string | null {
   return buildHistoricalContextPromptWithRenderer(
     messages,
@@ -101,5 +104,6 @@ export function buildHistoricalContextPrompt(
     maxHistoryChars,
     maxPromptBytes,
     includeCurrentUserText,
+    options,
   )
 }

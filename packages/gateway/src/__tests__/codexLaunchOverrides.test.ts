@@ -351,7 +351,14 @@ describe('buildCodexLaunchOverrides', () => {
       const { _peekPendingContextEvalEventsForTests } = await import('../v3ToolFailureReporter.js')
       const event = _peekPendingContextEvalEventsForTests().find(e => e.sessionKey === ctx.sessionKey &&
         e.eventKind === 'prompt_context_decision' && e.decision === 'prompt_freeze_reuse')
-      assert.equal(event?.staticPrefixSha256,a.contentSha256)
+      // OCV5-1719: full selected-content digest is not a static prefix.
+      const { createHash } = await import('node:crypto')
+      const { estimateModelHistoryTokens } = await import('@openclaude/protocol')
+      const prefix = a.content.split('<!-- oc:session-context -->')[0]!
+      assert.notEqual(prefix, a.content)
+      assert.equal(event?.staticPrefixSha256, createHash('sha256').update(prefix).digest('hex'))
+      assert.equal(event?.tokensEstimate, estimateModelHistoryTokens(a.content))
+      assert.equal(a.contentSha256, createHash('sha256').update(a.content).digest('hex'))
       assert.equal(event?.totalBytes,Buffer.byteLength(a.content))
       for (const patch of [{effortLevel:'medium'}, {projectId:'22222222-2222-4222-8222-222222222222'},
         {promptPolicy:{schemaVersion:1 as const,profile:{nickname:'alias-test',sessionId:'freeze-test'}}}]) {

@@ -1,7 +1,7 @@
 /**
  * OCV5-885 Rolling Checkpoint Summary & Mid-Session Anchor Extraction (`gateway-session` L3).
  *
- * Pure deterministic TypeScript projection — zero network calls, zero `process.env`,
+ * Deterministic for the configured decisions policy — zero network calls,
  * zero crypto primitives, and zero engine-name branching.
  */
 import {
@@ -10,6 +10,8 @@ import {
   modelHistorySemanticText,
   projectModelHistoryForReplay,
 } from '@openclaude/protocol'
+import { renderCheckpointDecisions, type CheckpointSource } from './sessionCheckpointDecisions.js'
+import { contextFeature } from './settings/contextGovernance.js'
 
 /** UTF-16 surrogate-safe head slice (local pure helper — avoids cross-module L3 import). */
 function safeSliceHead(text: string, maxChars: number): string {
@@ -102,7 +104,7 @@ function shouldKeepCheckpointClause(cleaned: string): boolean {
   return cleaned.length >= 6
 }
 
-function splitCheckpointClauses(text: string): string[] {
+function splitCheckpointClauses(text: string, exact = false): string[] {
   const out: string[] = []
   const lines = text.split(/\r?\n+/)
   for (const rawLine of lines) {
@@ -122,15 +124,15 @@ function splitCheckpointClauses(text: string): string[] {
             const left = trimmedSeg.slice(start, i + 1)
             const lastToken = left.split(/\s+/).pop() ?? ''
             if (!CHECKPOINT_FILE_EXT_BEFORE_DOT_RE.test(lastToken) && !/\d\.$/.test(lastToken)) {
-              const cleaned = left.replace(/^[-*•\d.)\s]+/, '').trim()
-              if (shouldKeepCheckpointClause(cleaned)) out.push(cleaned)
+              const cleaned = exact ? left.trim() : left.replace(/^[-*•\d.)\s]+/, '').trim()
+              if (exact || shouldKeepCheckpointClause(cleaned)) out.push(cleaned)
               start = i + 2
             }
           }
         }
       }
-      const tail = trimmedSeg.slice(start).replace(/^[-*•\d.)\s]+/, '').trim()
-      if (shouldKeepCheckpointClause(tail)) out.push(tail)
+      const tail = exact ? trimmedSeg.slice(start).trim() : trimmedSeg.slice(start).replace(/^[-*•\d.)\s]+/, '').trim()
+      if (exact || shouldKeepCheckpointClause(tail)) out.push(tail)
     }
   }
   return out
@@ -228,16 +230,7 @@ function extractFactualAnchors(texts: readonly string[]): ExtractedFactualAnchor
   return { tickets, shas, paths, branches, thresholds }
 }
 
-export function buildMidSessionAnchorsSection(input: {
-  midRows: ReadonlyArray<{ role: string; text: string }>
-  truncatedTails: ReadonlyArray<{ role: string; tail: string }>
-  alreadyVisibleText: string
-  maxChars: number
-}): string {
-  const { midRows, truncatedTails, alreadyVisibleText, maxChars } = input
-  if (midRows.length === 0 && truncatedTails.length === 0) return ''
-
-  const visibleLower = alreadyVisibleText.toLowerCase()
+function legacyCheckpointNotes(midRows: readonly CheckpointSource[], truncatedTails: ReadonlyArray<{ role: string; tail: string }>) {
   const redlines: string[] = []
   const redlineSeen = new Set<string>()
   const decisions: string[] = []
@@ -301,6 +294,26 @@ export function buildMidSessionAnchorsSection(input: {
     }
   }
 
+  return { redlines, decisions }
+}
+
+export function buildMidSessionAnchorsSection(input: {
+  midRows: ReadonlyArray<{ role: string; text: string }>
+  truncatedTails: ReadonlyArray<{ role: string; tail: string }>
+  /** Full projected order, so a clipped first turn cannot appear newer than a later revision. */
+  orderedSources?: readonly CheckpointSource[]
+  alreadyVisibleText: string
+  maxChars: number
+}): string {
+  const { midRows, truncatedTails, alreadyVisibleText, maxChars } = input
+  if (midRows.length === 0 && truncatedTails.length === 0) return ''
+
+  const visibleLower = alreadyVisibleText.toLowerCase()
+  const retain = contextFeature('decisions')
+  const { redlines, decisions } = retain
+    ? { redlines: [], decisions: [] }
+    : legacyCheckpointNotes(midRows, truncatedTails)
+
   // Pass 3: Deduplicated factual anchors from all uncovered mid-session rows & truncated tails.
   const anchorSources: string[] = [
     ...midRows.map((r) => r.text),
@@ -326,7 +339,7 @@ export function buildMidSessionAnchorsSection(input: {
     { label: 'Thresholds', values: orderUncoveredFirst(anchors.thresholds) },
   ].filter((group) => group.values.length > 0)
 
-  if (redlines.length === 0 && decisions.length === 0 && orderedAnchors.length === 0) {
+  if (!retain && redlines.length === 0 && decisions.length === 0 && orderedAnchors.length === 0) {
     return ''
   }
 
@@ -345,7 +358,17 @@ export function buildMidSessionAnchorsSection(input: {
   const anchorsReserve = orderedAnchors.length > 0 ? Math.min(520, Math.floor(maxChars * 0.34)) : 0
   const redlineBudget = maxChars - anchorsReserve
 
-  if (redlines.length > 0) {
+  if (retain) {
+    const sources = input.orderedSources ?? [
+      ...midRows, ...truncatedTails.map(({ role, tail }) => ({ role, text: tail })),
+    ]
+    const notes = renderCheckpointDecisions(sources, {
+      split: (text) => splitCheckpointClauses(text, true),
+      negative: CHECKPOINT_NEGATIVE_RE,
+      decision: CHECKPOINT_DECISION_RE,
+    }, redlineBudget - used)
+    for (const line of notes) tryPush(line, redlineBudget)
+  } else if (redlines.length > 0) {
     tryPush('- **Hard Constraints / Redlines**:', redlineBudget)
     for (const r of redlines) {
       if (!tryPush(`  - ${r}`, redlineBudget)) break
@@ -525,6 +548,7 @@ export function buildRollingCheckpointSummary(
   const midSection = buildMidSessionAnchorsSection({
     midRows,
     truncatedTails,
+    orderedSources: projected,
     alreadyVisibleText: `${prefixText}\n${recentRendered.join('\n')}`,
     maxChars: CHECKPOINT_MID_ANCHORS_MAX_CHARS,
   })

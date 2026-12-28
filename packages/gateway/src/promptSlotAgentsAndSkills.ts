@@ -15,10 +15,13 @@ import {
   renderDelegateModelSection,
 } from './promptDelegateModelCatalog.js'
 import { isMinimaxPromptProvider } from './contracts/engineProfiles.js'
+import { isPersonalAstra } from './engine/codexShared.js'
 import { getModelCatalogClient } from './modelCatalogClient.js'
 import { getPlatformPrompt } from './promptPlatformBundle.js'
 import { type EnvFacts, probeEnvFacts } from './promptEnvProbe.js'
 import { createMcpClaimSanitizer, hasMcpTool } from './promptSupplementalSlots.js'
+import { createHash } from 'node:crypto'
+import { contextFeature } from './settings/contextGovernance.js'
 import {
   PLATFORM_CAPABILITIES_FALLBACK,
   WECHAT_VISION_HINT_NATIVE,
@@ -189,6 +192,17 @@ export function ownerSoundHint(
   return '仅用户明确要求生成非音乐音效时，使用官方 Sound 插件：`/run/oc/platform/current/bin/oc-sound sfx --seconds 2 "轻柔的窗外雨声"`（1–10 秒，消耗本人订阅额度，仅传音效描述）。成功返回 WAV 绝对路径；同会话同描述和时长复用成品，用户明确要另一版才加 `--take 2`。查询用 `/run/oc/platform/current/bin/oc-sound status`。失败如实说明，禁止自动重试、换账号或换引擎。'
 }
 
+// Remove only reviewed, literal examples from the built-in guide. Never
+// summarize a section or reconstruct a second copy of the policy. The CLI
+// routes, skill names, minimal goal example and all surrounding rules stay.
+function compactGuideExamples(header: string): string {
+  return header
+    .replace('（DAG 画布/图/视频/配音/配乐/音效/字幕/导出）', '')
+    .replace('图生加 `--image <图片路径>`，', '')
+    .replace('(goal, agentId?, model?, context?, effort?, allowSelf?)', '')
+    .replace(' → `click/fill/press`', '')
+}
+
 /** AGENTS as static text (platform capabilities header, per-model tips) plus
  *  the per-user lines (collaborator roster, delegate models). OCV5-383. */
 export async function buildAgentsSlotPartsWithBudget(
@@ -200,17 +214,28 @@ export async function buildAgentsSlotPartsWithBudget(
   // 浏览器/网页提取诸段)已上移 platform bundle(商业版真热),商业版权威 =
   // prompts/platform-capabilities.md,个人版权威 = 下方 PLATFORM_CAPABILITIES_FALLBACK。
   // 不再提供 OCR/识图 CLI 兜底,微信/图片提示只剩原生读图一种形态。
-  const staticHeader = getPlatformPrompt(
-    'platform-capabilities',
-    PLATFORM_CAPABILITIES_FALLBACK,
-  ).replaceAll(WECHAT_VISION_HINT_PLACEHOLDER, WECHAT_VISION_HINT_NATIVE)
-  const lines = [
-    selectPromptBlocks(
-      staticHeader,
-      promptEngineOf(provider, ctx.capabilities),
-      promptChannelOf(ctx.sessionKey),
-    ),
-  ]
+  const source = getPlatformPrompt('platform-capabilities', PLATFORM_CAPABILITIES_FALLBACK)
+  const engine = promptEngineOf(provider, ctx.capabilities)
+  const header = selectPromptBlocks(
+    source.replaceAll(WECHAT_VISION_HINT_PLACEHOLDER, WECHAT_VISION_HINT_NATIVE),
+    engine,
+    promptChannelOf(ctx.sessionKey),
+  )
+  // Both callbacks come from a progressive launch. Unknown tools, skill
+  // evaluation and a different hot-loaded guide retain the original bytes.
+  const compact =
+    ctx.deferSkills &&
+    ctx.deferCollaborators &&
+    contextFeature('compactGuide') &&
+    ctx.cacheLayout === 'static-first' &&
+    engine === 'codex' &&
+    isPersonalAstra(ctx.model) &&
+    !ctx.skillEvalDraft &&
+    !ctx.skillEvalExclude &&
+    ctx.availableMcpTools !== undefined &&
+    ['skill_view', 'skill_search', 'delegate_task'].every((tool) => hasMcpTool(ctx, tool)) &&
+    source === PLATFORM_CAPABILITIES_FALLBACK
+  const lines = [compact ? compactGuideExamples(header) : header]
   const sound = ownerSoundHint(ctx, probeEnvFacts())
   if (sound) lines.push(sound)
   const dynamic: string[] = []
@@ -516,5 +541,13 @@ export async function buildSkillsSlotWithBudget(
   const finalLines = [...headerLines, ...itemLines]
   const footer = footerFor(omitted)
   if (footer) finalLines.push(footer)
-  return { name: 'SKILLS', content: finalLines.join('\n') }
+  // Inline summaries can outlive a revocation in a frozen prompt. Compare
+  // authorized membership before the heat-based top-k, never its ordering.
+  // Progressive launches re-project their deferred catalogue on every turn.
+  const slot: PromptSlot = { name: 'SKILLS', content: finalLines.join('\n') }
+  if (contextFeature('freezeRefresh')) {
+    const allowed = skillList.map(s => JSON.stringify([s.layer ?? s.source, s.name, truncateSkillDescription(s.description)])).sort()
+    slot.skillAuthoritySha256 = createHash('sha256').update(allowed.join('\n')).digest('hex')
+  }
+  return slot
 }
