@@ -130,11 +130,14 @@ async function handleAssistantReadOnlyMemoryTool(
   if (name === 'memory_session_search') {
     return callSessionMemorySearch(s, query, limitRes.value, args, signal)
   }
+  signal?.throwIfAborted()
   const memoryCtx = await createMemoryToolsContext(s.ctx.agentId, s.ctx.env)
+  memoryCtx.sessionSignal = signal
   return toMcpMemoryResult(
     await handleArchivalSearch(memoryCtx, {
       query,
       ...(limitRes.value !== undefined ? { limit: limitRes.value } : {}),
+      signal,
     }),
   )
 }
@@ -368,7 +371,7 @@ async function handleCallTool(
       case 'task_approve':
         return await handleTaskApprove(args as any, s.ctx.env)
       case 'project_search':
-        return await handleProjectSearch(args as any, s.ctx.env)
+        return await handleProjectSearch(args as any, s.ctx.env, undefined, extra?.signal)
       case 'media_index':
         return await handleMediaIndex(args, { cwd: s.ctx.cwd, env: s.ctx.env })
       case 'media_search':
@@ -415,7 +418,12 @@ async function handleCallTool(
 }
 
 function toolCallFailure(name: string, err: unknown, signal?: AbortSignal) {
-  if (name === 'memory_core_search' || name === 'memory_session_search') signal?.throwIfAborted()
+  if (
+    name === 'memory_core_search' ||
+    name === 'memory_session_search' ||
+    name === 'memory_archival_search' ||
+    name === 'project_search'
+  ) signal?.throwIfAborted()
   const message = err && typeof err === 'object' && 'message' in err ? err.message ?? String(err) : String(err)
   return { content: [{ type: 'text', text: `error: ${message}` }], isError: true }
 }

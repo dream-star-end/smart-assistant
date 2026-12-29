@@ -53,8 +53,12 @@ import {
 } from './autoDreamProposal.js'
 export { AUTO_DREAM_PROPOSAL_JSON_SCHEMA, validateProposal } from './autoDreamProposal.js'
 
-const USER_CHANNELS = new Set(['webchat', 'wechat', 'telegram'])
+const USER_CHANNELS = new Set([
+  'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
+])
 const SCAN_THROTTLE_MS = 10 * 60_000
+const FAILURE_RETRY_BACKOFF_MS = 15 * 60_000
+const BACKLOG_RETRY_INTERVAL_MS = 20 * 60_000
 const JANITOR_THROTTLE_MS = 6 * 60 * 60_000
 const JANITOR_RETRY_BACKOFF_MS = 5 * 60_000
 const MAX_MEMORY_FILES = autoDreamLimits.resolve(LIM.memoryMaxFiles)
@@ -172,6 +176,8 @@ export interface AutoDreamState {
   lastSuccessAt?: string
   /** Database-generated success-event sequence; never a wall-clock timestamp. */
   sessionsProcessedThroughSeq?: number
+  /** True when the last settled run left unconsumed backlog in the queue. */
+  backlogRemaining?: boolean
   /** Read-only probes by frozen scope; never a consumption watermark. */
   probes?: Record<string, { afterSeq: number; throughSeq: number }>
   /** Commit receipt: replay only the offset updates, never the paid request. */
@@ -264,6 +270,7 @@ type DreamScan = {
   probe: QueuePage['nextProbe']
   afterSeq: number
   sessionCount: number
+  hasBacklog: boolean
   attemptId: string
   resume?: AutoDreamState['prepared']
 }
@@ -276,15 +283,22 @@ type DreamAttempt = DreamScan & {
 }
 type ValidatedAttempt = DreamAttempt & { proposal: Proposal; anchors: EvidenceAnchors; decisionUsed: boolean }
 
-function sameLearningPolicy(actual: AutoDreamPolicy, expected: DreamPolicy): actual is DreamPolicy {
-  return actual.enabled && actual.mode === 'legacy_memory_v1' && actual.modelId === expected.modelId &&
+function sameLearningPolicy(actual: AutoDreamPolicy | null, expected: DreamPolicy): actual is DreamPolicy {
+  return Boolean(actual && actual.enabled && actual.mode === 'legacy_memory_v1' && actual.modelId === expected.modelId &&
     actual.authorizationEpoch === expected.authorizationEpoch && actual.learningEpoch === expected.learningEpoch &&
-    actual.enhanced === expected.enhanced
+    actual.enhanced === expected.enhanced)
 }
 
-function beforeNextAttempt(state: AutoDreamState, now: number, policy: DreamPolicy) {
-  const lastAttempt = parseTime(state.lastAttemptAt)
-  return lastAttempt !== null && now - lastAttempt < policy.minIntervalHours * 60 * 60_000
+function beforeNextAttempt(state: AutoDreamState, now: number, policy: DreamPolicy, hasBacklog = false) {
+  if (state.status === 'failed') {
+    const lastAttempt = parseTime(state.lastAttemptAt)
+    return lastAttempt !== null && now - lastAttempt < FAILURE_RETRY_BACKOFF_MS
+  }
+  const anchor = parseTime(state.lastSuccessAt) ?? parseTime(state.lastAttemptAt)
+  if (anchor === null) return false
+  const normalIntervalMs = policy.minIntervalHours * 60 * 60_000
+  const intervalMs = hasBacklog ? Math.min(BACKLOG_RETRY_INTERVAL_MS, normalIntervalMs) : normalIntervalMs
+  return now - anchor < intervalMs
 }
 
 function scanThrottled(state: AutoDreamState, now: number, sessionKey: string) {
@@ -342,7 +356,7 @@ export class AutoDreamService {
         error: safeError(err),
       })
     })
-    let policy: AutoDreamPolicy
+    let policy: AutoDreamPolicy | null
     try {
       policy = await this.policyClient.get()
     } catch (err) {
@@ -350,6 +364,11 @@ export class AutoDreamService {
         agentId: trigger.agentId,
         error: safeError(err),
       })
+      return
+    }
+    if (!policy) {
+      // Transient policy outage: leave queued source at done=-1 for later retry.
+      this.log('auto_dream_policy_unavailable', { agentId: trigger.agentId })
       return
     }
     try {
@@ -399,12 +418,12 @@ export class AutoDreamService {
       // Count candidates, not orphaned legacy markers; never alter the durable cursor.
       const queue = await loadAutoDreamQueue({
         agentId, afterSeq: state.sessionsProcessedThroughSeq ?? 0,
-        pendingOwner: policy.enabled && policy.mode === 'legacy_memory_v1' ? managedPendingOwner() : undefined,
-        learningEpoch: policy.enabled ? policy.learningEpoch : undefined,
+        pendingOwner: policy?.enabled && policy.mode === 'legacy_memory_v1' ? managedPendingOwner() : undefined,
+        learningEpoch: policy?.enabled ? policy.learningEpoch : undefined,
       })
       status.pendingSessions = queue.boundPending ?? queue.pendingSessions
     }
-    return policy.enabled ? { ...status, mode: policy.mode } : status
+    return policy?.enabled ? { ...status, mode: policy.mode } : status
   }
 
   private async reconcileStaleRun(agentId: string): Promise<void> {
@@ -468,6 +487,7 @@ export class AutoDreamService {
     const next: AutoDreamState = {
       ...state,
       sessionsProcessedThroughSeq: ack.throughSeq,
+      backlogRemaining: ack.pendingSessions > 0,
       counts: { memoryFiles: state.counts?.memoryFiles ?? 0, sessionsSinceLastSuccess: ack.pendingSessions },
       queueReceipt: undefined,
     }
@@ -530,6 +550,7 @@ export class AutoDreamService {
       const page = await loadAutoDreamQueue({ agentId, afterSeq, userId, projectId, limit: 100, probe, learningEpoch: policy.learningEpoch })
       let sessionCount = page.scopedCount
       if (!trigger.markerSeq && !page.sources.some((s) => s.id === trigger.sessionKey)) sessionCount++
+      const hasBacklog = Boolean(state.backlogRemaining) || sessionCount > MAX_EXCERPTS
       if (!resume) {
         await writeState(statePath, {
           ...state,
@@ -541,9 +562,9 @@ export class AutoDreamService {
             sessionsReviewed: state.counts?.sessionsReviewed,
           },
         })
-        if (sessionCount < policy.minNewSessions || beforeNextAttempt(state, now, policy)) return
+        if (sessionCount < policy.minNewSessions || beforeNextAttempt(state, now, policy, hasBacklog)) return
       }
-      return { scope, page, probe, afterSeq, sessionCount, attemptId, resume }
+      return { scope, page, probe, afterSeq, sessionCount, hasBacklog, attemptId, resume }
     } finally {
       await lock.release().catch(() => {})
     }
@@ -586,7 +607,7 @@ export class AutoDreamService {
           state.probes?.[scope]?.afterSeq !== probe?.afterSeq ||
           state.probes?.[scope]?.throughSeq !== probe?.throughSeq ||
           (state.sessionsProcessedThroughSeq ?? 0) !== afterSeq ||
-          beforeNextAttempt(state, now, freshPolicy)) return false
+          beforeNextAttempt(state, now, freshPolicy, attempt.hasBacklog)) return false
       await writeState(statePath, {
         ...state, status: 'running', attemptId,
         lastAttemptAt: new Date(now).toISOString(), startedAt: new Date(now).toISOString(),
@@ -1075,9 +1096,9 @@ export class AutoDreamService {
     const { modelId, enhanced, authorizationEpoch, learningEpoch } = freshPolicy
     const isStillAuthorized = async () => {
       const fresh = await this.policyClient.get({ fresh: true })
-      return fresh.enabled && fresh.mode === 'legacy_memory_v1' &&
+      return Boolean(fresh?.enabled && fresh.mode === 'legacy_memory_v1' &&
         fresh.modelId === modelId && fresh.enhanced === enhanced &&
-        fresh.authorizationEpoch === authorizationEpoch && fresh.learningEpoch === learningEpoch
+        fresh.authorizationEpoch === authorizationEpoch && fresh.learningEpoch === learningEpoch)
     }
     try {
       if (!(await isStillAuthorized())) return

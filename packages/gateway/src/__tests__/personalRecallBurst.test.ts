@@ -81,13 +81,15 @@ test('cold overlap shares only identical document projections, not query, order,
   assert.ok(!events.includes('document_request'))
 })
 
-test('cancelled leader does not poison or stall another session and late responses never replace the winner', async () => {
+test('cancelled leader does not abort or duplicate shared RPC for a live follower; aborts only when all cancel', async () => {
   const start = latch()
   const hold = latch()
   const joined = latch()
-  const f = setup(async (kind, call) => {
+  let docSignal: AbortSignal | undefined
+  const f = setup(async (kind, call, signal) => {
     if (kind === 'query' && call === 2) joined.open()
     if (kind === 'document' && call === 1) {
+      docSignal = signal
       start.open()
       await hold.wait
     }
@@ -98,11 +100,38 @@ test('cancelled leader does not poison or stall another session and late respons
   const follow = f.read({ ...grant, sessionId: 'other' })
   await joined.wait
   c.abort()
-  try {
-    assert.equal(await lead, null)
-    assert.deepEqual(await follow, train)
-    assert.deepEqual(f.calls, { query: 2, document: 2 })
-  } finally { hold.open() }
+  assert.equal(await lead, null)
+  assert.equal(docSignal?.aborted, false, 'shared RPC must remain alive while follower is waiting')
+  hold.open()
+  assert.deepEqual(await follow, train)
+  assert.deepEqual(f.calls, { query: 2, document: 1 })
+
+  // When ALL waiters cancel, the shared RPC AbortSignal is aborted.
+  const start2 = latch()
+  const hold2 = latch()
+  const joined2 = latch()
+  let docSignal2: AbortSignal | undefined
+  const f2 = setup(async (kind, call, signal) => {
+    if (kind === 'query' && call === 2) joined2.open()
+    if (kind === 'document' && call === 1) {
+      docSignal2 = signal
+      start2.open()
+      await hold2.wait
+    }
+  })
+  const c1 = new AbortController()
+  const c2 = new AbortController()
+  const r1 = f2.read({ ...grant, signal: c1.signal })
+  await start2.wait
+  const r2 = f2.read({ ...grant, sessionId: 'other', signal: c2.signal })
+  await joined2.wait
+  c1.abort()
+  assert.equal(await r1, null)
+  assert.equal(docSignal2?.aborted, false)
+  c2.abort()
+  assert.equal(await r2, null)
+  assert.equal(docSignal2?.aborted, true)
+  hold2.open()
 })
 
 test('respect real server backpressure only for the failed batch; changed evidence or generation stays usable', async () => {

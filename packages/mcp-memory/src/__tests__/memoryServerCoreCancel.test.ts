@@ -60,3 +60,41 @@ for (const deep of [false, true]) {
     }
   })
 }
+
+test('P2: MCP cancellation signal forwards to project_search', async t => {
+  const ctx = createMcpSessionContext({
+    OPENCLAUDE_AGENT_ID: 'main',
+    OPENCLAUDE_SESSION_KEY: 'agent:main:webchat:dm:proj-cancel',
+    OPENCLAUDE_PROJECT_ID: '11111111-1111-4111-8111-111111111111',
+    OC_PROJECT_CONTEXT: '1',
+    OC_P5_PROJECT_SEARCH: '1',
+    OPENCLAUDE_GATEWAY_TOKEN: 'fixture-token',
+  })
+  const handle = createMcpMemoryServer(ctx)
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  const client = new Client({ name: 'cancel-proj-test', version: '1' }, { capabilities: {} })
+  const cancel = new AbortController()
+  const sent: AbortSignal[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    assert.ok(init.signal)
+    sent.push(init.signal)
+    cancel.abort('stop project search')
+    await setImmediate()
+    init.signal.throwIfAborted()
+    return Response.json({ hits: [] })
+  })
+  try {
+    await Promise.all([handle.server.connect(b), client.connect(a)])
+    await assert.rejects(
+      client.callTool({ name: 'project_search', arguments: { query: 'roadmap' } }, undefined, { signal: cancel.signal }),
+      /stop project search/,
+    )
+    await setImmediate()
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0]!.aborted, true)
+  } finally {
+    await client.close()
+    await handle.server.close()
+    handle.dispose()
+  }
+})

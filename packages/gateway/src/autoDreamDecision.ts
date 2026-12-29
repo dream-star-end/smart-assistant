@@ -5,11 +5,22 @@ import type { prepareExcerpts } from './autoDreamQueue.js'
 
 type Batch = Awaited<ReturnType<typeof prepareExcerpts>>
 
+const PERSONAL_DM_CHANNELS = new Set([
+  'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
+])
+
+function isEligiblePersonalSource(source: Batch['selected'][number] | undefined): boolean {
+  if (!source || !PERSONAL_DM_CHANNELS.has(source.channel)) return false
+  if (source.channel === 'webchat') return Boolean(source.peerId)
+  return Boolean(source.peerId) || source.id.includes(`:${source.channel}:dm:`)
+}
+
 // The additional service may see compact memory projections only. Neither
 // transcripts nor verbatim evidence are alternate prompts for this decision.
-function projection(row: ProposalUpsert, text: string) {
+function projection(row: ProposalUpsert, text?: string) {
   const summary = { topic: row.name, summary: row.description, type: row.type }
-  if (!canEmbedMemoryText(row.content) || !canEmbedMemoryText(text)) return
+  if (!canEmbedMemoryText(row.content) || !canEmbedMemoryText(row.name) || !canEmbedMemoryText(row.description)) return
+  if (text !== undefined && !canEmbedMemoryText(text)) return
   if (row.evidence && (summary.topic.includes(row.evidence) || summary.summary.includes(row.evidence))) return
   return summary
 }
@@ -24,21 +35,26 @@ export async function reviewLearningDecisions(
   const projections: Record<string, NonNullable<ReturnType<typeof projection>>> = {}
   const reviewed = new Map<ProposalUpsert, string>()
   const rejected = new Set<ProposalUpsert>()
+  const hasPersonalSlice = batch.selected.some((source, i) => {
+    const slice = batch.reviewed[i]
+    return isEligiblePersonalSource(source) && Boolean(slice && slice.offset === 0 && slice.done)
+  })
   for (const row of proposal.upserts) {
     if (row.type !== 'user' && row.type !== 'feedback') continue
-    const anchor = anchors[row.file]
-    if (!anchor) {
-      // A generated preference without a traceable user quote is not consent.
-      rejected.add(row)
-      continue
-    }
-    const index = batch.selected.findIndex(s => s.seq === anchor.seq)
-    const source = batch.selected[index]
-    const slice = batch.reviewed[index]
-    if (!source?.peerId || source.channel !== 'webchat' || !slice || slice.offset !== 0 || !slice.done) continue
-    const text = batch.userSlices[index]!
     if (reviewed.size >= 8) continue
-    const candidate = projection(row, text)
+    const anchor = anchors[row.file]
+    let candidate: ReturnType<typeof projection>
+    if (anchor) {
+      const index = batch.selected.findIndex(s => s.seq === anchor.seq)
+      const source = batch.selected[index]
+      const slice = batch.reviewed[index]
+      if (!isEligiblePersonalSource(source) || !slice || slice.offset !== 0 || !slice.done) continue
+      candidate = projection(row, batch.userSlices[index]!)
+    } else {
+      // Do not silently discard unanchored user/feedback proposals; let Decision evaluate them.
+      if (!hasPersonalSlice) continue
+      candidate = projection(row)
+    }
     if (!candidate) continue
     const key = `item${reviewed.size}`
     projections[key] = candidate

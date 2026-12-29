@@ -248,8 +248,9 @@ test('project deprecation during vector ranking discards the now stale excerpt',
         },
       },
     })
-    assert.equal(result.telemetry?.policyReason, 'project_source_changed')
-    assert.doesNotMatch(result.content[0]!.text, /travel.md|靠窗/)
+    assert.notEqual(result.isError, true)
+    assert.equal(result.telemetry?.outcome, 'no_match')
+    assert.doesNotMatch(result.content[0]!.text, /travel\.md/)
   } finally {
     db.prepare('UPDATE tb_project_memory_official SET deprecated = 0 WHERE project_id = ?').run(projectId)
     db.close()

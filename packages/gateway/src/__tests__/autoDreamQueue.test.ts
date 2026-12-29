@@ -379,3 +379,61 @@ test('Optimizer -> Legacy -> Optimizer mode switch preserves unconsumed incremen
     [],
   )
 })
+
+test('P0-2: distinct sessions aggregation, 20m backlog drain, and transient policy outage preserves done=-1', async () => {
+  const id = 'queue-p02-throughput'
+  // 1 long session with 10 turns + 7 more distinct sessions = 8 distinct sessions in one batch
+  const multiSessionKey = `${id}-multi`
+  for (let t = 1; t <= 10; t++) {
+    const userText = `multi-turn-${t}!`
+    await indexTurn(multiSessionKey, t, userText, 'ok')
+    await recordAutoDreamSuccessfulSession({
+      agentId: id, sessionId: multiSessionKey, channel: 'webchat', completedAt: Date.now(),
+      source: { userId: 'owner', projectId: null, turnIdx: t, userHash: sha256Hex(userText) },
+    })
+  }
+  const others: Awaited<ReturnType<typeof record>>[] = []
+  for (let s = 2; s <= 10; s++) others.push(await record(id, s))
+
+  let now = Date.now()
+  let policyOnline = false
+  const prompts: string[] = []
+  const service = new AutoDreamService({
+    policyClient: { get: async () => (policyOnline ? policy : null) } as never,
+    now: () => now,
+    runModel: async ({ prompt }) => { prompts.push(prompt); return noop },
+  })
+
+  // Record a turn with awaitPolicy=true while policy is transiently unreachable (null)
+  const heldKey = `${id}-held`
+  const heldText = 'held-during-outage!'
+  await indexTurn(heldKey, 1, heldText, 'ok')
+  const heldSeq = await recordAutoDreamSuccessfulSession({
+    agentId: id, sessionId: heldKey, channel: 'webchat', completedAt: Date.now(),
+    source: { userId: 'owner', projectId: null, turnIdx: 1, userHash: sha256Hex(heldText), awaitPolicy: true },
+  })
+  await service.maybeSchedule({
+    agentId: id, userId: 'owner', sessionKey: heldKey, userText: heldText,
+    assistantText: 'ok', channel: 'webchat', markerSeq: heldSeq,
+  })
+  assert.equal(prompts.length, 0)
+
+  // Policy recovers: batch 1 consumes ALL 10 turns of multiSession + sessions 2..8 (8 distinct sessions!)
+  policyOnline = true
+  await service.maybeSchedule(others[8]!)
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0]!, /multi-turn-1!/)
+  assert.match(prompts[0]!, /multi-turn-10!/)
+  assert.match(prompts[0]!, /marker-8!/)
+  assert.doesNotMatch(prompts[0]!, /marker-9!/)
+
+  // Backlog remains (sessions 9, 10, and held-during-outage): drains after 20m (not 24h)
+  now += 20 * 60_000
+  await service.maybeSchedule({
+    agentId: id, userId: 'owner', sessionKey: heldKey, userText: heldText,
+    assistantText: 'ok', channel: 'webchat', markerSeq: heldSeq,
+  })
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[1]!, /marker-9!/)
+  assert.match(prompts[1]!, /held-during-outage!/)
+})

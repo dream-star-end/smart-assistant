@@ -1016,8 +1016,8 @@ export class AutoDreamOptimizerService {
   }
 }
 
-function isV2Policy(policy: AutoDreamPolicy): policy is AutoDreamOptimizerPolicy {
-  return policy.enabled && policy.mode === V2_MODE
+function isV2Policy(policy: AutoDreamPolicy | null): policy is AutoDreamOptimizerPolicy {
+  return Boolean(policy?.enabled && policy.mode === V2_MODE)
 }
 
 export function packAutoDreamAuditPages(

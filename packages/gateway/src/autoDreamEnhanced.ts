@@ -39,7 +39,7 @@ export async function tryEnhancedConsolidation(
   const verify = async () => {
     signal?.throwIfAborted()
     const current = await policy.get({ fresh: true })
-    if (!current.enabled || !current.enhanced || current.mode !== 'legacy_memory_v1' ||
+    if (!current?.enabled || !current.enhanced || current.mode !== 'legacy_memory_v1' ||
         current.modelId !== input.model || current.authorizationEpoch !== input.authorizationEpoch) throw new Error('AUTO_DREAM_ENHANCED_REVOKED')
     signal?.throwIfAborted()
   }

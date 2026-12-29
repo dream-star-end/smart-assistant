@@ -47,6 +47,15 @@ function ownerId(env: Env) {
   return uid && /^[1-9]\d{0,18}$/.test(uid) ? `c:${uid}` : ''
 }
 
+const PERSONAL_DM_CHANNELS = new Set([
+  'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
+])
+
+function channelFromSessionKey(key: string): string {
+  const m = /^agent:[^:]+:([^:]+):dm:[^:]+$/u.exec(key)
+  return m && PERSONAL_DM_CHANNELS.has(m[1]!) ? m[1]! : 'webchat'
+}
+
 function sameTurn(key: string, env: Env) {
   return key === (policySessionKey(env) ?? '')
 }
@@ -55,7 +64,9 @@ async function explicit(key: string, env: Env, remote = false) {
   if (!remote && !isManagedAgentRuntime(undefined, env)) return true
   if (!key) return false
   const policy = await readMemoryTurnPolicy(key)
-  return policy.allowed && policy.reason === 'explicit_continuity'
+  // Align with outer deep policy (memorySearchPolicyError('deep')): allow
+  // explicit_continuity, on_demand_session, and inherited_parent_allow (subagents).
+  return Boolean(policy?.allowed && policy.reason !== 'on_demand_core' && policy.reason !== 'inherited_parent_core')
 }
 
 function cosine(a: Float32Array, b: Float32Array, dimensions: number) {
@@ -101,9 +112,16 @@ function fuse(base: SearchHit[], winners: Map<string, Candidate>, vectorIds: str
 
 function poolOf(base: SearchHit[], passages: HistoryPassage[]): Candidate[] {
   const visible = base.slice(0, 8)
-    .filter(h => h.channel === 'webchat' && scanMemoryContent(h.snippet).ok &&
+    .filter(h => PERSONAL_DM_CHANNELS.has(h.channel) &&
+      (h.channel === 'webchat' || h.sessionId.includes(`:${h.channel}:dm:`)) &&
+      scanMemoryContent(h.snippet).ok &&
       classifyMemoryTurnPolicy(h.snippet, h.channel).allowed)
-    .map(hit => ({ hit, text: hit.snippet.replace(/<\/?mark>/g, '').slice(0, 640) }))
+    .map(hit => {
+      const cleanSnippet = hit.snippet.replace(/<\/?mark>/g, '')
+      const safeTitle = hit.title && hit.title !== '(untitled)' && hit.title !== hit.peerId &&
+        scanMemoryContent(hit.title).ok && !cleanSnippet.includes(hit.title) ? `${hit.title}\n` : ''
+      return { hit, text: `${safeTitle}${cleanSnippet}`.slice(0, 640) }
+    })
   return [...visible, ...passages.map(source => ({ hit: source.hit, text: source.text, vector: source.vector, source }))]
 }
 
@@ -192,7 +210,7 @@ async function geminiSearch(
   ctx: MemoryToolsContext, key: string, query: string, limit: number, scope: Scope,
   budget: SearchBudget, remote: boolean, authorized: () => Promise<boolean>, readVisible: () => Promise<SearchHit[]>,
 ): Promise<Search | undefined> {
-  if (!canEmbedMemoryText(query) || !classifyMemoryTurnPolicy(query, 'webchat').allowed) return
+  if (!canEmbedMemoryText(query) || !classifyMemoryTurnPolicy(query, channelFromSessionKey(key)).allowed) return
   const provider = memoryGeminiProvider(ctx.sessionEnv)
   if (!provider) return
   const cap = limits.resolve(cloudTime)

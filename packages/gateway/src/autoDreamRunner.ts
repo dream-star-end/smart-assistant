@@ -253,7 +253,7 @@ export async function _hydrateAutoDreamOptimizerProposals(
   input: HydrateAutoDreamOptimizerProposalsInput,
 ): Promise<AutoDreamOptimizerProposal[]> {
   const policy = await new AutoDreamPolicyClient().get({ fresh: true })
-  if (!policy.enabled || policy.mode !== 'optimizer_v2') {
+  if (!policy?.enabled || policy.mode !== 'optimizer_v2') {
     throw new Error('AUTO_DREAM_OPTIMIZER_NOT_ENABLED')
   }
   const [profile, persona, jobs] = await Promise.all([

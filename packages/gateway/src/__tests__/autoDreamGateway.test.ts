@@ -70,8 +70,8 @@ describe('AutoDreamPolicyClient freshness', () => {
         return { statusCode: 200, body: body(enabled) }
       }) as never,
     })
-    assert.equal((await client.get()).enabled, true)
-    assert.equal((await client.get()).enabled, true)
+    assert.equal((await client.get())?.enabled, true)
+    assert.equal((await client.get())?.enabled, true)
     assert.equal(calls, 2)
   })
 
@@ -90,8 +90,28 @@ describe('AutoDreamPolicyClient freshness', () => {
     assert.deepEqual(await client.get(), { enabled: false })
     assert.deepEqual(await client.get(), { enabled: false })
     assert.equal(calls, 1, 'ordinary fail-closed reads may reuse the short negative cache')
-    assert.equal((await client.get({ fresh: true })).enabled, true)
+    assert.equal((await client.get({ fresh: true }))?.enabled, true)
     assert.equal(calls, 2)
+  })
+
+  it('transient outage (5xx or network error) returns null without caching disabled for 30s', async () => {
+    let calls = 0
+    const client = new AutoDreamPolicyClient({
+      env: {
+        OPENCLAUDE_V3_MASTER_BASE_URL: 'http://master',
+        OPENCLAUDE_V3_CONTAINER_TOKEN: 'token',
+      },
+      fetcher: (async () => {
+        calls++
+        if (calls === 1) return { statusCode: 503, body: body({ error: 'restarting' }) }
+        if (calls === 2) throw new Error('ECONNRESET')
+        return { statusCode: 200, body: body(enabled) }
+      }) as never,
+    })
+    assert.equal(await client.get(), null)
+    assert.equal(await client.get(), null)
+    assert.equal((await client.get())?.enabled, true)
+    assert.equal(calls, 3)
   })
 })
 

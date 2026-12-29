@@ -146,12 +146,10 @@ test('archive probe cannot borrow time after parent cancellation or cancel the p
   assert.equal(entered, false)
 })
 
-test('case-folded names need evidence of a name, not just a long generic word', async () => {
+test('case-folded names and natural lowercase phrases find matching archived notes without camelCase deadlock', async () => {
   await seed('shadow-fold', undefined, 'configuration checklist')
   onlyArchive(await relay('shadow-fold', query.toLowerCase()))
-  const generic = await relay('shadow-fold', 'configuration checklist')
-  assert.match(generic.content[0]!.text, /CURRENT/)
-  assert.doesNotMatch(JSON.stringify(generic), archived)
+  onlyArchive(await relay('shadow-fold', 'configuration checklist'))
 })
 
 test('an empty active store cannot turn another version or common words into a matching subject', async () => {

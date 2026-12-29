@@ -14,6 +14,35 @@ type Origin = {
   session_id: string; session_key: string; turn_idx: number; user_hash: string
 }
 
+const PERSONAL_DM_CHANNELS = new Set([
+  'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
+])
+
+function isPersonalImDmKey(sessionKey: string): boolean {
+  const m = /^agent:[^:]+:([^:]+):dm:[^:]+$/u.exec(sessionKey)
+  return Boolean(m && m[1] !== 'webchat' && PERSONAL_DM_CHANNELS.has(m[1]!))
+}
+
+function normalizeEvidence(text: string): string {
+  return text.normalize('NFKC').replace(/\s+/gu, ' ').trim()
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
+export function locateEvidenceSpan(text: string, evidence: string): { start: number; length: number } | undefined {
+  const exact = text.indexOf(evidence)
+  if (exact >= 0) return { start: exact, length: evidence.length }
+  const trimmed = evidence.trim()
+  if (!trimmed) return
+  const parts = trimmed.split(/\s+/u).filter(Boolean)
+  if (!parts.length) return
+  const pattern = new RegExp(parts.map(escapeRegExp).join('\\s+'), 'u')
+  const match = pattern.exec(text)
+  if (match && match.index >= 0) return { start: match.index, length: match[0].length }
+}
+
 // Managed webchat may record the turn as 'default'. Only the verified
 // container user can give that alias a concrete, tenant-bound identity.
 function originOwner(owner: string | undefined) {
@@ -40,14 +69,20 @@ async function personalOrigin(
 }
 
 // Never use a frontmatter-provided id or the first session of a multi-note
-// batch. A citation needs exact user-side evidence from ONE eligible turn.
+// batch. Match user-side evidence (>=4 chars); if repeated across turns in the
+// same verified batch, attribute to the latest supporting turn.
 export function matchMemorySource(
   evidence: string | undefined, userSlices: readonly string[], sources: readonly Source[],
 ): Source | undefined {
-  if (!evidence || evidence.trim().length < 6 || evidence.length > 160) return
-  const matching = userSlices.map((text, i) => text.includes(evidence) ? i : -1).filter(i => i >= 0)
-  if (matching.length !== 1) return
-  return sources[matching[0]!]
+  if (!evidence) return
+  const trimmed = evidence.trim()
+  if (trimmed.length < 4 || evidence.length > 160) return
+  const exact = userSlices.map((text, i) => text.includes(evidence) ? i : -1).filter(i => i >= 0)
+  if (exact.length >= 1) return sources[exact.at(-1)!]
+  const norm = normalizeEvidence(evidence)
+  if (norm.length < 4) return
+  const folded = userSlices.map((text, i) => normalizeEvidence(text).includes(norm) ? i : -1).filter(i => i >= 0)
+  if (folded.length >= 1) return sources[folded.at(-1)!]
 }
 
 async function originStore() {
@@ -69,16 +104,24 @@ export async function rememberMemoryOrigin(
 ): Promise<void> {
   const binding = originOwner(owner)
   if (!binding) return
-  if (!source?.peerId || source.channel !== 'webchat') {
+  if (!source || !PERSONAL_DM_CHANNELS.has(source.channel)) {
     return forgetMemoryOrigin(agentId, file)
   }
+  const isWebchat = source.channel === 'webchat'
+  if (isWebchat && !source.peerId) {
+    return forgetMemoryOrigin(agentId, file)
+  }
+  if (!isWebchat && !source.peerId && !isPersonalImDmKey(source.id)) {
+    return forgetMemoryOrigin(agentId, file)
+  }
+  const sessionId = source.peerId || source.id
   const db = await originStore()
   db.prepare(`INSERT OR REPLACE INTO memory_note_origins
     (agent_id,file,content_hash,owner_id,session_id,session_key,turn_idx,user_hash)
-    VALUES (?,?,?,?,?,?,?,?)`).run(agentId, file, sha256Hex(content), binding.id, source.peerId,
+    VALUES (?,?,?,?,?,?,?,?)`).run(agentId, file, sha256Hex(content), binding.id, sessionId,
       source.id, source.turnIdx, source.userHash)
   // The source could disappear between the final policy check and the commit.
-  if (await personalOrigin(binding, source.peerId, committedScopes) === false) {
+  if (source.peerId && await personalOrigin(binding, source.peerId, committedScopes) === false) {
     await retireMemorySource(binding.id, source.peerId)
   }
 }
@@ -138,7 +181,8 @@ export async function verifiedMemoryOrigin(
       WHERE agent_id=? AND file=? AND content_hash=? AND owner_id=?`)
     const hash = sha256Hex(content)
     const row = lookup.get(agentId, file, hash, binding.id) as Origin | undefined
-    if (!row || !await personalOrigin(binding, row.session_id)) return {}
+    const directImOrigin = row && row.session_id === row.session_key && isPersonalImDmKey(row.session_key)
+    if (!row || (!directImOrigin && !await personalOrigin(binding, row.session_id))) return {}
     // Scope verification may race a deletion, manual edit or re-assignment.
     const current = lookup.get(agentId, file, hash, binding.id) as Origin | undefined
     if (!current || current.session_id !== row.session_id || current.session_key !== row.session_key ||

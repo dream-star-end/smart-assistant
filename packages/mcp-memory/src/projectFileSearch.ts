@@ -79,7 +79,9 @@ export async function handleProjectSearch(
   args: ProjectSearchArgs,
   env?: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<ProjectSearchToolResult> {
+  signal?.throwIfAborted()
   if (!isProjectSearchEnabled(env)) return fail('project_search 未启用')
   const projectId = (currentProjectId(env) ?? '').trim()
   if (!projectId) {
@@ -105,10 +107,12 @@ export async function handleProjectSearch(
   const port = gatewayPortSetting(env)
   const url = `http://127.0.0.1:${port}${PROJECT_SEARCH_LOCAL_PATH}?${params.toString()}`
   try {
+    const timeout = AbortSignal.timeout(15_000)
+    const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
     const res = await fetchImpl(url, {
       method: 'GET',
       headers: { Authorization: `Bearer ${readGatewayToken(env)}` },
-      signal: AbortSignal.timeout(15_000),
+      signal: reqSignal,
     })
     const text = await res.text()
     let data: any = null
@@ -128,6 +132,7 @@ export async function handleProjectSearch(
     const hits = Array.isArray(data?.hits) ? (data.hits as Hit[]) : []
     return ok(formatProjectSearchHits(query, hits))
   } catch (err: any) {
+    signal?.throwIfAborted()
     return fail(`搜索项目文件失败: ${err?.message ?? String(err)}`)
   }
 }

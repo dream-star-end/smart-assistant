@@ -8,6 +8,8 @@ import type { MarkdownChunk, MarkdownSourceDocument } from './markdownHybridInde
 export interface CloudMarkdownRead {
   provider: MemoryGeminiProvider
   current: (paths: Set<string>) => Promise<boolean>
+  /** Optional per-file validity filter returning still-valid paths, or null if policy was revoked. */
+  filterCurrent?: (paths: Set<string>) => Promise<Set<string> | null>
   /** Explicit searches can fill more than one page under their one shared budget. */
   maxPages?: number
 }
@@ -96,15 +98,31 @@ export async function geminiMarkdown(
     SELECT c.chunk_id,?,? FROM md_chunks c JOIN md_files f ON f.scope=c.scope AND f.path=c.path
     WHERE c.chunk_id=? AND c.scope=? AND c.path=? AND c.chunk_sha256=? AND f.label=?`)
   let embedded = 0
+  let cursor = 0
   let q: Float32Array | undefined
+  const { filterCurrent } = cloud
+  const checkPaths = async (selected: Set<string>): Promise<Set<string> | null> => {
+    if (filterCurrent) return filterCurrent(selected)
+    return (await current(selected)) ? selected : null
+  }
   // One question. Each page commits independently; a later failure or
   // cancellation never makes a future reader pay for earlier pages again.
+  // When filterCurrent is supplied, a single concurrent file edit only skips
+  // that changed file while persisting and ranking all unchanged paid vectors.
   for (let n = 0; n < (cloud.maxPages ?? 1); n++) {
-    const page = missing.slice(embedded, embedded + width)
+    const rawPage = missing.slice(cursor, cursor + width)
+    const rawSelected = new Set(rawPage.map(item => item.path))
+    signal.throwIfAborted()
+    const validBefore = await checkPaths(rawSelected)
+    if (validBefore === null) return
+    signal.throwIfAborted()
+    const page = rawPage.filter(item => validBefore.has(item.path))
     const selected = new Set(page.map(item => item.path))
-    signal.throwIfAborted()
-    if (!await current(selected)) return
-    signal.throwIfAborted()
+    if (!page.length && q) {
+      cursor += rawPage.length
+      if (cursor >= missing.length) break
+      continue
+    }
     const questionRequest: Promise<Float32Array> = q
       ? Promise.resolve(q)
       : provider.embed([query], 'query', signal).then(rows => unit(rows[0]))
@@ -113,28 +131,35 @@ export async function geminiMarkdown(
       page.length ? provider.embed(page.map(item => item.text), 'document', signal).then(rows => rows.map(unit)) : [],
     ] as const)
     signal.throwIfAborted()
-    if (!await current(selected)) return
+    const validAfter = await checkPaths(selected)
+    if (validAfter === null) return
     signal.throwIfAborted()
     if (documents.status === 'fulfilled' && documents.value.length === page.length && page.length) {
       const vectors = documents.value
+      let written = 0
       db.transaction(() => {
         for (const [i, item] of page.entries()) {
+          if (!validAfter.has(item.path)) continue
           item.vector = vectors[i]!
           write.run(item.hash, Buffer.from(item.vector.buffer), item.chunkId, scope, item.path, item.sha, item.label)
+          written++
         }
       }).immediate()
-      embedded += page.length
+      embedded += written
+      cursor += rawPage.length
     } else if (page.length) {
       // No retry of a failed provider request. Supplement remaining gaps locally.
       if (question.status === 'fulfilled') q = question.value
       break
+    } else {
+      cursor += rawPage.length
     }
     if (question.status !== 'fulfilled') return
     q = question.value
-    if (embedded === missing.length) break
+    if (cursor >= missing.length) break
   }
   if (!q) return
-  return rankCovered(items, q, limit, embedded, embedded < missing.length)
+  return rankCovered(items, q, limit, embedded, cursor < missing.length)
 }
 
 function rankCovered(items: Item[], q: Float32Array, limit: number, embedded: number, incomplete: boolean) {

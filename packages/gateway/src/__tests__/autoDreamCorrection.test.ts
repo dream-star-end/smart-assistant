@@ -267,3 +267,42 @@ for (const change of ['transcript', 'file']) {
     assert.equal((await dir.read('format-0.md'))?.content, change === 'file' ? edited : contents[0])
   })
 }
+
+test('P2: correction works with >8 queued backlog and case-insensitive topic match', async () => {
+  const agent = 'correction-backlog-case'
+  const dir = new MemoryDir(agent)
+  const makeNote = (name: string, val: string) =>
+    `---\nname: ${name}\ndescription: ${name}\ntype: feedback\n---\n${name}: ${val}`
+  const creates = [
+    { file: 'api-0.md', content: makeNote('APIStyle', 'REST') },
+    { file: 'api-1.md', content: makeNote('APIStyle', 'GraphQL') },
+  ]
+  await turn(agent, 1, 'APIStyle: REST')
+  await turn(agent, 2, 'APIStyle: GraphQL')
+  assert.ok((await dir.applyAutoAdds({ creates })).ok)
+  const scope = { agentId: agent, userId, afterSeq: 0, limit: 10 }
+  const { sources } = await loadAutoDreamQueue(scope)
+  for (const [i, source] of sources.entries()) {
+    const file = creates[i]!.file
+    const raw = (await dir.read(file))!.content
+    await rememberMemoryOrigin(userId, agent, file, raw, source)
+  }
+  await settleAutoDreamQueue({
+    ...scope,
+    reviewed: sources.map(s => ({ seq: s.seq, offset: 0, end: s.readTurn()!.user.length, done: true })),
+  })
+  // Queue a case-insensitive correction first, followed by 9 newer unrelated sessions (>8 backlog)
+  await turn(agent, 10, '以后把apistyle从REST改为GraphQL。')
+  let latestTrigger = await turn(agent, 11, '普通讨论 1')
+  for (let i = 12; i <= 19; i++) latestTrigger = await turn(agent, i, `普通讨论 ${i}`)
+  const runner = new AutoDreamService({
+    policyClient: { get: async () => policy } as never,
+    runModel: async () => JSON.stringify({ upserts: [], deletes: [], summary: '' }),
+    runSemanticModel: async () => '{}',
+  })
+  await runner.maybeSchedule(latestTrigger)
+  const entries = await listArchivedMemories(paths.agentDir(agent))
+  assert.deepEqual(entries.map(e => e.file), ['api-0.md'])
+  assert.equal(await dir.read('api-0.md'), null)
+  assert.ok(await dir.read('api-1.md'))
+})

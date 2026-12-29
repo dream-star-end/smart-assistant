@@ -244,3 +244,35 @@ test('single-candidate applicability requires an affirmative predicate; neither 
     assert.equal(f.local(), 0)
   }
 })
+
+test('P1-1: implicit lexical hit on project/reference does not short-circuit user/feedback semantic recall', async () => {
+  const dir = new MemoryDir('main')
+  await mkdir(dir.dirPath(), { recursive: true })
+  const put = (r: Candidate, type: string, body = 'private-body') =>
+    writeFile(
+      join(dir.dirPath(), r.file),
+      `---\nname: ${r.title}\ndescription: ${r.hook}\ntype: ${type}\n---\n${body}`,
+    )
+  await put({ file: 'mail.md', title: '外贸沟通', hook: '给海外代理的邮件结尾只署英文名', rank: 0 }, 'feedback')
+  await put({ file: 'overseas-proj.md', title: '海外渠道商项目', hook: '海外渠道商回信项目背景', rank: 0 }, 'project')
+  await dir.reconcileIndex()
+  const text = '帮我起草一封寄给海外渠道商项目的回信。'
+  const memoryPolicy = classifyMemoryTurnPolicy(text, 'webchat')
+  const turn = contextAuthorities.beginTurn({
+    sessionId,
+    agentId: 'main',
+    chatProjectId: null,
+    promptPrivacyFingerprint: 'trial',
+    memoryPolicy,
+  })
+  const f = subject(async () => ({ applicable: { type: 'noul', noul: 0.96 } }), [0.85, 0.2])
+  try {
+    const semantic = { implicit: true, continuity: false, file: undefined, signal: new AbortController().signal }
+    const rendered = await readTurnRecallIndex(sessionId, text, semantic, f.find)
+    assert.ok(rendered)
+    assert.match(rendered, /overseas-proj\.md/, 'lexical project note is preserved')
+    assert.match(rendered, /mail\.md/, 'same-turn implicit user/feedback preference is also recalled')
+  } finally {
+    turn.end()
+  }
+})
