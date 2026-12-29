@@ -442,8 +442,37 @@ build_master_release() {
           fi
         fi
       fi
+      local _web_pool_verified=0
+      if [[ "$_web_skip_local_tsc" != 1 && "${OC_V5_FORCE_LOCAL_WEB_TSC:-0}" != 1 &&
+            "${OC_V5_SELFHOST_POOL_WEB_TS:-1}" != 0 && "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 &&
+            -x "$staging/node_modules/.bin/vite" &&
+            -f "$SCRIPT_DIR/lib/v5-selfhost-pool-web-ts.py" ]] &&
+         { [[ "${LEASE_TRAIN_ACTIVE:-0}" == 1 && "${LEASE_TARGET_SHA:-}" == "$full_sha" &&
+              "${LEASE_CAPACITY_OWNER:-}" =~ ^worker:[0-9]+$ ]] ||
+           [[ "${OC_V5_SELFHOST_POOL_WEB_TS:-}" == force ]]; }; then
+        if [[ -z "$_web_vite_pid" && -x "$staging/node_modules/.bin/tsc" ]]; then
+          master_web_vite &
+          _web_vite_pid=$!
+        fi
+        local _pool_web_rc=0
+        python3 -I -B "$SCRIPT_DIR/lib/v5-selfhost-pool-web-ts.py" "$REPO_ROOT" "$full_sha" "$staging" || _pool_web_rc=$?
+        if (( _pool_web_rc == 0 )); then
+          _web_skip_local_tsc=1
+          _web_pool_verified=1
+        elif (( _pool_web_rc == 75 )); then
+          mlog "  web-react: 构建池不可用 (rc=75)，无缝回退本地 tsc -b"
+        else
+          mlog "  web-react: 构建池远端 typecheck 失败 (rc=$_pool_web_rc)，终止发布"
+          master_web_join_vite || true
+          return 1
+        fi
+      fi
       if [[ "$_web_skip_local_tsc" == 1 ]]; then
-        mlog "  web-react: ${SELFHOST_EFFECTIVE_LANE^} Lane CI 已验证目标代码树 (${full_sha:0:12}) 的 typecheck，跳过本地重复 tsc -b，仅执行 vite build"
+        if [[ "$_web_pool_verified" == 1 ]]; then
+          mlog "  web-react: 构建池远端 KVM 已验证目标代码树 (${full_sha:0:12}) 的 typecheck，跳过本地重复 tsc -b，仅完成 vite build"
+        else
+          mlog "  web-react: ${SELFHOST_EFFECTIVE_LANE^} Lane CI 已验证目标代码树 (${full_sha:0:12}) 的 typecheck，跳过本地重复 tsc -b，仅执行 vite build"
+        fi
         master_web_join_vite || { mlog "staging web-react vite build 失败"; return 1; }
       elif [[ "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 && -x "$staging/node_modules/.bin/tsc" && -x "$staging/node_modules/.bin/vite" ]]; then
         mlog "  web-react official build @ staging(tsc -b + vite build, 不碰工作树 dist)"

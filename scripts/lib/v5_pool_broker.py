@@ -74,14 +74,18 @@ class BrokerConfig:
     transport: object = None
     deps_builder: object = None
     extra_remotes: tuple = ()
+    commercial_host: str = ''
+    commercial_user: str = ''
+    commercial_ssh_key: Path = Path('/etc/openclaude/oc-v5-pool-ingress.ed25519')
+    commercial_known_hosts: Path = Path('/etc/openclaude/oc-v5-pool-known-hosts')
     queue_sec: float = 8
     pressure_queue_sec: float = 60
     # SSH lifetime includes pack transfer, staging, warmup and shutdown. This
     # never extends a permit, a VM, a compiler or an individual health check.
     compile_transport_sec: float = 1280.0
 
-    def run_budget(self, profile):
-        if self.skip_commercial_queue_check and profile in ('root-ts', 'web-ts', 'web-build'):
+    def run_budget(self, profile, commercial=False):
+        if not commercial and self.skip_commercial_queue_check and profile in ('root-ts', 'web-ts', 'web-build'):
             return self.compile_transport_sec
         return self.run_timeout_sec
 
@@ -478,29 +482,65 @@ class _Node:
     failures: int = 0
     retry_after: float = 0
     last_used: float = 0
+    allowed_modes: tuple = ()
+    commercial_queue_guard: bool = False
+    host: str = ''
 
     def backoff(self):
         self.failures = min(4, self.failures + 1)
         self.retry_after = time.monotonic() + 15 * 2 ** (self.failures - 1)
 
 
+def _validate_endpoint_ip(host, seen):
+    ip = ipaddress.ip_address(host)
+    if (str(ip) != host or ip in seen or ip.is_unspecified or ip.is_multicast
+            or ip.is_loopback or ip.is_link_local or '%' in host
+            or getattr(ip, 'ipv4_mapped', None) is not None):
+        raise ValueError('invalid pool endpoint')
+    seen.add(ip)
+
+
 def _extra_nodes(cfg):
-    # Only administrator-configured, pinned, non-commercial pool endpoints.
-    # Never trust a checkout, request, discovery service or SSH config for them.
-    if not cfg.extra_remotes:
+    # Only administrator-configured, pinned pool endpoints. Never trust a
+    # checkout, request, discovery service or SSH config for them.
+    has_commercial_peer = bool(cfg.commercial_host)
+    if not cfg.extra_remotes and not has_commercial_peer:
         return []
-    if not cfg.skip_commercial_queue_check or len(cfg.extra_remotes) > 3:
+    total_extra = len(cfg.extra_remotes) + (1 if has_commercial_peer else 0)
+    if not cfg.skip_commercial_queue_check or total_extra > 3:
         raise ValueError('invalid pool topology')
     seen = set()
-    for host in (cfg.remote_host, *cfg.extra_remotes):
-        ip = ipaddress.ip_address(host)
-        if (str(ip) != host or ip in seen or ip.is_unspecified or ip.is_multicast
-                or ip.is_loopback or ip.is_link_local or '%' in host
-                or getattr(ip, 'ipv4_mapped', None) is not None):
-            raise ValueError('invalid pool endpoint')
-        seen.add(ip)
-    return [_Node(i, SshIngressTransport(replace(cfg, remote_host=host)))
-            for i, host in enumerate(cfg.extra_remotes, 1)]
+    all_hosts = [cfg.remote_host, *cfg.extra_remotes]
+    if has_commercial_peer:
+        all_hosts.append(cfg.commercial_host)
+    for host in all_hosts:
+        _validate_endpoint_ip(host, seen)
+    nodes = [
+        _Node(
+            i,
+            SshIngressTransport(replace(cfg, remote_host=host)),
+            allowed_modes=('standalone', 'site_db_shared'),
+            commercial_queue_guard=False,
+            host=host,
+        )
+        for i, host in enumerate(cfg.extra_remotes, 1)
+    ]
+    if has_commercial_peer:
+        comm_cfg = replace(
+            cfg,
+            remote_host=cfg.commercial_host,
+            remote_user=cfg.commercial_user or cfg.remote_user,
+            ssh_key=cfg.commercial_ssh_key,
+            known_hosts=cfg.commercial_known_hosts,
+        )
+        nodes.append(_Node(
+            len(nodes) + 1,
+            SshIngressTransport(comm_cfg),
+            allowed_modes=('commercial',),
+            commercial_queue_guard=True,
+            host=cfg.commercial_host,
+        ))
+    return nodes
 
 
 def _host_pressured(proc=Path('/proc')):
@@ -555,15 +595,23 @@ class BrokerServer:
         self.cfg = cfg
         self.transport = cfg.transport or SshIngressTransport(cfg)
         try:
-            self.nodes = [_Node(0, self.transport), *_extra_nodes(cfg)]
+            primary_modes = ('standalone', 'site_db_shared') if cfg.skip_commercial_queue_check else ('commercial',)
+            primary = _Node(
+                0,
+                self.transport,
+                allowed_modes=primary_modes,
+                commercial_queue_guard=not cfg.skip_commercial_queue_check,
+                host=cfg.remote_host,
+            )
+            self.nodes = [primary, *_extra_nodes(cfg)]
         except ValueError:
             self.nodes = []  # Fail closed without crashing the socket service.
         self._changed = threading.Condition()
         self._waiting = []
         self._node_paths = []
-        for host in (cfg.remote_host, *cfg.extra_remotes) if self.nodes else ():
+        for node in self.nodes:
             # Stable even if the administrator reorders the endpoint list.
-            tag = hashlib.sha256(host.encode('utf-8')).hexdigest()
+            tag = hashlib.sha256(node.host.encode('utf-8')).hexdigest()
             self._node_paths.append(cfg.dispatch_lock_path.with_suffix('.node-' + tag))
         self._stop = False
 
@@ -646,6 +694,8 @@ class BrokerServer:
         started = time.monotonic()
         if len(self.nodes) > 1 and node.retry_after > started:
             return 'backoff', 0
+        if node.commercial_queue_guard and not release_queue_idle(self.cfg.release_queue_db):
+            return 'release_queue', 0
         try:
             status = self._remote_status(node.transport)
         except Exception:
@@ -656,7 +706,9 @@ class BrokerServer:
         # Only a legacy single-node installation may lack host_mode. Never
         # send deps/source to an unclassified endpoint in a multi-node pool.
         if len(self.nodes) > 1 or 'host_mode' in status:
-            modes = ('standalone', 'site_db_shared') if self.cfg.skip_commercial_queue_check else ('commercial',)
+            modes = node.allowed_modes or (
+                ('standalone', 'site_db_shared') if self.cfg.skip_commercial_queue_check else ('commercial',)
+            )
             if status.get('host_mode') not in modes:
                 return 'scope', 0
         if status.get('busy') is True:
@@ -904,11 +956,14 @@ class BrokerServer:
                 }) + '\n').encode('ascii')
                 if not self._can_continue(event, conn):
                     return None
+                if node.commercial_queue_guard and not release_queue_idle(self.cfg.release_queue_db):
+                    event.code = 'admission.release_queue'
+                    return None
                 event.code = 'run.transport'
                 raw = node.transport.call(
                     header,
                     body_path=pack_path,
-                    timeout=self.cfg.run_budget(req['profile']),
+                    timeout=self.cfg.run_budget(req['profile'], commercial=node.commercial_queue_guard),
                     max_reply=LINE_LIMIT,
                 )
                 if raw:
@@ -1052,6 +1107,14 @@ def config_from_env():
         cfg.skip_commercial_queue_check = True
     if merged.get('OC_POOL_EXTRA_REMOTES'):
         cfg.extra_remotes = tuple(host.strip() for host in merged['OC_POOL_EXTRA_REMOTES'].split(','))
+    if merged.get('OC_POOL_COMMERCIAL_HOST'):
+        cfg.commercial_host = merged['OC_POOL_COMMERCIAL_HOST'].strip()
+    if merged.get('OC_POOL_COMMERCIAL_USER'):
+        cfg.commercial_user = merged['OC_POOL_COMMERCIAL_USER'].strip()
+    if merged.get('OC_POOL_COMMERCIAL_SSH_KEY'):
+        cfg.commercial_ssh_key = Path(merged['OC_POOL_COMMERCIAL_SSH_KEY'])
+    if merged.get('OC_POOL_COMMERCIAL_KNOWN_HOSTS'):
+        cfg.commercial_known_hosts = Path(merged['OC_POOL_COMMERCIAL_KNOWN_HOSTS'])
     for key, attr in (('OC_POOL_QUEUE_SEC', 'queue_sec'), ('OC_POOL_PRESSURE_QUEUE_SEC', 'pressure_queue_sec')):
         if key in merged:
             val = merged[key]

@@ -177,7 +177,11 @@ gateway（容器网关打包）、protocol / kernel / client-core / channels（�
 ### 路由与授权
 
 - 保留原主节点；只有已开通非商业池的管理员才能在个人机 broker 的受信环境文件另设
-  `OC_POOL_EXTRA_REMOTES`（最多 3 个逗号分隔的额外 IP，主机在内必须使用互异的规范 IP）。
+  `OC_POOL_EXTRA_REMOTES`（最多 3 个逗号分隔的额外 IP，主机在内必须使用互异的规范 IP），
+  以及可选的混合商业节点 `OC_POOL_COMMERCIAL_HOST`（配套 `OC_POOL_COMMERCIAL_SSH_KEY`、
+  `OC_POOL_COMMERCIAL_KNOWN_HOSTS`、`OC_POOL_COMMERCIAL_USER`，含额外节点合计最多 3 个从节点）。
+  商业节点按节点独立执行 `release_queue_idle` 队列准入（探测前与打包后双检）并要求远端声明
+  `host_mode=commercial`；商业发车排队时仅跳过商业节点，不影响非商业共享节点继续接单。
   只填已完成独立隔离、专用低权强制命令与固定主机指纹验收的节点。不从工作树或调度请求接收目标，
   不发现机器、不创建凭据、不默认回商业机。移除此项即恢复原单点。配置错误拒绝远端，而非悄悄选一台。
 - 多节点并行 STATUS，只在同一轮比较获准的空闲节点。每台须声明 standalone/site_db_shared，
