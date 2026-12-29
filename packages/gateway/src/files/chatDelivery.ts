@@ -2,6 +2,13 @@ import type { Stats } from 'node:fs'
 import { join } from 'node:path'
 import { paths } from '@openclaude/storage/paths'
 
+function isSafeGeneratedRelativePath(name: string): boolean {
+  if (!name || /[\\\p{Cc}]/u.test(name)) return false
+  const segments = name.split('/')
+  if (segments.length === 0 || segments.length > 31) return false
+  return segments.every((seg) => Boolean(seg) && !seg.startsWith('.') && Buffer.byteLength(seg) <= 255)
+}
+
 /**
  * A relative marker deliberately rejected by old gateway builds. It does not
  * authorize access: callers must still apply their normal path and fd policy.
@@ -13,10 +20,7 @@ export function chatDeliveryInput(input: string | null, params: URLSearchParams)
   const version = params.get('deliveryVersion')
   const until = Number(params.get('deliveryUntil'))
   if (
-    !name ||
-    name.startsWith('.') ||
-    name.includes('..') ||
-    /[\\/\p{Cc}]/u.test(name) ||
+    !isSafeGeneratedRelativePath(name) ||
     !version ||
     !Number.isSafeInteger(until) ||
     until <= Date.now()
@@ -26,7 +30,7 @@ export function chatDeliveryInput(input: string | null, params: URLSearchParams)
 }
 
 export function matchesDeliveryVersion(st: Stats, version: string): boolean {
-  if (!st.isFile() || st.nlink !== 1) return false
+  if (!st.isFile()) return false
   const { size, mtimeMs, ctimeMs, ino } = st
   const fields = version.split(':')
   // Remote usage reports Unix milliseconds, not fractional node:fs times.

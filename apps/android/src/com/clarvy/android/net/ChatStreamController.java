@@ -417,6 +417,12 @@ public final class ChatStreamController {
                         for (int j = st.messages.size() - 1; j >= 0; j--) {
                             Models.ChatMessage m = st.messages.get(j);
                             if (m.permission != null && req.requestId.equals(m.permission.requestId)) {
+                                if (m.permission.settled && !m.permission.serverSettled && !req.settled) {
+                                    if (!m.permission.selectedAnswers.isEmpty() && req.selectedAnswers.isEmpty()) {
+                                        req.selectedAnswers.putAll(m.permission.selectedAnswers);
+                                    }
+                                    m.permission = req;
+                                }
                                 exists = true;
                                 break;
                             }
@@ -692,6 +698,7 @@ public final class ChatStreamController {
                         Models.ChatMessage m = st.messages.get(i);
                         if (m.permission != null && requestId.equals(m.permission.requestId)) {
                             m.permission.settled = true;
+                            m.permission.serverSettled = false;
                             m.permission.behavior = behavior;
                             if (answersCopy != null && !answersCopy.isEmpty()) {
                                 m.permission.selectedAnswers.clear();
@@ -2000,13 +2007,42 @@ public final class ChatStreamController {
             return;
         }
         SessionStreamState st = getOrCreateSessionState(sessionId);
-        boolean added = false;
+        boolean changed = false;
         synchronized (st) {
             boolean exists = false;
             for (int i = st.messages.size() - 1; i >= 0; i--) {
                 Models.ChatMessage m = st.messages.get(i);
                 if (m.permission != null && req.requestId.equals(m.permission.requestId)) {
+                    Models.PermissionRequestItem prev = m.permission;
+                    if (req.settled) {
+                        req.serverSettled = true;
+                    } else if (prev.serverSettled) {
+                        req.settled = true;
+                        req.serverSettled = true;
+                        req.behavior = prev.behavior;
+                        req.settledReason = prev.settledReason;
+                        if (req.selectedAnswers.isEmpty() && !prev.selectedAnswers.isEmpty()) {
+                            req.selectedAnswers.putAll(prev.selectedAnswers);
+                        }
+                    } else if (req.selectedAnswers.isEmpty() && !prev.selectedAnswers.isEmpty()) {
+                        req.selectedAnswers.putAll(prev.selectedAnswers);
+                    }
+                    if (req.toolName.length() == 0) {
+                        req.toolName = prev.toolName;
+                    }
+                    if (req.inputPreview.length() == 0 && !req.approvalInvalid) {
+                        req.inputPreview = prev.inputPreview;
+                    }
+                    if (req.computerReason.length() == 0) {
+                        req.computerReason = prev.computerReason;
+                    }
+                    if (req.expiresAt <= 0L) {
+                        req.expiresAt = prev.expiresAt;
+                    }
+                    m.permission = req;
+                    syncAssistantRawBuffers(st);
                     exists = true;
+                    changed = true;
                     break;
                 }
             }
@@ -2019,10 +2055,10 @@ public final class ChatStreamController {
                 permMsg.permission = req;
                 st.messages.add(permMsg);
                 syncAssistantRawBuffers(st);
-                added = true;
+                changed = true;
             }
         }
-        if (added) {
+        if (changed) {
             cancelPendingDeltaFlush();
             notifyMessagesUpdated(sessionId, st);
         }
@@ -2043,6 +2079,7 @@ public final class ChatStreamController {
                     Models.ChatMessage m = st.messages.get(i);
                     if (m.permission != null && requestId.equals(m.permission.requestId)) {
                         m.permission.settled = true;
+                        m.permission.serverSettled = true;
                         m.permission.behavior = behavior;
                         m.permission.settledReason = reason;
                         JSONObject ansObj = obj.optJSONObject("answers");
@@ -2648,10 +2685,14 @@ public final class ChatStreamController {
         c.peerId = s.peerId;
         c.toolName = s.toolName;
         c.inputPreview = s.inputPreview;
+        c.computerReason = s.computerReason;
+        c.expiresAt = s.expiresAt;
+        c.approvalInvalid = s.approvalInvalid;
         c.behavior = s.behavior;
         c.settledReason = s.settledReason;
         c.isAskUserQuestion = s.isAskUserQuestion;
         c.settled = s.settled;
+        c.serverSettled = s.serverSettled;
         c.questions = copyOptionGroups(s.questions);
         if (s.selectedAnswers != null) {
             c.selectedAnswers.putAll(s.selectedAnswers);

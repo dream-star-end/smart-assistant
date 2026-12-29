@@ -652,7 +652,9 @@ export class AutoDreamOptimizerService {
               'success'
           }
           if (completedSuccessfully && dataset.throughSeq > 0) {
-            await pruneAutoDreamSuccessEvents(agentId, dataset.throughSeq, 'optimizer_v2').catch(() => {})
+            await pruneAutoDreamSuccessEvents(agentId, dataset.throughSeq, 'optimizer_v2', {
+              activeConsumers: ['optimizer_v2'],
+            }).catch(() => {})
           }
         } catch (err) {
           await this.finishFailed(agentId, runId, safeError(err))

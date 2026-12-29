@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import {
+  GEMINI_EMBEDDING_2_DIMENSIONS,
+  GEMINI_EMBEDDING_2_MODEL,
+  memoryDecisionForEnv,
+  memoryGeminiProvider,
+  type MemoryDecisionQuestion,
+  type MemoryGeminiProvider,
+} from '@openclaude/storage'
+import {
+  handleMemoryDecideLocal,
+  handleMemoryEmbedLocal,
+  MEMORY_DECIDE_LOCAL_PATH,
+  MEMORY_EMBED_LOCAL_PATH,
+} from '../memoryManagedLocal.js'
+
+const sampleVec = (first: number): Float32Array => {
+  const arr = new Float32Array(GEMINI_EMBEDDING_2_DIMENSIONS)
+  arr[0] = first
+  arr[1] = Math.sqrt(Math.max(0, 1 - first * first))
+  return arr
+}
+
+function makeFakeProvider(): {
+  provider: MemoryGeminiProvider
+  textCalls: Array<{ texts: string[]; kind?: string }>
+  multimodalCalls: Array<{ count: number; kind?: string }>
+} {
+  const textCalls: Array<{ texts: string[]; kind?: string }> = []
+  const multimodalCalls: Array<{ count: number; kind?: string }> = []
+  const provider: MemoryGeminiProvider = {
+    providerId: 'gemini',
+    modelId: GEMINI_EMBEDDING_2_MODEL,
+    dimensions: GEMINI_EMBEDDING_2_DIMENSIONS,
+    backendId: 'generativelanguage.googleapis.com',
+    maxBatchSize: 100,
+    async embed(texts, kind) {
+      textCalls.push({ texts, kind })
+      return texts.map((_, idx) => sampleVec(idx === 0 ? 0.8 : 0.6))
+    },
+    async embedMultimodal(inputs, kind) {
+      multimodalCalls.push({ count: inputs.length, kind })
+      return inputs.map(() => sampleVec(0.9))
+    },
+  }
+  return { provider, textCalls, multimodalCalls }
+}
+
+describe('memoryManagedLocal loopback handlers (OCV5-1729)', () => {
+  it('enforces POST, loopback remote address, gateway bearer token, and sensitive-text policy', async () => {
+    const { provider } = makeFakeProvider()
+    const deps = { getProvider: () => provider }
+
+    assert.equal(
+      (await handleMemoryEmbedLocal({ method: 'GET', remoteAddress: '127.0.0.1', authorized: true, readBody: async () => '{}' }, deps)).status,
+      405,
+    )
+    assert.equal(
+      (await handleMemoryEmbedLocal({ method: 'POST', remoteAddress: '10.0.0.5', authorized: true, readBody: async () => '{}' }, deps)).status,
+      403,
+    )
+    assert.equal(
+      (await handleMemoryEmbedLocal({ method: 'POST', remoteAddress: '127.0.0.1', authorized: false, readBody: async () => '{}' }, deps)).status,
+      401,
+    )
+    assert.equal(
+      (await handleMemoryEmbedLocal({
+        method: 'POST',
+        remoteAddress: '127.0.0.1',
+        authorized: true,
+        readBody: async () => JSON.stringify({ kind: 'query', texts: ['密码：secret-123'] }),
+      }, deps)).status,
+      400,
+    )
+    assert.equal(
+      (await handleMemoryEmbedLocal({
+        method: 'POST',
+        remoteAddress: '127.0.0.1',
+        authorized: true,
+        readBody: async () => JSON.stringify({ kind: 'query', texts: ['hello'] }),
+      }, { getProvider: () => null })).status,
+      503,
+    )
+  })
+
+  it('proxies text, multimodal embed, and Decision 2 end-to-end without plaintext EMBEDDING_API_KEY', async () => {
+    const { provider, textCalls, multimodalCalls } = makeFakeProvider()
+    const decideCalls: string[] = []
+    const token = 'gw-loopback-fixture-token'
+    const dir = await mkdtemp(join(tmpdir(), 'oc-managed-mem-'))
+    const tokenFile = join(dir, 'gateway-token')
+    await writeFile(tokenFile, `${token}\n`, 'utf8')
+
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
+      const raw = Buffer.concat(chunks).toString('utf8')
+      const authorized = req.headers.authorization === `Bearer ${token}`
+      const base = {
+        method: req.method ?? 'GET',
+        remoteAddress: req.socket.remoteAddress,
+        authorized,
+        readBody: async () => raw,
+      }
+      const result =
+        req.url === MEMORY_EMBED_LOCAL_PATH
+          ? await handleMemoryEmbedLocal(base, { getProvider: () => provider })
+          : req.url === MEMORY_DECIDE_LOCAL_PATH
+            ? await handleMemoryDecideLocal(base, {
+                getDecision: () => async (input) => {
+                  decideCalls.push(input)
+                  return {
+                    keep: { type: 'noul', noul: 0.92 },
+                  }
+                },
+              })
+            : { status: 404, body: { error: { code: 'NOT_FOUND' } } }
+      res.statusCode = result.status
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify(result.body))
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const addr = server.address()
+      assert.ok(addr && typeof addr === 'object')
+      const toolEnv: NodeJS.ProcessEnv = {
+        OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
+        EMBEDDING_PROVIDER: 'gemini',
+        EMBEDDING_MODEL: GEMINI_EMBEDDING_2_MODEL,
+        EMBEDDING_DIMENSIONS: String(GEMINI_EMBEDDING_2_DIMENSIONS),
+        OPENCLAUDE_GATEWAY_PORT: String(addr.port),
+        OPENCLAUDE_GATEWAY_TOKEN_FILE: tokenFile,
+      }
+      assert.equal(toolEnv.EMBEDDING_API_KEY, undefined)
+
+      const managedProvider = memoryGeminiProvider(toolEnv)
+      assert.ok(managedProvider)
+      assert.equal(managedProvider.modelId, GEMINI_EMBEDDING_2_MODEL)
+      assert.equal(managedProvider.dimensions, GEMINI_EMBEDDING_2_DIMENSIONS)
+      assert.equal(managedProvider.backendId, 'generativelanguage.googleapis.com')
+
+      const textVecs = await managedProvider.embed(['设计中性灰白蓝色板'], 'query')
+      assert.equal(textVecs.length, 1)
+      assert.equal(textVecs[0]!.length, GEMINI_EMBEDDING_2_DIMENSIONS)
+      assert.equal(textCalls.length, 1)
+      assert.equal(textCalls[0]!.kind, 'query')
+
+      const mediaVecs = await managedProvider.embedMultimodal(
+        [{ parts: [{ inlineData: { mimeType: 'image/png', data: 'iVBORw0KGgo=' } }] }],
+        'document',
+      )
+      assert.equal(mediaVecs.length, 1)
+      assert.equal(mediaVecs[0]!.length, GEMINI_EMBEDDING_2_DIMENSIONS)
+      assert.equal(multimodalCalls.length, 1)
+
+      const managedDecide = memoryDecisionForEnv(toolEnv)
+      assert.ok(managedDecide)
+      const questions: Record<string, MemoryDecisionQuestion> = {
+        keep: { type: 'noul', instructions: '应当保留吗？' },
+      }
+      const answers = await managedDecide('长期使用中性灰白加蓝色板。', questions)
+      assert.deepEqual(answers, { keep: { type: 'noul', noul: 0.92 } })
+      assert.deepEqual(decideCalls, ['长期使用中性灰白加蓝色板。'])
+
+      // Verify byte-budget batch splitting for large multimodal payloads (>28 MiB combined splits into 2 POSTs).
+      const { MEMORY_EMBED_LOCAL_MAX_BODY_BYTES } = await import('../memoryManagedLocal.js')
+      assert.ok(MEMORY_EMBED_LOCAL_MAX_BODY_BYTES >= 32 * 1024 * 1024)
+      const bigBase64 = 'A'.repeat(16 * 1024 * 1024)
+      const beforeMulti = multimodalCalls.length
+      const splitVecs = await managedProvider.embedMultimodal(
+        [
+          { parts: [{ inlineData: { mimeType: 'application/pdf', data: bigBase64 } }] },
+          { parts: [{ inlineData: { mimeType: 'application/pdf', data: bigBase64 } }] },
+        ],
+        'document',
+      )
+      assert.equal(splitVecs.length, 2)
+      assert.equal(multimodalCalls.length - beforeMulti, 2, 'combined >28 MiB multimodal batch must split into 2 loopback POSTs')
+    } finally {
+      server.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})

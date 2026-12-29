@@ -24,6 +24,7 @@ import {
   GCS_PREFIX,
   commercialGeneratedGcs,
 } from '../agent-sandbox/commercialGeneratedGcs.js'
+import { coldObjectKey } from '../crypto/coldVolumeEnvelope.js'
 import { makeInternalArtifactBlobsHandler } from '../http/internalArtifactBlobs.js'
 
 const bucket = 'oc-commercial-test-only'
@@ -74,8 +75,8 @@ function fixture() {
       calls.push({ url, role, method: String(init?.method) })
       if (role === 'writer') {
         stored = Buffer.from(init?.body as Uint8Array)
-        const digest = sha(stored)
-        const name = `${GCS_PREFIX}/${digest.slice(0, 2)}/${digest}`
+        const objKey = coldObjectKey(ctx, key)
+        const name = `${GCS_PREFIX}/${objKey.slice(0, 2)}/${objKey}`
         assert.equal(url.pathname, `/upload/storage/v1/b/${bucket}/o`)
         assert.equal(url.searchParams.get('name'), name)
         assert.equal(url.searchParams.get('ifGenerationMatch'), '0')
@@ -84,11 +85,11 @@ function fixture() {
         assert.ok(!stored.includes(plain))
         return Response.json({ bucket, name, generation, size: String(stored.length) })
       }
-      const digest = sha(stored)
+      const objKey = coldObjectKey(ctx, key)
       assert.equal(
         url.pathname,
         `/storage/v1/b/${bucket}/o/${encodeURIComponent(
-          `${GCS_PREFIX}/${digest.slice(0, 2)}/${digest}`,
+          `${GCS_PREFIX}/${objKey.slice(0, 2)}/${objKey}`,
         )}`,
       )
       assert.equal(url.searchParams.get('alt'), 'media')

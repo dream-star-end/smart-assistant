@@ -235,7 +235,7 @@ export function createPgFlowStore(pool: Pool): FlowStore {
                 error_code = 'FLOW_MASTER_RESTARTED',
                 finished_at = NOW()
           WHERE status IN ('queued', 'dispatched', 'running')
-            AND queued_at < NOW() - ($1::int * INTERVAL '1 second')
+            AND COALESCE(started_at, queued_at) < NOW() - ($1::int * INTERVAL '1 second')
             AND NOT (id = ANY($2::text[]))`,
         [graceSec, ownIds],
       )

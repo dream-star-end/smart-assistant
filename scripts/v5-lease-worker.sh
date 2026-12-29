@@ -213,6 +213,8 @@ _pr_poll_backoff_sec() { # <attempts> -> seconds (30*2^min(n,4), cap 300)
 }
 
 resolve_pr_leases() {
+  local due_hint="${1:-}"
+  [[ "$due_hint" != 0 ]] || return 0
   local rows max_prs max_rows max_merges budget_sec start_epoch
   max_prs="${OC_V5_LEASE_PR_MAX_PER_TICK:-$LEASE_PR_MAX_PER_TICK}"
   max_rows="${OC_V5_LEASE_PR_MAX_ROWS_PER_TICK:-$LEASE_PR_MAX_ROWS_PER_TICK}"
@@ -1409,16 +1411,19 @@ SQL
 }
 
 dispatch_train() {
-  lease_release_policy_held && { wlog "unresolved release policy blocks dispatch"; return 0; }
-  if declare -F worker_governor_blocks_dispatch >/dev/null 2>&1 && worker_governor_blocks_dispatch; then
-    return 0
-  fi
   local pending open tip miss id now logf TRAIN_LANE TRAIN_LANE_REASON TRAIN_BASE_SHA
   pending="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")"
   if [[ ! "$pending" -gt 0 ]]; then
     if [[ "${DRY:-1}" == 0 && "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
-      source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" 2>/dev/null && selfhost_clear_plan_turn || true
+      local _slots="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
+      if [[ -e "$_slots/plan.turn" || -L "$_slots/plan.turn" ]]; then
+        source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" 2>/dev/null && selfhost_clear_plan_turn || true
+      fi
     fi
+    return 0
+  fi
+  lease_release_policy_held && { wlog "unresolved release policy blocks dispatch"; return 0; }
+  if declare -F worker_governor_blocks_dispatch >/dev/null 2>&1 && worker_governor_blocks_dispatch; then
     return 0
   fi
   open="$(lease_sql "SELECT id FROM train WHERE resource='$RESOURCE' AND status NOT IN ('committed','failed') LIMIT 1;")"
@@ -2091,39 +2096,183 @@ flush_task_spool() {
   return 0
 }
 
+# OCV5-1729: 单次只读 SQLite 快照聚合本 tick 各阶段待办计数，空闲时短路重型子进程与 PG/Git/GitHub 查询。
+# 注意：SQLite 在编译期解析全部表名，可选表 release_incident_v1 必须先独立探测存在性再拼接 SQL。
+worker_tick_counts() {
+  local inc_expr="0"
+  if [[ "$(lease_sql "SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_incident_v1' LIMIT 1;" 2>/dev/null || true)" == 1 ]]; then
+    inc_expr="(SELECT COUNT(*) FROM release_incident_v1 WHERE closed IS NULL)"
+  fi
+  lease_sql "SELECT
+    (SELECT COUNT(*) FROM train WHERE resource='$RESOURCE' AND status NOT IN ('committed','failed'))
+    ||'|'||(SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered')
+    ||'|'||(SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='granted')
+    ||'|'||(SELECT COUNT(*) FROM pr_lease WHERE resource='$RESOURCE' AND status='waiting' AND mode='ride'
+              AND (next_poll_at IS NULL OR next_poll_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now')))
+    ||'|'||(SELECT COUNT(*) FROM pr_lease WHERE resource='$RESOURCE' AND status='waiting' AND mode='ride'
+              AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-${LEASE_RIDE_ALERT_SECONDS} seconds')
+              AND (last_alert_at IS NULL OR last_alert_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-${LEASE_RIDE_ALERT_SECONDS} seconds')))
+    ||'|'||(SELECT COUNT(*) FROM outbox WHERE status='pending'
+              AND (next_attempt_at IS NULL OR next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now')))
+    ||'|'||(SELECT COUNT(*) FROM outbox WHERE status='pending' AND kind='alert')
+    ||'|'||(SELECT COUNT(*) FROM outbox WHERE status='pending' AND kind='failed' AND target_kind='session')
+    ||'|'||(SELECT COUNT(*) FROM train t WHERE t.resource='$RESOURCE' AND t.status='failed' AND t.finished_at IS NOT NULL
+              AND t.seq > COALESCE((SELECT MAX(seq) FROM train WHERE resource='$RESOURCE' AND status='committed'),0)
+              AND NOT EXISTS (SELECT 1 FROM event WHERE subject_id=t.id AND event='train-failed-notified'))
+    ||'|'||$inc_expr;"
+}
+
+_WORKER_EVIDENCE_STAMP_KEY=""
+worker_evidence_needs_refresh() { # <open_trains>
+  local open_trains="${1:-0}" stamp="${WORKER_LOCK}.evidence-stamp" row tables_ready
+  _WORKER_EVIDENCE_STAMP_KEY=""
+  tables_ready="$(lease_sql "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('release_proof_v1','release_coverage_v1');" 2>/dev/null || echo 0)"
+  [[ "$tables_ready" == 2 ]] || return 0
+  # v5_lease_evidence.py read_proof() returns None immediately when any train is open or survivor != phase=committed.
+  (( open_trains == 0 )) || return 1
+  if [[ ! -L "$LEASE_LIVE_LINK" || -L "$LEASE_SURVIVOR_COMMITTED" || ! -f "$LEASE_SURVIVOR_COMMITTED" ||
+        -L "$LEASE_SURVIVOR_STATE" || ! -f "$LEASE_SURVIVOR_STATE" ]]; then
+    return 1
+  fi
+  grep -qx 'phase=committed' "$LEASE_SURVIVOR_STATE" 2>/dev/null || return 1
+  row="$(lease_sql "SELECT COALESCE((
+      SELECT p.version||'|'||p.train_id||'|'||p.sha||'|'||p.artifact||'|'||
+        COALESCE((SELECT t.id||':'||t.target_sha||':'||COALESCE(t.rel_path,'')
+                  FROM train t WHERE t.resource='$RESOURCE' AND t.status='committed' AND t.finished_at IS NOT NULL
+                  ORDER BY t.seq DESC LIMIT 1),'')||'|'||
+        (SELECT COUNT(*) FROM lease l WHERE l.resource='$RESOURCE' AND l.mode='ride' AND l.status='failed'
+           AND length(l.want_sha)=40
+           AND NOT EXISTS(SELECT 1 FROM release_coverage_v1 c WHERE c.lease_id=l.id))
+      FROM release_proof_v1 p ORDER BY p.version DESC LIMIT 1
+    ), 'empty');" 2>/dev/null || echo 'err')"
+  [[ "$row" != empty && "$row" != err ]] || return 0
+  ! lease_release_policy_held || return 1
+  local live_rel p_ver p_tid p_sha p_art latest_tr untracked
+  live_rel="$(readlink -f -- "$LEASE_LIVE_LINK" 2>/dev/null || true)"
+  [[ -n "$live_rel" && -f "$live_rel/.complete" && ! -L "$live_rel/.complete" ]] || return 1
+  IFS='|' read -r p_ver p_tid p_sha p_art latest_tr untracked <<<"$row"
+  [[ "$untracked" == 0 && "$latest_tr" == "${p_tid}:${p_sha}:${live_rel}" ]] || return 0
+  local complete_pair survivor_mtime now_ep s_key s_ep reverify_sec
+  complete_pair="$(jq -r '"\(.sourceCommit // "")|\(.artifactSha256 // "")"' "$live_rel/.complete" 2>/dev/null || true)"
+  [[ "$complete_pair" == "${p_sha}|${p_art}" ]] || return 0
+  survivor_mtime="$(stat -c '%Y' -- "$LEASE_SURVIVOR_COMMITTED" 2>/dev/null || echo 0)"
+  _WORKER_EVIDENCE_STAMP_KEY="${p_ver}:${p_tid}:${p_sha}:${p_art}:${survivor_mtime}"
+  reverify_sec="${OC_V5_LEASE_EVIDENCE_REVERIFY_SEC:-300}"
+  [[ "$reverify_sec" =~ ^[0-9]+$ ]] || reverify_sec=300
+  if (( reverify_sec > 0 )) && [[ -f "$stamp" && ! -L "$stamp" ]]; then
+    IFS='|' read -r s_key s_ep <"$stamp" 2>/dev/null || { s_key=""; s_ep=0; }
+    now_ep="$(date -u +%s)"
+    if [[ "$s_key" == "$_WORKER_EVIDENCE_STAMP_KEY" && "$s_ep" =~ ^[0-9]+$ ]] &&
+       (( now_ep >= s_ep && now_ep - s_ep < reverify_sec )); then
+      return 1
+    fi
+  fi
+  return 0
+}
+
+worker_evidence_record_stamp() {
+  [[ -n "${_WORKER_EVIDENCE_STAMP_KEY:-}" ]] || return 0
+  local stamp="${WORKER_LOCK}.evidence-stamp"
+  printf '%s|%s\n' "$_WORKER_EVIDENCE_STAMP_KEY" "$(date -u +%s)" >"${stamp}.tmp.$$" 2>/dev/null &&
+    mv -f -- "${stamp}.tmp.$$" "$stamp" 2>/dev/null || rm -f -- "${stamp}.tmp.$$" 2>/dev/null || true
+}
+
 main() {
   lease_need_tool sqlite3; lease_need_tool git; lease_need_tool jq; lease_need_tool flock
   acquire_singleton
   lease_init_db
-  reconcile_trains
+
+  local snap="" cnt_open_trains=1 cnt_reg=1 cnt_granted=1 cnt_due_pr=1 cnt_pr_alert=1 cnt_due_outbox=1 cnt_alerts=1 cnt_pend_fail=1 cnt_unnotified_tr=1 cnt_incidents=1
+  refresh_tick_counts() {
+    cnt_open_trains=1 cnt_reg=1 cnt_granted=1 cnt_due_pr=1 cnt_pr_alert=1 cnt_due_outbox=1 cnt_alerts=1 cnt_pend_fail=1 cnt_unnotified_tr=1 cnt_incidents=1
+    if snap="$(worker_tick_counts 2>/dev/null)" && [[ "$snap" =~ ^[0-9]+(\|[0-9]+){9}$ ]]; then
+      IFS='|' read -r cnt_open_trains cnt_reg cnt_granted cnt_due_pr cnt_pr_alert cnt_due_outbox cnt_alerts cnt_pend_fail cnt_unnotified_tr cnt_incidents <<<"$snap"
+    else
+      cnt_open_trains="$(lease_sql "SELECT COUNT(*) FROM train WHERE resource='$RESOURCE' AND status NOT IN ('committed','failed');" 2>/dev/null || echo 0)"
+      [[ "$cnt_open_trains" =~ ^[0-9]+$ ]] || cnt_open_trains=0
+    fi
+  }
+  refresh_tick_counts
+
+  local mutated_early=0
+  if (( cnt_open_trains > 0 )); then
+    reconcile_trains
+    mutated_early=1
+  fi
   # 未决恢复只挡同资源发车；结算、投递和 PR 查账照常。
-  autorecover_tick || wlog "autorecover tick 异常(下 tick 重试)"
+  if (( cnt_open_trains > 0 || cnt_incidents > 0 )) ||
+     [[ -e "$AR_MANUAL_RECOVERY" || -L "$AR_MANUAL_RECOVERY" || -e "$AR_DISARM" || -L "$AR_DISARM" || -f "$AR_INCIDENT" ]]; then
+    autorecover_tick || wlog "autorecover tick 异常(下 tick 重试)"
+    mutated_early=1
+  else
+    AR_BLOCK_DISPATCH=0
+  fi
   # The PR resolver can spend its full network budget on unrelated PRs.
   # Settle before it, with exactly the same survivor/policy checks and CAS.
   local -a early_ids=()
   local _outbox_tick_scoped=1
   local _outbox_session_injected=0
   local _outbox_last_session_injected_ms=0
-  if [[ "$(lease_sql "SELECT 1 FROM lease WHERE resource='$RESOURCE' AND status='registered' LIMIT 1;")" == 1 ]]; then
+  local settled_once=0
+  if (( mutated_early )); then
+    refresh_tick_counts
+  fi
+  if (( cnt_reg > 0 )); then
     settle_rides
+    settled_once=1
   fi
   # Do not gate failure delivery on a network check, capacity, policy, or today's tip.
-  notify_train_failures
-  deliver_outbox ready-session
-  report_pending_failures || wlog "failed callback ticket notice deferred"
-  resolve_pr_leases || wlog "resolve_pr_leases 异常(下 tick 重试)"
-  expire_and_alert
-  settle_rides
+  if (( cnt_unnotified_tr > 0 )); then
+    notify_train_failures
+  fi
+  if (( cnt_due_outbox > 0 || settled_once || cnt_unnotified_tr > 0 )); then
+    deliver_outbox ready-session
+  fi
+  local pend_fail_ran=0
+  if (( cnt_pend_fail > 0 || cnt_unnotified_tr > 0 )); then
+    report_pending_failures || wlog "failed callback ticket notice deferred"
+    pend_fail_ran=1
+  fi
+  local pr_ran=0
+  if (( cnt_due_pr > 0 )); then
+    pr_ran=1
+  fi
+  resolve_pr_leases "$cnt_due_pr" || wlog "resolve_pr_leases 异常(下 tick 重试)"
+  if (( settled_once || cnt_unnotified_tr > 0 || pr_ran || pend_fail_ran )); then
+    refresh_tick_counts
+  fi
+  if (( cnt_granted > 0 || cnt_reg > 0 || cnt_pr_alert > 0 )); then
+    expire_and_alert
+  fi
+  if (( cnt_reg > 0 )); then
+    if (( !settled_once || pr_ran )); then
+      settle_rides
+    fi
+  elif (( cnt_alerts > 0 )); then
+    lease_expire_stale_pending_alerts "" 0
+  fi
   # Shadow projection only; no historic callback replay, no settlement writes.
   if [[ "$DRY" == 0 && "${OC_V5_LEASE_EVIDENCE:-on}" == on ]]; then
-    lease_evidence refresh || wlog "release evidence refresh deferred; original release path unchanged"
+    if worker_evidence_needs_refresh "$cnt_open_trains"; then
+      if lease_evidence refresh; then
+        worker_evidence_record_stamp
+      else
+        wlog "release evidence refresh deferred; original release path unchanged"
+      fi
+    fi
   fi
   if [[ "$AR_BLOCK_DISPATCH" == 0 ]]; then
-    worker_dispatch_generation
+    if (( cnt_reg > 0 || pr_ran )); then
+      worker_dispatch_generation
+    else
+      dispatch_train
+    fi
   else
     wlog "recovery pending: hold dispatch until reconciliation"
   fi
-  deliver_outbox remaining "${early_ids[@]}"
+  if (( cnt_due_outbox > 0 || cnt_alerts > 0 || cnt_pend_fail > 0 || pend_fail_ran || cnt_pr_alert > 0 || settled_once || cnt_unnotified_tr > 0 || pr_ran || cnt_granted > 0 || cnt_reg > 0 )); then
+    deliver_outbox remaining "${early_ids[@]}"
+  fi
   flush_task_spool
   prewarm_idle_tick || wlog "预热调度失败(不影响列车/投递)"
 }

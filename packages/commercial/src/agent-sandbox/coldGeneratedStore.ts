@@ -4,6 +4,7 @@ import { open } from 'node:fs/promises'
 import {
   COLD_SEAL_OVERHEAD,
   type ColdContext,
+  coldObjectKey,
   openColdObject,
   sealColdObject,
 } from '../crypto/coldVolumeEnvelope.js'
@@ -71,10 +72,11 @@ export async function readSealedGenerated(
     throw new Error('Invalid sealed file reference')
   const version = parseGcsVersion(ref)
   const sha = version?.sha ?? ref.slice(SEALED_GENERATED_PREFIX.length)
+  const objectKey = coldObjectKey(ctx, key)
   // A local fallback copy must never count as proof that the remote still exists.
   const payload = version
-    ? await store.readGcsGeneration?.(version, size + COLD_SEAL_OVERHEAD)
-    : await store.verifyTargetPhysicalObject?.(sha)
+    ? await store.readGcsGeneration?.(version, size + COLD_SEAL_OVERHEAD, { objectKey })
+    : await store.verifyTargetPhysicalObject?.(sha, { objectKey })
   if (!payload || payload.length !== size + COLD_SEAL_OVERHEAD || digest(payload) !== sha)
     throw new Error('Cold readback mismatch')
   const plain = openColdObject(payload, ctx, key)
@@ -88,6 +90,7 @@ export async function putSealedGenerated(
   bytes: Buffer,
   ctx: ColdContext,
   key: Buffer,
+  opts?: { onUploaded?: (ref: string) => Promise<void> | void },
 ): Promise<string> {
   if (
     (!store.verifyTargetPhysicalObject && !store.readGcsGeneration) ||
@@ -96,14 +99,16 @@ export async function putSealedGenerated(
     bytes.length > SEALED_MAX_BYTES
   )
     throw new Error('Invalid cold archive target')
+  const objectKey = coldObjectKey(ctx, key)
   const payload = sealColdObject(bytes, ctx, key)
   const sha = digest(payload)
-  const receipt = await store.storePhysicalObject(payload)
+  const receipt = await store.storePhysicalObject(payload, { objectKey })
   if (receipt.sha256 !== sha || receipt.sizeBytes !== payload.length)
     throw new Error('Cold write mismatch')
   const ref = store.readGcsGeneration ? receipt.storageUri : SEALED_GENERATED_PREFIX + sha
   if (store.readGcsGeneration && parseGcsVersion(ref)?.sha !== sha)
     throw new Error('Invalid GCS receipt')
+  await opts?.onUploaded?.(ref)
   await readSealedGenerated(store, ref, ctx, bytes.length, key)
   return ref
 }

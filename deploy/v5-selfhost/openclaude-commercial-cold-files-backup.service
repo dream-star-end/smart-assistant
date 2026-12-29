@@ -1,0 +1,19 @@
+[Unit]
+Description=Lossless cold copy of >60d commercial user files to 30 TiB Google Drive
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/oc-commercial-cold-files-backup.sh
+SuccessExitStatus=75
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=8h
+TimeoutStopSec=90s
+MemoryMax=512M
+MemorySwapMax=64M
+IOWeight=10
+CPUWeight=10
+LimitFSIZE=128M
+UMask=0077

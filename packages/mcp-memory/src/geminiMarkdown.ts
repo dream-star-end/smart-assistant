@@ -1,12 +1,12 @@
 import type Database from 'better-sqlite3'
 import {
-  canEmbedMemoryText, GEMINI_EMBEDDING_2_DIMENSIONS as DIM, type GeminiEmbeddingProvider, paths, parseMemoryFrontmatter, parseMemoryAceMeta,
+  canEmbedMemoryText, GEMINI_EMBEDDING_2_DIMENSIONS as DIM, type MemoryGeminiProvider, paths, parseMemoryFrontmatter, parseMemoryAceMeta,
 } from '@openclaude/storage'
 import { sha256Hex } from '@openclaude/kernel'
 import type { MarkdownChunk, MarkdownSourceDocument } from './markdownHybridIndex.js'
 
 export interface CloudMarkdownRead {
-  provider: GeminiEmbeddingProvider
+  provider: MemoryGeminiProvider
   current: (paths: Set<string>) => Promise<boolean>
 }
 
@@ -60,7 +60,8 @@ export async function geminiMarkdown(
   const priority = new Set(lexical)
   missing.sort((a,b) => Number(priority.has(b.chunkId)) - Number(priority.has(a.chunkId)))
   // One bounded page per request. Future reads advance without a sweep.
-  const page = missing.slice(0, Math.min(provider.maxBatchSize, 24))
+  const page = missing.slice(0, Math.min(provider.maxBatchSize, 64))
+  const incomplete = missing.length > page.length
   const pathsInPage = new Set(page.map(i => i.path))
   signal.throwIfAborted()
   if (!await current(pathsInPage)) return
@@ -79,12 +80,19 @@ export async function geminiMarkdown(
       for (const item of page) write.run(item.hash, Buffer.from(item.vector!.buffer), item.chunkId, scope)
     }).immediate()
   }
+  const coveredIds = new Set<string>()
   const rows: Array<{chunkId:string; vecScore:number}> = []
   for (const { chunkId, vector } of items) {
     if (!vector) continue
+    coveredIds.add(chunkId)
     let dot = 0
     for (let i = 0; i < DIM; i++) dot += q[i]! * vector[i]!
     if (Number.isFinite(dot) && dot >= 0.05) rows.push({chunkId, vecScore:dot})
   }
-  return { rows: rows.sort((a,b) => b.vecScore - a.vecScore).slice(0, limit), embedded: page.length }
+  return {
+    rows: rows.sort((a,b) => b.vecScore - a.vecScore).slice(0, limit),
+    embedded: page.length,
+    incomplete,
+    coveredIds,
+  }
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,7 +7,8 @@ import { afterEach, describe, it } from 'node:test'
 import type { Pool } from 'pg'
 
 import type { CommercialConfig } from '../../config.js'
-import { createFlowFromConfig } from '../assemble.js'
+import { createLeaderBundle } from '../../deploy/leaderBundle.js'
+import { FLOW_DEFAULT_ORPHAN_GRACE_SEC, createFlowFromConfig } from '../assemble.js'
 import type { FlowBilling, FlowSettleInput, FlowSettleResult } from '../billing.js'
 import { makeFlowBridgeHttpHandler } from '../bridgeHttp.js'
 import { FlowBridgeHub } from '../hub.js'
@@ -24,7 +25,13 @@ import {
   sha256Bytes,
   sha256Hex,
 } from '../protocol.js'
-import type { FlowJobFinish, FlowJobInsert, FlowJobRecord, FlowStore } from '../store.js'
+import {
+  type FlowJobFinish,
+  type FlowJobInsert,
+  type FlowJobRecord,
+  type FlowStore,
+  createPgFlowStore,
+} from '../store.js'
 
 const TINY_PNG = Buffer.from(
   '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f80f00000101000518d84e0000000049454e44ae426082',
@@ -318,7 +325,7 @@ describe('FlowBridgeHub + bridgeHttp end-to-end', () => {
       if (slot <= slots) await hub.configurePool(slot, true)
     }
     const poll = (sid = session.session_id) => hub.poll(sid, 0)
-    return { hub, store, billing, hello, session, poll }
+    return { hub, store, billing, hello, session, poll, stateRoot }
   }
 
   it('admits the 15s Omni quote only within both the wallet and site cap, and sends exactly 60', async () => {
@@ -883,5 +890,206 @@ describe('FlowBridgeHub + bridgeHttp end-to-end', () => {
     assert.equal(view?.upstream_error_code, null)
     assert.equal(view?.debited_credits, null)
     assert.equal(hub.poolView()?.members[0]?.status, 'active')
+  })
+
+  it('defers failOrphans to leaderBundle activation with >=900s default grace and COALESCE(started_at, queued_at)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'flow-leader-orphan-'))
+    dirs.push(dir)
+    const queries: Array<{ sql: string; params: unknown[] }> = []
+    const fakePool = {
+      query: async (sql: string, params: unknown[] = []) => {
+        queries.push({ sql, params })
+        return { rows: [], rowCount: 0 }
+      },
+    } as unknown as Pool
+
+    const leaderBundle = createLeaderBundle()
+    const assembled = await createFlowFromConfig(
+      {
+        OC_FLOW_BRIDGE_ENABLED: true,
+        OC_FLOW_STATE_ROOT: dir,
+        OC_FLOW_ALLOWED_UIDS: 'all',
+      } as unknown as CommercialConfig,
+      fakePool,
+      false,
+      leaderBundle,
+    )
+    assert.ok(assembled.hub)
+    hubs.push(assembled.hub)
+
+    // Standby warmup must NOT execute failOrphans against shared PG
+    assert.equal(
+      queries.some((q) => q.sql.includes("error_code = 'FLOW_MASTER_RESTARTED'")),
+      false,
+      'standby slot must not sweep orphans before leaderBundle activates',
+    )
+
+    // Leadership activation triggers failOrphans with >=900s grace and COALESCE(started_at, queued_at)
+    await leaderBundle.start()
+    await new Promise((r) => setTimeout(r, 20))
+    const sweep = queries.find((q) => q.sql.includes("error_code = 'FLOW_MASTER_RESTARTED'"))
+    assert.ok(sweep, 'leader activation must sweep orphans')
+    assert.match(sweep.sql, /COALESCE\(started_at,\s*queued_at\)/)
+    assert.ok(FLOW_DEFAULT_ORPHAN_GRACE_SEC >= 900)
+    assert.equal(sweep.params[0], FLOW_DEFAULT_ORPHAN_GRACE_SEC)
+    await leaderBundle.stopAndDrain(1_000)
+
+    // Direct store check confirms COALESCE(started_at, queued_at)
+    queries.length = 0
+    const pgStore = createPgFlowStore(fakePool)
+    await pgStore.failOrphans(900_000, ['fj_own'])
+    assert.equal(queries.length, 1)
+    assert.match(queries[0]!.sql, /COALESCE\(started_at,\s*queued_at\)/)
+    assert.equal(queries[0]!.params[0], 900)
+    assert.deepEqual(queries[0]!.params[1], ['fj_own'])
+  })
+
+  it('releases live job state, slot, and staged files if billing.settle throws FLOW_JOB_NOT_RUNNING', async () => {
+    const { hub, poll, session, billing } = await poolFixture(1)
+    const jobId = await hub.submit('1', null, gen('image'))
+    const wire = await poll()
+    assert.ok(wire)
+    const sha = sha256Hex(TINY_PNG)
+    await hub.putChunk(jobId, wire.job_nonce, session.session_id, 0, 0, TINY_PNG, sha)
+
+    billing.settle = async () => {
+      throw new Error('FLOW_JOB_NOT_RUNNING')
+    }
+
+    await assert.rejects(
+      () =>
+        hub.result(jobId, session.session_id, {
+          ok: true,
+          job_nonce: wire.job_nonce,
+          flow_credits: 0,
+          files: [{ idx: 0, chunks: 1, bytes: TINY_PNG.length, sha256: sha, mime: 'image/png' }],
+        }),
+      { message: 'FLOW_JOB_NOT_RUNNING' },
+    )
+
+    // Job transitioned out of running and slot 1 is immediately free for the next job
+    const view = await hub.view('1', jobId, 0)
+    assert.equal(view?.status, 'failed')
+    assert.equal(view?.error_code, 'FLOW_SETTLE_FAILED')
+    assert.equal(hub.poolView()?.members[0]?.busy, false)
+
+    const nextId = await hub.submit('1', null, gen('image'))
+    const nextWire = await poll()
+    assert.equal(nextWire?.job_id, nextId)
+  })
+
+  it('runs periodic orphan sweeps while leader and awaits in-flight sweep on step-down', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'flow-periodic-orphan-'))
+    dirs.push(dir)
+    const store = makeMemoryStore('periodic')
+    let sweepCalls = 0
+    let releaseSecondSweep: (() => void) | null = null
+    let secondSweepResolved = false
+    store.failOrphans = async () => {
+      sweepCalls++
+      if (sweepCalls === 2) {
+        await new Promise<void>((resolve) => {
+          releaseSecondSweep = () => {
+            secondSweepResolved = true
+            resolve()
+          }
+        })
+      }
+      return 0
+    }
+    const billing = makeFakeBilling(store, { '1': 500n })
+    const hub = new FlowBridgeHub({
+      stateRoot: dir,
+      store,
+      billing,
+      allowedUids: 'all',
+      concurrency: 1,
+      queueMax: 4,
+      queueWaitMs: 60_000,
+      userInflightMax: 2,
+      quotas: { imagePerHour: 0, imagePerDay: 0, videoPerHour: 0, videoPerDay: 0 },
+      orphanGraceMs: 900_000,
+    })
+    hubs.push(hub)
+    await hub.start({ skipOrphanSweep: true })
+    assert.equal(sweepCalls, 0)
+
+    const loop = hub.startOrphanSweepLoop(15)
+    // Wait until periodic second sweep is in flight
+    const deadline = Date.now() + 2_000
+    while (!releaseSecondSweep && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    assert.ok(releaseSecondSweep, 'periodic sweep must fire while leader holds lease')
+
+    let stopCompleted = false
+    const stopPromise = loop.stop().then(() => {
+      stopCompleted = true
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(stopCompleted, false, 'stop() must await in-flight orphan sweep before returning')
+    releaseSecondSweep!()
+    await stopPromise
+    assert.equal(secondSweepResolved, true)
+    assert.equal(stopCompleted, true)
+    const callsAfterStop = sweepCalls
+    await new Promise((r) => setTimeout(r, 40))
+    assert.equal(sweepCalls, callsAfterStop, 'no further sweeps after stop()')
+  })
+
+  it('preserves paid output files when billing.settle throws after commit or outcome is unknown', async () => {
+    // Case A: settle throws (e.g. post-COMMIT disconnect) but billing.outcome reports charged=true
+    const f1 = await poolFixture(1)
+    const job1 = await f1.hub.submit('1', null, gen('image'))
+    const wire1 = await f1.poll()
+    assert.ok(wire1)
+    const sha = sha256Hex(TINY_PNG)
+    await f1.hub.putChunk(job1, wire1.job_nonce, f1.session.session_id, 0, 0, TINY_PNG, sha)
+    f1.billing.settle = async () => {
+      throw new Error('post-commit socket reset')
+    }
+    f1.billing.outcome = async () => ({ charged: true, costCredits: 10n, debitedCredits: 10n })
+
+    await f1.hub.result(job1, f1.session.session_id, {
+      ok: true,
+      job_nonce: wire1.job_nonce,
+      flow_credits: 0,
+      files: [{ idx: 0, chunks: 1, bytes: TINY_PNG.length, sha256: sha, mime: 'image/png' }],
+    })
+    const view1 = await f1.hub.view('1', job1, 0)
+    assert.equal(view1?.status, 'succeeded')
+    assert.equal(view1?.debited_credits, 10)
+    const saved1 = await f1.hub.fileFor('1', job1, 0)
+    assert.ok(saved1, 'paid file must remain readable')
+    assert.ok((await readFile(saved1.path)).equals(TINY_PNG))
+
+    // Case B: settle throws and billing.outcome also fails (unknown DB state) -> files MUST NOT be deleted
+    const f2 = await poolFixture(1)
+    const job2 = await f2.hub.submit('1', null, gen('image'))
+    const wire2 = await f2.poll()
+    assert.ok(wire2)
+    await f2.hub.putChunk(job2, wire2.job_nonce, f2.session.session_id, 0, 0, TINY_PNG, sha)
+    f2.billing.settle = async () => {
+      throw new Error('db unreachable')
+    }
+    f2.billing.outcome = async () => {
+      throw new Error('db still unreachable')
+    }
+    await assert.rejects(
+      () =>
+        f2.hub.result(job2, f2.session.session_id, {
+          ok: true,
+          job_nonce: wire2.job_nonce,
+          flow_credits: 0,
+          files: [{ idx: 0, chunks: 1, bytes: TINY_PNG.length, sha256: sha, mime: 'image/png' }],
+        }),
+      { message: 'db unreachable' },
+    )
+    // Staged file on disk was preserved rather than unlinked
+    const jobDir2 = join(f2.stateRoot, 'files', job2)
+    const entries2 = await readdir(jobDir2)
+    assert.equal(entries2.length, 1)
+    assert.ok((await readFile(join(jobDir2, entries2[0]!))).equals(TINY_PNG))
+    assert.equal(f2.hub.poolView()?.members[0]?.busy, false)
   })
 })

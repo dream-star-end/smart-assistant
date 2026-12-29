@@ -11,8 +11,15 @@ import { createRetryableLazy } from "../ui/retryableLazy";
 import { SignedFileCard, useSignedSrc } from "./media";
 
 const DeliveryPreview = createRetryableLazy(() => import("./ChatDeliveryPreview"));
-type State = "loading" | "expired" | "error" | { files: ChatDelivery["files"]; until: number; sessionPath?: string };
+type State = "loading" | "expired" | "error" | { files: ChatDelivery["files"]; until: number; expiresInMs: number; sessionPath?: string };
 type Props = { auth: AuthSession; id: string; previewSheet?: boolean; onMinimize?: () => void; onDismiss?: () => void };
+
+function formatExpiryWindow(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "24 小时";
+  const hourMs = 60 * 60 * 1000;
+  if (ms >= hourMs) return `${Math.ceil(ms / hourMs)} 小时`;
+  return `${Math.max(1, Math.ceil(ms / 60_000))} 分钟`;
+}
 
 function DeliveryFile({ path, filename, slot }: ChatDelivery["files"][number] & { slot: SignedDownloadSlot }) {
   const { url, settled, retry } = useSignedSrc(path);
@@ -107,7 +114,7 @@ function useDelivery(auth: AuthSession, epoch: number, id: string, closed: boole
         return;
       }
       const sessionPath = data.sessionPath && /^\/s\/(?:im[0-9a-f]{28}|web-assistant-primary)$/.test(data.sessionPath) ? data.sessionPath : undefined;
-      setState({ files: data.files, until: Date.now() + data.expiresInMs, sessionPath });
+      setState({ files: data.files, until: Date.now() + data.expiresInMs, expiresInMs: data.expiresInMs, sessionPath });
       expiry = window.setTimeout(() => {
         if (current()) setExpired(true);
       }, data.expiresInMs);
@@ -260,7 +267,11 @@ function DeliveryList({ state, expired, transfers, close, retry, setPreview, set
       )}
       {typeof state === "object" && (
         <>
-          {!expired && <p className="mb-2 text-body text-muted">仅本人可查看。链接自发送起 15 分钟内有效。</p>}
+          {!expired && (
+            <p className="mb-2 text-body text-muted">
+              {`仅本人可查看。链接约 ${formatExpiryWindow(state.expiresInMs)}内有效。`}
+            </p>
+          )}
           {(expired || transfers.failed > 0 || state.files.some((file) => file.unavailable)) && (
             <div className="my-2 text-meta leading-relaxed text-muted">
               如需重新领取，请在原聊天中发送“重发附件”，或到从简网页会话查看。

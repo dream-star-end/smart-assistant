@@ -3,6 +3,7 @@ package com.clarvy.android.model;
 import java.util.Calendar;
 import java.util.GregorianCalendar;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 public final class HumanCopy {
 
@@ -18,15 +19,58 @@ public final class HumanCopy {
             "一", "二", "三", "四", "五", "六", "日"
     };
 
-    private static final String[] FORBIDDEN_ERROR_MARKERS = new String[] {
-            "http", "://", "<html", "<!doctype", "<body", "<script",
-            "exception", "error", "throwable", "stack", "trace", "java.", "android.",
-            "econn", "enet", "ehost", "err_", "ssl", "tls", "socket", "timeout",
-            "cron", "token", "cookie", "refresh", "agent", "healthz",
-            "openui", "json", "mcp", "websocket",
-            "401", "403", "404", "429", "500", "502", "503", "504",
-            "1006", "1008", "4503", "4504", "4505", "4506", "4507", "4508", "4509"
-    };
+    private static final int MAX_RAW_ERROR_INPUT_LEN = 2000;
+    private static final int MAX_DISPLAY_ERROR_LEN = 300;
+
+    // Case-sensitive UPPER_SNAKE_CASE machine error codes (e.g. MODEL_POOL_BUSY, ERR_TIMED_OUT).
+    private static final Pattern TECH_UPPER_SNAKE_CODE =
+            Pattern.compile("\\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\\b");
+
+    // Exception/Error class names, Java/Android/Harmony packages, and stack trace locations.
+    private static final Pattern TECH_EXCEPTION_OR_STACK = Pattern.compile(
+            "(?i)(?:\\b[a-z]+(?:error|exception|throwable)\\b"
+                    + "|\\b(?:java|javax|kotlin|android|androidx|dalvik|org\\.json|okhttp3|ohos)\\.[a-z0-9_.$]+"
+                    + "|(?:^|[\\r\\n])\\s*at\\s+[a-z0-9_.$<>]+\\s*\\([^)\\r\\n]*\\)"
+                    + "|\\bat\\s+[a-z0-9_.$<>]+\\s*\\([^)\\r\\n]*:\\d+(?::\\d+)?\\)"
+                    + "|\\btraceback\\s*\\(most recent call last\\)"
+                    + "|\\bstack\\s*trace\\b"
+                    + "|\\b\\w+\\.(?:[cm]?[jt]sx?|ets|java|kt|py|go|rs):\\d+(?::\\d+)?\\b)");
+
+    // Errno constants, signals, process diagnostics, and raw English failure phrases.
+    private static final Pattern TECH_ERRNO_AND_PHRASES = Pattern.compile(
+            "(?i)(?:\\bfatal:\\s|\\b(?:econn\\w+|etimedout|enotfound|eacces|epipe|enoent|eai_again|errno"
+                    + "|enospc|ehostunreach|enetunreach|oom|cuda|cudnn|sqlstate|gpu-[a-z0-9-]+"
+                    + "|sig(?:term|kill|abrt|segv|pipe)|exit=\\d+|sha=[a-f0-9]{7,}"
+                    + "|unexpected token|failed to fetch|fetch failed|load failed|network request failed"
+                    + "|internal server error|bad gateway|too many requests|service unavailable"
+                    + "|request failed|fail-closed|invalid (?:credentials|token|api key)"
+                    + "|sync failed|permission denied|unauthorized|connection refused|connection reset"
+                    + "|broken pipe|out of memory|unhandled rejection"
+                    + "|cannot (?:read|set) propert(?:y|ies)|(?:undefined|null) is not"
+                    + "|sql syntax|internal failure)\\b)");
+
+    // Explicit HTTP / WebSocket status diagnostics (never bare numbers or Chinese quantities like "返回 500 条").
+    private static final Pattern TECH_HTTP_OR_WS_CODE = Pattern.compile(
+            "(?i)(?:\\bhttp(?:/[\\d.]+)?\\s*[:：]?\\s*|(?:请求失败|状态码|返回|status)\\s*[:：=(（]?\\s*)[45]\\d\\d\\b"
+                    + "(?!\\d|\\s*(?:条|字|词|个|次|项|行|列|页|篇|张|份|件|位|名|人|天|小时|分钟|秒|毫秒|点|积分|元|块|折|倍|层|级|步|轮|批|组|套|款|种|类|[kmgt]?i?b\\b|%|％))"
+                    + "|\\bws[ _-]?(?:10\\d\\d|45\\d\\d)\\b");
+
+    // Raw URLs, internal filesystem paths, and loopback host:port endpoints.
+    private static final Pattern TECH_URL_OR_PATH = Pattern.compile(
+            "(?i)(?:https?|wss?|file)://\\S"
+                    + "|(?:^|[^a-z0-9])/(?:api|home|opt|var|usr|run|tmp|etc|root|workspace|mnt|srv|app|data|proc|system|sdcard)/"
+                    + "|[a-z]:\\\\"
+                    + "|\\b(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0):\\d+\\b");
+
+    // Raw HTML/JSON payloads, trace/request identifiers, and credentials/secrets.
+    private static final Pattern TECH_MARKUP_TRACE_SECRET = Pattern.compile(
+            "(?i)<(?:!doctype|/?[a-z][a-z0-9]*[\\s>/])"
+                    + "|\\{\\s*\"|\"\\s*:\\s*\"|\\[object Object\\]"
+                    + "|\\b(?:request|trace|session|dispatch|clientMessage)Id\\b"
+                    + "|[跟追]踪号|(?:错误码|请求编号|请求\\s*ID)\\s*[:：]"
+                    + "|\\b(?:bearer\\s+\\S|sk-[a-z0-9_-]{8,}|eyJ[\\w-]+\\.[\\w-]+\\."
+                    + "|(?:token|authorization|cookie|secret|password|api[ -]?key)\\s*[:=])"
+                    + "|(?:令牌|密钥|密码)\\s*[:：=]\\s*\\S");
 
     private HumanCopy() {
     }
@@ -68,6 +112,7 @@ public final class HumanCopy {
                 || "向你确认细节".equals(trimmed)
                 || "规划步骤".equals(trimmed)
                 || "协同处理".equals(trimmed)
+                || "操作电脑".equals(trimmed)
                 || "处理请求".equals(trimmed)) {
             return trimmed;
         }
@@ -163,32 +208,142 @@ public final class HumanCopy {
         return candidate;
     }
 
+    public static boolean isComputerTool(String toolName) {
+        if (toolName == null) {
+            return false;
+        }
+        String trimmed = toolName.trim();
+        if (trimmed.length() == 0) {
+            return false;
+        }
+        String unwrapped = stripMcpToolPrefix(trimmed);
+        String compact = normalizeToolCompact(unwrapped);
+        return "computer".equals(compact)
+                || "computeruse".equals(compact)
+                || "desktopcomputer".equals(compact);
+    }
+
+    public static String computerReasonHint(String computerReason) {
+        if (computerReason == null) {
+            return "";
+        }
+        String r = computerReason.trim().toLowerCase(Locale.US);
+        if ("computer-access".equals(r)) {
+            return "授权仅限本次对话。请先收起不想分享的内容。";
+        }
+        if ("computer-capture".equals(r)) {
+            return "当前窗口的画面会发送给本次对话的模型，可能包含私人信息。";
+        }
+        if ("computer-critical".equals(r)) {
+            return "此操作可能对外发送内容或造成不可撤销的更改，请先核对目标。";
+        }
+        if ("computer-risk".equals(r)) {
+            return "此操作会使用电脑的鼠标或键盘，请先核对目标。";
+        }
+        return "";
+    }
+
+    public static boolean isValidComputerSummary(String summary) {
+        if (summary == null) {
+            return false;
+        }
+        String trimmed = summary.trim();
+        if (trimmed.length() == 0 || trimmed.length() > 200) {
+            return false;
+        }
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            return false;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < 0x20 || c == 0x7f || c == '\u2028' || c == '\u2029') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static String permissionSummary(String toolName, String rawSummaryOrPreview) {
+        return permissionSummary(toolName, rawSummaryOrPreview, "", false);
+    }
+
+    public static String permissionSummary(String toolName, String rawSummaryOrPreview,
+                                           String computerReason, boolean approvalInvalid) {
+        String preview = rawSummaryOrPreview != null ? rawSummaryOrPreview.trim() : "";
+        if (isComputerTool(toolName)) {
+            if (approvalInvalid) {
+                return "操作详情不完整，请拒绝后重新发起。";
+            }
+            String reason = computerReason != null ? computerReason.trim() : "";
+            if (reason.length() > 0) {
+                String hint = computerReasonHint(reason);
+                if (hint.length() == 0 || !isValidComputerSummary(preview)) {
+                    return "操作详情不完整，请拒绝后重新发起。";
+                }
+                return preview + "\n" + hint;
+            }
+            if (isValidComputerSummary(preview) && containsCjkChar(preview)) {
+                return preview;
+            }
+            if (preview.length() == 0) {
+                return "助手请求执行「操作电脑」操作，请先核对目标窗口内容。";
+            }
+            return "操作详情不完整，请拒绝后重新发起。";
+        }
+
+        String actionName = toolLabel(toolName);
+        if (preview.length() > 0 && preview.length() <= 200
+                && !preview.startsWith("{") && !preview.startsWith("[")
+                && !preview.contains("\":") && !preview.contains("{\n") && !preview.contains("\\n")
+                && !preview.contains("sudo ") && !preview.contains("rm ") && !preview.contains("--")
+                && containsCjkChar(preview) && !isTechnicalErrorText(preview)) {
+            return preview;
+        }
+        return "助手请求执行「" + actionName + "」操作，确认后将继续为你处理。";
+    }
+
     private static String stripMcpToolPrefix(String raw) {
-        String lower = raw.toLowerCase(Locale.US);
+        String s = raw;
+        String lower = s.toLowerCase(Locale.US);
+        if (lower.startsWith("default_api:")) {
+            s = s.substring("default_api:".length());
+            lower = s.toLowerCase(Locale.US);
+        }
+        if (lower.startsWith("ocbridge:")) {
+            s = s.substring("ocbridge:".length());
+            lower = s.toLowerCase(Locale.US);
+        }
         int idx = 0;
         while (lower.startsWith("mcp__", idx)) {
-            int afterServer = raw.indexOf("__", idx + 5);
-            if (afterServer > idx + 5 && afterServer + 2 < raw.length()) {
+            int afterServer = s.indexOf("__", idx + 5);
+            if (afterServer > idx + 5 && afterServer + 2 < s.length()) {
                 idx = afterServer + 2;
             } else {
                 break;
             }
         }
-        if (idx > 0 && idx < raw.length()) {
-            return raw.substring(idx);
+        if (idx > 0 && idx < s.length()) {
+            return s.substring(idx);
         }
         if (lower.startsWith("mcp_ocbridge_")) {
-            String rest = raw.substring("mcp_ocbridge_".length());
+            String rest = s.substring("mcp_ocbridge_".length());
             if (rest.toLowerCase(Locale.US).startsWith("mcp__")) {
                 return stripMcpToolPrefix(rest);
             }
             return rest;
         }
-        return raw;
+        if (lower.startsWith("ocbridge__")) {
+            return s.substring("ocbridge__".length());
+        }
+        return s;
     }
 
     private static String mapCompactToolName(String compact) {
         switch (compact) {
+            case "computer":
+            case "computeruse":
+            case "desktopcomputer":
+                return "操作电脑";
             case "bashtool":
             case "bash":
             case "ocbash":
@@ -657,6 +812,7 @@ public final class HumanCopy {
     public static String friendlyError(int statusCode, String code, String rawMessage) {
         String c = (code != null && code.length() > 0) ? code.trim().toUpperCase(Locale.US) : "";
         String m = (rawMessage != null && rawMessage.length() > 0) ? rawMessage.trim() : "";
+        String cleaned = sanitizeUserChineseError(m);
 
         if (c.length() > 0) {
             if ("EMPTY_TOKEN".equals(c)) {
@@ -675,27 +831,23 @@ public final class HumanCopy {
                 return "模型服务认证未通过，请重新验证服务账号或联系管理员。";
             }
             if ("INVALID_CREDENTIALS".equals(c) || "WRONG_PASSWORD".equals(c) || "BAD_CREDENTIALS".equals(c)) {
-                return "邮箱或密码有误，请检查后重试";
+                return cleaned.length() > 0 ? cleaned : "邮箱或密码有误，请检查后重试";
             }
             if ("USER_NOT_FOUND".equals(c) || "ACCOUNT_NOT_FOUND".equals(c)) {
-                return "未找到该账号，请检查输入是否正确";
+                return cleaned.length() > 0 ? cleaned : "未找到该账号，请检查输入是否正确";
             }
             if ("INVALID_REFRESH".equals(c) || "TOKEN_EXPIRED".equals(c) || "AUTH_EXPIRED".equals(c)
                     || "UNAUTHORIZED".equals(c)) {
                 return "登录状态已过期，请重新登录";
             }
-            if ("TOO_MANY_REQUESTS".equals(c) || c.contains("RATE_LIMIT")) {
-                return "操作太频繁了，请稍等片刻再试";
-            }
-            if ("INSUFFICIENT_CREDITS".equals(c) || "WS_4506".equals(c) || c.contains("QUOTA") || c.contains("BILLING")) {
-                return "当前额度不足，请充值后继续";
-            }
             if ("WS_4505".equals(c) || "TOO_MANY_CONNECTIONS".equals(c)) {
                 return "当前账号在线设备过多，稍后自动重连";
             }
-            if ("WS_4507".equals(c) || "MODEL_LOCKED".equals(c) || "MODEL_NOT_ALLOWED".equals(c)
-                    || "POLICY_DENIED".equals(c) || "FORBIDDEN".equals(c)) {
-                return "当前账号暂不支持此功能或模型";
+            if ("WS_4506".equals(c)) {
+                return cleaned.length() > 0 ? cleaned : "当前额度不足，请充值后继续";
+            }
+            if ("WS_4507".equals(c)) {
+                return cleaned.length() > 0 ? cleaned : "当前账号暂不支持此功能或模型";
             }
             if ("WS_4503".equals(c) || "COLD_START".equals(c)) {
                 return "正在为你准备助手，请稍候…";
@@ -705,6 +857,16 @@ public final class HumanCopy {
             }
             if (c.contains("TURNSTILE") || c.contains("CAPTCHA") || c.contains("CHALLENGE")) {
                 return "当前服务需要安全验证，请点按下方「网页安全登录」完成验证";
+            }
+            if ("TOO_MANY_REQUESTS".equals(c) || c.contains("RATE_LIMIT")) {
+                return cleaned.length() > 0 ? cleaned : "操作太频繁了，请稍等片刻再试";
+            }
+            if ("INSUFFICIENT_CREDITS".equals(c) || c.contains("QUOTA") || c.contains("BILLING")) {
+                return cleaned.length() > 0 ? cleaned : "当前额度不足，请充值后继续";
+            }
+            if ("MODEL_LOCKED".equals(c) || "MODEL_NOT_ALLOWED".equals(c)
+                    || "POLICY_DENIED".equals(c) || "FORBIDDEN".equals(c)) {
+                return cleaned.length() > 0 ? cleaned : "当前账号暂不支持此功能或模型";
             }
         }
 
@@ -716,26 +878,29 @@ public final class HumanCopy {
             if (mLower.contains("turnstile") || mLower.contains("captcha")) {
                 return "当前服务需要安全验证，请点按下方「网页安全登录」完成验证";
             }
-            if (mLower.contains("sslexception") || mLower.contains("sslhandshake") || mLower.contains("certpath")
-                    || mLower.contains("trust anchor") || mLower.contains("err_cert") || mLower.contains("certificate")) {
-                return "安全连接校验失败，请检查系统时间或网络环境";
-            }
-            if (mLower.contains("sockettimeout") || mLower.contains("timed out") || mLower.contains("timeout")
-                    || mLower.contains("err_timed_out")) {
-                return "请求超时，请稍后再试";
-            }
-            if (mLower.contains("unknownhost") || mLower.contains("unable to resolve host")
-                    || mLower.contains("connectexception") || mLower.contains("failed to connect")
-                    || mLower.contains("econnrefused") || mLower.contains("enetunreach")
-                    || mLower.contains("ehostunreach") || mLower.contains("no route to host")
-                    || mLower.contains("network is unreachable") || mLower.contains("err_internet_disconnected")
-                    || mLower.contains("err_name_not_resolved") || mLower.contains("err_connection_refused")) {
-                return "网络连接不可用，请检查网络后重试";
-            }
-            if (mLower.contains("eofexception") || mLower.contains("connection reset")
-                    || mLower.contains("broken pipe") || mLower.contains("socket closed")
-                    || mLower.contains("err_connection_reset") || mLower.contains("err_connection_closed")) {
-                return "网络连接中断，请稍后重试";
+            // Only apply English transport exception heuristics when m is not already clean Chinese copy.
+            if (cleaned.length() == 0) {
+                if (mLower.contains("sslexception") || mLower.contains("sslhandshake") || mLower.contains("certpath")
+                        || mLower.contains("trust anchor") || mLower.contains("err_cert") || mLower.contains("certificate")) {
+                    return "安全连接校验失败，请检查系统时间或网络环境";
+                }
+                if (mLower.contains("sockettimeout") || mLower.contains("timed out") || mLower.contains("timeout")
+                        || mLower.contains("err_timed_out")) {
+                    return "请求超时，请稍后再试";
+                }
+                if (mLower.contains("unknownhost") || mLower.contains("unable to resolve host")
+                        || mLower.contains("connectexception") || mLower.contains("failed to connect")
+                        || mLower.contains("econnrefused") || mLower.contains("enetunreach")
+                        || mLower.contains("ehostunreach") || mLower.contains("no route to host")
+                        || mLower.contains("network is unreachable") || mLower.contains("err_internet_disconnected")
+                        || mLower.contains("err_name_not_resolved") || mLower.contains("err_connection_refused")) {
+                    return "网络连接不可用，请检查网络后重试";
+                }
+                if (mLower.contains("eofexception") || mLower.contains("connection reset")
+                        || mLower.contains("broken pipe") || mLower.contains("socket closed")
+                        || mLower.contains("err_connection_reset") || mLower.contains("err_connection_closed")) {
+                    return "网络连接中断，请稍后重试";
+                }
             }
         }
 
@@ -749,17 +914,27 @@ public final class HumanCopy {
             return "当前账号在线设备过多，稍后自动重连";
         }
         if (statusCode == 4506) {
-            return "当前额度不足，请充值后继续";
+            return cleaned.length() > 0 ? cleaned : "当前额度不足，请充值后继续";
         }
         if (statusCode == 4507) {
-            return "当前账号暂不支持此功能或模型";
+            return cleaned.length() > 0 ? cleaned : "当前账号暂不支持此功能或模型";
         }
         if (statusCode == 401) {
-            if (cleanError(m) && (m.contains("密码") || m.contains("账号") || m.contains("邮箱"))) {
-                return m;
+            if (cleaned.length() > 0 && (m.contains("密码") || m.contains("账号")
+                    || m.contains("邮箱") || m.contains("验证码"))) {
+                return cleaned;
             }
             return "登录状态已过期，请重新登录";
         }
+        if (statusCode >= 500 && statusCode < 600) {
+            return "服务正在短暂调整，请稍后重试";
+        }
+
+        // Preserve explicit Chinese business reasons before HTTP 403/404/408/413/429 fallback copy.
+        if (cleaned.length() > 0) {
+            return cleaned;
+        }
+
         if (statusCode == 403) {
             return "当前账号暂不支持此功能或模型";
         }
@@ -774,13 +949,6 @@ public final class HumanCopy {
         }
         if (statusCode == 429) {
             return "操作太频繁了，请稍等片刻再试";
-        }
-        if (statusCode >= 500 && statusCode < 600) {
-            return "服务正在短暂调整，请稍后重试";
-        }
-
-        if (cleanError(m)) {
-            return m;
         }
 
         if (statusCode >= 400 && statusCode < 500) {
@@ -1064,10 +1232,79 @@ public final class HumanCopy {
 
     // --- Internal helpers ---
 
-    // Unlike tool names, mixed-language errors can carry machine codes, paths or request identifiers.
+    private static boolean containsCjkChar(String text) {
+        if (text == null) {
+            return false;
+        }
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char ch = text.charAt(i);
+            if (ch >= '\u4e00' && ch <= '\u9fff') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTechnicalErrorText(String text) {
+        if (text == null || text.length() == 0) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if ((ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') || ch == 0x7f) {
+                return true;
+            }
+        }
+        if (containsIpLikePattern(text)) {
+            return true;
+        }
+        return TECH_UPPER_SNAKE_CODE.matcher(text).find()
+                || TECH_EXCEPTION_OR_STACK.matcher(text).find()
+                || TECH_ERRNO_AND_PHRASES.matcher(text).find()
+                || TECH_HTTP_OR_WS_CODE.matcher(text).find()
+                || TECH_URL_OR_PATH.matcher(text).find()
+                || TECH_MARKUP_TRACE_SECRET.matcher(text).find();
+    }
+
+    private static String sanitizeUserChineseError(String text) {
+        if (text == null) {
+            return "";
+        }
+        String trimmed = text.trim();
+        int len = trimmed.length();
+        if (len == 0 || len > MAX_RAW_ERROR_INPUT_LEN) {
+            return "";
+        }
+        if (!containsCjkChar(trimmed) || isTechnicalErrorText(trimmed)) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(Math.min(len, MAX_DISPLAY_ERROR_LEN + 4));
+        boolean prevSpace = false;
+        for (int i = 0; i < len; i++) {
+            char ch = trimmed.charAt(i);
+            if (ch == '\r' || ch == '\n' || ch == '\t') {
+                if (!prevSpace && sb.length() > 0) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+            } else {
+                sb.append(ch);
+                prevSpace = (ch == ' ');
+            }
+        }
+        String normalized = sb.toString().trim();
+        if (normalized.length() == 0) {
+            return "";
+        }
+        if (normalized.length() > MAX_DISPLAY_ERROR_LEN) {
+            return normalized.substring(0, MAX_DISPLAY_ERROR_LEN) + "…";
+        }
+        return normalized;
+    }
+
     private static boolean cleanError(String text) {
-        if (!isCleanFriendlyChinese(text)) return false;
-        return !text.matches("(?is).*(?:[_/\\\\{}<>\\r\\n]|追踪号|请求编号|请求ID|bearer |authorization|api[- ]?key\\s*[:=]|sk-|[a-z0-9-]{16,}|[a-z]{3,}\\s+[a-z]{3,}|[a-z]{9,}).*");
+        return sanitizeUserChineseError(text).length() > 0;
     }
 
     private static boolean isCleanFriendlyChinese(String text) {
@@ -1079,36 +1316,10 @@ public final class HumanCopy {
         if (len == 0 || len > 120) {
             return false;
         }
-        boolean hasCjk = false;
-        boolean hasAsciiMarkerChar = false;
-        for (int i = 0; i < len; i++) {
-            char ch = trimmed.charAt(i);
-            if (ch >= '\u4e00' && ch <= '\u9fff') {
-                hasCjk = true;
-            } else if ((ch >= 'A' && ch <= 'Z')
-                    || (ch >= 'a' && ch <= 'z')
-                    || (ch >= '0' && ch <= '9')
-                    || ch == '<' || ch == ':') {
-                hasAsciiMarkerChar = true;
-            }
-        }
-        if (!hasCjk) {
+        if (trimmed.indexOf('\n') >= 0 || trimmed.indexOf('\r') >= 0) {
             return false;
         }
-        if (!hasAsciiMarkerChar) {
-            return true;
-        }
-        if (containsIpLikePattern(trimmed)) {
-            return false;
-        }
-        String lower = trimmed.toLowerCase(Locale.US);
-        String[] forbidden = FORBIDDEN_ERROR_MARKERS;
-        for (int i = 0; i < forbidden.length; i++) {
-            if (lower.contains(forbidden[i])) {
-                return false;
-            }
-        }
-        return true;
+        return containsCjkChar(trimmed) && !isTechnicalErrorText(trimmed);
     }
 
     private static boolean containsIpLikePattern(String text) {

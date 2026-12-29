@@ -203,6 +203,17 @@ test('recall uses only final text, strips prediction/UI/private paths, deduplica
   assert.deepEqual(await failed.read(target), { state: 'failed', url })
   const paths = Array.from({ length: 24 }, (_, i) => `${file}${i}.txt`)
   assert.deepEqual(cardFiles(card([paths[0]!, ...paths])), paths.slice(0, 21))
+  assert.deepEqual(
+    cardFiles(
+      card([
+        '/home/agent/.openclaude/generated/reports/2026/summary.pdf',
+        '/home/agent/.openclaude/generated/../secret.txt',
+        '/home/agent/.openclaude/generated/sub/.hidden.txt',
+        '/home/agent/.openclaude/generated/sub//bad.txt',
+      ]),
+    ),
+    ['/home/agent/.openclaude/generated/reports/2026/summary.pdf'],
+  )
 })
 
 test('materialized tape fallback requires complete, scoped, visible assistant anchor', async () => {

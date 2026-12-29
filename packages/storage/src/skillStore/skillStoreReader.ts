@@ -9,12 +9,14 @@ import {
   statSync,
 } from 'node:fs'
 import { lstat, open, opendir, readdir, readFile, realpath, stat } from 'node:fs/promises'
-import { extname, isAbsolute, join, resolve, sep } from 'node:path'
+import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { IdentityAssetsError } from '../identityCompatAssets.js'
 import { paths } from '../paths.js'
 import { currentCodingSuite } from './codingSuiteSnapshot.js'
 import { hashSkillTree } from '../projectSkillLedger.js'
 import {
+  compareSemver,
+  isValidVersion,
   normalizeSkillPriority,
   parseFrontmatter,
   trimIncompleteUtf8End,
@@ -54,6 +56,8 @@ export abstract class SkillStoreReader {
   protected readonly sharedRoot: string | null
   /** Absolute, realpath-resolved hub root (marketplace-installed skills, ro), or null. */
   private readonly hubRoot: string | null
+  /** Optional Codex native plugins root (~/.codex/plugins, ro; resolved lazily), or null. */
+  private readonly codexPluginsDir: string | null
   /** Absolute project overlay root, or null. */
   private readonly projectRoot: string | null
   /** name → relativePath → sha256 for project overlay (fail-closed when empty). */
@@ -154,6 +158,16 @@ export abstract class SkillStoreReader {
       this.hubRoot = resolved
     } else {
       this.hubRoot = null
+    }
+
+    // --- codex native plugins (ro; missing tolerated; resolved lazily on read) ---
+    if (opts.codexPluginsDir != null) {
+      if (!isAbsolute(opts.codexPluginsDir)) {
+        throw new Error(`codexPluginsDir must be an absolute path: ${opts.codexPluginsDir}`)
+      }
+      this.codexPluginsDir = resolve(opts.codexPluginsDir)
+    } else {
+      this.codexPluginsDir = null
     }
 
     this.aggregateLegacy = Boolean(opts.aggregateLegacy)
@@ -306,7 +320,64 @@ export abstract class SkillStoreReader {
     if (this.hubRoot) {
       push(await this.scanRoot(this.hubRoot, 'user', 'hub', false))
     }
+    for (const skillsRoot of await this.codexPluginSkillRoots()) {
+      push(await this.scanRoot(skillsRoot, 'user', 'codex-plugin', false))
+    }
     return result.sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  /**
+   * Read-only discovery of installed Codex native plugin skill directories under
+   * `~/.codex/plugins/cache/<market>/<plugin>/<version>/skills` and
+   * `~/.codex/plugins/<plugin>/skills`, respecting explicit `enabled = false`
+   * entries in sibling `~/.codex/config.toml`.
+   */
+  private async codexPluginSkillRoots(): Promise<string[]> {
+    if (!this.codexPluginsDir || !existsSync(this.codexPluginsDir)) return []
+    let realPluginsRoot: string
+    try {
+      realPluginsRoot = await realpath(this.codexPluginsDir)
+    } catch {
+      return []
+    }
+    const disabled = await readDisabledCodexPlugins(dirname(realPluginsRoot))
+    const roots: string[] = []
+    const addSkillsDir = async (candidate: string) => {
+      if (!existsSync(candidate)) return
+      try {
+        const st = await lstat(candidate)
+        if (!st.isDirectory()) return
+        const real = await realpath(candidate)
+        if (!real.startsWith(realPluginsRoot + sep)) return
+        roots.push(real)
+      } catch {
+        /* ignore unreadable plugin directory */
+      }
+    }
+
+    const cacheDir = join(realPluginsRoot, 'cache')
+    if (existsSync(cacheDir)) {
+      const markets = await readdirDirsSorted(cacheDir)
+      for (const market of markets) {
+        const marketDir = join(cacheDir, market)
+        const plugins = await readdirDirsSorted(marketDir)
+        for (const plugin of plugins) {
+          if (disabled.has(`${plugin}@${market}`) || disabled.has(plugin)) continue
+          const pluginDir = join(marketDir, plugin)
+          const versions = await readdirDirsSorted(pluginDir)
+          if (versions.length === 0) continue
+          const latest = pickLatestVersionDir(versions)
+          await addSkillsDir(join(pluginDir, latest, 'skills'))
+        }
+      }
+    }
+
+    const topDirs = await readdirDirsSorted(realPluginsRoot)
+    for (const name of topDirs) {
+      if (name === 'cache' || disabled.has(name)) continue
+      await addSkillsDir(join(realPluginsRoot, name, 'skills'))
+    }
+    return roots
   }
 
   private async scanRoot(
@@ -582,6 +653,11 @@ export abstract class SkillStoreReader {
     if (await this.scopedRootHas(this.hubRoot, name, 'hub')) {
       return this.viewFromRoot(name, subfile, this.hubRoot as string, 'user', 'hub', false)
     }
+    for (const skillsRoot of await this.codexPluginSkillRoots()) {
+      if (await this.rootHas(skillsRoot, name)) {
+        return this.viewFromRoot(name, subfile, skillsRoot, 'user', 'codex-plugin', false)
+      }
+    }
     return null
   }
 
@@ -629,6 +705,11 @@ export abstract class SkillStoreReader {
     }
     if (await this.scopedRootHas(this.hubRoot, name, 'hub')) {
       return readFromRoot(this.hubRoot as string)
+    }
+    for (const skillsRoot of await this.codexPluginSkillRoots()) {
+      if (await this.rootHas(skillsRoot, name)) {
+        return readFromRoot(skillsRoot)
+      }
     }
     return null
   }
@@ -723,6 +804,58 @@ function readdirSyncDirs(rootDir: string): string[] {
   } catch {
     return []
   }
+}
+
+async function readdirDirsSorted(dir: string): Promise<string[]> {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true })
+    return entries
+      .filter((e) => e.isDirectory() && !e.isSymbolicLink() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+function pickLatestVersionDir(versions: string[]): string {
+  const sorted = [...versions].sort((a, b) => {
+    const aSem = isValidVersion(a)
+    const bSem = isValidVersion(b)
+    if (aSem && bSem) return compareSemver(b, a)
+    if (aSem !== bSem) return aSem ? -1 : 1
+    return b.localeCompare(a)
+  })
+  return sorted[0]!
+}
+
+async function readDisabledCodexPlugins(codexHome: string): Promise<Set<string>> {
+  const disabled = new Set<string>()
+  const cfgPath = join(codexHome, 'config.toml')
+  if (!existsSync(cfgPath)) return disabled
+  let raw: string
+  try {
+    const st = await lstat(cfgPath)
+    if (!st.isFile() || st.size > 512 * 1024) return disabled
+    raw = await readFile(cfgPath, 'utf-8')
+  } catch {
+    return disabled
+  }
+  let currentPlugin: string | null = null
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const section = /^\[([^\]]+)\](?:\s*(?:#.*)?)$/.exec(trimmed)
+    if (section) {
+      const m = /^plugins\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_@.-]+))$/.exec(section[1]!.trim())
+      currentPlugin = m ? (m[1] ?? m[2] ?? m[3] ?? null) : null
+      continue
+    }
+    if (currentPlugin && /^enabled\s*=\s*false(?:\s*(?:#.*)?)$/.test(trimmed)) {
+      disabled.add(currentPlugin)
+    }
+  }
+  return disabled
 }
 
 function resolveExistingDir(dir: string, label: string): string {

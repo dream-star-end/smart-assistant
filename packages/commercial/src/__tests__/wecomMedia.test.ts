@@ -243,12 +243,17 @@ test('WeCom: a streamed group response and final media share the callback; chunk
       'aibot_upload_media_chunk',
       'aibot_upload_media_chunk',
       'aibot_upload_media_finish',
-      'aibot_respond_msg',
+      'aibot_send_msg',
     ],
   )
-  assert.equal(new Set(wire.slice(2, 6).map((f) => f.headers.req_id)).size, 4)
-  assert.deepEqual(wire[6]!.headers, callback.headers)
-  assert.deepEqual(wire[6]!.body, { msgtype: 'image', image: { media_id: 'media' } })
+  assert.equal(new Set(wire.slice(2, 7).map((f) => f.headers.req_id)).size, 5)
+  assert.notEqual(wire[6]!.headers.req_id, callback.headers.req_id)
+  assert.deepEqual(wire[6]!.body, {
+    chatid: 'room',
+    chat_type: 2,
+    msgtype: 'image',
+    image: { media_id: 'media' },
+  })
   receive({ ...callback, errcode: 0 })
   receive({ ...callback, cmd: 'aibot_event_callback', errcode: 0 })
   assert.equal(events.length, 1)
@@ -262,6 +267,94 @@ test('WeCom: a streamed group response and final media share the callback; chunk
   await assert.rejects(cancelled)
   await ack({ upload_id: 'no-more' })
   assert.equal(wire.length, 8)
+})
+
+test('WeCom: media timeout during open stream never locks subsequent media or final stream finish', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const events: Incoming[] = []
+  const signal = new AbortController().signal
+  const channel: Channel = {
+    bot: { id: 'robot', secret: 'secret', sender: 'owner' },
+    signal,
+    cursor: async () => {},
+    state: () => {},
+    notify: () => {},
+    deliver: async (event) => {
+      events.push(event)
+    },
+  }
+  type Frame = { cmd: string; headers: { req_id: string }; body: Record<string, unknown> }
+  const wire: Frame[] = []
+  const ws = {
+    readyState: 1,
+    send(raw: string) {
+      wire.push(JSON.parse(raw))
+    },
+  } as unknown as WebSocket
+  let handler!: ReturnType<Parameters<typeof stream>[3]>
+  await wecom(channel, async (_c, _url, _domain, create) => {
+    handler = create(() => {})
+    handler.open!(ws)
+  })
+  const receive = (frame: object) => handler.message(ws, Buffer.from(JSON.stringify(frame)))
+  const ack = async (body?: object, errcode = 0) => {
+    receive({ headers: wire.at(-1)!.headers, errcode, body })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+  await ack()
+  receive({
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'cb-stream' },
+    body: {
+      msgid: 'm1',
+      aibotid: 'robot',
+      from: { userid: 'owner' },
+      chattype: 'single',
+      msgtype: 'text',
+      text: { content: '生成两份报告' },
+    },
+  })
+  const ev = events[0]!
+  // 1. Open stream card (finish: false) on callback req_id
+  const openStream = ev.stream!('正在处理…', false)
+  assert.equal(wire.at(-1)!.cmd, 'aibot_respond_msg')
+  assert.equal(wire.at(-1)!.headers.req_id, 'cb-stream')
+  await ack()
+  await openStream
+
+  // 2. First attachment uploads and sends via aibot_send_msg, then times out after 5s
+  const small: OutboundMedia = {
+    kind: 'file',
+    filename: 'a.txt',
+    mimeType: 'text/plain',
+    content: Buffer.from('hello'),
+  }
+  const first = ev.sendMedia!(small, signal)
+  await ack({ upload_id: 'u1' })
+  await ack()
+  await ack({ media_id: 'm1', type: 'file' })
+  assert.equal(wire.at(-1)!.cmd, 'aibot_send_msg')
+  assert.notEqual(wire.at(-1)!.headers.req_id, 'cb-stream')
+  const firstRejected = assert.rejects(first, /timeout/)
+  t.mock.timers.tick(5000)
+  await firstRejected
+
+  // 3. Second attachment still succeeds with its own fresh req_id
+  const second = ev.sendMedia!({ ...small, filename: 'b.txt' }, signal)
+  await ack({ upload_id: 'u2' })
+  await ack()
+  await ack({ media_id: 'm2', type: 'file' })
+  assert.equal(wire.at(-1)!.cmd, 'aibot_send_msg')
+  assert.notEqual(wire.at(-1)!.headers.req_id, 'cb-stream')
+  await ack()
+  await second
+
+  // 4. Final stream card cleanly closes on the original callback req_id
+  const closeStream = ev.stream!('已完成两份报告', true)
+  assert.equal(wire.at(-1)!.cmd, 'aibot_respond_msg')
+  assert.equal(wire.at(-1)!.headers.req_id, 'cb-stream')
+  await ack()
+  await closeStream
 })
 
 test('WeCom: preserve files instead of mislabeling unsupported formats; enforce size and finish receipts', async () => {

@@ -31,6 +31,7 @@ import {
 } from './codexAppServerProtocol.js'
 import { allowsLocalUltraNativeMultiAgent, supportsLocalUltra } from './nativeAdmission.js'
 import { observeNativeDelegation } from './nativeDelegation.js'
+import { settleDanglingCodexToolUses } from './codexAppServerNotifications.js'
 import { managedProcessFor } from './codexManagedTurn.js'
 import { ultraTurnParams } from './codexManagedUltra.js'
 import { assertPersistentContext, persistentTurnParams, verifyPersistentCatalog } from './codexPersistentTurn.js'
@@ -76,6 +77,7 @@ export interface CodexTurnExecutionHost {
   retryBackoffProcGone: CodexAppServerRunner['retryBackoffProcGone']
   inflightItemHandlers: CodexAppServerRunner['inflightItemHandlers']
   emittedToolUseIds: CodexAppServerRunner['emittedToolUseIds']
+  emittedToolResultIds: CodexAppServerRunner['emittedToolResultIds']
   reasoningItemState: CodexAppServerRunner['reasoningItemState']
   nativeDelegation: CodexAppServerRunner['nativeDelegation']
   collabReceiverToSpawnId: CodexAppServerRunner['collabReceiverToSpawnId']
@@ -109,6 +111,7 @@ export interface CodexTurnExecutionHost {
   on: CodexAppServerRunner['on']
   off: CodexAppServerRunner['off']
   emit: CodexAppServerRunner['emit']
+  emitToolResult: CodexAppServerRunner['emitToolResult']
   shutdown: CodexAppServerRunner['shutdown']
   interrupt: CodexAppServerRunner['interrupt']
   ensureSpawned: CodexAppServerRunner['ensureSpawned']
@@ -357,7 +360,9 @@ export function resetAttemptState(this: CodexTurnExecutionHost): void {
   this.currentStructuredOutput = undefined
   this.currentPlanDraft = ''
   this.reasoningItemState.clear()
+  settleDanglingCodexToolUses(this)
   this.emittedToolUseIds.clear()
+  this.emittedToolResultIds.clear()
   this.inflightItemHandlers.clear()
   if (observeNativeDelegation() || supportsLocalUltra(this.opts.model)) {
     this.nativeDelegation = new CodexNativeDelegation()

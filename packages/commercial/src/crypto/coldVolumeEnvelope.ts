@@ -1,10 +1,11 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto'
 
 export type ColdContext = { uid: string; relPath: string; sha256: string }
 
 // Wire v1: OCV1 | nonce | ciphertext | tag. The context stays in the trusted
 // ledger, never in the object. Its digest identifies the plaintext revision.
 const VERSION = Buffer.from('OCV1', 'ascii')
+const OBJECT_KEY_DOMAIN = Buffer.from('OCV1-OBJKEY-v1\0', 'ascii')
 const NONCE_BYTES = 12
 const TAG_BYTES = 16
 const BODY_OFFSET = VERSION.length + NONCE_BYTES
@@ -24,6 +25,17 @@ function associatedData(ctx: ColdContext, key: Buffer): Buffer {
   }
   // A fixed-position JSON tuple preserves path boundaries and exact Unicode.
   return Buffer.concat([VERSION, Buffer.from(JSON.stringify([ctx.uid, ctx.relPath, ctx.sha256]))])
+}
+
+/**
+ * Derive a deterministic, keyed 64-hex logical object key via HMAC-SHA256(key, domain || AAD).
+ * Keeps uid, relPath, and plaintext sha256 confidential from remote storage while ensuring
+ * retries for the same unchanged revision map to one canonical object key instead of leaking
+ * duplicate orphan objects when sealColdObject uses a fresh random GCM nonce.
+ */
+export function coldObjectKey(ctx: ColdContext, key: Buffer): string {
+  const aad = associatedData(ctx, key)
+  return createHmac('sha256', key).update(OBJECT_KEY_DOMAIN).update(aad).digest('hex')
 }
 
 export function sealColdObject(bytes: Buffer, ctx: ColdContext, key: Buffer): Buffer {

@@ -1,5 +1,5 @@
 import { projectSearchSettings } from './settings/sessionPolicy.js'
-import { mcpEndpointProbeSettings, memoryMcpLaunchSettings, baselineSkillsEnv, codexMcpSettings, isEngineLocalTurnExempt, platformHome } from './gatewayRuntimeSettings.js'
+import { mcpEndpointProbeSettings, memoryMcpLaunchSettings, baselineSkillsEnv, codexMcpSettings, isEngineLocalTurnExempt, personalMemoryBridgeSettings, platformHome } from './gatewayRuntimeSettings.js'
 import { configuredDelegateMcpBudgetEnvironment } from './contracts/engineMcpBudget.js'
 import { systemHelpEnvironment } from './contracts/engineSystemHelp.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
@@ -533,6 +533,7 @@ export async function buildCodexLaunchOverrides(
       OPENCLAUDE_DELEGATION_DEPTH: String(ctx.delegationDepth ?? 0),
       OPENCLAUDE_ENGINE: 'codex',
       ...(isEngineLocalTurnExempt() ? { OPENCLAUDE_DOGFOOD_SKILL_SECTIONS: '1' } : {}),
+      ...personalMemoryBridgeSettings(),
       OPENCLAUDE_ADVISOR_READ_ONLY: ctx.readOnly ? '1' : '0',
       ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),
       ...baselineSkillsEnv(),

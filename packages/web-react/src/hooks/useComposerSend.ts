@@ -564,19 +564,18 @@ export function useComposerSend({
       }
       const downgradedSwarmToSolo = Boolean(sendCollab.swarmFallbackToSolo && !slashSwarm?.matched);
       if (downgradedSwarmToSolo) {
+        // 仅当轮按单人发送：不覆写已保存的会话模式，也不把 collabAsDefault 写成全局默认单人
+        // （对齐 ModelSelectorExtras.tsx 的“暂按单人发送，点上方「单人」才保存”文案承诺）。
         toast("当前模型暂不支持蜂群模式，本次已按单人模式发送", "info");
-        latestCollab = {
-          ...latestCollab,
-          mode: "solo",
-          advisorModel: null,
-          configVersion: "",
-        };
-        if (recoveryIsCurrent()) {
-          setCollabUi(latestCollab);
-          setCollabSaveError(null);
-        }
+        if (recoveryIsCurrent()) setCollabSaveError(null);
       }
-      if (persistInitialCollab && keepCollabChoiceOnSaveFailure(latestCollab.mode)) void persistInitialCollab();
+      if (
+        !downgradedSwarmToSolo &&
+        persistInitialCollab &&
+        keepCollabChoiceOnSaveFailure(latestCollab.mode)
+      ) {
+        void persistInitialCollab();
+      }
       const currentSessions = sessionsRef.current;
       const isAssistantPrimary = isAssistantPrimarySessionId(sessionId);
       const materializedDraft = !isAssistantPrimary && (
@@ -672,21 +671,6 @@ export function useComposerSend({
         auth, sessionId, rev: latestCollab.rev, isCurrent: recoveryIsCurrent,
         ensureSession: (recoverySession) => sockRef.current?.ensureServerSession(recoverySession, agent.id, sessionTitle),
       });
-      if (
-        downgradedSwarmToSolo &&
-        originalSessionId &&
-        !assistantMode &&
-        auth &&
-        isTopLevelCollabAgent(agent.id) &&
-        !activeExpertTeam
-      ) {
-        clearSessionSwarmMode(sessionId);
-        void runSaveInitialCollaboration(auth, sessionId, latestCollab, false, recoveryIdentity!)
-          .then((doc) => {
-            if (doc && recoveryIsCurrent()) applyCollabDoc(doc);
-          })
-          .catch(() => {});
-      }
       // 侧栏：提到顶 + 更新标题/时间/计数/模型（专属助理主会话始终隐藏于工程侧栏）。
       const execDevice = sessionDevice(userRef.current?.id, sessionId!);
       if (!isAssistantPrimary) {

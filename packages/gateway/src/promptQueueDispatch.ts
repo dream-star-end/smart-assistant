@@ -34,7 +34,45 @@ export function _promptQueueContext(this: PromptQueueDispatchHost, userId: strin
   }
 }
 
+interface PromptQueueSocketCleanupState {
+  readonly sessions: Map<string, PromptQueueSessionContext>
+  readonly peerKeys: Set<string>
+}
+
+const promptQueueSocketCleanup = new WeakMap<WebSocket, PromptQueueSocketCleanupState>()
+
 export function _registerPromptQueueClient(this: PromptQueueDispatchHost, ws: WebSocket, context: PromptQueueSessionContext, browserConnected = true): void {
+  if (typeof ws.readyState === 'number' && ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING) {
+    return
+  }
+  let cleanup = promptQueueSocketCleanup.get(ws)
+  if (!cleanup) {
+    cleanup = {
+      sessions: new Map(),
+      peerKeys: new Set(),
+    }
+    promptQueueSocketCleanup.set(ws, cleanup)
+    const state = cleanup
+    ws.once('close', () => {
+      promptQueueSocketCleanup.delete(ws)
+      this._promptQueueClientSessions.delete(ws)
+      for (const [sessionKey, sessionContext] of state.sessions) {
+        void this._promptQueueCoordinator?.disconnect(sessionContext, ws).catch((err) => {
+          this.log.warn('prompt queue disconnect cleanup failed', {
+            sessionKey,
+          }, err as Error)
+        })
+      }
+      for (const peerKey of state.peerKeys) {
+        const peerSet = this.clientsByPeer.get(peerKey)
+        if (peerSet) {
+          peerSet.delete(ws)
+          if (peerSet.size === 0) this.clientsByPeer.delete(peerKey)
+        }
+        notifyPeerBrowserPresence(this, ws, peerKey, false)
+      }
+    })
+  }
   let registered = this._promptQueueClientSessions.get(ws)
   if (!registered) {
     registered = new Set()
@@ -42,13 +80,7 @@ export function _registerPromptQueueClient(this: PromptQueueDispatchHost, ws: We
   }
   if (!registered.has(context.owner.sessionKey)) {
     registered.add(context.owner.sessionKey)
-    ws.once('close', () => {
-      void this._promptQueueCoordinator?.disconnect(context, ws).catch((err) => {
-        this.log.warn('prompt queue disconnect cleanup failed', {
-          sessionKey: context.owner.sessionKey,
-        }, err as Error)
-      })
-    })
+    cleanup.sessions.set(context.owner.sessionKey, context)
   }
   const peerKey = makePeerKey(context.userId, 'webchat', context.owner.peer.id)
   let set = this.clientsByPeer.get(peerKey)
@@ -58,12 +90,8 @@ export function _registerPromptQueueClient(this: PromptQueueDispatchHost, ws: We
   }
   if (!set.has(ws)) {
     set.add(ws)
-    ws.once('close', () => {
-      set?.delete(ws)
-      if (set?.size === 0) this.clientsByPeer.delete(peerKey)
-      notifyPeerBrowserPresence(this, ws, peerKey, false)
-    })
   }
+  cleanup.peerKeys.add(peerKey)
   notifyPeerBrowserPresence(this, ws, peerKey, browserConnected)
 }
 

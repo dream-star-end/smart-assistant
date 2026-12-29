@@ -220,6 +220,8 @@ export interface MarkdownSearchHit {
   bm25Score: number | null
   vecRank: number | null
   vecScore: number | null
+  /** Model that produced `vecScore` when vector lanes are fused across Gemini + E5. */
+  vecModelId?: string | null
 }
 
 export interface MarkdownSearchResult {
@@ -739,19 +741,14 @@ export function formatHeadingExcerpt(
   return snippet
 }
 
-/**
- * Calibrated file-level semantic admission gate for vector-only hits.
- * Matches `multilingual-e5-small` q8 cosine calibration when using local ONNX,
- * and standard cosine outlier gating for general/injected 384d embedders.
- */
-export function selectHybridSemanticFiles(
+function selectCalibratedVectorSlice<T extends { vecScore: number | null; tieKey: string }>(
   query: string,
-  hits: MarkdownSearchHit[],
+  candidates: readonly T[],
   modelId: string | null,
-): MarkdownSearchHit[] {
-  const vecHits = hits
+): T[] {
+  const vecHits = candidates
     .filter((h) => h.vecScore !== null && Number.isFinite(h.vecScore))
-    .sort((a, b) => (b.vecScore ?? -1) - (a.vecScore ?? -1) || a.path.localeCompare(b.path))
+    .sort((a, b) => (b.vecScore ?? -1) - (a.vecScore ?? -1) || a.tieKey.localeCompare(b.tieKey))
   const top = vecHits[0]
   if (!top || top.vecScore === null) return []
 
@@ -799,6 +796,44 @@ export function selectHybridSemanticFiles(
   const outlier = top.vecScore - restMean
   if (margin >= 0.025 || (outlier >= 0.04 && margin >= 0.02)) return [top]
   return []
+}
+
+/**
+ * Calibrated file-level semantic admission gate for vector-only hits.
+ * Matches `multilingual-e5-small` q8 cosine calibration when using local ONNX,
+ * Gemini 2 calibration for cloud hits, and standard cosine outlier gating for
+ * general/injected 384d embedders. When hits carry distinct `vecModelId` values
+ * (e.g. cold-start Gemini + E5 supplement), each model lane is calibrated
+ * independently before merging so low-score E5 hits never pass Gemini floors.
+ */
+export function selectHybridSemanticFiles(
+  query: string,
+  hits: MarkdownSearchHit[],
+  modelId: string | null,
+): MarkdownSearchHit[] {
+  const byModel = new Map<string | null, Array<MarkdownSearchHit & { tieKey: string }>>()
+  for (const hit of hits) {
+    if (hit.vecScore === null || !Number.isFinite(hit.vecScore)) continue
+    const laneModel = hit.vecModelId !== undefined ? hit.vecModelId : modelId
+    const list = byModel.get(laneModel) ?? []
+    list.push({ ...hit, tieKey: hit.path })
+    byModel.set(laneModel, list)
+  }
+  if (byModel.size === 0) return []
+  if (byModel.size === 1) {
+    const [[laneModel, laneHits]] = byModel.entries()
+    return selectCalibratedVectorSlice(query, laneHits, laneModel).map(({ tieKey: _k, ...rest }) => rest)
+  }
+  const admittedByPath = new Map<string, MarkdownSearchHit>()
+  for (const [laneModel, laneHits] of byModel.entries()) {
+    for (const { tieKey: _k, ...hit } of selectCalibratedVectorSlice(query, laneHits, laneModel)) {
+      const prev = admittedByPath.get(hit.path)
+      if (!prev || hit.score > prev.score) admittedByPath.set(hit.path, hit)
+    }
+  }
+  return [...admittedByPath.values()]
+    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+    .slice(0, 5)
 }
 
 // ── Persistent SQLite Hybrid Index Class ───────────────────────────────────
@@ -1515,19 +1550,29 @@ export class MarkdownHybridIndex {
     opts: MarkdownSearchOptions = {},
   ): Promise<MarkdownSearchResult> {
     const trimmed = query.trim()
-    const enableVectors = !opts.gemini && (opts.enableVectors ?? true)
-    const resolved = await this.resolveEmbedderWithDiagnostics(enableVectors)
-    const embedder = resolved.embedder
-    const vectorEnabled = Boolean(
-      embedder && this.ensureVecTable(embedder.dimensions, embedder.modelId),
-    )
-    const activeEmbedder = vectorEnabled ? embedder : null
-    const semanticBackend: QmdSemanticBackend = activeEmbedder ? resolved.semanticBackend : 'fts-only'
-    const fallbackReason = activeEmbedder
-      ? null
-      : (resolved.fallbackReason ?? 'vec_table_init_failed')
+    const wantVectors = opts.enableVectors ?? true
+    const cloud = opts.gemini
 
     if (!trimmed) {
+      if (cloud) {
+        return {
+          hits: [],
+          mode: 'bm25',
+          bm25Count: 0,
+          vecCount: 0,
+          vectorEnabled: wantVectors,
+          modelId: cloud.provider.modelId,
+          semanticBackend: GEMINI_EMBEDDING_2_MODEL,
+          resolvedModelDir: null,
+          fallbackReason: null,
+        }
+      }
+      const resolved = await this.resolveEmbedderWithDiagnostics(wantVectors)
+      const embedder = resolved.embedder
+      const vectorEnabled = Boolean(
+        embedder && this.ensureVecTable(embedder.dimensions, embedder.modelId),
+      )
+      const activeEmbedder = vectorEnabled ? embedder : null
       return {
         hits: [],
         mode: activeEmbedder ? 'hybrid' : 'bm25',
@@ -1535,9 +1580,11 @@ export class MarkdownHybridIndex {
         vecCount: 0,
         vectorEnabled,
         modelId: activeEmbedder?.modelId ?? null,
-        semanticBackend,
+        semanticBackend: activeEmbedder ? resolved.semanticBackend : 'fts-only',
         resolvedModelDir: resolved.resolvedModelDir,
-        fallbackReason,
+        fallbackReason: activeEmbedder
+          ? null
+          : (resolved.fallbackReason ?? 'vec_table_init_failed'),
       }
     }
 
@@ -1548,7 +1595,6 @@ export class MarkdownHybridIndex {
     const groupByFile = opts.groupByFile ?? true
 
     const bm25Rows = this.queryFts5(scope, trimmed, fetchLimit)
-    const cloud = opts.gemini
     const budget = this.options.searchBudget
     const rank = (signal?: AbortSignal) => geminiMarkdown(
       this.db, cloud!, trimmed, scope, opts.sourceSnapshot ?? [],
@@ -1556,13 +1602,134 @@ export class MarkdownHybridIndex {
       bm25Rows.map(row => row.chunkId), fetchLimit, signal,
     )
     const semantic = cloud ? await (budget ? budget.run(rank) : rank()).catch(() => undefined) : undefined
-    const vectorResult = semantic ? semantic.rows : activeEmbedder
-      ? await this.queryVec(scope, trimmed, activeEmbedder, fetchLimit, minVecScore)
-      : []
+
+    // Lazily load local E5 ONLY when cloud Gemini is absent, failed/timed out,
+    // or cold-start coverage is incomplete (avoiding both E5 dead code on
+    // outage and partial-page masking of unindexed chunks).
+    const needLocalEmbedder = !semantic || semantic.incomplete
+    let resolved: {
+      embedder: MarkdownHybridEmbedder | null
+      semanticBackend: QmdSemanticBackend
+      resolvedModelDir: string | null
+      fallbackReason: string | null
+    } = {
+      embedder: null,
+      semanticBackend: 'fts-only',
+      resolvedModelDir: null,
+      fallbackReason: null,
+    }
+    let vectorEnabled = false
+    let activeEmbedder: MarkdownHybridEmbedder | null = null
+    let localFallbackReason: string | null = null
+    if (needLocalEmbedder) {
+      resolved = await this.resolveEmbedderWithDiagnostics(wantVectors)
+      const embedder = resolved.embedder
+      if (embedder && this.ensureVecTable(embedder.dimensions, embedder.modelId)) {
+        if (cloud && opts.sourceSnapshot?.length) {
+          const missingVecs = this.getPathsNeedingVectorBackfill(scope, embedder.modelId)
+          if (missingVecs.size > 0) {
+            await this.syncDocuments(scope, opts.sourceSnapshot, { enableVectors: true })
+          }
+        }
+        const hasLocalVectors =
+          !cloud ||
+          !Boolean(
+            this.db.prepare('SELECT 1 FROM md_chunks WHERE scope = ? LIMIT 1').get(scope),
+          ) ||
+          Boolean(
+            this.db
+              .prepare(
+                `SELECT 1 FROM md_chunks_vec v
+                 JOIN md_chunks c ON c.chunk_id = v.chunk_id
+                 WHERE c.scope = ?
+                 LIMIT 1`,
+              )
+              .get(scope),
+          )
+        if (hasLocalVectors) {
+          vectorEnabled = true
+          activeEmbedder = embedder
+        } else {
+          localFallbackReason = 'vector_backfill_empty'
+        }
+      }
+    }
+    const semanticBackend: QmdSemanticBackend = activeEmbedder ? resolved.semanticBackend : 'fts-only'
+    const fallbackReason = activeEmbedder
+      ? null
+      : (localFallbackReason ?? resolved.fallbackReason ?? 'vec_table_init_failed')
+
+    type RankedVecRow = { chunkId: string; vecScore: number; vecModelId: string }
+    let vectorResult: RankedVecRow[] | null
+    let fusedWithLocalSupplement = false
+    if (semantic && !semantic.incomplete) {
+      vectorResult = semantic.rows.map((r) => ({ ...r, vecModelId: cloud!.provider.modelId }))
+    } else if (semantic?.incomplete) {
+      const cloudRows: RankedVecRow[] = semantic.rows.map((r) => ({
+        ...r,
+        vecModelId: cloud!.provider.modelId,
+      }))
+      const rawLocal = activeEmbedder
+        ? await this.queryVec(scope, trimmed, activeEmbedder, fetchLimit, minVecScore)
+        : null
+      const uncoveredLocal: RankedVecRow[] =
+        rawLocal && activeEmbedder
+          ? rawLocal
+              .filter((r) => !semantic.coveredIds.has(r.chunkId))
+              .map((r) => ({ ...r, vecModelId: activeEmbedder.modelId }))
+          : []
+      if (uncoveredLocal.length > 0 && activeEmbedder) {
+        fusedWithLocalSupplement = true
+        // Independently calibrate and admit each vector space BEFORE rank fusion;
+        // never compare raw Gemini and E5 cosines with Math.max.
+        const admittedCloud = new Set(
+          selectCalibratedVectorSlice(
+            trimmed,
+            cloudRows.map((r) => ({ ...r, tieKey: r.chunkId })),
+            cloud!.provider.modelId,
+          ).map((r) => r.chunkId),
+        )
+        const admittedLocal = new Set(
+          selectCalibratedVectorSlice(
+            trimmed,
+            uncoveredLocal.map((r) => ({ ...r, tieKey: r.chunkId })),
+            activeEmbedder.modelId,
+          ).map((r) => r.chunkId),
+        )
+        const rankMerge = (a: RankedVecRow[], b: RankedVecRow[]): RankedVecRow[] => {
+          const out: RankedVecRow[] = []
+          const maxLen = Math.max(a.length, b.length)
+          for (let i = 0; i < maxLen; i++) {
+            if (i < a.length) out.push(a[i]!)
+            if (i < b.length) out.push(b[i]!)
+          }
+          return out
+        }
+        const admittedOrder = rankMerge(
+          cloudRows.filter((r) => admittedCloud.has(r.chunkId)),
+          uncoveredLocal.filter((r) => admittedLocal.has(r.chunkId)),
+        )
+        const remainingOrder = rankMerge(
+          cloudRows.filter((r) => !admittedCloud.has(r.chunkId)),
+          uncoveredLocal.filter((r) => !admittedLocal.has(r.chunkId)),
+        )
+        vectorResult = [...admittedOrder, ...remainingOrder].slice(0, fetchLimit)
+      } else {
+        vectorResult = cloudRows
+      }
+    } else {
+      const localOnly = activeEmbedder
+        ? await this.queryVec(scope, trimmed, activeEmbedder, fetchLimit, minVecScore)
+        : []
+      vectorResult =
+        localOnly === null
+          ? null
+          : localOnly.map((r) => ({ ...r, vecModelId: activeEmbedder!.modelId }))
+    }
 
     const vecRows = vectorResult ?? []
     const bm25ById = new Map(bm25Rows.map((r) => [r.chunkId, r.bm25Score]))
-    const vecById = new Map(vecRows.map((r) => [r.chunkId, r.vecScore]))
+    const vecById = new Map(vecRows.map((r) => [r.chunkId, r]))
 
     const fused = reciprocalRankFusion(
       bm25Rows.map((r) => r.chunkId),
@@ -1582,6 +1749,7 @@ export class MarkdownHybridIndex {
         const expected = current.contentSha256 ?? computeContentSha256(`${current.label}\0${current.content}`)
         if (meta.content_sha256 !== expected) continue
       }
+      const vecHit = vecById.get(candidate.id)
       chunkHits.push({
         chunkId: meta.chunk_id,
         path: meta.path,
@@ -1595,7 +1763,8 @@ export class MarkdownHybridIndex {
         bm25Rank: candidate.bm25Rank,
         bm25Score: bm25ById.get(candidate.id) ?? null,
         vecRank: candidate.vecRank,
-        vecScore: vecById.get(candidate.id) ?? null,
+        vecScore: vecHit?.vecScore ?? null,
+        ...(vecHit ? { vecModelId: vecHit.vecModelId } : {}),
       })
     }
 
@@ -1622,13 +1791,22 @@ export class MarkdownHybridIndex {
           ? 'vector'
           : 'bm25'
 
+    const onlyLocalVecHits =
+      fusedWithLocalSupplement &&
+      finalHits.some((h) => h.vecModelId === activeEmbedder?.modelId) &&
+      !finalHits.some((h) => h.vecModelId === cloud!.provider.modelId)
+
     return {
       hits: finalHits,
       mode,
       bm25Count: bm25Rows.length,
       vecCount: vecRows.length,
       vectorEnabled: !!semantic || vectorEnabled,
-      modelId: semantic ? cloud!.provider.modelId : activeEmbedder?.modelId ?? null,
+      modelId: onlyLocalVecHits
+        ? (activeEmbedder?.modelId ?? null)
+        : semantic
+          ? cloud!.provider.modelId
+          : (activeEmbedder?.modelId ?? null),
       semanticBackend: semantic ? GEMINI_EMBEDDING_2_MODEL : semanticBackend,
       ...(semantic ? { cloudEmbedded: semantic.embedded } : {}),
       resolvedModelDir: resolved.resolvedModelDir,

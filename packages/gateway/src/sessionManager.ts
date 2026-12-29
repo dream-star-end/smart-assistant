@@ -655,13 +655,22 @@ export class SessionManager {
     }
   }
 
+  private _clearBootResumeHeads(): void {
+    this.bootResumeHeads = undefined
+  }
+
   private _saveResumeMap(handoff?: 'verified-local-image'): void {
     const boot = this.bootResumeHeads
-    this.bootResumeHeads = undefined
+    const useLocalBootDiff =
+      handoff === 'verified-local-image' && this._runtimeRecycleRetired && boot !== undefined
+    // Keep bootResumeHeads intact during verified-local-image shutdown until
+    // shutdownAll confirms all runners stopped; otherwise a retry degrades into
+    // a full-disk remote sync fan-out.
+    if (!useLocalBootDiff) this.bootResumeHeads = undefined
     this.resumeStore.persist(this.resumeStore.serialize(this.sessions))
     if (this.authorityStateRuntime?.isRemoteEnabled) {
       const snapshots = collectResumeSyncSnapshots(this.resumeStore)
-      if (handoff === 'verified-local-image' && this._runtimeRecycleRetired && boot) {
+      if (useLocalBootDiff) {
         // A local retire can be this process's FIRST save. Don't turn it into a
         // remote reconciliation of the entire disk cache. The successor reads
         // the same volume and still reconciles on its first normal save.

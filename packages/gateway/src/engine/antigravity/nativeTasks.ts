@@ -57,13 +57,21 @@ export function nativeTaskStep(ctx: TurnContext, id: string, step: Record<string
   // A late list can enrich a completed launch, but must not fire a
   // second result or reopen the provider operation.
   if (prior?.completed) return true
-  if (state === 'DONE' || state === 'ERROR') {
+  if (state === 'DONE' || state === 'ERROR' || state === 'CANCELED' || state === 'CANCELLED' || state === 'SKIPPED') {
     const failed = state === 'ERROR' || !!recordOf(recordOf(step.tool_info)?.error)
+    const canceled = !failed && (state === 'CANCELED' || state === 'CANCELLED')
+    const skipped = !failed && state === 'SKIPPED'
     tool.isError = failed
     tool.completed = true
     tool.durationMs = now - (ctx.toolStartedAt.get(id) ?? now)
     tool.ts = now
-    const output = failed ? '原生委派调用失败' : '已发起，子任务结果待确认'
+    const output = failed
+      ? '原生委派调用失败'
+      : canceled
+        ? '原生委派已取消'
+        : skipped
+          ? '原生委派已跳过'
+          : '已发起，子任务结果待确认'
     tool.output = output
     ctx.pendingToolIds.delete(id)
     ctx.params.onEvent({ kind: 'block', block: {

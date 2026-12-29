@@ -212,7 +212,126 @@ describe("dispatch acknowledgement request budget", () => {
       ["get", "get", "put"], ["get", "get", "put", "delete"], ["get", "get", "put"],
     ]);
     expect(stores.get("settled_dispatches")?.get(key)).toMatchObject({ settledAttempt: 2, terminal: true });
+
+    // OCV5-1729: redundant acknowledgements after settlement skip both settled_dispatches.put
+    // and full-session sessions.get deserialization.
+    const sessionsGetsBefore = txHandles.filter((tx) =>
+      tx.requests.some((r) => r.storeName === "sessions" && r.op === "get"),
+    ).length;
+    await store.deletePendingDispatch("s1", "m1", { attempt: 2 });
+    await store.deletePendingDispatch("s1", "m1", { terminal: true });
+    const settlementsAfter = txHandles.filter((tx) => tx.requests[0]?.storeName === "settled_dispatches");
+    expect(settlementsAfter.slice(3).map((tx) => tx.requests.map(({ op }) => op))).toEqual([
+      ["get", "get"],
+      ["get", "get"],
+    ]);
+    const sessionsGetsAfter = txHandles.filter((tx) =>
+      tx.requests.some((r) => r.storeName === "sessions" && r.op === "get"),
+    ).length;
+    expect(sessionsGetsAfter).toBe(sessionsGetsBefore);
     store.close();
+  });
+
+  it("OCV5-1729: legacy inline _pendingDispatches cleanup runs in a single readwrite tx, never rolls back newer _writeEpoch, and never resurrects concurrently deleted siblings", async () => {
+    // (a) Newer streaming frame commits epoch 5 before legacy cleanup tx runs -> epoch 5 preserved
+    {
+      const { factory, stores } = createLifecycleIdbFactory({
+        onTxCreated: (tx) => {
+          const drain = () => {
+            let idx = 0;
+            const step = () => {
+              if (idx < tx.requests.length) {
+                const next = tx.requests[idx++]!;
+                next.req.onsuccess?.();
+                queueMicrotask(step);
+              } else {
+                tx.fireComplete();
+              }
+            };
+            queueMicrotask(step);
+          };
+          queueMicrotask(drain);
+        },
+      });
+      const store = new SessionStore("legacy-inline-guard", factory);
+      const staleLegacy = {
+        ...makeSession("s-race", 2, "Old"),
+        _pendingDispatches: [makePending("s-race", "m1")],
+      };
+      stores.set("sessions", new Map([["s-race", staleLegacy]]));
+
+      // Concurrent newer streaming frame persists epoch 5 (which strips _pendingDispatches)
+      const p1 = store.deletePendingDispatch("s-race", "m1", { attempt: 1 });
+      const p2 = store.putSession(makeSession("s-race", 5, "Newer streaming frame"));
+      await Promise.all([p1, p2]);
+
+      const finalStored = stores.get("sessions")?.get("s-race") as StoredSession | undefined;
+      expect(finalStored?._writeEpoch).toBe(5);
+      expect(finalStored?.title).toBe("Newer streaming frame");
+      expect(finalStored?._pendingDispatches).toBeUndefined();
+      store.close();
+    }
+
+    // (b) Two concurrent cleanups of m1 and m2 at the same _writeEpoch=2 remove BOTH without resurrection
+    {
+      // Serialize sessions readwrite transactions like real IndexedDB
+      let sessionsTail = Promise.resolve();
+      const { factory, stores } = createLifecycleIdbFactory({
+        onTxCreated: (tx) => {
+          const drain = () =>
+            new Promise<void>((resolve) => {
+              let idx = 0;
+              const step = () => {
+                if (idx < tx.requests.length) {
+                  const next = tx.requests[idx++]!;
+                  next.req.onsuccess?.();
+                  queueMicrotask(step);
+                } else {
+                  tx.fireComplete();
+                  resolve();
+                }
+              };
+              queueMicrotask(step);
+            });
+          queueMicrotask(() => {
+            if (tx.requests[0]?.storeName === "sessions") {
+              // Refresh the get result right when this serialized tx actually runs (matching IDB isolation)
+              sessionsTail = sessionsTail.then(() => {
+                const first = tx.requests[0];
+                if (first?.op === "get") {
+                  first.req.result = stores.get("sessions")?.get("s-concurrent");
+                }
+                return drain();
+              });
+            } else {
+              void drain();
+            }
+          });
+        },
+      });
+      const store = new SessionStore("legacy-inline-concurrent", factory);
+      stores.set(
+        "sessions",
+        new Map([
+          [
+            "s-concurrent",
+            {
+              ...makeSession("s-concurrent", 2, "Legacy two pending"),
+              _pendingDispatches: [makePending("s-concurrent", "m1"), makePending("s-concurrent", "m2")],
+            },
+          ],
+        ]),
+      );
+
+      await Promise.all([
+        store.deletePendingDispatch("s-concurrent", "m1", { attempt: 1 }),
+        store.deletePendingDispatch("s-concurrent", "m2", { attempt: 1 }),
+      ]);
+
+      const finalStored = stores.get("sessions")?.get("s-concurrent") as StoredSession | undefined;
+      expect(finalStored?._pendingDispatches).toBeUndefined();
+      store.close();
+    }
   });
 
   it("does not settle if a queued read fails or a result arrives after abort", async () => {

@@ -256,8 +256,12 @@ export function personalChatApps(ctx: CommercialBootstrapContext) {
   )
   const assistantHooks = {
     syncPrefs: (uid: string, enabled: boolean) => assistantBridge.setSyncEnabled(uid, enabled),
-    sendPush: (uid: string, outboundId: string, text: string) =>
-      hub.sendAssistantPushReceipt(uid, outboundId, text),
+    sendPush: (
+      uid: string,
+      outboundId: string,
+      text: string,
+      kind?: import('../chatApps/notifications.js').ChatPushKind,
+    ) => hub.sendAssistantPushReceipt(uid, outboundId, text, kind),
   }
   if (ctx.chatAppsAssistantRef) {
     ctx.chatAppsAssistantRef.current = assistantHooks

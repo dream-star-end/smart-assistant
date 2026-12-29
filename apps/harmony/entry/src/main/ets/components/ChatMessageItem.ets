@@ -3212,7 +3212,7 @@ export struct ChatMessageItem {
           .width('100%')
         } else {
           // Natural human Chinese summary only — never dump raw JSON parameters
-          Text(humanizePermissionSummary(perm.toolName, perm.inputPreview))
+          Text(humanizePermissionSummary(perm.toolName, perm.inputPreview, perm.computerReason, perm.approvalInvalid))
             .fontSize(13.5)
             .fontColor(this.colors.muted)
             .lineHeight(20)
@@ -3236,23 +3236,25 @@ export struct ChatMessageItem {
                 this.onRespondPermission(perm.requestId, false, '用户拒绝', new Map<string, string>());
               })
 
-            Text(perm.isAskUserQuestion ? '提交回答' : '批准执行')
-              .layoutWeight(1)
-              .height(40)
-              .textAlign(TextAlign.Center)
-              .fontSize(13.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.colors.primaryFg)
-              .backgroundColor(this.colors.primary)
-              .borderRadius(10)
-              .onClick(() => {
-                triggerConfirmTap();
-                if (perm.isAskUserQuestion) {
-                  this.onRespondPermission(perm.requestId, true, '', this.buildPermAnswerMap(perm));
-                } else {
-                  this.onRespondPermission(perm.requestId, true, '', new Map<string, string>());
-                }
-              })
+            if (!perm.approvalInvalid) {
+              Text(perm.isAskUserQuestion ? '提交回答' : '批准执行')
+                .layoutWeight(1)
+                .height(40)
+                .textAlign(TextAlign.Center)
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.colors.primaryFg)
+                .backgroundColor(this.colors.primary)
+                .borderRadius(10)
+                .onClick(() => {
+                  triggerConfirmTap();
+                  if (perm.isAskUserQuestion) {
+                    this.onRespondPermission(perm.requestId, true, '', this.buildPermAnswerMap(perm));
+                  } else {
+                    this.onRespondPermission(perm.requestId, true, '', new Map<string, string>());
+                  }
+                })
+            }
           }
           .width('100%')
           .margin({ top: 2 })

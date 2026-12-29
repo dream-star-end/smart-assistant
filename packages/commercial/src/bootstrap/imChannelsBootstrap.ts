@@ -136,6 +136,7 @@ export async function bootstrapMediaAndGoalServices(args: {
     args.cfg,
     getPool(),
     args.runtimeChannel === "v5" && isSelfhostFlavor(args.flavorIdentity),
+    args.leaderBundle,
   );
   const studioHttp = await createStudioFromConfig(args.cfg, getPool(), {
     preCheckRedis: args.preCheckRedis,

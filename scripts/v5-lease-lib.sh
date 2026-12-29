@@ -467,7 +467,15 @@ SQL
 # A context is a durable unresolved-operation barrier. Only reliable ENOENT
 # clears it; damaged data, links, permissions and probe errors retain the hold.
 lease_release_policy_held() {
-  ! python3 - "${OC_V5_RELEASE_POLICY_CONTEXT:-/var/lib/openclaude-v5-selfhost/release-policy/unresolved.json}" <<'LP_PRESENCE'
+  local ctx="${OC_V5_RELEASE_POLICY_CONTEXT:-/var/lib/openclaude-v5-selfhost/release-policy/unresolved.json}"
+  if [[ "$ctx" == /* && "$ctx" != *"/../"* && "$ctx" != *"/.." && "$ctx" != "/.." ]]; then
+    local parent="${ctx%/*}"
+    [[ -n "$parent" ]] || parent="/"
+    if [[ -d "$parent" && -r "$parent" && -x "$parent" && ! -e "$ctx" && ! -L "$ctx" ]]; then
+      return 1
+    fi
+  fi
+  ! python3 - "$ctx" <<'LP_PRESENCE'
 import os,sys,pathlib
 q=pathlib.PurePath(sys.argv[1])
 if not q.is_absolute() or ".." in q.parts:sys.exit(2)

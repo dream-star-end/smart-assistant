@@ -7,16 +7,23 @@ import { spendTwoBucket } from '../billing/spend.js'
 import { resolveOrgBillingContext } from '../org/orgBilling.js'
 import type { CommercialConfig } from '../config.js'
 import { instanceStatePath } from '../configRegistry/instancePaths.js'
+import type { LeaderBundle } from '../deploy/leaderBundle.js'
 import { rootLogger } from '../logging/logger.js'
 import { createFlowBilling } from './billing.js'
 import { type FlowBridgeHttpHandler, makeFlowBridgeHttpHandler } from './bridgeHttp.js'
 import { FlowServicePool, SLOTS } from './servicePool.js'
 import { flowPoolContainerName } from './poolContainer.js'
 import { FlowBridgeHub } from './hub.js'
-import { parseFlowAllowedUids, resolveFlowPricingConfig } from './protocol.js'
+import { FLOW_LIMITS, parseFlowAllowedUids, resolveFlowPricingConfig } from './protocol.js'
 import { createPgFlowStore } from './store.js'
 
 export const FLOW_DEFAULT_STATE_ROOT = instanceStatePath('flow-media')
+/**
+ * Default orphan grace (900s) exceeds both max single-job timeout (600s) and default
+ * queue wait (600s) with headroom so legitimate long-running videos are never killed.
+ */
+export const FLOW_DEFAULT_ORPHAN_GRACE_SEC = Math.max(900, FLOW_LIMITS.max_timeout_sec + 300)
+export const FLOW_ORPHAN_SWEEP_INTERVAL_MS = 60_000
 
 export interface FlowRuntimeAssembly {
   hub?: FlowBridgeHub
@@ -27,6 +34,7 @@ export async function createFlowFromConfig(
   cfg: CommercialConfig,
   pool: Pool,
   personalStudio = false,
+  leaderBundle?: LeaderBundle,
 ): Promise<FlowRuntimeAssembly> {
   if (!cfg.OC_FLOW_BRIDGE_ENABLED) return {}
 
@@ -73,11 +81,11 @@ export async function createFlowFromConfig(
       videoPerHour: cfg.OC_FLOW_VIDEO_PER_HOUR ?? 0,
       videoPerDay: cfg.OC_FLOW_VIDEO_PER_DAY ?? 0,
     },
-    orphanGraceMs: (cfg.OC_FLOW_ORPHAN_GRACE_SEC ?? 300) * 1000,
+    orphanGraceMs: (cfg.OC_FLOW_ORPHAN_GRACE_SEC ?? FLOW_DEFAULT_ORPHAN_GRACE_SEC) * 1000,
   })
 
   try {
-    await hub.start()
+    await hub.start({ skipOrphanSweep: Boolean(leaderBundle) })
   } catch (err) {
     log.error('flow_hub_start_failed', {
       error: err instanceof Error ? err.message : String(err),
@@ -85,11 +93,21 @@ export async function createFlowFromConfig(
     return {}
   }
 
+  if (leaderBundle) {
+    leaderBundle.add({
+      name: 'flowOrphanSweep',
+      domain: 'v5-owned',
+      required: false,
+      start: () => hub.startOrphanSweepLoop(FLOW_ORPHAN_SWEEP_INTERVAL_MS),
+    })
+  }
+
   const bridgeHttp = makeFlowBridgeHttpHandler({ store, hub })
   log.info('flow_bridge_ready', {
     multiplier: pricing.multiplier,
     imagePriceCredits: pricing.imagePriceCredits,
     maxVideoFlowCredits: pricing.maxVideoFlowCredits,
+    orphanSweepMode: leaderBundle ? 'leaderBundle' : 'eager',
   })
   return { hub, bridgeHttp }
 }

@@ -217,10 +217,14 @@ interface PermissionDto {
   peerId?: string;
   toolName?: string;
   inputPreview?: string;
+  computerReason?: string;
+  expiresAt?: number;
+  approvalInvalid?: boolean;
   behavior?: string;
   settledReason?: string;
   isAskUserQuestion?: boolean;
   settled?: boolean;
+  serverSettled?: boolean;
   questions?: OptionGroupDto[];
   selectedAnswers?: AnswerPairDto[];
 }
@@ -421,10 +425,14 @@ function messageToDto(m: ChatMessage): ChatMessageDto {
       peerId: p.peerId,
       toolName: p.toolName,
       inputPreview: p.inputPreview,
+      computerReason: p.computerReason,
+      expiresAt: p.expiresAt,
+      approvalInvalid: p.approvalInvalid,
       behavior: p.behavior,
       settledReason: p.settledReason,
       isAskUserQuestion: p.isAskUserQuestion,
       settled: p.settled,
+      serverSettled: p.serverSettled,
       questions: optionGroupsToDto(p.questions),
       selectedAnswers: answers
     };
@@ -506,10 +514,14 @@ function dtoToMessage(dto: ChatMessageDto): ChatMessage {
     p.peerId = pd.peerId !== undefined ? pd.peerId : '';
     p.toolName = pd.toolName !== undefined ? pd.toolName : '';
     p.inputPreview = pd.inputPreview !== undefined ? pd.inputPreview : '';
+    p.computerReason = pd.computerReason !== undefined ? pd.computerReason : '';
+    p.expiresAt = pd.expiresAt !== undefined ? pd.expiresAt : 0;
+    p.approvalInvalid = pd.approvalInvalid === true;
     p.behavior = pd.behavior !== undefined ? pd.behavior : '';
     p.settledReason = pd.settledReason !== undefined ? pd.settledReason : '';
     p.isAskUserQuestion = pd.isAskUserQuestion === true;
     p.settled = pd.settled === true;
+    p.serverSettled = pd.serverSettled !== undefined ? pd.serverSettled === true : p.settled;
     p.questions = dtoToOptionGroups(pd.questions);
     if (pd.selectedAnswers !== undefined && Array.isArray(pd.selectedAnswers)) {
       for (let i: number = 0; i < pd.selectedAnswers.length; i++) {

@@ -58,6 +58,27 @@ import { implicitMemoryTask, wantsPersonalRecall } from './engine/semanticIndex.
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { recordProvidedMemoryHints } from './session/turnMemory.js'
+
+export function shouldEnableImplicitMemoryRecall(input: {
+  continuity: boolean
+  channel: string
+  userId?: string | null
+  parentSessionKey?: string | null
+  sessionKey: string
+  turnUserText: string
+  memoryTurnPolicy: MemoryTurnPolicyDecision
+  decisionAvailable?: boolean
+}): boolean {
+  return (
+    !input.continuity &&
+    input.channel === 'webchat' &&
+    Boolean(input.userId) &&
+    !input.parentSessionKey &&
+    implicitMemoryTask(input.turnUserText, input.memoryTurnPolicy) &&
+    !isRegisteredAssistantOrchestrator(input.sessionKey) &&
+    (input.decisionAvailable ?? memoryDecisionAvailable())
+  )
+}
 import type { ContextTurnHandle } from './contextAuthority.js'
 import { parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { log } from './sessionManagerLog.js'
@@ -725,11 +746,15 @@ export async function submit(
       authority.expiresAt > Date.now() && !!promptScope?.current()
     let provided = 0
     if (bindHints) {
-      const implicit = !continuity && session.channel === 'webchat' && !!session.userId &&
-        !session.parentSessionKey && !session.projectId && !session.turnChatProjectId &&
-        (typeof userTextOrBlocks === 'string' || userTextOrBlocks.every(b => b.type === 'text')) &&
-        implicitMemoryTask(turnUserText, memoryTurnPolicy) &&
-        !isRegisteredAssistantOrchestrator(session.sessionKey) && memoryDecisionAvailable()
+      const implicit = shouldEnableImplicitMemoryRecall({
+        continuity,
+        channel: session.channel,
+        userId: session.userId,
+        parentSessionKey: session.parentSessionKey,
+        sessionKey: session.sessionKey,
+        turnUserText,
+        memoryTurnPolicy,
+      })
       const semantic = {
         file: undefined, continuity, implicit, signal: logicalTurnAbort.signal,
       }

@@ -377,6 +377,102 @@ export function shouldIgnoreStaleTurnAck(
   })
 }
 
+interface SettledDispatchWatermark {
+  settledAttempt: number
+  idempotencyKey?: string
+  terminal: boolean
+}
+
+interface PendingReplayRequest {
+  opts?: DeletePendingDispatchOptions
+  idem?: string
+  attempt?: number
+  terminal: boolean
+}
+
+interface DispatchSettlementState {
+  committed?: SettledDispatchWatermark
+  inflight?: {
+    watermark: SettledDispatchWatermark
+    coalesced?: PendingReplayRequest
+  }
+}
+
+const sessionSettledStates = new WeakMap<ChatSession, Map<string, DispatchSettlementState>>()
+const socketSettledStates = new WeakMap<SocketCoreCtx, Map<string, DispatchSettlementState>>()
+
+function settlementStateMapFor(
+  ctx: SocketCoreCtx,
+  sessId: string,
+): Map<string, DispatchSettlementState> {
+  const sess = ctx.sessions.get(sessId)
+  if (sess) {
+    let map = sessionSettledStates.get(sess)
+    if (!map) {
+      map = new Map()
+      sessionSettledStates.set(sess, map)
+    }
+    return map
+  }
+  let map = socketSettledStates.get(ctx)
+  if (!map) {
+    map = new Map()
+    socketSettledStates.set(ctx, map)
+  }
+  return map
+}
+
+function isWatermarkCovered(
+  prev: SettledDispatchWatermark | undefined,
+  attempt: number | undefined,
+  idem: string | undefined,
+  terminal: boolean,
+): boolean {
+  if (!prev) return false
+  if (prev.terminal) return true
+  if (terminal) return false
+  const incomingAttempt = typeof attempt === 'number' && Number.isFinite(attempt) ? attempt : 0
+  if (incomingAttempt > prev.settledAttempt) return false
+  if (idem && prev.idempotencyKey !== idem && incomingAttempt === prev.settledAttempt) return false
+  return true
+}
+
+function mergeWatermark(
+  prev: SettledDispatchWatermark | undefined,
+  attempt: number | undefined,
+  idem: string | undefined,
+  terminal: boolean,
+): SettledDispatchWatermark {
+  const incomingAttempt = typeof attempt === 'number' && Number.isFinite(attempt) ? attempt : 0
+  return {
+    settledAttempt: Math.max(prev?.settledAttempt ?? 0, incomingAttempt),
+    idempotencyKey: idem ?? prev?.idempotencyKey,
+    terminal: Boolean(prev?.terminal || terminal),
+  }
+}
+
+function mergeReplayRequest(
+  prev: PendingReplayRequest | undefined,
+  next: PendingReplayRequest,
+): PendingReplayRequest {
+  if (!prev) return next
+  const prevAttempt = typeof prev.attempt === 'number' && Number.isFinite(prev.attempt) ? prev.attempt : 0
+  const nextAttempt = typeof next.attempt === 'number' && Number.isFinite(next.attempt) ? next.attempt : 0
+  const attempt = Math.max(prevAttempt, nextAttempt) || next.attempt || prev.attempt
+  const terminal = prev.terminal || next.terminal
+  const idem = nextAttempt >= prevAttempt ? (next.idem ?? prev.idem) : (prev.idem ?? next.idem)
+  return {
+    opts: {
+      ...(prev.opts ?? {}),
+      ...(next.opts ?? {}),
+      ...(terminal ? { terminal: true } : {}),
+    },
+    idem,
+    attempt,
+    terminal,
+  }
+}
+
 export function clearPendingDispatchForSocket(
   ctx: SocketCoreCtx,
   sessId: string,
@@ -412,9 +508,77 @@ export function clearPendingDispatchForSocket(
   const idem = opts?.idempotencyKey ?? removed?.payload.idempotencyKey
   const attempt = opts?.attempt ?? (idem ? parseDispatchAttempt(idem) : user?._sendAttempt)
   if (!removed && !opts && attempt === undefined) return false
-  void ctx.deps
-    .deletePendingDispatch?.(sessId, clientMessageId, { ...opts, idempotencyKey: idem, attempt })
-    ?.catch(() => undefined)
+
+  const deletePending = ctx.deps.deletePendingDispatch
+  if (deletePending) {
+    const states = settlementStateMapFor(ctx, sessId)
+    const stateKey = `${sessId}\0${clientMessageId}`
+    let state = states.get(stateKey)
+    if (!state) {
+      state = {}
+      states.set(stateKey, state)
+    }
+    const terminal = Boolean(opts?.terminal)
+    if (!removed && isWatermarkCovered(state.committed, attempt, idem, terminal)) {
+      return false
+    }
+    if (!removed && state.inflight && isWatermarkCovered(state.inflight.watermark, attempt, idem, terminal)) {
+      state.inflight.coalesced = mergeReplayRequest(state.inflight.coalesced, {
+        opts,
+        idem,
+        attempt,
+        terminal,
+      })
+      return false
+    }
+
+    const launchDelete = (req: PendingReplayRequest, allowReplayOnFailure: boolean): void => {
+      const base = state!.inflight?.watermark ?? state!.committed
+      const inflightEntry: NonNullable<DispatchSettlementState['inflight']> = {
+        watermark: mergeWatermark(base, req.attempt, req.idem, req.terminal),
+      }
+      state!.inflight = inflightEntry
+      const promise = deletePending(sessId, clientMessageId, {
+        ...req.opts,
+        idempotencyKey: req.idem,
+        attempt: req.attempt,
+      })
+      if (!promise) {
+        state!.committed = mergeWatermark(
+          state!.committed,
+          inflightEntry.watermark.settledAttempt,
+          inflightEntry.watermark.idempotencyKey,
+          inflightEntry.watermark.terminal,
+        )
+        if (state!.inflight === inflightEntry) state!.inflight = undefined
+        return
+      }
+      void promise.then(
+        () => {
+          state!.committed = mergeWatermark(
+            state!.committed,
+            inflightEntry.watermark.settledAttempt,
+            inflightEntry.watermark.idempotencyKey,
+            inflightEntry.watermark.terminal,
+          )
+          if (state!.inflight === inflightEntry) {
+            state!.inflight = undefined
+          }
+        },
+        () => {
+          if (state!.inflight === inflightEntry) {
+            const coalesced = inflightEntry.coalesced
+            state!.inflight = undefined
+            if (allowReplayOnFailure && coalesced) {
+              launchDelete(coalesced, false)
+            }
+          }
+        },
+      )
+    }
+
+    launchDelete({ opts, idem, attempt, terminal }, true)
+  }
   if (removed) ctx.deps.persistSession?.(sessId)
   return Boolean(removed)
 }

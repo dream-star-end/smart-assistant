@@ -735,6 +735,41 @@ class IdbKV {
     if (!db?.objectStoreNames.contains(storeName)) return;
     return this.executeDurableTransaction("deleteDurably", storeName, (tx) => tx.objectStore(storeName).delete(key));
   }
+  /**
+   * Atomically read the latest session row and remove one legacy inline pending
+   * dispatch inside a single `readwrite` transaction so concurrent cleanups
+   * cannot overwrite each other at the same `_writeEpoch` or roll back newer frames.
+   */
+  removeLegacyInlinePendingDispatch(
+    storeName: string,
+    sessId: string,
+    msgId: string,
+  ): Promise<void> {
+    return this.openDb().then((db) => {
+      if (!db || !db.objectStoreNames.contains(storeName)) return;
+      return this.executeDurableTransaction("removeLegacyInlinePendingDispatch", storeName, (tx, ctx) => {
+        const store = tx.objectStore(storeName);
+        const getReq = store.get(sessId);
+        ctx.guardRequest(getReq, "read_session", (rawExisting) => {
+          const existing = rawExisting as StoredSession | undefined;
+          if (!existing?._pendingDispatches?.some((item) => item.msgId === msgId)) return;
+          const { _pendingDispatches: legacyPending, ...clean } = existing;
+          const remaining = legacyPending.filter((item) => item.msgId !== msgId);
+          const next: StoredSession =
+            remaining.length > 0 ? { ...clean, _pendingDispatches: remaining } : clean;
+          if (ctx.isActive()) {
+            const putReq = store.put(next, sessId);
+            if (putReq) {
+              putReq.onerror = () => {
+                if (ctx.isActive()) ctx.fail(putReq.error, "put_session");
+              };
+            }
+          }
+        });
+        return getReq;
+      }).catch(() => undefined);
+    });
+  }
   /** A delayed enqueue must never replace a chat/steer claim or resurrect an edited/deleted prompt. */
   stageWaitingDispatch(key: string, item: StoredPendingDispatchRecord): Promise<void> {
     return this.executeDurableTransaction(
@@ -780,16 +815,29 @@ class IdbKV {
         let readsLeft = 2;
         const settleWhenReady = () => {
           if (--readsLeft !== 0 || !ctx.isActive()) return;
+          const prevSettled = prevReq.result as SettledDispatchRecord | undefined;
           const existingPending = pendingReq.result as StoredPendingDispatchRecord | undefined;
           const decision = decideDispatchSettlement(
             key,
             settledAt,
-            prevReq.result as SettledDispatchRecord | undefined,
+            prevSettled,
             existingPending,
             opts,
           );
-          // Even if this journal has no row, the caller must still clean up
-          // v2 and inline entries. Never skip the durable settlement itself.
+          const alreadySettled =
+            existingPending === undefined &&
+            prevSettled !== undefined &&
+            (prevSettled.terminal === true ||
+              (!decision.nextSettled.terminal &&
+                (prevSettled.settledAttempt ?? 0) >= (decision.nextSettled.settledAttempt ?? 0) &&
+                (!decision.nextSettled.settledIdempotencyKey ||
+                  prevSettled.settledIdempotencyKey === decision.nextSettled.settledIdempotencyKey)));
+          if (alreadySettled) {
+            deletedPending = false;
+            return;
+          }
+          // Even if this journal has no row, the first durable settlement must still
+          // clean up v2 and inline entries. Subsequent identical deltas short-circuit above.
           deletedPending = decision.shouldDeletePending;
           const putReq = settledStore.put(decision.nextSettled, key);
           if (putReq) {
@@ -1110,16 +1158,7 @@ export class SessionStore implements SessionStorageAdapter {
     await this.sessionsKv.deleteLegacyPending(key).catch((err) => {
       void err;
     });
-    const session = await this.sessionsKv.get<StoredSession>(SESSION_STORE, sessId);
-    if (session?._pendingDispatches?.some((item) => item.msgId === msgId)) {
-      const { _pendingDispatches: legacyPending, ...clean } = session;
-      const remaining = legacyPending.filter((item) => item.msgId !== msgId);
-      await this.sessionsKv.put(
-        SESSION_STORE,
-        sessId,
-        remaining.length > 0 ? { ...clean, _pendingDispatches: remaining } : clean,
-      );
-    }
+    await this.sessionsKv.removeLegacyInlinePendingDispatch(SESSION_STORE, sessId, msgId);
   }
 
   async putPendingControl(item: StoredPendingControl): Promise<void> {

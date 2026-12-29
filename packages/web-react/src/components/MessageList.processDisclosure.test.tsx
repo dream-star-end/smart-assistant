@@ -2409,6 +2409,45 @@ describe("MessageList Manus 过程披露", () => {
       expect(within(groupToggle).getByTestId("process-step-node")).toHaveAttribute("data-tone", "live");
     });
 
+    test("OCV5-1729: 同批并发工具中 T1 仍在跑、T2 先完结、T3 晚到并快速完结时不把 waveStart 错推到 T3 也不误显等待模型", () => {
+      const slowT1 = row("slow-t1", "tool", "终端", {
+        _clientMessageId: "u",
+        toolName: "Bash",
+        inputJson: { command: "npm test" },
+        _completed: false,
+        ts: T0,
+      });
+      const fastT2 = row("fast-t2", "tool", "读取文件", {
+        _clientMessageId: "u",
+        toolName: "Read",
+        inputJson: { file_path: "/workspace/a.ts" },
+        _completed: true,
+        output: "ok",
+        ts: T0 + 2,
+        completedAt: T0 + 10,
+      });
+      const lateFastT3 = row("late-t3", "tool", "读取文件", {
+        _clientMessageId: "u",
+        toolName: "Read",
+        inputJson: { file_path: "/workspace/b.ts" },
+        _completed: true,
+        output: "ok",
+        ts: T0 + 20,
+        completedAt: T0 + 30,
+      });
+      const activity = { startedAt: T0 - 5_000, lastFrameAt: T0 + 30, agentName: "助手" };
+      renderList([user, slowT1, fastT2, lateFastT3], { sending: true, turnActivity: activity });
+
+      act(() => {
+        vi.advanceTimersByTime(6_000);
+      });
+      expect(screen.getByTestId("process-step-live")).toHaveTextContent("正在运行命令");
+      expect(screen.getByTestId("process-step-running-for")).toHaveTextContent("已运行 6 秒");
+      expect(screen.queryByTestId("process-live-tail")).not.toBeInTheDocument();
+      const groupToggle = screen.getByTestId("process-detail-toggle");
+      expect(within(groupToggle).getByTestId("process-step-node")).toHaveAttribute("data-tone", "live");
+    });
+
     test("没有会话级帧时刻(历史轮 / 缺省)时两种信号都不出现", () => {
       const mid = row("m", "assistant", "临时目录占了 1G。", { _clientMessageId: "u", ts: T0 - 60_000 });
       const running = row("c2", "tool", "终端", {

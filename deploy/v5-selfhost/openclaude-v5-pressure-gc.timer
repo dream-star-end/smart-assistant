@@ -1,0 +1,11 @@
+[Unit]
+Description=OpenClaude low disk headroom check (every 30m, triggers only when root >69%)
+
+[Timer]
+OnCalendar=*-*-* *:03,33:00 UTC
+RandomizedDelaySec=30
+AccuracySec=15s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

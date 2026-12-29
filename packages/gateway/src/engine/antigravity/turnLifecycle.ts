@@ -33,6 +33,7 @@ import {
 } from './types.js'
 import {
   appendAntigravityThinking, finishAntigravityError, finishAntigravityTurn, handleAntigravityLine,
+  reconcilePendingAntigravityTools,
   settleAntigravityResult, type AntigravityStreamHost,
 } from './streamProtocol.js'
 import { AntigravityThinkingWatcher } from './thinkingWatcher.js'
@@ -699,6 +700,7 @@ export async function terminateDeadlockedAntigravitySwarm(
 export function forceEndAntigravityTurn(ctx: TurnContext, host: AntigravityLifecycleHost): void {
   stopAntigravityKeepalive(ctx)
   stopThinkingWatcher(ctx)
+  reconcilePendingAntigravityTools(ctx, false)
   commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: false, readDisk: false }, host.delegates)
   const hooks = host.getTimingHooks()
   if (ctx.terminal) {
@@ -807,6 +809,7 @@ export function abandonAntigravityTurn(
   }
   ctx.deliveredSuccess = false
   ctx.abandoned = true
+  reconcilePendingAntigravityTools(ctx, !ctx.terminal)
   commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: !ctx.terminal, readDisk: false }, host.delegates)
   void cleanupAntigravityTurnLaunch(ctx, host.sessionKey, { timingHooks: host.getTimingHooks() })
   if (proc) detachChildStdio(proc)

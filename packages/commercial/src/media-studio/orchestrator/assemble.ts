@@ -17,6 +17,7 @@ import type { ExecuteDeps } from './execute.js'
 import type { PlanVoice } from './plan.js'
 import { startStudioEventPump } from './push.js'
 import { currentQaConfig, studioSlot } from '../../configRegistry/studioSettings.js'
+import { getStudioVoiceService } from '../voices/index.js'
 import { makeOrchestratorApi } from './service.js'
 import { StudioWorker } from './worker.js'
 import { StudioWorkflowStore } from '../workflow/store.js'
@@ -84,6 +85,11 @@ export function startStudioOrchestrator(input: {
       qa,
     },
   )
+  const triggerVoicePrewarm = () => {
+    void getStudioVoiceService(studio)
+      .prewarm()
+      .catch(() => {})
+  }
   if (input.leaderBundle) {
     input.leaderBundle.add({
       name: 'studioOrchestrator',
@@ -91,12 +97,14 @@ export function startStudioOrchestrator(input: {
       required: false,
       start: () => {
         worker.start()
+        triggerVoicePrewarm()
         // Keep leaderBundle drain well inside DEFAULT_DRAIN_MS (30s) so long in-flight renders never fail-stop cutover.
         return { stop: () => worker.stop(15_000) }
       },
     })
   } else {
     worker.start()
+    triggerVoicePrewarm()
   }
   const stopPush = input.push
     ? startStudioEventPump({ pool: input.pool, send: input.push, log, everyMs: 500 })

@@ -14,10 +14,15 @@ import {
 import { dirname, join } from 'node:path'
 import {
   SEALED_MAX_BYTES,
+  isGeneratedRef,
   putSealedGenerated,
   readSealedGenerated,
 } from '../../src/agent-sandbox/coldGeneratedStore.js'
-import type { ColdVolumeFileBlobStore } from '../../src/agent-sandbox/coldVolumeFiles.js'
+import {
+  type ColdVolumeFileBlobStore,
+  coldErrorCode,
+} from '../../src/agent-sandbox/coldVolumeFiles.js'
+import { coldObjectKey } from '../../src/crypto/coldVolumeEnvelope.js'
 import { type GeneratedCandidate, isSafeGeneratedCandidatePath } from './generatedColdCandidates.js'
 
 export type ColdReceipt = {
@@ -188,6 +193,92 @@ async function syncDir(path: string) {
   }
 }
 
+async function isTrustedCopyStagingDir(stagingRoot: string): Promise<boolean> {
+  try {
+    const st = await lstat(stagingRoot)
+    return (
+      st.isDirectory() &&
+      (await realpath(stagingRoot)) === stagingRoot &&
+      st.uid === process.geteuid?.() &&
+      (st.mode & 0o077) === 0
+    )
+  } catch {
+    return false
+  }
+}
+
+const copyReceiptFile = (stagingRoot: string, objKey: string) =>
+  join(stagingRoot, `copy-${objKey}.json`)
+
+async function readStagedCopyReceipt(
+  stagingRoot: string,
+  objKey: string,
+  expected: Omit<ColdReceipt, 'ref'>,
+): Promise<ColdReceipt | null> {
+  if (!(await isTrustedCopyStagingDir(stagingRoot))) return null
+  const filePath = copyReceiptFile(stagingRoot, objKey)
+  let fh: FileHandle | null = null
+  try {
+    fh = await open(filePath, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK)
+    const st = await fh.stat()
+    if (!st.isFile() || st.nlink !== 1 || (st.mode & 0o077) !== 0 || st.size < 2 || st.size > 4096) {
+      return null
+    }
+    const parsed = JSON.parse(await fh.readFile('utf8')) as Partial<ColdReceipt>
+    if (
+      parsed.uid === expected.uid &&
+      parsed.relPath === expected.relPath &&
+      parsed.sha256 === expected.sha256 &&
+      parsed.size === expected.size &&
+      parsed.mtimeMs === expected.mtimeMs &&
+      typeof parsed.ref === 'string' &&
+      isGeneratedRef(parsed.ref)
+    ) {
+      return parsed as ColdReceipt
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    await fh?.close()
+  }
+}
+
+async function writeStagedCopyReceipt(
+  stagingRoot: string,
+  objKey: string,
+  receipt: ColdReceipt,
+): Promise<void> {
+  if (!(await isTrustedCopyStagingDir(stagingRoot))) return
+  const tmpPath = join(stagingRoot, `copy-${objKey}.${randomUUID()}.tmp`)
+  const finalPath = copyReceiptFile(stagingRoot, objKey)
+  let fh: FileHandle | null = null
+  try {
+    fh = await open(tmpPath, 'wx', 0o600)
+    await fh.writeFile(JSON.stringify(receipt))
+    await fh.sync()
+    await fh.close()
+    fh = null
+    await rename(tmpPath, finalPath)
+  } catch {
+    await fh?.close().catch(() => {})
+    await unlink(tmpPath).catch(() => {})
+  }
+}
+
+async function clearStagedCopyReceipt(stagingRoot: string, objKey: string): Promise<void> {
+  await unlink(copyReceiptFile(stagingRoot, objKey)).catch(() => {})
+}
+
+function isDefinitiveStagedReceiptGone(err: unknown): boolean {
+  const status =
+    (err as { status?: unknown; statusCode?: unknown })?.status ??
+    (err as { statusCode?: unknown })?.statusCode
+  if (status === 404 || status === 410) return true
+  const code = coldErrorCode(err)
+  return code === 'DIGEST_MISMATCH' || code === 'AUTHENTICATION_FAILED' || code === 'INVALID_ENVELOPE'
+}
+
 export async function tierOneGenerated(job: ColdJob): Promise<'skipped' | 'verified' | 'released'> {
   const { file, uid, volumeDataDir, mode, key, store } = job
   if (
@@ -218,6 +309,7 @@ export async function tierOneGenerated(job: ColdJob): Promise<'skipped' | 'verif
       await fh.close()
     }
     const ctx = { uid: String(uid), relPath: file.relPath, sha256: sha(bytes) }
+    const objKey = coldObjectKey(ctx, key)
     const same =
       existing?.uid === uid &&
       existing.relPath === file.relPath &&
@@ -225,29 +317,55 @@ export async function tierOneGenerated(job: ColdJob): Promise<'skipped' | 'verif
       existing.sha256 === ctx.sha256 &&
       existing.mtimeMs === Math.floor(file.mtimeMs)
     if (same && existing) {
+      await clearStagedCopyReceipt(job.stagingRoot, objKey)
       if (mode === 'copy') return 'skipped'
       await readSealedGenerated(store, existing.ref, ctx, file.size, key)
       if (!proven(job, existing) || !(await job.allowed())) return 'skipped'
       return (await detachVerified(job, existing, dir, src)) ? 'released' : 'skipped'
     }
     if (mode !== 'copy') return 'skipped'
-    const ref = await putSealedGenerated(store, bytes, ctx, key)
+    const expectedMeta = {
+      uid,
+      relPath: file.relPath,
+      sha256: ctx.sha256,
+      size: file.size,
+      mtimeMs: Math.floor(file.mtimeMs),
+    }
+    let ref: string | null = null
+    const staged = await readStagedCopyReceipt(job.stagingRoot, objKey, expectedMeta)
+    if (staged) {
+      try {
+        await readSealedGenerated(store, staged.ref, ctx, file.size, key)
+        ref = staged.ref
+      } catch (err) {
+        if (!isDefinitiveStagedReceiptGone(err)) {
+          // Preserve staged receipt across transient readback errors so retries
+          // re-verify the uploaded generation instead of colliding with GCS 412.
+          throw err
+        }
+        await clearStagedCopyReceipt(job.stagingRoot, objKey)
+      }
+    }
+    if (!ref) {
+      ref = await putSealedGenerated(store, bytes, ctx, key, {
+        onUploaded: async (uploadedRef) => {
+          await writeStagedCopyReceipt(job.stagingRoot, objKey, {
+            ...expectedMeta,
+            ref: uploadedRef,
+          })
+        },
+      })
+    }
     if (
       !(await job.allowed()) ||
       !matches(await lstat(src), file) ||
       (await realpath(pinned(dir))) !== join(volumeDataDir, dirname(file.relPath))
     )
       return 'skipped'
-    return (await job.save({
-      uid,
-      relPath: file.relPath,
-      sha256: ctx.sha256,
-      ref,
-      size: file.size,
-      mtimeMs: Math.floor(file.mtimeMs),
-    }))
-      ? 'verified'
-      : 'skipped'
+    const saved = await job.save({ ...expectedMeta, ref })
+    if (!saved) return 'skipped'
+    await clearStagedCopyReceipt(job.stagingRoot, objKey)
+    return 'verified'
   } finally {
     await dir.close()
   }

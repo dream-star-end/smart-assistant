@@ -314,8 +314,8 @@ export function assembleAuxAndInboxHandlers(
     checkQuotaAnomaly: (uid) => checkUserQuotaAnomaly(getPool(), uid),
     onSyncPrefs: (uid, chatAppsSyncEnabled) =>
       deps.chatAppsAssistantRef?.current?.syncPrefs(uid, chatAppsSyncEnabled),
-    sendAssistantPush: async (uid, outboundId, text) =>
-      (await deps.chatAppsAssistantRef?.current?.sendPush(uid, outboundId, text)) ?? 0,
+    sendAssistantPush: async (uid, outboundId, text, kind) =>
+      (await deps.chatAppsAssistantRef?.current?.sendPush(uid, outboundId, text, kind)) ?? 0,
   });
   const tavilyWebSearchHandler: TavilyWebSearchHandler = makeTavilyWebSearchHandler({
     identityRepo,

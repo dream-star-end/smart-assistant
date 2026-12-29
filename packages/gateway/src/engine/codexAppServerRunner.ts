@@ -577,6 +577,8 @@ export class CodexAppServerRunner extends EventEmitter {
    *  生命周期:per-turn。runTurn 顶部清空,shutdown 清空——codex 每 turn 重排 item
    *  id,跨 turn 保留会既泄漏又可能与新 turn 的 id 撞车漏发 tool_use。 */
   private emittedToolUseIds = new Set<string>()
+  /** Tool use IDs for which a paired `tool_result` has already been emitted in this attempt. */
+  private emittedToolResultIds = new Set<string>()
   /** Per-turn model-call attribution. Item notifications bind to an epoch
    * synchronously (first-write-wins) before async item handlers run. */
   private callUsageEpoch = 0

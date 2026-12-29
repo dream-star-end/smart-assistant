@@ -57,8 +57,8 @@ export interface SkillFrontmatter {
 
 export type SkillSource = 'user' | 'platform'
 
-/** Precise overlay layer a skill was resolved from. ('hub' = marketplace-installed, reconciled by syncMarketplaceHub into the read-only hub overlay; lowest precedence.) */
-export type SkillLayer = 'platform' | 'agent-seed' | 'project' | 'shared' | 'legacy' | 'hub'
+/** Precise overlay layer a skill was resolved from. ('hub' = marketplace-installed; 'codex-plugin' = read-only ~/.codex/plugins skills; lowest precedence.) */
+export type SkillLayer = 'platform' | 'agent-seed' | 'project' | 'shared' | 'legacy' | 'hub' | 'codex-plugin'
 
 export interface SkillMetadata extends SkillFrontmatter {
   path: string
@@ -110,6 +110,8 @@ export interface SkillStoreOptions {
   sharedDir?: string
   /** Marketplace-installed skills dir (read-only `hub` layer). */
   hubDir?: string
+  /** Optional read-only Codex native plugins root (~/.codex/plugins). */
+  codexPluginsDir?: string
   /** Optional per-project skill overlay (`~/.openclaude/projects/<id>/skills`). */
   projectDir?: string
   /** Gateway-owned per-file hashes for the project overlay (ledger). */

@@ -659,6 +659,28 @@ export function nativeCodexHome(env: NodeJS.ProcessEnv = process.env): string | 
   return env.CODEX_HOME
 }
 
+/** Non-secret personal memory runtime flags forwarded to MCP subprocesses so
+ * they can use the container gateway's loopback managed embed/decide proxy
+ * without ever receiving plaintext EMBEDDING_API_KEY (OCV5-1729). */
+export function personalMemoryBridgeSettings(env: Env = process.env): Record<string, string> {
+  if (env.OC_SELFHOST_ENGINE_LOCAL_TURNS !== '1' || env.EMBEDDING_PROVIDER !== 'gemini') return {}
+  const out: Record<string, string> = {
+    OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
+    EMBEDDING_PROVIDER: 'gemini',
+  }
+  for (const key of [
+    'EMBEDDING_MODEL',
+    'EMBEDDING_DIMENSIONS',
+    'EMBEDDING_BASE_URL',
+    'EMBEDDING_BATCH_SIZE',
+    'OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC',
+  ] as const) {
+    const value = env[key]
+    if (value !== undefined && value !== '') out[key] = value
+  }
+  return out
+}
+
 export function serverFeatureSnapshot(env: Env = process.env) {
   return readServerFeatures(env)
 }

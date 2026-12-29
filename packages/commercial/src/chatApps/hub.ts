@@ -498,40 +498,52 @@ export class ChatHub {
       throw error
     }
   }
-  async sendAssistantPush(uid: string, outboundId: string, text: string): Promise<number> {
-    return (await this.sendAssistantPushReceipt(uid, outboundId, text)).delivered
+  async sendAssistantPush(
+    uid: string,
+    outboundId: string,
+    text: string,
+    kind?: import('./notifications.js').ChatPushKind,
+  ): Promise<number> {
+    return (await this.sendAssistantPushReceipt(uid, outboundId, text, kind)).delivered
   }
   async sendAssistantPushReceipt(
     uid: string,
     outboundId: string,
     text: string,
+    kind?: import('./notifications.js').ChatPushKind,
   ): Promise<ChatPushReceipt> {
     if (!this.active || !outboundId || !text) return { delivered: 0, outcome: 'unavailable' }
     const prefs = await this.preferences(uid).catch(() => undefined)
     if (!prefs) return { delivered: 0, outcome: 'failed' }
-    return this.pushes.deliver(uid, outboundId, prefs, (p) => {
-      const run = this.runs.get(key(uid, p))
-      if (
-        !run?.row.verified_at ||
-        run.row.paused ||
-        !run.notify ||
-        run.controller.signal.aborted ||
-        run.state !== 'online'
-      )
-        return
-      return {
-        revision: run.row.revision,
-        send: async () => {
-          if (!(await this.store.current(run.row)) || run.controller.signal.aborted || !run.notify)
-            return false
-          const link = this.runtime.publicOrigin
-            ? `登录从简查看主助理\n${this.runtime.publicOrigin}/s/web-assistant-primary`
-            : ''
-          await this.notify(run, replyPage(text, link, p, '', false).text)
-          return true
-        },
-      }
-    })
+    return this.pushes.deliver(
+      uid,
+      outboundId,
+      prefs,
+      (p) => {
+        const run = this.runs.get(key(uid, p))
+        if (
+          !run?.row.verified_at ||
+          run.row.paused ||
+          !run.notify ||
+          run.controller.signal.aborted ||
+          run.state !== 'online'
+        )
+          return
+        return {
+          revision: run.row.revision,
+          send: async () => {
+            if (!(await this.store.current(run.row)) || run.controller.signal.aborted || !run.notify)
+              return false
+            const link = this.runtime.publicOrigin
+              ? `登录从简查看主助理\n${this.runtime.publicOrigin}/s/web-assistant-primary`
+              : ''
+            await this.notify(run, replyPage(text, link, p, '', false).text)
+            return true
+          },
+        }
+      },
+      { bypassQuiet: kind === 'reminder' },
+    )
   }
   deliveryChecker(uid: string): DeliveryChecker {
     return this.media?.deliveryChecker?.(uid) ?? (async () => 'missing' as const)

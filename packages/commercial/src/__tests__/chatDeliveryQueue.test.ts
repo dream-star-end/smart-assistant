@@ -257,3 +257,47 @@ test('remote metadata listing and ownership are reused only within the current d
   )
   assert.deepEqual([locations, scans], [2, 2])
 })
+
+test('deliveryForwardPath allows safe generated/ subpaths and rejects traversal or hidden segments', async () => {
+  const id = 'a'.repeat(32)
+  const subFile = {
+    path: '/home/agent/.openclaude/generated/reports/2026/summary.pdf',
+    filename: 'summary.pdf',
+    version: '12:1000:1000:1',
+  }
+  const relNameFile = {
+    path: '/home/agent/.openclaude/generated/reports/2026/deck.pptx',
+    filename: 'reports/2026/deck.pptx',
+    version: '15:1000:1000:2',
+  }
+  const badFile = {
+    path: '/home/agent/.openclaude/generated/reports/../secret.txt',
+    filename: 'secret.txt',
+    version: '9:1000:1000:3',
+  }
+  const read = async () => ({
+    files: [subFile, relNameFile, badFile],
+    expiresInMs: 60_000,
+  })
+  const p0 = new URL(
+    (await deliveryForwardPath(`/home/agent/.openclaude/.chat-delivery/${id}/0/summary.pdf`, '7', read))!,
+    'http://localhost',
+  )
+  assert.equal(p0.searchParams.get('path'), 'chat-delivery/reports/2026/summary.pdf')
+  assert.equal(p0.searchParams.get('deliveryVersion'), subFile.version)
+
+  const p1 = new URL(
+    (await deliveryForwardPath(
+      `/home/agent/.openclaude/.chat-delivery/${id}/1/reports/2026/deck.pptx`,
+      '7',
+      read,
+    ))!,
+    'http://localhost',
+  )
+  assert.equal(p1.searchParams.get('path'), 'chat-delivery/reports/2026/deck.pptx')
+
+  await assert.rejects(
+    deliveryForwardPath(`/home/agent/.openclaude/.chat-delivery/${id}/2/secret.txt`, '7', read),
+    { status: 409 },
+  )
+})

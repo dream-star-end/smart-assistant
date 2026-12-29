@@ -106,6 +106,7 @@ export async function wecom(c: Channel, connect = stream) {
     const botId = c.bot.id
     let reply: WecomReply | undefined
     const pending = new Map<string, (error?: Error, body?: unknown) => void>()
+    const seenCallbacks = new Set<string>()
     function acknowledged(ws: WebSocket, key: string, packet: string, stop = c.signal) {
       return new Promise<unknown>((resolve, reject) => {
         if (
@@ -178,7 +179,13 @@ export async function wecom(c: Channel, connect = stream) {
             pending.get(id)!(code === 0 ? undefined : new Error('send rejected'), b)
           return
         }
-        if (r.cmd === 'aibot_msg_callback') deliverWecom(c, ws, botId, reply, acknowledged, id, b)
+        if (r.cmd === 'aibot_msg_callback') {
+          if (seenCallbacks.has(id)) return
+          if (deliverWecom(c, ws, botId, reply, acknowledged, id, b)) {
+            seenCallbacks.add(id)
+            if (seenCallbacks.size > 512) seenCallbacks.delete(seenCallbacks.values().next().value!)
+          }
+        }
       },
     }
   })
@@ -204,10 +211,10 @@ function deliverWecom(
     (b.aibotid && b.aibotid !== c.bot.id) ||
     !['single', 'group'].includes(b.chattype)
   )
-    return
+    return false
   const group = b.chattype === 'group'
   const chatid = group ? b.chatid : b.from.userid
-  if (!chatid || typeof chatid !== 'string') return
+  if (!chatid || typeof chatid !== 'string') return false
   const streamId = randomUUID()
   const sender = b.from.userid
   // Never attribute a late preview ACK to a new frame with the same id.
@@ -228,9 +235,11 @@ function deliverWecom(
     sendMedia: (file, stop) => {
       const signal = AbortSignal.any([stop, c.signal, AbortSignal.timeout(60_000)])
       return sendWecomMedia(file, signal, (cmd, body) => {
-        if (cmd === 'aibot_respond_msg') return respond(frame(cmd, body, id), signal)
+        if (c.bot.sender && c.bot.sender !== sender) return Promise.reject(new ReplyDisconnected())
         const key = randomUUID()
-        return acknowledged(ws, key, frame(cmd, body, key), signal)
+        const payload =
+          cmd === 'aibot_send_msg' ? { chatid, chat_type: group ? 2 : 1, ...body } : body
+        return acknowledged(ws, key, frame(cmd, payload, key), signal)
       })
     },
     group: group ? chatid : undefined,
@@ -252,6 +261,7 @@ function deliverWecom(
       await respond(frame('aibot_respond_msg', body, id))
     },
   })
+  return true
 }
 
 const topic = '/v1.0/im/bot/messages/get'

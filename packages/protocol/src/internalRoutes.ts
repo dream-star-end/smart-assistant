@@ -173,6 +173,10 @@ export const SKILL_LOCAL_RELAY_PREFIX = '/internal/v3/skill-local'
 export const PROJECT_SEARCH_LOCAL_PATH = '/internal/v3/project-search-local'
 /** OCV5-1527: oc-memory CLI / MCP → this container's gateway warm ONNX embedder (loopback + gateway token). */
 export const QMD_EMBED_LOCAL_PATH = '/internal/v3/qmd-embed-local'
+/** OCV5-1729: oc-memory CLI / MCP → this container's gateway managed Gemini Embedding 2 proxy (loopback + gateway token). */
+export const MEMORY_EMBED_LOCAL_PATH = '/internal/v3/memory-embed-local'
+/** OCV5-1729: oc-memory CLI / MCP → this container's gateway managed Gemini Decision 2 proxy (loopback + gateway token). */
+export const MEMORY_DECIDE_LOCAL_PATH = '/internal/v3/memory-decide-local'
 /** Remote Antigravity Swarm MCP tools → this container's gateway (loopback + gateway token). */
 export const REMOTE_SWARM_LOCAL_PREFIX = '/internal/v3/remote-swarm'
 /** OCV5-915 P3-2: Loopback-only ToolBroker endpoints (invoke / hook-evaluate / mcp-execute / spill-read). */
@@ -723,6 +727,18 @@ export const INTERNAL_ROUTES = [
     match: 'exact',
     plane: 'v3',
     sources: ['gateway/src/qmdEmbedLocal.ts', 'mcp-memory/src/markdownHybridIndex.ts'],
+  },
+  {
+    path: MEMORY_EMBED_LOCAL_PATH,
+    match: 'exact',
+    plane: 'v3',
+    sources: ['gateway/src/memoryManagedLocal.ts', 'storage/src/memoryGemini.ts'],
+  },
+  {
+    path: MEMORY_DECIDE_LOCAL_PATH,
+    match: 'exact',
+    plane: 'v3',
+    sources: ['gateway/src/memoryManagedLocal.ts', 'storage/src/memoryDecision.ts'],
   },
   {
     path: REMOTE_SWARM_LOCAL_PREFIX,

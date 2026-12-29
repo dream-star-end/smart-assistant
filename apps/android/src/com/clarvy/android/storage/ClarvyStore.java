@@ -1082,10 +1082,14 @@ public final class ClarvyStore {
                 cp.peerId = p.peerId;
                 cp.toolName = p.toolName;
                 cp.inputPreview = p.inputPreview;
+                cp.computerReason = p.computerReason;
+                cp.expiresAt = p.expiresAt;
+                cp.approvalInvalid = p.approvalInvalid;
                 cp.behavior = p.behavior;
                 cp.settledReason = p.settledReason;
                 cp.isAskUserQuestion = p.isAskUserQuestion;
                 cp.settled = p.settled;
+                cp.serverSettled = p.serverSettled;
                 if (p.questions != null && !p.questions.isEmpty()) {
                     copyOptionGroupsInto(p.questions, cp.questions);
                 }
@@ -1192,10 +1196,14 @@ public final class ClarvyStore {
             po.put("peerId", safeStr(p.peerId));
             po.put("toolName", safeStr(p.toolName));
             po.put("inputPreview", safeStr(p.inputPreview));
+            po.put("computerReason", safeStr(p.computerReason));
+            po.put("expiresAt", p.expiresAt);
+            po.put("approvalInvalid", p.approvalInvalid);
             po.put("behavior", safeStr(p.behavior));
             po.put("settledReason", safeStr(p.settledReason));
             po.put("isAskUserQuestion", p.isAskUserQuestion);
             po.put("settled", p.settled);
+            po.put("serverSettled", p.serverSettled);
             if (p.questions != null && !p.questions.isEmpty()) {
                 po.put("questions", serializeOptionGroups(p.questions));
             }
@@ -1309,10 +1317,14 @@ public final class ClarvyStore {
             p.peerId = po.optString("peerId", "");
             p.toolName = po.optString("toolName", "");
             p.inputPreview = po.optString("inputPreview", "");
+            p.computerReason = po.optString("computerReason", "");
+            p.expiresAt = po.optLong("expiresAt", 0L);
+            p.approvalInvalid = po.optBoolean("approvalInvalid", false);
             p.behavior = po.optString("behavior", "");
             p.settledReason = po.optString("settledReason", "");
             p.isAskUserQuestion = po.optBoolean("isAskUserQuestion", false);
             p.settled = po.optBoolean("settled", false);
+            p.serverSettled = po.optBoolean("serverSettled", p.settled);
             JSONArray qArr = po.optJSONArray("questions");
             if (qArr != null) {
                 deserializeOptionGroups(qArr, p.questions);

@@ -57,9 +57,29 @@ const MAX_REL_PATH_LEN = 1024 // limit-registered: commercial.cold_volume_files.
 const MAX_REL_PATH_SEGMENTS = 32 // limit-registered: commercial.cold_volume_files.max_rel_path_segments
 const DEFAULT_R2_REGION = 'auto'
 
+export interface ColdPhysicalObjectOptions {
+  /** Optional deterministic 64-hex logical object key (HMAC of context) for dedup/idempotent naming. */
+  readonly objectKey?: string
+}
+
 export interface ColdVolumeFileBlobStore extends TapeColdBlobStore {
-  readGcsGeneration?(version: GcsVersion, expectedBytes: number): Promise<Buffer>
-  verifyTargetPhysicalObject?(sha256: string): Promise<Buffer | null>
+  storePhysicalObject(
+    bytes: Uint8Array,
+    opts?: ColdPhysicalObjectOptions,
+  ): Promise<{
+    readonly sha256: string
+    readonly sizeBytes: number
+    readonly storageUri: string
+  }>
+  readGcsGeneration?(
+    version: GcsVersion,
+    expectedBytes: number,
+    opts?: ColdPhysicalObjectOptions,
+  ): Promise<Buffer>
+  verifyTargetPhysicalObject?(
+    sha256: string,
+    opts?: ColdPhysicalObjectOptions,
+  ): Promise<Buffer | null>
 }
 
 export interface ColdVolumeFilePool {

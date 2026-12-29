@@ -829,11 +829,20 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
   }
 
   // ── Stage 4: drain sessions (kill CCB subprocesses, flush resume map) ──
+  const shutdownHandoff =
+    isEngineLocalTurnExempt() && this._runtimeRecycleDrainCoordinator?.retiredWithLocalVolumes()
+      ? 'verified-local-image'
+      : undefined
   try {
-    const localImage = isEngineLocalTurnExempt() && this._runtimeRecycleDrainCoordinator?.retiredWithLocalVolumes()
-    await this.sessions.shutdownAll(localImage ? 'verified-local-image' : undefined)
+    await this.sessions.shutdownAll(shutdownHandoff)
   } catch (err) {
-    this.log.warn('sessions shutdownAll error', undefined, err)
+    this.log.warn('sessions shutdownAll error — retrying remaining sessions once', undefined, err)
+    await new Promise<void>((resolve) => setTimeout(resolve, 250))
+    try {
+      await this.sessions.shutdownAll(shutdownHandoff)
+    } catch (retryErr) {
+      this.log.warn('sessions shutdownAll retry error', undefined, retryErr)
+    }
   }
   const resumeFlushStarted = Date.now()
   try {

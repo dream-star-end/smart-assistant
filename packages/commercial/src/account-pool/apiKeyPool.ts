@@ -257,7 +257,11 @@ export async function selectApiKey(
   service: string,
   stickyKey: string,
   keyFn: () => Buffer = loadKmsKey,
-  opts: { userId?: bigint | string | null; excludeMemberId?: string } = {},
+  opts: {
+    userId?: bigint | string | null
+    excludeMemberId?: string
+    excludeMemberIds?: ReadonlySet<string>
+  } = {},
 ): Promise<SelectedApiKey | null> {
   // A quota handoff must consult fresh membership, even if asynchronous
   // cooldown reporting hasn't committed yet. Never retry a stale cached key.
@@ -268,9 +272,14 @@ export async function selectApiKey(
     [service, opts.excludeMemberId],
   )).rows
   const now = Date.now()
+  const excludeIds = opts.excludeMemberIds
   const usable = candidates.filter(
-    (r) => r.service === service && r.id !== opts.excludeMemberId &&
-      r.status === 'active' && (r.cooldown_until === null || r.cooldown_until.getTime() <= now),
+    (r) =>
+      r.service === service &&
+      r.id !== opts.excludeMemberId &&
+      !excludeIds?.has(r.id) &&
+      r.status === 'active' &&
+      (r.cooldown_until === null || r.cooldown_until.getTime() <= now),
   )
   if (usable.length === 0) return null
   let ranked = rankWRH(usable, {

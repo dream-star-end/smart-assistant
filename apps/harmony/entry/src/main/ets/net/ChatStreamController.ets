@@ -16,7 +16,15 @@ import {
   ToolItem
 } from '../model/Models';
 import { ParsedAssistant, parseAssistantMarkdown } from '../model/MarkdownParser';
-import { humanizeError, humanizeStageStatus, humanizeToolName } from '../utils/HumanCopy';
+import {
+  computerReasonHint,
+  hasExactTwoKeyJsonShape,
+  humanizeError,
+  humanizeStageStatus,
+  humanizeToolName,
+  isComputerTool,
+  isValidComputerSummary
+} from '../utils/HumanCopy';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'ChatStreamController';
@@ -212,6 +220,17 @@ interface AskQuestionJson {
 
 interface PermInputJson {
   questions?: AskQuestionJson[];
+  summary?: string;
+  computerReason?: string;
+  description?: string;
+  command?: string;
+  file_path?: string;
+  path?: string;
+  url?: string;
+  query?: string;
+  prompt?: string;
+  message?: string;
+  title?: string;
 }
 
 interface ServerFrameJson {
@@ -223,6 +242,7 @@ interface ServerFrameJson {
   clientMessageId?: string;
   frameSeq?: number;
   ts?: number;
+  expiresAt?: number | string;
   blocks?: OutboundBlockJson[];
   isFinal?: boolean;
   meta?: OutboundMetaJson;
@@ -232,7 +252,9 @@ interface ServerFrameJson {
   requestId?: string;
   toolName?: string;
   inputPreview?: string;
+  description?: string;
   inputJson?: PermInputJson;
+  toolInput?: PermInputJson;
   behavior?: string;
   reason?: string;
   code?: string;
@@ -1550,6 +1572,7 @@ export class ChatStreamController {
       const perm: PermissionRequestItem | null = list[i].permission;
       if (perm !== null && perm.requestId === requestId) {
         perm.settled = true;
+        perm.serverSettled = false;
         perm.behavior = behavior;
         answers.forEach((v: string, k: string) => {
           perm.selectedAnswers.set(k, v);
@@ -1980,6 +2003,12 @@ export class ChatStreamController {
           const tName: string = safeStr(blk.toolName);
           const prevToolCount: number = assistantMsg.tools.length;
           const tool: ToolItem = this.findOrCreateTool(assistantMsg, bId, tName);
+          if (tName.length > 0 && tool.toolName !== tName) {
+            tool.toolName = tName;
+            if (safeStr(blk.summary).length === 0) {
+              tool.summary = humanizeToolName(tName);
+            }
+          }
           if (assistantMsg.tools.length > prevToolCount || blk.partial !== true) {
             hasStructuralChange = true;
           }
@@ -2132,6 +2161,28 @@ export class ChatStreamController {
     }
   }
 
+  private parseExpiresAtMs(raw: number | string | undefined): number {
+    if (raw === undefined) {
+      return 0;
+    }
+    if (typeof raw === 'number') {
+      if (isNaN(raw) || raw <= 0) {
+        return 0;
+      }
+      return raw < 10000000000 ? raw * 1000 : raw;
+    }
+    const trimmed: string = raw.trim();
+    if (trimmed.length === 0) {
+      return 0;
+    }
+    const num: number = Number(trimmed);
+    if (!isNaN(num) && num > 0) {
+      return num < 10000000000 ? num * 1000 : num;
+    }
+    const parsed: number = Date.parse(trimmed);
+    return (!isNaN(parsed) && parsed > 0) ? parsed : 0;
+  }
+
   private handlePermissionRequest(sessionId: string, frame: ServerFrameJson): void {
     const reqId: string = safeStr(frame.requestId);
     if (sessionId.length === 0 || reqId.length === 0) {
@@ -2141,13 +2192,64 @@ export class ChatStreamController {
     perm.requestId = reqId;
     perm.peerId = sessionId;
     perm.toolName = safeStr(frame.toolName);
-    perm.inputPreview = safeStr(frame.inputPreview);
-    perm.isAskUserQuestion = perm.toolName === 'AskUserQuestion';
+    perm.expiresAt = this.parseExpiresAtMs(frame.expiresAt);
     perm.settled = false;
 
-    if (frame.inputJson !== undefined && frame.inputJson.questions !== undefined && Array.isArray(frame.inputJson.questions)) {
-      for (let q: number = 0; q < frame.inputJson.questions.length; q++) {
-        const rq: AskQuestionJson = frame.inputJson.questions[q];
+    const inputObj: PermInputJson | undefined =
+      frame.inputJson !== undefined ? frame.inputJson : frame.toolInput;
+
+    if (isComputerTool(perm.toolName)) {
+      const rawReason: string = (inputObj !== undefined && typeof inputObj.computerReason === 'string')
+        ? inputObj.computerReason
+        : '';
+      const rawSummary: string = (inputObj !== undefined && typeof inputObj.summary === 'string')
+        ? inputObj.summary
+        : '';
+      const reason: string = rawReason.trim();
+      const summary: string = rawSummary.trim();
+      const serialized: string = inputObj !== undefined ? JSON.stringify(inputObj) : '';
+      const valid: boolean =
+        inputObj !== undefined &&
+        typeof inputObj.computerReason === 'string' &&
+        typeof inputObj.summary === 'string' &&
+        hasExactTwoKeyJsonShape(serialized, rawReason, rawSummary) &&
+        computerReasonHint(reason).length > 0 &&
+        isValidComputerSummary(summary);
+      perm.computerReason = reason;
+      perm.inputPreview = valid ? summary : '';
+      perm.approvalInvalid = !valid;
+    } else {
+      let preview: string = safeStr(frame.inputPreview).trim();
+      if (preview.length === 0) {
+        preview = safeStr(frame.description).trim();
+      }
+      if (preview.length === 0 && inputObj !== undefined) {
+        const candidates: string[] = [
+          safeStr(inputObj.summary),
+          safeStr(inputObj.description),
+          safeStr(inputObj.command),
+          safeStr(inputObj.file_path),
+          safeStr(inputObj.path),
+          safeStr(inputObj.url),
+          safeStr(inputObj.query),
+          safeStr(inputObj.prompt),
+          safeStr(inputObj.message),
+          safeStr(inputObj.title)
+        ];
+        for (let c: number = 0; c < candidates.length; c++) {
+          const cand: string = candidates[c].trim();
+          if (cand.length > 0) {
+            preview = cand;
+            break;
+          }
+        }
+      }
+      perm.inputPreview = preview;
+    }
+
+    if (inputObj !== undefined && inputObj.questions !== undefined && Array.isArray(inputObj.questions)) {
+      for (let q: number = 0; q < inputObj.questions.length; q++) {
+        const rq: AskQuestionJson = inputObj.questions[q];
         const grp: OptionGroup = new OptionGroup();
         grp.question = safeStr(rq.question);
         grp.multi = rq.multiSelect === true || rq.multi === true;
@@ -2165,6 +2267,11 @@ export class ChatStreamController {
         perm.questions.push(grp);
       }
     }
+    perm.isAskUserQuestion =
+      perm.toolName === 'AskUserQuestion' ||
+      perm.toolName === 'mcp_ocbridge_AskUserQuestion' ||
+      perm.toolName.endsWith('__AskUserQuestion') ||
+      perm.questions.length > 0;
 
     const list: ChatMessage[] = this.getSessionList(sessionId);
     let exists: boolean = false;
@@ -2172,7 +2279,31 @@ export class ChatStreamController {
     for (let i: number = list.length - 1; i >= 0; i--) {
       const existingPerm: PermissionRequestItem | null = list[i].permission;
       if (existingPerm !== null && existingPerm.requestId === reqId) {
+        if (perm.settled) {
+          perm.serverSettled = true;
+        } else if (existingPerm.serverSettled) {
+          perm.settled = true;
+          perm.serverSettled = true;
+          perm.behavior = existingPerm.behavior;
+          perm.settledReason = existingPerm.settledReason;
+          perm.selectedAnswers = existingPerm.selectedAnswers;
+        } else if (perm.selectedAnswers.size === 0 && existingPerm.selectedAnswers.size > 0) {
+          perm.selectedAnswers = existingPerm.selectedAnswers;
+        }
+        if (perm.toolName.length === 0) {
+          perm.toolName = existingPerm.toolName;
+        }
+        if (perm.inputPreview.length === 0 && !perm.approvalInvalid) {
+          perm.inputPreview = existingPerm.inputPreview;
+        }
+        if (perm.computerReason.length === 0) {
+          perm.computerReason = existingPerm.computerReason;
+        }
+        if (perm.expiresAt <= 0) {
+          perm.expiresAt = existingPerm.expiresAt;
+        }
         list[i].permission = perm;
+        list[i].text = perm.inputPreview;
         list[i].revision += 1;
         updatedMsgId = list[i].id;
         exists = true;
@@ -2210,6 +2341,7 @@ export class ChatStreamController {
       const perm: PermissionRequestItem | null = list[i].permission;
       if (perm !== null && perm.requestId === reqId) {
         perm.settled = true;
+        perm.serverSettled = true;
         perm.behavior = behavior;
         perm.settledReason = reason;
         list[i].revision += 1;

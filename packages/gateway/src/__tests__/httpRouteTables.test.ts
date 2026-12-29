@@ -43,6 +43,20 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       match: (_req: { method?: string }, url: URL) =>
         url.pathname === '/internal/v3/qmd-embed-local',
     }
+    const memoryEmbedLocalRoute = {
+      id: 'MEMORY_EMBED_LOCAL_PATH',
+      line: 0,
+      calls: ['memoryEmbedLocal', 'sendJson', 'sendInternalError'],
+      match: (_req: { method?: string }, url: URL) =>
+        url.pathname === '/internal/v3/memory-embed-local',
+    }
+    const memoryDecideLocalRoute = {
+      id: 'MEMORY_DECIDE_LOCAL_PATH',
+      line: 0,
+      calls: ['memoryDecideLocal', 'sendJson', 'sendInternalError'],
+      match: (_req: { method?: string }, url: URL) =>
+        url.pathname === '/internal/v3/memory-decide-local',
+    }
     const remoteSwarmRoute = {
       id: 'REMOTE_SWARM_LOCAL_PREFIX',
       line: 0,
@@ -102,6 +116,8 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         },
         ...base.routes.slice(0, afterProjectSearch),
         qmdEmbedLocalRoute,
+        memoryEmbedLocalRoute,
+        memoryDecideLocalRoute,
         remoteSwarmRoute,
         ...sessionBgInternalRoutes,
         toolBrokerLocalRoute,
@@ -110,6 +126,8 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       samples: [
         '/api/internal/system-help',
         '/internal/v3/qmd-embed-local',
+        '/internal/v3/memory-embed-local',
+        '/internal/v3/memory-decide-local',
         '/internal/v3/remote-swarm/swarm',
         '/internal/v3/remote-swarm/post_message',
         '/internal/sessions/web-sess-1/codex-ultra',

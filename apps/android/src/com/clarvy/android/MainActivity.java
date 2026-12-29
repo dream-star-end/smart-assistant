@@ -2078,7 +2078,13 @@ public class MainActivity extends Activity {
         int ansSizeA = a.selectedAnswers != null ? a.selectedAnswers.size() : 0;
         int ansSizeB = b.selectedAnswers != null ? b.selectedAnswers.size() : 0;
         return safeEq(a.requestId, b.requestId)
+                && safeEq(a.toolName, b.toolName)
+                && safeEq(a.inputPreview, b.inputPreview)
+                && safeEq(a.computerReason, b.computerReason)
+                && a.expiresAt == b.expiresAt
+                && a.approvalInvalid == b.approvalInvalid
                 && a.settled == b.settled
+                && a.serverSettled == b.serverSettled
                 && safeEq(a.behavior, b.behavior)
                 && safeEq(a.settledReason, b.settledReason)
                 && ansSizeA == ansSizeB;

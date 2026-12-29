@@ -13,13 +13,17 @@ import {
   generateVoiceId,
 } from '../../minimax/voices.js'
 import { studioAccess } from '../access.js'
-import { createStudioAudioPool } from '../assemble.js'
+import {
+  GEMINI_TTS_POOL_SERVICE,
+  OPENAI_TTS_POOL_SERVICE,
+  createStudioAudioPool,
+} from '../assemble.js'
 import type { StudioBlobStore } from '../blobs.js'
 import { dispatchStudioRoute } from '../http.js'
 import { STUDIO_AGENT_INTERNAL_PREFIX, makeStudioInternalHandler } from '../internalHttp.js'
 import { creativeJob } from '../orchestrator/creativeContract.js'
 import { localSound } from '../orchestrator/creativeRunner.js'
-import { withGoogleAudio } from '../orchestrator/googleAudio.js'
+import { CreativeProviderError, withGoogleAudio } from '../orchestrator/googleAudio.js'
 import type { StudioStore } from '../store.js'
 import type { StudioHttpDeps } from '../studioCapabilities.js'
 import {
@@ -646,5 +650,188 @@ describe('OCV5-1711 voice catalogs, API-key audio pool, MiniMax fallback & seman
       await new Promise<void>((r) => browserSrv.close(() => r()))
       await new Promise<void>((r) => internalSrv.close(() => r()))
     }
+  })
+
+  test('OCV5-1729: withGoogleAudio preserves upstream HTTP status and AbortError without penalizing pool', async () => {
+    const reported: Array<{ id: string; result: unknown }> = []
+    const audioPool = {
+      state: () => 'ready' as const,
+      select: async () => ({ memberId: 'tts-key-1', apiKey: 'sk-test' }),
+      report: async (id: string, result: Response | 'network' | 'format') => {
+        reported.push({ id, result })
+      },
+    }
+    const baseRunner = {
+      allowed: () => false,
+      capabilities: () => ({ engine: false, sfx: false, upscale: false, edge: false }),
+      run: async () => assert.fail('unexpected private runner call'),
+    }
+
+    // 1. Preserves upstream HTTP status on CreativeProviderError while keeping CREATIVE_PROVIDER_FAILED message
+    const runner403 = withGoogleAudio(
+      baseRunner,
+      () => true,
+      audioPool,
+      async () => new Response('forbidden', { status: 403 }),
+    )
+    await assert.rejects(
+      () =>
+        runner403.run(
+          '42',
+          creativeJob.parse({ kind: 'voice', voice: 'Kore', prompt: '测试状态码保留' }),
+          {},
+          new AbortController().signal,
+          true,
+        ),
+      (err: unknown) =>
+        err instanceof CreativeProviderError &&
+        err.message === 'CREATIVE_PROVIDER_FAILED' &&
+        err.upstreamStatus === 403 &&
+        err.reason === 'http' &&
+        err.route === 'gemini',
+    )
+    assert.equal(reported.length, 1)
+
+    // 2. Preserves AbortError directly and does NOT penalize the API key pool on caller cancellation
+    reported.length = 0
+    const ac = new AbortController()
+    const runnerAbort = withGoogleAudio(
+      baseRunner,
+      () => true,
+      audioPool,
+      async (_url, init) => {
+        ac.abort(Object.assign(new Error('user canceled'), { name: 'AbortError' }))
+        init?.signal?.throwIfAborted()
+        return new Response('', { status: 200 })
+      },
+    )
+    await assert.rejects(
+      () =>
+        runnerAbort.run(
+          '42',
+          creativeJob.parse({ kind: 'voice', channel: 'openai', voice: 'coral', prompt: 'cancel me' }),
+          {},
+          ac.signal,
+          true,
+        ),
+      (err: unknown) => err instanceof Error && err.name === 'AbortError',
+    )
+    assert.equal(reported.length, 0, 'aborted TTS call must not report pool failure')
+  })
+
+  test('OCV5-1729: createStudioAudioPool isolates dedicated TTS pools and prevents borrowed platform-* health pollution', async () => {
+    const reported: string[] = []
+    let clock = 1_000_000
+
+    // 1. Dedicated studio-gemini-tts / studio-openai-tts take strict priority over platform-*
+    const dedicated = createStudioAudioPool({
+      hasActive: (s) => s === GEMINI_TTS_POOL_SERVICE || s === OPENAI_TTS_POOL_SERVICE || s === 'platform-gemini',
+      hasMembers: (s) => s === GEMINI_TTS_POOL_SERVICE || s === OPENAI_TTS_POOL_SERVICE || s === 'platform-gemini',
+      shouldQuery: (s) => s === GEMINI_TTS_POOL_SERVICE || s === OPENAI_TTS_POOL_SERVICE || s === 'platform-gemini',
+      selectKey: async (s) => ({ service: s, memberId: `m-${s}`, apiKey: `key-${s}` }),
+      reportOutcome: async (id) => {
+        reported.push(id)
+      },
+      now: () => clock,
+    })
+    assert.equal((await dedicated.select('7', 'gemini'))?.memberId, `m-${GEMINI_TTS_POOL_SERVICE}`)
+    assert.equal((await dedicated.select('7', 'openai'))?.memberId, `m-${OPENAI_TTS_POOL_SERVICE}`)
+    await dedicated.report(`m-${GEMINI_TTS_POOL_SERVICE}`, new Response('', { status: 429 }))
+    assert.deepEqual(reported, [`m-${GEMINI_TTS_POOL_SERVICE}`])
+
+    // 2. When borrowing from shared platform-gemini, TTS failures stay in local cooldown,
+    //    exclude cooled member IDs directly (bypassing user affinity lock-in), and ignore HTTP 400 client errors.
+    reported.length = 0
+    const seenExcludes: Array<string[]> = []
+    const borrowed = createStudioAudioPool({
+      hasActive: (s) => s === 'platform-gemini',
+      hasMembers: (s) => s === 'platform-gemini',
+      shouldQuery: (s) => s === 'platform-gemini',
+      selectKey: async (_s, _sticky, _keyFn, opts) => {
+        const excluded = opts?.excludeMemberIds ?? new Set<string>()
+        seenExcludes.push([...excluded])
+        // Simulate user affinity always pinning uid=7 to plat-1 unless explicitly excluded
+        if (!excluded.has('plat-1')) {
+          return { service: 'platform-gemini', memberId: 'plat-1', apiKey: 'key-1' }
+        }
+        if (!excluded.has('plat-2')) {
+          return { service: 'platform-gemini', memberId: 'plat-2', apiKey: 'key-2' }
+        }
+        return null
+      },
+      reportOutcome: async (id) => {
+        reported.push(id)
+      },
+      now: () => clock,
+    })
+    const first = await borrowed.select('7', 'gemini')
+    assert.equal(first?.memberId, 'plat-1')
+
+    // Ordinary HTTP 400 (client_error) must NOT trigger local cooldown
+    await borrowed.report('plat-1', new Response('bad request', { status: 400 }))
+    assert.deepEqual(reported, [])
+    assert.equal((await borrowed.select('7', 'gemini'))?.memberId, 'plat-1', 'HTTP 400 must not cool down key')
+
+    // HTTP 403 cools plat-1 locally without touching shared reportOutcome
+    await borrowed.report('plat-1', new Response('', { status: 403 }))
+    assert.deepEqual(reported, [], 'TTS error on borrowed platform-gemini key must NOT mutate shared embedding pool health')
+
+    // Local TTS cooldown passes excludeMemberIds=['plat-1'] directly and picks plat-2
+    const second = await borrowed.select('7', 'gemini')
+    assert.equal(second?.memberId, 'plat-2')
+    assert.deepEqual(seenExcludes.at(-1), ['plat-1'])
+
+    // After local cooldown expires (>120s for 403), plat-1 is selectable again
+    clock += 121_000
+    const third = await borrowed.select('7', 'gemini')
+    assert.equal(third?.memberId, 'plat-1')
+  })
+
+  test('OCV5-1729: StudioVoiceService prewarms vector index non-blockingly on list so first search hits warm cache', async () => {
+    let docEmbedCalls = 0
+    let queryEmbedCalls = 0
+    const voiceService = createStudioVoiceService({
+      systemVoiceCache: new SystemVoiceCache(async () => [...FALLBACK_SYSTEM_VOICES]),
+      listUserOwnedVoices: async () => [],
+      prepareEmbedding: async () => () => ({
+        backendId: 'fake/prewarm-v1',
+        provider: {
+          providerId: 'fake',
+          modelId: 'prewarm-v1',
+          dimensions: 2,
+          embed: async (texts: readonly string[], kind: 'document' | 'query') => {
+            if (kind === 'document') docEmbedCalls++
+            else queryEmbedCalls++
+            return texts.map((t: string) =>
+              t.includes('女') || t.includes('Kore')
+                ? new Float32Array([1, 0])
+                : new Float32Array([0, 1]),
+            )
+          },
+        },
+      }),
+    })
+
+    // First catalog list triggers non-blocking prewarm
+    const listed = await voiceService.search({
+      user: { id: '7', role: 'user' },
+      channel: 'gemini',
+      q: '',
+    })
+    assert.equal(listed.mode, 'list')
+    assert.equal(await voiceService.prewarm(), true)
+    const callsAfterPrewarm = docEmbedCalls
+    assert.ok(callsAfterPrewarm >= 1, 'prewarm must populate document vectors')
+
+    // First semantic search hits warm cache without re-embedding documents
+    const searchRes = await voiceService.search({
+      user: { id: '7', role: 'user' },
+      channel: 'gemini',
+      q: '女声',
+      includeUnavailable: true,
+    })
+    assert.equal(searchRes.mode, 'semantic')
+    assert.equal(docEmbedCalls, callsAfterPrewarm, 'first search after prewarm must not re-embed documents')
+    assert.equal(queryEmbedCalls, 1)
   })
 })

@@ -17,6 +17,7 @@ StateDirectoryMode=0700
 UMask=0077
 ExecCondition=/usr/bin/flock --shared --nonblock /run/openclaude-v5-selfhost/deploy.lock /usr/bin/true
 ExecStart=/usr/bin/flock --nonblock -E 75 /var/lib/openclaude-generated-cold/run.lock /usr/bin/node --import tsx packages/commercial/scripts/generated-cold-tier.ts --scheduled
+SuccessExitStatus=75
 Nice=15
 IOWeight=10
 CPUWeight=10

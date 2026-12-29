@@ -35,9 +35,11 @@ const MASTER_CHAT_APPS_TIMEOUT_MS = reg('gateway.master_sessions_bridge.master_c
 const MAX_CHAT_APPS_OUTBOUND_ID_LEN = reg('gateway.master_sessions_bridge.max_chat_apps_outbound_id_len', 128, 'chars', 'Maximum outbound identifier length accepted for chat-apps push')
 const MAX_CHAT_APPS_TEXT_LEN = reg('gateway.master_sessions_bridge.max_chat_apps_text_len', 4_000, 'chars', 'Maximum text length forwarded to Master chat-apps outbound push', 'L1_protocol', 'truncate_with_ref')
 
+export type MasterChatAppsPushKind = 'confirmation' | 'callback' | 'reminder'
+
 export interface MasterChatAppsPushInput {
   readonly outboundId: string
-  readonly kind: 'confirmation' | 'callback'
+  readonly kind: MasterChatAppsPushKind
   readonly text: string
 }
 

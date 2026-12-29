@@ -899,7 +899,7 @@ describe('OCV5-1564 Track 2: Commercial Creative decoupling, fixed-credit billin
     ]
     assert.deepEqual(
       jobs.map((j) => creativeJobCreditPrice(j)),
-      [10n, 10n, 10n, 10n, 10n, 20n, 20n, 20n, 20n, 0n, 0n],
+      [10n, 10n, 10n, 0n, 10n, 20n, 20n, 20n, 20n, 0n, 0n],
     )
 
     const runner: CreativeRunner = {

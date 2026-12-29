@@ -70,7 +70,7 @@ export function personalGeneratedDrive(io: Transfer = transfer): ColdVolumeFileB
     }
   }
   return {
-    async storePhysicalObject(bytes) {
+    async storePhysicalObject(bytes, opts) {
       if (
         bytes.length <= COLD_SEAL_OVERHEAD ||
         bytes.length > maxSize ||
@@ -78,11 +78,20 @@ export function personalGeneratedDrive(io: Transfer = transfer): ColdVolumeFileB
       )
         throw new Error('Only sealed generated results can use this backend')
       const sha256 = createHash('sha256').update(bytes).digest('hex')
-      await send('rcat', objectName(sha256), bytes)
+      const keyId = opts?.objectKey ?? sha256
+      await send('rcat', objectName(keyId), bytes)
       return { sha256, sizeBytes: bytes.length, storageUri: 'ocv1:' + sha256 }
     },
-    async verifyTargetPhysicalObject(sha) {
-      const bytes = await send('cat', objectName(sha))
+    async verifyTargetPhysicalObject(sha, opts) {
+      const primaryKey = opts?.objectKey ?? sha
+      let bytes: Buffer
+      try {
+        bytes = await send('cat', objectName(primaryKey))
+      } catch (err) {
+        if (!opts?.objectKey || opts.objectKey === sha) throw err
+        // Backwards compatibility for legacy Drive objects stored under ciphertext digest.
+        bytes = await send('cat', objectName(sha))
+      }
       if (bytes.length > maxSize || createHash('sha256').update(bytes).digest('hex') !== sha)
         throw new Error('Drive object integrity failure')
       return bytes

@@ -26,6 +26,8 @@
  * 由 OPENCLAUDE_HOME 决定(容器内 = /home/agent/.openclaude;未设时 paths.ts 回落
  * homedir()/.openclaude,容器内两者同路径)。
  */
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { captureMemoryCliLaunch, telemetrySessionKey } from './memoryRuntimeSettings.js'
 import {
   paths,
@@ -246,6 +248,37 @@ async function maybeRunWorldFactCommand(
   }
 }
 
+async function hydrateCliManagedGatewayEnv(env: Readonly<NodeJS.ProcessEnv>): Promise<Readonly<NodeJS.ProcessEnv>> {
+  if (
+    env.OC_SELFHOST_ENGINE_LOCAL_TURNS !== '1' ||
+    env.EMBEDDING_PROVIDER !== 'gemini' ||
+    env.EMBEDDING_API_KEY?.trim() ||
+    env.OPENCLAUDE_GATEWAY_TOKEN?.trim() ||
+    env.OPENCLAUDE_GATEWAY_TOKEN_FILE?.trim()
+  ) {
+    return env
+  }
+  try {
+    const raw = await readFile(join(paths.home, 'openclaude.json'), 'utf8')
+    const cfg = JSON.parse(raw) as { gateway?: { port?: unknown; accessToken?: unknown } }
+    const token = typeof cfg?.gateway?.accessToken === 'string' ? cfg.gateway.accessToken.trim() : ''
+    if (!token) return env
+    const portNum =
+      typeof cfg?.gateway?.port === 'number'
+        ? cfg.gateway.port
+        : typeof cfg?.gateway?.port === 'string'
+          ? Number(cfg.gateway.port)
+          : Number.NaN
+    const next: NodeJS.ProcessEnv = { ...env, OPENCLAUDE_GATEWAY_TOKEN: token }
+    if (!next.OPENCLAUDE_GATEWAY_PORT?.trim() && Number.isInteger(portNum) && portNum > 0 && portNum <= 65535) {
+      next.OPENCLAUDE_GATEWAY_PORT = String(portNum)
+    }
+    return Object.freeze(next)
+  } catch {
+    return env
+  }
+}
+
 async function main(): Promise<void> {
   const [cmd, ...rest] = process.argv.slice(2)
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
@@ -254,7 +287,9 @@ async function main(): Promise<void> {
   }
 
   // CCB: OPENCLAUDE_AGENT_ID(ambient);codex: 该 env 被 scrub → OC_AGENT_ID(spawn 注入)。
-  const { agentId, env: cliEnv } = captureMemoryCliLaunch()
+  const launch = captureMemoryCliLaunch()
+  const agentId = launch.agentId
+  const cliEnv = await hydrateCliManagedGatewayEnv(launch.env)
 
   // memdir:Core 记忆改为引擎原生直接编辑文件,`memory` 子命令退役。在建 context(触发
   // sessions.db / embedding 初始化)之前就短路,迁移提示不依赖任何后端。exit 2(非 0),
@@ -293,13 +328,13 @@ async function main(): Promise<void> {
     if (!question) fail('consult-advisor requires --question "<text>"')
     const concern = flags.concern || ''
     const invocation = resolveConsultInvocationId({ env: cliEnv })
-    const headers = gatewayDelegateHeaders()
+    const headers = gatewayDelegateHeaders(cliEnv)
     headers[DELEGATE_CONTEXT_HEADER] = ctxTok.token
     if (invocation.ok) headers[CONSULT_INVOCATION_HEADER] = invocation.invocationId
     try {
       const result = await consultAdvisorUntilAdvice({
         post: () =>
-          postJsonToGateway(`${gatewayBaseUrl()}/api/agents/advisor/consult`, {
+          postJsonToGateway(`${gatewayBaseUrl(cliEnv)}/api/agents/advisor/consult`, {
             headers,
             body: JSON.stringify({ question, ...(concern ? { concern } : {}) }),
             timeoutMs: 10 * 60_000,
@@ -405,8 +440,8 @@ async function main(): Promise<void> {
     let result: MemoryToolResult
     try {
       result = searchScope === 'core'
-        ? await handleCoreSearch({ agentId, ...args })
-        : await handleProjectSearch({ projectId: flags.project, ...args })
+        ? await handleCoreSearch({ agentId, sessionEnv: cliEnv, ...args })
+        : await handleProjectSearch({ projectId: flags.project, sessionEnv: cliEnv, ...args })
     } catch (err) {
       result = toolError(`${cmd} failed: ${err instanceof Error ? err.message : String(err)}`, {
         outcome: 'error',
@@ -494,7 +529,7 @@ async function main(): Promise<void> {
     await emit(result)
   }
 
-  const ctx = await createMemoryToolsContext(agentId)
+  const ctx = await createMemoryToolsContext(agentId, cliEnv)
 
   switch (cmd) {
     case 'session-search': {

@@ -195,3 +195,61 @@ export function personalMemoryEmbeddingConfig(
     cfg.baseUrl !== GEMINI_EMBEDDING_BASE_URL) return null
   return { ...cfg, batchSize: Math.min(cfg.batchSize ?? GEMINI_EMBEDDING_BATCH_SIZE, GEMINI_EMBEDDING_BATCH_SIZE) }
 }
+
+export interface PersonalMemoryManagedGatewayConfig {
+  readonly baseUrl: string
+  readonly tokenFile?: string
+  readonly fallbackToken?: string
+  readonly model: string
+  readonly dimensions: number
+  readonly batchSize: number
+  readonly timeoutMs: number
+}
+
+function parseLoopbackGatewayPort(raw: string | undefined): number | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return 18789
+  const n = Number(trimmed)
+  return Number.isInteger(n) && n > 0 && n <= 65535 ? n : null
+}
+
+/**
+ * Managed loopback gateway bridge for personal memory CLI / MCP processes that
+ * intentionally do not hold plaintext `EMBEDDING_API_KEY` (OCV5-1729).
+ * Requires an explicit gateway token/file in the caller's environment and the
+ * same personal Gemini 2 runtime settings; never falls back to process.env.
+ */
+export function personalMemoryManagedGatewayConfig(
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): PersonalMemoryManagedGatewayConfig | null {
+  if (
+    !isPersonalMemoryRuntime(env) ||
+    env.EMBEDDING_PROVIDER !== 'gemini' ||
+    env.OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC === '0'
+  ) {
+    return null
+  }
+  const tokenFile = env.OPENCLAUDE_GATEWAY_TOKEN_FILE?.trim() || undefined
+  const rawFallback = env.OPENCLAUDE_GATEWAY_TOKEN?.trim()
+  const fallbackToken = rawFallback && !/[\r\n\0]/.test(rawFallback) ? rawFallback : undefined
+  if (!tokenFile && !fallbackToken) return null
+  const port = parseLoopbackGatewayPort(env.OPENCLAUDE_GATEWAY_PORT)
+  if (!port) return null
+  const cfg = configFromEnv(env)
+  if (
+    cfg.model !== GEMINI_EMBEDDING_2_MODEL ||
+    cfg.dimensions !== GEMINI_EMBEDDING_2_DIMENSIONS ||
+    cfg.baseUrl !== GEMINI_EMBEDDING_BASE_URL
+  ) {
+    return null
+  }
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    ...(tokenFile ? { tokenFile } : {}),
+    ...(fallbackToken ? { fallbackToken } : {}),
+    model: GEMINI_EMBEDDING_2_MODEL,
+    dimensions: GEMINI_EMBEDDING_2_DIMENSIONS,
+    batchSize: Math.min(cfg.batchSize ?? GEMINI_EMBEDDING_BATCH_SIZE, GEMINI_EMBEDDING_BATCH_SIZE),
+    timeoutMs: cfg.timeoutMs ?? 30_000,
+  }
+}

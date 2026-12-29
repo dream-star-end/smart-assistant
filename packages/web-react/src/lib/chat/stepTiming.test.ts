@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'vitest'
 import type { ChatMessage } from './model'
-import { combineStepTimings, computeStepTimings, formatStepDuration } from './stepTiming'
+import {
+  activeRunningTools,
+  activeToolWaveStart,
+  combineStepTimings,
+  computeStepTimings,
+  formatStepDuration,
+} from './stepTiming'
 
 function row(
   id: string,
@@ -116,6 +122,36 @@ describe('OCV5-367 步骤耗时', () => {
       expect(computeStepTimings([{ ...rows[1]!, durationMs }], { active: false }).get('write')).toEqual({ ms: 1_548 })
     }
     expect(computeStepTimings([{ ...rows[1]!, durationMs: 0 }], { active: false }).get('write')).toEqual({ ms: 1_548, executionMs: 0 })
+  })
+
+  test('OCV5-1729: 前序悬空工具接入活跃波次，不再持续跳表或吃掉后续步骤耗时边界', () => {
+    const rows = [
+      row('ghost', 'tool', 1_000, { _completed: false }),
+      row('think', 'thinking', 5_000),
+      row('bash', 'tool', 6_000, { _completed: true, completedAt: 8_000, durationMs: 1_500 }),
+      row('cur', 'tool', 9_000, { _completed: false }),
+    ]
+    const timings = computeStepTimings(rows, { turnStartedAt: 500, active: true })
+    // ghost 在 thinking 之前，不属于活跃波次，不再出现 runningSince，也不捏造耗时或卡死后续边界
+    expect(timings.get('ghost')).toBeUndefined()
+    expect(timings.get('think')).toEqual({ ms: 1_000 })
+    // bash 的耗时从 think 结束（6_000）算到 8_000，不被 ghost 卡死边界
+    expect(timings.get('bash')).toEqual({ ms: 2_000, executionMs: 1_500 })
+    expect(timings.get('cur')).toEqual({ runningSince: 8_000 })
+  })
+
+  test('OCV5-1729: 并发波次中 T1 仍在跑、T2 先完结、T3 晚到并快速完结时保留 T1 在活跃波次', () => {
+    const rows = [
+      row('t1-bash', 'tool', 1_000, { _completed: false }),
+      row('t2-read', 'tool', 1_002, { _completed: true, completedAt: 1_010, durationMs: 8 }),
+      row('t3-read', 'tool', 1_020, { _completed: true, completedAt: 1_030, durationMs: 10 }),
+    ]
+    expect(activeToolWaveStart(rows)).toBe(0)
+    expect(activeRunningTools(rows).map((m) => m.id)).toEqual(['t1-bash'])
+    const timings = computeStepTimings(rows, { turnStartedAt: 900, active: true })
+    expect(timings.get('t1-bash')).toEqual({ runningSince: 900 })
+    expect(timings.get('t2-read')).toEqual({ ms: 110, executionMs: 8 })
+    expect(timings.get('t3-read')).toEqual({ ms: 20, executionMs: 10 })
   })
 
   test.each([

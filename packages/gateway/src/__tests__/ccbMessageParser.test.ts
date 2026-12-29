@@ -1298,6 +1298,126 @@ describe('CcbMessageParser: top-level tools collection (Phase 1)', () => {
     assert.match(result.tools[0].output, /MODEL_NOT_AVAILABLE/)
   })
 
+  it('OCV5-1729: reconciles dangling tool_use on result and finish(), zeroing pendingToolCalls and emitting closing tool_result', () => {
+    // (a) Result arrives while sibling tool_use never produced a user tool_result
+    {
+      const { parser, events, getResult } = createParser()
+      parser.parse({
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'tu_done', name: 'Read', input: { file_path: '/a.ts' } },
+            { type: 'tool_use', id: 'tu_skipped', name: 'Edit', input: { file_path: '/b.ts' } },
+          ],
+        },
+      } as any)
+      parser.parse({
+        type: 'user',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'tu_done', content: 'ok' }],
+        },
+      } as any)
+      assert.equal(parser.pendingToolCalls, 1)
+
+      parser.parse({ type: 'result', total_cost_usd: 0.01, usage: {} } as any)
+      assert.equal(parser.pendingToolCalls, 0)
+
+      const result = getResult()
+      assert.equal(result.tools.length, 2)
+      assert.ok(result.tools.every((t: any) => t.completed === true))
+      const skippedResultIdx = events.findIndex(
+        (e: any) => e.kind === 'block' && e.block.kind === 'tool_result' && e.block.toolUseBlockId === 'tu_skipped',
+      )
+      const finalIdx = events.findIndex((e: any) => e.kind === 'final')
+      assert.ok(skippedResultIdx >= 0 && finalIdx > skippedResultIdx, 'closing tool_result emits before final')
+    }
+
+    // (b) Abrupt finish() reconciles mid-flight tool_use cleanly
+    {
+      const { parser, events } = createParser()
+      parser.parse({
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'tu_aborted', name: 'Bash', input: { command: 'sleep 99' } }],
+        },
+      } as any)
+      assert.equal(parser.pendingToolCalls, 1)
+
+      parser.finish()
+      assert.equal(parser.pendingToolCalls, 0)
+      const snap = parser.snapshotToolsForPersistence()
+      assert.equal(snap.length, 1)
+      assert.equal(snap[0]!.completed, true)
+      assert.equal(snap[0]!.isError, false)
+      assert.ok(
+        events.some((e: any) => e.kind === 'block' && e.block.kind === 'tool_result' && e.block.toolUseBlockId === 'tu_aborted'),
+      )
+    }
+
+    // (c) Subagent streaming tool_use (parent_tool_use_id set) is excluded from main-level snapshot & reconcile
+    {
+      const { parser, events, getResult } = createParser()
+      parser.parse({
+        type: 'stream_event',
+        parent_tool_use_id: 'tu_parent_agent',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'tu_sub_stream', name: 'Read' },
+        },
+      } as any)
+      parser.parse({
+        type: 'stream_event',
+        parent_tool_use_id: 'tu_parent_agent',
+        event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"file_path":"/x"}' } },
+      } as any)
+      assert.equal(parser.snapshotToolsForPersistence().length, 0, 'subagent streaming tool stays off main persistence snapshot')
+
+      parser.parse({ type: 'result', total_cost_usd: 0.01, usage: {} } as any)
+      assert.equal(getResult().tools.length, 0, 'subagent streaming tool never promoted to top-level tools')
+      assert.equal(
+        events.some((e: any) => e.kind === 'block' && e.block.kind === 'tool_result' && e.block.toolUseBlockId === 'tu_sub_stream'),
+        false,
+        'subagent streaming tool never emits top-level tool_result',
+      )
+    }
+
+    // (d) Main-agent streaming tool_use aborted after content_block_stop (before assistant snapshot) is retained & reconciled
+    {
+      const { parser, events } = createParser()
+      parser.parse({
+        type: 'stream_event',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'tu_after_stop', name: 'Bash' },
+        },
+      } as any)
+      parser.parse({
+        type: 'stream_event',
+        event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"command":"ls"}' } },
+      } as any)
+      parser.parse({
+        type: 'stream_event',
+        event: { type: 'content_block_stop', index: 0 },
+      } as any)
+      // Mid-turn snapshot before assistant message must NOT drop the tool just because input streaming stopped
+      const midSnap = parser.snapshotToolsForPersistence()
+      assert.equal(midSnap.length, 1)
+      assert.equal(midSnap[0]!.toolUseId, 'tu_after_stop')
+      assert.equal(midSnap[0]!.completed, false)
+
+      // Abort before assistant snapshot arrives -> finish() must reconcile & emit closing tool_result
+      parser.finish()
+      const finalSnap = parser.snapshotToolsForPersistence()
+      assert.equal(finalSnap.length, 1)
+      assert.equal(finalSnap[0]!.completed, true)
+      assert.ok(
+        events.some((e: any) => e.kind === 'block' && e.block.kind === 'tool_result' && e.block.toolUseBlockId === 'tu_after_stop'),
+      )
+    }
+  })
+
   it('completedTools is publicly exposed for partial flush on interrupt/crash (sessionManager reads it)', () => {
     const { parser } = createParser()
     parser.parse({

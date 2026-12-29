@@ -342,6 +342,30 @@ export class StudioVoiceSearchEngine {
     return out
   }
 
+  /**
+   * Best-effort non-throwing catalog embedding warmup so the first semantic search
+   * hits a warm vector cache instead of timing out and degrading to lexical mode.
+   */
+  async prewarm(
+    candidates: readonly StudioVoiceItem[],
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (candidates.length === 0) return false
+    try {
+      const factory = await this.prepareEmbedding()
+      if (!factory) return false
+      const { provider, backendId } = factory()
+      const preparedItems = candidates.map((item) => {
+        const text = voiceEmbedText(item)
+        return { item, text, hash: hashText(text) }
+      })
+      await this.ensureCatalogVectors(provider, backendId, preparedItems, signal)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   async search(
     candidates: readonly StudioVoiceItem[],
     query: string,

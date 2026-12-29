@@ -570,6 +570,23 @@ describe('skillUsageReporter', () => {
         }),
       }),
     )
+    // 4b. Antigravity single-underscore mcp_ocbridge_ExecuteExtraTool → platform
+    emit(
+      skillViewEvent({
+        toolName: 'mcp_ocbridge_ExecuteExtraTool',
+        inputPreview: JSON.stringify({
+          tool_name: 'mcp__openclaude-memory__skill_view',
+          params: { name: 'platform-guide' },
+        }),
+      }),
+    )
+    // 4c. Direct mcp_ocbridge_ prefixed skill_view → platform
+    emit(
+      skillViewEvent({
+        toolName: 'mcp_ocbridge_mcp__openclaude-memory__skill_view',
+        inputPreview: JSON.stringify({ name: 'office-suite' }),
+      }),
+    )
     // 5. Codex @section continuation → skipped
     emit(
       skillViewEvent({
@@ -593,10 +610,10 @@ describe('skillUsageReporter', () => {
       }),
     )
 
-    await waitUntil(() => posts.flatMap((p) => p.events).length >= 4)
+    await waitUntil(() => posts.flatMap((p) => p.events).length >= 6)
     await new Promise((r) => setTimeout(r, 60))
     const events = posts.flatMap((p) => p.events)
-    assert.equal(events.length, 4)
+    assert.equal(events.length, 6)
     assert.deepEqual(
       events.map((e: any) => [e.slug, e.layer]),
       [
@@ -604,6 +621,8 @@ describe('skillUsageReporter', () => {
         ['office-suite', 'platform'],
         ['platform-guide', 'platform'],
         ['hub-browser', 'hub'],
+        ['platform-guide', 'platform'],
+        ['office-suite', 'platform'],
       ],
     )
     reporter.stop()

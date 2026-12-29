@@ -2143,4 +2143,114 @@ esac
     assert.equal(await cls('HTTP 405: Base branch was modified. Review and try the merge again.'), 'transient')
     assert.equal(await cls('HTTP 405: Pull Request is not mergeable'), 'permanent')
   })
+
+  test('21. OCV5-1729: idle worker tick short-circuits PR/governor/policy queries while waking immediately on new lease', async (t) => {
+    const f = await createPrFixture(t)
+    const govHit = join(f.dir, 'governor-mode.json')
+    writeFileSync(govHit, JSON.stringify({ mode: 'emergency_stop', reason: 'should-not-read-when-idle' }))
+
+    // 1) Completely idle DB: worker tick exits 0 without querying PR stub or emitting governor emergency_stop log,
+    //    and initializes release_coverage_v1 even when optional release_incident_v1 table does not exist.
+    const idleTick = await f.runWorker({
+      OC_V5_GOVERNOR_MODE_FILE: govHit,
+      OC_V5_SELFHOST_PREWARM: '0',
+    })
+    assert.equal(idleTick.status, 0, idleTick.stderr)
+    assert.doesNotMatch(idleTick.stdout, /emergency_stop/)
+    assert.equal(f.prCalls().length, 0)
+    assert.equal(
+      f.sqlVal("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='release_incident_v1';"),
+      '0',
+    )
+    assert.equal(
+      f.sqlVal("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='release_coverage_v1';"),
+      '1',
+    )
+
+    // 2) Once a ride lease is registered, worker tick immediately wakes and settles when live catches up
+    rmSync(govHit, { force: true })
+    const c1 = f.pushCommit('c1-short-circuit')
+    execFileSync('git', ['-C', f.repoWt, 'fetch', '-q', 'origin', 'feat/v5-aurora-rewrite'])
+    const reg = await f.runCli([
+      'register',
+      '--resource',
+      'deploy:selfhost',
+      '--mode',
+      'ride',
+      '--sha',
+      c1,
+      '--ticket',
+      'OCV5-1729',
+    ])
+    assert.equal(reg.status, 0, reg.stderr)
+    assert.equal(f.sqlVal("SELECT status FROM lease WHERE ticket_ref='OCV5-1729';"), 'registered')
+
+    f.setLive(c1)
+    const activeTick = await f.runWorker({ OC_V5_SELFHOST_PREWARM: '0' })
+    assert.equal(activeTick.status, 0, activeTick.stderr)
+    const row = f.sqlVal("SELECT status FROM lease WHERE ticket_ref='OCV5-1729';")
+    assert.equal(row, 'satisfied')
+
+    // 3) Waiting PR >6h triggers expire_and_alert & delivers outbox alert even when lease table has 0 rows
+    f.sqlVal('DELETE FROM outbox; DELETE FROM lease;')
+    f.setPr(2999, {
+      number: 2999,
+      state: 'open',
+      merged: false,
+      merged_at: null,
+      merge_commit_sha: null,
+      base: { ref: 'feat/v5-aurora-rewrite' },
+      head: { ref: 'fix/ocv5-1729-pr', sha: 'e'.repeat(40) },
+      auto_merge: null,
+      draft: false,
+      html_url: 'https://github.com/dream-star-end/smart-assistant/pull/2999',
+    })
+    const regPr = await f.runCli([
+      'register',
+      '--resource',
+      'deploy:selfhost',
+      '--mode',
+      'ride',
+      '--pr',
+      '2999',
+      '--ticket',
+      'OCV5-17291',
+      '--callback',
+      'none',
+    ])
+    assert.equal(regPr.status, 0, regPr.stderr)
+    f.sqlVal(
+      [
+        "UPDATE pr_lease SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-25200 seconds'),",
+        "next_poll_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+3600 seconds') WHERE want_pr=2999;",
+      ].join(' '),
+    )
+    assert.equal(f.sqlVal('SELECT COUNT(*) FROM lease;'), '0')
+    const prAlertTick = await f.runWorker({ OC_V5_SELFHOST_PREWARM: '0' })
+    assert.equal(prAlertTick.status, 0, prAlertTick.stderr)
+    assert.equal(
+      f.sqlVal("SELECT status FROM outbox WHERE kind='alert' AND target='OCV5-17291';"),
+      'delivered',
+    )
+
+    // 4) Pending failed session callback >5m creates & delivers repair-pending ticket notice in the same tick
+    f.sqlVal('DELETE FROM pr_lease; DELETE FROM outbox; DELETE FROM lease;')
+    f.sqlVal(
+      [
+        'INSERT INTO lease(id,resource,mode,status,owner,owner_uid,want_sha,ticket_ref,created_at,updated_at)',
+        `VALUES('lease-fail-1729','deploy:selfhost','ride','failed','test','3','${'f'.repeat(40)}','OCV5-17292',`,
+        "strftime('%Y-%m-%dT%H:%M:%SZ','now','-500 seconds'),strftime('%Y-%m-%dT%H:%M:%SZ','now','-400 seconds'));",
+        'INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,attempts,next_attempt_at,deadline,created_at)',
+        "VALUES('lease:lease-fail-1729:failed','lsc-fail-1729','lease-fail-1729','failed','session','sess-1729','failed','pending',3,",
+        "strftime('%Y-%m-%dT%H:%M:%SZ','now','+600 seconds'),strftime('%Y-%m-%dT%H:%M:%SZ','now','+3600 seconds'),",
+        "strftime('%Y-%m-%dT%H:%M:%SZ','now','-400 seconds'));",
+      ].join(' '),
+    )
+    const repairTick = await f.runWorker({ OC_V5_SELFHOST_PREWARM: '0' })
+    assert.equal(repairTick.status, 0, repairTick.stderr)
+    assert.equal(
+      f.sqlVal("SELECT status FROM outbox WHERE id='lease:lease-fail-1729:repair-pending';"),
+      'delivered',
+    )
+  })
 })

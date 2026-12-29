@@ -41,12 +41,16 @@ export function useSystemActionReply(
     return () => window.clearTimeout(timer);
   }, [bound]);
 
-  // Only actual typing in the foreground can arm the visible alternative
-  // send button. History, predictions, paste, composer prefill and restores
-  // never constitute an approval gesture.
+  // Only actual typing or direct keyboard deletion in the foreground can arm
+  // the visible alternative send button. History, predictions, paste, composer
+  // prefill and restores never constitute an approval gesture.
   function onInput(event: InputEvent, next: string) {
+    const inputType = typeof event?.inputType === "string" ? event.inputType : "";
+    const allowedInputType =
+      ["insertText", "insertCompositionText", "insertFromComposition", "insertReplacementText"].includes(inputType) ||
+      inputType.startsWith("delete");
     const candidate = enabled && event.isTrusted && !document.hidden && isConfirmationReply(next) &&
-      ["insertText", "insertCompositionText", "insertFromComposition", "insertReplacementText"].includes(event.inputType)
+      allowedInputType
       ? activeCard() : null;
     arm(candidate?.available() ? candidate : null);
   }

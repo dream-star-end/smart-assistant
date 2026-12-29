@@ -236,3 +236,24 @@ test('local tool host inheritance preserves explicit overrides and strips Node p
   assert.deepEqual(buildToolHostChildEnv(projected), buildToolHostChildEnv(source))
   assert.deepEqual(localToolHostInheritance({}), {})
 })
+
+test('personalMemoryBridgeSettings projects only non-secret personal memory config keys', async () => {
+  const { personalMemoryBridgeSettings } = await import('../gatewayRuntimeSettings.js')
+  assert.deepEqual(personalMemoryBridgeSettings({}), {})
+  assert.deepEqual(
+    personalMemoryBridgeSettings({
+      OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
+      EMBEDDING_PROVIDER: 'gemini',
+      EMBEDDING_MODEL: 'gemini-embedding-2',
+      EMBEDDING_DIMENSIONS: '1536',
+      EMBEDDING_API_KEY: 'must-never-leak',
+      GEMINI_API_KEY: 'must-never-leak',
+    }),
+    {
+      OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
+      EMBEDDING_PROVIDER: 'gemini',
+      EMBEDDING_MODEL: 'gemini-embedding-2',
+      EMBEDDING_DIMENSIONS: '1536',
+    },
+  )
+})

@@ -194,8 +194,8 @@ for (const failure of ['relay-rejection', 'sync-throw'] as const) {
     const slowStop = new Promise<void>(resolve => { release = resolve })
     const error = new Error('connect ENOENT fixture/relay.sock')
     const add = (key: string, index: number, shutdown: () => Promise<void>): AgentSession => {
-      const id = 'aaaaaaaa-aaaa-4aaa-8aaa-00000000009' + index
-      writeFileSync(join(projects, id + '.jsonl'), '{"fixture":true}\n')
+      const id = `aaaaaaaa-aaaa-4aaa-8aaa-00000000009${index}`
+      writeFileSync(join(projects, `${id}.jsonl`), '{"fixture":true}\n')
       const session = {
         sessionKey: key, peerId: key, userId: 'c:3', channel: 'webchat', providerTag: 'ccb',
         ccbSessionId: id, turns: 1, executionTarget: { kind: 'remote', hostId: 'fixture' },
@@ -236,3 +236,58 @@ for (const failure of ['relay-rejection', 'sync-throw'] as const) {
     assert.deepEqual(released, ['healthy', 'broken'])
   })
 }
+
+test('OCV5-1729: verified-local-image shutdownAll preserves bootResumeHeads across a failed attempt so retry avoids full-disk remote sync fan-out', async () => {
+  process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
+  const coldId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000051'
+  const hotId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000052'
+  writeFileSync(join(projects, coldId + '.jsonl'), '{"fixture":true}\n')
+  writeFileSync(join(projects, hotId + '.jsonl'), '{"fixture":true}\n')
+  writeFileSync(join(root, 'data', 'resume-map.json'), JSON.stringify({
+    version: 2,
+    entries: {
+      'cold-disk-session': { id: coldId, provider: 'ccb', updatedAt: Date.now() },
+      'hot-failing-session': { id: hotId, provider: 'ccb', updatedAt: Date.now() },
+    },
+  }))
+
+  const sm = new SessionManager({} as never)
+  const syncedBatches: string[][] = []
+  sm.authorityStateRuntime = {
+    isRemoteEnabled: true,
+    syncResumeSnapshots(snaps: Array<{ sessionKey: string }>) {
+      syncedBatches.push(snaps.map((s) => s.sessionKey).sort())
+    },
+    async flush() {},
+  } as unknown as typeof sm.authorityStateRuntime
+
+  let failOnce = true
+  sm.sessions.set('hot-failing-session', {
+    sessionKey: 'hot-failing-session',
+    peerId: 'hot-failing-session',
+    userId: 'c:3',
+    channel: 'webchat',
+    providerTag: 'ccb',
+    ccbSessionId: hotId,
+    turns: 1,
+    executionTarget: { kind: 'local' },
+    runner: {
+      async shutdown() {
+        if (failOnce) {
+          failOnce = false
+          throw new Error('transient stop failure')
+        }
+      },
+    },
+  } as unknown as AgentSession)
+
+  assert.ok(sm.retireRuntimeRecycleDrain().accepted)
+  await assert.rejects(sm.shutdownAll('verified-local-image'), /transient stop failure/)
+  // First attempt only synced the touched hot session, NOT the untouched cold-disk-session
+  assert.deepEqual(syncedBatches[0], ['hot-failing-session'])
+
+  // Retry must still retain bootResumeHeads and NOT degrade into full-disk fan-out
+  await sm.shutdownAll('verified-local-image')
+  assert.deepEqual(syncedBatches[1], ['hot-failing-session'])
+  assert.equal((sm as unknown as { bootResumeHeads?: unknown }).bootResumeHeads, undefined)
+})

@@ -12,7 +12,7 @@ import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { type Logger, rootLogger } from '../logging/logger.js'
-import type { FlowBilling } from './billing.js'
+import type { FlowBilling, FlowSettleResult } from './billing.js'
 import {
   type FlowAllowedUids,
   type FlowAspect,
@@ -311,16 +311,68 @@ export class FlowBridgeHub {
     this.log = (opts.logger ?? rootLogger).child({ subsys: 'flowHub' })
   }
 
-  async start(): Promise<void> {
+  async start(opts?: { skipOrphanSweep?: boolean }): Promise<void> {
     await mkdir(join(this.stateRoot, 'files'), { recursive: true })
-    const cleaned = await this.store.failOrphans(this.orphanGraceMs, [])
+    if (!opts?.skipOrphanSweep) {
+      await this.sweepOrphans()
+    }
+    if (!this.tickTimer) {
+      this.tickTimer = setInterval(() => {
+        this.tick().catch((err) => {
+          this.log.warn('flow_tick_error', { error: err instanceof Error ? err.message : String(err) })
+        })
+      }, TICK_INTERVAL_MS)
+      this.tickTimer.unref?.()
+    }
+  }
+
+  /**
+   * Sweep stale rows left open by a dead master. Must only run once this slot
+   * holds active leadership (via leaderBundle in blue/green deployments) so a
+   * warming standby slot never kills live jobs on the active primary slot.
+   */
+  async sweepOrphans(): Promise<number> {
+    if (this.stopped) return 0
+    const ownIds = [...this.jobs.values()]
+      .filter((j) => j.status === 'queued' || j.status === 'dispatched' || j.status === 'running')
+      .map((j) => j.id)
+    const cleaned = await this.store.failOrphans(this.orphanGraceMs, ownIds)
     if (cleaned > 0) this.log.info('flow_orphans_cleaned', { cleaned })
-    this.tickTimer = setInterval(() => {
-      this.tick().catch((err) => {
-        this.log.warn('flow_tick_error', { error: err instanceof Error ? err.message : String(err) })
-      })
-    }, TICK_INTERVAL_MS)
-    this.tickTimer.unref?.()
+    return cleaned
+  }
+
+  /**
+   * Start an immediate + periodic orphan sweep while this slot holds leadership.
+   * Stopping clears the timer and awaits any in-flight sweep so handoff never overlaps.
+   */
+  startOrphanSweepLoop(intervalMs = 60_000): { stop: () => Promise<void> } {
+    let active = true
+    let inFlight: Promise<void> | null = null
+    const run = () => {
+      if (!active || this.stopped || inFlight) return
+      inFlight = this.sweepOrphans()
+        .then(
+          () => {},
+          (err) => {
+            this.log.warn('flow_orphans_sweep_failed', {
+              error: err instanceof Error ? err.message : String(err),
+            })
+          },
+        )
+        .finally(() => {
+          inFlight = null
+        })
+    }
+    run()
+    const timer = setInterval(run, Math.max(10, intervalMs))
+    timer.unref?.()
+    return {
+      stop: async () => {
+        active = false
+        clearInterval(timer)
+        if (inFlight) await inFlight
+      },
+    }
   }
 
   async stop(): Promise<void> {
@@ -1089,19 +1141,71 @@ export class FlowBridgeHub {
     }
 
     // Atomic settlement: marks DB row `succeeded` + debits 1 Flow credit = 10 platform credits (or 10/image).
-    const settled = await this.billing.settle({
-      jobId: job.id,
-      userId: job.userId,
-      kind: job.spec.kind,
-      mode: job.spec.mode,
-      model: job.spec.model,
-      durationSec: job.spec.durationSec,
-      reportedFlowCredits: body.flow_credits ?? null,
-      estimatedFlowCredits: job.estimatedFlowCredits,
-      files: records,
-      flowMediaIds: body.flow_media_ids ?? [],
-      flowProjectId: body.flow_project_id ?? null,
-    })
+    let settled: FlowSettleResult
+    try {
+      settled = await this.billing.settle({
+        jobId: job.id,
+        userId: job.userId,
+        kind: job.spec.kind,
+        mode: job.spec.mode,
+        model: job.spec.model,
+        durationSec: job.spec.durationSec,
+        reportedFlowCredits: body.flow_credits ?? null,
+        estimatedFlowCredits: job.estimatedFlowCredits,
+        files: records,
+        flowMediaIds: body.flow_media_ids ?? [],
+        flowProjectId: body.flow_project_id ?? null,
+      })
+    } catch (err) {
+      // Reconcile committed billing state before touching paid output files.
+      // Only delete staged media when DB proves the job was NOT charged/committed.
+      const outcome = await this.billing.outcome(job.id).catch(() => null)
+      if (outcome?.charged) {
+        settled = {
+          flowCredits: body.flow_credits ?? job.estimatedFlowCredits,
+          costCredits: outcome.costCredits ?? 0n,
+          debitedCredits: outcome.debitedCredits,
+          ledgerId: null,
+          clamped: false,
+        }
+      } else {
+        if (outcome && !outcome.charged) {
+          await rm(jobDir, { recursive: true, force: true }).catch((rmErr) => {
+            this.log.warn('flow_cleanup_failed', {
+              jobId: job.id,
+              error: rmErr instanceof Error ? rmErr.message : String(rmErr),
+            })
+          })
+        } else {
+          this.log.warn('flow_settle_outcome_unknown_files_preserved', {
+            jobId: job.id,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+        const code = err instanceof FlowError ? err.code : 'FLOW_SETTLE_FAILED'
+        const detail = err instanceof Error ? err.message : String(err)
+        const releaseInMemory = () => {
+          if (job.sessionId) this.sessions.get(job.sessionId)?.activeJobs.delete(job.id)
+          job.status = 'failed'
+          job.errorCode = code
+          job.upstreamErrorCode = detail
+          job.finishedAt = Date.now()
+          job.chunks.clear()
+          this.notifyWaiters(job)
+          this.dispatchQueued()
+        }
+        if (outcome && !outcome.charged) {
+          try {
+            await this.terminateJob(job, 'failed', code, detail)
+          } catch {
+            releaseInMemory()
+          }
+        } else {
+          releaseInMemory()
+        }
+        throw err
+      }
+    }
 
     if (job.sessionId) this.sessions.get(job.sessionId)?.activeJobs.delete(job.id)
     job.status = 'succeeded'

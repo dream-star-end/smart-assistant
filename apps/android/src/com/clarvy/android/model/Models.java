@@ -188,10 +188,14 @@ public final class Models {
         public String peerId = "";
         public String toolName = "";
         public String inputPreview = "";
+        public String computerReason = "";
+        public long expiresAt = 0L;
+        public boolean approvalInvalid = false;
         public String behavior = "";
         public String settledReason = "";
         public boolean isAskUserQuestion = false;
         public boolean settled = false;
+        public boolean serverSettled = false;
         public List<OptionGroup> questions = new ArrayList<OptionGroup>();
         public Map<String, String> selectedAnswers = new LinkedHashMap<String, String>();
 
