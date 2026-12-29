@@ -397,7 +397,8 @@ export function markAdapterToolExecuting(state: AdapterTurnStreamState, callId: 
  * Reconcile observed-but-never-submitted tool calls (`toolCallObserved(started)` that never
  * entered `onToolExecuting` over `tool-socket`) into neutral completed entries so they cannot
  * leak `pendingToolCalls` or hijack live UI timers.
- * Never touches any callId in `executingToolCallIds`.
+ * Preserves any callId in `executingToolCallIds` unless `includeExecuting` is explicitly set
+ * (e.g., on normal/interrupted turn settlement or planned shutdown — never on unplanned crashes).
  */
 export function reconcileUnsubmittedObservedTools(input: {
   readonly state: AdapterTurnStreamState
@@ -910,11 +911,13 @@ export interface SettleTurnWithReceiptInput {
 
 export function settleTurnWithReceipt(input: SettleTurnWithReceiptInput): TurnSummary {
   const { receipt, state, params, creditGuard } = input
+  const isInterrupted = receipt.nativeStatus === 'interrupted' || input.userCancelled
+  const isError = receipt.status === 'error' || isInterrupted
   reconcileUnsubmittedObservedTools({
     state,
     params,
     nextOrdinal: input.nextOrdinal ?? params.nextDurableEventOrdinal ?? (() => 0),
-    includeExecuting: true,
+    includeExecuting: receipt.status !== 'error' || isInterrupted,
   })
   if (receipt.usageMode === 'cumulative' || input.billingMode === 'engine-reported') {
     const finalRaw = rawUsageFromCounters(receipt.countersFinal)
@@ -934,8 +937,6 @@ export function settleTurnWithReceipt(input: SettleTurnWithReceiptInput): TurnSu
   }
   params.onEvent({ kind: 'usage', usage: usageSnapshot })
 
-  const isInterrupted = receipt.nativeStatus === 'interrupted' || input.userCancelled
-  const isError = receipt.status === 'error' || isInterrupted
   const finalSwarmPhase: SwarmPhase = isInterrupted
     ? 'interrupted'
     : isError

@@ -669,8 +669,8 @@ test('RemoteEngineAdapter wires onToolExecuting so executing tools stay protecte
   )
 })
 
-test('OCV5-1729: RemoteEngineAdapter reconciles dangling observed & executing tools on abandoned, throw, and handle.end()', async () => {
-  const scenarios = ['abandoned-cancel', 'throw', 'handle-end'] as const
+test('OCV5-1729: RemoteEngineAdapter reconciles dangling tools on cancel/shutdown/end while preserving in-flight executing tools on crash', async () => {
+  const scenarios = ['abandoned-cancel', 'shutdown', 'throw', 'handle-end'] as const
   for (const scenario of scenarios) {
     const opId = randomUUID()
     const runId = randomUUID()
@@ -773,6 +773,10 @@ test('OCV5-1729: RemoteEngineAdapter reconciles dangling observed & executing to
         adapter.interrupt('user')
         return { kind: 'abandoned', nativeSessionId: 'nat-sess-1729' }
       }
+      if (scenario === 'shutdown') {
+        adapter.beginPlannedShutdown()
+        return { kind: 'abandoned', nativeSessionId: 'nat-sess-1729' }
+      }
       if (scenario === 'throw') {
         throw new Error('REMOTE_STREAM_BROKEN')
       }
@@ -804,14 +808,34 @@ test('OCV5-1729: RemoteEngineAdapter reconciles dangling observed & executing to
     assert.equal(turnRun.pendingToolCalls, 0, `${scenario}: pendingToolCalls must return to 0`)
     const snap = turnRun.getPartialSnapshot()
     assert.equal(snap.completedTools.length, 2, `${scenario}: both tools present in snapshot`)
-    assert.ok(
-      snap.completedTools.every((t) => t.completed === true && t.isError === false),
-      `${scenario}: all tools reconciled to completed=true`,
-    )
+    const obsTool = snap.completedTools.find((t) => t.toolUseId === 'obs_only_1')
+    const execTool = snap.completedTools.find((t) => t.toolUseId === 'exec_running_2')
+    assert.equal(obsTool?.completed, true, `${scenario}: observed-only ghost tool reconciled to completed=true`)
+    assert.equal(obsTool?.isError, false, `${scenario}: observed-only ghost tool reconciled neutrally`)
+
     const resultIds = events
       .filter((e): e is Extract<EngineEvent, { kind: 'block' }> => e.kind === 'block' && e.block.kind === 'tool_result')
       .map((e) => (e.block.kind === 'tool_result' ? e.block.toolUseBlockId : ''))
-    assert.deepEqual(new Set(resultIds), new Set(['obs_only_1', 'exec_running_2']), `${scenario}: emitted closing tool_result blocks`)
+    if (scenario === 'throw') {
+      assert.equal(
+        execTool?.completed,
+        false,
+        'throw: in-flight executing tool stays completed=false on crash snapshot (INC-20261116-REMOTE-V4-FENCE-ORPHAN)',
+      )
+      assert.deepEqual(
+        new Set(resultIds),
+        new Set(['obs_only_1']),
+        'throw: closes observed-only ghost without fabricating tool_result for crashed executing tool',
+      )
+    } else {
+      assert.equal(execTool?.completed, true, `${scenario}: executing tool reconciled to completed=true`)
+      assert.equal(execTool?.isError, false, `${scenario}: executing tool reconciled neutrally`)
+      assert.deepEqual(
+        new Set(resultIds),
+        new Set(['obs_only_1', 'exec_running_2']),
+        `${scenario}: emitted closing tool_result blocks`,
+      )
+    }
     if (scenario === 'abandoned-cancel') {
       let lastResultIdx = -1
       for (let i = events.length - 1; i >= 0; i -= 1) {

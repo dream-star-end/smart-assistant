@@ -248,19 +248,23 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       return clonePartialSnapshotFromState(state)
     }
 
-    const reconcileTerminalDanglingTools = (): void => {
+    const reconcileTerminalDanglingTools = (includeExecuting: boolean): void => {
       reconcileUnsubmittedObservedTools({
         state,
         params: turnParams,
         nextOrdinal,
         finalized,
-        includeExecuting: true,
+        includeExecuting,
       })
     }
 
-    const finalizeWith = (value: TurnSummary | null): void => {
+    const finalizeWith = (
+      value: TurnSummary | null,
+      opts?: { readonly includeExecuting?: boolean },
+    ): void => {
       if (finalized) return
-      reconcileTerminalDanglingTools()
+      reconcileTerminalDanglingTools(opts?.includeExecuting ?? false)
+      state.pendingToolCalls = 0
       modelProgress.finalize()
       swarmBridge.finalizeOnTurnEnd(userCancelled || interruptReason !== null)
       finalized = true
@@ -384,7 +388,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       finalizeNull: () => {
         interruptReason = 'user'
         userCancelled = true
-        finalizeWith(null)
+        finalizeWith(null, { includeExecuting: true })
       },
       drainPromise: Promise.resolve(),
     }
@@ -497,16 +501,16 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         )
         if (outcome.kind === 'abandoned') {
           if (this._shuttingDown) {
-            reconcileTerminalDanglingTools()
+            reconcileTerminalDanglingTools(true)
             if (!finalized) {
               this.emit('exit', { code: 0, signal: 'SIGTERM', crashed: false })
             }
             resolveSubmitted()
-            finalizeWith(null)
+            finalizeWith(null, { includeExecuting: true })
             return
           }
           if (userCancelled || interruptReason !== null) {
-            reconcileTerminalDanglingTools()
+            reconcileTerminalDanglingTools(true)
             resolveSubmitted()
             if (!finalized) {
               emitEvent({
@@ -515,15 +519,16 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
                 ...(userCancelled ? { errorCode: 'user_cancelled' as const } : {}),
               })
             }
-            finalizeWith(null)
+            finalizeWith(null, { includeExecuting: true })
             return
           }
+          reconcileTerminalDanglingTools(false)
           const fenceErr = terminalCause(this.lane.fenceError ?? new Error('REMOTE_TURN_ABORTED'))
           rejectSubmitted(fenceErr)
           if (!finalized) {
             this.emit('error', fenceErr)
           }
-          finalizeWith(null)
+          finalizeWith(null, { includeExecuting: false })
           return
         }
         resolveSubmitted()
@@ -533,19 +538,21 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           this.lane.fenceError ?? (err instanceof Error ? err : new Error('REMOTE_TURN_FAILED')),
         )
         if (this._shuttingDown) {
-          reconcileTerminalDanglingTools()
+          reconcileTerminalDanglingTools(true)
           if (!finalized) {
             this.emit('exit', { code: 0, signal: 'SIGTERM', crashed: false })
           }
           rejectSubmitted(error)
-          finalizeWith(null)
+          finalizeWith(null, { includeExecuting: true })
           return
         }
+        const includeExecuting = userCancelled || interruptReason !== null
+        reconcileTerminalDanglingTools(includeExecuting)
         rejectSubmitted(error)
         if (!finalized) {
           this.emit('error', error)
         }
-        finalizeWith(null)
+        finalizeWith(null, { includeExecuting })
       }
     })()
     activeHandle.drainPromise = drainPromise
@@ -557,7 +564,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         if (!finalized) {
           interruptReason ??= 'system'
           this.lane.interrupt()
-          finalizeWith(null)
+          finalizeWith(null, { includeExecuting: true })
         }
       },
       getPartialSnapshot,
