@@ -13,6 +13,58 @@ const { AstraTurnRecall } = await import('../engine/astraTurnRecall.js')
 const { readTurnRecallIndex } = await import('../assistant/contextPort.js')
 const { contextAuthorities } = await import('../contextAuthority.js')
 
+test('native turn hints survive task, price and catalog drift without changing prefix bytes', async () => {
+  const { CodexAppServerRunner } = await import('../engine/codexAppServerRunner.js')
+  const dir = join(home, 'cue-test')
+  const env = {
+    OPENCLAUDE_BASELINE_SKILLS_DIR: dir,
+    OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
+    OC_PROMPT_FREEZE: 'off',
+  }
+  const previous = new Map(Object.keys(env).map(k => [k, process.env[k]]))
+  const seed = async (name: string, description: string) => {
+    await mkdir(join(dir, name), { recursive: true })
+    await writeFile(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\nfull body`)
+  }
+  async function launch(query: string, expected: RegExp) {
+    const runner = new CodexAppServerRunner({
+      agentId: 'main', sessionKey: 'agent:main:webchat:dm:delivery-cue',
+      cwd: home, model: 'gpt-6.3-astra',
+      config: { gateway: { port: 18789, accessToken: 'test-only' }, auth: {} } as any,
+    })
+    const native = runner as any
+    try {
+      const release = await runner.bindTurnRecall(query, false, async () => null)
+      const out = await native.ensureLaunchOverrides(null)
+      const payload = () => native.buildTurnStartParams(query).input[0].text
+      const first = payload()
+      assert.match(first, expected)
+      assert.ok(first.startsWith(query + '\n\n<turn-context-recall>'))
+      assert.equal(payload(), first)
+      release?.()
+      assert.equal(payload(), query)
+      assert.doesNotMatch(out.instructionsContent, /turn-context-recall|oc-flow status --json|fee-fixture|cue-new-skill/)
+      return Buffer.from(out.instructionsContent, 'utf8')
+    } finally {
+      await runner.shutdown()
+    }
+  }
+  Object.assign(process.env, env)
+  try {
+    await seed('flow-media', 'fee-fixture-a')
+    const a = await launch('flow-media 试算 515', /oc-flow status --json/)
+    await seed('flow-media', 'fee-fixture-b')
+    await seed('openui', 'cue-new-skill')
+    const b = await launch('openui 试算 729', /Slider\(\$n/)
+    assert.ok(a.length > 0 && a.equals(b))
+  } finally {
+    for (const [k, v] of previous) {
+      if (v === undefined) Reflect.deleteProperty(process.env, k)
+      else process.env[k] = v
+    }
+  }
+})
+
 const catalog: RecallCatalog = {
   skills: [{name: 'cloud-audit', description: '云端审计与成本报表'}, {name:'office', description:'办公室'}],
   directory: '## 多 Agent 协作\n- **云端审计师** (\x60cloud-agent\x60) — 负责云端审计\n- **画家** (\x60artist\x60)',

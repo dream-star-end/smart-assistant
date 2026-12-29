@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { skillDeliveryHint, type SkillMetadata, type SkillStore } from '@openclaude/storage'
+import { handleSkillListRead, handleSkillSearchRead, handleSkillViewRead } from '../skillReadTools.js'
+
+function row(name: string, layer: SkillMetadata['layer'] = 'platform'): SkillMetadata {
+  return {
+    name, layer, description: '原始说明', path: '/unused', writable: false, agentIds: [],
+    source: layer === 'platform' ? 'platform' : 'user',
+  }
+}
+const ctx = { agentId: 'main', env: {}, allowSideEffects: false }
+function store(...items: SkillMetadata[]) {
+  return {
+    list: async () => items,
+    view: async (name: string) => {
+      const item = items.find(x => x.name === name)
+      return item && { ...item, rawContent: '完整正文', body: '完整正文' }
+    },
+  } as unknown as SkillStore
+}
+async function search(item: SkillMetadata, env: NodeJS.ProcessEnv = {}) {
+  return (await handleSkillSearchRead(store(item), { query: item.name }, { ...ctx, env })).content[0]!.text
+}
+
+test('delivery hints only annotate scoped search results; list/view and unrelated skills stay intact', async () => {
+  const item = row('flow-media')
+  const fast = await search(item)
+  assert.match(fast, /原始说明\n快查：.*oc-flow status --json/)
+  assert.doesNotMatch(fast, /积分|[0-9]+ Flow/)
+  assert.match(await search(row('coding-suite')), /双击跨回执/)
+  assert.match(await search(row('blog-writer')), /blog_draft 正文用 body/)
+  // Billing-sensitive production switches must still lead to the full guide.
+  assert.match(await search(row('minimax-media')), /call .*skill_view/)
+  assert.match(await search(row('v5-release-train-wait-resume', 'shared')), /唯一派发.*先用 skill_view/)
+  assert.doesNotMatch(await search(row('ths')), /快查：/)
+  const list = await handleSkillListRead(store(item), ctx)
+  assert.doesNotMatch(list.content[0]!.text, /oc-flow status/)
+  const view = await handleSkillViewRead(store(item), { name: item.name }, ctx)
+  assert.equal(view.content[0]!.text, '[source: platform]\n\n完整正文')
+  assert.equal(item.description, '原始说明')
+})
+test('do not manufacture hints across project, private, plugin or evaluation overlays', async () => {
+  for (const layer of ['project', 'legacy', 'agent-seed', 'hub', 'codex-plugin', 'shared'] as const) {
+    assert.doesNotMatch(await search(row('openui', layer)), /Slider|快查：/)
+  }
+  assert.equal(skillDeliveryHint(row('v5-commercial-release-workflow', 'project')), undefined)
+  assert.equal(skillDeliveryHint(row('constructor')), undefined)
+  const item = row('openui')
+  assert.doesNotMatch(await search(item, { OPENCLAUDE_SKILL_EVAL_EXCLUDE: 'another' }), /Slider|快查：/)
+  assert.doesNotMatch(await search(item, { OPENCLAUDE_SKILL_EVAL_EXCLUDE: 'openui' }), /Slider|原始说明/)
+  assert.doesNotMatch(await search(item, { OPENCLAUDE_SKILL_EVAL_DRAFT_NAME: 'openui' }), /Slider|快查：/)
+  const r = await handleSkillSearchRead(store(item), { query: 'Slider' }, ctx)
+  assert.doesNotMatch(r.content[0]!.text, /### openui/)
+})

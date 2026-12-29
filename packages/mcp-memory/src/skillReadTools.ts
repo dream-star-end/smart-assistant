@@ -11,6 +11,7 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve, sep } from 'node:path'
 import {
+  formatSkillDeliveryHint,
   groupSkillDirectory,
   parseFrontmatter,
   paths,
@@ -18,6 +19,7 @@ import {
   recordLocalSkillView,
   searchArchivedSkills,
   searchSkillMetadata,
+  skillDeliveryHint,
   type SkillMetadata,
   type SkillStore,
 } from '@openclaude/storage'
@@ -255,7 +257,7 @@ export async function handleSkillListRead(
 
 // Search keeps topic-specific vocabulary and the original direct read path.
 // Routing metadata itself must not boost every topic on a parent-name query.
-function prepareSkillSearch(visible: SkillMetadata[], draftName: string, query: string) {
+function prepareSkillSearch(visible: SkillMetadata[], draftName: string, query: string, evalArm: boolean) {
   const { parentByName } = groupSkillDirectory(visible, draftName)
   const topics: string[] = []
   const list = visible.map(s => {
@@ -267,13 +269,20 @@ function prepareSkillSearch(visible: SkillMetadata[], draftName: string, query: 
   function describe(row: SkillMetadata) {
     const parent = parentByName.get(row.name)
     if (parent) return `[reference for ${parent}] ${row.description}`
-    if (query !== row.name || !topics.length) return row.description
-    return `${row.description}\nOn demand (skill_view by name): ${topics.join(', ')}`
+    const hint = evalArm ? undefined : skillDeliveryHint(row)
+    const description = hint ? `${row.description}\n${formatSkillDeliveryHint(hint)}` : row.description
+    if (query !== row.name || !topics.length) return description
+    return `${description}\nOn demand (skill_view by name): ${topics.join(', ')}`
+  }
+  function nextStep(first: SkillMetadata) {
+    return !evalArm && !parentByName.has(first.name) && skillDeliveryHint(first)?.mode === 'quick'
+      ? '快查仅适用简单只读问题；复杂、变更或状态不明，先用 skill_view(name) 读原指南。'
+      : 'Next: call `skill_view(name)` (or `oc-memory skill-view <name>`) for the best match before applying it.'
   }
   // Do not let a semantic alternative displace an explicitly requested topic.
   const exact = topics.length > 0 || parentByName.has(query) ||
     list.some(s => parentByName.has(s.name) && s.tags?.includes(`alias:${query}`))
-  return { list, describe, exact }
+  return { list, describe, exact, nextStep }
 }
 
 async function semanticSearchResult(
@@ -283,6 +292,7 @@ async function semanticSearchResult(
   list: SkillMetadata[],
   describe: (row: SkillMetadata) => string,
   exact: boolean,
+  nextStep: (first: SkillMetadata) => string,
 ): Promise<SkillReadToolResult | null> {
   if (!ctx.allowSideEffects || exact) return null
   const semantic = await semanticSkillRank(list, query, limit, ctx.env)
@@ -302,7 +312,7 @@ async function semanticSearchResult(
     if (s.related_skills?.length) lines.push(`related_skills: ${s.related_skills.join(', ')}`)
     lines.push('')
   }
-  lines.push('Next: call `skill_view(name)` (or `oc-memory skill-view <name>`) for the best match before applying it.')
+  lines.push(nextStep(matched[0]!.s))
   return { content: [{ type: 'text', text: lines.join('\n') }] }
 }
 
@@ -317,9 +327,9 @@ export async function handleSkillSearchRead(
 
   const { exclude, draftName, draftDir } = readEvalArm(env)
   const visible = applySkillEvalArmToList(await skills.list(), env)
-  const { list, describe, exact } = prepareSkillSearch(visible, draftName, query)
+  const { list, describe, exact, nextStep } = prepareSkillSearch(visible, draftName, query, !!(exclude || draftName))
 
-  const semantic = await semanticSearchResult(ctx, query, args?.limit, list, describe, exact)
+  const semantic = await semanticSearchResult(ctx, query, args?.limit, list, describe, exact, nextStep)
   if (semantic) return semantic
 
   const hits = searchSkillMetadata(list, query, args?.limit)
@@ -372,7 +382,7 @@ export async function handleSkillSearchRead(
     if (s.matched.length > 0) lines.push(`matched: ${s.matched.join(', ')}`)
     lines.push('')
   }
-  lines.push('Next: call `skill_view(name)` (or `oc-memory skill-view <name>`) for the best match before applying it.')
+  lines.push(nextStep(hits[0]!))
   return { content: [{ type: 'text', text: lines.join('\n') }] }
 }
 

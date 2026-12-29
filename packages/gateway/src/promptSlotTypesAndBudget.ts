@@ -69,7 +69,7 @@ export interface PromptSlotContext {
   /** Optional on-demand directory for local, tool-enabled shells. Never carry
    * the roster itself (or a random session path) in the reusable prefix. */
   deferCollaborators?: (directory: string) => void
-  deferSkills?: (skills: { name: string; description: string }[]) => void
+  deferSkills?: (skills: { name: string; description: string; deliveryHint?: string }[]) => void
   /** Frozen by the submit lock; profile consent is independent of IUI switches. */
   promptPolicy?: PromptPrivacyPolicy
 
