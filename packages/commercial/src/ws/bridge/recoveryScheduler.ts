@@ -2,6 +2,7 @@ import {
   claimDueRecoveryJobs,
   hasCrashFencedDueRecoveryCarrier,
   listDueRecoveryCarrierContainers,
+  pauseRecoveryForRefusal,
   releaseRecoveryForTransportWait,
   type ClaimedRecoveryJob,
 } from "../../dispatch/turnRecoveryStore.js";
@@ -129,16 +130,44 @@ async function wakeRecoveryCarriersForUser(
   }
 }
 
-async function releaseJobsForTransportWait(
+// Keep failures scoped to this lease. A failed write leaves the existing claim
+// to expire; never re-send from here or bypass the store's owner/epoch fence.
+export async function releaseClaimedRecovery(
   shared: BridgeSharedState,
-  jobs: ClaimedRecoveryJob[],
+  job: ClaimedRecoveryJob,
+  maxDelayMs?: number,
 ): Promise<void> {
   const pool = shared.deps.pgPool;
   if (!pool) return;
-  for (const job of jobs) {
-    await releaseRecoveryForTransportWait(pool, job).catch((err) => {
-      void err;
+  try {
+    await releaseRecoveryForTransportWait(pool, job, 0, maxDelayMs);
+  } catch (error) {
+    shared.log?.warn("user-chat-bridge: recovery transport release failed", {
+      jobId: job.jobId, leaseEpoch: job.leaseEpoch, error,
     });
+  }
+}
+
+export async function pauseClaimedRecovery(
+  shared: BridgeSharedState,
+  job: ClaimedRecoveryJob,
+  reason: string,
+): Promise<boolean> {
+  const pool = shared.deps.pgPool;
+  if (!pool) return false;
+  if (!shared.isRecoveryJobCurrent(job)) {
+    await releaseClaimedRecovery(shared, job);
+    return false;
+  }
+  try {
+    // A zero-row CAS is normal on lease loss or dispatch takeover. Only a
+    // durable refusal can clear a client's pending recovery.
+    return await pauseRecoveryForRefusal(pool, job, reason);
+  } catch (error) {
+    shared.log?.warn("user-chat-bridge: recovery pause failed", {
+      jobId: job.jobId, leaseEpoch: job.leaseEpoch, reason, error,
+    });
+    return false;
   }
 }
 
@@ -148,27 +177,22 @@ async function dispatchClaimedRecoveryJobs(
   key: string,
   epoch: number,
 ): Promise<void> {
-  const pool = shared.deps.pgPool;
-  if (!pool) return;
   for (const job of jobs) {
-    if (!shared.isBackgroundCurrent(epoch)) {
-      await releaseRecoveryForTransportWait(pool, job).catch((err) => {
-        void err;
-      });
-      continue;
-    }
-    const liveExecutor = availableExecutors(shared.uidToRecoveryExecutors.get(key))[0];
-    if (!liveExecutor) {
-      await releaseRecoveryForTransportWait(pool, job);
-      continue;
-    }
     try {
-      shared.recoveryJobEpochs.set(job, epoch);
-      liveExecutor(job, epoch);
-    } catch (err) {
-      void err;
-      await releaseRecoveryForTransportWait(pool, job);
+      const executor = shared.isBackgroundCurrent(epoch)
+        ? availableExecutors(shared.uidToRecoveryExecutors.get(key))[0]
+        : undefined;
+      if (executor) {
+        shared.recoveryJobEpochs.set(job, epoch);
+        executor(job, epoch);
+        continue;
+      }
+    } catch (error) {
+      shared.log?.warn("user-chat-bridge: recovery executor failed", {
+        jobId: job.jobId, leaseEpoch: job.leaseEpoch, error,
+      });
     }
+    await releaseClaimedRecovery(shared, job);
   }
 }
 
@@ -201,10 +225,6 @@ async function runSingleRecoveryDrainPass(
     ownerId: shared.recoveryLeaseOwner,
     leaseMs: RECOVERY_LEASE_MS,
   });
-  if (!shared.isBackgroundCurrent(epoch)) {
-    await releaseJobsForTransportWait(shared, jobs);
-    return;
-  }
   await dispatchClaimedRecoveryJobs(shared, jobs, key, epoch);
 }
 

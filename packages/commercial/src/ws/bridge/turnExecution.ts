@@ -4,8 +4,6 @@ import { isContainerCrashFenced, isContainerStopFenced } from "../../dispatch/co
 import {
   CRASH_FENCE_RECOVERY_WAIT_MAX_MS,
   forwardRecoveryUnderRootFence,
-  pauseRecoveryForRefusal,
-  releaseRecoveryForTransportWait,
   type ClaimedRecoveryJob,
 } from "../../dispatch/turnRecoveryStore.js";
 import {
@@ -45,6 +43,7 @@ import { executeCodexTurnLane, reserveCodexTurnSlotOrReject } from "./laneCodex.
 import { executeCursorTurnLane } from "./laneCursor.js";
 import { executePiTurnLane } from "./lanePi.js";
 import { executeZcodeTurnLane } from "./laneZcode.js";
+import { pauseClaimedRecovery, releaseClaimedRecovery } from "./recoveryScheduler.js";
 import type {
   AdmittedDispatch,
   BridgeConnectionCtx,
@@ -69,8 +68,7 @@ function handleRecoveryJobRefusal(
   recoveryJob: ClaimedRecoveryJob,
   reasonCode: string,
 ): void {
-  const pool = ctx.shared.deps.pgPool;
-  if (!pool) return;
+  if (!ctx.shared.deps.pgPool) return;
   const pause = _recoveryRefusalAction(reasonCode) === "pause";
   const hasBoundDispatch =
     [...ctx.admittedDispatches.values()].some((c) => c.recoveryJob?.jobId === recoveryJob.jobId) ||
@@ -87,19 +85,17 @@ function handleRecoveryJobRefusal(
   }
   if (hasBoundDispatch) return;
   if (pause) {
-    void pauseRecoveryForRefusal(pool, recoveryJob, reasonCode)
-      .then((paused) => {
+    ctx.shared.trackRecoveryPromise(
+      pauseClaimedRecovery(ctx.shared, recoveryJob, reasonCode).then((paused) => {
         if (paused) broadcastRecoveryJobRefused(ctx, recoveryJob, reasonCode);
-      })
-      .catch((err) => {
-        void err;
-      });
+      }),
+    );
   } else {
     const fastCap =
       isContainerCrashFenced(ctx.containerId) || reasonCode === "SERVER_RESTART"
         ? CRASH_FENCE_RECOVERY_WAIT_MAX_MS
         : undefined;
-    ctx.shared.trackRecoveryPromise(releaseRecoveryForTransportWait(pool, recoveryJob, 0, fastCap));
+    ctx.shared.trackRecoveryPromise(releaseClaimedRecovery(ctx.shared, recoveryJob, fastCap));
   }
 }
 

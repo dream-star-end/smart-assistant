@@ -679,6 +679,33 @@ class IdbKV {
   putDurably(storeName: string, key: string, value: unknown): Promise<void> {
     return this.executeDurableTransaction("putDurably", storeName, (tx) => tx.objectStore(storeName).put(value, key));
   }
+  /** An already retired control must not be put back by another tab or a late persist. */
+  stageControl(key: string, item: StoredPendingControl): Promise<void> {
+    return this.executeDurableTransaction(
+      "stageControl",
+      [PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE],
+      (tx, ctx) => {
+        const settled = tx.objectStore(SETTLED_DISPATCH_STORE).get(key);
+        ctx.guardRequest(settled, "read_settled", (record) => {
+          if (!record) tx.objectStore(PENDING_DISPATCH_STORE).put(item, key);
+        });
+        return settled;
+      },
+    );
+  }
+
+  /** After a failed paired delete, retire the exact key without relying on delete working.
+   * An inert row cannot turn back into a command even after the settlement retention window. */
+  retireControl(key: string, settledAt: number): Promise<void> {
+    return this.executeDurableTransaction(
+      "retireControl",
+      [PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE],
+      (tx) => {
+        tx.objectStore(SETTLED_DISPATCH_STORE).put({ key, settledAt, terminal: true }, key);
+        return tx.objectStore(PENDING_DISPATCH_STORE).put({ kind: "retired_control" }, key);
+      },
+    );
+  }
   putSessionGuarded(
     storeName: string,
     key: string,
@@ -1166,11 +1193,7 @@ export class SessionStore implements SessionStorageAdapter {
     if (!item?.sessId || !item.controlId || item.kind !== "control") {
       throw new Error("pending control identity is required");
     }
-    const write = this.dispatchKv.putDurably(
-      PENDING_DISPATCH_STORE,
-      pendingControlKey(item.sessId, item.controlId),
-      item,
-    );
+    const write = this.dispatchKv.stageControl(pendingControlKey(item.sessId, item.controlId), item);
     this.pendingJournalWrites.add(write);
     try {
       await write;
@@ -1181,9 +1204,16 @@ export class SessionStore implements SessionStorageAdapter {
 
   async deletePendingControl(sessId: string, controlId: string): Promise<void> {
     if (this.dead || !sessId || !controlId) return;
-    await this.dispatchKv.settleDispatchDurably(pendingControlKey(sessId, controlId), Date.now(), {
-      terminal: true,
-    });
+    const key = pendingControlKey(sessId, controlId);
+    const now = Date.now();
+    try {
+      await this.dispatchKv.settleDispatchDurably(key, now, { terminal: true });
+    } catch (error) {
+      if (this.dead) throw error;
+      await this.dispatchKv.retireControl(key, now);
+      // Only the inert placeholder remains; its physical removal is best-effort.
+      if (!this.dead) void this.dispatchKv.delete(PENDING_DISPATCH_STORE, key);
+    }
   }
 
   private async readAndPruneSettledRecords(

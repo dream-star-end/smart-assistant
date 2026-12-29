@@ -10,32 +10,27 @@ import { copyFile, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Pool, PoolClient } from 'pg'
 
-import { MAX_REFERENCE_IMAGES } from '../../billing/image2Run.js'
 import { HttpError } from '../../http/util.js'
-import { type SubtitleCue, toAss, toSrt } from '../compose/ass.js'
-import { phrases } from '../compose/finish.js'
-import type { ComposeSpec } from '../compose/spec.js'
+import type { SubtitleCue } from '../compose/ass.js'
+import { planCut, prepareCut } from './composeCutPlan.js'
+import {
+  type CollectedInputs,
+  type UpstreamMediaItem,
+  imageRequest,
+  musicRequest,
+  speechRequest,
+  videoRequest,
+} from './nodeRequests.js'
+export type { CollectedInputs, UpstreamMediaItem } from './nodeRequests.js'
 import { audioDurationMs } from '../music/audioLength.js'
 import { bookTaskCharge, reserveBudget } from '../orchestrator/budget.js'
-import {
-  type ExportResolution,
-  type ExportSubtitles,
-  canvasFor,
-  finalQa,
-  variantKey,
-} from '../orchestrator/composeJob.js'
+import { finalQa, variantKey } from '../orchestrator/composeJob.js'
 import {
   type CreativeJob,
   type Cue,
   isSoundJob,
   providerFor,
 } from '../orchestrator/creativeContract.js'
-import {
-  EDGE_TTS_VOICES as EDGE_VOICES,
-  GEMINI_TTS_VOICES as GEMINI_VOICES,
-  OPENAI_TTS_VOICES as OPENAI_VOICES,
-  matchCanonicalVoice,
-} from '../voices/catalog.js'
 import { type CreativeRunner, audioOutput, localSound } from '../orchestrator/creativeRunner.js'
 import {
   creativeJobCreditPrice,
@@ -51,12 +46,10 @@ import { selectProjectMedia } from '../orchestrator/mediaSelection.js'
 import { providerIssue } from '../orchestrator/providerFailure.js'
 import { CLIP_POINTS, contactSheet } from '../orchestrator/qa.js'
 import { speechParts } from '../orchestrator/speech.js'
-import { gptImageAdapter } from '../providers/adapters/gptImage.js'
 import { workflowQaCharge, workflowQaChargeFor } from '../providers/charges.js'
 import { studioFlowChannel } from '../providers/flowCapabilities.js'
 import { type ProviderRegistry, STUDIO_MUSIC_SOURCES, studioMusicSource } from '../providers/registry.js'
 import {
-  type MediaInput,
   type MediaOp,
   type MediaProvider,
   MediaProviderError,
@@ -70,14 +63,12 @@ import {
 import { type StudioTask, enqueueStudioTask, finishStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import type { StudioWorkflowStore } from './store.js'
-import { clipDuration, pickVisual, validateVisual } from './visualRequest.js'
+import { pickVisual, validateVisual } from './visualRequest.js'
 import {
-  DEFAULT_TIMELINE,
   type WorkflowEdge,
   type WorkflowNode,
   type WorkflowNodeKind,
   type WorkflowNodeStatus,
-  type WorkflowTimeline,
   collectDownstream,
   orderCompositionEdges,
   validateWorkflowDag,
@@ -90,12 +81,6 @@ const IMMEDIATE_KINDS: ReadonlySet<WorkflowNodeKind> = new Set([
   'source_music',
   'compare_select',
 ])
-const AUDIO_EXT: Record<string, string> = {
-  'audio/mpeg': 'mp3',
-  'audio/wav': 'wav',
-  'audio/ogg': 'ogg',
-  'audio/flac': 'flac',
-}
 const IMAGE_EXT: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -162,35 +147,6 @@ export interface EnqueueWorkflowRunResult {
   queuedNodeIds: string[]
   waitingNodeIds: string[]
   taskIds: string[]
-}
-
-export interface UpstreamMediaItem {
-  nodeId: string
-  nodeKind: WorkflowNodeKind
-  label: string
-  port: string
-  takeId: string | null
-  blobSha: string
-  mime: string | null
-  durationMs: number | null
-  hasAudio?: boolean
-  flowJob?: string
-  resumeSnapshotId?: string
-  text?: string
-}
-
-export interface CollectedInputs {
-  texts: string[]
-  text: string
-  images: UpstreamMediaItem[]
-  firstFrame: UpstreamMediaItem | null
-  lastFrame: UpstreamMediaItem | null
-  refImages: UpstreamMediaItem[]
-  videos: UpstreamMediaItem[]
-  audios: UpstreamMediaItem[]
-  cues: SubtitleCue[]
-  cueGroups?: Array<{ nodeId: string; cues: SubtitleCue[] }>
-  byPort: Map<string, Array<{ node: WorkflowNode; media: UpstreamMediaItem | null; text: string }>>
 }
 
 interface NodeDbRow {
@@ -276,10 +232,6 @@ function str(v: unknown): string {
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100
-}
-
-function toAspect(raw: unknown, fallback: '16:9' | '9:16' | '1:1'): '16:9' | '9:16' | '1:1' {
-  return raw === '16:9' || raw === '9:16' || raw === '1:1' ? raw : fallback
 }
 
 function mapNodeRow(r: NodeDbRow): WorkflowNode {
@@ -404,7 +356,8 @@ function validateNodeBeforeEnqueue(
     return
   }
   if (['gen_tts', 'gen_music', 'gen_sfx'].includes(node.kind)) {
-    return validateAudioNode(node, hasTextEdge, creative, userId)
+    validateAudioNode(node, hasTextEdge, creative, userId)
+    return
   }
   if (node.kind === 'proc_stt' && creative) {
     const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
@@ -1698,102 +1651,98 @@ function parseQaInspectJson(raw: string): {
   }
 }
 
-function gainToDb(gain: number): number {
-  const clamped = Math.max(0.03, Math.min(2, gain))
-  return Math.max(-30, Math.min(6, Math.round(20 * Math.log10(clamped) * 10) / 10))
+interface NodeContext {
+  node: WorkflowNode
+  runId: string
+  userId: bigint
+  uid: string
+  projectAspect: '16:9' | '9:16' | '1:1'
+  projectSettings: Record<string, unknown>
+  nodes: readonly WorkflowNode[]
+  edges: readonly WorkflowEdge[]
+  inputs: CollectedInputs
 }
 
-const VIDEO_PASSTHROUGH_KINDS: ReadonlySet<WorkflowNodeKind> = new Set([
-  'qa_inspect',
-  'proc_upscale',
-  'compare_select',
-])
+type CutPlan = ReturnType<typeof planCut>
 
-function collectVideoChainIds(
-  startId: string | undefined,
-  nodeById: ReadonlyMap<string, WorkflowNode>,
-  edges: readonly WorkflowEdge[],
-): Set<string> {
-  const ids = new Set<string>()
-  let cur = startId
-  while (cur && !ids.has(cur)) {
-    ids.add(cur)
-    const n = nodeById.get(cur)
-    if (!n || !VIDEO_PASSTHROUGH_KINDS.has(n.kind)) break
-    const incoming = edges.filter((e) => e.targetNodeId === cur)
-    const nextEdge =
-      n.kind === 'compare_select'
-        ? (incoming.find(
-            (e) =>
-              e.targetPort ===
-              (str(n.outputData?.selectedSlot) || str(n.config.selectedSlot) || 'in_a'),
-          ) ?? incoming[0])
-        : (incoming.find((e) => e.targetPort === 'video') ?? incoming[0])
-    cur = nextEdge?.sourceNodeId
+async function probeClipAudio(
+  runner: NonNullable<ExecuteDeps['compose']>, jobId: string, signal: AbortSignal, plan: CutPlan,
+) {
+  const { spec, clipKnownHasAudio, clipAudioGainDb } = plan
+  const { clips } = spec
+  for (let i = 0; i < clips.length; i++) {
+    const clip = clips[i]!
+    const known = clipKnownHasAudio[i]
+    if (typeof known === 'boolean') {
+      if (known) clip.hasAudio = true
+      continue
+    }
+    try {
+      const probed = await runner.run(jobId, { op: 'probe', file: clip.file }, signal)
+      const streams = Array.isArray(
+        (probed.stdoutJson as { streams?: unknown } | undefined)?.streams,
+      )
+        ? (probed.stdoutJson as { streams: Array<{ codec_type?: unknown }> }).streams
+        : []
+      if (streams.some((s) => s?.codec_type === 'audio')) {
+        clip.hasAudio = true
+      }
+    } catch (err) {
+      if (
+        signal.aborted ||
+        err instanceof LeaseLostError ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        throw err
+      }
+    }
   }
-  return ids
+  if (clips.some((c) => c.hasAudio === true) && clipAudioGainDb !== undefined) {
+    spec.clipAudioGainDb = clipAudioGainDb
+  }
 }
 
-function traceVideoSourceNodeId(
-  startId: string | undefined,
-  nodeById: ReadonlyMap<string, WorkflowNode>,
-  edges: readonly WorkflowEdge[],
-): string | undefined {
-  let cur = startId
-  const seen = new Set<string>()
-  while (cur && !seen.has(cur)) {
-    seen.add(cur)
-    const n = nodeById.get(cur)
-    if (!n || !VIDEO_PASSTHROUGH_KINDS.has(n.kind)) return cur
-    const incoming = edges.filter((e) => e.targetNodeId === cur)
-    const nextEdge =
-      n.kind === 'compare_select'
-        ? (incoming.find(
-            (e) =>
-              e.targetPort ===
-              (str(n.outputData?.selectedSlot) || str(n.config.selectedSlot) || 'in_a'),
-          ) ?? incoming[0])
-        : (incoming.find((e) => e.targetPort === 'video') ?? incoming[0])
-    if (!nextEdge) return cur
-    cur = nextEdge.sourceNodeId
+function cutOutcome(
+  input: NodeContext, plan: CutPlan, takeId: string, blobSha: string, srtSha: string | null, qa: ReturnType<typeof finalQa>,
+): NodeExecutionOutcome {
+  const { resolution, subtitles, grade, seamTrimSec, transition, keepVideoAudio } = plan.request
+  const durationMs = Math.round(plan.expectedSec * 1000)
+  const variant = { resolution, subtitles }
+  return {
+    activeTakeId: takeId,
+    takeId,
+    blobSha,
+    costCredits: 0n,
+    model: 'ffmpeg',
+    takeMeta: {
+      workflowNodeId: input.node.id,
+      runId: input.runId,
+      variant,
+      variantKey: variantKey(variant),
+      ...variant,
+      srtSha,
+      qa,
+      durationMs,
+    },
+    outputData: {
+      mediaKind: 'video',
+      blobSha,
+      mime: 'video/mp4',
+      takeId,
+      srtSha,
+      qa,
+      ...variant,
+      grade,
+      seamTrimSec,
+      transition,
+      keepVideoAudio,
+      durationMs,
+    },
   }
-  return cur
-}
-
-function traceAudioSourceNodeId(
-  startId: string | undefined,
-  nodeById: ReadonlyMap<string, WorkflowNode>,
-  edges: readonly WorkflowEdge[],
-): string | undefined {
-  let cur = startId
-  const seen = new Set<string>()
-  while (cur && !seen.has(cur)) {
-    seen.add(cur)
-    const n = nodeById.get(cur)
-    if (!n || n.kind !== 'compare_select') return cur
-    const incoming = edges.filter((e) => e.targetNodeId === cur)
-    const slot = str(n.outputData?.selectedSlot) || str(n.config.selectedSlot) || 'in_a'
-    const nextEdge = incoming.find((e) => e.targetPort === slot) ?? incoming[0]
-    if (!nextEdge) return cur
-    cur = nextEdge.sourceNodeId
-  }
-  return cur
 }
 
 async function runComposeCutNode(
-  deps: ExecuteDeps,
-  task: StudioTask,
-  signal: AbortSignal,
-  input: {
-    node: WorkflowNode
-    runId: string
-    userId: bigint
-    projectAspect: '16:9' | '9:16' | '1:1'
-    projectSettings: Record<string, unknown>
-    nodes: readonly WorkflowNode[]
-    edges: readonly WorkflowEdge[]
-    inputs: CollectedInputs
-  },
+  deps: ExecuteDeps, task: StudioTask, signal: AbortSignal, input: NodeContext,
 ): Promise<NodeExecutionOutcome> {
   const runner = deps.compose
   if (!runner?.configured()) {
@@ -1804,504 +1753,18 @@ async function runComposeCutNode(
     )
   }
 
-  const saved = (input.projectSettings.workflowTimeline ?? DEFAULT_TIMELINE) as Partial<WorkflowTimeline>
-  // A new branch must not render a previous branch's saved clips/voice.
-  const rawTimeline = saved.composeNodeId && saved.composeNodeId !== input.node.id ? DEFAULT_TIMELINE : saved
-  const timelineClips = Array.isArray(rawTimeline.clips) ? rawTimeline.clips : []
-  const timelineAudio = Array.isArray(rawTimeline.audioTracks) ? rawTimeline.audioTracks : []
-  const nodeById = new Map(input.nodes.map((n) => [n.id, n]))
-  const videoByNode = new Map(input.inputs.videos.map((v) => [v.nodeId, v]))
-
-  // Resolve video clips: prefer explicit workflowTimeline clips when populated, else connected upstream videos
-  const files: Record<string, string> = {}
-  const texts: Record<string, string> = {}
-  const clips: ComposeSpec['clips'] = []
-  const clipNodeIds: Array<string | undefined> = []
-  const clipKnownHasAudio: Array<boolean | undefined> = []
-  const clipTransitions: Array<'cut' | 'fade' | 'dissolve' | undefined> = []
-  let usedTimelineClips = false
-  let useFade = false
-  let totalSec = 0
-
-  if (timelineClips.length > 0) {
-    const timelineTakeIds = [
-      ...new Set(
-        timelineClips
-          .map((c) => c.takeId || (c.nodeId ? nodeById.get(c.nodeId)?.activeTakeId : undefined))
-          .filter((id): id is string => typeof id === 'string' && UUID_RE.test(id)),
-      ),
-    ]
-    const shaByTake = new Map<string, string>()
-    if (timelineTakeIds.length > 0) {
-      const r = await deps.pool.query<{ id: string; blob_sha: string | null }>(
-        'SELECT id::text AS id, blob_sha FROM studio_takes WHERE project_id = $1 AND id = ANY($2::uuid[])',
-        [task.projectId, timelineTakeIds],
-      )
-      for (const row of r.rows) if (row.blob_sha) shaByTake.set(row.id, row.blob_sha)
-    }
-    for (const clip of timelineClips) {
-      const refNode = clip.nodeId ? nodeById.get(clip.nodeId) : undefined
-      const sha =
-        str(clip.blobSha) ||
-        (clip.takeId ? shaByTake.get(clip.takeId) : undefined) ||
-        (refNode?.activeTakeId ? shaByTake.get(refNode.activeTakeId) : undefined) ||
-        str(refNode?.outputData?.blobSha)
-      if (!sha) continue
-      const inSec = Math.max(0, round2(Number(clip.inSec) || 0))
-      const rawOut = Math.max(inSec + 0.5, round2(Number(clip.outSec) || Number(clip.durationSec) || 5))
-      const name = `v${clips.length}.mp4`
-      files[name] = sha
-      clips.push({ file: name, inSec, outSec: rawOut })
-      clipNodeIds.push(clip.nodeId)
-      const outQa = (refNode?.outputData?.qa as Record<string, unknown> | null) ?? null
-      const knownAudio =
-        (clip.nodeId ? videoByNode.get(clip.nodeId)?.hasAudio : undefined) ??
-        (typeof outQa?.hasAudio === 'boolean'
-          ? outQa.hasAudio
-          : typeof refNode?.outputData?.hasAudio === 'boolean'
-            ? refNode.outputData.hasAudio
-            : undefined)
-      clipKnownHasAudio.push(knownAudio)
-      const explicitClipTrans =
-        clip.transition === 'cut' || clip.transition === 'fade' || clip.transition === 'dissolve'
-          ? clip.transition
-          : undefined
-      clipTransitions.push(explicitClipTrans)
-      totalSec += rawOut - inSec
-      if (explicitClipTrans === 'fade' || explicitClipTrans === 'dissolve') useFade = true
-    }
-    if (clips.length > 0) usedTimelineClips = true
-  }
-
-  if (clips.length === 0) {
-    for (const v of input.inputs.videos) {
-      const dur = Math.max(0.5, round2((v.durationMs ?? 5000) / 1000))
-      const name = `v${clips.length}.mp4`
-      files[name] = v.blobSha
-      clips.push({ file: name, inSec: 0, outSec: dur })
-      clipNodeIds.push(v.nodeId)
-      clipKnownHasAudio.push(v.hasAudio)
-      totalSec += dur
-    }
-  }
-
-  if (clips.length === 0) {
-    throw new MediaProviderError(
-      'INVALID_INPUT',
-      false,
-      '成片合成节点缺少视频输入，请至少连接一个已生成的视频节点',
+  const cut = prepareCut(input)
+  const timelineTakeIds = [...new Set(cut.takeIds.filter((id): id is string => typeof id === 'string' && UUID_RE.test(id)))]
+  const shaByTake = new Map<string, string>()
+  if (timelineTakeIds.length > 0) {
+    const r = await deps.pool.query<{ id: string; blob_sha: string | null }>(
+      'SELECT id::text AS id, blob_sha FROM studio_takes WHERE project_id = $1 AND id = ANY($2::uuid[])',
+      [task.projectId, timelineTakeIds],
     )
+    for (const row of r.rows) if (row.blob_sha) shaByTake.set(row.id, row.blob_sha)
   }
-
-  // Detect tail-frame relay seams (clip i's gen_video.image <- proc_extract_frame <- clip i-1).
-  const isRelay: boolean[] = clips.map(() => false)
-  for (let i = 1; i < clips.length; i++) {
-    const curOriginId = traceVideoSourceNodeId(clipNodeIds[i], nodeById, input.edges)
-    const curOrigin = curOriginId ? nodeById.get(curOriginId) : undefined
-    if (curOrigin?.kind !== 'gen_video') continue
-    const firstFrameEdge = input.edges.find(
-      (e) => e.targetNodeId === curOrigin.id && e.targetPort === 'image',
-    )
-    const extNode = firstFrameEdge ? nodeById.get(firstFrameEdge.sourceNodeId) : undefined
-    if (extNode?.kind !== 'proc_extract_frame') continue
-    const extVidEdge = input.edges.find(
-      (e) => e.targetNodeId === extNode.id && e.targetPort === 'video',
-    )
-    if (!extVidEdge) continue
-    const prevChain = collectVideoChainIds(clipNodeIds[i - 1], nodeById, input.edges)
-    const extOrigin = traceVideoSourceNodeId(extVidEdge.sourceNodeId, nodeById, input.edges)
-    if (prevChain.has(extVidEdge.sourceNodeId) || (extOrigin ? prevChain.has(extOrigin) : false)) {
-      isRelay[i] = true
-    }
-  }
-
-  const rawSeamTrim = Number(input.node.config.seamTrimSec)
-  const explicitSeamTrim =
-    Number.isFinite(rawSeamTrim) && rawSeamTrim > 0 ? round2(Math.min(0.25, rawSeamTrim)) : 0
-  const AUTO_RELAY_SEAM_TRIM_SEC = 0.08
-  let appliedAutoRelayTrim = false
-  if (clips.length > 1) {
-    for (let i = 1; i < clips.length; i++) {
-      const trimSec =
-        explicitSeamTrim > 0 ? explicitSeamTrim : isRelay[i] ? AUTO_RELAY_SEAM_TRIM_SEC : 0
-      if (trimSec <= 0) continue
-      const c = clips[i]!
-      const nextIn = round2(c.inSec + trimSec)
-      if (c.outSec - nextIn >= 0.5) {
-        totalSec -= nextIn - c.inSec
-        c.inSec = nextIn
-        if (explicitSeamTrim === 0) appliedAutoRelayTrim = true
-      }
-    }
-    totalSec = round2(Math.max(0.5, totalSec))
-  }
-  const seamTrimSec =
-    explicitSeamTrim > 0 ? explicitSeamTrim : appliedAutoRelayTrim ? AUTO_RELAY_SEAM_TRIM_SEC : 0
-
-  const rawGrade = str(input.node.config.grade)
-  const grade: NonNullable<ComposeSpec['grade']> =
-    rawGrade === 'warm' || rawGrade === 'cool' || rawGrade === 'film' ? rawGrade : 'none'
-
-  const rawTransition = str(input.node.config.transition)
-  const explicitTransition: 'auto' | 'fade' | 'cut' | null =
-    rawTransition === 'auto' || rawTransition === 'fade' || rawTransition === 'cut'
-      ? rawTransition
-      : null
-  const rawTransDur = Number(input.node.config.transitionDurSec)
-  const configuredTransDur = Number.isFinite(rawTransDur)
-    ? round2(Math.max(0.2, Math.min(1, rawTransDur)))
-    : 0.35
-
-  const hasPerClipTransition =
-    usedTimelineClips && clipTransitions.slice(1).some((t) => t !== undefined)
-  let specTransitions: NonNullable<ComposeSpec['transitions']> = { kind: 'cut' }
-  let transitionMode: 'auto' | 'fade' | 'cut' = explicitTransition ?? 'auto'
-  if (clips.length <= 1) {
-    specTransitions = { kind: 'cut' }
-    transitionMode = explicitTransition ?? 'cut'
-  } else if (
-    usedTimelineClips &&
-    (explicitTransition === null ||
-      (explicitTransition === 'auto' && (hasPerClipTransition || useFade)))
-  ) {
-    if (hasPerClipTransition) {
-      let anyFade = false
-      for (let i = 1; i < clips.length; i++) {
-        const t = clipTransitions[i]
-        const seam: 'cut' | 'fade' = t === 'fade' || t === 'dissolve' ? 'fade' : 'cut'
-        clips[i]!.seam = seam
-        if (seam === 'fade') anyFade = true
-      }
-      specTransitions = anyFade ? { kind: 'fade', durSec: configuredTransDur } : { kind: 'cut' }
-      transitionMode = anyFade ? 'fade' : 'cut'
-    } else {
-      specTransitions = useFade ? { kind: 'fade', durSec: configuredTransDur } : { kind: 'cut' }
-      transitionMode = useFade ? 'fade' : 'cut'
-    }
-  } else if (transitionMode === 'cut') {
-    specTransitions = { kind: 'cut' }
-  } else if (transitionMode === 'fade') {
-    specTransitions = { kind: 'fade', durSec: configuredTransDur }
-  } else {
-    // 'auto': fade independent cuts, hard-cut tail-frame relays
-    let anyFade = false
-    for (let i = 1; i < clips.length; i++) {
-      const seam: 'cut' | 'fade' = isRelay[i] ? 'cut' : 'fade'
-      clips[i]!.seam = seam
-      if (seam === 'fade') anyFade = true
-    }
-    specTransitions = anyFade ? { kind: 'fade', durSec: configuredTransDur } : { kind: 'cut' }
-  }
-
-  // Track exact per-clip timeline start & total expectedSec matching compose/spec.ts.
-  const clipDurations = clips.map((c) => c.outSec - c.inSec)
-  const clipSeams: Array<'cut' | 'fade'> = clips
-    .slice(1)
-    .map((c) => c.seam ?? specTransitions.kind)
-  const hasAnyFade = clips.length > 1 && clipSeams.some((s) => s === 'fade')
-  const effectiveFadeDur = hasAnyFade
-    ? Math.min(specTransitions.durSec ?? 0.4, ...clipDurations.map((d) => d / 2))
-    : 0
-  const clipStartSec: number[] = [0]
-  let timelineCursor = clipDurations[0] ?? 0
-  let fadeCount = 0
-  for (let i = 1; i < clips.length; i++) {
-    if (clipSeams[i - 1] === 'fade') {
-      const start = Math.max(0, timelineCursor - effectiveFadeDur)
-      clipStartSec.push(round2(start))
-      timelineCursor = start + clipDurations[i]!
-      fadeCount += 1
-    } else {
-      clipStartSec.push(round2(timelineCursor))
-      timelineCursor += clipDurations[i]!
-    }
-  }
-  const expectedSec = round2(Math.max(0.5, totalSec - effectiveFadeDur * fadeCount))
-
-  const clipStartByNodeId = new Map<string, number>()
-  for (let i = 0; i < clips.length; i++) {
-    const startOffset = round2(Math.max(0, (clipStartSec[i] ?? 0) - clips[i]!.inSec))
-    for (const id of collectVideoChainIds(clipNodeIds[i], nodeById, input.edges)) {
-      if (!clipStartByNodeId.has(id)) clipStartByNodeId.set(id, startOffset)
-    }
-  }
-
-  const voice: NonNullable<ComposeSpec['voice']> = []
-  const voiceStartByNodeId = new Map<string, number>()
-  let music: ComposeSpec['music']
-  const duckingEnabled = input.node.config.ducking !== false
-
-  if (timelineAudio.length > 0) {
-    const audioByNode = new Map(input.inputs.audios.map((a) => [a.nodeId, a]))
-    for (const track of timelineAudio) {
-      if (track.muted || (typeof track.gain === 'number' && track.gain <= 0.01)) continue
-      const matched = track.nodeId ? audioByNode.get(track.nodeId) : undefined
-      const refNode = track.nodeId ? nodeById.get(track.nodeId) : undefined
-      const sha = matched?.blobSha || str(refNode?.outputData?.blobSha)
-      if (!sha) continue
-      const ext = AUDIO_EXT[matched?.mime ?? str(refNode?.outputData?.mime)] ?? 'mp3'
-      if (track.kind === 'music' && !music) {
-        const name = `m.${ext}`
-        files[name] = sha
-        music = {
-          file: name,
-          gainDb: gainToDb(typeof track.gain === 'number' ? track.gain : 0.45),
-          duckDb: track.ducking !== false && duckingEnabled ? 12 : 0,
-          fadeInSec: Math.max(0, Math.min(5, Number(track.fadeInSec) || 0.8)),
-          fadeOutSec: Math.max(0, Math.min(5, Number(track.fadeOutSec) || 1.5)),
-          ...(track.startSec > 0 ? { startSec: round2(track.startSec) } : {}),
-        }
-      } else {
-        const name = `a${voice.length}.${ext}`
-        const startSec = Math.max(0, Math.min(600, round2(Number(track.startSec) || 0)))
-        const rawIn = Number(track.inSec)
-        const inSec =
-          track.inSec !== undefined && Number.isFinite(rawIn) && rawIn >= 0
-            ? round2(Math.min(600, rawIn))
-            : undefined
-        const rawOut = Number(track.outSec)
-        const clampedOut =
-          track.outSec !== undefined && Number.isFinite(rawOut)
-            ? round2(Math.min(600, rawOut))
-            : undefined
-        const outSec =
-          clampedOut !== undefined && clampedOut > (inSec ?? 0) ? clampedOut : undefined
-        const rawTrackDur = Number(track.durationSec)
-        const rawMatchedDur =
-          matched?.durationMs !== null &&
-          matched?.durationMs !== undefined &&
-          Number.isFinite(matched.durationMs) &&
-          matched.durationMs > 0
-            ? matched.durationMs / 1000
-            : Number.NaN
-        const rawRefDur =
-          typeof refNode?.outputData?.durationMs === 'number' &&
-          Number.isFinite(refNode.outputData.durationMs) &&
-          refNode.outputData.durationMs > 0
-            ? refNode.outputData.durationMs / 1000
-            : Number.NaN
-        const chosenDur =
-          Number.isFinite(rawTrackDur) && rawTrackDur >= 0.1
-            ? rawTrackDur
-            : Number.isFinite(rawMatchedDur) && rawMatchedDur >= 0.1
-              ? rawMatchedDur
-              : Number.isFinite(rawRefDur) && rawRefDur >= 0.1
-                ? rawRefDur
-                : undefined
-        const durationSec =
-          chosenDur !== undefined ? round2(Math.max(0.1, Math.min(600, chosenDur))) : undefined
-        const rawFadeIn = Number(track.fadeInSec)
-        const fadeInSec =
-          track.fadeInSec !== undefined && Number.isFinite(rawFadeIn) && rawFadeIn > 0
-            ? round2(Math.min(5, rawFadeIn))
-            : undefined
-        const rawFadeOut = Number(track.fadeOutSec)
-        const fadeOutSec =
-          track.fadeOutSec !== undefined && Number.isFinite(rawFadeOut) && rawFadeOut > 0
-            ? round2(Math.min(5, rawFadeOut))
-            : undefined
-        files[name] = sha
-        voice.push({
-          file: name,
-          startSec,
-          gainDb: gainToDb(typeof track.gain === 'number' ? track.gain : 1),
-          ...(inSec !== undefined ? { inSec } : {}),
-          ...(outSec !== undefined ? { outSec } : {}),
-          ...(durationSec !== undefined ? { durationSec } : {}),
-          ...(fadeInSec !== undefined ? { fadeInSec } : {}),
-          ...(fadeOutSec !== undefined ? { fadeOutSec } : {}),
-        })
-        if (track.nodeId) {
-          voiceStartByNodeId.set(track.nodeId, startSec)
-          const unwrapped = traceAudioSourceNodeId(track.nodeId, nodeById, input.edges)
-          if (unwrapped && !voiceStartByNodeId.has(unwrapped)) {
-            voiceStartByNodeId.set(unwrapped, startSec)
-          }
-        }
-      }
-    }
-  } else {
-    const voiceInputs: UpstreamMediaItem[] = []
-    for (const aud of input.inputs.audios) {
-      const isMusic = aud.nodeKind === 'gen_music' || aud.nodeKind === 'source_music'
-      if (isMusic && !music) {
-        const ext = AUDIO_EXT[aud.mime ?? ''] ?? 'mp3'
-        const name = `m.${ext}`
-        files[name] = aud.blobSha
-        music = {
-          file: name,
-          gainDb: -8,
-          duckDb: duckingEnabled ? 12 : 0,
-          fadeInSec: 0.8,
-          fadeOutSec: 1.5,
-        }
-      } else {
-        voiceInputs.push(aud)
-      }
-    }
-
-    if (voiceInputs.length === 1) {
-      const aud = voiceInputs[0]!
-      const ext = AUDIO_EXT[aud.mime ?? ''] ?? 'mp3'
-      const name = `a${voice.length}.${ext}`
-      files[name] = aud.blobSha
-      voice.push({ file: name, startSec: 0 })
-      voiceStartByNodeId.set(aud.nodeId, 0)
-      const unwrapped = traceAudioSourceNodeId(aud.nodeId, nodeById, input.edges)
-      if (unwrapped && !voiceStartByNodeId.has(unwrapped)) {
-        voiceStartByNodeId.set(unwrapped, 0)
-      }
-    } else if (voiceInputs.length > 1) {
-      const alignToClips = voiceInputs.length === clips.length
-      let prevEndSec = 0
-      for (let k = 0; k < voiceInputs.length; k++) {
-        const aud = voiceInputs[k]!
-        const durSec =
-          aud.durationMs !== null && Number.isFinite(aud.durationMs) && aud.durationMs > 0
-            ? aud.durationMs / 1000
-            : 4
-        let startSec: number
-        if (alignToClips) {
-          const shotStart = clipStartSec[k] ?? prevEndSec
-          startSec =
-            k === 0
-              ? round2(Math.max(0, shotStart + 0.15))
-              : round2(Math.max(shotStart + 0.15, prevEndSec + 0.2))
-        } else {
-          startSec = k === 0 ? 0 : round2(prevEndSec + 0.25)
-        }
-        startSec = Math.min(600, startSec)
-        const ext = AUDIO_EXT[aud.mime ?? ''] ?? 'mp3'
-        const name = `a${voice.length}.${ext}`
-        files[name] = aud.blobSha
-        voice.push({ file: name, startSec })
-        voiceStartByNodeId.set(aud.nodeId, startSec)
-        const unwrapped = traceAudioSourceNodeId(aud.nodeId, nodeById, input.edges)
-        if (unwrapped && !voiceStartByNodeId.has(unwrapped)) {
-          voiceStartByNodeId.set(unwrapped, startSec)
-        }
-        prevEndSec = startSec + durSec
-      }
-    }
-  }
-
-  const rawRes = input.node.config.resolution ?? rawTimeline.resolution ?? '1080p'
-  const resolution: ExportResolution =
-    rawRes === '720p' || rawRes === 'vertical' ? rawRes : '1080p'
-  const rawSubs = input.node.config.subtitles ?? rawTimeline.subtitles ?? 'burn'
-  const subtitlesMode: ExportSubtitles =
-    rawSubs === 'srt' || rawSubs === 'none' ? rawSubs : 'burn'
-  const { width, height } = canvasFor(input.projectAspect, resolution)
-
-  // Offset per-node proc_stt cue groups by their source audio/video start time, merge & deduplicate overlaps.
-  const cueGroups =
-    input.inputs.cueGroups && input.inputs.cueGroups.length > 0
-      ? input.inputs.cueGroups
-      : input.inputs.cues.length > 0
-        ? [{ nodeId: '', cues: input.inputs.cues }]
-        : []
-  const mergedCues: SubtitleCue[] = []
-  for (const group of cueGroups) {
-    let offset = 0
-    if (group.nodeId) {
-      const audioEdge = input.edges.find(
-        (e) => e.targetNodeId === group.nodeId && e.targetPort === 'audio',
-      )
-      if (audioEdge) {
-        const direct = voiceStartByNodeId.get(audioEdge.sourceNodeId)
-        if (direct !== undefined) {
-          offset = direct
-        } else {
-          const unwrapped = traceAudioSourceNodeId(audioEdge.sourceNodeId, nodeById, input.edges)
-          if (unwrapped !== undefined && voiceStartByNodeId.has(unwrapped)) {
-            offset = voiceStartByNodeId.get(unwrapped)!
-          }
-        }
-      } else {
-        const videoEdge = input.edges.find(
-          (e) => e.targetNodeId === group.nodeId && e.targetPort === 'video',
-        )
-        if (videoEdge) {
-          const direct = clipStartByNodeId.get(videoEdge.sourceNodeId)
-          if (direct !== undefined) {
-            offset = direct
-          } else {
-            const unwrapped = traceVideoSourceNodeId(videoEdge.sourceNodeId, nodeById, input.edges)
-            if (unwrapped !== undefined && clipStartByNodeId.has(unwrapped)) {
-              offset = clipStartByNodeId.get(unwrapped)!
-            }
-          }
-        }
-      }
-    }
-    for (const c of group.cues) {
-      mergedCues.push({
-        startSec: round2(Math.max(0, c.startSec + offset)),
-        endSec: round2(Math.max(0, c.endSec + offset)),
-        text: c.text,
-      })
-    }
-  }
-  mergedCues.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
-  for (let i = 1; i < mergedCues.length; i++) {
-    const prev = mergedCues[i - 1]!
-    const cur = mergedCues[i]!
-    if (cur.startSec < prev.endSec) {
-      if (cur.startSec > prev.startSec + 0.05) {
-        prev.endSec = cur.startSec
-      } else {
-        cur.startSec = prev.endSec
-      }
-    }
-  }
-
-  // Enforce short-phrase subtitle splitting regardless of upstream STT/caption origin.
-  const phraseLimit = width < height ? 10 : 16
-  const clampedCues = mergedCues
-    .filter((c) => c.startSec < expectedSec && c.endSec > c.startSec)
-    .flatMap((c) => phrases(c, phraseLimit))
-    .filter((c) => c.startSec < expectedSec)
-    .map((c) => ({
-      startSec: round2(Math.max(0, c.startSec)),
-      endSec: round2(Math.min(expectedSec, c.endSec)),
-      text: c.text.trim(),
-    }))
-    .filter((c) => c.endSec > c.startSec && c.text.length > 0)
-    .slice(0, 400)
-
-  let subtitles: ComposeSpec['subtitles']
-  let srt: string | null = null
-  if (clampedCues.length > 0 && subtitlesMode === 'burn') {
-    texts['subs.ass'] = toAss(clampedCues, width, height)
-    subtitles = { file: 'subs.ass', burn: true }
-  } else if (clampedCues.length > 0 && subtitlesMode === 'srt') {
-    srt = toSrt(clampedCues)
-  }
-
-  const keepVideoAudio = input.node.config.keepVideoAudio === true
-  const rawGainVal = input.node.config.clipAudioGainDb
-  const rawClipAudioGain =
-    rawGainVal === undefined || rawGainVal === null || rawGainVal === ''
-      ? Number.NaN
-      : Number(rawGainVal)
-  const clipAudioGainDb = keepVideoAudio
-    ? Number.isFinite(rawClipAudioGain)
-      ? round2(Math.max(-30, Math.min(0, rawClipAudioGain)))
-      : -18
-    : undefined
-
-  const spec: ComposeSpec = {
-    width,
-    height,
-    fps: 24,
-    clips,
-    transitions: specTransitions,
-    ...(grade !== 'none' ? { grade } : {}),
-    ...(subtitles ? { subtitles } : {}),
-    ...(voice.length > 0 ? { voice } : {}),
-    ...(music ? { music } : {}),
-    loudness: { targetLufs: -16 },
-  }
+  const plan = planCut(input, cut, shaByTake)
+  const { spec, files, texts, srt, request, expectedSec } = plan
 
   const takeId = await createNodeTakeAndReserve(deps, task, {
     ownerKind: 'final',
@@ -2310,15 +1773,7 @@ async function runComposeCutNode(
     provider: 'compose',
     model: 'ffmpeg',
     op: 'compose',
-    request: {
-      resolution,
-      subtitles: subtitlesMode,
-      clipCount: clips.length,
-      grade,
-      seamTrimSec,
-      transition: transitionMode,
-      keepVideoAudio,
-    },
+    request,
     prompt: null,
     estCredits: 0n,
   })
@@ -2336,38 +1791,7 @@ async function runComposeCutNode(
     for (const [name, content] of Object.entries(texts)) {
       await writeFile(join(inDir, name), content)
     }
-    if (keepVideoAudio) {
-      for (let i = 0; i < clips.length; i++) {
-        const clip = clips[i]!
-        const known = clipKnownHasAudio[i]
-        if (typeof known === 'boolean') {
-          if (known) clip.hasAudio = true
-          continue
-        }
-        try {
-          const probed = await runner.run(jobId, { op: 'probe', file: clip.file }, signal)
-          const streams = Array.isArray(
-            (probed.stdoutJson as { streams?: unknown } | undefined)?.streams,
-          )
-            ? (probed.stdoutJson as { streams: Array<{ codec_type?: unknown }> }).streams
-            : []
-          if (streams.some((s) => s?.codec_type === 'audio')) {
-            clip.hasAudio = true
-          }
-        } catch (err) {
-          if (
-            signal.aborted ||
-            err instanceof LeaseLostError ||
-            (err instanceof Error && err.name === 'AbortError')
-          ) {
-            throw err
-          }
-        }
-      }
-      if (clips.some((c) => c.hasAudio === true) && clipAudioGainDb !== undefined) {
-        spec.clipAudioGainDb = clipAudioGainDb
-      }
-    }
+    if (request.keepVideoAudio) await probeClipAudio(runner, jobId, signal, plan)
     const out = await runner.run(jobId, { op: 'compose', spec }, signal)
     const film = out.outputs.find((o) => o.name === 'final.mp4')
     if (!film) {
@@ -2398,39 +1822,7 @@ async function runComposeCutNode(
         })
       ).sha
     }
-    return {
-      activeTakeId: takeId,
-      takeId,
-      blobSha: finalStored.sha,
-      costCredits: 0n,
-      model: 'ffmpeg',
-      takeMeta: {
-        workflowNodeId: input.node.id,
-        runId: input.runId,
-        variant: { resolution, subtitles: subtitlesMode },
-        variantKey: variantKey({ resolution, subtitles: subtitlesMode }),
-        resolution,
-        subtitles: subtitlesMode,
-        srtSha,
-        qa,
-        durationMs: Math.round(expectedSec * 1000),
-      },
-      outputData: {
-        mediaKind: 'video',
-        blobSha: finalStored.sha,
-        mime: 'video/mp4',
-        takeId,
-        srtSha,
-        qa,
-        resolution,
-        subtitles: subtitlesMode,
-        grade,
-        seamTrimSec,
-        transition: transitionMode,
-        keepVideoAudio,
-        durationMs: Math.round(expectedSec * 1000),
-      },
-    }
+    return cutOutcome(input, plan, takeId, finalStored.sha, srtSha, qa)
   } finally {
     await runner.cleanup(jobId).catch(() => {
       /* ignore cleanup error */
@@ -2739,23 +2131,283 @@ async function runLocalUpscaleNode(
   }
 }
 
-async function dispatchWorkflowNode(
-  deps: ExecuteDeps,
-  task: StudioTask,
-  signal: AbortSignal,
-  ctx: {
-    node: WorkflowNode
-    runId: string
-    userId: bigint
-    uid: string
-    projectAspect: '16:9' | '9:16' | '1:1'
-    projectSettings: Record<string, unknown>
-    nodes: readonly WorkflowNode[]
-    edges: readonly WorkflowEdge[]
-    inputs: CollectedInputs
-  },
+async function runSpeechNode(
+  deps: ExecuteDeps, task: StudioTask, signal: AbortSignal, ctx: NodeContext,
 ): Promise<NodeExecutionOutcome> {
-  const { node, runId, userId, uid, projectAspect, projectSettings, inputs } = ctx
+  const { node, runId, userId, uid, projectSettings, inputs } = ctx
+  const text = [inputs.text, str(node.config.text)].filter(Boolean).join('\n').trim()
+  if (!text) {
+    throw new MediaProviderError('INVALID_INPUT', false, '请填写配音台词或连接上游文本节点')
+  }
+  const channel = (str(node.config.channel) || 'minimax').toLowerCase()
+  const preferCreative = channel === 'gemini' || channel === 'openai' || channel === 'edge'
+
+  if (preferCreative) {
+    const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
+    return runCreativeNode(deps, task, signal, {
+      node, runId, userId, uid, op: 'voice.tts', mediaKind: 'audio',
+      ...speechRequest(node, text, channel, cap),
+    })
+  }
+
+  const picked = selectWorkflowProvider(
+    deps.providers,
+    { id: uid },
+    'voice.tts',
+    projectSettings,
+    node.config,
+  )
+  if (!picked) {
+    throw new MediaProviderError(
+      'STUDIO_PROVIDER_UNCONFIGURED',
+      false,
+      '当前未配置可用的 AI 配音服务（MiniMax / Gemini / OpenAI / Edge TTS）',
+    )
+  }
+  let voiceId = str(node.config.voiceId) || str(node.config.voice)
+  if (!voiceId) {
+    const voices = await deps.systemVoices().catch(() => [])
+    voiceId = voices[0]?.voiceId ?? 'male-qn-qingse'
+  }
+  const req: MediaRequest = {
+    op: 'voice.tts',
+    ...(picked.model ? { model: picked.model } : {}),
+    text,
+    voiceId,
+  }
+  return runProviderMediaNode(deps, task, signal, {
+    node,
+    runId,
+    userId,
+    provider: picked.provider,
+    req,
+    mediaKind: 'audio',
+    progressLabel: `正在调用 ${picked.provider.label} 合成配音...`,
+    extraOutput: { text, voiceId },
+  })
+}
+
+function runMusicNode(
+  deps: ExecuteDeps, task: StudioTask, signal: AbortSignal, ctx: NodeContext,
+): Promise<NodeExecutionOutcome> {
+  const { node, runId, userId, uid, projectSettings, inputs } = ctx
+  const prompt = [inputs.text, str(node.config.prompt), str(node.config.style)]
+    .filter(Boolean)
+    .join('，')
+    .trim()
+  const trackId = str(node.config.trackId)
+  if (trackId) {
+    const picked = selectWorkflowProvider(
+      deps.providers,
+      { id: uid },
+      'music.fetch',
+      projectSettings,
+      { provider: str(node.config.providerId) || STUDIO_MUSIC_SOURCES.catalog.id },
+    )
+    if (picked) {
+      return runProviderMediaNode(deps, task, signal, {
+        node,
+        runId,
+        userId,
+        provider: picked.provider,
+        req: { op: 'music.fetch', trackId },
+        mediaKind: 'audio',
+        progressLabel: '正在从曲库提取配乐...',
+      })
+    }
+  }
+  if (!prompt) {
+    throw new MediaProviderError('INVALID_INPUT', false, '请填写配乐风格描述或连接上游提示词节点')
+  }
+  const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
+  return runCreativeNode(deps, task, signal, {
+    node, runId, userId, uid, op: 'music.generate', mediaKind: 'audio',
+    ...musicRequest(node, prompt, cap),
+  })
+}
+
+async function runSfxNode(
+  deps: ExecuteDeps, task: StudioTask, signal: AbortSignal, ctx: NodeContext,
+): Promise<NodeExecutionOutcome> {
+  const { node, runId, userId, uid, inputs } = ctx
+  const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
+  const seconds = Math.max(1, Math.min(15, Math.round(Number(node.config.seconds) || 5)))
+  const mode = str(node.config.mode)
+  if (mode === 'ambient') {
+    const soundRaw = str(node.config.sound)
+    const sound = (AMBIENT_SOUNDS as readonly string[]).includes(soundRaw)
+      ? (soundRaw as (typeof AMBIENT_SOUNDS)[number])
+      : 'rain'
+    if (cap && !cap.audioOnly) {
+      return runCreativeNode(deps, task, signal, {
+        node,
+        runId,
+        userId,
+        uid,
+        job: { kind: 'ambient', sound, seconds },
+        op: 'audio.sfx',
+        mediaKind: 'audio',
+        progressLabel: '正在合成环境音...',
+      })
+    }
+    await reportNodeProgress(deps.pool, task.projectId, node.id, runId, 45, '正在本地合成免费环境音...')
+    const synth = audioOutput(localSound({ kind: 'ambient', sound, seconds }))
+    const bytes = synth.bytes!
+    const takeId = await createNodeTakeAndReserve(deps, task, {
+      ownerKind: 'bible',
+      nodeId: node.id,
+      runId,
+      provider: 'studio-creative',
+      model: 'ambient',
+      op: 'audio.sfx',
+      request: { kind: 'ambient', sound, seconds },
+      prompt: null,
+      estCredits: 0n,
+    })
+    const stored = await deps.blobs.put({
+      userId,
+      mime: synth.mime,
+      maxBytes: bytes.length,
+      source: bytes,
+      ref: { kind: 'take', id: takeId },
+    })
+    return {
+      activeTakeId: takeId,
+      takeId,
+      blobSha: stored.sha,
+      costCredits: 0n,
+      model: 'ambient',
+      takeMeta: {
+        workflowNodeId: node.id,
+        runId,
+        ...(synth.durationMs ? { durationMs: synth.durationMs } : {}),
+      },
+      outputData: {
+        mediaKind: 'audio',
+        blobSha: stored.sha,
+        mime: synth.mime,
+        takeId,
+        provider: 'studio-creative',
+        ...(synth.durationMs ? { durationMs: synth.durationMs } : {}),
+      },
+    }
+  }
+  const prompt = [inputs.text, str(node.config.prompt)].filter(Boolean).join('，').trim()
+  if (!prompt) {
+    throw new MediaProviderError('INVALID_INPUT', false, '请填写音效描述或连接上游提示词节点')
+  }
+  if (!cap?.sfx) {
+    throw new MediaProviderError(
+      'STUDIO_PROVIDER_UNCONFIGURED',
+      false,
+      'AI 音效服务未配置（需要开通 ElevenLabs SFX 或改用环境音模式）',
+    )
+  }
+  return runCreativeNode(deps, task, signal, {
+    node,
+    runId,
+    userId,
+    uid,
+    job: { kind: 'sfx', prompt: prompt.slice(0, 400), seconds },
+    op: 'audio.sfx',
+    mediaKind: 'audio',
+    progressLabel: '正在生成 AI 音效...',
+  })
+}
+
+async function runUpscaleNode(
+  deps: ExecuteDeps, task: StudioTask, signal: AbortSignal, ctx: NodeContext,
+): Promise<NodeExecutionOutcome> {
+  const { node, runId, userId, uid, inputs } = ctx
+  const video = inputs.videos[0]
+  const image = inputs.images[0]
+  const media = video ?? image
+  if (!media) {
+    throw new MediaProviderError('INVALID_INPUT', false, '请先连接上游视频或图片节点再执行超分')
+  }
+  const mediaKind: 'video' | 'image' = video ? 'video' : 'image'
+  const scale = node.config.scale === '4k' ? '4k' : '1080p'
+  const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
+  if (cap?.upscale && media.flowJob) {
+    try {
+      return await runCreativeNode(deps, task, signal, {
+        node,
+        runId,
+        userId,
+        uid,
+        job: { kind: 'upscale', sourceId: media.takeId ?? media.nodeId, scale },
+        source: { flowJob: media.flowJob, durationMs: media.durationMs ?? undefined },
+        op: video ? 'video.upscale' : 'image.upscale',
+        mediaKind,
+        extraOutput: { engine: 'flow', scale },
+        progressLabel: `正在调用 Google Flow AI 执行 ${scale.toUpperCase()} 超分...`,
+      })
+    } catch (err) {
+      const fallbackReason = !signal.aborted ? flowUpscaleFallbackCode(err) : null
+      if (fallbackReason && deps.compose?.configured()) {
+        await releaseFailedCreativeAttempt(deps, task, fallbackReason)
+        return runLocalUpscaleNode(deps, task, signal, {
+          node,
+          runId,
+          userId,
+          media,
+          mediaKind,
+          scale,
+          fallbackReason,
+        })
+      }
+      throw err
+    }
+  }
+  return runLocalUpscaleNode(deps, task, signal, {
+    node,
+    runId,
+    userId,
+    media,
+    mediaKind,
+    scale,
+  })
+}
+
+async function runCaptionsNode(
+  deps: ExecuteDeps, task: StudioTask, signal: AbortSignal, ctx: NodeContext,
+): Promise<NodeExecutionOutcome> {
+  const { node, runId, userId, uid, inputs } = ctx
+  const media = inputs.audios[0] ?? inputs.videos[0]
+  if (!media) {
+    throw new MediaProviderError('INVALID_INPUT', false, '请先连接上游音频或视频节点再提取字幕')
+  }
+  const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
+  // P0-4: captions runs on privateRunner (requires cap.engine and !cap.audioOnly, sharedAudio: false).
+  if (!cap || !cap.engine || cap.audioOnly) {
+    throw new MediaProviderError(
+      'STUDIO_PROVIDER_UNCONFIGURED',
+      false,
+      '字幕识别服务（STT）未配置或当前账号未开通私有识别引擎',
+    )
+  }
+  const f = await openBlobWithCatalogFallback(deps, userId, media.blobSha)
+  const bytes = await readFile(f.path)
+  const durationMs = media.durationMs ?? audioDurationMs(f.mime, bytes) ?? 5000
+  return runCreativeNode(deps, task, signal, {
+    node,
+    runId,
+    userId,
+    uid,
+    job: { kind: 'captions', sourceId: media.takeId ?? media.nodeId },
+    source: { bytes, mime: f.mime, durationMs },
+    sharedAudio: false,
+    op: 'audio.stt',
+    mediaKind: 'cues',
+    progressLabel: '正在识别口播时间轴与字幕...',
+    passthroughTakeId: media.takeId,
+  })
+}
+
+async function dispatchWorkflowNode(
+  deps: ExecuteDeps, task: StudioTask, signal: AbortSignal, ctx: NodeContext,
+): Promise<NodeExecutionOutcome> {
+  const { node, runId, userId, uid, projectSettings, inputs } = ctx
 
   if (IMMEDIATE_KINDS.has(node.kind)) {
     const stateById = new Map(ctx.nodes.map((n) => [n.id, n]))
@@ -2775,141 +2427,10 @@ async function dispatchWorkflowNode(
     }
   }
 
-  if (node.kind === 'gen_image') {
-    const prompt = [inputs.text, str(node.config.prompt)].filter(Boolean).join('\n').trim()
-    if (!prompt) {
-      throw new MediaProviderError('INVALID_INPUT', false, '请填写生图提示词或连接上游提示词节点')
-    }
-    if (inputs.byPort.get('image')?.some(item => !item.media) ||
-        (!inputs.images.length && (node.config.mode === 'i2i' || node.config.mode === 'edit'))) {
-      throw new MediaProviderError('INVALID_INPUT', false, '参考图未就绪，无法执行图生图或编辑')
-    }
-    const op = inputs.images.length ? 'image.edit' : 'image.generate'
-    const picked = selectWorkflowProvider(deps.providers, { id: uid }, op, projectSettings, node.config)
-    if (!picked) {
-      throw new MediaProviderError(
-        'STUDIO_PROVIDER_UNCONFIGURED',
-        false,
-        '当前没有可用的图像生成模型通道，请先配置或切换图像服务',
-      )
-    }
-    const rawAspect = str(node.config.aspect)
-    const isFlowImageAspect = rawAspect === '4:3' || rawAspect === '3:4'
-    const aspect = toAspect(node.config.aspect, projectAspect)
-    const maxRefs =
-      picked.provider.id === gptImageAdapter.adapter ||
-      picked.provider.adapter === gptImageAdapter.adapter
-        ? MAX_REFERENCE_IMAGES
-        : picked.provider.models().find(m => m.id === picked.model)?.maxSources ?? 6
-    if (inputs.images.length > maxRefs) {
-      throw new MediaProviderError('INVALID_INPUT', false, '参考图过多，当前模型最多支持 ' + maxRefs + ' 张')
-    }
-    const mediaInputs: MediaInput[] = inputs.images.map((img, index) => ({
-      role: node.config.mode === 'edit' && index === 0 ? 'source' : 'reference',
-      blobSha: img.blobSha,
-    }))
-    const req: MediaRequest = {
-      op,
-      ...(picked.model ? { model: picked.model } : {}),
-      prompt,
-      aspect,
-      ...(isFlowImageAspect && studioFlowChannel(picked.provider.adapter)?.kind === 'image'
-        ? { flow: { mode: op === 'image.edit' ? 'i2i' : 't2i', aspect: rawAspect } }
-        : {}),
-      ...(mediaInputs.length > 0 ? { inputs: mediaInputs } : {}),
-    }
-    return runProviderMediaNode(deps, task, signal, {
-      node,
-      runId,
-      userId,
-      provider: picked.provider,
-      req,
-      mediaKind: 'image',
-      progressLabel: `正在调用 ${picked.provider.label} 生成图像...`,
-      extraOutput: { aspect: isFlowImageAspect ? rawAspect : aspect, prompt },
-    })
-  }
-
-  if (node.kind === 'gen_video') {
-    const rawPrompt = [inputs.text, str(node.config.prompt)].filter(Boolean).join('\n').trim()
-    const aspect = toAspect(node.config.aspect, projectAspect)
-    const wantExtend =
-      inputs.videos.length > 0 &&
-      (node.config.mode === 'extend' || Boolean(inputs.videos[0]?.resumeSnapshotId))
-
-    let op: MediaOp
-    let resumeSnapshotId: string | undefined
-
-    if ((!inputs.firstFrame && (inputs.lastFrame || inputs.byPort.has('image'))) ||
-        (!inputs.firstFrame && !inputs.refImages.length && (node.config.mode === 'i2v' || node.config.mode === 'r2v')) ||
-        inputs.byPort.get('image_ref')?.some(item => !item.media) ||
-        (inputs.byPort.has('image_end') && !inputs.lastFrame) ||
-        (!wantExtend && node.config.mode === 'extend')) {
-      throw new MediaProviderError('INVALID_INPUT', false, '上游视频、首尾帧或参考图未就绪，请核对连线')
-    }
-    if (wantExtend) {
-      op = 'video.extend'
-      resumeSnapshotId = inputs.videos[0]!.resumeSnapshotId
-    } else if (inputs.firstFrame || inputs.refImages.length > 0) {
-      op = 'video.from_image'
-    } else {
-      op = 'video.from_text'
-    }
-
-    const prompt = rawPrompt || (op === 'video.from_image' ? '自然流畅的电影运镜' : '')
-    if (!prompt && op === 'video.from_text') {
-      throw new MediaProviderError('INVALID_INPUT', false, '请填写视频动作提示词或连接首帧图片')
-    }
-
-    const picked = selectWorkflowProvider(deps.providers, { id: uid }, op, projectSettings, node.config)
-    if (!picked) {
-      throw new MediaProviderError(
-        'STUDIO_PROVIDER_UNCONFIGURED',
-        false,
-        `当前没有可用的视频生成模型通道（${op}），请检查配置或切换模型`,
-      )
-    }
-    const modelSpec = picked.provider
-      .models()
-      .find((m) => (picked.model ? m.id === picked.model : m.isDefault))
-    const maxSources = modelSpec?.maxSources ?? (modelSpec?.pricing?.mode === 'quote' ? 3 : 6)
-
-    const mediaInputs: MediaInput[] = []
-    if (wantExtend) {
-      mediaInputs.push({ role: 'source', blobSha: inputs.videos[0]!.blobSha })
-    } else if (op === 'video.from_image') {
-      if (inputs.firstFrame) {
-        mediaInputs.push({ role: 'first_frame', blobSha: inputs.firstFrame.blobSha })
-      }
-      if (inputs.lastFrame && mediaInputs.length < maxSources) {
-        mediaInputs.push({ role: 'last_frame', blobSha: inputs.lastFrame.blobSha })
-      }
-      for (const ref of inputs.refImages) {
-        if (mediaInputs.length >= maxSources) break
-        mediaInputs.push({ role: 'reference', blobSha: ref.blobSha })
-      }
-    }
-    const durationSec = clipDuration(node.config.durationSec, modelSpec, !!inputs.lastFrame)
-
-    const req: MediaRequest = {
-      op,
-      ...(picked.model ? { model: picked.model } : {}),
-      ...(prompt ? { prompt } : {}),
-      aspect,
-      durationSec,
-      ...(mediaInputs.length > 0 ? { inputs: mediaInputs } : {}),
-      ...(resumeSnapshotId ? { resumeSnapshotId } : {}),
-    }
-    return runProviderMediaNode(deps, task, signal, {
-      node,
-      runId,
-      userId,
-      provider: picked.provider,
-      req,
-      mediaKind: 'video',
-      progressLabel: `正在调用 ${picked.provider.label} 生成视频...`,
-      extraOutput: { aspect, durationSec, prompt },
-    })
+  if (node.kind === 'gen_image' || node.kind === 'gen_video') {
+    const select = (op: MediaOp) => selectWorkflowProvider(deps.providers, { id: uid }, op, projectSettings, node.config)
+    const request = node.kind === 'gen_image' ? imageRequest(ctx, select) : videoRequest(ctx, select)
+    return runProviderMediaNode(deps, task, signal, { node, runId, userId, ...request })
   }
 
   if (usesSound(node)) {
@@ -2923,402 +2444,16 @@ async function dispatchWorkflowNode(
     })
   }
 
-  if (node.kind === 'gen_tts') {
-    const text = [inputs.text, str(node.config.text)].filter(Boolean).join('\n').trim()
-    if (!text) {
-      throw new MediaProviderError('INVALID_INPUT', false, '请填写配音台词或连接上游文本节点')
-    }
-    const channel = (str(node.config.channel) || 'minimax').toLowerCase()
-    const preferCreative = channel === 'gemini' || channel === 'openai' || channel === 'edge'
-
-    if (preferCreative) {
-      const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
-      const voiceRaw = str(node.config.voice) || str(node.config.voiceId)
-      const style = str(node.config.emotion) || str(node.config.style) || undefined
-      if (channel === 'edge') {
-        if (!cap?.edge) {
-          throw new MediaProviderError(
-            'STUDIO_PROVIDER_UNCONFIGURED',
-            false,
-            '当前实例未开通 Edge TTS 配音通道（未自动降级到付费通道）',
-          )
-        }
-        const voice = matchCanonicalVoice(EDGE_VOICES, voiceRaw) ?? 'zh-CN-XiaoxiaoNeural'
-        return runCreativeNode(deps, task, signal, {
-          node,
-          runId,
-          userId,
-          uid,
-          job: { kind: 'edge', prompt: text.slice(0, 2000), voice },
-          sharedAudio: Boolean(cap.sharedEdge),
-          op: 'voice.tts',
-          mediaKind: 'audio',
-          progressLabel: '正在调用 Edge TTS 生成配音...',
-        })
-      }
-      if (channel === 'openai') {
-        if (!(cap?.sharedAudio && cap.openaiReady)) {
-          throw new MediaProviderError(
-            'STUDIO_PROVIDER_UNCONFIGURED',
-            false,
-            '当前实例未开通 OpenAI TTS 配音通道（未自动降级到付费通道）',
-          )
-        }
-        const voice = matchCanonicalVoice(OPENAI_VOICES, voiceRaw) ?? 'nova'
-        return runCreativeNode(deps, task, signal, {
-          node,
-          runId,
-          userId,
-          uid,
-          job: {
-            kind: 'voice',
-            channel: 'openai',
-            prompt: text.slice(0, 3200),
-            voice,
-            ...(style ? { style } : {}),
-          },
-          sharedAudio: true,
-          op: 'voice.tts',
-          mediaKind: 'audio',
-          progressLabel: '正在调用 OpenAI TTS 生成配音...',
-        })
-      }
-      if (!cap || !((cap.sharedAudio && cap.audioReady) || cap.engine)) {
-        throw new MediaProviderError(
-          'STUDIO_PROVIDER_UNCONFIGURED',
-          false,
-          '当前实例未开通 Gemini TTS 配音通道（未自动降级到付费通道）',
-        )
-      }
-      const voice = matchCanonicalVoice(GEMINI_VOICES, voiceRaw) ?? 'Kore'
-      return runCreativeNode(deps, task, signal, {
-        node,
-        runId,
-        userId,
-        uid,
-        job: {
-          kind: 'voice',
-          prompt: text.slice(0, 3200),
-          voice,
-          ...(style ? { style } : {}),
-        },
-        sharedAudio: Boolean(cap.sharedAudio && cap.audioReady),
-        op: 'voice.tts',
-        mediaKind: 'audio',
-        progressLabel: '正在调用 Gemini TTS 生成配音...',
-      })
-    }
-
-    const picked = selectWorkflowProvider(
-      deps.providers,
-      { id: uid },
-      'voice.tts',
-      projectSettings,
-      node.config,
-    )
-    if (!picked) {
-      throw new MediaProviderError(
-        'STUDIO_PROVIDER_UNCONFIGURED',
-        false,
-        '当前未配置可用的 AI 配音服务（MiniMax / Gemini / OpenAI / Edge TTS）',
-      )
-    }
-    let voiceId = str(node.config.voiceId) || str(node.config.voice)
-    if (!voiceId) {
-      const voices = await deps.systemVoices().catch(() => [])
-      voiceId = voices[0]?.voiceId ?? 'male-qn-qingse'
-    }
-    const req: MediaRequest = {
-      op: 'voice.tts',
-      ...(picked.model ? { model: picked.model } : {}),
-      text,
-      voiceId,
-    }
-    return runProviderMediaNode(deps, task, signal, {
-      node,
-      runId,
-      userId,
-      provider: picked.provider,
-      req,
-      mediaKind: 'audio',
-      progressLabel: `正在调用 ${picked.provider.label} 合成配音...`,
-      extraOutput: { text, voiceId },
-    })
+  switch (node.kind) {
+    case 'gen_tts': return runSpeechNode(deps, task, signal, ctx)
+    case 'gen_music': return runMusicNode(deps, task, signal, ctx)
+    case 'gen_sfx': return runSfxNode(deps, task, signal, ctx)
+    case 'proc_upscale': return runUpscaleNode(deps, task, signal, ctx)
+    case 'proc_extract_frame': return runExtractFrameNode(deps, task, signal, ctx)
+    case 'proc_stt': return runCaptionsNode(deps, task, signal, ctx)
+    case 'qa_inspect': return runQaInspectNode(deps, task, signal, ctx)
+    default: return runComposeCutNode(deps, task, signal, ctx)
   }
-
-  if (node.kind === 'gen_music') {
-    const prompt = [inputs.text, str(node.config.prompt), str(node.config.style)]
-      .filter(Boolean)
-      .join('，')
-      .trim()
-    const trackId = str(node.config.trackId)
-    if (trackId) {
-      const picked = selectWorkflowProvider(
-        deps.providers,
-        { id: uid },
-        'music.fetch',
-        projectSettings,
-        { provider: str(node.config.providerId) || STUDIO_MUSIC_SOURCES.catalog.id },
-      )
-      if (picked) {
-        return runProviderMediaNode(deps, task, signal, {
-          node,
-          runId,
-          userId,
-          provider: picked.provider,
-          req: { op: 'music.fetch', trackId },
-          mediaKind: 'audio',
-          progressLabel: '正在从曲库提取配乐...',
-        })
-      }
-    }
-    if (!prompt) {
-      throw new MediaProviderError('INVALID_INPUT', false, '请填写配乐风格描述或连接上游提示词节点')
-    }
-    const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
-    const rawChannel = str(node.config.channel)
-    const channel: 'flow-music' | 'api' | undefined =
-      rawChannel === 'flow-music' || rawChannel === 'api'
-        ? rawChannel
-        : cap?.subscriptionMusic && cap.sharedAudio
-          ? 'flow-music'
-          : cap?.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)
-            ? 'api'
-            : undefined
-    const ready =
-      cap &&
-      ((channel === 'flow-music' && cap.subscriptionMusic && cap.sharedAudio) ||
-        (channel === 'api' && cap.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)) ||
-        (!channel && cap.engine))
-    if (!ready) {
-      throw new MediaProviderError(
-        'STUDIO_PROVIDER_UNCONFIGURED',
-        false,
-        'AI 原创配乐通道未配置，可改用「曲库 / 原曲素材」节点选取背景音乐',
-      )
-    }
-    const bpmNum = Number(node.config.bpm)
-    const bpm = Number.isFinite(bpmNum) ? Math.max(40, Math.min(220, Math.round(bpmNum))) : undefined
-    const instrumental = node.config.instrumental !== false
-    const lyrics = !instrumental ? str(node.config.lyrics) || undefined : undefined
-    return runCreativeNode(deps, task, signal, {
-      node,
-      runId,
-      userId,
-      uid,
-      job: {
-        kind: 'music',
-        ...(channel ? { channel } : {}),
-        prompt: prompt.slice(0, 2000),
-        instrumental,
-        ...(bpm ? { bpm } : {}),
-        ...(lyrics ? { lyrics } : {}),
-      },
-      sharedAudio: Boolean(cap.sharedAudio),
-      op: 'music.generate',
-      mediaKind: 'audio',
-      progressLabel: '正在生成 AI 原创配乐...',
-    })
-  }
-
-  if (node.kind === 'gen_sfx') {
-    const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
-    const seconds = Math.max(1, Math.min(15, Math.round(Number(node.config.seconds) || 5)))
-    const mode = str(node.config.mode)
-    if (mode === 'ambient') {
-      const soundRaw = str(node.config.sound)
-      const sound = (AMBIENT_SOUNDS as readonly string[]).includes(soundRaw)
-        ? (soundRaw as (typeof AMBIENT_SOUNDS)[number])
-        : 'rain'
-      if (cap && !cap.audioOnly) {
-        return runCreativeNode(deps, task, signal, {
-          node,
-          runId,
-          userId,
-          uid,
-          job: { kind: 'ambient', sound, seconds },
-          op: 'audio.sfx',
-          mediaKind: 'audio',
-          progressLabel: '正在合成环境音...',
-        })
-      }
-      await reportNodeProgress(deps.pool, task.projectId, node.id, runId, 45, '正在本地合成免费环境音...')
-      const synth = audioOutput(localSound({ kind: 'ambient', sound, seconds }))
-      const bytes = synth.bytes!
-      const takeId = await createNodeTakeAndReserve(deps, task, {
-        ownerKind: 'bible',
-        nodeId: node.id,
-        runId,
-        provider: 'studio-creative',
-        model: 'ambient',
-        op: 'audio.sfx',
-        request: { kind: 'ambient', sound, seconds },
-        prompt: null,
-        estCredits: 0n,
-      })
-      const stored = await deps.blobs.put({
-        userId,
-        mime: synth.mime,
-        maxBytes: bytes.length,
-        source: bytes,
-        ref: { kind: 'take', id: takeId },
-      })
-      return {
-        activeTakeId: takeId,
-        takeId,
-        blobSha: stored.sha,
-        costCredits: 0n,
-        model: 'ambient',
-        takeMeta: {
-          workflowNodeId: node.id,
-          runId,
-          ...(synth.durationMs ? { durationMs: synth.durationMs } : {}),
-        },
-        outputData: {
-          mediaKind: 'audio',
-          blobSha: stored.sha,
-          mime: synth.mime,
-          takeId,
-          provider: 'studio-creative',
-          ...(synth.durationMs ? { durationMs: synth.durationMs } : {}),
-        },
-      }
-    }
-    const prompt = [inputs.text, str(node.config.prompt)].filter(Boolean).join('，').trim()
-    if (!prompt) {
-      throw new MediaProviderError('INVALID_INPUT', false, '请填写音效描述或连接上游提示词节点')
-    }
-    if (!cap?.sfx) {
-      throw new MediaProviderError(
-        'STUDIO_PROVIDER_UNCONFIGURED',
-        false,
-        'AI 音效服务未配置（需要开通 ElevenLabs SFX 或改用环境音模式）',
-      )
-    }
-    return runCreativeNode(deps, task, signal, {
-      node,
-      runId,
-      userId,
-      uid,
-      job: { kind: 'sfx', prompt: prompt.slice(0, 400), seconds },
-      op: 'audio.sfx',
-      mediaKind: 'audio',
-      progressLabel: '正在生成 AI 音效...',
-    })
-  }
-
-  if (node.kind === 'proc_upscale') {
-    const video = inputs.videos[0]
-    const image = inputs.images[0]
-    const media = video ?? image
-    if (!media) {
-      throw new MediaProviderError('INVALID_INPUT', false, '请先连接上游视频或图片节点再执行超分')
-    }
-    const mediaKind: 'video' | 'image' = video ? 'video' : 'image'
-    const scale = node.config.scale === '4k' ? '4k' : '1080p'
-    const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
-    if (cap?.upscale && media.flowJob) {
-      try {
-        return await runCreativeNode(deps, task, signal, {
-          node,
-          runId,
-          userId,
-          uid,
-          job: { kind: 'upscale', sourceId: media.takeId ?? media.nodeId, scale },
-          source: { flowJob: media.flowJob, durationMs: media.durationMs ?? undefined },
-          op: video ? 'video.upscale' : 'image.upscale',
-          mediaKind,
-          extraOutput: { engine: 'flow', scale },
-          progressLabel: `正在调用 Google Flow AI 执行 ${scale.toUpperCase()} 超分...`,
-        })
-      } catch (err) {
-        const fallbackReason = !signal.aborted ? flowUpscaleFallbackCode(err) : null
-        if (fallbackReason && deps.compose?.configured()) {
-          await releaseFailedCreativeAttempt(deps, task, fallbackReason)
-          return runLocalUpscaleNode(deps, task, signal, {
-            node,
-            runId,
-            userId,
-            media,
-            mediaKind,
-            scale,
-            fallbackReason,
-          })
-        }
-        throw err
-      }
-    }
-    return runLocalUpscaleNode(deps, task, signal, {
-      node,
-      runId,
-      userId,
-      media,
-      mediaKind,
-      scale,
-    })
-  }
-
-  if (node.kind === 'proc_extract_frame') {
-    return runExtractFrameNode(deps, task, signal, {
-      node,
-      runId,
-      userId,
-      inputs,
-    })
-  }
-
-  if (node.kind === 'proc_stt') {
-    const media = inputs.audios[0] ?? inputs.videos[0]
-    if (!media) {
-      throw new MediaProviderError('INVALID_INPUT', false, '请先连接上游音频或视频节点再提取字幕')
-    }
-    const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
-    // P0-4: captions runs on privateRunner (requires cap.engine and !cap.audioOnly, sharedAudio: false).
-    if (!cap || !cap.engine || cap.audioOnly) {
-      throw new MediaProviderError(
-        'STUDIO_PROVIDER_UNCONFIGURED',
-        false,
-        '字幕识别服务（STT）未配置或当前账号未开通私有识别引擎',
-      )
-    }
-    const f = await openBlobWithCatalogFallback(deps, userId, media.blobSha)
-    const bytes = await readFile(f.path)
-    const durationMs = media.durationMs ?? audioDurationMs(f.mime, bytes) ?? 5000
-    return runCreativeNode(deps, task, signal, {
-      node,
-      runId,
-      userId,
-      uid,
-      job: { kind: 'captions', sourceId: media.takeId ?? media.nodeId },
-      source: { bytes, mime: f.mime, durationMs },
-      sharedAudio: false,
-      op: 'audio.stt',
-      mediaKind: 'cues',
-      progressLabel: '正在识别口播时间轴与字幕...',
-      passthroughTakeId: media.takeId,
-    })
-  }
-
-  if (node.kind === 'qa_inspect') {
-    return runQaInspectNode(deps, task, signal, {
-      node,
-      runId,
-      userId,
-      projectSettings,
-      inputs,
-    })
-  }
-
-  return runComposeCutNode(deps, task, signal, {
-    node,
-    runId,
-    userId,
-    projectAspect,
-    projectSettings,
-    nodes: ctx.nodes,
-    edges: ctx.edges,
-    inputs,
-  })
 }
 
 async function triggerNextWave(

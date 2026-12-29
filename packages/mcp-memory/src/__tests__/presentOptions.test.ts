@@ -76,6 +76,21 @@ describe('formatPresentOptionsFence', () => {
     )
   })
 
+  it('keeps question fallback, nested multi scope, description priority and fence field order', () => {
+    const raw = {
+      question: ' choose ',
+      multi: true,
+      questions: [{
+        question: null,
+        options: [{ label: ' A ', desc: '', description: 'ignored' }, { label: 'B', description: ' x ' }],
+      }],
+    }
+    assert.equal(formatPresentOptionsFence(raw),
+      '```options\n{"question":"choose","options":[{"label":"A"},{"label":"B","desc":" x "}]}\n```')
+    assert.equal(formatPresentOptionsFence({ questions: [{ ...raw.questions[0], multiSelect: true }] }),
+      '```options\n{"multi":true,"options":[{"label":"A"},{"label":"B","desc":" x "}]}\n```')
+  })
+
   it('非法参数不产出半截围栏', () => {
     assert.equal(formatPresentOptionsFence({ options: [] }), null)
   })
@@ -89,6 +104,18 @@ describe('handlePresentOptions', () => {
     assert.equal(result.ok, true)
     assert.match(result.message, /选项卡已投递/)
     assert.match(result.message, /不要轮询/)
+  })
+
+  it('accepts each maximum exactly, refuses over-limit questions or labels, and drops only long desc', () => {
+    const ctx = { engineId: 'cursor', delegationDepth: 0 }
+    const question = 'q'.repeat(2_000)
+    const label = 'x'.repeat(300)
+    const options = Array.from({ length: 12 }, () => ({ label, description: 'y'.repeat(1_001) }))
+    assert.equal(handlePresentOptions({ question, options }, ctx).ok, true)
+    assert.deepEqual(normalizePresentOptions({ options })?.options[0], { label })
+    assert.equal(handlePresentOptions({ question: `${question}?`, options }, ctx).ok, false)
+    assert.equal(handlePresentOptions({ options: [{ label: `${label}x` }] }, ctx).ok, false)
+    assert.equal(handlePresentOptions({ options: ['ok', null] }, ctx).ok, false)
   })
 
   it('子 agent 短路 skipped,非 Cursor 报错,坏参数报错', () => {

@@ -33,7 +33,6 @@ import { getLogicalModelResolutionDiagnostics } from "../../account-pool/remoteP
 import { extractInboundPromptText } from "../../billing/codexServiceTierPricing.js";
 import type { ModelCatalogSnapshot } from "../../billing/modelCatalog.js";
 import { projectContextWindowForRole } from "../../billing/modelRolePolicy.js";
-import { releaseRecoveryForTransportWait } from "../../dispatch/turnRecoveryStore.js";
 import type { Logger } from "../../logging/logger.js";
 import { registerBridgeExecutors } from "../bridgeExecutorRegistration.js";
 import {
@@ -56,6 +55,7 @@ import {
 } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE, ModelNotAvailableError } from "./constants.js";
 import { authorityLanePolicy, isNonCcbAuthorityEngine } from "./enginePolicy.js";
+import { releaseClaimedRecovery } from "./recoveryScheduler.js";
 import type {
   AdmittedDispatch,
   BridgeConnectionCtx,
@@ -161,11 +161,10 @@ function createAttestedCronOriginExecutor(ctx: BridgeConnectionCtx): CronOriginE
 function registerAttestedExecutors(ctx: BridgeConnectionCtx): void {
   const { deps } = ctx.shared;
   if (ctx.containerHasDurableDispatch && deps.pgPool && ctx.recoveryExecutor === null) {
-    const pool = deps.pgPool;
     ctx.recoveryExecutor = (job, epoch) => {
       if (epoch !== undefined) ctx.shared.recoveryJobEpochs.set(job, epoch);
       if (!ctx.shared.isRecoveryJobCurrent(job)) {
-        ctx.shared.trackRecoveryPromise(releaseRecoveryForTransportWait(pool, job));
+        ctx.shared.trackRecoveryPromise(releaseClaimedRecovery(ctx.shared, job));
         return;
       }
       ctx.executeAdmittedTurn(Buffer.from(JSON.stringify(job.request), "utf8"), false, "recovery", undefined, job);

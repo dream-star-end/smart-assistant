@@ -25,7 +25,7 @@ import {
 import type { AdmitUserTurnInput, AdmitUserTurnResult } from "../../db/pgSessionsBackend.js";
 import { snapshotAdmissionRequest } from "../../dispatch/admissionRestartRecovery.js";
 import { casToTerminal } from "../../dispatch/turnDispatchStore.js";
-import { pauseRecoveryForRefusal, type ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
+import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
 import type { Logger } from "../../logging/logger.js";
 import { bindInteractiveProposalAdmission } from "../../system-assistant/helpBridge.js";
 import { boundedSetAdd } from "../outboundFrameDecode.js";
@@ -40,6 +40,7 @@ import {
   trackEnrichmentDispatch,
 } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE } from "./constants.js";
+import { pauseClaimedRecovery, releaseClaimedRecovery } from "./recoveryScheduler.js";
 import type {
   AdmittedDispatch,
   BridgeConnectionCtx,
@@ -78,7 +79,7 @@ export function sendAdmissionAck(
   });
 }
 
-export function sendRecoverySkippedAck(
+export async function sendRecoverySkippedAck(
   ctx: BridgeConnectionCtx,
   frameObj: Record<string, unknown>,
   recovery: Record<string, unknown> | null,
@@ -87,7 +88,14 @@ export function sendRecoverySkippedAck(
   recoveryJob: ClaimedRecoveryJob | undefined,
   turnLog: Logger | null,
   reason: string,
-): void {
+): Promise<void> {
+  if (recoveryJob) {
+    if (reason === "capability_unavailable") {
+      await releaseClaimedRecovery(ctx.shared, recoveryJob);
+      return;
+    }
+    if (!(await pauseClaimedRecovery(ctx.shared, recoveryJob, `recovery_conflict:${reason}`))) return;
+  }
   if (clientMessageId === null) return;
   const idempotencyKey =
     typeof frameObj.idempotencyKey === "string" ? frameObj.idempotencyKey : undefined;
@@ -502,7 +510,7 @@ function handleAdmittedDispatchResult(args: {
   return state;
 }
 
-function handleNonAdmittedDispatchResult(args: {
+async function handleNonAdmittedDispatchResult(args: {
   ctx: BridgeConnectionCtx;
   admit: Exclude<AdmitUserTurnResult, { kind: "admitted" }>;
   frameObj: Record<string, unknown>;
@@ -512,7 +520,7 @@ function handleNonAdmittedDispatchResult(args: {
   recoveryJob: ClaimedRecoveryJob | undefined;
   turnLog: Logger | null;
   onReject?: (code: string) => void;
-}): void {
+}): Promise<void> {
   const { ctx, admit, frameObj, peerId, clientMessageId, turnLog } = args;
   if (admit.kind === "retiring_container") {
     if (!isContainerCrashFenced(admit.containerId)) {
@@ -546,21 +554,12 @@ function handleNonAdmittedDispatchResult(args: {
     return;
   }
   if (admit.kind === "recovery_conflict") {
-    turnLog?.info("user-chat-bridge: recovery skipped after atomic lineage check", {
+    turnLog?.info("user-chat-bridge: recovery conflict after atomic lineage check", {
       sessionId: peerId,
       clientMessageId,
       reason: admit.reason,
     });
-    if (args.recoveryJob && ctx.shared.deps.pgPool) {
-      void pauseRecoveryForRefusal(
-        ctx.shared.deps.pgPool,
-        args.recoveryJob,
-        `recovery_conflict:${admit.reason}`,
-      ).catch((err) => {
-        void err;
-      });
-    }
-    sendRecoverySkippedAck(
+    await sendRecoverySkippedAck(
       ctx, frameObj, args.recovery, peerId, clientMessageId, args.recoveryJob, turnLog, admit.reason,
     );
     return;
@@ -768,7 +767,7 @@ async function admitDurableUserTurn(args: {
     }
     return { ok: admittedState !== null, admittedState, workspaceMode };
   }
-  handleNonAdmittedDispatchResult({
+  await handleNonAdmittedDispatchResult({
     ctx, admit, frameObj, recovery: args.recovery, peerId, clientMessageId,
     recoveryJob: args.recoveryJob, turnLog: args.turnLog, onReject: args.onReject,
   });

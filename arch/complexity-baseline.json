@@ -6,9 +6,9 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1690,
+    "exceedingFunctions": 1688,
     "overLines": 1073,
-    "overCcDirect": 1124,
+    "overCcDirect": 1122,
     "overMaxNesting": 42
   },
   "functions": {
@@ -4397,11 +4397,6 @@
       "ccDirect": 22,
       "maxNesting": 2
     },
-    "packages/gateway/src/engine/presentOptions.ts::normalizePresentOptions": {
-      "lines": 42,
-      "ccDirect": 29,
-      "maxNesting": 3
-    },
     "packages/gateway/src/engine/resumeArtifacts.ts::codexRolloutArtifact": {
       "lines": 29,
       "ccDirect": 11,
@@ -5595,11 +5590,6 @@
     "packages/mcp-memory/src/ocMemoryCli.ts::main": {
       "lines": 296,
       "ccDirect": 64,
-      "maxNesting": 3
-    },
-    "packages/mcp-memory/src/presentOptions.ts::normalizePresentOptions": {
-      "lines": 42,
-      "ccDirect": 29,
       "maxNesting": 3
     },
     "packages/mcp-memory/src/projectFileSearch.ts::handleProjectSearch": {

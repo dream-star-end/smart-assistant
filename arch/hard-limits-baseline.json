@@ -3,8 +3,8 @@
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
   "generatedFrom": "28dace703",
   "summary": {
-    "totalEntries": 1097,
-    "totalFiles": 659
+    "totalEntries": 1093,
+    "totalFiles": 658
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -927,10 +927,6 @@
     "packages/mcp-memory/src/memoryTools.ts|WEAK_LEXICAL_FALLBACK_LIMIT": 1,
     "packages/mcp-memory/src/ocBashTypes.ts|OC_BASH_IDLE_JOB_TTL_MS": 1,
     "packages/mcp-memory/src/ocBashTypes.ts|OC_BASH_TOMBSTONE_MAX": 1,
-    "packages/mcp-memory/src/presentOptions.ts|MAX_DESC": 1,
-    "packages/mcp-memory/src/presentOptions.ts|MAX_LABEL": 1,
-    "packages/mcp-memory/src/presentOptions.ts|MAX_OPTIONS": 1,
-    "packages/mcp-memory/src/presentOptions.ts|MAX_QUESTION": 1,
     "packages/mcp-memory/src/presentTaskApproval.ts|MAX_PROMPT": 1,
     "packages/mcp-memory/src/projectFileSearch.ts|LIMIT_MAX": 1,
     "packages/mcp-memory/src/projectFileSearch.ts|QUERY_MAX": 1,

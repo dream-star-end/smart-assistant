@@ -99,7 +99,8 @@
         "packages/commercial/src/db/sessions/pgFiniteModelContextReader.ts",
         "packages/commercial/src/db/sessions/pgSessionReadAndArchiveStore.ts",
         "packages/commercial/src/db/sessions/pgTimelineAuxReader.ts",
-        "packages/commercial/src/db/sessions/sqlHelpers.ts"
+        "packages/commercial/src/db/sessions/sqlHelpers.ts",
+        "packages/web-react/src/lib/adapters/webSessionStorage.ts"
       ],
       "reads": [
         "turn.final"
@@ -143,7 +144,9 @@
         "packages/client-core/src/__tests__/socketCore.test.ts",
         "packages/commercial/src/__tests__/pgTimelinePerf.test.ts",
         "packages/commercial/src/ws/__tests__/assistantInflightBroadcast.test.ts",
-        "packages/commercial/src/__tests__/pgSessionReadFallbacks.test.ts"
+        "packages/commercial/src/__tests__/pgSessionReadFallbacks.test.ts",
+        "packages/client-core/src/__tests__/stopRehydration.test.ts",
+        "packages/web-react/src/lib/adapters/webSessionStorage.test.ts"
       ],
       "targets": [
         "web",
@@ -205,7 +208,12 @@
         "packages/commercial/src/types/billingOperations.ts",
         "packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.ts",
         "packages/gateway/src/gatewayApplication.ts",
-        "packages/gateway/src/gatewayBindings.ts"
+        "packages/gateway/src/gatewayBindings.ts",
+        "packages/commercial/src/ws/bridge/recoveryScheduler.ts",
+        "packages/commercial/src/ws/bridge/masterTurnAdmission.ts",
+        "packages/commercial/src/ws/bridge/masterTurnState.ts",
+        "packages/commercial/src/ws/bridge/turnExecution.ts",
+        "packages/commercial/src/ws/bridge/connectionAuthority.ts"
       ],
       "reads": [
         "turn.final"
@@ -231,7 +239,8 @@
         "packages/commercial/src/__tests__/admissionRestartRecovery.integ.test.ts",
         "packages/commercial/src/__tests__/turnDispatchReconciler.test.ts",
         "packages/commercial/src/__tests__/crashFencingAndProblemCardDebounce.test.ts",
-        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts"
+        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
+        "packages/commercial/src/ws/bridge/__tests__/recoverySettlement.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -754,7 +763,8 @@
         "packages/commercial/src/__tests__/mediaGeneration.integ.test.ts",
         "packages/commercial/src/media-studio/__tests__/voiceCatalogSearch.test.ts",
         "packages/commercial/src/__tests__/openAiApiKeyPool.test.ts",
-        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts"
+        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts",
+        "packages/commercial/src/__tests__/studioWorkflowPlan.test.ts"
       ],
       "targets": [
         "cli",
@@ -1637,7 +1647,10 @@
         "packages/commercial/src/intelligentUi/",
         "packages/gateway/src/contracts/sessionChannels.ts",
         "packages/web-react/src/lib/tableTsv.ts",
-        "packages/web-react/src/components/chat/cards.tsx"
+        "packages/web-react/src/components/chat/cards.tsx",
+        "packages/protocol/src/presentOptions.ts",
+        "packages/gateway/src/engine/presentOptions.ts",
+        "packages/mcp-memory/src/presentOptions.ts"
       ],
       "reads": [
         "chat.projection"
@@ -1654,7 +1667,9 @@
         "packages/commercial/src/__tests__/visibleFinalize.test.ts",
         "packages/gateway/src/__tests__/intelligentUi.test.ts",
         "packages/web-react/src/components/iui/core.test.ts",
-        "packages/web-react/src/components/chat/cards.test.tsx"
+        "packages/web-react/src/components/chat/cards.test.tsx",
+        "packages/gateway/src/__tests__/presentOptions.test.ts",
+        "packages/mcp-memory/src/__tests__/presentOptions.test.ts"
       ],
       "targets": [
         "web",
@@ -1685,7 +1700,9 @@
         "packages/commercial/src/transport/siteHttp.ts",
         "packages/commercial/src/sites/edgeServer.ts",
         "packages/commercial/src/crypto/siteMaterial.ts",
-        "packages/commercial/src/sites/envCrypto.ts"
+        "packages/commercial/src/sites/envCrypto.ts",
+        "packages/commercial/src/http/siteVisitorAiAdapter.ts",
+        "packages/commercial/src/http/siteVisitorAiRequest.ts"
       ],
       "reads": [],
       "writes": [
@@ -1704,7 +1721,8 @@
         "packages/commercial/src/sites/__tests__/edgeAnalytics.test.ts",
         "packages/commercial/src/sites/__tests__/edgeListener.test.ts",
         "packages/commercial/src/__tests__/sharedRecordContracts.unit.test.ts",
-        "packages/commercial/src/sites/__tests__/edgeOverhaul.test.ts"
+        "packages/commercial/src/sites/__tests__/edgeOverhaul.test.ts",
+        "packages/commercial/src/http/siteVisitorAiAdapter.test.ts"
       ],
       "targets": [
         "isolated-edge"
@@ -1759,7 +1777,9 @@
         "scripts/script-test-orphan-allowlist.json",
         "scripts/lib/v5_pool_peer.py",
         "scripts/lib/v5_pool_peer_checks.py",
-        "scripts/lib/v5_pool_client_checks.py"
+        "scripts/lib/v5_pool_client_checks.py",
+        "scripts/check-clones-ratchet.ts",
+        "scripts/check-complexity-ratchet.ts"
       ],
       "reads": [],
       "writes": [
@@ -1792,7 +1812,9 @@
         "scripts/__tests__/check-v5-route-sync.test.ts",
         "scripts/__tests__/checkContextStatic.test.ts",
         "scripts/__tests__/ocTraceChain.test.ts",
-        "scripts/__tests__/v5WorktreeNew.test.ts"
+        "scripts/__tests__/v5WorktreeNew.test.ts",
+        "scripts/__tests__/checkScriptTestOrphan.test.ts",
+        "scripts/__tests__/checkDebtTtl.test.ts"
       ],
       "targets": [
         "path-replay",

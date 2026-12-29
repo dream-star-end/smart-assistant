@@ -99,3 +99,4 @@ export {
 } from './turnErrorTaxonomy.js'
 export { attachmentTotalExceededFailureCode, parseAttachmentTotalExceeded } from './uploadLimits.js'
 export { withUserError, USER_ERROR_CATALOG, getUserError } from './userErrorCatalog.js'
+export { createPresentOptionsCodec, PRESENT_OPTIONS_LIMITS, type PresentOption, type PresentOptionsPayload } from './presentOptions.js'
