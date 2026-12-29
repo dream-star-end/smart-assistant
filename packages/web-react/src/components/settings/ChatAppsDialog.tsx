@@ -471,9 +471,9 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                 }}
               />
             )}
-            <p className="flex gap-2 text-caption leading-relaxed text-muted">
-              <ShieldCheck className="shrink-0" size={16} />
-              默认只响应已配对的本人私聊。开启助理同步后，支持的渠道私聊会进入主助理对话。可随时暂停或断开。
+            <p className="flex items-center gap-2 text-caption text-muted">
+              <ShieldCheck className="shrink-0" size={15} />
+              仅响应已配对本人私聊；开启助理同步后将接入主助理。
             </p>
           </>
         )}
@@ -624,7 +624,7 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                   />
                 </label>
                 <p className="text-caption text-muted">
-                  密钥加密保存，不会显示在聊天中。配对后，机器人能使用你的助手权限和积分。
+                  密钥加密保存，仅用于连接此机器人。
                 </p>
                 <Button type="submit" className="w-full" loading={busy}>
                   连接并验证
@@ -681,7 +681,17 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
           ) : (
             <>
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium" role="status">
+                <span className="inline-flex items-center gap-2 font-medium" role="status">
+                  <span
+                    aria-hidden
+                    className={
+                      row.state === "online"
+                        ? "size-2 rounded-full bg-success"
+                        : row.state === "failed"
+                          ? "size-2 rounded-full bg-danger"
+                          : "size-2 rounded-full bg-warning"
+                    }
+                  />
                   {status(row)}
                 </span>
                 <Button
@@ -720,12 +730,12 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                   无法验证机器人。请断开后检查凭证和消息权限，重新连接。
                 </p>
               ) : !row.verified && row.code ? (
-                <div className="space-y-4">
-                  <h3 className="text-section font-medium">最后一步，验证你的私聊</h3>
-                  <p className="leading-relaxed text-muted">
-                    打开{app.name}，把下面的配对码单独发给刚连接的机器人。请勿发到群里。
+                <div className="space-y-3">
+                  <h3 className="text-section font-medium">发送配对码完成验证</h3>
+                  <p className="text-meta text-muted">
+                    在{app.name}私发给机器人（勿发群聊）：
                   </p>
-                  <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-xl p-4">
+                  <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-xl p-3.5">
                     <code className="select-all font-mono text-section">{row.code}</code>
                     <Button
                       size="sm"
@@ -746,8 +756,8 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                     </Button>
                   </div>
                   <p className="text-caption text-muted">
-                    {row.expires && `配对码有效期至 ${new Date(row.expires).toLocaleTimeString()}。`}
-                    发出后这里会自动更新，无需再点确认。看到“已连接”后即可提问。
+                    {row.expires && `有效期至 ${new Date(row.expires).toLocaleTimeString()}，`}
+                    发出后自动连接，无需再点确认。
                   </p>
                 </div>
               ) : (

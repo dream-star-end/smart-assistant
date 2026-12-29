@@ -86,8 +86,7 @@ export function ChatNotificationSettings({ rows, preferences, busy, conflict, dr
       {open && (
         <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">
           <p className="text-caption leading-relaxed text-muted">
-            助理主动通知和网页任务完成提醒优先发到首选渠道，不能送达时再尝试备用。网页任务仍需在对应渠道开启完成提醒。
-            渠道内长任务的状态提醒只发回原渠道，也遵循免打扰。
+            主动通知与任务提醒优先发往首选渠道，不可达时回退备用。
           </p>
           {conflict && (
             <p role="alert" className="text-caption text-warning">
@@ -104,12 +103,12 @@ export function ChatNotificationSettings({ rows, preferences, busy, conflict, dr
             <p className="text-caption text-warning">所选渠道当前未全部连接，通知可能无法送达。</p>
           )}
           {primary && !bound(primary)?.notify && (
-            <p className="text-caption text-muted">首选渠道未开启网页任务完成提醒。可在该渠道的管理页开启。</p>
+            <p className="text-caption text-muted">首选渠道尚未开启任务完成提醒。</p>
           )}
           <div className="flex min-h-11 items-center justify-between gap-3">
             <div>
               <div>免打扰</div>
-              <p className="mt-1 text-caption text-muted">不影响对话回复和单独指定时间的定时提醒。</p>
+              <p className="mt-0.5 text-caption text-muted">不影响正常对话和定时提醒</p>
             </div>
             <Switch
               aria-label="免打扰"

@@ -21,10 +21,9 @@ export const hasCapabilityIssue = (row: AppBinding) =>
 
 export function BeforePairing({ platform }: { platform: ChatPlatform }) {
   return (
-    <div className="oc-surface-recessed space-y-1 rounded-xl p-3 text-meta leading-relaxed">
-      <div className="font-medium">连接前请确认</div>
-      <p className="text-muted">{apps[platform].permission}</p>
-    </div>
+    <p className="oc-surface-recessed rounded-xl px-3 py-2.5 text-caption leading-relaxed text-muted">
+      {apps[platform].permission}
+    </p>
   );
 }
 
@@ -40,33 +39,32 @@ export function ChannelCheck({ row, inspection, disabled, onCheck }: {
   const issue = hasCapabilityIssue(row);
   const offline = row.state !== "online";
   return (
-    <section aria-label="渠道自检" className="oc-surface-recessed rounded-xl p-3 text-meta leading-relaxed">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
+    <section aria-label="渠道自检" className="oc-surface-recessed rounded-xl px-3 py-2.5 text-meta leading-relaxed">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
           <div className={issue ? "font-medium text-warning" : "font-medium"}>
             {issue ? "部分功能需要检查" : "功能状态"}
           </div>
-          <p className="text-caption text-muted">只查连接和最近记录，不发消息、不消耗积分。</p>
+          {row.healthAt != null && (
+            <p className="text-caption text-muted">最近验证：{new Date(row.healthAt).toLocaleString()}</p>
+          )}
         </div>
-        <Button size="sm" disabled={disabled} loading={inspection === "pending"} onClick={onCheck}>
+        <Button size="sm" variant="secondary" disabled={disabled} loading={inspection === "pending"} onClick={onCheck}>
           一键自检
         </Button>
       </div>
-      {row.healthAt != null && (
-        <p className="mt-1 text-caption text-muted">最近验证：{new Date(row.healthAt).toLocaleString()}</p>
-      )}
       {(!!row.pendingFiles || row.recovering) && (
-        <div className="mt-2 space-y-1">
-          {!!row.pendingFiles && <p>{row.pendingFiles} 份文件可取回。可在原对话发送“重发附件”。</p>}
-          {row.recovering && <p>有任务可查询。请在原对话发送“查看任务”。</p>}
-          {offline && <p>未连接时，可先到从简网页的原会话查看。</p>}
+        <div className="mt-2 space-y-1 text-caption text-muted">
+          {!!row.pendingFiles && <p>{row.pendingFiles} 份文件可取回（原对话发“重发附件”）。</p>}
+          {row.recovering && <p>有进行中任务（原对话发“查看任务”）。</p>}
+          {offline && <p>离线时可在网页原会话查看。</p>}
         </div>
       )}
-      {inspection === "failed" && <p className="mt-2 text-warning">自检未完成，请重试。</p>}
+      {inspection === "failed" && <p className="mt-2 text-caption text-warning">自检未完成，请重试。</p>}
       {(inspection === "done" || issue) && (
-        <div className="mt-3 space-y-2 border-t border-border pt-2">
+        <div className="mt-2.5 space-y-2 border-t border-border pt-2">
           {inspection === "done" && <output className="block text-caption text-muted">
-            {offline ? "渠道当前未连接，以下仅供参考。" : "已更新。未验证表示本次连接暂无使用记录。"}
+            {offline ? "当前离线，以下为上次记录。" : "已更新（未验证表示暂无使用记录）。"}
           </output>}
           <dl className="space-y-1">
             {(Object.keys(abilities) as ChatAbility[]).map((key) => {
@@ -82,12 +80,12 @@ export function ChannelCheck({ row, inspection, disabled, onCheck }: {
             })}
           </dl>
           {issue && <p className="text-caption text-muted">
-            {offline ? "以下为最近记录。恢复连接后可再次自检。" : apps[row.platform].permission}
+            {offline ? "恢复连接后可再次自检。" : apps[row.platform].permission}
           </p>}
           {!offline && (needsAttention(health.receive) || needsAttention(health.send)) && (
-            <p className="text-caption text-muted">检查附件格式和大小后，可用一张小图私聊重试，再点自检查看结果。</p>
+            <p className="text-caption text-muted">请核对附件格式和大小后重试。</p>
           )}
-          {!offline && needsAttention(health.push) && <p className="text-caption text-muted">请检查主动消息权限，或先私聊机器人以更新会话。</p>}
+          {!offline && needsAttention(health.push) && <p className="text-caption text-muted">请检查主动消息权限，或私聊机器人刷新会话。</p>}
         </div>
       )}
     </section>

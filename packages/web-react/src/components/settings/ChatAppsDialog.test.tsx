@@ -122,31 +122,33 @@ describe("消息渠道回复与连接进度", () => {
     notify: false,
   };
   it.each([
-    ["wechat", "微信", "正在输入", "图片、文件、语音和视频", "音频会作为文件发回"],
-    ["qq", "QQ", "同一条 QQ 消息", "限时入口", "领取入口已过期"],
+    ["wechat", "微信", "正在输入", "图片、文件、语音和视频", "音频按文件发回"],
+    ["qq", "QQ", "同一条 QQ 消息", "限时入口", "领取入口过期后"],
     ["wecom", "企业微信", "同一条消息", "语音只接收转写文字", "单个文件上限 20 MB"],
     ["feishu", "飞书", "同一张飞书卡片", "获取与上传图片或文件资源", "消息读取权限"],
     ["dingtalk", "钉钉", "开通 AI 卡片权限", "群聊请 @ 机器人发文字或图片", "企业 API 基本权限"],
-  ] as const)("%s 仅在专属机器人详情说明回复和附件能力", async (platform, name, expected, media, tip) => {
+  ] as const)("%s 默认折叠使用说明与限制，展开后显示回复、附件能力和指令", async (platform, name, expected, media, tip) => {
     vi.spyOn(chatAppsApi, "list").mockResolvedValue({ items: [{ ...bound, platform }] });
     dialog();
     const manage = await screen.findByRole("button", { name: "管理" + name });
     expect(screen.queryByText(/回复方式/)).toBeNull();
-    expect(screen.queryByText(/^附件：/)).toBeNull();
+    expect(screen.queryByText(/使用说明与限制/)).toBeNull();
     expect(screen.getByText(/开启助理同步后/)).toBeVisible();
     fireEvent.click(manage);
-    const mode = screen.getByText(/回复方式/);
-    expect(mode).toHaveTextContent(expected);
-    expect(mode).toHaveTextContent(platform === "wechat" ? "一次发出" : "普通消息");
-    expect(screen.getByText(/^附件：/)).toHaveTextContent(media);
-    const toggle = screen.getByText("附件限制与取回方式");
-    const limits = screen.getByText(/每条消息最多/);
+    const toggle = screen.getByText("使用说明与限制");
+    const mode = screen.getByText(/回复方式：/);
+    const limits = screen.getByText(/每条最多 5 个/);
+    expect(mode).not.toBeVisible();
     expect(limits).not.toBeVisible();
     fireEvent.click(toggle);
+    expect(mode).toBeVisible();
+    expect(mode.parentElement).toHaveTextContent(expected);
+    expect(mode.parentElement).toHaveTextContent(platform === "wechat" ? "一次发出" : "普通消息");
     expect(limits).toBeVisible();
-    expect(limits).toHaveTextContent(/5 个附件.*50 MB.*图片.*10 MB.*语音.*20 MB.*以平台为准/);
-    expect(screen.getByText(tip, { exact: false })).toBeVisible();
-    expect(screen.getByText(/私聊优先直接发回附件.*网页会话/)).toBeVisible();
+    expect(limits).toHaveTextContent(media);
+    expect(limits).toHaveTextContent(/5 个.*50 MB.*10 MB.*20 MB.*以平台为准/);
+    expect(limits).toHaveTextContent(tip);
+    expect(screen.getByText("/ping")).toBeVisible();
     fireEvent.click(toggle);
     expect(limits).not.toBeVisible();
   });
@@ -159,13 +161,13 @@ describe("消息渠道回复与连接进度", () => {
       </div>,
     );
     fireEvent.click(await screen.findByRole("button", { name: "管理飞书" }));
-    expect(screen.getByText(/群成员都能看到回复和附件/)).toBeVisible();
-    fireEvent.click(screen.getByText("附件限制与取回方式"));
-    expect(screen.getByText(/每条消息最多/)).toBeVisible();
+    expect(screen.getByText(/回复与附件群内可见/)).toBeVisible();
+    fireEvent.click(screen.getByText("使用说明与限制"));
+    expect(screen.getByText(/每条最多 5 个/)).toBeVisible();
     expect(screen.getByRole("button", { name: state === "paused" ? "恢复连接" : "暂停连接" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "返回消息渠道" }));
-    expect(screen.queryByText(/附件限制与取回方式/)).toBeNull();
-    expect(screen.queryByText(/^附件：/)).toBeNull();
+    expect(screen.queryByText(/使用说明与限制/)).toBeNull();
+    expect(screen.queryByText(/附件能力：/)).toBeNull();
   });
 
   it("列表只轮询过渡状态，后台暂停，回到前台立即刷新，稳定后停止", async () => {

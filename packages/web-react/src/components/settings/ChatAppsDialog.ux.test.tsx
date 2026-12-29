@@ -107,7 +107,7 @@ it("返回前保护未保存草稿，开启群消息先确认可见范围", asyn
     revision: "1", group: true, agent: "main", model: "model-a",
     expected: { group: false, agent: "main", model: "model-a" },
   });
-  expect(screen.getByText(/推送标题、结果正文与原会话链接.*直接推送结果正文/)).toBeVisible();
+  expect(screen.getByText(/长任务完成后私聊推送正文与链接/)).toBeVisible();
   expect(toggle("群聊中回复我的 @")).toBeChecked();
   expect(screen.queryByText("设置尚未保存")).toBeNull();
 });
