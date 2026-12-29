@@ -15,6 +15,7 @@ import {
   SKILL_FEEDBACK_PATH,
   SKILL_USAGE_PATH,
   SKILL_VIEW_TOOL,
+  type SkillUsageReporter,
   SkillUsageReportError,
   defaultPlatformSkillsDir,
   extractSkillViewSlug,
@@ -64,9 +65,22 @@ async function makePlatformSkills(slugs: string[]): Promise<string> {
   return dir
 }
 
-/** 轮询直到 fn() 为真或超时(避免 flaky 固定 sleep)。 */
-async function waitUntil(fn: () => boolean, tries = 60, gapMs = 20): Promise<void> {
-  for (let i = 0; i < tries && !fn(); i += 1) await new Promise((r) => setTimeout(r, gapMs))
+// Concurrent enqueues can coalesce into another drain 1s after the current
+// request finishes. Wait for both delivery and queue cleanup, not one tick.
+async function waitForReports(
+  reporter: SkillUsageReporter,
+  posts: { events: unknown[] }[],
+  expected: number,
+): Promise<void> {
+  const deadline = Date.now() + 5_000
+  for (;;) {
+    const sent = posts.reduce((n, post) => n + post.events.length, 0)
+    if (sent >= expected && (await reporter.pendingCount()) === 0) return
+    if (Date.now() >= deadline) {
+      assert.fail(`skill usage: expected ${expected}, posted ${sent}, pending ${await reporter.pendingCount()}`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
 }
 
 function skillViewEvent(overrides: Partial<ToolCalledEvent> = {}): ToolCalledEvent {
@@ -373,14 +387,12 @@ describe('skillUsageReporter', () => {
     })
     reporter.start()
 
-    emit(skillViewEvent()) // hub browser → 上报
     emit(skillViewEvent({ isError: true })) // 失败 → 丢弃
     emit(skillViewEvent({ toolName: 'Bash', inputPreview: '{"command":"ls"}' })) // 非 skill_view → 丢弃
     emit(skillViewEvent({ inputPreview: '{"name":"platform-capabilities"}' })) // 三层均不中 → 丢弃
 
-    for (let i = 0; i < 50 && posts.length === 0; i += 1) await new Promise((r) => setTimeout(r, 20))
-    // 让串行 enqueue 链把其余(被丢弃的)事件也处理完,确保没有额外 POST。
-    await new Promise((r) => setTimeout(r, 60))
+    emit(skillViewEvent()) // A valid final event fences the earlier filtered inputs.
+    await waitForReports(reporter, posts, 1)
 
     assert.equal(posts.length, 1)
     const events = posts.flatMap((p) => p.events)
@@ -435,14 +447,13 @@ describe('skillUsageReporter', () => {
       'shared-uh',
       'shared-up',
       'shared-hp',
-      'shared-all',
       'ghost-skill',
+      'shared-all', // FIFO: the unknown slug has been processed before this report.
     ]) {
       emit(skillViewEvent({ inputPreview: JSON.stringify({ name }) }))
     }
 
-    await waitUntil(() => posts.flatMap((p) => p.events).length >= 7)
-    await new Promise((r) => setTimeout(r, 60)) // 让被丢弃的事件也走完串行链
+    await waitForReports(reporter, posts, 7)
 
     const events = posts.flatMap((p) => p.events)
     assert.equal(events.length, 7)
@@ -492,7 +503,7 @@ describe('skillUsageReporter', () => {
     // 同一时刻(TTL 未推进)目录落地后,下个事件即刻识别为 platform 层。
     await mkdir(join(missingPlatformDir, 'site-publishing'), { recursive: true })
     emit(skillViewEvent({ inputPreview: '{"name":"site-publishing"}' }))
-    await waitUntil(() => posts.flatMap((p) => p.events).length >= 1)
+    await waitForReports(reporter, posts, 1)
     const events = posts.flatMap((p) => p.events)
     assert.equal(events.length, 1)
     assert.equal(events[0].slug, 'site-publishing')
@@ -507,7 +518,7 @@ describe('skillUsageReporter', () => {
 
     nowMs += 31_000 // 总计 61s > 60s TTL
     emit(skillViewEvent({ inputPreview: '{"name":"document-writing"}' }))
-    await waitUntil(() => posts.flatMap((p) => p.events).length >= 2)
+    await waitForReports(reporter, posts, 2)
     assert.equal(posts.flatMap((p) => p.events)[1].slug, 'document-writing')
     assert.equal(posts.flatMap((p) => p.events)[1].layer, 'platform')
     reporter.stop()
@@ -580,13 +591,6 @@ describe('skillUsageReporter', () => {
         }),
       }),
     )
-    // 4c. Direct mcp_ocbridge_ prefixed skill_view → platform
-    emit(
-      skillViewEvent({
-        toolName: 'mcp_ocbridge_mcp__openclaude-memory__skill_view',
-        inputPreview: JSON.stringify({ name: 'office-suite' }),
-      }),
-    )
     // 5. Codex @section continuation → skipped
     emit(
       skillViewEvent({
@@ -610,8 +614,15 @@ describe('skillUsageReporter', () => {
       }),
     )
 
-    await waitUntil(() => posts.flatMap((p) => p.events).length >= 6)
-    await new Promise((r) => setTimeout(r, 60))
+    // 7. Direct mcp_ocbridge_ prefixed skill_view → platform
+    emit(
+      skillViewEvent({
+        toolName: 'mcp_ocbridge_mcp__openclaude-memory__skill_view',
+        inputPreview: JSON.stringify({ name: 'office-suite' }),
+      }),
+    )
+
+    await waitForReports(reporter, posts, 6)
     const events = posts.flatMap((p) => p.events)
     assert.equal(events.length, 6)
     assert.deepEqual(
@@ -665,7 +676,7 @@ describe('skillUsageReporter', () => {
     })
     reporter.start()
     emit(skillViewEvent())
-    for (let i = 0; i < 50 && posts.length === 0; i += 1) await new Promise((r) => setTimeout(r, 20))
+    await waitForReports(reporter, posts, 1)
     assert.equal(posts.flatMap((p) => p.events)[0].traceId, null)
     reporter.stop()
   })
