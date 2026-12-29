@@ -1019,7 +1019,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
               type="button"
               className={`${SWS_OUTLINE_BTN} max-[640px]:px-2`}
               onClick={() => setDirectorOpen(true)}
-              aria-label="展开导演助手"
+              aria-label="展开导演副驾驶"
             >
               <Sparkles size={14} className="shrink-0" />
               <span className="max-[420px]:hidden">导演助手</span>

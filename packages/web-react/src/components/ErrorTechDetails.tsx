@@ -23,10 +23,17 @@ export function ErrorTechDetails({
     if (!userToggledRef.current) setOpen(defaultOpen);
   }, [defaultOpen]);
   const id = useId();
+  const lines = text.split("\n");
   const body = (
     <span className="flex items-start gap-2">
       <span data-testid="error-tech-details" className="min-w-0 flex-1 select-text whitespace-pre-wrap break-all">
-        {text}
+        {lines.length > 1
+          ? lines.map((line, index) => (
+              <span key={`${index}-${line}`} className="block">
+                {line}
+              </span>
+            ))
+          : text}
       </span>
       <CopyDetailsButton text={text} />
     </span>

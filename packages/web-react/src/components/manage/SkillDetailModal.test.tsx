@@ -256,9 +256,7 @@ describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器�
     const { getSkillFile, onOpenEditor, onClose } = mountModal();
     await screen.findByRole("heading", { name: "美股与财报深度分析" });
 
-    // 高级设置收起时不重复暴露查看技能文件按钮，展开后露出
-    expect(screen.queryByRole("button", { name: "查看技能文件" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    // 常用快捷操作栏直接露出「查看技能文件」，点击即可切换至文件树
     fireEvent.click(screen.getByRole("button", { name: "查看技能文件" }));
 
     // 顶栏变为返回按钮 + 左侧文件树

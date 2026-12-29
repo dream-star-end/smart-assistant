@@ -12,7 +12,7 @@ export function LongContextCostWarning() {
           <Gauge size={13} strokeWidth={1.75} aria-hidden="true" />
         </span>
         <p className="font-medium text-fg">
-          超长上下文（1M，约 75 万字）的基础单价是标准模式的 1.5 倍。
+          超长上下文（约 75 万字）的基础单价是标准模式的 1.5 倍。
         </p>
       </div>
       {/* 单一字符串,避免 JSX 换行在「上下文，」与「缓存读取」之间塞进一个空格(C-35)。 */}

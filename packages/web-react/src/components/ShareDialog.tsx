@@ -115,6 +115,21 @@ type ShareDialogProps = {
   onExportMarkdown?: () => void | Promise<void>;
 };
 
+function sliceMessagesForMarkdownRange(
+  messages: readonly ChatMessage[],
+  range: ShareRange,
+): readonly ChatMessage[] {
+  if (range === "all") return messages;
+  const keepTurns = range === "last" ? 1 : 3;
+  const userIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]?.role === "user") userIndices.push(i);
+  }
+  if (userIndices.length <= keepTurns) return messages;
+  const start = userIndices[userIndices.length - keepTurns] ?? 0;
+  return messages.slice(start);
+}
+
 /**
  * 分享会话(OCV5-369):把会话画成一张长图,配一段文字版,可系统分享 / 保存 / 复制。
  * 打开时对消息拍一次快照,流式更新不会让预览反复重画。
@@ -150,7 +165,8 @@ function SessionShare({
   );
   const filename = shareImageFilename(title);
   const handleExportMarkdown = onExportMarkdown ?? (async () => {
-    const md = await exportSessionMarkdown(messages, sending);
+    const scoped = sliceMessagesForMarkdownRange(messages, range);
+    const md = await exportSessionMarkdown(scoped, sending);
     saveBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), sessionExportFilename(title));
     toast("Markdown 文件已保存", "success");
   });

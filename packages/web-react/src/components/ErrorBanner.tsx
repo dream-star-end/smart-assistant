@@ -1,4 +1,5 @@
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
+import { useDeveloperMode } from "../lib/developerMode";
 import { diagnosticErrorText, userFacingError } from "../lib/userErrorView";
 import { ErrorTechDetails } from "./ErrorTechDetails";
 import { Button, IconButton } from "./ui";
@@ -34,6 +35,7 @@ export function ErrorBanner({
   onDismiss: () => void;
   onSwitchModel?: () => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   const displayMessage = userFacingError(error.message, "消息未能发送，请稍后再试。");
   const diag = diagnosticErrorText(error.message);
   const techParts: string[] = [];
@@ -60,7 +62,7 @@ export function ErrorBanner({
         {!hasRetryText && (
           <p className="mt-1 text-caption text-faint">纯附件消息需在输入框重新选择附件后再发送。</p>
         )}
-        {techText && <ErrorTechDetails collapsible text={techText} />}
+        {techText && <ErrorTechDetails collapsible defaultOpen={developerMode} text={techText} />}
       </div>
       <div className="flex w-full shrink-0 items-center justify-end gap-1.5 sm:w-auto">
         {hasRetryText && (
