@@ -248,26 +248,35 @@ test('continue reads only the next page, scoped by group; no second model call',
   assert.match(r.sent.at(-1)!, /最后的结论/)
   assert.equal(r.requests.length, 1)
 })
-test('long turn status and recovery use actual owner-scoped peer; never expose a private URL in a group', async (t) => {
+test('long turn status and recovery use actual owner-scoped peer; completed race delivers directly and never exposes private URL in a group', async (t) => {
+  let state: 'running' | 'completed' = 'running'
   const r = await fixture(t, 'wecom', {
     tasks: {
-      read: async () => ({
-        state: 'completed',
-        text: '最后的结论',
-        url: 'https://example.invalid/owner',
-      }),
+      read: async () =>
+        state === 'running'
+          ? { state: 'running', url: 'https://example.invalid/owner' }
+          : {
+              state: 'completed',
+              text: '最后的结论',
+              url: 'https://example.invalid/owner',
+            },
       stop: async () => false,
     },
   })
   r.flags.pending = true
   await r.send('长任务')
   assert.match(r.sent[0]!, /取结果.*\nhttps:/)
+  state = 'completed'
   await r.send('取结果')
   assert.equal(r.sent[1], '最后的结论')
+  // When a pending turn has already completed on read, return the body immediately.
+  await r.send('已完成的竞态长任务')
+  assert.equal(r.sent[2], '最后的结论')
+  state = 'running'
   await r.send('长任务', { group: 'team' })
   await r.send('查进度', { group: 'team' })
-  assert.doesNotMatch(r.sent.slice(2).join(''), /https:/)
-  assert.equal(r.requests.length, 2)
+  assert.doesNotMatch(r.sent.slice(3).join(''), /https:/)
+  assert.equal(r.requests.length, 3)
 })
 test('recovery notification is owner-bound, once-only; fresh state supersedes approval', async () => {
   assert.match(taskStatus({ state: 'running' }, 'approval'), /处理中|仍在处理/)

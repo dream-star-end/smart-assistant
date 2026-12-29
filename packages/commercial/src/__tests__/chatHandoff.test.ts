@@ -303,6 +303,70 @@ test('Web task dispatch may lag its terminal frame; one signed-in link per task,
   )
 })
 
+test('Web task completion notice sends session title, cleaned body, file count and session link sized per platform', async (t) => {
+  let reads = 0
+  const { hub, push } = await setup(t, {
+    runtime: {
+      publicOrigin: 'https://example.invalid',
+      tasks: {
+        read: async () => ({ state: 'unknown' }),
+        stop: async () => false,
+        readWebNotice: async ({ peer, message }) => {
+          reads++
+          assert.equal(peer, 'webxyz')
+          assert.equal(message, 'm-long-1')
+          return {
+            title: '宿主机安全复核',
+            text: '第一轮复查全部通过，未发现异常进程。',
+            files: ['/home/agent/.openclaude/generated/report.pdf'],
+          }
+        },
+      },
+    },
+    store: {
+      noticeState: async () => ({ eligible: true, completedAt: new Date('2026-12-27T15:49Z') }),
+      claimNotice: async () => true,
+    },
+  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  hub.onTaskFinal('7', 'webxyz', 'm-long-1')
+  t.mock.timers.tick(3000)
+  await flush()
+  await flush()
+  assert.equal(reads, 1)
+  assert.equal(push.length, 1)
+  assert.match(push[0]!, /【宿主机安全复核】已完成.*23:49/)
+  assert.match(push[0]!, /第一轮复查全部通过，未发现异常进程。/)
+  assert.match(push[0]!, /已生成 1 个文件/)
+  assert.match(push[0]!, /原会话：https:\/\/example\.invalid\/s\/webxyz/)
+
+  const longBody = '核验记录。'.repeat(300)
+  const qqNotice = webTaskNotice(
+    'abcdef',
+    'webxyz',
+    new Date('2026-12-27T15:49Z'),
+    'https://example.invalid',
+    'Asia/Taipei',
+    { title: '新会话', text: longBody },
+    'qq',
+  )
+  assert.ok(Array.from(qqNotice).length <= 1000)
+  assert.doesNotMatch(qqNotice, /【新会话】/)
+  assert.match(qqNotice, /从简任务已完成/)
+  assert.match(qqNotice, /原会话：https:\/\/example\.invalid\/s\/webxyz/)
+
+  const feishuNotice = webTaskNotice(
+    'abcdef',
+    'webxyz',
+    new Date('2026-12-27T15:49Z'),
+    'https://example.invalid',
+    'Asia/Taipei',
+    { title: '完整长报', text: longBody },
+    'feishu',
+  )
+  assert.ok(feishuNotice.includes(longBody))
+})
+
 test('push receipt separates acknowledged, duplicate, quiet, offline, failed and uncertain; no backup on ACK loss', async () => {
   const routing = new AssistantPush()
   let sends = 0

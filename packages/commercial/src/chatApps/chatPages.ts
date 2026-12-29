@@ -161,16 +161,21 @@ export function replyPage(
   let rest: string
   if (crossing && !answer.slice(0, crossing.start).trim()) {
     // A notice may leave too little room for even the first link or table.
-    // Move it intact to the next page. An intrinsically oversized atom must
-    // make progress: point to the original instead of looping or corrupting it.
+    // Move it intact to the next page. For an intrinsically oversized URL,
+    // point to the original instead of corrupting it; for long code blocks
+    // or Markdown tables, paginate cleanly on line boundaries instead of dropping them.
     const item = answer.slice(0, crossing.end)
     const standalone = item.length === answer.length ? budget : budget - footerSpace
     if (canContinue && receipt && boundary(item, standalone) === item.length) {
       body = `${crossing.kind}见下一条`
       rest = answer
-    } else {
+    } else if (crossing.kind === '链接') {
       body = `（${crossing.kind}过长，请在从简查看完整内容）`
       rest = answer.slice(crossing.end)
+    } else {
+      const end = Math.max(boundary(answer, 1), naturalEnd(answer, cap, minimum.length, []))
+      body = answer.slice(0, end)
+      rest = answer.slice(end)
     }
   } else {
     const possible = crossing?.start ?? cap
@@ -180,16 +185,10 @@ export function replyPage(
   }
   // A Markdown table can become recognisable only after its header has
   // already streamed. Complete a QQ stream with its accepted prefix rather
-  // than forcing a second passive reply. Keep the whole table on a fresh page.
+  // than forcing a second passive reply. Keep the table on the next page.
   if (minimum && !body.startsWith(minimum) && crossing) {
     body = `${minimum}…`
-    if (
-      boundary(answer.slice(crossing.start, crossing.end), budget - footerSpace) <
-      crossing.end - crossing.start
-    ) {
-      body += '（此段过长，请在从简查看全文）'
-      rest = answer.slice(crossing.end)
-    } else rest = answer.slice(crossing.start)
+    rest = answer.slice(crossing.start)
   }
   const hint = pageHint(rest, canContinue)
   return { text: body + hint + suffix, rest: canContinue && hint ? rest : '' }

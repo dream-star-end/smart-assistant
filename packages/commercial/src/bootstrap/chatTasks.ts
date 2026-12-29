@@ -1,6 +1,16 @@
 import { isAssistantPrimarySessionId } from '@openclaude/protocol'
-import { readTapeRecordPayload, verifyClientSessionOwnership } from '@openclaude/storage'
-import type { ChatTasks, ChatTaskTarget, ChatTaskResult } from '../chatApps/chatTaskTypes.js'
+import {
+  getClientSession,
+  readTapeRecordPayload,
+  verifyClientSessionOwnership,
+} from '@openclaude/storage'
+import { formatChatErrorReason } from '../chatApps/chatErrorReason.js'
+import type {
+  ChatTasks,
+  ChatTaskTarget,
+  ChatTaskResult,
+  WebTaskNoticeResult,
+} from '../chatApps/chatTaskTypes.js'
 import { UID_RE } from '../configRegistry/specs/helpers.js'
 import { getPool } from '../db/index.js'
 import { admitDurableControl } from '../dispatch/turnControlStore.js'
@@ -20,6 +30,7 @@ interface Row {
   anchor?: string | null
   ordinal?: number | null
   body?: string | null
+  headPreview?: string | null
 }
 
 // A paired conversation can also receive Web turns. Never use the latest
@@ -42,7 +53,14 @@ async function loadTask(
           AND NULLIF(t.visible_head->>'errorCode','') IS NULL
           AND (t.visible_head->>'partial') IS DISTINCT FROM 'true'
           AND (t.visible_head->>'truncated') IS DISTINCT FROM 'true'
-        THEN LEFT(t.visible_head->>'text',1048577) END AS body
+        THEN LEFT(t.visible_head->>'text',1048577) END AS body,
+       CASE WHEN t.visible_head->>'role'='assistant'
+          AND t.visible_head->>'messageId'=t.billing_anchor_id
+          AND t.visible_head->>'clientMessageId'=d.client_message_id
+          AND NULLIF(t.visible_head->>'errorCode','') IS NULL
+          AND (t.visible_head->>'partial') IS DISTINCT FROM 'true'
+          AND (t.visible_head->>'truncated')='true'
+        THEN LEFT(t.visible_head->>'text',16384) END AS "headPreview"
      FROM turn_dispatches d
      LEFT JOIN client_session_turn_tapes t
        ON t.session_id=d.session_id AND t.user_id=$4 AND t.agent_id=d.agent_id
@@ -108,9 +126,69 @@ async function finalText(target: ChatTaskTarget, row: Row, payload: typeof readT
 interface Dependencies {
   verify?: typeof verifyClientSessionOwnership
   load?: (target: ChatTaskTarget) => Promise<Row | undefined>
+  sessionTitle?: (peer: string, userId: string) => Promise<string | undefined>
   payload?: typeof readTapeRecordPayload
   admit?: typeof admitDurableControl
   pool?: typeof getPool
+}
+
+function isValidImTarget(target: ChatTaskTarget) {
+  return (
+    UID_RE.test(target.uid) &&
+    validChatPeer(target.peer) &&
+    /^im-[a-f0-9]{32}$/.test(target.message) &&
+    !(target.group && isAssistantPrimarySessionId(target.peer))
+  )
+}
+
+function isValidWebTarget(target: ChatTaskTarget) {
+  return (
+    UID_RE.test(target.uid) &&
+    typeof target.peer === 'string' &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(target.peer) &&
+    !isAssistantPrimarySessionId(target.peer) &&
+    typeof target.message === 'string' &&
+    target.message.length >= 1 &&
+    target.message.length <= 256 &&
+    !/[\p{Cc}]/u.test(target.message)
+  )
+}
+
+function enrichCompletedResult(
+  result: ChatTaskResult,
+  row: Row,
+  answer: string | undefined,
+  group: boolean,
+): ChatTaskResult {
+  const ended = row.ended?.getTime()
+  if (ended && Number.isSafeInteger(ended) && ended > 0) result.completedAt = ended
+  if (!answer) return result
+  const { text, files, errorReason } = channelAnswer(answer, false, { redactPrivatePaths: group })
+  if (text.startsWith('[error]')) {
+    return { ...result, state: 'failed', ...(errorReason ? { reason: errorReason } : {}) }
+  }
+  if (text) result.text = text
+  if (files.length) result.files = files
+  return result
+}
+
+function buildWebNotice(
+  rawSessionTitle: string | undefined,
+  answer: string | undefined,
+): WebTaskNoticeResult | undefined {
+  const rawTitle =
+    typeof rawSessionTitle === 'string' ? rawSessionTitle.replace(/\s+/gu, ' ').trim() : ''
+  const title = rawTitle && rawTitle !== '新会话' ? rawTitle : undefined
+  const out: WebTaskNoticeResult = {}
+  if (title) out.title = title
+  if (answer) {
+    const { text, files } = channelAnswer(answer, false, { redactPrivatePaths: false })
+    if (!text.startsWith('[error]')) {
+      if (text) out.text = text
+      if (files.length) out.files = files
+    }
+  }
+  return out.title || out.text || out.files?.length ? out : undefined
 }
 
 export function createChatTasks(
@@ -121,15 +199,15 @@ export function createChatTasks(
   const verify = deps.verify ?? verifyClientSessionOwnership
   const pool = deps.pool ?? getPool
   const load = deps.load ?? ((target: ChatTaskTarget) => loadTask(target, pool()))
-  async function owns(target: ChatTaskTarget) {
-    return (
-      UID_RE.test(target.uid) &&
-      validChatPeer(target.peer) &&
-      /^im-[a-f0-9]{32}$/.test(target.message) &&
-      !(target.group && isAssistantPrimarySessionId(target.peer)) &&
-      (await verify(target.peer, MASTER_USER_PREFIX + target.uid)) === 'owner'
-    )
-  }
+  const readTitle =
+    deps.sessionTitle ??
+    (async (peer: string, userId: string) =>
+      (await getClientSession(peer, userId, { view: 'timeline' }))?.title)
+  const payload = deps.payload ?? readTapeRecordPayload
+  const owns = async (target: ChatTaskTarget) =>
+    isValidImTarget(target) && (await verify(target.peer, MASTER_USER_PREFIX + target.uid)) === 'owner'
+  const ownsWeb = async (target: ChatTaskTarget) =>
+    isValidWebTarget(target) && (await verify(target.peer, MASTER_USER_PREFIX + target.uid)) === 'owner'
   return {
     async read(target) {
       if (!(await owns(target))) return { state: 'unknown' }
@@ -137,27 +215,33 @@ export function createChatTasks(
       const result: ChatTaskResult = { state: describe(row) }
       const answer =
         row && result.state === 'completed'
-          ? await finalText(target, row, deps.payload ?? readTapeRecordPayload).catch(
-              () => undefined,
-            )
+          ? await finalText(target, row, payload).catch(() => undefined)
           : undefined
       // Only the session backend can decide ownership and soft deletion.
       // Recheck after all async reads, before exposing status, URL or files.
       if (!(await owns(target))) return { state: 'unknown' }
-      // The Web router uses the assistant prefix to open the signed-in
-      // owner's primary conversation. Never put an account ID in the link.
       if (base && target.group === false) {
         result.url = `${base}/s/${isAssistantPrimarySessionId(target.peer) ? 'web-assistant-primary' : target.peer}`
       }
+      if (result.state === 'failed') {
+        const reason = formatChatErrorReason(row?.failure)
+        if (reason) result.reason = reason
+      }
       if (!row || result.state !== 'completed') return result
-      const ended = row.ended?.getTime()
-      if (ended && Number.isSafeInteger(ended) && ended > 0) result.completedAt = ended
-      if (!answer) return result
-      const { text, files } = channelAnswer(answer)
-      if (text.startsWith('[error]')) return { ...result, state: 'failed' }
-      if (text) result.text = text
-      if (files.length) result.files = files
-      return result
+      return enrichCompletedResult(result, row, answer, Boolean(target.group))
+    },
+    async readWebNotice(target): Promise<WebTaskNoticeResult | undefined> {
+      if (!(await ownsWeb(target))) return
+      const row = await load(target)
+      if (!row || describe(row) !== 'completed') return
+      const [answer, title] = await Promise.all([
+        finalText(target, row, payload)
+          .catch(() => undefined)
+          .then((text) => text ?? row.headPreview ?? undefined),
+        readTitle(target.peer, MASTER_USER_PREFIX + target.uid).catch(() => undefined),
+      ])
+      if (!(await ownsWeb(target))) return
+      return buildWebNotice(title, answer)
     },
     async stop(target) {
       const frame = pairedStopFrame(target.uid, target.peer, target.message)

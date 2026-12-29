@@ -1,4 +1,5 @@
 import { isRecord } from '@openclaude/kernel'
+import { formatChatErrorReason } from '../../chatApps/chatErrorReason.js'
 import { previewPage } from '../../chatApps/chatPages.js'
 import { extractArtifacts } from '../../chatApps/sendMedia.js'
 import { interactiveHint, staticCard } from './staticCard.js'
@@ -139,11 +140,18 @@ function boundedProse(text: string, immutable: boolean, complete: boolean) {
 
 // Shared by first delivery and 取结果. Extract every authorized file reference
 // before truncating prose so a long middle section cannot hide the manifest.
-export function channelAnswer(raw: string, immutable = false) {
+export function channelAnswer(
+  raw: string,
+  immutable = false,
+  opts?: { redactPrivatePaths?: boolean },
+): { text: string; files: string[]; errorReason?: string } {
   const { text, paths } = project(raw)
-  const result = extractArtifacts(text, paths)
+  const result = extractArtifacts(text, paths, opts)
   // An excerpt must never mask a terminal error or publish its file card.
-  if (result.text.startsWith('[error]')) return { text: '[error]', files: [] }
+  if (result.text.startsWith('[error]')) {
+    const errorReason = formatChatErrorReason(undefined, result.text.slice(7))
+    return { text: '[error]', files: [], ...(errorReason ? { errorReason } : {}) }
+  }
   const notice = raw.length > answerLimit ? '\n（结果过长，完整内容请在从简原会话查看。）' : ''
   return {
     text: boundedProse(result.text, immutable, !notice) + notice,

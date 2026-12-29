@@ -57,6 +57,18 @@ test('indivisible blocks move to the next page or point to the original; they do
   assert.match(giant.text, /链接过长/)
   assert.doesNotMatch(giant.text, /https/)
   assert.equal(giant.rest, '\n已完成')
+  const longTable = `| 项目 | 说明 |\n|---|---|\n${Array.from({ length: 80 }, (_, i) => `| 第${i + 1}项 | 详细状态正常 |`).join('\n')}`
+  const tablePage1 = replyPage(longTable, '', 'qq', '', true)
+  assert.ok(Array.from(tablePage1.text).length <= 1000)
+  assert.match(tablePage1.text, /第1项/)
+  assert.doesNotMatch(tablePage1.text, /表格过长/)
+  assert.ok(tablePage1.rest.includes('第80项'))
+  const longCode = `\`\`\`ts\n${Array.from({ length: 80 }, (_, i) => `const line${i} = ${i};`).join('\n')}\n\`\`\``
+  const codePage1 = replyPage(longCode, '', 'qq', '', true)
+  assert.ok(Array.from(codePage1.text).length <= 1000)
+  assert.match(codePage1.text, /const line0 = 0/)
+  assert.doesNotMatch(codePage1.text, /代码过长/)
+  assert.ok(codePage1.rest.includes('const line79 = 79'))
   assert.equal(previewPage('说明： https://example.invalid/partial', 'feishu'), '说明：')
   assert.equal(previewPage('说明：\n```ts\nconst v=1', 'wecom'), '说明：')
   assert.equal(

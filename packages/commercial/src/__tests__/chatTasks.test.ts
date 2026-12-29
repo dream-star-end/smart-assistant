@@ -179,11 +179,12 @@ test('query only one matching root attempt and reject ambiguous results', async 
   assert.deepEqual(await tasks.read(target), { state: 'unknown', url })
 })
 
-test('recall uses only final text, strips prediction/UI/private paths, deduplicates deliverables', async () => {
+test('recall uses only final text, keeps clean DM paths, redacts secrets/groups, strips prediction/UI, deduplicates deliverables', async () => {
   const second = '/home/agent/.openclaude/generated/图.png'
   const body = [
     `整理完毕：${file}`,
     '/home/agent/.openclaude/workspace/private.txt',
+    '/home/agent/.openclaude/.secrets/token.env',
     card([file, second, 'https://unrelated.test/blob']),
     '```ui',
     '{"type":"next","text":"hidden"}',
@@ -193,7 +194,12 @@ test('recall uses only final text, strips prediction/UI/private paths, deduplica
   assert.deepEqual(await tasks.read(target), {
     state: 'completed',
     url,
-    text: '整理完毕：报告.pdf\n（请在从简查看）',
+    text: '整理完毕：报告.pdf\nworkspace/private.txt\n（请在从简查看）',
+    files: [file, second],
+  })
+  assert.deepEqual(await tasks.read({ ...target, group: true }), {
+    state: 'completed',
+    text: '整理完毕：报告.pdf\n（请在从简查看）\n（请在从简查看）',
     files: [file, second],
   })
   const failed = createChatTasks(ctx, {
@@ -201,6 +207,15 @@ test('recall uses only final text, strips prediction/UI/private paths, deduplica
     load: async () => ({ ...finished, body: `[error] not for IM\n${card([file])}` }),
   })
   assert.deepEqual(await failed.read(target), { state: 'failed', url })
+  const failedMapped = createChatTasks(ctx, {
+    verify,
+    load: async () => ({ status: 'terminal', outcome: 'failed', failure: 'INSUFFICIENT_BALANCE' }),
+  })
+  assert.deepEqual(await failedMapped.read(target), {
+    state: 'failed',
+    url,
+    reason: '账户余额不足，请充值后重试。',
+  })
   const paths = Array.from({ length: 24 }, (_, i) => `${file}${i}.txt`)
   assert.deepEqual(cardFiles(card([paths[0]!, ...paths])), paths.slice(0, 21))
   assert.deepEqual(
@@ -214,6 +229,49 @@ test('recall uses only final text, strips prediction/UI/private paths, deduplica
     ),
     ['/home/agent/.openclaude/generated/reports/2026/summary.pdf'],
   )
+})
+
+test('readWebNotice returns owner-verified web session title, cleaned body and deliverables, with headPreview fallback', async () => {
+  let owner = true
+  let title: string | undefined = '  宿主机排查  '
+  let row: {
+    status: string
+    outcome?: string
+    body?: string
+    headPreview?: string
+    tape?: string
+    sha?: string
+    anchor?: string
+    ordinal?: number
+  } = {
+    ...finished,
+    body: `结论已完成，报告见 ${file}\n\`\`\`ui\n{"type":"next","text":"hidden"}\n\`\`\``,
+  }
+  const tasks = createChatTasks(ctx, {
+    verify: async () => (owner ? 'owner' : 'forbidden'),
+    load: async () => row,
+    sessionTitle: async (peer, userId) => {
+      assert.deepEqual([peer, userId], ['webmy7zefec73autu', 'c:7'])
+      return title
+    },
+  })
+  const webTarget = { uid: '7', peer: 'webmy7zefec73autu', message: 'm-my86hp80-e-8g0u', group: false }
+  assert.deepEqual(await tasks.readWebNotice!(webTarget), {
+    title: '宿主机排查',
+    text: '结论已完成，报告见 报告.pdf',
+    files: [file],
+  })
+  title = '新会话'
+  row = { status: 'terminal', outcome: 'completed', headPreview: '阶段性完整摘要' }
+  assert.deepEqual(await tasks.readWebNotice!(webTarget), {
+    text: '阶段性完整摘要',
+  })
+  assert.equal(
+    await tasks.readWebNotice!({ ...webTarget, peer: 'web-assistant-7' }),
+    undefined,
+  )
+  owner = false
+  assert.equal(await tasks.readWebNotice!(webTarget), undefined)
 })
 
 test('materialized tape fallback requires complete, scoped, visible assistant anchor', async () => {
