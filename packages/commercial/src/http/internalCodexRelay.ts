@@ -126,6 +126,11 @@ import {
 export { CODEX_RELAY_PREFIX }
 
 import {
+  guardCodexAppsOrFilesRequest,
+  isOfficialCodexAppsOrFilesSuffix,
+  writeFilteredCodexToolsListResponse,
+} from './proxy/codexAppsMcpFilter.js'
+import {
   CODEX_OFFICIAL_UPSTREAM_BASE_URL,
   classifyImageUpstreamFailure,
   decodeValidatedImageBase64,
@@ -290,49 +295,24 @@ export interface CodexRelayAppsPluginsOptions {
   appsPluginsEnabled?: boolean
 }
 
-const OFFICIAL_APPS_PLUGINS_GET_EXACT = new Set([
-  '/ps/plugins/installed',
-  '/ps/plugins/suggested/codex',
-  '/ps/plugins/list',
-  '/ps/plugins/search',
-  '/ps/plugins/signing-keys',
-  '/ps/plugins/workspace/shared',
-  '/ps/plugins/workspace/created',
-  '/ps/mcp',
-  '/connectors/directory/list',
-  '/connectors/directory/list_workspace',
-])
-
-const OFFICIAL_APPS_PLUGINS_PLUGIN_READ_RE = /^\/ps\/plugins\/[A-Za-z0-9_.:-]+$/
-
-function isOfficialAppsPluginsSuffix(method: string, decoded: string): boolean {
-  if (method === 'GET') {
-    return OFFICIAL_APPS_PLUGINS_GET_EXACT.has(decoded) || OFFICIAL_APPS_PLUGINS_PLUGIN_READ_RE.test(decoded)
-  }
-  if (method === 'POST') {
-    return decoded === '/ps/mcp' || decoded === '/ps/apps/batch'
-  }
-  if (method === 'DELETE') {
-    return decoded === '/ps/mcp'
-  }
-  return false
-}
-
-function matchCodexAppsPluginsStub(method: string, decoded: string): CodexBenignAuxStub | null {
+function matchCodexAppsPluginsStub(
+  method: string,
+  decoded: string,
+  appsPluginsEnabled?: boolean,
+): CodexBenignAuxStub | null {
   if (method === 'GET' && (decoded === '/ps/plugins/suggested/codex' || decoded === '/ps/plugins/installed')) {
     return { status: 200, body: '{"plugins":[]}', contentType: 'application/json; charset=utf-8' }
   }
-  if (decoded === '/ps/mcp') {
-    if (method === 'POST') {
-      return {
-        status: 200,
-        body: '{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"mcp relay disabled"}}',
-        contentType: 'application/json; charset=utf-8',
-      }
+  if (appsPluginsEnabled || decoded !== '/ps/mcp') return null
+  if (method === 'POST') {
+    return {
+      status: 200,
+      body: '{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"mcp relay disabled"}}',
+      contentType: 'application/json; charset=utf-8',
     }
-    if (method === 'GET' || method === 'DELETE') {
-      return { status: 204, body: '' }
-    }
+  }
+  if (method === 'GET' || method === 'DELETE') {
+    return { status: 204, body: '' }
   }
   return null
 }
@@ -343,7 +323,7 @@ function checkOfficialAppsPluginsSuffix(
   decoded: string,
   allow?: boolean,
 ): boolean {
-  return Boolean(allow) && !/%2f/i.test(suffixRaw) && isOfficialAppsPluginsSuffix(method, decoded)
+  return Boolean(allow) && !/%2f/i.test(suffixRaw) && isOfficialCodexAppsOrFilesSuffix(method, decoded)
 }
 
 function shouldForwardCodexRequestBody(method: string, headers: IncomingMessage['headers']): boolean {
@@ -381,7 +361,7 @@ export function matchCodexBenignAuxStub(
   if (method === 'GET' && (decoded === '/wham/accounts/check' || decoded === '/wham/settings/user')) {
     return { status: 200, body: '{}', contentType: 'application/json; charset=utf-8' }
   }
-  return opts?.appsPluginsEnabled ? null : matchCodexAppsPluginsStub(method, decoded)
+  return matchCodexAppsPluginsStub(method, decoded, opts?.appsPluginsEnabled)
 }
 
 function isStandardCodexRelaySuffix(method: string, decoded: string): boolean {
@@ -1622,6 +1602,13 @@ export function makeDefaultCodexRelayDb(): CodexRelayDb {
   }
 }
 
+function logCodexRelayPathRejected(reqLog: Logger, reqUrl: string, method: string, code: string): void {
+  if (code !== 'PATH_NOT_ALLOWED' && code !== 'BAD_PATH') return
+  let pathname = reqUrl
+  try { pathname = new URL(reqUrl, 'http://internal').pathname } catch { /* keep raw */ }
+  reqLog.warn('codex_relay_path_rejected', { path: pathname, method, code })
+}
+
 export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'internalCodexRelay' })
   const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
@@ -1683,19 +1670,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     if (routeReq.route === false && !auxStub) {
       mapped = mapCodexRelayUrlMulti(req.url ?? '/', method, upstreamBaseUrls, { appsPluginsEnabled })
       if ('error' in mapped) {
-        if (mapped.error.code === 'PATH_NOT_ALLOWED' || mapped.error.code === 'BAD_PATH') {
-          let pathname = req.url ?? '/'
-          try {
-            pathname = new URL(req.url ?? '/', 'http://internal').pathname
-          } catch {
-            /* keep raw */
-          }
-          reqLog.warn('codex_relay_path_rejected', {
-            path: pathname,
-            method,
-            code: mapped.error.code,
-          })
-        }
+        logCodexRelayPathRejected(reqLog, req.url ?? '/', method, mapped.error.code)
         sendJsonError(res, mapped.error.status, mapped.error.code, mapped.error.message, requestId)
         return
       }
@@ -1746,6 +1721,10 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     }
 
     const mappedSuffix = routeReq.route === false && mapped && !('error' in mapped) ? mapped.suffix : routeReq.route === true ? routeReq.suffix : ''
+    const appsGuard = await guardCodexAppsOrFilesRequest(req, res, {
+      appsPluginsEnabled, isRoute: routeReq.route, method, suffix: mappedSuffix, requestId, log: userLog,
+    })
+    if (appsGuard.handled) return
     const isResponsesPost = method === 'POST' && mappedSuffix === '/responses'
     const stepBudgetStore = deps.codexInflightBudget ?? deps.preCheckRedis?.codexInflightBudget
     const stepReadBalance = deps.readBalance
@@ -2359,7 +2338,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       const init: RequestInit & { dispatcher?: unknown; duplex?: 'half' } = {
         method,
         headers,
-        body: !shouldForwardCodexRequestBody(method, req.headers) ? undefined : imageRequestBody ?? responsesRequestBody ?? (observeResponses
+        body: !shouldForwardCodexRequestBody(method, req.headers) ? undefined : imageRequestBody ?? responsesRequestBody ?? appsGuard.bufferedBody ?? (observeResponses
           ? req.pipe(codexRequestTiming(observeTiming, () => performance.now(), relayReceivedAt, undefined, replayBody)) as unknown as BodyInit
           : req as unknown as BodyInit),
         dispatcher: egress?.dispatcher,
@@ -2810,6 +2789,9 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           }
         }
       }
+      if (appsGuard.filterToolsList && await writeFilteredCodexToolsListResponse({
+        upstream, res, requestId, mcpRequestId: appsGuard.mcpRequestId, copyHeaders: copyResponseHeaders, log: relayLog,
+      })) return
       res.statusCode = upstream.status
       copyResponseHeaders(upstream.headers, res, requestId)
       if (extraCodexHeader) {
