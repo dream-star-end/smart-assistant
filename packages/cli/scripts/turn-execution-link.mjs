@@ -9,6 +9,12 @@ import { join, relative, resolve, sep } from 'node:path'
 // remain byte-pinned, whether or not the linker can see a dynamic edge to them.
 const isolated = /^(?:packages\/gateway\/dist\/(?:routes\/(?:officePreviewRoute|projectAssets|workspaceApi|skillEvalHandlers|chatProjects|appConfig|clientSessions(?:Archive|Crud|Search)?)|autoDream[A-Za-z]*|containerPreview(?:Limits)?|(?:skill|channel)Handlers)|packages\/cli\/dist\/commands\/(?:doctor|onboard|pairing|agents))\.js$/
 
+// These surfaces have their own activation boundary. A detached command or
+// assistant job is NOT a second instance of the turn engine. Only exclude
+// files outside both the execution graph and the resident call sites. The
+// publisher must not infer that the corresponding service itself was updated.
+const service = /^packages\/(?:gateway\/dist\/(?:assistant|taskboard|channels)\/[\w/-]+\.js|gateway\/dist\/routes\/(?:assistant|taskboard|chatApps|skillMarketplace|projectAssets|officePreviewRoute)\.js|mcp-memory\/dist\/[\w./-]+\.(?:c?js|mjs)|cli\/dist\/commands\/(?:memory|skill|status|sessions|config|channels|tasks)\.js)$/
+
 function runtimePackage(bytes) {
   // CI command registration is not a runtime dependency. Preserve all other
   // fields, including lifecycle scripts and the gateway launch command.
@@ -54,19 +60,28 @@ export async function executionLink({ root, esbuild, allowed, residentHash }) {
   })
   const inputs = new Set(Object.keys(metafile.inputs).map(path => resolve(root, path)))
   const link = createHash('sha256').update('oc-turn-execution-v1\0').update(residentHash)
+  const port = createHash('sha256').update('oc-turn-port-v1\0').update(residentHash)
+  // Bare workspace imports are external to this trace. A direct or transitive
+  // import into one of the detachable services closes the narrower lane.
+  const hasOpaqueService = Object.values(metafile.inputs).some(input => input.imports.some(edge =>
+    edge.external && /^@openclaude\/(?:gateway|cli|mcp-memory)(?:\/|$)/.test(edge.path)))
   for (const path of allowed) inputs.delete(path)
   return {
     add(path, bytes, digest) {
       const name = relative(root, path).split(sep).join('/')
       const reachable = inputs.delete(path)
       if (!reachable && isolated.test(name)) return
-      link.update(name).update('\0').update(name === 'package.json' ? runtimePackage(bytes) : digest)
+      const value = name === 'package.json' ? runtimePackage(bytes) : digest
+      link.update(name).update('\0').update(value)
+      if (reachable || !service.test(name)) port.update(name).update('\0').update(value)
     },
     header(abi) {
       // Missing/unaccounted input: do not offer a bridge. Exact ABI loading
       // remains possible, as on a legacy or rolled-back artifact.
       if (inputs.size) return ''
-      return '// oc-turn-execution-v1 ' + abi + ' ' + link.digest('hex') + '\n' + attemptHeader(root, metafile.inputs)
+      const receipt = hasOpaqueService ? '' : '// oc-turn-port-v1 ' + abi + ' ' + port.digest('hex') + '\n'
+      return '// oc-turn-execution-v1 ' + abi + ' ' + link.digest('hex') + '\n' +
+        attemptHeader(root, metafile.inputs) + receipt
     },
   }
 }

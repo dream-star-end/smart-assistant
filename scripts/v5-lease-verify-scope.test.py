@@ -1,0 +1,94 @@
+"""Exercise the optional worker receipts with real Git objects and a private ledger."""
+from pathlib import Path
+import json
+import runpy
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent
+scope = runpy.run_path(str(ROOT / "lib/v5_lease_verify_scope.py"))
+WEB = "packages/web-react/src/App.tsx"
+MASTER = "packages/commercial/src/http/app.ts"
+TURN = "packages/gateway/src/session/turnTerminal.ts"
+BOOT = "packages/commercial/agent-sandbox/entrypoint.ts"
+
+
+class TestScope(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.git("init", "-q")
+        builder = self.repo / "packages/cli/scripts/build-turn-generation.mjs"
+        builder.parent.mkdir(parents=True)
+        builder.write_text("const modules = [\n  'session/turnTerminal',\n]\n")
+        self.base = self.commit("base.txt")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo),
+            "-c", "user.email=test@example.invalid", "-c", "user.name=test", *args], text=True).strip()
+
+    def commit(self, *names):
+        for name in names:
+            file = self.repo / name
+            file.parent.mkdir(exist_ok=True, parents=True)
+            with file.open("a") as f:
+                f.write("change\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "source")
+        return self.git("rev-parse", "HEAD")
+
+    def test_narrow_scope_requires_all_paths_and_original_head(self):
+        for paths, expected in [
+            ([WEB], "master"), ([MASTER], "master"), ([TURN], "turn"),
+            ([TURN, "packages/gateway/src/__tests__/terminal.test.ts"], "turn"),
+            (["packages/gateway/src/session/recallTrace.ts"], "full"),  # pre-1751 builder
+            ([WEB, BOOT], "full"), ([TURN, WEB], "full"),
+            (["packages/gateway/src/sessionSubmit.ts"], "full"),
+            (["packages/commercial/src/agent-sandbox/v3ImageHandoff.ts"], "full"),
+        ]:
+            want = self.commit(*paths)
+            self.assertEqual(scope["classify"](self.repo, want, want, want), expected)
+        self.git("checkout", "-q", "--detach", self.base)
+        locked = self.commit(WEB, BOOT)
+        self.git("checkout", "-q", "--detach", self.base)
+        want = self.commit(WEB)
+        self.assertEqual(scope["classify"](self.repo, want, want, locked), "full")
+        (self.repo / MASTER).parent.mkdir(exist_ok=True, parents=True)
+        (self.repo / MASTER).symlink_to("x")
+        with self.assertRaises(ValueError):
+            want = self.commit()
+            scope["classify"](self.repo, want, want, want)
+
+    def test_optional_receipt_and_later_revert(self):
+        want = self.commit(WEB)
+        live = self.commit(BOOT)
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        script = (ROOT / "v5-lease-lib.sh").read_text()
+        db.executescript(script[script.index("CREATE TABLE IF NOT EXISTS lease ("):].split("\nSQL\n")[0])
+        db.executescript((ROOT / "lib/v5-lease-notices.sql").read_text().replace(".bail on", ""))
+        metadata = json.dumps({"prAutoMerge": {"enabled": True, "mergeMethod": "squash", "lockedHeadSha": want}})
+        db.execute("""INSERT INTO lease(id,owner,owner_uid,resource,mode,status,created_at,updated_at,want_sha,result_json)
+                      VALUES ('r','self','3','deploy:selfhost','ride','satisfied','x','x',?,?)""", (want, metadata))
+        db.execute("""INSERT INTO pr_lease(id,owner,owner_uid,resource,mode,status,created_at,updated_at,want_pr,promoted_sha,result_json)
+                      VALUES ('r','self','3','deploy:selfhost','ride','promoted','x','x',1,?,?)""", (want, metadata))
+        db.executescript("""INSERT INTO release_subscription_v1 VALUES('r','3','s','p','verify');
+            INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,created_at,deadline,last_error)
+             VALUES('o','lsc','r','satisfied','session','s','verify','pending','x','x','runtime_handoff');""")
+
+        def train(name, sha):
+            db.execute("""INSERT INTO train(id,resource,target_sha,status,owner,rel_path,finished_at,created_at,updated_at)
+                          VALUES(?,'deploy:selfhost',?,'committed','worker','/live','x','x','x')""", (name, sha))
+            scope["refresh"](db, self.repo, sha, "/live")
+            return db.execute("SELECT train_id,surface FROM release_verify_scope_v1").fetchall()
+        self.assertEqual(train("a", live), [("a", "master")])
+        self.assertEqual(train("b", self.commit(WEB)), [("b", "full")])
+        self.assertEqual(train("c", self.base), [("c", "full")])
+        self.assertEqual(db.execute("SELECT status,attempts FROM outbox").fetchone(), ("pending", 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

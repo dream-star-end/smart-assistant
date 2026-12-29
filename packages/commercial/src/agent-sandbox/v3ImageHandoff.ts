@@ -25,7 +25,7 @@ import { turnHostFull, turnHostServing } from "./turnHostCapacity.js";
 import { getV3ContainerStatus } from "./v3supervisor.js";
 import {
   V3_MANAGED_LABEL_KEY, V3_UID_LABEL_KEY, supervisorLog,
-  type V3ContainerStatus, type V3SupervisorDeps,
+  type V3ContainerStatus, type V3SupervisorDeps, type VerifySurface,
 } from "./v3supervisor/types.js";
 
 const IMAGE = /^sha256:[0-9a-f]{64}$/;
@@ -239,6 +239,22 @@ async function handoff(
   }
 }
 
+// Only called for the currently deployed, sealed receipt. Do not refill an
+// idle writer that is about to be replaced. An unrelated active turn, by
+// contrast, is not a dependency of a host-only PR. Session contention stays
+// under normal atomic origin admission.
+async function surfaceReady(
+  current: V3ContainerStatus, raw: string, busy: boolean,
+  scope: VerifySurface | undefined, serving: typeof turnHostServing,
+) {
+  if (busy && scope?.surface === "master") return true;
+  const target = JSON.parse(raw);
+  const base = current.labels?.[RUNTIME_RELEASE_LABEL_KEY] ?? "";
+  return current.imageId === target.image &&
+    current.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] === target.boot && RELEASE.test(base) &&
+    await serving(current, base, target.release, busy && scope?.surface === "turn");
+}
+
 export function makeImageHandoff(
   deps: V3SupervisorDeps, release: string, wake: Wake,
   readPointer = sealedPointer, readAbi = sealedBootAbi, serving = turnHostServing,
@@ -270,7 +286,7 @@ export function makeImageHandoff(
       supervisorLog.warn("image handoff: background ensure deferred", { uid });
     }
   };
-  const probe = async (uid: number): Promise<boolean | Denial> => {
+  const probe = async (uid: number, scope?: VerifySurface): Promise<boolean | Denial> => {
     const current = await getV3ContainerStatus(deps, uid);
     if (!current || !deps.runtimeTuple?.releasePath) return false;
     if (current.retiring && current.hostId === deps.selfHostId) return true;
@@ -285,11 +301,8 @@ export function makeImageHandoff(
     const edge = imageBoundaryEdge(current.containerId);
     const snapshot = await inspectBoundary(deps, current, release);
     if (!snapshot?.version) return true;
-    const target = JSON.parse(raw);
-    const base = current.labels?.[RUNTIME_RELEASE_LABEL_KEY] ?? "";
-    if (current.imageId === target.image && current.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] === target.boot &&
-        RELEASE.test(base) && await serving(current, base, target.release)) {
-      return await readPointer(deps) !== raw;
+    if (await surfaceReady(current, raw, snapshot.busy, scope, serving)) {
+      return await readPointer(deps) !== raw || imageBoundaryEdge(current.containerId) !== edge;
     }
     if (!await coldChange(deps, current, raw, readAbi)) return true;
     const id = current.containerId;
@@ -304,11 +317,14 @@ export function makeImageHandoff(
   };
   return {
     retire: s => handoff(deps, s, release, () => resume(s.userId, s.dockerContainerId), readPointer, readAbi),
-    async beforeVerify(userId) {
+    async beforeVerify(userId, scope) {
       // A verification turn must not become a new reader of the very old
       // runtime it is supposed to verify. Do not provision a missing writer.
       const uid = Number(userId);
       if (!Number.isSafeInteger(uid) || uid <= 0 || !isV5Channel()) return false;
+      // A denial cached for the whole writer must not mask a narrow PR.
+      // Conversely, never cache an exception as a whole-writer decision.
+      if (scope) return scope.release !== release || await probe(uid, scope) !== false;
       // Scope is this immutable supervisor generation and uid. Join only a
       // proven cold, busy denial. A positive, error, or unknown result must
       // never authorize another caller, including concurrent waiters.

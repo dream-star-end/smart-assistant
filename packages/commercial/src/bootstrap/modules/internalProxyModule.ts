@@ -91,7 +91,7 @@ export function createInternalProxyModule(args: {
         getModelAuthoritySigner: () => ctx.modelAuthoritySigner,
         getArtifactBlobStore: () => ctx.artifactBlobStore,
         getCronOriginBridge: () => ctx.cronOriginBridgeRef,
-        beforeRuntimeVerify: uid => ctx.v3Deps?.imageHandoff?.beforeVerify?.(uid) ?? Promise.resolve(false),
+        beforeRuntimeVerify: (uid, scope) => ctx.v3Deps?.imageHandoff?.beforeVerify?.(uid, scope) ?? Promise.resolve(false),
         getPendingDecisionsService: () => ctx.pendingDecisionsRuntime?.service,
         getSystemActions: () => ctx.systemActions,
         getRuntimeTuple: () => ctx.v3Deps?.runtimeTuple,
