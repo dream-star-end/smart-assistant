@@ -1384,13 +1384,19 @@ describe("LiveBrowserStage", () => {
     // Part B (R2 #12): Cold-start 409 AGENT_RUNNING retry preserves handoffId all the way to handback completion!
     fetchLiveMock.mockReset();
     sendActionMock.mockReset();
-    fetchLiveMock.mockResolvedValue({ available: true, active: false, agentBusy: false });
+    // Once the retry opens the page, HTTP polls must observe that same page and
+    // lease. Returning the original idle snapshot simulates an unrelated close.
+    let page: LiveBrowserState = { available: true, active: false, agentBusy: false };
+    fetchLiveMock.mockImplementation(async () => page);
     const busyErr = Object.assign(new Error("助手正在操作浏览器"), { status: 409 });
-    sendActionMock
-      .mockRejectedValueOnce(busyErr)
-      .mockResolvedValueOnce(ACTIVE_STATE)
-      .mockResolvedValueOnce({ ...ACTIVE_STATE, humanTakeover: true })
-      .mockResolvedValue({ ...ACTIVE_STATE, humanTakeover: false });
+    sendActionMock.mockRejectedValueOnce(busyErr).mockImplementation(
+      async (_auth: unknown, _agent: string, payload: { action: string; active?: boolean }) => {
+        if (payload.action === "open") page = ACTIVE_STATE;
+        else if (payload.action === "takeover") page = { ...page, humanTakeover: payload.active };
+        else throw new Error(`Unexpected browser action: ${payload.action}`);
+        return page;
+      },
+    );
     const sendUserText = vi.fn();
 
     render(
@@ -1417,7 +1423,6 @@ describe("LiveBrowserStage", () => {
     );
 
     // Next poll reports agentBusy=false -> automatically retries open -> enters fullscreen takeover!
-    fetchLiveMock.mockResolvedValue({ available: true, active: false, agentBusy: false });
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
@@ -1425,9 +1430,20 @@ describe("LiveBrowserStage", () => {
     expect(await screen.findByTestId("live-browser-takeover-dock")).toBeInTheDocument();
     await waitFor(() => expect(getLiveBrowserHandoffPhaseFor("sess-409", "hid-409-retry")?.phase).toBe("active"));
 
+    // A foreground refresh may land between the grant and the user's click.
+    const polls = fetchLiveMock.mock.calls.length;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(fetchLiveMock.mock.calls.length).toBeGreaterThan(polls);
+    expect(screen.getByTestId("live-browser-takeover-dock")).toBeInTheDocument();
+
     // Hand back -> MUST emit completion event carrying preserved sessionId + handoffId!
     fireEvent.click(screen.getByTestId("live-browser-handback-btn"));
     await waitFor(() => expect(getLiveBrowserHandbackFor("sess-409", "hid-409-retry")).not.toBeNull());
+    const open = { action: "open", url: "https://arxiv.org/login", ifIdle: true };
+    expect(sendActionMock.mock.calls.map((call) => call[2])).toEqual([
+      open, open, { action: "takeover", active: true }, { action: "takeover", active: false },
+    ]);
+    expect(sendUserText).toHaveBeenCalledTimes(1);
     const recorded = getLiveBrowserHandbackFor("sess-409", "hid-409-retry");
     expect(recorded?.autoSent).toBe(true);
     expect(sendUserText).toHaveBeenCalledWith("我已完成浏览器接管操作，请继续处理。");
