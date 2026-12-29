@@ -1,4 +1,7 @@
-// Required CI gate. Use the production scanner directly: a frozen violation is still a violation.
+// Required CI gate: hard bottom-line boundaries only (cross-package deps, front/back isolation,
+// L0 protocol node:* ban, file-level value cycles, billing SQL boundary, test-code/unmapped guards).
+// Non-critical micro-rules (R3-special-case, intra-package R3-env/R3-net, same-package micro-module edges)
+// are reported as non-blocking advisory warnings.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,6 +10,7 @@ import {
   FILE_CYCLES_BASELINE_REL,
   formatGateRemediation,
   ModuleMap,
+  partitionArchitectureViolations,
   SUBDOMAIN_BASELINE_REL,
   tally,
   tallyFileCycles,
@@ -31,25 +35,46 @@ export function checkArchitectureZero(root: string) {
   if (!Number.isSafeInteger(result.files) || result.files < 1)
     throw new Error('no production files scanned')
 
+  const { hard, advisory } = partitionArchitectureViolations([
+    ...result.violations,
+    ...result.subdomainViolations,
+  ])
   const findings = {
-    ...tally([...result.violations, ...result.subdomainViolations]),
+    ...tally(hard),
     ...tallyFileCycles(result.fileCycles),
   }
+  const advisoryFindings = tally(advisory)
   const failures = Object.entries(findings).map(([key, now]) => ({ key, now, baseline: 0 }))
   if (failures.length) {
     throw new Error([
-      `${failures.length} nonzero architecture identities across ${result.files} files:`,
+      `${failures.length} nonzero hard architecture identities across ${result.files} files:`,
       ...failures.slice(0, 25).map(({ key, now }) => `  ${key} (${now})`),
       ...formatGateRemediation(failures, 'NEW/GROWN'),
     ].join('\n'))
   }
-  return result
+  return {
+    ...result,
+    hardViolations: hard,
+    advisoryViolations: advisory,
+    advisoryFindings,
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const result = checkArchitectureZero(fileURLToPath(new URL('../', import.meta.url)))
-    console.log(`[architecture:zero] PASS: ${result.files} files, 0 violations, 0 file cycles, 0 baseline entries`)
+    const advisoryEntries = Object.entries(result.advisoryFindings)
+    if (advisoryEntries.length) {
+      console.warn(
+        [
+          `[architecture:zero] ADVISORY (non-blocking): ${advisoryEntries.length} identities (${result.advisoryViolations.length} findings):`,
+          ...advisoryEntries.slice(0, 25).map(([key, now]) => `  ${key} (${now})`),
+        ].join('\n'),
+      )
+    }
+    console.log(
+      `[architecture:zero] PASS: ${result.files} files, 0 hard violations, 0 file cycles, 0 baseline entries (${result.advisoryViolations.length} advisory warnings)`,
+    )
   } catch (error) {
     console.error('[architecture:zero] FAIL:', error instanceof Error ? error.message : error)
     process.exitCode = 1

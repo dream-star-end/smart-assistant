@@ -15,6 +15,7 @@ import {
   factsOf,
   globToRegExp,
   isApprovedRebaseline,
+  isHardArchitectureViolation,
   sha256Hex,
   tally,
 } from '../check-architecture.ts'
@@ -348,8 +349,8 @@ describe('CLI', () => {
     git('add', '-A')
     git('commit', '-qm', 'base')
     writeFileSync(
-      path.join(root, 'packages/app/src/dom2/e.ts'),
-      'export const e = process.env.A;\n',
+      path.join(root, 'packages/app/src/dom2/sql.ts'),
+      "export const q = 'UPDATE users SET credits = 0';\n",
     )
     assert.equal(
       run(root, '--write-baseline').status,
@@ -361,7 +362,7 @@ describe('CLI', () => {
     assert.equal(run(root, '--enforce').status, 0, 'without --base the raised baseline hides it')
     const r = run(root, '--enforce', '--base', 'main~1')
     assert.equal(r.status, 1)
-    assert.match(r.stdout, /BASELINE-GROWN R3-env\|packages\/app\/src\/dom2\/e\.ts\|- 0 → 1/)
+    assert.match(r.stdout, /BASELINE-GROWN R3-billing-sql\|packages\/app\/src\/dom2\/sql\.ts\|- 0 → 1/)
     assert.equal(run(root, '--base', 'main~1').status, 0, 'report period: printed, not blocking')
     assert.equal(run(root, '--base', 'no-such-ref').status, 2, 'a bad base ref fails closed')
   })
@@ -371,26 +372,28 @@ describe('CLI', () => {
     writeFileSync(path.join(root, 'arch/modules.json'), '{')
     assert.equal(run(root, '--write-baseline').status, 2)
   })
-  test('report mode exits 0 on new violations, enforce mode exits 1; rename is followed with --base', (t) => {
-    const root = repo(t, { 'packages/app/src/dom2/e.ts': 'export const e = process.env.A;\n' })
+  test('report mode exits 0 on new hard violations, enforce mode exits 1; rename is followed with --base', (t) => {
+    const root = repo(t, {
+      'packages/app/src/dom2/sql.ts': "export const q = 'UPDATE users SET credits = 0';\n",
+    })
     assert.equal(run(root, '--write-baseline').status, 0)
     assert.equal(run(root, '--enforce').status, 0)
     writeFileSync(
-      path.join(root, 'packages/app/src/dom2/e2.ts'),
-      'export const e2 = process.env.B;\n',
+      path.join(root, 'packages/app/src/dom2/sql2.ts'),
+      "export const q2 = 'INSERT INTO credit_ledger (a) VALUES (1)';\n",
     )
     const rep = run(root)
     assert.equal(rep.status, 0)
-    assert.match(rep.stdout, /NEW\/GROWN R3-env\|packages\/app\/src\/dom2\/e2\.ts\|- 0 → 1/)
+    assert.match(rep.stdout, /NEW\/GROWN R3-billing-sql\|packages\/app\/src\/dom2\/sql2\.ts\|- 0 → 1/)
     assert.equal(run(root, '--enforce').status, 1)
-    rmSync(path.join(root, 'packages/app/src/dom2/e2.ts'))
+    rmSync(path.join(root, 'packages/app/src/dom2/sql2.ts'))
     const git = (...a: string[]) => execFileSync('git', a, { cwd: root, encoding: 'utf8' })
     git('init', '-q', '-b', 'main')
     git('config', 'user.email', 't@t')
     git('config', 'user.name', 't')
     git('add', '-A')
     git('commit', '-qm', 'base')
-    git('mv', 'packages/app/src/dom2/e.ts', 'packages/app/src/dom2/renamed.ts')
+    git('mv', 'packages/app/src/dom2/sql.ts', 'packages/app/src/dom2/renamed.ts')
     git('commit', '-qm', 'mv')
     assert.equal(run(root, '--enforce').status, 1, 'without --base the moved entry is stale + new')
     assert.equal(
@@ -398,6 +401,27 @@ describe('CLI', () => {
       0,
       'git rename carries the entry',
     )
+  })
+  test('advisory micro-rules (R3-special-case, intra-package R3-env/R3-net, same-package L3 edges) warn without failing --enforce', (t) => {
+    const root = repo(t, {
+      'packages/app/src/dom1/a.ts': 'export const A = 1;\n',
+      'packages/app/src/dom2/advisory.ts': [
+        'import { A } from "../dom1/a.js";',
+        'export const e = process.env.FOO;',
+        'export const n = () => fetch("https://example.com");',
+        'export const s = (provider: string) => provider === "openai" ? A : 0;',
+      ].join('\n'),
+    })
+    writeFileSync(
+      path.join(root, 'arch/violations-baseline.json'),
+      JSON.stringify({ schema: 1, entries: {} }),
+    )
+    const scanned = check(root, new ModuleMap(MODULES as never))
+    assert.ok(scanned.violations.length >= 4)
+    assert.equal(scanned.violations.filter(isHardArchitectureViolation).length, 0)
+    const r = run(root, '--enforce')
+    assert.equal(r.status, 0, `expected advisory-only findings to exit 0, got:\n${r.stdout}\n${r.stderr}`)
+    assert.match(r.stderr, /ADVISORY \(non-blocking\)/)
   })
 })
 

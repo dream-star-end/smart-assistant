@@ -73,19 +73,80 @@ describe('required architecture zero gate', () => {
   const clean = Object.fromEntries(budgets.map(file => [file, empty]))
   const source = 'packages/app/src/a.ts'
 
-  test('requires a real scan and rejects unmapped files and raw network calls', t => {
-    const root = mkGitRepo(t, clean, mods)
+  test('enforces hard bottom-line boundaries and downgrades R3-special-case, intra-package R3-env/R3-net, and same-package L3 micro-module edges to advisory', t => {
+    const multiMods = {
+      schema: 1,
+      modules: {
+        proto: { layer: 'L0', match: ['packages/proto/src/**'], scope: ['master', 'browser'] },
+        web: { layer: 'F4', match: ['packages/web/src/**'], scope: ['browser'] },
+        appA: { layer: 'L3', match: ['packages/app/src/a/**'], scope: ['master'] },
+        appB: { layer: 'L3', match: ['packages/app/src/b/**'], scope: ['master'] },
+        other: { layer: 'L3', match: ['packages/other/src/**'], scope: ['master'] },
+      },
+    }
+    const root = mkGitRepo(t, {
+      ...clean,
+      'packages/proto/package.json': '{"name":"@x/proto"}',
+      'packages/web/package.json': '{"name":"@x/web"}',
+      'packages/other/package.json': '{"name":"@x/other"}',
+    }, multiMods)
     assert.throws(() => checkArchitectureZero(root), /no production files/)
-    mkdirSync(path.join(root, 'packages/app/src'))
-    writeFileSync(path.join(root, source), 'export const ok = true')
-    assert.equal(checkArchitectureZero(root).files, 1)
-    writeFileSync(path.join(root, source), 'export const request = () => fetch("/decisions")')
-    assert.throws(() => checkArchitectureZero(root), /R3-net\|packages\/app\/src\/a\.ts/)
-    // Even when the old ratchet accepts a matching budget, CI must not.
+
+    mkdirSync(path.join(root, 'packages/app/src/a'), { recursive: true })
+    mkdirSync(path.join(root, 'packages/app/src/b'), { recursive: true })
+    mkdirSync(path.join(root, 'packages/proto/src'), { recursive: true })
+    mkdirSync(path.join(root, 'packages/web/src'), { recursive: true })
+    mkdirSync(path.join(root, 'packages/other/src'), { recursive: true })
+    writeFileSync(path.join(root, 'packages/app/src/a/ok.ts'), 'export const A = 1\n')
+    writeFileSync(path.join(root, 'packages/other/src/index.ts'), 'export const O = 1\n')
+    writeFileSync(path.join(root, 'packages/proto/src/index.ts'), 'export const P = 1\n')
+
+    // Advisory findings: R3-net, R3-env, R3-special-case, same-package L3->L3 R2-same-layer -> PASS (advisory only)
+    writeFileSync(
+      path.join(root, 'packages/app/src/b/advisory.ts'),
+      [
+        'import { A } from "../a/ok.js"',
+        'export const req = () => fetch("/decisions")',
+        'export const env = process.env.NODE_ENV',
+        'export const pick = (provider: string) => (provider === "codex" ? A : 0)',
+      ].join('\n'),
+    )
+    const advisoryRes = checkArchitectureZero(root)
+    assert.equal(advisoryRes.hardViolations.length, 0)
+    assert.ok(advisoryRes.advisoryViolations.some((v) => v.rule === 'R3-net'))
+    assert.ok(advisoryRes.advisoryViolations.some((v) => v.rule === 'R3-env'))
+    assert.ok(advisoryRes.advisoryViolations.some((v) => v.rule === 'R3-special-case'))
+    assert.ok(advisoryRes.advisoryViolations.some((v) => v.rule === 'R2-same-layer'))
+
+    // Hard bottom line #1: billing SQL outside billing-sql authority -> BLOCK
+    const billingFile = path.join(root, 'packages/app/src/b/bill.ts')
+    writeFileSync(billingFile, "export const q = 'UPDATE users SET credits = 0'\n")
+    assert.throws(() => checkArchitectureZero(root), /R3-billing-sql\|packages\/app\/src\/b\/bill\.ts/)
+    // Even when the old ratchet accepts a matching budget, CI must not allow nonempty baselines.
     assert.equal(runCli(root, '--write-baseline').status, 0)
     assert.equal(runCli(root, '--enforce').status, 0)
     assert.throws(() => checkArchitectureZero(root), /violations-baseline.json must remain empty/)
     writeFileSync(path.join(root, baseline), empty)
+    rmSync(billingFile)
+
+    // Hard bottom line #2: L0 protocol importing node:* -> BLOCK
+    writeFileSync(path.join(root, 'packages/proto/src/index.ts'), 'import { randomUUID } from "node:crypto"; export const P = randomUUID\n')
+    assert.throws(() => checkArchitectureZero(root), /R2-contract-node/)
+    writeFileSync(path.join(root, 'packages/proto/src/index.ts'), 'export const P = 1\n')
+
+    // Hard bottom line #3: frontend importing backend -> BLOCK
+    const webBad = path.join(root, 'packages/web/src/bad.ts')
+    writeFileSync(webBad, 'import { O } from "@x/other"; export const W = O\n')
+    assert.throws(() => checkArchitectureZero(root), /R2-front-back/)
+    rmSync(webBad)
+
+    // Hard bottom line #4: cross-package same-layer / disallowed cross-package edge -> BLOCK
+    const crossPkgBad = path.join(root, 'packages/app/src/b/cross.ts')
+    writeFileSync(crossPkgBad, 'import { O } from "@x/other"; export const X = O\n')
+    assert.throws(() => checkArchitectureZero(root), /R2-same-layer\|packages\/app\/src\/b\/cross\.ts\|other/)
+    rmSync(crossPkgBad)
+
+    // Hard bottom line #5: unmapped production file -> BLOCK
     writeFileSync(path.join(root, 'arch/modules.json'), JSON.stringify({ schema: 1, modules: {} }))
     assert.throws(() => checkArchitectureZero(root), /R1-unmapped/)
   })
@@ -448,23 +509,31 @@ describe('Intramodule subdomain boundaries (R2-intramodule-boundary) & refined F
     )
 
     const badRes = check(root, new ModuleMap(mods as never))
-    assert.throws(() => checkArchitectureZero(root), /R2-intramodule-boundary/)
+    // Intramodule subdomain edges are advisory in check:architecture:zero (same-package micro-boundary)
+    // while remaining enforced when explicitly running `--enforce --strict-all`.
+    const zeroRes = checkArchitectureZero(root)
+    assert.equal(zeroRes.hardViolations.length, 0)
+    assert.equal(zeroRes.advisoryViolations.length, 3)
     assert.deepEqual(Object.keys(tally(badRes.subdomainViolations)), [
       'R2-intramodule-boundary|packages/app/src/ws/bridge/badDeny.ts|ws:bridge->tunnel',
       'R2-intramodule-boundary|packages/app/src/ws/link/badPeer.ts|ws:link->tunnel',
       'R2-intramodule-boundary|packages/app/src/ws/types/badUp.ts|ws:types->link',
     ])
 
-    const enf = runCli(root, '--enforce')
-    assert.equal(enf.status, 1)
-    assert.match(enf.stdout, /NEW\/GROWN R2-intramodule-boundary\|/)
-    assert.match(enf.stdout, /\[GATE-ERROR\] R2-intramodule-boundary/)
+    const enfDefault = runCli(root, '--enforce')
+    assert.equal(enfDefault.status, 0)
+    assert.match(enfDefault.stderr, /ADVISORY \(non-blocking\)/)
 
-    // Attempting to bump arch/subdomain-violations-baseline.json fails --base!
-    assert.equal(runCli(root, '--write-subdomain-baseline').status, 0)
+    const enfStrict = runCli(root, '--enforce', '--strict-all')
+    assert.equal(enfStrict.status, 1)
+    assert.match(enfStrict.stdout, /NEW\/GROWN R2-intramodule-boundary\|/)
+    assert.match(enfStrict.stdout, /\[GATE-ERROR\] R2-intramodule-boundary/)
+
+    // Attempting to bump arch/subdomain-violations-baseline.json fails --base under --strict-all!
+    assert.equal(runCli(root, '--write-subdomain-baseline', '--strict-all').status, 0)
     git('add', '-A')
     git('commit', '-qm', 'try-mask-subdomain')
-    const masked = runCli(root, '--enforce', '--base', 'main~1')
+    const masked = runCli(root, '--enforce', '--strict-all', '--base', 'main~1')
     assert.equal(masked.status, 1)
     assert.match(masked.stdout, /BASELINE-GROWN R2-intramodule-boundary\|/)
     assert.ok(

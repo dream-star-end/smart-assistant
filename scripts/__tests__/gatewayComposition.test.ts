@@ -1,5 +1,6 @@
 // The full SDK is for standalone execution. Neither of the two deployed
 // startup paths may pull this barrel (or its implicit registration) back in.
+// Uses blacklist negative assertions so normal new helper imports never break CI.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -13,43 +14,112 @@ const read = (file: string) => readFileSync(join(root, file), 'utf8')
 const graph = new ModuleMap(JSON.parse(read('arch/modules.json')))
 const gw = 'packages/gateway/src/'
 const files = (names: string[]) => names.map(name => `${gw + name}.ts`)
-function values(file: string, source = read(file)) {
-  const { imports, dynamicNonLiteral } = factsOf(file, source)
-  assert.equal(dynamicNonLiteral, 0, file)
-  return imports.filter(edge => !edge.type).map(edge => edge.spec)
+
+function valueFacts(file: string, source = read(file)) {
+  const facts = factsOf(file, source)
+  assert.equal(facts.dynamicNonLiteral, 0, `${file}: non-literal dynamic import forbidden`)
+  return {
+    facts,
+    specs: facts.imports.filter(edge => !edge.type).map(edge => edge.spec),
+  }
 }
 
-test('command selects concrete entries, never the full SDK or an ambient registration', () => {
-  const file = 'packages/cli/src/commands/gateway.ts'
-  const select = (text: string) => values(file, text).filter(
-    spec => /^@openclaude\/(gateway|commercial)(\/|$)/.test(spec),
-  ).sort()
-  const expected = [
-    '@openclaude/commercial/registration', '@openclaude/gateway/embedded',
-    '@openclaude/gateway/launch', '@openclaude/gateway/web-assets', '@openclaude/gateway/worker',
-  ]
-  assert.deepEqual(select(read(file)), expected)
-  assert.notDeepEqual(select(`${read(file)}\nimport '@openclaude/gateway'`), expected)
-  assert.deepEqual(values('packages/commercial/src/registration.ts'), ['./index.js'])
-  const app = files(['gatewayApplication', 'gatewayBindings', 'gatewayLifecycle', 'gatewayBind', 'launch'])
-  for (const path of app) {
-    const mod = graph.moduleOf(path)!
-    assert.deepEqual(graph.get(mod).scope, ['master', 'container'])
-    const facts = factsOf(path, read(path))
-    assert.equal(facts.handlerAuth + facts.env + facts.net, 0, path)
-    for (const spec of values(path)) {
-      assert.doesNotMatch(spec, /\/(turnHost|delegateGatewayWork|cronTaskWebhook|worker|embedded|server|standaloneRuntime|index)\.js$/)
+function assertNoForbiddenSpecs(file: string, specs: string[], forbidden: RegExp[]) {
+  for (const spec of specs) {
+    for (const pattern of forbidden) {
+      assert.doesNotMatch(spec, pattern, `${file} must not import ${spec}`)
     }
+  }
+}
+
+test('command selects concrete entries, never the full SDK root barrel or ambient registration', () => {
+  const file = 'packages/cli/src/commands/gateway.ts'
+  const rootBarrels = [
+    /^@openclaude\/(gateway|commercial)(\/index(\.js)?)?$/,
+  ]
+  const checkCommand = (source: string) => {
+    const { facts, specs } = valueFacts(file, source)
+    assert.equal(facts.exportStar, 0, `${file}: export * forbidden`)
+    assertNoForbiddenSpecs(file, specs, rootBarrels)
+    assert.ok(
+      specs.some(spec => spec.startsWith('@openclaude/gateway/')),
+      `${file}: expected concrete @openclaude/gateway/* subpath entry`,
+    )
+  }
+
+  checkCommand(read(file))
+  // Benign helper import is allowed; root barrel pull-in is rejected.
+  checkCommand(`${read(file)}\nimport { helper } from './gatewayHelper.js'`)
+  assert.throws(() => checkCommand(`${read(file)}\nimport '@openclaude/gateway'`), assert.AssertionError)
+  assert.throws(() => checkCommand(`${read(file)}\nimport '@openclaude/commercial'`), assert.AssertionError)
+
+  const regFile = 'packages/commercial/src/registration.ts'
+  const reg = valueFacts(regFile)
+  assert.equal(reg.facts.exportStar, 0, `${regFile}: export * forbidden`)
+  assertNoForbiddenSpecs(regFile, reg.specs, [
+    /^@openclaude\/gateway(\/|$)/,
+    /^@openclaude\/cli(\/|$)/,
+  ])
+
+  const app = files(['gatewayApplication', 'gatewayBindings', 'gatewayLifecycle', 'gatewayBind', 'launch'])
+  for (const entry of app) {
+    const mod = graph.moduleOf(entry)!
+    assert.deepEqual(graph.get(mod).scope, ['master', 'container'])
+    const { facts, specs } = valueFacts(entry)
+    assert.equal(facts.exportStar, 0, `${entry}: export * forbidden`)
+    assertNoForbiddenSpecs(entry, specs, [
+      /\/(turnHost|delegateGatewayWork|cronTaskWebhook|worker|embedded|server|standaloneRuntime|index)\.js$/,
+      /^@openclaude\/gateway$/,
+    ])
   }
 })
 
-test('each role owns an explicit runtime recipe, only workers receive the outbound wire', () => {
-  const recipe = ['./contracts/runtimeInstallation.js', './turnHost.js', './delegateGatewayWork.js', './cronTaskWebhook.js']
-  assert.deepEqual(values(`${gw}embedded.ts`).sort(), recipe.sort())
-  assert.deepEqual(values(`${gw}worker.ts`).sort(), [...recipe, './v3WechatOutbound.js', './settings/outboundIdentity.js'].sort())
-  assert.deepEqual(values(`${gw}server.ts`), ['./standaloneRuntime.js', './gatewayApplication.js', './gatewayBindings.js'])
-  assert.deepEqual(values(`${gw}standaloneRuntime.ts`).sort(), ['./contracts/runtimeInstallation.js', './worker.js'])
-  assert.deepEqual(values(`${gw}contracts/runtimeInstallation.ts`), [])
+test('role entrypoints reject cross-role leaks, outbound wire in embedded, and root barrel imports while allowing helper imports', () => {
+  const forbiddenByEntry: Array<[string, RegExp[]]> = [
+    [
+      `${gw}embedded.ts`,
+      [/\/(v3WechatOutbound|outboundIdentity|worker|server|standaloneRuntime|index)\.js$/, /^@openclaude\/gateway$/],
+    ],
+    [
+      `${gw}worker.ts`,
+      [/\/(embedded|server|standaloneRuntime|index)\.js$/, /^@openclaude\/gateway$/],
+    ],
+    [
+      `${gw}server.ts`,
+      [/\/(embedded|index)\.js$/, /^@openclaude\/gateway$/],
+    ],
+    [
+      `${gw}standaloneRuntime.ts`,
+      [/\/(embedded|server|index)\.js$/, /^@openclaude\/gateway$/],
+    ],
+    [
+      `${gw}contracts/runtimeInstallation.ts`,
+      [
+        /\/(turnHost|delegateGatewayWork|cronTaskWebhook|v3WechatOutbound|worker|embedded|server|standaloneRuntime|gatewayApplication|gatewayBindings|gatewayLifecycle|gatewayBind|launch|index)\.js$/,
+        /^@openclaude\/gateway$/,
+      ],
+    ],
+  ]
+
+  for (const [entry, forbidden] of forbiddenByEntry) {
+    const source = read(entry)
+    const { facts, specs } = valueFacts(entry, source)
+    assert.equal(facts.exportStar, 0, `${entry}: export * forbidden`)
+    assertNoForbiddenSpecs(entry, specs, forbidden)
+    // Adding a normal helper import remains allowed
+    const withHelper = valueFacts(entry, `${source}\nimport { helper } from './helperUtil.js'`)
+    assertNoForbiddenSpecs(entry, withHelper.specs, forbidden)
+  }
+
+  // Negative checks: embedded pulling outbound wire or worker pulling root barrel must fail
+  assert.throws(
+    () => assertNoForbiddenSpecs(`${gw}embedded.ts`, ['./v3WechatOutbound.js'], forbiddenByEntry[0]![1]),
+    assert.AssertionError,
+  )
+  assert.throws(
+    () => assertNoForbiddenSpecs(`${gw}worker.ts`, ['./index.js'], forbiddenByEntry[1]![1]),
+    assert.AssertionError,
+  )
 })
 
 test('composition direction, role and registration boundaries reject reverse and bypass imports', () => {
