@@ -118,6 +118,81 @@ function EditNotice({ stage, item }: { stage: BlogEditStage; item: CommunityTuto
   );
 }
 
+function BlogMineArticleActions({
+  item,
+  stage,
+  editStage,
+  editable,
+  busyId,
+  onOpen,
+  onEdit,
+  onWrite,
+  onWithdraw,
+}: {
+  item: CommunityTutorialMine;
+  stage: BlogMineStage;
+  editStage: BlogEditStage | null;
+  editable: boolean;
+  busyId: string | null;
+  onOpen: (id: string) => void;
+  onEdit: (seed: BlogDraft, target: BlogEditTarget) => void;
+  onWrite: (seed?: BlogDraft) => void;
+  onWithdraw: (item: CommunityTutorialMine) => void;
+}) {
+  return (
+    <div className="ml-auto flex shrink-0 flex-wrap justify-end gap-2">
+      {stage === "published" && (
+        <Button variant="secondary" size="sm" shape="pill" className="max-sm:min-h-11" onClick={() => onOpen(item.id)}>
+          查看
+        </Button>
+      )}
+      {editable && (
+        <Button
+          variant={stage === "rejected" || editStage === "rejected" ? "accent" : "secondary"}
+          size="sm"
+          shape="pill"
+          className="max-sm:min-h-11"
+          disabled={busyId !== null}
+          onClick={() => onEdit(blogEditSeed(item), { id: item.id, published: item.status === "approved" })}
+        >
+          <SquarePen size={14} aria-hidden /> {editStage === "rejected" ? "再改" : "修改"}
+        </Button>
+      )}
+      {(stage === "withdrawn" || stage === "takedown") && (
+        <Button
+          variant="secondary"
+          size="sm"
+          shape="pill"
+          className="max-sm:min-h-11"
+          onClick={() =>
+            onWrite({
+              title: item.title,
+              summary: item.summary,
+              category: item.category,
+              bodyMarkdown: item.bodyMarkdown,
+            })
+          }
+        >
+          复制为新稿
+        </Button>
+      )}
+      {(stage === "ai" || stage === "human" || stage === "published") && (
+        <Button
+          variant="ghost"
+          size="sm"
+          shape="pill"
+          className="text-muted max-sm:min-h-11"
+          loading={busyId === item.id}
+          disabled={busyId !== null}
+          onClick={() => onWithdraw(item)}
+        >
+          撤回
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function BlogMine({
   auth,
   onBack,
@@ -227,7 +302,16 @@ export function BlogMine({
         </Button>
       </div>
       {error && (
-        <Alert tone="danger" density="compact" className="mb-3">
+        <Alert
+          tone="danger"
+          density="compact"
+          className="mb-3"
+          action={
+            <Button variant="secondary" size="sm" loading={loading} onClick={() => void load(null)}>
+              重试
+            </Button>
+          }
+        >
           {error}
         </Alert>
       )}
@@ -292,56 +376,17 @@ export function BlogMine({
                   )}
                   {editStage && <EditNotice stage={editStage} item={item} />}
                 </div>
-                <div className="ml-auto flex shrink-0 flex-wrap justify-end gap-2">
-                  {stage === "published" && (
-                    <Button variant="secondary" size="sm" shape="pill" className="max-sm:min-h-11" onClick={() => onOpen(item.id)}>
-                      查看
-                    </Button>
-                  )}
-                  {editable && (
-                    <Button
-                      variant={stage === "rejected" || editStage === "rejected" ? "accent" : "secondary"}
-                      size="sm"
-                      shape="pill"
-                      className="max-sm:min-h-11"
-                      disabled={busyId !== null}
-                      onClick={() => onEdit(blogEditSeed(item), { id: item.id, published: item.status === "approved" })}
-                    >
-                      <SquarePen size={14} aria-hidden /> {editStage === "rejected" ? "再改" : "修改"}
-                    </Button>
-                  )}
-                  {(stage === "withdrawn" || stage === "takedown") && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      shape="pill"
-                      className="max-sm:min-h-11"
-                      onClick={() =>
-                        onWrite({
-                          title: item.title,
-                          summary: item.summary,
-                          category: item.category,
-                          bodyMarkdown: item.bodyMarkdown,
-                        })
-                      }
-                    >
-                      复制为新稿
-                    </Button>
-                  )}
-                  {(stage === "ai" || stage === "human" || stage === "published") && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      shape="pill"
-                      className="text-muted max-sm:min-h-11"
-                      loading={busyId === item.id}
-                      disabled={busyId !== null}
-                      onClick={() => void withdraw(item)}
-                    >
-                      撤回
-                    </Button>
-                  )}
-                </div>
+                <BlogMineArticleActions
+                  item={item}
+                  stage={stage}
+                  editStage={editStage}
+                  editable={editable}
+                  busyId={busyId}
+                  onOpen={onOpen}
+                  onEdit={onEdit}
+                  onWrite={onWrite}
+                  onWithdraw={(target) => void withdraw(target)}
+                />
               </article>
             );
           })}

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 const uploadAsset = vi.fn()
+const updateProject = vi.fn()
 vi.mock('../../lib/studio/api', async () => {
   const actual =
     await vi.importActual<typeof import('../../lib/studio/api')>('../../lib/studio/api')
@@ -14,6 +15,7 @@ vi.mock('../../lib/studio/api', async () => {
         expiresInSeconds: 900,
       })),
       uploadAsset: (...a: unknown[]) => uploadAsset(...a),
+      updateProject: (...a: unknown[]) => updateProject(...a),
     },
   }
 })
@@ -31,6 +33,7 @@ afterEach(() => {
   cleanup()
   sessionStorage.clear()
   uploadAsset.mockReset()
+  updateProject.mockReset()
 })
 
 const auth = { snapshot: () => ({ token: 't', epoch: 1 }) } as never
@@ -179,5 +182,27 @@ describe('ImageStudioPage (OCV5-593 FE-2c)', () => {
     expect(await screen.findByRole('dialog', { name: '批注 1' })).toBeInTheDocument()
     const saved = JSON.parse(sessionStorage.getItem('oc.studio.annotationDrafts.p')!)
     expect(saved[0]).toMatchObject({ takeId: 't2', kind: 'point', x: 0.5, y: 0.25 })
+  })
+
+  test('P1-13: aspect selector persists changes in draft and disables after filming starts', async () => {
+    const onReload = vi.fn()
+    updateProject.mockResolvedValue({ ...view().project, aspect: '9:16' })
+    const { rerender } = render(
+      <ImageStudioPage auth={auth} view={view()} providers={providers} onReload={onReload} />,
+    )
+    const verticalBtn = screen.getByRole('button', { name: '9:16' })
+    expect(verticalBtn).toBeEnabled()
+    fireEvent.click(verticalBtn)
+    await waitFor(() =>
+      expect(updateProject).toHaveBeenCalledWith(auth, 'p', 1, { aspect: '9:16' }),
+    )
+    expect(onReload).toHaveBeenCalled()
+
+    const runningView = view()
+    runningView.project.status = 'running'
+    rerender(
+      <ImageStudioPage auth={auth} view={runningView} providers={providers} onReload={onReload} />,
+    )
+    expect(screen.getByRole('button', { name: '9:16' })).toBeDisabled()
   })
 })

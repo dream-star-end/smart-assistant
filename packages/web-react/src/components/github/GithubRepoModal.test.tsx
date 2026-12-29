@@ -8,13 +8,14 @@ const getGithubLink = vi.fn();
 const listGithubRepos = vi.fn();
 const listGithubBranches = vi.fn();
 const startGithubOAuth = vi.fn();
+const unlinkGithub = vi.fn();
 vi.mock("../../lib/api", () => ({
   api: {
     getGithubLink: (...a: unknown[]) => getGithubLink(...a),
     listGithubRepos: (...a: unknown[]) => listGithubRepos(...a),
     listGithubBranches: (...a: unknown[]) => listGithubBranches(...a),
     startGithubOAuth: (...a: unknown[]) => startGithubOAuth(...a),
-    unlinkGithub: vi.fn(),
+    unlinkGithub: (...a: unknown[]) => unlinkGithub(...a),
   },
   apiErrorMessage: (_e: unknown, fallback: string) => fallback,
 }));
@@ -80,8 +81,10 @@ describe("GithubRepoModal", () => {
     // 仓库列表
     const repoBtn = await screen.findByText("hello");
     fireEvent.click(repoBtn);
-    // 分支加载后 default 自动选中 → 确认按钮可用
+    // 分支加载后 default 自动选中并展示中文「默认分支」 → 确认按钮可用
     await waitFor(() => expect(screen.getByText("dev")).toBeInTheDocument());
+    expect(screen.getByText("默认分支")).toBeInTheDocument();
+    expect(screen.queryByText("default")).toBeNull();
     const confirmBtn = screen.getByRole("button", { name: "确认绑定" });
     await waitFor(() => expect(confirmBtn).toBeEnabled());
     fireEvent.click(confirmBtn);
@@ -93,7 +96,35 @@ describe("GithubRepoModal", () => {
     renderModal();
     expect(await screen.findByText(/加载失败/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /连接 GitHub/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "继续" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  });
+
+  test("解绑 GitHub 事前明确说明将清空全部会话仓库绑定，确认后才执行解绑", async () => {
+    getGithubLink.mockResolvedValue({ linked: true, login: "octocat", scopes: "repo" });
+    listGithubRepos.mockResolvedValue([]);
+    unlinkGithub.mockResolvedValue({ sessionsCleared: 3 });
+    renderModal();
+    await screen.findByText("@octocat");
+
+    fireEvent.click(screen.getByRole("button", { name: "解绑" }));
+    expect(await screen.findByText(/清空全部会话已绑定的 GitHub 仓库/)).toBeInTheDocument();
+    expect(unlinkGithub).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "确认解绑" }));
+    await waitFor(() => expect(unlinkGithub).toHaveBeenCalledWith(auth));
+  });
+
+  test("仓库列表加载失败时提供重试按钮", async () => {
+    getGithubLink.mockResolvedValue({ linked: true, login: "octocat", scopes: "repo" });
+    listGithubRepos
+      .mockRejectedValueOnce(new Error("repos down"))
+      .mockResolvedValueOnce([
+        { owner: { login: "octocat" }, name: "recovered", full_name: "octocat/recovered", default_branch: "main", private: false },
+      ]);
+    renderModal();
+    expect(await screen.findByText("加载仓库失败")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("recovered")).toBeInTheDocument();
   });
 
   // GH-02：草稿态（无 sessionId）「确认绑定」禁用此前没有任何提示。

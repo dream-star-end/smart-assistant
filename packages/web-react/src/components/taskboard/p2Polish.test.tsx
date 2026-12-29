@@ -718,7 +718,10 @@ describe("Task-P2-6: Webhook 弹窗与接入示例区移动端 44px 热区", () 
     expect(copyUrlBtn.className).toContain("[@media(hover:none)]:min-h-11");
     expect(copyUrlBtn.className).toContain("max-sm:min-h-11");
 
-    fireEvent.click(screen.getByTestId("webhook-example-wh-mobile"));
+    const moreBtn = screen.getByTestId("webhook-more-wh-mobile");
+    moreBtn.focus();
+    fireEvent.keyDown(moreBtn, { key: "Enter" });
+    fireEvent.click(await screen.findByTestId("webhook-example-wh-mobile"));
     const copyCurlBtn = await screen.findByTestId("webhook-copy-curl-wh-mobile");
     const sendJsonBtn = screen.getByTestId("webhook-custom-test-send-wh-mobile");
 

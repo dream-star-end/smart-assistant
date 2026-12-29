@@ -4,10 +4,12 @@
  * - 重型子视图已拆分至 `./views/{sharedPrimitives,DiffAndEditViews,TerminalAndSearchViews,McpAndCodexViews}.tsx`；
  * - 本文件保持 `ToolBody` 及原有渲染不变量与选择器 100% 兼容。
  */
-import { shortBackgroundTaskId } from '@openclaude/client-core/tool/parsers'
-import { parseSearchExtraToolsResult, searchExtraToolsQuery } from '../../lib/chat/extraTool'
-import { formatLiveActivityAction, mappedLiveActivityLabel } from '../../lib/chat/liveActivityLabel'
-import { Badge } from '../ui'
+import { shortBackgroundTaskId } from "@openclaude/client-core/tool/parsers";
+import { parseSearchExtraToolsResult, searchExtraToolsQuery } from "../../lib/chat/extraTool";
+import { formatLiveActivityAction, mappedLiveActivityLabel } from "../../lib/chat/liveActivityLabel";
+import { useDeveloperMode } from "../../lib/developerMode";
+import { userFacingError } from "../../lib/userErrorView";
+import { Badge } from "../ui";
 import {
   type ToolLike,
   clampStr,
@@ -15,7 +17,7 @@ import {
   isOpaqueArgToolName,
   parseCodexTypeName,
   safeSubtaskDescription,
-} from './format'
+} from "./format";
 import { renderMcpResourcesCard } from './mcpResourceCards'
 import { parseMcpName } from './meta'
 import { EditBody, ReadBody, WriteBody } from './views/DiffAndEditViews'
@@ -35,7 +37,7 @@ import {
   WebFetchBody,
   WebSearchBody,
 } from './views/TerminalAndSearchViews'
-import { type BodyProps, FileMeta, type Input, KvList, OutputBlock } from './views/sharedPrimitives'
+import { type BodyProps, FileMeta, type Input, KvList, OutputBlock, StatusLine } from "./views/sharedPrimitives";
 
 export {
   parseCodexFileChanges,
@@ -90,23 +92,67 @@ function SearchExtraToolsBody({ input, tool }: BodyProps) {
   )
 }
 
-function GenericBody({ name, input, tool }: BodyProps & { name: string }) {
-  const mapped = mappedLiveActivityLabel(name)
-  const hideArgs = !!mapped || isOpaqueArgToolName(name) || isInternalSubtaskInput(input)
-  const isSubtask = isInternalSubtaskInput(input) || /^(task|agent)$/i.test(name)
+function describeGenericTool(name: string, input: Input): { hideArgs: boolean; summary: string } {
+  const mapped = mappedLiveActivityLabel(name);
+  const hideArgs = !!mapped || isOpaqueArgToolName(name) || isInternalSubtaskInput(input);
+  const isSubtask = isInternalSubtaskInput(input) || /^(task|agent)$/i.test(name);
   const summary = isSubtask
-    ? safeSubtaskDescription(input) || '运行子任务'
-    : mapped || formatLiveActivityAction(name) || '执行操作'
+    ? safeSubtaskDescription(input) || "运行子任务"
+    : mapped || formatLiveActivityAction(name) || "执行操作";
+  return { hideArgs, summary };
+}
+
+function buildUserGenericView(
+  input: Input,
+  tool: ToolLike,
+  hideArgs: boolean,
+  summary: string,
+) {
+  const rawOut = typeof tool.output === "string" ? tool.output.trim() : "";
+  const hasInputFields =
+    !hideArgs && !!input && typeof input === "object" && Object.keys(input).length > 0;
+  const statusText = tool.error
+    ? userFacingError(rawOut, `${summary}未成功`)
+    : tool._completed
+      ? `已完成：${summary}`
+      : `正在${summary}…`;
+  return { statusText, hasInputFields };
+}
+
+function UserGenericBody({
+  input,
+  tool,
+  hideArgs,
+  summary,
+}: BodyProps & { hideArgs: boolean; summary: string }) {
+  const { statusText, hasInputFields } = buildUserGenericView(input, tool, hideArgs, summary);
+  return (
+    <>
+      <StatusLine text={statusText} error={tool.error} tone="muted" />
+      {hasInputFields && <KvList obj={input} />}
+      <OutputBlock output={tool.output} />
+    </>
+  );
+}
+
+function GenericBody({ name, input, tool }: BodyProps & { name: string }) {
+  const [developerMode] = useDeveloperMode();
+  const { hideArgs, summary } = describeGenericTool(name, input);
+
+  if (!developerMode) {
+    return <UserGenericBody input={input} tool={tool} hideArgs={hideArgs} summary={summary} />;
+  }
+
   return (
     <>
       {hideArgs ? (
         <div className="mt-1.5 text-xs text-muted">{summary}</div>
       ) : (
-        input && typeof input === 'object' && <KvList obj={input} />
+        input && typeof input === "object" && <KvList obj={input} />
       )}
       <OutputBlock output={tool.output} />
     </>
-  )
+  );
 }
 
 export function ToolBody({ name, input, tool }: { name: string; input: Input; tool: ToolLike }) {

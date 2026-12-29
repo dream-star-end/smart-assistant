@@ -231,6 +231,10 @@ describe("UsageTab 图表化窗口口径", () => {
       "data-tabs-variant",
       "underline",
     );
+    expect(screen.getByRole("tab", { name: "用量概览" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "总览" })).toBeNull();
+    expect(screen.getByTestId("usage-tech-details-toggle")).toHaveClass("[@media(hover:none)]:min-h-11");
+    expect(screen.getByText(/重复上下文复用比例/)).toBeInTheDocument();
     mockedGetReport.mockResolvedValue(makeReport("30d"));
     fireEvent.click(screen.getByRole("radio", { name: "30 天" }));
     await waitFor(() => expect(mockedGetReport).toHaveBeenCalledWith(auth, "30d"));

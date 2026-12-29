@@ -15,6 +15,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useCallback, useState } from "react";
+import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import { cronHuman } from "../../lib/cron";
 import { cn } from "../../lib/utils";
 import { CRON_RUN_STATUS_META, CronRunHistoryPanel, type CronRunHistoryState, formatCronDuration } from "../../hooks/cron/CronExecutionFields";
@@ -26,7 +28,7 @@ import { useScheduledTasks, type ScheduledTasksTabProps, type QuickTemplate } fr
 export type { ScheduledTasksTabProps } from "./useScheduledTasks";
 
 const SCHEDULED_STATUS_LABEL: Record<JobStatus, { label: string; tone: "success" | "neutral" | "accent" }> = {
-  active: { label: "运行中", tone: "success" },
+  active: { label: "已启用", tone: "success" },
   paused: { label: "已暂停", tone: "neutral" },
   done: { label: "已完成", tone: "accent" },
 };
@@ -93,10 +95,31 @@ export function ScheduledTasksTab(props: ScheduledTasksTabProps) {
   const {
     jobs, loading, err, setReloadTick, filter, setFilter, query, setQuery, deliverSelect, pendingIds,
     runningIds, openHistoryIds, historyByJob, modalState, setModalState, cronFormState,
-    setCronFormState, cronFormSubmitRef, confirmDialogEl, openCreateModal, openEditModal, counts,
+    setCronFormState, cronFormSubmitRef, confirmDialog, confirmDialogEl, openCreateModal, openEditModal, counts,
     loadHistory, toggleHistory, handleRunNow, handleToggle, handleDelete, handleSaved,
     handleTemplateClick, visibleJobs, filterPills, filterFade,
   } = useScheduledTasks(props);
+  const [dirtyNonce, setDirtyNonce] = useState<number | null>(null);
+  const modalDirty = modalState.open && dirtyNonce === modalState.nonce;
+
+  const guardCloseModal = useUnsavedChangesGuard(
+    modalDirty && !cronFormState.busy,
+    confirmDialog,
+    {
+      title: "放弃未保存的定时任务修改？",
+      body: "当前定时任务表单尚未保存，关闭后将丢失本次修改。",
+      confirmText: "放弃并关闭",
+      cancelText: "继续编辑",
+    },
+  );
+
+  const requestCloseModal = useCallback(() => {
+    if (cronFormState.busy) return;
+    void guardCloseModal(() => {
+      setDirtyNonce(null);
+      setModalState((cur) => ({ open: false, nonce: cur.nonce }));
+    });
+  }, [cronFormState.busy, guardCloseModal, setModalState]);
   return (
     <div
       data-testid="scheduled-tasks-tab"
@@ -244,214 +267,24 @@ export function ScheduledTasksTab(props: ScheduledTasksTabProps) {
               data-testid="scheduled-job-grid"
               className="grid grid-cols-1 gap-3.5 lg:grid-cols-2"
             >
-              {visibleJobs.map((job) => {
-                const status = jobStatus(job);
-                const meta = SCHEDULED_STATUS_LABEL[status];
-                const title = jobTitle(job);
-                const name = shortTitle(title);
-                const human = job.schedule ? cronHuman(job.schedule) : "";
-                const busy = pendingIds.includes(job.id);
-                const runningNow = runningIds.includes(job.id);
-                const historyOpen = openHistoryIds.includes(job.id);
-                const historyState: CronRunHistoryState = historyByJob[job.id] ?? {
-                  loading: false,
-                  error: null,
-                  runs: null,
-                };
-                const latestRunMeta = job.lastRunStatus
-                  ? CRON_RUN_STATUS_META[job.lastRunStatus]
-                  : null;
-
-                return (
-                  <li
-                    key={job.id}
-                    data-scheduled-card={job.id}
-                    className="oc-surface-card oc-surface-card-hover flex flex-col justify-between gap-3.5 rounded-xl p-4"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 flex-1 items-start gap-3">
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "oc-icon-badge mt-0.5 size-9 shrink-0 rounded-lg",
-                            status === "active"
-                              ? "oc-icon-badge-accent"
-                              : status === "done"
-                                ? "oc-icon-badge-success"
-                                : "",
-                          )}
-                        >
-                          {status === "done" ? (
-                            <CalendarCheck size={16} strokeWidth={1.75} />
-                          ) : (
-                            <Clock size={16} strokeWidth={1.75} />
-                          )}
-                        </span>
-
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span
-                              className={cn(
-                                "truncate text-section font-semibold tracking-tight",
-                                status === "active" ? "text-fg" : "text-muted",
-                              )}
-                            >
-                              {title}
-                            </span>
-                            <span
-                              data-scheduled-status={status}
-                              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted"
-                            >
-                              <StatusDot tone={meta.tone} />
-                              <span>{meta.label}</span>
-                            </span>
-                          </div>
-
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-body tabular-nums">
-                            {human && (
-                              <Badge tone="neutral" size="sm">
-                                {human}
-                              </Badge>
-                            )}
-                            {status === "active" && (
-                              <span className="text-meta">
-                                <NextRunMeta nextRunAt={job.nextRunAt} />
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 items-center">
-                        {status === "done" ? (
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => openEditModal(job, { mode: "once", at: "" })}
-                            className="gap-1.5 [@media(hover:none)]:min-h-11"
-                          >
-                            <RotateCcw size={13} strokeWidth={1.75} aria-hidden="true" />
-                            再跑一次
-                          </Button>
-                        ) : (
-                          <Switch
-                            checked={status === "active"}
-                            disabled={busy}
-                            onCheckedChange={() => void handleToggle(job)}
-                            aria-label={`启用「${name}」`}
-                          />
-                        )}
-                      </div>
-                    </div>
-
-                    {job.label && job.prompt && job.prompt !== job.label && (
-                      <p className="line-clamp-2 text-meta leading-relaxed text-muted">
-                        {job.prompt}
-                      </p>
-                    )}
-
-                    <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-faint">
-                        {job.deliver && (
-                          <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
-                            {deliverLabel(job.deliver)}
-                          </span>
-                        )}
-                        {job.oneshot && status !== "done" && (
-                          <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
-                            一次性
-                          </span>
-                        )}
-                        <span className="tabular-nums">
-                          {job.lastRunAt ? (
-                            <>
-                              上次 <TimeAgo value={job.lastRunAt} />
-                            </>
-                          ) : (
-                            "尚未执行过"
-                          )}
-                        </span>
-                        {latestRunMeta && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
-                            <StatusDot tone={latestRunMeta.tone} />
-                            <span>{latestRunMeta.shortLabel}</span>
-                            {job.lastRunDurationMs != null && (
-                              <span className="tabular-nums text-faint">
-                                {formatCronDuration(job.lastRunDurationMs)}
-                              </span>
-                            )}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 flex-wrap items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          loading={runningNow}
-                          disabled={busy || runningNow}
-                          aria-label={`立即试跑「${name}」`}
-                          data-testid={`scheduled-run-now-${job.id}`}
-                          data-scheduled-run-now={job.id}
-                          onClick={() => void handleRunNow(job)}
-                          className="h-7 gap-1 rounded-lg px-2 text-caption [@media(hover:none)]:min-h-11"
-                        >
-                          {!runningNow && <Play size={11} strokeWidth={1.75} aria-hidden="true" />}
-                          {runningNow ? "试跑中…" : "立即试跑"}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          aria-expanded={historyOpen}
-                          aria-label={`查看「${name}」执行记录`}
-                          data-testid={`scheduled-history-toggle-${job.id}`}
-                          data-scheduled-history-toggle={job.id}
-                          onClick={() => toggleHistory(job.id)}
-                          className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
-                        >
-                          <History size={12} strokeWidth={1.75} aria-hidden="true" />
-                          执行记录
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={busy}
-                          aria-label={`编辑「${name}」`}
-                          onClick={() => openEditModal(job)}
-                          className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
-                        >
-                          <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
-                          编辑
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={busy}
-                          aria-label={`删除「${name}」`}
-                          onClick={() => void handleDelete(job)}
-                          className="h-7 gap-1 rounded-lg px-2 text-caption text-faint hover:bg-danger-soft hover:text-danger [@media(hover:none)]:min-h-11"
-                        >
-                          <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
-                          删除
-                        </Button>
-                      </div>
-                    </div>
-                    {historyOpen && (
-                      <CronRunHistoryPanel
-                        jobId={job.id}
-                        state={historyState}
-                        testId={`scheduled-history-${job.id}`}
-                        onRefresh={() => void loadHistory(job.id)}
-                      />
-                    )}
-                  </li>
-                );
-              })}
+              {visibleJobs.map((job) => (
+                <ScheduledJobCard
+                  key={job.id}
+                  job={job}
+                  busy={pendingIds.includes(job.id)}
+                  runningNow={runningIds.includes(job.id)}
+                  historyOpen={openHistoryIds.includes(job.id)}
+                  historyState={
+                    historyByJob[job.id] ?? { loading: false, error: null, runs: null }
+                  }
+                  onEdit={openEditModal}
+                  onToggle={handleToggle}
+                  onRunNow={handleRunNow}
+                  onToggleHistory={toggleHistory}
+                  onLoadHistory={loadHistory}
+                  onDelete={handleDelete}
+                />
+              ))}
             </ul>
 
             <QuickTemplateStrip compact onSelect={handleTemplateClick} />
@@ -464,7 +297,7 @@ export function ScheduledTasksTab(props: ScheduledTasksTabProps) {
         <Modal
           open={modalState.open}
           onOpenChange={(next) => {
-            if (!next) setModalState((cur) => ({ open: false, nonce: cur.nonce }));
+            if (!next) requestCloseModal();
           }}
           title={modalState.job ? "编辑定时任务" : "新建定时任务"}
           description="设置执行时间、要做的事情与通知方式，到点后由专家自动完成。"
@@ -492,7 +325,7 @@ export function ScheduledTasksTab(props: ScheduledTasksTabProps) {
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
+                onClick={requestCloseModal}
                 disabled={cronFormState.busy}
                 className="sm:ml-auto"
               >
@@ -511,26 +344,261 @@ export function ScheduledTasksTab(props: ScheduledTasksTabProps) {
             </div>
           }
         >
-          <CronForm
-            key={`${modalState.job?.id ?? "new"}-${modalState.nonce}`}
-            auth={auth}
-            job={modalState.job}
-            seed={modalState.seed}
-            deliverSelect={deliverSelect}
-            projects={projects}
-            defaultBoardProjectId={defaultBoardProjectId}
-            simplified
-            hideActions
-            onSubmitStateChange={setCronFormState}
-            submitRef={cronFormSubmitRef}
-            onCancel={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
-            onSaved={(saved) => handleSaved(saved, Boolean(modalState.job))}
-            onDelete={modalState.job ? () => void handleDelete(modalState.job!) : undefined}
-            deleteDisabled={modalState.job ? pendingIds.includes(modalState.job.id) : false}
-          />
+          <div
+            onInputCapture={() => setDirtyNonce(modalState.nonce)}
+            onChangeCapture={() => setDirtyNonce(modalState.nonce)}
+          >
+            <CronForm
+              key={`${modalState.job?.id ?? "new"}-${modalState.nonce}`}
+              auth={auth}
+              job={modalState.job}
+              seed={modalState.seed}
+              deliverSelect={deliverSelect}
+              projects={projects}
+              defaultBoardProjectId={defaultBoardProjectId}
+              simplified
+              hideActions
+              onSubmitStateChange={setCronFormState}
+              submitRef={cronFormSubmitRef}
+              onCancel={requestCloseModal}
+              onSaved={(saved) => {
+                setDirtyNonce(null);
+                handleSaved(saved, Boolean(modalState.job));
+              }}
+              onDelete={modalState.job ? () => void handleDelete(modalState.job!) : undefined}
+              deleteDisabled={modalState.job ? pendingIds.includes(modalState.job.id) : false}
+            />
+          </div>
         </Modal>
       )}
     </div>
+  );
+}
+
+type ScheduledJobItem = ReturnType<typeof useScheduledTasks>["visibleJobs"][number];
+
+function ScheduledJobCardMeta({ job, status }: { job: ScheduledJobItem; status: JobStatus }) {
+  const latestRunMeta = job.lastRunStatus ? CRON_RUN_STATUS_META[job.lastRunStatus] : null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-faint">
+      {job.deliver && (
+        <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+          {deliverLabel(job.deliver)}
+        </span>
+      )}
+      {job.oneshot && status !== "done" && (
+        <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+          一次性
+        </span>
+      )}
+      <span className="tabular-nums">
+        {job.lastRunAt ? (
+          <>
+            上次 <TimeAgo value={job.lastRunAt} />
+          </>
+        ) : (
+          "尚未执行过"
+        )}
+      </span>
+      {latestRunMeta && (
+        <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+          <StatusDot tone={latestRunMeta.tone} />
+          <span>{latestRunMeta.shortLabel}</span>
+          {job.lastRunDurationMs != null && (
+            <span className="tabular-nums text-faint">
+              {formatCronDuration(job.lastRunDurationMs)}
+            </span>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ScheduledJobCardFooter({
+  job, status, name, busy, runningNow, historyOpen, onRunNow, onToggleHistory, onEdit, onDelete,
+}: {
+  job: ScheduledJobItem; status: JobStatus; name: string; busy: boolean; runningNow: boolean;
+  historyOpen: boolean; onRunNow: (job: ScheduledJobItem) => void;
+  onToggleHistory: (jobId: string) => void;
+  onEdit: ReturnType<typeof useScheduledTasks>["openEditModal"];
+  onDelete: (job: ScheduledJobItem) => void;
+}) {
+  return (
+    <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+      <ScheduledJobCardMeta job={job} status={status} />
+      <div className="flex shrink-0 flex-wrap items-center gap-1">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          loading={runningNow}
+          disabled={busy || runningNow}
+          aria-label={`立即试跑「${name}」`}
+          data-testid={`scheduled-run-now-${job.id}`}
+          data-scheduled-run-now={job.id}
+          onClick={() => onRunNow(job)}
+          className="h-7 gap-1 rounded-lg px-2 text-caption [@media(hover:none)]:min-h-11"
+        >
+          {!runningNow && <Play size={11} strokeWidth={1.75} aria-hidden="true" />}
+          {runningNow ? "试跑中…" : "立即试跑"}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-expanded={historyOpen}
+          aria-label={`查看「${name}」执行记录`}
+          data-testid={`scheduled-history-toggle-${job.id}`}
+          data-scheduled-history-toggle={job.id}
+          onClick={() => onToggleHistory(job.id)}
+          className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+        >
+          <History size={12} strokeWidth={1.75} aria-hidden="true" />
+          执行记录
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          aria-label={`编辑「${name}」`}
+          onClick={() => onEdit(job)}
+          className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+        >
+          <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
+          编辑
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          aria-label={`删除「${name}」`}
+          onClick={() => onDelete(job)}
+          className="h-7 gap-1 rounded-lg px-2 text-caption text-faint hover:bg-danger-soft hover:text-danger [@media(hover:none)]:min-h-11"
+        >
+          <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
+          删除
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ScheduledJobCardHeader({
+  job, status, title, name, busy, onEdit, onToggle,
+}: {
+  job: ScheduledJobItem; status: JobStatus; title: string; name: string; busy: boolean;
+  onEdit: ReturnType<typeof useScheduledTasks>["openEditModal"];
+  onToggle: (job: ScheduledJobItem) => void;
+}) {
+  const meta = SCHEDULED_STATUS_LABEL[status];
+  const human = job.schedule ? cronHuman(job.schedule) : "";
+  const iconBadgeClass =
+    status === "active" ? "oc-icon-badge-accent" : status === "done" ? "oc-icon-badge-success" : "";
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="flex min-w-0 flex-1 items-start gap-3">
+        <span aria-hidden="true" className={cn("oc-icon-badge mt-0.5 size-9 shrink-0 rounded-lg", iconBadgeClass)}>
+          {status === "done" ? <CalendarCheck size={16} strokeWidth={1.75} /> : <Clock size={16} strokeWidth={1.75} />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className={cn("truncate text-section font-semibold tracking-tight", status === "active" ? "text-fg" : "text-muted")}>
+              {title}
+            </span>
+            <span
+              data-scheduled-status={status}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted"
+            >
+              <StatusDot tone={meta.tone} />
+              <span>{meta.label}</span>
+            </span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-body tabular-nums">
+            {human && <Badge tone="neutral" size="sm">{human}</Badge>}
+            {status === "active" && <span className="text-meta"><NextRunMeta nextRunAt={job.nextRunAt} /></span>}
+          </div>
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center">
+        {status === "done" ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => onEdit(job, { mode: "once", at: "" })}
+            className="gap-1.5 [@media(hover:none)]:min-h-11"
+          >
+            <RotateCcw size={13} strokeWidth={1.75} aria-hidden="true" />
+            再跑一次
+          </Button>
+        ) : (
+          <Switch
+            checked={status === "active"}
+            disabled={busy}
+            onCheckedChange={() => void onToggle(job)}
+            aria-label={`启用「${name}」`}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ScheduledJobCard({
+  job, busy, runningNow, historyOpen, historyState, onEdit, onToggle,
+  onRunNow, onToggleHistory, onLoadHistory, onDelete,
+}: {
+  job: ScheduledJobItem; busy: boolean; runningNow: boolean; historyOpen: boolean;
+  historyState: CronRunHistoryState;
+  onEdit: ReturnType<typeof useScheduledTasks>["openEditModal"];
+  onToggle: (job: ScheduledJobItem) => void; onRunNow: (job: ScheduledJobItem) => void;
+  onToggleHistory: (jobId: string) => void; onLoadHistory: (jobId: string) => void;
+  onDelete: (job: ScheduledJobItem) => void;
+}) {
+  const status = jobStatus(job);
+  const title = jobTitle(job);
+  const name = shortTitle(title);
+  return (
+    <li
+      data-scheduled-card={job.id}
+      className="oc-surface-card oc-surface-card-hover flex flex-col justify-between gap-3.5 rounded-xl p-4"
+    >
+      <ScheduledJobCardHeader
+        job={job}
+        status={status}
+        title={title}
+        name={name}
+        busy={busy}
+        onEdit={onEdit}
+        onToggle={onToggle}
+      />
+      {job.label && job.prompt && job.prompt !== job.label && (
+        <p className="line-clamp-2 text-meta leading-relaxed text-muted">{job.prompt}</p>
+      )}
+      <ScheduledJobCardFooter
+        job={job}
+        status={status}
+        name={name}
+        busy={busy}
+        runningNow={runningNow}
+        historyOpen={historyOpen}
+        onRunNow={(j) => void onRunNow(j)}
+        onToggleHistory={onToggleHistory}
+        onEdit={onEdit}
+        onDelete={(j) => void onDelete(j)}
+      />
+      {historyOpen && (
+        <CronRunHistoryPanel
+          jobId={job.id}
+          state={historyState}
+          testId={`scheduled-history-${job.id}`}
+          onRefresh={() => void onLoadHistory(job.id)}
+        />
+      )}
+    </li>
   );
 }
 

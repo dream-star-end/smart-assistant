@@ -1,8 +1,8 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Download, Search, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
 import type { Cell, TableSpec } from "./schema";
-import { Frame, Inline, useCopiedFlag } from "./shell";
+import { Frame, Inline, useClipboardCopy } from "./shell";
 import { formatNumber, specToMarkdown, tableToCsv, tableToTsv } from "./toMarkdown";
 
 /** 单元格的排序键:数字直接比;「1,200」「35%」「¥80」这类数字字符串按数值比;其余按文字。 */
@@ -79,12 +79,56 @@ export function compareCells(a: Cell, b: Cell): number {
   return ka.s.localeCompare(kb.s, "zh-CN", { numeric: true });
 }
 
+function TableToolbarActions({
+  canMediumSearch,
+  mediumSearchOpen,
+  copiedTsv,
+  csvButton,
+  onToggleSearch,
+  onCopyTsv,
+}: {
+  canMediumSearch: boolean;
+  mediumSearchOpen: boolean;
+  copiedTsv: boolean;
+  csvButton: ReactNode;
+  onToggleSearch: () => void;
+  onCopyTsv: () => void;
+}) {
+  return (
+    <>
+      {canMediumSearch && (
+        <button
+          type="button"
+          className="oc-iui-icon-btn"
+          aria-label={mediumSearchOpen ? "收起筛选" : "展开筛选"}
+          aria-expanded={mediumSearchOpen}
+          title={mediumSearchOpen ? "收起筛选" : "筛选表格行"}
+          onClick={onToggleSearch}
+        >
+          <Search size={14} aria-hidden />
+        </button>
+      )}
+      <button
+        type="button"
+        className="oc-iui-text-btn"
+        aria-label={copiedTsv ? "已复制表格" : "复制表格(TSV)"}
+        title={copiedTsv ? "已复制表格" : "复制表格(TSV，可直接粘贴到 Excel)"}
+        onClick={onCopyTsv}
+      >
+        {copiedTsv ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+        {copiedTsv ? "已复制" : "复制表格"}
+      </button>
+      {csvButton}
+    </>
+  );
+}
+
 export function TableBlock({ spec, notes, streaming, nested }: { spec: TableSpec; notes: string[]; streaming: boolean; nested?: boolean }) {
   const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
   const [query, setQuery] = useState("");
   const [mediumSearchOpen, setMediumSearchOpen] = useState(false);
   const [scrolledX, setScrolledX] = useState(false);
-  const [copiedTsv, flashTsv] = useCopiedFlag();
+  const { copied: copiedTsv, copy: copyTsv } = useClipboardCopy();
   const width = spec.columns.length;
   const long = spec.rows.length > LONG_TABLE_ROWS;
   const canMediumSearch = !long && spec.rows.length >= 5;
@@ -146,42 +190,19 @@ export function TableBlock({ spec, notes, streaming, nested }: { spec: TableSpec
       footerActions={compactCsv ? csvButton : undefined}
       actions={
         showTools ? (
-          <>
-            {canMediumSearch && (
-              <button
-                type="button"
-                className="oc-iui-icon-btn"
-                aria-label={mediumSearchOpen ? "收起筛选" : "展开筛选"}
-                aria-expanded={mediumSearchOpen}
-                title={mediumSearchOpen ? "收起筛选" : "筛选表格行"}
-                onClick={() => {
-                  setMediumSearchOpen((v) => {
-                    if (v) setQuery("");
-                    return !v;
-                  });
-                }}
-              >
-                <Search size={14} aria-hidden />
-              </button>
-            )}
-            <button
-              type="button"
-              className="oc-iui-icon-btn"
-              aria-label={copiedTsv ? "已复制表格" : "复制表格(TSV)"}
-              title={copiedTsv ? "已复制表格" : "复制表格(TSV，可直接粘贴到 Excel)"}
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(tableToTsv(spec, rows.map((x) => x.r)));
-                  flashTsv();
-                } catch {
-                  /* 剪贴板不可用 */
-                }
-              }}
-            >
-              {copiedTsv ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
-            </button>
-            {csvButton}
-          </>
+          <TableToolbarActions
+            canMediumSearch={canMediumSearch}
+            mediumSearchOpen={mediumSearchOpen}
+            copiedTsv={copiedTsv}
+            csvButton={csvButton}
+            onToggleSearch={() => {
+              setMediumSearchOpen((v) => {
+                if (v) setQuery("");
+                return !v;
+              });
+            }}
+            onCopyTsv={() => void copyTsv(tableToTsv(spec, rows.map((x) => x.r)))}
+          />
         ) : undefined
       }
     >

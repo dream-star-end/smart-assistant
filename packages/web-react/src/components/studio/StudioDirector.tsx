@@ -564,7 +564,7 @@ function DirectorPanel({
       <div className="sd-line sd-head">
         <AtelierIcon name="sparkles" size={23} className="sd-mark" />
         <div className="sd-identity">
-          <strong>导演 Agent</strong>
+          <strong>导演助手</strong>
           <button type="button" className="sd-model" title="查看导演模型与项目设置"
             disabled={!props.onBrief || props.briefOpen} onClick={props.onBrief}>
             {modelName}{options && !director ? ' · 暂不可用' : ''}

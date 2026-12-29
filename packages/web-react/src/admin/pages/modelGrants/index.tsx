@@ -1,6 +1,6 @@
 import { CheckCircle2, Inbox, Lock, Search, ShieldCheck, Users } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Badge, Button, EmptyState, Input, Spinner, useToast } from "../../../components/ui";
+import { Badge, Button, EmptyState, Input, Spinner, useConfirm, useToast } from "../../../components/ui";
 import { type Column, DataTable, FilterBar, PageHeader, StatCard, StatCardRow } from "../../components";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminRoute } from "../../router";
@@ -21,9 +21,48 @@ const VISIBILITY_LABELS: Record<string, string> = {
   public: "公开",
 };
 
+function UserCandidatesSection({
+  candidates,
+  onSelect,
+}: {
+  candidates: UserCandidate[];
+  onSelect: (uid: string, email: string) => void;
+}) {
+  return (
+    <section
+      aria-label="匹配用户候选列表"
+      className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-4"
+    >
+      <div className="flex items-center gap-2 text-section font-semibold text-fg">
+        <Users size={15} className="text-accent" />
+        <span>找到 {candidates.length} 名匹配用户，请点击选择目标用户</span>
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {candidates.map((u) => (
+          <button
+            key={u.id}
+            type="button"
+            onClick={() => onSelect(String(u.id), u.email || "")}
+            className="oc-surface-recessed oc-btn-tactile flex items-center justify-between gap-3 rounded-lg px-3.5 py-2.5 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          >
+            <div className="min-w-0">
+              <div className="truncate text-body font-medium text-fg">{u.email || "未填写邮箱"}</div>
+              <div className="font-mono text-caption text-faint">UID {u.id}</div>
+            </div>
+            <Badge tone="accent" size="sm">
+              选择
+            </Badge>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export default function ModelGrantsPage() {
   const meta = getAdminPage("modelGrants");
   const toast = useToast();
+  const [confirm, confirmEl] = useConfirm();
   const { params } = useAdminRoute();
 
   const [query, setQuery] = useState("");
@@ -130,6 +169,15 @@ export default function ModelGrantsPage() {
 
   const toggleGrant = async (modelId: string, grant: boolean) => {
     if (!selected) return;
+    if (!grant) {
+      const ok = await confirm({
+        title: `撤销模型授权 ${modelId}？`,
+        body: `撤销后，用户 ${selected.email || `UID ${selected.uid}`} 将立即无法继续使用受限模型 ${modelId}，可能影响其正在进行的选模与对话。`,
+        danger: true,
+        confirmText: "确认撤销",
+      });
+      if (!ok) return;
+    }
     setTogglingModel(modelId);
     try {
       if (grant) {
@@ -201,6 +249,7 @@ export default function ModelGrantsPage() {
 
   return (
     <div className="flex flex-col gap-5">
+      {confirmEl}
       <PageHeader icon={ShieldCheck} title={meta.title} desc={meta.desc} />
 
       <FilterBar
@@ -239,33 +288,10 @@ export default function ModelGrantsPage() {
       </FilterBar>
 
       {candidates.length > 1 && (
-        <section
-          aria-label="匹配用户候选列表"
-          className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-4"
-        >
-          <div className="flex items-center gap-2 text-section font-semibold text-fg">
-            <Users size={15} className="text-accent" />
-            <span>找到 {candidates.length} 名匹配用户，请点击选择目标用户</span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {candidates.map((u) => (
-              <button
-                key={u.id}
-                type="button"
-                onClick={() => void selectUser(String(u.id), u.email || "")}
-                className="oc-surface-recessed oc-btn-tactile flex items-center justify-between gap-3 rounded-lg px-3.5 py-2.5 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-              >
-                <div className="min-w-0">
-                  <div className="truncate text-body font-medium text-fg">{u.email || "未填写邮箱"}</div>
-                  <div className="font-mono text-caption text-faint">UID {u.id}</div>
-                </div>
-                <Badge tone="accent" size="sm">
-                  选择
-                </Badge>
-              </button>
-            ))}
-          </div>
-        </section>
+        <UserCandidatesSection
+          candidates={candidates}
+          onSelect={(uid, email) => void selectUser(uid, email)}
+        />
       )}
 
       {selected && !loadingGrants && !error && (

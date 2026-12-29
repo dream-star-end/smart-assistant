@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { DataTable, type Column } from "../components/DataTable";
 import { FilterBar, SearchInput, SelectFilter } from "../components/FilterBar";
 import { NativeSelectAdapter } from "../components/NativeSelectAdapter";
+import { LevelBadge } from "../components/misc";
 import { PageHeader } from "../components/PageHeader";
 import { StatCard } from "../components/StatCard";
 import { Pagination } from "../../components/ui/Pagination";
@@ -179,5 +180,23 @@ describe("FilterBar / SearchInput / SelectFilter / Pagination / NativeSelectAdap
     fireEvent.click(screen.getByRole("option", { name: "渠道 A" }));
     expect(trigger).toHaveTextContent("渠道 A");
     expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  test("LevelBadge 默认自动中文化常见级别并允许自定义 label 覆盖", () => {
+    render(
+      <div>
+        <LevelBadge level="critical" />
+        <LevelBadge level="warning" />
+        <LevelBadge level="error" />
+        <LevelBadge level="info" />
+        <LevelBadge level="high" />
+        <LevelBadge level="medium" />
+        <LevelBadge level="low" />
+        <LevelBadge level="critical" label="紧急覆盖" />
+      </div>,
+    );
+    for (const txt of ["严重", "警告", "错误", "提示", "高", "中", "低", "紧急覆盖"]) {
+      expect(screen.getByText(txt)).toBeInTheDocument();
+    }
   });
 });

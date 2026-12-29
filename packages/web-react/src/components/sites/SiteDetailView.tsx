@@ -581,7 +581,7 @@ export function SiteDetailView({
                     disabled={!detailReady}
                     onClick={() => setLiveEditOpen(true)}
                     data-testid="site-detail-hero-live-edit"
-                    className="w-full sm:hidden"
+                    className="w-full sm:w-auto"
                   >
                     <MousePointerClick size={14} aria-hidden="true" />
                     点选修改

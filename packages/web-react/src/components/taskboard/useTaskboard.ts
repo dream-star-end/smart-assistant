@@ -12,6 +12,7 @@ import {
   type TicketListQuery,
   type TicketMoveInput,
   type TicketMoveResult,
+  type TicketRun,
   type TicketType,
   boardErrorCode,
   boardErrorDetail,
@@ -66,6 +67,215 @@ function optimisticStatus(action: TicketAction): Ticket['status'] | undefined {
   }
 }
 
+function actionSuccessToast(ticket: Ticket, action: TicketAction, next: Ticket): string {
+  switch (action.kind) {
+    case 'approve':
+      if (next.status === 'done') return '已确认通过，任务已完成'
+      if (ticket.status === 'waiting_human') return '已确认通过，已进入下一阶段执行'
+      return '已加入排队，等待专家接手'
+    case 'ready':
+      if (ticket.status === 'blocked') return '已恢复任务，重新加入排队中'
+      if (ticket.status === 'done' || ticket.status === 'canceled') return '已重新打开，已加入排队中'
+      return '已移至排队中'
+    case 'reject':
+      return '已打回并发送意见，任务将重新推进'
+    case 'block':
+      return '已暂缓任务，可随时恢复执行'
+    case 'done':
+      return '已标记任务完成'
+    case 'cancel':
+      return '已取消任务，已归入已取消区'
+  }
+}
+
+function isExecutionActive(exec: TicketRun | null | undefined): boolean {
+  return (
+    exec != null &&
+    (exec.status === 'running' || exec.status === 'queued' || exec.settling === true)
+  )
+}
+
+function patchTicketInBoard(
+  cur: BoardSnapshot | null,
+  id: string,
+  patch: Partial<Ticket>,
+): BoardSnapshot | null {
+  if (!cur) return cur
+  const mapCol = (tickets: Ticket[]) => tickets.map((t) => (t.id === id ? { ...t, ...patch } : t))
+  return {
+    ...cur,
+    columns: cur.columns.map((c) => ({ ...c, tickets: mapCol(c.tickets) })),
+    inbox: mapCol(cur.inbox),
+    backlog: { tickets: mapCol(cur.backlog?.tickets ?? []) },
+  }
+}
+
+function replaceTicketInBoard(cur: BoardSnapshot | null, fresh: Ticket): BoardSnapshot | null {
+  if (!cur) return cur
+  const swap = (list: Ticket[]) => list.map((t) => (t.id === fresh.id ? fresh : t))
+  const without = (list: Ticket[]) => list.filter((t) => t.id !== fresh.id)
+  const has = (list: Ticket[]) => list.some((t) => t.id === fresh.id)
+  const backlogList = cur.backlog?.tickets ?? []
+  return {
+    ...cur,
+    columns: cur.columns.map((c) => ({
+      ...c,
+      tickets:
+        fresh.status !== 'backlog' && c.stage.id === fresh.stageId
+          ? has(swap(c.tickets))
+            ? swap(c.tickets)
+            : [...without(c.tickets), fresh]
+          : without(c.tickets),
+    })),
+    inbox:
+      fresh.status === 'waiting_human'
+        ? has(swap(cur.inbox))
+          ? swap(cur.inbox)
+          : [...without(cur.inbox), fresh]
+        : without(cur.inbox),
+    backlog: {
+      tickets:
+        fresh.status === 'backlog'
+          ? has(swap(backlogList))
+            ? swap(backlogList)
+            : [fresh, ...without(backlogList)]
+          : without(backlogList),
+    },
+  }
+}
+
+function normalizeBoardSnap(snap: BoardSnapshot): BoardSnapshot {
+  const columns = Array.isArray(snap.columns)
+    ? snap.columns
+        .filter((col): col is NonNullable<typeof col> => !!col && !!col.stage)
+        .map((col) => ({
+          ...col,
+          tickets: Array.isArray(col.tickets) ? col.tickets : [],
+        }))
+    : []
+  return {
+    ...snap,
+    columns,
+    inbox: Array.isArray(snap.inbox) ? snap.inbox : [],
+    backlog: { tickets: Array.isArray(snap.backlog?.tickets) ? snap.backlog.tickets : [] },
+  }
+}
+
+async function fetchTicketWindowPages(
+  a: NonNullable<AuthSession>,
+  query: TicketListQuery,
+  loadedCount: number,
+) {
+  const wanted = Math.max(LIST_PAGE_SIZE, loadedCount)
+  const items: Ticket[] = []
+  const seen = new Set<string>()
+  let offset = 0
+  let total = 0
+  do {
+    const page = await taskboardApi.listTickets(a, {
+      ...query,
+      offset,
+      limit: Math.min(LIST_PAGE_SIZE, wanted - offset),
+    })
+    total = page.total
+    for (const item of page.items) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id)
+        items.push(item)
+      }
+    }
+    offset += page.items.length
+    if (page.items.length === 0) break
+  } while (offset < wanted && offset < total)
+  return { items, total }
+}
+
+async function dispatchTicketAction(
+  a: NonNullable<AuthSession>,
+  ticket: Ticket,
+  action: TicketAction,
+): Promise<{ ticket: Ticket }> {
+  switch (action.kind) {
+    case 'ready':
+      return taskboardApi.ready(a, ticket.id, ticket.version)
+    case 'approve':
+      return taskboardApi.approve(a, ticket.id, ticket.version, action.close)
+    case 'reject':
+      return taskboardApi.reject(a, ticket.id, ticket.version, action.reason, action.targetStageId)
+    case 'block':
+      return taskboardApi.block(a, ticket.id, ticket.version, action.reason)
+    case 'done':
+      return taskboardApi.done(a, ticket.id, ticket.version)
+    case 'cancel':
+      return taskboardApi.cancel(a, ticket.id, ticket.version, action.reason)
+  }
+}
+
+function stoppingRequestedToast(target: RunningStopTarget): string {
+  switch (target.kind) {
+    case 'stop_only':
+      return '已请求停止执行，正在保留输出并收尾'
+    case 'ready':
+      return '已请求停止执行，收尾完成后将自动移回排队中'
+    case 'block':
+      return '已请求停止执行，收尾完成后将自动暂缓任务'
+    case 'done':
+      return '已请求停止执行，收尾完成后将自动标记完成'
+    case 'cancel':
+      return '已请求停止执行，收尾完成后将自动取消任务'
+  }
+}
+
+async function applyStopTargetTransition(
+  a: NonNullable<AuthSession>,
+  current: Ticket,
+  target: RunningStopTarget,
+  autoCompleted: boolean,
+  replaceTicket: (fresh: Ticket) => void,
+  toast: (message: string, tone: 'success' | 'error') => void,
+): Promise<boolean> {
+  if (target.kind === 'stop_only') {
+    toast(autoCompleted ? '本次执行已停止' : '本次执行已结束', 'success')
+    return true
+  }
+  if (target.kind === 'ready') {
+    if (current.status !== 'ready') {
+      const out = await taskboardApi.ready(a, current.id, current.version)
+      replaceTicket(out.ticket)
+    }
+    toast(autoCompleted ? '停止完成，已自动移回排队中' : '已移回排队中', 'success')
+    return true
+  }
+  if (target.kind === 'done') {
+    if (current.status !== 'done') {
+      const out = await taskboardApi.done(a, current.id, current.version)
+      replaceTicket(out.ticket)
+    }
+    toast(autoCompleted ? '停止完成，已自动标记完成' : '已标记任务完成', 'success')
+    return true
+  }
+  if (target.kind === 'cancel') {
+    if (current.status !== 'canceled') {
+      const out = await taskboardApi.cancel(a, current.id, current.version, target.reason)
+      replaceTicket(out.ticket)
+    }
+    toast(autoCompleted ? '停止完成，已自动取消任务' : '已取消任务', 'success')
+    return true
+  }
+  if (target.kind === 'block') {
+    if (current.status !== 'blocked') {
+      const out = await taskboardApi.block(a, current.id, current.version, target.reason)
+      replaceTicket(out.ticket)
+    }
+    toast(autoCompleted ? '停止完成，已自动暂缓任务' : '已暂缓任务', 'success')
+    return true
+  }
+  return true
+}
+
+const STOPPING_POLL_MS = 2_500
+const STOPPING_TIMEOUT_MS = 90_000 // limit-registered: web.taskboard.stopping_timeout_ms
+
 export function useTaskboard(
   auth: AuthSession | null,
   enabled: boolean,
@@ -91,9 +301,15 @@ export function useTaskboard(
   const [backlogTotal, setBacklogTotal] = useState(0)
   const [backlogLoadingMore, setBacklogLoadingMore] = useState(false)
   const [createBusy, setCreateBusy] = useState(false)
+  const [stoppingTargets, setStoppingTargets] = useState<Record<string, RunningStopTarget>>({})
+  const [latestRuns, setLatestRuns] = useState<Record<string, TicketRun>>({})
 
   const authRef = useRef(auth)
   authRef.current = auth
+  const stoppingTargetsRef = useRef(stoppingTargets)
+  stoppingTargetsRef.current = stoppingTargets
+  const stoppingStartedAtRef = useRef<Record<string, number>>({})
+  const completingStopIdsRef = useRef<Set<string>>(new Set())
   const listQueryRef = useRef(listQuery)
   listQueryRef.current = listQuery
   const projectIdRef = useRef(projectId)
@@ -185,22 +401,39 @@ export function useTaskboard(
     )
   }, [])
 
+  const recordLatestRun = useCallback((ticketId: string, run: TicketRun | null | undefined) => {
+    if (!run) return
+    setLatestRuns((cur) => {
+      const prev = cur[ticketId]
+      if (prev && prev.id === run.id && prev.status === run.status && prev.finishedAt === run.finishedAt) {
+        return cur
+      }
+      if (prev && prev.createdAt > run.createdAt) return cur
+      return { ...cur, [ticketId]: run }
+    })
+  }, [])
+
+  const clearStoppingTarget = useCallback((id: string) => {
+    delete stoppingStartedAtRef.current[id]
+    setStoppingTargets((cur) => {
+      if (!(id in cur)) return cur
+      const next = { ...cur }
+      delete next[id]
+      return next
+    })
+  }, [])
+
+  const setStoppingTarget = useCallback((id: string, target: RunningStopTarget) => {
+    stoppingStartedAtRef.current[id] = Date.now()
+    setStoppingTargets((cur) => ({ ...cur, [id]: target }))
+  }, [])
+
   const patchTicket = useCallback(
     (id: string, patch: Partial<Ticket>) => {
       commitTickets((cur) => cur?.map((t) => (t.id === id ? { ...t, ...patch } : t)) ?? cur)
       setBacklogTickets((cur) => cur.map((t) => (t.id === id ? { ...t, ...patch } : t)))
       setTerminalTickets((cur) => cur.map((t) => (t.id === id ? { ...t, ...patch } : t)))
-      commitBoard((cur) => {
-        if (!cur) return cur
-        const mapCol = (tickets: Ticket[]) =>
-          tickets.map((t) => (t.id === id ? { ...t, ...patch } : t))
-        return {
-          ...cur,
-          columns: cur.columns.map((c) => ({ ...c, tickets: mapCol(c.tickets) })),
-          inbox: mapCol(cur.inbox),
-          backlog: { tickets: mapCol(cur.backlog?.tickets ?? []) },
-        }
-      })
+      commitBoard((cur) => patchTicketInBoard(cur, id, patch))
     },
     [commitBoard, commitTickets],
   )
@@ -223,39 +456,7 @@ export function useTaskboard(
         const without = cur.filter((t) => t.id !== fresh.id)
         return fresh.status === 'done' || fresh.status === 'canceled' ? [fresh, ...without] : without
       })
-      commitBoard((cur) => {
-        if (!cur) return cur
-        const swap = (list: Ticket[]) => list.map((t) => (t.id === fresh.id ? fresh : t))
-        const without = (list: Ticket[]) => list.filter((t) => t.id !== fresh.id)
-        const has = (list: Ticket[]) => list.some((t) => t.id === fresh.id)
-        const backlogList = cur.backlog?.tickets ?? []
-        return {
-          ...cur,
-          columns: cur.columns.map((c) => ({
-            ...c,
-            tickets:
-              fresh.status !== 'backlog' && c.stage.id === fresh.stageId
-                ? has(swap(c.tickets))
-                  ? swap(c.tickets)
-                  : [...without(c.tickets), fresh]
-                : without(c.tickets),
-          })),
-          inbox:
-            fresh.status === 'waiting_human'
-              ? has(swap(cur.inbox))
-                ? swap(cur.inbox)
-                : [...without(cur.inbox), fresh]
-              : without(cur.inbox),
-          backlog: {
-            tickets:
-              fresh.status === 'backlog'
-                ? has(swap(backlogList))
-                  ? swap(backlogList)
-                  : [fresh, ...without(backlogList)]
-                : without(backlogList),
-          },
-        }
-      })
+      commitBoard((cur) => replaceTicketInBoard(cur, fresh))
     },
     [commitBoard, commitTickets],
   )
@@ -265,20 +466,7 @@ export function useTaskboard(
   }, [])
 
   const applyBoardSnap = useCallback((snap: BoardSnapshot) => {
-    const columns = Array.isArray(snap.columns)
-      ? snap.columns
-          .filter((col): col is NonNullable<typeof col> => !!col && !!col.stage)
-          .map((col) => ({
-            ...col,
-            tickets: Array.isArray(col.tickets) ? col.tickets : [],
-          }))
-      : []
-    setBoard({
-      ...snap,
-      columns,
-      inbox: Array.isArray(snap.inbox) ? snap.inbox : [],
-      backlog: { tickets: Array.isArray(snap.backlog?.tickets) ? snap.backlog.tickets : [] },
-    })
+    setBoard(normalizeBoardSnap(snap))
     if (!explicitType.current && snap.ticketType) {
       setTicketType(snap.ticketType)
       ticketTypeRef.current = snap.ticketType
@@ -328,27 +516,11 @@ export function useTaskboard(
 
   // HTTP and the database both cap pages at 200. Refresh the loaded window with
   // bounded real pages, not an oversized limit that an API fake might accept.
-  const fetchTicketWindow = useCallback(async (
-    a: NonNullable<AuthSession>, query: TicketListQuery, loadedCount: number,
-  ) => {
-    const wanted = Math.max(LIST_PAGE_SIZE, loadedCount)
-    const items: Ticket[] = []
-    const seen = new Set<string>()
-    let offset = 0
-    let total = 0
-    do {
-      const page = await taskboardApi.listTickets(a, {
-        ...query, offset, limit: Math.min(LIST_PAGE_SIZE, wanted - offset),
-      })
-      total = page.total
-      for (const item of page.items) {
-        if (!seen.has(item.id)) { seen.add(item.id); items.push(item) }
-      }
-      offset += page.items.length
-      if (page.items.length === 0) break
-    } while (offset < wanted && offset < total)
-    return { items, total }
-  }, [])
+  const fetchTicketWindow = useCallback(
+    (a: NonNullable<AuthSession>, query: TicketListQuery, loadedCount: number) =>
+      fetchTicketWindowPages(a, query, loadedCount),
+    [],
+  )
 
   // 执行者不阻塞首屏或对账，也不因用户恰好筛选了任务而丢失（T-01）。
   // 独立序号保证刷新后先前的慢响应不能覆盖新名单。
@@ -367,7 +539,9 @@ export function useTaskboard(
     }
   }, [])
 
-  const reconcile = useCallback(async () => {
+  const checkStoppingTargetsRef = useRef<() => Promise<void>>(async () => {})
+
+  const reconcile = useCallback(async (opts?: { skipStoppingCheck?: boolean }) => {
     const a = authRef.current
     if (!a) return
     const ticket = (epoch.current += 1)
@@ -377,6 +551,9 @@ export function useTaskboard(
       a.snapshot().epoch === authEpoch && (lockedProjectIdRef.current || projectIdRef.current) === scope
     const query = scopedQuery({ offset: 0 })
     void refreshAgents(a)
+    if (!opts?.skipStoppingCheck && Object.keys(stoppingTargetsRef.current).length > 0) {
+      void checkStoppingTargetsRef.current()
+    }
     try {
       const [freshProjects, freshList] = await Promise.all([
         taskboardApi.listProjects(a),
@@ -803,35 +980,9 @@ export function useTaskboard(
         })
       }
       try {
-        let out: { ticket: Ticket }
-        switch (action.kind) {
-          case 'ready':
-            out = await taskboardApi.ready(a, ticket.id, ticket.version)
-            break
-          case 'approve':
-            out = await taskboardApi.approve(a, ticket.id, ticket.version, action.close)
-            break
-          case 'reject':
-            out = await taskboardApi.reject(
-              a,
-              ticket.id,
-              ticket.version,
-              action.reason,
-              action.targetStageId,
-            )
-            break
-          case 'block':
-            out = await taskboardApi.block(a, ticket.id, ticket.version, action.reason)
-            break
-          case 'done':
-            out = await taskboardApi.done(a, ticket.id, ticket.version)
-            break
-          case 'cancel':
-            out = await taskboardApi.cancel(a, ticket.id, ticket.version, action.reason)
-            break
-        }
+        const out = await dispatchTicketAction(a, ticket, action)
         replaceTicket(out.ticket)
-        if (!opts?.silent) toast("已更新任务", "success")
+        if (!opts?.silent) toast(actionSuccessToast(ticket, action, out.ticket), 'success')
         if (!opts?.skipReconcile) void reconcile()
         return true
       } catch (e) {
@@ -916,6 +1067,7 @@ export function useTaskboard(
         try {
           const started = await taskboardApi.patrol(a, current.id, current.version)
           replaceTicket(started.ticket)
+          recordLatestRun(started.ticket.id, started.run)
           toast('已开始运行', 'success')
           void reconcile()
           return true
@@ -923,7 +1075,7 @@ export function useTaskboard(
           if (patrolErr instanceof AuthEpochStaleError) return false
           if (advancedToQueue) {
             toast('已加入排队，等待专家自动接手', 'success')
-            void reconcile()
+            void reconcile({ skipStoppingCheck: true })
             return true
           }
           if (isVersionConflict(patrolErr)) {
@@ -948,8 +1100,74 @@ export function useTaskboard(
         if (mounted.current) markPending(ticket.id, false)
       }
     },
-    [markPending, reconcile, replaceTicket, toast],
+    [markPending, reconcile, recordLatestRun, replaceTicket, toast],
   )
+
+  const executeStopTarget = useCallback(
+    (
+      a: NonNullable<AuthSession>,
+      current: Ticket,
+      target: RunningStopTarget,
+      autoCompleted: boolean,
+    ) => applyStopTargetTransition(a, current, target, autoCompleted, replaceTicket, toast),
+    [replaceTicket, toast],
+  )
+
+  const checkStoppingTargets = useCallback(async () => {
+    const a = authRef.current
+    if (!a) return
+    const entries = Object.entries(stoppingTargetsRef.current)
+    if (entries.length === 0) return
+    for (const [tid, target] of entries) {
+      if (completingStopIdsRef.current.has(tid)) continue
+      const startedAt = stoppingStartedAtRef.current[tid] ?? Date.now()
+      if (Date.now() - startedAt > STOPPING_TIMEOUT_MS) {
+        clearStoppingTarget(tid)
+        if (target.kind !== 'stop_only') {
+          toast('停止收尾耗时较长，请稍后手动完成目标操作', 'error')
+        }
+        continue
+      }
+      completingStopIdsRef.current.add(tid)
+      try {
+        const detail = await taskboardApi.getTicketDetail(a, tid)
+        if (!mounted.current || authRef.current !== a) return
+        recordLatestRun(tid, detail.execution)
+        replaceTicket(detail.ticket)
+        const stillRunning = isExecutionActive(detail.execution) || detail.ticket.status === 'running'
+        if (stillRunning) continue
+        clearStoppingTarget(tid)
+        try {
+          await executeStopTarget(a, detail.ticket, target, true)
+          void reconcile()
+        } catch (err) {
+          if (err instanceof AuthEpochStaleError) return
+          toast(
+            taskboardErrorMessage(err, '执行已停止，但自动流转未完成，请手动操作'),
+            'error',
+          )
+          void reconcile()
+        }
+      } catch (err) {
+        if (err instanceof AuthEpochStaleError) return
+        /* 后台检查失败，下轮重试 */
+      } finally {
+        completingStopIdsRef.current.delete(tid)
+      }
+    }
+  }, [clearStoppingTarget, executeStopTarget, reconcile, recordLatestRun, replaceTicket, toast])
+  checkStoppingTargetsRef.current = checkStoppingTargets
+
+  const hasStoppingTargets = Object.keys(stoppingTargets).length > 0
+  useEffect(() => {
+    if (!enabled || !auth || !hasStoppingTargets) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        void checkStoppingTargets()
+      }
+    }, STOPPING_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [auth, checkStoppingTargets, enabled, hasStoppingTargets])
 
   const stopAndTransition = useCallback(
     async (ticket: Ticket, target: RunningStopTarget): Promise<boolean> => {
@@ -961,64 +1179,34 @@ export function useTaskboard(
         let current = detail.ticket
         replaceTicket(current)
         const exec = detail.execution
-        const hasLiveRun =
-          exec != null &&
-          (exec.status === 'running' || exec.status === 'queued' || exec.settling === true)
+        recordLatestRun(current.id, exec)
+        const hasLiveRun = isExecutionActive(exec)
         if (hasLiveRun && exec) {
           const stopped = await taskboardApi.stopRun(a, current.id, current.version, exec.id)
           current = stopped.ticket
           replaceTicket(current)
+          recordLatestRun(current.id, stopped.run)
           if (stopped.state === 'stopping') {
-            if (target.kind === 'stop_only') {
-              toast('已请求停止执行，正在保留输出并收尾', 'success')
-            } else if (target.kind === 'ready') {
-              toast('已请求停止执行，收尾完成后请再次移回排队中', 'success')
-            } else if (target.kind === 'block') {
-              toast('已请求停止执行并暂缓任务，收尾完成后可随时恢复', 'success')
-            } else if (target.kind === 'done') {
-              toast('已请求停止执行，收尾完成后请再次标记完成', 'success')
-            } else {
-              toast('已请求停止执行，收尾完成后请再次取消任务', 'success')
-            }
-            void reconcile()
+            setStoppingTarget(current.id, target)
+            toast(stoppingRequestedToast(target), 'success')
+            void reconcile({ skipStoppingCheck: true })
             return true
           }
+          clearStoppingTarget(current.id)
           if (target.kind === 'stop_only') {
             toast('本次执行已结束', 'success')
-            void reconcile()
+            void reconcile({ skipStoppingCheck: true })
             return true
           }
         } else if (target.kind === 'stop_only') {
+          clearStoppingTarget(current.id)
           toast('当前执行已结束，已刷新最新状态', 'success')
           void reconcile()
           return true
         }
 
-        if (target.kind === 'ready') {
-          if (current.status !== 'ready') {
-            const out = await taskboardApi.ready(a, current.id, current.version)
-            replaceTicket(out.ticket)
-          }
-          toast('已移回排队中', 'success')
-        } else if (target.kind === 'done') {
-          if (current.status !== 'done') {
-            const out = await taskboardApi.done(a, current.id, current.version)
-            replaceTicket(out.ticket)
-          }
-          toast('已标记任务完成', 'success')
-        } else if (target.kind === 'cancel') {
-          if (current.status !== 'canceled') {
-            const out = await taskboardApi.cancel(a, current.id, current.version, target.reason)
-            replaceTicket(out.ticket)
-          }
-          toast('已取消任务', 'success')
-        } else if (target.kind === 'block') {
-          if (current.status !== 'blocked') {
-            const out = await taskboardApi.block(a, current.id, current.version, target.reason)
-            replaceTicket(out.ticket)
-          }
-          toast('已暂缓任务', 'success')
-        }
+        clearStoppingTarget(current.id)
+        await executeStopTarget(a, current, target, false)
         void reconcile()
         return true
       } catch (e) {
@@ -1035,7 +1223,7 @@ export function useTaskboard(
         if (mounted.current) markPending(ticket.id, false)
       }
     },
-    [markPending, reconcile, replaceTicket, toast],
+    [clearStoppingTarget, executeStopTarget, markPending, reconcile, recordLatestRun, replaceTicket, setStoppingTarget, toast],
   )
 
   useEffect(() => {
@@ -1062,6 +1250,8 @@ export function useTaskboard(
     loading,
     error,
     pending,
+    stoppingTargets,
+    latestRuns,
     inboxTickets,
     backlogTickets,
     terminalTickets,
@@ -1078,6 +1268,7 @@ export function useTaskboard(
     createTicket,
     runAction,
     stopAndTransition,
+    checkStoppingTargets,
     startNow,
     moveTicket,
     replaceTicket,

@@ -371,7 +371,7 @@ export function useScheduledTasks({
 
   const filterPills: ReadonlyArray<{ value: ScheduledFilter; label: string; count: number }> = [
     { value: "all", label: "全部", count: counts.all },
-    { value: "active", label: "运行中", count: counts.active },
+    { value: "active", label: "已启用", count: counts.active },
     { value: "paused", label: "已暂停", count: counts.paused },
     { value: "done", label: "已完成", count: counts.done },
   ];
@@ -382,7 +382,7 @@ export function useScheduledTasks({
   return {
     jobs, loading, err, setReloadTick, filter, setFilter, query, setQuery, deliverSelect, pendingIds,
     runningIds, openHistoryIds, historyByJob, modalState, setModalState, cronFormState,
-    setCronFormState, cronFormSubmitRef, confirmDialogEl, openCreateModal, openEditModal, counts,
+    setCronFormState, cronFormSubmitRef, confirmDialog, confirmDialogEl, openCreateModal, openEditModal, counts,
     loadHistory, toggleHistory, handleRunNow, handleToggle, handleDelete, handleSaved,
     handleTemplateClick, visibleJobs, filterPills, filterFade,
   };

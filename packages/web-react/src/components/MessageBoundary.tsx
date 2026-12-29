@@ -13,14 +13,15 @@
  * 每帧重渲只是透传 children 元素,memo 的 sig 比较仍在 MessageRenderer 上生效,不破坏
  * 既有防闪/性能结构。
  */
-import { AlertTriangle } from "lucide-react";
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { AlertTriangle, Check, Copy, RotateCcw } from "lucide-react";
+import { Component, type ErrorInfo, Fragment, type ReactNode } from "react";
 
-type Props = { messageId: string; sig: string; children: ReactNode };
-type State = { failed: boolean; failedSig: string | null };
+type Props = { messageId: string; sig: string; rawText?: string; children: ReactNode };
+type State = { failed: boolean; failedSig: string | null; retryKey: number; copied: boolean };
 
 export class MessageBoundary extends Component<Props, State> {
-  state: State = { failed: false, failedSig: null };
+  state: State = { failed: false, failedSig: null, retryKey: 0, copied: false };
+  private copyTimer: number | null = null;
 
   static getDerivedStateFromError(): Partial<State> {
     return { failed: true };
@@ -43,16 +44,73 @@ export class MessageBoundary extends Component<Props, State> {
     this.setState({ failedSig: this.props.sig });
   }
 
+  componentWillUnmount() {
+    if (this.copyTimer !== null) {
+      window.clearTimeout(this.copyTimer);
+      this.copyTimer = null;
+    }
+  }
+
+  private handleRetry = () => {
+    this.setState((prev) => ({
+      failed: false,
+      failedSig: null,
+      retryKey: prev.retryKey + 1,
+    }));
+  };
+
+  private handleCopyRaw = async () => {
+    const text = this.props.rawText?.trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      this.setState({ copied: true });
+      if (this.copyTimer !== null) window.clearTimeout(this.copyTimer);
+      this.copyTimer = window.setTimeout(() => {
+        this.copyTimer = null;
+        this.setState({ copied: false });
+      }, 2000);
+    } catch {
+      // Clipboard unavailable in restricted contexts.
+    }
+  };
+
   render() {
     if (this.state.failed) {
-      // 紧凑占位行:沿用消息卡的 border/surface token(暗色主题自适配),不打断消息流节奏。
+      const hasRaw = Boolean(this.props.rawText?.trim());
+      // 紧凑占位行:沿用消息卡的 border/surface token(暗色主题自适配),提供重试与复制原文出口。
       return (
-        <div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2 text-meta text-muted">
-          <AlertTriangle size={13} className="shrink-0 text-warning" aria-hidden="true" />
-          <span>该条内容暂时无法显示</span>
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3.5 py-2 text-meta text-muted"
+        >
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle size={13} className="shrink-0 text-warning" aria-hidden="true" />
+            <span>该条内容暂时无法显示</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={this.handleRetry}
+              className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-full border border-border bg-bg px-2.5 py-0.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              <RotateCcw size={11} aria-hidden="true" />
+              重试渲染
+            </button>
+            {hasRaw && (
+              <button
+                type="button"
+                onClick={() => void this.handleCopyRaw()}
+                className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-full border border-border bg-bg px-2.5 py-0.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              >
+                {this.state.copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+                {this.state.copied ? "已复制" : "复制原文"}
+              </button>
+            )}
+          </span>
         </div>
       );
     }
-    return this.props.children;
+    return <Fragment key={this.state.retryKey}>{this.props.children}</Fragment>;
   }
 }

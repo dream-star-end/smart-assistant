@@ -214,6 +214,30 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
     hubLabel: '出口代理',
     keywords: ['代理', '出口', '线路', 'IP', '网络'],
   },
+  {
+    key: 'pricing',
+    title: '模型与服务商',
+    group: '账号与调度',
+    icon: Tag,
+    desc: '模型卖多少钱、对谁可见、服务商是否健康',
+    essential: true,
+    simpleGroup: '模型与额度',
+    hubId: 'model-hub',
+    hubLabel: '模型与定价',
+    keywords: ['定价', '价格', '上架模型', '下架模型', '模型可见', '服务商', '倍率'],
+  },
+  {
+    key: 'modelGrants',
+    title: '用户模型授权',
+    group: '账号与调度',
+    icon: ShieldCheck,
+    desc: '给指定用户单独开放特殊模型',
+    essential: false,
+    simpleGroup: '模型与额度',
+    hubId: 'model-hub',
+    hubLabel: '特殊模型白名单',
+    keywords: ['白名单', '授权', '特殊模型', '放行'],
+  },
   // ── 运行资源 ──
   {
     key: 'containers',
@@ -277,18 +301,6 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
     keywords: ['充值', '支付', '到账', '退款', '掉单', '回调'],
   },
   {
-    key: 'pricing',
-    title: '模型与服务商',
-    group: '财务与商业',
-    icon: Tag,
-    desc: '模型卖多少钱、对谁可见、服务商是否健康',
-    essential: true,
-    simpleGroup: '模型与额度',
-    hubId: 'model-hub',
-    hubLabel: '模型与定价',
-    keywords: ['定价', '价格', '上架模型', '下架模型', '模型可见', '服务商', '倍率'],
-  },
-  {
     key: 'plans',
     title: '充值套餐',
     group: '财务与商业',
@@ -311,18 +323,6 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
     hubId: 'finance-hub',
     hubLabel: '企业组织',
     keywords: ['企业', '团队', '开票', '发票', '成员', '组织'],
-  },
-  {
-    key: 'modelGrants',
-    title: '用户模型授权',
-    group: '财务与商业',
-    icon: ShieldCheck,
-    desc: '给指定用户单独开放特殊模型',
-    essential: false,
-    simpleGroup: '模型与额度',
-    hubId: 'model-hub',
-    hubLabel: '特殊模型白名单',
-    keywords: ['白名单', '授权', '特殊模型', '放行'],
   },
   {
     key: 'sitePay',
@@ -449,15 +449,15 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
   // ── 运行与事故 ──
   {
     key: 'health',
-    title: '健康与 SLO',
+    title: '服务健康（SLO）',
     group: '运行与事故',
     icon: Activity,
-    desc: '平台是否正常运转，哪些服务需要处理',
+    desc: '平台可用率目标与服务健康状态，快速发现需要处理的异常',
     essential: true,
     simpleGroup: '系统与安全',
     hubId: 'ops-hub',
     hubLabel: '运行健康',
-    keywords: ['健康', '可用性', '成功率', 'SLO', '宕机', '故障'],
+    keywords: ['健康', '可用性', '成功率', 'SLO', '宕机', '故障', '服务健康'],
   },
   {
     key: 'alerts',
@@ -531,14 +531,14 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
   },
   {
     key: 'traceWaterfall',
-    title: 'Trace 分阶段瀑布',
+    title: '请求耗时瀑布（Trace）',
     group: '审计与安全',
     icon: ListTree,
-    desc: '按请求 ID 反查排队、路由、首字响应、模型推理与工具执行各阶段耗时及诊断信息',
+    desc: '按请求编号反查排队、路由、首字响应、模型推理与工具执行各阶段耗时及诊断信息',
     essential: false,
     simpleGroup: '系统与安全',
     hubId: 'security-hub',
-    hubLabel: 'Trace 瀑布',
+    hubLabel: '请求耗时瀑布',
     keywords: [
       'trace',
       'traceId',
@@ -554,14 +554,14 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
   },
   {
     key: 'rsiCockpit',
-    title: 'RSI 评测闭环',
+    title: '评测自进化闭环（RSI）',
     group: '审计与安全',
     icon: WandSparkles,
     desc: '异常案例转评测队列、评测防篡改守卫、策略效果对比与系统运行参数面板',
     essential: false,
     simpleGroup: '系统与安全',
     hubId: 'security-hub',
-    hubLabel: 'RSI 评测闭环',
+    hubLabel: '评测自进化',
     keywords: [
       'RSI',
       '自进化',
@@ -575,7 +575,7 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
   },
 ]
 
-/** 个人版自托管专属页元数据：不进默认 29 商业通用页列表，仅在服务端探测确认启用后按需注入。 */
+/** 个人版自托管专属页元数据：不进默认 34 个商业通用页列表，仅在服务端探测确认启用后按需注入。 */
 export const SELFHOST_GOVERNANCE_META: AdminPageMeta = {
   key: 'governance',
   title: '自治治理',
@@ -654,7 +654,7 @@ export const ADMIN_HUBS: readonly AdminHubDef[] = [
   { id: 'config-hub', title: '配置', primary: 'settings', keys: ['settings', 'literature'] },
 ]
 
-/** tab key 白名单（路由回落判定；默认仅含 29 个商业通用页）。 */
+/** tab key 白名单（路由回落判定；默认仅含 34 个商业通用页）。 */
 export const adminTabKeys = new Set(ADMIN_PAGE_METAS.map((p) => p.key))
 
 /** Retired tab keys still reached by old links / bookmarks → their current tab. */
@@ -688,7 +688,7 @@ function resolveTabKey(tab: string | undefined): string | undefined {
   return ADMIN_TAB_ALIASES[tab] ?? tab
 }
 
-/** 当前可见的全部页面元数据（29 通用页 + 确认启用后的个人版专属页）。 */
+/** 当前可见的全部页面元数据（34 个通用页 + 确认启用后的个人版专属页）。 */
 export function listVisibleAdminPageMetas(opts?: AdminVisibilityOptions): AdminPageMeta[] {
   return opts?.selfhostGovernance
     ? [...ADMIN_PAGE_METAS, ...SELFHOST_PAGE_METAS]

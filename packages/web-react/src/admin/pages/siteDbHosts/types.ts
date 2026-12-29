@@ -65,7 +65,7 @@ export function hostStatusTone(
 
 export function hostStatusLabel(status: SiteDbHostStatus): string {
   if (status === "ready") return "在线接流";
-  if (status === "draining") return "排水中";
+  if (status === "draining") return "排空中";
   if (status === "bootstrapping") return "初始化中";
   return "已下线";
 }

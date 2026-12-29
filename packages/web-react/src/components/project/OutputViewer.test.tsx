@@ -74,9 +74,9 @@ describe("OutputViewer", () => {
     renderViewer(out({ id: "read-again", name: "notes.txt" }));
     const dialog = await screen.findByRole("dialog");
     const fallback = await within(dialog).findByTestId("output-preview-fallback");
-    expect(within(fallback).getAllByRole("button")[0]).toHaveTextContent("继续");
+    expect(within(fallback).getAllByRole("button")[0]).toHaveTextContent("重试");
     fetchMock.mockResolvedValue(new Response("restored file"));
-    fireEvent.click(within(fallback).getByRole("button", { name: "继续" }));
+    fireEvent.click(within(fallback).getByRole("button", { name: "重试" }));
     expect(await within(dialog).findByTestId("output-preview-text")).toHaveTextContent("restored file");
     expect(String(fetchMock.mock.calls.at(-1)![0])).toContain("/api/media-signed?t=");
   });

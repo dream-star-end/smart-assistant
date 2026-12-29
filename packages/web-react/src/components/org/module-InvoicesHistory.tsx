@@ -37,6 +37,30 @@ export function safeBigInt(s: string): bigint {
   }
 }
 
+/** 根据订单业务类型（后端 kind 或单号前缀）返回可读业务用途主标题，不再把裸订单号当主标题。 */
+export function orderPurposeLabel(o: OrgOrder): string {
+  const kind = (o as OrgOrder & { kind?: string | null }).kind?.trim().toLowerCase();
+  switch (kind) {
+    case "topup":
+      return "组织钱包充值";
+    case "subscription":
+      return "企业套餐订阅";
+    case "upgrade":
+    case "seats":
+      return "企业扩容加席";
+    case "provision":
+      return "开通企业组织";
+    case "pack":
+      return "积分加量包";
+    default: {
+      const no = o.order_no.toUpperCase();
+      if (no.includes("SEAT")) return "企业扩容加席";
+      if (no.includes("SUB")) return "企业套餐订阅";
+      return "组织钱包充值";
+    }
+  }
+}
+
 function orderStatusMeta(status: string): {
   label: string;
   tone: "success" | "warning" | "neutral" | "danger";
@@ -47,13 +71,14 @@ function orderStatusMeta(status: string): {
     case "pending":
     case "created":
       return { label: "待支付", tone: "warning" };
+    case "canceled":
     case "cancelled":
     case "expired":
       return { label: "已关闭", tone: "neutral" };
     case "refunded":
       return { label: "已退款", tone: "danger" };
     default:
-      return { label: status, tone: "neutral" };
+      return { label: "其他状态", tone: "neutral" };
   }
 }
 
@@ -112,38 +137,9 @@ export function ModuleOrdersPanel({
       ) : (
         <>
           <ul className="flex flex-col gap-2">
-            {ordersPage.pageRows.map((o) => {
-              const sm = orderStatusMeta(o.status);
-              return (
-                <li
-                  key={orderPk(o)}
-                  className="oc-surface-recessed flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-3"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CopyChip value={o.order_no} label={o.order_no} className="bg-surface" />
-                      <Badge tone={sm.tone} size="sm">
-                        {sm.label}
-                      </Badge>
-                    </div>
-                    <div className="mt-1 text-caption tabular-nums text-faint">
-                      下单 {shortTime(o.created_at)}
-                      {o.paid_at ? ` · 支付于 ${shortTime(o.paid_at)}` : ""}
-                    </div>
-                  </div>
-                  <div className="text-right tabular-nums">
-                    <div className="text-section font-semibold text-fg">
-                      {formatCentsYuan(o.amount_cents)}
-                    </div>
-                    {o.credits && (
-                      <div className="text-caption text-muted">
-                        +{formatCredits(o.credits)} 积分
-                      </div>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
+            {ordersPage.pageRows.map((o) => (
+              <OrderRowItem key={orderPk(o)} order={o} />
+            ))}
           </ul>
           <TablePager
             page={ordersPage.page}
@@ -154,6 +150,41 @@ export function ModuleOrdersPanel({
         </>
       )}
     </div>
+  );
+}
+
+function OrderRowItem({ order: o }: { order: OrgOrder }) {
+  const sm = orderStatusMeta(o.status);
+  return (
+    <li className="oc-surface-recessed flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="truncate text-body font-semibold text-fg">
+            {orderPurposeLabel(o)}
+          </span>
+          <Badge tone={sm.tone} size="sm">
+            {sm.label}
+          </Badge>
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-caption tabular-nums text-faint">
+          <CopyChip value={o.order_no} label={o.order_no} className="bg-surface" />
+          <span>
+            下单 {shortTime(o.created_at)}
+            {o.paid_at ? ` · 支付于 ${shortTime(o.paid_at)}` : ""}
+          </span>
+        </div>
+      </div>
+      <div className="text-right tabular-nums">
+        <div className="text-section font-semibold text-fg">
+          {formatCentsYuan(o.amount_cents)}
+        </div>
+        {o.credits && (
+          <div className="text-caption text-muted">
+            +{formatCredits(o.credits)} 积分
+          </div>
+        )}
+      </div>
+    </li>
   );
 }
 

@@ -1,6 +1,7 @@
 import { Boxes, Check, MessageSquarePlus, Plus, Search, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type { AuthSession, OrgRole, OrgSkill, OrgSkillsResponse } from "../../lib/types";
 import {
   Alert,
@@ -51,6 +52,7 @@ export function SkillsTab({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<SkillFilter>("all");
   const [confirm, confirmEl] = useConfirm();
+  const [developerMode] = useDeveloperMode();
   const toast = useToast();
 
   const canManageSkills = callerRole === "owner" || callerRole === "admin";
@@ -146,7 +148,7 @@ export function SkillsTab({
 
   function handleUseInChat(skill: OrgSkill) {
     if (!onAskInChat) return;
-    onAskInChat(`请使用组织共享技能「${skill.name}」（${skill.slug}）帮我处理接下来的任务。`);
+    onAskInChat(`请使用组织共享技能「${skill.name}」帮我处理接下来的任务。`);
   }
 
   if (loading) {
@@ -203,31 +205,13 @@ export function SkillsTab({
       )}
 
       {/* 搜索与分段切换栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <SegmentedControl<SkillFilter>
-          aria-label="技能分类"
-          size="sm"
-          value={filter}
-          onValueChange={setFilter}
-          options={filterOptions}
-        />
-        <div className="relative w-full sm:w-64">
-          <Search
-            size={14}
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
-          />
-          <Input
-            type="search"
-            inputSize="sm"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索技能名称或简介"
-            aria-label="搜索组织技能"
-            className="pl-9"
-          />
-        </div>
-      </div>
+      <SkillToolbar
+        filter={filter}
+        onFilterChange={setFilter}
+        filterOptions={filterOptions}
+        query={query}
+        onQueryChange={setQuery}
+      />
 
       {noSearchHit ? (
         <div className="oc-surface-recessed rounded-xl py-8 text-center text-meta text-faint">
@@ -242,6 +226,7 @@ export function SkillsTab({
               empty={query.trim() ? "没有匹配的已启用技能。" : "组织尚未启用任何共享技能。"}
               skills={filteredInstalled}
               icon="installed"
+              showTechnicalSlug={developerMode}
               renderActions={(s) => (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {onAskInChat && (
@@ -282,6 +267,7 @@ export function SkillsTab({
               empty={query.trim() ? "没有匹配的可安装技能。" : "当前没有待安装的共享技能。"}
               skills={filteredAvailable}
               icon="available"
+              showTechnicalSlug={developerMode}
               renderActions={(s) =>
                 canManageSkills ? (
                   <Button
@@ -309,6 +295,48 @@ export function SkillsTab({
   );
 }
 
+function SkillToolbar({
+  filter,
+  onFilterChange,
+  filterOptions,
+  query,
+  onQueryChange,
+}: {
+  filter: SkillFilter;
+  onFilterChange: (value: SkillFilter) => void;
+  filterOptions: { value: SkillFilter; label: string }[];
+  query: string;
+  onQueryChange: (value: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <SegmentedControl<SkillFilter>
+        aria-label="技能分类"
+        size="sm"
+        value={filter}
+        onValueChange={onFilterChange}
+        options={filterOptions}
+      />
+      <div className="relative w-full sm:w-64">
+        <Search
+          size={14}
+          aria-hidden="true"
+          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+        />
+        <Input
+          type="search"
+          inputSize="sm"
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          placeholder="搜索技能名称或简介"
+          aria-label="搜索组织技能"
+          className="pl-9"
+        />
+      </div>
+    </div>
+  );
+}
+
 function SkillSection({
   title,
   subtitle,
@@ -316,6 +344,7 @@ function SkillSection({
   skills,
   renderActions,
   icon = "installed",
+  showTechnicalSlug = false,
 }: {
   title: string;
   subtitle: string;
@@ -323,6 +352,7 @@ function SkillSection({
   skills: OrgSkill[];
   renderActions: (s: OrgSkill) => ReactNode;
   icon?: "installed" | "available";
+  showTechnicalSlug?: boolean;
 }) {
   return (
     <section className="min-w-0">
@@ -371,7 +401,9 @@ function SkillSection({
                       </Badge>
                     )}
                   </div>
-                  <div className="truncate font-mono text-caption text-faint">{s.slug}</div>
+                  {showTechnicalSlug && (
+                    <div className="truncate font-mono text-caption text-faint">{s.slug}</div>
+                  )}
                   {s.summary && (
                     <p className="mt-1 line-clamp-2 text-caption leading-relaxed text-muted">
                       {s.summary}

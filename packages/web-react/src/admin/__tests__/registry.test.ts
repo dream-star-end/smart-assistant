@@ -17,9 +17,9 @@ import { countAdvancedAdminPages } from '../routesMeta'
 // 分组 → 期望 key 列表（权威源 = React registry 的运营信息架构）。
 const EXPECTED: Record<string, string[]> = {
   经营驾驶舱: ['dashboard', 'statusWall', 'users'],
-  账号与调度: ['pools', 'remotePools', 'accountGroups', 'egressProxies'],
+  账号与调度: ['pools', 'remotePools', 'accountGroups', 'egressProxies', 'pricing', 'modelGrants'],
   运行资源: ['containers', 'hosts', 'siteDbHosts'],
-  财务与商业: ['ledger', 'orders', 'pricing', 'plans', 'org', 'modelGrants', 'sitePay'],
+  财务与商业: ['ledger', 'orders', 'plans', 'org', 'sitePay'],
   用户声音与体验: ['feedback', 'autoDreamFindings', 'productFriction'],
   用户触达: ['inbox'],
   内容运营: ['marketplace', 'blog', 'tutorials'],
@@ -101,8 +101,8 @@ describe('简洁导航与聚合组（信息架构降噪）', () => {
       'statusWall',
       'users',
       'pools',
-      'orders',
       'pricing',
+      'orders',
       'plans',
       'org',
       'feedback',

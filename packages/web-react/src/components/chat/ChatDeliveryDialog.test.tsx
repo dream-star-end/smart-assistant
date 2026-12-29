@@ -267,7 +267,7 @@ test.each(["断网", "提前截断"])("收起后%s，保留失败件数、重试
   expect(save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /返回附件清单.*1 项失败/ }));
   expect(await screen.findByText("下载失败")).toBeVisible();
-  expect(screen.getByRole("button", { name: "继续" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
   expect(screen.getByRole("link", { name: "回原会话" })).toHaveAttribute("href", `/s/im${"2".repeat(28)}`);
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.advanceTimersByTime(data.expiresInMs + 1);
@@ -291,7 +291,7 @@ test("链接到期后已收起下载才失败，也不会丢失浮条和文件�
   fireEvent.click(screen.getByRole("button", { name: /返回附件清单.*1 项失败.*链接已过期/ }));
   expect(screen.getByText("A.zip")).toBeVisible();
   expect(screen.getByText(/下载失败，请重新领取/)).toBeVisible();
-  expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
   expect(save).not.toHaveBeenCalled();
 });
 

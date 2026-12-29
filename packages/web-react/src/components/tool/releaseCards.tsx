@@ -1,6 +1,9 @@
 import { AlertTriangle, Check, ChevronRight, Clock, Rocket, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useDeveloperMode } from "../../lib/developerMode";
+import { diagnosticErrorText, userFacingError } from "../../lib/userErrorView";
 import { cn } from "../../lib/utils";
+import { ErrorTechDetails } from "../ErrorTechDetails";
 import { Badge } from "../ui";
 import type { ToolLike } from "./format";
 
@@ -117,6 +120,38 @@ export async function fetchReleaseJob(id: string, fetcher: typeof fetch = fetch)
   }
 }
 
+function phaseIconBadgeTone(phase: ReleasePhase): string {
+  if (phase === "failed") return "oc-icon-badge-danger";
+  if (phase === "rolled_back") return "oc-icon-badge-warning";
+  if (phase === "completed") return "oc-icon-badge-success";
+  return "oc-icon-badge-accent";
+}
+
+function ReleasePhaseIcon({ phase }: { phase: ReleasePhase }) {
+  if (phase === "failed") return <AlertTriangle size={13} strokeWidth={1.75} />;
+  if (phase === "rolled_back") return <RotateCcw size={13} strokeWidth={1.75} />;
+  return <Rocket size={13} strokeWidth={1.75} />;
+}
+
+function ReleaseCollapsedSummary({ phase, friendlyError }: { phase: ReleasePhase; friendlyError: string }) {
+  const summaryText =
+    phase === "failed"
+      ? friendlyError
+      : phase === "rolled_back"
+        ? "已按官方路径回滚"
+        : "发布完成";
+  return (
+    <div className="flex items-start gap-1.5 border-t border-border/75 bg-bg/40 px-3.5 py-2 text-meta text-muted">
+      {phase === "failed" ? (
+        <AlertTriangle size={13} strokeWidth={1.75} className="mt-0.5 shrink-0 text-danger" />
+      ) : (
+        <Check size={13} strokeWidth={2} className="mt-0.5 shrink-0 text-success" />
+      )}
+      <span className="line-clamp-2">{summaryText}</span>
+    </div>
+  );
+}
+
 export function ReleaseProgressCard({
   job,
   poll = true,
@@ -126,11 +161,15 @@ export function ReleaseProgressCard({
   poll?: boolean;
   loadJob?: (id: string) => Promise<ReleaseJobSnapshot | null>;
 }) {
+  const [developerMode] = useDeveloperMode();
   const [current, setCurrent] = useState(job);
   const [now, setNow] = useState(Date.now());
   const [userCollapsed, setUserCollapsed] = useState<boolean | null>(null);
   const done = TERMINAL.has(current.phase);
   const collapsed = userCollapsed ?? (done && current.phase !== "failed");
+  const friendlyError = current.error ? userFacingError(current.error, "发布未成功，请查看技术详情或稍后重试") : "发布未成功";
+  const errorDiag = current.error ? diagnosticErrorText(current.error) : "";
+  const showErrorDiag = Boolean(errorDiag) && (developerMode || errorDiag !== friendlyError);
 
   useEffect(() => {
     if (done) return;
@@ -160,30 +199,17 @@ export function ReleaseProgressCard({
   }, [current.id, done, loadJob, poll]);
 
   const tone = phaseTone(current.phase);
-  const iconBadgeTone =
-    current.phase === "failed"
-      ? "oc-icon-badge-danger"
-      : current.phase === "rolled_back"
-        ? "oc-icon-badge-warning"
-        : current.phase === "completed"
-          ? "oc-icon-badge-success"
-          : "oc-icon-badge-accent";
+  const iconBadgeTone = phaseIconBadgeTone(current.phase);
   return (
     <div className="oc-surface-card overflow-hidden rounded-lg animate-in">
       <button
         type="button"
         onClick={() => setUserCollapsed(!collapsed)}
         aria-expanded={!collapsed}
-        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-hover/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-11"
       >
         <span className={cn("oc-icon-badge size-6", iconBadgeTone)}>
-          {current.phase === "failed" ? (
-            <AlertTriangle size={13} strokeWidth={1.75} />
-          ) : current.phase === "rolled_back" ? (
-            <RotateCcw size={13} strokeWidth={1.75} />
-          ) : (
-            <Rocket size={13} strokeWidth={1.75} />
-          )}
+          <ReleasePhaseIcon phase={current.phase} />
         </span>
         <span className="min-w-0 truncate text-body font-medium text-fg">{current.title || "发布任务"}</span>
         <span className="ml-auto flex shrink-0 items-center gap-2 tabular-nums">
@@ -203,33 +229,22 @@ export function ReleaseProgressCard({
         <ul className="oc-surface-recessed space-y-1 rounded-none border-0 border-t border-border/75 px-3.5 py-2.5 text-meta text-muted">
           {current.entries.map((entry, index) => (
             <li key={`${entry.phase}-${index}`} className="whitespace-pre-wrap break-words">
-              <span className="font-mono text-caption text-faint">[{RELEASE_PHASE_LABELS[entry.phase as ReleasePhase] ?? entry.phase}]</span> {entry.text}
+              <span className="font-mono text-caption text-faint">
+                [{RELEASE_PHASE_LABELS[entry.phase as ReleasePhase] ?? (developerMode ? entry.phase : "进展")}]
+              </span>{" "}
+              {entry.text}
             </li>
           ))}
         </ul>
       )}
       {!collapsed && current.phase === "failed" && (
         <div className="oc-callout oc-callout-danger space-y-1 rounded-none border-0 border-t px-3.5 py-2.5 text-meta">
-          <p className="font-medium text-danger">{current.error || "发布失败"}</p>
+          <p className="font-medium text-danger">{friendlyError}</p>
           {current.nextStep && <p className="text-muted">下一步：{current.nextStep}</p>}
+          {showErrorDiag && <ErrorTechDetails collapsible text={errorDiag} />}
         </div>
       )}
-      {collapsed && done && (
-        <div className="flex items-start gap-1.5 border-t border-border/75 bg-bg/40 px-3.5 py-2 text-meta text-muted">
-          {current.phase === "failed" ? (
-            <AlertTriangle size={13} strokeWidth={1.75} className="mt-0.5 shrink-0 text-danger" />
-          ) : (
-            <Check size={13} strokeWidth={2} className="mt-0.5 shrink-0 text-success" />
-          )}
-          <span className="line-clamp-2">
-            {current.phase === "failed"
-              ? current.error || "发布失败"
-              : current.phase === "rolled_back"
-                ? "已按官方路径回滚"
-                : "发布完成"}
-          </span>
-        </div>
-      )}
+      {collapsed && done && <ReleaseCollapsedSummary phase={current.phase} friendlyError={friendlyError} />}
     </div>
   );
 }
@@ -238,9 +253,13 @@ export function renderReleaseJobCard(command: string, tool: ToolLike) {
   const fromOutput = parseReleaseJobOutput(typeof tool.output === "string" ? tool.output : "");
   if (fromOutput) return <ReleaseProgressCard job={fromOutput} />;
   if (looksLikeReleaseWorkerCommand(command) && tool.error) {
+    const rawOut = typeof tool.output === "string" ? tool.output : "";
+    const friendly = userFacingError(rawOut, "发布任务未能启动，请检查配置或稍后重试。");
+    const diag = diagnosticErrorText(rawOut);
     return (
       <div className="oc-callout oc-callout-danger rounded-lg px-3.5 py-2.5 text-meta text-danger">
-        发布任务未能启动，请查看下方报错信息后再排查。
+        <p className="font-medium">{friendly}</p>
+        {diag && diag !== friendly && <ErrorTechDetails collapsible text={diag} />}
       </div>
     );
   }

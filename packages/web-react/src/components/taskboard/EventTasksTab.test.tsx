@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import type { Ticket } from "../../lib/taskboard";
 import type { AuthSession, WebhookItem } from "../../lib/types";
 import { webhooksLogsApi } from "../../lib/webhooksLogsApi";
@@ -79,6 +80,12 @@ function renderTab(props: Partial<EventTasksTabProps> = {}) {
   );
 }
 
+function openWebhookMoreMenu(id: string) {
+  const trigger = screen.getByTestId(`webhook-more-${id}`);
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "Enter" });
+}
+
 let writeTextMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -108,6 +115,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setDeveloperModeEnabled(false);
   vi.restoreAllMocks();
 });
 
@@ -209,8 +217,9 @@ describe("EventTasksTab", () => {
     await waitFor(() => expect(testSpy).toHaveBeenCalledWith(auth, "github-push", undefined));
     expect(await within(firstCard).findByText("触发 8 次")).toBeInTheDocument();
 
-    // 展开接入示例并复制 curl、测试自定义 JSON（P0-6：绝不在页面裸露明文密钥）
-    fireEvent.click(screen.getByTestId("webhook-example-github-push"));
+    // 展开接入示例并复制 curl、测试自定义 JSON（P0-6：绝不在页面裸露明文密钥；P2-4：收进 ··· 菜单）
+    openWebhookMoreMenu("github-push");
+    fireEvent.click(await screen.findByTestId("webhook-example-github-push"));
     const examplePanel = await screen.findByTestId("webhook-example-panel-github-push");
     expect(examplePanel).toHaveTextContent("X-Webhook-Secret: <your-webhook-secret>");
     expect(examplePanel).not.toHaveTextContent("whsec_secret_1234567890");
@@ -317,6 +326,8 @@ describe("EventTasksTab", () => {
 
     renderTab();
 
+    await screen.findByTestId("webhook-more-github-push");
+    openWebhookMoreMenu("github-push");
     fireEvent.click(await screen.findByTestId("webhook-edit-github-push"));
     expect(await screen.findByText("编辑 Webhook 触发器")).toBeInTheDocument();
     expect(screen.getByTestId("webhook-form-readonly-id")).toHaveTextContent("github-push");
@@ -358,8 +369,9 @@ describe("EventTasksTab", () => {
     );
     expect(await screen.findByText("GitHub PR 与推送总览")).toBeInTheDocument();
 
-    // 确认删除
-    fireEvent.click(screen.getByTestId("webhook-delete-github-push"));
+    // 确认删除（从 ··· 菜单进入）
+    openWebhookMoreMenu("github-push");
+    fireEvent.click(await screen.findByTestId("webhook-delete-github-push"));
     const confirmDelete = await screen.findByRole("button", { name: "删除" });
     fireEvent.click(confirmDelete);
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(auth, "github-push"));
@@ -421,6 +433,8 @@ describe("EventTasksTab", () => {
 
     renderTab();
 
+    await screen.findByTestId("webhook-more-github-push");
+    openWebhookMoreMenu("github-push");
     fireEvent.click(await screen.findByTestId("webhook-edit-github-push"));
     expect(await screen.findByTestId("webhook-secret-value")).toHaveTextContent("whsec_a1b2••••");
     expect(screen.queryByTestId("webhook-secret-toggle")).not.toBeInTheDocument();
@@ -504,6 +518,8 @@ describe("EventTasksTab", () => {
 
     renderTab();
 
+    await screen.findByTestId("webhook-more-github-push");
+    openWebhookMoreMenu("github-push");
     fireEvent.click(await screen.findByTestId("webhook-edit-github-push"));
     fireEvent.change(screen.getByTestId("webhook-form-label"), { target: { value: "   " } });
     fireEvent.click(screen.getByTestId("webhook-form-submit"));
@@ -519,5 +535,35 @@ describe("EventTasksTab", () => {
     const grid = await screen.findByTestId("webhook-list-grid");
     expect(within(grid).queryByText("GitHub 推送总结")).not.toBeInTheDocument();
     expect(within(grid).getByText("github-push")).toBeInTheDocument();
+  });
+
+  test("P0-5 & P2-4: 非开发者模式首屏优先展示外部事件源与对话编排、折叠空 Webhook 并精简单卡按钮密度；开发者模式直出 Webhook 与 HMAC 说明", async () => {
+    vi.spyOn(api, "listWebhooks").mockResolvedValue([]);
+    vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
+    const onAskInChat = vi.fn();
+
+    renderTab({ onAskInChat });
+
+    expect(await screen.findByTestId("event-plugin-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("event-chat-orchestrator-card")).toBeInTheDocument();
+    const devDetails = screen.getByTestId("event-developer-webhooks") as HTMLDetailsElement;
+    expect(devDetails.open).toBe(false);
+
+    fireEvent.click(screen.getByTestId("event-chat-orchestrator-btn"));
+    expect(onAskInChat).toHaveBeenCalledTimes(1);
+
+    // 切换为开发者模式后直接展示 Webhook 板块且暴露 HMAC 签名说明
+    cleanup();
+    setDeveloperModeEnabled(true);
+    vi.spyOn(api, "listWebhooks").mockResolvedValue([ACTIVE_WEBHOOK]);
+    renderTab();
+    expect(await screen.findByTestId("webhook-list-grid")).toBeInTheDocument();
+    expect(screen.queryByTestId("event-developer-webhooks")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("event-chat-orchestrator-card")).not.toBeInTheDocument();
+
+    openWebhookMoreMenu("github-push");
+    fireEvent.click(await screen.findByTestId("webhook-example-github-push"));
+    const panel = await screen.findByTestId("webhook-example-panel-github-push");
+    expect(panel).toHaveTextContent("X-Hub-Signature-256");
   });
 });

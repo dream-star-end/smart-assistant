@@ -26,11 +26,59 @@ const WINDOWS: { value: UsageReportWindow; label: string }[] = [
 export type UsageView = "overview" | "by-model" | "daily";
 
 const VIEWS: { value: UsageView; label: string }[] = [
-  { value: "overview", label: "总览" },
+  { value: "overview", label: "用量概览" },
   { value: "by-model", label: "按模型" },
   { value: "daily", label: "按日明细" },
 ];
 
+
+function UsageCumulativeCard({ data, hitPct }: { data: UsageResponse; hitPct: number | null }) {
+  const s = data.summary;
+  return (
+    <div className="px-5 py-2 md:px-7">
+      <section className="rounded-xl border border-border bg-surface p-4">
+        <div className="mb-3 flex items-center gap-2">
+          <AtelierIcon name="sparkles" size={14} className="text-success" />
+          <div className="text-section font-semibold text-fg">累计 · 自开通以来</div>
+        </div>
+        <div className="flex items-center justify-between pb-1.5">
+          <div className="min-w-0">
+            <span className="text-meta text-muted">缓存命中率</span>
+            <span className="ml-2 text-caption text-faint">重复上下文复用比例，越高越省积分</span>
+          </div>
+          <span className="font-mono text-meta font-semibold tabular-nums text-fg">
+            {hitPct != null ? `${hitPct}%` : "—"}
+          </span>
+        </div>
+        <Progress value={hitPct ?? 0} aria-label="缓存命中率" />
+        <div className="mt-3 flex items-center justify-between">
+          <span className="text-meta text-muted">缓存为你节省</span>
+          <span className="font-mono text-section font-semibold tabular-nums text-success">
+            {data.savings.savings_unavailable || data.savings.savings_credits == null
+              ? "—"
+              : `${formatCredits(data.savings.savings_credits)} 积分`}
+            {data.savings.savings_is_estimate ? (
+              <span className="ml-1 font-sans text-caption font-normal text-faint">（估算）</span>
+            ) : null}
+          </span>
+        </div>
+        {data.savings.savings_unavailable && (
+          <p className="mt-1 text-caption text-faint">数据量较大，暂不显示估算值。</p>
+        )}
+        <div className="oc-surface-recessed mt-3.5 grid grid-cols-2 gap-3 rounded-xl px-3.5 py-2.5 text-meta">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted">累计请求</span>
+            <span className="font-mono font-medium tabular-nums text-fg">{groupDigits(s.requests_total)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted">累计实际扣费</span>
+            <span className="font-mono font-medium tabular-nums text-fg">{formatCredits(s.debited_credits)}</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
 
 /**
  * 用量与计费统计 Tab（Manus 2.0 极简底线 Tab：总览 | 按模型 | 按日明细）：
@@ -207,7 +255,6 @@ export function UsageTab({
   }
   if (!data) return null;
 
-  const s = data.summary;
   const hitPct = data.cache.hit_rate != null ? Math.round(data.cache.hit_rate * 1000) / 10 : null;
 
   return (
@@ -241,7 +288,7 @@ export function UsageTab({
                 data-testid="usage-tech-details-toggle"
                 aria-expanded={techDetailsOpen}
                 onClick={() => setTechDetailsOpen((prev) => !prev)}
-                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-caption font-medium text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="oc-mobile-target inline-flex h-7 items-center gap-1 rounded-md px-2 text-caption font-medium text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
               >
                 <span>{techDetailsOpen ? "收起技术明细" : "查看技术明细"}</span>
                 <ChevronDown
@@ -634,45 +681,7 @@ export function UsageTab({
           )}
 
           {/* 累计口径（全生命周期，独立于窗口） */}
-          <div className="px-5 py-2 md:px-7">
-            <section className="rounded-xl border border-border bg-surface p-4">
-              <div className="mb-3 flex items-center gap-2">
-                <AtelierIcon name="sparkles" size={14} className="text-success" />
-                <div className="text-section font-semibold text-fg">累计 · 自开通以来</div>
-              </div>
-              <div className="flex items-center justify-between pb-1.5">
-                <span className="text-meta text-muted">缓存命中率</span>
-                <span className="font-mono text-meta font-semibold tabular-nums text-fg">
-                  {hitPct != null ? `${hitPct}%` : "—"}
-                </span>
-              </div>
-              <Progress value={hitPct ?? 0} aria-label="缓存命中率" />
-              <div className="mt-3 flex items-center justify-between">
-                <span className="text-meta text-muted">缓存为你节省</span>
-                <span className="font-mono text-section font-semibold tabular-nums text-success">
-                  {data.savings.savings_unavailable || data.savings.savings_credits == null
-                    ? "—"
-                    : `${formatCredits(data.savings.savings_credits)} 积分`}
-                  {data.savings.savings_is_estimate ? (
-                    <span className="ml-1 font-sans text-caption font-normal text-faint">（估算）</span>
-                  ) : null}
-                </span>
-              </div>
-              {data.savings.savings_unavailable && (
-                <p className="mt-1 text-caption text-faint">数据量较大，暂不显示估算值。</p>
-              )}
-              <div className="oc-surface-recessed mt-3.5 grid grid-cols-2 gap-3 rounded-xl px-3.5 py-2.5 text-meta">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted">累计请求</span>
-                  <span className="font-mono font-medium tabular-nums text-fg">{groupDigits(s.requests_total)}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted">累计实际扣费</span>
-                  <span className="font-mono font-medium tabular-nums text-fg">{formatCredits(s.debited_credits)}</span>
-                </div>
-              </div>
-            </section>
-          </div>
+          <UsageCumulativeCard data={data} hitPct={hitPct} />
 
           {/* 会话维度明细 */}
           <div className="px-5 py-3 pb-5 md:px-7">

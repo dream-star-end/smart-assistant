@@ -288,13 +288,13 @@ describe("其余 oc-* 卡片", () => {
     expect(container.querySelector("a")).toBeNull(); // 不安全 src → 不渲染下载/预览链接
   });
 
-  test("oc-rank → 排名卡(Elo)", () => {
+  test("oc-rank → 排名卡(普通模式显示评分，开发者模式显示 Elo)", () => {
     const out = JSON.stringify({
       ranked: [{ id: "方案A", rating: 1532.7, wins: 3, losses: 1, draws: 0 }],
     });
     render(<div>{researchToolCard("oc-rank elo --matches m.json", tool({ output: out }))}</div>);
     expect(screen.getByText("候选排名")).toBeInTheDocument();
-    expect(screen.getByText("Elo 1533")).toBeInTheDocument();
+    expect(screen.getByText("评分 1533")).toBeInTheDocument();
   });
 
   test("oc-docx → 文档卡(从命令解析文件名,无需 JSON 输出;绝对路径 → 下载卡)", () => {

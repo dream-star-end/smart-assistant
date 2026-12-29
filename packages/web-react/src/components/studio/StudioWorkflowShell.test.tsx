@@ -396,12 +396,12 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
       />,
     );
 
-    // Lands directly on the unified Workflow Canvas + Live Director Copilot
+    // Lands directly on the unified Workflow Canvas + Live Director
     expect(screen.getByTestId("studio-canvas")).toBeInTheDocument();
     expect(screen.getByTestId("studio-director-live")).toBeInTheDocument();
-    expect(screen.getByText("导演 Copilot")).toBeInTheDocument();
-    expect(screen.getByText("模型池 3/4")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /模型池/ })).toHaveAttribute("title", expect.stringContaining("可用媒体类别 3/4"));
+    expect(screen.getByText("导演助手")).toBeInTheDocument();
+    expect(screen.getByText("服务通道 3/4")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /服务通道/ })).toHaveAttribute("title", expect.stringContaining("可用媒体类别 3/4"));
 
     // Send a prompt to the live director
     const textarea = screen.getByLabelText("导演指令");
@@ -531,13 +531,13 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     expect(onRetryPoll).toHaveBeenCalledTimes(1);
 
     // Provider health popover translates NOT_ALLOWED_FOR_USER & BRIDGE_OFFLINE
-    fireEvent.click(screen.getByRole("button", { name: /模型池/ }));
+    fireEvent.click(screen.getByRole("button", { name: /服务通道/ }));
     const healthDialog = screen.getByRole("dialog", { name: "模型通道状态" });
     expect(healthDialog).toHaveTextContent("可用媒体类别 1/2");
     expect(healthDialog).toHaveTextContent("最多同时生图 3 张、生成视频 3 条");
     expect(healthDialog).toHaveTextContent("在线不代表窗口空闲");
     expect(healthDialog).toHaveTextContent("Muse(未开通/无权限)");
-    expect(healthDialog).toHaveTextContent("Google Flow(桥接离线)");
+    expect(healthDialog).toHaveTextContent("Google Flow(服务暂时离线)");
     expect(healthDialog).toHaveTextContent("画质超分(未开通)");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "模型通道状态" })).toBeNull();

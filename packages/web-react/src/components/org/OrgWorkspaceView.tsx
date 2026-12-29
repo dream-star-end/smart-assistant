@@ -98,6 +98,46 @@ export interface OrgWorkspaceViewProps {
   onRequireLogin?: () => void;
 }
 
+function OrgWorkspaceLoginPrompt({
+  onOpenMobileNav,
+  sidebarCollapsed,
+  onExpandSidebar,
+  sessionUnreadCount,
+  onRequireLogin,
+}: Pick<
+  OrgWorkspaceViewProps,
+  "onOpenMobileNav" | "sidebarCollapsed" | "onExpandSidebar" | "sessionUnreadCount" | "onRequireLogin"
+>) {
+  return (
+    <WorkspacePageShell
+      title="组织与团队"
+      onOpenMobileNav={onOpenMobileNav}
+      sidebarCollapsed={sidebarCollapsed}
+      onExpandSidebar={onExpandSidebar}
+      sessionUnreadCount={sessionUnreadCount}
+      data-testid="org-workspace-view"
+      data-product-feature={PRODUCT_CAPABILITIES.organization.id}
+    >
+      <div className="py-12">
+        <div className="oc-surface-card mx-auto flex max-w-md flex-col items-center gap-3 rounded-2xl px-6 py-9 text-center">
+          <span className="oc-icon-badge size-11 rounded-xl" aria-hidden="true">
+            <Lock size={18} strokeWidth={1.75} />
+          </span>
+          <h2 className="text-title font-semibold text-fg">登录后访问组织与团队工作台</h2>
+          <p className="text-body text-muted">
+            登录后可预览并接受组织邀请、查看你的团队共享配额，或创建全新的企业组织。
+          </p>
+          {onRequireLogin && (
+            <Button variant="primary" size="md" onClick={onRequireLogin} className="mt-1">
+              立即登录
+            </Button>
+          )}
+        </div>
+      </div>
+    </WorkspacePageShell>
+  );
+}
+
 /**
  * 一级独立组织工作台（`/org` & `/org/<section>`）：
  * - 基于 `WorkspacePageShell` 构建全屏 Clarvy Atelier 工作区（桌面侧边分区导览 + 移动端紧凑横向页签栏）；
@@ -276,32 +316,13 @@ export function OrgWorkspaceView({
 
   if (!auth) {
     return (
-      <WorkspacePageShell
-        title="组织与团队"
+      <OrgWorkspaceLoginPrompt
         onOpenMobileNav={onOpenMobileNav}
         sidebarCollapsed={sidebarCollapsed}
         onExpandSidebar={onExpandSidebar}
         sessionUnreadCount={sessionUnreadCount}
-        data-testid="org-workspace-view"
-        data-product-feature={PRODUCT_CAPABILITIES.organization.id}
-      >
-        <div className="py-12">
-          <div className="oc-surface-card mx-auto flex max-w-md flex-col items-center gap-3 rounded-2xl px-6 py-9 text-center">
-            <span className="oc-icon-badge size-11 rounded-xl" aria-hidden="true">
-              <Lock size={18} strokeWidth={1.75} />
-            </span>
-            <h2 className="text-title font-semibold text-fg">登录后访问组织与团队工作台</h2>
-            <p className="text-body text-muted">
-              登录后可预览并接受组织邀请、查看你的团队共享配额，或创建全新的企业组织。
-            </p>
-            {onRequireLogin && (
-              <Button variant="primary" size="md" onClick={onRequireLogin} className="mt-1">
-                立即登录
-              </Button>
-            )}
-          </div>
-        </div>
-      </WorkspacePageShell>
+        onRequireLogin={onRequireLogin}
+      />
     );
   }
 
@@ -334,6 +355,10 @@ export function OrgWorkspaceView({
           initialInviteToken={urlInviteToken}
           onRefreshMe={onRefreshMe}
           onClearInviteToken={() => setUrlInviteToken("")}
+          onGoToCurrentOrgSettings={() => {
+            setUrlInviteToken("");
+            onSectionChange("settings");
+          }}
         />
       </WorkspacePageShell>
     );
@@ -382,6 +407,7 @@ export function OrgWorkspaceView({
           className="gap-1 [@media(hover:none)]:min-h-11"
         >
           <Plus size={14} strokeWidth={1.85} />
+          <span className="sm:hidden">充值</span>
           <span className="hidden sm:inline">组织充值</span>
         </Button>
       )}
@@ -677,6 +703,8 @@ export function OrgWorkspaceView({
         auth={auth}
         mode={payDialog ?? "subscribe"}
         subInfo={subInfo}
+        activeMemberCount={orgSummary?.member_count}
+        onSwitchMode={setPayDialog}
         onClose={() => setPayDialog(null)}
         onPaid={() => {
           handleRefreshAll();

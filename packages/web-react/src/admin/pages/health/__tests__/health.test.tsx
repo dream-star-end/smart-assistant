@@ -112,7 +112,7 @@ describe("HealthPage", () => {
     renderPage(<HealthPage />);
 
     // 页头与导航统一标题 + 运维专家按钮
-    expect(await screen.findByText("健康与 SLO")).toBeTruthy();
+    expect(await screen.findByText("服务健康（SLO）")).toBeTruthy();
     expect(
       screen.getByText("实时汇总对话成功率、响应速度与核心底座状态 · 每 30 秒自动更新"),
     ).toBeTruthy();

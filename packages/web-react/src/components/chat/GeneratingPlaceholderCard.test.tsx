@@ -106,4 +106,26 @@ describe("GeneratingPlaceholderCard", () => {
     render(<GeneratingPlaceholderCard aspect={1} status="failed" startedAt={Date.now()} />);
     expect(screen.queryByRole("button", { name: /重新生成/ })).toBeNull();
   });
+
+  test("无障碍：failed 态不用 role='img' 包裹按钮，reduced-motion 带 motion-reduce:animate-none", () => {
+    stubReducedMotion(true);
+    const { container, rerender } = render(
+      <GeneratingPlaceholderCard aspect={1} status="running" startedAt={Date.now()} />,
+    );
+    expect(container.querySelector(".gen-placeholder-pulse")).toHaveClass("motion-reduce:animate-none");
+
+    rerender(
+      <GeneratingPlaceholderCard
+        aspect={1}
+        status="failed"
+        startedAt={Date.now()}
+        reason="服务异常"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByRole("region", { name: "图片生成失败" })).toContainElement(
+      screen.getByRole("button", { name: /重新生成/ }),
+    );
+  });
 });

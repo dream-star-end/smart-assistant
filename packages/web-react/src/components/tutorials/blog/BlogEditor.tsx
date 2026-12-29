@@ -439,7 +439,7 @@ export function BlogEditor({
                 aria-label={label}
                 title={label}
                 onClick={() => applyEdit(applyToolbar(currentEdit(), action))}
-                className="grid size-8 shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-fg"
+                className="grid size-8 shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
               >
                 <Icon size={15} />
               </button>
@@ -450,7 +450,7 @@ export function BlogEditor({
               aria-label="插入图片"
               title="插入图片（也可以拖拽或粘贴）"
               onClick={() => fileRef.current?.click()}
-              className="grid size-8 shrink-0 place-items-center rounded-lg bg-hover text-fg transition-colors hover:bg-active"
+              className="grid size-8 shrink-0 place-items-center rounded-lg bg-hover text-fg transition-colors hover:bg-active [@media(hover:none)]:size-11"
             >
               <ImagePlus size={15} />
             </button>

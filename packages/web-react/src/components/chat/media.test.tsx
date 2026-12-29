@@ -339,7 +339,7 @@ describe("SignedFileCard 点击时签名(410 死循环根因)", () => {
     fireEvent.click(await screen.findByRole("link", { name: /报表\.html/ }));
 
     expect(await screen.findByText("下载失败")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /继续/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /重试/ })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "直接下载" })).toBeInTheDocument();
   });
 
@@ -772,7 +772,7 @@ describe("ImageViewer 开启/下载时刷新签名(点击时签名不回归)", (
       fireEvent.click(link);
       const errLabel = await screen.findByText("下载失败");
       expect(errLabel.closest("[data-filecard-variant]")).toHaveAttribute("data-filecard-variant", "inline");
-      expect(screen.getByRole("button", { name: /继续/ })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /重试/ })).toBeInTheDocument();
       expect(screen.getByRole("link", { name: "直接下载" })).toBeInTheDocument();
     } finally {
       window.removeEventListener("oc:open-workbench", onOpen);
@@ -931,7 +931,7 @@ describe("切换会话图片不重加载与无灰骨架闪烁", () => {
 
     // 2. 若回源结果仍解码失败：卸载坏 <img> 并切到「加载失败 · 点击继续」重试态
     fireEvent.error(screen.getByAltText("手机截图.png"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("加载失败 · 点击继续");
+    expect(await screen.findByRole("alert")).toHaveTextContent("加载失败 · 点击重试");
     expect(screen.queryByAltText("手机截图.png")).not.toBeInTheDocument();
 
     // 3. 点击重试按钮可重新拉取恢复图片

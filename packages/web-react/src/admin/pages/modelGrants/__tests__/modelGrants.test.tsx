@@ -59,7 +59,7 @@ describe("ModelGrantsPage", () => {
     });
   });
 
-  test("已授权模型显示撤销 → DELETE", async () => {
+  test("已授权模型显示撤销 → 二次确认后 DELETE", async () => {
     mockGet(["gpt-x"]);
     render(<ModelGrantsPage />);
     fireEvent.change(screen.getByPlaceholderText("用户邮箱 或 UID"), {
@@ -67,6 +67,9 @@ describe("ModelGrantsPage", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "查询" }));
     fireEvent.click(await screen.findByRole("button", { name: "撤销" }));
+    expect(await screen.findByText("撤销模型授权 gpt-x？")).toBeTruthy();
+    expect(vi.mocked(adminSend)).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认撤销" }));
     await waitFor(() => {
       expect(vi.mocked(adminSend)).toHaveBeenCalledWith(
         "DELETE",

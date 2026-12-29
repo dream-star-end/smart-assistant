@@ -1,6 +1,7 @@
-import { Bug, CheckCircle2, Clock, FlaskConical, PauseCircle, Sparkles, UserCheck, Wrench } from "lucide-react";
+import { Bot, Bug, CheckCircle2, Clock, FlaskConical, PauseCircle, Sparkles, UserCheck, Wrench } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { DragEvent, ReactNode } from "react";
+import { useDeveloperMode } from "../../lib/developerMode";
 import {
   type RunStatus,
   TICKET_PRIORITY_TONE,
@@ -13,6 +14,7 @@ import {
   assigneeLabel,
   latestRunHint,
 } from "../../lib/taskboard";
+import type { RunningStopTarget } from "./useTaskboard";
 import { blockedReasonText } from "./runNotices";
 import { cn } from "../../lib/utils";
 import { Badge, Card, StatusDot, StatusPill, TimeAgo } from "../ui";
@@ -72,9 +74,155 @@ export function ticketPriorityTone(priority: TicketPriority) {
  *   - `blocked` 呈现柔和「暂缓中」提示，保留一键恢复空间。
  * - 非紧凑态（移动列表卡片）：保留完整语义与更新时间。
  */
+function stoppingTargetLabel(target: RunningStopTarget): string {
+  switch (target.kind) {
+    case "done":
+      return "停止收尾中 · 完成后自动标记完成";
+    case "ready":
+      return "停止收尾中 · 完成后自动移回排队";
+    case "cancel":
+      return "停止收尾中 · 完成后自动取消";
+    case "block":
+      return "停止收尾中 · 完成后自动暂缓";
+    case "stop_only":
+      return "停止收尾中…";
+  }
+}
+
+function TicketCardTitle({
+  ticket,
+  onOpen,
+  titleClass,
+  touchClassName,
+}: {
+  ticket: Ticket;
+  onOpen?: (ticket: Ticket) => void;
+  titleClass: string;
+  touchClassName: string;
+}) {
+  if (!onOpen) {
+    return (
+      <span title={ticket.title} className={cn("line-clamp-2", titleClass)}>
+        {ticket.title}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-testid="ticket-open"
+      data-drag-through="true"
+      title={ticket.title}
+      className={cn(
+        "flex w-full items-center text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring",
+        touchClassName,
+        titleClass,
+      )}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen(ticket);
+      }}
+    >
+      <span className="line-clamp-2">{ticket.title}</span>
+    </button>
+  );
+}
+
+function CompactTicketStatusHints({
+  ticketStatus,
+  stoppingTarget,
+  runningAgentName,
+  stageName,
+  paused,
+  reason,
+}: {
+  ticketStatus: Ticket["status"];
+  stoppingTarget?: RunningStopTarget | null;
+  runningAgentName?: string | null;
+  stageName?: string | null;
+  paused: boolean;
+  reason?: string | null;
+}) {
+  return (
+    <>
+      {stoppingTarget && (
+        <div
+          data-testid="ticket-stopping-hint"
+          className="oc-callout oc-callout-warning flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-caption text-warning"
+        >
+          <StatusDot tone="warning" />
+          <span className="min-w-0 truncate">{stoppingTargetLabel(stoppingTarget)}</span>
+        </div>
+      )}
+
+      {!stoppingTarget && ticketStatus === "running" && (runningAgentName || stageName) && (
+        <div
+          data-testid="ticket-running-meta"
+          className="oc-surface-recessed flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-2.5 py-1.5 text-caption text-muted"
+        >
+          {runningAgentName && (
+            <span className="inline-flex min-w-0 items-center gap-1 font-medium text-fg">
+              <Bot size={12} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden="true" />
+              <span className="truncate">{runningAgentName}</span>
+            </span>
+          )}
+          {stageName && <span className="truncate text-faint">· {stageName}</span>}
+        </div>
+      )}
+
+      {paused && !stoppingTarget && (
+        <div
+          data-testid="ticket-paused-hint"
+          title={reason || "任务当前暂缓执行"}
+          className="oc-callout oc-callout-warning flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-caption text-warning"
+        >
+          <PauseCircle size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+          <span className="min-w-0 truncate">{reason ? `暂缓中 · ${reason}` : "暂缓中"}</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+function TicketCardPeople({ agent, approver }: { agent: string | null; approver: string | null }) {
+  if (!agent && !approver) return null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-muted">
+      {agent && (
+        <span data-testid="ticket-assignee" className="inline-flex min-w-0 items-center gap-1">
+          <AtelierIcon name="agent" size={12} className="shrink-0 text-faint" />
+          <span className="sr-only">{"执行者 "}</span>
+          <span className="truncate" title={agent}>
+            {agent}
+          </span>
+        </span>
+      )}
+      {approver && (
+        <span data-testid="ticket-approver" className="inline-flex min-w-0 items-center gap-1">
+          <UserCheck size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+          <span className="sr-only">{"批准人 "}</span>
+          <span className="truncate" title={approver}>
+            {approver}
+          </span>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ticketStatusBadgeTone(status: Ticket["status"]): "danger" | "warning" | "success" | "neutral" {
+  if (status === "blocked") return "danger";
+  if (status === "waiting_human") return "warning";
+  if (status === "done") return "success";
+  return "neutral";
+}
+
 export function TicketCard({
   ticket,
   latestRunStatus,
+  runningAgentName,
+  stageName,
+  stoppingTarget,
   onOpen,
   actions,
   compact,
@@ -87,6 +235,9 @@ export function TicketCard({
 }: {
   ticket: Ticket;
   latestRunStatus?: RunStatus | null;
+  runningAgentName?: string | null;
+  stageName?: string | null;
+  stoppingTarget?: RunningStopTarget | null;
   onOpen?: (ticket: Ticket) => void;
   actions?: ReactNode;
   compact?: boolean;
@@ -97,6 +248,7 @@ export function TicketCard({
   onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
   onDragEnd?: (e: DragEvent<HTMLDivElement>) => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   const waiting = isWaitingConfirmation(ticket);
   const paused = isPausedInQueue(ticket);
   const reason = ticket.blockedReason && blockedReasonText(ticket.blockedReason);
@@ -132,7 +284,7 @@ export function TicketCard({
           "oc-surface-card oc-surface-card-hover group relative flex shrink-0 flex-col overflow-hidden rounded-xl shadow-none",
           waiting && "border-warning/40",
           isTerminal && "opacity-75 hover:opacity-100",
-          draggable && "cursor-grab active:cursor-grabbing",
+          draggable && "cursor-grab active:cursor-grabbing [@media(hover:none)]:cursor-default",
           dragging && "opacity-45",
         )}
         draggable={draggable}
@@ -171,28 +323,12 @@ export function TicketCard({
               />
             )}
             <p className="min-w-0 flex-1 break-words text-body font-medium leading-snug text-fg">
-              {onOpen ? (
-                <button
-                  type="button"
-                  data-testid="ticket-open"
-                  data-drag-through="true"
-                  title={ticket.title}
-                  className={cn(
-                    "flex w-full items-center text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:-mb-2 [@media(hover:none)]:-mt-2.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:py-2",
-                    titleClass,
-                  )}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpen(ticket);
-                  }}
-                >
-                  <span className="line-clamp-2">{ticket.title}</span>
-                </button>
-              ) : (
-                <span title={ticket.title} className={cn("line-clamp-2", titleClass)}>
-                  {ticket.title}
-                </span>
-              )}
+              <TicketCardTitle
+                ticket={ticket}
+                onOpen={onOpen}
+                titleClass={titleClass}
+                touchClassName="[@media(hover:none)]:-mb-2 [@media(hover:none)]:-mt-2.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:py-2"
+              />
             </p>
           </div>
 
@@ -202,18 +338,14 @@ export function TicketCard({
             </p>
           )}
 
-          {paused && (
-            <div
-              data-testid="ticket-paused-hint"
-              title={reason || "任务当前暂缓执行"}
-              className="oc-callout oc-callout-warning flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-caption text-warning"
-            >
-              <PauseCircle size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
-              <span className="min-w-0 truncate">
-                {reason ? `暂缓中 · ${reason}` : "暂缓中"}
-              </span>
-            </div>
-          )}
+          <CompactTicketStatusHints
+            ticketStatus={ticket.status}
+            stoppingTarget={stoppingTarget}
+            runningAgentName={runningAgentName}
+            stageName={stageName}
+            paused={paused}
+            reason={reason}
+          />
 
           <div className="flex min-w-0 items-center justify-between gap-2 border-t border-border/55 pt-2">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -223,7 +355,7 @@ export function TicketCard({
                 </Badge>
               )}
               {runHint === "failed" && !paused && (
-                <StatusPill status="failed" variant="dot" size="sm" label="上次执行异常" />
+                <StatusPill status="failed" variant="pill" size="sm" label="上次执行异常" />
               )}
               <span className="inline-flex items-center gap-1 text-caption tabular-nums text-faint">
                 <Clock size={11} strokeWidth={1.75} aria-hidden="true" />
@@ -248,30 +380,6 @@ export function TicketCard({
   const blockedTitle =
     ticket.status === "blocked" ? reason || TICKET_STATUS_LABEL.blocked : undefined;
 
-  const people =
-    agent || approver ? (
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-muted">
-        {agent && (
-          <span data-testid="ticket-assignee" className="inline-flex min-w-0 items-center gap-1">
-            <AtelierIcon name="agent" size={12} className="shrink-0 text-faint" />
-            <span className="sr-only">{"执行者 "}</span>
-            <span className="truncate" title={agent}>
-              {agent}
-            </span>
-          </span>
-        )}
-        {approver && (
-          <span data-testid="ticket-approver" className="inline-flex min-w-0 items-center gap-1">
-            <UserCheck size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-            <span className="sr-only">{"批准人 "}</span>
-            <span className="truncate" title={approver}>
-              {approver}
-            </span>
-          </span>
-        )}
-      </div>
-    ) : null;
-
   return (
     <Card
       data-testid="ticket-card"
@@ -281,7 +389,7 @@ export function TicketCard({
       className={cn(
         "oc-surface-card oc-surface-card-hover relative flex shrink-0 flex-col gap-2.5 overflow-hidden rounded-xl p-3.5 shadow-none",
         isTerminal && "opacity-75",
-        draggable && "cursor-grab active:cursor-grabbing",
+        draggable && "cursor-grab active:cursor-grabbing [@media(hover:none)]:cursor-default",
         dragging && "opacity-50",
       )}
       draggable={draggable}
@@ -290,13 +398,15 @@ export function TicketCard({
       onClick={onOpen ? () => onOpen(ticket) : undefined}
     >
       <div className="flex items-start gap-2">
-        <span
-          className="mt-0.5 inline-flex shrink-0 items-center justify-center text-faint"
-          title={TICKET_TYPE_LABEL[ticket.type]}
-          aria-hidden
-        >
-          <Icon size={14} strokeWidth={1.75} />
-        </span>
+        {developerMode && (
+          <span
+            className="mt-0.5 inline-flex shrink-0 items-center justify-center text-faint"
+            title={TICKET_TYPE_LABEL[ticket.type]}
+            aria-hidden
+          >
+            <Icon size={14} strokeWidth={1.75} />
+          </span>
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="inline-flex items-center rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption font-medium tracking-tight text-muted tabular-nums">
@@ -310,59 +420,33 @@ export function TicketCard({
             )}
           </div>
           <p className="mt-1 break-words text-body font-medium leading-snug text-fg">
-            {onOpen ? (
-              <button
-                type="button"
-                data-testid="ticket-open"
-                data-drag-through="true"
-                title={ticket.title}
-                className={cn(
-                  "flex w-full items-center text-left outline-none transition-colors hover:text-accent focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:-my-1.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:py-1.5",
-                  titleClass,
-                )}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpen(ticket);
-                }}
-              >
-                <span className="line-clamp-2">{ticket.title}</span>
-              </button>
-            ) : (
-              <span title={ticket.title} className={cn("line-clamp-2", titleClass)}>
-                {ticket.title}
-              </span>
-            )}
+            <TicketCardTitle
+              ticket={ticket}
+              onOpen={onOpen}
+              titleClass={titleClass}
+              touchClassName="[@media(hover:none)]:-my-1.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:py-1.5"
+            />
           </p>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        <Badge tone={TICKET_TYPE_TONE[ticket.type]} size="sm">
-          {TICKET_TYPE_LABEL[ticket.type]}
-        </Badge>
+        {developerMode && (
+          <Badge tone={TICKET_TYPE_TONE[ticket.type]} size="sm">
+            {TICKET_TYPE_LABEL[ticket.type]}
+          </Badge>
+        )}
         <Badge tone={TICKET_PRIORITY_TONE[ticket.priority]} size="sm">
-          {ticket.priority}
+          {developerMode ? `${humanizePriority(ticket.priority)} (${ticket.priority})` : humanizePriority(ticket.priority)}
         </Badge>
         {showStatus && (
-          <Badge
-            tone={
-              ticket.status === "blocked"
-                ? "danger"
-                : ticket.status === "waiting_human"
-                  ? "warning"
-                  : ticket.status === "done"
-                    ? "success"
-                    : "neutral"
-            }
-            size="sm"
-            title={blockedTitle}
-          >
+          <Badge tone={ticketStatusBadgeTone(ticket.status)} size="sm" title={blockedTitle}>
             {humanizeTicketStatus(ticket.status)}
           </Badge>
         )}
       </div>
 
-      {people}
+      <TicketCardPeople agent={agent} approver={approver} />
 
       {(showUpdatedAt || actionSlot) && (
         <div className="flex min-w-0 items-center justify-between gap-1.5 border-t border-border/60 pt-2">

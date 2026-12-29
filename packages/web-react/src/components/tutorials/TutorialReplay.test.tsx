@@ -244,4 +244,22 @@ describe("TutorialReplay", () => {
     expect(await screen.findByText(/路径未与案例绑定/)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("非开发者模式隐藏 SHA-256、engine 与 runIds，开启开发者模式后展示", () => {
+    const data = fixture([[message("msg-one", "过程", 1)]]);
+    localStorage.removeItem("oc_developer_mode");
+    const { rerender } = render(<TutorialReplay caseId={CASE_ID} replay={data.replay} />);
+    expect(screen.queryByText(/SHA-256/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/run-1/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ccb/)).not.toBeInTheDocument();
+
+    localStorage.setItem("oc_developer_mode", "1");
+    cleanup();
+    render(<TutorialReplay caseId={CASE_ID} replay={data.replay} />);
+    expect(screen.getAllByText(/SHA-256/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/run-1/)).toBeInTheDocument();
+    expect(screen.getByText(/ccb/)).toBeInTheDocument();
+    localStorage.removeItem("oc_developer_mode");
+    void rerender;
+  });
 });

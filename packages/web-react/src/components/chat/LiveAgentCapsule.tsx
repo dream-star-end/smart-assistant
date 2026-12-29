@@ -10,7 +10,7 @@ import {
   Image as ImageIcon,
   ListChecks,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { isTerminalDelegateState, type InflightDelegateItem } from "../../lib/chat/inflightDelegates";
 import type { ChatMessage, LiveTurnTokenUsageSnapshot } from "../../lib/chat/model";
 import {
@@ -536,12 +536,16 @@ export default function LiveAgentCapsule({
   return (
     <div data-testid="pinned-hud-stack">
       {expanded && (
-        <div className="oc-live-expanded-stack" data-testid="live-agent-expanded">
+        <div
+          className="oc-live-expanded-stack max-h-[min(52dvh,24rem)] overflow-y-auto overscroll-contain"
+          data-testid="live-agent-expanded"
+        >
           {hasTask && (
             <PinnedTaskTrackerLazy
               todos={todos}
               active={wsSending}
               settled={settled}
+              autoCollapse={false}
             />
           )}
           {hasBackgroundPanel && (
@@ -587,72 +591,19 @@ export default function LiveAgentCapsule({
           data-primary-kind={primaryKind}
           data-running={isRunning ? "true" : "false"}
         >
-          <button
-            type="button"
-            data-testid="live-agent-capsule-toggle"
-            aria-expanded={expanded}
-            aria-label={expanded ? `收起运行状态：${label}` : `展开运行状态：${label}`}
-            onClick={() => setExpanded((v) => !v)}
-            className="oc-live-capsule-main oc-spring-press min-w-0 flex-1 overflow-hidden"
-          >
-            <span
-              className="oc-icon-badge oc-icon-badge-accent flex size-5 shrink-0 items-center justify-center rounded-full"
-            >
-              {renderPrimaryIcon()}
-            </span>
-            <span
-              title={label}
-              className={
-                primaryKind === "swarm"
-                  ? "oc-live-capsule-label min-w-0 flex-1 truncate"
-                  : "oc-live-capsule-label max-w-36 shrink-0 truncate"
-              }
-            >
-              {label}
-            </span>
-            {swarmMobileCount && (
-              <span
-                data-testid="live-agent-capsule-swarm-count"
-                className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-semibold text-accent tabular-nums sm:hidden"
-              >
-                {swarmMobileCount}
-              </span>
-            )}
-            {detail && (
-              <span
-                title={detail}
-                className={
-                  primaryKind === "swarm"
-                    ? "oc-live-capsule-detail hidden max-w-44 shrink-0 truncate sm:inline"
-                    : "oc-live-capsule-detail min-w-0 flex-1 truncate"
-                }
-              >
-                {detail}
-              </span>
-            )}
-            {primaryKind === "swarm" && latestSwarm ? (
-              <SwarmElapsedTicker
-                startedAt={latestSwarm.startedAt}
-                active={swarmActive}
-                data-testid="live-agent-capsule-timer"
-                className="oc-live-capsule-timer shrink-0"
-              />
-            ) : timer ? (
-              <span data-testid="live-agent-capsule-timer" className="oc-live-capsule-timer shrink-0">
-                {timer}
-              </span>
-            ) : null}
-            {extraCount > 0 && (
-              <span data-testid="live-agent-capsule-more" className="oc-live-capsule-more shrink-0">
-                +{extraCount}
-              </span>
-            )}
-            {expanded ? (
-              <ChevronDown size={14} aria-hidden className="shrink-0 text-faint" />
-            ) : (
-              <ChevronUp size={14} aria-hidden className="shrink-0 text-faint" />
-            )}
-          </button>
+          <LiveCapsuleToggleButton
+            expanded={expanded}
+            onToggle={() => setExpanded((v) => !v)}
+            primaryKind={primaryKind}
+            primaryIcon={renderPrimaryIcon()}
+            label={label}
+            swarmMobileCount={swarmMobileCount}
+            detail={detail}
+            swarmStartedAt={primaryKind === "swarm" && latestSwarm ? latestSwarm.startedAt : null}
+            swarmActive={swarmActive}
+            timer={timer}
+            extraCount={extraCount}
+          />
 
           {primaryKind === "swarm" && latestSwarm && (
             <LiveCapsuleSwarmActions
@@ -666,5 +617,98 @@ export default function LiveAgentCapsule({
         </div>
       </div>
     </div>
+  );
+}
+
+function LiveCapsuleToggleButton({
+  expanded,
+  onToggle,
+  primaryKind,
+  primaryIcon,
+  label,
+  swarmMobileCount,
+  detail,
+  swarmStartedAt,
+  swarmActive,
+  timer,
+  extraCount,
+}: {
+  expanded: boolean;
+  onToggle: () => void;
+  primaryKind: string;
+  primaryIcon: ReactNode;
+  label: string;
+  swarmMobileCount: string | null;
+  detail: string | null;
+  swarmStartedAt?: number | null;
+  swarmActive: boolean;
+  timer: string | null;
+  extraCount: number;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid="live-agent-capsule-toggle"
+      aria-expanded={expanded}
+      aria-label={expanded ? `收起运行状态：${label}` : `展开运行状态：${label}`}
+      onClick={onToggle}
+      className="oc-live-capsule-main oc-spring-press min-w-0 flex-1 overflow-hidden"
+    >
+      <span className="oc-icon-badge oc-icon-badge-accent flex size-5 shrink-0 items-center justify-center rounded-full">
+        {primaryIcon}
+      </span>
+      <span
+        title={label}
+        className={
+          primaryKind === "swarm"
+            ? "oc-live-capsule-label min-w-0 flex-1 truncate"
+            : "oc-live-capsule-label max-w-36 shrink-0 truncate"
+        }
+      >
+        {label}
+      </span>
+      {swarmMobileCount && (
+        <span
+          data-testid="live-agent-capsule-swarm-count"
+          className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-semibold text-accent tabular-nums sm:hidden"
+        >
+          {swarmMobileCount}
+        </span>
+      )}
+      {detail && (
+        <span
+          title={detail}
+          className={
+            primaryKind === "swarm"
+              ? "oc-live-capsule-detail hidden max-w-44 shrink-0 truncate sm:inline"
+              : "oc-live-capsule-detail min-w-0 flex-1 truncate"
+          }
+        >
+          {detail}
+        </span>
+      )}
+      {swarmStartedAt !== null ? (
+        <SwarmElapsedTicker
+          startedAt={swarmStartedAt}
+          active={swarmActive}
+          data-testid="live-agent-capsule-timer"
+          className="oc-live-capsule-timer shrink-0"
+        />
+      ) : timer ? (
+        <span data-testid="live-agent-capsule-timer" className="oc-live-capsule-timer shrink-0">
+          {timer}
+        </span>
+      ) : null}
+      {extraCount > 0 && (
+        <span data-testid="live-agent-capsule-more" className="oc-live-capsule-more shrink-0">
+          +{extraCount}
+        </span>
+      )}
+      {expanded ? (
+        <ChevronDown size={14} aria-hidden className="shrink-0 text-faint" />
+      ) : (
+        <ChevronUp size={14} aria-hidden className="shrink-0 text-faint" />
+      )}
+    </button>
   );
 }

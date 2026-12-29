@@ -3,7 +3,7 @@ import { usePersistentTurn } from "./composer/persistentTurn";
 import { useSystemActionReply } from "./composer/useSystemActionReply";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Paperclip, X } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useComposerDraft } from "../hooks/useComposerDraft";
 import { type DesktopComputerOwner, useDesktopComputerInput } from "../hooks/useDesktopComputerInput";
 import { useOptionalAuth } from "../hooks/useProjectScope";
@@ -19,6 +19,7 @@ import {
   type OwnedAttach,
 } from "../lib/composerAttachments";
 import { draftExceedsStorage } from "../lib/composerDraft";
+import { useDeveloperMode } from "../lib/developerMode";
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { visibleGoalOf, type GoalSetInput } from "../lib/goalPresentation";
 import type { InputPrediction } from "../lib/inputCompletion";
@@ -115,6 +116,54 @@ const toggleByKey = <T,>(prev: T[], item: T, keyOf: (x: T) => string): T[] => {
   return prev.some((x) => keyOf(x) === k) ? prev.filter((x) => keyOf(x) !== k) : [...prev, item];
 };
 
+type CachedComposerContext = {
+  epoch: number;
+  mountedSkills: ComposerSkillRef[];
+  mountedPlugins: ComposerActivePluginSummary[];
+  mountedTasks: ComposerRecentSession[];
+  mountedLibraryFiles: ComposerLibraryFileRef[];
+  handoffDraft: RoundtableHandoffPayload | null;
+  editingInfo: ComposerEditingInfo | null;
+  editingRestore: { value: string; attachments: OwnedAttach[] } | null;
+};
+
+const composerContextCache = new Map<string, CachedComposerContext>();
+
+function readCachedComposerContext(key: string | undefined): CachedComposerContext | null {
+  if (!key) return null;
+  const entry = composerContextCache.get(key);
+  if (!entry) return null;
+  if (entry.epoch !== getComposerAttachEpoch()) {
+    composerContextCache.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function writeCachedComposerContext(
+  key: string | undefined,
+  ctx: Omit<CachedComposerContext, "epoch">,
+): void {
+  if (!key) return;
+  const isEmpty =
+    ctx.mountedSkills.length === 0 &&
+    ctx.mountedPlugins.length === 0 &&
+    ctx.mountedTasks.length === 0 &&
+    ctx.mountedLibraryFiles.length === 0 &&
+    ctx.handoffDraft === null &&
+    ctx.editingInfo === null &&
+    ctx.editingRestore === null;
+  if (isEmpty) {
+    composerContextCache.delete(key);
+    return;
+  }
+  composerContextCache.set(key, { ...ctx, epoch: getComposerAttachEpoch() });
+}
+
+export function resetComposerContextCache(): void {
+  composerContextCache.clear();
+}
+
 export type ComposerProps = {
   computerInput?: DesktopComputerOwner | null;
   assistantMode?: boolean;
@@ -206,18 +255,55 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   } = props;
 
   const assistantMode = props.assistantMode === true;
+  const [developerMode] = useDeveloperMode();
   const toast = useToast();
   const persistent = usePersistentTurn(draftKey ?? "", props.activeModelId ?? "", !!props.persistentAvailable, toast);
   const { annotate, annotateUnavailableReason } = useImageEditActions();
   const contextAuth = useOptionalAuth();
   const effectiveAuth = auth ?? contextAuth;
-  const [mountedSkills, setMountedSkills] = useState<ComposerSkillRef[]>([]);
-  const [mountedPlugins, setMountedPlugins] = useState<ComposerActivePluginSummary[]>([]);
-  const [mountedTasks, setMountedTasks] = useState<ComposerRecentSession[]>([]);
-  const [mountedLibraryFiles, setMountedLibraryFiles] = useState<ComposerLibraryFileRef[]>([]);
-  const [handoffDraft, setRoundtableHandoff] = useState<RoundtableHandoffPayload | null>(null);
-  const [editingInfo, setEditingInfo] = useState<ComposerEditingInfo | null>(null);
-  const editingRestoreRef = useRef<{ value: string; attachments: OwnedAttach[] } | null>(null);
+  const initialCachedCtx = useRef<CachedComposerContext | null | undefined>(undefined);
+  if (initialCachedCtx.current === undefined) {
+    initialCachedCtx.current = readCachedComposerContext(draftKey);
+  }
+  const [mountedSkills, setMountedSkills] = useState<ComposerSkillRef[]>(
+    () => initialCachedCtx.current?.mountedSkills ?? [],
+  );
+  const [mountedPlugins, setMountedPlugins] = useState<ComposerActivePluginSummary[]>(
+    () => initialCachedCtx.current?.mountedPlugins ?? [],
+  );
+  const [mountedTasks, setMountedTasks] = useState<ComposerRecentSession[]>(
+    () => initialCachedCtx.current?.mountedTasks ?? [],
+  );
+  const [mountedLibraryFiles, setMountedLibraryFiles] = useState<ComposerLibraryFileRef[]>(
+    () => initialCachedCtx.current?.mountedLibraryFiles ?? [],
+  );
+  const [handoffDraft, setRoundtableHandoff] = useState<RoundtableHandoffPayload | null>(
+    () => initialCachedCtx.current?.handoffDraft ?? null,
+  );
+  const [editingInfo, setEditingInfo] = useState<ComposerEditingInfo | null>(
+    () => initialCachedCtx.current?.editingInfo ?? null,
+  );
+  const editingRestoreRef = useRef<{ value: string; attachments: OwnedAttach[] } | null>(
+    initialCachedCtx.current?.editingRestore ?? null,
+  );
+  const mountedContextRef = useRef({
+    mountedSkills,
+    mountedPlugins,
+    mountedTasks,
+    mountedLibraryFiles,
+    handoffDraft,
+    editingInfo,
+  });
+  mountedContextRef.current = {
+    mountedSkills,
+    mountedPlugins,
+    mountedTasks,
+    mountedLibraryFiles,
+    handoffDraft,
+    editingInfo,
+  };
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
   const roundtableHandoff = assistantMode ? null : handoffDraft;
   const skillNames = useMemo(() => new Set(mountedSkills.map((s) => s.name)), [mountedSkills]);
   const pluginIds = useMemo(() => new Set(mountedPlugins.map((p) => p.id)), [mountedPlugins]);
@@ -268,6 +354,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     setRoundtableHandoff(null);
     setEditingInfo(null);
     editingRestoreRef.current = null;
+    if (draftKeyRef.current) composerContextCache.delete(draftKeyRef.current);
   }, []);
 
   const [value, setValue] = useComposerDraft(draftKey);
@@ -343,12 +430,21 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     setTimeout(() => ref.current?.focus(), 0);
   }, [setValue]);
   const onVoiceErr = useCallback((m: string) => {
-    setVoiceMsg(m);
-    if (voiceMsgTimerRef.current !== null) window.clearTimeout(voiceMsgTimerRef.current);
-    voiceMsgTimerRef.current = window.setTimeout(() => {
+    const isPermissionError = m.includes("权限");
+    const displayMsg = isPermissionError
+      ? "无法访问麦克风，请点击浏览器地址栏左侧图标允许麦克风权限"
+      : m;
+    setVoiceMsg(displayMsg);
+    if (voiceMsgTimerRef.current !== null) {
+      window.clearTimeout(voiceMsgTimerRef.current);
       voiceMsgTimerRef.current = null;
-      setVoiceMsg(null);
-    }, VOICE_MSG_TTL_MS);
+    }
+    if (!isPermissionError) {
+      voiceMsgTimerRef.current = window.setTimeout(() => {
+        voiceMsgTimerRef.current = null;
+        setVoiceMsg(null);
+      }, VOICE_MSG_TTL_MS);
+    }
   }, []);
   useEffect(() => () => {
     if (voiceMsgTimerRef.current !== null) window.clearTimeout(voiceMsgTimerRef.current);
@@ -363,6 +459,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const handleVoiceClick = () => {
     if (voiceUnavailableReason) {
       toast(voiceUnavailableReason, "info");
+      return;
+    }
+    if (voiceState === "connecting" || voiceState === "transcribing") {
       return;
     }
     clearVoiceMsg();
@@ -438,6 +537,62 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     }
     requestAnimationFrame(() => ref.current?.focus());
   }, [setValue, setAttachments]);
+  const prevDraftKeyRef = useRef(draftKey);
+  useLayoutEffect(() => {
+    const prev = prevDraftKeyRef.current;
+    if (prev === draftKey) return;
+    prevDraftKeyRef.current = draftKey;
+    const isMaterializing = prev === "new" || (typeof prev === "string" && prev.endsWith(":new"));
+    const prevSnapshot = {
+      ...mountedContextRef.current,
+      editingRestore: editingRestoreRef.current,
+    };
+    setAttachNotice(null);
+    if (isMaterializing) {
+      if (prev) composerContextCache.delete(prev);
+      writeCachedComposerContext(draftKey, prevSnapshot);
+    } else {
+      writeCachedComposerContext(prev, prevSnapshot);
+      setGoalDraftArmed(false);
+      setGoalCardMode("collapsed");
+      const restored = readCachedComposerContext(draftKey);
+      setMountedSkills(restored?.mountedSkills ?? []);
+      setMountedPlugins(restored?.mountedPlugins ?? []);
+      setMountedTasks(restored?.mountedTasks ?? []);
+      setMountedLibraryFiles(restored?.mountedLibraryFiles ?? []);
+      setRoundtableHandoff(restored?.handoffDraft ?? null);
+      setEditingInfo(restored?.editingInfo ?? null);
+      editingRestoreRef.current = restored?.editingRestore ?? null;
+    }
+    setPlusOpen(false);
+    setPreview(null);
+    clearVoiceMsg();
+    setSlashDismissedFor(null);
+    setPredDismissed(null);
+  }, [
+    draftKey, setAttachNotice, setPreview, clearVoiceMsg,
+    setSlashDismissedFor, setPredDismissed,
+  ]);
+  useEffect(() => {
+    if (prevDraftKeyRef.current !== draftKey) return;
+    writeCachedComposerContext(draftKey, {
+      mountedSkills,
+      mountedPlugins,
+      mountedTasks,
+      mountedLibraryFiles,
+      handoffDraft,
+      editingInfo,
+      editingRestore: editingRestoreRef.current,
+    });
+  }, [
+    draftKey,
+    mountedSkills,
+    mountedPlugins,
+    mountedTasks,
+    mountedLibraryFiles,
+    handoffDraft,
+    editingInfo,
+  ]);
   useComposerPrefill(
     prefill,
     replyTo,
@@ -456,28 +611,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     appendModePrefillRef.current = prefill;
     build.restoreMode(prefill.appMode ? "app" : "website");
   }, [prefill, build.restoreMode]);
-
-  const prevDraftKeyRef = useRef(draftKey);
-  useEffect(() => {
-    const prev = prevDraftKeyRef.current;
-    if (prev === draftKey) return;
-    prevDraftKeyRef.current = draftKey;
-    const isMaterializing = prev === "new" || (typeof prev === "string" && prev.endsWith(":new"));
-    setAttachNotice(null);
-    if (!isMaterializing) {
-      setGoalDraftArmed(false);
-      setGoalCardMode("collapsed");
-      clearMountedContext();
-    }
-    setPlusOpen(false);
-    setPreview(null);
-    clearVoiceMsg();
-    setSlashDismissedFor(null);
-    setPredDismissed(null);
-  }, [
-    draftKey, setAttachNotice, setPreview, clearMountedContext, clearVoiceMsg,
-    setSlashDismissedFor, setPredDismissed,
-  ]);
   const appliedTaskPrefillRef = useRef<WeakSet<ComposerPrefill>>(new WeakSet());
   useEffect(() => {
     if (assistantMode || !prefill?.mountedTasks?.length) return;
@@ -495,7 +628,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const showRunningSend = Boolean(busy && !stopping && hasRunningDraft);
   const showPrimaryStop = Boolean(busy && !stopping && !hasRunningDraft);
   const canSend =
-    (hasText || doneMedia.length > 0 || !!predSendable || hasMountedContext) &&
+    (hasText || doneMedia.length > 0 || hasMountedContext) &&
     !uploading &&
     !attachFailed &&
     !overTotal;
@@ -640,48 +773,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   };
 
   const hasBoundRepo = Boolean(onOpenRepo && repoSelection?.selected);
-  const effectivePlaceholder = goalDraftActive
-    ? GOAL_DRAFT_PLACEHOLDER
-    : build.app
-      ? "想做什么应用，或想改哪里？"
-      : build.website ? WEBSITE_MODE_PLACEHOLDER
-        : (placeholder ?? (swarmMode ? SWARM_PLACEHOLDER : `给${BRAND.name}发消息…`));
+  const effectivePlaceholder = resolveEffectivePlaceholder(
+    goalDraftActive, build.app, build.website, placeholder, swarmMode,
+  );
 
-  const resolvedTrayItems = useMemo(() => {
-    const builtinTrayItems: (ComposerTrayItem | null)[] = [
-      build.tray,
-      projectSlot
-        ? {
-            id: "project",
-            priority: COMPOSER_TRAY_PRIORITY.CONTEXT + 5,
-            label: "项目",
-            render: () => (
-              <span
-                className="inline-flex min-w-0 max-w-full items-center empty:hidden"
-                data-testid="composer-project-slot"
-              >
-                {projectSlot}
-              </span>
-            ),
-          }
-        : null,
-      hasBoundRepo && onOpenRepo
-        ? {
-            id: "repo",
-            priority: COMPOSER_TRAY_PRIORITY.CONTEXT,
-            label: "GitHub 仓库",
-            render: () => (
-              <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
-                <LazyBoundary fallback={null}>
-                  <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
-                </LazyBoundary>
-              </span>
-            ),
-          }
-        : null,
-    ];
-    return resolveComposerTrayItems(builtinTrayItems, trayItems);
-  }, [build.tray, hasBoundRepo, onOpenRepo, projectSlot, repoSelection, trayItems]);
+  const resolvedTrayItems = useMemo(
+    () => buildBuiltinTrayItems(build.tray, projectSlot, hasBoundRepo, onOpenRepo, repoSelection, trayItems),
+    [build.tray, hasBoundRepo, onOpenRepo, projectSlot, repoSelection, trayItems],
+  );
 
   const hasGoalCard = Boolean(visibleGoal && canGoal);
   const hasTray = resolvedTrayItems.length > 0 || hasGoalCard;
@@ -738,20 +837,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
 
   const attachSlot = onUpload ? (
     <label
-      htmlFor={fileInputId}
-      aria-label="添加附件"
-      title="添加附件"
-      role="button"
-      tabIndex={disabled ? -1 : 0}
-      aria-disabled={disabled || undefined}
+      htmlFor={fileInputId} aria-label="添加附件" title="添加附件" role="button"
+      tabIndex={disabled ? -1 : 0} aria-disabled={disabled || undefined}
       data-product-feature={PRODUCT_CAPABILITIES.files.id}
-      onKeyDown={(e) => {
-        if (disabled) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          e.currentTarget.click();
-        }
-      }}
+      onKeyDown={(e) => handleAttachLabelKeyDown(e, disabled)}
       className={cn(CIRCLE_TOOL_BTN_CLASS, "cursor-pointer", disabled && "pointer-events-none opacity-50")}
     >
       <Paperclip size={15} strokeWidth={1.65} />
@@ -762,22 +851,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     <>
       {actionReply.banner}
       {environmentPreparing && <EnvironmentPrepBar />}
-      {limitMsg && (
-        <output
-          data-testid="composer-upload-total-limit"
-          className="mx-3 mt-3 block text-caption text-danger sm:mx-4"
-          aria-live="polite"
-        >
-          {limitMsg}
-        </output>
-      )}
+      <ComposerUploadLimitNotice limitMsg={limitMsg} />
       {replyTo && renderReplyQuote(replyTo, onCancelReply)}
       {attachments.length > 0 && renderAttachList(att, annotate, annotateUnavailableReason)}
       <ImageCapabilityNotice attachments={attachments} model={props.activeModel} modelId={props.activeModelId} onSwitchModel={props.onOpenModelPicker} />
       {hasMountedContext &&
         renderContextChips(
           mountedSkills, mountedPlugins, mountedTasks, mountedLibraryFiles,
-          toggleSkill, togglePlugin, toggleTask, toggleLibraryFile,
+          toggleSkill, togglePlugin, toggleTask, toggleLibraryFile, developerMode,
         )}
       <ComposerStatusStrip
         stopping={stopping}
@@ -804,106 +885,66 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               requestAnimationFrame(() => ref.current?.focus());
             },
           )}
-        <div
-          className={cn("relative flex", editingInfo && "mr-8 max-sm:mr-12 [@media(hover:none)]:mr-12")}
-          data-testid="composer-input-row"
-        >
-          <textarea
-            data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
-            ref={ref}
-            rows={1}
-            value={value}
-            disabled={disabled}
-            role={slashOpen ? "combobox" : undefined}
-            aria-label="消息输入框"
-            aria-autocomplete="list"
-            aria-expanded={slashOpen ? true : undefined}
-            aria-controls={slashOpen ? slashMenuId : undefined}
-            aria-activedescendant={slashOpen ? `${slashMenuId}-opt-${slashActiveIndex}` : undefined}
-            aria-describedby={predGhostRest ? predHintId : undefined}
-            onFocus={() => onInputFocus?.()}
-            onChange={(e) => {
-              paste.confirm(e);
-              const wasEmpty = value.trim().length === 0;
-              const nextValue = e.target.value;
-              actionReply.onInput(e.nativeEvent as InputEvent, nextValue);
-              if (wasEmpty && nextValue.trim().length > 0) onInputFirstChar?.();
-              setValue(nextValue);
-              setSlashIndex(0);
-              setSlashDismissedFor(null);
-              setPredCaretAtEnd(e.target.selectionEnd === nextValue.length);
-              const inputType = (e.nativeEvent as InputEvent).inputType ?? "";
-              setPredDeletedTo(inputType.startsWith("delete") ? { key: draftKey, value: nextValue } : null);
-            }}
-            onScroll={(e) => setPredScrollTop(e.currentTarget.scrollTop)}
-            onSelect={(e) => {
-              const el = e.currentTarget;
-              setPredCaretAtEnd(el.selectionStart === el.selectionEnd && el.selectionEnd === el.value.length);
-            }}
-            onCompositionStart={() => setPredComposing(true)}
-            onCompositionEnd={() => setPredComposing(false)}
-            onPaste={paste.onPaste}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && editingInfo && !slashOpen && !replyTo && !isImeComposing(e, composing)) {
-                e.preventDefault();
-                e.stopPropagation();
-                cancelEditing();
-                return;
-              }
-              handleComposerKeyDown(
-                e, props, slash, pred, goalDraftActive, setGoalDraftArmed, value, setValue, ref,
-                coarsePointer, hasRunningDraft, submitRunningQueue, () => submitFromUser(e.isTrusted),
-              );
-            }}
-            enterKeyHint={coarsePointer ? "enter" : "send"}
-            placeholder={value === "" && predGhostRest ? "" : effectivePlaceholder}
-            className={cn(
-              "max-h-[min(140px,28dvh,calc(var(--oc-visual-height,100dvh)*0.28))] min-h-[28px] w-full flex-1 resize-none bg-transparent py-0.5 leading-relaxed text-fg outline-none placeholder:text-faint disabled:opacity-50 sm:max-h-[min(240px,34dvh,calc(var(--oc-visual-height,100dvh)*0.34))]",
-              fontSize === "large" ? "text-lg" : "text-base md:text-sm",
-            )}
-          />
-          {predGhostRest && (
-            <LazyBoundary fallback={null}>
-              <ComposerPrediction
-                value={value}
-                rest={predGhostRest}
-                large={fontSize === "large"}
-                hintId={predHintId}
-                scrollTop={predScrollTop}
-                coarsePointer={coarsePointer}
-                onShown={onPredShown}
-                onAccept={acceptPred}
-              />
-            </LazyBoundary>
-          )}
-          {editingInfo && (
-            <IconButton
-              data-product-control
-              aria-label="取消编辑"
-              title="取消编辑"
-              size="sm"
-              onClick={cancelEditing}
-              className="absolute left-full top-0 ml-1 max-sm:-top-2 [@media(hover:none)]:-top-2"
-            >
-              <X size={15} strokeWidth={1.75} aria-hidden />
-            </IconButton>
-          )}
-        </div>
+        <ComposerInputRow
+          textareaRef={ref}
+          value={value}
+          disabled={disabled}
+          editingInfo={editingInfo}
+          slashOpen={slashOpen}
+          slashMenuId={slashMenuId}
+          slashActiveIndex={slashActiveIndex}
+          predGhostRest={predGhostRest}
+          predHintId={predHintId}
+          predScrollTop={predScrollTop}
+          coarsePointer={coarsePointer}
+          fontSize={fontSize}
+          effectivePlaceholder={effectivePlaceholder}
+          onFocus={() => onInputFocus?.()}
+          onChange={(e) => {
+            paste.confirm(e);
+            const nextValue = e.target.value;
+            actionReply.onInput(e.nativeEvent as InputEvent, nextValue);
+            if (value.trim().length === 0 && nextValue.trim().length > 0) onInputFirstChar?.();
+            setValue(nextValue);
+            setSlashIndex(0);
+            setSlashDismissedFor(null);
+            setPredCaretAtEnd(e.target.selectionEnd === nextValue.length);
+            const inputType = (e.nativeEvent as InputEvent).inputType ?? "";
+            setPredDeletedTo(inputType.startsWith("delete") ? { key: draftKey, value: nextValue } : null);
+          }}
+          onScroll={(e) => setPredScrollTop(e.currentTarget.scrollTop)}
+          onSelect={(e) => {
+            const el = e.currentTarget;
+            setPredCaretAtEnd(el.selectionStart === el.selectionEnd && el.selectionEnd === el.value.length);
+          }}
+          onCompositionStart={() => setPredComposing(true)}
+          onCompositionEnd={() => setPredComposing(false)}
+          onPaste={paste.onPaste}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && editingInfo && !slashOpen && !replyTo && !isImeComposing(e, composing)) {
+              e.preventDefault();
+              e.stopPropagation();
+              cancelEditing();
+              return;
+            }
+            handleComposerKeyDown(
+              e, props, slash, pred, goalDraftActive, setGoalDraftArmed, value, setValue, ref,
+              coarsePointer, hasRunningDraft, submitRunningQueue, () => submitFromUser(e.isTrusted),
+            );
+          }}
+          onPredShown={onPredShown}
+          onAcceptPred={acceptPred}
+          onDismissPred={() => setPredDismissed(predGhostRest)}
+          onCancelEditing={cancelEditing}
+        />
         {paste.tableAction}
         {renderComposerBottomToolbar(
           disabled, busy, stopping, swarmMode, persistent.wrap(modelSlot), att, pred, voiceState,
           voiceUnavailableReason, handleVoiceClick, plusSlot, attachSlot, submitting || actionReply.pending, canSend,
           showRunningSend, showPrimaryStop, handleStopTurn, (event) => {
-            if (showPrimaryStop) {
-              handleStopTurn();
-              return;
-            }
-            if (showRunningSend) {
-              submitRunningQueue();
-              return;
-            }
-            if (busy) return;
-            submitFromUser(event.isTrusted, true);
+            if (showPrimaryStop) return handleStopTurn();
+            if (showRunningSend) return submitRunningQueue();
+            if (!busy) submitFromUser(event.isTrusted, false);
           },
           actionReply.armed,
           actionReply.high,
@@ -925,8 +966,186 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       </div>
       {renderVoiceAndLightbox(
         voiceEnabled, voiceMsg, voiceState, setVoiceState, voiceToggleNonce,
-        onVoiceText, onVoiceErr, preview, setPreview, getVoiceToken,
+        onVoiceText, onVoiceErr, preview, setPreview, getVoiceToken, clearVoiceMsg,
       )}
     </div>
   );
 });
+
+function buildBuiltinTrayItems(
+  buildTray: ComposerTrayItem | null,
+  projectSlot: ReactNode,
+  hasBoundRepo: boolean,
+  onOpenRepo: (() => void) | undefined,
+  repoSelection: ComposerProps["repoSelection"],
+  trayItems: readonly (ComposerTrayItem | null | undefined | false)[] | undefined,
+): ComposerTrayItem[] {
+  const builtinTrayItems: (ComposerTrayItem | null)[] = [
+    buildTray,
+    projectSlot
+      ? {
+          id: "project",
+          priority: COMPOSER_TRAY_PRIORITY.CONTEXT + 5,
+          label: "项目",
+          render: () => (
+            <span
+              className="inline-flex min-w-0 max-w-full items-center empty:hidden"
+              data-testid="composer-project-slot"
+            >
+              {projectSlot}
+            </span>
+          ),
+        }
+      : null,
+    hasBoundRepo && onOpenRepo
+      ? {
+          id: "repo",
+          priority: COMPOSER_TRAY_PRIORITY.CONTEXT,
+          label: "GitHub 仓库",
+          render: () => (
+            <span className="inline-flex min-w-0 max-w-full items-center" data-testid="composer-repo-slot">
+              <LazyBoundary fallback={null}>
+                <RepoPill selection={repoSelection ?? null} onClick={onOpenRepo} compact />
+              </LazyBoundary>
+            </span>
+          ),
+        }
+      : null,
+  ];
+  return resolveComposerTrayItems(builtinTrayItems, trayItems);
+}
+
+function ComposerUploadLimitNotice({ limitMsg }: { limitMsg: string | null }) {
+  if (!limitMsg) return null;
+  return (
+    <output
+      data-testid="composer-upload-total-limit"
+      className="mx-3 mt-3 block text-caption text-danger sm:mx-4"
+      aria-live="polite"
+    >
+      {limitMsg}
+    </output>
+  );
+}
+
+function handleAttachLabelKeyDown(
+  e: React.KeyboardEvent<HTMLLabelElement>,
+  disabled: boolean | undefined,
+) {
+  if (disabled) return;
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    e.currentTarget.click();
+  }
+}
+
+function resolveEffectivePlaceholder(
+  goalDraftActive: boolean,
+  appMode: boolean,
+  websiteMode: boolean,
+  placeholder: string | undefined,
+  swarmMode: boolean,
+): string {
+  if (goalDraftActive) return GOAL_DRAFT_PLACEHOLDER;
+  if (appMode) return "想做什么应用，或想改哪里？";
+  if (websiteMode) return WEBSITE_MODE_PLACEHOLDER;
+  return placeholder ?? (swarmMode ? SWARM_PLACEHOLDER : `给${BRAND.name}发消息…`);
+}
+
+type ComposerInputRowProps = {
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+  value: string;
+  disabled?: boolean;
+  editingInfo: ComposerEditingInfo | null;
+  slashOpen: boolean;
+  slashMenuId: string;
+  slashActiveIndex: number;
+  predGhostRest: string | null;
+  predHintId: string;
+  predScrollTop: number;
+  coarsePointer: boolean;
+  fontSize?: "default" | "large";
+  effectivePlaceholder: string;
+  onFocus: () => void;
+  onChange: React.ChangeEventHandler<HTMLTextAreaElement>;
+  onScroll: React.UIEventHandler<HTMLTextAreaElement>;
+  onSelect: React.ReactEventHandler<HTMLTextAreaElement>;
+  onCompositionStart: () => void;
+  onCompositionEnd: () => void;
+  onPaste: React.ClipboardEventHandler<HTMLTextAreaElement>;
+  onKeyDown: React.KeyboardEventHandler<HTMLTextAreaElement>;
+  onPredShown: (rest: string, px: number) => void;
+  onAcceptPred: () => void;
+  onDismissPred: () => void;
+  onCancelEditing: () => void;
+};
+
+function ComposerInputRow({
+  textareaRef, value, disabled, editingInfo, slashOpen, slashMenuId, slashActiveIndex,
+  predGhostRest, predHintId, predScrollTop, coarsePointer, fontSize, effectivePlaceholder,
+  onFocus, onChange, onScroll, onSelect, onCompositionStart, onCompositionEnd,
+  onPaste, onKeyDown, onPredShown, onAcceptPred, onDismissPred, onCancelEditing,
+}: ComposerInputRowProps) {
+  return (
+    <div
+      className={cn("relative flex", editingInfo && "mr-8 max-sm:mr-12 [@media(hover:none)]:mr-12")}
+      data-testid="composer-input-row"
+    >
+      <textarea
+        data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
+        ref={textareaRef}
+        rows={1}
+        value={value}
+        disabled={disabled}
+        role={slashOpen ? "combobox" : undefined}
+        aria-label="消息输入框"
+        aria-autocomplete="list"
+        aria-expanded={slashOpen ? true : undefined}
+        aria-controls={slashOpen ? slashMenuId : undefined}
+        aria-activedescendant={slashOpen ? `${slashMenuId}-opt-${slashActiveIndex}` : undefined}
+        aria-describedby={predGhostRest ? predHintId : undefined}
+        onFocus={onFocus}
+        onChange={onChange}
+        onScroll={onScroll}
+        onSelect={onSelect}
+        onCompositionStart={onCompositionStart}
+        onCompositionEnd={onCompositionEnd}
+        onPaste={onPaste}
+        onKeyDown={onKeyDown}
+        enterKeyHint={coarsePointer ? "enter" : "send"}
+        placeholder={value === "" && predGhostRest ? "" : effectivePlaceholder}
+        className={cn(
+          "max-h-[min(140px,28dvh,calc(var(--oc-visual-height,100dvh)*0.28))] min-h-[28px] w-full flex-1 resize-none bg-transparent py-0.5 leading-relaxed text-fg outline-none placeholder:text-faint disabled:opacity-50 sm:max-h-[min(240px,34dvh,calc(var(--oc-visual-height,100dvh)*0.34))]",
+          fontSize === "large" ? "text-lg" : "text-base md:text-sm",
+        )}
+      />
+      {predGhostRest && (
+        <LazyBoundary fallback={null}>
+          <ComposerPrediction
+            value={value}
+            rest={predGhostRest}
+            large={fontSize === "large"}
+            hintId={predHintId}
+            scrollTop={predScrollTop}
+            coarsePointer={coarsePointer}
+            onShown={onPredShown}
+            onAccept={onAcceptPred}
+            onDismiss={onDismissPred}
+          />
+        </LazyBoundary>
+      )}
+      {editingInfo && (
+        <IconButton
+          data-product-control
+          aria-label="取消编辑"
+          title="取消编辑并恢复原草稿"
+          size="sm"
+          onClick={onCancelEditing}
+          className="absolute left-full top-0 ml-1 max-sm:-top-2 [@media(hover:none)]:-top-2"
+        >
+          <X size={15} strokeWidth={1.75} aria-hidden />
+        </IconButton>
+      )}
+    </div>
+  );
+}

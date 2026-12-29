@@ -3,6 +3,7 @@ import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { promptAction } from '@kit.ArkUI';
 import {
+  DEFAULT_SERVER_URL,
   defaultServerPresets,
   HealthResult,
   PublicConfig,
@@ -44,7 +45,7 @@ export struct LoginView {
   onLoginSuccess: (user: UserProfile, baseUrl: string) => void = () => {};
 
   @State presets: ServerPreset[] = defaultServerPresets();
-  @State serverUrl: string = 'https://38.55.252.217';
+  @State serverUrl: string = DEFAULT_SERVER_URL;
   @State customServerExpanded: boolean = false;
   @State healthState: string = 'idle'; // 'idle' | 'checking' | 'ok' | 'fail'
 
@@ -53,6 +54,8 @@ export struct LoginView {
   @State tokenInput: string = '';
   @State submitting: boolean = false;
   @State webAuthPending: boolean = false;
+  @State awaitingBrowserAuth: boolean = false;
+  @State pendingAuthorizeUrl: string = '';
   @State tokenSubmitting: boolean = false;
   @State errorMessage: string = '';
   @State errorNeedsWebAuth: boolean = false;
@@ -137,14 +140,28 @@ export struct LoginView {
     this.store.savePendingPkce(pkce.state, pkce.codeVerifier, targetUrl).then((): void => {
       const authorizeUrl: string = buildNativeAuthorizeUrl(targetUrl, pkce);
       if (this.openExternalUrl(authorizeUrl)) {
+        this.awaitingBrowserAuth = true;
+        this.pendingAuthorizeUrl = authorizeUrl;
         promptAction.showToast({ message: '已在浏览器中打开网页安全登录，完成后将自动返回', duration: 2400 });
       }
     }).catch((): void => {
       const authorizeUrl: string = buildNativeAuthorizeUrl(targetUrl, pkce);
       if (this.openExternalUrl(authorizeUrl)) {
+        this.awaitingBrowserAuth = true;
+        this.pendingAuthorizeUrl = authorizeUrl;
         promptAction.showToast({ message: '已在浏览器中打开网页安全登录，完成后将自动返回', duration: 2400 });
       }
     });
+  }
+
+  private handleCancelBrowserAuth(): void {
+    triggerLightTap();
+    this.awaitingBrowserAuth = false;
+    this.pendingAuthorizeUrl = '';
+    AppStorage.setOrCreate<string>('clarvy_pkce_state', '');
+    AppStorage.setOrCreate<string>('clarvy_pkce_verifier', '');
+    AppStorage.setOrCreate<string>('clarvy_pkce_origin', '');
+    this.store.clearPendingPkce().catch(() => {});
   }
 
   private handleOpenWebRegisterOrReset(mode: string): void {
@@ -167,6 +184,8 @@ export struct LoginView {
       return;
     }
     AppStorage.setOrCreate<string>('clarvy_auth_callback_uri', '');
+    this.awaitingBrowserAuth = false;
+    this.pendingAuthorizeUrl = '';
     const parsed: ParsedAuthCallback = parseAuthCallbackUri(rawUri);
     if (!parsed.ok) {
       this.errorMessage = '网页登录回调参数无效，请重新尝试网页登录';
@@ -604,8 +623,8 @@ export struct LoginView {
           .width('100%')
           .alignItems(VerticalAlign.Top)
 
-          if (this.errorNeedsWebAuth) {
-            Row() {
+          Row({ space: 8 }) {
+            if (this.errorNeedsWebAuth) {
               Text('前往网页安全登录 →')
                 .fontSize(12.5)
                 .fontWeight(FontWeight.Medium)
@@ -618,14 +637,85 @@ export struct LoginView {
                   this.handleWebAuthLaunch();
                 })
             }
-            .width('100%')
+            Text('切换服务器')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.colors.muted)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .backgroundColor(this.colors.surface)
+              .borderRadius(8)
+              .border({ width: 1, color: this.colors.borderStrong })
+              .onClick(() => {
+                this.openDevSheet();
+              })
           }
+          .width('100%')
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
         .backgroundColor(this.colors.dangerSoft)
         .borderRadius(10)
         .border({ width: 1, color: this.colors.danger })
+      }
+
+      if (this.awaitingBrowserAuth && !this.webAuthPending) {
+        Column({ space: 10 }) {
+          Row({ space: 8 }) {
+            LoadingProgress()
+              .width(16)
+              .height(16)
+              .color(this.colors.accent)
+            Column({ space: 2 }) {
+              Text('正在等待浏览器完成登录…')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.colors.fg)
+              Text('完成授权后将自动返回从简；若未拉起请重新打开')
+                .fontSize(12)
+                .fontColor(this.colors.muted)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Row({ space: 8 }) {
+            Text('重新打开浏览器')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.colors.accent)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .backgroundColor(this.colors.surface)
+              .borderRadius(8)
+              .border({ width: 1, color: this.colors.accent })
+              .onClick(() => {
+                if (this.pendingAuthorizeUrl.length > 0) {
+                  triggerLightTap();
+                  this.openExternalUrl(this.pendingAuthorizeUrl);
+                } else {
+                  this.handleWebAuthLaunch();
+                }
+              })
+            Text('取消')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.colors.muted)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .backgroundColor(this.colors.surface)
+              .borderRadius(8)
+              .border({ width: 1, color: this.colors.borderStrong })
+              .onClick(() => {
+                this.handleCancelBrowserAuth();
+              })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor(this.colors.accentSoft)
+        .borderRadius(10)
+        .border({ width: 1, color: this.colors.accent })
       }
 
       Row({ space: 8 }) {
@@ -700,7 +790,7 @@ export struct LoginView {
     Scroll() {
       Column({ space: 18 }) {
         Row() {
-          Text('开发者选项')
+          Text('切换服务器与高级选项')
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.colors.fg)
@@ -990,11 +1080,22 @@ export struct LoginView {
             .onClick(() => {
               this.handleOpenWebRegisterOrReset('reset');
             })
+          Text('·')
+            .fontSize(13)
+            .fontColor(this.colors.faint)
+          Text('切换服务器')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.accent)
+            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+            .onClick(() => {
+              this.openDevSheet();
+            })
         }
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
 
-        Text('支持网页安全验证与账号快捷授权')
+        Text('当前服务：' + serverDisplayName(this.serverUrl))
           .fontSize(12)
           .fontColor(this.colors.faint)
           .textAlign(TextAlign.Center)

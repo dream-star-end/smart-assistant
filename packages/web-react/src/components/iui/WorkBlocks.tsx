@@ -1,5 +1,5 @@
 import { AlertTriangle, BookOpen, Check, ChevronDown, Copy, Download, Eye, EyeOff, Globe, Loader2, Lock, Maximize2, PanelRight, Play, RotateCcw } from "lucide-react";
-import { useId, useState, useSyncExternalStore } from "react";
+import { type Dispatch, type MutableRefObject, type SetStateAction, useId, useRef, useState, useSyncExternalStore } from "react";
 import { nativeDownload } from "../../lib/chat/download";
 import { cn } from "../../lib/utils";
 import { dispatchOpenInWorkbench } from "../../lib/workbenchOpen";
@@ -15,7 +15,7 @@ import {
 } from "../../lib/chat/inspectorState";
 import { useMediaSigner } from "../../hooks/useSignedMedia";
 import { chatInteractionUnavailableText, useArtifactInspect, useChatInteraction } from "../../lib/chat/tool/context";
-import { useToast } from "../ui";
+import { useConfirm, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import { BodyMarkdown, Frame, Inline, Skeleton, useCopiedFlag } from "./shell";
 import { interpolateRunbookCommand, v2ToMarkdown } from "./v2Markdown";
@@ -51,8 +51,73 @@ const BATCH_DOWNLOAD_DELAY_MS = 250;
 
 // ── 10. Deliverables 工作台 ──────────────────────────────────────────────
 
-export function DeliverablesBlock({ spec, notes, streaming, nested }: BlockProps<DeliverablesSpec>) {
-  const { resolve } = useMediaSigner();
+function DeliverableItemRow({
+  item: it,
+  open,
+  streaming,
+  onTogglePreview,
+  onDownload,
+}: {
+  item: DeliverablesSpec["items"][number];
+  open: boolean;
+  streaming: boolean;
+  onTogglePreview: () => void;
+  onDownload: () => void;
+}) {
+  const info = [it.size, it.meta, it.desc].filter(Boolean).join(" · ");
+  return (
+    <li className="oc-iui-deliv-item">
+      <span className={cn("oc-iui-file-ext", `is-${it.ext}`)}>{it.ext.toUpperCase()}</span>
+      <div className="min-w-0 flex-1">
+        <div className="oc-iui-deliv-name" title={it.name}>
+          {it.name}
+        </div>
+        {info && <div className="oc-iui-deliv-meta">{info}</div>}
+      </div>
+      <div className="oc-iui-deliv-actions">
+        {it.path && !streaming && (
+          <button
+            type="button"
+            className="oc-iui-text-btn"
+            data-testid="deliverable-open-workbench"
+            onClick={() =>
+              dispatchOpenInWorkbench({
+                path: it.path,
+                title: it.name,
+                tab: "outputs",
+              })
+            }
+          >
+            <PanelRight size={13} aria-hidden />
+            工作台预览
+          </button>
+        )}
+        {it.preview && (
+          <button
+            type="button"
+            className="oc-iui-text-btn"
+            aria-expanded={open}
+            disabled={streaming}
+            onClick={onTogglePreview}
+          >
+            {open ? <EyeOff size={13} aria-hidden /> : <Eye size={13} aria-hidden />}
+            {open ? "收起速览" : "速览"}
+          </button>
+        )}
+        {it.path && <SmallCopy getText={() => it.path!} label={`路径 ${it.name}`} idle="路径" />}
+        {it.path && (
+          <button type="button" className="oc-iui-text-btn" disabled={streaming} onClick={onDownload}>
+            <Download size={13} aria-hidden />
+            下载
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+export function DeliverablesBlock({ spec, notes, streaming, readOnly, nested }: BlockProps<DeliverablesSpec>) {
+  const { resolve, authKey } = useMediaSigner();
   const [previewIdx, setPreviewIdx] = useState<number | null>(() => {
     const first = spec.items.findIndex((x) => !!x.preview);
     return first >= 0 && spec.items.length <= 4 ? first : null;
@@ -70,7 +135,13 @@ export function DeliverablesBlock({ spec, notes, streaming, nested }: BlockProps
     }
     const url = await resolve(item.path);
     if (url) nativeDownload(url, item.name);
-    else setStatusMsg("当前预览或只读模式暂不支持下载该文件，请登录后在正式会话中下载");
+    else {
+      setStatusMsg(
+        readOnly || authKey == null
+          ? "当前预览或只读模式暂不支持下载该文件，请登录后在正式会话中下载"
+          : "文件下载链接暂不可用或已过期，请刷新页面或重新生成后再试",
+      );
+    }
   };
 
   const downloadAll = async () => {
@@ -113,55 +184,15 @@ export function DeliverablesBlock({ spec, notes, streaming, nested }: BlockProps
       <ul className="oc-iui-deliv-list" aria-label="交付文件列表">
         {spec.items.map((it, i) => {
           const open = previewIdx === i && !!it.preview;
-          const info = [it.size, it.meta, it.desc].filter(Boolean).join(" · ");
           return (
-            <li key={`${i}:${it.name}`} className="oc-iui-deliv-item">
-              <span className={cn("oc-iui-file-ext", `is-${it.ext}`)}>{it.ext.toUpperCase()}</span>
-              <div className="min-w-0 flex-1">
-                <div className="oc-iui-deliv-name" title={it.name}>
-                  {it.name}
-                </div>
-                {info && <div className="oc-iui-deliv-meta">{info}</div>}
-              </div>
-              <div className="oc-iui-deliv-actions">
-                {it.path && !streaming && (
-                  <button
-                    type="button"
-                    className="oc-iui-text-btn"
-                    data-testid="deliverable-open-workbench"
-                    onClick={() =>
-                      dispatchOpenInWorkbench({
-                        path: it.path,
-                        title: it.name,
-                        tab: "outputs",
-                      })
-                    }
-                  >
-                    <PanelRight size={13} aria-hidden />
-                    工作台预览
-                  </button>
-                )}
-                {it.preview && (
-                  <button
-                    type="button"
-                    className="oc-iui-text-btn"
-                    aria-expanded={open}
-                    disabled={streaming}
-                    onClick={() => setPreviewIdx(open ? null : i)}
-                  >
-                    {open ? <EyeOff size={13} aria-hidden /> : <Eye size={13} aria-hidden />}
-                    {open ? "收起速览" : "速览"}
-                  </button>
-                )}
-                {it.path && <SmallCopy getText={() => it.path!} label={`路径 ${it.name}`} idle="路径" />}
-                {it.path && (
-                  <button type="button" className="oc-iui-text-btn" disabled={streaming} onClick={() => void downloadItem(it)}>
-                    <Download size={13} aria-hidden />
-                    下载
-                  </button>
-                )}
-              </div>
-            </li>
+            <DeliverableItemRow
+              key={`${i}:${it.name}`}
+              item={it}
+              open={open}
+              streaming={streaming}
+              onTogglePreview={() => setPreviewIdx(open ? null : i)}
+              onDownload={() => void downloadItem(it)}
+            />
           );
         })}
       </ul>
@@ -275,115 +306,332 @@ export function CitationsBlock({ spec, notes, streaming, readOnly, nested }: Blo
 
 // ── 12. Runbook 参数化命令流卡 ──────────────────────────────────────────
 
+const RUNBOOK_VAR_RE = /\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+function extractRunbookVarKeys(command: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of command.matchAll(RUNBOOK_VAR_RE)) {
+    const k = m[1] ?? m[2];
+    if (k && !seen.has(k)) {
+      seen.add(k);
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+function renderRunbookCommand(cmd: string, values: Record<string, string>) {
+  const parts = cmd.split(/(\{\{[A-Za-z_][A-Za-z0-9_]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})/g);
+  return parts.map((p, idx) => {
+    const m = /^\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}$|^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(p);
+    if (!m) return p;
+    const k = (m[1] ?? m[2])!;
+    return (
+      <mark key={`${idx}:${k}`} className="oc-iui-var-hl">
+        {values[k] ? values[k] : p}
+      </mark>
+    );
+  });
+}
+
+function RunbookVarsGroup({
+  vars,
+  values,
+  missingVars,
+  streaming,
+  varInputRefs,
+  onChangeVar,
+}: {
+  vars: RunbookSpec["vars"];
+  values: Record<string, string>;
+  missingVars: Set<string>;
+  streaming: boolean;
+  varInputRefs: MutableRefObject<Record<string, HTMLInputElement | null>>;
+  onChangeVar: (id: string, nextVal: string) => void;
+}) {
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: div avoids fieldset default UA border and min-content layout
+    <div className="oc-iui-runbook-vars" role="group" aria-label="参数变量">
+      {vars.map((v) => {
+        const isMissing = missingVars.has(v.id);
+        return (
+          <label key={v.id} className="oc-iui-runbook-var">
+            <span>{v.label}</span>
+            <input
+              ref={(el) => {
+                varInputRefs.current[v.id] = el;
+              }}
+              type="text"
+              value={values[v.id] ?? ""}
+              placeholder={v.placeholder ?? v.id}
+              disabled={streaming}
+              aria-invalid={isMissing || undefined}
+              className={cn(isMissing && "!border-danger ring-1 ring-danger/40")}
+              onChange={(e) => onChangeVar(v.id, e.target.value)}
+            />
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
+function RunbookStepItem({
+  step: st,
+  index: i,
+  stState,
+  values,
+  streaming,
+  canRun,
+  busy,
+  onRun,
+}: {
+  step: RunbookSpec["steps"][number];
+  index: number;
+  stState: "running" | "sent" | undefined;
+  values: Record<string, string>;
+  streaming: boolean;
+  canRun: boolean;
+  busy: boolean;
+  onRun: () => void;
+}) {
+  const isStepBusy = stState === "running";
+  const isStepSent = stState === "sent";
+  return (
+    <li className={cn("oc-iui-runbook-step", st.danger && "is-danger")}>
+      <div className="oc-iui-runbook-step-head">
+        <span className="oc-iui-step-num" aria-hidden>
+          {i + 1}
+        </span>
+        <span className="oc-iui-runbook-step-title">{st.title}</span>
+        {st.danger && (
+          <span className="oc-iui-runbook-danger">
+            <AlertTriangle size={12} aria-hidden />
+            变更操作
+          </span>
+        )}
+        {!streaming && <SmallCopy getText={() => interpolateRunbookCommand(st.command, values)} label={`第 ${i + 1} 步命令`} idle="复制" />}
+        {canRun && (
+          <button
+            type="button"
+            className="oc-iui-text-btn"
+            data-testid={`runbook-run-step-${i}`}
+            disabled={busy || isStepBusy || isStepSent}
+            onClick={onRun}
+          >
+            {isStepBusy ? (
+              <Loader2 size={12} className="animate-spin" aria-hidden />
+            ) : isStepSent ? (
+              <Check size={12} aria-hidden />
+            ) : (
+              <Play size={12} aria-hidden />
+            )}
+            {isStepBusy ? "发送中…" : isStepSent ? "已发送" : "执行"}
+          </button>
+        )}
+      </div>
+      {st.detail && <p className="oc-iui-runbook-detail">{st.detail}</p>}
+      <pre className="oc-iui-cmd-pre">
+        <code>{renderRunbookCommand(st.command, values)}</code>
+      </pre>
+    </li>
+  );
+}
+
+function RunbookFrameActions({
+  dirty,
+  steps,
+  values,
+  onReset,
+}: {
+  dirty: boolean;
+  steps: RunbookSpec["steps"];
+  values: Record<string, string>;
+  onReset: () => void;
+}) {
+  return (
+    <>
+      {dirty && (
+        <button type="button" className="oc-iui-text-btn" onClick={onReset}>
+          <RotateCcw size={13} aria-hidden />
+          还原变量
+        </button>
+      )}
+      {steps.length >= 2 && (
+        <SmallCopy
+          getText={() => steps.map((s) => `# ${s.title}\n${interpolateRunbookCommand(s.command, values)}`).join("\n\n")}
+          label="全部命令"
+          idle="复制全部"
+        />
+      )}
+    </>
+  );
+}
+
+function useRunbookExecution(
+  spec: RunbookSpec,
+  values: Record<string, string>,
+  varInputRefs: MutableRefObject<Record<string, HTMLInputElement | null>>,
+  setMissingVars: Dispatch<SetStateAction<Set<string>>>,
+  setValidationError: Dispatch<SetStateAction<string | null>>,
+) {
+  const { sendUserText } = useChatInteraction();
+  const toast = useToast();
+  const [confirm, confirmEl] = useConfirm();
+  const [stepStates, setStepStates] = useState<Record<number, "running" | "sent">>({});
+  const inFlightStepsRef = useRef<Set<number>>(new Set());
+  const varLabelMap = new Map(spec.vars.map((v) => [v.id, v.label]));
+
+  const clearStepState = (index: number) =>
+    setStepStates((prev) => {
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
+
+  const handleRunStep = async (index: number, st: RunbookSpec["steps"][number]) => {
+    if (!sendUserText || inFlightStepsRef.current.has(index)) return;
+    const missing = extractRunbookVarKeys(st.command).filter((k) => !(values[k] ?? "").trim());
+    if (missing.length > 0) {
+      setMissingVars(new Set(missing));
+      setValidationError(`请先填写变量「${missing.map((k) => varLabelMap.get(k) ?? k).join("、")}」后再执行`);
+      missing.map((k) => varInputRefs.current[k]).find(Boolean)?.focus();
+      return;
+    }
+    setMissingVars(new Set());
+    setValidationError(null);
+
+    const cmd = interpolateRunbookCommand(st.command, values);
+    if (st.danger) {
+      const choice = await confirm({
+        title: `确认执行变更操作「${st.title}」？`,
+        danger: true,
+        confirmText: "确认执行",
+        cancelText: "取消",
+        body: (
+          <div>
+            <p>该步骤标记为变更操作，确认后将发送以下命令给助手执行：</p>
+            <pre className="mt-2 max-h-40 overflow-auto rounded-md bg-code p-2.5 font-mono text-caption text-fg whitespace-pre-wrap break-all">
+              {cmd}
+            </pre>
+          </div>
+        ),
+      });
+      if (choice !== true) return;
+    }
+
+    if (inFlightStepsRef.current.has(index)) return;
+    inFlightStepsRef.current.add(index);
+    setStepStates((prev) => ({ ...prev, [index]: "running" }));
+    try {
+      const result = await Promise.resolve(sendUserText(`请执行操作步骤「${st.title}」：\n\`\`\`bash\n${cmd}\n\`\`\``));
+      if (result === false) {
+        toast("发送执行指令失败，请重试", "error");
+        clearStepState(index);
+        return;
+      }
+      setStepStates((prev) => ({ ...prev, [index]: "sent" }));
+    } catch {
+      toast("发送执行指令失败，请重试", "error");
+      clearStepState(index);
+    } finally {
+      inFlightStepsRef.current.delete(index);
+    }
+  };
+
+  return { stepStates, setStepStates, handleRunStep, confirmEl };
+}
+
 export function RunbookBlock({ spec, notes, streaming, readOnly, nested }: BlockProps<RunbookSpec>) {
   const { sendUserText, busy } = useChatInteraction();
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(spec.vars.map((v) => [v.id, v.value])));
+  const [missingVars, setMissingVars] = useState<Set<string>>(() => new Set());
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const varInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const { stepStates, setStepStates, handleRunStep, confirmEl } = useRunbookExecution(
+    spec,
+    values,
+    varInputRefs,
+    setMissingVars,
+    setValidationError,
+  );
+
   const dirty = spec.vars.some((v) => values[v.id] !== v.value);
   const canRun = !readOnly && !streaming && !!sendUserText;
 
-  const renderCommand = (cmd: string) => {
-    const parts = cmd.split(/(\{\{[A-Za-z_][A-Za-z0-9_]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})/g);
-    return parts.map((p, idx) => {
-      const m = /^\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}$|^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(p);
-      if (!m) return p;
-      const k = (m[1] ?? m[2])!;
-      return (
-        <mark key={`${idx}:${k}`} className="oc-iui-var-hl">
-          {values[k] ? values[k] : p}
-        </mark>
-      );
-    });
+  const handleChangeVar = (id: string, nextVal: string) => {
+    setValues((s) => ({ ...s, [id]: nextVal }));
+    setStepStates({});
+    if (nextVal.trim() && missingVars.has(id)) {
+      setMissingVars((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        if (next.size === 0) setValidationError(null);
+        return next;
+      });
+    }
   };
 
   return (
-    <Frame
-      kind="runbook"
-      title={spec.title ?? "操作命令流"}
-      subtitle={spec.subtitle ?? (spec.vars.length ? "修改变量后下方命令实时同步替换" : undefined)}
-      notes={notes}
-      streaming={streaming}
-      nested={nested}
-      copyText={() => v2ToMarkdown(spec, values)}
-      actions={
-        !streaming ? (
-          <>
-            {dirty && (
-              <button
-                type="button"
-                className="oc-iui-text-btn"
-                onClick={() => setValues(Object.fromEntries(spec.vars.map((v) => [v.id, v.value])))}
-              >
-                <RotateCcw size={13} aria-hidden />
-                还原变量
-              </button>
-            )}
-            {spec.steps.length >= 2 && (
-              <SmallCopy
-                getText={() => spec.steps.map((s) => `# ${s.title}\n${interpolateRunbookCommand(s.command, values)}`).join("\n\n")}
-                label="全部命令"
-                idle="复制全部"
-              />
-            )}
-          </>
-        ) : undefined
-      }
-    >
-      {spec.vars.length > 0 && (
-        // biome-ignore lint/a11y/useSemanticElements: div avoids fieldset default UA border and min-content layout
-        <div className="oc-iui-runbook-vars" role="group" aria-label="参数变量">
-          {spec.vars.map((v) => (
-            <label key={v.id} className="oc-iui-runbook-var">
-              <span>{v.label}</span>
-              <input
-                type="text"
-                value={values[v.id] ?? ""}
-                placeholder={v.placeholder ?? v.id}
-                disabled={streaming}
-                onChange={(e) => setValues((s) => ({ ...s, [v.id]: e.target.value }))}
-              />
-            </label>
+    <>
+      <Frame
+        kind="runbook"
+        title={spec.title ?? "操作命令流"}
+        subtitle={spec.subtitle ?? (spec.vars.length ? "修改变量后下方命令实时同步替换" : undefined)}
+        notes={notes}
+        streaming={streaming}
+        nested={nested}
+        copyText={() => v2ToMarkdown(spec, values)}
+        actions={
+          !streaming ? (
+            <RunbookFrameActions
+              dirty={dirty}
+              steps={spec.steps}
+              values={values}
+              onReset={() => {
+                setValues(Object.fromEntries(spec.vars.map((v) => [v.id, v.value])));
+                setMissingVars(new Set());
+                setValidationError(null);
+                setStepStates({});
+              }}
+            />
+          ) : undefined
+        }
+      >
+        {spec.vars.length > 0 && (
+          <RunbookVarsGroup
+            vars={spec.vars}
+            values={values}
+            missingVars={missingVars}
+            streaming={streaming}
+            varInputRefs={varInputRefs}
+            onChangeVar={handleChangeVar}
+          />
+        )}
+        {validationError && (
+          <p role="alert" className="mx-4 mb-2 rounded-md border oc-callout-danger px-2.5 py-1.5 text-caption text-danger">
+            {validationError}
+          </p>
+        )}
+        <ol className="oc-iui-runbook-steps">
+          {spec.steps.map((st, i) => (
+            <RunbookStepItem
+              key={`${i}:${st.title}`}
+              step={st}
+              index={i}
+              stState={stepStates[i]}
+              values={values}
+              streaming={streaming}
+              canRun={canRun}
+              busy={!!busy}
+              onRun={() => void handleRunStep(i, st)}
+            />
           ))}
-        </div>
-      )}
-      <ol className="oc-iui-runbook-steps">
-        {spec.steps.map((st, i) => (
-          <li key={`${i}:${st.title}`} className={cn("oc-iui-runbook-step", st.danger && "is-danger")}>
-            <div className="oc-iui-runbook-step-head">
-              <span className="oc-iui-step-num" aria-hidden>
-                {i + 1}
-              </span>
-              <span className="oc-iui-runbook-step-title">{st.title}</span>
-              {st.danger && (
-                <span className="oc-iui-runbook-danger">
-                  <AlertTriangle size={12} aria-hidden />
-                  变更操作
-                </span>
-              )}
-              {!streaming && <SmallCopy getText={() => interpolateRunbookCommand(st.command, values)} label={`第 ${i + 1} 步命令`} idle="复制" />}
-              {canRun && (
-                <button
-                  type="button"
-                  className="oc-iui-text-btn"
-                  data-testid={`runbook-run-step-${i}`}
-                  disabled={!!busy}
-                  onClick={() => {
-                    const cmd = interpolateRunbookCommand(st.command, values);
-                    sendUserText?.(`请执行操作步骤「${st.title}」：\n\`\`\`bash\n${cmd}\n\`\`\``);
-                  }}
-                >
-                  <Play size={12} aria-hidden />
-                  执行
-                </button>
-              )}
-            </div>
-            {st.detail && <p className="oc-iui-runbook-detail">{st.detail}</p>}
-            <pre className="oc-iui-cmd-pre">
-              <code>{renderCommand(st.command)}</code>
-            </pre>
-          </li>
-        ))}
-      </ol>
-    </Frame>
+        </ol>
+      </Frame>
+      {confirmEl}
+    </>
   );
 }
 

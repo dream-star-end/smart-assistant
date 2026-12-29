@@ -74,8 +74,9 @@ describe("ResponseRatingCard", () => {
     expect(screen.getByRole("button", { name: "点踩" })).toHaveAttribute("aria-pressed", "false");
   });
 
-  test("点 👎：就地展开问题标签集", () => {
-    render(<Harness />);
+  test("点 👎：就地展开问题标签集，支持关闭与回车提交", () => {
+    const onSubmit = vi.fn();
+    render(<Harness onSubmit={onSubmit} />);
     fireEvent.click(screen.getByRole("button", { name: "点踩" }));
     expect(screen.getByText("已记录，可选补充原因")).toBeInTheDocument();
     for (const t of [
@@ -90,6 +91,24 @@ describe("ResponseRatingCard", () => {
     ]) {
       expect(screen.getByRole("button", { name: t })).toBeInTheDocument();
     }
+
+    // 点关闭按钮可收起补充面板
+    fireEvent.click(screen.getByRole("button", { name: "关闭补充原因" }));
+    expect(screen.queryByText("已记录，可选补充原因")).not.toBeInTheDocument();
+
+    // 再次点踩展开后在输入框按 Enter 提交
+    fireEvent.click(screen.getByRole("button", { name: "点踩" }));
+    const input = screen.getByLabelText("补充评价");
+    fireEvent.change(input, { target: { value: "回答漏掉了关键步骤" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSubmit).toHaveBeenLastCalledWith({
+      messageId: "m1",
+      rating: "down",
+      traceId: "t1",
+      tags: [],
+      comment: "回答漏掉了关键步骤",
+    });
+    expect(screen.queryByText("已记录，可选补充原因")).not.toBeInTheDocument();
   });
 
   test("补充区挂在动作条下方另起一行(order-last basis-full),根节点不占盒子", () => {

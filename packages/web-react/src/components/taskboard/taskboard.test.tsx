@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { workspaceWantPath } from '../../hooks/useAppRoute'
 import { ApiError, api } from '../../lib/api'
 import { createMemoryAuthSession } from '../../lib/authSession'
+import { setDeveloperModeEnabled } from '../../lib/developerMode'
 import {
   ACTIVE_LIST_STATUSES,
   LAST_PROJECT_STORAGE_KEY,
@@ -236,7 +237,8 @@ describe('TicketCard 类型 / 优先级映射', () => {
     expect(ticketPriorityTone('P3')).toBe('neutral')
   })
 
-  test('卡片渲染 identifier、类型、优先级、绑定 agent 与阻塞角标', () => {
+  test('卡片渲染 identifier、白话优先级、绑定 agent 与暂缓角标，仅开发者模式展示研发类型与 P0–P3 代码', () => {
+    setDeveloperModeEnabled(false)
     render(
       <ToastProvider>
         <TooltipProvider>
@@ -254,12 +256,33 @@ describe('TicketCard 类型 / 优先级映射', () => {
     )
     expect(screen.getByText('OCV5-42')).toBeInTheDocument()
     expect(screen.getByText('登录 500')).toHaveAttribute('title', '登录 500')
-    expect(screen.getByText('需求单')).toBeInTheDocument()
-    expect(screen.getByText('P1')).toBeInTheDocument()
+    expect(screen.queryByText('需求单')).not.toBeInTheDocument()
+    expect(screen.getByText('高优')).toBeInTheDocument()
+    expect(screen.queryByText('P1')).not.toBeInTheDocument()
     expect(screen.getByText('research')).toHaveAttribute('title', 'research')
     expect(screen.getAllByText('暂缓中')).toHaveLength(1)
-    // 类型图标对读屏隐藏(类型由徽章表达),不再是一个无 role 的带 aria-label 的 span(审计 T-17 ⑤)。
+
+    cleanup()
+    setDeveloperModeEnabled(true)
+    render(
+      <ToastProvider>
+        <TooltipProvider>
+          <TicketCard
+            ticket={sampleTicket({
+              type: 'feature',
+              priority: 'P1',
+              status: 'blocked',
+              blockedReason: '被 OCV5-7 挡住',
+              assignee: 'agent:research',
+            })}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
+    )
+    expect(screen.getByText('需求单')).toBeInTheDocument()
+    expect(screen.getByText('高优 (P1)')).toBeInTheDocument()
     expect(screen.getByTitle('需求单')).toHaveAttribute('aria-hidden', 'true')
+    setDeveloperModeEnabled(false)
   })
 
   test('取消卡降透明并划线标题', () => {

@@ -466,7 +466,7 @@ export function MusicEditor(props: {
               onChange={(v) => set({ fadeOutSec: v })}
             />
           </div>
-          <div className="st-cap">整体响度在合成时统一对齐到 −16 LUFS。</div>
+          <div className="st-cap">整体响度在合成时统一对齐到 −16 LUFS（短视频平台推荐音量）。</div>
         </section>
       </div>
 

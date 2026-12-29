@@ -95,20 +95,36 @@ export function useLibraryAssetsData(params: {
 }) {
   const { auth, authIdentityKey, authIdentityRef, debouncedQuery, sourceFilter, projectFilter, reloadNonce } = params;
   const [assets, setAssets] = useState<ProjectAsset[]>([]);
+  const [listLimit, setListLimit] = useState<number>(LIBRARY_LIST_LIMIT);
   const [fetchedLimit, setFetchedLimit] = useState<number>(LIBRARY_LIST_LIMIT);
   const [fetchedIsSearch, setFetchedIsSearch] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [exhaustedCap, setExhaustedCap] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const prevCountRef = useRef(0);
+
+  // Reset expanded list limit whenever query / filters / auth identity change.
+  useEffect(() => {
+    setListLimit(LIBRARY_LIST_LIMIT);
+    setExhaustedCap(false);
+    prevCountRef.current = 0;
+  }, [authIdentityKey, debouncedQuery, sourceFilter, projectFilter]);
 
   useEffect(() => {
     if (reloadNonce < 0) return;
     const reqIdentity = authIdentityKey;
     const ac = new AbortController();
     const isSearch = debouncedQuery.length > 0;
-    const requestLimit = isSearch ? LIBRARY_SEARCH_LIMIT : LIBRARY_LIST_LIMIT;
+    const requestLimit = isSearch ? LIBRARY_SEARCH_LIMIT : listLimit;
+    const isLoadMore = !isSearch && listLimit > LIBRARY_LIST_LIMIT;
     const apiProjectId =
       projectFilter === "all" ? undefined : projectFilter === "none" ? null : projectFilter;
-    setLoading(true);
+    if (isLoadMore) {
+      setLoadingMore(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
 
     void api
@@ -120,6 +136,10 @@ export function useLibraryAssetsData(params: {
       })
       .then((list) => {
         if (ac.signal.aborted || authIdentityRef.current !== reqIdentity) return;
+        if (isLoadMore && list.length <= prevCountRef.current) {
+          setExhaustedCap(true);
+        }
+        prevCountRef.current = list.length;
         setAssets(list);
         setFetchedLimit(requestLimit);
         setFetchedIsSearch(isSearch);
@@ -129,13 +149,22 @@ export function useLibraryAssetsData(params: {
         setError(apiErrorMessage(err, "加载资料库文件失败"));
       })
       .finally(() => {
-        if (!ac.signal.aborted && authIdentityRef.current === reqIdentity) setLoading(false);
+        if (!ac.signal.aborted && authIdentityRef.current === reqIdentity) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       });
 
     return () => ac.abort();
-  }, [auth, authIdentityKey, authIdentityRef, debouncedQuery, sourceFilter, projectFilter, reloadNonce]);
+  }, [auth, authIdentityKey, authIdentityRef, debouncedQuery, sourceFilter, projectFilter, reloadNonce, listLimit]);
 
-  return { assets, setAssets, fetchedLimit, fetchedIsSearch, loading, error, setError };
+  const loadMore = useCallback(() => {
+    setListLimit((cur) => Math.min(cur + LIBRARY_LIST_LIMIT, 1000));
+  }, []);
+
+  const canLoadMore = !fetchedIsSearch && !exhaustedCap && listLimit < 1000 && assets.length >= fetchedLimit;
+
+  return { assets, setAssets, fetchedLimit, fetchedIsSearch, loading, loadingMore, canLoadMore, exhaustedCap, loadMore, error, setError };
 }
 
 async function uploadSequentialBatch(params: {
@@ -470,7 +499,7 @@ export function useLibraryBatchSelection(params: {
     if (sel.selectedVisibleAssets.length === 0) return;
     const choice = await confirm({
       title: `删除选中的 ${sel.selectedVisibleAssets.length} 个文件？`,
-      body: "删除后将从资料库移除（会话产出物的历史版本也会一并软删），此操作不可撤销。",
+      body: "删除后将从资料库移除，所选文件的所有历史版本也会一并清除且不可恢复。",
       confirmText: `删除 (${sel.selectedVisibleAssets.length})`,
       danger: true,
     });

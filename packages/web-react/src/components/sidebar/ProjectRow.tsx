@@ -219,7 +219,7 @@ export function ProjectRow({
               data-project-open
               onClick={() => onOpen(p.id)}
               aria-current={active ? "page" : undefined}
-              title="打开项目主页"
+              title={`${p.name} · 打开项目主页`}
               className="flex h-full min-w-0 shrink items-center gap-2 rounded-lg pl-2.5 pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {icon}

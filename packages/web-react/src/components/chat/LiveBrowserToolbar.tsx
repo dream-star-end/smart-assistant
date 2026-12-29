@@ -700,7 +700,7 @@ export function LiveBrowserToolbar({
               onClick={onReopenOriginMismatch}
             >
               <ShieldAlert size={11} aria-hidden />
-              核对跨域
+              核对网页域名
             </button>
           )}
           {showTakeover && captureFocused && (

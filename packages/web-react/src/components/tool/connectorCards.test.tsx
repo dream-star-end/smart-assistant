@@ -322,15 +322,18 @@ describe("ConnectorConfirmCard —— 服务端权威 + 交互", () => {
     expect(screen.getByText(/需在网页端登录后核验/)).toBeInTheDocument();
   });
 
-  test("服务端 GET 拉取失败:显示错误且批准按钮禁用（宁可不放行）", async () => {
+  test("服务端 GET 拉取失败:隐藏确认按钮并提供「重试加载」，重试后可恢复正常确认", async () => {
     const getDetail = vi
       .fn()
-      .mockRejectedValue(new ApiError({ status: 404, message: "raw", code: "NOT_FOUND" }));
+      .mockRejectedValueOnce(new ApiError({ status: 404, message: "raw", code: "NOT_FOUND" }))
+      .mockResolvedValueOnce(detailOf());
     renderCard({ actions: { connectorConfirm: { getDetail, decide: vi.fn() } } });
 
     expect(await screen.findByText("连接不存在或已解绑")).toBeInTheDocument();
-    // 批准按钮存在但禁用（不可点）。
-    expect(screen.getByRole("button", { name: "确认执行" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "确认执行" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试加载" }));
+    expect(await screen.findByText(SERVER_SUMMARY)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认执行" })).toBeEnabled();
   });
 
   test("服务端返回 id 与卡片不一致:无法核验且批准禁用", async () => {

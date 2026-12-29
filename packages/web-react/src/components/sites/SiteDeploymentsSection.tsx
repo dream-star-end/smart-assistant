@@ -1,10 +1,11 @@
 import { ChevronDown, ChevronUp, History, RefreshCw, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { type SiteDeploymentItem, type SiteItem, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Badge, Button, IconButton, Skeleton, TimeAgo, useConfirm, useToast } from "../ui";
+import { Alert, Badge, Button, IconButton, Skeleton, TimeAgo, useConfirm, useToast } from "../ui";
 
 const DEFAULT_VISIBLE_COUNT = 5;
 
@@ -23,6 +24,94 @@ export type SiteDeploymentsSectionProps = {
   onSiteUpdated?: (site: SiteItem) => void;
 };
 
+function SiteDeploymentRow({
+  item,
+  developerMode,
+  canEdit,
+  readOnly,
+  rollingBackRev,
+  onRollback,
+}: {
+  item: SiteDeploymentItem;
+  developerMode: boolean;
+  canEdit: boolean;
+  readOnly: boolean;
+  rollingBackRev: number | null;
+  onRollback: (item: SiteDeploymentItem) => void;
+}) {
+  const isRollingThis = rollingBackRev === item.revision;
+  const shortHash = item.contentSha256.slice(0, 7);
+  return (
+    <li
+      data-testid={`site-deployment-row-${item.revision}`}
+      className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+    >
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-body font-semibold tabular-nums text-fg">
+            v{item.revision}
+          </span>
+          {item.isCurrent && (
+            <Badge tone="success" size="sm">
+              当前线上
+            </Badge>
+          )}
+          {item.rollbackFromRevision && (
+            <Badge tone="neutral" size="sm">
+              回滚自 v{item.rollbackFromRevision}
+            </Badge>
+          )}
+          {item.hasServerApi && (
+            <span className="rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
+              含接口
+            </span>
+          )}
+          {developerMode && (
+            <span className="font-mono text-micro text-faint">#{shortHash}</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-muted">
+          <span>
+            <TimeAgo value={item.publishedAt} format="relative" />
+          </span>
+          <span>· {item.fileCount} 个文件</span>
+          <span>· {formatSnapshotSize(item.sizeBytes)}</span>
+          {item.actorLabel && <span>· {item.actorLabel}</span>}
+          {item.note && !item.rollbackFromRevision && (
+            <span className="truncate text-faint">· {item.note}</span>
+          )}
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-2">
+        {item.isCurrent ? (
+          <span className="text-caption font-medium text-success">线上运行中</span>
+        ) : canEdit && item.canRollback ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={readOnly || rollingBackRev !== null}
+            loading={isRollingThis}
+            data-testid={`site-deployment-rollback-${item.revision}`}
+            onClick={() => onRollback(item)}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            恢复此版本
+          </Button>
+        ) : canEdit && item.rollbackBlockedReason ? (
+          <span
+            title={item.rollbackBlockedReason}
+            className="rounded-full border border-border/70 bg-bg/60 px-2.5 py-1 text-caption text-faint"
+          >
+            仅所有者可回滚
+          </span>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
 export function SiteDeploymentsSection({
   auth,
   site,
@@ -31,6 +120,7 @@ export function SiteDeploymentsSection({
   onSiteUpdated,
 }: SiteDeploymentsSectionProps) {
   const toast = useToast();
+  const [developerMode] = useDeveloperMode();
   const [confirmDialog, confirmDialogEl] = useConfirm();
   const slugRef = useRef(site.slug);
   slugRef.current = site.slug;
@@ -38,7 +128,7 @@ export function SiteDeploymentsSection({
 
   const [deployments, setDeployments] = useState<SiteDeploymentItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [unavailable, setUnavailable] = useState(false);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [rollingBackRev, setRollingBackRev] = useState<number | null>(null);
 
@@ -46,14 +136,15 @@ export function SiteDeploymentsSection({
     const reqSlug = site.slug;
     const reqGen = ++reqGenRef.current;
     setLoading(true);
+    setLoadErr(null);
     try {
       const res = await sitesApi.listSiteDeployments(auth, reqSlug);
       if (slugRef.current !== reqSlug || reqGenRef.current !== reqGen) return;
       setDeployments(Array.isArray(res.deployments) ? res.deployments : []);
-      setUnavailable(false);
-    } catch {
+      setLoadErr(null);
+    } catch (e) {
       if (slugRef.current !== reqSlug || reqGenRef.current !== reqGen) return;
-      setUnavailable(true);
+      setLoadErr(apiErrorMessage(e, "加载发布记录失败，请稍后重试"));
     } finally {
       if (slugRef.current === reqSlug && reqGenRef.current === reqGen) {
         setLoading(false);
@@ -102,10 +193,6 @@ export function SiteDeploymentsSection({
       if (slugRef.current === reqSlug) setRollingBackRev(null);
     }
   };
-
-  if (unavailable && !loading && deployments.length === 0) {
-    return null;
-  }
 
   const visibleItems = expanded ? deployments : deployments.slice(0, DEFAULT_VISIBLE_COUNT);
   const hiddenCount = Math.max(0, deployments.length - visibleItems.length);
@@ -156,6 +243,25 @@ export function SiteDeploymentsSection({
             <Skeleton className="h-12 w-full rounded-xl" />
             <Skeleton className="h-12 w-full rounded-xl" />
           </div>
+        ) : loadErr && deployments.length === 0 ? (
+          <div className="p-4 sm:p-5">
+            <Alert
+              tone="warning"
+              density="compact"
+              action={
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void loadDeployments()}
+                >
+                  重试
+                </Button>
+              }
+            >
+              {loadErr}
+            </Alert>
+          </div>
         ) : deployments.length === 0 ? (
           <p className="px-5 py-6 text-center text-body text-muted">
             暂无可回滚的历史发布快照，下次更新发布后会自动记录。
@@ -163,78 +269,17 @@ export function SiteDeploymentsSection({
         ) : (
           <>
             <ul className="divide-y divide-border/60" data-testid="site-deployments-list">
-              {visibleItems.map((item) => {
-                const isRollingThis = rollingBackRev === item.revision;
-                const shortHash = item.contentSha256.slice(0, 7);
-                return (
-                  <li
-                    key={item.revision}
-                    data-testid={`site-deployment-row-${item.revision}`}
-                    className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-body font-semibold tabular-nums text-fg">
-                          v{item.revision}
-                        </span>
-                        {item.isCurrent && (
-                          <Badge tone="success" size="sm">
-                            当前线上
-                          </Badge>
-                        )}
-                        {item.rollbackFromRevision && (
-                          <Badge tone="neutral" size="sm">
-                            回滚自 v{item.rollbackFromRevision}
-                          </Badge>
-                        )}
-                        {item.hasServerApi && (
-                          <span className="rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
-                            含接口
-                          </span>
-                        )}
-                        <span className="font-mono text-micro text-faint">#{shortHash}</span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-muted">
-                        <span>
-                          <TimeAgo value={item.publishedAt} format="relative" />
-                        </span>
-                        <span>· {item.fileCount} 个文件</span>
-                        <span>· {formatSnapshotSize(item.sizeBytes)}</span>
-                        {item.actorLabel && <span>· {item.actorLabel}</span>}
-                        {item.note && !item.rollbackFromRevision && (
-                          <span className="truncate text-faint">· {item.note}</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      {item.isCurrent ? (
-                        <span className="text-caption font-medium text-success">线上运行中</span>
-                      ) : canEdit && item.canRollback ? (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={readOnly || rollingBackRev !== null}
-                          loading={isRollingThis}
-                          data-testid={`site-deployment-rollback-${item.revision}`}
-                          onClick={() => void handleRollback(item)}
-                        >
-                          <RotateCcw size={13} aria-hidden="true" />
-                          恢复此版本
-                        </Button>
-                      ) : canEdit && item.rollbackBlockedReason ? (
-                        <span
-                          title={item.rollbackBlockedReason}
-                          className="rounded-full border border-border/70 bg-bg/60 px-2.5 py-1 text-caption text-faint"
-                        >
-                          仅所有者可回滚
-                        </span>
-                      ) : null}
-                    </div>
-                  </li>
-                );
-              })}
+              {visibleItems.map((item) => (
+                <SiteDeploymentRow
+                  key={item.revision}
+                  item={item}
+                  developerMode={developerMode}
+                  canEdit={canEdit}
+                  readOnly={readOnly}
+                  rollingBackRev={rollingBackRev}
+                  onRollback={(target) => void handleRollback(target)}
+                />
+              ))}
             </ul>
 
             {(hiddenCount > 0 || expanded) && deployments.length > DEFAULT_VISIBLE_COUNT && (

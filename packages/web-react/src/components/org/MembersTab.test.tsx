@@ -115,8 +115,9 @@ describe("MembersTab 成员列表与双模式邀请", () => {
     expect(screen.queryByText(/user1@example\.com · 加入/)).not.toBeInTheDocument();
   });
 
-  test("成员 > 阈值：搜索框过滤 + 本地分页（每页 10）", async () => {
-    const many = Array.from({ length: MEMBER_SEARCH_THRESHOLD + 5 }, (_, i) => mkMember(i));
+  test("成员 > 阈值（5人）：搜索框立即出现；超过 10 人启用本地分页（每页 10）", async () => {
+    expect(MEMBER_SEARCH_THRESHOLD).toBe(5);
+    const many = Array.from({ length: 15 }, (_, i) => mkMember(i));
     vi.mocked(api.listOrgMembers).mockResolvedValue(many);
     render(<MembersTab auth={auth} callerRole="owner" />);
     expect(await screen.findByText(`成员（${many.length}）`)).toBeInTheDocument();
@@ -135,7 +136,7 @@ describe("MembersTab 成员列表与双模式邀请", () => {
     expect(screen.getByText("没有匹配的成员。")).toBeInTheDocument();
   });
 
-  test("owner 看到的角色下拉是 ui/Select（原生 select 已替换），改选即 patch", async () => {
+  test("owner 看到的角色下拉是 ui/Select，升降级管理员触发二次确认", async () => {
     vi.mocked(api.listOrgMembers).mockResolvedValue([mkMember(0), mkMember(1)]);
     vi.mocked(api.patchOrgMember).mockResolvedValue(undefined as never);
     render(<MembersTab auth={auth} callerRole="owner" />);
@@ -145,7 +146,12 @@ describe("MembersTab 成员列表与双模式邀请", () => {
     expect(roleSelect.className).toContain("[@media(hover:none)]:min-h-11");
     fireEvent.click(roleSelect);
     fireEvent.click(document.querySelector('[role="option"][data-value="admin"]')!);
-    expect(api.patchOrgMember).toHaveBeenCalledWith(auth, "u1", { org_role: "admin" });
+    expect(await screen.findByText("将「成员1」设为组织管理员？")).toBeInTheDocument();
+    expect(api.patchOrgMember).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认设为管理员" }));
+    await waitFor(() =>
+      expect(api.patchOrgMember).toHaveBeenCalledWith(auth, "u1", { org_role: "admin" }),
+    );
     expect(screen.getByRole("combobox", { name: "邀请角色" })).toHaveAttribute("data-value", "member");
     const inviteEmail = screen.getByRole("textbox", { name: "成员邮箱" });
     expect(inviteEmail).toHaveAttribute("placeholder", "成员邮箱");

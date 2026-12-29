@@ -3,6 +3,7 @@ import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import {
   ComposerGoalCard,
   type ComposerGoalCardMode,
@@ -11,6 +12,7 @@ import {
 
 afterEach(() => {
   cleanup();
+  setDeveloperModeEnabled(false);
   vi.useRealTimers();
 });
 
@@ -187,7 +189,7 @@ describe("ComposerGoalCard 展开态", () => {
       ...nearBudgetGoal,
       objective: "第一行目标\n第二行补充说明",
     };
-    render(
+    const { rerender } = render(
       <ComposerGoalCard
         goal={multilineGoal}
         mode="expanded"
@@ -200,10 +202,25 @@ describe("ComposerGoalCard 展开态", () => {
       /第一行目标\s+第二行补充说明/,
     );
     expect(screen.getByText("累计运行：1分 5秒")).toBeInTheDocument();
-    expect(screen.getByText("Token：80 / 100")).toBeInTheDocument();
+    // 非开发者模式人话化展示，不直接裸露 Token 术语
+    expect(screen.getByText("容量消耗：80%")).toBeInTheDocument();
+    expect(screen.queryByText(/Token：/)).toBeNull();
     expect(screen.getByText("积分：12 / 50")).toBeInTheDocument();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "80");
     expect(screen.getByText(/预算已接近或达到；这是软提醒/)).toBeInTheDocument();
+
+    // 开启开发者模式后显示精确 Token 用量
+    act(() => setDeveloperModeEnabled(true));
+    rerender(
+      <ComposerGoalCard
+        goal={multilineGoal}
+        mode="expanded"
+        onModeChange={vi.fn()}
+        onSet={vi.fn()}
+        onAction={onAction}
+      />,
+    );
+    expect(screen.getByText("Token：80 / 100")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /暂停/ }));
     await waitFor(() => expect(onAction).toHaveBeenCalledWith("pause"));
@@ -212,7 +229,7 @@ describe("ComposerGoalCard 展开态", () => {
     await waitFor(() => expect(onAction).toHaveBeenCalledWith("complete"));
   });
 
-  it("未设置预算时不渲染进度条，点击「预算」进入编辑态并自动展开预算输入区", () => {
+  it("未设置预算时不渲染进度条，点击「预算」进入编辑态并自动展开预算输入区（普通模式仅显示积分预算）", () => {
     render(<StatefulCard initialMode="expanded" goal={noBudgetGoal} />);
     expect(screen.queryByRole("progressbar")).toBeNull();
 
@@ -222,7 +239,8 @@ describe("ComposerGoalCard 展开态", () => {
       "aria-expanded",
       "true",
     );
-    expect(screen.getAllByPlaceholderText("可选")).toHaveLength(2);
+    expect(screen.getAllByPlaceholderText("可选")).toHaveLength(1);
+    expect(screen.getByText("仅更新目标，不重复发消息")).not.toHaveClass("hidden");
   });
 
   it("受阻状态使用 warning 徽记且可点击「继续」恢复；已完成隐藏状态流转按钮", async () => {
@@ -318,7 +336,8 @@ describe("ComposerGoalCard 展开态", () => {
 });
 
 describe("ComposerGoalCard 行内编辑态", () => {
-  it("无预算时预算区默认收起，有预算时默认展开；支持展开并保存目标与双预算", async () => {
+  it("无预算时预算区默认收起，有预算时默认展开；开发者模式支持展开并保存目标与双预算", async () => {
+    setDeveloperModeEnabled(true);
     const onSet = vi.fn().mockResolvedValue(undefined);
     const onModeChange = vi.fn();
     const { rerender } = render(
@@ -448,6 +467,7 @@ describe("ComposerGoalCard 行内编辑态", () => {
   });
 
   it("校验空目标、非法 Token 预算与非法积分预算", async () => {
+    setDeveloperModeEnabled(true);
     const onSet = vi.fn();
     render(
       <ComposerGoalCard

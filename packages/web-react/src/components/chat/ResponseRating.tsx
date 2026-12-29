@@ -21,7 +21,7 @@
  * assistant 回复」由挂载点 AssistantCard 判定，本组件不重复。点赞一步完成；点踩立即记录并
  * 展开可选原因，用户无需为了提交差评再完成第二步。
  */
-import { ThumbsDown, ThumbsUp } from "lucide-react";
+import { ThumbsDown, ThumbsUp, X } from "lucide-react";
 import { createContext, type ReactNode, useContext, useRef, useState } from "react";
 import { reportClientFriction } from "../../lib/clientFriction";
 import { cn } from "../../lib/utils";
@@ -139,6 +139,70 @@ function ThumbButton({
   );
 }
 
+function RatingDetailPanel({
+  tags,
+  comment,
+  onToggleTag,
+  onChangeComment,
+  onSubmit,
+  onClose,
+}: {
+  tags: string[];
+  comment: string;
+  onToggleTag: (t: string) => void;
+  onChangeComment: (v: string) => void;
+  onSubmit: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      data-rating-panel
+      className="oc-surface-card order-last mt-1.5 flex basis-full flex-col gap-2.5 rounded-xl px-3.5 py-3 animate-in"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-caption font-medium text-muted">已记录，可选补充原因</p>
+        <IconButton
+          size="sm"
+          shape="square"
+          variant="muted"
+          aria-label="关闭补充原因"
+          title="暂不补充"
+          className="oc-btn-tactile -mr-1 -my-1"
+          onClick={onClose}
+        >
+          <X size={14} strokeWidth={1.75} />
+        </IconButton>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {DOWN_TAGS.map((t) => (
+          <TagChip key={t} label={t} active={tags.includes(t)} onClick={() => onToggleTag(t)} />
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          value={comment}
+          onChange={(e) => onChangeComment(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+              e.preventDefault();
+              onSubmit();
+            }
+          }}
+          maxLength={500}
+          // placeholder 不构成可访问名,读屏需要显式名字。
+          aria-label="补充评价"
+          placeholder="补充说说哪里不好（可选）"
+          // text-base（≥16px）防 iOS 聚焦整页放大，md+ 回落紧凑字号（与 Input 原语同策略）。
+          className="oc-field-control h-8 min-w-0 flex-1 rounded-lg border border-border-control/30 px-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-body"
+        />
+        <Button size="sm" variant="secondary" shape="pill" className="oc-btn-tactile oc-btn-secondary-craft" onClick={onSubmit}>
+          保存补充
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * 挂在 AssistantCard 正文/MetaRow 之后的评价行。messageId 稳定（= server messageId 或本地
  * mint id），traceId = per-turn canonical 请求ID（best-effort，后端可选）。
@@ -223,32 +287,14 @@ export function ResponseRatingCard({
       </span>
 
       {expanded && rating && (
-        <div
-          data-rating-panel
-          className="oc-surface-card order-last mt-1.5 flex basis-full flex-col gap-2.5 rounded-xl px-3.5 py-3 animate-in"
-        >
-          <p className="text-caption font-medium text-muted">已记录，可选补充原因</p>
-          <div className="flex flex-wrap gap-1.5">
-            {DOWN_TAGS.map((t) => (
-              <TagChip key={t} label={t} active={tags.includes(t)} onClick={() => toggleTag(t)} />
-            ))}
-          </div>
-          <div className="flex items-center gap-2">
-            <input
-              value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              maxLength={500}
-              // placeholder 不构成可访问名,读屏需要显式名字。
-              aria-label="补充评价"
-              placeholder="补充说说哪里不好（可选）"
-              // text-base（≥16px）防 iOS 聚焦整页放大，md+ 回落紧凑字号（与 Input 原语同策略）。
-              className="oc-field-control h-8 min-w-0 flex-1 rounded-lg border border-border-control/30 px-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-body"
-            />
-            <Button size="sm" variant="secondary" shape="pill" className="oc-btn-tactile oc-btn-secondary-craft" onClick={submitDetail}>
-              保存补充
-            </Button>
-          </div>
-        </div>
+        <RatingDetailPanel
+          tags={tags}
+          comment={comment}
+          onToggleTag={toggleTag}
+          onChangeComment={setComment}
+          onSubmit={submitDetail}
+          onClose={() => setExpanded(false)}
+        />
       )}
     </div>
   );

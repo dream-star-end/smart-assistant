@@ -651,4 +651,29 @@ describe("ProjectHome（Manus 2.0 轻项目空间）", () => {
       ]),
     );
   });
+
+  it("P1-9: 附件上传失败后提供重试按钮且附件入口支持键盘聚焦", async () => {
+    const onUploadMedia = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("upload boom"))
+      .mockResolvedValueOnce({ kind: "file", url: "/uploads/retry.txt", filename: "retry.txt" });
+    renderHome({ onUploadMedia });
+
+    const attachLabel = screen.getByTestId("project-start-attach-label");
+    expect(attachLabel).toHaveAttribute("tabindex", "0");
+    expect(attachLabel).toHaveAttribute("role", "button");
+
+    const htmlFor = attachLabel.getAttribute("for")!;
+    const fileInput = document.getElementById(htmlFor) as HTMLInputElement;
+    const f = new File(["hello"], "retry.txt", { type: "text/plain" });
+    fireEvent.change(fileInput, { target: { files: [f] } });
+
+    expect(await screen.findByText("上传失败")).toBeInTheDocument();
+    expect(screen.getByText(/有附件上传失败，请重试或移除后再发送/)).toBeInTheDocument();
+
+    const retryBtn = screen.getByRole("button", { name: "重试上传 retry.txt" });
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(onUploadMedia).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText("上传失败")).toBeNull());
+  });
 });

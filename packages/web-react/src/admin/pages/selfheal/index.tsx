@@ -349,7 +349,7 @@ function PendingReleaseCard({
             {header}
           </div>
           <div className="mt-1.5 text-body text-fg">
-            codex 修复已通过验证（第 {repair.attempt} 次尝试）。核对下方改动与分类后再放行 —— 放行即通知执行侧合并并部署该 SHA（全链审计留痕）。
+            自动修复已通过验证（第 {repair.attempt} 次尝试）。核对下方改动与分类后再放行 —— 放行即通知执行侧合并并部署该 SHA（全链审计留痕）。
           </div>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
@@ -582,7 +582,7 @@ function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | 
       title: "放行部署？",
       body: (
         <span className="text-body text-muted">
-          codex 修复已通过验证，部署正等待人工放行。确认后将向执行侧提交放行请求，由其异步合并并部署该
+          自动修复已通过验证，部署正等待人工放行。确认后将向执行侧提交放行请求，由其异步合并并部署该
           SHA（全链审计留痕）—— 部署结果与事故是否恢复稍后在卡片内跟踪。仅在核对过改动内容与分类后操作。
           {manualCount > 0 && (
             <strong className="mt-1.5 block text-danger">
@@ -660,7 +660,7 @@ function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | 
           <div className="mt-1.5 text-body text-fg">
             {activeEvent
               ? activeEvent.message?.trim() || `进度：${eventKindLabel(activeEvent.kind)}`
-              : "已派发 codex 修复，等待首个进度回报…"}
+              : "已派发自动修复任务，等待首个进度回报…"}
           </div>
         </div>
       )}
@@ -707,7 +707,7 @@ function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | 
 
       {/* 关联 repairs。 */}
       <SectionCard
-        title={`codex 修复（${data.repairs.length}）`}
+        title={`自动修复（${data.repairs.length}）`}
         action={
           <Button
             variant="ghost"
@@ -1278,7 +1278,7 @@ export default function SelfhealPage() {
                     </Badge>
                   </div>
                   <p className="mt-0.5 text-caption text-muted">
-                    异常事故全字段、codex 修复记录与进度时间线（服务端已脱敏）
+                    异常事故全字段、自动修复记录与进度时间线（服务端已脱敏）
                   </p>
                 </div>
               </div>

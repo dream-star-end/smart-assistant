@@ -19,10 +19,11 @@ import {
   type InboxGroup,
   type InboxSeverityKind,
 } from "../../lib/inboxIntelligence";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Markdown } from "../Markdown";
-import { badgeVariants, Button } from "../ui";
+import { badgeVariants, Button, Modal, Spinner, Textarea } from "../ui";
 
 const SEVERITY_TAG_CLASS: Record<InboxSeverityKind, string> = {
   critical: badgeVariants({ tone: "danger", size: "sm" }),
@@ -47,6 +48,273 @@ function extractAppealStrikeId(body: string): string | null {
   return match?.[1] ?? null;
 }
 
+function InboxDetailEmptyState({
+  developerMode,
+  unreadCount,
+}: {
+  developerMode: boolean;
+  unreadCount: number;
+}) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center bg-surface px-8 py-12 text-center">
+      <span
+        className="oc-icon-badge oc-icon-badge-accent size-12 rounded-2xl"
+        aria-hidden
+      >
+        <Bell size={20} strokeWidth={1.8} />
+      </span>
+      <p className="mt-4 text-title font-semibold text-fg">
+        选择一条消息查看详情
+      </p>
+      <p className="mt-1.5 max-w-[22rem] text-meta leading-relaxed text-muted">
+        {developerMode
+          ? "点击左侧列表中的消息即可阅读完整内容、结构化指标与排查建议。"
+          : "点击左侧列表中的消息即可阅读完整内容与处理建议。"}
+      </p>
+      {unreadCount > 0 && (
+        <span className="mt-3 inline-flex items-center rounded-full bg-accent-soft px-3 py-1 text-caption font-semibold tabular-nums text-accent">
+          当前还有 {unreadCount} 条未读消息
+        </span>
+      )}
+      <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-caption text-faint">
+        <span className="inline-flex items-center gap-1">
+          <kbd className="oc-kbd">J</kbd>
+          <kbd className="oc-kbd">K</kbd>
+          <span>切换消息</span>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <kbd className="oc-kbd">E</kbd>
+          <span>已读/未读</span>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <kbd className="oc-kbd">/</kbd>
+          <span>搜索</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function InboxDetailDiffBlock({
+  diffPreview,
+}: {
+  diffPreview: NonNullable<InboxGroup["parsed"]["diffPreview"]>;
+}) {
+  let seq = 0;
+  return (
+    <div className="min-w-0 max-w-full overflow-hidden rounded-xl border border-border bg-code">
+      {diffPreview.title && (
+        <div className="border-b border-border px-3.5 py-1.5 text-caption font-medium text-faint">
+          {diffPreview.title}
+        </div>
+      )}
+      <div className="max-w-full space-y-0.5 overflow-x-auto px-3.5 py-2.5 font-mono text-caption leading-relaxed">
+        {diffPreview.lines.map((line) => {
+          seq += 1;
+          return (
+            <div
+              key={`${line.kind}:${line.text}:${seq}`}
+              className={cn(
+                "whitespace-pre",
+                line.kind === "del"
+                  ? "text-danger"
+                  : line.kind === "add"
+                    ? "text-success"
+                    : "text-muted",
+              )}
+            >
+              {line.kind === "del" && !line.text.startsWith("-") ? `- ${line.text}` : null}
+              {line.kind === "add" && !line.text.startsWith("+") ? `+ ${line.text}` : null}
+              {line.kind === "ctx" ||
+              (line.kind === "del" && line.text.startsWith("-")) ||
+              (line.kind === "add" && line.text.startsWith("+"))
+                ? line.text
+                : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function InboxDetailCommandBlocks({
+  commandBlocks,
+  copiedKey,
+  onCopy,
+}: {
+  commandBlocks: InboxGroup["parsed"]["commandBlocks"];
+  copiedKey: string | null;
+  onCopy: (key: string, text: string) => void;
+}) {
+  return (
+    <div className="min-w-0 space-y-2.5">
+      {commandBlocks.map((block, idx) => {
+        const key = `cmd-${idx}`;
+        const isCopied = copiedKey === key;
+        return (
+          <div
+            key={`${block.label}-${idx}`}
+            className="min-w-0 max-w-full overflow-hidden rounded-xl border border-border bg-code"
+          >
+            <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-3.5 py-2">
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-caption font-semibold text-faint">
+                <Terminal size={12} strokeWidth={2} aria-hidden className="shrink-0" />
+                <span className="truncate" title={block.label}>{block.label}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => onCopy(key, block.commands.join("\n"))}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {isCopied ? (
+                  <>
+                    <Check size={11} strokeWidth={2.2} aria-hidden />
+                    已复制
+                  </>
+                ) : (
+                  <>
+                    <Copy size={11} strokeWidth={1.8} aria-hidden />
+                    复制命令
+                  </>
+                )}
+              </button>
+            </div>
+            <pre className="max-w-full overflow-x-auto px-3.5 py-2.5 font-mono text-caption leading-relaxed text-fg">
+              {block.commands.join("\n")}
+            </pre>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function InboxDetailTimeline({
+  group,
+  activeMessageId,
+  developerMode,
+  onSelectItem,
+}: {
+  group: InboxGroup;
+  activeMessageId: string;
+  developerMode: boolean;
+  onSelectItem: (id: string) => void;
+}) {
+  const { severity } = group;
+  return (
+    <div className="min-w-0 rounded-xl border border-border bg-bg p-3.5">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <span className="text-meta font-semibold text-fg">
+          {developerMode ? "同类告警记录" : "同类通知记录"} ({group.totalCount})
+        </span>
+        <span className="text-caption font-medium text-accent">
+          按时间倒序
+        </span>
+      </div>
+      <div className="relative space-y-1.5 pl-4 before:pointer-events-none before:absolute before:inset-y-2 before:left-[3px] before:w-[1.5px] before:bg-border-strong">
+        {group.timeline.map((entry, idx) => {
+          const isLatest = idx === 0;
+          const isActive = entry.id === activeMessageId;
+          return (
+            <button
+              key={entry.id}
+              type="button"
+              onClick={() => onSelectItem(entry.id)}
+              className={cn(
+                "relative flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-meta transition-colors",
+                isActive ? "bg-hover text-fg" : "text-muted hover:bg-hover/60",
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  "absolute top-1/2 -left-[16px] -translate-y-1/2 rounded-full border-2 border-bg",
+                  isLatest
+                    ? severity === "critical" || severity === "warning"
+                      ? "size-2.5 bg-danger"
+                      : "size-2.5 bg-accent"
+                    : "size-2 bg-faint",
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate" title={entry.label}>
+                {entry.label}
+                {entry.highlightValue &&
+                  !entry.label.includes(entry.highlightValue) && (
+                    <strong className="ml-1.5 font-semibold text-fg">
+                      {entry.highlightValue}
+                    </strong>
+                  )}
+              </span>
+              <span className="shrink-0 text-caption tabular-nums text-faint">
+                {fmtInboxClockTime(entry.createdAt)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function InboxDetailDiskMetricCards({
+  metric,
+  metricPercent,
+  totalCount,
+}: {
+  metric: Extract<NonNullable<InboxGroup["parsed"]["metric"]>, { kind: "disk_usage" }>;
+  metricPercent: number;
+  totalCount: number;
+}) {
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
+      <div className="min-w-0 rounded-xl border border-border bg-bg p-3">
+        <div className="text-caption text-faint">
+          当前{metric.mountPath ? ` (${metric.mountPath})` : ""}
+          使用率
+        </div>
+        <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+          <span
+            className={cn(
+              "text-lg font-bold",
+              metricPercent >= (metric.threshold ?? 85) ? "text-danger" : "text-warning",
+            )}
+          >
+            {metricPercent}%
+          </span>
+          {metric.deltaText && (
+            <span className="text-caption font-medium text-faint">{metric.deltaText}</span>
+          )}
+        </div>
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-hover">
+          <div
+            className="h-full rounded-full"
+            style={{
+              width: `${metricPercent}%`,
+              background: "linear-gradient(90deg, var(--warning) 0%, var(--danger) 100%)",
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="min-w-0 rounded-xl border border-border bg-bg p-3">
+        <div className="text-caption text-faint">告警阈值 / 建议</div>
+        <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+          <span className="text-lg font-bold text-fg">
+            {metric.threshold != null ? `${metric.threshold}%` : "持续监控"}
+          </span>
+          {totalCount > 1 && (
+            <span className="text-caption font-medium text-faint">已触发 {totalCount} 次</span>
+          )}
+        </div>
+        <p className="mt-1.5 break-words text-caption leading-relaxed text-muted">
+          {metric.hint ?? "建议排查大文件、日志或镜像缓存占用"}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export interface InboxDetailPaneProps {
   group: InboxGroup | null;
   auth: AuthSession | null;
@@ -68,10 +336,13 @@ export function InboxDetailPane({
   onToggleGroupRead,
   onAskAssistant,
 }: InboxDetailPaneProps) {
+  const [developerMode] = useDeveloperMode();
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [appealState, setAppealState] = useState<"idle" | "sending" | "sent">("idle");
   const [appealErr, setAppealErr] = useState<string | null>(null);
+  const [appealModalOpen, setAppealModalOpen] = useState(false);
+  const [appealText, setAppealText] = useState("");
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
   const leadId = group?.lead.id ?? null;
@@ -89,6 +360,8 @@ export function InboxDetailPane({
     if (activeMessageId !== undefined) {
       setAppealState("idle");
       setAppealErr(null);
+      setAppealModalOpen(false);
+      setAppealText("");
     }
     if (scrollBodyRef.current) {
       scrollBodyRef.current.scrollTop = 0;
@@ -109,42 +382,7 @@ export function InboxDetailPane({
   };
 
   if (!group || !activeMessage) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center bg-surface px-8 py-12 text-center">
-        <span
-          className="oc-icon-badge oc-icon-badge-accent size-12 rounded-2xl"
-          aria-hidden
-        >
-          <Bell size={20} strokeWidth={1.8} />
-        </span>
-        <p className="mt-4 text-title font-semibold text-fg">
-          选择一条消息查看详情
-        </p>
-        <p className="mt-1.5 max-w-[22rem] text-meta leading-relaxed text-muted">
-          点击左侧列表中的消息即可阅读完整内容、结构化指标与排查建议。
-        </p>
-        {unreadCount > 0 && (
-          <span className="mt-3 inline-flex items-center rounded-full bg-accent-soft px-3 py-1 text-caption font-semibold tabular-nums text-accent">
-            当前还有 {unreadCount} 条未读消息
-          </span>
-        )}
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-caption text-faint">
-          <span className="inline-flex items-center gap-1">
-            <kbd className="oc-kbd">J</kbd>
-            <kbd className="oc-kbd">K</kbd>
-            <span>切换消息</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <kbd className="oc-kbd">E</kbd>
-            <span>已读/未读</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <kbd className="oc-kbd">/</kbd>
-            <span>搜索</span>
-          </span>
-        </div>
-      </div>
-    );
+    return <InboxDetailEmptyState developerMode={developerMode} unreadCount={unreadCount} />;
   }
 
   const { parsed, severity } = group;
@@ -288,60 +526,11 @@ export function InboxDetailPane({
 
         {/* 结构化 1：磁盘指标双卡 */}
         {parsed.metric?.kind === "disk_usage" && metricPercent !== null && (
-          <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div className="min-w-0 rounded-xl border border-border bg-bg p-3">
-              <div className="text-caption text-faint">
-                当前{parsed.metric.mountPath ? ` (${parsed.metric.mountPath})` : ""}
-                使用率
-              </div>
-              <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                <span
-                  className={cn(
-                    "text-lg font-bold",
-                    metricPercent >= (parsed.metric.threshold ?? 85)
-                      ? "text-danger"
-                      : "text-warning",
-                  )}
-                >
-                  {metricPercent}%
-                </span>
-                {parsed.metric.deltaText && (
-                  <span className="text-caption font-medium text-faint">
-                    {parsed.metric.deltaText}
-                  </span>
-                )}
-              </div>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-hover">
-                <div
-                  className="h-full rounded-full"
-                  style={{
-                    width: `${metricPercent}%`,
-                    background:
-                      "linear-gradient(90deg, var(--warning) 0%, var(--danger) 100%)",
-                  }}
-                />
-              </div>
-            </div>
-
-            <div className="min-w-0 rounded-xl border border-border bg-bg p-3">
-              <div className="text-caption text-faint">告警阈值 / 建议</div>
-              <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                <span className="text-lg font-bold text-fg">
-                  {parsed.metric.threshold != null
-                    ? `${parsed.metric.threshold}%`
-                    : "持续监控"}
-                </span>
-                {group.totalCount > 1 && (
-                  <span className="text-caption font-medium text-faint">
-                    已触发 {group.totalCount} 次
-                  </span>
-                )}
-              </div>
-              <p className="mt-1.5 break-words text-caption leading-relaxed text-muted">
-                {parsed.metric.hint ?? "建议排查大文件、日志或镜像缓存占用"}
-              </p>
-            </div>
-          </div>
+          <InboxDetailDiskMetricCards
+            metric={parsed.metric}
+            metricPercent={metricPercent}
+            totalCount={group.totalCount}
+          />
         )}
 
         {/* 结构化 2：诊断三栏卡 */}
@@ -422,140 +611,26 @@ export function InboxDetailPane({
 
         {/* 结构化 4：配置变更 Diff 预览块 */}
         {parsed.diffPreview && parsed.diffPreview.lines.length > 0 && (
-          <div className="min-w-0 max-w-full overflow-hidden rounded-xl border border-border bg-code">
-            {parsed.diffPreview.title && (
-              <div className="border-b border-border px-3.5 py-1.5 text-caption font-medium text-faint">
-                {parsed.diffPreview.title}
-              </div>
-            )}
-            <div className="max-w-full space-y-0.5 overflow-x-auto px-3.5 py-2.5 font-mono text-caption leading-relaxed">
-              {(() => {
-                let seq = 0;
-                return parsed.diffPreview.lines.map((line) => {
-                  seq += 1;
-                  return (
-                    <div
-                      key={`${line.kind}:${line.text}:${seq}`}
-                      className={cn(
-                        "whitespace-pre",
-                        line.kind === "del"
-                          ? "text-danger"
-                          : line.kind === "add"
-                            ? "text-success"
-                            : "text-muted",
-                      )}
-                    >
-                      {line.kind === "del" && !line.text.startsWith("-") ? `- ${line.text}` : null}
-                      {line.kind === "add" && !line.text.startsWith("+") ? `+ ${line.text}` : null}
-                      {line.kind === "ctx" ||
-                      (line.kind === "del" && line.text.startsWith("-")) ||
-                      (line.kind === "add" && line.text.startsWith("+"))
-                        ? line.text
-                        : null}
-                    </div>
-                  );
-                });
-              })()}
-            </div>
-          </div>
+          <InboxDetailDiffBlock diffPreview={parsed.diffPreview} />
         )}
 
         {/* 结构化 5：推荐排查命令卡 */}
         {parsed.commandBlocks.length > 0 && (
-          <div className="min-w-0 space-y-2.5">
-            {parsed.commandBlocks.map((block, idx) => {
-              const key = `cmd-${idx}`;
-              const isCopied = copiedKey === key;
-              return (
-                <div
-                  key={`${block.label}-${idx}`}
-                  className="min-w-0 max-w-full overflow-hidden rounded-xl border border-border bg-code"
-                >
-                  <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border px-3.5 py-2">
-                    <span className="inline-flex min-w-0 items-center gap-1.5 text-caption font-semibold text-faint">
-                      <Terminal size={12} strokeWidth={2} aria-hidden className="shrink-0" />
-                      <span className="truncate">{block.label}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => copyText(key, block.commands.join("\n"))}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {isCopied ? (
-                        <>
-                          <Check size={11} strokeWidth={2.2} aria-hidden />
-                          已复制
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={11} strokeWidth={1.8} aria-hidden />
-                          复制命令
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <pre className="max-w-full overflow-x-auto px-3.5 py-2.5 font-mono text-caption leading-relaxed text-fg">
-                    {block.commands.join("\n")}
-                  </pre>
-                </div>
-              );
-            })}
-          </div>
+          <InboxDetailCommandBlocks
+            commandBlocks={parsed.commandBlocks}
+            copiedKey={copiedKey}
+            onCopy={copyText}
+          />
         )}
 
         {/* 同类告警时间线（可点选切换查看某一条原始正文） */}
         {group.totalCount > 1 && group.timeline.length > 1 && (
-          <div className="min-w-0 rounded-xl border border-border bg-bg p-3.5">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <span className="text-meta font-semibold text-fg">
-                同类告警记录 ({group.totalCount})
-              </span>
-              <span className="text-caption font-medium text-accent">
-                按时间倒序
-              </span>
-            </div>
-            <div className="relative space-y-1.5 pl-4 before:pointer-events-none before:absolute before:inset-y-2 before:left-[3px] before:w-[1.5px] before:bg-border-strong">
-              {group.timeline.map((entry, idx) => {
-                const isLatest = idx === 0;
-                const isActive = entry.id === activeMessage.id;
-                return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    onClick={() => setActiveItemId(entry.id)}
-                    className={cn(
-                      "relative flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-meta transition-colors",
-                      isActive ? "bg-hover text-fg" : "text-muted hover:bg-hover/60",
-                    )}
-                  >
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "absolute top-1/2 -left-[16px] -translate-y-1/2 rounded-full border-2 border-bg",
-                        isLatest
-                          ? severity === "critical" || severity === "warning"
-                            ? "size-2.5 bg-danger"
-                            : "size-2.5 bg-accent"
-                          : "size-2 bg-faint",
-                      )}
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      {entry.label}
-                      {entry.highlightValue &&
-                        !entry.label.includes(entry.highlightValue) && (
-                          <strong className="ml-1.5 font-semibold text-fg">
-                            {entry.highlightValue}
-                          </strong>
-                        )}
-                    </span>
-                    <span className="shrink-0 text-caption tabular-nums text-faint">
-                      {fmtInboxClockTime(entry.createdAt)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <InboxDetailTimeline
+            group={group}
+            activeMessageId={activeMessage.id}
+            developerMode={developerMode}
+            onSelectItem={setActiveItemId}
+          />
         )}
 
         {/* 完整 Markdown 渲染区（始终渲染以保证富文本/图片/图表与申诉流程完整可用） */}
@@ -568,7 +643,7 @@ export function InboxDetailPane({
         >
           {parsed.hasStructuredView && (
             <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border pb-2 text-caption font-medium text-faint">
-              <span>原始报文</span>
+              <span>{developerMode ? "原始报文" : "完整通知内容"}</span>
               {!isViewingLead && (
                 <span className="tabular-nums">
                   {fmtInboxAbsTime(activeMessage.created_at)}
@@ -589,25 +664,93 @@ export function InboxDetailPane({
                 <Button
                   disabled={appealState === "sending"}
                   onClick={() => {
-                    const statement = window.prompt("请填写申诉说明") ?? "";
-                    if (!statement.trim()) return;
-                    setAppealState("sending");
                     setAppealErr(null);
-                    void api
-                      .appealContentStrike(auth, strikeId, statement.trim())
-                      .then(() => setAppealState("sent"))
-                      .catch((err: unknown) => {
-                        setAppealState("idle");
-                        setAppealErr(apiErrorMessage(err, "请求失败"));
-                      });
+                    setAppealModalOpen(true);
                   }}
                 >
                   申诉
                 </Button>
               )}
-              {appealErr ? (
+              {appealErr && !appealModalOpen ? (
                 <p className="mt-2 text-caption text-danger">{appealErr}</p>
               ) : null}
+
+              <Modal
+                open={appealModalOpen}
+                onOpenChange={(open) => {
+                  if (appealState === "sending") return;
+                  setAppealModalOpen(open);
+                }}
+                size="sm"
+                mobile="center"
+                title="提交内容申诉"
+                description="请说明你认为该内容未违规的具体原因，我们会尽快复核处理。"
+                footer={
+                  <>
+                    <Button
+                      variant="ghost"
+                      disabled={appealState === "sending"}
+                      onClick={() => setAppealModalOpen(false)}
+                    >
+                      取消
+                    </Button>
+                    <Button
+                      variant="primary"
+                      disabled={appealState === "sending" || !appealText.trim()}
+                      onClick={() => {
+                        const statement = appealText.trim();
+                        if (!statement) return;
+                        setAppealState("sending");
+                        setAppealErr(null);
+                        void api
+                          .appealContentStrike(auth, strikeId, statement)
+                          .then(() => {
+                            setAppealState("sent");
+                            setAppealModalOpen(false);
+                            setAppealText("");
+                          })
+                          .catch((err: unknown) => {
+                            setAppealState("idle");
+                            setAppealErr(apiErrorMessage(err, "提交申诉失败，请重试"));
+                          });
+                      }}
+                    >
+                      {appealState === "sending" ? (
+                        <>
+                          <Spinner size={14} />
+                          提交中…
+                        </>
+                      ) : (
+                        "提交申诉"
+                      )}
+                    </Button>
+                  </>
+                }
+              >
+                <div className="flex flex-col gap-2">
+                  <label htmlFor="inbox-appeal-statement" className="text-meta font-medium text-fg">
+                    申诉说明
+                  </label>
+                  <Textarea
+                    id="inbox-appeal-statement"
+                    rows={4}
+                    maxLength={500}
+                    value={appealText}
+                    onChange={(e) => setAppealText(e.target.value)}
+                    placeholder="请填写申诉说明（例如使用背景、具体上下文等）"
+                    disabled={appealState === "sending"}
+                  />
+                  <div className="flex items-center justify-between gap-2 text-caption text-faint">
+                    <span>支持多行说明，提交后可在站内信查看复核结果。</span>
+                    <span className="shrink-0 tabular-nums">{appealText.trim().length}/500</span>
+                  </div>
+                  {appealErr ? (
+                    <p role="alert" className="text-caption text-danger">
+                      {appealErr}
+                    </p>
+                  ) : null}
+                </div>
+              </Modal>
             </div>
           ) : null}
         </div>

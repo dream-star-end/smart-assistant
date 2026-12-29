@@ -137,6 +137,7 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
   const [qrFailed, setQrFailed] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [redirectSecs, setRedirectSecs] = useState<number | null>(null);
+  const [pollTimedOut, setPollTimedOut] = useState(false);
   const pollStartedAtRef = useRef<number>(Date.now());
 
   const fetchCheckout = useCallback(
@@ -160,35 +161,55 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
     [orderNo],
   );
 
+  const checkoutStatus = checkout?.status;
+  const checkoutExpiresAt = checkout?.expiresAt;
+  const checkoutQrcodeUrl = checkout?.qrcodeUrl;
+
   useEffect(() => {
     pollStartedAtRef.current = Date.now();
+    setPollTimedOut(false);
     void fetchCheckout(false);
   }, [fetchCheckout]);
 
   useEffect(() => {
-    setQrFailed(false);
-  }, [checkout?.qrcodeUrl]);
+    if (checkoutStatus && checkoutStatus !== "pending") {
+      setPollTimedOut(false);
+    }
+  }, [checkoutStatus]);
+
+  useEffect(() => {
+    if (checkoutQrcodeUrl !== undefined) {
+      setQrFailed(false);
+    }
+  }, [checkoutQrcodeUrl]);
 
   // 倒计时刷新（仅 pending 时每秒更新）
   useEffect(() => {
-    if (!checkout || checkout.status !== "pending" || !checkout.expiresAt) return;
-    if (remainingCheckoutMs(checkout.expiresAt) <= 0) return;
+    if (checkoutStatus !== "pending" || !checkoutExpiresAt) return;
+    if (remainingCheckoutMs(checkoutExpiresAt) <= 0) return;
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [checkout?.status, checkout?.expiresAt]);
+  }, [checkoutStatus, checkoutExpiresAt]);
 
-  // 每 3s 轮询订单状态（上限 5 分钟）
+  // 每 3s 轮询订单状态（上限 5 分钟，超时后显式切为「同步超时」态并提示手动刷新）
   useEffect(() => {
-    if (!checkout || checkout.status !== "pending") return;
+    if (checkoutStatus !== "pending" || pollTimedOut) return;
     const id = window.setInterval(() => {
       if (Date.now() - pollStartedAtRef.current >= MAX_POLL_DURATION_MS) {
         window.clearInterval(id);
+        setPollTimedOut(true);
         return;
       }
       void fetchCheckout(true);
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(id);
-  }, [checkout?.status, fetchCheckout]);
+  }, [checkoutStatus, fetchCheckout, pollTimedOut]);
+
+  const handleManualRefresh = useCallback(() => {
+    pollStartedAtRef.current = Date.now();
+    setPollTimedOut(false);
+    void fetchCheckout(false);
+  }, [fetchCheckout]);
 
   // 支付成功后若存在严格 HTTPS 规范化 returnUrl，3 秒倒计时自动回跳
   const safeReturnUrl = safeHttpsAbsoluteUrl(checkout?.returnUrl);
@@ -339,124 +360,21 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
 
               {/* 支付主区域 */}
               {checkout.status === "paid" ? (
-                <div
-                  className="flex flex-col items-center gap-3 py-4 text-center"
-                  data-testid="checkout-paid-state"
-                >
-                  <span className="oc-icon-badge oc-icon-badge-success size-12 rounded-2xl">
-                    <CheckCircle2 size={24} aria-hidden="true" />
-                  </span>
-                  <div className="space-y-1">
-                    <h2 className="text-title font-semibold text-fg">支付已完成</h2>
-                    <p className="text-meta text-muted">
-                      实付 {formatCentsYuan(checkout.amountCents)}
-                      {checkout.paidAt ? (
-                        <>
-                          {" "}
-                          · <TimeAgo value={checkout.paidAt} format="relative" />
-                        </>
-                      ) : null}
-                    </p>
-                  </div>
-                  {safeReturnUrl ? (
-                    <div className="w-full space-y-2 pt-2">
-                      <a
-                        href={safeReturnUrl}
-                        className={buttonVariants({
-                          variant: "primary",
-                          size: "md",
-                          className: "w-full",
-                        })}
-                        data-testid="checkout-return-link"
-                      >
-                        <ArrowLeft size={15} aria-hidden="true" />
-                        返回原站点
-                      </a>
-                      {redirectSecs !== null && redirectSecs > 0 && (
-                        <p className="text-caption tabular-nums text-faint">
-                          {redirectSecs} 秒后自动返回站点…
-                        </p>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="text-caption text-faint">您现在可以返回原页面继续使用服务。</p>
-                  )}
-                </div>
+                <CheckoutPaidState
+                  checkout={checkout}
+                  safeReturnUrl={safeReturnUrl}
+                  redirectSecs={redirectSecs}
+                />
               ) : checkout.status === "refund_pending" ? (
-                <div
-                  className="flex flex-col items-center gap-3 py-4 text-center"
-                  data-testid="checkout-refund-pending-state"
-                >
-                  <span className="oc-icon-badge oc-icon-badge-warning size-12 rounded-2xl">
-                    <Clock size={24} aria-hidden="true" />
-                  </span>
-                  <div className="space-y-1">
-                    <h2 className="text-title font-semibold text-fg">退款处理中</h2>
-                    <p className="text-meta leading-relaxed text-muted">
-                      退款申请正在处理中，完成后将原路退回您的付款账户。
-                    </p>
-                  </div>
-                  <div className="flex w-full flex-col gap-2 pt-1">
-                    <Button
-                      variant="secondary"
-                      size="md"
-                      className="w-full"
-                      onClick={() => void fetchCheckout(false)}
-                    >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      刷新退款进度
-                    </Button>
-                    {safeReturnUrl && (
-                      <a
-                        href={safeReturnUrl}
-                        className={buttonVariants({
-                          variant: "ghost",
-                          size: "md",
-                          className: "w-full",
-                        })}
-                      >
-                        <ArrowLeft size={15} aria-hidden="true" />
-                        返回原站点
-                      </a>
-                    )}
-                  </div>
-                </div>
+                <CheckoutRefundPendingState
+                  safeReturnUrl={safeReturnUrl}
+                  onRefresh={() => void fetchCheckout(false)}
+                />
               ) : checkout.status === "expired" ||
                 checkout.status === "canceled" ||
                 checkout.status === "refunded" ||
                 isLocallyExpired ? (
-                <div className="flex flex-col items-center gap-3 py-4 text-center">
-                  <span className="oc-icon-badge oc-icon-badge-danger size-12 rounded-2xl">
-                    <XCircle size={24} aria-hidden="true" />
-                  </span>
-                  <div className="space-y-1">
-                    <h2 className="text-title font-semibold text-fg">
-                      {checkout.status === "refunded"
-                        ? "已原路退回"
-                        : checkout.status === "canceled"
-                          ? "订单已取消"
-                          : "订单已过期"}
-                    </h2>
-                    <p className="text-meta text-muted">
-                      {checkout.status === "refunded"
-                        ? "该笔订单款项已确认原路退回。"
-                        : "请返回原站点重新发起支付。"}
-                    </p>
-                  </div>
-                  {safeReturnUrl && (
-                    <a
-                      href={safeReturnUrl}
-                      className={buttonVariants({
-                        variant: "secondary",
-                        size: "md",
-                        className: "mt-1 w-full",
-                      })}
-                    >
-                      <ArrowLeft size={15} aria-hidden="true" />
-                      返回原站点
-                    </a>
-                  )}
-                </div>
+                <CheckoutClosedState status={checkout.status} safeReturnUrl={safeReturnUrl} />
               ) : (
                 <div className="flex flex-col items-center gap-4">
                   <div className="flex w-full flex-col items-center gap-3">
@@ -521,10 +439,33 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
                       </Alert>
                     )}
 
-                    <div className="flex items-center gap-1.5 text-meta text-muted">
-                      <Spinner size={13} />
-                      <span>请完成支付，每 3 秒自动同步结果…</span>
-                    </div>
+                    {pollTimedOut ? (
+                      <Alert
+                        tone="warning"
+                        density="compact"
+                        className="w-full"
+                        data-testid="checkout-poll-timeout"
+                        title="同步超时"
+                        action={
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={loading}
+                            onClick={handleManualRefresh}
+                          >
+                            <RefreshCw size={13} aria-hidden="true" />
+                            手动刷新结果
+                          </Button>
+                        }
+                      >
+                        自动查询已停止，如已完成付款请点击「手动刷新结果」核对最新订单状态。
+                      </Alert>
+                    ) : (
+                      <div className="flex items-center gap-1.5 text-meta text-muted">
+                        <Spinner size={13} />
+                        <span>请完成支付，每 3 秒自动同步结果…</span>
+                      </div>
+                    )}
                   </div>
 
                   {/* 本地开发 Mock 模拟支付入口 */}
@@ -566,10 +507,10 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => void fetchCheckout(false)}
+                      onClick={handleManualRefresh}
                     >
                       <RefreshCw size={13} aria-hidden="true" />
-                      手动查询状态
+                      手动刷新结果
                     </Button>
                   </div>
                 </div>
@@ -582,6 +523,118 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
           本订单由平台托管收款，保障交易安全。
         </p>
       </div>
+    </div>
+  );
+}
+
+function CheckoutPaidState({
+  checkout,
+  safeReturnUrl,
+  redirectSecs,
+}: {
+  checkout: PublicCheckoutDto;
+  safeReturnUrl: string | null;
+  redirectSecs: number | null;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-3 py-4 text-center" data-testid="checkout-paid-state">
+      <span className="oc-icon-badge oc-icon-badge-success size-12 rounded-2xl">
+        <CheckCircle2 size={24} aria-hidden="true" />
+      </span>
+      <div className="space-y-1">
+        <h2 className="text-title font-semibold text-fg">支付已完成</h2>
+        <p className="text-meta text-muted">
+          实付 {formatCentsYuan(checkout.amountCents)}
+          {checkout.paidAt ? (
+            <>
+              {" "}
+              · <TimeAgo value={checkout.paidAt} format="relative" />
+            </>
+          ) : null}
+        </p>
+      </div>
+      {safeReturnUrl ? (
+        <div className="w-full space-y-2 pt-2">
+          <a
+            href={safeReturnUrl}
+            className={buttonVariants({ variant: "primary", size: "md", className: "w-full" })}
+            data-testid="checkout-return-link"
+          >
+            <ArrowLeft size={15} aria-hidden="true" />
+            返回原站点
+          </a>
+          {redirectSecs !== null && redirectSecs > 0 && (
+            <p className="text-caption tabular-nums text-faint">{redirectSecs} 秒后自动返回站点…</p>
+          )}
+        </div>
+      ) : (
+        <p className="text-caption text-faint">您现在可以返回原页面继续使用服务。</p>
+      )}
+    </div>
+  );
+}
+
+function CheckoutRefundPendingState({
+  safeReturnUrl,
+  onRefresh,
+}: {
+  safeReturnUrl: string | null;
+  onRefresh: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-3 py-4 text-center" data-testid="checkout-refund-pending-state">
+      <span className="oc-icon-badge oc-icon-badge-warning size-12 rounded-2xl">
+        <Clock size={24} aria-hidden="true" />
+      </span>
+      <div className="space-y-1">
+        <h2 className="text-title font-semibold text-fg">退款处理中</h2>
+        <p className="text-meta leading-relaxed text-muted">
+          退款申请正在处理中，完成后将原路退回您的付款账户。
+        </p>
+      </div>
+      <div className="flex w-full flex-col gap-2 pt-1">
+        <Button variant="secondary" size="md" className="w-full" onClick={onRefresh}>
+          <RefreshCw size={14} aria-hidden="true" />
+          刷新退款进度
+        </Button>
+        {safeReturnUrl && (
+          <a href={safeReturnUrl} className={buttonVariants({ variant: "ghost", size: "md", className: "w-full" })}>
+            <ArrowLeft size={15} aria-hidden="true" />
+            返回原站点
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CheckoutClosedState({
+  status,
+  safeReturnUrl,
+}: {
+  status: PublicCheckoutDto["status"];
+  safeReturnUrl: string | null;
+}) {
+  const title = status === "refunded" ? "已原路退回" : status === "canceled" ? "订单已取消" : "订单已过期";
+  const desc = status === "refunded" ? "该笔订单款项已确认原路退回。" : "请返回原站点重新发起支付。";
+  return (
+    <div className="flex flex-col items-center gap-3 py-4 text-center">
+      <span className="oc-icon-badge oc-icon-badge-danger size-12 rounded-2xl">
+        <XCircle size={24} aria-hidden="true" />
+      </span>
+      <div className="space-y-1">
+        <h2 className="text-title font-semibold text-fg">{title}</h2>
+        <p className="text-meta text-muted">{desc}</p>
+      </div>
+      {safeReturnUrl && (
+        <a
+          href={safeReturnUrl}
+          className={buttonVariants({ variant: "secondary", size: "md", className: "mt-1 w-full" })}
+        >
+          <ArrowLeft size={15} aria-hidden="true" />
+          返回原站点
+        </a>
+      )}
     </div>
   );
 }

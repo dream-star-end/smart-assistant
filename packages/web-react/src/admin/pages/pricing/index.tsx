@@ -35,8 +35,8 @@ function PriceChangeTable({ changes }: { changes: PriceChange[] }) {
           <thead>
             <tr className="border-b border-border text-left text-caption font-semibold uppercase tracking-wide text-faint">
               <th className="py-1.5 pr-3">项</th>
-              <th className="py-1.5 pr-3 text-right">修改前（分/Mtok）</th>
-              <th className="py-1.5 text-right">修改后（分/Mtok）</th>
+              <th className="py-1.5 pr-3 text-right">修改前（分 / 百万 Token）</th>
+              <th className="py-1.5 text-right">修改后（分 / 百万 Token）</th>
             </tr>
           </thead>
           <tbody>
@@ -59,7 +59,7 @@ function PriceChangeTable({ changes }: { changes: PriceChange[] }) {
         </table>
       </div>
       <div className="oc-callout oc-callout-warning rounded-lg px-3 py-2 text-meta text-warning">
-        保存后新价格立即生效，请核对上方人民币折算单价（100 分 = ¥1.00 / 百万 Token）。
+        保存后新价格立即生效，请核对上方人民币折算单价（100 分 = ¥1.00 / 百万 Token，1 元 = 100 积分）。
       </div>
     </div>
   );
@@ -537,7 +537,7 @@ export default function PricingPage() {
               </span>
             </div>
             <p className="text-caption text-faint">
-              输入分/百万 Token 自动折算人民币元（100 分 = ¥1.00）；开关上下线与改价保存后立即生效
+              单价按分 / 百万 Token 录入并自动折算人民币元（100 分 = ¥1.00 / 百万 Token，1 元 = 100 积分）；开关上下线与改价保存后立即生效
             </p>
           </div>
         </div>

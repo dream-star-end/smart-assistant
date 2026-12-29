@@ -7,10 +7,11 @@ import {
   type SwarmSnapshot,
 } from "@openclaude/protocol/browser";
 import { AlertTriangle, Check, Plus, ShieldAlert, UserPlus, Users, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Agent } from "../../lib/agents";
 import { apiErrorMessage } from "../../lib/api";
 import { addRoundtableMember, requestSwarmTerminate } from "../../lib/api/wave4Api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Spinner, useToast } from "../ui";
@@ -32,6 +33,9 @@ export type RoundtableSeatStripProps = {
   myAgents?: readonly Agent[];
   models?: readonly PublicModel[];
   canControl: boolean;
+  inviteOpen?: boolean;
+  onInviteOpenChange?: (open: boolean) => void;
+  invitePreferredMode?: "agent" | "model";
   onMemberAdded?: (member: SwarmMemberSnapshot) => void;
   onMemberRemoved?: (memberName: string) => void;
 };
@@ -47,6 +51,124 @@ function isSeatTimedOut(member: SwarmMemberSnapshot): boolean {
   );
 }
 
+function RoundtableFailedSeatsBanner({
+  failedMembers,
+  selectedMember,
+  onSelectMember,
+}: {
+  failedMembers: readonly SwarmMemberSnapshot[];
+  selectedMember: string | null;
+  onSelectMember: (memberName: string | null) => void;
+}) {
+  return (
+    <div
+      data-testid="roundtable-failed-seats-banner"
+      role="alert"
+      className="oc-callout oc-callout-danger mt-2.5 rounded-xl px-3 py-2 text-caption"
+    >
+      <div className="mb-1 flex items-center gap-1.5 font-medium text-danger">
+        <AlertTriangle size={13} aria-hidden className="shrink-0" />
+        <span>以下 {failedMembers.length} 个席位本轮执行异常（点击可聚焦查看详情）</span>
+      </div>
+      <div className="space-y-1">
+        {failedMembers.map((member) => {
+          const displayName = roundtableMemberDisplayName(member);
+          const modelLabel = humanizeSwarmModel(member.model);
+          const errorDetail = memberFailureText(member);
+          const isSelected = selectedMember?.toLowerCase() === member.name.toLowerCase();
+          return (
+            <button
+              key={member.name}
+              type="button"
+              data-testid={`roundtable-failed-banner-item-${member.name}`}
+              data-selected={isSelected ? "true" : undefined}
+              data-tone={isSelected ? "danger" : undefined}
+              onClick={() => onSelectMember(member.name)}
+              className={cn(
+                "flex w-full flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-lg px-2 py-1 text-left transition-colors",
+                isSelected ? "oc-studio-tint ring-1 ring-danger/30" : "hover:bg-hover/60",
+              )}
+            >
+              <span className="shrink-0 font-semibold text-fg">
+                {displayName}
+                {modelLabel ? (
+                  <span className="ml-1 font-normal text-muted">（{modelLabel}）</span>
+                ) : null}
+                {(member.stepCount ?? 0) === 0 ? (
+                  <span
+                    data-tone="danger"
+                    className="oc-studio-tint ml-1 rounded px-1 py-0 text-micro font-medium text-danger"
+                  >
+                    0 发言
+                  </span>
+                ) : null}
+              </span>
+              <span
+                className="min-w-0 flex-1 break-words text-danger"
+                title={errorDetail}
+              >
+                {errorDetail}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function RoundtableRemoveConfirmBar({
+  confirmRemove,
+  canDispatch,
+  removing,
+  onCancel,
+  onConfirm,
+}: {
+  confirmRemove: string | null;
+  canDispatch: boolean;
+  removing: boolean;
+  onCancel: () => void;
+  onConfirm: (name: string) => void;
+}) {
+  if (!confirmRemove || !canDispatch) return null;
+  return (
+    <div
+      data-testid="roundtable-remove-confirm"
+      data-tone="warning"
+      className="oc-studio-tint mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-caption"
+    >
+      <span className="inline-flex items-center gap-1.5 font-medium text-warning">
+        <ShieldAlert size={13} aria-hidden />
+        确认请 @{confirmRemove} 离席？其既有发言将保留在讨论记录中。
+      </span>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={removing}
+          onClick={onCancel}
+          className="rounded-full"
+        >
+          取消
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="danger"
+          disabled={removing}
+          data-testid="roundtable-remove-confirm-btn"
+          onClick={() => onConfirm(confirmRemove)}
+          className="rounded-full"
+        >
+          {removing ? <Spinner size={11} /> : null}
+          确认离席
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function RoundtableSeatStrip({
   snapshot,
   sessionId,
@@ -56,18 +178,32 @@ export function RoundtableSeatStrip({
   myAgents = [],
   models = [],
   canControl,
+  inviteOpen: controlledInviteOpen,
+  onInviteOpenChange,
+  invitePreferredMode,
   onMemberAdded,
   onMemberRemoved,
 }: RoundtableSeatStripProps) {
+  const [devMode] = useDeveloperMode();
   const toast = useToast();
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
 
   // "+ 邀人" popover state
-  const [inviteOpen, setInviteOpen] = useState(false);
+  const [localInviteOpen, setLocalInviteOpen] = useState(false);
+  const inviteOpen = controlledInviteOpen ?? localInviteOpen;
+  const setInviteOpen = (next: boolean) => {
+    setLocalInviteOpen(next);
+    onInviteOpenChange?.(next);
+  };
   const [inviteMode, setInviteMode] = useState<"agent" | "model">(
     myAgents.some((a) => a.id !== "main") ? "agent" : "model",
   );
+  useEffect(() => {
+    if (inviteOpen && invitePreferredMode) {
+      setInviteMode(invitePreferredMode);
+    }
+  }, [inviteOpen, invitePreferredMode]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [customDisplayName, setCustomDisplayName] = useState("");
@@ -213,7 +349,7 @@ export function RoundtableSeatStrip({
           const modelLabel = humanizeSwarmModel(member.model);
           const effortLabel = formatRoundtableEffortLabel(member.effort);
           const selectionReason = member.selectionReason?.trim() || "";
-          const memberCost = formatRoundtableCostUsd(member.costUsd);
+          const memberCost = formatRoundtableCostUsd(member.costUsd, { developerMode: devMode });
           const isConfirmingThis = confirmRemove === member.name;
           const isFailed = isSeatFailed(member);
           const isTimedOut = isSeatTimedOut(member);
@@ -548,98 +684,21 @@ export function RoundtableSeatStrip({
 
       {/* Failed seats summary banner */}
       {failedMembers.length > 0 && (
-        <div
-          data-testid="roundtable-failed-seats-banner"
-          role="alert"
-          className="oc-callout oc-callout-danger mt-2.5 rounded-xl px-3 py-2 text-caption"
-        >
-          <div className="mb-1 flex items-center gap-1.5 font-medium text-danger">
-            <AlertTriangle size={13} aria-hidden className="shrink-0" />
-            <span>以下 {failedMembers.length} 个席位本轮执行异常（点击可聚焦查看详情）</span>
-          </div>
-          <div className="space-y-1">
-            {failedMembers.map((member) => {
-              const displayName = roundtableMemberDisplayName(member);
-              const modelLabel = humanizeSwarmModel(member.model);
-              const errorDetail = memberFailureText(member);
-              const isSelected = selectedMember?.toLowerCase() === member.name.toLowerCase();
-              return (
-                <button
-                  key={member.name}
-                  type="button"
-                  data-testid={`roundtable-failed-banner-item-${member.name}`}
-                  data-selected={isSelected ? "true" : undefined}
-                  data-tone={isSelected ? "danger" : undefined}
-                  onClick={() => onSelectMember(member.name)}
-                  className={cn(
-                    "flex w-full flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-lg px-2 py-1 text-left transition-colors",
-                    isSelected ? "oc-studio-tint ring-1 ring-danger/30" : "hover:bg-hover/60",
-                  )}
-                >
-                  <span className="shrink-0 font-semibold text-fg">
-                    {displayName}
-                    {modelLabel ? (
-                      <span className="ml-1 font-normal text-muted">（{modelLabel}）</span>
-                    ) : null}
-                    {(member.stepCount ?? 0) === 0 ? (
-                      <span
-                        data-tone="danger"
-                        className="oc-studio-tint ml-1 rounded px-1 py-0 text-micro font-medium text-danger"
-                      >
-                        0 发言
-                      </span>
-                    ) : null}
-                  </span>
-                  <span
-                    className="min-w-0 flex-1 break-words text-danger"
-                    title={errorDetail}
-                  >
-                    {errorDetail}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <RoundtableFailedSeatsBanner
+          failedMembers={failedMembers}
+          selectedMember={selectedMember}
+          onSelectMember={onSelectMember}
+        />
       )}
 
       {/* Two-step confirm bar for removing a seat */}
-      {confirmRemove && canDispatch && (
-        <div
-          data-testid="roundtable-remove-confirm"
-          data-tone="warning"
-          className="oc-studio-tint mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-caption"
-        >
-          <span className="inline-flex items-center gap-1.5 font-medium text-warning">
-            <ShieldAlert size={13} aria-hidden />
-            确认请 @{confirmRemove} 离席？其既有发言将保留在讨论记录中。
-          </span>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={removing}
-              onClick={() => setConfirmRemove(null)}
-              className="rounded-full"
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="danger"
-              disabled={removing}
-              data-testid="roundtable-remove-confirm-btn"
-              onClick={() => void handleConfirmRemove(confirmRemove)}
-              className="rounded-full"
-            >
-              {removing ? <Spinner size={11} /> : null}
-              确认离席
-            </Button>
-          </div>
-        </div>
-      )}
+      <RoundtableRemoveConfirmBar
+        confirmRemove={confirmRemove}
+        canDispatch={canDispatch}
+        removing={removing}
+        onCancel={() => setConfirmRemove(null)}
+        onConfirm={(name) => void handleConfirmRemove(name)}
+      />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFreshSignedUrl, useSignedSrc } from "../../../../hooks/useSignedMedia";
 import { fetchSignedResource } from "../../../../lib/api/resourceFetch";
+import { isDeveloperModeEnabled } from "../../../../lib/developerMode";
 import { LazyBoundary } from "../../../ChunkErrorBoundary";
 import { createRetryableLazy } from "../../../ui/retryableLazy";
 import type { Ledger } from "./board/state";
@@ -215,7 +216,9 @@ function RemoteScience({ spec, rawDataPath }: { spec: Specification; rawDataPath
         if (!fetched.response.ok) {
           const msg = fetched.response.status === 404
             ? `未找到数据文件（${resolvedData.basename}）`
-            : `数据加载失败（HTTP ${fetched.response.status}）`;
+            : isDeveloperModeEnabled()
+              ? `数据加载失败（HTTP ${fetched.response.status}）`
+              : "数据加载失败，请点击重试或让助手重新生成";
           setRemote({ phase: "error", message: msg });
           return;
         }

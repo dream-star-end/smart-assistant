@@ -214,6 +214,58 @@ function SwarmTerminateConfirmStrip({
   );
 }
 
+function SwarmTargetMenu({
+  target,
+  currentValue,
+  options,
+  ariaLabel,
+  triggerTestId,
+  optionTestIdPrefix,
+  triggerClassName,
+  onSelectTarget,
+}: {
+  target: string;
+  currentValue: string;
+  options: readonly { value: string; label: string }[];
+  ariaLabel: string;
+  triggerTestId: string;
+  optionTestIdPrefix: string;
+  triggerClassName: string;
+  onSelectTarget: (value: string) => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={ariaLabel}
+          data-testid={triggerTestId}
+          data-target-value={currentValue}
+          className={triggerClassName}
+        >
+          <span className="truncate font-mono">@{currentValue}</span>
+          <ChevronDown size={12} strokeWidth={1.85} aria-hidden className="shrink-0 text-faint" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="top" className="max-h-[min(45dvh,16rem)] min-w-[12.5rem] overflow-y-auto">
+        {options.map((opt) => {
+          const selected = opt.value === target;
+          return (
+            <DropdownMenuItem
+              key={opt.value}
+              data-testid={`${optionTestIdPrefix}${opt.value}`}
+              onSelect={() => onSelectTarget(opt.value)}
+            >
+              <span className="min-w-0 flex-1 truncate font-mono text-meta">{opt.label}</span>
+              {selected && <Check size={13} strokeWidth={2.25} aria-hidden className="shrink-0 text-accent" />}
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function SwarmCommandBar({
   sessionId,
   auth,
@@ -380,38 +432,19 @@ export function SwarmCommandBar({
 
       {/* Soft Studio 一体化指挥胶囊壳：768px 窄屏自然换行，lg+ 单行排布 */}
       <div className="oc-studio-well flex flex-wrap items-center gap-1.5 rounded-xl p-1.5 transition-colors focus-within:border-accent/45 focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/15 lg:flex-nowrap lg:gap-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label="选择发送目标"
-              data-testid="swarm-command-target"
-              data-target-value={currentOpt?.value ?? target}
-              className="oc-swarm-studio-cta oc-spring-press inline-flex min-h-11 min-w-11 max-w-[11rem] shrink-0 items-center justify-center gap-1 rounded-full border border-border-strong bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-0 md:h-8"
-            >
-              <span className="truncate font-mono">@{currentOpt?.value ?? target}</span>
-              <ChevronDown size={12} strokeWidth={1.85} aria-hidden className="shrink-0 text-faint" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" side="top" className="max-h-[min(45dvh,16rem)] min-w-[12.5rem] overflow-y-auto">
-            {targetOptions.map((opt) => {
-              const selected = opt.value === target;
-              return (
-                <DropdownMenuItem
-                  key={opt.value}
-                  data-testid={`swarm-command-target-option-${opt.value}`}
-                  onSelect={() => {
-                    setTarget(opt.value);
-                    setConfirmKill(false);
-                  }}
-                >
-                  <span className="min-w-0 flex-1 truncate font-mono text-meta">{opt.label}</span>
-                  {selected && <Check size={13} strokeWidth={2.25} aria-hidden className="shrink-0 text-accent" />}
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <SwarmTargetMenu
+          target={target}
+          currentValue={currentOpt?.value ?? target}
+          options={targetOptions}
+          ariaLabel="选择发送目标"
+          triggerTestId="swarm-command-target"
+          optionTestIdPrefix="swarm-command-target-option-"
+          triggerClassName="oc-swarm-studio-cta oc-spring-press inline-flex min-h-11 min-w-11 max-w-[11rem] shrink-0 items-center justify-center gap-1 rounded-full border border-border-strong bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-0 md:h-8"
+          onSelectTarget={(value) => {
+            setTarget(value);
+            setConfirmKill(false);
+          }}
+        />
 
         <input
           type="text"
@@ -428,6 +461,18 @@ export function SwarmCommandBar({
         />
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5 lg:ml-0">
+          {projected && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-testid="swarm-command-switch-coordinator"
+              onClick={() => setTarget("coordinator")}
+              className="oc-spring-press min-h-11 rounded-full sm:min-h-8 md:h-8"
+            >
+              切至 @coordinator 转达
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
@@ -482,6 +527,31 @@ export type RoundtableCommandBarProps = {
   onOptimisticSteer?: (post: SwarmBoardPost, wakeDelivery?: SwarmWakeDelivery) => void;
 };
 
+function buildRoundtableTargetOptions(members: readonly SwarmMemberSnapshot[]) {
+  const out: { value: string; label: string }[] = [{ value: "all", label: "@all (全体席位)" }];
+  const seen = new Set<string>(["all"]);
+  for (const m of members) {
+    if (m.status === "killed") continue;
+    const key = m.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const display = m.displayName?.trim();
+    out.push({
+      value: m.name,
+      label: display && display !== m.name ? `@${m.name} (${display})` : `@${m.name}`,
+    });
+  }
+  return out;
+}
+
+function roundtableCommandPlaceholder(canDispatch: boolean, target: string, paused: boolean): string {
+  if (!canDispatch) return "仅在在线会话中支持主席插话";
+  if (target !== "all") return `向 @${target} 发起针对性追问…`;
+  return paused
+    ? "输入主席指示、拍板补充，或直接点「再辩一轮」/「拍板结案」…"
+    : "向全体席位插话引导，或点击席位胶囊 @点名追问…";
+}
+
 export function RoundtableCommandBar({
   sessionId,
   auth,
@@ -492,22 +562,7 @@ export function RoundtableCommandBar({
   onOptimisticSteer,
 }: RoundtableCommandBarProps) {
   const toast = useToast();
-  const targetOptions = useMemo(() => {
-    const out: { value: string; label: string }[] = [{ value: "all", label: "@all (全体席位)" }];
-    const seen = new Set<string>(["all"]);
-    for (const m of members) {
-      if (m.status === "killed") continue;
-      const key = m.name.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const display = m.displayName?.trim();
-      out.push({
-        value: m.name,
-        label: display && display !== m.name ? `@${m.name} (${display})` : `@${m.name}`,
-      });
-    }
-    return out;
-  }, [members]);
+  const targetOptions = useMemo(() => buildRoundtableTargetOptions(members), [members]);
 
   const [target, setTarget] = useState<string>("all");
   const [message, setMessage] = useState("");
@@ -634,35 +689,16 @@ export function RoundtableCommandBar({
       data-paused={paused ? "true" : undefined}
     >
       <div className="oc-studio-well flex flex-wrap items-center gap-1.5 rounded-xl p-1.5 transition-colors focus-within:border-accent/45 focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/15 lg:flex-nowrap lg:gap-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label="选择圆桌插话对象"
-              data-testid="roundtable-command-target"
-              data-target-value={currentOpt?.value ?? target}
-              className="oc-swarm-studio-cta oc-spring-press inline-flex min-h-10 min-w-10 max-w-[11rem] shrink-0 items-center justify-center gap-1 rounded-full border border-border-strong bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-0"
-            >
-              <span className="truncate font-mono">@{currentOpt?.value ?? target}</span>
-              <ChevronDown size={12} strokeWidth={1.85} aria-hidden className="shrink-0 text-faint" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" side="top" className="max-h-[min(45dvh,16rem)] min-w-[12.5rem] overflow-y-auto">
-            {targetOptions.map((opt) => {
-              const selected = opt.value === target;
-              return (
-                <DropdownMenuItem
-                  key={opt.value}
-                  data-testid={`roundtable-command-target-option-${opt.value}`}
-                  onSelect={() => setTarget(opt.value)}
-                >
-                  <span className="min-w-0 flex-1 truncate font-mono text-meta">{opt.label}</span>
-                  {selected && <Check size={13} strokeWidth={2.25} aria-hidden className="shrink-0 text-accent" />}
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <SwarmTargetMenu
+          target={target}
+          currentValue={currentOpt?.value ?? target}
+          options={targetOptions}
+          ariaLabel="选择圆桌插话对象"
+          triggerTestId="roundtable-command-target"
+          optionTestIdPrefix="roundtable-command-target-option-"
+          triggerClassName="oc-swarm-studio-cta oc-spring-press inline-flex min-h-10 min-w-10 max-w-[11rem] shrink-0 items-center justify-center gap-1 rounded-full border border-border-strong bg-surface px-2.5 text-caption font-medium text-fg transition-colors hover:bg-hover dark:bg-elevated outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 sm:min-w-0"
+          onSelectTarget={setTarget}
+        />
 
         <input
           type="text"
@@ -672,15 +708,7 @@ export function RoundtableCommandBar({
           disabled={!canDispatch || sending}
           aria-label="主席插话或追问内容"
           data-testid="roundtable-command-input"
-          placeholder={
-            canDispatch
-              ? target === "all"
-                ? paused
-                  ? "输入主席指示、拍板补充，或直接点「再辩一轮」/「拍板结案」…"
-                  : "向全体席位插话引导，或点击席位胶囊 @点名追问…"
-                : `向 @${target} 发起针对性追问…`
-              : "仅在在线会话中支持主席插话"
-          }
+          placeholder={roundtableCommandPlaceholder(canDispatch, target, paused)}
           className="min-h-10 min-w-[9rem] flex-1 bg-transparent px-2 text-base text-fg outline-none placeholder:text-sm placeholder:text-faint disabled:opacity-50 sm:min-h-8 md:text-sm"
         />
 

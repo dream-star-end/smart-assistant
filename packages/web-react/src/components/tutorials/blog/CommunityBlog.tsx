@@ -218,6 +218,61 @@ function BlogCard({
   );
 }
 
+function useMyBlogSummary(auth: AuthSession | null) {
+  const [mineSummary, setMineSummary] = useState<{ pending: number; rejected: number }>({ pending: 0, rejected: 0 });
+  useEffect(() => {
+    if (!auth) {
+      setMineSummary({ pending: 0, rejected: 0 });
+      return;
+    }
+    let cancelled = false;
+    api
+      .listMyCommunityTutorials(auth, null)
+      .then((page) => {
+        if (cancelled) return;
+        const rows = Array.isArray(page?.tutorials) ? page.tutorials : [];
+        let pending = 0;
+        let rejected = 0;
+        for (const item of rows) {
+          if (item.kind === "snapshot") continue;
+          if (item.status === "pending" || item.edit?.status === "pending") pending += 1;
+          else if (item.status === "rejected" || item.edit?.status === "rejected") rejected += 1;
+        }
+        setMineSummary({ pending, rejected });
+      })
+      .catch(() => {
+        /* 仅用于红点提示，加载失败时静默降级为 0 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [auth]);
+  return mineSummary;
+}
+
+function BlogListEmptyState({ hasFilter, onReset }: { hasFilter: boolean; onReset: () => void }) {
+  return (
+    <div className="oc-surface-card rounded-xl border-dashed p-10 text-center">
+      <SquarePen size={28} className="mx-auto text-faint" aria-hidden />
+      <p className="mt-3 text-body font-medium text-fg">
+        {hasFilter ? "没有找到匹配的经验" : "还没有人分享经验"}
+      </p>
+      <p className="mt-1 text-meta text-faint">
+        {hasFilter
+          ? "尝试更换关键词或切换分类查看全部经验。"
+          : "把你用得顺手的做法写下来，帮到下一个人。"}
+      </p>
+      {hasFilter && (
+        <div className="mt-4">
+          <Button variant="secondary" size="sm" shape="pill" onClick={onReset}>
+            清空筛选
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function BlogList({
   auth,
   onOpen,
@@ -240,7 +295,7 @@ function BlogList({
   const [loading, setLoading] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [mineSummary, setMineSummary] = useState<{ pending: number; rejected: number }>({ pending: 0, rejected: 0 });
+  const mineSummary = useMyBlogSummary(auth);
 
   const load = useCallback(
     async (cursor: string | null) => {
@@ -278,32 +333,6 @@ function BlogList({
     }, 300);
     return () => window.clearTimeout(timer);
   }, [query]);
-
-  useEffect(() => {
-    if (!auth) {
-      setMineSummary({ pending: 0, rejected: 0 });
-      return;
-    }
-    let cancelled = false;
-    api
-      .listMyCommunityTutorials(auth, null)
-      .then((page) => {
-        if (cancelled) return;
-        const rows = Array.isArray(page?.tutorials) ? page.tutorials : [];
-        let pending = 0;
-        let rejected = 0;
-        for (const item of rows) {
-          if (item.kind === "snapshot") continue;
-          if (item.status === "pending" || item.edit?.status === "pending") pending += 1;
-          else if (item.status === "rejected" || item.edit?.status === "rejected") rejected += 1;
-        }
-        setMineSummary({ pending, rejected });
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [auth]);
 
   const featureFirst = !filters.query && !filters.category && items.length >= 3;
   const shownTotal = total ?? items.length;
@@ -387,13 +416,13 @@ function BlogList({
       ) : loading && items.length === 0 ? (
         <ListSkeleton variant="card" rows={3} />
       ) : items.length === 0 && loadedOnce ? (
-        <div className="oc-surface-card rounded-xl border-dashed p-10 text-center">
-          <SquarePen size={28} className="mx-auto text-faint" aria-hidden />
-          <p className="mt-3 text-body font-medium text-fg">
-            {filters.query || filters.category ? "没有找到匹配的经验" : "还没有人分享经验"}
-          </p>
-          <p className="mt-1 text-meta text-faint">把你用得顺手的做法写下来，帮到下一个人。</p>
-        </div>
+        <BlogListEmptyState
+          hasFilter={Boolean(filters.query || filters.category)}
+          onReset={() => {
+            setQuery("");
+            setFilters({ query: "", category: "" });
+          }}
+        />
       ) : (
         <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3 md:gap-4">
           {items.map((item, index) => (
@@ -435,6 +464,44 @@ export function blogShareUrl(id: string): string {
   return `${window.location.origin}${tutorialHref(window.location, null, null, id, { tab: "blog" })}`;
 }
 
+function BlogMoreSection({
+  more,
+  onOpen,
+}: {
+  more: CommunityTutorialSummary[];
+  onOpen: (id: string) => void;
+}) {
+  if (more.length === 0) return null;
+  return (
+    <section>
+      <h2 className="mb-3 mt-8 text-section font-semibold text-fg">更多经验</h2>
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        {more.map((entry) => {
+          const entryViews = blogViewCount(entry as CommunityTutorialSummary & { viewCount?: number | null });
+          return (
+            <button
+              key={entry.id}
+              type="button"
+              onClick={() => onOpen(entry.id)}
+              className="oc-surface-card oc-surface-card-hover flex items-center gap-3 rounded-xl p-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <BlogCover item={entry} showChip={false} className="!aspect-auto h-14 w-21 shrink-0 rounded-md [&_svg]:size-5" />
+              <div className="min-w-0">
+                <b className="line-clamp-2 block text-section font-medium leading-snug text-fg">{entry.title}</b>
+                <div className="oc-meta mt-1 flex flex-wrap items-center gap-y-0.5 text-meta text-faint">
+                  <span className="whitespace-nowrap">{entry.authorName}</span>
+                  <span className="whitespace-nowrap">{entry.readMinutes ?? 1} 分钟</span>
+                  {entryViews !== null && <span className="whitespace-nowrap">{entryViews} 次阅读</span>}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function BlogDetail({
   id,
   onBack,
@@ -451,8 +518,10 @@ function BlogDetail({
   const [item, setItem] = useState<CommunityTutorialDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [more, setMore] = useState<CommunityTutorialSummary[]>([]);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
+    void reloadTick;
     let cancelled = false;
     setItem(null);
     setError(null);
@@ -474,7 +543,7 @@ function BlogDetail({
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, reloadTick]);
 
   const copyLink = () => {
     void navigator.clipboard
@@ -495,7 +564,16 @@ function BlogDetail({
         <ArrowLeft size={15} aria-hidden /> 经验分享
       </button>
       {error ? (
-        <Alert tone="danger">{error}</Alert>
+        <Alert
+          tone="danger"
+          action={
+            <Button variant="secondary" size="sm" onClick={() => setReloadTick((n) => n + 1)}>
+              重试
+            </Button>
+          }
+        >
+          {error}
+        </Alert>
       ) : !item ? (
         <ListSkeleton rows={4} />
       ) : (
@@ -525,34 +603,7 @@ function BlogDetail({
           </div>
           <BlogProse markdown={item.bodyMarkdown} source={PUBLIC_SOURCE} />
           <BlogArticleFooter onCopyLink={copyLink} onWrite={onWrite} />
-          {more.length > 0 && (
-            <section>
-              <h2 className="mb-3 mt-8 text-section font-semibold text-fg">更多经验</h2>
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                {more.map((entry) => {
-                  const entryViews = blogViewCount(entry as CommunityTutorialSummary & { viewCount?: number | null });
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      onClick={() => onOpen(entry.id)}
-                      className="oc-surface-card oc-surface-card-hover flex items-center gap-3 rounded-xl p-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <BlogCover item={entry} showChip={false} className="!aspect-auto h-14 w-21 shrink-0 rounded-md [&_svg]:size-5" />
-                      <div className="min-w-0">
-                        <b className="line-clamp-2 block text-section font-medium leading-snug text-fg">{entry.title}</b>
-                        <div className="oc-meta mt-1 flex flex-wrap items-center gap-y-0.5 text-meta text-faint">
-                          <span className="whitespace-nowrap">{entry.authorName}</span>
-                          <span className="whitespace-nowrap">{entry.readMinutes ?? 1} 分钟</span>
-                          {entryViews !== null && <span className="whitespace-nowrap">{entryViews} 次阅读</span>}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+          <BlogMoreSection more={more} onOpen={onOpen} />
         </>
       )}
     </article>

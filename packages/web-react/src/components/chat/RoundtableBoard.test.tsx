@@ -266,7 +266,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(screen.getByTestId("roundtable-header-bar")).toBeInTheDocument();
     expect(screen.getByTestId("roundtable-stage-badge")).toHaveTextContent("交锋辩论");
     expect(screen.getByTestId("roundtable-cycle-round-badge")).toHaveTextContent("周期 1 · 第 2/9 轮");
-    expect(screen.getByTestId("roundtable-cost-badge")).toHaveTextContent("$0.091");
+    expect(screen.getByTestId("roundtable-cost-badge")).toHaveTextContent("约 62 积分");
     expect(screen.getByTestId("roundtable-judge-hint")).toHaveTextContent("聚焦评估跨区双活的延迟预算与首期交付周期");
 
     // Seat strip
@@ -1030,7 +1030,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     const card = screen.getByTestId("swarm-inline-card");
     expect(card).toHaveTextContent("架构视角");
     expect(card).toHaveTextContent("主席");
-    expect(card).toHaveTextContent("Carbon 裁判");
+    expect(card).toHaveTextContent("圆桌主持人");
     expect(within(card).queryByText("carbon-judge")).toBeNull();
   });
 
@@ -1834,7 +1834,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     );
 
     const archived = screen.getByTestId("roundtable-feed-archived");
-    expect(archived).toHaveTextContent("本场圆桌已完成，共 7 条讨论记录已归档（快照未内嵌全文）");
+    expect(archived).toHaveTextContent("本场圆桌已完成，共 7 条讨论记录已归档（完整记录见下方纪要文件）");
     expect(screen.queryByText(/圆桌席位正在独立思考/)).toBeNull();
     expect(screen.queryByText(/第 1 轮采用独立盲投/)).toBeNull();
     expect(screen.getByTestId("roundtable-archive-transcript-path")).toHaveTextContent(

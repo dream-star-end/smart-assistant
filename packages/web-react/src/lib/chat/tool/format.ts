@@ -638,28 +638,16 @@ export function formatValue(v: unknown): string {
   if (typeof v === "string") return v;
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   if (Array.isArray(v)) {
-    if (v.length === 0) return "[]";
+    if (v.length === 0) return "空列表";
     if (v.length <= 3 && v.every((x) => x == null || typeof x !== "object")) {
-      try {
-        return JSON.stringify(v);
-      } catch {
-        return `Array(${v.length})`;
-      }
+      return v.map((x) => (x == null ? "—" : String(x))).join("、");
     }
-    return `Array(${v.length})`;
+    return `共 ${v.length} 项`;
   }
   if (typeof v === "object") {
     const keys = Object.keys(v as object);
-    if (keys.length === 0) return "{}";
-    if (keys.length <= 3 && keys.every((k) => (v as Record<string, unknown>)[k] == null || typeof (v as Record<string, unknown>)[k] !== "object")) {
-      try {
-        return JSON.stringify(v);
-      } catch {
-        return `{${keys.length} 字段}`;
-      }
-    }
-    const head = keys.slice(0, 3).join(", ");
-    return keys.length > 3 ? `{${head}, …+${keys.length - 3}}` : `{${head}}`;
+    if (keys.length === 0) return "空对象";
+    return `共 ${keys.length} 个字段`;
   }
   return String(v);
 }

@@ -596,43 +596,16 @@ export function DesktopDevicesSection({
               <h3 className="text-section font-semibold text-fg">已绑定电脑</h3>
               <span className="text-caption text-muted">{devices.length} 台已绑定 · {killSwitch ? 0 : available} 台可用</span>
             </div>
-            <div className="flex items-center gap-2 max-sm:[&_button]:min-h-11">
-              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>
-                <RefreshCw size={14} className={cn("mr-1.5", loading && "animate-spin")} aria-hidden="true" />
-                刷新
-              </Button>
-              {needsEnableThisMachine ? (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    data-testid="desktop-enable-this-machine-btn"
-                    disabled={killSwitch || !localModeAvailable || full}
-                    onClick={enableThisMachine}
-                  >
-                    启用这台电脑
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    aria-expanded={showGuide}
-                    aria-controls="devices-add-guide"
-                    disabled={killSwitch || !localModeAvailable || full}
-                    onClick={() => setAdding(!adding)}
-                  >
-                    添加其他电脑
-                  </Button>
-                </>
-              ) : (
-                <Button type="button" size="sm" variant="primary" aria-expanded={showGuide}
-                  aria-controls="devices-add-guide" disabled={killSwitch || !localModeAvailable || full}
-                  onClick={() => setAdding(!adding)}>
-                  <Plus size={15} className="mr-1" aria-hidden="true" />添加电脑
-                </Button>
-              )}
-            </div>
+            <DesktopDevicesHeaderActions
+              busy={busy}
+              loading={loading}
+              needsEnableThisMachine={needsEnableThisMachine}
+              showGuide={showGuide}
+              addDisabled={killSwitch || !localModeAvailable || full}
+              onRefresh={() => void refresh()}
+              onEnableThisMachine={enableThisMachine}
+              onToggleAdding={() => setAdding(!adding)}
+            />
           </div>
           {killSwitch && (
             <Alert tone="warning" data-testid="desktop-killswitch-alert">
@@ -669,82 +642,24 @@ export function DesktopDevicesSection({
             </div>
           ) : (
             <ul className="divide-y divide-border border-t border-border" aria-label="我的电脑列表">
-              {devices.map(device => {
-                const paused = device.routing_mode === "cloud";
-                const ready = !paused && device.online && !killSwitch;
-                const isThisMachine =
-                  env.isDesktopApp &&
-                  Boolean(nativeLocal?.device_id) &&
-                  device.id === nativeLocal?.device_id;
-                return (
-                  <li key={device.id} data-testid={"desktop-device-" + device.id}
-                    className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2 py-4 last:pb-0">
-                    <div className="flex min-w-0 items-start gap-3">
-                      <span className="oc-icon-badge size-9 shrink-0 rounded-xl" aria-hidden="true">
-                        <Laptop size={18} strokeWidth={1.75} />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="break-all text-body font-semibold text-fg">{device.public_name || "未命名电脑"}</span>
-                          {isThisMachine && <Badge tone="accent" size="sm">本机</Badge>}
-                          <Badge tone={ready ? "success" : "neutral"} size="sm" data-testid={"desktop-device-status-" + device.id}>
-                            <StatusDot tone={ready ? "success" : "neutral"} />
-                            {paused ? "已暂停" : device.local_only ? "仅本机可用" : device.online ? "在线" : "离线"}
-                          </Badge>
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted">
-                          <span>{formatPlatformLabel(device.platform)}</span>
-                          <span>最后活跃：{device.last_seen_at ? <TimeAgo value={device.last_seen_at} /> : "暂无记录"}</span>
-                          <details className="group inline-block">
-                            <summary className="inline-flex cursor-pointer list-none items-center gap-0.5 text-caption text-faint hover:text-muted [&::-webkit-details-marker]:hidden">
-                              <span>诊断信息</span>
-                              <ChevronRight size={11} aria-hidden="true" className="group-open:rotate-90" />
-                            </summary>
-                            <span className="ml-2 inline-flex align-middle">
-                              <CopyChip value={deviceDiagnostics(device)} label="复制诊断信息" mono={false} />
-                            </span>
-                          </details>
-                        </div>
-                        {!device.online && (
-                          <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-muted">
-                            {device.local_only ? (
-                              <span>请在「{device.public_name || "目标电脑"}」的桌面版「设置 → 我的电脑」中开启「允许同账号跨设备访问」。</span>
-                            ) : isThisMachine && paused ? (
-                              <span>{integrated ? "在上方点击「启用这台电脑」重新连接。" : "点击「启用」重新连接。"}</span>
-                            ) : (
-                              <span>在这台电脑上打开{BRAND.name}桌面版即可重新连接。</span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <div className="ml-auto flex flex-wrap items-center justify-end gap-1 max-sm:[&_button]:min-h-11">
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void manage(device, "rename")}>重命名</Button>
-                      {env.isDesktopApp && !(integrated && isThisMachine) && !device.local_only && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={
-                            busy ||
-                            (paused && ((!device.online && !isThisMachine) || killSwitch || !localModeAvailable))
-                          }
-                          onClick={() => void manage(device, "toggle")}
-                        >
-                          {paused ? "启用" : "暂停"}
-                        </Button>
-                      )}
-                      <Button size="sm" variant="ghost" disabled={busy} className="gap-1.5 text-muted hover:bg-danger-soft/40 hover:text-danger"
-                        onClick={() => void manage(device, "revoke")}>
-                        <Unlink size={13} aria-hidden="true" />移除
-                      </Button>
-                    </div>
-                  </li>
-                );
-              })}
+              {devices.map((device) => (
+                <DesktopDeviceRow
+                  key={device.id}
+                  device={device}
+                  isDesktopApp={env.isDesktopApp}
+                  integrated={integrated}
+                  nativeDeviceId={nativeLocal?.device_id}
+                  killSwitch={killSwitch}
+                  localModeAvailable={localModeAvailable}
+                  busy={busy}
+                  onManage={(action) => void manage(device, action)}
+                />
+              ))}
             </ul>
           )}
           <p className="border-t border-border pt-3 text-caption leading-relaxed text-muted">
             新对话可在「＋ → 运行位置」中选择云端或在线的电脑。电脑离线时，消息不会自动转到云端。
+            {!env.isDesktopApp && "网页端支持重命名与移除绑定；如需临时暂停或重新启用某台电脑，请在该电脑的桌面版「设置 → 我的电脑」中操作。"}
           </p>
         </div>
       )}
@@ -759,5 +674,242 @@ export function DesktopDevicesSection({
       {confirmEl}
       {promptEl}
     </section>
+  );
+}
+
+function DesktopDevicesHeaderActions({
+  busy,
+  loading,
+  needsEnableThisMachine,
+  showGuide,
+  addDisabled,
+  onRefresh,
+  onEnableThisMachine,
+  onToggleAdding,
+}: {
+  busy: boolean;
+  loading: boolean;
+  needsEnableThisMachine: boolean;
+  showGuide: boolean;
+  addDisabled: boolean;
+  onRefresh: () => void;
+  onEnableThisMachine: () => void;
+  onToggleAdding: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2 max-sm:[&_button]:min-h-11">
+      <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onRefresh}>
+        <RefreshCw size={14} className={cn("mr-1.5", loading && "animate-spin")} aria-hidden="true" />
+        刷新
+      </Button>
+      {needsEnableThisMachine ? (
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            data-testid="desktop-enable-this-machine-btn"
+            disabled={addDisabled}
+            onClick={onEnableThisMachine}
+          >
+            启用这台电脑
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-expanded={showGuide}
+            aria-controls="devices-add-guide"
+            disabled={addDisabled}
+            onClick={onToggleAdding}
+          >
+            添加其他电脑
+          </Button>
+        </>
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          variant="primary"
+          aria-expanded={showGuide}
+          aria-controls="devices-add-guide"
+          disabled={addDisabled}
+          onClick={onToggleAdding}
+        >
+          <Plus size={15} className="mr-1" aria-hidden="true" />
+          添加电脑
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function DesktopDeviceOfflineHint({
+  device,
+  isThisMachine,
+  paused,
+  integrated,
+}: {
+  device: DesktopDeviceSummary;
+  isThisMachine: boolean;
+  paused: boolean;
+  integrated: boolean;
+}) {
+  if (device.online) return null;
+  let text: string;
+  if (device.local_only) {
+    text = `请在「${device.public_name || "目标电脑"}」的桌面版「设置 → 我的电脑」中开启「允许同账号跨设备访问」。`;
+  } else if (isThisMachine && paused) {
+    text = integrated ? "在上方点击「启用这台电脑」重新连接。" : "点击「启用」重新连接。";
+  } else {
+    text = `在这台电脑上打开${BRAND.name}桌面版即可重新连接。`;
+  }
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-muted">
+      <span>{text}</span>
+    </div>
+  );
+}
+
+function DesktopDeviceRowActions({
+  device,
+  isDesktopApp,
+  integrated,
+  isThisMachine,
+  paused,
+  killSwitch,
+  localModeAvailable,
+  busy,
+  onManage,
+}: {
+  device: DesktopDeviceSummary;
+  isDesktopApp: boolean;
+  integrated: boolean;
+  isThisMachine: boolean;
+  paused: boolean;
+  killSwitch: boolean;
+  localModeAvailable: boolean;
+  busy: boolean;
+  onManage: (action: "rename" | "revoke" | "toggle") => void;
+}) {
+  const showToggle = isDesktopApp && !(integrated && isThisMachine) && !device.local_only;
+  const toggleDisabled =
+    busy || (paused && ((!device.online && !isThisMachine) || killSwitch || !localModeAvailable));
+  return (
+    <div className="ml-auto flex flex-wrap items-center justify-end gap-1 max-sm:[&_button]:min-h-11">
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => onManage("rename")}>
+        重命名
+      </Button>
+      {showToggle && (
+        <Button size="sm" variant="secondary" disabled={toggleDisabled} onClick={() => onManage("toggle")}>
+          {paused ? "启用" : "暂停"}
+        </Button>
+      )}
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        className="gap-1.5 text-muted hover:bg-danger-soft/40 hover:text-danger"
+        onClick={() => onManage("revoke")}
+      >
+        <Unlink size={13} aria-hidden="true" />
+        移除
+      </Button>
+    </div>
+  );
+}
+
+function DesktopDeviceRow({
+  device,
+  isDesktopApp,
+  integrated,
+  nativeDeviceId,
+  killSwitch,
+  localModeAvailable,
+  busy,
+  onManage,
+}: {
+  device: DesktopDeviceSummary;
+  isDesktopApp: boolean;
+  integrated: boolean;
+  nativeDeviceId?: string | null;
+  killSwitch: boolean;
+  localModeAvailable: boolean;
+  busy: boolean;
+  onManage: (action: "rename" | "revoke" | "toggle") => void;
+}) {
+  const paused = device.routing_mode === "cloud";
+  const ready = !paused && device.online && !killSwitch;
+  const isThisMachine = isDesktopApp && Boolean(nativeDeviceId) && device.id === nativeDeviceId;
+  const statusLabel = paused
+    ? "已暂停"
+    : device.local_only
+      ? "仅本机可用"
+      : device.online
+        ? "在线"
+        : "离线";
+  return (
+    <li
+      data-testid={"desktop-device-" + device.id}
+      className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2 py-4 last:pb-0"
+    >
+      <div className="flex min-w-0 items-start gap-3">
+        <span className="oc-icon-badge size-9 shrink-0 rounded-xl" aria-hidden="true">
+          <Laptop size={18} strokeWidth={1.75} />
+        </span>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="break-all text-body font-semibold text-fg">
+              {device.public_name || "未命名电脑"}
+            </span>
+            {isThisMachine && (
+              <Badge tone="accent" size="sm">
+                本机
+              </Badge>
+            )}
+            <Badge
+              tone={ready ? "success" : "neutral"}
+              size="sm"
+              data-testid={"desktop-device-status-" + device.id}
+            >
+              <StatusDot tone={ready ? "success" : "neutral"} />
+              {statusLabel}
+            </Badge>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted">
+            <span>{formatPlatformLabel(device.platform)}</span>
+            <span>
+              最后活跃：{device.last_seen_at ? <TimeAgo value={device.last_seen_at} /> : "暂无记录"}
+            </span>
+            <details className="group inline-block">
+              <summary className="inline-flex cursor-pointer list-none items-center gap-0.5 text-caption text-faint hover:text-muted [&::-webkit-details-marker]:hidden">
+                <span>诊断信息</span>
+                <ChevronRight size={11} aria-hidden="true" className="group-open:rotate-90" />
+              </summary>
+              <span className="ml-2 inline-flex align-middle">
+                <CopyChip value={deviceDiagnostics(device)} label="复制诊断信息" mono={false} />
+              </span>
+            </details>
+          </div>
+          <DesktopDeviceOfflineHint
+            device={device}
+            isThisMachine={isThisMachine}
+            paused={paused}
+            integrated={integrated}
+          />
+        </div>
+      </div>
+      <DesktopDeviceRowActions
+        device={device}
+        isDesktopApp={isDesktopApp}
+        integrated={integrated}
+        isThisMachine={isThisMachine}
+        paused={paused}
+        killSwitch={killSwitch}
+        localModeAvailable={localModeAvailable}
+        busy={busy}
+        onManage={onManage}
+      />
+    </li>
   );
 }

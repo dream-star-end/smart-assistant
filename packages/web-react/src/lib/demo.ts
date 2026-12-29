@@ -1,6 +1,6 @@
 import type { Message, PublicModel, Session, User } from "./types";
 
-export const DEMO_USER: User = { id: "demo", displayName: "rqmn", roles: ["user"] };
+export const DEMO_USER: User = { id: "demo", displayName: "演示用户", roles: ["user"] };
 
 /**
  * 离线预览用的模型列表（?demo=1）。真实工作区一律由 GET /api/public/models 驱动

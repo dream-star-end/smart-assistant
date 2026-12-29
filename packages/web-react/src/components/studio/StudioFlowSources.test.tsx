@@ -518,7 +518,7 @@ describe('StudioFlowSources', () => {
     fireEvent.change(input, {
       target: { files: [sizedFile('huge.png', 'image/png', FLOW_SOURCE_MAX_BYTES + 1)] },
     })
-    expect(screen.getByRole('alert')).toHaveTextContent('图片不能超过 10 MiB')
+    expect(screen.getByRole('alert')).toHaveTextContent('图片不能超过 10 MB')
     expect(onBusyChange).not.toHaveBeenCalled()
     expect(fetchSpy.mock.calls.some(([u]) => u === '/api/studio/projects/p1/uploads')).toBe(false)
 

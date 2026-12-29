@@ -87,6 +87,37 @@ function sanitizeTurnErrorCopy(text: string | undefined, isBoxCapacityHeld: bool
   return text.replace(/在\s*Box\s*上的?/gi, "").replace(/\bBox\b/gi, "服务端");
 }
 
+function BoxCapacityWaitingStatus({
+  secondsLeft,
+  onContinueNow,
+}: {
+  secondsLeft: number;
+  onContinueNow: () => void;
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="box-capacity-waiting-status"
+      className="flex flex-wrap items-center gap-2.5 py-1.5 text-body text-muted"
+    >
+      <span className="oc-dots" aria-hidden>
+        <span />
+        <span />
+        <span />
+      </span>
+      <span className="min-w-0 break-words">上一步仍在收尾，约 {secondsLeft} 秒后自动继续…</span>
+      <button
+        type="button"
+        onClick={onContinueNow}
+        className="oc-btn-tactile inline-flex items-center rounded-md text-caption font-medium text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-2"
+      >
+        立即继续
+      </button>
+    </div>
+  );
+}
+
 export function TurnErrorNotice(p: TurnErrorNoticeProps) {
   const userError = resolveUserError(p.userError, p.code);
   const details = typeof p.details === "string" ? p.details : p.details ? errorTechnicalDetails(p.details) : undefined;
@@ -124,19 +155,14 @@ export function TurnErrorNotice(p: TurnErrorNoticeProps) {
   // 短暂自动等待期不弹中断告警卡，改为静默轻等待；仅自动继续仍未恢复或已过自动重试时才展示温和提示。
   if (canAutoWait && secondsLeft > 0) {
     return (
-      <div
-        role="status"
-        aria-live="polite"
-        data-testid="box-capacity-waiting-status"
-        className="flex items-center gap-2.5 py-1.5 text-body text-muted"
-      >
-        <span className="oc-dots" aria-hidden>
-          <span />
-          <span />
-          <span />
-        </span>
-        <span className="min-w-0 break-words">上一步仍在收尾，马上自动继续…</span>
-      </div>
+      <BoxCapacityWaitingStatus
+        secondsLeft={secondsLeft}
+        onContinueNow={() => {
+          autoContinuedBoxHoldKeys.add(holdKey);
+          setSecondsLeft(0);
+          retryOnClickRef.current?.();
+        }}
+      />
     );
   }
 

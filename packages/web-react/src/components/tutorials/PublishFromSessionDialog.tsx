@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { formatBytes } from "../../lib/chat/download";
 import type { ChatMessage } from "../../lib/chat/model";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { api, apiErrorMessage } from "../../lib/api";
 import {
   TUTORIAL_STRIPPED_ROLE_LABELS,
@@ -30,6 +31,61 @@ const CATEGORY_OPTIONS = [
   { value: "general", label: "通用" },
 ];
 
+function PublishSessionAssetsSection({
+  assets,
+  selected,
+  assetError,
+  onToggleAsset,
+}: {
+  assets: ProjectAsset[];
+  selected: Record<string, boolean>;
+  assetError: string | null;
+  onToggleAsset: (asset: ProjectAsset, checked: boolean) => void;
+}) {
+  return (
+    <section>
+      <h3 className="text-section font-semibold text-fg">会话成果</h3>
+      <p className="mt-1 text-meta text-muted">
+        仅列出当前会话生成的产出文件，默认全不勾选。当前支持文本、HTML 与会自动剥离元数据的 PNG/WebP；单件 8MB、合计 32MB。
+      </p>
+      {assetError && (
+        <Alert tone="warning" className="mt-3">
+          {assetError}
+        </Alert>
+      )}
+      {assets.length === 0 ? (
+        <p className="mt-3 text-meta text-faint">当前会话没有可勾选的成果。</p>
+      ) : (
+        <ul className="mt-3 grid gap-2">
+          {assets.map((asset) => {
+            const mime = inferTutorialArtifactMime(asset);
+            return (
+              <li key={asset.id}>
+                <label className="flex items-start gap-3 rounded-xl border border-border bg-surface px-3 py-3">
+                  <input
+                    type="checkbox"
+                    checked={!!selected[asset.id]}
+                    onChange={(event) => onToggleAsset(asset, event.target.checked)}
+                    aria-label={`勾选成果 ${asset.name}`}
+                  />
+                  <span className="min-w-0">
+                    <span className="block truncate text-body font-medium text-fg" title={asset.name}>
+                      {asset.name}
+                    </span>
+                    <span className="mt-0.5 block text-caption text-faint">
+                      {mime || "未知类型"} · {formatBytes(asset.sizeBytes ?? 0)}
+                    </span>
+                  </span>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function PublishFromSessionDialog({
   open,
   onOpenChange,
@@ -49,6 +105,7 @@ export function PublishFromSessionDialog({
   messages: ChatMessage[];
   onSubmitted: (leakReport?: TutorialLeakReport | null) => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   const publicMessages = useMemo(() => publicSnapshotMessages(messages), [messages]);
   const [title, setTitle] = useState(sessionTitle.trim() || "");
   const [summary, setSummary] = useState("");
@@ -239,9 +296,15 @@ export function PublishFromSessionDialog({
           <ul className="mt-2 grid gap-1.5 text-meta text-muted">
             {TUTORIAL_STRIPPED_ROLES.map((role) => (
               <li key={role}>
-                <code className="text-fg">{role}</code>
-                {" — "}
-                {TUTORIAL_STRIPPED_ROLE_LABELS[role]}
+                {developerMode ? (
+                  <>
+                    <code className="text-fg">{role}</code>
+                    {" — "}
+                    {TUTORIAL_STRIPPED_ROLE_LABELS[role]}
+                  </>
+                ) : (
+                  TUTORIAL_STRIPPED_ROLE_LABELS[role]
+                )}
               </li>
             ))}
           </ul>
@@ -267,44 +330,12 @@ export function PublishFromSessionDialog({
           </div>
         </section>
 
-        <section>
-          <h3 className="text-section font-semibold text-fg">会话成果</h3>
-          <p className="mt-1 text-meta text-muted">
-            仅列出当前会话的 output 成果，默认全不勾选。当前支持文本、HTML 与会自动剥离元数据的 PNG/WebP；单件 8MB、合计 32MB。
-          </p>
-          {assetError && (
-            <Alert tone="warning" className="mt-3">
-              {assetError}
-            </Alert>
-          )}
-          {assets.length === 0 ? (
-            <p className="mt-3 text-meta text-faint">当前会话没有可勾选的成果。</p>
-          ) : (
-            <ul className="mt-3 grid gap-2">
-              {assets.map((asset) => {
-                const mime = inferTutorialArtifactMime(asset);
-                return (
-                  <li key={asset.id}>
-                    <label className="flex items-start gap-3 rounded-xl border border-border bg-surface px-3 py-3">
-                      <input
-                        type="checkbox"
-                        checked={!!selected[asset.id]}
-                        onChange={(event) => toggleAsset(asset, event.target.checked)}
-                        aria-label={`勾选成果 ${asset.name}`}
-                      />
-                      <span className="min-w-0">
-                        <span className="block truncate text-body font-medium text-fg">{asset.name}</span>
-                        <span className="mt-0.5 block text-caption text-faint">
-                          {mime || "未知类型"} · {formatBytes(asset.sizeBytes ?? 0)}
-                        </span>
-                      </span>
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+        <PublishSessionAssetsSection
+          assets={assets}
+          selected={selected}
+          assetError={assetError}
+          onToggleAsset={toggleAsset}
+        />
       </div>
     </Modal>
   );

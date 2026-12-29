@@ -449,7 +449,7 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
         <SwarmBoardDrawer open onOpenChange={vi.fn()} snapshot={snap} />
       </div>,
     );
-    expect(screen.getByText("1 独立 worktree")).toBeTruthy();
+    expect(screen.getByText("1 个独立工作副本")).toBeTruthy();
     expect(screen.queryByTestId("swarm-worktree-notice")).toBeNull();
     expect(screen.getAllByText("worktree").length).toBeGreaterThanOrEqual(2);
   });
@@ -1285,7 +1285,7 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
         <SwarmInlineCard snapshot={completedDirty} cardId="m-945" blockId="b-945" onOpenBoard={vi.fn()} />
       </div>,
     );
-    expect(screen.getByTestId("swarm-dirty-worktree-notice").textContent).toContain("1 未合入 worktree");
+    expect(screen.getByTestId("swarm-dirty-worktree-notice").textContent).toContain("1 项改动待合并");
 
     // 5. Interrupted state renders amber bg-warning + "已中断（停于：编辑 parser.ts）", never bg-success "待命"
     const interruptedSnap = makeSnapshot({ phase: "interrupted" });

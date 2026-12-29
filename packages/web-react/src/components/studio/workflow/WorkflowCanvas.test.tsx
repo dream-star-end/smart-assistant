@@ -1044,7 +1044,7 @@ describe("WorkflowCanvas", () => {
     const sfxModeSelect = screen.getByLabelText("音效模式") as HTMLSelectElement;
     const sfxOption = Array.from(sfxModeSelect.options).find((o) => o.value === "sfx");
     expect(sfxOption?.disabled).toBe(true);
-    expect(sfxOption?.textContent).toContain("ElevenLabs Key");
+    expect(sfxOption?.textContent).toContain("暂未开通");
 
     fireEvent.change(screen.getByLabelText("环境音预设"), { target: { value: "sea" } });
     expect(onPatchGraph).toHaveBeenCalledWith(
@@ -1062,10 +1062,10 @@ describe("WorkflowCanvas", () => {
     fireEvent.click(sfxCard.querySelector<HTMLButtonElement>('button[title="仅运行此节点"]')!);
     expect(onRunNodes).toHaveBeenCalledWith("single", ["n-sfx"]);
 
-    // 3. proc_upscale displays local FFmpeg engine label and patches lowercase "4k"
+    // 3. proc_upscale displays local enhancement engine label and patches lowercase "4k"
     onPatchGraph.mockClear();
     const upCard = document.querySelector('[data-node-id="n-up"]')!;
-    expect(upCard).toHaveTextContent("本地 FFmpeg 增强 · 0 积分");
+    expect(upCard).toHaveTextContent("本地高清增强 · 0 积分");
     fireEvent.click(
       Array.from(upCard.querySelectorAll("button")).find((b) => b.textContent === "4K")!,
     );
@@ -1263,14 +1263,14 @@ describe("WorkflowCanvas", () => {
 
     const idleCard = document.querySelector('[data-node-id="n-up-idle"]')!;
     expect(idleCard).toHaveTextContent("Google Flow AI 超分");
-    expect(idleCard).toHaveTextContent("非 Flow 素材自动兜底本地 FFmpeg");
+    expect(idleCard).toHaveTextContent("非 Flow 素材自动使用本地高清增强");
 
     const flowCard = document.querySelector('[data-node-id="n-up-flow"]')!;
     expect(flowCard).toHaveTextContent("Google Flow AI 超分");
-    expect(flowCard).not.toHaveTextContent("非 Flow 素材自动兜底本地 FFmpeg");
+    expect(flowCard).not.toHaveTextContent("非 Flow 素材自动使用本地高清增强");
 
     const fbCard = document.querySelector('[data-node-id="n-up-fb"]')!;
-    expect(fbCard).toHaveTextContent("本地 FFmpeg 增强 · 0 积分");
+    expect(fbCard).toHaveTextContent("本地高清增强 · 0 积分");
     expect(fbCard).toHaveTextContent("Flow 素材已过期，已改用本地增强。");
     expect(fbCard).not.toHaveTextContent("FLOW_UPSCALE_EXPIRED");
     expect(screen.queryByTitle("FLOW_UPSCALE_EXPIRED")).toBeNull();

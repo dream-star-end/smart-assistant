@@ -16,6 +16,74 @@ const QUICK_AMOUNTS = [
 
 const QUICK_MEMOS = ["测试补偿", "活动赠送", "异常退款"] as const;
 
+function buildCreditPreview(amount: string, cents: number | null) {
+  if (amount.trim() === "") {
+    return {
+      preview: "解析后：—",
+      previewTone: "text-faint",
+      previewCallout: "oc-callout",
+    };
+  }
+  if (cents == null) {
+    return {
+      preview: "解析后：无效金额（最多 2 位小数、非零）",
+      previewTone: "text-danger",
+      previewCallout: "oc-callout oc-callout-danger",
+    };
+  }
+  const sign = cents > 0 ? "+" : "";
+  return {
+    preview: `解析后：${sign}${fmtYuan(cents)}（等价 ${sign}${cents.toLocaleString("zh-CN")} 积分）`,
+    previewTone: "text-success",
+    previewCallout: cents > 0 ? "oc-callout oc-callout-success" : "oc-callout oc-callout-warning",
+  };
+}
+
+function BalanceSummaryBar({
+  currentNum,
+  projectedCents,
+  cents,
+}: {
+  currentNum: number;
+  projectedCents: number | null;
+  cents: number | null;
+}) {
+  return (
+    <div className="oc-surface-recessed flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5">
+      <div className="flex items-center gap-2 text-meta">
+        <span className="text-muted">当前余额</span>
+        <span className="font-mono font-semibold text-fg tabular-nums">
+          {fmtYuan(currentNum)}
+        </span>
+        <span className="text-caption tabular-nums text-faint">
+          （{Math.round(currentNum).toLocaleString("zh-CN")} 积分）
+        </span>
+      </div>
+      {projectedCents != null && (
+        <div className="flex items-center gap-1.5 text-meta">
+          <ArrowRight size={14} className="text-faint" aria-hidden="true" />
+          <span className="text-muted">预计新余额</span>
+          <span
+            className={cn(
+              "font-mono font-semibold tabular-nums",
+              projectedCents < 0
+                ? "text-danger"
+                : cents != null && cents > 0
+                  ? "text-success"
+                  : "text-warning",
+            )}
+          >
+            {fmtYuan(projectedCents)}
+          </span>
+          <span className="text-caption tabular-nums text-faint">
+            （{Math.round(projectedCents).toLocaleString("zh-CN")} 积分）
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * 调整用户余额 —— 当前/预计余额核对 + 两字段（¥ 金额 + 必填备注）+ 快捷金额/备注芯片。
  *
@@ -54,22 +122,7 @@ export function AdjustCreditsModal({
   const hasCurrent = Number.isFinite(currentNum);
   const projectedCents = hasCurrent && cents != null ? currentNum + cents : null;
 
-  const preview =
-    amount.trim() === ""
-      ? "解析后：—"
-      : cents == null
-        ? "解析后：无效金额（最多 2 位小数、非零）"
-        : `解析后：${cents > 0 ? "+" : ""}${fmtYuan(cents)}（${cents} 分）`;
-  const previewTone =
-    amount.trim() === "" ? "text-faint" : cents == null ? "text-danger" : "text-success";
-  const previewCallout =
-    amount.trim() === ""
-      ? "oc-callout"
-      : cents == null
-        ? "oc-callout oc-callout-danger"
-        : cents > 0
-          ? "oc-callout oc-callout-success"
-          : "oc-callout oc-callout-warning";
+  const { preview, previewTone, previewCallout } = buildCreditPreview(amount, cents);
 
   const canSubmit = cents != null && memo.trim().length > 0 && !submitting;
 
@@ -119,38 +172,17 @@ export function AdjustCreditsModal({
     >
       <div className="flex flex-col gap-4">
         {hasCurrent && (
-          <div className="oc-surface-recessed flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5">
-            <div className="flex items-center gap-2 text-meta">
-              <span className="text-muted">当前余额</span>
-              <span className="font-mono font-semibold text-fg tabular-nums">
-                {fmtYuan(currentNum)}
-              </span>
-            </div>
-            {projectedCents != null && (
-              <div className="flex items-center gap-1.5 text-meta">
-                <ArrowRight size={14} className="text-faint" aria-hidden="true" />
-                <span className="text-muted">预计新余额</span>
-                <span
-                  className={cn(
-                    "font-mono font-semibold tabular-nums",
-                    projectedCents < 0
-                      ? "text-danger"
-                      : cents != null && cents > 0
-                        ? "text-success"
-                        : "text-warning",
-                  )}
-                >
-                  {fmtYuan(projectedCents)}
-                </span>
-              </div>
-            )}
-          </div>
+          <BalanceSummaryBar
+            currentNum={currentNum}
+            projectedCents={projectedCents}
+            cents={cents}
+          />
         )}
 
         <div className="oc-surface-recessed flex flex-col gap-3 rounded-xl p-3.5">
           <div className="flex flex-col gap-1.5">
             <label className="text-meta font-medium text-fg" htmlFor="adj-amount">
-              金额（¥，支持两位小数；正数加、负数扣）
+              金额（¥ 元，1 元 = 100 积分；支持两位小数，正数加、负数扣）
             </label>
             <Input
               id="adj-amount"

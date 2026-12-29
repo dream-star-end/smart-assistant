@@ -3,6 +3,8 @@ import {
   BarChart3,
   Building2,
   CalendarClock,
+  ChevronDown,
+  ChevronRight,
   CreditCard,
   Crown,
   Globe,
@@ -22,7 +24,7 @@ import { api } from "../../lib/api";
 import { computeSeatTotal, ratioPct, seatsUsage } from "../../lib/orgBilling";
 import type { AuthSession, OrgSubscriptionInfo, OrgSummary } from "../../lib/types";
 import { cn, formatCredits } from "../../lib/utils";
-import { Alert, Badge, Button, Progress, Spinner } from "../ui";
+import { Alert, Badge, Button, CopyChip, Progress, Spinner } from "../ui";
 import { OrgTopupDialog } from "./OrgTopupDialog";
 import {
   type OrgSection,
@@ -85,6 +87,165 @@ export interface OverviewTabProps {
   personalCredits?: string | null;
 }
 
+function buildOverviewQuickActions(
+  isAdmin: boolean,
+  effectiveTeamsCount: number,
+  directoryOpen: boolean,
+): Array<{ id: OrgSection; title: string; desc: string; icon: ReactNode }> {
+  if (isAdmin) {
+    return [
+      {
+        id: "members",
+        title: "成员与邀请",
+        desc: "批量邀请、可分享链接与成员月度预算",
+        icon: <Users size={16} strokeWidth={1.75} />,
+      },
+      {
+        id: "teams",
+        title: "部门与团队",
+        desc: `${effectiveTeamsCount} 个团队架构、负责人与团队预算看板`,
+        icon: <Network size={16} strokeWidth={1.75} />,
+      },
+      {
+        id: "skills",
+        title: "共享能力",
+        desc: "面向全组织一键启用或管理共享技能",
+        icon: <Wand2 size={16} strokeWidth={1.75} />,
+      },
+      {
+        id: "reports",
+        title: "用量洞察",
+        desc: "按成员、团队与模型三维穿透分析与 CSV 导出",
+        icon: <BarChart3 size={16} strokeWidth={1.75} />,
+      },
+      {
+        id: "invoices",
+        title: "账单与发票",
+        desc: "充值订单、积分账本流水与合并申请企业发票",
+        icon: <CreditCard size={16} strokeWidth={1.75} />,
+      },
+      {
+        id: "settings",
+        title: "组织设置",
+        desc: "徽标资料、默认配额护栏、域名白名单与权限",
+        icon: <Settings size={16} strokeWidth={1.75} />,
+      },
+    ];
+  }
+  return [
+    {
+      id: "teams",
+      title: "团队与通讯录",
+      desc: directoryOpen ? "浏览组织部门架构与团队同事名录" : "查看我所在的部门与团队",
+      icon: <Network size={16} strokeWidth={1.75} />,
+    },
+    {
+      id: "skills",
+      title: "共享能力",
+      desc: "查看并在对话中直接使用组织已安装的共享技能",
+      icon: <Wand2 size={16} strokeWidth={1.75} />,
+    },
+    {
+      id: "settings",
+      title: "我的配额与设置",
+      desc: "查看组织安全策略、我的配额详情或自主退出组织",
+      icon: <Settings size={16} strokeWidth={1.75} />,
+    },
+  ];
+}
+
+function OverviewMyQuotaCard({
+  showSubtitle,
+  myBillingEnabled,
+  mySpent,
+  myBudget,
+  myBudgetPct,
+  myTeams,
+  joinedAt,
+}: {
+  showSubtitle: boolean;
+  myBillingEnabled: boolean;
+  mySpent: string;
+  myBudget: string | null;
+  myBudgetPct: number;
+  myTeams: NonNullable<OrgSummary["my_membership"]>["teams"];
+  joinedAt?: string | null;
+}) {
+  return (
+    <section
+      className="oc-surface-card flex flex-col justify-between rounded-2xl p-4 sm:p-5"
+      data-testid="org-my-quota-card"
+    >
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="oc-icon-badge oc-icon-badge-success size-8 rounded-lg" aria-hidden="true">
+              <UserCheck size={15} strokeWidth={1.75} />
+            </span>
+            {showSubtitle ? (
+              <div>
+                <h3 className="text-section font-semibold text-fg">我的本月组织配额</h3>
+                <p className="text-caption text-faint">
+                  优先展示你本人的组织结算状态、本月用量与所属团队
+                </p>
+              </div>
+            ) : (
+              <h3 className="text-section font-semibold text-fg">我的本月组织配额</h3>
+            )}
+          </div>
+          <Badge tone={myBillingEnabled ? "success" : "neutral"} size="sm">
+            {myBillingEnabled ? "组织结算已开启" : "个人账户结算"}
+          </Badge>
+        </div>
+
+        <div className="mt-3.5 flex flex-wrap items-baseline justify-between gap-2">
+          <div className="flex items-baseline gap-1.5 text-2xl font-semibold tracking-tight tabular-nums text-fg">
+            {formatCredits(mySpent)}
+            <span className="text-meta font-normal text-faint">
+              {myBudget ? `/ ${formatCredits(myBudget)} 积分` : "积分（本月已用 · 不限额）"}
+            </span>
+          </div>
+          {myBudget && (
+            <span className="font-mono text-caption font-medium tabular-nums text-muted">
+              {myBudgetPct.toFixed(0)}%
+            </span>
+          )}
+        </div>
+
+        {myBudget && (
+          <Progress value={myBudgetPct} className="mt-2.5" aria-label="本月我的组织配额消耗" />
+        )}
+      </div>
+
+      <div className="mt-4 border-t border-border/70 pt-3">
+        {myTeams.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-caption text-faint">所属团队：</span>
+            {myTeams.map((team) => {
+              const tm = getOrgAvatarColorMeta(team.color);
+              return (
+                <span
+                  key={team.id}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium"
+                  style={tm.badgeStyle}
+                >
+                  {team.name}
+                  {team.team_role === "lead" && <span className="opacity-80">· 负责人</span>}
+                </span>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-caption text-faint">
+            暂未分配具体部门团队。
+            {joinedAt ? ` 加入于 ${fmtDate(joinedAt)}。` : ""}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /**
  * 组织概览 Bento 仪表盘（兼容独立工作台 OrgWorkspaceView 与旧 OrgCenter 弹窗）：
  * - 组织铭牌、简介、@slug 与治理策略状态胶囊
@@ -119,6 +280,7 @@ export function OverviewTab({
   const [internalErr, setInternalErr] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [topupOpen, setTopupOpen] = useState(false);
+  const [memberPoolsOpen, setMemberPoolsOpen] = useState(false);
 
   useEffect(() => {
     if (controlled) return;
@@ -208,70 +370,7 @@ export function OverviewTab({
   const walletBig = parseBigIntSafe(org.credits);
   const isLowWallet = lowThresholdBig > 0n && walletBig < lowThresholdBig;
 
-  const quickActions: Array<{
-    id: OrgSection;
-    title: string;
-    desc: string;
-    icon: ReactNode;
-  }> = isAdmin
-    ? [
-        {
-          id: "members",
-          title: "成员与邀请",
-          desc: "批量邀请、可分享链接与成员月度预算",
-          icon: <Users size={16} strokeWidth={1.75} />,
-        },
-        {
-          id: "teams",
-          title: "部门与团队",
-          desc: `${effectiveTeamsCount} 个团队架构、负责人与团队预算看板`,
-          icon: <Network size={16} strokeWidth={1.75} />,
-        },
-        {
-          id: "skills",
-          title: "共享能力",
-          desc: "面向全组织一键启用或管理共享技能",
-          icon: <Wand2 size={16} strokeWidth={1.75} />,
-        },
-        {
-          id: "reports",
-          title: "用量洞察",
-          desc: "按成员、团队与模型三维穿透分析与 CSV 导出",
-          icon: <BarChart3 size={16} strokeWidth={1.75} />,
-        },
-        {
-          id: "invoices",
-          title: "账单与发票",
-          desc: "充值订单、积分账本流水与合并申请企业发票",
-          icon: <CreditCard size={16} strokeWidth={1.75} />,
-        },
-        {
-          id: "settings",
-          title: "组织设置",
-          desc: "徽标资料、默认配额护栏、域名白名单与权限",
-          icon: <Settings size={16} strokeWidth={1.75} />,
-        },
-      ]
-    : [
-        {
-          id: "teams",
-          title: "团队与通讯录",
-          desc: directoryOpen ? "浏览组织部门架构与团队同事名录" : "查看我所在的部门与团队",
-          icon: <Network size={16} strokeWidth={1.75} />,
-        },
-        {
-          id: "skills",
-          title: "共享能力",
-          desc: "查看并在对话中直接使用组织已安装的共享技能",
-          icon: <Wand2 size={16} strokeWidth={1.75} />,
-        },
-        {
-          id: "settings",
-          title: "我的配额与设置",
-          desc: "查看组织安全策略、我的配额详情或自主退出组织",
-          icon: <Settings size={16} strokeWidth={1.75} />,
-        },
-      ];
+  const quickActions = buildOverviewQuickActions(isAdmin, effectiveTeamsCount, directoryOpen);
 
   return (
     <div className="flex flex-col gap-4" data-testid="org-overview-bento">
@@ -338,8 +437,18 @@ export function OverviewTab({
       </section>
 
       {suspended && (
-        <Alert tone="warning" className="text-meta">
-          该组织已被暂停，组织钱包与共享技能暂不可用。请联系平台客服处理。
+        <Alert
+          tone="warning"
+          className="text-meta"
+          action={
+            <CopyChip
+              value={`组织暂停恢复咨询｜组织名称：${org.name}｜组织 ID：${org.id}`}
+              label="复制组织信息联系客服"
+              className="bg-surface text-fg"
+            />
+          }
+        >
+          该组织已被暂停，组织钱包与共享技能暂不可用。请复制组织信息联系平台客服协助核查恢复。
         </Alert>
       )}
 
@@ -360,7 +469,20 @@ export function OverviewTab({
         </Alert>
       )}
 
-      {/* 2. 四池/三级扣费级联可视化（期内订阅池 → 组织共享钱包 → 个人额度池） */}
+      {/* 普通成员视角：优先置顶「我的本月组织配额」，降低企业资金池信息噪音 */}
+      {!isAdmin && (
+        <OverviewMyQuotaCard
+          showSubtitle
+          myBillingEnabled={myBillingEnabled}
+          mySpent={mySpent}
+          myBudget={myBudget}
+          myBudgetPct={myBudgetPct}
+          myTeams={myTeams}
+          joinedAt={myMembership?.joined_at}
+        />
+      )}
+
+      {/* 2. 四池/三级扣费级联可视化（管理员完整展开；普通成员默认折叠为精简状态条） */}
       <section
         className="oc-surface-card rounded-2xl p-4 sm:p-5"
         data-testid="org-billing-cascade-card"
@@ -371,22 +493,39 @@ export function OverviewTab({
               <Layers size={15} strokeWidth={1.75} />
             </span>
             <div>
-              <h3 className="text-section font-semibold text-fg">扣费级联与资金池总览</h3>
+              <h3 className="text-section font-semibold text-fg">
+                {isAdmin ? "扣费级联与资金池总览" : "组织资金池状态"}
+              </h3>
               <p className="text-caption text-faint">
                 开启组织结算的成员按「期内订阅池 → 组织钱包 → 个人池」顺序无缝抵扣
               </p>
             </div>
           </div>
 
-          {sub &&
-            (sub.status === "active" ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-medium tabular-nums text-accent">
-                <CalendarClock size={11} aria-hidden="true" />
-                {plan?.name ?? sub.planName} · 到期 {fmtDate(sub.periodEnd)}
-              </span>
-            ) : (
-              <Badge tone="warning">套餐已到期</Badge>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            {sub &&
+              (sub.status === "active" ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-medium tabular-nums text-accent">
+                  <CalendarClock size={11} aria-hidden="true" />
+                  {plan?.name ?? sub.planName} · 到期 {fmtDate(sub.periodEnd)}
+                </span>
+              ) : (
+                <Badge tone="warning">套餐已到期</Badge>
+              ))}
+            {!isAdmin && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-expanded={memberPoolsOpen}
+                onClick={() => setMemberPoolsOpen((v) => !v)}
+                className="gap-1 text-muted [@media(hover:none)]:min-h-11"
+              >
+                {memberPoolsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                {memberPoolsOpen ? "收起池详情" : "查看池详情"}
+              </Button>
+            )}
+          </div>
         </div>
 
         {subErr && (
@@ -405,6 +544,7 @@ export function OverviewTab({
           </Alert>
         )}
 
+        {(isAdmin || memberPoolsOpen) && (
         <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-3">
           {/* 第一级：企业期内订阅池 */}
           <div className="oc-surface-recessed flex flex-col justify-between rounded-xl p-3.5">
@@ -563,77 +703,22 @@ export function OverviewTab({
             </p>
           </div>
         </div>
+        )}
       </section>
 
-      {/* 3. 双列核心 Bento：本人本月组织配额（my_membership） + 席位占用进度 */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {/* 我的本月组织配额卡片 */}
-        <section
-          className="oc-surface-card flex flex-col justify-between rounded-2xl p-4 sm:p-5"
-          data-testid="org-my-quota-card"
-        >
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="oc-icon-badge oc-icon-badge-success size-8 rounded-lg" aria-hidden="true">
-                  <UserCheck size={15} strokeWidth={1.75} />
-                </span>
-                <h3 className="text-section font-semibold text-fg">我的本月组织配额</h3>
-              </div>
-              <Badge tone={myBillingEnabled ? "success" : "neutral"} size="sm">
-                {myBillingEnabled ? "组织结算已开启" : "个人账户结算"}
-              </Badge>
-            </div>
-
-            <div className="mt-3.5 flex flex-wrap items-baseline justify-between gap-2">
-              <div className="flex items-baseline gap-1.5 text-2xl font-semibold tracking-tight tabular-nums text-fg">
-                {formatCredits(mySpent)}
-                <span className="text-meta font-normal text-faint">
-                  {myBudget ? `/ ${formatCredits(myBudget)} 积分` : "积分（本月已用 · 不限额）"}
-                </span>
-              </div>
-              {myBudget && (
-                <span className="font-mono text-caption font-medium tabular-nums text-muted">
-                  {myBudgetPct.toFixed(0)}%
-                </span>
-              )}
-            </div>
-
-            {myBudget && (
-              <Progress
-                value={myBudgetPct}
-                className="mt-2.5"
-                aria-label="本月我的组织配额消耗"
-              />
-            )}
-          </div>
-
-          <div className="mt-4 border-t border-border/70 pt-3">
-            {myTeams.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-caption text-faint">所属团队：</span>
-                {myTeams.map((team) => {
-                  const tm = getOrgAvatarColorMeta(team.color);
-                  return (
-                    <span
-                      key={team.id}
-                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium"
-                      style={tm.badgeStyle}
-                    >
-                      {team.name}
-                      {team.team_role === "lead" && <span className="opacity-80">· 负责人</span>}
-                    </span>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="text-caption text-faint">
-                暂未分配具体部门团队。
-                {myMembership?.joined_at ? ` 加入于 ${fmtDate(myMembership.joined_at)}。` : ""}
-              </p>
-            )}
-          </div>
-        </section>
+      {/* 3. 双列核心 Bento：本人本月组织配额（管理员视角在资金池下方展示） + 席位占用进度 */}
+      <div className={cn("grid grid-cols-1 gap-4", isAdmin && "md:grid-cols-2")}>
+        {isAdmin && (
+          <OverviewMyQuotaCard
+            showSubtitle={false}
+            myBillingEnabled={myBillingEnabled}
+            mySpent={mySpent}
+            myBudget={myBudget}
+            myBudgetPct={myBudgetPct}
+            myTeams={myTeams}
+            joinedAt={myMembership?.joined_at}
+          />
+        )}
 
         {/* 成员席位与团队占用卡片 */}
         <section className="oc-surface-card flex flex-col justify-between rounded-2xl p-4 sm:p-5">

@@ -31,4 +31,26 @@ describe("ProjectArchiveDialog", () => {
     await waitFor(() => expect(onRestore).toHaveBeenCalledWith("p-del"));
     await waitFor(() => expect(screen.queryByText("删掉的")).toBeNull());
   });
+
+  it("shows error alert with retry button when loadDeleted fails, and recovers on retry", async () => {
+    const loadDeleted = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("network failed"))
+      .mockResolvedValueOnce([{ id: "p-del-2", name: "恢复项目", deletedAt: Date.now(), sessionCount: 1 }]);
+    render(
+      <ProjectArchiveDialog
+        open
+        onOpenChange={() => {}}
+        archived={[]}
+        loadDeleted={loadDeleted}
+        onUnarchive={async () => {}}
+        onRestore={async () => true}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    const retryBtn = screen.getByRole("button", { name: "重试" });
+    fireEvent.click(retryBtn);
+    expect(await screen.findByText("恢复项目")).toBeInTheDocument();
+    expect(loadDeleted).toHaveBeenCalledTimes(2);
+  });
 });

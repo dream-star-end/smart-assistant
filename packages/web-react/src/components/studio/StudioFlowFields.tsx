@@ -56,7 +56,7 @@ export const FLOW_MODES: readonly FlowModeMeta[] = [
   {
     id: 'layers',
     kind: 'image',
-    label: '拆解 RGBA 图层',
+    label: '拆解透明图层',
     hint: '将 1 张图拆分为背景 + 透明前景 PNG 图层（Nano Banana 3）',
     placeholder: '可选：说明希望拆出哪些图层，留空则自动拆解…',
   },

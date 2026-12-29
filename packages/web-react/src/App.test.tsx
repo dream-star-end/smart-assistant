@@ -47,7 +47,6 @@ loadBeforeAll(() =>
     import('./components/ErrorBanner'),
     import('./components/github/RepoStatusBanner'),
     import('./components/chat/BackgroundTurnBanner'),
-    import('./components/chat/TurnCostReminder'),
     import('./components/lazyModelSelectorPanel').then((m) => m.preloadModelSelectorPanel()),
     import('./components/TutorialCenter'),
     import('./components/MediaTaskCenter'),

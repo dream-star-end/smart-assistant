@@ -255,6 +255,144 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+function formatConfirmExpiresLabel(expiresAt?: string | null): string {
+  if (!expiresAt) return "批准后 10 分钟内有效";
+  const ts = Date.parse(expiresAt);
+  if (!Number.isFinite(ts)) return "批准后 10 分钟内有效";
+  const formatted = new Date(ts).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `有效期至 ${formatted}`;
+}
+
+function ConnectorConfirmHeader({
+  embedded,
+  actionLabel,
+  loading,
+  loadError,
+  unverified,
+  status,
+}: {
+  embedded: boolean;
+  actionLabel: string;
+  loading: boolean;
+  loadError: string | null;
+  unverified: boolean;
+  status: string | null;
+}) {
+  return (
+    <div className={cn("flex min-h-11 items-center gap-2.5 px-3 py-2", !embedded && "border-b border-border/75 bg-bg/40")}>
+      <span className="oc-icon-badge oc-icon-badge-warning size-6">
+        <ShieldAlert size={13} strokeWidth={1.75} />
+      </span>
+      <span className="text-body font-semibold tracking-[-0.005em] text-fg">
+        写操作待确认{actionLabel ? ` · ${actionLabel}` : ""}
+      </span>
+      <span className="ml-auto">
+        {loading ? (
+          <Spinner />
+        ) : loadError || unverified ? (
+          <Badge tone="danger" size="sm">
+            <AlertTriangle className="size-3" strokeWidth={1.75} />
+            无法核验
+          </Badge>
+        ) : status ? (
+          <StatusBadge status={status} />
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
+function ConnectorConfirmMain({
+  loading,
+  loadError,
+  unverified,
+  detail,
+  detailOpen,
+  onReload,
+  onToggleDetail,
+}: {
+  loading: boolean;
+  loadError: string | null;
+  unverified: boolean;
+  detail: ConnectorConfirmationDetail | null;
+  detailOpen: boolean;
+  onReload: () => void;
+  onToggleDetail: () => void;
+}) {
+  if (loading) {
+    return (
+      <div className="flex items-center gap-2 py-1 text-body text-faint">
+        <Spinner /> 正在核验此操作…
+      </div>
+    );
+  }
+  if (loadError) {
+    return (
+      <div className="oc-callout oc-callout-danger flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-2 text-body text-danger">
+        <span>{loadError}</span>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="[@media(hover:none)]:min-h-11"
+          onClick={onReload}
+        >
+          重试加载
+        </Button>
+      </div>
+    );
+  }
+  if (unverified) {
+    return (
+      <div className="oc-callout oc-callout-danger rounded-md px-2.5 py-1.5 text-body text-danger">
+        无法核验此确认，请勿在此操作。
+      </div>
+    );
+  }
+  if (!detail) {
+    return <div className="py-1 text-body text-faint">此写操作需在网页端登录后核验并确认。</div>;
+  }
+  const Icon = connectorIcon(detail.provider ?? "");
+  return (
+    <>
+      {/* 摘要：服务端解密后铸造，非 CLI 输出 */}
+      <div className="flex items-start gap-2.5">
+        <span className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-6">
+          <Icon size={13} />
+        </span>
+        <div className="min-w-0 flex-1 break-words text-body leading-snug text-fg">
+          {detail.summary}
+        </div>
+      </div>
+
+      {/* 查看完整内容：展开已拉取的服务端结构化详情（React 文本渲染，外部内容当纯文本） */}
+      <button
+        type="button"
+        onClick={onToggleDetail}
+        aria-expanded={detailOpen}
+        // 确认前的必读入口:触屏下 ≥44px 命中面积(T-08),桌面仍是行内文字链接。
+        className="mt-2 inline-flex items-center gap-1 rounded-xs text-meta font-medium text-accent outline-none transition-colors hover:text-accent-strong hover:underline focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+      >
+        {detailOpen ? (
+          <ChevronDown className="size-3.5" strokeWidth={1.75} />
+        ) : (
+          <ChevronRight className="size-3.5" strokeWidth={1.75} />
+        )}
+        查看完整内容
+      </button>
+      {detailOpen && (
+        <div className="oc-surface-recessed mt-1.5 rounded-md px-3 py-2.5">
+          <ConfirmationDetailView detail={detail.detail} />
+        </div>
+      )}
+    </>
+  );
+}
+
 // ── 确认卡本体 ──────────────────────────────────────────────────────────────
 
 export function ConnectorConfirmCard({
@@ -272,6 +410,7 @@ export function ConnectorConfirmCard({
   // 初始拉取态：有鉴权注入才拉（无注入=demo/未登录 → 无凭据可拉，降级纯提示）。
   const [loading, setLoading] = useState<boolean>(() => !!connectorConfirm);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   // 决策后本地回写的状态（覆盖服务端拉取的 detail.status）；null=以服务端 detail.status 为准。
   const [decidedStatus, setDecidedStatus] = useState<string | null>(null);
   const [deciding, setDeciding] = useState(false);
@@ -282,7 +421,7 @@ export function ConnectorConfirmCard({
 
   // ── 挂载即拉取服务端权威详情 ────────────────────────────────────────────────
   // provider/action/summary/detail/status/expiresAt 全部以服务端响应为准。拉取进行中显示
-  // loading、失败显示错误并禁用批准——宁可不放行，也不拿本地/CLI 的不可信内容当展示。
+  // loading、失败显示错误并支持重试加载——宁可不放行，也不拿本地/CLI 的不可信内容当展示。
   useEffect(() => {
     if (!connectorConfirm) return;
     let alive = true;
@@ -306,12 +445,11 @@ export function ConnectorConfirmCard({
     return () => {
       alive = false;
     };
-  }, [connectorConfirm, trigger.id]);
+  }, [connectorConfirm, trigger.id, reloadTick]);
 
   const shortId = trigger.id.slice(0, 8);
   // 服务端返回的 id 与卡片 id 不一致（不该发生）→ 视为无法核验，禁用一切操作。
   const unverified = detail !== null && detail.id !== trigger.id;
-  const Icon = connectorIcon(detail?.provider ?? "");
   const actionLabel = detail ? confirmActionLabel(detail.action, detail.provider) : "";
   // 展示状态：决策回写 > 服务端 status；服务端说 pending 但时钟已过期 → 按 expired 显示（防御）。
   const rawStatus = decidedStatus ?? detail?.status ?? null;
@@ -321,10 +459,11 @@ export function ConnectorConfirmCard({
   // 只有：已注入鉴权 + 拉取成功 + id 相符 + 服务端 status==='pending' + 未在决策中 → 才允许点。
   const actionable =
     !!connectorConfirm && !loading && !loadError && !unverified && status === "pending" && !deciding;
-  // 操作按钮行的可见性：pending 期（含加载/错误/不符时以禁用态呈现，给「不可操作」的确定信号），
-  // 终态（approved/expired/denied…）与无鉴权注入 → 不渲染按钮行。
+  // 操作按钮行的可见性：拉取失败时提供「重试加载」而非残留禁用确认钮；
+  // 其余 pending/加载/id不符态呈现操作区（不符与加载时禁用），终态与无鉴权注入不渲染。
   const showButtons =
-    !!connectorConfirm && (loading || !!loadError || unverified || status === "pending");
+    !!connectorConfirm && !loadError && (loading || unverified || status === "pending");
+  const expiresLabel = formatConfirmExpiresLabel(detail?.expiresAt);
 
   const decide = useCallback(
     (decision: "approve" | "deny") => {
@@ -373,75 +512,26 @@ export function ConnectorConfirmCard({
       )}
     >
       {/* 头部：盾牌警示 + 动作中文名（服务端）+ 状态徽标 */}
-      <div className={cn("flex min-h-11 items-center gap-2.5 px-3 py-2", !embedded && "border-b border-border/75 bg-bg/40")}>
-        <span className="oc-icon-badge oc-icon-badge-warning size-6">
-          <ShieldAlert size={13} strokeWidth={1.75} />
-        </span>
-        <span className="text-body font-semibold tracking-[-0.005em] text-fg">
-          写操作待确认{actionLabel ? ` · ${actionLabel}` : ""}
-        </span>
-        <span className="ml-auto">
-          {loading ? (
-            <Spinner />
-          ) : loadError || unverified ? (
-            <Badge tone="danger" size="sm">
-              <AlertTriangle className="size-3" strokeWidth={1.75} />
-              无法核验
-            </Badge>
-          ) : status ? (
-            <StatusBadge status={status} />
-          ) : null}
-        </span>
-      </div>
+      <ConnectorConfirmHeader
+        embedded={embedded}
+        actionLabel={actionLabel}
+        loading={loading}
+        loadError={loadError}
+        unverified={unverified}
+        status={status}
+      />
 
       <div className="px-3 py-2.5">
         {/* 主体：一切展示以服务端权威为准；拉取中/失败/不符/无凭据各自降级，绝不展示 CLI 内容 */}
-        {loading ? (
-          <div className="flex items-center gap-2 py-1 text-body text-faint">
-            <Spinner /> 正在核验此操作…
-          </div>
-        ) : loadError ? (
-          <div className="oc-callout oc-callout-danger rounded-md px-2.5 py-1.5 text-body text-danger">{loadError}</div>
-        ) : unverified ? (
-          <div className="oc-callout oc-callout-danger rounded-md px-2.5 py-1.5 text-body text-danger">
-            无法核验此确认，请勿在此操作。
-          </div>
-        ) : detail ? (
-          <>
-            {/* 摘要：服务端解密后铸造，非 CLI 输出 */}
-            <div className="flex items-start gap-2.5">
-              <span className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-6">
-                <Icon size={13} />
-              </span>
-              <div className="min-w-0 flex-1 break-words text-body leading-snug text-fg">
-                {detail.summary}
-              </div>
-            </div>
-
-            {/* 查看完整内容：展开已拉取的服务端结构化详情（React 文本渲染，外部内容当纯文本） */}
-            <button
-              type="button"
-              onClick={() => setDetailOpen((o) => !o)}
-              aria-expanded={detailOpen}
-              // 确认前的必读入口:触屏下 ≥44px 命中面积(T-08),桌面仍是行内文字链接。
-              className="mt-2 inline-flex items-center gap-1 rounded-xs text-meta font-medium text-accent outline-none transition-colors hover:text-accent-strong hover:underline focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-            >
-              {detailOpen ? (
-                <ChevronDown className="size-3.5" strokeWidth={1.75} />
-              ) : (
-                <ChevronRight className="size-3.5" strokeWidth={1.75} />
-              )}
-              查看完整内容
-            </button>
-            {detailOpen && (
-              <div className="oc-surface-recessed mt-1.5 rounded-md px-3 py-2.5">
-                <ConfirmationDetailView detail={detail.detail} />
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="py-1 text-body text-faint">此写操作需在网页端登录后核验并确认。</div>
-        )}
+        <ConnectorConfirmMain
+          loading={loading}
+          loadError={loadError}
+          unverified={unverified}
+          detail={detail}
+          detailOpen={detailOpen}
+          onReload={() => setReloadTick((n) => n + 1)}
+          onToggleDetail={() => setDetailOpen((o) => !o)}
+        />
 
         {/* 操作区：只有拉取成功且服务端 status==='pending' 才可点。批准默认 accent
             (与 PermissionCard「允许」一致);仅明确是删除/不可逆操作时用 danger(M4)。 */}
@@ -478,7 +568,7 @@ export function ConnectorConfirmCard({
         {manualFollowUp && <div className="mt-2 text-caption font-medium text-success">{manualFollowUp}</div>}
 
         <div className="mt-2.5 border-t border-border/60 pt-2 font-mono text-caption text-faint tabular-nums">
-          确认码 {shortId} · 批准后 10 分钟内有效
+          确认码 {shortId} · {expiresLabel}
         </div>
       </div>
     </div>

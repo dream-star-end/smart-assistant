@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeveloperMode } from "../../../lib/developerMode";
 import { UPLOAD_AUDIO_TYPES, UPLOAD_IMAGE_TYPES } from "../../../lib/studio/api";
 import type { ProvidersView, StudioAsset, StudioTake } from "../../../lib/studio/types";
 import {
@@ -28,9 +29,20 @@ import {
   type WorkflowTemplate,
 } from "../../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../../lib/types";
+import { useConfirm } from "../../ui/ConfirmDialog";
 import { MediaThumb } from "../MediaThumb";
 import { recommendedNodesForPort } from "./graphLayout";
 import { getNodeKindAvailability, nodeKindIcon } from "./WorkflowNode";
+
+const ASSET_KIND_LABELS: Record<string, string> = {
+  character: "角色设定",
+  scene: "场景设定",
+  prop: "道具设定",
+  reference: "参考素材",
+  upload: "上传素材",
+  voice: "配音素材",
+  music: "音乐素材",
+};
 
 const UPLOAD_ACCEPT = [...UPLOAD_IMAGE_TYPES, ...UPLOAD_AUDIO_TYPES].join(",");
 
@@ -208,6 +220,8 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
     onUploadAsset,
   } = props;
 
+  const [developerMode] = useDeveloperMode();
+  const [confirm, confirmEl] = useConfirm();
   const [tab, setTab] = useState<PaletteTab>("nodes");
   const [tplName, setTplName] = useState("");
   const [savingTpl, setSavingTpl] = useState(false);
@@ -228,15 +242,18 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
 
   if (collapsed) {
     return (
-      <button
-        type="button"
-        onClick={onToggleCollapsed}
-        aria-label="展开工作流积木栏"
-        className="absolute top-3 left-3 z-[15] inline-flex items-center gap-0.5 h-[34px] px-2 rounded-lg border border-border-strong bg-surface text-fg shadow-soft cursor-pointer hover:bg-hover"
-      >
-        <Layers size={15} />
-        <ChevronRight size={14} />
-      </button>
+      <div className="contents">
+        <button
+          type="button"
+          onClick={onToggleCollapsed}
+          aria-label="展开工作流积木栏"
+          className="absolute top-3 left-3 z-[15] inline-flex items-center gap-0.5 h-[34px] px-2 rounded-lg border border-border-strong bg-surface text-fg shadow-soft cursor-pointer hover:bg-hover [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 [@media(hover:none)]:justify-center"
+        >
+          <Layers size={15} />
+          <ChevronRight size={14} />
+        </button>
+        {confirmEl}
+      </div>
     );
   }
 
@@ -274,11 +291,18 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
   };
 
   return (
-    <aside
-      className="w-60 flex-none flex flex-col h-full border-r border-border bg-surface z-[12]"
-      aria-label="工作流积木与模板面板"
-      onPointerDown={(e) => e.stopPropagation()}
-    >
+    <div className="contents">
+      <button
+        type="button"
+        aria-label="关闭积木栏遮罩"
+        onClick={onToggleCollapsed}
+        className="hidden max-md:block absolute inset-0 z-[24] border-0 bg-black/35 p-0"
+      />
+      <aside
+        className="w-60 max-md:w-[min(280px,84vw)] flex-none flex flex-col h-full border-r border-border bg-surface z-[12] max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-[25] max-md:shadow-float"
+        aria-label="工作流积木与模板面板"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
       {/* Header + Tabs */}
       <div className="flex items-center justify-between border-b border-border px-2.5 py-2">
         <div role="tablist" aria-label="面板分类" className="flex items-center gap-0.5">
@@ -455,7 +479,9 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                         <div className="truncate text-meta font-medium text-fg">
                           {asset.name}
                         </div>
-                        <div className="text-micro text-faint">{asset.kind}</div>
+                        <div className="text-micro text-faint">
+                          {developerMode ? asset.kind : (ASSET_KIND_LABELS[asset.kind] ?? "项目素材")}
+                        </div>
                       </div>
                       <Plus size={12} className="flex-none text-faint" />
                     </button>
@@ -502,94 +528,130 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
             ) : (
               <div className="space-y-1.5">
                 {templates.map((tpl) => (
-                  <div
+                  <WorkflowTemplateItem
                     key={tpl.id}
-                    className="rounded-lg border border-border bg-surface p-2 space-y-1.5"
-                  >
-                    <div className="flex items-start justify-between gap-1">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1">
-                          <span className="truncate text-meta font-semibold text-fg">
-                            {tpl.name}
-                          </span>
-                          <span className="flex-none rounded bg-hover px-1 py-0.5 text-micro text-faint">
-                            {tpl.builtin ? "内置" : "自建"}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 line-clamp-2 text-caption text-muted">
-                          {tpl.description}
-                        </p>
-                      </div>
-                      {!tpl.builtin && onDeleteTemplate && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void Promise.resolve(onDeleteTemplate(tpl.id)).catch(() => {})
-                          }
-                          aria-label={`删除模板 ${tpl.name}`}
-                          className="rounded p-1 text-faint hover:bg-hover hover:text-danger"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between text-micro text-faint">
-                      <span>{tpl.graph.nodes.length} 个节点</span>
-                      {onApplyTemplate && confirmTplId !== tpl.id && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (hasNodes) {
-                              setConfirmTplId(tpl.id);
-                            } else {
-                              handleApplyTemplateClick(tpl.id, true);
-                            }
-                          }}
-                          className="rounded-md bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent hover:bg-accent hover:text-accent-fg"
-                        >
-                          一键套用
-                        </button>
-                      )}
-                    </div>
-                    {onApplyTemplate && confirmTplId === tpl.id && (
-                      <div
-                        className="rounded-md border border-warning/40 bg-warning-soft/50 p-1.5 space-y-1.5"
-                        role="alertdialog"
-                        aria-label={`确认套用模板 ${tpl.name}`}
-                      >
-                        <p className="text-micro text-fg">当前画布已有节点，替换将清空现有工作流：</p>
-                        <div className="flex flex-wrap items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleApplyTemplateClick(tpl.id, true)}
-                            className="rounded bg-danger px-2 py-0.5 text-micro font-medium text-danger-fg hover:opacity-90"
-                          >
-                            替换画布
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleApplyTemplateClick(tpl.id, false)}
-                            className="rounded bg-accent px-2 py-0.5 text-micro font-medium text-accent-fg hover:opacity-90"
-                          >
-                            追加到画布
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmTplId(null)}
-                            className="rounded bg-hover px-2 py-0.5 text-micro text-muted hover:text-fg"
-                          >
-                            取消
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                    tpl={tpl}
+                    hasNodes={hasNodes}
+                    isConfirming={confirmTplId === tpl.id}
+                    canApply={Boolean(onApplyTemplate)}
+                    canDelete={Boolean(!tpl.builtin && onDeleteTemplate)}
+                    onDelete={async () => {
+                      const ok = await confirm({
+                        title: `删除模板「${tpl.name}」？`,
+                        body: "删除后该自建模板将永久移除，无法恢复。",
+                        confirmText: "删除模板",
+                        cancelText: "取消",
+                        danger: true,
+                      });
+                      if (ok !== true) return;
+                      void Promise.resolve(onDeleteTemplate?.(tpl.id)).catch(() => {
+                        /* deletion error is handled by caller */
+                      });
+                    }}
+                    onRequestConfirm={() => setConfirmTplId(tpl.id)}
+                    onCancelConfirm={() => setConfirmTplId(null)}
+                    onApply={(replace) => handleApplyTemplateClick(tpl.id, replace)}
+                  />
                 ))}
               </div>
             )}
           </div>
         )}
       </div>
-    </aside>
+      </aside>
+      {confirmEl}
+    </div>
+  );
+}
+
+function WorkflowTemplateItem({
+  tpl,
+  hasNodes,
+  isConfirming,
+  canApply,
+  canDelete,
+  onDelete,
+  onRequestConfirm,
+  onCancelConfirm,
+  onApply,
+}: {
+  tpl: WorkflowTemplate;
+  hasNodes: boolean;
+  isConfirming: boolean;
+  canApply: boolean;
+  canDelete: boolean;
+  onDelete: () => void;
+  onRequestConfirm: () => void;
+  onCancelConfirm: () => void;
+  onApply: (replace: boolean) => void;
+}) {
+  return (
+    <div className="rounded-lg border border-border bg-surface p-2 space-y-1.5">
+      <div className="flex items-start justify-between gap-1">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1">
+            <span className="truncate text-meta font-semibold text-fg">{tpl.name}</span>
+            <span className="flex-none rounded bg-hover px-1 py-0.5 text-micro text-faint">
+              {tpl.builtin ? "内置" : "自建"}
+            </span>
+          </div>
+          <p className="mt-0.5 line-clamp-2 text-caption text-muted">{tpl.description}</p>
+        </div>
+        {canDelete && (
+          <button
+            type="button"
+            onClick={onDelete}
+            aria-label={`删除模板 ${tpl.name}`}
+            className="rounded p-1 text-faint hover:bg-hover hover:text-danger [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 [@media(hover:none)]:inline-flex [@media(hover:none)]:items-center [@media(hover:none)]:justify-center"
+          >
+            <Trash2 size={12} />
+          </button>
+        )}
+      </div>
+      <div className="flex items-center justify-between text-micro text-faint">
+        <span>{tpl.graph.nodes.length} 个节点</span>
+        {canApply && !isConfirming && (
+          <button
+            type="button"
+            onClick={() => (hasNodes ? onRequestConfirm() : onApply(true))}
+            className="rounded-md bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent hover:bg-accent hover:text-accent-fg"
+          >
+            一键套用
+          </button>
+        )}
+      </div>
+      {canApply && isConfirming && (
+        <div
+          className="rounded-md border border-warning/40 bg-warning-soft/50 p-1.5 space-y-1.5"
+          role="alertdialog"
+          aria-label={`确认套用模板 ${tpl.name}`}
+        >
+          <p className="text-micro text-fg">当前画布已有节点，替换将清空现有工作流：</p>
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onApply(true)}
+              className="rounded bg-danger px-2 py-0.5 text-micro font-medium text-danger-fg hover:opacity-90"
+            >
+              替换画布
+            </button>
+            <button
+              type="button"
+              onClick={() => onApply(false)}
+              className="rounded bg-accent px-2 py-0.5 text-micro font-medium text-accent-fg hover:opacity-90"
+            >
+              追加到画布
+            </button>
+            <button
+              type="button"
+              onClick={onCancelConfirm}
+              className="rounded bg-hover px-2 py-0.5 text-micro text-muted hover:text-fg"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

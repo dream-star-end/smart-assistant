@@ -37,6 +37,7 @@ import {
   useState,
 } from "react";
 import { useBlobUrl } from "../../../hooks/useBlobUrl";
+import { useDeveloperMode } from "../../../lib/developerMode";
 import { isImeComposingKeyEvent } from "../../../lib/ime";
 import { formatModelPricing, workflowFailureText, workflowResultUncertain } from "../../../lib/studio/format";
 import { userFacingError } from "../../../lib/userErrorView";
@@ -87,9 +88,14 @@ const WF_SELECT = `${WF_FIELD_COMMON} h-7 px-[7px]`;
 const WF_INPUT = `${WF_FIELD_COMMON} h-7 px-[7px]`;
 const WF_TEXTAREA = `${WF_FIELD_COMMON} w-full px-[7px] py-[5px] resize-none leading-[1.45]`;
 const WF_ACT_BTN =
-  "inline-flex items-center gap-[3px] h-6 px-[7px] rounded-sm text-caption font-medium text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-40 disabled:cursor-default";
+  "inline-flex items-center gap-[3px] h-6 px-[7px] rounded-sm text-caption font-medium text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-40 disabled:cursor-default [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-2.5";
 const WF_ACT_ICON =
-  "inline-flex items-center justify-center size-6 rounded-sm text-faint cursor-pointer hover:bg-hover hover:text-fg";
+  "inline-flex items-center justify-center size-6 rounded-sm text-faint cursor-pointer hover:bg-hover hover:text-fg [@media(hover:none)]:size-11";
+const MEDIA_KIND_LABELS: Record<string, string> = {
+  image: "图片",
+  video: "视频",
+  audio: "音频",
+};
 const WF_STATUS_TONE: Record<string, string> = {
   running: "bg-accent-soft text-accent",
   queued: "bg-info-soft text-info",
@@ -574,6 +580,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     onContinueFromLastFrame,
   } = props;
 
+  const [developerMode] = useDeveloperMode();
   const spec = WORKFLOW_NODE_SPECS[node.kind];
   const Icon = nodeKindIcon(node.kind);
   const accent = CATEGORY_ACCENT[spec.category] ?? "var(--accent)";
@@ -1075,7 +1082,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 >
                   <button
                     type="button"
-                    className="wf-port-dot group/port absolute top-1/2 -left-2.5 size-5 inline-flex items-center justify-center rounded-full border-0 bg-transparent p-0 -translate-y-1/2 cursor-crosshair z-[4] data-[port-state=incompatible]:cursor-not-allowed"
+                    className="wf-port-dot group/port absolute top-1/2 -left-2.5 size-5 [@media(hover:none)]:-left-5 [@media(hover:none)]:size-11 inline-flex items-center justify-center rounded-full border-0 bg-transparent p-0 -translate-y-1/2 cursor-crosshair z-[4] data-[port-state=incompatible]:cursor-not-allowed"
                     data-port-dir="in"
                     data-port-id={port.id}
                     data-port-type={port.type}
@@ -1130,7 +1137,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                   </span>
                   <button
                     type="button"
-                    className="wf-port-dot group/port absolute top-1/2 -right-2.5 size-5 inline-flex items-center justify-center rounded-full border-0 bg-transparent p-0 -translate-y-1/2 cursor-crosshair z-[4]"
+                    className="wf-port-dot group/port absolute top-1/2 -right-2.5 size-5 [@media(hover:none)]:-right-5 [@media(hover:none)]:size-11 inline-flex items-center justify-center rounded-full border-0 bg-transparent p-0 -translate-y-1/2 cursor-crosshair z-[4]"
                     data-port-dir="out"
                     data-port-id={port.id}
                     data-port-type={port.type}
@@ -1219,7 +1226,9 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 {asString(node.config.name) || "未绑定素材"}
               </span>
               <span className="rounded bg-hover px-1.5 py-0.5 text-micro">
-                {asString(node.config.mediaKind, "image")}
+                {developerMode
+                  ? asString(node.config.mediaKind, "image")
+                  : (MEDIA_KIND_LABELS[asString(node.config.mediaKind, "image")] ?? "素材")}
               </span>
             </div>
           </div>
@@ -1236,7 +1245,9 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             <div className="flex items-center justify-between text-caption text-faint">
               <span className="truncate">{asString(node.config.title) || "曲库音乐"}</span>
               <span className="rounded bg-hover px-1.5 py-0.5 text-micro">
-                {asString(node.config.providerId, "music-catalog")}
+                {developerMode
+                  ? asString(node.config.providerId, "music-catalog")
+                  : "曲库音乐"}
               </span>
             </div>
           </div>
@@ -1256,9 +1267,16 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               )}
               {isBusy && (
                 <>
-                  <div className="absolute left-1.5 bottom-2 px-1.5 py-0.5 rounded bg-surface/88 border border-border text-micro font-mono text-fg backdrop-blur-sm">
-                    {progressLabel || (node.status === "queued" ? "排队中" : "生成中")}
-                    {elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ""}
+                  <div className="absolute left-1.5 right-1.5 bottom-2 px-1.5 py-1 rounded bg-surface/92 border border-border text-micro text-fg backdrop-blur-sm space-y-0.5">
+                    <div className="font-mono">
+                      {progressLabel || (node.status === "queued" ? "排队中" : "生成中")}
+                      {elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ""}
+                    </div>
+                    <div className="text-faint leading-tight">
+                      {node.kind === "gen_video"
+                        ? "通常需 1–3 分钟，离开页面任务仍会在后台继续"
+                        : "通常需 10–30 秒，离开页面任务仍会在后台继续"}
+                    </div>
                   </div>
                   {node.status === "running" && (
                     <div className="absolute left-0 right-0 bottom-0 h-1 bg-bg/70">
@@ -1655,7 +1673,11 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     {sfxAmbientReady ? "● 内置环境音（免费）" : "○ 内置环境音 (未开通)"}
                   </option>
                   <option value="sfx" disabled={!sfxAiReady}>
-                    {sfxAiReady ? "● AI 拟声音效" : "○ AI 拟声音效 (需配 ElevenLabs Key)"}
+                    {sfxAiReady
+                      ? "● AI 拟声音效"
+                      : developerMode
+                        ? "○ AI 拟声音效 (需配 ElevenLabs Key)"
+                        : "○ AI 拟声音效 (暂未开通)"}
                   </option>
                 </select>
                 {sfxMode === "ambient" && (
@@ -1859,7 +1881,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     </span>
                   ) : isLocalMode ? (
                     <span className="rounded bg-success-soft px-1.5 py-0.5 text-micro font-medium text-success">
-                      本地 FFmpeg 增强 · 0 积分
+                      {developerMode ? "本地 FFmpeg 增强 · 0 积分" : "本地高清增强 · 0 积分"}
                     </span>
                   ) : isDisabled ? (
                     <span className="rounded bg-warning-soft px-1.5 py-0.5 text-micro font-medium text-warning">
@@ -1878,7 +1900,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 )}
                 {showFallbackHint && (
                   <p className="text-micro text-faint leading-snug">
-                    非 Flow 素材自动兜底本地 FFmpeg
+                    {developerMode ? "非 Flow 素材自动兜底本地 FFmpeg" : "非 Flow 素材自动使用本地高清增强"}
                   </p>
                 )}
               </div>
@@ -2122,7 +2144,40 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         )}
       </div>
 
-      {/* Downstream cancellation is not another failed generation. */}
+      <WorkflowNodeFooter
+        node={node}
+        upstreamCanceled={upstreamCanceled}
+        hasVideoOutput={Boolean(previewTake?.blobSha || asString(node.outputData?.blobSha))}
+        isBusy={isBusy}
+        onRunAction={handleRunAction}
+        onContinueFromLastFrame={onContinueFromLastFrame}
+        onAskDirector={onAskDirector}
+        onDuplicateNode={onDuplicateNode}
+        onDeleteNode={onDeleteNode}
+      />
+    </div>
+  );
+});
+
+function stopWorkflowNodeProp(e: ReactPointerEvent) {
+  e.stopPropagation();
+}
+
+function WorkflowNodeStatusBanners({
+  node,
+  upstreamCanceled,
+  hasVideoOutput,
+  onRunSingle,
+  onContinueFromLastFrame,
+}: {
+  node: WorkflowNodeModel;
+  upstreamCanceled?: boolean;
+  hasVideoOutput: boolean;
+  onRunSingle: () => void;
+  onContinueFromLastFrame?: (nodeId: string) => void;
+}) {
+  return (
+    <>
       {upstreamCanceled && (
         <p className="px-2.5 py-[7px] border-t text-caption text-muted">{workflowFailureText(node.lastError)}</p>
       )}
@@ -2130,7 +2185,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         <div
           className="flex items-start gap-1.5 px-2.5 py-[7px] border-t oc-callout-danger"
           role="alert"
-          onPointerDown={stopProp}
+          onPointerDown={stopWorkflowNodeProp}
         >
           <AlertCircle size={13} className="flex-none text-danger mt-0.5" />
           <span className="min-w-0 flex-1 break-words text-caption leading-snug text-danger">
@@ -2138,7 +2193,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           </span>
           <button
             type="button"
-            onClick={() => handleRunAction("single")}
+            onClick={onRunSingle}
             className="inline-flex flex-none items-center gap-1 rounded-md bg-danger px-2 py-1 text-caption font-semibold text-danger-fg hover:opacity-90"
           >
             <RotateCcw size={11} />
@@ -2146,16 +2201,11 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           </button>
         </div>
       )}
-
-      {/* One-click Last-Frame Continuation Bar for succeeded gen_video nodes */}
       {node.kind === "gen_video" &&
         node.status === "succeeded" &&
-        Boolean(previewTake?.blobSha || asString(node.outputData?.blobSha)) &&
+        hasVideoOutput &&
         onContinueFromLastFrame && (
-          <div
-            className="px-2 py-1.5 border-t border-border bg-bg/55"
-            onPointerDown={stopProp}
-          >
+          <div className="px-2 py-1.5 border-t border-border bg-bg/55" onPointerDown={stopWorkflowNodeProp}>
             <button
               type="button"
               onClick={() => onContinueFromLastFrame(node.id)}
@@ -2167,16 +2217,48 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             </button>
           </div>
         )}
+    </>
+  );
+}
 
-      {/* Lightweight Footer Action Bar */}
+function WorkflowNodeFooter({
+  node,
+  upstreamCanceled,
+  hasVideoOutput,
+  isBusy,
+  onRunAction,
+  onContinueFromLastFrame,
+  onAskDirector,
+  onDuplicateNode,
+  onDeleteNode,
+}: {
+  node: WorkflowNodeModel;
+  upstreamCanceled?: boolean;
+  hasVideoOutput: boolean;
+  isBusy: boolean;
+  onRunAction: (mode: "single" | "downstream") => void;
+  onContinueFromLastFrame?: (nodeId: string) => void;
+  onAskDirector?: (node: WorkflowNodeModel) => void;
+  onDuplicateNode: (nodeId: string) => void;
+  onDeleteNode: (nodeId: string) => void;
+}) {
+  return (
+    <>
+      <WorkflowNodeStatusBanners
+        node={node}
+        upstreamCanceled={upstreamCanceled}
+        hasVideoOutput={hasVideoOutput}
+        onRunSingle={() => onRunAction("single")}
+        onContinueFromLastFrame={onContinueFromLastFrame}
+      />
       <div
         className="flex items-center gap-1 px-2 py-[5px] border-t border-border bg-bg/45 rounded-b-lg"
-        onPointerDown={stopProp}
+        onPointerDown={stopWorkflowNodeProp}
       >
         <button
           type="button"
           disabled={isBusy}
-          onClick={() => handleRunAction("single")}
+          onClick={() => onRunAction("single")}
           title="仅运行此节点"
           className={`${WF_ACT_BTN} bg-accent-soft text-accent hover:enabled:bg-accent hover:enabled:text-accent-fg`}
         >
@@ -2186,7 +2268,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         <button
           type="button"
           disabled={isBusy}
-          onClick={() => handleRunAction("downstream")}
+          onClick={() => onRunAction("downstream")}
           title="运行此节点及其全部下游"
           className={WF_ACT_BTN}
         >
@@ -2219,11 +2301,11 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           onClick={() => onDeleteNode(node.id)}
           title="删除节点"
           aria-label={`删除 ${node.label}`}
-          className={`${WF_ACT_ICON} hover:bg-hover hover:text-danger`}
+          className={`${WF_ACT_ICON} ml-2 hover:bg-hover hover:text-danger`}
         >
           <Trash2 size={12} />
         </button>
       </div>
-    </div>
+    </>
   );
-});
+}

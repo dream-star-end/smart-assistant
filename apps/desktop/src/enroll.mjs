@@ -454,12 +454,21 @@ function friendlyWorkspaceError(codeOrMessage) {
   const map = {
     'login-required': '请先完成登录和本机初始化，再选择项目文件夹。',
     'profile-changed': '服务器已切换，请重新操作。',
+    'profile-not-found': '未找到当前服务器配置，请重新选择服务器后重试。',
+    'unknown-profile': '未找到当前服务器配置，请重新选择服务器后重试。',
     'workspace-failed': '更新项目文件夹失败，请稍后重试。',
     'invalid-path': '路径无效，请选择电脑上的具体文件夹。',
     busy: '本机正在处理中，请稍候再试。',
     'not-implemented': '当前环境不支持此操作。',
+    EACCES: '没有访问该文件夹的权限，请在系统设置中授权后重试。',
+    EPERM: '没有访问该文件夹的权限，请在系统设置中授权后重试。',
+    ENOENT: '所选文件夹不存在或已被移动，请重新选择。',
+    ENOTDIR: '所选路径不是文件夹，请选择具体的项目文件夹。',
+    timeout: '操作等待超时，请稍后重试。',
   }
-  return map[raw] || raw
+  if (map[raw]) return map[raw]
+  if (/[\u4e00-\u9fa5]/.test(raw)) return raw
+  return '操作未完成，请稍后重试；如问题持续请重新选择文件夹。'
 }
 
 function friendlyHostError(hostErr) {

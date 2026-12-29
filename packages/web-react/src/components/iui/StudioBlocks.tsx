@@ -1,9 +1,10 @@
 import { Check, ChevronLeft, ChevronRight, Copy, RotateCcw, Send, Sparkles } from "lucide-react";
-import { Fragment, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { useChatInteraction } from "../../lib/chat/tool/context";
+import { useToast } from "../ui";
 import { countWords } from "./diff";
-import { Frame, Inline, Media, Segmented, useCopiedFlag } from "./shell";
+import { Frame, Inline, Media, Segmented, useClipboardCopy, useSendCardMessage } from "./shell";
 import { interpolatePromptTemplate, v2ToMarkdown } from "./v2Markdown";
 import type { FlashcardsSpec, PromptTemplateSpec, StoryboardSpec } from "./v2Schema";
 
@@ -17,17 +18,77 @@ function hashKey(s: string): string {
 
 // ── 13. Prompt Template 行内槽位模板卡 ──────────────────────────────────
 
+function PromptTemplateSlotEditor({
+  activeSlot,
+  value,
+  slots,
+  onChangeValue,
+  onSelectSlot,
+}: {
+  activeSlot: PromptTemplateSpec["slots"][number];
+  value: string;
+  slots: PromptTemplateSpec["slots"];
+  onChangeValue: (val: string) => void;
+  onSelectSlot: (id: string) => void;
+}) {
+  const composingRef = useRef(false);
+  return (
+    <div className="oc-iui-tpl-editor">
+      <div className="oc-iui-tpl-ed-label">当前编辑槽位：{activeSlot.label}</div>
+      {activeSlot.options.length > 0 && (
+        <div className="oc-iui-chips">
+          {activeSlot.options.map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              className={cn("oc-iui-chip-btn", value === opt && "is-on")}
+              aria-pressed={value === opt}
+              onClick={() => onChangeValue(opt)}
+            >
+              {opt}
+            </button>
+          ))}
+        </div>
+      )}
+      <input
+        type="text"
+        className="oc-iui-tpl-input"
+        aria-label={`填写${activeSlot.label}`}
+        value={value}
+        placeholder={activeSlot.placeholder ?? `输入${activeSlot.label}`}
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+        }}
+        onKeyDown={(e) => {
+          if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const i = slots.findIndex((s) => s.id === activeSlot.id);
+            if (i >= 0 && i + 1 < slots.length) onSelectSlot(slots[i + 1]!.id);
+          }
+        }}
+        onChange={(e) => onChangeValue(e.target.value)}
+      />
+    </div>
+  );
+}
+
 export function PromptTemplateBlock({ spec, notes, streaming, readOnly, nested }: BlockProps<PromptTemplateSpec>) {
   const { sendUserText, busy } = useChatInteraction();
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(spec.slots.map((s) => [s.id, s.value])));
   const [activeId, setActiveId] = useState<string | null>(() => spec.slots[0]?.id ?? null);
-  const [copied, flashCopied] = useCopiedFlag();
-  const composingRef = useRef(false);
+  const { copied, copy: copyFilled } = useClipboardCopy();
+  const { sending, send: sendPrompt } = useSendCardMessage(sendUserText);
+  const [sentFilled, setSentFilled] = useState<string | null>(null);
 
   const filled = useMemo(() => interpolatePromptTemplate(spec.template, spec.slots, values), [spec, values]);
   const activeSlot = spec.slots.find((s) => s.id === activeId) ?? spec.slots[0] ?? null;
   const parts = spec.template.split(/(\{\{[A-Za-z0-9_\u4e00-\u9fff-]{1,40}\}\})/g);
   const canSend = !readOnly && !streaming && !!sendUserText && !!filled.trim();
+  const sentCurrent = sentFilled !== null && sentFilled === filled;
 
   return (
     <Frame kind="prompt_template" title={spec.title ?? "提示词填空模板"} subtitle={spec.subtitle} notes={notes} streaming={streaming} nested={nested} copyText={() => v2ToMarkdown(spec, values)}>
@@ -58,46 +119,13 @@ export function PromptTemplateBlock({ spec, notes, streaming, readOnly, nested }
       </div>
 
       {activeSlot && !streaming && (
-        <div className="oc-iui-tpl-editor">
-          <div className="oc-iui-tpl-ed-label">当前编辑槽位：{activeSlot.label}</div>
-          {activeSlot.options.length > 0 && (
-            <div className="oc-iui-chips">
-              {activeSlot.options.map((opt) => (
-                <button
-                  key={opt}
-                  type="button"
-                  className={cn("oc-iui-chip-btn", values[activeSlot.id] === opt && "is-on")}
-                  aria-pressed={values[activeSlot.id] === opt}
-                  onClick={() => setValues((s) => ({ ...s, [activeSlot.id]: opt }))}
-                >
-                  {opt}
-                </button>
-              ))}
-            </div>
-          )}
-          <input
-            type="text"
-            className="oc-iui-tpl-input"
-            aria-label={`填写${activeSlot.label}`}
-            value={values[activeSlot.id] ?? ""}
-            placeholder={activeSlot.placeholder ?? `输入${activeSlot.label}`}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false;
-            }}
-            onKeyDown={(e) => {
-              if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                const i = spec.slots.findIndex((s) => s.id === activeSlot.id);
-                if (i >= 0 && i + 1 < spec.slots.length) setActiveId(spec.slots[i + 1]!.id);
-              }
-            }}
-            onChange={(e) => setValues((s) => ({ ...s, [activeSlot.id]: e.target.value }))}
-          />
-        </div>
+        <PromptTemplateSlotEditor
+          activeSlot={activeSlot}
+          value={values[activeSlot.id] ?? ""}
+          slots={spec.slots}
+          onChangeValue={(val) => setValues((s) => ({ ...s, [activeSlot.id]: val }))}
+          onSelectSlot={setActiveId}
+        />
       )}
 
       <div className="oc-iui-draft-bar">
@@ -107,22 +135,24 @@ export function PromptTemplateBlock({ spec, notes, streaming, readOnly, nested }
             type="button"
             className="oc-iui-btn"
             disabled={streaming}
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(filled);
-                flashCopied();
-              } catch {
-                /* ignore */
-              }
-            }}
+            onClick={() => void copyFilled(filled)}
           >
             {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
             {copied ? "已复制" : "复制完整内容"}
           </button>
           {canSend && (
-            <button type="button" className="oc-iui-btn is-primary" disabled={!!busy} onClick={() => sendUserText(filled)}>
-              <Send size={14} aria-hidden />
-              {spec.submit ?? "发给助手执行"}
+            <button
+              type="button"
+              className="oc-iui-btn is-primary"
+              disabled={!!busy || sending}
+              onClick={() => {
+                void sendPrompt(filled, (ok) => {
+                  if (ok) setSentFilled(filled);
+                });
+              }}
+            >
+              {sentCurrent ? <Check size={14} aria-hidden /> : <Send size={14} aria-hidden />}
+              {sending ? "发送中…" : sentCurrent ? "已发送" : (spec.submit ?? "发给助手执行")}
             </button>
           )}
         </span>
@@ -142,8 +172,90 @@ function fmtSeconds(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function StoryboardShotRow({
+  shot: sh,
+  index: i,
+  text,
+  sec,
+  streaming,
+  copied,
+  canSend,
+  busy,
+  onChangeLine,
+  onCopyPrompt,
+  onGenerate,
+}: {
+  shot: StoryboardSpec["shots"][number];
+  index: number;
+  text: string;
+  sec: number;
+  streaming: boolean;
+  copied: boolean;
+  canSend: boolean;
+  busy: boolean;
+  onChangeLine: (value: string) => void;
+  onCopyPrompt: (prompt: string) => void;
+  onGenerate: () => void;
+}) {
+  return (
+    <div className="oc-iui-shot-row">
+      <div className="oc-iui-shot-thumb">
+        {sh.image ? (
+          <Media src={sh.image} alt={`镜 ${sh.no}`} className="oc-iui-shot-media" />
+        ) : (
+          <div className={cn("oc-iui-shot-clapper", `is-tone-${i % 6}`)}>
+            <span>镜 {sh.no}</span>
+            <span>~{sec}s</span>
+          </div>
+        )}
+        {sh.shotType && <div className="oc-iui-shot-type">{sh.shotType}</div>}
+      </div>
+      <div className="min-w-0 flex-1 flex flex-col gap-2">
+        {sh.prompt && <div className="oc-iui-shot-prompt">画面：{sh.prompt}</div>}
+        <textarea
+          className="oc-iui-textarea oc-iui-shot-line"
+          aria-label={`镜 ${sh.no} 口播台词`}
+          rows={2}
+          disabled={streaming}
+          value={text}
+          onChange={(e) => onChangeLine(e.target.value)}
+        />
+        <div className="oc-iui-shot-foot">
+          <span>{text.replace(/\s+/g, "").length} 字 · 预计 {sec} 秒</span>
+          <div className="flex flex-wrap gap-1.5">
+            {sh.prompt && !streaming && (
+              <button
+                type="button"
+                className="oc-iui-text-btn"
+                onClick={() => onCopyPrompt(sh.prompt!)}
+              >
+                {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+                {copied ? "已复制" : "复制画面提示词"}
+              </button>
+            )}
+            {canSend && (
+              <button
+                type="button"
+                className="oc-iui-text-btn"
+                disabled={busy}
+                onClick={onGenerate}
+              >
+                <Sparkles size={13} aria-hidden />
+                生成此镜画面
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function StoryboardBlock({ spec, notes, streaming, readOnly, nested }: BlockProps<StoryboardSpec>) {
   const { sendUserText, busy } = useChatInteraction();
+  const toast = useToast();
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
   const [speedIdx, setSpeedIdx] = useState<number>(() => {
     let best = 1;
     let diff = Number.POSITIVE_INFINITY;
@@ -184,64 +296,31 @@ export function StoryboardBlock({ spec, notes, streaming, readOnly, nested }: Bl
           const text = lines[i] ?? sh.line;
           const sec = durations[i]!;
           return (
-            <div key={`${sh.no}:${i}`} className="oc-iui-shot-row">
-              <div className="oc-iui-shot-thumb">
-                {sh.image ? (
-                  <Media src={sh.image} alt={`镜 ${sh.no}`} className="oc-iui-shot-media" />
-                ) : (
-                  <div className={cn("oc-iui-shot-clapper", `is-tone-${i % 6}`)}>
-                    <span>镜 {sh.no}</span>
-                    <span>~{sec}s</span>
-                  </div>
-                )}
-                {sh.shotType && <div className="oc-iui-shot-type">{sh.shotType}</div>}
-              </div>
-              <div className="min-w-0 flex-1 flex flex-col gap-2">
-                {sh.prompt && <div className="oc-iui-shot-prompt">画面：{sh.prompt}</div>}
-                <textarea
-                  className="oc-iui-textarea oc-iui-shot-line"
-                  aria-label={`镜 ${sh.no} 口播台词`}
-                  rows={2}
-                  disabled={streaming}
-                  value={text}
-                  onChange={(e) => setEditedLines((prev) => ({ ...prev, [i]: e.target.value }))}
-                />
-                <div className="oc-iui-shot-foot">
-                  <span>{text.replace(/\s+/g, "").length} 字 · 预计 {sec} 秒</span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {sh.prompt && !streaming && (
-                      <button
-                        type="button"
-                        className="oc-iui-text-btn"
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(sh.prompt!);
-                            setCopiedIdx(i);
-                            setTimeout(() => setCopiedIdx(null), 1500);
-                          } catch {
-                            /* ignore */
-                          }
-                        }}
-                      >
-                        {copiedIdx === i ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
-                        {copiedIdx === i ? "已复制" : "复制画面 Prompt"}
-                      </button>
-                    )}
-                    {canSend && (
-                      <button
-                        type="button"
-                        className="oc-iui-text-btn"
-                        disabled={!!busy}
-                        onClick={() => sendUserText(`请帮我细化并生成分镜 ${sh.no}（${sh.shotType ?? "镜头"}）的画面：${sh.prompt || text}`)}
-                      >
-                        <Sparkles size={13} aria-hidden />
-                        生成此镜画面
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <StoryboardShotRow
+              key={`${sh.no}:${i}`}
+              shot={sh}
+              index={i}
+              text={text}
+              sec={sec}
+              streaming={streaming}
+              copied={copiedIdx === i}
+              canSend={canSend}
+              busy={!!busy}
+              onChangeLine={(val) => setEditedLines((prev) => ({ ...prev, [i]: val }))}
+              onCopyPrompt={async (prompt) => {
+                try {
+                  await navigator.clipboard.writeText(prompt);
+                  setCopiedIdx(i);
+                  clearTimeout(copyTimerRef.current);
+                  copyTimerRef.current = setTimeout(() => setCopiedIdx(null), 1500);
+                } catch {
+                  toast("复制失败，请手动选中文本复制", "error");
+                }
+              }}
+              onGenerate={() =>
+                sendUserText?.(`请帮我细化并生成分镜 ${sh.no}（${sh.shotType ?? "镜头"}）的画面：${sh.prompt || text}`)
+              }
+            />
           );
         })}
       </div>

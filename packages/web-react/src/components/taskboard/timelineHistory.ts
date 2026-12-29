@@ -227,7 +227,7 @@ export function useTimelineHistory(auth: AuthSession, owner: string | null) {
   const controller = useMemo(
     () =>
       new TimelineHistory((id, options) => {
-        if (!owner) return Promise.reject(new Error('未选择单据'))
+        if (!owner) return Promise.reject(new Error('未选择任务'))
         return taskboardApi.listTimelinePage(auth, id, options)
       }),
     [auth, owner],

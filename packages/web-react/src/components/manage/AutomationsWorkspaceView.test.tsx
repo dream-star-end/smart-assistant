@@ -88,9 +88,18 @@ describe("AutomationsWorkspaceView", () => {
     expect(screen.getByTestId("automation-pillar-smart-flow")).toBeInTheDocument();
     expect(screen.getByTestId("automation-quick-templates").querySelectorAll("button")).toHaveLength(4);
 
-    // 点击「自然语言自动化」直接进入对话编排
+    // 点击「自然语言自动化」直接进入对话编排（不暴露内部工具名 create_reminder）
     fireEvent.click(screen.getByTestId("automation-pillar-smart-flow"));
-    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("create_reminder"));
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("自然语言自动化任务"));
+    expect(onAskInChat).toHaveBeenCalledWith(expect.not.stringContaining("create_reminder"));
+
+    // 点击「周期监测与巡检」卡片走可视化频率模式，不默认展开手写 Cron
+    fireEvent.click(screen.getByTestId("automation-pillar-monitor"));
+    const monitorDialog = await screen.findByRole("dialog", { name: "新建自动化任务" });
+    expect(within(monitorDialog).getByDisplayValue("周期变更监测")).toBeInTheDocument();
+    expect(within(monitorDialog).getByTestId("cron-every-hours-input")).toBeInTheDocument();
+    expect(within(monitorDialog).getByTestId("cron-advanced-details")).not.toHaveAttribute("open");
+    fireEvent.click(within(monitorDialog).getByRole("button", { name: "取消" }));
 
     // 点击「定时日程」卡片打开弹窗并预填周报模板
     fireEvent.click(screen.getByTestId("automation-pillar-schedule"));
@@ -168,5 +177,60 @@ describe("AutomationsWorkspaceView", () => {
       ),
     );
     expect(await screen.findByTestId("automations-job-grid")).toBeInTheDocument();
+  });
+
+  test("卡片展示上次执行失败状态与原因、静默巡检中文标签，并支持「立即试跑」与展开执行记录（P0-1）", async () => {
+    const failedJob: CronJob = {
+      ...ACTIVE_JOB,
+      id: "fail-1",
+      label: "行情监测",
+      heartbeat: true,
+      lastRunStatus: "failed",
+      lastRunError: "上游接口超时",
+      lastRunDurationMs: 2400,
+    };
+    vi.spyOn(api, "listCron").mockResolvedValue([failedJob]);
+    const listCronRuns = vi.spyOn(api, "listCronRuns").mockResolvedValue([
+      {
+        id: "r1",
+        jobId: "fail-1",
+        status: "failed",
+        trigger: "scheduled",
+        startedAt: Date.now() - 60_000,
+        finishedAt: Date.now() - 57_600,
+        durationMs: 2400,
+        error: "上游接口超时",
+      },
+    ]);
+    const runCronNow = vi.spyOn(api, "runCronNow").mockResolvedValue({
+      ok: true,
+      run: {
+        id: "r2",
+        jobId: "fail-1",
+        status: "succeeded",
+        trigger: "manual",
+        startedAt: Date.now() - 1000,
+        finishedAt: Date.now(),
+        durationMs: 1000,
+        summary: "已推送最新摘要",
+      },
+    });
+    renderView();
+
+    await screen.findByTestId("automations-job-grid");
+    expect(screen.getByText("静默巡检（有变化再提醒）")).toBeInTheDocument();
+    expect(screen.queryByText("心跳探针")).not.toBeInTheDocument();
+    const errBox = document.querySelector('[data-automation-last-error="fail-1"]');
+    expect(errBox).not.toBeNull();
+    expect(errBox).toHaveTextContent("上次执行失败");
+
+    // 展开执行记录
+    fireEvent.click(screen.getByRole("button", { name: "查看「行情监测」执行记录" }));
+    await waitFor(() => expect(listCronRuns).toHaveBeenCalledWith(auth, "fail-1"));
+
+    // 立即试跑
+    fireEvent.click(screen.getByRole("button", { name: "立即试跑「行情监测」" }));
+    await waitFor(() => expect(runCronNow).toHaveBeenCalledWith(auth, "fail-1"));
+    expect(await screen.findByText(/试跑「行情监测」完成/)).toBeInTheDocument();
   });
 });

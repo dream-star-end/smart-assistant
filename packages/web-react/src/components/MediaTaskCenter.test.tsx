@@ -123,7 +123,7 @@ describe('MediaTaskCenter', () => {
     const view = render(<MediaTaskCenter open auth={auth} liveJob={null} onOpenChange={() => {}} />)
     expect(await screen.findByText('任务 2')).toBeInTheDocument()
     expect(screen.getByText('需确认衔接')).toBeInTheDocument()
-    expect(screen.getByText('依赖已变')).toBeInTheDocument()
+    expect(screen.getByText('前置分镜已更新')).toBeInTheDocument()
     expect(screen.getByText('前面 1 个')).toBeInTheDocument()
 
     view.rerender(
@@ -240,7 +240,7 @@ describe('MediaTaskCenter', () => {
       throw new Error(`allowlist-denied UI must not fetch protected history: ${url}`)
     })
     render(<MediaTaskCenter open auth={auth} liveJob={null} onOpenChange={() => {}} />)
-    expect(await screen.findByText('本账号暂未开放本地 H3 视频生成。')).toBeInTheDocument()
+    expect(await screen.findByText('本账号暂未开放视频生成功能。')).toBeInTheDocument()
     expect(fetch).toHaveBeenCalledTimes(1)
     // 未开放时不再悬着一个空的「单段视频」标题(M-17)。
     expect(screen.queryByText('单段视频')).not.toBeInTheDocument()
@@ -330,7 +330,7 @@ describe('MediaTaskCenter', () => {
     )
     await screen.findByText('一只在雪地里奔跑的柴犬')
     expect(screen.queryByRole('button', { name: /复制提示词/ })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '继续' }))
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(onReusePrompt).toHaveBeenCalledTimes(1)
     expect(onReusePrompt).toHaveBeenCalledWith(failed)
     const draft = mediaTaskContinuationDraft(failed, [{ id: 'another-session' }, { id: 'original-session' }])
@@ -510,6 +510,10 @@ describe('MediaTaskCenter', () => {
     expect(video?.hasAttribute('playsinline')).toBe(true)
     expect(video?.getAttribute('webkit-playsinline')).toBe('true')
     expect(video?.getAttribute('x5-playsinline')).toBe('true')
+    // 播放结束不自动销毁播放器与「下载 MP4」按钮（P1-4）
+    fireEvent.ended(video!)
+    expect(document.querySelector('video')).not.toBeNull()
+    expect(screen.getByRole('link', { name: /下载 MP4/ })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '收起预览' }))
     expect(document.querySelector('video')).toBeNull()
     expect(screen.getByRole('button', { name: '播放或下载结果' })).toBeInTheDocument()

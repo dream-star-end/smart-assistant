@@ -1,8 +1,28 @@
 import type { AssistantOfficeCommand, AssistantOfficeReport } from '@openclaude/protocol/browser'
+import { useDeveloperMode } from '../../lib/developerMode'
 
 const action = 'oc-btn-tactile min-h-11 min-w-11 rounded-lg px-2 text-meta font-medium text-accent hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:min-h-8 [@media(hover:none)]:min-h-11'
 const lanes = { advance: '可推进', prepare: '先核实', decide: '待决定', await: '跟进中', hold: '暂停' }
 const modes: Record<string, string> = { single_worker: '单人', swarm_parallel: '并行', roundtable_debate: '多视角' }
+const routingSources: Record<string, string> = {
+  auto: '自动匹配',
+  manual: '手动指定',
+  rule: '按规则',
+  default: '默认配置',
+  fallback: '兜底选择',
+  planner: '智能规划',
+  duty: '定时职责',
+}
+const routingTiers: Record<string, string> = {
+  routine: '常规',
+  standard: '标准',
+  complex: '复杂',
+  deep: '深度',
+  fast: '快速',
+  light: '轻量',
+  heavy: '深度',
+  premium: '高阶',
+}
 function stamp(ms: number) {
   return new Date(ms).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour:'2-digit', minute:'2-digit' })
 }
@@ -11,6 +31,7 @@ export function AssistantPlan({ report, busy, send, draft, adding }: {
   report: AssistantOfficeReport; busy: boolean; send: (c: AssistantOfficeCommand) => void
   draft: (goal: string) => void; adding: boolean
 }) {
+  const [devMode] = useDeveloperMode()
   const c = report.continuity
   if (!c) return null
   const late = !c.lastSweep || Date.now() - c.lastSweep > 600_000
@@ -61,7 +82,11 @@ export function AssistantPlan({ report, busy, send, draft, adding }: {
       <summary className="cursor-pointer">模型与分工 · 常规 {c.routineModel}</summary>
       <p>新派单按复杂度推荐专家、模型和模式。下方为派单决策，不代表实际用量或人数。原会话沿用原模型；定时职责单独执行。</p>
       {!c.routing.length && <p>还没有可核实的新派单记录。</p>}
-      {c.routing.map((r,i) => <p key={`${r.at}-${i}`}>{stamp(r.at)} · {r.source} · {r.tier} · {modes[r.mode] ?? r.mode} · {r.model}</p>)}
+      {c.routing.map((r,i) => {
+        const sourceText = devMode ? r.source : (routingSources[r.source.toLowerCase()] ?? '自动匹配')
+        const tierText = devMode ? r.tier : (routingTiers[r.tier.toLowerCase()] ?? '标准')
+        return <p key={`${r.at}-${i}`}>{stamp(r.at)} · {sourceText} · {tierText} · {modes[r.mode] ?? r.mode} · {r.model}</p>
+      })}
     </details>
   </div>
 }

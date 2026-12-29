@@ -11,6 +11,7 @@ import { type SwarmWakeDelivery, pauseRoundtable } from "../../lib/api/wave4Api"
 import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Button, Spinner, useToast } from "../ui";
+import { useSheetSwipeDismiss } from "../ui/useSheetSwipeDismiss";
 import { RoundtableFeed } from "./RoundtableFeed";
 import { RoundtableHandoffBar } from "./RoundtableHandoffBar";
 import { RoundtableHeaderBar } from "./RoundtableHeaderBar";
@@ -61,6 +62,154 @@ export type RoundtableDrawerContentProps = {
   onSaveRoundtableTicket?: (snapshot: SwarmSnapshot) => Promise<void> | void;
 };
 
+function RoundtableAbortConfirmBar({
+  pausing,
+  onCancel,
+  onConfirm,
+}: {
+  pausing: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="border-b border-border/60 bg-surface px-3.5 py-2 sm:px-4">
+      <div
+        data-testid="swarm-abort-confirm"
+        data-tone="danger"
+        className="oc-studio-tint flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2"
+      >
+        <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-danger">
+          <ShieldAlert size={14} aria-hidden />
+          确认暂停当前圆桌讨论？在途席位将被中止，已完成讨论与活体白板会完整保留。
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={pausing}
+            onClick={onCancel}
+            className="min-h-10 sm:min-h-8"
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="danger"
+            disabled={pausing}
+            data-testid="swarm-abort-confirm-btn"
+            onClick={onConfirm}
+            className="min-h-10 sm:min-h-8"
+          >
+            {pausing ? <Spinner size={12} /> : <OctagonX size={12} aria-hidden />}
+            {pausing ? "暂停中…" : "确认暂停"}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RoundtableMobileSearchBar({
+  inputRef,
+  search,
+  onSearchChange,
+  onClose,
+}: {
+  inputRef: RefObject<HTMLInputElement | null>;
+  search: string;
+  onSearchChange: (v: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      data-testid="swarm-mobile-search-bar"
+      className="flex items-center gap-1.5 border-b border-border/60 bg-surface/95 px-3.5 py-2 sm:hidden"
+    >
+      <div className="relative min-w-0 flex-1">
+        <Search
+          size={14}
+          strokeWidth={1.75}
+          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
+        />
+        <input
+          ref={inputRef}
+          type="search"
+          value={search}
+          onChange={(e) => onSearchChange(e.target.value)}
+          placeholder="搜索发言、@席位或 #序号"
+          aria-label="输入关键词搜索圆桌讨论"
+          data-testid="swarm-mobile-search-input"
+          className="oc-field-control oc-studio-well h-9 w-full rounded-full pl-8 pr-3 text-base text-fg outline-none placeholder:text-sm placeholder:text-faint focus:border-accent/45 focus:bg-surface focus:ring-2 focus:ring-accent/15"
+        />
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="收起搜索"
+        data-testid="swarm-mobile-search-close"
+        className="oc-spring-press min-h-10 shrink-0 rounded-full px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+      >
+        取消
+      </button>
+    </div>
+  );
+}
+
+function RoundtableFeedFilterBar({
+  selectedMember,
+  trimmedSearch,
+  hitCount,
+  onClearMember,
+  onClearSearch,
+}: {
+  selectedMember: string | null;
+  trimmedSearch: string;
+  hitCount: number;
+  onClearMember: () => void;
+  onClearSearch: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-bg/50 px-3.5 py-1.5 text-caption sm:px-4">
+      {selectedMember && (
+        <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 font-medium text-accent">
+          @{selectedMember}
+          <button
+            type="button"
+            aria-label="取消席位筛选"
+            onClick={onClearMember}
+            className="hover:opacity-75"
+          >
+            <X size={11} />
+          </button>
+        </span>
+      )}
+      {trimmedSearch && (
+        <span className="inline-flex items-center gap-1 rounded-full bg-hover px-2.5 py-0.5 text-fg">
+          “{trimmedSearch}”
+          <button
+            type="button"
+            aria-label="清空搜索"
+            onClick={onClearSearch}
+            className="hover:opacity-75"
+          >
+            <X size={11} />
+          </button>
+        </span>
+      )}
+      {trimmedSearch && (
+        <span
+          data-testid="swarm-search-hit-count"
+          className="ml-auto shrink-0 font-mono text-micro text-faint tabular-nums"
+        >
+          找到 {hitCount} 条
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function RoundtableDrawerContent({
   open,
   onOpenChange,
@@ -103,8 +252,28 @@ export function RoundtableDrawerContent({
 }: RoundtableDrawerContentProps) {
   const toast = useToast();
   const [pausing, setPausing] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [invitePreferredMode, setInvitePreferredMode] = useState<"agent" | "model" | undefined>(undefined);
+  const {
+    dragging: sheetDragging,
+    dragStyle: sheetDragStyle,
+    handlePointerDown: handleSheetPointerDown,
+    handleTouchStart: handleSheetTouchStart,
+  } = useSheetSwipeDismiss({
+    enabled: true,
+    open,
+    direction: "down",
+    contentRef,
+    onDismiss: () => onOpenChange(false),
+    handleSelector: '[data-testid="roundtable-sheet-drag-handle"]',
+    handleOnly: true,
+  });
   const rtStageInfo = roundtableStageMeta(snapshot.roundtable?.stage);
   const canControlRoundtable = active || rtStageInfo.isPaused;
+  const canDispatchInvite = Boolean(canControlRoundtable && auth && sessionId);
+  const firstFailedMemberName = snapshot.members.find(
+    (m) => m.status !== "killed" && Boolean(m.failed || m.lastError?.trim()),
+  )?.name;
   const canSidebandPause = Boolean(
     active && !rtStageInfo.isPaused && !rtStageInfo.isConcluded && auth && sessionId,
   );
@@ -151,11 +320,15 @@ export function RoundtableDrawerContent({
           data-testid="swarm-board-drawer"
           data-board-mode="roundtable"
           data-swarm-active={active ? "true" : undefined}
+          data-dragging={sheetDragging ? "true" : undefined}
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             contentRef.current?.focus({ preventScroll: true });
           }}
+          onPointerDown={handleSheetPointerDown}
+          onTouchStart={handleSheetTouchStart}
+          style={sheetDragStyle}
           className={cn(
             "oc-surface-popover oc-swarm-studio-card fixed inset-x-0 bottom-0 top-auto z-[var(--z-drawer)] flex translate-x-0 translate-y-0 flex-col overflow-hidden text-fg outline-none",
             "h-[92dvh] max-h-[min(92dvh,calc(var(--oc-visual-height,100dvh)-1rem))] w-full rounded-t-2xl rounded-b-none pb-[env(safe-area-inset-bottom,0px)] oc-sheet-in-bottom",
@@ -163,8 +336,18 @@ export function RoundtableDrawerContent({
             "sm:h-[86dvh] sm:max-h-[min(86dvh,calc(var(--oc-visual-height,100dvh)-2rem))] sm:w-[calc(100vw-2.5rem)] sm:max-w-6xl sm:rounded-2xl sm:animate-in",
           )}
         >
-          <div aria-hidden className="flex justify-center bg-surface pt-2 pb-0.5 sm:hidden">
-            <span className="h-1 w-9 rounded-full bg-border-strong/70" />
+          <div
+            data-testid="roundtable-sheet-drag-handle"
+            className="flex cursor-grab touch-none select-none justify-center bg-surface pt-2 pb-1 active:cursor-grabbing sm:hidden"
+          >
+            <button
+              type="button"
+              aria-label="关闭圆桌抽屉"
+              onClick={() => onOpenChange(false)}
+              className="flex min-h-6 w-16 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span className="h-1 w-9 rounded-full bg-border-strong/70" aria-hidden />
+            </button>
           </div>
 
           <RoundtableHeaderBar
@@ -182,76 +365,20 @@ export function RoundtableDrawerContent({
           />
 
           {active && confirmAbort && effectiveStopRoundtable && (
-            <div className="border-b border-border/60 bg-surface px-3.5 py-2 sm:px-4">
-              <div
-                data-testid="swarm-abort-confirm"
-                data-tone="danger"
-                className="oc-studio-tint flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2"
-              >
-                <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-danger">
-                  <ShieldAlert size={14} aria-hidden />
-                  确认暂停当前圆桌讨论？在途席位将被中止，已完成讨论与活体白板会完整保留。
-                </span>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={pausing}
-                    onClick={onCancelConfirmAbort}
-                    className="min-h-10 sm:min-h-8"
-                  >
-                    取消
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="danger"
-                    disabled={pausing}
-                    data-testid="swarm-abort-confirm-btn"
-                    onClick={() => void handleConfirmPause()}
-                    className="min-h-10 sm:min-h-8"
-                  >
-                    {pausing ? <Spinner size={12} /> : <OctagonX size={12} aria-hidden />}
-                    {pausing ? "暂停中…" : "确认暂停"}
-                  </Button>
-                </div>
-              </div>
-            </div>
+            <RoundtableAbortConfirmBar
+              pausing={pausing}
+              onCancel={onCancelConfirmAbort}
+              onConfirm={() => void handleConfirmPause()}
+            />
           )}
 
           {mobileSearchOpen && (
-            <div
-              data-testid="swarm-mobile-search-bar"
-              className="flex items-center gap-1.5 border-b border-border/60 bg-surface/95 px-3.5 py-2 sm:hidden"
-            >
-              <div className="relative min-w-0 flex-1">
-                <Search
-                  size={14}
-                  strokeWidth={1.75}
-                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
-                />
-                <input
-                  ref={mobileSearchInputRef}
-                  type="search"
-                  value={search}
-                  onChange={(e) => onSearchChange(e.target.value)}
-                  placeholder="搜索发言、@席位或 #序号"
-                  aria-label="输入关键词搜索圆桌讨论"
-                  data-testid="swarm-mobile-search-input"
-                  className="oc-field-control oc-studio-well h-9 w-full rounded-full pl-8 pr-3 text-base text-fg outline-none placeholder:text-sm placeholder:text-faint focus:border-accent/45 focus:bg-surface focus:ring-2 focus:ring-accent/15"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={onCloseMobileSearch}
-                aria-label="收起搜索"
-                data-testid="swarm-mobile-search-close"
-                className="oc-spring-press min-h-10 shrink-0 rounded-full px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
-              >
-                取消
-              </button>
-            </div>
+            <RoundtableMobileSearchBar
+              inputRef={mobileSearchInputRef}
+              search={search}
+              onSearchChange={onSearchChange}
+              onClose={onCloseMobileSearch}
+            />
           )}
 
           <RoundtableSeatStrip
@@ -266,6 +393,9 @@ export function RoundtableDrawerContent({
             myAgents={myAgents}
             models={models}
             canControl={canControlRoundtable}
+            inviteOpen={inviteOpen}
+            onInviteOpenChange={setInviteOpen}
+            invitePreferredMode={invitePreferredMode}
           />
 
           <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-surface/80 px-3.5 py-1.5 md:hidden">
@@ -307,42 +437,13 @@ export function RoundtableDrawerContent({
               )}
             >
               {(selectedMember || trimmedSearch) && (
-                <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-bg/50 px-3.5 py-1.5 text-caption sm:px-4">
-                  {selectedMember && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 font-medium text-accent">
-                      @{selectedMember}
-                      <button
-                        type="button"
-                        aria-label="取消席位筛选"
-                        onClick={() => onSelectMember(null)}
-                        className="hover:opacity-75"
-                      >
-                        <X size={11} />
-                      </button>
-                    </span>
-                  )}
-                  {trimmedSearch && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-hover px-2.5 py-0.5 text-fg">
-                      “{trimmedSearch}”
-                      <button
-                        type="button"
-                        aria-label="清空搜索"
-                        onClick={() => onSearchChange("")}
-                        className="hover:opacity-75"
-                      >
-                        <X size={11} />
-                      </button>
-                    </span>
-                  )}
-                  {trimmedSearch && (
-                    <span
-                      data-testid="swarm-search-hit-count"
-                      className="ml-auto shrink-0 font-mono text-micro text-faint tabular-nums"
-                    >
-                      找到 {filteredPosts.length} 条
-                    </span>
-                  )}
-                </div>
+                <RoundtableFeedFilterBar
+                  selectedMember={selectedMember}
+                  trimmedSearch={trimmedSearch}
+                  hitCount={filteredPosts.length}
+                  onClearMember={() => onSelectMember(null)}
+                  onClearSearch={() => onSearchChange("")}
+                />
               )}
 
               <div className="relative flex min-h-0 flex-1 flex-col">
@@ -364,6 +465,23 @@ export function RoundtableDrawerContent({
                     onJumpSeq={onJumpSeq}
                     onQuote={onQuotePost}
                     registerRowRef={registerRowRef}
+                    onInspectFirstFailed={
+                      firstFailedMemberName
+                        ? () => {
+                            onSelectMember(firstFailedMemberName);
+                            onChangeRtMobileTab("feed");
+                          }
+                        : undefined
+                    }
+                    onAdjustModelRetry={
+                      canDispatchInvite
+                        ? () => {
+                            setInvitePreferredMode("model");
+                            setInviteOpen(true);
+                          }
+                        : undefined
+                    }
+                    onFollowUpRetry={onFollowUpSummary}
                   />
                 </div>
 

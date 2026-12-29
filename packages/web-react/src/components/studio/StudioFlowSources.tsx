@@ -413,7 +413,7 @@ export function StudioFlowSources(props: StudioFlowSourcesProps) {
         continue
       }
       if (file.size > FLOW_SOURCE_MAX_BYTES) {
-        errors.push(`${file.name}：图片不能超过 10 MiB`)
+        errors.push(`${file.name}：图片不能超过 10 MB`)
         continue
       }
       valid.push(file)
@@ -509,13 +509,13 @@ export function StudioFlowSources(props: StudioFlowSourcesProps) {
   const hintText =
     mode === 'i2v'
       ? effectiveMax >= 2
-        ? '第 1 张为首帧（必填），第 2 张为尾帧（可选）；支持 PNG / JPG / WebP，单张 ≤ 10 MiB。'
-        : '选择 1 张图片作为首帧；支持 PNG / JPG / WebP，单张 ≤ 10 MiB。'
+        ? '第 1 张为首帧（必填），第 2 张为尾帧（可选）；支持 PNG / JPG / WebP，单张 ≤ 10 MB。'
+        : '选择 1 张图片作为首帧；支持 PNG / JPG / WebP，单张 ≤ 10 MB。'
       : mode === 'layers'
-        ? '选择 1 张 PNG / JPG / WebP 图片拆解为背景与透明前景 RGBA 图层，单张 ≤ 10 MiB。'
+        ? '选择 1 张 PNG / JPG / WebP 图片拆解为背景与透明前景图层，单张 ≤ 10 MB。'
         : mode === 'svg'
-          ? `第 1 张将作为 SVG 转换底图，其余为参考图（最多 ${effectiveMax} 张，可留空纯文生 SVG）；支持 PNG / JPG / WebP，单张 ≤ 10 MiB。`
-          : `按顺序作为${mode === 'i2i' ? '编辑' : '视频'}参考图，最多 ${effectiveMax} 张；支持 PNG / JPG / WebP，单张 ≤ 10 MiB。`
+          ? `第 1 张将作为 SVG 转换底图，其余为参考图（最多 ${effectiveMax} 张，可留空纯文生 SVG）；支持 PNG / JPG / WebP，单张 ≤ 10 MB。`
+          : `按顺序作为${mode === 'i2i' ? '编辑' : '视频'}参考图，最多 ${effectiveMax} 张；支持 PNG / JPG / WebP，单张 ≤ 10 MB。`
 
   const firstFrame = mode === 'i2v' ? (resolvedSources[0] ?? null) : null
   const lastFrame = mode === 'i2v' && effectiveMax >= 2 ? (resolvedSources[1] ?? null) : null

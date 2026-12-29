@@ -323,7 +323,7 @@ export function HostDatabasesModal({
           <EmptyState
             icon={Database}
             title="该节点当前没有托管站点数据库"
-            hint="若状态为「排水中」，可直接安全移除节点。"
+            hint="若状态为「排空中」，可直接安全移除节点。"
           />
         ) : (
           <div className="oc-surface-card divide-y divide-border rounded-xl">

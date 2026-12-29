@@ -33,7 +33,7 @@ import { TeamBadgeChip } from "./module-orgUi";
 import { orgErrText, orgRoleLabel } from "./orgShared";
 
 /** 成员数超过这个值才显示搜索框与分页（小组织一屏看完，不加控件噪音）。 */
-export const MEMBER_SEARCH_THRESHOLD = 10;
+export const MEMBER_SEARCH_THRESHOLD = 5;
 const MEMBER_PAGE_SIZE = 10;
 
 type RoleFilter = "all" | OrgRole;
@@ -72,6 +72,172 @@ const STATUS_FILTER_OPTIONS: SelectOption[] = [
 /** org 角色 → 徽章色调。 */
 function roleTone(role: OrgRole): "accent" | "info" | "neutral" {
   return role === "owner" ? "accent" : role === "admin" ? "info" : "neutral";
+}
+
+type MembersFilterHeaderProps = {
+  totalCount: number;
+  filteredCount: number;
+  activeMembers: number;
+  seatCap: number | null;
+  seatFull: boolean;
+  seatRemaining: number | null;
+  canManageBilling: boolean;
+  onAddSeats?: () => void;
+  showMemberSearch: boolean;
+  memberQuery: string;
+  onMemberQueryChange: (next: string) => void;
+  roleFilter: RoleFilter;
+  onRoleFilterChange: (next: RoleFilter) => void;
+  roleCounts: Record<RoleFilter, number>;
+  hasTeams: boolean;
+  teamFilter: string;
+  onTeamFilterChange: (next: string) => void;
+  teamFilterOptions: SelectOption[];
+  hasSuspended: boolean;
+  statusFilter: StatusFilter;
+  onStatusFilterChange: (next: StatusFilter) => void;
+  hasActiveFilters: boolean;
+  onClearFilters: () => void;
+};
+
+function MembersFilterBar({
+  roleFilter,
+  onRoleFilterChange,
+  roleCounts,
+  hasTeams,
+  teamFilter,
+  onTeamFilterChange,
+  teamFilterOptions,
+  hasSuspended,
+  statusFilter,
+  onStatusFilterChange,
+}: Pick<
+  MembersFilterHeaderProps,
+  | "roleFilter"
+  | "onRoleFilterChange"
+  | "roleCounts"
+  | "hasTeams"
+  | "teamFilter"
+  | "onTeamFilterChange"
+  | "teamFilterOptions"
+  | "hasSuspended"
+  | "statusFilter"
+  | "onStatusFilterChange"
+>) {
+  return (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      {/* biome-ignore lint/a11y/useSemanticElements: WAI-ARIA filter pill group */}
+      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按角色筛选">
+        {ROLE_FILTER_TABS.map((tab) => {
+          const active = roleFilter === tab.value;
+          return (
+            <button
+              key={tab.value}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onRoleFilterChange(tab.value)}
+              className={
+                active
+                  ? "inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-1 text-caption font-medium text-accent tabular-nums [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
+                  : "inline-flex items-center gap-1 rounded-full bg-hover/60 px-2.5 py-1 text-caption text-muted tabular-nums hover:bg-hover [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
+              }
+            >
+              <span>{tab.label}</span>
+              <span className="opacity-75">{roleCounts[tab.value]}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {hasTeams && (
+          <Select
+            aria-label="按团队筛选"
+            inputSize="sm"
+            className="w-auto min-w-[8rem]"
+            value={teamFilter}
+            onValueChange={onTeamFilterChange}
+            options={teamFilterOptions}
+          />
+        )}
+        {hasSuspended && (
+          <Select
+            aria-label="按状态筛选"
+            inputSize="sm"
+            className="w-auto min-w-[7.5rem]"
+            value={statusFilter}
+            onValueChange={(v) => onStatusFilterChange(v as StatusFilter)}
+            options={STATUS_FILTER_OPTIONS}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MembersFilterHeader(props: MembersFilterHeaderProps) {
+  const { totalCount, filteredCount, activeMembers, seatCap, seatFull, seatRemaining } = props;
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-caption font-semibold uppercase tracking-wide text-faint tabular-nums">
+            成员（{totalCount}）
+          </span>
+          {seatCap != null && (
+            <span
+              className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium tabular-nums text-muted"
+              data-testid="member-seat-capsule"
+            >
+              <Users size={12} aria-hidden="true" />
+              席位 {activeMembers} / {seatCap}
+              {seatRemaining !== null && (
+                <span className={seatFull ? "text-warning" : "text-faint"}>
+                  · {seatFull ? "已满" : `余 ${seatRemaining}`}
+                </span>
+              )}
+            </span>
+          )}
+          {props.canManageBilling && props.onAddSeats && seatCap != null && (
+            <Button variant="secondary" size="sm" onClick={props.onAddSeats}>
+              扩容席位
+            </Button>
+          )}
+        </div>
+        {props.showMemberSearch && (
+          <div className="relative w-full sm:w-64">
+            <Search
+              size={14}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+            />
+            <Input
+              type="search"
+              inputSize="sm"
+              value={props.memberQuery}
+              onChange={(e) => props.onMemberQueryChange(e.target.value)}
+              placeholder="搜索姓名或邮箱"
+              aria-label="搜索成员"
+              className="pl-9"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* 角色 / 状态 / 团队多维快捷筛选栏（即使 ≤10 人也支持按角色与团队筛选） */}
+      <MembersFilterBar {...props} />
+
+      {props.hasActiveFilters && (
+        <div className="flex items-center justify-between gap-2 pb-2">
+          <p className="text-caption tabular-nums text-faint" data-testid="member-search-summary">
+            匹配 {filteredCount} / {totalCount} 位成员
+          </p>
+          <Button variant="ghost" size="sm" onClick={props.onClearFilters}>
+            清空筛选
+          </Button>
+        </div>
+      )}
+    </>
+  );
 }
 
 /**
@@ -307,6 +473,19 @@ export function MembersTab({
 
   async function changeRole(m: OrgMember, role: Exclude<OrgRole, "owner">) {
     if (role === m.org_role) return;
+    const label = m.display_name || m.email;
+    const promotingToAdmin = role === "admin";
+    const ok = await confirm({
+      title: promotingToAdmin
+        ? `将「${label}」设为组织管理员？`
+        : `将「${label}」降级为普通成员？`,
+      body: promotingToAdmin
+        ? "管理员可管理组织成员、部门团队、共享技能、组织设置并查看全组织用量与审计日志，请确认授权。"
+        : "降级后，该成员将不再拥有成员管理、团队配置、共享技能管理与组织设置权限。",
+      danger: !promotingToAdmin,
+      confirmText: promotingToAdmin ? "确认设为管理员" : "确认降为成员",
+    });
+    if (ok !== true) return;
     setBusyUid(m.user_id);
     try {
       await api.patchOrgMember(auth, m.user_id, { org_role: role });
@@ -375,120 +554,36 @@ export function MembersTab({
     <div className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
       {/* 成员列表与多维筛选 */}
       <div className="min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-caption font-semibold uppercase tracking-wide text-faint tabular-nums">
-              成员（{members.length}）
-            </span>
-            {seatCap != null && (
-              <span
-                className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium tabular-nums text-muted"
-                data-testid="member-seat-capsule"
-              >
-                <Users size={12} aria-hidden="true" />
-                席位 {activeMembers} / {seatCap}
-                {seatRemaining !== null && (
-                  <span className={seatFull ? "text-warning" : "text-faint"}>
-                    · {seatFull ? "已满" : `余 ${seatRemaining}`}
-                  </span>
-                )}
-              </span>
-            )}
-            {canManageBilling && onAddSeats && seatCap != null && (
-              <Button variant="secondary" size="sm" onClick={onAddSeats}>
-                扩容席位
-              </Button>
-            )}
-          </div>
-
-          {showMemberSearch && (
-            <div className="relative w-full sm:w-64">
-              <Search
-                size={14}
-                aria-hidden="true"
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
-              />
-              <Input
-                type="search"
-                inputSize="sm"
-                value={memberQuery}
-                onChange={(e) => setMemberQuery(e.target.value)}
-                placeholder="搜索姓名或邮箱"
-                aria-label="搜索成员"
-                className="pl-9"
-              />
-            </div>
-          )}
-        </div>
-
-        {/* 角色 / 状态 / 团队多维快捷筛选栏（即使 ≤10 人也支持按角色与团队筛选） */}
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          {/* biome-ignore lint/a11y/useSemanticElements: WAI-ARIA filter pill group */}
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按角色筛选">
-            {ROLE_FILTER_TABS.map((tab) => {
-              const active = roleFilter === tab.value;
-              return (
-                <button
-                  key={tab.value}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setRoleFilter(tab.value)}
-                  className={
-                    active
-                      ? "inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-1 text-caption font-medium text-accent tabular-nums [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-                      : "inline-flex items-center gap-1 rounded-full bg-hover/60 px-2.5 py-1 text-caption text-muted tabular-nums hover:bg-hover [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-                  }
-                >
-                  <span>{tab.label}</span>
-                  <span className="opacity-75">{roleCounts[tab.value]}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {teams.length > 0 && (
-              <Select
-                aria-label="按团队筛选"
-                inputSize="sm"
-                className="w-auto min-w-[8rem]"
-                value={teamFilter}
-                onValueChange={setTeamFilter}
-                options={teamFilterOptions}
-              />
-            )}
-            {hasSuspended && (
-              <Select
-                aria-label="按状态筛选"
-                inputSize="sm"
-                className="w-auto min-w-[7.5rem]"
-                value={statusFilter}
-                onValueChange={(v) => setStatusFilter(v as StatusFilter)}
-                options={STATUS_FILTER_OPTIONS}
-              />
-            )}
-          </div>
-        </div>
-
-        {hasActiveFilters && (
-          <div className="flex items-center justify-between gap-2 pb-2">
-            <p className="text-caption tabular-nums text-faint" data-testid="member-search-summary">
-              匹配 {filteredMembers.length} / {members.length} 位成员
-            </p>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setMemberQuery("");
-                setRoleFilter("all");
-                setStatusFilter("all");
-                setTeamFilter("all");
-              }}
-            >
-              清空筛选
-            </Button>
-          </div>
-        )}
+        <MembersFilterHeader
+          totalCount={members.length}
+          filteredCount={filteredMembers.length}
+          activeMembers={activeMembers}
+          seatCap={seatCap}
+          seatFull={seatFull}
+          seatRemaining={seatRemaining}
+          canManageBilling={canManageBilling}
+          onAddSeats={onAddSeats}
+          showMemberSearch={showMemberSearch}
+          memberQuery={memberQuery}
+          onMemberQueryChange={setMemberQuery}
+          roleFilter={roleFilter}
+          onRoleFilterChange={setRoleFilter}
+          roleCounts={roleCounts}
+          hasTeams={teams.length > 0}
+          teamFilter={teamFilter}
+          onTeamFilterChange={setTeamFilter}
+          teamFilterOptions={teamFilterOptions}
+          hasSuspended={hasSuspended}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          hasActiveFilters={hasActiveFilters}
+          onClearFilters={() => {
+            setMemberQuery("");
+            setRoleFilter("all");
+            setStatusFilter("all");
+            setTeamFilter("all");
+          }}
+        />
 
         {filteredMembers.length === 0 ? (
           <p className="oc-surface-recessed rounded-xl py-6 text-center text-meta text-faint">

@@ -202,7 +202,7 @@ export function GlobalFileDropOverlay() {
             {isFolderOverlay ? "松手关联为本机工作文件夹" : "松手添加到当前对话"}
           </p>
           <p className="text-caption text-muted">
-            {isFolderOverlay ? "自动校验目录安全边界 · 普通文件仍加为对话附件" : "支持图片、文档与代码文件"}
+            {isFolderOverlay ? "仅在授权文件夹内读写 · 普通文件仍作为对话附件添加" : "支持图片、文档与代码文件"}
           </p>
         </div>
       </div>

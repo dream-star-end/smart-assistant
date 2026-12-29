@@ -380,7 +380,7 @@ export function SimplePresetConnectModal({
 
         <div className="flex items-center gap-2 rounded-xl bg-bg px-3 py-2 text-caption text-muted">
           <ShieldCheck size={14} className="shrink-0 text-accent" aria-hidden="true" />
-          <span>密钥仅在服务端加密托管，不会以明文暴露给对话容器。</span>
+          <span>密钥仅在服务端加密托管，不会以明文暴露给对话环境。</span>
         </div>
 
         <details className="group rounded-xl border border-border bg-bg/50">

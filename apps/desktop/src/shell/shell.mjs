@@ -816,6 +816,22 @@ export function initializeShell() {
     el.dataset.tone = tone
   }
 
+  function formatProfileError(codeOrMessage, fallback) {
+    const raw = String(codeOrMessage || '').trim()
+    if (!raw) return fallback
+    const map = {
+      'unknown-profile': '未找到该服务器配置，请刷新列表后重试。',
+      'profile-not-found': '未找到该服务器配置，请刷新列表后重试。',
+      'cannot-remove-builtin': '官方默认服务器不支持移除。',
+      'invalid-url': '服务器地址格式无效，请输入以 https:// 开头的地址。',
+      'profile-already-active': '当前已在使用该服务器。',
+      busy: '正在处理其他切换任务，请稍候再试。',
+    }
+    if (map[raw]) return map[raw]
+    if (/[\u4e00-\u9fa5]/.test(raw)) return raw
+    return fallback
+  }
+
   async function handleSwitchProfile(profileId) {
     if (!bridge?.profiles?.switchProfile) return
     setFeedback(elements.profileFeedback, '正在切换服务…')
@@ -824,10 +840,10 @@ export function initializeShell() {
       if (res?.ok) {
         setFeedback(elements.profileFeedback, `已切换至 ${res.profile?.name || profileId}`, 'ok')
       } else {
-        setFeedback(elements.profileFeedback, res?.error || '切换失败', 'error')
+        setFeedback(elements.profileFeedback, formatProfileError(res?.error, '切换服务失败，请稍后重试。'), 'error')
       }
     } catch {
-      setFeedback(elements.profileFeedback, '切换服务失败', 'error')
+      setFeedback(elements.profileFeedback, '切换服务失败，请稍后重试。', 'error')
     }
   }
 
@@ -838,10 +854,10 @@ export function initializeShell() {
       if (res?.ok) {
         setFeedback(elements.profileFeedback, '已移除服务，云端对话不受影响。', 'ok')
       } else {
-        setFeedback(elements.profileFeedback, res?.error || '移除失败', 'error')
+        setFeedback(elements.profileFeedback, formatProfileError(res?.error, '移除服务失败，请稍后重试。'), 'error')
       }
     } catch {
-      setFeedback(elements.profileFeedback, '移除服务失败', 'error')
+      setFeedback(elements.profileFeedback, '移除服务失败，请稍后重试。', 'error')
     }
   }
 
@@ -1126,19 +1142,7 @@ export function initializeShell() {
 
     if (mode !== previousMode) {
       previousMode = mode
-      const modalFocusTarget = downloadsOpen
-        ? elements.downloadsClose
-        : settingsOpen
-          ? elements.settingsClose
-          : offlineOpen
-            ? elements.offlineRetry
-            : null
-      modalFocusTarget?.focus({ preventScroll: true })
-      queueMicrotask(() => {
-        if (state.shellMode === mode && modalFocusTarget && document.activeElement !== modalFocusTarget) {
-          modalFocusTarget.focus({ preventScroll: true })
-        }
-      })
+      focusModalForShellMode(mode, elements, () => state.shellMode)
     }
   }
 
@@ -1255,25 +1259,6 @@ export function initializeShell() {
   bindUpdateButton(elements.revealUpdateDownloadBtn, 'reveal-download', '找不到安装包，请重新检查更新。')
   bindUpdateButton(elements.openUpdateDownloadBtn, 'open-download', '无法打开浏览器，请检查默认浏览器设置。')
 
-  function trapFocus(event, dialogEl) {
-    if (!dialogEl) return
-    const focusable = [
-      ...dialogEl.querySelectorAll(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]',
-      ),
-    ].filter((el) => !el.hidden && el.offsetParent !== null)
-    if (focusable.length === 0) return
-    const first = focusable[0]
-    const last = focusable[focusable.length - 1]
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
-
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && state.shellMode === 'downloads') {
       event.preventDefault()
@@ -1310,4 +1295,40 @@ export function initializeShell() {
   }
   bridge.subscribe(render)
   send('ready')
+}
+
+function focusModalForShellMode(mode, elements, getShellMode) {
+  const modalFocusTarget =
+    mode === 'downloads'
+      ? elements.downloadsClose
+      : mode === 'settings'
+        ? elements.settingsClose
+        : mode === 'offline'
+          ? elements.offlineRetry
+          : null
+  modalFocusTarget?.focus({ preventScroll: true })
+  queueMicrotask(() => {
+    if (getShellMode() === mode && modalFocusTarget && document.activeElement !== modalFocusTarget) {
+      modalFocusTarget.focus({ preventScroll: true })
+    }
+  })
+}
+
+function trapFocus(event, dialogEl) {
+  if (!dialogEl) return
+  const focusable = [
+    ...dialogEl.querySelectorAll(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]',
+    ),
+  ].filter((el) => !el.hidden && el.offsetParent !== null)
+  if (focusable.length === 0) return
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
 }

@@ -2437,7 +2437,7 @@ describe("Sidebar SIDEBAR-R1 行菜单：右键 / 触屏长按", () => {
     expect(screen.getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
   });
 
-  it("无悬停时只预装当前行菜单，媒体能力变化与首次长按均保留入口", () => {
+  it("无悬停时所有会话行均提供可见「更多」入口，点击与长按均可打开菜单", () => {
     vi.useFakeTimers();
     const original = window.matchMedia;
     const listeners = new Set<() => void>();
@@ -2454,8 +2454,17 @@ describe("Sidebar SIDEBAR-R1 行菜单：右键 / 触屏长按", () => {
       const onSelect = vi.fn();
       const { container } = renderSidebar({ sessions: rows, activeId: "s-a", onSelect });
       const buttons = () => container.querySelectorAll('[data-session-row] button[aria-label="更多"]');
-      expect(buttons()).toHaveLength(1);
-      expect(buttons()[0]?.closest("[data-session-row]")).toHaveTextContent("当前会话");
+      // 移动端非当前会话也提供可见菜单按钮，不再仅靠隐藏长按
+      expect(buttons()).toHaveLength(2);
+      const otherMoreBtn = Array.from(buttons()).find((btn) =>
+        btn.closest("[data-session-row]")?.textContent?.includes("别的会话"),
+      )!;
+      expect(otherMoreBtn).toBeDefined();
+      fireEvent.click(otherMoreBtn);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(screen.getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+
       const setHoverCapability = (value: boolean) => act(() => {
         noHover = value;
         for (const notify of listeners) notify();
@@ -2463,7 +2472,7 @@ describe("Sidebar SIDEBAR-R1 行菜单：右键 / 触屏长按", () => {
       setHoverCapability(false);
       expect(buttons()).toHaveLength(2);
       setHoverCapability(true);
-      expect(buttons()).toHaveLength(1);
+      expect(buttons()).toHaveLength(2);
       const other = screen.getByRole("button", { name: "别的会话" });
       touchPointer("pointerDown", other);
       act(() => { vi.advanceTimersByTime(500); });

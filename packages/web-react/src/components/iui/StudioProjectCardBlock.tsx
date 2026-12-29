@@ -12,11 +12,11 @@ import {
   Loader2,
   Maximize2,
   Play,
+  RotateCcw,
   Scissors,
-  X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { useBlobUrl } from "../../hooks/useBlobUrl";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { blobTicketUrl } from "../../hooks/useBlobUrl";
 import { useSignedSrc } from "../../hooks/useSignedMedia";
 import { needsSignedSrc } from "../../lib/chat/media";
 import { studioErrorText } from "../../lib/studio/api";
@@ -26,9 +26,9 @@ import { finalFilms } from "../../lib/studio/final";
 import { takeMediaKind } from "../../lib/studio/model";
 import { studioHref } from "../../lib/studio/path";
 import { ACTIVE_STATUSES, type StudioStatus, type StudioTake } from "../../lib/studio/types";
-import type { AuthSession } from "../../lib/types";
 import type { SemanticTone } from "../../lib/ui/statusTone";
 import { StatusPill } from "../ui/StatusPill";
+import { GalleryLightbox } from "./GalleryLightbox";
 import { useEffectiveStudioIui } from "./StudioChatBridge";
 import { Frame, Media, Segmented } from "./shell";
 import { studioWorkflowToMarkdown } from "./studioWorkflowMarkdown";
@@ -78,45 +78,193 @@ function takeToOutput(take: StudioTake, label?: string): StudioProjectCardOutput
   };
 }
 
-function BlobUrlResolver({
-  auth,
-  blobSha,
-  onResolved,
+type BlobLoadStatus = "idle" | "loading" | "ready" | "error";
+
+function OutputRetryButton({ onRetry }: { onRetry?: () => void }) {
+  if (!onRetry) return null;
+  return (
+    <button type="button" className="oc-iui-text-btn" onClick={onRetry}>
+      <RotateCcw size={13} aria-hidden />
+      重试
+    </button>
+  );
+}
+
+function OutputVideoStage({
+  title,
+  effectiveUrl,
+  isLoading,
+  isError,
+  onMediaError,
+  onRetry,
 }: {
-  auth: AuthSession;
-  blobSha: string;
-  onResolved: (url: string | null) => void;
+  title: string;
+  effectiveUrl: string | null;
+  isLoading: boolean;
+  isError: boolean;
+  onMediaError: () => void;
+  onRetry?: () => void;
 }) {
-  const url = useBlobUrl(auth, blobSha);
-  useEffect(() => {
-    onResolved(url);
-  }, [url, onResolved]);
-  return null;
+  if (effectiveUrl) {
+    return (
+      <div className="rounded-xl border border-border bg-bg overflow-hidden">
+        <video
+          controls
+          playsInline
+          preload="metadata"
+          src={effectiveUrl}
+          onError={onMediaError}
+          className="block w-full max-h-[360px] object-contain"
+          aria-label={title}
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="aspect-video rounded-xl border border-border bg-hover flex flex-col items-center justify-center gap-2 text-muted">
+      {isLoading ? <Loader2 size={22} className="animate-spin" aria-hidden /> : <Film size={22} aria-hidden />}
+      <span className="text-meta">
+        {isLoading ? "正在加载视频预览…" : isError ? "视频预览加载失败" : `${title}（预览暂不可用）`}
+      </span>
+      {isError && <OutputRetryButton onRetry={onRetry} />}
+    </div>
+  );
+}
+
+function OutputAudioStage({
+  title,
+  metaParts,
+  effectiveUrl,
+  isLoading,
+  isError,
+  onMediaError,
+  onRetry,
+}: {
+  title: string;
+  metaParts: (string | undefined)[];
+  effectiveUrl: string | null;
+  isLoading: boolean;
+  isError: boolean;
+  onMediaError: () => void;
+  onRetry?: () => void;
+}) {
+  return (
+    <div className="p-3 rounded-xl border border-border bg-surface flex flex-col gap-2">
+      <div className="flex items-center gap-2 min-w-0">
+        <span className="size-8 rounded-lg bg-hover text-muted flex items-center justify-center shrink-0">
+          <AudioLines size={16} aria-hidden />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="text-section font-semibold text-fg truncate">{title}</div>
+          {metaParts.length > 0 && <div className="text-caption text-faint truncate">{metaParts.join(" · ")}</div>}
+        </div>
+      </div>
+      {effectiveUrl ? (
+        <audio
+          controls
+          preload="metadata"
+          src={effectiveUrl}
+          onError={onMediaError}
+          className="w-full"
+          aria-label={title}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 text-meta text-muted">
+          <span>{isLoading ? "正在加载音频…" : isError ? "音频预览加载失败" : "音频预览暂不可用"}</span>
+          {isError && <OutputRetryButton onRetry={onRetry} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OutputImageStage({
+  output,
+  title,
+  effectiveUrl,
+  isLoading,
+  isError,
+  readOnly,
+  onOpenLightbox,
+  onImageError,
+  onRetry,
+}: {
+  output: StudioProjectCardOutput;
+  title: string;
+  effectiveUrl: string | null;
+  isLoading: boolean;
+  isError: boolean;
+  readOnly?: boolean;
+  onOpenLightbox: () => void;
+  onImageError: () => void;
+  onRetry?: () => void;
+}) {
+  return (
+    <div className="relative rounded-xl border border-border bg-hover overflow-hidden group">
+      {effectiveUrl ? (
+        <>
+          <button
+            type="button"
+            className="block w-full p-0 border-0 bg-transparent cursor-zoom-in text-left"
+            aria-label={`放大查看 ${title}`}
+            onClick={onOpenLightbox}
+          >
+            <img
+              src={effectiveUrl}
+              alt={title}
+              loading="lazy"
+              decoding="async"
+              onError={onImageError}
+              className="block w-full max-h-[360px] object-contain bg-bg"
+            />
+          </button>
+          <button
+            type="button"
+            aria-label={`全屏预览 ${title}`}
+            onClick={onOpenLightbox}
+            className="oc-iui-icon-btn absolute top-2 right-2 bg-surface/90 border border-border"
+          >
+            <Maximize2 size={14} aria-hidden />
+          </button>
+        </>
+      ) : !isLoading && !isError && output.src && !readOnly ? (
+        <Media src={output.src} alt={title} className="w-full aspect-video" fallbackText={title} />
+      ) : (
+        <div className="aspect-video flex flex-col items-center justify-center gap-2 text-muted">
+          {isLoading ? <Loader2 size={22} className="animate-spin" aria-hidden /> : <ImageIcon size={22} aria-hidden />}
+          <span className="text-meta">
+            {isLoading ? "正在加载图像…" : isError ? "图像预览加载失败" : `${title}（预览暂不可用）`}
+          </span>
+          {isError && <OutputRetryButton onRetry={onRetry} />}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function OutputMediaStage({
   output,
   resolvedUrl,
-  loadingBlob,
+  blobStatus,
+  onRetryBlob,
   onSignedError,
   readOnly,
 }: {
   output: StudioProjectCardOutput;
   resolvedUrl: string | null;
-  loadingBlob: boolean;
+  blobStatus: BlobLoadStatus;
+  onRetryBlob?: () => void;
   onSignedError: () => void;
   readOnly?: boolean;
 }) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
-
-  useEffect(() => {
-    if (!lightboxOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setLightboxOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [lightboxOpen]);
+  const [mediaLoadError, setMediaLoadError] = useState(false);
+  const mediaKey = `${resolvedUrl ?? ""}:${output.blobSha ?? ""}:${output.src ?? ""}`;
+  const prevMediaKeyRef = useRef(mediaKey);
+  if (prevMediaKeyRef.current !== mediaKey) {
+    prevMediaKeyRef.current = mediaKey;
+    if (mediaLoadError) setMediaLoadError(false);
+  }
 
   const title = output.label ?? defaultOutputLabel(output.kind);
   const metaParts = [
@@ -124,81 +272,52 @@ function OutputMediaStage({
     output.durationSec !== undefined ? fmtDuration(output.durationSec) : undefined,
     output.model,
   ].filter(Boolean);
+  const isLoading = blobStatus === "loading";
+  const isError = blobStatus === "error" || mediaLoadError;
+  const effectiveUrl = mediaLoadError ? null : resolvedUrl;
+  const handleRetry = onRetryBlob
+    ? () => {
+        setMediaLoadError(false);
+        onRetryBlob();
+      }
+    : undefined;
 
   return (
     <div className="flex flex-col gap-2 min-w-0">
       {output.kind === "video" ? (
-        resolvedUrl ? (
-          <div className="rounded-xl border border-border bg-bg overflow-hidden">
-            <video
-              controls
-              playsInline
-              preload="metadata"
-              src={resolvedUrl}
-              className="block w-full max-h-[360px] object-contain"
-              aria-label={title}
-            />
-          </div>
-        ) : (
-          <div className="aspect-video rounded-xl border border-border bg-hover flex flex-col items-center justify-center gap-1.5 text-muted">
-            <Film size={22} aria-hidden />
-            <span className="text-meta">{loadingBlob ? "正在加载视频预览…" : `${title}（预览暂不可用）`}</span>
-          </div>
-        )
+        <OutputVideoStage
+          title={title}
+          effectiveUrl={effectiveUrl}
+          isLoading={isLoading}
+          isError={isError}
+          onMediaError={() => setMediaLoadError(true)}
+          onRetry={handleRetry}
+        />
       ) : output.kind === "audio" ? (
-        <div className="p-3 rounded-xl border border-border bg-surface flex flex-col gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="size-8 rounded-lg bg-hover text-muted flex items-center justify-center shrink-0">
-              <AudioLines size={16} aria-hidden />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-section font-semibold text-fg truncate">{title}</div>
-              {metaParts.length > 0 && <div className="text-caption text-faint truncate">{metaParts.join(" · ")}</div>}
-            </div>
-          </div>
-          {resolvedUrl ? (
-            <audio controls preload="metadata" src={resolvedUrl} className="w-full" aria-label={title} />
-          ) : (
-            <div className="text-meta text-muted">{loadingBlob ? "正在加载音频…" : "音频预览暂不可用"}</div>
-          )}
-        </div>
+        <OutputAudioStage
+          title={title}
+          metaParts={metaParts}
+          effectiveUrl={effectiveUrl}
+          isLoading={isLoading}
+          isError={isError}
+          onMediaError={() => setMediaLoadError(true)}
+          onRetry={handleRetry}
+        />
       ) : (
-        <div className="relative rounded-xl border border-border bg-hover overflow-hidden group">
-          {resolvedUrl ? (
-            <>
-              <button
-                type="button"
-                className="block w-full p-0 border-0 bg-transparent cursor-zoom-in text-left"
-                aria-label={`放大查看 ${title}`}
-                onClick={() => setLightboxOpen(true)}
-              >
-                <img
-                  src={resolvedUrl}
-                  alt={title}
-                  loading="lazy"
-                  decoding="async"
-                  onError={onSignedError}
-                  className="block w-full max-h-[360px] object-contain bg-bg"
-                />
-              </button>
-              <button
-                type="button"
-                aria-label={`全屏预览 ${title}`}
-                onClick={() => setLightboxOpen(true)}
-                className="oc-iui-icon-btn absolute top-2 right-2 bg-surface/90 border border-border"
-              >
-                <Maximize2 size={14} aria-hidden />
-              </button>
-            </>
-          ) : !loadingBlob && output.src && !readOnly ? (
-            <Media src={output.src} alt={title} className="w-full aspect-video" fallbackText={title} />
-          ) : (
-            <div className="aspect-video flex flex-col items-center justify-center gap-1.5 text-muted">
-              <ImageIcon size={22} aria-hidden />
-              <span className="text-meta">{loadingBlob ? "正在加载图像…" : `${title}（预览暂不可用）`}</span>
-            </div>
-          )}
-        </div>
+        <OutputImageStage
+          output={output}
+          title={title}
+          effectiveUrl={effectiveUrl}
+          isLoading={isLoading}
+          isError={isError}
+          readOnly={readOnly}
+          onOpenLightbox={() => setLightboxOpen(true)}
+          onImageError={() => {
+            onSignedError();
+            setMediaLoadError(true);
+          }}
+          onRetry={handleRetry}
+        />
       )}
 
       {output.kind !== "audio" && metaParts.length > 0 && (
@@ -208,34 +327,135 @@ function OutputMediaStage({
         </div>
       )}
 
-      {lightboxOpen && resolvedUrl && (
-        <div
-          className="oc-iui-lightbox"
-          role="dialog"
-          aria-modal="true"
-          aria-label={title}
-          onClick={() => setLightboxOpen(false)}
+      {lightboxOpen && effectiveUrl && (
+        <GalleryLightbox
+          images={[{ src: effectiveUrl, caption: metaParts.length > 0 ? `${title} · ${metaParts.join(" · ")}` : title }]}
+          index={0}
+          title={title}
+          ariaLabel={title}
+          onClose={() => setLightboxOpen(false)}
+          onChange={() => {}}
+        />
+      )}
+    </div>
+  );
+}
+
+function collectProjectCardOutputs(
+  liveView: ReturnType<typeof useEffectiveStudioIui>["view"],
+  specOutputs: StudioProjectCardOutput[],
+): StudioProjectCardOutput[] {
+  const merged: StudioProjectCardOutput[] = [];
+  const seenSha = new Set<string>();
+  const seenTake = new Set<string>();
+  const pushUnique = (item: StudioProjectCardOutput) => {
+    if (item.blobSha && seenSha.has(item.blobSha)) return;
+    if (item.takeId && seenTake.has(item.takeId)) return;
+    if (item.blobSha) seenSha.add(item.blobSha);
+    if (item.takeId) seenTake.add(item.takeId);
+    merged.push(item);
+  };
+
+  if (liveView) {
+    const films = finalFilms(liveView);
+    if (films[0]) pushUnique(takeToOutput(films[0], "成片"));
+  }
+  for (const out of specOutputs) pushUnique(out);
+
+  if (liveView && merged.length === 0) {
+    const takeById = new Map(liveView.takes.map((t) => [t.id, t]));
+    for (const node of liveView.workflow?.nodes ?? []) {
+      if (!node.activeTakeId) continue;
+      const t = takeById.get(node.activeTakeId);
+      if (t && t.status === "succeeded" && t.blobSha) pushUnique(takeToOutput(t, node.label));
+    }
+    if (merged.length === 0) {
+      for (const t of liveView.takes) {
+        if (t.status === "succeeded" && t.blobSha) pushUnique(takeToOutput(t));
+        if (merged.length >= 4) break;
+      }
+    }
+  }
+  return merged;
+}
+
+type StudioProjectActionBarProps = {
+  activeMediaUrl: string | null;
+  downloadName: string;
+  readOnly?: boolean;
+  streaming: boolean;
+  showExportBtn: boolean;
+  showRunDirtyBtn: boolean;
+  canNavigateStudio: boolean;
+  effectiveProjectId: string | null | undefined;
+  allowOpenCanvas: boolean;
+  allowOpenTimeline: boolean;
+  busyAction: "export" | "run" | null;
+  onExport: () => void;
+  onRunDirty: () => void;
+};
+
+function StudioProjectActionBar(p: StudioProjectActionBarProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+      {p.activeMediaUrl && !p.readOnly && !p.streaming && (
+        <a
+          href={p.activeMediaUrl}
+          download={p.downloadName}
+          target="_blank"
+          rel="noreferrer"
+          className="oc-iui-btn no-underline"
         >
-          <div className="oc-iui-lightbox-bar" onClick={(e) => e.stopPropagation()}>
-            <span className="truncate">{title}</span>
-            <button
-              type="button"
-              className="oc-iui-lightbox-close"
-              aria-label="关闭预览"
-              onClick={() => setLightboxOpen(false)}
-            >
-              <X size={18} aria-hidden />
-            </button>
-          </div>
-          <div className="oc-iui-lightbox-stage">
-            <figure className="oc-iui-lightbox-figure" onClick={(e) => e.stopPropagation()}>
-              <div className="oc-iui-lightbox-img">
-                <img src={resolvedUrl} alt={title} />
-              </div>
-              {metaParts.length > 0 && <figcaption className="oc-iui-lightbox-cap">{metaParts.join(" · ")}</figcaption>}
-            </figure>
-          </div>
-        </div>
+          <Download size={14} aria-hidden />
+          下载成品
+        </a>
+      )}
+
+      {p.showExportBtn && (
+        <button type="button" className="oc-iui-btn" disabled={p.busyAction !== null} onClick={p.onExport}>
+          {p.busyAction === "export" ? (
+            <Loader2 size={14} className="animate-spin" aria-hidden />
+          ) : (
+            <Film size={14} aria-hidden />
+          )}
+          {p.busyAction === "export" ? "导出中…" : "导出 1080p 成片"}
+        </button>
+      )}
+
+      {p.showRunDirtyBtn && (
+        <button type="button" className="oc-iui-btn" disabled={p.busyAction !== null} onClick={p.onRunDirty}>
+          {p.busyAction === "run" ? (
+            <Loader2 size={14} className="animate-spin" aria-hidden />
+          ) : (
+            <Play size={14} aria-hidden />
+          )}
+          {p.busyAction === "run" ? "启动中…" : "继续运行待生成节点"}
+        </button>
+      )}
+
+      {p.canNavigateStudio && p.effectiveProjectId && p.allowOpenCanvas && (
+        <a
+          href={studioHref({ kind: "project", id: p.effectiveProjectId, page: "board" })}
+          target="_blank"
+          rel="noreferrer"
+          className="oc-iui-btn is-primary no-underline"
+        >
+          在媒体工坊打开
+          <ArrowUpRight size={14} aria-hidden />
+        </a>
+      )}
+
+      {p.canNavigateStudio && p.effectiveProjectId && p.allowOpenTimeline && (
+        <a
+          href={studioHref({ kind: "project", id: p.effectiveProjectId, page: "timeline" })}
+          target="_blank"
+          rel="noreferrer"
+          className="oc-iui-btn no-underline"
+        >
+          <Scissors size={14} aria-hidden />
+          时间轴精剪
+          <ArrowUpRight size={13} aria-hidden />
+        </a>
       )}
     </div>
   );
@@ -254,50 +474,20 @@ export function StudioProjectCardBlock({
   const effectiveProjectId = bridge.projectId;
 
   const [activeIdx, setActiveIdx] = useState(0);
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [blobState, setBlobState] = useState<{ sha: string; status: BlobLoadStatus; url: string | null }>({
+    sha: "",
+    status: "idle",
+    url: null,
+  });
+  const [blobRetryTick, setBlobRetryTick] = useState(0);
   const [busyAction, setBusyAction] = useState<"export" | "run" | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const outputs = useMemo<StudioProjectCardOutput[]>(() => {
-    const merged: StudioProjectCardOutput[] = [];
-    const seenSha = new Set<string>();
-    const seenTake = new Set<string>();
-    const pushUnique = (item: StudioProjectCardOutput) => {
-      if (item.blobSha && seenSha.has(item.blobSha)) return;
-      if (item.takeId && seenTake.has(item.takeId)) return;
-      if (item.blobSha) seenSha.add(item.blobSha);
-      if (item.takeId) seenTake.add(item.takeId);
-      merged.push(item);
-    };
-
-    // Prioritize newest live composed film when project finishes.
-    if (liveView) {
-      const films = finalFilms(liveView);
-      if (films[0]) pushUnique(takeToOutput(films[0], "成片"));
-    }
-
-    for (const out of spec.outputs) pushUnique(out);
-
-    // If spec omitted outputs, surface completed workflow node takes automatically.
-    if (liveView && merged.length === 0) {
-      const takeById = new Map(liveView.takes.map((t) => [t.id, t]));
-      for (const node of liveView.workflow?.nodes ?? []) {
-        if (!node.activeTakeId) continue;
-        const t = takeById.get(node.activeTakeId);
-        if (t && t.status === "succeeded" && t.blobSha) {
-          pushUnique(takeToOutput(t, node.label));
-        }
-      }
-      if (merged.length === 0) {
-        for (const t of liveView.takes) {
-          if (t.status === "succeeded" && t.blobSha) pushUnique(takeToOutput(t));
-          if (merged.length >= 4) break;
-        }
-      }
-    }
-    return merged;
-  }, [liveView, spec.outputs]);
+  const outputs = useMemo(
+    () => collectProjectCardOutputs(liveView, spec.outputs),
+    [liveView, spec.outputs],
+  );
 
   const safeIdx = outputs.length > 0 ? Math.min(activeIdx, outputs.length - 1) : 0;
   const activeOutput = outputs[safeIdx] ?? null;
@@ -308,11 +498,37 @@ export function StudioProjectCardBlock({
       ? activeOutput.src
       : undefined;
   const signed = useSignedSrc(signInput);
-  const activeMediaUrl = canUseBlob ? blobUrl : signed.url;
+  const activeSha = activeOutput?.blobSha ?? "";
 
   useEffect(() => {
-    if (!canUseBlob) setBlobUrl(null);
-  }, [canUseBlob, activeOutput?.blobSha]);
+    if (!canUseBlob || !bridge.auth || !activeSha) {
+      setBlobState({ sha: "", status: "idle", url: null });
+      return;
+    }
+    let alive = true;
+    setBlobState({ sha: activeSha, status: "loading", url: null });
+    blobTicketUrl(bridge.auth, activeSha)
+      .then((url) => {
+        if (alive) setBlobState({ sha: activeSha, status: "ready", url });
+      })
+      .catch(() => {
+        if (alive) setBlobState({ sha: activeSha, status: "error", url: null });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [canUseBlob, bridge.auth, activeSha, blobRetryTick]);
+
+  const effectiveBlobStatus: BlobLoadStatus = !canUseBlob
+    ? "idle"
+    : blobState.sha === activeSha
+      ? blobState.status
+      : "loading";
+  const activeMediaUrl = canUseBlob
+    ? blobState.sha === activeSha
+      ? blobState.url
+      : null
+    : signed.url;
 
   const tabLabels = useMemo(() => {
     const counts = new Map<string, number>();
@@ -486,15 +702,12 @@ export function StudioProjectCardBlock({
           </div>
         )}
 
-        {canUseBlob && bridge.auth && activeOutput?.blobSha && (
-          <BlobUrlResolver auth={bridge.auth} blobSha={activeOutput.blobSha} onResolved={setBlobUrl} />
-        )}
-
         {activeOutput ? (
           <OutputMediaStage
             output={activeOutput}
             resolvedUrl={activeMediaUrl}
-            loadingBlob={canUseBlob}
+            blobStatus={effectiveBlobStatus}
+            onRetryBlob={canUseBlob ? () => setBlobRetryTick((n) => n + 1) : signed.onError}
             onSignedError={signed.onError}
             readOnly={readOnly}
           />
@@ -522,77 +735,21 @@ export function StudioProjectCardBlock({
         )}
 
         {(activeMediaUrl || showExportBtn || showRunDirtyBtn || canNavigateStudio) && (
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            {activeMediaUrl && !readOnly && !streaming && (
-              <a
-                href={activeMediaUrl}
-                download={downloadName}
-                target="_blank"
-                rel="noreferrer"
-                className="oc-iui-btn no-underline"
-              >
-                <Download size={14} aria-hidden />
-                下载成品
-              </a>
-            )}
-
-            {showExportBtn && (
-              <button
-                type="button"
-                className="oc-iui-btn"
-                disabled={busyAction !== null}
-                onClick={() => void handleExport()}
-              >
-                {busyAction === "export" ? (
-                  <Loader2 size={14} className="animate-spin" aria-hidden />
-                ) : (
-                  <Film size={14} aria-hidden />
-                )}
-                {busyAction === "export" ? "导出中…" : "导出 1080p 成片"}
-              </button>
-            )}
-
-            {showRunDirtyBtn && (
-              <button
-                type="button"
-                className="oc-iui-btn"
-                disabled={busyAction !== null}
-                onClick={() => void handleRunDirty()}
-              >
-                {busyAction === "run" ? (
-                  <Loader2 size={14} className="animate-spin" aria-hidden />
-                ) : (
-                  <Play size={14} aria-hidden />
-                )}
-                {busyAction === "run" ? "启动中…" : "继续运行待生成节点"}
-              </button>
-            )}
-
-            {canNavigateStudio && effectiveProjectId && allowAction("open_canvas") && (
-              <a
-                href={studioHref({ kind: "project", id: effectiveProjectId, page: "board" })}
-                target="_blank"
-                rel="noreferrer"
-                className="oc-iui-btn is-primary no-underline"
-              >
-                在媒体工坊打开
-                <ArrowUpRight size={14} aria-hidden />
-              </a>
-            )}
-
-            {canNavigateStudio && effectiveProjectId && allowAction("open_timeline") && (
-              <a
-                href={studioHref({ kind: "project", id: effectiveProjectId, page: "timeline" })}
-                target="_blank"
-                rel="noreferrer"
-                className="oc-iui-btn no-underline"
-              >
-                <Scissors size={14} aria-hidden />
-                时间轴精剪
-                <ArrowUpRight size={13} aria-hidden />
-              </a>
-            )}
-          </div>
+          <StudioProjectActionBar
+            activeMediaUrl={activeMediaUrl}
+            downloadName={downloadName}
+            readOnly={readOnly}
+            streaming={streaming}
+            showExportBtn={showExportBtn}
+            showRunDirtyBtn={showRunDirtyBtn}
+            canNavigateStudio={canNavigateStudio}
+            effectiveProjectId={effectiveProjectId}
+            allowOpenCanvas={allowAction("open_canvas")}
+            allowOpenTimeline={allowAction("open_timeline")}
+            busyAction={busyAction}
+            onExport={() => void handleExport()}
+            onRunDirty={() => void handleRunDirty()}
+          />
         )}
       </div>
     </Frame>

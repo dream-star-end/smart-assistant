@@ -19,6 +19,7 @@ import {
 } from "../../lib/productCapabilities";
 import { isTaskboardEnabled } from "../../lib/taskboardFeature";
 import { tutorialById, type TutorialTopic } from "../../lib/tutorialCatalog";
+import { altKeyLabel, modKeyLabel } from "../../lib/ui/modifierKeys";
 import { cn } from "../../lib/utils";
 import { Badge, Button } from "../ui";
 import { categoryLabel, FEATURE_ICONS, TopicOperationCard } from "./TopicOperationCard";
@@ -47,48 +48,52 @@ interface QuickCommandItem {
   relatedTopicId: ProductFeatureId;
 }
 
-const QUICK_COMMANDS: readonly QuickCommandItem[] = [
-  {
-    id: "cmd-btw",
-    keys: ["/btw", "/ask"],
-    title: "支线快问，不打断主线",
-    description: "主任务运行中顺手问概念或查细节，自动关联主线摘要并继承当前主模型。",
-    keywords: ["/btw", "/ask", "btw", "ask", "支线", "快问", "不打断", "斜杠", "命令"],
-    relatedTopicId: "chat-basics",
-  },
-  {
-    id: "cmd-swarm",
-    keys: ["/swarm"],
-    title: "开启蜂群并行协作",
-    description: "把复杂任务拆成多路并行推进，各角色分工查资料、改码与核验。",
-    keywords: ["/swarm", "swarm", "蜂群", "并行", "分工", "团队", "多智能体", "斜杠", "命令"],
-    relatedTopicId: "team-mode",
-  },
-  {
-    id: "hotkey-new-jump",
-    keys: ["⌘/Ctrl+K"],
-    title: "新建会话或快速跳转",
-    description: "任意页面一键唤起快速跳转与新建空白会话。",
-    keywords: ["ctrl+k", "cmd+k", "⌘+k", "⌘/ctrl+k", "快捷键", "热键", "新建", "跳转", "搜索"],
-    relatedTopicId: "sessions-history",
-  },
-  {
-    id: "hotkey-swarm-board",
-    keys: ["⌥/Alt+S"],
-    title: "打开 / 关闭蜂群看板",
-    description: "随时查看并行成员进度与消息板，点击结论一键引用回主线。",
-    keywords: ["alt+s", "opt+s", "⌥+s", "⌥/alt+s", "快捷键", "热键", "蜂群", "看板"],
-    relatedTopicId: "team-mode",
-  },
-  {
-    id: "hotkey-workbench",
-    keys: ["⌘/Ctrl+\\"],
-    title: "展开 / 收起右侧会话工作区",
-    description: "随时切换右侧产出预览、云浏览器与计划视图，选中即可批注。",
-    keywords: ["ctrl+\\", "cmd+\\", "⌘+\\", "⌘/ctrl+\\", "快捷键", "热键", "会话工作区", "工作台", "workbench", "预览", "批注"],
-    relatedTopicId: "artifacts-download",
-  },
-] as const;
+function buildQuickCommands(): readonly QuickCommandItem[] {
+  const mod = modKeyLabel();
+  const alt = altKeyLabel();
+  return [
+    {
+      id: "cmd-btw",
+      keys: ["/btw", "/ask"],
+      title: "支线快问，不打断主线",
+      description: "主任务运行中顺手问概念或查细节，自动关联主线摘要并继承当前主模型。",
+      keywords: ["/btw", "/ask", "btw", "ask", "支线", "快问", "不打断", "斜杠", "命令"],
+      relatedTopicId: "chat-basics",
+    },
+    {
+      id: "cmd-swarm",
+      keys: ["/swarm"],
+      title: "开启蜂群并行协作",
+      description: "把复杂任务拆成多路并行推进，各角色分工查资料、改码与核验。",
+      keywords: ["/swarm", "swarm", "蜂群", "并行", "分工", "团队", "多智能体", "斜杠", "命令"],
+      relatedTopicId: "team-mode",
+    },
+    {
+      id: "hotkey-new-jump",
+      keys: [`${mod}K`],
+      title: "新建会话或快速跳转",
+      description: "任意页面一键唤起快速跳转与新建空白会话。",
+      keywords: ["ctrl+k", "cmd+k", "⌘+k", "⌘/ctrl+k", "快捷键", "热键", "新建", "跳转", "搜索"],
+      relatedTopicId: "sessions-history",
+    },
+    {
+      id: "hotkey-swarm-board",
+      keys: [`${alt}S`],
+      title: "打开 / 关闭蜂群看板",
+      description: "随时查看并行成员进度与消息板，点击结论一键引用回主线。",
+      keywords: ["alt+s", "opt+s", "⌥+s", "⌥/alt+s", "快捷键", "热键", "蜂群", "看板"],
+      relatedTopicId: "team-mode",
+    },
+    {
+      id: "hotkey-workbench",
+      keys: [`${mod}\\`],
+      title: "展开 / 收起右侧会话工作区",
+      description: "随时切换右侧产出预览、云浏览器与计划视图，选中即可批注。",
+      keywords: ["ctrl+\\", "cmd+\\", "⌘+\\", "⌘/ctrl+\\", "快捷键", "热键", "会话工作区", "工作台", "workbench", "预览", "批注"],
+      relatedTopicId: "artifacts-download",
+    },
+  ];
+}
 
 const FEATURED_TOPIC_IDS: readonly ProductFeatureId[] = [
   "models-reasoning",
@@ -180,7 +185,7 @@ export function QuickLookupView({
   const trimmedQuery = query.trim();
 
   const visibleCommands = useMemo(
-    () => QUICK_COMMANDS.filter((item) => topicVisible(item.relatedTopicId)),
+    () => buildQuickCommands().filter((item) => topicVisible(item.relatedTopicId)),
     [topicVisible],
   );
 

@@ -61,7 +61,7 @@ export function ConnectionStatusBanner({
               <Loader2 size={12} strokeWidth={2.2} className="animate-spin" />
             )}
           </span>
-          <span className="min-w-0 truncate text-meta font-medium tracking-[-0.005em] text-fg tabular-nums">
+          <span className="min-w-0 line-clamp-2 break-words text-meta font-medium tracking-[-0.005em] text-fg tabular-nums">
             {banner.text}
           </span>
         </div>
@@ -96,7 +96,7 @@ export function ConnectionStatusBanner({
             <Loader2 size={13.5} strokeWidth={2} className="animate-spin" />
           )}
         </span>
-        <span className="min-w-0 truncate text-body font-medium leading-snug text-fg tabular-nums">
+        <span className="min-w-0 line-clamp-2 break-words text-body font-medium leading-snug text-fg tabular-nums">
           {banner.text}
         </span>
       </div>

@@ -1,11 +1,12 @@
-import { History, RefreshCw, RotateCcw } from "lucide-react";
+import { ExternalLink, History, RefreshCw, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { formatBytes } from "../../lib/chat/download";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { listAssetVersions, restoreAssetVersion } from "../../lib/libraryAssetsApi";
 import type { AuthSession, ProjectAsset } from "../../lib/types";
-import { Alert, Badge, Button, ListSkeleton, Modal, TimeAgo, useToast } from "../ui";
-import { formatAssetSourceLabel } from "./libraryUtils";
+import { Alert, Badge, Button, ListSkeleton, Modal, TimeAgo, useConfirm, useToast } from "../ui";
+import { formatAssetSourceLabel, resolveAssetSrc } from "./libraryUtils";
 
 function VersionListRow({
   version,
@@ -24,10 +25,11 @@ function VersionListRow({
   restoring: boolean;
   disabled: boolean;
   onOpenSession?: (sessionId: string) => void | Promise<void>;
-  onRestore: (version: ProjectAsset) => void;
+  onRestore: (version: ProjectAsset, versionNumber: number) => void;
 }) {
   const sourceLabel = formatAssetSourceLabel(version);
   const sizeLabel = formatBytes(version.sizeBytes) || "大小未知";
+  const src = resolveAssetSrc(version);
 
   return (
     <li
@@ -70,19 +72,33 @@ function VersionListRow({
         </div>
       </div>
 
-      {!isLatest && (
-        <Button
-          variant="secondary"
-          size="sm"
-          loading={restoring}
-          disabled={disabled}
-          onClick={() => onRestore(version)}
-          className="shrink-0 [@media(hover:none)]:min-h-11"
-        >
-          {!restoring && <RotateCcw size={13} className="mr-1.5" />}
-          恢复此版本
-        </Button>
-      )}
+      <div className="flex shrink-0 items-center gap-1.5">
+        {src && (
+          <a
+            href={src}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`查看 v${versionNumber} 内容`}
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-surface px-2.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          >
+            <ExternalLink size={12} aria-hidden="true" />
+            查看
+          </a>
+        )}
+        {!isLatest && (
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={restoring}
+            disabled={disabled}
+            onClick={() => onRestore(version, versionNumber)}
+            className="shrink-0 [@media(hover:none)]:min-h-11"
+          >
+            {!restoring && <RotateCcw size={13} className="mr-1.5" />}
+            恢复此版本
+          </Button>
+        )}
+      </div>
     </li>
   );
 }
@@ -106,7 +122,7 @@ function VersionHistoryBody({
   onRetry: () => void;
   onClose: () => void;
   onOpenSession?: (sessionId: string) => void | Promise<void>;
-  onRestore: (target: ProjectAsset) => void;
+  onRestore: (target: ProjectAsset, versionNumber: number) => void;
 }) {
   if (loading) return <ListSkeleton rows={3} />;
   if (error) {
@@ -167,6 +183,8 @@ export function AssetVersionHistoryModal({
   onRestored: (result: { asset: ProjectAsset; created: boolean }) => void;
 }) {
   const toast = useToast();
+  const [developerMode] = useDeveloperMode();
+  const [confirm, confirmEl] = useConfirm();
   const [versions, setVersions] = useState<ProjectAsset[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -199,7 +217,13 @@ export function AssetVersionHistoryModal({
     };
   }, [auth, assetId, reloadNonce]);
 
-  const handleRestore = async (target: ProjectAsset) => {
+  const handleRestore = async (target: ProjectAsset, versionNumber: number) => {
+    const ok = await confirm({
+      title: `恢复为 v${versionNumber} 版本？`,
+      body: "将以该版本的内容创建最新副本，当前版本仍会保留在版本历史中，随时可以切回。",
+      confirmText: "确认恢复",
+    });
+    if (ok !== true) return;
     setRestoringId(target.id);
     try {
       const result = await restoreAssetVersion(auth, target.id);
@@ -214,28 +238,31 @@ export function AssetVersionHistoryModal({
   };
 
   return (
-    <Modal open={Boolean(asset)} onOpenChange={(open) => !open && onClose()} title={asset ? `版本历史 · ${asset.name}` : "版本历史"} size="md" mobile="sheet">
-      {asset && (
-        <div data-testid="library-version-history-modal" className="space-y-3">
-          {asset.containerPath && (
-            <div className="flex items-center gap-2 rounded-lg bg-hover/50 px-3 py-1.5 text-caption text-muted">
-              <History size={13} className="shrink-0 text-faint" aria-hidden="true" />
-              <span className="truncate font-mono">{asset.containerPath}</span>
-            </div>
-          )}
-          <VersionHistoryBody
-            loading={loading}
-            error={error}
-            versions={versions}
-            sessionTitleMap={sessionTitleMap}
-            restoringId={restoringId}
-            onRetry={() => setReloadNonce((n) => n + 1)}
-            onClose={onClose}
-            onOpenSession={onOpenSession}
-            onRestore={(target) => void handleRestore(target)}
-          />
-        </div>
-      )}
-    </Modal>
+    <>
+      <Modal open={Boolean(asset)} onOpenChange={(open) => !open && onClose()} title={asset ? `版本历史 · ${asset.name}` : "版本历史"} size="md" mobile="sheet">
+        {asset && (
+          <div data-testid="library-version-history-modal" className="space-y-3">
+            {developerMode && asset.containerPath && (
+              <div className="flex items-center gap-2 rounded-lg bg-hover/50 px-3 py-1.5 text-caption text-muted">
+                <History size={13} className="shrink-0 text-faint" aria-hidden="true" />
+                <span className="truncate font-mono">{asset.containerPath}</span>
+              </div>
+            )}
+            <VersionHistoryBody
+              loading={loading}
+              error={error}
+              versions={versions}
+              sessionTitleMap={sessionTitleMap}
+              restoringId={restoringId}
+              onRetry={() => setReloadNonce((n) => n + 1)}
+              onClose={onClose}
+              onOpenSession={onOpenSession}
+              onRestore={(target, versionNumber) => void handleRestore(target, versionNumber)}
+            />
+          </div>
+        )}
+      </Modal>
+      {confirmEl}
+    </>
   );
 }

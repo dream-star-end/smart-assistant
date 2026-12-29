@@ -142,7 +142,7 @@ export const QA_ITEMS: Array<[string, string, (v: unknown) => string, (v: unknow
   ],
   [
     'loudnessLufs',
-    '响度',
+    '响度（短视频推荐 -16 LUFS）',
     (v) => `${Number(v).toFixed(1)} LUFS`,
     (v) => Number(v) >= -18 && Number(v) <= -14,
   ],
@@ -166,9 +166,17 @@ export function FinalPage(props: {
   onOpenBoard: () => void
   /** A reload that does not overlap one in flight (useStudioProject.refresh). */
   onReload?: () => void
+  /** Workflow projects keep status='draft' even after compose_cut succeeds; re-compose via workflow. */
+  onRecomposeWorkflow?: (spec: {
+    resolution: ExportResolution
+    subtitles: ExportSubtitles
+  }) => Promise<void> | void
 }) {
   const { auth, view } = props
   const isWorkflowProject = Boolean(view.workflow && view.shots.length === 0)
+  const hasWorkflowCompose = Boolean(
+    view.workflow?.nodes.some((n) => n.kind === 'compose_cut'),
+  )
   const films = useMemo(() => {
     const base = finalFilms(view)
     if (base.length > 0 || !view.workflow) return base
@@ -211,6 +219,7 @@ export function FinalPage(props: {
   const otherCost =
     Number(view.project.spentCredits) - costs.reduce((total, r) => total + r.credits, 0)
   const done = view.project.status === 'done'
+  const canRecompose = done || hasWorkflowCompose
   // The director's own compose failed (INC-20261027-STUDIO-COMPOSE-FAILED-NO-RETRY): nothing retries
   // it by itself, so the page offers it (approve hands the film back to the director, free).
   const composeFailed =
@@ -231,11 +240,11 @@ export function FinalPage(props: {
   }
   // Once the film goes back to the director (e.g. new music), earlier answers are stale.
   useEffect(() => {
-    if (!done) {
+    if (!canRecompose) {
       setReused({})
       setAsked({})
     }
-  }, [done])
+  }, [canRecompose])
 
   const film = filmFor(films, key, reused[key], asked[key])
   const composing = composingFilm(view, key)
@@ -300,6 +309,19 @@ export function FinalPage(props: {
   const exportFormat = async () => {
     if (busy) return
     setBusy(true)
+    // Workflow projects compose via compose_cut rather than legacy /export when not status='done'.
+    if (hasWorkflowCompose && !done && props.onRecomposeWorkflow) {
+      try {
+        await props.onRecomposeWorkflow({ resolution: res, subtitles: subs })
+        toast('已按这个规格提交重新合成（免费），离开页面仍会在后台继续', 'success')
+        props.onReload?.()
+      } catch (err) {
+        toast(studioErrorText(err), 'error')
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
     // After every attempt so far, failed ones included (code r2 P1): only a newer attempt can
     // end this wait, never the failure of an earlier one.
     const at = view.takes
@@ -385,7 +407,7 @@ export function FinalPage(props: {
               >
                 {isWorkflowProject
                   ? '在工作流画布中完成画面与音频节点后，运行「多轨合成导出」节点或在「时间轴精剪」里合成最终成片。'
-                  : '所有镜头通过、配音和配乐就绪后，导演助手会在合成沙箱里剪成成片，并做一次成片质量评估。'}
+                  : '所有镜头通过、配音和配乐就绪后，导演助手会在云端剪辑引擎里剪成成片，并做一次成片质量评估。'}
               </div>
               <button
                 type="button"
@@ -479,7 +501,7 @@ export function FinalPage(props: {
                 <Download />
                 下载 mp4
               </a>
-            ) : latest && done && !film && !waiting ? (
+            ) : latest && canRecompose && !film && !waiting ? (
               <button
                 type="button"
                 className="st-btn st-btn-primary st-btn-lg st-final-dl"
@@ -521,13 +543,13 @@ export function FinalPage(props: {
             <div className="st-cap" style={{ marginTop: 4 }} data-testid="export-format-note">
               {film
                 ? '下载已合成的版本。'
-                : failed && done
+                : failed && canRecompose
                   ? '上次按这个规格合成没有成功，可以再试一次（免费）。'
                   : waiting
                     ? '正在按这个规格重新合成（免费），好了会自动出现在这里。'
                     : !latest
                       ? '成片合成后可导出。'
-                      : done
+                      : canRecompose
                         ? '这个规格还没合成过：点上方按钮免费重新合成一次。'
                         : '成片完成后可按其他规格重新合成（免费）。'}
             </div>
@@ -591,83 +613,93 @@ export function FinalPage(props: {
               </>
             )}
           </div>
-          <div>
-            <div className="st-label" style={{ marginBottom: 8 }}>
-              本项目费用
-            </div>
-            {costs.length === 0 && !(otherCost > 0) ? (
-              <div className="st-cap">还没有产生费用。</div>
-            ) : (
-              <>
-                {(() => {
-                  const spent = Number(view.project.spentCredits) || 0
-                  const total =
-                    costs.reduce((sum, r) => sum + r.credits, 0) + Math.max(0, otherCost)
-                  const denom = Math.max(spent, total, 1)
-                  return (
-                    <div
-                      className="st-cost-bar"
-                      aria-hidden="true"
-                      style={{ background: 'var(--hover)' }}
-                    >
-                      {costs.map((r, i) => {
-                        const pct = Math.min(100, (r.credits / denom) * 100)
-                        return (
-                          <i
-                            key={r.label}
-                            style={{
-                              width: `${pct}%`,
-                              minWidth: r.credits > 0 ? 3 : 0,
-                              flex: 'none',
-                              opacity: Math.max(0.4, 1 - i * 0.12),
-                            }}
-                          />
-                        )
-                      })}
-                      {otherCost > 0 && (
-                        <i
-                          key="__other"
-                          style={{
-                            width: `${Math.min(100, (otherCost / denom) * 100)}%`,
-                            minWidth: 3,
-                            flex: 'none',
-                            opacity: 0.45,
-                          }}
-                        />
-                      )}
-                    </div>
-                  )
-                })()}
-                <dl className="st-cost">
-                  {costs.map((r) => (
-                    <div key={r.label} className="st-row">
-                      <dt>
-                        {r.label} × {r.count}
-                      </dt>
-                      <dd className="tnum">{formatCredits(r.credits)}</dd>
-                    </div>
-                  ))}
-                  {otherCost > 0 && (
-                    <div className="st-row">
-                      <dt>导演及其他用量</dt>
-                      <dd className="tnum">{formatCredits(otherCost)}</dd>
-                    </div>
-                  )}
-                  <div className="st-row st-cost-total">
-                    <dt>合计</dt>
-                    <dd className="tnum">已用 {formatCredits(view.project.spentCredits)} 积分</dd>
-                  </div>
-                </dl>
-              </>
-            )}
-            {/* User 2026-10-23 21:42: compose is the director agent's job and is billed only by
-                what the agent uses; there is no fixed per-compose fee to show here. */}
-            <div className="st-cap st-cost-note" data-testid="compose-fee-note">
-              成片合成由导演助手完成，按导演助手实际用量计费，不另收固定费用。
-            </div>
-          </div>
+          <FinalCostsSection
+            costs={costs}
+            otherCost={otherCost}
+            spentCredits={view.project.spentCredits}
+          />
         </div>
       </aside>
+    </div>
+  )
+}
+
+function FinalCostsSection({
+  costs,
+  otherCost,
+  spentCredits,
+}: {
+  costs: Array<{ label: string; count: number; credits: number }>
+  otherCost: number
+  spentCredits: string | number
+}) {
+  const spent = Number(spentCredits) || 0
+  const total = costs.reduce((sum, r) => sum + r.credits, 0) + Math.max(0, otherCost)
+  const denom = Math.max(spent, total, 1)
+
+  return (
+    <div>
+      <div className="st-label" style={{ marginBottom: 8 }}>
+        本项目费用
+      </div>
+      {costs.length === 0 && !(otherCost > 0) ? (
+        <div className="st-cap">还没有产生费用。</div>
+      ) : (
+        <>
+          <div className="st-cost-bar" aria-hidden="true" style={{ background: 'var(--hover)' }}>
+            {costs.map((r, i) => {
+              const pct = Math.min(100, (r.credits / denom) * 100)
+              return (
+                <i
+                  key={r.label}
+                  style={{
+                    width: `${pct}%`,
+                    minWidth: r.credits > 0 ? 3 : 0,
+                    flex: 'none',
+                    opacity: Math.max(0.4, 1 - i * 0.12),
+                  }}
+                />
+              )
+            })}
+            {otherCost > 0 && (
+              <i
+                key="__other"
+                style={{
+                  width: `${Math.min(100, (otherCost / denom) * 100)}%`,
+                  minWidth: 3,
+                  flex: 'none',
+                  opacity: 0.45,
+                }}
+              />
+            )}
+          </div>
+          <dl className="st-cost">
+            {costs.map((r) => (
+              <div key={r.label} className="st-row">
+                <dt>
+                  {r.label} × {r.count}
+                </dt>
+                <dd className="tnum">{formatCredits(r.credits)}</dd>
+              </div>
+            ))}
+            {otherCost > 0 && (
+              <div className="st-row">
+                <dt>导演及其他用量</dt>
+                <dd className="tnum">{formatCredits(otherCost)}</dd>
+              </div>
+            )}
+            <div className="st-row st-cost-total">
+              <dt>合计</dt>
+              <dd className="tnum">已用 {formatCredits(spentCredits)} 积分</dd>
+            </div>
+          </dl>
+        </>
+      )}
+      {/* User 2026-10-23 21:42: compose is the director agent's job and is billed only by
+          what the agent uses; there is no fixed per-compose fee to show here. */}
+      <div className="st-cap st-cost-note" data-testid="compose-fee-note">
+        成片合成由导演助手完成，按导演助手实际用量计费，不另收固定费用。
+      </div>
     </div>
   )
 }
