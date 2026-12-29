@@ -101,7 +101,7 @@ test('natural language, /learn, long prompts, replies and personal IM DMs author
   assert.equal(await explicit.request('update', session), 200)
   // Natural language with >120 chars, /learn, replyTo, and personal IM DM all work.
   const longText = `帮我把刚才这套部署检查流程沉淀成一个可复用技能，名字你起，重点包含：${'检查步骤与回滚预案；'.repeat(16)}`
-  assert.equal(await start(longText, { patch: { content: { text: longText, replyTo: { messageId: 'm1', preview: 'x' } } } }).request('create'), 200)
+  assert.equal(await start(longText, { patch: { content: { text: longText, replyTo: { messageId: 'm1', role: 'assistant', text: 'x' } } } }).request('create'), 200)
   assert.equal(await start('/learn 把刚才排查的日志分析流程记住').request('create'), 200)
   assert.equal(await start('/learn 把刚才排查的日志分析流程记住').request('update'), 200)
   const imIdentity = { agentId: 'main', sessionKey: 'agent:main:wechat:dm:wx-user' }
@@ -114,7 +114,7 @@ test('natural language, /learn, long prompts, replies and personal IM DMs author
     ...imIdentity, channel: 'wechat', peerId: 'wx-user', _runningClientMessageId: 'im-msg-1',
     _persistActiveTurn: async () => {}, _externalTurnAbort: new AbortController(),
     _currentTurnKey: 'turn-key', _currentTurnTraceId: traceId,
-  } as AgentSession
+  } as unknown as AgentSession
   bindSkillWriteIntent(imSession, imFrame, 'im-msg-1')
   const imCaller = withinMcpCallerScope(bindSkillWriteAttempt(imSession, undefined, () => true),
     () => issueParentCallerToken({ ...imIdentity, traceId, depth: 0 }))

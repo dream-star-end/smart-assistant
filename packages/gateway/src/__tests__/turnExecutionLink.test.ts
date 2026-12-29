@@ -8,7 +8,6 @@ import esbuild from 'esbuild'
 import { peekProjection } from '../assistant/peekProjection.js'
 import { TurnGenerations, type TurnCore, type TurnSource } from '../session/turnGeneration.js'
 import { executionLinkVerifier } from '../session/turnExecutionLink.js'
-import { executionLink } from '../../../cli/scripts/turn-execution-link.mjs'
 
 const base = { release: 'rel-111111111111', abi: '1'.repeat(64), image: 'sha256:' + '4'.repeat(64), boot: 'a'.repeat(12) }
 const target = '2'.repeat(64)
@@ -168,6 +167,18 @@ test('withdrawal during compatibility verification or module loading never selec
 })
 
 test('static docs, SKILL.md and pure prompt copy do not break execution bridge fingerprint', async t => {
+  const linkModUrl = new URL('../../../cli/scripts/turn-execution-link.mjs', import.meta.url).href
+  const { executionLink } = (await import(linkModUrl)) as {
+    executionLink: (args: {
+      root: string
+      esbuild: typeof esbuild
+      allowed: Set<string>
+      residentHash: Buffer
+    }) => Promise<{
+      add: (path: string, bytes: Buffer, digest: Buffer) => void
+      header: (abi: string) => string
+    }>
+  }
   const root = mkdtempSync(join(tmpdir(), 'turn-link-docs-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dist = join(root, 'packages/gateway/dist')
