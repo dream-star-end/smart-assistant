@@ -15,13 +15,13 @@ import { SKILL_SHADOW_PATH, type ToolCalledEvent } from '@openclaude/protocol'
 import { type SkillMetadata, buildAgentSkillStore } from '@openclaude/storage'
 
 import { type GatewayEventBus, eventBus } from './eventBus.js'
+import { makeSkillShadowWork } from './skillShadowWork.js'
 import { createLogger } from './logger.js'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
 import {
   type SkillShadowRankings,
   type SkillShadowRoute,
   compactSkillShadowRankings,
-  runSkillShadowRankersParallel,
 } from './skillRetrievalShadow.js'
 import {
   type TraceIdResolver,
@@ -189,22 +189,25 @@ export function makeSkillShadowReporter(deps: {
   const now = deps.now ?? (() => Date.now())
   const loadSkills =
     deps.loadSkills ?? (async (agentId: string) => await buildAgentSkillStore(agentId).list())
-  const rank = deps.rank ?? runSkillShadowRankersParallel
+  const work = makeSkillShadowWork({
+    loadSkills, rank: deps.rank, rankMs: budgetMs,
+    totalMs: deps.budgetMs === undefined ? undefined : budgetMs, now,
+  })
   const sendEvent =
     deps.sendEvent ?? (async (event) => await sendSkillShadowEvent(event, deps.config))
-  const activeSamples = new Map<string, number>()
+  const activeSamples = new Map<string, { expiresAt: number; agentId: string; sessionKey: string }>()
   let stopped = false
 
   function report(event: SkillShadowEvent): void {
-    void sendEvent(event).catch((err) => {
+    void Promise.resolve().then(() => sendEvent(event)).catch(() => {
       // No retry by design: shadow data may be incomplete, but turn execution must
       // never wait for or accumulate a telemetry backlog.
-      log.warn('skill shadow event dropped', { kind: event.kind }, err)
+      log.warn('skill shadow event dropped', { kind: event.kind })
     })
   }
 
   function pruneActiveSamples(current: number): void {
-    for (const [traceId, expiresAt] of activeSamples) {
+    for (const [traceId, { expiresAt }] of activeSamples) {
       if (expiresAt <= current) activeSamples.delete(traceId)
     }
     while (activeSamples.size >= MAX_ACTIVE_SAMPLES) {
@@ -220,11 +223,12 @@ export function makeSkillShadowReporter(deps: {
     if (!skillName) return
     const traceId = normalizeTraceId(deps.resolveTraceId?.(event.sessionKey))
     if (!traceId) return
-    const expiresAt = activeSamples.get(traceId)
-    if (!expiresAt || expiresAt <= now()) {
+    const sample = activeSamples.get(traceId)
+    if (!sample || sample.expiresAt <= now()) {
       activeSamples.delete(traceId)
       return
     }
+    if (sample.agentId !== event.agentId || sample.sessionKey !== event.sessionKey) return
     report({ kind: 'usage', traceId, skillName })
   }
 
@@ -238,88 +242,31 @@ export function makeSkillShadowReporter(deps: {
       if (!shouldSampleSkillShadow(normalizedTraceId, deps.config.sampleRate)) return false
 
       const startedAt = now()
+      if ((activeSamples.get(normalizedTraceId)?.expiresAt ?? 0) > startedAt) return false
       pruneActiveSamples(startedAt)
-      activeSamples.set(normalizedTraceId, startedAt + ACTIVE_SAMPLE_TTL_MS)
+      activeSamples.set(normalizedTraceId, { expiresAt: startedAt + ACTIVE_SAMPLE_TTL_MS, agentId, sessionKey })
       const messageHash = hashSkillShadowMessage(userMessage)
-      let query: string | null = userMessage
-
-      void (async () => {
-        let timer: ReturnType<typeof setTimeout> | null = null
-        let expired = false
-        let catalogSize = 0
-        const timeout = new Promise<{ timedOut: true }>((resolve) => {
-          timer = setTimeout(() => {
-            expired = true
-            query = null
-            resolve({ timedOut: true })
-          }, budgetMs)
-          timer.unref?.()
+      void work.observe(agentId, userMessage, startedAt).then(result => {
+        if (stopped) return
+        const { rankings, ...timing } = result
+        // Keep stage diagnostics local; the wire format admits no extra fields.
+        // elapsedMs always includes load/index and authorization revalidation.
+        log.info('skill shadow sample', {
+          ...timing, withinOriginalBudget: result.elapsedMs <= SKILL_SHADOW_BUDGET_MS,
         })
-        try {
-          const work = (async () => {
-            const skills = await loadSkills(agentId)
-            catalogSize = skills.length
-            // If metadata I/O alone consumed the budget, do not spend more CPU on
-            // rankers after the timeout winner has already been reported.
-            const currentQuery = query
-            if (expired || currentQuery === null || now() - startedAt >= budgetMs) {
-              return { timedOut: true as const }
-            }
-            const rankings = await rank(skills, currentQuery)
-            return { skills, rankings }
-          })()
-          const result = await Promise.race([work, timeout])
-          const elapsedMs = Math.max(0, now() - startedAt)
-          if ('timedOut' in result || elapsedMs > budgetMs) {
-            report({
-              kind: 'selection',
-              traceId: normalizedTraceId,
-              sessionKey,
-              agentId,
-              messageHash,
-              sampleRate: deps.config.sampleRate,
-              status: 'timeout',
-              routes: emptyRoutes(),
-              catalogSize,
-              elapsedMs,
-            })
-            return
-          }
-          report({
-            kind: 'selection',
-            traceId: normalizedTraceId,
-            sessionKey,
-            agentId,
-            messageHash,
-            sampleRate: deps.config.sampleRate,
-            status: 'ok',
-            routes: compactSkillShadowRankings(result.rankings),
-            catalogSize: result.skills.length,
-            elapsedMs,
-          })
-        } catch {
-          report({
-            kind: 'selection',
-            traceId: normalizedTraceId,
-            sessionKey,
-            agentId,
-            messageHash,
-            sampleRate: deps.config.sampleRate,
-            status: 'error',
-            routes: emptyRoutes(),
-            catalogSize,
-            elapsedMs: Math.max(0, now() - startedAt),
-          })
-        } finally {
-          query = null
-          if (timer) clearTimeout(timer)
-        }
-      })()
+        report({
+          kind: 'selection', traceId: normalizedTraceId, sessionKey, agentId, messageHash,
+          sampleRate: deps.config.sampleRate, status: result.status,
+          routes: rankings ? compactSkillShadowRankings(rankings) : emptyRoutes(),
+          catalogSize: result.catalogSize, elapsedMs: result.elapsedMs,
+        })
+      })
       return true
     },
     stop(): void {
       if (stopped) return
       stopped = true
+      work.stop()
       activeSamples.clear()
       bus.off('tool.called', onToolCalled)
     },
