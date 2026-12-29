@@ -668,3 +668,161 @@ test('RemoteEngineAdapter wires onToolExecuting so executing tools stay protecte
     ],
   )
 })
+
+test('OCV5-1729: RemoteEngineAdapter reconciles dangling observed & executing tools on abandoned, throw, and handle.end()', async () => {
+  const scenarios = ['abandoned-cancel', 'throw', 'handle-end'] as const
+  for (const scenario of scenarios) {
+    const opId = randomUUID()
+    const runId = randomUUID()
+    const sessionKey = `agent:main:webchat:dm:test-1729-${scenario}`
+    const canonicalModel = 'antigravity-gemini-4-neon-remote'
+    const binding: RemotePoolBinding = {
+      version: REMOTE_DRIVER_PROTOCOL_VERSION,
+      backendKind: REMOTE_DRIVER_BACKEND,
+      operationId: opId,
+      runId,
+      sessionKey,
+      canonicalModel,
+      upstreamModel: 'gemini-4-neon-high',
+      uid: '3',
+      containerDbId: '7',
+      dockerId: 'd'.repeat(64),
+      driverId: 'antigravity',
+      engineId: 'antigravity',
+      authorityEngine: 'antigravity',
+      driverVersion: '1.0.0',
+      driverDigest: HEX64,
+      coreDigest: HEX64,
+      probeFingerprint: HEX64,
+      manifestSha256: HEX64,
+      generation: '1',
+      profileId: 'p-1729',
+      authEpoch: 'epoch-1',
+      capability: HEX64,
+      expiresAt: Date.now() + 600_000,
+    }
+    const executionBackend = remotePoolBackendOf(binding)
+    const adapter = new RemoteEngineAdapter(
+      {
+        agentId: 'main',
+        sessionKey,
+        model: canonicalModel,
+        executionBackend,
+      } as unknown as EngineCreateOpts,
+      { binding, keyring: new Map([['test-key', new Uint8Array(32)]]) },
+    )
+    adapter.on('error', () => {})
+
+    const makeSec = (seq: number, payload: RemoteSecurityEvent['payload']): RemoteSecurityEvent => ({
+      protocolVersion: REMOTE_DRIVER_PROTOCOL_VERSION,
+      operationId: opId,
+      generation: '1',
+      profileId: 'p-1729',
+      authEpoch: 'epoch-1',
+      authorityTurnId: 'auth-turn-1729',
+      nativeSessionId: 'nat-sess-1729',
+      seq,
+      rawFrameRef: { channel: 'native', frameSeq: seq, sha256: HEX64 },
+      driverId: 'antigravity',
+      driverVersion: '1.0.0',
+      payload,
+    })
+
+    let releaseTurn!: (outcome: RemoteContainerTurnOutcome) => void
+    const laneStub = (adapter as unknown as { lane: Record<string, unknown> }).lane
+    laneStub.interrupt = () => true
+    laneStub.stopLane = async () => {}
+    laneStub.validateTurnSubmission = () => ({
+      payload: { executionDescriptor: { executionBackend, supportsVision: false, supportedEfforts: [] } },
+      prompt: 'go',
+    })
+    laneStub.resolveClientToolName = (name: string) => name
+
+    let emittedObserved = false
+    laneStub.executeTurn = async (
+      _req: unknown,
+      handlers: RemoteTurnHandlers,
+    ): Promise<RemoteContainerTurnOutcome> => {
+      handlers.onNativeSession('nat-sess-1729')
+      handlers.onSubmitted()
+      handlers.onSecurityEvent?.(makeSec(1, {
+        kind: 'toolCallObserved',
+        callId: 'obs_only_1',
+        name: 'Read',
+        phase: 'started',
+        arguments: { file_path: '/workspace/a.ts' },
+        argsHash: HEX64,
+      }))
+      handlers.onSecurityEvent?.(makeSec(2, {
+        kind: 'toolCallObserved',
+        callId: 'exec_running_2',
+        name: 'Bash',
+        phase: 'started',
+        arguments: { command: 'sleep 30' },
+        argsHash: HEX64,
+      }))
+      handlers.onToolExecuting?.({
+        callId: 'exec_running_2',
+        clientToolName: 'Bash',
+        remoteAlias: 'Bash',
+        arguments: { command: 'sleep 30' },
+      })
+      emittedObserved = true
+
+      if (scenario === 'abandoned-cancel') {
+        adapter.interrupt('user')
+        return { kind: 'abandoned', nativeSessionId: 'nat-sess-1729' }
+      }
+      if (scenario === 'throw') {
+        throw new Error('REMOTE_STREAM_BROKEN')
+      }
+      return await new Promise<RemoteContainerTurnOutcome>((resolve) => {
+        releaseTurn = resolve
+      })
+    }
+
+    const events: EngineEvent[] = []
+    const params = makeTurnParams(events)
+    const turnRun = adapter.submitTurn({
+      ...params,
+      modelAuthority: {
+        executionDescriptor: { executionBackend },
+      },
+    } as TurnParams)
+    void turnRun.submitted.catch(() => {})
+
+    if (scenario === 'handle-end') {
+      while (!emittedObserved) await new Promise((r) => setTimeout(r, 0))
+      assert.equal(turnRun.pendingToolCalls, 2)
+      turnRun.end()
+      releaseTurn({ kind: 'abandoned', nativeSessionId: 'nat-sess-1729' })
+    }
+
+    await turnRun.summary
+    await adapter.shutdown()
+
+    assert.equal(turnRun.pendingToolCalls, 0, `${scenario}: pendingToolCalls must return to 0`)
+    const snap = turnRun.getPartialSnapshot()
+    assert.equal(snap.completedTools.length, 2, `${scenario}: both tools present in snapshot`)
+    assert.ok(
+      snap.completedTools.every((t) => t.completed === true && t.isError === false),
+      `${scenario}: all tools reconciled to completed=true`,
+    )
+    const resultIds = events
+      .filter((e): e is Extract<EngineEvent, { kind: 'block' }> => e.kind === 'block' && e.block.kind === 'tool_result')
+      .map((e) => (e.block.kind === 'tool_result' ? e.block.toolUseBlockId : ''))
+    assert.deepEqual(new Set(resultIds), new Set(['obs_only_1', 'exec_running_2']), `${scenario}: emitted closing tool_result blocks`)
+    if (scenario === 'abandoned-cancel') {
+      let lastResultIdx = -1
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const ev = events[i]
+        if (ev?.kind === 'block' && ev.block.kind === 'tool_result') {
+          lastResultIdx = i
+          break
+        }
+      }
+      const errIdx = events.findIndex((e) => e.kind === 'error')
+      assert.ok(lastResultIdx >= 0 && errIdx > lastResultIdx, 'tool_result blocks emit before error event')
+    }
+  }
+})

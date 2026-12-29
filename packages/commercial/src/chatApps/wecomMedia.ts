@@ -123,5 +123,7 @@ export async function sendWecomMedia(
   )
     throw new Error('WeCom media unavailable')
   signal.throwIfAborted()
-  await request('aibot_respond_msg', { msgtype: type, [type]: { media_id: finish.media_id } })
+  // Send media via independent aibot_send_msg (fresh req_id) so an in-flight
+  // stream card on the callback req_id is never collided with or locked uncertain.
+  await request('aibot_send_msg', { msgtype: type, [type]: { media_id: finish.media_id } })
 }

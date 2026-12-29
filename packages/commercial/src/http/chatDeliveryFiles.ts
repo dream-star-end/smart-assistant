@@ -4,7 +4,25 @@ import { HttpError } from './util.js'
 // A synthetic path keeps the existing signed media and preview flow, never
 // issuing a signature over a mutable file path in a delivery card.
 const prefix = '/home/agent/.openclaude/.chat-delivery/'
+const generatedPrefix = '/home/agent/.openclaude/generated/'
 const ref = (id: string, i: number, file: DeliveryFile) => `${prefix}${id}/${i}/${file.filename}`
+
+function safeGeneratedRelativePath(filePath: string): string | null {
+  if (!filePath.startsWith(generatedPrefix)) return null
+  const rel = filePath.slice(generatedPrefix.length)
+  if (!rel || /[\\\p{Cc}]/u.test(rel)) return null
+  const segments = rel.split('/')
+  if (segments.length === 0 || segments.length > 31) return null
+  if (segments.some((seg) => !seg || seg.startsWith('.') || Buffer.byteLength(seg) > 255))
+    return null
+  return rel
+}
+
+function matchesDeliveryFilename(relPath: string, filename: string): boolean {
+  if (filename === relPath) return true
+  const base = relPath.slice(relPath.lastIndexOf('/') + 1)
+  return filename === base
+}
 
 export async function publicChatDelivery(
   id: string,
@@ -33,16 +51,18 @@ export async function deliveryForwardQuery(
   if (!id || !delivery || delivery.expiresInMs <= 0)
     throw new HttpError(410, 'GONE', '领取链接已失效，请回原会话查看。')
   const file = delivery.files[index]
+  const relPath = file ? safeGeneratedRelativePath(file.path) : null
   if (
     !file?.version ||
+    !relPath ||
     ref(id, index, file) !== path ||
-    file.path !== `/home/agent/.openclaude/generated/${file.filename}`
+    !matchesDeliveryFilename(relPath, file.filename)
   )
     throw new HttpError(409, 'CHAT_DELIVERY_CHANGED', '原件已变化，请回原会话查看。')
   // Relative marker, not the real path: an older gateway refuses it instead
   // of ignoring the version requirement and returning different content.
   return new URLSearchParams({
-    path: `chat-delivery/${file.filename}`,
+    path: `chat-delivery/${relPath}`,
     deliveryVersion: file.version,
     deliveryUntil: String(Date.now() + delivery.expiresInMs),
   })

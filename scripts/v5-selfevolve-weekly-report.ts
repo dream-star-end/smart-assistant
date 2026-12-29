@@ -353,13 +353,35 @@ export function renderReport(agg: ReportAgg): string {
     ),
   )
 
-  parts.push(`\n## 6. 技能（前 ${TOP_N}）\n\n`)
-  parts.push(
-    table(
-      ['技能', '层', '使用', '用户数', '关联差评'],
-      agg.skills.rows.map((r) => [r.slug, r.layer, r.uses, r.users, r.downLinked]),
-    ),
+  parts.push(`\n## 6. 技能（按层前 ${TOP_N}）\n\n`)
+  const layers = ['platform', 'hub', 'user']
+  const extraLayers = [...new Set(agg.skills.rows.map((r) => r.layer))].filter(
+    (l) => !layers.includes(l),
   )
+  const orderedLayers = [...layers, ...extraLayers].filter((l) =>
+    agg.skills.rows.some((r) => r.layer === l),
+  )
+  if (orderedLayers.length <= 1) {
+    parts.push(
+      table(
+        ['技能', '层', '使用', '用户数', '关联差评'],
+        agg.skills.rows.map((r) => [r.slug, r.layer, r.uses, r.users, r.downLinked]),
+      ),
+    )
+  } else {
+    for (const layerName of orderedLayers) {
+      parts.push(`### ${layerName || '(未标注)'}\n\n`)
+      parts.push(
+        table(
+          ['技能', '层', '使用', '用户数', '关联差评'],
+          agg.skills.rows
+            .filter((r) => r.layer === layerName)
+            .map((r) => [r.slug, r.layer, r.uses, r.users, r.downLinked]),
+        ),
+      )
+      parts.push('\n')
+    }
+  }
   parts.push(`\n检索影子事件 ${agg.skills.shadowEvents}。\n`)
 
   parts.push('\n## 7. 记忆使用\n\n')
@@ -492,12 +514,21 @@ export async function collect(q: Q, days: number, date: string): Promise<ReportA
     users: string
     down_linked: string
   }>(
-    `SELECT u.slug, COALESCE(u.layer,'') AS layer, COUNT(*) AS uses, COUNT(DISTINCT u.user_id) AS users,
-            COUNT(*) FILTER (WHERE EXISTS (
-              SELECT 1 FROM response_rating r
-               WHERE r.trace_id=u.trace_id AND r.user_id=u.user_id AND r.rating='down')) AS down_linked
-       FROM marketplace_skill_usage_events u WHERE ${W('u.created_at')}
-      GROUP BY 1,2 ORDER BY 3 DESC LIMIT ${TOP_N}`,
+    `SELECT slug, layer, uses, users, down_linked
+       FROM (
+         SELECT u.slug, COALESCE(u.layer,'') AS layer, COUNT(*) AS uses, COUNT(DISTINCT u.user_id) AS users,
+                COUNT(*) FILTER (WHERE EXISTS (
+                  SELECT 1 FROM response_rating r
+                   WHERE r.trace_id=u.trace_id AND r.user_id=u.user_id AND r.rating='down')) AS down_linked,
+                ROW_NUMBER() OVER (
+                  PARTITION BY COALESCE(u.layer,'')
+                  ORDER BY COUNT(*) DESC, u.slug ASC
+                ) AS rn
+           FROM marketplace_skill_usage_events u WHERE ${W('u.created_at')}
+          GROUP BY 1,2
+       ) ranked
+      WHERE rn <= ${TOP_N}
+      ORDER BY CASE layer WHEN 'platform' THEN 0 WHEN 'hub' THEN 1 WHEN 'user' THEN 2 ELSE 3 END, uses DESC, slug ASC`,
     p,
   )
   const shadow = await q<{ n: string }>(

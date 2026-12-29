@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type Dirent, existsSync } from 'node:fs'
 import { lstat, mkdir, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { join, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { IdentityAssetsError, isIdentityAssetsError } from '../identityCompatAssets.js'
 import { paths } from '../paths.js'
 import { loadProjectSkillFileMap } from '../projectSkillLedger.js'
@@ -531,6 +531,10 @@ export class SkillStore extends SkillStoreReader {
   }
 }
 
+function defaultCodexPluginsDir(): string {
+  return join(dirname(paths.home), '.codex', 'plugins')
+}
+
 export function buildAgentSkillStoreWithEnv(
   agentId: string,
   env: { baselineDir: string | undefined; defaultAgentId: string },
@@ -538,6 +542,7 @@ export function buildAgentSkillStoreWithEnv(
 ): SkillStore {
   const { baselineDir, defaultAgentId } = env
   const hubDir = join(paths.hubDir, 'skills')
+  const codexPluginsDir = defaultCodexPluginsDir()
 
   if (compat && agentId === defaultAgentId) {
     throw new IdentityAssetsError(
@@ -554,10 +559,11 @@ export function buildAgentSkillStoreWithEnv(
         sharedDir,
         aggregateLegacy: true,
         hubDir,
+        codexPluginsDir,
       })
     } catch {
       try {
-        return new SkillStore(agentId, { sharedDir, aggregateLegacy: true, hubDir })
+        return new SkillStore(agentId, { sharedDir, aggregateLegacy: true, hubDir, codexPluginsDir })
       } catch {
         return new SkillStore(agentId)
       }
@@ -573,6 +579,7 @@ export function buildAgentSkillStoreWithEnv(
       sharedDir,
       sharedWritable: false,
       hubDir,
+      codexPluginsDir,
       compat,
     })
   } catch (err) {
@@ -583,6 +590,7 @@ export function buildAgentSkillStoreWithEnv(
         sharedDir,
         sharedWritable: false,
         hubDir,
+        codexPluginsDir,
         compat,
       })
     } catch (err2) {
@@ -608,6 +616,7 @@ export function buildRunSkillStoreWithEnv(
   const projectDir = paths.projectSkillsDir(projectId)
   const { baselineDir, defaultAgentId } = env
   const hubDir = join(paths.hubDir, 'skills')
+  const codexPluginsDir = defaultCodexPluginsDir()
   const agentSeedDir = paths.agentSeedSkillsDir(opts.agentId)
   const sharedDir = paths.sharedSkillsDir
   const isDefault = opts.agentId === defaultAgentId
@@ -620,6 +629,7 @@ export function buildRunSkillStoreWithEnv(
       sharedWritable: isDefault,
       aggregateLegacy: isDefault,
       hubDir,
+      codexPluginsDir,
       projectDir,
       projectSkillFiles,
       compat: opts.compat,
@@ -636,12 +646,14 @@ export function buildUserSkillStoreWithEnv(
 ): SkillStore {
   const sharedDir = paths.sharedSkillsDir
   const hubDir = join(paths.hubDir, 'skills')
+  const codexPluginsDir = defaultCodexPluginsDir()
   try {
     return new SkillStore(agentId, {
       baselineDir,
       sharedDir,
       aggregateLegacy: true,
       hubDir,
+      codexPluginsDir,
       scopeMode: 'management',
     })
   } catch {
@@ -650,6 +662,7 @@ export function buildUserSkillStoreWithEnv(
         sharedDir,
         aggregateLegacy: true,
         hubDir,
+        codexPluginsDir,
         scopeMode: 'management',
       })
     } catch {

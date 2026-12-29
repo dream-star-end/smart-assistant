@@ -1,0 +1,18 @@
+[Unit]
+Description=OpenClaude low disk headroom: guarded regenerable caches, stale artifacts, and obsolete releases
+After=docker.service
+ConditionPathExists=/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-host-disk-gc.sh
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+Nice=17
+IOSchedulingClass=idle
+IOWeight=10
+CPUWeight=10
+TimeoutStartSec=5min
+SuccessExitStatus=75
+Environment=OC_DISK_GC_OCTEST_PG_ENABLED=0
+ExecCondition=/usr/local/libexec/oc-v5-pressure-gc-check
+ExecStart=/usr/bin/bash /opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-host-disk-gc.sh --apply

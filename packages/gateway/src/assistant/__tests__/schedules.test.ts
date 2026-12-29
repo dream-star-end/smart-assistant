@@ -41,11 +41,15 @@ function fixture(t: TestContext, now = night) {
     timezoneOffsetMinutes: 480, chatAppsSyncEnabled: true,
   })
   const pushes: string[] = []
+  const pushKinds: string[] = []
   const opts = {
     inbox, now: () => now,
-    pushChatAppsNotification: (_uid: string, input: { text: string }) => pushes.push(input.text),
+    pushChatAppsNotification: (_uid: string, input: { kind: string; text: string }) => {
+      pushes.push(input.text)
+      pushKinds.push(input.kind)
+    },
   }
-  return { opts, inbox, pushes }
+  return { opts, inbox, pushes, pushKinds }
 }
 
 function fromTerminal(jobId: string, original: typeof job, resumeText = buildCronOriginResumeText(original)) {
@@ -100,7 +104,7 @@ test('quiet hours: direct and replayed broadcasts save only the content once per
 })
 
 test('daytime task sync is a dispatch receipt, never the prompt or a prompt-derived title', async t => {
-  const { opts, pushes, inbox } = fixture(t, day)
+  const { opts, pushes, pushKinds, inbox } = fixture(t, day)
   const prompt = '读取仅供内部使用的项目文档并整理下一步行动。'.repeat(5)
   for (const item of [
     job,
@@ -111,6 +115,7 @@ test('daytime task sync is a dispatch receipt, never the prompt or a prompt-deri
     await deliverAssistantCronOrigin(opts, payload.job, payload.delivery, async () => ({ kind: 'injected' }))
   }
   assert.equal(pushes.length, 3)
+  assert.deepEqual(pushKinds, ['callback', 'callback', 'callback'])
   assert.match(pushes[0]!, /早间简报/)
   for (const text of pushes) {
     assert.match(text, /已投递/)
@@ -119,12 +124,13 @@ test('daytime task sync is a dispatch receipt, never the prompt or a prompt-deri
   assert.deepEqual(inbox.listRecentItems(uid), [])
 })
 
-test('daytime reminder sync only follows successful injection', async t => {
-  const { opts, pushes } = fixture(t, day)
+test('daytime reminder sync only follows successful injection and tags kind=reminder', async t => {
+  const { opts, pushes, pushKinds } = fixture(t, day)
   const reminder = { ...job, prompt: broadcast }
   await deliverAssistantCronOrigin(opts, reminder, due, async () => ({ kind: 'fallback' }))
   await deliverAssistantCronOrigin(opts, reminder, due, async () => ({ kind: 'injected' }))
   assert.deepEqual(pushes, ['⏰ 早间简报\n早会开始'])
+  assert.deepEqual(pushKinds, ['reminder'])
 })
 
 test('missing scheduler is unavailable, not a successful empty list', async () => {

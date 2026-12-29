@@ -14,10 +14,29 @@ import {
   pcmWave,
 } from './creativeRunner.js'
 
-// Legacy Lyria only. Speech uses the existing platform API-key pools.
+// Legacy Lyria only. Speech uses dedicated TTS pools or borrowed platform API-key pools.
 export const AUDIO_POOL = 'google-audio'
 type Audio = Extract<CreativeJob, { kind: 'music' | 'voice' | 'dialogue' }>
 type Route = 'music' | 'gemini' | 'openai'
+
+export class CreativeProviderError extends Error {
+  readonly route: Route
+  readonly reason: 'http' | 'format' | 'timeout' | 'network'
+  readonly upstreamStatus?: number
+
+  constructor(opts: {
+    route: Route
+    reason: 'http' | 'format' | 'timeout' | 'network'
+    upstreamStatus?: number
+  }) {
+    super('CREATIVE_PROVIDER_FAILED')
+    this.name = 'CreativeProviderError'
+    this.route = opts.route
+    this.reason = opts.reason
+    if (opts.upstreamStatus !== undefined) this.upstreamStatus = opts.upstreamStatus
+  }
+}
+
 export interface AudioPool {
   state(route?: Route): 'empty' | 'ready' | 'paused'
   select(uid: string, route?: Route): Promise<{ memberId: string; apiKey: string } | null>
@@ -305,6 +324,7 @@ export function withGoogleAudio(
         if (!key || !permitted(uid) || pool.state(route) !== 'ready') throw Error('STUDIO_TOOL_OFF')
         signal.throwIfAborted()
         let result: Response | 'network' | 'format' = 'network'
+        let skipReport = false
         try {
           const openai = job.kind === 'voice' && job.channel === 'openai'
           const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -335,7 +355,11 @@ export function withGoogleAudio(
           if (!response.ok) {
             result = response
             await response.body?.cancel()
-            throw Error('REJECTED')
+            throw new CreativeProviderError({
+              route,
+              reason: 'http',
+              upstreamStatus: response.status,
+            })
           }
           result = 'format'
           if (
@@ -344,14 +368,15 @@ export function withGoogleAudio(
               response.headers.get('content-type') ?? '',
             )
           )
-            throw Error('FORMAT')
+            throw new CreativeProviderError({ route, reason: 'format' })
           const decoded = openai
             ? { bytes: await readLimited(response, 32 * 1024 * 1024), rawPcm: true }
             : await decode(response)
           if (job.kind !== 'voice') {
             let wavBytes = decoded.bytes
             if (decoded.rawPcm) {
-              if (wavBytes.length < 480 || wavBytes.length % 2) throw Error('FORMAT')
+              if (wavBytes.length < 480 || wavBytes.length % 2)
+                throw new CreativeProviderError({ route, reason: 'format' })
               const wrapped = pcmWave(wavBytes.length / 2)
               wavBytes.copy(wrapped, 44)
               wavBytes = wrapped
@@ -362,13 +387,32 @@ export function withGoogleAudio(
           }
           const pcm = decoded.rawPcm ? decoded.bytes : waveSamples(decoded.bytes)
           size += pcm.length
-          if (pcm.length < 480 || pcm.length % 2 || size > 64 * 1024 * 1024) throw Error('FORMAT')
+          if (pcm.length < 480 || pcm.length % 2 || size > 64 * 1024 * 1024)
+            throw new CreativeProviderError({ route, reason: 'format' })
           pieces.push(pcm)
           result = response
-        } catch {
-          throw new Error('CREATIVE_PROVIDER_FAILED')
+        } catch (err) {
+          if (signal.aborted) {
+            skipReport = true
+            if (err instanceof Error && err.name === 'AbortError') throw err
+            signal.throwIfAborted()
+          }
+          if (err instanceof Error && err.name === 'AbortError') {
+            skipReport = true
+            throw err
+          }
+          if (err instanceof CreativeProviderError) throw err
+          if (err instanceof Error && err.name === 'TimeoutError') {
+            throw new CreativeProviderError({ route, reason: 'timeout' })
+          }
+          if (result === 'format') {
+            throw new CreativeProviderError({ route, reason: 'format' })
+          }
+          throw new CreativeProviderError({ route, reason: 'network' })
         } finally {
-          await pool.report(key.memberId, result).catch(() => {})
+          if (!skipReport) {
+            await pool.report(key.memberId, result).catch(() => {})
+          }
         }
       }
       signal.throwIfAborted()

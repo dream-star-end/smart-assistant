@@ -296,9 +296,10 @@ export async function deliverAssistantCronOrigin(
   const result = await deliver()
   if (result.kind === 'injected' && prefs.chatAppsSyncEnabled && opts.pushChatAppsNotification) {
     try {
+      const kind = cronReminderContent(job.prompt) !== undefined ? 'reminder' : 'callback'
       opts.pushChatAppsNotification(uid, {
         outboundId: cronCallbackJobId,
-        kind: 'callback',
+        kind,
         text: formatAssistantCronChatAppsText(job),
       })
     } catch (err) {

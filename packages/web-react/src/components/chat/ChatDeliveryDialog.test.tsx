@@ -43,6 +43,7 @@ test("显示原文件名，使用登录后批量签名的文件卡，关闭只�
   const request = vi.spyOn(chatAppsApi, "delivery").mockResolvedValue(data);
   openDialog();
   await waitFor(() => expect(screen.getAllByTestId("signed-file-workbench-preview")).toHaveLength(2));
+  expect(screen.getByText("仅本人可查看。链接约 5 分钟内有效。")).toBeVisible();
   expect(screen.getByText("演示报告.pdf")).toBeVisible();
   expect(screen.getByText("插图.png")).toBeVisible();
   expect(sign).toHaveBeenCalledWith(data.files.map((file) => file.path));

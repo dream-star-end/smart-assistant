@@ -407,13 +407,14 @@ export function reconcileUnsubmittedObservedTools(input: {
   readonly requireUsageAdvance?: boolean
   readonly excludeCallId?: string
   readonly skipStreamBarrier?: boolean
+  readonly includeExecuting?: boolean
 }): string[] {
   const { state, params } = input
   const reconciled: string[] = []
   for (const [callId, entry] of state.toolsById) {
     if (callId === input.excludeCallId) continue
     if (entry.completed || state.emittedToolResultIds.has(callId)) continue
-    if (state.executingToolCallIds.has(callId)) continue
+    if (!input.includeExecuting && state.executingToolCallIds.has(callId)) continue
     if (input.requireUsageAdvance) {
       const observedSeq = state.observedAtUsageSeq.get(callId) ?? 0
       if (state.usageSequence <= observedSeq) continue
@@ -913,6 +914,7 @@ export function settleTurnWithReceipt(input: SettleTurnWithReceiptInput): TurnSu
     state,
     params,
     nextOrdinal: input.nextOrdinal ?? params.nextDurableEventOrdinal ?? (() => 0),
+    includeExecuting: true,
   })
   if (receipt.usageMode === 'cumulative' || input.billingMode === 'engine-reported') {
     const finalRaw = rawUsageFromCounters(receipt.countersFinal)

@@ -39,7 +39,7 @@ function assignment(text: string): { key: string; value: string } | undefined {
     .replace(/[。！!;；.]$/, '').replace(/[,，]以(?:本次|这次|此)为准$/, '')
   const tax = /^([^，,：:]{1,64}项目)(?:以|采用|改为|改成|改用|改回|换成)((?:含税|不含税|未税|税前|税后)(?:净|总|单)?价)(?:为准)?$/.exec(body)
   if (tax) return { key: tax[1] + ':计税口径', value: tax[2]! }
-  const field = /^([^，,：:]{1,64}?)(预算|端口|上限|下限|阈值|并发|超时|配额|价格|税率|口径|方案|负责人|\bport|\bbudget)\s*(?:[=:：]|改为|改成|改用|改回|换成|设为|为|是|(?=\d|$))\s*([\w.+%/-]{1,40}\s*(?:元|秒|天|美元)?|[\u4e00-\u9fff]{1,8})?$/i.exec(body)
+  const field = /^([^，,：:]{1,64}?)(预算|端口|上限|下限|阈值|并发|超时|配额|价格|税率|口径|方案|负责人|\bport|\bbudget)\s*(?:[=:：]|改为|改成|改用|改回|换成|设为|为|是|(?=\d|$))\s*([\w.+%/-]{1,40}\s*(?:万?元|亿?元|万|亿|千|百|秒|天|美元)?|[\u4e00-\u9fff]{1,8})?$/i.exec(body)
   if (!field) return
   return { key: field[1]!.trim() + ':' + field[2], value: field[3] ?? '' }
 }
@@ -86,17 +86,21 @@ function collect(sources: readonly CheckpointSource[], rules: Rules): Entry[] {
   const fields = new Map<string, Array<{ entry: Entry; value: string }>>()
   const add = (entry: Entry): void => {
     entries.push(entry)
-    if (entry.historical || !entry.source.startsWith('U') || !['decision', 'revision', 'withdraw'].includes(entry.kind)) return
+    if (!entry.source.startsWith('U') || !['decision', 'revision', 'withdraw', 'conflict'].includes(entry.kind)) return
     const field = assignment(entry.text)
     if (!field || (!field.value && entry.kind !== 'withdraw')) return
     const earlier = fields.get(field.key) ?? []
     if (entry.kind === 'withdraw' && field.value && field.value !== earlier.at(-1)?.value) return
     if (entry.kind === 'revision' || entry.kind === 'withdraw') {
       // A withdrawal is a tombstone, not an instruction to pop back to an older value.
-      entry.replaces = earlier.at(-1)?.entry.source
+      entry.replaces = earlier.at(-1)?.entry.source ?? entry.replaces
       for (const old of earlier) old.entry.omitted = true
       earlier.length = 0
-    } else if (earlier.length && earlier.at(-1)!.value !== field.value) {
+    } else if (
+      entry.kind !== 'conflict' &&
+      earlier.length &&
+      (earlier.at(-1)!.value !== field.value || earlier.some((item) => item.entry.kind === 'conflict'))
+    ) {
       earlier.at(-1)!.entry.kind = 'conflict'
       entry.kind = 'conflict'
     }

@@ -245,3 +245,137 @@ test('an unreadable full page rotates after restart without advancing or consumi
   assert.equal(recovered.sessionsProcessedThroughSeq, first.markerSeq)
   assert.equal(recovered.counts.sessionsSinceLastSuccess, 100)
 })
+
+test('V5 container uses Master dream_scope when local SQLite client_sessions is empty and prunes single-consumer events (OCV5-1729)', async () => {
+  const { createServer } = await import('node:http')
+  const { ASSISTANT_SESSIONS_INTERNAL_PATH } = await import('@openclaude/protocol')
+  const agentId = 'queue-master-scope'
+  const peerPersonal = 'webpersonal0001'
+  const peerProject = 'webproject0002'
+  const peerForeign = 'webforeign0003'
+  const seenActions: unknown[] = []
+  let failMaster = false
+
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
+    if (req.url === ASSISTANT_SESSIONS_INTERNAL_PATH && req.headers.authorization === 'Bearer oc-v3.7.secret') {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      seenActions.push(body)
+      if (failMaster) {
+        res.statusCode = 503
+        res.end('{}')
+        return
+      }
+      res.statusCode = 200
+      res.setHeader('content-type', 'application/json')
+      res.end(
+        JSON.stringify({
+          ok: true,
+          scopes: {
+            [peerPersonal]: { bound: false, boardProjectId: null },
+            [peerProject]: { bound: true, boardProjectId: 'proj-alpha' },
+          },
+        }),
+      )
+      return
+    }
+    res.statusCode = 404
+    res.end('{}')
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const prevBase = process.env.OPENCLAUDE_V3_MASTER_BASE_URL
+  const prevTok = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+  const prevUid = process.env.OC_USER_ID
+  try {
+    const addr = server.address()
+    assert.ok(addr && typeof addr === 'object')
+    process.env.OPENCLAUDE_V3_MASTER_BASE_URL = `http://127.0.0.1:${addr.port}`
+    process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = 'oc-v3.7.secret'
+    process.env.OC_USER_ID = '3'
+
+    const recordWithPeer = async (peerId: string, text: string, projectId: string | null = null) => {
+      const sessionKey = `agent:${agentId}:webchat:dm:${peerId}`
+      await indexTurn(sessionKey, 1, text, 'done')
+      const markerSeq = await recordAutoDreamSuccessfulSession({
+        agentId,
+        sessionId: sessionKey,
+        channel: 'webchat',
+        completedAt: Date.now(),
+        source: { userId: 'default', projectId, turnIdx: 1, peerId, userHash: sha256Hex(text) },
+      })
+      return { agentId, userId: 'default', sessionKey, userText: text, assistantText: 'done', channel: 'webchat', markerSeq }
+    }
+
+    const personalTrigger = await recordWithPeer(peerPersonal, '我喜欢中性灰白加蓝色板')
+    await recordWithPeer(peerProject, '项目内消息不应进个人学习', null)
+    await recordWithPeer(peerForeign, '他人会话不应通过', null)
+
+    const prompts: string[] = []
+    const service = new AutoDreamService({
+      policyClient: { get: async () => policy } as never,
+      runModel: async ({ prompt }) => {
+        prompts.push(prompt)
+        return noop
+      },
+    })
+    await service.maybeSchedule(personalTrigger)
+    assert.equal(prompts.length, 1)
+    assert.match(prompts[0]!, /我喜欢中性灰白加蓝色板/)
+    assert.doesNotMatch(prompts[0]!, /项目内消息不应进个人学习|他人会话不应通过/)
+    assert.ok(seenActions.some((a) => (a as { action?: string }).action === 'dream_scope'))
+
+    // Single-consumer legacy_memory_v1 must prune processed markers <= throughSeq instead of deadlocking.
+    const afterPrune = await scanAutoDreamSuccessfulSessions({ agentId, channels: ['webchat'] })
+    assert.ok(
+      !afterPrune.sessions.some((s) => s.id === personalTrigger.sessionKey),
+      'processed personal session marker must be pruned for single active consumer',
+    )
+
+    // Master outage must fail closed (never admit unverified peerIds).
+    failMaster = true
+    const { sourceAllowed } = await import('../autoDreamQueue.js')
+    const queue = await loadAutoDreamQueue({ agentId, afterSeq: 0, userId: 'default', limit: 10 })
+    const foreignSource = queue.sources.find((s) => s.peerId === peerForeign)
+    assert.ok(foreignSource)
+    assert.equal(await sourceAllowed(foreignSource, personalTrigger), false)
+  } finally {
+    server.close()
+    if (prevBase === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_MASTER_BASE_URL')
+    else process.env.OPENCLAUDE_V3_MASTER_BASE_URL = prevBase
+    if (prevTok === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN')
+    else process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = prevTok
+    if (prevUid === undefined) Reflect.deleteProperty(process.env, 'OC_USER_ID')
+    else process.env.OC_USER_ID = prevUid
+  }
+})
+
+test('Optimizer -> Legacy -> Optimizer mode switch preserves unconsumed incremental events for existing consumer watermark (OCV5-1729)', async () => {
+  const id = 'queue-mode-switch-watermark'
+  const r1 = await record(id, 1)
+  const r2 = await record(id, 2)
+  const r3 = await record(id, 3)
+
+  // Step 1: Optimizer runs through r1 and records its watermark.
+  await pruneAutoDreamSuccessEvents(id, r1.markerSeq, 'optimizer_v2', { activeConsumers: ['optimizer_v2'] })
+  assert.deepEqual(
+    (await scanAutoDreamSuccessfulSessions({ agentId: id, channels: ['webchat'] })).sessions.map((s) => s.id),
+    [r2.sessionKey, r3.sessionKey],
+  )
+
+  // Step 2: User switches to Legacy, which consumes r2 & r3 and tries to prune with legacy activeConsumers.
+  // Existing optimizer_v2 watermark at r1 MUST prevent deleting r2 & r3!
+  await pruneAutoDreamSuccessEvents(id, r3.markerSeq, 'legacy_memory_v1', { activeConsumers: ['legacy_memory_v1'] })
+  assert.deepEqual(
+    (await scanAutoDreamSuccessfulSessions({ agentId: id, channels: ['webchat'] })).sessions.map((s) => s.id),
+    [r2.sessionKey, r3.sessionKey],
+  )
+
+  // Step 3: User switches back to Optimizer, which consumes r2 & r3 -> both consumers now at r3 -> pruned!
+  await pruneAutoDreamSuccessEvents(id, r3.markerSeq, 'optimizer_v2', { activeConsumers: ['optimizer_v2'] })
+  assert.deepEqual(
+    (await scanAutoDreamSuccessfulSessions({ agentId: id, channels: ['webchat'] })).sessions,
+    [],
+  )
+})

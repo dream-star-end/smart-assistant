@@ -303,6 +303,8 @@ export class Gateway extends TurnSessionRuntime {
       dispatchLocalRelay: (...args) => this.localTools.dispatchLocalRelay(...args),
       searchProject: (input) => this.searchProject(input),
       embedQuery: (input, read) => this.localTools.embedQuery(input, read),
+      memoryEmbedLocal: (input, read) => this.localTools.memoryEmbedLocal(input, read),
+      memoryDecideLocal: (input, read) => this.localTools.memoryDecideLocal(input, read),
       ultraOwner: () => containerOwnerSetting(),
       handleSystemHelp: (req, res) => this.localTools.handleSystemHelp(req, res),
       handleRemoteSwarmLocal: (req, res, url) => this.serveRemoteSwarm(req, res, url),

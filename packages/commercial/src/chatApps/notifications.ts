@@ -1,5 +1,7 @@
 import { platforms, type Platform } from './protocol.js'
 
+export type ChatPushKind = 'confirmation' | 'callback' | 'reminder'
+
 export interface ChatPushReceipt {
   delivered: number
   outcome: 'delivered' | 'quiet' | 'unavailable' | 'failed' | 'unknown' | 'duplicate'

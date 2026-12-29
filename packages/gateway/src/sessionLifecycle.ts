@@ -116,6 +116,7 @@ export interface SessionLifecycleHost {
   _runtimeRecycleDrainTimer: SessionManager['_runtimeRecycleDrainTimer']
   _runtimeRecycleDrainUntil: SessionManager['_runtimeRecycleDrainUntil']
   _runtimeRecycleRetired?: SessionManager['_runtimeRecycleRetired']
+  _clearBootResumeHeads?: () => void
   _saveResumeMap: SessionManager['_saveResumeMap']
   _sessionIdToKey: SessionManager['_sessionIdToKey']
   awaitPendingPersistence: SessionManager['awaitPendingPersistence']
@@ -816,6 +817,7 @@ export async function shutdownAll(this: SessionLifecycleHost, handoff?: 'verifie
   }
   const failure = stops.find(r => r.status === 'rejected') ?? tails.find(r => r.status === 'rejected')
   if (failure?.status === 'rejected') throw failure.reason
+  this._clearBootResumeHeads?.()
 }
 
 /** Destroy a single session: kill subprocess + remove from map + clear resume mapping.

@@ -213,6 +213,42 @@ export class StudioVoiceService {
     return out
   }
 
+  private prewarmPromise: Promise<boolean> | null = null
+
+  /**
+   * Non-blocking best-effort embedding prewarm for builtin + system voices.
+   * Deduplicated across concurrent callers; retries automatically if a prior attempt
+   * returned false (e.g. before embedding keys finished bootstrapping).
+   */
+  prewarm(signal?: AbortSignal): Promise<boolean> {
+    if (this.prewarmPromise) return this.prewarmPromise
+    const run = (async (): Promise<boolean> => {
+      try {
+        const systemList = this.deps.systemVoiceCache
+          ? await this.deps.systemVoiceCache.get().catch(() => null)
+          : null
+        const effectiveSystem =
+          systemList && systemList.length > 0 ? systemList : FALLBACK_SYSTEM_VOICES
+        // Order fast builtin channels first so batch 0 warms Gemini/OpenAI/Edge immediately.
+        const candidates: StudioVoiceItem[] = [
+          ...buildBuiltinChannelVoices('gemini', true),
+          ...buildBuiltinChannelVoices('openai', true),
+          ...buildBuiltinChannelVoices('edge', true),
+          ...effectiveSystem.map((sys) => mapMiniMaxSystemVoice(sys, true)),
+        ]
+        return await this.engine.prewarm(candidates, signal)
+      } catch {
+        return false
+      }
+    })()
+    const tracked = run.then((ok) => {
+      if (!ok && this.prewarmPromise === tracked) this.prewarmPromise = null
+      return ok
+    })
+    this.prewarmPromise = tracked
+    return tracked
+  }
+
   async search(input: StudioVoiceSearchInput): Promise<StudioVoicesResponse> {
     const q = (input.q ?? '').trim().slice(0, MAX_QUERY_CHARS)
     const channel: StudioVoiceChannelFilter = input.channel ?? 'all'
@@ -253,6 +289,9 @@ export class StudioVoiceService {
     }
 
     if (!q) {
+      // Trigger non-blocking semantic index warmup when the catalog is first loaded so
+      // the subsequent search query hits warm vectors instead of degrading to lexical.
+      void this.prewarm()
       return {
         voices: pool.slice(0, limit),
         total: pool.length,

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { sha256Hex } from '@openclaude/kernel'
-import { prepareExcerpts, sourceAllowed, type QueuePage, type ReviewSlice } from './autoDreamQueue.js'
+import { fetchMasterAutoDreamScopes, prepareExcerpts, sourceAllowed, type QueuePage, type ReviewSlice } from './autoDreamQueue.js'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -466,7 +466,9 @@ export class AutoDreamService {
       queueReceipt: undefined,
     }
     await writeState(paths.agentAutoDreamState(agentId), next)
-    await pruneAutoDreamSuccessEvents(agentId, ack.throughSeq).catch((err) => {
+    await pruneAutoDreamSuccessEvents(agentId, ack.throughSeq, 'legacy_memory_v1', {
+      activeConsumers: ['legacy_memory_v1'],
+    }).catch((err) => {
       this.log('auto_dream_marker_prune_failed', { agentId, error: safeError(err) })
     })
     return next
@@ -597,8 +599,12 @@ export class AutoDreamService {
     const latest = await this.policyClient.get({ fresh: true })
     if (!sameLearningPolicy(latest, freshPolicy) || (trigger.projectId && !isProjectContextEnabled()))
       throw new Error('AUTO_DREAM_POLICY_CHANGED')
+    const peerIds = batch.selected.map((row) => row.peerId).filter((id): id is string => Boolean(id))
+    const freshMasterScopes = peerIds.length
+      ? await fetchMasterAutoDreamScopes(peerIds, trigger.userId)
+      : undefined
     for (const row of batch.selected) {
-      if (!(await sourceAllowed(row, trigger))) throw new Error('AUTO_DREAM_SCOPE_CHANGED')
+      if (!(await sourceAllowed(row, trigger, freshMasterScopes))) throw new Error('AUTO_DREAM_SCOPE_CHANGED')
       if (verifyMarker || row.seq !== trigger.markerSeq) {
         const turn = row.readTurn()
         if (!turn || sha256Hex(turn.user) !== row.userHash) throw new Error('AUTO_DREAM_SOURCE_CHANGED')

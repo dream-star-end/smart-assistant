@@ -858,6 +858,66 @@ test("coordination peek never substitutes a successful turn for an error, stale 
   }
 });
 
+test("dream_scope returns authoritative owner & project binding only for container-verified user (OCV5-1729)", async () => {
+  const fake = makeFakeStorage([]);
+  const h = makeInternalAssistantSessionsHandler({
+    identityRepo: repoFor(42),
+    storage: {
+      ...fake.storage,
+      async verifyClientSessionOwnership(sessionId, userId) {
+        assert.equal(userId, "c:42");
+        if (sessionId === "web-personal" || sessionId === "web-proj" || sessionId === "web-bad-bind") {
+          return "owner";
+        }
+        if (sessionId === "web-foreign") return "forbidden";
+        return "not_found";
+      },
+      async getChatProjectBindBySessionId(sessionId) {
+        if (sessionId === "web-proj") {
+          return {
+            chatProjectId: "cp-1",
+            userId: "c:42",
+            boardProjectId: "board-alpha",
+            name: "Alpha",
+            instructions: null,
+          };
+        }
+        if (sessionId === "web-bad-bind") {
+          return {
+            chatProjectId: "cp-2",
+            userId: "c:99",
+            boardProjectId: "board-other",
+            name: "Other",
+            instructions: null,
+          };
+        }
+        return null;
+      },
+    },
+  });
+
+  const res = makeRes();
+  await h(
+    makeReq({
+      auth: `Bearer ${TOKEN_U42}`,
+      body: {
+        action: "dream_scope",
+        sessionIds: ["web-personal", "web-proj", "web-bad-bind", "web-foreign", "web-missing"],
+      },
+    }),
+    res,
+    CTX,
+  );
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    ok: true,
+    scopes: {
+      "web-personal": { bound: false, boardProjectId: null },
+      "web-proj": { bound: true, boardProjectId: "board-alpha" },
+    },
+  });
+});
+
 test("coordination peek filters tool/thinking/runtime events and hidden runtime events so they never crowd out coordination messages", async () => {
   const coordId = `sta-cb-as-${"e".repeat(32)}`;
   const noisyTimeline: MessageLike[] = [
@@ -913,6 +973,35 @@ test("coordination peek filters tool/thinking/runtime events and hidden runtime 
   );
   const coordMsg = res.body.messages.find((m: { id: string }) => m.id === coordId);
   assert.equal(coordMsg?.coordinationDelivery, "completed");
+});
+
+test("chat_apps_push accepts and forwards kind=reminder", async () => {
+  const seen: Array<{ uid: string; outboundId: string; text: string; kind?: string }> = [];
+  const h = makeInternalAssistantSessionsHandler({
+    identityRepo: repoFor(42),
+    storage: makeFakeStorage([]).storage,
+    sendAssistantPush: async (uid, outboundId, text, kind) => {
+      seen.push({ uid, outboundId, text, kind });
+      return { delivered: 1, outcome: "delivered" };
+    },
+  });
+  const res = makeRes();
+  await h(
+    makeReq({
+      auth: `Bearer ${TOKEN_U42}`,
+      body: {
+        action: "chat_apps_push",
+        outboundId: "cron-rem-1",
+        kind: "reminder",
+        text: "⏰ 23:00 吃药",
+      },
+    }),
+    res,
+    CTX,
+  );
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { ok: true, delivered: 1, outcome: "delivered" });
+  assert.deepEqual(seen, [{ uid: "42", outboundId: "cron-rem-1", text: "⏰ 23:00 吃药", kind: "reminder" }]);
 });
 
 test("memory proof binds the container subject, never returns raw history or accepts a forged owner", async () => {

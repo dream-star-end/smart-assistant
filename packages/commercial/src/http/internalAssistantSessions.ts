@@ -27,10 +27,12 @@ import {
   type AssistantVisiblePendingDecision,
 } from "@openclaude/protocol";
 import {
+  getChatProjectBindBySessionId,
   getClientSessionCollabParent,
   listClientSessions,
   patchClientSessionMeta,
   readClientTimelinePage,
+  verifyClientSessionOwnership,
   type MessageLike,
 } from "@openclaude/storage";
 import { z } from "zod";
@@ -119,7 +121,7 @@ const ChatAppsPushActionSchema = z
   .object({
     action: z.literal("chat_apps_push"),
     outboundId: z.string().min(1).max(128),
-    kind: z.enum(["confirmation", "callback"]),
+    kind: z.enum(["confirmation", "callback", "reminder"]),
     text: z.string().min(1).max(4000),
   })
   .strict();
@@ -140,6 +142,13 @@ const ResolvePendingDecisionActionSchema = z
   })
   .strict();
 
+const DreamScopeActionSchema = z
+  .object({
+    action: z.literal("dream_scope"),
+    sessionIds: z.array(z.string().refine(isCanonicalSessionId)).min(1).max(128),
+  })
+  .strict();
+
 const RequestBodySchema = z.discriminatedUnion("action", [
   ListActionSchema,
   z.object({
@@ -149,6 +158,7 @@ const RequestBodySchema = z.discriminatedUnion("action", [
     project: z.string().max(128),
     agentId: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
   }).strict(),
+  DreamScopeActionSchema,
   OwnerActionSchema,
   PeekActionSchema,
   z.object({
@@ -170,6 +180,8 @@ export interface AssistantSessionsStorage {
   readonly getClientSessionCollabParent: typeof getClientSessionCollabParent;
   readonly readClientTimelinePage: typeof readClientTimelinePage;
   readonly patchClientSessionMeta: typeof patchClientSessionMeta;
+  readonly verifyClientSessionOwnership?: typeof verifyClientSessionOwnership;
+  readonly getChatProjectBindBySessionId?: typeof getChatProjectBindBySessionId;
 }
 
 export interface InternalAssistantSessionsCtx {
@@ -243,7 +255,7 @@ export interface InternalAssistantSessionsDeps {
     uid: string,
     outboundId: string,
     text: string,
-    kind?: "confirmation" | "callback",
+    kind?: import("../chatApps/notifications.js").ChatPushKind,
   ) => Promise<number | import("../chatApps/notifications.js").ChatPushReceipt> | number;
   readonly logger?: Logger;
 }
@@ -362,6 +374,23 @@ async function dispatchAssistantSessionsAction(
     const proof = await deps.readMemoryProof?.(userId, body);
     if (!proof) return sendError(res, 404, "NOT_FOUND", "memory proof unavailable", requestId);
     sendJson(res, 200, { ok: true, ...proof });
+    return;
+  }
+  if (body.action === "dream_scope") {
+    const verifyOwnership = storage.verifyClientSessionOwnership ?? verifyClientSessionOwnership;
+    const getProjectBind = storage.getChatProjectBindBySessionId ?? getChatProjectBindBySessionId;
+    const scopes: Record<string, { bound: boolean; boardProjectId: string | null }> = {};
+    for (const sessionId of new Set(body.sessionIds)) {
+      const owner = await verifyOwnership(sessionId, userId);
+      if (owner !== "owner") continue;
+      const bind = await getProjectBind(sessionId);
+      if (!bind) {
+        scopes[sessionId] = { bound: false, boardProjectId: null };
+      } else if (bind.userId === userId && bind.boardProjectId) {
+        scopes[sessionId] = { bound: true, boardProjectId: bind.boardProjectId };
+      }
+    }
+    sendJson(res, 200, { ok: true, scopes });
     return;
   }
   if (body.action === "visible_surface") {
@@ -567,6 +596,8 @@ export function makeInternalAssistantSessionsHandler(
     getClientSessionCollabParent,
     readClientTimelinePage,
     patchClientSessionMeta,
+    verifyClientSessionOwnership,
+    getChatProjectBindBySessionId,
   };
 
   return async function handle(req, res, ctx) {

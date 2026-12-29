@@ -115,6 +115,126 @@ resolve_bare_dir() {
   printf '%s/.git-bare/smart-assistant.git\n' "$(resolve_wt_root)"
 }
 
+# 容器 (/home/agent/.openclaude/workspace) 与宿主机 (/var/lib/docker/volumes/oc-v5-data-u3/_data/workspace) 双向路径映射
+translate_wt_path() {
+  local raw="$1" wt_root="${2:-$(resolve_wt_root)}" alt_root="${OC_DEV_WT_ALT_ROOT:-}"
+  local src=""
+  for src in "$CONTAINER_WT_ROOT" "$HOST_WT_ROOT" "$alt_root"; do
+    [[ -n "$src" && "$src" != "$wt_root" ]] || continue
+    src="$(strip_trailing_slash "$src")"
+    if [[ "$raw" == "$src" ]]; then
+      printf '%s\n' "$wt_root"
+      return 0
+    elif [[ "$raw" == "$src"/* ]]; then
+      printf '%s%s\n' "$wt_root" "${raw#"$src"}"
+      return 0
+    fi
+  done
+  printf '%s\n' "$raw"
+}
+
+# 将新建工作树的 .git 文件转为相对路径 (gitdir: ../.git-bare/...)，实现宿主机与容器双视角同时零报错执行 git
+relativize_wt_dotgit() {
+  local wt_path="$1"
+  [[ -f "$wt_path/.git" && ! -L "$wt_path/.git" ]] || return 0
+  python3 - "$wt_path" <<'PY' || true
+import os, sys
+wt = os.path.abspath(sys.argv[1])
+dot = os.path.join(wt, '.git')
+raw = open(dot, encoding='utf-8').read().strip()
+if not raw.startswith('gitdir:'):
+    sys.exit(0)
+gd = raw[7:].strip()
+if not os.path.isabs(gd):
+    sys.exit(0)
+rel = os.path.relpath(gd, wt)
+tmp = os.path.join(gd, 'dotgit.rel.tmp')
+with open(tmp, 'w', encoding='utf-8') as f:
+    f.write(f'gitdir: {rel}\n')
+os.replace(tmp, dot)
+PY
+}
+
+# 仅移除在双命名空间下目录均已真实消失的裸仓 worktrees/<entry> 孤立登记，绝不改写他侧活跃 worktree 的 gitdir 指针
+prune_missing_bare_worktree_entries() {
+  local bare_dir="$1" wt_root="$2"
+  [[ -d "$bare_dir/worktrees" ]] || return 0
+  local entry_dir gf raw mapped raw_wt mapped_wt
+  shopt -s nullglob
+  for entry_dir in "$bare_dir"/worktrees/*; do
+    [[ -d "$entry_dir" && ! -L "$entry_dir" ]] || continue
+    [[ ! -e "$entry_dir/locked" && ! -L "$entry_dir/locked" ]] || continue
+    gf="$entry_dir/gitdir"
+    [[ -f "$gf" && ! -L "$gf" ]] || continue
+    IFS= read -r raw <"$gf" || continue
+    raw="${raw%$'\r'}"
+    [[ -n "$raw" ]] || continue
+    if [[ "$raw" != /* ]]; then
+      raw="$(realpath -m "$entry_dir/$raw" 2>/dev/null || printf '%s/%s' "$entry_dir" "$raw")"
+    fi
+    mapped="$(translate_wt_path "$raw" "$wt_root")"
+    raw_wt="${raw%/.git}"
+    mapped_wt="${mapped%/.git}"
+    if [[ ! -e "$raw" && ! -L "$raw" && ! -d "$raw_wt" && ! -e "$mapped" && ! -L "$mapped" && ! -d "$mapped_wt" ]]; then
+      rm -rf --one-file-system -- "$entry_dir"
+    fi
+  done
+  shopt -u nullglob
+}
+
+# 校验 .oc-wt-lease.json 有效租期：不存在返回 1（无租约）；未过期或损坏/软链 fail-closed 返回 0（受保护）
+wt_has_active_lease() {
+  local wt_path="$1"
+  local lease_file="$wt_path/.oc-wt-lease.json"
+  if [[ ! -e "$lease_file" && ! -L "$lease_file" ]]; then
+    return 1
+  fi
+  python3 - "$lease_file" <<'PY'
+import datetime, json, os, stat, sys, time
+p = sys.argv[1]
+try:
+    st = os.lstat(p)
+    if not stat.S_ISREG(st.st_mode) or st.st_size >= 65536:
+        sys.exit(0)
+    raw = json.loads(open(p, 'rb').read())['expiresAt']
+    if isinstance(raw, str):
+        dt = datetime.datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        exp = (dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)).timestamp()
+    elif type(raw) in (int, float):
+        exp = float(raw)
+    else:
+        sys.exit(0)
+    if not (exp > 0):
+        sys.exit(0)
+    sys.exit(0 if exp > time.time() else 1)
+except Exception:
+    sys.exit(0)
+PY
+}
+
+# 支持跨命名空间 .git 文件只读探测 git 命令（经 --git-dir/--work-tree，绝不改写磁盘上的 .git 指针）
+wt_git_cmd() {
+  local wt_path="$1"; shift
+  if [[ -f "$wt_path/.git" && ! -L "$wt_path/.git" ]]; then
+    local line raw mapped wt_root
+    IFS= read -r line <"$wt_path/.git" 2>/dev/null || line=""
+    line="${line%$'\r'}"
+    if [[ "$line" == "gitdir:"* ]]; then
+      raw="${line#gitdir:}"
+      raw="${raw#"${raw%%[![:space:]]*}"}"
+      if [[ "$raw" == /* && ! -d "$raw" ]]; then
+        wt_root="$(resolve_wt_root)"
+        mapped="$(translate_wt_path "$raw" "$wt_root")"
+        if [[ "$mapped" != "$raw" && -d "$mapped" ]]; then
+          git "${GIT_SAFE[@]}" -C "$wt_path" --git-dir="$mapped" --work-tree="$wt_path" "$@"
+          return $?
+        fi
+      fi
+    fi
+  fi
+  git "${GIT_SAFE[@]}" -C "$wt_path" "$@"
+}
+
 # 幂等检查并追加全局 safe.directory '*'，绝不重复写入
 ensure_safe_directory() {
   local existing line
@@ -303,7 +423,7 @@ wt_dirty_lines() {
   local wt_path="$1"
   [[ -d "$wt_path" ]] || return 0
   local raw line path_part
-  raw="$(git "${GIT_SAFE[@]}" -C "$wt_path" status --porcelain --untracked-files=normal 2>/dev/null || echo "BROKEN_GIT_WORKTREE")"
+  raw="$(wt_git_cmd "$wt_path" status --porcelain --untracked-files=normal 2>/dev/null || echo "BROKEN_GIT_WORKTREE")"
   [[ -n "$raw" ]] || return 0
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
@@ -463,12 +583,13 @@ resolve_wt_path_by_name() {
     return 0
   fi
   # 检查是否是目录已缺失但仍登记在 bare worktrees 中的僵尸项
-  local line candidate=""
+  local line candidate="" mapped_cand=""
   while IFS= read -r line; do
     if [[ "$line" == "worktree "* ]]; then
       candidate="${line#worktree }"
-      if [[ "$candidate" == "$primary" || "$candidate" == "$direct" ]]; then
-        printf '%s\n' "$candidate"
+      mapped_cand="$(translate_wt_path "$candidate" "$wt_root")"
+      if [[ "$candidate" == "$primary" || "$candidate" == "$direct" || "$mapped_cand" == "$primary" || "$mapped_cand" == "$direct" ]]; then
+        printf '%s\n' "$mapped_cand"
         return 0
       fi
     fi
@@ -722,8 +843,8 @@ cmd_create() {
 
 create_checkout() {
   local bare_dir="$1" wt_path="$2" branch="$3" base_ref="$4" no_link_nm="$5" link_nm="$6" seed_donor="$7"
-  # 清理已删除目录遗留的断裂 worktree 登记，再检查分支占用
-  git "${GIT_SAFE[@]}" -C "$bare_dir" worktree prune 2>/dev/null || true
+  # 仅清理双视角下目录均已真实不存在的断裂 worktree 登记（不调裸 git worktree prune 以免误删他侧活跃登记）
+  prune_missing_bare_worktree_entries "$bare_dir" "$(dirname "$wt_path")"
 
   if is_branch_checked_out_anywhere "$bare_dir" "$branch"; then
     die "分支 '$branch' 已在其他活动工作树中检出"
@@ -760,6 +881,7 @@ create_checkout() {
   else
     git "${GIT_SAFE[@]}" -C "$bare_dir" worktree add -b "$branch" "$wt_path" "$start_sha" --quiet
   fi
+  relativize_wt_dotgit "$wt_path"
 
   if [[ "$no_link_nm" == "0" ]]; then
     link_wt_node_modules "$wt_path" "$link_nm"
@@ -796,7 +918,8 @@ cmd_list() {
     esac
   done
 
-  local bare_dir
+  local wt_root bare_dir
+  wt_root="$(resolve_wt_root)"
   bare_dir="$(resolve_bare_dir)"
   require_bare_repo "$bare_dir"
 
@@ -805,7 +928,12 @@ cmd_list() {
 
   flush_entry() {
     if [[ -n "$cur_path" && "$cur_bare" == "0" ]]; then
-      paths+=("$cur_path")
+      local mapped_p
+      mapped_p="$(translate_wt_path "$cur_path" "$wt_root")"
+      if [[ "$mapped_p" != "$cur_path" && -d "$mapped_p" ]]; then
+        cur_prunable=0
+      fi
+      paths+=("$mapped_p")
       heads+=("$cur_head")
       branches+=("${cur_branch:-(detached)}")
       bares+=("$cur_bare")
@@ -924,7 +1052,7 @@ remove_worktree_dir_safely() {
     fi
     rm -rf --one-file-system -- "$wt_path"
   fi
-  git "${GIT_SAFE[@]}" -C "$bare_dir" worktree prune 2>/dev/null || true
+  prune_missing_bare_worktree_entries "$bare_dir" "$wt_root"
 }
 
 cmd_clean() {
@@ -968,7 +1096,7 @@ cmd_clean() {
 
   local wt_branch=""
   if [[ -d "$wt_path" ]]; then
-    wt_branch="$(git "${GIT_SAFE[@]}" -C "$wt_path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    wt_branch="$(wt_git_cmd "$wt_path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
     if [[ "$force" != "1" ]]; then
       local dirty_out
       dirty_out="$(wt_dirty_lines "$wt_path")"
@@ -1055,7 +1183,12 @@ cmd_prune() {
 
   flush_prune_entry() {
     if [[ -n "$cur_path" && "$cur_bare" == "0" ]]; then
-      reg_paths+=("$cur_path")
+      local mapped_p
+      mapped_p="$(translate_wt_path "$cur_path" "$wt_root")"
+      if [[ "$mapped_p" != "$cur_path" && -d "$mapped_p" ]]; then
+        cur_prunable=0
+      fi
+      reg_paths+=("$mapped_p")
       reg_heads+=("$cur_head")
       reg_lockeds+=("$cur_locked")
       reg_prunables+=("$cur_prunable")
@@ -1141,6 +1274,12 @@ cmd_prune() {
       continue
     fi
 
+    if wt_has_active_lease "$p"; then
+      echo "· skip $nm: active worktree lease (.oc-wt-lease.json not expired)"
+      skipped_count=$((skipped_count + 1))
+      continue
+    fi
+
     if ! is_wt_merged_into_base "$bare_dir" "$h"; then
       echo "· skip $nm: contains unmerged commits (${h:0:12} not merged into base)"
       skipped_count=$((skipped_count + 1))
@@ -1174,8 +1313,16 @@ cmd_prune() {
       if [[ ! -f "$orphan/.git" ]]; then
         continue
       fi
-      if git "${GIT_SAFE[@]}" -C "$orphan" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      if wt_git_cmd "$orphan" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         echo "· skip $nm_orphan: standalone git worktree not owned by bare pool"
+        skipped_count=$((skipped_count + 1))
+        continue
+      fi
+      # 容器视角下宿主机 /opt/openclaude/... gitdir 未挂载，绝不可误判为断裂孤儿目录删除
+      local orphan_dotline=""
+      IFS= read -r orphan_dotline <"$orphan/.git" 2>/dev/null || orphan_dotline=""
+      if [[ "$orphan_dotline" == "gitdir: /opt/openclaude/"* && ! -d "/opt/openclaude/openclaude/.git" ]]; then
+        echo "· skip $nm_orphan: host-managed gitdir invisible inside container"
         skipped_count=$((skipped_count + 1))
         continue
       fi
@@ -1188,6 +1335,11 @@ cmd_prune() {
       oage_days=$((oage_sec / 86400))
       if ((oage_sec < threshold_sec)); then
         echo "· skip $nm_orphan: broken orphan worktree is active recently (age=${oage_days}d < threshold=${older_than_days}d)"
+        skipped_count=$((skipped_count + 1))
+        continue
+      fi
+      if wt_has_active_lease "$orphan"; then
+        echo "· skip $nm_orphan: active worktree lease (.oc-wt-lease.json not expired)"
         skipped_count=$((skipped_count + 1))
         continue
       fi
@@ -1208,7 +1360,7 @@ cmd_prune() {
 
   if [[ "$dry_run" != "1" ]]; then
     if [[ "$has_missing_meta" == "1" || "$pruned_count" -gt 0 ]]; then
-      git "${GIT_SAFE[@]}" -C "$bare_dir" worktree prune 2>/dev/null || true
+      prune_missing_bare_worktree_entries "$bare_dir" "$wt_root"
     fi
     fix_permissions "$bare_dir"
   fi

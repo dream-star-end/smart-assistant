@@ -1,5 +1,11 @@
-import { GEMINI_DECISION_2_MODEL } from '@openclaude/protocol'
-import { GEMINI_EMBEDDING_BASE_URL, personalMemoryEmbeddingConfig } from './embeddingSettings.js'
+import { readFile } from 'node:fs/promises'
+import { GEMINI_DECISION_2_MODEL, MEMORY_DECIDE_LOCAL_PATH } from '@openclaude/protocol'
+import {
+  GEMINI_EMBEDDING_BASE_URL,
+  personalMemoryEmbeddingConfig,
+  personalMemoryManagedGatewayConfig,
+  type PersonalMemoryManagedGatewayConfig,
+} from './embeddingSettings.js'
 import { canEmbedMemoryText } from './memoryGemini.js'
 import { requestMemoryDecision } from './retrievalHttp.js'
 
@@ -30,13 +36,35 @@ function assignedKey(env?: Readonly<NodeJS.ProcessEnv>): string | undefined {
   }
 }
 
-export function memoryDecisionAvailable(): boolean {
-  return !!assignedKey()
+function managedGateway(env?: Readonly<NodeJS.ProcessEnv>): PersonalMemoryManagedGatewayConfig | null {
+  try {
+    return personalMemoryManagedGatewayConfig(env)
+  } catch {
+    return null
+  }
 }
 
-// An MCP connection's environment is exclusive, including when it has no key.
+async function resolveGatewayToken(cfg: PersonalMemoryManagedGatewayConfig): Promise<string | undefined> {
+  if (cfg.tokenFile) {
+    try {
+      const fromFile = (await readFile(cfg.tokenFile, 'utf8')).trim()
+      if (fromFile && !/[\r\n\0]/.test(fromFile)) return fromFile
+    } catch {
+      // Unreadable token file falls back to direct token when present.
+    }
+  }
+  return cfg.fallbackToken
+}
+
+export function memoryDecisionAvailable(): boolean {
+  return !!assignedKey() || !!managedGateway()
+}
+
+// An MCP connection's environment is exclusive, including when it has neither a key nor a gateway token.
 export function memoryDecisionForEnv(env?: Readonly<NodeJS.ProcessEnv>): MemoryDecision | null {
-  return assignedKey(env) ? (input, questions, signal) => decide(input, questions, signal, env) : null
+  return assignedKey(env) || managedGateway(env)
+    ? (input, questions, signal) => decide(input, questions, signal, env)
+    : null
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -103,16 +131,23 @@ function answer(q: MemoryDecisionQuestion, a: unknown): MemoryDecisionAnswer | n
 // An unavailable decision is not evidence for or against any candidate.
 export const decideMemory: MemoryDecision = (input, questions, signal) => decide(input, questions, signal)
 
+/** Direct supervisor-assigned decision client only (requires EMBEDDING_API_KEY; never loops back). */
+export function directMemoryDecisionForEnv(env?: Readonly<NodeJS.ProcessEnv>): MemoryDecision | null {
+  return assignedKey(env) ? (input, questions, signal) => decide(input, questions, signal, env, true) : null
+}
+
 async function decide(
   input: string,
   questions: Record<string, MemoryDecisionQuestion>,
   signal?: AbortSignal,
   env?: Readonly<NodeJS.ProcessEnv>,
+  directOnly = false,
 ): Promise<Record<string, MemoryDecisionAnswer> | null> {
   try {
     if (signal?.aborted || !cleanText(input, 4096)) return null
     const key = assignedKey(env)
-    if (!key || !object(questions)) return null
+    const managed = !key && !directOnly ? managedGateway(env) : null
+    if ((!key && !managed) || !object(questions)) return null
     const entries = Object.entries(questions)
     if (!entries.length || entries.length > 8) return null
     const checked: Record<string, MemoryDecisionQuestion> = Object.create(null)
@@ -122,15 +157,35 @@ async function decide(
       checked[id] = valid
     }
 
-    const timeout = AbortSignal.timeout(1600)
+    const gatewayToken = managed ? await resolveGatewayToken(managed) : undefined
+    if (managed && !gatewayToken) return null
+    if (signal?.aborted) return null
+
+    const timeout = AbortSignal.timeout(managed ? 2200 : 1600)
     const active = signal ? AbortSignal.any([signal, timeout]) : timeout
     const request = async () => {
-      const data = await requestMemoryDecision(
-        GEMINI_EMBEDDING_BASE_URL,
-        key,
-        { model: GEMINI_DECISION_2_MODEL, input, questions: checked },
-        active,
-      )
+      let data: unknown
+      if (managed) {
+        const response = await fetch(`${managed.baseUrl}${MEMORY_DECIDE_LOCAL_PATH}`, {
+          method: 'POST',
+          signal: active,
+          redirect: 'error',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${gatewayToken}` },
+          body: JSON.stringify({ input, questions: checked }),
+        })
+        if (!response.ok || active.aborted) {
+          void response.body?.cancel().catch(() => undefined)
+          return null
+        }
+        data = await response.json()
+      } else {
+        data = await requestMemoryDecision(
+          GEMINI_EMBEDDING_BASE_URL,
+          key!,
+          { model: GEMINI_DECISION_2_MODEL, input, questions: checked },
+          active,
+        )
+      }
       if (active.aborted || !object(data) || !object(data.answers) ||
           Object.keys(data.answers).length !== entries.length) return null
       const result: [string, MemoryDecisionAnswer][] = []

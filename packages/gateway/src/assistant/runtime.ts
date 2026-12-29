@@ -52,7 +52,7 @@ import {
   listSessionsWithMasterBridge,
   ownerWithMasterBridge,
   peekWithMasterBridge,
-  pushMasterChatAppsNotification,
+  pushMasterChatAppsOutcome,
   readVisibleSurfaceWithMasterBridge,
   resolvePlatformDecisionWithMasterBridge,
   syncMasterChatAppsPrefs,
@@ -453,6 +453,7 @@ interface RuntimePorts {
   resolveGoal?(jobId: string): string | undefined
   broadcastInflightPush?: AssistantInflightPushBroadcaster
   milestoneThrottleMs?: number
+  chatPushRetryDelayMs?: number
   now?: () => number
 }
 
@@ -637,9 +638,37 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     if (!isContainerOwner(userId)) return
     void syncMasterChatAppsPrefs(masterBridge.readConfig(), chatAppsSyncEnabled, masterBridge.fetchImpl)
   }
+  const chatPushRetryTimers = new Set<ReturnType<typeof setTimeout>>()
+  const chatPushRetryDelayMs = Math.max(0, ports.chatPushRetryDelayMs ?? 3_500)
+  let runtimeStopped = false
   const pushChatAppsNotification = (userId: string, input: MasterChatAppsPushInput) => {
     if (!isContainerOwner(userId)) return
-    void pushMasterChatAppsNotification(masterBridge.readConfig(), input, masterBridge.fetchImpl)
+    const attempt = async (retried: boolean): Promise<void> => {
+      if (runtimeStopped) return
+      if (retried && !inbox.getPreferences(normalizeUserId(userId)).chatAppsSyncEnabled) return
+      const outcome = await pushMasterChatAppsOutcome(
+        masterBridge.readConfig(),
+        input,
+        masterBridge.fetchImpl,
+      ).catch(() => 'unknown' as const)
+      if (outcome === 'unavailable' && !retried && !runtimeStopped) {
+        const timer = setTimeout(() => {
+          chatPushRetryTimers.delete(timer)
+          void attempt(true)
+        }, chatPushRetryDelayMs)
+        timer.unref?.()
+        chatPushRetryTimers.add(timer)
+        return
+      }
+      if (outcome === 'failed' || outcome === 'unknown' || outcome === 'unavailable') {
+        gw.log.warn('assistant_chat_push_unconfirmed', {
+          kind: input.kind,
+          outcome,
+          retried,
+        })
+      }
+    }
+    void attempt(false)
   }
   const delivery = new AssistantCallbackDelivery(inbox, key => gw.sessions.getByKey(key), ports.replay, warn, {
     now: ports.now,
@@ -759,6 +788,9 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
         deliver,
       ),
     stop() {
+      runtimeStopped = true
+      for (const timer of chatPushRetryTimers) clearTimeout(timer)
+      chatPushRetryTimers.clear()
       removeContext?.()
       office?.stop()
       unsubscribeMilestone()

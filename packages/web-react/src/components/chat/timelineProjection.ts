@@ -42,10 +42,85 @@ function isNonEmptyId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
-function quickTextStamp(text: string | null | undefined): string {
+interface CachedMessageTextStamps {
+  text: string | null | undefined;
+  textStamp: string;
+  output: string | null | undefined;
+  outputStamp: string;
+  partialJson: string | null | undefined;
+  partialJsonStamp: string;
+  summary: string | null | undefined;
+  summaryStamp: string;
+  recoverySkippedNotice: string | null | undefined;
+  recoverySkippedNoticeStamp: string;
+}
+
+const messageTextStampCache = new WeakMap<ChatMessage, CachedMessageTextStamps>();
+const LONG_TEXT_STAMP_RING_SIZE = 256;
+const longTextStampRing = new Map<string, string>();
+
+function computeTextStamp(text: string | null | undefined): string {
   if (!text) return "0";
   const len = text.length;
-  return `${len}:${text.charCodeAt(0)}:${text.charCodeAt(len >> 1)}:${text.charCodeAt(len - 1)}`;
+  if (len >= 64) {
+    const hit = longTextStampRing.get(text);
+    if (hit !== undefined) return hit;
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < len; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const stamp = `${len}:${(hash >>> 0).toString(36)}`;
+  if (len >= 64) {
+    if (longTextStampRing.size >= LONG_TEXT_STAMP_RING_SIZE) {
+      const oldest = longTextStampRing.keys().next().value;
+      if (oldest !== undefined) longTextStampRing.delete(oldest);
+    }
+    longTextStampRing.set(text, stamp);
+  }
+  return stamp;
+}
+
+function getMessageTextStamps(m: ChatMessage): CachedMessageTextStamps {
+  let cached = messageTextStampCache.get(m);
+  if (!cached) {
+    cached = {
+      text: m.text,
+      textStamp: computeTextStamp(m.text),
+      output: m.output,
+      outputStamp: computeTextStamp(m.output),
+      partialJson: m.partialJson,
+      partialJsonStamp: computeTextStamp(m.partialJson),
+      summary: m.summary,
+      summaryStamp: computeTextStamp(m.summary),
+      recoverySkippedNotice: m._recoverySkippedNotice,
+      recoverySkippedNoticeStamp: computeTextStamp(m._recoverySkippedNotice),
+    };
+    messageTextStampCache.set(m, cached);
+    return cached;
+  }
+  if (cached.text !== m.text) {
+    cached.text = m.text;
+    cached.textStamp = computeTextStamp(m.text);
+  }
+  if (cached.output !== m.output) {
+    cached.output = m.output;
+    cached.outputStamp = computeTextStamp(m.output);
+  }
+  if (cached.partialJson !== m.partialJson) {
+    cached.partialJson = m.partialJson;
+    cached.partialJsonStamp = computeTextStamp(m.partialJson);
+  }
+  if (cached.summary !== m.summary) {
+    cached.summary = m.summary;
+    cached.summaryStamp = computeTextStamp(m.summary);
+  }
+  if (cached.recoverySkippedNotice !== m._recoverySkippedNotice) {
+    cached.recoverySkippedNotice = m._recoverySkippedNotice;
+    cached.recoverySkippedNoticeStamp = computeTextStamp(m._recoverySkippedNotice);
+  }
+  return cached;
 }
 
 type ProjectionFields = (string | number | boolean | null | undefined)[];
@@ -55,12 +130,13 @@ type ProjectionFields = (string | number | boolean | null | undefined)[];
 // compares actual strings instead of sampling or serializing them on every delta.
 function writeProjectionFields(m: ChatMessage, fields: ProjectionFields, compact: boolean): void {
   let i = 0;
+  const stamps = compact ? getMessageTextStamps(m) : null;
   fields[i++] = compact ? String(m.id) : m.id;
   fields[i++] = compact ? String(m.role) : m.role;
-  fields[i++] = compact ? quickTextStamp(m.text) : m.text;
-  fields[i++] = compact ? quickTextStamp(m.output) : m.output;
-  fields[i++] = compact ? quickTextStamp(m.partialJson) : m.partialJson;
-  fields[i++] = compact ? quickTextStamp(m.summary) : m.summary;
+  fields[i++] = stamps ? stamps.textStamp : m.text;
+  fields[i++] = stamps ? stamps.outputStamp : m.output;
+  fields[i++] = stamps ? stamps.partialJsonStamp : m.partialJson;
+  fields[i++] = stamps ? stamps.summaryStamp : m.summary;
   fields[i++] = m.status;
   fields[i++] = m.toolUseId;
   fields[i++] = m._completed ? 1 : 0;
@@ -70,7 +146,7 @@ function writeProjectionFields(m: ChatMessage, fields: ProjectionFields, compact
   fields[i++] = m._errorHeldForRecovery ? 1 : 0;
   fields[i++] = m._hideUnpublishedFallback ? 1 : 0;
   fields[i++] = m._errorCardSnapshot?.disposition;
-  fields[i++] = compact ? quickTextStamp(m._recoverySkippedNotice) : m._recoverySkippedNotice;
+  fields[i++] = stamps ? stamps.recoverySkippedNoticeStamp : m._recoverySkippedNotice;
   fields[i++] = m._recoverySkippedReason;
   fields[i++] = m._resolved ? 1 : 0;
   fields[i++] = m._behavior;

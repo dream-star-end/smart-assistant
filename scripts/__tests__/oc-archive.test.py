@@ -58,11 +58,49 @@ class Recall(unittest.TestCase):
             self.assertEqual(out.getvalue(), FILE + "\n")
         return rc
 
+    def call_with_stderr(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main(args)
+        self.assertNotIn(TOKEN, out.getvalue() + err.getvalue())
+        if rc:
+            self.assertEqual(out.getvalue(), "")
+        else:
+            self.assertEqual(out.getvalue(), FILE + "\n")
+        return rc, err.getvalue()
+
     def test_existing_file_needs_neither_auth_nor_body_read(self):
         self.target.touch()
         with patch.object(cli.os, "fdopen", side_effect=AssertionError("no read")):
             self.assertEqual(self.call("recall", FILE), 0)
         self.connect.assert_not_called()
+
+    def test_hardlinked_generated_file_allowed_while_hardlinked_auth_still_refused(self):
+        self.provision()
+        sibling = self.target.parent / "source.bin"
+        sibling.write_bytes(b"ok")
+        self.target.hardlink_to(sibling)
+        self.assertEqual(self.call("recall", FILE), 0)
+        self.connect.assert_not_called()
+        self.target.unlink()
+        # Hardlinked container-auth.json must still be refused when calling bridge
+        auth_link = self.home / "auth-link.json"
+        auth_link.hardlink_to(self.auth)
+        self.assertEqual(self.call("recall", FILE), 1)
+        self.connect.assert_not_called()
+
+    def test_distinct_error_messages_for_busy_disabled_forbidden_and_missing(self):
+        self.provision()
+        for status, expected in [
+            (429, "繁忙"),
+            (503, "暂不可用"),
+            (403, "不允许"),
+            (404, "未能确认文件可用"),
+        ]:
+            self.response.status = status
+            rc, stderr = self.call_with_stderr("recall", FILE)
+            self.assertEqual(rc, 1)
+            self.assertIn(expected, stderr)
 
     def test_canonical_single_path_only(self):
         self.provision()
@@ -75,12 +113,9 @@ class Recall(unittest.TestCase):
             self.assertEqual(self.call("recall", cli.PREFIX + bad), 2)
         self.connect.assert_not_called()
 
-    def test_symlinks_hardlinks_special_and_unreadable_files_refused_before_request(self):
+    def test_symlinks_special_and_unreadable_files_refused_before_request(self):
         self.provision()
         self.target.symlink_to("missing")
-        self.assertEqual(self.call("recall", FILE), 1)
-        self.target.unlink()
-        self.target.hardlink_to(self.auth)
         self.assertEqual(self.call("recall", FILE), 1)
         self.target.unlink()
         os.mkfifo(self.target)

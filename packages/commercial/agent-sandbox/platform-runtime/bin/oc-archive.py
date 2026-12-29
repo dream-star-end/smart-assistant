@@ -32,7 +32,7 @@ def _relative(path):
     return ("generated", *parts)
 
 
-def _open_file(parts):
+def _open_file(parts, *, allow_hardlinks=False):
     # Resolve every component relative to a pinned, non-symlink directory.
     # Only a genuine ENOENT is eligible for a recall. Do not open special files.
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -44,12 +44,13 @@ def _open_file(parts):
             parent = child
         name = parts[-1]
         before = os.stat(name, dir_fd=parent, follow_symlinks=False)
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        if not stat.S_ISREG(before.st_mode) or (not allow_hardlinks and before.st_nlink != 1):
             raise ValueError
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
                      dir_fd=parent)
         current = os.fstat(fd)
-        if (not os.path.samestat(before, current) or current.st_nlink != 1
+        if (not os.path.samestat(before, current)
+                or (not allow_hardlinks and current.st_nlink != 1)
                 or not stat.S_ISREG(current.st_mode) or not current.st_mode & 0o444):
             os.close(fd)
             raise ValueError
@@ -60,7 +61,7 @@ def _open_file(parts):
 
 def _present(parts):
     try:
-        fd = _open_file(parts)
+        fd = _open_file(parts, allow_hardlinks=True)
     except FileNotFoundError:
         return False
     os.close(fd)  # Verify readability without consuming file contents.
@@ -106,15 +107,26 @@ def _request(path):
                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
         response = conn.getresponse()
         if response.status != 200:
-            return False
+            return False, response.status
         data = response.read(MAX_REPLY + 1)
         if len(data) > MAX_REPLY:
-            return False
+            return False, None
         result = json.loads(data)
-        return (isinstance(result, dict) and result.get("ok") is True and
-                result.get("status") in ("rehydrated", "already_present"))
+        ok = (isinstance(result, dict) and result.get("ok") is True and
+              result.get("status") in ("rehydrated", "already_present"))
+        return ok, (200 if ok else None)
     finally:
         conn.close()
+
+
+def _error_message(status):
+    if status == 429:
+        return "归档召回服务繁忙，请稍后重试。"
+    if status == 503:
+        return "归档召回服务暂不可用，请稍后重试。"
+    if status == 403:
+        return "当前路径不允许通过归档召回。"
+    return "未能确认文件可用，请核对路径和归档状态。"
 
 
 def main(args):
@@ -127,14 +139,19 @@ def main(args):
     except ValueError:
         print("请指定 generated 内单个非隐藏文件的规范绝对路径。", file=sys.stderr)
         return 2
+    status = None
     try:
-        if _present(parts) or (_request(path) and _present(parts)):
+        if _present(parts):
+            print(path)
+            return 0
+        ok, status = _request(path)
+        if ok and _present(parts):
             print(path)
             return 0
     except Exception:
         # Bridge exceptions can carry raw headers or response content.
         pass
-    print("未能确认文件可用，请核对路径和归档状态。", file=sys.stderr)
+    print(_error_message(status), file=sys.stderr)
     return 1
 
 

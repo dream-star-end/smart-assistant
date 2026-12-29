@@ -360,6 +360,121 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
     }
   })
 
+  it('retries chat_apps_push once on unavailable receipt and never retries unknown/quiet', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-assistant-push-retry-'))
+    dirs.push(dir)
+    const primaryKey = 'agent:main:webchat:dm:web-assistant-p2506'
+    enableAssistantOrchestratorSession(primaryKey)
+    const pushBodies: Array<Record<string, unknown>> = []
+    const outcomes: Array<Record<string, unknown>> = [
+      { ok: true, delivered: 0, outcome: 'unavailable' },
+      { ok: true, delivered: 1, outcome: 'delivered' },
+      { ok: true, delivered: 0, outcome: 'unknown' },
+      { ok: true, delivered: 0, outcome: 'quiet' },
+    ]
+    const warns: string[] = []
+    const gw: any = {
+      log: {
+        info() {},
+        warn(msg: string) {
+          warns.push(msg)
+        },
+        error() {},
+      },
+      sessions: { getByKey: () => undefined },
+      getUserId: () => '2506',
+      readBody: async () => '',
+      sendJson() {},
+      _ensureDelegateJobStore: () => ({
+        snapshotOf: () => undefined,
+        listSnapshots: () => [],
+      }),
+      _ensureDelegateInflightSurface: () => ({ list: () => [], get: () => undefined }),
+      _delegateCancelHost: () => ({}),
+    }
+    const io = buildAssistantRoutesIo(gw, {
+      uid: '2506',
+      dbPath: join(dir, 'inbox.db'),
+      router: Promise.resolve(new DecisionRouter({ route: async () => ({ tier: 'routine', reason: 'test' }) } as any)),
+      port: () => 18789,
+      delegation: assistantDelegation,
+      snapshotPeekProjection,
+      chatPushRetryDelayMs: 10,
+      masterConfigProvider: () => ({
+        baseUrl: 'http://127.0.0.1:18791',
+        bearer: 'oc-v3.c1.secret',
+      }),
+      masterFetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}'))
+        if (body.action === 'chat_apps_push') {
+          pushBodies.push(body)
+          const next = outcomes.shift() ?? { ok: true, delivered: 0, outcome: 'failed' }
+          return Response.json(next)
+        }
+        return Response.json({ ok: true })
+      },
+      replay: async () => ({ kind: 'injected' as const }),
+      sendLocal: async () => ({ kind: 'injected' as const }),
+    })
+    try {
+      io.inbox.updatePreferences('2506', { chatAppsSyncEnabled: true, quietHoursEnabled: false })
+      const makeJob = (id: string, prompt: string) => ({
+        id,
+        agent: 'main',
+        schedule: '0 23 * * *',
+        label: '晚间提醒',
+        prompt,
+        sourceSessionKey: primaryKey,
+        sourceUserId: '2506',
+      })
+      const reminderPrompt = '请直接输出以下提醒内容,不要添加任何额外文字:\n\n⏰ 提醒: 吃药'
+      await io.wrapCronOriginInject(
+        makeJob('j1', reminderPrompt) as any,
+        { dueMinuteKey: 1, deliveryId: 'd1' } as any,
+        async () => ({ kind: 'injected' }),
+      )
+      await new Promise(r => setTimeout(r, 60))
+      assert.equal(pushBodies.length, 2)
+      assert.equal(pushBodies[0]!.kind, 'reminder')
+      assert.equal(pushBodies[1]!.kind, 'reminder')
+      assert.equal(warns.length, 0)
+
+      await io.wrapCronOriginInject(
+        makeJob('j2', '整理日报') as any,
+        { dueMinuteKey: 2, deliveryId: 'd2' } as any,
+        async () => ({ kind: 'injected' }),
+      )
+      await new Promise(r => setTimeout(r, 60))
+      assert.equal(pushBodies.length, 3)
+      assert.equal(pushBodies[2]!.kind, 'callback')
+      assert.equal(warns.length, 1)
+
+      await io.wrapCronOriginInject(
+        makeJob('j3', '整理周报') as any,
+        { dueMinuteKey: 3, deliveryId: 'd3' } as any,
+        async () => ({ kind: 'injected' }),
+      )
+      await new Promise(r => setTimeout(r, 60))
+      assert.equal(pushBodies.length, 4)
+      assert.equal(warns.length, 1)
+
+      // 4. Turning chatAppsSyncEnabled off before retry fires cancels the retry
+      outcomes.push({ ok: true, delivered: 0, outcome: 'unavailable' })
+      await io.wrapCronOriginInject(
+        makeJob('j4', reminderPrompt) as any,
+        { dueMinuteKey: 4, deliveryId: 'd4' } as any,
+        async () => ({ kind: 'injected' }),
+      )
+      io.inbox.updatePreferences('2506', { chatAppsSyncEnabled: false, quietHoursEnabled: false })
+      await new Promise(r => setTimeout(r, 60))
+      assert.equal(pushBodies.length, 5)
+    } finally {
+      disableAssistantOrchestratorSession(primaryKey)
+      io.stop()
+      io.inbox.close()
+    }
+  })
+
   it('P0-1b: broadcasts sys.assistant_inflight to matching OPEN sockets and throttles milestone pushes per user', async () => {
     // 1. Direct socket fan-out with multi-tenant isolation & container default socket mapping
     const sent: Array<{ id: string; frame: SysAssistantInflight }> = []

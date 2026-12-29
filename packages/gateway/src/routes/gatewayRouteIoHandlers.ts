@@ -33,7 +33,7 @@ export function buildPreAuthRoutesIo(
   gw: Gateway,
   localHandlers: Pick<
     PreAuthRoutesIo,
-    'dispatchLocalRelay' | 'searchProject' | 'embedQuery' | 'handleSystemHelp' | 'handleRemoteSwarmLocal' | 'handleToolBrokerLocal' | 'ultraOwner'
+    'dispatchLocalRelay' | 'searchProject' | 'embedQuery' | 'memoryEmbedLocal' | 'memoryDecideLocal' | 'handleSystemHelp' | 'handleRemoteSwarmLocal' | 'handleToolBrokerLocal' | 'ultraOwner'
   >,
   jwtTtlSeconds: number,
 ): PreAuthRoutesIo {

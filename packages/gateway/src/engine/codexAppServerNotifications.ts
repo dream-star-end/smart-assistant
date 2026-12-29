@@ -102,6 +102,7 @@ export interface CodexNotificationHost {
   emitTurnStatus: CodexAppServerRunner['emitTurnStatus']
   emitUserInputWaitStatus: CodexAppServerRunner['emitUserInputWaitStatus']
   emittedToolUseIds: CodexAppServerRunner['emittedToolUseIds']
+  emittedToolResultIds: CodexAppServerRunner['emittedToolResultIds']
   handleCollabAgentToolCompleted: CodexAppServerRunner['handleCollabAgentToolCompleted']
   handleCollabAgentToolStarted: CodexAppServerRunner['handleCollabAgentToolStarted']
   handleContextCompactionItem: CodexAppServerRunner['handleContextCompactionItem']
@@ -1405,6 +1406,7 @@ export function emitToolResult(
       orphanPairing?.input ?? {},
     )
   }
+  this.emittedToolResultIds.add(toolUseId)
   this.emit('message', {
     type: 'user',
     session_id: this.threadId,
@@ -1424,6 +1426,21 @@ export function emitToolResult(
       ],
     },
   } satisfies RunnerMessage)
+}
+
+/**
+ * Reconcile any `tool_use` emitted during the attempt that never received a
+ * paired `tool_result` (e.g., interrupted/refused/crashed turn) before the
+ * terminal result or attempt reset clears `emittedToolUseIds`.
+ */
+export function settleDanglingCodexToolUses(
+  host: Pick<CodexNotificationHost, 'emittedToolUseIds' | 'emittedToolResultIds' | 'emitToolResult'>,
+): void {
+  if (!host.emittedToolUseIds || host.emittedToolUseIds.size === 0 || typeof host.emitToolResult !== 'function') return
+  for (const toolUseId of host.emittedToolUseIds) {
+    if (host.emittedToolResultIds?.has(toolUseId)) continue
+    host.emitToolResult(toolUseId, '', false)
+  }
 }
 
 export function emitTurnStatus(
@@ -1502,6 +1519,9 @@ export function emitResult(
   // turn-retry 台账:任何 result 终态帧发出即封死本 attempt 的 turn/start 重试。
   this.attemptEmittedTerminal = true
   this.nativeDelegation?.finish(this)
+  settleDanglingCodexToolUses(this)
+  this.emittedToolUseIds.clear()
+  this.emittedToolResultIds.clear()
   const msg: RunnerMessage = {
     type: 'result',
     subtype: opts.ok ? 'success' : 'error_during_execution',

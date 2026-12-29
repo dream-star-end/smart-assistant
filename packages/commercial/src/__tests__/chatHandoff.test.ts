@@ -346,6 +346,39 @@ test('push receipt separates acknowledged, duplicate, quiet, offline, failed and
       : { zone: 'UTC', start: '22:00', end: '14:00' }
   assert.equal((await routing.deliver('7', 'e', { ...route, quiet }, target)).outcome, 'quiet')
   assert.equal(sends, 2)
+  // Explicit scheduled reminders bypass quiet hours while ordinary callbacks stay quiet.
+  assert.deepEqual(
+    await routing.deliver('7', 'e-reminder', { ...route, quiet }, target, { bypassQuiet: true }),
+    { delivered: 1, outcome: 'delivered' },
+  )
+  assert.equal(sends, 3)
+})
+
+test('ChatHub.sendAssistantPushReceipt exempts explicit reminders from quiet hours', async (t) => {
+  const time = new Date().getUTCHours()
+  const quiet =
+    time >= 12
+      ? { zone: 'UTC', start: '10:00', end: '02:00' }
+      : { zone: 'UTC', start: '22:00', end: '14:00' }
+  const { hub, push } = await setup(t, {
+    runtime: {
+      preferences: {
+        load: async () => ({ primary: 'qq', quiet }),
+        save: async () => true,
+      },
+    },
+  })
+  assert.deepEqual(await hub.sendAssistantPushReceipt('7', 'cb-1', '普通回调', 'callback'), {
+    delivered: 0,
+    outcome: 'quiet',
+  })
+  assert.equal(push.length, 0)
+  assert.deepEqual(await hub.sendAssistantPushReceipt('7', 'rem-1', '⏰ 23:00 吃药', 'reminder'), {
+    delivered: 1,
+    outcome: 'delivered',
+  })
+  assert.equal(push.length, 1)
+  assert.match(push[0]!, /23:00 吃药/)
 })
 
 test('a restart during a long send keeps the submitted pointer; short labels never retain the private question', async (t) => {

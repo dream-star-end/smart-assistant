@@ -42,8 +42,9 @@ export class AssistantPush {
     outboundId: string,
     prefs: ChatPreferences,
     target: (p: Platform) => Target | undefined,
+    opts?: { bypassQuiet?: boolean },
   ): Promise<ChatPushReceipt> {
-    if (quietNow(prefs)) return { delivered: 0, outcome: 'quiet' }
+    if (!opts?.bypassQuiet && quietNow(prefs)) return { delivered: 0, outcome: 'quiet' }
     const attempt = async (platform: Platform): Promise<Outcome> => {
       const dest = target(platform)
       if (!dest) return 'unavailable'

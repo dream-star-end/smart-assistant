@@ -182,7 +182,7 @@ export function commercialGeneratedGcs(
   }
 
   return {
-    async storePhysicalObject(bytes) {
+    async storePhysicalObject(bytes, opts) {
       if (
         mode !== 'copy' ||
         bytes.byteLength <= COLD_SEAL_OVERHEAD ||
@@ -190,8 +190,10 @@ export function commercialGeneratedGcs(
         !Buffer.from(bytes.subarray(0, 4)).equals(Buffer.from('OCV1'))
       )
         throw new Error('Only sealed commercial copies are allowed')
+      if (opts?.objectKey !== undefined && !/^[0-9a-f]{64}$/.test(opts.objectKey))
+        throw new Error('Invalid GCS object key')
       const sha256 = digest(bytes)
-      const name = objectName(sha256)
+      const name = objectName(opts?.objectKey ?? sha256)
       const url = new URL(`/upload/storage/v1/b/${bucket}/o`, GCS_ENDPOINT)
       url.search = new URLSearchParams({
         uploadType: 'media',
@@ -217,20 +219,39 @@ export function commercialGeneratedGcs(
       }
       throw new Error('Invalid GCS upload response')
     },
-    async readGcsGeneration(v: GcsVersion, size: number) {
+    async readGcsGeneration(v: GcsVersion, size: number, opts) {
       if (
         v.bucket !== bucket ||
         !/^[0-9a-f]{64}$/.test(v.sha) ||
         !/^[1-9][0-9]{0,19}$/.test(v.generation) ||
         !Number.isSafeInteger(size) ||
         size <= COLD_SEAL_OVERHEAD ||
-        size > maxBytes
+        size > maxBytes ||
+        (opts?.objectKey !== undefined && !/^[0-9a-f]{64}$/.test(opts.objectKey))
       )
         throw new Error('Unexpected GCS target')
-      const path = encodeURIComponent(objectName(v.sha))
-      const url = new URL(`/storage/v1/b/${bucket}/o/${path}`, GCS_ENDPOINT)
-      url.search = new URLSearchParams({ alt: 'media', generation: v.generation }).toString()
-      return request(url, 'reader', size, undefined, v.generation)
+      const fetchByKey = (keyId: string) => {
+        const path = encodeURIComponent(objectName(keyId))
+        const url = new URL(`/storage/v1/b/${bucket}/o/${path}`, GCS_ENDPOINT)
+        url.search = new URLSearchParams({ alt: 'media', generation: v.generation }).toString()
+        return request(url, 'reader', size, undefined, v.generation)
+      }
+      const primaryKey = opts?.objectKey ?? v.sha
+      try {
+        return await fetchByKey(primaryKey)
+      } catch (err) {
+        // Backwards compatibility: historical GCS objects uploaded before HMAC naming
+        // live under their ciphertext SHA-256 with the exact same pinned generation.
+        if (
+          opts?.objectKey &&
+          opts.objectKey !== v.sha &&
+          typeof (err as { status?: unknown })?.status === 'number' &&
+          (err as { status: number }).status === 404
+        ) {
+          return await fetchByKey(v.sha)
+        }
+        throw err
+      }
     },
     // Never handle a legacy plaintext file, or verify by an unversioned GET.
     async readPhysicalObject() {

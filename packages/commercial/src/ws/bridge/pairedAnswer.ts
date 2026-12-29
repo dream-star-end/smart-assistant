@@ -9,15 +9,22 @@ import { interactiveHint, staticCard } from './staticCard.js'
 export const answerLimit = 1024 * 1024
 export const previewLimit = 16000
 
+const GENERATED_PREFIX = '/home/agent/.openclaude/generated/'
+
+function isSafeGeneratedPath(filePath: string): boolean {
+  if (!filePath.startsWith(GENERATED_PREFIX)) return false
+  const rel = filePath.slice(GENERATED_PREFIX.length)
+  if (!rel || /[\\\p{Cc}]/u.test(rel)) return false
+  const segments = rel.split('/')
+  if (segments.length === 0 || segments.length > 31) return false
+  return segments.every((seg) => Boolean(seg) && !seg.startsWith('.'))
+}
+
 function deliverables(card: Record<string, unknown>, files: Set<string>) {
   if (card.type !== 'deliverables' || !Array.isArray(card.items)) return
   for (const item of card.items) {
     if (files.size >= 21) return
-    if (
-      typeof item?.path === 'string' &&
-      /^\/home\/agent\/\.openclaude\/generated\/[^/\\\p{Cc}]+$/u.test(item.path)
-    )
-      files.add(item.path)
+    if (typeof item?.path === 'string' && isSafeGeneratedPath(item.path)) files.add(item.path)
   }
 }
 

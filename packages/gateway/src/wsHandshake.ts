@@ -394,8 +394,10 @@ export async function handleWsHelloFrame(
     } catch (err) {
       host.log.error('auto-resume failed', undefined, err as Error)
     }
+    if (typeof ws.readyState === 'number' && ws.readyState !== WebSocket.OPEN) return
     const helloUserId = host.getWsUserId(ws)
     for (const peer of peers) {
+      if (typeof ws.readyState === 'number' && ws.readyState !== WebSocket.OPEN) return
       const queueAgentId =
         typeof peer?.agentId === 'string' && peer.agentId ? peer.agentId : 'main'
       if (
@@ -417,6 +419,7 @@ export async function handleWsHelloFrame(
         )
       }
     }
+    if (typeof ws.readyState === 'number' && ws.readyState !== WebSocket.OPEN) return
   } else {
     host.autoResumeFromHello(peers, ws).catch((err) =>
       host.log.error('auto-resume failed', undefined, err),

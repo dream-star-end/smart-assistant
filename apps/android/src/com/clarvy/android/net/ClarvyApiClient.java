@@ -2681,10 +2681,7 @@ public final class ClarvyApiClient {
             p.peerId = fallbackPeerId;
         }
         p.toolName = optStr(o, "toolName");
-        p.inputPreview = optStr(o, "inputPreview");
-        if (p.inputPreview.length() == 0) {
-            p.inputPreview = optStr(o, "description");
-        }
+        p.expiresAt = parseTimestamp(o, "expiresAt", "expires_at");
         p.behavior = optStr(o, "behavior");
         p.settledReason = optStr(o, "reason");
         if (p.settledReason.length() == 0) {
@@ -2696,6 +2693,7 @@ public final class ClarvyApiClient {
                 || "canceled".equals(status)
                 || "expired".equals(status);
         p.settled = statusSettled || p.behavior.length() > 0 || o.optBoolean("settled", false);
+        p.serverSettled = p.settled;
         if (p.settledReason.length() == 0
                 && ("cancelled".equals(status) || "canceled".equals(status) || "expired".equals(status))) {
             p.settledReason = status;
@@ -2705,8 +2703,38 @@ public final class ClarvyApiClient {
         if (inputJson == null) {
             inputJson = o.optJSONObject("toolInput");
         }
-        if (inputJson != null && p.inputPreview.length() == 0) {
-            p.inputPreview = truncate(inputJson.toString(), 400);
+        if (HumanCopy.isComputerTool(p.toolName)) {
+            String reason = inputJson != null ? optStr(inputJson, "computerReason").trim()
+                    : optStr(o, "computerReason").trim();
+            String summary = inputJson != null ? optStr(inputJson, "summary").trim()
+                    : optStr(o, "summary").trim();
+            boolean validKeys = inputJson != null && inputJson.length() == 2;
+            boolean valid = validKeys
+                    && HumanCopy.computerReasonHint(reason).length() > 0
+                    && HumanCopy.isValidComputerSummary(summary);
+            p.computerReason = reason;
+            p.inputPreview = valid ? summary : "";
+            p.approvalInvalid = !valid;
+        } else {
+            p.inputPreview = optStr(o, "inputPreview");
+            if (p.inputPreview.length() == 0) {
+                p.inputPreview = optStr(o, "description");
+            }
+            if (inputJson != null && p.inputPreview.length() == 0) {
+                String[] keys = new String[] {
+                        "summary", "description", "command", "file_path", "path", "url", "query", "prompt"
+                };
+                for (int ki = 0; ki < keys.length; ki++) {
+                    String cand = optStr(inputJson, keys[ki]).trim();
+                    if (cand.length() > 0) {
+                        p.inputPreview = truncate(cand, 400);
+                        break;
+                    }
+                }
+                if (p.inputPreview.length() == 0) {
+                    p.inputPreview = truncate(inputJson.toString(), 400);
+                }
+            }
         }
         JSONArray questions = inputJson != null ? inputJson.optJSONArray("questions") : null;
         if (questions == null) {
@@ -2912,6 +2940,7 @@ public final class ClarvyApiClient {
             if (existing != null) {
                 if (req.settled) {
                     existing.settled = true;
+                    existing.serverSettled = true;
                     if (req.behavior.length() > 0) {
                         existing.behavior = req.behavior;
                     }
@@ -2921,6 +2950,10 @@ public final class ClarvyApiClient {
                     if (!req.selectedAnswers.isEmpty()) {
                         existing.selectedAnswers.putAll(req.selectedAnswers);
                     }
+                } else if (existing.settled && !existing.serverSettled) {
+                    existing.settled = false;
+                    existing.behavior = "";
+                    existing.settledReason = "";
                 }
             } else if (!req.settled) {
                 Models.ChatMessage permMsg = new Models.ChatMessage();

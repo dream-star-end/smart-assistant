@@ -1641,7 +1641,12 @@ public final class ChatScreen extends FrameLayout {
             Models.PermissionRequestItem pr = m.permission;
             sb.append('P').append(pr.requestId).append(':')
                     .append(pr.settled ? '1' : '0').append(':')
-                    .append(pr.behavior);
+                    .append(pr.serverSettled ? '1' : '0').append(':')
+                    .append(pr.behavior).append(':')
+                    .append(pr.approvalInvalid ? '1' : '0').append(':')
+                    .append(pr.expiresAt).append(':')
+                    .append(pr.computerReason == null ? "" : pr.computerReason).append(':')
+                    .append(pr.inputPreview == null ? 0 : pr.inputPreview.hashCode());
         }
         return sb.toString();
     }
@@ -7003,6 +7008,7 @@ public final class ChatScreen extends FrameLayout {
                     public void onClick(View v) {
                         ThemePalette.hapticConfirm(v);
                         perm.settled = true;
+                        perm.serverSettled = false;
                         perm.behavior = "deny";
                         holder.fingerprint = "";
                         bindMessageHolder(holder, msg);
@@ -7052,6 +7058,7 @@ public final class ChatScreen extends FrameLayout {
                         currentAnswers.clear();
                         currentAnswers.putAll(merged);
                         perm.settled = true;
+                        perm.serverSettled = false;
                         perm.behavior = "allow";
                         perm.selectedAnswers.clear();
                         perm.selectedAnswers.putAll(merged);
@@ -7089,6 +7096,7 @@ public final class ChatScreen extends FrameLayout {
                     public void onClick(View v) {
                         ThemePalette.hapticConfirm(v);
                         perm.settled = true;
+                        perm.serverSettled = false;
                         perm.behavior = "deny";
                         holder.fingerprint = "";
                         bindMessageHolder(holder, msg);
@@ -7098,24 +7106,29 @@ public final class ChatScreen extends FrameLayout {
                     }
                 });
                 LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 40), 1f);
-                dLp.rightMargin = ThemePalette.dp(ctx, 8);
+                if (!perm.approvalInvalid) {
+                    dLp.rightMargin = ThemePalette.dp(ctx, 8);
+                }
                 btnRow.addView(denyBtn, dLp);
 
-                TextView allowBtn = makeActionButton(ctx, "批准执行", true);
-                allowBtn.setOnClickListener(new OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        ThemePalette.hapticConfirm(v);
-                        perm.settled = true;
-                        perm.behavior = "allow";
-                        holder.fingerprint = "";
-                        bindMessageHolder(holder, msg);
-                        if (host != null) {
-                            host.onRespondPermission(perm.requestId, true, "", null);
+                if (!perm.approvalInvalid) {
+                    TextView allowBtn = makeActionButton(ctx, "批准执行", true);
+                    allowBtn.setOnClickListener(new OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            ThemePalette.hapticConfirm(v);
+                            perm.settled = true;
+                            perm.serverSettled = false;
+                            perm.behavior = "allow";
+                            holder.fingerprint = "";
+                            bindMessageHolder(holder, msg);
+                            if (host != null) {
+                                host.onRespondPermission(perm.requestId, true, "", null);
+                            }
                         }
-                    }
-                });
-                btnRow.addView(allowBtn, new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 40), 1f));
+                    });
+                    btnRow.addView(allowBtn, new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 40), 1f));
+                }
             }
         }
 
@@ -7135,12 +7148,8 @@ public final class ChatScreen extends FrameLayout {
     }
 
     private static String buildHumanPermissionSummary(Models.PermissionRequestItem perm) {
-        String actionName = HumanCopy.toolLabel(perm.toolName);
-        String preview = perm.inputPreview == null ? "" : perm.inputPreview.trim();
-        if (!preview.isEmpty() && preview.length() <= 120 && isCleanNaturalSummary(preview)) {
-            return preview;
-        }
-        return "助手请求执行「" + actionName + "」操作，确认后将继续为你处理。";
+        return HumanCopy.permissionSummary(
+                perm.toolName, perm.inputPreview, perm.computerReason, perm.approvalInvalid);
     }
 
     private static boolean isCleanNaturalSummary(String text) {

@@ -31,8 +31,112 @@ function rowStart(message: ChatMessage): number | undefined {
   return validTime(message.ts)
 }
 
-function toolRunning(message: ChatMessage): boolean {
+export function toolStillRunning(message: ChatMessage): boolean {
   return message.role === 'tool' && !message._completed && !message.error && !message._isError
+}
+
+function toolCompletedEnd(message: ChatMessage): number | null {
+  if (message.role !== 'tool' || !message._completed) return null
+  const ts = typeof message.ts === 'number' && Number.isFinite(message.ts) && message.ts > 0 ? message.ts : null
+  if (typeof message.completedAt === 'number' && Number.isFinite(message.completedAt) && message.completedAt > 0) {
+    if (ts !== null && message.completedAt < ts) return null
+    return message.completedAt
+  }
+  if (
+    ts !== null &&
+    typeof message.durationMs === 'number' &&
+    Number.isFinite(message.durationMs) &&
+    message.durationMs >= 0
+  ) {
+    return ts + message.durationMs
+  }
+  return null
+}
+
+/** Same-batch concurrent tool arrival jitter window when `_callUsage.callId` is absent. */
+const SAME_WAVE_COSTART_MS = 5_000
+
+/**
+ * 界定当前活跃执行波次的起始下标：
+ * 1. 出现在更晚的 thinking / plan / assistant 之前的工具已被后续模型步骤取代；
+ * 2. 同一连续工具段内：
+ *    - `_callUsage.callId` 不同时按新调用批次立即切波；相同则同批不切波；
+ *    - 缺失 `callId` 且候选工具在更早已完成工具之后启动时，仅当存在同批共启的在跑并发工具
+ *      且候选工具紧随完结到达（`<= SAME_WAVE_COSTART_MS`）才视作同批保留在跑工具，
+ *      否则推进波次起点，避免历史悬空工具永久阻止切波。
+ */
+export function activeToolWaveStart(messages: readonly ChatMessage[]): number {
+  let waveStart = 0
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const role = messages[i]!.role
+    if (role === 'thinking' || role === 'plan' || role === 'assistant') {
+      waveStart = i + 1
+      break
+    }
+  }
+  let latestCompletedEnd: number | null = null
+  let waveCallId: string | null = null
+  let waveRunningStartTs: number | null = null
+  let waveHasCoStartedCompleted = false
+  for (let i = waveStart; i < messages.length; i += 1) {
+    const message = messages[i]!
+    if (message.role !== 'tool') continue
+    const callId = message._callUsage?.callId ?? null
+    const ts = typeof message.ts === 'number' && Number.isFinite(message.ts) ? message.ts : null
+    const callChanged = waveCallId !== null && callId !== null && callId !== waveCallId
+    const sameCall = waveCallId !== null && callId !== null && callId === waveCallId
+    const isLateConcurrentSibling =
+      !callChanged &&
+      (sameCall ||
+        (waveRunningStartTs !== null &&
+          waveHasCoStartedCompleted &&
+          latestCompletedEnd !== null &&
+          ts !== null &&
+          ts - latestCompletedEnd <= SAME_WAVE_COSTART_MS))
+    const serialAfterCompleted =
+      !sameCall &&
+      latestCompletedEnd !== null &&
+      ts !== null &&
+      ts > latestCompletedEnd &&
+      !isLateConcurrentSibling
+    if (callChanged || serialAfterCompleted) {
+      waveStart = i
+      latestCompletedEnd = null
+      waveCallId = callId
+      waveRunningStartTs = null
+      waveHasCoStartedCompleted = false
+    } else if (callId !== null && waveCallId === null) {
+      waveCallId = callId
+    }
+    if (toolStillRunning(message)) {
+      if (ts !== null && (waveRunningStartTs === null || ts < waveRunningStartTs)) {
+        waveRunningStartTs = ts
+      }
+    }
+    const end = toolCompletedEnd(message)
+    if (end !== null) {
+      if (
+        waveRunningStartTs !== null &&
+        ts !== null &&
+        Math.abs(ts - waveRunningStartTs) <= SAME_WAVE_COSTART_MS
+      ) {
+        waveHasCoStartedCompleted = true
+      }
+      latestCompletedEnd = latestCompletedEnd === null ? end : Math.max(latestCompletedEnd, end)
+    }
+  }
+  return waveStart
+}
+
+/** 仅返回当前活跃执行波次内真正在运行的工具，避免历史悬空幽灵工具劫持标题或计时器。 */
+export function activeRunningTools(messages: readonly ChatMessage[]): ChatMessage[] {
+  const start = activeToolWaveStart(messages)
+  const running: ChatMessage[] = []
+  for (let i = start; i < messages.length; i += 1) {
+    const message = messages[i]!
+    if (toolStillRunning(message)) running.push(message)
+  }
+  return running
 }
 
 function ownEnd(message: ChatMessage, start: number): number | undefined {
@@ -66,6 +170,7 @@ export function computeStepTimings(
       ? turnStartedAt
       : firstStart
   const turnEndedAt = validTime(opts.turnEndedAt)
+  const waveStart = activeToolWaveStart(rows)
   for (let i = 0; i < rows.length; i += 1) {
     const message = rows[i]!
     const start = starts[i]
@@ -74,12 +179,16 @@ export function computeStepTimings(
     for (let j = i + 1; j < rows.length && nextStart === undefined; j += 1) nextStart = starts[j]
     if (nextStart === undefined && turnEndedAt !== undefined && turnEndedAt >= start)
       nextStart = turnEndedAt
-    // A tool still running has no end yet, even when later rows (parallel
-    // calls) have already arrived.
-    const end = ownEnd(message, start) ?? (toolRunning(message) ? undefined : nextStart)
+    // Only tools in the active execution wave can still be running. Earlier
+    // dangling tools before a newer model step/wave must not tick forever or
+    // freeze `boundary` and inflate the following step's duration.
+    const running = i >= waveStart && toolStillRunning(message)
+    const end = ownEnd(message, start) ?? (message.role === 'tool' || running ? undefined : nextStart)
     if (end === undefined) {
-      if (opts.active && (toolRunning(message) || nextStart === undefined)) {
+      if (opts.active && (running || (message.role !== 'tool' && nextStart === undefined))) {
         out.set(message.id, { runningSince: Math.min(boundary, start) })
+      } else if (message.role === 'tool' && !running && nextStart !== undefined) {
+        boundary = Math.max(boundary, nextStart)
       }
       continue
     }
@@ -88,7 +197,7 @@ export function computeStepTimings(
       // Keep the aggregate wall clock, but do not present model generation
       // before a tool as time spent executing it (#1234). Only the engine's
       // recorded duration proves execution; ts/completedAt may include input streaming.
-      const executionMs = message.role === 'tool' && !toolRunning(message) &&
+      const executionMs = message.role === 'tool' && !running &&
         typeof message.durationMs === 'number' && Number.isFinite(message.durationMs) &&
         message.durationMs >= 0 && message.durationMs <= ms
         ? message.durationMs : undefined

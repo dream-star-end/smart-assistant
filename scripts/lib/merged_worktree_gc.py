@@ -52,10 +52,68 @@ def check(ok, why):
         raise Skip(why)
 
 
+def translate_ws(raw):
+    text = str(raw)
+    for src, dst in ((str(ALIAS), str(WORK)), (str(WORK), str(ALIAS))):
+        if text == src or text.startswith(src + '/'):
+            candidate = dst + text[len(src):]
+            if not os.path.lexists(text) and (os.path.lexists(candidate) or os.path.isdir(dst)):
+                return candidate
+    return text
+
+
+def resolve_dotgit_override(path):
+    p = Path(path)
+    dot = p / '.git'
+    try:
+        st = dot.lstat()
+    except OSError:
+        return ()
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+        return ()
+    try:
+        rows = dot.read_text(encoding='utf-8', errors='surrogateescape').splitlines()
+    except OSError:
+        return ()
+    if len(rows) != 1 or not rows[0].startswith('gitdir:'):
+        return ()
+    raw = rows[0][7:].strip()
+    if not raw:
+        return ()
+    abs_p = str(p.resolve())
+    target = raw if os.path.isabs(raw) else os.path.normpath(os.path.join(abs_p, raw))
+    mapped = translate_ws(target)
+    if mapped != target and os.path.isdir(mapped):
+        return ('--git-dir=' + mapped, '--work-tree=' + abs_p)
+    return ()
+
+
+def gitdir_backlink(gd):
+    raw = (gd / 'gitdir').read_text(encoding='utf-8', errors='surrogateescape').strip()
+    if not raw:
+        return ''
+    full = raw if os.path.isabs(raw) else os.path.normpath(os.path.join(str(gd), raw))
+    return translate_ws(full)
+
+
+def align_worktree_gitdir_for_remove(wt, gd):
+    expected_back = str(wt / '.git')
+    current_back = (gd / 'gitdir').read_text(encoding='utf-8', errors='surrogateescape').strip()
+    if current_back != expected_back:
+        tmp_back = gd / 'gitdir.gc-tmp'
+        tmp_back.write_text(expected_back + '\n', encoding='utf-8')
+        os.replace(tmp_back, gd / 'gitdir')
+    if resolve_dotgit_override(wt):
+        tmp_dot = gd / 'dotgit.gc-tmp'
+        tmp_dot.write_text('gitdir: ' + str(gd) + '\n', encoding='utf-8')
+        os.replace(tmp_dot, wt / '.git')
+
+
 def git(path, *args):
+    override = resolve_dotgit_override(path)
     return subprocess.check_output(
         ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c',
-         'core.untrackedCache=false', '-C', path, *args], timeout=60)
+         'core.untrackedCache=false', '-C', path, *override, *args], timeout=60)
 
 
 def lines(repo, *args):
@@ -66,7 +124,7 @@ def worktrees(repo):
     for row in git(repo, 'worktree', 'list', '--porcelain', '-z').split(b'\0\0'):
         if row:
             data = dict(os.fsdecode(v).partition(' ')[::2] for v in row.split(b'\0'))
-            yield Path(data['worktree']), data
+            yield Path(translate_ws(data['worktree'])), data
 
 
 def target_ref(repo, target):
@@ -579,7 +637,7 @@ def collect(args, repo, personal):
             check(wt.resolve() == wt and not (wt/'.git').is_symlink(), 'alias')
             gd = Path(lines(wt, 'rev-parse', '--absolute-git-dir')[0])
             check(gd.parent == common/'worktrees' and gd.resolve() == gd and
-                  (gd/'gitdir').read_text().strip() == str(wt/'.git'), 'alias')
+                  gitdir_backlink(gd) == translate_ws(str(wt/'.git')), 'alias')
             lease(wt)
             if personal:
                 active = activity(wt, gd, head)
@@ -592,6 +650,9 @@ def collect(args, repo, personal):
             active = activity(wt, gd, head)
             check(active <= cutoff, 'recent')
             pending.append((wt, head, reason))
+        except subprocess.CalledProcessError:
+            skipped['git-error'] += 1
+            print(f'[SKIP:git-error] {wt}')
         except Skip as e:
             skipped[str(e)] += 1
             extra = ''
@@ -630,6 +691,9 @@ def collect(args, repo, personal):
                 clean(wt)
                 check_ignored_and_submodules(wt)
                 screened.append(candidate)
+            except subprocess.CalledProcessError:
+                skipped['git-error'] += 1
+                print(f'[SKIP:git-error] {wt}')
             except Skip as e:
                 skipped[str(e)] += 1
                 print(f'[SKIP:{e}] {wt}')
@@ -669,6 +733,9 @@ def collect(args, repo, personal):
         try:
             digest, size, _ = eligible_details(wt, head, cutoff, personal, refs, links)
             plans.append((size, wt, head, reason, digest))
+        except subprocess.CalledProcessError:
+            skipped['git-error'] += 1
+            print(f'[SKIP:git-error] {wt}')
         except Skip as e:
             skipped[str(e)] += 1
             print(f'[SKIP:{e}] {wt}')
@@ -709,6 +776,8 @@ def collect(args, repo, personal):
                     paths, _ = references(True, True)
                     check(not any(inside(p, str(wt)) for p in paths), 'busy')
                     lease(wt)
+                gd = Path(lines(wt, 'rev-parse', '--absolute-git-dir')[0])
+                align_worktree_gitdir_for_remove(wt, gd)
                 print('[BEGIN]', desc, 'branch=' + trees[wt]['branch'], flush=True)
                 # Only ignore the verified stamp names in this Git invocation.
                 # Do not pre-delete stamps if removal is refused.
@@ -723,6 +792,9 @@ def collect(args, repo, personal):
                 fence = {p: key for p, key in fence.items() if wt not in p.parents}
                 total += size
                 removed += 1
+        except subprocess.CalledProcessError:
+            skipped['git-error'] += 1
+            print(f'[SKIP:git-error] {wt}')
         except Skip as e:
             skipped[str(e)] += 1
             print(f'[SKIP:{e}] {wt}')

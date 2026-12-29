@@ -29,51 +29,112 @@ function containsIpPattern(text: string): boolean {
   return false;
 }
 
-const FORBIDDEN_USER_CHINESE: string[] = [
-  'http://',
-  'https://',
-  'http ',
-  'http_',
-  'error',
-  'exception',
-  'stack',
-  'token',
-  'bearer',
-  'websocket',
-  'json',
-  'undefined',
-  'null',
-  'ping',
-  'openui',
-  'sandbox',
-  'stdout',
-  'stderr',
-  'shell',
-  'bash',
-  '__',
-  '/home/',
-  '.ts:',
-  '.js:'
-];
+const MAX_RAW_ERROR_INPUT_LEN: number = 2000;
+const MAX_DISPLAY_ERROR_LEN: number = 300;
 
-function isCleanUserChinese(text: string): boolean {
-  const trimmed: string = text.trim();
-  if (trimmed.length === 0 || trimmed.length > 120) {
-    return false;
-  }
-  if (!containsCjk(trimmed)) {
-    return false;
-  }
-  if (containsIpPattern(trimmed) ||
-      /\b(?:[a-z][a-z0-9]*_[a-z0-9_]+|ECONN\w+|ETIMEDOUT|ENOENT|ENOSPC|EACCES|EPIPE|ENOTFOUND|CUDA|SQLSTATE|requestId|traceId|failed to fetch|bad gateway|too many requests)\b/i.test(trimmed) ||
-      /[跟追]踪号|(?:返回|状态码|HTTP)\s*[:：]?\s*[45]\d\d\b|\/(?:api|opt|var|etc|tmp|root|usr|run|workspace)\/|[a-z]:\\|[a-z]+:\/\/\S|\{\s*"|<html|<!doctype|(?:password|secret|cookie|api[ -]?key)\s*[:=]|sk-[a-z0-9_-]{8,}/i.test(trimmed)) {
-    return false;
-  }
-  const lower: string = trimmed.toLowerCase();
-  for (let i: number = 0; i < FORBIDDEN_USER_CHINESE.length; i++) {
-    if (lower.indexOf(FORBIDDEN_USER_CHINESE[i]) >= 0) {
-      return false;
+function hasControlChar(text: string, allowNewlineTab: boolean): boolean {
+  for (let i: number = 0; i < text.length; i++) {
+    const code: number = text.charCodeAt(i);
+    if (allowNewlineTab && (code === 9 || code === 10 || code === 13)) {
+      continue;
     }
+    if (code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isTechnicalErrorText(text: string): boolean {
+  if (text.length === 0) {
+    return false;
+  }
+  if (hasControlChar(text, true) || containsIpPattern(text)) {
+    return true;
+  }
+  // Case-sensitive UPPER_SNAKE_CASE machine error codes (never lowercase snake_case).
+  if (/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/.test(text)) {
+    return true;
+  }
+  // Exception/Error class names, runtime packages, and real stack trace frames.
+  if (
+    /\b[a-z]+(?:error|exception|throwable)\b/i.test(text) ||
+    /\b(?:java|javax|kotlin|android|androidx|dalvik|org\.json|okhttp3|ohos)\.[a-z0-9_.$]+/i.test(text) ||
+    /(?:^|[\r\n])\s*at\s+[a-z0-9_.$<>]+\s*\([^)\r\n]*\)/i.test(text) ||
+    /\bat\s+[a-z0-9_.$<>]+\s*\([^)\r\n]*:\d+(?::\d+)?\)/i.test(text) ||
+    /\btraceback\s*\(most recent call last\)/i.test(text) ||
+    /\bstack\s*trace\b/i.test(text) ||
+    /\b\w+\.(?:[cm]?[jt]sx?|ets|java|kt|py|go|rs):\d+(?::\d+)?\b/i.test(text)
+  ) {
+    return true;
+  }
+  // Errnos, signals, process diagnostics, and raw English failure phrases.
+  if (
+    /\bfatal:\s/i.test(text) ||
+    /\b(?:ECONN\w+|ETIMEDOUT|ENOENT|ENOSPC|EACCES|EPIPE|ENOTFOUND|EAI_AGAIN|ERRNO|EHOSTUNREACH|ENETUNREACH|OOM|CUDA|cuDNN|SQLSTATE|gpu-[a-z0-9-]+|SIG(?:TERM|KILL|ABRT|SEGV|PIPE)|exit=\d+|sha=[a-f0-9]{7,}|unexpected token|failed to fetch|fetch failed|load failed|network request failed|internal server error|bad gateway|too many requests|service unavailable|request failed|fail-closed)\b/i.test(text) ||
+    /\b(?:invalid (?:credentials|token|api key)|sync failed|permission denied|unauthorized|connection refused|connection reset|broken pipe|out of memory|unhandled rejection|cannot (?:read|set) propert(?:y|ies)|(?:undefined|null) is not|sql syntax|internal failure)\b/i.test(text)
+  ) {
+    return true;
+  }
+  // Explicit HTTP / WS status diagnostics, URLs, internal paths, raw HTML/JSON, trace IDs, secrets.
+  if (
+    /(?:\bHTTP(?:\/[\d.]+)?\s*[:：]?\s*|(?:请求失败|状态码|返回|status)\s*[:：=(（]?\s*)[45]\d\d\b(?!\d|\s*(?:条|字|词|个|次|项|行|列|页|篇|张|份|件|位|名|人|天|小时|分钟|秒|毫秒|点|积分|元|块|折|倍|层|级|步|轮|批|组|套|款|种|类|[kmgt]?i?b\b|%|％))|\bWS[ _-]?(?:10\d\d|45\d\d)\b/i.test(text) ||
+    /(?:https?|wss?|file):\/\/\S|(?:^|[^a-z0-9])\/(?:api|home|opt|var|usr|run|tmp|etc|root|workspace|mnt|srv|app|data|proc|system|sdcard)\/|[a-z]:\\|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+\b/i.test(text) ||
+    /<(?:!doctype|\/?[a-z][a-z0-9]*[\s>/])|\{\s*"|"\s*:\s*"|\[object Object\]|\b(?:request|trace|session|dispatch|clientMessage)Id\b|[跟追]踪号|(?:错误码|请求编号|请求\s*ID)\s*[:：]/i.test(text) ||
+    /\b(?:bearer\s+\S|sk-[a-z0-9_-]{8,}|eyJ[\w-]+\.[\w-]+\.|(?:token|authorization|cookie|secret|password|api[ -]?key)\s*[:=])|(?:令牌|密钥|密码)\s*[:：=]\s*\S/i.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeSingleLine(text: string): string {
+  let out: string = '';
+  let prevSpace: boolean = false;
+  for (let i: number = 0; i < text.length; i++) {
+    const ch: string = text.charAt(i);
+    const code: number = text.charCodeAt(i);
+    if (code === 9 || code === 10 || code === 13) {
+      if (!prevSpace && out.length > 0) {
+        out += ' ';
+        prevSpace = true;
+      }
+    } else {
+      out += ch;
+      prevSpace = ch === ' ';
+    }
+  }
+  return out.trim();
+}
+
+export function cleanUserErrorText(text: string): string {
+  const trimmed: string = text.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_RAW_ERROR_INPUT_LEN) {
+    return '';
+  }
+  if (!containsCjk(trimmed) || isTechnicalErrorText(trimmed)) {
+    return '';
+  }
+  const normalized: string = normalizeSingleLine(trimmed);
+  if (normalized.length === 0) {
+    return '';
+  }
+  if (normalized.length > MAX_DISPLAY_ERROR_LEN) {
+    return normalized.substring(0, MAX_DISPLAY_ERROR_LEN) + '…';
+  }
+  return normalized;
+}
+
+function isCleanUserChinese(text: string, maxLen: number = MAX_DISPLAY_ERROR_LEN): boolean {
+  const trimmed: string = text.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLen) {
+    return false;
+  }
+  if (trimmed.indexOf('\n') >= 0 || trimmed.indexOf('\r') >= 0) {
+    return false;
+  }
+  if (!containsCjk(trimmed) || isTechnicalErrorText(trimmed)) {
+    return false;
   }
   return true;
 }
@@ -148,12 +209,20 @@ function weekdayName(dayNum: number): string {
 }
 
 function stripMcpToolPrefix(lower: string): string {
-  if (lower.indexOf('__') < 0 && !lower.startsWith('default_api:') && !lower.startsWith('mcp_')) {
+  if (
+    lower.indexOf('__') < 0 &&
+    !lower.startsWith('default_api:') &&
+    !lower.startsWith('ocbridge:') &&
+    !lower.startsWith('mcp_')
+  ) {
     return lower;
   }
   let name: string = lower;
   if (name.startsWith('default_api:')) {
     name = name.substring(12);
+  }
+  if (name.startsWith('ocbridge:')) {
+    name = name.substring(9);
   }
   // Handle nested prefixes like mcp__ocbridge__mcp__openclaude-memory__oc_bash
   let guard: number = 0;
@@ -281,6 +350,58 @@ export function extractSafeToolBasename(rawInput: string): string {
   return base;
 }
 
+export function isComputerTool(raw: string): boolean {
+  const trimmed: string = raw.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  const lower: string = stripMcpToolPrefix(trimmed.toLowerCase());
+  const compact: string = lower.replace(/[_-\s]/g, '');
+  return compact === 'computer' || compact === 'computeruse' || compact === 'desktopcomputer';
+}
+
+export function computerReasonHint(reason: string): string {
+  const r: string = reason.trim().toLowerCase();
+  if (r === 'computer-access') {
+    return '授权仅限本次对话。请先收起不想分享的内容。';
+  }
+  if (r === 'computer-capture') {
+    return '当前窗口的画面会发送给本次对话的模型，可能包含私人信息。';
+  }
+  if (r === 'computer-critical') {
+    return '此操作可能对外发送内容或造成不可撤销的更改，请先核对目标。';
+  }
+  if (r === 'computer-risk') {
+    return '此操作会使用电脑的鼠标或键盘，请先核对目标。';
+  }
+  return '';
+}
+
+export function isValidComputerSummary(summary: string): boolean {
+  const trimmed: string = summary.trim();
+  if (trimmed.length === 0 || trimmed.length > 200) {
+    return false;
+  }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return false;
+  }
+  return !hasControlChar(trimmed, false);
+}
+
+export function hasExactTwoKeyJsonShape(serializedJson: string, rawReason: string, rawSummary: string): boolean {
+  if (serializedJson.length === 0) {
+    return false;
+  }
+  const expectedLen: number =
+    2 +
+    '"computerReason":'.length +
+    JSON.stringify(rawReason).length +
+    1 +
+    '"summary":'.length +
+    JSON.stringify(rawSummary).length;
+  return serializedJson.length === expectedLen;
+}
+
 export function toolLabel(raw: string): string {
   return humanizeToolName(raw);
 }
@@ -289,6 +410,9 @@ export function humanizeToolName(raw: string): string {
   const trimmed: string = raw.trim();
   if (trimmed.length === 0) {
     return '辅助处理';
+  }
+  if (trimmed === '操作电脑' || isComputerTool(trimmed)) {
+    return '操作电脑';
   }
   const lowerRaw: string = trimmed.toLowerCase();
   const lower: string = stripMcpToolPrefix(lowerRaw);
@@ -520,7 +644,7 @@ export function humanizeToolName(raw: string): string {
   if (lower.indexOf('calc') >= 0 || lower.indexOf('python') >= 0 || lower.indexOf('math') >= 0) {
     return '数据分析';
   }
-  if (isCleanUserChinese(trimmed)) {
+  if (isCleanUserChinese(trimmed, 24)) {
     return trimmed;
   }
   return '辅助处理';
@@ -528,7 +652,7 @@ export function humanizeToolName(raw: string): string {
 
 export function humanizeToolActionLabel(toolName: string, rawSummary: string, inputPreview: string = ''): string {
   const s: string = rawSummary.trim();
-  if (s.length > 0 && s.length <= 28 && isCleanUserChinese(s) && s.indexOf('{') < 0 && s.indexOf('/') < 0) {
+  if (s.length > 0 && s.length <= 28 && isCleanUserChinese(s, 28) && s.indexOf('{') < 0 && s.indexOf('/') < 0) {
     return s;
   }
   const baseLabel: string = humanizeToolName(toolName);
@@ -572,19 +696,48 @@ export function humanizeToolStepDetail(toolName: string, rawSummary: string, inp
   return verb;
 }
 
-export function humanizePermissionSummary(toolName: string, rawInput: string): string {
-  const action: string = humanizeToolName(toolName);
+export function humanizePermissionSummary(
+  toolName: string,
+  rawInput: string,
+  computerReason: string = '',
+  approvalInvalid: boolean = false
+): string {
   const trimmed: string = rawInput.trim();
+  if (isComputerTool(toolName)) {
+    if (approvalInvalid) {
+      return '操作详情不完整，请拒绝后重新发起。';
+    }
+    const reason: string = computerReason.trim();
+    if (reason.length > 0) {
+      const hint: string = computerReasonHint(reason);
+      if (hint.length === 0 || !isValidComputerSummary(trimmed)) {
+        return '操作详情不完整，请拒绝后重新发起。';
+      }
+      return trimmed + '\n' + hint;
+    }
+    if (isValidComputerSummary(trimmed) && containsCjk(trimmed)) {
+      return trimmed;
+    }
+    if (trimmed.length === 0) {
+      return '从简需要在你的电脑上执行操作，请先核对当前窗口内容。';
+    }
+    return '操作详情不完整，请拒绝后重新发起。';
+  }
+
+  const action: string = humanizeToolName(toolName);
   if (
     trimmed.length > 0 &&
-    trimmed.length <= 80 &&
-    isCleanUserChinese(trimmed) &&
+    trimmed.length <= 200 &&
+    isCleanUserChinese(trimmed, 200) &&
     trimmed.indexOf('{') < 0 &&
     trimmed.indexOf('}') < 0 &&
     trimmed.indexOf('[') < 0 &&
     trimmed.indexOf('```') < 0
   ) {
     return trimmed;
+  }
+  if (action === '操作电脑') {
+    return '从简需要在你的电脑上执行操作，请先核对当前窗口内容。';
   }
   if (action === '执行命令' || action === '执行操作') {
     return '从简需要你的同意，以继续完成当前操作。';
@@ -707,10 +860,17 @@ export function isIdleRecoveryCode(code: string): boolean {
   return /^IDLE_RECOVERY_PENDING:([1-9]|1[0-5])$/i.test(code);
 }
 
-export function humanizeError(statusCode: number, code: string, rawMessage: string): string {
+export function humanizeError(
+  statusCode: number,
+  code: string,
+  rawMessage: string,
+  fallbackCopy: string = ''
+): string {
   const upperCode: string = code.trim().toUpperCase();
   const raw: string = rawMessage.trim();
   const lowerRaw: string = raw.toLowerCase();
+  const cleanedRaw: string = cleanUserErrorText(raw);
+  const cleanedFallback: string = cleanUserErrorText(fallbackCopy);
 
   if (upperCode === 'SERVICE_RESTART' || upperCode === 'ENGINE_RESTART' || upperCode === 'SERVER_RESTART') {
     return '服务刚刚完成更新，回复已暂停在断点，点击下方按钮可从断点继续。';
@@ -741,10 +901,10 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
     upperCode === 'WRONG_PASSWORD' ||
     upperCode === 'LOGIN_FAILED'
   ) {
-    return '账号或密码有误，请核对后再试';
+    return cleanedRaw.length > 0 ? cleanedRaw : '账号或密码有误，请核对后再试';
   }
   if (upperCode === 'EMAIL_NOT_VERIFIED') {
-    return '账号邮箱尚未验证，请先完成邮件验证';
+    return cleanedRaw.length > 0 ? cleanedRaw : '账号邮箱尚未验证，请先完成邮件验证';
   }
   if (
     upperCode === 'UNAUTHORIZED' ||
@@ -761,26 +921,26 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
     upperCode === 'BALANCE_INSUFFICIENT' ||
     upperCode === 'PAYMENT_REQUIRED'
   ) {
-    return '当前可用额度不足，请补充后再试';
+    return cleanedRaw.length > 0 ? cleanedRaw : '当前可用额度不足，请补充后再试';
   }
   if (
     upperCode === 'MODEL_UNAVAILABLE' ||
     upperCode === 'MODEL_LOCKED' ||
     upperCode === 'POLICY_BLOCKED'
   ) {
-    return '当前模型暂不可用，请切换其他模型后再试';
+    return cleanedRaw.length > 0 ? cleanedRaw : '当前模型暂不可用，请切换其他模型后再试';
   }
   if (upperCode === 'RATE_LIMITED' || upperCode === 'TOO_MANY_REQUESTS') {
-    return '操作太频繁了，请稍后再试';
+    return cleanedRaw.length > 0 ? cleanedRaw : '操作太频繁了，请稍后再试';
   }
   if (upperCode === 'FORBIDDEN' || upperCode === 'PERMISSION_DENIED' || upperCode === 'ACCESS_DENIED') {
-    return '当前账号暂无权限执行此操作';
+    return cleanedRaw.length > 0 ? cleanedRaw : '当前账号暂无权限执行此操作';
   }
   if (upperCode === 'NOT_FOUND') {
-    return '未找到对应内容，请刷新后再试';
+    return cleanedRaw.length > 0 ? cleanedRaw : '未找到对应内容，请刷新后再试';
   }
   if (upperCode === 'CONFLICT' || upperCode === 'VERSION_CONFLICT') {
-    return '内容刚刚有更新，请刷新后再试';
+    return cleanedRaw.length > 0 ? cleanedRaw : '内容刚刚有更新，请刷新后再试';
   }
   if (
     upperCode === 'NETWORK_ERROR' ||
@@ -805,50 +965,61 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
   if (lowerRaw.indexOf('turnstile') >= 0 || lowerRaw.indexOf('captcha') >= 0) {
     return '请在网页端完成安全验证后重试';
   }
-  if (lowerRaw.indexOf('timed out') >= 0 || lowerRaw.indexOf('timeout') >= 0) {
-    return '请求超时了，请稍后再试';
-  }
-  if (
-    lowerRaw.indexOf('couldn\'t resolve') >= 0 ||
-    lowerRaw.indexOf('couldn\'t connect') >= 0 ||
-    lowerRaw.indexOf('failed to connect') >= 0 ||
-    lowerRaw.indexOf('network') >= 0 ||
-    lowerRaw.indexOf('dns') >= 0 ||
-    lowerRaw.indexOf('socket') >= 0 ||
-    lowerRaw.indexOf('offline') >= 0 ||
-    lowerRaw.indexOf('unreachable') >= 0 ||
-    lowerRaw.indexOf('connection reset') >= 0 ||
-    lowerRaw.indexOf('connection refused') >= 0 ||
-    lowerRaw.indexOf('ssl') >= 0 ||
-    lowerRaw.indexOf('tls') >= 0
-  ) {
-    return '无法连接到服务，请检查网络后重试';
-  }
-  if (
-    lowerRaw.indexOf('invalid credentials') >= 0 ||
-    lowerRaw.indexOf('wrong password') >= 0 ||
-    lowerRaw.indexOf('invalid password') >= 0
-  ) {
-    return '账号或密码有误，请核对后再试';
-  }
-  if (lowerRaw.indexOf('credit') >= 0 || lowerRaw.indexOf('balance') >= 0 || lowerRaw.indexOf('quota') >= 0) {
-    return '当前可用额度不足，请补充后再试';
-  }
-  if (lowerRaw.indexOf('rate limit') >= 0 || lowerRaw.indexOf('too many') >= 0) {
-    return '操作太频繁了，请稍后再试';
-  }
-  if (lowerRaw.indexOf('maintenance') >= 0) {
-    return '服务正在维护中，请稍后再试';
+  if (cleanedRaw.length === 0) {
+    if (lowerRaw.indexOf('timed out') >= 0 || lowerRaw.indexOf('timeout') >= 0) {
+      return '请求超时了，请稍后再试';
+    }
+    if (
+      lowerRaw.indexOf('couldn\'t resolve') >= 0 ||
+      lowerRaw.indexOf('couldn\'t connect') >= 0 ||
+      lowerRaw.indexOf('failed to connect') >= 0 ||
+      lowerRaw.indexOf('network') >= 0 ||
+      lowerRaw.indexOf('dns') >= 0 ||
+      lowerRaw.indexOf('socket') >= 0 ||
+      lowerRaw.indexOf('offline') >= 0 ||
+      lowerRaw.indexOf('unreachable') >= 0 ||
+      lowerRaw.indexOf('connection reset') >= 0 ||
+      lowerRaw.indexOf('connection refused') >= 0 ||
+      lowerRaw.indexOf('ssl') >= 0 ||
+      lowerRaw.indexOf('tls') >= 0
+    ) {
+      return '无法连接到服务，请检查网络后重试';
+    }
+    if (
+      lowerRaw.indexOf('invalid credentials') >= 0 ||
+      lowerRaw.indexOf('wrong password') >= 0 ||
+      lowerRaw.indexOf('invalid password') >= 0
+    ) {
+      return '账号或密码有误，请核对后再试';
+    }
+    if (lowerRaw.indexOf('credit') >= 0 || lowerRaw.indexOf('balance') >= 0 || lowerRaw.indexOf('quota') >= 0) {
+      return '当前可用额度不足，请补充后再试';
+    }
+    if (lowerRaw.indexOf('rate limit') >= 0 || lowerRaw.indexOf('too many') >= 0) {
+      return '操作太频繁了，请稍后再试';
+    }
+    if (lowerRaw.indexOf('maintenance') >= 0) {
+      return '服务正在维护中，请稍后再试';
+    }
   }
 
   if (statusCode >= 500) {
     return '服务暂时繁忙，请稍后再试';
   }
+  if (statusCode === 401) {
+    if (
+      cleanedRaw.length > 0 &&
+      (raw.indexOf('密码') >= 0 || raw.indexOf('账号') >= 0 || raw.indexOf('邮箱') >= 0 || raw.indexOf('验证码') >= 0)
+    ) {
+      return cleanedRaw;
+    }
+    return '登录状态已失效，请重新登录';
+  }
+  if (cleanedRaw.length > 0) {
+    return cleanedRaw;
+  }
   if (statusCode === 429) {
     return '操作太频繁了，请稍后再试';
-  }
-  if (statusCode === 401) {
-    return '登录状态已失效，请重新登录';
   }
   if (statusCode === 402) {
     return '当前可用额度不足，请补充后再试';
@@ -865,26 +1036,23 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
   if (statusCode === 409) {
     return '内容刚刚有更新，请刷新后再试';
   }
+  if (statusCode === 413) {
+    return '上传的文件过大，请压缩后重试';
+  }
   if (statusCode === 400 || statusCode === 422) {
-    if (isCleanUserChinese(raw)) {
-      return raw;
-    }
-    return '账号或提交信息有误，请检查后重试';
+    return cleanedFallback.length > 0 ? cleanedFallback : '账号或提交信息有误，请检查后重试';
   }
   if (statusCode >= 400 && statusCode < 500) {
-    if (isCleanUserChinese(raw)) {
-      return raw;
-    }
-    return '请求未能完成，请检查后重试';
+    return cleanedFallback.length > 0 ? cleanedFallback : '请求未能完成，请检查后重试';
   }
   if (statusCode === 0) {
-    if (isCleanUserChinese(raw)) {
-      return raw;
+    if (cleanedFallback.length > 0) {
+      return cleanedFallback;
     }
     return upperCode.length > 0 ? '操作未完成，请稍后再试。' : '无法连接到服务，请检查网络后重试';
   }
-  if (isCleanUserChinese(raw)) {
-    return raw;
+  if (cleanedFallback.length > 0) {
+    return cleanedFallback;
   }
   return '暂时遇到一点问题，请稍后重试';
 }

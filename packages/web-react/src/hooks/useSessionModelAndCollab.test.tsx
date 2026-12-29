@@ -1816,7 +1816,7 @@ test('focus takes a newer cross-device choice, but not over an unsaved local cli
   f.unmount()
 })
 
-test('OCV5-1656: draft first-send swarm fallback persists solo and prevents repeat toasts on follow-up turns', async () => {
+test('OCV5-1656 / OCV5-1729: draft first-send swarm fallback only downgrades that turn and never overwrites global default or session mode', async () => {
   localStorage.clear()
   const DRAFT = '11111111-1111-4111-8111-111111111656'
   vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue({
@@ -1839,6 +1839,7 @@ test('OCV5-1656: draft first-send swarm fallback persists solo and prevents repe
   const agent = { id: 'main', name: '全能助手', description: '' }
   const models: PublicModel[] = [
     { id: 'gpt-6.3-astra-400k', display_name: 'GPT-6.3-Astra 400K', engine: 'codex' },
+    { id: 'antigravity-gemini-4-neon', display_name: 'Gemini 4 Neon', engine: 'antigravity' },
   ]
   const noop = () => {}
   const sockRef = {
@@ -1852,12 +1853,12 @@ test('OCV5-1656: draft first-send swarm fallback persists solo and prevents repe
     } as unknown as UseChatSocket,
   }
 
-  const f = renderHook(() => {
+  const f = renderHook(({ modelId }: { modelId: string }) => {
     const [activeId, setActiveId] = useState<string | undefined>(undefined)
     const [sessions, setSessions] = useState<Session[]>([])
     const collab = useSessionModelAndCollab({
       activeId,
-      modelId: 'gpt-6.3-astra-400k',
+      modelId,
       auth,
       agent,
       demo: false,
@@ -1883,7 +1884,8 @@ test('OCV5-1656: draft first-send swarm fallback persists solo and prevents repe
       auth,
       authRef,
       boardOpen: false,
-      collabAsDefault: collab.collabAsDefault,
+      // Even if "also set as default" was toggled on draft, a temporary fallback MUST NOT send asDefault:true
+      collabAsDefault: true,
       collabEpochRef: collab.collabEpochRef,
       collabUi: collab.collabUi,
       promoteDraftCollab: collab.promoteDraftCollab,
@@ -1892,7 +1894,7 @@ test('OCV5-1656: draft first-send swarm fallback persists solo and prevents repe
       draftProjectId: null,
       draftProjectRef: { current: null },
       draftSessionId: DRAFT,
-      modelId: 'gpt-6.3-astra-400k',
+      modelId,
       models,
       newSessionInProject: noop,
       preferenceEffort: undefined,
@@ -1923,7 +1925,7 @@ test('OCV5-1656: draft first-send swarm fallback persists solo and prevents repe
       user: { id: 'u3', displayName: 'U', roles: ['user'] },
     })
     return { activeId, collab, composer }
-  })
+  }, { initialProps: { modelId: 'gpt-6.3-astra-400k' } })
 
   await waitFor(() => expect(f.result.current.collab.collabMode).toBe('swarm'))
   await act(async () => {
@@ -1931,27 +1933,26 @@ test('OCV5-1656: draft first-send swarm fallback persists solo and prevents repe
   })
   expect(toast).toHaveBeenCalledTimes(1)
   expect(toast).toHaveBeenCalledWith('当前模型暂不支持蜂群模式，本次已按单人模式发送', 'info')
-  await waitFor(() => expect(putCollab).toHaveBeenCalled())
-  expect(putCollab).toHaveBeenLastCalledWith(
-    auth,
-    expect.objectContaining({ sessionId: DRAFT, mode: 'solo', advisorModel: null }),
-  )
-  expect(putCollab.mock.calls[0]?.[1]?.asDefault).toBeUndefined()
-  await waitFor(() => expect(f.result.current.collab.collabMode).toBe('solo'))
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ collabMode: 'solo' }))
+  expect(send.mock.calls[0]?.[0]?.swarmMode).toBeUndefined()
+  // Never persists solo or overwrites global default on temporary fallback
+  expect(putCollab).not.toHaveBeenCalled()
+  expect(f.result.current.collab.collabMode).toBe('swarm')
 
-  // Follow-up turn in the same session stays solo with zero fallback toast
+  // Switching back to Antigravity restores swarm mode automatically without user re-enabling it
   toast.mockClear()
-  putCollab.mockClear()
+  send.mockClear()
+  f.rerender({ modelId: 'antigravity-gemini-4-neon' })
   await act(async () => {
-    expect(await f.result.current.composer.send('第二轮追问')).toBe(true)
+    expect(await f.result.current.composer.send('切回 Antigravity 继续')).toBe(true)
   })
   expect(toast).not.toHaveBeenCalled()
-  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ collabMode: 'solo' }))
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ collabMode: 'swarm', swarmMode: true }))
   f.unmount()
   localStorage.clear()
 })
 
-test('OCV5-1656: existing non-Antigravity session with residual swarm converges to solo on send', async () => {
+test('OCV5-1656 / OCV5-1729: existing swarm session temporarily sending on non-Antigravity model downgrades only that turn and restores swarm when switching back', async () => {
   localStorage.clear()
   const SID = 'web-legacy-gpt-swarm'
   vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue({
@@ -1973,6 +1974,7 @@ test('OCV5-1656: existing non-Antigravity session with residual swarm converges 
   const agent = { id: 'main', name: '全能助手', description: '' }
   const models: PublicModel[] = [
     { id: 'gpt-6.3-astra-400k', display_name: 'GPT-6.3-Astra 400K', engine: 'codex' },
+    { id: 'antigravity-gemini-4-neon', display_name: 'Gemini 4 Neon', engine: 'antigravity' },
   ]
   const noop = () => {}
   const sockRef = {
@@ -1986,13 +1988,13 @@ test('OCV5-1656: existing non-Antigravity session with residual swarm converges 
     } as unknown as UseChatSocket,
   }
 
-  const f = renderHook(() => {
+  const f = renderHook(({ modelId }: { modelId: string }) => {
     const [sessions, setSessions] = useState<Session[]>([
-      { id: SID, title: '旧会话', ownerUserId: 'u3', updatedAt: '', messageCount: 1, modelId: 'gpt-6.3-astra-400k' },
+      { id: SID, title: '旧会话', ownerUserId: 'u3', updatedAt: '', messageCount: 1, modelId },
     ])
     const collab = useSessionModelAndCollab({
       activeId: SID,
-      modelId: 'gpt-6.3-astra-400k',
+      modelId,
       auth,
       agent,
       demo: false,
@@ -2027,7 +2029,7 @@ test('OCV5-1656: existing non-Antigravity session with residual swarm converges 
       draftProjectId: null,
       draftProjectRef: { current: null },
       draftSessionId: SID,
-      modelId: 'gpt-6.3-astra-400k',
+      modelId,
       models,
       newSessionInProject: noop,
       preferenceEffort: undefined,
@@ -2058,26 +2060,26 @@ test('OCV5-1656: existing non-Antigravity session with residual swarm converges 
       user: { id: 'u3', displayName: 'U', roles: ['user'] },
     })
     return { collab, composer }
-  })
+  }, { initialProps: { modelId: 'gpt-6.3-astra-400k' } })
 
   await waitFor(() => expect(f.result.current.collab.collabMode).toBe('swarm'))
   await act(async () => {
     expect(await f.result.current.composer.send('继续查一下')).toBe(true)
   })
   expect(toast).toHaveBeenCalledWith('当前模型暂不支持蜂群模式，本次已按单人模式发送', 'info')
-  await waitFor(() => expect(putCollab).toHaveBeenCalled())
-  expect(putCollab).toHaveBeenCalledWith(
-    auth,
-    expect.objectContaining({ sessionId: SID, mode: 'solo', advisorModel: null }),
-  )
-  expect(putCollab.mock.calls[0]?.[1]?.asDefault).toBeUndefined()
-  await waitFor(() => expect(f.result.current.collab.collabMode).toBe('solo'))
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ collabMode: 'solo' }))
+  expect(putCollab).not.toHaveBeenCalled()
+  expect(f.result.current.collab.collabMode).toBe('swarm')
 
+  // Switching back to Antigravity keeps saved swarm mode intact
   toast.mockClear()
+  send.mockClear()
+  f.rerender({ modelId: 'antigravity-gemini-4-neon' })
   await act(async () => {
-    expect(await f.result.current.composer.send('再问一条')).toBe(true)
+    expect(await f.result.current.composer.send('恢复蜂群继续')).toBe(true)
   })
   expect(toast).not.toHaveBeenCalled()
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ collabMode: 'swarm', swarmMode: true }))
   f.unmount()
   localStorage.clear()
 })

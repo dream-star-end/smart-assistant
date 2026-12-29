@@ -17,7 +17,7 @@ import {
   OPENAI_LEGACY_POOL_SERVICE,
   OPENAI_PLATFORM_POOL_SERVICE,
 } from '../openai/openAiPlatformKey.js'
-import { classifyHttpOutcome } from '../account-pool/policy/outcome.js'
+import { classifyHttpOutcome, type PoolOutcome } from '../account-pool/policy/outcome.js'
 import { AUDIO_POOL, withGoogleAudio, type AudioPool } from './orchestrator/googleAudio.js'
 import { withOfficialSound } from './orchestrator/officialSound.js'
 import { generateSfx, makePersonalRunner } from './orchestrator/creativeRunner.js'
@@ -26,6 +26,7 @@ import { generateSfx, makePersonalRunner } from './orchestrator/creativeRunner.j
 // failing master boot.
 
 import { mkdir, readFile } from 'node:fs/promises'
+import { createLimitRegistry } from '@openclaude/kernel'
 import type { Pool } from 'pg'
 
 import Docker from 'dockerode'
@@ -55,7 +56,30 @@ import { StudioWorkflowStore } from './workflow/store.js'
 
 export type StudioAudioRoute = 'music' | 'gemini' | 'openai'
 
+export const GEMINI_TTS_POOL_SERVICE = 'studio-gemini-tts'
+export const OPENAI_TTS_POOL_SERVICE = 'studio-openai-tts'
+
+const SHARED_EMBEDDING_POOL_SERVICES = new Set<string>([
+  GEMINI_PLATFORM_POOL_SERVICE,
+  OPENAI_PLATFORM_POOL_SERVICE,
+])
 const ENV_KEY_MEMBER_PREFIX = 'env:'
+const studioAudioPoolLimits = createLimitRegistry()
+studioAudioPoolLimits.registerMany([
+  {
+    id: 'commercial.studio.local_tts_tracked_keys',
+    value: 256,
+    domain: 'commercial.studio',
+    tier: 'L2_budget',
+    owner: 'media-studio',
+    unit: 'entries',
+    onHit: 'backpressure',
+    rationale: 'Bound in-memory set tracking shared embedding pool members borrowed by TTS',
+  },
+])
+const MAX_LOCAL_TTS_TRACKED_KEYS = studioAudioPoolLimits.resolve(
+  'commercial.studio.local_tts_tracked_keys',
+)
 
 function cleanEnvApiKey(value: string | null | undefined): string {
   const key = (value ?? '').trim()
@@ -70,15 +94,35 @@ export interface StudioAudioPoolDeps {
   selectKey?: typeof selectApiKey
   reportOutcome?: typeof reportApiKeyOutcome
   env?: NodeJS.ProcessEnv
+  now?: () => number
+}
+
+function localTtsCooldownMs(outcome: PoolOutcome): number {
+  switch (outcome.kind) {
+    case 'auth_invalid':
+    case 'quota_exhausted':
+      return 120_000
+    case 'rate_limited':
+      return Math.max(30_000, Math.min(300_000, outcome.retryAfterMs ?? 60_000))
+    case 'upstream_error':
+      return outcome.detail === 'http_403' ? 120_000 : 30_000
+    case 'network':
+      return 30_000
+    default:
+      return 0
+  }
 }
 
 /**
- * Audio API-key resolver with strict pool-authority isolation:
- *   - `gemini`: `platform-gemini` → `gemini` → `GEMINI_API_KEY` env fallback
- *   - `openai`: `platform-openai` → `openai` → `OPENAI_API_KEY` env fallback
+ * Audio API-key resolver with strict pool-authority & TTS health isolation:
+ *   - `gemini`: `studio-gemini-tts` → `platform-gemini` → `gemini` → `GEMINI_API_KEY` env fallback
+ *   - `openai`: `studio-openai-tts` → `platform-openai` → `openai` → `OPENAI_API_KEY` env fallback
  *   - `music`: `google-audio`
  * Once a higher-priority pool has any member row (active, cooling, or disabled),
  * it owns the decision and never falls through to a lower-priority pool or env key.
+ * When TTS borrows a key from a shared embedding pool (`platform-gemini` / `platform-openai`),
+ * TTS errors are tracked in a local TTS cooldown map and NEVER penalize the shared pool's
+ * health_score/cooldown so TTS failures cannot cascade-kill platform semantic search.
  */
 export function createStudioAudioPool(deps: StudioAudioPoolDeps = {}): AudioPool {
   const hasActive = deps.hasActive ?? apiKeyPoolHasActive
@@ -87,12 +131,15 @@ export function createStudioAudioPool(deps: StudioAudioPoolDeps = {}): AudioPool
   const selectKey = deps.selectKey ?? selectApiKey
   const reportOutcome = deps.reportOutcome ?? reportApiKeyOutcome
   const readOpenAiEnv = openAiFallbackReader(deps.env)
+  const now = deps.now ?? Date.now
+  const borrowedSharedMembers = new Set<string>()
+  const ttsLocalCooldownUntil = new Map<string, number>()
 
   const servicesFor = (route: StudioAudioRoute = 'music'): readonly string[] =>
     route === 'gemini'
-      ? [GEMINI_PLATFORM_POOL_SERVICE, GEMINI_LEGACY_POOL_SERVICE]
+      ? [GEMINI_TTS_POOL_SERVICE, GEMINI_PLATFORM_POOL_SERVICE, GEMINI_LEGACY_POOL_SERVICE]
       : route === 'openai'
-        ? [OPENAI_PLATFORM_POOL_SERVICE, OPENAI_LEGACY_POOL_SERVICE]
+        ? [OPENAI_TTS_POOL_SERVICE, OPENAI_PLATFORM_POOL_SERVICE, OPENAI_LEGACY_POOL_SERVICE]
         : [AUDIO_POOL]
 
   const envFallbackFor = (route: StudioAudioRoute = 'music'): string =>
@@ -101,6 +148,34 @@ export function createStudioAudioPool(deps: StudioAudioPoolDeps = {}): AudioPool
       : route === 'openai'
         ? cleanEnvApiKey(readOpenAiEnv())
         : ''
+
+  const trackBorrowedShared = (memberId: string): void => {
+    if (borrowedSharedMembers.size >= MAX_LOCAL_TTS_TRACKED_KEYS && !borrowedSharedMembers.has(memberId)) {
+      const oldest = borrowedSharedMembers.values().next().value
+      if (oldest !== undefined) borrowedSharedMembers.delete(oldest)
+    }
+    borrowedSharedMembers.add(memberId)
+  }
+
+  const isLocallyCooled = (memberId: string): boolean => {
+    const until = ttsLocalCooldownUntil.get(memberId)
+    if (until === undefined) return false
+    if (until <= now()) {
+      ttsLocalCooldownUntil.delete(memberId)
+      return false
+    }
+    return true
+  }
+
+  const activeLocallyCooledIds = (): Set<string> => {
+    const t = now()
+    const cooled = new Set<string>()
+    for (const [id, until] of ttsLocalCooldownUntil) {
+      if (until <= t) ttsLocalCooldownUntil.delete(id)
+      else cooled.add(id)
+    }
+    return cooled
+  }
 
   return {
     state: (route: StudioAudioRoute = 'music') => {
@@ -113,6 +188,19 @@ export function createStudioAudioPool(deps: StudioAudioPoolDeps = {}): AudioPool
     select: async (uid, route: StudioAudioRoute = 'music') => {
       for (const svc of servicesFor(route)) {
         if (!hasMembers(svc) && !shouldQuery(svc)) continue
+        if (SHARED_EMBEDDING_POOL_SERVICES.has(svc)) {
+          const excluded = activeLocallyCooledIds()
+          const picked = await selectKey(svc, `studio:${uid}`, undefined, {
+            userId: uid,
+            ...(excluded.size > 0 ? { excludeMemberIds: excluded } : {}),
+          }).catch(() => null)
+          if (picked?.apiKey) {
+            trackBorrowedShared(picked.memberId)
+            if (!isLocallyCooled(picked.memberId)) return picked
+          }
+          if (hasMembers(svc)) return null
+          continue
+        }
         const picked = await selectKey(svc, `studio:${uid}`, undefined, { userId: uid }).catch(
           () => null,
         )
@@ -125,14 +213,31 @@ export function createStudioAudioPool(deps: StudioAudioPoolDeps = {}): AudioPool
     },
     report: async (id, result) => {
       if (id.startsWith(ENV_KEY_MEMBER_PREFIX)) return
-      await reportOutcome(
-        id,
+      const outcome: PoolOutcome =
         result === 'network'
           ? { kind: 'network' }
           : result === 'format'
             ? { kind: 'upstream_error', detail: 'audio_format' }
-            : classifyHttpOutcome(result.status, result.headers, new Date()),
-      )
+            : classifyHttpOutcome(result.status, result.headers, new Date(now()))
+      if (borrowedSharedMembers.has(id)) {
+        if (outcome.kind === 'success') {
+          ttsLocalCooldownUntil.delete(id)
+          return
+        }
+        if (outcome.kind === 'client_error') {
+          // Ordinary 4xx (e.g. HTTP 400 invalid request) is not a broken key; do not cool down.
+          return
+        }
+        const cooldownMs = localTtsCooldownMs(outcome)
+        if (cooldownMs <= 0) return
+        if (ttsLocalCooldownUntil.size >= MAX_LOCAL_TTS_TRACKED_KEYS && !ttsLocalCooldownUntil.has(id)) {
+          const oldest = ttsLocalCooldownUntil.keys().next().value
+          if (oldest !== undefined) ttsLocalCooldownUntil.delete(oldest)
+        }
+        ttsLocalCooldownUntil.set(id, now() + cooldownMs)
+        return
+      }
+      await reportOutcome(id, outcome)
     },
   }
 }

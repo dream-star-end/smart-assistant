@@ -6,7 +6,7 @@ After=docker.service
 Type=oneshot
 User=root
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ExecStart=/usr/bin/env bash /opt/openclaude/openclaude-v5-selfhost/scripts/v5-host-disk-gc.sh --apply
+ExecStart=/usr/bin/env bash /opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-host-disk-gc.sh --apply
 SuccessExitStatus=75
 Nice=15
 IOSchedulingClass=idle

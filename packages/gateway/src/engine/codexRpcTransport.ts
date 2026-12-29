@@ -26,6 +26,7 @@ import {
   supportsLocalUltra,
 } from './nativeAdmission.js'
 import { managedProcessFor } from './codexManagedTurn.js'
+import { settleDanglingCodexToolUses } from './codexAppServerNotifications.js'
 import { isUltraTurn } from './engineAdapter.js'
 import { buildAdvisorReadOnlyArgs, readAdvisorReadOnlyConfig } from './codexAdvisorReadOnly.js'
 import {
@@ -137,6 +138,7 @@ export interface CodexRpcTransportHost {
   outputDrainPromise: CodexAppServerRunner['outputDrainPromise']
   resolveOutputDrain: CodexAppServerRunner['resolveOutputDrain']
   emittedToolUseIds: CodexAppServerRunner['emittedToolUseIds']
+  emittedToolResultIds: CodexAppServerRunner['emittedToolResultIds']
   activeTurnTotal: CodexAppServerRunner['activeTurnTotal']
   currentTurnUsage: CodexAppServerRunner['currentTurnUsage']
   nativeContext: CodexAppServerRunner['nativeContext']
@@ -167,6 +169,7 @@ export interface CodexRpcTransportHost {
   relayDeniedTracker: CodexAppServerRunner['relayDeniedTracker']
 
   emit: CodexAppServerRunner['emit']
+  emitToolResult: CodexAppServerRunner['emitToolResult']
   shutdown: CodexAppServerRunner['shutdown']
   clearSessionId: CodexAppServerRunner['clearSessionId']
   resetInitializedState: CodexAppServerRunner['resetInitializedState']
@@ -589,7 +592,10 @@ export async function shutdown(
     this.spawnedNativeMultiAgent = null
     this.spawnedAuthFingerprint = null
     this.stdoutBuf = ''
-    this.emittedToolUseIds.clear()
+    this.nativeDelegation?.finish(this as unknown as import('./codexAppServerNotifications.js').CodexNotificationHost)
+    settleDanglingCodexToolUses(this)
+    this.emittedToolUseIds?.clear()
+    this.emittedToolResultIds?.clear()
     if (!preserveNativeUsage) {
       this.activeTurnTotal = null
       this.currentTurnUsage = null

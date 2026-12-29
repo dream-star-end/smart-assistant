@@ -30,7 +30,13 @@ import {
   WebSessionCookies
 } from '../model/Models';
 import { ParsedAssistant, parseAssistantMarkdown } from '../model/MarkdownParser';
-import { humanizeError } from '../utils/HumanCopy';
+import {
+  computerReasonHint,
+  hasExactTwoKeyJsonShape,
+  humanizeError,
+  isComputerTool,
+  isValidComputerSummary
+} from '../utils/HumanCopy';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'ClarvyApiClient';
@@ -165,6 +171,7 @@ interface AskQuestionJson {
 
 interface PermissionInputJson {
   questions?: AskQuestionJson[];
+  computerReason?: string;
   command?: string;
   path?: string;
   file_path?: string;
@@ -705,10 +712,10 @@ function isTerminalRefreshError(code: string | undefined): boolean {
     code === 'ACCOUNT_DISABLED' || code === 'VALIDATION';
 }
 
-function parseErrorBody(statusCode: number, body: string, fallbackMsg: string): ErrorDetailJson {
+function parseErrorBody(statusCode: number, body: string, _fallbackMsg: string = ''): ErrorDetailJson {
   const out: ErrorDetailJson = {
     code: statusCode > 0 ? 'HTTP_' + statusCode.toString() : 'NETWORK_ERROR',
-    message: fallbackMsg
+    message: ''
   };
   const trimmed: string = body.trim();
   if (trimmed.length === 0 || !trimmed.startsWith('{')) {
@@ -942,9 +949,32 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
       const perm: PermissionRequestItem = new PermissionRequestItem();
       perm.requestId = strVal(raw.requestId).length > 0 ? strVal(raw.requestId) : id;
       perm.toolName = strVal(raw.toolName);
-      perm.inputPreview = strVal(raw.inputPreview);
+      if (isComputerTool(perm.toolName)) {
+        const rawReason: string = (raw.inputJson !== undefined && typeof raw.inputJson.computerReason === 'string')
+          ? raw.inputJson.computerReason
+          : '';
+        const rawSummary: string = (raw.inputJson !== undefined && typeof raw.inputJson.summary === 'string')
+          ? raw.inputJson.summary
+          : '';
+        const reason: string = rawReason.trim();
+        const summary: string = rawSummary.trim();
+        const serialized: string = raw.inputJson !== undefined ? JSON.stringify(raw.inputJson) : '';
+        const valid: boolean =
+          raw.inputJson !== undefined &&
+          typeof raw.inputJson.computerReason === 'string' &&
+          typeof raw.inputJson.summary === 'string' &&
+          hasExactTwoKeyJsonShape(serialized, rawReason, rawSummary) &&
+          computerReasonHint(reason).length > 0 &&
+          isValidComputerSummary(summary);
+        perm.computerReason = reason;
+        perm.inputPreview = valid ? summary : '';
+        perm.approvalInvalid = !valid;
+      } else {
+        perm.inputPreview = strVal(raw.inputPreview);
+      }
       perm.behavior = strVal(raw.behavior);
       perm.settled = perm.behavior.length > 0;
+      perm.serverSettled = perm.settled;
       perm.isAskUserQuestion = perm.toolName === 'AskUserQuestion';
       if (raw.inputJson !== undefined && raw.inputJson.questions !== undefined && Array.isArray(raw.inputJson.questions)) {
         for (let q: number = 0; q < raw.inputJson.questions.length; q++) {
@@ -1166,7 +1196,7 @@ export class ClarvyApiClient {
         res.ok = true;
         res.data = resp.result as ArrayBuffer;
       } else {
-        res.errorMessage = humanizeError(resp.responseCode, '', '下载文件失败');
+        res.errorMessage = humanizeError(resp.responseCode, '', '', '下载文件失败');
       }
     } catch (err) {
       const e: BusinessError = err as BusinessError;
@@ -1230,9 +1260,9 @@ export class ClarvyApiClient {
     } else {
       const errInfo: ErrorDetailJson = parseErrorBody(resp.statusCode, resp.body, defaultMsg);
       const rawCode: string = errInfo.code !== undefined ? errInfo.code : 'HTTP_ERROR';
-      const rawMsg: string = errInfo.message !== undefined ? errInfo.message : defaultMsg;
+      const rawMsg: string = errInfo.message !== undefined ? errInfo.message : '';
       res.errorCode = rawCode;
-      res.errorMessage = humanizeError(resp.statusCode, rawCode, rawMsg);
+      res.errorMessage = humanizeError(resp.statusCode, rawCode, rawMsg, defaultMsg);
     }
     return res;
   }
@@ -1526,8 +1556,8 @@ export class ClarvyApiClient {
       await this.store.clearAuth();
       if (this.authExpiredHandler !== null) {
         const rawCode: string = errInfo.code !== undefined ? errInfo.code : 'UNAUTHORIZED';
-        const rawMsg: string = errInfo.message !== undefined ? errInfo.message : '登录状态已过期，请重新登录';
-        this.authExpiredHandler(humanizeError(raw.statusCode, rawCode, rawMsg));
+        const rawMsg: string = errInfo.message !== undefined ? errInfo.message : '';
+        this.authExpiredHandler(humanizeError(raw.statusCode, rawCode, rawMsg, '登录状态已过期，请重新登录'));
       }
     }
     return false;
@@ -1737,8 +1767,9 @@ export class ClarvyApiClient {
 
           const existingPerm: PermissionRequestItem | undefined = existingPermMap.get(reqId);
           if (existingPerm !== undefined) {
-            if (!isPending && !existingPerm.settled) {
+            if (!isPending) {
               existingPerm.settled = true;
+              existingPerm.serverSettled = true;
               const beh: string = strVal(pp.behavior);
               if (beh.length > 0) {
                 existingPerm.behavior = beh;
@@ -1747,6 +1778,10 @@ export class ClarvyApiClient {
               if (rsn.length > 0) {
                 existingPerm.settledReason = rsn;
               }
+            } else if (existingPerm.settled && !existingPerm.serverSettled) {
+              existingPerm.settled = false;
+              existingPerm.behavior = '';
+              existingPerm.settledReason = '';
             }
             continue;
           }
@@ -1789,7 +1824,30 @@ export class ClarvyApiClient {
           perm.requestId = reqId;
           perm.peerId = sessionId;
           perm.toolName = strVal(pp.toolName);
-          perm.inputPreview = previewText;
+          perm.expiresAt = expiresMs;
+          if (isComputerTool(perm.toolName)) {
+            const rawReason: string = (inputObj !== null && typeof inputObj.computerReason === 'string')
+              ? inputObj.computerReason
+              : '';
+            const rawSummary: string = (inputObj !== null && typeof inputObj.summary === 'string')
+              ? inputObj.summary
+              : '';
+            const reason: string = rawReason.trim();
+            const summary: string = rawSummary.trim();
+            const serialized: string = inputObj !== null ? JSON.stringify(inputObj) : '';
+            const valid: boolean =
+              inputObj !== null &&
+              typeof inputObj.computerReason === 'string' &&
+              typeof inputObj.summary === 'string' &&
+              hasExactTwoKeyJsonShape(serialized, rawReason, rawSummary) &&
+              computerReasonHint(reason).length > 0 &&
+              isValidComputerSummary(summary);
+            perm.computerReason = reason;
+            perm.inputPreview = valid ? summary : '';
+            perm.approvalInvalid = !valid;
+          } else {
+            perm.inputPreview = previewText;
+          }
           perm.settled = false;
           perm.behavior = strVal(pp.behavior);
           perm.settledReason = strVal(pp.reason);

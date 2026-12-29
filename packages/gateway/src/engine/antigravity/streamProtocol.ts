@@ -239,6 +239,41 @@ function completeToolStep(
   })
 }
 
+const TERMINAL_TOOL_STEP_STATES = new Set(['DONE', 'ERROR', 'CANCELED', 'CANCELLED', 'SKIPPED'])
+
+export function reconcilePendingAntigravityTools(ctx: TurnContext, emitEvent: boolean): void {
+  if (ctx.pendingToolIds.size === 0) return
+  for (const id of [...ctx.pendingToolIds]) {
+    ctx.pendingToolIds.delete(id)
+    ctx.boundedFileToolStartedAt.delete(id)
+    const tool = ctx.tools.get(id)
+    if (!tool || tool.completed) continue
+    const now = Date.now()
+    tool.output = ''
+    tool.completed = true
+    tool.isError = false
+    tool.durationMs = Math.max(0, now - (ctx.toolStartedAt.get(id) ?? tool.ts))
+    tool.ts = now
+    if (emitEvent) {
+      ctx.params.onEvent({
+        kind: 'block',
+        block: { kind: 'tool_result', toolUseBlockId: id, toolName: tool.toolName, isError: false, output: '', preview: '' },
+      })
+      ctx.params.onEvent({
+        kind: 'tool_result_detected',
+        result: {
+          toolUseId: id,
+          toolName: tool.toolName,
+          preview: '',
+          isError: false,
+          durationMs: tool.durationMs,
+          inputPreview: tool.inputPreview,
+        },
+      })
+    }
+  }
+}
+
 function handleToolStep(ctx: TurnContext, step: Record<string, unknown>, state: string): void {
   ctx.sawOutput = true
   ctx.trailingErrorStep = false
@@ -261,7 +296,7 @@ function handleToolStep(ctx: TurnContext, step: Record<string, unknown>, state: 
   ) {
     ctx.swarmWatcher?.activateTurnSwarm()
   }
-  if (state === 'DONE' || state === 'ERROR') completeToolStep(ctx, id, nativeName, info, state, stepIndex)
+  if (TERMINAL_TOOL_STEP_STATES.has(state)) completeToolStep(ctx, id, nativeName, info, state, stepIndex)
 }
 
 function handleAgentResponseStep(
@@ -750,6 +785,7 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
   ctx.thinkingWatcher?.pollNow()
   ctx.thinkingWatcher?.stop()
   ctx.thinkingWatcher = null
+  reconcilePendingAntigravityTools(ctx, true)
   const isError = ctx.errorDetail !== null
   ctx.deliveredSuccess = !isError && !ctx.interrupted && !ctx.abandoned
   const stopReason = ctx.interrupted ? 'interrupted' : isError ? 'error' : 'end_turn'

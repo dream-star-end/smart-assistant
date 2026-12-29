@@ -729,6 +729,57 @@ describe('SkillStore.viewFile binary & large-file protection (OCV5-997)', () => 
   })
 })
 
+describe('SkillStore Codex native plugins read-only discovery (OCV5-1729)', () => {
+  it('lists and views enabled ~/.codex/plugins skills, picks latest version, skips disabled plugins, and respects precedence', async () => {
+    const { mkdir: mkd, writeFile: wf } = await import('node:fs/promises')
+    const { SkillStore } = await import('../skillStore.js')
+    const codexHome = join(testHome, '.codex-test')
+    const pluginsDir = join(codexHome, 'plugins')
+    const v1Skill = join(pluginsDir, 'cache/openai-curated/demo-pack/1.0.0/skills')
+    const v2Skill = join(pluginsDir, 'cache/openai-curated/demo-pack/1.2.0/skills')
+    const disabledSkill = join(pluginsDir, 'cache/openai-curated/muted-pack/1.0.0/skills')
+    const directSkill = join(pluginsDir, 'local-pack/skills')
+
+    await writeSkillMd(v1Skill, 'codex-helper', fm('codex-helper', 'old v1 desc'))
+    await writeSkillMd(v2Skill, 'codex-helper', fm('codex-helper', 'new v2 desc'))
+    await mkd(join(v2Skill, 'codex-helper', 'references'), { recursive: true })
+    await wf(join(v2Skill, 'codex-helper', 'references', 'note.md'), 'hello codex ref\n', 'utf-8')
+    await writeSkillMd(v2Skill, 'shadowed-skill', fm('shadowed-skill', 'from codex plugin'))
+    await writeSkillMd(disabledSkill, 'disabled-skill', fm('disabled-skill', 'should be skipped'))
+    await writeSkillMd(directSkill, 'direct-plugin-skill', fm('direct-plugin-skill', 'direct layout'))
+    await wf(
+      join(codexHome, 'config.toml'),
+      '[plugins."muted-pack@openai-curated"] # disabled locally\nenabled = false\n\n[plugins."demo-pack@openai-curated"] # active\nenabled = true\n',
+      'utf-8',
+    )
+
+    const shared = paths.sharedSkillsDir
+    await writeSkillMd(shared, 'shadowed-skill', fm('shadowed-skill', 'from shared layer'))
+
+    const store = new SkillStore('main', { sharedDir: shared, codexPluginsDir: pluginsDir })
+    const list = await store.list({ includePlatform: false })
+    const byName = new Map(list.map((s) => [s.name, s]))
+
+    assert.equal(byName.get('codex-helper')?.description, 'new v2 desc')
+    assert.equal(byName.get('codex-helper')?.layer, 'codex-plugin')
+    assert.equal(byName.get('codex-helper')?.writable, false)
+    assert.equal(byName.get('direct-plugin-skill')?.layer, 'codex-plugin')
+    assert.equal(byName.has('disabled-skill'), false)
+    // Shared layer shadows same-named codex plugin skill
+    assert.equal(byName.get('shadowed-skill')?.layer, 'shared')
+    assert.equal(byName.get('shadowed-skill')?.description, 'from shared layer')
+
+    const viewed = await store.view('codex-helper', undefined, { includePlatform: false })
+    assert.ok(viewed && typeof viewed !== 'string')
+    assert.equal(viewed.layer, 'codex-plugin')
+    assert.equal(viewed.writable, false)
+
+    const sub = await store.viewFile('codex-helper', 'references/note.md', { includePlatform: false })
+    assert.equal(sub?.content, 'hello codex ref\n')
+    assert.equal(await store.view('disabled-skill', undefined, { includePlatform: false }), null)
+  })
+})
+
 describe('SkillStore — explicit empty agentIds [] disables skill cleanly (P0-1)', () => {
   it('validateSkillAgentScope and normalizeSkillAgentScope preserve explicit [] while rejecting bad entries', () => {
     assert.deepEqual(validateSkillAgentScope([]), { ok: true, agentIds: [] })

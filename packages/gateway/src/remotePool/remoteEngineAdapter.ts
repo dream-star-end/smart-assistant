@@ -42,6 +42,7 @@ import { resolveRemoteDriverCapabilities } from './driverContract.js'
 import {
   DEFAULT_PHANTOM_SIGNALS, ZERO_RAW_USAGE, applyPresentationItemEvent, applyTextDeltaEvent,
   applyToolCallObservedStarted, applyUsageSecurityEvent, clonePartialSnapshotFromState,
+  reconcileUnsubmittedObservedTools,
   completeAdapterToolResult, createAdapterTurnStreamState, formatOrthogonalCapsuleToken,
   markAdapterToolExecuting, parseOrthogonalResumeToken, rawUsageFromCounters,
   resolveAdapterSupportsVision, settleTurnWithReceipt,
@@ -247,8 +248,19 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       return clonePartialSnapshotFromState(state)
     }
 
+    const reconcileTerminalDanglingTools = (): void => {
+      reconcileUnsubmittedObservedTools({
+        state,
+        params: turnParams,
+        nextOrdinal,
+        finalized,
+        includeExecuting: true,
+      })
+    }
+
     const finalizeWith = (value: TurnSummary | null): void => {
       if (finalized) return
+      reconcileTerminalDanglingTools()
       modelProgress.finalize()
       swarmBridge.finalizeOnTurnEnd(userCancelled || interruptReason !== null)
       finalized = true
@@ -485,6 +497,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         )
         if (outcome.kind === 'abandoned') {
           if (this._shuttingDown) {
+            reconcileTerminalDanglingTools()
             if (!finalized) {
               this.emit('exit', { code: 0, signal: 'SIGTERM', crashed: false })
             }
@@ -493,6 +506,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
             return
           }
           if (userCancelled || interruptReason !== null) {
+            reconcileTerminalDanglingTools()
             resolveSubmitted()
             if (!finalized) {
               emitEvent({
@@ -519,6 +533,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           this.lane.fenceError ?? (err instanceof Error ? err : new Error('REMOTE_TURN_FAILED')),
         )
         if (this._shuttingDown) {
+          reconcileTerminalDanglingTools()
           if (!finalized) {
             this.emit('exit', { code: 0, signal: 'SIGTERM', crashed: false })
           }

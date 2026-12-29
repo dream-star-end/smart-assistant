@@ -26,17 +26,34 @@ afterEach(() => {
 })
 
 describe('P0-3B worktree lease, GC, systemd templates, and swap breaker', () => {
-  test('systemd templates for worktree-gc (hourly pressure probe) and disk-gc (daily) exist with expected schedules', () => {
+  test('systemd templates for worktree-gc, disk-gc, pressure-gc, and cold-backup point to immutable -live and allow exit 75', () => {
     const wtSvc = readFileSync(path.join(ROOT, 'deploy/v5-selfhost/openclaude-v5-worktree-gc.service'), 'utf8')
     const wtTimer = readFileSync(path.join(ROOT, 'deploy/v5-selfhost/openclaude-v5-worktree-gc.timer'), 'utf8')
     const diskSvc = readFileSync(path.join(ROOT, 'deploy/v5-selfhost/openclaude-v5-disk-gc.service'), 'utf8')
     const diskTimer = readFileSync(path.join(ROOT, 'deploy/v5-selfhost/openclaude-v5-disk-gc.timer'), 'utf8')
+    const pressureSvc = readFileSync(path.join(ROOT, 'deploy/v5-selfhost/openclaude-v5-pressure-gc.service'), 'utf8')
+    const coldBackupSvc = readFileSync(
+      path.join(ROOT, 'deploy/v5-selfhost/openclaude-commercial-cold-files-backup.service'),
+      'utf8',
+    )
+    const genColdSvc = readFileSync(path.join(ROOT, 'scripts/host/oc-v5-generated-cold.service'), 'utf8')
 
-    assert.match(wtSvc, /gc-merged-worktrees\.sh --apply --scheduled/)
+    assert.match(wtSvc, /openclaude-v5-selfhost-live\/scripts\/gc-merged-worktrees\.sh --apply --scheduled/)
+    assert.doesNotMatch(wtSvc, /openclaude-v5-selfhost\/scripts\//)
+    assert.match(wtSvc, /SuccessExitStatus=75/)
     assert.match(wtTimer, /OnCalendar=\*-\*-\* \*:15:00/)
-    assert.match(diskSvc, /v5-host-disk-gc\.sh --apply/)
+
+    assert.match(diskSvc, /openclaude-v5-selfhost-live\/scripts\/v5-host-disk-gc\.sh --apply/)
+    assert.doesNotMatch(diskSvc, /openclaude-v5-selfhost\/scripts\//)
     assert.match(diskSvc, /SuccessExitStatus=75/)
     assert.match(diskTimer, /OnCalendar=\*-\*-\* 03:45:00/)
+
+    assert.match(pressureSvc, /openclaude-v5-selfhost-live\/scripts\/v5-host-disk-gc\.sh --apply/)
+    assert.doesNotMatch(pressureSvc, /openclaude-v5-selfhost\/scripts\//)
+    assert.match(pressureSvc, /SuccessExitStatus=75/)
+
+    assert.match(coldBackupSvc, /SuccessExitStatus=75/)
+    assert.match(genColdSvc, /SuccessExitStatus=75/)
   })
 
   test('gc-merged-worktrees.sh skips worktrees with active .oc-wt-lease.json and removes expired ones', () => {

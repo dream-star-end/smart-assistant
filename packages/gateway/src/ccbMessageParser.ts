@@ -177,7 +177,7 @@ export class CcbMessageParser {
   /** Streaming tool_use state within this turn */
   private streamingToolUses = new Map<
     string,
-    { name: string; partialJson: string; done: boolean }
+    { name: string; partialJson: string; inputStreamDone: boolean; parentToolUseId?: string }
   >()
   /** content_block index → tool_use id (for routing input_json_delta) */
   private indexToToolId = new Map<number, string>()
@@ -231,6 +231,8 @@ export class CcbMessageParser {
       const streamed = this.streamingToolUses.get(toolUseId)
       const pending = this.pendingToolUses.get(toolUseId)
       const transient = this.transientToolSnapshots.get(toolUseId)
+      // Subagent streaming tool_use belongs to its owning Agent card, never top-level persistence.
+      if (streamed?.parentToolUseId && !pending && !transient) continue
       const toolName =
         pending?.toolName
         ?? transient?.toolName
@@ -239,8 +241,6 @@ export class CcbMessageParser {
         ?? 'unknown'
       const partialInputJson = streamed?.partialJson
       const meta = this.toolUseMeta.get(toolUseId)
-      const streamedDone = streamed?.done === true
-      if (streamedDone && !pending && !transient) continue
       snapshots.push(_snapshotToolEntry({
         toolUseId,
         blockId: toolUseId,
@@ -544,9 +544,104 @@ export class CcbMessageParser {
     }
   }
 
+  /**
+   * Reconcile any remaining unmatched top-level tool_use entries at terminal
+   * turn boundaries (`_handleResult` / `finish`) so dangling tools emit a
+   * neutral `tool_result`, persist as `completed: true`, and zero
+   * `pendingToolCalls`.
+   */
+  private reconcileDanglingTools(): void {
+    const completedIds = new Set(this.completedTools.map((tool) => tool.toolUseId))
+    const pendingIds = new Set([
+      ...this.streamingToolUses.keys(),
+      ...this.pendingToolUses.keys(),
+      ...this.transientToolSnapshots.keys(),
+    ])
+    for (const toolUseId of pendingIds) {
+      if (completedIds.has(toolUseId) || this.emittedToolResultIds.has(toolUseId)) {
+        this.streamingToolUses.delete(toolUseId)
+        this.pendingToolUses.delete(toolUseId)
+        this.transientToolSnapshots.delete(toolUseId)
+        this.toolUseMeta.delete(toolUseId)
+        continue
+      }
+      const streamed = this.streamingToolUses.get(toolUseId)
+      const pending = this.pendingToolUses.get(toolUseId)
+      const transient = this.transientToolSnapshots.get(toolUseId)
+      this.streamingToolUses.delete(toolUseId)
+      this.pendingToolUses.delete(toolUseId)
+      this.transientToolSnapshots.delete(toolUseId)
+      const meta = this.toolUseMeta.get(toolUseId)
+      if (meta) this.toolUseMeta.delete(toolUseId)
+      // Never promote subagent streaming tool_use into top-level tool_result / completedTools.
+      if (streamed?.parentToolUseId && !pending && !transient) continue
+
+      this.emittedToolResultIds.add(toolUseId)
+      const toolName =
+        pending?.toolName
+        ?? transient?.toolName
+        ?? streamed?.name
+        ?? this.toolUseIdToName.get(toolUseId)
+        ?? 'unknown'
+      const partialInputJson = streamed?.partialJson
+      const inputPreview =
+        pending?.inputPreview
+        ?? transient?.inputPreview
+        ?? (partialInputJson === undefined ? '' : partialInputJson.slice(0, 500))
+      const durationMs = meta ? Math.max(0, Math.round(performance.now() - meta.startAt)) : 0
+      const now = Date.now()
+      const arrivedAt = this.toolArrivedAt.get(toolUseId) ?? now
+
+      this.onEvent({
+        kind: 'block',
+        block: {
+          kind: 'tool_result',
+          blockId: `${toolUseId}:result`,
+          toolUseBlockId: toolUseId,
+          toolName,
+          isError: false,
+          preview: '',
+          output: '',
+          outputJson: '',
+        } as any,
+      })
+
+      this.completedTools.push(
+        _snapshotToolEntry({
+          toolUseId,
+          blockId: toolUseId,
+          toolName,
+          inputJson: pending?.inputJson ?? transient?.inputJson ?? null,
+          inputPreview,
+          output: '',
+          completed: true,
+          isError: false,
+          durationMs,
+          ts: now,
+          arrivedAt,
+          eventOrdinal: this.toolEventOrdinal.get(toolUseId),
+          ...(partialInputJson !== undefined ? { partialInputJson } : {}),
+        }),
+      )
+
+      if (this.onToolResult) {
+        this.onToolResult({
+          toolUseId,
+          toolName,
+          preview: '',
+          isError: false,
+          durationMs,
+          inputPreview,
+        })
+      }
+    }
+    this.pendingToolCalls = 0
+  }
+
   /** Mark this turn as done (e.g. on error/timeout) */
   finish(): void {
     if (this.finalized) return
+    this.reconcileDanglingTools()
     this.finalized = true
     this.onFinish(this.turnResult)
   }
@@ -913,7 +1008,12 @@ export class CcbMessageParser {
       if (!parentToolUseId) this._closeMainThinking()
       if (cb?.type === 'tool_use' && cb.id && cb.name) {
         this.toolUseIdToName.set(cb.id, cb.name)
-        this.streamingToolUses.set(cb.id, { name: cb.name, partialJson: '', done: false })
+        this.streamingToolUses.set(cb.id, {
+          name: cb.name,
+          partialJson: '',
+          inputStreamDone: false,
+          ...(parentToolUseId ? { parentToolUseId } : {}),
+        })
         if (typeof ev.index === 'number') this.indexToToolId.set(ev.index, cb.id)
         // F5:Bash tool_use 归属登记(含子 agent,parentToolUseId 不论);幂等,
         // _handleAssistant 快照点会再登记一次(非流式路径的兜底),Set/map 去重无害。
@@ -1059,7 +1159,7 @@ export class CcbMessageParser {
       const toolId = this.indexToToolId.get(ev.index as number)
       if (toolId) {
         const tool = this.streamingToolUses.get(toolId)
-        if (tool) tool.done = true
+        if (tool) tool.inputStreamDone = true
       }
       return
     }
@@ -1203,7 +1303,7 @@ export class CcbMessageParser {
         if (agentCall && observeNativeDelegation()) parsedAgentCalls.add(block)
         this.onEvent({ kind: 'block', block: block as any })
         if (agentCall && observeNativeDelegation()) this.nativeTasks?.observed(c.id)
-        if (streamed) streamed.done = true
+        if (streamed) streamed.inputStreamDone = true
       } else if (
         isSyntheticError &&
         c?.type === 'text' &&
@@ -1451,6 +1551,8 @@ export class CcbMessageParser {
       errorsField.some(
         (e) => typeof e === 'string' && e.includes('No conversation found with session ID'),
       )
+
+    if (!isError) this.reconcileDanglingTools()
 
     this.turnResult = {
       cost: turnCost,

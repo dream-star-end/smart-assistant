@@ -9,17 +9,40 @@ function mk(role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMe
 }
 
 describe("streaming projection prefix snapshots", () => {
-  test("keeps the compact fingerprint for callers without a message revision", () => {
+  test("keeps the compact fingerprint deterministic and distinguishes same-length mid-text edits without message revision", () => {
     const row = mk("assistant", {
-      id: "x", text: "abc", _errorCode: "oops", _turnTapeComplete: true, _turnTapeId: "t", _turnKey: "k",
+      id: "x", text: "Fix port 8081 in config", _errorCode: "oops", _turnTapeComplete: true, _turnTapeId: "t", _turnKey: "k",
       usage: { costCredits: "3", traceId: "request" },
     });
-    expect(timelineMessagesFingerprint([row])).toBe(
-      "1\u0002x|assistant|3:97:98:99|0|0|0|||0|oops||0|0|0||0||0||0||0||1:t:k||0||0|0|0|0|1000|3|0|request|",
-    );
+    const fp1 = timelineMessagesFingerprint([row]);
+    expect(fp1).not.toContain("Fix port 8081");
+    expect(timelineMessagesFingerprint([row])).toBe(fp1);
+
+    const edited = { ...row, text: "Fix port 8082 in config" };
+    expect(timelineMessagesFingerprint([edited])).not.toBe(fp1);
   });
 
-  test("same-length prefix edits outside the three sampled characters update visibility", () => {
+  test("OCV5-1729: caches text stamps across 100x50KB re-renders while still catching single-char mid-text edits", () => {
+    const bigBody = `${"a".repeat(25_000)}X${"b".repeat(25_000)}`;
+    const rows = Array.from({ length: 100 }, (_, i) =>
+      mk("assistant", { id: `m-${i}`, text: `${bigBody}-${i}` }),
+    );
+    // Warm the cache on first pass
+    const first = timelineMessagesFingerprint(rows);
+    // Repeated re-renders on unchanged 100x50KB messages must hit cache and stay fast
+    const t0 = performance.now();
+    for (let k = 0; k < 5; k += 1) {
+      expect(timelineMessagesFingerprint(rows)).toBe(first);
+    }
+    const avgMs = (performance.now() - t0) / 5;
+    expect(avgMs).toBeLessThan(10);
+
+    // Mutating a single character in the middle of one 50KB message invalidates immediately
+    rows[42]!.text = `${"a".repeat(25_000)}Y${"b".repeat(25_000)}-42`;
+    expect(timelineMessagesFingerprint(rows)).not.toBe(first);
+  });
+
+  test("same-length prefix edits outside the three sampled characters update fingerprint and visibility", () => {
     const user = mk("user", { id: "u", text: "问题" });
     const notice = mk("system", {
       id: "compact", text: "已自动整理较早对话，可继续无缝聊下去", _contextCompaction: { engine: "ccb" },
@@ -31,7 +54,7 @@ describe("streaming projection prefix snapshots", () => {
     expect(first.renderableMessages.map((m) => m.id)).toEqual(["u", "a"]);
 
     notice.text = "已手动整理较早对话，可继续无缝聊下去";
-    expect(timelineMessagesFingerprint(rows)).toBe(sampled);
+    expect(timelineMessagesFingerprint(rows)).not.toBe(sampled);
     tail.text = "回答继续";
     const updated = projectTimelineMessages(rows, "prefix-edit");
     expect(updated.renderableMessages.map((m) => m.id)).toEqual(["u", "compact", "a"]);

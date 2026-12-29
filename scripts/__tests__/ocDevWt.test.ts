@@ -51,7 +51,24 @@ function git(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}): str
 }
 
 function backdateTree(rootPath: string, daysAgo: number): void {
-  const targetDate = new Date(Date.now() - daysAgo * 86_400_000)
+  const targetMs = Date.now() - daysAgo * 86_400_000
+  const targetDate = new Date(targetMs)
+  const leasePath = join(rootPath, '.oc-wt-lease.json')
+  if (existsSync(leasePath) && !lstatSync(leasePath).isSymbolicLink()) {
+    try {
+      const parsed = JSON.parse(readFileSync(leasePath, 'utf8')) as {
+        leaseHours?: number
+        createdAt?: string
+        expiresAt?: string
+      }
+      const hours = typeof parsed.leaseHours === 'number' ? parsed.leaseHours : 24
+      parsed.createdAt = new Date(targetMs).toISOString()
+      parsed.expiresAt = new Date(targetMs + hours * 3_600_000).toISOString()
+      writeFileSync(leasePath, `${JSON.stringify(parsed)}\n`)
+    } catch {
+      // Leave deliberately malformed lease fixtures intact for fail-closed tests.
+    }
+  }
   const visit = (p: string) => {
     const lst = lstatSync(p)
     if (lst.isSymbolicLink()) return
@@ -529,3 +546,77 @@ test('single trunk feat/v5-aurora-rewrite works while commercial/* guards & prot
   })
   assert.notEqual(badRootDeletion.status, 0)
 })
+
+test('create writes relative .git pointer and cross-namespace list/prune/clean never crash or wipe active trees', (t) => {
+  const h = createIsolatedHarness(t)
+  assert.equal(h.run(['init', '--upstream', h.upstreamDir]).status, 0)
+
+  const cr = h.run(['create', 'dualns'], { OC_DEV_WT_NODE_MODULES: 'none' })
+  assert.equal(cr.status, 0, cr.stderr)
+  const wtPath = join(h.wtRoot, 'wt-dualns')
+  const dotGit = readFileSync(join(wtPath, '.git'), 'utf8').trim()
+  assert.match(
+    dotGit,
+    /^gitdir: \.\.\/\.git-bare\/smart-assistant\.git\/worktrees\/wt-dualns$/,
+    `expected relative gitdir in .git, got: ${dotGit}`,
+  )
+
+  // Simulate worktree created in alternate namespace (e.g. container view seen from host view)
+  const fakeOtherNsRoot = join(h.sandbox, 'other-namespace-workspace')
+  const bareWtGitdir = join(h.bareDir, 'worktrees/wt-dualns/gitdir')
+  const otherNsGitdirLine = `${join(fakeOtherNsRoot, 'wt-dualns/.git')}\n`
+  const otherNsDotGitLine = `gitdir: ${join(fakeOtherNsRoot, '.git-bare/smart-assistant.git/worktrees/wt-dualns')}\n`
+  writeFileSync(bareWtGitdir, otherNsGitdirLine)
+  writeFileSync(join(wtPath, '.git'), otherNsDotGitLine)
+
+  // list --json translates path and sees existing clean tree without marking prunable
+  const ls = h.run(['list', '--json'], {
+    OC_DEV_WT_NODE_MODULES: 'none',
+    OC_DEV_WT_ALT_ROOT: fakeOtherNsRoot,
+  })
+  assert.equal(ls.status, 0, ls.stderr)
+  const entries = JSON.parse(ls.stdout) as WtListEntry[]
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0]?.path, wtPath)
+  assert.equal(entries[0]?.exists, true)
+  assert.equal(entries[0]?.prunable, false)
+  assert.equal(entries[0]?.dirty, false)
+
+  // Creating a second worktree or running prune from opposite namespace must NOT wipe OR rewrite wt-dualns gitdir pointers!
+  const cr2 = h.run(['create', 'sibling'], {
+    OC_DEV_WT_NODE_MODULES: 'none',
+    OC_DEV_WT_ALT_ROOT: fakeOtherNsRoot,
+  })
+  assert.equal(cr2.status, 0, cr2.stderr)
+  assert.equal(readFileSync(bareWtGitdir, 'utf8'), otherNsGitdirLine)
+  assert.equal(readFileSync(join(wtPath, '.git'), 'utf8'), otherNsDotGitLine)
+
+  // Active .oc-wt-lease.json must protect even an old backdated tree during prune without rewriting its cross-ns pointers
+  backdateTree(wtPath, 15)
+  const futureExp = new Date(Date.now() + 72 * 3_600_000).toISOString()
+  writeFileSync(join(wtPath, '.oc-wt-lease.json'), `${JSON.stringify({ expiresAt: futureExp })}\n`)
+  const oldDate = new Date(Date.now() - 15 * 86_400_000)
+  utimesSync(join(wtPath, '.oc-wt-lease.json'), oldDate, oldDate)
+  utimesSync(wtPath, oldDate, oldDate)
+
+  const prProtected = h.run(['prune', '--older-than-days', '7'], {
+    OC_DEV_WT_NODE_MODULES: 'none',
+    OC_DEV_WT_ALT_ROOT: fakeOtherNsRoot,
+  })
+  assert.equal(prProtected.status, 0, prProtected.stderr)
+  assert.match(prProtected.stdout, /skip wt-dualns: active worktree lease/)
+  assert.equal(existsSync(wtPath), true)
+  assert.equal(readFileSync(bareWtGitdir, 'utf8'), otherNsGitdirLine)
+  assert.equal(readFileSync(join(wtPath, '.git'), 'utf8'), otherNsDotGitLine)
+
+  // Clean works cleanly across namespaces and removes both checkout and bare metadata
+  const cl = h.run(['clean', 'dualns'], {
+    OC_DEV_WT_NODE_MODULES: 'none',
+    OC_DEV_WT_ALT_ROOT: fakeOtherNsRoot,
+  })
+  assert.equal(cl.status, 0, cl.stderr)
+  assert.equal(existsSync(wtPath), false)
+  assert.equal(existsSync(join(h.bareDir, 'worktrees/wt-dualns')), false)
+  assert.equal(existsSync(join(h.bareDir, 'worktrees/wt-sibling/gitdir')), true)
+})
+

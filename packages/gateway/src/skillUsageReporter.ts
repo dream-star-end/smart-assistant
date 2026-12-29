@@ -211,11 +211,18 @@ export function normalizeTraceId(value: string | null | undefined): string | nul
 const DIRECT_SKILL_VIEW_TOOLS = new Set<string>([
   SKILL_VIEW_TOOL,
   'mcp__openclaude_memory__skill_view',
+  'mcp_ocbridge_mcp__openclaude-memory__skill_view',
+  'mcp_ocbridge_mcp__openclaude_memory__skill_view',
+  'mcp__ocbridge__mcp__openclaude-memory__skill_view',
+  'mcp__ocbridge__mcp__openclaude_memory__skill_view',
 ])
 const CODEX_MCP_TOOL_CALL = 'codex:mcpToolCall'
 const EXECUTE_EXTRA_TOOLS = new Set<string>([
   'ExecuteExtraTool',
   'mcp__ocbridge__ExecuteExtraTool',
+  'mcp_ocbridge_ExecuteExtraTool',
+  'ocbridge:ExecuteExtraTool',
+  'execute_extra_tool',
 ])
 const SKILL_SECTION_SUBFILE_RE = /^@section\/[a-f0-9]{16}\/[a-z][a-z0-9-]{0,31}$/
 const TRUNCATED_SECTION_SUBFILE_RE =
@@ -224,7 +231,7 @@ const TRUNCATED_NAME_RE = /(?:^|[{,\s])"name"\s*:\s*"([^"\\]+)"/
 const CODEX_MEMORY_SERVER_RE = /(?:^|[{,\s])"server"\s*:\s*"openclaude[-_]memory"/
 const CODEX_SKILL_VIEW_TOOL_RE = /(?:^|[{,\s])"tool"\s*:\s*"skill_view"/
 const EXTRA_SKILL_VIEW_TOOL_RE =
-  /(?:^|[{,\s])"tool_name"\s*:\s*"mcp__openclaude[-_]memory__skill_view"/
+  /(?:^|[{,\s])"tool_name"\s*:\s*"(?:mcp__?ocbridge__?)?mcp__openclaude[-_]memory__skill_view"/
 
 function normalizeSlug(raw: unknown): string | null {
   if (typeof raw !== 'string') return null

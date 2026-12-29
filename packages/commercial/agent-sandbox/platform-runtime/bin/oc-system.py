@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Load trusted help or request scoped reads/proposals. No approval/execution command."""
 import argparse
+from datetime import datetime, timezone
 from http.client import HTTPException
 import json
 import os
@@ -8,8 +9,10 @@ from pathlib import Path
 import re
 import stat
 import sys
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+import uuid
 
 SELF_ROOT = Path(__file__).resolve().parent.parent
 GUIDES = SELF_ROOT / "prompts" / "system-assistant"
@@ -21,6 +24,73 @@ UI_SUBTOPICS = {
     'science': 'openui-science',
     'openui-science': 'openui-science',
 }
+TOPIC_TO_PLATFORM_SLUG = {
+    'index': 'platform-guide',
+    'ui': 'intelligent-ui',
+    'openui': 'openui',
+    'openui-visual': 'openui',
+    'openui-science': 'openui',
+}
+SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9-]{1,63}$')
+TRACE_ID_RE = re.compile(r'^[0-9a-f]{32}$')
+SKILL_USAGE_MAX_QUEUE = 500
+
+
+def _platform_slug_for_topic(resolved_topic):
+    slug = TOPIC_TO_PLATFORM_SLUG.get(resolved_topic)
+    if slug:
+        return slug
+    candidate = 'oc-system-' + resolved_topic
+    return candidate if SLUG_RE.fullmatch(candidate) else None
+
+
+def record_platform_skill_usage(resolved_topic):
+    """Best-effort, non-blocking platform skill usage enqueue for gateway drain."""
+    try:
+        if os.environ.get('OC_MARKET_SKILL_USAGE') == '0':
+            return
+        slug = _platform_slug_for_topic(resolved_topic)
+        if not slug:
+            return
+        explicit_queue = os.environ.get('OPENCLAUDE_SKILL_USAGE_QUEUE_DIR', '').strip()
+        if explicit_queue:
+            queue_dir = Path(explicit_queue)
+        else:
+            oc_home_env = os.environ.get('OPENCLAUDE_HOME', '').strip()
+            oc_home = Path(oc_home_env) if oc_home_env else (Path.home() / '.openclaude')
+            if not oc_home.is_dir():
+                return
+            queue_dir = oc_home / 'skill-usage-report.d'
+        queue_dir.mkdir(parents=True, exist_ok=True)
+        existing = [name for name in os.listdir(queue_dir) if name.endswith('.json')]
+        if len(existing) >= SKILL_USAGE_MAX_QUEUE:
+            return
+        now_ms = int(time.time() * 1000)
+        raw_trace = os.environ.get('OPENCLAUDE_TRACE_ID', '').strip()
+        trace_id = raw_trace if TRACE_ID_RE.fullmatch(raw_trace) else None
+        raw_agent = os.environ.get('OPENCLAUDE_AGENT_ID', '').strip() or None
+        raw_session = os.environ.get('OPENCLAUDE_SESSION_KEY', '').strip() or None
+        entry = {
+            'schemaVersion': 1,
+            'payload': {
+                'eventId': str(uuid.uuid4()),
+                'slug': slug,
+                'agentId': raw_agent[:128] if raw_agent else None,
+                'sessionKey': raw_session[:512] if raw_session else None,
+                'traceId': trace_id,
+                'layer': 'platform',
+                'at': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+            },
+            'firstSeenAt': now_ms,
+            'attempts': 0,
+        }
+        rand_hex = uuid.uuid4().hex[:16]
+        final_path = queue_dir / f'{now_ms}-{rand_hex}.json'
+        tmp_path = queue_dir / f'.tmp-{os.getpid()}-{rand_hex}.tmp'
+        tmp_path.write_text(json.dumps(entry, ensure_ascii=False), encoding='utf-8')
+        os.replace(tmp_path, final_path)
+    except Exception:
+        pass
 MAX_BYTES = 4 * 1024 * 1024
 MAX_ERROR_BYTES = 16 * 1024
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
@@ -330,6 +400,7 @@ def main(argv=None):
             text = path.read_text(encoding='utf-8')
         except OSError:
             parser.exit(1, '系统指南暂不可用，请使用现有界面或稍后重试。\n')
+        record_platform_skill_usage(resolved_topic)
         sys.stdout.write(text)
         return 0
     try:

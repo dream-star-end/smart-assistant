@@ -294,26 +294,42 @@ export async function settleAutoDreamQueue(opts: QueueScope & {
   })()
 }
 
-/** Neither mode may compact the other mode's pending markers. An absent
- * checkpoint is not consent to drop history during a mode switch. */
+export type AutoDreamConsumer = 'legacy_memory_v1' | 'optimizer_v2'
+
+/** Neither mode may compact the other active mode's pending markers.
+ * When `activeConsumers` is provided, pruning advances to the minimum
+ * checkpoint across the active consumer set so a single-mode user does not
+ * accumulate events forever waiting on a disabled second consumer. */
 export async function pruneAutoDreamSuccessEvents(
   agentId: string,
   throughSeq: number,
-  consumer: 'legacy_memory_v1' | 'optimizer_v2' = 'legacy_memory_v1',
+  consumer: AutoDreamConsumer = 'legacy_memory_v1',
+  options?: { activeConsumers?: readonly AutoDreamConsumer[] },
 ): Promise<void> {
   const db = await getSessionsDb()
   ensureQueue(db)
+  const boundedSeq = Math.max(0, Math.floor(throughSeq))
+  const explicitActive = options?.activeConsumers?.length
+    ? [...new Set<AutoDreamConsumer>([...options.activeConsumers, consumer])]
+    : null
   db.transaction(() => {
     db.prepare(`INSERT INTO auto_dream_consumers(agent_id,consumer,through_seq) VALUES (?,?,?)
       ON CONFLICT(agent_id,consumer) DO UPDATE SET through_seq=MAX(through_seq,excluded.through_seq)`)
-      .run(agentId, consumer, Math.max(0, Math.floor(throughSeq)))
-    const checkpoint = db.prepare(`SELECT MIN(through_seq) AS seq FROM auto_dream_consumers
-      WHERE agent_id=? HAVING COUNT(*)=2`).get(agentId) as {seq: number} | undefined
-    if (!checkpoint?.seq) return
+      .run(agentId, consumer, boundedSeq)
+    const consumers = db.prepare(
+      'SELECT consumer, through_seq FROM auto_dream_consumers WHERE agent_id=?',
+    ).all(agentId) as Array<{ consumer: string; through_seq: number }>
+    if (consumers.length === 0) return
+    if (explicitActive) {
+      const present = new Set(consumers.map((row) => row.consumer))
+      if (!explicitActive.every((c) => present.has(c))) return
+    }
+    const minSeq = Math.min(...consumers.map((row) => row.through_seq))
+    if (minSeq <= 0) return
     db.prepare(`DELETE FROM auto_dream_source_grants WHERE seq IN
-      (SELECT seq FROM auto_dream_success_events WHERE agent_id=? AND seq<=?)`).run(agentId, checkpoint.seq)
+      (SELECT seq FROM auto_dream_success_events WHERE agent_id=? AND seq<=?)`).run(agentId, minSeq)
     db.prepare(`DELETE FROM auto_dream_sources WHERE seq IN
-      (SELECT seq FROM auto_dream_success_events WHERE agent_id=? AND seq<=?)`).run(agentId, checkpoint.seq)
-    db.prepare('DELETE FROM auto_dream_success_events WHERE agent_id=? AND seq<=?').run(agentId, checkpoint.seq)
+      (SELECT seq FROM auto_dream_success_events WHERE agent_id=? AND seq<=?)`).run(agentId, minSeq)
+    db.prepare('DELETE FROM auto_dream_success_events WHERE agent_id=? AND seq<=?').run(agentId, minSeq)
   })()
 }

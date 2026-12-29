@@ -1,4 +1,5 @@
 """Fixed, unprivileged program run in the personal container. No master credentials."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,12 +13,169 @@ import time
 
 
 HOME = Path("/home/agent/.openclaude")
+PLAYWRIGHT_DIR_NAME = ".playwright-cli"
+RUNNER_TMP_PREFIX = ".studio-flow-tmp-"
+STALE_ARTIFACT_SEC = 600
+_PARTIAL_DOWNLOAD_EXTS = frozenset({".crdownload", ".part", ".tmp"})
+_MEDIA_DOWNLOAD_EXTS = frozenset({
+    ".mp4", ".webm", ".mov", ".m4v",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
+    ".wav", ".mp3", ".ogg",
+}) | _PARTIAL_DOWNLOAD_EXTS
+_SNAPSHOT_PREFIXES = ("page-", "console-", "network-", "trace-")
+_SNAPSHOT_EXTS = frozenset({".yml", ".yaml", ".log", ".txt", ".json", ".zip"})
 PROJECT = re.compile(r"[a-zA-Z0-9_-]{8,128}")
 EXT = re.compile(r"[a-zA-Z0-9]{1,8}")
 LANDING = "https://flow.google.com/"
 FLOW_TAB = re.compile(
     r"^- (\d+): \(current\) .*?\(https://flow\.google\.com/project/[a-zA-Z0-9_-]{8,128}(?:/chat/new)?/?(?:\?[^)]*)?\)$"
 )
+
+
+def _is_playwright_media(name):
+    return Path(name).suffix.lower() in _MEDIA_DOWNLOAD_EXTS
+
+
+def _is_playwright_snapshot(name):
+    lower = name.lower()
+    return lower.startswith(_SNAPSHOT_PREFIXES) and Path(lower).suffix in _SNAPSHOT_EXTS
+
+
+def _safe_unlink(path):
+    try:
+        if os.path.islink(path):
+            return False
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+
+def _snapshot_playwright_dir(pw_dir):
+    """Record regular non-symlink files currently present in .playwright-cli/."""
+    snap = {}
+    try:
+        if pw_dir.is_symlink() or not pw_dir.is_dir():
+            return snap
+        with os.scandir(pw_dir) as it:
+            for entry in it:
+                try:
+                    if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                    snap[entry.name] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return snap
+
+
+def _file_sha256(path, expected_size):
+    """Compute SHA-256 of a regular non-symlink file if its size matches expected_size."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
+                return None
+            h = hashlib.sha256()
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+            return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _cleanup_playwright_artifacts(
+    pw_dir,
+    *,
+    before=None,
+    expected_size=None,
+    expected_sha256=None,
+    single_lane=False,
+    remove_partials=False,
+    remove_new_media=False,
+    stale_sec=STALE_ARTIFACT_SEC,
+    now=None,
+):
+    """Clean provably-owned Flow downloads and stale .playwright-cli/ artifacts.
+
+    Because pooled slots 1..4 share .playwright-cli/, multi-slot runs (single_lane=False)
+    NEVER delete another concurrent slot's fresh snapshots, fresh partial downloads, or
+    different-content media files; immediate deletion requires exact (size, sha256) proof.
+    """
+    removed = []
+    ts = time.time() if now is None else now
+    try:
+        if pw_dir.is_symlink() or not pw_dir.is_dir():
+            return removed
+        with os.scandir(pw_dir) as it:
+            for entry in it:
+                try:
+                    if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                is_new = before is not None and before.get(entry.name) != (st.st_mtime_ns, st.st_size)
+                age = ts - st.st_mtime
+                should_delete = False
+                if _is_playwright_snapshot(entry.name):
+                    should_delete = age >= stale_sec or (single_lane and is_new)
+                elif _is_playwright_media(entry.name):
+                    if age >= stale_sec:
+                        should_delete = True
+                    elif is_new:
+                        ext = Path(entry.name).suffix.lower()
+                        if (
+                            expected_size is not None
+                            and expected_sha256 is not None
+                            and st.st_size == expected_size
+                            and _file_sha256(entry.path, expected_size) == expected_sha256
+                        ):
+                            should_delete = True
+                        elif single_lane and remove_partials and ext in _PARTIAL_DOWNLOAD_EXTS:
+                            should_delete = True
+                        elif single_lane and remove_new_media:
+                            should_delete = True
+                if should_delete and _safe_unlink(entry.path):
+                    removed.append(entry.name)
+    except OSError:
+        pass
+    return removed
+
+
+def _cleanup_stale_runner_temps(home, current_root=None, stale_sec=STALE_ARTIFACT_SEC, now=None):
+    """Remove orphaned studio_runner temp directories left behind by killed runs."""
+    removed = []
+    ts = time.time() if now is None else now
+    current_name = current_root.name if current_root is not None else None
+    try:
+        if home.is_symlink() or not home.is_dir():
+            return removed
+        with os.scandir(home) as it:
+            for entry in it:
+                if not entry.name.startswith(RUNNER_TMP_PREFIX) or entry.name == current_name:
+                    continue
+                try:
+                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                    if ts - st.st_mtime >= stale_sec:
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                        removed.append(entry.name)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return removed
 
 
 def browser_env(slot=None):
@@ -256,7 +414,8 @@ def main():
     stream = sys.stdin.buffer
     req = json.loads(stream.readline(256 * 1024))
     job = req["job"]
-    with tempfile.TemporaryDirectory(dir=HOME) as directory:
+    pw_dir = HOME / PLAYWRIGHT_DIR_NAME
+    with tempfile.TemporaryDirectory(dir=HOME, prefix=RUNNER_TMP_PREFIX) as directory:
         root = Path(directory)
         tag = re.sub(r"[^a-zA-Z0-9]", "", str(job.get("marker") or ""))[:8]
         prefix = ("source-%s-" % tag) if tag else "source-"
@@ -276,6 +435,8 @@ def main():
         dest = root / "media"
         job["dest"] = str(dest)
         if job["step"] == "prepare":
+            _cleanup_stale_runner_temps(HOME, current_root=root)
+            _cleanup_playwright_artifacts(pw_dir)
             resumed = restore(req["program"], job["deadline"], root, job.get("slot"))
             if resumed["code"] != "PROJECT":
                 print(json.dumps({**resumed, "phase": "resume"}), flush=True)
@@ -285,14 +446,55 @@ def main():
                 result = prepare_with_uploads(req["program"], job, root)
                 print(json.dumps(result), flush=True)
                 return
+        before_collect = None
+        if job["step"] == "collect":
+            # Entry / RETRY cleanup: discard any leftover temp artifacts without touching
+            # bookmarks or active browser tabs so breakpoint resume stays intact.
+            _safe_unlink(dest)
+            _cleanup_stale_runner_temps(HOME, current_root=root)
+            _cleanup_playwright_artifacts(pw_dir)
+            before_collect = _snapshot_playwright_dir(pw_dir)
         result = browser(req["program"], job, root)
+        single_lane = job.get("slot") is None
+        if job["step"] == "collect" and result.get("code") == "OK":
+            print(json.dumps(result), flush=True)
+            delivered_size = None
+            delivered_sha256 = None
+            try:
+                with os.fdopen(os.open(dest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+                    info = os.fstat(f.fileno())
+                    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= req["maxBytes"]:
+                        raise ValueError()
+                    delivered_size = info.st_size
+                    hasher = hashlib.sha256()
+                    while True:
+                        chunk = f.read(65536)
+                        if not chunk:
+                            break
+                        hasher.update(chunk)
+                        sys.stdout.buffer.write(chunk)
+                    delivered_sha256 = hasher.hexdigest()
+            finally:
+                _safe_unlink(dest)
+                _cleanup_playwright_artifacts(
+                    pw_dir,
+                    before=before_collect,
+                    expected_size=delivered_size,
+                    expected_sha256=delivered_sha256,
+                    single_lane=single_lane,
+                    remove_partials=single_lane,
+                )
+            return
+        if job["step"] == "collect" and result.get("code") != "WAIT":
+            _safe_unlink(dest)
+            _cleanup_playwright_artifacts(
+                pw_dir,
+                before=before_collect,
+                single_lane=single_lane,
+                remove_partials=single_lane,
+                remove_new_media=(single_lane and result.get("code") == "RETRY"),
+            )
         print(json.dumps(result), flush=True)
-        if result.get("code") == "OK" and job["step"] == "collect":
-            with os.fdopen(os.open(dest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
-                info = os.fstat(f.fileno())
-                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= req["maxBytes"]:
-                    raise ValueError()
-                shutil.copyfileobj(f, sys.stdout.buffer)
 
 
 if __name__ == "__main__":

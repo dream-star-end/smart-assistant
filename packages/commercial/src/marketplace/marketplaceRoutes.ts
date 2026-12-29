@@ -875,17 +875,28 @@ export async function handleMarketplaceUninstall(
 export async function handleAdminMarketplaceFunnel(
   req: IncomingMessage,
   res: ServerResponse,
-  deps: { jwtSecret: string | Uint8Array },
+  deps: {
+    jwtSecret: string | Uint8Array
+    queryFn?: typeof query
+    admitFn?: typeof admitRequest
+  },
 ): Promise<void> {
-  await admitRequest('admin-live', req, deps)
+  const runAdmit = deps.admitFn ?? admitRequest
+  const runQuery = deps.queryFn ?? query
+  await runAdmit('admin-live', req, deps)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const traffic = url.searchParams.get('traffic_class') ?? 'production_user'
   if (!isSignalTrafficFilter(traffic)) {
     throw new HttpError(400, 'VALIDATION', 'invalid traffic_class')
   }
+  const layerParam = url.searchParams.get('layer') ?? 'hub'
+  if (!['hub', 'platform', 'user', 'all'].includes(layerParam)) {
+    throw new HttpError(400, 'VALIDATION', 'invalid layer')
+  }
+  const layerFilter = layerParam === 'all' ? null : layerParam
   const trafficClass = signalTrafficFilterValue(traffic)
-  const [browser, installs, usage, uninstalls, cohort] = await Promise.all([
-    query<{ stage: string; users: string; events: string }>(
+  const [browser, installs, usage, uninstalls, cohort, platformSkills] = await Promise.all([
+    runQuery<{ stage: string; users: string; events: string }>(
       `SELECT e.stage,
               COUNT(DISTINCT e.user_id)::text AS users,
               COUNT(*)::text AS events
@@ -899,7 +910,7 @@ export async function handleAdminMarketplaceFunnel(
         GROUP BY e.stage`,
       [trafficClass],
     ),
-    query<{ users: string; installs: string }>(
+    runQuery<{ users: string; installs: string }>(
       `SELECT COUNT(DISTINCT i.user_id)::text AS users,
               COUNT(*)::text AS installs
          FROM marketplace_installs i
@@ -908,13 +919,13 @@ export async function handleAdminMarketplaceFunnel(
           AND ($1::text IS NULL OR u.signal_traffic_class=$1)`,
       [trafficClass],
     ),
-    query<{ first_use_users: string; used_pairs: string; repeat_pairs: string }>(
+    runQuery<{ first_use_users: string; used_pairs: string; repeat_pairs: string }>(
       `WITH pairs AS (
          SELECT e.user_id,e.slug,COUNT(*)::int AS uses
            FROM marketplace_skill_usage_events e
            JOIN users u ON u.id=e.user_id
           WHERE e.created_at >= NOW() - INTERVAL '30 days'
-            AND e.layer='hub'
+            AND ($2::text IS NULL OR e.layer=$2)
             AND ($1::text IS NULL OR u.signal_traffic_class=$1)
           GROUP BY e.user_id,e.slug
        )
@@ -922,9 +933,9 @@ export async function handleAdminMarketplaceFunnel(
               COUNT(*)::text AS used_pairs,
               COUNT(*) FILTER (WHERE uses >= 2)::text AS repeat_pairs
          FROM pairs`,
-      [trafficClass],
+      [trafficClass, layerFilter],
     ),
-    query<{ reason: string; count: string }>(
+    runQuery<{ reason: string; count: string }>(
       `SELECT COALESCE(i.uninstall_reason,'prefer_not_say') AS reason,
               COUNT(*)::text AS count
          FROM marketplace_installs i
@@ -935,7 +946,7 @@ export async function handleAdminMarketplaceFunnel(
         ORDER BY COUNT(*) DESC`,
       [trafficClass],
     ),
-    query<{
+    runQuery<{
       unavailable_events: string;
       exposure_pairs: string;
       detail_pairs: string;
@@ -987,6 +998,31 @@ export async function handleAdminMarketplaceFunnel(
          (SELECT COUNT(*)::text FROM uses WHERE uses>=2) AS repeat_pairs`,
       [trafficClass],
     ),
+    runQuery<{
+      slug: string;
+      uses: string;
+      users: string;
+      down_linked: string;
+      total_uses?: string;
+    }>(
+      `SELECT e.slug,
+              COUNT(*)::text AS uses,
+              COUNT(DISTINCT e.user_id)::text AS users,
+              COUNT(*) FILTER (WHERE EXISTS (
+                SELECT 1 FROM response_rating r
+                 WHERE r.trace_id=e.trace_id AND r.user_id=e.user_id AND r.rating='down'
+              ))::text AS down_linked,
+              SUM(COUNT(*)) OVER ()::text AS total_uses
+         FROM marketplace_skill_usage_events e
+         JOIN users u ON u.id=e.user_id
+        WHERE e.created_at >= NOW() - INTERVAL '30 days'
+          AND e.layer='platform'
+          AND ($1::text IS NULL OR u.signal_traffic_class=$1)
+        GROUP BY e.slug
+        ORDER BY COUNT(*) DESC, e.slug ASC
+        LIMIT 20`,
+      [trafficClass],
+    ),
   ])
   const browserByStage = new Map(browser.rows.map((row) => [row.stage, row]))
   const c = cohort.rows[0] ?? {
@@ -1001,6 +1037,7 @@ export async function handleAdminMarketplaceFunnel(
   sendJson(res, 200, {
     window: '30d',
     traffic_class: traffic,
+    layer: layerParam,
     funnel: {
       exposure_users: Number(browserByStage.get('catalog_exposure')?.users ?? 0),
       exposure_events: Number(browserByStage.get('catalog_exposure')?.events ?? 0),
@@ -1011,6 +1048,18 @@ export async function handleAdminMarketplaceFunnel(
       first_use_users: Number(usage.rows[0]?.first_use_users ?? 0),
       used_pairs: Number(usage.rows[0]?.used_pairs ?? 0),
       repeat_pairs: Number(usage.rows[0]?.repeat_pairs ?? 0),
+    },
+    platform_usage: {
+      total_uses:
+        platformSkills.rows.length > 0 && platformSkills.rows[0]?.total_uses !== undefined
+          ? Number(platformSkills.rows[0].total_uses)
+          : platformSkills.rows.reduce((sum, row) => sum + Number(row.uses), 0),
+      skills: platformSkills.rows.map((row) => ({
+        slug: row.slug,
+        uses: Number(row.uses),
+        users: Number(row.users),
+        down_linked: Number(row.down_linked),
+      })),
     },
     uninstall_reasons: uninstalls.rows.map((row) => ({
       reason: row.reason,

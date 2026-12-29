@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 import unittest
@@ -327,6 +328,102 @@ class GuardTest(unittest.TestCase):
             self.assertFalse((seeds/names[0]/'packages/p/dist-types/test.d.ts').exists())
             for name in names[1:]:
                 self.assertTrue((seeds/name/'packages/p/dist-types/test.d.ts').exists())
+
+    def test_cross_namespace_container_and_host_gitdirs_and_exit128_resilience(self):
+        git_env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME='Test',
+            GIT_AUTHOR_EMAIL='test@example.com',
+            GIT_COMMITTER_NAME='Test',
+            GIT_COMMITTER_EMAIL='test@example.com',
+            GIT_CONFIG_NOSYSTEM='1',
+            GIT_CONFIG_GLOBAL='/dev/null',
+        )
+
+        def run_git(cwd, *cmd):
+            return gc.subprocess.check_output(['git', '-C', str(cwd), *cmd], env=git_env).decode().strip()
+
+        host_ws = self.root / 'host_vol' / 'workspace'
+        fake_container_ws = self.root / 'unmounted_container' / 'workspace'
+        repo = host_ws / 'main-repo'
+        repo.mkdir(parents=True)
+        run_git(repo, 'init', '-q', '-b', gc.TRUNK)
+        (repo / 'README.md').write_text('trunk\n')
+        run_git(repo, 'add', 'README.md')
+        run_git(repo, 'commit', '-qm', 'init')
+
+        wt_container = host_ws / 'wt-ocv5-container-view'
+        wt_rel = host_ws / 'wt-ocv5-relative-view'
+        wt_broken = host_ws / 'wt-ocv5-broken-128'
+        run_git(repo, 'worktree', 'add', '-q', '-b', 'fix/container-view', str(wt_container), gc.TRUNK)
+        run_git(repo, 'worktree', 'add', '-q', '-b', 'fix/relative-view', str(wt_rel), gc.TRUNK)
+        run_git(repo, 'worktree', 'add', '-q', '-b', 'fix/broken-view', str(wt_broken), gc.TRUNK)
+
+        old = time.time() - 72 * 3600
+        for wt in (wt_container, wt_rel, wt_broken):
+            gd = Path(run_git(wt, 'rev-parse', '--absolute-git-dir'))
+            log = gd / 'logs/HEAD'
+            log.write_text(re.sub(r'> \d+ ([+-]\d{4})', rf'> {int(old)} \1', log.read_text()))
+            for p in (wt, gd / 'HEAD', gd / 'index', log):
+                if p.exists():
+                    os.utime(p, (old, old))
+
+        # Rewrite wt_container to container-perspective paths in BOTH .git and worktrees/<id>/gitdir
+        gd_container = Path(run_git(wt_container, 'rev-parse', '--absolute-git-dir'))
+        container_gd_str = str(fake_container_ws / gd_container.relative_to(host_ws))
+        container_dot_str = str(fake_container_ws / wt_container.relative_to(host_ws) / '.git')
+        (wt_container / '.git').write_text(f'gitdir: {container_gd_str}\n')
+        (gd_container / 'gitdir').write_text(f'{container_dot_str}\n')
+        os.utime(wt_container, (old, old))
+
+        # Rewrite wt_rel .git to a relative gitdir pointer
+        gd_rel = Path(run_git(wt_rel, 'rev-parse', '--absolute-git-dir'))
+        (wt_rel / '.git').write_text(f'gitdir: {os.path.relpath(gd_rel, wt_rel)}\n')
+        os.utime(wt_rel, (old, old))
+
+        # Corrupt wt_broken .git to point to a truly non-existent gitdir (triggers git exit 128)
+        (wt_broken / '.git').write_text('gitdir: /nonexistent/foreign/gitdir/worktrees/wt-broken\n')
+        os.utime(wt_broken, (old, old))
+
+        args_dry = gc.argparse.Namespace(
+            target_branch=gc.TRUNK, merged_oids_file=None, min_age_hours=24,
+            keep=[], apply=False, scheduled=False, reviewed=None)
+        out_dry = io.StringIO()
+        # Use non-WORK parent alias test first (personal=False checks not wt.is_relative_to(WORK))
+        other_host = self.root / 'other_host_vol'
+        with patch.multiple(gc, WORK=host_ws, ALIAS=fake_container_ws):
+            # Bidirectional translation works in both directions
+            self.assertEqual(gc.translate_ws(container_gd_str), str(gd_container))
+            # Verify non-personal dry-run by patching WORK check while keeping translation active
+            with patch.object(Path, 'is_relative_to', return_value=False), contextlib.redirect_stdout(out_dry):
+                gc.collect(args_dry, repo, False)
+        dry_log = out_dry.getvalue()
+        self.assertIn('[DRY-RUN]', dry_log)
+        self.assertIn('wt-ocv5-container-view', dry_log)
+        self.assertIn('wt-ocv5-relative-view', dry_log)
+        self.assertIn('[SKIP:git-error]', dry_log)
+        # Dry-run must NOT mutate wt_container/.git on disk
+        self.assertIn(str(fake_container_ws), (wt_container / '.git').read_text())
+
+        # Now apply removal: eligible container-view and relative-view are cleanly removed; broken-128 is skipped without crash
+        args_apply = gc.argparse.Namespace(
+            target_branch=gc.TRUNK, merged_oids_file=None, min_age_hours=24,
+            keep=[], apply=True, scheduled=False, reviewed=None)
+        out_apply = io.StringIO()
+        with patch.multiple(gc, WORK=host_ws, ALIAS=fake_container_ws), \
+                patch.object(Path, 'is_relative_to', return_value=False), \
+                contextlib.redirect_stdout(out_apply):
+            gc.collect(args_apply, repo, False)
+        apply_log = out_apply.getvalue()
+        self.assertIn('removed=2', apply_log)
+        self.assertFalse(wt_container.exists())
+        self.assertFalse(wt_rel.exists())
+        self.assertTrue(wt_broken.exists())
+
+        # Reverse direction: host-perspective path translated inside container perspective
+        with patch.multiple(gc, WORK=fake_container_ws, ALIAS=host_ws):
+            host_style = str(fake_container_ws / 'main-repo')
+            self.assertEqual(gc.translate_ws(host_style), str(repo))
 
 
 if __name__ == '__main__':

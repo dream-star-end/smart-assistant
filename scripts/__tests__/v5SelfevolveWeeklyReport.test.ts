@@ -163,6 +163,21 @@ describe('v5-selfevolve-weekly-report render', () => {
     }
     assert.ok(md.includes('a\\|b'))
     assert.ok(md.includes('| all | 100 | 100.0%'))
+
+    const multi = renderReport(
+      agg({
+        skills: {
+          rows: [
+            { slug: 'intelligent-ui', layer: 'platform', uses: 12, users: 2, downLinked: 0 },
+            { slug: 'user-heavy', layer: 'user', uses: 5000, users: 1, downLinked: 3 },
+          ],
+          shadowEvents: 0,
+        },
+      }),
+    )
+    assert.ok(multi.includes('### platform'))
+    assert.ok(multi.includes('### user'))
+    assert.ok(multi.indexOf('### platform') < multi.indexOf('### user'))
   })
 })
 

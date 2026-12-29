@@ -161,13 +161,28 @@ prewarm_idle_tick() {
   lease_in_cutover_grace && return 0
   lease_deploy_process_running && return 0
   prewarm_host_idle || return 0
-  local tip cache unit
+  local tip cache unit fetch_stamp now_ep last_fetch min_fetch_gap
+  cache="$(prewarm_cache_root)"
+  fetch_stamp="$cache/.last-fetch-epoch"
+  min_fetch_gap="${OC_V5_PREWARM_FETCH_MIN_INTERVAL_SEC:-90}"
+  [[ "$min_fetch_gap" =~ ^[0-9]+$ ]] || min_fetch_gap=90
+  if (( min_fetch_gap > 0 )) && [[ -f "$cache/attempt.json" && ! -L "$cache/attempt.json" && -f "$fetch_stamp" && ! -L "$fetch_stamp" ]]; then
+    now_ep="$(date +%s 2>/dev/null || echo 0)"
+    read -r last_fetch <"$fetch_stamp" 2>/dev/null || last_fetch=0
+    if [[ "$last_fetch" =~ ^[0-9]+$ ]] && (( now_ep >= last_fetch && now_ep - last_fetch < min_fetch_gap )); then
+      return 0
+    fi
+  fi
   # Do not build an unpushed/local head. A failed fetch cannot warm a stale remote ref.
   git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" || return 0
   tip="$(lease_remote_tip)" || return 0
   [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || return 0
-  cache="$(prewarm_cache_root)"
-  prewarm_attempt_next "$cache" "$tip" >/dev/null || return 0
+  if ! prewarm_attempt_next "$cache" "$tip" >/dev/null; then
+    if [[ -d "$cache" && ! -L "$cache" ]]; then
+      date +%s >"$fetch_stamp.tmp.$$" 2>/dev/null && mv -f -- "$fetch_stamp.tmp.$$" "$fetch_stamp" 2>/dev/null || rm -f -- "$fetch_stamp.tmp.$$"
+    fi
+    return 0
+  fi
   unit="$(prewarm_unit "$LEASE_DEPLOY_LOCK")"
   # No inherited worker/deploy/DB fds. A running same-name unit prevents duplicate warmers.
   systemd-run --quiet --collect --unit="$unit" --property=Nice=15 --property=CPUWeight=1 \

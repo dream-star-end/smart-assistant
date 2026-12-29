@@ -196,10 +196,14 @@ export class PermissionRequestItem {
   peerId: string = '';
   toolName: string = '';
   inputPreview: string = '';
+  computerReason: string = '';
+  expiresAt: number = 0;
+  approvalInvalid: boolean = false;
   behavior: string = '';
   settledReason: string = '';
   isAskUserQuestion: boolean = false;
   settled: boolean = false;
+  serverSettled: boolean = false;
   questions: OptionGroup[] = [];
   selectedAnswers: Map<string, string> = new Map<string, string>();
 
@@ -209,10 +213,14 @@ export class PermissionRequestItem {
     copy.peerId = this.peerId;
     copy.toolName = this.toolName;
     copy.inputPreview = this.inputPreview;
+    copy.computerReason = this.computerReason;
+    copy.expiresAt = this.expiresAt;
+    copy.approvalInvalid = this.approvalInvalid;
     copy.behavior = this.behavior;
     copy.settledReason = this.settledReason;
     copy.isAskUserQuestion = this.isAskUserQuestion;
     copy.settled = this.settled;
+    copy.serverSettled = this.serverSettled;
     copy.questions = [];
     for (let i: number = 0; i < this.questions.length; i++) {
       copy.questions.push(this.questions[i].clone());

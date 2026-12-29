@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily lossless cold copy of >60d commercial user files to 30 TiB Google Drive
+
+[Timer]
+OnCalendar=*-*-* 06:15:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

@@ -36,7 +36,7 @@ import { selectProjectMedia } from './mediaSelection.js'
 export const CREATIVE_CREDIT_PRICES = {
   voice: 10n,
   dialogue: 10n,
-  edge: 10n,
+  edge: 0n,
   sfx: 10n,
   music: 20n,
   upscale: 20n,

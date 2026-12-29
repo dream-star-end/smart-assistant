@@ -2,7 +2,7 @@ import { antigravityRootPath, antigravitySessionBrainDir } from '../contracts/sw
 export { antigravitySessionBrainDir }
 import { antigravityStickyHomeSettings, stickyLaunchMode } from '../settings/toolProcesses.js'
 import {
-  isEngineLocalTurnExempt, platformHome,
+  isEngineLocalTurnExempt, personalMemoryBridgeSettings, platformHome,
   antigravityProjectionSettings, mcpBridgeLaunchSettings, mcpEndpointProbeSettings, memoryMcpLaunchSettings,
 } from '../gatewayRuntimeSettings.js'
 import { createLogger } from '../logger.js'
@@ -724,6 +724,7 @@ function buildAntigravityMcpServerEntry(params: {
       OPENCLAUDE_GATEWAY_PORT: String(input.gatewayPort), OPENCLAUDE_GATEWAY_TOKEN_FILE: tokenFile, OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
       OPENCLAUDE_DELEGATION_DEPTH: String(input.delegationDepth), OPENCLAUDE_ENGINE: 'antigravity', ...mcpBrokerEnv,
       ...(isEngineLocalTurnExempt() ? { OPENCLAUDE_DOGFOOD_SKILL_SECTIONS: '1' } : {}),
+      ...personalMemoryBridgeSettings(),
       ...(!readOnly && !assistantOrchestrator && hostPathDir ? { BASH_ENV: join(launchHome, '.profile') } : {}),
       ...(readOnly ? { OC_READ_ONLY_TURN: '1', OPENCLAUDE_ADVISOR_READ_ONLY: '1' } : {}),
       ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),

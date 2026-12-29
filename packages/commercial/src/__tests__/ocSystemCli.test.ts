@@ -82,4 +82,61 @@ describe('oc-system trusted static help', () => {
     assert.notEqual(r.status, 0)
     assert.doesNotMatch(r.stdout + r.stderr, /must-not-load-external-reference/)
   })
+  test('skill reads enqueue lightweight layer=platform telemetry and fail silently when disabled or unwritable', () => {
+    const ocHome = mkdtempSync(join(tmpdir(), 'oc-system-telemetry-'))
+    const rUi = spawnSync('python3', [loader, 'skill', 'ui'], {
+      encoding: 'utf8',
+      cwd: '/',
+      timeout: 5_000,
+      env: { ...process.env, OPENCLAUDE_HOME: ocHome, OC_MARKET_SKILL_USAGE: '1' },
+    })
+    assert.equal(rUi.status, 0, rUi.stderr)
+    assert.equal(rUi.stderr, '')
+    assert.equal(rUi.stdout, readFileSync(join(guides, 'references/ui.md'), 'utf8'))
+
+    const rOpenUi = spawnSync('python3', [loader, 'skill', 'ui', 'openui'], {
+      encoding: 'utf8',
+      cwd: '/',
+      timeout: 5_000,
+      env: { ...process.env, OPENCLAUDE_HOME: ocHome, OC_MARKET_SKILL_USAGE: '1' },
+    })
+    assert.equal(rOpenUi.status, 0, rOpenUi.stderr)
+
+    const queueDir = join(ocHome, 'skill-usage-report.d')
+    const files = readdirSync(queueDir).filter((f) => f.endsWith('.json')).sort()
+    assert.equal(files.length, 2)
+    const payloads = files.map((f) => JSON.parse(readFileSync(join(queueDir, f), 'utf8')))
+    assert.deepEqual(
+      payloads.map((e: any) => [e.payload.slug, e.payload.layer]).sort(),
+      [
+        ['intelligent-ui', 'platform'],
+        ['openui', 'platform'],
+      ],
+    )
+
+    const rOff = spawnSync('python3', [loader, 'skill', 'ui'], {
+      encoding: 'utf8',
+      cwd: '/',
+      timeout: 5_000,
+      env: { ...process.env, OPENCLAUDE_HOME: ocHome, OC_MARKET_SKILL_USAGE: '0' },
+    })
+    assert.equal(rOff.status, 0)
+    assert.equal(readdirSync(queueDir).filter((f) => f.endsWith('.json')).length, 2)
+
+    const notADir = join(ocHome, 'not-a-dir')
+    writeFileSync(notADir, 'block')
+    const rFailSilent = spawnSync('python3', [loader, 'skill', 'ui'], {
+      encoding: 'utf8',
+      cwd: '/',
+      timeout: 5_000,
+      env: {
+        ...process.env,
+        OPENCLAUDE_SKILL_USAGE_QUEUE_DIR: join(notADir, 'nested'),
+        OC_MARKET_SKILL_USAGE: '1',
+      },
+    })
+    assert.equal(rFailSilent.status, 0)
+    assert.equal(rFailSilent.stderr, '')
+    assert.equal(rFailSilent.stdout, readFileSync(join(guides, 'references/ui.md'), 'utf8'))
+  })
 })

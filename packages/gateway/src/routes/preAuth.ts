@@ -16,7 +16,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { checkToken, verifyPassword, signJwt } from '../auth.js'
 import { LOCAL_RELAY_ROUTES } from '../contracts/localRelayRoutes.js'
 import { decideSkillLocalRelay, SKILL_LOCAL_RELAY_PREFIX } from '../contracts/skillLocalRelay.js'
-import { PROJECT_SEARCH_LOCAL_PATH, QMD_EMBED_LOCAL_PATH } from '@openclaude/protocol'
+import {
+  MEMORY_DECIDE_LOCAL_PATH,
+  MEMORY_EMBED_LOCAL_PATH,
+  PROJECT_SEARCH_LOCAL_PATH,
+  QMD_EMBED_LOCAL_PATH,
+} from '@openclaude/protocol'
 import type { bindGatewayTools } from '../gatewayToolHost.js'
 import type { DelegateCancelHost } from '../delegateCancel.js'
 import type { DelegateInflightSurfaceStore } from '../delegateInflightSurface.js'
@@ -37,6 +42,8 @@ export interface PreAuthRoutesIo {
   searchProject: (input: import('../projectSearchLocal.js').ProjectSearchLocalRequest) =>
     Promise<import('../projectSearchLocal.js').ProjectSearchLocalResult>
   embedQuery: ReturnType<typeof bindGatewayTools>['embedQuery']
+  memoryEmbedLocal?: ReturnType<typeof bindGatewayTools>['memoryEmbedLocal']
+  memoryDecideLocal?: ReturnType<typeof bindGatewayTools>['memoryDecideLocal']
   handleSystemHelp?(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleRemoteSwarmLocal?(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
   handleToolBrokerLocal?(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
@@ -145,6 +152,47 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
     (io, req, res) => {
       const authorized = checkToken(io.extractToken(req), io.deps.config.gateway.accessToken)
       io.embedQuery({
+        method: req.method ?? 'GET',
+        remoteAddress: req.socket.remoteAddress,
+        authorized,
+      }, (limit) => io.readBody(req, limit))
+        .then((r) => io.sendJson(res, r.status, r.body))
+        .catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
+  // Managed Gemini Embedding 2 loopback proxy (OCV5-1729): loopback-only + raw gateway token.
+  // Keeps plaintext EMBEDDING_API_KEY inside the container gateway, never in tool/MCP shells.
+  predicateRoute(
+    'MEMORY_EMBED_LOCAL_PATH',
+    (_req, url) => url.pathname === MEMORY_EMBED_LOCAL_PATH,
+    (io, req, res) => {
+      if (!io.memoryEmbedLocal) {
+        io.sendJson(res, 503, { error: { code: 'PROVIDER_UNAVAILABLE', message: 'managed memory embedder unavailable' } })
+        return true
+      }
+      const authorized = checkToken(io.extractToken(req), io.deps.config.gateway.accessToken)
+      io.memoryEmbedLocal({
+        method: req.method ?? 'GET',
+        remoteAddress: req.socket.remoteAddress,
+        authorized,
+      }, (limit) => io.readBody(req, limit))
+        .then((r) => io.sendJson(res, r.status, r.body))
+        .catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
+  // Managed Gemini Decision 2 loopback proxy (OCV5-1729): loopback-only + raw gateway token.
+  predicateRoute(
+    'MEMORY_DECIDE_LOCAL_PATH',
+    (_req, url) => url.pathname === MEMORY_DECIDE_LOCAL_PATH,
+    (io, req, res) => {
+      if (!io.memoryDecideLocal) {
+        io.sendJson(res, 503, { error: { code: 'PROVIDER_UNAVAILABLE', message: 'managed memory decision unavailable' } })
+        return true
+      }
+      const authorized = checkToken(io.extractToken(req), io.deps.config.gateway.accessToken)
+      io.memoryDecideLocal({
         method: req.method ?? 'GET',
         remoteAddress: req.socket.remoteAddress,
         authorized,
