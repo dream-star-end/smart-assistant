@@ -126,7 +126,7 @@ TURN_ERR_WINDOW_SECS="${V5MON_TURN_ERR_WINDOW:-600}"   # turn 失败回看窗口
 TURN_ERR_RATE_PCT="${V5MON_TURN_ERR_RATE_PCT:-20}"     # 非取消终态错误率阈值(%)
 TURN_ERR_RATE_MIN_TOTAL="${V5MON_TURN_ERR_RATE_MIN_TOTAL:-10}"  # 最小非取消终态样本
 # KP 官方托管浏览器插件版本(= KNOWLEDGE_PLANET_PLUGIN_VERSION;插件 bump 版本时同步本值)。
-KP_PLUGIN_VERSION="${V5MON_KP_VERSION:-1.5.0}"
+KP_PLUGIN_VERSION="${V5MON_KP_VERSION:-1.5.3}"
 # 客户端 4xx 风暴:同一 clientIp × route 在窗口内 >阈值 次 4xx。背景:2026-07-17 /api/media-signed
 # 20min 内 410×381 无人告警。日志消费与 check_mail 同法(grep app 日志 + 解析 "ts")。
 CLIENT_4XX_WINDOW_SECS="${V5MON_CLIENT_4XX_WINDOW:-600}"     # 回看窗(10min)
