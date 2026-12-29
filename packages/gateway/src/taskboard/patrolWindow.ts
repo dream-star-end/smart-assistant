@@ -99,11 +99,35 @@ export function zonedDayRangeMs(
     const start = Date.UTC(y, m - 1, d, 0, 0, 0) - 8 * 3600_000
     return { start, end: start + 24 * 3600_000 }
   }
-  // 其它时区:从 UTC 正午附近扫到该本地日的 00:00。
-  const probe = Date.UTC(y, m - 1, d, 12, 0, 0)
-  const localHour = zonedDateParts(new Date(probe), timeZone).hour
-  const start = probe - localHour * 3600_000
-  return { start, end: start + 24 * 3600_000 }
+  // 把本地日历字段投影到 UTC 刻度作比较，不能只看小时或假定一天恒为 24h。
+  const dayMs = 86_400_000
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: 'numeric', minute: 'numeric', second: 'numeric',
+  })
+  const localTime = (at: number): number => {
+    const parts = formatter.formatToParts(at)
+    const part = (key: Intl.DateTimeFormatPartTypes) => Number(parts.find(p => p.type === key)?.value)
+    const date = new Date(0)
+    date.setUTCFullYear(part('year'), part('month') - 1, part('day'))
+    return date.setUTCHours(part('hour') % 24, part('minute'), part('second'))
+  }
+  const boundary = (target: number): number => {
+    // 先用前一天的偏移推算并验证，这样重复的零点取第一次，跳过的日期给出空区间。
+    let left = target - dayMs
+    let right = target + dayMs
+    const guess = left + (target - localTime(left))
+    if (localTime(guess - 1) < target && localTime(guess) >= target) return guess
+    // 偏移有变时找第一个进入目标日或更晚日期的瞬间；48h 二分至毫秒最多 28 步。
+    while (right - left > 1) {
+      const mid = Math.floor((left + right) / 2)
+      if (localTime(mid) < target) left = mid
+      else right = mid
+    }
+    return right
+  }
+  const day = Date.UTC(y, m - 1, d)
+  return { start: boundary(day), end: boundary(day + dayMs) }
 }
 
 // ── cron 字段匹配(与 gateway/src/cron.ts:730-760 对齐) ─────────────────────

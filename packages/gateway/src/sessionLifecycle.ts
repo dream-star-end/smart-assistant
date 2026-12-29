@@ -31,17 +31,19 @@ import {
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { getEngineContextMessages, paths } from '@openclaude/storage'
-import {
-  estimateModelHistoryTokens,
-} from '@openclaude/protocol'
 import { cleanupSessionArtifacts } from './engine/sessionArtifacts.js'
-import { safeSliceHead } from './contracts/previewSlice.js'
+import { buildRollingCheckpointSummary } from './sessionCheckpointAnchors.js'
 import {
-  buildLegacyRollingCheckpointSummary,
-  buildRollingCheckpointSummary,
-  type RollingCheckpointSummaryMode,
-  type RollingCheckpointSummaryOptions,
-} from './sessionCheckpointAnchors.js'
+  type CompactRunner,
+  type CompactionProjection,
+  type SessionCompactOptions,
+  type SessionCompactOutcome,
+  projectCheckpointCompaction,
+  projectNativeCompaction,
+  resolveCompactionPlan,
+  sessionBusyForCompact,
+  slashCompactionPrompt,
+} from './session/compactionPolicy.js'
 import { contextCompactionsTotal } from './metrics.js'
 import { enqueueContextEvalEvent } from './v3ToolFailureReporter.js'
 import {
@@ -52,11 +54,7 @@ import {
   savePendingCheckpoint,
   unmarkSessionCompacting,
 } from './sessionCheckpointStore.js'
-import {
-  canRunLocalCcbNativeSlashCompact,
-  clearSessionAutoCompactState,
-  sessionAutoStates,
-} from './session/autoCompactState.js'
+import { clearSessionAutoCompactState, sessionAutoStates } from './session/autoCompactState.js'
 import { runPeriodicBgCommandSweep } from './sessionBgCommands.js'
 import { boxIdleLifecycle } from './boxIdleRecovery.js'
 import { boxIdlePreExpiryMs, cancelIdlePreExpiry } from './engine/boxContextBudget.js'
@@ -75,7 +73,7 @@ import {
 } from './engine/residentRunnerPolicy.js'
 import type { SessionHostPort as SessionManager } from './contracts/sessionHostPort.js'
 import type { AgentSession } from './sessionTypes.js'
-import type { PreheatOutcome, PromptQueueExecutionFence } from './session/types.js'
+import type { PreheatOutcome } from './session/types.js'
 import { ENGINE_PREHEAT_DEADLINE_DEFAULT_MS } from './session/sessionUtils.js'
 import { exportSessionCapsuleOnSafeBoundary } from './sessionAuthorityHook.js'
 import { resolveOptionalGatewayPort } from './gatewayTypes.js'
@@ -1245,7 +1243,7 @@ export async function prepareModelSwitch(
       session._lastNativeCompactionSummary = undefined
       await this.submit(
         session,
-        '/compact preserve the user goal, decisions, constraints, current work, files, errors, and next steps',
+        slashCompactionPrompt(),
         () => {},
         undefined, undefined, undefined, undefined, undefined,
         { modelSwitchInternal: switchId },
@@ -1280,46 +1278,14 @@ export async function prepareModelSwitch(
   }
 }
 
-export interface SessionCompactOptions {
-  instructions?: string
-  requestId?: string
-  /** 'manual' (default, user/WS initiated) or 'auto' (seamless background auto-compact). */
-  mode?: 'manual' | 'auto'
-  /** B3: Caller already holds its own single inbound clientTurn (allow _activeClientTurnCount <= 1, still reject >= 2). */
-  allowSingleSelfClientTurn?: boolean
-  /** B3: Active prompt-queue execution fence owned by caller so inner local CCB `/compact` shares the same owner. */
-  queueExecutionFence?: PromptQueueExecutionFence
-  /** Caller already holds `session.lock` (used ONLY by in-turn universal overflow auto-recovery). */
-  skipLock?: boolean
-  /** Force durable Rolling Checkpoint Reset regardless of engine native compact support. */
-  forceCheckpointReset?: boolean
-  /** Optional test seam / override for loading persisted session history. */
-  loadHistoryMessages?: () => Promise<unknown[] | null>
-  /** Optional test seam / override for checkpoint persistence directory. */
-  checkpointDir?: string
-}
-
-export interface SessionCompactOutcome {
-  ok: boolean
-  supported: boolean
-  engine: string
-  strategy?: 'native_summary' | 'checkpoint_reset'
-  beforeTokens?: number
-  afterTokens?: number
-  beforeBytes?: number
-  afterBytes?: number
-  droppedEntries?: number
-  summaryPreview?: string
-  error?: string
-}
-
+export type { SessionCompactOptions, SessionCompactOutcome }
+export { isSessionCompacting }
 export {
   buildLegacyRollingCheckpointSummary,
   buildRollingCheckpointSummary,
-  isSessionCompacting,
   type RollingCheckpointSummaryMode,
   type RollingCheckpointSummaryOptions,
-}
+} from './sessionCheckpointAnchors.js'
 
 /** Backward-compatible test/diagnostic helpers backed by durable checkpoint store (B7). */
 export function setPendingCheckpointSummary(session: AgentSession, summary: string): void {
@@ -1349,6 +1315,122 @@ function nativeCompactWatermark(sessionKey: string): number | undefined {
   return used !== undefined && Number.isSafeInteger(used) && used > 0 ? used : undefined
 }
 
+function finishCompaction({ event, outcome }: CompactionProjection): SessionCompactOutcome {
+  const { engine, strategy } = outcome
+  contextCompactionsTotal.inc({ engine, strategy, outcome: 'ok' })
+  enqueueContextEvalEvent(event)
+  return outcome
+}
+
+// submit() takes session.lock itself. Preserve the queue owner's fence but
+// never hold that lock across a slash command.
+async function submitSlashCompaction(
+  this: SessionLifecycleHost,
+  session: AgentSession,
+  engine: string,
+  instructions: string | undefined,
+  opts: SessionCompactOptions,
+): Promise<SessionCompactOutcome> {
+  const beforeTokens = nativeCompactWatermark(session.sessionKey)
+  const compactStartedAt = Date.now()
+  session._lastNativeCompactionSummary = undefined
+  let sawCompactedCompletion = false
+  let sawTurnError = false
+  await this.submit(
+    session,
+    slashCompactionPrompt(instructions),
+    (e) => {
+      // A compacting status or a transport file_reference is not completion.
+      if (e.kind === 'context_compacted' && e.compaction?.strategy === 'native_summary') {
+        sawCompactedCompletion = true
+      }
+      if (e.kind === 'error') sawTurnError = true
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      serviceTier: null,
+      _internalCompact: true,
+      ...(opts.queueExecutionFence ? { queueExecutionFence: opts.queueExecutionFence } : {}),
+    },
+  )
+  let summary = (session._lastNativeCompactionSummary as string | undefined)?.trim() ?? ''
+  if (
+    !sawTurnError &&
+    !sawCompactedCompletion &&
+    !summary &&
+    typeof session.runner.readCompactionHandoffSince === 'function'
+  ) {
+    const handoff = await session.runner.readCompactionHandoffSince(compactStartedAt).catch(() => undefined)
+    summary = handoff?.summaryText?.trim() ?? ''
+  }
+  if (sawTurnError || (!sawCompactedCompletion && !summary)) {
+    contextCompactionsTotal.inc({ engine, strategy: 'native_summary', outcome: 'unconfirmed' })
+    return { ok: false, supported: true, engine, strategy: 'native_summary', error: 'COMPACTION_NOT_CONFIRMED' }
+  }
+  return finishCompaction(projectNativeCompaction(session, engine, beforeTokens, summary))
+}
+
+async function compactWithCheckpoint(
+  this: SessionLifecycleHost,
+  session: AgentSession,
+  engine: string,
+  instructions: string | undefined,
+  opts: SessionCompactOptions,
+  nonTerminalRunner: CompactRunner | undefined,
+): Promise<SessionCompactOutcome> {
+  const failed = { ok: false, supported: true, engine, strategy: 'checkpoint_reset' } as const
+  let messages: unknown[] | null
+  try {
+    messages = opts.loadHistoryMessages
+      ? await opts.loadHistoryMessages()
+      : await getEngineContextMessages(session.peerId, session.userId ?? 'default', { engine, currentUserText: '' })
+  } catch (err) {
+    log.warn('checkpoint reset history load failed; aborting compaction', { sessionKey: session.sessionKey }, err)
+    return { ...failed, error: 'HISTORY_UNAVAILABLE' }
+  }
+  if (messages === null || messages === undefined) return { ...failed, error: 'HISTORY_UNAVAILABLE' }
+
+  const checkpoint = buildRollingCheckpointSummary(messages, instructions)
+  if (checkpoint.beforeBytes === 0) {
+    // Missing master-owned rows are distinct from a genuinely empty session.
+    const likelyExternalHistory =
+      Boolean(session.ccbSessionId) || this._resumeMap.has(session.sessionKey) || (session.turns ?? 0) > 0
+    return { ...failed, error: likelyExternalHistory ? 'HISTORY_UNAVAILABLE' : 'NO_HISTORY_TO_COMPACT' }
+  }
+
+  // B7: persist atomically before touching any native or mapped resume handle.
+  try {
+    savePendingCheckpoint(session.sessionKey, checkpoint.summary, { instructions, baseDir: opts.checkpointDir })
+  } catch (err) {
+    log.error('checkpoint reset failed to persist checkpoint; aborting reset', { sessionKey: session.sessionKey }, err)
+    return { ...failed, error: 'CHECKPOINT_PERSIST_FAILED' }
+  }
+
+  // B8: never call terminal shutdown on a non-terminal lane, even when it
+  // does not expose a restart hook.
+  if (nonTerminalRunner) {
+    if (typeof nonTerminalRunner.restartForConfigChange === 'function') {
+      await nonTerminalRunner.restartForConfigChange().catch(() => {})
+    }
+  } else if (session.runner.isRunning) {
+    await session.runner.shutdown().catch(() => {})
+  }
+
+  forgetResumeEntryOnHost(this, session.sessionKey)
+  session.ccbSessionId = null
+  session.runner.clearSessionId?.()
+  this._saveResumeMap()
+  session._historicalContextInjected = false
+  session._historicalContextInjectedKey = undefined
+  session._forceHistoricalContextOnFirstTurn = true
+  session._contextRebuildNotice = undefined
+  return finishCompaction(projectCheckpointCompaction(session, engine, checkpoint))
+}
+
 /**
  * Unified cross-engine session compaction (OCV5-840 B3/B6/B7/B8):
  * - Shared per-session compaction mutex + `session.lock` coordination (`try/finally` release).
@@ -1368,303 +1450,46 @@ export async function compactSession(
   opts: SessionCompactOptions = {},
 ): Promise<SessionCompactOutcome> {
   const engine = session.providerTag || session.runner.engineId || 'unknown'
+  const refused = { ok: false, supported: true, engine }
   if (isSessionCompacting(session.sessionKey)) {
-    return { ok: false, supported: true, engine, error: 'SESSION_COMPACT_IN_PROGRESS' }
+    return { ...refused, error: 'SESSION_COMPACT_IN_PROGRESS' }
   }
-  const maxAllowedClientTurns = opts.allowSingleSelfClientTurn ? 1 : 0
-  if (
-    !opts.skipLock &&
-    ((session._activeTurnCount ?? 0) > 0 ||
-      (session._activeClientTurnCount ?? 0) > maxAllowedClientTurns ||
-      (session._idleInternalTurns ?? 0) > 0)
-  ) {
-    return { ok: false, supported: true, engine, error: 'SESSION_BUSY' }
+  const maxClientTurns = opts.allowSingleSelfClientTurn ? 1 : 0
+  if (!opts.skipLock && sessionBusyForCompact(session, maxClientTurns)) {
+    return { ...refused, error: 'SESSION_BUSY' }
   }
   if (!markSessionCompacting(session.sessionKey, opts.mode === 'auto' ? 'auto' : 'manual')) {
-    return { ok: false, supported: true, engine, error: 'SESSION_COMPACT_IN_PROGRESS' }
+    return { ...refused, error: 'SESSION_COMPACT_IN_PROGRESS' }
   }
+
   try {
     const instructions = opts.instructions?.trim()
-    const runnerAny = session.runner as unknown as {
-      executionBackend?: { kind?: string }
-      restartForConfigChange?: () => Promise<void>
-    }
-    const isNonTerminalRemoteReset =
-      runnerAny.executionBackend?.kind === 'codex-app-server-v1' ||
-      typeof runnerAny.restartForConfigChange === 'function'
-    const hasRemoteBackend = Boolean(runnerAny.executionBackend?.kind)
-    const compactMode = resolveNativeCompactMode(session.runner.capabilities, engine)
-
-    // 1. Local native `/compact` for engines declaring `nativeCompactMode === 'slash_compact'`
-    //    when native conversation history is already held by the engine.
-    if (
-      canRunLocalCcbNativeSlashCompact(
-        session,
-        compactMode === 'slash_compact',
-        hasRemoteBackend,
-        opts,
-      )
-    ) {
-      const beforeTokens = nativeCompactWatermark(session.sessionKey)
-      const compactStartedAt = Date.now()
-      session._lastNativeCompactionSummary = undefined
-      let sawCompactedCompletion = false
-      let sawTurnError = false
-      const prompt = instructions
-        ? `/compact ${instructions}`
-        : '/compact preserve the user goal, decisions, constraints, current work, files, errors, and next steps'
-      await this.submit(
-        session,
-        prompt,
-        (e) => {
-          // B6: NEVER treat `turn_status === 'compacting'` progress or transport `file_reference`
-          // as native compaction completion! Only accept `strategy === 'native_summary'`.
-          if (e.kind === 'context_compacted' && e.compaction?.strategy === 'native_summary') {
-            sawCompactedCompletion = true
-          }
-          if (e.kind === 'error') sawTurnError = true
-        },
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        {
-          serviceTier: null,
-          _internalCompact: true,
-          ...(opts.queueExecutionFence ? { queueExecutionFence: opts.queueExecutionFence } : {}),
-        },
-      )
-      let summary = (session._lastNativeCompactionSummary as string | undefined)?.trim() ?? ''
-      if (
-        !sawTurnError &&
-        !sawCompactedCompletion &&
-        !summary &&
-        typeof session.runner.readCompactionHandoffSince === 'function'
-      ) {
-        const handoff = await session.runner
-          .readCompactionHandoffSince(compactStartedAt)
-          .catch(() => undefined)
-        if (handoff?.summaryText?.trim()) {
-          summary = handoff.summaryText.trim()
-          sawCompactedCompletion = true
-        }
-      }
-      if (sawTurnError || (!sawCompactedCompletion && !summary)) {
-        contextCompactionsTotal.inc({ engine, strategy: 'native_summary', outcome: 'unconfirmed' })
-        return {
-          ok: false,
-          supported: true,
-          engine,
-          strategy: 'native_summary',
-          error: 'COMPACTION_NOT_CONFIRMED',
-        }
-      }
-      const afterTokens = summary ? estimateModelHistoryTokens(summary) : undefined
-      const afterBytes = summary ? Buffer.byteLength(summary, 'utf8') : undefined
-      contextCompactionsTotal.inc({ engine, strategy: 'native_summary', outcome: 'ok' })
-      enqueueContextEvalEvent({
-        eventKind: 'context_compacted',
-        sessionKey: session.sessionKey,
-        agentId: session.agentId || 'main',
-        turnIndex: session.turns > 0 ? session.turns : undefined,
-        engine,
-        model: session.model,
-        compactionScope: 'session',
-        compactionStrategy: 'native_summary',
-        ...(beforeTokens !== undefined ? { beforeTokens } : {}),
-        ...(afterTokens !== undefined ? { afterTokens } : {}),
-        ...(afterBytes !== undefined ? { afterBytes } : {}),
-      })
-      return {
-        ok: true,
-        supported: true,
-        engine,
-        strategy: 'native_summary',
-        ...(beforeTokens !== undefined ? { beforeTokens } : {}),
-        ...(afterTokens !== undefined ? { afterTokens } : {}),
-        ...(afterBytes !== undefined ? { afterBytes } : {}),
-        ...(summary ? { summaryPreview: safeSliceHead(summary, 280) } : {}),
-      }
+    const plan = resolveCompactionPlan(session, engine, opts)
+    if (plan.mode === 'slash_compact') {
+      return await submitSlashCompaction.call(this, session, engine, instructions, opts)
     }
 
-    // Non-CCB paths share `session.lock` with normal `submit()` (B3) so in-flight turns settle
-    // first and concurrent submits cannot race with history read + runner reset.
-    let releaseLock: () => void = () => {}
-    if (!opts.skipLock) {
-      const prevLock = session.lock ?? Promise.resolve()
-      session.lock = new Promise<void>((r) => {
-        releaseLock = r
-      })
-      await prevLock
-    }
+    // B3: hold the turn lock through RPC or checkpoint reset. The outer
+    // compaction mutex must outlive this lock and the asynchronous work.
+    let releaseLock: (() => void) | undefined
     try {
-      if (
-        !opts.skipLock &&
-        ((session._activeTurnCount ?? 0) > 0 ||
-          (session._activeClientTurnCount ?? 0) > maxAllowedClientTurns ||
-          (session._idleInternalTurns ?? 0) > 0)
-      ) {
-        return { ok: false, supported: true, engine, error: 'SESSION_BUSY' }
+      if (!opts.skipLock) {
+        const prevLock = session.lock ?? Promise.resolve()
+        session.lock = new Promise<void>((resolve) => { releaseLock = resolve })
+        await prevLock
+        if (sessionBusyForCompact(session, maxClientTurns)) {
+          return { ...refused, error: 'SESSION_BUSY' }
+        }
       }
-
-      // 2. Local RPC handoff compact (e.g. Codex `thread/compact/start`) driven by EngineCapabilities.
-      if (
-        !opts.forceCheckpointReset &&
-        !hasRemoteBackend &&
-        !isNonTerminalRemoteReset &&
-        compactMode === 'rpc_handoff' &&
-        typeof session.runner.compactForHandoff === 'function'
-      ) {
+      if (plan.mode === 'rpc_handoff' && typeof session.runner.compactForHandoff === 'function') {
         const beforeTokens = nativeCompactWatermark(session.sessionKey)
         const artifact = await session.runner.compactForHandoff()
         const summary = artifact?.summaryText?.trim() ?? ''
-        const afterTokens = summary ? estimateModelHistoryTokens(summary) : undefined
-        const afterBytes = summary ? Buffer.byteLength(summary, 'utf8') : undefined
-        contextCompactionsTotal.inc({ engine, strategy: 'native_summary', outcome: 'ok' })
-        enqueueContextEvalEvent({
-          eventKind: 'context_compacted',
-          sessionKey: session.sessionKey,
-          agentId: session.agentId || 'main',
-          turnIndex: session.turns > 0 ? session.turns : undefined,
-          engine,
-          model: session.model,
-          compactionScope: 'session',
-          compactionStrategy: 'native_summary',
-          ...(beforeTokens !== undefined ? { beforeTokens } : {}),
-          ...(afterTokens !== undefined ? { afterTokens } : {}),
-          ...(afterBytes !== undefined ? { afterBytes } : {}),
-        })
-        return {
-          ok: true,
-          supported: true,
-          engine,
-          strategy: 'native_summary',
-          ...(beforeTokens !== undefined ? { beforeTokens } : {}),
-          ...(afterTokens !== undefined ? { afterTokens } : {}),
-          ...(afterBytes !== undefined ? { afterBytes } : {}),
-          ...(summary ? { summaryPreview: safeSliceHead(summary, 280) } : {}),
-        }
+        return finishCompaction(projectNativeCompaction(session, engine, beforeTokens, summary))
       }
-
-      // 3. Antigravity / Native Cursor / CursorSand / Remote Codex / Remote CCB:
-      //    Zero-model-call Durable Rolling Checkpoint Reset (B6/B7/B8).
-      let messages: unknown[] | null
-      try {
-        if (opts.loadHistoryMessages) {
-          messages = await opts.loadHistoryMessages()
-        } else {
-          messages = await getEngineContextMessages(session.peerId, session.userId ?? 'default', {
-            engine,
-            currentUserText: '',
-          })
-        }
-      } catch (err) {
-        // B6: Never swallow history read errors as empty success, and never reset runner on error.
-        log.warn('checkpoint reset history load failed; aborting compaction', { sessionKey: session.sessionKey }, err)
-        return {
-          ok: false,
-          supported: true,
-          engine,
-          strategy: 'checkpoint_reset',
-          error: 'HISTORY_UNAVAILABLE',
-        }
-      }
-
-      if (messages === null || messages === undefined) {
-        return {
-          ok: false,
-          supported: true,
-          engine,
-          strategy: 'checkpoint_reset',
-          error: 'HISTORY_UNAVAILABLE',
-        }
-      }
-
-      const checkpoint = buildRollingCheckpointSummary(messages, instructions)
-      if (checkpoint.beforeBytes === 0) {
-        // B6: Distinguish unreadable/master-owned history from genuinely empty sessions;
-        // never fabricate ok:true or emit sys.context_compacted when nothing was compacted.
-        const likelyExternalHistory =
-          Boolean(session.ccbSessionId) ||
-          this._resumeMap.has(session.sessionKey) ||
-          (session.turns ?? 0) > 0
-        return {
-          ok: false,
-          supported: true,
-          engine,
-          strategy: 'checkpoint_reset',
-          error: likelyExternalHistory ? 'HISTORY_UNAVAILABLE' : 'NO_HISTORY_TO_COMPACT',
-        }
-      }
-
-      // B7: Persist durable checkpoint (0600) atomically BEFORE clearing native resume handles.
-      try {
-        savePendingCheckpoint(session.sessionKey, checkpoint.summary, {
-          instructions,
-          baseDir: opts.checkpointDir,
-        })
-      } catch (err) {
-        log.error('checkpoint reset failed to persist checkpoint; aborting reset', { sessionKey: session.sessionKey }, err)
-        return {
-          ok: false,
-          supported: true,
-          engine,
-          strategy: 'checkpoint_reset',
-          error: 'CHECKPOINT_PERSIST_FAILED',
-        }
-      }
-
-      // B8: Reset native runner handle safely.
-      // Remote Codex lanes MUST NOT call terminal `shutdown()` (which triggers `stopLane()`
-      // and causes `CODEX_LANE_CLOSED` on the next turn).
-      if (isNonTerminalRemoteReset) {
-        if (typeof runnerAny.restartForConfigChange === 'function') {
-          await runnerAny.restartForConfigChange().catch(() => {})
-        }
-      } else if (session.runner.isRunning) {
-        await session.runner.shutdown().catch(() => {})
-      }
-
-      const key = session.sessionKey
-      forgetResumeEntryOnHost(this, key)
-      session.ccbSessionId = null
-      session.runner.clearSessionId?.()
-      this._saveResumeMap()
-      session._historicalContextInjected = false
-      session._historicalContextInjectedKey = undefined
-      session._forceHistoricalContextOnFirstTurn = true
-      session._contextRebuildNotice = undefined
-      contextCompactionsTotal.inc({ engine, strategy: 'checkpoint_reset', outcome: 'ok' })
-      enqueueContextEvalEvent({
-        eventKind: 'context_compacted',
-        sessionKey: session.sessionKey,
-        agentId: session.agentId || 'main',
-        turnIndex: session.turns > 0 ? session.turns : undefined,
-        engine,
-        model: session.model,
-        compactionScope: 'session',
-        compactionStrategy: 'checkpoint_reset',
-        beforeBytes: checkpoint.beforeBytes,
-        afterBytes: checkpoint.afterBytes,
-        beforeTokens: checkpoint.beforeTokens,
-        afterTokens: checkpoint.afterTokens,
-        droppedEntries: checkpoint.droppedEntries,
-      })
-      return {
-        ok: true,
-        supported: true,
-        engine,
-        strategy: 'checkpoint_reset',
-        beforeBytes: checkpoint.beforeBytes,
-        afterBytes: checkpoint.afterBytes,
-        beforeTokens: checkpoint.beforeTokens,
-        afterTokens: checkpoint.afterTokens,
-        droppedEntries: checkpoint.droppedEntries,
-        summaryPreview: safeSliceHead(checkpoint.summary, 280),
-      }
+      return await compactWithCheckpoint.call(this, session, engine, instructions, opts, plan.nonTerminalRunner)
     } finally {
-      releaseLock()
+      releaseLock?.()
     }
   } catch (err) {
     if (!session._plannedTeardown) {

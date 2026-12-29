@@ -19,6 +19,9 @@ import {
   type ExpertTeamPayload,
   type RoundtableHandoffPayload,
   type ServiceTier,
+  type PromptQueueClaimRequest,
+  type PromptQueueClaimResult,
+  type PromptQueueDetailContract,
   type PromptQueueMutationFrame,
   type PromptQueueSnapshot,
   PromptQueueSnapshot as PromptQueueSnapshotSchema,
@@ -49,96 +52,26 @@ export interface PromptQueueWireOwner {
   peer: { id: string; kind: 'dm' }
 }
 
-export interface PromptQueueDetail {
-  owner: PromptQueueSnapshot['owner']
-  snapshotVersion: string
-  itemId: string
-  clientMessageId: string
-  state: string
-  content: Record<string, unknown>
-  contentHash: string
-  contentBytes: string
-  attachments: Array<{
-    ordinal: number
-    kind: string
-    url: string
-    mimeType?: string
-    filename?: string
-    hidden?: boolean
-    contentSha256?: string
-    sizeBytes?: string
-  }>
-  requestedExecution: {
-    agentId: string
-    model?: string
-    modelSwitchId?: string
-    modelSwitchConsent?: string
-    effortLevel?: string | null
-    persistentLimits?: PersistentLimits
-    teamMode?: boolean
-    swarmMode?: boolean
-    swarmAllowCrossFamily?: boolean
-    collabMode?: CollaborationMode
-    advisorModel?: string
-    collabConfigVersion?: string
-    expertTeam?: ExpertTeamPayload
-    roundtableHandoff?: RoundtableHandoffPayload
-    contextTier?: CursorContextTier
-    serviceTier?: ServiceTier | null
-  }
-  deliveryIntent?: {
-    mode?: string
-    expectedTurnId?: string
-    idempotencyKey?: string
-  }
-  deliveryToken?: string
-  engineReceipt?: Record<string, unknown>
-  blockedReasonCode?: string
-  createdAt: number
-  updatedAt: number
-}
+export type { PromptQueueClaimRequest, PromptQueueClaimResult }
 
-export type PromptQueueClaimRequest =
-  | { action: 'acquire'; expectedVersion: string }
-  | {
-      action: 'release'
-      epoch: string
-      claimToken: string
-      disposition: 'retryable' | 'user_action_required'
-      reasonCode?: string
-    }
-  | {
-      action: 'activate'
-      epoch: string
-      claimToken: string
-      turnId: string
-      turnIndex: number
-      traceId?: string
-      steerDelivery: 'native' | 'fork-native' | 'turn-boundary'
-    }
-  | { action: 'complete'; turnId: string; turnIndex: number }
-  | { action: 'interrupt_ack'; turnId: string }
-
-export interface PromptQueueClaimResult {
-  snapshot: PromptQueueSnapshot
-  claim?: {
-    itemId: string
-    epoch: string
-    claimToken: string
-    leaseUntil: number
-    renewed: boolean
-  }
-  outcome:
-    | 'acquired'
-    | 'renewed'
-    | 'released'
-    | 'activated'
-    | 'completed'
-    | 'interrupt_acknowledged'
-    | 'empty'
-    | 'rejected'
-  code?: string
-}
+export type PromptQueueDetail = PromptQueueDetailContract<{
+  agentId: string
+  model?: string
+  modelSwitchId?: string
+  modelSwitchConsent?: string
+  effortLevel?: string | null
+  persistentLimits?: PersistentLimits
+  teamMode?: boolean
+  swarmMode?: boolean
+  swarmAllowCrossFamily?: boolean
+  collabMode?: CollaborationMode
+  advisorModel?: string
+  collabConfigVersion?: string
+  expertTeam?: ExpertTeamPayload
+  roundtableHandoff?: RoundtableHandoffPayload
+  contextTier?: CursorContextTier
+  serviceTier?: ServiceTier | null
+}>
 
 export interface PromptQueueClientApi {
   mutate(

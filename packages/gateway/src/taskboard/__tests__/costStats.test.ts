@@ -15,6 +15,7 @@ import { createProject } from '../db/projects.js'
 import { insertRun, updateRun } from '../db/runs.js'
 import { getUsage, getUsageWithReferenceCosts } from '../db/settings.js'
 import { createTicket } from '../db/tickets.js'
+import { buildWeeklyReport, periodFromMonday } from '../db/weeklyReport.js'
 
 const dirs: string[] = []
 
@@ -104,6 +105,34 @@ describe('classifyRunCost', () => {
 })
 
 describe('queryCostStats', () => {
+  it('UTC+14 的分日统计、简报和周报使用相同的本地日期边界', async () => {
+    const db = freshDb()
+    try {
+      const { ticketId, stageId } = seedTicket(db)
+      const timeZone = 'Pacific/Kiritimati'
+      const monday = '2026-08-17'
+      const start = Date.parse('2026-08-16T10:00:00Z')
+      const nextDay = Date.parse('2026-08-17T10:00:00Z')
+      const nextWeek = Date.parse('2026-08-23T10:00:00Z')
+      const times = [start - 1, start, nextDay - 1, nextDay, nextWeek - 1, nextWeek]
+      for (const [i, at] of times.entries()) {
+        putRun(db, ticketId, stageId, at, { tokensIn: 2 ** i, tokensOut: 0, costUsd: null })
+      }
+      const range = ymdRangeMs(monday, monday, timeZone)
+      const stats = queryCostStats(db, { ...range, timeZone, groupBy: 'day' })
+      assert.deepEqual(stats.buckets.map(b => [b.key, b.tokensIn]), [[monday, 2 + 4]])
+      const { collectDigestStats } = await import('../notify.js')
+      const digest = collectDigestStats(db, monday, timeZone)
+      assert.equal(digest.runs, 2)
+      assert.equal(digest.cost?.tokensIn, 2 + 4)
+      const report = buildWeeklyReport(db, periodFromMonday(monday, timeZone))
+      assert.equal(report.stages[0].runCount, 4)
+      assert.equal(report.cost.tokensIn, 2 + 4 + 8 + 16)
+    } finally {
+      db.close()
+    }
+  })
+
   it('glm 有单价计入美元,cursor 写死 0 的 token 进 unpriced,不把缺价当 $0', () => {
     const db = freshDb()
     const { ticketId, stageId } = seedTicket(db)

@@ -22,9 +22,7 @@ import { CodexAppServerRunner } from '../engine/codexAppServerRunner.js'
 
 interface RetryHarness {
   runner: CodexAppServerRunner
-  // biome-ignore lint/suspicious/noExplicitAny: white-box drive of private surface
   r: any
-  // biome-ignore lint/suspicious/noExplicitAny: fake-SDK message capture
   messages: any[]
   cleanup: () => Promise<void>
 }
@@ -32,12 +30,9 @@ interface RetryHarness {
 async function makeRetryHarness(opts: { delayMs?: number } = {}): Promise<RetryHarness> {
   const baseTmp = await mkdtemp(join(tmpdir(), 'codex-retry-'))
   const runner = new CodexAppServerRunner({ sessionKey: 'test', agentId: 'test', cwd: baseTmp })
-  // biome-ignore lint/suspicious/noExplicitAny: capture emitted fake-SDK messages
   const messages: any[] = []
-  // biome-ignore lint/suspicious/noExplicitAny: message payloads are heterogeneous
   runner.on('message', (m: any) => messages.push(m))
   runner.on('error', () => {}) // avoid EventEmitter throwing on stray 'error'
-  // biome-ignore lint/suspicious/noExplicitAny: white-box override of private methods
   const r = runner as any
   r.ensureSpawned = async () => {
     // Alive proc with a harmless stdin so any writeRaw (settle paths) is a no-op.
@@ -70,9 +65,7 @@ async function waitFor(pred: () => boolean, timeoutMs = 2000): Promise<void> {
   throw new Error(`waitFor timed out after ${timeoutMs}ms`)
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: message filter helpers
 const results = (msgs: any[]) => msgs.filter((m) => m.type === 'result')
-// biome-ignore lint/suspicious/noExplicitAny: message filter helpers
 const statusFrames = (msgs: any[]) =>
   msgs.filter((m) => m.type === 'system' && m.subtype === 'status')
 
@@ -812,7 +805,7 @@ it('native image belongs only to its queued Codex turn and is not reduced to a p
     if (method !== 'turn/start') return {}
     inputs.push(params.input)
     setImmediate(() => h.r.currentTurnCompleter?.resolve({ status: 'completed', durationMs: 2 }))
-    return { turn: { id: 'image-' + inputs.length } }
+    return { turn: { id: `image-${inputs.length}` } }
   }
   await Promise.all([
     h.runner.submit([{ type: 'text', text: '图里是什么' }, {
@@ -824,4 +817,68 @@ it('native image belongs only to its queued Codex turn and is not reduced to a p
     [{ type: 'text', text: '图里是什么' }, { type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' }],
     [{ type: 'text', text: '继续' }],
   ])
+})
+
+describe('runTurn — launch ownership', () => {
+  it('rejects a hermetic snapshot error unchanged without leaking a listener or emitting a result', async () => {
+    const failure = new Error('repository snapshot unavailable')
+    const runner = new CodexAppServerRunner({
+      sessionKey: 'snapshot', sessionId: 'snapshot', agentId: 'test', cwd: tmpdir(),
+      hermeticNoTools: true,
+      getRepoSnapshot: () => { throw failure },
+    })
+    const messages: unknown[] = []
+    runner.on('message', message => messages.push(message))
+    const listeners = runner.listenerCount('message')
+    await assert.rejects(runner.submit('hi', 'req-snapshot'), err => err === failure)
+    assert.equal(runner.listenerCount('message'), listeners)
+    assert.deepEqual(messages, [])
+  })
+
+  it('restores earlier queued turns ahead of arrivals even if replacing the process fails', async t => {
+    const h = await makeRetryHarness()
+    t.after(h.cleanup)
+    const earlier = { prompt: 'queued before shutdown' }
+    const later = { prompt: 'arrived during shutdown' }
+    h.r.queue = [earlier]
+    h.r.proc = { killed: false }
+    h.r.spawnedAdvisorReadOnly = true
+    const listeners = h.runner.listenerCount('message')
+    h.r.shutdown = async () => {
+      assert.deepEqual(h.r.queue, [])
+      h.r.queue.push(later)
+      throw new Error('process replacement failed')
+    }
+    await h.r.runTurn('hi', 'req-replace')
+    assert.deepEqual(h.r.queue, [earlier, later])
+    assert.equal(h.r.activeRequestId, undefined)
+    assert.equal(h.runner.listenerCount('message'), listeners)
+    assert.equal(results(h.messages).length, 1)
+    assert.equal(results(h.messages)[0].is_error, true)
+  })
+
+  it('releases the delegate refresh and first-delta listener if initial thread attach fails', async t => {
+    const h = await makeRetryHarness()
+    t.after(h.cleanup)
+    const spawn = h.r.ensureSpawned
+    h.r.ensureSpawned = async () => {
+      await spawn()
+      h.r.attached = false
+    }
+    const listeners = h.runner.listenerCount('message')
+    let refreshActive: (() => boolean) | undefined
+    h.r.refreshDelegateContext = async (_traceId: string | undefined, isActive: () => boolean) => {
+      refreshActive = isActive
+    }
+    h.r._startNewThread = async () => {
+      assert.equal(refreshActive?.(), true)
+      throw new Error('initial attach failed')
+    }
+    await h.r.runTurn('hi', 'req-attach')
+    assert.equal(refreshActive?.(), false)
+    assert.equal(h.runner.listenerCount('message'), listeners)
+    assert.equal(h.r.currentTurnCompleter, null)
+    assert.equal(results(h.messages).length, 1)
+    assert.equal(results(h.messages)[0].is_error, true)
+  })
 })

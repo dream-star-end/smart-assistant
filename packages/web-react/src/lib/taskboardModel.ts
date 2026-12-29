@@ -7,7 +7,7 @@ import type { TicketType } from './taskboardFeature'
 export { TICKET_TYPES, type TicketType, syncTicketApprovalFromTicket } from './taskboardFeature'
 
 import type {
-  TicketFields, TicketStatus, TicketPriority, TicketSeverity, TicketSource, StageKind,
+  PipelineTemplate, WeeklyReportPayload, TicketFields, TicketStatus, TicketPriority, TicketSeverity, TicketSource, StageKind,
   OnSuccessAction, OnFailureAction, Project, Pipeline, PipelineStage, TicketRun, TicketComment, TicketActivity,
 } from '@openclaude/protocol/taskboardTypes'
 
@@ -19,6 +19,8 @@ export {
   type StageKind, type OnSuccessAction, type OnFailureAction, type RunTrigger, type RunStatus,
   type RunSkipReason, type RelationKind, type AuthorKind, type Project, type Pipeline, type PipelineStage,
   type TicketRun, type TicketRelation, type TicketComment, type TicketActivity,
+  type PipelineTemplate, type TemplateStageSnapshot,
+  type WeeklyPeriod, type TicketFlow, type StageSpend, type BlockedItem, type FailedRunItem,
 } from '@openclaude/protocol/taskboardTypes'
 
 /**
@@ -363,59 +365,7 @@ export interface CostStatsResult {
   buckets: CostBucket[]
 }
 
-export interface WeeklyPeriod {
-  week: string
-  fromYmd: string
-  toYmd: string
-  fromMs: number
-  toMs: number
-  timeZone: string
-}
-
-export interface TicketFlow {
-  created: number
-  completed: number
-  canceled: number
-  waitingHuman: number
-  blockedNow: number
-  statusTransitions: { from: string; to: string; count: number }[]
-}
-
-export interface StageSpend {
-  stageId: string
-  stageName: string
-  runCount: number
-  succeeded: number
-  failed: number
-  timeout: number
-  totalDurationMs: number
-  avgDurationMs: number
-}
-
-export interface BlockedItem {
-  identifier: string
-  title: string
-  blockedReason: string | null
-}
-
-export interface FailedRunItem {
-  runId: string
-  identifier: string
-  stageName: string | null
-  status: string
-  error: string | null
-  createdAt: number
-}
-
-export interface WeeklyReport {
-  period: WeeklyPeriod
-  projectId: string | null
-  flow: TicketFlow
-  stages: StageSpend[]
-  cost: CostTotals
-  blocked: BlockedItem[]
-  failedRuns: FailedRunItem[]
-}
+export type WeeklyReport = WeeklyReportPayload<CostTotals>
 
 export interface WeeklyReportQuery {
   week?: string
@@ -427,43 +377,6 @@ export interface WeeklyReportQuery {
 
 export const TEMPLATE_SOURCES = ['builtin', 'custom'] as const
 export type TemplateSource = (typeof TEMPLATE_SOURCES)[number]
-
-export interface TemplateStageSnapshot {
-  ordinal: number
-  name: string
-  kind: StageKind
-  agentId: string | null
-  model: string | null
-  promptTemplate: string | null
-  toolsets: string[] | null
-  effort: string | null
-  patrolCron: string | null
-  patrolEnabled: boolean
-  patrolTimezone: string
-  quietHoursStart: number | null
-  quietHoursEnd: number | null
-  maxRunsPerDay: number
-  timeoutSec: number
-  maxRetries: number
-  circuitBreakerThreshold: number
-  onSuccess: OnSuccessAction
-  onFailure: OnFailureAction
-  entryCondition: string | null
-  exitChecklist: string | null
-  requireHumanAck: boolean
-  autoClose: boolean
-}
-
-export interface PipelineTemplate {
-  id: string
-  slug: string
-  name: string
-  ticketType: TicketType | null
-  source: TemplateSource
-  stages: TemplateStageSnapshot[]
-  createdAt: number
-  updatedAt: number
-}
 
 export const BUILTIN_TEMPLATE_OPTIONS: ReadonlyArray<{
   id: string

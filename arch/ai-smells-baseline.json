@@ -9,11 +9,11 @@
     "lintSuppress"
   ],
   "totals": {
-    "emptyCatch": 1162,
-    "typeEscape": 491,
+    "emptyCatch": 1138,
+    "typeEscape": 490,
     "syncIo": 1859,
     "lintSuppress": 141,
-    "all": 3653
+    "all": 3628
   },
   "files": {
     "packages/channels/feishu/src/client.ts": {
@@ -1408,12 +1408,6 @@
       "syncIo": 1,
       "lintSuppress": 0
     },
-    "packages/commercial/src/media-studio/http.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/commercial/src/media-studio/providers/registry.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
@@ -1985,7 +1979,7 @@
       "lintSuppress": 0
     },
     "packages/commercial/src/ws/voiceTranscribe.ts": {
-      "emptyCatch": 34,
+      "emptyCatch": 11,
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
@@ -2910,7 +2904,7 @@
     },
     "packages/gateway/src/sessionLifecycle.ts": {
       "emptyCatch": 6,
-      "typeEscape": 1,
+      "typeEscape": 0,
       "syncIo": 4,
       "lintSuppress": 0
     },

@@ -71,7 +71,8 @@ write_cutover_grace() { event grace; }
 canonicalize_prev_release() { echo previous; }
 atomic_flip_live_symlink() { event pointer-effect; }
 cutover_smoke_healthz_only() { event old-smoke; }
-cutover_backup_units_are_live_wd() { event unit-check; return 0; }
+# A guard regression must fail the fixture before the installed restore helper can run.
+cutover_backup_units_are_live_wd() { event unit-check; exit 94; }
 oc_hotcfg_assert_tuple_viable() { :; }
 oc_hotcfg_assert_master_runtime_batch_pair() { :; }
 oc_hotcfg_canary_boot() { :; }
@@ -107,8 +108,8 @@ run_saga() {
 
     def run_shell(self, body):
         result = subprocess.run(['bash', '-c', self.script + '\n' + body],
-                                env={'PATH': os.environ['PATH']}, text=True,
-                                capture_output=True, timeout=20)
+                                env={'PATH': os.environ['PATH'], 'HOME': str(self.t), 'TMPDIR': str(self.t)},
+                                text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return self.events.read_text().splitlines() if self.events.exists() else []
 
@@ -118,26 +119,44 @@ run_saga() {
         self.assertLess(events.index('history-append'), events.index('finalize'))
 
     def test_smoke_failure_restores_keys_before_old_restart(self):
-        events = self.run_shell('FAIL_SMOKE=1; run_saga && exit 91 || :')
+        events = self.run_shell('''
+FAIL_SMOKE=1
+rc=0; run_saga || rc=$?
+event "saga:$rc:$HOTCFG_SAGA_ROLLBACK_STATE"
+''')
         self.assertEqual(events.count('master-effect'), 2)
         self.assertLess(events.index('tuple-old'), events.index('revert'))
         self.assertLess(events.index('revert'), events.index('guard:before'))
-        self.assertLess(events.index('guard:before'), len(events) - 1)
+        self.assertEqual(events[-5:], [
+            'guard:before', 'egress-effect', 'master-effect', 'smoke:1', 'saga:1:recovered',
+        ])
 
     def test_failed_restore_blocks_generic_restart_and_outer_tier2(self):
         events = self.run_shell('''
 FAIL_SMOKE=1; FAIL_REVERT=1
-run_saga && exit 91 || :
-cutover_rollback_inplace candidate "$T/backup" && exit 92 || :
-cutover_tier2_restore "$T/backup" && exit 93 || :
+rc=0; run_saga || rc=$?
+event "saga:$rc:$HOTCFG_SAGA_ROLLBACK_STATE"
+rc=0; cutover_rollback_inplace candidate "$T/backup" || rc=$?
+event "outer:$rc"
+rc=0; cutover_tier2_restore "$T/backup" || rc=$?
+event "tier2:$rc"
 ''')
-        # The real generic saga still invoked restart_cmd after revert failed;
-        # the real selfhost function rejected it before either service effect.
-        self.assertIn('guard:before', events)
-        self.assertEqual(events.count('master-effect'), 1)
-        self.assertEqual(events.count('egress-effect'), 1)
-        self.assertNotIn('pointer-effect', events)
-        self.assertNotIn('unit-check', events)
+        # Unknown carrier state stops compensation at revert, before restart or smoke.
+        # The two explicit fallback attempts must also stop at their own guards.
+        self.assertEqual(events, [
+            'apply', 'tuple-new', 'guard:after', 'egress-effect', 'master-effect', 'smoke:0',
+            'tuple-old', 'revert', 'saga:79:manual_recovery',
+            'revert', 'outer:79', 'recovery-guard', 'tier2:75',
+        ])
+
+    def test_direct_rollback_restart_requires_restored_keys(self):
+        events = self.run_shell('''
+printf after >"$T/flags"
+HOTCFG_SAGA_ROLLING_BACK=1
+rc=0; egress_slot_flip_then_master_restart || rc=$?
+event "restart:$rc"
+''')
+        self.assertEqual(events, ['guard:before', 'restart:79'])
 
     def test_history_failure_also_restores_before_old_restart(self):
         events = self.run_shell('FAIL_HISTORY=1; run_saga && exit 91 || :')

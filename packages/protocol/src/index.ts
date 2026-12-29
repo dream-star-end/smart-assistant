@@ -316,6 +316,9 @@ export {
   TOOL_BROKER_LOCAL_PREFIX, type InternalRoutePlane, type InternalRouteMatch, type InternalRouteEntry,
   INTERNAL_ROUTES, EGRESS_FORWARD_EXCEPTION_PATHS,
 } from './internalRoutes.js'
+export type {
+  PromptQueueClaimRequest, PromptQueueClaimResult, PromptQueueDetailContract,
+} from './promptQueueContracts.js'
 export {
   isToolFailureErrorClass, isLegacyToolFailureErrorClass, projectClassToLegacy, isToolFailureKind,
   isToolTerminationReason, isToolExitCode, classifyToolFailure, classifyToolFailureError, isRedactedReason,
