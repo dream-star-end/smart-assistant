@@ -11,6 +11,7 @@ import { biliToMarkdown } from "./biliMarkdown";
 import { blogToMarkdown } from "./blogMarkdown";
 import { computeOutputs } from "./formula";
 import { marketToMarkdown } from "./marketMarkdown";
+import { openUiCodeToMarkdown } from "./openui/snapshot";
 import { parseUiBlock } from "./parse";
 import { pluginToMarkdown } from "./pluginMarkdown";
 import type { CalcFormat, CalculatorSpec, Cell, IuiSpec, OutlineNode, TableSpec } from "./schema";
@@ -414,10 +415,23 @@ const FENCE_OPEN = /^( {0,3})(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n`]*$/;
  * 整段 Markdown 里的 ```ui 围栏全部换成等价 Markdown;其它围栏(含其中的 ```ui 字样)不动。
  * `streaming` = 最后一个未闭合的 ui 围栏按半截处理(能转多少转多少);否则未闭合的也按完整处理。
  */
+function hasConvertibleFence(text: string, rendering: boolean): boolean {
+  if (rendering) return /`{3,}|~{3,}/.test(text);
+  return text.includes("```ui") || text.includes("~~~ui") || /(?:`{3,}|~{3,})[ \t]*openui\b/i.test(text);
+}
+
+function convertOpenUiFence(body: string, closed: boolean, rendering: boolean): string {
+  // Values edited in an interactive view are local, not authoritative answer data.
+  // Never turn strings in the program into Markdown links, actions or new fences.
+  const snapshotMd = closed ? openUiCodeToMarkdown(body) : null;
+  const markdown = snapshotMd ?? "（交互视图 · 请参考正文）";
+  return rendering ? neutralizeUiFenceLanguagesForRender(markdown) : markdown;
+}
+
 type UiFencesToMarkdownOptions = { systemActionReferences?: "preserve" | "plain" };
 export function uiFencesToMarkdown(text: string, streaming = false, options: UiFencesToMarkdownOptions = {}): string {
   const rendering = options.systemActionReferences !== undefined;
-  if (rendering ? !/`{3,}|~{3,}/.test(text) : !text.includes("```ui") && !text.includes("~~~ui") && !/(?:`{3,}|~{3,})[ \t]*openui\b/i.test(text)) return text;
+  if (!hasConvertibleFence(text, rendering)) return text;
   const lines = normalizeInlineUiFences(text).split("\n");
   const out: string[] = [];
   let i = 0;
@@ -435,9 +449,7 @@ export function uiFencesToMarkdown(text: string, streaming = false, options: UiF
     while (j < lines.length && !closeRe.test(lines[j]!)) j += 1;
     const closed = j < lines.length;
     if (lang === "openui" || lang === "openui-lang") {
-      // Values edited in an interactive view are local, not authoritative answer data.
-      // Never turn strings in the program into Markdown links, actions or new fences.
-      if (closed || !streaming) out.push("（交互视图 · 请参考正文）");
+      out.push(convertOpenUiFence(lines.slice(i + 1, j).join("\n"), closed, rendering));
       i = closed ? j + 1 : lines.length;
       continue;
     }

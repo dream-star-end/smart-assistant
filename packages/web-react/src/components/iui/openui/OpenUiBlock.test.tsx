@@ -35,7 +35,7 @@ it("mounts the actual skill examples; a live control drives later data through f
   view.rerender(<Markdown live>{"```openui\n" + prefix + 'graph = Bars("人均'}</Markdown>);
   expect(screen.getByRole("slider")).toBe(slider);
   view.rerender(<Markdown>{fence(source) + "\n\n完成"}</Markdown>);
-  expect(await screen.findByText("人均费用对比")).toBeVisible();
+  expect(await screen.findByText(/^人均费用/)).toBeVisible();
   expect(screen.getByRole("slider")).toHaveValue("4");
   expect(screen.getAllByText("30元")).toHaveLength(2);
   expect(screen.getByText("完成")).toBeVisible();
@@ -46,10 +46,10 @@ it("derives a trend from two bindings, supports reset and isolates the next answ
   expect(screen.getAllByText("210页").length).toBeGreaterThan(1);
   fireEvent.click(screen.getByText("加速"));
   fireEvent.click(screen.getByRole("checkbox"));
-  expect(screen.getByText("三周总计").parentElement).toHaveTextContent("525页");
+  expect(screen.getByText(/^(?:三周)?总计$/).parentElement).toHaveTextContent("525页");
   expect(screen.getByRole("img")).toHaveAccessibleName("累计阅读");
   fireEvent.click(screen.getByRole("button", { name: "重置" }));
-  expect(screen.getByText("三周总计").parentElement).toHaveTextContent("210页");
+  expect(screen.getByText(/^(?:三周)?总计$/).parentElement).toHaveTextContent("210页");
   fireEvent.click(screen.getByRole("checkbox"));
   view.rerender(<OpenUiBlock code={examples[1].replace("三周阅读计划", "另一个计划")} />);
   expect(screen.getByRole("checkbox")).not.toBeChecked();
@@ -124,7 +124,7 @@ it("restores edited values only for the same session, answer, position and progr
 
 it("does not lose the committed prefix while strings, brackets and expressions are in flight", () => {
   const [prefix, graph] = examples[0].split("graph =");
-  const tail = "graph =" + graph.replace("人均费用对比", "票价 (元) ]");
+  const tail = "graph =" + graph.replace(/人均费用(?:对比)?/, "票价 (元) ]");
   for (let i = 0; i < tail.length; i++) {
     expect(localProgram(prefix + tail.slice(0, i), true, library.components).kind).toBe("ready");
   }

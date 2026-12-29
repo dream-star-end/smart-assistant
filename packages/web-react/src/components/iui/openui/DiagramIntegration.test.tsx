@@ -85,14 +85,18 @@ it("does not turn diagram title, label or note markup into elements", () => {
   expect(view.container.querySelector("img, script, foreignObject")).toBeNull();
 });
 
-it("keeps the program inert when the answer is shown as read-only history", () => {
+it("keeps the program inert when the answer is shown as read-only history", async () => {
   __resetIntelligentUiForTests({ pref: true, available: true });
-  const { container } = render(
+  const { container, rerender } = render(
     <Markdown readOnly>{`三角形试算记录\n\n\`\`\`openui\n${source}\n\`\`\``}</Markdown>,
   );
   expect(screen.getByText("三角形试算记录")).toBeVisible();
-  expect(screen.getByText("交互视图 · 请参考正文")).toBeVisible();
+  expect(await screen.findByText("默认参数静态视图")).toBeVisible();
+  expect(screen.getByText("5厘米")).toBeVisible();
+  expect(screen.getByText("三角形")).toBeVisible();
   expect(screen.queryByRole("slider")).not.toBeInTheDocument();
-  expect(screen.queryByText("5厘米")).not.toBeInTheDocument();
   expect(container.querySelector("svg")).toBeNull();
+
+  rerender(<Markdown readOnly>{'无效记录\n\n```openui\nroot = Col([HtmlView("blocked")])\n```'}</Markdown>);
+  expect(await screen.findByText("交互视图 · 请参考正文")).toBeVisible();
 });

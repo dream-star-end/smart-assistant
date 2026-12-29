@@ -204,6 +204,20 @@ describe('OCV5-885 check-context-static guards', async () => {
     assert.equal(suppressedIuiRes.pass, false)
     assert.ok(suppressedIuiRes.issues.some((i) => i.target === 'webchat_first_turn:iui_trigger_catalog'))
 
+    const overSuppressedUi = cloneMeasured(realMeasured)
+    overSuppressedUi.webchat_first_turn.iuiSlotContent = `${realMeasured.webchat_first_turn.iuiSlotContent ?? ''}\n尽量少用 ui，只读分享不用。`
+    const overSuppressedUiRes = evaluateResidentContracts(overSuppressedUi, realBaseline, FIXED_NOW_MS)
+    assert.equal(overSuppressedUiRes.pass, false)
+    assert.ok(overSuppressedUiRes.issues.some((i) => i.target === 'webchat_first_turn:iui_trigger_catalog'))
+
+    const missingAntiTableAbuse = cloneMeasured(realMeasured)
+    missingAntiTableAbuse.webchat_first_turn.iuiSlotContent = (
+      realMeasured.webchat_first_turn.iuiSlotContent ?? ''
+    ).replace('2-3行进度回执用短句、`callout`或`steps`勿套`table`', '略')
+    const missingAntiTableAbuseRes = evaluateResidentContracts(missingAntiTableAbuse, realBaseline, FIXED_NOW_MS)
+    assert.equal(missingAntiTableAbuseRes.pass, false)
+    assert.ok(missingAntiTableAbuseRes.issues.some((i) => i.target === 'webchat_first_turn:iui_trigger_catalog'))
+
     const onlyIuiNoPred = `${(realMeasured.webchat_first_turn.iuiSlotContent ?? '').split('\n\n')[0]!}\n按需加载 \`/run/oc/platform/current/bin/oc-system skill input-prediction\``
     const badPred = cloneMeasured(realMeasured)
     badPred.webchat_first_turn.iuiSlotContent = onlyIuiNoPred

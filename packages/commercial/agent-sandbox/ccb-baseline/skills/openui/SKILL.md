@@ -8,7 +8,7 @@ priority: 8
 
 # OpenUI Lang 1.0 速查（免 Bash）
 
-Web 聊天默认已启用 `openui`（替代旧 `calculator`）。**不仅限于数学/科研绘图，成本测算、多维方案对比、评测指标权衡与分步机制演示同样适用 `Experiment`/`CompareTrend`/`Scenario`/`Walkthrough`**；参数试算、滑块联动、原理解析、矢量/3D 图解或科研探索直接写 ```openui。围栏外用简短文字说明结论、默认值与假设（不重复手写同内容 Markdown 表格）；单句答复、纯代码解释、任务看板、只读分享与审批不用。
+Web 聊天默认已启用 `openui`（替代旧 `calculator`）。**不仅限于数学/科研绘图，成本测算、多维方案对比、评测指标权衡与分步机制演示同样适用 `Experiment`/`CompareTrend`/`Scenario`/`Walkthrough`**；普通静态盘点、排障验收与状态回执用静态 `ui`，不硬套 `openui`。凡涉及**参数试算/灵敏度估算（成本、配额、并发容量、预算）、多维方案交互权衡、动态原理解析、矢量/3D 图解或科研数据探索**，优先直出 ```openui。`openui` 分享/复制自动导出默认初始态静态快照，围栏外用简短文字保留结论、默认值与假设（不重复手写同内容 Markdown 表格）；单句答复、纯代码解释、任务看板与审批不用。
 
 ## 1. 语法与设计准则
 
@@ -47,15 +47,15 @@ reset = ResetButton("重置")
 ```openui
 root = Col([panel,reset])
 $m = 3
-$usage = 40
+$qps = 400
 panel = Experiment([ctrl,diff],[plot])
-ctrl = Slider($usage,"月用量",10,100,10,"次")
-a1 = 20 + $usage
-b1 = 50 + $usage * 0.4
-curA = a1 * $m
-curB = b1 * $m
-diff = Outcome("第"+$m+"月差额",@Round(curA - curB,1),"元",curA > curB ? "包月更省" : curA < curB ? "按次更省" : "同价",curA > curB ? "green" : "accent")
-plot = CompareTrend($m,"累计费用",["1月","2月","3月"],"按次",[a1,a1*2,a1*3],"包月",[b1,b1*2,b1*3],"元")
+ctrl = Slider($qps,"峰值并发",100,1000,100,"QPS")
+payg = @Round($qps * 7.5,0)
+resv = @Round(1800 + $qps * 3.5,0)
+curA = payg * $m
+curB = resv * $m
+diff = Outcome("第"+$m+"月差额",@Round(curA - curB,0),"元",curA > curB ? "包年预留更省" : curA < curB ? "按量弹性更省" : "同价",curA > curB ? "green" : "accent")
+plot = CompareTrend($m,"累计成本权衡",["1月","2月","3月"],"按量弹性",[payg,payg*2,payg*3],"包年预留",[resv,resv*2,resv*3],"元")
 reset = ResetButton("重置")
 ```
 

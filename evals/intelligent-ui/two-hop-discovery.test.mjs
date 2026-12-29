@@ -28,7 +28,7 @@ const ccbSkillsDir = join(
   'packages/commercial/agent-sandbox/ccb-baseline/skills',
 )
 
-const MAX_ON_DEMAND_DOC_BYTES = 6_144
+const MAX_ON_DEMAND_DOC_BYTES = 6_000
 const MAX_RESIDENT_IUI_PROMPT_BYTES = 1_100
 const MAX_RESIDENT_IUI_SLOT_BYTES = 1_420
 
@@ -37,6 +37,11 @@ const FORBIDDEN_MISLEADING_PHRASES = [
   '仅在明确启用 openui 时',
   '普通文字优先',
   '技术问答、审批、只读分享不用',
+  '尽量少用',
+  '非必要不用',
+  '只读分享不用',
+  '任务看板/只读分享/审批不用',
+  '只读分享与审批不用',
 ]
 
 const CORE_16_UI_COMPONENTS = [
@@ -108,8 +113,11 @@ test('Hop 1: resident INTELLIGENT_UI_PROMPT stays compact (no 29KB pre-stuffing)
   }
   assert.ok(INTELLIGENT_UI_PROMPT.includes('root = Col([...])'))
   assert.match(INTELLIGENT_UI_PROMPT, /\$x\s*=/)
+  assert.match(TASKBOARD_UI_PROMPT, /2-3行进度回执[^\n]*`callout`[^\n]*`steps`[^\n]*勿套`table`/)
   assert.match(TASKBOARD_UI_PROMPT, /不重复手写同内容 Markdown 表格/)
-  assert.match(INTELLIGENT_UI_PROMPT, /多维方案\/评测权衡[^\n]*`openui`/)
+  assert.match(INTELLIGENT_UI_PROMPT, /灵敏度估算\(成本\/配额\/并发容量\/预算\)、多维方案交互权衡[^\n]*优先直出 `openui`/)
+  assert.match(INTELLIGENT_UI_PROMPT, /静态盘点不硬套/)
+  assert.match(INTELLIGENT_UI_PROMPT, /默认态快照/)
 
   // Extract advertised skill_view("...") and oc-system skill <topic> pointers directly from Hop 1 text
   const skillViews = [...INTELLIGENT_UI_PROMPT.matchAll(/skill_view\("([^"]+)"\)/g)].map((m) => m[1])
@@ -121,19 +129,54 @@ test('Hop 1: resident INTELLIGENT_UI_PROMPT stays compact (no 29KB pre-stuffing)
   assertNoForbiddenCopy('INTELLIGENT_UI_PROMPT', INTELLIGENT_UI_PROMPT)
 })
 
-test('Hop 2A: real oc-system skill CLI resolves ui/openui/openui-visual/openui-science (and subtopic aliases) within <=6,144B & first-70-line budgets', () => {
+test('Hop 2A: real oc-system skill CLI resolves ui/openui/openui-visual/openui-science (and subtopic aliases) within <=6,000B & first-70-line budgets', () => {
   assert.equal(existsSync(ocSystemPy), true, `missing ${ocSystemPy}`)
 
   const specs = [
     {
       args: ['ui'],
       aliases: [],
-      head70Tokens: [...CORE_16_UI_COMPONENTS, '不在正文重复手写同内容 Markdown 表格', '多维方案权衡', 'root = Col(', 'Experiment', 'Slider', 'openui-visual', 'openui-science'],
+      head70Tokens: [
+        ...CORE_16_UI_COMPONENTS,
+        '按形态选型',
+        '2–3 行简短状态/进度回执优先用短句、`callout` 或 `steps`',
+        '不在正文重复手写同内容 Markdown 表格',
+        '普通静态盘点/排障验收用静态 `ui`，不硬套 `openui`',
+        '并发容量',
+        '多维方案权衡',
+        '默认态静态快照',
+        'root = Col(',
+        'Experiment',
+        'Slider',
+        'openui-visual',
+        'openui-science',
+      ],
     },
     {
       args: ['openui'],
       aliases: [['ui', 'openui']],
-      head70Tokens: ['不仅限于数学/科研绘图', '成本测算', '多维方案对比', '评测指标权衡', 'root = Col(', 'Experiment', 'Slider', 'Outcome', 'Bars', 'Trend', 'Breakdown', 'CompareTrend', 'Walkthrough', 'Playback', 'Scenario'],
+      head70Tokens: [
+        '不仅限于数学/科研绘图',
+        '成本测算',
+        '多维方案对比',
+        '评测指标权衡',
+        '普通静态盘点、排障验收与状态回执用静态 `ui`，不硬套 `openui`',
+        '并发容量',
+        '默认初始态静态快照',
+        '峰值并发',
+        'QPS',
+        'root = Col(',
+        'Experiment',
+        'Slider',
+        'Outcome',
+        'Bars',
+        'Trend',
+        'Breakdown',
+        'CompareTrend',
+        'Walkthrough',
+        'Playback',
+        'Scenario',
+      ],
     },
     {
       args: ['openui-visual'],
@@ -173,15 +216,47 @@ test('Hop 2A: real oc-system skill CLI resolves ui/openui/openui-visual/openui-s
   assert.notEqual(runOcSystemSkill('tasks', 'openui').status, 0)
 })
 
-test('Hop 2B: SkillStore ccb-baseline/skills/{intelligent-ui,openui}/SKILL.md satisfy <=6,144B, frontmatter, first-70-line coverage, and clean copy', () => {
+test('Hop 2B: SkillStore ccb-baseline/skills/{intelligent-ui,openui}/SKILL.md satisfy <=6,000B, frontmatter, first-70-line coverage, and clean copy', () => {
   const skillSpecs = [
     {
       name: 'intelligent-ui',
-      head70Tokens: [...CORE_16_UI_COMPONENTS, '不在正文重复手写同内容 Markdown 表格', '多维方案权衡', 'root = Col(', 'Experiment', 'Slider', 'skill_view("openui")'],
+      head70Tokens: [
+        ...CORE_16_UI_COMPONENTS,
+        '按形态选型',
+        '2–3 行简短状态/进度回执优先用短句、`callout` 或 `steps`',
+        '不在正文重复手写同内容 Markdown 表格',
+        '普通静态盘点/排障验收用静态 `ui`，不硬套 `openui`',
+        '并发容量',
+        '多维方案权衡',
+        '默认态静态快照',
+        'root = Col(',
+        'Experiment',
+        'Slider',
+        'skill_view("openui")',
+      ],
     },
     {
       name: 'openui',
-      head70Tokens: ['不仅限于数学/科研绘图', '成本测算', '多维方案对比', '评测指标权衡', 'root = Col(', 'Experiment', 'Slider', 'Outcome', 'CompareTrend', 'Diagram', 'Scene3D', 'Science', 'ScienceBoard'],
+      head70Tokens: [
+        '不仅限于数学/科研绘图',
+        '成本测算',
+        '多维方案对比',
+        '评测指标权衡',
+        '普通静态盘点、排障验收与状态回执用静态 `ui`，不硬套 `openui`',
+        '并发容量',
+        '默认初始态静态快照',
+        '峰值并发',
+        'QPS',
+        'root = Col(',
+        'Experiment',
+        'Slider',
+        'Outcome',
+        'CompareTrend',
+        'Diagram',
+        'Scene3D',
+        'Science',
+        'ScienceBoard',
+      ],
     },
   ]
 

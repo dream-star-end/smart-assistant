@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-28T09:23:46.282Z",
+  "generatedAt": "2026-12-29T07:37:31.277Z",
   "thresholds": {
     "maxTotalBytes": 44000,
     "maxTotalGrowthRatio": 0.05,
@@ -9,11 +9,11 @@
   },
   "fixtures": {
     "webchat_first_turn": {
-      "totalBytes": 14079,
-      "tokensEstimate": 4199,
-      "staticPrefixBytes": 11499,
+      "totalBytes": 14115,
+      "tokensEstimate": 4209,
+      "staticPrefixBytes": 11535,
       "slots": {
-        "INTELLIGENT_UI": 1378,
+        "INTELLIGENT_UI": 1414,
         "AGENTS": 6098,
         "MEMORY": 1897,
         "TOOLS": 2098,
@@ -25,11 +25,11 @@
       }
     },
     "webchat_resumed_turn": {
-      "totalBytes": 16868,
-      "tokensEstimate": 5079,
-      "staticPrefixBytes": 13955,
+      "totalBytes": 16904,
+      "tokensEstimate": 5089,
+      "staticPrefixBytes": 13991,
       "slots": {
-        "INTELLIGENT_UI": 1378,
+        "INTELLIGENT_UI": 1414,
         "AGENTS": 7348,
         "MEMORY": 1897,
         "TOOLS": 3304,
@@ -55,11 +55,11 @@
       }
     },
     "research_turn": {
-      "totalBytes": 18076,
-      "tokensEstimate": 5481,
-      "staticPrefixBytes": 11499,
+      "totalBytes": 18112,
+      "tokensEstimate": 5491,
+      "staticPrefixBytes": 11535,
       "slots": {
-        "INTELLIGENT_UI": 1378,
+        "INTELLIGENT_UI": 1414,
         "AGENTS": 6098,
         "MEMORY": 1897,
         "TOOLS": 2098,
@@ -72,11 +72,11 @@
       }
     },
     "project_memory_full": {
-      "totalBytes": 18301,
-      "tokensEstimate": 5357,
-      "staticPrefixBytes": 11499,
+      "totalBytes": 18337,
+      "tokensEstimate": 5367,
+      "staticPrefixBytes": 11535,
       "slots": {
-        "INTELLIGENT_UI": 1378,
+        "INTELLIGENT_UI": 1414,
         "AGENTS": 6098,
         "MEMORY": 1897,
         "TOOLS": 2098,

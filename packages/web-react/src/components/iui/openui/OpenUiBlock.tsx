@@ -8,6 +8,7 @@ import { createRetryableLazy } from "../../ui/retryableLazy";
 import { LazyBoundary } from "../../ChunkErrorBoundary";
 import { createMeasuredCompiler, localProgram, type LocalFrame } from "./program";
 import { stateDiff } from "./designPlan";
+import { StaticSnapshotCard } from "./StaticSnapshotCard";
 import "../range.css";
 
 const Tools = createRetryableLazy(() => import("./studio/StudioTools").then(m => ({ default: m.StudioTools })));
@@ -147,7 +148,7 @@ function StudioView(props: ViewProps) {
   </>;
 }
 
-export default memo(function OpenUiBlock({ code, live = false, blockId }: { code: string; live?: boolean; blockId?: string }) {
+function InteractiveOpenUiBlock({ code, live = false, blockId }: { code: string; live?: boolean; blockId?: string }) {
   const [compile] = useState(() => createMeasuredCompiler(library.components));
   const { program, elapsed } = compile(code, live);
   if (program.kind === "pending") return <div aria-busy="true" className="text-meta text-muted">正在生成交互视图…</div>;
@@ -162,4 +163,19 @@ export default memo(function OpenUiBlock({ code, live = false, blockId }: { code
       <LocalView key={blockId} elapsed={elapsed} blockId={blockId} source={program.source} frame={program.frame} live={live} />
     </BlockBoundary>
   );
+}
+
+export default memo(function OpenUiBlock({
+  code,
+  live = false,
+  blockId,
+  readOnly = false,
+}: {
+  code: string;
+  live?: boolean;
+  blockId?: string;
+  readOnly?: boolean;
+}) {
+  if (readOnly) return <StaticSnapshotCard code={code} />;
+  return <InteractiveOpenUiBlock code={code} live={live} blockId={blockId} />;
 });

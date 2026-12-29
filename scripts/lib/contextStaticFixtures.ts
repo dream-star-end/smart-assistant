@@ -913,11 +913,27 @@ export function evaluateResidentContracts(
     iuiText.includes('skill_view("openui")') &&
     /oc-system\s+skill\s+ui\b/.test(iuiText) &&
     /oc-system\s+skill\s+openui\b/.test(iuiText)
+  const hasUiShapeAndAntiTableAbuse =
+    /2-3行进度回执[^\n]*`callout`[^\n]*`steps`[^\n]*勿套`table`/.test(iuiText) &&
+    iuiText.includes('不重复手写同内容 Markdown 表格')
+  const hasOpenUiPrecisionBoundary =
+    /灵敏度估算[^\n]*并发容量[^\n]*多维方案交互权衡/.test(iuiText) &&
+    iuiText.includes('静态盘点不硬套') &&
+    iuiText.includes('默认态快照')
   const noIuiOverSuppression =
     !iuiText.includes('普通文字优先') &&
     !iuiText.includes('技术问答、审批、只读分享不用') &&
-    !iuiText.includes('仅 Web 聊天明确启用 openui 时')
-  const iuiOk = hasUiCatalog && hasOpenUiCatalog && hasIuiPointers && noIuiOverSuppression
+    !iuiText.includes('仅 Web 聊天明确启用 openui 时') &&
+    !iuiText.includes('尽量少用') &&
+    !iuiText.includes('非必要不用') &&
+    !iuiText.includes('只读分享不用')
+  const iuiOk =
+    hasUiCatalog &&
+    hasOpenUiCatalog &&
+    hasIuiPointers &&
+    hasUiShapeAndAntiTableAbuse &&
+    hasOpenUiPrecisionBoundary &&
+    noIuiOverSuppression
   evaluateOne({
     contract: 'iui_trigger_catalog',
     fixture: 'webchat_first_turn',
@@ -927,8 +943,8 @@ export function evaluateResidentContracts(
       !iuiOk &&
       (/oc-system\s+skill\s+(?:ui|openui)\b/.test(iuiText) || /skill_view\("(?:intelligent-ui|openui)"\)/.test(iuiText)),
     detail: iuiOk
-      ? 'Inline three-tier IUI catalog (ui + openui primitives + skill_view/oc-system pointers, no over-suppression) present'
-      : `Missing IUI contract parts (ui=${String(hasUiCatalog)}, openui=${String(hasOpenUiCatalog)}, pointers=${String(hasIuiPointers)}, noSuppress=${String(noIuiOverSuppression)})`,
+      ? 'Inline three-tier IUI catalog (ui shape/anti-table-abuse + openui precision/snapshot + skill_view/oc-system pointers, no over-suppression) present'
+      : `Missing IUI contract parts (ui=${String(hasUiCatalog)}, openui=${String(hasOpenUiCatalog)}, pointers=${String(hasIuiPointers)}, shapeAntiTable=${String(hasUiShapeAndAntiTableAbuse)}, openUiBoundary=${String(hasOpenUiPrecisionBoundary)}, noSuppress=${String(noIuiOverSuppression)})`,
   })
 
   // ② InputPrediction: inline ```ui {"type":"next" contract
