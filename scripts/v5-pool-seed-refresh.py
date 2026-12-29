@@ -571,8 +571,9 @@ def _materialize_physical_deps(src_dir: Path, lock_sha: str, candidates: list[Pa
         for rel in roots:
             dst = src_dir / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
+            # Never hardlink (`cp -al`) against live/donor during potential release windows.
             res = subprocess.run(
-                ['cp', '-al', str(chosen / rel), str(dst)],
+                ['cp', '-a', '--reflink=auto', str(chosen / rel), str(dst)],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -634,6 +635,7 @@ def build_seed_and_rootfs(
     *,
     deps_source: Path | None = None,
     require_root_uid: bool = True,
+    publish_timeout_sec: int = 1800,
 ) -> tuple[Path, str, Path, str]:
     """Build pool-root-seed.gz and guest-rootfs.sqfs (+ .sha256) inside work_dir."""
     src_dir = work_dir / 'src'
@@ -665,7 +667,7 @@ def build_seed_and_rootfs(
         env=seed_env,
         stdin=subprocess.DEVNULL,
         check=True,
-        timeout=900,
+        timeout=publish_timeout_sec,
     )
     os.chmod(seed_path, 0o400)
     seed_file_sha, _ = verify_seed_file(seed_path, require_root_uid=require_root_uid)
@@ -842,7 +844,11 @@ def render_systemd_units(
     max_age_days: float = 7.0,
 ) -> str:
     """Render operator-ready systemd .service and .timer unit definitions."""
-    script_path = repo / 'scripts/v5-pool-seed-refresh.py'
+    script_path = (
+        Path('/opt/openclaude/openclaude-v5-selfhost-live/scripts/v5-pool-seed-refresh.py')
+        if repo == DEFAULT_REPO
+        else repo / 'scripts/v5-pool-seed-refresh.py'
+    )
     return (
         '# /etc/systemd/system/oc-v5-pool-seed-refresh.service\n'
         '[Unit]\n'
@@ -853,13 +859,14 @@ def render_systemd_units(
         '[Service]\n'
         'Type=oneshot\n'
         'User=root\n'
+        'EnvironmentFile=-/etc/openclaude/oc-v5-pool-seed-refresh.env\n'
         f'ExecStart=/usr/bin/python3 -I -B {script_path} '
         f'--repo {repo} --env-file {env_file} --state-file {state_file} '
         f'--min-changed-ts {min_changed_ts} --max-age-days {max_age_days:g}\n'
-        'Nice=15\n'
+        'Nice=10\n'
         'IOSchedulingClass=best-effort\n'
         'IOSchedulingPriority=7\n'
-        'TimeoutStartSec=1800\n'
+        'TimeoutStartSec=2700\n'
         'UMask=0077\n'
         '\n'
         '# /etc/systemd/system/oc-v5-pool-seed-refresh.timer\n'
@@ -905,6 +912,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument('--deps-source', type=Path, default=None, help='Optional preinstalled node_modules tree')
     parser.add_argument('--image-builder', type=Path, default=None, help='Override v5_pool_image_builder.sh path')
     parser.add_argument('--release-queue-db', type=Path, default=None, help='Override release queue SQLite path')
+    parser.add_argument('--publish-timeout', type=int, default=1800, help='pool-publish timeout in seconds')
     return parser
 
 
@@ -983,6 +991,7 @@ def main(argv: list[str] | None = None) -> int:
                 work_dir,
                 deps_source=args.deps_source,
                 require_root_uid=True,
+                publish_timeout_sec=max(60, args.publish_timeout),
             )
             now_dt = datetime.now(timezone.utc)
             now_iso = now_dt.strftime('%Y-%m-%dT%H:%M:%SZ')
