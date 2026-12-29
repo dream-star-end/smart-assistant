@@ -4,7 +4,7 @@
 > V6.2 协议权威规范：`docs/architecture/V6_PROTOCOL_SPEC.md`；强类型契约：`packages/protocol/src/ocp/`。
 > **单主干声明（2026-12-09 起生效）**：`feat/v5-aurora-rewrite` 已成为**个人版（`dogfood`，`v3-dev-sg`）与商业版（`prod`，`kl-mirror`）共享的唯一代码单主干**（原 `feat/v5-selfhost`、双分支同步脚本及 8 个 `v5-selfhost-*.yml` workflow 已归档/删除），两套运行与发布环境通过 `flavor` / `deployEnv` 硬锁与 `ConfigRegistry` 隔离：
 > - `--env=dogfood`（个人版 `v3-dev-sg`）研发与极速机械搭车发车走 `docs/V5_SELFHOST_PLAYBOOK.md`（2026-12-10 OCV5-1194 起全面实行纯机械 3 底线、0 阻断 LLM 门禁）；
-> - `--env=prod` / 缺省（商业版 `kl-mirror`）严守本手册生产门禁、`v5-release-queue.sh`、PR/CI `same-tree-evidence` 绿门、L0/L1 蓝绿切流与 4 条生产红线（`kl-mirror` 仍为个人版自治物理禁区）。
+> - `--env=prod` / 缺省（商业版 `kl-mirror`）严守本手册生产门禁、`v5-release-queue.sh`、PR/CI `same-tree-evidence` 绿门、L0/L1 蓝绿切流与高危变更审批（个人版助手按用户明确指令可直接排查与操作 `kl-mirror`，无物理禁区；仅无人值守 `dogfood` 自动化不得擅自触发 `prod` 部署）。
 > Codex 与 Claude Code 在做任何 v5 工作前必须先读本文;与 CLAUDE.md/AGENTS.md 冲突时,守更严格的一条。
 > 最后校准:2026-12-10(单主干 `feat/v5-aurora-rewrite` + OCV5-1194 `dogfood` 零 LLM 门禁；`prod` 严格轨不变；原商业版全量基线 2026-07-05 @ 206f6494)。
 
