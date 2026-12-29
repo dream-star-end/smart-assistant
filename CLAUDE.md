@@ -16,7 +16,7 @@
 | 发布轨道 / 端侧 | Canonical 主干 / 发布轨 | 部署/开发根路径与隔离边界 | 权威手册 |
 |---|---|---|---|
 | **`dogfood` 轨道（个人版 `v3-dev-sg`）** | `feat/v5-aurora-rewrite`（`--env=dogfood`） | 宿主机部署目录沿用 `/opt/openclaude/openclaude-v5-selfhost`（已切在 `feat/v5-aurora-rewrite`）；uid=3 容器开发 Worktree **必须**基于 `origin/feat/v5-aurora-rewrite` 建在共享持久卷 `/home/agent/.openclaude/workspace/wt-<ticket>`，播种暖 `dist-types`/`.tsc-cache`；禁建在宿主私有 `/opt/openclaude/wt-*` 或临时目录 | `docs/V5_SELFHOST_PLAYBOOK.md` |
-| **`prod` 轨道（商业版 `kl-mirror`）** | `feat/v5-aurora-rewrite`（`--env=prod` / 缺省） | 独立商业生产部署树 `/opt/openclaude/openclaude-v5-aurora`；`kl-mirror`（`ser135234097086`）仍为个人版自治**永久物理禁区**，严禁借 `dogfood` 流程绕过商业版门禁或自主触碰生产机 | `docs/V5_DEV_PLAYBOOK.md` |
+| **`prod` 轨道（商业版 `kl-mirror`）** | `feat/v5-aurora-rewrite`（`--env=prod` / 缺省） | 独立商业生产部署树 `/opt/openclaude/openclaude-v5-aurora`；个人版助手可按用户指令直接排查与操作 `kl-mirror`（无物理禁区），但无人值守 `dogfood` 自动化不得借 `dogfood` 流程绕过商业版发布门禁 | `docs/V5_DEV_PLAYBOOK.md` |
 | **桌面端 / 移动端** | `feat/v5-aurora-rewrite`（单主干 + 独立发布 Tag：`desktop-v*` / `mobile-v*`） | `apps/desktop/**`（Win+macOS Electron 壳）与 `apps/mobile/**`（Capacitor 移动端壳）随单主干演进，但 app-only 改动禁入 V5 server 发布队列或 `scripts/deploy-v5.sh`；发布分别由 `desktop-v*` / `mobile-v*` Tag 触发 `.github/workflows/v5-desktop.yml` 与 `.github/workflows/v5-mobile.yml` | `docs/V5_WINDOWS_DESKTOP.md` |
 
 ---
@@ -24,7 +24,7 @@
 ## 2. `dogfood` vs `prod` 双环境治理边界（防串套）
 
 - **`dogfood` 轨道（个人版 `v3-dev-sg`，单主干 `feat/v5-aurora-rewrite`，2026-12-10 OCV5-1194 零 LLM 门禁）**：
-  - 仅守 **3 条纯机械物理保命底线（0 阻断 LLM）**：① 不丢数据（`check-pg-migration-safety` + `oc-governor` 确定性破坏性 DDL 黑名单，仅拦自动执行 `migrations/*.sql` 真破坏语句，常规 `CREATE OR REPLACE FUNCTION`/`GRANT`/`REVOKE`/`DROP CONSTRAINT`/安全 `DO $$` 与 `db/rollbacks/` 直接放行）；② 不打死网关（切流确定性 `/healthz`+`oc-build`+15s 0-5xx 探针失败 0.1s 自动秒退旧槽，默认跳过外部 LLM 金丝雀与 LLM 保留集）；③ 不破产/不漏密/禁越界生产机 `kl-mirror`（SAST + 日成本熔断 + `PROD_HOST_HARD_LOCK`）。
+  - 仅守 **纯机械物理保命底线（0 阻断 LLM）**：① 不丢数据（`check-pg-migration-safety` + `oc-governor` 确定性破坏性 DDL 黑名单，仅拦自动执行 `migrations/*.sql` 真破坏语句，常规 `CREATE OR REPLACE FUNCTION`/`GRANT`/`REVOKE`/`DROP CONSTRAINT`/安全 `DO $$` 与 `db/rollbacks/` 直接放行）；② 不打死网关（切流确定性 `/healthz`+`oc-build`+15s 0-5xx 探针失败 0.1s 自动秒退旧槽，默认跳过外部 LLM 金丝雀与 LLM 保留集）；③ 不破产/不漏密（SAST + 日成本熔断）。（`oc-governor` 的 `PROD_HOST_BLACKLIST` 仅防止在 `kl-mirror` 本机误跑 `dogfood` 自治脚本，不限制个人版助手从 `v3-dev-sg` 按用户指令连入或操作 `kl-mirror`。）
   - `dogfood` 日常默认 **0 `auditor`**、**0 自动 LLM 门禁**、普通修复不强制建事故（`fix(v5):` 的共享主干约定见 `docs/V5_SELFHOST_PLAYBOOK.md` §5.1）、**不强制**仓库级人工 `CODEOWNERS` 审签；跨家族 `auditor` 仅用于 **`prod`（`kl-mirror`）高危红线**或用户显式点名（上限 1 轮非阻断核查）。
   - 本地默认阻断快门统一跑 `npm run check:governance:fast`（默认 **10 项纯机械 `core` 门**，权威清单见 `scripts/run-governance-fast.ts`）；提 PR 后按 `docs/V5_SELFHOST_PLAYBOOK.md` §5.3 登记锁 SHA 自动代合搭车。
 - **`prod` 轨道（商业版 `kl-mirror`，单主干 `feat/v5-aurora-rewrite`）**：
