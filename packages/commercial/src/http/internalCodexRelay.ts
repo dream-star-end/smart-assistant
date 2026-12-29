@@ -10,7 +10,7 @@
  * back to master direct egress or process-global HTTP_PROXY.
  */
 
-import { legacyImage2Enabled } from '../configRegistry/experienceSettings.js'
+import { codexRelayAppsPluginsEnabled, legacyImage2Enabled } from '../configRegistry/experienceSettings.js'
 import {
   QUOTA_RESET_THRESHOLD_MS,
   classifyHttpOutcome,
@@ -222,6 +222,8 @@ export interface CodexRelayDeps {
   triggerCodexDisableFanout?: (accountId: bigint) => void
   onImageCharge?: (userId: bigint, payload: { costCredits: string; balanceAfter: string | null }) => void
   image2Enabled?: boolean
+  /** Dogfood opt-in: forward official Codex apps/plugins discovery & `/ps/mcp` paths (default off). */
+  appsPluginsEnabled?: boolean
   /** GPT image model allowlist (OCV5-587); parsed from env when omitted. */
   imageModelPolicy?: ImageModelPolicy
   /** OCV5-1485: bounded pre-flight wait window for short all-pool cooldowns (default 35s). */
@@ -284,7 +286,77 @@ function hasRawPathTraversal(reqUrl: string): boolean {
  *  - Never forwarded to upstream `chatgpt.com` (zero residential proxy traffic,
  *    zero upstream credential read/exposure or failure marking).
  */
-export function matchCodexBenignAuxStub(reqUrl: string, method: string): CodexBenignAuxStub | null {
+export interface CodexRelayAppsPluginsOptions {
+  appsPluginsEnabled?: boolean
+}
+
+const OFFICIAL_APPS_PLUGINS_GET_EXACT = new Set([
+  '/ps/plugins/installed',
+  '/ps/plugins/suggested/codex',
+  '/ps/plugins/list',
+  '/ps/plugins/search',
+  '/ps/plugins/signing-keys',
+  '/ps/plugins/workspace/shared',
+  '/ps/plugins/workspace/created',
+  '/ps/mcp',
+  '/connectors/directory/list',
+  '/connectors/directory/list_workspace',
+])
+
+const OFFICIAL_APPS_PLUGINS_PLUGIN_READ_RE = /^\/ps\/plugins\/[A-Za-z0-9_.:-]+$/
+
+function isOfficialAppsPluginsSuffix(method: string, decoded: string): boolean {
+  if (method === 'GET') {
+    return OFFICIAL_APPS_PLUGINS_GET_EXACT.has(decoded) || OFFICIAL_APPS_PLUGINS_PLUGIN_READ_RE.test(decoded)
+  }
+  if (method === 'POST') {
+    return decoded === '/ps/mcp' || decoded === '/ps/apps/batch'
+  }
+  if (method === 'DELETE') {
+    return decoded === '/ps/mcp'
+  }
+  return false
+}
+
+function matchCodexAppsPluginsStub(method: string, decoded: string): CodexBenignAuxStub | null {
+  if (method === 'GET' && (decoded === '/ps/plugins/suggested/codex' || decoded === '/ps/plugins/installed')) {
+    return { status: 200, body: '{"plugins":[]}', contentType: 'application/json; charset=utf-8' }
+  }
+  if (decoded === '/ps/mcp') {
+    if (method === 'POST') {
+      return {
+        status: 200,
+        body: '{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"mcp relay disabled"}}',
+        contentType: 'application/json; charset=utf-8',
+      }
+    }
+    if (method === 'GET' || method === 'DELETE') {
+      return { status: 204, body: '' }
+    }
+  }
+  return null
+}
+
+function checkOfficialAppsPluginsSuffix(
+  method: string,
+  suffixRaw: string,
+  decoded: string,
+  allow?: boolean,
+): boolean {
+  return Boolean(allow) && !/%2f/i.test(suffixRaw) && isOfficialAppsPluginsSuffix(method, decoded)
+}
+
+function shouldForwardCodexRequestBody(method: string, headers: IncomingMessage['headers']): boolean {
+  if (method === 'GET' || method === 'HEAD') return false
+  if (method === 'DELETE' && !headers['content-length'] && !headers['transfer-encoding']) return false
+  return true
+}
+
+export function matchCodexBenignAuxStub(
+  reqUrl: string,
+  method: string,
+  opts?: CodexRelayAppsPluginsOptions,
+): CodexBenignAuxStub | null {
   if (hasRawPathTraversal(reqUrl)) return null
   const rawPath = reqUrl.split(/[?#]/, 1)[0] ?? ''
   if (!rawPath.startsWith(`${CODEX_OFFICIAL_RELAY_BASE_PATH}/`)) {
@@ -306,28 +378,29 @@ export function matchCodexBenignAuxStub(reqUrl: string, method: string): CodexBe
   ) {
     return null
   }
-  if (method === 'GET' && (decoded === '/ps/plugins/suggested/codex' || decoded === '/ps/plugins/installed')) {
-    return { status: 200, body: '{"plugins":[]}', contentType: 'application/json; charset=utf-8' }
-  }
   if (method === 'GET' && (decoded === '/wham/accounts/check' || decoded === '/wham/settings/user')) {
     return { status: 200, body: '{}', contentType: 'application/json; charset=utf-8' }
   }
-  if (decoded === '/ps/mcp') {
-    if (method === 'POST') {
-      return {
-        status: 200,
-        body: '{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"mcp relay disabled"}}',
-        contentType: 'application/json; charset=utf-8',
-      }
-    }
-    if (method === 'GET' || method === 'DELETE') {
-      return { status: 204, body: '' }
-    }
-  }
-  return null
+  return opts?.appsPluginsEnabled ? null : matchCodexAppsPluginsStub(method, decoded)
 }
 
-function validateRelaySuffix(method: string, suffixRaw: string): { ok: true } | { ok: false; status: number; code: string; message: string } {
+function isStandardCodexRelaySuffix(method: string, decoded: string): boolean {
+  if (method === 'POST' && decoded === '/responses') return true
+  if ((method === 'GET' || method === 'POST' || method === 'DELETE') && /^\/responses\/[A-Za-z0-9_.:-]+(?:\/[A-Za-z0-9_.:-]+)?$/.test(decoded)) {
+    return true
+  }
+  if (method === 'POST' && decoded === '/chat/completions') return true
+  if (method === 'GET' && /^\/models(?:\/[A-Za-z0-9_.:-]+)?$/.test(decoded)) return true
+  // GPT Image 2 requests are server-metered and fixed to one output. The
+  // annotated endpoint is platform-internal and never forwarded as-is.
+  return method === 'POST' && (decoded === '/images/generations' || decoded === '/images/edits' || decoded === '/images/annotated-edits')
+}
+
+function validateRelaySuffix(
+  method: string,
+  suffixRaw: string,
+  opts?: { allowOfficialAppsPlugins?: boolean },
+): { ok: true; stripCodexBaseSegment?: boolean } | { ok: false; status: number; code: string; message: string } {
   const suffix = suffixRaw.length === 0 ? '/' : suffixRaw
   let decoded: string
   try {
@@ -344,16 +417,11 @@ function validateRelaySuffix(method: string, suffixRaw: string): { ok: true } | 
     return { ok: false, status: 400, code: 'BAD_PATH', message: 'unsafe relay path' }
   }
 
-  if (method === 'POST' && decoded === '/responses') return { ok: true }
-  if ((method === 'GET' || method === 'POST' || method === 'DELETE') && /^\/responses\/[A-Za-z0-9_.:-]+(?:\/[A-Za-z0-9_.:-]+)?$/.test(decoded)) {
-    return { ok: true }
-  }
-  if (method === 'POST' && decoded === '/chat/completions') return { ok: true }
-  if (method === 'GET' && /^\/models(?:\/[A-Za-z0-9_.:-]+)?$/.test(decoded)) return { ok: true }
-  // GPT Image 2 requests are server-metered and fixed to one output. The
-  // annotated endpoint is platform-internal and never forwarded as-is.
-  if (method === 'POST' && (decoded === '/images/generations' || decoded === '/images/edits' || decoded === '/images/annotated-edits')) {
-    return { ok: true }
+  if (isStandardCodexRelaySuffix(method, decoded)) return { ok: true }
+  if (checkOfficialAppsPluginsSuffix(method, suffixRaw, decoded, opts?.allowOfficialAppsPlugins)) {
+    // Official ChatGPT apps/plugins endpoints live under `/backend-api` (without `/codex`),
+    // while managed_config.toml sets `chatgpt_base_url` to `.../backend-api/codex`.
+    return { ok: true, stripCodexBaseSegment: true }
   }
 
   return { ok: false, status: 404, code: 'PATH_NOT_ALLOWED', message: 'codex relay path not allowed' }
@@ -363,6 +431,7 @@ export function mapCodexRelayUrl(
   reqUrl: string,
   method: string,
   upstreamBaseUrl: string,
+  opts?: CodexRelayAppsPluginsOptions,
 ): { url: string; upstreamHost: string; upstreamPath: string; suffix: string } | { error: { status: number; code: string; message: string } } {
   const rawPath = reqUrl.split(/[?#]/, 1)[0] ?? ''
   if (rawPath.includes('://')) {
@@ -385,7 +454,9 @@ export function mapCodexRelayUrl(
     return { error: { status: 404, code: 'NOT_FOUND', message: 'unknown codex relay path' } }
   }
   const suffix = parsed.pathname.slice(basePath.length)
-  const allowed = validateRelaySuffix(method, suffix)
+  const allowOfficialAppsPlugins =
+    opts?.appsPluginsEnabled === true && upstreamBaseUrl === CODEX_OFFICIAL_UPSTREAM_BASE_URL
+  const allowed = validateRelaySuffix(method, suffix, { allowOfficialAppsPlugins })
   if (allowed.ok === false) {
     return {
       error: {
@@ -398,7 +469,11 @@ export function mapCodexRelayUrl(
 
   const upstream = new URL(upstreamBaseUrl)
   const upstreamBasePath = normalizeBasePath(upstreamBaseUrl)
-  upstream.pathname = `${upstreamBasePath}${suffix || ''}` || '/'
+  const effectiveBasePath =
+    allowed.stripCodexBaseSegment && upstreamBasePath === '/backend-api/codex'
+      ? '/backend-api'
+      : upstreamBasePath
+  upstream.pathname = `${effectiveBasePath}${suffix || ''}` || '/'
   upstream.search = parsed.search
   return {
     url: upstream.toString(),
@@ -432,10 +507,11 @@ export function mapCodexRelayUrlMulti(
   reqUrl: string,
   method: string,
   upstreamBaseUrls: string[],
+  opts?: CodexRelayAppsPluginsOptions,
 ): ReturnType<typeof mapCodexRelayUrl> {
   let notFound: ReturnType<typeof mapCodexRelayUrl> | null = null
   for (const base of upstreamBaseUrls) {
-    const mapped = mapCodexRelayUrl(reqUrl, method, base)
+    const mapped = mapCodexRelayUrl(reqUrl, method, base, opts)
     if (!('error' in mapped)) return mapped
     if (mapped.error.code !== 'NOT_FOUND') return mapped
     notFound ??= mapped
@@ -1576,6 +1652,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
   })
   const fetchImpl = deps.fetchImpl ?? fetch
   const image2Enabled = deps.image2Enabled ?? legacyImage2Enabled()
+  const appsPluginsEnabled = deps.appsPluginsEnabled ?? codexRelayAppsPluginsEnabled()
   const imageModelPolicy = deps.imageModelPolicy ?? parseImageModelPolicy(undefined, (msg) => log.warn(msg))
   const imageAttempts = new Map<string, number[]>()
   const modelsFallbackCache = new CodexModelsFallbackCache()
@@ -1602,9 +1679,9 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       return
     }
     let mapped: ReturnType<typeof mapCodexRelayUrl> | null = null
-    const auxStub = routeReq.route === false ? matchCodexBenignAuxStub(req.url ?? '/', method) : null
+    const auxStub = routeReq.route === false ? matchCodexBenignAuxStub(req.url ?? '/', method, { appsPluginsEnabled }) : null
     if (routeReq.route === false && !auxStub) {
-      mapped = mapCodexRelayUrlMulti(req.url ?? '/', method, upstreamBaseUrls)
+      mapped = mapCodexRelayUrlMulti(req.url ?? '/', method, upstreamBaseUrls, { appsPluginsEnabled })
       if ('error' in mapped) {
         if (mapped.error.code === 'PATH_NOT_ALLOWED' || mapped.error.code === 'BAD_PATH') {
           let pathname = req.url ?? '/'
@@ -2282,11 +2359,9 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       const init: RequestInit & { dispatcher?: unknown; duplex?: 'half' } = {
         method,
         headers,
-        body: method === 'GET' || method === 'HEAD'
-          ? undefined
-          : imageRequestBody ?? responsesRequestBody ?? (observeResponses
-            ? req.pipe(codexRequestTiming(observeTiming, () => performance.now(), relayReceivedAt, undefined, replayBody)) as unknown as BodyInit
-            : req as unknown as BodyInit),
+        body: !shouldForwardCodexRequestBody(method, req.headers) ? undefined : imageRequestBody ?? responsesRequestBody ?? (observeResponses
+          ? req.pipe(codexRequestTiming(observeTiming, () => performance.now(), relayReceivedAt, undefined, replayBody)) as unknown as BodyInit
+          : req as unknown as BodyInit),
         dispatcher: egress?.dispatcher,
         duplex: 'half',
         signal: controller.signal,

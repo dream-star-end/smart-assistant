@@ -39,6 +39,11 @@ const SAFE_UPSTREAM_REQUEST_HEADERS = new Set([
   'x-codex-turn-state',
   'x-codex-routing-hint',
   'x-openai-internal-codex-responses-lite',
+  // Standard Streamable HTTP MCP transport metadata used by Codex CLI's
+  // hosted codex_apps (/ps/mcp) client when OC_CODEX_RELAY_APPS_PLUGINS is on.
+  'mcp-session-id',
+  'mcp-protocol-version',
+  'last-event-id',
 ])
 
 export const CODEX_EXTERNAL_DEFAULT_USER_AGENT = 'codex_cli_rs/0.180.0 (Linux; x86_64)'

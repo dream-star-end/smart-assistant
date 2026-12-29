@@ -73,3 +73,9 @@ export function delegateInflightSurfaceAdvertised(env: NodeJS.ProcessEnv = proce
   const raw = String(env.OC_DELEGATE_INFLIGHT_SURFACE ?? "").trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "on";
 }
+
+/** Dogfood-only opt-in for forwarding official Codex apps/plugins discovery & MCP paths (`/ps/*`, `/connectors/*`). Default off. */
+export function codexRelayAppsPluginsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = String(env.OC_CODEX_RELAY_APPS_PLUGINS ?? '').trim().toLowerCase()
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on'
+}
