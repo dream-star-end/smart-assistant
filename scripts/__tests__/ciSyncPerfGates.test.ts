@@ -1038,6 +1038,30 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
     ["2/3", "v5LeasePrPreregister"],
     ["3/3", "check-monotonic-baselines"], ["3/3", "check-incremental-hygiene"],
   ].map(([part, name]) => [part, `scripts/__tests__/${name}.test.ts`]);
+  const restored = [
+    [a, "biomeChangedGate check-cross-family-audit check-feature-flags-ttl kernelReleaseClosure protocolBrowserEntry codexHttpTimingExport containerArchiveDrill incidentLineage deployV5PhaseStateMachine"],
+    [b, "commercialUnitShardGate check-vlm-aesthetic-judge githubApiRetryTimeout v5ImportCrashedRollout v5Cc5BridgeArtifact systemFencingProofDiagnostics v5SelfhostG8Replay v5ProblemCardReview v5SelfhostFeedbackDaily"],
+    [c, "checkContextStatic v5SelfhostWatchBackupProbe contextReleaseScorecard preparationLaneCoverage turnDispatchReceiptCoverage ocTrace ocTraceChain selfhostGateReceipt selfhostGateReceiptCli"],
+  ] as const;
+  const args = full.stdout.split(/\s+/);
+  for (const [shard, stems] of restored) {
+    for (const name of stems.split(" ")) {
+      const file = `scripts/__tests__/${name}.test.ts`;
+      assert.equal(args.filter(arg => arg === file).length, 1, file);
+      assert.ok(shard.stdout.split(/\s+/).includes(file), file);
+    }
+  }
+  for (const name of ["archMeasure", "selfhostSourcePin"]) {
+    const file = `scripts/__tests__/${name}.node-test.mjs`;
+    assert.equal(args.filter(arg => arg === file).length, 1, file);
+    assert.ok(b.stdout.split("\n").some(line => line.startsWith("node --test ") && line.split(" ").includes(file)), file);
+  }
+  regressions.push(
+    ["1/3", "scripts/__tests__/kernelReleaseClosure.test.ts"],
+    ["2/3", "scripts/__tests__/systemFencingProofDiagnostics.test.ts"],
+    ["2/3", "scripts/__tests__/selfhostSourcePin.node-test.mjs"],
+    ["3/3", "scripts/__tests__/checkContextStatic.test.ts"],
+  );
   for (const [, file] of regressions) {
     assert.equal(full.stdout.split(/\s+/).filter(arg => arg === file).length, 1, file);
   }

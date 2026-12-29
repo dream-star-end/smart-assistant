@@ -9,6 +9,7 @@ import { constants as fsConstants } from 'node:fs'
 import { chmod, lstat, mkdir, open, readdir, readFile, rename, stat, unlink } from 'node:fs/promises'
 import * as path from 'node:path'
 import { validateArtifactBlobRef, type ArtifactBlobRef } from '@openclaude/protocol'
+import { rootLogger } from '../logging/logger.js'
 import type { LocalCasArtifactBlobStore } from './artifactBlobStore.js'
 
 export interface AtomicFileAsyncFsOps {
@@ -165,11 +166,34 @@ export function candidateFilenamesForMediaBlob(blob: ArtifactBlobRef): readonly 
   return [...names]
 }
 
+type CasFallback =
+  | 'stat' | 'metadata' | 'tombstone' | 'verify_cache'
+  | 'directory_recovery' | 'write_baseline' | 'remote_fallback' | 'upload_mirror'
+
+// One bounded counter per operation, never per tenant or path. A single bad
+// record can otherwise produce a warning on every file in a directory scan.
+const fallbackCounts = new Map<CasFallback, { at: number; suppressed: number }>()
+const expectedMisses = new Set(['ENOENT', 'ABORT_ERR', 'ECONNRESET', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE'])
+
+export function reportCasFallback(operation: CasFallback, error: unknown): void {
+  if (error instanceof Error && error.name === 'AbortError') return
+  if (typeof error === 'object' && error !== null && 'code' in error &&
+      typeof error.code === 'string' && expectedMisses.has(error.code)) return
+  const now = Date.now()
+  const last = fallbackCounts.get(operation)
+  if (last && now - last.at < 60_000) {
+    last.suppressed++
+    return
+  }
+  fallbackCounts.set(operation, { at: now, suppressed: 0 })
+  rootLogger.warn('artifact_cas.fallback', { operation, occurrences: 1 + (last?.suppressed ?? 0) })
+}
+
 export async function lstatNoFollow(targetPath: string) {
   try {
     return await lstat(targetPath)
   } catch (err) {
-    void err
+    reportCasFallback('stat', err)
     return null
   }
 }
@@ -193,7 +217,7 @@ export async function listLocalCasDiskMediaBlobs(
         rows.push({ ref: parsed, ts: Number.isFinite(ts) ? ts : 0, mtimeNs: st.mtimeNs })
       }
     } catch (err) {
-      void err
+      reportCasFallback('metadata', err)
     }
   }
   rows.sort((a, b) => {
@@ -245,7 +269,7 @@ export async function readLocalDiskMediaTombstone(
       suppressed: raw.suppressed === true,
     }
   } catch (err) {
-    void err
+    reportCasFallback('tombstone', err)
     return null
   }
 }
@@ -302,7 +326,7 @@ export async function listSuppressedLocalDiskMediaNames(
         out.add(raw.logicalName)
       }
     } catch (err) {
-      void err
+      reportCasFallback('tombstone', err)
     }
   }
   return out

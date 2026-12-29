@@ -9,6 +9,7 @@ import type { AccountScheduler } from "../../account-pool/scheduler.js";
 import type { LocalCasArtifactBlobStore } from "../../agent-sandbox/artifactBlobStore.js";
 import type { createMasterCc5Runtime } from "../../agent-sandbox/cc5Runtime.js";
 import type { V3RuntimeTuple } from "../../agent-sandbox/v3RuntimeTupleTypes.js";
+import type { BeforeRuntimeVerify } from "../../agent-sandbox/v3supervisor/types.js";
 import type { createPgIdentityRepo } from "../../auth/containerIdentity.js";
 import type { makeLoadUserModelAuthz } from "../../auth/userModelAuthz.js";
 import type { AdvisorCodexSelectorDecision } from "../../billing/advisorCodexAdmitRoute.js";
@@ -136,7 +137,7 @@ export interface InternalProxyBootstrapDeps {
   getModelAuthoritySigner: () => AuthoritySigner | undefined;
   getArtifactBlobStore?: () => LocalCasArtifactBlobStore | undefined;
   getCronOriginBridge: () => UserChatBridgeHandler | null;
-  beforeRuntimeVerify?: (uid: bigint) => Promise<boolean>;
+  beforeRuntimeVerify?: BeforeRuntimeVerify;
   getPendingDecisionsService?: () => PendingDecisionsService | undefined;
   getSystemActions: () => ReturnType<typeof assembleSystemActions> | undefined;
   getRuntimeTuple?: () => V3RuntimeTuple | undefined;

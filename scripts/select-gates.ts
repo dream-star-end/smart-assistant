@@ -320,6 +320,32 @@ export const GATE_RULES: GateRule[] = [
       f.startsWith("scripts/v5-") ||
       f.startsWith("scripts/lib/") ||
       f.startsWith("scripts/harness-gate/") ||
+      f.startsWith("scripts/arch-measure/") ||
+      f.startsWith("scripts/fixtures/g8-replay/") ||
+      f === "scripts/check-biome-changed.sh" ||
+      f === "scripts/check-cross-family-audit.ts" ||
+      f === "scripts/check-vlm-aesthetic-judge.ts" ||
+      f === "packages/web-react/browser-tests/vlm-rubric/rubric.json" ||
+      f === "scripts/check-feature-flags-ttl.ts" ||
+      f === "deploy/v5/feature-flags-registry.json" ||
+      f === "scripts/check-context-static.ts" ||
+      f === ".github/context-eval-baseline.json" ||
+      f === "scripts/context-release-scorecard.ts" ||
+      f === "scripts/ocv5-496/export-codex-http-timing.py" ||
+      f === "scripts/ocv5-605/container-archive-drill.ts" ||
+      f === "scripts/deploy-v5/phaseStateMachine.ts" ||
+      f === "scripts/oc-trace.ts" ||
+      f === "scripts/check-v5-system-executor-proofs.ts" ||
+      f === "scripts/check-v5-system-approval-proofs.ts" ||
+      f === ".github/scripts/commercial-unit-gate.sh" ||
+      f === ".github/scripts/commercial-unit-plan.mjs" ||
+      f === ".github/scripts/commercial-unit-weights.json" ||
+      f === "packages/kernel/package.json" ||
+      f === "packages/protocol/package.json" ||
+      f === "packages/protocol/src/browser.ts" ||
+      f === "packages/protocol/src/index.ts" ||
+      f === "packages/commercial/src/ws/userChatBridge.ts" ||
+      f === "packages/commercial/src/ws/turnDispatchReceipt.ts" ||
       f === "scripts/oc-lease.sh" ||
       f === "scripts/check-architecture.ts" ||
       f === "scripts/check-architecture-zero.ts" ||

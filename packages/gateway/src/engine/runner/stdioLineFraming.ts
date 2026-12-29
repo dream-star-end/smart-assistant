@@ -97,21 +97,23 @@ export async function writeTurnStdinLineOrDestroy(input: {
         resolve()
         return
       }
-      input.onWriteErrorLog(
-        'CCB stdin write failed — destroying subprocess and refusing turn',
-        { sessionKey: input.sessionKey, phase: input.phase },
-        err,
-      )
+      // Keep one report for this write and preserve the original turn error.
+      const fields: Record<string, unknown> = { sessionKey: input.sessionKey, phase: input.phase }
       try {
         proc.stdin.destroy(err)
-      } catch (destroyErr) {
-        void destroyErr
+      } catch {
+        fields.stdinDestroyFailed = true
       }
       try {
         proc.kill('SIGKILL')
-      } catch (killErr) {
-        void killErr
+      } catch {
+        fields.killFailed = true
       }
+      input.onWriteErrorLog(
+        'CCB stdin write failed — destroying subprocess and refusing turn',
+        fields,
+        err,
+      )
       reject(err)
     }
     try {

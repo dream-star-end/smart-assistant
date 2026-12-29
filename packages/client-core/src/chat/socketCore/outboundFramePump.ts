@@ -1,3 +1,4 @@
+import { syncSessionInBackground } from '../socket/asyncFailure'
 import { acceptRuntimeYield } from './runtimeYield'
 import { contextRebuiltRow } from '../contextRebuilt'
 import { reconcileOrphanControlPending, settleTurnStopSettlement } from '../controlReceipts'
@@ -139,7 +140,7 @@ function handleFinalFrameEffect(
   if (sess._stopSettlement?.phase === 'sync') {
     ctx.syncSessionAndSettleStop(sess.id, context)
   } else {
-    void ctx.deps.syncSession?.(sess.id, context)
+    syncSessionInBackground(ctx, sess.id, context)
   }
 }
 
@@ -317,7 +318,7 @@ function reconcileDeduplicatedTurnAck(ctx: SocketCoreCtx, frame: AckWire): boole
   ctx.clearSendingState(sess)
   const user = sess.messages.find((m) => m.role === 'user' && m.id === clientMessageId)
   if (user) user.status = 'sent'
-  void ctx.deps.syncSession?.(sessId, { clientMessageId })
+  syncSessionInBackground(ctx, sessId, { clientMessageId })
   ctx.scheduleNotify()
   return true
 }
@@ -605,9 +606,7 @@ function dispatchSysRuntimeFrame(ctx: SocketCoreCtx, f: OutboundWire): boolean {
     case 'sys.muse_result': {
       const sessionId = (f as { sessionId?: unknown }).sessionId
       if (typeof sessionId === 'string' && ctx.sessions.has(sessionId)) {
-        void Promise.resolve(ctx.deps.syncSession?.(sessionId)).catch((err) => {
-          void err
-        })
+        syncSessionInBackground(ctx, sessionId)
       }
       return true
     }

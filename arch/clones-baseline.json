@@ -3,8 +3,8 @@
   "windowLines": 12,
   "summary": {
     "scannedFiles": 2634,
-    "totalClusters": 1148,
-    "totalInstances": 4485
+    "totalClusters": 1108,
+    "totalInstances": 4405
   },
   "topHotspots": [
     {
@@ -587,10 +587,6 @@
       "files": 3,
       "instances": 3
     },
-    "060585545d8e1fa73a090b0ca00ba90f8b27d15710dfda859f83c2282fcbaf96": {
-      "files": 2,
-      "instances": 2
-    },
     "063fcef2f1917d97f2b417dc4b5ba0bb7849c7d461bdbe9eac78e6cd0ff39aec": {
       "files": 2,
       "instances": 3
@@ -723,19 +719,11 @@
       "files": 2,
       "instances": 2
     },
-    "0bd0c65c7b9f0009635a10c30a04e892b58f2f871798c1598fbb3a3c949056be": {
-      "files": 2,
-      "instances": 2
-    },
     "0cfc517d7563d40f0f215eadf3e84ee9aca499800f8eb4332ce48ea5638399df": {
       "files": 2,
       "instances": 2
     },
     "0d1a9065865a99c8215fc090a36cd308a3c92d3c0d5b0a80fe1b2cd5cff0edde": {
-      "files": 2,
-      "instances": 2
-    },
-    "0d2e9c8c36db741a66c5dafeb76badf4f935c027bdb31e17f8888805ce1e4af7": {
       "files": 2,
       "instances": 2
     },
@@ -771,10 +759,6 @@
       "files": 4,
       "instances": 4
     },
-    "0f2f80911349bcf20c2d49d6b38b9d89d0662d6167caf4885af95756b3d2cc8c": {
-      "files": 2,
-      "instances": 2
-    },
     "0f374db1854f1cfd3b4abaf28c6195020a4a4147c5c79aac14a0fc358036ae29": {
       "files": 2,
       "instances": 2
@@ -784,10 +768,6 @@
       "instances": 5
     },
     "0f501bdaadfb2961a0c9bee5bd6e7f2bad102d2276d0f2d357f5346c265d77da": {
-      "files": 2,
-      "instances": 2
-    },
-    "0f5dc4b36fbc240281ec4ab14aca636297288455d28850c7f6e2e1c15741c971": {
       "files": 2,
       "instances": 2
     },
@@ -895,10 +875,6 @@
       "files": 2,
       "instances": 2
     },
-    "16331cb9d9e7cfafb78180301709e16b2ba4a16e09ad9e7a31d8d932bac4fa11": {
-      "files": 2,
-      "instances": 2
-    },
     "1744d4e17fc8d1506ff922359b38dc6ad8343408ce75995ca1e91a1306eda98e": {
       "files": 2,
       "instances": 2
@@ -992,10 +968,6 @@
       "instances": 2
     },
     "1b59dfa83cb3f2ed96f111c214aa8f415506c13c8bc86826cdfa5d4965dc8860": {
-      "files": 2,
-      "instances": 2
-    },
-    "1b5a59d5786e5de83f6ad5712e57ae2fdffcf4c60c7497fd9a34ecc6952ce1f8": {
       "files": 2,
       "instances": 2
     },
@@ -1219,10 +1191,6 @@
       "files": 2,
       "instances": 2
     },
-    "28b7f952c6d628c283d3f128e23a880202c2f83cc4b76c683d52518c24516765": {
-      "files": 2,
-      "instances": 2
-    },
     "28d3204a1b89765dc576f8b12a43c02b590a05422eb2fdeec740bf826b5f5511": {
       "files": 2,
       "instances": 2
@@ -1243,10 +1211,6 @@
       "files": 2,
       "instances": 2
     },
-    "2931c725b29db95aa6c4a8efd2bd0582e4a6d1bfb30804f9a2e2ac333bc9a1da": {
-      "files": 2,
-      "instances": 2
-    },
     "296a6833868606e52f34ebd072686cc5425b0d9fb2ca0b74b4c6617167dec023": {
       "files": 2,
       "instances": 2
@@ -1262,10 +1226,6 @@
     "2a94a6cc66777c516926c6f6fcab21f2de6490987f96634da59f45b8247125bf": {
       "files": 4,
       "instances": 4
-    },
-    "2aac3cfa80123c075bd169db24325a67416a8476f04b5db1467656b6a69bbfb9": {
-      "files": 2,
-      "instances": 2
     },
     "2ab6936809adc0c862f20c45dedf4b365f59ca28df7d347b786b09f58f5c5a1a": {
       "files": 2,
@@ -1499,10 +1459,6 @@
       "files": 2,
       "instances": 2
     },
-    "368c74053635c43d74482ad69154b023deab4cec52ae979e7e96fc40c27077d0": {
-      "files": 2,
-      "instances": 2
-    },
     "3697c85fa099999536df845b842a756e35560cb5589dcb422cc1a78f39b59426": {
       "files": 2,
       "instances": 2
@@ -1544,10 +1500,6 @@
       "instances": 2
     },
     "38ef2e7f48429025f3eb38b9e3db97c0b54be90f3204d8854c10f887b6fe0f27": {
-      "files": 2,
-      "instances": 2
-    },
-    "396fd9122e1e2ba49b26870e11e8fb7cb4ae4ba8a79c670476b70ca0edebded2": {
       "files": 2,
       "instances": 2
     },
@@ -1680,10 +1632,6 @@
       "instances": 5
     },
     "41aaf04b2bf94c5d7e19eb52221e1e2884d57271c731f45ef081ece47b6232a1": {
-      "files": 2,
-      "instances": 2
-    },
-    "42132ce96e7c87d83b7858cc384748fe8acb86ef8f0fd7037875ffd90d02c75c": {
       "files": 2,
       "instances": 2
     },
@@ -2047,10 +1995,6 @@
       "files": 2,
       "instances": 2
     },
-    "55a93e7d3a688f1ddf9d69a9514ac4f366e3644aef9b678f31383a4e6771ac8e": {
-      "files": 2,
-      "instances": 2
-    },
     "561d1ca66c2dbccae05e2863581d7630b5c1c4a3ac6e1e437a801a6e5ab214db": {
       "files": 2,
       "instances": 2
@@ -2239,19 +2183,11 @@
       "files": 4,
       "instances": 4
     },
-    "5fb278f729980c68dc47fae24fae687be3f37da1b16d1fff40489e27d10c1080": {
-      "files": 2,
-      "instances": 2
-    },
     "5ff54c0b9c65d2468fac7ea4731ca40c3c7c2685496b325d90bc6cccf6db3e79": {
       "files": 4,
       "instances": 4
     },
     "601a0dcc1fb20c00a5d269eff61c061e46eabac17c6723edab8b3ca0a7337e97": {
-      "files": 2,
-      "instances": 2
-    },
-    "602eafcebfa1c8249c84b80257fddbb527cc46dd9abe58278e1c73762f545fb0": {
       "files": 2,
       "instances": 2
     },
@@ -2526,10 +2462,6 @@
     "6f9b491347b57d53c35cb08550cd68c9163ea8564c68343eaaf2e4fce1997604": {
       "files": 5,
       "instances": 5
-    },
-    "6fd7fcd95e8fdb7fd5e71a86dbe18758f2d7356f3aab6467e137cc7537fdfa39": {
-      "files": 2,
-      "instances": 2
     },
     "702698281ed7955b134b02997b301ff2f443b833ad2e95599dfa5c9ed5306d30": {
       "files": 2,
@@ -2807,10 +2739,6 @@
       "files": 2,
       "instances": 2
     },
-    "7c372536a1cbb1aafcea785afcf61dd53eced7adba7098e324c07393b97afa20": {
-      "files": 2,
-      "instances": 2
-    },
     "7c40f7cd27b15f65759f699cb466c52509d8e5d01985143833166734b3d19657": {
       "files": 5,
       "instances": 5
@@ -2836,10 +2764,6 @@
       "instances": 4
     },
     "7eb925a4560449c53211976f394f6a8a2c6dc91f3ae21f019ecf4254f81e7f31": {
-      "files": 2,
-      "instances": 2
-    },
-    "7ec89883012a531035c0e80e2902e537468b7c9b00c1e73f78d1a9414af8b089": {
       "files": 2,
       "instances": 2
     },
@@ -2987,10 +2911,6 @@
       "files": 2,
       "instances": 2
     },
-    "869266ca05b4b95ee50123f86af77e2c1794620295a03ae3b2afc7141751a085": {
-      "files": 2,
-      "instances": 2
-    },
     "872f3f08abb5b7a04bb33f6ca4d69c40ca3bfa7d91a6efa95666d1d8fd5c8c5c": {
       "files": 2,
       "instances": 2
@@ -3044,10 +2964,6 @@
       "instances": 2
     },
     "88b2dbc10807de9ec96017ab12662df2741f9675aada48f1022228d6b99d3e63": {
-      "files": 2,
-      "instances": 2
-    },
-    "890cce11ec82ae9799f7ddd2e813f301db3e44e14bd794f2a0fd4f0a969c3205": {
       "files": 2,
       "instances": 2
     },
@@ -3251,10 +3167,6 @@
       "files": 2,
       "instances": 2
     },
-    "95c1d4f32db12c5c003d0e6032aac3b652724e9e40907deb5f52cd1f5069f7de": {
-      "files": 2,
-      "instances": 2
-    },
     "95cc47e285f2183cca58f41b27f4bab6698499e47ff2792a212896bac7c88b50": {
       "files": 2,
       "instances": 2
@@ -3340,10 +3252,6 @@
       "instances": 2
     },
     "9b1f248f1845385a282839a16131b77a22d47efb432d12c91103a0ddbd2c073f": {
-      "files": 2,
-      "instances": 2
-    },
-    "9b367c5765eb064f6732c68a65289dd48464e81642c410da850a6d4bb3e58c32": {
       "files": 2,
       "instances": 2
     },
@@ -3495,10 +3403,6 @@
       "files": 2,
       "instances": 2
     },
-    "a3f4c1439ffbf90ff1ae3fc2d212e9eaf7538a13cbc8ae90862773aa096b1bbd": {
-      "files": 2,
-      "instances": 2
-    },
     "a42a4475192f4138e9274249a7eb0ba1fd360762635cd9f5c1606730cb961dd3": {
       "files": 5,
       "instances": 5
@@ -3532,10 +3436,6 @@
       "instances": 4
     },
     "a634228edbcd2cce1bab8b5a7a5133c1bafa200da54e1ad9ae12b42675ca018b": {
-      "files": 2,
-      "instances": 2
-    },
-    "a644d0827368897e1dff7fcb3d64c29cb80a061fff1387daeb4bb3112cf542cb": {
       "files": 2,
       "instances": 2
     },
@@ -3599,10 +3499,6 @@
       "files": 2,
       "instances": 2
     },
-    "ac5f58502df6fa68564f8d3a25d1dc8e2b030a4603ce245b8f6bf6de6f82ffc8": {
-      "files": 2,
-      "instances": 2
-    },
     "ac8e9fbe432edf077207489b7eb06218b878e5b4b25aff5085516e38368993d3": {
       "files": 2,
       "instances": 2
@@ -3610,10 +3506,6 @@
     "acccae3b29c3c5c2685c7c1d3142de9661f48096a61e3dd1a78b074cb718a657": {
       "files": 5,
       "instances": 5
-    },
-    "ad3ecac6dd3f5943ac2aee70608ea73c12a5e359915f5039d2be06250aa5a0ba": {
-      "files": 2,
-      "instances": 2
     },
     "adabfacc55111f5ce613ff52027ccd4e4fc651538a7d43c918c4ea88e74145b7": {
       "files": 2,
@@ -3719,10 +3611,6 @@
       "files": 2,
       "instances": 2
     },
-    "b41e18a8cb91790d6b04b8078b89d3324d2433da95359fc0086b8cb7af903e18": {
-      "files": 2,
-      "instances": 2
-    },
     "b4999dec311466978ddef32cad2f156b35c007cc36e2b9d74401cd416fae3c63": {
       "files": 2,
       "instances": 2
@@ -3730,10 +3618,6 @@
     "b4a0dc66d51e9022ff7c96867d6c692b1a5743eab3b9a76e1f59ac4116a819d1": {
       "files": 4,
       "instances": 4
-    },
-    "b4cc7e2237c83255d33755f991928d50c69a4f0498a21d4b108b4c72c8e245d8": {
-      "files": 2,
-      "instances": 2
     },
     "b4e89118deec9cc659bc7dce5f70a363c421e440c96be54d70b85b43b7a325a2": {
       "files": 5,
@@ -3816,10 +3700,6 @@
       "instances": 2
     },
     "ba1eb1caf432363f18f8cecbb28b0935bd95cd7f4659d871151a62f413467ae2": {
-      "files": 2,
-      "instances": 2
-    },
-    "ba272cc10dc63e807091434d113297a149c222fe240b776617592458daa624eb": {
       "files": 2,
       "instances": 2
     },
@@ -3907,10 +3787,6 @@
       "files": 4,
       "instances": 4
     },
-    "bfb3e5c3b78d2e857d9fcd26e3f6464ebce369ec55036e21f502f9e815a7e4cd": {
-      "files": 2,
-      "instances": 2
-    },
     "bfc58a69464db7ed9a5a0ef9f4b69f26c188da03807fa054d4c74e85730d544a": {
       "files": 2,
       "instances": 2
@@ -3963,10 +3839,6 @@
       "files": 2,
       "instances": 2
     },
-    "c2fbba05c0f29705498a536a745136cd84bdd699c006c67a3dd03c991f64a6d2": {
-      "files": 2,
-      "instances": 2
-    },
     "c302c55a9eba99fbb4b5d6db36fd62f1cf311a9f069018cb23ea3ae987aa0d4a": {
       "files": 2,
       "instances": 2
@@ -3982,10 +3854,6 @@
     "c3433fc1a38b125d8bfe407e8035c742df3ed6865ed33787c3311acbc926ad66": {
       "files": 5,
       "instances": 5
-    },
-    "c3ab2a709a280334036c85444615501568216a06979a4d26c894b7cfeeeabc71": {
-      "files": 2,
-      "instances": 2
     },
     "c3c25bd5f7125014046a95c01fcfa2c7850ce1eb81b6c5b50eba8955bd4797c6": {
       "files": 2,
@@ -4123,10 +3991,6 @@
       "files": 2,
       "instances": 2
     },
-    "cc894dd52317b96a386fd4a0e716eaf3f374556ca9571f456a4c999484873276": {
-      "files": 2,
-      "instances": 2
-    },
     "ccabe3b1613307d73a12d01c14dadd31c77520bdb8161dabcac86c94a3023b21": {
       "files": 2,
       "instances": 2
@@ -4159,10 +4023,6 @@
       "files": 2,
       "instances": 2
     },
-    "cdb68aabe4e5eb77160a6a4d13b13aa41eff87792e01764e1e7ba7023540ca3a": {
-      "files": 2,
-      "instances": 2
-    },
     "cdc1d4a069f259949a28e1cf16f365ed56923f76cf2e459420f1813262d43f62": {
       "files": 4,
       "instances": 4
@@ -4176,10 +4036,6 @@
       "instances": 2
     },
     "ce8391523d0e71de47f6c5579f98fff211bb75ed89abc9cddbb1a5520c431ba8": {
-      "files": 2,
-      "instances": 2
-    },
-    "cea87f706092a7dbff617f4c0b4064300788f4046e8e37ba8bbe4fc38bad4181": {
       "files": 2,
       "instances": 2
     },
@@ -4451,10 +4307,6 @@
       "files": 4,
       "instances": 4
     },
-    "dad37a7e5851b45f18b6b217f03924ad85a74e5873f6d206c105b7aa6a9d7656": {
-      "files": 2,
-      "instances": 2
-    },
     "dae0c478f1bc0be41947b58ab227adc24224af4af56a77e84ad7320f07edb9a4": {
       "files": 2,
       "instances": 2
@@ -4512,10 +4364,6 @@
       "instances": 2
     },
     "de0213f4e7dcb115d3f4ddbac837ca78275796a1593db7b62c4cfed27793d6f7": {
-      "files": 2,
-      "instances": 2
-    },
-    "de1da3f73ad7df1d43fa3df747fbf9f78b8c5d2408fee7559ea3ad8ac8a4c871": {
       "files": 2,
       "instances": 2
     },
@@ -4696,10 +4544,6 @@
       "instances": 2
     },
     "e6704b393f5053addb8a47942c5fcee395e3dfff84c42ee55cc925ebf52613cf": {
-      "files": 2,
-      "instances": 2
-    },
-    "e67c49e9569dca9353cec9c3af7373358c213cbe1beebcbb784a53a84c6874bc": {
       "files": 2,
       "instances": 2
     },
@@ -5030,10 +4874,6 @@
     "fefd620da13347251ae8079e0611a2a771c4eb0e0a92bd0d2c5e502b7bcfd6bb": {
       "files": 4,
       "instances": 4
-    },
-    "ff0f7e3225fb74f8fa20a434dd8d8aad787c01eaa91ad84d4f89edf926123a9a": {
-      "files": 2,
-      "instances": 2
     }
   }
 }

@@ -2282,6 +2282,16 @@ main() {
   else
     wlog "recovery pending: hold dispatch until reconciliation"
   fi
+  # Only accelerate already-blocked verification. Never delay failure delivery
+  # or train dispatch to compute a scope. Missing evidence keeps the full gate.
+  if [[ "$DRY" == 0 && "$AR_BLOCK_DISPATCH" == 0 ]] && (( cnt_due_outbox > 0 && cnt_open_trains == 0 )) &&
+     [[ "$(lease_sql "SELECT 1 FROM outbox WHERE status='pending' AND kind='satisfied' AND target_kind='session' AND last_error='runtime_handoff' LIMIT 1;" 2>/dev/null || true)" == 1 ]]; then
+    local committed_sha
+    if committed_sha="$(lease_live_committed_sha 2>/dev/null)"; then
+      timeout -k 1 2 python3 -I -B "$SCRIPT_DIR/lib/v5_lease_verify_scope.py" "$LEASE_DB" "$LEASE_REPO_ROOT" \
+        "$committed_sha" "$(lease_live_rel_path)" || wlog "verify scope deferred; retaining full writer verification"
+    fi
+  fi
   if (( cnt_due_outbox > 0 || cnt_alerts > 0 || cnt_pend_fail > 0 || pend_fail_ran || cnt_pr_alert > 0 || settled_once || cnt_unnotified_tr > 0 || pr_ran || cnt_granted > 0 || cnt_reg > 0 )); then
     deliver_outbox remaining "${early_ids[@]}"
   fi

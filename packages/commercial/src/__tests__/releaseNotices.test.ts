@@ -137,6 +137,47 @@ test("OCV5-1393: verification never ages into the old writer; failure delivery r
   assert.deepEqual(sent, ["lsc-1", "lsc-1"]);
 });
 
+test("OCV5-1751: only the exact committed host receipt can accelerate; a concurrent relock invalidates it", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  const module = readFileSync(new URL("../../../../scripts/lib/v5_lease_verify_scope.py", import.meta.url), "utf8");
+  db.exec(module.split('SCHEMA = """')[1]!.split('"""')[0]!);
+  db.exec(`UPDATE lease SET result_json='{"prAutoMerge":{"lockedHeadSha":"head","enabled":true,"mergeMethod":"squash"}}';
+    INSERT INTO pr_lease(id,resource,mode,status,owner,owner_uid,want_pr,promoted_sha,result_json,created_at,updated_at)
+      SELECT id,resource,mode,'promoted',owner,owner_uid,1,want_sha,result_json,'x','x' FROM lease;
+    INSERT INTO train(id,resource,target_sha,status,owner,rel_path,finished_at,created_at,updated_at)
+      VALUES('tr','deploy:selfhost','live','committed','worker','/live','x','x','x');
+    INSERT INTO release_verify_scope_v1 VALUES('lsc-1','r','abcd1234','head','tr','live','master');`);
+  let sent = 0;
+  let relock = false;
+  const delivery = makeReleaseDelivery(() => true, async () => {
+    sent++;
+    return { kind: "injected" };
+  }, async () => "p", async read => read(db), async (_, scope) => {
+    if (relock) db.exec("UPDATE pr_lease SET result_json='{}'");
+    return scope?.release !== "/live" || scope.surface !== "master";
+  }, async () => []);
+  assert.equal((await delivery.dispatch(input)).kind, "injected");
+  for (const change of [
+    "UPDATE lease SET want_sha='other'",
+    "UPDATE lease SET lane='full'",
+    "UPDATE lease SET result_json=json_set(result_json,'$.request.releasePolicy',1)",
+    "UPDATE pr_lease SET promoted_sha='changed'",
+    "UPDATE train SET status='failed'",
+    "UPDATE train SET target_sha='other'",
+    "UPDATE release_verify_scope_v1 SET surface='full'",
+    "UPDATE release_verify_scope_v1 SET transport_id='other'",
+    "INSERT INTO train(id,resource,target_sha,status,owner,created_at,updated_at) VALUES('new','deploy:selfhost','next','cutover','worker','x','x')",
+  ]) {
+    db.exec("BEGIN; " + change);
+    assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" }, change);
+    db.exec("ROLLBACK");
+  }
+  relock = true;
+  assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" });
+  assert.equal(sent, 1);
+});
+
 test("OCV5-1393: an expiring verification is left for worker fallback, never ACKed or superseded", async t => {
   const db = fixture();
   t.after(() => db.close());

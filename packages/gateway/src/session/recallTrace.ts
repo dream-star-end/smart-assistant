@@ -1,4 +1,29 @@
-import type { RecallProof } from '../engine/semanticIndex.js'
+import { memoryDecisionAvailable, type MemoryTurnPolicyDecision } from '@openclaude/storage'
+import { isRegisteredAssistantOrchestrator } from '../engine/assistantOrchestratorHook.js'
+import { implicitMemoryTask, type RecallProof } from '../engine/semanticIndex.js'
+
+// Pin the recall decision and trace to submit's generation. The registry,
+// policy service and delivery journal remain owned by the resident gateway.
+export function shouldEnableImplicitMemoryRecall(input: {
+  continuity: boolean
+  channel: string
+  userId?: string | null
+  parentSessionKey?: string | null
+  sessionKey: string
+  turnUserText: string
+  memoryTurnPolicy: MemoryTurnPolicyDecision
+  decisionAvailable?: boolean
+}): boolean {
+  return (
+    !input.continuity &&
+    input.channel === 'webchat' &&
+    Boolean(input.userId) &&
+    !input.parentSessionKey &&
+    implicitMemoryTask(input.turnUserText, input.memoryTurnPolicy) &&
+    !isRegisteredAssistantOrchestrator(input.sessionKey) &&
+    (input.decisionAvailable ?? memoryDecisionAvailable())
+  )
+}
 
 type Observer = NonNullable<RecallProof['observe']>
 type Event = Parameters<Observer>[0]

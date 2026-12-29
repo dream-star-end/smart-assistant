@@ -8,7 +8,7 @@ import type {
 import type { PgSessionsCtx, PgSessionsDeps } from "./deps.js";
 import { computeFiniteEngineContextMessages } from "./pgFiniteModelContextReader.js";
 import { hydrateTurnTapeMessages } from "./pgTapeHydrateReader.js";
-import { bigIntNum, bigIntNumOr } from "./sqlHelpers.js";
+import { bigIntNum, bigIntNumOr, readLegacyMessages, readLegacyOrderedMessages } from "./sqlHelpers.js";
 
 const READ_ARCHIVE_CHUNK_PAGE_SQL = `SELECT messages, last_seq FROM client_session_archive_chunks
   WHERE session_id=$1 AND user_id=$2
@@ -31,41 +31,6 @@ async function fetchArchiveChunkPage(
       limit,
     ])
   ).rows;
-}
-
-function parseHotSessionMessages(
-  raw: string,
-  archivedThroughSeq: number,
-  deps: PgSessionsDeps,
-): MessageLike[] {
-  let hot: MessageLike[] = [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      hot = deps.storage.deriveOrderSeqsForRead(parsed as MessageLike[], archivedThroughSeq);
-    }
-  } catch (err) {
-    // A malformed hot legacy row contributes no synthetic context. Valid
-    // archives remain independently readable below.
-    void err;
-  }
-  hot.sort(deps.storage.compareMessagesByOrder);
-  return hot;
-}
-
-function parseArchivedContextChunk(raw: string, deps: PgSessionsDeps): MessageLike[] {
-  let archived: MessageLike[] = [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      archived = deps.storage.deriveArchivedOrderSeqsForRead(parsed as MessageLike[]);
-    }
-  } catch (err) {
-    // Match the existing archive contract: skip only the malformed chunk.
-    void err;
-  }
-  archived.sort(deps.storage.compareMessagesByOrder);
-  return archived;
 }
 
 async function hydratePrivateContextMessages(
@@ -132,7 +97,8 @@ async function walkArchiveForUnboundedContext(
     if (archiveRows.length === 0) break;
     for (const archive of archiveRows) {
       beforeLastSeq = bigIntNum(archive.last_seq, "archive last_seq");
-      const archived = parseArchivedContextChunk(archive.messages, deps);
+      const archived = readLegacyOrderedMessages(archive.messages, deps) ?? [];
+      archived.sort(deps.storage.compareMessagesByOrder);
       const hydrated = await hydratePrivateContextMessages(pool, sessionId, userId, archived);
       const combined = [...hydrated, ...selectedMessages];
       combined.sort(deps.storage.compareMessagesByOrder);
@@ -159,7 +125,8 @@ export async function computeEngineContextMessages(
     )
   ).rows[0];
   if (!row) return null;
-  const hot = parseHotSessionMessages(row.messages, bigIntNumOr(row.archived_through_seq, 0), deps);
+  const hot = readLegacyOrderedMessages(row.messages, deps, bigIntNumOr(row.archived_through_seq, 0)) ?? [];
+  hot.sort(deps.storage.compareMessagesByOrder);
   const contextWindow = resolveModelHistoryContextWindow(options.contextWindow, options.engine);
   if (contextWindow !== null) {
     return computeFiniteEngineContextMessages(
@@ -187,38 +154,6 @@ function containsCompletedClientTurn(messages: MessageLike[], clientMessageId: s
     message.status === "completed" &&
     message._errorCode === undefined &&
     message._isError !== true);
-}
-
-function inspectHotForCompletedClientTurn(
-  raw: string,
-  clientMessageId: string,
-): { completed: boolean; hotContainsClientMessage: boolean } {
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      const hot = parsed as MessageLike[];
-      if (containsCompletedClientTurn(hot, clientMessageId)) {
-        return { completed: true, hotContainsClientMessage: true };
-      }
-      const hotContainsClientMessage = hot.some((message) =>
-        message?.id === clientMessageId || message?._clientMessageId === clientMessageId);
-      return { completed: false, hotContainsClientMessage };
-    }
-  } catch (err) {
-    void err;
-  }
-  return { completed: false, hotContainsClientMessage: false };
-}
-
-function chunkContainsCompletedClientTurn(raw: string, clientMessageId: string): boolean {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) &&
-      containsCompletedClientTurn(parsed as MessageLike[], clientMessageId);
-  } catch (err) {
-    void err;
-    return false;
-  }
 }
 
 export async function hasCompletedClientTurnImpl(
@@ -249,11 +184,12 @@ export async function hasCompletedClientTurnImpl(
     )
   ).rows[0];
   if (!session) return false;
-  const hotCheck = inspectHotForCompletedClientTurn(session.messages, clientMessageId);
-  if (hotCheck.completed) return true;
+  const hot = readLegacyMessages(session.messages) ?? [];
+  if (containsCompletedClientTurn(hot, clientMessageId)) return true;
   // Archive spill is a frozen prefix. If this user/client id is still in the
   // hot suffix, a later completed assistant cannot be in an older chunk.
-  if (hotCheck.hotContainsClientMessage) return false;
+  if (hot.some((message) =>
+    message?.id === clientMessageId || message?._clientMessageId === clientMessageId)) return false;
 
   const archivedId = (
     await pool.query<{ present: boolean }>(
@@ -272,7 +208,8 @@ export async function hasCompletedClientTurnImpl(
     if (chunks.length === 0) return false;
     for (const chunk of chunks) {
       beforeLastSeq = bigIntNum(chunk.last_seq, "archive last_seq");
-      if (chunkContainsCompletedClientTurn(chunk.messages, clientMessageId)) return true;
+      const messages = readLegacyMessages(chunk.messages);
+      if (messages && containsCompletedClientTurn(messages, clientMessageId)) return true;
     }
     if (chunks.length < 8) return false;
   }

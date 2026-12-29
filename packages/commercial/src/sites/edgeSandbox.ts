@@ -1,3 +1,5 @@
+import { warnEdgeCleanup } from './edgeCleanup.js'
+import { rootLogger } from '../logging/logger.js'
 import { hostExecutablePath } from '../configRegistry/hostProcessSettings.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn } from 'node:child_process'
@@ -356,7 +358,10 @@ export function resolveBetterSqliteModulePath(): string | null {
       cachedSqliteModPath = resolved
       return resolved
     } catch (err) {
-      void err
+      // Candidate locations differ across hosts; keep searching if an optional path is absent.
+      if ((err as NodeJS.ErrnoException)?.code !== 'MODULE_NOT_FOUND') {
+        rootLogger.warn('sites_edge_sqlite_resolution_failed')
+      }
     }
   }
   cachedSqliteModPath = null
@@ -447,7 +452,10 @@ function resolveSqliteSandboxMounts(): Array<{ hostDir: string; containerDir: st
       containerDir: '/sandbox/node_modules/file-uri-to-path',
     })
   } catch (err) {
-    void err
+    // Bundled SQLite distributions may not have separate binding packages.
+    if ((err as NodeJS.ErrnoException)?.code !== 'MODULE_NOT_FOUND') {
+      rootLogger.warn('sites_edge_sqlite_bindings_unavailable')
+    }
   }
 
   if (rawMounts.every((m) => isWorldTraversablePath(m.hostDir))) {
@@ -472,7 +480,7 @@ function resolveSqliteSandboxMounts(): Array<{ hostDir: string; containerDir: st
     try {
       rmSync(stageRoot, { recursive: true, force: true })
     } catch (err) {
-      void err
+      warnEdgeCleanup('sqlite_stage', err)
     }
   })
   cachedSqliteMounts = staged
@@ -511,56 +519,40 @@ export function ensureSandboxDataDirWritable(siteDataDir: string): void {
       try {
         closeSync(fd)
       } catch (err) {
-        void err
+        warnEdgeCleanup('data_fd', err)
       }
     }
   }
 }
 
 export function cleanupSiteDataExtras(siteDataDir: string): void {
-  let dirSt: ReturnType<typeof lstatSync>
+  // One report per sweep, even if many entries cannot be removed. A concurrent
+  // writer may already have removed an entry by the time we inspect it.
+  let failure: unknown
   try {
-    dirSt = lstatSync(siteDataDir)
-  } catch {
-    return
-  }
-  if (dirSt.isSymbolicLink()) {
-    try {
+    const dirSt = lstatSync(siteDataDir)
+    if (dirSt.isSymbolicLink()) {
       unlinkSync(siteDataDir)
-    } catch (err) {
-      void err
+      return
     }
-    return
-  }
-  if (!dirSt.isDirectory()) return
-  try {
+    if (!dirSt.isDirectory()) return
     for (const name of readdirSync(siteDataDir)) {
       const full = join(siteDataDir, name)
-      let st: ReturnType<typeof lstatSync>
       try {
-        st = lstatSync(full)
-      } catch {
-        continue
-      }
-      if (st.isSymbolicLink()) {
-        try {
+        const st = lstatSync(full)
+        if (st.isSymbolicLink()) {
           unlinkSync(full)
-        } catch (err) {
-          void err
-        }
-        continue
-      }
-      if (!ALLOWED_SITE_DATA_FILES.has(name) || !st.isFile()) {
-        try {
+        } else if (!ALLOWED_SITE_DATA_FILES.has(name) || !st.isFile()) {
           rmSync(full, { recursive: true, force: true })
-        } catch (err) {
-          void err
         }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') failure ??= err
       }
     }
   } catch (err) {
-    void err
+    failure ??= err
   }
+  if (failure) warnEdgeCleanup('site_data', failure)
 }
 
 async function pathExistsAsync(targetPath: string): Promise<boolean> {
@@ -592,7 +584,8 @@ async function setupSandboxCgroup(maxMemoryBytes = SANDBOX_MAX_RSS_BYTES): Promi
     try {
       await rmdir(cgDir)
     } catch (err) {
-      void err
+      // Non-root hosts can have a read-only cgroup tree; no group was created there.
+      if (isRoot) warnEdgeCleanup('cgroup', err)
     }
     if (isRoot) {
       throw new SitesError('EDGE_UNAVAILABLE', '无法创建沙箱 cgroup2 资源隔离组', 503, true)
@@ -606,6 +599,7 @@ async function teardownSandboxCgroup(cgDir: string | null): Promise<void> {
   try {
     await writeFile(`${cgDir}/cgroup.kill`, '1')
   } catch (err) {
+    // best-effort: the group may already be gone; final rmdir reports residual resources.
     void err
   }
   try {
@@ -613,13 +607,9 @@ async function teardownSandboxCgroup(cgDir: string | null): Promise<void> {
   } catch {
     const retryTimer = setTimeout(() => {
       void writeFile(`${cgDir}/cgroup.kill`, '1')
-        .catch((err) => {
-          void err
-        })
+        .catch(() => undefined) // The final removal below also covers a racing exit.
         .finally(() => {
-          void rmdir(cgDir).catch((err) => {
-            void err
-          })
+          void rmdir(cgDir).catch((err) => warnEdgeCleanup('cgroup', err))
         })
     }, 80)
     retryTimer.unref()
@@ -646,6 +636,7 @@ function measureProcessTreeUsage(rootPid: number): { rssBytes: number; procCount
         }
         arr.push(pid)
       } catch (err) {
+        // best-effort: the host-wide /proc scan races exits and may include hidden processes.
         void err
       }
     }
@@ -667,6 +658,7 @@ function measureProcessTreeUsage(rootPid: number): { rssBytes: number; procCount
       const pages = Number.parseInt(statm[1] ?? '', 10)
       if (Number.isFinite(pages) && pages > 0) rssBytes += pages * 4096
     } catch (err) {
+      // best-effort: processes can exit after the scan; children still need accounting.
       void err
     }
     const kids = parentToChildren.get(pid)
@@ -1409,6 +1401,7 @@ export function buildBwrapArgs(opts: {
         args.push('--ro-bind', sysPath, sysPath)
       }
     } catch (err) {
+      // best-effort: compatibility paths differ across Linux distributions.
       void err
     }
   }
@@ -1460,18 +1453,17 @@ function killSandboxChildTree(child: ReturnType<typeof spawn>, cgDir: string | n
     try {
       process.kill(-child.pid, 'SIGKILL')
     } catch (err) {
-      void err
+      warnEdgeCleanup('process_group', err)
     }
   }
   try {
     child.kill('SIGKILL')
   } catch (err) {
-    void err
+    warnEdgeCleanup('child', err)
   }
   if (cgDir) {
-    void writeFile(`${cgDir}/cgroup.kill`, '1').catch((err) => {
-      void err
-    })
+    // The awaited teardown retries this and reports a residual group.
+    void writeFile(`${cgDir}/cgroup.kill`, '1').catch(() => undefined)
   }
 }
 
@@ -1492,23 +1484,25 @@ function waitStreamEndOnce(stream: NodeJS.ReadableStream | null | undefined): Pr
   })
 }
 
+function releaseSandboxStream(stream: (NodeJS.EventEmitter & { destroy?: () => void }) | null | undefined): void {
+  if (!stream) return
+  stream.removeAllListeners('data')
+  stream.on('error', () => {})
+  try {
+    stream.destroy?.()
+  } catch (err) {
+    warnEdgeCleanup('stdio', err)
+  }
+}
+
 async function drainAndReleaseSandboxChild(
   child: ReturnType<typeof spawn>,
   ipcStream: NodeJS.ReadableStream | undefined,
   stdioDrainPromise: Promise<unknown>,
   flushStdio: () => void,
 ): Promise<void> {
-  for (const s of [child.stdin, ipcStream]) {
-    if (!s) continue
-    const streamObj = s as NodeJS.EventEmitter & { destroy?: () => void }
-    streamObj.removeAllListeners('data')
-    streamObj.on('error', () => {})
-    try {
-      streamObj.destroy?.()
-    } catch (err) {
-      void err
-    }
-  }
+  releaseSandboxStream(child.stdin)
+  releaseSandboxStream(ipcStream)
   child.unref()
   await Promise.race([
     stdioDrainPromise,
@@ -1518,17 +1512,8 @@ async function drainAndReleaseSandboxChild(
     }),
   ])
   flushStdio()
-  for (const s of [child.stdout, child.stderr]) {
-    if (!s) continue
-    const streamObj = s as NodeJS.EventEmitter & { destroy?: () => void }
-    streamObj.removeAllListeners('data')
-    streamObj.on('error', () => {})
-    try {
-      streamObj.destroy?.()
-    } catch (err) {
-      void err
-    }
-  }
+  releaseSandboxStream(child.stdout)
+  releaseSandboxStream(child.stderr)
 }
 
 export async function runInSiteSandbox(opts: {

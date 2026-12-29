@@ -418,6 +418,8 @@ class Client(unittest.TestCase):
                 self.assertIsNotNone(pin)
                 self.assertEqual(pin['base'], git_in(wt_dir, 'rev-parse', 'HEAD'))
                 self.assertNotEqual(pin['tree'], git_in(wt_dir, 'rev-parse', 'HEAD^{tree}'))
+                # The extra untracked file alone also changes the tree.
+                self.assertEqual(git_in(wt_dir, 'show', f"{pin['tree']}:src.ts"), 'export const a = 2')
 
             # Missing socket -> dispatch returns None -> remote-only returns 75.
             missing_sock = base / 'missing' / 'guest.sock'
