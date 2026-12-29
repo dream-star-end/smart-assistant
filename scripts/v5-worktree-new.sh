@@ -108,7 +108,7 @@ link_third_party() {
 
 share_third_party_entries() {
   local src="$1" dst="$2" method="$3"
-  local entry name
+  local entry name wrapper
   shopt -s dotglob nullglob
   for entry in "$src"/*; do
     name="${entry##*/}"
@@ -120,6 +120,7 @@ share_third_party_entries() {
           "$entry/tsc" -ef "$src/typescript/bin/tsc" &&
           -f "$4/scripts/lib/build-v5-worktree-tsc-seed.mjs" &&
           -f "$4/scripts/lib/v5-worktree-tsc.cjs" ]]; then
+      wrapper="$(dirname "${BASH_SOURCE[0]}")/lib/v5-worktree-tsc.cjs"
       if [[ -L "$dst/.bin" && "$dst/.bin" -ef "$entry" ]]; then
         rm -f "$dst/.bin"
       fi
@@ -129,7 +130,13 @@ share_third_party_entries() {
         for bin in "$entry"/*; do
           [[ "${bin##*/}" == tsc ]] || ln -s "$bin" "$dst/.bin/${bin##*/}"
         done
-        install -m 0755 "$(dirname "${BASH_SOURCE[0]}")/lib/v5-worktree-tsc.cjs" "$dst/.bin/tsc"
+        install -m 0755 "$wrapper" "$dst/.bin/tsc"
+        continue
+      elif [[ -d "$dst/.bin" && ! -L "$dst/.bin" && -f "$dst/.bin/tsc" && ! -L "$dst/.bin/tsc" ]]; then
+        if [[ ! -x "$dst/.bin/tsc" ]] || ! cmp -s "$wrapper" "$dst/.bin/tsc"; then
+          install -m 0755 "$wrapper" "$dst/.bin/tsc"
+          echo "  · 已刷新 .bin/tsc 包装器"
+        fi
         continue
       fi
     fi

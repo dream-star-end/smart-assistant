@@ -14,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -1227,6 +1228,426 @@ test('--heal repairs a hand-made worktree (package node_modules, .bin/tsc wrappe
     for (const dir of ['openclaude-v5-seedsrc', 'wt-handmade']) {
       spawnSync('git', ['-C', donor.dir, 'worktree', 'remove', '--force', path.join(home, dir)], { encoding: 'utf8' })
     }
+    rmSync(home, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})
+
+function listenUnixSocket(sockPath: string) {
+  return new Promise<ReturnType<typeof createServer>>((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(sockPath, () => resolve(server))
+  })
+}
+
+function omitEnv(keys: string[]): NodeJS.ProcessEnv {
+  const drop = new Set(keys)
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !drop.has(k)))
+}
+
+test('warm-web defers cold publish when build-pool is ready, keeps hot cache hit and local publish without pool', async t => {
+  if (process.platform !== 'linux') return t.skip('Linux warm-web hook')
+  const donor = fakeDonor()
+  const base = mkdtempSync(path.join(tmpdir(), 'v5-wwp-'))
+  const sockPath = path.join(base, 'g.sock')
+  const fakeHost = path.join(base, 'fake-host')
+  const missingHost = path.join(base, 'no-host')
+  const missingSock = path.join(base, 'no.sock')
+  writeFileSync(fakeHost, '#!/bin/sh\nexit 0\n')
+  chmodSync(fakeHost, 0o755)
+  const server = await listenUnixSocket(sockPath)
+  const web = 'packages/web-react'
+  const info = `${web}/tsconfig.tsbuildinfo`
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...omitEnv(['OC_V5_WORKTREE_AUTO_POOL', 'OC_V5_WORKTREE_AUTO_POOL_ACTIVE', 'OC_V5_WORKTREE_SKIP_WEB_TSC']),
+    CI: '',
+    GITHUB_ACTIONS: '',
+    OC_V5_WORKTREE_AUTO_WEB: '1',
+    HOME: path.join(base, 'home'),
+    OC_V5_CANONICAL: donor.dir,
+    OC_V5_WORKTREE_BASE_DIR: base,
+    npm_lifecycle_event: 'pretypecheck',
+  }
+  const runWarmWeb = (cwd: string, extra: NodeJS.ProcessEnv = {}) =>
+    spawnSync(process.execPath, [path.join(cwd, 'scripts/lib/build-v5-worktree-tsc-seed.mjs'), 'warm-web'], {
+      cwd,
+      env: { ...baseEnv, ...extra },
+      encoding: 'utf8',
+    })
+  try {
+    const put = project(donor.dir)
+    put(`${web}/package.json`, { name: '@openclaude/web-react', private: true })
+    put(`${web}/tsconfig.json`, {
+      compilerOptions: {
+        noEmit: true, incremental: true, tsBuildInfoFile: 'tsconfig.tsbuildinfo',
+        strict: true, types: [], lib: ['es5'],
+      },
+      include: ['src'],
+    })
+    put(`${web}/src/index.ts`, 'export const value: number = 3\n')
+    put('scripts/lib/build-v5-worktree-tsc-seed.mjs', readFileSync(seedScript, 'utf8'))
+    execFileSync('git', ['add', web, 'scripts'], { cwd: donor.dir })
+    execFileSync('git', ['commit', '-m', 'warm-web-pool-fixture'], { cwd: donor.dir })
+
+    const [wtA, wtB] = ['a', 'b'].map(name => {
+      const r = sh([name, 'HEAD'], baseEnv)
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      return path.join(base, `openclaude-v5-${name}`)
+    }) as [string, string]
+
+    // 1. No scripts/v5-build-pool.py -> preserves local publish.
+    const noPool = runWarmWeb(wtA, { OC_V5_POOL_HOST_BIN: fakeHost, OC_V5_POOL_SOCK: missingSock })
+    assert.equal(noPool.status, 0, noPool.stdout + noPool.stderr)
+    assert.match(noPool.stdout, /published web:/)
+    assert.equal(existsSync(path.join(wtA, info)), true)
+
+    // Add pool script to wtB to enable build-pool deferral checks.
+    writeFileSync(path.join(wtB, 'scripts/v5-build-pool.py'), '#!/usr/bin/env python3\n')
+
+    // 2. Private cache exact hit still restores immediately even when pool is ready.
+    const hotHit = runWarmWeb(wtB, { OC_V5_POOL_HOST_BIN: fakeHost, OC_V5_POOL_SOCK: missingSock })
+    assert.equal(hotHit.status, 0, hotHit.stdout + hotHit.stderr)
+    assert.match(hotHit.stdout, /verified private web seed/)
+    assert.doesNotMatch(hotHit.stdout, /deferring to build-pool/)
+    assert.equal(existsSync(path.join(wtB, info)), true)
+
+    // 3. Cold cache + container host binary ready -> defers without local publish.
+    rmSync(path.join(wtB, info))
+    writeFileSync(path.join(wtB, web, 'src/index.ts'), 'export const value: number = 99\n')
+    const deferHost = runWarmWeb(wtB, { OC_V5_POOL_HOST_BIN: fakeHost, OC_V5_POOL_SOCK: missingSock })
+    assert.equal(deferHost.status, 0, deferHost.stdout + deferHost.stderr)
+    assert.match(deferHost.stdout, /web tsc cold: deferring to build-pool/)
+    assert.doesNotMatch(deferHost.stdout, /published web:/)
+    assert.equal(existsSync(path.join(wtB, info)), false)
+
+    // 4. Cold cache + host-direct unix socket ready -> defers without local publish.
+    const deferSock = runWarmWeb(wtB, { OC_V5_POOL_HOST_BIN: missingHost, OC_V5_POOL_SOCK: sockPath })
+    assert.equal(deferSock.status, 0, deferSock.stdout + deferSock.stderr)
+    assert.match(deferSock.stdout, /web tsc cold: deferring to build-pool/)
+    assert.equal(existsSync(path.join(wtB, info)), false)
+
+    // 5. OC_V5_WORKTREE_SKIP_WEB_TSC=1 exits early without restoring even on hot cache match.
+    writeFileSync(path.join(wtB, web, 'src/index.ts'), 'export const value: number = 3\n')
+    const skipped = runWarmWeb(wtB, {
+      OC_V5_WORKTREE_SKIP_WEB_TSC: '1',
+      OC_V5_POOL_HOST_BIN: fakeHost,
+    })
+    assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr)
+    assert.equal(skipped.stdout.trim(), '')
+    assert.equal(existsSync(path.join(wtB, info)), false)
+
+    // 6. OC_V5_WORKTREE_AUTO_POOL=0 falls back to local publish on cold cache.
+    writeFileSync(path.join(wtB, web, 'src/index.ts'), 'export const value: number = 101\n')
+    const poolDisabled = runWarmWeb(wtB, {
+      OC_V5_WORKTREE_AUTO_POOL: '0',
+      OC_V5_POOL_HOST_BIN: fakeHost,
+      OC_V5_POOL_SOCK: sockPath,
+    })
+    assert.equal(poolDisabled.status, 0, poolDisabled.stdout + poolDisabled.stderr)
+    assert.match(poolDisabled.stdout, /published web:/)
+    assert.equal(existsSync(path.join(wtB, info)), true)
+
+    // 7. Neither host binary nor unix socket available -> falls back to local publish.
+    rmSync(path.join(wtB, info))
+    writeFileSync(path.join(wtB, web, 'src/index.ts'), 'export const value: number = 102\n')
+    const noChannel = runWarmWeb(wtB, {
+      OC_V5_POOL_HOST_BIN: missingHost,
+      OC_V5_POOL_SOCK: missingSock,
+    })
+    assert.equal(noChannel.status, 0, noChannel.stdout + noChannel.stderr)
+    assert.match(noChannel.stdout, /published web:/)
+    assert.equal(existsSync(path.join(wtB, info)), true)
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    rmSync(base, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})
+
+test('v5-worktree-tsc.cjs offloads cold web-ts/root-ts via container or host-direct pool and falls back safely', async t => {
+  if (process.platform !== 'linux') return t.skip('Linux unix socket')
+  const tree = mkdtempSync(path.join(tmpdir(), 'v5-tsc-pool-'))
+  const sockPath = path.join(tree, 'g.sock')
+  const fakeHost = path.join(tree, 'fake-host')
+  const missingHost = path.join(tree, 'no-host')
+  const missingSock = path.join(tree, 'no.sock')
+  writeFileSync(fakeHost, '#!/bin/sh\nexit 0\n')
+  chmodSync(fakeHost, 0o755)
+  const server = await listenUnixSocket(sockPath)
+  try {
+    const launcher = path.join(tree, 'node_modules/.bin/tsc')
+    const realTsc = path.join(tree, 'node_modules/typescript/bin/tsc')
+    const seed = path.join(tree, 'scripts/lib/build-v5-worktree-tsc-seed.mjs')
+    const pool = path.join(tree, 'scripts/v5-build-pool.py')
+    const webDir = path.join(tree, 'packages/web-react')
+    const protoDir = path.join(tree, 'packages/protocol')
+    for (const f of [launcher, realTsc, seed, pool, path.join(webDir, 'tsconfig.json'), path.join(protoDir, 'tsconfig.json')]) {
+      mkdirSync(path.dirname(f), { recursive: true })
+    }
+    writeFileSync(launcher, readFileSync(path.join(root, 'scripts/lib/v5-worktree-tsc.cjs')))
+    chmodSync(launcher, 0o755)
+    writeFileSync(path.join(webDir, 'tsconfig.json'), '{"compilerOptions":{"noEmit":true}}\n')
+    writeFileSync(path.join(protoDir, 'tsconfig.json'), '{"compilerOptions":{"composite":true}}\n')
+    writeFileSync(seed, "console.log('WARM_ROOT')\n")
+    writeFileSync(
+      realTsc,
+      [
+        "console.log('LOCAL_TSC:' + process.cwd() + ':' + process.argv.slice(2).join(','))",
+        "if (process.env.MOCK_LOCAL_FAIL === '1') {",
+        "  console.error('src/index.ts(1,1): error TS2322: mock local error')",
+        '  process.exit(2)',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    writeFileSync(
+      pool,
+      [
+        'import os, sys',
+        "print('POOL:' + ','.join(sys.argv[1:]) + ':active=' + os.environ.get('OC_V5_WORKTREE_AUTO_POOL_ACTIVE', ''))",
+        "sys.exit(int(os.environ.get('MOCK_POOL_RC', '0')))",
+        '',
+      ].join('\n'),
+    )
+
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...omitEnv([
+        'OC_V5_WORKTREE_AUTO_POOL',
+        'OC_V5_WORKTREE_AUTO_POOL_ACTIVE',
+        'OC_V5_WORKTREE_AUTO_POOL_FORCE',
+        'OC_V5_WORKTREE_SKIP_WEB_TSC',
+        'MOCK_POOL_RC',
+        'MOCK_LOCAL_FAIL',
+      ]),
+      CI: '',
+      GITHUB_ACTIONS: '',
+      OC_V5_WORKTREE_AUTO_ROOT: '1',
+      OC_V5_POOL_HOST_BIN: fakeHost,
+      OC_V5_POOL_SOCK: missingSock,
+    }
+
+    const run = (cwd: string, args: string[], extra: NodeJS.ProcessEnv = {}) =>
+      spawnSync(launcher, args, { cwd, env: { ...baseEnv, ...extra }, encoding: 'utf8' })
+
+    // 1. Container mode: web-ts variants from root and packages/web-react.
+    for (const [cwd, args] of [
+      [tree, ['-p', 'packages/web-react/tsconfig.json', '--noEmit']],
+      [tree, ['--noEmit', '--project', './packages/web-react/tsconfig.json']],
+      [tree, ['--noEmit', '-p', 'packages/web-react']],
+      [tree, ['-b', 'packages/web-react']],
+      [tree, ['--build', 'packages/web-react/tsconfig.json', '--verbose']],
+      [webDir, ['-b']],
+      [webDir, ['--build']],
+      [webDir, ['-b', '--verbose']],
+      [webDir, ['--noEmit']],
+      [webDir, []],
+      [webDir, ['-p', 'tsconfig.json', '--noEmit']],
+      [webDir, ['--noEmit', '--project', './tsconfig.json']],
+    ] as [string, string[]][]) {
+      const r = run(cwd, args)
+      assert.equal(r.status, 0, `${cwd} ${args.join(' ')}: ${r.stdout}${r.stderr}`)
+      assert.equal(r.stdout.trim(), 'POOL:--remote-only,--allow-dirty,web-ts:active=1', `${cwd} ${args.join(' ')}`)
+    }
+
+    // 2. Container mode: cold root tsc -b / --build offloads to root-ts and skips warm-root.
+    for (const args of [['-b'], ['--build'], ['-b', '--verbose'], ['--build', '--verbose']]) {
+      const r = run(tree, args)
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      assert.equal(r.stdout.trim(), 'POOL:--remote-only,--allow-dirty,root-ts:active=1', args.join(' '))
+    }
+
+    // 3. Host-direct mode: no host bin, unix socket present -> passes --host-direct.
+    const hostDirectEnv = { OC_V5_POOL_HOST_BIN: missingHost, OC_V5_POOL_SOCK: sockPath }
+    const hdWeb = run(tree, ['-p', 'packages/web-react/tsconfig.json', '--noEmit'], hostDirectEnv)
+    assert.equal(hdWeb.status, 0, hdWeb.stdout + hdWeb.stderr)
+    assert.equal(hdWeb.stdout.trim(), 'POOL:--host-direct,--remote-only,--allow-dirty,web-ts:active=1')
+
+    const hdRoot = run(tree, ['-b'], hostDirectEnv)
+    assert.equal(hdRoot.status, 0, hdRoot.stdout + hdRoot.stderr)
+    assert.equal(hdRoot.stdout.trim(), 'POOL:--host-direct,--remote-only,--allow-dirty,root-ts:active=1')
+
+    // 4. Warm local outputs stay on fast local path unless OC_V5_WORKTREE_AUTO_POOL_FORCE=1.
+    const webInfo = path.join(webDir, 'tsconfig.tsbuildinfo')
+    writeFileSync(webInfo, '{}\n')
+    const warmWeb = run(tree, ['-p', 'packages/web-react/tsconfig.json', '--noEmit'])
+    assert.equal(warmWeb.status, 0, warmWeb.stdout + warmWeb.stderr)
+    assert.match(warmWeb.stdout, /^LOCAL_TSC:/)
+    assert.doesNotMatch(warmWeb.stdout, /POOL:/)
+
+    const forcedWeb = run(tree, ['-p', 'packages/web-react/tsconfig.json', '--noEmit'], { OC_V5_WORKTREE_AUTO_POOL_FORCE: '1' })
+    assert.equal(forcedWeb.status, 0, forcedWeb.stdout + forcedWeb.stderr)
+    assert.equal(forcedWeb.stdout.trim(), 'POOL:--remote-only,--allow-dirty,web-ts:active=1')
+    rmSync(webInfo)
+
+    const protoDist = path.join(protoDir, 'dist-types')
+    mkdirSync(protoDist, { recursive: true })
+    const warmRoot = run(tree, ['-b'])
+    assert.equal(warmRoot.status, 0, warmRoot.stdout + warmRoot.stderr)
+    assert.match(warmRoot.stdout, /WARM_ROOT/)
+    assert.match(warmRoot.stdout, /LOCAL_TSC:/)
+    assert.doesNotMatch(warmRoot.stdout, /POOL:/)
+    rmSync(protoDist, { recursive: true, force: true })
+
+    const chanDist = path.join(tree, 'packages/channels/wechat/dist-types')
+    mkdirSync(chanDist, { recursive: true })
+    const warmChanRoot = run(tree, ['-b'])
+    assert.equal(warmChanRoot.status, 0, warmChanRoot.stdout + warmChanRoot.stderr)
+    assert.doesNotMatch(warmChanRoot.stdout, /POOL:/)
+    const forcedRoot = run(tree, ['-b'], { OC_V5_WORKTREE_AUTO_POOL_FORCE: '1' })
+    assert.equal(forcedRoot.status, 0, forcedRoot.stdout + forcedRoot.stderr)
+    assert.equal(forcedRoot.stdout.trim(), 'POOL:--remote-only,--allow-dirty,root-ts:active=1')
+    rmSync(path.join(tree, 'packages/channels'), { recursive: true, force: true })
+
+    // 5. Backend single-package invocations and incompatible options NEVER offload.
+    for (const [cwd, args] of [
+      [tree, ['-p', 'packages/protocol/tsconfig.json', '--noEmit']],
+      [tree, ['-b', 'packages/protocol']],
+      [tree, ['-p', 'tsconfig.json', '--noEmit']],
+      [tree, ['--noEmit']],
+      [tree, []],
+      [webDir, ['-p', 'tsconfig.browser-tests.json', '--noEmit']],
+      [tree, ['-b', '--watch']],
+      [tree, ['-b', '-w']],
+      [tree, ['-b', '--clean']],
+      [tree, ['--version']],
+      [tree, ['-v']],
+      [tree, ['--help']],
+      [webDir, ['-b', '--watch']],
+      [webDir, ['-b', '--clean']],
+      [webDir, ['--showConfig']],
+      [webDir, ['--diagnostics']],
+      [webDir, ['--extendedDiagnostics']],
+      [webDir, ['--listFiles']],
+      [webDir, ['--generateTrace', 'trace']],
+    ] as [string, string[]][]) {
+      const r = run(cwd, args)
+      assert.equal(r.status, 0, `${cwd} ${args.join(' ')}: ${r.stdout}${r.stderr}`)
+      assert.match(r.stdout, /LOCAL_TSC:/, `${cwd} ${args.join(' ')}`)
+      assert.doesNotMatch(r.stdout, /POOL:/, `${cwd} ${args.join(' ')}`)
+    }
+
+    // 6. Remote non-0 (75 unavailable or real TS error) falls back locally and prints full TS diagnostics.
+    const fb75 = run(tree, ['-p', 'packages/web-react/tsconfig.json', '--noEmit'], { MOCK_POOL_RC: '75' })
+    assert.equal(fb75.status, 0, fb75.stdout + fb75.stderr)
+    assert.match(fb75.stdout, /POOL:--remote-only,--allow-dirty,web-ts/)
+    assert.match(fb75.stdout, /LOCAL_TSC:/)
+
+    const fbErrWeb = run(tree, ['-p', 'packages/web-react/tsconfig.json', '--noEmit'], {
+      MOCK_POOL_RC: '2',
+      MOCK_LOCAL_FAIL: '1',
+    })
+    assert.equal(fbErrWeb.status, 2)
+    assert.match(fbErrWeb.stdout, /POOL:--remote-only,--allow-dirty,web-ts/)
+    assert.match(fbErrWeb.stderr, /TS2322: mock local error/)
+
+    const fbErrRoot = run(tree, ['-b'], { MOCK_POOL_RC: '1', MOCK_LOCAL_FAIL: '1' })
+    assert.equal(fbErrRoot.status, 2)
+    assert.match(fbErrRoot.stdout, /POOL:--remote-only,--allow-dirty,root-ts/)
+    assert.match(fbErrRoot.stdout, /WARM_ROOT/)
+    assert.match(fbErrRoot.stderr, /TS2322: mock local error/)
+
+    // 7. Env controls: AUTO_POOL=0 disables offload, AUTO_POOL_ACTIVE=1 blocks recursion, SKIP_WEB_TSC=1 skips web-ts only.
+    const disabledWeb = run(tree, ['-p', 'packages/web-react/tsconfig.json', '--noEmit'], { OC_V5_WORKTREE_AUTO_POOL: '0' })
+    assert.equal(disabledWeb.status, 0)
+    assert.doesNotMatch(disabledWeb.stdout, /POOL:/)
+    assert.match(disabledWeb.stdout, /LOCAL_TSC:/)
+
+    const disabledRoot = run(tree, ['-b'], { OC_V5_WORKTREE_AUTO_POOL: '0' })
+    assert.equal(disabledRoot.status, 0)
+    assert.doesNotMatch(disabledRoot.stdout, /POOL:/)
+    assert.match(disabledRoot.stdout, /WARM_ROOT/)
+
+    const activeGuard = run(tree, ['-b'], { OC_V5_WORKTREE_AUTO_POOL_ACTIVE: '1' })
+    assert.equal(activeGuard.status, 0)
+    assert.doesNotMatch(activeGuard.stdout, /POOL:/)
+
+    const skipWeb = run(tree, ['-p', 'packages/web-react/tsconfig.json', '--noEmit'], { OC_V5_WORKTREE_SKIP_WEB_TSC: '1' })
+    assert.equal(skipWeb.status, 0)
+    assert.equal(skipWeb.stdout.trim(), '')
+
+    const skipWebB = run(webDir, ['-b'], { OC_V5_WORKTREE_SKIP_WEB_TSC: '1' })
+    assert.equal(skipWebB.status, 0)
+    assert.equal(skipWebB.stdout.trim(), '')
+
+    const skipDoesNotAffectRoot = run(tree, ['-b'], { OC_V5_WORKTREE_SKIP_WEB_TSC: '1' })
+    assert.equal(skipDoesNotAffectRoot.status, 0)
+    assert.equal(skipDoesNotAffectRoot.stdout.trim(), 'POOL:--remote-only,--allow-dirty,root-ts:active=1')
+
+    const skipDoesNotAffectProto = run(tree, ['-p', 'packages/protocol/tsconfig.json', '--noEmit'], { OC_V5_WORKTREE_SKIP_WEB_TSC: '1' })
+    assert.equal(skipDoesNotAffectProto.status, 0)
+    assert.match(skipDoesNotAffectProto.stdout, /LOCAL_TSC:/)
+
+    const ciBypass = run(webDir, ['-b'], { CI: 'true', OC_V5_WORKTREE_SKIP_WEB_TSC: '1' })
+    assert.equal(ciBypass.status, 0)
+    assert.match(ciBypass.stdout, /LOCAL_TSC:/)
+    assert.doesNotMatch(ciBypass.stdout, /POOL:/)
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    rmSync(tree, { recursive: true, force: true })
+  }
+})
+
+test('--heal refreshes a stale private node_modules/.bin/tsc wrapper and preserves symlinked custom tsc', () => {
+  const donor = fakeDonor()
+  const home = mkdtempSync(path.join(tmpdir(), 'v5-wt-heal-tsc-'))
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    CI: '',
+    GITHUB_ACTIONS: '',
+    OC_V5_CANONICAL: donor.dir,
+    OC_V5_WORKTREE_BASE_DIR: home,
+    OC_V5_WORKTREE_AUTO_ROOT: '1',
+  }
+  try {
+    const put = project(donor.dir)
+    const donorTsc = path.join(donor.dir, 'node_modules/typescript/bin/tsc')
+    rmSync(donorTsc)
+    symlinkSync(realpathSync(tsc), donorTsc)
+    for (const file of ['lib/build-v5-worktree-tsc-seed.mjs', 'lib/v5-worktree-tsc.cjs']) {
+      put(`scripts/${file}`, readFileSync(path.join(root, 'scripts', file), 'utf8'))
+    }
+    execFileSync('git', ['add', 'scripts'], { cwd: donor.dir })
+    execFileSync('git', ['commit', '-m', 'heal-tsc-wrapper-fixture'], { cwd: donor.dir })
+
+    const created = sh(['stale', 'HEAD'], env)
+    assert.equal(created.status, 0, created.stdout + created.stderr)
+    const wt = path.join(home, 'openclaude-v5-stale')
+    const binTsc = path.join(wt, 'node_modules/.bin/tsc')
+    const latestWrapper = readFileSync(path.join(root, 'scripts/lib/v5-worktree-tsc.cjs'), 'utf8')
+    assert.equal(readFileSync(binTsc, 'utf8'), latestWrapper)
+
+    // Simulate an older worktree carrying a stale wrapper file inside private .bin.
+    writeFileSync(binTsc, '#!/usr/bin/env node\n// stale v1 wrapper\nconsole.log("Version 0.0.0-stale")\n')
+    chmodSync(binTsc, 0o644)
+
+    const healed = sh(['--heal', wt], env)
+    assert.equal(healed.status, 0, healed.stdout + healed.stderr)
+    assert.match(healed.stdout, /已刷新 \.bin\/tsc 包装器/)
+    assert.ok(lstatSync(binTsc).isFile() && !lstatSync(binTsc).isSymbolicLink())
+    assert.equal(readFileSync(binTsc, 'utf8'), latestWrapper)
+    assert.equal(lstatSync(binTsc).mode & 0o111, 0o111)
+
+    // Second --heal is idempotent (no redundant refresh).
+    const healedAgain = sh(['--heal', wt], env)
+    assert.equal(healedAgain.status, 0, healedAgain.stdout + healedAgain.stderr)
+    assert.doesNotMatch(healedAgain.stdout, /已刷新 \.bin\/tsc 包装器/)
+
+    // A symlinked custom .bin/tsc inside private .bin is left untouched.
+    const customTsc = path.join(home, 'custom-tsc')
+    writeFileSync(customTsc, '#!/bin/sh\necho Version custom\n')
+    chmodSync(customTsc, 0o755)
+    rmSync(binTsc)
+    symlinkSync(customTsc, binTsc)
+    const healCustom = sh(['--heal', wt], env)
+    assert.equal(healCustom.status, 0, healCustom.stdout + healCustom.stderr)
+    assert.ok(lstatSync(binTsc).isSymbolicLink())
+    assert.equal(readlinkSync(binTsc), customTsc)
+  } finally {
+    spawnSync('git', ['-C', donor.dir, 'worktree', 'remove', '--force', path.join(home, 'openclaude-v5-stale')], {
+      encoding: 'utf8',
+    })
     rmSync(home, { recursive: true, force: true })
     donor.cleanup()
   }
