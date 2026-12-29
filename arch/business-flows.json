@@ -1756,7 +1756,10 @@
         "scripts/check-ui-hard-gates.ts",
         "scripts/check-docs-links.ts",
         "scripts/check-script-test-orphan.ts",
-        "scripts/script-test-orphan-allowlist.json"
+        "scripts/script-test-orphan-allowlist.json",
+        "scripts/lib/v5_pool_peer.py",
+        "scripts/lib/v5_pool_peer_checks.py",
+        "scripts/lib/v5_pool_client_checks.py"
       ],
       "reads": [],
       "writes": [
@@ -1788,7 +1791,8 @@
         "scripts/__tests__/check-no-silent-model-downgrade.test.ts",
         "scripts/__tests__/check-v5-route-sync.test.ts",
         "scripts/__tests__/checkContextStatic.test.ts",
-        "scripts/__tests__/ocTraceChain.test.ts"
+        "scripts/__tests__/ocTraceChain.test.ts",
+        "scripts/__tests__/v5WorktreeNew.test.ts"
       ],
       "targets": [
         "path-replay",
