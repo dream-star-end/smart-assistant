@@ -73,3 +73,11 @@ export const status = (r: AppBinding) =>
           : r.state === "online"
             ? "已连接"
             : "连接中";
+export const statusTone = (r: AppBinding): "done" | "failed" | "attention" | "idle" =>
+  r.state === "failed"
+    ? "failed"
+    : r.state === "paused"
+      ? "idle"
+      : r.verified && r.state === "online"
+        ? "done"
+        : "attention";

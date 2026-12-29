@@ -16,14 +16,14 @@ import {
 import { ApiError } from "../../lib/api/http";
 import { qrDataUrl } from "../../lib/qr";
 import { userFacingError } from "../../lib/userErrorView";
-import { Button, Modal, useConfirm } from "../ui";
+import { Button, Modal, StatusPill, useConfirm } from "../ui";
 import { BeforePairing, ChannelCheck, type Inspection } from "./ChatAppCapabilities";
 import { ChatNotificationSettings, sameRouting } from "./ChatNotificationSettings";
 import { ChatAppControls } from "./ChatAppControls";
 import { ChatAppLogo } from "./ChatAppLogo";
 import { channelHint, readyAgent, useQuietHours } from "./chatAppStatus";
 import { useChatAppScan } from "./useChatAppScan";
-import { apps, sections, status } from "./chatAppPresentation";
+import { apps, sections, status, statusTone } from "./chatAppPresentation";
 
 const field =
   "min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-body text-fg focus-visible:ring-2 focus-visible:ring-ring";
@@ -681,19 +681,7 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
           ) : (
             <>
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 font-medium" role="status">
-                  <span
-                    aria-hidden
-                    className={
-                      row.state === "online"
-                        ? "size-2 rounded-full bg-success"
-                        : row.state === "failed"
-                          ? "size-2 rounded-full bg-danger"
-                          : "size-2 rounded-full bg-warning"
-                    }
-                  />
-                  {status(row)}
-                </span>
+                <StatusPill variant="pill" size="md" tone={statusTone(row)} label={status(row)} role="status" className="font-medium text-fg" />
                 <Button
                   size="sm"
                   variant="ghost"
