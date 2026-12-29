@@ -6,12 +6,13 @@ import { userSentTurnFrames } from './routeWireFrames.js'
 
 type Intent = {
   name: string | null
-  operation: 'create' | 'update' | 'delete'
-  personal: boolean
+  operations: ReadonlySet<'create' | 'update' | 'delete'>
   clientMessageId: string
   frame: ExtendedInboundMessage
   attempt?: { scope: McpCallerScope; current: () => boolean }
 }
+
+const MAX_SKILL_INTENT_TEXT_CHARS = 8_000 // limit-registered: gateway.skill_write_intent.max_text_chars
 
 // The logical-turn controller is assigned under session.lock, never while queued.
 // Neither the prompt nor the reusable MCP connection carries a write grant.
@@ -19,29 +20,62 @@ const intents = new WeakMap<AbortController, Intent>()
 const spent = new WeakSet<ExtendedInboundMessage>()
 
 function directText(frame: ExtendedInboundMessage, clientMessageId: string) {
-  const { text, displayText, recovery, replyTo, media, imageEdit } = frame.content
-  if (!userSentTurnFrames.has(frame) || frame.channel !== 'webchat' || frame.peer.kind !== 'dm' ||
-      !/^(?:webh?|prompt-queue):/.test(frame.idempotencyKey) ||
+  const { text, displayText, recovery } = frame.content
+  const isWebchat = frame.channel === 'webchat'
+  if (!userSentTurnFrames.has(frame) || frame.peer.kind !== 'dm' ||
+      (isWebchat ? !/^(?:webh?|prompt-queue):/.test(frame.idempotencyKey) : /^(?:cron:|sta-cb-|lsc-)/.test(frame.idempotencyKey)) ||
       frame.clientMessageId !== clientMessageId || /^(?:sta-cb-|lsc-|cron-)/.test(clientMessageId) ||
       frame._syntheticBarrierOwner !== undefined || frame._onSyntheticQueued !== undefined ||
-      recovery || replyTo || media?.length || imageEdit || frame.roundtableHandoff ||
-      typeof text !== 'string' || text.length > 120 || (displayText != null && displayText !== text)) return
+      recovery || frame.roundtableHandoff ||
+      typeof text !== 'string' || text.length > MAX_SKILL_INTENT_TEXT_CHARS ||
+      (displayText != null && displayText !== text)) return
   return text.trim()
 }
 
-function directCommand(frame: ExtendedInboundMessage, clientMessageId: string) {
+const NON_INSTRUCTION_RE = /^(?:[“"「]|分析[：:]|建议|如果|假如|假设|不许|不要|别|禁止|切勿|先不|暂不)|(?:[?？]|吗[。！!]?)$|(?:^|[，,。；;\s])(?:不许|不要|禁止|切勿|先不|暂不|如果|假如)(?:保存|新建|创建|更新|修改|删除|移除)/u
+const EXPLICIT_SLUG_RE = /(?:个人)?(?:技能|skill)[ ：:]+([a-z0-9][a-z0-9-]{0,63})(?=[\s。！!,，；;]|$)/iu
+const CREATE_VERB_RE = /保存|存为|存成|沉淀|新建|创建|生成|写一个|做成|建一个|封装成|\b(?:save|create)\b/iu
+const UPDATE_VERB_RE = /更新|修改|补充|改一下|完善|调整|重写|\b(?:update|edit)\b/iu
+const DELETE_VERB_RE = /删除|删掉|移除|退役|卸载|\b(?:delete|remove)\b/iu
+const SKILL_NOUN_RE = /技能|\bskill\b/iu
+
+function directCommand(frame: ExtendedInboundMessage, clientMessageId: string): Intent | undefined {
   const text = directText(frame, clientMessageId)
   if (!text) return
-  // The only nameless command is an explicit request to create one NEW
-  // personal method. Existing rows always require a named, different verb.
-  if (/^(?:请)?(?:帮我)?(?:把|将)(?:这套|这个|上述|刚才的)(?:流程|方法|操作)(?:保存|存)为个人技能[。！!]?$/u.test(text)) {
-    return { name: null, operation: 'create' as const, personal: true, clientMessageId, frame }
+  // Never authorize project-skill mutations via the personal skill write path.
+  if (/项目技能|\bproject\s+skill\b/iu.test(text)) return
+  if (NON_INSTRUCTION_RE.test(text)) return
+  // Reject suspicious multi-line destructive piggyback (e.g. "保存技能 x\n删除所有").
+  if (/\n/.test(text) && /删除所有|delete\s+all/iu.test(text)) return
+
+  // Slash /learn explicitly asks to create or update a reusable personal skill.
+  if (/^\/learn(?:\s|$)/i.test(text)) {
+    const slugMatch = EXPLICIT_SLUG_RE.exec(text)
+    return {
+      name: slugMatch ? slugMatch[1]!.toLowerCase() : null,
+      operations: new Set(['create', 'update']),
+      clientMessageId,
+      frame,
+    }
   }
-  // Only a complete, independently sent instruction, never a quote or a clause.
-  const m = /^(?:请)?(?:帮我)?(?:(?:把|将)(?:这套|这个|上述)(?:流程|方法|操作))?(保存为?|新建|创建|更新|删除)(个人)?技能[ ：:]+([a-z0-9-]{1,64})[。！!]?$/u.exec(text)
-  if (!m) return
-  const operation: Intent['operation'] = m[1] === '删除' ? 'delete' : m[1] === '更新' ? 'update' : 'create'
-  return { name: m[3], operation, personal: !!m[2], clientMessageId, frame }
+
+  if (!SKILL_NOUN_RE.test(text)) return
+  const slugMatch = EXPLICIT_SLUG_RE.exec(text)
+  const slug = slugMatch ? slugMatch[1]!.toLowerCase() : null
+  const hasDelete = DELETE_VERB_RE.test(text)
+  const hasUpdate = UPDATE_VERB_RE.test(text)
+  const hasCreate = CREATE_VERB_RE.test(text)
+
+  if (hasDelete && !hasCreate && !hasUpdate) {
+    // Bare "删除个人技能" without naming which skill or describing a target stays blocked.
+    if (!slug && text.length <= 10) return
+    return { name: slug, operations: new Set(['delete']), clientMessageId, frame }
+  }
+  const ops = new Set<'create' | 'update' | 'delete'>()
+  if (hasCreate) ops.add('create')
+  if (hasUpdate) ops.add('update')
+  if (!ops.size) return
+  return { name: slug, operations: ops, clientMessageId, frame }
 }
 
 export function bindSkillWriteIntent(session: AgentSession, frame: ExtendedInboundMessage, clientMessageId: string) {
@@ -54,11 +88,10 @@ export function bindSkillWriteIntent(session: AgentSession, frame: ExtendedInbou
 
 function active(session: AgentSession) {
   const turn = session._externalTurnAbort
-  if (!turn || turn.signal.aborted || session.channel !== 'webchat' || session.parentSessionKey ||
+  if (!turn || turn.signal.aborted || session.parentSessionKey ||
       session._turnReadOnly || session._turnInternalCompact || session._advisorTurn) return
   const intent = intents.get(turn)
   if (!intent || spent.has(intent.frame) || intent.clientMessageId !== session._runningClientMessageId) return
-  if (!intent.personal && (session.projectId || session.turnChatProjectId)) return
   return intent
 }
 
@@ -81,7 +114,9 @@ export function checkSkillWriteIntent(
   session: AgentSession, callerHash: string, name: string, operation: unknown, consume: boolean,
 ): boolean {
   const intent = active(session)
-  if (!intent?.attempt || intent.operation !== operation ||
+  if (!intent?.attempt ||
+      (operation !== 'create' && operation !== 'update' && operation !== 'delete') ||
+      !intent.operations.has(operation) ||
       (intent.name === null ? !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name) : intent.name !== name) ||
       !intent.attempt.scope.callers.has(callerHash) || !intent.attempt.current() ||
       !session._persistActiveTurn || !session._currentTurnKey) return false

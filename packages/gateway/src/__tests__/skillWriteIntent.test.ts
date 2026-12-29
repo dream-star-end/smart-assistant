@@ -92,12 +92,46 @@ test('a personal save request can leave naming to the assistant, never overwrite
   }
 })
 
-test('project scope requires explicit personal intent; stale and synthetic turns cannot authorize', async () => {
+test('natural language, /learn, long prompts, replies and personal IM DMs authorize personal skill writes', async () => {
   const session = { projectId: 'board' }
+  // Project-bound session can still update personal skills (skillWritePolicy enforces source=user, layer!=project).
   const implicit = start('更新技能 my-method', { session })
-  assert.equal(await implicit.request('update', session), 403)
+  assert.equal(await implicit.request('update', session), 200)
   const explicit = start('更新个人技能 my-method', { session })
   assert.equal(await explicit.request('update', session), 200)
+  // Natural language with >120 chars, /learn, replyTo, and personal IM DM all work.
+  const longText = `帮我把刚才这套部署检查流程沉淀成一个可复用技能，名字你起，重点包含：${'检查步骤与回滚预案；'.repeat(16)}`
+  assert.equal(await start(longText, { patch: { content: { text: longText, replyTo: { messageId: 'm1', preview: 'x' } } } }).request('create'), 200)
+  assert.equal(await start('/learn 把刚才排查的日志分析流程记住').request('create'), 200)
+  assert.equal(await start('/learn 把刚才排查的日志分析流程记住').request('update'), 200)
+  const imIdentity = { agentId: 'main', sessionKey: 'agent:main:wechat:dm:wx-user' }
+  const imFrame = {
+    channel: 'wechat', type: 'inbound.message', peer: { kind: 'dm', id: 'wx-user' },
+    idempotencyKey: 'wechat:wx-user:msg-1', content: { text: '帮我把这套周报写法保存成一个技能' }, clientMessageId: 'im-msg-1',
+  } as ExtendedInboundMessage
+  userSentTurnFrames.add(imFrame)
+  const imSession = {
+    ...imIdentity, channel: 'wechat', peerId: 'wx-user', _runningClientMessageId: 'im-msg-1',
+    _persistActiveTurn: async () => {}, _externalTurnAbort: new AbortController(),
+    _currentTurnKey: 'turn-key', _currentTurnTraceId: traceId,
+  } as AgentSession
+  bindSkillWriteIntent(imSession, imFrame, 'im-msg-1')
+  const imCaller = withinMcpCallerScope(bindSkillWriteAttempt(imSession, undefined, () => true),
+    () => issueParentCallerToken({ ...imIdentity, traceId, depth: 0 }))
+  let imStatus = 0
+  const imReq = new IncomingMessage(new Socket())
+  imReq.method = 'POST'
+  imReq.headers['x-openclaude-delegate-context'] = imCaller
+  await handleSkillWriteIntent({
+    deps: { config: { gateway: { accessToken: 'test-access' } } },
+    extractToken: () => 'test-access',
+    readBody: async () => JSON.stringify({ ...imIdentity, projectId: null, operation: 'create', consume: true }),
+    sendJson: (_: unknown, code: number) => { imStatus = code },
+    verifySkillWriteCaller: bindManagedMemory().verifySkillWriteCaller,
+    skillSession: () => imSession,
+  } as unknown as PreAuthRoutesIo, imReq, {} as ServerResponse, 'weekly-report')
+  assert.equal(imStatus, 200)
+  // Stale, aborted, ended, or cross-trace turns still stay blocked.
   for (const mutate of [
     (s: AgentSession) => { s._runningClientMessageId = 'another' },
     (s: AgentSession) => { s._externalTurnAbort!.abort() },
