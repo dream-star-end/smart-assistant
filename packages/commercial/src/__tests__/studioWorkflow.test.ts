@@ -4941,4 +4941,204 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
       await rm(tmp, { recursive: true, force: true })
     }
   })
+
+  it('OCV5-1739: cues passthrough takes do not duplicate into compose_cut audio/video and numberedLabelRank handles ｜/： delimiters', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-studio-1739-'))
+    try {
+      const vidPath = join(tmp, 'clip.mp4')
+      const audPath = join(tmp, 'voice.mp3')
+      await writeFile(vidPath, Buffer.from('00000018ftypmp42'))
+      await writeFile(audPath, Buffer.from('ID3fakeaudio'))
+
+      const db = createMemoryWorkflowDb()
+      const store = new StudioWorkflowStore(db.pool)
+      const v1 = '77777777-0001-4000-8000-000000000001'
+      const v2 = '77777777-0002-4000-8000-000000000002'
+      const v3 = '77777777-0003-4000-8000-000000000003'
+      const tts1 = '77777777-0011-4000-8000-000000000011'
+      const tts2 = '77777777-0012-4000-8000-000000000012'
+      const tts3 = '77777777-0013-4000-8000-000000000013'
+      const stt1 = '77777777-0021-4000-8000-000000000021'
+      const stt2 = '77777777-0022-4000-8000-000000000022'
+      const stt3 = '77777777-0023-4000-8000-000000000023'
+      const sttVid = '77777777-0024-4000-8000-000000000024'
+      const cutId = '77777777-0099-4000-8000-000000000099'
+
+      const vSha = '71'.repeat(32)
+      const a1Sha = '72'.repeat(32)
+      const a2Sha = '73'.repeat(32)
+      const a3Sha = '74'.repeat(32)
+      const v1Take = '77777777-1001-4000-8000-000000000001'
+      const a1Take = '77777777-1011-4000-8000-000000000011'
+      const a2Take = '77777777-1012-4000-8000-000000000012'
+      const a3Take = '77777777-1013-4000-8000-000000000013'
+
+      // Scramble both edge order AND canvas Y positions so only numberedLabelRank (｜ / | / ： / :)
+      // produces deterministic 01 -> 02 -> 03 ordering.
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: v1, kind: 'gen_video', label: '镜1 视频', position: { x: 0, y: 0 }, config: {} },
+          { id: v2, kind: 'gen_video', label: '镜2 视频', position: { x: 0, y: 200 }, config: {} },
+          { id: v3, kind: 'gen_video', label: '镜3 视频', position: { x: 0, y: 400 }, config: {} },
+          { id: tts1, kind: 'gen_tts', label: '01｜好奇开场', position: { x: 200, y: 600 }, config: { text: '一' } },
+          { id: tts2, kind: 'gen_tts', label: '02｜高空俯冲', position: { x: 200, y: 0 }, config: { text: '二' } },
+          { id: tts3, kind: 'gen_tts', label: '03｜遇见白熊', position: { x: 200, y: 300 }, config: { text: '三' } },
+          { id: stt1, kind: 'proc_stt', label: '01：字幕', position: { x: 400, y: 600 }, config: {} },
+          { id: stt2, kind: 'proc_stt', label: '02|字幕', position: { x: 400, y: 0 }, config: {} },
+          { id: stt3, kind: 'proc_stt', label: '03: 字幕', position: { x: 400, y: 300 }, config: {} },
+          { id: sttVid, kind: 'proc_stt', label: '视频字幕识别', position: { x: 400, y: 900 }, config: {} },
+          { id: cutId, kind: 'compose_cut', label: '成片合成', position: { x: 700, y: 300 }, config: { resolution: '1080p', subtitles: 'burn' } },
+        ],
+        upsertEdges: [
+          { sourceNodeId: v1, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+          { sourceNodeId: v2, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+          { sourceNodeId: v3, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+          { sourceNodeId: tts3, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+          { sourceNodeId: tts1, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+          { sourceNodeId: tts2, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+          { sourceNodeId: tts1, sourcePort: 'audio', targetNodeId: stt1, targetPort: 'audio' },
+          { sourceNodeId: tts2, sourcePort: 'audio', targetNodeId: stt2, targetPort: 'audio' },
+          { sourceNodeId: tts3, sourcePort: 'audio', targetNodeId: stt3, targetPort: 'audio' },
+          { sourceNodeId: v1, sourcePort: 'video', targetNodeId: sttVid, targetPort: 'video' },
+          { sourceNodeId: stt2, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+          { sourceNodeId: stt3, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+          { sourceNodeId: stt1, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+          { sourceNodeId: sttVid, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+        ],
+      })
+
+      db.blobs.set(vSha, { sha: vSha, mime: 'video/mp4', bytes: Buffer.from('00000018ftypmp42') })
+      db.blobs.set(a1Sha, { sha: a1Sha, mime: 'audio/mpeg', bytes: Buffer.from('ID3fakeaudio') })
+      db.blobs.set(a2Sha, { sha: a2Sha, mime: 'audio/mpeg', bytes: Buffer.from('ID3fakeaudio') })
+      db.blobs.set(a3Sha, { sha: a3Sha, mime: 'audio/mpeg', bytes: Buffer.from('ID3fakeaudio') })
+
+      const seedTake = (id: string, ownerId: string, blobSha: string, op: string, durationMs: number) => {
+        db.takes.set(id, {
+          id,
+          project_id: PROJECT_ID,
+          owner_kind: 'bible',
+          owner_id: ownerId,
+          version: 1,
+          provider: 'test',
+          model: 'test',
+          op,
+          status: 'succeeded',
+          blob_sha: blobSha,
+          cost_credits: '0',
+          provider_ref: null,
+          qa: null,
+          meta: { durationMs },
+          error_code: null,
+          created_at: new Date(),
+        })
+      }
+      seedTake(v1Take, v1, vSha, 'video.from_text', 5000)
+      seedTake(a1Take, tts1, a1Sha, 'tts.synthesize', 3200)
+      seedTake(a2Take, tts2, a2Sha, 'tts.synthesize', 4800)
+      seedTake(a3Take, tts3, a3Sha, 'tts.synthesize', 3000)
+
+      for (const id of [v1, v2, v3]) {
+        const row = db.nodes.get(id)!
+        row.status = 'succeeded'
+        if (id === v1) row.active_take_id = v1Take
+        row.output_data = { mediaKind: 'video', blobSha: vSha, mime: 'video/mp4', durationMs: 5000 }
+      }
+      const seedTts = (id: string, takeId: string, blobSha: string, durationMs: number) => {
+        const row = db.nodes.get(id)!
+        row.status = 'succeeded'
+        row.active_take_id = takeId
+        row.output_data = { mediaKind: 'audio', blobSha, mime: 'audio/mpeg', durationMs }
+      }
+      seedTts(tts1, a1Take, a1Sha, 3200)
+      seedTts(tts2, a2Take, a2Sha, 4800)
+      seedTts(tts3, a3Take, a3Sha, 3000)
+
+      // Runtime proc_stt persists passthroughTakeId in active_take_id (pointing to upstream audio/video take).
+      const seedSttWithPassthrough = (
+        id: string,
+        passthroughTakeId: string,
+        cues: Array<{ startSec: number; endSec: number; text: string }>,
+      ) => {
+        const row = db.nodes.get(id)!
+        row.status = 'succeeded'
+        row.active_take_id = passthroughTakeId
+        row.output_data = { mediaKind: 'cues', cues }
+      }
+      seedSttWithPassthrough(stt1, a1Take, [{ startSec: 0, endSec: 3.1, text: '第一镜｜好奇。' }])
+      seedSttWithPassthrough(stt2, a2Take, [{ startSec: 0, endSec: 4.7, text: '第二镜｜俯冲。' }])
+      seedSttWithPassthrough(stt3, a3Take, [{ startSec: 0, endSec: 2.9, text: '第三镜｜白熊。' }])
+      seedSttWithPassthrough(sttVid, v1Take, [])
+
+      let seenSpec: ComposeSpec | null = null
+      let seenAss = ''
+      const fakeCompose: ComposeRunnerLike = {
+        configured: () => true,
+        prepare: async (jobId) => {
+          const inDir = join(tmp, `c-${jobId}`, 'in')
+          const outDir = join(tmp, `c-${jobId}`, 'out')
+          await mkdir(inDir, { recursive: true })
+          await mkdir(outDir, { recursive: true })
+          return { inDir, outDir }
+        },
+        run: async (jobId, op) => {
+          if (op.op === 'compose') {
+            seenSpec = op.spec
+            seenAss = await readFile(join(tmp, `c-${jobId}`, 'in', 'subs.ass'), 'utf8')
+            const finalPath = join(tmp, `c-${jobId}`, 'out', 'final.mp4')
+            await writeFile(finalPath, Buffer.from('00000018ftypmp42'))
+            return { outputs: [{ name: 'final.mp4', path: finalPath, bytes: 16 }] }
+          }
+          return {
+            outputs: [],
+            stdoutJson: { format: { duration: '14.3' }, streams: [{ codec_type: 'video', width: 1920, height: 1080 }] },
+          }
+        },
+        cleanup: async () => {},
+      }
+
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: cutId,
+      })
+      await executeWorkflowNodeTask(
+        {
+          pool: db.pool,
+          providers: makeFakeRegistry([]),
+          blobs: {
+            ...db.blobStore,
+            open: async (_u: bigint, sha: string) =>
+              sha === vSha
+                ? { path: vidPath, bytes: 16, mime: 'video/mp4', sha }
+                : { path: audPath, bytes: 12, mime: 'audio/mpeg', sha },
+          } as unknown as StudioBlobStore,
+          compose: fakeCompose,
+          systemVoices: async () => [],
+        },
+        db.leaseTask(runRes.taskIds[0]!),
+        new AbortController().signal,
+      )
+
+      assert.ok(seenSpec)
+      const spec = seenSpec as ComposeSpec
+      assert.equal(spec.clips.length, 3, 'video passthrough take on proc_stt cues edge must not duplicate into clips')
+      assert.equal(spec.voice?.length, 3, 'audio passthrough takes on proc_stt cues edges must not duplicate into voice')
+      // Ordered 01 (3.2s) -> 02 (4.8s) -> 03 (3.0s) via numberedLabelRank despite scrambled Y positions & edges:
+      // clipStartSec = [0, 4.65, 9.3] -> voice startSec = [0.15, 4.8, 9.8]
+      assert.deepEqual(
+        spec.voice?.map((v) => v.startSec),
+        [0.15, 4.8, 9.8],
+      )
+      const dialogues = seenAss.split('\n').filter((l) => l.startsWith('Dialogue:'))
+      assert.equal(dialogues.length, 3)
+      assert.match(dialogues[0]!, /0:00:00\.15,0:00:03\.25,.*第一镜｜好奇。/)
+      assert.match(dialogues[1]!, /0:00:04\.80,0:00:09\.50,.*第二镜｜俯冲。/)
+      assert.match(dialogues[2]!, /0:00:09\.80,0:00:12\.70,.*第三镜｜白熊。/)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })
