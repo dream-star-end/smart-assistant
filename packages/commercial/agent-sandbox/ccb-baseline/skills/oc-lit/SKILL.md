@@ -1,6 +1,6 @@
 ---
 name: oc-lit
-description: 用 `oc-lit` 命令行做多源文献元数据检索(OpenAlex / Crossref / arXiv / PubMed / Semantic Scholar,含中文与生医文献),去重 + 开放获取(OA)发现。用户要查文献、找论文综述素材、按主题检索近年研究、列参考候选时使用。优先于旧 SKILLS_LITERATURE(DeepXiv arXiv-only)。
+description: 文献检索、题录与开放全文获取：用 `oc-lit` 命令行做多源元数据检索(OpenAlex / Crossref / arXiv / PubMed / Semantic Scholar,含中文与生医文献),去重 + 开放获取(OA)发现。用户要查文献、找论文综述素材、按主题检索近年研究、列参考候选时使用。
 tags: [research, literature, search, citation]
 ---
 
@@ -8,7 +8,7 @@ tags: [research, literature, search, citation]
 
 科研文献检索的**首选**工具。多源(OpenAlex + Crossref + arXiv + PubMed + Semantic Scholar)并发检索 + 去重 + OA 发现,平台托管各源凭证,你只管调命令。元数据走开放 API,**绝不代爬知网/万方等付费墙全文**。
 
-> 旧的 `SKILLS_LITERATURE`(只查 DeepXiv arXiv)已降级为 legacy;新检索一律优先用 `oc-lit`。
+> `oc-lit search` / `snowball` 找题录与引文,需要开放全文时用 `fetch` / `fetch-batch`,核验引用用 `oc-cite`。已有明确论文链接或编号时按需直接读原文或核验,不必重搜。
 
 ## 用法
 
@@ -35,7 +35,7 @@ oc-lit job-status <requestId>
   出版商 OA 直 PDF →(平台显式配置时)机构 proxy 重放。只取**开放获取**定位器。
 - records.json 形状:`[{ "id": "doi:10.x/y", "doi": "10.x/y", "arxivId": "…", "title": "…", "oa": {"url": "…"} }]`
   (直接把 `oc-lit search` 输出的 `sources` 数组存文件即可)。
-- 每条结果带结构化状态:`status=fetched`(含 docId,已入文献库,可直接 `oc-litrag query`)/
+- 每条结果带结构化状态:`status=fetched`(下载成功;已入库并返回 docId 时可用 `oc-litrag query`,`--no-ingest` 不入库)/
   `needs_ocr`(下载成功但扫描件无文字层,需 oc-ocr)/ `failed`(带 `reason`:paywalled /
   no_oa_location / blocked_robot / not_pdf / too_large / timeout / fetch_error_4xx|5xx …,
   逐条 `attempts[]` 有每源明细)。**失败要如实向用户解释 reason,不要静默跳过**。
@@ -58,20 +58,20 @@ oc-lit job-status <requestId>
 - **英文检索召回更高**:用户问中文问题时,先把核心术语翻成英文再 `--sources` 全查;需要中文文献时再加 `--lang zh` 跑一次中文 query。
 - **生医/临床主题**(疾病、药物、临床试验、流行病学等)务必带上 `pubmed` 源(默认已含);其 DOI/撤稿标注可直接进 `oc-cite` 校验。
 - 3~8 个术语效果最佳,**不要**把整段问题塞进 query。
-- 结果里 `oa.isOA=true` 才有合法全文链接;`oa.url` 为空说明无开放全文 → 提示用户经机构 IP 自取或上传 PDF/CAJ(随后可用 `oc-ingest` 解析),**不要**代下载付费墙全文。
+- `oa.isOA` 和 `oa.url` 仅是开放获取线索,链接为空不代表没有开放版本。逐篇说明仅有题录/摘要、已下载未读、待 OCR 或已读全文;未读原文不补写全文细节。无法获取时可请用户经机构 IP 自取或上传 PDF/CAJ(随后可用 `oc-ingest` 解析),**不要**代下载付费墙全文。
 - `retracted=true` 的文献要明确标注"已撤稿",不要当正常证据引用。
 - 单源失败会进 `warnings`(其它源仍返回),据此告诉用户哪个源暂不可用。
 
 ## 引用接地红线
 
-- 展示给用户的每条文献都带 `doi` / `arxivId`,便于回查;**不要瞎编 DOI/arXiv 编号**。
-- 写报告/综述时,文献的"是否可信、是否撤稿、引用格式"交给 `oc-cite` 校验与生成,不要自己手搓引用。
+- 展示文献时附返回的 `doi` / `arxivId`;两者都没有时列出已知题录和来源,标明缺失,**不要瞎编 DOI/arXiv 编号**。
+- 写报告/综述时,文献的"是否可信、是否撤稿、引用格式"交给 `oc-cite` 校验与生成,核验失败标为未核验,不补写无依据的引用。
 
-## 工具调用纪律(重要)
+## 常规文献检索、全文获取与引用校验的调用纪律
 
 - **只用本 skill 对应的 `oc-*` 命令传参调用**;CLI 已把鉴权、端点、proxy 全部封装好,你只需给参数,不必关心底层怎么请求。
 - **绝不**自己拼 `curl` / `wget` / 直连 HTTP 调用,**绝不**猜测或硬编码任何 URL / 端口 / 接口路径 / token —— 那样既会失败也不安全。
-- 命令失败(401/429/503/超时)按下方「安全」段处理:重试本命令、或如实告诉用户,**绝不**改用 curl/HTTP 兜底。
+- 命令失败(401/429/503/超时)按下方「安全」段处理:说明受影响的来源与范围,不能把检索失败说成零结果,**绝不**改用 curl/HTTP 兜底。
 
 ## 合规红线(下载链,写死在平台代码里,skill 侧同样遵守)
 
@@ -87,7 +87,12 @@ oc-lit job-status <requestId>
 
 - 不打印/回显容器身份 token(`OPENCLAUDE_V3_CONTAINER_TOKEN`):不要 `echo`、`printenv`、`set -x`、`/proc/*/environ`。
 - 不尝试发现或猜测平台各源 API key —— 它们只在 master,容器里没有也不需要。
-- 失败(401/429/503)不要打印 token debug:401≠token 缺失;429 配额/频次过高,等几秒或减少检索;503 管理员临时关停,改用已有知识。
+- 失败时不查验或打印凭据:401 如实报告鉴权异常;429 区分配额用尽(不重试)与短时限流(按提示退避);503 按返回信息说明服务不可用。遇超时或上游暂时故障,调整参数或退避后最多重试一次。
+- 只报告实际取得的结果;全部失败时说明未能核实,不能把已有知识当作检索或引用校验结果。
+
+---
+
+> **专用附录,非日常操作步骤**:以下 DeepXiv 旧接口说明仅供平台同步对照,不用于常规文献检索、全文获取或引用核验,也不是 `oc-lit` 失败、限流或结果为空时的备用入口。
 
 ## DeepXiv arXiv 全文 RAG(平台接口)
 

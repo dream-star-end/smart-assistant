@@ -1,6 +1,6 @@
 ---
 name: site-design-craft
-description: Design, scaffold, retrofit, and craft distinctive, non-generic, high-taste public websites, local business sites, portfolios, landing pages, interactive utilities, and fullstack web apps before publishing with `oc-site`. Supports both greenfield creation (`oc-site scaffold new`) and lossless site retrofitting (`oc-site scaffold inspect|retrofit`), enforces BM25 industry routing (`design_recommend.py`), `site-kind` & 6 zero-question blueprints, `DESIGN.md`, local WebP asset pipeline (`optimize_images.py`), local CJK WOFF2 font subsetting (`oc-site font-subset`), Emil Kowalski micro-interactions, anti-AI-slop craft floor, and dual-viewport `oc-browser` visual QA. Use whenever creating, redesigning, or upgrading a website, landing page, or `oc-site` web app.
+description: "新建或改造网站、门店官网、作品集、落地页和交互式 Web 应用。Design, scaffold or retrofit websites, portfolios, landing pages and fullstack oc-site apps. 按需做响应式设计与视觉验收；仅预览或内部试用不等于授权公开。"
 priority: 12
 tags: [网站, 建站, 网页设计, 官网, 个人主页, 落地页, 作品集, 交互工具, 计算器, 网站改版, web design, landing page]
 ---
@@ -14,9 +14,11 @@ tags: [网站, 建站, 网页设计, 官网, 个人主页, 落地页, 作品集,
 - **Lite / 微调快车道**（满足任一即可直通，严禁强套重型仪式）：
   - **单页内部小工具 / 交互原型**（如计算器、格式化器、内部表单面板）；或
   - **既有站点轻量微调**（仅改文案、单色 Token、局部数据修复，且**无新增图片与字体**）。
-  - **快车道动作**：**跳过** `DESIGN.md`、`design_recommend.py`、AI 生图 / `optimize_images.py`、`pyftsubset` 字体子集化（`oc-site font-subset`）与多轮双视口视觉打分（`site_visual_qa.py` 多轮自纠）；改完后仅运行 `<200ms` 离线门禁 `oc-site audit ./dist` + 定向单视口冒烟（确认无布局溢出/控制台报错），即执行 `oc-site publish` 发布。
+  - **快车道动作**：**跳过** `DESIGN.md`、`design_recommend.py`、AI 生图 / `optimize_images.py`、`pyftsubset` 字体子集化（`oc-site font-subset`）与多轮双视口视觉打分（`site_visual_qa.py` 多轮自纠）；改完后仅运行 `<200ms` 离线门禁 `oc-site audit ./dist` + 定向单视口冒烟（在本地验证关键交互、布局无溢出、控制台无报错），通过后按下方交付范围处理。
 - **完整五步工艺**（对外官网、着陆页、门店官网、作品集、全栈应用从 0 到 1 新建，或大布局重构 / 新增图片与字体）：
   按下方**双入口模式 + 五步工艺闭环**执行——做到普通人一句 15–35 字大白话即可直出设计师级成品，国内直连秒开、零破图、零 AI 模板味、改造已有站零破坏回归。
+
+**交付范围（两条路线通用）**：设计验收不等于公开上线。只要求本地预览、内部试用或修改时，交付可操作的本地预览或改动结果，不发布、不更新线上站点。仅当用户明确要求公开分享、上线或更新线上版本时，验收通过后按 `skill_view("site-publishing")` 执行 `oc-site publish`；成功后附真实线上链接、设计/改造要点与实测指标。
 
 > 打包部署、SQLite、SSO、访客 AI、SSE、Realtime 与 Cron 能力见 `skill_view("site-publishing")`。以下脚本路径中 `$SDC` 默认为本技能目录（容器运行路径：`/run/oc/claude-config/skills/site-design-craft`）；`oc-site scaffold` 与 `oc-site font-subset` 已内置自动定位脚本并透传全部参数。
 
@@ -25,7 +27,7 @@ tags: [网站, 建站, 网页设计, 官网, 个人主页, 落地页, 作品集,
 ## 双入口模式：先判「新建」还是「改造」
 
 ### 入口 A：从 0 到 1 新建站点（Greenfield）
-`design_recommend.py` → `oc-site scaffold new`（零安装秒编译 Vite 8 + React 19 + Tailwind CSS v4 黄金脚手架 + MIT 原语/区块；极简单页也可按需轻量静态）→ `DESIGN.md` → 真实生图/本地化压 WebP（`optimize_images.py`）→ `oc-site font-subset` 本地 WOFF2 中文字体子集化 → `oc-site audit` + `site_visual_qa.py` → `oc-site publish`。
+`design_recommend.py` → `oc-site scaffold new`（零安装秒编译 Vite 8 + React 19 + Tailwind CSS v4 黄金脚手架 + MIT 原语/区块；极简单页也可按需轻量静态）→ `DESIGN.md` → 真实生图/本地化压 WebP（`optimize_images.py`）→ `oc-site font-subset` 本地 WOFF2 中文字体子集化 → `oc-site audit` + `site_visual_qa.py` → 按第 0 节交付。
 
 ```bash
 # 1. BM25 行业路由锁定蓝图与色板  2. 零安装生成黄金工程（含 --fullstack / --font-subset）
@@ -35,7 +37,7 @@ oc-site scaffold new ./my-site --prompt "<用户原话需求>" --font-subset aut
 ```
 
 ### 入口 B：改造 / 升级已有站点（Retrofit）
-严格按 **查档 → 盘点 → 留基准 → 选策略改造 → 刷字体 → 对比复检 → 安全发布** 七动作执行，绝不覆盖原后端、状态锁或本地资产：
+严格按 **查档 → 盘点 → 留基准 → 选策略改造 → 刷字体 → 对比复检 → 按需交付** 七动作执行，绝不覆盖原后端、状态锁或本地资产：
 1. **线上站先查档再拉取**：先运行 `oc-site info <slug>` 核对 `sourceDir`、`hasServerApi`、`edgeRevision`；若本机已有真实源码目录直接在其上作业，无本地源码时再 `oc-site pull <slug> ./work-<slug>`。
 2. **无损盘点保护资产**：`oc-site scaffold inspect <dir> --json` 识别站点类型（`vite-react`/`static-html`/`single-html`），锁定 `server/api.*`、`.oc-site-state.json`、本地图片、`/api/*` 路由、已有 `DESIGN.md`，并检出墙外字体/海外图床/死链。
 3. **改造前留视觉基准图**：先跑 `python3 "$SDC/scripts/site_visual_qa.py" <dir> --slug <slug>-before`，用 `read_file` 留存改造前双视口截图与基线指标。
@@ -50,7 +52,7 @@ oc-site scaffold new ./my-site --prompt "<用户原话需求>" --font-subset aut
      ```
 5. **改文案后幂等刷字体**：每次调整中文文案后重跑 `oc-site font-subset build <dir> --inject --apply-selectors display --json`，自动按最新字表重裁 `.woff2`（重复运行绝不产生重复 `<link>`）。
 6. **改造前后对比复检**：复跑 `oc-site audit` 与 `site_visual_qa.py`，用 `read_file` 对比改造前后截图，核验原 `/api/*` 与原图片零丢失、对比度与视觉显著提升。
-7. **安全发布**：执行 `oc-site publish`（自动读取 `.oc-site-state.json` 乐观锁防并发覆盖；**默认不传 `--bind-origin`**，避免误覆写原绑定会话）。
+7. **按需交付**：按第 0 节区分本地预览和更新线上版本。仅后者执行 `oc-site publish`（自动读取 `.oc-site-state.json` 乐观锁防并发覆盖；**默认不传 `--bind-origin`**，避免误覆写原绑定会话）。
 
 ---
 
@@ -85,7 +87,7 @@ oc-site scaffold new ./my-site --prompt "<用户原话需求>" --font-subset aut
 2. **微交互物理手感（`references/anti-slop-checklist.md`）**：高频零动画、低频 `<300ms`、统一强 `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`（禁 `ease-in`）；主按钮 `:active { transform: scale(0.97); }`；**严禁 `transition: all`**；悬停放 `@media (hover: hover) and (pointer: fine)`；尊重 `prefers-reduced-motion`；主题化 `::selection` 与 `:focus-visible`。
 3. **三代反 AI 味 & 防“千站一面 shadcn 味”**：禁第一代（紫蓝霓虹、大模糊光球、渐变大字）、第二代（枕头 Bento 墙、塑料按钮、卡片套卡片、幽灵卡双叠阴影）、第三代（无脑暖奶油+陶土红、emoji 当图标、`01/02/03` 编号卡、首屏后退化为连续三栏纯字卡）；脚手架原语只提供结构，**颜色/圆角/留白/字体气质必须严格绑定当前 `DESIGN.md` 语义 Token**；零 `href="#"` 死链、零孤立按钮、所有表单带校验与真实 DOM 回执。
 
-### Step 5：离线门禁预检 + 双视口真视觉审阅（≤2 轮自纠）→ `oc-site publish`
+### Step 5：离线门禁预检 + 双视口真视觉审阅（≤2 轮自纠）
 1. **`<200ms` 离线静态预检**：`oc-site audit ./dist`（全栈附 `--api ./server/api.ts`，严格模式加 `--strict`）——拦截打包超限、墙外字体、海外图床、`.ttc` 原始合集、超大本地字体、缺 `font-display: swap`、本地字体断链、密钥/`localhost` 泄漏、死链与占位文案。
 2. **双视口 + 长图真视觉 QA**：
    ```bash
@@ -94,7 +96,7 @@ oc-site scaffold new ./my-site --prompt "<用户原话需求>" --font-subset aut
    ```
    非破坏性使用 `oc-browser`（保护已有标签页，严禁全局 `oc-browser close`），核查桌面 `1440×900`、整页/中下屏、移动 `390×844` 溢出、破图、死链、表单/交互冒烟、全页 WCAG AA 对比度与控制台零报错。
 3. **`read_file` 亲眼审图 + 有界自纠（最多 2 轮）**：用 `read_file` 打开桌面首屏、长图/中下屏与移动 `390×844` 截图，按 `references/qa-rubric.md`（硬门槛 `40/40` 且总分 `≥ 85/100`，改造站额外核查零破坏回归项）评审；不达标定点修复并复跑（上限 2 轮）；降级 `static_fallback` 时如实披露。
-4. **交接发布**：通过后按 `skill_view("site-publishing")` 执行 `oc-site publish`，交付附上真实线上链接、设计/改造要点与实测指标。
+4. **验收交付**：通过后按第 0 节的交付范围提供本地预览或按用户要求上线。
 
 ---
 

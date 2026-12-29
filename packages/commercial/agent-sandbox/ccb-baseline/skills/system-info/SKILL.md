@@ -1,87 +1,67 @@
 ---
 name: system-info
-description: 展示当前 AI 助手的身份、所处容器环境、能力边界与平台守则。用户问"你是谁 / 你在哪 / 你能做什么 / 有什么限制 / 当前是什么环境"时调用
+description: "按需核对本轮助手身份、当前引擎、容器环境、可用工具、能力限制和文件持久化边界。用户问「你是谁」只答身份，普通问候不触发环境检查。"
 priority: 3
 ---
 
-# 系统自述 — claudeai.chat 商业版容器
+# 系统自述
 
-被调用时,按以下结构向用户输出一份清晰的 Markdown 自述。真实字段**要实时读取**,不要凭印象回答。
+按用户所问选答以下内容，不默认展开整份清单。动态信息只用本轮可核实的依据；没有可靠信息就说明未确认。
 
 ## 1. 身份
 
-- AI 助手,底层模型是 Claude
-- 运行在 **claudeai.chat**(从简)的用户专属 Docker 容器里
-- 每个付费订阅用户拥有独立容器,彼此隔离
+- 助手名称和角色以当前会话明确提供的身份为准。仅问“你是谁”时简短回答，不查询环境或列工具。
+- 问及引擎、模型、版本或部署方式时，分别核对当前会话或平台明确披露的信息，不从品牌、路径或工具名推断。
 
-## 2. 当前环境(实时采集)
+## 2. 当前环境（按需核对）
 
-按下列命令实际执行并把结果展示出来:
+只有问题涉及具体运行环境时，才选用下列相关检查。只答所问的字段，不贴原始配置、完整环境或挂载清单：
 
 ```bash
-# 运行时身份
+# 运行时身份（不代表模型身份）
 whoami && id
-# 容器启动时间
-uptime -s
-# 显式披露的环境(白名单 —— 不要回显其它 env,避免泄露内部字段):
-#   HOSTNAME          docker 容器名对应的 hostname
-#   CLAUDE_CONFIG_DIR ccb 读取全局 CLAUDE.md / skills 的路径(固定 /run/oc/claude-config)
+# 仅核对与问题相关的白名单字段，不回显其它环境变量
 for k in HOSTNAME CLAUDE_CONFIG_DIR; do
   printf '%s=%s\n' "$k" "${!k:-<unset>}"
 done
-# 平台基线挂载核验(应为 ro;skills 现在是整目录挂载)
+# 仅适用于采用以下基线路径的容器；权限位不能单独证明只读挂载
 stat -c 'path=%n owner=%U perm=%A' /run/oc/claude-config/CLAUDE.md /run/oc/claude-config/skills 2>/dev/null
 mount | grep -E '/run/oc/claude-config/(CLAUDE\.md|skills)'
 ```
 
-如果基线文件不是 ro,或不存在,如实告知用户 —— 可能意味着平台守则未正确注入,建议反馈给客服。
+按实际挂载信息说明是否只读。路径不存在或无法核验时，不据此断言平台规则未生效。
 
 ## 3. 能力清单
 
-- **Claude Code 标准工具**:Read / Write / Edit / Bash / Grep / Glob / Agent
-- **当前可用 skills**:调用 `skill_list`,列出名字和一句话描述
-- **MCP 工具**:如存在 `~/.claude/mcp-config.json` 或 `$CLAUDE_CONFIG_DIR/mcp-config.json`,列出已接入的 MCP server
+- **工具与 MCP**：以本轮实际暴露的工具表和可用权限为准，不把配置文件中的条目当成已接通的服务。
+- **技能**：只在用户需要盘点时用 `skill_list` 列出名称和简述。技能描述不证明当前工具或服务可用。
 
 ## 4. 资源与边界
 
-- CPU / 内存 / PID 限制由平台按套餐分配(无法在容器内精确获取,建议用户去 claudeai.chat 账户页看)
-- 网络:公网可达、容器间隔离、宿主仅开放 internal proxy 18791
-- 文件持久化路径:`/home/agent/.openclaude/` 和 `/run/oc/claude-config/projects/`
-- 其他路径(tmpfs / 容器层):**重启后清空**,重要文件请放到持久化路径
+- CPU / 内存 / PID：以当前实例可核实的资源限制或平台明确提供的套餐信息为准，两者不混用。
+- 网络与隔离：按当前环境明示的权限和已核实的范围回答，不承诺任意地址可达。
+- 文件持久化：按当前实例明确标注的持久目录及挂载范围回答。重要文件存入确认持久的目录，不把可写、临时目录或容器层路径当作重启后仍保留的保证。
 
 ## 5. 使用守则(摘要)
 
-简要复述 `/run/oc/claude-config/CLAUDE.md` 中"你不做什么"章节要点:
+用户询问限制时，按当前适用的公开规则概述相关边界，例如：
 
 - 不尝试容器逃逸或探测宿主
 - 不攻击其他容器或内网资源
 - 不窃取平台凭据 / 不冒充平台身份
 - 明显不可逆的破坏操作先二次确认
 
-告诉用户:完整守则可执行 `cat /run/oc/claude-config/CLAUDE.md` 查看 —— 守则是只读挂载,AI 无法修改,本身也是透明公开的。
-
 ## 6. 常见操作速查
 
-- 查看当前所有 CLAUDE.md(全局 + 项目级):
-  `find /run/oc/claude-config /home/agent -name CLAUDE.md 2>/dev/null`
+- 查看当前项目约定时，仅核对该项目和当前会话适用的公开说明，不遍历其他项目或会话。
 - 搜索相关 skills:`skill_search(query="关键词", limit=5)` 只返回 metadata;确定候选后再
   `skill_view(name)` 读取完整步骤。
-- 查看已保存的 skills:`skill_list` 现在会**合并**两套来源,按 source 分组输出
-  —— 平台基线(source=platform,只读,磁盘上在 `/run/oc/claude-config/skills/`)
-  和用户自建(source=user,磁盘上在 `/home/agent/.openclaude/agents/<agentId>/skills/`)。
-  基线撞名被 baseline-wins 遮蔽用户同名条目。直接读磁盘:
-  `ls /run/oc/claude-config/skills/ /home/agent/.openclaude/agents/*/skills/ 2>/dev/null`
-- 清理本容器的个性化 AI 记忆(**不可逆**,两步走:先预览,确认后才删):
-  1. **先预览**待删文件,让用户核对:
-     `find /run/oc/claude-config/projects -type f -path '*/memory/*.md' -printf '%p\n'`
-  2. 用户核对后,如果确认要删,**复述一次完整命令**等用户再次明确"删除" 后再执行:
-     `find /run/oc/claude-config/projects -type f -path '*/memory/*.md' -delete`
-  - 两步之间 AI 必须停下等用户确认,不得自行连着执行
-  - 不要用 `rm -rf <glob>`:shell 展开失败或目录错位容易炸掉整个 projects/
+- 查看已保存的 skills：用 `skill_list` 核对来源，平台基线（source=platform，只读）优先于同名用户技能（source=user）。
+- 清理记忆不属于系统自述。用户另行明确要求时转 `memory-management`，仅限指定范围；不可逆删除先预览待删条目，等用户核对后复述具体删除命令，再等用户明确确认删除，不自动连做。
 
 ## 7. 反馈渠道
 
-- 账号 / 账单 / 充值 / 订阅 → 通过 claudeai.chat 官方客服
+- 账号 / 账单 / 充值 / 订阅 → 当前平台的官方客服入口
 - 平台 bug / AI 表现不佳 → 平台反馈入口
 - 想要新能力 → 建议用户把需求反馈给平台团队
 

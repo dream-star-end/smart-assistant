@@ -1,12 +1,12 @@
 ---
 name: scientific-writing
-description: 中文科研写作规范:报告/综述/论文的结构、客观克制的学术语体、去 AI 味、引用接地纪律。要写研究报告、文献综述、论文段落、方法/结果/讨论时使用。
+description: 中文科研写作:研究报告、文献综述、论文方法/结果/讨论的结构、证据分级、实验数字同源更新与工程措辞。仅润色摘要或段落时保留原意和证据强度,不启动文档生成或公式预检。
 tags: [research, writing, academic, anti-ai-tone]
 ---
 
 # scientific-writing 科研写作规范
 
-科研写作的"正确性与呈现"交确定性层(oc-cite 接地、oc-report 排版),你的职责是**产出结构化、可接地、不浮夸的内容**。
+仅润色已有文字时,直接返回改稿,保留原数据、引文、限定语和证据强度,不把假设改成结论。新增事实或核查引文时按下文核验;排版、数值绑定和文件检查只用于对应的交付物。
 
 ## 结构(按文体)
 
@@ -21,13 +21,13 @@ tags: [research, writing, academic, anti-ai-tone]
   - **A 级证据**:已获取本地原文/PDF 并经 verbatim quote 逐字核验的具体方法、实验参数、实现细节与定量结果,方可精确引述细节;
   - **B 级证据**:仅掌握摘要或题录元数据,只可引述概括性方向与结论,**严禁把 B 级脑补成外场实测、具体实验参数、算法配置或实现细节**。
 - **绝不凭记忆写 DOI / 编造引用 / 杜撰数据**。没有证据就写"据现有资料未能确认"或标未核查。
-- 正文用 `[[claim:<id>]]` 占位引用,交 oc-report 编号;参考文献由引擎生成,不手写。
+- 使用 `oc-report` 排版时,正文用 `[[claim:<id>]]` 占位引用,交 oc-report 编号;参考文献由引擎生成,不手写。
 - 区分"已证实 / 假设 / 争议",不要把推测写成结论。
 
 ## 单源数值纪律与零残余标记铁律
 
-- **单源数值纪律**:实验与仿真数据统一由脚本写入 `metrics.json`,正文/表格通过 `{{metric:key.path|.2f}}` 绑定并经 `oc-docx convert --metrics metrics.json` 确定性展开,**禁止手工抄写或搬运实验数字**,杜绝图表与正文数据脱节。
-- **零残余标记铁律**:交付或送审前正文、表格与脚注严禁残留 `[需核查]`、`[待补]`、`TODO`、`{{...}}`(含未展开的 `{{metric:...}}`)或未解析的 `[[claim:...]]`,必须通过 `oc-docx check <file.docx> --expect-formulas` 静态预检。
+- **单源数值纪律**:生成或更新实验与仿真数据时,统一由脚本写入 `metrics.json`,正文、图表从同一来源取值。Word 报告通过 `{{metric:key.path|.2f}}` 绑定并经 `oc-docx convert --metrics metrics.json` 确定性展开,**禁止手工抄写或搬运实验数字**,杜绝图表与正文数据脱节。
+- **零残余标记铁律**:交付或送审前正文、表格与脚注严禁残留 `[需核查]`、`[待补]`、`TODO`、`{{...}}`(含未展开的 `{{metric:...}}`)或未解析的 `[[claim:...]]`。Word 文件须通过 `oc-docx check <file.docx>` 静态预检,仅当文档应含公式时加 `--expect-formulas`。
 
 ## 去 AI 味门禁(v3 用户高频反馈)
 
@@ -37,7 +37,7 @@ tags: [research, writing, academic, anti-ai-tone]
 - 句式有长短变化,别每段都"首先/其次/最后 + 三段排比"。
 - 不滥用 emoji、不用营销腔;学术语体客观克制。
 - 术语准确、前后一致;首次出现给全称 + 缩写。
-- **写完必跑确定性风格体检**:交付前执行 `oc-stylecheck <draft.md|report.docx>`(有个人画像时叠加 `--style-file /home/agent/.openclaude/research/style/profile.md`)。
+- **文件风格体检**:交付 Markdown 或 Word 文件时执行 `oc-stylecheck <draft.md|report.docx>`(个人画像已获授权且适用于本稿时叠加 `--style-file /home/agent/.openclaude/research/style/profile.md`)。
 
 ## 生医/临床/政策
 

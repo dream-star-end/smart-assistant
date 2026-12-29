@@ -1,7 +1,7 @@
 ---
 name: openui
 description: "OpenUI Lang 1.0 免 Bash 速查：覆盖滑块试算、自主设计、Diagram/DragDiagram 图解、Experiment/CompareTrend/Walkthrough/Playback/Scenario、Scene3D 与 Science/ScienceBoard。"
-version: "1.0.0"
+version: "1.0.1"
 tags: [openui, interactive, diagram, experiment, science, visualization]
 priority: 8
 ---
@@ -54,7 +54,7 @@ a1 = 20 + $usage
 b1 = 50 + $usage * 0.4
 curA = a1 * $m
 curB = b1 * $m
-diff = Outcome("第"+$m+"月差额",@Round(curA - curB,1),"元",curA > curB ? "包月更省" : "按次更省",curA > curB ? "green" : "accent")
+diff = Outcome("第"+$m+"月差额",@Round(curA - curB,1),"元",curA > curB ? "包月更省" : curA < curB ? "按次更省" : "同价",curA > curB ? "green" : "accent")
 plot = CompareTrend($m,"累计费用",["1月","2月","3月"],"按次",[a1,a1*2,a1*3],"包月",[b1,b1*2,b1*3],"元")
 reset = ResetButton("重置")
 ```
