@@ -3,6 +3,7 @@
  * durable cross-tab claim persistence, `commit`, `release`, and `sendQueuedMessageNow`),
  * zero-DOM implementation in `@openclaude/client-core` (OCV5-1185 P1-3B).
  */
+import { onSocketFailure } from '../socket/asyncFailure'
 import { confirmDispatchDelivery } from '../deliveryConfirm'
 import { historyUserRow } from '../socket/historyUserRows'
 import {
@@ -61,11 +62,7 @@ function commitClaimedQueuedSteer(ctx: SocketCoreCtx, expected: ClaimedQueuedSte
   const { sessId, msgId, session: sess } = expected
   ctx.claimedSteerDispatches.delete(`${sessId}:${msgId}`)
   const durableClear = ctx.deps.deletePendingDispatch?.(sessId, msgId, { terminal: true })
-  if (durableClear) {
-    void durableClear.catch((err) => {
-      void err
-    })
-  }
+  void durableClear?.catch(onSocketFailure(ctx, 'clear dispatch'))
   sess.messages = sess.messages.filter((message) => message.id !== msgId)
   settleSteerPauseAndKickPump(ctx, expected)
   ctx.maybePromoteToConnected()
@@ -249,13 +246,9 @@ function releaseClaimedQueuedSteer(
           reconcileLostSteerReleaseOwnership(ctx, expected, outcome)
         }
       })
-      .catch((err) => {
-        void err
-      })
+      .catch(onSocketFailure(ctx, 'release steer'))
   } else {
-    void ctx.deps.persistPendingDispatch?.(sessId, releaseRecord)?.catch((err) => {
-      void err
-    })
+    void ctx.deps.persistPendingDispatch?.(sessId, releaseRecord)?.catch(onSocketFailure(ctx, 'release steer'))
   }
   void ctx.deps.persistSession?.(sessId)
   ctx.scheduleNotify()

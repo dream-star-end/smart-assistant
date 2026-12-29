@@ -1,3 +1,4 @@
+import { onSocketFailure, syncSessionInBackground } from '../socket/asyncFailure'
 import type { LiveUnit } from '@openclaude/protocol'
 import type { WebSocketLike } from '../../adapters'
 import type { StoredSession } from '../../persist'
@@ -483,11 +484,12 @@ export class ChatSocketCore implements SocketCoreCtx {
 
   stop(): void {
     this.started = false
+    const onUnsubscribeFailure = onSocketFailure(this, 'unsubscribe')
     for (const unsub of this.lifecycleUnsubscribes) {
       try {
         unsub()
       } catch (err) {
-        void err
+        onUnsubscribeFailure(err)
       }
     }
     this.lifecycleUnsubscribes = []
@@ -615,7 +617,7 @@ export class ChatSocketCore implements SocketCoreCtx {
   syncSessionAndSettleStop(sessId: string, context?: { clientMessageId?: string }): void {
     const settlement = this.sessions.get(sessId)?._stopSettlement
     if (!settlement || settlement.phase !== 'sync') {
-      void this.deps.syncSession?.(sessId, context)
+      syncSessionInBackground(this, sessId, context)
       return
     }
     const syncSession = this.deps.syncSession
@@ -629,9 +631,7 @@ export class ChatSocketCore implements SocketCoreCtx {
         this.deps.persistSession?.(sessId)
         this.scheduleNotify()
       },
-      (err) => {
-        void err
-      },
+      onSocketFailure(this, 'session sync'),
     )
   }
 
@@ -1057,7 +1057,7 @@ export class ChatSocketCore implements SocketCoreCtx {
   }
 
   syncHistoryNow(sessId: string): void {
-    void this.deps.syncSession?.(sessId)
+    syncSessionInBackground(this, sessId)
   }
 
   archiveBeforeSeq(sessId: string): number {

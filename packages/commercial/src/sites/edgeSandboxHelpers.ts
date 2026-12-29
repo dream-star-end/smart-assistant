@@ -1,3 +1,4 @@
+import { warnEdgeCleanup } from './edgeCleanup.js'
 import {
   type EdgeSandboxLogSink,
   type EdgeSseStartInfo,
@@ -692,7 +693,7 @@ export function createSandboxIpcSession(cfg: SandboxIpcSessionConfig): SandboxIp
       try {
         cfg.sseCallbacks.onEnd()
       } catch (err) {
-        void err
+        warnEdgeCleanup('sse_end', err)
       }
       return {
         status: state.sseStartInfo?.status ?? 200,

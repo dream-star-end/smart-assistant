@@ -1,3 +1,4 @@
+import { rootLogger } from "../../logging/logger.js";
 import type { Pool } from "pg";
 import {
   MODEL_HISTORY_EXACT_SUFFIX_MARKER,
@@ -15,7 +16,7 @@ import { recordsPublished } from "../visibleFinalize.js";
 import type { PgSessionsDeps } from "./deps.js";
 import { hydrateTurnTapeMessages } from "./pgTapeHydrateReader.js";
 import { userVisiblePhysicalPayload } from "./pgTapeSanitizeAndEncode.js";
-import { bigIntNum } from "./sqlHelpers.js";
+import { bigIntNum, readLegacyOrderedMessages } from "./sqlHelpers.js";
 import { decodeTapePayloadAsync } from "../tapePayloadCodec.js";
 import type {
   FiniteModelContextState,
@@ -642,15 +643,13 @@ async function fetchFiniteArchiveChunkPage(
 }
 
 function parseArchivedFiniteChunk(raw: string, deps: PgSessionsDeps): MessageLike[] | null {
+  const archived = readLegacyOrderedMessages(raw, deps);
+  if (!archived) return null;
   try {
-    const parsed = JSON.parse(raw);
-    const archived = Array.isArray(parsed)
-      ? deps.storage.deriveArchivedOrderSeqsForRead(parsed as MessageLike[])
-      : [];
     archived.sort(deps.storage.compareMessagesByOrder);
     return archived;
-  } catch (err) {
-    void err;
+  } catch {
+    rootLogger.debug("pgSessions: invalid finite context archive ordering");
     return null;
   }
 }

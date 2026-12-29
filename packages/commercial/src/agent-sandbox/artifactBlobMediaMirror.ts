@@ -20,6 +20,7 @@ import {
   listLocalCasDiskMediaBlobs,
   listSuppressedLocalDiskMediaNames,
   readLocalDiskMediaTombstone,
+  reportCasFallback,
   resolveCasStoreRuntimeBinding,
   safeMediaBasename,
   selectNewestActiveMediaBlob,
@@ -126,7 +127,7 @@ export async function captureCasMediaWriteBaseline(opts: {
     const localTomb = await readLocalDiskMediaTombstone(binding.rootDir, opts.tenantId, opts.kind, safeName)
     return { tombstoneId: localTomb?.tombstoneId ?? null, startedAtMs }
   } catch (err) {
-    void err
+    reportCasFallback('write_baseline', err)
     return { tombstoneId: null, startedAtMs }
   }
 }
@@ -492,7 +493,7 @@ export function createCasBridgedRemoteMediaPuller(deps: {
         if (casBytes !== null) return casBytes
       } catch (err) {
         if (err instanceof MediaAccessDeniedError) throw err
-        void err
+        reportCasFallback('remote_fallback', err)
       }
     }
     if (hasRemoteErr) {
@@ -540,7 +541,7 @@ export function createCasBridgedRemoteHostUploadPusher(deps: {
           ...(writeBaseline ? { writeBaseline } : {}),
         })
       } catch (err) {
-        void err
+        reportCasFallback('upload_mirror', err)
       }
     }
   }

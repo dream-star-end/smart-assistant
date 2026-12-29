@@ -1,3 +1,4 @@
+import { onSocketFailure } from '../socket/asyncFailure'
 import {
   type CollaborationMode,
   collabModeToSwarmMode,
@@ -536,9 +537,7 @@ export function editQueuedMessageInSession(
   if (queuedItem && queuedItem.state !== 'queued') return undefined
   const text = user._modelText || user.text || ''
   if (!ctx.clearPendingDispatch(sessId, msgId, { terminal: true })) {
-    void ctx.deps.deletePendingDispatch?.(sessId, msgId, { terminal: true })?.catch((err) => {
-      void err
-    })
+    void ctx.deps.deletePendingDispatch?.(sessId, msgId, { terminal: true })?.catch(onSocketFailure(ctx, 'clear dispatch'))
   }
   sess.messages = sess.messages.filter((message) => message.id !== msgId)
   const stillQueued = ctx.offlineQueue.some(

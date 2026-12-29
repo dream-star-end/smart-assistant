@@ -7,13 +7,14 @@ import { dirname, join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { rootLogger } from '../../logging/logger.js'
 import { EdgeAnalyticsStore, isBotUserAgent } from '../edgeAnalytics.js'
 import {
   createHttpSitesEdgeClient,
   proxyControlPlaneStreamingPost,
   type SitesEdgeClient,
 } from '../edgeClient.js'
-import { resetEdgeHealthCacheForTest, setPublicSiteSecurityHeaders } from '../edgeHealthAndDbBackup.js'
+import { resetEdgeHealthCacheForTest, resolveControlPlaneOriginForSlug, setPublicSiteSecurityHeaders } from '../edgeHealthAndDbBackup.js'
 import { EdgeLogsRing, redactLogMessage } from '../edgeLogsRing.js'
 import { EdgeRealtimeHub, REALTIME_MAX_WRITE_BUFFER_BYTES } from '../edgeRealtimeHub.js'
 import {
@@ -68,6 +69,82 @@ test('public pages, API and SSE preserve opener for OAuth popups', () => {
       { isProtected: false, isHttps: true, noIndex: false, isSse })
     assert.equal(headers.get('Cross-Origin-Opener-Policy'), 'same-origin-allow-popups')
   }
+})
+
+test('concurrent edge requests keep origins isolated and observe edits and deletion', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'site-origins-'))
+  t.after(() => {
+    resetEdgeHealthCacheForTest()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const file = join(dir, 'control-origins.json')
+  const fallback = 'https://default.example'
+  const origin = (slug: string) => resolveControlPlaneOriginForSlug(dir, fallback, slug)
+  assert.equal(await origin('shop'), fallback)
+  writeFileSync(file, JSON.stringify({ Shop: 'https://one.example/', other: 'https://two.example', bad: 'javascript:void(0)' }))
+  assert.deepEqual(await Promise.all(['shop', 'other', 'bad', 'absent'].map(origin)),
+    ['https://one.example', 'https://two.example', fallback, fallback])
+  writeFileSync(file, JSON.stringify({ shop: 'https://new.example' }))
+  assert.deepEqual(await Promise.all(['shop', 'other'].map(origin)), ['https://new.example', fallback])
+  rmSync(file)
+  assert.equal(await origin('shop'), fallback)
+})
+
+test('edge cleanup: a missing directory is benign, unexpected errors are observable without file names', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'site-cleanup-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const warn = t.mock.method(rootLogger, 'warn', () => {})
+  cleanupSiteDataExtras(join(dir, 'already-removed'))
+  writeFileSync(join(dir, 'site.db'), 'preserve')
+  writeFileSync(join(dir, 'remove-me'), 'temp')
+  cleanupSiteDataExtras(dir)
+  assert.equal(readFileSync(join(dir, 'site.db'), 'utf8'), 'preserve')
+  assert.throws(() => lstatSync(join(dir, 'remove-me')), { code: 'ENOENT' })
+  assert.equal(warn.mock.callCount(), 0)
+
+  cleanupSiteDataExtras(join(dir, 'private-name\0bad'))
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments), [
+    ['sites_edge_cleanup_failed', { operation: 'site_data', code: 'OTHER' }],
+  ])
+})
+
+test('edge cleanup: SSE close races are quiet; unexpected callback failures leave the streamed result intact', (t) => {
+  const warn = t.mock.method(rootLogger, 'warn', () => {})
+  for (const code of ['EPIPE', 'ECONNRESET', 'private-error-code']) {
+    const session = createSandboxIpcSession({
+      slug: 'test-site', mode: 'api', startedAt: 0, initialDeadlineMs: 10_000,
+      maxFrameBytes: 1024, maxResponseBytes: 1024, allowPrivateFetch: false,
+      fetchAbortSignal: new AbortController().signal, isSettled: () => false,
+      scheduleTimeout: () => {}, finishResolve: () => {}, finishReject: err => { throw err },
+      sendToChild: () => {}, executeAiChat: () => {}, executeFetch: async () => { throw new Error('unused') },
+      sseCallbacks: {
+        onStart() {}, onChunk() {},
+        onEnd() { throw Object.assign(new Error('private callback payload'), { code }) },
+      },
+    })
+    const frame = Buffer.from(JSON.stringify({ type: 'sse_start', status: 202 }))
+    const prefix = Buffer.alloc(4)
+    prefix.writeUInt32BE(frame.length)
+    session.onData(Buffer.concat([prefix, frame]))
+    assert.deepEqual(session.getActiveSseFallback(), {
+      status: 202, headers: {}, setCookies: [], body: Buffer.alloc(0), streamed: true,
+    })
+  }
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments), [
+    ['sites_edge_cleanup_failed', { operation: 'sse_end', code: 'OTHER' }],
+  ])
+})
+
+test('edge cleanup: bad metadata reports an incomplete startup scan without logging site data', async (t) => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'site-scan-'))
+  t.after(() => rmSync(dataRoot, { recursive: true, force: true }))
+  const dir = join(dataRoot, 'sites', 'private-name')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'meta.json'), 'private malformed metadata')
+  const warn = t.mock.method(rootLogger, 'warn', () => {})
+  const server = createSitesEdgeServer({ dataRoot, baseDomain: 'example.test', secret: 'x'.repeat(32) })
+  await server.close()
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments), [['sites_edge_domain_scan_incomplete']])
 })
 
 test('sandbox admits 16 fetches and 64 PG queries, then rejects each independently', () => {
@@ -274,6 +351,7 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
           })
           const bigFrame = `data: {"pad":"${'x'.repeat(65_500)}"}\n\n`
           const pump = () => {
+            backpressureState.pausedByBackpressure = false
             while (backpressureState.emittedChunks < backpressureState.totalChunks) {
               if (res.writableEnded || res.destroyed) return
               backpressureState.emittedChunks += 1
@@ -794,13 +872,18 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
         const cur = backpressureState.emittedChunks
         if (backpressureState.pausedByBackpressure && cur > 0 && cur === prev) {
           stableTicks += 1
-          if (stableTicks >= 2) return cur
+          // A delayed TCP window update can still drain the two local hops.
+          // Require a full quiet window before checking that the stall persists.
+          if (stableTicks >= 2) {
+            await delay(100)
+            if (backpressureState.pausedByBackpressure && backpressureState.emittedChunks === cur) return cur
+          }
         } else {
           stableTicks = 0
         }
         prev = cur
       }
-      return backpressureState.emittedChunks
+      assert.fail('upstream never reached sustained backpressure within 4s')
     }
 
     const bpBody = JSON.stringify({ mode: 'backpressure-stream', stream: true })

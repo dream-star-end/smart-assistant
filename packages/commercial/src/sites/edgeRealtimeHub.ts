@@ -1,3 +1,4 @@
+import { warnEdgeCleanup } from './edgeCleanup.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolveRealtimeClientsPerSite } from '../configRegistry/siteRuntime.js'
 import { type SiteVisibility, SitesError } from './types.js'
@@ -145,7 +146,7 @@ export class EdgeRealtimeHub {
         client.res.end()
       }
     } catch (err) {
-      void err
+      warnEdgeCleanup('realtime_client', err)
     }
   }
 
