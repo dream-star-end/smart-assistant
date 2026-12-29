@@ -6,6 +6,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
@@ -16,11 +17,164 @@ import { type FourColumnId, planFourColumnTransition, resolveWaitingApprovePosit
 
 import type { useTaskboardWorkspace } from "./useTaskboardWorkspace";
 
-export function taskboardActions(workspace: ReturnType<typeof useTaskboardWorkspace>, ticketId: string | null) {
+type RunningStopActionTarget =
+  | { kind: "stop_only" }
+  | { kind: "ready" }
+  | { kind: "done" }
+  | { kind: "cancel" }
+  | { kind: "block"; reason: string };
+
+function runningStopConfirmCopy(ticketTitle: string, target: RunningStopActionTarget) {
+  switch (target.kind) {
+    case "stop_only":
+      return {
+        title: `停止执行「${ticketTitle}」？`,
+        body: "停止后会保留当前已有输出并收尾，任务将转为暂缓中，随时可以恢复或重新运行。",
+        confirmText: "确认停止",
+        cancelText: "先不动",
+      };
+    case "ready":
+      return {
+        title: "任务正在运行中",
+        body: `需要先停止当前执行，才能将「${ticketTitle}」移回排队中。确认停止本次执行？`,
+        confirmText: "停止并移回排队中",
+        cancelText: "先不动",
+      };
+    case "done":
+      return {
+        title: "任务正在运行中",
+        body: `需要先停止当前执行，才能将「${ticketTitle}」标记为已完成。确认停止本次执行？`,
+        confirmText: "停止并标记完成",
+        cancelText: "先不动",
+      };
+    case "cancel":
+      return {
+        title: `取消任务「${ticketTitle}」？`,
+        body: "任务正在运行中，需要先停止当前执行再取消任务，取消后会归入「已完成」底部的已取消区。",
+        confirmText: "确认取消",
+        cancelText: "返回",
+      };
+    case "block":
+      return {
+        title: "任务正在运行中",
+        body: `需要先停止当前执行，才能暂缓「${ticketTitle}」。确认停止本次执行？`,
+        confirmText: "停止并暂缓",
+        cancelText: "先不动",
+      };
+  }
+}
+
+function TicketCardMoreMenu({
+  ticket, layout, busy, isTerminal, triggerAction, onMoveColumn, onRejectWaiting, onBlock, onCancel,
+}: {
+  ticket: Ticket; layout: "board" | "list" | "drawer"; busy: boolean; isTerminal: boolean;
+  triggerAction: (testId: string, fn: () => unknown) => void;
+  onMoveColumn: (ticket: Ticket, col: FourColumnId) => Promise<void>;
+  onRejectWaiting: (ticket: Ticket) => Promise<void>;
+  onBlock: (ticket: Ticket) => Promise<void>;
+  onCancel: (ticket: Ticket) => Promise<void>;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton
+          type="button"
+          size="sm"
+          shape="square"
+          variant="ghost"
+          aria-label={layout === "drawer" ? "更多任务操作" : "更多操作"}
+          data-testid="ticket-more-actions"
+          aria-busy={busy || undefined}
+          disabled={busy}
+          className="size-7 text-faint hover:text-fg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
+        >
+          <MoreHorizontal size={14} />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+        <DropdownMenuLabel className="text-caption text-faint">移动状态</DropdownMenuLabel>
+        {ticket.status === "backlog" && (
+          <DropdownMenuItem
+            data-testid="ticket-menu-start"
+            disabled={busy}
+            onSelect={() => triggerAction("ticket-menu-start", () => onMoveColumn(ticket, "running"))}
+          >
+            立即开始
+          </DropdownMenuItem>
+        )}
+        {ticket.status === "waiting_human" && layout !== "drawer" && (
+          <DropdownMenuItem
+            data-testid="inbox-reject"
+            disabled={busy}
+            onSelect={() => triggerAction("inbox-reject", () => onRejectWaiting(ticket))}
+          >
+            打回并补充意见
+          </DropdownMenuItem>
+        )}
+        {!isTerminal && ticket.status !== "backlog" && (
+          <DropdownMenuItem
+            data-testid="ticket-menu-todo"
+            disabled={busy}
+            onSelect={() => triggerAction("ticket-menu-todo", () => onMoveColumn(ticket, "todo"))}
+          >
+            移回待开始
+          </DropdownMenuItem>
+        )}
+        {!isTerminal && (
+          <DropdownMenuItem
+            data-testid="ticket-done"
+            disabled={busy}
+            onSelect={() => triggerAction("ticket-done", () => onMoveColumn(ticket, "done"))}
+          >
+            标记完成
+          </DropdownMenuItem>
+        )}
+        {!isTerminal && ticket.status !== "blocked" && (
+          <DropdownMenuItem
+            data-testid="ticket-block"
+            disabled={busy}
+            onSelect={() => triggerAction("ticket-block", () => onBlock(ticket))}
+          >
+            暂缓执行
+          </DropdownMenuItem>
+        )}
+        {isTerminal && (
+          <DropdownMenuItem
+            data-testid="ticket-reopen"
+            disabled={busy}
+            onSelect={() => triggerAction("ticket-reopen", () => onMoveColumn(ticket, "queued"))}
+          >
+            重新打开
+          </DropdownMenuItem>
+        )}
+        {!isTerminal && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-testid="ticket-cancel"
+              destructive
+              disabled={busy}
+              onSelect={() => triggerAction("ticket-cancel", () => onCancel(ticket))}
+            >
+              取消任务
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function taskboardActions(
+  workspace: ReturnType<typeof useTaskboardWorkspace>,
+  ticketId: string | null,
+  developerMode = false,
+) {
   const {
     board, toast, confirm, promptText, setCreating, draftTitle, setDraftTitle, draftBody, setDraftBody,
-    draftPriority, setDraftPriority, draftQueueImmediately, setDraftQueueImmediately, setProjectMode,
-    batchBusy, setBatchBusy, pendingAction, setPendingAction, boardStages,
+    draftPriority, setDraftPriority, draftType, setDraftType, draftQueueImmediately,
+    setDraftQueueImmediately, setProjectMode, batchBusy, setBatchBusy, pendingAction,
+    setPendingAction, boardStages,
   } = workspace;
   const askReason = async (title: string, confirmText: string, body?: string) => {
     return promptText({
@@ -99,51 +253,13 @@ export function taskboardActions(workspace: ReturnType<typeof useTaskboardWorksp
     return "failed";
   };
 
-  const handleRunningTargetAction = async (
-    ticket: Ticket,
-    target:
-      | { kind: "stop_only" }
-      | { kind: "ready" }
-      | { kind: "done" }
-      | { kind: "cancel" }
-      | { kind: "block"; reason: string },
-  ) => {
-    const copy =
-      target.kind === "stop_only"
-        ? {
-            title: `停止执行「${ticket.title}」？`,
-            body: "停止后会保留当前已有输出并收尾，任务将转为暂缓中，随时可以恢复或重新运行。",
-            confirmText: "确认停止",
-          }
-        : target.kind === "ready"
-          ? {
-              title: "任务正在运行中",
-              body: `需要先停止当前执行，才能将「${ticket.title}」移回排队中。确认停止本次执行？`,
-              confirmText: "停止并移回排队中",
-            }
-          : target.kind === "done"
-            ? {
-                title: "任务正在运行中",
-                body: `需要先停止当前执行，才能将「${ticket.title}」标记为已完成。确认停止本次执行？`,
-                confirmText: "停止并标记完成",
-              }
-            : target.kind === "cancel"
-              ? {
-                  title: `取消任务「${ticket.title}」？`,
-                  body: "任务正在运行中，需要先停止当前执行再取消任务，取消后会归入「已完成」底部的已取消区。",
-                  confirmText: "确认取消",
-                  cancelText: "返回",
-                }
-              : {
-                  title: "任务正在运行中",
-                  body: `需要先停止当前执行，才能暂缓「${ticket.title}」。确认停止本次执行？`,
-                  confirmText: "停止并暂缓",
-                };
+  const handleRunningTargetAction = async (ticket: Ticket, target: RunningStopActionTarget) => {
+    const copy = runningStopConfirmCopy(ticket.title, target);
     const ok = await confirm({
       title: copy.title,
       body: copy.body,
       confirmText: copy.confirmText,
-      cancelText: "cancelText" in copy && copy.cancelText ? copy.cancelText : "先不动",
+      cancelText: copy.cancelText,
       danger: true,
     });
     if (!ok) return;
@@ -397,7 +513,7 @@ export function taskboardActions(workspace: ReturnType<typeof useTaskboardWorksp
             }
             className={cn(
               layout === "board" &&
-                "h-7 px-2 text-caption text-muted opacity-100 transition-opacity hover:text-accent sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:opacity-100",
+                "h-7 px-2 text-caption text-muted transition-colors hover:bg-accent-soft/60 hover:text-accent [@media(hover:none)]:min-h-11",
               layout === "list" &&
                 "h-7 px-2 text-caption text-muted opacity-85 transition-opacity hover:text-accent group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:opacity-100",
             )}
@@ -484,98 +600,17 @@ export function taskboardActions(workspace: ReturnType<typeof useTaskboardWorksp
             打回修改
           </Button>
         )}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton
-              type="button"
-              size="sm"
-              shape="square"
-              variant="ghost"
-              aria-label={layout === "drawer" ? "更多任务操作" : "更多操作"}
-              data-testid="ticket-more-actions"
-              aria-busy={busy || undefined}
-              disabled={busy}
-              className="size-7 text-faint hover:text-fg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
-            >
-              <MoreHorizontal size={14} />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-            {ticket.status === "backlog" && (
-              <DropdownMenuItem
-                data-testid="ticket-menu-start"
-                disabled={busy}
-                onSelect={() =>
-                  triggerAction("ticket-menu-start", () => handleMoveColumn(ticket, "running"))
-                }
-              >
-                立即开始
-              </DropdownMenuItem>
-            )}
-            {ticket.status === "waiting_human" && layout !== "drawer" && (
-              <DropdownMenuItem
-                data-testid="inbox-reject"
-                disabled={busy}
-                onSelect={() => triggerAction("inbox-reject", () => handleRejectWaiting(ticket))}
-              >
-                打回并补充意见
-              </DropdownMenuItem>
-            )}
-            {!isTerminal && ticket.status !== "backlog" && (
-              <DropdownMenuItem
-                data-testid="ticket-menu-todo"
-                disabled={busy}
-                onSelect={() =>
-                  triggerAction("ticket-menu-todo", () => handleMoveColumn(ticket, "todo"))
-                }
-              >
-                移回待开始
-              </DropdownMenuItem>
-            )}
-            {!isTerminal && (
-              <DropdownMenuItem
-                data-testid="ticket-done"
-                disabled={busy}
-                onSelect={() => triggerAction("ticket-done", () => handleMoveColumn(ticket, "done"))}
-              >
-                标记完成
-              </DropdownMenuItem>
-            )}
-            {!isTerminal && ticket.status !== "blocked" && (
-              <DropdownMenuItem
-                data-testid="ticket-block"
-                disabled={busy}
-                onSelect={() => triggerAction("ticket-block", () => handleBlockTicket(ticket))}
-              >
-                暂缓执行
-              </DropdownMenuItem>
-            )}
-            {isTerminal && (
-              <DropdownMenuItem
-                data-testid="ticket-reopen"
-                disabled={busy}
-                onSelect={() =>
-                  triggerAction("ticket-reopen", () => handleMoveColumn(ticket, "queued"))
-                }
-              >
-                重新打开
-              </DropdownMenuItem>
-            )}
-            {!isTerminal && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  data-testid="ticket-cancel"
-                  destructive
-                  disabled={busy}
-                  onSelect={() => triggerAction("ticket-cancel", () => handleCancelTicket(ticket))}
-                >
-                  取消任务
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <TicketCardMoreMenu
+          ticket={ticket}
+          layout={layout}
+          busy={busy}
+          isTerminal={isTerminal}
+          triggerAction={triggerAction}
+          onMoveColumn={handleMoveColumn}
+          onRejectWaiting={handleRejectWaiting}
+          onBlock={handleBlockTicket}
+          onCancel={handleCancelTicket}
+        />
       </div>
     );
   };
@@ -593,7 +628,7 @@ export function taskboardActions(workspace: ReturnType<typeof useTaskboardWorksp
     }
     const created = await board.createTicket({
       projectId: board.projectId,
-      type: "feature",
+      type: developerMode ? draftType : "feature",
       title,
       body: draftBody.trim() || undefined,
       priority: draftPriority,
@@ -604,6 +639,7 @@ export function taskboardActions(workspace: ReturnType<typeof useTaskboardWorksp
       setDraftTitle("");
       setDraftBody("");
       setDraftPriority("P2");
+      setDraftType("feature");
       setDraftQueueImmediately(false);
       setCreating(false);
     }

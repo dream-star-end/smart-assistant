@@ -108,6 +108,83 @@ const THEME_LABEL: Record<Theme, string> = {
   dark: "深色",
 };
 
+function buildQuickActionItems({
+  tokens,
+  visiblePageCount,
+  theme,
+  navSimple,
+  close,
+  onCycleTheme,
+  onToggleNavSimple,
+  onReturnWorkspace,
+}: {
+  tokens: string[];
+  visiblePageCount: number;
+  theme?: Theme;
+  navSimple?: boolean;
+  close: () => void;
+  onCycleTheme?: () => void;
+  onToggleNavSimple?: () => void;
+  onReturnWorkspace?: () => void;
+}): PaletteItem[] {
+  const actionDefs: QuickActionDef[] = [];
+  if (onCycleTheme) {
+    actionDefs.push({
+      id: "action:theme",
+      title: "切换主题外观",
+      subtitle: theme ? `当前：${THEME_LABEL[theme]}，点击轮换浅色 / 深色 / 跟随系统` : "轮换浅色 / 深色 / 跟随系统主题",
+      icon: SunMoon,
+      keywords: ["主题", "切主题", "换主题", "深色", "浅色", "暗黑", "夜间", "外观", "theme", "dark", "light"],
+      run: () => {
+        close();
+        onCycleTheme();
+      },
+    });
+  }
+  if (onToggleNavSimple) {
+    actionDefs.push({
+      id: "action:nav-mode",
+      title: navSimple ? "展开全部导航菜单" : "切回简洁导航菜单",
+      subtitle: navSimple
+        ? `显示全部 ${visiblePageCount} 个管理页完整分组`
+        : "仅保留高频核心页，降低侧栏干扰",
+      icon: PanelLeft,
+      keywords: ["导航", "切导航", "侧栏", "菜单", "简洁", "完整", "高级", "nav", "sidebar"],
+      run: () => {
+        close();
+        onToggleNavSimple();
+      },
+    });
+  }
+  actionDefs.push({
+    id: "action:workspace",
+    title: "返回工作台",
+    subtitle: "离开管理后台，回到主对话工作台",
+    icon: MessageSquare,
+    keywords: ["工作台", "返回", "对话", "首页", "workspace", "chat"],
+    run: () => {
+      close();
+      if (onReturnWorkspace) onReturnWorkspace();
+      else window.location.assign("/");
+    },
+  });
+
+  return actionDefs
+    .filter((act) => {
+      if (tokens.length === 0) return true;
+      const hay = normalize([act.title, act.subtitle, ...act.keywords].join(" "));
+      return tokens.every((t) => hay.includes(t));
+    })
+    .map<PaletteItem>((act) => ({
+      id: act.id,
+      section: "快捷操作",
+      title: act.title,
+      subtitle: act.subtitle,
+      icon: act.icon,
+      run: act.run,
+    }));
+}
+
 /**
  * ⌘K 全局快捷操作面板：空查询置顶「最近访问」+「常用页面」+「快捷操作」+「AI 运维专家」；
  * 搜索时跨页面（标题 + 白话同义词）、快捷操作与运维剧本实时匹配，也支持把白话需求交给专家代办。
@@ -199,60 +276,16 @@ export function AdminCommandPalette({
       .sort((a, b) => b.score - a.score || a.i - b.i)
       .map<PaletteItem>(({ p }) => makePageItem(p, "页面"));
 
-    const actionDefs: QuickActionDef[] = [];
-    if (onCycleTheme) {
-      actionDefs.push({
-        id: "action:theme",
-        title: "切换主题外观",
-        subtitle: theme ? `当前：${THEME_LABEL[theme]}，点击轮换浅色 / 深色 / 跟随系统` : "轮换浅色 / 深色 / 跟随系统主题",
-        icon: SunMoon,
-        keywords: ["主题", "切主题", "换主题", "深色", "浅色", "暗黑", "夜间", "外观", "theme", "dark", "light"],
-        run: () => {
-          close();
-          onCycleTheme();
-        },
-      });
-    }
-    if (onToggleNavSimple) {
-      actionDefs.push({
-        id: "action:nav-mode",
-        title: navSimple ? "展开全部导航菜单" : "切回简洁导航菜单",
-        subtitle: navSimple ? "显示全部 34 个管理页完整分组" : "仅保留高频核心页，降低侧栏干扰",
-        icon: PanelLeft,
-        keywords: ["导航", "切导航", "侧栏", "菜单", "简洁", "完整", "高级", "nav", "sidebar"],
-        run: () => {
-          close();
-          onToggleNavSimple();
-        },
-      });
-    }
-    actionDefs.push({
-      id: "action:workspace",
-      title: "返回工作台",
-      subtitle: "离开管理后台，回到主对话工作台",
-      icon: MessageSquare,
-      keywords: ["工作台", "返回", "对话", "首页", "workspace", "chat"],
-      run: () => {
-        close();
-        if (onReturnWorkspace) onReturnWorkspace();
-        else window.location.assign("/");
-      },
+    const quickActions = buildQuickActionItems({
+      tokens,
+      visiblePageCount: visiblePages.length,
+      theme,
+      navSimple,
+      close,
+      onCycleTheme,
+      onToggleNavSimple,
+      onReturnWorkspace,
     });
-
-    const quickActions = actionDefs
-      .filter((act) => {
-        if (tokens.length === 0) return true;
-        const hay = normalize([act.title, act.subtitle, ...act.keywords].join(" "));
-        return tokens.every((t) => hay.includes(t));
-      })
-      .map<PaletteItem>((act) => ({
-        id: act.id,
-        section: "快捷操作",
-        title: act.title,
-        subtitle: act.subtitle,
-        icon: act.icon,
-        run: act.run,
-      }));
 
     const playbooks = ADMIN_COPILOT_PLAYBOOKS.filter((pb) => {
       if (tokens.length === 0) return true;

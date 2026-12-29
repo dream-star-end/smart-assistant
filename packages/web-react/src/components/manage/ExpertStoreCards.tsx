@@ -44,6 +44,8 @@ export function ExpertGuestPreview({ onRequireLogin }: { onRequireLogin?: () => 
             <article
               key={meta.slug}
               data-testid={`guest-expert-card-${meta.slug}`}
+              role={onRequireLogin ? "button" : undefined}
+              tabIndex={onRequireLogin ? 0 : undefined}
               onClick={() => onRequireLogin?.()}
               onKeyDown={(e) => {
                 if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {

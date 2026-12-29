@@ -850,123 +850,37 @@ export function SiteOverviewTab({
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-bg/30 px-4 py-2 text-caption text-faint sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-bg/30 px-4 py-2 text-caption text-faint sm:px-5">
             <span>
               当前显示 {filteredRows.length} / {db.rows.length} 条
               {db.truncated ? "（仅预览最近记录）" : ""}
             </span>
+            <button
+              type="button"
+              onClick={() => onNavigateTab("data")}
+              className="inline-flex items-center gap-1 font-medium text-accent transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span>前往「数据」页管理全部记录与备份</span>
+              <ChevronRight size={13} aria-hidden="true" />
+            </button>
           </div>
         </section>
       )}
 
       {/* ④ 自动更新任务 — 极简自然语言列表（仅存在任务时展示，零路径/零 Cron 表达式暴露） */}
       {cronJobs.length > 0 && (
-        <section
-          data-testid="site-overview-cron-panel"
-          aria-label="自动更新任务"
-          className="oc-surface-card overflow-hidden rounded-2xl"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-4 py-3.5 sm:px-5">
-            <div className="flex items-center gap-2">
-              <Clock size={16} className="shrink-0 text-muted" aria-hidden="true" />
-              <h3 className="text-section font-semibold tracking-tight text-fg">自动更新任务</h3>
-              <span className="rounded-full bg-hover px-2 py-0.5 text-caption tabular-nums text-muted">
-                {cronJobs.length}
-              </span>
-            </div>
-            {canEdit && (
-              <Button
-                type="button"
-                variant="subtle"
-                size="sm"
-                disabled={readOnly}
-                onClick={() =>
-                  onAskAgent(buildSiteAgentPrompt(site, "manage_cron", { baseDomain }))
-                }
-              >
-                <Sparkles size={13} aria-hidden="true" />
-                让 AI 调整
-              </Button>
-            )}
-          </div>
-
-          <ul className="divide-y divide-border/60">
-            {cronJobs.map((job) => {
-              const failed = isCronJobFailed(job);
-              const tone = !job.enabled ? "idle" : failed ? "attention" : "done";
-              return (
-                <li
-                  key={job.id}
-                  className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusPill tone={tone} variant="dot" decorative />
-                      <span className="truncate text-body font-medium text-fg">{job.name}</span>
-                      <span className="rounded-full bg-hover px-2 py-0.5 text-caption text-muted">
-                        {humanizeScheduleForUser(job.cronExpr)}
-                      </span>
-                    </div>
-                    <p className="text-caption text-faint">
-                      {!job.lastRunAt ? (
-                        "尚未运行"
-                      ) : failed ? (
-                        <span className="text-warning">
-                          上次运行异常 · <TimeAgo value={job.lastRunAt} format="relative" />
-                        </span>
-                      ) : (
-                        <>
-                          上次运行正常 · <TimeAgo value={job.lastRunAt} format="relative" />
-                        </>
-                      )}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2.5 sm:shrink-0">
-                    {failed && canEdit && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={readOnly}
-                        onClick={() =>
-                          onAskAgent(
-                            buildSiteAgentPrompt(site, "fix_errors", {
-                              errorSummary: `自动任务「${job.name}」上次运行异常：${cronFailureSummary(job)}`,
-                              baseDomain,
-                            }),
-                          )
-                        }
-                      >
-                        <Wrench size={13} aria-hidden="true" />
-                        让 AI 修复
-                      </Button>
-                    )}
-
-                    <Switch
-                      aria-label={`启用自动任务 ${job.name}`}
-                      checked={job.enabled}
-                      disabled={!canEdit || readOnly || togglingJobId === job.id}
-                      onCheckedChange={(checked) => void handleToggleCronJob(job, checked)}
-                    />
-
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={!canEdit || readOnly || runningJobId === job.id}
-                      loading={runningJobId === job.id}
-                      onClick={() => void handleRunCronJob(job)}
-                    >
-                      <Play size={12} aria-hidden="true" />
-                      立即运行
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
+        <SiteOverviewCronSection
+          site={site}
+          baseDomain={baseDomain}
+          cronJobs={cronJobs}
+          canEdit={canEdit}
+          readOnly={readOnly}
+          togglingJobId={togglingJobId}
+          runningJobId={runningJobId}
+          onAskAgent={onAskAgent}
+          onToggleCronJob={handleToggleCronJob}
+          onRunCronJob={handleRunCronJob}
+        />
       )}
 
       {/* ⑤ 发布记录与版本回滚 */}
@@ -978,5 +892,167 @@ export function SiteOverviewTab({
         onSiteUpdated={onSiteUpdated}
       />
     </div>
+  );
+}
+
+function SiteOverviewCronSection({
+  site,
+  baseDomain,
+  cronJobs,
+  canEdit,
+  readOnly,
+  togglingJobId,
+  runningJobId,
+  onAskAgent,
+  onToggleCronJob,
+  onRunCronJob,
+}: {
+  site: SiteItem;
+  baseDomain?: string;
+  cronJobs: SiteCronJobItem[];
+  canEdit: boolean;
+  readOnly: boolean;
+  togglingJobId: string | null;
+  runningJobId: string | null;
+  onAskAgent: (prompt: string) => void;
+  onToggleCronJob: (job: SiteCronJobItem, checked: boolean) => Promise<void>;
+  onRunCronJob: (job: SiteCronJobItem) => Promise<void>;
+}) {
+  return (
+    <section
+      data-testid="site-overview-cron-panel"
+      aria-label="自动更新任务"
+      className="oc-surface-card overflow-hidden rounded-2xl"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-4 py-3.5 sm:px-5">
+        <div className="flex items-center gap-2">
+          <Clock size={16} className="shrink-0 text-muted" aria-hidden="true" />
+          <h3 className="text-section font-semibold tracking-tight text-fg">自动更新任务</h3>
+          <span className="rounded-full bg-hover px-2 py-0.5 text-caption tabular-nums text-muted">
+            {cronJobs.length}
+          </span>
+        </div>
+        {canEdit && (
+          <Button
+            type="button"
+            variant="subtle"
+            size="sm"
+            disabled={readOnly}
+            onClick={() => onAskAgent(buildSiteAgentPrompt(site, "manage_cron", { baseDomain }))}
+          >
+            <Sparkles size={13} aria-hidden="true" />
+            让 AI 调整
+          </Button>
+        )}
+      </div>
+      <ul className="divide-y divide-border/60">
+        {cronJobs.map((job) => (
+          <SiteOverviewCronRow
+            key={job.id}
+            site={site}
+            baseDomain={baseDomain}
+            job={job}
+            canEdit={canEdit}
+            readOnly={readOnly}
+            toggling={togglingJobId === job.id}
+            running={runningJobId === job.id}
+            onAskAgent={onAskAgent}
+            onToggle={(checked) => void onToggleCronJob(job, checked)}
+            onRun={() => void onRunCronJob(job)}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function SiteOverviewCronRow({
+  site,
+  baseDomain,
+  job,
+  canEdit,
+  readOnly,
+  toggling,
+  running,
+  onAskAgent,
+  onToggle,
+  onRun,
+}: {
+  site: SiteItem;
+  baseDomain?: string;
+  job: SiteCronJobItem;
+  canEdit: boolean;
+  readOnly: boolean;
+  toggling: boolean;
+  running: boolean;
+  onAskAgent: (prompt: string) => void;
+  onToggle: (checked: boolean) => void;
+  onRun: () => void;
+}) {
+  const failed = isCronJobFailed(job);
+  const tone = !job.enabled ? "idle" : failed ? "attention" : "done";
+  return (
+    <li className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill tone={tone} variant="dot" decorative />
+          <span className="truncate text-body font-medium text-fg">{job.name}</span>
+          <span className="rounded-full bg-hover px-2 py-0.5 text-caption text-muted">
+            {humanizeScheduleForUser(job.cronExpr)}
+          </span>
+        </div>
+        <p className="text-caption text-faint">
+          {!job.lastRunAt ? (
+            "尚未运行"
+          ) : failed ? (
+            <span className="text-warning">
+              上次运行异常 · <TimeAgo value={job.lastRunAt} format="relative" />
+            </span>
+          ) : (
+            <>
+              上次运行正常 · <TimeAgo value={job.lastRunAt} format="relative" />
+            </>
+          )}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2.5 sm:shrink-0">
+        {failed && canEdit && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={readOnly}
+            onClick={() =>
+              onAskAgent(
+                buildSiteAgentPrompt(site, "fix_errors", {
+                  errorSummary: `自动任务「${job.name}」上次运行异常：${cronFailureSummary(job)}`,
+                  baseDomain,
+                }),
+              )
+            }
+          >
+            <Wrench size={13} aria-hidden="true" />
+            让 AI 修复
+          </Button>
+        )}
+        <Switch
+          aria-label={`启用自动任务 ${job.name}`}
+          checked={job.enabled}
+          disabled={!canEdit || readOnly || toggling}
+          onCheckedChange={onToggle}
+        />
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={!canEdit || readOnly || running}
+          loading={running}
+          onClick={onRun}
+        >
+          <Play size={12} aria-hidden="true" />
+          立即运行
+        </Button>
+      </div>
+    </li>
   );
 }

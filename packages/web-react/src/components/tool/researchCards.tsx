@@ -7,6 +7,8 @@
  *
  * 扩展:新工具只需在 RESEARCH_CARD_REGISTRY 里加一条 {match, render}。
  */
+import { kvKeyLabel } from "@openclaude/client-core/tool/parsers";
+import { isDeveloperModeEnabled } from "../../lib/developerMode";
 import { userFacingError } from "../../lib/userErrorView";
 import { fetchResourceJson } from "../../lib/api/resourceFetch";
 import { ThsToolCard, thsUiBlocks } from "./thsCard";
@@ -876,6 +878,7 @@ interface Ranked {
 }
 
 function RankCard({ data, partial }: { data: Record<string, unknown>; partial?: boolean }) {
+  const developerMode = isDeveloperModeEnabled();
   const ranked = recArr<Ranked>(data.ranked);
   if (ranked.length === 0) return null;
   return (
@@ -896,7 +899,9 @@ function RankCard({ data, partial }: { data: Record<string, unknown>; partial?: 
               {i + 1}
             </span>
             <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">{asStr(r.id)}</span>
-            {typeof r.rating === "number" && <Chip>Elo {Math.round(r.rating)}</Chip>}
+            {typeof r.rating === "number" && (
+              <Chip>{developerMode ? `Elo ${Math.round(r.rating)}` : `评分 ${Math.round(r.rating)}`}</Chip>
+            )}
             {(r.wins != null || r.losses != null) && (
               <span className="text-caption text-faint">
                 {r.wins ?? 0}胜 {r.losses ?? 0}负 {r.draws ?? 0}平
@@ -960,14 +965,14 @@ function DocxArtifactCard({ command }: { command: string }) {
   if (operation === "render") {
     return (
       <CardShell icon={<FileText className="size-4" />} title="Word 页面已渲染">
-        <div className="text-xs text-faint">已生成逐页原图和视觉质检副本，请继续逐页检查。</div>
+        <div className="text-xs text-faint">已生成文档逐页预览图，可用于检查排版效果。</div>
       </CardShell>
     );
   }
   if (operation === "inspect") {
     return (
       <CardShell icon={<FileText className="size-4" />} title="Word 结构检查完成">
-        <div className="text-xs text-faint">已检查文档结构、元数据和逐页质检副本配对。</div>
+        <div className="text-xs text-faint">已完成文档结构与版式检查。</div>
       </CardShell>
     );
   }
@@ -977,7 +982,7 @@ function DocxArtifactCard({ command }: { command: string }) {
       ext="docx"
       title={operation === "scrub" ? "Word 文档已清理" : "Word 文档已生成"}
       icon={<FileText className="size-4" />}
-      note="可在文件区下载；文档仍需按流程完成逐页质检后再交付。"
+      note="可在文件区下载查看。"
     />
   );
 }
@@ -1297,7 +1302,7 @@ function FriendlyObjectPreview({ value }: { value: Record<string, unknown> }) {
       <dl className="grid gap-2 sm:grid-cols-2">
         {rows.map(([key, item]) => (
           <div key={key} className="oc-surface-card min-w-0 rounded-lg px-3 py-2">
-            <dt className="text-caption font-medium text-faint">{key.replaceAll("_", " ")}</dt>
+            <dt className="text-caption font-medium text-faint">{kvKeyLabel(key)}</dt>
             <dd className="mt-0.5 break-words text-meta leading-relaxed text-fg">
               {typeof item === "string"
                 ? firstParagraph(item)
@@ -1789,7 +1794,7 @@ const OC_BODY_CARDS: Partial<Record<OcCli, (command: string, tool: ToolLike) => 
       ext: "pdf",
       title: "PDF 文档已生成",
       icon: <FileText className="size-4" />,
-      note: "可在文件区下载;已按 Quarto/Typst 模板高质量排版。",
+      note: "可在文件区下载查看。",
     }),
   "oc-xlsx": (c) =>
     OfficeArtifactCard({
@@ -1797,7 +1802,7 @@ const OC_BODY_CARDS: Partial<Record<OcCli, (command: string, tool: ToolLike) => 
       ext: "xlsx",
       title: "Excel 表格已生成",
       icon: <FileSpreadsheet className="size-4" />,
-      note: "可在文件区下载;数据/图表已按模板写入工作簿。",
+      note: "可在文件区下载查看。",
     }),
   // 网页/文档提取(输出是抽取的 markdown 正文,非 JSON)。
   "oc-web": (_c, t) => OcWebExtractCard({ tool: t }),

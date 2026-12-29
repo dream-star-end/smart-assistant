@@ -173,25 +173,124 @@ export function useCopiedFlag(): [boolean, () => void] {
   return [done, flash];
 }
 
-export function CopyButton({ getText, label = "复制" }: { getText: () => string; label?: string }) {
-  const [done, flash] = useCopiedFlag();
+/** 统一的剪贴板写入 Hook：自动清理计时器，失败时弹出 Toast 提示避免静默吞错。 */
+export function useClipboardCopy(): { copied: boolean; copy: (text: string) => Promise<boolean> } {
+  const [copied, flash] = useCopiedFlag();
   const toast = useToast();
+  const copy = async (text: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      flash();
+      return true;
+    } catch {
+      toast("复制失败，请手动选中文本复制", "error");
+      return false;
+    }
+  };
+  return { copied, copy };
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+/**
+ * 统一的交互卡发消息 Hook：支持防连点锁，支持同步/异步返回值回滚与失败提示，
+ * 避免发送失败时卡片乐观锁死无法重试。
+ */
+export function useSendCardMessage(
+  sendUserText?: (text: string) => unknown,
+): {
+  sending: boolean;
+  send: (text: string, onSettled?: (ok: boolean) => void) => Promise<boolean>;
+} {
+  const [sending, setSending] = useState(false);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const toast = useToast();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const send = (text: string, onSettled?: (ok: boolean) => void): Promise<boolean> => {
+    if (!sendUserText || inFlightRef.current) {
+      onSettled?.(false);
+      return Promise.resolve(false);
+    }
+    inFlightRef.current = true;
+    try {
+      const result = sendUserText(text);
+      if (isPromiseLike(result)) {
+        setSending(true);
+        return Promise.resolve(result)
+          .then((val) => {
+            const ok = val !== false;
+            if (!ok) toast("消息未能发出，请稍后重试", "error");
+            onSettled?.(ok);
+            return ok;
+          })
+          .catch(() => {
+            toast("消息未能发出，请稍后重试", "error");
+            onSettled?.(false);
+            return false;
+          })
+          .finally(() => {
+            inFlightRef.current = false;
+            if (mountedRef.current) setSending(false);
+          });
+      }
+      inFlightRef.current = false;
+      const ok = result !== false;
+      if (!ok) toast("消息未能发出，请稍后重试", "error");
+      onSettled?.(ok);
+      return Promise.resolve(ok);
+    } catch {
+      inFlightRef.current = false;
+      toast("消息未能发出，请稍后重试", "error");
+      onSettled?.(false);
+      return Promise.resolve(false);
+    }
+  };
+
+  return { sending, send };
+}
+
+export function CopyButton({
+  getText,
+  label = "复制",
+  title,
+  stopPropagation = false,
+}: {
+  getText: () => string;
+  label?: string;
+  title?: string;
+  stopPropagation?: boolean;
+}) {
+  const { copied, copy } = useClipboardCopy();
+  const idleTitle = title ?? `${label}为 Markdown`;
+  const idleAria = title ?? `${label}(Markdown)`;
   return (
     <button
       type="button"
       className="oc-iui-icon-btn"
-      aria-label={done ? "已复制" : `${label}(Markdown)`}
-      title={done ? "已复制" : `${label}为 Markdown`}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(getText());
-          flash();
-        } catch {
-          toast("复制失败，请手动选中文本复制", "error");
+      aria-label={copied ? "已复制" : idleAria}
+      title={copied ? "已复制" : idleTitle}
+      onClick={async (e) => {
+        if (stopPropagation) {
+          e.preventDefault();
+          e.stopPropagation();
         }
+        await copy(getText());
       }}
     >
-      {done ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
+      {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
     </button>
   );
 }

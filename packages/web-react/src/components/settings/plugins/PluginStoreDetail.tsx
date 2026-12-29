@@ -16,6 +16,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../../lib/api";
+import { useDeveloperMode } from "../../../lib/developerMode";
 import {
   type PluginStoreMeta,
   formatPluginPromptText,
@@ -98,6 +99,110 @@ type DisclosureState =
 function readSlotAuth(slot: HTMLElement | null): AuthSession | null {
   if (!slot) return null;
   return (slot as AuthCarryingElement)[PLUGIN_WORKSPACE_AUTH_KEY] ?? null;
+}
+
+type PluginSamplePromptsSectionProps = {
+  samplePrompts: PluginStoreMeta["samplePrompts"];
+  connected: boolean;
+  enabled: boolean;
+  allowConnect: boolean;
+  toggling: boolean;
+  installing: boolean;
+  onPrimaryAction?: () => void;
+  onAskInChat?: (text: string) => void;
+};
+
+function PluginSamplePromptsSection({
+  samplePrompts,
+  connected,
+  enabled,
+  allowConnect,
+  toggling,
+  installing,
+  onPrimaryAction,
+  onAskInChat,
+}: PluginSamplePromptsSectionProps) {
+  if (samplePrompts.length === 0) return null;
+  return (
+    <section data-testid="plugin-store-prompts" aria-label="试试这样问我" className="mt-7">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 text-title font-semibold text-fg">
+          <Lightbulb size={16} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
+          <span>试试这样问我</span>
+        </h3>
+        {(!connected || !enabled) && (
+          <span className="text-caption text-faint">
+            {allowConnect && onPrimaryAction
+              ? "点击示例将先引导安装并启用该插件"
+              : "安装并启用后即可一键试用"}
+          </span>
+        )}
+      </div>
+      <div className="mt-3 flex flex-col gap-2.5">
+        {samplePrompts.map((item) => {
+          const promptText = formatPluginPromptText(item);
+          const promptKey = `${item.mention}:${item.prompt}`;
+          const canTryNow = connected && enabled && Boolean(onAskInChat);
+          const canGuideInstall = (!connected || !enabled) && allowConnect && Boolean(onPrimaryAction);
+          const cardContent = (
+            <>
+              <span className="min-w-0 flex-1 text-left text-sm leading-snug text-fg/85">
+                {item.prompt}
+              </span>
+              {canGuideInstall ? (
+                <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted transition-colors group-hover:bg-accent-soft group-hover:text-accent">
+                  {!connected ? "先安装试用" : "先启用试用"}
+                </span>
+              ) : (
+                <ArrowDownRight
+                  size={16}
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                  className="shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:translate-y-0.5 group-hover:text-fg"
+                />
+              )}
+            </>
+          );
+
+          if (canTryNow && onAskInChat) {
+            return (
+              <button
+                key={promptKey}
+                type="button"
+                onClick={() => onAskInChat(promptText)}
+                className="oc-plugin-prompt-pill group flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {cardContent}
+              </button>
+            );
+          }
+
+          if (canGuideInstall && onPrimaryAction) {
+            return (
+              <button
+                key={promptKey}
+                type="button"
+                disabled={toggling || installing}
+                onClick={onPrimaryAction}
+                className="oc-plugin-prompt-pill group flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+              >
+                {cardContent}
+              </button>
+            );
+          }
+
+          return (
+            <div
+              key={promptKey}
+              className="oc-plugin-prompt-pill flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 opacity-75"
+            >
+              {cardContent}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 export function PluginStoreDetail({
@@ -198,9 +303,11 @@ export function PluginStoreDetail({
   const domainTags = Array.from(new Set([sectionLabel, ...meta.capabilities])).slice(0, 5);
 
   const allowConnect = canConnect ?? Boolean(onPrimaryAction);
+  const [developerMode] = useDeveloperMode();
   const firstPrompt = meta.samplePrompts[0];
-  const showInstallCta = !connected && allowConnect && Boolean(onPrimaryAction);
-  const showUseInChatCta = connected && Boolean(onAskInChat) && Boolean(firstPrompt);
+  const fallbackUsePrompt = `帮我用 ${meta.displayName} 处理一个任务`;
+  const showInstallCta = (!connected || !enabled) && allowConnect && Boolean(onPrimaryAction);
+  const showUseInChatCta = connected && enabled && Boolean(onAskInChat);
   const showFloatingCta = showInstallCta || showUseInChatCta;
 
   // 彻底隐藏无市场契约（status === "unavailable"）的灰色噪声条；
@@ -384,9 +491,18 @@ export function PluginStoreDetail({
           <ul className="max-h-64 divide-y divide-border/65 overflow-y-auto border-t border-border/75 px-4 py-1">
             {readyTools.map((tool) => (
               <li key={tool.name} className="flex flex-col gap-0.5 py-2.5">
-                <span className="font-mono text-caption font-semibold text-fg">{tool.name}</span>
-                {tool.description && (
-                  <p className="text-caption leading-relaxed text-muted">{tool.description}</p>
+                {developerMode || !tool.description ? (
+                  <>
+                    <span className="font-mono text-caption font-semibold text-fg">{tool.name}</span>
+                    {tool.description && (
+                      <p className="text-caption leading-relaxed text-muted">{tool.description}</p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="text-meta font-medium text-fg">{tool.description}</span>
+                    <span className="font-mono text-micro text-faint">{tool.name}</span>
+                  </>
                 )}
               </li>
             ))}
@@ -615,55 +731,16 @@ export function PluginStoreDetail({
       )}
 
       {/* 💡 试试这样问我 */}
-      {meta.samplePrompts.length > 0 && (
-        <section data-testid="plugin-store-prompts" aria-label="试试这样问我" className="mt-7">
-          <h3 className="flex items-center gap-1.5 text-title font-semibold text-fg">
-            <Lightbulb size={16} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
-            <span>试试这样问我</span>
-          </h3>
-          <div className="mt-3 flex flex-col gap-2.5">
-            {meta.samplePrompts.map((item) => {
-              const promptText = formatPluginPromptText(item);
-              const promptKey = `${item.mention}:${item.prompt}`;
-              const cardContent = (
-                <>
-                  <span className="min-w-0 flex-1 text-left text-sm leading-snug text-fg/85">
-                    {item.prompt}
-                  </span>
-                  <ArrowDownRight
-                    size={16}
-                    strokeWidth={1.8}
-                    aria-hidden="true"
-                    className="shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:translate-y-0.5 group-hover:text-fg"
-                  />
-                </>
-              );
-
-              if (onAskInChat) {
-                return (
-                  <button
-                    key={promptKey}
-                    type="button"
-                    onClick={() => onAskInChat(promptText)}
-                    className="oc-plugin-prompt-pill group flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {cardContent}
-                  </button>
-                );
-              }
-
-              return (
-                <div
-                  key={promptKey}
-                  className="oc-plugin-prompt-pill flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5"
-                >
-                  {cardContent}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+      <PluginSamplePromptsSection
+        samplePrompts={meta.samplePrompts}
+        connected={connected}
+        enabled={enabled}
+        allowConnect={allowConnect}
+        toggling={toggling}
+        installing={installing}
+        onPrimaryAction={onPrimaryAction}
+        onAskInChat={onAskInChat}
+      />
 
       {/* 连接与账号管理（默认折叠收口，减少视觉噪音） */}
       {managementContent && (
@@ -720,10 +797,12 @@ export function PluginStoreDetail({
                   : (primaryActionLabel ?? meta.connectActionLabel ?? "安装并连接")}
               </span>
             </button>
-          ) : showUseInChatCta && onAskInChat && firstPrompt ? (
+          ) : showUseInChatCta && onAskInChat ? (
             <button
               type="button"
-              onClick={() => onAskInChat(formatPluginPromptText(firstPrompt))}
+              onClick={() =>
+                onAskInChat(firstPrompt ? formatPluginPromptText(firstPrompt) : fallbackUsePrompt)
+              }
               className="oc-btn-tactile pointer-events-auto inline-flex h-12 w-full items-center justify-center rounded-full bg-primary text-title font-semibold text-primary-fg shadow-float transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-55"
             >
               去使用

@@ -542,7 +542,17 @@ function WorkbenchProjectionView({
           <div className="wb-action-controls">
             <button
               type="button"
-              onClick={() => setWrap((prev) => !prev)}
+              onClick={() =>
+                setWrap((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem(PROJECTION_CODE_WRAP_KEY, next ? "1" : "0");
+                  } catch {
+                    // Ignore storage write errors in restricted browsing contexts.
+                  }
+                  return next;
+                })
+              }
               aria-label="换行"
               aria-pressed={wrap}
               data-testid="projection-code-wrap"
@@ -686,40 +696,58 @@ function WorkbenchProjectionView({
           </IconButton>
         </div>
       </div>
-      <div className="wb-projection-table-scroll">
-        <table className="wb-data-table" data-testid="projection-data-table">
-          <thead>
-            <tr>
-              <th className="wb-row-gutter px-2 py-2 text-caption font-medium text-faint" aria-label="行号">
-                #
+      <WorkbenchProjectionTable
+        headers={projection.headers}
+        visibleRows={visibleRows}
+        colCount={colCount}
+      />
+    </div>
+  );
+}
+
+function WorkbenchProjectionTable({
+  headers,
+  visibleRows,
+  colCount,
+}: {
+  headers: string[];
+  visibleRows: Array<{ idx: number; cells: string[] }>;
+  colCount: number;
+}) {
+  return (
+    <div className="wb-projection-table-scroll">
+      <table className="wb-data-table" data-testid="projection-data-table">
+        <thead>
+          <tr>
+            <th className="wb-row-gutter px-2 py-2 text-caption font-medium text-faint" aria-label="行号">
+              #
+            </th>
+            {headers.map((header, i) => (
+              <th key={`h-${i}`} className="px-3 py-2 text-caption font-semibold text-fg">
+                {header}
               </th>
-              {projection.headers.map((header, i) => (
-                <th key={`h-${i}`} className="px-3 py-2 text-caption font-semibold text-fg">
-                  {header}
-                </th>
-              ))}
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {visibleRows.length === 0 ? (
+            <tr>
+              <td colSpan={colCount + 1} className="py-8 text-center text-meta text-muted">
+                没有匹配的行
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {visibleRows.length === 0 ? (
-              <tr>
-                <td colSpan={colCount + 1} className="py-8 text-center text-meta text-muted">
-                  没有匹配的行
-                </td>
+          ) : (
+            visibleRows.map(({ idx, cells }) => (
+              <tr key={`r-${idx}`}>
+                <td className="wb-row-gutter">{idx + 1}</td>
+                {Array.from({ length: colCount }, (_, colIdx) => (
+                  <td key={`c-${colIdx}`}>{cells[colIdx] ?? ""}</td>
+                ))}
               </tr>
-            ) : (
-              visibleRows.map(({ idx, cells }) => (
-                <tr key={`r-${idx}`}>
-                  <td className="wb-row-gutter">{idx + 1}</td>
-                  {Array.from({ length: colCount }, (_, colIdx) => (
-                    <td key={`c-${colIdx}`}>{cells[colIdx] ?? ""}</td>
-                  ))}
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+            ))
+          )}
+        </tbody>
+      </table>
     </div>
   );
 }

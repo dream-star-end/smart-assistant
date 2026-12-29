@@ -1,8 +1,11 @@
-import { humanizeStatusOutput, kvKeyLabel } from '@openclaude/client-core/tool/parsers'
-import type { ReactNode } from 'react'
-import { cn } from '../../../lib/utils'
-import { ExpandablePre } from '../expandable'
-import { type ToolLike, clampStr, formatValue } from '../format'
+import { humanizeStatusOutput, kvKeyLabel } from "@openclaude/client-core/tool/parsers";
+import type { ReactNode } from "react";
+import { useDeveloperMode } from "../../../lib/developerMode";
+import { diagnosticErrorText, userFacingError } from "../../../lib/userErrorView";
+import { cn } from "../../../lib/utils";
+import { ErrorTechDetails } from "../../ErrorTechDetails";
+import { ExpandablePre } from "../expandable";
+import { type ToolLike, clampStr, formatValue } from "../format";
 
 export type Input = Record<string, unknown> | null
 export type BodyProps = { input: Input; tool: ToolLike }
@@ -51,14 +54,27 @@ export function ResultStatusLine({
   output,
   error,
   max,
+  fallback = "操作未成功",
 }: {
-  output: string
-  error?: boolean
-  max: number
+  output: string;
+  error?: boolean;
+  max: number;
+  fallback?: string;
 }) {
-  if (error) return <StatusLine text={output.slice(0, max)} error />
-  const { text, known } = humanizeStatusOutput(output)
-  return <StatusLine text={text.slice(0, max)} tone={known ? 'success' : 'muted'} />
+  const [developerMode] = useDeveloperMode();
+  if (error) {
+    const friendly = userFacingError(output, fallback).slice(0, max);
+    const diag = diagnosticErrorText(output);
+    const showTech = Boolean(diag) && (developerMode || diag !== friendly);
+    return (
+      <>
+        <StatusLine text={friendly} error />
+        {showTech && <ErrorTechDetails collapsible text={diag} />}
+      </>
+    );
+  }
+  const { text, known } = humanizeStatusOutput(output);
+  return <StatusLine text={text.slice(0, max)} tone={known ? "success" : "muted"} />;
 }
 
 function kvValueText(v: unknown): string {

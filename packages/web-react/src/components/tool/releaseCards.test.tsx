@@ -99,4 +99,16 @@ describe("renderReleaseJobCard", () => {
     expect(screen.getByText("发布 canary")).toBeInTheDocument();
     expect(renderReleaseJobCard("ls", { output: "hello", error: false, _completed: true } as never)).toBeNull();
   });
+
+  test("error fallback embeds collapsible ErrorTechDetails instead of referencing a nonexistent error block below", () => {
+    const card = renderReleaseJobCard("bash scripts/v5-release-worker.sh start", {
+      output: "Error: EACCES permission denied",
+      error: true,
+      _completed: true,
+    } as never);
+    render(<div>{card}</div>);
+    expect(screen.getByText("发布任务未能启动，请检查配置或稍后重试。")).toBeInTheDocument();
+    expect(screen.queryByText(/下方报错信息/)).toBeNull();
+    expect(screen.getByRole("button", { name: /技术详情/ })).toBeInTheDocument();
+  });
 });

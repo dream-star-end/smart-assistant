@@ -1,9 +1,10 @@
 import { TaskboardMenu } from "./TaskboardMenu";
 import { ArrowLeft, CircleHelp, Clock, FolderKanban, FolderPlus, Kanban, Plus, Search, X, Zap } from "lucide-react";
 import { useCallback } from "react";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { isImeComposingKeyEvent } from "../../lib/ime";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
-import { TICKET_PRIORITIES, writeLastProjectId } from "../../lib/taskboard";
+import { TICKET_PRIORITIES, TICKET_TYPES, TICKET_TYPE_LABEL, type TicketType, writeLastProjectId } from "../../lib/taskboard";
 import { cn } from "../../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, ListSkeleton, Modal, Switch, Tabs, Tooltip } from "../ui";
 import { Select } from "../ui/Select";
@@ -26,24 +27,164 @@ import { taskboardActions } from "./taskboardActions";
 
 type TopSection = "tasks" | "scheduled" | "events";
 
+function TaskboardStateFallback({
+  bootstrapReady, bootstrapError, boardLoading, boardHasTickets, boardError,
+  activeBoardProjectId, boardProjectId, effectiveTaskView,
+  onRetryBootstrap, onRetryBoard, onCreateProject,
+}: {
+  bootstrapReady: boolean; bootstrapError: string | null; boardLoading: boolean;
+  boardHasTickets: boolean; boardError: string | null; activeBoardProjectId: string | null;
+  boardProjectId: string | null; effectiveTaskView: "board" | "list";
+  onRetryBootstrap: () => void; onRetryBoard: () => void; onCreateProject: () => void;
+}) {
+  if (!bootstrapReady || (boardLoading && !boardHasTickets) || (activeBoardProjectId && !boardProjectId && boardLoading)) {
+    return (
+      <div className="px-4 sm:px-6">
+        <ListSkeleton rows={6} variant={effectiveTaskView === "board" ? "card" : "row"} />
+      </div>
+    );
+  }
+  if (bootstrapError) {
+    return (
+      <EmptyState
+        icon={Kanban}
+        title="我的任务加载失败"
+        hint={bootstrapError}
+        action={<Button type="button" variant="secondary" onClick={onRetryBootstrap}>重试</Button>}
+      />
+    );
+  }
+  if (boardError) {
+    return (
+      <EmptyState
+        icon={Kanban}
+        title="我的任务加载失败"
+        hint={boardError}
+        action={<Button type="button" variant="secondary" onClick={onRetryBoard}>重试</Button>}
+      />
+    );
+  }
+  if (!activeBoardProjectId || !boardProjectId) {
+    return (
+      <EmptyState
+        icon={Kanban}
+        title="还没有工作项目"
+        hint="创建一个工作项目后，就可以把待办任务交给专家排队处理。"
+        action={
+          <Button type="button" variant="primary" data-testid="board-empty-create-project" onClick={onCreateProject}>
+            <FolderPlus size={14} aria-hidden="true" />
+            新建项目
+          </Button>
+        }
+      />
+    );
+  }
+  return null;
+}
+
+function CreateTicketModal({
+  open, onClose, hasCreateDraft, onClearDraft, draftTitle, setDraftTitle, draftBody, setDraftBody,
+  draftPriority, setDraftPriority, draftType, setDraftType, draftQueueImmediately,
+  setDraftQueueImmediately, developerMode, createBusy, onSubmit,
+}: {
+  open: boolean; onClose: () => void; hasCreateDraft: boolean; onClearDraft: () => void;
+  draftTitle: string; setDraftTitle: (v: string) => void;
+  draftBody: string; setDraftBody: (v: string) => void;
+  draftPriority: (typeof TICKET_PRIORITIES)[number]; setDraftPriority: (v: (typeof TICKET_PRIORITIES)[number]) => void;
+  draftType: TicketType; setDraftType: (v: TicketType) => void;
+  draftQueueImmediately: boolean; setDraftQueueImmediately: (v: boolean) => void;
+  developerMode: boolean; createBusy: boolean; onSubmit: () => void;
+}) {
+  return (
+    <Modal open={open} onOpenChange={(next) => { if (!next) onClose(); }} title="新建任务" description="写下你想交给专家处理的事项，默认先放入「待开始」。" size="md">
+      <div data-testid="ticket-create-form" className="flex flex-col gap-4">
+        {hasCreateDraft && (
+          <div data-testid="ticket-create-draft-banner" className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-caption text-muted">
+            <span>已保留当前未提交草稿</span>
+            <button type="button" data-testid="ticket-create-clear-draft" onClick={onClearDraft} className="font-medium text-accent hover:underline">清空草稿</button>
+          </div>
+        )}
+        <Field label="任务名称" required>
+          <Input aria-label="任务名称" placeholder="例如：整理本周竞品更新并输出要点摘要" value={draftTitle} onChange={(e) => setDraftTitle(e.target.value)} onKeyDown={(e) => { if (isImeComposingKeyEvent(e)) return; if (e.key === "Enter" && !createBusy) onSubmit(); }} />
+        </Field>
+        <Field label="补充说明（选填）" hint="支持 Markdown：背景资料、具体要求或期望格式">
+          <textarea aria-label="补充说明" data-testid="ticket-create-body" placeholder="补充上下文、具体目标或验收标准…" className="oc-field-control min-h-24 w-full rounded-lg border border-border-control/30 px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm" value={draftBody} onChange={(e) => setDraftBody(e.target.value)} />
+        </Field>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-caption font-medium text-muted">优先级</span>
+          <div className="grid grid-cols-4 gap-1.5" role="radiogroup" aria-label="任务优先级">
+            {TICKET_PRIORITIES.map((p) => (
+              <button
+                key={p}
+                type="button"
+                // biome-ignore lint/a11y/useSemanticElements: tactile card radio button group
+                role="radio"
+                aria-checked={draftPriority === p}
+                data-testid={`ticket-create-priority-${p}`}
+                onClick={() => setDraftPriority(p)}
+                className={cn(
+                  "rounded-lg border px-2.5 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                  draftPriority === p ? "border-accent/40 bg-accent-soft text-accent" : "border-border bg-surface text-muted hover:border-border-strong hover:text-fg",
+                )}
+              >
+                {humanizePriority(p)}
+              </button>
+            ))}
+          </div>
+        </div>
+        {developerMode && (
+          <Field label="任务类型（开发者模式）" hint="不同类型可绑定独立的执行阶段流程。">
+            <Select aria-label="任务类型" data-testid="ticket-create-type" inputSize="sm" value={draftType} onValueChange={(v) => setDraftType(v as TicketType)} options={TICKET_TYPES.map((t) => ({ value: t, label: TICKET_TYPE_LABEL[t] }))} />
+          </Field>
+        )}
+        <div className="oc-surface-recessed flex items-center justify-between gap-3 rounded-xl px-3.5 py-3">
+          <div className="min-w-0">
+            <div className="text-body font-medium text-fg">创建后立即加入排队执行</div>
+            <p className="mt-0.5 text-caption text-muted">
+              {draftQueueImmediately ? "将直接进入「排队中」，等待专家自动开始处理。" : "默认落在「待开始」，等你准备好再加入排队。"}
+            </p>
+          </div>
+          <Switch checked={draftQueueImmediately} onCheckedChange={setDraftQueueImmediately} aria-label="创建后立即加入排队执行" />
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t border-border/60 pt-3">
+          <Button type="button" size="sm" variant="ghost" onClick={() => { onClearDraft(); onClose(); }}>取消</Button>
+          <Button type="button" size="sm" variant="accent" aria-label="创建任务" data-testid="ticket-create-submit" loading={createBusy} disabled={createBusy} onClick={onSubmit}>
+            {createBusy ? "创建中…" : "创建任务"}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export function TaskboardView(props: TaskboardViewProps) {
   const { auth, view, ticketId, onViewChange, onOpenTicket, onOpenMobileNav, onOpenSession, sessionIds = [], sidebarCollapsed, onExpandSidebar, sessionUnreadCount, updateAvailable, onReloadForUpdate, onAskInChat, onOpenHelp, onOpenPlugins } = props;
+  const [developerMode] = useDeveloperMode();
   const workspace = useTaskboardWorkspace(props);
   const {
     setBootstrapProjects, bootstrapReady, bootstrapError, setBootstrapReloadTick, activeBoardProjectId,
     setActiveBoardProjectId, scheduledActiveCount, setScheduledActiveCount, eventsActiveCount,
     setEventsActiveCount, scheduledCreateNonce, setScheduledCreateNonce, eventsCreateNonce,
     setEventsCreateNonce, board, activeProjects, confirmEl, promptEl, desktop, creating, setCreating,
-    draftTitle, setDraftTitle, draftBody, setDraftBody, draftPriority, setDraftPriority,
-    draftQueueImmediately, setDraftQueueImmediately, boardSearch, setBoardSearch, reviseOpen,
-    setReviseOpen, lastTaskView, projectMode, setProjectMode, stageSettingsOpen, setStageSettingsOpen,
-    boardSettingsOpen, setBoardSettingsOpen, templateLibraryOpen, setTemplateLibraryOpen, batchBusy,
-    setDetailTicket, filteredBoardTickets, activeBoardCount, webhookTickets, selected, actionTicket,
-    openTicket, currentProject,
+    draftTitle, setDraftTitle, draftBody, setDraftBody, draftPriority, setDraftPriority, draftType,
+    setDraftType, draftQueueImmediately, setDraftQueueImmediately, boardSearch, setBoardSearch,
+    reviseOpen, setReviseOpen, lastTaskView, projectMode, setProjectMode, stageSettingsOpen,
+    setStageSettingsOpen, boardSettingsOpen, setBoardSettingsOpen, templateLibraryOpen,
+    setTemplateLibraryOpen, batchBusy, setDetailTicket, filteredBoardTickets, activeBoardCount,
+    webhookTickets, selected, actionTicket, openTicket, currentProject, boardStages,
+    latestRunByTicketId, latestRunStatusByTicketId, handleExecutionObserved,
   } = workspace;
   const {
     handleMoveColumn, handleBatchListAction, renderCardActions, submitCreate, openCreate,
-  } = taskboardActions(workspace, ticketId);
+  } = taskboardActions(workspace, ticketId, developerMode);
+  const hasCreateDraft = Boolean(draftTitle.trim() || draftBody.trim());
+  const clearCreateDraft = () => {
+    setDraftTitle("");
+    setDraftBody("");
+    setDraftPriority("P2");
+    setDraftType("feature");
+    setDraftQueueImmediately(false);
+  };
   // 分区路由：scheduled → 定时任务，events → 事件触发任务，cost/weekly → 深链兼容视图，其余 → 任务看板
   const isLegacyReportView = view === "cost" || view === "weekly";
   const topSection: TopSection =
@@ -65,71 +206,30 @@ export function TaskboardView(props: TaskboardViewProps) {
   );
 
   const renderTaskBoardContent = () => {
-    if (!bootstrapReady || (board.loading && !board.tickets)) {
-      return (
-        <div className="px-4 sm:px-6">
-          <ListSkeleton rows={6} variant={effectiveTaskView === "board" ? "card" : "row"} />
-        </div>
-      );
-    }
-    if (bootstrapError) {
-      return (
-        <EmptyState
-          icon={Kanban}
-          title="我的任务加载失败"
-          hint={bootstrapError}
-          action={
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setBootstrapReloadTick((n) => n + 1)}
-            >
-              重试
-            </Button>
-          }
-        />
-      );
-    }
-    if (board.error) {
-      return (
-        <EmptyState
-          icon={Kanban}
-          title="我的任务加载失败"
-          hint={board.error}
-          action={
-            <Button type="button" variant="secondary" onClick={() => void board.refresh()}>
-              重试
-            </Button>
-          }
-        />
-      );
-    }
-    if (activeBoardProjectId && !board.projectId && board.loading) {
-      return (
-        <div className="px-4 sm:px-6">
-          <ListSkeleton rows={6} variant={effectiveTaskView === "board" ? "card" : "row"} />
-        </div>
-      );
-    }
-    if (!activeBoardProjectId || !board.projectId) {
-      return (
-        <EmptyState
-          icon={Kanban}
-          title="还没有工作项目"
-          hint="创建一个工作项目后，就可以把待办任务交给专家排队处理。"
-          action={
-            <Button
-              type="button"
-              variant="primary"
-              data-testid="board-empty-create-project"
-              onClick={() => setProjectMode("create")}
-            >
-              <FolderPlus size={14} aria-hidden="true" />
-              新建项目
-            </Button>
-          }
-        />
-      );
+    const fallback = (
+      <TaskboardStateFallback
+        bootstrapReady={bootstrapReady}
+        bootstrapError={bootstrapError}
+        boardLoading={board.loading}
+        boardHasTickets={Boolean(board.tickets)}
+        boardError={board.error}
+        activeBoardProjectId={activeBoardProjectId}
+        boardProjectId={board.projectId}
+        effectiveTaskView={effectiveTaskView}
+        onRetryBootstrap={() => setBootstrapReloadTick((n) => n + 1)}
+        onRetryBoard={() => void board.refresh()}
+        onCreateProject={() => setProjectMode("create")}
+      />
+    );
+    if (
+      !bootstrapReady ||
+      (board.loading && !board.tickets) ||
+      bootstrapError ||
+      board.error ||
+      !activeBoardProjectId ||
+      !board.projectId
+    ) {
+      return fallback;
     }
     if (effectiveTaskView === "board") {
       return (
@@ -141,6 +241,11 @@ export function TaskboardView(props: TaskboardViewProps) {
           renderActions={(ticket) => renderCardActions(ticket, "board")}
           onMoveColumn={(ticket, col) => void handleMoveColumn(ticket, col)}
           onCreateTicket={openCreate}
+          latestRunByTicketId={latestRunByTicketId}
+          latestRunStatusByTicketId={latestRunStatusByTicketId}
+          agents={board.agents}
+          stages={boardStages}
+          stoppingTargets={board.stoppingTargets}
         />
       );
     }
@@ -470,6 +575,7 @@ export function TaskboardView(props: TaskboardViewProps) {
             projectId={activeBoardProjectId}
             projects={activeProjects}
             onProjectChange={handleSelectProject}
+            onOpenTicket={(ident) => onOpenTicket(ident)}
           />
         ) : view === "scheduled" ? (
           <ScheduledTasksTab
@@ -498,108 +604,25 @@ export function TaskboardView(props: TaskboardViewProps) {
 
       {/* 极简新建任务弹窗：名称 + 补充说明 + 优先级 + 创建后立即加入排队开关 */}
       {creating && (
-        <Modal
+        <CreateTicketModal
           open={creating}
-          onOpenChange={(next) => {
-            if (!next) setCreating(false);
-          }}
-          title="新建任务"
-          description="写下你想交给专家处理的事项，默认先放入「待开始」。"
-          size="md"
-        >
-          <div data-testid="ticket-create-form" className="flex flex-col gap-4">
-            <Field label="任务名称" required>
-              <Input
-                aria-label="任务名称"
-                placeholder="例如：整理本周竞品更新并输出要点摘要"
-                value={draftTitle}
-                onChange={(e) => setDraftTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (isImeComposingKeyEvent(e)) return;
-                  if (e.key === "Enter" && !board.createBusy) void submitCreate();
-                }}
-              />
-            </Field>
-
-            <Field label="补充说明（选填）" hint="支持 Markdown：背景资料、具体要求或期望格式">
-              <textarea
-                aria-label="补充说明"
-                data-testid="ticket-create-body"
-                placeholder="补充上下文、具体目标或验收标准…"
-                className="oc-field-control min-h-24 w-full rounded-lg border border-border-control/30 px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm"
-                value={draftBody}
-                onChange={(e) => setDraftBody(e.target.value)}
-              />
-            </Field>
-
-            <div className="flex flex-col gap-1.5">
-              <span className="text-caption font-medium text-muted">优先级</span>
-              <div className="grid grid-cols-4 gap-1.5" role="radiogroup" aria-label="任务优先级">
-                {TICKET_PRIORITIES.map((p) => {
-                  const selectedP = draftPriority === p;
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      // biome-ignore lint/a11y/useSemanticElements: tactile card radio button group
-                      role="radio"
-                      aria-checked={selectedP}
-                      data-testid={`ticket-create-priority-${p}`}
-                      onClick={() => setDraftPriority(p)}
-                      className={cn(
-                        "rounded-lg border px-2.5 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-                        selectedP
-                          ? "border-accent/40 bg-accent-soft text-accent"
-                          : "border-border bg-surface text-muted hover:border-border-strong hover:text-fg",
-                      )}
-                    >
-                      {humanizePriority(p)}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="oc-surface-recessed flex items-center justify-between gap-3 rounded-xl px-3.5 py-3">
-              <div className="min-w-0">
-                <div className="text-body font-medium text-fg">创建后立即加入排队执行</div>
-                <p className="mt-0.5 text-caption text-muted">
-                  {draftQueueImmediately
-                    ? "将直接进入「排队中」，等待专家自动开始处理。"
-                    : "默认落在「待开始」，等你准备好再加入排队。"}
-                </p>
-              </div>
-              <Switch
-                checked={draftQueueImmediately}
-                onCheckedChange={setDraftQueueImmediately}
-                aria-label="创建后立即加入排队执行"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-border/60 pt-3">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => setCreating(false)}
-              >
-                取消
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="accent"
-                aria-label="创建任务"
-                data-testid="ticket-create-submit"
-                loading={board.createBusy}
-                disabled={board.createBusy}
-                onClick={() => void submitCreate()}
-              >
-                {board.createBusy ? "创建中…" : "创建任务"}
-              </Button>
-            </div>
-          </div>
-        </Modal>
+          onClose={() => setCreating(false)}
+          hasCreateDraft={hasCreateDraft}
+          onClearDraft={clearCreateDraft}
+          draftTitle={draftTitle}
+          setDraftTitle={setDraftTitle}
+          draftBody={draftBody}
+          setDraftBody={setDraftBody}
+          draftPriority={draftPriority}
+          setDraftPriority={setDraftPriority}
+          draftType={draftType}
+          setDraftType={setDraftType}
+          draftQueueImmediately={draftQueueImmediately}
+          setDraftQueueImmediately={setDraftQueueImmediately}
+          developerMode={developerMode}
+          createBusy={board.createBusy}
+          onSubmit={() => void submitCreate()}
+        />
       )}
 
       {/* 项目管理弹窗（仅从 ··· 菜单进入） */}
@@ -703,6 +726,7 @@ export function TaskboardView(props: TaskboardViewProps) {
         onReconcile={() => void board.reconcile()}
         onTicketUpdated={board.replaceTicket}
         onDetailLoaded={setDetailTicket}
+        onExecutionObserved={handleExecutionObserved}
         onOpenSession={onOpenSession}
         onConfigureStage={() => {
           setReviseOpen(false);

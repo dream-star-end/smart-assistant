@@ -1,10 +1,18 @@
 import { ChevronRight, Plus, SearchX } from "lucide-react";
 import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
-import type { Ticket } from "../../lib/taskboard";
+import {
+  type BoardAgent,
+  type PipelineStage,
+  type RunStatus,
+  type Ticket,
+  type TicketRun,
+  assigneeLabel,
+} from "../../lib/taskboard";
 import { cn } from "../../lib/utils";
 import { Badge, Button, EmptyState, StatusDot, StatusPill } from "../ui";
 import { TicketCard } from "./TicketCard";
+import type { RunningStopTarget } from "./useTaskboard";
 import {
   FOUR_COLUMNS,
   type FourColumnId,
@@ -83,6 +91,11 @@ export function BoardColumns({
   renderActions,
   onMoveColumn,
   onCreateTicket,
+  latestRunByTicketId,
+  latestRunStatusByTicketId,
+  agents,
+  stages,
+  stoppingTargets,
 }: {
   tickets: readonly Ticket[];
   searchQuery?: string;
@@ -91,6 +104,11 @@ export function BoardColumns({
   renderActions?: (ticket: Ticket) => ReactNode;
   onMoveColumn?: (ticket: Ticket, targetColumn: FourColumnId) => void;
   onCreateTicket?: () => void;
+  latestRunByTicketId?: Readonly<Record<string, TicketRun | null | undefined>>;
+  latestRunStatusByTicketId?: Readonly<Record<string, RunStatus | null | undefined>>;
+  agents?: readonly BoardAgent[];
+  stages?: readonly PipelineStage[];
+  stoppingTargets?: Readonly<Record<string, RunningStopTarget>>;
 }) {
   const [dragging, setDragging] = useState<Ticket | null>(null);
   const [hoverCol, setHoverCol] = useState<FourColumnId | null>(null);
@@ -322,13 +340,37 @@ export function BoardColumns({
     );
   }
 
+  const agentNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of agents ?? []) map.set(a.id, a.name || a.id);
+    return map;
+  }, [agents]);
+
+  const stageById = useMemo(() => {
+    const map = new Map<string, PipelineStage>();
+    for (const s of stages ?? []) map.set(s.id, s);
+    return map;
+  }, [stages]);
+
   const renderCard = (ticket: Ticket) => {
     const canDrag =
       Boolean(onMoveColumn) && FOUR_COLUMNS.some((c) => canDropTicketToColumn(ticket, c.id));
+    const latestRun = latestRunByTicketId?.[ticket.id] ?? null;
+    const inlineRunStatus = (ticket as Ticket & { latestRunStatus?: RunStatus | null }).latestRunStatus;
+    const latestRunStatus =
+      latestRunStatusByTicketId?.[ticket.id] ?? latestRun?.status ?? inlineRunStatus ?? null;
+    const stage = ticket.stageId ? stageById.get(ticket.stageId) : undefined;
+    const rawAgentId =
+      latestRun?.agentId ?? assigneeLabel(ticket.assignee) ?? stage?.agentId ?? null;
+    const runningAgentName = rawAgentId ? (agentNameById.get(rawAgentId) ?? rawAgentId) : null;
     return (
       <TicketCard
         key={ticket.id}
         ticket={ticket}
+        latestRunStatus={latestRunStatus}
+        runningAgentName={runningAgentName}
+        stageName={stage?.name ?? null}
+        stoppingTarget={stoppingTargets?.[ticket.id] ?? null}
         compact
         hideStatus
         onOpen={onOpenTicket}
@@ -383,88 +425,152 @@ export function BoardColumns({
       </nav>
 
       {/* 桌面 4 等宽列 (lg/xl:grid-cols-4)，平板/手机平滑横滚 */}
-      <section
-        ref={scrollerRef}
-        data-testid="board-columns-scroller"
-        aria-label="任务看板四列"
-        className="flex min-h-0 min-w-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-4 pb-4 sm:px-6 lg:grid lg:snap-none lg:grid-cols-4 lg:overflow-x-visible"
+      <BoardColumnsGrid
+        scrollerRef={scrollerRef}
+        grouped={grouped}
+        totalVisible={totalVisible}
+        allowedCols={allowedCols}
+        originCol={originCol}
+        hoverCol={hoverCol}
+        canceledOpen={canceledOpen}
+        onToggleCanceled={() => setCanceledOpen((v) => !v)}
+        onDragOver={overColumn}
+        onDrop={dropOnColumn}
+        onDragLeave={leaveColumn}
+        onCreateTicket={onCreateTicket}
+        renderCard={renderCard}
+      />
+    </div>
+  );
+}
+
+function BoardColumnsGrid({
+  scrollerRef,
+  grouped,
+  totalVisible,
+  allowedCols,
+  originCol,
+  hoverCol,
+  canceledOpen,
+  onToggleCanceled,
+  onDragOver,
+  onDrop,
+  onDragLeave,
+  onCreateTicket,
+  renderCard,
+}: {
+  scrollerRef: React.RefObject<HTMLElement | null>;
+  grouped: { columns: Record<FourColumnId, Ticket[]>; waitingCount: number; canceled: Ticket[] };
+  totalVisible: number;
+  allowedCols: Set<FourColumnId> | null;
+  originCol: FourColumnId | "canceled" | null;
+  hoverCol: FourColumnId | null;
+  canceledOpen: boolean;
+  onToggleCanceled: () => void;
+  onDragOver: (col: FourColumnId, e: DragEvent) => void;
+  onDrop: (col: FourColumnId, e: DragEvent) => void;
+  onDragLeave: (col: FourColumnId) => void;
+  onCreateTicket?: () => void;
+  renderCard: (ticket: Ticket) => ReactNode;
+}) {
+  return (
+    <section
+      ref={scrollerRef}
+      data-testid="board-columns-scroller"
+      aria-label="任务看板四列"
+      className="flex min-h-0 min-w-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-4 pb-4 sm:px-6 lg:grid lg:snap-none lg:grid-cols-4 lg:overflow-x-visible"
+    >
+      {FOUR_COLUMNS.map((col) => {
+        const colTickets = grouped.columns[col.id];
+        const isRunningCol = col.id === "running";
+        const isDoneCol = col.id === "done";
+        const hasLiveRunning = isRunningCol && colTickets.some((t) => t.status === "running");
+
+        return (
+          <FourColumnFrame
+            key={col.id}
+            columnId={col.id}
+            title={col.title}
+            count={colTickets.length}
+            waitingCount={isRunningCol ? grouped.waitingCount : 0}
+            hasLiveRunning={hasLiveRunning}
+            allowed={allowedCols}
+            originCol={originCol}
+            hoverCol={hoverCol}
+            onDragOver={onDragOver}
+            onDrop={onDrop}
+            onDragLeave={onDragLeave}
+          >
+            {colTickets.length === 0 && hoverCol !== col.id ? (
+              <ColumnEmpty
+                hint={col.emptyHint}
+                action={
+                  col.id === "todo" && totalVisible === 0 && onCreateTicket ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      data-testid="board-empty-create"
+                      onClick={onCreateTicket}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      新建任务
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              colTickets.map(renderCard)
+            )}
+
+            {isDoneCol && grouped.canceled.length > 0 && (
+              <BoardCanceledGroup
+                canceled={grouped.canceled}
+                open={canceledOpen}
+                onToggle={onToggleCanceled}
+                renderCard={renderCard}
+              />
+            )}
+          </FourColumnFrame>
+        );
+      })}
+    </section>
+  );
+}
+
+function BoardCanceledGroup({
+  canceled,
+  open,
+  onToggle,
+  renderCard,
+}: {
+  canceled: Ticket[];
+  open: boolean;
+  onToggle: () => void;
+  renderCard: (ticket: Ticket) => ReactNode;
+}) {
+  return (
+    <div className="mt-2 border-t border-border/60 pt-2" data-testid="board-canceled-group">
+      <button
+        type="button"
+        aria-expanded={open}
+        data-testid="board-canceled-toggle"
+        onClick={onToggle}
+        className="flex min-h-9 w-full items-center gap-1.5 rounded-lg px-2 py-1 text-caption font-medium text-faint transition-colors hover:bg-hover/70 hover:text-muted [@media(hover:none)]:min-h-11"
       >
-        {FOUR_COLUMNS.map((col) => {
-          const colTickets = grouped.columns[col.id];
-          const isRunningCol = col.id === "running";
-          const isDoneCol = col.id === "done";
-          const hasLiveRunning =
-            isRunningCol && colTickets.some((t) => t.status === "running");
-
-          return (
-            <FourColumnFrame
-              key={col.id}
-              columnId={col.id}
-              title={col.title}
-              count={colTickets.length}
-              waitingCount={isRunningCol ? grouped.waitingCount : 0}
-              hasLiveRunning={hasLiveRunning}
-              allowed={allowedCols}
-              originCol={originCol}
-              hoverCol={hoverCol}
-              onDragOver={overColumn}
-              onDrop={dropOnColumn}
-              onDragLeave={leaveColumn}
-            >
-              {colTickets.length === 0 && hoverCol !== col.id ? (
-                <ColumnEmpty
-                  hint={col.emptyHint}
-                  action={
-                    col.id === "todo" && totalVisible === 0 && onCreateTicket ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        data-testid="board-empty-create"
-                        onClick={onCreateTicket}
-                      >
-                        <Plus size={14} aria-hidden="true" />
-                        新建任务
-                      </Button>
-                    ) : undefined
-                  }
-                />
-              ) : (
-                colTickets.map(renderCard)
-              )}
-
-              {isDoneCol && grouped.canceled.length > 0 && (
-                <div className="mt-2 border-t border-border/60 pt-2" data-testid="board-canceled-group">
-                  <button
-                    type="button"
-                    aria-expanded={canceledOpen}
-                    data-testid="board-canceled-toggle"
-                    onClick={() => setCanceledOpen((v) => !v)}
-                    className="flex min-h-9 w-full items-center gap-1.5 rounded-lg px-2 py-1 text-caption font-medium text-faint transition-colors hover:bg-hover/70 hover:text-muted [@media(hover:none)]:min-h-11"
-                  >
-                    <ChevronRight
-                      size={13}
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                      className={cn(
-                        "shrink-0 transition-transform duration-150 motion-reduce:transition-none",
-                        canceledOpen && "rotate-90",
-                      )}
-                    />
-                    <span>已取消</span>
-                    <span className="tabular-nums">({grouped.canceled.length})</span>
-                  </button>
-                  {canceledOpen && (
-                    <div className="mt-2 flex flex-col gap-2">
-                      {grouped.canceled.map(renderCard)}
-                    </div>
-                  )}
-                </div>
-              )}
-            </FourColumnFrame>
-          );
-        })}
-      </section>
+        <ChevronRight
+          size={13}
+          strokeWidth={1.75}
+          aria-hidden="true"
+          className={cn(
+            "shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+            open && "rotate-90",
+          )}
+        />
+        <span>已取消</span>
+        <span className="tabular-nums">({canceled.length})</span>
+      </button>
+      {open && <div className="mt-2 flex flex-col gap-2">{canceled.map(renderCard)}</div>}
     </div>
   );
 }

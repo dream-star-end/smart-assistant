@@ -104,12 +104,15 @@ export function PinnedTaskTracker({
   todos,
   active,
   settled = false,
+  autoCollapse = true,
   tokenUsage,
 }: {
   todos: TodoItem[];
   active: boolean;
   /** 消息层终态证据(App 传 currentTurnSettled(wsMessages)):刷新/重开会话时没有 live 下降沿,靠它判收口。 */
   settled?: boolean;
+  /** 为 false 时（如由 LiveAgentCapsule 展开托管）禁用 3 秒自动折叠，避免与外层展开冲突。 */
+  autoCollapse?: boolean;
   tokenUsage?: TurnTokenUsageSnapshot;
 }) {
   // HUD 不展示裸 tok 工程数字，保留 prop 兼容上游调用。
@@ -166,10 +169,10 @@ export function PinnedTaskTracker({
   // HUD 隐藏时不计时,新任务集 / 新 turn 到来由上面的 effect 重新展开。
   // biome-ignore lint/correctness/useExhaustiveDependencies: sig 是刻意的——任务集变化要重新起 3s 计时。
   useEffect(() => {
-    if (!visible || !expanded || userTouched) return;
+    if (!autoCollapse || !visible || !expanded || userTouched) return;
     const id = setTimeout(() => setExpanded(false), AUTO_COLLAPSE_MS);
     return () => clearTimeout(id);
-  }, [visible, expanded, userTouched, sig]);
+  }, [autoCollapse, visible, expanded, userTouched, sig]);
 
   // aria-controls 只在列表真的渲染时输出(H-08);id 用 useId 防多实例重复。
   const listId = useId();
@@ -186,44 +189,14 @@ export function PinnedTaskTracker({
   return (
     <div className="mx-auto mb-2 w-full max-w-3xl px-4">
       <div className="oc-surface-glass overflow-hidden rounded-xl shadow-soft">
-        {/* 头部:进度 + 折叠态显示「正在执行的一条」+ 展开/折叠 chevron */}
-        <button
-          type="button"
-          onClick={toggle}
-          aria-expanded={expanded}
-          aria-controls={expanded ? listId : undefined}
-          className={cn(
-            "flex min-h-11 w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-hover/70",
-            HUD_TOGGLE_CLS,
-          )}
-        >
-          <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
-            <ListChecks className="size-3.5" strokeWidth={1.75} aria-hidden />
-          </span>
-          {/* 读屏补齐动作名(H-09);术语与 inline 工具卡(tool/meta.ts「任务列表」)一致(H-10)。 */}
-          <span className="sr-only">{expanded ? "折叠任务列表" : "展开任务列表"}</span>
-          <span className="shrink-0 text-caption font-semibold tabular-nums text-muted">
-            任务列表 {doneCount}/{total}
-          </span>
-          {!expanded && activeTodo && (
-            <span className="min-w-0 flex-1 truncate text-body text-fg">
-              <span className="inline-flex items-center gap-1.5">
-                {activeTodo.status === "in_progress" ? (
-                  <LoaderCircle className="size-3 shrink-0 animate-spin text-accent" />
-                ) : (
-                  <Circle className="size-3 shrink-0 text-faint" />
-                )}
-                {activeTodo.status === "in_progress" && activeTodo.activeForm ? activeTodo.activeForm : activeTodo.content}
-              </span>
-            </span>
-          )}
-          {expanded && <span className="flex-1" />}
-          {expanded ? (
-            <ChevronDown className="size-4 shrink-0 text-faint" strokeWidth={1.75} aria-hidden />
-          ) : (
-            <ChevronUp className="size-4 shrink-0 text-faint" strokeWidth={1.75} aria-hidden />
-          )}
-        </button>
+        <PinnedTaskHeader
+          expanded={expanded}
+          listId={listId}
+          doneCount={doneCount}
+          total={total}
+          activeTodo={activeTodo}
+          onToggle={toggle}
+        />
         {/* 展开:全部任务 */}
         {expanded && (
           <div
@@ -239,5 +212,61 @@ export function PinnedTaskTracker({
         )}
       </div>
     </div>
+  );
+}
+
+function PinnedTaskHeader({
+  expanded,
+  listId,
+  doneCount,
+  total,
+  activeTodo,
+  onToggle,
+}: {
+  expanded: boolean;
+  listId: string;
+  doneCount: number;
+  total: number;
+  activeTodo: TodoItem | null;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={expanded}
+      aria-controls={expanded ? listId : undefined}
+      className={cn(
+        "flex min-h-11 w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-hover/70",
+        HUD_TOGGLE_CLS,
+      )}
+    >
+      <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
+        <ListChecks className="size-3.5" strokeWidth={1.75} aria-hidden />
+      </span>
+      {/* 读屏补齐动作名(H-09);术语与 inline 工具卡(tool/meta.ts「任务列表」)一致(H-10)。 */}
+      <span className="sr-only">{expanded ? "折叠任务列表" : "展开任务列表"}</span>
+      <span className="shrink-0 text-caption font-semibold tabular-nums text-muted">
+        任务列表 {doneCount}/{total}
+      </span>
+      {!expanded && activeTodo && (
+        <span className="min-w-0 flex-1 truncate text-body text-fg">
+          <span className="inline-flex items-center gap-1.5">
+            {activeTodo.status === "in_progress" ? (
+              <LoaderCircle className="size-3 shrink-0 animate-spin text-accent" />
+            ) : (
+              <Circle className="size-3 shrink-0 text-faint" />
+            )}
+            {activeTodo.status === "in_progress" && activeTodo.activeForm ? activeTodo.activeForm : activeTodo.content}
+          </span>
+        </span>
+      )}
+      {expanded && <span className="flex-1" />}
+      {expanded ? (
+        <ChevronDown className="size-4 shrink-0 text-faint" strokeWidth={1.75} aria-hidden />
+      ) : (
+        <ChevronUp className="size-4 shrink-0 text-faint" strokeWidth={1.75} aria-hidden />
+      )}
+    </button>
   );
 }

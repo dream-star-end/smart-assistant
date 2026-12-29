@@ -136,7 +136,7 @@ describe('ImageResizeMode', () => {
       const resolveSrc = vi.fn(async () => 'https://signed.test/y.png')
       render(<ImageResizeMode {...baseProps} resolveSrc={resolveSrc} canSubmit onSubmit={vi.fn()} />)
       fireEvent.error(screen.getByAltText('风景'))
-      fireEvent.click(screen.getByRole('button', { name: '继续' }))
+      fireEvent.click(screen.getByRole('button', { name: '重试' }))
       const img = await waitFor(() => {
         const el = screen.getByAltText('风景')
         expect(el).toHaveAttribute('src', 'https://signed.test/y.png')
@@ -152,7 +152,27 @@ describe('ImageResizeMode', () => {
     render(<ImageResizeMode {...baseProps} canSubmit onSubmit={vi.fn()} />)
     fireEvent.error(screen.getByAltText('风景'))
     expect(screen.getByText('图片加载失败')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '继续' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+  })
+
+  test('提交进行中点击左上角返回按钮被拦截，防止丢失进度', async () => {
+    let finishResolve!: (url: string | null) => void
+    const resolveSrc = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          finishResolve = resolve
+        }),
+    )
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500 }) as unknown as Response))
+    const onBack = vi.fn()
+    render(<ImageResizeMode {...baseProps} resolveSrc={resolveSrc} onBack={onBack} canSubmit onSubmit={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /1:1/ }))
+    const backBtn = screen.getByRole('button', { name: '返回预览' })
+    expect(backBtn).toBeDisabled()
+    fireEvent.click(backBtn)
+    expect(onBack).not.toHaveBeenCalled()
+    finishResolve('https://signed.test/a.png')
+    await waitFor(() => expect(backBtn).toBeEnabled())
   })
 
   test('解析失败:取图字节失败 → 错误提示', async () => {

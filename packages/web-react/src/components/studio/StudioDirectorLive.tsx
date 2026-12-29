@@ -194,7 +194,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
   return (
     <aside
       className="flex flex-col h-full min-h-0 bg-surface text-fg border-l border-border"
-      aria-label="AI 导演副驾驶"
+      aria-label="导演助手"
       data-testid="studio-director-live"
       onDragOver={e => {
         if (!e.dataTransfer.types.includes("Files")) return;
@@ -216,7 +216,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
       <header className="flex items-center gap-2 px-3 py-2.5 border-b border-border shrink-0 pt-[max(10px,env(safe-area-inset-top,0px))]">
         <AtelierIcon name="sparkles" size={20} className="text-accent shrink-0" />
         <div className="flex flex-col min-w-0 flex-1">
-          <strong className="text-body font-semibold leading-tight">导演 Copilot</strong>
+          <strong className="text-body font-semibold leading-tight">导演助手</strong>
           <button
             type="button"
             className="text-left text-caption text-muted bg-transparent border-0 p-0 cursor-pointer truncate hover:enabled:text-fg"

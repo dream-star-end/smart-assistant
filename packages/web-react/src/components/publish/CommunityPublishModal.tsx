@@ -1,5 +1,6 @@
 import { AlertTriangle, ChevronDown, Send } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import { api } from "../../lib/api";
 import { buildPluginAiPrompt } from "../../lib/chatCreateTemplates";
 import { type LocalAgentRecord, expertLocalApi } from "../../lib/expertLocalApi";
@@ -21,6 +22,7 @@ import {
   type SelectOption,
   Sheet,
   Spinner,
+  useConfirm,
   useToast,
 } from "../ui";
 import {
@@ -42,6 +44,7 @@ import {
   buildPresetFormState,
   createEmptyFormState,
   draftToFormPatch,
+  resolveAutoPublishSlug,
   validateAndBuildPublishPayload,
 } from "./publishFormState";
 import {
@@ -54,6 +57,30 @@ import {
 } from "./publishHelpers";
 
 export type { PublishAgentPreset, PublishConnectorPreset, PublishSkillPreset };
+
+function serializePublishDraft(f: PublishFormState): string {
+  return JSON.stringify({
+    name: f.name,
+    slug: f.slug,
+    version: f.version,
+    description: f.description,
+    tagsText: f.tagsText,
+    category: f.category,
+    useCasesText: f.useCasesText,
+    outcomeExamplesText: f.outcomeExamplesText,
+    humanMd: f.humanMd,
+    model: f.model,
+    toolsets: f.toolsets,
+    persona: f.persona,
+    displayName: f.displayName,
+    avatarEmoji: f.avatarEmoji,
+    greeting: f.greeting,
+    skillDepsText: f.skillDepsText,
+    skillBody: f.skillBody,
+    specText: f.specText,
+    securityDecisionText: f.securityDecisionText,
+  });
+}
 
 export interface CommunityPublishModalProps {
   open: boolean;
@@ -92,9 +119,14 @@ export function CommunityPublishModal({
   onPublished,
 }: CommunityPublishModalProps) {
   const toast = useToast();
+  const [confirm, confirmEl] = useConfirm();
   const kindMeta = PUBLISH_KIND_META[kind];
 
   const [form, setForm] = useState<PublishFormState>(createEmptyFormState);
+  const [baselineSnapshot, setBaselineSnapshot] = useState<string>(() =>
+    serializePublishDraft(createEmptyFormState()),
+  );
+  const userEditedRef = useRef(false);
   const [manualConnectorOpen, setManualConnectorOpen] = useState(
     () => Boolean(revisionOf || initialConnector),
   );
@@ -109,7 +141,18 @@ export function CommunityPublishModal({
   const [receipt, setReceipt] = useState<MarketplacePublishResult | null>(null);
 
   const patchForm = useCallback((patch: Partial<PublishFormState>) => {
+    userEditedRef.current = true;
     setForm((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const hydratePatchForm = useCallback((patch: Partial<PublishFormState>) => {
+    setForm((prev) => {
+      const next = { ...prev, ...patch };
+      if (!userEditedRef.current) {
+        setBaselineSnapshot(serializePublishDraft(next));
+      }
+      return next;
+    });
   }, []);
 
   const resetFeedback = useCallback(() => {
@@ -120,7 +163,10 @@ export function CommunityPublishModal({
   }, []);
 
   const resetAll = useCallback(() => {
-    setForm(createEmptyFormState());
+    const empty = createEmptyFormState();
+    userEditedRef.current = false;
+    setForm(empty);
+    setBaselineSnapshot(serializePublishDraft(empty));
     setReceipt(null);
     resetFeedback();
   }, [resetFeedback]);
@@ -136,23 +182,26 @@ export function CommunityPublishModal({
     let cancelled = false;
     setReceipt(null);
     resetFeedback();
+    userEditedRef.current = false;
     setManualConnectorOpen(Boolean(revisionOf || initialConnector));
 
     if (revisionOf) {
       const baseSlug = normalizePublishSlug(revisionOf.slug);
-      setForm({
+      const nextInitial: PublishFormState = {
         ...createEmptyFormState(),
         slug: baseSlug,
         slugManuallyEdited: true,
         name: revisionOf.name || baseSlug,
         version: suggestNextVersionForSlug(baseSlug, existingPublishes, revisionOf.version),
-      });
+      };
+      setForm(nextInitial);
+      setBaselineSnapshot(serializePublishDraft(nextInitial));
       if (typeof expertLocalApi?.getMyPublishDraft === "function") {
         setHydrating(true);
         expertLocalApi
           .getMyPublishDraft(auth, revisionOf.versionId)
           .then((draft) => {
-            if (!cancelled) patchForm(draftToFormPatch(draft, existingPublishes));
+            if (!cancelled) hydratePatchForm(draftToFormPatch(draft, existingPublishes));
           })
           .catch((err) => {
             if (!cancelled) {
@@ -170,15 +219,15 @@ export function CommunityPublishModal({
       };
     }
 
-    setForm(
-      buildPresetFormState({
-        kind,
-        initialAgent,
-        initialSkill,
-        initialConnector,
-        existingPublishes,
-      }),
-    );
+    const presetInitial = buildPresetFormState({
+      kind,
+      initialAgent,
+      initialSkill,
+      initialConnector,
+      existingPublishes,
+    });
+    setForm(presetInitial);
+    setBaselineSnapshot(serializePublishDraft(presetInitial));
 
     if (
       kind === "agent" &&
@@ -190,7 +239,7 @@ export function CommunityPublishModal({
       expertLocalApi
         .getAgentPersona(auth, initialAgent.sourceId)
         .then((doc) => {
-          if (!cancelled && doc.text) patchForm({ persona: doc.text });
+          if (!cancelled && doc.text) hydratePatchForm({ persona: doc.text });
         })
         .catch((err) => {
           if (!cancelled) {
@@ -213,7 +262,7 @@ export function CommunityPublishModal({
         .getSkill(auth, initialSkill.sourceSkillName)
         .then((detail) => {
           if (cancelled) return;
-          patchForm({
+          hydratePatchForm({
             ...(detail.body != null ? { skillBody: detail.body } : {}),
             ...(!initialSkill.description && detail.description
               ? { description: detail.description }
@@ -247,7 +296,7 @@ export function CommunityPublishModal({
     initialSkill,
     initialConnector,
     existingPublishes,
-    patchForm,
+    hydratePatchForm,
     resetFeedback,
   ]);
 
@@ -266,7 +315,12 @@ export function CommunityPublishModal({
           if (prev.model && list.some((m) => m.id === prev.model)) return prev;
           const firstReady = list.find((m) => !m.degraded) ?? list[0];
           const nextModel = prev.model || firstReady?.id || "";
-          return nextModel === prev.model ? prev : { ...prev, model: nextModel };
+          if (nextModel === prev.model) return prev;
+          const next = { ...prev, model: nextModel };
+          if (!userEditedRef.current) {
+            setBaselineSnapshot(serializePublishDraft(next));
+          }
+          return next;
         });
       })
       .catch(() => {
@@ -440,11 +494,40 @@ export function CommunityPublishModal({
   };
 
   const title = revisionOf ? kindMeta.revisionTitle : kindMeta.modalTitle;
+  const isDirty = useMemo(
+    () =>
+      open &&
+      !receipt &&
+      !submitting &&
+      !hydrating &&
+      serializePublishDraft(form) !== baselineSnapshot,
+    [open, receipt, submitting, hydrating, form, baselineSnapshot],
+  );
+
+  const guardClose = useUnsavedChangesGuard(isDirty, confirm, {
+    title: "放弃未保存的发布草稿？",
+    body: "当前表单尚有未提交的内容，关闭后将丢失本次填写的资料。",
+    confirmText: "放弃草稿",
+    cancelText: "继续编辑",
+  });
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        if (submitting) return;
+        void guardClose(() => onOpenChange(false));
+        return;
+      }
+      onOpenChange(true);
+    },
+    [guardClose, onOpenChange, submitting],
+  );
 
   return (
+    <>
     <Sheet
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleOpenChange}
       side="right"
       srTitle={title}
       closeButton
@@ -455,22 +538,11 @@ export function CommunityPublishModal({
         data-testid={`community-publish-modal-${kind}`}
         className="flex h-full min-h-0 flex-col"
       >
-        <header className="shrink-0 border-b border-border px-5 py-4 pr-12">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-title font-semibold text-fg">{title}</h2>
-            <Badge tone="neutral" size="sm">
-              {kindMeta.noun}
-            </Badge>
-            {revisionOf && (
-              <Badge tone="info" size="sm">
-                基于 v{revisionOf.version}
-              </Badge>
-            )}
-          </div>
-          <p className="mt-1 text-meta text-muted">
-            提交后将经过安全扫描与社区审核，审核通过即上架并对社区用户可见。
-          </p>
-        </header>
+        <PublishModalHeader
+          title={title}
+          kindNoun={kindMeta.noun}
+          revisionVersion={revisionOf?.version}
+        />
 
         {receipt ? (
           <PublishReceiptPanel
@@ -483,27 +555,11 @@ export function CommunityPublishModal({
         ) : (
           <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
             <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-              {hydrating && (
-                <div className="flex items-center gap-2 rounded-lg border border-border bg-hover/50 px-3 py-2 text-meta text-muted">
-                  <Spinner size={14} />
-                  <span>正在加载已有内容…</span>
-                </div>
-              )}
-              {hydrateError && (
-                <Alert tone="warning" density="compact">
-                  {hydrateError}
-                </Alert>
-              )}
-              {revisionOf?.reviewNote?.trim() && (
-                <Alert
-                  tone="warning"
-                  density="compact"
-                  title="上次审核反馈"
-                  icon={<AlertTriangle size={14} />}
-                >
-                  {revisionOf.reviewNote}
-                </Alert>
-              )}
+              <PublishModalBodyAlerts
+                hydrating={hydrating}
+                hydrateError={hydrateError}
+                reviewNote={revisionOf?.reviewNote}
+              />
 
               {kind === "connector" && (
                 <ConnectorPublishBanner
@@ -526,35 +582,16 @@ export function CommunityPublishModal({
                 />
               )}
 
-              {kind === "agent" && privateAgentOptions.length > 0 && !revisionOf && (
-                <Field
-                  label="从本地私用专家一键导入"
-                  hint="选择后会自动带入名称、简介、模型配置与人设正文。"
-                >
-                  <Select
-                    aria-label="从本地私用专家一键导入"
-                    value={form.selectedImportAgentId}
-                    placeholder="选择一位本地私用专家…"
-                    options={privateAgentOptions}
-                    onValueChange={(val) => void handleImportPrivateAgent(val)}
-                  />
-                </Field>
-              )}
-
-              {kind === "skill" && localSkillOptions.length > 0 && !revisionOf && (
-                <Field
-                  label="从本地自建技能一键导入"
-                  hint="仅列出当前工作区可写的自建技能，选中后自动读取 SKILL.md 正文。"
-                >
-                  <Select
-                    aria-label="从本地自建技能一键导入"
-                    value={form.selectedImportSkillName}
-                    placeholder="选择一个本地自建技能…"
-                    options={localSkillOptions}
-                    onValueChange={(val) => void handleImportLocalSkill(val)}
-                  />
-                </Field>
-              )}
+              <PublishImportSelectors
+                kind={kind}
+                isRevision={Boolean(revisionOf)}
+                selectedImportAgentId={form.selectedImportAgentId}
+                selectedImportSkillName={form.selectedImportSkillName}
+                privateAgentOptions={privateAgentOptions}
+                localSkillOptions={localSkillOptions}
+                onImportAgent={(val) => void handleImportPrivateAgent(val)}
+                onImportSkill={(val) => void handleImportLocalSkill(val)}
+              />
 
               {kind === "connector" ? (
                 <details
@@ -596,7 +633,7 @@ export function CommunityPublishModal({
                       onNameChange={(nextName) => {
                         const suggestedSlug = form.slugManuallyEdited
                           ? form.slug
-                          : normalizePublishSlug(nextName);
+                          : resolveAutoPublishSlug(kind, nextName);
                         patchForm({
                           name: nextName,
                           slug: suggestedSlug,
@@ -675,7 +712,7 @@ export function CommunityPublishModal({
                     onNameChange={(nextName) => {
                       const suggestedSlug = form.slugManuallyEdited
                         ? form.slug
-                        : normalizePublishSlug(nextName);
+                        : resolveAutoPublishSlug(kind, nextName);
                       patchForm({
                         name: nextName,
                         slug: suggestedSlug,
@@ -710,7 +747,8 @@ export function CommunityPublishModal({
                       skillDepsText={form.skillDepsText}
                       greeting={form.greeting}
                       onModelChange={(val) => patchForm({ model: val })}
-                      onToggleToolset={(id, checked) =>
+                      onToggleToolset={(id, checked) => {
+                        userEditedRef.current = true;
                         setForm((prev) => ({
                           ...prev,
                           toolsets: checked
@@ -718,8 +756,8 @@ export function CommunityPublishModal({
                               ? prev.toolsets
                               : [...prev.toolsets, id]
                             : prev.toolsets.filter((item) => item !== id),
-                        }))
-                      }
+                        }));
+                      }}
                       onPersonaChange={(val) => patchForm({ persona: val })}
                       onDisplayNameChange={(val) => patchForm({ displayName: val })}
                       onAvatarEmojiChange={(val) => patchForm({ avatarEmoji: val })}
@@ -748,53 +786,204 @@ export function CommunityPublishModal({
                 </>
               )}
 
-              {submitError && (
-                <Alert
-                  tone="danger"
-                  density="compact"
-                  title={translatedRiskFlags.length > 0 ? "发布未通过安全扫描" : "提交失败"}
-                  icon={<AlertTriangle size={14} />}
-                >
-                  <p>{submitError}</p>
-                  {fieldErrors.length > 0 && (
-                    <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-caption">
-                      {fieldErrors.map((item, idx) => (
-                        <li key={`${idx}-${item}`}>{item}</li>
-                      ))}
-                    </ul>
-                  )}
-                </Alert>
-              )}
+              <PublishSubmitErrorAlert
+                submitError={submitError}
+                hasRiskFlags={translatedRiskFlags.length > 0}
+                fieldErrors={fieldErrors}
+              />
 
               <PublishRiskFlagsPanel flags={translatedRiskFlags} />
             </div>
 
-            <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-surface px-5 py-3">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={submitting}
-                onClick={() => onOpenChange(false)}
-              >
-                {kind === "connector" && !manualConnectorOpen ? "关闭" : "取消"}
-              </Button>
-              {(kind !== "connector" || manualConnectorOpen) && (
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  loading={submitting}
-                  disabled={hydrating}
-                >
-                  <Send size={14} aria-hidden="true" />
-                  <span>提交社区审核</span>
-                </Button>
-              )}
-            </footer>
+            <PublishModalFooter
+              kind={kind}
+              manualConnectorOpen={manualConnectorOpen}
+              submitting={submitting}
+              hydrating={hydrating}
+              onClose={() => handleOpenChange(false)}
+            />
           </form>
         )}
       </div>
     </Sheet>
+    {confirmEl}
+    </>
+  );
+}
+
+function PublishModalHeader({
+  title,
+  kindNoun,
+  revisionVersion,
+}: {
+  title: string;
+  kindNoun: string;
+  revisionVersion?: string;
+}) {
+  return (
+    <header className="shrink-0 border-b border-border px-5 py-4 pr-12">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-title font-semibold text-fg">{title}</h2>
+        <Badge tone="neutral" size="sm">
+          {kindNoun}
+        </Badge>
+        {revisionVersion && (
+          <Badge tone="info" size="sm">
+            基于 v{revisionVersion}
+          </Badge>
+        )}
+      </div>
+      <p className="mt-1 text-meta text-muted">
+        提交后将经过安全扫描与社区审核，审核通过即上架并对社区用户可见。
+      </p>
+    </header>
+  );
+}
+
+function PublishImportSelectors({
+  kind,
+  isRevision,
+  selectedImportAgentId,
+  selectedImportSkillName,
+  privateAgentOptions,
+  localSkillOptions,
+  onImportAgent,
+  onImportSkill,
+}: {
+  kind: MarketplaceKind;
+  isRevision: boolean;
+  selectedImportAgentId: string;
+  selectedImportSkillName: string;
+  privateAgentOptions: SelectOption[];
+  localSkillOptions: SelectOption[];
+  onImportAgent: (val: string) => void;
+  onImportSkill: (val: string) => void;
+}) {
+  if (isRevision) return null;
+  if (kind === "agent" && privateAgentOptions.length > 0) {
+    return (
+      <Field
+        label="从本地私用专家一键导入"
+        hint="选择后会自动带入名称、简介、模型配置与人设正文。"
+      >
+        <Select
+          aria-label="从本地私用专家一键导入"
+          value={selectedImportAgentId}
+          placeholder="选择一位本地私用专家…"
+          options={privateAgentOptions}
+          onValueChange={onImportAgent}
+        />
+      </Field>
+    );
+  }
+  if (kind === "skill" && localSkillOptions.length > 0) {
+    return (
+      <Field
+        label="从本地自建技能一键导入"
+        hint="仅列出当前工作区可写的自建技能，选中后自动读取 SKILL.md 正文。"
+      >
+        <Select
+          aria-label="从本地自建技能一键导入"
+          value={selectedImportSkillName}
+          placeholder="选择一个本地自建技能…"
+          options={localSkillOptions}
+          onValueChange={onImportSkill}
+        />
+      </Field>
+    );
+  }
+  return null;
+}
+
+function PublishModalBodyAlerts({
+  hydrating,
+  hydrateError,
+  reviewNote,
+}: {
+  hydrating: boolean;
+  hydrateError: string | null;
+  reviewNote?: string | null;
+}) {
+  return (
+    <>
+      {hydrating && (
+        <div className="flex items-center gap-2 rounded-lg border border-border bg-hover/50 px-3 py-2 text-meta text-muted">
+          <Spinner size={14} />
+          <span>正在加载已有内容…</span>
+        </div>
+      )}
+      {hydrateError && (
+        <Alert tone="warning" density="compact">
+          {hydrateError}
+        </Alert>
+      )}
+      {reviewNote?.trim() && (
+        <Alert
+          tone="warning"
+          density="compact"
+          title="上次审核反馈"
+          icon={<AlertTriangle size={14} />}
+        >
+          {reviewNote}
+        </Alert>
+      )}
+    </>
+  );
+}
+
+function PublishSubmitErrorAlert({
+  submitError,
+  hasRiskFlags,
+  fieldErrors,
+}: {
+  submitError: string | null;
+  hasRiskFlags: boolean;
+  fieldErrors: readonly string[];
+}) {
+  if (!submitError) return null;
+  return (
+    <Alert
+      tone="danger"
+      density="compact"
+      title={hasRiskFlags ? "发布未通过安全扫描" : "提交失败"}
+      icon={<AlertTriangle size={14} />}
+    >
+      <p>{submitError}</p>
+      {fieldErrors.length > 0 && (
+        <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-caption">
+          {fieldErrors.map((item, idx) => (
+            <li key={`${idx}-${item}`}>{item}</li>
+          ))}
+        </ul>
+      )}
+    </Alert>
+  );
+}
+
+function PublishModalFooter({
+  kind,
+  manualConnectorOpen,
+  submitting,
+  hydrating,
+  onClose,
+}: {
+  kind: MarketplaceKind;
+  manualConnectorOpen: boolean;
+  submitting: boolean;
+  hydrating: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-surface px-5 py-3">
+      <Button type="button" variant="ghost" size="sm" disabled={submitting} onClick={onClose}>
+        {kind === "connector" && !manualConnectorOpen ? "关闭" : "取消"}
+      </Button>
+      {(kind !== "connector" || manualConnectorOpen) && (
+        <Button type="submit" variant="primary" size="sm" loading={submitting} disabled={hydrating}>
+          <Send size={14} aria-hidden="true" />
+          <span>提交社区审核</span>
+        </Button>
+      )}
+    </footer>
   );
 }

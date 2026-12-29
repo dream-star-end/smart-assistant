@@ -10,11 +10,11 @@ type Props = {
   title: string; mode: "canvas" | "three" | "cinema"; script: string; inputs: number[]; duration: number;
 };
 const messages: Record<Reason, string> = {
-  unsupported: "无法加载隔离引擎，请检查浏览器支持与页面版本。",
-  busy: "已有两个实验在运行。请先停止一个。",
-  invalid: "实验计算未通过检查或超出预算，请检查函数和返回的绘图指令。",
-  timeout: "计算时间过长，实验已停止。",
-  idle: "已暂停并释放资源。可从当前位置重新启动。",
+  unsupported: "当前浏览器暂不支持运行该互动实验，请升级浏览器或刷新页面后重试。",
+  busy: "已有两个互动实验正在运行，请先停止其中一个再启动。",
+  invalid: "该互动实验暂时无法运行，可尝试让助手重新生成。",
+  timeout: "实验计算耗时较长，已自动停止。",
+  idle: "已暂停以节省设备资源，可从当前位置继续。",
 };
 const button = "min-h-11 cursor-pointer rounded-lg border border-border bg-surface px-3 text-meta font-medium text-accent-strong hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring";
 

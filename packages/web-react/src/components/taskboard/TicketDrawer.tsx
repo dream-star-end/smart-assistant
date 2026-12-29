@@ -1,7 +1,9 @@
 import { drawerStatusTone, DrawerBar, TicketFourStepBar, TicketMarkdown } from './TicketDrawerParts'
 import { Bot, ChevronDown, ExternalLink, Pencil, Play, RotateCcw, Send, Square, UserCheck, Wrench } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard'
 import { AuthEpochStaleError } from '../../lib/api'
+import { useDeveloperMode } from '../../lib/developerMode'
 import {
   type BoardAgent,
   type PipelineStage,
@@ -22,7 +24,7 @@ import {
   taskboardErrorMessage,
 } from '../../lib/taskboard'
 import type { AuthSession } from '../../lib/types'
-import { Badge, Button, Field, Input, ListSkeleton, Select, Sheet, useToast } from "../ui";
+import { Badge, Button, Field, Input, ListSkeleton, Select, Sheet, Tooltip, useConfirm, useToast } from "../ui";
 import { LOCAL_COMMENT_ID_PREFIX, TicketTimeline } from './TicketTimeline'
 import { type FourColumnId, humanizePriority, humanizeTicketStatus, isHighPriority } from './fourColumnModel'
 import { blockedReasonText } from './runNotices'
@@ -66,6 +68,272 @@ function mergeExecution(items: TimelineItem[], execution: TicketRun | null): Tim
   return sortTimelineAsc(merged)
 }
 
+function isRunLiveStatus(status: TicketRun['status']): boolean {
+  return status === 'running' || status === 'queued'
+}
+
+function isKnownTerminalRun(
+  previous: TicketRun | null,
+  timeline: readonly TimelineItem[],
+  next: TicketRun,
+): boolean {
+  if (previous && previous.id === next.id && !isRunLiveStatus(previous.status)) return true
+  return timeline.some(
+    (item) => item.kind === 'run' && item.run.id === next.id && !isRunLiveStatus(item.run.status),
+  )
+}
+
+async function loadTimelineWithFallback(
+  auth: AuthSession,
+  requested: string,
+  runs: TicketRun[],
+  readTimeline: (id: string) => Promise<TimelineItem[]>,
+): Promise<TimelineItem[] | null> {
+  try {
+    return await readTimeline(requested)
+  } catch (e) {
+    if (e instanceof AuthEpochStaleError) return null
+    const [comments, activities] = await Promise.all([
+      taskboardApi.listComments(auth, requested).catch(() => [] as TicketComment[]),
+      taskboardApi.listActivity(auth, requested).catch(() => []),
+    ])
+    return mergeTimelineSources({ activities, runs, comments })
+  }
+}
+
+function findNewestTimelineRun(items: readonly TimelineItem[]): TicketRun | undefined {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const it = items[i]
+    if (it.kind === 'run') return it.run
+  }
+  return undefined
+}
+
+function TicketDrawerEditForm({
+  current, draftTitle, setDraftTitle, draftBody, setDraftBody, draftPriority, setDraftPriority,
+  draftAssignee, setDraftAssignee, assigneeOptions, developerMode, editVersion, saving,
+  onSave, onCancel,
+}: {
+  current: Ticket; draftTitle: string; setDraftTitle: (v: string) => void;
+  draftBody: string; setDraftBody: (v: string) => void;
+  draftPriority: TicketPriority; setDraftPriority: (v: TicketPriority) => void;
+  draftAssignee: string; setDraftAssignee: (v: string) => void;
+  assigneeOptions: Array<{ value: string; label: string }>; developerMode: boolean;
+  editVersion: number | null; saving: boolean; onSave: () => void; onCancel: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3" data-testid="ticket-drawer-edit-form">
+      <Field label="任务名称" required>
+        <Input aria-label="任务名称" value={draftTitle} onChange={(e) => setDraftTitle(e.target.value)} />
+      </Field>
+      <Field label="补充说明" hint="支持 Markdown：背景、验收标准、注意事项">
+        <textarea
+          aria-label="任务说明"
+          placeholder="补充具体要求、验收标准或参考资料"
+          className="oc-field-control min-h-28 w-full rounded-lg border border-border-control/30 px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm"
+          value={draftBody}
+          onChange={(e) => setDraftBody(e.target.value)}
+        />
+      </Field>
+      <div className="grid grid-cols-2 gap-2.5">
+        <Field label="优先级">
+          <Select
+            aria-label="优先级"
+            inputSize="sm"
+            value={draftPriority}
+            onValueChange={(v) => setDraftPriority(v as TicketPriority)}
+            options={TICKET_PRIORITIES.map((p) => ({
+              value: p,
+              label: developerMode ? `${humanizePriority(p)} (${p})` : humanizePriority(p),
+            }))}
+          />
+        </Field>
+        <Field label="执行助手">
+          <Select aria-label="执行者" inputSize="sm" value={draftAssignee} onValueChange={setDraftAssignee} options={assigneeOptions} />
+        </Field>
+      </div>
+      {editVersion !== null && editVersion !== current.version && (
+        <output className="oc-callout oc-callout-warning block rounded-lg px-3 py-2 text-caption text-warning">
+          任务已被更新，当前草稿已保留。保存时会检查冲突；可放弃修改后重新编辑最新内容。
+        </output>
+      )}
+      <div className="flex flex-wrap gap-1.5 pt-1">
+        <Button type="button" size="sm" variant="primary" loading={saving} data-testid="ticket-drawer-save" onClick={onSave}>
+          保存
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+          放弃修改
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function TicketNeedsSetupNotice({
+  currentStage,
+  executionSetupReason,
+  onConfigureStage,
+}: {
+  currentStage: PipelineStage | null
+  executionSetupReason: 'stage_agent_unavailable' | 'stage_model_unavailable' | null
+  onConfigureStage?: () => void
+}) {
+  const message = !currentStage?.agentId
+    ? `当前阶段「${currentStage?.name ?? 'AI 执行'}」尚未配置执行助手，无法自动运行。${
+        onConfigureStage
+          ? '请点击下方按钮前往选择已安装的可用助手。'
+          : '请前往任务看板右上角「··· → 高级设置 → 执行阶段」为该阶段选择可用助手。'
+      }`
+    : executionSetupReason === 'stage_model_unavailable'
+      ? `当前阶段「${currentStage.name}」指定的模型${currentStage.model ? `「${currentStage.model}」` : ''}当前不可用，无法运行。${
+          onConfigureStage
+            ? '请点击下方按钮前往更换可用模型或改为跟随助手默认。'
+            : '请前往任务看板右上角「··· → 高级设置 → 执行阶段」更换可用模型。'
+        }`
+      : `当前阶段「${currentStage.name}」绑定的执行助手「${currentStage.agentId}」不可用或未安装，无法运行。${
+          onConfigureStage
+            ? '请点击下方按钮前往重新选择已安装的可用助手。'
+            : '请前往任务看板右上角「··· → 高级设置 → 执行阶段」重新选择可用助手。'
+        }`
+  return (
+    <div
+      data-testid="ticket-needs-setup-notice"
+      className="oc-callout oc-callout-warning flex flex-col gap-2 rounded-xl px-3.5 py-3 text-body"
+    >
+      <div className="flex items-start gap-2">
+        <Wrench size={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-warning" aria-hidden />
+        <p className="min-w-0 flex-1 text-fg">{message}</p>
+      </div>
+      {onConfigureStage && (
+        <div>
+          <Button
+            type="button"
+            className="min-h-11"
+            variant="secondary"
+            data-testid="ticket-configure-execution"
+            onClick={onConfigureStage}
+          >
+            配置执行助手
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TicketDrawerSummary({ current }: { current: Ticket }) {
+  const assignee = assigneeLabel(current.assignee)
+  return (
+    <div className="flex flex-col gap-2.5">
+      <h2 className="text-title font-semibold leading-snug tracking-tight text-fg">
+        {current.title}
+      </h2>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge tone={drawerStatusTone(current.status)} size="sm">
+          {humanizeTicketStatus(current.status)}
+        </Badge>
+        {isHighPriority(current.priority) && (
+          <Badge tone={TICKET_PRIORITY_TONE[current.priority]} size="sm">
+            {humanizePriority(current.priority)}
+          </Badge>
+        )}
+      </div>
+      {(assignee || current.approvedBy) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-caption text-muted">
+          {assignee && (
+            <span className="inline-flex items-center gap-1.5">
+              <Bot size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+              <span>{assignee}</span>
+            </span>
+          )}
+          {current.approvedBy && (
+            <span className="inline-flex items-center gap-1.5">
+              <UserCheck size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+              <span>确认人 {assigneeLabel(current.approvedBy) ?? current.approvedBy}</span>
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TicketHistoryControls({
+  historyStatus,
+  onLoadEarlier,
+}: {
+  historyStatus: ReturnType<typeof useTimelineHistory>[1]
+  onLoadEarlier: () => void
+}) {
+  if (!historyStatus.initialized) return null
+  if (!historyStatus.hasMore && historyStatus.supported && !historyStatus.error) return null
+  const label = historyStatus.hasGap
+    ? '有活动尚未载入'
+    : historyStatus.supported
+      ? '显示最近记录，可继续查看更早历史'
+      : '历史可能尚未完整载入'
+  return (
+    <div
+      className="oc-surface-recessed flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-caption text-muted"
+      data-testid="timeline-history-controls"
+    >
+      <span>{label}</span>
+      {historyStatus.hasMore && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="min-h-11"
+          data-testid="timeline-load-earlier"
+          loading={historyStatus.loading}
+          onClick={onLoadEarlier}
+        >
+          {historyStatus.hasGap ? '加载缺失记录' : '加载更早记录'}
+        </Button>
+      )}
+      {historyStatus.error && <output>{historyStatus.error}</output>}
+    </div>
+  )
+}
+
+function TicketCommentComposer({
+  status, comment, commenting, onChange, onSubmit,
+}: {
+  status: Ticket['status']; comment: string; commenting: boolean;
+  onChange: (value: string) => void; onSubmit: () => void;
+}) {
+  return (
+    <div className="oc-composer-dock flex flex-col gap-2 rounded-xl p-2.5" data-testid="ticket-drawer-composer">
+      <textarea
+        aria-label="评论"
+        data-testid="ticket-drawer-comment"
+        className="min-h-20 w-full resize-y bg-transparent px-1.5 py-1 text-base leading-relaxed text-fg outline-none placeholder:text-faint md:text-sm"
+        placeholder={
+          status === 'waiting_human'
+            ? '写一条拍板意见…（⌘/Ctrl + Enter 发送）'
+            : '补充说明、进展或备注…（⌘/Ctrl + Enter 发送）'
+        }
+        value={comment}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return
+          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+            e.preventDefault()
+            if (!commenting) onSubmit()
+          }
+        }}
+      />
+      <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+        <span className="text-caption text-faint">支持 Markdown · ⌘/Ctrl + Enter 发送</span>
+        <Button type="button" size="sm" variant="primary" loading={commenting} data-testid="ticket-drawer-comment-submit" onClick={onSubmit}>
+          <Send size={13} />
+          发表评论
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 export function TicketDrawer({
   auth,
   ticket,
@@ -81,6 +349,7 @@ export function TicketDrawer({
   onReconcile,
   onTicketUpdated,
   onDetailLoaded,
+  onExecutionObserved,
   onOpenSession,
   onConfigureStage,
   onMoveColumn,
@@ -103,11 +372,15 @@ export function TicketDrawer({
    * 父级靠它才能算出状态操作按钮(审计 T-30);`onTicketUpdated` 是写路径,不能拿来做这件事。
    */
   onDetailLoaded?: (ticket: Ticket) => void
+  onExecutionObserved?: (ticketId: string, run: TicketRun | null) => void
   onOpenSession?: (sessionId: string) => void
   onConfigureStage?: () => void
   onMoveColumn?: (ticket: Ticket, target: FourColumnId) => void
 }) {
   const toast = useToast()
+  const [developerMode] = useDeveloperMode()
+  const [confirm, confirmEl] = useConfirm()
+  const commentDraftsRef = useRef<Map<string, string>>(new Map())
   const [descriptionOpen, setDescriptionOpen] = useState(desktop)
   const [detail, setDetail] = useState<Ticket | null>(null)
   const [stageName, setStageName] = useState<string | null>(null)
@@ -151,6 +424,34 @@ export function TicketDrawer({
   const scrollContainer = useRef<HTMLDivElement>(null)
   const paintedOwnerRef = useRef<string | null>(null)
   const paintedOwner = open ? ownerLookup : null
+  const draftLookupKeys = useCallback((id?: string | null, lookupKey?: string | null) => {
+    const keys: string[] = []
+    if (id) keys.push(id)
+    if (lookupKey && lookupKey !== id) keys.push(lookupKey)
+    return keys
+  }, [])
+  const readSavedDraft = useCallback(
+    (id?: string | null, lookupKey?: string | null): string => {
+      for (const k of draftLookupKeys(id, lookupKey)) {
+        const hit = commentDraftsRef.current.get(k)
+        if (hit) return hit
+      }
+      return ''
+    },
+    [draftLookupKeys],
+  )
+  const writeSavedDraft = useCallback(
+    (value: string, id?: string | null, lookupKey?: string | null) => {
+      const keys = draftLookupKeys(id, lookupKey)
+      if (keys.length === 0) return
+      if (!value.trim()) {
+        for (const k of keys) commentDraftsRef.current.delete(k)
+      } else {
+        for (const k of keys) commentDraftsRef.current.set(k, value)
+      }
+    },
+    [draftLookupKeys],
+  )
   if (paintedOwnerRef.current !== paintedOwner) {
     setDescriptionOpen(desktop)
     if (resultError) setResultError(false)
@@ -158,7 +459,8 @@ export function TicketDrawer({
     if (timeline.length) setTimeline([])
     if (stageName) setStageName(null)
     if (detailStage) setDetailStage(null)
-    if (comment) setComment('')
+    const restoredDraft = paintedOwner ? readSavedDraft(ticket?.id, paintedOwner) : ''
+    if (comment !== restoredDraft) setComment(restoredDraft)
     if (saving) setSaving(false)
     if (commenting) setCommenting(false)
     if (patrolling) setPatrolling(false)
@@ -188,31 +490,21 @@ export function TicketDrawer({
     (execution.status === 'running' || execution.status === 'queued' || execution.settling === true)
       ? execution
       : null
+  const onExecutionObservedRef = useRef(onExecutionObserved)
+  onExecutionObservedRef.current = onExecutionObserved
+
   const applyExecution = useCallback((next: TicketRun | null | undefined) => {
     if (next === undefined) return false
+    if (next?.ticketId) {
+      onExecutionObservedRef.current?.(next.ticketId, next)
+    }
     const previous = executionRef.current
-    const previousTerminal =
-      previous &&
-      next &&
-      previous.id === next.id &&
-      previous.status !== 'running' &&
-      previous.status !== 'queued'
-    const knownTerminal =
-      previousTerminal ||
-      (next &&
-        timelineRef.current.some(
-          (item) =>
-            item.kind === 'run' &&
-            item.run.id === next.id &&
-            item.run.status !== 'running' &&
-            item.run.status !== 'queued',
-        ))
-    if (next && knownTerminal && (next.status === 'running' || next.status === 'queued'))
+    if (next && isRunLiveStatus(next.status) && isKnownTerminalRun(previous, timelineRef.current, next)) {
       return false
+    }
     executionRef.current = next
     setExecution(next)
-    if (!next || (next.status !== 'running' && next.status !== 'queued' && !next.settling))
-      setStopState(null)
+    if (!next || (!isRunLiveStatus(next.status) && !next.settling)) setStopState(null)
     else if (next.stopRequested) setStopState('stopping')
     else if (previous?.id !== next.id) setStopState(null)
     setTimeline((items) => mergeExecution(items, next))
@@ -282,13 +574,45 @@ export function TicketDrawer({
   useEffect(() => {
     if (!open) {
       setEditing(false)
-      setComment('')
       return
     }
     const src = latestTicketRef.current
     if (startEditing && src && src.id === ticket?.id) beginEdit(src)
     else setEditing(false)
   }, [beginEdit, open, startEditing, ticket?.id])
+
+  const editDirty =
+    editing &&
+    current != null &&
+    (draftTitle !== current.title ||
+      draftBody !== current.body ||
+      draftPriority !== current.priority ||
+      draftAssignee !== (current.assignee ?? ''))
+  const commentDirty = comment.trim().length > 0
+  const drawerDirty = open && (editDirty || commentDirty)
+
+  const guardClose = useUnsavedChangesGuard(drawerDirty, confirm, {
+    title: editDirty ? '放弃未保存的编辑？' : '当前有未发送的评论草稿',
+    body: editDirty && commentDirty
+      ? '任务编辑修改尚未保存，关闭后编辑内容将丢失；评论草稿会为你自动暂存。'
+      : editDirty
+        ? '当前任务修改尚未保存，关闭后将丢失本次编辑。'
+        : '关闭后评论草稿会为你暂存，下次打开该任务时自动恢复。确定先关闭吗？',
+    confirmText: editDirty ? '放弃并关闭' : '暂存并关闭',
+    cancelText: '继续编辑',
+  })
+
+  const requestClose = useCallback(() => {
+    void guardClose(() => {
+      setEditing(false)
+      onClose()
+    })
+  }, [guardClose, onClose])
+
+  const handleCommentChange = (nextValue: string) => {
+    setComment(nextValue)
+    writeSavedDraft(nextValue, current?.id ?? ticket?.id, ownerLookup)
+  }
 
   const onDetailLoadedRef = useRef(onDetailLoaded)
   onDetailLoadedRef.current = onDetailLoaded
@@ -317,24 +641,14 @@ export function TicketDrawer({
         setDetailStage(fresh.stage ?? null)
         onDetailLoadedRef.current?.(fresh.ticket)
         applyExecution(fresh.execution !== undefined ? fresh.execution : (runs.items[0] ?? null))
-        let items: TimelineItem[]
-        try {
-          items = await reads.timeline(requested)
-        } catch (e) {
-          if (e instanceof AuthEpochStaleError) return
-          const [comments, activities] = await Promise.all([
-            taskboardApi.listComments(auth, requested).catch(() => [] as TicketComment[]),
-            taskboardApi.listActivity(auth, requested).catch(() => []),
-          ])
-          items = mergeTimelineSources({
-            activities,
-            runs: runs.items,
-            comments,
-          })
-        }
+        const items = await loadTimelineWithFallback(auth, requested, runs.items, reads.timeline)
+        if (!items) return
         if (cancelled || ownerGen.current !== gen || ownerLookupRef.current !== requested) return
         if (currentRef.current?.version !== fresh.ticket.version || commentingRef.current) return
-        setTimeline(mergeExecution(history.acceptLatest(items), executionRef.current))
+        const mergedItems = mergeExecution(history.acceptLatest(items), executionRef.current)
+        setTimeline(mergedItems)
+        const newestRun = findNewestTimelineRun(mergedItems)
+        if (newestRun) onExecutionObservedRef.current?.(fresh.ticket.id, newestRun)
       } catch (e) {
         if (e instanceof AuthEpochStaleError || cancelled || ownerGen.current !== gen) return
         toast(taskboardErrorMessage(e, "加载任务详情失败"), "error")
@@ -532,6 +846,7 @@ export function TicketDrawer({
       createdAt: Date.now(),
     }
     setComment('')
+    writeSavedDraft('', current.id, ownerLookup)
     setCommenting(true)
     setTimeline((cur) => [
       ...cur,
@@ -558,6 +873,7 @@ export function TicketDrawer({
         cur.filter((item) => !(item.kind === 'comment' && item.comment.id === optimistic.id)),
       )
       setComment(body)
+      writeSavedDraft(body, current.id, ownerLookup)
       toast(taskboardErrorMessage(e, '发表评论失败'), 'error')
     } finally {
       if (ownerGen.current === gen) setCommenting(false)
@@ -756,10 +1072,11 @@ export function TicketDrawer({
   }
 
   return (
+    <>
     <Sheet
       open={open}
       onOpenChange={(next) => {
-        if (!next) onClose()
+        if (!next) requestClose()
       }}
       side={desktop ? 'right' : 'bottom'}
       srTitle={current ? current.identifier : '任务详情'}
@@ -772,7 +1089,7 @@ export function TicketDrawer({
       <DrawerBar
         label={current?.identifier ?? ticketRef ?? '任务详情'}
         ticketType={current?.type}
-        onClose={onClose}
+        onClose={requestClose}
       />
       {current ? (
         <div
@@ -784,102 +1101,25 @@ export function TicketDrawer({
 
           <div className="border-b border-border/60 pb-3.5">
             {editing ? (
-              <div
-                className="flex flex-col gap-3"
-                data-testid="ticket-drawer-edit-form"
-              >
-                <Field label="任务名称" required>
-                  <Input
-                    aria-label="任务名称"
-                    value={draftTitle}
-                    onChange={(e) => setDraftTitle(e.target.value)}
-                  />
-                </Field>
-                <Field label="补充说明" hint="支持 Markdown：背景、验收标准、注意事项">
-                  <textarea
-                    aria-label="任务说明"
-                    placeholder="补充具体要求、验收标准或参考资料"
-                    className="oc-field-control min-h-28 w-full rounded-lg border border-border-control/30 px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm"
-                    value={draftBody}
-                    onChange={(e) => setDraftBody(e.target.value)}
-                  />
-                </Field>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <Field label="优先级">
-                    <Select
-                      aria-label="优先级"
-                      inputSize="sm"
-                      value={draftPriority}
-                      onValueChange={(v) => setDraftPriority(v as TicketPriority)}
-                      options={TICKET_PRIORITIES.map((p) => ({
-                        value: p,
-                        label: `${humanizePriority(p)} (${p})`,
-                      }))}
-                    />
-                  </Field>
-                  <Field label="执行助手">
-                    <Select
-                      aria-label="执行者"
-                      inputSize="sm"
-                      value={draftAssignee}
-                      onValueChange={setDraftAssignee}
-                      options={assigneeOptions}
-                    />
-                  </Field>
-                </div>
-                {editVersion !== null && editVersion !== current.version && (
-                  <output className="oc-callout oc-callout-warning block rounded-lg px-3 py-2 text-caption text-warning">
-                    任务已被更新，当前草稿已保留。保存时会检查冲突；可放弃修改后重新编辑最新内容。
-                  </output>
-                )}
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    loading={saving}
-                    data-testid="ticket-drawer-save"
-                    onClick={() => void saveEdit()}
-                  >
-                    保存
-                  </Button>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>
-                    放弃修改
-                  </Button>
-                </div>
-              </div>
+              <TicketDrawerEditForm
+                current={current}
+                draftTitle={draftTitle}
+                setDraftTitle={setDraftTitle}
+                draftBody={draftBody}
+                setDraftBody={setDraftBody}
+                draftPriority={draftPriority}
+                setDraftPriority={setDraftPriority}
+                draftAssignee={draftAssignee}
+                setDraftAssignee={setDraftAssignee}
+                assigneeOptions={assigneeOptions}
+                developerMode={developerMode}
+                editVersion={editVersion}
+                saving={saving}
+                onSave={() => void saveEdit()}
+                onCancel={() => setEditing(false)}
+              />
             ) : (
-              <div className="flex flex-col gap-2.5">
-                <h2 className="text-title font-semibold leading-snug tracking-tight text-fg">
-                  {current.title}
-                </h2>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge tone={drawerStatusTone(current.status)} size="sm">
-                    {humanizeTicketStatus(current.status)}
-                  </Badge>
-                  {isHighPriority(current.priority) && (
-                    <Badge tone={TICKET_PRIORITY_TONE[current.priority]} size="sm">
-                      {humanizePriority(current.priority)}
-                    </Badge>
-                  )}
-                </div>
-                {(assigneeLabel(current.assignee) || current.approvedBy) && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-caption text-muted">
-                    {assigneeLabel(current.assignee) && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <Bot size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-                        <span>{assigneeLabel(current.assignee)}</span>
-                      </span>
-                    )}
-                    {current.approvedBy && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <UserCheck size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-                        <span>确认人 {assigneeLabel(current.approvedBy) ?? current.approvedBy}</span>
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
+              <TicketDrawerSummary current={current} />
             )}
           </div>
 
@@ -917,46 +1157,13 @@ export function TicketDrawer({
           )}
 
           {needsSetup && (
-            <div
-              data-testid="ticket-needs-setup-notice"
-              className="oc-callout oc-callout-warning flex flex-col gap-2 rounded-xl px-3.5 py-3 text-body"
-            >
-              <div className="flex items-start gap-2">
-                <Wrench size={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-warning" aria-hidden />
-                <p className="min-w-0 flex-1 text-fg">
-                  {!currentStage?.agentId
-                    ? `当前阶段「${currentStage?.name ?? "AI 执行"}」尚未配置执行助手，无法自动运行。${
-                        onConfigureStage
-                          ? "请点击下方按钮前往选择已安装的可用助手。"
-                          : "请前往任务看板右上角「··· → 高级设置 → 执行阶段」为该阶段选择可用助手。"
-                      }`
-                    : executionSetupReason === "stage_model_unavailable"
-                      ? `当前阶段「${currentStage.name}」指定的模型${currentStage.model ? `「${currentStage.model}」` : ""}当前不可用，无法运行。${
-                          onConfigureStage
-                            ? "请点击下方按钮前往更换可用模型或改为跟随助手默认。"
-                            : "请前往任务看板右上角「··· → 高级设置 → 执行阶段」更换可用模型。"
-                        }`
-                      : `当前阶段「${currentStage.name}」绑定的执行助手「${currentStage.agentId}」不可用或未安装，无法运行。${
-                          onConfigureStage
-                            ? "请点击下方按钮前往重新选择已安装的可用助手。"
-                            : "请前往任务看板右上角「··· → 高级设置 → 执行阶段」重新选择可用助手。"
-                        }`}
-                </p>
-              </div>
-              {onConfigureStage && (
-                <div>
-                  <Button
-                    type="button"
-                    className="min-h-11"
-                    variant="secondary"
-                    data-testid="ticket-configure-execution"
-                    onClick={onConfigureStage}
-                  >
-                    配置执行助手
-                  </Button>
-                </div>
-              )}
-            </div>
+            <TicketNeedsSetupNotice
+              currentStage={currentStage}
+              executionSetupReason={executionSetupReason}
+              onConfigureStage={
+                onConfigureStage ? () => void guardClose(() => onConfigureStage()) : undefined
+              }
+            />
           )}
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1021,52 +1228,43 @@ export function TicketDrawer({
               </Button>
             )}
             {current.originSessionKey && onOpenSession && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="ticket-drawer-origin-session"
-                disabled={!originUsable}
-                title={
-                  originUsable ? undefined : '来源会话不在当前列表中，可能已删除或不是网页对话'
-                }
-                onClick={openOrigin}
-              >
-                <ExternalLink size={13} />
-                回到来源会话
-              </Button>
+              originUsable ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="ticket-drawer-origin-session"
+                  onClick={openOrigin}
+                >
+                  <ExternalLink size={13} />
+                  回到来源会话
+                </Button>
+              ) : (
+                <Tooltip content="来源会话不在当前列表中，可能已删除或不是网页对话" side="bottom">
+                  <span className="inline-flex">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      data-testid="ticket-drawer-origin-session"
+                      disabled
+                      aria-label="回到来源会话（来源会话不在当前列表中，可能已删除或不是网页对话）"
+                      title="来源会话不在当前列表中，可能已删除或不是网页对话"
+                      onClick={openOrigin}
+                    >
+                      <ExternalLink size={13} />
+                      回到来源会话
+                    </Button>
+                  </span>
+                </Tooltip>
+              )
             )}
           </div>
 
-          {historyStatus.initialized &&
-            (historyStatus.hasMore || !historyStatus.supported || historyStatus.error) && (
-              <div
-                className="oc-surface-recessed flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-caption text-muted"
-                data-testid="timeline-history-controls"
-              >
-                <span>
-                  {historyStatus.hasGap
-                    ? '有活动尚未载入'
-                    : historyStatus.supported
-                      ? '显示最近记录，可继续查看更早历史'
-                      : '历史可能尚未完整载入'}
-                </span>
-                {historyStatus.hasMore && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    className="min-h-11"
-                    data-testid="timeline-load-earlier"
-                    loading={historyStatus.loading}
-                    onClick={() => void loadEarlier()}
-                  >
-                    {historyStatus.hasGap ? '加载缺失记录' : '加载更早记录'}
-                  </Button>
-                )}
-                {historyStatus.error && <output>{historyStatus.error}</output>}
-              </div>
-            )}
+          <TicketHistoryControls
+            historyStatus={historyStatus}
+            onLoadEarlier={() => void loadEarlier()}
+          />
           {resultError && (
             <Button
               type="button"
@@ -1086,44 +1284,13 @@ export function TicketDrawer({
             stageName={stageName}
             stageById={stageById}
             composer={
-              <div
-                className="oc-composer-dock flex flex-col gap-2 rounded-xl p-2.5"
-                data-testid="ticket-drawer-composer"
-              >
-                <textarea
-                  aria-label="评论"
-                  data-testid="ticket-drawer-comment"
-                  className="min-h-20 w-full resize-y bg-transparent px-1.5 py-1 text-base leading-relaxed text-fg outline-none placeholder:text-faint md:text-sm"
-                  placeholder={
-                    current.status === "waiting_human"
-                      ? "写一条拍板意见…（⌘/Ctrl + Enter 发送）"
-                      : "补充说明、进展或备注…（⌘/Ctrl + Enter 发送）"
-                  }
-                  value={comment}
-                  onChange={(e) => setComment(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                      e.preventDefault()
-                      if (!commenting) void submitComment()
-                    }
-                  }}
-                />
-                <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-                  <span className="text-caption text-faint">支持 Markdown · ⌘/Ctrl + Enter 发送</span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    loading={commenting}
-                    data-testid="ticket-drawer-comment-submit"
-                    onClick={() => void submitComment()}
-                  >
-                    <Send size={13} />
-                    发表评论
-                  </Button>
-                </div>
-              </div>
+              <TicketCommentComposer
+                status={current.status}
+                comment={comment}
+                commenting={commenting}
+                onChange={handleCommentChange}
+                onSubmit={() => void submitComment()}
+              />
             }
           />
         </div>
@@ -1133,5 +1300,7 @@ export function TicketDrawer({
         </div>
       )}
     </Sheet>
+    {confirmEl}
+    </>
   )
 }

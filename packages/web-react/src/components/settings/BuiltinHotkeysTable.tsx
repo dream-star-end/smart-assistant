@@ -7,7 +7,34 @@ import {
   eventToHotkeyCombo, formatHotkeyDisplay, normalizeHotkeyCombo,
 } from '../../lib/hotkeys'
 import { cn } from '../../lib/utils'
-import { Alert, Button } from '../ui'
+import { Alert, Button, useConfirm, useToast } from '../ui'
+
+const RESERVED_SYSTEM_HOTKEYS: Readonly<Record<string, string>> = {
+  'mod+c': '复制',
+  'mod+v': '粘贴',
+  'mod+x': '剪切',
+  'mod+a': '全选',
+  'mod+z': '撤销',
+  'mod+w': '关闭标签页',
+  'mod+r': '刷新页面',
+  'mod+q': '退出应用',
+  'mod+t': '新建标签页',
+  'mod+n': '新建窗口',
+  'mod+enter': '发送消息',
+}
+
+const BARE_MODIFIER_KEYS = new Set([
+  'control',
+  'meta',
+  'shift',
+  'alt',
+  'altgraph',
+  'os',
+  'super',
+  'dead',
+  'process',
+  'unidentified',
+])
 
 export function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false
@@ -58,6 +85,8 @@ export function BuiltinHotkeysTable({
 } = {}) {
   const isMac = isMacPlatform()
   const mod = modifierKeyLabel()
+  const toast = useToast()
+  const [confirmReset, confirmResetEl] = useConfirm()
   const composerPrefs = useLocalComposerPrefs()
   const [overrides, setOverrides] = useState<Record<string, string>>(() =>
     sanitizeHotkeyOverrides(hotkeys),
@@ -88,7 +117,7 @@ export function BuiltinHotkeysTable({
   )
 
   const commitOverrides = useCallback(
-    async (next: Record<string, string>) => {
+    async (next: Record<string, string>, successToast?: string) => {
       const prev = prevOverridesRef.current
       setOverrides(next)
       setSaveErr(null)
@@ -97,6 +126,7 @@ export function BuiltinHotkeysTable({
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('oc:hotkeys-changed', { detail: next }))
         }
+        toast(successToast ?? '已保存快捷键', 'success')
         return
       }
       setSaving(true)
@@ -106,6 +136,7 @@ export function BuiltinHotkeysTable({
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('oc:hotkeys-changed', { detail: next }))
         }
+        toast(successToast ?? '已保存快捷键', 'success')
       } catch (e) {
         setOverrides(prev)
         setSaveErr(apiErrorMessage(e, '保存快捷键失败'))
@@ -113,12 +144,20 @@ export function BuiltinHotkeysTable({
         setSaving(false)
       }
     },
-    [onSaveHotkeys],
+    [onSaveHotkeys, toast],
   )
 
   const applyBinding = useCallback(
     (action: CustomizableHotkeyAction, combo: string) => {
       if (combo) {
+        const reservedReason = RESERVED_SYSTEM_HOTKEYS[combo]
+        if (reservedReason) {
+          const disp = formatHotkeyDisplay(combo, isMac).join('+')
+          setConflictMsg(
+            `快捷键「${disp}」为系统/浏览器保留快捷键（${reservedReason}），不可绑定，请换一个组合键`,
+          )
+          return
+        }
         const conflict = HOTKEY_ACTION_META.find(
           (m) => m.action !== action && effectiveCombo(m.action) === combo,
         )
@@ -136,7 +175,7 @@ export function BuiltinHotkeysTable({
       } else {
         next[action] = combo
       }
-      void commitOverrides(next)
+      void commitOverrides(next, combo ? '已保存快捷键' : '已清除快捷键')
     },
     [commitOverrides, effectiveCombo, isMac, overrides],
   )
@@ -161,13 +200,19 @@ export function BuiltinHotkeysTable({
         applyBinding(recordingAction, '')
         return
       }
+      if (BARE_MODIFIER_KEYS.has(e.key.toLowerCase())) {
+        return
+      }
       const combo = eventToHotkeyCombo(e)
-      if (!combo) return
+      if (!combo) {
+        setConflictMsg(`单键或仅 Shift 组合键会干扰正常打字，请配合 ${mod} 或 Alt 组合键使用`)
+        return
+      }
       applyBinding(recordingAction, combo)
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [recordingAction, applyBinding])
+  }, [recordingAction, applyBinding, mod])
 
   const hasCustomOverrides = useMemo(
     () => Object.keys(overrides).length > 0,
@@ -189,9 +234,14 @@ export function BuiltinHotkeysTable({
       <section aria-labelledby="hotkeys-customizable-heading" data-testid="hotkeys-customizable-section">
         <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 id="hotkeys-customizable-heading" className="text-section font-semibold text-fg">
-              可自定义快捷键
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 id="hotkeys-customizable-heading" className="text-section font-semibold text-fg">
+                可自定义快捷键
+              </h3>
+              <span className="rounded-md bg-bg px-1.5 py-0.5 text-caption text-faint">
+                随账号跨设备同步
+              </span>
+            </div>
             <p className="mt-0.5 text-caption text-muted">
               点击动作右侧按键框，按下新的组合键即可保存（Backspace / Delete 清除）。
             </p>
@@ -201,10 +251,19 @@ export function BuiltinHotkeysTable({
             size="sm"
             variant="secondary"
             disabled={!hasCustomOverrides || saving}
-            onClick={() => {
+            onClick={async () => {
               setRecordingAction(null)
               setConflictMsg(null)
-              void commitOverrides({})
+              const confirmed = await confirmReset({
+                title: '重置所有快捷键为默认值？',
+                body: '已自定义的快捷键绑定将被清除并恢复为系统默认设置。',
+                confirmText: '确认重置',
+                cancelText: '取消',
+                danger: true,
+              })
+              if (confirmed === true) {
+                void commitOverrides({}, '已重置为默认快捷键')
+              }
             }}
             className="shrink-0 rounded-lg"
           >
@@ -226,103 +285,34 @@ export function BuiltinHotkeysTable({
         <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-surface px-4">
           {HOTKEY_ACTION_META.map((meta) => {
             const combo = effectiveCombo(meta.action)
-            const caps = formatHotkeyDisplay(combo, isMac)
             const isRecording = recordingAction === meta.action
             const isCustomized = Object.prototype.hasOwnProperty.call(overrides, meta.action)
-            const hasConflict = isRecording && Boolean(conflictMsg)
-            const browserConflictHint = !isMac && combo ? NON_MAC_BROWSER_CONFLICT_HINTS[combo] : undefined
-
             return (
-              <li
+              <HotkeyBindingRow
                 key={meta.action}
-                className="flex flex-wrap items-center justify-between gap-4 py-3"
-                data-hotkey-action={meta.action}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-body font-medium text-fg">{meta.label}</div>
-                  {meta.description && (
-                    <div className="mt-0.5 text-caption text-faint">{meta.description}</div>
-                  )}
-                  {browserConflictHint && (
-                    <div
-                      data-testid={`hotkey-browser-hint-${meta.action}`}
-                      className="mt-0.5 text-caption text-warning"
-                    >
-                      {browserConflictHint}
-                    </div>
-                  )}
-                </div>
-
-                <div
-                  data-conflict={hasConflict || undefined}
-                  className={cn(
-                    "flex h-9 min-w-[184px] shrink-0 items-center justify-between gap-2 rounded-lg border bg-surface px-2.5 transition-colors focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/30 [@media(hover:none)]:h-11",
-                    hasConflict
-                      ? "oc-callout-danger ring-2 ring-danger/25"
-                      : isRecording
-                        ? "border-fg ring-2 ring-fg/15"
-                        : "border-border hover:border-border-strong",
-                  )}
-                >
-                  <button
-                    type="button"
-                    disabled={saving}
-                    aria-label={`录制快捷键：${meta.label}`}
-                    onClick={() => {
-                      setConflictMsg(null)
-                      setRecordingAction(isRecording ? null : meta.action)
-                    }}
-                    className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
-                  >
-                    {isRecording ? (
-                      <span className="truncate text-caption font-medium text-fg">
-                        按下新组合键…（Esc 取消）
-                      </span>
-                    ) : caps.length > 0 ? (
-                      <>
-                        <span className="sr-only">{caps.join('+')}</span>
-                        <span aria-hidden="true" className="inline-flex items-center gap-1">
-                          {caps.map((cap, idx) => (
-                            <kbd
-                              key={`${meta.action}-${idx}`}
-                              className="oc-kbd-cap"
-                            >
-                              {cap}
-                            </kbd>
-                          ))}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-caption text-faint">点击录制</span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={saving}
-                    aria-label={isCustomized ? `重置 ${meta.label} 为默认` : `清除 ${meta.label}`}
-                    title={isCustomized ? '恢复默认' : '清除快捷键'}
-                    onClick={() => {
-                      setConflictMsg(null)
-                      setRecordingAction(null)
-                      if (isCustomized) {
-                        const next = { ...overrides }
-                        delete next[meta.action]
-                        void commitOverrides(next)
-                      } else {
-                        void commitOverrides({ ...overrides, [meta.action]: '' })
-                      }
-                    }}
-                    className="flex size-5 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9"
-                  >
-                    {isCustomized ? (
-                      <RotateCcw size={12} strokeWidth={1.8} />
-                    ) : (
-                      <X size={13} strokeWidth={1.8} />
-                    )}
-                  </button>
-                </div>
-              </li>
+                meta={meta}
+                combo={combo}
+                isMac={isMac}
+                isRecording={isRecording}
+                isCustomized={isCustomized}
+                hasConflict={isRecording && Boolean(conflictMsg)}
+                saving={saving}
+                onToggleRecord={() => {
+                  setConflictMsg(null)
+                  setRecordingAction(isRecording ? null : meta.action)
+                }}
+                onResetOrClear={() => {
+                  setConflictMsg(null)
+                  setRecordingAction(null)
+                  if (isCustomized) {
+                    const next = { ...overrides }
+                    delete next[meta.action]
+                    void commitOverrides(next, '已恢复默认快捷键')
+                  } else {
+                    void commitOverrides({ ...overrides, [meta.action]: '' }, '已清除快捷键')
+                  }
+                }}
+              />
             )
           })}
         </ul>
@@ -354,6 +344,105 @@ export function BuiltinHotkeysTable({
           ))}
         </ul>
       </section>
+      {confirmResetEl}
     </div>
+  )
+}
+
+function HotkeyBindingRow({
+  meta,
+  combo,
+  isMac,
+  isRecording,
+  isCustomized,
+  hasConflict,
+  saving,
+  onToggleRecord,
+  onResetOrClear,
+}: {
+  meta: (typeof HOTKEY_ACTION_META)[number]
+  combo: string
+  isMac: boolean
+  isRecording: boolean
+  isCustomized: boolean
+  hasConflict: boolean
+  saving: boolean
+  onToggleRecord: () => void
+  onResetOrClear: () => void
+}) {
+  const caps = formatHotkeyDisplay(combo, isMac)
+  const browserConflictHint = !isMac && combo ? NON_MAC_BROWSER_CONFLICT_HINTS[combo] : undefined
+  return (
+    <li
+      className="flex flex-wrap items-center justify-between gap-4 py-3"
+      data-hotkey-action={meta.action}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="text-body font-medium text-fg">{meta.label}</div>
+        {meta.description && <div className="mt-0.5 text-caption text-faint">{meta.description}</div>}
+        {browserConflictHint && (
+          <div
+            data-testid={`hotkey-browser-hint-${meta.action}`}
+            className="mt-0.5 text-caption text-warning"
+          >
+            {browserConflictHint}
+          </div>
+        )}
+      </div>
+
+      <div
+        data-conflict={hasConflict || undefined}
+        className={cn(
+          "flex h-9 min-w-[184px] shrink-0 items-center justify-between gap-2 rounded-lg border bg-surface px-2.5 transition-colors focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/30 [@media(hover:none)]:h-11",
+          hasConflict
+            ? "oc-callout-danger ring-2 ring-danger/25"
+            : isRecording
+              ? "border-fg ring-2 ring-fg/15"
+              : "border-border hover:border-border-strong",
+        )}
+      >
+        <button
+          type="button"
+          disabled={saving}
+          aria-label={`录制快捷键：${meta.label}`}
+          onClick={onToggleRecord}
+          className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
+        >
+          {isRecording ? (
+            <span className="truncate text-caption font-medium text-fg">
+              按下新组合键…（Esc 取消）
+            </span>
+          ) : caps.length > 0 ? (
+            <>
+              <span className="sr-only">{caps.join('+')}</span>
+              <span aria-hidden="true" className="inline-flex items-center gap-1">
+                {caps.map((cap, idx) => (
+                  <kbd key={`${meta.action}-${idx}`} className="oc-kbd-cap">
+                    {cap}
+                  </kbd>
+                ))}
+              </span>
+            </>
+          ) : (
+            <span className="text-caption text-faint">点击录制</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          disabled={saving}
+          aria-label={isCustomized ? `重置 ${meta.label} 为默认` : `清除 ${meta.label}`}
+          title={isCustomized ? '恢复默认' : '清除快捷键'}
+          onClick={onResetOrClear}
+          className="flex size-5 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9"
+        >
+          {isCustomized ? (
+            <RotateCcw size={12} strokeWidth={1.8} />
+          ) : (
+            <X size={13} strokeWidth={1.8} />
+          )}
+        </button>
+      </div>
+    </li>
   )
 }

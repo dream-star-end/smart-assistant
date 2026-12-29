@@ -231,7 +231,7 @@ function LayerGridCard({
             border: '1px solid var(--border)',
           }}
         >
-          {isSvg ? 'SVG' : 'RGBA'}
+          {isSvg ? 'SVG' : '透明图层'}
         </span>
       </div>
       <div

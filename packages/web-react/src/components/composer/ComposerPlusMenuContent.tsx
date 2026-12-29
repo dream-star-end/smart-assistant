@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useMemo,
@@ -70,6 +72,73 @@ function pluginStatusTitle(status: ComposerActivePluginSummary["status"]): strin
   if (status === "error") return "连接异常";
   if (status === "degraded") return "状态降级";
   return "运行正常";
+}
+
+function ComposerPlusTasksPanel({
+  recentSessions,
+  recentTaskList,
+  selectedTaskIds,
+  subListRef,
+  renderSubPanelHeader,
+  handleSubPanelKeyDown,
+  onSelectRecentSession,
+  onClose,
+}: {
+  recentSessions: readonly ComposerRecentSession[];
+  recentTaskList: readonly ComposerRecentSession[];
+  selectedTaskIds?: ReadonlySet<string>;
+  subListRef: RefObject<HTMLDivElement | null>;
+  renderSubPanelHeader: (title: string, placeholder: string) => ReactNode;
+  handleSubPanelKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onSelectRecentSession?: (sess: ComposerRecentSession) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      data-testid="composer-menu-tasks-panel"
+      onKeyDown={handleSubPanelKeyDown}
+      className="flex flex-col"
+    >
+      {renderSubPanelHeader("引用其他对话", "搜索要引用的对话…")}
+      <div ref={subListRef} className="max-h-60 overflow-y-auto">
+        {recentTaskList.length === 0 ? (
+          <div className="py-6 text-center text-caption text-faint">
+            {recentSessions.length === 0 ? "暂无可引用的对话" : "没有匹配的对话"}
+          </div>
+        ) : (
+          recentTaskList.map((sess) => {
+            const active = selectedTaskIds?.has(sess.id) ?? false;
+            const timeText = formatShortTime(sess.updatedAt);
+            return (
+              <button
+                key={sess.id}
+                type="button"
+                data-plus-menu-option="true"
+                data-testid={`composer-task-option-${sess.id}`}
+                onClick={() => {
+                  onSelectRecentSession?.(sess);
+                  onClose();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <SolarIcon
+                  name="recent"
+                  size={14}
+                  tone={active ? "inherit" : "semantic"}
+                  className={active ? "text-accent" : undefined}
+                />
+                <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
+                  {sess.title || "未命名会话"}
+                </span>
+                {timeText && <span className="shrink-0 text-micro text-faint">{timeText}</span>}
+                {active && <Check size={14} strokeWidth={2} aria-hidden className="shrink-0 text-accent" />}
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function ComposerPlusMenuContent({
@@ -251,7 +320,7 @@ export function ComposerPlusMenuContent({
               setPanel("root");
               setQuery("");
             }}
-            className="inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex size-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:size-11 [@media(hover:none)]:size-11"
           >
             <ArrowLeft size={14} strokeWidth={1.75} />
           </button>
@@ -336,7 +405,10 @@ export function ComposerPlusMenuContent({
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
                 <SolarIcon name="skills" size={16} />
-                <span className="flex-1 font-medium">使用技能</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium leading-tight">使用技能</span>
+                  <span className="mt-0.5 block truncate text-micro text-faint">固定流程与模板</span>
+                </span>
                 {selectedSkillNames && selectedSkillNames.size > 0 && (
                   <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
                     {selectedSkillNames.size}
@@ -356,7 +428,10 @@ export function ComposerPlusMenuContent({
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
                 <SolarIcon name="plugins" size={16} />
-                <span className="flex-1 font-medium">使用插件</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium leading-tight">使用插件</span>
+                  <span className="mt-0.5 block truncate text-micro text-faint">连接外部工具</span>
+                </span>
                 {selectedPluginIds && selectedPluginIds.size > 0 ? (
                   <span
                     data-testid="composer-menu-plugins-selected-count"
@@ -386,7 +461,10 @@ export function ComposerPlusMenuContent({
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
                 <SolarIcon name="experts" size={16} />
-                <span className="flex-1 font-medium">使用专家</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium leading-tight">使用专家</span>
+                  <span className="mt-0.5 block truncate text-micro text-faint">切换专长角色</span>
+                </span>
                 {activeExpertName && (
                   <span
                     data-testid="composer-menu-experts-active-badge"
@@ -529,9 +607,10 @@ export function ComposerPlusMenuContent({
             <div className="mb-1 flex items-center gap-1 border-b border-border/60 pb-1">
               <button
                 type="button"
+                data-testid="composer-menu-back"
                 aria-label="返回上一级"
                 onClick={() => setPanel("root")}
-                className="inline-flex size-8 items-center justify-center rounded-lg text-muted hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring max-sm:size-11"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-muted hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring max-sm:size-11 [@media(hover:none)]:size-11"
               >
                 <ArrowLeft size={14} aria-hidden />
               </button>
@@ -716,50 +795,16 @@ export function ComposerPlusMenuContent({
         )}
 
         {panel === "tasks" && (
-          <div
-            data-testid="composer-menu-tasks-panel"
-            onKeyDown={handleSubPanelKeyDown}
-            className="flex flex-col"
-          >
-            {renderSubPanelHeader("引用其他对话", "搜索要引用的对话…")}
-            <div ref={subListRef} className="max-h-60 overflow-y-auto">
-              {recentTaskList.length === 0 ? (
-                <div className="py-6 text-center text-caption text-faint">
-                  {recentSessions.length === 0 ? "暂无可引用的对话" : "没有匹配的对话"}
-                </div>
-              ) : (
-                recentTaskList.map((sess) => {
-                  const active = selectedTaskIds?.has(sess.id) ?? false;
-                  const timeText = formatShortTime(sess.updatedAt);
-                  return (
-                    <button
-                      key={sess.id}
-                      type="button"
-                      data-plus-menu-option="true"
-                      data-testid={`composer-task-option-${sess.id}`}
-                      onClick={() => {
-                        onSelectRecentSession?.(sess);
-                        onOpenChange(false);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    >
-                      <SolarIcon
-                        name="recent"
-                        size={14}
-                        tone={active ? "inherit" : "semantic"}
-                        className={active ? "text-accent" : undefined}
-                      />
-                      <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
-                        {sess.title || "未命名会话"}
-                      </span>
-                      {timeText && <span className="shrink-0 text-micro text-faint">{timeText}</span>}
-                      {active && <Check size={14} strokeWidth={2} aria-hidden className="shrink-0 text-accent" />}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
+          <ComposerPlusTasksPanel
+            recentSessions={recentSessions}
+            recentTaskList={recentTaskList}
+            selectedTaskIds={selectedTaskIds}
+            subListRef={subListRef}
+            renderSubPanelHeader={renderSubPanelHeader}
+            handleSubPanelKeyDown={handleSubPanelKeyDown}
+            onSelectRecentSession={onSelectRecentSession}
+            onClose={() => onOpenChange(false)}
+          />
         )}
       </DropdownMenuContent>
       {appMode && appOwner && appOwner.key === appDraftKey && onAppDraft && (

@@ -1032,6 +1032,41 @@ export function SitesWorkspaceView({
                             共享 · {roleLabel(site.accessRole ?? "editor")}
                           </p>
                         )}
+
+                        {/* 触屏设备（hover:none）下常驻的网格卡片快捷操作栏，不遮挡封面图 */}
+                        <div
+                          data-testid="site-card-touch-actions"
+                          className="hidden items-center gap-2 border-t border-border/50 pt-2 [@media(hover:none)]:flex"
+                        >
+                          {!isDisabled && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleVisitSite(site);
+                              }}
+                              className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/80 bg-bg/60 px-2.5 text-caption font-medium text-fg transition-colors active:bg-hover"
+                            >
+                              <ExternalLink size={12} aria-hidden="true" />
+                              <span>访问网站</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleCopySiteUrl(site);
+                            }}
+                            className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/80 bg-bg/60 px-2.5 text-caption font-medium text-fg transition-colors active:bg-hover"
+                          >
+                            {isCopied ? (
+                              <Check size={12} className="text-success" aria-hidden="true" />
+                            ) : (
+                              <Copy size={12} aria-hidden="true" />
+                            )}
+                            <span>{isCopied ? "已复制" : "复制链接"}</span>
+                          </button>
+                        </div>
                       </div>
                     </article>
                   );
@@ -1052,107 +1087,18 @@ export function SitesWorkspaceView({
                   <span className="hidden text-right xl:inline">操作</span>
                 </div>
                 <div className="divide-y divide-border/60">
-                  {filtered.map((site) => {
-                    const isDisabled = site.visibility === "disabled";
-                    const isCopied = copiedSiteId === site.id;
-                    const isShared = (site.accessRole ?? "owner") !== "owner";
-                    const hostLabel = site.customDomain || `${site.slug}.${baseDomain}`;
-                    const updatedLabel = formatUpdatedLabel(site.updatedAt);
-
-                    return (
-                      <div
-                        key={site.id}
-                        data-testid="site-list-row"
-                        className={cn(
-                          "flex flex-col gap-3 px-3.5 py-3.5 transition-colors hover:bg-hover/40 sm:px-4 xl:grid xl:items-center xl:gap-4",
-                          SITES_LIST_DESKTOP_COLS,
-                        )}
-                      >
-                        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 xl:contents">
-                          <button
-                            type="button"
-                            onClick={() => onSelectSlug(site.slug)}
-                            className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-3.5 [@media(hover:none)]:min-h-10"
-                          >
-                            <div className="w-16 shrink-0 sm:w-20 md:w-24">
-                              <SitePreviewThumb site={site} baseDomain={baseDomain} auth={auth} compact />
-                            </div>
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                                <p className="min-w-0 truncate text-section font-semibold text-fg">
-                                  {site.title}
-                                </p>
-                                {isShared && (
-                                  <span className="oc-badge-craft inline-flex shrink-0 items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-micro font-medium text-info">
-                                    <Users size={11} aria-hidden="true" />
-                                    共享 · {roleLabel(site.accessRole ?? "editor")}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="truncate text-caption text-muted">
-                                <span className="font-mono">{hostLabel}</span>
-                                {updatedLabel && (
-                                  <span className="text-faint"> · {updatedLabel}</span>
-                                )}
-                                {isShared && site.ownerEmail && (
-                                  <span className="text-faint"> · 来自 {site.ownerEmail}</span>
-                                )}
-                              </p>
-                            </div>
-                          </button>
-
-                          <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-[76px] text-meta text-muted sm:flex-col sm:items-end sm:gap-1 sm:pl-0 xl:items-start">
-                            <span className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
-                              <VisibilityIcon visibility={site.visibility} />
-                              <span>{sharingLabel(site.visibility)}</span>
-                            </span>
-                            {!isShared && (site.collaboratorCount ?? 0) > 0 && (
-                              <span className="inline-flex items-center gap-1 text-caption tabular-nums text-faint xl:pl-1">
-                                <Users size={12} aria-hidden="true" />
-                                协作 {site.collaboratorCount} 人
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 border-t border-border/40 pt-2.5 xl:flex-nowrap xl:border-t-0 xl:pt-0">
-                          {!isDisabled && (
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleVisitSite(site)}
-                              className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
-                            >
-                              <ExternalLink size={12} aria-hidden="true" />
-                              访问网站
-                            </Button>
-                          )}
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => void handleCopySiteUrl(site)}
-                            className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
-                          >
-                            {isCopied ? (
-                              <Check size={12} className="text-success" aria-hidden="true" />
-                            ) : (
-                              <Copy size={12} aria-hidden="true" />
-                            )}
-                            {isCopied ? "已复制" : "复制链接"}
-                          </Button>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => onSelectSlug(site.slug)}
-                            className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
-                          >
-                            <Settings2 size={12} aria-hidden="true" />
-                            管理
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {filtered.map((site) => (
+                    <SiteListRow
+                      key={site.id}
+                      site={site}
+                      baseDomain={baseDomain}
+                      auth={auth}
+                      isCopied={copiedSiteId === site.id}
+                      onSelectSlug={onSelectSlug}
+                      onVisitSite={handleVisitSite}
+                      onCopySiteUrl={handleCopySiteUrl}
+                    />
+                  ))}
                 </div>
               </div>
             )}
@@ -1173,5 +1119,135 @@ export function SitesWorkspaceView({
         onCreateFromTemplate={onCreateInChat}
       />
     </>
+  );
+}
+
+function SiteListRow({
+  site,
+  baseDomain,
+  auth,
+  isCopied,
+  onSelectSlug,
+  onVisitSite,
+  onCopySiteUrl,
+}: {
+  site: UserSiteItem;
+  baseDomain: string;
+  auth: AuthSession;
+  isCopied: boolean;
+  onSelectSlug: (slug: string) => void;
+  onVisitSite: (site: UserSiteItem) => void;
+  onCopySiteUrl: (site: UserSiteItem) => Promise<void>;
+}) {
+  const isDisabled = site.visibility === "disabled";
+  const isShared = (site.accessRole ?? "owner") !== "owner";
+  const hostLabel = site.customDomain || `${site.slug}.${baseDomain}`;
+  const updatedLabel = formatUpdatedLabel(site.updatedAt);
+
+  return (
+    <div
+      data-testid="site-list-row"
+      className={cn(
+        "flex flex-col gap-3 px-3.5 py-3.5 transition-colors hover:bg-hover/40 sm:px-4 xl:grid xl:items-center xl:gap-4",
+        SITES_LIST_DESKTOP_COLS,
+      )}
+    >
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 xl:contents">
+        <button
+          type="button"
+          onClick={() => onSelectSlug(site.slug)}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-3.5 [@media(hover:none)]:min-h-10"
+        >
+          <div className="w-16 shrink-0 sm:w-20 md:w-24">
+            <SitePreviewThumb site={site} baseDomain={baseDomain} auth={auth} compact />
+          </div>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <p className="min-w-0 truncate text-section font-semibold text-fg">{site.title}</p>
+              {isShared && (
+                <span className="oc-badge-craft inline-flex shrink-0 items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-micro font-medium text-info">
+                  <Users size={11} aria-hidden="true" />
+                  共享 · {roleLabel(site.accessRole ?? "editor")}
+                </span>
+              )}
+            </div>
+            <p className="truncate text-caption text-muted">
+              <span className="font-mono">{hostLabel}</span>
+              {updatedLabel && <span className="text-faint"> · {updatedLabel}</span>}
+              {isShared && site.ownerEmail && <span className="text-faint"> · 来自 {site.ownerEmail}</span>}
+            </p>
+          </div>
+        </button>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-[76px] text-meta text-muted sm:flex-col sm:items-end sm:gap-1 sm:pl-0 xl:items-start">
+          <span className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
+            <VisibilityIcon visibility={site.visibility} />
+            <span>{sharingLabel(site.visibility)}</span>
+          </span>
+          {!isShared && (site.collaboratorCount ?? 0) > 0 && (
+            <span className="inline-flex items-center gap-1 text-caption tabular-nums text-faint xl:pl-1">
+              <Users size={12} aria-hidden="true" />
+              协作 {site.collaboratorCount} 人
+            </span>
+          )}
+        </div>
+      </div>
+
+      <SiteListRowActions
+        isDisabled={isDisabled}
+        isCopied={isCopied}
+        onVisit={() => onVisitSite(site)}
+        onCopy={() => void onCopySiteUrl(site)}
+        onManage={() => onSelectSlug(site.slug)}
+      />
+    </div>
+  );
+}
+
+function SiteListRowActions({
+  isDisabled,
+  isCopied,
+  onVisit,
+  onCopy,
+  onManage,
+}: {
+  isDisabled: boolean;
+  isCopied: boolean;
+  onVisit: () => void;
+  onCopy: () => void;
+  onManage: () => void;
+}) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 border-t border-border/40 pt-2.5 xl:flex-nowrap xl:border-t-0 xl:pt-0">
+      {!isDisabled && (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={onVisit}
+          className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
+        >
+          <ExternalLink size={12} aria-hidden="true" />
+          访问网站
+        </Button>
+      )}
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={onCopy}
+        className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
+      >
+        {isCopied ? <Check size={12} className="text-success" aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+        {isCopied ? "已复制" : "复制链接"}
+      </Button>
+      <Button
+        variant="primary"
+        size="sm"
+        onClick={onManage}
+        className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
+      >
+        <Settings2 size={12} aria-hidden="true" />
+        管理
+      </Button>
+    </div>
   );
 }

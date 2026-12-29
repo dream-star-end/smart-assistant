@@ -1,7 +1,7 @@
 import { COLLAPSED_CONTEXT_FAMILY_GROUP_LABEL, type ContextTierFamily, type CursorContextTier, type CursorEngineFamilyId, DEFAULT_CURSOR_CONTEXT_TIER, type PlatformReasoningEffort, contextFamilyByModelId, cursorFamilySupportsContextTier, cursorFamilySupportsFast } from "@openclaude/protocol/engineModels";
 import { type ServiceTier, serviceTierBillingMultiplierNumber } from "@openclaude/protocol/serviceTiers";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock } from 'lucide-react'
-import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import type { ViewportClass } from '../hooks/useMdViewport'
 import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
@@ -19,6 +19,7 @@ import {
   resolveCursorPickerSelection,
 } from '../lib/cursorModelPicker'
 import { type ExecutionEnv, filterModelsForExecutionEnv } from '../lib/modelExecutionEnv'
+import { useDeveloperMode } from '../lib/developerMode'
 import { type SessionEffort, sessionServiceTiersFor } from '../lib/modelPreferences'
 import { readRecentModels, writeRecentModel } from '../lib/recentModels'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
@@ -120,6 +121,15 @@ export type ModelSelectorPanelProps = {
   switchingExecutionEnv?: boolean
 }
 
+function formatContextWindowForUser(tokens: number): string {
+  const approxChars = Math.max(1_000, Math.round(tokens * 0.75))
+  if (approxChars >= 10_000) {
+    const wan = (approxChars / 10_000).toFixed(1).replace(/\.0$/, '')
+    return `单次可处理约 ${wan} 万字`
+  }
+  return `单次可处理约 ${approxChars.toLocaleString('zh-CN')} 字`
+}
+
 function PromoBadge({ label, className }: { label?: string; className?: string }) {
   if (!label) return null
   return <Badge tone="warning" className={className}>{label}</Badge>
@@ -177,6 +187,7 @@ export function ModelSelectorPanel({
   switchingExecutionEnv = false,
 }: ModelSelectorPanelProps) {
   void teamEngineActive
+  const [developerMode] = useDeveloperMode()
   const isDesktopEnv = executionEnv === 'desktop'
   const models = isDesktopEnv ? filterModelsForExecutionEnv(rawModels, 'desktop') : rawModels
   const lockedModels = isDesktopEnv
@@ -655,9 +666,12 @@ export function ModelSelectorPanel({
 
   // Catalog hints only. Never infer capabilities from the model ID or change routing here.
   const hints = [
-    selected?.supports_vision === true ? '支持图片' : selected?.supports_vision === false ? '不支持图片' : null,
+    selected?.supports_vision === true ? '支持看图' : selected?.supports_vision === false ? '不支持看图' : null,
     selected?.context_window && selected.context_window > 0
-      ? `上下文 ${selected.context_window.toLocaleString('zh-CN')} tokens` : null,
+      ? developerMode
+        ? `上下文 ${selected.context_window.toLocaleString('zh-CN')} tokens`
+        : formatContextWindowForUser(selected.context_window)
+      : null,
   ].filter(Boolean)
   const notes = selectedDegraded ? (
     <div
@@ -1048,32 +1062,62 @@ export function ModelSelectorPanel({
 
   return (
     <>
-      <DropdownMenuContent
+      <ModelPickerSingleColMenu
         side={side}
         align={align}
-        sideOffset={side === 'top' ? 8 : undefined}
-        collisionPadding={16}
-        data-testid="model-picker-single-col"
-        className="model-picker-popover oc-surface-popover flex w-[min(320px,calc(100vw-24px))] min-w-[15.5rem] flex-col overflow-hidden p-1.5"
-      >
-        <PickerLabel
-          mode="menu"
-          className="shrink-0 text-caption font-semibold uppercase tracking-wider text-faint"
-        >
-          对话模型
-        </PickerLabel>
-        {desktopEnvBanner}
-        {searchBar}
-        {notes}
-        <div
-          ref={listContainerRef}
-          data-testid="model-picker-list-scroll"
-          className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain"
-        >
-          {list}
-        </div>
-      </DropdownMenuContent>
+        desktopEnvBanner={desktopEnvBanner}
+        searchBar={searchBar}
+        notes={notes}
+        list={list}
+        listContainerRef={listContainerRef}
+      />
       {confirmLongContextEl}
     </>
+  )
+}
+
+function ModelPickerSingleColMenu({
+  side,
+  align,
+  desktopEnvBanner,
+  searchBar,
+  notes,
+  list,
+  listContainerRef,
+}: {
+  side: 'top' | 'bottom'
+  align: 'start' | 'center' | 'end'
+  desktopEnvBanner: ReactNode
+  searchBar: ReactNode
+  notes: ReactNode
+  list: ReactNode
+  listContainerRef: RefObject<HTMLDivElement | null>
+}) {
+  return (
+    <DropdownMenuContent
+      side={side}
+      align={align}
+      sideOffset={side === 'top' ? 8 : undefined}
+      collisionPadding={16}
+      data-testid="model-picker-single-col"
+      className="model-picker-popover oc-surface-popover flex w-[min(320px,calc(100vw-24px))] min-w-[15.5rem] flex-col overflow-hidden p-1.5"
+    >
+      <PickerLabel
+        mode="menu"
+        className="shrink-0 text-caption font-semibold uppercase tracking-wider text-faint"
+      >
+        对话模型
+      </PickerLabel>
+      {desktopEnvBanner}
+      {searchBar}
+      {notes}
+      <div
+        ref={listContainerRef}
+        data-testid="model-picker-list-scroll"
+        className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain"
+      >
+        {list}
+      </div>
+    </DropdownMenuContent>
   )
 }

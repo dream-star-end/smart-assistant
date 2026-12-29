@@ -1,5 +1,5 @@
 import { Crown, FileText, Plus, ReceiptText, Users, Wallet } from "lucide-react";
-import { type FormEvent, type ComponentProps, useId, useEffect, useMemo, useState } from "react";
+import { type FormEvent, type ComponentProps, type Ref, useId, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import type {
   AuthSession,
@@ -17,6 +17,7 @@ import {
   ModuleLedgerPanel,
   ModuleOrdersPanel,
   orderPk,
+  orderPurposeLabel,
   safeBigInt,
 } from "./module-InvoicesHistory";
 import { orgErrText } from "./orgShared";
@@ -29,20 +30,87 @@ const SECTION_OPTIONS: { value: FinanceSection; label: string }[] = [
   { value: "ledger", label: "积分流水" },
 ];
 
-function reqStatusMeta(status: OrgInvoiceRequest["status"]): {
-  label: string;
-  tone: "info" | "success" | "danger";
-} {
-  switch (status) {
-    case "pending":
-      return { label: "待处理", tone: "info" };
-    case "issued":
-      return { label: "已开具", tone: "success" };
-    case "rejected":
-      return { label: "已拒绝", tone: "danger" };
-    default:
-      return { label: status, tone: "info" };
-  }
+const INVOICE_STATUS_META: Record<
+  OrgInvoiceRequest["status"],
+  { label: string; tone: "info" | "success" | "danger" }
+> = {
+  pending: { label: "待处理", tone: "info" },
+  issued: { label: "已开具", tone: "success" },
+  rejected: { label: "已拒绝", tone: "danger" },
+};
+
+function reqStatusMeta(status: OrgInvoiceRequest["status"]) {
+  return INVOICE_STATUS_META[status] ?? { label: "处理中", tone: "info" as const };
+}
+
+function FinanceSummaryBar({
+  org,
+  sub,
+  planName,
+  canManageBilling,
+  onOpenTopup,
+  onSubscribe,
+  onAddSeats,
+}: {
+  org: OrgSummary | null;
+  sub: OrgSubscriptionInfo["subscription"] | null;
+  planName: string | null;
+  canManageBilling: boolean;
+  onOpenTopup?: () => void;
+  onSubscribe?: () => void;
+  onAddSeats?: () => void;
+}) {
+  return (
+    <div className="oc-surface-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
+      <div className="flex flex-wrap items-center gap-4">
+        {org && (
+          <div className="flex items-center gap-2.5">
+            <span className="oc-icon-badge oc-icon-badge-accent size-9 rounded-lg">
+              <Wallet size={16} strokeWidth={1.75} />
+            </span>
+            <div>
+              <div className="text-caption text-faint">组织钱包余额</div>
+              <div className="text-title font-semibold tabular-nums text-fg">
+                {formatCredits(org.credits)}{" "}
+                <span className="text-caption font-normal text-faint">积分</span>
+              </div>
+            </div>
+          </div>
+        )}
+        {sub && (
+          <div className="border-l border-border/70 pl-4">
+            <div className="text-caption text-faint">当前企业套餐</div>
+            <div className="flex flex-wrap items-center gap-1.5 text-body font-medium tabular-nums text-fg">
+              <span>{planName ?? sub.planName}</span>
+              <Badge tone={sub.status === "active" ? "success" : "warning"} size="sm">
+                {sub.seats} 席
+              </Badge>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {canManageBilling && (onOpenTopup || onSubscribe || onAddSeats) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenTopup && (
+            <Button variant="primary" size="sm" onClick={onOpenTopup}>
+              <Plus size={14} /> 组织充值
+            </Button>
+          )}
+          {onSubscribe && (
+            <Button variant="secondary" size="sm" onClick={onSubscribe}>
+              <Crown size={14} /> {sub ? "续费 / 变更套餐" : "订阅企业套餐"}
+            </Button>
+          )}
+          {onAddSeats && (
+            <Button variant="secondary" size="sm" onClick={onAddSeats}>
+              <Users size={14} /> 扩容席位
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function sumCents(vals: string[]): string {
@@ -92,6 +160,7 @@ export function InvoicesTab({
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set<string>());
   const [submitting, setSubmitting] = useState(false);
+  const titleInputRef = useRef<HTMLInputElement>(null);
 
   const toast = useToast();
 
@@ -237,55 +306,15 @@ export function InvoicesTab({
     <div className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
       {/* 顶部财务概要与充值/套餐快捷操作 */}
       {showFinanceBar && (
-        <div className="oc-surface-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
-          <div className="flex flex-wrap items-center gap-4">
-            {org && (
-              <div className="flex items-center gap-2.5">
-                <span className="oc-icon-badge oc-icon-badge-accent size-9 rounded-lg">
-                  <Wallet size={16} strokeWidth={1.75} />
-                </span>
-                <div>
-                  <div className="text-caption text-faint">组织钱包余额</div>
-                  <div className="text-title font-semibold tabular-nums text-fg">
-                    {formatCredits(org.credits)}{" "}
-                    <span className="text-caption font-normal text-faint">积分</span>
-                  </div>
-                </div>
-              </div>
-            )}
-            {sub && (
-              <div className="border-l border-border/70 pl-4">
-                <div className="text-caption text-faint">当前企业套餐</div>
-                <div className="flex flex-wrap items-center gap-1.5 text-body font-medium tabular-nums text-fg">
-                  <span>{plan?.name ?? sub.planName}</span>
-                  <Badge tone={sub.status === "active" ? "success" : "warning"} size="sm">
-                    {sub.seats} 席
-                  </Badge>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {canManageBilling && (onOpenTopup || onSubscribe || onAddSeats) && (
-            <div className="flex flex-wrap items-center gap-2">
-              {onOpenTopup && (
-                <Button variant="primary" size="sm" onClick={onOpenTopup}>
-                  <Plus size={14} /> 组织充值
-                </Button>
-              )}
-              {onSubscribe && (
-                <Button variant="secondary" size="sm" onClick={onSubscribe}>
-                  <Crown size={14} /> {sub ? "续费 / 变更套餐" : "订阅企业套餐"}
-                </Button>
-              )}
-              {onAddSeats && (
-                <Button variant="secondary" size="sm" onClick={onAddSeats}>
-                  <Users size={14} /> 扩容席位
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
+        <FinanceSummaryBar
+          org={org}
+          sub={sub}
+          planName={plan?.name ?? null}
+          canManageBilling={canManageBilling}
+          onOpenTopup={onOpenTopup}
+          onSubscribe={onSubscribe}
+          onAddSeats={onAddSeats}
+        />
       )}
 
       {/* 财务分区切换 */}
@@ -326,7 +355,9 @@ export function InvoicesTab({
                 )}
               </div>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <InvoiceInput label="发票抬头"
+                <InvoiceInput
+                  label="发票抬头"
+                  inputRef={titleInputRef}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="公司全称"
@@ -409,12 +440,14 @@ export function InvoicesTab({
                               className="oc-checkbox-box size-5 shrink-0 accent-accent"
                             />
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate font-mono text-meta font-medium text-fg">
-                                {o.order_no}
+                              <span className="block truncate text-meta font-semibold text-fg">
+                                {orderPurposeLabel(o)}
                               </span>
                               <span className="block truncate text-caption tabular-nums text-faint">
                                 {o.paid_at ? shortTime(o.paid_at) : shortTime(o.created_at)}
                                 {o.credits ? ` · ${formatCredits(o.credits)} 积分` : ""}
+                                {" · "}
+                                <span className="font-mono">{o.order_no}</span>
                               </span>
                             </span>
                             <span className="shrink-0 text-body font-semibold tabular-nums text-fg">
@@ -437,14 +470,25 @@ export function InvoicesTab({
                       variant="primary"
                       size="sm"
                       onClick={submitInvoice}
-                      disabled={submitting || selected.size === 0}
+                      disabled={submitting || selected.size === 0 || !profile?.title}
                     >
                       {submitting ? <Spinner size={14} /> : null}
                       申请开票
                     </Button>
                   </div>
                   {!profile?.title && (
-                    <p className="mt-2 text-caption text-warning">请先在上方保存发票抬头再申请。</p>
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning/10 px-3 py-2 text-caption text-warning">
+                      <span>请先在上方保存发票抬头后再申请开票。</span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => titleInputRef.current?.focus()}
+                        data-testid="invoice-goto-profile-btn"
+                      >
+                        去填写抬头
+                      </Button>
+                    </div>
                   )}
                 </>
               )}
@@ -510,7 +554,11 @@ export function InvoicesTab({
   );
 }
 
-function InvoiceInput({ label, ...props }: ComponentProps<typeof Input> & { label: string }) {
+function InvoiceInput({
+  label,
+  inputRef,
+  ...props
+}: ComponentProps<typeof Input> & { label: string; inputRef?: Ref<HTMLInputElement> }) {
   const id = useId();
   return (
     <label htmlFor={id} className="block">
@@ -518,7 +566,7 @@ function InvoiceInput({ label, ...props }: ComponentProps<typeof Input> & { labe
         {label}
         {props.required && <span className="ml-0.5 text-danger">*</span>}
       </span>
-      <Input {...props} id={id} />
+      <Input {...props} ref={inputRef} id={id} />
     </label>
   );
 }

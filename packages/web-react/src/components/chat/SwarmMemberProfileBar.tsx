@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { memo, useState } from "react";
 import { cn } from "../../lib/utils";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import "../ui/swarmInlineStudio.css";
@@ -32,6 +33,125 @@ import {
   swarmWorkspaceBadge,
 } from "./swarmUtils";
 
+function formatWorkspaceChipText(
+  wsBadge: ReturnType<typeof swarmWorkspaceBadge>,
+  member: SwarmMemberSnapshot,
+  devMode: boolean,
+): string | undefined {
+  const wsLabel = devMode
+    ? wsBadge?.label ?? "worktree"
+    : wsBadge?.label === "worktree" || !wsBadge?.label
+      ? "独立工作副本"
+      : wsBadge.label;
+  return member.workspaceBranch
+    ? `${wsLabel} · ${member.workspaceBranch}`
+    : wsLabel || member.workspacePath;
+}
+
+type SwarmMemberTelemetryChipsProps = {
+  member: SwarmMemberSnapshot;
+  devMode: boolean;
+  modelText: string | null;
+  wsBadge: ReturnType<typeof swarmWorkspaceBadge>;
+  elapsedText: string | null;
+  tokensText: string | null;
+  approxPrefix: string;
+  cacheRead: number;
+  cacheRate: number | null;
+  thinkingTokens: number;
+  onJumpSeq?: (seq: number) => void;
+};
+
+function SwarmMemberTelemetryChips({
+  member,
+  devMode,
+  modelText,
+  wsBadge,
+  elapsedText,
+  tokensText,
+  approxPrefix,
+  cacheRead,
+  cacheRate,
+  thinkingTokens,
+  onJumpSeq,
+}: SwarmMemberTelemetryChipsProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-micro text-muted">
+      {modelText && (
+        <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 sm:hidden">
+          <ModelFamilyIcon model={member.model ?? modelText} size={11} className="shrink-0" />
+          {modelText}
+        </span>
+      )}
+      {(wsBadge || member.workspaceBranch || member.workspacePath) && (
+        <span
+          data-testid="swarm-member-profile-workspace"
+          title={member.workspacePath || member.workspaceBranch || wsBadge?.title}
+          className="inline-flex max-w-full items-center gap-1 rounded-full bg-info-soft px-2.5 py-0.5 font-mono text-info"
+        >
+          {member.workspacePath ? <FolderGit2 size={10} className="shrink-0" /> : <GitBranch size={10} className="shrink-0" />}
+          <span className="truncate">{formatWorkspaceChipText(wsBadge, member, devMode)}</span>
+        </span>
+      )}
+      {elapsedText && (
+        <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
+          <Clock3 size={10} aria-hidden className="text-faint" />
+          {approxPrefix}
+          {elapsedText}
+        </span>
+      )}
+      {tokensText && (
+        <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
+          <Activity size={10} aria-hidden className="text-faint" />
+          {approxPrefix}
+          {tokensText}
+        </span>
+      )}
+      {cacheRead > 0 && (
+        <span
+          data-testid="swarm-member-profile-cache"
+          title={`缓存读取 ${formatCompactTokenCount(cacheRead)} tokens`}
+          className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums"
+        >
+          缓存 {formatCompactTokenCount(cacheRead)}
+          {cacheRate !== null ? ` (${cacheRate}%)` : ""}
+        </span>
+      )}
+      {thinkingTokens > 0 && (
+        <span
+          title="思考过程 Token"
+          className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums"
+        >
+          <Cpu size={10} aria-hidden className="text-faint" />
+          思考 {formatCompactTokenCount(thinkingTokens)}
+        </span>
+      )}
+      {typeof member.toolCalls === "number" && (
+        <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
+          <Wrench size={10} aria-hidden className="text-faint" />
+          {approxPrefix}
+          {member.toolCalls} 次工具
+        </span>
+      )}
+      {member.stepCount > 0 && (
+        <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
+          {member.stepCount} 步
+        </span>
+      )}
+      {member.lastPostSeq !== undefined && onJumpSeq && (
+        <button
+          type="button"
+          onClick={() => onJumpSeq(member.lastPostSeq!)}
+          className="inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-mono font-medium text-accent transition-colors hover:bg-accent/20"
+        >
+          <Hash size={10} />
+          最近讨论 #{member.lastPostSeq}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
   member,
   activeSwarm,
@@ -45,6 +165,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
   stopRequested?: boolean;
   onJumpSeq?: (seq: number) => void;
 }) {
+  const [devMode] = useDeveloperMode();
   const [collapsed, setCollapsed] = useState(false);
   const identity = resolveStudioRoleMeta(member);
   const killed = isArchivedSwarmMember(member);
@@ -144,83 +265,19 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
           )}
 
           {/* Metadata & telemetry chips */}
-          <div className="flex flex-wrap items-center gap-1.5 text-micro text-muted">
-            {modelText && (
-              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 sm:hidden">
-                <ModelFamilyIcon model={member.model ?? modelText} size={11} className="shrink-0" />
-                {modelText}
-              </span>
-            )}
-            {(wsBadge || member.workspaceBranch || member.workspacePath) && (
-              <span
-                data-testid="swarm-member-profile-workspace"
-                title={member.workspacePath || member.workspaceBranch || wsBadge?.title}
-                className="inline-flex max-w-full items-center gap-1 rounded-full bg-info-soft px-2.5 py-0.5 font-mono text-info"
-              >
-                {member.workspacePath ? <FolderGit2 size={10} className="shrink-0" /> : <GitBranch size={10} className="shrink-0" />}
-                <span className="truncate">
-                  {member.workspaceBranch
-                    ? `${wsBadge?.label ?? "worktree"} · ${member.workspaceBranch}`
-                    : wsBadge?.label ?? member.workspacePath}
-                </span>
-              </span>
-            )}
-            {elapsedText && (
-              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
-                <Clock3 size={10} aria-hidden className="text-faint" />
-                {approxPrefix}
-                {elapsedText}
-              </span>
-            )}
-            {tokensText && (
-              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
-                <Activity size={10} aria-hidden className="text-faint" />
-                {approxPrefix}
-                {tokensText}
-              </span>
-            )}
-            {cacheRead > 0 && (
-              <span
-                data-testid="swarm-member-profile-cache"
-                title={`缓存读取 ${formatCompactTokenCount(cacheRead)} tokens`}
-                className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums"
-              >
-                缓存 {formatCompactTokenCount(cacheRead)}
-                {cacheRate !== null ? ` (${cacheRate}%)` : ""}
-              </span>
-            )}
-            {thinkingTokens > 0 && (
-              <span
-                title="思考过程 Token"
-                className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums"
-              >
-                <Cpu size={10} aria-hidden className="text-faint" />
-                思考 {formatCompactTokenCount(thinkingTokens)}
-              </span>
-            )}
-            {typeof member.toolCalls === "number" && (
-              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
-                <Wrench size={10} aria-hidden className="text-faint" />
-                {approxPrefix}
-                {member.toolCalls} 次工具
-              </span>
-            )}
-            {member.stepCount > 0 && (
-              <span className="oc-studio-well inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono tabular-nums">
-                {member.stepCount} 步
-              </span>
-            )}
-            {member.lastPostSeq !== undefined && onJumpSeq && (
-              <button
-                type="button"
-                onClick={() => onJumpSeq(member.lastPostSeq!)}
-                className="inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-mono font-medium text-accent transition-colors hover:bg-accent/20"
-              >
-                <Hash size={10} />
-                最近讨论 #{member.lastPostSeq}
-              </button>
-            )}
-          </div>
+          <SwarmMemberTelemetryChips
+            member={member}
+            devMode={devMode}
+            modelText={modelText}
+            wsBadge={wsBadge}
+            elapsedText={elapsedText}
+            tokensText={tokensText}
+            approxPrefix={approxPrefix}
+            cacheRead={cacheRead}
+            cacheRate={cacheRate}
+            thinkingTokens={thinkingTokens}
+            onJumpSeq={onJumpSeq}
+          />
         </div>
       )}
     </div>

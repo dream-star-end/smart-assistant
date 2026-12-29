@@ -869,4 +869,41 @@ describe("AuthGate — 桌面端 Codex 风格欢迎屏与无首页返回约束",
     fireEvent.click(screen.getByTestId("desktop-back-to-browser-login-btn"));
     expect(screen.getByTestId("desktop-auth-screen")).toBeInTheDocument();
   });
+
+  test("P0-2: 找回密码页在 publicCfgError 时展示安全配置失败提示与重新加载按钮", () => {
+    const onRetryPublicConfig = vi.fn();
+    render(
+      <AuthGate
+        {...base}
+        onLogin={vi.fn()}
+        onRequestReset={vi.fn()}
+        initialMode="forgot"
+        publicCfgError
+        onRetryPublicConfig={onRetryPublicConfig}
+      />,
+    );
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    const reloadBtn = screen.getByRole("button", { name: "重新加载" });
+    fireEvent.click(reloadBtn);
+    expect(onRetryPublicConfig).toHaveBeenCalledTimes(1);
+  });
+
+  test("P1-7: 重置密码页提供实时密码长度与一致性提示", () => {
+    render(
+      <AuthGate
+        {...base}
+        onLogin={vi.fn()}
+        onConfirmReset={vi.fn()}
+        initialMode="reset"
+        resetToken="tok_reset"
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "short" } });
+    expect(screen.getByText(/新密码至少 8 位/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "longenough1" } });
+    fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "longenough2" } });
+    expect(screen.getByTestId("reset-password-match")).toHaveTextContent("密码暂不一致");
+    fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "longenough1" } });
+    expect(screen.getByTestId("reset-password-match")).toHaveTextContent("两次密码一致");
+  });
 });

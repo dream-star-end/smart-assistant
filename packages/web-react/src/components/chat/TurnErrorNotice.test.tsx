@@ -45,11 +45,12 @@ test("OCV5-734 / P0-7: box_capacity_held waits silently without alert card or Bo
     />,
   );
 
-  // Brief auto-wait period shows quiet inline status, never an interruption alert card or "Box" copy.
+  // Brief auto-wait period shows quiet inline status with countdown and manual bypass, never an interruption alert card or "Box" copy.
   const waiting = screen.getByTestId("box-capacity-waiting-status");
-  expect(waiting).toHaveTextContent("上一步仍在收尾，马上自动继续…");
+  expect(waiting).toHaveTextContent(/上一步仍在收尾，约 \d+ 秒后自动继续…/);
+  expect(screen.getByRole("button", { name: "立即继续" })).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
   expect(document.body.textContent ?? "").not.toMatch(/\bBox\b|本轮暂时中断/);
   expect(onContinueInterrupted).not.toHaveBeenCalled();
 
@@ -79,6 +80,47 @@ test("OCV5-734 / P0-7: box_capacity_held waits silently without alert card or Bo
   );
   act(() => {
     vi.advanceTimersByTime(20_000);
+  });
+  expect(onContinueInterrupted).toHaveBeenCalledTimes(1);
+});
+
+test("box_capacity_held 点击「立即继续」可提前触发一次且后续倒计时不重复续发", () => {
+  vi.useFakeTimers();
+  const onContinueInterrupted = vi.fn();
+  const msg = {
+    id: "e-box-hold-manual",
+    role: "assistant",
+    text: "",
+    ts: 2,
+    _errorCode: "box_capacity_held",
+    _clientMessageId: "u-box-hold-manual",
+  } as ChatMessage;
+  const userMsg = {
+    id: "u-box-hold-manual",
+    role: "user",
+    text: "立即续跑",
+    ts: 1,
+    status: "error",
+  } as ChatMessage;
+
+  render(
+    <TurnStatusCard
+      msg={msg}
+      currentTurn={true}
+      cb={{
+        onContinueInterrupted,
+        resolveInterruptedContinuation: () => userMsg,
+      }}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "立即继续" }));
+  expect(onContinueInterrupted).toHaveBeenCalledTimes(1);
+  expect(onContinueInterrupted).toHaveBeenCalledWith(msg);
+  expect(screen.queryByTestId("box-capacity-waiting-status")).toBeNull();
+
+  act(() => {
+    vi.advanceTimersByTime(BOX_CAPACITY_HELD_WAIT_SECONDS * 1000 + 5_000);
   });
   expect(onContinueInterrupted).toHaveBeenCalledTimes(1);
 });

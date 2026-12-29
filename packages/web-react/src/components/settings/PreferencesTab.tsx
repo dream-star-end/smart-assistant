@@ -2,7 +2,7 @@ import { BuiltinHotkeysTable, modifierKeyLabel } from './BuiltinHotkeysTable'
 export { BuiltinHotkeysTable, isMacPlatform, modifierKeyLabel } from './BuiltinHotkeysTable'
 import type { PromptPrivacySupport } from '@openclaude/protocol/browser'
 import { Check, Contrast, Moon, Sun } from 'lucide-react'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { type RunningSendBehavior, useLocalComposerPrefs } from "../../hooks/useLocalComposerPrefs";
 import type { Theme } from '../../hooks/useTheme'
 import { api, apiErrorMessage } from '../../lib/api'
@@ -104,6 +104,85 @@ function ThemeMiniPreview({ variant }: { variant: Theme }) {
   )
 }
 
+function PreferencesNotifySection({
+  desktopNotify,
+  isDesktopApp,
+  prefs,
+  savingFields,
+  onPatchField,
+  toast,
+}: {
+  desktopNotify: ReturnType<typeof getDesktopNotifyState>
+  isDesktopApp: boolean
+  prefs: PrefsView
+  savingFields: ReadonlySet<string>
+  onPatchField: (p: Record<string, unknown>, opts?: { field?: string; savedToast?: string }) => Promise<boolean>
+  toast: ReturnType<typeof useToast>
+}) {
+  return (
+    <section id="settings-pref-notify" className="scroll-mt-4 py-5">
+      <div className="mb-3 text-section font-semibold text-fg">通知</div>
+      <div className="divide-y divide-border">
+        <label className="flex items-center justify-between gap-4 py-3.5" data-testid="desktop-notify-pref">
+          <span className="min-w-0">
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="text-body font-medium text-fg">桌面通知</span>
+              <span className="rounded-md bg-bg px-1.5 py-0.5 text-caption text-faint">仅本设备</span>
+            </span>
+            <span className="mt-0.5 block text-meta text-muted">
+              {desktopNotify.permission === 'unsupported'
+                ? isDesktopApp
+                  ? '当前系统暂不支持桌面通知'
+                  : '当前浏览器不支持系统桌面通知'
+                : desktopNotify.permission === 'denied'
+                  ? isDesktopApp
+                    ? '请在系统通知设置中允许「从简」发送通知'
+                    : '浏览器已拦截通知权限，请在地址栏站点设置中允许后重新开启'
+                  : '后台会话完成、出错或等待你拍板时发送系统通知'}
+            </span>
+          </span>
+          <Switch
+            aria-label="桌面通知"
+            checked={desktopNotify.enabled}
+            disabled={
+              desktopNotify.permission === 'unsupported' || desktopNotify.permission === 'denied'
+            }
+            onCheckedChange={(checked) => {
+              void requestDesktopNotifyToggle(checked).then(() => {
+                const next = getDesktopNotifyState()
+                if (next.enabled === checked) {
+                  toast(checked ? '已开启桌面通知（仅本设备）' : '已关闭桌面通知（仅本设备）', 'success')
+                }
+              })
+            }}
+          />
+        </label>
+        {NOTIF_FIELDS.map((f) => {
+          const fieldKey = String(f.key)
+          return (
+            <label key={fieldKey} className="flex items-center justify-between gap-4 py-3.5">
+              <span className="min-w-0">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-body font-medium text-fg">{f.label}</span>
+                  <span className="rounded-md bg-bg px-1.5 py-0.5 text-caption text-faint">跨设备同步</span>
+                </span>
+                {f.hint && <span className="mt-0.5 block text-meta text-muted">{f.hint}</span>}
+              </span>
+              <Switch
+                checked={prefs[f.key] === true}
+                disabled={savingFields.has(fieldKey)}
+                onCheckedChange={(c) =>
+                  void onPatchField({ [f.key]: c }, { field: fieldKey, savedToast: `已更新${f.label}` })
+                }
+              />
+            </label>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 /**
  * 通用偏好 Tab（Manus 2.0 视觉重构）：
  *  - 外观主题三选一可视化图标大卡（浅色 / 深色 / 自动 + 迷你界面线框示意）；
@@ -140,6 +219,7 @@ export function PreferencesTab({
   const composerPrefs = useLocalComposerPrefs();
   const iui = useIntelligentUiState();
   const isDesktopApp = isRunningInDesktopApp()
+  const themeReqSeqRef = useRef(0)
   void activeSessionId
   void privacySupport
   void autoDreamFeature
@@ -151,10 +231,12 @@ export function PreferencesTab({
 
   function handleSendKeyChange(next: "enter" | "mod-enter") {
     composerPrefs.setSendKey(next);
+    toast(next === "enter" ? "已保存发送键：Enter 发送（仅本设备）" : `已保存发送键：${modifierKeyLabel()}+Enter 发送（仅本设备）`, "success");
   }
 
   function handleFontSizeChange(next: "default" | "large") {
     composerPrefs.setFontSize(next);
+    toast(next === "large" ? "已切换为大字号（仅本设备）" : "已恢复默认字号（仅本设备）", "success");
   }
 
   useEffect(() => {
@@ -176,9 +258,9 @@ export function PreferencesTab({
   async function patch(
     p: Record<string, unknown>,
     opts?: { field?: string; savedToast?: string },
-  ) {
+  ): Promise<boolean> {
     const field = opts?.field
-    if (field && savingFields.has(field)) return
+    if (field && savingFields.has(field)) return false
     setErr(null)
     if (field) {
       setSavingFields((prev) => {
@@ -190,8 +272,10 @@ export function PreferencesTab({
     try {
       await onPatch(p)
       if (opts?.savedToast) toast(opts.savedToast, 'success')
+      return true
     } catch (e) {
       setErr(apiErrorMessage(e, '保存失败'))
+      return false
     } finally {
       if (field) {
         setSavingFields((prev) => {
@@ -209,6 +293,7 @@ export function PreferencesTab({
     setErr(null)
     try {
       await onPatch({ intelligent_ui: checked })
+      toast(checked ? '已开启交互式回答' : '已关闭交互式回答', 'success')
     } catch (e) {
       setIntelligentUiPref(prev)
       setErr(apiErrorMessage(e, '保存失败'))
@@ -221,15 +306,24 @@ export function PreferencesTab({
     setErr(null)
     try {
       await onPatch({ input_prediction: checked })
+      toast(checked ? '已开启输入预测' : '已关闭输入预测', 'success')
     } catch (e) {
       setInputPredictionPref(prev)
       setErr(apiErrorMessage(e, '保存失败'))
     }
   }
 
-  function changeTheme(t: Theme) {
+  async function changeTheme(t: Theme) {
+    const prev = theme
+    const seq = ++themeReqSeqRef.current
     onSetTheme(t)
-    void patch({ theme: uiToServerTheme(t) })
+    const ok = await patch(
+      { theme: uiToServerTheme(t) },
+      { savedToast: `已切换为${THEME_OPTIONS.find((o) => o.value === t)?.label ?? t}外观` },
+    )
+    if (!ok && themeReqSeqRef.current === seq) {
+      onSetTheme(prev)
+    }
   }
 
   async function changeDefaultModel(value: string) {
@@ -286,7 +380,10 @@ export function PreferencesTab({
 
       {/* 外观：Manus 2.0 三选一可视化图标大卡（浅色 / 深色 / 自动） */}
       <section id="settings-pref-theme" className="scroll-mt-4 py-5 first:pt-4">
-        <div className="mb-3 text-section font-semibold text-fg">外观</div>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="text-section font-semibold text-fg">外观</div>
+          <span className="text-caption text-faint">随账号跨设备同步</span>
+        </div>
         <div className="grid max-w-md grid-cols-3 gap-3" data-testid="theme-selector-grid">
           {THEME_OPTIONS.map((o) => {
             const active = theme === o.value
@@ -295,7 +392,7 @@ export function PreferencesTab({
                 key={o.value}
                 type="button"
                 data-active={active}
-                onClick={() => changeTheme(o.value)}
+                onClick={() => void changeTheme(o.value)}
                 aria-pressed={active}
                 className={cn(
                   'oc-manus-theme-card relative flex flex-col items-center gap-2.5 p-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
@@ -325,7 +422,10 @@ export function PreferencesTab({
 
       {/* 默认模型 + 思考深度 */}
       <section id="settings-pref-model" className="scroll-mt-4 py-5">
-        <div className="mb-2 text-section font-semibold text-fg">新对话默认</div>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="text-section font-semibold text-fg">新对话默认</div>
+          <span className="text-caption text-faint">随账号跨设备同步</span>
+        </div>
         <div className="divide-y divide-border">
           <div className="py-3.5">
             <label className="flex items-center justify-between gap-4">
@@ -394,7 +494,10 @@ export function PreferencesTab({
 
       {/* 智能交互：Intelligent UI & 输入预测 */}
       <section id="settings-pref-iui" className="scroll-mt-4 py-5">
-        <div className="mb-2 text-section font-semibold text-fg">智能交互</div>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="text-section font-semibold text-fg">智能交互</div>
+          <span className="text-caption text-faint">随账号跨设备同步</span>
+        </div>
         <div className="divide-y divide-border">
           <div className="flex items-start justify-between gap-6 py-3.5">
             <div className="min-w-0">
@@ -513,7 +616,9 @@ export function PreferencesTab({
           <div className="oc-callout oc-callout-warning flex items-center justify-between gap-3 rounded-xl px-4 py-3.5">
             <span className="min-w-0">
               <span className="block text-section font-medium text-fg">全面优化已下线</span>
-              <span className="block text-caption text-faint">关闭后不再在后台审计你的会话</span>
+              <span className="block text-caption text-faint">
+                旧版后台优化功能已下线，建议关闭；关闭不影响你已有的长期记忆。
+              </span>
             </span>
             <Button
               size="sm"
@@ -522,7 +627,10 @@ export function PreferencesTab({
               onClick={async () => {
                 setOptimizerClosing(true)
                 try {
-                  await patch({ auto_optimizer_enabled: false })
+                  await patch(
+                    { auto_optimizer_enabled: false },
+                    { savedToast: '已关闭旧版全面优化' },
+                  )
                 } finally {
                   setOptimizerClosing(false)
                 }
@@ -535,55 +643,14 @@ export function PreferencesTab({
       )}
 
       {/* 通知 */}
-      <section id="settings-pref-notify" className="scroll-mt-4 py-5">
-        <div className="mb-3 text-section font-semibold text-fg">通知</div>
-        <div className="divide-y divide-border">
-          <label className="flex items-center justify-between gap-4 py-3.5" data-testid="desktop-notify-pref">
-            <span className="min-w-0">
-              <span className="block text-body font-medium text-fg">桌面通知</span>
-              <span className="mt-0.5 block text-meta text-muted">
-                {desktopNotify.permission === 'unsupported'
-                  ? isDesktopApp
-                    ? '当前系统暂不支持桌面通知'
-                    : '当前浏览器不支持系统桌面通知'
-                  : desktopNotify.permission === 'denied'
-                    ? isDesktopApp
-                      ? '请在系统通知设置中允许「从简」发送通知'
-                      : '浏览器已拦截通知权限，请在地址栏站点设置中允许后重新开启'
-                    : '后台会话完成、出错或等待你拍板时发送系统通知'}
-              </span>
-            </span>
-            <Switch
-              aria-label="桌面通知"
-              checked={desktopNotify.enabled}
-              disabled={
-                desktopNotify.permission === 'unsupported' || desktopNotify.permission === 'denied'
-              }
-              onCheckedChange={(checked) => {
-                void requestDesktopNotifyToggle(checked)
-              }}
-            />
-          </label>
-          {NOTIF_FIELDS.map((f) => {
-            const fieldKey = String(f.key)
-            return (
-              <label key={fieldKey} className="flex items-center justify-between gap-4 py-3.5">
-                <span className="min-w-0">
-                  <span className="block text-body font-medium text-fg">{f.label}</span>
-                  {f.hint && <span className="mt-0.5 block text-meta text-muted">{f.hint}</span>}
-                </span>
-                <Switch
-                  checked={prefs[f.key] === true}
-                  disabled={savingFields.has(fieldKey)}
-                  onCheckedChange={(c) =>
-                    void patch({ [f.key]: c }, { field: fieldKey, savedToast: `已更新${f.label}` })
-                  }
-                />
-              </label>
-            )
-          })}
-        </div>
-      </section>
+      <PreferencesNotifySection
+        desktopNotify={desktopNotify}
+        isDesktopApp={isDesktopApp}
+        prefs={prefs}
+        savingFields={savingFields}
+        onPatchField={patch}
+        toast={toast}
+      />
 
       {confirmLongContextEl}
     </div>

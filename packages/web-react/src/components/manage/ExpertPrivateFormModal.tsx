@@ -1,14 +1,16 @@
 import { Sparkles, Trash2 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
-import { api, apiErrorMessage } from "../../lib/api";
+import { useEffect, useId, useRef, useState } from "react";
+import { ApiError, api, apiErrorMessage } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import {
   type LocalAgentRecord,
   expertLocalApi,
   slugifyPrivateExpertId,
 } from "../../lib/expertLocalApi";
+import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Button, Field, Input, Modal, Notice, Select, Textarea } from "../ui";
+import { Alert, Button, Field, Input, Modal, Notice, Select, Textarea, useConfirm } from "../ui";
 import { ExpertAvatar } from "../ui/ExpertAvatar";
 
 type EmojiGroupId = "common" | "office" | "tech" | "creative";
@@ -85,6 +87,271 @@ export interface ExpertPrivateFormModalProps {
   onDeleted?: (agentId: string) => void;
 }
 
+function ExpertAvatarEmojiSection({
+  emojiInputId,
+  avatarEmoji,
+  onAvatarEmojiChange,
+  emojiGroup,
+  onEmojiGroupChange,
+}: {
+  emojiInputId: string;
+  avatarEmoji: string;
+  onAvatarEmojiChange: (next: string) => void;
+  emojiGroup: EmojiGroupId;
+  onEmojiGroupChange: (next: EmojiGroupId) => void;
+}) {
+  const activeEmojiGroup =
+    AVATAR_EMOJI_GROUPS.find((group) => group.id === emojiGroup) ?? AVATAR_EMOJI_GROUPS[0];
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor={emojiInputId} className="text-body font-medium text-fg">
+          头像图标
+        </label>
+        <div
+          role="tablist"
+          aria-label="头像图标分类"
+          className="flex flex-wrap items-center gap-1"
+        >
+          {AVATAR_EMOJI_GROUPS.map((group) => (
+            <button
+              key={group.id}
+              type="button"
+              role="tab"
+              aria-selected={activeEmojiGroup.id === group.id}
+              data-testid={`expert-emoji-group-${group.id}`}
+              onClick={() => onEmojiGroupChange(group.id)}
+              className={cn(
+                "rounded-full px-2.5 py-0.5 text-caption font-medium transition-colors",
+                activeEmojiGroup.id === group.id
+                  ? "bg-accent-soft text-accent"
+                  : "text-faint hover:bg-hover hover:text-fg",
+              )}
+            >
+              {group.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {activeEmojiGroup.emojis.map((emoji) => (
+          <button
+            key={emoji}
+            type="button"
+            aria-label={`选择图标 ${emoji}`}
+            aria-pressed={avatarEmoji.trim() === emoji}
+            onClick={() => onAvatarEmojiChange(emoji)}
+            className={cn(
+              "flex size-9 items-center justify-center rounded-lg border text-lg transition-colors",
+              avatarEmoji.trim() === emoji
+                ? "border-accent bg-accent-soft"
+                : "border-border bg-surface hover:border-border-strong hover:bg-hover",
+            )}
+          >
+            {emoji}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <Input
+          id={emojiInputId}
+          aria-label="自定义头像 Emoji"
+          data-testid="expert-private-emoji-input"
+          value={avatarEmoji}
+          onChange={(e) => onAvatarEmojiChange(e.target.value)}
+          maxLength={16}
+          placeholder="或手动输入自定义 Emoji（留空则使用名称首字）"
+          className="h-8 text-meta"
+        />
+        {avatarEmoji.trim() && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="expert-private-emoji-clear"
+            onClick={() => onAvatarEmojiChange("")}
+            className="shrink-0 text-caption text-muted hover:text-fg"
+          >
+            改用首字
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ExpertPersonaField({
+  personaId,
+  personaText,
+  onPersonaTextChange,
+  loadingPersona,
+  personaLoadError,
+  onRetryLoadPersona,
+  onApplyStarter,
+}: {
+  personaId: string;
+  personaText: string;
+  onPersonaTextChange: (next: string) => void;
+  loadingPersona: boolean;
+  personaLoadError: string | null;
+  onRetryLoadPersona: () => void;
+  onApplyStarter: (starterPersona: string) => void;
+}) {
+  const disabled = loadingPersona || Boolean(personaLoadError);
+  const placeholder = loadingPersona
+    ? "正在读取现有人设…"
+    : personaLoadError
+      ? "人设加载失败，请先点击上方「重试加载」"
+      : "例如：你是我的专属周报助理。每次收到零散条目时，先归类为「本周完成 / 下周计划 / 风险阻塞」，保持简洁克制，不编造数据。";
+  return (
+    <Field
+      label="人设提示词"
+      htmlFor={personaId}
+      hint="用自然语言说明它的身份、回答风格与注意事项即可"
+    >
+      <div className="flex flex-col gap-2">
+        {personaLoadError && (
+          <Alert
+            tone="danger"
+            density="compact"
+            data-testid="expert-private-persona-error"
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-testid="expert-private-persona-retry"
+                onClick={onRetryLoadPersona}
+              >
+                重试加载
+              </Button>
+            }
+          >
+            {personaLoadError}
+          </Alert>
+        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-caption text-faint">
+            <Sparkles size={12} aria-hidden="true" />
+            快速套用：
+          </span>
+          {PERSONA_STARTERS.map((starter) => (
+            <button
+              key={starter.label}
+              type="button"
+              disabled={disabled}
+              onClick={() => onApplyStarter(starter.persona)}
+              className="rounded-full border border-border bg-surface px-2.5 py-0.5 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {starter.label}
+            </button>
+          ))}
+        </div>
+        <Textarea
+          id={personaId}
+          data-testid="expert-private-persona-input"
+          value={personaText}
+          onChange={(e) => onPersonaTextChange(e.target.value)}
+          rows={5}
+          disabled={disabled}
+          placeholder={placeholder}
+        />
+      </div>
+    </Field>
+  );
+}
+
+function ExpertPrivateFormFooter({
+  canDelete,
+  mode,
+  confirmDelete,
+  onSetConfirmDelete,
+  saving,
+  deleting,
+  submitDisabled,
+  onDelete,
+  onCancel,
+}: {
+  canDelete: boolean;
+  mode: "create" | "edit";
+  confirmDelete: boolean;
+  onSetConfirmDelete: (next: boolean) => void;
+  saving: boolean;
+  deleting: boolean;
+  submitDisabled: boolean;
+  onDelete: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/80 pt-3">
+      {canDelete ? (
+        confirmDelete ? (
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={deleting}
+              data-testid="expert-private-delete-confirm"
+              onClick={onDelete}
+            >
+              确认删除
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={deleting}
+              onClick={() => onSetConfirmDelete(false)}
+            >
+              取消
+            </Button>
+          </div>
+        ) : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="expert-private-delete-trigger"
+            disabled={saving || deleting}
+            onClick={() => onSetConfirmDelete(true)}
+            className="text-danger hover:bg-danger-soft/50 hover:text-danger"
+          >
+            <Trash2 size={14} aria-hidden="true" />
+            删除私用专家
+          </Button>
+        )
+      ) : (
+        <span className="text-caption text-faint">保存后可随时回来修改或删除</span>
+      )}
+
+      <div className="flex items-center gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={saving || deleting}
+          onClick={onCancel}
+        >
+          取消
+        </Button>
+        <Button
+          type="submit"
+          variant="primary"
+          size="sm"
+          loading={saving}
+          disabled={submitDisabled}
+          data-testid="expert-private-submit"
+        >
+          {mode === "edit" ? "保存修改" : "创建专家"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function ExpertPrivateFormModal({
   open,
   auth,
@@ -108,23 +375,45 @@ export function ExpertPrivateFormModal({
   const [personaText, setPersonaText] = useState("");
   const [models, setModels] = useState<PublicModel[]>([]);
   const [loadingPersona, setLoadingPersona] = useState(false);
+  const [personaLoadError, setPersonaLoadError] = useState<string | null>(null);
+  const [personaReloadNonce, setPersonaReloadNonce] = useState(0);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [developerMode] = useDeveloperMode();
+  const [confirmDialog, confirmDialogEl] = useConfirm();
+  const initialSnapshotRef = useRef({
+    displayName: "",
+    description: "",
+    avatarEmoji: "✨",
+    selectedModel: "auto",
+    personaText: "",
+  });
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setPersonaLoadError(null);
     setConfirmDelete(false);
     if (mode === "edit" && initialExpert) {
       const nextEmoji = initialExpert.avatarEmoji?.trim() ?? "";
-      setDisplayName(initialExpert.name);
-      setDescription(initialExpert.description ?? "");
+      const nextName = initialExpert.name;
+      const nextDesc = initialExpert.description ?? "";
+      const nextModel = initialExpert.model?.trim() || "auto";
+      setDisplayName(nextName);
+      setDescription(nextDesc);
       setAvatarEmoji(nextEmoji);
       setEmojiGroup(findEmojiGroupId(nextEmoji));
-      setSelectedModel(initialExpert.model?.trim() || "auto");
+      setSelectedModel(nextModel);
       setPersonaText("");
+      initialSnapshotRef.current = {
+        displayName: nextName,
+        description: nextDesc,
+        avatarEmoji: nextEmoji,
+        selectedModel: nextModel,
+        personaText: "",
+      };
     } else {
       setDisplayName("");
       setDescription("");
@@ -132,6 +421,13 @@ export function ExpertPrivateFormModal({
       setEmojiGroup("common");
       setSelectedModel("auto");
       setPersonaText("");
+      initialSnapshotRef.current = {
+        displayName: "",
+        description: "",
+        avatarEmoji: "✨",
+        selectedModel: "auto",
+        personaText: "",
+      };
     }
   }, [open, mode, initialExpert]);
 
@@ -153,20 +449,42 @@ export function ExpertPrivateFormModal({
   }, [open, auth]);
 
   useEffect(() => {
+    void personaReloadNonce;
     if (!open || mode !== "edit" || !initialExpert?.id) {
       setLoadingPersona(false);
+      setPersonaLoadError(null);
       return;
     }
     let alive = true;
     setLoadingPersona(true);
+    setPersonaLoadError(null);
     expertLocalApi
       .getAgentPersona(auth, initialExpert.id)
       .then((doc) => {
         if (!alive) return;
         setPersonaText(doc.text);
+        initialSnapshotRef.current = {
+          ...initialSnapshotRef.current,
+          personaText: doc.text,
+        };
       })
-      .catch(() => {
-        // Private agent may not have a persona file yet.
+      .catch((err) => {
+        if (!alive) return;
+        const status =
+          err instanceof ApiError
+            ? err.status
+            : typeof (err as { status?: unknown })?.status === "number"
+              ? (err as { status: number }).status
+              : null;
+        if (status === 404) {
+          // 404 表示该私用专家尚未保存过人设文件，按空人设处理。
+          setPersonaText("");
+          setPersonaLoadError(null);
+          return;
+        }
+        setPersonaLoadError(
+          apiErrorMessage(err, "读取现有人设失败，请重试加载后再保存，以免意外清空原人设。"),
+        );
       })
       .finally(() => {
         if (alive) setLoadingPersona(false);
@@ -174,19 +492,57 @@ export function ExpertPrivateFormModal({
     return () => {
       alive = false;
     };
-  }, [open, mode, initialExpert?.id, auth]);
+  }, [open, mode, initialExpert?.id, auth, personaReloadNonce]);
+
+  const isDirty =
+    open &&
+    (displayName !== initialSnapshotRef.current.displayName ||
+      description !== initialSnapshotRef.current.description ||
+      avatarEmoji !== initialSnapshotRef.current.avatarEmoji ||
+      selectedModel !== initialSnapshotRef.current.selectedModel ||
+      (!personaLoadError && !loadingPersona && personaText !== initialSnapshotRef.current.personaText));
+
+  const guardClose = useUnsavedChangesGuard(isDirty, confirmDialog, {
+    title: "放弃未保存的专家配置？",
+    body: "当前专家信息尚未保存，关闭后将丢失本次修改。",
+  });
+
+  const handleRequestClose = () => {
+    if (saving || deleting) return;
+    void guardClose(onClose);
+  };
 
   const modelOptions = [
     { value: "auto", label: "默认跟随（自动）" },
-    ...models.map((m) => ({
-      value: m.id,
-      label: m.display_name ? `${m.display_name}（${m.id}）` : m.id,
-    })),
+    ...models.map((m) => {
+      const displayNameText = typeof m.display_name === "string" ? m.display_name.trim() : "";
+      return {
+        value: m.id,
+        label: developerMode
+          ? displayNameText
+            ? `${displayNameText}（${m.id}）`
+            : m.id
+          : displayNameText || m.id,
+      };
+    }),
   ];
+
+  const handleApplyStarter = async (starterPersona: string) => {
+    if (loadingPersona || Boolean(personaLoadError)) return;
+    if (personaText.trim().length > 0 && personaText.trim() !== starterPersona.trim()) {
+      const ok = await confirmDialog({
+        title: "替换现有人设内容？",
+        body: "快速套用模板将覆盖你当前已输入的人设提示词。",
+        confirmText: "确认替换",
+      });
+      if (ok !== true) return;
+    }
+    setPersonaText(starterPersona);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving || deleting) return;
+    if (saving || deleting || loadingPersona || personaLoadError) return;
     const trimmedName = displayName.trim();
     if (!trimmedName) {
       setError("请填写专家名称");
@@ -252,16 +608,16 @@ export function ExpertPrivateFormModal({
       : displayName.trim()
         ? `private-preview-${displayName.trim()}`
         : "private-preview";
-  const activeEmojiGroup =
-    AVATAR_EMOJI_GROUPS.find((group) => group.id === emojiGroup) ?? AVATAR_EMOJI_GROUPS[0];
 
   return (
-    <Modal
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && !saving && !deleting) onClose();
-      }}
-      title={mode === "edit" ? "编辑个人私用专家" : "新建个人私用专家"}
+    <>
+      {confirmDialogEl}
+      <Modal
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) handleRequestClose();
+        }}
+        title={mode === "edit" ? "编辑个人私用专家" : "新建个人私用专家"}
       description="仅保存在你自己的工作空间，无需发布审核，创建后立即可以在对话和专家选择器中召唤。"
       className="max-w-xl"
     >
@@ -322,82 +678,13 @@ export function ExpertPrivateFormModal({
           />
         </Field>
 
-        <div className="flex flex-col gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor={emojiInputId} className="text-body font-medium text-fg">
-              头像图标
-            </label>
-            <div
-              role="tablist"
-              aria-label="头像图标分类"
-              className="flex flex-wrap items-center gap-1"
-            >
-              {AVATAR_EMOJI_GROUPS.map((group) => (
-                <button
-                  key={group.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeEmojiGroup.id === group.id}
-                  data-testid={`expert-emoji-group-${group.id}`}
-                  onClick={() => setEmojiGroup(group.id)}
-                  className={cn(
-                    "rounded-full px-2.5 py-0.5 text-caption font-medium transition-colors",
-                    activeEmojiGroup.id === group.id
-                      ? "bg-accent-soft text-accent"
-                      : "text-faint hover:bg-hover hover:text-fg",
-                  )}
-                >
-                  {group.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {activeEmojiGroup.emojis.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                aria-label={`选择图标 ${emoji}`}
-                aria-pressed={avatarEmoji.trim() === emoji}
-                onClick={() => setAvatarEmoji(emoji)}
-                className={cn(
-                  "flex size-9 items-center justify-center rounded-lg border text-lg transition-colors",
-                  avatarEmoji.trim() === emoji
-                    ? "border-accent bg-accent-soft"
-                    : "border-border bg-surface hover:border-border-strong hover:bg-hover",
-                )}
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Input
-              id={emojiInputId}
-              aria-label="自定义头像 Emoji"
-              data-testid="expert-private-emoji-input"
-              value={avatarEmoji}
-              onChange={(e) => setAvatarEmoji(e.target.value)}
-              maxLength={16}
-              placeholder="或手动输入自定义 Emoji（留空则使用名称首字）"
-              className="h-8 text-meta"
-            />
-            {avatarEmoji.trim() && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="expert-private-emoji-clear"
-                onClick={() => setAvatarEmoji("")}
-                className="shrink-0 text-caption text-muted hover:text-fg"
-              >
-                改用首字
-              </Button>
-            )}
-          </div>
-        </div>
+        <ExpertAvatarEmojiSection
+          emojiInputId={emojiInputId}
+          avatarEmoji={avatarEmoji}
+          onAvatarEmojiChange={setAvatarEmoji}
+          emojiGroup={emojiGroup}
+          onEmojiGroupChange={setEmojiGroup}
+        />
 
         <Field label="默认模型" htmlFor={modelId} hint="默认跟随当前对话所选模型，也可以指定固定模型">
           <Select
@@ -409,109 +696,29 @@ export function ExpertPrivateFormModal({
           />
         </Field>
 
-        <Field
-          label="人设提示词"
-          htmlFor={personaId}
-          hint="用自然语言说明它的身份、回答风格与注意事项即可"
-        >
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-caption text-faint">
-                <Sparkles size={12} aria-hidden="true" />
-                快速套用：
-              </span>
-              {PERSONA_STARTERS.map((starter) => (
-                <button
-                  key={starter.label}
-                  type="button"
-                  onClick={() => setPersonaText(starter.persona)}
-                  className="rounded-full border border-border bg-surface px-2.5 py-0.5 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg"
-                >
-                  {starter.label}
-                </button>
-              ))}
-            </div>
-            <Textarea
-              id={personaId}
-              data-testid="expert-private-persona-input"
-              value={personaText}
-              onChange={(e) => setPersonaText(e.target.value)}
-              rows={5}
-              disabled={loadingPersona}
-              placeholder={
-                loadingPersona
-                  ? "正在读取现有人设…"
-                  : "例如：你是我的专属周报助理。每次收到零散条目时，先归类为「本周完成 / 下周计划 / 风险阻塞」，保持简洁克制，不编造数据。"
-              }
-            />
-          </div>
-        </Field>
+        <ExpertPersonaField
+          personaId={personaId}
+          personaText={personaText}
+          onPersonaTextChange={setPersonaText}
+          loadingPersona={loadingPersona}
+          personaLoadError={personaLoadError}
+          onRetryLoadPersona={() => setPersonaReloadNonce((n) => n + 1)}
+          onApplyStarter={(starter) => void handleApplyStarter(starter)}
+        />
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/80 pt-3">
-          {mode === "edit" && initialExpert?.id ? (
-            confirmDelete ? (
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="danger"
-                  size="sm"
-                  loading={deleting}
-                  data-testid="expert-private-delete-confirm"
-                  onClick={() => void handleDelete()}
-                >
-                  确认删除
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={deleting}
-                  onClick={() => setConfirmDelete(false)}
-                >
-                  取消
-                </Button>
-              </div>
-            ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="expert-private-delete-trigger"
-                disabled={saving || deleting}
-                onClick={() => setConfirmDelete(true)}
-                className="text-danger hover:bg-danger-soft/50 hover:text-danger"
-              >
-                <Trash2 size={14} aria-hidden="true" />
-                删除私用专家
-              </Button>
-            )
-          ) : (
-            <span className="text-caption text-faint">保存后可随时回来修改或删除</span>
-          )}
-
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={saving || deleting}
-              onClick={onClose}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              loading={saving}
-              disabled={deleting || loadingPersona}
-              data-testid="expert-private-submit"
-            >
-              {mode === "edit" ? "保存修改" : "创建专家"}
-            </Button>
-          </div>
-        </div>
+        <ExpertPrivateFormFooter
+          canDelete={mode === "edit" && Boolean(initialExpert?.id)}
+          mode={mode}
+          confirmDelete={confirmDelete}
+          onSetConfirmDelete={setConfirmDelete}
+          saving={saving}
+          deleting={deleting}
+          submitDisabled={deleting || loadingPersona || Boolean(personaLoadError)}
+          onDelete={() => void handleDelete()}
+          onCancel={handleRequestClose}
+        />
       </form>
-    </Modal>
+      </Modal>
+    </>
   );
 }

@@ -98,8 +98,8 @@ export function SiteTemplatePreviewModal({
               </a>
             </div>
 
-            {/* 中：桌面/手机视口切换 + 刷新 + 新标签打开 */}
-            <div className="hidden items-center gap-1.5 md:flex">
+            {/* 中：桌面/手机视口切换 + 刷新 + 新标签打开（窄屏保留紧凑图标） */}
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
               <fieldset
                 aria-label="预览设备切换"
                 className="oc-surface-recessed m-0 inline-flex items-center gap-0.5 rounded-lg border-0 p-0.5"
@@ -111,14 +111,14 @@ export function SiteTemplatePreviewModal({
                   data-testid="template-preview-viewport-desktop"
                   onClick={() => setViewport("desktop")}
                   className={cn(
-                    "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-2.5",
                     viewport === "desktop"
                       ? "oc-segmented-thumb font-medium text-fg"
                       : "text-muted hover:text-fg",
                   )}
                 >
                   <Monitor size={13} aria-hidden="true" />
-                  <span>桌面</span>
+                  <span className="hidden sm:inline">桌面</span>
                 </button>
                 <button
                   type="button"
@@ -127,14 +127,14 @@ export function SiteTemplatePreviewModal({
                   data-testid="template-preview-viewport-mobile"
                   onClick={() => setViewport("mobile")}
                   className={cn(
-                    "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-2.5",
                     viewport === "mobile"
                       ? "oc-segmented-thumb font-medium text-fg"
                       : "text-muted hover:text-fg",
                   )}
                 >
                   <Smartphone size={13} aria-hidden="true" />
-                  <span>手机</span>
+                  <span className="hidden sm:inline">手机</span>
                 </button>
               </fieldset>
 

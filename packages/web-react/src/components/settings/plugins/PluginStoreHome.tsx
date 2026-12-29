@@ -1,6 +1,7 @@
 import "../../../styles/plugin-store.css";
 import { ChevronLeft, ChevronRight, Plug, Puzzle, SearchX, Sparkles } from "lucide-react";
 import { useEffect, useMemo } from "react";
+import { useDeveloperMode } from "../../../lib/developerMode";
 import { PLUGIN_STORE_SECTIONS, type PluginStoreSectionId } from "../../../lib/pluginStoreCatalog";
 import type { MarketplaceMyPublish } from "../../../lib/types";
 import { cn } from "../../../lib/utils";
@@ -72,6 +73,99 @@ const SOURCE_KIND_RANK: Record<PluginSourceKind, number> = {
   builtin: 2,
 };
 
+function MyPluginsEntryCard({
+  installedItems,
+  publishes,
+  onOpen,
+}: {
+  installedItems: readonly StoreHomeItem[];
+  publishes?: ScopedPublishesState;
+  onOpen: () => void;
+}) {
+  const previewInstalled = installedItems.slice(0, MAX_PREVIEW_ICONS);
+  const overflowInstalledCount = Math.max(0, installedItems.length - MAX_PREVIEW_ICONS);
+  const hasAnyBroken = installedItems.some((it) => it.broken);
+
+  return (
+    <button
+      type="button"
+      data-testid="my-plugins-entry-card"
+      aria-label="打开我的插件"
+      onClick={onOpen}
+      className="oc-plugin-entry-card group flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <span className="flex min-w-0 items-center gap-3.5">
+        <span
+          aria-hidden="true"
+          className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-hover text-fg transition-colors group-hover:bg-active"
+        >
+          <Puzzle size={20} strokeWidth={1.75} />
+        </span>
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex items-center gap-2">
+            <span className="truncate text-title font-semibold text-fg">我的插件</span>
+            {installedItems.length > 0 && (
+              <span className="rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted">
+                {installedItems.length}
+              </span>
+            )}
+            {hasAnyBroken && <StatusDot tone="warning" />}
+          </span>
+          <span className="truncate text-meta text-muted">
+            已连接和启用的插件
+            {publishes && !publishes.loading && publishes.pendingCount > 0
+              ? ` · ${publishes.pendingCount} 个待审发布`
+              : publishes && !publishes.loading && publishes.publishedCount > 0
+                ? ` · ${publishes.publishedCount} 个社区发布`
+                : ""}
+          </span>
+        </span>
+      </span>
+
+      <span className="flex shrink-0 items-center gap-2.5">
+        {previewInstalled.length > 0 && (
+          <span
+            data-testid="plugins-installed-strip"
+            className="flex items-center gap-1.5"
+            aria-hidden="true"
+          >
+            {previewInstalled.map((item) => (
+              <span
+                key={item.key}
+                data-installed-tile={item.key}
+                className={cn("relative inline-flex", !item.enabled && "opacity-55")}
+              >
+                <PluginBrandIcon
+                  slug={item.key}
+                  name={item.label}
+                  brandKey={item.meta.brandKey}
+                  size="xs"
+                />
+                {item.broken && (
+                  <span className="absolute -right-0.5 -top-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
+                    <StatusDot tone="warning" />
+                  </span>
+                )}
+              </span>
+            ))}
+            {overflowInstalledCount > 0 && (
+              <span className="flex size-7 items-center justify-center rounded-lg bg-hover text-caption font-semibold text-muted">
+                +{overflowInstalledCount}
+              </span>
+            )}
+          </span>
+        )}
+        <ChevronRight
+          size={18}
+          strokeWidth={1.85}
+          aria-hidden="true"
+          className="text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
+        />
+      </span>
+    </button>
+  );
+}
+
 export function PluginStoreHome({
   items,
   loading,
@@ -93,6 +187,8 @@ export function PluginStoreHome({
   onPublishNew,
   onEditAndResubmit,
 }: PluginStoreHomeProps) {
+  const [developerMode] = useDeveloperMode();
+
   useEffect(() => {
     void MyPublishesSection.preload();
     void PublishStatusBadge.preload();
@@ -283,7 +379,7 @@ export function PluginStoreHome({
             查看全部插件
           </Button>
         )}
-        {onOpenQuickMcp && (
+        {developerMode && onOpenQuickMcp && (
           <Button size="sm" variant="secondary" onClick={onOpenQuickMcp}>
             粘贴 MCP 地址
           </Button>
@@ -407,7 +503,9 @@ export function PluginStoreHome({
               hint: needle
                 ? `在我的插件中没有找到包含「${ws.trimmedQuery}」的项目。`
                 : mineFilter === "custom"
-                  ? "通过 AI 帮我接入、粘贴 MCP 地址或导入 OpenAPI 添加的插件会显示在这里。"
+                  ? developerMode
+                    ? "通过 AI 帮我接入、粘贴 MCP 地址或导入 OpenAPI 添加的插件会显示在这里。"
+                    : "通过「让 AI 帮我接入」添加的自定义插件会显示在这里。"
                   : mineFilter === "store"
                     ? "去插件商店挑选常用工具，点一下 + 即可一键启用。"
                     : mineFilter === "disabled"
@@ -462,90 +560,15 @@ export function PluginStoreHome({
   }
 
   // Primary View: 插件首页
-  const previewInstalled = installedItems.slice(0, MAX_PREVIEW_ICONS);
-  const overflowInstalledCount = Math.max(0, installedItems.length - MAX_PREVIEW_ICONS);
-  const hasAnyBroken = installedItems.some((it) => it.broken);
-
   return (
     <div className="flex flex-col gap-6 pb-6">
       {/* 顶部「我的插件」独立入口卡（与「我的技能」1:1 对称） */}
       {!needle && (
-        <button
-          type="button"
-          data-testid="my-plugins-entry-card"
-          aria-label="打开我的插件"
-          onClick={() => onToggleInstalledOnly(true)}
-          className="oc-plugin-entry-card group flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <span className="flex min-w-0 items-center gap-3.5">
-            <span
-              aria-hidden="true"
-              className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-hover text-fg transition-colors group-hover:bg-active"
-            >
-              <Puzzle size={20} strokeWidth={1.75} />
-            </span>
-            <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="flex items-center gap-2">
-                <span className="truncate text-title font-semibold text-fg">我的插件</span>
-                {installedItems.length > 0 && (
-                  <span className="rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted">
-                    {installedItems.length}
-                  </span>
-                )}
-                {hasAnyBroken && <StatusDot tone="warning" />}
-              </span>
-              <span className="truncate text-meta text-muted">
-                已连接和启用的插件
-                {publishes && !publishes.loading && publishes.pendingCount > 0
-                  ? ` · ${publishes.pendingCount} 个待审发布`
-                  : publishes && !publishes.loading && publishes.publishedCount > 0
-                    ? ` · ${publishes.publishedCount} 个社区发布`
-                    : ""}
-              </span>
-            </span>
-          </span>
-
-          <span className="flex shrink-0 items-center gap-2.5">
-            {previewInstalled.length > 0 && (
-              <span
-                data-testid="plugins-installed-strip"
-                className="flex items-center gap-1.5"
-                aria-hidden="true"
-              >
-                {previewInstalled.map((item) => (
-                  <span
-                    key={item.key}
-                    data-installed-tile={item.key}
-                    className={cn("relative inline-flex", !item.enabled && "opacity-55")}
-                  >
-                    <PluginBrandIcon
-                      slug={item.key}
-                      name={item.label}
-                      brandKey={item.meta.brandKey}
-                      size="xs"
-                    />
-                    {item.broken && (
-                      <span className="absolute -right-0.5 -top-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
-                        <StatusDot tone="warning" />
-                      </span>
-                    )}
-                  </span>
-                ))}
-                {overflowInstalledCount > 0 && (
-                  <span className="flex size-7 items-center justify-center rounded-lg bg-hover text-caption font-semibold text-muted">
-                    +{overflowInstalledCount}
-                  </span>
-                )}
-              </span>
-            )}
-            <ChevronRight
-              size={18}
-              strokeWidth={1.85}
-              aria-hidden="true"
-              className="text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
-            />
-          </span>
-        </button>
+        <MyPluginsEntryCard
+          installedItems={installedItems}
+          publishes={publishes}
+          onOpen={() => onToggleInstalledOnly(true)}
+        />
       )}
 
       {/* 「推荐」区块头 + 分类胶囊 + 双列卡片流 */}
@@ -620,7 +643,7 @@ export function PluginStoreHome({
       </section>
 
       {/* 底部温暖自然的 AI 协作引导条 */}
-      {(onOpenAiAssist || onOpenQuickMcp) && (
+      {(onOpenAiAssist || (developerMode && onOpenQuickMcp)) && (
         <footer
           data-testid="plugins-ai-assist-footer"
           className="mt-1 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/75 bg-surface/70 px-4 py-3.5 text-meta"
@@ -650,7 +673,7 @@ export function PluginStoreHome({
                 <span>让 AI 帮我接入</span>
               </Button>
             )}
-            {onOpenQuickMcp && (
+            {developerMode && onOpenQuickMcp && (
               <button
                 type="button"
                 data-testid="plugins-open-paste-mcp-footer"

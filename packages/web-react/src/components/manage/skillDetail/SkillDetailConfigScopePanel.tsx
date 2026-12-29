@@ -79,64 +79,63 @@ export function SkillDetailConfigScopePanel({
         />
       </button>
 
-      {/* 常用直达按钮条：始终克制露出，方便老用户和单测一步直达 */}
-      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
-        <button
-          type="button"
-          onClick={onOpenFiles}
-          className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-        >
-          <FileText size={13} strokeWidth={1.75} aria-hidden="true" />
-          <span>查看详情</span>
-        </button>
-        {installedState && onOpenWorkbench && (
-          <>
-            <button
-              type="button"
-              onClick={() => onOpenWorkbench("body")}
-              className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-            >
-              <Pencil size={12.5} strokeWidth={1.75} aria-hidden="true" />
-              <span>{isWritable ? "编辑技能" : "工作台查看"}</span>
-            </button>
-            {showEvalEntry && (
-              <button
-                type="button"
-                onClick={() => onOpenWorkbench("evals")}
-                className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-              >
-                <FlaskConical size={12.5} strokeWidth={1.75} aria-hidden="true" />
-                <span>{isWritable ? "评测与训练" : "查看评测"}</span>
-              </button>
-            )}
-          </>
-        )}
-        {canToggleEnable && onPublishToCommunity && (
-          <button
-            type="button"
-            data-testid="skill-detail-publish-btn"
-            onClick={() => onPublishToCommunity(skill)}
-            className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-          >
-            <Upload size={12.5} strokeWidth={1.75} aria-hidden="true" />
-            <span>发布到社区</span>
-          </button>
-        )}
-        {isWritable && onDelete && (
-          <button
-            type="button"
-            onClick={onDelete}
-            className="oc-btn-tactile ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-caption font-medium text-faint transition-colors hover:bg-hover hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-          >
-            <Trash2 size={12.5} strokeWidth={1.75} aria-hidden="true" />
-            <span>删除技能</span>
-          </button>
-        )}
-      </div>
-
       {advancedOpen && (
         <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-muted">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenFiles}
+              className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              <FileText size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>查看技能文件</span>
+            </button>
+            {installedState && onOpenWorkbench && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenWorkbench("body")}
+                  className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                >
+                  <Pencil size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{isWritable ? "编辑技能" : "工作台查看"}</span>
+                </button>
+                {showEvalEntry && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenWorkbench("evals")}
+                    className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                  >
+                    <FlaskConical size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{isWritable ? "评测与训练" : "查看评测"}</span>
+                  </button>
+                )}
+              </>
+            )}
+            {canToggleEnable && onPublishToCommunity && (
+              <button
+                type="button"
+                data-testid="skill-detail-publish-btn"
+                onClick={() => onPublishToCommunity(skill)}
+                className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              >
+                <Upload size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                <span>发布到社区</span>
+              </button>
+            )}
+            {isWritable && onDelete && (
+              <button
+                type="button"
+                onClick={onDelete}
+                className="oc-btn-tactile ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-caption font-medium text-faint transition-colors hover:bg-hover hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              >
+                <Trash2 size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                <span>删除技能</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3 text-caption text-muted">
             <span>当前适用：{scopeLabels.length > 0 ? scopeLabels.join("、") : "暂未启用"}</span>
             <span className="font-mono text-faint">{skill.name}</span>
           </div>

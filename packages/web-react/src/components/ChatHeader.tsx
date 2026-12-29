@@ -607,7 +607,7 @@ export const ChatHeader = memo(function ChatHeader({
                     }}
                   >
                     <Monitor size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
-                    <span className="flex-1">在桌面端打开</span>
+                    <span className="flex-1">在桌面版打开</span>
                   </DropdownMenuItem>
                 </>
               )}

@@ -73,7 +73,7 @@ export function AgentPanel(props: {
     try {
       await studioApi.sendDirectorMessage(props.auth, project.id, text)
       setDraft('')
-      toast('已交给导演 agent 处理', 'success')
+      toast('已交给导演助手处理', 'success')
       props.onReload?.()
     } catch (err) {
       const msg = studioErrorText(err)
@@ -107,13 +107,13 @@ export function AgentPanel(props: {
     }
   }
   return (
-    <aside className="st-panel st-agent-panel" aria-label="导演 agent">
+    <aside className="st-panel st-agent-panel" aria-label="导演助手">
       <div className="st-row st-agent-head">
         <span className="st-agent-av" aria-hidden="true">
           <Sparkles size={17} />
         </span>
         <div style={{ minWidth: 0 }}>
-          <div className="st-h3">导演 agent</div>
+          <div className="st-h3">导演助手</div>
           <div className="st-cap st-row" style={{ gap: 6 }}>
             <span
               className="st-dot"

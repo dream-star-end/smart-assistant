@@ -34,6 +34,7 @@ import {
   Progress,
   Spinner,
   Switch,
+  Tooltip,
   useConfirm,
 } from "../ui";
 import { ClientConfigGuides } from "./developer/ClientConfigGuides";
@@ -77,8 +78,8 @@ function resolveExpiryIso(preset: ExpiryPreset, customDate: string): string | nu
     return new Date(Date.now() + found.days * 86_400_000).toISOString();
   }
   if (preset === "custom" && customDate) {
-    // End of selected calendar day (UTC)
-    const d = new Date(`${customDate}T23:59:59.000Z`);
+    // End of selected calendar day in user's local timezone (consistent with Beijing time display)
+    const d = new Date(`${customDate}T23:59:59`);
     if (!Number.isNaN(d.getTime())) return d.toISOString();
   }
   return null;
@@ -710,6 +711,7 @@ function ApiKeyRow({
 }) {
   const [editing, setEditing] = useState<"label" | "limit" | null>(null);
   const [draft, setDraft] = useState("");
+  const [editErr, setEditErr] = useState<string | null>(null);
   const disabled = k.disabledAt !== null;
   const expired = isExpired(k.expiresAt);
   const pct = limitPercent(k.spentCredits, k.creditLimit);
@@ -718,20 +720,34 @@ function ApiKeyRow({
 
   function startEdit(kind: "label" | "limit") {
     setDraft(kind === "label" ? k.label : (k.creditLimit ?? ""));
+    setEditErr(null);
     setEditing(kind);
   }
 
   async function commit() {
     if (editing === "label") {
       const v = draft.trim();
-      if (!v || v === k.label) return setEditing(null);
-      if (await onPatch({ label: v })) setEditing(null);
+      if (!v || v === k.label) {
+        setEditErr(null);
+        return setEditing(null);
+      }
+      if (await onPatch({ label: v })) {
+        setEditErr(null);
+        setEditing(null);
+      }
       return;
     }
     if (editing === "limit") {
       const v = draft.trim();
-      if (v === (k.creditLimit ?? "")) return setEditing(null);
-      if (v !== "" && !/^[1-9][0-9]{0,18}$/.test(v)) return;
+      if (v === (k.creditLimit ?? "")) {
+        setEditErr(null);
+        return setEditing(null);
+      }
+      if (v !== "" && !/^[1-9][0-9]{0,18}$/.test(v)) {
+        setEditErr("请输入大于 0 的整数，留空表示不限");
+        return;
+      }
+      setEditErr(null);
       if (await onPatch({ creditLimit: v === "" ? null : v })) setEditing(null);
     }
   }
@@ -809,9 +825,17 @@ function ApiKeyRow({
                 </Badge>
               )}
               {allowedCount > 0 && (
-                <Badge tone="info" size="sm" title={`允许模型：${k.allowedModels?.join(", ")}`}>
-                  <Layers size={10} strokeWidth={1.8} />限 {allowedCount} 个模型
-                </Badge>
+                <Tooltip touchTap content={`允许模型：${k.allowedModels?.join(", ")}`}>
+                  <button
+                    type="button"
+                    aria-label={`限 ${allowedCount} 个模型：${k.allowedModels?.join(", ")}`}
+                    className="inline-flex rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Badge tone="info" size="sm">
+                      <Layers size={10} strokeWidth={1.8} />限 {allowedCount} 个模型
+                    </Badge>
+                  </button>
+                </Tooltip>
               )}
               {typeof k.rpmLimit === "number" && k.rpmLimit > 0 && (
                 <Badge tone="neutral" size="sm">
@@ -854,61 +878,118 @@ function ApiKeyRow({
         </IconButton>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2 text-caption text-faint">
-        <span className="shrink-0 tabular-nums">已用 {formatCredits(k.spentCredits)} 积分</span>
-        {editing === "limit" ? (
-          <span className="flex items-center gap-1">
-            <span>/ 上限</span>
-            <Input
-              autoFocus
-              inputMode="numeric"
-              value={draft}
-              aria-label="积分上限(留空为不限)"
-              placeholder="不限"
-              onChange={(e) => setDraft(e.target.value.replace(/[^\d]/g, ""))}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) void commit();
-                if (e.key === "Escape") setEditing(null);
-              }}
-              className="h-6 w-28 bg-bg px-2 py-0 text-caption"
-            />
-            <IconBtn label="保存上限" onClick={() => void commit()} disabled={busy}>
-              <Check size={13} />
-            </IconBtn>
-            <IconBtn label="取消" onClick={() => setEditing(null)}>
-              <X size={13} />
-            </IconBtn>
-          </span>
-        ) : (
-          <button
-            type="button"
-            onClick={() => startEdit("limit")}
-            disabled={busy}
-            className="inline-flex items-center rounded px-1 text-caption text-muted underline-offset-2 hover:text-fg hover:underline focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-2"
-          >
-            {k.creditLimit === null ? "设置上限" : `/ 上限 ${formatCredits(k.creditLimit)}`}
-          </button>
-        )}
-        {pct !== null && pct >= 100 && (
-          <Badge tone="danger" size="sm">
-            已达上限
-          </Badge>
-        )}
-        {pct !== null && pct >= 80 && pct < 100 && (
-          <Badge tone="warning" size="sm">
-            接近上限
-          </Badge>
-        )}
-        {pct !== null && (
-          <Progress
-            value={pct}
-            tone={tone}
-            aria-label={`已用 ${pct}%`}
-            className="ml-auto h-1.5 w-24"
-          />
-        )}
-      </div>
+      <ApiKeyLimitBar
+        spentCredits={k.spentCredits}
+        creditLimit={k.creditLimit}
+        editingLimit={editing === "limit"}
+        draft={draft}
+        editErr={editErr}
+        busy={busy}
+        pct={pct}
+        tone={tone}
+        onStartEdit={() => startEdit("limit")}
+        onDraftChange={(val) => {
+          setDraft(val);
+          if (editErr) setEditErr(null);
+        }}
+        onCommit={() => void commit()}
+        onCancel={() => {
+          setEditErr(null);
+          setEditing(null);
+        }}
+      />
     </li>
+  );
+}
+
+function ApiKeyLimitBar({
+  spentCredits,
+  creditLimit,
+  editingLimit,
+  draft,
+  editErr,
+  busy,
+  pct,
+  tone,
+  onStartEdit,
+  onDraftChange,
+  onCommit,
+  onCancel,
+}: {
+  spentCredits: string;
+  creditLimit: string | null;
+  editingLimit: boolean;
+  draft: string;
+  editErr: string | null;
+  busy: boolean;
+  pct: number | null;
+  tone: "neutral" | "danger" | "warning" | "brand";
+  onStartEdit: () => void;
+  onDraftChange: (value: string) => void;
+  onCommit: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2 text-caption text-faint">
+      <span className="shrink-0 tabular-nums">已用 {formatCredits(spentCredits)} 积分</span>
+      {editingLimit ? (
+        <span className="flex flex-wrap items-center gap-1">
+          <span>/ 上限</span>
+          <Input
+            autoFocus
+            inputMode="numeric"
+            value={draft}
+            aria-label="积分上限(留空为不限)"
+            aria-invalid={editErr ? true : undefined}
+            placeholder="不限"
+            onChange={(e) => onDraftChange(e.target.value.replace(/[^\d]/g, ""))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) onCommit();
+              if (e.key === "Escape") onCancel();
+            }}
+            className="h-6 w-28 bg-bg px-2 py-0 text-caption"
+          />
+          <IconBtn label="保存上限" onClick={onCommit} disabled={busy}>
+            <Check size={13} />
+          </IconBtn>
+          <IconBtn label="取消" onClick={onCancel}>
+            <X size={13} />
+          </IconBtn>
+          {editErr && (
+            <span role="alert" className="text-caption text-danger">
+              {editErr}
+            </span>
+          )}
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={onStartEdit}
+          disabled={busy}
+          className="inline-flex items-center rounded px-1 text-caption text-muted underline-offset-2 hover:text-fg hover:underline focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-2"
+        >
+          {creditLimit === null ? "设置上限" : `/ 上限 ${formatCredits(creditLimit)}`}
+        </button>
+      )}
+      {pct !== null && pct >= 100 && (
+        <Badge tone="danger" size="sm">
+          已达上限
+        </Badge>
+      )}
+      {pct !== null && pct >= 80 && pct < 100 && (
+        <Badge tone="warning" size="sm">
+          接近上限
+        </Badge>
+      )}
+      {pct !== null && (
+        <Progress
+          value={pct}
+          tone={tone}
+          aria-label={`已用 ${pct}%`}
+          className="ml-auto h-1.5 w-24"
+        />
+      )}
+    </div>
   );
 }
 

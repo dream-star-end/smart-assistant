@@ -3,8 +3,9 @@
  * 图片统一走 shell 的 Media(https 或容器文件,失败显示图标色块)。
  */
 import { ArrowUpRight, Check } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
+import { useToast } from "../ui";
 import { GalleryLightbox } from "./GalleryLightbox";
 import type { CardsSpec, GallerySpec, SwatchesSpec, TilesSpec } from "./schema";
 import { Frame, Glyph, Inline, Media } from "./shell";
@@ -130,6 +131,9 @@ export function GalleryBlock({ spec, notes, streaming, nested }: BlockProps<Gall
 
 export function SwatchesBlock({ spec, notes, streaming, nested }: BlockProps<SwatchesSpec>) {
   const [copied, setCopied] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const toast = useToast();
+  useEffect(() => () => clearTimeout(timerRef.current), []);
   return (
     <Frame
       kind="swatches"
@@ -153,9 +157,10 @@ export function SwatchesBlock({ spec, notes, streaming, nested }: BlockProps<Swa
                 try {
                   await navigator.clipboard.writeText(c.hex);
                   setCopied(c.hex);
-                  setTimeout(() => setCopied(null), 1400);
+                  clearTimeout(timerRef.current);
+                  timerRef.current = setTimeout(() => setCopied(null), 1400);
                 } catch {
-                  /* 剪贴板不可用 */
+                  toast("复制失败，请手动选中文本复制", "error");
                 }
               }}
             >

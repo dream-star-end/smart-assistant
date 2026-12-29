@@ -10,7 +10,7 @@ import {
 } from "../../lib/desktopClientEnv";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Button } from "../ui";
+import { Button, useConfirm } from "../ui";
 
 /** 某台电脑上为项目关联的本机文件夹。 */
 export interface ProjectLocalFolderBinding {
@@ -216,10 +216,22 @@ export function ProjectLocalFolderSection({
   demo?: boolean;
 }): ReactElement {
   const { folders, isDesktop } = useProjectLocalFolders(projectId, authSession, demo);
+  const [confirm, confirmEl] = useConfirm();
   const here = folders.find((f) => f.isThisDevice);
   const elsewhere = folders.filter((f) => !f.isThisDevice);
+  const handleUnbind = async () => {
+    const ok = await confirm({
+      title: "取消关联本机文件夹？",
+      body: "取消关联不会删除你电脑上的本地文件，但该项目已有本机对话将无法继续直接读写该目录。",
+      confirmText: "确认取消关联",
+      danger: true,
+    });
+    if (ok !== true) return;
+    triggerDesktopShellAction({ type: "unbind-project-folder", projectId });
+  };
   return (
     <section data-testid="project-local-folder" className="oc-surface-recessed flex flex-col gap-2.5 rounded-xl p-3">
+      {confirmEl}
       <div className="flex items-center gap-2">
         <span className="oc-icon-badge size-7 rounded-lg" aria-hidden>
           <FolderOpen size={14} />
@@ -244,7 +256,7 @@ export function ProjectLocalFolderSection({
               )}
             >
               <Laptop size={14} aria-hidden className="shrink-0" />
-              <span className="min-w-0 flex-1 truncate">
+              <span className="min-w-0 flex-1 truncate" title={folderLabel(f)}>
                 <span className="font-medium">{f.folderName}</span>
                 <span className="text-muted">（{f.isThisDevice ? "这台电脑" : f.deviceName}）</span>
               </span>
@@ -272,7 +284,7 @@ export function ProjectLocalFolderSection({
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => triggerDesktopShellAction({ type: "unbind-project-folder", projectId })}
+                onClick={() => void handleUnbind()}
               >
                 取消关联
               </Button>

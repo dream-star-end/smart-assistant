@@ -1,12 +1,14 @@
 import { ImageOff } from "lucide-react";
 import type { Attach } from "../../lib/composerAttachments";
+import { useDeveloperMode } from "../../lib/developerMode";
 import {
+  IMAGE_CAPABILITY_NOTICE_DEV_TEXT,
   IMAGE_CAPABILITY_NOTICE_TEXT,
   modelLacksNativeImageInput,
 } from "../../lib/engineCapabilityHints";
 import type { PublicModel } from "../../lib/types";
 
-export { IMAGE_CAPABILITY_NOTICE_TEXT, modelLacksNativeImageInput };
+export { IMAGE_CAPABILITY_NOTICE_DEV_TEXT, IMAGE_CAPABILITY_NOTICE_TEXT, modelLacksNativeImageInput };
 
 export interface ImageCapabilityNoticeProps {
   attachments: ReadonlyArray<Pick<Attach, "id" | "kind">>;
@@ -26,6 +28,7 @@ export function ImageCapabilityNotice({
   modelId,
   onSwitchModel,
 }: ImageCapabilityNoticeProps) {
+  const [developerMode] = useDeveloperMode();
   const hasImage = attachments.some((item) => item.kind === "image");
   if (!hasImage || !modelLacksNativeImageInput(model, modelId)) {
     return null;
@@ -39,7 +42,7 @@ export function ImageCapabilityNotice({
     >
       <span className="inline-flex min-w-0 items-center gap-1.5">
         <ImageOff size={13} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-warning" />
-        <span>{IMAGE_CAPABILITY_NOTICE_TEXT}</span>
+        <span>{developerMode ? IMAGE_CAPABILITY_NOTICE_DEV_TEXT : IMAGE_CAPABILITY_NOTICE_TEXT}</span>
       </span>
       {onSwitchModel && (
         <button

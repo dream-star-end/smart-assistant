@@ -6,14 +6,18 @@ import {
   ChevronDown,
   Copy,
   Crown,
+  KeyRound,
+  LogOut,
   Plus,
   ReceiptText,
+  ShieldCheck,
   Sparkles,
   TrendingUp,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChartCard, barConfig, chartNum, donutConfig, useChart } from "../charts";
 import { api, apiErrorMessage } from "../../lib/api";
+import { publishAuthLogout } from "../../lib/authBroadcast";
 import { useDeveloperMode } from "../../lib/developerMode";
 import type {
   AuthSession,
@@ -24,7 +28,17 @@ import type {
   User,
 } from "../../lib/types";
 import { cn, formatCredits } from "../../lib/utils";
-import { Alert, Badge, Button, Progress, SegmentedControl, Skeleton, Spinner } from "../ui";
+import {
+  Alert,
+  Badge,
+  Button,
+  Progress,
+  SegmentedControl,
+  Skeleton,
+  Spinner,
+  useConfirm,
+  useToast,
+} from "../ui";
 import { insufficientCreditsCopy } from "../../lib/chat/pure";
 import { domainViews, viewSlot } from "../../hooks/domainViews";
 const CreateOrgDialog = viewSlot(async () => (await domainViews().org()).CreateOrgDialog);
@@ -75,7 +89,14 @@ const LEDGER_PAGE = 20;
  *  - 积分收支图与账单流水完整保留。
  */
 export function AccountTab({
-  auth, user, onManageSub, reloadKey, onRefreshMe, onOpenOrg,
+  auth,
+  user,
+  onManageSub,
+  reloadKey,
+  onRefreshMe,
+  onOpenOrg,
+  onLogout,
+  onCloseSettings,
 }: {
   auth: AuthSession;
   user: User | null;
@@ -83,9 +104,17 @@ export function AccountTab({
   reloadKey: number;
   onRefreshMe?: () => void;
   onOpenOrg?: () => void;
+  onLogout?: () => void;
+  onCloseSettings?: () => void;
 }) {
+  const toast = useToast();
+  const [confirmLogout, confirmLogoutEl] = useConfirm();
   const [rows, setRows] = useState<UsageLedgerRow[]>([]);
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
+  const [resetSending, setResetSending] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
+  const [resetErr, setResetErr] = useState<string | null>(null);
+  const [resetCooldown, setResetCooldown] = useState(0);
   const handleOpenOrg = useCallback(() => {
     if (onOpenOrg) return onOpenOrg();
     window.history.pushState({}, "", "/org");
@@ -115,17 +144,67 @@ export function AccountTab({
     };
   }, []);
 
-  const copyValue = useCallback(async (field: "email" | "id", value: string) => {
-    if (!value) return;
+  useEffect(() => {
+    if (resetCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResetCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resetCooldown]);
+
+  const copyValue = useCallback(
+    async (field: "email" | "id", value: string) => {
+      if (!value) return;
+      try {
+        await navigator.clipboard.writeText(value);
+        setCopiedField(field);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopiedField(null), 2000);
+      } catch {
+        setCopiedField(null);
+        toast("复制失败，请手动选中复制", "error");
+      }
+    },
+    [toast],
+  );
+
+  const handleRequestPasswordReset = useCallback(async () => {
+    const email = user?.email?.trim();
+    if (!email || resetSending || resetCooldown > 0) return;
+    setResetSending(true);
+    setResetErr(null);
     try {
-      await navigator.clipboard.writeText(value);
-      setCopiedField(field);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedField(null), 2000);
-    } catch {
-      setCopiedField(null);
+      await api.requestPasswordReset(email);
+      setResetSent(true);
+      setResetCooldown(60);
+      toast(`已向 ${email} 发送重置密码邮件`, "success");
+    } catch (e) {
+      setResetErr(apiErrorMessage(e, "发送重置密码邮件失败，请稍后重试"));
+    } finally {
+      setResetSending(false);
     }
-  }, []);
+  }, [user?.email, resetSending, resetCooldown, toast]);
+
+  const handleLogoutClick = useCallback(async () => {
+    const confirmed = await confirmLogout({
+      title: "确认退出登录？",
+      body: "退出后将清除本设备当前登录状态，下次访问需要重新登录。",
+      confirmText: "退出登录",
+      cancelText: "取消",
+      danger: true,
+    });
+    if (confirmed !== true) return;
+    if (onLogout) {
+      onCloseSettings?.();
+      onLogout();
+      return;
+    }
+    const expectedEpoch = auth.snapshot().epoch;
+    publishAuthLogout();
+    if (typeof api.logout === "function") {
+      void api.logout(auth);
+    }
+    auth.expire(expectedEpoch);
+    onCloseSettings?.();
+  }, [auth, confirmLogout, onCloseSettings, onLogout]);
 
   // 积分收支卡（窗口口径，独立于用量 Tab）。
   const [acctWindow, setAcctWindow] = useState<UsageReportWindow>("30d");
@@ -327,7 +406,8 @@ export function AccountTab({
 
       {/* 2. 极简圆角细边白底额度总览卡（对标 Manus 2.0 图 1/2 额度卡） */}
       <section
-        className="rounded-xl border border-border bg-surface p-5"
+        id="settings-account-quota"
+        className="scroll-mt-4 rounded-xl border border-border bg-surface p-5"
         data-testid="account-quota-card"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -373,8 +453,9 @@ export function AccountTab({
                 <span>积分余额</span>
               </div>
               {sub && (
-                <div className="mt-0.5 pl-[23px] text-caption tabular-nums text-faint">
-                  套餐期内 {formatCredits(sub.balance.period)} + 钱包 {formatCredits(sub.balance.wallet)}
+                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 pl-[23px] text-meta tabular-nums text-muted">
+                  <span>当期套餐（到期清零）{formatCredits(sub.balance.period)}</span>
+                  <span>永久钱包（永不过期）{formatCredits(sub.balance.wallet)}</span>
                 </div>
               )}
             </div>
@@ -397,13 +478,13 @@ export function AccountTab({
                   <CalendarClock size={15} strokeWidth={1.7} className="shrink-0 text-muted" aria-hidden />
                   <span>每月周期额度</span>
                 </div>
-                <div className="mt-0.5 pl-[23px] text-caption tabular-nums text-faint">
+                <div className="mt-0.5 pl-[23px] text-meta tabular-nums text-muted">
                   {subLoading ? (
                     <Skeleton className="h-3.5 w-36" />
                   ) : sub ? (
                     <>
-                      每月 {formatCredits(sub.monthlyCredits)} 积分 · 本期剩余{" "}
-                      {formatCredits(sub.periodCredits)}
+                      每月刷新 {formatCredits(sub.monthlyCredits)} 积分
+                      {sub.paid && fmtDate(sub.periodEnd) ? ` · 到期 ${fmtDate(sub.periodEnd)}` : ""}
                     </>
                   ) : null}
                 </div>
@@ -468,8 +549,8 @@ export function AccountTab({
           </>
         )}
 
-        <p className="mt-3.5 text-caption leading-relaxed text-faint">
-          按实际用量扣费，优先消耗套餐内积分（含加量包，当期有效），用完后再扣除永久有效的钱包余额。
+        <p className="oc-surface-recessed mt-3.5 rounded-lg px-3 py-2 text-meta leading-relaxed text-muted">
+          扣减顺序：按实际用量扣费，优先消耗当期套餐积分（含加量包，当期有效），用完后再扣除永久有效的钱包余额。
         </p>
       </section>
 
@@ -481,6 +562,11 @@ export function AccountTab({
             <div className="mt-0.5 truncate text-meta text-muted" data-testid="account-email">
               {user?.email || "未绑定邮箱"}
             </div>
+            {!user?.email && (
+              <p className="mt-1 text-caption leading-relaxed text-faint">
+                当前账号未绑定邮箱（通常为第三方快捷登录），暂不支持接收账单邮件或通过邮件重置密码。
+              </p>
+            )}
           </div>
           {user?.email && (
             <Button
@@ -541,72 +627,7 @@ export function AccountTab({
         )}
 
         {/* 组织行（全角色直达 /org 独立工作台） */}
-        <div className="py-3.5" data-testid="account-org-row">
-          {org ? (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-body font-medium text-fg">我的组织</span>
-                  <span className="text-meta font-semibold text-fg">{org.name}</span>
-                  <Badge tone="neutral" size="sm">
-                    {orgRoleLabel}
-                  </Badge>
-                  {org.billing_delegate && (
-                    <Badge tone="accent" size="sm">
-                      财务委派
-                    </Badge>
-                  )}
-                </div>
-                {org.status === "suspended" ? (
-                  <Alert tone="warning" className="mt-2 text-meta">
-                    该组织已被暂停，组织钱包与共享技能暂不可用。
-                  </Alert>
-                ) : (
-                  <p className="mt-1 text-caption text-faint">
-                    {org.billing_enabled
-                      ? "你的对话用量可由组织钱包统一结算。"
-                      : "该组织未对你开启统一结算，用量按个人账户计费。"}
-                  </p>
-                )}
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                data-testid="account-open-org-btn"
-                onClick={handleOpenOrg}
-                className="shrink-0 gap-1.5 rounded-lg"
-              >
-                <Building2 size={14} strokeWidth={1.75} />
-                进入组织工作台
-                <ArrowRight size={13} strokeWidth={1.75} />
-              </Button>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <div className="text-body font-medium text-fg">组织与团队</div>
-                <p className="mt-0.5 text-caption text-muted">
-                  通过邀请链接加入现有团队，或自助创建企业组织，共享积分池、部门架构、技能与统一发票。
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  data-testid="account-open-org-btn"
-                  onClick={handleOpenOrg}
-                  className="shrink-0 gap-1.5 rounded-lg"
-                >
-                  <Building2 size={14} strokeWidth={1.75} />
-                  组织与团队
-                  <ArrowRight size={13} strokeWidth={1.75} />
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
+        <AccountOrgRow org={org} orgRoleLabel={orgRoleLabel} onOpenOrg={handleOpenOrg} />
 
         {user?.id && !developerMode && (
           <div className="py-1 sm:py-2.5">
@@ -628,6 +649,17 @@ export function AccountTab({
           </div>
         )}
       </section>
+
+      {/* 3.5 账号与安全（重置密码邮件 + 退出登录） */}
+      <AccountSecuritySection
+        email={user?.email}
+        resetSending={resetSending}
+        resetSent={resetSent}
+        resetErr={resetErr}
+        resetCooldown={resetCooldown}
+        onRequestPasswordReset={() => void handleRequestPasswordReset()}
+        onLogoutClick={() => void handleLogoutClick()}
+      />
 
       {/* 4. 积分收支（窗口口径图表，独立于用量 Tab） */}
       <section className="rounded-xl border border-border bg-surface p-4">
@@ -720,89 +752,15 @@ export function AccountTab({
       </section>
 
       {/* 5. 账单流水 */}
-      <section className="rounded-xl border border-border bg-surface p-4">
-        <div className="mb-1 flex items-center gap-2">
-          <ReceiptText size={15} strokeWidth={1.75} className="text-muted" aria-hidden />
-          <div>
-            <div className="text-section font-semibold text-fg">账单流水</div>
-            <p className="text-caption text-faint">对话结束后结算入账，时间为北京时间</p>
-          </div>
-        </div>
-        {err && (
-          <div className="my-2">
-            <Alert tone="danger" className="text-meta">
-              {err}
-            </Alert>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="mt-2"
-              aria-label="重试账单流水"
-              onClick={() => setLedgerReloadTick((tick) => tick + 1)}
-            >
-              重试
-            </Button>
-          </div>
-        )}
-        {loading ? (
-          <div className="flex items-center justify-center gap-2 py-8 text-body text-faint">
-            <Spinner /> 加载中…
-          </div>
-        ) : err && rows.length === 0 ? null : rows.length === 0 ? (
-          <div className="oc-surface-recessed mt-3 rounded-xl py-6 text-center text-body text-faint">
-            暂无账单记录
-          </div>
-        ) : (
-          <>
-            <ul className="mt-2.5 flex flex-col divide-y divide-border/60">
-              {rows.map((r) => {
-                const neg = r.delta.trim().startsWith("-");
-                const reason = ledgerRowView(r);
-                return (
-                  <li
-                    key={r.id}
-                    className="flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-hover/70"
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span
-                        className="block truncate text-section font-medium text-fg"
-                        title={reason.raw ?? undefined}
-                      >
-                        {reason.label}
-                        {reason.memo ? <span className="font-normal text-faint"> · {reason.memo}</span> : null}
-                      </span>
-                      <span className="mt-0.5 block truncate text-caption tabular-nums text-faint">
-                        {shortTime(r.created_at)} · 余额 {formatCredits(r.balance_after)} 积分
-                      </span>
-                    </span>
-                    <span
-                      className={cn(
-                        "shrink-0 font-mono text-section font-semibold tabular-nums",
-                        neg ? "text-fg" : "text-success",
-                      )}
-                    >
-                      <span>{neg ? "" : "+"}{formatCredits(r.delta)}</span>
-                      <span className="ml-0.5 font-sans text-caption font-normal text-faint">积分</span>
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-            {nextBefore && (
-              <div className="pt-3 text-center">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={loadMore}
-                  disabled={loadingMore}
-                >
-                  {loadingMore ? "加载中…" : "加载更多"}
-                </Button>
-              </div>
-            )}
-          </>
-        )}
-      </section>
+      <AccountLedgerSection
+        err={err}
+        loading={loading}
+        rows={rows}
+        nextBefore={nextBefore}
+        loadingMore={loadingMore}
+        onRetry={() => setLedgerReloadTick((tick) => tick + 1)}
+        onLoadMore={loadMore}
+      />
 
       <CreateOrgDialog
         open={createOrgOpen}
@@ -813,6 +771,278 @@ export function AccountTab({
           onRefreshMe?.();
         }}
       />
+      {confirmLogoutEl}
     </div>
+  );
+}
+
+function AccountOrgRow({
+  org,
+  orgRoleLabel,
+  onOpenOrg,
+}: {
+  org: User["org"] | null;
+  orgRoleLabel: string;
+  onOpenOrg: () => void;
+}) {
+  return (
+    <div id="settings-account-org" className="scroll-mt-4 py-3.5" data-testid="account-org-row">
+      {org ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-body font-medium text-fg">我的组织</span>
+              <span className="text-meta font-semibold text-fg">{org.name}</span>
+              <Badge tone="neutral" size="sm">
+                {orgRoleLabel}
+              </Badge>
+              {org.billing_delegate && (
+                <Badge tone="accent" size="sm">
+                  财务委派
+                </Badge>
+              )}
+            </div>
+            {org.status === "suspended" ? (
+              <Alert tone="warning" className="mt-2 text-meta">
+                该组织已被暂停，组织钱包与共享技能暂不可用。
+              </Alert>
+            ) : (
+              <p className="mt-1 text-caption text-faint">
+                {org.billing_enabled
+                  ? "你的对话用量可由组织钱包统一结算。"
+                  : "该组织未对你开启统一结算，用量按个人账户计费。"}
+              </p>
+            )}
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            data-testid="account-open-org-btn"
+            onClick={onOpenOrg}
+            className="shrink-0 gap-1.5 rounded-lg"
+          >
+            <Building2 size={14} strokeWidth={1.75} />
+            进入组织工作台
+            <ArrowRight size={13} strokeWidth={1.75} />
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-body font-medium text-fg">组织与团队</div>
+            <p className="mt-0.5 text-caption text-muted">
+              通过邀请链接加入现有团队，或自助创建企业组织，共享积分池、部门架构、技能与统一发票。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="account-open-org-btn"
+              onClick={onOpenOrg}
+              className="shrink-0 gap-1.5 rounded-lg"
+            >
+              <Building2 size={14} strokeWidth={1.75} />
+              组织与团队
+              <ArrowRight size={13} strokeWidth={1.75} />
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AccountSecuritySection({
+  email,
+  resetSending,
+  resetSent,
+  resetErr,
+  resetCooldown,
+  onRequestPasswordReset,
+  onLogoutClick,
+}: {
+  email?: string | null;
+  resetSending: boolean;
+  resetSent: boolean;
+  resetErr: string | null;
+  resetCooldown: number;
+  onRequestPasswordReset: () => void;
+  onLogoutClick: () => void;
+}) {
+  return (
+    <section
+      id="settings-account-security"
+      data-testid="account-security-section"
+      aria-label="账号与安全"
+      className="scroll-mt-4 rounded-xl border border-border bg-surface p-4"
+    >
+      <div className="mb-3 flex items-center gap-2">
+        <ShieldCheck size={15} strokeWidth={1.75} className="text-muted" aria-hidden />
+        <div className="text-section font-semibold text-fg">账号与安全</div>
+      </div>
+      <div className="divide-y divide-border">
+        <div className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-body font-medium text-fg">
+              <KeyRound size={14} strokeWidth={1.75} className="shrink-0 text-muted" aria-hidden />
+              <span>重置登录密码</span>
+            </div>
+            {email ? (
+              <p className="mt-0.5 text-meta leading-relaxed text-muted">
+                发送密码重置链接到 <span className="font-medium text-fg">{email}</span>，点击邮件内链接即可设置新密码。
+              </p>
+            ) : (
+              <p className="mt-0.5 text-meta leading-relaxed text-muted">
+                当前账号尚未绑定邮箱，暂无法通过邮件重置密码；如需调整登录安全设置，请前往对应的第三方登录平台管理。
+              </p>
+            )}
+            {resetSent && email && (
+              <p role="status" className="mt-1.5 text-meta text-success" data-testid="account-reset-sent">
+                重置密码邮件已发送至 {email}，请查收邮箱（如未收到请检查垃圾邮件箱）。
+              </p>
+            )}
+            {resetErr && (
+              <Alert tone="danger" className="mt-2 text-meta">
+                {resetErr}
+              </Alert>
+            )}
+          </div>
+          {email && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="account-password-reset-btn"
+              loading={resetSending}
+              disabled={resetSending || resetCooldown > 0}
+              onClick={onRequestPasswordReset}
+              className="shrink-0 rounded-lg"
+            >
+              {resetCooldown > 0 ? `已发送（${resetCooldown}s）` : "发送重置密码邮件"}
+            </Button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-body font-medium text-fg">
+              <LogOut size={14} strokeWidth={1.75} className="shrink-0 text-muted" aria-hidden />
+              <span>退出登录</span>
+            </div>
+            <p className="mt-0.5 text-meta leading-relaxed text-muted">
+              退出当前设备的登录状态，下次访问需要重新登录。
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            data-testid="account-logout-btn"
+            onClick={onLogoutClick}
+            className="shrink-0 gap-1.5 rounded-lg text-danger hover:border-danger/35 hover:bg-danger-soft/50"
+          >
+            <LogOut size={13} strokeWidth={1.8} aria-hidden />
+            退出登录
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AccountLedgerRow({ row: r }: { row: UsageLedgerRow }) {
+  const neg = r.delta.trim().startsWith("-");
+  const reason = ledgerRowView(r);
+  return (
+    <li className="flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-hover/70">
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-section font-medium text-fg" title={reason.raw ?? undefined}>
+          {reason.label}
+          {reason.memo ? <span className="font-normal text-faint"> · {reason.memo}</span> : null}
+        </span>
+        <span className="mt-0.5 block truncate text-caption tabular-nums text-faint">
+          {shortTime(r.created_at)} · 余额 {formatCredits(r.balance_after)} 积分
+        </span>
+      </span>
+      <span
+        className={cn(
+          "shrink-0 font-mono text-section font-semibold tabular-nums",
+          neg ? "text-fg" : "text-success",
+        )}
+      >
+        <span>
+          {neg ? "" : "+"}
+          {formatCredits(r.delta)}
+        </span>
+        <span className="ml-0.5 font-sans text-caption font-normal text-faint">积分</span>
+      </span>
+    </li>
+  );
+}
+
+function AccountLedgerSection({
+  err,
+  loading,
+  rows,
+  nextBefore,
+  loadingMore,
+  onRetry,
+  onLoadMore,
+}: {
+  err: string | null;
+  loading: boolean;
+  rows: UsageLedgerRow[];
+  nextBefore: string | null;
+  loadingMore: boolean;
+  onRetry: () => void;
+  onLoadMore: () => void;
+}) {
+  return (
+    <section id="settings-account-ledger" className="scroll-mt-4 rounded-xl border border-border bg-surface p-4">
+      <div className="mb-1 flex items-center gap-2">
+        <ReceiptText size={15} strokeWidth={1.75} className="text-muted" aria-hidden />
+        <div>
+          <div className="text-section font-semibold text-fg">账单流水</div>
+          <p className="text-caption text-faint">对话结束后结算入账，时间为北京时间</p>
+        </div>
+      </div>
+      {err && (
+        <div className="my-2">
+          <Alert tone="danger" className="text-meta">
+            {err}
+          </Alert>
+          <Button size="sm" variant="secondary" className="mt-2" aria-label="重试账单流水" onClick={onRetry}>
+            重试
+          </Button>
+        </div>
+      )}
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-8 text-body text-faint">
+          <Spinner /> 加载中…
+        </div>
+      ) : err && rows.length === 0 ? null : rows.length === 0 ? (
+        <div className="oc-surface-recessed mt-3 rounded-xl py-6 text-center text-body text-faint">
+          暂无账单记录
+        </div>
+      ) : (
+        <>
+          <ul className="mt-2.5 flex flex-col divide-y divide-border/60">
+            {rows.map((r) => (
+              <AccountLedgerRow key={r.id} row={r} />
+            ))}
+          </ul>
+          {nextBefore && (
+            <div className="pt-3 text-center">
+              <Button variant="secondary" size="sm" onClick={onLoadMore} disabled={loadingMore}>
+                {loadingMore ? "加载中…" : "加载更多"}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }

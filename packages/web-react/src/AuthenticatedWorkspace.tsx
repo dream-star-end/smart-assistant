@@ -538,7 +538,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
               modelCollab.selectModel(preferred.id);
               toast(`已切换至 ${publicModelDisplayName(preferred)} 以支持蜂群并行执行`, "info");
             } else {
-              toast("当前暂无可用的 Antigravity 模型，请先配置后再执行蜂群", "info");
+              toast("当前暂无支持蜂群协作的模型可用，请先在模型列表中切换支持多路协作的模型", "info");
             }
           }
           overlays.setComposerPrefill({

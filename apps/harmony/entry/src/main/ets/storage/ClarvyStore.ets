@@ -7,6 +7,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AuthTokens,
   ChatMessage,
+  DEFAULT_SERVER_URL,
   MediaAttachment,
   OptionGroup,
   OptionItem,
@@ -19,7 +20,7 @@ import {
 const DOMAIN: number = 0x0000;
 const TAG: string = 'ClarvyStore';
 const PREF_NAME: string = 'clarvy_store_v1';
-const DEFAULT_BASE_URL: string = 'https://38.55.252.217';
+const DEFAULT_BASE_URL: string = DEFAULT_SERVER_URL;
 
 const KEY_BASE_URL: string = 'base_url';
 const KEY_ACCESS_TOKEN: string = 'access_token';

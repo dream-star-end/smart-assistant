@@ -477,7 +477,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
       : hasMatchingRetry
         ? '重试生成'
         : mode === 'layers'
-          ? '拆解 RGBA 图层'
+          ? '拆解透明图层'
           : mode === 'svg'
             ? '导出分层 SVG'
             : kind === 'image'

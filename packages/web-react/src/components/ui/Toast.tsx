@@ -52,6 +52,8 @@ type ToastItem = {
   overflowCount?: number;
   /** 会自隐的提示(success / info 且无动作)。悬停 / 聚焦时暂停计时,离开后重新计满。 */
   autoDismiss: boolean;
+  /** 本条提示的自隐停留时长（毫秒），按文案字数自适应延长，长文案至少 5s。 */
+  durationMs: number;
   /** 正在播放 160ms 收起退场动画。 */
   exiting?: boolean;
 };
@@ -154,13 +156,144 @@ const TONE_STYLE: Record<ToastTone, { icon: ReactNode; badge: string; cls: strin
 };
 
 const AUTO_DISMISS_MS = 3500;
+const LONG_TOAST_THRESHOLD_CHARS = 16;
+const LONG_TOAST_MIN_MS = 5000;
+const LONG_TOAST_MAX_MS = 8000;
+const LONG_TOAST_MS_PER_CHAR = 150;
 const TOAST_EXIT_MS = 160;
+
+/** 短提示保持 3.5s；超过 16 字的长文案按字数自适应延长至 5s~8s，便于触屏与慢读用户读完。 */
+export function computeToastDurationMs(message: string): number {
+  const len = message.trim().length;
+  if (len <= LONG_TOAST_THRESHOLD_CHARS) return AUTO_DISMISS_MS;
+  return Math.min(LONG_TOAST_MAX_MS, Math.max(LONG_TOAST_MIN_MS, len * LONG_TOAST_MS_PER_CHAR));
+}
+
+let fullscreenModalCount = 0;
+const fullscreenModalListeners = new Set<() => void>();
+
+function emitFullscreenModalChange(): void {
+  for (const listener of fullscreenModalListeners) listener();
+}
+
+/** 全屏 Modal 打开时登记，移动端 Toast 自动避让顶栏与头部表单，贴合底部安全区展示。 */
+export function useFullscreenModalToastOverlay(active: boolean): void {
+  useEffect(() => {
+    if (!active) return;
+    fullscreenModalCount += 1;
+    emitFullscreenModalChange();
+    return () => {
+      fullscreenModalCount = Math.max(0, fullscreenModalCount - 1);
+      emitFullscreenModalChange();
+    };
+  }, [active]);
+}
+
+function useHasFullscreenModalOverlay(): boolean {
+  const [hasFullscreen, setHasFullscreen] = useState(() => fullscreenModalCount > 0);
+  useEffect(() => {
+    const sync = () => setHasFullscreen(fullscreenModalCount > 0);
+    sync();
+    fullscreenModalListeners.add(sync);
+    return () => {
+      fullscreenModalListeners.delete(sync);
+    };
+  }, []);
+  return hasFullscreen;
+}
+
+function ToastItemCard({
+  item: t,
+  hasFullscreenOverlay,
+  touchStartYRef,
+  onPause,
+  onSchedule,
+  onDismiss,
+}: {
+  item: ToastItem;
+  hasFullscreenOverlay: boolean;
+  touchStartYRef: React.MutableRefObject<Map<number, number>>;
+  onPause: (id: number) => void;
+  onSchedule: (id: number, durationMs: number) => void;
+  onDismiss: (id: number) => void;
+}) {
+  const s = TONE_STYLE[t.tone];
+  return (
+    <div
+      // 错误提示用 alert/assertive 立即打断朗读;成功/信息用 status/polite 不打断。
+      role={t.tone === "error" ? "alert" : "status"}
+      aria-live={t.tone === "error" ? "assertive" : "polite"}
+      data-auto-dismiss={t.autoDismiss ? "true" : undefined}
+      data-state={t.exiting ? "closing" : "open"}
+      onMouseEnter={t.autoDismiss ? () => onPause(t.id) : undefined}
+      onMouseLeave={t.autoDismiss ? () => onSchedule(t.id, t.durationMs) : undefined}
+      onFocusCapture={t.autoDismiss ? () => onPause(t.id) : undefined}
+      onBlurCapture={
+        t.autoDismiss
+          ? (e) => {
+              // 焦点仍在提示内部(关闭键 ↔ 动作按钮之间移动)不算离开。
+              if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+              onSchedule(t.id, t.durationMs);
+            }
+          : undefined
+      }
+      onTouchStart={(e) => {
+        const y = e.touches[0]?.clientY;
+        if (typeof y === "number") touchStartYRef.current.set(t.id, y);
+      }}
+      onTouchEnd={(e) => {
+        const startY = touchStartYRef.current.get(t.id);
+        touchStartYRef.current.delete(t.id);
+        const endY = e.changedTouches[0]?.clientY;
+        if (typeof startY === "number" && typeof endY === "number") {
+          const delta = hasFullscreenOverlay ? endY - startY : startY - endY;
+          if (delta > 28) onDismiss(t.id);
+        }
+      }}
+      className={cn(
+        "oc-toast-card pointer-events-auto flex max-w-[92vw] items-center gap-2.5 rounded-xl border px-3 py-2.5 text-body font-medium shadow-pop sm:max-w-md",
+        t.exiting ? "oc-toast-out pointer-events-none" : "animate-in",
+        s.cls,
+      )}
+    >
+      <span aria-hidden="true" className={cn("size-6 rounded-md", s.badge)}>
+        {s.icon}
+      </span>
+      <span className="min-w-0 flex-1 break-words">{t.message}</span>
+      {t.traceId && <TraceIdButton traceId={t.traceId} />}
+      {t.actionLabel && (
+        <button
+          type="button"
+          onClick={() => {
+            t.onAction?.();
+            // 动作触发即收起:提示已经完成使命,留着只会挡住动作的结果。
+            onDismiss(t.id);
+          }}
+          className="shrink-0 rounded-md bg-surface/65 px-2.5 py-1 text-meta font-semibold outline-none transition-[background-color,opacity] hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11"
+        >
+          {t.actionLabel}
+        </button>
+      )}
+      <button
+        type="button"
+        aria-label="关闭提示"
+        onClick={() => onDismiss(t.id)}
+        // 触控靶:原来 p-0.5 的关闭键只有 ~22px,在触屏上属于"看得见点不中"。
+        className="-mr-1 flex shrink-0 items-center justify-center rounded-md p-1 opacity-70 outline-none transition-[background-color,opacity] hover:bg-hover hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:size-11"
+      >
+        <X size={14} />
+      </button>
+    </div>
+  );
+}
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const hasFullscreenOverlay = useHasFullscreenModalOverlay();
   const seq = useRef(0);
   const dismissTimers = useRef(new Map<number, number>());
   const exitTimers = useRef(new Map<number, number>());
+  const touchStartYRef = useRef(new Map<number, number>());
 
   const removeNow = useCallback((id: number) => {
     const exitTimer = exitTimers.current.get(id);
@@ -185,9 +318,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 
   // 自隐计时的两个开关(a11y 走查 shell#10 / WCAG 2.2.1):鼠标停在提示上、或键盘把焦点移进
-  // 提示里(动作按钮 / 关闭键)时暂停;离开再从头计满 3.5s(含末尾 160ms 平滑收起退场),读得慢的人不会在读到一半时被收走。
+  // 提示里(动作按钮 / 关闭键)时暂停;离开再从头计满对应时长(含末尾 160ms 平滑收起退场),读得慢的人不会在读到一半时被收走。
   const schedule = useCallback(
-    (id: number) => {
+    (id: number, durationMs = AUTO_DISMISS_MS) => {
       const prev = dismissTimers.current.get(id);
       if (prev !== undefined) window.clearTimeout(prev);
       const exitTimer = exitTimers.current.get(id);
@@ -198,7 +331,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       }
       dismissTimers.current.set(
         id,
-        window.setTimeout(() => dismiss(id), AUTO_DISMISS_MS - TOAST_EXIT_MS),
+        window.setTimeout(() => dismiss(id), Math.max(TOAST_EXIT_MS, durationMs - TOAST_EXIT_MS)),
       );
     },
     [dismiss],
@@ -234,15 +367,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       const id = ++seq.current;
       const actionable = Boolean(options?.actionLabel && options?.onAction);
       const autoDismiss = tone !== "error" && !actionable;
+      const finalMessage =
+        tone === "error" ? displayErrorText(split.text, "操作未完成，请稍后再试。") : split.text;
+      const durationMs = computeToastDurationMs(finalMessage);
       setItems((cur) => {
         const item: ToastItem = {
           id,
-          message: tone === "error" ? displayErrorText(split.text, "操作未完成，请稍后再试。") : split.text,
+          message: finalMessage,
           traceId,
           tone,
           actionLabel: actionable ? options?.actionLabel : undefined,
           onAction: actionable ? options?.onAction : undefined,
           autoDismiss,
+          durationMs,
         };
         if (tone !== "error") return [...cur, item];
         const overflow = cur.find((t) => t.overflowCount != null);
@@ -263,14 +400,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             tone: "error",
             overflowCount: dropped,
             autoDismiss: false,
+            durationMs: AUTO_DISMISS_MS,
           });
         }
         return next;
       });
-      // 错误提示不自动消失(可达性:屏幕阅读器/慢读用户不会因 3.5s 自隐而错过失败原因;
+      // 错误提示不自动消失(可达性:屏幕阅读器/慢读用户不会因自隐而错过失败原因;
       // 用户可点 X 关闭)。带动作的提示同理 —— 等着用户做决定的东西不能自己溜走。
-      // 其余成功/信息类保持短暂自隐。
-      if (autoDismiss) schedule(id);
+      // 其余成功/信息类按字数自适应停留时长后自隐。
+      if (autoDismiss) schedule(id, durationMs);
       options?.signal?.addEventListener("abort", () => dismiss(id), { once: true });
     },
     [schedule, dismiss],
@@ -292,66 +430,24 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           不再写死 top-16(shell 审计 S-20),也不再自带安全区内边距(实测下沿已经包含)。 */}
       <div
         data-toast-rail
-        className="pointer-events-none fixed inset-x-0 top-[var(--oc-toast-top)] z-[var(--z-toast)] flex flex-col items-center gap-2 px-3"
+        data-fullscreen-overlay={hasFullscreenOverlay ? "true" : undefined}
+        className={cn(
+          "pointer-events-none fixed inset-x-0 top-[var(--oc-toast-top)] z-[var(--z-toast)] flex flex-col items-center gap-2 px-3",
+          hasFullscreenOverlay &&
+            "max-md:top-auto max-md:bottom-[calc(1rem+env(safe-area-inset-bottom,0px))]",
+        )}
       >
-        {items.map((t) => {
-          const s = TONE_STYLE[t.tone];
-          return (
-            <div
-              key={t.id}
-              // 错误提示用 alert/assertive 立即打断朗读;成功/信息用 status/polite 不打断。
-              role={t.tone === "error" ? "alert" : "status"}
-              aria-live={t.tone === "error" ? "assertive" : "polite"}
-              data-auto-dismiss={t.autoDismiss ? "true" : undefined}
-              data-state={t.exiting ? "closing" : "open"}
-              onMouseEnter={t.autoDismiss ? () => pause(t.id) : undefined}
-              onMouseLeave={t.autoDismiss ? () => schedule(t.id) : undefined}
-              onFocusCapture={t.autoDismiss ? () => pause(t.id) : undefined}
-              onBlurCapture={
-                t.autoDismiss
-                  ? (e) => {
-                      // 焦点仍在提示内部(关闭键 ↔ 动作按钮之间移动)不算离开。
-                      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
-                      schedule(t.id);
-                    }
-                  : undefined
-              }
-              className={cn(
-                "oc-toast-card pointer-events-auto flex max-w-[92vw] items-center gap-2.5 rounded-xl border px-3 py-2.5 text-body font-medium shadow-pop sm:max-w-md",
-                t.exiting ? "oc-toast-out pointer-events-none" : "animate-in",
-                s.cls,
-              )}
-            >
-              <span aria-hidden="true" className={cn("size-6 rounded-md", s.badge)}>
-                {s.icon}
-              </span>
-              <span className="min-w-0 flex-1 break-words">{t.message}</span>
-              {t.traceId && <TraceIdButton traceId={t.traceId} />}
-              {t.actionLabel && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    t.onAction?.();
-                    // 动作触发即收起:提示已经完成使命,留着只会挡住动作的结果。
-                    dismiss(t.id);
-                  }}
-                  className="shrink-0 rounded-md bg-surface/65 px-2.5 py-1 text-meta font-semibold outline-none transition-[background-color,opacity] hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11"
-                >
-                  {t.actionLabel}
-                </button>
-              )}
-              <button
-                type="button"
-                aria-label="关闭提示"
-                onClick={() => dismiss(t.id)}
-                // 触控靶:原来 p-0.5 的关闭键只有 ~22px,在触屏上属于"看得见点不中"。
-                className="-mr-1 flex shrink-0 items-center justify-center rounded-md p-1 opacity-70 outline-none transition-[background-color,opacity] hover:bg-hover hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:size-11"
-              >
-                <X size={14} />
-              </button>
-            </div>
-          );
-        })}
+        {items.map((t) => (
+          <ToastItemCard
+            key={t.id}
+            item={t}
+            hasFullscreenOverlay={hasFullscreenOverlay}
+            touchStartYRef={touchStartYRef}
+            onPause={pause}
+            onSchedule={schedule}
+            onDismiss={dismiss}
+          />
+        ))}
       </div>
     </ToastContext.Provider>
   );

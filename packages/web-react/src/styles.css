@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 @import "@fontsource-variable/inter";
 @source not "../public";
 @source not "../browser-tests";

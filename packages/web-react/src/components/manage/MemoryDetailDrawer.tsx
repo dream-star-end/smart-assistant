@@ -87,6 +87,56 @@ export function MemoryDetailDrawer(props: MemoryDetailDrawerProps) {
   return <EditMemoryDrawer {...props} />;
 }
 
+function EditMemoryConflictAlert({
+  conflict,
+  saving,
+  canOverwrite,
+  onOverwrite,
+  onLoadLatest,
+}: {
+  conflict: { content: string; version: string };
+  saving: boolean;
+  canOverwrite: boolean;
+  onOverwrite: () => void;
+  onLoadLatest: () => void;
+}) {
+  return (
+    <Alert
+      tone="warning"
+      density="compact"
+      className="oc-callout oc-callout-warning rounded-xl"
+      title="这条记忆在你编辑期间有了变化"
+    >
+      <p>你可以用自己的版本覆盖，或载入最新内容重新编辑。</p>
+      <Disclosure
+        label="查看最新内容"
+        srLabel="最新内容"
+        text={parseMemoryDoc(conflict.content).body}
+      />
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
+          variant="primary"
+          size="sm"
+          className="oc-btn-tactile oc-btn-primary-craft"
+          onClick={onOverwrite}
+          disabled={!canOverwrite}
+        >
+          用我的版本覆盖
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="oc-btn-tactile oc-btn-secondary-craft"
+          onClick={onLoadLatest}
+          disabled={saving}
+        >
+          放弃我的修改，载入最新
+        </Button>
+      </div>
+    </Alert>
+  );
+}
+
 function EditMemoryDrawer({
   open,
   auth,
@@ -441,39 +491,13 @@ function EditMemoryDrawer({
                   </Alert>
                 )}
                 {conflict && (
-                  <Alert
-                    tone="warning"
-                    density="compact"
-                    className="oc-callout oc-callout-warning rounded-xl"
-                    title="这条记忆在你编辑期间有了变化"
-                  >
-                    <p>你可以用自己的版本覆盖，或载入最新内容重新编辑。</p>
-                    <Disclosure
-                      label="查看最新内容"
-                      srLabel="最新内容"
-                      text={parseMemoryDoc(conflict.content).body}
-                    />
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        className="oc-btn-tactile oc-btn-primary-craft"
-                        onClick={overwriteWithMine}
-                        disabled={saving || !conflict.version || !doc.body.trim()}
-                      >
-                        用我的版本覆盖
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="oc-btn-tactile oc-btn-secondary-craft"
-                        onClick={loadLatest}
-                        disabled={saving}
-                      >
-                        放弃我的修改，载入最新
-                      </Button>
-                    </div>
-                  </Alert>
+                  <EditMemoryConflictAlert
+                    conflict={conflict}
+                    saving={saving}
+                    canOverwrite={!saving && Boolean(conflict.version) && Boolean(doc.body.trim())}
+                    onOverwrite={overwriteWithMine}
+                    onLoadLatest={() => void loadLatest()}
+                  />
                 )}
 
                 {!editing ? (
@@ -624,9 +648,10 @@ function EditMemoryDrawer({
                   disabled={busy || loading || Boolean(loadErr)}
                   className="oc-btn-tactile gap-1 text-muted hover:text-fg"
                   title="移入记忆回收站（随时可恢复）"
+                  aria-label="收纳（移入记忆回收站，随时可恢复）"
                 >
                   <Archive size={14} strokeWidth={1.75} />
-                  收纳
+                  收纳到回收站
                 </Button>
               )}
             </div>

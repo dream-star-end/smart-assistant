@@ -62,6 +62,7 @@ vi.mock("../../lib/expertLocalApi", () => ({
   },
 }));
 
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import {
   CONNECTOR_SPEC_TEMPLATE,
   CommunityPublishModal,
@@ -75,6 +76,7 @@ import {
   resolvePublishStatusMeta,
   useScopedPublishes,
 } from "./index";
+import { resolveAutoPublishSlug } from "./publishFormState";
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "test-token");
 
@@ -99,6 +101,7 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 beforeEach(() => {
+  setDeveloperModeEnabled(false);
   mockApiObject.listMarketplaceMyPublishes = (...a: unknown[]) => listMarketplaceMyPublishes(...a);
   listMarketplaceMyPublishes.mockReset().mockResolvedValue([]);
   withdrawMarketplacePublish.mockReset().mockResolvedValue({ ok: true });
@@ -118,7 +121,10 @@ beforeEach(() => {
   getMyPublishDraft.mockReset();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  setDeveloperModeEnabled(false);
+  cleanup();
+});
 
 describe("publishHelpers 纯函数", () => {
   test("resolvePublishStatusMeta 准确覆盖六种发布状态与按钮权限", () => {
@@ -888,5 +894,88 @@ describe("CommunityPublishModal 统一发布面板", () => {
     expect(screen.getByDisplayValue("1.4.1")).toBeInTheDocument();
     expect(screen.getByText("请补充适用场景")).toBeInTheDocument();
     expect(screen.getByText(/references\/style\.md/)).toBeInTheDocument();
+  });
+
+  test("P0-7: 纯中文名称自动生成合法 Slug，非开发者默认折叠高级选项且一次提交成功，回执含预计审核耗时", async () => {
+    expect(resolveAutoPublishSlug("agent", "周报整理专家")).toMatch(/^agent-[a-z0-9]{6}$/);
+    expect(resolveAutoPublishSlug("skill", "周报提炼技能")).toMatch(/^skill-[a-z0-9]{6}$/);
+    expect(resolveAutoPublishSlug("agent", "Weekly Helper")).toBe("weekly-helper");
+
+    const okResult: MarketplacePublishResult = {
+      ok: true,
+      versionId: "9010",
+      status: "pending",
+      riskFlags: [],
+      note: "已提交审核",
+    };
+    publishMarketplaceAgent.mockResolvedValue(okResult);
+
+    render(
+      <ToastProvider>
+        <CommunityPublishModal open onOpenChange={() => {}} auth={auth} kind="agent" />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => expect(getPublicModels).toHaveBeenCalled());
+
+    // 非开发者模式下高级选项（Slug 与版本号）默认折叠
+    const advancedDetails = screen.getByTestId("publish-advanced-id-details");
+    expect(advancedDetails).not.toHaveAttribute("open");
+
+    fireEvent.change(screen.getByLabelText(/专家名称/), { target: { value: "周报整理专家" } });
+    fireEvent.click(screen.getByLabelText("社区分类"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="office-docs"]')!);
+    fireEvent.change(screen.getByLabelText(/一句话简介/), {
+      target: { value: "帮助团队自动汇总本周进展与下周计划" },
+    });
+    fireEvent.change(screen.getByLabelText(/适用场景/), {
+      target: { value: "每周五将零散项目进展整理为管理层周报" },
+    });
+    fireEvent.change(screen.getByLabelText(/专家角色说明/), {
+      target: { value: "你是一名擅长提炼项目周报与风险清单的效率专家。" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "提交社区审核" }));
+
+    await waitFor(() => expect(publishMarketplaceAgent).toHaveBeenCalledTimes(1));
+    expect(publishMarketplaceAgent.mock.calls[0][1]).toMatchObject({
+      slug: expect.stringMatching(/^agent-[a-z0-9]{6}$/),
+      version: "1.0.0",
+      name: "周报整理专家",
+    });
+
+    // 提交回执含预计审核耗时与通知渠道说明
+    expect(await screen.findByText(/1–2 个工作日/)).toBeInTheDocument();
+    expect(screen.getByText(/站内消息/)).toBeInTheDocument();
+  });
+
+  test("P0-6: 存在未保存表单输入时关闭面板弹出二次确认防丢草稿", async () => {
+    const onOpenChange = vi.fn();
+
+    render(
+      <ToastProvider>
+        <CommunityPublishModal open onOpenChange={onOpenChange} auth={auth} kind="skill" />
+      </ToastProvider>,
+    );
+
+    // 填写内容使表单变脏
+    fireEvent.change(screen.getByLabelText(/技能名称/), { target: { value: "会议纪要整理" } });
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+
+    // 弹出防丢确认框，未立即关闭
+    expect(await screen.findByText("放弃未保存的发布草稿？")).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // 选择「继续编辑」保留表单
+    fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+    await waitFor(() =>
+      expect(screen.queryByText("放弃未保存的发布草稿？")).not.toBeInTheDocument(),
+    );
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // 再次点击取消并确认「放弃草稿」才关闭
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(await screen.findByRole("button", { name: "放弃草稿" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 });

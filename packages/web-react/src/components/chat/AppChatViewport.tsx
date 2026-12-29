@@ -48,7 +48,6 @@ import type { CardCallbacks } from "./cards";
 import { MessageListSkeleton } from "./HistorySkeleton";
 import type { PinnedHudStack } from "./PinnedHudStack";
 import type { ResponseRatingProvider } from "./ResponseRating";
-import type { TurnCostReminder } from "./TurnCostReminder";
 import type { ComposerPrefillState, QuickAskState } from "../../hooks/useCentersOverlayState";
 import type { UseChatSocket } from "../../hooks/useChatSocket";
 import type { useSessionInputPrediction } from "../../hooks/useContextGovernance";
@@ -113,7 +112,6 @@ export type AppChatLazyViews = {
   PinnedHudStack: ComponentType<ComponentProps<typeof PinnedHudStack>>;
   ErrorBanner: ComponentType<ComponentProps<typeof ErrorBanner>>;
   UpdateBanner: ComponentType<ComponentProps<typeof UpdateBanner>>;
-  TurnCostReminder: ComponentType<ComponentProps<typeof TurnCostReminder>>;
   DemoMessageStream: ComponentType<DemoMessageStreamProps>;
 };
 

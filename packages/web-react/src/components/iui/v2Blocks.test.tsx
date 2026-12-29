@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetIntelligentUiForTests } from "../../lib/intelligentUi";
 import { MediaSignProvider } from "../chat/media";
@@ -173,6 +173,49 @@ describe("v2 interactive components", () => {
     expect(screen.getByLabelText("端口")).toHaveValue("18790");
   });
 
+  it("RunbookBlock guards danger commands with confirmation modal, blocks empty vars, and prevents duplicate clicks", async () => {
+    const sendUserText = vi.fn();
+    render(
+      <ChatInteractionContext.Provider value={{ sendUserText }}>
+        <IuiBlock
+          code={j({
+            type: "runbook",
+            vars: [{ id: "port", label: "端口", value: "" }],
+            steps: [{ title: "重启服务", command: "curl http://127.0.0.1:{{port}}/healthz", danger: true }],
+          })}
+        />
+      </ChatInteractionContext.Provider>,
+    );
+
+    // 1) 未填变量拦截执行并高亮提示
+    fireEvent.click(screen.getByTestId("runbook-run-step-0"));
+    expect(sendUserText).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("请先填写变量「端口」后再执行");
+    expect(screen.getByLabelText("端口")).toHaveAttribute("aria-invalid", "true");
+
+    // 2) 填入变量后点危险步骤弹出二次确认并预览替换后命令
+    fireEvent.change(screen.getByLabelText("端口"), { target: { value: "8080" } });
+    fireEvent.click(screen.getByTestId("runbook-run-step-0"));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("确认执行变更操作「重启服务」");
+    expect(dialog).toHaveTextContent("curl http://127.0.0.1:8080/healthz");
+    expect(sendUserText).not.toHaveBeenCalled();
+
+    // 取消不触发发送
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sendUserText).not.toHaveBeenCalled();
+
+    // 再次点击并确认执行，执行后按钮防重锁定为「已发送」
+    fireEvent.click(screen.getByTestId("runbook-run-step-0"));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "确认执行" }));
+    await waitFor(() => expect(sendUserText).toHaveBeenCalledTimes(1));
+    expect(sendUserText).toHaveBeenCalledWith(expect.stringContaining("curl http://127.0.0.1:8080/healthz"));
+    expect(screen.getByTestId("runbook-run-step-0")).toBeDisabled();
+    expect(screen.getByTestId("runbook-run-step-0")).toHaveTextContent("已发送");
+  });
+
   it("PromptTemplateBlock switches slots, guards IME Enter, respects cleared defaults, and sends composed prompt", () => {
     const sendUserText = vi.fn();
     render(
@@ -236,7 +279,7 @@ describe("v2 interactive components", () => {
     fireEvent.change(screen.getByLabelText("镜 01 口播台词"), { target: { value: "一二三四五六七八九十一二三四五六" } });
     expect(screen.getByText(/口播 21 字/)).toBeInTheDocument();
     await act(async () => {
-      fireEvent.click(screen.getAllByRole("button", { name: "复制画面 Prompt" })[0]!);
+      fireEvent.click(screen.getAllByRole("button", { name: "复制画面提示词" })[0]!);
     });
     expect(writeText).toHaveBeenCalledWith("Wide shot");
   });

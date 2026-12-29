@@ -4,6 +4,7 @@ import { Component, type ReactNode, useEffect, useRef, useState } from "react";
 import { fetchResource } from "../../lib/api/resourceFetch";
 import type { ChatMessage } from "../../lib/chat/model";
 import { formatBytes } from "../../lib/chat/download";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type {
   TutorialCase,
   TutorialCaseId,
@@ -228,6 +229,84 @@ class ReplayRenderBoundary extends Component<{ children: ReactNode }, { failed: 
   }
 }
 
+function ReplayVerifiedMeta({
+  caseId,
+  replay,
+  developerMode,
+}: {
+  caseId: TutorialCaseId;
+  replay: Extract<TutorialCase["replay"], { status: "verified" }>;
+  developerMode: boolean;
+}) {
+  const artifactPathPattern = new RegExp(
+    `^/tutorials/cases/${caseId}/artifacts/[A-Za-z0-9][A-Za-z0-9._-]*$`,
+  );
+  const actualArtifactsValid =
+    replay.actualArtifacts.length > 0 &&
+    replay.actualArtifacts.every(
+      (artifact) =>
+        artifactPathPattern.test(artifact.path) &&
+        /^[a-f0-9]{64}$/.test(artifact.sha256) &&
+        Number.isSafeInteger(artifact.bytes) &&
+        artifact.bytes > 0,
+    );
+  return (
+    <>
+      <div className="mt-3 rounded-lg bg-surface px-3 py-2 text-caption leading-5 text-faint">
+        <p>
+          {developerMode
+            ? `${replay.provenance.repeatRuns} 次独立运行 · ${replay.provenance.messageCount} 条真实消息 · 发布 ${replay.provenance.release}`
+            : `${replay.provenance.repeatRuns} 次真实运行验证 · 共 ${replay.provenance.messageCount} 条完整记录`}
+        </p>
+        {developerMode && (
+          <>
+            <p>
+              实跑：{replay.provenance.agentId} · {replay.provenance.modelId} · {replay.provenance.engine}
+            </p>
+            <p className="break-all">轨迹 SHA-256：{replay.provenance.messagesSha256}</p>
+            <p className="break-all">运行 ID：{replay.provenance.runIds.join("、")}</p>
+            <a href={replay.checkReport} target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">
+              查看确定性验收报告
+            </a>
+          </>
+        )}
+      </div>
+      <div className="mt-3 rounded-lg border border-border bg-surface px-3 py-2">
+        <p className="text-caption font-semibold text-fg">真实运行产物</p>
+        {actualArtifactsValid ? (
+          <ul className="mt-1.5 flex flex-col gap-2">
+            {replay.actualArtifacts.map((artifact) => (
+              <li key={artifact.path}>
+                <a href={artifact.path} download className="text-caption font-medium text-accent hover:underline">
+                  {artifact.title} · {formatBytes(artifact.bytes)}
+                </a>
+                {developerMode && (
+                  <p className="break-all text-micro text-faint">SHA-256：{artifact.sha256}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1 text-caption text-danger">产物清单未通过公开路径与完整性校验，已拒绝展示下载链接。</p>
+        )}
+      </div>
+      {(replay.video || replay.poster) && (
+        <div className="mt-3 overflow-hidden rounded-xl border border-border bg-sidebar">
+          {replay.video ? (
+            // biome-ignore lint/a11y/useMediaCaption: 教程操作预览不含语音或其他音轨。
+            <video controls playsInline preload="metadata" poster={replay.poster} className="aspect-video w-full object-cover">
+              <source src={replay.video} type="video/webm" />
+            </video>
+          ) : (
+            <img src={replay.poster} alt="案例真实运行预览" className="aspect-video w-full object-cover" />
+          )}
+          <p className="border-t border-border px-3 py-2 text-caption text-faint">短预览只帮助定位；下方轨迹保留完整过程，不以视频代替。</p>
+        </div>
+      )}
+    </>
+  );
+}
+
 /**
  * verified replay 的 messagesPath 是轻量 manifest。用户点开后只读取 manifest + 第一页，
  * 后续页按按钮逐页追加；切案例与卸载会中止在途请求，旧响应无法覆盖新案例。
@@ -239,6 +318,7 @@ export function TutorialReplay({
   caseId: TutorialCaseId;
   replay: TutorialCase["replay"];
 }) {
+  const [developerMode] = useDeveloperMode();
   const sourcePath = replay.messagesPath ?? "";
   const verifiedProvenance = replay.status === "verified" ? replay.provenance : null;
   const [loadState, setLoadState] = useState<ReplayLoadState>({
@@ -359,72 +439,14 @@ export function TutorialReplay({
   const currentState = loadState.sourcePath === sourcePath
     ? loadState
     : ({ status: "idle", sourcePath } as const);
-  const provenance = (
-    <div className="mt-3 rounded-lg bg-surface px-3 py-2 text-caption leading-5 text-faint">
-      <p>
-        {replay.provenance.repeatRuns} 次独立运行 · {replay.provenance.messageCount} 条真实消息 · 发布 {replay.provenance.release}
-      </p>
-      <p>
-        实跑：{replay.provenance.agentId} · {replay.provenance.modelId} · {replay.provenance.engine}
-      </p>
-      <p className="break-all">轨迹 SHA-256：{replay.provenance.messagesSha256}</p>
-      <p className="break-all">运行 ID：{replay.provenance.runIds.join("、")}</p>
-      <a href={replay.checkReport} target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">
-        查看确定性验收报告
-      </a>
-    </div>
+  const verifiedMeta = (
+    <ReplayVerifiedMeta caseId={caseId} replay={replay} developerMode={developerMode} />
   );
-  const artifactPathPattern = new RegExp(
-    `^/tutorials/cases/${caseId}/artifacts/[A-Za-z0-9][A-Za-z0-9._-]*$`,
-  );
-  const actualArtifactsValid =
-    replay.actualArtifacts.length > 0 &&
-    replay.actualArtifacts.every(
-      (artifact) =>
-        artifactPathPattern.test(artifact.path) &&
-        /^[a-f0-9]{64}$/.test(artifact.sha256) &&
-        Number.isSafeInteger(artifact.bytes) &&
-        artifact.bytes > 0,
-    );
-  const actualArtifacts = (
-    <div className="mt-3 rounded-lg border border-border bg-surface px-3 py-2">
-      <p className="text-caption font-semibold text-fg">真实运行产物</p>
-      {actualArtifactsValid ? (
-        <ul className="mt-1.5 flex flex-col gap-2">
-          {replay.actualArtifacts.map((artifact) => (
-            <li key={artifact.path}>
-              <a href={artifact.path} download className="text-caption font-medium text-accent hover:underline">
-                {artifact.title} · {formatBytes(artifact.bytes)}
-              </a>
-              <p className="break-all text-micro text-faint">SHA-256：{artifact.sha256}</p>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-1 text-caption text-danger">产物清单未通过公开路径与完整性校验，已拒绝展示下载链接。</p>
-      )}
-    </div>
-  );
-  const preview = replay.video || replay.poster ? (
-    <div className="mt-3 overflow-hidden rounded-xl border border-border bg-sidebar">
-      {replay.video ? (
-        // biome-ignore lint/a11y/useMediaCaption: 教程操作预览不含语音或其他音轨。
-        <video controls playsInline preload="metadata" poster={replay.poster} className="aspect-video w-full object-cover">
-          <source src={replay.video} type="video/webm" />
-        </video>
-      ) : (
-        <img src={replay.poster} alt="案例真实运行预览" className="aspect-video w-full object-cover" />
-      )}
-      <p className="border-t border-border px-3 py-2 text-caption text-faint">短预览只帮助定位；下方轨迹保留完整过程，不以视频代替。</p>
-    </div>
-  ) : null;
 
   if (currentState.status === "idle") {
     return (
       <div className="mt-3">
-        {provenance}
-        {actualArtifacts}
-        {preview}
+        {verifiedMeta}
         <Button variant="secondary" size="sm" onClick={() => void loadManifestAndFirstPage()}>
           加载真实完整过程 <ChevronDown size={14} />
         </Button>
@@ -434,15 +456,21 @@ export function TutorialReplay({
   }
 
   if (currentState.status === "loading") {
-    return <div>{provenance}{actualArtifacts}{preview}<p className="mt-3 inline-flex items-center gap-2 text-meta text-muted"><Loader2 size={14} className="animate-spin" /> 正在校验真实 Agent 过程…</p></div>;
+    return (
+      <div>
+        {verifiedMeta}
+        <p className="mt-3 inline-flex items-center gap-2 text-meta text-muted">
+          <Loader2 size={14} className="animate-spin" />
+          {developerMode ? "正在校验真实 Agent 过程…" : "正在加载真实运行过程…"}
+        </p>
+      </div>
+    );
   }
 
   if (currentState.status === "error") {
     return (
       <div className="mt-3">
-        {provenance}
-        {actualArtifacts}
-        {preview}
+        {verifiedMeta}
         <p className="text-meta text-danger">真实过程读取失败：{currentState.message}</p>
         <Button variant="ghost" size="sm" onClick={() => void loadManifestAndFirstPage()} className="mt-2"><RotateCcw size={13} /> 从第一页重试</Button>
       </div>
@@ -452,12 +480,10 @@ export function TutorialReplay({
   const remainingPages = currentState.manifest.pages.length - currentState.loadedPages;
   return (
     <div>
-      {provenance}
-      {actualArtifacts}
-      {preview}
+      {verifiedMeta}
       <details open className="mt-3 rounded-xl border border-border bg-bg">
         <summary className="cursor-pointer px-4 py-3 text-meta font-semibold text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          真实 Agent 过程 · 已校验 {currentState.messages.length}/{currentState.manifest.messageCount} 条
+          {developerMode ? "真实 Agent 过程" : "真实运行过程"} · 已加载 {currentState.messages.length}/{currentState.manifest.messageCount} 条
         </summary>
         <div className="border-t border-border">
           <ReplayRenderBoundary key={`${sourcePath}:${currentState.loadedPages}`}>
@@ -479,7 +505,11 @@ export function TutorialReplay({
               >
                 加载下一页（还剩 {remainingPages} 页）
               </Button>
-              <p className="mt-1.5 text-caption text-faint">每页独立校验字节数、SHA-256、顺序与消息结构；不截断。</p>
+              <p className="mt-1.5 text-caption text-faint">
+                {developerMode
+                  ? "每页独立校验字节数、SHA-256、顺序与消息结构；不截断。"
+                  : "完整过程按页展开，不省略关键步骤。"}
+              </p>
             </div>
           )}
         </div>

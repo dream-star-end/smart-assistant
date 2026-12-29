@@ -252,11 +252,14 @@ describe("SkillDetailModal 视图 A（参考图 3 消费级技能详情）", () 
 });
 
 describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器）与导出下载", () => {
-  test("点击「查看详情」切换文件树，拆分渲染 YAML Frontmatter 与 Markdown 正文，并支持切换子文件与返回", async () => {
+  test("点击「查看技能文件」切换文件树，拆分渲染 YAML Frontmatter 与 Markdown 正文，并支持切换子文件与返回", async () => {
     const { getSkillFile, onOpenEditor, onClose } = mountModal();
     await screen.findByRole("heading", { name: "美股与财报深度分析" });
 
-    fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+    // 高级设置收起时不重复暴露查看技能文件按钮，展开后露出
+    expect(screen.queryByRole("button", { name: "查看技能文件" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    fireEvent.click(screen.getByRole("button", { name: "查看技能文件" }));
 
     // 顶栏变为返回按钮 + 左侧文件树
     const backBtn = await screen.findByRole("button", { name: "技能详情" });
@@ -295,7 +298,7 @@ describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器�
     // 点击 `< 技能详情` 返回概览视图，再切回二级阅读器跳转工作台
     fireEvent.click(backBtn);
     expect(await screen.findByRole("button", { name: "去使用" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看技能文件" }));
     expect(await screen.findByRole("button", { name: "技能详情" })).toBeInTheDocument();
 
     // 点击底部快捷跳转进入编辑工作台（指向 files 页签，保留上次选中的子文件）
@@ -389,12 +392,13 @@ describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器�
       // Modal uses oc-surface-popover and bottom actions have touch min-h-11 & focus ring
       const dialog = screen.getByRole("dialog");
       expect(dialog.className).toContain("oc-surface-popover");
+      fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
       const editBtn = screen.getByRole("button", { name: "编辑技能" });
       expect(editBtn.className).toContain("focus-visible:ring-2");
       expect(editBtn.className).toContain("[@media(hover:none)]:min-h-11");
 
       // Enter details view -> desktop aside hidden on <768px (md), mobile file picker visible
-      fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+      fireEvent.click(screen.getByRole("button", { name: "查看技能文件" }));
       const aside = await screen.findByLabelText("技能文件目录");
       expect(aside.className).toContain("hidden");
       expect(aside.className).toContain("md:flex");
@@ -799,6 +803,7 @@ describe("SkillDetailModal Wave 2B（P1-5 Fork / P1-6 三态来源与停用选�
     );
 
     await screen.findByRole("heading", { name: "无评测" });
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
     expect(screen.queryByRole("button", { name: /评测与训练|查看评测/ })).not.toBeInTheDocument();
 
     const hubWithEval: SkillSummary = {
@@ -831,6 +836,8 @@ describe("SkillDetailModal Wave 2B（P1-5 Fork / P1-6 三态来源与停用选�
       />,
     );
 
+    await screen.findByRole("heading", { name: "带评测" });
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
     expect(await screen.findByRole("button", { name: "查看评测" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "评测与训练" })).not.toBeInTheDocument();
   });

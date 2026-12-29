@@ -365,7 +365,7 @@ function PreviewFallback({
         {onRetry && (
           <Button size="sm" variant="secondary" onClick={onRetry}>
             <RotateCcw size={13} aria-hidden />
-            继续
+            重试
           </Button>
         )}
         <Button size="sm" variant={onRetry ? "ghost" : "secondary"} onClick={onDownload}>

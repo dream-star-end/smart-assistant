@@ -1,7 +1,10 @@
 import { Bell, CalendarClock, CheckCircle2, Clock, Hash, ListChecks, Settings, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { cronHuman } from "../../lib/cron";
+import { useDeveloperMode } from "../../lib/developerMode";
+import { diagnosticErrorText, userFacingError } from "../../lib/userErrorView";
 import { cn } from "../../lib/utils";
+import { ErrorTechDetails } from "../ErrorTechDetails";
 import { Badge } from "../ui";
 import { asStr } from "./format";
 
@@ -111,6 +114,7 @@ function SmallMeta({ icon, children }: { icon?: ReactNode; children: ReactNode }
 }
 
 function ReminderJobCard({ job }: { job: ReminderJob }) {
+  const [developerMode] = useDeveloperMode();
   const human = job.schedule ? cronHuman(job.schedule) : "自定义时间";
   const Icon = job.isSystem ? Settings : Clock;
   return (
@@ -127,11 +131,11 @@ function ReminderJobCard({ job }: { job: ReminderJob }) {
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             <SmallMeta icon={<CalendarClock size={11} strokeWidth={1.75} />}>{human}</SmallMeta>
-            {job.schedule && <SmallMeta>{job.schedule}</SmallMeta>}
+            {developerMode && job.schedule && <SmallMeta>{job.schedule}</SmallMeta>}
             <SmallMeta>{job.oneshot ? "一次性" : "重复"}</SmallMeta>
             {job.deliver && <SmallMeta>{job.deliver}</SmallMeta>}
             {job.nextRunAt && <SmallMeta>下次 {fmtDateTime(job.nextRunAt)}</SmallMeta>}
-            <SmallMeta icon={<Hash size={10} strokeWidth={1.75} />}>{job.id}</SmallMeta>
+            {developerMode && <SmallMeta icon={<Hash size={10} strokeWidth={1.75} />}>{job.id}</SmallMeta>}
           </div>
         </div>
       </div>
@@ -187,11 +191,22 @@ function statusTone(ok: boolean | undefined): "success" | "danger" | "neutral" {
   return "neutral";
 }
 
+function buildUpdateReminderChips(input: Record<string, unknown> | null): string[] {
+  const chips: string[] = [];
+  if (input?.enabled === false) chips.push("已停用");
+  else if (input?.enabled === true) chips.push("启用中");
+  if (input?.oneshot === true) chips.push("一次性");
+  else if (input?.oneshot === false) chips.push("重复");
+  return chips;
+}
+
 function parseReminderStatus(op: string, input: Record<string, unknown> | null, output?: string | null, error?: boolean) {
   const text = String(output || "").trim();
   const ok = error || /^error:/i.test(text) ? false : text ? true : undefined;
-  // 失败原因去掉 `error:` 前缀(T-29):标题已经说了「失败」,前缀是给模型看的,不是给人看的。
-  const failureText = ok === false ? text.replace(/^error:\s*/i, "") || "工具执行失败" : "";
+  // 失败原因去掉 `error:` 前缀并经 userFacingError 过滤，原文收入技术详情。
+  const rawFailure = ok === false ? text.replace(/^error:\s*/i, "").trim() : "";
+  const failureText = ok === false ? userFacingError(rawFailure, "操作未成功，请稍后重试") : "";
+  const failureDiag = ok === false && rawFailure ? diagnosticErrorText(rawFailure) : "";
   if (op === "create_reminder") {
     const id = /ID:\s*`([^`]+)`/.exec(text)?.[1];
     const schedule = /计划:\s*`([^`]+)`/.exec(text)?.[1] || asStr(input?.schedule);
@@ -199,8 +214,9 @@ function parseReminderStatus(op: string, input: Record<string, unknown> | null, 
     return {
       ok,
       icon: Bell,
-      title: ok === false ? "创建提醒失败" : "已创建定时任务",
+      title: ok === false ? "创建提醒未成功" : "已创建定时任务",
       desc: failureText || quoted || asStr(input?.message) || asStr(input?.label),
+      failureDiag,
       id,
       schedule,
       chips: [input?.oneshot === false ? "重复" : "一次性", asStr(input?.deliver)].filter(Boolean),
@@ -212,19 +228,21 @@ function parseReminderStatus(op: string, input: Record<string, unknown> | null, 
     return {
       ok,
       icon: CheckCircle2,
-      title: ok === false ? "修改任务失败" : "已修改定时任务",
+      title: ok === false ? "修改任务未成功" : "已修改定时任务",
       desc: failureText || (fields ? `更新字段：${fields}` : "任务信息已更新"),
+      failureDiag,
       id,
       schedule: asStr(input?.schedule),
-      chips: [input?.enabled === false ? "已停用" : input?.enabled === true ? "启用中" : "", input?.oneshot === true ? "一次性" : input?.oneshot === false ? "重复" : ""].filter(Boolean),
+      chips: buildUpdateReminderChips(input),
     };
   }
   const id = /已删除任务\s+`([^`]+)`/.exec(text)?.[1] || asStr(input?.id);
   return {
     ok,
     icon: Trash2,
-    title: ok === false ? "删除任务失败" : "已删除定时任务",
+    title: ok === false ? "删除任务未成功" : "已删除定时任务",
     desc: failureText || (id ? "这个任务不会再触发。" : text),
+    failureDiag,
     id,
     schedule: "",
     chips: [] as string[],
@@ -232,10 +250,12 @@ function parseReminderStatus(op: string, input: Record<string, unknown> | null, 
 }
 
 export function ReminderStatusCard({ op, input, output, error }: { op: string; input: Record<string, unknown> | null; output?: string | null; error?: boolean }) {
+  const [developerMode] = useDeveloperMode();
   const status = parseReminderStatus(op, input, output, error);
   const Icon = status.icon;
-  // desc 与标题同句(如「创建提醒失败」)时不重复第二遍(T-29)。
+  // desc 与标题同句时不重复第二遍(T-29)。
   const desc = status.desc && status.desc.trim() !== status.title ? status.desc : "";
+  const showDiag = status.ok === false && Boolean(status.failureDiag) && (developerMode || status.failureDiag !== desc);
   return (
     <div className={cn("rounded-lg px-3 py-2.5", status.ok === false ? "oc-callout oc-callout-danger" : "oc-surface-card")}>
       <div className="flex items-start gap-2.5">
@@ -249,11 +269,12 @@ export function ReminderStatusCard({ op, input, output, error }: { op: string; i
             <Badge tone={statusTone(status.ok)} size="sm">{status.ok === false ? "未成功" : "完成"}</Badge>
           </div>
           {desc && <p className="mt-0.5 whitespace-pre-wrap break-words text-meta leading-snug text-muted">{desc}</p>}
+          {showDiag && <ErrorTechDetails collapsible text={status.failureDiag} />}
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {status.schedule && <SmallMeta icon={<CalendarClock size={11} strokeWidth={1.75} />}>{cronHuman(status.schedule)}</SmallMeta>}
-            {status.schedule && <SmallMeta>{status.schedule}</SmallMeta>}
+            {developerMode && status.schedule && <SmallMeta>{status.schedule}</SmallMeta>}
             {status.chips.map((chip) => <SmallMeta key={chip}>{chip}</SmallMeta>)}
-            {status.id && <SmallMeta icon={<Hash size={10} strokeWidth={1.75} />}>{status.id}</SmallMeta>}
+            {developerMode && status.id && <SmallMeta icon={<Hash size={10} strokeWidth={1.75} />}>{status.id}</SmallMeta>}
           </div>
         </div>
       </div>

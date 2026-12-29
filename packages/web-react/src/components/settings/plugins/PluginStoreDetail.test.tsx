@@ -7,6 +7,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { api } from "../../../lib/api";
 import { createMemoryAuthSession } from "../../../lib/authSession";
+import { setDeveloperModeEnabled } from "../../../lib/developerMode";
 import type { PluginStoreMeta } from "../../../lib/pluginStoreCatalog";
 import type { AuthSession, MarketplaceDetail } from "../../../lib/types";
 import { HeaderSlotProvider, TooltipProvider } from "../../ui";
@@ -70,6 +71,7 @@ function makeMarketplaceDetail(overrides: Partial<MarketplaceDetail> = {}): Mark
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  setDeveloperModeEnabled(false);
 });
 
 describe("PluginStoreDetail & Plug-P2 polish", () => {
@@ -393,5 +395,106 @@ describe("PluginStoreDetail & Plug-P2 polish", () => {
 
     const mgmtDetails = screen.getByTestId("plugin-detail-management");
     expect(mgmtDetails).not.toHaveAttribute("open");
+  });
+
+  test("未安装插件点示例先引导安装不直跳对话；无示例已连接插件仍保留兜底「去使用」CTA；商店底栏按开发者模式隐藏 MCP", () => {
+    const onPrimaryAction = vi.fn();
+    const onAskInChat = vi.fn();
+
+    const { unmount } = render(
+      <PluginStoreDetail
+        slug="slack-community"
+        enableMarketplaceDisclosure={false}
+        meta={SAMPLE_META}
+        description={SAMPLE_META.description ?? ""}
+        connected={false}
+        enabled={true}
+        onPrimaryAction={onPrimaryAction}
+        onAskInChat={onAskInChat}
+        onBack={() => {}}
+      />,
+    );
+
+    const promptBtn = screen.getByRole("button", { name: /汇总 #general 今天的讨论要点/ });
+    fireEvent.click(promptBtn);
+    expect(onPrimaryAction).toHaveBeenCalledTimes(1);
+    expect(onAskInChat).not.toHaveBeenCalled();
+    unmount();
+
+    // 已连接但无 samplePrompts 仍提供兜底「去使用」CTA
+    const { unmount: unmountConnected } = render(
+      <PluginStoreDetail
+        slug="custom-crm"
+        enableMarketplaceDisclosure={false}
+        meta={{ ...SAMPLE_META, slug: "custom-crm", displayName: "企业 CRM", samplePrompts: [] }}
+        description="自定义插件"
+        connected={true}
+        enabled={true}
+        onAskInChat={onAskInChat}
+        onBack={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "去使用" }));
+    expect(onAskInChat).toHaveBeenCalledWith("帮我用 企业 CRM 处理一个任务");
+    unmountConnected();
+
+    // 商店底栏非开发者隐藏「粘贴 MCP 地址」，开启开发者模式后可见
+    const item: StoreHomeItem = {
+      key: "notion",
+      meta: SAMPLE_META,
+      label: "Notion",
+      tagline: "笔记",
+      description: "笔记",
+      searchHaystack: "notion",
+      connected: false,
+      enabled: true,
+      enablementKnown: true,
+      canConnect: true,
+      broken: false,
+      statusLabel: "",
+      statusTone: "neutral",
+      canToggle: true,
+    };
+    const { rerender } = render(
+      <TooltipProvider>
+        <PluginStoreHome
+          items={[item]}
+          loading={false}
+          searchQuery=""
+          installedOnly={false}
+          activeSection="all"
+          onSectionChange={() => {}}
+          onToggleInstalledOnly={() => {}}
+          onResetFilters={() => {}}
+          onOpenDetail={() => {}}
+          onQuickConnect={() => {}}
+          onOpenAiAssist={() => {}}
+          onOpenQuickMcp={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("plugins-open-paste-mcp-footer")).not.toBeInTheDocument();
+
+    setDeveloperModeEnabled(true);
+    rerender(
+      <TooltipProvider>
+        <PluginStoreHome
+          items={[item]}
+          loading={false}
+          searchQuery=""
+          installedOnly={false}
+          activeSection="all"
+          onSectionChange={() => {}}
+          onToggleInstalledOnly={() => {}}
+          onResetFilters={() => {}}
+          onOpenDetail={() => {}}
+          onQuickConnect={() => {}}
+          onOpenAiAssist={() => {}}
+          onOpenQuickMcp={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId("plugins-open-paste-mcp-footer")).toBeInTheDocument();
   });
 });

@@ -27,6 +27,66 @@ function errMsg(e: unknown): string {
   return apiErrorMessage(e, "请求失败");
 }
 
+function buildEgressProxyColumns({
+  togglingId,
+  toggleStatus,
+  onEdit,
+  onDelete,
+}: {
+  togglingId: string | null;
+  toggleStatus: (r: EgressProxyRow) => Promise<void>;
+  onEdit: (r: EgressProxyRow) => void;
+  onDelete: (r: EgressProxyRow) => Promise<void>;
+}): Column<EgressProxyRow>[] {
+  return [
+    { key: "label", title: "代理名称", render: (r) => <span className="font-medium">{r.label}</span> },
+    {
+      key: "url_masked",
+      title: "出口地址（已遮蔽）",
+      render: (r) => <span className="font-mono text-meta break-all">{r.url_masked}</span>,
+    },
+    {
+      key: "status",
+      title: "状态",
+      width: 148,
+      render: (r) => {
+        const isActive = r.status === "active";
+        return (
+          <div className="inline-flex items-center gap-2 whitespace-nowrap">
+            <Switch
+              checked={isActive}
+              disabled={togglingId === r.id}
+              onCheckedChange={() => void toggleStatus(r)}
+              aria-label={`切换代理 ${r.label} 状态`}
+            />
+            <Badge tone={isActive ? "success" : "neutral"}>
+              {EGRESS_STATUS_LABELS[r.status] ?? r.status}
+            </Badge>
+          </div>
+        );
+      },
+    },
+    { key: "notes", title: "备注", render: (r) => r.notes || <span className="text-faint">—</span> },
+    { key: "updated_at", title: "更新时间", width: 120, render: (r) => <TimeAgo value={r.updated_at} className="text-meta" /> },
+    {
+      key: "actions",
+      title: "操作",
+      align: "right",
+      width: 120,
+      render: (r) => (
+        <div className="flex items-center justify-end gap-1">
+          <Button size="sm" variant="ghost" onClick={() => onEdit(r)}>
+            编辑
+          </Button>
+          <Button size="sm" variant="ghost" className="text-danger" onClick={() => void onDelete(r)}>
+            删除
+          </Button>
+        </div>
+      ),
+    },
+  ];
+}
+
 export default function EgressProxiesPage() {
   const meta = getAdminPage("egressProxies");
   const toast = useToast();
@@ -97,6 +157,15 @@ export default function EgressProxiesPage() {
   const toggleStatus = useCallback(
     async (r: EgressProxyRow) => {
       const next = r.status === "active" ? "disabled" : "active";
+      if (next === "disabled") {
+        const ok = await confirm({
+          title: `停用出口代理 ${r.label}？`,
+          body: "停用后，当前在「服务池」中绑定该代理的活跃订阅账号将无法通过此线路发起上游请求，可能立即影响上游调用。请确认已迁移绑定账号或允许中断。",
+          danger: true,
+          confirmText: "确认停用",
+        });
+        if (!ok) return;
+      }
       setTogglingId(r.id);
       try {
         await adminSend("PATCH", `/egress-proxies/${encodeURIComponent(r.id)}`, { status: next });
@@ -108,14 +177,14 @@ export default function EgressProxiesPage() {
         setTogglingId(null);
       }
     },
-    [toast, refresh],
+    [confirm, toast, refresh],
   );
 
   const doDelete = useCallback(
     async (r: EgressProxyRow) => {
       const ok = await confirm({
         title: `删除代理 ${r.label}`,
-        body: "若仍有账号绑定该代理,后端会拒绝;请先在「账号」页把绑定账号迁到其他代理。",
+        body: "若仍有账号绑定该代理，后端会拒绝；请先在「服务池」页把绑定账号迁到其他代理。",
         danger: true,
         confirmText: "删除",
       });
@@ -133,53 +202,12 @@ export default function EgressProxiesPage() {
     [confirm, toast, refresh],
   );
 
-  const columns: Column<EgressProxyRow>[] = [
-    { key: "label", title: "代理名称", render: (r) => <span className="font-medium">{r.label}</span> },
-    {
-      key: "url_masked",
-      title: "出口地址（已遮蔽）",
-      render: (r) => <span className="font-mono text-meta break-all">{r.url_masked}</span>,
-    },
-    {
-      key: "status",
-      title: "状态",
-      width: 148,
-      render: (r) => {
-        const isActive = r.status === "active";
-        return (
-          <div className="inline-flex items-center gap-2 whitespace-nowrap">
-            <Switch
-              checked={isActive}
-              disabled={togglingId === r.id}
-              onCheckedChange={() => void toggleStatus(r)}
-              aria-label={`切换代理 ${r.label} 状态`}
-            />
-            <Badge tone={isActive ? "success" : "neutral"}>
-              {EGRESS_STATUS_LABELS[r.status] ?? r.status}
-            </Badge>
-          </div>
-        );
-      },
-    },
-    { key: "notes", title: "备注", render: (r) => r.notes || <span className="text-faint">—</span> },
-    { key: "updated_at", title: "更新时间", width: 120, render: (r) => <TimeAgo value={r.updated_at} className="text-meta" /> },
-    {
-      key: "actions",
-      title: "操作",
-      align: "right",
-      width: 120,
-      render: (r) => (
-        <div className="flex items-center justify-end gap-1">
-          <Button size="sm" variant="ghost" onClick={() => setFormRow(r)}>
-            编辑
-          </Button>
-          <Button size="sm" variant="ghost" className="text-danger" onClick={() => doDelete(r)}>
-            删除
-          </Button>
-        </div>
-      ),
-    },
-  ];
+  const columns = buildEgressProxyColumns({
+    togglingId,
+    toggleStatus,
+    onEdit: setFormRow,
+    onDelete: doDelete,
+  });
 
   return (
     <div className="flex flex-col gap-5">

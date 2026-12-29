@@ -7,11 +7,12 @@ import {
   consumeSafeSsoReturnTo,
   flushAuthedSiteReferral,
 } from "../../lib/siteReferralAndSsoReturn";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import type { SiteCronJobItem, SiteItem } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
 import { ToastProvider } from "../ui";
 import { SiteAdvancedTab } from "./SiteAdvancedTab";
-import { SiteCronTab, humanizeCronExpr } from "./SiteCronTab";
+import { SiteCronTab, buildUtcCronFromLocal, humanizeCronExpr } from "./SiteCronTab";
 import { SiteDatabaseTab, buildQueryResultCsv } from "./SiteDatabaseTab";
 import { SiteDetailView } from "./SiteDetailView";
 import { SiteSettingsTab } from "./SiteSettingsTab";
@@ -83,6 +84,7 @@ describe("SiteOverhaulTabs", () => {
   let revokeObjectUrlMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    setDeveloperModeEnabled(false);
     fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     createObjectUrlMock = vi.fn(() => "blob:mock-download-url");
@@ -105,6 +107,7 @@ describe("SiteOverhaulTabs", () => {
   });
 
   afterEach(() => {
+    setDeveloperModeEnabled(false);
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -168,10 +171,9 @@ describe("SiteOverhaulTabs", () => {
     const backupBtn = screen.getByRole("button", { name: /下载备份/ });
     expect(backupBtn).toBeDisabled();
 
-    // SQL console is collapsed by default
-    const sqlToggle = screen.getByRole("button", { name: /高级 SQL 查询/ });
-    expect(sqlToggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByLabelText("只读 SQL 查询语句")).not.toBeInTheDocument();
+    // P0-8: SQL console is hidden by default in non-developer mode
+    expect(screen.queryByRole("button", { name: /高级 SQL 查询/ })).not.toBeInTheDocument();
+    expect(screen.getByTestId("site-db-developer-section-hint")).toBeInTheDocument();
 
     // Flip to active database file and refresh
     hasDb = true;
@@ -197,6 +199,12 @@ describe("SiteOverhaulTabs", () => {
     });
     expect(createObjectUrlMock).toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalled();
+
+    // Toggle developer mode -> SQL console becomes available and collapsed by default
+    fireEvent.click(screen.getByRole("button", { name: "开启开发者模式" }));
+    const sqlToggle = await screen.findByRole("button", { name: /高级 SQL 查询/ });
+    expect(sqlToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("只读 SQL 查询语句")).not.toBeInTheDocument();
 
     // Expand SQL console and execute read-only SQL via Ctrl+Enter
     fireEvent.click(sqlToggle);
@@ -960,5 +968,62 @@ describe("SiteOverhaulTabs", () => {
       );
     });
     expect(onSiteDeleted).toHaveBeenCalledWith("demo-app");
+  });
+
+  test("P1-16: custom domain DNS verification failure distinguishes mismatch vs propagation and shows HTTPS status", async () => {
+    const pendingDomainSite: SiteItem = {
+      ...BASE_SITE,
+      customDomain: "shop.example.com",
+      customDomainStatus: "pending",
+      customDomainTxtName: "_oc-verify.shop.example.com",
+      customDomainTxtValue: "oc-verify=abc123",
+    };
+
+    fetchMock.mockImplementationOnce(async () =>
+      okJson({ error: { message: "TXT 记录值不匹配，请检查域名商配置" } }, 400),
+    );
+
+    render(
+      <ToastProvider>
+        <SiteSettingsTab
+          auth={AUTH}
+          site={pendingDomainSite}
+          baseDomain="congjianai.com"
+          onSiteUpdated={vi.fn()}
+          onSiteRenamed={vi.fn()}
+          onSiteDeleted={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    expect(screen.getByTestId("custom-domain-https-status")).toHaveTextContent(
+      "验证后自动签发 HTTPS",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "验证域名" }));
+    const trouble = await screen.findByTestId("custom-domain-dns-troubleshoot");
+    expect(trouble).toHaveTextContent("DNS 配置可能不匹配");
+    expect(trouble).toHaveTextContent("TXT 记录值不匹配");
+  });
+
+  test("P1-17: buildUtcCronFromLocal converts local schedules cleanly and visual picker updates cron without manual UTC input", () => {
+    expect(
+      buildUtcCronFromLocal({
+        freq: "daily",
+        localHour: 9,
+        localMinute: 30,
+        localWeekday: 1,
+        offsetMinutes: 480,
+      }),
+    ).toBe("30 1 * * *");
+    expect(
+      buildUtcCronFromLocal({
+        freq: "weekly",
+        localHour: 2,
+        localMinute: 0,
+        localWeekday: 1,
+        offsetMinutes: 480,
+      }),
+    ).toBe("0 18 * * 0");
   });
 });

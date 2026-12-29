@@ -207,7 +207,7 @@ export function GeneratingPlaceholderCard({
             width: `min(100%, calc(18rem * ${ratio}))`,
             aspectRatio: String(ratio),
           }}
-          role="img"
+          role={failed ? "region" : "img"}
           aria-label={failed ? "图片生成失败" : "图片生成中"}
           aria-busy={!failed}
         >
@@ -218,25 +218,25 @@ export function GeneratingPlaceholderCard({
             <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
           )}
           {!failed && reduced && (
-            // reduced-motion 降级：柔和脉冲（无 rAF），色值见 .gen-placeholder-pulse。
-            <div className="absolute inset-0 animate-pulse gen-placeholder-pulse" aria-hidden="true" />
+            // reduced-motion 降级：柔和静态底色（motion-reduce:animate-none 禁用脉冲动画），色值见 .gen-placeholder-pulse。
+            <div className="absolute inset-0 animate-pulse motion-reduce:animate-none gen-placeholder-pulse" aria-hidden="true" />
           )}
 
-          {/* 失败态：danger 图标徽章 + 原因 + 可选重试。 */}
+          {/* 失败态：danger 图标徽章 + 原因 + 可选重试（外层为 role="region"，读屏可正常访问内部按钮）。 */}
           {failed && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center">
+            <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center">
               <span className="oc-icon-badge oc-icon-badge-danger flex size-9 items-center justify-center rounded-xl">
                 <TriangleAlert size={18} strokeWidth={1.75} aria-hidden="true" />
               </span>
               <div className="text-body font-semibold text-danger">图片生成失败</div>
-              {reason && <div className="max-w-full truncate text-caption text-muted">{userFacingError(reason, "请稍后再试。")}</div>}
+              {reason && <div className="max-w-full line-clamp-2 break-words text-caption text-muted">{userFacingError(reason, "请稍后再试。")}</div>}
               {onRetry && (
                 <button
                   type="button"
                   onClick={onRetry}
-                  className="oc-btn-tactile oc-btn-secondary-craft mt-1 inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-caption font-medium text-fg hover:border-border-strong"
+                  className="oc-btn-tactile oc-btn-secondary-craft mt-1 inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-caption font-medium text-fg hover:border-border-strong [@media(hover:none)]:min-h-11"
                 >
-                  <RotateCcw size={12} strokeWidth={1.75} /> 重新生成
+                  <RotateCcw size={12} strokeWidth={1.75} aria-hidden="true" /> 重新生成
                 </button>
               )}
             </div>

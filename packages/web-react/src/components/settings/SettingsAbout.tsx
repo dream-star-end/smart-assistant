@@ -121,15 +121,20 @@ function UpdateCheckRow({ clientBuild }: { clientBuild: string }) {
 }
 
 function DesktopUpdateCheckRow() {
-  const [triggered, setTriggered] = useState(false);
+  const [status, setStatus] = useState<"idle" | "triggered" | "failed">("idle");
 
   function checkDesktopUpdate() {
     const ok = triggerDesktopShellAction("check-update");
-    if (ok) setTriggered(true);
+    setStatus(ok ? "triggered" : "failed");
   }
 
   return (
-    <div className="oc-callout mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3 text-caption">
+    <div
+      className={cn(
+        "oc-callout mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3 text-caption",
+        status === "failed" && "oc-callout-warning",
+      )}
+    >
       <Button
         type="button"
         size="sm"
@@ -142,7 +147,11 @@ function DesktopUpdateCheckRow() {
         检查更新
       </Button>
       <output className="break-all text-muted" aria-live="polite" data-testid="about-update-status">
-        {triggered ? "已在桌面版发起更新检查" : "检查桌面版是否有新版本"}
+        {status === "triggered"
+          ? "已在桌面版发起更新检查"
+          : status === "failed"
+            ? "暂时无法唤起更新检查，请从桌面端菜单重试"
+            : "检查桌面版是否有新版本"}
       </output>
     </div>
   );

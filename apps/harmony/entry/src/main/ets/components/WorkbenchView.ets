@@ -4,7 +4,7 @@ import { promptAction } from '@kit.ArkUI';
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
-import { WebSessionCookies } from '../model/Models';
+import { DEFAULT_SERVER_URL, WebSessionCookies } from '../model/Models';
 import { ApiResult, ClarvyApiClient, getSharedApiClient } from '../net/ClarvyApiClient';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import { triggerConfirmTap, triggerLightTap } from '../utils/Haptics';
@@ -252,7 +252,7 @@ export struct WorkbenchView {
 
   private getEffectiveBaseUrl(): string {
     const base: string = this.api.normalizeOrigin(this.api.getBaseUrl());
-    return base.length > 0 ? base : 'https://38.55.252.217';
+    return base.length > 0 ? base : DEFAULT_SERVER_URL;
   }
 
   private normalizeRoute(raw: string): string {

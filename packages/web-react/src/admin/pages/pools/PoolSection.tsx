@@ -260,7 +260,7 @@ export function memberQuota(m: PoolMember) {
   if (m.quota) return m.quota;
   if (m.credentialType === "api_key") return { windows: [], updatedAt: null, note: "按量计费,没有订阅额度" };
   if (m.memberKind === "box_profile") {
-    return { windows: [], updatedAt: null, note: "Box 内的 Claude 登录没有上游额度信号;见所属 Cursor 账号的 Sand 用量" };
+    return { windows: [], updatedAt: null, note: "Box 内的 Claude 登录没有上游额度信号；请查看所属 Cursor 账号的代理会话用量" };
   }
   return { windows: [], updatedAt: null, note: "上游没有额度数据" };
 }

@@ -30,10 +30,11 @@ export class ServerPreset {
   }
 }
 
+export const DEFAULT_SERVER_URL: string = 'https://congjianai.com';
+
 export function defaultServerPresets(): ServerPreset[] {
   const presets: ServerPreset[] = [];
-  presets.push(new ServerPreset('从简默认服务', 'https://38.55.252.217'));
-  presets.push(new ServerPreset('从简商业版', 'https://congjianai.com'));
+  presets.push(new ServerPreset('从简官方服务', DEFAULT_SERVER_URL));
   return presets;
 }
 

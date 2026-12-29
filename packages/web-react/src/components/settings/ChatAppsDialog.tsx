@@ -1,5 +1,6 @@
 import { ArrowLeft, ArrowUpRight, Check, Copy, RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import type { Agent } from "../../lib/agents";
 import type { AuthSession } from "../../lib/types";
 import { api, type QqBindingStatus } from "../../lib/api";
@@ -37,13 +38,15 @@ type Props = {
   model?: string;
   onClose?: () => void;
   embedded?: boolean;
+  /** 嵌入设置中心时向父级同步未保存修改状态，供切换分区或关闭弹窗拦截。 */
+  onDirtyChange?: (dirty: boolean) => void;
 };
 
 export default function ChatAppsDialog(props: Props) {
   return <ChannelSettings key={props.auth.snapshot().epoch} {...props} />;
 }
 
-function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Props) {
+function ChannelSettings({ auth, agents, model, onClose, embedded = false, onDirtyChange }: Props) {
   const [rows, setRows] = useState<AppBinding[]>();
   const [shared, setShared] = useState<ChatAppList["qqShared"]>();
   const [useShared, setUseShared] = useState(false);
@@ -81,6 +84,24 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
   );
   const dirtyBinding = !!row && ((choice ?? row.agent) !== row.agent || (group ?? row.group) !== row.group);
   const dirtyRouting = !!draft;
+  const hasUnsaved = dirtyBinding || dirtyRouting;
+  const guardLeave = useUnsavedChangesGuard(hasUnsaved, ask, {
+    title: "放弃未保存的修改？",
+    body: "离开后将保留原有设置，已自动保存的提醒开关不会改变。",
+    confirmText: "放弃修改",
+    cancelText: "继续编辑",
+    enableBeforeUnload: !embedded,
+  });
+
+  useEffect(() => {
+    onDirtyChange?.(hasUnsaved);
+  }, [hasUnsaved, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
   const waiting = busy || inspection === "pending";
   const showShared = p === "qq" && !!shared && (shared.bound || (shared.available && useShared));
   const canConnect = p && !row && !showShared;
@@ -209,14 +230,7 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
       navigate(next);
       if (closing) onClose?.();
     };
-    if (!dirtyBinding && !dirtyRouting) return finish();
-    void ask({
-      title: "放弃未保存的修改？",
-      body: "离开后将保留原有设置，已自动保存的提醒开关不会改变。",
-      danger: true,
-      confirmText: "放弃修改",
-      cancelText: "继续编辑",
-    }).then((yes) => { if (yes === true) finish(); });
+    void guardLeave(finish);
   }
   function navigate(next?: ChatPlatform) {
     generation.current++;
@@ -582,65 +596,17 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
                 )}
               </div>
             ) : (
-              <form
-                className="space-y-4"
-                autoComplete="off"
-                onSubmit={(e) => {
-                  e.preventDefault();
+              <ChannelManualConnectForm
+                app={app}
+                keyName={keyName}
+                secretName={secretName}
+                busy={busy}
+                onSubmit={(id, secret) => {
                   if (lock.current) return;
-                  const fd = new FormData(e.currentTarget);
-                  const secret = e.currentTarget.elements.namedItem("secret");
-                  if (secret instanceof HTMLInputElement) secret.value = "";
-                  void change("manual", { id: fd.get("app"), secret: fd.get("secret") });
+                  void change("manual", { id, secret });
                 }}
-              >
-                <div className="space-y-2">
-                  <h3 className="font-medium">准备一个专用机器人</h3>
-                  <p className="text-meta leading-relaxed text-muted">{app.guide}</p>
-                  <a
-                    href={app.href}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex min-h-11 items-center gap-1 text-meta text-accent"
-                  >
-                    打开{app.name}官方平台
-                    <ArrowUpRight size={15} />
-                  </a>
-                </div>
-                <label className="block space-y-1.5">
-                  <span>{keyName}</span>
-                  <input required disabled={busy} maxLength={256} name="app" className={field} autoComplete="off" />
-                </label>
-                <label className="block space-y-1.5">
-                  <span>{secretName}</span>
-                  <input
-                    required
-                    disabled={busy}
-                    maxLength={1024}
-                    type="password"
-                    name="secret"
-                    autoComplete="new-password"
-                    className={field}
-                  />
-                </label>
-                <p className="text-caption text-muted">
-                  密钥加密保存，仅用于连接此机器人。
-                </p>
-                <Button type="submit" className="w-full" loading={busy}>
-                  连接并验证
-                </Button>
-                {app.scan && (
-                  <Button
-                    type="button"
-                    className="w-full"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => setManual(false)}
-                  >
-                    改用扫码
-                  </Button>
-                )}
-              </form>
+                onUseScan={() => setManual(false)}
+              />
             )}
           </>
         )}
@@ -808,5 +774,74 @@ function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Pro
     >
       {body}
     </Modal>
+  );
+}
+
+function ChannelManualConnectForm({
+  app,
+  keyName,
+  secretName,
+  busy,
+  onSubmit,
+  onUseScan,
+}: {
+  app: (typeof apps)[ChatPlatform];
+  keyName: string;
+  secretName: string;
+  busy: boolean;
+  onSubmit: (id: FormDataEntryValue | null, secret: FormDataEntryValue | null) => void;
+  onUseScan: () => void;
+}) {
+  return (
+    <form
+      className="space-y-4"
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const secret = e.currentTarget.elements.namedItem("secret");
+        if (secret instanceof HTMLInputElement) secret.value = "";
+        onSubmit(fd.get("app"), fd.get("secret"));
+      }}
+    >
+      <div className="space-y-2">
+        <h3 className="font-medium">准备一个专用机器人</h3>
+        <p className="text-meta leading-relaxed text-muted">{app.guide}</p>
+        <a
+          href={app.href}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex min-h-11 items-center gap-1 text-meta text-accent"
+        >
+          打开{app.name}官方平台
+          <ArrowUpRight size={15} />
+        </a>
+      </div>
+      <label className="block space-y-1.5">
+        <span>{keyName}</span>
+        <input required disabled={busy} maxLength={256} name="app" className={field} autoComplete="off" />
+      </label>
+      <label className="block space-y-1.5">
+        <span>{secretName}</span>
+        <input
+          required
+          disabled={busy}
+          maxLength={1024}
+          type="password"
+          name="secret"
+          autoComplete="new-password"
+          className={field}
+        />
+      </label>
+      <p className="text-caption text-muted">密钥加密保存，仅用于连接此机器人。</p>
+      <Button type="submit" className="w-full" loading={busy}>
+        连接并验证
+      </Button>
+      {app.scan && (
+        <Button type="button" className="w-full" variant="ghost" disabled={busy} onClick={onUseScan}>
+          改用扫码
+        </Button>
+      )}
+    </form>
   );
 }

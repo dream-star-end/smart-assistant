@@ -91,21 +91,42 @@ const LEVEL_TONE: Record<string, BadgeTone> = {
   active: "success",
 };
 
-/** severity/level 字串 → 语义徽标（带 Clarvy Atelier 工艺内描边）。未知级别回落 neutral,原样显示。 */
+const LEVEL_LABEL: Record<string, string> = {
+  critical: "严重",
+  fatal: "严重",
+  error: "错误",
+  err: "错误",
+  high: "高",
+  warning: "警告",
+  warn: "警告",
+  medium: "中",
+  degraded: "降级",
+  info: "提示",
+  notice: "提示",
+  low: "低",
+  success: "正常",
+  ok: "正常",
+  healthy: "健康",
+  resolved: "已恢复",
+  active: "活跃",
+};
+
+/** severity/level 字串 → 语义徽标（带 Clarvy Atelier 工艺内描边，默认映射中文级别）。未知级别回落 neutral,原样显示。 */
 export function LevelBadge({
   level,
   label,
   className,
 }: {
   level: string;
-  /** 展示文本(缺省用 level)。 */
+  /** 展示文本(缺省自动按中文级别映射，未知级别回落 level)。 */
   label?: ReactNode;
   className?: string;
 }) {
-  const tone = LEVEL_TONE[level?.toLowerCase?.()] ?? "neutral";
+  const key = level?.toLowerCase?.() ?? "";
+  const tone = LEVEL_TONE[key] ?? "neutral";
   return (
     <Badge tone={tone} className={cn("font-semibold", className)}>
-      {label ?? level}
+      {label ?? LEVEL_LABEL[key] ?? level}
     </Badge>
   );
 }

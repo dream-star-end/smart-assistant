@@ -453,6 +453,18 @@ export function AuthGate({
     widget
   );
 
+  const turnstileWaitingHint =
+    modeNeedsTurnstile &&
+    bypassKnown &&
+    needsWidget &&
+    !turnstileReady &&
+    !turnstileErr &&
+    !emptySiteKey && (
+      <p className="text-center text-caption text-faint">
+        请先完成上方人机验证后再继续
+      </p>
+    );
+
   const conflictOnRegister = mode === "register" && !!shownErr && shownErr.includes("该邮箱已注册");
   const errBox = shownErr && (
     <Alert
@@ -591,6 +603,7 @@ export function AuthGate({
             {publicCfgFail}
             {turnstileFail}
             {turnstileGate}
+            {turnstileWaitingHint}
 
             <Button
               type="submit"
@@ -698,28 +711,11 @@ export function AuthGate({
                 className="rounded-xl"
               />
               {confirmPw.length > 0 && (
-                <p
-                  data-testid="register-password-match"
-                  className={cn(
-                    "flex items-center gap-1 text-caption",
-                    password !== confirmPw
-                      ? "text-danger"
-                      : password.length >= MIN_PW
-                        ? "text-success"
-                        : "text-muted",
-                  )}
-                >
-                  {password !== confirmPw ? (
-                    "密码暂不一致"
-                  ) : password.length >= MIN_PW ? (
-                    <>
-                      <Check size={12} className="oc-check-pop shrink-0" />
-                      两次密码一致
-                    </>
-                  ) : (
-                    `密码一致，还需至少 ${MIN_PW} 位`
-                  )}
-                </p>
+                <PasswordMatchHint
+                  testId="register-password-match"
+                  password={password}
+                  confirmPassword={confirmPw}
+                />
               )}
             </div>
 
@@ -740,6 +736,7 @@ export function AuthGate({
             {publicCfgFail}
             {turnstileFail}
             {turnstileGate}
+            {turnstileWaitingHint}
 
             <Button
               type="submit"
@@ -747,7 +744,17 @@ export function AuthGate({
               disabled={busyNow || !email.trim() || !password || !confirmPw || !turnstileReady}
               className="oc-btn-primary-craft oc-spring-press oc-icon-nudge mt-1 w-full gap-2 rounded-xl text-title"
             >
-              {busyNow ? <Spinner size={17} /> : (<>创建账号<ArrowRight size={16} /></>)}
+              {busyNow ? (
+                <>
+                  <Spinner size={17} />
+                  正在创建…
+                </>
+              ) : (
+                <>
+                  创建账号
+                  <ArrowRight size={16} />
+                </>
+              )}
             </Button>
 
             <p className="mt-1 text-center text-body text-muted">
@@ -761,111 +768,35 @@ export function AuthGate({
 
         {/* ── 邮箱验证 ── */}
         {mode === "verify" && (
-          <form
-            key={mode}
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitVerify();
-            }}
-            className="oc-surface-card animate-in flex flex-col gap-3 rounded-2xl p-6"
-          >
-            {noticeBox}
-            <label className="flex flex-col gap-1.5">
-              <span className="text-body font-medium text-muted">6 位验证码</span>
-              <Input
-                value={code}
-                onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                placeholder="输入 6 位验证码"
-                // 0.4em 字距是给 6 位数字排版的,占位文案不能跟着被拉开成「请 输 入 …」。
-                className="rounded-xl text-center text-lg tracking-[0.4em] placeholder:tracking-normal"
-              />
-            </label>
-
-            {errBox}
-
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={busyNow || !/^\d{6}$/.test(code.trim())}
-              className="oc-btn-primary-craft oc-spring-press oc-icon-nudge mt-1 w-full gap-2 rounded-xl text-title"
-            >
-              {busyNow ? <Spinner size={17} /> : (<>验证并继续<ArrowRight size={16} /></>)}
-            </Button>
-
-            {onResendVerification && (
-              <button
-                type="button"
-                onClick={() => void resendCode()}
-                disabled={cooldown > 0}
-                className={cn("mt-1 text-center text-body text-accent hover:underline disabled:text-faint disabled:no-underline", TOUCH_TEXT_BTN)}
-              >
-                {cooldown > 0 ? `重新发送（${cooldown}s）` : "没收到？重新发送验证码"}
-              </button>
-            )}
-          </form>
+          <VerifyEmailForm
+            noticeBox={noticeBox}
+            errBox={errBox}
+            code={code}
+            busyNow={busyNow}
+            cooldown={cooldown}
+            canResend={Boolean(onResendVerification)}
+            onCodeChange={setCode}
+            onSubmit={() => void submitVerify()}
+            onResend={() => void resendCode()}
+          />
         )}
 
         {/* ── 忘记密码（发重置邮件）── */}
         {mode === "forgot" && (
-          <form
-            key={mode}
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitForgot();
-            }}
-            className="oc-surface-card animate-in flex flex-col gap-3 rounded-2xl p-6"
-          >
-            {resetSent ? (
-              <div className="flex flex-col items-center gap-3 py-3 text-center">
-                <span className="flex size-12 items-center justify-center rounded-full bg-success-soft text-success">
-                  <MailCheck size={26} />
-                </span>
-                <p className="text-title text-fg">
-                  如果 <span className="font-medium">{email.trim()}</span> 已注册，重置链接已发出。
-                </p>
-                <p className="text-meta text-faint">请查收邮件（含垃圾箱），点击链接设置新密码。</p>
-                <Button variant="secondary" onClick={() => go("login")} className="oc-spring-press mt-1 rounded-xl">
-                  返回登录
-                </Button>
-              </div>
-            ) : (
-              <>
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-body font-medium text-muted">邮箱</span>
-                  <Input
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    type="email"
-                    autoComplete="email"
-                    placeholder="注册邮箱"
-                    className="rounded-xl max-sm:min-h-11"
-                  />
-                </label>
-
-                {errBox}
-                {turnstileFail}
-                {turnstileGate}
-
-                <Button
-                  type="submit"
-                  variant="primary"
-                  disabled={busyNow || !email.trim() || !turnstileReady}
-                  className="oc-btn-primary-craft oc-spring-press oc-icon-nudge mt-1 w-full gap-2 rounded-xl text-title"
-                >
-                  {busyNow ? <Spinner size={17} /> : (<>发送重置链接<ArrowRight size={16} /></>)}
-                </Button>
-
-                <p className="mt-1 text-center text-body text-muted">
-                  想起来了？
-                  <button type="button" onClick={() => go("login")} className={cn("ml-1 font-medium text-accent hover:underline", TOUCH_TEXT_BTN)}>
-                    返回登录
-                  </button>
-                </p>
-              </>
-            )}
-          </form>
+          <ForgotPasswordForm
+            email={email}
+            resetSent={resetSent}
+            busyNow={busyNow}
+            turnstileReady={turnstileReady}
+            errBox={errBox}
+            publicCfgFail={publicCfgFail}
+            turnstileFail={turnstileFail}
+            turnstileGate={turnstileGate}
+            turnstileWaitingHint={turnstileWaitingHint}
+            onEmailChange={setEmail}
+            onSubmit={() => void submitForgot()}
+            onBackToLogin={() => go("login")}
+          />
         )}
 
         {/* ── 重置密码（邮件链接 token）── */}
@@ -914,6 +845,15 @@ export function AuthGate({
                     placeholder="再输一次新密码"
                     className="rounded-xl"
                   />
+                  {newPwConfirm.length > 0 ? (
+                    <PasswordMatchHint
+                      testId="reset-password-match"
+                      password={newPw}
+                      confirmPassword={newPwConfirm}
+                    />
+                  ) : newPw.length > 0 && newPw.length < MIN_PW ? (
+                    <p className="text-caption text-muted">新密码至少 {MIN_PW} 位</p>
+                  ) : null}
                 </div>
 
                 {errBox}
@@ -924,7 +864,17 @@ export function AuthGate({
                   disabled={busyNow || newPw.length < MIN_PW || !newPwConfirm}
                   className="oc-btn-primary-craft oc-spring-press oc-icon-nudge mt-1 w-full gap-2 rounded-xl text-title"
                 >
-                  {busyNow ? <Spinner size={17} /> : (<>重置密码<ArrowRight size={16} /></>)}
+                  {busyNow ? (
+                    <>
+                      <Spinner size={17} />
+                      正在重置…
+                    </>
+                  ) : (
+                    <>
+                      重置密码
+                      <ArrowRight size={16} />
+                    </>
+                  )}
                 </Button>
               </>
             )}
@@ -940,5 +890,223 @@ export function AuthGate({
       </div>
       </div>
     </div>
+  );
+}
+
+function PasswordMatchHint({
+  testId,
+  password,
+  confirmPassword,
+}: {
+  testId: string;
+  password: string;
+  confirmPassword: string;
+}) {
+  return (
+    <p
+      data-testid={testId}
+      className={cn(
+        "flex items-center gap-1 text-caption",
+        password !== confirmPassword
+          ? "text-danger"
+          : password.length >= MIN_PW
+            ? "text-success"
+            : "text-muted",
+      )}
+    >
+      {password !== confirmPassword ? (
+        "密码暂不一致"
+      ) : password.length >= MIN_PW ? (
+        <>
+          <Check size={12} className="oc-check-pop shrink-0" />
+          两次密码一致
+        </>
+      ) : (
+        `密码一致，还需至少 ${MIN_PW} 位`
+      )}
+    </p>
+  );
+}
+
+type VerifyEmailFormProps = {
+  noticeBox: ReactNode;
+  errBox: ReactNode;
+  code: string;
+  busyNow: boolean;
+  cooldown: number;
+  canResend: boolean;
+  onCodeChange: (v: string) => void;
+  onSubmit: () => void;
+  onResend: () => void;
+};
+
+function VerifyEmailForm({
+  noticeBox,
+  errBox,
+  code,
+  busyNow,
+  cooldown,
+  canResend,
+  onCodeChange,
+  onSubmit,
+  onResend,
+}: VerifyEmailFormProps) {
+  return (
+    <form
+      key="verify"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
+      className="oc-surface-card animate-in flex flex-col gap-3 rounded-2xl p-6"
+    >
+      {noticeBox}
+      <label className="flex flex-col gap-1.5">
+        <span className="text-body font-medium text-muted">6 位验证码</span>
+        <Input
+          value={code}
+          onChange={(e) => onCodeChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          placeholder="输入 6 位验证码"
+          // 0.4em 字距是给 6 位数字排版的,占位文案不能跟着被拉开成「请 输 入 …」。
+          className="rounded-xl text-center text-lg tracking-[0.4em] placeholder:tracking-normal"
+        />
+      </label>
+
+      {errBox}
+
+      <Button
+        type="submit"
+        variant="primary"
+        disabled={busyNow || !/^\d{6}$/.test(code.trim())}
+        className="oc-btn-primary-craft oc-spring-press oc-icon-nudge mt-1 w-full gap-2 rounded-xl text-title"
+      >
+        {busyNow ? (
+          <>
+            <Spinner size={17} />
+            正在验证…
+          </>
+        ) : (
+          <>
+            验证并继续
+            <ArrowRight size={16} />
+          </>
+        )}
+      </Button>
+
+      {canResend && (
+        <button
+          type="button"
+          onClick={onResend}
+          disabled={cooldown > 0}
+          className={cn("mt-1 text-center text-body text-accent hover:underline disabled:text-faint disabled:no-underline", TOUCH_TEXT_BTN)}
+        >
+          {cooldown > 0 ? `重新发送（${cooldown}s）` : "没收到？重新发送验证码"}
+        </button>
+      )}
+    </form>
+  );
+}
+
+type ForgotPasswordFormProps = {
+  email: string;
+  resetSent: boolean;
+  busyNow: boolean;
+  turnstileReady: boolean;
+  errBox: ReactNode;
+  publicCfgFail: ReactNode;
+  turnstileFail: ReactNode;
+  turnstileGate: ReactNode;
+  turnstileWaitingHint: ReactNode;
+  onEmailChange: (v: string) => void;
+  onSubmit: () => void;
+  onBackToLogin: () => void;
+};
+
+function ForgotPasswordForm({
+  email,
+  resetSent,
+  busyNow,
+  turnstileReady,
+  errBox,
+  publicCfgFail,
+  turnstileFail,
+  turnstileGate,
+  turnstileWaitingHint,
+  onEmailChange,
+  onSubmit,
+  onBackToLogin,
+}: ForgotPasswordFormProps) {
+  return (
+    <form
+      key="forgot"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
+      className="oc-surface-card animate-in flex flex-col gap-3 rounded-2xl p-6"
+    >
+      {resetSent ? (
+        <div className="flex flex-col items-center gap-3 py-3 text-center">
+          <span className="flex size-12 items-center justify-center rounded-full bg-success-soft text-success">
+            <MailCheck size={26} />
+          </span>
+          <p className="text-title text-fg">
+            如果 <span className="font-medium">{email.trim()}</span> 已注册，重置链接已发出。
+          </p>
+          <p className="text-meta text-faint">请查收邮件（含垃圾箱），点击链接设置新密码。</p>
+          <Button variant="secondary" onClick={onBackToLogin} className="oc-spring-press mt-1 rounded-xl">
+            返回登录
+          </Button>
+        </div>
+      ) : (
+        <>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-body font-medium text-muted">邮箱</span>
+            <Input
+              value={email}
+              onChange={(e) => onEmailChange(e.target.value)}
+              type="email"
+              autoComplete="email"
+              placeholder="注册邮箱"
+              className="rounded-xl max-sm:min-h-11"
+            />
+          </label>
+
+          {errBox}
+          {publicCfgFail}
+          {turnstileFail}
+          {turnstileGate}
+          {turnstileWaitingHint}
+
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={busyNow || !email.trim() || !turnstileReady}
+            className="oc-btn-primary-craft oc-spring-press oc-icon-nudge mt-1 w-full gap-2 rounded-xl text-title"
+          >
+            {busyNow ? (
+              <>
+                <Spinner size={17} />
+                正在发送…
+              </>
+            ) : (
+              <>
+                发送重置链接
+                <ArrowRight size={16} />
+              </>
+            )}
+          </Button>
+
+          <p className="mt-1 text-center text-body text-muted">
+            想起来了？
+            <button type="button" onClick={onBackToLogin} className={cn("ml-1 font-medium text-accent hover:underline", TOUCH_TEXT_BTN)}>
+              返回登录
+            </button>
+          </p>
+        </>
+      )}
+    </form>
   );
 }

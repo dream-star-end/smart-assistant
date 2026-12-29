@@ -34,6 +34,7 @@ import {
   getClientEnvironment,
   triggerDesktopShellAction,
 } from "../lib/desktopClientEnv";
+import { useDeveloperMode } from "../lib/developerMode";
 import type { ManageTab } from "../lib/manageTabs";
 import type { ExecutionEnv } from "../lib/modelExecutionEnv";
 import { readPaletteRecents } from "../lib/paletteRecents";
@@ -195,6 +196,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     activeSession,
   } = props;
   const toast = useToast();
+  const [developerMode] = useDeveloperMode();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<PaletteFilter>("all");
   const [mode, setMode] = useState<"list" | "move">("list");
@@ -532,7 +534,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   const placeholder =
     mode === "move"
       ? "选择要移入的项目"
-      : "搜索活态会话、项目、站点、模型、文件或工作区入口";
+      : "搜索对话、项目、网站、模型、文件或工作区入口";
 
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
@@ -674,6 +676,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                         selected={item === flat[activeIndex]}
                         query={mode === "list" ? q : ""}
                         inCurrentGroup={g.id === "current"}
+                        developerMode={developerMode}
                         projectName={projectName}
                         onHover={() => setActiveKeyState(item.key)}
                         onClick={() => activate(item)}
@@ -694,31 +697,37 @@ export function CommandPalette(props: CommandPaletteProps) {
               </div>
             )}
           </div>
-          <div className="oc-palette-footer">
-            <span className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1">
-                <kbd className="oc-kbd">↑↓</kbd> 选择
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="oc-kbd">↵</kbd> 执行
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="oc-kbd">Tab</kbd> 限定类型
-              </span>
-              <span className="hidden items-center gap-1 lg:inline-flex">
-                <kbd className="oc-kbd">&gt;</kbd> 命令
-              </span>
-              <span className="hidden items-center gap-1 lg:inline-flex">
-                <kbd className="oc-kbd">@</kbd> 模型/专家
-              </span>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className="oc-kbd">Esc</kbd> {mode === "move" ? "返回" : "关闭"}
-            </span>
-          </div>
+          <PaletteFooter mode={mode} />
         </RD.Content>
       </RD.Portal>
     </RD.Root>
+  );
+}
+
+function PaletteFooter({ mode }: { mode: "list" | "move" }) {
+  return (
+    <div className="oc-palette-footer">
+      <span className="flex items-center gap-3">
+        <span className="inline-flex items-center gap-1">
+          <kbd className="oc-kbd">↑↓</kbd> 选择
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <kbd className="oc-kbd">↵</kbd> 执行
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <kbd className="oc-kbd">Tab</kbd> 限定类型
+        </span>
+        <span className="hidden items-center gap-1 lg:inline-flex">
+          <kbd className="oc-kbd">&gt;</kbd> 命令
+        </span>
+        <span className="hidden items-center gap-1 lg:inline-flex">
+          <kbd className="oc-kbd">@</kbd> 模型/专家
+        </span>
+      </span>
+      <span className="inline-flex items-center gap-1">
+        <kbd className="oc-kbd">Esc</kbd> {mode === "move" ? "返回" : "关闭"}
+      </span>
+    </div>
   );
 }
 
@@ -830,12 +839,47 @@ function actionBadgeTone(id: PaletteActionId): string {
   }
 }
 
+function paletteRowEnterLabel(item: ExtendedPaletteItem): string {
+  if (item.kind === "action" && item.action.id === "move-session") return "选择";
+  if (item.kind === "model") return item.disabled ? "暂不可选" : "切换";
+  if (item.kind === "agent") return "切换";
+  return "打开";
+}
+
+function ModelPaletteBadges({ meta }: { meta: Extract<ExtendedPaletteItem, { kind: "model" }>["meta"] }) {
+  return (
+    <>
+      {meta.isFlagship && (
+        <span data-testid="palette-model-flagship" className="oc-palette-model-flagship">
+          旗舰
+        </span>
+      )}
+      {meta.isCurrent && (
+        <span data-testid="palette-model-current" className="oc-palette-model-current">
+          <Check size={11} strokeWidth={2.25} aria-hidden />
+          当前
+        </span>
+      )}
+      {meta.isDegraded && <span className="oc-palette-model-degraded">暂不可用</span>}
+      {meta.isCloudOnly && !meta.isDegraded && (
+        <span data-testid="palette-model-cloud-only" className="oc-palette-model-degraded">
+          仅云端可用
+        </span>
+      )}
+      {meta.promoLabel && !meta.isDegraded && !meta.isCloudOnly && (
+        <Badge size="sm" tone="warning">{meta.promoLabel}</Badge>
+      )}
+    </>
+  );
+}
+
 function PaletteRow({
   id,
   item,
   selected,
   query,
   inCurrentGroup,
+  developerMode,
   projectName,
   onHover,
   onClick,
@@ -845,6 +889,7 @@ function PaletteRow({
   selected: boolean;
   query: string;
   inCurrentGroup: boolean;
+  developerMode: boolean;
   projectName: (id: string | null | undefined) => string | null;
   onHover: () => void;
   onClick: () => void;
@@ -983,32 +1028,15 @@ function PaletteRow({
           <span className="truncate font-medium">
             <HighlightedText text={item.meta.label} query={query} />
           </span>
-          {item.meta.isFlagship && (
-            <span data-testid="palette-model-flagship" className="oc-palette-model-flagship">
-              旗舰
-            </span>
-          )}
-          {item.meta.isCurrent && (
-            <span data-testid="palette-model-current" className="oc-palette-model-current">
-              <Check size={11} strokeWidth={2.25} aria-hidden />
-              当前
-            </span>
-          )}
-          {item.meta.isDegraded && (
-            <span className="oc-palette-model-degraded">暂不可用</span>
-          )}
-          {item.meta.isCloudOnly && !item.meta.isDegraded && (
-            <span data-testid="palette-model-cloud-only" className="oc-palette-model-degraded">
-              仅云端可用
-            </span>
-          )}
-          {item.meta.promoLabel && !item.meta.isDegraded && !item.meta.isCloudOnly && (
-            <Badge size="sm" tone="warning">{item.meta.promoLabel}</Badge>
-          )}
+          <ModelPaletteBadges meta={item.meta} />
         </span>
       );
-      if (item.meta.label !== item.model.id) {
-        sub = <span className="block truncate text-caption text-faint">{item.model.id}</span>;
+      if (developerMode && item.meta.label !== item.model.id) {
+        sub = (
+          <span className="block truncate text-caption text-faint" title={item.model.id}>
+            {item.model.id}
+          </span>
+        );
       }
       trail = item.meta.costLabel ?? "";
       break;
@@ -1083,16 +1111,7 @@ function PaletteRow({
       );
       break;
   }
-  const enterLabel =
-    item.kind === "action" && item.action.id === "move-session"
-      ? "选择"
-      : item.kind === "model"
-        ? item.disabled
-          ? "暂不可选"
-          : "切换"
-        : item.kind === "agent"
-          ? "切换"
-          : "打开";
+  const enterLabel = paletteRowEnterLabel(item);
   return (
     <div
       id={id}

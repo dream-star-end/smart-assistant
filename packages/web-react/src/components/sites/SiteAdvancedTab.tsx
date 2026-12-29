@@ -427,6 +427,93 @@ export type SiteAdvancedTabProps = {
   hideIntro?: boolean;
 };
 
+function SiteAdvancedSectionBody({
+  section,
+  auth,
+  site,
+  baseDomain,
+  envVars,
+  readOnly,
+  canEdit,
+  onSiteUpdated,
+  onEnvVarsChange,
+  onAskAgent,
+}: {
+  section: SiteAdvancedSection;
+  auth: AuthSession;
+  site: SiteItem;
+  baseDomain: string;
+  envVars: SiteEnvVarItem[];
+  readOnly: boolean;
+  canEdit: boolean;
+  onSiteUpdated: (site: SiteItem) => void;
+  onEnvVarsChange: (envVars: SiteEnvVarItem[]) => void;
+  onAskAgent?: (prompt: string) => void;
+}) {
+  if (section === "database") {
+    return (
+      <SiteDatabaseTab
+        key={site.slug}
+        auth={auth}
+        slug={site.slug}
+        site={site}
+        canEdit={canEdit}
+        onAskAgent={onAskAgent}
+        forceDeveloperView
+      />
+    );
+  }
+  if (section === "env") {
+    return (
+      <SiteEnvVarsSection
+        key={site.slug}
+        auth={auth}
+        site={site}
+        envVars={envVars}
+        readOnly={readOnly}
+        onEnvVarsChange={onEnvVarsChange}
+        onAskAgent={onAskAgent}
+      />
+    );
+  }
+  if (section === "cron") {
+    return (
+      <SiteCronTab
+        key={site.slug}
+        auth={auth}
+        slug={site.slug}
+        site={site}
+        readOnly={readOnly || !canEdit}
+        onAskAgent={onAskAgent}
+      />
+    );
+  }
+  if (section === "logs") {
+    return (
+      <SiteLogsTab
+        key={site.slug}
+        auth={auth}
+        slug={site.slug}
+        site={site}
+        readOnly={readOnly || !canEdit}
+        onAskAgent={onAskAgent}
+      />
+    );
+  }
+  return (
+    <SiteDeveloperIntegrationSection
+      key={site.slug}
+      auth={auth}
+      site={site}
+      baseDomain={baseDomain}
+      readOnly={readOnly}
+      canEdit={canEdit}
+      onSiteUpdated={onSiteUpdated}
+      onAskAgent={onAskAgent}
+    />
+  );
+}
+
 export function SiteAdvancedTab({
   auth,
   site,
@@ -472,63 +559,18 @@ export function SiteAdvancedTab({
         </div>
       </div>
 
-      {section === "database" && (
-        <SiteDatabaseTab
-          key={site.slug}
-          auth={auth}
-          slug={site.slug}
-          site={site}
-          canEdit={canEdit}
-          onAskAgent={onAskAgent}
-        />
-      )}
-
-      {section === "env" && (
-        <SiteEnvVarsSection
-          key={site.slug}
-          auth={auth}
-          site={site}
-          envVars={envVars}
-          readOnly={readOnly}
-          onEnvVarsChange={onEnvVarsChange}
-          onAskAgent={onAskAgent}
-        />
-      )}
-
-      {section === "cron" && (
-        <SiteCronTab
-          key={site.slug}
-          auth={auth}
-          slug={site.slug}
-          site={site}
-          readOnly={readOnly || !canEdit}
-          onAskAgent={onAskAgent}
-        />
-      )}
-
-      {section === "logs" && (
-        <SiteLogsTab
-          key={site.slug}
-          auth={auth}
-          slug={site.slug}
-          site={site}
-          readOnly={readOnly || !canEdit}
-          onAskAgent={onAskAgent}
-        />
-      )}
-
-      {section === "dev" && (
-        <SiteDeveloperIntegrationSection
-          key={site.slug}
-          auth={auth}
-          site={site}
-          baseDomain={baseDomain}
-          readOnly={readOnly}
-          canEdit={canEdit}
-          onSiteUpdated={onSiteUpdated}
-          onAskAgent={onAskAgent}
-        />
-      )}
+      <SiteAdvancedSectionBody
+        section={section}
+        auth={auth}
+        site={site}
+        baseDomain={baseDomain}
+        envVars={envVars}
+        readOnly={readOnly}
+        canEdit={canEdit}
+        onSiteUpdated={onSiteUpdated}
+        onEnvVarsChange={onEnvVarsChange}
+        onAskAgent={onAskAgent}
+      />
     </div>
   );
 }

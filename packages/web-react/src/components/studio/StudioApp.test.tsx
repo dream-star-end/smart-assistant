@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createMemoryAuthSession } from '../../lib/authSession'
 
@@ -248,8 +248,8 @@ describe('StudioApp (OCV5-593)', () => {
     expect(finish).toHaveTextContent('基础剪辑')
     fireEvent.click(finish)
     expect(finish).toHaveTextContent('自动精剪')
-    // 全自动 runs plan → generation without a budget cap stop.
-    expect(screen.getByText(/按实际生成扣积分，不设项目预算上限/)).toBeInTheDocument()
+    // 全自动开拍前提供确认与「先生成分镜方案」可选路径（P0-1）
+    expect(screen.getByText(/按实际生成扣积分/)).toBeInTheDocument()
     expect(screen.queryByText(/超出预算/)).not.toBeInTheDocument()
     expect(screen.queryByText(/开拍前会先给出预估/)).not.toBeInTheDocument()
 
@@ -257,6 +257,8 @@ describe('StudioApp (OCV5-593)', () => {
       target: { value: '拍一条 30 秒的冬日红狐短片。纪录片质感' },
     })
     fireEvent.click(screen.getByRole('button', { name: /全自动开拍/ }))
+    const confirmDialog = await screen.findByRole('dialog', { name: '确认全自动开拍？' })
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认全自动开拍' }))
     await waitFor(() => expect(location.pathname).toBe(`/studio/p/${ID}`))
     const create = calls.find((c) => c.method === 'POST')
     expect(create?.body).toEqual({
@@ -290,6 +292,8 @@ describe('StudioApp (OCV5-593)', () => {
     mount('/studio')
     fireEvent.change(await screen.findByLabelText('影片需求'), { target: { value: '红狐' } })
     fireEvent.click(screen.getByRole('button', { name: /全自动开拍/ }))
+    const confirmDialog = await screen.findByRole('dialog', { name: '确认全自动开拍？' })
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '确认全自动开拍' }))
     await waitFor(() => expect(location.pathname).toBe(`/studio/p/${ID}/brief`))
     expect(await screen.findByText('分镜还没写')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /全自动开始/ })).toBeEnabled()

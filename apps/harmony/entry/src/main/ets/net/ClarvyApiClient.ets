@@ -10,6 +10,7 @@ import {
   ChatMessage,
   ChatProject,
   CronJob,
+  DEFAULT_SERVER_URL,
   HealthResult,
   isServiceRestartCode,
   isCompactInProgressCode,
@@ -40,7 +41,7 @@ import {
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'ClarvyApiClient';
-const DEFAULT_ORIGIN: string = 'https://38.55.252.217';
+const DEFAULT_ORIGIN: string = DEFAULT_SERVER_URL;
 
 export class ApiResult<T> {
   ok: boolean = false;

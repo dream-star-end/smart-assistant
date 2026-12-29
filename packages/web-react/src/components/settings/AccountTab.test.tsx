@@ -41,6 +41,8 @@ vi.mock("../../lib/api", () => ({
     getMySubscription: vi.fn(),
     getUsage: vi.fn(),
     getMyUsageReport: vi.fn(),
+    requestPasswordReset: vi.fn(),
+    logout: vi.fn(),
   },
   apiErrorMessage: (_e: unknown, fallback: string) => fallback,
 }));
@@ -50,6 +52,8 @@ import { api } from "../../lib/api";
 const mockedGetSub = vi.mocked(api.getMySubscription);
 const mockedGetUsage = vi.mocked(api.getUsage);
 const mockedGetReport = vi.mocked(api.getMyUsageReport);
+const mockedRequestReset = vi.mocked(api.requestPasswordReset);
+const mockedLogout = vi.mocked(api.logout);
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "t");
 
@@ -431,5 +435,58 @@ describe("AccountTab 积分收支卡", () => {
     renderTab();
     expect(await screen.findByTestId("account-user-id")).toHaveTextContent("u1");
     expect(screen.queryByTestId("account-tech-details-toggle")).toBeNull();
+  });
+
+  test("账号与安全：已绑定邮箱可一键发送重置密码邮件，未绑定邮箱给清晰说明，退出登录需二次确认", async () => {
+    mockedGetSub.mockResolvedValue(makeSub("4000", "3000"));
+    mockedRequestReset.mockResolvedValue({ accepted: true });
+    mockedLogout.mockResolvedValue(undefined);
+    const onLogout = vi.fn();
+    const onCloseSettings = vi.fn();
+
+    const { rerender } = render(
+      <AccountTab
+        auth={auth}
+        user={{ ...user, email: "alice@example.com" } as User}
+        onManageSub={() => {}}
+        reloadKey={0}
+        onLogout={onLogout}
+        onCloseSettings={onCloseSettings}
+      />,
+    );
+
+    const security = await screen.findByTestId("account-security-section");
+    expect(within(security).getByText("账号与安全")).toBeInTheDocument();
+    // 额度卡不再重复展示「本期剩余」，扣减顺序显性可读
+    expect(screen.getAllByText(/本期剩余/)).toHaveLength(1);
+    expect(screen.getByText(/扣减顺序：按实际用量扣费/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("account-password-reset-btn"));
+    await waitFor(() => expect(mockedRequestReset).toHaveBeenCalledWith("alice@example.com"));
+    expect(await screen.findByTestId("account-reset-sent")).toHaveTextContent("alice@example.com");
+
+    // 退出登录带防误点确认
+    fireEvent.click(screen.getByTestId("account-logout-btn"));
+    const dialog = await screen.findByRole("dialog", { name: "确认退出登录？" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(onLogout).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("account-logout-btn"));
+    const dialog2 = await screen.findByRole("dialog", { name: "确认退出登录？" });
+    fireEvent.click(within(dialog2).getByRole("button", { name: "退出登录" }));
+    await waitFor(() => expect(onLogout).toHaveBeenCalledTimes(1));
+    expect(onCloseSettings).toHaveBeenCalledTimes(1);
+
+    // 未绑定邮箱给予清晰说明而非空按钮
+    rerender(
+      <AccountTab
+        auth={auth}
+        user={{ ...user, email: undefined } as User}
+        onManageSub={() => {}}
+        reloadKey={0}
+      />,
+    );
+    expect(screen.queryByTestId("account-password-reset-btn")).toBeNull();
+    expect(screen.getByText(/当前账号尚未绑定邮箱/)).toBeInTheDocument();
   });
 });

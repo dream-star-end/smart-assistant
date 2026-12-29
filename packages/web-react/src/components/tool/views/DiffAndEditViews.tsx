@@ -470,7 +470,7 @@ export function CodexFileChangesView({
           )}
         </div>
       ))}
-      {tool.error && tool.output && <StatusLine text={tool.output.slice(0, 300)} error />}
+      {tool.error && tool.output && <ResultStatusLine output={tool.output} error max={300} />}
     </>
   )
 }

@@ -66,7 +66,7 @@ export class ChunkErrorBoundary extends Component<Props, State> {
           <p className="text-body leading-relaxed text-muted">
             {this.state.stale
               ? "可能刚发布了新版本，或网络波动导致部分页面没有加载下来。刷新即可继续。"
-              : "请检查网络后刷新；若刚发版也请刷新。"}
+              : "请检查网络后刷新；若系统刚更新也请刷新。"}
           </p>
           {/* 走 Button 原语:这是整页白屏的唯一出口,裸 <button> 在触屏上只有 ~36px 命中区,
               点不中等于没有出口;原语自带 44px 触控靶与焦点环(shell 审计 S-09)。 */}
@@ -80,7 +80,7 @@ export class ChunkErrorBoundary extends Component<Props, State> {
             autoFocus
             onClick={this.reload}
           >
-            继续
+            刷新页面
           </Button>
         </div>
       </div>

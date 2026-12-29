@@ -98,20 +98,24 @@ export function useChart(
     let mo: MutationObserver | null = null;
 
     const render = async () => {
-      const mod = await import("chart.js/auto");
-      const Chart = mod.default;
-      if (!alive || !canvasRef.current) return;
-      if (chart) {
-        try {
-          chart.destroy();
-        } catch {
-          /* ignore */
+      try {
+        const mod = await import("chart.js/auto");
+        const Chart = mod.default;
+        if (!alive || !canvasRef.current) return;
+        if (chart) {
+          try {
+            chart.destroy();
+          } catch {
+            /* ignore */
+          }
+          chart = null;
         }
-        chart = null;
+        const config = configBuilder(readChartTheme());
+        // biome-ignore lint/suspicious/noExplicitAny: 动态 config
+        chart = new Chart(canvasRef.current, config as any);
+      } catch {
+        // Chart chunk load or render error: keep layout stable without unhandled rejection.
       }
-      const config = configBuilder(readChartTheme());
-      // biome-ignore lint/suspicious/noExplicitAny: 动态 config
-      chart = new Chart(canvasRef.current, config as any);
     };
 
     void render();

@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useDeveloperMode } from "../../../lib/developerMode";
 import {
   UPLOAD_AUDIO_TYPES,
   UPLOAD_IMAGE_TYPES,
@@ -188,13 +189,16 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     onError,
   } = props;
 
+  const [developerMode] = useDeveloperMode();
   const rootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
 
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [camera, setCamera] = useState<WorkflowCamera>({ x: 64, y: 56, k: 0.92 });
   const [animateCamera, setAnimateCamera] = useState(false);
-  const [paletteCollapsed, setPaletteCollapsed] = useState(false);
+  const [paletteCollapsed, setPaletteCollapsed] = useState<boolean>(
+    () => typeof window !== "undefined" && window.innerWidth < 768,
+  );
   const [handMode, setHandMode] = useState(false);
   const [spacePanning, setSpacePanning] = useState(false);
   const [grabbing, setGrabbing] = useState(false);
@@ -210,7 +214,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     portId: string;
   } | null>(null);
   const [portDropMenu, setPortDropMenu] = useState<PortDropState | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; canUndo?: boolean } | null>(null);
 
   const [history, setHistory] = useState<{ past: HistoryEntry[]; future: HistoryEntry[] }>({
     past: [],
@@ -248,8 +252,8 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     delta: Point2D;
   } | null>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const showToast = useCallback((msg: string, opts?: { canUndo?: boolean }) => {
+    setToast({ msg, canUndo: opts?.canUndo });
   }, []);
 
   const reportError = useCallback(
@@ -392,7 +396,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 2600);
+    const t = window.setTimeout(() => setToast(null), toast.canUndo ? 4500 : 2600);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -640,8 +644,14 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       pushHistory({ undo, redo });
       onSelectNodes(selectedNodeIdsRef.current.filter((id) => !idSet.has(id)));
       void safePatchGraph(redo);
+      showToast(
+        removedNodes.length === 1
+          ? `已删除节点「${removedNodes[0]!.label}」`
+          : `已删除 ${removedNodes.length} 个节点`,
+        { canUndo: true },
+      );
     },
-    [onSelectNodes, pushHistory, safePatchGraph],
+    [onSelectNodes, pushHistory, safePatchGraph, showToast],
   );
 
   const handleDeleteNode = useCallback(
@@ -1314,8 +1324,8 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       position: nextPositions[n.id] ?? n.position,
     }));
     triggerAnimatedCamera(fitWorkflowCamera(laidOutNodes, viewport));
-    showToast("已按拓扑层级自动排布节点");
-  }, [pushHistory, safePatchGraph, showToast, triggerAnimatedCamera, viewport]);
+    showToast(developerMode ? "已按拓扑层级自动排布节点" : "已按流程顺序自动排布节点");
+  }, [developerMode, pushHistory, safePatchGraph, showToast, triggerAnimatedCamera, viewport]);
 
   const handleFitView = useCallback(() => {
     triggerAnimatedCamera(
@@ -1572,69 +1582,12 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         )}
         {/* Empty Canvas Onboarding Guide Card */}
         {nodes.length === 0 && !draft && (
-          <div
-            className="absolute inset-0 z-10 grid place-items-center p-6 pointer-events-none"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <div className="pointer-events-auto flex flex-col items-center gap-2.5 w-[min(540px,100%)] p-6 rounded-2xl border border-border-strong bg-surface/94 backdrop-blur-md shadow-float text-center">
-              <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                <Sparkles size={20} />
-              </div>
-              <h3 className="text-title font-semibold text-fg">开始搭建你的 AI 创作工作流</h3>
-              <p className="text-body text-muted max-w-[420px]">
-                一键套用热门工作流模板、从左侧拖入积木连线，或直接让导演为你规划全流程分镜与配乐。
-              </p>
-
-              {templates.length > 0 && onApplyTemplate && (
-                <div className="grid w-full grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-left">
-                  {templates.slice(0, 4).map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => void safeApplyTemplate(tpl.id, true)}
-                      className="group rounded-xl border border-border bg-bg/70 p-2.5 text-left transition-all hover:border-accent hover:bg-accent-soft/30"
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="inline-flex items-center gap-1.5 text-body font-semibold text-fg group-hover:text-accent">
-                          <LayoutTemplate size={13} />
-                          {tpl.name}
-                        </span>
-                        <span className="text-micro text-faint">
-                          {tpl.graph.nodes.length} 节点
-                        </span>
-                      </div>
-                      <p className="mt-1 line-clamp-2 text-caption text-muted">{tpl.description}</p>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                {onAskDirector && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAskDirector({
-                        prompt: "请根据本项目需求帮我规划并搭建一套完整的多节点创作工作流",
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-body font-semibold text-accent-fg shadow-soft transition-opacity hover:opacity-95"
-                  >
-                    <Sparkles size={14} />
-                    让导演生成工作流
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleAddNode("source_prompt")}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-2 text-body font-medium text-fg hover:bg-hover"
-                >
-                  <Plus size={14} />
-                  新建空白提示词节点
-                </button>
-              </div>
-            </div>
-          </div>
+          <WorkflowEmptyOnboarding
+            templates={templates}
+            onApplyTemplate={onApplyTemplate ? (id) => void safeApplyTemplate(id, true) : undefined}
+            onAskDirector={onAskDirector}
+            onAddPromptNode={() => handleAddNode("source_prompt")}
+          />
         )}
 
         {/* Blank-drop Smart Downstream Node Menu */}
@@ -1651,10 +1604,22 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         {/* Validation / Status Toast */}
         {toast && (
           <output
-            className="absolute top-3.5 left-1/2 -translate-x-1/2 z-[35] px-3.5 py-1.5 rounded-full border border-border-strong bg-elevated text-fg text-meta font-medium shadow-pop"
+            className="absolute top-3.5 left-1/2 -translate-x-1/2 z-[35] inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-border-strong bg-elevated text-fg text-meta font-medium shadow-pop"
             aria-live="polite"
           >
-            {toast}
+            <span>{toast.msg}</span>
+            {toast.canUndo && history.past.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleUndo();
+                  setToast(null);
+                }}
+                className="rounded-full bg-accent-soft px-2 py-0.5 text-caption font-semibold text-accent hover:bg-accent hover:text-accent-fg cursor-pointer"
+              >
+                撤销
+              </button>
+            )}
           </output>
         )}
 
@@ -1680,6 +1645,82 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
           onRedo={handleRedo}
           onToggleHand={() => setHandMode((v) => !v)}
         />
+      </div>
+    </div>
+  );
+}
+
+function WorkflowEmptyOnboarding({
+  templates,
+  onApplyTemplate,
+  onAskDirector,
+  onAddPromptNode,
+}: {
+  templates: readonly WorkflowTemplate[];
+  onApplyTemplate?: (templateId: string) => void;
+  onAskDirector?: (opts: { prompt: string }) => void;
+  onAddPromptNode: () => void;
+}) {
+  return (
+    <div
+      className="absolute inset-0 z-10 grid place-items-center p-6 pointer-events-none"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className="pointer-events-auto flex flex-col items-center gap-2.5 w-[min(540px,100%)] p-6 rounded-2xl border border-border-strong bg-surface/94 backdrop-blur-md shadow-float text-center">
+        <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
+          <Sparkles size={20} />
+        </div>
+        <h3 className="text-title font-semibold text-fg">开始搭建你的 AI 创作工作流</h3>
+        <p className="text-body text-muted max-w-[420px]">
+          一键套用热门工作流模板、从左侧拖入积木连线，或直接让导演为你规划全流程分镜与配乐。
+        </p>
+
+        {templates.length > 0 && onApplyTemplate && (
+          <div className="grid w-full grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-left">
+            {templates.slice(0, 4).map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => onApplyTemplate(tpl.id)}
+                className="group rounded-xl border border-border bg-bg/70 p-2.5 text-left transition-all hover:border-accent hover:bg-accent-soft/30"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="inline-flex items-center gap-1.5 text-body font-semibold text-fg group-hover:text-accent">
+                    <LayoutTemplate size={13} />
+                    {tpl.name}
+                  </span>
+                  <span className="text-micro text-faint">{tpl.graph.nodes.length} 节点</span>
+                </div>
+                <p className="mt-1 line-clamp-2 text-caption text-muted">{tpl.description}</p>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+          {onAskDirector && (
+            <button
+              type="button"
+              onClick={() =>
+                onAskDirector({
+                  prompt: "请根据本项目需求帮我规划并搭建一套完整的多节点创作工作流",
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-2 text-body font-semibold text-accent-fg shadow-soft transition-opacity hover:opacity-95"
+            >
+              <Sparkles size={14} />
+              让导演生成工作流
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onAddPromptNode}
+            className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-2 text-body font-medium text-fg hover:bg-hover"
+          >
+            <Plus size={14} />
+            新建空白提示词节点
+          </button>
+        </div>
       </div>
     </div>
   );

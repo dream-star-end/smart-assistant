@@ -11,9 +11,11 @@ import {
   Clock,
   FileText,
   GitBranch,
+  History,
   LogIn,
   MessageSquarePlus,
   Pencil,
+  Play,
   Plus,
   Radar,
   RotateCcw,
@@ -24,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  type MutableRefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -34,6 +37,8 @@ import {
 import { api, apiErrorMessage } from "../../lib/api";
 import { cronHuman } from "../../lib/cron";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
+import { userFacingError } from "../../lib/userErrorView";
+import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import type { AuthSession, CronJob } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
@@ -53,12 +58,16 @@ import {
   useToast,
 } from "../ui";
 import {
+  CRON_RUN_STATUS_META,
   CronForm,
+  CronRunHistoryPanel,
+  type CronRunHistoryState,
   FALLBACK_DELIVER_SELECT,
   NextRunMeta,
   STATUS_META,
   deliverCopy,
   deliverLabel,
+  formatCronDuration,
   jobStatus,
   jobTitle,
   shortTitle,
@@ -86,7 +95,7 @@ const FILTER_TABS: TabItem[] = [
   { value: "templates", label: "场景模板" },
 ];
 
-const SMART_FLOW_PROMPT = `我想创建一个自然语言自动化任务，请你用工具（如 create_reminder）帮我一步编排并确认：
+const SMART_FLOW_PROMPT = `我想创建一个自然语言自动化任务，请你帮我一步编排并确认：
 
 1. 先问我 2~3 个关键问题：要监测或定期处理的对象、触发频率/条件、以及我希望收到的简报格式与推送方式。
 2. 信息确认后，帮我总结「自动化确认单」（触发周期、判断条件、输出内容与送达方式），等我回复确认后立即创建。
@@ -134,13 +143,14 @@ const SCENARIO_TEMPLATES: ReadonlyArray<QuickTemplateItem> = [
   },
   {
     id: "monitor-30m",
-    title: "每 30 分钟变更监测",
-    scheduleTag: "每 30 分钟",
+    title: "每小时变更监测",
+    scheduleTag: "每小时",
     description: "周期巡检关注目标，仅在发现实质变化时主动提醒。",
     icon: Radar,
     seed: {
-      mode: "advanced",
-      cron: "*/30 * * * *",
+      mode: "hourly",
+      everyHours: 1,
+      minute: 0,
       label: "周期变更监测",
       prompt: "检查我关注的目标与动态更新，对比上次状态；仅当出现重要变化时分析差异并提醒我。",
       deliver: "webchat",
@@ -430,6 +440,419 @@ function AutomationOnboardingGallery({
   );
 }
 
+function AutomationJobCardHeader({
+  job,
+  status,
+  title,
+  name,
+  human,
+  busy,
+  onToggle,
+  onReRunOnce,
+}: {
+  job: CronJob;
+  status: ReturnType<typeof jobStatus>;
+  title: string;
+  name: string;
+  human: string;
+  busy: boolean;
+  onToggle: () => void;
+  onReRunOnce: () => void;
+}) {
+  const meta = STATUS_META[status];
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="flex min-w-0 flex-1 items-start gap-3">
+        <span
+          aria-hidden="true"
+          className={cn(
+            "mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-border/70",
+            status === "active"
+              ? "bg-hover text-fg"
+              : status === "done"
+                ? "bg-success-soft/70 text-success"
+                : "bg-bg text-faint",
+          )}
+        >
+          {status === "done" ? (
+            <CalendarCheck size={16} strokeWidth={1.75} />
+          ) : (
+            <Clock size={16} strokeWidth={1.75} />
+          )}
+        </span>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span
+              className={cn(
+                "truncate text-section font-semibold tracking-tight",
+                status === "active" ? "text-fg" : "text-muted",
+              )}
+            >
+              {title}
+            </span>
+            <span
+              data-automation-status={status}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted"
+            >
+              <StatusDot tone={meta.tone} />
+              <span>{meta.label}</span>
+            </span>
+          </div>
+
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-body tabular-nums">
+            {human && <span className="font-medium text-fg">{human}</span>}
+            {status === "active" && (
+              <span className="text-meta">
+                <NextRunMeta nextRunAt={job.nextRunAt} />
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center">
+        {status === "done" ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onReRunOnce}
+            className="gap-1.5 [@media(hover:none)]:min-h-11"
+          >
+            <RotateCcw size={13} strokeWidth={1.75} aria-hidden="true" />
+            再跑一次
+          </Button>
+        ) : (
+          <Switch
+            checked={status === "active"}
+            disabled={busy}
+            onCheckedChange={onToggle}
+            aria-label={`启用「${name}」`}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AutomationJobMetaBadges({
+  job,
+  status,
+}: {
+  job: CronJob;
+  status: ReturnType<typeof jobStatus>;
+}) {
+  const latestRunMeta = job.lastRunStatus ? CRON_RUN_STATUS_META[job.lastRunStatus] : null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-faint">
+      {job.deliver && (
+        <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+          {deliverLabel(job.deliver)}
+        </span>
+      )}
+      {job.oneshot && status !== "done" && (
+        <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+          一次性
+        </span>
+      )}
+      {job.heartbeat && (
+        <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+          静默巡检（有变化再提醒）
+        </span>
+      )}
+      {job.resume === "origin-session" && (
+        <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
+          续跑本对话
+        </span>
+      )}
+      <span className="tabular-nums">
+        {job.lastRunAt ? (
+          <>
+            上次 <TimeAgo value={job.lastRunAt} />
+          </>
+        ) : (
+          "尚未执行过"
+        )}
+      </span>
+      {latestRunMeta && (
+        <span
+          data-automation-last-run-status={job.lastRunStatus}
+          className="inline-flex items-center gap-1 font-medium text-muted"
+        >
+          <StatusDot tone={latestRunMeta.tone} />
+          <span>{latestRunMeta.shortLabel}</span>
+          {job.lastRunDurationMs != null && (
+            <span className="tabular-nums text-faint">
+              ({formatCronDuration(job.lastRunDurationMs)})
+            </span>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function AutomationJobCardFooter({
+  job,
+  status,
+  name,
+  busy,
+  rowRunning,
+  historyOpen,
+  onRunNow,
+  onToggleHistory,
+  onEdit,
+  onDelete,
+}: {
+  job: CronJob;
+  status: ReturnType<typeof jobStatus>;
+  name: string;
+  busy: boolean;
+  rowRunning: boolean;
+  historyOpen: boolean;
+  onRunNow: () => void;
+  onToggleHistory: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+      <AutomationJobMetaBadges job={job} status={status} />
+
+      <div className="flex shrink-0 flex-wrap items-center gap-1">
+        <Button
+          variant="ghost"
+          size="sm"
+          loading={rowRunning}
+          disabled={busy || rowRunning}
+          aria-label={`立即试跑「${name}」`}
+          data-automation-run-now={job.id}
+          onClick={onRunNow}
+          className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+        >
+          {!rowRunning && <Play size={12} strokeWidth={1.75} aria-hidden="true" />}
+          {rowRunning ? "试跑中…" : "立即试跑"}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-expanded={historyOpen}
+          aria-label={`查看「${name}」执行记录`}
+          data-automation-history-toggle={job.id}
+          onClick={onToggleHistory}
+          className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+        >
+          <History size={12} strokeWidth={1.75} aria-hidden="true" />
+          记录
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          aria-label={`编辑「${name}」`}
+          onClick={onEdit}
+          className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+        >
+          <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
+          编辑
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          aria-label={`删除「${name}」`}
+          onClick={onDelete}
+          className="h-7 gap-1 rounded-lg px-2 text-caption text-faint hover:bg-danger-soft hover:text-danger [@media(hover:none)]:min-h-11"
+        >
+          <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
+          删除
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function AutomationJobCard({
+  job,
+  busy,
+  rowRunning,
+  historyOpen,
+  historyState,
+  onToggle,
+  onReRunOnce,
+  onRunNow,
+  onToggleHistory,
+  onLoadHistory,
+  onEdit,
+  onDelete,
+}: {
+  job: CronJob;
+  busy: boolean;
+  rowRunning: boolean;
+  historyOpen: boolean;
+  historyState: CronRunHistoryState;
+  onToggle: () => void;
+  onReRunOnce: () => void;
+  onRunNow: () => void;
+  onToggleHistory: () => void;
+  onLoadHistory: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const status = jobStatus(job);
+  const title = jobTitle(job);
+  const name = shortTitle(title);
+  const human = job.schedule ? cronHuman(job.schedule) : "";
+  return (
+    <li
+      data-automation-card={job.id}
+      className="oc-manus-skill-card flex flex-col justify-between gap-3.5 p-4"
+    >
+      <AutomationJobCardHeader
+        job={job}
+        status={status}
+        title={title}
+        name={name}
+        human={human}
+        busy={busy}
+        onToggle={onToggle}
+        onReRunOnce={onReRunOnce}
+      />
+
+      {job.label && job.prompt && job.prompt !== job.label && (
+        <p className="line-clamp-2 text-meta leading-relaxed text-muted">{job.prompt}</p>
+      )}
+
+      {job.lastRunStatus === "failed" && (
+        <div
+          data-automation-last-error={job.id}
+          className="rounded-lg border border-danger/25 bg-danger-soft/60 px-2.5 py-1.5 text-caption text-danger"
+        >
+          上次执行失败：{userFacingError(job.lastRunError, "请展开执行记录排查原因")}
+        </div>
+      )}
+
+      <AutomationJobCardFooter
+        job={job}
+        status={status}
+        name={name}
+        busy={busy}
+        rowRunning={rowRunning}
+        historyOpen={historyOpen}
+        onRunNow={onRunNow}
+        onToggleHistory={onToggleHistory}
+        onEdit={onEdit}
+        onDelete={onDelete}
+      />
+
+      {historyOpen && (
+        <div className="border-t border-border/60 pt-3">
+          <CronRunHistoryPanel jobId={job.id} state={historyState} onRefresh={onLoadHistory} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+function AutomationEditModal({
+  auth,
+  modalState,
+  cronFormState,
+  cronFormSubmitRef,
+  pendingIds,
+  deliverSelect,
+  currentSessionKey,
+  onClose,
+  onDelete,
+  onDirty,
+  onSubmitStateChange,
+  onSaved,
+}: {
+  auth: AuthSession;
+  modalState: { open: boolean; job?: CronJob; seed?: FormSeed | null; nonce: number };
+  cronFormState: { busy: boolean; canSubmit: boolean };
+  cronFormSubmitRef: MutableRefObject<(() => void) | null>;
+  pendingIds: string[];
+  deliverSelect: { value: string; label: string }[];
+  currentSessionKey?: string | null;
+  onClose: () => void;
+  onDelete: (job: CronJob) => void;
+  onDirty: () => void;
+  onSubmitStateChange: (next: { busy: boolean; canSubmit: boolean }) => void;
+  onSaved: (saved: CronJob | null, isEdit: boolean) => void;
+}) {
+  return (
+    <Modal
+      open={modalState.open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      title={modalState.job ? "编辑自动化任务" : "新建自动化任务"}
+      description="配置执行时间、指令与送达方式，专家将按计划自动运行。"
+      size="lg"
+      bodyClassName="p-0"
+      footer={
+        <div
+          data-cron-form-actions=""
+          className="flex w-full items-center gap-2 max-sm:flex-col-reverse max-sm:[&>*]:w-full"
+        >
+          {modalState.job && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onDelete(modalState.job!)}
+              disabled={cronFormState.busy || pendingIds.includes(modalState.job.id)}
+              className="oc-btn-tactile gap-1.5 rounded-lg px-2.5 font-normal text-danger hover:bg-danger-soft sm:-ml-2"
+            >
+              <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+              删除任务
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onClose}
+            disabled={cronFormState.busy}
+            className="sm:ml-auto"
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            loading={cronFormState.busy}
+            disabled={!cronFormState.canSubmit}
+            onClick={() => cronFormSubmitRef.current?.()}
+          >
+            {modalState.job ? "保存修改" : "创建任务"}
+          </Button>
+        </div>
+      }
+    >
+      <div onInput={onDirty} onChange={onDirty}>
+        <CronForm
+          key={`${modalState.job?.id ?? "new"}-${modalState.nonce}`}
+          auth={auth}
+          job={modalState.job}
+          seed={modalState.seed}
+          deliverSelect={deliverSelect}
+          currentSessionKey={currentSessionKey}
+          hideActions
+          onSubmitStateChange={onSubmitStateChange}
+          submitRef={cronFormSubmitRef}
+          onCancel={onClose}
+          onSaved={(saved) => onSaved(saved, Boolean(modalState.job))}
+          onDelete={modalState.job ? () => onDelete(modalState.job!) : undefined}
+          deleteDisabled={modalState.job ? pendingIds.includes(modalState.job.id) : false}
+        />
+      </div>
+    </Modal>
+  );
+}
+
 /**
  * 「自动化」全屏工作区（对标 Manus 2.0 `05a-automations.png`）：
  * - 顶栏：左侧「自动化」+ 轻计数；右侧分段筛选（全部/启用中/已停用/场景模板）+ 搜索框 +「+ 新建自动化」+ 帮助钮；
@@ -448,6 +871,10 @@ export function AutomationsWorkspaceView({
   const [query, setQuery] = useState("");
   const [deliverSelect, setDeliverSelect] = useState(FALLBACK_DELIVER_SELECT);
   const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const [runningIds, setRunningIds] = useState<string[]>([]);
+  const [openHistoryIds, setOpenHistoryIds] = useState<string[]>([]);
+  const [historyByJob, setHistoryByJob] = useState<Record<string, CronRunHistoryState>>({});
+  const [modalDirty, setModalDirty] = useState(false);
 
   // 新建 / 编辑弹窗状态
   const [modalState, setModalState] = useState<{
@@ -463,6 +890,10 @@ export function AutomationsWorkspaceView({
   const cronFormSubmitRef = useRef<(() => void) | null>(null);
 
   const [confirmDialog, confirmDialogEl] = useConfirm();
+  const guardModalClose = useUnsavedChangesGuard(modalState.open && modalDirty, confirmDialog, {
+    title: "放弃未保存的自动化配置？",
+    body: "当前自动化任务配置尚未保存，关闭后将丢失本次修改。",
+  });
   const toast = useToast();
   const mounted = useRef(true);
   const epoch = useRef(0);
@@ -480,6 +911,7 @@ export function AutomationsWorkspaceView({
   }, []);
 
   useEffect(() => {
+    void reload;
     if (!auth) {
       setLoading(false);
       commitJobs(null);
@@ -548,6 +980,90 @@ export function AutomationsWorkspaceView({
     [commitJobs],
   );
 
+  const loadHistory = useCallback(
+    async (jobId: string) => {
+      if (!auth) return;
+      setHistoryByJob((cur) => ({
+        ...cur,
+        [jobId]: { loading: true, error: null, runs: cur[jobId]?.runs ?? null },
+      }));
+      try {
+        const runs = await api.listCronRuns(auth, jobId);
+        if (!mounted.current) return;
+        setHistoryByJob((cur) => ({
+          ...cur,
+          [jobId]: { loading: false, error: null, runs },
+        }));
+      } catch (e) {
+        if (!mounted.current) return;
+        setHistoryByJob((cur) => ({
+          ...cur,
+          [jobId]: {
+            loading: false,
+            error: apiErrorMessage(e, "加载执行记录失败"),
+            runs: cur[jobId]?.runs ?? null,
+          },
+        }));
+      }
+    },
+    [auth],
+  );
+
+  const toggleHistory = useCallback(
+    (jobId: string) => {
+      const opening = !openHistoryIds.includes(jobId);
+      setOpenHistoryIds((cur) =>
+        opening ? [...cur, jobId] : cur.filter((x) => x !== jobId),
+      );
+      if (opening) void loadHistory(jobId);
+    },
+    [loadHistory, openHistoryIds],
+  );
+
+  const handleRunNow = useCallback(
+    async (job: CronJob) => {
+      if (!auth || runningIds.includes(job.id)) return;
+      const name = shortTitle(jobTitle(job));
+      setRunningIds((cur) => (cur.includes(job.id) ? cur : [...cur, job.id]));
+      try {
+        const res = await api.runCronNow(auth, job.id);
+        if (!mounted.current) return;
+        const run = res.run;
+        setHistoryByJob((cur) => {
+          const prev = cur[job.id]?.runs ?? [];
+          const merged = [run, ...prev.filter((r) => r.id !== run.id)].slice(0, 20);
+          return {
+            ...cur,
+            [job.id]: { loading: false, error: null, runs: merged },
+          };
+        });
+        setOpenHistoryIds((cur) => (cur.includes(job.id) ? cur : [...cur, job.id]));
+        patchJob(job.id, {
+          lastRunAt: new Date(run.startedAt).toISOString(),
+          lastRunStatus: run.status,
+          lastRunDurationMs: run.durationMs,
+          lastRunSummary: run.summary ?? null,
+          lastRunError: run.error ?? null,
+          lastRunTrigger: run.trigger,
+          lastRunFinishedAt: new Date(run.finishedAt).toISOString(),
+        });
+        if (run.status === "failed") {
+          toast(`试跑「${name}」失败：${userFacingError(run.error, "请查看执行记录")}`, "error");
+        } else if (run.status === "silent") {
+          toast(`试跑「${name}」完成（无新内容需推送）`, "success");
+        } else {
+          toast(`试跑「${name}」完成`, "success");
+        }
+        void reconcile();
+      } catch (e) {
+        if (mounted.current) toast(apiErrorMessage(e, "立即试跑失败", "toast"), "error");
+      } finally {
+        if (mounted.current) setRunningIds((cur) => cur.filter((x) => x !== job.id));
+      }
+    },
+    [auth, patchJob, reconcile, runningIds, toast],
+  );
+
   const handleToggle = useCallback(
     async (job: CronJob) => {
       if (!auth) return;
@@ -596,6 +1112,7 @@ export function AutomationsWorkspaceView({
   );
 
   const openCreateModal = useCallback((seed?: FormSeed) => {
+    setModalDirty(false);
     setModalState((cur) => ({
       open: true,
       job: undefined,
@@ -605,6 +1122,7 @@ export function AutomationsWorkspaceView({
   }, []);
 
   const openEditModal = useCallback((job: CronJob, seed?: FormSeed) => {
+    setModalDirty(false);
     setModalState((cur) => ({
       open: true,
       job,
@@ -612,6 +1130,14 @@ export function AutomationsWorkspaceView({
       nonce: cur.nonce + 1,
     }));
   }, []);
+
+  const closeModal = useCallback(() => {
+    if (cronFormState.busy) return;
+    void guardModalClose(() => {
+      setModalDirty(false);
+      setModalState((cur) => ({ open: false, nonce: cur.nonce }));
+    });
+  }, [cronFormState.busy, guardModalClose]);
 
   const handleSmartFlow = useCallback(() => {
     if (onAskInChat) {
@@ -623,6 +1149,7 @@ export function AutomationsWorkspaceView({
 
   const handleSaved = useCallback(
     (saved: CronJob | null, isEdit: boolean) => {
+      setModalDirty(false);
       setModalState((cur) => ({ open: false, nonce: cur.nonce }));
       if (isEdit && saved) {
         patchJob(saved.id, saved);
@@ -892,163 +1419,25 @@ export function AutomationsWorkspaceView({
                   data-testid="automations-job-grid"
                   className="grid grid-cols-1 gap-3.5 lg:grid-cols-2"
                 >
-                  {visibleJobs.map((job) => {
-                    const status = jobStatus(job);
-                    const meta = STATUS_META[status];
-                    const title = jobTitle(job);
-                    const name = shortTitle(title);
-                    const human = job.schedule ? cronHuman(job.schedule) : "";
-                    const busy = pendingIds.includes(job.id);
-
-                    return (
-                      <li
-                        key={job.id}
-                        data-automation-card={job.id}
-                        className="oc-manus-skill-card flex flex-col justify-between gap-3.5 p-4"
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex min-w-0 flex-1 items-start gap-3">
-                            <span
-                              aria-hidden="true"
-                              className={cn(
-                                "mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-border/70",
-                                status === "active"
-                                  ? "bg-hover text-fg"
-                                  : status === "done"
-                                    ? "bg-success-soft/70 text-success"
-                                    : "bg-bg text-faint",
-                              )}
-                            >
-                              {status === "done" ? (
-                                <CalendarCheck size={16} strokeWidth={1.75} />
-                              ) : (
-                                <Clock size={16} strokeWidth={1.75} />
-                              )}
-                            </span>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                <span
-                                  className={cn(
-                                    "truncate text-section font-semibold tracking-tight",
-                                    status === "active" ? "text-fg" : "text-muted",
-                                  )}
-                                >
-                                  {title}
-                                </span>
-                                <span
-                                  data-automation-status={status}
-                                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-muted"
-                                >
-                                  <StatusDot tone={meta.tone} />
-                                  <span>{meta.label}</span>
-                                </span>
-                              </div>
-
-                              {/* 人类可读执行计划 + 下次执行倒计时 */}
-                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-body tabular-nums">
-                                {human && <span className="font-medium text-fg">{human}</span>}
-                                {status === "active" && (
-                                  <span className="text-meta">
-                                    <NextRunMeta nextRunAt={job.nextRunAt} />
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* 右上角一键开关 / 再跑一次 */}
-                          <div className="flex shrink-0 items-center">
-                            {status === "done" ? (
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => openEditModal(job, { mode: "once", at: "" })}
-                                className="gap-1.5 [@media(hover:none)]:min-h-11"
-                              >
-                                <RotateCcw size={13} strokeWidth={1.75} aria-hidden="true" />
-                                再跑一次
-                              </Button>
-                            ) : (
-                              <Switch
-                                checked={status === "active"}
-                                disabled={busy}
-                                onCheckedChange={() => void handleToggle(job)}
-                                aria-label={`启用「${name}」`}
-                              />
-                            )}
-                          </div>
-                        </div>
-
-                        {/* 指令摘要 */}
-                        {job.label && job.prompt && job.prompt !== job.label && (
-                          <p className="line-clamp-2 text-meta leading-relaxed text-muted">
-                            {job.prompt}
-                          </p>
-                        )}
-
-                        {/* 底部元信息胶囊与操作按钮 */}
-                        <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-faint">
-                            {job.deliver && (
-                              <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
-                                {deliverLabel(job.deliver)}
-                              </span>
-                            )}
-                            {job.oneshot && status !== "done" && (
-                              <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
-                                一次性
-                              </span>
-                            )}
-                            {job.heartbeat && (
-                              <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
-                                心跳探针
-                              </span>
-                            )}
-                            {job.resume === "origin-session" && (
-                              <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-medium text-muted">
-                                续跑本对话
-                              </span>
-                            )}
-                            <span className="tabular-nums">
-                              {job.lastRunAt ? (
-                                <>
-                                  上次 <TimeAgo value={job.lastRunAt} />
-                                </>
-                              ) : (
-                                "尚未执行过"
-                              )}
-                            </span>
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-1">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={busy}
-                              aria-label={`编辑「${name}」`}
-                              onClick={() => openEditModal(job)}
-                              className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
-                            >
-                              <Pencil size={12} strokeWidth={1.75} aria-hidden="true" />
-                              编辑
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={busy}
-                              aria-label={`删除「${name}」`}
-                              onClick={() => void handleDelete(job)}
-                              className="h-7 gap-1 rounded-lg px-2 text-caption text-faint hover:bg-danger-soft hover:text-danger [@media(hover:none)]:min-h-11"
-                            >
-                              <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
-                              删除
-                            </Button>
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
+                  {visibleJobs.map((job) => (
+                    <AutomationJobCard
+                      key={job.id}
+                      job={job}
+                      busy={pendingIds.includes(job.id)}
+                      rowRunning={runningIds.includes(job.id)}
+                      historyOpen={openHistoryIds.includes(job.id)}
+                      historyState={
+                        historyByJob[job.id] ?? { loading: false, error: null, runs: null }
+                      }
+                      onToggle={() => void handleToggle(job)}
+                      onReRunOnce={() => openEditModal(job, { mode: "once", at: "" })}
+                      onRunNow={() => void handleRunNow(job)}
+                      onToggleHistory={() => toggleHistory(job.id)}
+                      onLoadHistory={() => void loadHistory(job.id)}
+                      onEdit={() => openEditModal(job)}
+                      onDelete={() => void handleDelete(job)}
+                    />
+                  ))}
                 </ul>
               )}
             </>
@@ -1056,72 +1445,20 @@ export function AutomationsWorkspaceView({
 
       {/* 新建 / 编辑自动化弹窗（100% 复用 CronForm 校验与提交逻辑，固定底栏确保桌面端首屏直接可提交） */}
       {auth && modalState.open && (
-        <Modal
-          open={modalState.open}
-          onOpenChange={(next) => {
-            if (!next) setModalState((cur) => ({ open: false, nonce: cur.nonce }));
-          }}
-          title={modalState.job ? "编辑自动化任务" : "新建自动化任务"}
-          description="配置执行时间、指令与送达方式，专家将按计划自动运行。"
-          size="lg"
-          bodyClassName="p-0"
-          footer={
-            <div
-              data-cron-form-actions=""
-              className="flex w-full items-center gap-2 max-sm:flex-col-reverse max-sm:[&>*]:w-full"
-            >
-              {modalState.job && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => void handleDelete(modalState.job!)}
-                  disabled={cronFormState.busy || pendingIds.includes(modalState.job.id)}
-                  className="oc-btn-tactile gap-1.5 rounded-lg px-2.5 font-normal text-danger hover:bg-danger-soft sm:-ml-2"
-                >
-                  <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-                  删除任务
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
-                disabled={cronFormState.busy}
-                className="sm:ml-auto"
-              >
-                取消
-              </Button>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                loading={cronFormState.busy}
-                disabled={!cronFormState.canSubmit}
-                onClick={() => cronFormSubmitRef.current?.()}
-              >
-                {modalState.job ? "保存修改" : "创建任务"}
-              </Button>
-            </div>
-          }
-        >
-          <CronForm
-            key={`${modalState.job?.id ?? "new"}-${modalState.nonce}`}
-            auth={auth}
-            job={modalState.job}
-            seed={modalState.seed}
-            deliverSelect={deliverSelect}
-            currentSessionKey={currentSessionKey}
-            hideActions
-            onSubmitStateChange={setCronFormState}
-            submitRef={cronFormSubmitRef}
-            onCancel={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
-            onSaved={(saved) => handleSaved(saved, Boolean(modalState.job))}
-            onDelete={modalState.job ? () => void handleDelete(modalState.job!) : undefined}
-            deleteDisabled={modalState.job ? pendingIds.includes(modalState.job.id) : false}
-          />
-        </Modal>
+        <AutomationEditModal
+          auth={auth}
+          modalState={modalState}
+          cronFormState={cronFormState}
+          cronFormSubmitRef={cronFormSubmitRef}
+          pendingIds={pendingIds}
+          deliverSelect={deliverSelect}
+          currentSessionKey={currentSessionKey}
+          onClose={closeModal}
+          onDelete={(job) => void handleDelete(job)}
+          onDirty={() => setModalDirty(true)}
+          onSubmitStateChange={setCronFormState}
+          onSaved={handleSaved}
+        />
       )}
     </WorkspacePageShell>
   );

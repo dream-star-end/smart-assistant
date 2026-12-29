@@ -317,7 +317,7 @@ function SiteLogEntryRow({
             "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             copied
               ? "border-success/40 bg-success-soft text-success"
-              : "border-transparent text-faint hover:border-border hover:bg-surface hover:text-fg sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100",
+              : "border-transparent text-faint/80 hover:border-border hover:bg-surface hover:text-fg",
           )}
         >
           {copied ? (

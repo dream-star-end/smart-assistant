@@ -67,10 +67,10 @@ export interface SelectProps
 }
 
 const triggerBaseClass =
-  "group inline-flex w-full min-w-0 cursor-pointer select-none items-center justify-between rounded-lg border text-left outline-none transition-[border-color,box-shadow,background-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-55 [@media(hover:none)]:min-h-11";
+  "group inline-flex w-full min-w-0 cursor-pointer select-none items-center justify-between rounded-lg border text-left outline-none transition-[border-color,box-shadow,background-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring/35 focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-55 [@media(hover:none)]:min-h-11";
 
 const triggerBoxClass =
-  "text-base md:text-sm text-fg data-[state=open]:border-accent/70 data-[state=open]:bg-surface data-[state=open]:ring-2 data-[state=open]:ring-ring/15 dark:data-[state=open]:bg-elevated focus-visible:border-accent/70 aria-[invalid=true]:border-danger/75";
+  "text-base md:text-sm text-fg data-[state=open]:border-accent/70 data-[state=open]:bg-surface data-[state=open]:ring-2 data-[state=open]:ring-ring/20 dark:data-[state=open]:bg-elevated focus-visible:border-accent/70 aria-[invalid=true]:border-danger/75";
 
 const triggerVariantClasses: Record<SelectVariant, string> = {
   default: `${triggerBoxClass} border-border-control/35 bg-surface/90 shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-border-control/60 hover:bg-surface dark:bg-elevated/60 dark:hover:bg-elevated/85 aria-[invalid=true]:bg-danger-soft/30 aria-[invalid=true]:focus-visible:ring-danger/20`,

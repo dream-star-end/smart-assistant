@@ -56,7 +56,7 @@ export function TeamEditorModal({
     }
     const cleanSlug = slug.trim().toLowerCase();
     if (cleanSlug !== "" && !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(cleanSlug)) {
-      toast("团队标识仅支持小写字母、数字与连字符，且不能以连字符开头或结尾", "error");
+      toast("团队短号仅支持小写字母、数字与连字符，且不能以连字符开头或结尾", "error");
       return;
     }
 
@@ -129,8 +129,8 @@ export function TeamEditorModal({
         </Field>
 
         <Field
-          label="团队标识（@slug）"
-          hint="选填，留空将自动生成；仅支持小写字母、数字和连字符"
+          label="团队短号（选填）"
+          hint="用于团队列表与通讯录中快捷识别团队，留空将自动生成；仅支持小写字母、数字和连字符"
         >
           <Input
             value={slug}

@@ -6,7 +6,7 @@ import {
   ImageAnnotationEditor, InspectorPanel, InspectorPanelContent, Landing, LibraryWorkspaceView,
   MemoryWorkspaceView, OrgWorkspaceView, PinnedHudStack, PluginsWorkspaceView, ProjectHome,
   QuickAskWindow, RepoStatusBanner, SitesWorkspaceView, SkillsWorkspaceView, SplashFallback,
-  StudioApp, TaskboardView, TurnCostReminder, TutorialCenter, UpdateBanner,
+  StudioApp, TaskboardView, TutorialCenter, UpdateBanner,
 } from "./appLazyViews";
 import { BootSplash } from "./components/BootSplash";
 import { Sidebar } from "./components/Sidebar";
@@ -74,7 +74,7 @@ const DemoMessageStream = createRetryableLazy(() =>
 
 const CHAT_LAZY_VIEWS: AppChatLazyViews = {
   IdentityRecoveryNotice, RepoStatusBanner, AgentGate, PinnedHudStack,
-  ErrorBanner, UpdateBanner, TurnCostReminder, DemoMessageStream,
+  ErrorBanner, UpdateBanner, DemoMessageStream,
 };
 
 const ROUTER_VIEWS: AppRouterViews = {

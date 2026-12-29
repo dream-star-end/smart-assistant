@@ -944,7 +944,11 @@ figure.oc-iui,.oc-iui{margin:14px 0 22px;font-size:14.5px;line-height:1.6}
 .oc-iui-tpl-slot,.oc-iui-fc-card{transition:none}
 .oc-iui-fc-card:active:not(:disabled){transform:none}
 }
-@media (max-width:767px){.oc-iui button{min-height:44px;min-width:44px}}
+@media (max-width:767px){
+.oc-iui button:not(.oc-iui-switch):not(.oc-iui-tpl-slot):not(.oc-iui-mind-toggle){min-height:44px;min-width:44px}
+.oc-iui-switch,.oc-iui-mind-toggle{position:relative}
+.oc-iui-switch::after,.oc-iui-mind-toggle::after{content:"";position:absolute;inset:-10px}
+}
 @media (hover:none){
 .oc-iui-icon-btn,.oc-iui-text-btn{min-width:44px;min-height:44px}
 .oc-iui-btn{height:44px}
@@ -963,6 +967,8 @@ figure.oc-iui,.oc-iui{margin:14px 0 22px;font-size:14.5px;line-height:1.6}
 .oc-iui-search{height:44px}
 .oc-iui .oc-iui-tree-row{min-height:44px}
 .oc-iui-runbook-var input,.oc-iui-tpl-input{min-height:44px;height:44px}
-.oc-iui button{min-height:44px;min-width:44px}
-.oc-iui-tpl-slot{padding:6px 12px}
+.oc-iui button:not(.oc-iui-switch):not(.oc-iui-tpl-slot):not(.oc-iui-mind-toggle){min-height:44px;min-width:44px}
+.oc-iui-switch,.oc-iui-mind-toggle{position:relative}
+.oc-iui-switch::after,.oc-iui-mind-toggle::after{content:"";position:absolute;inset:-10px}
+.oc-iui-tpl-slot{padding:4px 10px}
 }

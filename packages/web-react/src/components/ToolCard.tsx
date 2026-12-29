@@ -19,8 +19,9 @@
  * 的 diff/内容据此边流边渲；_completed 后切完整 inputJson。
  * 状态：四态 + 受阻 + 取消全部来自 {@link resolveToolStatus}（与详情面板同一权威，T-05）。
  */
-import { Check, ChevronRight, PanelRight } from "lucide-react";
+import { AlertTriangle, Check, ChevronRight, PanelRight } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useDeveloperMode } from "../lib/developerMode";
 import { cn } from "../lib/utils";
 import { ProcessStepContext, useProcessStep } from "./chat/processStep";
 import { StepMetaBadge } from "./chat/stepDuration";
@@ -34,14 +35,31 @@ import {
 } from "./tool/context";
 import {
   type ToolLike,
+  asStr,
   normalizeToolForDisplay,
+  stripShellWrapperForDisplay,
 } from "./tool/format";
-import { resolveToolMeta, toolSummary } from "./tool/meta";
+import { detectOcCli, resolveToolMeta, toolSummary } from "./tool/meta";
 import { resolveToolStatus } from "./tool/status";
 import { toneTileClass } from "./tool/tone";
 import { Badge, IconButton, Spinner } from "./ui";
 
 export type { ToolLike } from "./tool/format";
+
+/** 底层技术型工具：非开发者模式下运行中默认折叠，只保留一行人话摘要与进度，按需点开。 */
+const LOW_LEVEL_TOOL_NAMES = new Set([
+  "Bash",
+  "oc_bash",
+  "mcp__openclaude-memory__oc_bash",
+  "mcp_openclaude-memory_oc_bash",
+  "Read",
+  "Grep",
+  "Glob",
+  "oc_grep",
+  "oc_glob",
+  "mcp__openclaude-memory__oc_grep",
+  "mcp__openclaude-memory__oc_glob",
+]);
 
 export function ToolCard({
   message,
@@ -51,6 +69,7 @@ export function ToolCard({
   tokenUsage?: DisplayTokenUsage;
 }) {
   const step = useProcessStep();
+  const [developerMode] = useDeveloperMode();
   const stepId = (message as { id?: string }).id;
   const display = normalizeToolForDisplay(message);
   const name = display.name;
@@ -61,6 +80,11 @@ export function ToolCard({
   const summary =
     (typeof input?.toolSummary === "string" && input.toolSummary.trim()) ||
     toolSummary(name, input);
+  const rawBashCmd =
+    name === "Bash" || name === "oc_bash" || name === "mcp__openclaude-memory__oc_bash"
+      ? stripShellWrapperForDisplay(asStr(input?.command))
+      : "";
+  const isLowLevelTool = LOW_LEVEL_TOOL_NAMES.has(name) && !(rawBashCmd && detectOcCli(rawBashCmd));
   // 表头各段的 id:按钮可及名走 aria-labelledby 拼「标签 + 摘要 + 错误首行 + 状态」(T-22),
   // 不再用 aria-label 把按钮内的可见文本全部覆盖掉。
   const uid = useId();
@@ -81,19 +105,19 @@ export function ToolCard({
   const activeMessage = useArtifactInspectActive();
   const isActive = canInspect && activeMessage !== null && activeMessage === message;
 
-  const status = resolveToolStatus(display);
+  const status = resolveToolStatus(display, { developerMode });
   const { hasError, isBlocked, isRunning, isCancelled, errorFirstLine } = status;
 
   const hasInput = !!input && Object.keys(input).length > 0;
   const hasOutput = !!renderTool.output || !!renderTool.bashTail;
   const hasBody = hasInput || hasOutput || hasError || isBlocked;
 
-  // 运行中（流式）默认展开以便边流边看 diff/输出；历史（挂载即完成）默认折叠。
-  // 未成功的卡也默认展开:错误详情是用户此刻最需要的信息,不该多一次点击。
-  // 过程时间轴行(step, OCV5-817):ToolCard 只在用户主动点开外层步骤行(process-step-row)后挂载,
-  // 因此挂载即默认展开 ToolBody,消除「点开步骤 → 技术详情 → 再点一次折叠 ToolCard」的多余层级。
+  // 运行中（流式）在开发者模式或非底层工具默认展开以便边流边看 diff/富卡；
+  // 非开发者模式下底层技术型工具（Bash/Read/Grep/Glob 等）运行中默认折叠，保留清晰一行进度，按需点开。
+  // 未成功的卡与待确认/受阻卡仍默认展开；过程时间轴行(step)挂载即默认展开消除双重折叠。
+  const autoOpenWhenRunning = isRunning && (developerMode || !isLowLevelTool);
   const [open, setOpen] = useState(
-    () => step || isRunning || isBlocked || status.isConfirmation || hasError,
+    () => step || autoOpenWhenRunning || isBlocked || status.isConfirmation || hasError,
   );
   const userToggled = useRef(false);
   // 挂载时还是「完成/折叠」、随后归并成 error:true 的历史消息,同样按 F1 展开(T-07);
@@ -163,28 +187,15 @@ export function ToolCard({
                 {summary}
               </span>
             )}
-            <span className="ml-auto flex shrink-0 items-center gap-2 pl-1 tabular-nums">
-              <StepMetaBadge ids={[stepId]} tokenUsage={tokenUsage} />
-              <span id={statusId} aria-live="polite" className="flex items-center text-meta">
-                {/* 过程行里的未成功/受阻/取消是中途常态:如实标注,但与其他过程文字同为安静灰字。 */}
-                {hasError || isBlocked || isCancelled ? (
-                  <span className="text-faint">{status.label}</span>
-                ) : (
-                  <span className="sr-only">{status.label}</span>
-                )}
-              </span>
-              {hasBody && (
-                <ChevronRight
-                  size={14}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                  className={cn(
-                    "text-faint transition-[transform,opacity] duration-200 ease-[var(--ease-spring)]",
-                    open ? "rotate-90 opacity-100" : "opacity-0 group-hover/step:opacity-100 group-focus-within/step:opacity-100 [@media(hover:none)]:opacity-100",
-                  )}
-                />
-              )}
-            </span>
+            <ToolStepStatusMeta
+              stepId={stepId}
+              tokenUsage={tokenUsage}
+              statusId={statusId}
+              statusLabel={status.label}
+              showVisibleLabel={hasError || isBlocked || isCancelled}
+              hasBody={hasBody}
+              open={open}
+            />
           </HeaderTag>
           {canInspect && hasBody && (
             <div className="flex shrink-0 items-center pl-1 opacity-0 transition-opacity group-hover/step:opacity-100 group-focus-within/step:opacity-100 [@media(hover:none)]:opacity-100">
@@ -205,8 +216,9 @@ export function ToolCard({
           )}
         </div>
         {errorFirstLine && (
-          <div id={errorId} className="-mt-0.5 truncate pb-1 text-meta text-faint" title={errorFirstLine}>
-            {errorFirstLine}
+          <div id={errorId} className="-mt-0.5 flex items-center gap-1 truncate pb-1 text-meta text-muted" title={errorFirstLine}>
+            <AlertTriangle size={12} strokeWidth={1.75} className="shrink-0 text-danger/80" aria-hidden="true" />
+            <span className="min-w-0 truncate">{errorFirstLine}</span>
           </div>
         )}
         {body && (
@@ -284,29 +296,14 @@ export function ToolCard({
         )}
         <span className="ml-auto flex shrink-0 items-center gap-2 tabular-nums">
           <StepMetaBadge ids={[stepId]} tokenUsage={tokenUsage} />
-          {/* 状态区 aria-live:运行中→完成/未成功的迁移会被读屏播报(T-22)。
-              运行态 spinner 是 aria-hidden，需 sr-only 播报；其余状态均有可见 Badge 文案。 */}
-          <span id={statusId} aria-live="polite" className="flex items-center">
-            {isRunning && <span className="sr-only">{status.label}</span>}
-            {isRunning ? (
-              <Spinner size={13} className="text-accent" />
-            ) : hasError ? (
-              <Badge tone="danger">{status.label}</Badge>
-            ) : isBlocked ? (
-              <Badge tone="warning">{status.label}</Badge>
-            ) : isCancelled ? (
-              <Badge tone="neutral">{status.label}</Badge>
-            ) : (
-              // 成功是常态,不再每行挂一枚绿色胶囊:只留一个低调对勾印记,文案给读屏(sr-only)。
-              <span
-                className="flex size-5 items-center justify-center rounded-full bg-success-soft/65 text-success"
-                title={status.label}
-              >
-                <Check size={12} strokeWidth={2.25} aria-hidden="true" />
-                <span className="sr-only">{status.label}</span>
-              </span>
-            )}
-          </span>
+          <ToolCardStatusBadge
+            statusId={statusId}
+            label={status.label}
+            isRunning={isRunning}
+            hasError={hasError}
+            isBlocked={isBlocked}
+            isCancelled={isCancelled}
+          />
           {hasBody && (
             <ChevronRight
               size={15}
@@ -351,5 +348,87 @@ export function ToolCard({
         </div>
       )}
     </div>
+  );
+}
+
+function ToolStepStatusMeta({
+  stepId,
+  tokenUsage,
+  statusId,
+  statusLabel,
+  showVisibleLabel,
+  hasBody,
+  open,
+}: {
+  stepId?: string;
+  tokenUsage?: DisplayTokenUsage;
+  statusId: string;
+  statusLabel: string;
+  showVisibleLabel: boolean;
+  hasBody: boolean;
+  open: boolean;
+}) {
+  return (
+    <span className="ml-auto flex shrink-0 items-center gap-2 pl-1 tabular-nums">
+      <StepMetaBadge ids={[stepId]} tokenUsage={tokenUsage} />
+      <span id={statusId} aria-live="polite" className="flex items-center text-meta">
+        {/* 过程行里的未成功/受阻/取消是中途常态:如实标注,但与其他过程文字同为安静灰字。 */}
+        {showVisibleLabel ? (
+          <span className="text-faint">{statusLabel}</span>
+        ) : (
+          <span className="sr-only">{statusLabel}</span>
+        )}
+      </span>
+      {hasBody && (
+        <ChevronRight
+          size={14}
+          strokeWidth={1.75}
+          aria-hidden="true"
+          className={cn(
+            "text-faint transition-[transform,opacity] duration-200 ease-[var(--ease-spring)]",
+            open ? "rotate-90 opacity-100" : "opacity-0 group-hover/step:opacity-100 group-focus-within/step:opacity-100 [@media(hover:none)]:opacity-100",
+          )}
+        />
+      )}
+    </span>
+  );
+}
+
+function ToolCardStatusBadge({
+  statusId,
+  label,
+  isRunning,
+  hasError,
+  isBlocked,
+  isCancelled,
+}: {
+  statusId: string;
+  label: string;
+  isRunning: boolean;
+  hasError: boolean;
+  isBlocked: boolean;
+  isCancelled: boolean;
+}) {
+  return (
+    <span id={statusId} aria-live="polite" className="flex items-center">
+      {isRunning && <span className="sr-only">{label}</span>}
+      {isRunning ? (
+        <Spinner size={13} className="text-accent" />
+      ) : hasError ? (
+        <Badge tone="danger">{label}</Badge>
+      ) : isBlocked ? (
+        <Badge tone="warning">{label}</Badge>
+      ) : isCancelled ? (
+        <Badge tone="neutral">{label}</Badge>
+      ) : (
+        <span
+          className="flex size-5 items-center justify-center rounded-full bg-success-soft/65 text-success"
+          title={label}
+        >
+          <Check size={12} strokeWidth={2.25} aria-hidden="true" />
+          <span className="sr-only">{label}</span>
+        </span>
+      )}
+    </span>
   );
 }

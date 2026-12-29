@@ -680,9 +680,7 @@ export function MermaidBlock({ code }: { code: string }) {
   }, [code, svgBaseId, isDark]);
 
   if (err) {
-    return (
-      <pre className="oc-code-shell my-3 overflow-auto rounded-xl bg-code px-3.5 py-2.5 font-mono text-meta text-fg">{code}</pre>
-    );
+    return <RichBlockErrorCard kind="流程图" code={code} />;
   }
   if (!svg) {
     return (
@@ -796,7 +794,58 @@ function FullscreenChartCanvas({ code, isDark }: { code: string; isDark: boolean
   return <canvas ref={fullCanvasRef} className="max-h-[78dvh] w-full max-w-5xl" />;
 }
 
-/** ```chart 代码块(Chart.js config JSON）→ canvas 图表;无效/半截回退源码(对齐 v3 markdown.js）。 */
+function RichBlockErrorCard({ kind, code }: { kind: "流程图" | "图表"; code: string }) {
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable.
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      data-testid="rich-block-error"
+      className="oc-surface-card my-3 overflow-hidden rounded-xl border border-warning/35 not-prose"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+        <span className="text-meta font-medium text-fg">
+          {kind}内容存在语法问题，暂无法渲染图形
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-0.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          >
+            {copied ? "已复制源码" : "复制源码"}
+          </button>
+          <button
+            type="button"
+            aria-expanded={sourceOpen}
+            onClick={() => setSourceOpen((v) => !v)}
+            className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-full border border-border bg-bg px-2.5 py-0.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          >
+            {sourceOpen ? "收起源码" : "查看源码"}
+          </button>
+        </div>
+      </div>
+      {sourceOpen && (
+        <pre className="oc-code-shell overflow-auto border-t border-border/70 bg-code px-3.5 py-2.5 font-mono text-meta text-fg">
+          {code}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+/** ```chart 代码块(Chart.js config JSON）→ canvas 图表;无效/半截降级可读提示卡 + 折叠源码。 */
 export function ChartBlock({ code }: { code: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [err, setErr] = useState(false);
@@ -812,9 +861,7 @@ export function ChartBlock({ code }: { code: string }) {
   useChartInstance(canvasRef, code, isDark, !showSource, markError);
 
   if (err) {
-    return (
-      <pre className="oc-code-shell my-3 overflow-auto rounded-xl bg-code px-3.5 py-2.5 font-mono text-meta text-fg">{code}</pre>
-    );
+    return <RichBlockErrorCard kind="图表" code={code} />;
   }
   return (
     <div className="group/rich relative my-3 not-prose">

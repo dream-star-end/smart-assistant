@@ -29,7 +29,7 @@ import type {
   TabsSpec,
   TimelineSpec,
 } from "./schema";
-import { BodyMarkdown, Frame, Inline, Media, Segmented } from "./shell";
+import { BodyMarkdown, Frame, Inline, Media, Segmented, useSendCardMessage } from "./shell";
 import { formatNumber, specToMarkdown, withUnit } from "./toMarkdown";
 
 type BlockProps<S> = { spec: S; notes: string[]; streaming: boolean; readOnly?: boolean; nested?: boolean };
@@ -394,6 +394,7 @@ export function TimelineBlock({ spec, notes, streaming, nested }: BlockProps<Tim
 
 export function SuggestionsBlock({ spec, streaming, readOnly }: BlockProps<SuggestionsSpec>) {
   const { sendUserText, busy, reason } = useChatInteraction();
+  const { sending, send: sendSuggestion } = useSendCardMessage(sendUserText);
   const [sent, setSent] = useState<string | null>(null);
   const canSend = !readOnly && !!sendUserText && !streaming;
   return (
@@ -405,11 +406,13 @@ export function SuggestionsBlock({ spec, streaming, readOnly }: BlockProps<Sugge
             key={s}
             type="button"
             className={cn("oc-iui-suggestion", sent === s && "is-sent", sent !== null && sent !== s && "is-dimmed")}
-            disabled={!canSend || !!busy || sent !== null}
+            disabled={!canSend || !!busy || sending || sent !== null}
             onClick={() => {
-              if (!sendUserText) return;
+              if (!sendUserText || sending) return;
               setSent(s);
-              sendUserText(s);
+              void sendSuggestion(s, (ok) => {
+                if (!ok) setSent(null);
+              });
             }}
           >
             <span>{s}</span>

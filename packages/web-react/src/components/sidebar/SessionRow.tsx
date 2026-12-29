@@ -43,6 +43,57 @@ const LONG_PRESS_MS = 450;
 /** 长按期间手指位移超过此值视为滚动，取消长按。 */
 const LONG_PRESS_SLOP_PX = 8;
 
+function SessionRowMoveToProjectSub({
+  session: s,
+  projects,
+  onMoveToProject,
+  onCreateProjectFromSession,
+}: {
+  session: Session;
+  projects: ChatProject[];
+  onMoveToProject: (s: Session, projectId: string | null) => void;
+  onCreateProjectFromSession?: (s: Session) => void;
+}) {
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>
+        <FolderInput size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
+        移动到项目
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="w-44 rounded-xl">
+        {projects.length === 0 && !onCreateProjectFromSession && (
+          <DropdownMenuItem disabled>还没有项目</DropdownMenuItem>
+        )}
+        {projects.map((p) => (
+          <DropdownMenuItem
+            key={p.id}
+            disabled={s.projectId === p.id}
+            onSelect={() => onMoveToProject(s, p.id)}
+          >
+            {p.name}
+          </DropdownMenuItem>
+        ))}
+        {s.projectId && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => onMoveToProject(s, null)}>
+              移出项目
+            </DropdownMenuItem>
+          </>
+        )}
+        {onCreateProjectFromSession && (
+          <>
+            {(projects.length > 0 || s.projectId) && <DropdownMenuSeparator />}
+            <DropdownMenuItem onSelect={() => onCreateProjectFromSession(s)}>
+              新建项目并移入…
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
 /**
  * 侧栏会话行。memo:流式回合里 App/Sidebar 每帧重渲,行只在自己的数据变了才重渲(#1240)——
  * 所以运行态/终态由 Sidebar 算好以原始值传入，回调须是稳定引用(Sidebar 用 latest-ref 包装)。
@@ -126,8 +177,8 @@ export const SessionRow = memo(function SessionRow({
   // 避免「呼出菜单 + 顺带切会话」。每次按下先复位，残留标记不会吞掉下一次正常点按。
   const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
   const swallowClickRef = useRef(false);
-  // On touch the inactive trigger is already CSS-invisible and absolute.
-  // Long press and contextmenu live on the row, so either can mount it open.
+  // On touch, non-active rows render a lightweight visible 「⋯」 button and lazily mount
+  // DropdownMenu only when tapped/long-pressed so mobile users don't have to discover hidden long-press.
   const mountMenu = active || !noHover || menuOpen !== null;
   const cancelPress = () => {
     if (!pressRef.current) return;
@@ -274,7 +325,7 @@ export const SessionRow = memo(function SessionRow({
           )}
         </button>
         {/* 尾部槽：空闲无用时行默认 0 宽不白占 24px，桌面 hover / focus-within / 菜单展开时平滑撑开并显现「更多」；
-            有 durationText 时仅按文本自然宽占位，触屏仍保持当前会话常显「更多」、其余行长按呼出。 */}
+            有 durationText 时仅按文本自然宽占位；触屏端所有会话行均提供可见「⋯」入口（仍保留长按手势）。 */}
         <div
           data-session-trailing
           className={cn(
@@ -285,7 +336,7 @@ export const SessionRow = memo(function SessionRow({
             menuOpen && (durationText ? "min-w-6" : "ml-1 w-6"),
             menuOpen && "[@media(hover:hover)]:max-sm:min-w-11",
             "[@media(hover:hover)]:max-sm:group-hover:min-w-11 [@media(hover:hover)]:max-sm:group-focus-within:min-w-11",
-            active && "[@media(hover:none)]:ml-1 [@media(hover:none)]:w-auto",
+            "[@media(hover:none)]:ml-1 [@media(hover:none)]:w-auto",
           )}
         >
           {durationText && (
@@ -296,13 +347,27 @@ export const SessionRow = memo(function SessionRow({
                 "pointer-events-none pr-0.5 tabular-nums text-caption text-faint transition-opacity duration-150",
                 "[@media(hover:hover)]:group-hover:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-0",
                 menuOpen && "opacity-0",
-                active && "[@media(hover:none)]:hidden",
+                "[@media(hover:none)]:hidden",
               )}
             >
               {durationText}
             </span>
           )}
-          {mountMenu && <DropdownMenu open={menuOpen === true} onOpenChange={setMenuOpen}>
+          {!mountMenu ? (
+            <IconButton
+              aria-label="更多"
+              variant="muted"
+              size="xs"
+              shape="square"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen(true);
+              }}
+              className="oc-btn-tactile rounded-md text-faint hover:text-fg [@media(hover:none)]:static [@media(hover:none)]:opacity-80"
+            >
+              <MoreHorizontal size={14} strokeWidth={1.65} />
+            </IconButton>
+          ) : <DropdownMenu open={menuOpen === true} onOpenChange={setMenuOpen}>
             <DropdownMenuTrigger asChild>
               <IconButton
                 aria-label="更多"
@@ -312,9 +377,7 @@ export const SessionRow = memo(function SessionRow({
                 className={cn(
                   "oc-btn-tactile absolute right-0 top-1/2 -translate-y-1/2 rounded-md opacity-0 transition-[opacity,background-color,color] duration-150 data-[state=open]:opacity-100",
                   "[@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100",
-                  active
-                    ? "[@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100"
-                    : "[@media(hover:none)]:invisible",
+                  "[@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100",
                 )}
               >
                 <MoreHorizontal size={14} strokeWidth={1.65} />
@@ -364,42 +427,12 @@ export const SessionRow = memo(function SessionRow({
                 </DropdownMenuItem>
               )}
               {onMoveToProject && (
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>
-                    <FolderInput size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
-                    移动到项目
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="w-44 rounded-xl">
-                    {projects.length === 0 && !onCreateProjectFromSession && (
-                      <DropdownMenuItem disabled>还没有项目</DropdownMenuItem>
-                    )}
-                    {projects.map((p) => (
-                      <DropdownMenuItem
-                        key={p.id}
-                        disabled={s.projectId === p.id}
-                        onSelect={() => onMoveToProject(s, p.id)}
-                      >
-                        {p.name}
-                      </DropdownMenuItem>
-                    ))}
-                    {s.projectId && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem onSelect={() => onMoveToProject(s, null)}>
-                          移出项目
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                    {onCreateProjectFromSession && (
-                      <>
-                        {(projects.length > 0 || s.projectId) && <DropdownMenuSeparator />}
-                        <DropdownMenuItem onSelect={() => onCreateProjectFromSession(s)}>
-                          新建项目并移入…
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
+                <SessionRowMoveToProjectSub
+                  session={s}
+                  projects={projects}
+                  onMoveToProject={onMoveToProject}
+                  onCreateProjectFromSession={onCreateProjectFromSession}
+                />
               )}
               <DropdownMenuItem onSelect={() => onEnterMultiSelect(s.id)}>
                 <SquareCheck size={14} strokeWidth={1.65} className="shrink-0 text-muted" />

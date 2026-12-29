@@ -14,7 +14,8 @@ export function StudioDialog(props: { label: string; onClose: () => void; childr
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (typeof el.showModal === 'function') el.showModal()
     else el.setAttribute('open', '')
-    el.querySelector<HTMLElement>('input, textarea')?.focus()
+    const firstTarget = el.querySelector<HTMLElement>('input, textarea, button, [tabindex]') ?? el
+    firstTarget.focus()
     const cancel = (e: Event) => {
       e.preventDefault()
       onClose.current()
@@ -29,8 +30,12 @@ export function StudioDialog(props: { label: string; onClose: () => void; childr
   return (
     <dialog
       ref={ref}
+      tabIndex={-1}
       className="st-voice-dialog"
       aria-label={props.label}
+      onClick={(e) => {
+        if (e.target === ref.current) props.onClose()
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault()

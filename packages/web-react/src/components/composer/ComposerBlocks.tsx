@@ -1,6 +1,6 @@
 import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
-import { Check, X } from "lucide-react";
+import { Check, Upload, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import type { VoiceState } from "../../hooks/useVoiceInput";
 import { BRAND } from "../../lib/brand";
@@ -285,7 +285,7 @@ function renderContextChip(
         aria-label={removeLabel}
         onClick={onRemove}
         className={cn(
-          "inline-flex size-4 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "relative inline-flex size-4 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-6 [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-2.5 [@media(hover:none)]:before:content-['']",
           removeClass,
         )}
       >
@@ -300,6 +300,7 @@ export function renderContextChips(
   tasks: readonly ComposerRecentSession[], libraryFiles: readonly ComposerLibraryFileRef[],
   toggleSkill: (s: ComposerSkillRef) => void, togglePlugin: (p: ComposerActivePluginSummary) => void,
   toggleTask: (t: ComposerRecentSession) => void, toggleLibraryFile: (f: ComposerLibraryFileRef) => void,
+  developerMode = false,
 ) {
   return (
     <div
@@ -338,7 +339,9 @@ export function renderContextChips(
           () => togglePlugin(plugin),
           <>
             <span className="truncate">{plugin.name}</span>
-            <span className="shrink-0 text-micro opacity-75">{formatPluginKindLabel(plugin.kind)}</span>
+            {developerMode && (
+              <span className="shrink-0 text-micro opacity-75">{formatPluginKindLabel(plugin.kind)}</span>
+            )}
           </>,
         ),
       )}
@@ -420,7 +423,7 @@ export function renderExpertGoalRow(
                 e.stopPropagation();
                 onClearExpert();
               }}
-              className="oc-composer-expert-pill-close inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-fg/20 text-surface transition-colors hover:bg-fg/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
+              className="oc-composer-expert-pill-close relative inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-fg/20 text-surface transition-colors hover:bg-fg/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6 [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-2.5 [@media(hover:none)]:before:content-['']"
             >
               <X size={10} strokeWidth={2.5} aria-hidden="true" />
             </button>
@@ -441,7 +444,7 @@ export function renderExpertGoalRow(
             title="取消会话目标"
             disabled={disabled}
             onClick={onDismissGoalDraft}
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-accent/80 transition-colors hover:bg-accent/15 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
+            className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full text-accent/80 transition-colors hover:bg-accent/15 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6 [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-2.5 [@media(hover:none)]:before:content-['']"
           >
             <X size={11} strokeWidth={2.25} aria-hidden="true" />
           </button>
@@ -463,7 +466,7 @@ export function renderExpertGoalRow(
             title="取消引用决议"
             disabled={disabled}
             onClick={onDismissRoundtableHandoff}
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6"
+            className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-6 [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-2.5 [@media(hover:none)]:before:content-['']"
           >
             <X size={11} strokeWidth={2.25} aria-hidden="true" />
           </button>
@@ -501,6 +504,22 @@ function renderTrayPeeks(depth: number) {
         />
       )}
     </>
+  );
+}
+
+function ComposerDropOverlay({ active }: { active: boolean }) {
+  if (!active) return null;
+  return (
+    <div
+      data-testid="composer-drop-overlay"
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent/60 bg-surface/90 backdrop-blur-[2px]"
+    >
+      <span className="inline-flex items-center gap-2 rounded-full bg-accent-soft px-3.5 py-1.5 text-meta font-medium text-accent shadow-xs">
+        <Upload size={14} strokeWidth={2} />
+        松开鼠标添加附件（支持图片与文档）
+      </span>
+    </div>
   );
 }
 
@@ -581,10 +600,14 @@ export function renderTrayShell(
         <div
           data-testid={hasTray ? undefined : "composer-shell"}
           data-swarm={swarmAttr}
-          className={cn("oc-composer-dock rounded-2xl bg-surface", !hasTray && dragActive && "ring-2 ring-ring")}
+          className={cn(
+            "oc-composer-dock relative rounded-2xl bg-surface",
+            !hasTray && dragActive && "ring-2 ring-ring",
+          )}
           {...(hasTray ? {} : dragProps)}
         >
           {dockBody}
+          <ComposerDropOverlay active={dragActive} />
         </div>
       </div>
     </div>
@@ -598,14 +621,27 @@ export function renderVoiceAndLightbox(
   preview: { url: string; name: string } | null,
   setPreview: (p: { url: string; name: string } | null) => void,
   getVoiceToken?: () => string | null,
+  onDismissVoiceMsg?: () => void,
 ) {
   const voiceStatus =
     voiceMsg != null ? (
-      <span className="text-danger">{voiceMsg}</span>
+      <span className="inline-flex items-center gap-1.5 text-danger">
+        <span>{voiceMsg}</span>
+        {onDismissVoiceMsg && (
+          <button
+            type="button"
+            aria-label="关闭语音提示"
+            onClick={onDismissVoiceMsg}
+            className="inline-flex size-4 items-center justify-center rounded-full text-danger/80 hover:bg-danger/10 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-7"
+          >
+            <X size={11} strokeWidth={2} aria-hidden />
+          </button>
+        )}
+      </span>
     ) : voiceState === "recording" ? (
       <span className="text-danger">● 正在录音，点击麦克风停止</span>
     ) : voiceState === "connecting" ? (
-      <span className="text-faint">正在打开麦克风…</span>
+      <span className="text-muted">正在连接麦克风…</span>
     ) : voiceState === "transcribing" ? (
       <span className="text-faint">正在转写…</span>
     ) : null;

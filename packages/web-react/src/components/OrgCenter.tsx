@@ -142,22 +142,12 @@ export function OrgCenter({
       mobile="center"
       size="lg"
       title={
-        <span className="flex min-w-0 items-center gap-2.5">
-          <span
-            className="oc-icon-badge oc-icon-badge-accent size-7 shrink-0 rounded-lg"
-            aria-hidden="true"
-          >
-            <AtelierLazyIcon name="org" size={15} />
-          </span>
-          <span className="min-w-0 truncate text-title font-semibold tracking-tight text-fg">
-            {showWizard ? "创建组织" : (user?.org?.name ?? "组织")}
-          </span>
-          {!showWizard && user?.org && (
-            <Badge tone="neutral" size="sm">
-              {orgRoleLabel(callerRole)}
-            </Badge>
-          )}
-        </span>
+        <OrgCenterTitle
+          showWizard={showWizard}
+          orgName={user?.org?.name}
+          hasOrg={Boolean(user?.org)}
+          callerRole={callerRole}
+        />
       }
       toolbar={
         !showWizard ? (
@@ -246,10 +236,42 @@ export function OrgCenter({
           auth={auth}
           mode={payDialog ?? "subscribe"}
           subInfo={subInfo}
+          onSwitchMode={setPayDialog}
           onClose={() => setPayDialog(null)}
           onPaid={onSubPaid}
         />
       )}
     </Modal>
+  );
+}
+
+function OrgCenterTitle({
+  showWizard,
+  orgName,
+  hasOrg,
+  callerRole,
+}: {
+  showWizard: boolean;
+  orgName?: string;
+  hasOrg: boolean;
+  callerRole: OrgRole;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-2.5">
+      <span
+        className="oc-icon-badge oc-icon-badge-accent size-7 shrink-0 rounded-lg"
+        aria-hidden="true"
+      >
+        <AtelierLazyIcon name="org" size={15} />
+      </span>
+      <span className="min-w-0 truncate text-title font-semibold tracking-tight text-fg">
+        {showWizard ? "创建组织" : (orgName ?? "组织")}
+      </span>
+      {!showWizard && hasOrg && (
+        <Badge tone="neutral" size="sm">
+          {orgRoleLabel(callerRole)}
+        </Badge>
+      )}
+    </span>
   );
 }

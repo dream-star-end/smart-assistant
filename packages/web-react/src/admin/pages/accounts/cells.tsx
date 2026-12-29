@@ -166,9 +166,9 @@ export function CursorPoolCell({ a }: { a: AccountRow }) {
   if (accountProviderPolicy(a.provider).quota !== "sand") return <span className="text-faint">—</span>;
   const poolLabel =
     a.cursor_quota_class === "other_ok"
-      ? "Other OK"
+      ? "全模型可用"
       : a.cursor_quota_class === "cursor_only"
-        ? "仅 Cursor Models"
+        ? "仅基础模型"
         : "未观察";
   return (
     <div className="flex flex-col gap-0.5">
@@ -176,8 +176,8 @@ export function CursorPoolCell({ a }: { a: AccountRow }) {
       <div className="flex flex-wrap gap-1">
         {a.cursor_sand_enabled ? (
           <Badge tone={a.cursor_sand_box?.phase === "error" ? "danger" : a.cursor_sand_box && a.cursor_sand_box.phase !== "ready" ? "neutral" : "accent"} className="w-fit px-1.5 py-0 text-micro"
-            title={a.cursor_sand_box?.errorCode ? `Sand 自动准备失败：${a.cursor_sand_box.errorCode}（不会改用普通额度）` : "工具在本地执行，使用 Sand 额度"}>
-            Sand{a.cursor_sand_box ? ` · ${{ preparing: "准备中", ready: "就绪", error: "准备失败", disabled: "未启用" }[a.cursor_sand_box.phase]}` : ""}
+            title={a.cursor_sand_box?.errorCode ? `代理会话自动准备失败：${a.cursor_sand_box.errorCode}（不会改用普通额度）` : "工具在本地执行，使用代理会话额度"}>
+            代理会话{a.cursor_sand_box ? ` · ${{ preparing: "准备中", ready: "就绪", error: "准备失败", disabled: "未启用" }[a.cursor_sand_box.phase]}` : ""}
           </Badge>
         ) : null}
         {a.cursor_credential_kind === "session" ? (

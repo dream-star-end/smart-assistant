@@ -8,7 +8,7 @@ import { countWords, diffText } from "./diff";
 import { uiIcon } from "./icons";
 import { OutlineMindMap } from "./OutlineMindMap";
 import type { DraftSpec, OutlineNode, OutlineSpec, SourcesSpec } from "./schema";
-import { BodyMarkdown, Frame, Inline, Segmented, useCopiedFlag } from "./shell";
+import { BodyMarkdown, Frame, Inline, Segmented, useClipboardCopy } from "./shell";
 import { specToMarkdown } from "./toMarkdown";
 
 type BlockProps<S> = { spec: S; notes: string[]; streaming: boolean; nested?: boolean };
@@ -175,7 +175,7 @@ export function OutlineBlock({ spec, notes, streaming, nested }: BlockProps<Outl
 const KIND_LABEL = { email: "邮件", message: "消息", post: "帖子", doc: "文档" } as const;
 
 function CopyTextButton({ getText, label, disabled, primary }: { getText: () => string; label: string; disabled?: boolean; primary?: boolean }) {
-  const [done, flash] = useCopiedFlag();
+  const { copied: done, copy } = useClipboardCopy();
   return (
     <button
       type="button"
@@ -183,14 +183,7 @@ function CopyTextButton({ getText, label, disabled, primary }: { getText: () => 
       disabled={disabled}
       aria-label={done ? "已复制" : label}
       title={done ? "已复制" : label}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(getText());
-          flash();
-        } catch {
-          /* 剪贴板不可用(非安全上下文):静默 */
-        }
-      }}
+      onClick={() => void copy(getText())}
     >
       {done ? <Check size={primary ? 15 : 14} aria-hidden /> : <Copy size={primary ? 15 : 14} aria-hidden />}
       {primary && <span>{done ? "已复制" : label}</span>}

@@ -6,11 +6,14 @@ import {
   scanSciIdentifier,
   stripDuplicateImageGenerationOutput,
 } from '@openclaude/client-core/tool/parsers'
-import { FileText, Sparkles } from 'lucide-react'
-import type { ReactNode } from 'react'
-import { cn } from '../../../lib/utils'
-import { LazyBoundary } from '../../ChunkErrorBoundary'
-import { SignedImg } from '../../chat/media'
+import { FileText, Sparkles } from "lucide-react";
+import type { ReactNode } from "react";
+import { useDeveloperMode } from "../../../lib/developerMode";
+import { diagnosticErrorText, userFacingError } from "../../../lib/userErrorView";
+import { cn } from "../../../lib/utils";
+import { LazyBoundary } from "../../ChunkErrorBoundary";
+import { ErrorTechDetails } from "../../ErrorTechDetails";
+import { SignedImg } from "../../chat/media";
 import { Badge, Button, Spinner } from '../../ui'
 import { createRetryableLazy } from '../../ui/retryableLazy'
 import { BrowserStepCard } from '../BrowserStepCard'
@@ -109,6 +112,61 @@ export function VisionBody({ input, tool }: BodyProps) {
   )
 }
 
+function ImageGenerationErrorBlock({ output }: { output: string | null | undefined }) {
+  if (!output) return null
+  const friendlyErr = userFacingError(output, '图片生成未成功，请稍后重试')
+  const diagErr = diagnosticErrorText(output)
+  return (
+    <>
+      {friendlyErr !== '生成失败' && <div className="mt-1 text-meta text-danger">{friendlyErr}</div>}
+      {diagErr && diagErr !== friendlyErr && <ErrorTechDetails collapsible text={diagErr} />}
+    </>
+  )
+}
+
+function CodexImageGenerationBody({ input, tool }: BodyProps) {
+  const prompt = asStr(input?.prompt) || asStr(input?.revisedPrompt)
+  const savedPath = extractImageGenerationPath(input, tool.output)
+  const failed = /^(failed|error)$/i.test(asStr(input?.status)) || !!tool.error
+  const running = !tool._completed && !tool.error && !failed
+  const output = stripDuplicateImageGenerationOutput(tool.output, savedPath)
+  return (
+    <>
+      {prompt && <PromptBlock>{prompt}</PromptBlock>}
+      {running && (
+        <div className="mt-1.5 flex items-center gap-1.5 text-xs text-muted">
+          <Spinner size={12} className="text-accent" />
+          <span>图片生成中，通常需要几十秒，请稍候…</span>
+        </div>
+      )}
+      {failed && <StatusLine text="生成失败" error />}
+      {failed && <ImageGenerationErrorBlock output={output} />}
+      {!running && !failed && <StatusLine text="图片已生成" />}
+      {savedPath && !failed && <FileMeta>{shortPath(savedPath)}</FileMeta>}
+      {input && (
+        <KvList
+          obj={input}
+          skip={[
+            'id',
+            'type',
+            'status',
+            'prompt',
+            'revisedPrompt',
+            'result',
+            'savedPath',
+            'path',
+            'outputPath',
+            'durationMs',
+            'pluginId',
+            '_meta',
+          ]}
+        />
+      )}
+      {!failed && <OutputBlock output={output} />}
+    </>
+  )
+}
+
 export function CodexBody({ type, input, tool }: BodyProps & { type: string }) {
   if (type === 'imageView') {
     const target = asStr(input?.path) || asStr(input?.url)
@@ -151,45 +209,7 @@ export function CodexBody({ type, input, tool }: BodyProps & { type: string }) {
     )
   }
   if (type === 'imageGeneration') {
-    const prompt = asStr(input?.prompt) || asStr(input?.revisedPrompt)
-    const savedPath = extractImageGenerationPath(input, tool.output)
-    const failed = /^(failed|error)$/i.test(asStr(input?.status)) || !!tool.error
-    const running = !tool._completed && !tool.error && !failed
-    const output = stripDuplicateImageGenerationOutput(tool.output, savedPath)
-    return (
-      <>
-        {prompt && <PromptBlock>{prompt}</PromptBlock>}
-        {running && (
-          <div className="mt-1.5 flex items-center gap-1.5 text-xs text-muted">
-            <Spinner size={12} className="text-accent" />
-            <span>图片生成中，通常需要几十秒，请稍候…</span>
-          </div>
-        )}
-        {failed && <StatusLine text="生成失败" error />}
-        {!running && !failed && <StatusLine text="图片已生成" />}
-        {savedPath && !failed && <FileMeta>{shortPath(savedPath)}</FileMeta>}
-        {input && (
-          <KvList
-            obj={input}
-            skip={[
-              'id',
-              'type',
-              'status',
-              'prompt',
-              'revisedPrompt',
-              'result',
-              'savedPath',
-              'path',
-              'outputPath',
-              'durationMs',
-              'pluginId',
-              '_meta',
-            ]}
-          />
-        )}
-        <OutputBlock output={output} />
-      </>
-    )
+    return <CodexImageGenerationBody input={input} tool={tool} />
   }
   if (type === 'contextCompaction') {
     return (
@@ -293,8 +313,120 @@ function SkillWriteCard({ op, input, tool }: BodyProps & { op: string }) {
   )
 }
 
+function parseAdvisorConsultData(input: BodyProps['input'], tool: BodyProps['tool']) {
+  const parsed = parseJsonObjectSafe(tool.outputJson ?? tool.output)
+  const advice = asStr(parsed?.advice) || asStr(parsed?.result) || ''
+  const model = asStr(parsed?.model) || asStr(parsed?.advisorModel) || asStr(input?.model)
+  const status = asStr(parsed?.status)
+  const err = asStr(parsed?.error)
+  const duration =
+    typeof parsed?.durationMs === 'number'
+      ? parsed.durationMs
+      : typeof tool.durationMs === 'number'
+        ? tool.durationMs
+        : null
+  const running = isToolInFlight(tool)
+  const statusLabel = running ? '' : advisorConsultStatusLabel(status)
+  const durationLabel = formatToolDuration(duration)
+  const doneBits = [model ? `顾问 ${model}` : null, statusLabel || null, durationLabel].filter(Boolean)
+  const headerText = running
+    ? `顾问思考中${durationLabel ? ` · 已用时 ${durationLabel}` : ''}`
+    : doneBits.length > 0
+      ? doneBits.join(' · ')
+      : '顾问已结束'
+  return { advice, status, err, usage: parsed?.usage, running, headerText }
+}
+
+function AdvisorConsultBody({ input, tool, developerMode }: BodyProps & { developerMode: boolean }) {
+  const { advice, err, usage, running, headerText } = parseAdvisorConsultData(input, tool)
+  const question = asStr(input?.question)
+  const concern = asStr(input?.concern)
+  const friendlyErr = err ? userFacingError(err, '顾问暂时未能返回建议，请稍后重试') : ''
+  const diagErr = err ? diagnosticErrorText(err) : ''
+  return (
+    <div className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-fg">
+      {question ? (
+        <div>
+          <div className="text-faint">问了什么</div>
+          <div className="whitespace-pre-wrap text-fg">{question}</div>
+        </div>
+      ) : null}
+      {concern ? <div className="text-muted">关注点：{concern}</div> : null}
+      <div className="text-muted">{headerText}</div>
+      {err ? (
+        <div>
+          <div className="text-danger">{friendlyErr}</div>
+          {diagErr && (developerMode || diagErr !== friendlyErr) && (
+            <ErrorTechDetails collapsible text={diagErr} />
+          )}
+        </div>
+      ) : null}
+      {advice ? <PromptBlock>{advice}</PromptBlock> : null}
+      {!running && usage == null ? (
+        <div className="text-faint">顾问用量未返回，主/顾问分项以账户用量明细为准。</div>
+      ) : !running && usage != null ? (
+        <KvList
+          obj={typeof usage === 'object' && usage ? (usage as Record<string, unknown>) : { usage }}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function OcBashMemoryBody({ input, tool, developerMode }: BodyProps & { developerMode: boolean }) {
+  const cmd = asStr(input?.command)
+  const cwd = asStr(input?.cwd)
+  const timeoutMs =
+    typeof input?.timeout_ms === 'number' && Number.isFinite(input.timeout_ms)
+      ? input.timeout_ms
+      : null
+  const timeoutLabel = timeoutMs
+    ? `超时上限 ${formatToolDuration(timeoutMs) ?? `${Math.round(timeoutMs / 1000)} 秒`}`
+    : ''
+  const metaParts = [cwd ? `目录 ${shortPath(cwd)}` : '', timeoutLabel].filter(Boolean)
+  if (cmd) {
+    return (
+      <>
+        {metaParts.length > 0 && <FileMeta>{metaParts.join(' · ')}</FileMeta>}
+        <BashBody input={input} tool={tool} />
+      </>
+    )
+  }
+  const actRaw = asStr(input?.action).toLowerCase() || 'wait'
+  const actLabel =
+    actRaw === 'kill'
+      ? '终止后台命令'
+      : actRaw === 'status'
+        ? '查看后台命令状态'
+        : '等待后台命令完成'
+  if (developerMode) {
+    return (
+      <>
+        <FileMeta>{[actLabel, ...metaParts].join(' · ')}</FileMeta>
+        <TerminalBlock command="" output={tool.output ?? null} />
+      </>
+    )
+  }
+  return (
+    <>
+      <StatusLine
+        text={tool.error ? userFacingError(tool.output ?? '', `${actLabel}未成功`) : actLabel}
+        error={tool.error}
+        tone={tool.error ? 'danger' : 'muted'}
+      />
+      {tool.output && (
+        <details className="mt-2">
+          <summary className={INLINE_SUMMARY_CLS}>查看终端输出</summary>
+          <TerminalBlock command="" output={tool.output ?? null} />
+        </details>
+      )}
+    </>
+  )
+}
+
 export function MemoryBody({ op, input, tool }: BodyProps & { op: string }) {
-  const actions = useToolCardActions()
+  const actions = useToolCardActions();
+  const [developerMode] = useDeveloperMode();
   if (op === 'skill_save' || op === 'skill_propose') {
     return (
       <>
@@ -381,89 +513,12 @@ export function MemoryBody({ op, input, tool }: BodyProps & { op: string }) {
       body = <KvList obj={input} />
     }
   } else if (op === 'consult_advisor') {
-    const parsed = parseJsonObjectSafe(tool.outputJson ?? tool.output)
-    const advice = asStr(parsed?.advice) || asStr(parsed?.result) || ''
-    const model = asStr(parsed?.model) || asStr(parsed?.advisorModel) || asStr(input?.model)
-    const status = asStr(parsed?.status)
-    const err = asStr(parsed?.error)
-    const duration =
-      typeof parsed?.durationMs === 'number'
-        ? parsed.durationMs
-        : typeof tool.durationMs === 'number'
-          ? tool.durationMs
-          : null
-    const usage = parsed?.usage
-    const question = asStr(input?.question)
-    const concern = asStr(input?.concern)
-    const running = isToolInFlight(tool)
-    const statusLabel = running ? '' : advisorConsultStatusLabel(status)
-    const durationLabel = formatToolDuration(duration)
-    const doneBits = [model ? `顾问 ${model}` : null, statusLabel || null, durationLabel].filter(
-      Boolean,
-    )
-    body = (
-      <div className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-fg">
-        {question ? (
-          <div>
-            <div className="text-faint">问了什么</div>
-            <div className="whitespace-pre-wrap text-fg">{question}</div>
-          </div>
-        ) : null}
-        {concern ? <div className="text-muted">关注点：{concern}</div> : null}
-        <div className="text-muted">
-          {running
-            ? `顾问思考中${durationLabel ? ` · 已用时 ${durationLabel}` : ''}`
-            : doneBits.length > 0
-              ? doneBits.join(' · ')
-              : '顾问已结束'}
-        </div>
-        {err ? <div className="text-danger">{err}</div> : null}
-        {advice ? <PromptBlock>{advice}</PromptBlock> : null}
-        {!running && usage == null ? (
-          <div className="text-faint">顾问用量未返回，主/顾问分项以账户用量明细为准。</div>
-        ) : !running && usage != null ? (
-          <KvList
-            obj={typeof usage === 'object' && usage ? (usage as Record<string, unknown>) : { usage }}
-          />
-        ) : null}
-      </div>
-    )
-    suppressOutput = running || !!advice || !!status || !!err
+    const parsed = parseAdvisorConsultData(input, tool)
+    body = <AdvisorConsultBody input={input} tool={tool} developerMode={developerMode} />
+    suppressOutput = parsed.running || !!parsed.advice || !!parsed.status || !!parsed.err
   } else if (op === 'oc_bash') {
-    const cmd = asStr(input?.command)
-    const cwd = asStr(input?.cwd)
-    const timeoutMs =
-      typeof input?.timeout_ms === 'number' && Number.isFinite(input.timeout_ms)
-        ? input.timeout_ms
-        : null
-    const timeoutLabel = timeoutMs
-      ? `超时上限 ${formatToolDuration(timeoutMs) ?? `${Math.round(timeoutMs / 1000)} 秒`}`
-      : ''
-    const metaParts = [cwd ? `目录 ${shortPath(cwd)}` : '', timeoutLabel].filter(Boolean)
-    if (cmd) {
-      body = (
-        <>
-          {metaParts.length > 0 && <FileMeta>{metaParts.join(' · ')}</FileMeta>}
-          <BashBody input={input} tool={tool} />
-        </>
-      )
-      suppressOutput = true
-    } else {
-      const actRaw = asStr(input?.action).toLowerCase() || 'wait'
-      const actLabel =
-        actRaw === 'kill'
-          ? '终止后台命令'
-          : actRaw === 'status'
-            ? '查看后台命令状态'
-            : '等待后台命令完成'
-      body = (
-        <>
-          <FileMeta>{[actLabel, ...metaParts].join(' · ')}</FileMeta>
-          <TerminalBlock command="" output={tool.output ?? null} />
-        </>
-      )
-      suppressOutput = true
-    }
+    body = <OcBashMemoryBody input={input} tool={tool} developerMode={developerMode} />
+    suppressOutput = true
   } else {
     body = <KvList obj={input} />
   }
@@ -564,6 +619,26 @@ function PdfChip({ path }: { path: string }) {
   )
 }
 
+function extractScanSciResults(data: Record<string, unknown>): Record<string, unknown>[] {
+  const rawResults = data.results ?? data.items
+  if (!Array.isArray(rawResults)) return []
+  return rawResults
+    .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
+    .slice(0, 8)
+}
+
+function resolveScanSciStatus(data: Record<string, unknown>) {
+  const rawError = data.success === false ? asStr(data.error) : ''
+  const statusText =
+    data.success === true
+      ? '完成'
+      : data.success === false
+        ? userFacingError(rawError, '文献操作未成功')
+        : asStr(data.overall) || asStr(data.status)
+  const errorDiag = data.success === false && rawError ? diagnosticErrorText(rawError) : ''
+  return { statusText, errorDiag }
+}
+
 export function ScanSciBody({ op, input, tool }: BodyProps & { op: string }) {
   const actions = useToolCardActions()
   if (SCANSCI_SENSITIVE_OPS.has(op)) {
@@ -589,12 +664,7 @@ export function ScanSciBody({ op, input, tool }: BodyProps & { op: string }) {
     )
   }
 
-  const rawResults = data.results ?? data.items
-  const results = Array.isArray(rawResults)
-    ? rawResults
-        .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
-        .slice(0, 8)
-    : []
+  const results = extractScanSciResults(data)
   if (results.length > 0 && op === 'scansci_pdf_search') {
     return (
       <>
@@ -604,24 +674,20 @@ export function ScanSciBody({ op, input, tool }: BodyProps & { op: string }) {
     )
   }
 
-  const statusText =
-    data.success === true
-      ? '完成'
-      : data.success === false
-        ? asStr(data.error) || '失败'
-        : asStr(data.overall) || asStr(data.status)
-  const pdfPath = findPdfPath(data)
-  const citation = asStr(data.citation)
+  const { statusText, errorDiag } = resolveScanSciStatus(data)
+  const pdfPath = findPdfPath(data);
+  const citation = asStr(data.citation);
   const checks =
-    data.checks && typeof data.checks === 'object'
+    data.checks && typeof data.checks === "object"
       ? (data.checks as Record<string, unknown>)
-      : null
+      : null;
 
   return (
     <>
       {head}
       {results.length > 0 && <ScanSciResults results={results} onPaper={actions.onPaperAction} />}
       {statusText && <StatusLine text={statusText.slice(0, 200)} error={data.success === false} />}
+      {errorDiag && errorDiag !== statusText && <ErrorTechDetails collapsible text={errorDiag} />}
       {pdfPath && <PdfChip path={pdfPath} />}
       {citation && <Pre>{citation.slice(0, 2000)}</Pre>}
       {checks ? (

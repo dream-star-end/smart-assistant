@@ -58,15 +58,36 @@ function VoiceRecordingInlineControls({ onCancel }: { onCancel: () => void }) {
 
 function resolvePrimaryButtonTitle(
   limitMsg: string | null, attachFailed: boolean, attachFailTitle: string, uploading: boolean,
-  showRunningSend: boolean, showPrimaryStop: boolean, sendable: string | null,
+  showRunningSend: boolean, showPrimaryStop: boolean,
 ): string | undefined {
   if (limitMsg) return limitMsg;
   if (attachFailed) return attachFailTitle;
   if (uploading) return "附件上传中";
   if (showRunningSend) return "加入待发送队列，可在上方卡片中立即发送或编辑";
   if (showPrimaryStop) return "停止生成";
-  if (sendable) return "发送这句预测";
   return undefined;
+}
+
+function VoiceConnectingInlineControls({ onCancel }: { onCancel: () => void }) {
+  return (
+    <div
+      data-testid="composer-voice-connecting-controls"
+      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border-strong bg-surface pl-2.5 pr-1 text-xs font-medium text-muted [@media(hover:none)]:h-11"
+    >
+      <Loader2 size={12} aria-hidden className="animate-spin text-accent" />
+      <span>连接中…</span>
+      <button
+        type="button"
+        data-testid="composer-voice-cancel-btn"
+        aria-label="取消语音连接"
+        title="取消连接麦克风"
+        onClick={onCancel}
+        className="oc-btn-tactile oc-spring-press relative inline-flex size-7 items-center justify-center rounded-full text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9 [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-1 [@media(hover:none)]:before:content-['']"
+      >
+        <X size={13} strokeWidth={2} aria-hidden />
+      </button>
+    </div>
+  );
 }
 
 function renderVoiceButton(
@@ -76,28 +97,42 @@ function renderVoiceButton(
   const handleCancelVoice = () => {
     window.dispatchEvent(new CustomEvent(VOICE_CANCEL_EVENT));
   };
+  const isLoading = voiceState === "connecting" || voiceState === "transcribing";
+  const ariaLabel =
+    voiceState === "recording"
+      ? "停止录音"
+      : voiceState === "connecting"
+        ? "正在连接麦克风"
+        : voiceState === "transcribing"
+          ? "正在转写语音"
+          : "语音输入";
 
   return (
     <>
+      {voiceState === "connecting" && !disabled && (
+        <VoiceConnectingInlineControls onCancel={handleCancelVoice} />
+      )}
       {voiceState === "recording" && !disabled && (
         <VoiceRecordingInlineControls onCancel={handleCancelVoice} />
       )}
       <IconButton
         data-product-feature={PRODUCT_CAPABILITIES.voice.id}
-        aria-label={voiceState === "recording" ? "停止录音" : "语音输入"}
-        title={voiceUnavailableReason ?? (voiceState === "recording" ? "停止录音" : "语音输入")}
+        aria-label={ariaLabel}
+        title={voiceUnavailableReason ?? ariaLabel}
+        aria-busy={isLoading || undefined}
         aria-disabled={voiceUnavailableReason ? true : undefined}
         data-voice-unavailable={voiceUnavailableReason ? "true" : undefined}
-        disabled={disabled || voiceState === "transcribing"}
+        disabled={disabled || isLoading}
         onClick={onVoiceClick}
         className={cn(
           "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full",
           COMPOSER_ACTION_CLASS,
           voiceState === "recording" && "oc-icon-badge-danger text-danger",
+          voiceState === "connecting" && "text-accent",
           voiceUnavailableReason && "text-faint",
         )}
       >
-        {voiceState === "transcribing" ? (
+        {isLoading ? (
           <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
         ) : voiceState === "recording" ? (
           <Square size={12} strokeWidth={1.75} className="fill-current" />
@@ -115,8 +150,8 @@ function renderPrimaryButton(
   submitting: boolean, canSend: boolean, showRunningSend: boolean, showPrimaryStop: boolean,
   onPrimaryAction: (event: { isTrusted: boolean }) => void, actionReply = false, actionReplyHigh = false,
 ) {
-  const hintId = pred[0];
-  const sendable = pred[9];
+  void busy;
+  void pred;
   const toneClass =
     showPrimaryStop || stopping
       ? "oc-btn-primary-craft bg-primary text-primary-fg"
@@ -133,8 +168,7 @@ function renderPrimaryButton(
       data-product-control
       aria-label={stopping ? "正在停止" : showPrimaryStop ? "停止" : actionReply ? "发送确认" : "发送"}
       aria-busy={stopping || submitting || undefined}
-      aria-describedby={!busy && sendable ? hintId : undefined}
-      title={actionReply ? "确认这项操作并通知 Agent" : resolvePrimaryButtonTitle(att[15], att[17], att[18], att[16], showRunningSend, showPrimaryStop, sendable)}
+      title={actionReply ? "确认这项操作并通知助手" : resolvePrimaryButtonTitle(att[15], att[17], att[18], att[16], showRunningSend, showPrimaryStop)}
       onClick={onPrimaryAction}
       disabled={stopping || submitting || (!canSend && !showPrimaryStop) || disabled}
       className={cn(

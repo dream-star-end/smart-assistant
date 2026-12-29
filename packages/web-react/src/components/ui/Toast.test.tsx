@@ -4,7 +4,8 @@ import { resolve } from 'node:path'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ToastProvider, splitTraceId, useToast, useToastAnchor } from './Toast'
+import { Modal } from './Modal'
+import { ToastProvider, computeToastDurationMs, splitTraceId, useToast, useToastAnchor } from './Toast'
 
 afterEach(() => {
   cleanup()
@@ -297,4 +298,48 @@ it('错误浮层隐藏混合日志且保留恢复动作；普通提示不受影�
   expect(screen.getByRole('status')).toHaveTextContent('README.md')
   fireEvent.click(screen.getByRole('button', { name: '重试' }))
   expect(retry).toHaveBeenCalledOnce()
+})
+
+it('长文案 Toast 按字数自适应延长至 ≥5s，且全屏 Modal 打开时移动端切到底部避让头部正文', () => {
+  vi.useFakeTimers()
+  expect(computeToastDurationMs('已保存')).toBe(3500)
+  const longMsg = '已恢复 3 条已归档记忆并同步到所有会话，请稍后在列表查看最新内容'
+  expect(computeToastDurationMs(longMsg)).toBeGreaterThanOrEqual(5000)
+
+  let toast: ReturnType<typeof useToast> = () => {}
+  const { rerender } = render(
+    <ToastProvider>
+      <Modal open={false} onOpenChange={() => {}} mobile="fullscreen" title="全屏弹层">
+        正文
+      </Modal>
+      <Probe onReady={(fn) => { toast = fn }} />
+    </ToastProvider>,
+  )
+
+  const rail = document.querySelector('[data-toast-rail]') as HTMLElement
+  expect(rail).not.toHaveAttribute('data-fullscreen-overlay')
+
+  act(() => {
+    toast(longMsg, 'success')
+  })
+  act(() => {
+    vi.advanceTimersByTime(4500)
+  })
+  expect(screen.getByRole('status')).toHaveTextContent(longMsg)
+  act(() => {
+    vi.advanceTimersByTime(1000)
+  })
+  expect(screen.queryByRole('status')).toBeNull()
+
+  // 全屏 Modal 打开时，Toast 轨道标记为 fullscreen overlay 并在移动端贴合底部安全区
+  rerender(
+    <ToastProvider>
+      <Modal open onOpenChange={() => {}} mobile="fullscreen" title="全屏弹层">
+        正文
+      </Modal>
+      <Probe onReady={(fn) => { toast = fn }} />
+    </ToastProvider>,
+  )
+  expect(rail).toHaveAttribute('data-fullscreen-overlay', 'true')
+  expect(rail.className).toContain('max-md:top-auto')
 })

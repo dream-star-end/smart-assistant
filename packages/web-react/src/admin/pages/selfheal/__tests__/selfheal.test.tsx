@@ -314,7 +314,7 @@ describe("repair 待放行卡（detail.phase 判定）", () => {
     );
     renderPage(<SelfhealPage />);
     await openDetail();
-    await screen.findByText("codex 修复（1）");
+    await screen.findByText("自动修复（1）");
     expect(screen.queryByText("修复已就绪，待放行部署")).toBeNull();
   });
 
@@ -322,7 +322,7 @@ describe("repair 待放行卡（detail.phase 判定）", () => {
     detail = detailWith([PENDING_EVENT], "succeeded");
     renderPage(<SelfhealPage />);
     await openDetail();
-    expect(await screen.findByText("codex 修复（1）")).toBeTruthy();
+    expect(await screen.findByText("自动修复（1）")).toBeTruthy();
     expect(screen.queryByText("修复已就绪，待放行部署")).toBeNull();
     expect(screen.queryByRole("button", { name: "一键放行" })).toBeNull();
   });

@@ -452,7 +452,7 @@ function planCollaboration(
     : parseSwarmSlashCommand(swarmBuildPrefix ? swarmBuildPrefix.body : text);
   const modelIsAntigravity = isAntigravityModelForUi(effectiveModelId, models);
   if (slashSwarm?.matched && !modelIsAntigravity) {
-    toast("蜂群模式仅支持 Antigravity 模型，请先在输入框底部切换至 Gemini 4 / Antigravity 模型", "info");
+    toast("蜂群模式仅支持多路协作模型，请先在输入框底部切换至支持蜂群的 Gemini 4 模型", "info");
     return null;
   }
   if (slashSwarm?.matched && swarmBuildPrefix) {

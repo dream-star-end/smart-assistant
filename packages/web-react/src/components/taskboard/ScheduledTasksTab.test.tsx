@@ -75,6 +75,10 @@ describe("ScheduledTasksTab", () => {
     expect(grid.querySelectorAll("[data-scheduled-card]")).toHaveLength(3);
     expect(onActiveCountChange).toHaveBeenCalledWith(1);
     expect(within(grid).getByText("每天 09:00")).toBeInTheDocument();
+    // P2-5: 定时任务状态改称「已启用」，不再与看板「运行中」同名异义
+    expect(screen.getByTestId("scheduled-filter-active")).toHaveTextContent("已启用");
+    expect(within(grid).getByText("已启用")).toBeInTheDocument();
+    expect(within(grid).queryByText("运行中")).not.toBeInTheDocument();
 
     // 状态筛选：仅看已暂停
     fireEvent.click(screen.getByTestId("scheduled-filter-paused"));
@@ -236,5 +240,29 @@ describe("ScheduledTasksTab", () => {
     expect(within(history2).getByText("定时")).toBeInTheDocument();
     expect(within(history2).getByText(/450ms/)).toBeInTheDocument();
     expect(within(history2).getByText("所绑定的工作项目已归档")).toBeInTheDocument();
+  });
+
+  test("P2-5: 编辑定时任务弹窗有未保存修改时关闭触发二次确认拦截", async () => {
+    vi.spyOn(api, "listCron").mockResolvedValue([ACTIVE_JOB]);
+    renderTab();
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑「每日早报」" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑定时任务" });
+    const titleInput = within(dialog).getByDisplayValue("每日早报");
+    fireEvent.input(titleInput, { target: { value: "每日早报（改）" } });
+
+    // 点击取消触发未保存确认
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    const confirmDialog = await screen.findByRole("dialog", { name: "放弃未保存的定时任务修改？" });
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "继续编辑" }));
+    expect(screen.getByRole("dialog", { name: "编辑定时任务" })).toBeInTheDocument();
+
+    // 确认放弃后关闭弹窗
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    const confirmDialog2 = await screen.findByRole("dialog", { name: "放弃未保存的定时任务修改？" });
+    fireEvent.click(within(confirmDialog2).getByRole("button", { name: "放弃并关闭" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "编辑定时任务" })).not.toBeInTheDocument();
+    });
   });
 });

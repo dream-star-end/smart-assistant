@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../../lib/api'
@@ -8,6 +8,7 @@ import * as desktopNotifyPref from '../../lib/desktopNotifyPref'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import type { PrefsView } from '../../lib/modelPreferences'
 import type { AuthSession } from '../../lib/types'
+import { ToastProvider } from '../ui'
 import { BuiltinHotkeysTable, PreferencesTab } from './PreferencesTab'
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, 'tok')
@@ -434,5 +435,65 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('settings-forced-unattended-hint')).not.toBeInTheDocument(),
     )
+  })
+
+  test('外观主题保存失败自动回滚原值，并明确标注仅本设备与跨设备同步范围', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const onSetTheme = vi.fn()
+    const onPatch = vi.fn().mockRejectedValueOnce(new Error('network error'))
+    render(
+      <ToastProvider>
+        <PreferencesTab
+          auth={auth}
+          prefs={{ theme: 'light' }}
+          theme="light"
+          onSetTheme={onSetTheme}
+          onPatch={onPatch}
+        />
+      </ToastProvider>,
+    )
+
+    expect(screen.getAllByText('随账号跨设备同步').length).toBeGreaterThanOrEqual(3)
+    expect(screen.getByText('仅本设备')).toBeInTheDocument()
+    expect(screen.getByText('跨设备同步')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '深色' }))
+    expect(onSetTheme).toHaveBeenNthCalledWith(1, 'dark')
+    await waitFor(() => expect(onSetTheme).toHaveBeenNthCalledWith(2, 'light'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('保存失败')
+  })
+})
+
+describe('BuiltinHotkeysTable · 系统键拦截、无修饰键提示与重置确认', () => {
+  test('拦截 Ctrl+C 等系统保留键并解释为何拒绝单键，重置为默认值需二次确认', async () => {
+    const onSave = vi.fn(async () => {})
+    render(
+      <ToastProvider>
+        <BuiltinHotkeysTable hotkeys={{ new: 'mod+shift+y' }} onSaveHotkeys={onSave} />
+      </ToastProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '录制快捷键：新建会话' }))
+
+    // 单键无修饰键给出清晰原因
+    fireEvent.keyDown(window, { key: 'k', code: 'KeyK' })
+    expect(screen.getByTestId('hotkey-conflict-alert')).toHaveTextContent('干扰正常打字')
+    expect(onSave).not.toHaveBeenCalled()
+
+    // 系统保留键 Ctrl+C 拦截
+    fireEvent.keyDown(window, { key: 'c', code: 'KeyC', ctrlKey: true })
+    expect(screen.getByTestId('hotkey-conflict-alert')).toHaveTextContent('系统/浏览器保留快捷键')
+    expect(onSave).not.toHaveBeenCalled()
+
+    // Esc 退出录制
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    // 重置为默认值弹确认框
+    fireEvent.click(screen.getByRole('button', { name: '重置为默认值' }))
+    const dialog = await screen.findByRole('dialog', { name: '重置所有快捷键为默认值？' })
+    expect(onSave).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认重置' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({}))
+    expect(await screen.findByRole('status')).toHaveTextContent('已重置为默认快捷键')
   })
 })

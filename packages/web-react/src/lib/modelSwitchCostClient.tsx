@@ -1,16 +1,17 @@
 import { cursorModelSupportsContextTier } from "@openclaude/protocol/engineModels";
 import { resolveEffectiveTurnServiceTier } from "@openclaude/protocol/advisorNoWrite";
 export { resolveEffectiveTurnServiceTier }
-import type { ModelSwitchCostQuote } from '@openclaude/protocol/browser'
-import type { ConfirmChoice } from '../components/ui/ConfirmDialog'
-import { api, apiErrorMessage, ApiError } from './api'
-import { mintMsgId } from './msgId'
+import type { ModelSwitchCostQuote } from "@openclaude/protocol/browser";
+import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog";
+import { api, apiErrorMessage, ApiError } from "./api";
+import { useDeveloperMode } from "./developerMode";
+import { mintMsgId } from "./msgId";
 import {
   SWITCH_COST_WARNING,
   type AuthorizeSwitch,
   type SwitchAuthorization,
   type ModelSwitchCostClientDeps,
-} from './modelSwitchCostTypes'
+} from "./modelSwitchCostTypes";
 function checkedQuote(value: unknown, requestId: string): ModelSwitchCostQuote {
   const q = value as ModelSwitchCostQuote
   const integer = (v: unknown) => typeof v === 'string' && /^\d{1,40}$/.test(v)
@@ -56,30 +57,62 @@ function checkedQuote(value: unknown, requestId: string): ModelSwitchCostQuote {
     throw new Error('费用信息无效，请重试')
   return q
 }
-const number = (value: string | number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+const number = (value: string | number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+function formatApproxChineseChars(tokens: number): string {
+  const approxChars = Math.max(100, Math.round(tokens * 0.75));
+  if (approxChars >= 10_000) {
+    const wan = (approxChars / 10_000).toFixed(1).replace(/\.0$/, "");
+    return `约 ${wan} 万字`;
+  }
+  return `约 ${number(Math.round(approxChars / 100) * 100)} 字`;
+}
+
+function openRechargeSettings(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent("clarvy:open-settings", {
+      cancelable: true,
+      detail: { section: "account", action: "recharge" },
+    }),
+  );
+}
+
 export function ModelSwitchCostSummary({ quote: q }: { quote: ModelSwitchCostQuote }) {
+  const [developerMode] = useDeveloperMode();
   return (
     <div className="space-y-2 text-sm text-muted" data-testid="model-switch-cost-summary">
-      <p>{SWITCH_COST_WARNING}</p>
-      {q.mode === 'risk' ? (
+      <p>
+        {developerMode
+          ? SWITCH_COST_WARNING
+          : "切换模型后，系统需要重新读取这段对话的全部历史，首轮费用会比平时更高。"}
+      </p>
+      {q.mode === "risk" ? (
         <>
           <p className="font-medium text-fg">无法预估本轮费用</p>
           <p>
-            当前输入或重建上下文缺少可靠计数，切换后第一轮可能明显更贵。确认后将使用 {q.targetName}
-            。
+            {developerMode
+              ? `当前输入或重建上下文缺少可靠计数，切换后第一轮可能明显更贵。确认后将使用 ${q.targetName}。`
+              : `当前对话内容暂无法准确估算，切换后首轮费用可能明显偏高。确认后将使用 ${q.targetName}。`}
           </p>
           {q.targetUnitPrice ? (
-            <p>
-              目标模型价格（积分/百万 tokens）：输入 {number(q.targetUnitPrice.input)}，输出{' '}
-              {number(q.targetUnitPrice.output)}，缓存读 {number(q.targetUnitPrice.cacheRead)}
-              ，缓存写 {number(q.targetUnitPrice.cacheWrite)}。
-            </p>
+            developerMode ? (
+              <p>
+                目标模型价格（积分/百万 tokens）：输入 {number(q.targetUnitPrice.input)}，输出{" "}
+                {number(q.targetUnitPrice.output)}，缓存读 {number(q.targetUnitPrice.cacheRead)}
+                ，缓存写 {number(q.targetUnitPrice.cacheWrite)}。
+              </p>
+            ) : (
+              <p>实际费用将按目标模型单价与本轮对话长度计算。</p>
+            )
           ) : null}
         </>
       ) : q.targetCost ? (
         <>
           <p>
-            目标模型：{q.targetName} · 当前上下文约 {number(q.contextTokens ?? 0)} tokens
+            {developerMode
+              ? `目标模型：${q.targetName} · 当前上下文约 ${number(q.contextTokens ?? 0)} tokens`
+              : `目标模型：${q.targetName} · 当前对话${formatApproxChineseChars(q.contextTokens ?? 0)}`}
           </p>
           <p className="font-medium text-fg">
             直接切换首轮约 {number(q.targetCost.expectedCredits)} 积分（
@@ -87,20 +120,51 @@ export function ModelSwitchCostSummary({ quote: q }: { quote: ModelSwitchCostQuo
           </p>
           {q.currentCost ? (
             <p>
-              继续使用 {q.sourceName ?? q.sourceModel} 约 {number(q.currentCost.expectedCredits)}{' '}
+              继续使用 {q.sourceName ?? q.sourceModel} 约 {number(q.currentCost.expectedCredits)}{" "}
               积分。
             </p>
           ) : null}
           <p>
-            含预计输出约 {number(q.outputTokens ?? 0)}{' '}
-            tokens；工具调用、上下文变化会影响金额，以实际扣费为准。
+            {developerMode
+              ? `含预计输出约 ${number(q.outputTokens ?? 0)} tokens；工具调用、上下文变化会影响金额，以实际扣费为准。`
+              : "已包含本轮预计回复，实际费用会随工具操作和对话长度浮动，以实际扣费为准。"}
           </p>
         </>
       ) : null}
       {q.balanceCredits !== null ? <p>当前可用余额：{number(q.balanceCredits)} 积分</p> : null}
-      {!q.canConfirm ? <p className="text-danger">余额不足，请充值后重试或取消切换。</p> : null}
+      {!q.canConfirm ? (
+        <p className="text-danger">
+          余额不足以覆盖切换后的首轮费用，请先前往账户充值，或取消切换继续使用原模型。
+        </p>
+      ) : null}
     </div>
-  )
+  );
+}
+
+function buildSwitchConfirmDialogOptions(
+  q: ReturnType<typeof checkedQuote>,
+  notice: ConfirmOpts | undefined,
+  insufficientBalance: boolean,
+): ConfirmOpts {
+  return {
+    title: insufficientBalance
+      ? "余额不足，无法切换模型"
+      : (notice?.title ?? "切换模型？"),
+    body: (
+      <div className="space-y-3">
+        {q.requiresConfirmation || q.targetCost !== null ? (
+          <ModelSwitchCostSummary quote={q} />
+        ) : (
+          <p className="text-sm text-muted">{SWITCH_COST_WARNING}</p>
+        )}
+        {notice?.body}
+      </div>
+    ),
+    confirmText: insufficientBalance ? "去充值" : (notice?.confirmText ?? "确认切换"),
+    cancelText: insufficientBalance ? "取消切换" : (notice?.cancelText ?? "取消"),
+    altText: insufficientBalance ? undefined : notice?.altText,
+    confirmDisabled: false,
+  };
 }
 
 /** Loaded on explicit switch/send; reuses the App confirmation instance. */
@@ -192,40 +256,27 @@ export function createModelSwitchCostAuthorizer({
             code: 'MODEL_SWITCH_INSUFFICIENT_BALANCE',
             message: '可用余额不足以覆盖切换后的首轮预估，请充值或取消切换',
           })
-        if (q.targetCost && !q.canConfirm && !q.requiresConfirmation && !opts.notice) {
-          if (opts.interactive !== false && opts.canPrompt?.() !== false)
-            toast('可用余额不足以覆盖切换后的首轮预估，请充值或取消切换', 'error')
-          return null
-        }
-        let choice: ConfirmChoice = true
-        if (q.requiresConfirmation || opts.notice) {
-          if (opts.interactive === false || opts.canPrompt?.() === false) return null
-          const notice = opts.notice
-          choice = await confirmDialog({
-            title: notice?.title ?? '切换模型？',
-            body: (
-              <div className="space-y-3">
-                {q.requiresConfirmation || q.targetCost !== null ? (
-                  <ModelSwitchCostSummary quote={q} />
-                ) : (
-                  <p className="text-sm text-muted">{SWITCH_COST_WARNING}</p>
-                )}
-                {notice?.body}
-              </div>
-            ),
-            confirmText: notice?.confirmText ?? '确认切换',
-            cancelText: notice?.cancelText ?? '取消',
-            altText: notice?.altText,
-            confirmDisabled: !q.canConfirm,
-          })
-          if (choice === false || !current() || opts.canPrompt?.() === false) return null
+        const insufficientBalance = !q.canConfirm && (q.targetCost !== null || q.requiresConfirmation);
+        let choice: ConfirmChoice = true;
+        if (q.requiresConfirmation || opts.notice || insufficientBalance) {
+          if (opts.interactive === false || opts.canPrompt?.() === false) return null;
+          choice = await confirmDialog(
+            buildSwitchConfirmDialogOptions(q, opts.notice, insufficientBalance),
+          );
+          if (insufficientBalance) {
+            if (choice === true && current()) {
+              openRechargeSettings();
+            }
+            return null;
+          }
+          if (choice === false || !current() || opts.canPrompt?.() === false) return null;
           if (q.requiresConfirmation) {
-            if (!q.quoteToken) return null
+            if (!q.quoteToken) return null;
             q = checkedQuote(
               await api.modelSwitchCost(auth, input, { quoteToken: q.quoteToken }),
               input.requestId,
-            )
-            if (!current() || q.requiresConfirmation) return null
+            );
+            if (!current() || q.requiresConfirmation) return null;
           }
         }
         const authorization = {

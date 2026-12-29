@@ -5,6 +5,7 @@
  * 当无 StudioIuiContext 或 readOnly=true 时优雅降级为纯预览与 Markdown 复制。
  */
 
+import { useDeveloperMode } from "../../lib/developerMode";
 import { userFacingError } from "../../lib/userErrorView";
 import {
   ArrowRight,
@@ -171,7 +172,94 @@ function syntheticTake(
   };
 }
 
+const WORKFLOW_PORT_LABELS: Record<string, string> = {
+  text: "文本",
+  prompt: "提示词",
+  image: "图像",
+  frame: "画面",
+  video: "视频",
+  clip: "片段",
+  audio: "音频",
+  voice: "配音",
+  music: "配乐",
+  script: "脚本",
+  storyboard: "分镜",
+  out: "输出",
+  in: "输入",
+};
+
+function workflowPortLabel(port: string | undefined, developerMode: boolean): string {
+  if (!port) return "";
+  if (developerMode) return port;
+  return WORKFLOW_PORT_LABELS[port.toLowerCase()] ?? "数据";
+}
+
 // ── 1. StudioWorkflowPatchBlock ───────────────────────────────────────────
+
+function WorkflowPatchTopologyPreview({
+  spec,
+  nodeLabelMap,
+  developerMode,
+}: {
+  spec: StudioWorkflowPatchSpec;
+  nodeLabelMap: Map<string, string>;
+  developerMode: boolean;
+}) {
+  return (
+    <div className="p-2.5 rounded-xl border border-border bg-hover flex flex-col gap-2.5" aria-label="拓扑预览">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {spec.nodes.map((node, idx) => {
+          const info = WORKFLOW_NODE_SPECS[node.kind];
+          const nextTarget = spec.nodes[idx + 1];
+          const directChain =
+            !!nextTarget &&
+            spec.edges.some(
+              (e) =>
+                ((e.sourceRef && e.sourceRef === node.refId) ||
+                  (e.sourceNodeId && e.sourceNodeId === node.id)) &&
+                ((e.targetRef && e.targetRef === nextTarget.refId) ||
+                  (e.targetNodeId && e.targetNodeId === nextTarget.id)),
+            );
+          return (
+            <span key={`${node.refId ?? node.id ?? node.label}:${idx}`} className="inline-flex items-center gap-1.5">
+              <span className={SWI_NODE_CLS} style={swiNodeStyle(info.category)} data-cat={info.category} title={info.label}>
+                <span className="text-caption text-muted">{info.shortLabel}</span>
+                <span>{node.label}</span>
+              </span>
+              {directChain && <ArrowRight size={13} className="text-faint shrink-0" aria-hidden />}
+            </span>
+          );
+        })}
+      </div>
+
+      {spec.edges.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border">
+          {spec.edges.map((e, i) => {
+            const fromKey = e.sourceRef ?? e.sourceNodeId ?? "?";
+            const toKey = e.targetRef ?? e.targetNodeId ?? "?";
+            const fromLabel = nodeLabelMap.get(fromKey) ?? fromKey;
+            const toLabel = nodeLabelMap.get(toKey) ?? toKey;
+            const srcPort = workflowPortLabel(e.sourcePort, developerMode);
+            const dstPort = workflowPortLabel(e.targetPort, developerMode);
+            return (
+              <span key={`${fromKey}:${e.sourcePort}:${toKey}:${e.targetPort}:${i}`} className={swiPillClass()}>
+                {developerMode
+                  ? `${fromLabel}.${e.sourcePort} → ${toLabel}.${e.targetPort}`
+                  : `${fromLabel}（${srcPort}） → ${toLabel}（${dstPort}）`}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2 text-caption text-faint tabular-nums">
+        <span>节点 {spec.nodes.length}</span>
+        <span>连线 {spec.edges.length}</span>
+        <span>{spec.replace ? "模式：替换当前画布" : "模式：增量合并"}</span>
+      </div>
+    </div>
+  );
+}
 
 export function StudioWorkflowPatchBlock({
   spec,
@@ -180,6 +268,7 @@ export function StudioWorkflowPatchBlock({
   readOnly,
   nested,
 }: StudioWorkflowBlockProps<StudioWorkflowPatchSpec>) {
+  const [developerMode] = useDeveloperMode();
   const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming, allowAutoCreate: true });
   const studioIui = bridge.actions;
   const canAct = !readOnly && !streaming && !!studioIui && !studioIui.actionsPending;
@@ -228,54 +317,11 @@ export function StudioWorkflowPatchBlock({
         {spec.summary && <p className="text-body text-muted">{spec.summary}</p>}
         {bridge.unavailableNote && <p className="text-meta text-muted">{bridge.unavailableNote}</p>}
 
-        <div className="p-2.5 rounded-xl border border-border bg-hover flex flex-col gap-2.5" aria-label="拓扑预览">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {spec.nodes.map((node, idx) => {
-              const info = WORKFLOW_NODE_SPECS[node.kind];
-              const nextTarget = spec.nodes[idx + 1];
-              const directChain =
-                !!nextTarget &&
-                spec.edges.some(
-                  (e) =>
-                    ((e.sourceRef && e.sourceRef === node.refId) ||
-                      (e.sourceNodeId && e.sourceNodeId === node.id)) &&
-                    ((e.targetRef && e.targetRef === nextTarget.refId) ||
-                      (e.targetNodeId && e.targetNodeId === nextTarget.id)),
-                );
-              return (
-                <span key={`${node.refId ?? node.id ?? node.label}:${idx}`} className="inline-flex items-center gap-1.5">
-                  <span className={SWI_NODE_CLS} style={swiNodeStyle(info.category)} data-cat={info.category} title={info.label}>
-                    <span className="text-caption text-muted">{info.shortLabel}</span>
-                    <span>{node.label}</span>
-                  </span>
-                  {directChain && <ArrowRight size={13} className="text-faint shrink-0" aria-hidden />}
-                </span>
-              );
-            })}
-          </div>
-
-          {spec.edges.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border">
-              {spec.edges.map((e, i) => {
-                const fromKey = e.sourceRef ?? e.sourceNodeId ?? "?";
-                const toKey = e.targetRef ?? e.targetNodeId ?? "?";
-                const fromLabel = nodeLabelMap.get(fromKey) ?? fromKey;
-                const toLabel = nodeLabelMap.get(toKey) ?? toKey;
-                return (
-                  <span key={`${fromKey}:${e.sourcePort}:${toKey}:${e.targetPort}:${i}`} className={swiPillClass()}>
-                    {fromLabel}.{e.sourcePort} → {toLabel}.{e.targetPort}
-                  </span>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2 text-caption text-faint tabular-nums">
-            <span>节点 {spec.nodes.length}</span>
-            <span>连线 {spec.edges.length}</span>
-            <span>{spec.replace ? "模式：替换当前画布" : "模式：增量合并"}</span>
-          </div>
-        </div>
+        <WorkflowPatchTopologyPreview
+          spec={spec}
+          nodeLabelMap={nodeLabelMap}
+          developerMode={developerMode}
+        />
 
         {canAct && studioIui && (
           <StudioProposalControls
@@ -303,6 +349,107 @@ const KIND_TO_MEDIA: Partial<Record<WorkflowNodeKind, MediaKind>> = {
   gen_tts: "voice",
   gen_music: "music",
 };
+
+function InspectorModelField({
+  id,
+  model,
+  modelOptions,
+  locked,
+  onChange,
+}: {
+  id: string;
+  model: string;
+  modelOptions: { value: string; label: string; disabled: boolean }[];
+  locked: boolean;
+  onChange: (next: string) => void;
+}) {
+  return (
+    <div className="oc-iui-field">
+      <label htmlFor={id} className="oc-iui-field-label">
+        模型
+      </label>
+      {modelOptions.length > 0 ? (
+        <Select
+          id={id}
+          aria-label="模型"
+          selectClassName="oc-iui-select"
+          value={model}
+          disabled={locked}
+          options={modelOptions}
+          onValueChange={onChange}
+        />
+      ) : (
+        <div className="oc-iui-input-wrap">
+          <input
+            id={id}
+            type="text"
+            aria-label="模型"
+            className="oc-iui-input"
+            value={model}
+            disabled={locked}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InspectorSaveFooter({
+  error,
+  savedMode,
+  canAct,
+  saving,
+  onSave,
+}: {
+  error: string | null;
+  savedMode: "sync" | "rerun" | null;
+  canAct: boolean;
+  saving: "sync" | "rerun" | null;
+  onSave: (runAfter: boolean) => void;
+}) {
+  return (
+    <>
+      {error && (
+        <div className={SWI_ERROR} role="alert">
+          {error}
+        </div>
+      )}
+
+      {savedMode && (
+        <div className="flex items-center gap-2 text-meta">
+          <span className={swiPillClass("ok")} data-tone="ok">
+            <CheckCircle2 size={12} aria-hidden />
+            {savedMode === "rerun" ? "已保存参数并重跑节点" : "已同步到画布"}
+          </span>
+        </div>
+      )}
+
+      {canAct && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="oc-iui-btn"
+            disabled={saving !== null}
+            onClick={() => onSave(false)}
+          >
+            {saving === "sync" ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Check size={14} aria-hidden />}
+            {saving === "sync" ? "同步中…" : "同步到画布"}
+          </button>
+          <button
+            type="button"
+            className="oc-iui-btn is-primary"
+            disabled={saving !== null}
+            onClick={() => onSave(true)}
+          >
+            {saving === "rerun" ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Play size={14} aria-hidden />}
+            {saving === "rerun" ? "重跑中…" : "保存并重跑"}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
 
 export function StudioNodeInspectorBlock({
   spec,
@@ -463,13 +610,23 @@ export function StudioNodeInspectorBlock({
     fields: spec.fields.map((f) => ({ ...f, value: fieldValues[f.id] ?? f.value })),
   };
 
+  const [developerMode] = useDeveloperMode();
   const kindMeta = nodeKind ? WORKFLOW_NODE_SPECS[nodeKind] : undefined;
 
   return (
     <Frame
       kind="studio_node_inspector"
       title={spec.title ?? nodeLabel ?? "节点参数检查"}
-      subtitle={spec.subtitle ?? (kindMeta ? `${kindMeta.label} · ${spec.nodeId}` : `节点 ${spec.nodeId}`)}
+      subtitle={
+        spec.subtitle ??
+        (developerMode
+          ? kindMeta
+            ? `${kindMeta.label} · ${spec.nodeId}`
+            : `节点 ${spec.nodeId}`
+          : kindMeta
+            ? kindMeta.label
+            : "调整该步骤的生成参数")
+      }
       notes={notes}
       streaming={streaming}
       nested={nested}
@@ -506,42 +663,17 @@ export function StudioNodeInspectorBlock({
 
         <div className="flex flex-col gap-3">
           {showModel && (
-            <div className="oc-iui-field">
-              <label htmlFor={`${baseId}-model`} className="oc-iui-field-label">
-                模型
-              </label>
-              {modelOptions.length > 0 ? (
-                <Select
-                  id={`${baseId}-model`}
-                  aria-label="模型"
-                  selectClassName="oc-iui-select"
-                  value={model}
-                  disabled={locked}
-                  options={modelOptions}
-                  onValueChange={(next) => {
-                    dirtyRef.current = true;
-                    setModel(next);
-                    setSavedMode(null);
-                  }}
-                />
-              ) : (
-                <div className="oc-iui-input-wrap">
-                  <input
-                    id={`${baseId}-model`}
-                    type="text"
-                    aria-label="模型"
-                    className="oc-iui-input"
-                    value={model}
-                    disabled={locked}
-                    onChange={(e) => {
-                      dirtyRef.current = true;
-                      setModel(e.target.value);
-                      setSavedMode(null);
-                    }}
-                  />
-                </div>
-              )}
-            </div>
+            <InspectorModelField
+              id={`${baseId}-model`}
+              model={model}
+              modelOptions={modelOptions}
+              locked={locked}
+              onChange={(next) => {
+                dirtyRef.current = true;
+                setModel(next);
+                setSavedMode(null);
+              }}
+            />
           )}
 
           {showAspect && (
@@ -630,43 +762,13 @@ export function StudioNodeInspectorBlock({
           ))}
         </div>
 
-        {error && (
-          <div className={SWI_ERROR} role="alert">
-            {error}
-          </div>
-        )}
-
-        {savedMode && (
-          <div className="flex items-center gap-2 text-meta">
-            <span className={swiPillClass("ok")} data-tone="ok">
-              <CheckCircle2 size={12} aria-hidden />
-              {savedMode === "rerun" ? "已保存参数并重跑节点" : "已同步到画布"}
-            </span>
-          </div>
-        )}
-
-        {canAct && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className="oc-iui-btn"
-              disabled={saving !== null}
-              onClick={() => void handleSave(false)}
-            >
-              {saving === "sync" ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Check size={14} aria-hidden />}
-              {saving === "sync" ? "同步中…" : "同步到画布"}
-            </button>
-            <button
-              type="button"
-              className="oc-iui-btn is-primary"
-              disabled={saving !== null}
-              onClick={() => void handleSave(true)}
-            >
-              {saving === "rerun" ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Play size={14} aria-hidden />}
-              {saving === "rerun" ? "重跑中…" : "保存并重跑"}
-            </button>
-          </div>
-        )}
+        <InspectorSaveFooter
+          error={error}
+          savedMode={savedMode}
+          canAct={canAct}
+          saving={saving}
+          onSave={(runAfter) => void handleSave(runAfter)}
+        />
       </div>
     </Frame>
   );
@@ -1323,13 +1425,7 @@ export function StudioRunConsoleBlock({
             {bridge.loading ? (
               <span>正在同步项目实时进度…</span>
             ) : spec.nodeIds.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {spec.nodeIds.map((id) => (
-                  <span key={id} className={swiPillClass()}>
-                    {id}
-                  </span>
-                ))}
-              </div>
+              <span>共 {spec.nodeIds.length} 个生成步骤，请在媒体工坊画布中查看实时进度。</span>
             ) : (
               <span>请在媒体工坊画布中查看各节点实时运行状态。</span>
             )}
@@ -1474,6 +1570,85 @@ function assetKindIcon(kind: StudioAssetPickerKind): ReactNode {
   }
 }
 
+function StudioAssetPickerItemCard({
+  item,
+  isBound,
+  bindingId,
+  auth,
+  takes,
+  developerMode,
+  canAct,
+  doneLabel,
+  actionLabel,
+  onBind,
+}: {
+  item: StudioAssetPickerSpec["items"][number];
+  isBound: boolean;
+  bindingId: string | null;
+  auth: ReturnType<typeof useEffectiveStudioIui>["auth"];
+  takes: NonNullable<ReturnType<typeof useEffectiveStudioIui>["view"]>["takes"] | undefined;
+  developerMode: boolean;
+  canAct: boolean;
+  doneLabel: string;
+  actionLabel: string;
+  onBind: () => void;
+}) {
+  const isImgThumb = !!auth && !!item.blobSha && (item.kind === "image" || item.kind === "character");
+  return (
+    <div className={cn(SWI_CARD, isBound && SWI_CARD_ADOPTED)}>
+      <div className="flex items-center gap-2.5 min-w-0">
+        <div className="[&_.st-media]:size-full w-10 h-10 rounded-lg bg-hover flex items-center justify-center shrink-0 overflow-hidden text-muted">
+          {isImgThumb && auth && item.blobSha ? (
+            <MediaThumb
+              auth={auth}
+              take={syntheticTake(takes, {
+                takeId: item.id,
+                ownerId: item.id,
+                version: 1,
+                blobSha: item.blobSha,
+                mediaKind: "image",
+              })}
+            />
+          ) : (
+            assetKindIcon(item.kind)
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-section font-semibold text-fg truncate">{item.name}</span>
+            <span className={swiPillClass()}>{PICKER_KIND_LABELS[item.kind]}</span>
+            {item.durationSec !== undefined && (
+              <span className={swiPillClass(undefined, "tabular-nums")}>{fmtClock(item.durationSec)}</span>
+            )}
+          </div>
+          {(item.subtitle || (developerMode && item.providerId)) && (
+            <div className="text-meta text-muted truncate">
+              {[item.subtitle, developerMode ? item.providerId : undefined].filter(Boolean).join(" · ")}
+            </div>
+          )}
+        </div>
+
+        {canAct && (
+          <button
+            type="button"
+            className={cn("oc-iui-btn shrink-0", !isBound && "is-primary")}
+            disabled={bindingId !== null}
+            onClick={onBind}
+          >
+            {bindingId === item.id ? (
+              <Loader2 size={13} className="animate-spin" aria-hidden />
+            ) : isBound ? (
+              <Check size={13} aria-hidden />
+            ) : null}
+            {bindingId === item.id ? "处理中…" : isBound ? doneLabel : actionLabel}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function StudioAssetPickerBlock({
   spec,
   notes,
@@ -1521,8 +1696,10 @@ export function StudioAssetPickerBlock({
     }
   };
 
+  const [developerMode] = useDeveloperMode();
   const actionLabel = spec.targetNodeId ? "绑定到目标节点" : "添加到画布";
   const doneLabel = spec.targetNodeId ? "已绑定" : "已添加";
+  const targetPortLabel = workflowPortLabel(spec.targetPort, developerMode);
 
   return (
     <Frame
@@ -1531,9 +1708,11 @@ export function StudioAssetPickerBlock({
       subtitle={
         spec.subtitle ??
         (targetNode
-          ? `目标节点：${targetNode.label}${spec.targetPort ? ` · ${spec.targetPort}` : ""}`
+          ? `目标节点：${targetNode.label}${targetPortLabel ? ` · ${targetPortLabel}` : ""}`
           : spec.targetNodeId
-            ? `目标节点：${spec.targetNodeId}`
+            ? developerMode
+              ? `目标节点：${spec.targetNodeId}`
+              : "绑定到选定节点"
             : `共 ${spec.items.length} 项可选`)
       }
       notes={notes}
@@ -1549,67 +1728,21 @@ export function StudioAssetPickerBlock({
       <div className={SWI_BODY}>
         {bridge.unavailableNote && <p className="text-meta text-muted">{bridge.unavailableNote}</p>}
         <div className="flex flex-col gap-2">
-          {spec.items.map((item) => {
-            const isBound = boundIds.has(item.id);
-            const isImgThumb =
-              !!bridge.auth && !!item.blobSha && (item.kind === "image" || item.kind === "character");
-            return (
-              <div
-                key={item.id}
-                className={cn(SWI_CARD, isBound && SWI_CARD_ADOPTED)}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="[&_.st-media]:size-full w-10 h-10 rounded-lg bg-hover flex items-center justify-center shrink-0 overflow-hidden text-muted">
-                    {isImgThumb && bridge.auth && item.blobSha ? (
-                      <MediaThumb
-                        auth={bridge.auth}
-                        take={syntheticTake(bridge.view?.takes, {
-                          takeId: item.id,
-                          ownerId: item.id,
-                          version: 1,
-                          blobSha: item.blobSha,
-                          mediaKind: "image",
-                        })}
-                      />
-                    ) : (
-                      assetKindIcon(item.kind)
-                    )}
-                  </div>
-
-                  <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-section font-semibold text-fg truncate">{item.name}</span>
-                      <span className={swiPillClass()}>{PICKER_KIND_LABELS[item.kind]}</span>
-                      {item.durationSec !== undefined && (
-                        <span className={swiPillClass(undefined, "tabular-nums")}>{fmtClock(item.durationSec)}</span>
-                      )}
-                    </div>
-                    {(item.subtitle || item.providerId) && (
-                      <div className="text-meta text-muted truncate">
-                        {[item.subtitle, item.providerId].filter(Boolean).join(" · ")}
-                      </div>
-                    )}
-                  </div>
-
-                  {canAct && (
-                    <button
-                      type="button"
-                      className={cn("oc-iui-btn shrink-0", !isBound && "is-primary")}
-                      disabled={bindingId !== null}
-                      onClick={() => void handleBind(item)}
-                    >
-                      {bindingId === item.id ? (
-                        <Loader2 size={13} className="animate-spin" aria-hidden />
-                      ) : isBound ? (
-                        <Check size={13} aria-hidden />
-                      ) : null}
-                      {bindingId === item.id ? "处理中…" : isBound ? doneLabel : actionLabel}
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          {spec.items.map((item) => (
+            <StudioAssetPickerItemCard
+              key={item.id}
+              item={item}
+              isBound={boundIds.has(item.id)}
+              bindingId={bindingId}
+              auth={bridge.auth}
+              takes={bridge.view?.takes}
+              developerMode={developerMode}
+              canAct={canAct}
+              doneLabel={doneLabel}
+              actionLabel={actionLabel}
+              onBind={() => void handleBind(item)}
+            />
+          ))}
         </div>
 
         {error && (

@@ -11,8 +11,11 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { expertLocalApi } from "../../lib/expertLocalApi";
 import { formatInstallCount } from "../../lib/marketplace";
+import { getPluginStoreMeta } from "../../lib/pluginStoreCatalog";
+import { skillDisplayTitle } from "../../lib/skillDisplay";
 import type {
   AuthSession,
   MarketplaceCapabilityReadiness,
@@ -146,6 +149,57 @@ function PersonaSummaryBlock({ persona }: { persona: string }) {
   );
 }
 
+function ExpertPrivateConfigSection({
+  expert,
+  loading,
+  privatePersona,
+}: {
+  expert: ExpertStoreItem;
+  loading: boolean;
+  privatePersona: string | null;
+}) {
+  return (
+    <section
+      aria-label="私用专家配置"
+      data-testid="expert-private-config-section"
+      className="flex flex-col gap-3"
+    >
+      <div className="flex items-center gap-2 text-section font-semibold text-fg">
+        <Lock size={15} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
+        <h3>私用配置</h3>
+      </div>
+      <div className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-surface p-3.5 sm:grid-cols-2">
+        <div className="flex flex-col gap-1">
+          <span className="flex items-center gap-1.5 text-caption font-medium text-faint">
+            <Cpu size={13} aria-hidden="true" />
+            绑定模型
+          </span>
+          <div>
+            <Badge tone="neutral" data-testid="expert-manifest-model">
+              {formatModelDisplay(expert.model)}
+            </Badge>
+          </div>
+        </div>
+        <div className="flex flex-col gap-1">
+          <span className="flex items-center gap-1.5 text-caption font-medium text-faint">
+            <ShieldCheck size={13} aria-hidden="true" />
+            可见范围与权限
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            <Badge tone="info">个人私用 · 仅自己可见</Badge>
+            <Badge tone="neutral">核心工具</Badge>
+          </div>
+        </div>
+      </div>
+      {loading ? (
+        <Skeleton className="h-16 w-full rounded-xl" />
+      ) : privatePersona ? (
+        <PersonaSummaryBlock persona={privatePersona} />
+      ) : null}
+    </section>
+  );
+}
+
 export function ExpertManifestSection({
   auth,
   expert,
@@ -153,6 +207,7 @@ export function ExpertManifestSection({
   auth?: AuthSession | null;
   expert: ExpertStoreItem;
 }) {
+  const [developerMode] = useDeveloperMode();
   const [detail, setDetail] = useState<MarketplaceDetail | null>(null);
   const [privatePersona, setPrivatePersona] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -216,44 +271,11 @@ export function ExpertManifestSection({
 
   if (isPrivate) {
     return (
-      <section
-        aria-label="私用专家配置"
-        data-testid="expert-private-config-section"
-        className="flex flex-col gap-3"
-      >
-        <div className="flex items-center gap-2 text-section font-semibold text-fg">
-          <Lock size={15} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
-          <h3>私用配置</h3>
-        </div>
-        <div className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-surface p-3.5 sm:grid-cols-2">
-          <div className="flex flex-col gap-1">
-            <span className="flex items-center gap-1.5 text-caption font-medium text-faint">
-              <Cpu size={13} aria-hidden="true" />
-              绑定模型
-            </span>
-            <div>
-              <Badge tone="neutral" data-testid="expert-manifest-model">
-                {formatModelDisplay(expert.model)}
-              </Badge>
-            </div>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="flex items-center gap-1.5 text-caption font-medium text-faint">
-              <ShieldCheck size={13} aria-hidden="true" />
-              可见范围与权限
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              <Badge tone="info">个人私用 · 仅自己可见</Badge>
-              <Badge tone="neutral">核心工具</Badge>
-            </div>
-          </div>
-        </div>
-        {loading ? (
-          <Skeleton className="h-16 w-full rounded-xl" />
-        ) : privatePersona ? (
-          <PersonaSummaryBlock persona={privatePersona} />
-        ) : null}
-      </section>
+      <ExpertPrivateConfigSection
+        expert={expert}
+        loading={loading}
+        privatePersona={privatePersona}
+      />
     );
   }
 
@@ -360,12 +382,19 @@ export function ExpertManifestSection({
                 cap.slug,
               );
               const kindText = cap.kind === "plugin" ? "插件" : "技能";
+              const friendlyName =
+                cap.kind === "plugin"
+                  ? getPluginStoreMeta(cap.slug).displayName
+                  : skillDisplayTitle({ name: cap.slug }).title || cap.slug;
+              const capLabel = developerMode
+                ? `${kindText}: ${cap.slug}`
+                : `${kindText} · ${friendlyName}`;
               return (
                 <Badge
                   key={`${cap.kind}:${cap.slug}`}
                   tone={status?.tone ?? "neutral"}
                 >
-                  {kindText}: {cap.slug}
+                  {capLabel}
                   {cap.optional ? "（可选）" : ""}
                   {status ? ` · ${status.text}` : ""}
                 </Badge>

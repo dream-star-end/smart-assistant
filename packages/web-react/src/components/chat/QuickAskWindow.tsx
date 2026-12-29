@@ -41,6 +41,7 @@ import {
 } from "../../lib/quickAskSession";
 import { retryQuickAskModelSwitchConfirmation } from "../../hooks/retryModelSwitchConfirmationAction";
 import type { AuthSession, PublicModel, Session, User } from "../../lib/types";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { cn } from "../../lib/utils";
 import { altKeyLabel, modKeyLabel } from "../ChatHeader";
 import { MessageList } from "../MessageRenderer";
@@ -304,6 +305,7 @@ export function QuickAskWindow({
       typeof window.matchMedia === "function" &&
       window.matchMedia("(pointer: coarse)").matches,
   );
+  const [devMode] = useDeveloperMode();
   const [confirmClear, confirmClearEl] = useConfirm();
 
   const demoAbortRef = useRef<Record<string, boolean>>({});
@@ -1152,7 +1154,7 @@ export function QuickAskWindow({
               </span>
               <p className="text-section font-semibold tracking-tight text-fg">并行快问，不打断主线任务</p>
               <p className="max-w-xs text-meta leading-relaxed text-muted">
-                按当前主会话隔离车道，默认沿用主模型（可随时在上方切换）；也可在主输入框直接发送{" "}
+                {devMode ? "按当前主会话隔离车道" : "按当前对话独立保存"}，默认沿用主模型（可随时在上方切换）；也可在主输入框直接发送{" "}
                 <kbd className="oc-kbd mx-0.5">/btw</kbd> 提问
               </p>
               {!coarsePointer && (
@@ -1191,57 +1193,15 @@ export function QuickAskWindow({
 
       {/* Footer composer */}
       <footer className="shrink-0 border-t border-border/80 bg-bg/70 px-3 pt-2 pb-2">
-        <div className="mb-1.5">
-          <div className="flex items-center justify-between gap-2 text-caption">
-            {hasMainlineContext ? (
-              <div className="inline-flex min-w-0 max-w-full items-center rounded-full border border-border/80 bg-surface/80 p-0.5 shadow-xs">
-                <span
-                  data-testid="quick-ask-context-hint"
-                  title={contextPrefix}
-                  className="flex min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-left text-fg"
-                >
-                  <span aria-hidden className="shrink-0 text-accent">
-                    <Link2 size={11} />
-                  </span>
-                  <span className="truncate font-medium">{contextLabel}</span>
-                </span>
-                {contextPreview && (
-                  <button
-                    type="button"
-                    data-testid="quick-ask-context-expand"
-                    aria-expanded={contextExpanded}
-                    aria-label={contextExpanded ? "收起主线摘要预览" : "展开主线摘要预览"}
-                    title={contextExpanded ? "收起主线摘要" : "查看关联的主线摘要"}
-                    onClick={() => setContextExpanded((v) => !v)}
-                    className="oc-spring-press inline-flex size-5 shrink-0 items-center justify-center rounded-full text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
-                  >
-                    <ChevronDown
-                      size={11}
-                      className={cn("transition-transform duration-150", contextExpanded && "rotate-180")}
-                    />
-                  </button>
-                )}
-              </div>
-            ) : (
-              <span
-                data-testid="quick-ask-context-hint"
-                className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border/70 bg-surface/70 px-2.5 py-0.5 text-muted"
-              >
-                <Link2 size={11} aria-hidden className="shrink-0 text-accent" />
-                <span className="truncate font-medium">{contextLabel}</span>
-              </span>
-            )}
-            <span className="shrink-0 text-micro font-medium text-faint">不进主历史</span>
-          </div>
-          {contextExpanded && hasMainlineContext && contextPreview && (
-            <p
-              data-testid="quick-ask-context-preview"
-              className="oc-surface-recessed animate-in mt-1.5 rounded-lg px-2.5 py-1.5 text-caption leading-relaxed text-muted"
-            >
-              {contextPreview}
-            </p>
-          )}
-        </div>
+        <QuickAskContextRow
+          hasMainlineContext={hasMainlineContext}
+          devMode={devMode}
+          contextPrefix={contextPrefix}
+          contextPreview={contextPreview}
+          contextLabel={contextLabel}
+          contextExpanded={contextExpanded}
+          onToggleExpanded={() => setContextExpanded((v) => !v)}
+        />
 
         <div className="oc-composer-dock flex items-end gap-2 rounded-xl px-2.5 py-1.5">
           <textarea
@@ -1313,5 +1273,77 @@ export function QuickAskWindow({
     </section>
     {confirmClearEl}
     </>
+  );
+}
+
+function QuickAskContextRow({
+  hasMainlineContext,
+  devMode,
+  contextPrefix,
+  contextPreview,
+  contextLabel,
+  contextExpanded,
+  onToggleExpanded,
+}: {
+  hasMainlineContext: boolean;
+  devMode: boolean;
+  contextPrefix: string;
+  contextPreview: string;
+  contextLabel: string;
+  contextExpanded: boolean;
+  onToggleExpanded: () => void;
+}) {
+  return (
+    <div className="mb-1.5">
+      <div className="flex items-center justify-between gap-2 text-caption">
+        {hasMainlineContext ? (
+          <div className="inline-flex min-w-0 max-w-full items-center rounded-full border border-border/80 bg-surface/80 p-0.5 shadow-xs">
+            <span
+              data-testid="quick-ask-context-hint"
+              title={devMode ? contextPrefix : contextPreview || contextLabel}
+              className="flex min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-left text-fg"
+            >
+              <span aria-hidden className="shrink-0 text-accent">
+                <Link2 size={11} />
+              </span>
+              <span className="truncate font-medium">{contextLabel}</span>
+            </span>
+            {contextPreview && (
+              <button
+                type="button"
+                data-testid="quick-ask-context-expand"
+                aria-expanded={contextExpanded}
+                aria-label={contextExpanded ? "收起主线摘要预览" : "展开主线摘要预览"}
+                title={contextExpanded ? "收起主线摘要" : "查看关联的主线摘要"}
+                onClick={onToggleExpanded}
+                className="oc-spring-press inline-flex size-5 shrink-0 items-center justify-center rounded-full text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
+              >
+                <ChevronDown
+                  size={11}
+                  className={cn("transition-transform duration-150", contextExpanded && "rotate-180")}
+                />
+              </button>
+            )}
+          </div>
+        ) : (
+          <span
+            data-testid="quick-ask-context-hint"
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border/70 bg-surface/70 px-2.5 py-0.5 text-muted"
+          >
+            <Link2 size={11} aria-hidden className="shrink-0 text-accent" />
+            <span className="truncate font-medium">{contextLabel}</span>
+          </span>
+        )}
+        <span className="shrink-0 text-micro font-medium text-faint">不进主历史</span>
+      </div>
+      {contextExpanded && hasMainlineContext && contextPreview && (
+        <p
+          data-testid="quick-ask-context-preview"
+          className="oc-surface-recessed animate-in mt-1.5 rounded-lg px-2.5 py-1.5 text-caption leading-relaxed text-muted"
+        >
+          {contextPreview}
+        </p>
+      )}
+    </div>
   );
 }

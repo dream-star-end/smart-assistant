@@ -73,7 +73,7 @@ interface FlowItem {
 const MODE_LABEL: Record<FlowMode, string> = {
   t2i: '文生图',
   i2i: '图生图',
-  layers: 'RGBA 图层',
+  layers: '透明分层',
   svg: '分层 SVG',
   t2v: '文生视频',
   i2v: '图生视频',
@@ -551,7 +551,7 @@ function FlowItemCard({
               </button>
               <button type="button" className="st-btn st-btn-sm" onClick={onDecomposeLayers}>
                 <Layers size={14} />
-                拆解 RGBA 图层
+                拆解透明图层
               </button>
               <button type="button" className="st-btn st-btn-sm" onClick={onExportSvg}>
                 <FileCode2 size={14} />

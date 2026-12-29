@@ -87,6 +87,13 @@ afterEach(() => {
 describe("AlertsPage 通道区", () => {
   test("渲染通道卡:类型/就绪徽标/订阅数/aibot 待绑定提示", async () => {
     renderPage(<AlertsPage />);
+    // 默认落地事件流 Tab，行动队列常驻顶部含排障手册 / 资源 / incident 深链
+    expect(await screen.findByText("当前行动队列")).toBeTruthy();
+    expect(screen.getByText("排障手册").closest("a")?.getAttribute("href")).toBe("https://ops.example/runbooks/pool");
+    expect(screen.getByText("事故 #9").closest("a")?.getAttribute("href")).toBe("#tab=selfheal&incident_id=9");
+    expect(screen.getByText("查看服务池").closest("a")?.getAttribute("href")).toBe("#tab=pools");
+
+    fireEvent.click(screen.getByRole("tab", { name: "通道" }));
     expect(await screen.findByText("ops-tg")).toBeTruthy();
     expect(screen.getByText("ops-aibot")).toBeTruthy();
     expect(screen.getByText("Telegram")).toBeTruthy();
@@ -97,14 +104,11 @@ describe("AlertsPage 通道区", () => {
     expect(screen.getByText(/给该机器人发一条消息/)).toBeTruthy();
     expect(screen.getByText("订阅全部")).toBeTruthy();
     expect(screen.getByText("订阅 1 种")).toBeTruthy();
-    // 顶部行动队列跨 tab 常驻，含持续时间与 runbook / incident 深链。
-    expect(screen.getByText("当前行动队列")).toBeTruthy();
-    expect(screen.getByText("runbook").closest("a")?.getAttribute("href")).toBe("https://ops.example/runbooks/pool");
-    expect(screen.getByText("事故 #9").closest("a")?.getAttribute("href")).toBe("#tab=selfheal&incident_id=9");
   });
 
   test("测试送达打 POST /alerts/channels/:id/test", async () => {
     renderPage(<AlertsPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "通道" }));
     await screen.findByText("ops-tg");
     fireEvent.click(screen.getAllByText("测试送达")[0]);
     await waitFor(() =>
@@ -114,6 +118,7 @@ describe("AlertsPage 通道区", () => {
 
   test("删除通道走确认弹窗后打 DELETE", async () => {
     renderPage(<AlertsPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "通道" }));
     await screen.findByText("ops-tg");
     fireEvent.click(screen.getAllByText("删除")[0]);
     const dialog = await screen.findByRole("dialog");
@@ -140,10 +145,8 @@ describe("AlertsPage 通道区", () => {
 });
 
 describe("AlertsPage 分区切换", () => {
-  test("切到事件流拉取 outbox", async () => {
+  test("默认落地事件流拉取 outbox", async () => {
     renderPage(<AlertsPage />);
-    await screen.findByText("ops-tg");
-    fireEvent.click(screen.getByRole("tab", { name: "事件流" }));
     await waitFor(() =>
       expect(adminGet.mock.calls.some((c) => c[0] === "/alerts/outbox")).toBe(true),
     );
@@ -151,7 +154,6 @@ describe("AlertsPage 分区切换", () => {
 
   test("规则与覆盖:孤儿事件横幅 + 展示 ops 运维组 + 中文化状态与 JSON 抽屉", async () => {
     renderPage(<AlertsPage />);
-    await screen.findByText("ops-tg");
     fireEvent.click(screen.getByRole("tab", { name: "规则与覆盖" }));
     // 覆盖矩阵:1 个事件无人订阅 → 红色横幅
     expect(await screen.findByText(/没有主动通道订阅/)).toBeTruthy();
@@ -217,10 +219,11 @@ describe("AlertsPage 分区切换", () => {
       return routeGet(path);
     });
     renderPage(<AlertsPage />);
-    await screen.findByText("ops-tg");
-    fireEvent.click(screen.getByRole("tab", { name: "事件流" }));
     expect(await screen.findByText("失败")).toBeTruthy();
     expect(screen.getByText("已发送")).toBeTruthy();
+    // 严重度中文化 + 通道名解析
+    expect(screen.getByText("严重")).toBeTruthy();
+    expect(screen.getAllByText("ops-tg").length).toBeGreaterThanOrEqual(1);
 
     // 点击截断报错打开完整报错抽屉
     fireEvent.click(screen.getByRole("button", { name: /HTTP 502 Bad Gateway/ }));
@@ -238,15 +241,15 @@ describe("AlertsPage 分区切换", () => {
   test("行动队列静默按钮在当前页弹出预填 rule_id 的静默弹窗，不强切 Tab", async () => {
     renderPage(<AlertsPage />);
     await screen.findByText("account_pool.all_down");
-    expect(screen.getByText("ops-tg")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "事件流" }).getAttribute("aria-selected")).toBe("true");
     const freshRow = screen.getByText("account_pool.all_down").closest("li");
     if (!freshRow) throw new Error("fresh action row not found");
     fireEvent.click(within(freshRow).getByRole("button", { name: "静默" }));
     const dialog = await screen.findByRole("dialog", { name: "新建静默" });
     expect((within(dialog).getByDisplayValue("account_pool.all_down") as HTMLInputElement).value).toBe("account_pool.all_down");
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-    // 仍在当前「通道」Tab，未丢失上下文
-    expect(screen.getByText("ops-tg")).toBeTruthy();
+    // 仍在当前「事件流」Tab，未丢失上下文
+    expect(screen.getByRole("tab", { name: "事件流" }).getAttribute("aria-selected")).toBe("true");
 
     const staleRow = screen.getByText("legacy.retired").closest("li");
     if (!staleRow) throw new Error("stale action row not found");

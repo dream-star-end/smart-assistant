@@ -89,6 +89,23 @@ const SITE_PAY_STATUS_META: Record<SitePaymentStatus, { label: string; tone: Bad
   revoked: { label: "已停用", tone: "danger", desc: "当前站点收款已停用，如有疑问请联系客服处理。" },
 };
 
+function formatExpectedSettleDate(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
+function payoutEtaHint(status: string): string | null {
+  if (status === "ai_reviewing" || status === "pending_admin") {
+    return "预计 1 个工作日内完成审核，审核通过后 1–3 个工作日到账";
+  }
+  if (status === "paying" || status === "reconciling") {
+    return "审核已通过，打款处理中，预计 1–3 个工作日到账";
+  }
+  return null;
+}
+
 function resolveCombinedOrderStatus(order: SitePayOrderDto): { label: string; tone: BadgeTone } {
   if (order.status === "paid") {
     if (order.earningStatus === "matured") return { label: "已支付 · 已入账", tone: "success" };
@@ -610,6 +627,13 @@ export function SitePayTab({ auth, site, baseDomain, readOnly = false, onAskAgen
                                   </td>
                                   <td className="whitespace-nowrap px-3 py-3">
                                     <Badge tone={st.tone} size="sm">{st.label}</Badge>
+                                    {order.status === "paid" && order.earningStatus === "frozen" && (
+                                      <div className="mt-1 text-micro text-faint">
+                                        {formatExpectedSettleDate(order.matureAt)
+                                          ? `预计 ${formatExpectedSettleDate(order.matureAt)} 可用`
+                                          : "结算期满后自动转为可用余额"}
+                                      </div>
+                                    )}
                                   </td>
                                   <td className="whitespace-nowrap px-3 py-3 text-caption text-muted">
                                     <TimeAgo value={order.paidAt ?? order.createdAt} format="relative" />
@@ -635,56 +659,10 @@ export function SitePayTab({ auth, site, baseDomain, readOnly = false, onAskAgen
                     <EmptyState
                       icon={Banknote}
                       title="暂无提现记录"
-                      hint={`可用余额满 ¥100 后即可申请提现，${WITHDRAWAL_FEE_PERCENT}% 综合手续费（含通道与税费）。`}
+                      hint={`可用余额满 ¥100 后即可申请提现，${WITHDRAWAL_FEE_PERCENT}% 综合手续费（含通道与税费），审核通过后预计 1–3 个工作日打款。`}
                     />
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full border-collapse text-body">
-                        <thead className="bg-sidebar/70 text-left">
-                          <tr className="border-b border-border/75 text-caption font-semibold text-faint">
-                            <th className="whitespace-nowrap px-4 py-2.5">提现单号 / 收款账户</th>
-                            <th className="whitespace-nowrap px-3 py-2.5 text-right">提现与到账</th>
-                            <th className="whitespace-nowrap px-3 py-2.5">状态</th>
-                            <th className="whitespace-nowrap px-3 py-2.5">说明</th>
-                            <th className="whitespace-nowrap px-4 py-2.5 text-right">申请时间</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border/60">
-                          {payouts.map((payout: CreatorPayoutRequestDto) => {
-                            const st = PAYOUT_STATUS_META[payout.status] ?? { label: payout.status, tone: "neutral" as BadgeTone };
-                            return (
-                              <tr key={payout.id} className="transition-colors hover:bg-hover/40">
-                                <td className="px-4 py-3">
-                                  <div className="font-mono text-meta font-medium text-fg">{payout.requestNo}</div>
-                                  <div className="mt-0.5 text-caption text-muted">
-                                    {PAYEE_TYPE_LABELS[payout.payeeType]} · {payout.payeeName}（{payout.payeeAccount}）
-                                  </div>
-                                </td>
-                                <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
-                                  <div className="font-semibold text-fg">到账 {formatCentsYuan(payout.netCents)}</div>
-                                  <div className="mt-0.5 text-caption text-faint">
-                                    申请 {formatCentsYuan(payout.grossCents)} · 手续费 {formatCentsYuan(payout.feeCents)}
-                                  </div>
-                                </td>
-                                <td className="whitespace-nowrap px-3 py-3">
-                                  <Badge tone={st.tone} size="sm">{st.label}</Badge>
-                                </td>
-                                <td className="max-w-xs px-3 py-3 text-caption">
-                                  {payout.payoutReference && (
-                                    <div className="font-mono font-medium text-success">流水号：{payout.payoutReference}</div>
-                                  )}
-                                  {payout.adminNote && <div className="mt-0.5 text-muted">{payout.adminNote}</div>}
-                                  {!payout.payoutReference && !payout.adminNote && <span className="text-faint">—</span>}
-                                </td>
-                                <td className="whitespace-nowrap px-4 py-3 text-right text-caption text-muted">
-                                  <TimeAgo value={payout.createdAt} format="relative" />
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
+                    <SitePayPayoutsTable payouts={payouts} />
                   )}
                 </div>
               </Card>
@@ -723,6 +701,64 @@ export function SitePayTab({ auth, site, baseDomain, readOnly = false, onAskAgen
           if (orderStatusFilter !== "all") await loadFilteredOrders(orderStatusFilter);
         }}
       />
+    </div>
+  );
+}
+
+function SitePayPayoutsTable({ payouts }: { payouts: CreatorPayoutRequestDto[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-body">
+        <thead className="bg-sidebar/70 text-left">
+          <tr className="border-b border-border/75 text-caption font-semibold text-faint">
+            <th className="whitespace-nowrap px-4 py-2.5">提现单号 / 收款账户</th>
+            <th className="whitespace-nowrap px-3 py-2.5 text-right">提现与到账</th>
+            <th className="whitespace-nowrap px-3 py-2.5">状态</th>
+            <th className="whitespace-nowrap px-3 py-2.5">说明</th>
+            <th className="whitespace-nowrap px-4 py-2.5 text-right">申请时间</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border/60">
+          {payouts.map((payout: CreatorPayoutRequestDto) => {
+            const st = PAYOUT_STATUS_META[payout.status] ?? { label: payout.status, tone: "neutral" as BadgeTone };
+            return (
+              <tr key={payout.id} className="transition-colors hover:bg-hover/40">
+                <td className="px-4 py-3">
+                  <div className="font-mono text-meta font-medium text-fg">{payout.requestNo}</div>
+                  <div className="mt-0.5 text-caption text-muted">
+                    {PAYEE_TYPE_LABELS[payout.payeeType]} · {payout.payeeName}（{payout.payeeAccount}）
+                  </div>
+                </td>
+                <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
+                  <div className="font-semibold text-fg">到账 {formatCentsYuan(payout.netCents)}</div>
+                  <div className="mt-0.5 text-caption text-faint">
+                    申请 {formatCentsYuan(payout.grossCents)} · 手续费 {formatCentsYuan(payout.feeCents)}
+                  </div>
+                </td>
+                <td className="whitespace-nowrap px-3 py-3">
+                  <Badge tone={st.tone} size="sm">{st.label}</Badge>
+                </td>
+                <td className="max-w-xs px-3 py-3 text-caption">
+                  {payout.payoutReference && (
+                    <div className="font-mono font-medium text-success">流水号：{payout.payoutReference}</div>
+                  )}
+                  {payout.adminNote && <div className="mt-0.5 text-muted">{payout.adminNote}</div>}
+                  {!payout.payoutReference && !payout.adminNote && (
+                    payoutEtaHint(payout.status) ? (
+                      <div className="text-muted">{payoutEtaHint(payout.status)}</div>
+                    ) : (
+                      <span className="text-faint">—</span>
+                    )
+                  )}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-right text-caption text-muted">
+                  <TimeAgo value={payout.createdAt} format="relative" />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }

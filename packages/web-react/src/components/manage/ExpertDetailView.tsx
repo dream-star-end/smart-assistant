@@ -51,6 +51,31 @@ import { ExpertAvatar } from "../ui/ExpertAvatar";
 import { AgentProjectPreview } from "./AgentProjectPreview";
 import { ExpertManifestSection } from "./ExpertManifestSection";
 
+const TEAM_ROLE_LABELS: Record<string, string> = {
+  coordinator: "统筹协调",
+  planner: "方案规划",
+  researcher: "资料调研",
+  analyst: "数据分析",
+  writer: "内容撰写",
+  editor: "润色校对",
+  reviewer: "评审把关",
+  verifier: "核验把关",
+  critic: "风险挑刺",
+  architect: "架构设计",
+  coder: "工程实现",
+  developer: "研发实现",
+  tester: "质量测试",
+  designer: "交互设计",
+  "fact-checker": "事实核查",
+  strategist: "策略参谋",
+  synthesizer: "总结汇总",
+};
+
+function formatTeamRoleLabel(role: string): string {
+  const key = role.trim().toLowerCase();
+  return TEAM_ROLE_LABELS[key] ?? role;
+}
+
 export interface ExpertStoreItem {
   slug: string;
   name: string;
@@ -325,9 +350,9 @@ export function ExpertDetailView({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        onBack();
-      }
+      if (e.key !== "Escape" || busy || e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      onBack();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -660,7 +685,9 @@ export function ExpertDetailView({
                 {isTeam && team?.readOnly && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-info-soft px-2.5 py-0.5 text-caption font-medium text-info">
                     <ShieldCheck size={12} strokeWidth={2} aria-hidden="true" />
-                    <span>全员硬件只读</span>
+                    <span>
+                      {developerMode ? "全员硬件只读" : "只读安全模式（仅分析不修改文件）"}
+                    </span>
                   </span>
                 )}
                 {isPrivate && (
@@ -916,17 +943,21 @@ export function ExpertDetailView({
                             >
                               {team.roles.map((role) => {
                                 const isReadOnlyRole = Boolean(team.readOnlyRoles?.includes(role));
+                                const roleLabel = developerMode
+                                  ? `@${role}`
+                                  : formatTeamRoleLabel(role);
                                 return (
                                   <span
                                     key={role}
                                     className={cn(
-                                      "inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-caption",
+                                      "inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-caption",
+                                      developerMode && "font-mono",
                                       isReadOnlyRole
                                         ? "border-info/25 bg-info-soft/70 text-info"
                                         : "border-border bg-bg text-muted",
                                     )}
                                   >
-                                    <span>@{role}</span>
+                                    <span>{roleLabel}</span>
                                     {isReadOnlyRole && (
                                       <ShieldCheck size={11} strokeWidth={2} aria-hidden="true" />
                                     )}
@@ -1004,37 +1035,64 @@ export function ExpertDetailView({
         </div>
 
         {/* Sticky bottom CTA bar */}
-        <div className="expert-detail-sticky-bar">
-          <div className="mx-auto w-full max-w-2xl">
-            <Button
-              variant="primary"
-              size="lg"
-              loading={summoning}
-              disabled={busy || requiresAuthBeforeSummon}
-              data-testid="expert-summon-button"
-              onClick={() => onSummon()}
-              className="h-12 w-full rounded-xl text-section font-semibold shadow-soft"
-            >
-              {isTeam ? (
-                <Users size={17} strokeWidth={1.9} aria-hidden="true" />
-              ) : (
-                <Sparkles size={17} strokeWidth={1.9} aria-hidden="true" />
-              )}
-              <span>
-                {requiresAuthBeforeSummon
-                  ? "完成必需插件授权后即可启用"
-                  : summoning
-                    ? needsAutoInstall
-                      ? "正在安装并召唤…"
-                      : "正在召唤…"
-                    : isTeam
-                      ? "召唤专家团"
-                      : "召唤专家"}
-              </span>
-            </Button>
-          </div>
-        </div>
+        <ExpertStickySummonBar
+          isTeam={isTeam}
+          summoning={summoning}
+          busy={busy}
+          requiresAuthBeforeSummon={requiresAuthBeforeSummon}
+          needsAutoInstall={needsAutoInstall}
+          onSummon={() => onSummon()}
+        />
       </div>
     </WorkspacePageShell>
+  );
+}
+
+function ExpertStickySummonBar({
+  isTeam,
+  summoning,
+  busy,
+  requiresAuthBeforeSummon,
+  needsAutoInstall,
+  onSummon,
+}: {
+  isTeam: boolean;
+  summoning: boolean;
+  busy: boolean;
+  requiresAuthBeforeSummon: boolean;
+  needsAutoInstall: boolean;
+  onSummon: () => void;
+}) {
+  return (
+    <div className="expert-detail-sticky-bar">
+      <div className="mx-auto w-full max-w-2xl">
+        <Button
+          variant="primary"
+          size="lg"
+          loading={summoning}
+          disabled={busy || requiresAuthBeforeSummon}
+          data-testid="expert-summon-button"
+          onClick={onSummon}
+          className="h-12 w-full rounded-xl text-section font-semibold shadow-soft"
+        >
+          {isTeam ? (
+            <Users size={17} strokeWidth={1.9} aria-hidden="true" />
+          ) : (
+            <Sparkles size={17} strokeWidth={1.9} aria-hidden="true" />
+          )}
+          <span>
+            {requiresAuthBeforeSummon
+              ? "完成必需插件授权后即可启用"
+              : summoning
+                ? needsAutoInstall
+                  ? "正在安装并召唤…"
+                  : "正在召唤…"
+                : isTeam
+                  ? "召唤专家团"
+                  : "召唤专家"}
+          </span>
+        </Button>
+      </div>
+    </div>
   );
 }

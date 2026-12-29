@@ -1,7 +1,9 @@
 import { Renderer } from "@openuidev/react-lang";
+import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 import { memo, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { appUpdate } from "../../../lib/appUpdate";
 import { continuesProgram, OpenUiSession } from "../../../lib/chat/openUiSession";
+import { useDeveloperMode } from "../../../lib/developerMode";
 import { BlockBoundary } from "../BlockBoundary";
 import { DeferredContext, library, ResetContext } from "./library";
 import { createRetryableLazy } from "../../ui/retryableLazy";
@@ -16,43 +18,93 @@ const Tools = createRetryableLazy(() => import("./studio/StudioTools").then(m =>
 // limit-registered: web.openui.max_fallback_preview_chars
 const MAX_FALLBACK_PREVIEW_CHARS = 4096;
 
-function Unavailable({ code }: { code?: string }) {
+function OpenUiPendingSkeleton() {
+  return (
+    <output
+      aria-busy="true"
+      aria-label="正在生成交互视图"
+      data-openui-pending=""
+      className="oc-surface-card my-3 flex min-h-[136px] flex-col justify-between gap-3 rounded-xl p-4"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <span className="h-4 w-32 animate-pulse rounded-md bg-muted/20 motion-reduce:animate-none" />
+        <span className="h-5 w-16 animate-pulse rounded-full bg-muted/15 motion-reduce:animate-none" />
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <span className="h-10 animate-pulse rounded-lg bg-muted/15 motion-reduce:animate-none" />
+        <span className="h-10 animate-pulse rounded-lg bg-muted/15 motion-reduce:animate-none" />
+      </div>
+      <div className="text-meta text-muted">正在生成交互视图…</div>
+    </output>
+  );
+}
+
+function Unavailable({ code, onRetry }: { code?: string; onRetry?: () => void }) {
+  const [developerMode] = useDeveloperMode();
   const outdated = useSyncExternalStore(
     appUpdate.subscribe,
     () => appUpdate.getPillVisible() || appUpdate.getBannerVisible(),
     () => false,
   );
-  const [showSource, setShowSource] = useState(false);
+  const [showSource, setShowSource] = useState(() => developerMode);
   const trimmed = code?.trim() ?? "";
   const preview =
     trimmed.length > MAX_FALLBACK_PREVIEW_CHARS
       ? `${trimmed.slice(0, MAX_FALLBACK_PREVIEW_CHARS)}\n…`
       : trimmed;
   return (
-    <div className="text-meta text-muted" data-openui-fallback="">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span>
-          {outdated
-            ? "当前页面有新版。请先保存输入，再刷新页面查看交互，无需重发消息。"
-            : "交互视图暂不可用，请参考正文。"}
-        </span>
-        {trimmed && (
-          <button
-            type="button"
-            className="cursor-pointer text-meta text-accent-strong underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-            aria-expanded={showSource}
-            onClick={() => setShowSource((open) => !open)}
-          >
-            {showSource ? "收起原始代码" : "查看原始代码"}
-          </button>
-        )}
+    <output
+      className="oc-surface-card my-3 block rounded-xl border border-border px-4 py-3 text-meta text-muted"
+      data-openui-fallback=""
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <AlertTriangle size={15} strokeWidth={1.75} className="shrink-0 text-warning" aria-hidden="true" />
+          <span className="min-w-0">
+            {outdated
+              ? "当前页面有新版。请先保存输入，再刷新页面查看交互，无需重发消息。"
+              : "交互视图暂不可用，请参考正文。"}
+          </span>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {outdated && (
+            <button
+              type="button"
+              className="oc-btn-tactile inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-caption font-medium text-accent-strong hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              onClick={() => window.location.reload()}
+            >
+              <RefreshCw size={12} strokeWidth={1.75} aria-hidden="true" />
+              立即刷新
+            </button>
+          )}
+          {onRetry && !outdated && (
+            <button
+              type="button"
+              className="oc-btn-tactile inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-caption font-medium text-accent-strong hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              onClick={onRetry}
+            >
+              <RotateCcw size={12} strokeWidth={1.75} aria-hidden="true" />
+              重试
+            </button>
+          )}
+          {trimmed && (
+            <button
+              type="button"
+              className="cursor-pointer text-caption text-faint underline-offset-2 hover:text-muted hover:underline focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              aria-expanded={showSource}
+              onClick={() => setShowSource((open) => !open)}
+            >
+              {showSource ? "收起原始代码" : "查看原始代码"}
+            </button>
+          )}
+        </div>
       </div>
       {showSource && preview && (
         <pre className="mt-2 max-h-60 overflow-auto rounded-lg border border-border bg-surface p-2.5 font-mono text-caption whitespace-pre-wrap text-fg">
           <code>{preview}</code>
         </pre>
       )}
-    </div>
+    </output>
   );
 }
 
@@ -74,7 +126,7 @@ function Panel({ source, frame, live, blockId, reset, elapsed, snapshot }: ViewP
   }, [snapshot]);
   const [edited, setEdited] = useState(() => hasEdits(frame, initial));
   const [failed, setFailed] = useState(false);
-  if (failed || frame.version !== 1) return <Unavailable code={source} />;
+  if (failed || frame.version !== 1) return <Unavailable code={source} onRetry={reset} />;
   const waiting = live && frame.missing.length > 0;
   return (
     <ResetContext.Provider value={reset}>
@@ -132,12 +184,12 @@ function editable(source: string) {
 
 // Keep the editor outside the replaceable renderer. Even a rejected rendering
 // can be undone. Local revisions never overwrite canonical transcript state.
-function StudioView(props: ViewProps) {
+function StudioView(props: ViewProps & { onRetry: () => void }) {
   const [draft, apply] = useState<ReturnType<typeof editable>>();
   const snapshot = useRef<Record<string, unknown>>({});
   const source = draft?.source ?? props.source;
   return <>
-    <BlockBoundary resetKey={source} fallback={<Unavailable code={source} />}>
+    <BlockBoundary resetKey={source} fallback={<Unavailable code={source} onRetry={props.onRetry} />}>
       <LocalView key={source} {...props} source={source} frame={draft?.frame ?? props.frame}
         blockId={draft ? undefined : props.blockId} snapshot={snapshot} />
     </BlockBoundary>
@@ -150,17 +202,19 @@ function StudioView(props: ViewProps) {
 
 function InteractiveOpenUiBlock({ code, live = false, blockId }: { code: string; live?: boolean; blockId?: string }) {
   const [compile] = useState(() => createMeasuredCompiler(library.components));
+  const [retryCount, setRetryCount] = useState(0);
+  const handleRetry = useCallback(() => setRetryCount((n) => n + 1), []);
   const { program, elapsed } = compile(code, live);
-  if (program.kind === "pending") return <div aria-busy="true" className="text-meta text-muted">正在生成交互视图…</div>;
-  if (program.kind !== "ready") return <Unavailable code={code} />;
+  if (program.kind === "pending") return <OpenUiPendingSkeleton />;
+  if (program.kind !== "ready") return <Unavailable code={code} onRetry={handleRetry} />;
   if (!live && !program.frame.capabilities.includes("MediaCanvas") &&
       program.frame.capabilities.some(c => ["Cinema", "Lab", "VisualSheet", "Scene3D", "DragDiagram", "Timeline"].includes(c))) {
-    return <StudioView key={JSON.stringify([blockId, program.source])} blockId={blockId}
-      elapsed={elapsed} source={program.source} frame={program.frame} live={false} />;
+    return <StudioView key={JSON.stringify([blockId, program.source, retryCount])} blockId={blockId}
+      elapsed={elapsed} source={program.source} frame={program.frame} live={false} onRetry={handleRetry} />;
   }
   return (
-    <BlockBoundary resetKey={program.source} fallback={<Unavailable code={program.source} />}>
-      <LocalView key={blockId} elapsed={elapsed} blockId={blockId} source={program.source} frame={program.frame} live={live} />
+    <BlockBoundary resetKey={`${program.source}:${retryCount}`} fallback={<Unavailable code={program.source} onRetry={handleRetry} />}>
+      <LocalView key={`${blockId ?? ""}:${retryCount}`} elapsed={elapsed} blockId={blockId} source={program.source} frame={program.frame} live={live} />
     </BlockBoundary>
   );
 }

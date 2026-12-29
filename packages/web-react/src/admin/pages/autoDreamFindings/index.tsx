@@ -1,11 +1,20 @@
-import { Archive, CheckCircle2, RefreshCw, Sparkles, Users, UserX, WandSparkles } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Badge, Button, Input, Modal } from '../../../components/ui'
-import { Select } from '../../../components/ui/Select'
-import { cn } from '../../../lib/utils'
-import { type Column, DataTable, PageHeader, StatCard, StatCardRow, TimeAgo } from '../../components'
-import { adminGet, adminSend, apiErrorMessage } from '../../lib/adminApi'
-import { getAdminPage } from '../../routesMeta'
+import { Archive, CheckCircle2, RefreshCw, Sparkles, Users, UserX, WandSparkles } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Badge, Button, Input, Modal, useConfirm, useToast } from "../../../components/ui";
+import { Select } from "../../../components/ui/Select";
+import { cn } from "../../../lib/utils";
+import {
+  AdvancedDetailsSection,
+  type Column,
+  DataTable,
+  LevelBadge,
+  PageHeader,
+  StatCard,
+  StatCardRow,
+  TimeAgo,
+} from "../../components";
+import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
+import { getAdminPage } from "../../routesMeta";
 
 type Finding = {
   id: string
@@ -31,16 +40,28 @@ type Finding = {
 type FindingStatus = Finding['status']
 type SeenWithin = '1h' | '24h' | '7d' | '30d' | 'all'
 
-const STATUS_LABEL: Record<Finding['status'], string> = {
-  new: '新发现',
-  triaged: '已分诊',
-  planned: '已计划',
-  resolved: '已解决',
-  dismissed: '已忽略',
-}
+const STATUS_LABEL: Record<Finding["status"], string> = {
+  new: "新发现",
+  triaged: "已分诊",
+  planned: "已计划",
+  resolved: "已解决",
+  dismissed: "已忽略",
+};
+
+const TAXONOMY_LABEL: Record<string, string> = {
+  reliability: "稳定性",
+  performance: "性能与响应",
+  usability: "交互体验",
+  quality: "回答质量",
+  safety: "安全合规",
+  billing: "计费与额度",
+  workflow: "任务流转",
+};
 
 export default function AutoDreamFindingsPage() {
-  const meta = getAdminPage('autoDreamFindings')
+  const meta = getAdminPage("autoDreamFindings");
+  const toast = useToast();
+  const [confirm, confirmEl] = useConfirm();
   const [rows, setRows] = useState<Finding[]>([])
   const [total, setTotal] = useState(0)
   const [status, setStatus] = useState('all')
@@ -136,28 +157,22 @@ export default function AutoDreamFindingsPage() {
       ),
     },
     {
-      key: 'severity',
-      title: '级别',
+      key: "severity",
+      title: "级别",
       width: 72,
-      render: (row) => (
-        <Badge
-          tone={row.severity === 'high' ? 'danger' : row.severity === 'medium' ? 'warning' : 'info'}
-        >
-          {row.severity}
-        </Badge>
-      ),
+      render: (row) => <LevelBadge level={row.severity} />,
     },
     {
-      key: 'title',
-      title: '平台优化发现',
+      key: "title",
+      title: "平台优化发现",
       render: (row) => (
         <div className="min-w-[18rem]">
           <div className="font-medium">{row.title}</div>
           <div className="mt-0.5 text-caption text-faint">
-            {row.capability_id} · {row.taxonomy}
+            分类：{TAXONOMY_LABEL[row.taxonomy] ?? row.taxonomy}
           </div>
           <div className="mt-1 font-mono text-micro text-faint" title={row.fingerprint}>
-            cluster {row.fingerprint.slice(0, 12)}
+            问题聚类 #{row.fingerprint.slice(0, 12)}
           </div>
         </div>
       ),
@@ -207,31 +222,49 @@ export default function AutoDreamFindingsPage() {
   ]
 
   async function updateFinding(patch: { status?: FindingStatus; owner?: string | null }) {
-    if (!selected) return
-    setUpdating(true)
-    setError(null)
+    if (!selected) return;
+    setUpdating(true);
+    setError(null);
     try {
-      await adminSend('PATCH', `/auto-dream-findings/${selected.id}`, patch)
-      setSelected(null)
-      await load()
+      await adminSend("PATCH", `/auto-dream-findings/${selected.id}`, patch);
+      if (patch.status) {
+        toast(`已将「${selected.title}」更新为「${STATUS_LABEL[patch.status]}」`, "success");
+      } else if ("owner" in patch) {
+        toast(patch.owner ? `已指派负责人为 ${patch.owner}` : "已取消负责人指派", "success");
+      }
+      setSelected(null);
+      await load();
     } catch (err) {
-      setError(apiErrorMessage(err, '更新发现状态失败'))
+      const msg = apiErrorMessage(err, "更新发现状态失败");
+      setError(msg);
+      toast(msg, "error");
     } finally {
-      setUpdating(false)
+      setUpdating(false);
     }
   }
 
   async function updateBatch(ids: string[], patch: { status?: FindingStatus; owner?: string | null }) {
-    if (ids.length === 0 || updating) return
-    setUpdating(true)
-    setError(null)
+    if (ids.length === 0 || updating) return;
+    const statusText = patch.status ? STATUS_LABEL[patch.status] : "更新";
+    const ok = await confirm({
+      title: `批量${patch.status === "dismissed" ? "忽略" : "更新"} ${ids.length} 条优化发现？`,
+      body: `将把选中的 ${ids.length} 条发现统一标记为「${statusText}」，操作会立即写入队列（后续仍可在筛选中找回并重新变更状态）。`,
+      danger: patch.status === "dismissed",
+      confirmText: `确认${patch.status === "dismissed" ? "批量忽略" : "更新"}`,
+    });
+    if (!ok) return;
+    setUpdating(true);
+    setError(null);
     try {
-      await adminSend('PATCH', '/auto-dream-findings/batch', { ids, ...patch })
-      await load()
+      await adminSend("PATCH", "/auto-dream-findings/batch", { ids, ...patch });
+      toast(`已批量更新 ${ids.length} 条发现为「${statusText}」`, "success");
+      await load();
     } catch (err) {
-      setError(apiErrorMessage(err, '批量更新发现失败'))
+      const msg = apiErrorMessage(err, "批量更新发现失败");
+      setError(msg);
+      toast(msg, "error");
     } finally {
-      setUpdating(false)
+      setUpdating(false);
     }
   }
 
@@ -242,6 +275,7 @@ export default function AutoDreamFindingsPage() {
 
   return (
     <div className="flex flex-col gap-5">
+      {confirmEl}
       <PageHeader
         icon={WandSparkles}
         title={meta.title}
@@ -377,7 +411,7 @@ export default function AutoDreamFindingsPage() {
       )}
       <StatCardRow>
         <StatCard label="当前筛选总数" value={total} icon={Sparkles} tone="accent" loading={loading} />
-        <StatCard label="当前页影响用户" value={summary.affected} icon={Users} tone="info" hint="聚合计数，可能跨 finding 重复" loading={loading} />
+        <StatCard label="当前页影响用户" value={summary.affected} icon={Users} tone="info" hint="聚合计数，可能跨发现重复" loading={loading} />
         <StatCard label="多源印证" value={summary.corroborated} icon={CheckCircle2} tone="success" loading={loading} />
         <StatCard label="当前页未指派" value={summary.unowned} icon={UserX} tone={summary.unowned > 0 ? 'warning' : 'success'} loading={loading} />
       </StatCardRow>
@@ -411,7 +445,7 @@ export default function AutoDreamFindingsPage() {
           open
           onOpenChange={(open) => !open && setSelected(null)}
           title={selected.title}
-          description={`${selected.capability_id} · ${selected.affected_user_count} 位用户 · ${selected.run_count} 次运行`}
+          description={`${TAXONOMY_LABEL[selected.taxonomy] ?? selected.taxonomy} · ${selected.affected_user_count} 位用户 · ${selected.run_count} 次运行`}
           className="max-w-2xl"
           footer={
             <>
@@ -446,60 +480,95 @@ export default function AutoDreamFindingsPage() {
             </>
           }
         >
-          <div className="space-y-3.5 text-sm leading-relaxed">
-            <Field title="问题" value={selected.problem} />
-            <Field title="用户影响" value={selected.impact} />
-            <div className="oc-callout oc-callout-info rounded-xl px-3.5 py-3">
-              <div className="mb-1 text-xs font-semibold text-faint">建议</div>
-              <p className="text-fg">{selected.recommendation}</p>
-            </div>
-            <div
-              className={cn(
-                'oc-callout rounded-xl px-3.5 py-3',
-                selected.evidence_confidence === 'corroborated'
-                  ? 'oc-callout-success'
-                  : 'oc-callout-warning',
-              )}
-            >
-              <div className="mb-1 text-xs font-semibold text-faint">证据置信</div>
-              <p className="text-fg">
-                {selected.evidence_confidence === 'corroborated'
-                  ? '来自至少 2 位匿名用户、2 次独立运行；与严重级别分开判断。'
-                  : '当前仅有单一来源；保留信号但不据此放大结论。'}
-              </p>
-            </div>
-            <div className="oc-surface-recessed rounded-xl p-3.5">
-              <div className="mb-1.5 text-xs font-semibold text-faint">负责人</div>
-              <div className="flex gap-2">
-                <Input
-                  aria-label="发现负责人"
-                  value={editOwner}
-                  onChange={(event) => setEditOwner(event.target.value)}
-                  placeholder="留空取消指派"
-                  disabled={updating}
-                  className="oc-field-control"
-                />
-                <Button variant="secondary" disabled={updating || editOwner.trim() === (selected.owner ?? '')} onClick={() => void updateFinding({ owner: editOwner.trim() || null })}>
-                  保存负责人
-                </Button>
-              </div>
-            </div>
-            <div className="oc-code-shell">
-              <div className="oc-code-shell-header px-3.5 py-1.5 text-xs font-semibold text-faint">
-                聚类指纹
-              </div>
-              <p className="select-all break-all px-3.5 py-2.5 font-mono text-meta text-fg">
-                {selected.fingerprint}
-              </p>
-            </div>
-            <p className="text-xs text-faint">
-              仅展示匿名闭集摘要，不含用户 ID、原始会话、日志正文、工具参数或凭证。
-            </p>
-          </div>
+          <FindingDetailBody
+            selected={selected}
+            editOwner={editOwner}
+            updating={updating}
+            onEditOwnerChange={setEditOwner}
+            onSaveOwner={() => void updateFinding({ owner: editOwner.trim() || null })}
+          />
         </Modal>
       )}
     </div>
   )
+}
+
+function FindingDetailBody({
+  selected,
+  editOwner,
+  updating,
+  onEditOwnerChange,
+  onSaveOwner,
+}: {
+  selected: Finding;
+  editOwner: string;
+  updating: boolean;
+  onEditOwnerChange: (value: string) => void;
+  onSaveOwner: () => void;
+}) {
+  return (
+    <div className="space-y-3.5 text-sm leading-relaxed">
+      <Field title="问题" value={selected.problem} />
+      <Field title="用户影响" value={selected.impact} />
+      <div className="oc-callout oc-callout-info rounded-xl px-3.5 py-3">
+        <div className="mb-1 text-xs font-semibold text-faint">建议</div>
+        <p className="text-fg">{selected.recommendation}</p>
+      </div>
+      <div
+        className={cn(
+          'oc-callout rounded-xl px-3.5 py-3',
+          selected.evidence_confidence === 'corroborated'
+            ? 'oc-callout-success'
+            : 'oc-callout-warning',
+        )}
+      >
+        <div className="mb-1 text-xs font-semibold text-faint">证据置信</div>
+        <p className="text-fg">
+          {selected.evidence_confidence === 'corroborated'
+            ? '来自至少 2 位匿名用户、2 次独立运行；与严重级别分开判断。'
+            : '当前仅有单一来源；保留信号但不据此放大结论。'}
+        </p>
+      </div>
+      <div className="oc-surface-recessed rounded-xl p-3.5">
+        <div className="mb-1.5 text-xs font-semibold text-faint">负责人</div>
+        <div className="flex gap-2">
+          <Input
+            aria-label="发现负责人"
+            value={editOwner}
+            onChange={(event) => onEditOwnerChange(event.target.value)}
+            placeholder="留空取消指派"
+            disabled={updating}
+            className="oc-field-control"
+          />
+          <Button variant="secondary" disabled={updating || editOwner.trim() === (selected.owner ?? '')} onClick={onSaveOwner}>
+            保存负责人
+          </Button>
+        </div>
+      </div>
+      <AdvancedDetailsSection
+        title="技术附加信息"
+        hint="能力标识、分类代码与问题聚类指纹"
+      >
+        <div className="space-y-2.5 text-caption">
+          <div className="flex flex-wrap gap-3 text-muted">
+            <span>能力标识：<span className="font-mono text-fg">{selected.capability_id}</span></span>
+            <span>分类代码：<span className="font-mono text-fg">{selected.taxonomy}</span></span>
+          </div>
+          <div className="oc-code-shell">
+            <div className="oc-code-shell-header px-3.5 py-1.5 text-xs font-semibold text-faint">
+              问题聚类指纹
+            </div>
+            <p className="select-all break-all px-3.5 py-2.5 font-mono text-meta text-fg">
+              {selected.fingerprint}
+            </p>
+          </div>
+        </div>
+      </AdvancedDetailsSection>
+      <p className="text-xs text-faint">
+        仅展示匿名闭集摘要，不含用户 ID、原始会话、日志正文、工具参数或凭证。
+      </p>
+    </div>
+  );
 }
 
 function Field({ title, value }: { title: string; value: string }) {

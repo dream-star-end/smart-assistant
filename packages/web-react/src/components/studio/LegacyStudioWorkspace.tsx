@@ -659,7 +659,7 @@ export function LegacyStudioWorkspace(props: StudioWorkspaceProps & { onSwitchWo
               aria-label="展开导演会话"
             >
               <Sparkles size={18} />
-              导演 Agent
+              导演助手
               <span>
                 {selected.length ? `已选 ${selected.length} 项 · 告诉导演…` : '告诉导演你的想法…'}
               </span>

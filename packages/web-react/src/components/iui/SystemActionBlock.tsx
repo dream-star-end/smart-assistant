@@ -3,7 +3,7 @@ import type { SystemActionChange, SystemActionDetail, SystemActionSummary } from
 import { AlertTriangle, ArrowRight, Ban, CheckCircle2, Clock, Info, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { registerReplyCard } from "../../lib/systemActionReply";
-import { useToolCardActions } from "../../lib/chat/tool/context";
+import { useChatInteraction, useToolCardActions } from "../../lib/chat/tool/context";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -36,7 +36,7 @@ function actionErrorMessage(
         return "复验未提交。当前网址或登录状态未通过验证。请在浏览器中直接打开你的从简站点，用本人账号登录并回到此会话。";
       if (reverifyStep === "confirm")
         return "复验结果尚未核实，请勿重复执行。请在浏览器中直接打开你的从简站点，用本人账号登录后回到此会话刷新状态。";
-      return "请在本人登录的第一方页面重新打开确认（当前访问域名或登录态未通过第一方校验）。";
+      return "请在官方网页登录本人账号后重新确认（当前访问地址或登录状态未通过校验）。";
     case "REAUTH_PROOF_REQUIRED":
       return "请在本机重新验证身份后再确认。";
     case "UNAVAILABLE":
@@ -114,11 +114,13 @@ function CompactTerminalCard({
   expired,
   busy,
   onRefresh,
+  onReinitiate,
 }: {
   detail: SystemActionDetail;
   expired: boolean;
   busy: boolean;
   onRefresh: () => void;
+  onReinitiate?: () => void;
 }) {
   const isExpired = expired || detail.state === "expired";
   const subtitle =
@@ -144,6 +146,17 @@ function CompactTerminalCard({
           <Badge tone="neutral" size="sm">
             {isExpired ? "已过期" : "已忽略"}
           </Badge>
+          {isExpired && onReinitiate && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-7 px-2 text-caption"
+              disabled={busy}
+              onClick={onReinitiate}
+            >
+              重新发起
+            </Button>
+          )}
           {isExpired && (
             <Button
               size="sm"
@@ -198,6 +211,152 @@ function ResultBanner({ detail }: { detail: SystemActionDetail }) {
   return <output className="block text-body text-fg">{detail.result.summary}</output>;
 }
 
+function SystemActionConfirmModal({
+  confirmation,
+  busy,
+  expired,
+  reverifyDialog,
+  modalTier,
+  modalRiskMeta,
+  onClose,
+  onConfirm,
+}: {
+  confirmation: { scope: string; detail: SystemActionDetail; nonce: string } | null;
+  busy: boolean;
+  expired: boolean;
+  reverifyDialog: boolean;
+  modalTier: ReturnType<typeof resolveRiskTier> | null;
+  modalRiskMeta: (typeof RISK_META)[keyof typeof RISK_META] | null;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Modal
+      open={Boolean(confirmation)}
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+      size="sm"
+      mobile={reverifyDialog ? "fullscreen" : "sheet"}
+      title={confirmation?.detail.preview?.title ?? "确认系统操作"}
+      description={
+        reverifyDialog
+          ? expired
+            ? "本次确认已过期，请取消并重新发起复验。"
+            : "复验尚未执行。授权后可能无法撤销，请核对账号、费用和后果。"
+          : modalRiskMeta?.modalDescription ?? "请核对范围、费用和后果，确认后才会执行。"
+      }
+      headerActions={
+        modalRiskMeta ? (
+          <Badge tone={modalRiskMeta.tone} size="sm" data-risk-tier={modalTier}>
+            {modalRiskMeta.label}
+          </Badge>
+        ) : undefined
+      }
+      footer={
+        <>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            variant={modalTier === "high" ? "danger" : "primary"}
+            loading={busy}
+            disabled={expired || !confirmation?.detail.preview}
+            onClick={onConfirm}
+          >
+            {reverifyDialog ? "确认复验" : modalRiskMeta?.confirmLabel ?? "确认执行"}
+          </Button>
+        </>
+      }
+    >
+      {confirmation?.detail.preview && <Preview value={confirmation.detail.preview} inModal />}
+    </Modal>
+  );
+}
+
+function SystemActionFooterBar({
+  showReplyHint,
+  hasActionButtons,
+  viewLabel,
+  detail,
+  canReconcile,
+  expired,
+  previewTier,
+  isReverify,
+  busy,
+  chatBusy,
+  error,
+  onReconcile,
+  onDeny,
+  onOpenConfirmation,
+  onReinitiate,
+  onRefresh,
+}: {
+  showReplyHint: boolean;
+  hasActionButtons: boolean;
+  viewLabel: string;
+  detail: SystemActionDetail | null;
+  canReconcile: boolean;
+  expired: boolean;
+  previewTier: ReturnType<typeof resolveRiskTier> | null;
+  isReverify: boolean;
+  busy: boolean;
+  chatBusy: boolean;
+  error: string;
+  onReconcile: () => void;
+  onDeny: () => void;
+  onOpenConfirmation: () => void;
+  onReinitiate?: () => void;
+  onRefresh: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t border-border/50 pt-3">
+      {showReplyHint ? (
+        <p className="min-w-0 flex-1 text-caption leading-relaxed text-faint">
+          可点「{viewLabel}」，也可在本会话输入「确认」或「帮我确认」
+        </p>
+      ) : (
+        <span />
+      )}
+      {hasActionButtons && (
+        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {detail?.state === "unknown" && canReconcile && (
+            <Button variant="primary" size="sm" loading={busy} onClick={onReconcile}>
+              核对结果
+            </Button>
+          )}
+          {detail?.state === "prepared" && !expired && (
+            <>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={onDeny}>
+                暂时不用
+              </Button>
+              <Button
+                size="sm"
+                variant={previewTier === "high" ? "danger" : "primary"}
+                aria-haspopup={isReverify ? "dialog" : undefined}
+                loading={busy}
+                onClick={onOpenConfirmation}
+              >
+                {viewLabel}
+              </Button>
+            </>
+          )}
+          {expired && onReinitiate && (
+            <Button size="sm" variant="secondary" disabled={busy || chatBusy} onClick={onReinitiate}>
+              重新发起
+            </Button>
+          )}
+          {(error || expired || detail?.state === "unknown") && (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={onRefresh}>
+              刷新状态
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Only server-fetched details enter the card. Model JSON can supply an opaque id, never parameters. */
 export function SystemActionBlock({
   proposalId,
@@ -207,6 +366,7 @@ export function SystemActionBlock({
   readOnly?: boolean;
 }) {
   const actions = useToolCardActions().systemActions;
+  const { sendUserText, busy: chatBusy } = useChatInteraction();
   const scopeKey = `${actions?.identityKey ?? "unavailable"}:${proposalId}:${readOnly}`;
   const scope = useRef(scopeKey);
   scope.current = scopeKey;
@@ -476,13 +636,18 @@ export function SystemActionBlock({
     Boolean(detail) &&
     !detail?.preview &&
     (expired || detail?.state === "denied" || detail?.state === "expired");
+  const handleReinitiate =
+    !readOnly && sendUserText && detail
+      ? () => void sendUserText(`请重新发起「${detail.title}」操作确认。`)
+      : undefined;
   if (isCompactTerminal && detail) {
     return (
       <CompactTerminalCard
         detail={detail}
         expired={expired}
-        busy={busy}
+        busy={busy || Boolean(chatBusy)}
         onRefresh={() => void refresh()}
+        onReinitiate={handleReinitiate}
       />
     );
   }
@@ -600,60 +765,24 @@ export function SystemActionBlock({
             </p>
           )}
           {(showReplyHint || hasActionButtons) && (
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t border-border/50 pt-3">
-              {showReplyHint ? (
-                <p className="min-w-0 flex-1 text-caption leading-relaxed text-faint">
-                  可点「{viewLabel}」，也可在本会话输入「确认」或「帮我确认」
-                </p>
-              ) : (
-                <span />
-              )}
-              {hasActionButtons && (
-                <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
-                  {detail?.state === "unknown" && actions?.reconcile && (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      loading={busy}
-                      onClick={() => void reconcile()}
-                    >
-                      核对结果
-                    </Button>
-                  )}
-                  {detail?.state === "prepared" && !expired && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => void deny()}
-                      >
-                        暂时不用
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant={previewTier === "high" ? "danger" : "primary"}
-                        aria-haspopup={isReverify ? "dialog" : undefined}
-                        loading={busy}
-                        onClick={() => void openConfirmation()}
-                      >
-                        {viewLabel}
-                      </Button>
-                    </>
-                  )}
-                  {(error || expired || detail?.state === "unknown") && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => void refresh()}
-                    >
-                      刷新状态
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
+            <SystemActionFooterBar
+              showReplyHint={showReplyHint}
+              hasActionButtons={hasActionButtons}
+              viewLabel={viewLabel}
+              detail={detail}
+              canReconcile={Boolean(actions?.reconcile)}
+              expired={expired}
+              previewTier={previewTier}
+              isReverify={isReverify}
+              busy={busy}
+              chatBusy={Boolean(chatBusy)}
+              error={error}
+              onReconcile={() => void reconcile()}
+              onDeny={() => void deny()}
+              onOpenConfirmation={() => void openConfirmation()}
+              onReinitiate={handleReinitiate}
+              onRefresh={() => void refresh()}
+            />
           )}
           {allowed &&
             !expired &&
@@ -663,46 +792,16 @@ export function SystemActionBlock({
             actions?.renderContinuation?.(proposalId)}
         </div>
       </section>
-      <Modal
-        open={Boolean(confirmation)}
-        onOpenChange={(open) => {
-          if (!open && !busy) setChallenge(null);
-        }}
-        size="sm"
-        mobile={reverifyDialog ? "fullscreen" : "sheet"}
-        title={confirmation?.detail.preview?.title ?? "确认系统操作"}
-        description={
-          reverifyDialog
-            ? expired
-              ? "本次确认已过期，请取消并重新发起复验。"
-              : "复验尚未执行。授权后可能无法撤销，请核对账号、费用和后果。"
-            : modalRiskMeta?.modalDescription ?? "请核对范围、费用和后果，确认后才会执行。"
-        }
-        headerActions={
-          modalRiskMeta ? (
-            <Badge tone={modalRiskMeta.tone} size="sm" data-risk-tier={modalTier}>
-              {modalRiskMeta.label}
-            </Badge>
-          ) : undefined
-        }
-        footer={
-          <>
-            <Button variant="ghost" disabled={busy} onClick={() => setChallenge(null)}>
-              取消
-            </Button>
-            <Button
-              variant={modalTier === "high" ? "danger" : "primary"}
-              loading={busy}
-              disabled={expired || !confirmation?.detail.preview}
-              onClick={() => void confirm()}
-            >
-              {reverifyDialog ? "确认复验" : modalRiskMeta?.confirmLabel ?? "确认执行"}
-            </Button>
-          </>
-        }
-      >
-        {confirmation?.detail.preview && <Preview value={confirmation.detail.preview} inModal />}
-      </Modal>
+      <SystemActionConfirmModal
+        confirmation={confirmation}
+        busy={busy}
+        expired={expired}
+        reverifyDialog={reverifyDialog}
+        modalTier={modalTier}
+        modalRiskMeta={modalRiskMeta}
+        onClose={() => setChallenge(null)}
+        onConfirm={() => void confirm()}
+      />
     </>
   );
 }

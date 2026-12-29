@@ -9,6 +9,7 @@ import type {
 } from "@openclaude/protocol/browser";
 import { AlertTriangle, ArrowRight, GitBranch } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { timelineMarker, timelineRow } from "../ui/InlineBoardParts";
 import { CrewAvatar } from "../ui/ClarvyCrew";
 import { crewPostAuthor, resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
@@ -262,6 +263,68 @@ export function StudioActivityFeed({
   );
 }
 
+function StudioWorktreeNotice({
+  active,
+  devMode,
+  isolatedWorktrees,
+  dirtyWorktrees,
+}: {
+  active: boolean;
+  devMode: boolean;
+  isolatedWorktrees: number;
+  dirtyWorktrees: readonly string[];
+}) {
+  if (dirtyWorktrees.length > 0) {
+    return (
+      <span
+        data-testid="swarm-dirty-worktree-notice"
+        className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 font-medium text-warning tabular-nums"
+        title={
+          devMode
+            ? `存在未合入改动的隔离工作树：${dirtyWorktrees.join(", ")}`
+            : `存在待合并的独立修改：${dirtyWorktrees.join(", ")}`
+        }
+      >
+        <AlertTriangle size={10} aria-hidden />
+        {devMode ? `${dirtyWorktrees.length} 未合入 worktree` : `${dirtyWorktrees.length} 项改动待合并`}
+      </span>
+    );
+  }
+  if (isolatedWorktrees <= 0) return null;
+  const title = devMode
+    ? active
+      ? "成员使用独立 git worktree 隔离修改"
+      : "独立 git worktree 已干净收口"
+    : active
+      ? "成员在独立工作副本中并行修改"
+      : "独立工作副本已干净收口";
+  return (
+    <span className="inline-flex items-center gap-1 text-muted tabular-nums" title={title}>
+      <GitBranch size={10} aria-hidden />
+      {devMode ? `${isolatedWorktrees} 独立 worktree` : `${isolatedWorktrees} 个独立工作副本`}
+    </span>
+  );
+}
+
+function StudioTelemetryDetail({ telemetrySummary }: { telemetrySummary: SwarmTelemetrySummary }) {
+  return (
+    <div
+      data-testid="swarm-inline-telemetry-detail"
+      className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-bg/70 px-2.5 py-1.5 font-mono text-micro text-muted tabular-nums"
+    >
+      <span>输入 {formatCompactTokenCount(telemetrySummary.inputTokens) || "0"}</span>
+      <span>输出 {formatCompactTokenCount(telemetrySummary.outputTokens) || "0"}</span>
+      {telemetrySummary.cacheReadTokens > 0 && (
+        <span>缓存读取 {formatCompactTokenCount(telemetrySummary.cacheReadTokens)}</span>
+      )}
+      {telemetrySummary.thinkingTokens > 0 && (
+        <span>思考 {formatCompactTokenCount(telemetrySummary.thinkingTokens)}</span>
+      )}
+      {telemetrySummary.toolCalls > 0 && <span>工具调用 {telemetrySummary.toolCalls} 次</span>}
+    </div>
+  );
+}
+
 export function StudioQuietFooter({
   expanded,
   active,
@@ -279,6 +342,7 @@ export function StudioQuietFooter({
   failedCount: number;
   telemetrySummary: SwarmTelemetrySummary;
 }) {
+  const [devMode] = useDeveloperMode();
   const totalTokensLabel = telemetrySummary.hasTokens
     ? `${telemetrySummary.partial ? "~" : ""}${formatTelemetryTokens(
         telemetrySummary.inputTokens,
@@ -297,24 +361,12 @@ export function StudioQuietFooter({
             ? `共 ${totalMembers} 位协作者 · ${active ? "实时同步中" : "协作已收口"}`
             : active ? "团队筹备中" : "单兵直答"}
         </span>
-        {dirtyWorktrees.length > 0 ? (
-          <span
-            data-testid="swarm-dirty-worktree-notice"
-            className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 font-medium text-warning tabular-nums"
-            title={`存在未合入改动的隔离工作树：${dirtyWorktrees.join(", ")}`}
-          >
-            <AlertTriangle size={10} aria-hidden />
-            {dirtyWorktrees.length} 未合入 worktree
-          </span>
-        ) : isolatedWorktrees > 0 ? (
-          <span
-            className="inline-flex items-center gap-1 text-muted tabular-nums"
-            title={active ? "成员使用独立 git worktree 隔离修改" : "独立 git worktree 已干净收口"}
-          >
-            <GitBranch size={10} aria-hidden />
-            {isolatedWorktrees} 独立 worktree
-          </span>
-        ) : null}
+        <StudioWorktreeNotice
+          active={active}
+          devMode={devMode}
+          isolatedWorktrees={isolatedWorktrees}
+          dirtyWorktrees={dirtyWorktrees}
+        />
         {failedCount > 0 && (
           <span className="inline-flex items-center gap-0.5 font-medium text-danger tabular-nums">
             <AlertTriangle size={10} aria-hidden />
@@ -342,22 +394,7 @@ export function StudioQuietFooter({
           </span>
         )}
       </div>
-      {expanded && (
-        <div
-          data-testid="swarm-inline-telemetry-detail"
-          className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-bg/70 px-2.5 py-1.5 font-mono text-micro text-muted tabular-nums"
-        >
-          <span>输入 {formatCompactTokenCount(telemetrySummary.inputTokens) || "0"}</span>
-          <span>输出 {formatCompactTokenCount(telemetrySummary.outputTokens) || "0"}</span>
-          {telemetrySummary.cacheReadTokens > 0 && (
-            <span>缓存读取 {formatCompactTokenCount(telemetrySummary.cacheReadTokens)}</span>
-          )}
-          {telemetrySummary.thinkingTokens > 0 && (
-            <span>思考 {formatCompactTokenCount(telemetrySummary.thinkingTokens)}</span>
-          )}
-          {telemetrySummary.toolCalls > 0 && <span>工具调用 {telemetrySummary.toolCalls} 次</span>}
-        </div>
-      )}
+      {expanded && <StudioTelemetryDetail telemetrySummary={telemetrySummary} />}
     </>
   );
 }

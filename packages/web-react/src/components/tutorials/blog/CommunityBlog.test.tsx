@@ -278,4 +278,18 @@ describe('经验分享', () => {
     await waitFor(() => expect(submit).toHaveBeenCalled())
     expect(await screen.findByRole('heading', { name: '我的投稿' })).toBeInTheDocument()
   })
+
+  it('P2-5: 筛选无结果时提供「清空筛选」一键恢复列表', async () => {
+    vi.mocked(api.listCommunityTutorials)
+      .mockResolvedValueOnce({ tutorials: [post('1')], nextCursor: null, total: 1 })
+      .mockResolvedValueOnce({ tutorials: [], nextCursor: null, total: 0 })
+      .mockResolvedValueOnce({ tutorials: [post('1')], nextCursor: null, total: 1 })
+    render(<CommunityBlog auth={auth} userId="u1" />)
+    await screen.findByText('经验 1')
+    fireEvent.click(screen.getByRole('button', { name: '科研' }))
+    expect(await screen.findByText('没有找到匹配的经验')).toBeInTheDocument()
+    const clearBtn = screen.getByRole('button', { name: '清空筛选' })
+    fireEvent.click(clearBtn)
+    expect(await screen.findByText('经验 1')).toBeInTheDocument()
+  })
 })

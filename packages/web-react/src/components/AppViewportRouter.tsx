@@ -185,6 +185,7 @@ export type PreWorkspaceGateInput = {
   authLoading: boolean;
   authError: string | null;
   publicCfg: PublicConfig | null;
+  publicCfgError?: boolean;
   setPublicCfgRetryNonce: React.Dispatch<React.SetStateAction<number>>;
   resetToken: string | undefined;
   tutorialProps: Omit<AppTutorialStateProps, "mode" | "TutorialCenter">;
@@ -256,6 +257,7 @@ function renderAuthGatePreWorkspace(input: PreWorkspaceGateInput): ReactNode {
           onCycleTheme={input.cycle}
           turnstileBypass={input.publicCfg?.turnstileBypass}
           turnstileSiteKey={input.publicCfg?.turnstileSiteKey}
+          publicCfgError={input.publicCfgError}
           onRetryPublicConfig={() => input.setPublicCfgRetryNonce((n) => n + 1)}
           allowRegistration={input.publicCfg?.allowRegistration ?? true}
           requireEmailVerified={input.publicCfg?.requireEmailVerified ?? false}
