@@ -768,15 +768,12 @@ export async function searchArchivedMemories(
     if (scored.score <= 0) return
     if (options?.requiredTerms?.length) {
       // Do not trust a stale manifest title. Use the scanned file itself,
-      // including evidence beyond the bounded snippet. Do not split compound IDs.
+      // including evidence beyond the bounded snippet.
       const source = [fm.name, description, body].join('\n').normalize('NFKC')
       const text = source.toLowerCase()
       const tokens = source.match(/[a-z0-9]+(?:[._-][a-z0-9]+)*/gi) ?? []
       const words = new Set(tokens.map(word => word.toLowerCase()))
       if (!options.requiredTerms.every(t => /\p{Script=Han}/u.test(t) ? text.includes(t) : words.has(t))) return
-      if (options.requireNamedTerm && !tokens.some(
-        word => /[a-z][A-Z]/.test(word) && options.requiredTerms!.includes(word.toLowerCase()),
-      )) return
     }
 
     return {

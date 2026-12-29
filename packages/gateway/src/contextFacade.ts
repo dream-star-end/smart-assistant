@@ -156,7 +156,10 @@ export async function readRankedTurnContext(
         // the next question. A semantic guess never reinforces itself.
         const named = strong.length === 1 ? strong[0] : undefined
         if (semantic && named && lexical === named.row) semantic.named = exactSource
-        if (lexical || refs.wanted.size || !semantic) return lexical || null
+        // In implicit mode, strong lexical hits only include project/reference notes
+        // (user/feedback notes are deferred to semantic+Decision). Never let a
+        // project/reference lexical hit short-circuit同轮 user/feedback recall.
+        if (refs.wanted.size || !semantic || (lexical && !implicit)) return lexical || null
         const weak = implicit ? entries : entries.filter(r => r.rank < 6 && !r.possible)
         if (weak.length) {
           const current = () => !!authority && !authority.revoked && authority.expiresAt > Date.now() &&
@@ -192,7 +195,9 @@ export async function readRankedTurnContext(
           if (!mayProjectPersonalHints(agentId, sessionId, revision)) return null
         }
         const match = selected && weak.find(r => r.file === selected)
-        return match ? render(match) : null
+        const extra = match ? await render(match) : null
+        const combined = [lexical, extra].filter(Boolean).join('\n')
+        return combined || null
       },
     }),
   })

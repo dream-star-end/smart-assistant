@@ -9,7 +9,9 @@ import {
   type WarmFeatureExtractionPipeline,
   type WarmQmdPipelineEntry,
   disposeWarmQmdEmbedders,
+  embedLocalForRecall,
   handleQmdEmbedLocal,
+  resetRecallCooldownForTest,
 } from '../qmdEmbedLocal.js'
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'oc-qmd-gateway-test-'))
@@ -306,6 +308,66 @@ describe('handleQmdEmbedLocal', () => {
       assert.equal(batches.length, 8)
     } finally {
       await disposeWarmQmdEmbedders(cache)
+    }
+  })
+
+  it('embedLocalForRecall truncates >4096 chars, waits briefly on concurrency, and cools down for 60s on failure', async () => {
+    const modelDir = createFakeModelDir('recall-p2')
+    const cache = new Map<string, WarmQmdPipelineEntry>()
+    const batches: string[][] = []
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+    let holdFirst = true
+    const basePipe = makeFakePipeline(batches)
+    const pipe: WarmFeatureExtractionPipeline = async (texts, opts) => {
+      if (holdFirst) {
+        holdFirst = false
+        await firstGate
+      }
+      return basePipe(texts, opts)
+    }
+    let clock = 1_000_000
+    resetRecallCooldownForTest()
+    const commonDeps = {
+      env: { OPENCLAUDE_QMD_MODEL_DIR: modelDir },
+      cache,
+      allowedModelDirs: [modelDir],
+      now: () => clock,
+      exempt: true,
+      waitTimeoutMs: 500,
+    }
+    try {
+      // 1. Oversized text (>4096) is truncated instead of dropping whole batch
+      const longText = 'a'.repeat(5000)
+      const p1 = embedLocalForRecall('document', [longText, 'short'], { ...commonDeps, pipelineFactory: async () => pipe })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      // 2. Concurrent call waits briefly instead of dropping immediately
+      const p2 = embedLocalForRecall('query', ['concurrent query'], { ...commonDeps, pipelineFactory: async () => pipe })
+      releaseFirst()
+      const [r1, r2] = await Promise.all([p1, p2])
+      assert.ok(r1 && r1.vectors.length === 2)
+      assert.ok(r2 && r2.vectors.length === 1)
+      assert.equal(batches[0]![0]!.length, 'passage: '.length + 4096)
+
+      // 3. Failure cooldown is 60s (not 10 minutes)
+      await disposeWarmQmdEmbedders(cache)
+      let failOnce = true
+      const failingFactory = async () => {
+        if (failOnce) {
+          failOnce = false
+          throw new Error('transient worker crash')
+        }
+        return basePipe
+      }
+      assert.equal(await embedLocalForRecall('query', ['x'], { ...commonDeps, pipelineFactory: failingFactory }), undefined)
+      clock += 30_000
+      assert.equal(await embedLocalForRecall('query', ['x'], { ...commonDeps, pipelineFactory: failingFactory }), undefined)
+      clock += 31_000
+      const recovered = await embedLocalForRecall('query', ['x'], { ...commonDeps, pipelineFactory: failingFactory })
+      assert.ok(recovered && recovered.vectors.length === 1)
+    } finally {
+      await disposeWarmQmdEmbedders(cache)
+      resetRecallCooldownForTest()
     }
   })
 })

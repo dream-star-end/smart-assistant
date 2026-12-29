@@ -122,13 +122,13 @@ test('Gemini first: only verified user snippets leave; cache is reusable and no 
   assert.equal(db.prepare('SELECT length(vec) FROM session_local_vectors').pluck().get(), 1536 * 4)
 })
 
-test('no cloud for implicit policy, a sensitive query, missing credentials, or missing provenance', async t => {
+test('no cloud for core-only policy, a sensitive query, missing credentials, or missing provenance', async t => {
   const { calls, run, env } = fixture(t)
   await seed('unknown', 'corridor unverified', '')
   await run()
   await seed('travel', 'always choose the aisle')
   await run('contact fixture@example.org')
-  await writeMemoryTurnPolicy(key('here'), { allowed: true, reason: 'on_demand_session' })
+  await writeMemoryTurnPolicy(key('here'), { allowed: true, reason: 'on_demand_core' })
   await run()
   await writeMemoryTurnPolicy(key('here'), { allowed: true, reason: 'explicit_continuity' })
   env.EMBEDDING_API_KEY = ''

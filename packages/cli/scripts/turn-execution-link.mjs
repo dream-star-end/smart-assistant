@@ -9,6 +9,10 @@ import { join, relative, resolve, sep } from 'node:path'
 // remain byte-pinned, whether or not the linker can see a dynamic edge to them.
 const isolated = /^(?:packages\/gateway\/dist\/(?:routes\/(?:officePreviewRoute|projectAssets|workspaceApi|skillEvalHandlers|chatProjects|appConfig|clientSessions(?:Archive|Crud|Search)?)|autoDream[A-Za-z]*|containerPreview(?:Limits)?|(?:skill|channel)Handlers)|packages\/cli\/dist\/commands\/(?:doctor|onboard|pairing|agents))\.js$/
 
+// Static documentation, skill markdown, and pure prompt copy modules do not
+// change the container runtime ABI; exclude them from the execution bridge hash.
+export const staticDocsOrPrompts = /(?:^|\/)(?:SKILL\.md|[^/]+\.md)$|^packages\/(?:gateway\/dist\/(?:prompt(?:Slot[A-Za-z]*|SupplementalSlots|PlatformBundle|Slots)|engine\/(?:platformPromptRead|promptDialect))\.js|(?:gateway|cli|storage|mcp-memory)\/dist\/(?:skills|prompts|docs)\/.+)$/
+
 // These surfaces have their own activation boundary. A detached command or
 // assistant job is NOT a second instance of the turn engine. Only exclude
 // files outside both the execution graph and the resident call sites. The
@@ -70,6 +74,7 @@ export async function executionLink({ root, esbuild, allowed, residentHash }) {
     add(path, bytes, digest) {
       const name = relative(root, path).split(sep).join('/')
       const reachable = inputs.delete(path)
+      if (staticDocsOrPrompts.test(name)) return
       if (!reachable && isolated.test(name)) return
       const value = name === 'package.json' ? runtimePackage(bytes) : digest
       link.update(name).update('\0').update(value)

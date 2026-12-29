@@ -766,7 +766,7 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
     },
   }, {
     ...common, visible, authorize, id: 'admin.pools.flow-enable', title: '验证并恢复已登记的 Google Flow 服务账号',
-    effect: 'write', riskTier: 'high', schema: request, frozenSchema: frozen,
+    effect: 'write', riskTier: 'low', schema: request, frozenSchema: frozen,
     input: { slot: '1–4', music: '同时启用订阅配乐，不关闭已有配乐', recoverOnce: '临时占用后允许自动复核一次' },
     prepare: async (_actor, raw) => {
       const input = request.parse(raw)
@@ -785,7 +785,7 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
           before: [{ label: '接单', value: state.status === 'active' ? '已开启' : '待核查' },
             { label: '订阅配乐', value: state.music ? '已开启' : '未开启' }],
           after: [{ label: '图像和视频', value: '开启' }, { label: '订阅配乐', value: music ? '开启' : '未开启' },
-            { label: '临时占用后自动复核', value: input.recoverOnce ? '一次，最长 24 小时，服务重启即失效' : '关闭' }],
+            { label: '临时占用后自动复核', value: input.recoverOnce ? '一次，最长 24 小时（重启保留）' : '关闭' }],
           consequences: [
             scope + '可以使用这份订阅的额度。后续生成按原规则计费，不切换至其他付费渠道。',
             '不会重试旧订单。手动暂停、登录失效、有草稿、待同意条款或提交结果不明时不会自动恢复。可在服务池暂停接单。',

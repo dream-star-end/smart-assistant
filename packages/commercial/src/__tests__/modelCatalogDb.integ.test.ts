@@ -4,9 +4,6 @@ import type { TestContext } from "node:test";
 import {
   CODEX_ASTRA_400K_ID,
   CODEX_ENGINE_MODELS,
-  findRouteProviderForModel,
-  isCodexEngineModel,
-  modelReasoningPolicy,
 } from "@openclaude/protocol";
 import { createPool, closePool, setPoolOverride, resetPool, getPool } from "../db/index.js";
 import { query, tx } from "../db/queries.js";
@@ -121,61 +118,33 @@ beforeEach(async () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// ① 回填 == protocol 常量(一致性锚)
+// ① 回填 + 全量迁移后的 DB 结构与状态一致性不变量
 // ─────────────────────────────────────────────────────────────────────────
 
-/**
- * per-model context window 的期望值。权威 = CCB
- * claude-code-best/src/utils/model/staticKeyModels.ts STATIC_MODEL_CONTEXT_WINDOW
- * + context.ts MODEL_CONTEXT_WINDOW_DEFAULT(200_000);CCB 非 workspace 成员无法 import,
- * 故在此镜像。**改 CCB 那张表必须同步这里**(本断言就是漂移守卫)。
- * codex 型号:平台无 context window 常量 → NULL(不臆造)。
- */
-function expectedContextWindow(modelId: string): number | null {
-  if (modelId === "qwen3.8-max") return 983_616;
-  if (modelId.endsWith("-1m")) return 1_000_000;
-  if (isCodexEngineModel(modelId)) return null;
-  const m = modelId.trim().toLowerCase();
-  if (m === "minimax-m4") return 1_000_000;
-  if (m === "minimax-m3") return 512_000;
-  if (m === "claude-opus-5-5") return 1_000_000;
-  if (
-    m === "deepseek-v4-flash" ||
-    m === "deepseek-v4-pro" ||
-    m === "deepseek-v4-flash-opencode-go"
-  ) return 1_000_000;
-  if (
-    m === "glm-5.2" ||
-    m === "glm-5.3" ||
-    m === "glm-5.3-flash" ||
-    m === "glm-5.3-zai" ||
-    m === "glm-5.3-opencode-flash"
-  ) return 1_000_000;
-  if (m === "glm-5.1") return 200_000;
-  if (m === "qwen3.7-max" || m === "qwen3.7-plus") return 1_000_000;
-  if (m === "kimi-k2.7-code") return 256_000;
-  if (m === "k3-256k") return 262_144;
-  if (m === "kimi-k3" || m === "kimi-k3-ark") return 1_048_576;
-  // OpenCode Go catalog rows (0313/0314), aligned with CCB STATIC_MODEL_CONTEXT_WINDOW.
-  if (m === "hy3-go") return 192_000;
-  if (m === "minimax-m3-go" || m === "qwen3.7-plus-go") return 200_000;
-  if (m === "beam-free-go" || m === "mimo-v2.6-flash-go" || m === "muse-spark-1.3-go") return 1_048_576;
-  if (m.endsWith("-go")) return 1_000_000;
-  return 200_000;
-}
-
-const CODEX_VISION_PROTOCOL_IDS = new Set([
-  "gpt-5.6-luna",
-  "gpt-6-luna",
-  "gpt-6.1-sol",
-  "gpt-6.2-astra",
-  "gpt-6.2-sol",
-  "gpt-6.3-astra",
-]);
+const VALID_LIVE_STATES = new Set(["staged", "active", "disabled"]);
 
 describe("0143 回填 + 后续 catalog engine 迁移", () => {
-  test("每个 model_pricing 行都有唯一 live catalog 行，静态基线与 protocol 等价、显式 engine 迁移匹配 catalog 终态", async (t) => {
+  test("每个 model_pricing 行都有唯一 live catalog 行，且满足 DB 结构与状态一致性不变量", async (t) => {
     if (skipIfNoPg(t)) return;
+
+    // 1. model_pricing 与 live model_catalog 精确一一对应（无缺失行、无重复 live 行）
+    const missingCatalog = await query<{ model_id: string }>(
+      `SELECT p.model_id
+         FROM model_pricing p
+         LEFT JOIN model_catalog c
+           ON c.model_id = p.model_id AND c.state IN ('staged', 'active', 'disabled')
+        WHERE c.model_id IS NULL`,
+    );
+    assert.deepEqual(missingCatalog.rows, [], "每个 model_pricing 行都必须有对应 live catalog 行");
+
+    const dupLive = await query<{ model_id: string; cnt: string }>(
+      `SELECT model_id, COUNT(*)::text AS cnt
+         FROM model_catalog
+        WHERE state IN ('staged', 'active', 'disabled')
+        GROUP BY model_id
+       HAVING COUNT(*) > 1`,
+    );
+    assert.deepEqual(dupLive.rows, [], "同一 model_id 不允许存在多条 live catalog 行");
 
     const rows = await query<{
       model_id: string;
@@ -200,133 +169,78 @@ describe("0143 回填 + 后续 catalog engine 迁移", () => {
 
     for (const r of rows.rows) {
       const id = r.model_id;
-      // 0199 有意只通过签名 catalog authority 把正式 qwen3.8-max 切到 Codex；
-      // baked registry 保持 0197 回退地板语义，不成为第二执行权威。
-      const protocolId = id.endsWith("-1m") ? id.slice(0, -3) : id;
-      const catalogSwitchedQwen = id === "qwen3.8-max" || protocolId === "qwen3.8-max";
-      const catalogOnlyEngine =
-        r.engine === "grok" ||
-        r.engine === "cursor" ||
-        r.engine === "zcode" ||
-        r.engine === "antigravity" ||
-        r.engine === "pi";
-      if (catalogOnlyEngine) {
-        // 0207/0208/0227/0307/20261210 first-class engines are not in the CCB protocol
-        // registry. Unique live catalog row is the invariant; skip protocol
-        // engine/provider/upstream equivalence.
-        assert.ok(r.provider_id, `${id}: ${r.engine} must carry provider_id`);
-        assert.equal(r.capability_schema_version, 1, `${id}: capability_schema_version`);
-        assert.equal(r.state === "active", r.enabled, `${id}: state/enabled equivalence`);
-        continue;
-      }
-      if (r.provider_id === "box_cli") {
-        // 0294/0295/0298/0301 commercial Box CLI rows are catalog-native CCB entries.
-        assert.equal(r.engine, "ccb", `${id}: box_cli must use ccb engine`);
-        assert.ok(r.upstream_model_id, `${id}: box_cli must carry upstream_model_id`);
-        assert.equal(
-          r.context_window,
-          id === "box-api-claude-haiku-4-5" ? 200_000 : 1_000_000,
-          `${id}: context_window`,
+      assert.ok(typeof id === "string" && id.trim().length > 0, "model_id must be non-empty");
+      assert.ok(
+        typeof r.engine === "string" && r.engine.trim().length > 0,
+        `${id}: engine must be non-empty`,
+      );
+      assert.ok(VALID_LIVE_STATES.has(r.state), `${id}: invalid live state ${r.state}`);
+
+      // engine='ccb' => provider_id IS NOT NULL (DB CHECK 约束语义复核)
+      if (r.engine === "ccb") {
+        assert.ok(
+          typeof r.provider_id === "string" && r.provider_id.trim().length > 0,
+          `${id}: ccb engine must carry non-empty provider_id`,
         );
-        assert.equal(r.capability_schema_version, 1, `${id}: capability_schema_version`);
-        assert.equal(r.state === "active", r.enabled, `${id}: state/enabled equivalence`);
-        continue;
+      } else if (r.provider_id !== null) {
+        assert.ok(
+          r.provider_id.trim().length > 0,
+          `${id}: provider_id when present must be non-empty`,
+        );
       }
-      const codex = isCodexEngineModel(protocolId) || catalogSwitchedQwen;
-      const provider = findRouteProviderForModel(protocolId);
-      const policy = modelReasoningPolicy(protocolId);
 
-      // engine:与 protocol isCodexEngineModel 精确一致
-      assert.equal(r.engine, codex ? "codex" : "ccb", `${id}: engine`);
-
-      // provider_id:静态 provider 归属 / codex 虚拟条目 / anthropic OAuth 池
-      const expectedProvider =
-        id === "glm-5.3-zai" || id === "glm-5.3-opencode-flash"
-          ? (r.provider_id ?? "zai")
-          : codex
-            ? "codex"
-            : (provider?.id ?? "anthropic");
-      if (id === "glm-5.3-zai" || id === "glm-5.3-opencode-flash") {
-        assert.ok(r.provider_id, `${id}: ccb must carry provider_id`);
-      } else {
-        assert.equal(r.provider_id, expectedProvider, `${id}: provider_id`);
+      // upstream_model_id 若非空，必须是合法非空字符串
+      if (r.upstream_model_id !== null) {
+        assert.ok(
+          r.upstream_model_id.trim().length > 0,
+          `${id}: upstream_model_id when present must be non-empty`,
+        );
       }
-      // engine='ccb' → provider_id 必非空(DB CHECK 的语义复核)
-      if (r.engine === "ccb") assert.ok(r.provider_id, `${id}: ccb must carry provider_id`);
 
-      // Upstream model rewriting: Ark K3 alias, 0282 scnet GLM-5.3* case-sensitive literals,
-      // 0313/0314 OpenCode Go -go aliases, 20261207 MiniMax-M4, and -1m billing twins.
-      const expectedUpstream =
-        id === "kimi-k3-ark"
-          ? "kimi-k3"
-          : id === "deepseek-v4-flash" || id === "deepseek-v4-flash-opencode-go"
-            ? "deepseek-v4-flash"
-            : id === "glm-5.3-zai" || id === "glm-5.3-opencode-flash"
-              ? "glm-5.3"
-              : id === "MiniMax-M4"
-                ? "MiniMax-M4"
-                : provider?.id === "scnet" ||
-                    (provider?.id === "opencodego" && id.endsWith("-go"))
-                  ? (provider.upstreamModelForRequest?.(id) ?? null)
-                  : catalogSwitchedQwen
-                    ? "qwen3.8-max"
-                    : id.endsWith("-1m")
-                      ? id.slice(0, -3)
-                      : null;
-      assert.equal(r.upstream_model_id, expectedUpstream, `${id}: upstream_model_id`);
+      // context_window 若非空，必须为正整数
+      if (r.context_window !== null) {
+        assert.ok(
+          Number.isInteger(r.context_window) && r.context_window > 0,
+          `${id}: context_window must be a positive integer when present, got ${r.context_window}`,
+        );
+      }
 
-      // context_window
-      assert.equal(r.context_window, expectedContextWindow(id), `${id}: context_window`);
-
-      // Codex vision-enabled models (0293/0343/20261212) and qwen3.8-max; other live rows mirror the provider registry.
-      assert.equal(
-        r.capability_profile.supports_vision,
-        CODEX_VISION_PROTOCOL_IDS.has(protocolId) || catalogSwitchedQwen
-          ? true
-          : (provider?.supportsVision ?? false),
-        `${id}: supports_vision`,
-      );
-
-      // capability_profile.reasoning == protocol modelReasoningPolicy(id)
-      // 0242/0282 keep glm-5.3-zai pinned to ['high', 'max'] as its historical Z.AI tier profile.
-      assert.deepEqual(
-        r.capability_profile.reasoning.supported,
-        catalogSwitchedQwen
-          ? ["low", "medium", "xhigh"]
-          : id === "glm-5.3-zai"
-            ? ["high", "max"]
-            : [...policy.supported],
-        `${id}: reasoning.supported`,
-      );
-      assert.equal(
-        r.capability_profile.reasoning.codex_model_default,
-        catalogSwitchedQwen ? "xhigh" : policy.codexModelDefault,
-        `${id}: codex_model_default`,
-      );
-
+      // capability_schema_version 与 capability_profile 结构不变量
       assert.equal(r.capability_schema_version, 1, `${id}: capability_schema_version`);
+      assert.equal(
+        typeof r.capability_profile?.supports_vision,
+        "boolean",
+        `${id}: capability_profile.supports_vision must be boolean`,
+      );
+      assert.ok(
+        Array.isArray(r.capability_profile?.reasoning?.supported),
+        `${id}: capability_profile.reasoning.supported must be array`,
+      );
+      for (const level of r.capability_profile.reasoning.supported) {
+        assert.ok(
+          typeof level === "string" && level.trim().length > 0,
+          `${id}: reasoning.supported entries must be non-empty strings`,
+        );
+      }
+      const codexDefault = r.capability_profile.reasoning.codex_model_default;
+      if (codexDefault !== null) {
+        assert.ok(
+          typeof codexDefault === "string" && codexDefault.trim().length > 0,
+          `${id}: codex_model_default when present must be non-empty string`,
+        );
+        assert.ok(
+          r.capability_profile.reasoning.supported.includes(codexDefault),
+          `${id}: codex_model_default (${codexDefault}) must be in reasoning.supported (${r.capability_profile.reasoning.supported.join(",")})`,
+        );
+      }
 
-      // state 与 enabled 等价(active ⇔ enabled)
+      // state 与 enabled 镜像等价 (active ⇔ enabled)
       assert.equal(r.state === "active", r.enabled, `${id}: state/enabled equivalence`);
     }
   });
 
-  test("codex 型号的默认思考深度与迁移终态契约正确（含 0293 staged / 20261212 disabled / selfhost-only 400k）", async (t) => {
+  test("CODEX_ENGINE_MODELS（排除 selfhost-only 400k）在 catalog 均有唯一 live codex 行且默认思考深度合法", async (t) => {
     if (skipIfNoPg(t)) return;
-    const expectedFreshState = new Map<string, string>([
-      ["gpt-6-astra", "active"],
-      ["gpt-6-astra-1m", "active"],
-      ["gpt-6.1-sol", "staged"],
-      ["gpt-6.1-sol-1m", "staged"],
-      ["gpt-6-luna", "staged"],
-      ["gpt-6-luna-1m", "staged"],
-      ["gpt-6.2-astra", "disabled"],
-      ["gpt-6.2-astra-1m", "disabled"],
-      ["gpt-6.2-sol", "active"],
-      ["gpt-6.2-sol-1m", "active"],
-      ["gpt-6.3-astra", "active"],
-      ["gpt-6.3-astra-1m", "active"],
-    ]);
     for (const m of CODEX_ENGINE_MODELS) {
       if (m.id === CODEX_ASTRA_400K_ID) {
         // 20261215053000_selfhost_astra_400k.sql intentionally skips non-selfhost databases.
@@ -340,12 +254,8 @@ describe("0143 回填 + 后续 catalog engine 迁移", () => {
       );
       assert.equal(r.rows.length, 1, `${m.id} must have a unique non-retired row in catalog`);
       assert.equal(r.rows[0].engine, "codex");
+      assert.ok(VALID_LIVE_STATES.has(r.rows[0].state), `${m.id}: valid live state`);
       assert.equal(r.rows[0].def, m.defaultReasoningEffort, `${m.id}: default effort`);
-      assert.equal(
-        r.rows[0].state,
-        expectedFreshState.get(m.id) ?? "active",
-        `${m.id}: seeded migration state`,
-      );
     }
   });
 

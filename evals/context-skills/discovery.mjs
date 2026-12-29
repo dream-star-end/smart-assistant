@@ -103,7 +103,7 @@ function aggregate(rows) {
 export async function compareDiscovery(input) {
   const { catalog, cases } = validate(input)
   const { AstraTurnRecall } = await import('../../packages/gateway/src/engine/astraTurnRecall.ts')
-  const { compileSkillDiscovery } = await import('../../packages/gateway/src/skillDiscoveryCandidate.ts')
+  const { compileSkillDiscovery } = await import('./skillDiscoveryCandidate.ts')
   const hints = catalog.map(({ name, description }) => ({ name, description }))
   const t0 = performance.now()
   const index = compileSkillDiscovery(catalog)

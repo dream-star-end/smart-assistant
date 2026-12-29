@@ -519,7 +519,7 @@ describe('check-incremental-hygiene', () => {
   })
 })
 
-describe('incremental debt uses actual merge-base source, not frozen legacy budgets', () => {
+describe('incremental debt uses actual merge-base source while keeping complexity/clones out of default fast gate (OCV5-955)', () => {
   const file = 'packages/gateway/src/example.ts'
   const branches = (n: number) => [
     'export function decide(n: number) {',
@@ -527,49 +527,55 @@ describe('incremental debt uses actual merge-base source, not frozen legacy budg
     '  return -1',
     '}',
   ].join('\n')
+  const longFunction = (lines: number, extraLine?: string) => [
+    'export function legacyHandler(input: number) {',
+    '  let total = input',
+    ...Array.from({ length: lines }, (_, i) => `  total += ${i + 1}`),
+    ...(extraLine ? [extraLine] : []),
+    '  return total',
+    '}',
+  ].join('\n')
 
-  it('only flags growth over the threshold, and preserves the old allowance on rename', () => {
+  it('allows +1 bugfix line on a legacy >100-line function and high-branch functions without blocking default fast gate', () => {
     const dir = makeTempGitRepo()
     const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args])
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
-    writeFileSync(path.join(dir, file), branches(22))
+    writeFileSync(path.join(dir, file), longFunction(105))
     git('add', file)
-    git('commit', '-qm', 'old function')
+    git('commit', '-qm', 'legacy >100-line function')
+
+    // Adding a +1 line bugfix to a >100-line legacy function must NOT fail default fast hygiene
+    writeFileSync(path.join(dir, file), longFunction(105, '  if (!Number.isFinite(total)) return 0'))
+    assert.deepEqual(checkIncrementalHygiene({ root: dir, baseRef: 'HEAD' }).violations, [])
+    assert.equal(main(['--root', dir, '--base', 'HEAD', '--enforce']), 0)
+
+    // Renaming + growing branches on a >20-branch function must NOT trigger INC-COMPLEXITY either
     const renamed = 'packages/gateway/src/moved.ts'
     git('mv', file, renamed)
-    const check = () => checkIncrementalHygiene({ root: dir, baseRef: 'HEAD' }).violations
-    assert.deepEqual(check(), [])
     writeFileSync(path.join(dir, renamed), branches(23))
-    assert.deepEqual(check().map(v => v.rule), ['INC-COMPLEXITY'])
-    writeFileSync(path.join(dir, renamed), branches(19))
-    assert.deepEqual(check(), [])
+    assert.deepEqual(checkIncrementalHygiene({ root: dir, baseRef: 'HEAD' }).violations, [])
   })
 
-  it('catches new unhandled errors and new complex functions without treating documented races as errors', () => {
+  it('still catches new unhandled void errors without treating documented best-effort paths as errors', () => {
     const dir = makeTempGitRepo()
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
     const code = [
-      branches(20),
+      branches(22),
       'try { work() } catch (err) { void err }',
       'try { close() } catch (e) { /* best-effort: transport already closed */ void e }',
     ].join('\n')
     writeFileSync(path.join(dir, file), code)
     const result = checkIncrementalHygiene({ root: dir, baseRef: 'base-ref' })
-    assert.deepEqual(result.violations.map(v => v.rule).sort(), ['INC-COMPLEXITY', 'INC-VOID-ERR'])
+    assert.deepEqual(result.violations.map(v => v.rule), ['INC-VOID-ERR'])
   })
 
-  it('rejects a new duplicate block across changed files, not a pre-existing pair or a single implementation', () => {
+  it('does not block a 12+ line duplicate block across changed files in the default fast gate', () => {
     const dir = makeTempGitRepo()
     const other = 'packages/gateway/src/other.ts'
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
-    const check = () => checkIncrementalHygiene({ root: dir, baseRef: 'HEAD' }).violations
     writeFileSync(path.join(dir, file), branches(13))
-    assert.deepEqual(check(), [])
     writeFileSync(path.join(dir, other), branches(13))
-    assert.deepEqual(check().map(v => v.rule), ['INC-CLONE'])
-    execFileSync('git', ['-C', dir, 'add', file, other])
-    execFileSync('git', ['-C', dir, 'commit', '-qm', 'prior pair'])
-    for (const p of [file, other]) writeFileSync(path.join(dir, p), `// header\n${branches(13)}`)
-    assert.deepEqual(check(), [])
+    assert.deepEqual(checkIncrementalHygiene({ root: dir, baseRef: 'HEAD' }).violations, [])
+    assert.equal(main(['--root', dir, '--base', 'HEAD', '--enforce']), 0)
   })
 })

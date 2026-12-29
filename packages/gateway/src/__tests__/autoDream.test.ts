@@ -327,7 +327,7 @@ describe('AutoDreamService cadence', () => {
     assert.equal(afterFailure.status, 'failed')
     assert.equal(afterFailure.lastAttemptAt, new Date(baseNow).toISOString())
 
-    now += 60 * 60_000
+    now += 5 * 60_000
     await service.maybeSchedule({
       agentId,
       userId: '42',
@@ -336,7 +336,18 @@ describe('AutoDreamService cadence', () => {
       userText: '第六个会话',
       assistantText: '已完成',
     })
-    assert.equal(calls, 1, 'a started paid attempt, even failed, blocks retry for 24 hours')
+    assert.equal(calls, 1, 'a failed paid attempt backs off briefly (15m) before retrying')
+
+    now += 15 * 60_000
+    await service.maybeSchedule({
+      agentId,
+      userId: '42',
+      sessionKey: 'session-7-distinct',
+      channel: 'webchat',
+      userText: '第七个会话',
+      assistantText: '已完成',
+    })
+    assert.equal(calls, 2, 'a failed paid attempt retries after 15m backoff instead of 24h penalty')
   })
 
   it('does not count failed sessions_meta rows toward the threshold', async () => {

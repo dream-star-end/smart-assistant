@@ -42,7 +42,7 @@ beforeEach(async () => {
     if (String(url) === 'https://generativelanguage.googleapis.com/v1beta/decisions') {
       decisions.push(body.input)
       assert.equal(body.model, 'gemini-decision-2')
-      assert.equal(Object.keys(body.questions).length, 2)
+      assert.ok(Object.keys(body.questions).length >= 1)
       assert.equal(new Headers(init?.headers).get('x-goog-api-key'), env.EMBEDDING_API_KEY)
       return respond()
     }
@@ -86,24 +86,28 @@ test('complementary results retain pagination after reranking; all rejected is n
   assert.doesNotMatch(neither.content[0]!.text, /body-|\.md/)
 })
 
-test('an unavailable decision keeps the original page; missing summaries never expose the body instead', async () => {
+test('an unavailable decision keeps the original page; missing summaries skip only that doc without exposing body', async () => {
   respond = async () => new Response(null, { status: 429 })
   const prior = await read()
   assert.equal(decisions.length, 1)
   assert.match(prior.telemetry!.topMatchKey!, /alpha\.md$/)
   save('beta.md', note('Beta', ''))
-  assert.match((await read()).content[0]!.text, /beta\.md/)
-  assert.equal(decisions.length, 1)
+  const mixed = await read()
+  assert.match(mixed.content[0]!.text, /beta\.md/)
+  assert.equal(decisions.length, 2)
+  assert.doesNotMatch(decisions[1]!, /body-Beta/)
+  assert.match(decisions[1]!, /office curtains are silver/)
 })
 
-test('recheck even a rejected candidate after the decision, and deny a revoked grant', async () => {
+test('an eliminated neighbour edit does not fail the winner with isError; revoked grant still denies', async () => {
   respond = async () => {
     save('alpha.md', note('Alpha', 'changed after submit'))
     return ratings(0, 3)
   }
-  const changed = await read()
-  assert.equal(changed.telemetry?.policyReason, 'core_source_changed')
-  assert.doesNotMatch(JSON.stringify(changed), /body-|alpha\.md|beta\.md/)
+  const kept = await read()
+  assert.notEqual(kept.isError, true)
+  assert.match(kept.content[0]!.text, /beta\.md/)
+  assert.doesNotMatch(kept.content[0]!.text, /alpha\.md/)
   respond = async () => {
     await writeMemoryTurnPolicy(session, { allowed: false, reason: 'explicit_ignore' })
     return ratings(3, 0)
@@ -137,7 +141,7 @@ test('cancelling a live rerank discards even a late successful result', async ()
   assert.equal(selected, null)
 })
 
-test('Core rejection and the connection policy each independently prevent archival disclosure', async () => {
+test('confirmed live hit beats archive; rejecting unrelated active hits opens archive while deep policy gates it', async () => {
   const topic = '远洋航线时间'
   save('past.md', note('Retired', topic))
   const archived = await archiveMemoryFiles(paths.agentDir('sample'), ['past.md'], {
@@ -152,10 +156,10 @@ test('Core rejection and the connection policy each independently prevent archiv
   assert.equal(decisions.length, 1)
   decisions.length = 0
   respond = async () => ratings(0, 0)
-  const rejected = await read(topic)
+  const fallbackHit = await read(topic)
   assert.equal(decisions.length, 1)
-  assert.equal(rejected.telemetry?.outcome, 'no_match')
-  assert.doesNotMatch(rejected.content[0]!.text, /Retired|past\.md/)
+  assert.equal(fallbackHit.telemetry?.policyReason, 'archived_fallback_hit')
+  assert.match(fallbackHit.content[0]!.text, /past\.md/)
   const args = { agentId: 'sample', sessionEnv: env, query: topic, hybridIndexOptions: { disableLocalModel: true } }
   assert.match((await handleCoreSearch(args)).content[0]!.text, /past\.md/)
   const restricted = { ...env, OPENCLAUDE_SESSION_KEY: `${session}-core` }
@@ -168,21 +172,29 @@ test('Core rejection and the connection policy each independently prevent archiv
   assert.doesNotMatch(weak.content[0]!.text, /Retired|past\.md/)
 })
 
-test('a lone Gemini neighbour does not conceal an exact retired topic, without sending the archive to Decisions', async () => {
+test('a lone Gemini neighbour is vetoed by Decision and reveals archived topic, including punctuated Chinese and lowercase IDs', async () => {
   const topic = 'AmberRail entry protocol'
   const agentId = 'single-neighbour'
   const folder = join(paths.agentDir(agentId), 'memory')
   mkdirSync(folder, { recursive: true })
   writeFileSync(join(folder, 'alpha.md'), note('Alpha', 'office curtains are silver'))
   writeFileSync(join(folder, 'old-station.md'), note('Retired', topic))
-  const archived = await archiveMemoryFiles(paths.agentDir(agentId), ['old-station.md'], {
+  writeFileSync(join(folder, 'old-server.md'), note('旧服务器', '旧服务器配置使用 postgresql 和 redis'))
+  const archived = await archiveMemoryFiles(paths.agentDir(agentId), ['old-station.md', 'old-server.md'], {
     reason: 'superseded', actor: 'test',
   })
-  assert.equal(archived.archived.length, 1)
+  assert.equal(archived.archived.length, 2)
   const result = await handleCoreSearch({ agentId, query: topic, sessionEnv: env, interactive: true })
   assert.equal(result.telemetry?.semanticBackend, 'gemini-embedding-2')
   assert.equal(result.telemetry?.policyReason, 'archived_fallback_hit')
   assert.match(result.content[0]!.text, /old-station\.md/)
   assert.doesNotMatch(result.content[0]!.text, /alpha\.md|beta\.md/)
-  assert.equal(decisions.length, 0)
+  assert.equal(decisions.length, 1)
+  assert.doesNotMatch(decisions[0]!, /Retired|old-station/)
+
+  // Punctuated Chinese query and lowercase technical terms also recover archived memories.
+  const zhResult = await handleCoreSearch({ agentId, query: '旧服务器配置？', sessionEnv: env, interactive: true })
+  assert.match(zhResult.content[0]!.text, /old-server\.md/)
+  const techResult = await handleCoreSearch({ agentId, query: 'postgresql redis 配置', sessionEnv: env, interactive: true })
+  assert.match(techResult.content[0]!.text, /old-server\.md/)
 })

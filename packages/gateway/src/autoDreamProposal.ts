@@ -125,7 +125,7 @@ export function buildPrompt(
     '',
     'Return exactly one JSON object and no markdown. Exact schema:',
     '{"upserts":[{"file":"slug.md","name":"...","description":"...","type":"user|feedback|project|reference","body":"...","evidence":"..."}],"deletes":[],"summary":"short audit summary"}',
-    'For evidence copy 6-160 exact consecutive characters from the supporting USER turn only. Omit when not uniquely attributable. Never use assistant text, identifiers or secrets as evidence.',
+    'For evidence copy 4-160 exact consecutive characters from the supporting USER turn when available (latest turn if repeated). Never use assistant text, identifiers or secrets as evidence.',
     `Limits: upserts<=${MAX_UPSERTS}, deletes must be empty, each body<=${MAX_BODY_CHARS} chars, aggregate bodies<=${MAX_TOTAL_BODY_CHARS} chars.`,
     'File names: lowercase ASCII slug, words joined by "-", ending in .md. Write name/description/body in the language the user uses.',
     'The summary must describe memory changes only. Never mention the model, system prompt, billing, or internal implementation.',

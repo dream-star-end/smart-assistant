@@ -55,22 +55,23 @@ export class AutoDreamPolicyClient {
     this.ttlMs = deps.ttlMs ?? CACHE_TTL_MS
   }
 
-  async get(options: { fresh?: boolean } = {}): Promise<AutoDreamPolicy> {
-    // Only fail-closed results are cached. Reusing an enabled result across
-    // triggers could start a paid call just after opt-out/plan expiry/admin
-    // model disable. The claim path additionally requests a forced fresh read.
+  async get(options: { fresh?: boolean } = {}): Promise<AutoDreamPolicy | null> {
+    // Only authoritative fail-closed results are cached. Transient network/5xx
+    // outages return null without poisoning the negative cache, so callers keep
+    // queued turns pending (done=-1) instead of permanently discarding them.
     if (
       !options.fresh &&
       this.cached?.policy.enabled === false &&
       this.now() - this.cached.at < this.ttlMs
     )
       return this.cached.policy
-    const policy = await this.fetch().catch(() => ({ enabled: false as const }))
+    const policy = await this.fetch().catch(() => null)
+    if (policy === null) return null
     this.cached = policy.enabled ? null : { at: this.now(), policy }
     return policy
   }
 
-  private async fetch(): Promise<AutoDreamPolicy> {
+  private async fetch(): Promise<AutoDreamPolicy | null> {
     const endpoint = this.env ?? masterRequestSettings()
     const base = endpoint.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
     const token = endpoint.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
@@ -83,6 +84,8 @@ export class AutoDreamPolicyClient {
         for await (const _chunk of res.body) {
           /* drain */
         }
+        // Treat 5xx / 429 as transient unavailability, never as an authoritative disable.
+        if (res.statusCode >= 500 || res.statusCode === 429) return null
         return { enabled: false }
       }
       const chunks: Buffer[] = []

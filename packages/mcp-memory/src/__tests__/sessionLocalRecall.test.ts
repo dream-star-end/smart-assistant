@@ -380,3 +380,33 @@ test('a partial history window may fill open slots, not displace a full lexical 
   assert.match(spare.content[0]!.text, /• recent /)
   assert.equal(spare.telemetry?.sessionVectors?.contributed, 1)
 })
+
+test('P0-3: on_demand_session, subagent inherited_parent_allow, and personal IM DM sessions support semantic session search', async () => {
+  await seed('travel', 'always choose the aisle')
+  // 1. on_demand_session (default turn without CONTINUITY_RES) works
+  await writeMemoryTurnPolicy(key('here'), { allowed: true, reason: 'on_demand_session' })
+  const onDemand = await context().run()
+  assert.equal(onDemand.telemetry?.retrievalMode, 'semantic')
+  assert.match(onDemand.content[0]!.text, /always choose the aisle/)
+
+  // 2. inherited_parent_allow (subagent) works
+  await writeMemoryTurnPolicy(key('here'), { allowed: true, reason: 'inherited_parent_allow' })
+  const subagent = await context().run()
+  assert.equal(subagent.telemetry?.retrievalMode, 'semantic')
+  assert.match(subagent.content[0]!.text, /always choose the aisle/)
+
+  // 3. Personal IM DM session (wechat) is both searchable and able to search semantically
+  const wxKey = 'agent:main:wechat:dm:wx-user-1'
+  await upsertSessionMeta({
+    id: wxKey, agentId: 'main', peerId: 'wx-user-1', channel: 'wechat',
+    title: '出行沟通', startedAt: 1, lastAt: 3, turnCount: 1, totalCostUSD: 0,
+  })
+  await indexTurn(wxKey, 1, 'always choose the aisle in wechat', 'ok')
+  const wxCallerKey = 'agent:main:wechat:dm:wx-caller'
+  await writeMemoryTurnPolicy(wxCallerKey, { allowed: true, reason: 'on_demand_session' })
+  const wxCtx = context().ctx
+  wxCtx.sessionEnv = { ...process.env, OPENCLAUDE_SESSION_KEY: wxCallerKey }
+  const wxRes = await handleSessionSearch(wxCtx, { query: 'corridor' })
+  assert.equal(wxRes.telemetry?.retrievalMode, 'semantic')
+  assert.match(wxRes.content[0]!.text, /wechat/)
+})

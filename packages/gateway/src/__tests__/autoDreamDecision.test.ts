@@ -69,13 +69,13 @@ test('one batch reviews only scoped summaries, discards an exception and stores 
   const packets: string[] = []
   const runner = setup(async (input, questions) => {
     packets.push(input, Object.keys(questions).join(','))
-    return { item0: choice('keep'), item1: choice('discard') }
+    return { item0: choice('keep'), item1: choice('discard'), item2: choice('discard') }
   }, rows)
   await runner.create().maybeSchedule(trigger)
   assert.equal(packets.length, 2)
-  assert.equal(packets[1], 'item0,item1')
+  assert.equal(packets[1], 'item0,item1,item2')
   assert.match(packets[0]!, /发布后核对实际运行版本/)
-  assert.doesNotMatch(packets[0]!, /每次发新版|说明会投影|助手|私有上下文|测试正文|\.md|session|peer|c:401/)
+  assert.doesNotMatch(packets[0]!, /每次发新版|说明会投影|助手回复|私有上下文|测试正文|\.md|session|peer|c:401/)
   const dir = new MemoryDir(id)
   const row = await dir.read(yes.file)
   assert.ok(row)
@@ -83,6 +83,27 @@ test('one batch reviews only scoped summaries, discards an exception and stores 
   assert.equal(await dir.read('screen.md'), null)
   assert.equal(await dir.read('guess.md'), null)
   assert.equal(runner.remaining(), 3)
+})
+
+test('short (>=4 char) quotes, repeated preferences and unanchored proposals are evaluated instead of silently dropped', async () => {
+  const id = 'dream-p01-relaxed'
+  await turn(id, 1, '请用中文回答。')
+  const latest = await turn(id, 2, '以后都用中文回答，不要用表格。')
+  const shortNote = note('lang.md', '默认使用中文回复', '用中文回答')
+  const unanchoredKeep = note('style.md', '回答简洁直给')
+  const unanchoredDiscard = note('temp.md', '临时草稿偏好')
+  const runner = setup(async () => ({
+    item0: choice('keep'),
+    item1: choice('uncertain'),
+    item2: choice('discard'),
+  }), [shortNote, unanchoredKeep, unanchoredDiscard])
+  await runner.create().maybeSchedule(latest)
+  const dir = new MemoryDir(id)
+  const savedShort = await dir.read('lang.md')
+  assert.ok(savedShort)
+  assert.equal((await verifiedMemoryOrigin(userId, id, 'lang.md', savedShort.content)).sourceSessionId, latest.peerId)
+  assert.ok(await dir.read('style.md'))
+  assert.equal(await dir.read('temp.md'), null)
 })
 
 for (const [label, text] of [

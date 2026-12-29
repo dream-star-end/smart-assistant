@@ -137,12 +137,13 @@ test('pre-existing checked target, bounded idle wait and no re-submission',async
   assert.equal(y.actions.length,1)
   assert.match(y.state.message,/拦截重复/)
 })
-test('literal stays on device; short state excludes values, secrets, native IDs and title; partial never proves absence',async()=>{
+test('literal stays on device; short state excludes password fields, secrets, native IDs and title; partial never proves absence',async()=>{
   const r=rig({plan:()=>reply({op:'type'})})
-  r.obs.controls.push(control('secret'),control('private',{role:'edit'}))
+  r.obs.controls.push(control('secret'),control('搜索',{role:'edit'}),control('private',{role:'password'}),control('密码',{role:'edit'}))
   await r.run('输入「样本文字」')
   assert.equal(r.actions[0].text,'样本文字')
-  assert.doesNotMatch(JSON.stringify(r.requests),/样本文字|secret|private|local-|hidden|33:45/)
+  assert.doesNotMatch(JSON.stringify(r.requests),/样本文字|secret|private|密码|local-|hidden|33:45/)
+  assert.ok(r.requests[0].scene.controls.some(c=>c.name==='搜索' && c.role==='edit'))
   assert.throws(()=>describeGoal('发送验证码'))
   assert.throws(()=>describeGoal('输入「abc」输入「123」'))
   const scene=snapshot({...r.obs,controls:Array.from({length:125},(_,i)=>control('A'+i))},'A110',{x:35,y:41}).scene

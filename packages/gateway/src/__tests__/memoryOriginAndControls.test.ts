@@ -65,7 +65,7 @@ it('binds only a unique user excerpt, not the first session or assistant; deleti
       assistantText: 'I suggest a weekly summary' })
   }
   const page = await loadAutoDreamQueue({ agentId, userId: owner, afterSeq: 0, limit: 10 })
-  assert.equal(matchMemorySource('统一使用中文周报', snippets, page.sources), undefined)
+  assert.equal(matchMemorySource('统一使用中文周报', snippets, page.sources)?.seq, page.sources[1]?.seq)
   assert.equal(matchMemorySource('a weekly summary', snippets, page.sources), undefined)
   const svc = new AutoDreamService({
     policyClient: { get: async () => model } as never,
@@ -173,4 +173,42 @@ it('DELETE /api/sessions/:id preserves long-term memory by default and retires o
   assert.deepEqual(resTrue, { status: 200, body: { ok: true } })
   assert.equal(await mem4.read('retire-on-true.md'), null)
   assert.ok(await mem4.readPaused('retire-on-true.md'))
+})
+
+it('P1-2: personal IM DM channels retain provenance while group chats stay excluded', async () => {
+  const { rememberMemoryOrigin } = await import('../memoryProvenance.js')
+  const agentId = 'im-origin'
+  const mem = new MemoryDir(agentId)
+  const dmText = '以后周报统一用英文标题'
+  const dmKey = `agent:${agentId}:wechat:dm:wx-user-1`
+  await indexTurn(dmKey, 1, dmText, 'ok')
+  const dmSeq = await recordAutoDreamSuccessfulSession({
+    agentId, sessionId: dmKey, channel: 'wechat', completedAt: Date.now(),
+    source: { userId: owner, projectId: null, turnIdx: 1, userHash: sha256Hex(dmText) },
+  })
+  const groupText = '群里讨论用英文标题'
+  const groupKey = `agent:${agentId}:wechat:group:wx-group-1`
+  await indexTurn(groupKey, 1, groupText, 'ok')
+  await recordAutoDreamSuccessfulSession({
+    agentId, sessionId: groupKey, channel: 'wechat', completedAt: Date.now(),
+    source: { userId: owner, projectId: null, turnIdx: 1, userHash: sha256Hex(groupText) },
+  })
+  assert.ok((await mem.applyAutoAdds({
+    creates: [
+      { file: 'dm-pref.md', content: '---\nname: 周报\ndescription: 英文标题\ntype: user\n---\n英文标题' },
+      { file: 'grp-pref.md', content: '---\nname: 群规则\ndescription: 群讨论\ntype: user\n---\n群讨论' },
+    ],
+  })).ok)
+  const page = await loadAutoDreamQueue({ agentId, userId: owner, afterSeq: 0, limit: 10 })
+  const dmSrc = page.sources.find(s => s.seq === dmSeq)
+  const grpSrc = page.sources.find(s => s.id === groupKey)
+  assert.ok(dmSrc && grpSrc)
+  const dmNote = (await mem.read('dm-pref.md'))!
+  const grpNote = (await mem.read('grp-pref.md'))!
+  await rememberMemoryOrigin(owner, agentId, 'dm-pref.md', dmNote.content, dmSrc)
+  await rememberMemoryOrigin(owner, agentId, 'grp-pref.md', grpNote.content, grpSrc)
+  assert.deepEqual(await verifiedMemoryOrigin(owner, agentId, 'dm-pref.md', dmNote.content), {
+    sourceSessionId: dmKey, sourceSessionVerified: true,
+  })
+  assert.deepEqual(await verifiedMemoryOrigin(owner, agentId, 'grp-pref.md', grpNote.content), {})
 })

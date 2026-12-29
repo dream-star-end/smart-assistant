@@ -290,7 +290,7 @@ export class SystemActionStore {
       if (this.db.prepare("SELECT 1 FROM system_actions WHERE user_id=? AND resource_key=? AND state='unknown'").get(input.userId, digest(input.resourceKey))) throw new SystemActionError('RECONCILIATION_REQUIRED')
       const id = randomUUID()
       const now = this.now()
-      const ttl = input.ttlMs ?? 300000
+      const ttl = input.ttlMs ?? 900_000
       if (!Number.isSafeInteger(ttl) || ttl <= 0 || ttl > 3600000) throw new SystemActionError('INVALID_INPUT')
       const sealed = this.seal(body, { id, user_id: input.userId, input_hash: inputHash })
       this.db.prepare(`INSERT INTO system_actions (id,user_id,session_id,agent_id,operation_id,operation_version,executor,
@@ -326,7 +326,7 @@ export class SystemActionStore {
       if (blocked) throw new SystemActionError(blocked.state === 'unknown' ? 'RECONCILIATION_REQUIRED' : 'CONFLICT')
       const id = randomUUID()
       const now = this.now()
-      const ttl = input.ttlMs ?? 300000
+      const ttl = input.ttlMs ?? 900_000
       if (!Number.isSafeInteger(ttl) || ttl <= 0 || ttl > 3600000) throw new SystemActionError('INVALID_INPUT')
       const nonce = randomBytes(32).toString('base64url')
       const sealed = this.seal(body, { id, user_id: input.userId, input_hash: inputHash })

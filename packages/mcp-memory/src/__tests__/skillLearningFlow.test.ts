@@ -17,7 +17,7 @@ after(async () => { await closeSessionsDb(); rmSync(home, { recursive: true, for
 
 const store = buildAgentSkillStore('main')
 const name = 'month-close'
-const term = '月底经营对账表'
+const term = '月度账目核查单'
 const meta = { name, description: '经营对账检查清单' }
 const task = (n: string) => ({
   agentId: 'main', sessionKey: 'agent:main:webchat:dm:private-' + n,
@@ -59,7 +59,7 @@ test('isolated personal discovery: no writes without consent, deterministic corr
     { OPENCLAUDE_SKILL_TRAIN_RUN_ID: 'test' }, { OPENCLAUDE_ADVISOR_READ_ONLY: '1' },
   ]) assert.doesNotMatch(await find(env), /按需查阅线索/)
   const list = await handleSkillListRead(store, { agentId: 'main', allowSideEffects: false, env: {} })
-  assert.doesNotMatch(list.content[0]!.text, /按需查阅线索|月底经营对账表/)
+  assert.doesNotMatch(list.content[0]!.text, /按需查阅线索|月度账目核查单/)
   const db = await getSessionsDb()
   const raw = JSON.stringify(db.prepare('SELECT state FROM skill_learning_local').get())
   assert.doesNotMatch(raw, /private-|手工流程|month-close|经营对账|webchat/)

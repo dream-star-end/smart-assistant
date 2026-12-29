@@ -14,7 +14,7 @@ export const POOL_VERSION = '1.2-flow-pool'
 export const SLOTS = [1, 2, 3, 4] as const
 export type Slot = (typeof SLOTS)[number]
 type Status = 'active' | 'paused' | 'login' | 'review'
-interface Member { slot: Slot; status: Status; checkedAt: number; music?: boolean }
+interface Member { slot: Slot; status: Status; checkedAt: number; music?: boolean; recoverOnceUntil?: number }
 
 export const validSlot = (id: unknown): id is Slot => SLOTS.some(n => n === id)
 
@@ -198,7 +198,20 @@ export class FlowServicePool {
     for (const row of rows) {
       if (!validSlot(row?.slot) || this.members.has(row.slot) || !Number.isFinite(row.checkedAt) ||
           !['active', 'paused', 'login', 'review'].includes(row.status)) throw new Error('Invalid Flow pool member')
-      this.members.set(row.slot, { slot: row.slot, status: row.status, checkedAt: row.checkedAt, music: row.music === true && row.status === 'active' })
+      const recoverOnceUntil =
+        row.status === 'active' &&
+        typeof row.recoverOnceUntil === 'number' &&
+        Number.isFinite(row.recoverOnceUntil) &&
+        row.recoverOnceUntil > 0
+          ? row.recoverOnceUntil
+          : undefined
+      this.members.set(row.slot, {
+        slot: row.slot,
+        status: row.status,
+        checkedAt: row.checkedAt,
+        music: row.music === true && row.status !== 'paused' && row.status !== 'login',
+        ...(recoverOnceUntil !== undefined ? { recoverOnceUntil } : {}),
+      })
     }
   }
 
@@ -281,12 +294,18 @@ export class FlowServicePool {
       version = randomUUID()
       this.revisions.set(member, version)
     }
-    return { version, status: member.status, music: member.music === true }
+    return {
+      version,
+      status: member.status,
+      music: member.music === true,
+      ...(member.recoverOnceUntil !== undefined ? { recoverOnceUntil: member.recoverOnceUntil } : {}),
+    }
   }
 
   async enableVerified(
     slot: Slot, version: string, music: boolean,
     probeMusic: (slot: Slot) => Promise<boolean>, reauthorize: () => Promise<void>,
+    recoverOnceUntil?: number,
   ) {
     const state = this.ownerState(slot)
     if (!state || state.version !== version || !['review', 'active'].includes(state.status) ||
@@ -302,7 +321,13 @@ export class FlowServicePool {
       if (this.ownerState(slot)?.version !== version) {
         throw new FlowError(409, 'FLOW_BUSY', '请重新核对服务账号状态')
       }
-      this.save({ slot, status: 'active', checkedAt: Date.now(), music: enableMusic })
+      this.save({
+        slot,
+        status: 'active',
+        checkedAt: Date.now(),
+        music: enableMusic,
+        ...(recoverOnceUntil !== undefined ? { recoverOnceUntil } : {}),
+      })
       return this.ownerState(slot)!
     } finally {
       this.checking.delete(slot)
@@ -317,7 +342,7 @@ export class FlowServicePool {
     const current = this.members.get(slot)
     if (!active) {
       if (!current && this.checking.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '正在登记该账号')
-      if (current) this.save({ ...current, status: 'paused', music: false })
+      if (current) this.save({ slot: current.slot, status: 'paused', checkedAt: current.checkedAt, music: false })
       return
     }
     if (this.checking.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '正在验证该账号')
@@ -347,7 +372,14 @@ export class FlowServicePool {
     const member = this.members.get(slot)
     if (member?.status !== 'active') return
     const status = code === 'FLOW_STUDIO_BROWSER_LOGIN' ? 'login' : 'review'
-    const row: Member = { ...member, status, music: false }
+    // Keep music preference across non-login review so recovery restores it;
+    // list()/musicOnline still report music off while status !== 'active'.
+    const row: Member = {
+      slot: member.slot,
+      status,
+      checkedAt: member.checkedAt,
+      music: status === 'login' ? false : member.music === true,
+    }
     this.members.set(slot, row) // stop dispatch even on disk failure
     this.save(row)
   }

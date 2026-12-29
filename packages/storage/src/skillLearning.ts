@@ -165,6 +165,10 @@ function eligibleGuide(row: SkillContent) {
     !/(付费|扣款|外发|转账|发布|部署|回退|授权|删除|支付|运维|payment|deploy|billing)/i.test(row.name + ' ' + row.description + ' ' + row.body)
 }
 
+function hanChars(text: string): Set<string> {
+  return new Set(text.match(/\p{Script=Han}/gu) ?? [])
+}
+
 /** An actual miss is not enough. Recheck a shorter subject from the original
  * query, independently against the current full authorized catalog. The
  * subject must uniquely identify this guide, not a single generic word. */
@@ -177,6 +181,16 @@ function corroborates(term: string, rows: SkillMetadata[], name: string) {
       const hits = searchSkillMetadata(rows, fragment, 2)
       if (hits.length === 1 && hits[0]!.name === name) return true
     }
+  }
+  const qChars = hanChars(term)
+  if (qChars.size >= 2) {
+    const matched = rows.filter(row => {
+      const metaChars = hanChars(`${row.name} ${row.description} ${(row.tags ?? []).join(' ')}`)
+      let overlap = 0
+      for (const ch of qChars) if (metaChars.has(ch)) overlap++
+      return overlap >= 2
+    })
+    if (matched.length === 1 && matched[0]!.name === name) return true
   }
   return false
 }

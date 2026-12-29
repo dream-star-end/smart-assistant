@@ -72,6 +72,10 @@ function explicitChange(text: string): Change | undefined {
   return { topic: direct[1]!, oldValue, newValue }
 }
 
+function normalizeTopic(value: string): string {
+  return value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
+}
+
 function matchingNote(notes: Note[], value: string) {
   const exact = notes.find(note => {
     const body = note.body.replace(/[。.]$/u, '')
@@ -82,13 +86,17 @@ function matchingNote(notes: Note[], value: string) {
   return hits.length === 1 ? hits[0] : undefined
 }
 
-async function evidenceValid(ctx: Context, notes: Note[]): Promise<boolean> {
+async function evidenceValid(ctx: Context, notes: Note[], index: number): Promise<boolean> {
   const { trigger, batch } = ctx
   const { agentId, userId } = trigger
-  const i = batch.selected.findIndex(s => s.seq === trigger.markerSeq && s.id === trigger.sessionKey)
-  const source = batch.selected[i]
-  const slice = batch.reviewed[i]
-  if (!source?.peerId || !PERSONAL_CORRECTION_CHANNELS.has(source.channel) || source.seq !== slice?.seq ||
+  const source = batch.selected[index]
+  const slice = batch.reviewed[index]
+  const hasOrigin = source
+    ? source.channel === 'webchat'
+      ? Boolean(source.peerId)
+      : Boolean(source.peerId) || source.id.includes(`:${source.channel}:dm:`)
+    : false
+  if (!source || !hasOrigin || !PERSONAL_CORRECTION_CHANNELS.has(source.channel) || source.seq !== slice?.seq ||
       slice.offset !== 0 || !slice.done || !(await sourceAllowed(source, trigger))) return false
   for (const note of notes) {
     const proof = await memoryControls().verifiedMemoryOrigin(userId, agentId, note.file, note.rawContent)
@@ -96,7 +104,7 @@ async function evidenceValid(ctx: Context, notes: Note[]): Promise<boolean> {
   }
   const turn = source.readTurn()
   return Boolean(turn && sha256Hex(turn.user) === source.userHash &&
-    turn.user === trigger.userText && turn.user.trim() === batch.userSlices[i])
+    turn.user.trim() === batch.userSlices[index])
 }
 
 /** Never add a new value or use a note emitted by this extraction. The
@@ -107,12 +115,30 @@ export async function reviewCorrections(ctx: Context, files: Note[], batchId: st
   const text = trigger.userText.trim()
   const inputs = [...batch.userSlices, text].filter(line =>
     oneOff(line) || /改为|改成|改用|换成|转为|不再|更正|纠正/u.test(line))
-  const protectedFiles = new Set(files.filter(f => inputs.some(line => line.includes(f.name))).map(f => f.file))
+  const normalizedInputs = inputs.map(normalizeTopic)
+  const protectedFiles = new Set(
+    files.filter(f => {
+      const topic = normalizeTopic(f.name)
+      return normalizedInputs.some(line => line.includes(topic))
+    }).map(f => f.file),
+  )
   const unchanged = { protectedFiles, archived: undefined }
   if (!ctx.enhanced || !/^[0-9a-f]{32}$/.test(ctx.authorizationEpoch ?? '') || trigger.projectId) return unchanged
-  const change = explicitChange(text)
-  if (!change || batch.userSlices.filter(line => line.includes(change.topic)).length !== 1) return unchanged
-  const sameTopic = files.filter(f => f.name === change.topic)
+  let matchedIndex = -1
+  let change: Change | undefined
+  // Scan selected batch slices from newest to oldest so backlog >8 turns never disables corrections.
+  for (let i = batch.userSlices.length - 1; i >= 0; i--) {
+    const candidate = explicitChange(batch.userSlices[i]!.trim())
+    if (candidate) {
+      matchedIndex = i
+      change = candidate
+      break
+    }
+  }
+  if (!change || matchedIndex < 0) return unchanged
+  const normChangeTopic = normalizeTopic(change.topic)
+  if (batch.userSlices.filter(line => normalizeTopic(line).includes(normChangeTopic)).length !== 1) return unchanged
+  const sameTopic = files.filter(f => normalizeTopic(f.name) === normChangeTopic)
   if (!sameTopic.length) return unchanged
   const current = matchingNote(sameTopic, change.newValue)
   const previous = change.oldValue
@@ -126,10 +152,10 @@ export async function reviewCorrections(ctx: Context, files: Note[], batchId: st
   if (current && previous.type !== current.type) return unchanged
   const checked = current ? [previous, current] : [previous]
   if (checked.some(f => !memory.rendered.some(m => m.file === f.file && m.content === f.rawContent))) return unchanged
-  if (!(await evidenceValid(ctx, checked))) return unchanged
+  if (!(await evidenceValid(ctx, checked, matchedIndex))) return unchanged
   const archived = await archiveCorrectedAutoNote({
-    agentDir: paths.agentDir(trigger.agentId), batchId, topic: change.topic, previous, current,
-    verifyEvidenceAndConsent: async () => await ctx.isStillAuthorized() && await evidenceValid(ctx, checked),
+    agentDir: paths.agentDir(trigger.agentId), batchId, topic: previous.name, previous, current,
+    verifyEvidenceAndConsent: async () => await ctx.isStillAuthorized() && await evidenceValid(ctx, checked, matchedIndex),
   })
   if (archived) memoryControls().invalidateMemoryHints(trigger.agentId)
   return { protectedFiles, archived }

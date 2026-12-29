@@ -16,6 +16,13 @@ function parseRetryAfter(raw: string | undefined) {
   if (raw.length === 29 && date.toUTCString() === raw) return date.getTime() - Date.now()
 }
 
+function parseGeminiRetryDelay(body: string): number | undefined {
+  const m = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/u.exec(body.slice(0, 4096))
+  if (!m) return
+  const ms = Math.ceil(Number(m[1]) * 1000)
+  return Number.isSafeInteger(ms) && ms > 0 && ms <= 300_000 ? ms : undefined
+}
+
 /** Both direct and gateway-managed paths expose numbers only for throttles. */
 function embeddingRateLimited(retryAfterMs: unknown) {
   const error = Object.assign(new Error('Embedding API error 429: rate limited'), { status: 429 })
@@ -33,8 +40,14 @@ export async function sendEmbeddingRequest(
   if (dispatcher) init.dispatcher = dispatcher
   const resp = await fetch(url, init)
   if (resp.status === 429) {
-    void resp.body?.cancel().catch(() => undefined)
-    throw embeddingRateLimited(parseRetryAfter(resp.headers?.get('retry-after')?.trim()))
+    let retryAfterMs = parseRetryAfter(resp.headers?.get('retry-after')?.trim())
+    if (retryAfterMs === undefined) {
+      const body = await resp.text().catch(() => '')
+      retryAfterMs = parseGeminiRetryDelay(body)
+    } else {
+      void resp.body?.cancel().catch(() => undefined)
+    }
+    throw embeddingRateLimited(retryAfterMs)
   }
   if (!resp.ok) {
     const body = await resp.text().catch(() => '')

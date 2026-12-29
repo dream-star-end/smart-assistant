@@ -12,10 +12,14 @@ type Sample = {
 type Decision = { eligible: boolean; reason: string; usedPct: number }
 
 const STOP_FILE = '/etc/openclaude/generated-cold.disabled'
-const PRESSURE_LIMITS = { cpu: 30, io: 3, memory: 1 } as const
+const PRESSURE_RULES = [
+  { name: 'cpu', metric: 'some', limit: 30 },
+  { name: 'io', metric: 'full', limit: 15 },
+  { name: 'memory', metric: 'full', limit: 5 },
+] as const
 
-// Select a single, well-formed kernel line. Neither PSI full nor avg60 is a
-// substitute for some avg10, and missing evidence must never imply zero load.
+// Select a single, well-formed kernel PSI line. Use `full` for io/memory
+// (avoiding normal background `some` jitter) and `some` for cpu.
 function readMetric(text: string | undefined, prefix: string, pattern: RegExp): number {
   const lines = text?.split('\n').filter((line) => line.startsWith(prefix))
   if (lines?.length !== 1) return NaN
@@ -52,10 +56,11 @@ export function assessGeneratedTierGate(sample: Sample): Decision {
   )
   if (!Number.isSafeInteger(availableKiB)) return deny('meminfo_unavailable')
   if (availableKiB < 2 * 1024 * 1024) return deny('low_memory')
-  for (const name of ['cpu', 'io', 'memory'] as const) {
-    const avg10 = readMetric(sample[name], 'some', /^some[ \t]+avg10=(\d+(?:\.\d+)?)(?:[ \t]|$)/)
+  for (const { name, metric, limit } of PRESSURE_RULES) {
+    const pattern = new RegExp(`^${metric}[ \\t]+avg10=(\\d+(?:\\.\\d+)?)(?:[ \\t]|$)`)
+    const avg10 = readMetric(sample[name], metric, pattern)
     if (!Number.isFinite(avg10) || avg10 > 100) return deny(`psi_${name}_unavailable`)
-    if (avg10 >= PRESSURE_LIMITS[name]) return deny(`psi_${name}`)
+    if (avg10 >= limit) return deny(`psi_${name}`)
   }
   return { eligible: true, reason: 'ok', usedPct }
 }

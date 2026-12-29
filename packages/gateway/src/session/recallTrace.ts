@@ -2,6 +2,16 @@ import { memoryDecisionAvailable, type MemoryTurnPolicyDecision } from '@opencla
 import { isRegisteredAssistantOrchestrator } from '../engine/assistantOrchestratorHook.js'
 import { implicitMemoryTask, type RecallProof } from '../engine/semanticIndex.js'
 
+const PERSONAL_DM_CHANNELS = new Set([
+  'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
+])
+
+function isPersonalDirectChannel(channel: string, sessionKey: string): boolean {
+  if (!PERSONAL_DM_CHANNELS.has(channel)) return false
+  if (channel === 'webchat') return !sessionKey.includes(':group:') && !sessionKey.includes(':channel:')
+  return sessionKey.includes(`:${channel}:dm:`)
+}
+
 // Pin the recall decision and trace to submit's generation. The registry,
 // policy service and delivery journal remain owned by the resident gateway.
 export function shouldEnableImplicitMemoryRecall(input: {
@@ -16,7 +26,7 @@ export function shouldEnableImplicitMemoryRecall(input: {
 }): boolean {
   return (
     !input.continuity &&
-    input.channel === 'webchat' &&
+    isPersonalDirectChannel(input.channel, input.sessionKey) &&
     Boolean(input.userId) &&
     !input.parentSessionKey &&
     implicitMemoryTask(input.turnUserText, input.memoryTurnPolicy) &&

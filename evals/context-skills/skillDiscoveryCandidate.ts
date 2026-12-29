@@ -4,8 +4,8 @@
  * the caller must supply the CURRENT authorized metadata on every lookup.
  */
 import { cleanSkillQuery } from '@openclaude/storage'
-import { deriveSkillQueries, tokenizeZhAware } from './skillRetrievalShadow.js'
-import { label } from './contracts/engineRecallTopic.js'
+import { deriveSkillQueries, tokenizeZhAware } from '../../packages/gateway/src/skillRetrievalShadow.js'
+import { label } from '../../packages/gateway/src/contracts/engineRecallTopic.js'
 
 export interface DiscoveryMetadata {
   name: string

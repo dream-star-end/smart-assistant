@@ -26,13 +26,13 @@ async function search(item: SkillMetadata, env: NodeJS.ProcessEnv = {}) {
 test('delivery hints only annotate scoped search results; list/view and unrelated skills stay intact', async () => {
   const item = row('flow-media')
   const fast = await search(item)
-  assert.match(fast, /原始说明\n快查：.*oc-flow status --json/)
-  assert.doesNotMatch(fast, /积分|[0-9]+ Flow/)
-  assert.match(await search(row('coding-suite')), /双击跨回执/)
+  assert.match(fast, /原始说明\n快查：.*oc-flow status --json.*（完整参数与排障见 skill_view）/)
+  assert.doesNotMatch(fast, /积分|[0-9]+ Flow|快查仅适用简单只读|复杂或执行前|涉及变更前/)
+  assert.match(await search(row('coding-suite')), /双击跨回执.*（完整参数与排障见 skill_view）/)
   assert.match(await search(row('blog-writer')), /blog_draft 正文用 body/)
   // Billing-sensitive production switches must still lead to the full guide.
   assert.match(await search(row('minimax-media')), /call .*skill_view/)
-  assert.match(await search(row('v5-release-train-wait-resume', 'shared')), /唯一派发.*先用 skill_view/)
+  assert.match(await search(row('v5-release-train-wait-resume', 'shared')), /唯一派发（详见 skill_view）/)
   assert.doesNotMatch(await search(row('ths')), /快查：/)
   const list = await handleSkillListRead(store(item), ctx)
   assert.doesNotMatch(list.content[0]!.text, /oc-flow status/)
@@ -63,8 +63,8 @@ test('folded workflows retain scoped cues without annotating the parent or evalu
     (await handleSkillSearchRead(items, { query, limit: 1 }, { ...ctx, env })).content[0]!.text
   const result = await find(topic.name)
   assert.match(result, /reference for main-guide.*原始说明\n快查：blog_draft 正文用 body/)
-  assert.match(result, /快查仅适用简单只读/)
-  assert.doesNotMatch(result, /recall-topic|reference-for:/)
+  assert.match(result, /完整参数与排障按需调用/)
+  assert.doesNotMatch(result, /快查仅适用简单只读|recall-topic|reference-for:/)
   assert.match(await find(rules.name), /验收：.*改输入重算/)
   assert.doesNotMatch(await find(root.name), /正文用 body|验收：/)
   assert.doesNotMatch(await find(topic.name, { OPENCLAUDE_SKILL_EVAL_EXCLUDE: 'another' }), /正文用 body/)

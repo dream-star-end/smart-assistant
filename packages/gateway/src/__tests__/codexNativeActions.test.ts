@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -136,13 +136,16 @@ test('never write system or linked skills; resolve standalone IDs only on the se
   assert.equal(state.counter, 1)
 })
 
-test('reject stale review, extra paths, MCP startup, hooks and ineligible install', async t => {
+test('reject stale review, extra paths, pure MCP without skills, hooks and ineligible install', async t => {
   const { install, detail, write, manifest, origin, dir, pkg, summary, state } = await fixture(t)
   const first = await detail()
   await write(origin, 'changed')
   await assert.rejects(install(first.revision), /刷新/)
-  await write(manifest, JSON.stringify({ ...pkg, mcpServers: './.mcp.json' }))
+  // Pure MCP plugin with no skills stays blocked
+  await rm(join(dir, 'skills'), { recursive: true, force: true })
+  await write(manifest, JSON.stringify({ name: pkg.name, version: pkg.version, mcpServers: './.mcp.json' }))
   await assert.rejects(install((await detail()).revision), /MCP/)
+  await write(origin, 'example')
   await write(manifest, JSON.stringify({ ...pkg, skills: '../other' }))
   await assert.rejects(install((await detail()).revision), /清单/)
   await write(manifest, JSON.stringify(pkg))
@@ -151,6 +154,23 @@ test('reject stale review, extra paths, MCP startup, hooks and ineligible instal
   summary.availability = 'DISABLED'
   await assert.rejects(install((await detail()).revision), /策略/)
   assert.equal(state.counter, 0)
+})
+
+test('accept normalized manifest paths/versions and install skills-only from mixed skill+MCP plugins while stripping cached MCP config', async t => {
+  const { install, detail, write, manifest, paths, pkg, dir } = await fixture(t)
+  const cacheDir = join(paths.home, 'plugins/cache/openai-curated/example/1.0')
+  await write(manifest, JSON.stringify({ ...pkg, version: 'v1.0', skills: 'skills', apps: '.app.json', mcpServers: './.mcp.json' }))
+  await write(join(dir, '.mcp.json'), '{"mcpServers":{"srv":{"command":"echo"}}}')
+  await write(join(cacheDir, '.mcp.json'), '{"mcpServers":{"srv":{"command":"echo"}}}')
+  await write(join(cacheDir, '.codex-plugin/plugin.json'), JSON.stringify({ ...pkg, mcpServers: './.mcp.json' }))
+  const d = await detail()
+  assert.equal(d.plugin.blocked, null)
+  assert.equal(d.plugin.hasSkills, true)
+  assert.equal(d.plugin.hasMcp, true)
+  await install(d.revision)
+  await assert.rejects(stat(join(cacheDir, '.mcp.json')))
+  const cachedManifest = JSON.parse(await readFile(join(cacheDir, '.codex-plugin/plugin.json'), 'utf8'))
+  assert.equal('mcpServers' in cachedManifest, false)
 })
 
 test('do not assume RPC success or leak upstream errors; keep warm generation on failed or unconfirmed writes', async t => {

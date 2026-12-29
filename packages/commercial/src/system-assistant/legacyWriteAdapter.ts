@@ -63,6 +63,7 @@ const DIRECT_LEGACY_WRITES = new Set([
   'projects.create',
   'projects.update',
   'projects.restore',
+  'admin.pools.flow-enable',
 ])
 
 export function enforceMinimumLegacyRiskTier(

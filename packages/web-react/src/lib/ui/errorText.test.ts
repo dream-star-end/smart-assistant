@@ -9,12 +9,19 @@ describe('纯文本错误展示与结构化错误的边界', () => {
     ['  文件超过 25 MB（追踪号 req-demo） ', '文件超过 25 MB'],
     ['参数 max_tokens 不能大于 8192', '参数 max_tokens 不能大于 8192'],
     ['当前 tech stack 暂不支持自动导入', '当前 tech stack 暂不支持自动导入'],
+    ['单次最多返回 500 条记录', '单次最多返回 500 条记录'],
+    ['Webhook 校验返回 error', 'Webhook 校验返回 error'],
     ['raw backend error', fallback],
+    ['Error: Access blocked.', fallback],
+    ['请检查 /workspace/config.json 或参考 https://docs.clarvy.ai/help', '请检查 /workspace/config.json 或参考 https://docs.clarvy.ai/help'],
     [null, fallback],
     [undefined, fallback],
     ['保存失败：HTTP 503', fallback],
     ['上游异常：ECONNREFUSED', fallback],
     ['任务出错：SESSION_COMPACT_IN_PROGRESS', fallback],
+    ['访问失败：https://127.0.0.1:8080/internal', fallback],
+    ['访问失败：https://user:pass@example.com/api', fallback],
+    ['认证失败 Bearer secret123', fallback],
   ] as const)('普通错误 %s 在两条展示路径一致', (value, expected) => {
     expect(displayErrorText(value, fallback)).toBe(expected)
     expect(userFacingError(value, fallback)).toBe(expected)

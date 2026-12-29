@@ -45,13 +45,20 @@ const context: MediaRunContext = {
 
 // Exercise the real hub, wire messages, owner-scoped fileFor and long polling; only its DB and
 // external bridge peer are stand-ins. No credentials, network access or real charges.
-function bridge(root = '', personalStudio = false, servicePool?: FlowServicePool) {
+function bridge(
+  root = '',
+  personalStudio = false,
+  servicePool?: FlowServicePool,
+  extra?: { verifyMusic?: (slot: 1 | 2 | 3 | 4) => Promise<boolean>; busyBackoffBaseMs?: number },
+) {
   const pricing = resolveFlowPricingConfig()
   const settlements: string[] = []
   const hub = new FlowBridgeHub({
     stateRoot: root,
     personalStudio,
     servicePool,
+    verifyMusic: extra?.verifyMusic,
+    busyBackoffBaseMs: extra?.busyBackoffBaseMs,
     allowedUids: servicePool ? 'all' : new Set([user.id, '3']),
     concurrency: 1,
     queueMax: 2,
@@ -137,7 +144,15 @@ async function ownerHarness(t: import('node:test').TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'flow-owner-'))
   const probes = { admin: true, login: true, composer: true, count: 0, duringMusic: async () => {} }
   const service = new FlowServicePool(dir, async () => probes.login)
-  const { hub, settlements } = bridge(dir, true, service)
+  const { hub, settlements } = bridge(dir, true, service, {
+    busyBackoffBaseMs: 0,
+    verifyMusic: async (slot) => {
+      assert.equal(slot, 1)
+      probes.count++
+      await probes.duringMusic()
+      return probes.composer
+    },
+  })
   const { session_id: session } = await hub.hello({ credentialId: 'worker', bridgeVersion: POOL_VERSION, hostnameHash: null })
   await hub.configurePool(1, true)
   service.quarantine(1, 'FLOW_STUDIO_BROWSER_BUSY')
@@ -165,7 +180,7 @@ async function ownerHarness(t: import('node:test').TestContext) {
   const prepare = async (input = intent) => {
     const card = await actions.prepare(owner, flowEnable, input, randomUUID())
     const detail = await actions.detail(owner.userId, card.id, owner.role)
-    assert.equal(detail.preview?.riskTier, 'high')
+    assert.equal(detail.preview?.riskTier, 'low')
     assert.equal(detail.preview?.scope, '当前实例所有用户')
     const deviceId = randomUUID()
     const { nonce } = await actions.challenge(principal, card.id, deviceId, detail.previewHash)
@@ -191,11 +206,11 @@ async function ownerHarness(t: import('node:test').TestContext) {
   return { probes, hub, registry, runner, audit, prepare, actions, failJob, dir, service }
 }
 
-it('Flow controls require the personal master, active owner and main; high card enables both channels only once', async t => {
-  const { registry, hub, runner, prepare, actions, audit, probes, dir, failJob } = await ownerHarness(t)
+it('Flow controls require the personal master, active owner and main; low-risk applyDirect enables both channels and transient BUSY backs off before quarantine', async t => {
+  const { registry, hub, runner, actions, audit, probes, dir, failJob } = await ownerHarness(t)
   const options = { flowHub: hub, runner, isSelfhost: true, privacySupported: async () => true }
   const personal = new SystemOperationRegistry(assembleSystemOperations(options))
-  assert.equal(personal.getOperationDescriptor(flowEnable)?.riskTier, 'high')
+  assert.equal(personal.getOperationDescriptor(flowEnable)?.riskTier, 'low')
   for (const filtered of [{ ...options, isSelfhost: false }, { ...options, flavor: 'prod' as const }, { ...options, flowHub: undefined }]) {
     assert.ok(!assembleSystemOperations(filtered).some(op => op.id === flowEnable || op.id === flowRead))
   }
@@ -206,26 +221,64 @@ it('Flow controls require the personal master, active owner and main; high card 
   }
   assert.deepEqual(await registry.read(owner, flowRead, {}), { worker: true, allUsers: true,
     members: [{ slot: 1, status: 'review', music: false, busy: false, musicBusy: false }] })
-  await assert.rejects(actions.applyDirect(owner, flowEnable, intent, randomUUID()), { code: 'CONFIRMATION_REQUIRED' })
   await assert.rejects(personal.prepare(owner, flowEnable, { ...intent, profile: 'private' }), { code: 'INVALID_INPUT' })
   await assert.rejects(personal.prepare(owner, flowEnable, { ...intent, slot: 2 }), { code: 'CONFLICT' })
-  const confirm = await prepare()
-  assert.equal(hub.bridgeOnline(), false)
-  assert.equal(probes.count, 0)
-  assert.equal(await confirm(), 'succeeded')
-  assert.equal(await confirm(), 'succeeded')
+  // Low-risk read-only verification supports direct apply without a high-risk confirmation card.
+  const applyId = randomUUID()
+  const applied = await actions.applyDirect(owner, flowEnable, intent, applyId)
+  assert.equal(applied.state, 'succeeded')
+  assert.equal((await actions.applyDirect(owner, flowEnable, intent, applyId)).state, 'succeeded')
   assert.equal(audit.length, 1)
   assert.equal(probes.count, 1)
   assert.equal(new FlowServicePool(dir).musicOnline, true)
   assert.equal(await hub.withMusic('2506', async slot => slot), 1)
+  // Strikes 1 and 2 of pre-submit BUSY do NOT quarantine the slot or shut off music.
+  await failJob('BUSY')
+  assert.equal(probes.count, 1)
+  assert.ok(hub.musicReady() && hub.bridgeOnline())
+  await failJob('BUSY')
+  assert.equal(probes.count, 1)
+  assert.ok(hub.musicReady() && hub.bridgeOnline())
+  // Strike 3 triggers quarantine + one-time recoverOnce verification.
   await failJob('BUSY')
   assert.equal(probes.count, 2)
   assert.equal(audit.length, 2)
   assert.ok(hub.musicReady() && hub.bridgeOnline())
+  // Subsequent persistent BUSY (3 more strikes) has no remaining recoverOnce and enters review.
+  await failJob('BUSY')
+  await failJob('BUSY')
   await failJob('BUSY')
   assert.equal(probes.count, 2)
   assert.ok(!hub.musicReady() && !hub.bridgeOnline())
   assert.equal(new FlowServicePool(dir).online, false)
+})
+
+it('Flow recoverOnce persists across service pool and hub restarts', async t => {
+  const { actions, dir, probes } = await ownerHarness(t)
+  const applied = await actions.applyDirect(owner, flowEnable, intent, randomUUID())
+  assert.equal(applied.state, 'succeeded')
+  // Simulate a process restart with a fresh FlowServicePool and FlowBridgeHub reading the same stateRoot.
+  const restartedPool = new FlowServicePool(dir, async () => probes.login)
+  assert.ok((restartedPool.ownerState(1)?.recoverOnceUntil ?? 0) > Date.now())
+  let restartedMusicProbes = 0
+  const { hub: restartedHub } = bridge(dir, true, restartedPool, {
+    busyBackoffBaseMs: 0,
+    verifyMusic: async () => { restartedMusicProbes++; return true },
+  })
+  t.after(() => restartedHub.stop())
+  const { session_id: restartedSession } = await restartedHub.hello({
+    credentialId: 'worker-restarted', bridgeVersion: POOL_VERSION, hostnameHash: null,
+  })
+  for (let i = 0; i < 3; i++) {
+    const job = await restartedHub.submit('2506', null, parseFlowSubmission({ kind: 'image', model: 'nano3', prompt: 'Sky', aspect: '16:9' }))
+    const wire = await restartedHub.poll(restartedSession, 0)
+    assert.ok(wire)
+    await restartedHub.result(job, restartedSession, { ok: false, job_nonce: wire.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_BUSY' })
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  assert.equal(restartedMusicProbes, 1)
+  assert.ok(restartedHub.bridgeOnline() && restartedHub.musicReady())
+  assert.equal(restartedPool.ownerState(1)?.recoverOnceUntil, undefined)
 })
 
 it('Flow admission never partially enables, borrows another window, or overrides ACL revocation or manual stops', async t => {
@@ -271,16 +324,16 @@ it('Flow releases once only for confirmed clean pre-submit BUSY, not uncertainty
 it('Flow never revives a busy or changed workspace, even during a previously authorized recheck', async t => {
   const { probes, prepare, hub, failJob, audit } = await ownerHarness(t)
   assert.equal(await (await prepare({ ...intent, recoverOnce: false }))(), 'succeeded')
-  await failJob('BUSY')
+  for (let i = 0; i < 3; i++) await failJob('BUSY')
   assert.equal(hub.bridgeOnline(), false)
   assert.equal(await (await prepare())(), 'succeeded')
   probes.login = false
-  await failJob('BUSY')
+  for (let i = 0; i < 3; i++) await failJob('BUSY')
   assert.equal(hub.bridgeOnline(), false)
   probes.login = true
   assert.equal(await (await prepare())(), 'succeeded')
   probes.duringMusic = async () => { await hub.configurePool(1, false) }
-  await failJob('BUSY')
+  for (let i = 0; i < 3; i++) await failJob('BUSY')
   assert.equal(hub.poolView()?.members[0]?.status, 'paused')
   assert.equal(audit.length, 3)
 })
@@ -1084,7 +1137,9 @@ it('OCV5-1590: BUSY rotates once before submission, fences the prior nonce and s
   assert.ok(first)
   await hub.heartbeat(id, first.job_nonce, session)
   await hub.result(id, session, { ok: false, job_nonce: first.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_BUSY' })
-  assert.equal(hub.poolView()?.members[0]?.status, 'review')
+  // A single transient pre-submit BUSY backs off slot 1 without quarantining it into review,
+  // while immediately rotating the job to healthy slot 2.
+  assert.equal(hub.poolView()?.members[0]?.status, 'active')
   const next = await hub.poll(session, 0)
   assert.ok(next)
   assert.equal(next.job_id, id)
@@ -1102,10 +1157,10 @@ it('OCV5-1590: BUSY rotates once before submission, fences the prior nonce and s
   assert.equal(await hub.poll(session, 0), null)
 })
 
-it('OCV5-1590: sole slot BUSY holds queued work for verification without reviving the slot or replaying', async t => {
+it('OCV5-1590: sole slot transient BUSY backs off without quarantining; persistent BUSY holds queued work for verification', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'studio-grace-'))
   const service = new FlowServicePool(dir, async () => true)
-  const { hub, settlements } = bridge(dir, false, service)
+  const { hub, settlements } = bridge(dir, false, service, { busyBackoffBaseMs: 60_000 })
   t.after(async () => { await hub.stop(); await rm(dir, { recursive: true, force: true }) })
   const { session_id: session } = await hub.hello({ credentialId: 'worker', bridgeVersion: POOL_VERSION, hostnameHash: null })
   await hub.configurePool(1, true)
@@ -1118,8 +1173,10 @@ it('OCV5-1590: sole slot BUSY holds queued work for verification without revivin
   await hub.tick()
   assert.equal((await hub.view('247', id, 0))?.error_code, 'FLOW_POOL_BUSY')
   assert.equal((await hub.view('3', second, 0))?.status, 'queued')
-  assert.equal(hub.bridgeOnline(), false)
+  // Single transient BUSY keeps the slot active (with music intact) while holding queued work during backoff.
+  assert.equal(hub.bridgeOnline(), true)
   assert.equal(await hub.poll(session, 0), null)
+  // Re-enabling/configuring clears backoff and dispatches queued work.
   await hub.configurePool(1, true)
   const next = await hub.poll(session, 0)
   assert.equal(next?.job_id, second)

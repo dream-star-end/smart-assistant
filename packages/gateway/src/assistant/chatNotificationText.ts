@@ -44,7 +44,8 @@ function clip(text: string, limit: number, suffix: string): string {
 
 export function chatNotificationText(raw: string, limit: number, singleLine = false): string {
   // Don't turn a private path into an actionable link. For a generated
-  // top-level artifact keep its name, not the directory, query or fragment.
+  // artifact (including safe subdirectories up to 6 levels deep), keep only
+  // the basename, never the directory, query or fragment.
   let attachment = false
   // Consume web links atomically first: a public /tmp/... URL is not a
   // local path and must not be rewritten into a different destination.
@@ -58,13 +59,21 @@ export function chatNotificationText(raw: string, limit: number, singleLine = fa
     )
     .replace(webOrLocal, (path) => {
       if (/^(?:https?:\/\/|www\.)/iu.test(path)) return path
-      const name =
-        /^(?:sandbox:|file:\/\/)?(?:\/home\/agent|~)\/\.openclaude\/generated\/([^/\\?#\p{Cc}]+)(?:[?#].*)?$/u.exec(
+      const rel =
+        /^(?:sandbox:|file:\/\/)?(?:\/home\/agent|~)\/\.openclaude\/generated\/([^\\?#\p{Cc}]+?)(?:[?#].*)?$/u.exec(
           path,
         )?.[1]
-      if (!name || name.startsWith('.')) return '（本地文件）'
+      if (!rel || rel.length > 380 || rel.includes('..')) return '（本地文件）'
+      const parts = rel.split('/')
+      if (
+        parts.length < 1 ||
+        parts.length > 6 ||
+        !parts.every((part) => part.length > 0 && !part.startsWith('.') && !/[\p{Cc}\p{Cf}`"<>|]/u.test(part))
+      ) {
+        return '（本地文件）'
+      }
       attachment = true
-      return name
+      return parts.at(-1)!
     })
   if (singleLine) text = text.replace(/\s+/g, ' ')
   const hint = attachment && !singleLine ? '\n附件请在从简原会话查看。' : ''

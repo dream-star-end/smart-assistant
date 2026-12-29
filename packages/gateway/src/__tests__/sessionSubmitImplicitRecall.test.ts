@@ -58,9 +58,35 @@ describe('shouldEnableImplicitMemoryRecall (OCV5-1729)', () => {
     )
     // Child / delegated session stays isolated
     assert.equal(shouldEnableImplicitMemoryRecall({ ...base, parentSessionKey: 'agent:main:webchat:dm:parent' }), false)
-    // Missing userId or non-webchat channel stays off
+    // Missing userId, group chat, or non-personal channel stays off
     assert.equal(shouldEnableImplicitMemoryRecall({ ...base, userId: '' }), false)
-    assert.equal(shouldEnableImplicitMemoryRecall({ ...base, channel: 'telegram' }), false)
+    assert.equal(
+      shouldEnableImplicitMemoryRecall({
+        ...base,
+        channel: 'telegram',
+        sessionKey: 'agent:main:telegram:group:g1',
+      }),
+      false,
+    )
+    assert.equal(
+      shouldEnableImplicitMemoryRecall({
+        ...base,
+        channel: 'telegram',
+        sessionKey: 'agent:main:telegram:dm:tg-1',
+        memoryTurnPolicy: classifyMemoryTurnPolicy(ask, 'telegram'),
+      }),
+      true,
+    )
+    assert.equal(
+      shouldEnableImplicitMemoryRecall({
+        ...base,
+        channel: 'wechat',
+        sessionKey: 'agent:main:wechat:dm:wx-1',
+        memoryTurnPolicy: classifyMemoryTurnPolicy(ask, 'wechat'),
+      }),
+      true,
+    )
+    assert.equal(shouldEnableImplicitMemoryRecall({ ...base, channel: 'cron', sessionKey: 'agent:main:cron:job-1' }), false)
     // Explicit continuity already handled via continuity lane
     assert.equal(shouldEnableImplicitMemoryRecall({ ...base, continuity: true }), false)
     // Opt-out / ignore history stays off

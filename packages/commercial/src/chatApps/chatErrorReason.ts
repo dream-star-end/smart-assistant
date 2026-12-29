@@ -23,7 +23,7 @@ const ERROR_CODE_REASONS: Record<string, string> = {
 }
 
 const UNSAFE_MESSAGE_RE =
-  /\/(?:home|opt|var|etc|usr|tmp)\/|https?:\/\/|127\.0\.0\.1|localhost|SELECT\s|INSERT\s|UPDATE\s|DELETE\s|\b(?:Bearer|sk-|token=|secret|password|apikey|api_key)\b|^\s*at\s+\S+|\bError:/iu
+  /(?:^|[^a-z0-9])(?:\/(?:home|opt|var|etc|usr|tmp|root|srv|proc|run)\/|[a-z]:\\)|(?:wss?|file):\/\/|https?:\/\/(?:[^/\s@]+@|(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|[^/\s:/]+\.(?:local|internal|lan)\b))|\b(?:127\.0\.0\.1|localhost|0\.0\.0\.0)\b|\b(?:SELECT|INSERT|UPDATE|DELETE)\s|\b(?:Bearer\s+\S|sk-[a-z0-9_-]{8,}|eyJ[\w-]+\.[\w-]+\.|(?:token|secret|password|apikey|api_key|authorization|cookie)\s*[:=])|(?:令牌|密钥|密码)\s*[:：=]\s*\S|^\s*at\s+\S+|\b\w+\.[cm]?[jt]sx?:\d+:\d+\b|<(?:!doctype|\/?(?:html|head|body|script)\b)|\{\s*"|\[object Object\]|\b(?:[a-z]+)?Error:/iu
 
 function cleanUserMessage(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return
@@ -31,7 +31,7 @@ function cleanUserMessage(raw: unknown): string | undefined {
     .replace(/^\s*\[error\]\s*/i, '')
     .replace(/\p{Cf}/gu, '')
     .trim()
-  if (!stripped || stripped.length > 120 || /[\r\n]/.test(stripped)) return
+  if (!stripped || stripped.length > 240 || /[\r\n]/.test(stripped)) return
   if (!/[\u4e00-\u9fff]/.test(stripped)) return
   if (UNSAFE_MESSAGE_RE.test(stripped)) return
   return stripped

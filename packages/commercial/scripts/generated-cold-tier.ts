@@ -37,6 +37,10 @@ import { loadBackup, promoteBackup, saveBackup, volumeIdle } from './lib/generat
 
 const stateDir = '/var/lib/openclaude-generated-cold'
 const policyPath = '/etc/openclaude/generated-cold.json'
+const GCS_MAX_POLICY_TTL_MS = 30 * 86_400_000
+const BATCH_MAX_USERS = 16
+const BATCH_MAX_ENTRIES = 4096
+const BATCH_MAX_FILES = 64
 type Policy = {
   gcsStage?: 'canary' | 'copy' | 'release'
   profile: 'selfhost' | 'commercial'
@@ -50,6 +54,7 @@ type Policy = {
   expiresMs: number
   mode: 'copy' | 'release'
   restoreDrill: boolean
+  minAgeDays?: number
   proofs?: ColdProof[]
 }
 type Position = { next?: number; cursors: Record<string, string> }
@@ -69,32 +74,6 @@ async function privateJson<T>(filename: string): Promise<T> {
     return JSON.parse(await f.readFile('utf8'))
   } finally {
     await f.close()
-  }
-}
-
-function validateCommercialRecallProofs(p: Policy, now: number, gcsBucket?: string) {
-  // An HTTP preview is not proof that the sandbox can open the original path.
-  // Require the additional operator receipt *before* any commercial retirement.
-  for (const proof of p.proofs ?? []) {
-    const drill = proof?.agentRecall
-    const validRef =
-      typeof drill?.ref === 'string' &&
-      (gcsBucket
-        ? parseGcsVersion(drill.ref)?.bucket === gcsBucket
-        : /^ocv1:[a-f0-9]{64}$/.test(drill.ref))
-    if (
-      !drill ||
-      drill.via !== 'oc-archive-v1' ||
-      !validRef ||
-      drill.ref !== proof.restoredRef ||
-      !/^[a-f0-9]{64}$/.test(drill.sha256) ||
-      drill.sha256 !== proof.sha256 ||
-      !Number.isSafeInteger(drill.checkedMs) ||
-      drill.checkedMs <= 0 ||
-      drill.checkedMs > now ||
-      proof.expiresMs > drill.checkedMs + 86_400_000
-    )
-      throw new Error('Missing or invalid agent recall drill')
   }
 }
 
@@ -118,8 +97,7 @@ export function parseTierPolicy(p: Policy, host: string, db: string, now: number
     !p.endpoint ||
     !p.bucket ||
     typeof p.prefix !== 'string' ||
-    (p.mode === 'release' &&
-      (p.restoreDrill !== true || !Array.isArray(p.proofs) || !p.proofs.length))
+    (p.mode === 'release' && p.restoreDrill !== true)
   )
     throw new Error('Invalid or expired enrollment')
   if (p.gcsStage !== undefined || p.endpoint === GCS_ENDPOINT) {
@@ -131,26 +109,21 @@ export function parseTierPolicy(p: Policy, host: string, db: string, now: number
       typeof p.bucket === 'string' &&
       COMMERCIAL_GCS_BUCKET.test(p.bucket) &&
       p.prefix === GCS_PREFIX &&
-      p.expiresMs - now <= 3600000
+      p.expiresMs - now <= GCS_MAX_POLICY_TTL_MS
     const stageOk =
       (p.gcsStage === 'canary' &&
         p.mode === 'copy' &&
         p.restoreDrill === false &&
-        p.proofs === undefined &&
         p.users.length === 0) ||
       (p.gcsStage === 'copy' &&
         p.mode === 'copy' &&
         p.restoreDrill === false &&
-        p.proofs === undefined &&
         p.users.length >= 1) ||
       (p.gcsStage === 'release' &&
         p.mode === 'release' &&
         p.restoreDrill === true &&
-        Array.isArray(p.proofs) &&
-        p.proofs.length > 0 &&
         p.users.length >= 1)
     if (!commonOk || !stageOk) throw new Error('Invalid commercial GCS enrollment')
-    if (p.gcsStage === 'release') validateCommercialRecallProofs(p, now, p.bucket)
     return p
   }
   if (p.profile === 'selfhost') {
@@ -166,7 +139,6 @@ export function parseTierPolicy(p: Policy, host: string, db: string, now: number
   }
   if (host === 'v3-dev-sg' || db === 'openclaude_v5_selfhost')
     throw new Error('Wrong commercial storage')
-  if (p.mode === 'release') validateCommercialRecallProofs(p, now)
   const endpoint = new URL(p.endpoint)
   if (
     endpoint.username ||
@@ -224,7 +196,9 @@ async function run(mode: string, context: TierContext) {
   async function authorized() {
     if (Date.now() >= p.expiresMs) return false
     if (p.profile === 'commercial') {
-      await verifyLocalLease(pool, process.env.OC_V5_MANUAL_LEASE_NONCE ?? '')
+      if (mode !== '--scheduled' || process.env.OC_V5_MANUAL_LEASE_NONCE) {
+        await verifyLocalLease(pool, process.env.OC_V5_MANUAL_LEASE_NONCE ?? '')
+      }
       const state = await pool.query(
         "SELECT phase='stable' AND candidate_slot IS NULL AS ok FROM deploy_state WHERE singleton",
       )
@@ -282,11 +256,9 @@ async function run(mode: string, context: TierContext) {
     if (e.code !== 'ENOENT') throw e
     return { cursors: {} } as Position
   })
-  const { uid, next } = chooseNext(p.users, pos.next)
-  context.uid = uid
-  const volumeDataDir = defaultVolumeDataDirForUid(uid)
   const counters = {
     mode,
+    usersProcessed: 0,
     visited: 0,
     candidates: 0,
     candidateBytes: 0,
@@ -297,31 +269,15 @@ async function run(mode: string, context: TierContext) {
   }
   const saveCursor = async () => {
     if (mode !== '--scheduled') return
-    pos.next = next
     const tmp = `${positionFile}.${process.pid}`
     await writeFile(tmp, JSON.stringify(pos), { mode: 0o600, flag: 'wx' })
     await rename(tmp, positionFile)
   }
-  if (!(await volumeIdle(pool, uid, p.hostUuid))) {
-    await saveCursor()
-    return { ...counters, reason: 'not_idle_or_not_local' }
-  }
   const deadline = Date.now() + 90000
   const check = async () => Date.now() < deadline && (await gate()).eligible
-  const page = await scanGeneratedCandidates({
-    volumeDataDir,
-    nowMs: Date.now(),
-    maxEntries: 384,
-    maxFiles: 4,
-    cursor: pos.cursors[uid],
-    shouldStop: async () => !(await check()),
-  })
-  counters.visited = page.visited
-  counters.candidates = page.candidates.length
-  counters.candidateBytes = page.candidates.reduce((a, f) => a + f.size, 0)
-  if (mode === '--plan' || page.stopped) return { ...counters, stopped: page.stopped }
   const remote = gcs ? null : resolveColdVolumeFileR2ConfigFromEnv(process.env)
   if (
+    mode !== '--plan' &&
     !gcs &&
     p.profile === 'commercial' &&
     (!remote ||
@@ -331,62 +287,95 @@ async function run(mode: string, context: TierContext) {
   )
     throw new Error('Cold target mismatch')
   const configured = gcs ?? createColdVolumeFileBlobStoreFromEnv(process.env)
-  if (p.profile === 'selfhost' && configured) throw new Error('Ambiguous personal file store')
-  const store = p.profile === 'selfhost' ? personalGeneratedDrive() : configured
-  if (!store) throw new Error('Missing remote file store')
-  const key = await readGeneratedColdKey()
+  if (mode !== '--plan' && p.profile === 'selfhost' && configured)
+    throw new Error('Ambiguous personal file store')
+  const store = mode === '--plan' ? null : p.profile === 'selfhost' ? personalGeneratedDrive() : configured
+  if (mode !== '--plan' && !store) throw new Error('Missing remote file store')
+  const key = mode === '--plan' ? null : await readGeneratedColdKey()
+  const maxUsers = Math.min(p.users.length, BATCH_MAX_USERS)
+  const minAgeMs = p.minAgeDays !== undefined ? p.minAgeDays * 86_400_000 : undefined
   try {
     const allowed = async () => (await check()) && (await authorized())
-    for (const file of page.candidates) {
-      context.relPath = file.relPath
-      if (!(await allowed()) || !(await volumeIdle(pool, uid, p.hostUuid)))
-        return { ...counters, stopped: true }
-      const known = await loadBackup(
-        pool,
-        uid,
-        file.relPath,
-        gcsReleaseBucket ? { allowGcsBucket: gcsReleaseBucket } : !!gcs,
-      )
-      if (known === 'pinned') {
-        counters.skipped++
+    for (let u = 0; u < maxUsers; u++) {
+      if (!(await check())) return { ...counters, stopped: true }
+      const { uid, next } = chooseNext(p.users, pos.next)
+      context.uid = uid
+      const volumeDataDir = defaultVolumeDataDirForUid(uid)
+      if (!(await volumeIdle(pool, uid, p.hostUuid))) {
+        pos.next = next
+        await saveCursor()
+        if (maxUsers === 1) return { ...counters, reason: 'not_idle_or_not_local' }
         continue
       }
-      const proof = p.proofs?.find((item) => item.uid === uid && item.relPath === file.relPath)
-      if (gcsReleaseBucket && (!known || !proof)) {
-        counters.skipped++
-        continue
-      }
-      const result = await tierOneGenerated({
-        uid,
-        file,
+      const page = await scanGeneratedCandidates({
         volumeDataDir,
-        key,
-        store,
-        mode: p.mode === 'release' && proof ? 'release' : 'copy',
-        proof,
-        stagingRoot: stateDir,
-        allowed,
-        find: async () => known,
-        save: (r) => saveBackup(pool, p.hostUuid, r),
-        promote: (r, detach) =>
-          promoteBackup(
-            pool,
-            p.hostUuid,
-            r,
-            detach,
-            gcsReleaseBucket ? { allowGcsBucket: gcsReleaseBucket } : undefined,
-          ),
+        nowMs: Date.now(),
+        maxEntries: BATCH_MAX_ENTRIES,
+        maxFiles: BATCH_MAX_FILES,
+        minAgeDays: p.minAgeDays,
+        cursor: pos.cursors[uid],
+        shouldStop: async () => !(await check()),
       })
-      counters[result]++
-      if (result === 'released') counters.releasedBytes += file.size
+      counters.usersProcessed++
+      counters.visited += page.visited
+      counters.candidates += page.candidates.length
+      counters.candidateBytes += page.candidates.reduce((a, f) => a + f.size, 0)
+      if (page.stopped) return { ...counters, stopped: true }
+      if (mode === '--plan') {
+        pos.next = next
+        continue
+      }
+      for (const file of page.candidates) {
+        context.relPath = file.relPath
+        if (!(await allowed()) || !(await volumeIdle(pool, uid, p.hostUuid)))
+          return { ...counters, stopped: true }
+        const known = await loadBackup(
+          pool,
+          uid,
+          file.relPath,
+          gcsReleaseBucket ? { allowGcsBucket: gcsReleaseBucket } : !!gcs,
+        )
+        if (known === 'pinned') {
+          counters.skipped++
+          continue
+        }
+        if (gcsReleaseBucket && !known) {
+          counters.skipped++
+          continue
+        }
+        const result = await tierOneGenerated({
+          uid,
+          file,
+          volumeDataDir,
+          key: key!,
+          store: store!,
+          mode: p.mode === 'release' && known ? 'release' : 'copy',
+          minAgeMs,
+          stagingRoot: stateDir,
+          allowed,
+          find: async () => known,
+          save: (r) => saveBackup(pool, p.hostUuid, r),
+          promote: (r, detach) =>
+            promoteBackup(
+              pool,
+              p.hostUuid,
+              r,
+              detach,
+              gcsReleaseBucket ? { allowGcsBucket: gcsReleaseBucket } : undefined,
+            ),
+        })
+        counters[result]++
+        if (result === 'released') counters.releasedBytes += file.size
+      }
+      context.relPath = undefined
+      if (page.nextCursor) pos.cursors[uid] = page.nextCursor
+      else delete pos.cursors[uid]
+      pos.next = next
+      await saveCursor()
     }
-    context.relPath = undefined
-    if (page.nextCursor) pos.cursors[uid] = page.nextCursor
-    else delete pos.cursors[uid]
-    await saveCursor()
     return counters
   } finally {
-    key.fill(0)
+    key?.fill(0)
   }
 }
 

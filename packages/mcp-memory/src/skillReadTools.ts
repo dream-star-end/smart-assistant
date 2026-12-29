@@ -215,9 +215,16 @@ export async function handleSkillListRead(
     }
     list = list.filter((s) => s.source === sourceFilter)
   }
-  const topicCount = visible.filter(row =>
-    directory.parentByName.has(row.name) && (!sourceFilter || row.source === sourceFilter),
-  ).length
+  const topicsByParent = new Map<string, string[]>()
+  let topicCount = 0
+  for (const row of visible) {
+    const parent = directory.parentByName.get(row.name)
+    if (!parent || (sourceFilter && row.source !== sourceFilter)) continue
+    topicCount += 1
+    const children = topicsByParent.get(parent)
+    if (children) children.push(row.name)
+    else topicsByParent.set(parent, [row.name])
+  }
   if (list.length === 0 && !topicCount) {
     return {
       content: [
@@ -234,7 +241,7 @@ export async function handleSkillListRead(
   const user = list.filter((s) => s.source === 'user')
   const lines = [`You have ${list.length} skill(s):`, '']
   if (topicCount) {
-    lines.push(`${topicCount} additional references are available on demand. Search a topic or the exact parent name with skill_search; skill_view still accepts the original name.`, '')
+    lines.push(`${topicCount} additional references are available on demand. Search a topic or parent name with skill_search; skill_view still accepts the original name.`, '')
   }
   const pushSection = (heading: string, items: typeof list) => {
     if (items.length === 0) return
@@ -244,6 +251,8 @@ export async function handleSkillListRead(
       lines.push(`### ${s.name}`)
       lines.push(s.description)
       if (s.tags && s.tags.length > 0) lines.push(`tags: ${s.tags.join(', ')}`)
+      const children = topicsByParent.get(s.name)
+      if (children && children.length > 0) lines.push(`on_demand: ${children.join(', ')}`)
       lines.push('')
     }
   }
@@ -273,10 +282,11 @@ async function fallbackReference(ctx: SkillReadContext, query: string, list: Ski
 // Routing metadata itself must not boost every topic on a parent-name query.
 function prepareSkillSearch(visible: SkillMetadata[], draftName: string, query: string, evalArm: boolean) {
   const { parentByName } = groupSkillDirectory(visible, draftName)
+  const normalizedQuery = query.toLocaleLowerCase()
   const topics: string[] = []
   const list = visible.map(s => {
     const parent = parentByName.get(s.name)
-    if (parent === query) topics.push(s.name)
+    if (parent?.toLocaleLowerCase() === normalizedQuery) topics.push(s.name)
     const tags = s.tags?.filter(tag => !tag.startsWith('reference-for:') && tag !== 'recall-topic')
     return tags?.length === s.tags?.length ? s : { ...s, tags }
   })
@@ -285,17 +295,22 @@ function prepareSkillSearch(visible: SkillMetadata[], draftName: string, query: 
     const hint = evalArm ? undefined : skillDeliveryHint(row)
     const description = hint ? `${row.description}\n${formatSkillDeliveryHint(hint)}` : row.description
     if (parent) return `[reference for ${parent}] ${description}`
-    if (query !== row.name || !topics.length) return description
+    if (normalizedQuery !== row.name.toLocaleLowerCase() || !topics.length) return description
     return `${description}\nOn demand (skill_view by name): ${topics.join(', ')}`
   }
   function nextStep(first: SkillMetadata) {
     return !evalArm && skillDeliveryHint(first)?.mode === 'quick'
-      ? '快查仅适用简单只读问题；复杂、变更或状态不明，先用 skill_view(name) 读原指南。'
+      ? '完整参数与排障按需调用 `skill_view(name)`（或 `oc-memory skill-view <name>`）查看原指南。'
       : 'Next: call `skill_view(name)` (or `oc-memory skill-view <name>`) for the best match before applying it.'
   }
   // Do not let a semantic alternative displace an explicitly requested topic.
-  const exact = topics.length > 0 || parentByName.has(query) ||
-    list.some(s => parentByName.has(s.name) && s.tags?.includes(`alias:${query}`))
+  const exact = topics.length > 0 ||
+    list.some(s =>
+      parentByName.has(s.name) && (
+        s.name.toLocaleLowerCase() === normalizedQuery ||
+        s.tags?.some(tag => tag.toLocaleLowerCase() === `alias:${normalizedQuery}`)
+      ),
+    )
   return { list, describe, exact, nextStep }
 }
 

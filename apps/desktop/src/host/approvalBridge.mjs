@@ -12,6 +12,7 @@ import {
 
 // limit-registered: desktop.host.recent_permission_routes
 const MAX_RECENT_PERMISSION_ROUTES = 512
+const COMPUTER_BYPASSABLE_REASONS = new Set(['computer-access', 'computer-capture', 'computer-risk'])
 
 export const PASSTHROUGH_WEB_UI_TOOLS = Object.freeze(['AskUserQuestion'])
 
@@ -265,7 +266,7 @@ export function createApprovalBridge({
     } = request && typeof request === 'object' ? request : {}
     const result = classify(sanitized, roots.length > 0 ? { workspaceRoot: root, workspaceRoots: roots } : undefined)
     if (isComputerTool(request.toolName)) {
-      return agentMode === 'bypassPermissions' && result.reason === 'computer-risk'
+      return agentMode === 'bypassPermissions' && COMPUTER_BYPASSABLE_REASONS.has(result.reason)
         ? { ...result, needsApproval: false, reason: agentMode }
         : result
     }

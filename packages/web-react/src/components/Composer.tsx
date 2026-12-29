@@ -424,9 +424,12 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       voiceMsgTimerRef.current = null;
     }
   }, []);
+  const actionReplyArmRef = useRef<(next: string) => void>(() => {});
   const onVoiceText = useCallback((text: string) => {
     setVoiceMsg(null);
-    setValue((v) => (v.trim() ? `${v.trim()} ${text}` : text));
+    const nextValue = valueRef.current.trim() ? `${valueRef.current.trim()} ${text}` : text;
+    actionReplyArmRef.current(nextValue);
+    setValue(nextValue);
     setTimeout(() => ref.current?.focus(), 0);
   }, [setValue]);
   const onVoiceErr = useCallback((m: string) => {
@@ -650,6 +653,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       !swarmMode && !goalDraftActive && !editingInfo && !roundtableHandoff && !hasMountedContext &&
       !replyTo && !attachments.length && !build.app && !build.website,
   );
+  actionReplyArmRef.current = actionReply.armText;
 
   useDesktopComputerInput({
     owner: props.computerInput,
@@ -667,11 +671,15 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   // Handle the explicit browser gesture locally, never via queued or reconstructed chat.
   const submitFromUser = (trusted: boolean, prediction = false) => {
     if (actionReply.pending) return;
-    if (!actionReply.armed) return submit(prediction);
+    const candidateText = value.trim() ? value : (prediction ? (predSendable ?? "") : "");
+    const canConfirmDirect = trusted && !composing && canSend && actionReply.canSendText(candidateText);
+    if (!actionReply.armed && !canConfirmDirect) return submit(prediction);
     if (!trusted || composing || !canSend) return;
     const snapshot = latestSubmitRef.current;
+    const submittedText = value.trim() ? value : candidateText;
     void actionReply.send(trusted, (id, sessionId) =>
-      onSend(value, undefined, undefined, { sessionId }, undefined, undefined, id),
+      onSend(submittedText, undefined, undefined, { sessionId }, undefined, undefined, id),
+      candidateText,
     ).then((accepted) => {
       if (!accepted) {
         toast("请核对确认卡状态，勿重复提交。", "info");
@@ -680,7 +688,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       clearAfterAcceptedSubmit(
         draftKey, onCancelReply, attachments, setAttachments, revokePreview, clearMountedContext,
         predSendable, setPredDismissed, setValue, snapshot, latestSubmitRef.current,
-        ownerRevisionsRef.current, true, false,
+        ownerRevisionsRef.current, Boolean(value.trim()), false,
       );
     });
   };
@@ -933,7 +941,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             );
           }}
           onPredShown={onPredShown}
-          onAcceptPred={acceptPred}
+          onAcceptPred={() => {
+            if (predGhostRest) actionReply.armText(value + predGhostRest);
+            acceptPred();
+          }}
           onDismissPred={() => setPredDismissed(predGhostRest)}
           onCancelEditing={cancelEditing}
         />

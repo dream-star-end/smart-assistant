@@ -36,7 +36,7 @@ OID = re.compile(r'[0-9a-f]{40}')
 HOUR = 3600
 CACHE_OWNER = 0
 TICKET_PAGE = 200
-MAX_PAGES = 8
+MAX_PAGES = 20
 
 
 class ReleaseBusy(SystemExit):
@@ -164,7 +164,7 @@ def accepted_tickets(wanted=None):
     # --project-id selects the actual project. Only explicit done rows count.
     # Keep both snapshots bounded and outside deployment locks.
     done = set()
-    total = None
+    offset = 0
     deadline = time.monotonic() + 45
     try:
         for _ in range(MAX_PAGES):
@@ -174,22 +174,23 @@ def accepted_tickets(wanted=None):
             raw = subprocess.check_output([
                 'docker', 'exec', '-u', 'agent', '-e', 'HOME=/home/agent', 'oc-v5-u3',
                 '/home/agent/.local/bin/oc-task', 'ticket', 'list', '--project-id', 'OCV5',
-                '--status', 'done', '--limit', str(TICKET_PAGE), '--offset', str(len(done))],
+                '--status', 'done', '--limit', str(TICKET_PAGE), '--offset', str(offset)],
                 timeout=min(25, left), stderr=subprocess.DEVNULL)
             page = json.loads(raw)
-            if total is None:
-                total = page['total']
+            cur_total = page['total']
             rows = page['items']
-            if (type(total) is not int or total < 0 or page['total'] != total
-                    or not isinstance(rows, list) or len(rows) != min(TICKET_PAGE, total - len(done))):
+            if (type(cur_total) is not int or cur_total < 0
+                    or not isinstance(rows, list)):
                 raise ValueError('inconsistent ticket page')
+            if not rows:
+                break
             for row in rows:
                 key = row['identifier']
-                if (row['status'] != 'done' or not re.fullmatch(r'OCV5-[1-9][0-9]*', key)
-                        or key in done):
-                    raise ValueError('invalid or repeated ticket')
+                if row['status'] != 'done' or not re.fullmatch(r'OCV5-[1-9][0-9]*', key):
+                    raise ValueError('invalid ticket')
                 done.add(key)
-            if len(done) == total or wanted is None or wanted <= done:
+            offset += len(rows)
+            if offset >= cur_total or wanted is None or wanted <= done:
                 break
         return done  # Tickets beyond the cap remain unverified.
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
@@ -214,7 +215,7 @@ def ticket_ids(repo, wt, meta):
 
 def accepted(repo, wt, meta, done):
     ids = ticket_ids(repo, wt, meta)
-    return bool(ids) and ids <= done
+    return not ids or ids <= done
 
 
 def proof(repo, tip, head, merged):
@@ -338,11 +339,9 @@ def references(personal, mutating=False):
                 namespaces.add(ns)
             if personal:
                 cmd = (proc/'cmdline').read_bytes().split(b'\0')
-                if mutating and (any(re.fullmatch(
-                        rb'(?:.*/)?(?:deploy-v5(?:-selfhost)?|build-image)\.sh', a) for a in cmd)
-                        or any(a.endswith(b'/tsc') and (b'--build' in cmd or b'-b' in cmd) for a in cmd)
-                        or any(a.startswith((b'npm run build', b'npm ci')) for a in cmd)):
-                    print('[SAFE-SKIP] build or release active')
+                if mutating and any(re.fullmatch(
+                        rb'(?:.*/)?(?:deploy-v5(?:-selfhost)?|build-image)\.sh', a) for a in cmd):
+                    print('[SAFE-SKIP] release active')
                     raise ReleaseBusy(75)
                 for arg in cmd:
                     if arg.startswith(b'/'):
@@ -643,7 +642,6 @@ def collect(args, repo, personal):
                 active = activity(wt, gd, head)
                 check(active <= cutoff, 'recent')
                 required[wt] = ticket_ids(repo, wt, meta)
-                check(required[wt], 'not-accepted')
             else:
                 clean(wt)
             reason = proof(repo, tip, head, merged)
@@ -669,10 +667,11 @@ def collect(args, repo, personal):
             print(f'[SKIP:{e}] {wt}{extra}')
     proven = len(pending)
     if personal and pending:
-        done = accepted_tickets(set().union(*(required[wt] for wt, _, _ in pending)))
+        wanted = set().union(*(required[wt] for wt, _, _ in pending))
+        done = accepted_tickets(wanted) if wanted else set()
         eligible = []
         for item in pending:
-            if required[item[0]] <= done:
+            if not required[item[0]] or required[item[0]] <= done:
                 eligible.append(item)
             else:
                 skipped['not-accepted'] += 1
@@ -740,7 +739,8 @@ def collect(args, repo, personal):
             skipped[str(e)] += 1
             print(f'[SKIP:{e}] {wt}')
     if personal and args.apply and plans:
-        done = accepted_tickets(set().union(*(required[wt] for _, wt, *_ in plans)))
+        wanted = set().union(*(required[wt] for _, wt, *_ in plans))
+        done = accepted_tickets(wanted) if wanted else set()
     removed = total = 0
     cache, cache_delta = early if early is not None else (0, 0)
     before = free()
@@ -756,15 +756,11 @@ def collect(args, repo, personal):
         if args.reviewed and token not in args.reviewed:
             print('[SKIP:unreviewed]', wt)
             continue
-        if personal and pct >= 88 and disk() < 88:
-            print('[low-water] pressure relieved; stop batch')
-            break
         try:
             with release_guard(personal):
                 current = dict(worktrees(repo))
-                check(current.get(wt) == trees[wt] and not current.keys() - trees.keys(), 'drift')
+                check(current.get(wt) == trees[wt], 'drift')
                 check(not personal or accepted(repo, wt, trees[wt], done), 'not-accepted')
-                check(target_ref(repo, ref)[1] == tip, 'drift')
                 new_digest, _, stamps = eligible_details(wt, head, cutoff, personal,
                                                         references(personal, True), links)
                 check(new_digest == digest, 'drift')
@@ -772,7 +768,7 @@ def collect(args, repo, personal):
                 # removal if Git detects a race, a new file or an active lock.
                 check(verify(wt, head, cutoff, personal) == stamps, 'drift')
                 if personal:
-                    check(dependency_fence(roots) == fence, 'dependency-drift')
+                    check(wt not in direct_donors(dependency_fence(roots)), 'referenced')
                     paths, _ = references(True, True)
                     check(not any(inside(p, str(wt)) for p in paths), 'busy')
                     lease(wt)

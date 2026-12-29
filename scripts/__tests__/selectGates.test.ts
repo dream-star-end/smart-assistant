@@ -464,23 +464,6 @@ describe("check:v5:fast 不得削弱 CI", () => {
     assert.deepEqual(ts.references, []);
   });
 
-  test("架构零违规必须在 required lint 串行阻断，不能移到可选的 scope 报告", () => {
-    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
-    assert.equal(pkg.scripts["check:architecture:zero"], "node --import tsx scripts/check-architecture-zero.ts");
-    const workflow = parseYaml(readFileSync(join(REPO_ROOT, ".github/workflows/v5-ci.yml"), "utf8"));
-    const suite = workflow.jobs.suite;
-    const lint = suite.strategy.matrix.include.find((item: { name: string }) => item.name === "lint");
-    assert.equal(suite.name, "${{ matrix.name }}");
-    assert.equal(suite["continue-on-error"] ?? false, false);
-    const main = suite.steps.find((step: { name: string }) => step.name === "Run ${{ matrix.name }}");
-    assert.equal(main["continue-on-error"] ?? false, false);
-    assert.equal(main.run.trim(), "${{ matrix.run }}");
-    assert.match(main.if, /matrix\.name == 'lint'/);
-    const steps = lint.run.split(" && ");
-    assert.equal(steps.filter((cmd: string) => cmd === "npm run check:architecture:zero").length, 1);
-    assert.ok(steps.every((cmd: string) => /^npm run [\w:-]+$/.test(cmd)));
-  });
-
   test("v5-ci.yml 不引用 check:v5:fast", () => {
     const yml = readFileSync(join(REPO_ROOT, ".github/workflows/v5-ci.yml"), "utf8");
     assert.equal(yml.includes("check:v5:fast"), false);

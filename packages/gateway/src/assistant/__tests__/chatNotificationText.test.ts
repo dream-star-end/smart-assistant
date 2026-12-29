@@ -44,6 +44,22 @@ test('callbacks hide controls, prediction and local paths, keep filenames and co
   assert.doesNotMatch(text, /不应外发|\/home|\.openclaude|next|openui|secret/)
   assert.match(callback({ output: '前```ui{"type":"next","text":"不应外发"}```后' }), /前\n+后/)
   assert.doesNotMatch(callback({ output: `[下载](sandbox:${generated})` }), /sandbox|\/home|\]\(/)
+  const nested = chatNotificationText(
+    '已生成 /home/agent/.openclaude/generated/reports/2026/weekly.pdf?v=1',
+    200,
+  )
+  assert.match(nested, /weekly\.pdf/)
+  assert.match(nested, /附件请在从简原会话查看。/)
+  assert.doesNotMatch(nested, /\/home|reports\/2026|\?v=1/)
+  for (const unsafe of [
+    '/home/agent/.openclaude/generated/../workspace/secret.log',
+    '/home/agent/.openclaude/generated/.hidden/a.txt',
+    '/home/agent/.openclaude/generated/a/b/c/d/e/f/g.pdf',
+  ]) {
+    const sanitized = chatNotificationText(`查看 ${unsafe}`, 200)
+    assert.match(sanitized, /（本地文件）/)
+    assert.doesNotMatch(sanitized, /secret\.log|a\.txt|g\.pdf|附件请在从简原会话查看/)
+  }
 })
 
 test('callback errors are not successes even when the error is a UI block', () => {

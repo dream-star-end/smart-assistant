@@ -438,6 +438,7 @@ async function runMarkdownHybridQuery(
     hybridIndexOptions?: MarkdownHybridIndexOptions
     env?: Readonly<NodeJS.ProcessEnv>
     current?: (selected: Set<string>) => Promise<boolean>
+    filterCurrent?: (selected: Set<string>) => Promise<Set<string> | null>
   },
 ): Promise<HybridResult | null> {
   let index: MarkdownHybridIndex | null = null
@@ -457,7 +458,7 @@ async function runMarkdownHybridQuery(
       const ready = Date.now()
       const primary = await index.search(scope, query, {
         sourceSnapshot: documents, limit: opts.limit, groupByFile: true,
-        gemini: { provider, current, maxPages: explicitGeminiPages },
+        gemini: { provider, current, filterCurrent: opts.filterCurrent, maxPages: explicitGeminiPages },
       })
       // search() already tried the local supplement. Re-entering sync here
       // repeats the same failed inference and can spend the remaining clock.
@@ -613,26 +614,56 @@ export async function handleCoreSearch(args: CoreSearchArgs): Promise<MemoryTool
 /** Ranking may outlive an edit, deletion or pause. Re-open only the sources
  * about to leave this process (including the telemetry key), never paths
  * supplied by a ranker. Byte equality preserves the original safety scan. */
+async function filterCurrentCorePaths(
+  agentId: string, documents: CoreMemoryDocument[], exposed: Set<string>, today?: string,
+): Promise<Set<string>> {
+  const valid = new Set<string>()
+  if (!exposed.size) return valid
+  const snapshots = documents.filter(doc => exposed.has(doc.path))
+  const dir = new MemoryDir(agentId)
+  const prefix = `${dir.dirPath()}/`
+  const currentDay = today ?? memoryCalendarDate()
+  await Promise.all(snapshots.map(async doc => {
+    if (isMemoryExpired(parseMemoryFrontmatter(doc.content).fm.expires, currentDay)) return
+    if (doc.path === paths.sharedUserMd) {
+      const profile = await readUserProfile().catch(() => null)
+      if (profile?.text === doc.content) valid.add(doc.path)
+      return
+    }
+    if (!doc.path.startsWith(prefix)) return
+    const current = await dir.readReadonly(doc.path.slice(prefix.length))
+    if (current?.content === doc.content) valid.add(doc.path)
+  }))
+  return valid
+}
+
+async function refreshCoreHit(agentId: string, hit: CoreHit, today?: string): Promise<CoreHit | null> {
+  const currentDay = today ?? memoryCalendarDate()
+  let content: string | undefined
+  if (hit.path === paths.sharedUserMd) {
+    content = (await readUserProfile().catch(() => null))?.text
+  } else {
+    const dir = new MemoryDir(agentId)
+    const prefix = `${dir.dirPath()}/`
+    if (!hit.path.startsWith(prefix)) return null
+    content = (await dir.readReadonly(hit.path.slice(prefix.length)))?.content
+  }
+  if (!content || !content.trim() || !scanMemoryContent(content).ok) return null
+  const { fm, body } = parseMemoryFrontmatter(content)
+  if (isMemoryExpired(fm.expires, currentDay) || parseMemoryAceMeta(fm).status === 'superseded') return null
+  const excerpt = (body || content).replace(/\s+/g, ' ').trim().slice(0, 500)
+  return {
+    ...hit,
+    size: Buffer.byteLength(content, 'utf8'),
+    snippet: excerpt,
+  }
+}
+
 async function currentCorePage(
   agentId: string, documents: CoreMemoryDocument[], exposed: Set<string>, today?: string,
 ): Promise<boolean> {
-  const snapshots = documents.filter(doc => exposed.has(doc.path))
-  if (snapshots.length !== exposed.size) return false
-  const dir = new MemoryDir(agentId)
-  const prefix = `${dir.dirPath()}/`
-  const checks = await Promise.all(snapshots.map(async doc => {
-    if (doc.path === paths.sharedUserMd) {
-      const profile = await readUserProfile().catch(() => null)
-      return profile?.text === doc.content
-    }
-    if (!doc.path.startsWith(prefix)) return false
-    const current = await dir.readReadonly(doc.path.slice(prefix.length))
-    return current?.content === doc.content
-  }))
-  const currentDay = today ?? memoryCalendarDate()
-  return checks.every(Boolean) && snapshots.every(doc =>
-    !isMemoryExpired(parseMemoryFrontmatter(doc.content).fm.expires, currentDay),
-  )
+  const valid = await filterCurrentCorePaths(agentId, documents, exposed, today)
+  return valid.size === exposed.size
 }
 
 async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<MemoryToolResult> {
@@ -668,6 +699,10 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   const wantHybridVectors = strongLexicalHits.length === 0 && !explicitMasterRelay
   const current = async (selected: Set<string>) => !await memorySearchPolicyError('core', args.sessionEnv) &&
     await currentCorePage(args.agentId, documents, selected, args.today)
+  const filterCurrent = async (selected: Set<string>): Promise<Set<string> | null> => {
+    if (await memorySearchPolicyError('core', args.sessionEnv)) return null
+    return filterCurrentCorePaths(args.agentId, documents, selected, args.today)
+  }
   const evidence = !strongLexicalHits.length && documents.length ? archiveEvidence(query, documents) : undefined
   const mayRead = async () => !budget?.signal.aborted && !(await memorySearchPolicyError('deep', args.sessionEnv))
   const archivedPage = async (
@@ -724,6 +759,7 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
       enableVectors: wantHybridVectors,
       env: args.sessionEnv,
       current,
+      filterCurrent,
       hybridIndexOptions: { ...args.hybridIndexOptions, searchBudget: budget },
     },
   )
@@ -733,7 +769,7 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
 
   // A successful Gemini search or a complete offline fallback owns vector admission.
   const semanticPage = wantHybridVectors
-    ? await coreSemanticPage(query, documents, hybridResult, current, args.sessionEnv, budget)
+    ? await coreSemanticPage(query, documents, hybridResult, current, args.sessionEnv, budget, filterCurrent)
     : null
   if (semanticPage === 'changed') {
     return toolError('Core memory changed during search; retry for current results.', {
@@ -823,7 +859,10 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   const competing = !early && hits.length > 0 && !weakLexicalFallback && !semanticPage?.confirmed &&
     (usedHybridVector || Boolean(semanticFiles?.length)) && !!evidence
   if (hits.length === 0 || competing) {
-    const fallback = !semanticPage?.rejected && await archivedPage(competing, retrievalMode, hybridDiag,
+    // Allow archived fallback when active hits are empty (including after
+    // Decision vetoed an unrelated single neighbour), while still respecting
+    // the deep connection policy inside archivedPage.
+    const fallback = await archivedPage(competing, retrievalMode, hybridDiag,
       () => current(new Set(hits.map(hit => hit.path))))
     if (fallback) return fallback
     if (hits.length === 0) return toolOk(`No safe Core memories match "${query}".`, {
@@ -844,12 +883,28 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   const revoked = await memorySearchPolicyError('core', args.sessionEnv)
   if (revoked) return revoked
   const exposed = new Set([hits[0]!.path, ...page.map(hit => hit.path)])
-  if (!await currentCorePage(args.agentId, documents, exposed, args.today)) {
-    return toolError('Core memory changed during search; retry for current results.', {
-      outcome: 'error', policyReason: 'core_source_changed',
-    })
+  const validExposed = await filterCurrentCorePaths(args.agentId, documents, exposed, args.today)
+  let finalPage = page
+  let topHit: CoreHit | undefined = hits[0]
+  if (validExposed.size !== exposed.size) {
+    const refreshedTop = topHit && !validExposed.has(topHit.path)
+      ? await refreshCoreHit(args.agentId, topHit, args.today)
+      : topHit
+    const refreshedPage = (await Promise.all(
+      page.map(hit => validExposed.has(hit.path) ? Promise.resolve(hit) : refreshCoreHit(args.agentId, hit, args.today)),
+    )).filter((h): h is CoreHit => h !== null)
+    finalPage = refreshedPage
+    topHit = refreshedTop ?? refreshedPage[0]
+    if (!topHit && !finalPage.length) {
+      return toolOk(`No safe Core memories match "${query}".`, {
+        outcome: 'no_match',
+        retrievalMode,
+        resultCount: 0,
+        ...hybridDiag,
+      })
+    }
   }
-  if (!page.length)
+  if (!finalPage.length)
     return toolOk(
       `Found ${hits.length} safe Core matches for "${query}", but offset ${offset} is past the last result.`,
       {
@@ -857,18 +912,18 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
         ...(weakArchivedPolicyReason ? { policyReason: weakArchivedPolicyReason } : {}),
         retrievalMode,
         resultCount: hits.length,
-        topMatchKey: hits[0]?.path,
+        topMatchKey: topHit?.path,
         ...hybridDiag,
       },
     )
-  const lines = [`Found ${hits.length} safe Core matches for "${query}". Showing ${offset + 1}-${offset + page.length}:`]
+  const lines = [`Found ${hits.length} safe Core matches for "${query}". Showing ${offset + 1}-${offset + finalPage.length}:`]
   if (weakLexicalFallback) lines.push(WEAK_LEXICAL_FALLBACK_NOTE)
   lines.push('')
-  page.forEach((hit, i) => {
+  finalPage.forEach((hit, i) => {
     lines.push(`[${offset + i + 1}] ${hit.label}\npath: ${hit.path}\nsize: ${hit.size} bytes\nexcerpt: ${hit.snippet}`, '')
   })
-  if (offset + page.length < hits.length)
-    lines.push(`More matches available: rerun with --offset ${offset + page.length}.`)
+  if (offset + finalPage.length < hits.length)
+    lines.push(`More matches available: rerun with --offset ${offset + finalPage.length}.`)
   lines.push('Excerpts are bounded; use Read with offset/limit on the path for complete content.')
   if (archivedSupplement.length > 0) {
     lines.push(
@@ -884,7 +939,7 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
     ...(weakArchivedPolicyReason ? { policyReason: weakArchivedPolicyReason } : {}),
     retrievalMode,
     resultCount: hits.length,
-    topMatchKey: hits[0]?.path,
+    topMatchKey: topHit?.path,
     ...hybridDiag,
   })
 }
@@ -958,21 +1013,31 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
       })
     }
 
-    const currentProjectFiles = async (selected: Set<string>) => {
-      if (await memorySearchPolicyError('core', args.sessionEnv)) return false
+    const filterCurrentProjectFiles = async (selected: Set<string>): Promise<Set<string> | null> => {
+      if (await memorySearchPolicyError('core', args.sessionEnv)) return null
       const bound = currentProjectId(args.sessionEnv)
-      if (bound && bound !== projectId) return false
-      if (!selected.size) return true
+      if (bound && bound !== projectId) return null
+      const valid = new Set<string>()
+      if (!selected.size) return valid
       const originals = officialRows.filter(row => selected.has(dir.officialFile(row.slug)))
       const files = await Promise.all(originals.map(row => dir.readOfficial(row.slug, row.contentSha256)))
       const ledger = new Map(readLedger().map(row => [row.slug, row]))
       const day = args.today ?? memoryCalendarDate()
-      return originals.length === selected.size && originals.every((old, i) => {
+      for (const [i, old] of originals.entries()) {
         const row = ledger.get(old.slug)
-        return row && files[i] && row.version === old.version && row.contentSha256 === old.contentSha256 &&
+        if (
+          row && files[i] && row.version === old.version && row.contentSha256 === old.contentSha256 &&
           row.expires === old.expires && !isMemoryExpired(row.expires ?? undefined, day) &&
           !isMemoryExpired(files[i]!.expires, day)
-      })
+        ) {
+          valid.add(dir.officialFile(old.slug))
+        }
+      }
+      return valid
+    }
+    const currentProjectFiles = async (selected: Set<string>) => {
+      const valid = await filterCurrentProjectFiles(selected)
+      return valid !== null && valid.size === selected.size
     }
     const snapshotMs = Date.now() - started
     failureStage = 'project_search_failed'
@@ -984,6 +1049,7 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
         limit: Math.max(offset + limit, 20),
         enableVectors: true,
         current: currentProjectFiles,
+        filterCurrent: filterCurrentProjectFiles,
         env: args.sessionEnv,
         hybridIndexOptions: { ...args.hybridIndexOptions, searchBudget: budget },
       },
@@ -1050,33 +1116,70 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
       })
     }
     // Only the visible page and the telemetry key leave this process.
-    // Reverify those files against the ledger, not unrelated edits or row order.
+    // Reverify those files against the ledger; if a file was legitimately updated
+    // in flight, refresh its verified content in-memory instead of failing with isError.
     const revoked = await memorySearchPolicyError('core', args.sessionEnv)
     if (revoked) return revoked
-    const exposed = new Set([hits[0]!.path, ...page.map(hit => hit.path)])
-    if (!await currentProjectFiles(exposed)) {
-      return toolError('Project memory changed during search; retry for current results.', {
+    const bound = currentProjectId(args.sessionEnv)
+    if (bound && bound !== projectId) {
+      return toolError('Project scope changed during search; retry for current results.', {
         outcome: 'error', policyReason: 'project_source_changed',
       })
     }
+    const exposed = new Set([hits[0]!.path, ...page.map(hit => hit.path)])
+    const validExposed = await filterCurrentProjectFiles(exposed)
+    if (validExposed === null) {
+      return toolError('Project memory access revoked during search.', {
+        outcome: 'denied', policyReason: 'project_source_changed',
+      })
+    }
+    let finalPage = page
+    let topHit: (typeof hits)[number] | undefined = hits[0]
+    if (validExposed.size !== exposed.size) {
+      const ledger = new Map(readLedger().map(row => [dir.officialFile(row.slug), row]))
+      const day = args.today ?? memoryCalendarDate()
+      const refreshProjectHit = async (hit: (typeof hits)[number]) => {
+        if (validExposed.has(hit.path)) return hit
+        const row = ledger.get(hit.path)
+        if (!row || isMemoryExpired(row.expires ?? undefined, day)) return null
+        const fresh = await dir.readOfficial(row.slug, row.contentSha256)
+        if (!fresh || isMemoryExpired(fresh.expires, day) || !fresh.content.trim() || !scanMemoryContent(fresh.content).ok) return null
+        const excerpt = fresh.content.replace(/\s+/g, ' ').trim().slice(0, 500)
+        return { ...hit, label: `${fresh.name} (scope:project)`, size: Buffer.byteLength(fresh.content), snippet: excerpt }
+      }
+      const refreshedTop = topHit ? await refreshProjectHit(topHit) : null
+      const refreshedPage = (await Promise.all(page.map(refreshProjectHit))).filter(
+        (h): h is (typeof hits)[number] => h !== null,
+      )
+      finalPage = refreshedPage
+      topHit = refreshedTop ?? refreshedPage[0]
+      if (!topHit && !finalPage.length) {
+        return toolOk(`No safe project memories match "${query}".`, {
+          outcome: 'no_match',
+          retrievalMode,
+          resultCount: 0,
+          ...hybridDiag,
+        })
+      }
+    }
     failureStage = 'project_search_failed'
-    if (!page.length) {
+    if (!finalPage.length) {
       return toolOk(
         `Found ${hits.length} safe project matches for "${query}", but offset ${offset} is past the last result.`,
         {
           outcome: 'hit',
           retrievalMode,
           resultCount: hits.length,
-          topMatchKey: hits[0]?.path,
+          topMatchKey: topHit?.path,
           ...hybridDiag,
         },
       )
     }
     const lines = [
-      `Found ${hits.length} safe project matches for "${query}". Showing ${offset + 1}-${offset + page.length}:`,
+      `Found ${hits.length} safe project matches for "${query}". Showing ${offset + 1}-${offset + finalPage.length}:`,
       '',
     ]
-    page.forEach((hit, i) => {
+    finalPage.forEach((hit, i) => {
       lines.push(
         `[${offset + i + 1}] ${hit.label}\npath: ${hit.path}\nscope: project\nsize: ${hit.size} bytes\nexcerpt: ${hit.snippet}`,
         '',
@@ -1086,7 +1189,7 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
       outcome: 'hit',
       retrievalMode,
       resultCount: hits.length,
-      topMatchKey: hits[0]?.path,
+      topMatchKey: topHit?.path,
       ...hybridDiag,
     })
   } catch (err) {
@@ -1249,9 +1352,12 @@ export async function handleArchivalAdd(
 // ── archival_search (Archival: hybrid BM25 + vector + RRF) ──
 export async function handleArchivalSearch(
   ctx: MemoryToolsContext,
-  args: { query: string; limit?: number },
+  args: { query: string; limit?: number; signal?: AbortSignal },
 ): Promise<MemoryToolResult> {
+  const signal = args.signal ?? ctx.sessionSignal
+  signal?.throwIfAborted()
   const denied = await memorySearchPolicyError('deep', ctx.sessionEnv)
+  signal?.throwIfAborted()
   if (denied) return denied
   if (typeof args.query !== 'string' || args.query.trim() === '') {
     return toolError('archival_search requires a non-empty query string')
@@ -1260,6 +1366,7 @@ export async function handleArchivalSearch(
   const authorized = ctx.embeddingProvider && !allowsArchivalEmbedding(ctx.embeddingProvider.providerId, args.query, canEmbedMemoryText)
     ? null : ctx.embeddingProvider
   const results = await hybridArchivalSearch(ctx.agentId, args.query, authorized, limit)
+  signal?.throwIfAborted()
   if (results.length === 0) return toolOk(`No archival entries match "${args.query}".`, {
     outcome: 'no_match',
     retrievalMode: authorized ? 'hybrid' : 'bm25',

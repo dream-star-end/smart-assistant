@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import esbuild from 'esbuild'
 import { peekProjection } from '../assistant/peekProjection.js'
 import { TurnGenerations, type TurnCore, type TurnSource } from '../session/turnGeneration.js'
 import { executionLinkVerifier } from '../session/turnExecutionLink.js'
@@ -160,4 +164,59 @@ test('withdrawal during compatibility verification or module loading never selec
     assert.equal(lane.health().active, base.release)
     assert.equal(imports(), step === 'proof' ? 0 : 1)
   }
+})
+
+test('static docs, SKILL.md and pure prompt copy do not break execution bridge fingerprint', async t => {
+  const linkModUrl = new URL('../../../cli/scripts/turn-execution-link.mjs', import.meta.url).href
+  const { executionLink } = (await import(linkModUrl)) as {
+    executionLink: (args: {
+      root: string
+      esbuild: typeof esbuild
+      allowed: Set<string>
+      residentHash: Buffer
+    }) => Promise<{
+      add: (path: string, bytes: Buffer, digest: Buffer) => void
+      header: (abi: string) => string
+    }>
+  }
+  const root = mkdtempSync(join(tmpdir(), 'turn-link-docs-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dist = join(root, 'packages/gateway/dist')
+  mkdirSync(join(dist, 'skills/demo'), { recursive: true })
+  mkdirSync(join(dist, 'engine'), { recursive: true })
+  const files = {
+    'packages/gateway/dist/sessionManager.js': 'import { promptText } from "./promptSlots.js"; export const run = () => promptText\n',
+    'packages/gateway/dist/turnDispatch.js': 'export const dispatch = () => 1\n',
+    'packages/gateway/dist/promptSlots.js': 'export const promptText = "v1"\n',
+    'packages/gateway/dist/skills/demo/SKILL.md': '# Skill v1\n',
+    'packages/gateway/dist/README.md': '# Docs v1\n',
+  }
+  const buildHeader = async (overrides: Record<string, string> = {}) => {
+    const merged = { ...files, ...overrides }
+    for (const [rel, body] of Object.entries(merged)) {
+      writeFileSync(join(root, rel), body)
+    }
+    const link = await executionLink({
+      root, esbuild, allowed: new Set(), residentHash: Buffer.from('resident'),
+    })
+    for (const [rel, body] of Object.entries(merged).sort()) {
+      const bytes = Buffer.from(body)
+      link.add(join(root, rel), bytes, createHash('sha256').update(bytes).digest())
+    }
+    return link.header('1'.repeat(64))
+  }
+  const baseline = await buildHeader()
+  assert.match(baseline, /oc-turn-execution-v1/)
+  assert.equal(
+    await buildHeader({
+      'packages/gateway/dist/promptSlots.js': 'export const promptText = "v2 edited copy"\n',
+      'packages/gateway/dist/skills/demo/SKILL.md': '# Skill v2 updated\n',
+      'packages/gateway/dist/README.md': '# Docs v2 updated\n',
+    }),
+    baseline,
+  )
+  assert.notEqual(
+    await buildHeader({ 'packages/gateway/dist/turnDispatch.js': 'export const dispatch = () => 2\n' }),
+    baseline,
+  )
 })

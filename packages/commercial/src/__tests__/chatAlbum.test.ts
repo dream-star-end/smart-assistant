@@ -114,16 +114,19 @@ test('queued plain text is acknowledged once, never absorbs approvals, and QQ co
   assert.deepEqual(acks, ['追加问题:1'])
   assert.equal(q.pending({ sender: 'owner' }), 1)
   const caption = q.enqueue(photo('image'))
-  for (const text of ['确认 00FF', '取消', '轻量', '/approve 1234', '停止', '重发附件'])
+  for (const text of ['确认 00FF', '取消', '轻量', '/approve 1234', '停止', '重发附件', '同意', '继续'])
     await q.enqueue(message(text, text))
-  assert.equal(busy.length, 6)
+  assert.equal(busy.length, 8)
   assert.ok(busy.every((e) => e.endsWith(':command')))
   t.mock.timers.tick(1000)
+  const naturalFollow = q.enqueue(message('natural-follow', '继续 帮我对比下价格'))
+  const naturalAgree = q.enqueue(message('natural-agree', '同意 把第三段也加上'))
+  assert.equal(busy.length, 8)
   gate1.release()
-  await Promise.all([active, follow, caption])
+  await Promise.all([active, follow, caption, naturalFollow, naturalAgree])
   assert.deepEqual(
     calls.map((m) => m.id),
-    ['active', 'follow', 'image'],
+    ['active', 'follow', 'image', 'natural-follow', 'natural-agree'],
   )
   assert.equal(calls[2]!.text, '')
   assert.equal(calls[1]!.typing, undefined)

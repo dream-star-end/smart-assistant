@@ -203,7 +203,7 @@ interface QueueScope {
 
 function readQueue(db: Db, opts: QueueScope) {
   const where = `FROM auto_dream_success_events e LEFT JOIN auto_dream_sources s ON s.seq=e.seq
-    WHERE e.agent_id=? AND e.seq>? AND e.channel IN ('webchat','wechat','telegram')
+    WHERE e.agent_id=? AND e.seq>? AND e.channel IN ('webchat','wechat','wecom','feishu','dingtalk','qq','telegram','discord','slack')
     AND COALESCE(s.done,0)<=0`
   const params = [opts.agentId, opts.afterSeq]
   const boundPending = opts.pendingOwner ? db.prepare(`SELECT COUNT(DISTINCT e.session_id) AS n
@@ -276,13 +276,20 @@ export async function settleAutoDreamQueue(opts: QueueScope & {
   ensureQueue(db)
   return db.transaction(() => {
     if (opts.decision) {
-      const bound = db.prepare(`UPDATE auto_dream_sources SET done=? WHERE seq=? AND done=-1 AND user_id=?
-        AND project_id IS ? AND EXISTS (SELECT 1 FROM auto_dream_success_events WHERE seq=? AND agent_id=?)`)
-        .run(opts.decision.allowed ? 0 : 2, opts.decision.seq, opts.userId, opts.projectId ?? null,
-          opts.decision.seq, opts.agentId)
-      if (bound.changes && opts.decision.allowed && opts.learningEpoch) {
-        db.prepare('INSERT INTO auto_dream_source_grants(seq,epoch) VALUES(?,?)')
-          .run(opts.decision.seq, opts.learningEpoch)
+      if (opts.decision.allowed) {
+        const promoted = db.prepare(`UPDATE auto_dream_sources SET done=0
+          WHERE seq<=? AND done=-1 AND user_id=? AND project_id IS ?
+          AND EXISTS (SELECT 1 FROM auto_dream_success_events WHERE seq=auto_dream_sources.seq AND agent_id=?)
+          RETURNING seq`)
+          .all(opts.decision.seq, opts.userId, opts.projectId ?? null, opts.agentId) as Array<{ seq: number }>
+        if (promoted.length && opts.learningEpoch) {
+          const grant = db.prepare('INSERT OR IGNORE INTO auto_dream_source_grants(seq,epoch) VALUES(?,?)')
+          for (const row of promoted) grant.run(row.seq, opts.learningEpoch)
+        }
+      } else {
+        db.prepare(`UPDATE auto_dream_sources SET done=2 WHERE seq=? AND done=-1 AND user_id=?
+          AND project_id IS ? AND EXISTS (SELECT 1 FROM auto_dream_success_events WHERE seq=? AND agent_id=?)`)
+          .run(opts.decision.seq, opts.userId, opts.projectId ?? null, opts.decision.seq, opts.agentId)
       }
       return { pendingSessions: null, throughSeq: opts.afterSeq }
     }

@@ -123,3 +123,31 @@ test('archival disclosure policy gates personal embeddings but preserves other b
   assert.equal(allowsArchivalEmbedding('local', 'other', check), true)
   assert.deepEqual(seen, ['private', 'public'])
 })
+
+test('P1-5: single-file concurrent edit during cold Gemini index keeps unchanged paid vectors without throwing isError', async () => {
+  const agent2 = 'concurrent-edit'
+  const dir2 = join(home, 'agents', agent2, 'memory')
+  mkdirSync(dir2, { recursive: true })
+  writeFileSync(join(dir2, 'ocean.md'), note)
+  writeFileSync(join(dir2, 'food.md'), note.replace('Harbor', 'Grocery').replace('lighthouse', 'apple'))
+  let mutated = false
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body))
+    if (body.requests && !mutated) {
+      mutated = true
+      // Mutate unrelated sibling file while batch document embedding is in flight
+      writeFileSync(join(dir2, 'food.md'), note.replace('Harbor', 'Grocery').replace('lighthouse', 'pear'))
+    }
+    return prevFetch(url, init)
+  }
+  try {
+    const res = await handleCoreSearch({ agentId: agent2, query, sessionEnv: env, interactive: true })
+    assert.notEqual(res.isError, true)
+    assert.equal(res.telemetry?.semanticBackend, 'gemini-embedding-2')
+    assert.match(res.content[0]!.text, /ocean\.md/)
+    assert.equal(res.telemetry?.qmd?.embeddedChunks, 1)
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+})

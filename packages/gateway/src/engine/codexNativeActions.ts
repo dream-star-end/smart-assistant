@@ -1,3 +1,5 @@
+import { lstat, readFile, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { CodexNativeAction, CodexNativeConnections } from '@openclaude/protocol'
 import {
   MARKET, NATIVE_NAME, NativeFailure, localMarket, plain, readNativeDetail, readSkills, record, rows, stale,
@@ -5,6 +7,30 @@ import {
 } from './codexNativeCatalog.js'
 import { bumpCodexNativeGeneration } from './codexNativeGeneration.js'
 import type { CodexNativeRpc } from './codexNativeRpc.js'
+
+/** Keep MCP servers strictly restricted: strip cached .mcp.json & plugin.json mcpServers when installing skills-only from a mixed plugin. */
+async function stripCachedMcpDefinitions(cacheDir: string): Promise<void> {
+  const mcpJson = join(cacheDir, '.mcp.json')
+  try {
+    const st = await lstat(mcpJson)
+    if (!st.isSymbolicLink() && st.isFile()) await unlink(mcpJson)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+  const manifestPath = join(cacheDir, '.codex-plugin/plugin.json')
+  try {
+    const st = await lstat(manifestPath)
+    if (!st.isSymbolicLink() && st.isFile()) {
+      const parsed = record(JSON.parse(await readFile(manifestPath, 'utf8')))
+      if ('mcpServers' in parsed) {
+        const { mcpServers: _omitted, ...cleaned } = parsed
+        await writeFile(manifestPath, JSON.stringify(cleaned, null, 2))
+      }
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+}
 
 const fingerprint = /^[a-f0-9]{64}$/
 const validName = (v: unknown): v is string => typeof v === 'string' && NATIVE_NAME.test(v)
@@ -76,6 +102,9 @@ export async function applyNativeAction(rpc: CodexNativeRpc, paths: NativePaths,
         if (action.action === 'update' && (!p.installedVersion || p.installedVersion === p.version)) stale()
         attempted = true
         await rpc('plugin/install', params)
+        if (p.hasMcp || detail.mcpServers.length > 0) {
+          await stripCachedMcpDefinitions(join(paths.home, 'plugins/cache', MARKET, p.name, p.version))
+        }
       }
       const list = await readSkills(rpc, paths)
       const entry = (await localMarket(rpc, paths)).entries.get(p.name)

@@ -1,5 +1,6 @@
 import { sha256Hex } from '@openclaude/kernel'
 import { memoryControls } from './contracts/featurePorts.js'
+import { locateEvidenceSpan } from './memoryProvenance.js'
 import type { prepareExcerpts } from './autoDreamQueue.js'
 import type { Proposal, ProposalUpsert } from './autoDreamProposal.js'
 
@@ -64,7 +65,7 @@ function replayQuote(row: ProposalUpsert, batch: Reviewed, anchor: Anchor): stri
   const index = batch.selected.findIndex(s => s.seq === anchor.seq)
   const slice = batch.userSlices[index]
   if (!slice || !Number.isSafeInteger(anchor.start) || anchor.start < 0 ||
-      !Number.isSafeInteger(anchor.length) || anchor.length < 6 || anchor.length > 160 ||
+      !Number.isSafeInteger(anchor.length) || anchor.length < 4 || anchor.length > 160 ||
       anchor.start + anchor.length > slice.length) throw new Error('AUTO_DREAM_SOURCE_CHANGED')
   const evidence = slice.slice(anchor.start, anchor.start + anchor.length)
   const source = memoryControls().matchMemorySource(evidence, batch.userSlices, batch.selected)
@@ -86,9 +87,13 @@ export function bindLearningEvidence(
     if (!source || !row.evidence) return !temporaryUnbound(row, slices)
     const text = userSlices[selected.indexOf(source)]!
     if (temporaryBound(text, row.evidence)) return false
-    anchors[row.file] = {
-      seq: source.seq, start: text.indexOf(row.evidence), length: row.evidence.length,
-      fingerprint: sourceFingerprint(row, source, row.evidence),
+    const span = locateEvidenceSpan(text, row.evidence)
+    if (span) {
+      const matchedText = text.slice(span.start, span.start + span.length)
+      anchors[row.file] = {
+        seq: source.seq, start: span.start, length: span.length,
+        fingerprint: sourceFingerprint(row, source, matchedText),
+      }
     }
     return true
   })

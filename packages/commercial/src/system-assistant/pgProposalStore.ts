@@ -55,7 +55,7 @@ import {
 import type { ProposalKeyring } from './proposalKeyring.js'
 
 const MAX_CANONICAL_BYTES = 4 * 1024 * 1024
-const DEFAULT_TTL_MS = 300_000
+const DEFAULT_TTL_MS = 900_000
 const MAX_TTL_MS = 3_600_000
 const RESOURCE_LOCK_SEED = 6100331
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

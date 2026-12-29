@@ -2,7 +2,7 @@
 // Neither a remote payload nor a label from an untrusted window is a native command.
 import { hasProtectedContent } from './observe-image.mjs'
 import { compile, isHighRiskStep } from './proposal.mjs'
-import { describeGoal } from './scene.mjs'
+import { hasDisallowedTypeChars, isPrivateData } from './scene.mjs'
 
 export class ComputerError extends Error {}
 export const requireSafe = (condition, message = '操作参数无效，未执行') => {
@@ -15,7 +15,7 @@ const namePattern = /^[\p{L}\p{N}][\p{L}\p{N} ._()+&-]{0,71}$/u
 export function eligibleWindow(window) {
   if (!window?.id || typeof window.app !== 'string' || !namePattern.test(window.app)) return false
   return !blocked.test(window.app.trim()) && !protectedTitle.test(window.title || '') && !hasProtectedContent({ window }) &&
-    !/(?:\d{7}|密码|密钥|口令|验证码|password|token|secret|^sk-)/i.test(window.app)
+    !/(?:密码|密钥|私钥|口令|验证码|password|passcode|secret|^sk-)/i.test(window.app)
 }
 
 export function checkObservation(obs) {
@@ -32,7 +32,7 @@ export function parseAction(raw) {
   const app = () => requireSafe(typeof a.app === 'string' && namePattern.test(a.app) && a.app === a.app.trim() && !blocked.test(a.app))
   const frame = () => requireSafe(typeof a.frame === 'string' && a.frame.length === 36, '请先获取最新画面')
   const coord = v => Number.isInteger(v) && v >= 0 && v <= 1000
-  const control = ref => typeof ref === 'string' && /^c[1-9]\d?$/.test(ref)
+  const control = ref => typeof ref === 'string' && /^c[1-9]\d{0,2}$/.test(ref)
   switch (a.action) {
     case 'list':
     case 'clear':
@@ -48,7 +48,7 @@ export function parseAction(raw) {
       else {
         only('frame', 'ref')
         frame()
-        requireSafe(typeof a.ref === 'string' && /^w[1-9]\d?$/.test(a.ref))
+        requireSafe(typeof a.ref === 'string' && /^w[1-9]\d{0,2}$/.test(a.ref))
       }
       break
     case 'screenshot':
@@ -58,11 +58,8 @@ export function parseAction(raw) {
     case 'type':
       only('frame', 'text')
       frame()
-      requireSafe(typeof a.text === 'string' && a.text.trim().length && a.text.length <= 2000 && !/[\r\n\u2028\u2029]/u.test(a.text))
-      try {
-        // Reuse the local text/privacy rules; do not silently drop a suffix.
-        if (describeGoal(`输入「${a.text}」`).literal !== a.text) throw new Error()
-      } catch { throw new ComputerError('敏感字段或多行内容请手动填写') }
+      requireSafe(typeof a.text === 'string' && a.text.trim().length > 0 && a.text.length <= 2000 && !hasDisallowedTypeChars(a.text))
+      requireSafe(!isPrivateData(a.text), '敏感凭据内容请手动填写')
       break
     case 'key':
       only('frame', 'key')

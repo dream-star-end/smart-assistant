@@ -45,16 +45,14 @@ async function search(agentId: string, mutate?: () => Promise<void>, offset = 0)
   })
   if (mutate) {
     assert.ok(mutated)
-    assert.equal(result.isError, true)
-    assert.equal(result.telemetry?.policyReason, 'core_source_changed')
-    assert.equal(result.telemetry?.topMatchKey, undefined)
-    assert.doesNotMatch(JSON.stringify(result), /先举例子|先列证据|choice\.md|user\.md|No safe/)
+    assert.notEqual(result.isError, true)
+    assert.doesNotMatch(JSON.stringify(result), /先举例子/)
   }
   return result
 }
 
 for (const action of ['edit', 'remove', 'pause', 'past-end'] as const) {
-  test('Core drops a snapshot changed during ranking: ' + action, async () => {
+  test('Core refreshes or drops a snapshot changed during ranking without isError: ' + action, async () => {
     const agent = 'fresh-' + action
     const dir = new MemoryDir(agent)
     mkdirSync(dir.dirPath(), { recursive: true })
@@ -67,7 +65,7 @@ for (const action of ['edit', 'remove', 'pause', 'past-end'] as const) {
     const baseline = await search(agent)
     assert.match(baseline.content[0]!.text, /先举例子/)
     if (action === 'edit') assert.match(baseline.telemetry!.topMatchKey!, /alpha\.md$/)
-    await search(agent, async () => {
+    const inFlight = await search(agent, async () => {
       if (action === 'edit') {
         assert.ok((await dir.write(file, revised, saved.version)).ok)
       } else if (action === 'remove') {
@@ -77,6 +75,8 @@ for (const action of ['edit', 'remove', 'pause', 'past-end'] as const) {
         assert.ok((await dir.changeState(file, 'pause', saved.version)).ok)
       }
     }, action === 'past-end' ? 1 : 0)
+    if (action === 'edit') assert.match(inFlight.content[0]!.text, /先列证据/)
+    else assert.equal(inFlight.telemetry?.outcome, 'no_match')
     const next = await search(agent)
     assert.doesNotMatch(next.content[0]!.text, /先举例子/)
     if (action === 'edit') assert.match(next.content[0]!.text, /先列证据/)
@@ -84,13 +84,14 @@ for (const action of ['edit', 'remove', 'pause', 'past-end'] as const) {
   })
 }
 
-test('Core also checks the shared profile after ranking', async () => {
+test('Core also refreshes the shared profile after ranking', async () => {
   const saved = await writeUserProfile(old)
   assert.ok(saved.ok)
   try {
-    await search('fresh-profile', async () => {
+    const inFlight = await search('fresh-profile', async () => {
       assert.ok((await writeUserProfile(revised, saved.version)).ok)
     })
+    assert.match(inFlight.content[0]!.text, /先列证据/)
     const next = await search('fresh-profile')
     assert.match(next.content[0]!.text, /先列证据/)
     assert.doesNotMatch(next.content[0]!.text, /先举例子/)
@@ -122,7 +123,8 @@ test('crossing UTC midnight rechecks only actual expiry, not the calendar snapsh
     assert.equal(day, '2027-01-01')
     if (day === expires) assert.match(result.content[0]!.text, /先举例子/)
     else {
-      assert.equal(result.telemetry?.policyReason, 'core_source_changed')
+      assert.notEqual(result.isError, true)
+      assert.equal(result.telemetry?.outcome, 'no_match')
       assert.doesNotMatch(result.content[0]!.text, /先举例子/)
     }
   }

@@ -12,13 +12,18 @@ import { scanMemoryContent } from './memoryShared.js'
 import { classifyMemoryTurnPolicy } from './memoryTurnPolicy.js'
 import type { SearchHit } from './sessions/types.js'
 
-// A small bounded working set per model+owner+agent+project. Each explicit
-// lookup reserves half the batch for new turns, half for older history.
+// Bounded working set per model+owner+agent+project. Each lookup reserves
+// half the batch for new turns, half for older history, without locking the
+// history cursor once the cache fills.
 const PAGE = 48
 const BATCH = 8
-const CAP = 256
-// At most 96 peers per Master proof, even when all turns are in distinct chats.
-const REMOTE = { cap: 64, page: 16 }
+const CAP = 2048
+// Master proofs are chunked at <=96 peers per request inside masterWindow.
+const REMOTE = { cap: 2048, page: 16 }
+const MASTER_PROOF_PEER_CHUNK = 96
+const PERSONAL_DM_CHANNELS = new Set([
+  'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
+])
 type MasterGrant = { revision: string; userHashes: Set<string> }
 type MasterProof = { projectId: string | null; originRevision: string; grants: Map<string, MasterGrant> }
 type Prove = (originId: string, peers: string[]) => Promise<MasterProof | undefined>
@@ -35,9 +40,21 @@ export function hasPersistentSessionVectors(db: Database.Database): boolean {
 type Caller = { agentId: string; key: string; owner: string; project: string }
 type Source = {
   id: number; session: string; peer: string; turn: number; title: string | null; lastAt: number
-  content: string; history_revision: number | string; timeline_generation: number
+  content: string; history_revision: number | string; timeline_generation: number; channel?: string
 }
 export type HistoryPassage = { id: number; revision: string; text: string; hit: SearchHit; vector?: Float32Array }
+
+function parsePersonalDmKey(agentId: string, key: string): { channel: string; peer: string } | undefined {
+  const prefix = `agent:${agentId}:`
+  if (!key.startsWith(prefix)) return
+  const rest = key.slice(prefix.length)
+  const idx = rest.indexOf(':dm:')
+  if (idx <= 0) return
+  const channel = rest.slice(0, idx)
+  const peer = rest.slice(idx + 4)
+  if (!peer || !PERSONAL_DM_CHANNELS.has(channel)) return
+  return { channel, peer }
+}
 
 function active(owner: Owner, caller: Caller) {
   return owner.deleted_at === null && owner.archived_at === null && owner.user_id === caller.owner && owner.agent_id === caller.agentId &&
@@ -45,14 +62,15 @@ function active(owner: Owner, caller: Caller) {
 }
 
 function safePassage(row: Source): HistoryPassage | undefined {
-  if (!row.content.trim() || !classifyMemoryTurnPolicy(row.content, 'webchat').allowed ||
+  const channel = row.channel && PERSONAL_DM_CHANNELS.has(row.channel) ? row.channel : 'webchat'
+  if (!row.content.trim() || !classifyMemoryTurnPolicy(row.content, channel).allowed ||
       !scanMemoryContent(row.content).ok || !scanMemoryContent(row.title ?? '').ok) return
   return {
     id: row.id,
     revision: sha256Hex(JSON.stringify(row)),
     text: row.content.slice(0, 640),
     hit: {
-      sessionId: row.session, agentId: row.session.split(':')[1]!, channel: 'webchat',
+      sessionId: row.session, agentId: row.session.split(':')[1]!, channel,
       peerId: row.peer, title: row.title ?? '(untitled)', lastAt: row.lastAt,
       snippet: row.content.slice(0, 300), score: 0,
     },
@@ -60,12 +78,14 @@ function safePassage(row: Source): HistoryPassage | undefined {
 }
 
 export function sessionRecallScope(db: Database.Database, caller: Caller) {
-  const { owner, read } = sqliteRecallReader(db)
-  const prefix = `agent:${caller.agentId}:webchat:dm:`
-  const peer = caller.key.startsWith(prefix) ? caller.key.slice(prefix.length) : ''
+  const { owner, read, readIm } = sqliteRecallReader(db)
+  const parsed = parsePersonalDmKey(caller.agentId, caller.key)
+  const peer = parsed?.peer ?? ''
   const origin = peer && caller.owner ? owner(peer) : undefined
-  const trusted = !!origin && active(origin, caller)
+  const personalImOrigin = Boolean(parsed && parsed.channel !== 'webchat' && !origin && caller.owner && !caller.project)
+  const trusted = (!!origin && active(origin, caller)) || personalImOrigin
   const current = () => {
+    if (personalImOrigin) return !caller.project
     const now = trusted && owner(peer)
     return !!now && now.project_id === origin?.project_id && active(now, caller)
   }
@@ -76,7 +96,13 @@ export function sessionRecallScope(db: Database.Database, caller: Caller) {
     // never enough to discover a new session. Existing FTS hits remain usable.
     visible(hit: SearchHit) {
       if (hit.agentId !== caller.agentId || (origin && !current())) return false
-      if (hit.channel !== 'webchat') return true
+      if (hit.channel !== 'webchat') {
+        const source = owner(hit.peerId)
+        if (!source) return true
+        if (source.deleted_at !== null || source.archived_at !== null || source.agent_id !== caller.agentId) return false
+        if (!caller.owner) return true
+        return active(source, caller) && (!origin || source.project_id === origin.project_id)
+      }
       const source = owner(hit.peerId)
       if (!source) return !known.has(hit.peerId)
       known.add(hit.peerId)
@@ -85,11 +111,16 @@ export function sessionRecallScope(db: Database.Database, caller: Caller) {
       return active(source, caller) && (!origin || source.project_id === origin.project_id)
     },
     window(modelId: string, dimensions: number) {
-      if (!origin || !current()) return
-      const key = sha256Hex(JSON.stringify([1, caller.agentId, caller.owner, origin.project_id, caller.project, modelId, dimensions]))
+      if ((!origin && !personalImOrigin) || !current()) return
+      const projectScope = origin ? origin.project_id : null
+      const key = sha256Hex(JSON.stringify([1, caller.agentId, caller.owner, projectScope, caller.project, modelId, dimensions]))
       return openWindow(db, key, dimensions, id => {
-        const row = read(id, caller.agentId, caller.key, caller.owner, origin.project_id)
-        return row && safePassage(row)
+        const webRow = read(id, caller.agentId, caller.key, caller.owner, projectScope)
+        if (webRow) return safePassage(webRow)
+        if (projectScope === null && !caller.project) {
+          const imRow = readIm(id, caller.agentId, caller.key, caller.owner)
+          if (imRow) return safePassage(imRow)
+        }
       }, current)
     },
     async masterWindow(modelId: string, dimensions: number, prove: Prove) {
@@ -117,6 +148,25 @@ function masterLocators(db: Database.Database, caller: Caller, state: ReturnType
   return result
 }
 
+async function proveAll(prove: Prove, originId: string, peers: string[]): Promise<MasterProof | undefined> {
+  if (peers.length <= MASTER_PROOF_PEER_CHUNK) return prove(originId, peers)
+  let projectId: string | null = null
+  let originRevision = ''
+  const grants = new Map<string, MasterGrant>()
+  for (let i = 0; i < peers.length; i += MASTER_PROOF_PEER_CHUNK) {
+    const part = await prove(originId, peers.slice(i, i + MASTER_PROOF_PEER_CHUNK))
+    if (!part) return
+    if (i === 0) {
+      projectId = part.projectId
+      originRevision = part.originRevision
+    } else if (part.projectId !== projectId || part.originRevision !== originRevision) {
+      return
+    }
+    for (const [k, v] of part.grants) grants.set(k, v)
+  }
+  return { projectId, originRevision, grants }
+}
+
 async function masterWindow(
   db: Database.Database, caller: Caller, originId: string, modelId: string, dimensions: number, prove: Prove,
 ) {
@@ -124,7 +174,7 @@ async function masterWindow(
   const state = snapshot(db, key, REMOTE.cap, REMOTE.page)
   const locators = masterLocators(db, caller, state)
   const peers = [...new Set([...locators.values()].map(row => row.peer))]
-  const first = await prove(originId, peers)
+  const first = await proveAll(prove, originId, peers)
   if (!first) return
   const { projectId, originRevision } = first
   let proof: MasterProof | undefined = first
@@ -149,7 +199,7 @@ async function masterWindow(
     ...view,
     commit: () => view.commit(true),
     async renew() {
-      const next = await prove(originId, peers)
+      const next = await proveAll(prove, originId, peers)
       proof = next && next.projectId === projectId && next.originRevision === originRevision ? next : undefined
       return !!proof
     },
@@ -199,7 +249,8 @@ function openWindow(
     return ids.length < pageSize ? Number.MAX_SAFE_INTEGER : ids[ids.length - 1]!
   }
   collect(head, BATCH / 2)
-  const next = passages.size >= cap ? Number.MAX_SAFE_INTEGER : collect(tail, BATCH / 2)
+  // Always slide through older history even when cached vectors reach cap.
+  const next = collect(tail, BATCH / 2)
   return {
     passages: [...passages.values()],
     valid: (item: HistoryPassage) => current() && read(item.id)?.revision === item.revision,

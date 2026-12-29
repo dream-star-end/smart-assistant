@@ -231,7 +231,7 @@ const slotsLog = createLogger({ module: 'promptSlots' })
 const promptProjects = bindPromptProjects(storage, runtimeConfigClient)
 
 // ── Baselined per-slot limit constants (stay in promptSlots.ts for hard-limit baseline stability) ──
-export const SKILLS_PLATFORM_BUCKET_MAX = 6
+export const SKILLS_PLATFORM_BUCKET_MAX = 12
 export const SKILLS_PROJECT_BUCKET_MAX = 4
 export const SKILLS_USER_BUCKET_MAX = 6
 export const PROJECT_ASSETS_INJECT_EXCERPT_MAX = 200

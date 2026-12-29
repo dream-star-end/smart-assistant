@@ -26,7 +26,7 @@ Clarvy（从简）OpenClaude V5 是面向多端对话、持久化工作台、多
 | 轨道 / 端侧 | 主干 / Tag 触发 | 部署与隔离边界 | 权威手册 |
 |---|---|---|---|
 | **`dogfood`（个人版 `v3-dev-sg`）** | `feat/v5-aurora-rewrite`（`--env=dogfood`） | 宿主部署目录 `/opt/openclaude/openclaude-v5-selfhost`；纯机械 3 条保命底线（0 阻断 LLM），合入后走 `scripts/oc-lease.sh register --mode ride` 或 `scripts/deploy-v5.sh --env=dogfood`（分派至 `scripts/deploy-v5-selfhost.sh`） | [`docs/V5_SELFHOST_PLAYBOOK.md`](docs/V5_SELFHOST_PLAYBOOK.md) |
-| **`prod`（商业版 `kl-mirror`）** | `feat/v5-aurora-rewrite`（`--env=prod`） | 独立商业生产目录 `/opt/openclaude/openclaude-v5-aurora`；严守 `scripts/v5-release-queue.sh`、PR/CI `same-tree-evidence` 绿门、L0 预热 / L1 蓝绿切流与 4 条生产红线（`kl-mirror` 为个人版自治永久物理禁区） | [`docs/V5_DEV_PLAYBOOK.md`](docs/V5_DEV_PLAYBOOK.md) |
+| **`prod`（商业版 `kl-mirror`）** | `feat/v5-aurora-rewrite`（`--env=prod`） | 独立商业生产目录 `/opt/openclaude/openclaude-v5-aurora`；严守 `scripts/v5-release-queue.sh`、PR/CI `same-tree-evidence` 绿门、L0 预热 / L1 蓝绿切流与 4 条生产红线（后台/定时任务默认仅作用于 `dogfood`，`prod` 变更按用户明确指令执行） | [`docs/V5_DEV_PLAYBOOK.md`](docs/V5_DEV_PLAYBOOK.md) |
 | **桌面端 / 移动端** | `feat/v5-aurora-rewrite` + `desktop-v*` / `mobile-v*` Tag | `apps/desktop/`、`apps/mobile/`、`apps/android/`、`apps/harmony/`；app-only 改动禁入 V5 server 发布队列，由 `.github/workflows/v5-desktop.yml` 与 `.github/workflows/v5-mobile.yml` 独立构建 | [`docs/V5_WINDOWS_DESKTOP.md`](docs/V5_WINDOWS_DESKTOP.md) |
 
 ---

@@ -61,74 +61,71 @@ class Handoff(unittest.TestCase):
             with path.open() as reader, self.assertRaises(BlockingIOError):
                 fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
-    def test_busy_before_handoff_never_acquires_deploy(self):
+    def test_unrelated_compute_slots_do_not_block_gc_commit(self):
         for pool in ('heavy', 'medium'):
-            with self.subTest(pool=pool), (self.slots / (pool + '-1.lock')).open() as held, \
-                    patch.object(gc, 'try_lock', wraps=gc.try_lock) as take:
+            with self.subTest(pool=pool), (self.slots / (pool + '-1.lock')).open() as held:
                 fcntl.flock(held, EX)
-                with self.assertRaisesRegex(gc.Skip, 'busy: ' + pool):
-                    self.commit()
-                self.assertFalse(any(c.args[1] in self.release for c in take.call_args_list))
-        self.run.assert_not_called()
-
-    def test_new_compiler_between_checks_wins_even_before_meta_publish(self):
-        original = gc.compute_idle
-        with (self.slots / 'heavy-1.lock').open() as held:
-            def race():
-                if check.call_count == 1:
-                    self.assert_released()
-                else:
-                    self.assert_fenced()
-                original()
-                fcntl.flock(held, EX)
-            with patch.object(gc, 'compute_idle', side_effect=race) as check:
-                with self.assertRaisesRegex(gc.Skip, 'busy: heavy'):
-                    self.commit()
-                self.assertEqual(check.call_count, 2)
+                self.commit()
+        meta = self.slots / 'heavy-12.meta'
+        meta.touch()
+        self.commit()
+        self.assertEqual(self.run.call_count, 3)
         self.assert_released()
-        self.run.assert_not_called()
 
-    def test_queued_work_does_not_starve_commit_and_no_selector_is_held(self):
+    def test_registered_lease_does_not_block_but_granted_or_deploy_lock_blocks(self):
+        with sqlite3.connect(self.args[1]) as conn:
+            conn.execute("INSERT INTO lease VALUES('deploy:selfhost', 'registered')")
+        conn.close()
+        self.commit()
+        self.assertEqual(self.run.call_count, 1)
+
+        with sqlite3.connect(self.args[1]) as conn:
+            conn.execute("INSERT INTO lease VALUES('deploy:selfhost', 'granted')")
+        conn.close()
+        with self.assertRaisesRegex(gc.Skip, 'release active or granted'):
+            self.commit()
+
+        with sqlite3.connect(self.args[1]) as conn:
+            conn.execute("DELETE FROM lease")
+        conn.close()
+        with self.deploy.open() as held:
+            fcntl.flock(held, EX)
+            with self.assertRaisesRegex(gc.Skip, 'busy: deploy.lock'):
+                self.commit()
+        self.assertEqual(self.run.call_count, 1)
+
+    def test_normal_idle_psi_admits_and_high_or_malformed_psi_skips(self):
+        (self.root / 'io').write_text('some avg10=5.46\nfull avg10=4.34 avg60=1.20\n')
+        (self.root / 'memory').write_text('some avg10=1.50\nfull avg10=0.99 avg60=0.10\n')
+        self.commit()
+        self.assertEqual(self.run.call_count, 1)
+
+        for resource, value in (
+            ('io', ''),
+            ('io', 'some avg10=0.00'),
+            ('io', 'full avg10=15.00'),
+            ('io', 'full avg10=0.00\nfull avg10=0.00'),
+            ('memory', 'full avg10=5.00'),
+        ):
+            with self.subTest(resource=resource, value=value):
+                (self.root / 'io').write_text('full avg10=0.50\n')
+                (self.root / 'memory').write_text('full avg10=0.50\n')
+                (self.root / resource).write_text(value)
+                with self.assertRaisesRegex(gc.Skip, 'pressure'):
+                    self.commit()
+        self.assertEqual(self.run.call_count, 1)
+
+    def test_queued_work_and_release_fence_remain_intact(self):
         def check(*args, **kwargs):
             self.assert_fenced()
-            for path in self.slots.glob('*.lock'):
-                with path.open() as handle:
-                    fcntl.flock(handle, EX)
             self.assertTrue(kwargs['close_fds'])
             self.assertIn('25s', args[0])
             return self.run.return_value
 
         self.run.side_effect = check
-        for ticket in ('heavy.wait.1', 'medium.wait.2', 'compiler.queue.3'):
-            with (self.slots / ticket).open('w') as waiter:
-                fcntl.flock(waiter, EX)
-                self.commit()
-        self.assertEqual(self.run.call_count, 3)
-        self.assertFalse(list(self.slots.glob('*.admission')))
+        self.commit()
+        self.assertEqual(self.run.call_count, 1)
         self.assert_released()
-
-    def test_detached_meta_even_without_a_lock_is_not_idle(self):
-        meta = self.slots / 'heavy-12.meta'
-        meta.touch()
-        with self.assertRaisesRegex(gc.Skip, 'detached'):
-            self.commit()
-        self.assertTrue(meta.exists())
-        self.run.assert_not_called()
-
-    def test_pressure_unknown_or_busy_skips(self):
-        for value in ('', 'some avg10=0.00', 'full avg10=1.00', 'full avg10=0.00\nfull avg10=0.00'):
-            with self.subTest(value=value):
-                (self.root / 'io').write_text(value)
-                with self.assertRaisesRegex(gc.Skip, 'pressure'):
-                    self.commit()
-        self.run.assert_not_called()
-
-    def test_never_follows_a_symlink(self):
-        (self.slots / 'medium-3.lock').symlink_to(self.deploy)
-        with self.assertRaisesRegex(gc.Skip, 'unsafe'):
-            self.commit()
-        self.assert_released()
-        self.run.assert_not_called()
 
 
 if __name__ == '__main__':

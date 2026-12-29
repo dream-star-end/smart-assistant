@@ -82,8 +82,9 @@ export async function prepareExcerpts(
     remaining -= text.length
     return true
   }
+  const seenSessions = new Set<string>()
   for (const candidate of eligible) {
-    if (excerpts.length >= maxCount || remaining <= 0) break
+    if ((!seenSessions.has(candidate.id) && seenSessions.size >= maxCount) || remaining <= 0) break
     const source = { ...candidate, readTurn: () => read(candidate.seq) }
     const current = source.seq === trigger.markerSeq && source.id === trigger.sessionKey
     const turn = current
@@ -96,13 +97,14 @@ export async function prepareExcerpts(
     const end = Math.min(user.length, source.offset + maxUser)
     if (end <= source.offset) continue
     if (!add(source.id, source.channel, user.slice(source.offset, end), turn.assistant)) continue
+    seenSessions.add(source.id)
     userSlices.push(user.slice(source.offset, end))
     selected.push(source)
     reviewed.push({ seq: source.seq, offset: source.offset, end, done: end === user.length })
   }
   // Compatibility for direct, in-process callers without a persisted marker.
   // Never acknowledge a different event for an unbound trigger.
-  if (!trigger.markerSeq && excerpts.length < maxCount && !selected.some((s) => s.id === trigger.sessionKey)) {
+  if (!trigger.markerSeq && seenSessions.size < maxCount && !selected.some((s) => s.id === trigger.sessionKey)) {
     add(trigger.sessionKey, trigger.channel, trigger.userText, trigger.assistantText)
   }
   return { excerpts, reviewed, selected, userSlices, scan: {

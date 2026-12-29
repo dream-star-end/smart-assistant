@@ -45,26 +45,15 @@ def try_lock(stack, path):
     require([st.st_dev, st.st_ino] == key == identity(path), 'lock replaced')
 
 
+PRESSURE_LIMITS = {'io': 15.0, 'memory': 5.0}
+
+
 def compute_idle():
-    """Probe occupied slots only. A queue ticket is not a running job."""
-    root = SLOTS.lstat()
-    require(stat.S_ISDIR(root.st_mode) and root.st_uid == os.geteuid()
-            and not root.st_mode & 0o022, 'unsafe compute slots')
-    for path in SLOTS.iterdir():
-        if not path.name.startswith(('heavy-', 'medium-')):
-            continue
-        # After detach or gate exit metadata may outlive the flock. Never
-        # reclaim it here; the selector is responsible for resolving it.
-        require(path.suffix != '.meta', 'compute job or detached holder')
-        if path.suffix == '.lock':
-            with contextlib.ExitStack() as probe:
-                try_lock(probe, path)
-                # Publication may have raced readdir before the lock dropped.
-                require(not os.path.lexists(path.with_suffix('.meta')), 'compute holder appeared')
-    for resource in ('io', 'memory'):
+    """Guard only against real system-wide memory/IO thrashing, not ordinary builds."""
+    for resource, limit in PRESSURE_LIMITS.items():
         full = [s for s in (PRESSURE / resource).read_text().splitlines() if s.startswith('full ')]
-        # Match the personal pressure check: full avg10 must be below 1%.
-        require(len(full) == 1 and re.match(r'full +avg10=0\.[0-9]{2}(?: |$)', full[0]),
+        match = re.match(r'full +avg10=([0-9]+(?:\.[0-9]+)?)(?: |$)', full[0]) if len(full) == 1 else None
+        require(match is not None and float(match.group(1)) < limit,
                 f'busy or unknown {resource} pressure')
 
 
@@ -95,7 +84,7 @@ def idle(database, state):
           SELECT EXISTS(SELECT 1 FROM train WHERE resource='deploy:selfhost'
                         AND (status IS NULL OR status NOT IN ('committed','failed')))
               OR EXISTS(SELECT 1 FROM lease WHERE resource='deploy:selfhost'
-                        AND status IN ('granted','registered'))
+                        AND status = 'granted')
         """).fetchone()
         require(not active, 'release active or granted')
 

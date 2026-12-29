@@ -105,6 +105,66 @@ export interface Violation {
   rule: string
   file: string
   target: string
+  /** True when an R2 module-edge violation crosses workspace package boundaries. */
+  crossPackage?: boolean
+  /** Importing module layer for R2 module-edge violations. */
+  fromLayer?: Layer
+  /** Target module layer for R2 module-edge violations. */
+  toLayer?: Layer
+}
+
+/**
+ * Hard bottom-line rules that always fail required architecture gates (`check:architecture:zero` / `--enforce`):
+ *   - Unmapped / unresolved / test-code leaks
+ *   - Frontend ↔ backend isolation (`R2-front-back`)
+ *   - L0 (`@openclaude/protocol`) `node:*` ban (`R2-contract-node`)
+ *   - Cross-package relative internal imports (`R2-cross-package-internal`)
+ *   - File-level value-import cycles (`R2-file-cycle`)
+ *   - Raw billing-table DML outside `billing-sql` authority (`R3-billing-sql`)
+ */
+export const HARD_BOUNDARY_RULES = new Set<string>([
+  'R1-unmapped',
+  'R2-front-back',
+  'R2-contract-node',
+  'R2-cross-package-internal',
+  'R2-imports-test-code',
+  'R2-unresolved-internal',
+  'R2-file-cycle',
+  'R3-billing-sql',
+])
+
+/**
+ * Module-edge rules enforced as hard bottom lines ONLY when crossing workspace package boundaries.
+ * Same-package micro-module edges (e.g. intra-package L3↔L3 `R2-same-layer`) are advisory warnings.
+ */
+export const CROSS_PACKAGE_BOUNDARY_RULES = new Set<string>([
+  'R2-upward',
+  'R2-same-layer',
+  'R2-scope',
+])
+
+/**
+ * Classify a violation into hard bottom-line (blocking) vs advisory/warning (non-blocking).
+ * Downgrades `R3-special-case`, intra-package `R3-env`/`R3-net`, same-package micro-module edges,
+ * and intramodule subdomain edges to advisory warnings so required CI `lint` only blocks real boundaries.
+ */
+export function isHardArchitectureViolation(v: Violation): boolean {
+  if (HARD_BOUNDARY_RULES.has(v.rule)) return true
+  if (CROSS_PACKAGE_BOUNDARY_RULES.has(v.rule)) return v.crossPackage === true
+  return false
+}
+
+export function partitionArchitectureViolations(vs: readonly Violation[]): {
+  hard: Violation[]
+  advisory: Violation[]
+} {
+  const hard: Violation[] = []
+  const advisory: Violation[] = []
+  for (const x of vs) {
+    if (isHardArchitectureViolation(x)) hard.push(x)
+    else advisory.push(x)
+  }
+  return { hard, advisory }
 }
 
 const LAYER_RANK: Record<string, number> = {
@@ -580,8 +640,13 @@ export function check(
   let edges = 0
   let intramoduleEdges = 0
   const v = (rule: string, file: string, target = '-') => out.push({ rule, file, target })
-  const pushBoundary = (toSubdomain: boolean, rule: string, file: string, target: string) =>
-    (toSubdomain ? subdomainOut : out).push({ rule, file, target })
+  const pushBoundary = (
+    toSubdomain: boolean,
+    rule: string,
+    file: string,
+    target: string,
+    meta?: { crossPackage: boolean; fromLayer: Layer; toLayer: Layer },
+  ) => (toSubdomain ? subdomainOut : out).push({ rule, file, target, ...meta })
 
   for (const file of files) {
     const mod = map.moduleOf(file)
@@ -643,19 +708,25 @@ export function check(
         }
         edges++
         const t = map.get(tm)
+        const targetPkg = r.pkg ?? pkgOf(pkgs, target)
+        const edgeMeta = {
+          crossPackage: Boolean(myPkg && targetPkg && myPkg.dir !== targetPkg.dir),
+          fromLayer: me.layer,
+          toLayer: t.layer,
+        }
         const toSubdomain =
           map.usesSubdomainBoundaryBaseline(mod) || map.usesSubdomainBoundaryBaseline(tm)
         const front = me.layer.startsWith('F')
         if (front !== t.layer.startsWith('F') && !(front && t.layer === 'L0'))
-          pushBoundary(toSubdomain, 'R2-front-back', file, tm)
+          pushBoundary(toSubdomain, 'R2-front-back', file, tm, edgeMeta)
         else if (LAYER_RANK[t.layer]! > LAYER_RANK[me.layer]!)
-          pushBoundary(toSubdomain, 'R2-upward', file, tm)
+          pushBoundary(toSubdomain, 'R2-upward', file, tm, edgeMeta)
         else if (t.layer === me.layer && !(me.allow ?? []).includes(tm))
-          pushBoundary(toSubdomain, 'R2-same-layer', file, tm)
+          pushBoundary(toSubdomain, 'R2-same-layer', file, tm, edgeMeta)
         const ms = me.scope ?? []
         const tsc = t.scope ?? []
         if (ms.length > 1 && tsc.length && !ms.every((s) => tsc.includes(s)))
-          pushBoundary(toSubdomain, 'R2-scope', file, tm)
+          pushBoundary(toSubdomain, 'R2-scope', file, tm, edgeMeta)
       }
     }
     if (facts.dynamicNonLiteral)
@@ -801,6 +872,7 @@ function main() {
     opt('--root') ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..'),
   )
   const enforce = argv.includes('--enforce')
+  const strictAll = argv.includes('--strict-all')
   const t0 = Date.now()
   const mf = path.join(root, 'arch/modules.json')
   const bf = path.join(root, 'arch/violations-baseline.json')
@@ -812,8 +884,13 @@ function main() {
     fail(`invalid modules.json: ${(e as Error).message}`)
   }
   const res = check(root, map)
-  const current = tally(res.violations)
-  const currentSubdomains = tally(res.subdomainViolations)
+  const mainPart = partitionArchitectureViolations(res.violations)
+  const subPart = partitionArchitectureViolations(res.subdomainViolations)
+  const enforcedMain = strictAll ? res.violations : mainPart.hard
+  const enforcedSub = strictAll ? res.subdomainViolations : subPart.hard
+  const advisoryAll = strictAll ? [] : [...mainPart.advisory, ...subPart.advisory]
+  const current = tally(enforcedMain)
+  const currentSubdomains = tally(enforcedSub)
   const currentFileCycles = tallyFileCycles(res.fileCycles)
   if (
     writeRequestedBaselines({
@@ -823,8 +900,8 @@ function main() {
       current,
       currentSubdomains,
       currentFileCycles,
-      mainCount: res.violations.length,
-      subCount: res.subdomainViolations.length,
+      mainCount: enforcedMain.length,
+      subCount: enforcedSub.length,
     })
   )
     return
@@ -886,10 +963,12 @@ function main() {
     ...aux.subdomainBaselineGrown,
   ]
   const byRule: Record<string, number> = {}
-  for (const x of res.violations) byRule[x.rule] = (byRule[x.rule] ?? 0) + 1
-  for (const x of res.subdomainViolations) byRule[x.rule] = (byRule[x.rule] ?? 0) + 1
+  for (const x of enforcedMain) byRule[x.rule] = (byRule[x.rule] ?? 0) + 1
+  for (const x of enforcedSub) byRule[x.rule] = (byRule[x.rule] ?? 0) + 1
   if (res.fileCycles.length) byRule['R2-file-cycle'] = res.fileCycles.length
-  const unmapped = res.violations.filter((x) => x.rule === 'R1-unmapped').length
+  const advisoryByRule: Record<string, number> = {}
+  for (const x of advisoryAll) advisoryByRule[x.rule] = (advisoryByRule[x.rule] ?? 0) + 1
+  const unmapped = enforcedMain.filter((x) => x.rule === 'R1-unmapped').length
   const seconds = (Date.now() - t0) / 1000
   const report = {
     mode: enforce ? ('enforce' as const) : ('report' as const),
@@ -899,6 +978,8 @@ function main() {
     seconds,
     unmapped,
     byRule,
+    advisoryCount: advisoryAll.length,
+    advisoryByRule,
     identities: Object.keys(current).length,
     fileCycles: res.fileCycles.length,
     subdomainIdentities: Object.keys(currentSubdomains).length,
@@ -927,6 +1008,13 @@ function main() {
     baseIntroducedNotice:
       base && !baseHasBaseline ? `[architecture] ${base} has no baseline: introduced here` : null,
   })
+  if (advisoryAll.length) {
+    const summary = Object.entries(advisoryByRule)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([rule, count]) => `${rule}=${count}`)
+      .join(' ')
+    console.warn(`[architecture] ADVISORY (non-blocking): ${advisoryAll.length} findings (${summary})`)
+  }
   if (enforce && (allGrown.length || allStale.length || allBaselineGrown.length || unmapped))
     process.exit(1)
 }

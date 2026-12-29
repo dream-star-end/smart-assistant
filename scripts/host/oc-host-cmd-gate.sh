@@ -1729,9 +1729,10 @@ _try_pre_slot_pool_offload() {
   fi
   [[ -S "$pool_sock" ]] || return 0
 
-  local direct='^cd (/[A-Za-z0-9_./-]+) && ([A-Za-z0-9_./:= -]+)$'
+  local direct="^cd ['\"]?(/[A-Za-z0-9_./-]+)['\"]? && ([A-Za-z0-9_./:= -]+)( && (.+))?$"
   [[ "$_INNER_CMD" =~ $direct ]] || return 0
-  local dir="${BASH_REMATCH[1]}" cmd="${BASH_REMATCH[2]}"
+  local dir="${BASH_REMATCH[1]}" cmd="${BASH_REMATCH[2]}" tail_cmd="${BASH_REMATCH[4]:-}"
+  cmd="${cmd%"${cmd##*[![:space:]]}"}"
   [[ "$dir" != *"/.."* && "$dir" != */./* && "$dir" != *//* && "$dir" != */ ]] || return 0
 
   if [[ -n "${OC_HOST_POOL_WORKTREES_DIR:-}" ]]; then
@@ -1756,7 +1757,7 @@ _try_pre_slot_pool_offload() {
   local web_p_re="^${tsc_bin} (-p|--project) ${web_proj} --noEmit$"
   local web_noemit_re="^${tsc_bin} --noEmit (-p|--project) ${web_proj}$"
   local web_b_re="^${tsc_bin} (-b|--build) ${web_proj}( --verbose)?$"
-  local root_b_re="^${tsc_bin} (-b|--build)$"
+  local root_b_re="^${tsc_bin} (-b|--build)( --verbose)?$"
 
   case "$cmd" in
     'npm run typecheck --workspace packages/web-react'|\
@@ -1811,9 +1812,17 @@ _try_pre_slot_pool_offload() {
   ) </dev/null || rc=$?
 
   if (( rc == 0 )); then
-    if (( split_web_build )); then
-      _log_syslog "action=pool_offload_split rc=0 class=heavy profile=web-ts job_id=${_JOB_ID} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
-      _INNER_CMD="cd $dir && npm run bundle:web-react"
+    if (( split_web_build )) || [[ -n "$tail_cmd" ]]; then
+      local rewritten
+      if (( split_web_build )); then
+        _log_syslog "action=pool_offload_split rc=0 class=heavy profile=web-ts job_id=${_JOB_ID} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+        rewritten="cd $dir && npm run bundle:web-react"
+        [[ -n "$tail_cmd" ]] && rewritten+=" && $tail_cmd"
+      else
+        _log_syslog "action=pool_offload_chain rc=0 class=heavy profile=${profile} job_id=${_JOB_ID} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+        rewritten="cd $dir && $tail_cmd"
+      fi
+      _INNER_CMD="$rewritten"
       if (( _IS_WRAPPER_PAYLOAD )) && [[ -n "${_b64_first:-}" && "$_RAW_CMD" == *"$_b64_first"* ]]; then
         local _split_b64
         _split_b64="$(printf '%s' "$_INNER_CMD" | base64 | tr -d '\n\r ')"
@@ -1950,7 +1959,8 @@ _pair_profile() {
      -x "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" ]] || return 0
   case "$cmd" in
     'node_modules/.bin/tsc '*|'./node_modules/.bin/tsc '*) [[ -n "$_TSC_PROJECT" ]] || return 0 ;;
-    'npx tsc -b'|'npx tsc --build'|'npx --no-install tsc -b'|'npx --no-install tsc --build') ;;
+    'npx tsc -b'|'npx tsc --build'|'npx tsc -b --verbose'|'npx tsc --build --verbose'|\
+    'npx --no-install tsc -b'|'npx --no-install tsc --build'|'npx --no-install tsc -b --verbose'|'npx --no-install tsc --build --verbose') ;;
     'npm run typecheck') heap=4096 ;;
     'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react'|\
     'npm run bundle --workspace packages/web-react'|'npm run bundle:web-react'|'npm run-script bundle:web-react') kind=web ;;
@@ -1996,9 +2006,8 @@ _pair_counter() {
 _pair_eligible() {
   local meta="$1" k v peer="" heap="" family=unknown unit="" detach="" pid="" ticks="" since=""
   local group holder procs quota period other high hard used swap active peak reserve remaining
-  local mib=1048576
-  (( _PAIR_HEAP && _budget >= 2 && !_swap_hot && _swap_pct >= 0 && _swap_pct < 75 &&
-     _swap_observed && _avail_mb >= 7680 )) || return 1
+  local holder_est incoming_est mib=1048576
+  (( _PAIR_HEAP && _budget >= 2 && !_swap_hot && _avail_mb >= 5120 )) || return 1
   [[ -f "$meta" && ! -L "$meta" ]] || return 1
   while IFS='=' read -r k v; do
     case "$k" in
@@ -2022,24 +2031,23 @@ _pair_eligible() {
   _pair_counter "$group/memory.high" high && _pair_counter "$group/memory.max" hard &&
     _pair_counter "$group/memory.current" used && _pair_counter "$group/memory.swap.current" swap &&
     _pair_counter "$holder/memory.current" active && _pair_counter "$holder/memory.peak" peak || return 1
-  # A new heap has to fit below memory.high now. Both possible peaks,
-  # 512 MiB native headroom apiece and residual slice use must fit the
-  # hard ceiling, with at least 256 MiB spare for other accounting.
+  # Budget from observed holder peak + 512 MiB headroom plus incoming compiler
+  # envelope rather than summing two worst-case static heap ceilings (> MemoryMax).
   (( active > 0 && active <= used && peak >= active && swap < 256*mib &&
-     high <= hard && used + (_PAIR_HEAP + 512)*mib <= high )) || return 1
+     high <= hard && used <= high )) || return 1
   other=$((used-active))
   (( other >= 256*mib )) || other=$((256*mib))
-  reserve=$(((heap + 512)*mib))
-  (( reserve >= peak )) || reserve=$peak
-  reserve=$((reserve + (_PAIR_HEAP + 512)*mib))
+  holder_est=$((peak + 512*mib))
+  incoming_est=$(((_PAIR_HEAP + 512)*mib))
+  reserve=$((holder_est + incoming_est))
   remaining=$((reserve-active))
-  (( reserve + other <= hard && _avail_mb*mib >= remaining + 1536*mib )) || return 1
+  (( reserve + other <= hard && _avail_mb*mib >= remaining + 1024*mib )) || return 1
   read -r quota period 2>/dev/null <"$group/cpu.max" || return 1
   [[ "$quota" =~ ^[1-9][0-9]{0,11}$ && "$period" =~ ^[1-9][0-9]{0,8}$ ]] &&
     (( quota >= 4*period )) || return 1
   _pair_psi "$group/cpu.pressure" some 30 && _pair_psi "$group/memory.pressure" full 1 &&
-    _pair_psi "$group/io.pressure" full 3 && _pair_psi "$_proc_root/pressure/cpu" some 30 &&
-    _pair_psi "$_proc_root/pressure/memory" full 1 && _pair_psi "$_proc_root/pressure/io" full 3 || return 1
+    _pair_psi "$group/io.pressure" full 10 && _pair_psi "$_proc_root/pressure/cpu" some 30 &&
+    _pair_psi "$_proc_root/pressure/memory" full 1 && _pair_psi "$_proc_root/pressure/io" full 10 || return 1
   [[ ! -L "$_PAIR_DIR" && "$(stat -Lc '%d:%i' -- "$_PAIR_DIR" 2>/dev/null)" == "$_PAIR_TREE" ]]
 }
 
@@ -2494,14 +2502,13 @@ _refresh_budget() {
   _joint_limit=7
   if (( _avail_mb >= 0 && _avail_mb < MIN_AVAIL_MB )); then
     _wait_reason=low_memory; _budget=0
-  elif (( _mem_full >= 5 || _io_full >= 12 ||
-          (_swap_pct >= MAX_SWAP_PCT && (_swap_hot || _mem_full >= 2 || _io_full >= 6)) )); then
+  elif (( _mem_full >= 5 || _io_full >= 15 ||
+          (_swap_pct >= MAX_SWAP_PCT && (_swap_hot || _mem_full >= 2 || _io_full >= 10)) )); then
     _wait_reason=pressure; _budget=0
-  elif (( _swap_hot || _mem_full >= 2 || _io_full >= 6 ||
+  elif (( _swap_hot || _mem_full >= 2 || _io_full >= 10 ||
           (_avail_mb >= 0 && _avail_mb < 4096) )); then
     _budget=1; _joint_limit=2
-  elif (( _mem_full >= 1 || _io_full >= 3 ||
-          _swap_pct >= MAX_SWAP_PCT || (_avail_mb >= 0 && _avail_mb < 6144) )); then
+  elif (( _mem_full >= 1 || _io_full >= 3 || (_avail_mb >= 0 && _avail_mb < 6144) )); then
     if (( _budget > 2 )); then _budget=2; fi
     _joint_limit=4
   fi

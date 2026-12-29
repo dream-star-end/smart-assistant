@@ -4,7 +4,7 @@
 
 ```sh
 node --import tsx evals/context-skills/discovery.mjs
-node --import tsx --test packages/gateway/src/__tests__/skillDiscoveryCandidate.test.ts evals/context-skills/discovery.test.mjs
+node --import tsx --test evals/context-skills/skillDiscoveryCandidate.test.ts evals/context-skills/discovery.test.mjs
 ```
 
 默认读取仓内平台目录、随附题，以及带“提到某件事但不应提示”的公开回归题。每题独立调用真实 `AstraTurnRecall.bind + append` 三次，保留原扫描时限、不读记忆、不提供专家目录。候选按相同顺序的授权元数据预编译关键词和中文词项倒排表，直接命中的证据决定能否入选，改写词只参与排序。调用方每次必须传入重新确认过权限的目录；可见条目或索引字段发生变化时返回 `stale`，调用方丢弃并重建。不得把旧快照当作授权依据。

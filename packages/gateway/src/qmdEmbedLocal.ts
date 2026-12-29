@@ -441,24 +441,81 @@ export async function handleQmdEmbedLocal(
 
 /** Internal-only hot path: same validated local model and warm cache. It
  * cannot select a remote provider or accept an untrusted model location. */
+const QMD_RECALL_FAILURE_COOLDOWN_MS = 60_000
+const QMD_RECALL_CONCURRENCY_LIMIT = 2 // limit-registered: gateway.qmd_recall.concurrency_limit
+const QMD_RECALL_WAIT_TIMEOUT_MS = 1_500 // limit-registered: gateway.qmd_recall.wait_timeout_ms
+
+export interface EmbedLocalForRecallDeps {
+  env?: NodeJS.ProcessEnv
+  cache?: Map<string, WarmQmdPipelineEntry>
+  allowedModelDirs?: readonly string[]
+  pipelineFactory?: (modelDir: string) => Promise<WarmFeatureExtractionPipeline>
+  waitTimeoutMs?: number
+  cooldownMs?: number
+  now?: () => number
+  exempt?: boolean
+}
+
 let nextRecallStart = 0
-export async function embedLocalForRecall(kind: 'query' | 'document', texts: string[]) {
-  if (!texts.length || texts.length > QMD_EMBED_MAX_BATCH_SIZE || texts.some(t => t.length > QMD_EMBED_MAX_TEXT_CHARS)) return
-  const env = qmdPathSettings()
+export function resetRecallCooldownForTest() {
+  nextRecallStart = 0
+}
+
+async function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>(resolve => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+export async function embedLocalForRecall(
+  kind: 'query' | 'document',
+  texts: string[],
+  deps?: EmbedLocalForRecallDeps,
+) {
+  if (!texts.length || texts.length > QMD_EMBED_MAX_BATCH_SIZE) return
+  // Truncate oversized single entries instead of discarding the entire batch.
+  const boundedTexts = texts.map(t => (t.length > QMD_EMBED_MAX_TEXT_CHARS ? t.slice(0, QMD_EMBED_MAX_TEXT_CHARS) : t))
+  const env = deps?.env ?? qmdPathSettings()
   if (env.OPENCLAUDE_QMD_WARM_EMBED === '0') return
-  const check = resolveValidatedModelDir(undefined, env)
+  const check = resolveValidatedModelDir(undefined, env, deps?.allowedModelDirs)
   if (!check.ok) return
   const key = safeRealpath(check.modelDir)
-  const entry = defaultWarmCache.get(key)
-  if (entry && (entry.disposed || entry.inFlight || !entry.idleTimer)) return
-  if (!entry && (!isEngineLocalTurnExempt() || Date.now() < nextRecallStart || defaultWarmCache.size)) return
-  const result = await embedLocal(kind, texts, check.modelDir, {
-    pipelineFactory: async dir => {
+  const cache = deps?.cache ?? defaultWarmCache
+  const now = deps?.now ?? Date.now
+  const cooldownMs = deps?.cooldownMs ?? QMD_RECALL_FAILURE_COOLDOWN_MS
+  const waitTimeoutMs = deps?.waitTimeoutMs ?? QMD_RECALL_WAIT_TIMEOUT_MS
+  let entry = cache.get(key)
+  if (entry && !entry.disposed && (entry.inFlight > 0 || !entry.idleTimer)) {
+    if (entry.inFlight > QMD_RECALL_CONCURRENCY_LIMIT) return
+    const settled = await waitWithTimeout(
+      Promise.all([entry.pipePromise.catch(() => {}), entry.queue.catch(() => {})]).then(() => true),
+      waitTimeoutMs,
+    )
+    if (!settled) return
+    entry = cache.get(key)
+  }
+  if (entry?.disposed) return
+  const exempt = deps?.exempt ?? isEngineLocalTurnExempt()
+  if (!entry && (!exempt || now() < nextRecallStart || cache.size)) return
+  const result = await embedLocal(kind, boundedTexts, check.modelDir, {
+    env,
+    cache,
+    allowedModelDirs: deps?.allowedModelDirs,
+    pipelineFactory: deps?.pipelineFactory ?? (async dir => {
       const { openRecallProcess } = await import('./qmdRecallProcess.js')
       return openRecallProcess(dir)
-    },
+    }),
   })
-  if (!entry && result.status !== 200) nextRecallStart = Date.now() + QMD_EMBED_IDLE_DISPOSE_MS
+  if (!entry && result.status !== 200) nextRecallStart = now() + cooldownMs
   if (result.status === 200) return result.body as { modelId: string; vectors: number[][] }
 }
 
@@ -543,7 +600,7 @@ async function embedLocal(
   } catch (embedErr: unknown) {
     if (entry.recallWorker) {
       disposeEntry(cache, cacheKey, entry)
-      nextRecallStart = Date.now() + QMD_EMBED_IDLE_DISPOSE_MS
+      nextRecallStart = Date.now() + QMD_RECALL_FAILURE_COOLDOWN_MS
     }
     const message = embedErr instanceof Error ? embedErr.message : String(embedErr)
     return err(503, 'EMBEDDER_UNAVAILABLE', `local qmd embedder failed: ${message}`)

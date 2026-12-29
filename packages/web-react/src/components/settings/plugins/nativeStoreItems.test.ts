@@ -49,16 +49,27 @@ describe("统一插件目录", () => {
     ];
     expect(restricted.some(installablePlugin)).toBe(false);
     expect(mergePluginStoreItems([], restricted)).toEqual([]);
-    const mcpSkill = plugin({
+    const blockedMcpSkill = plugin({
       name: "mcp-kit",
       title: "MCP Kit",
       hasSkills: true,
       hasMcp: true,
       blocked: "含独立 MCP 服务，需先确认连接方式和授权。",
     });
-    expect(installablePlugin(mcpSkill)).toBe(false);
-    expect(mergePluginStoreItems([], [mcpSkill])).toMatchObject([
+    expect(installablePlugin(blockedMcpSkill)).toBe(false);
+    expect(mergePluginStoreItems([], [blockedMcpSkill])).toMatchObject([
       { key: "native:mcp-kit", canConnect: false, connected: false, statusLabel: "含 MCP" },
+    ]);
+    const skillsOnlyMcp = plugin({
+      name: "skills-mcp-kit",
+      title: "Skills MCP Kit",
+      hasSkills: true,
+      hasMcp: true,
+      blocked: null,
+    });
+    expect(installablePlugin(skillsOnlyMcp)).toBe(true);
+    expect(mergePluginStoreItems([], [skillsOnlyMcp])).toMatchObject([
+      { key: "native:skills-mcp-kit", canConnect: true, connected: false, statusLabel: "可安装" },
     ]);
     const mixedAllowed = plugin({ name: "mixed-kit", title: "Mixed Kit", hasSkills: true, hasApps: true, hasMcp: false, blocked: null });
     expect(installablePlugin(mixedAllowed)).toBe(true);

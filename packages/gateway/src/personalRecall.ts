@@ -44,29 +44,37 @@ export class PersonalRecall {
   constructor(
     private resolve: () => Provider | null = memoryGeminiProvider,
     private decide: MemoryDecision | undefined = resolve === memoryGeminiProvider ? decideMemory : undefined,
+    private budgetMs = 4000,
   ) {}
 
   async rank(
     scope: string, query: string, rows: Candidate[], current: () => boolean, proof: RecallProof,
   ): Promise<CloudHit | null> {
     // Only the bounded Core index supplied by contextSource is eligible.
-    if (!rows.length || rows.length > 200 || proof.signal?.aborted || !current() || !canEmbedMemoryText(query)) return null
+    if (!rows.length || proof.signal?.aborted || !current() || !canEmbedMemoryText(query)) return null
     const key = digest(JSON.stringify([scope, proof.sessionId]))
     const prior = this.lanes.get(key)
     if (prior ? prior.count >= 4 : this.lanes.size >= 4) return null
     const lane = prior ?? { tail: Promise.resolve(), count: 0 }
     this.lanes.set(key, lane)
     lane.count++
-    const budget = 3000
+    const budget = this.budgetMs
     const expires = Date.now() + budget
     const deadline = AbortSignal.timeout(budget)
     const signal = proof.signal ? AbortSignal.any([proof.signal, deadline]) : deadline
     let stop!: () => void
-    let reviewing = false
+    let fallbackHit: CloudHit | null = null
     const cancelled = new Promise<CloudHit | null>(resolve => {
       stop = () => {
         proof.observe?.(deadline.aborted ? 'deadline' : 'cancelled')
-        resolve(reviewing ? {} : null)
+        // On Decision deadline timeout (not user cancel/revocation), degrade to
+        // verified shortlist winner if available, or return null for local fallback
+        // instead of sealing off fallback with {}.
+        if (deadline.aborted && !proof.signal?.aborted && current() && fallbackHit) {
+          resolve(fallbackHit)
+          return
+        }
+        resolve(null)
       }
       signal.addEventListener('abort', stop, { once: true })
     })
@@ -81,8 +89,8 @@ export class PersonalRecall {
       const memo: Projection = this.projections.get(scope) ?? { documents: new Map(), queries: new Map(), burst: new RecallBurst() }
       put(this.projections, scope, memo, 4)
       return Promise.race([cancelled, this.search(provider, memo, query, rows, proof, signal, live, expires,
-        () => { reviewing = true })])
-    }).catch(() => reviewing ? {} : null)
+        hit => { fallbackHit = hit })])
+    }).catch(() => (deadline.aborted && !proof.signal?.aborted && current() ? fallbackHit : null))
     lane.tail = work.then(() => {
       signal.removeEventListener('abort', stop)
       lane.count--
@@ -93,14 +101,14 @@ export class PersonalRecall {
 
   private async search(
     provider: Provider, memo: Projection, query: string, rows: Candidate[], proof: RecallProof,
-    signal: AbortSignal, live: () => boolean, deadline: number, onReview: () => void,
+    signal: AbortSignal, live: () => boolean, deadline: number, onFallback: (hit: CloudHit | null) => void,
   ): Promise<CloudHit | null> {
     const id = digest(JSON.stringify([proof.sessionId, query]))
     const entries = rows.map(row => {
       const text = `${row.title}\n${row.hook.slice(0, 220)}`
       const key = digest(JSON.stringify([row.file, text]))
       return { row, text, key }
-    }).filter(e => canEmbedMemoryText(e.text)).sort((a, b) => b.row.rank - a.row.rank)
+    }).filter(e => canEmbedMemoryText(e.text)).sort((a, b) => b.row.rank - a.row.rank).slice(0, 200)
     const present = new Set(entries.map(e => e.key))
     for (const key of memo.documents.keys()) if (!present.has(key)) memo.documents.delete(key)
     const cached = memo.queries.get(id)
@@ -120,23 +128,23 @@ export class PersonalRecall {
       if (!eligible.length) continue
       const missing = eligible.filter(e => !e.vector)
       const fresh = missing.slice(0, remaining)
-      if (missing.length && !fresh.length) return null
+      // When cold-start budget is exhausted, still score already-cached items on
+      // remaining pages instead of discarding the paid pages already embedded.
       const batchKey = fresh.length ? digest(JSON.stringify(fresh.map(e => e.key).sort())) : ''
       const window: ReadWindow = {
         live, signal, deadline, observe: event => proof.observe?.(event),
         verify: async () => (await Promise.all(eligible.map(e => proof.verify(e.row)))).every(Boolean),
       }
-      if (!await memo.burst.admit(q ? '' : id, batchKey, window) || !live()) return null
-      const docs = fresh.length ? memo.burst.documents(batchKey, window, async () => {
-        const vectors = await provider.embed(fresh.map(e => e.text), 'document', signal)
+      if (fresh.length || !q) {
+        if (!await memo.burst.admit(q ? '' : id, batchKey, window) || !live()) return null
+      }
+      const docs = fresh.length ? memo.burst.documents(batchKey, window, async sharedSignal => {
+        const vectors = await provider.embed(fresh.map(e => e.text), 'document', sharedSignal)
         if (vectors.length !== fresh.length) throw Error('incomplete document batch')
-        // Publish complete, validated batches immediately: a slow or failed
-        // query must not make the next session buy the same documents again.
-        const batch = new Map(fresh.map((e, i) => [e.key, unit(vectors[i]!)]))
-        if (live()) {
-          for (const [key, vector] of batch) put(memo.documents, key, vector, 200)
-        }
-        return batch
+        return new Map(fresh.map((e, i) => [e.key, unit(vectors[i]!)]))
+      }, batch => {
+        // Publish complete, validated batches whenever at least one waiter is live.
+        for (const [key, vector] of batch) put(memo.documents, key, vector, 200)
       }) : Promise.resolve(new Map<string, Float32Array>())
       if (!live()) { void docs.catch(() => null); return null }
       const question: Promise<Float32Array> = q ? Promise.resolve(q) : memo.burst.request('query', id, window,
@@ -150,12 +158,9 @@ export class PersonalRecall {
       const vectors = batch.value
       q = result.value
       remaining -= fresh.length
-      // A later turn resumes from the cached pages. An incomplete ranking
-      // cannot decide a winner or override the full local fallback.
-      if (missing.length > fresh.length) return null
       for (const entry of eligible) {
         const vector = vectors.get(entry.key) ?? entry.vector
-        if (!vector) return null
+        if (!vector) continue
         let score = 0
         for (let i = 0; i < q.length; i++) score += q[i]! * vector[i]!
         ranked.push({ row: entry.row, score })
@@ -170,9 +175,13 @@ export class PersonalRecall {
     // available; otherwise keep strong verified matches and named-last-turn.
     if (proof.implicit || tied || close) {
       if (!this.decide) { proof.observe?.('decision_unavailable'); return {} }
-      onReview()
       const shortlist = ranked.slice(0, 4).filter(x => x.score >= 0.62).map(x => x.row)
-      const chosen = await this.confirm(query, shortlist, proof, signal, live)
+      const fallbackCandidate = !tied && first.score >= 0.68 ? first.row : undefined
+      const chosen = await this.confirm(query, shortlist, proof, signal, live, valid => {
+        if (fallbackCandidate && valid.includes(fallbackCandidate)) {
+          onFallback({ file: fallbackCandidate.file })
+        }
+      })
       if (chosen) proof.observe?.('decision_accepted')
       return chosen ? { file: chosen.file } : {}
     }
@@ -182,6 +191,7 @@ export class PersonalRecall {
 
   private async confirm(
     query: string, list: Candidate[], proof: RecallProof, signal: AbortSignal, live: () => boolean,
+    onVerified?: (valid: Candidate[]) => void,
   ): Promise<Candidate | undefined> {
     if (!this.decide || !live()) return undefined
     // Never disclose paths, identifiers, bodies or similarity scores.
@@ -190,6 +200,7 @@ export class PersonalRecall {
     if (!live()) return undefined
     const valid = list.filter((_, i) => verifiedFlags[i])
     if (!valid.length) return undefined
+    onVerified?.(valid)
     // Binary applicability is not a ranking problem. In particular, a
     // preference can constrain part of a deliverable without answering the
     // entire request, and the person need not mention memory by name.

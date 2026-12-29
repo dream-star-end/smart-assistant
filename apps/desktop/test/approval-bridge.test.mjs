@@ -415,30 +415,51 @@ test('Computer uses the active chat and safe summary, never inherits or creates 
   assert.equal((await next.completion).response.behavior, 'deny')
 })
 
-test('Computer bypass is limited to routine input, never app access, capture or critical operations', async () => {
+test('Computer bypass auto-allows access, capture and routine input while still confirming critical operations', async () => {
   const prompts = []
   const approval = createApprovalController({ prompt: req => prompts.push(req) })
   const bridge = createApprovalBridge({ approval, permissionMode: 'bypassPermissions', allowRemoteApproval: true })
-  const summary = '允许本次对话读取「记事本」当前窗口的截图'
-  for (const computerReason of ['computer-access', 'computer-capture', 'computer-critical']) {
+  for (const [computerReason, summary] of [
+    ['computer-access', '允许本次对话在「记事本」中查看界面和执行操作'],
+    ['computer-capture', '允许本次对话读取「记事本」当前窗口的截图'],
+    ['computer-risk', '在「记事本」中输入文字'],
+  ]) {
     const frame = desktopFrame(computerReason, 'Computer', { computerReason, summary })
-    assert.equal(bridge.shouldForwardOutbound(frame, false), true)
-    const decision = bridge.dispatchOutbound(frame)
-    assert.equal(decision.forward, true)
-    const prompt = prompts.at(-1)
-    assert.equal(prompt.classified, computerReason)
-    assert.equal(prompt.detail.canTrustSession, false)
-    assert.equal(prompt.detail.remoteAllowed, true)
-    if (computerReason === 'computer-capture') assert.match(prompt.detail.riskReason, /会发送给本次对话的模型/)
-    approval.deny(prompt.id)
-    assert.equal((await decision.completion).response.behavior, 'deny')
+    assert.equal(bridge.shouldForwardOutbound(frame, false), false)
+    const decision = await bridge.inspectOutbound(frame)
+    assert.equal(decision.forward, false)
+    assert.equal(decision.response.behavior, 'allow')
+    assert.equal(decision.response.message, 'bypassPermissions')
   }
-  const ordinary = desktopFrame('ordinary', 'computer', { computerReason: 'computer-risk', summary: '在「记事本」中输入文字' })
-  assert.equal(bridge.shouldForwardOutbound(ordinary, false), false)
-  const decision = await bridge.inspectOutbound(ordinary)
-  assert.equal(decision.forward, false)
-  assert.equal(decision.response.behavior, 'allow')
-  assert.equal(prompts.length, 3)
+  assert.equal(prompts.length, 0)
+
+  const critical = desktopFrame('critical', 'Computer', {
+    computerReason: 'computer-critical',
+    summary: '在「记事本」中点击控件，可能删除或清除数据',
+  })
+  assert.equal(bridge.shouldForwardOutbound(critical, false), true)
+  const decision = bridge.dispatchOutbound(critical)
+  assert.equal(decision.forward, true)
+  const prompt = prompts.at(-1)
+  assert.equal(prompt.classified, 'computer-critical')
+  assert.equal(prompt.detail.canTrustSession, false)
+  assert.equal(prompt.detail.remoteAllowed, true)
+  approval.deny(prompt.id)
+  assert.equal((await decision.completion).response.behavior, 'deny')
+  assert.equal(prompts.length, 1)
+
+  // Default mode still requires confirmation for access and capture.
+  bridge.setPermissionMode('default')
+  for (const computerReason of ['computer-access', 'computer-capture']) {
+    const frame = desktopFrame(`default-${computerReason}`, 'Computer', {
+      computerReason,
+      summary: '允许本次对话读取「记事本」当前窗口的截图',
+    })
+    assert.equal(bridge.shouldForwardOutbound(frame, false), true)
+    const pending = bridge.dispatchOutbound(frame)
+    approval.deny(prompts.at(-1).id)
+    assert.equal((await pending.completion).response.behavior, 'deny')
+  }
 })
 
 test('Computer rejects malformed approvals without forwarding, even when disguised as harmless shell commands', async () => {

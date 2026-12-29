@@ -65,8 +65,13 @@ test('Computer names resolve process aliases without accepting paths or arbitrar
   assert.equal(matchesApp('Excel', 'Foo Excel', 'win32'), false)
   assert.equal(launchName('Microsoft Edge', 'darwin'), 'Edge')
   assert.equal(launchName('WeChat', 'win32'), '微信')
-  for (const name of ['Custom Editor', 'msedge.exe', '打开微信', 'Excel --version', 'Excel\n', 'chrome:settings', '../firefox', null]) {
-    assert.equal(launchName(name, 'win32'), null)
+  assert.equal(launchName('VS Code', 'win32'), 'Visual Studio Code')
+  assert.equal(launchName('飞书', 'darwin'), '飞书')
+  assert.equal(launchName('钉钉', 'win32'), '钉钉')
+  assert.equal(launchName('Custom Editor', 'win32'), 'Custom Editor')
+  assert.equal(launchName('Sublime Text', 'darwin'), 'Sublime Text')
+  for (const name of ['msedge.exe', '打开微信', 'Excel --version', 'Excel\n', 'chrome:settings', '../firefox', 'cmd', 'powershell', '1Password', 'diskpart', null]) {
+    assert.equal(launchName(name, 'win32'), null, String(name))
   }
 })
 
@@ -117,3 +122,31 @@ test('Pilot macOS uses bundle ID via absolute open and checks exit before claimi
   assert.equal(calls[0].opts.shell, false)
   await assert.rejects(launchApp('Excel', options), /PILOT_LAUNCH_FAILED/)
 })
+
+test('launchApp supports VS Code, Feishu, DingTalk and dynamic installed apps on Windows and macOS', async () => {
+  const win = starter('win32')
+  const env = { SystemRoot: 'C:\\Windows', LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' }
+  assert.deepEqual(await launchApp('VS Code', { ...win.options, env }), { ok: true })
+  assert.equal(win.calls[0].file, 'C:\\Users\\Alice\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe')
+  assert.equal(win.calls[0].opts.shell, false)
+
+  assert.deepEqual(await launchApp('飞书', { ...win.options, env }), { ok: true })
+  assert.equal(win.calls[1].file, 'C:\\Users\\Alice\\AppData\\Local\\Feishu\\Feishu.exe')
+
+  assert.deepEqual(await launchApp('Custom Editor', {
+    ...win.options,
+    env,
+    discoverWindowsTargets: name => name === 'Custom Editor'
+      ? [['C:\\Windows\\explorer.exe', ['C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Custom Editor.lnk']]]
+      : [],
+  }), { ok: true })
+  assert.equal(win.calls[2].file, 'C:\\Windows\\explorer.exe')
+  assert.deepEqual(win.calls[2].args, ['C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Custom Editor.lnk'])
+
+  const mac = starter('darwin', n => n === 1 ? 0 : 1)
+  assert.deepEqual(await launchApp('Sublime Text', { ...mac.options, macAppDirs: [] }), { ok: true })
+  assert.equal(mac.calls[0].file, '/usr/bin/open')
+  assert.deepEqual(mac.calls[0].args, ['-a', 'Sublime Text'])
+  await assert.rejects(launchApp('Missing App', { ...mac.options, macAppDirs: [] }), /PILOT_APP_NOT_FOUND/)
+})
+

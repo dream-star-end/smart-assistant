@@ -80,5 +80,5 @@ export async function prepareSkillWrite(
   if (decision) return decision
   const noted = await observeSkillSuggestion({ ...scope, operation, name }).catch(() => false)
   const verb = action === 'delete' ? '删除' : action === 'update' ? '更新' : '保存'
-  return denied(`未修改正式技能库。${noted ? '仅记录去重建议信号，未保存正文。' : ''}如需执行，请本人在网页对话单独发送「${verb}个人技能 ${name}」，或使用管理中心。不要自动重试。`)
+  return denied(`未修改正式技能库。${noted ? '仅记录去重建议信号，未保存正文。' : ''}如需${verb}个人技能，请在对话中明确说明要${verb}的技能（或使用管理中心）。不要自动重试。`)
 }
