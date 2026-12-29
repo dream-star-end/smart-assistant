@@ -458,7 +458,7 @@ describe("AccountTab 积分收支卡", () => {
     const security = await screen.findByTestId("account-security-section");
     expect(within(security).getByText("账号与安全")).toBeInTheDocument();
     // 额度卡不再重复展示「本期剩余」，扣减顺序显性可读
-    expect(screen.getAllByText(/本期剩余/)).toHaveLength(1);
+    expect(await screen.findAllByText(/本期剩余/)).toHaveLength(1);
     expect(screen.getByText(/扣减顺序：按实际用量扣费/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("account-password-reset-btn"));
