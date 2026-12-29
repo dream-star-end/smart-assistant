@@ -458,6 +458,8 @@ class Client(unittest.TestCase):
                 server.listen()
                 with ThreadPoolExecutor(max_workers=1) as bg, \
                         patch.dict(os.environ, {
+                            'CI': '',
+                            'GITHUB_ACTIONS': '',
                             'OC_V5_POOL_SOCK': str(sock_path),
                             'OC_V5_POOL_HOST_DIRECT_ROOT': str(wt_parent),
                             'OC_V5_POOL_FLIGHT_DIR': str(flight),
