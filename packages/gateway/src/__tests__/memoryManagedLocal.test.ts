@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { PRE_AUTH_ROUTES, type PreAuthRoutesIo } from '../routes/preAuth.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { AddressInfo } from 'node:net'
 import { describe, it } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import {
   GEMINI_EMBEDDING_2_DIMENSIONS,
   GEMINI_EMBEDDING_2_MODEL,
@@ -110,7 +113,9 @@ describe('memoryManagedLocal loopback handlers (OCV5-1729)', () => {
     t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
       const headers = new Headers()
       const req = { method: 'POST', socket: { remoteAddress: '127.0.0.1' } } as IncomingMessage
-      const res = { setHeader(name: string, value: number) { headers.set(name, String(value)) } } as unknown as ServerResponse
+      const res = Object.assign(new EventEmitter(), {
+        setHeader(name: string, value: number) { headers.set(name, String(value)) },
+      }) as unknown as ServerResponse
       const io: Partial<PreAuthRoutesIo> = {
         deps: { config: { gateway: { accessToken: 'loopback-test-only' } } } as PreAuthRoutesIo['deps'],
         extractToken: () => new Headers(init.headers).get('authorization')!.slice(7),
@@ -141,6 +146,64 @@ describe('memoryManagedLocal loopback handlers (OCV5-1729)', () => {
     status = 503
     await assert.rejects(managed.embed(['test']), /managed memory embed failed with HTTP 502/)
   })
+
+  for (const kind of ['text', 'media', 'decision'] as const) {
+    it(`aborts ${kind} on loopback disconnect without writing a late response`, async () => {
+      const path = kind === 'decision' ? MEMORY_DECIDE_LOCAL_PATH : MEMORY_EMBED_LOCAL_PATH
+      const controller = new AbortController()
+      const signals: Array<AbortSignal | undefined> = []
+      let writes = 0
+      let close!: () => void
+      const closed = new Promise<void>(resolve => { close = resolve })
+      const disconnect = async (_data: unknown, _kind: unknown, signal?: AbortSignal): Promise<never> => {
+        signals.push(signal)
+        controller.abort()
+        await closed
+        throw Error('late upstream failure')
+      }
+      const { provider } = makeFakeProvider()
+      provider.embed = provider.embedMultimodal = disconnect
+      const reply = (res: ServerResponse) => { writes++; res.end() }
+      const io: Partial<PreAuthRoutesIo> = {
+        deps: { config: { gateway: { accessToken: 'fixture' } } } as PreAuthRoutesIo['deps'],
+        extractToken: () => 'fixture',
+        readBody: async req => {
+          let raw = ''
+          for await (const chunk of req) raw += chunk
+          return raw
+        },
+        memoryEmbedLocal: (input, read) => handleMemoryEmbedLocal({
+          ...input, readBody: () => read(4096),
+        }, { getProvider: () => provider }),
+        memoryDecideLocal: (input, read) => handleMemoryDecideLocal({
+          ...input, readBody: () => read(4096),
+        }, { getDecision: () => disconnect }),
+        sendJson: reply, sendInternalError: reply,
+      }
+      const server = createServer((req, res) => {
+        res.once('close', close)
+        const url = new URL(req.url!, 'http://127.0.0.1')
+        const route = PRE_AUTH_ROUTES.find(r => r.match(req, url))!
+        route.handle(io as PreAuthRoutesIo, req, res, url, true)
+      })
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const { port } = server.address() as AddressInfo
+        const body = kind === 'text' ? { texts: ['doc'] } : kind === 'media'
+          ? { inputs: [{ parts: [{ text: 'doc' }] }] } : { input: 'doc', questions: {} }
+        await assert.rejects(fetch(`http://127.0.0.1:${port}${path}`, {
+          method: 'POST', body: JSON.stringify(body), signal: controller.signal,
+        }), { name: 'AbortError' })
+        await closed
+        await setImmediate()
+        assert.equal(signals.length, 1)
+        assert.ok(signals[0]?.aborted)
+        assert.equal(writes, 0)
+      } finally {
+        server.close()
+      }
+    })
+  }
 
   it('proxies text, multimodal embed, and Decision 2 end-to-end without plaintext EMBEDDING_API_KEY', async () => {
     const { provider, textCalls, multimodalCalls } = makeFakeProvider()

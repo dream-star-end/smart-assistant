@@ -76,6 +76,33 @@ export interface PreAuthRoutesIo {
   readonly JWT_TTL_SECONDS: number
 }
 
+async function runManagedMemory(
+  io: PreAuthRoutesIo, req: IncomingMessage, res: ServerResponse,
+  run: ReturnType<typeof bindManagedMemory>['memoryEmbedLocal'],
+) {
+  if (res.destroyed) return
+  // The request body may finish long before the provider; watch the response.
+  const controller = new AbortController()
+  const onClose = () => controller.abort()
+  res.once('close', onClose)
+  try {
+    const r = await run({
+      method: req.method ?? 'GET',
+      remoteAddress: req.socket.remoteAddress,
+      authorized: checkToken(io.extractToken(req), io.deps.config.gateway.accessToken),
+      signal: controller.signal,
+    }, limit => io.readBody(req, limit))
+    if (controller.signal.aborted || res.destroyed) return
+    // Only relay the validated delay, never the provider's headers or error body.
+    if (r.status === 429 && r.retryAfterMs !== undefined) res.setHeader('Retry-After-Ms', r.retryAfterMs)
+    io.sendJson(res, r.status, r.body)
+  } catch (err) {
+    if (!controller.signal.aborted && !res.destroyed) io.sendInternalError(res, err)
+  } finally {
+    res.off('close', onClose)
+  }
+}
+
 export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
   predicateRoute('SYSTEM_HELP_LOCAL', (_req, url) => url.pathname === SYSTEM_HELP_LOCAL_PATH, (io, req, res) => {
     if (!io.handleSystemHelp) { io.sendJson(res, 503, { error: { code: 'UNAVAILABLE' } }); return true }
@@ -172,18 +199,7 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
         io.sendJson(res, 503, { error: { code: 'PROVIDER_UNAVAILABLE', message: 'managed memory embedder unavailable' } })
         return true
       }
-      const authorized = checkToken(io.extractToken(req), io.deps.config.gateway.accessToken)
-      io.memoryEmbedLocal({
-        method: req.method ?? 'GET',
-        remoteAddress: req.socket.remoteAddress,
-        authorized,
-      }, (limit) => io.readBody(req, limit))
-        .then((r) => {
-          // Only relay the validated delay, never the provider's headers or error body.
-          if (r.status === 429 && r.retryAfterMs !== undefined) res.setHeader('Retry-After-Ms', r.retryAfterMs)
-          io.sendJson(res, r.status, r.body)
-        })
-        .catch((err) => io.sendInternalError(res, err))
+      void runManagedMemory(io, req, res, io.memoryEmbedLocal)
       return true
     },
   ),
@@ -196,14 +212,7 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
         io.sendJson(res, 503, { error: { code: 'PROVIDER_UNAVAILABLE', message: 'managed memory decision unavailable' } })
         return true
       }
-      const authorized = checkToken(io.extractToken(req), io.deps.config.gateway.accessToken)
-      io.memoryDecideLocal({
-        method: req.method ?? 'GET',
-        remoteAddress: req.socket.remoteAddress,
-        authorized,
-      }, (limit) => io.readBody(req, limit))
-        .then((r) => io.sendJson(res, r.status, r.body))
-        .catch((err) => io.sendInternalError(res, err))
+      void runManagedMemory(io, req, res, io.memoryDecideLocal)
       return true
     },
   ),

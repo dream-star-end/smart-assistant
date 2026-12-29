@@ -59,7 +59,7 @@ export async function coreSemanticPage(
   const input = JSON.stringify({ query, summaries })
   if (!await current(paths)) return 'changed'
   const run = (signal: AbortSignal) => decide(input, questions, signal)
-  const answers = budget ? await budget.run(run).catch(() => null) : await decide(input, questions)
+  const answers = budget ? await budget.optional().run(run).catch(() => null) : await decide(input, questions)
   if (budget?.signal.aborted) return null
   // A rejected neighbour may have changed while its summary influenced the
   // winner. Final delivery separately rechecks the visible page and top key.

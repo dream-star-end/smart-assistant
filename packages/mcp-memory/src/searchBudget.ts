@@ -2,6 +2,12 @@ import { createLimitRegistry } from '@openclaude/kernel'
 
 const limits = createLimitRegistry()
 const id = 'mcp_memory.search.interactive_semantic_ms'
+const lookupId = 'mcp_memory.search.explicit_lookup_ms'
+limits.register({
+  id: lookupId, domain: 'mcp_memory.search', tier: 'L2_budget', unit: 'ms',
+  owner: 'mcp-memory', tunable: true, onHit: 'fail_loud', value: 45_000,
+  rationale: 'Explicit memory reads share one ceiling for cold pages, query and fallback, not a per-batch timer',
+})
 const archiveProbeId = 'mcp_memory.search.archive_probe_ms'
 limits.register({
   id: archiveProbeId, domain: 'mcp_memory.search', tier: 'L2_budget', unit: 'ms',
@@ -27,7 +33,16 @@ export class SearchBudget {
   private until?: number
   private preparation?: SearchBudget
 
-  constructor(private readonly ms = limits.resolve(id), private readonly controller = new AbortController()) {}
+  readonly signal: AbortSignal
+
+  constructor(private readonly ms = limits.resolve(id), private readonly controller = new AbortController(), outer?: AbortSignal) {
+    this.signal = outer ? AbortSignal.any([outer, controller.signal]) : controller.signal
+  }
+
+  /** No automatic chat hint or speculative job inherits the explicit lookup ceiling. */
+  static lookup(ms = limits.resolve(lookupId), outer?: AbortSignal) {
+    return new SearchBudget(ms, new AbortController(), outer)
+  }
 
   /** Standalone batch readers materialize the corpus before ranking. The query
    * keeps the regular deadline. Cancellation still spans both phases. */
@@ -41,15 +56,18 @@ export class SearchBudget {
    * turn an already completed semantic query into a reported timeout. */
   static archiveProbe(parent?: SearchBudget): SearchBudget {
     const cap = limits.resolve(archiveProbeId)
-    const left = parent?.until === undefined ? (parent?.ms ?? cap) : parent.until - performance.now()
-    return new SearchBudget(parent?.signal.aborted ? 0 : Math.min(cap, left))
+    return parent ? parent.optional(cap) : new SearchBudget(cap)
   }
 
-  get foreground(): boolean { return !this.preparation }
+  /** Optional scoring may spend only time left. Its own expiry cannot erase a usable result. */
+  optional(cap = this.ms) {
+    const left = this.until === undefined ? this.ms : this.until - performance.now()
+    return new SearchBudget(Math.min(cap, left), new AbortController(), this.signal)
+  }
+
+  get foreground(): boolean { return !this.preparation && Number.isFinite(this.ms) }
 
   get indexing(): SearchBudget { return this.preparation ?? this }
-
-  get signal(): AbortSignal { return this.controller.signal }
 
   async run<T>(start: (signal: AbortSignal) => Promise<T>): Promise<T> {
     // Do not bill a lock or source verification stall as a vector timeout.
@@ -58,12 +76,12 @@ export class SearchBudget {
     if (remaining <= 0) this.controller.abort()
     this.signal.throwIfAborted()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let stop!: () => void
     try {
       const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          this.controller.abort()
-          reject(this.signal.reason)
-        }, remaining)
+        stop = () => reject(this.signal.reason)
+        this.signal.addEventListener('abort', stop, { once: true })
+        if (Number.isFinite(remaining)) timer = setTimeout(() => this.controller.abort(), remaining)
       })
       const result = await Promise.race([deadline, start(this.signal)])
       if (performance.now() >= this.until) this.controller.abort()
@@ -71,6 +89,7 @@ export class SearchBudget {
       return result
     } finally {
       if (timer) clearTimeout(timer)
+      this.signal.removeEventListener('abort', stop)
     }
   }
 }

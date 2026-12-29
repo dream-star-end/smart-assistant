@@ -89,6 +89,7 @@ export interface MemoryManagedLocalRequest {
   remoteAddress: string | null | undefined
   /** Gateway token check performed by pre-auth dispatcher. */
   authorized: boolean
+  signal?: AbortSignal
   readBody: () => Promise<string>
 }
 
@@ -208,6 +209,7 @@ export async function handleMemoryEmbedLocal(
 
   const parsed = await parseJsonObject(req.readBody)
   if (!parsed.ok) return parsed.result
+  req.signal?.throwIfAborted()
   const { body } = parsed
 
   const kind = parseKind(body.kind)
@@ -239,7 +241,7 @@ export async function handleMemoryEmbedLocal(
       texts.push(item)
     }
     try {
-      const vectors = await provider.embed(texts, kind)
+      const vectors = await provider.embed(texts, kind, req.signal)
       return {
         status: 200,
         body: {
@@ -259,7 +261,7 @@ export async function handleMemoryEmbedLocal(
     return err(400, 'INVALID_INPUTS', 'multimodal inputs invalid or rejected by policy')
   }
   try {
-    const vectors = await provider.embedMultimodal(inputs, kind)
+    const vectors = await provider.embedMultimodal(inputs, kind, req.signal)
     return {
       status: 200,
       body: {
@@ -283,6 +285,7 @@ export async function handleMemoryDecideLocal(
 
   const parsed = await parseJsonObject(req.readBody)
   if (!parsed.ok) return parsed.result
+  req.signal?.throwIfAborted()
   const { body } = parsed
 
   if (
@@ -302,6 +305,7 @@ export async function handleMemoryDecideLocal(
   const answers = await decide(
     body.input,
     body.questions as Record<string, MemoryDecisionQuestion>,
+    req.signal,
   )
   return {
     status: 200,
