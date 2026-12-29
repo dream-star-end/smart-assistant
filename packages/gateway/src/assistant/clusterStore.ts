@@ -44,6 +44,7 @@ import {
   decodeEdge,
   decodeEvent,
   decodeNode,
+  findFreeNodeCoords,
   normalizeCooldownMinutes,
   normalizeEdgeTrigger,
   normalizeMaxHops,
@@ -300,7 +301,7 @@ export class AssistantClusterStore {
   }
 
   seedStarterCluster(userId: string): { snapshot: AssistantClusterSnapshot; createdCount: number } {
-    this.ensureHub(userId)
+    const hub = this.ensureHub(userId)
     const existingNonHub = this.db
       .prepare<[string, string], { n: number }>(
         'SELECT count(*) AS n FROM assistant_cluster_nodes WHERE user_id=? AND id!=?',
@@ -329,7 +330,7 @@ export class AssistantClusterStore {
       for (const [idx, node] of STARTER_NODES.entries()) {
         insertNode.run(
           userId, node.id, node.name, node.role, node.icon, node.targetAgentId,
-          node.modelTier, node.duty, node.x, node.y, node.intervalHours,
+          node.modelTier, node.duty, hub.x + node.offsetX, hub.y + node.offsetY, node.intervalHours,
           today, CLUSTER_DEFAULT_MAX_WAKES_PER_DAY, nowMs + idx, nowMs + idx,
         )
       }
@@ -344,19 +345,14 @@ export class AssistantClusterStore {
     return { snapshot: this.getSnapshot(userId), createdCount: STARTER_NODES.length }
   }
 
-  private computeDefaultCoords(userId: string): { x: number; y: number } {
-    const nodes = this.listNodes(userId)
-    const hub = nodes.find((n) => n.isHub)
-    const cx = hub?.x ?? HUB_DEFAULT_X
-    const cy = hub?.y ?? HUB_DEFAULT_Y
-    const nonHubCount = nodes.filter((n) => !n.isHub).length
-    const ring = Math.floor(nonHubCount / 6)
-    const slot = nonHubCount % 6
-    const angle = -Math.PI / 2 + slot * (Math.PI / 3) + ring * 0.35
-    return {
-      x: Math.round((cx + Math.cos(angle) * (250 + ring * 120)) * 10) / 10,
-      y: Math.round((cy + Math.sin(angle) * (185 + ring * 95)) * 10) / 10,
-    }
+  private computeDefaultCoords(
+    userId: string,
+    input: Pick<CreateClusterNodeRequest, 'connectToNodeId' | 'connectFromNodeId'>,
+  ): { x: number; y: number } {
+    return findFreeNodeCoords(this.listNodes(userId), {
+      connectToNodeId: input.connectToNodeId,
+      connectFromNodeId: input.connectFromNodeId,
+    })
   }
 
   createNode(userId: string, input: CreateClusterNodeRequest): CreateClusterNodeResult {
@@ -367,7 +363,7 @@ export class AssistantClusterStore {
     if (count >= CLUSTER_MAX_NODES) {
       throw new AssistantError(400, 'CLUSTER_MAX_NODES_EXCEEDED')
     }
-    const vals = resolveCreateNodeValues(input, this.computeDefaultCoords(userId))
+    const vals = resolveCreateNodeValues(input, this.computeDefaultCoords(userId, input))
     const nowMs = this.now()
     const today = dayKey(nowMs)
     const nodeId = `node-${randomUUID().slice(0, 8)}`

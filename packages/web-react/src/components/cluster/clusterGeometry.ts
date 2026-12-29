@@ -297,3 +297,85 @@ export function worldToScreen(point: Point, transform: ViewportTransform): Point
     y: point.y * transform.scale + transform.y,
   };
 }
+
+export function rectsOverlap(a: NodeRect, b: NodeRect, pad = 0): boolean {
+  return (
+    a.x - pad < b.x + b.width &&
+    a.x + a.width + pad > b.x &&
+    a.y - pad < b.y + b.height &&
+    a.y + a.height + pad > b.y
+  );
+}
+
+const EDGE_LABEL_SAMPLE_TS = [0.5, 0.36, 0.64, 0.27, 0.73] as const;
+
+function buildEdgeLabelCandidates(curve: CubicCurve): Array<{ center: Point; penalty: number }> {
+  const candidates: Array<{ center: Point; penalty: number }> = EDGE_LABEL_SAMPLE_TS.map((t) => ({
+    center: evalCubic(curve, t),
+    penalty: Math.abs(t - 0.5) * 40,
+  }));
+  const nx = -Math.sin(curve.midAngle);
+  const ny = Math.cos(curve.midAngle);
+  for (const offset of [-24, 24, -44, 44]) {
+    candidates.push({
+      center: { x: curve.mid.x + nx * offset, y: curve.mid.y + ny * offset },
+      penalty: 25 + Math.abs(offset),
+    });
+  }
+  return candidates;
+}
+
+/**
+ * Pick a label pill position along `curve` that avoids already-placed edge pills
+ * and nearby node cards (including optional bubble headroom).
+ */
+export function chooseEdgeLabelCenter(
+  curve: CubicCurve,
+  pillWidth: number,
+  pillHeight: number,
+  placedPillRects: readonly NodeRect[],
+  obstacleRects: readonly NodeRect[],
+): { center: Point; rect: NodeRect } {
+  let bestCenter = curve.mid;
+  let bestRect: NodeRect = {
+    x: curve.mid.x - pillWidth / 2,
+    y: curve.mid.y - pillHeight / 2,
+    width: pillWidth,
+    height: pillHeight,
+  };
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (const cand of buildEdgeLabelCandidates(curve)) {
+    const rect: NodeRect = {
+      x: cand.center.x - pillWidth / 2,
+      y: cand.center.y - pillHeight / 2,
+      width: pillWidth,
+      height: pillHeight,
+    };
+    let score = cand.penalty;
+    for (const placed of placedPillRects) {
+      if (rectsOverlap(rect, placed, 4)) score += 1000;
+    }
+    for (const obstacle of obstacleRects) {
+      if (rectsOverlap(rect, obstacle, 6)) score += 450;
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      bestCenter = cand.center;
+      bestRect = rect;
+      if (score === 0) break;
+    }
+  }
+  return { center: bestCenter, rect: bestRect };
+}
+
+/**
+ * Smoothly fade a traveling particle capsule in/out away from source & target cards
+ * so the canvas layer never gets half-clipped behind DOM node boundaries.
+ */
+export function computeParticleCapsuleAlpha(easedT: number): number {
+  if (easedT <= 0.16 || easedT >= 0.8) return 0;
+  if (easedT < 0.28) return (easedT - 0.16) / 0.12;
+  if (easedT > 0.66) return (0.8 - easedT) / 0.14;
+  return 1;
+}

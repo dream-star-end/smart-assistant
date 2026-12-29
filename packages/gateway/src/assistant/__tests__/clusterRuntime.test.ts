@@ -153,12 +153,23 @@ test('clusterStore: hub invariant, starter seed idempotency, CRUD and cascade de
     assert.equal(node.status, 'sleep')
     assert.equal(node.scheduleMode, 'manual')
   }
+  // Starter layout must keep generous pairwise separation (no card overlap)
+  for (let i = 0; i < seeded.snapshot.nodes.length; i++) {
+    for (let j = i + 1; j < seeded.snapshot.nodes.length; j++) {
+      const a = seeded.snapshot.nodes[i]!
+      const b = seeded.snapshot.nodes[j]!
+      assert.ok(
+        Math.abs(a.x - b.x) >= 264 || Math.abs(a.y - b.y) >= 160,
+        `starter nodes ${a.id} and ${b.id} overlap`,
+      )
+    }
+  }
   // Idempotent second seed
   const seededAgain = h.store.seedStarterCluster(UID)
   assert.equal(seededAgain.createdCount, 0)
   assert.equal(seededAgain.snapshot.nodes.length, 6)
 
-  // Create node with templateKey + connectToNodeId
+  // Create node with templateKey + connectToNodeId -> must avoid colliding with any existing node
   const created = h.store.createNode(UID, {
     name: '论文雷达',
     templateKey: 'paper-radar',
@@ -170,6 +181,12 @@ test('clusterStore: hub invariant, starter seed idempotency, CRUD and cascade de
   assert.equal(created.createdEdge.fromNodeId, created.node.id)
   assert.equal(created.createdEdge.toNodeId, 'analyst')
   assert.equal(created.cycleDetected, false)
+  for (const existing of seeded.snapshot.nodes) {
+    assert.ok(
+      Math.abs(created.node.x - existing.x) >= 264 || Math.abs(created.node.y - existing.y) >= 160,
+      `auto-placed node collided with ${existing.id}`,
+    )
+  }
 
   // Patch node: interval schedule computes nextRunAt; pause clears it; resume recomputes it
   const patchedInterval = h.store.patchNode(UID, created.node.id, {

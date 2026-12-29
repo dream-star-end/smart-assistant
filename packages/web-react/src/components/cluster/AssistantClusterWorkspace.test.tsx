@@ -16,12 +16,15 @@ import { AssistantClusterWorkspace } from "./AssistantClusterWorkspace";
 import {
   NODE_CARD_HEIGHT,
   NODE_CARD_WIDTH,
+  chooseEdgeLabelCenter,
   computeEdgeCurve,
   computeFitTransform,
+  computeParticleCapsuleAlpha,
   evalCubic,
   evalCubicTangent,
   hitTestEdge,
   rectEdgePoint,
+  rectsOverlap,
 } from "./clusterGeometry";
 
 function makeNode(overrides: Partial<ClusterNode> & { id: string; name: string }): ClusterNode {
@@ -227,6 +230,33 @@ describe("clusterGeometry 纯几何数学", () => {
     // Content center (512, 307) maps to viewport center (500, 350).
     expect(512 * fit.scale + fit.x).toBeCloseTo(500, 3);
     expect(307 * fit.scale + fit.y).toBeCloseTo(350, 3);
+  });
+
+  it("chooseEdgeLabelCenter 自动错开交叉边标签且避让节点卡片", () => {
+    const left = { x: 0, y: 200, width: NODE_CARD_WIDTH, height: NODE_CARD_HEIGHT };
+    const right = { x: 520, y: 200, width: NODE_CARD_WIDTH, height: NODE_CARD_HEIGHT };
+    const top = { x: 260, y: 0, width: NODE_CARD_WIDTH, height: NODE_CARD_HEIGHT };
+    const bottom = { x: 260, y: 400, width: NODE_CARD_WIDTH, height: NODE_CARD_HEIGHT };
+    const horiz = computeEdgeCurve(left, right);
+    const vert = computeEdgeCurve(bottom, top);
+    const obstacles = [left, right, top, bottom];
+
+    const first = chooseEdgeLabelCenter(horiz, 88, 20, [], obstacles);
+    const second = chooseEdgeLabelCenter(vert, 88, 20, [first.rect], obstacles);
+    expect(rectsOverlap(first.rect, second.rect, 2)).toBe(false);
+    for (const obs of obstacles) {
+      expect(rectsOverlap(second.rect, obs, 2)).toBe(false);
+    }
+  });
+
+  it("computeParticleCapsuleAlpha 在起终点自动渐隐防止被节点卡片裁切", () => {
+    expect(computeParticleCapsuleAlpha(0.1)).toBe(0);
+    expect(computeParticleCapsuleAlpha(0.5)).toBe(1);
+    expect(computeParticleCapsuleAlpha(0.85)).toBe(0);
+    expect(computeParticleCapsuleAlpha(0.22)).toBeGreaterThan(0);
+    expect(computeParticleCapsuleAlpha(0.22)).toBeLessThan(1);
+    expect(computeParticleCapsuleAlpha(0.73)).toBeGreaterThan(0);
+    expect(computeParticleCapsuleAlpha(0.73)).toBeLessThan(1);
   });
 });
 
