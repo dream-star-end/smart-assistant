@@ -7,6 +7,7 @@ import secrets
 import time
 
 from bench import ARMS, BURDEN, NUM, OBS, QUOTAS, digest, read_lines, unique, write
+from delivery import delivery_effects
 import cohort
 
 
@@ -49,7 +50,9 @@ def authorized(suite, cases, root):
     for job, assignment in mapping.items():
         query, meta = selected[assignment["id"]]
         request = request_for(job, assignment["arm"], query, plan["condition"])
-        if digest(request) != plan["runs"][job] or assignment["snapshot"] != meta["snapshot"]:
+        expected = {k: v for k, v in meta.items() if k != "criteria"}
+        if (digest(request) != plan["runs"][job] or assignment != dict(expected, job=job, arm=assignment["arm"])
+                or digest(json.loads((root / "runs" / job / "request.json").read_text())) != plan["runs"][job]):
             raise ValueError("arm, task or condition changed")
     return plan, mapping, selected
 
@@ -60,6 +63,8 @@ def blind(suite, cases, results, root, out):
     for job, row in unique(results, "job").items():
         if job not in mapping or row.get("binding") != plan["runs"][job]:
             raise ValueError("unknown job or replay inputs differ from plan")
+        if row.keys() & {"arm", "input", "condition", *plan["condition"]}:
+            raise ValueError("receipt must not override execution conditions")
         if not isinstance(row.get("firstAnswer"), str):
             raise ValueError("missing first delivery")
         if mapping[job]["arm"] == "off" and any(row.get(k) for k in OBS):
@@ -86,7 +91,9 @@ def blind(suite, cases, results, root, out):
             write(db, receipt)
         for review in reviews:
             write(public, review)
-    return {"jobs": len(mapping), "delivered": len(reviews)}
+    delivered = sum(row["answered"] for row in receipts)
+    return dict(jobs=len(mapping), delivered=delivered, empty=len(reviews) - delivered,
+                missing=len(mapping) - len(reviews))
 
 
 def with_scores(suite, assignment, plan, receipts, verdicts):
@@ -111,7 +118,7 @@ def with_scores(suite, assignment, plan, receipts, verdicts):
     for field in ("corrections", "reworks"):
         known = [t for t in matched if all(t[a][field] is not None for a in ARMS)]
         triples[field] = dict(n=len(known), **{a: sum(t[a][field] for t in known) if known else None for a in ARMS})
-    return dict(summary, triples=triples)
+    return dict(summary, triples=triples, delivery=delivery_effects(assignment, rows))
 
 
 def score(suite, cases, verdicts, root):

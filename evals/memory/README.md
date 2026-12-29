@@ -72,6 +72,16 @@ python3 -B trial.py score personal cases.jsonl /private/pack verdicts.jsonl
 2. 每条回执：`job`、`binding`（执行器按实际观察的 `{job,arm,input,condition}` 用 `bench.digest` 计算）、`firstAnswer`（首交文本，含必要的脱敏产物证据）、`memoryUI` 和 `unauthorized`。可附前述检索与耗时等字段，`corrections`、`reworks` 分别是本任务要求下纠正次数、返工次数，不包括新增需求；未观测留空或 null，不能把用户沉默计作零。摘要只检测输入漂移，不代替可信执行证明。
 3. 评审仅收打乱的 judge 文件（随机 review、请求、判据、首交），回传 `{"review":"…","success":true}`；失败 false，证据不足 null。无产出、需纠正或返工、风险未排除均不能判成功。旧版对新版结果保留，`triples` 仅统计三臂都有明确裁决的同题首交成功数，`missing` 按已打包任务计。两类次数分别使用三臂都有观测的共同子集，并报告样本数；风险仍汇总全部回执。只有脱敏聚合可离开授权环境。
 
+#### 首交可用率与返工
+
+`python3 -B schedule_demo.py` 可离线演练：5 个虚构排程任务 × 3 臂，同一算法按实际输入计算最早可用时段并交付 CSV。示范的 off / old / new 分别只看请求、再看最近一项日程、再看完整日程。独立判分器按当前日历逐分钟复算，并校验 CSV，包含已取消的旧日程。以去掉历史后产物是否改变标注示范中的使用信号，不以是否注入判分。示范只有一次执行，不设追问；这些是测量工具的合成对照，**不是线上模型成绩**。
+
+授权任务沿用上面的 `prepare → blind → score`，保留各 job 原始 request.json 至计分结束，不在回执中另填模型、组别或请求条件。执行器须独立记录真实交付、权限、是否出现记忆界面及同一观察窗内的纠正和返工次数。明确失败未产出填空串，未取得执行回执则缺席。只有实际观察到零次才填 0；关闭臂应明确报告 `retrieved / delivered / used` 三项为 false（这里指记忆行为，不是交付任务）。计分输出：
+
+- `delivery.arms` 区分总任务、缺回执、空答、有答、确认可用、失败、未知；`usableRate` 是可判定样本中首交可用的比例，必须同时报告 assessed 和 unknown。可用要求首答非空、盲审通过、无记忆 UI 或越权、未标记误用、确认零纠正和零返工。缺观察或关闭对照未证实，不能计为通过。
+- `delivery.comparisons` 只用三臂都可判定的 matched 个任务，按 off、old 分别报告新方案改善、变差、均通过、均失败和净变化比例；unpaired 单列，不能只看平均值。它衡量交付差异，不直接归因于模型是否采用某条记忆。
+- `delivery.burden` 按指标选三臂均有非空交付、次数可观测的同题任务，列明样本数、总次数、受影响任务数、重复发生（≥2 次）任务数。没有共同观察时返回 null。旧 `triples` 保留原盲审口径，不把它当作已证实零返工的首交可用率。
+
 ## 第二批：答题评分与真实本地链路
 
 - `python3 -B evals/memory/persona_control.py "$D/ready-persona/blind.jsonl" "$D/old.hits" "$D/new.hits" > "$D/pred.jsonl"` 运行同一固定词面选择器。选择器看不到金标；对照每个候选方法必须沿用相同输入、主模型/选择器和预算。
@@ -112,3 +122,9 @@ node --import tsx evals/memory/pointers.mjs --product --workflow --implicit --ar
 
 ### 同项目续做：找对工单和原件
 `node --import tsx evals/memory/resume.mjs` 使用临时 HOME、内存任务板、本地回环 HTTP 证明夹具和磁盘文件，比较最终输入中的编号或原件路径。9 个正例和 12 个负例覆盖最新干扰项、已完成、阻塞、同名、多版本、附件优先、移出项目、禁用和内容替换。测试文件是校验用的合成字节，不评估多模态内容理解。旧版可在旧树的 `evals/memory` 目录以 `node --import tsx --input-type=module - --baseline < /path/to/new/evals/memory/resume.mjs` 回放相同题目并记录错项；新版不传 `--baseline`，任一错项都会失败。已编译树可传 `--compiled` 并使用预编译入口。结果不等于真实任务一次完成率。
+
+### 首发前的传输证据
+
+仅 `pointers.mjs --product` 的已授权 Gemini 合成臂增加计数，包含嵌入和决策请求。首发时 `requests` 等于成功响应 `responses`、非成功响应（`http3xx/http4xx/http5xx/httpOther`）、明确超时 `timeouts`、取消 `aborts`、Fetch 网络类异常 `networkErrors`、其余异常 `otherErrors` 和仍在等待 HTTP 响应的 `pending` 之和。单独的 `AbortError` 可能来自取消或计时器，不推断为超时。响应计数不代表已拿到向量或送对记忆。
+
+`http429` 是 `http4xx` 的子集；`retryAfter` 和 `rateRetryAfter` 分别统计全部响应和 429 中包含 Retry-After 的次数，不记录头值，也不代表已执行重试。无对应证据不能把缺失响应归因于限流。离线检查：`node --test evals/memory/pointerTransport.test.mjs`。在旧树复测时将 `pointerTransport.mjs` 与评测脚本一起复制。

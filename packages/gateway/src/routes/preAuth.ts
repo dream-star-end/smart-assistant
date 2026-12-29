@@ -178,7 +178,11 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
         remoteAddress: req.socket.remoteAddress,
         authorized,
       }, (limit) => io.readBody(req, limit))
-        .then((r) => io.sendJson(res, r.status, r.body))
+        .then((r) => {
+          // Only relay the validated delay, never the provider's headers or error body.
+          if (r.status === 429 && r.retryAfterMs !== undefined) res.setHeader('Retry-After-Ms', r.retryAfterMs)
+          io.sendJson(res, r.status, r.body)
+        })
         .catch((err) => io.sendInternalError(res, err))
       return true
     },

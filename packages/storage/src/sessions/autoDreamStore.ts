@@ -1,4 +1,5 @@
 import { getSessionsDb } from './sqliteHandle.js'
+import { locateDreamTurns } from './autoDreamReadWindow.js'
 import type { AutoDreamSuccessfulSession, SessionMeta } from './types.js'
 
 interface AutoDreamSuccessDbRow {
@@ -194,6 +195,8 @@ interface QueueScope {
   userId?: string
   projectId?: string
   limit?: number
+  /** Status only: count recorded candidates, not historical cadence markers. */
+  pendingOwner?: string
   /** A bounded read window only; never used to acknowledge or prune work. */
   probe?: { afterSeq: number; throughSeq: number }
 }
@@ -203,6 +206,11 @@ function readQueue(db: Db, opts: QueueScope) {
     WHERE e.agent_id=? AND e.seq>? AND e.channel IN ('webchat','wechat','telegram')
     AND COALESCE(s.done,0)<=0`
   const params = [opts.agentId, opts.afterSeq]
+  const boundPending = opts.pendingOwner ? db.prepare(`SELECT COUNT(DISTINCT e.session_id) AS n
+    ${where} AND s.done=0 AND s.user_id IN ('default',?,?)
+    AND (e.channel!='webchat' OR s.peer_id IS NOT NULL)
+    AND (SELECT epoch FROM auto_dream_source_grants WHERE seq=e.seq) IS ?`)
+    .get(...params, opts.pendingOwner, `c:${opts.pendingOwner}`, opts.learningEpoch ?? null) as { n: number } : undefined
   const stats = db.prepare(`SELECT COUNT(DISTINCT e.session_id) AS pendingSessions,
       COUNT(*)-COUNT(s.seq) AS unknownSources, MIN(e.completed_at) AS oldestAt, MIN(e.seq) AS firstPending
       ${where}`).get(...params) as {
@@ -229,6 +237,8 @@ function readQueue(db: Db, opts: QueueScope) {
   const tail = rows.at(-1)
   return {
     ...stats,
+    boundPending: boundPending?.n,
+    locateTurns: (seqs: number[]) => locateDreamTurns(db, rows, seqs),
     scopedCount: scopeStats.n,
     nextProbe: hasNext && tail ? { afterSeq: tail.seq, throughSeq: high } : undefined,
     sources: rows.map((row) => ({

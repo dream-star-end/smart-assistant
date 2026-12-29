@@ -94,6 +94,7 @@ export interface MemoryManagedLocalRequest {
 
 export interface MemoryManagedLocalResult {
   status: number
+  retryAfterMs?: number
   body: Record<string, unknown>
 }
 
@@ -107,6 +108,14 @@ export interface MemoryDecideLocalDeps {
 
 function err(status: number, code: string, message: string): MemoryManagedLocalResult {
   return { status, body: { error: { code, message } } }
+}
+
+function embedFailure(cause: unknown, message: string): MemoryManagedLocalResult {
+  const failure = cause as { status?: unknown; retryAfterMs?: unknown } | null
+  if (failure?.status !== 429) return err(502, 'EMBED_FAILED', message)
+  const { retryAfterMs } = failure
+  const valid = typeof retryAfterMs === 'number' && Number.isSafeInteger(retryAfterMs) && retryAfterMs > 0
+  return { status: 429, body: {}, ...(valid ? { retryAfterMs } : {}) }
 }
 
 function checkGate(req: MemoryManagedLocalRequest): MemoryManagedLocalResult | null {
@@ -240,8 +249,8 @@ export async function handleMemoryEmbedLocal(
           vectors: vectors.map((v) => Array.from(v)),
         },
       }
-    } catch {
-      return err(502, 'EMBED_FAILED', 'managed memory embedding upstream failed')
+    } catch (cause) {
+      return embedFailure(cause, 'managed memory embedding upstream failed')
     }
   }
 
@@ -260,8 +269,8 @@ export async function handleMemoryEmbedLocal(
         vectors: vectors.map((v) => Array.from(v)),
       },
     }
-  } catch {
-    return err(502, 'EMBED_FAILED', 'managed memory multimodal embedding upstream failed')
+  } catch (cause) {
+    return embedFailure(cause, 'managed memory multimodal embedding upstream failed')
   }
 }
 

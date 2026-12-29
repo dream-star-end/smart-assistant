@@ -31,7 +31,6 @@ import {
   MemoryDir,
   type MemoryTurnPolicyDecision,
   classifyMemoryTurnPolicy,
-  memoryDecisionAvailable,
   memoryTurnPolicyRecords,
   inheritMemoryTurnPolicy,
   readMemoryTurnPolicy,
@@ -54,31 +53,13 @@ import { isCommercialManagedRuntime } from './v3MasterSink.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
 import { acquireMemoryTurnLease } from './contracts/turnPolicyLease.js'
-import { implicitMemoryTask, wantsPersonalRecall } from './engine/semanticIndex.js'
+import { wantsPersonalRecall } from './engine/semanticIndex.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
-import { recordProvidedMemoryHints } from './session/turnMemory.js'
+import { recordProvidedMemoryHints, shouldEnableImplicitMemoryRecall } from './session/turnMemory.js'
+import { recallTrace } from './session/recallTrace.js'
 
-export function shouldEnableImplicitMemoryRecall(input: {
-  continuity: boolean
-  channel: string
-  userId?: string | null
-  parentSessionKey?: string | null
-  sessionKey: string
-  turnUserText: string
-  memoryTurnPolicy: MemoryTurnPolicyDecision
-  decisionAvailable?: boolean
-}): boolean {
-  return (
-    !input.continuity &&
-    input.channel === 'webchat' &&
-    Boolean(input.userId) &&
-    !input.parentSessionKey &&
-    implicitMemoryTask(input.turnUserText, input.memoryTurnPolicy) &&
-    !isRegisteredAssistantOrchestrator(input.sessionKey) &&
-    (input.decisionAvailable ?? memoryDecisionAvailable())
-  )
-}
+export { shouldEnableImplicitMemoryRecall } from './session/turnMemory.js'
 import type { ContextTurnHandle } from './contextAuthority.js'
 import { parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { log } from './sessionManagerLog.js'
@@ -632,6 +613,9 @@ export async function submit(
   let contextTurn: ContextTurnHandle | undefined
   let promptScope: ReturnType<typeof beginMemoryPromptScope> | undefined
   let turnRecall: Promise<(() => void) | undefined> | undefined
+  const recallStats = recallTrace()
+  let provided = 0
+  let recallCompleted = false
   let replayLifecycleStarted = false
   let unhandledTurnError: unknown | undefined
   let closeIdleWait: (() => void) | undefined
@@ -744,7 +728,6 @@ export async function submit(
     const authority = contextAuthorities.mintTurn()
     const current = () => !!authority && !authority.revoked && !logicalTurnAbort.signal.aborted &&
       authority.expiresAt > Date.now() && !!promptScope?.current()
-    let provided = 0
     if (bindHints) {
       const implicit = shouldEnableImplicitMemoryRecall({
         continuity,
@@ -757,6 +740,7 @@ export async function submit(
       })
       const semantic = {
         file: undefined, continuity, implicit, signal: logicalTurnAbort.signal,
+        observe: recallStats.bind(implicit),
       }
       turnRecall = session.runner.bindTurnRecall?.(
         turnUserText, memoryTurnPolicy.allowed && current(), () => inputs.readRecall(semantic),
@@ -793,6 +777,7 @@ export async function submit(
     try {
       await Promise.race([logicalTurnRun, watchdog.promise])
       if (!logicalTurnAbort.signal.aborted && hasCompletedTurnReceipt(session)) {
+        recallCompleted = true
         assistantTail?.acknowledge?.()
         const count = provided + (assistantTail?.providedMemoryCount ?? 0)
         if (count && session._currentTurnIndex) this._trackPersistence(recordProvidedMemoryHints(
@@ -835,6 +820,8 @@ export async function submit(
         try {
           const disposeRecall = await turnRecall
           disposeRecall?.()
+          const detail = recallStats.snapshot(provided, recallCompleted)
+          if (detail) log.info('memory_recall_outcome', detail)
         } catch (err) {
           log.warn('turn recall cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
         }

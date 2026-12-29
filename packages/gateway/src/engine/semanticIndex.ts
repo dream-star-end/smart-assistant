@@ -2,6 +2,10 @@ import { digest } from '../contracts/engineRecallTopic.js'
 
 export interface Candidate { file: string; title: string; hook: string; rank: number }
 export interface RecallProof {
+  observe?: (event: 'query_request' | 'document_request' | 'document_join' | 'rate_limited' |
+    'rate_wait' | 'rate_deferred' | 'decision_request' | 'decision_unavailable' | 'query_failed' |
+    'document_failed' | 'decision_accepted' | 'decision_rejected' | 'cancelled' | 'deadline' |
+    'primary_match' | 'primary_unavailable' | 'primary_abstained' | 'local_attempt') => void
   sessionId: string
   /** An ordinary work request requires positive independent evidence, never E5 alone. */
   implicit?: boolean
@@ -157,9 +161,13 @@ export class TurnSemanticIndex {
       // answer ({}) must not be replaced by a faster, less certain guess.
       const result = await this.primary(scope, query, rows, current, proof).catch(() => null)
       if (!current() || proof.signal?.aborted) return
+      proof.observe?.(result === null ? 'primary_unavailable' : result.file ? 'primary_match' : 'primary_abstained')
       if (result !== null) return result.file
     }
-    if (!proof?.implicit) return this.local(scope, query, rows, current, proof)
+    if (!proof?.implicit) {
+      proof?.observe?.('local_attempt')
+      return this.local(scope, query, rows, current, proof)
+    }
   }
 
   private async local(scope: string, query: string, rows: Candidate[], current: () => boolean, proof?: RecallProof) {

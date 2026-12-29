@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { transportCounters, trackRequest } from './pointerTransport.mjs'
 
 const args = process.argv.slice(2)
 const product = args.includes('--product')
@@ -171,10 +172,7 @@ async function replay({ file, pairs, near, unrelated, agentId, AstraTurnRecall, 
         }
         record.reviews++
       } else if (!(url === `${prefix}embedContent` || url === `${prefix}batchEmbedContents`)) throw Error('offline')
-      record.requests++
-      const response = await network(url, init)
-      if (response.ok) record.responses++
-      return response
+      return trackRequest(record.transport, () => network(url, init))
     }
     checkedProvider = {
       maxBatchSize: provider.maxBatchSize,
@@ -226,7 +224,7 @@ async function replay({ file, pairs, near, unrelated, agentId, AstraTurnRecall, 
       const semantic = { continuity: continuity(query, memoryPolicy), signal: controller.signal }
       if (review && !semantic.continuity) semantic.implicit = implicitMemoryTask(query, memoryPolicy)
       const current = () => scope.current() && !controller.signal.aborted
-      const record = { requests: 0, responses: 0, vectors: 0, decision: 'none', localCalls: 0, reviews: 0 }
+      const record = { transport: transportCounters(), vectors: 0, decision: 'none', localCalls: 0, reviews: 0 }
       let release
       try {
         const start = performance.now()
@@ -249,10 +247,11 @@ async function replay({ file, pairs, near, unrelated, agentId, AstraTurnRecall, 
         const delivered = !!record.file && ids.some(id => record.file === `item-${id}.md`)
         const positive = group === 'direct' || group === 'paraphrase'
         const ok = positive ? ids.slice(0, 3).includes(i) : !ids.length
+        const { requests, responses } = record.transport
         const metrics = {
           ok, blank: positive && !ids.length, wrong: positive && ids.some(id => id !== i),
-          unwanted: !positive && !!ids.length, stable, attempts: record.requests > 0,
-          requests: record.requests, responses: record.responses, vectors: record.vectors, reviews: record.reviews,
+          unwanted: !positive && !!ids.length, stable, attempts: requests > 0,
+          ...(approved ? record.transport : { requests, responses }), vectors: record.vectors, reviews: record.reviews,
           primaryHits: record.decision === 'hit', primaryDelivered: delivered,
           primaryCorrect: delivered && positive && record.file === `item-${i}.md`,
           localAttempts: record.localCalls > 0,
@@ -265,7 +264,7 @@ async function replay({ file, pairs, near, unrelated, agentId, AstraTurnRecall, 
           policy: memoryPolicy.reason, continuity: semantic.continuity, policyVersion,
           approved, decision: record.decision, ...metrics,
         }))
-        if (!stable || (group === 'off' && (prompt || record.requests || record.localCalls))) process.exitCode = 1
+        if (!stable || (group === 'off' && (prompt || requests || record.localCalls))) process.exitCode = 1
       } finally {
         // Normal submit disposes the hint before retiring turn resources.
         release?.()

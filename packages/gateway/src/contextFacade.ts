@@ -169,6 +169,7 @@ export async function readRankedTurnContext(
             (implicit || wantsPersonalRecall(query, authority.memoryPolicy)) ? {
               sessionId, implicit,
               signal: semantic.signal,
+              observe: semantic.observe,
               namedLastTurn: row => row.file === corroborated,
               async verify(row) {
                 if (!current()) return false
