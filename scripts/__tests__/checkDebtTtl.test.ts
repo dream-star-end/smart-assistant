@@ -1,10 +1,12 @@
 import * as assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 
+import { main as measureClones } from '../check-clones-ratchet.js'
+import { main as measureComplexity } from '../check-complexity-ratchet.js'
 import {
   type CommitRecord,
   type DebtTtlPolicy,
@@ -742,6 +744,51 @@ describe('check-debt-ttl: decay ratchet & auto Debt-First freeze', () => {
       assert.equal(evExpired.decay.allOnTrack, false)
     } finally {
       fxExpired.cleanup()
+    }
+  })
+})
+
+describe('debt scan reporting: active measurements are not historical limits', () => {
+  it('distinguishes total, within-cap, and incremental measurements without changing the budgets', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'oc-debt-scope-'))
+    try {
+      const a = 'packages/gateway/src/a.ts'
+      const b = 'packages/gateway/src/b.ts'
+      mkdirSync(path.dirname(path.join(dir, a)), { recursive: true })
+      const body = Array.from({ length: 110 }, (_, i) => `  total += input * ${i + 1}`).join('\n')
+      const source = `export function sum(input: number) {\n  let total = 0\n${body}\n  return total\n}\n`
+      writeFileSync(path.join(dir, a), source)
+      writeFileSync(path.join(dir, b), source)
+      const root = ['--root', dir]
+      const output = path.join(dir, 'report.json')
+      function report(measure: typeof measureClones, ...args: string[]) {
+        assert.equal(measure([...root, ...args, '--json', output]), 0)
+        return JSON.parse(readFileSync(output, 'utf8'))
+      }
+      for (const measure of [measureComplexity, measureClones]) {
+        assert.equal(measure([...root, '--write-baseline']), 0)
+      }
+      const full = report(measureComplexity)
+      assert.equal(full.activeFunctions, 2)
+      assert.equal(full.baselinedFunctions, 2)
+      assert.deepEqual(full.violations, [])
+      const partial = report(measureComplexity, '--files', a)
+      assert.equal(partial.mode, 'incremental')
+      assert.equal(partial.activeFunctions, 1)
+      assert.equal(partial.baselinedFunctions, 2)
+      writeFileSync(path.join(dir, b), 'export const total = 0\n')
+      const changed = report(measureComplexity)
+      assert.equal(changed.activeFunctions, 1)
+      assert.equal(changed.baselinedFunctions, 2)
+      const clones = report(measureClones)
+      assert.equal(clones.activeClusters, 0)
+      assert.equal(clones.activeInstances, 0)
+      assert.ok(clones.baselinedClusters > 0)
+      assert.ok(clones.baselinedInstances > clones.baselinedClusters)
+      assert.equal(clones.baselinedFiles, 2)
+      assert.deepEqual(clones.violations, [])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

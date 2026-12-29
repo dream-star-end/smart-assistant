@@ -19,44 +19,58 @@ type ReceiptContext = {
   sync?(sessId: string, context: { clientMessageId: string }): unknown;
 };
 
+function receiptMatches(item: PendingControlItem, frame: OutboundControlReceiptWire): boolean {
+  if (item.controlKind !== frame.controlKind) return false;
+  if (frame.peer?.id && frame.peer.id !== item.sessId) return false;
+  if (item.clientMessageId && frame.clientMessageId && frame.clientMessageId !== item.clientMessageId) return false;
+  return !item.requestId || !frame.requestId || frame.requestId === item.requestId;
+}
+
 /** A runtime miss is not proof that a turn ended. Only Master's exact PG
  * terminal evidence may show the ended notice; REST supplies the outcome. */
 export function applyControlReceipt(frame: OutboundControlReceiptWire, context: ReceiptContext): void {
   const item = context.queue.find((candidate) => candidate.controlId === frame.controlId);
-  if (!item || item.controlKind !== frame.controlKind) return;
-  if (frame.peer?.id && frame.peer.id !== item.sessId) return;
-  if (item.clientMessageId && frame.clientMessageId && frame.clientMessageId !== item.clientMessageId) return;
-  if (item.requestId && frame.requestId && frame.requestId !== item.requestId) return;
+  if (!item || !receiptMatches(item, frame)) return;
   const sess = context.sessions.get(item.sessId);
   if (frame.status === "persisted" || (frame.status === "applied" && item.controlKind === "stop")) {
-    item.status = "persisted";
-    if (item.controlKind === "stop" && item.fenceOnly === true) return;
-    const stopSettlement = sess?._stopSettlement;
-    if (sess && stopSettlement?.controlId === frame.controlId) {
-      stopSettlement.phase = "persisted";
-      sess._recoveryStatus = {
-        kind: "stopping",
-        masterPersisted: true,
-        attempt: frame.attempt ?? item.attempt,
-        ...(frame.errorCode ? { errorCode: frame.errorCode } : {}),
-      };
-    } else if (sess) {
-      sess._recoveryStatus = {
-        kind: "needs-confirmation",
-        attempt: frame.attempt ?? item.attempt,
-        ...(frame.errorCode ? { errorCode: frame.errorCode } : {}),
-      };
-    }
-    context.persist?.(item.sessId);
-    context.notify();
+    updatePersistedControl(item, frame, sess, context);
     return;
   }
   const exactStop = item.controlKind === "stop" && item.fenceOnly !== true && sess &&
     frame.peer?.id === item.sessId && !!item.clientMessageId && frame.clientMessageId === item.clientMessageId;
+  if (exactStop) sess._lastSettledStopControlId = item.controlId;
   context.settle(frame.controlId, frame.status);
   if (exactStop && (frame.errorCode === "TURN_ALREADY_ENDED" || frame.errorCode === "TURN_NOT_ACTIVE")) {
     void Promise.resolve(context.sync?.(item.sessId, { clientMessageId: item.clientMessageId! })).catch(() => {});
   }
+}
+
+function updatePersistedControl(
+  item: PendingControlItem,
+  frame: OutboundControlReceiptWire,
+  sess: ChatSession | undefined,
+  context: ReceiptContext,
+): void {
+  item.status = "persisted";
+  if (item.controlKind === "stop" && item.fenceOnly === true) return;
+  const stopSettlement = sess?._stopSettlement;
+  if (sess && stopSettlement?.controlId === frame.controlId) {
+    stopSettlement.phase = "persisted";
+    sess._recoveryStatus = {
+      kind: "stopping",
+      masterPersisted: true,
+      attempt: frame.attempt ?? item.attempt,
+      ...(frame.errorCode ? { errorCode: frame.errorCode } : {}),
+    };
+  } else if (sess) {
+    sess._recoveryStatus = {
+      kind: "needs-confirmation",
+      attempt: frame.attempt ?? item.attempt,
+      ...(frame.errorCode ? { errorCode: frame.errorCode } : {}),
+    };
+  }
+  context.persist?.(item.sessId);
+  context.notify();
 }
 
 /** Settle a session's active `_stopSettlement` when terminal turn evidence arrives
@@ -71,6 +85,7 @@ export function settleTurnStopSettlement(
   if (!settlement) return false;
   if (settlement.clientMessageId && clientMessageId !== settlement.clientMessageId) return false;
   if (settlement.controlId) {
+    sess._lastSettledStopControlId = settlement.controlId;
     settle(settlement.controlId, "terminal");
     if (sess._stopSettlement === settlement) {
       sess._stopSettlement = undefined;
@@ -121,6 +136,8 @@ export function hydrateStoredControls(
     } else if (control.controlKind === "stop" && control.fenceOnly === true) {
       // 围栏 stop 只需重放到 master;不代表在飞 turn,不进入停止态。
     } else if (control.controlKind === "stop") {
+      // A read begun before terminal settlement can still arrive after a newer turn started.
+      if (control.controlId === sess._lastSettledStopControlId) continue;
       sess._sendingInFlight = true;
       sess._activeClientMessageId = control.clientMessageId;
       sess._stopSettlement = {
@@ -295,7 +312,7 @@ export class DegradedJournalRetryTracker {
       syncSession?: (
         id: string,
         context?: { isCurrent?: () => boolean; onPermanentError?: () => void },
-      ) => Promise<boolean | void> | boolean | void;
+      ) => Promise<boolean | undefined> | Promise<void> | boolean | void;
     },
   ): void {
     const session = ctx.getSession(sessId);

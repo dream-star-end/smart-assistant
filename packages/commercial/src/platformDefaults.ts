@@ -26,6 +26,55 @@ export const PLATFORM_HIDDEN_REVIEWER_PROVIDER = "opencodego";
 /** Team leader rollout compatibility only. Authorization must still approve this model. */
 export const LEGACY_TEAM_LEADER_FALLBACK_MODEL = "gpt-6-astra";
 
+// Hosted sites have their own default and output policy, independent of the main chat model.
+// These are fallback limits, not a routing allowlist. Go and Box own their registered caps.
+const VISITOR_DEEPSEEK_FLASH = "deepseek-v4-flash";
+export const DEFAULT_VISITOR_AI_MODEL = VISITOR_DEEPSEEK_FLASH;
+
+export interface VisitorAiOutputLimit {
+  readonly maxOutput: number;
+  /** Input and output must fit in this shared window. */
+  readonly contextBound?: boolean;
+}
+
+const deepseekFlashOutput = { maxOutput: 384_000 } as const;
+const miniMaxM4Output = { maxOutput: 262_144 } as const;
+type VisitorAiFamilies = readonly (readonly [readonly string[], VisitorAiOutputLimit])[];
+
+export const VISITOR_AI_EXACT_OUTPUT: Readonly<Record<string, VisitorAiOutputLimit>> = {
+  "deepseek-chat": { maxOutput: 8_192 },
+  "deepseek-reasoner": { maxOutput: 65_536 },
+  "deepseek-flash": deepseekFlashOutput,
+  "kimi-k2.7-code": { maxOutput: 32_768 },
+  "kimi-k2.5": { maxOutput: 65_536 },
+  "k3-256k": { maxOutput: 262_144, contextBound: true },
+  "minimax-m4": miniMaxM4Output,
+  "oc-catalog-canary-glm52": { maxOutput: 131_072 },
+};
+
+// First match wins within each list. Keep the narrower family before its parent.
+export const VISITOR_AI_PREFIX_OUTPUT: VisitorAiFamilies = [
+  [[VISITOR_DEEPSEEK_FLASH, "deepseek-v4.1-flash", "deepseek-v4-pro"], deepseekFlashOutput],
+  [["kimi-k2.6"], { maxOutput: 65_536 }],
+  [["kimi-k3", "k3.1-pro"], { maxOutput: 1_048_576, contextBound: true }],
+  [["minimax-m4-"], miniMaxM4Output],
+  [["minimax-m3.1-flash"], { maxOutput: 524_288 }],
+  [["minimax-m3", "minimax-m2", "glm-5", "qwen3.8-max", "qwen3.8-flash"], { maxOutput: 131_072 }],
+  [["qwen3.7-plus", "qwen3.7-max", "gemini-4-", "gemini-3"], { maxOutput: 65_536 }],
+  [["box-api-claude-", "box-claude-", "box-gpt-"], { maxOutput: 128_000 }],
+  [["gpt-6", "gpt-5", "opencode-grok-", "grok-"], { maxOutput: 128_000 }],
+];
+
+export const VISITOR_AI_SUBSTRING_OUTPUT: VisitorAiFamilies = [
+  [["claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-4-6",
+    "claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5"], { maxOutput: 128_000 }],
+  [["claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5", "claude-3-7-sonnet",
+    "claude-sonnet-4"], { maxOutput: 64_000 }],
+  [["claude-opus-4"], { maxOutput: 32_000 }],
+  [["claude-3-5-sonnet", "claude-3-5-haiku", "claude-3-sonnet"], { maxOutput: 8_192 }],
+  [["claude-3-opus", "claude-3-haiku"], { maxOutput: 4_096 }],
+];
+
 // Desktop Pilot only: default and opt-in decisions; never override chat or Media Studio.
 export const PILOT_DECISION_MODEL = "gpt-6.3-astra";
 export const PILOT_HELIUM_MODEL = "antigravity-gemini-helium";

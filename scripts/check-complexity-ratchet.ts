@@ -718,6 +718,9 @@ export function main(argv = process.argv.slice(2)): number {
       mode: sawFilesFlag ? 'incremental' : 'full',
       scannedFiles: allFiles.length,
       scannedFunctions: metrics.length,
+      // Within-budget functions can still exceed the limits. Count the current
+      // scan, not just new violations or historical entries (which can be stale).
+      activeFunctions: metrics.filter((m) => exceedsLimits(m, headBaseline.limits)).length,
       baselinedFunctions: Object.keys(headBaseline.functions).length,
       violations,
     }
@@ -734,7 +737,7 @@ export function main(argv = process.argv.slice(2)): number {
       )
     }
     console.log(
-      `[complexity-ratchet] mode=${report.mode} files=${report.scannedFiles} functions=${report.scannedFunctions} baselined=${report.baselinedFunctions} violations=${violations.length}`,
+      `[complexity-ratchet] mode=${report.mode} files=${report.scannedFiles} functions=${report.scannedFunctions} active=${report.activeFunctions} baselined=${report.baselinedFunctions} violations=${violations.length}`,
     )
     return enforce && violations.length > 0 ? 1 : 0
   } catch (err) {

@@ -810,6 +810,8 @@ export type ChatSession = {
   _turnProgressHint?: string;
   /** User-row id of the turn currently streaming in this browser. */
   _activeClientMessageId?: string;
+  /** A late journal read can race a terminal stop receipt. The durable fence is the control journal. */
+  _lastSettledStopControlId?: string;
   /** Cross-tab dedupe marker for one-shot history sync when a live frame arrives without its user row (OCV5-868). */
   _missingUserSyncCmid?: string;
   /**

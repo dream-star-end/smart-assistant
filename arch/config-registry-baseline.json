@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 94,
-    "totalCount": 276,
+    "totalEntries": 93,
+    "totalCount": 240,
     "byRule": {
-      "CFG-NEW-HARDCODED-MODEL": 276
+      "CFG-NEW-HARDCODED-MODEL": 240
     },
     "directProcessEnvNonEntrypoint": 373
   },
@@ -44,7 +44,6 @@
     "packages/commercial/src/http/proxy/shared.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/http/proxy/testing/boxContextTransportHarness.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/http/proxy/upstream.ts|CFG-NEW-HARDCODED-MODEL": 2,
-    "packages/commercial/src/http/siteVisitorAiAdapter.ts|CFG-NEW-HARDCODED-MODEL": 36,
     "packages/commercial/src/marketplace/aiReview.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/marketplace/seedPlatformAgents.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/commercial/src/media-studio/providers/adapters/gptImage.ts|CFG-NEW-HARDCODED-MODEL": 1,

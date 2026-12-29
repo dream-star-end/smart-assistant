@@ -645,6 +645,9 @@ export function main(argv = process.argv.slice(2)): number {
       scannedFiles: scan.scannedFiles,
       changedFiles: filterSet ? filterSet.size : undefined,
       activeClusters: scan.totalClusters,
+      activeInstances: scan.totalInstances,
+      baselinedFiles: headBaseline.summary.scannedFiles,
+      baselinedInstances: headBaseline.summary.totalInstances,
       baselinedClusters: headBaseline.summary.totalClusters,
       violations,
     }
@@ -661,7 +664,7 @@ export function main(argv = process.argv.slice(2)): number {
       )
     }
     console.log(
-      `[clones-ratchet] mode=${report.mode} files=${scan.scannedFiles} clusters=${scan.totalClusters} baselined=${headBaseline.summary.totalClusters} violations=${violations.length}`,
+      `[clones-ratchet] mode=${report.mode} files=${scan.scannedFiles} clusters=${scan.totalClusters} baselined=${headBaseline.summary.totalClusters} instances=${report.activeInstances} baselinedInstances=${report.baselinedInstances} baselinedFiles=${report.baselinedFiles} violations=${violations.length}`,
     )
     return enforce && violations.length > 0 ? 1 : 0
   } catch (err) {
