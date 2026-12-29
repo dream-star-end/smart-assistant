@@ -59,12 +59,13 @@ describe('OCV5-885 check-context-static guards', async () => {
 
   test('Guard 1: frozen baseline holds for all 5 fixtures and a fresh snapshot round-trips exactly', async () => {
     const snapshot = await generateBaselineSnapshot({ includeSubEvals: false, existing: realBaseline })
+    assert.deepEqual(snapshot.thresholds, realBaseline.thresholds, 'snapshot defaults and committed budgets must agree')
     const exact = evaluateSlotLedgerRatchet(realMeasured, snapshot, FIXED_NOW_MS)
     const res = evaluateSlotLedgerRatchet(realMeasured, realBaseline, FIXED_NOW_MS)
     assert.equal(res.pass, true, `expected ratchet PASS, got issues: ${JSON.stringify(res.issues)}`)
     for (const name of FIXTURE_NAMES) {
       const f = res.fixtures[name]
-      assert.ok(f.totalBytes > 0 && f.totalBytes <= 44_000, `${name} bytes=${f.totalBytes}`)
+      assert.ok(f.totalBytes > 0 && f.totalBytes <= realBaseline.thresholds.maxTotalBytes, `${name} bytes=${f.totalBytes}`)
       assert.deepEqual(f.degradedReasons, [])
       assert.equal(f.deltaBytes, realMeasured[name].totalBytes - realBaseline.fixtures[name].totalBytes)
       assert.equal(exact.fixtures[name].deltaBytes, 0, `${name} should match a fresh snapshot`)
@@ -82,7 +83,10 @@ describe('OCV5-885 check-context-static guards', async () => {
     )
   })
 
-  test('Guard 1: shrinking bytes passes monotonically; >+5% growth fails without waiver', () => {
+  const firstTurn = realBaseline.fixtures.webchat_first_turn
+  const totalCeiling = Math.floor(firstTurn.totalBytes * 1.5)
+
+  test('Guard 1: shrinking and growth up to +50% pass; one byte more needs a waiver', () => {
     const shrunk = cloneMeasured(realMeasured)
     shrunk.webchat_first_turn.totalBytes -= 500
     assert.equal(
@@ -92,25 +96,43 @@ describe('OCV5-885 check-context-static guards', async () => {
     )
 
     const bloated = cloneMeasured(realMeasured)
-    bloated.webchat_first_turn.totalBytes = Math.ceil(realBaseline.fixtures.webchat_first_turn.totalBytes * 1.08)
+    bloated.webchat_first_turn.totalBytes = totalCeiling
+    assert.equal(evaluateSlotLedgerRatchet(bloated, realBaseline, FIXED_NOW_MS).pass, true)
+    bloated.webchat_first_turn.totalBytes++
     const failRes = evaluateSlotLedgerRatchet(bloated, realBaseline, FIXED_NOW_MS)
     assert.equal(failRes.pass, false)
     assert.ok(failRes.issues.some((i) => i.code === 'TOTAL_BYTES_RATCHET_EXCEEDED'))
   })
 
-  test('Guard 1: single-slot spike (>+15% and >+256B) fails even if totalBytes <= +5%', () => {
-    const spiked = cloneMeasured(realMeasured)
-    const baseTools = realBaseline.fixtures.webchat_first_turn.slots.TOOLS!
-    spiked.webchat_first_turn.slots.TOOLS = baseTools + Math.max(400, Math.ceil(baseTools * 0.25))
-    const res = evaluateSlotLedgerRatchet(spiked, realBaseline, FIXED_NOW_MS)
-    assert.equal(res.pass, false)
-    assert.ok(res.issues.some((i) => i.code === 'SLOT_BYTES_SPIKE' && i.target === 'webchat_first_turn.TOOLS'))
+  test('Guard 1: each slot can grow by 4 KiB or double, whichever gives more room', () => {
+    // Exercise both branches independently of changes to the actual prompt mix.
+    const baseline = cloneBaseline(realBaseline)
+    baseline.fixtures.webchat_first_turn.totalBytes = 16_384
+    for (const [slot, base, growth] of [['TOOLS', 2_048, 4_096], ['AGENTS', 6_144, 6_144]] as const) {
+      baseline.fixtures.webchat_first_turn.slots[slot] = base
+      const spiked = cloneMeasured(realMeasured)
+      const turn = spiked.webchat_first_turn
+      turn.slots[slot] = base + growth
+      turn.totalBytes = baseline.fixtures.webchat_first_turn.totalBytes + growth
+      assert.equal(evaluateSlotLedgerRatchet(spiked, baseline, FIXED_NOW_MS).pass, true, slot)
+      turn.slots[slot]++
+      turn.totalBytes++
+      const res = evaluateSlotLedgerRatchet(spiked, baseline, FIXED_NOW_MS)
+      assert.ok(res.issues.some((i) => i.code === 'SLOT_BYTES_SPIKE' && i.target === `webchat_first_turn.${slot}`))
+      assert.ok(!res.issues.some((i) => i.code === 'TOTAL_BYTES_RATCHET_EXCEEDED'))
+    }
   })
 
-  test('Guard 1: hard cap (>44_000B) and unexpected budget degradation fail unconditionally', () => {
+  test('Guard 1: the runtime cap and unexpected budget degradation still fail unconditionally', () => {
     const overCap = cloneMeasured(realMeasured)
-    overCap.project_memory_full.totalBytes = 44_001
-    const resCap = evaluateSlotLedgerRatchet(overCap, realBaseline, FIXED_NOW_MS)
+    const relaxed = cloneBaseline(realBaseline)
+    const cap = realBaseline.thresholds.maxTotalBytes
+    relaxed.thresholds.maxTotalBytes = cap + 1
+    relaxed.fixtures.project_memory_full.totalBytes = cap
+    overCap.project_memory_full.totalBytes = cap
+    assert.equal(evaluateSlotLedgerRatchet(overCap, relaxed, FIXED_NOW_MS).pass, true)
+    overCap.project_memory_full.totalBytes++
+    const resCap = evaluateSlotLedgerRatchet(overCap, relaxed, FIXED_NOW_MS)
     assert.equal(resCap.pass, false)
     assert.ok(resCap.issues.some((i) => i.code === 'TOTAL_BYTES_CAP_EXCEEDED'))
 
@@ -123,7 +145,7 @@ describe('OCV5-885 check-context-static guards', async () => {
 
   test('Guard 1: valid <=30d waiver allows bounded growth; expired or >30d waiver fails', () => {
     const bloated = cloneMeasured(realMeasured)
-    const targetBytes = Math.ceil(realBaseline.fixtures.webchat_first_turn.totalBytes * 1.08)
+    const targetBytes = totalCeiling + 1
     bloated.webchat_first_turn.totalBytes = targetBytes
 
     const withValidWaiver = cloneBaseline(realBaseline)

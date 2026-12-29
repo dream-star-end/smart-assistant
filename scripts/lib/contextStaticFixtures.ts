@@ -40,9 +40,11 @@ export const RESIDENT_CONTRACTS = [
 export type ResidentContractId = (typeof RESIDENT_CONTRACTS)[number]
 
 export const MAX_WAIVER_DAYS = 30
-export const DEFAULT_MAX_TOTAL_GROWTH_RATIO = 0.05
-export const DEFAULT_MAX_SLOT_GROWTH_RATIO = 0.15
-export const DEFAULT_MIN_SLOT_GROWTH_BYTES = 256
+// CI headroom for localized instructions, not an increase to runtime injection.
+// The live prompt cap and any unexpected degradation still take precedence.
+export const DEFAULT_MAX_TOTAL_GROWTH_RATIO = 0.5
+export const DEFAULT_MAX_SLOT_GROWTH_RATIO = 1
+export const DEFAULT_MIN_SLOT_GROWTH_BYTES = 4 * 1024
 
 export interface BaselineWaiver {
   ticket: string

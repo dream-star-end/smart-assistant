@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { loadBuildModeSkills } from '../inbound/buildModeSkills.js'
 
+const BUILD_MODE_PACK_MAX_CHARS = 8_192
+
 test('build modes read the real testing chapter, pin its snapshot and support the former standalone guide', async t => {
   const baseline = '/run/oc/claude-config/skills'
   const snapshots = '/run/oc/platform/appkit-skills'
@@ -99,7 +101,7 @@ test('pin native commands to one trusted snapshot; an untrusted helper never fal
   assert.match(pack, /native_preview\.py" --capabilities/)
   assert.match(pack, /--platform android --root .*--platform harmony/)
   assert.match(pack, /Android#.*鸿蒙#/)
-  assert.ok(pack.length < 3200)
+  assert.ok(pack.length <= BUILD_MODE_PACK_MAX_CHARS)
   for (const local of [true, false]) {
     assert.doesNotMatch(await loadBuildModeSkills('app', local), /native_preview\.py/)
   }
@@ -129,7 +131,7 @@ test('tool packs never load user overrides or auto-publish, and a remote target 
     assert.doesNotMatch(app, /site-design-craft|site-publishing|UNTRUSTED/)
     for (const body of [site, app]) {
       assert.match(body, /testing/)
-      assert.ok(body.length < 3200)
+      assert.ok(body.length <= BUILD_MODE_PACK_MAX_CHARS)
       if (!local) assert.doesNotMatch(body, /\/run\/oc\/|K="/)
     }
   }

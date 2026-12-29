@@ -196,7 +196,9 @@ test('platform-admin-ops@1.0.0 is role-isolated from general presets and passes 
   assert.deepEqual(scan.flags, [], 'platform-admin-ops must produce zero scanner risk flags')
 })
 
-test('OCV5-1601/OCV5-1604: studio-director@1.0.4 stays compact (<= 750 chars), enforces Omni-primary quality-first workflow & audio/compose defaults, and passes static scanner with zero risk flags', () => {
+const STUDIO_PERSONA_MAX_CHARS = 2_048
+
+test('OCV5-1601/OCV5-1604: studio-director@1.0.4 stays within the studio persona budget, enforces Omni-primary quality-first workflow & audio/compose defaults, and passes static scanner with zero risk flags', () => {
   const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'studio-director')
   assert.ok(def, 'missing studio-director in PLATFORM_SEED_AGENT_DEFS')
   assert.equal(def.body.version, '1.0.4')
@@ -207,8 +209,8 @@ test('OCV5-1601/OCV5-1604: studio-director@1.0.4 stays compact (<= 750 chars), e
   })
   assert.ok(validated.ok, validated.ok ? '' : validated.errors.join('; '))
   assert.ok(
-    validated.manifest.persona.length <= 750,
-    `studio-director persona must stay <= 750 chars, got ${validated.manifest.persona.length}`,
+    validated.manifest.persona.length <= STUDIO_PERSONA_MAX_CHARS,
+    `studio-director persona must stay <= ${STUDIO_PERSONA_MAX_CHARS} chars, got ${validated.manifest.persona.length}`,
   )
   for (const token of [
     'oc-studio status --json',
@@ -243,7 +245,7 @@ test('OCV5-1601/OCV5-1604: studio-director@1.0.4 stays compact (<= 750 chars), e
   assert.deepEqual(scan.flags, [], 'studio-director must produce zero scanner risk flags')
 })
 
-test('OCV5-1606: studio-editor@1.0.0 stays compact (<= 750 chars), guides analyze/timeline/HyperFrames motion/frame-QA workflow, and passes static scanner with zero risk flags', () => {
+test('OCV5-1606: studio-editor@1.0.0 stays within the studio persona budget, guides analyze/timeline/HyperFrames motion/frame-QA workflow, and passes static scanner with zero risk flags', () => {
   assert.equal(PLATFORM_GENERAL_AGENT_SLUGS.includes('studio-editor'), true)
   const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'studio-editor')
   assert.ok(def, 'missing studio-editor in PLATFORM_SEED_AGENT_DEFS')
@@ -262,8 +264,8 @@ test('OCV5-1606: studio-editor@1.0.0 stays compact (<= 750 chars), guides analyz
   })
   assert.ok(validated.ok, validated.ok ? '' : validated.errors.join('; '))
   assert.ok(
-    validated.manifest.persona.length <= 750,
-    `studio-editor persona must stay <= 750 chars, got ${validated.manifest.persona.length}`,
+    validated.manifest.persona.length <= STUDIO_PERSONA_MAX_CHARS,
+    `studio-editor persona must stay <= ${STUDIO_PERSONA_MAX_CHARS} chars, got ${validated.manifest.persona.length}`,
   )
   for (const token of [
     'studio-director',

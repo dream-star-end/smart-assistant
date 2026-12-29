@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { MAX_SKILL_DESCRIPTION_LENGTH } from '@openclaude/storage'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
 
-test('OCV5-759 real MCP advertises on-demand discovery and serves concise baseline skills', { timeout: 30_000 }, async () => {
+test('OCV5-759 real MCP advertises on-demand discovery and serves baseline skills with valid metadata', { timeout: 30_000 }, async () => {
   const home = await mkdtemp(join(tmpdir(), 'oc-prompt-cleanup-'))
   // No live credentials, user memories, model calls, or production gateway.
   const transport = new StdioClientTransport({
@@ -66,7 +67,7 @@ test('OCV5-759 real MCP advertises on-demand discovery and serves concise baseli
       const viewed = await call('skill_view', { name })
       assert.match(viewed, new RegExp(`^name: ${name}$`, 'm'))
       const description = viewed.match(/^description: (.+)$/m)?.[1]
-      assert.ok(description && description.length < 150, `${name}: concise trigger metadata`)
+      assert.ok(description && description.length <= MAX_SKILL_DESCRIPTION_LENGTH, `${name}: missing or oversized trigger metadata`)
       if (name === 'scientific-figures') {
         for (const rule of ['oc-figcheck', '--spec', '--backend pptx', '最多 3 轮', '严禁']) {
           assert.ok(viewed.includes(rule), `figure body must retain ${rule}`)

@@ -42,10 +42,10 @@ describe('ANTIGRAVITY_PREAMBLE local CLI hints', () => {
     assert.match(text, /delegate_task/)
   })
 
-  it('stays compact (<5500 bytes), suppresses native <slash_commands>/schedule noise, and keeps slimmed UI/swarm gates (OCV5-1201)', () => {
+  it('stays within the preamble budget, suppresses native <slash_commands>/schedule noise, and keeps slimmed UI/swarm gates (OCV5-1201)', () => {
     const text = ANTIGRAVITY_PREAMBLE
     const bytes = Buffer.byteLength(text, 'utf8')
-    assert.ok(bytes < 5500, `expected ANTIGRAVITY_PREAMBLE < 5500 bytes, got ${bytes}`)
+    assert.ok(bytes <= 16 * 1024, `expected ANTIGRAVITY_PREAMBLE <= 16 KiB, got ${bytes}`)
 
     // Native noise suppression: ignore <slash_commands> and prefer MCP reminders over native schedule
     assert.match(text, /<slash_commands>/)

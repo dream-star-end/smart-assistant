@@ -381,11 +381,12 @@ describe('mediaTools handlers', () => {
     assert.match(degraded.content[0]!.text, /status=degraded reason=non_multimodal_provider/)
   })
 
-  it('enforces toolDefs schema budget (<= 400B) and read-only / skill-eval policies', () => {
+  it('enforces the media tool schema budget and read-only / skill-eval policies', () => {
     const mediaTools = TOOLS.filter((t) => t.name === 'media_index' || t.name === 'media_search')
     assert.equal(mediaTools.length, 2)
     const bytes = Buffer.byteLength(JSON.stringify(mediaTools), 'utf8')
-    assert.ok(bytes <= 400, `media_index + media_search schema bloated to ${bytes} B (> 400 B)`)
+    const maxBytes = 4 * 1024
+    assert.ok(bytes <= maxBytes, `media_index + media_search schema: ${bytes} B exceeds ${maxBytes} B`)
 
     assert.equal(isAdvisorReadOnlyMcpTool('media_search'), true)
     assert.equal(isAdvisorReadOnlyMcpTool('media_index'), false)

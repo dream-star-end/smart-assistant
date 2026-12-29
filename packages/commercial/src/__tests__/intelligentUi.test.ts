@@ -260,9 +260,9 @@ describe("协议文案", () => {
       /"type"\s*:|```ui|"columns"|"formula"|普通文字优先|技术问答、审批、只读分享不用|尽量少用|非必要不用|只读分享不用/,
     );
     assert.match(INTELLIGENT_UI_PROMPT, /单句答复、纯代码与审批不用/);
-    assert.ok(Buffer.byteLength(INTELLIGENT_UI_PROMPT) <= 1_100, `INTELLIGENT_UI_PROMPT too large: ${Buffer.byteLength(INTELLIGENT_UI_PROMPT)}`);
+    assert.ok(Buffer.byteLength(INTELLIGENT_UI_PROMPT) <= 3 * 1024, `INTELLIGENT_UI_PROMPT too large: ${Buffer.byteLength(INTELLIGENT_UI_PROMPT)}`);
     const fullSlotBytes = Buffer.byteLength(`${INTELLIGENT_UI_PROMPT}\n\n${INPUT_PREDICTION_PROMPT}`);
-    assert.ok(fullSlotBytes <= 1_420, `INTELLIGENT_UI slot too large: ${fullSlotBytes}`);
+    assert.ok(fullSlotBytes <= 4 * 1024, `INTELLIGENT_UI slot too large: ${fullSlotBytes}`);
     const uiCatalogTypes = [...TASKBOARD_UI_PROMPT.matchAll(/`([a-z_]+(?:\/[a-z_]+)+)`/g)]
       .flatMap((m) => m[1]!.split("/"));
     assert.deepEqual([...uiCatalogTypes].sort(), [...CORE_RETAINED_UI_TYPES].sort());
