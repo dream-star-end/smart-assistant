@@ -45,7 +45,7 @@ describe('Goal 2: Budgeted memory injection for swarm workers & project world-st
     mkdirSync(memDir, { recursive: true })
 
     const rows: string[] = []
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 90; i++) {
       const file = `noise-${String(i).padStart(2, '0')}.md`
       const desc = `常规杂项记录编号${i}，用于填充历史索引体积测试预算上限裁剪行为`
       writeFileSync(
@@ -63,10 +63,12 @@ describe('Goal 2: Budgeted memory injection for swarm workers & project world-st
     )
     writeFileSync(join(root, 'MEMORY.md'), `<!-- oc-memdir-index v1 -->\n${rows.join('\n')}\n`)
 
+    assert.equal(SWARM_MEMORY_INDEX_MAX_BYTES, 4 * 1024)
+    assert.equal(PROJECT_SESSION_CORE_MEMORY_MAX_BYTES, 8 * 1024)
     assert.equal(isSwarmWorkerSessionKey('agent:main:swarm:dm:abc_worker_r1'), true)
     assert.equal(isSwarmWorkerSessionKey('agent:main:webchat:dm:123'), false)
 
-    // Swarm worker gets strict <= 2048B Core index and prioritizes relevant tail item!
+    // Swarm worker gets strict <= 4096B Core index and prioritizes relevant tail item!
     const swarmSlot = await buildMemorySlot({
       agentId,
       sessionKey: 'agent:main:swarm:dm:abc_worker_r1',
@@ -75,10 +77,11 @@ describe('Goal 2: Budgeted memory injection for swarm workers & project world-st
     const swarmIndex = swarmSlot.content.split('## 当前索引\n\n')[1] ?? ''
     assert.ok(utf8(swarmIndex) <= SWARM_MEMORY_INDEX_MAX_BYTES, `swarm bytes=${utf8(swarmIndex)}`)
     assert.match(swarmIndex, /量化模型配置/)
+    assert.match(swarmIndex, /索引已截断/)
     assert.match(swarmIndex, /oc-memory core-search/)
     assert.match(swarmIndex, /oc-memory fact-query/)
 
-    // Project-bound session gets tightened <= 4096B Core index
+    // Project-bound session gets tightened <= 8192B Core index and still truncates >8KB cleanly
     const projCoreSlot = await buildMemorySlot({
       agentId,
       sessionKey: 'agent:main:webchat:dm:s1',
@@ -90,7 +93,58 @@ describe('Goal 2: Budgeted memory injection for swarm workers & project world-st
       utf8(projCoreIndex) <= PROJECT_SESSION_CORE_MEMORY_MAX_BYTES,
       `project-session core bytes=${utf8(projCoreIndex)}`,
     )
+    assert.ok(utf8(projCoreIndex) > 4 * 1024, `expected project core index > 4KB, got ${utf8(projCoreIndex)}`)
     assert.match(projCoreIndex, /量化模型配置/)
+    assert.match(projCoreIndex, /索引已截断/)
+    assert.match(projCoreIndex, /oc-memory core-search/)
+  })
+
+  it('preserves full Core MEMORY.md index within raised 4KB swarm / 8KB project-session caps', async () => {
+    const agentId = 'budget-raised-untruncated-agent'
+    const root = join(TEST_HOME, 'agents', agentId)
+    const memDir = join(root, 'memory')
+    mkdirSync(memDir, { recursive: true })
+
+    // ~3.0 KB index (between old 2KB and new 4KB swarm cap) -> preserved intact for swarm workers
+    const swarmRows: string[] = []
+    for (let i = 0; i < 24; i++) {
+      const file = `s-${String(i).padStart(2, '0')}.md`
+      const desc = `蜂群核心记忆第${i}条说明，用于验证放宽至4KB后不再被提前截断`
+      writeFileSync(join(memDir, file), `---\nname: 蜂群条目${i}\ndescription: ${desc}\ntype: project\n---\nbody\n`)
+      swarmRows.push(`- [蜂群条目${i}](memory/${file}) — ${desc}`)
+    }
+    const swarmRaw = swarmRows.join('\n')
+    assert.ok(utf8(swarmRaw) > 2 * 1024 && utf8(swarmRaw) < 4 * 1024, `swarmRaw bytes=${utf8(swarmRaw)}`)
+    writeFileSync(join(root, 'MEMORY.md'), `<!-- oc-memdir-index v1 -->\n${swarmRaw}\n`)
+
+    const swarmSlot = await buildMemorySlot({
+      agentId,
+      sessionKey: 'agent:main:swarm:dm:raised_worker_r1',
+    })
+    const swarmIndex = swarmSlot.content.split('## 当前索引\n\n')[1] ?? ''
+    assert.doesNotMatch(swarmIndex, /索引已截断/)
+    assert.match(swarmIndex, /蜂群条目23/)
+
+    // ~5.8 KB index (between old 4KB and new 8KB project-session cap) -> preserved intact in project sessions
+    const projRows = [...swarmRows]
+    for (let i = 24; i < 46; i++) {
+      const file = `s-${String(i).padStart(2, '0')}.md`
+      const desc = `项目会话核心记忆第${i}条说明，用于验证放宽至8KB后完整注入`
+      writeFileSync(join(memDir, file), `---\nname: 项目条目${i}\ndescription: ${desc}\ntype: project\n---\nbody\n`)
+      projRows.push(`- [项目条目${i}](memory/${file}) — ${desc}`)
+    }
+    const projRaw = projRows.join('\n')
+    assert.ok(utf8(projRaw) > 4 * 1024 && utf8(projRaw) < 8 * 1024, `projRaw bytes=${utf8(projRaw)}`)
+    writeFileSync(join(root, 'MEMORY.md'), `<!-- oc-memdir-index v1 -->\n${projRaw}\n`)
+
+    const projCoreSlot = await buildMemorySlot({
+      agentId,
+      sessionKey: 'agent:main:webchat:dm:raised_s1',
+      projectId: 'proj-raised',
+    })
+    const projCoreIndex = projCoreSlot.content.split('## 当前索引\n\n')[1] ?? ''
+    assert.doesNotMatch(projCoreIndex, /索引已截断/)
+    assert.match(projCoreIndex, /项目条目45/)
   })
 
   it('keeps the previous project rule until the replacement is both effective and known', () => {
