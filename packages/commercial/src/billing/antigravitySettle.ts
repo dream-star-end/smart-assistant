@@ -692,27 +692,19 @@ type SettledTurn = { settled: SettleResult; turn: AntigravityTurnRecord }
  * bridge already claimed it, the row is unknown, or pricing is missing (the
  * row goes back to pending so a later pass retries).
  */
-export async function settleAntigravityTurnRecord(args: {
+async function claimAntigravityTurnForSettle(args: {
   pool: Pool
-  pricing: Pick<PricingCache, 'get'>
   requestId: string
   userId: bigint
   engineStatus: AntigravityEngineStatus | 'unknown'
-  terminalCode?: string | null
-  turnKey?: string | null
-  parentTurnKey?: string | null
-  dispatchId?: string | null
-  attemptNo?: number | null
-  /** Delegate attribution; omitted for chat turns (OCV5-738). */
-  attribution?: AntigravitySettleAttribution | null
-  /** Reconcile pass: also take over a 'settling' row abandoned by a crash. */
   staleBefore?: Date
-}): Promise<SettledTurn | null> {
-  // The turn is over: free its in-flight slot on the account (OCV5-424 per-account cap).
-  if (!args.staleBefore) releaseInflight(args.requestId)
-  // A reconcile pass ('unknown') never overwrites a terminal status a bridge
-  // already persisted: an error turn whose first settle attempt failed must
-  // stay free (Codex r2 P1).
+  ownedDelegateClaimId?: string | null
+}): Promise<{
+  model_id: string
+  session_id: string | null
+  trace_id: string | null
+  engine_status: string
+} | null> {
   const claim = await args.pool.query<{
     model_id: string
     session_id: string | null
@@ -740,12 +732,53 @@ export async function settleAntigravityTurnRecord(args: {
                  AND j.user_id = antigravity_turns.user_id
                  AND j.ctx->>'source' = 'delegate_antigravity'
                  AND j.state IN ('inflight','finalizing')
-                 AND j.updated_at >= NOW() - INTERVAL '24 hours')
+                 AND j.updated_at >= NOW() - INTERVAL '24 hours'
+                 AND NOT (
+                   $5::text IS NOT NULL
+                   AND j.state = 'finalizing'
+                   AND j.ctx->>'settlementClaimId' = $5
+                 ))
           )))
       RETURNING model_id, session_id, trace_id, engine_status`,
-    [args.requestId, args.userId.toString(), args.engineStatus, args.staleBefore ?? null],
+    [
+      args.requestId,
+      args.userId.toString(),
+      args.engineStatus,
+      args.staleBefore ?? null,
+      args.ownedDelegateClaimId ?? null,
+    ],
   )
-  const row = claim.rows[0]
+  return claim.rows[0] ?? null
+}
+
+export async function settleAntigravityTurnRecord(args: {
+  pool: Pool
+  pricing: Pick<PricingCache, 'get'>
+  requestId: string
+  userId: bigint
+  engineStatus: AntigravityEngineStatus | 'unknown'
+  terminalCode?: string | null
+  turnKey?: string | null
+  parentTurnKey?: string | null
+  dispatchId?: string | null
+  attemptNo?: number | null
+  /** Delegate attribution; omitted for chat turns (OCV5-738). */
+  attribution?: AntigravitySettleAttribution | null
+  /** Reconcile pass: also take over a 'settling' row abandoned by a crash. */
+  staleBefore?: Date
+  /**
+   * Caller-owned settlementClaimId already acquired via claimInflightJournalForSettlement
+   * for an orphan delegate_antigravity journal (after verifying no active relay route).
+   * Prevents the reconciler's own `finalizing` claim from self-blocking the atomic turn claim.
+   */
+  ownedDelegateClaimId?: string | null
+}): Promise<SettledTurn | null> {
+  // The turn is over: free its in-flight slot on the account (OCV5-424 per-account cap).
+  if (!args.staleBefore) releaseInflight(args.requestId)
+  // A reconcile pass ('unknown') never overwrites a terminal status a bridge
+  // already persisted: an error turn whose first settle attempt failed must
+  // stay free (Codex r2 P1).
+  const row = await claimAntigravityTurnForSettle(args)
   if (!row) return null
   if (args.staleBefore) releaseInflight(args.requestId)
 

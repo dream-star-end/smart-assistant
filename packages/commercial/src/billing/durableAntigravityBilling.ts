@@ -606,14 +606,12 @@ export interface AntigravityTurnReconcilerOptions extends DurableAntigravityBill
   ) => Promise<boolean> | boolean
 }
 
-export async function runAntigravityTurnReconcileTick(
-  opts: AntigravityTurnReconcilerOptions,
-): Promise<{ scanned: number; settled: number; lateSettled: number; errors: number }> {
-  const now = opts.now ?? Date.now()
-  const minAgeMs = Math.max(5_000, opts.minAgeMs ?? 15 * 60_000)
-  const batchSize = Math.max(1, Math.min(100, opts.batchSize ?? 25))
-  const staleBefore = new Date(now - minAgeMs)
-  const due = await opts.pgPool.query<{ request_id: string; user_id: string; has_durable_owner: boolean }>(
+async function selectDueAntigravityTurns(
+  pool: Pool,
+  staleBefore: Date,
+  batchSize: number,
+): Promise<Array<{ request_id: string; user_id: string; has_durable_owner: boolean }>> {
+  const due = await pool.query<{ request_id: string; user_id: string; has_durable_owner: boolean }>(
     `SELECT request_id, user_id::text AS user_id,
             (EXISTS (SELECT 1 FROM turn_dispatches d WHERE d.billing_request_id = antigravity_turns.request_id AND d.user_id = antigravity_turns.user_id)
              OR EXISTS (SELECT 1 FROM request_finalize_journal j WHERE j.request_id = antigravity_turns.request_id AND j.user_id = antigravity_turns.user_id)) AS has_durable_owner
@@ -621,13 +619,49 @@ export async function runAntigravityTurnReconcileTick(
       WHERE status IN ('pending', 'settling') AND updated_at < $1
         AND NOT EXISTS (SELECT 1 FROM turn_dispatches d WHERE d.billing_request_id = antigravity_turns.request_id AND d.user_id = antigravity_turns.user_id
           AND (d.status IN ('admitted','accepted','rejecting') OR (d.status = 'manual_reconcile' AND d.resolved_at IS NULL) OR d.terminal_at >= NOW() - INTERVAL '10 minutes'))
-        AND NOT EXISTS (SELECT 1 FROM request_finalize_journal j WHERE j.request_id = antigravity_turns.request_id AND j.user_id = antigravity_turns.user_id
-          AND j.ctx->>'source' = 'delegate_antigravity' AND j.state IN ('inflight','finalizing') AND j.updated_at >= NOW() - INTERVAL '24 hours')
+        AND NOT EXISTS (
+          SELECT 1 FROM request_finalize_journal j
+           WHERE j.request_id = antigravity_turns.request_id
+             AND j.user_id = antigravity_turns.user_id
+             AND j.ctx->>'source' = 'delegate_antigravity'
+             AND (
+               (j.state = 'finalizing' AND j.updated_at >= NOW() - INTERVAL '24 hours')
+               OR (j.state = 'inflight' AND j.dispatch_id IS NOT NULL AND j.updated_at >= NOW() - INTERVAL '24 hours')
+               OR (j.state = 'inflight' AND j.dispatch_id IS NULL AND j.updated_at >= $1)
+             )
+        )
         AND NOT EXISTS (SELECT 1 FROM turn_dispatches d WHERE d.billing_request_id = antigravity_turns.request_id AND d.user_id = antigravity_turns.user_id AND d.status <> 'terminal')
       ORDER BY created_at ASC LIMIT $2`,
     [staleBefore, batchSize],
   )
-  const ownerRows = due.rows.filter((r) => r.has_durable_owner)
+  return due.rows
+}
+
+async function rollbackDelegateJournalClaim(
+  pool: Pool,
+  requestId: string,
+  claimId: string | null,
+): Promise<void> {
+  if (!claimId) return
+  await pool
+    .query(
+      `UPDATE request_finalize_journal
+          SET state = 'inflight', ctx = ctx - 'settlementClaimId', updated_at = updated_at
+        WHERE request_id = $1 AND state = 'finalizing' AND ctx->>'settlementClaimId' = $2`,
+      [requestId, claimId],
+    )
+    .catch(() => {})
+}
+
+export async function runAntigravityTurnReconcileTick(
+  opts: AntigravityTurnReconcilerOptions,
+): Promise<{ scanned: number; settled: number; lateSettled: number; errors: number }> {
+  const now = opts.now ?? Date.now()
+  const minAgeMs = Math.max(5_000, opts.minAgeMs ?? 15 * 60_000)
+  const batchSize = Math.max(1, Math.min(100, opts.batchSize ?? 25))
+  const staleBefore = new Date(now - minAgeMs)
+  const dueRows = await selectDueAntigravityTurns(opts.pgPool, staleBefore, batchSize)
+  const ownerRows = dueRows.filter((r) => r.has_durable_owner)
   const journalMap = new Map<string, { state: string; ctx: Record<string, unknown> | null }>()
   if (ownerRows.length > 0) {
     const jRows = await opts.pgPool.query<{ request_id: string; user_id: string; state: string; ctx: Record<string, unknown> | null }>(
@@ -645,7 +679,7 @@ export async function runAntigravityTurnReconcileTick(
   let errors = 0
   const expireByReq = opts.expireRouteForRequest ?? expireAntigravityRelayRouteForRequest
   const hasLiveRoute = opts.hasActiveRouteForRequest ?? hasActiveAntigravityRelayRouteForRequest
-  for (const row of due.rows) {
+  for (const row of dueRows) {
     const uid = BigInt(row.user_id)
     let tickClaimId: string | null = null
     try {
@@ -733,20 +767,12 @@ export async function runAntigravityTurnReconcileTick(
         userId: uid,
         engineStatus: 'unknown',
         staleBefore,
+        ownedDelegateClaimId: isOrphanDelegate ? tickClaimId : null,
         ...(delegateAttribution ? { attribution: delegateAttribution } : {}),
       })
       if (!done) {
-        if (tickClaimId) {
-          await opts.pgPool
-            .query(
-              `UPDATE request_finalize_journal
-                  SET state = 'inflight', ctx = ctx - 'settlementClaimId', updated_at = NOW()
-                WHERE request_id = $1 AND state = 'finalizing' AND ctx->>'settlementClaimId' = $2`,
-              [row.request_id, tickClaimId],
-            )
-            .catch(() => {})
-          tickClaimId = null
-        }
+        await rollbackDelegateJournalClaim(opts.pgPool, row.request_id, tickClaimId)
+        tickClaimId = null
         continue
       }
       if (isOrphanDelegate && tickClaimId) {
@@ -780,16 +806,7 @@ export async function runAntigravityTurnReconcileTick(
       })
       settledCount += 1
     } catch (err) {
-      if (tickClaimId) {
-        await opts.pgPool
-          .query(
-            `UPDATE request_finalize_journal
-                SET state = 'inflight', ctx = ctx - 'settlementClaimId', updated_at = NOW()
-              WHERE request_id = $1 AND state = 'finalizing' AND ctx->>'settlementClaimId' = $2`,
-            [row.request_id, tickClaimId],
-          )
-          .catch(() => {})
-      }
+      await rollbackDelegateJournalClaim(opts.pgPool, row.request_id, tickClaimId)
       errors += 1
       opts.logger?.warn('antigravity turn reconciler row failed', {
         requestId: row.request_id,
@@ -865,7 +882,7 @@ export async function runAntigravityTurnReconcileTick(
     })
   }
 
-  return { scanned: due.rows.length, settled: settledCount, lateSettled, errors }
+  return { scanned: dueRows.length, settled: settledCount, lateSettled, errors }
 }
 
 export function startAntigravityTurnReconciler(opts: AntigravityTurnReconcilerOptions): {

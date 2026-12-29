@@ -349,6 +349,80 @@ export async function alertStuckDurableFinalizing(
 }
 
 /**
+ * P1-02: Atomically reset crashed delegate_antigravity finalizing rows (no usage_records)
+ * back to inflight AND unlock their corresponding settling antigravity_turns rows in one CTE
+ * so a mid-recovery crash can never leave `inflight + settling` split state.
+ */
+async function reclaimCrashedDelegateFinalizingJournals(thresholdMs: string): Promise<void> {
+  await query(
+    `WITH reclaimed AS (
+       UPDATE request_finalize_journal rfj
+          SET state = 'inflight',
+              ctx = rfj.ctx - 'settlementClaimId',
+              updated_at = NOW()
+        WHERE rfj.state = 'finalizing'
+          AND COALESCE(rfj.ctx->>'durableBillingRecovery', '') = $2
+          AND COALESCE(rfj.ctx->>'source', '') = 'delegate_antigravity'
+          AND NOT (rfj.ctx ? 'remoteNativeBillingRecovery')
+          AND rfj.updated_at < NOW() - ($1::bigint * INTERVAL '1 millisecond')
+          AND NOT EXISTS (
+            SELECT 1 FROM usage_records ur
+             WHERE ur.request_id = rfj.request_id AND ur.user_id = rfj.user_id
+          )
+        RETURNING rfj.request_id, rfj.user_id
+     )
+     UPDATE antigravity_turns t
+        SET status = 'pending', updated_at = NOW()
+       FROM reclaimed r
+      WHERE t.request_id = r.request_id
+        AND t.user_id = r.user_id
+        AND t.status = 'settling'`,
+    [thresholdMs, DURABLE_CODEX_RECOVERY_VERSION],
+  )
+}
+
+/**
+ * Fast-abort standalone (dispatch_id IS NULL) delegate_antigravity journals
+ * that crashed between /admit and /mint (never created antigravity_turns,
+ * never sent relay traffic, never billed) after thresholdMs instead of
+ * blocking cutover capacity checks (rc=81) for 24h.
+ */
+async function abortUnmintedStandaloneDelegateOrphans(
+  thresholdMs: string,
+): Promise<Array<{ request_id: string }>> {
+  const res = await query<{ request_id: string }>(
+    `UPDATE request_finalize_journal rfj
+        SET state = 'aborted',
+            error_msg = 'delegate_antigravity_unminted_timeout',
+            final_credits = 0,
+            failure_code = 'INTERNAL_ERROR',
+            ctx = rfj.ctx - 'settlementClaimId' - 'gatewayExitedAt' - 'gatewayExitReason',
+            updated_at = NOW()
+      WHERE rfj.state = 'inflight'
+        AND rfj.dispatch_id IS NULL
+        AND rfj.updated_at < NOW() - ($1::bigint * INTERVAL '1 millisecond')
+        AND COALESCE(rfj.ctx->>'durableBillingRecovery', '') = $2
+        AND COALESCE(rfj.ctx->>'source', '') = 'delegate_antigravity'
+        AND NOT (rfj.ctx ? 'remoteNativeBillingRecovery')
+        AND NOT EXISTS (
+          SELECT 1 FROM antigravity_turns t
+           WHERE t.request_id = rfj.request_id AND t.user_id = rfj.user_id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM antigravity_relay_usage aru
+           WHERE aru.request_id = rfj.request_id AND aru.user_id = rfj.user_id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM usage_records ur
+           WHERE ur.request_id = rfj.request_id AND ur.user_id = rfj.user_id
+        )
+      RETURNING rfj.request_id`,
+    [thresholdMs, DURABLE_CODEX_RECOVERY_VERSION],
+  )
+  return res.rows
+}
+
+/**
  * 扫 stuck journal 行并终态化。三条 CAS UPDATE:
  *   1) committed:有对应 usage_records(结算记录已落,只是 journal 没翻终态)→ 回填 ids；
  *      不按 status 过滤——journal 'committed' 语义就是"存在结算记录"(success/billing_failed/
@@ -407,34 +481,7 @@ export async function reconcileStuckFinalizeJournal(
       outcome: 'recovered',
     }).catch(() => false)
   }
-  // P1-02: Atomically reset crashed delegate_antigravity finalizing rows (no usage_records)
-  // back to inflight AND unlock their corresponding settling antigravity_turns rows in one CTE
-  // so a mid-recovery crash can never leave `inflight + settling` split state.
-  await query(
-    `WITH reclaimed AS (
-       UPDATE request_finalize_journal rfj
-          SET state = 'inflight',
-              ctx = rfj.ctx - 'settlementClaimId',
-              updated_at = NOW()
-        WHERE rfj.state = 'finalizing'
-          AND COALESCE(rfj.ctx->>'durableBillingRecovery', '') = $2
-          AND COALESCE(rfj.ctx->>'source', '') = 'delegate_antigravity'
-          AND NOT (rfj.ctx ? 'remoteNativeBillingRecovery')
-          AND rfj.updated_at < NOW() - ($1::bigint * INTERVAL '1 millisecond')
-          AND NOT EXISTS (
-            SELECT 1 FROM usage_records ur
-             WHERE ur.request_id = rfj.request_id AND ur.user_id = rfj.user_id
-          )
-        RETURNING rfj.request_id, rfj.user_id
-     )
-     UPDATE antigravity_turns t
-        SET status = 'pending', updated_at = NOW()
-       FROM reclaimed r
-      WHERE t.request_id = r.request_id
-        AND t.user_id = r.user_id
-        AND t.status = 'settling'`,
-    [ms, DURABLE_CODEX_RECOVERY_VERSION],
-  )
+  await reclaimCrashedDelegateFinalizingJournals(ms)
   const abortedRes = await query<{ request_id: string }>(
     `UPDATE request_finalize_journal rfj
         SET state = 'aborted',
@@ -487,6 +534,7 @@ export async function reconcileStuckFinalizeJournal(
   const terminalNoBillingRows = await waiveTerminalNoBillingDurableJournals(
     terminalNoBillingGraceMs,
   )
+  const unmintedDelegateOrphanRows = await abortUnmintedStandaloneDelegateOrphans(ms)
   const durableMs = String(
     resolveDurableWaiverAgeMs(durableWaiverAgeMs, Math.max(0, Math.floor(thresholdMs))),
   )
@@ -528,7 +576,11 @@ export async function reconcileStuckFinalizeJournal(
     [durableMs, DURABLE_CODEX_RECOVERY_VERSION, waiverReason],
   )
   // Analytics must never roll back or delay a completed billing decision.
-  for (const row of [...terminalNoBillingRows, ...durableWaivedRes.rows]) {
+  for (const row of [
+    ...terminalNoBillingRows,
+    ...unmintedDelegateOrphanRows,
+    ...durableWaivedRes.rows,
+  ]) {
     void transitionProductFrictionEventIfPresent({
       correlation: row.request_id,
       surface: 'ws',
@@ -539,7 +591,10 @@ export async function reconcileStuckFinalizeJournal(
   return {
     committed: committedRes.rowCount ?? 0,
     aborted: abortedRes.rowCount ?? 0,
-    durableWaived: terminalNoBillingRows.length + (durableWaivedRes.rowCount ?? 0),
+    durableWaived:
+      terminalNoBillingRows.length +
+      unmintedDelegateOrphanRows.length +
+      (durableWaivedRes.rowCount ?? 0),
   }
 }
 
