@@ -28,11 +28,16 @@ async function managedFile(path: string, maxBytes?: number) {
     (maxBytes === undefined || info.size <= maxBytes) && await realpath(path) === path
 }
 
-async function text(path: string): Promise<string> {
+async function text(path: string, predecessor?: string): Promise<string> {
   try {
     if (!await managedFile(path, 65536)) return ''
     return await readFile(path, 'utf8')
-  } catch { return '' }
+  } catch (error) {
+    // The former standalone guide is valid only when the chapter is absent.
+    // Unsafe files, wrong permissions and other read errors stay closed.
+    if (predecessor && (error as NodeJS.ErrnoException).code === 'ENOENT') return text(predecessor)
+    return ''
+  }
 }
 
 async function cli(name: 'oc-browser' | 'oc-site'): Promise<string> {
@@ -90,8 +95,7 @@ const projectCommands = () => [
   '构建失败时会返回脱敏后的编译报错摘要，应直接据错定位并做最小修复后重试；每次改码重编成功后在回复首行输出最新【设备预览：Android#<摘要>】或【设备预览：鸿蒙#<摘要>】。',
 ].join('\n')
 
-async function app(local: boolean, projectPreview: boolean) {
-  const dir = await suiteRoot()
+async function app(local: boolean, projectPreview: boolean, dir: string | undefined) {
   const kit = dir && join(dir, 'scripts/appkit')
   const [guide, main, checks, native] = await Promise.all([
     dir ? text(join(dir, 'references/app-development.md')) : '',
@@ -117,14 +121,16 @@ export async function loadBuildModeSkills(mode: BuildMode, local: boolean, proje
   let timer: ReturnType<typeof setTimeout> | undefined
   const missing = [skill(`${fallback}、testing`, ''), projectPreview && '受信快照未就绪，不得从项目加载预览入口。'].filter(Boolean).join('\n')
   try {
+    // Pin both excerpts to the same trusted coding-suite for this turn.
+    const suite = suiteRoot()
     return await Promise.race([
       Promise.all([
-        mode === 'app' ? app(local, local && projectPreview) : website(local),
-        text(join(baseline, 'testing/SKILL.md')),
+        mode === 'app' ? suite.then(dir => app(local, local && projectPreview, dir)) : website(local),
+        suite.then(dir => dir ? text(join(dir, 'references/testing/SKILL.md'), join(baseline, 'testing/SKILL.md')) : ''),
         local ? cli('oc-browser') : '',
       ]).then(([pack, tests, browser]) => [
         pack,
-        skill('testing', skillLines(tests, /^(?:[123]\. \*\*(?:红|绿|重构)|- 每次改完跑|-[ ]+既要让目标)/, 320)),
+        skill('testing', skillLines(tests, /^(?:(?:[123]\.|-) \*\*(?:红|绿|重构)|- 每次改完跑|-[ ]+既要让目标)/, 320)),
         browser ? '浏览器工具 ' + browser + '，用 snapshot 核对实际页面，不操作其他标签页。' : '',
       ].filter(Boolean).join('\n')),
       new Promise<string>(resolve => { timer = setTimeout(() => resolve(missing), 250) }),

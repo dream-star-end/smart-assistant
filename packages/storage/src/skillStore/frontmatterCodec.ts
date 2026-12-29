@@ -36,6 +36,40 @@ export function normalizeSkillPriority(v: unknown): number | undefined {
   return Math.max(SKILL_PRIORITY_MIN, Math.min(SKILL_PRIORITY_MAX, Math.trunc(n)))
 }
 
+const referencePrefix = 'reference-for:'
+
+/** Only organize the caller's already authorized, overlay-resolved rows.
+ * A reference is still directly readable, searchable and independently managed.
+ * No inheritance: a tag never grants access to the parent or its attachments.
+ */
+export function groupSkillDirectory(visible: readonly SkillMetadata[], draftName?: string) {
+  const byName = new Map<string, SkillMetadata | null>()
+  const markers = new Map<string, string[]>()
+  for (const row of visible) {
+    byName.set(row.name, byName.has(row.name) ? null : row)
+    const links = row.tags?.filter(tag => typeof tag === 'string' && tag.startsWith(referencePrefix))
+    if (links?.length) markers.set(row.name, links)
+  }
+  const parentByName = new Map<string, string>()
+  for (const [name, links] of markers) {
+    const child = byName.get(name)
+    if (!child || name === draftName || links.length !== 1) continue
+    const target = links[0]!.slice(referencePrefix.length)
+    const parent = byName.get(target)
+    // Missing parent, malformed names, ambiguous links, cycles and chains
+    // leave the affected guide discoverable. Never bind to an untrusted overlay.
+    if (!parent || markers.has(target) || !validateSkillName(target).ok) continue
+    if (!isDirectoryLayer(child) || !isDirectoryLayer(parent)) continue
+    if (child.source === 'platform' && parent.layer !== 'platform') continue
+    parentByName.set(name, target)
+  }
+  return { roots: visible.filter(s => !parentByName.has(s.name)), parentByName }
+}
+
+function isDirectoryLayer(row: SkillMetadata): boolean {
+  return row.layer === 'platform' || row.layer === 'shared' || row.layer === 'legacy'
+}
+
 function normalizeSearchText(s: string): string {
   return s.trim().toLocaleLowerCase()
 }

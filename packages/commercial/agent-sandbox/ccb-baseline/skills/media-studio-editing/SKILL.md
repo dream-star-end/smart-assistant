@@ -2,6 +2,7 @@
 name: media-studio-editing
 description: Post-production fine editing, audio-visual pacing, structured workflowTimeline trimming and J/L-cuts, Apache 2.0 HyperFrames programmatic motion graphics (`oc-studio motion`), and multi-frame visual QA via `oc-studio`. Use when refining Media Studio rough cuts, trimming dead frames, mixing voiceover/BGM/native video audio, inserting animated title/callout/caption/data cards, or operating as `studio-editor`.
 priority: 5
+tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混剪, 时间线, 动态包装]
 ---
 
 # Media Studio 后期精剪与动态包装技能 (`media-studio-editing`)
