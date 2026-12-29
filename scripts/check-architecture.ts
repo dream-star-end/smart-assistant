@@ -422,7 +422,7 @@ export function factsOf(fileName: string, text: string): FileFacts {
     ts.ScriptTarget.Latest,
     true,
     fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  )
+  ) as ts.SourceFile & { readonly parseDiagnostics?: readonly ts.Diagnostic[] }
   const f: FileFacts = {
     imports: [],
     dynamicNonLiteral: 0,

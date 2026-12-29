@@ -7,7 +7,7 @@ import {
   type PersonalMemoryManagedGatewayConfig,
 } from './embeddingSettings.js'
 import { canEmbedMemoryText } from './memoryGemini.js'
-import { requestMemoryDecision } from './retrievalHttp.js'
+import { requestManagedMemoryDecision, requestMemoryDecision } from './retrievalHttp.js'
 
 export type MemoryDecisionQuestion =
   | { type: 'noul'; instructions: string }
@@ -165,19 +165,13 @@ async function decide(
     const active = signal ? AbortSignal.any([signal, timeout]) : timeout
     const request = async () => {
       let data: unknown
-      if (managed) {
-        const response = await fetch(`${managed.baseUrl}${MEMORY_DECIDE_LOCAL_PATH}`, {
-          method: 'POST',
-          signal: active,
-          redirect: 'error',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${gatewayToken}` },
-          body: JSON.stringify({ input, questions: checked }),
-        })
-        if (!response.ok || active.aborted) {
-          void response.body?.cancel().catch(() => undefined)
-          return null
-        }
-        data = await response.json()
+      if (managed && gatewayToken) {
+        data = await requestManagedMemoryDecision(
+          `${managed.baseUrl}${MEMORY_DECIDE_LOCAL_PATH}`,
+          gatewayToken,
+          { input, questions: checked },
+          active,
+        )
       } else {
         data = await requestMemoryDecision(
           GEMINI_EMBEDDING_BASE_URL,

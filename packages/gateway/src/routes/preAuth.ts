@@ -22,6 +22,7 @@ import {
   PROJECT_SEARCH_LOCAL_PATH,
   QMD_EMBED_LOCAL_PATH,
 } from '@openclaude/protocol'
+import type { bindManagedMemory } from '../turnHost.js'
 import type { bindGatewayTools } from '../gatewayToolHost.js'
 import type { DelegateCancelHost } from '../delegateCancel.js'
 import type { DelegateInflightSurfaceStore } from '../delegateInflightSurface.js'
@@ -42,8 +43,8 @@ export interface PreAuthRoutesIo {
   searchProject: (input: import('../projectSearchLocal.js').ProjectSearchLocalRequest) =>
     Promise<import('../projectSearchLocal.js').ProjectSearchLocalResult>
   embedQuery: ReturnType<typeof bindGatewayTools>['embedQuery']
-  memoryEmbedLocal?: ReturnType<typeof bindGatewayTools>['memoryEmbedLocal']
-  memoryDecideLocal?: ReturnType<typeof bindGatewayTools>['memoryDecideLocal']
+  memoryEmbedLocal?: ReturnType<typeof bindManagedMemory>['memoryEmbedLocal']
+  memoryDecideLocal?: ReturnType<typeof bindManagedMemory>['memoryDecideLocal']
   handleSystemHelp?(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleRemoteSwarmLocal?(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
   handleToolBrokerLocal?(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>

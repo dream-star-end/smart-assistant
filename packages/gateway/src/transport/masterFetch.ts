@@ -8,6 +8,20 @@ type MasterEndpoint = { masterBaseUrl: string; containerToken: string }
 
 export type ImageEditRelayFetch = (url: string, init: RequestInit) => Promise<Response>
 
+/** One scoped lookup. Ownership checks, batching and the deadline belong to the queue. */
+export function postDreamScope(url: string, bearer: string, sessionIds: readonly string[], signal: AbortSignal) {
+  return fetch(url, {
+    method: 'POST',
+    redirect: 'error',
+    signal,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      authorization: `Bearer ${bearer}`,
+    },
+    body: JSON.stringify({ action: 'dream_scope', sessionIds }),
+  })
+}
+
 /** One delivery attempt. The caller owns job idempotency, cancellation and retries. */
 export function postAnnotatedImageEdit(
   ep: MasterEndpoint & { body: string },

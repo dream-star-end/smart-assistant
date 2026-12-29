@@ -22,3 +22,24 @@ export async function sendEmbeddingRequest(
   }
   return resp
 }
+
+/** Managed loopback errors are status-only: never buffer or expose a gateway error body. */
+export async function requestManagedEmbedding(
+  url: string,
+  token: string,
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await fetch(url, {
+    method: 'POST',
+    redirect: 'error',
+    signal,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined)
+    throw new Error(`managed memory embed failed with HTTP ${response.status}`)
+  }
+  return response.json()
+}

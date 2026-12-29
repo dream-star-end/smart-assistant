@@ -10,6 +10,7 @@ import {
 import type { AutoDreamTrigger } from './autoDream.js'
 import { AUTO_DREAM_LIMIT_IDS as LIM, autoDreamLimits, renderAutoDreamExcerpt } from './autoDreamLimits.js'
 import { containerBindingSettings, masterChannelEndpoint } from './settings/containerRuntime.js'
+import { postDreamScope } from './transport/masterFetch.js'
 
 export type QueuePage = Awaited<ReturnType<typeof loadAutoDreamQueue>>
 type Source = QueuePage['sources'][number]
@@ -84,16 +85,12 @@ export async function fetchMasterAutoDreamScopes(
   const batch = [...new Set(peerIds.filter(isCanonicalSessionId))].slice(0, MASTER_DREAM_SCOPE_BATCH_MAX)
   if (batch.length === 0) return new Map()
   try {
-    const res = await fetch(`${master.baseUrl}${ASSISTANT_SESSIONS_INTERNAL_PATH}`, {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(MASTER_DREAM_SCOPE_TIMEOUT_MS),
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        authorization: `Bearer ${master.bearer}`,
-      },
-      body: JSON.stringify({ action: 'dream_scope', sessionIds: batch }),
-    })
+    const res = await postDreamScope(
+      `${master.baseUrl}${ASSISTANT_SESSIONS_INTERNAL_PATH}`,
+      master.bearer,
+      batch,
+      AbortSignal.timeout(MASTER_DREAM_SCOPE_TIMEOUT_MS),
+    )
     if (!res.ok) return new Map()
     return parseMasterDreamScopes(await res.json()) ?? new Map()
   } catch {

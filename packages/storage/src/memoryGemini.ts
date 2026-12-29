@@ -8,6 +8,7 @@ import {
   GeminiEmbeddingProvider,
   embeddingBackendId,
 } from './embedding.js'
+import { requestManagedEmbedding } from './embeddingHttp.js'
 import { scanMemoryContent } from './memoryShared.js'
 import {
   GEMINI_EMBEDDING_BASE_URL,
@@ -116,21 +117,12 @@ class GatewayManagedGeminiEmbeddingProvider implements MemoryGeminiProvider {
     if (!token) throw new Error('managed memory gateway token unavailable')
     const timeout = AbortSignal.timeout(this.cfg.timeoutMs)
     const active = signal ? AbortSignal.any([signal, timeout]) : timeout
-    const response = await fetch(`${this.cfg.baseUrl}${MEMORY_EMBED_LOCAL_PATH}`, {
-      method: 'POST',
-      redirect: 'error',
-      signal: active,
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    })
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined)
-      throw new Error(`managed memory embed failed with HTTP ${response.status}`)
-    }
-    const json = (await response.json()) as { vectors?: unknown }
+    const json = (await requestManagedEmbedding(
+      `${this.cfg.baseUrl}${MEMORY_EMBED_LOCAL_PATH}`,
+      token,
+      payload,
+      active,
+    )) as { vectors?: unknown }
     if (!Array.isArray(json?.vectors) || json.vectors.length !== expectedCount) {
       throw new Error('managed memory embed returned invalid vector count')
     }
