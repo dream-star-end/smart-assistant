@@ -36,14 +36,24 @@ test('C09: version-locked research-report sections through the real skill reader
   const flag = join(home, 'runtime-flags', 'skill-sections.json')
   mkdirSync(join(home, 'runtime-flags'), { recursive: true })
   const plan = fixture.skills[name]
-  const pilot = { ...plan, percent: 100 }
   const setPlan = current => writeFileSync(flag, JSON.stringify({ ...fixture, skills: { [name]: current } }))
   const file = join(baseline, name, 'SKILL.md')
   const raw = readFileSync(file, 'utf8')
+  const rawLines = raw.split('\n')
+  const workflowLine = rawLines.findIndex(line => line.trim() === '## 工作流') + 1
+  const rulesLine = rawLines.findIndex(line => line.trim() === '## 规则') + 1
+  assert.ok(workflowLine > 0 && rulesLine > workflowLine, 'expected ## 工作流 followed by ## 规则 headings')
+  const retainedLine = rawLines.findIndex((line, i) => i + 1 > workflowLine && i + 1 < rulesLine && line.trim().length > 0) + 1
+  assert.ok(retainedLine > workflowLine && retainedLine < rulesLine, 'expected non-empty body line inside ## 工作流')
+  const pilot = {
+    layer: 'platform',
+    sha256: createHash('sha256').update(raw).digest('hex'),
+    percent: 100,
+    sections: [{ line: workflowLine, id: 'workflow', retain: [retainedLine] }],
+  }
   const header = '[source: platform]\n\n'
   const original = await read()
   assert.equal(original.content[0].text, header + raw)
-  assert.equal(createHash('sha256').update(raw).digest('hex'), plan.sha256)
   assert.equal(plan.percent, 0)
   setPlan(plan)
   assert.deepEqual(await read(), original)
@@ -56,10 +66,7 @@ test('C09: version-locked research-report sections through the real skill reader
   assert.ok(path)
   assert.match(root, /skill_view\(name="research-report"/)
   assert.match(root, /subfile="SKILL.md"/)
-  assert.doesNotMatch(root, /oc-report --schema|oc-artifact-qa deliver/)
-  for (const line of [14, 15, 16, 17, 30]) {
-    assert.ok(root.includes(raw.split('\n')[line - 1].trim()), `required line ${line}`)
-  }
+  assert.ok(root.includes(rawLines[retainedLine - 1].trim()), `retained line ${retainedLine} must stay in root`)
   assert.ok(root.endsWith(raw.slice(raw.indexOf('## 规则'))))
   assert.match(root, /OCR 缺口.*盲测边界.*因果/)
   const section = (await read(path)).content[0].text

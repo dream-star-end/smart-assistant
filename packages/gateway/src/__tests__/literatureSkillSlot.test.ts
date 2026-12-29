@@ -236,7 +236,7 @@ describe('buildPromptContext literature slot ordering', () => {
 })
 
 describe('buildSkillsSlot baseline overlay', () => {
-  it('keeps only valid reference chapters out of both the menu and deferred recall', async (t) => {
+  it('keeps valid reference chapters out of the inline menu while retaining all authorized topics in deferred recall', async (t) => {
     const agentId = 'reference-slot-agent'
     const baseline = mkdtempSync(join(TEST_HOME, 'catalog-'))
     const privateRoot = join(TEST_HOME, 'agents', agentId, 'skills')
@@ -262,11 +262,11 @@ describe('buildSkillsSlot baseline overlay', () => {
       const ctx = { agentId, availableMcpTools: ['skill_search', 'skill_view'] }
       const menu = await buildSkillsSlot(ctx)
       const deferred = new Set<string>()
-      await buildSkillsSlot({
+      const deferredSlot = await buildSkillsSlot({
         ...ctx,
         deferSkills: (skills, topics) => {
           skills.forEach(s => deferred.add(s.name))
-          assert.deepEqual(topics?.map(s => s.name).sort(), ['blog-writer', 'full-guide'])
+          assert.deepEqual(topics?.map(s => s.name).sort(), ['blog-writer', 'full-guide', 'part-one'])
           assert.match(topics?.find(s => s.name === 'blog-writer')?.deliveryHint ?? '', /正文用 body/)
           assert.equal(topics?.find(s => s.name === 'full-guide')?.deliveryHint, undefined)
         },
@@ -275,10 +275,17 @@ describe('buildSkillsSlot baseline overlay', () => {
         assert.ok(menu?.content.includes(`**${slug}**`), slug)
         assert.ok(deferred.has(slug), slug)
       }
+      // Folded chapters stay out of the inline # Skills menu, but remain recallable in AstraTurnRecall
+      // via deferred topics without needing a secondary recall-topic / deliveryHint whitelist.
       assert.doesNotMatch(menu!.content, /\*\*part-one\*\*/)
       assert.equal(deferred.has('part-one'), false)
       assert.equal(deferred.has('blog-writer'), false)
       assert.doesNotMatch(menu!.content, /blog-writer|full-guide|正文用 body/)
+      // Static deferred SKILLS prefix stays unchanged.
+      assert.equal(
+        deferredSlot?.content,
+        '# Skills\n按任务用 skill_search(query) 查找、skill_view(name) 加载；已知技能直接加载。',
+      )
       const overlay = await buildSkillsSlot({
         ...ctx,
         frozenProjectContext: {
@@ -290,7 +297,7 @@ describe('buildSkillsSlot baseline overlay', () => {
         },
         deferSkills: (skills, topics) => {
           assert.deepEqual(skills.find(s => s.name === 'blog-writer'), { name: 'blog-writer', description: 'project' })
-          assert.deepEqual(topics?.map(s => s.name), ['full-guide'])
+          assert.deepEqual(topics?.map(s => s.name).sort(), ['full-guide', 'part-one'])
         },
       })
       assert.doesNotMatch(overlay!.content, /正文用 body|full-guide|blog-writer/)
@@ -357,11 +364,12 @@ describe('buildSkillsSlot baseline overlay', () => {
     await withEnv({ OPENCLAUDE_BASELINE_SKILLS_DIR: baselineRoot }, async () => {
       const slot = await buildSkillsSlot({ agentId: 'prio-slot-test-agent' })
       assert.ok(slot)
-      // OCV5-840 平台核心桶配额 <=6:纯字母序截断会把 zz-core 挤出前 6;priority 排序必须让它上榜且排第一,余 10 个折叠。
+      // 平台核心桶配额放宽至 12（仍受 3600B 硬上限兜底）：priority 排序让 zz-core 排第一，共 12 个上榜，余 4 个折叠。
       assert.match(slot!.content, /\*\*zz-core\*\*/)
-      const firstEntry = slot!.content.split('\n').find((l) => l.startsWith('- **'))
-      assert.match(firstEntry ?? '', /zz-core/)
-      assert.match(slot!.content, /还有 10 个/)
+      const entries = slot!.content.split('\n').filter((l) => l.startsWith('- **'))
+      assert.equal(entries.length, 12)
+      assert.match(entries[0] ?? '', /zz-core/)
+      assert.match(slot!.content, /还有 4 个/)
     })
   })
 

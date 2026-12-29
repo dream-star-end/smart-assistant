@@ -36,22 +36,23 @@ test('cancelled preparation and cancellation between routes cannot deliver ranki
   await assert.rejects(prepareSkillShadowRankers(docs, c.signal), { name: 'AbortError' })
 })
 
-test('preparation wall time stays visible; a slow rank is still a timeout', async () => {
+test('preparation wall time stays visible; slow ranks finish under totalMs without a 50ms cliff or post-rank rescan', async () => {
   let clock = 0
-  let cost = 4
+  let cost = 75
+  let loads = 0
   const work = makeSkillShadowWork({
     now: () => clock,
-    loadSkills: async () => { clock += 205; return docs },
+    loadSkills: async () => { loads++; clock += 205; return docs },
     rank: (items, query) => { clock += cost; return runSkillShadowRankers(items, query) },
-    rankMs: 50,
+    totalMs: 500,
   })
   const result = await work.observe('main', 'Excel', clock)
   assert.equal(result.status, 'ok')
+  assert.equal(loads, 1, 'must not re-read disk after ranking')
   assert.equal(result.loadMs, 205)
-  assert.equal(result.rankMs, 4)
-  assert.equal(result.verifyMs, 205)
-  assert.equal(result.elapsedMs, 414)
-  cost = 51
+  assert.equal(result.rankMs, 75)
+  assert.equal(result.elapsedMs, 280)
+  cost = 350
   const timeout = await work.observe('main', 'Excel', clock)
   assert.equal(timeout.status, 'timeout')
   assert.equal(timeout.stage, 'rank')
@@ -59,11 +60,11 @@ test('preparation wall time stays visible; a slow rank is still a timeout', asyn
   assert.equal(timeout.rankings, undefined)
 })
 
-test('same agent shares in-flight preparation only; every query gets independent verification', async () => {
+test('same agent shares in-flight preparation only and loads once per sample; oversized queries truncate cleanly', async () => {
   let loads = 0
   let rows = docs
   const work = makeSkillShadowWork({
-    now: Date.now, rankMs: 5000,
+    now: Date.now, totalMs: 5000,
     loadSkills: async () => { loads++; return rows },
   })
   const a = work.observe('main', 'office-sheet', Date.now())
@@ -72,33 +73,22 @@ test('same agent shares in-flight preparation only; every query gets independent
   assert.equal(c.stage, 'capacity')
   assert.equal(c.status, 'error')
   const results = await Promise.all([a, b])
-  assert.equal(loads, 3)
+  assert.equal(loads, 1)
   assert.deepEqual(results.map(r => r.rankings?.existing_keyword_fallback[0]?.name), ['office-sheet', 'summary-v2'])
   rows = [skill('fresh')]
-  const next = await work.observe('main', 'fresh', Date.now())
+  const next = await work.observe('main', 'fresh ' + 'x'.repeat(3000), Date.now())
+  assert.equal(next.status, 'ok')
   assert.equal(next.rankings?.existing_keyword_fallback[0]?.name, 'fresh')
-  assert.equal(loads, 5)
+  assert.equal(loads, 2)
 })
 
-test('edits, scope changes and removals while ranking invalidate old selections; no cross-agent reuse', async () => {
+test('no cross-agent reuse across concurrent shadow observations', async () => {
   const work = makeSkillShadowWork({
-    now: Date.now, rankMs: 5000,
+    now: Date.now, totalMs: 5000,
     loadSkills: async agent => [skill(agent)],
   })
   const results = await Promise.all(['first', 'second'].map(agent => work.observe(agent, agent, Date.now())))
   assert.deepEqual(results.map(r => r.rankings?.existing_keyword_fallback[0]?.name), ['first', 'second'])
-  for (const next of [[], [{ ...skill('same'), description: 'edited' }], [{ ...skill('same'), agentIds: ['other'] }]]) {
-    let catalog: SkillMetadata[] = [skill('same')]
-    const race = makeSkillShadowWork({
-      now: Date.now, rankMs: 5000,
-      loadSkills: async () => catalog,
-      rank: (items, q) => { catalog = next; return runSkillShadowRankers(items, q) },
-    })
-    const result = await race.observe('main', 'same', Date.now())
-    assert.equal(result.status, 'error')
-    assert.equal(result.stage, 'changed')
-    assert.equal(result.rankings, undefined)
-  }
 })
 
 test('stopping mid-read prevents any late work', async () => {
@@ -106,7 +96,7 @@ test('stopping mid-read prevents any late work', async () => {
   const pending = new Promise<SkillMetadata[]>(resolve => { finish = resolve })
   let ranks = 0
   const work = makeSkillShadowWork({
-    now: Date.now, rankMs: 50, loadSkills: () => pending,
+    now: Date.now, totalMs: 500, loadSkills: () => pending,
     rank: (items, q) => { ranks++; return runSkillShadowRankers(items, q) },
   })
   const result = work.observe('main', 'private message', Date.now())

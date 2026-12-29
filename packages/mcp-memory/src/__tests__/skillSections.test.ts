@@ -186,8 +186,11 @@ test('reference chapters stay searchable and readable only within their own scop
   assert.deepEqual((await both.store.list()).map(s => s.name), ['handbook', 'receipts'])
   const menu = await both.list()
   assert.match(menu, /^### handbook\b/m)
+  assert.match(menu, /^on_demand: receipts$/m)
   assert.doesNotMatch(menu, /^### receipts\b/m)
   assert.match(await both.search('handbook'), /On demand .*receipts/)
+  assert.match(await both.search('Handbook'), /On demand .*receipts/)
+  assert.match(await both.search('HANDBOOK'), /On demand .*receipts/)
   assert.doesNotMatch(await tools('reader').search('handbook'), /receipts/)
   for (const query of ['receipts', '重复送达', 'old-receipts']) {
     const result = await both.search(query)

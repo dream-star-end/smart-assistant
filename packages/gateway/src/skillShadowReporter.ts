@@ -185,13 +185,12 @@ export function makeSkillShadowReporter(deps: {
   now?: () => number
 }): SkillShadowReporter {
   const bus = deps.eventBus ?? eventBus
-  const budgetMs = Math.max(1, deps.budgetMs ?? SKILL_SHADOW_BUDGET_MS)
+  const budgetMs = deps.budgetMs !== undefined ? Math.max(1, deps.budgetMs) : undefined
   const now = deps.now ?? (() => Date.now())
   const loadSkills =
     deps.loadSkills ?? (async (agentId: string) => await buildAgentSkillStore(agentId).list())
   const work = makeSkillShadowWork({
-    loadSkills, rank: deps.rank, rankMs: budgetMs,
-    totalMs: deps.budgetMs === undefined ? undefined : budgetMs, now,
+    loadSkills, rank: deps.rank, totalMs: budgetMs, now,
   })
   const sendEvent =
     deps.sendEvent ?? (async (event) => await sendSkillShadowEvent(event, deps.config))

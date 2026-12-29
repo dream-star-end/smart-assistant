@@ -66,7 +66,7 @@ export function skillDeliveryHint(
 }
 
 export function formatSkillDeliveryHint(hint: SkillDeliveryHint): string {
-  if (hint.mode === 'check') return `验收：${hint.text}（专项细节用 skill_view）`
-  const route = hint.mode === 'quick' ? '复杂或执行前' : hint.mode === 'guard' ? '涉及变更前' : '先'
-  return `${hint.mode === 'quick' ? '快查：' : ''}${hint.text}（${route}用 skill_view）`
+  if (hint.mode === 'check') return `验收：${hint.text}（专项细节见 skill_view）`
+  const suffix = hint.mode === 'guide' ? '详见 skill_view' : '完整参数与排障见 skill_view'
+  return `${hint.mode === 'quick' ? '快查：' : ''}${hint.text}（${suffix}）`
 }

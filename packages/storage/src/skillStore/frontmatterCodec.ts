@@ -79,14 +79,18 @@ function compactSearchText(s: string): string {
 }
 
 function searchTokens(query: string): string[] {
-  return [
-    ...new Set(
-      normalizeSearchText(query)
-        .split(/[^\p{L}\p{N}-]+/u)
-        .map((t) => t.trim())
-        .filter(Boolean),
-    ),
-  ]
+  const tokens = new Set(
+    normalizeSearchText(query)
+      .split(/[^\p{L}\p{N}-]+/u)
+      .map((t) => t.trim())
+      .filter(Boolean),
+  )
+  for (const token of [...tokens]) {
+    for (const run of token.match(/\p{Script=Han}{2,}/gu) ?? []) {
+      for (let i = 0; i < run.length - 1; i++) tokens.add(run.slice(i, i + 2))
+    }
+  }
+  return [...tokens]
 }
 
 function boundedSearchLimit(limit: number | undefined): number {

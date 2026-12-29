@@ -19,6 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { PLUGIN_UI_COMPONENTS, type PluginUiComponentSet, parsePluginManifest, pluginUiOwner, pluginUiTypes } from "@openclaude/protocol";
+import { groupSkillDirectory, parseFrontmatter, type SkillMetadata } from "@openclaude/storage";
 import { SELFHOST_PLUGIN_SLUGS } from "../plugins/catalogPolicy.js";
 import { INPUT_PREDICTION_PROMPT, INTELLIGENT_UI_PROMPT } from "../intelligentUi/index.js";
 
@@ -71,19 +72,42 @@ describe("1. 默认上下文里没有插件组件", () => {
     }
   });
 
-  test("基线 AGENTS.md / CLAUDE.md 与所有技能的 frontmatter（技能列表里的描述）都不提插件组件类型", () => {
+  test("基线 AGENTS.md / CLAUDE.md 与默认常驻一级技能（roots）的 frontmatter 都不提插件组件类型", () => {
     const always = ["AGENTS.md", "AGENTS.admin.md", "CLAUDE.md", "CLAUDE.admin.md"]
       .map((f) => join(BASELINE, f))
       .filter((f) => existsSync(f))
       .map((f) => [f, readFileSync(f, "utf8")] as const);
+    const catalog: SkillMetadata[] = [];
+    const rawFrontmatter = new Map<string, string>();
     for (const name of readdirSync(SKILLS)) {
       const skill = join(SKILLS, name, "SKILL.md");
-      if (existsSync(skill)) always.push([`${skill} (frontmatter)`, frontmatter(readFileSync(skill, "utf8"))]);
+      if (!existsSync(skill)) continue;
+      const raw = readFileSync(skill, "utf8");
+      const { meta } = parseFrontmatter(raw);
+      catalog.push({
+        name: typeof meta.name === "string" && meta.name.trim() ? meta.name.trim() : name,
+        description: typeof meta.description === "string" ? meta.description : "",
+        tags: Array.isArray(meta.tags) ? meta.tags : undefined,
+        path: join(SKILLS, name),
+        source: "platform",
+        layer: "platform",
+        writable: false,
+        agentIds: ["main"],
+      });
+      rawFrontmatter.set(name, frontmatter(raw));
+    }
+    const { roots, parentByName } = groupSkillDirectory(catalog);
+    for (const root of roots) {
+      const fm = rawFrontmatter.get(root.name);
+      if (fm !== undefined) always.push([`${join(SKILLS, root.name, "SKILL.md")} (frontmatter)`, fm]);
     }
     assert.ok(always.length > 10);
     for (const [file, text] of always) {
       for (const t of pluginUiTypes()) assert.ok(!mentions(text, t), `${file} mentions plugin type ${t}`);
     }
+    // Folded blog-writer stays out of default roots while keeping blog_draft discoverable in frontmatter.
+    assert.ok(parentByName.has("blog-writer"), "blog-writer should be folded out of default roots");
+    assert.match(rawFrontmatter.get("blog-writer") ?? "", /\bblog_draft\b/);
   });
 });
 
@@ -136,13 +160,14 @@ describe("3. 模型写的插件组件：定义按需读取", () => {
       assert.match(doc, /没有该协议时不要写这些块/);
     });
 
-    test(`${set.plugin}：技能只指向在售应用的定义，且不内联任何插件组件定义`, () => {
+    test(`${set.plugin}：技能只指向在售应用的定义，且正文不内联任何插件组件定义`, () => {
       const skill = readFileSync(join(SKILLS, set.skill, "SKILL.md"), "utf8");
+      const { body } = parseFrontmatter(skill);
       // The renderer/registry retains old-message types. The five-app skill must not rediscover retired apps.
       const retiredApp = set.skill === "app-connectors" && !activeAppPlugins.has(set.plugin);
-      assert.equal(skill.includes(`\`${set.doc}\``), !retiredApp,
+      assert.equal(body.includes(`\`${set.doc}\``), !retiredApp,
         `${set.skill}/SKILL.md ${retiredApp ? "must not advertise retired" : "must point at"} ${set.doc}`);
-      for (const t of pluginUiTypes()) assert.ok(!mentions(skill, t), `${set.skill}/SKILL.md inlines plugin type ${t}`);
+      for (const t of pluginUiTypes()) assert.ok(!mentions(body, t), `${set.skill}/SKILL.md body inlines plugin type ${t}`);
     });
   }
 });

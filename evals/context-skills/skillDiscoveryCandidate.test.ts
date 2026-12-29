@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { compileSkillDiscovery } from '../skillDiscoveryCandidate.js'
+import { compileSkillDiscovery } from './skillDiscoveryCandidate.js'
 
 const library = [
   { name: 'sand-falcon', description: '导出海港客运时刻表', tags: ['班次', '航线'] },

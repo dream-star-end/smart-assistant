@@ -382,11 +382,10 @@ function promptDirectory(skillList: SkillMetadata[], ctx: PromptSlotContext) {
   }
   if (ctx.skillEvalExclude) skillList = skillList.filter((s) => s.name !== ctx.skillEvalExclude)
   // Project overlays and the evaluated arm have to agree with skill_list.
+  // Inline menus only show top-level roots; deferred turn recall indexes all
+  // authorized roots and folded reference topics without a secondary whitelist.
   const { roots, parentByName } = groupSkillDirectory(skillList, ctx.skillEvalDraft?.name)
-  // Keep ordinary chapters search-only. A moved workflow may still need
-  // its own cue or full-guide pointer. Never enumerate a parent's files.
-  const topics = skillList.filter(row => parentByName.has(row.name) &&
-    (row.tags?.includes('recall-topic') || skillDeliveryHint(row)))
+  const topics = skillList.filter((s) => parentByName.has(s.name))
   return { roots, topics }
 }
 
@@ -437,15 +436,16 @@ export async function buildSkillsSlotWithBudget(
         ? Promise.resolve(ctx.skillUsageMap)
         : readLocalSkillUsageMapBestEffort(),
   ])
-  let { roots: skillList, topics } = promptDirectory(initialSkillList, ctx)
+  const { roots, topics } = promptDirectory(initialSkillList, ctx)
   if (defer) {
-    // Keep the authorized project overlay without embedding hotness rankings.
-    defer(deferredSkillRows(skillList, ctx), deferredSkillRows(topics, ctx))
+    // Keep the authorized project overlay + all folded topics without altering frozen prefix.
+    defer(deferredSkillRows(roots, ctx), deferredSkillRows(topics, ctx))
     return {
       name: 'SKILLS',
       content: '# Skills\n按任务用 skill_search(query) 查找、skill_view(name) 加载；已知技能直接加载。',
     }
   }
+  let skillList = roots
   // Skill-eval arm 控制:exclude 滤掉;draft 用草稿描述替换(内容 view 由 mcp 侧接管)。
   if (ctx.skillEvalDraft) {
     try {

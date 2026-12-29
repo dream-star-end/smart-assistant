@@ -62,6 +62,15 @@ test('native turn hints survive task, price and catalog drift without changing p
     await seed('openui', 'cue-new-skill')
     const b = await launch('openui 试算 729', /Slider\(\$n/)
     assert.ok(a.length > 0 && a.equals(b))
+    // Folded reference-for topics without recall-topic tag or deliveryHint stay recallable on-turn.
+    await mkdir(join(dir, 'site-publishing'), { recursive: true })
+    await writeFile(join(dir, 'site-publishing', 'SKILL.md'),
+      '---\nname: site-publishing\ndescription: publish sites\n---\nbody')
+    await mkdir(join(dir, 'site-design-craft'), { recursive: true })
+    await writeFile(join(dir, 'site-design-craft', 'SKILL.md'),
+      '---\nname: site-design-craft\ndescription: 高审美落地页与摄影作品集网页设计\ntags: [reference-for:site-publishing]\n---\nbody')
+    const c = await launch('请用 site-design-craft 设计一个摄影作品集落地页', /site-design-craft/)
+    assert.ok(a.equals(c))
   } finally {
     for (const [k, v] of previous) {
       if (v === undefined) Reflect.deleteProperty(process.env, k)
