@@ -167,13 +167,13 @@ export const MEMORY_INDEX_INJECT_MAX_LINES = 150
 export const PROJECT_MEMORY_MAX_BYTES = 8 * 1024
 export const PROJECT_MEMORY_MAX_LINES = PROJECT_MEMORY_INDEX_MAX_LINES
 /** Tighter memory index budgets for swarm workers & project-bound sessions (expand on demand). */
-export const SWARM_MEMORY_INDEX_MAX_BYTES = 2 * 1024
+export const SWARM_MEMORY_INDEX_MAX_BYTES = 4 * 1024
 export const SWARM_PROJECT_MEMORY_MAX_BYTES = 2 * 1024
-export const PROJECT_SESSION_CORE_MEMORY_MAX_BYTES = 4 * 1024
+export const PROJECT_SESSION_CORE_MEMORY_MAX_BYTES = 8 * 1024
 export const PROJECT_WORLD_STATE_MAX_BYTES = 1_500
 export const SKILLS_DESCRIPTION_MAX_CHARS = 160
 export const SKILLS_SLOT_MAX_BYTES = 3_600
-export const PROMPT_TOTAL_MAX_BYTES = 44_000
+export const PROMPT_TOTAL_MAX_BYTES = 52_000
 export { USER_PROFILE_INJECT_MAX_CHARS } from './contracts/platformPrompt.js'
 export const PROJECT_INSTRUCTIONS_START = '<!-- oc-project-instructions:start -->'
 export const PROJECT_INSTRUCTIONS_END = '<!-- oc-project-instructions:end -->'
