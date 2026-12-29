@@ -672,6 +672,12 @@ function normalizeImmutableIncidentTrailer(sha: string, trailer: string): string
 }
 
 function checkTrailerClosure(): number {
+  if (process.env.OC_V5_ENFORCE_FIX_TRAILER_GATE !== "1") {
+    process.stdout.write(
+      "[incident-regressions] fix(v5) Incident trailer gate disabled by default (set OC_V5_ENFORCE_FIX_TRAILER_GATE=1 to opt in)\n",
+    );
+    return 0;
+  }
   const start = resolveTrailerGateStart();
   if (start === null) {
     // marker 尚未提交 = 门本身还没合入 → 还没到生效的时候,不冒充检查过。

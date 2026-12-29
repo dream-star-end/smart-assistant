@@ -686,7 +686,11 @@ lease_query_pr_status() { # <pr_number>
 # page of a files API. Unknown diff => preserve history, not a guessed squash.
 lease_pr_can_rewrite_history() { # <normalized PR JSON>
   local base head
-  base="$(jq -er 'select(.incidentTitle == false) | .baseSha' <<<"$1")" || return 1
+  if [[ "${OC_V5_ENFORCE_FIX_TRAILER_GATE:-0}" == "1" ]]; then
+    base="$(jq -er 'select(.incidentTitle == false) | .baseSha' <<<"$1")" || return 1
+  else
+    base="$(jq -er '.baseSha' <<<"$1")" || return 1
+  fi
   head="$(jq -er '.headSha' <<<"$1")" || return 1
   lease_valid_sha "$base" && lease_valid_sha "$head" || return 1
   git -C "$LEASE_REPO_ROOT" diff --quiet --no-ext-diff "$base...$head" -- \

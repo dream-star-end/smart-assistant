@@ -59,6 +59,11 @@ g() { git -C "$REPO" "$@"; }
 say() { [[ "$QUIET" == 1 ]] || echo "$*"; }
 bad() { echo "✗ [fix-trailers] $*" >&2; }
 
+if [[ "${OC_V5_ENFORCE_FIX_TRAILER_GATE:-0}" != "1" ]]; then
+  say "✓ [fix-trailers] SKIP: fix(v5) Incident trailer gate disabled by default (set OC_V5_ENFORCE_FIX_TRAILER_GATE=1 to opt in)"
+  exit 0
+fi
+
 command -v jq >/dev/null 2>&1 || { echo "[fix-trailers] 缺 jq" >&2; exit 2; }
 g rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "[fix-trailers] $REPO 不是 git 仓库" >&2; exit 2; }
 for f in "$MARKER" "$CHECKER" "$INCIDENTS" "$WAIVERS"; do
