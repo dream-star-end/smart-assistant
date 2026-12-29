@@ -26,6 +26,19 @@ export function probeProviderRecovery(
   })
 }
 
+export function probeApiKeyGet(
+  injected: typeof request | undefined, endpoint: string, dispatcher: Dispatcher | undefined,
+  headers: Record<string, string>, timeoutMs: number,
+) {
+  return (injected ?? request)(endpoint, {
+    method: 'GET',
+    dispatcher,
+    headers,
+    headersTimeout: timeoutMs,
+    bodyTimeout: timeoutMs,
+  })
+}
+
 // Master → private egress. A direct dispatcher is mandatory even when the
 // process has a global proxy. Stats failure and fallback belong to the caller.
 export function fetchEgressStats(endpoint: string, signal: AbortSignal, dispatcher: Dispatcher) {

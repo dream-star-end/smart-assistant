@@ -20,6 +20,7 @@
 import { publishApiKeySelection, type SelectedApiKey } from '../types/platformApiKeys.js'
 export type { SelectedApiKey } from '../types/platformApiKeys.js'
 import { createHash } from 'node:crypto'
+import { probeApiKeyAuth, type ApiKeyAuthProbe } from './apiKeyAuthProbe.js'
 import { resolveAffinity } from './policy/affinity.js'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey } from '../crypto/keys.js'
@@ -454,14 +455,22 @@ export async function listApiKeyMembers(): Promise<ApiKeyMemberRow[]> {
 
 // ── registry adapter ─────────────────────────────────────────────────────────
 
+export interface ApiKeyPoolAdapterDeps {
+  keyFn?: () => Buffer
+  /** Upstream auth verification for `cooldown_reason = 'auth'`; tests inject. */
+  probeAuth?: ApiKeyAuthProbe
+}
+
 /**
- * API keys have no refresh endpoint, so an auth/credential cooldown is probed
- * by decrypting (credential) or optimistically (auth): the member rejoins the
- * pool when the cooldown expires and the next real request decides. The backoff
- * level survives reactivation, so a key that keeps failing waits 5min·2^level
- * (max 6h) between tries — automatic, bounded, no human needed.
+ * Credential cooldowns verify KMS decryption; auth cooldowns (401/403) verify
+ * the decrypted key against upstream before reactivating so revoked keys stay
+ * cooled with exponential backoff instead of bouncing back into active traffic.
  */
-export function createApiKeyPoolAdapter(keyFn: () => Buffer = loadKmsKey): PoolAdapter {
+export function createApiKeyPoolAdapter(
+  keyFnOrDeps: (() => Buffer) | ApiKeyPoolAdapterDeps = loadKmsKey,
+): PoolAdapter {
+  const keyFn = typeof keyFnOrDeps === 'function' ? keyFnOrDeps : (keyFnOrDeps.keyFn ?? loadKmsKey)
+  const probeAuth = typeof keyFnOrDeps === 'function' ? probeApiKeyAuth : (keyFnOrDeps.probeAuth ?? probeApiKeyAuth)
   return {
     name: 'api-keys',
     memberKind: 'api_key',
@@ -479,14 +488,21 @@ export function createApiKeyPoolAdapter(keyFn: () => Buffer = loadKmsKey): PoolA
       const r = res.rows[0]
       if (!r) return { ok: false, detail: 'member_missing' }
       const key = keyFn()
+      let apiKey: string
       try {
-        decryptToBuffer(r.key_enc, r.key_nonce, key).fill(0)
-        return { ok: true }
+        const buf = decryptToBuffer(r.key_enc, r.key_nonce, key)
+        try {
+          if (m.reason === 'credential') return { ok: true }
+          apiKey = buf.toString('utf8')
+        } finally {
+          buf.fill(0)
+        }
       } catch {
         return { ok: false, detail: 'decrypt_failed' }
       } finally {
         key.fill(0)
       }
+      return probeAuth(m.service, apiKey)
     },
     async applyProbeResult(m: DueProbe, result: ProbeResult): Promise<void> {
       if (await applyTableProbeResult(API_KEY_MEMBERS, m, result)) invalidateApiKeyPoolCache()

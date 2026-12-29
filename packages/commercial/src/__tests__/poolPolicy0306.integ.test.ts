@@ -276,21 +276,36 @@ describe("API-key pools (pool_api_keys)", () => {
     assert.equal(await selectApiKey("ark", "s", keyFn), null, "the cooling key is not selected");
   });
 
-  test("API-key cooldowns recover through the shared adapter", async (t) => {
+  test("API-key cooldowns recover through the shared adapter only after upstream auth probe passes", async (t) => {
     if (skipIfNoDb(t)) return;
     const k = await upsertApiKey({ service: "gemini", apiKey: "gemini-key-abcdefgh", source: "admin", keyFn });
     await reportApiKeyOutcome(k.id, { kind: "auth_invalid", detail: "http_401" });
-    const adapter = createApiKeyPoolAdapter(keyFn);
+    let upstreamOk = false;
+    const adapter = createApiKeyPoolAdapter({
+      keyFn,
+      probeAuth: async () => (upstreamOk ? { ok: true } : { ok: false, detail: "auth_http_401" }),
+    });
     await query("UPDATE pool_api_keys SET cooldown_until = NOW() - INTERVAL '1 second'");
     assert.equal(await adapter.halfOpenDue(), 0, "auth cooldown waits for a probe");
-    const due = await adapter.listDueProbes(5);
-    assert.equal(due.length, 1);
-    const result = await adapter.probe(due[0]);
-    assert.equal(result.ok, true);
-    await adapter.applyProbeResult(due[0], result);
-    const [m] = await listApiKeyMembers();
+    const due1 = await adapter.listDueProbes(5);
+    assert.equal(due1.length, 1);
+    const bad = await adapter.probe(due1[0]);
+    assert.deepEqual(bad, { ok: false, detail: "auth_http_401" });
+    await adapter.applyProbeResult(due1[0], bad);
+    let [m] = await listApiKeyMembers();
+    assert.equal(m.status, "cooldown", "401 key must not reactivate on decrypt alone");
+    assert.equal(m.backoff_level, 2, "failed auth probe escalates backoff");
+
+    upstreamOk = true;
+    await query("UPDATE pool_api_keys SET cooldown_until = NOW() - INTERVAL '1 second'");
+    const due2 = await adapter.listDueProbes(5);
+    assert.equal(due2.length, 1);
+    const good = await adapter.probe(due2[0]);
+    assert.equal(good.ok, true);
+    await adapter.applyProbeResult(due2[0], good);
+    [m] = await listApiKeyMembers();
     assert.equal(m.status, "active");
-    assert.equal(m.backoff_level, 1, "the level survives reactivation so repeat failures back off longer");
+    assert.equal(m.backoff_level, 2, "the level survives reactivation so repeat failures back off longer");
   });
 
   test("admin disable is the only way a key leaves the pool for good", async (t) => {
