@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { ChatMessage } from "../../../lib/chat/model";
 import { discloseProcess } from "./processCoalesce";
 import { coalesceTeam } from "./teamCoalesce";
@@ -19,6 +19,34 @@ function project(rows: ChatMessage[], parents?: ReadonlyMap<string, string>) {
 const answer: ChatMessage = {
   id: "answer", role: "assistant", text: "已核对", ts: 12, _clientMessageId: "first", _turnTapeComplete: true,
 };
+
+test("流式更新中，同一工具回执每次分组只解析一次；迟到的交互工具仍置于正文后", () => {
+  const output = JSON.stringify({ result: "history-payload" });
+  const next: ChatMessage = { id: "next", role: "user", text: "继续", ts: 14 };
+  const rows = Array.from({ length: 80 }, (_, i) => ({
+    ...tool(`wrapped-${i}`),
+    toolName: "codex:mcpToolCall",
+    inputJson: { server: "tools", tool: "read" },
+    output,
+  }));
+  const parse = vi.spyOn(JSON, "parse");
+  try {
+    const items = project([...rows, answer, next]);
+    const reads = parse.mock.calls.filter(([text]) => text === output).length;
+    expect(items[0]).toMatchObject({ kind: "process", members: rows });
+    expect(reads).toBeLessThanOrEqual(rows.length);
+  } finally {
+    parse.mockRestore();
+  }
+
+  const last = rows.at(-1)!;
+  last.inputJson.tool = "request_user_input";
+  const updated = project([...rows, answer, next]);
+  expect(updated.slice(1)).toMatchObject([
+    { kind: "single", m: answer }, { kind: "single", m: last }, { kind: "single", m: next },
+  ]);
+  expect(updated[0]).toMatchObject({ kind: "process", members: rows.slice(0, -1) });
+});
 
 test("分页缺少新提问：完整的旧答复和工作记录不被归入新轮，归属检查线性增长", () => {
   let reads = 0;

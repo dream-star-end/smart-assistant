@@ -56,6 +56,7 @@ export type {
 } from "./sidebar/sidebarTypes";
 
 const NO_SEARCH_HITS: SessionSearchHit[] = [];
+const NO_UNREAD_DONE_IDS: ReadonlySet<string> = new Set();
 
 /** 多选批量条只在进入多选后出现，懒加载，不进首屏（UI-1 用它抵掉本片首屏增量）。 */
 const BatchBar = createRetryableLazy(() =>
@@ -88,6 +89,40 @@ function computeOrderedProjects(
     if (!orderOverride.includes(p.id)) out.push(p);
   }
   return out;
+}
+
+/** The visible rows use the live clock and selection. Only pass changes that
+ * affect membership or order through to the full list. */
+function useSidebarListInputs(
+  viewMode: SidebarViewMode,
+  searching: boolean,
+  runningCount: number,
+  activeId: string | undefined,
+  projectActions: SidebarProps["projectActions"],
+) {
+  const [now, setNow] = useState(() => Date.now());
+  const ticking = viewMode === "recent" || runningCount > 0;
+  useEffect(() => {
+    if (!ticking) return;
+    const tick = () => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    };
+    const t = window.setInterval(tick, SIDEBAR_DURATION_TICK_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [ticking]);
+
+  const projectView = !searching && viewMode === "projects";
+  return {
+    now,
+    projectView,
+    recentDay: !searching && viewMode === "recent" ? new Date(now).setHours(0, 0, 0, 0) : undefined,
+    projectActiveId: projectView ? activeId : undefined,
+    projectLimit: projectView && projectActions?.onOpenProject ? PROJECT_SESSION_LIMIT : undefined,
+  };
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -126,7 +161,6 @@ export const Sidebar = memo(function Sidebar({
 
   const [q, setQ] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
   const [dragOverProjectId, setDragOverProjectId] = useState<string | null>(null);
   const [archivedExpanded, setArchivedExpanded] = useState(() =>
     readArchivedExpanded(account.user?.id),
@@ -157,7 +191,10 @@ export const Sidebar = memo(function Sidebar({
     [incomingSessions, userId],
   );
   // 「全部 / 云端 / 本机」只对绑定过电脑或有本机对话的账号出现。
-  const showEnvFilter = knownDevices.length > 0 || ownedSessions.some((s) => s.executionDeviceId);
+  const showEnvFilter = useMemo(
+    () => knownDevices.length > 0 || ownedSessions.some((s) => s.executionDeviceId),
+    [knownDevices.length, ownedSessions],
+  );
   const [envFilter, setEnvFilter] = useState<SidebarEnvFilter>("all");
   const effectiveEnvFilter: SidebarEnvFilter = showEnvFilter ? envFilter : "all";
   const sessions = useMemo(
@@ -212,21 +249,9 @@ export const Sidebar = memo(function Sidebar({
     return ids;
   }, [sessions, isSending, liveTerminal, socketVersion]);
 
-  // Durations only show in the recent view and on running rows. Hidden tabs
-  // skip ticks and catch up once when they become visible again.
-  const ticking = effectiveViewMode === "recent" || runningIds.size > 0;
-  useEffect(() => {
-    if (!ticking) return;
-    const tick = () => {
-      if (document.visibilityState === "visible") setNow(Date.now());
-    };
-    const t = window.setInterval(tick, SIDEBAR_DURATION_TICK_MS);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      window.clearInterval(t);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, [ticking]);
+  const { now, projectView, recentDay, projectActiveId, projectLimit } = useSidebarListInputs(
+    effectiveViewMode, searching, runningIds.size, activeId, projectActions,
+  );
 
   const orderedProjects = useMemo(
     () => computeOrderedProjects(projects, orderOverride),
@@ -265,7 +290,7 @@ export const Sidebar = memo(function Sidebar({
 
   const projectSessions = useMemo(() => {
     const map = new Map<string, Session[]>();
-    if (searching) return map;
+    if (!projectView) return map;
     for (const s of filtered) {
       if (pinnedIds.has(s.id) || !s.projectId || !knownProjectIds.has(s.projectId)) continue;
       const list = map.get(s.projectId) || [];
@@ -276,7 +301,7 @@ export const Sidebar = memo(function Sidebar({
       list.sort((a, b) => compareSessionsRunningThenUpdated(a, b, runningIds));
     }
     return map;
-  }, [filtered, pinnedIds, searching, runningIds, knownProjectIds]);
+  }, [filtered, pinnedIds, projectView, runningIds, knownProjectIds]);
 
   const ungroupedGroups = useMemo(() => {
     if (searching) {
@@ -286,6 +311,8 @@ export const Sidebar = memo(function Sidebar({
       });
       return items.length ? ([["搜索结果", items]] as [string, Session[]][]) : [];
     }
+    // 最近视图在拍平时全局排序，无需再按项目或未分类各排一次。
+    if (!projectView) return [];
     const list = sortSessionsRunningThenUpdated(
       filtered.filter(
         (s) => !pinnedIds.has(s.id) && (!s.projectId || !knownProjectIds.has(s.projectId)),
@@ -293,7 +320,7 @@ export const Sidebar = memo(function Sidebar({
       runningIds,
     );
     return list.length ? ([["", list]] as [string, Session[]][]) : [];
-  }, [filtered, pinnedIds, searching, runningIds, knownProjectIds]);
+  }, [filtered, pinnedIds, searching, projectView, runningIds, knownProjectIds]);
 
   // onSearchMessages 每次 App 重渲都是新函数:经 ref 读取,避免回合中反复重置防抖(#1240)。
   const searchMessagesRef = useRef(sessionActions.onSearchMessages);
@@ -340,6 +367,8 @@ export const Sidebar = memo(function Sidebar({
 
   const unreadDoneIds = useMemo(() => {
     void socketVersion;
+    // 只有项目排序和折叠角标用到这份汇总；会话行直接读 liveStatus。
+    if (!projectView) return NO_UNREAD_DONE_IDS;
     const ids = new Set<string>();
     for (const s of activeSessions) {
       if (runningIds.has(s.id)) continue;
@@ -359,11 +388,11 @@ export const Sidebar = memo(function Sidebar({
       if (dot === "unread") ids.add(s.id);
     }
     return ids;
-  }, [activeSessions, runningIds, unreadIds, liveTerminal, sessionNeedsYou, socketVersion]);
+  }, [projectView, activeSessions, runningIds, unreadIds, liveTerminal, sessionNeedsYou, socketVersion]);
 
   const displayProjects = useMemo(
     () =>
-      partitionProjectsActiveFirst(orderedProjects, (id) => {
+      !projectView ? orderedProjects : partitionProjectsActiveFirst(orderedProjects, (id) => {
         const kids = projectSessions.get(id) ?? [];
         let score = 0;
         for (const s of kids) {
@@ -372,7 +401,7 @@ export const Sidebar = memo(function Sidebar({
         }
         return score;
       }),
-    [orderedProjects, projectSessions, runningIds, unreadDoneIds],
+    [projectView, orderedProjects, projectSessions, runningIds, unreadDoneIds],
   );
 
   const hasLiveCandidate = useMemo(() => {
@@ -411,10 +440,10 @@ export const Sidebar = memo(function Sidebar({
         isRunning: (s) => runningIds.has(s.id),
         isUnreadDone: (s) => unreadDoneIds.has(s.id),
         viewMode: effectiveViewMode,
-        nowMs: effectiveViewMode === "recent" ? now : undefined,
+        nowMs: recentDay,
         coarsePointer: coarse,
-        projectLimit: projectActions?.onOpenProject ? PROJECT_SESSION_LIMIT : undefined,
-        activeId,
+        projectLimit,
+        activeId: projectActiveId,
         initialListStatus,
         projectsSectionCollapsed: navSectionsCollapsed.projects,
       }),
@@ -436,10 +465,10 @@ export const Sidebar = memo(function Sidebar({
       runningIds,
       unreadDoneIds,
       effectiveViewMode,
-      now,
+      recentDay,
       coarse,
-      projectActions?.onOpenProject,
-      activeId,
+      projectLimit,
+      projectActiveId,
       initialListStatus,
       navSectionsCollapsed.projects,
     ],

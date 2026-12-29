@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Session, User } from "../lib/types";
 import { Sidebar, type SidebarProps } from "./Sidebar";
-import { SEARCH_DEBOUNCE_MS } from "./sidebar/constants";
+import { SEARCH_DEBOUNCE_MS, SIDEBAR_DURATION_TICK_MS } from "./sidebar/constants";
 
 const dotRenders = vi.hoisted(() => ({ count: 0 }));
 vi.mock("./SessionStatusDot", async (importOriginal) => {
@@ -64,6 +64,53 @@ function frame(
 }
 
 describe("Sidebar 渲染预算 (#1240)", () => {
+  it("最近列表切换、已读和同日计时只更新行，跨本地午夜才重新分桶", () => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 5, 12, 23, 59, 15).getTime();
+    vi.setSystemTime(now);
+    // 虚拟窗口以外的时间戳：排序和日期分桶会读它，更新可见行不应读它。
+    const readTail = vi.fn(() => new Date(now).toISOString());
+    const rows = [
+      session("a", { runState: "running", createdAt: now - 95_000 }),
+      session("b", { lastOutcome: "completed" }),
+      ...Array.from({ length: 997 }, (_, i) => session(`c${i}`)),
+      { ...session("z"), get updatedAt() { return readTail(); } },
+    ];
+    const projects = { projects: [] };
+    const unread = new Set(["b"]);
+    const recent = (activeId: string, unreadIds: Set<string>) => (
+      <Sidebar
+        sessionData={{ sessions: rows, activeId }}
+        sessionActions={{ onSelect: vi.fn(), onNew: vi.fn(), onRename: vi.fn(), onDelete: vi.fn() }}
+        projectData={projects}
+        projectActions={{ onCreateProject: vi.fn() }}
+        liveStatus={{ unreadIds }}
+        account={{ user }}
+      />
+    );
+    const { container, rerender } = render(recent("a", unread));
+    expect(screen.getByText("今天")).toBeTruthy();
+    expect(container.querySelector("[data-session-duration]")?.textContent).toBe("1分");
+    expect(container.querySelector('[data-dot-kind="unread"]')).not.toBeNull();
+    expect(readTail).toHaveBeenCalled();
+    readTail.mockClear();
+
+    rerender(recent("b", unread));
+    expect(screen.getByRole("button", { name: "会话 b" }).getAttribute("aria-current")).toBe("true");
+    expect(readTail).not.toHaveBeenCalled();
+    rerender(recent("b", new Set()));
+    expect(container.querySelector('[data-dot-kind="unread"]')).toBeNull();
+    expect(readTail).not.toHaveBeenCalled();
+
+    const tick = () => act(() => { vi.advanceTimersByTime(SIDEBAR_DURATION_TICK_MS); });
+    tick();
+    expect(container.querySelector("[data-session-duration]")?.textContent).toBe("2分");
+    expect(readTail).not.toHaveBeenCalled();
+    tick();
+    expect(screen.queryByText("今天")).toBeNull();
+    expect(screen.getByText("昨天")).toBeTruthy();
+  });
+
   it("App 每帧重渲(新回调 / 新 isSending / socketVersion 前进)时，数据没变的会话行不重渲", () => {
     const { rerender } = render(frame(1));
     expect(dotRenders.count).toBe(3);

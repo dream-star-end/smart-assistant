@@ -89,14 +89,32 @@ export function indexAtOffsetPx(
   gapPx: number = 0,
 ): number {
   if (count <= 0 || offsetPx <= 0) return 0;
+  return indicesAtOffsetsPx(count, 0, offsetPx, keyAt, heights, estimatePx, gapPx).end;
+}
+
+/** Locate both overscan edges in one pass. An exact row end or a gap
+ * belongs to the next row; a tall row can contain both edges. */
+function indicesAtOffsetsPx(
+  count: number,
+  startPx: number,
+  endPx: number,
+  keyAt: (index: number) => string,
+  heights: Map<string, number>,
+  estimatePx: number,
+  gapPx: number,
+): { start: number; end: number } {
   const gap = Math.max(0, gapPx);
+  let start = startPx <= 0 ? 0 : count;
+  if (start === 0 && endPx <= 0) return { start, end: 0 };
   let acc = 0;
   for (let i = 0; i < count; i += 1) {
     const height = itemHeightPx(keyAt(i), heights, estimatePx);
-    if (acc + height > offsetPx) return i;
+    const bottom = acc + height;
+    if (start === count && bottom > startPx) start = i;
+    if (start !== count && bottom > endPx) return { start, end: i };
     acc += height + (i < count - 1 ? gap : 0);
   }
-  return count;
+  return { start, end: count };
 }
 
 export function overscanPx(clientHeight: number): number {
@@ -149,15 +167,15 @@ export function computePaintRange(args: {
     start = Math.min(start, Math.max(0, count - PAINT_MIN_ITEMS));
     end = count;
   } else {
-    start = indexAtOffsetPx(count, Math.max(0, scrollTop - extra), keyAt, heights, estimatePx, gapPx);
-    end = indexAtOffsetPx(
+    ({ start, end } = indicesAtOffsetsPx(
       count,
+      Math.max(0, scrollTop - extra),
       Math.max(0, scrollTop) + clientHeight + extra,
       keyAt,
       heights,
       estimatePx,
       gapPx,
-    );
+    ));
     if (end < count) end += 1;
     end = Math.min(count, Math.max(end, start + PAINT_MIN_ITEMS));
     start = Math.min(start, Math.max(0, count - PAINT_MIN_ITEMS));
