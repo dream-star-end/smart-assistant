@@ -1,0 +1,251 @@
+import type {
+  AssistantClusterMutateResponse,
+  AssistantClusterSnapshot,
+  ClusterCommandRequest,
+  CreateClusterEdgeRequest,
+  CreateClusterNodeRequest,
+  PatchClusterNodeRequest,
+  SteerClusterNodeRequest,
+  WakeClusterNodeRequest,
+} from '@openclaude/protocol'
+import { AssistantError } from '../contracts/assistantErrors.js'
+import type { AssistantClusterStore } from './clusterStore.js'
+
+export interface ClusterHttpHelpers {
+  readonly steerActiveJob?: (jobId: string, message: string) => Promise<void>
+}
+
+export interface ClusterHttpDeps {
+  readonly store: AssistantClusterStore
+  readonly getSnapshot: (userId: string) => AssistantClusterSnapshot
+  readonly wakeNode: (
+    userId: string,
+    nodeId: string,
+    input?: WakeClusterNodeRequest,
+  ) => Promise<{ jobId: string; snapshot: AssistantClusterSnapshot }>
+  readonly steerNode: (
+    userId: string,
+    nodeId: string,
+    input: SteerClusterNodeRequest,
+    steerActiveJob?: (jobId: string, message: string) => Promise<void>,
+  ) => Promise<{ snapshot: AssistantClusterSnapshot }>
+  readonly testEdge: (
+    userId: string,
+    edgeId: string,
+  ) => Promise<{ jobId: string; snapshot: AssistantClusterSnapshot }>
+  readonly handleCommand: (
+    userId: string,
+    input: ClusterCommandRequest,
+  ) => Promise<AssistantClusterMutateResponse>
+  readonly emitPush?: (userId: string, jobId?: string) => void
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function optionalStringField(
+  body: Record<string, unknown>,
+  key: string,
+  max: number,
+  code: string,
+): string | undefined {
+  const raw = body[key]
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'string' || raw.includes('\0') || raw.length > max) {
+    throw new AssistantError(400, code)
+  }
+  return raw
+}
+
+function requiredStringField(
+  body: Record<string, unknown>,
+  key: string,
+  max: number,
+  code: string,
+): string {
+  const raw = body[key]
+  if (typeof raw !== 'string' || raw.includes('\0') || !raw.trim() || raw.length > max) {
+    throw new AssistantError(400, code)
+  }
+  return raw.trim()
+}
+
+function requireBody(body: unknown): Record<string, unknown> {
+  if (!isPlainObject(body)) throw new AssistantError(400, 'INVALID_BODY')
+  return body
+}
+
+function parseCreateNodeBody(raw: unknown): CreateClusterNodeRequest {
+  const body = requireBody(raw)
+  const templateKey = optionalStringField(body, 'templateKey', 64, 'INVALID_TEMPLATE_KEY')
+  const name =
+    body.name !== undefined
+      ? (optionalStringField(body, 'name', 48, 'INVALID_NODE_NAME') ?? '')
+      : templateKey
+        ? ''
+        : requiredStringField(body, 'name', 48, 'INVALID_NODE_NAME')
+  return {
+    name,
+    templateKey,
+    role: optionalStringField(body, 'role', 120, 'INVALID_NODE_ROLE'),
+    icon: body.icon as CreateClusterNodeRequest['icon'],
+    targetAgentId: optionalStringField(body, 'targetAgentId', 64, 'INVALID_TARGET_AGENT'),
+    modelTier: body.modelTier as CreateClusterNodeRequest['modelTier'],
+    duty: optionalStringField(body, 'duty', 4000, 'INVALID_NODE_DUTY'),
+    x: body.x as number | undefined,
+    y: body.y as number | undefined,
+    scheduleMode: body.scheduleMode as CreateClusterNodeRequest['scheduleMode'],
+    intervalHours: body.intervalHours as CreateClusterNodeRequest['intervalHours'],
+    maxWakesPerDay: body.maxWakesPerDay as number | undefined,
+    connectToNodeId: optionalStringField(body, 'connectToNodeId', 64, 'INVALID_CONNECT_NODE'),
+    connectFromNodeId: optionalStringField(body, 'connectFromNodeId', 64, 'INVALID_CONNECT_NODE'),
+    edgeLabel: optionalStringField(body, 'edgeLabel', 64, 'INVALID_EDGE_LABEL'),
+  }
+}
+
+function parsePatchNodeBody(raw: unknown): PatchClusterNodeRequest {
+  const body = requireBody(raw)
+  return {
+    name: body.name as string | undefined,
+    role: body.role as string | undefined,
+    icon: body.icon as PatchClusterNodeRequest['icon'],
+    targetAgentId: body.targetAgentId as string | undefined,
+    modelTier: body.modelTier as PatchClusterNodeRequest['modelTier'],
+    duty: body.duty as string | undefined,
+    memory: body.memory as string | undefined,
+    x: body.x as number | undefined,
+    y: body.y as number | undefined,
+    paused: body.paused as boolean | undefined,
+    scheduleMode: body.scheduleMode as PatchClusterNodeRequest['scheduleMode'],
+    intervalHours: body.intervalHours as PatchClusterNodeRequest['intervalHours'],
+    maxWakesPerDay: body.maxWakesPerDay as number | undefined,
+  }
+}
+
+function parseCreateEdgeBody(raw: unknown): CreateClusterEdgeRequest {
+  const body = requireBody(raw)
+  return {
+    fromNodeId: requiredStringField(body, 'fromNodeId', 64, 'INVALID_EDGE_ENDPOINT'),
+    toNodeId: requiredStringField(body, 'toNodeId', 64, 'INVALID_EDGE_ENDPOINT'),
+    label: optionalStringField(body, 'label', 64, 'INVALID_EDGE_LABEL'),
+    trigger: body.trigger as CreateClusterEdgeRequest['trigger'],
+    cooldownMinutes: body.cooldownMinutes as number | undefined,
+    maxHops: body.maxHops as number | undefined,
+  }
+}
+
+interface HttpContext {
+  readonly deps: ClusterHttpDeps
+  readonly userId: string
+  readonly id: string
+  readonly body: unknown
+  readonly helpers?: ClusterHttpHelpers
+}
+
+type ActionHandler = (
+  ctx: HttpContext,
+) => Promise<AssistantClusterSnapshot | AssistantClusterMutateResponse>
+
+const ACTION_HANDLERS: Record<string, ActionHandler> = {
+  clusterGet: async ({ deps, userId }) => deps.getSnapshot(userId),
+
+  clusterSeed: async ({ deps, userId }) => {
+    const { createdCount } = deps.store.seedStarterCluster(userId)
+    deps.emitPush?.(userId)
+    return {
+      ok: true,
+      reply: createdCount > 0 ? `已导入 ${createdCount} 个常驻岗位` : '当前已有常驻岗位',
+      snapshot: deps.getSnapshot(userId),
+    }
+  },
+
+  clusterCreateNode: async ({ deps, userId, body }) => {
+    const created = deps.store.createNode(userId, parseCreateNodeBody(body))
+    deps.emitPush?.(userId)
+    return {
+      ok: true,
+      createdNodeId: created.node.id,
+      ...(created.createdEdge ? { createdEdgeId: created.createdEdge.id } : {}),
+      ...(created.cycleDetected !== undefined ? { cycleDetected: created.cycleDetected } : {}),
+      ...(created.clampedMaxHops !== undefined ? { clampedMaxHops: created.clampedMaxHops } : {}),
+      snapshot: deps.getSnapshot(userId),
+    }
+  },
+
+  clusterPatchNode: async ({ deps, userId, id, body }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
+    deps.store.patchNode(userId, id, parsePatchNodeBody(body))
+    deps.emitPush?.(userId)
+    return { ok: true, snapshot: deps.getSnapshot(userId) }
+  },
+
+  clusterDeleteNode: async ({ deps, userId, id }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
+    deps.store.deleteNode(userId, id)
+    deps.emitPush?.(userId)
+    return { ok: true, snapshot: deps.getSnapshot(userId) }
+  },
+
+  clusterWakeNode: async ({ deps, userId, id, body }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
+    const safeBody = isPlainObject(body) ? body : {}
+    const prompt = optionalStringField(safeBody, 'prompt', 4000, 'INVALID_WAKE_PROMPT')
+    const reason = optionalStringField(safeBody, 'reason', 200, 'INVALID_WAKE_REASON')
+    const res = await deps.wakeNode(userId, id, {
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+    })
+    return { ok: true, jobId: res.jobId, snapshot: res.snapshot }
+  },
+
+  clusterSteerNode: async ({ deps, userId, id, body, helpers }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
+    const message = requiredStringField(requireBody(body), 'message', 2000, 'INVALID_STEER_MESSAGE')
+    const res = await deps.steerNode(userId, id, { message }, helpers?.steerActiveJob)
+    return { ok: true, snapshot: res.snapshot }
+  },
+
+  clusterCreateEdge: async ({ deps, userId, body }) => {
+    const created = deps.store.createEdge(userId, parseCreateEdgeBody(body))
+    deps.emitPush?.(userId)
+    return {
+      ok: true,
+      createdEdgeId: created.edge.id,
+      cycleDetected: created.cycleDetected,
+      ...(created.clampedMaxHops !== undefined ? { clampedMaxHops: created.clampedMaxHops } : {}),
+      snapshot: deps.getSnapshot(userId),
+    }
+  },
+
+  clusterDeleteEdge: async ({ deps, userId, id }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_EDGE_ID')
+    deps.store.deleteEdge(userId, id)
+    deps.emitPush?.(userId)
+    return { ok: true, snapshot: deps.getSnapshot(userId) }
+  },
+
+  clusterTestEdge: async ({ deps, userId, id }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_EDGE_ID')
+    const res = await deps.testEdge(userId, id)
+    return { ok: true, jobId: res.jobId, snapshot: res.snapshot }
+  },
+
+  clusterCommand: async ({ deps, userId, body }) => {
+    const text = requiredStringField(requireBody(body), 'text', 1000, 'INVALID_COMMAND_TEXT')
+    return deps.handleCommand(userId, { text })
+  },
+}
+
+export async function dispatchClusterHttp(
+  deps: ClusterHttpDeps,
+  action: string,
+  userId: string,
+  id: string,
+  body: Record<string, unknown>,
+  helpers?: ClusterHttpHelpers,
+): Promise<AssistantClusterSnapshot | AssistantClusterMutateResponse> {
+  const handler = ACTION_HANDLERS[action]
+  if (!handler) throw new AssistantError(400, 'UNKNOWN_CLUSTER_ACTION')
+  return handler({ deps, userId, id, body, helpers })
+}

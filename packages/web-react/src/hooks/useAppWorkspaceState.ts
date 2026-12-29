@@ -14,6 +14,7 @@ import {
   parsePluginsSkillsPath,
   parseAutomationsPath,
   parseMemoryPath,
+  parseClusterPath,
   parseOrgPath,
   resolveLegacyMarketRedirect,
   resolveLegacyOrgRedirect,
@@ -25,6 +26,31 @@ import {
   type PluginsSkillsRouteTab,
   type ProjectRoute,
 } from "./useAppRoute";
+
+function isExplicitWorkspacePathname(
+  pathname: string,
+  opts: {
+    taskboardEnabled: boolean;
+    hasSiteInvite: boolean;
+    hasOrgInvite: boolean;
+    hasOrgRoute: boolean;
+  },
+): boolean {
+  return (
+    (opts.taskboardEnabled && pathname === "/board") ||
+    parseSitesPath(pathname) !== null ||
+    opts.hasSiteInvite ||
+    opts.hasOrgRoute ||
+    opts.hasOrgInvite ||
+    parseLibraryPath(pathname) ||
+    parseExpertsPath(pathname) ||
+    parsePluginsSkillsPath(pathname) !== null ||
+    parseAutomationsPath(pathname) ||
+    parseMemoryPath(pathname) ||
+    parseClusterPath(pathname) ||
+    parseProjectPath(pathname) !== null
+  );
+}
 
 /** Route-derived workspace state; read location on every render, not just mount. */
 export function useAppWorkspaceState() {
@@ -39,18 +65,12 @@ export function useAppWorkspaceState() {
   const taskboardEnabled = isTaskboardEnabled();
   const hasExplicitWorkspacePath =
     routingEnabled &&
-    ((taskboardEnabled && location.pathname === "/board") ||
-      parseSitesPath(location.pathname) !== null ||
-      hasSiteInvite ||
-      parsedOrgRoute !== null ||
-      legacyOrgSection !== null ||
-      hasOrgInvite ||
-      parseLibraryPath(location.pathname) ||
-      parseExpertsPath(location.pathname) ||
-      parsePluginsSkillsPath(location.pathname) !== null ||
-      parseAutomationsPath(location.pathname) ||
-      parseMemoryPath(location.pathname) ||
-      parseProjectPath(location.pathname) !== null);
+    isExplicitWorkspacePathname(location.pathname, {
+      taskboardEnabled,
+      hasSiteInvite,
+      hasOrgInvite,
+      hasOrgRoute: parsedOrgRoute !== null || legacyOrgSection !== null,
+    });
   // 旧 /market、/market/* 或 ?panel=market* 自动重定向到 /experts | /skills | /plugins。
   const legacyMarketRedirect = routingEnabled
     ? resolveLegacyMarketRedirect(location.pathname, params)
@@ -125,6 +145,10 @@ export function useAppWorkspaceState() {
     () => !taskboardEnabled && legacyAutomationsEntry,
   );
   const [memoryOpen, setMemoryOpenState] = useState(false);
+  // 常驻 Agent 集群画布（/cluster）：并列全屏工作区。
+  const [clusterOpen, setClusterOpenState] = useState(
+    () => routingEnabled && parseClusterPath(location.pathname),
+  );
   // 组织独立工作台（/org 或 /org/<section> 或 ?panel=org 或 ?orgInvite=）：并列全屏工作区。
   const [orgWorkspaceOpen, setOrgWorkspaceOpenState] = useState(
     () => routingEnabled && (parsedOrgRoute !== null || legacyOrgSection !== null || hasOrgInvite),
@@ -138,10 +162,9 @@ export function useAppWorkspaceState() {
   const [pendingRouteProject, setPendingRouteProject] = useState<ProjectRoute | null>(() =>
     routingEnabled ? parseProjectPath(location.pathname) : null,
   );
-  // 所有「去对话 / 去任务面板 / 去站点 / 去资料库 / 去专家 / 去插件与技能 / 去自动化 / 去记忆 / 去组织」的入口都经这里：切工作区即离开其余并列工作区。
-  // 用户主动导航也作废未决的 /p/<id> 深链恢复(否则列表迟到后会把人拽回项目主页)。
-  const setBoardOpen = useCallback((open: boolean) => {
-    setBoardOpenState(open);
+  // 所有并列工作区入口都经这里：切工作区即离开其余并列工作区，同时作废未决 /p/<id> 深链恢复。
+  const resetSecondaryWorkspaces = useCallback(() => {
+    setBoardOpenState(false);
     setSitesOpenState(false);
     setActiveSiteSlug(null);
     setLibraryOpenState(false);
@@ -149,77 +172,42 @@ export function useAppWorkspaceState() {
     setPluginsSkillsOpenState(false);
     setAutomationsOpenState(false);
     setMemoryOpenState(false);
+    setClusterOpenState(false);
     setOrgWorkspaceOpenState(false);
     setProjectHome(null);
     setPendingRouteProject(null);
   }, []);
+  const setBoardOpen = useCallback((open: boolean) => {
+    resetSecondaryWorkspaces();
+    setBoardOpenState(open);
+  }, [resetSecondaryWorkspaces]);
   const openSites = useCallback((slug: string | null = null) => {
+    resetSecondaryWorkspaces();
     setSitesOpenState(true);
     setActiveSiteSlug(slug);
-    setBoardOpenState(false);
-    setLibraryOpenState(false);
-    setExpertsOpenState(false);
-    setPluginsSkillsOpenState(false);
-    setAutomationsOpenState(false);
-    setMemoryOpenState(false);
-    setOrgWorkspaceOpenState(false);
-    setProjectHome(null);
-    setPendingRouteProject(null);
-  }, []);
+  }, [resetSecondaryWorkspaces]);
   const openLibrary = useCallback(() => {
+    resetSecondaryWorkspaces();
     setLibraryOpenState(true);
-    setExpertsOpenState(false);
-    setPluginsSkillsOpenState(false);
-    setAutomationsOpenState(false);
-    setMemoryOpenState(false);
-    setOrgWorkspaceOpenState(false);
-    setBoardOpenState(false);
-    setSitesOpenState(false);
-    setActiveSiteSlug(null);
-    setProjectHome(null);
-    setPendingRouteProject(null);
-  }, []);
+  }, [resetSecondaryWorkspaces]);
   const openExperts = useCallback(() => {
+    resetSecondaryWorkspaces();
     setExpertsOpenState(true);
-    setLibraryOpenState(false);
-    setPluginsSkillsOpenState(false);
-    setAutomationsOpenState(false);
-    setMemoryOpenState(false);
-    setOrgWorkspaceOpenState(false);
-    setBoardOpenState(false);
-    setSitesOpenState(false);
-    setActiveSiteSlug(null);
-    setProjectHome(null);
-    setPendingRouteProject(null);
-  }, []);
+  }, [resetSecondaryWorkspaces]);
   const openPluginsSkills = useCallback((tab: PluginsSkillsRouteTab = "plugins") => {
+    resetSecondaryWorkspaces();
     setPluginsSkillsTab(tab);
     setPluginsSkillsOpenState(true);
-    setExpertsOpenState(false);
-    setAutomationsOpenState(false);
-    setMemoryOpenState(false);
-    setOrgWorkspaceOpenState(false);
-    setLibraryOpenState(false);
-    setBoardOpenState(false);
-    setSitesOpenState(false);
-    setActiveSiteSlug(null);
-    setProjectHome(null);
-    setPendingRouteProject(null);
-  }, []);
+  }, [resetSecondaryWorkspaces]);
   const openOrgWorkspace = useCallback((section: OrgSection = "overview") => {
+    resetSecondaryWorkspaces();
     setOrgWorkspaceSection(section);
     setOrgWorkspaceOpenState(true);
-    setExpertsOpenState(false);
-    setAutomationsOpenState(false);
-    setMemoryOpenState(false);
-    setPluginsSkillsOpenState(false);
-    setLibraryOpenState(false);
-    setBoardOpenState(false);
-    setSitesOpenState(false);
-    setActiveSiteSlug(null);
-    setProjectHome(null);
-    setPendingRouteProject(null);
-  }, []);
+  }, [resetSecondaryWorkspaces]);
+  const openCluster = useCallback(() => {
+    resetSecondaryWorkspaces();
+    setClusterOpenState(true);
+  }, [resetSecondaryWorkspaces]);
   const [boardView, setBoardView] = useState<BoardViewParam>(() =>
     taskboardEnabled && legacyAutomationsEntry
       ? "scheduled"
@@ -233,31 +221,13 @@ export function useAppWorkspaceState() {
       setBoardOpen(true);
       return;
     }
+    resetSecondaryWorkspaces();
     setAutomationsOpenState(true);
-    setExpertsOpenState(false);
-    setPluginsSkillsOpenState(false);
-    setMemoryOpenState(false);
-    setOrgWorkspaceOpenState(false);
-    setLibraryOpenState(false);
-    setBoardOpenState(false);
-    setSitesOpenState(false);
-    setActiveSiteSlug(null);
-    setProjectHome(null);
-    setPendingRouteProject(null);
-  }, [setBoardOpen]);
+  }, [resetSecondaryWorkspaces, setBoardOpen]);
   const openMemory = useCallback(() => {
+    resetSecondaryWorkspaces();
     setMemoryOpenState(true);
-    setExpertsOpenState(false);
-    setAutomationsOpenState(false);
-    setPluginsSkillsOpenState(false);
-    setOrgWorkspaceOpenState(false);
-    setLibraryOpenState(false);
-    setBoardOpenState(false);
-    setSitesOpenState(false);
-    setActiveSiteSlug(null);
-    setProjectHome(null);
-    setPendingRouteProject(null);
-  }, []);
+  }, [resetSecondaryWorkspaces]);
   const [boardTicketId, setBoardTicketId] = useState<string | null>(() =>
     routingEnabled ? parseBoardTicket(params) : null,
   );
@@ -288,6 +258,7 @@ export function useAppWorkspaceState() {
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, setPluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState, openAutomations,
     memoryOpen, setMemoryOpenState, openMemory,
+    clusterOpen, setClusterOpenState, openCluster,
     orgWorkspaceOpen, setOrgWorkspaceOpenState, orgWorkspaceSection, setOrgWorkspaceSection, openOrgWorkspace,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view,

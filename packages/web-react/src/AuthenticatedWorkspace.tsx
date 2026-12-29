@@ -69,7 +69,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
     setBoardOpenState, sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
     libraryOpen, setLibraryOpenState, openLibrary, expertsOpen, setExpertsOpenState, openExperts,
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
-    automationsOpen, setAutomationsOpenState, memoryOpen, setMemoryOpenState, orgWorkspaceOpen,
+    automationsOpen, setAutomationsOpenState, memoryOpen, setMemoryOpenState, clusterOpen, setClusterOpenState, orgWorkspaceOpen,
     setOrgWorkspaceOpenState, orgWorkspaceSection, openOrgWorkspace, projectHome, setProjectHome,
     pendingRouteProject, setPendingRouteProject, boardView, setBoardView, boardTicketId,
     setBoardTicketId, boardTicketType, setBoardTicketType,
@@ -358,7 +358,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
   }, [pane.closePaneSheet]);
 
   const paneSync = useDetailPaneSync({
-    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, projectHome, demo, auth, agentId: agent.id,
+    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, clusterOpen, orgOpen: orgWorkspaceOpen, projectHome, demo, auth, agentId: agent.id,
     wsMessageCount: wsMessages.length, viewportClass, isWideViewport,
     paneOpen: assistantMode ? assistantPaneOpen : pane.paneOpen,
     paneSheetOpen: assistantMode ? assistantPaneOpen : pane.paneSheetOpen,
@@ -649,11 +649,10 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
     serverListSettled: sessionList.serverListSettled, pendingRouteSession, setPendingRouteSession,
     selectSession, onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     overlays, boardOpen, setBoardOpenState, sitesOpen, setSitesOpenState, activeSiteSlug,
-    setActiveSiteSlug, openSites, libraryOpen, setLibraryOpenState,
-    expertsOpen, setExpertsOpenState,
+    setActiveSiteSlug, openSites, libraryOpen, setLibraryOpenState, expertsOpen, setExpertsOpenState,
     pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
     automationsOpen, setAutomationsOpenState,
-    memoryOpen, setMemoryOpenState,
+    memoryOpen, setMemoryOpenState, clusterOpen, setClusterOpenState,
     orgOpen: orgWorkspaceOpen, setOrgOpenState: setOrgWorkspaceOpenState,
     orgSection: orgWorkspaceSection, openOrg: openOrgWorkspace,
     projectHome, setProjectHome, pendingRouteProject,

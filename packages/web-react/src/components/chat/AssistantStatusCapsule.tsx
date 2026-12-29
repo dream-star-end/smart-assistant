@@ -35,6 +35,7 @@ type InflightSlice = Pick<
 export type CapsuleProps = InflightSlice & {
   onView: (id: string) => void
   onPreviewArtifact?: (artifact: AssistantArtifactRef) => void
+  onOpenCluster?: () => void
   auth?: AuthSession | null
 }
 
@@ -224,6 +225,7 @@ export type AssistantHeaderProps = {
   refreshTrigger?: number
   inflight?: AssistantInflightState
   onPreviewArtifact?: (artifact: AssistantArtifactRef) => void
+  onOpenCluster?: () => void
 }
 
 export function AssistantHeader({
@@ -232,6 +234,7 @@ export function AssistantHeader({
   refreshTrigger,
   inflight: externalInflight,
   onPreviewArtifact,
+  onOpenCluster,
 }: AssistantHeaderProps) {
   const fallbackInflight = useAssistantInflight({
     enabled: !externalInflight && session.enabled,
@@ -251,6 +254,7 @@ export function AssistantHeader({
           {...inflight}
           auth={auth}
           onPreviewArtifact={onPreviewArtifact}
+          onOpenCluster={onOpenCluster}
           onView={(targetId) => {
             if (!isAssistantPrimarySessionId(targetId)) {
               session.exit(targetId)

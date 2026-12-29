@@ -1,0 +1,299 @@
+/**
+ * Pure geometric utilities for the Resident Agent Cluster canvas.
+ * Zero DOM dependencies so curves, hit tests, and viewport fits stay deterministic and fast.
+ */
+
+export const NODE_CARD_WIDTH = 224;
+export const NODE_CARD_HEIGHT = 114;
+export const NODE_CARD_APPROVAL_EXTRA_HEIGHT = 62;
+
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface NodeRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface CubicCurve {
+  readonly p0: Point;
+  readonly c1: Point;
+  readonly c2: Point;
+  readonly p3: Point;
+  readonly mid: Point;
+  readonly midAngle: number;
+}
+
+export interface ViewportTransform {
+  readonly x: number;
+  readonly y: number;
+  readonly scale: number;
+}
+
+export function rectCenter(rect: NodeRect): Point {
+  return {
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+  };
+}
+
+/**
+ * Compute the intersection point of the ray from `rect`'s center toward `target`
+ * against the boundary of `rect` (expanded outward by `padding`).
+ */
+export function rectEdgePoint(rect: NodeRect, target: Point, padding = 4): Point {
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  const hw = rect.width / 2 + padding;
+  const hh = rect.height / 2 + padding;
+  const dx = target.x - cx;
+  const dy = target.y - cy;
+
+  if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) {
+    return { x: cx + hw, y: cy };
+  }
+
+  const tx = Math.abs(dx) > 1e-6 ? hw / Math.abs(dx) : Number.POSITIVE_INFINITY;
+  const ty = Math.abs(dy) > 1e-6 ? hh / Math.abs(dy) : Number.POSITIVE_INFINITY;
+  const scale = Math.min(tx, ty);
+
+  return {
+    x: cx + dx * scale,
+    y: cy + dy * scale,
+  };
+}
+
+/**
+ * Evaluate a cubic Bézier curve at parameter `t` in [0, 1].
+ */
+export function evalCubic(
+  curve: Pick<CubicCurve, "p0" | "c1" | "c2" | "p3">,
+  t: number,
+): Point {
+  const clamped = Math.max(0, Math.min(1, t));
+  const u = 1 - clamped;
+  const uu = u * u;
+  const tt = clamped * clamped;
+  const uuu = uu * u;
+  const ttt = tt * clamped;
+  return {
+    x:
+      uuu * curve.p0.x +
+      3 * uu * clamped * curve.c1.x +
+      3 * u * tt * curve.c2.x +
+      ttt * curve.p3.x,
+    y:
+      uuu * curve.p0.y +
+      3 * uu * clamped * curve.c1.y +
+      3 * u * tt * curve.c2.y +
+      ttt * curve.p3.y,
+  };
+}
+
+/**
+ * Evaluate the first derivative (tangent vector) of a cubic Bézier curve at `t` in [0, 1].
+ */
+export function evalCubicTangent(
+  curve: Pick<CubicCurve, "p0" | "c1" | "c2" | "p3">,
+  t: number,
+): Point {
+  const clamped = Math.max(0, Math.min(1, t));
+  const u = 1 - clamped;
+  return {
+    x:
+      3 * u * u * (curve.c1.x - curve.p0.x) +
+      6 * u * clamped * (curve.c2.x - curve.c1.x) +
+      3 * clamped * clamped * (curve.p3.x - curve.c2.x),
+    y:
+      3 * u * u * (curve.c1.y - curve.p0.y) +
+      6 * u * clamped * (curve.c2.y - curve.c1.y) +
+      3 * clamped * clamped * (curve.p3.y - curve.c2.y),
+  };
+}
+
+/**
+ * Compute a smooth cubic Bézier curve connecting two node rectangles.
+ * Pass non-zero `bidirectionalOffset` (e.g. +28 / -28) when a reverse edge exists
+ * so opposing edges bow symmetrically without colliding.
+ */
+export function computeEdgeCurve(
+  from: NodeRect,
+  to: NodeRect,
+  options?: { bidirectionalOffset?: number; padding?: number },
+): CubicCurve {
+  const padding = options?.padding ?? 4;
+  const bidi = options?.bidirectionalOffset ?? 0;
+  const fromC = rectCenter(from);
+  const toC = rectCenter(to);
+  const rawDx = toC.x - fromC.x;
+  const rawDy = toC.y - fromC.y;
+  const rawDist = Math.hypot(rawDx, rawDy) || 1;
+
+  // Unit perpendicular vector (rotated +90 deg from chord).
+  const nx = -rawDy / rawDist;
+  const ny = rawDx / rawDist;
+
+  // Shift anchor aims slightly when bidirectional so entry/exit points also separate cleanly.
+  const aimOffset = bidi * 0.42;
+  const startTarget = { x: toC.x + nx * aimOffset, y: toC.y + ny * aimOffset };
+  const endTarget = { x: fromC.x + nx * aimOffset, y: fromC.y + ny * aimOffset };
+
+  const p0 = rectEdgePoint(from, startTarget, padding);
+  const p3 = rectEdgePoint(to, endTarget, padding + 2);
+
+  const dx = p3.x - p0.x;
+  const dy = p3.y - p0.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const pnx = -uy;
+  const pny = ux;
+
+  // Handle length scales gracefully with distance; bow outward on bidirectional edges
+  // and add a subtle organic arch even on single edges for crisp readability.
+  const handleLen = Math.max(36, Math.min(130, dist * 0.34));
+  const curveBow = bidi !== 0 ? bidi * 1.15 : Math.min(14, dist * 0.045);
+
+  const horizontalDominant = Math.abs(dx) >= Math.abs(dy) * 0.75;
+  let c1: Point;
+  let c2: Point;
+
+  if (bidi !== 0) {
+    c1 = {
+      x: p0.x + ux * handleLen + pnx * curveBow,
+      y: p0.y + uy * handleLen + pny * curveBow,
+    };
+    c2 = {
+      x: p3.x - ux * handleLen + pnx * curveBow,
+      y: p3.y - uy * handleLen + pny * curveBow,
+    };
+  } else if (horizontalDominant) {
+    const sx = dx >= 0 ? 1 : -1;
+    c1 = { x: p0.x + sx * handleLen, y: p0.y + pny * curveBow * 0.5 };
+    c2 = { x: p3.x - sx * handleLen, y: p3.y + pny * curveBow * 0.5 };
+  } else {
+    const sy = dy >= 0 ? 1 : -1;
+    c1 = { x: p0.x + pnx * curveBow * 0.5, y: p0.y + sy * handleLen };
+    c2 = { x: p3.x + pnx * curveBow * 0.5, y: p3.y - sy * handleLen };
+  }
+
+  const mid = evalCubic({ p0, c1, c2, p3 }, 0.5);
+  const tan = evalCubicTangent({ p0, c1, c2, p3 }, 0.5);
+  const midAngle = Math.atan2(tan.y, tan.x);
+
+  return { p0, c1, c2, p3, mid, midAngle };
+}
+
+function pointToSegmentDistance(p: Point, a: Point, b: Point): number {
+  const vx = b.x - a.x;
+  const vy = b.y - a.y;
+  const wx = p.x - a.x;
+  const wy = p.y - a.y;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq < 1e-8) {
+    return Math.hypot(p.x - a.x, p.y - a.y);
+  }
+  const t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / lenSq));
+  const projX = a.x + t * vx;
+  const projY = a.y + t * vy;
+  return Math.hypot(p.x - projX, p.y - projY);
+}
+
+/**
+ * Compute minimum Euclidean distance from `point` to a sampled piecewise-linear
+ * approximation of `curve`.
+ */
+export function distanceToEdgeCurve(
+  curve: Pick<CubicCurve, "p0" | "c1" | "c2" | "p3">,
+  point: Point,
+  samples = 24,
+): number {
+  const count = Math.max(4, samples);
+  let minDist = Number.POSITIVE_INFINITY;
+  let prev = evalCubic(curve, 0);
+  for (let i = 1; i <= count; i += 1) {
+    const curr = evalCubic(curve, i / count);
+    const d = pointToSegmentDistance(point, prev, curr);
+    if (d < minDist) minDist = d;
+    prev = curr;
+  }
+  return minDist;
+}
+
+/**
+ * Hit-test whether `point` (in world coordinates) lies within `threshold` px of `curve`.
+ */
+export function hitTestEdge(
+  curve: Pick<CubicCurve, "p0" | "c1" | "c2" | "p3">,
+  point: Point,
+  threshold = 12,
+  samples = 24,
+): boolean {
+  return distanceToEdgeCurve(curve, point, samples) <= threshold;
+}
+
+/**
+ * Compute a pan + scale transform that fits all `rects` cleanly inside `viewport`.
+ */
+export function computeFitTransform(
+  rects: readonly NodeRect[],
+  viewport: { width: number; height: number },
+  options?: { padding?: number; minScale?: number; maxScale?: number },
+): ViewportTransform {
+  const width = Math.max(1, viewport.width);
+  const height = Math.max(1, viewport.height);
+  const padding = options?.padding ?? 96;
+  const minScale = options?.minScale ?? 0.45;
+  const maxScale = options?.maxScale ?? 1.1;
+
+  if (rects.length === 0) {
+    return { x: Math.round(width / 2), y: Math.round(height / 2), scale: 1 };
+  }
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+
+  for (const r of rects) {
+    if (r.x < minX) minX = r.x;
+    if (r.y < minY) minY = r.y;
+    if (r.x + r.width > maxX) maxX = r.x + r.width;
+    if (r.y + r.height > maxY) maxY = r.y + r.height;
+  }
+
+  const contentW = Math.max(1, maxX - minX);
+  const contentH = Math.max(1, maxY - minY);
+  const availW = Math.max(120, width - padding * 2);
+  const availH = Math.max(120, height - padding * 2);
+
+  const rawScale = Math.min(availW / contentW, availH / contentH);
+  const scale = Math.max(minScale, Math.min(maxScale, rawScale));
+
+  const contentCenterX = (minX + maxX) / 2;
+  const contentCenterY = (minY + maxY) / 2;
+
+  return {
+    x: width / 2 - contentCenterX * scale,
+    y: height / 2 - contentCenterY * scale,
+    scale,
+  };
+}
+
+export function screenToWorld(point: Point, transform: ViewportTransform): Point {
+  return {
+    x: (point.x - transform.x) / transform.scale,
+    y: (point.y - transform.y) / transform.scale,
+  };
+}
+
+export function worldToScreen(point: Point, transform: ViewportTransform): Point {
+  return {
+    x: point.x * transform.scale + transform.x,
+    y: point.y * transform.scale + transform.y,
+  };
+}

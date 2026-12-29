@@ -652,6 +652,25 @@ export function useDetailPaneState({
   };
 }
 
+function isInOtherWorkspace(input: {
+  boardOpen: boolean;
+  sitesOpen: boolean;
+  libraryOpen?: boolean;
+  expertsOpen?: boolean;
+  pluginsSkillsOpen?: boolean;
+  automationsOpen?: boolean;
+  memoryOpen?: boolean;
+  clusterOpen?: boolean;
+  orgOpen?: boolean;
+  projectHome: ProjectRoute | null;
+}): boolean {
+  return Boolean(
+    input.boardOpen || input.sitesOpen || input.libraryOpen || input.expertsOpen ||
+      input.pluginsSkillsOpen || input.automationsOpen || input.memoryOpen ||
+      input.clusterOpen || input.orgOpen || input.projectHome,
+  );
+}
+
 export function useDetailPaneSync(input: {
   activeId: string | undefined;
   boardOpen: boolean;
@@ -661,6 +680,7 @@ export function useDetailPaneSync(input: {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  clusterOpen?: boolean;
   orgOpen?: boolean;
   projectHome: ProjectRoute | null;
   demo: boolean;
@@ -694,8 +714,7 @@ export function useDetailPaneSync(input: {
   sessionHasContent?: boolean;
 }) {
   const {
-    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen,
-    projectHome, demo, auth, agentId, wsMessageCount, viewportClass, isWideViewport, paneOpen, paneSheetOpen,
+    activeId, demo, auth, agentId, wsMessageCount, viewportClass, isWideViewport, paneOpen, paneSheetOpen,
     paneRequest, setPaneRequest, setPaneActive, setPaneSheetOpen, setPaneOpen, setCollapsed, closePaneSheet,
     openPane, paneToggleRef, resolveRequestForSession,
     collapsed: explicitCollapsed,
@@ -735,10 +754,8 @@ export function useDetailPaneSync(input: {
     }
   }, [activeId, wsMessageCount]);
 
+  const inOtherWorkspace = isInOtherWorkspace(input);
   useEffect(() => {
-    const inOtherWorkspace = Boolean(
-      boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgOpen || projectHome,
-    );
     const keepForActiveSession =
       !inOtherWorkspace &&
       Boolean(activeId && paneRequestRef.current && paneRequestRef.current.sessionId === activeId);
@@ -747,10 +764,7 @@ export function useDetailPaneSync(input: {
     if (!keepForActiveSession) {
       setPaneSheetOpen(false);
     }
-  }, [
-    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen,
-    projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen,
-  ]);
+  }, [activeId, inOtherWorkspace, setPaneRequest, setPaneActive, setPaneSheetOpen]);
 
   // 跟踪用户在本会话中是否显式打开过工作台，防止刷新或切到空会话时自动恢复 440px 空面板纯白墙。
   const explicitOpenSessionRef = useRef<{ sessionKey: string; open: boolean }>({
@@ -770,7 +784,7 @@ export function useDetailPaneSync(input: {
   prevPaneOpenRef.current = paneOpen;
 
   const paneAvailable =
-    !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgOpen && !projectHome &&
+    !inOtherWorkspace &&
     (demo
       ? Boolean(paneRequest?.message || paneRequest?.projection)
       : (Boolean(activeId) && wsMessageCount > 0) || Boolean(auth && agentId));

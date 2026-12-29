@@ -8,6 +8,7 @@ import {
   parseBoardTicket,
   parseBoardTicketType,
   parseBoardView,
+  parseClusterPath,
   parseExpertsPath,
   parseLegacyMarketKind,
   parseLibraryPath,
@@ -1182,5 +1183,84 @@ describe('专家工作区 /experts 与旧 /market/* 兼容重定向（OCV5-1040�
     expect(onOpenOrg).toHaveBeenLastCalledWith('members')
     expect(window.location.pathname).toBe('/org/members')
     expect(window.location.search).toBe('?orgInvite=abc')
+  })
+})
+
+describe('常驻 Agent 集群画布 /cluster 深链', () => {
+  afterEach(() => {
+    cleanup()
+    window.history.replaceState({}, '', '/')
+  })
+
+  it('parseClusterPath 精确匹配 /cluster，workspaceWantPath 正确编码', () => {
+    expect(parseClusterPath('/cluster')).toBe(true)
+    expect(parseClusterPath('/cluster/')).toBe(false)
+    expect(parseClusterPath('/cluster/agent-1')).toBe(false)
+    expect(parseClusterPath('/clusters')).toBe(false)
+    expect(parseClusterPath('/')).toBe(false)
+    expect(workspaceWantPath('cluster', 's1', false)).toBe('/cluster')
+    expect(workspaceWantPath('chat', 's1', false)).toBe('/s/s1')
+    expect(readLocationRoute({ pathname: '/cluster', search: '' }).routingEnabled).toBe(true)
+  })
+
+  it('对话 ↔ /cluster 进出均走 pushState，popstate 可丝滑往返', () => {
+    window.history.replaceState({}, '', '/s/chat-1')
+    const push = vi.spyOn(window.history, 'pushState')
+    const onPopWorkspace = vi.fn()
+    const selectSession = vi.fn()
+    const sessions = [
+      {
+        id: 'chat-1',
+        title: '会话 1',
+        ownerUserId: 'u1',
+        createdAt: 1,
+        lastAt: 1,
+        updatedAt: '2026-12-29T00:00:00Z',
+        messageCount: 2,
+        pinned: false,
+        projectId: null,
+      },
+    ]
+    const makeOpts = (workspace: 'chat' | 'cluster'): UseAppRouteOptions => ({
+      enabled: true,
+      inWorkspace: true,
+      activeId: 'chat-1',
+      sessions,
+      serverListSettled: true,
+      pendingSessionId: null,
+      clearPendingSession: () => {},
+      selectSession,
+      onPopToRoot: () => {},
+      activePanel: null,
+      workspace,
+      onPopWorkspace,
+    })
+
+    const { rerender } = renderHook((o: UseAppRouteOptions) => useAppRoute(o), {
+      initialProps: makeOpts('chat'),
+    })
+    push.mockClear()
+
+    rerender(makeOpts('cluster'))
+    expect(window.location.pathname).toBe('/cluster')
+    expect(push).toHaveBeenCalledTimes(1)
+
+    rerender(makeOpts('chat'))
+    expect(window.location.pathname).toBe('/s/chat-1')
+    expect(push).toHaveBeenCalledTimes(2)
+
+    act(() => {
+      window.history.pushState({}, '', '/cluster')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('cluster')
+
+    act(() => {
+      window.history.pushState({}, '', '/s/chat-1')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('chat')
+    expect(selectSession).toHaveBeenLastCalledWith('chat-1')
+    push.mockRestore()
   })
 })

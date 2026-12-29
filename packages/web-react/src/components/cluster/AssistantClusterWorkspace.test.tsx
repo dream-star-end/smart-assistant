@@ -1,0 +1,438 @@
+// @vitest-environment jsdom
+import {
+  CLUSTER_DEFAULT_TEMPLATES,
+  CLUSTER_HUB_NODE_ID,
+  type AssistantClusterSnapshot,
+  type ClusterEdge,
+  type ClusterNode,
+} from "@openclaude/protocol/browser";
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as clusterApi from "../../lib/assistantClusterApi";
+import { emitAssistantInflightPush } from "../../lib/assistantPush";
+import { createMemoryAuthSession } from "../../lib/authSession";
+import { AssistantClusterWorkspace } from "./AssistantClusterWorkspace";
+import {
+  NODE_CARD_HEIGHT,
+  NODE_CARD_WIDTH,
+  computeEdgeCurve,
+  computeFitTransform,
+  evalCubic,
+  evalCubicTangent,
+  hitTestEdge,
+  rectEdgePoint,
+} from "./clusterGeometry";
+
+function makeNode(overrides: Partial<ClusterNode> & { id: string; name: string }): ClusterNode {
+  const now = 1_750_000_000_000;
+  return {
+    role: "常驻岗位",
+    icon: "radar",
+    isHub: false,
+    targetAgentId: "research-assistant",
+    modelTier: "fast",
+    duty: "巡检并汇报高价值变化，无变化仅回复 HEARTBEAT_OK。",
+    memory: "",
+    x: 120,
+    y: 120,
+    status: "sleep",
+    scheduleMode: "manual",
+    intervalHours: 24,
+    nextRunAt: null,
+    wakesToday: 2,
+    maxWakesPerDay: 20,
+    activeJobId: null,
+    liveBubble: null,
+    lastSummary: null,
+    lastRunAt: null,
+    approval: null,
+    logs: [],
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function makeEdge(
+  overrides: Partial<ClusterEdge> & { id: string; fromNodeId: string; toNodeId: string },
+): ClusterEdge {
+  const now = 1_750_000_000_000;
+  return {
+    label: "高价值信号",
+    trigger: "non_silent",
+    cooldownMinutes: 10,
+    maxHops: 4,
+    lastFiredAt: null,
+    history: [],
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function makeHubOnlySnapshot(): AssistantClusterSnapshot {
+  const hub = makeNode({
+    id: CLUSTER_HUB_NODE_ID,
+    name: "个人助理",
+    role: "总控 · 编排与汇总",
+    icon: "hub",
+    isHub: true,
+    modelTier: "balanced",
+    x: 282,
+    y: 170,
+    wakesToday: 1,
+  });
+  return {
+    ok: true,
+    revision: 1,
+    nodes: [hub],
+    edges: [],
+    recentEvents: [],
+    templates: CLUSTER_DEFAULT_TEMPLATES,
+    stats: {
+      activeCount: 0,
+      sleepingCount: 1,
+      pausedCount: 0,
+      approvalCount: 0,
+      wakesToday: 1,
+      dailyBudgetCap: 20,
+    },
+    updatedAt: 1_750_000_000_000,
+  };
+}
+
+function makePopulatedSnapshot(): AssistantClusterSnapshot {
+  const hub = makeNode({
+    id: CLUSTER_HUB_NODE_ID,
+    name: "个人助理",
+    role: "总控 · 编排与汇总",
+    icon: "hub",
+    isHub: true,
+    modelTier: "balanced",
+    x: 420,
+    y: 180,
+    status: "sleep",
+    wakesToday: 3,
+  });
+  const radar = makeNode({
+    id: "n-radar",
+    name: "论文雷达",
+    role: "科研 · 新论文扫描",
+    icon: "radar",
+    modelTier: "fast",
+    x: 60,
+    y: 120,
+    status: "running",
+    liveBubble: "正在扫描 arXiv 最新多模态论文…",
+    wakesToday: 4,
+    maxWakesPerDay: 20,
+  });
+  const steward = makeNode({
+    id: "n-steward",
+    name: "日程与账单管家",
+    role: "事务 · 高危审批守门",
+    icon: "shield",
+    modelTier: "fast",
+    x: 60,
+    y: 300,
+    status: "approval",
+    wakesToday: 2,
+    maxWakesPerDay: 20,
+    approval: {
+      confirmationId: "conf-99",
+      title: "外发周报邮件给外部客户",
+      reason: "涉及外部收件人，需要你确认后放行",
+      kind: "risk",
+      expiresAt: 1_750_003_600_000,
+    },
+  });
+  const e1 = makeEdge({
+    id: "e-1",
+    fromNodeId: "n-radar",
+    toNodeId: CLUSTER_HUB_NODE_ID,
+    label: "高价值论文线索",
+  });
+  return {
+    ok: true,
+    revision: 5,
+    nodes: [hub, radar, steward],
+    edges: [e1],
+    recentEvents: [],
+    templates: CLUSTER_DEFAULT_TEMPLATES,
+    stats: {
+      activeCount: 1,
+      sleepingCount: 1,
+      pausedCount: 0,
+      approvalCount: 1,
+      wakesToday: 9,
+      dailyBudgetCap: 60,
+    },
+    updatedAt: 1_750_000_001_000,
+  };
+}
+
+describe("clusterGeometry 纯几何数学", () => {
+  it("rectEdgePoint 精确计算四向与对角矩形边界交点", () => {
+    const rect = { x: 100, y: 100, width: 200, height: 100 }; // center=(200,150), hw=100, hh=50
+    const right = rectEdgePoint(rect, { x: 500, y: 150 }, 0);
+    expect(right.x).toBeCloseTo(300, 4);
+    expect(right.y).toBeCloseTo(150, 4);
+
+    const top = rectEdgePoint(rect, { x: 200, y: -100 }, 4);
+    expect(top.x).toBeCloseTo(200, 4);
+    expect(top.y).toBeCloseTo(96, 4);
+
+    // Target equals center -> falls back to right edge cleanly without NaN
+    const degenerate = rectEdgePoint(rect, { x: 200, y: 150 }, 0);
+    expect(degenerate.x).toBeCloseTo(300, 4);
+    expect(degenerate.y).toBeCloseTo(150, 4);
+  });
+
+  it("computeEdgeCurve 为双向边生成互不重叠的对称贝塞尔曲线", () => {
+    const a = { x: 0, y: 0, width: NODE_CARD_WIDTH, height: NODE_CARD_HEIGHT };
+    const b = { x: 420, y: 0, width: NODE_CARD_WIDTH, height: NODE_CARD_HEIGHT };
+    const forward = computeEdgeCurve(a, b, { bidirectionalOffset: 24 });
+    const backward = computeEdgeCurve(b, a, { bidirectionalOffset: 24 });
+
+    // Opposing directions with same +24 perpendicular offset bow to opposite sides of the chord.
+    expect(Math.abs(forward.mid.y - backward.mid.y)).toBeGreaterThan(20);
+    expect(evalCubic(forward, 0)).toEqual(forward.p0);
+    expect(evalCubic(forward, 1)).toEqual(forward.p3);
+    const tangent = evalCubicTangent(forward, 0.5);
+    expect(tangent.x).toBeGreaterThan(0);
+  });
+
+  it("hitTestEdge 精准区分曲线附近与远离曲线的点击", () => {
+    const a = { x: 0, y: 0, width: NODE_CARD_WIDTH, height: NODE_CARD_HEIGHT };
+    const b = { x: 440, y: 120, width: NODE_CARD_WIDTH, height: NODE_CARD_HEIGHT };
+    const curve = computeEdgeCurve(a, b);
+    expect(hitTestEdge(curve, curve.mid, 10)).toBe(true);
+    expect(hitTestEdge(curve, { x: curve.mid.x, y: curve.mid.y + 80 }, 10)).toBe(false);
+  });
+
+  it("computeFitTransform 合理居中并缩放节点群，空列表不崩溃", () => {
+    const empty = computeFitTransform([], { width: 1000, height: 600 });
+    expect(empty.scale).toBe(1);
+    expect(empty.x).toBe(500);
+    expect(empty.y).toBe(300);
+
+    const rects = [
+      { x: 0, y: 0, width: 224, height: 114 },
+      { x: 800, y: 500, width: 224, height: 114 },
+    ];
+    const fit = computeFitTransform(rects, { width: 1000, height: 700 });
+    expect(fit.scale).toBeGreaterThanOrEqual(0.45);
+    expect(fit.scale).toBeLessThanOrEqual(1.1);
+    // Content center (512, 307) maps to viewport center (500, 350).
+    expect(512 * fit.scale + fit.x).toBeCloseTo(500, 3);
+    expect(307 * fit.scale + fit.y).toBeCloseTo(350, 3);
+  });
+});
+
+describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("仅含总控节点时展示推荐模板导入入口，点击后导入 5 节点集群", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-1");
+    const seeded = makePopulatedSnapshot();
+    const fetchMock = vi
+      .spyOn(clusterApi, "fetchClusterSnapshot")
+      .mockResolvedValue(makeHubOnlySnapshot());
+    const seedMock = vi.spyOn(clusterApi, "seedStarterCluster").mockResolvedValue({
+      ok: true,
+      snapshot: seeded,
+    });
+
+    render(<AssistantClusterWorkspace auth={auth} />);
+
+    expect(await screen.findByTestId("cluster-node-hub")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const seedBtn = screen.getByTestId("cluster-seed-starter-btn");
+    expect(seedBtn).toHaveTextContent("导入推荐 5 节点集群");
+
+    fireEvent.click(seedBtn);
+
+    await waitFor(() => {
+      expect(seedMock).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByTestId("cluster-node-n-radar")).toBeInTheDocument();
+    expect(screen.getByTestId("cluster-node-n-steward")).toBeInTheDocument();
+  });
+
+  it("打开新建节点弹窗可一键招入模板或提交自定义节点，演示流光 0 网络请求", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-2");
+    const populated = makePopulatedSnapshot();
+    const fetchMock = vi
+      .spyOn(clusterApi, "fetchClusterSnapshot")
+      .mockResolvedValue(populated);
+    const createdNode = makeNode({ id: "n-custom", name: "竞品哨兵", modelTier: "balanced" });
+    const createMock = vi.spyOn(clusterApi, "createClusterNode").mockResolvedValue({
+      ok: true,
+      createdNodeId: "n-custom",
+      snapshot: {
+        ...populated,
+        nodes: [...populated.nodes, createdNode],
+      },
+    });
+
+    render(<AssistantClusterWorkspace auth={auth} />);
+    await screen.findByTestId("cluster-node-n-radar");
+
+    // Local 0-token demo animation triggers toast without extra API calls.
+    fireEvent.click(screen.getByTestId("cluster-demo-flow-btn"));
+    expect(await screen.findByTestId("cluster-toast")).toHaveTextContent("0 Token");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Open create modal and verify 6 preset templates + custom form submission.
+    fireEvent.click(screen.getByTestId("cluster-create-node-btn"));
+    const modal = await screen.findByTestId("cluster-create-modal");
+    expect(within(modal).getByText("代码守夜人")).toBeInTheDocument();
+
+    fireEvent.change(within(modal).getByLabelText("节点名称 *"), {
+      target: { value: "竞品哨兵" },
+    });
+    fireEvent.click(within(modal).getByRole("button", { name: "创建节点" }));
+
+    await waitFor(() => {
+      expect(createMock).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({ name: "竞品哨兵" }),
+      );
+    });
+    expect(await screen.findByTestId("cluster-node-n-custom")).toBeInTheDocument();
+  });
+
+  it("点击节点打开检查器，支持改模型档位、Steer 纠偏、删节点与撤销重建，且总控不可删", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-3");
+    const populated = makePopulatedSnapshot();
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue(populated);
+
+    const patchMock = vi.spyOn(clusterApi, "patchClusterNode").mockResolvedValue({
+      ok: true,
+      snapshot: {
+        ...populated,
+        nodes: populated.nodes.map((n) =>
+          n.id === "n-radar" ? { ...n, modelTier: "heavy" } : n,
+        ),
+      },
+    });
+    const steerMock = vi.spyOn(clusterApi, "steerClusterNode").mockResolvedValue({
+      ok: true,
+      snapshot: populated,
+    });
+    const deleteMock = vi.spyOn(clusterApi, "deleteClusterNode").mockResolvedValue({
+      ok: true,
+      snapshot: {
+        ...populated,
+        nodes: populated.nodes.filter((n) => n.id !== "n-radar"),
+      },
+    });
+    const recreateMock = vi.spyOn(clusterApi, "createClusterNode").mockResolvedValue({
+      ok: true,
+      createdNodeId: "n-radar-restored",
+      snapshot: populated,
+    });
+
+    render(<AssistantClusterWorkspace auth={auth} />);
+    const radarCard = await screen.findByTestId("cluster-node-n-radar");
+
+    // Select hub first -> must not show delete button.
+    const hubCard = screen.getByTestId("cluster-node-hub");
+    fireEvent.click(within(hubCard).getByRole("button", { name: "个人助理" }));
+    const hubInspector = await screen.findByTestId("cluster-inspector");
+    expect(within(hubInspector).queryByRole("button", { name: "删除节点" })).toBeNull();
+
+    // Select radar node -> change tier, steer, delete, then undo.
+    fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
+    const inspector = await screen.findByTestId("cluster-inspector");
+
+    fireEvent.click(within(inspector).getByRole("button", { name: /强推理/ }));
+    await waitFor(() => {
+      expect(patchMock).toHaveBeenCalledWith(auth, "n-radar", { modelTier: "heavy" });
+    });
+
+    fireEvent.change(within(inspector).getByLabelText("原地插话纠偏（Steer）"), {
+      target: { value: "只看评测类论文" },
+    });
+    fireEvent.click(within(inspector).getByRole("button", { name: "发送纠偏" }));
+    await waitFor(() => {
+      expect(steerMock).toHaveBeenCalledWith(auth, "n-radar", { message: "只看评测类论文" });
+    });
+
+    fireEvent.click(within(inspector).getByRole("button", { name: "删除节点" }));
+    await waitFor(() => {
+      expect(deleteMock).toHaveBeenCalledWith(auth, "n-radar");
+    });
+
+    const undoToast = await screen.findByTestId("cluster-toast");
+    fireEvent.click(within(undoToast).getByRole("button", { name: "撤销重建" }));
+    await waitFor(() => {
+      expect(recreateMock).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({ name: "论文雷达" }),
+      );
+    });
+  });
+
+  it("内联待拍板审批放行、自然语言指挥栏与 WS cluster 推送联动", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-4");
+    const populated = makePopulatedSnapshot();
+    const fetchMock = vi
+      .spyOn(clusterApi, "fetchClusterSnapshot")
+      .mockResolvedValue(populated);
+    const resolveMock = vi.spyOn(clusterApi, "resolveClusterConfirmation").mockResolvedValue({
+      ok: true,
+      confirmationId: "conf-99",
+      status: "confirmed",
+    } as never);
+    const cmdMock = vi.spyOn(clusterApi, "sendClusterCommand").mockResolvedValue({
+      ok: true,
+      reply: "已招入「论文雷达」并连接到深度研判员",
+      snapshot: populated,
+    });
+
+    render(<AssistantClusterWorkspace auth={auth} />);
+    const approvalBar = await screen.findByTestId("cluster-node-approval-n-steward");
+
+    // Inline approve button calls resolveClusterConfirmation with 'confirm'.
+    fireEvent.click(within(approvalBar).getByRole("button", { name: "批准放行" }));
+    await waitFor(() => {
+      expect(resolveMock).toHaveBeenCalledWith(auth, "conf-99", "confirm");
+    });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    // Natural language command bar sends command & shows hub reply bubble.
+    fireEvent.change(screen.getByTestId("cluster-command-input"), {
+      target: { value: "招一个「论文雷达」连给「深度研判员」" },
+    });
+    fireEvent.submit(screen.getByTestId("cluster-command-form"));
+    await waitFor(() => {
+      expect(cmdMock).toHaveBeenCalledWith(auth, {
+        text: "招一个「论文雷达」连给「深度研判员」",
+      });
+    });
+    expect(await screen.findByTestId("cluster-node-bubble-hub")).toHaveTextContent(
+      "已招入「论文雷达」并连接到深度研判员",
+    );
+
+    // WS cluster push refreshes snapshot automatically.
+    emitAssistantInflightPush({
+      type: "sys.assistant_inflight",
+      reason: "cluster",
+      updatedAt: Date.now(),
+    });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+  });
+});
