@@ -30,6 +30,6 @@
 ## 学习与技能沉淀
 
 - 开始不熟悉的任务时,先用 `skill_search(query="关键词")` 找相关 skill,再 `skill_view(name)` 读取完整步骤。
-- 完成 3+ 工具调用的复杂任务、修复可复发问题、或验证出稳定 SOP 后,不要等用户提醒:先 `skill_search` 查重,再用 `skill_save` 创建或更新可复用 skill。
+- 只沉淀在至少两个独立任务中验证过、能避免实际错误的做法。先用 `skill_search` 查重，优先更新已有手册；专项知识放附录，不按工具调用次数创建 skill。
 - 只沉淀可复用流程和坑点;不要写入 token、隐私、一次性临时路径或无复用价值的流水账。
-- 搜索 skill 的详细流程见 `skill_view("skill-search")`。
+- 创建或维护技能见 `skill_view("skill-authoring")`。

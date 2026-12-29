@@ -128,3 +128,34 @@ test('real store + MCP/CLI handler: unchanged catalog, one heat hit, version loc
   assert.deepEqual(await read(), baseline)
   assert.equal((await read(path)).isError, true)
 })
+
+test('folded names resolve once in the visible catalog; real entries and eval arms win', async () => {
+  const folder = join(home, 'skills', 'merged-guide')
+  const nested = join(folder, 'references', 'old-guide', 'references')
+  mkdirSync(nested, { recursive: true })
+  const guide = (slug: string, alias: string) =>
+    `---\nname: ${slug}\ndescription: case\ntags: [alias:${alias}]\n---\n${slug} content\n`
+  writeFileSync(join(folder, 'SKILL.md'), guide('merged-guide', 'old-guide'))
+  writeFileSync(join(nested, 'one.md'), 'nested evidence')
+  const store = buildMcpSkillStore({ OPENCLAUDE_AGENT_ID: 'main' })
+  const read = (subfile?: string, env: NodeJS.ProcessEnv = {}) =>
+    handleSkillViewRead(store, { name: 'old-guide', subfile }, { agentId: 'main', env, allowSideEffects: false })
+  assert.equal((await store.list()).some(s => s.name === 'old-guide'), false)
+  assert.match((await read()).content[0]!.text, /merged-guide content/)
+  assert.equal((await read('references/one.md')).content[0]!.text, 'nested evidence')
+  assert.equal((await read('references/../../SKILL.md')).isError, true)
+  for (const target of ['merged-guide', 'old-guide']) {
+    assert.equal((await read(undefined, { OPENCLAUDE_SKILL_EVAL_EXCLUDE: target })).isError, true)
+    assert.equal((await read(undefined, { OPENCLAUDE_SKILL_EVAL_DRAFT_NAME: target })).isError, true)
+  }
+  const second = join(home, 'skills', 'another-guide')
+  mkdirSync(second)
+  writeFileSync(join(second, 'SKILL.md'), guide('another-guide', 'old-guide'))
+  assert.equal((await read()).isError, true)
+  rmSync(second, { recursive: true })
+  const exact = join(home, 'skills', 'old-guide')
+  mkdirSync(exact)
+  writeFileSync(join(exact, 'SKILL.md'), guide('old-guide', 'some-other-name'))
+  assert.match((await read()).content[0]!.text, /old-guide content/)
+  assert.equal((await read('references/one.md')).isError, true)
+})

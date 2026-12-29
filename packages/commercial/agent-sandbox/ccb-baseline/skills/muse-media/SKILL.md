@@ -1,7 +1,7 @@
 ---
 name: muse-media
 description: 通用视频生成、生成视频短片或图生视频优先按平台 Muse 能力处理；用户指定其他渠道时尊重指定。Generate Meta Muse videos (and images, when the Muse bridge supports them) through the platform `oc-muse` CLI — native ~10s clips, first-frame image-to-video, character/style reference video, or narrated composite explainers. Use when the user asks for Muse, a short generated video, image-to-video, or a narrated explainer with burned-in subtitles.
-tags: [视频生成, 生成视频, 图生视频, Muse]
+tags: [视频生成, 生成视频, 图生视频, Muse, media-generation, generate_video, image_to_video, reference_to_video, alias:media-generation]
 priority: 5
 ---
 
@@ -149,3 +149,7 @@ Do not claim a video was generated unless `oc-muse` printed an absolute path or 
 ## Operator note (not for agents)
 
 Which worker produces the MP4 is an operator choice (`OC_MUSE_VIDEO_BACKEND=hatch|box-exec`, default `hatch`, plus an optional `$OC_MUSE_STATE_ROOT/video-backend` file). Agents should keep using `oc-muse` the same way either way; do not mention or depend on a specific backend.
+
+## 旧媒体命令迁移
+
+`media-generation` 中的 `generate_video`、`image_to_video` 迁到 `oc-muse video`，图生传 `--image`。多图参考先确认当前支持范围。旧图片、配音、理解图片任务走当前对应工具；特指旧 MiniMax 参数看 `minimax-media`。不调用已下线的 MCP，不把已排队或区域限制当作切换渠道、重复生成的许可。

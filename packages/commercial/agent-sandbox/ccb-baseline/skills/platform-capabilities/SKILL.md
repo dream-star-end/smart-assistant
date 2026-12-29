@@ -1,8 +1,8 @@
 ---
 name: platform-capabilities
-description: "从简 (claudeai.chat) 平台核心能力: 多媒体收发、内联富内容、htmlpreview、容器网站原生预览、HTML Canvas、界面与交互 demo"
-version: "2.2.0"
-tags: [system, platform, media, rich-content, htmlpreview, container-preview, canvas, ui-preview]
+description: "从简 (claudeai.chat) 平台能力：多媒体收发、内联富内容、htmlpreview、容器网站原生预览、HTML Canvas、界面与交互 demo；按需核对本轮助手身份、运行环境、可用工具与文件持久化边界。"
+version: "2.3.0"
+tags: [system, platform, media, rich-content, htmlpreview, container-preview, canvas, ui-preview, system-info, alias:system-info, 生成图片, 图片生成, 你是谁]
 priority: 9
 ---
 
@@ -128,13 +128,21 @@ htmlpreview 在回答里无缝显示(无边框和标题栏,高度随内容,跟�
 MCP 工具返回的 URL (OSS 图片/音频链接) 也会自动内联渲染,直接贴 URL 即可。
 不要建议用户 SCP/wget 下载文件。
 
+## 身份和环境核对（仅按所问回答）
+
+- 只问“你是谁”就按本轮明确的身份简答，不查环境。引擎、模型和版本以当前会话或平台明确披露的信息为准，不从品牌、工具名、路径或系统账号推断。
+- 工具和服务以本轮可用权限及实际返回为准，技能目录、配置项不证明服务已接通。运行时资源限制与订阅额度分开核对，不假设任意地址可达。
+- 仅核对用户所问、当前项目允许披露的字段；只读挂载看实际挂载选项，不凭权限位判断。可写不等于能跨重启保留，下表以当前实例挂载为准。不能核实的就说明未知，不输出环境变量清单、内部配置或凭据。
+- 询问能力不授权修改配置或清理数据。另有明确记忆管理请求才按 `memory-management` 处理；账单或订阅问题指向当前平台官方客服，故障和功能建议指向反馈入口。
+
 ## 持久化路径速查
 
 | 路径 | 用途 | 跨重启 |
 |------|------|-------|
 | `/home/agent/.openclaude/generated/` | 你生成给用户的多媒体文件 | ✅ 保留 |
 | `/home/agent/.openclaude/uploads/` | 用户上传给你的文件 | ✅ 保留 |
-| `/home/agent/.openclaude/agents/<id>/skills/` | 你 `skill_save` 创建的 skill(从简 SkillStore) | ✅ 保留 |
+| `/home/agent/.openclaude/skills/` | 默认助手写入的用户共享技能，按成员范围可见 | ✅ 保留 |
+| `/home/agent/.openclaude/agents/<id>/skills/` | 成员独立技能或历史版本 | ✅ 保留 |
 | `/run/oc/claude-config/projects/` | 会话 / 记忆 / 项目状态 | ✅ 保留 |
 | `/run/oc/claude-config/CLAUDE.md` | 平台守则(只读) | ✅ 只读 |
 | `/run/oc/claude-config/skills/` | 平台基线 skill(只读) | ✅ 只读 |

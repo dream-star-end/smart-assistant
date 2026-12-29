@@ -1,7 +1,7 @@
 ---
 name: coding-suite
-description: 编程工作流，含多系统 App 开发（原生鸿蒙 HarmonyOS、Android 安卓、iOS、Expo、Flutter、Tauri）与构建验收。需要在代码库中实现功能、修复 bug 或重构，且需要选择工作流时使用；纯概念问答不触发。
-tags: [coding, software, debug, test, review, refactor, git, app, ios, android, harmonyos, expo, flutter, tauri]
+description: 编程工作流，含多系统 App 开发（原生鸿蒙 HarmonyOS、Android 安卓、iOS、Expo、Flutter、Tauri）与构建验收。按需用于实现、重构、复杂故障调试、回归测试、TDD 和代码评审（PR / diff）；纯概念问答不触发。
+tags: [coding, software, debug, test, review, refactor, git, app, ios, android, harmonyos, expo, flutter, tauri, debugging, testing, code-review, bug, 代码审查, 写测试, alias:code-review, alias:debugging, alias:testing, 测试失败, 评审代码]
 priority: 5
 ---
 
@@ -13,12 +13,12 @@ priority: 5
 ## 按任务选路
 
 - 实现功能：定位相关文件、调用方与既有模式后，选择最小合理改动。
-- 修 bug：需要复现与根因定位方法时读 `debugging`。
-- 写测试：需要设计测试或红绿对照方法时读 `testing`。
-- 代码评审：用户要求 review 或复杂变更需要系统检查时读 `code-review`。
+- 调试：先确认复现的是目标故障，修前修后用同一用例对照。难复现或根因不明时看 `references/debugging/SKILL.md`。
+- 测试：检查实际执行了哪些用例；零用例或跳过不算通过。设计回归用例或做 TDD 时看 `references/testing/SKILL.md`。
+- 评审：针对指定改动给出有证据的缺陷与修法，风格建议不阻断。需要系统评审时看 `references/code-review/SKILL.md`。
 - 重构：先建立行为保护，再改结构并验证行为不变。
 
-已能直接完成的局部修改，不为走流程叠加加载上述技能；既定独立审计不得省略。
+以上参考仅按需读取，例如 `skill_view("coding-suite", subfile="references/testing/SKILL.md")`。小改不叠加读取；既定独立审计不得省略。
 
 ## 应用开发
 

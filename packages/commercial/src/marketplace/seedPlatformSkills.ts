@@ -4,7 +4,7 @@
  * 设计原则（与 seedPlatformAgents 同源信任链）：
  *  - 内容源头：
  *    - 基线技能（source: 'baseline'，1..26）：从 `packages/commercial/agent-sandbox/ccb-baseline/skills/<slug>/SKILL.md`
- *      读取真实基线技能文档（src/、dist/ 与线上 release 布局一致），经最小化的公开市场脱敏
+ *      （调试、测试和评审已迁到 `coding-suite/references/<slug>/SKILL.md`）读取真实基线技能文档（src/、dist/ 与线上 release 布局一致），经最小化的公开市场脱敏
  *      （抽象容器内部绝对路径 `/run/oc/...`、内部 token 环境变量名与内联 `<script>` 示范标签）后入管线；
  *    - 精选开源技能（source: 'curated'，27..48）：从 `packages/commercial/marketplace-catalog/skills/<slug>/SKILL.md`
  *      读取经 OpenClaude 本地化适配的精选开源技能，并加载同目录下的 `references/`、`assets/`、`evals/`、`scripts/`
@@ -20,7 +20,7 @@
  *    - 若管理员通过 kill-switch 下架（`LISTING_REVOKED`），尊重下架决定，干净跳过；
  *    - 单个技能异常隔离记录，绝不阻断其余技能或服务启动。
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -168,6 +168,24 @@ export function sanitizeBaselineBodyForMarketplace(body: string): string {
   return out
 }
 
+// Three existing marketplace slugs are now on-demand chapters of coding-suite.
+// Resolve the layout once per lookup: a partial/broken new baseline must never
+// silently publish a stale top-level copy from a previous deployment.
+const CODING_CHAPTERS = ['code-review', 'debugging', 'testing']
+
+function codingChapterFile(baselineDir: string, slug: string): string {
+  const root = realpathSync(baselineDir)
+  const refs = path.join(root, 'coding-suite', 'references')
+  const folded = CODING_CHAPTERS.some((name) =>
+    lstatSync(path.join(refs, name), { throwIfNoEntry: false }),
+  )
+  const file = path.join(folded ? refs : root, slug, 'SKILL.md')
+  if (realpathSync(file) !== file || !statSync(file).isFile()) {
+    throw new Error(`Invalid baseline coding chapter: ${slug}`)
+  }
+  return file
+}
+
 /**
  * 从磁盘读取单个官方技能 SKILL.md（对 curated 同步收集多文件 bundle）并运行权威
  * `prepareSkillPublish` 管线（校验 + 静态扫描 + canonical 重建）。
@@ -180,7 +198,10 @@ export function preparePlatformSkill(
 ): SkillPublishPrepared | SkillPublishReject {
   const isCurated = def.source === 'curated'
   const skillDir = path.join(isCurated ? curatedSkillsDir : baselineSkillsDir, def.slug)
-  const skillMdPath = path.join(skillDir, 'SKILL.md')
+  const skillMdPath =
+    !isCurated && CODING_CHAPTERS.includes(def.slug)
+      ? codingChapterFile(baselineSkillsDir, def.slug)
+      : path.join(skillDir, 'SKILL.md')
   const raw = readFileSync(skillMdPath, 'utf8')
   const stripped = stripSkillFrontmatter(raw)
   const body = isCurated ? stripped : sanitizeBaselineBodyForMarketplace(stripped)

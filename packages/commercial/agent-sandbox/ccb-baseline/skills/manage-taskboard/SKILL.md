@@ -3,7 +3,7 @@ name: manage-taskboard
 description: "任务面板(oc-taskboard)的认领、推进与评论铁律。用户说「记成单 / 认领这张卡 / 推进任务 / 任务面板」或你要读写 /api/board 单据时使用。"
 version: "1.0.1"
 tags: [system, taskboard, oc-task]
-related_skills: [scheduled-tasks, skill-management]
+related_skills: [scheduled-tasks, skill-authoring]
 priority: 6
 ---
 

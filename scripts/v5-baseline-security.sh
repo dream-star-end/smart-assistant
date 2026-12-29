@@ -10,17 +10,13 @@ set -euo pipefail
 BASELINE_REL="packages/commercial/agent-sandbox/ccb-baseline"
 MANIFEST_REL=".baseline-manifest.json"
 
-# Keep in lock-step with V3_CCB_BASELINE_SKILL_NAMES in v3supervisor.ts.
+# Keep in lock-step with V3_CCB_BASELINE_SKILL_NAMES in platformDefaults.ts.
 # scripts/__tests__/v5ReleaseSafety.test.ts enforces the mirror.
 EXPECTED_SKILLS=(
-  system-info
   memory-management
   platform-capabilities
   scheduled-tasks
   wechat-notify
-  skill-management
-  skill-search
-  scansci-pdf
   web-context
   browser
   document-writing
@@ -47,9 +43,6 @@ EXPECTED_SKILLS=(
   office-suite
   coding-suite
   cursor-cli
-  code-review
-  debugging
-  testing
   skill-authoring
   app-connectors
   connector-authoring
@@ -74,9 +67,9 @@ MIN_FORBIDDEN_SKILLS=()
 MIN_FORBIDDEN_RELATIVE_PATHS=()
 
 # Serving predecessor compatibility only: skills a later release retired that an older serving
-# release still carries (oc-vision, retired by OCV5-547). Legacy mode accepts them when present;
+# release still carries (OCV5-547, OCV5-1746). Legacy mode accepts them when present;
 # new releases remain exact-manifest strict.
-LEGACY_RETIRED_SKILLS=(oc-vision)
+LEGACY_RETIRED_SKILLS=(oc-vision system-info skill-management skill-search scansci-pdf code-review debugging testing)
 
 # Serving predecessor compatibility only: pre-admin/taskboard releases may lack
 # the two admin prompt variants and the cursor/taskboard skills; releases built

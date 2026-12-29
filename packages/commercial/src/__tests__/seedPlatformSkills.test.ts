@@ -17,7 +17,15 @@
  *  6. 验证 internalProxyBootstrap.ts 在 v5 leader 回调中完成接线。
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
@@ -237,6 +245,46 @@ describe('seedPlatformSkills — 48 个官方技能（26 基线 + 22 精选开�
 })
 
 describe('seedPlatformSkills — bundle 收集与路径解析', () => {
+  test('编程专题沿用原商品名，兼容旧基线；新附录损坏或越界时不回读旧副本', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'oc-skill-chapters-'))
+    try {
+      const refs = path.join(dir, 'coding-suite', 'references')
+      const chapters = ['code-review', 'debugging', 'testing'].map((slug) => {
+        const def = PLATFORM_BASELINE_SKILL_DEFS.find((item) => item.slug === slug)
+        assert.ok(def)
+        const direct = path.join(dir, slug)
+        mkdirSync(direct)
+        writeFileSync(
+          path.join(direct, 'SKILL.md'),
+          `# Legacy guide for ${slug} with a reproducible example.`,
+        )
+        return def
+      })
+      for (const def of chapters) {
+        const legacy = preparePlatformSkill(def, dir)
+        assert.ok(legacy.ok)
+        assert.match(legacy.rawSkillMd, /Legacy guide/)
+      }
+      for (const def of chapters) {
+        const chapter = path.join(refs, def.slug)
+        mkdirSync(chapter, { recursive: true })
+        const file = path.join(chapter, 'SKILL.md')
+        assert.throws(() => preparePlatformSkill(def, dir), { code: 'ENOENT' })
+        symlinkSync(path.join(dir, def.slug, 'SKILL.md'), file)
+        assert.throws(() => preparePlatformSkill(def, dir), /Invalid baseline coding chapter/)
+        rmSync(file)
+        const body = `# Current chapter for ${def.slug} with a reproducible example.`
+        writeFileSync(file, body)
+        const current = preparePlatformSkill(def, dir)
+        assert.ok(current.ok)
+        assert.equal(current.slug, def.slug)
+        assert.equal(stripSkillFrontmatter(current.rawSkillMd), body)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('collectSkillBundleFiles 正确收集 references/scripts/assets/evals，绝不混入 LICENSE、SKILL.md、隐藏文件、__pycache__ 或超深文件', () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'oc-skill-bundle-test-'))
     try {
