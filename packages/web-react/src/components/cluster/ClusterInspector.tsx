@@ -92,14 +92,14 @@ function InspectorHeader({
         </div>
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <h2 className="truncate text-[14px] font-semibold text-fg">{title}</h2>
+            <h2 className="truncate text-title font-semibold text-fg">{title}</h2>
             {badge && (
-              <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+              <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-semibold text-accent">
                 {badge}
               </span>
             )}
           </div>
-          <p className="truncate text-[11.5px] text-faint">{subtitle}</p>
+          <p className="truncate text-caption text-faint">{subtitle}</p>
         </div>
       </div>
       <button
@@ -125,17 +125,17 @@ function NodeApprovalBanner({
 }) {
   return (
     <div className="rounded-xl border border-warning/35 bg-warning-soft p-3">
-      <div className="flex items-center gap-1.5 text-[12px] font-semibold text-warning">
+      <div className="flex items-center gap-1.5 text-meta font-semibold text-warning">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
         <span>待你拍板：{approval.title}</span>
       </div>
-      <p className="mt-1 text-[11.5px] leading-relaxed text-muted">{approval.reason}</p>
+      <p className="mt-1 text-caption leading-relaxed text-muted">{approval.reason}</p>
       <div className="mt-2.5 flex gap-2">
         <button
           type="button"
           disabled={busy}
           onClick={() => void onResolveApproval(approval.confirmationId, "confirm")}
-          className="flex-1 rounded-lg bg-warning px-2.5 py-1.5 text-[12px] font-medium text-warning-fg hover:opacity-90 disabled:opacity-50"
+          className="flex-1 rounded-lg bg-warning px-2.5 py-1.5 text-meta font-medium text-warning-fg hover:opacity-90 disabled:opacity-50"
         >
           批准放行
         </button>
@@ -143,7 +143,7 @@ function NodeApprovalBanner({
           type="button"
           disabled={busy}
           onClick={() => void onResolveApproval(approval.confirmationId, "cancel")}
-          className="rounded-lg border border-border bg-surface px-3 py-1.5 text-[12px] font-medium text-muted hover:bg-hover disabled:opacity-50"
+          className="rounded-lg border border-border bg-surface px-3 py-1.5 text-meta font-medium text-muted hover:bg-hover disabled:opacity-50"
         >
           驳回
         </button>
@@ -164,7 +164,7 @@ function NodeTierAndScheduleSection({
   return (
     <>
       <section className="space-y-1.5">
-        <div className="text-[12px] font-medium text-muted">模型快慢分层</div>
+        <div className="text-meta font-medium text-muted">模型快慢分层</div>
         <div className="grid grid-cols-3 gap-1 rounded-xl border border-border bg-bg/70 p-1">
           {MODEL_TIERS.map((tier) => {
             const active = node.modelTier === tier.value;
@@ -183,8 +183,8 @@ function NodeTierAndScheduleSection({
                     : "text-muted hover:bg-hover hover:text-fg"
                 }`}
               >
-                <div className="text-[12px] font-semibold leading-tight">{tier.label}</div>
-                <div className="mt-0.5 text-[10px] text-faint">{tier.hint}</div>
+                <div className="text-meta font-semibold leading-tight">{tier.label}</div>
+                <div className="mt-0.5 text-micro text-faint">{tier.hint}</div>
               </button>
             );
           })}
@@ -192,7 +192,7 @@ function NodeTierAndScheduleSection({
       </section>
 
       <section className="space-y-2">
-        <div className="flex items-center gap-1.5 text-[12px] font-medium text-muted">
+        <div className="flex items-center gap-1.5 text-meta font-medium text-muted">
           <Clock className="h-3.5 w-3.5 text-faint" />
           <span>触发方式</span>
         </div>
@@ -210,7 +210,7 @@ function NodeTierAndScheduleSection({
                 disabled={busy}
                 aria-pressed={active}
                 onClick={() => void onPatchNode(node.id, patch)}
-                className={`rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+                className={`rounded-lg border px-2.5 py-1.5 text-meta font-medium transition-colors ${
                   active
                     ? "border-accent/50 bg-accent-soft text-accent"
                     : "border-border bg-surface text-muted hover:bg-hover"
@@ -231,7 +231,7 @@ function NodeTierAndScheduleSection({
                 onClick={() =>
                   void onPatchNode(node.id, { scheduleMode: "interval", intervalHours: h })
                 }
-                className={`flex-1 rounded-lg border py-1 text-[11.5px] font-medium transition-colors ${
+                className={`flex-1 rounded-lg border py-1 text-caption font-medium transition-colors ${
                   node.intervalHours === h
                     ? "border-accent bg-accent-soft text-accent"
                     : "border-border bg-surface text-muted hover:bg-hover"
@@ -257,10 +257,6 @@ function NodeSteerAndLogsSection({
   const [steerInput, setSteerInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    setSteerInput("");
-  }, [node.id]);
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = steerInput.trim();
@@ -277,7 +273,7 @@ function NodeSteerAndLogsSection({
   return (
     <>
       <section className="space-y-1.5">
-        <label htmlFor="cluster-steer-input" className="text-[12px] font-medium text-muted">
+        <label htmlFor="cluster-steer-input" className="text-meta font-medium text-muted">
           原地插话纠偏（Steer）
         </label>
         <form onSubmit={handleSubmit} className="flex gap-1.5">
@@ -287,13 +283,13 @@ function NodeSteerAndLogsSection({
             value={steerInput}
             onChange={(e) => setSteerInput(e.target.value)}
             placeholder="例如：优先关注多模态评测论文，忽略营销稿"
-            className="oc-field-control min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-[12px] text-fg outline-none"
+            className="oc-field-control min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-meta text-fg outline-none"
           />
           <button
             type="submit"
             disabled={!steerInput.trim() || submitting}
             aria-label="发送纠偏"
-            className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-accent px-2.5 py-1.5 text-[12px] font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-45"
+            className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-accent px-2.5 py-1.5 text-meta font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-45"
           >
             <Send className="h-3.5 w-3.5" />
             <span>纠偏</span>
@@ -302,14 +298,14 @@ function NodeSteerAndLogsSection({
       </section>
 
       <section className="space-y-2">
-        <div className="text-[12px] font-medium text-muted">岗位记忆与最近日志</div>
+        <div className="text-meta font-medium text-muted">岗位记忆与最近日志</div>
         {node.memory.trim() && (
-          <div className="whitespace-pre-wrap rounded-xl border border-border bg-bg/60 px-2.5 py-2 text-[11.5px] leading-relaxed text-muted">
+          <div className="whitespace-pre-wrap rounded-xl border border-border bg-bg/60 px-2.5 py-2 text-caption leading-relaxed text-muted">
             {node.memory}
           </div>
         )}
         {node.logs.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-border px-3 py-2.5 text-[11.5px] text-faint">
+          <p className="rounded-xl border border-dashed border-border px-3 py-2.5 text-caption text-faint">
             暂无运行记录，节点当前处于零消耗静默待命。
           </p>
         ) : (
@@ -317,12 +313,12 @@ function NodeSteerAndLogsSection({
             {node.logs.slice(0, 8).map((entry) => (
               <li
                 key={entry.id}
-                className="flex items-start gap-2 rounded-lg border border-border/70 bg-bg/40 px-2.5 py-1.5 text-[11.5px]"
+                className="flex items-start gap-2 rounded-lg border border-border/70 bg-bg/40 px-2.5 py-1.5 text-caption"
               >
                 <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${LOG_DOT_BY_KIND[entry.kind]}`} />
                 <div className="min-w-0 flex-1">
                   <p className="leading-snug text-fg [overflow-wrap:anywhere]">{entry.text}</p>
-                  <span className="text-[10px] tabular-nums text-faint">{formatTime(entry.at)}</span>
+                  <span className="text-micro tabular-nums text-faint">{formatTime(entry.at)}</span>
                 </div>
               </li>
             ))}
@@ -348,7 +344,7 @@ function NodeQuotaAndDutySection({
   useEffect(() => {
     setDutyDraft(node.duty);
     setMaxWakesDraft(node.maxWakesPerDay);
-  }, [node.id, node.duty, node.maxWakesPerDay]);
+  }, [node.duty, node.maxWakesPerDay]);
 
   const commitMaxWakes = () => {
     if (maxWakesDraft !== node.maxWakesPerDay) {
@@ -360,7 +356,7 @@ function NodeQuotaAndDutySection({
     <>
       <section className="space-y-1.5">
         <div className="flex items-center justify-between">
-          <label htmlFor="cluster-inspector-duty" className="text-[12px] font-medium text-muted">
+          <label htmlFor="cluster-inspector-duty" className="text-meta font-medium text-muted">
             岗位职责
           </label>
           {dutyDraft.trim() !== node.duty.trim() && (
@@ -368,7 +364,7 @@ function NodeQuotaAndDutySection({
               type="button"
               disabled={busy}
               onClick={() => void onPatchNode(node.id, { duty: dutyDraft.trim() })}
-              className="rounded-md bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-50"
+              className="rounded-md bg-accent px-2 py-0.5 text-caption font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-50"
             >
               保存职责
             </button>
@@ -380,12 +376,12 @@ function NodeQuotaAndDutySection({
           value={dutyDraft}
           onChange={(e) => setDutyDraft(e.target.value)}
           placeholder="描述这个常驻岗位的职责边界与静默条件…"
-          className="oc-field-control w-full resize-none rounded-xl px-2.5 py-2 text-[12.5px] leading-relaxed text-fg outline-none"
+          className="oc-field-control w-full resize-none rounded-xl px-2.5 py-2 text-meta leading-relaxed text-fg outline-none"
         />
       </section>
 
       <section className="space-y-1.5">
-        <div className="flex items-center justify-between text-[12px]">
+        <div className="flex items-center justify-between text-meta">
           <label htmlFor="cluster-max-wakes-slider" className="font-medium text-muted">
             单日唤醒熔断上限
           </label>
@@ -404,7 +400,7 @@ function NodeQuotaAndDutySection({
           onKeyUp={commitMaxWakes}
           className="w-full accent-[var(--accent)]"
         />
-        <div className="flex justify-between text-[10.5px] text-faint">
+        <div className="flex justify-between text-micro text-faint">
           <span>{CLUSTER_MIN_WAKES_PER_DAY} 次</span>
           <span>超限自动熔断止损</span>
           <span>{CLUSTER_MAX_WAKES_PER_DAY} 次</span>
@@ -434,7 +430,7 @@ function NodeActionFooter({
         type="button"
         disabled={busy || paused || node.status === "running"}
         onClick={() => void onWakeNode(node.id)}
-        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-[12px] font-medium text-accent-fg transition-colors hover:bg-accent-strong disabled:opacity-45"
+        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-meta font-medium text-accent-fg transition-colors hover:bg-accent-strong disabled:opacity-45"
       >
         <Zap className="h-3.5 w-3.5" />
         <span>立即唤醒</span>
@@ -444,7 +440,7 @@ function NodeActionFooter({
           type="button"
           disabled={busy}
           onClick={() => void onPatchNode(node.id, { paused: !paused })}
-          className="inline-flex items-center gap-1 rounded-xl border border-border-strong bg-surface px-3 py-2 text-[12px] font-medium text-fg transition-colors hover:bg-hover disabled:opacity-45"
+          className="inline-flex items-center gap-1 rounded-xl border border-border-strong bg-surface px-3 py-2 text-meta font-medium text-fg transition-colors hover:bg-hover disabled:opacity-45"
         >
           {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
           <span>{paused ? "恢复" : "暂停"}</span>
@@ -457,7 +453,7 @@ function NodeActionFooter({
           aria-label="删除节点"
           title="删除节点"
           onClick={() => void onDeleteNode(node.id)}
-          className="inline-flex items-center justify-center rounded-xl border border-danger/30 bg-danger-soft px-2.5 py-2 text-danger transition-colors hover:bg-danger hover:text-danger-fg disabled:opacity-45"
+          className="inline-flex items-center justify-center rounded-xl border border-border bg-surface px-2.5 py-2 text-danger transition-colors hover:bg-danger hover:text-danger-fg disabled:opacity-45"
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
@@ -491,12 +487,12 @@ function ClusterNodeInspector(props: {
       />
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 [scrollbar-width:thin]">
-        <div className="flex items-center justify-between rounded-xl border border-border bg-bg/60 px-3 py-2 text-[12px]">
+        <div className="flex items-center justify-between rounded-xl border border-border bg-bg/60 px-3 py-2 text-meta">
           <span className={`inline-flex items-center gap-1.5 font-medium ${statusInfo.textClass}`}>
             <span className={`h-2 w-2 rounded-full ${statusInfo.dotClass}`} />
             {statusInfo.label}
           </span>
-          <span className="text-[11px] tabular-nums text-faint">
+          <span className="text-caption tabular-nums text-faint">
             今日 {node.wakesToday}/{node.maxWakesPerDay} 次
           </span>
         </div>
@@ -509,9 +505,18 @@ function ClusterNodeInspector(props: {
           />
         )}
 
-        <NodeQuotaAndDutySection node={node} busy={busy} onPatchNode={props.onPatchNode} />
+        <NodeQuotaAndDutySection
+          key={`quota-${node.id}`}
+          node={node}
+          busy={busy}
+          onPatchNode={props.onPatchNode}
+        />
         <NodeTierAndScheduleSection node={node} busy={busy} onPatchNode={props.onPatchNode} />
-        <NodeSteerAndLogsSection node={node} onSteerNode={props.onSteerNode} />
+        <NodeSteerAndLogsSection
+          key={`steer-${node.id}`}
+          node={node}
+          onSteerNode={props.onSteerNode}
+        />
       </div>
 
       <NodeActionFooter
@@ -528,9 +533,9 @@ function ClusterNodeInspector(props: {
 function EdgeHistorySection({ history }: { history: ClusterEdge["history"] }) {
   return (
     <section className="space-y-1.5">
-      <div className="text-[12px] font-medium text-muted">近期交接历史</div>
+      <div className="text-meta font-medium text-muted">近期交接历史</div>
       {history.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border px-3 py-2.5 text-[11.5px] text-faint">
+        <p className="rounded-xl border border-dashed border-border px-3 py-2.5 text-caption text-faint">
           尚无交接记录。可点击下方按钮发送一条测试交接验证链路。
         </p>
       ) : (
@@ -538,17 +543,17 @@ function EdgeHistorySection({ history }: { history: ClusterEdge["history"] }) {
           {history.slice(0, 10).map((item) => (
             <li
               key={item.id}
-              className="rounded-lg border border-border/70 bg-bg/40 px-2.5 py-1.5 text-[11.5px]"
+              className="rounded-lg border border-border/70 bg-bg/40 px-2.5 py-1.5 text-caption"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-fg [overflow-wrap:anywhere]">{item.text}</span>
                 {item.blockedReason && (
-                  <span className="shrink-0 rounded-full bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                  <span className="shrink-0 rounded-full bg-warning-soft px-1.5 py-0.5 text-micro font-medium text-warning">
                     已拦截
                   </span>
                 )}
               </div>
-              <div className="mt-0.5 flex items-center justify-between text-[10px] text-faint">
+              <div className="mt-0.5 flex items-center justify-between text-micro text-faint">
                 <span>{formatTime(item.at)}</span>
                 {item.blockedReason && <span>{item.blockedReason}</span>}
               </div>
@@ -590,8 +595,8 @@ function ClusterEdgeInspector({
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 [scrollbar-width:thin]">
         <section className="space-y-1.5">
-          <div className="text-[12px] font-medium text-muted">触发契约</div>
-          <div className="rounded-xl border border-border bg-bg/60 px-3 py-2 text-[12px] text-fg">
+          <div className="text-meta font-medium text-muted">触发契约</div>
+          <div className="rounded-xl border border-border bg-bg/60 px-3 py-2 text-meta text-fg">
             {edge.trigger === "non_silent"
               ? "仅实质结果触发（HEARTBEAT_OK 自动静默，0 浪费）"
               : "每次上游完成均触发下游"}
@@ -599,26 +604,26 @@ function ClusterEdgeInspector({
         </section>
 
         <section className="space-y-2">
-          <div className="flex items-center gap-1.5 text-[12px] font-medium text-muted">
+          <div className="flex items-center gap-1.5 text-meta font-medium text-muted">
             <ShieldCheck className="h-3.5 w-3.5 text-success" />
             <span>防官僚与防死循环护栏</span>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-xl border border-border bg-bg/60 px-3 py-2">
-              <div className="text-[10.5px] text-faint">最小冷却期</div>
-              <div className="mt-0.5 text-[13px] font-semibold tabular-nums text-fg">
+              <div className="text-micro text-faint">最小冷却期</div>
+              <div className="mt-0.5 text-body font-semibold tabular-nums text-fg">
                 {edge.cooldownMinutes} 分钟
               </div>
             </div>
             <div className="rounded-xl border border-border bg-bg/60 px-3 py-2">
-              <div className="text-[10.5px] text-faint">最大接力跳数</div>
-              <div className="mt-0.5 text-[13px] font-semibold tabular-nums text-fg">
+              <div className="text-micro text-faint">最大接力跳数</div>
+              <div className="mt-0.5 text-body font-semibold tabular-nums text-fg">
                 {edge.maxHops} 跳
               </div>
             </div>
           </div>
           {edge.maxHops <= 2 && (
-            <p className="rounded-lg bg-warning-soft px-2.5 py-1.5 text-[11px] text-warning">
+            <p className="rounded-lg bg-warning-soft px-2.5 py-1.5 text-caption text-warning">
               已启用回环防死循环保护：最多接力 2 跳并强制冷却，杜绝无限互发。
             </p>
           )}
@@ -632,7 +637,7 @@ function ClusterEdgeInspector({
           type="button"
           disabled={busy}
           onClick={() => void onTestEdge(edge.id)}
-          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-[12px] font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-45"
+          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-meta font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-45"
         >
           <Play className="h-3.5 w-3.5" />
           <span>发送测试交接</span>
@@ -641,7 +646,7 @@ function ClusterEdgeInspector({
           type="button"
           disabled={busy}
           onClick={() => void onDeleteEdge(edge.id)}
-          className="inline-flex items-center gap-1 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-[12px] font-medium text-danger hover:bg-danger hover:text-danger-fg disabled:opacity-45"
+          className="inline-flex items-center gap-1 rounded-xl border border-border bg-surface px-3 py-2 text-meta font-medium text-danger hover:bg-danger hover:text-danger-fg disabled:opacity-45"
         >
           <Unlink className="h-3.5 w-3.5" />
           <span>断开连线</span>

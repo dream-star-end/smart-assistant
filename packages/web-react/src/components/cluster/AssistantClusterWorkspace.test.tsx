@@ -346,12 +346,12 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
 
     // Select hub first -> must not show delete button.
     const hubCard = screen.getByTestId("cluster-node-hub");
-    fireEvent.keyDown(hubCard, { key: "Enter" });
+    fireEvent.click(within(hubCard).getByRole("button", { name: "个人助理" }));
     const hubInspector = await screen.findByTestId("cluster-inspector");
     expect(within(hubInspector).queryByRole("button", { name: "删除节点" })).toBeNull();
 
     // Select radar node -> change tier, steer, delete, then undo.
-    fireEvent.keyDown(radarCard, { key: "Enter" });
+    fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
     const inspector = await screen.findByTestId("cluster-inspector");
 
     fireEvent.click(within(inspector).getByRole("button", { name: /强推理/ }));

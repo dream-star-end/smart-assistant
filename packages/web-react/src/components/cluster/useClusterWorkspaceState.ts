@@ -106,9 +106,9 @@ function useClusterFeedback() {
   const bubbleTimerRef = useRef<number | null>(null);
   const nextToastIdRef = useRef(1);
 
-  const showToast: ShowToastFn = useCallback((message, tone = "info", undoBlueprint) => {
+  const showToast: ShowToastFn = useCallback((message, tone, undoBlueprint) => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    setToast({ id: nextToastIdRef.current++, tone, message, undoBlueprint });
+    setToast({ id: nextToastIdRef.current++, tone: tone ?? "info", message, undoBlueprint });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;

@@ -21,7 +21,7 @@ export interface ClusterToastState {
 }
 
 const TOAST_TONE_CLASSES: Record<ClusterToastState["tone"], string> = {
-  error: "border-danger/35 bg-elevated text-danger",
+  error: "oc-callout oc-callout-danger bg-elevated text-danger",
   warning: "border-warning/35 bg-elevated text-warning",
   success: "border-success/35 bg-elevated text-success",
   info: "border-border-strong bg-elevated text-fg",
@@ -51,7 +51,7 @@ export function ClusterZoomControls({
       >
         <ZoomOut className="h-3.5 w-3.5" />
       </button>
-      <span className="min-w-[42px] text-center text-[11px] font-medium tabular-nums text-muted">
+      <span className="min-w-[42px] text-center text-caption font-medium tabular-nums text-muted">
         {Math.round(scale * 100)}%
       </span>
       <button
@@ -106,14 +106,14 @@ export function ClusterCommandDock({
           type="button"
           disabled={busy}
           onClick={() => onSubmitCommand("招一个「论文雷达」连给「深度研判员」")}
-          className="rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-[11px] font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
+          className="rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
         >
           招「论文雷达」连给研判员
         </button>
         <button
           type="button"
           onClick={onPlayDemoFlow}
-          className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-[11px] font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent"
+          className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent"
         >
           <Play className="h-2.5 w-2.5" />
           <span>演示流光</span>
@@ -121,7 +121,7 @@ export function ClusterCommandDock({
         <button
           type="button"
           onClick={onRefresh}
-          className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-[11px] font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent"
+          className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent"
         >
           <RefreshCw className="h-2.5 w-2.5" />
           <span>刷新状态</span>
@@ -130,7 +130,7 @@ export function ClusterCommandDock({
           type="button"
           disabled={busy}
           onClick={() => onSubmitCommand("全部暂停")}
-          className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-[11px] font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-warning/40 hover:text-warning disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-warning/40 hover:text-warning disabled:opacity-50"
         >
           <PauseCircle className="h-2.5 w-2.5" />
           <span>全员暂停</span>
@@ -149,13 +149,13 @@ export function ClusterCommandDock({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder="对个人助理说一句，例如：招一个「论文雷达」连给「深度研判员」…"
-          className="min-w-0 flex-1 bg-transparent py-1 text-[13px] text-fg outline-none placeholder:text-faint"
+          className="min-w-0 flex-1 bg-transparent py-1 text-body text-fg outline-none placeholder:text-faint"
         />
         <button
           type="submit"
           disabled={!value.trim() || busy}
           aria-label="发送集群指令"
-          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-accent px-3 text-[12px] font-medium text-accent-fg transition-colors hover:bg-accent-strong disabled:opacity-40"
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-accent px-3 text-meta font-medium text-accent-fg transition-colors hover:bg-accent-strong disabled:opacity-40"
         >
           <Send className="h-3.5 w-3.5" />
           <span>{busy ? "执行中…" : "发送"}</span>
@@ -177,18 +177,17 @@ export function ClusterToast({
   if (!toast) return null;
 
   return (
-    <div
-      role="status"
+    <output
       data-testid="cluster-toast"
       onPointerDown={(e) => e.stopPropagation()}
-      className={`animate-pop absolute left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-xl border px-3.5 py-2 text-[12.5px] font-medium shadow-pop ${TOAST_TONE_CLASSES[toast.tone]}`}
+      className={`animate-pop absolute left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-xl border px-3.5 py-2 text-meta font-medium shadow-pop ${TOAST_TONE_CLASSES[toast.tone]}`}
     >
       <span>{toast.message}</span>
       {toast.undoBlueprint && (
         <button
           type="button"
           onClick={onUndo}
-          className="inline-flex items-center gap-1 rounded-lg bg-accent px-2 py-0.5 text-[11.5px] font-medium text-accent-fg hover:bg-accent-strong"
+          className="inline-flex items-center gap-1 rounded-lg bg-accent px-2 py-0.5 text-caption font-medium text-accent-fg hover:bg-accent-strong"
         >
           <RotateCcw className="h-3 w-3" />
           <span>撤销重建</span>
@@ -202,7 +201,7 @@ export function ClusterToast({
       >
         <X className="h-3.5 w-3.5" />
       </button>
-    </div>
+    </output>
   );
 }
 
@@ -217,7 +216,7 @@ export function ClusterEmptyGuide({
     <div
       data-testid="cluster-empty-guide"
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute bottom-28 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-border-strong bg-surface/95 px-4 py-2.5 text-[12.5px] shadow-pop backdrop-blur-md"
+      className="absolute bottom-28 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-border-strong bg-surface/95 px-4 py-2.5 text-meta shadow-pop backdrop-blur-md"
     >
       <span className="text-muted">
         个人助理已就位。导入推荐编队或自由招入常驻岗位，全部默认零消耗休眠：
@@ -226,7 +225,7 @@ export function ClusterEmptyGuide({
         type="button"
         disabled={busy}
         onClick={onSeedStarter}
-        className="inline-flex items-center gap-1 rounded-xl bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-50"
+        className="inline-flex items-center gap-1 rounded-xl bg-accent px-3 py-1.5 text-meta font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-50"
       >
         <Sparkles className="h-3.5 w-3.5" />
         <span>一键导入推荐 5 节点</span>

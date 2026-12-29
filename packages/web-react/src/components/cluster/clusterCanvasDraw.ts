@@ -51,6 +51,7 @@ export interface DraftLinkPreview {
 
 export interface CachedPalette {
   accent: string;
+  accentFg: string;
   success: string;
   warning: string;
   danger: string;
@@ -63,15 +64,16 @@ export interface CachedPalette {
 }
 
 export const DEFAULT_PALETTE: CachedPalette = {
-  accent: "#0b66c3",
-  success: "#146f43",
-  warning: "#8a520c",
-  danger: "#c22933",
-  borderStrong: "rgba(0, 0, 0, 0.16)",
-  muted: "#3d3d3c",
-  faint: "#595957",
-  surface: "#ffffff",
-  fg: "#1a1a1a",
+  accent: "AccentColor",
+  accentFg: "Canvas",
+  success: "CanvasText",
+  warning: "CanvasText",
+  danger: "CanvasText",
+  borderStrong: "GrayText",
+  muted: "GrayText",
+  faint: "GrayText",
+  surface: "Canvas",
+  fg: "CanvasText",
   isDark: false,
 };
 
@@ -84,18 +86,16 @@ export function readCachedPalette(): CachedPalette {
   const pick = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback;
   const isDark = root.classList.contains("dark");
   return {
-    accent: pick("--accent", isDark ? "#66b0ff" : "#0b66c3"),
-    success: pick("--success", isDark ? "#45c485" : "#146f43"),
-    warning: pick("--warning", isDark ? "#e5a742" : "#8a520c"),
-    danger: pick("--danger", isDark ? "#f4787f" : "#c22933"),
-    borderStrong: pick(
-      "--border-strong",
-      isDark ? "rgba(255, 255, 255, 0.18)" : "rgba(0, 0, 0, 0.14)",
-    ),
-    muted: pick("--muted", isDark ? "#c6c6c4" : "#3d3d3c"),
-    faint: pick("--faint", isDark ? "#929290" : "#595957"),
-    surface: pick("--surface", isDark ? "#1e1e21" : "#ffffff"),
-    fg: pick("--fg", isDark ? "#f5f5f4" : "#1a1a1a"),
+    accent: pick("--accent", DEFAULT_PALETTE.accent),
+    accentFg: pick("--accent-fg", DEFAULT_PALETTE.accentFg),
+    success: pick("--success", DEFAULT_PALETTE.success),
+    warning: pick("--warning", DEFAULT_PALETTE.warning),
+    danger: pick("--danger", DEFAULT_PALETTE.danger),
+    borderStrong: pick("--border-strong", pick("--border-control", DEFAULT_PALETTE.borderStrong)),
+    muted: pick("--muted", DEFAULT_PALETTE.muted),
+    faint: pick("--faint", DEFAULT_PALETTE.faint),
+    surface: pick("--surface", DEFAULT_PALETTE.surface),
+    fg: pick("--fg", DEFAULT_PALETTE.fg),
     isDark,
   };
 }
@@ -148,7 +148,7 @@ export function truncateLabel(text: string, maxChars: number): string {
 }
 
 function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
 }
 
 function drawRoundedRect(
@@ -264,7 +264,7 @@ function resolveEdgeStrokeColor(
 ): string {
   if (activeTone) return toneColor(palette, activeTone);
   if (highlighted) return palette.accent;
-  return palette.isDark ? "rgba(255, 255, 255, 0.22)" : "rgba(26, 26, 26, 0.2)";
+  return palette.borderStrong;
 }
 
 function drawEdgeLabelPill(
@@ -458,7 +458,7 @@ export function drawParticles(
     ctx.fill();
     ctx.beginPath();
     ctx.arc(head.x, head.y, 1.9, 0, Math.PI * 2);
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = palette.accentFg;
     ctx.globalAlpha = 0.92;
     ctx.fill();
     ctx.restore();

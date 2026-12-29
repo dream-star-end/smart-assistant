@@ -119,7 +119,7 @@ function useNodeAndLinkDrag(params: {
   const [draftLink, setDraftLink] = useState<DraftLinkPreview | null>(null);
 
   const handleNodePointerDown = useCallback(
-    (nodeId: string, e: ReactPointerEvent<HTMLDivElement>) => {
+    (nodeId: string, e: ReactPointerEvent<HTMLElement>) => {
       if (e.button !== 0) return;
       e.stopPropagation();
       const node = snapshotRef.current?.nodes.find((n) => n.id === nodeId);

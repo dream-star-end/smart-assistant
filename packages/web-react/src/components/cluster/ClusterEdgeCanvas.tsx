@@ -152,25 +152,12 @@ export const ClusterEdgeCanvas = forwardRef<ClusterEdgeCanvasHandle, ClusterEdge
 
     useEffect(() => {
       scheduleDrawRef.current();
-    }, [
-      scheduleDrawRef,
-      props.nodes,
-      props.edges,
-      props.nodePositions,
-      props.transform,
-      props.width,
-      props.height,
-      props.selectedEdgeId,
-      props.selectedNodeId,
-      props.hoveredEdgeId,
-      props.draftLink,
-    ]);
+    });
 
     return (
       <canvas
         ref={canvasRef}
         data-testid="cluster-edge-canvas"
-        aria-hidden="true"
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
     );

@@ -54,12 +54,12 @@ function UnauthenticatedState({ onBack }: { onBack?: () => void }) {
       data-testid="cluster-workspace-unauth"
       className="flex h-full w-full flex-col items-center justify-center gap-3 bg-bg p-6 text-center text-fg"
     >
-      <p className="text-[14px] font-medium text-fg">请先登录后管理你的常驻 Agent 集群</p>
+      <p className="text-title font-medium text-fg">请先登录后管理你的常驻 Agent 集群</p>
       {onBack && (
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-[13px] font-medium text-fg hover:bg-hover"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-body font-medium text-fg hover:bg-hover"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>返回对话</span>
@@ -84,7 +84,7 @@ function WorkspaceStatusOverlay({
   if (loading) {
     return (
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-        <div className="rounded-xl border border-border bg-surface/95 px-4 py-2.5 text-[13px] text-muted shadow-soft">
+        <div className="rounded-xl border border-border bg-surface/95 px-4 py-2.5 text-body text-muted shadow-soft">
           正在加载常驻 Agent 集群…
         </div>
       </div>
@@ -93,12 +93,12 @@ function WorkspaceStatusOverlay({
   if (!error) return null;
   return (
     <div className="absolute inset-0 flex items-center justify-center p-4">
-      <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-danger/30 bg-surface px-5 py-4 text-center shadow-pop">
-        <p className="text-[13px] font-medium text-danger">{error}</p>
+      <div className="oc-callout oc-callout-danger flex flex-col items-center gap-2.5 rounded-2xl bg-surface px-5 py-4 text-center shadow-pop">
+        <p className="text-body font-medium text-danger">{error}</p>
         <button
           type="button"
           onClick={onRetry}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:bg-accent-strong"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-meta font-medium text-accent-fg hover:bg-accent-strong"
         >
           <RefreshCw className="h-3.5 w-3.5" />
           <span>重新加载</span>
@@ -117,7 +117,7 @@ function ClusterWorldNodes(props: {
   draftLink: DraftLinkPreview | null;
   hubReplyBubble: string | null;
   busyApprovalId: string | null;
-  onNodePointerDown: (nodeId: string, e: ReactPointerEvent<HTMLDivElement>) => void;
+  onNodePointerDown: (nodeId: string, e: ReactPointerEvent<HTMLElement>) => void;
   onLinkHandlePointerDown: (nodeId: string, e: ReactPointerEvent<HTMLButtonElement>) => void;
   onSelectNode: (nodeId: string) => void;
   onResolveApproval: (confirmationId: string, action: "confirm" | "cancel") => void;

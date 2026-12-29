@@ -44,7 +44,7 @@ const TIER_BADGE_CLASSES: Record<ClusterModelTier, string> = {
 const ICON_TILE_BY_STATUS: Record<ClusterNodeStatus, string> = {
   running: "bg-accent-soft text-accent",
   approval: "bg-warning-soft text-warning",
-  error: "bg-danger-soft text-danger",
+  error: "oc-icon-badge-danger text-danger",
   sleep: "bg-hover text-muted",
   paused: "bg-hover text-muted",
 };
@@ -81,7 +81,7 @@ function resolveCardBorderClass(
   if (isLinkTarget) return "border-accent ring-2 ring-accent/35";
   if (selected) return "border-accent ring-2 ring-accent/20";
   if (node.status === "approval") return "border-warning/60";
-  if (node.status === "error") return "border-danger/60";
+  if (node.status === "error") return "border-border-control ring-1 ring-danger/45";
   return node.isHub ? "border-border-strong" : "border-border hover:border-border-strong";
 }
 
@@ -91,7 +91,13 @@ function resolveGlowClass(status: ClusterNodeStatus): string {
   return "";
 }
 
-function ClusterNodeHeader({ node }: { node: ClusterNode }) {
+function ClusterNodeHeader({
+  node,
+  onSelectNode,
+}: {
+  node: ClusterNode;
+  onSelectNode: (nodeId: string) => void;
+}) {
   const tileClass = node.isHub ? "bg-accent-soft text-accent" : ICON_TILE_BY_STATUS[node.status];
   const badgeClass = node.isHub
     ? "bg-accent-soft text-accent font-semibold"
@@ -104,14 +110,18 @@ function ClusterNodeHeader({ node }: { node: ClusterNode }) {
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-1.5">
-          <span className="truncate text-[13px] font-semibold leading-tight text-fg">
+          <button
+            type="button"
+            onClick={() => onSelectNode(node.id)}
+            className="truncate text-left text-body font-semibold leading-tight text-fg outline-none focus-visible:underline"
+          >
             {node.name}
-          </span>
-          <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] leading-none ${badgeClass}`}>
+          </button>
+          <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-micro leading-none ${badgeClass}`}>
             {modelTierLabel(node.modelTier, node.isHub)}
           </span>
         </div>
-        <p className="mt-0.5 truncate text-[11px] leading-tight text-faint">{node.role}</p>
+        <p className="mt-0.5 truncate text-caption leading-tight text-faint">{node.role}</p>
       </div>
     </div>
   );
@@ -126,12 +136,12 @@ function ClusterNodeFooter({ node }: { node: ClusterNode }) {
 
   return (
     <>
-      <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px]">
+      <div className="mt-2.5 flex items-center justify-between gap-2 text-caption">
         <span className={`inline-flex items-center gap-1.5 font-medium ${statusInfo.textClass}`}>
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusInfo.dotClass}`} />
           <span>{statusInfo.label}</span>
         </span>
-        <span className="truncate text-[10.5px] text-faint">
+        <span className="truncate text-micro text-faint">
           {node.scheduleMode === "interval" ? `每 ${node.intervalHours}h` : "按需唤醒"}
         </span>
       </div>
@@ -145,7 +155,7 @@ function ClusterNodeFooter({ node }: { node: ClusterNode }) {
             style={{ width: `${quotaPct}%` }}
           />
         </div>
-        <span className="shrink-0 text-[10px] tabular-nums text-faint">
+        <span className="shrink-0 text-micro tabular-nums text-faint">
           {node.wakesToday}/{maxWakes}
         </span>
       </div>
@@ -170,7 +180,7 @@ function ClusterNodeApprovalBar({
       onPointerDown={(e) => e.stopPropagation()}
       className="mt-2.5 rounded-lg border border-warning/30 bg-warning-soft px-2 py-1.5"
     >
-      <p className="truncate text-[11px] font-medium text-warning" title={approval.title}>
+      <p className="truncate text-caption font-medium text-warning" title={approval.title}>
         {approval.title}
       </p>
       <div className="mt-1.5 flex items-center gap-1.5">
@@ -181,7 +191,7 @@ function ClusterNodeApprovalBar({
             e.stopPropagation();
             onResolveApproval(approval.confirmationId, "confirm");
           }}
-          className="flex-1 rounded-md bg-warning px-2 py-1 text-[11px] font-medium text-warning-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+          className="flex-1 rounded-md bg-warning px-2 py-1 text-caption font-medium text-warning-fg transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {busy ? "处理中…" : "批准放行"}
         </button>
@@ -192,7 +202,7 @@ function ClusterNodeApprovalBar({
             e.stopPropagation();
             onResolveApproval(approval.confirmationId, "cancel");
           }}
-          className="rounded-md border border-border bg-surface px-2 py-1 text-[11px] font-medium text-muted transition-colors hover:bg-hover disabled:opacity-50"
+          className="rounded-md border border-border bg-surface px-2 py-1 text-caption font-medium text-muted transition-colors hover:bg-hover disabled:opacity-50"
         >
           驳回
         </button>
@@ -211,7 +221,7 @@ export interface ClusterNodeCardProps {
   readonly isLinkTarget: boolean;
   readonly isLinkingFromHere: boolean;
   readonly busyApprovalId: string | null;
-  readonly onPointerDownNode: (nodeId: string, e: ReactPointerEvent<HTMLDivElement>) => void;
+  readonly onPointerDownNode: (nodeId: string, e: ReactPointerEvent<HTMLElement>) => void;
   readonly onPointerDownLinkHandle: (nodeId: string, e: ReactPointerEvent<HTMLButtonElement>) => void;
   readonly onSelectNode: (nodeId: string) => void;
   readonly onResolveApproval: (confirmationId: string, action: "confirm" | "cancel") => void;
@@ -242,22 +252,13 @@ export function ClusterNodeCard({
       : "opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100";
 
   return (
-    <div
+    <article
       data-testid={`cluster-node-${node.id}`}
       data-cluster-node-id={node.id}
-      role="button"
-      tabIndex={0}
       aria-label={`${node.name}，${statusInfo.label}`}
-      aria-pressed={selected}
       style={{ width: NODE_CARD_WIDTH, transform: `translate3d(${x}px, ${y}px, 0)` }}
       onPointerDown={(e) => onPointerDownNode(node.id, e)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onSelectNode(node.id);
-        }
-      }}
-      className={`group absolute left-0 top-0 rounded-xl border bg-surface px-3 py-2.5 shadow-soft outline-none transition-[border-color,box-shadow,opacity] duration-150 focus-visible:ring-2 focus-visible:ring-ring ${borderClass} ${glowClass} ${
+      className={`group absolute left-0 top-0 rounded-xl border bg-surface px-3 py-2.5 shadow-soft outline-none transition-[border-color,box-shadow,opacity] duration-150 focus-within:ring-2 focus-within:ring-ring ${borderClass} ${glowClass} ${
         isDragging ? "z-30 cursor-grabbing shadow-float" : "z-10 cursor-grab"
       } ${node.status === "paused" ? "opacity-75" : ""}`}
     >
@@ -265,7 +266,7 @@ export function ClusterNodeCard({
         <div
           data-testid={`cluster-node-bubble-${node.id}`}
           title={bubbleText}
-          className="pointer-events-none absolute -top-9 left-1/2 z-20 max-w-[236px] -translate-x-1/2 truncate rounded-full border border-border-strong bg-elevated px-2.5 py-1 text-[11px] font-medium text-fg shadow-pop animate-pop"
+          className="pointer-events-none absolute -top-9 left-1/2 z-20 max-w-[236px] -translate-x-1/2 truncate rounded-full border border-border-strong bg-elevated px-2.5 py-1 text-caption font-medium text-fg shadow-pop animate-pop"
         >
           {bubbleText}
           <span
@@ -275,7 +276,7 @@ export function ClusterNodeCard({
         </div>
       )}
 
-      <ClusterNodeHeader node={node} />
+      <ClusterNodeHeader node={node} onSelectNode={onSelectNode} />
       <ClusterNodeFooter node={node} />
 
       {node.approval && (
@@ -301,6 +302,6 @@ export function ClusterNodeCard({
       >
         <Plus className="h-3.5 w-3.5" />
       </button>
-    </div>
+    </article>
   );
 }
