@@ -564,6 +564,25 @@ export function buildModelSwitchOptions(input: {
   };
 }
 
+function hasBlockingDraftWorkspace(input: {
+  projectHome: ProjectRoute | null;
+  boardOpen: boolean;
+  sitesOpen: boolean;
+  libraryOpen?: boolean;
+  expertsOpen?: boolean;
+  pluginsSkillsOpen?: boolean;
+  automationsOpen?: boolean;
+  memoryOpen?: boolean;
+  clusterOpen?: boolean;
+  orgOpen?: boolean;
+}): boolean {
+  return Boolean(
+    input.projectHome || input.boardOpen || input.sitesOpen || input.libraryOpen ||
+      input.expertsOpen || input.pluginsSkillsOpen || input.automationsOpen ||
+      input.memoryOpen || input.clusterOpen || input.orgOpen,
+  );
+}
+
 export function isDraftPreparationEnabled(input: {
   demo: boolean;
   laneReady: boolean;
@@ -579,6 +598,7 @@ export function isDraftPreparationEnabled(input: {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  clusterOpen?: boolean;
   orgOpen?: boolean;
   collabMode: CollabMode;
   modelId: string | undefined;
@@ -586,20 +606,7 @@ export function isDraftPreparationEnabled(input: {
   models: PublicModel[];
 }): boolean {
   if (input.demo || !input.laneReady || input.view !== "app" || !input.serverListSettled) return false;
-  if (
-    input.activeId ||
-    input.draftProjectId ||
-    input.projectHome ||
-    input.boardOpen ||
-    input.sitesOpen ||
-    input.libraryOpen ||
-    input.expertsOpen ||
-    input.pluginsSkillsOpen ||
-    input.automationsOpen ||
-    input.memoryOpen ||
-    input.orgOpen
-  )
-    return false;
+  if (input.activeId || input.draftProjectId || hasBlockingDraftWorkspace(input)) return false;
   if (input.collabMode !== "solo" || !input.modelId) return false;
   if (normalizeServiceTierForModel(input.modelId, input.serviceTier) !== null) return false;
   return isCodexEngineModel(input.modelId) && input.models.some((m) => m.id === input.modelId);
@@ -621,6 +628,59 @@ export function resolveEffortState(input: {
   const candidate = input.sessionEffort !== undefined ? input.sessionEffort : input.preferenceEffort;
   const effortActive = candidate != null && effortSupported.includes(candidate) ? candidate : null;
   return { effortSupported, effortActive };
+}
+
+function resolveWorkspaceView(
+  input: {
+    boardOpen: boolean;
+    sitesOpen: boolean;
+    libraryOpen?: boolean;
+    expertsOpen?: boolean;
+    pluginsSkillsOpen?: boolean;
+    automationsOpen?: boolean;
+    memoryOpen?: boolean;
+    clusterOpen?: boolean;
+    orgOpen?: boolean;
+    projectHome: ProjectRoute | null;
+  },
+  taskboardEnabled: boolean,
+): WorkspaceView {
+  if (taskboardEnabled && input.boardOpen) return "board";
+  if (input.sitesOpen) return "sites";
+  if (input.libraryOpen) return "library";
+  if (input.expertsOpen) return "experts";
+  if (input.pluginsSkillsOpen) return "plugins";
+  if (input.automationsOpen) return "automations";
+  if (input.memoryOpen) return "memory";
+  if (input.clusterOpen) return "cluster";
+  if (input.orgOpen) return "org";
+  return input.projectHome ? "project" : "chat";
+}
+
+function resetSecondaryWorkspaceFlags(input: {
+  setBoardOpenState: React.Dispatch<React.SetStateAction<boolean>>;
+  setSitesOpenState: React.Dispatch<React.SetStateAction<boolean>>;
+  setActiveSiteSlug: React.Dispatch<React.SetStateAction<string | null>>;
+  setLibraryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  setExpertsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  setPluginsSkillsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  setAutomationsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  setMemoryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  setClusterOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  setOrgOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
+}) {
+  input.setBoardOpenState(false);
+  input.setSitesOpenState(false);
+  input.setActiveSiteSlug(null);
+  input.setLibraryOpenState?.(false);
+  input.setExpertsOpenState?.(false);
+  input.setPluginsSkillsOpenState?.(false);
+  input.setAutomationsOpenState?.(false);
+  input.setMemoryOpenState?.(false);
+  input.setClusterOpenState?.(false);
+  input.setOrgOpenState?.(false);
+  input.setProjectHome(null);
 }
 
 export function useAppRouteSync(input: {
@@ -653,6 +713,8 @@ export function useAppRouteSync(input: {
   setAutomationsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   memoryOpen?: boolean;
   setMemoryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  clusterOpen?: boolean;
+  setClusterOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   orgOpen?: boolean;
   setOrgOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   orgSection?: OrgSection;
@@ -680,26 +742,7 @@ export function useAppRouteSync(input: {
   });
   const routeProjectIds = useMemo(() => projects.map((p) => p.id), [projects]);
   const taskboardEnabled = isTaskboardEnabled();
-  const workspace: WorkspaceView =
-    taskboardEnabled && input.boardOpen
-      ? "board"
-      : input.sitesOpen
-        ? "sites"
-        : input.libraryOpen
-          ? "library"
-          : input.expertsOpen
-            ? "experts"
-            : input.pluginsSkillsOpen
-              ? "plugins"
-              : input.automationsOpen
-                ? "automations"
-                : input.memoryOpen
-                  ? "memory"
-                  : input.orgOpen
-                    ? "org"
-                    : input.projectHome
-                      ? "project"
-                      : "chat";
+  const workspace: WorkspaceView = resolveWorkspaceView(input, taskboardEnabled);
 
   useAppRoute({
     enabled: input.routingEnabled,
@@ -730,15 +773,7 @@ export function useAppRouteSync(input: {
     projectIds: routeProjectIds,
     projectListSettled: input.projectsLoaded,
     onOpenProject: (route) => {
-      input.setBoardOpenState(false);
-      input.setSitesOpenState(false);
-      input.setActiveSiteSlug(null);
-      input.setLibraryOpenState?.(false);
-      input.setExpertsOpenState?.(false);
-      input.setPluginsSkillsOpenState?.(false);
-      input.setAutomationsOpenState?.(false);
-      input.setMemoryOpenState?.(false);
-      input.setOrgOpenState?.(false);
+      resetSecondaryWorkspaceFlags(input);
       input.setProjectHome(route);
     },
     siteSlug: input.activeSiteSlug,
@@ -749,16 +784,7 @@ export function useAppRouteSync(input: {
     onOpenOrg: (section) => input.openOrg?.(section),
     onPopWorkspace: (ws) => {
       if (ws === "memory") {
-        input.setBoardOpenState(false);
-        input.setSitesOpenState(false);
-        input.setActiveSiteSlug(null);
-        input.setLibraryOpenState?.(false);
-        input.setExpertsOpenState?.(false);
-        input.setPluginsSkillsOpenState?.(false);
-        input.setAutomationsOpenState?.(false);
-        input.setMemoryOpenState?.(false);
-        input.setOrgOpenState?.(false);
-        input.setProjectHome(null);
+        resetSecondaryWorkspaceFlags(input);
         overlays.setSubscribeOpenSignal(0);
         overlays.setSettingsMobileLanding("detail");
         overlays.setSettingsSection("memory");
@@ -766,17 +792,9 @@ export function useAppRouteSync(input: {
         return;
       }
       if (ws === "automations" && isTaskboardEnabled()) {
+        resetSecondaryWorkspaceFlags(input);
         input.setBoardOpenState(true);
         input.setBoardView("scheduled");
-        input.setSitesOpenState(false);
-        input.setActiveSiteSlug(null);
-        input.setLibraryOpenState?.(false);
-        input.setExpertsOpenState?.(false);
-        input.setPluginsSkillsOpenState?.(false);
-        input.setAutomationsOpenState?.(false);
-        input.setMemoryOpenState?.(false);
-        input.setOrgOpenState?.(false);
-        input.setProjectHome(null);
         return;
       }
       input.setBoardOpenState(isTaskboardEnabled() && ws === "board");
@@ -789,6 +807,7 @@ export function useAppRouteSync(input: {
       input.setPluginsSkillsOpenState?.(ws === "plugins");
       input.setAutomationsOpenState?.(ws === "automations");
       input.setMemoryOpenState?.(false);
+      input.setClusterOpenState?.(ws === "cluster");
       input.setOrgOpenState?.(ws === "org");
       if (ws !== "project") input.setProjectHome(null);
     },

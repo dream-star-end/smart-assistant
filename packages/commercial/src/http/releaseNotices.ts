@@ -2,6 +2,7 @@ import { createLimitRegistry } from "@openclaude/kernel";
 import { watch } from "node:fs";
 import type { ServerResponse } from "node:http";
 import type { Database } from "better-sqlite3";
+import type { BeforeRuntimeVerify, VerifySurface } from "../agent-sandbox/v3supervisor/types.js";
 import { getPool } from "../db/index.js";
 import { readReleaseClaims, type ReleaseClaim } from "../db/sessions/releaseVerifyLoad.js";
 import { lookupReleaseProject } from "../db/pgSessionsBackend.js";
@@ -199,12 +200,35 @@ function atVerifyCapacity(db: Database, uid: string, claims: ReleaseClaim[]) {
   return false;
 }
 
+// This is an optional acceleration receipt in the existing host-only ledger.
+// Missing/old schema, rollback, a superseding train or a relock => full gate.
+function verifyScope(db: Database, input: CronOriginInjectInput) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_verify_scope_v1'").get()) return;
+  const row = db.prepare(`SELECT v.surface,t.rel_path AS release,v.want,v.locked,t.id
+    FROM release_verify_scope_v1 v JOIN outbox o ON o.transport_id=v.transport_id AND o.lease_id=v.lease_id
+    JOIN lease l ON l.id=o.lease_id AND l.want_sha=v.want AND l.owner_uid=? AND l.resource='deploy:selfhost'
+    JOIN pr_lease p ON p.id=l.id AND p.promoted_sha=v.want AND p.owner_uid=l.owner_uid
+    JOIN train t ON t.id=v.train_id AND t.target_sha=v.target AND t.resource=l.resource
+    WHERE v.transport_id=? AND v.surface IN ('master','turn') AND o.status='pending'
+      AND l.mode='ride' AND l.lane IN ('auto','fast') AND p.status IN ('promoted','satisfied')
+      AND t.status='committed' AND t.finished_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM train WHERE resource=t.resource AND status<>'failed' AND seq>t.seq)
+      AND CASE WHEN json_valid(l.result_json) AND json_valid(p.result_json) THEN
+        json_type(l.result_json,'$.request') IS NULL AND json_type(l.result_json,'$.releasePolicyBinding') IS NULL
+        AND json_extract(l.result_json,'$.prAutoMerge.lockedHeadSha')=v.locked
+        AND json_extract(p.result_json,'$.prAutoMerge.lockedHeadSha')=v.locked
+        AND json_type(p.result_json,'$.prAutoMerge.enabled')='true'
+        AND json_extract(p.result_json,'$.prAutoMerge.mergeMethod') IN ('squash','merge') END`)
+    .get(String(input.uid), input.clientMessageId) as (VerifySurface & { want: string; locked: string; id: string }) | undefined;
+  if (row?.release) return row;
+}
+
 type Inject = (input: CronOriginInjectInput) => Promise<CronOriginInjectResult>;
 export function makeReleaseDelivery(
   leader: () => boolean, inject: Inject,
   projectFor = releaseProject,
   read = snapshot,
-  beforeRuntimeVerify?: (uid: bigint) => Promise<boolean>,
+  beforeRuntimeVerify?: BeforeRuntimeVerify,
   claimsFor = (input: CronOriginInjectInput) => readReleaseClaims(getPool(), input),
 ) {
   // The one VIP leader may receive both an idle hint and a worker delivery
@@ -216,7 +240,8 @@ export function makeReleaseDelivery(
     const i = { uid: String(input.uid), sessionId: input.sessionId, agentId: input.agentId };
     const project = await projectFor(i);
     if (project === null) return { kind: "gone" };
-    const authorize = (fresh = false) => read<"gone" | "in_flight" | "superseded" | "verify" | "current" | { wait: Transition }>(db => {
+    let scope: ReturnType<typeof verifyScope>;
+    const authorize = (fresh = false) => read<"gone" | "in_flight" | "superseded" | "verify" | "current" | { wait: Transition | "runtime_handoff" }>(db => {
       const subscription = db.prepare(`SELECT s.project,
         (o.kind='satisfied' AND s.on_success='verify' AND
          EXISTS (SELECT 1 FROM lease WHERE id=s.lease_id AND resource='deploy:selfhost')) AS verify,
@@ -233,6 +258,8 @@ export function makeReleaseDelivery(
       const action = releaseActionState(db, i, project, input);
       if (action !== "current") return action;
       if (subscription.verify !== 1) return "current";
+      if (!scope) scope = verifyScope(db, input);
+      else if (JSON.stringify(scope) !== JSON.stringify(verifyScope(db, input))) return { wait: "runtime_handoff" };
       const wait = fresh && transitionFor(db, input);
       return wait ? { wait } : "verify";
     });
@@ -247,7 +274,7 @@ export function makeReleaseDelivery(
       // Only the original worker owns expiration and ticket fallback.
       // Keep the original wire kind for an older worker during a rolling upgrade.
       // A writer boundary is not evidence that the target session itself is busy.
-      if (await beforeRuntimeVerify(input.uid)) return { kind: "in_flight", reason: "runtime_handoff" };
+      if (await beforeRuntimeVerify(input.uid, scope)) return { kind: "in_flight", reason: "runtime_handoff" };
       if (admitting.has(input.uid)) return { kind: "in_flight", reason: "verify_capacity" };
       admitting.add(input.uid);
       try {

@@ -15,6 +15,8 @@ test('resident consumers cannot call a generation helper outside the dispatch po
     ['packages/gateway/dist/' + from + '.js']: { imports: [{ path: to }] },
   })
   edge('sessionManager', './sessionSubmit.js')
+  edge('session/turnUnits/a', './detail/b.js')
+  assert.throws(() => edge('engine/codexAdapter', '../session/turnUnits/detail/b.js'), /Unpinned/)
   edge('engine/turnStreamOwner', '../ccbMessageParser.js')
   edge('engine/codexTurnExecution', './codexTurnProgram.js')
   assert.throws(() => edge('engine/codexAppServerRunner', './codexTurnProgram.js'), /Unpinned/)
@@ -32,7 +34,7 @@ test('hot edits change the artifact; session creation, admission and error ident
   const root = mkdtempSync(join(tmpdir(), 'oc-turn-abi-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dist = join(root, 'packages/gateway/dist')
-  for (const dir of ['inbound', 'session', 'assistant', 'routes', 'engine']) mkdirSync(join(dist, dir), { recursive: true })
+  for (const dir of ['inbound', 'session', 'assistant', 'contracts', 'routes', 'engine']) mkdirSync(join(dist, dir), { recursive: true })
   const put = (name, body) => writeFileSync(join(dist, name + '.js'), body)
   const resident = n => `
     export const getOrCreate = () => ${n}, _getOrCreateExclusive = getOrCreate,
@@ -66,7 +68,7 @@ test('hot edits change the artifact; session creation, admission and error ident
       isNativeEngineTransientContinuationSafe = () => true, LogicalTurnInterruptError = Error;
   `)
   const helpers = ['turnEvents', 'turnTerminal', 'turnFinalizer', 'turnCompletedPersist',
-    'turnRetryLoop', 'runnerFailure', 'submitLifecycle']
+    'turnRetryLoop', 'runnerFailure', 'submitLifecycle', 'recallTrace']
   for (const name of helpers) put('session/' + name, 'export const ' + name + ' = () => 1')
   put('session/submitContextPrep', helpers.map(x => `import { ${x} } from './${x}.js';`).join('\n') +
     `import { prompt } from '../inbound/appDevelopmentMode.js';
@@ -75,7 +77,8 @@ test('hot edits change the artifact; session creation, admission and error ident
     import { context } from './buildModeContext.js'; export const prompt = () => skill() + context();`)
   put('inbound/buildModeContext', 'export const context = () => "cwd"')
   put('inbound/buildModeSkills', 'export const skill = () => "app"')
-  put('assistant/peekProjection', 'export const peekProjection = { select: () => 1, project: () => 1 }')
+  put('assistant/peekProjection', 'export { peekProjection } from "../contracts/peekProjection.js"')
+  put('contracts/peekProjection', 'export const peekProjection = { select: () => 1, project: () => 1 }')
   put('inbound/buildModeAdmission', 'export const admit = () => false')
   put('session/turnIdleTimeoutError', 'export class TurnIdleTimeoutError extends Error {}')
   const walk = dir => readdirSync(dir, { withFileTypes: true })
@@ -93,10 +96,11 @@ test('hot edits change the artifact; session creation, admission and error ident
   put('engine/codexTurnProgram', 'export const codexTurnProgram = { complete: () => 1 }')
   for (const [name, body] of [
     ['inbound/buildModeSkills', 'export const skill = () => "website"'],
-    ['assistant/peekProjection', 'export const peekProjection = { select: () => 2, project: () => 1 }'],
+    ['contracts/peekProjection', 'export const peekProjection = { select: () => 2, project: () => 1 }'],
     ['ccbMessageParser', 'export class CcbMessageParser { parse() { return 2 } }'],
     ['engine/codexTurnProgram', 'export const codexTurnProgram = { complete: () => 2 }'],
     ['session/submitLifecycle', 'export const submitLifecycle = () => 2'],
+    ['session/recallTrace', 'export const recallTrace = () => 2'],
   ]) {
     put(name, body)
     const next = await compile()
@@ -107,14 +111,39 @@ test('hot edits change the artifact; session creation, admission and error ident
     assert.equal(attempt(next)[2] !== attempt(old)[2], name === 'engine/codexTurnProgram')
     old = next
   }
+  // B introduces an executable helper that does not exist anywhere in A.
+  // A boot URL for this dependency would strand all new submits until drain.
+  mkdirSync(join(dist, 'session/turnUnits'))
+  put('session/turnUnits/detail', 'export const detail = () => "new-private-implementation"')
+  put('session/recallTrace', 'export { detail as recallTrace } from "./turnUnits/detail.js"')
+  const expanded = await compile()
+  assert.equal(expanded.abi, old.abi)
+  assert.equal(port(expanded), port(old))
+  assert.match(expanded.code, /new-private-implementation/)
+  assert.doesNotMatch(expanded.code, /file:\/\/\/opt\/openclaude\/.*turnUnits/)
+  old = expanded
   put('routes/workspaceApi', 'export const list = () => 2')
   const disjoint = await compile()
   assert.notEqual(disjoint.abi, old.abi)
   assert.equal(port(disjoint), port(old))
   old = disjoint
+  const execution = result => {
+    const proof = result.code.match(/^\/\/ oc-turn-port-v1 ([a-f0-9]{64}) ([a-f0-9]{64})$/m)
+    assert.ok(proof)
+    assert.equal(proof[1], result.abi.trim())
+    return proof[2]
+  }
+  put('assistant/clusterRuntime', 'export const launch = () => 1')
+  const service = await compile()
+  assert.notEqual(service.abi, old.abi)
+  assert.notEqual(port(service), port(old))
+  assert.equal(execution(service), execution(old))
+  old = service
   // An ordinarily independent module cannot escape the proof once the
   // session host reaches it, including through a dynamic literal import.
   for (const [name, body] of [
+    ['turnDispatch', 'import "./engine/codexTurnExecution.js"; export const dispatch = () => import("./assistant/clusterRuntime.js")'],
+    ['assistant/clusterRuntime', 'export const launch = () => 2'],
     ['turnDispatch', 'import "./engine/codexTurnExecution.js"; export const dispatch = () => import("./routes/workspaceApi.js")'],
     ['routes/workspaceApi', 'export const list = () => 3'],
     ['sessionSubmit', resident(2)],
@@ -128,6 +157,7 @@ test('hot edits change the artifact; session creation, admission and error ident
     const next = await compile()
     assert.notEqual(next.abi, old.abi, name)
     assert.notEqual(port(next), port(old), name)
+    assert.notEqual(execution(next), execution(old), name)
     assert.equal(attempt(next)[1] !== attempt(old)[1],
       ['engine/codexTurnExecution', 'engine/turnStreamOwner'].includes(name))
     old = next

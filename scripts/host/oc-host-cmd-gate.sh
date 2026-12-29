@@ -1696,6 +1696,8 @@ if [[ -n "$_TEST_FAMILY" ]]; then
   fi
 fi
 
+_JOB_ID="g-${_GATE_PID}-${RANDOM}"
+
 # Negative hint for cold sibling compiles. A matching stamp never
 # grants a slot or validates a snapshot. Restrict to literal, single
 # invocations; the original pressure/ledger/FIFO checks remain authoritative.
@@ -1706,6 +1708,137 @@ _tsc_needs_cold_lock() {
      ( -n "$_TSC_PROJECT" && "$_TSC_PROJECT" != root &&
        ! -f "$1/packages/$_TSC_PROJECT/dist-types/.tsbuildinfo" ) ]]
 }
+
+# Pre-slot KVM build-pool offload for cold TS checks (0ms heavy-1 occupancy).
+# Runs after authoritative classification + manual_admission_lock, before heavy
+# slot locks or FIFO queueing. Any precondition miss or non-zero pool exit falls
+# through cleanly to the original heavy-slot path without altering behavior.
+_try_pre_slot_pool_offload() {
+  [[ "$_POOL" == heavy && "${OC_HOST_POOL_PRE_OFFLOAD:-1}" == "1" &&
+     "$OC_HOST_DETACH" == "0" ]] || return 0
+  (( !_IO_INVENTORY && !_MULTI_B64_SMUGGLE )) || return 0
+  if [[ "${OC_V5_WORKTREE_AUTO_POOL:-}" == "0" ||
+        "$_INNER_CMD" == *OC_V5_WORKTREE_AUTO_POOL=0* ||
+        "$_RAW_CMD" == *OC_V5_WORKTREE_AUTO_POOL=0* ]]; then
+    return 0
+  fi
+
+  local pool_sock="${OC_HOST_POOL_SOCK:-/run/oc-v5-pool/guest.sock}"
+  if [[ "$SLOTS_DIR" != /run/oc-host-cmd/slots && -z "${OC_HOST_POOL_SOCK:-}" ]]; then
+    return 0
+  fi
+  [[ -S "$pool_sock" ]] || return 0
+
+  local direct='^cd (/[A-Za-z0-9_./-]+) && ([A-Za-z0-9_./:= -]+)$'
+  [[ "$_INNER_CMD" =~ $direct ]] || return 0
+  local dir="${BASH_REMATCH[1]}" cmd="${BASH_REMATCH[2]}"
+  [[ "$dir" != *"/.."* && "$dir" != */./* && "$dir" != *//* && "$dir" != */ ]] || return 0
+
+  if [[ -n "${OC_HOST_POOL_WORKTREES_DIR:-}" ]]; then
+    local wt_parent="${OC_HOST_POOL_WORKTREES_DIR%/}"
+    [[ "$dir" == "$wt_parent/"* ]] || return 0
+    local wt_base="${dir#"$wt_parent/"}"
+    [[ "$wt_base" =~ ^(wt-|openclaude-v5-)[A-Za-z0-9_.-]+$ ]] || return 0
+  elif [[ "$SLOTS_DIR" == /run/oc-host-cmd/slots ]]; then
+    [[ "$dir" =~ ^/var/lib/docker/volumes/oc-v5-data-u3/_data/workspace/(wt-|openclaude-v5-)[A-Za-z0-9_.-]+$ ]] || return 0
+  else
+    [[ "${dir##*/}" =~ ^(wt-|openclaude-v5-)[A-Za-z0-9_.-]+$ ]] || return 0
+  fi
+
+  [[ -d "$dir" && ! -L "$dir" && "$(realpath -e -- "$dir" 2>/dev/null)" == "$dir" &&
+     -f "$dir/.git" && ! -L "$dir/.git" &&
+     -f "$dir/scripts/v5-build-pool.py" && ! -L "$dir/scripts/v5-build-pool.py" &&
+     "$(realpath -e -- "$dir/scripts/v5-build-pool.py" 2>/dev/null)" == "$dir/scripts/v5-build-pool.py" ]] || return 0
+
+  local profile="" split_web_build=0
+  local tsc_bin='((\./)?node_modules/\.bin/tsc|npx (--no-install )?tsc)'
+  local web_proj='(\./)?packages/web-react(/tsconfig\.json|/)?'
+  local web_p_re="^${tsc_bin} (-p|--project) ${web_proj} --noEmit$"
+  local web_noemit_re="^${tsc_bin} --noEmit (-p|--project) ${web_proj}$"
+  local web_b_re="^${tsc_bin} (-b|--build) ${web_proj}( --verbose)?$"
+  local root_b_re="^${tsc_bin} (-b|--build)$"
+
+  case "$cmd" in
+    'npm run typecheck --workspace packages/web-react'|\
+    'npm run typecheck --workspace=packages/web-react'|\
+    'npm run-script typecheck --workspace packages/web-react'|\
+    'npm run-script typecheck --workspace=packages/web-react'|\
+    'npm run typecheck -w packages/web-react')
+      [[ ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]] || return 0
+      profile="web-ts"
+      ;;
+    'npm run typecheck'|'npm run-script typecheck')
+      if _tsc_needs_cold_lock "$dir" || [[ ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]]; then
+        profile="typecheck"
+      else
+        return 0
+      fi
+      ;;
+    'npm run build:web-react'|'npm run-script build:web-react'|\
+    'npm run build --workspace packages/web-react'|\
+    'npm run build --workspace=packages/web-react'|\
+    'npm run-script build --workspace packages/web-react'|\
+    'npm run-script build --workspace=packages/web-react'|\
+    'npm run build -w packages/web-react')
+      [[ ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]] || return 0
+      profile="web-ts"
+      split_web_build=1
+      ;;
+    *)
+      if [[ "$cmd" =~ $web_p_re || "$cmd" =~ $web_noemit_re || "$cmd" =~ $web_b_re ]]; then
+        [[ ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]] || return 0
+        profile="web-ts"
+      elif [[ "$cmd" =~ $root_b_re ]]; then
+        _tsc_needs_cold_lock "$dir" || return 0
+        profile="root-ts"
+      else
+        return 0
+      fi
+      ;;
+  esac
+
+  local pool_py="${OC_HOST_POOL_PYTHON:-python3}"
+  local rc=0
+  (
+    cd "$dir" || exit 75
+    if [[ -n "${OC_HOST_POOL_SOCK:-}" && -z "${OC_V5_POOL_SOCK:-}" ]]; then
+      export OC_V5_POOL_SOCK="$pool_sock"
+    fi
+    if [[ -n "${OC_HOST_POOL_WORKTREES_DIR:-}" && -z "${OC_V5_POOL_HOST_DIRECT_ROOT:-}" ]]; then
+      export OC_V5_POOL_HOST_DIRECT_ROOT="${OC_HOST_POOL_WORKTREES_DIR%/}"
+    fi
+    OC_V5_WORKTREE_AUTO_POOL_ACTIVE=1 "$pool_py" -I -B "$dir/scripts/v5-build-pool.py" --host-direct --remote-only --allow-dirty "$profile"
+  ) </dev/null || rc=$?
+
+  if (( rc == 0 )); then
+    if (( split_web_build )); then
+      _log_syslog "action=pool_offload_split rc=0 class=heavy profile=web-ts job_id=${_JOB_ID} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+      _INNER_CMD="cd $dir && npm run bundle:web-react"
+      if (( _IS_WRAPPER_PAYLOAD )) && [[ -n "${_b64_first:-}" && "$_RAW_CMD" == *"$_b64_first"* ]]; then
+        local _split_b64
+        _split_b64="$(printf '%s' "$_INNER_CMD" | base64 | tr -d '\n\r ')"
+        _RAW_CMD="${_RAW_CMD//"$_b64_first"/$_split_b64}"
+      else
+        _RAW_CMD="$_INNER_CMD"
+      fi
+      _ROOT_TSC_BUDGET=0
+      _TS_BUILD=0
+      _TEST_FAMILY=""
+      _FAMILY_LAUNCH=""
+      _PAIR_FAMILY=""
+      _PAIR_HEAP=0
+      _PAIR_TREE=""
+      _PAIR_DIR=""
+      return 0
+    fi
+    _log_syslog "action=pool_offload rc=0 class=heavy profile=${profile} job_id=${_JOB_ID} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+    exit 0
+  fi
+
+  _log_syslog "action=pool_offload_fallback rc=${rc} class=heavy profile=${profile} job_id=${_JOB_ID} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+  return 0
+}
+_try_pre_slot_pool_offload
 
 _cold_tsc_family() {
   local dir kind head="" command project="" config
@@ -1910,7 +2043,6 @@ _pair_eligible() {
   [[ ! -L "$_PAIR_DIR" && "$(stat -Lc '%d:%i' -- "$_PAIR_DIR" 2>/dev/null)" == "$_PAIR_TREE" ]]
 }
 
-_JOB_ID="g-${_GATE_PID}-${RANDOM}"
 _QUEUE_FILE="" _QUEUE_FD=""
 _COMPILER_TICKET="" _COMPILER_FD="" _COMPILER_HEAD=0
 DEPLOY_LOCK_PATH="${OC_HOST_DEPLOY_LOCK_PATH:-/run/openclaude-v5-selfhost/deploy.lock}"

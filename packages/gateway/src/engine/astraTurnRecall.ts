@@ -52,6 +52,22 @@ function skillCandidates(catalog: RecallCatalog) {
   return catalog.topics ? roots.concat(catalog.topics.slice(0, 512 - roots.length)) : roots
 }
 
+function rankSkills(catalog: RecallCatalog, named: (name: string) => boolean, score: (text: string) => number) {
+  const skills: Hit[] = []
+  const deadline = performance.now() + 5
+  // Stop fuzzy scoring on budget exhaustion, not exact lookups. A named
+  // authorized topic must not disappear just because it follows the roots.
+  let fuzzy = true
+  for (const [i, row] of skillCandidates(catalog).entries()) {
+    if (fuzzy && i && i % 32 === 0 && performance.now() >= deadline) fuzzy = false
+    const { name, description } = row
+    if (!/^[\p{L}\d_-]{2,96}$/u.test(name)) continue
+    const rank = named(name) ? 1000 : fuzzy ? score(`${name} ${description.slice(0, 220)}`) : 0
+    if (rank >= 6) skills.push({ score: rank, line: skillLine(row) })
+  }
+  return skills
+}
+
 function references(query: string, index: string, catalog: RecallCatalog, memoryFile: RegExp, pointers: Set<string>, semanticFile?: string, reserves?: Reserve[]) {
   const score = recallTopic(query)
   const words = new Set(query.match(/[a-z0-9_-]+/gi) ?? [])
@@ -67,15 +83,7 @@ function references(query: string, index: string, catalog: RecallCatalog, memory
     const rank = m[2] === semanticFile ? 6 : rankMemory(m[1]!, m[3] ?? '')
     if (rank >= 6) memory.push({ score: rank, line: `[${title}](memory/${m[2]})${hook ? ` — ${hook}` : ''}` })
   }
-  const skills: Hit[] = []
-  const deadline = performance.now() + 5
-  for (const [i, row] of skillCandidates(catalog).entries()) {
-    if (i && i % 32 === 0 && performance.now() >= deadline) break
-    const { name, description } = row
-    if (!/^[\p{L}\d_-]{2,96}$/u.test(name)) continue
-    const rank = named(name) ? 1000 : score(`${name} ${description.slice(0, 220)}`)
-    if (rank >= 6) skills.push({ score: rank, line: skillLine(row) })
-  }
+  const skills = rankSkills(catalog, named, score)
   const experts: Hit[] = []
   const team = collab.test(query)
   for (const row of catalog.directory.slice(0, 32768).split('\n')) {

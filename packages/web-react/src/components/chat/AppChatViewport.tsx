@@ -125,6 +125,7 @@ export type AppChatViewportProps = {
   onPreviewAssistantArtifact?: (artifact: AssistantArtifactTarget | null) => void;
   assistantBrowserTakeover?: AssistantBrowserTakeoverTarget | null;
   onOpenAssistantBrowserTakeover?: (target: AssistantBrowserTakeoverTarget | null) => void;
+  onOpenCluster?: () => void;
   views: AppChatLazyViews;
   demo: boolean;
   auth: AuthSession | null;
@@ -417,17 +418,8 @@ function AppChatHeaderBar(
     assistantEnabled,
     assistant,
     auth,
-    assistantRefreshTrigger,
-    assistantInflight,
-    onPreviewArtifact,
-    setTeamMode,
-    setCollabMode,
-    setCollapsed,
-    setMobileNavOpen,
-    setFindOpen,
-    setShareOpen,
-    setQuickAsk,
-    gated,
+    assistantRefreshTrigger, assistantInflight, onPreviewArtifact, onOpenCluster,
+    setTeamMode, setCollabMode, setCollapsed, setMobileNavOpen, setFindOpen, setShareOpen, setQuickAsk, gated,
   } = props;
 
   const assistantHeaderProps = useMemo(
@@ -435,13 +427,10 @@ function AppChatHeaderBar(
       demo || !assistantEnabled
         ? undefined
         : {
-            session: assistant,
-            auth,
-            refreshTrigger: assistantRefreshTrigger,
-            inflight: assistantInflight,
-            onPreviewArtifact,
+            session: assistant, auth, refreshTrigger: assistantRefreshTrigger,
+            inflight: assistantInflight, onPreviewArtifact, onOpenCluster,
           },
-    [demo, assistantEnabled, assistant, auth, assistantRefreshTrigger, assistantInflight, onPreviewArtifact],
+    [demo, assistantEnabled, assistant, auth, assistantRefreshTrigger, assistantInflight, onPreviewArtifact, onOpenCluster],
   );
 
   const onDisableTeamMode = useCallback(() => setTeamMode(false), [setTeamMode]);

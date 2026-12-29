@@ -5,6 +5,7 @@
  * Extracted from `subprocessRunner.ts` (zero `process.env`, zero `syncIo`, zero `emptyCatch`, zero `typeEscape`).
  */
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { log } from '../../logger.js'
 import {
   killProcessGroup as killRunnerProcessGroup,
   shutdownTimeoutMs as runnerShutdownTimeoutMs,
@@ -152,17 +153,18 @@ export function classifySubprocessExitOutcome(input: {
 export async function drainProcessGroupWithBoundedSigkill(
   proc: ChildProcessWithoutNullStreams,
 ): Promise<boolean> {
-  try {
-    proc.stdin.end()
-  } catch (endErr) {
-    void endErr
-  }
   let resolveClose!: () => void
   const closePromise = new Promise<void>((resolve) => {
     resolveClose = resolve
   })
   const onClose = () => resolveClose()
   proc.once('close', onClose)
+  try {
+    proc.stdin.end()
+  } catch {
+    // A peer may have exited first. The bounded close barrier remains authoritative.
+    if (!proc.stdin.destroyed) log.warn('subprocess stdin end failed; awaiting close', { pid: proc.pid })
+  }
   let closed = await waitForCloseWithin(
     closePromise,
     runnerShutdownTimeoutMs('OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS', RUNNER_SHUTDOWN_GRACE_DEFAULT_MS),

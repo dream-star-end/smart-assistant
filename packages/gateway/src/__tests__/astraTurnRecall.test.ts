@@ -153,6 +153,25 @@ test('skill time budget only stops the remaining skills, not memory or expert ma
   assert.match(tail, /OC_COLLABORATORS_FILE/)
 })
 
+test('explicit skill and topic names survive an exhausted fuzzy budget without scoring the tail', async t => {
+  const state = new AstraTurnRecall(MEMORY_FILE_RE)
+  await state.bind('请查阅 close-ledger 和 RUNTIME-NOTES', false, async () => null)
+  const skills = Array.from({ length: 32 }, (_, i) => ({ name: 'other-' + i, description: '无关' }))
+  skills.push({ name: 'close-ledger', description: '月结流程' })
+  const topics = [
+    { name: 'unrelated', description: '请查阅 close-ledger 和 runtime-notes' },
+    { name: 'runtime-notes', description: '运行手册', deliveryHint: '先读原文核对版本' },
+  ]
+  let now = 0
+  const clock = t.mock.method(performance, 'now', () => (now += 6))
+  const tail = state.append('', { skills, topics, directory: '' })
+  clock.mock.restore()
+  assert.match(tail, /close-ledger — 月结流程.*skill_view/)
+  assert.match(tail, /runtime-notes — 先读原文核对版本/)
+  assert.doesNotMatch(tail, /unrelated/)
+  assert.equal(state.append('', { skills: [], directory: '' }), tail)
+})
+
 test('bounded memory and skill pointers, safe slugs, no tag injection, no raw secrets', async () => {
   const state = new AstraTurnRecall(MEMORY_FILE_RE)
   const lines = Array.from({length:12},(_,i)=>`- [云端审计${i}](memory/m-${i}.md) — ${'详情'.repeat(40)}`)

@@ -6,8 +6,8 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1692,
-    "overLines": 1075,
+    "exceedingFunctions": 1690,
+    "overLines": 1073,
     "overCcDirect": 1124,
     "overMaxNesting": 42
   },
@@ -3622,11 +3622,6 @@
       "ccDirect": 22,
       "maxNesting": 2
     },
-    "packages/commercial/src/ws/containerPreviewBridge.ts::createContainerPreviewBridge": {
-      "lines": 115,
-      "ccDirect": 2,
-      "maxNesting": 0
-    },
     "packages/commercial/src/ws/cronOriginInject.ts::executeCronOriginInject": {
       "lines": 189,
       "ccDirect": 36,
@@ -3666,11 +3661,6 @@
       "lines": 128,
       "ccDirect": 51,
       "maxNesting": 3
-    },
-    "packages/commercial/src/ws/liveBrowserBridge.ts::createLiveBrowserBridge": {
-      "lines": 125,
-      "ccDirect": 2,
-      "maxNesting": 0
     },
     "packages/commercial/src/ws/paperIntentHint.ts::detectScanSciPaperIntent": {
       "lines": 38,

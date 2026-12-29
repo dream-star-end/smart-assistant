@@ -103,6 +103,44 @@ test('both full ABIs, both ports, same image and boot, pinned receipt and candid
   assert.equal(imports(), 0)
 })
 
+test('independent resident service releases do not stall the pinned execution port', async () => {
+  const signature = '5'.repeat(64)
+  const capsule = (abi: string, owner = abi, port = signature) => Buffer.from(
+    '// oc-turn-execution-v1 ' + abi + ' ' + abi + '\n// oc-codex-attempt-v1 ' +
+    signature + ' ' + signature + ' Zg==\n// oc-turn-port-v1 ' + owner + ' ' + port + '\nexport {}')
+  const prior = capsule(base.abi)
+  const { lane, receipt, set, imports } = fixture(capsule(target), prior)
+  const calls: string[] = []
+  await lane.run('old', async () => {
+    await lane.refresh()
+    assert.equal(lane.health().state, 'bridged')
+    assert.equal(lane.serves(receipt.release), false, 'not a full host upgrade')
+    await lane.run('old', async candidate => assert.equal(candidate, undefined))
+    await lane.run('new', async candidate => {
+      assert.equal(candidate, core)
+      calls.push('sent')
+      set({ disabled: true })
+      await lane.refresh()
+      assert.equal(lane.pinned(), candidate)
+      calls.push('terminal')
+    })
+    assert.equal(lane.pinned(), undefined)
+  })
+  assert.equal(imports(), 1)
+  assert.deepEqual(calls, ['sent', 'terminal'])
+  assert.equal(lane.health().pinnedSessions, 0)
+  for (const [candidate, boot] of [
+    [capsule(target, base.abi), prior], [capsule(target), capsule(base.abi, target)],
+    [capsule(target, target, '9'.repeat(64)), prior], [artifact(target), prior],
+    [capsule(target), artifact(base.abi)], [Buffer.concat([artifact(target), capsule(target)]), prior],
+  ]) {
+    const blocked = fixture(candidate, boot)
+    await blocked.lane.refresh()
+    assert.equal(blocked.lane.health().state, 'incompatible')
+    assert.equal(blocked.imports(), 0)
+  }
+})
+
 test('withdrawal during compatibility verification or module loading never selects stale code', async () => {
   for (const step of ['proof', 'load']) {
     const { lane, imports, set, source } = fixture()

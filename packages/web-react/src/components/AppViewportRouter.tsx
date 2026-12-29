@@ -103,6 +103,10 @@ export type AppRouterViews = {
   AutomationsWorkspaceView: ComponentType<ComponentProps<typeof AutomationsWorkspaceView>>;
   MemoryWorkspaceView: ComponentType<ComponentProps<typeof MemoryWorkspaceView>>;
   OrgWorkspaceView?: ComponentType<ComponentProps<typeof OrgWorkspaceView>>;
+  AssistantClusterWorkspace?: ComponentType<{
+    auth: AuthSession | null;
+    onBack?: () => void;
+  }>;
   ProjectHome: ComponentType<ComponentProps<typeof ProjectHome>>;
   InspectorPanel: ComponentType<ComponentProps<typeof InspectorPanel>>;
   InspectorPanelContent: ComponentType<ComponentProps<typeof InspectorPanelContent>>;
@@ -339,6 +343,7 @@ export type AppWorkspaceMainBranchProps = {
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  clusterOpen?: boolean;
   orgOpen?: boolean;
   orgSection?: OrgSection;
   onChangeOrgSection?: (section: OrgSection) => void;
@@ -407,7 +412,8 @@ function hasSecondaryWorkspaceView(props: AppWorkspaceMainBranchProps): boolean 
       (isSitesFeatureEnabled(serverFeatures) && props.sitesOpen) ||
       props.libraryOpen ||
       props.automationsOpen ||
-      props.memoryOpen,
+      props.memoryOpen ||
+      props.clusterOpen,
   );
 }
 

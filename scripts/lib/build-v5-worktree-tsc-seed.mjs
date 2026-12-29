@@ -498,11 +498,31 @@ function privateTree(flag) {
   } catch { return false }
 }
 
+function isUnixSocket(p) {
+  if (!p) return false
+  try {
+    return fs.statSync(p).isSocket()
+  } catch {
+    return false
+  }
+}
+
+function poolOffloadReady() {
+  const hostBin = process.env.OC_V5_POOL_HOST_BIN || '/home/agent/.local/bin/host'
+  const poolSock = process.env.OC_V5_POOL_SOCK || '/run/oc-v5-pool/guest.sock'
+  return !process.env.CI && !process.env.GITHUB_ACTIONS &&
+    process.env.OC_V5_WORKTREE_AUTO_POOL !== '0' &&
+    process.env.OC_V5_WORKTREE_AUTO_POOL_ACTIVE !== '1' &&
+    fs.existsSync(path.join(root, 'scripts/v5-build-pool.py')) &&
+    (fs.existsSync(hostBin) || isUnixSocket(poolSock))
+}
+
 // A tree can be created before a sibling finishes its cold check, then
 // wait for admission for minutes. Re-probe only when npm really needs tsc.
 // No background build or lock wait inside an admitted host slot. The normal
 // npm scripts still run tsc -b (and, on build, Vite) after this hook.
 function warmWeb() {
+  if (process.env.OC_V5_WORKTREE_SKIP_WEB_TSC === '1') return
   const opt = process.env.OC_V5_WORKTREE_AUTO_WEB
   let plan
   if (process.platform !== 'linux' || process.env.CI || process.env.GITHUB_ACTIONS || opt === '0' ||
@@ -522,6 +542,10 @@ function warmWeb() {
   const result = main('restore', true, false, plan)
   if (!result.startsWith('cold:')) {
     console.log('  · web tsc ' + result)
+    return
+  }
+  if (poolOffloadReady()) {
+    console.log('  · web tsc cold: deferring to build-pool')
     return
   }
   // No cache lock or wait inside a host slot. Only this successful compile's

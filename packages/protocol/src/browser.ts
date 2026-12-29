@@ -222,6 +222,7 @@ export type {
 export * from './assistantMode.js'
 
 export * from './assistantOffice.js'
+export * from './assistantCluster.js'
 export * from './ocp/index.js'
 export {
   RELEASE_BRIDGE_PREFIX,

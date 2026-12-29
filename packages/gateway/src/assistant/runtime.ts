@@ -4,10 +4,13 @@ import { createLogger } from '../logger.js'
 import { sendJobId } from './receiptLedger.js'
 import { attachOffice, markOfficeHeartbeat } from './officeControl.js'
 import { mkdirSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import { listClientSessions, paths, upsertClientSession } from '@openclaude/storage'
 import {
   ASSISTANT_DEFAULT_MODEL_MAP,
+  ASSISTANT_PRIMARY_SESSION_PREFIX,
   isAssistantPrimarySessionId,
   isDelegateTerminalState,
   type AssistantArtifactRef,
@@ -32,6 +35,7 @@ import { type ArtifactDirs, extractAssistantArtifacts } from './artifacts.js'
 import { PERSONAL_MODELS, ROUTINE_MODEL } from './routerLoader.js'
 import { installAssistantContext } from './contextBrief.js'
 import { AssistantOffice } from './office.js'
+import { AssistantClusterRuntime } from './clusterRuntime.js'
 import { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantCallbackDelivery, resolveEffectiveNotifyPolicy } from './callbackDelivery.js'
 import type { DecisionRouter } from './decisionRouter.js'
@@ -586,6 +590,144 @@ function createMilestoneUserIdResolver(
   }
 }
 
+function createChatAppsNotifier(opts: {
+  gw: Gateway
+  inbox: AssistantCallbackInbox
+  masterBridge: MasterSessionsBridge
+  isContainerOwner: (userId: string) => boolean
+  normalizeUserId: (userId: string) => string
+  retryDelayMs: number
+}) {
+  const retryTimers = new Set<ReturnType<typeof setTimeout>>()
+  let stopped = false
+  const push = (userId: string, input: MasterChatAppsPushInput) => {
+    if (!opts.isContainerOwner(userId)) return
+    const attempt = async (retried: boolean): Promise<void> => {
+      if (stopped) return
+      if (retried && !opts.inbox.getPreferences(opts.normalizeUserId(userId)).chatAppsSyncEnabled) return
+      const outcome = await pushMasterChatAppsOutcome(
+        opts.masterBridge.readConfig(),
+        input,
+        opts.masterBridge.fetchImpl,
+      ).catch(() => 'unknown' as const)
+      if (outcome === 'unavailable' && !retried && !stopped) {
+        const timer = setTimeout(() => {
+          retryTimers.delete(timer)
+          void attempt(true)
+        }, opts.retryDelayMs)
+        timer.unref?.()
+        retryTimers.add(timer)
+        return
+      }
+      if (outcome === 'failed' || outcome === 'unknown' || outcome === 'unavailable') {
+        opts.gw.log.warn('assistant_chat_push_unconfirmed', { kind: input.kind, outcome, retried })
+      }
+    }
+    void attempt(false)
+  }
+  return {
+    push,
+    stop() {
+      stopped = true
+      for (const timer of retryTimers) clearTimeout(timer)
+      retryTimers.clear()
+    },
+  }
+}
+
+function createAssistantSessionFn(): AssistantRoutesIo['create'] {
+  return async (userId, id, title, agentId) => {
+    const now = Date.now()
+    const result = await upsertClientSession(
+      { id, userId, title, agentId, pinned: false, messages: [], createdAt: now, updatedAt: now, lastAt: now },
+      0,
+    )
+    if (result !== 'applied') throw new AssistantError(409, 'SESSION_CREATE_REJECTED')
+  }
+}
+
+function createAssistantClusterBundle(opts: {
+  inbox: AssistantCallbackInbox
+  delegate: AssistantRoutesIo['delegate']
+  createSession: AssistantRoutesIo['create']
+  resolveModelForTier: (tier: keyof typeof ASSISTANT_DEFAULT_MODEL_MAP) => string | undefined
+  emitInflightPush: (userId: string, reason: AssistantInflightPushReason, jobId?: string) => void
+  warn: (error: unknown) => void
+  now?: () => number
+}) {
+  const ensureParentKey = async (userId: string, requested?: string): Promise<string> => {
+    const trimmed = requested?.trim()
+    if (trimmed) {
+      const origin = parseOriginWebchatSessionKey(trimmed)
+      if (origin && isAssistantPrimarySessionId(origin.peerId)) enableAssistantOrchestratorSession(trimmed)
+      return trimmed
+    }
+    const existing = opts.inbox.getPrimarySession(userId)
+    if (existing) {
+      const sk = `agent:${existing.agentId}:webchat:dm:${existing.sessionId}`
+      enableAssistantOrchestratorSession(sk)
+      return sk
+    }
+    const sessionId = `${ASSISTANT_PRIMARY_SESSION_PREFIX}${randomUUID()}`
+    const agentId = 'main'
+    const title = '个人助理'
+    await opts.createSession(userId, sessionId, title, agentId)
+    opts.inbox.setPrimarySession({ userId, sessionId, agentId, title })
+    const sk = `agent:${agentId}:webchat:dm:${sessionId}`
+    opts.inbox.setMode(userId, sk, true)
+    enableAssistantOrchestratorSession(sk)
+    return sk
+  }
+  const runtime = new AssistantClusterRuntime({
+    store: opts.inbox.cluster,
+    inbox: opts.inbox,
+    resolveModelForTier: opts.resolveModelForTier,
+    dispatchDelegate: async input => {
+      const parentSessionKey = await ensureParentKey(input.userId, input.parentSessionKey)
+      const receipt = await opts.delegate({ headers: {} } as IncomingMessage, {
+        async: true,
+        goal: input.goal,
+        ...(input.context ? { context: input.context } : {}),
+        targetAgentId: input.targetAgentId || 'main',
+        parentSessionKey,
+        ...(input.model ? { model: input.model } : {}),
+        modelExplicit: false,
+        effort: 'medium',
+        execMode: 'single_worker',
+        callbackOnComplete: 'origin-inject',
+        idempotencyKey: input.operationId,
+      })
+      return { jobId: receipt.jobId }
+    },
+    emitPush: (uid, jobId) => opts.emitInflightPush(uid, 'cluster', jobId),
+    warn: opts.warn,
+    now: opts.now,
+  })
+  return {
+    runtime,
+    notifyMilestone(jobId: string, liveHint: string) {
+      try {
+        runtime.onMilestone(jobId, liveHint)
+      } catch (err) {
+        opts.warn(err)
+      }
+    },
+    notifyTerminal(job: DelegateJobSnapshot) {
+      try {
+        const extracted = callbackPayloadFromDurableJob(job)
+        const error = resolveReconcileError(job, extracted.error)
+        void runtime.onJobTerminal(job.id, {
+          state: mapTerminalState(job.state),
+          ...(extracted.output ? { summary: extracted.output } : {}),
+          ...(error ? { error } : {}),
+        }).catch(opts.warn)
+      } catch (err) {
+        opts.warn(err)
+      }
+    },
+  }
+}
+
 export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): AssistantRuntimeBundle {
   if (!ports.dbPath) mkdirSync(paths.home, { recursive: true, mode: 0o700 })
   const inbox = new AssistantCallbackInbox(ports.dbPath ?? join(paths.home, 'assistant-inbox.db'))
@@ -638,38 +780,11 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     if (!isContainerOwner(userId)) return
     void syncMasterChatAppsPrefs(masterBridge.readConfig(), chatAppsSyncEnabled, masterBridge.fetchImpl)
   }
-  const chatPushRetryTimers = new Set<ReturnType<typeof setTimeout>>()
-  const chatPushRetryDelayMs = Math.max(0, ports.chatPushRetryDelayMs ?? 3_500)
-  let runtimeStopped = false
-  const pushChatAppsNotification = (userId: string, input: MasterChatAppsPushInput) => {
-    if (!isContainerOwner(userId)) return
-    const attempt = async (retried: boolean): Promise<void> => {
-      if (runtimeStopped) return
-      if (retried && !inbox.getPreferences(normalizeUserId(userId)).chatAppsSyncEnabled) return
-      const outcome = await pushMasterChatAppsOutcome(
-        masterBridge.readConfig(),
-        input,
-        masterBridge.fetchImpl,
-      ).catch(() => 'unknown' as const)
-      if (outcome === 'unavailable' && !retried && !runtimeStopped) {
-        const timer = setTimeout(() => {
-          chatPushRetryTimers.delete(timer)
-          void attempt(true)
-        }, chatPushRetryDelayMs)
-        timer.unref?.()
-        chatPushRetryTimers.add(timer)
-        return
-      }
-      if (outcome === 'failed' || outcome === 'unknown' || outcome === 'unavailable') {
-        gw.log.warn('assistant_chat_push_unconfirmed', {
-          kind: input.kind,
-          outcome,
-          retried,
-        })
-      }
-    }
-    void attempt(false)
-  }
+  const chatAppsNotifier = createChatAppsNotifier({
+    gw, inbox, masterBridge, isContainerOwner, normalizeUserId,
+    retryDelayMs: Math.max(0, ports.chatPushRetryDelayMs ?? 3_500),
+  })
+  const pushChatAppsNotification = chatAppsNotifier.push
   const delivery = new AssistantCallbackDelivery(inbox, key => gw.sessions.getByKey(key), ports.replay, warn, {
     now: ports.now,
     normalizeUserId,
@@ -716,13 +831,25 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     },
   }) : undefined
 
+  let resolvedRouter: DecisionRouter | undefined
+  void ports.router.then(r => { resolvedRouter = r }).catch(warn)
+
+  const resolveModelForTier = (tier: keyof typeof ASSISTANT_DEFAULT_MODEL_MAP) =>
+    resolvedRouter?.resolveModelForTier(tier) ?? (coordination ? PERSONAL_MODELS : ASSISTANT_DEFAULT_MODEL_MAP)[tier]
+  const delegate = createAssistantDelegateFn(gw, ports)
+  const createSession = createAssistantSessionFn()
+  const clusterBundle = createAssistantClusterBundle({
+    inbox, delegate, createSession, resolveModelForTier, emitInflightPush, warn, now: ports.now,
+  })
+
   const resolveMilestoneUserId = createMilestoneUserIdResolver(gw, inbox)
-  const unsubscribeMilestone = ports.broadcastInflightPush
-    ? setAssistantMilestoneListener(jobId => {
-        const uid = resolveMilestoneUserId(jobId)
-        if (uid) emitInflightPush(uid, 'milestone', jobId)
-      })
-    : () => {}
+  const unsubscribeMilestone = setAssistantMilestoneListener((jobId, milestone) => {
+    if (ports.broadcastInflightPush) {
+      const uid = resolveMilestoneUserId(jobId)
+      if (uid) emitInflightPush(uid, 'milestone', jobId)
+    }
+    clusterBundle.notifyMilestone(jobId, milestone.liveHint)
+  })
 
   const onDelegateTerminal = (job: DelegateJobSnapshot) => {
     reconcileDelegateTerminal(inbox, job, {
@@ -734,6 +861,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
       pushChatAppsNotification,
       now: ports.now,
     })
+    clusterBundle.notifyTerminal(job)
   }
   registerAssistantTerminalHook(gw, onDelegateTerminal)
   if (office && coordination) attachOffice(gw, {
@@ -751,9 +879,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     report: stats => gw.log.debug?.('assistant_context_budget', stats),
   }) : undefined
   office?.start()
-
-  let resolvedRouter: DecisionRouter | undefined
-  void ports.router.then(r => { resolvedRouter = r }).catch(warn)
+  clusterBundle.runtime.start()
 
   return {
     executeAction: executeAssistantAction,
@@ -772,6 +898,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     syncChatAppsPrefs,
     pushChatAppsNotification,
     office,
+    cluster: clusterBundle.runtime,
     schedules: createAssistantSchedulesPort(() => gw.cron),
     wrapCronOriginInject: (job, cronDelivery, deliver) =>
       deliverAssistantCronOrigin(
@@ -788,11 +915,10 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
         deliver,
       ),
     stop() {
-      runtimeStopped = true
-      for (const timer of chatPushRetryTimers) clearTimeout(timer)
-      chatPushRetryTimers.clear()
+      chatAppsNotifier.stop()
       removeContext?.()
       office?.stop()
+      clusterBundle.runtime.stop()
       unsubscribeMilestone()
       pushEmitter.stop()
       delivery.stop()
@@ -803,7 +929,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     operations,
     router: {
       route: async (input, opts) => (await ports.router).route(input, opts),
-      resolveModelForTier: tier => resolvedRouter?.resolveModelForTier(tier) ?? (coordination ? PERSONAL_MODELS : ASSISTANT_DEFAULT_MODEL_MAP)[tier],
+      resolveModelForTier,
     },
     readBody: (req, max) => gw.readBody(req, max),
     sendJson: (res, status, result) => gw.sendJson(res, status, result),
@@ -811,16 +937,9 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     list: (userId, includeArchived, limit) => listSessionsWithMasterBridge(masterBridge, userId, includeArchived, limit),
     peek: (userId, id, limit, projection) => peekWithMasterBridge(masterBridge, userId, id, limit, projection ?? ports.snapshotPeekProjection()),
     archive: (userId, id, archived) => archiveWithMasterBridge(masterBridge, userId, id, archived),
-    async create(userId, id, title, agentId) {
-      const now = Date.now()
-      const result = await upsertClientSession(
-        { id, userId, title, agentId, pinned: false, messages: [], createdAt: now, updatedAt: now, lastAt: now },
-        0,
-      )
-      if (result !== 'applied') throw new AssistantError(409, 'SESSION_CREATE_REJECTED')
-    },
+    create: createSession,
     send: createAssistantSendFn(masterBridge, ports),
-    delegate: createAssistantDelegateFn(gw, ports),
+    delegate,
     workers: userId => collectWorkerSnapshots(gw, inbox, delivery, userId, ports.uid),
     cancel: createAssistantCancelFn(gw, owner, ports.delegation.cancelSingleDelegateJob, ports.uid),
     inspectWorker: createAssistantInspectWorkerFn(gw, inbox, owner, ports.uid),

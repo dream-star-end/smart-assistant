@@ -4,7 +4,7 @@ import type {
   AssistantArtifactShelfItem,
   AssistantPreferences,
 } from '@openclaude/protocol/browser'
-import { CheckCheck, ChevronRight, FileCode, FileImage, FileText, Pause, RefreshCw, ShieldCheck, Table2, X } from 'lucide-react'
+import { CheckCheck, ChevronRight, FileCode, FileImage, FileText, Network, Pause, RefreshCw, ShieldCheck, Table2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { fetchAssistantArtifacts } from '../../lib/assistantMode'
 import type { AuthSession } from '../../lib/types'
@@ -68,6 +68,7 @@ export type AssistantDrawerHeaderProps = {
   hasAuth: boolean
   prefsOpen: boolean
   onTogglePrefs: () => void
+  onOpenCluster?: () => void
   onClose: () => void
   hasUnreadArtifacts: boolean
   autonomy?: AssistantPreferences['autonomy']
@@ -89,7 +90,7 @@ function useExpired(expiresAt?: number) {
 
 export function AssistantDrawerHeader({
   tab, onTabChange, hasUnread, hasUnreadArtifacts, markAllRead, hasAuth, prefsOpen,
-  onTogglePrefs, onClose, autonomy,
+  onTogglePrefs, onOpenCluster, onClose, autonomy,
 }: AssistantDrawerHeaderProps) {
   const expired = useExpired(autonomy?.expiresAt)
   const label = !autonomy ? '助理设置' : autonomy.version === 0 ? '自主权限'
@@ -100,6 +101,19 @@ export function AssistantDrawerHeader({
       <div className="flex min-h-15 items-center gap-2 pt-1">
         <BrandMark className="size-7 min-[381px]:size-8" flat />
         <h2 className="min-w-0 flex-1 text-title font-semibold tracking-tight text-fg">个人助理</h2>
+        {onOpenCluster && (
+          <button
+            type="button"
+            data-product-control
+            data-testid="assistant-cluster-open"
+            aria-label="集群"
+            title="集群"
+            onClick={onOpenCluster}
+            className={cn(controlBtn, 'px-0 text-muted hover:text-fg sm:min-w-8')}
+          >
+            <Network aria-hidden size={16} />
+          </button>
+        )}
         {hasAuth && (
           <button
             type="button"

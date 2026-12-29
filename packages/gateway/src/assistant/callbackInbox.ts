@@ -16,6 +16,7 @@ import type {
 } from '@openclaude/protocol'
 import Database from 'better-sqlite3'
 import { AssistantContextStore } from './contextStore.js'
+import { AssistantClusterStore } from './clusterStore.js'
 import { ReceiptLedger } from './receiptLedger.js'
 import { OfficeControl } from './officeControl.js'
 import { OfficeRecords } from './officeRecords.js'
@@ -195,6 +196,7 @@ function decodeConfirmation(row: RawConfirmationRow): ConfirmationRecord {
 
 export class AssistantCallbackInbox {
   readonly autonomy: AutonomyStore
+  readonly cluster: AssistantClusterStore
   private readonly db: Database.Database
   readonly context: AssistantContextStore
   readonly control: OfficeControl
@@ -208,6 +210,7 @@ export class AssistantCallbackInbox {
     this.receipts = new ReceiptLedger(this.db)
     this.control = new OfficeControl(this.db)
     this.autonomy = new AutonomyStore(this.db)
+    this.cluster = new AssistantClusterStore(this.db)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS assistant_office_watch (
         user_id TEXT PRIMARY KEY, watching INTEGER NOT NULL, checked_at INTEGER, signals TEXT NOT NULL DEFAULT '[]'
@@ -253,8 +256,7 @@ export class AssistantCallbackInbox {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS assistant_confirmations_user_status
-        ON assistant_confirmations(user_id, status, expires_at);
+      CREATE INDEX IF NOT EXISTS assistant_confirmations_user_status ON assistant_confirmations(user_id, status, expires_at);
       CREATE TABLE IF NOT EXISTS assistant_coordination_policy (
         user_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), updated_at INTEGER NOT NULL
       );
@@ -281,8 +283,7 @@ export class AssistantCallbackInbox {
         duration_ms INTEGER,
         created_at INTEGER NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS assistant_metrics_user_time
-        ON assistant_metrics(user_id, created_at);
+      CREATE INDEX IF NOT EXISTS assistant_metrics_user_time ON assistant_metrics(user_id, created_at);
     `)
     const inboxCols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_callback_inbox)').all()
     if (!inboxCols.some(c => c.name === 'read_at')) {

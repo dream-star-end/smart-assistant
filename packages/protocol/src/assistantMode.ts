@@ -151,6 +151,7 @@ export type AssistantInflightPushReason =
   | 'confirmation'
   | 'callback'
   | 'mark_read'
+  | 'cluster'
 
 export interface AssistantInflightItem {
   readonly id: string

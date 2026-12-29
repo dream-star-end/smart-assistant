@@ -1,0 +1,321 @@
+/**
+ * Personal Assistant Resident Agent Cluster (常驻 Agent 集群画布) shared protocol contract.
+ * Node-free module: safe for both Node (@openclaude/protocol) and browser (@openclaude/protocol/browser).
+ */
+
+export type ClusterNodeIcon = 'hub' | 'radar' | 'brain' | 'pen' | 'code' | 'shield' | 'spark'
+export type ClusterModelTier = 'fast' | 'balanced' | 'heavy'
+export type ClusterNodeStatus = 'sleep' | 'running' | 'approval' | 'paused' | 'error'
+export type ClusterScheduleMode = 'manual' | 'interval'
+export type ClusterEdgeTrigger = 'non_silent' | 'always'
+export type ClusterIntervalHours = 1 | 6 | 12 | 24
+
+export const CLUSTER_HUB_NODE_ID = 'hub'
+export const CLUSTER_MAX_NODES = 24
+export const CLUSTER_MAX_EDGES = 64
+export const CLUSTER_DEFAULT_MAX_WAKES_PER_DAY = 20
+export const CLUSTER_MIN_WAKES_PER_DAY = 1
+export const CLUSTER_MAX_WAKES_PER_DAY = 100
+export const CLUSTER_DEFAULT_COOLDOWN_MINUTES = 10
+export const CLUSTER_CYCLE_MIN_COOLDOWN_MINUTES = 15
+export const CLUSTER_DEFAULT_MAX_HOPS = 4
+export const CLUSTER_CYCLE_MAX_HOPS = 2
+
+export interface ClusterNodeLogEntry {
+  readonly id: string
+  readonly at: number
+  readonly kind: 'wake' | 'done' | 'silent' | 'steer' | 'approval' | 'error' | 'edge' | 'system'
+  readonly text: string
+}
+
+export interface ClusterNodeApproval {
+  readonly confirmationId: string
+  readonly title: string
+  readonly reason: string
+  readonly kind: 'risk' | 'budget'
+  readonly expiresAt: number
+}
+
+export interface ClusterNode {
+  readonly id: string
+  readonly name: string
+  readonly role: string
+  readonly icon: ClusterNodeIcon
+  readonly isHub: boolean
+  readonly targetAgentId: string
+  readonly modelTier: ClusterModelTier
+  readonly duty: string
+  readonly memory: string
+  readonly x: number
+  readonly y: number
+  readonly status: ClusterNodeStatus
+  readonly scheduleMode: ClusterScheduleMode
+  readonly intervalHours: ClusterIntervalHours
+  readonly nextRunAt: number | null
+  readonly wakesToday: number
+  readonly maxWakesPerDay: number
+  readonly activeJobId: string | null
+  readonly liveBubble: string | null
+  readonly lastSummary: string | null
+  readonly lastRunAt: number | null
+  readonly approval: ClusterNodeApproval | null
+  readonly logs: readonly ClusterNodeLogEntry[]
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface ClusterEdgeHistoryEntry {
+  readonly id: string
+  readonly at: number
+  readonly text: string
+  readonly blockedReason?: string
+}
+
+export interface ClusterEdge {
+  readonly id: string
+  readonly fromNodeId: string
+  readonly toNodeId: string
+  readonly label: string
+  readonly trigger: ClusterEdgeTrigger
+  readonly cooldownMinutes: number
+  readonly maxHops: number
+  readonly lastFiredAt: number | null
+  readonly history: readonly ClusterEdgeHistoryEntry[]
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface ClusterLiveEvent {
+  readonly id: string
+  readonly at: number
+  readonly kind: 'edge_fire' | 'node_wake' | 'node_done' | 'node_error' | 'guardrail_block' | 'approval_pending'
+  readonly fromNodeId?: string
+  readonly toNodeId?: string
+  readonly edgeId?: string
+  readonly nodeId?: string
+  readonly label: string
+  readonly tone: 'accent' | 'green' | 'amber' | 'red'
+}
+
+export interface ClusterTemplate {
+  readonly key: string
+  readonly name: string
+  readonly role: string
+  readonly icon: ClusterNodeIcon
+  readonly targetAgentId: string
+  readonly modelTier: ClusterModelTier
+  readonly scheduleMode: ClusterScheduleMode
+  readonly intervalHours: ClusterIntervalHours
+  readonly duty: string
+  readonly defaultEdgeLabel: string
+}
+
+export interface AssistantClusterStats {
+  readonly activeCount: number
+  readonly sleepingCount: number
+  readonly pausedCount: number
+  readonly approvalCount: number
+  readonly wakesToday: number
+  readonly dailyBudgetCap: number
+}
+
+export interface AssistantClusterSnapshot {
+  readonly ok: true
+  readonly revision: number
+  readonly nodes: readonly ClusterNode[]
+  readonly edges: readonly ClusterEdge[]
+  readonly recentEvents: readonly ClusterLiveEvent[]
+  readonly templates: readonly ClusterTemplate[]
+  readonly stats: AssistantClusterStats
+  readonly updatedAt: number
+}
+
+export interface CreateClusterNodeRequest {
+  readonly name: string
+  readonly role?: string
+  readonly icon?: ClusterNodeIcon
+  readonly targetAgentId?: string
+  readonly modelTier?: ClusterModelTier
+  readonly duty?: string
+  readonly x?: number
+  readonly y?: number
+  readonly scheduleMode?: ClusterScheduleMode
+  readonly intervalHours?: ClusterIntervalHours
+  readonly maxWakesPerDay?: number
+  readonly connectToNodeId?: string
+  readonly connectFromNodeId?: string
+  readonly edgeLabel?: string
+  readonly templateKey?: string
+}
+
+export interface PatchClusterNodeRequest {
+  readonly name?: string
+  readonly role?: string
+  readonly icon?: ClusterNodeIcon
+  readonly targetAgentId?: string
+  readonly modelTier?: ClusterModelTier
+  readonly duty?: string
+  readonly memory?: string
+  readonly x?: number
+  readonly y?: number
+  readonly paused?: boolean
+  readonly scheduleMode?: ClusterScheduleMode
+  readonly intervalHours?: ClusterIntervalHours
+  readonly maxWakesPerDay?: number
+}
+
+export interface CreateClusterEdgeRequest {
+  readonly fromNodeId: string
+  readonly toNodeId: string
+  readonly label?: string
+  readonly trigger?: ClusterEdgeTrigger
+  readonly cooldownMinutes?: number
+  readonly maxHops?: number
+}
+
+export interface WakeClusterNodeRequest {
+  readonly prompt?: string
+  readonly reason?: string
+}
+
+export interface SteerClusterNodeRequest {
+  readonly message: string
+}
+
+export interface ClusterCommandRequest {
+  readonly text: string
+}
+
+export interface AssistantClusterMutateResponse {
+  readonly ok: true
+  readonly snapshot: AssistantClusterSnapshot
+  readonly createdNodeId?: string
+  readonly createdEdgeId?: string
+  readonly cycleDetected?: boolean
+  readonly clampedMaxHops?: number
+  readonly jobId?: string
+  readonly reply?: string
+}
+
+export const CLUSTER_DEFAULT_TEMPLATES: readonly ClusterTemplate[] = [
+  {
+    key: 'paper-radar',
+    name: '论文雷达',
+    role: '科研 · 新论文与技术动态扫描',
+    icon: 'radar',
+    targetAgentId: 'research-assistant',
+    modelTier: 'fast',
+    scheduleMode: 'manual',
+    intervalHours: 24,
+    duty: '定期巡检指定技术方向与论文进展，筛出高相关度条目；无新变化仅回复 HEARTBEAT_OK。',
+    defaultEdgeLabel: '高价值论文线索',
+  },
+  {
+    key: 'deep-analyst',
+    name: '深度研判员',
+    role: '研究 · 被动唤醒深度拆解',
+    icon: 'brain',
+    targetAgentId: 'research-assistant',
+    modelTier: 'heavy',
+    scheduleMode: 'manual',
+    intervalHours: 24,
+    duty: '平时保持休眠节省额度；被上游高价值信号唤醒后拆解原文要点、风险与可执行建议。',
+    defaultEdgeLabel: '研判结论交接',
+  },
+  {
+    key: 'brief-writer',
+    name: '简报主笔',
+    role: '写作 · 极简早报与汇总',
+    icon: 'pen',
+    targetAgentId: 'deep-writer-knowledge',
+    modelTier: 'balanced',
+    scheduleMode: 'manual',
+    intervalHours: 24,
+    duty: '把多源研判结果压缩为 3–5 条结论先行的高可读速览，剔除重复废话后汇交个人助理。',
+    defaultEdgeLabel: '极简早报推送',
+  },
+  {
+    key: 'code-watchdog',
+    name: '代码守夜人',
+    role: '工程 · 构建回归与质量巡检',
+    icon: 'code',
+    targetAgentId: 'coding-assistant',
+    modelTier: 'fast',
+    scheduleMode: 'manual',
+    intervalHours: 6,
+    duty: '巡检关键仓库状态、单测回归与未决告警；一切正常仅回复 HEARTBEAT_OK，异常才定位根因并上报。',
+    defaultEdgeLabel: '构建异常告警',
+  },
+  {
+    key: 'ops-steward',
+    name: '日程与账单管家',
+    role: '事务 · 待办与高危审批守门',
+    icon: 'shield',
+    targetAgentId: 'personal-butler',
+    modelTier: 'fast',
+    scheduleMode: 'manual',
+    intervalHours: 24,
+    duty: '跟踪到期提醒、待办与资源额度异动；凡涉外发、删除或扣费一律准备建议并挂起等你拍板。',
+    defaultEdgeLabel: '待拍板回传',
+  },
+  {
+    key: 'qa-verifier',
+    name: '测试验尸官',
+    role: 'QA · 失败复现与根因排查',
+    icon: 'spark',
+    targetAgentId: 'qa-automation-engineer',
+    modelTier: 'balanced',
+    scheduleMode: 'manual',
+    intervalHours: 12,
+    duty: '接收上游失败信号后隔离复现最小用例，给出可验证的修复建议，不擅自修改生产配置。',
+    defaultEdgeLabel: '复现报告交接',
+  },
+] as const
+
+export function isClusterNodeIcon(value: unknown): value is ClusterNodeIcon {
+  return value === 'hub' || value === 'radar' || value === 'brain' || value === 'pen' || value === 'code' || value === 'shield' || value === 'spark'
+}
+
+export function isClusterModelTier(value: unknown): value is ClusterModelTier {
+  return value === 'fast' || value === 'balanced' || value === 'heavy'
+}
+
+export function isClusterIntervalHours(value: unknown): value is ClusterIntervalHours {
+  return value === 1 || value === 6 || value === 12 || value === 24
+}
+
+/**
+ * Check whether adding directed edge `fromNodeId -> toNodeId` creates a cycle in the graph.
+ * Returns true if `fromNodeId === toNodeId` or `fromNodeId` is reachable from `toNodeId`.
+ */
+export function wouldEdgeCreateCycle(
+  edges: readonly Pick<ClusterEdge, 'fromNodeId' | 'toNodeId'>[],
+  fromNodeId: string,
+  toNodeId: string,
+): boolean {
+  if (fromNodeId === toNodeId) return true
+  const adj = new Map<string, string[]>()
+  for (const e of edges) {
+    let list = adj.get(e.fromNodeId)
+    if (!list) {
+      list = []
+      adj.set(e.fromNodeId, list)
+    }
+    list.push(e.toNodeId)
+  }
+  const visited = new Set<string>([toNodeId])
+  const queue: string[] = [toNodeId]
+  while (queue.length > 0) {
+    const cur = queue.shift()!
+    const nexts = adj.get(cur)
+    if (!nexts) continue
+    for (const nxt of nexts) {
+      if (nxt === fromNodeId) return true
+      if (!visited.has(nxt)) {
+        visited.add(nxt)
+        queue.push(nxt)
+      }
+    }
+  }
+  return false
+}

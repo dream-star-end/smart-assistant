@@ -34,6 +34,7 @@ import {
 import {
   _isOfficialClaudeAbortResult,
   extractNewlineDelimitedLines,
+  writeTurnStdinLineOrDestroy,
 } from '../subprocess/stdioLineFraming.js'
 import * as subprocessRunnerExports from '../subprocessRunner.js'
 
@@ -187,6 +188,37 @@ describe('subprocess/ split export parity, framing, backoff, and process-group c
       signal: null,
     })
     assert.deepEqual(officialAbortOutcome, { crashed: false, skipCrashLoop: false })
+  })
+
+  it('preserves a refused turn and reports both cleanup failures without a second error', async t => {
+    const child = spawn(process.execPath, ['-e', 'process.exit(0)'])
+    await new Promise<void>(resolve => child.once('close', () => resolve()))
+    const refused = new Error('refused')
+    t.mock.method(child.stdin, 'write', () => { throw refused })
+    t.mock.method(child.stdin, 'destroy', () => { throw new Error('private cleanup failure') })
+    const kill = t.mock.method(child, 'kill', () => { throw new Error('private cleanup failure') })
+    const reports: Record<string, unknown>[] = []
+    await assert.rejects(writeTurnStdinLineOrDestroy({
+      proc: child,
+      phase: 'user_message',
+      line: 'private input',
+      sessionKey: 'test',
+      onWriteErrorLog: (_message, fields, error) => {
+        assert.equal(error, refused)
+        reports.push(fields)
+      },
+    }), error => error === refused)
+    assert.equal(kill.mock.callCount(), 1)
+    assert.deepEqual(reports, [{
+      sessionKey: 'test', phase: 'user_message', stdinDestroyFailed: true, killFailed: true,
+    }])
+  })
+
+  it('still observes the child close if stdin refuses EOF', async t => {
+    const child = spawn(process.execPath, ['-e', 'process.exit(0)'])
+    const end = t.mock.method(child.stdin, 'end', () => { throw new Error('stdin refused EOF') })
+    assert.equal(await drainProcessGroupWithBoundedSigkill(child), true)
+    assert.equal(end.mock.callCount(), 1)
   })
 
   it('drains graceful stdin-EOF child cleanly and reaps stubborn detached process groups via bounded SIGKILL', async () => {
