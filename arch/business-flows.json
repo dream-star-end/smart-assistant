@@ -1246,6 +1246,7 @@
         "packages/mcp-memory/src/transport/memoryHttp.ts",
         "packages/storage/src/storageRuntimeSettings.ts",
         "packages/storage/src/embeddingSettings.ts",
+        "packages/storage/src/embeddingHttp.ts",
         "packages/storage/src/retrievalSettings.ts",
         "packages/storage/src/retrievalHttp.ts",
         "packages/storage/src/__tests__/memoryDecision.test.ts",
@@ -1688,6 +1689,7 @@
         "scripts/select-gates.ts",
         "scripts/run-v5-fast.ts",
         "scripts/check-architecture*",
+        "scripts/__tests__/checkArchitectureUpgrades.test.ts",
         "scripts/lib/incrementalHygieneArch.ts",
         "arch/",
         ".github/scripts/ci-commercial-paths-filter.sh",
@@ -1722,6 +1724,7 @@
       "tests": [
         "scripts/__tests__/impact.test.mjs",
         "scripts/__tests__/checkArchitectureScope.test.ts",
+        "scripts/__tests__/checkArchitectureUpgrades.test.ts",
         "scripts/__tests__/selectGates.test.ts",
         "scripts/__tests__/ciSyncPerfGates.test.ts",
         "scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts",

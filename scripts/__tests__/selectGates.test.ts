@@ -436,9 +436,10 @@ describe("check:v5:fast 不得削弱 CI", () => {
     // OCV5-548 加了 test:kernel，OCV5-607 加了 test:ccb:box-context，首屏预算加了 build:web-react，
     // OCV5-1185 加了 check:governance:fast / check:route-sync / check:rest-contract / check:ui-gates，
     // 2026-12-12 CI 审计补齐 test:node-agent / test:client-core / test:cli，
-    // OCV5-1331 (P0 PR-6) 加了 check:action-parity）。
+    // OCV5-1331 加了 check:action-parity，OCV5-1736 加了 check:architecture:zero）。
     const runs = pkg.scripts["check:v5"].match(/\bnpm run \S+/g) ?? [];
-    assert.equal(runs.length, 32, `check:v5 应为 32 个直接步骤,实际 ${runs.length}: ${runs.join(" , ")}`);
+    assert.equal(runs.length, 33, `check:v5 应为 33 个直接步骤,实际 ${runs.length}: ${runs.join(" , ")}`);
+    assert.equal(runs.filter(step => step === "npm run check:architecture:zero").length, 1);
     assert.ok(pkg.scripts["check:v5"].includes("check:action-parity"), "check:v5 必须含 check:action-parity");
     assert.ok(pkg.scripts["check:v5"].includes("check:test-retries"), "check:v5 必须含 check:test-retries");
     assert.ok(pkg.scripts["check:v5"].includes("npm run test:kernel"), "check:v5 必须含 test:kernel");
@@ -461,6 +462,23 @@ describe("check:v5:fast 不得削弱 CI", () => {
     const ts = JSON.parse(readFileSync(join(REPO_ROOT, "packages/web-react/tsconfig.json"), "utf8"));
     assert.equal(ts.compilerOptions.noEmit, true);
     assert.deepEqual(ts.references, []);
+  });
+
+  test("架构零违规必须在 required lint 串行阻断，不能移到可选的 scope 报告", () => {
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
+    assert.equal(pkg.scripts["check:architecture:zero"], "node --import tsx scripts/check-architecture-zero.ts");
+    const workflow = parseYaml(readFileSync(join(REPO_ROOT, ".github/workflows/v5-ci.yml"), "utf8"));
+    const suite = workflow.jobs.suite;
+    const lint = suite.strategy.matrix.include.find((item: { name: string }) => item.name === "lint");
+    assert.equal(suite.name, "${{ matrix.name }}");
+    assert.equal(suite["continue-on-error"] ?? false, false);
+    const main = suite.steps.find((step: { name: string }) => step.name === "Run ${{ matrix.name }}");
+    assert.equal(main["continue-on-error"] ?? false, false);
+    assert.equal(main.run.trim(), "${{ matrix.run }}");
+    assert.match(main.if, /matrix\.name == 'lint'/);
+    const steps = lint.run.split(" && ");
+    assert.equal(steps.filter((cmd: string) => cmd === "npm run check:architecture:zero").length, 1);
+    assert.ok(steps.every((cmd: string) => /^npm run [\w:-]+$/.test(cmd)));
   });
 
   test("v5-ci.yml 不引用 check:v5:fast", () => {

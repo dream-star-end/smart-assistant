@@ -21,6 +21,7 @@ import {
   tally,
   tallyFileCycles,
 } from '../check-architecture.ts'
+import { checkArchitectureZero } from '../check-architecture-zero.ts'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const SCRIPT = path.resolve(
@@ -60,6 +61,64 @@ function initGit(root: string): (...args: string[]) => string {
   git('commit', '-qm', 'base')
   return git
 }
+
+describe('required architecture zero gate', () => {
+  const mods = {
+    schema: 1,
+    modules: { app: { layer: 'L3', match: ['packages/app/src/**'], scope: ['master'] } },
+  }
+  const baseline = 'arch/violations-baseline.json'
+  const empty = JSON.stringify({ schema: 1, entries: {} })
+  const budgets = [baseline, SUBDOMAIN_BASELINE_REL, FILE_CYCLES_BASELINE_REL]
+  const clean = Object.fromEntries(budgets.map(file => [file, empty]))
+  const source = 'packages/app/src/a.ts'
+
+  test('requires a real scan and rejects unmapped files and raw network calls', t => {
+    const root = mkGitRepo(t, clean, mods)
+    assert.throws(() => checkArchitectureZero(root), /no production files/)
+    mkdirSync(path.join(root, 'packages/app/src'))
+    writeFileSync(path.join(root, source), 'export const ok = true')
+    assert.equal(checkArchitectureZero(root).files, 1)
+    writeFileSync(path.join(root, source), 'export const request = () => fetch("/decisions")')
+    assert.throws(() => checkArchitectureZero(root), /R3-net\|packages\/app\/src\/a\.ts/)
+    // Even when the old ratchet accepts a matching budget, CI must not.
+    assert.equal(runCli(root, '--write-baseline').status, 0)
+    assert.equal(runCli(root, '--enforce').status, 0)
+    assert.throws(() => checkArchitectureZero(root), /violations-baseline.json must remain empty/)
+    writeFileSync(path.join(root, baseline), empty)
+    writeFileSync(path.join(root, 'arch/modules.json'), JSON.stringify({ schema: 1, modules: {} }))
+    assert.throws(() => checkArchitectureZero(root), /R1-unmapped/)
+  })
+
+  test('a missing, malformed or nonempty budget fails even on clean sources', t => {
+    const root = mkGitRepo(t, { ...clean, [source]: 'export const ok = true' }, mods)
+    for (const file of budgets) {
+      const p = path.join(root, file)
+      rmSync(p)
+      assert.throws(() => checkArchitectureZero(root), /ENOENT/)
+      writeFileSync(p, '{')
+      assert.throws(() => checkArchitectureZero(root), SyntaxError)
+      for (const invalid of [{ schema: 2, entries: {} }, { schema: 1, entries: [] }]) {
+        writeFileSync(p, JSON.stringify(invalid))
+        assert.throws(() => checkArchitectureZero(root), /invalid arch/)
+      }
+      writeFileSync(p, JSON.stringify({ schema: 1, entries: { debt: 1 } }))
+      assert.throws(() => checkArchitectureZero(root), /must remain empty/)
+      writeFileSync(p, empty)
+    }
+  })
+
+  test('detects a value cycle and excludes a type-only reverse import', t => {
+    const root = mkGitRepo(t, {
+      ...clean,
+      [source]: "import { b } from './b.js'; export const a = () => b",
+      'packages/app/src/b.ts': "import { a } from './a.js'; export const b = () => a",
+    }, mods)
+    assert.throws(() => checkArchitectureZero(root), /R2-file-cycle/)
+    writeFileSync(path.join(root, source), "import type { b } from './b.js'; export const a = 1")
+    assert.equal(checkArchitectureZero(root).files, 2)
+  })
+})
 
 describe('Real repo frontend F0/F2/10×F4 split & backend subdomains', () => {
   const modulesRaw = JSON.parse(readFileSync(path.join(REPO_ROOT, 'arch/modules.json'), 'utf8'))
@@ -389,6 +448,7 @@ describe('Intramodule subdomain boundaries (R2-intramodule-boundary) & refined F
     )
 
     const badRes = check(root, new ModuleMap(mods as never))
+    assert.throws(() => checkArchitectureZero(root), /R2-intramodule-boundary/)
     assert.deepEqual(Object.keys(tally(badRes.subdomainViolations)), [
       'R2-intramodule-boundary|packages/app/src/ws/bridge/badDeny.ts|ws:bridge->tunnel',
       'R2-intramodule-boundary|packages/app/src/ws/link/badPeer.ts|ws:link->tunnel',
