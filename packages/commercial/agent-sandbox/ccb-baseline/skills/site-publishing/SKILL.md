@@ -1,12 +1,15 @@
 ---
 name: site-publishing
-description: Publish and manage persistent static, SPA, and fullstack websites (/api/* worker + built-in SQLite + encrypted env vars + SSE + SSO + platform AI + realtime + cron, or external Supabase/MemFire) under *.congjianai.com using `oc-site`. Use when the user asks to deploy, host, publish, or build a persistent fullstack website.
+description: 发布网站、公开分享网页或更新线上网站，先核上线授权；仅预览不发布。 Publish and manage persistent static, SPA, and fullstack websites (/api/* worker + built-in SQLite + encrypted env vars + SSE + SSO + platform AI + realtime + cron, or external Supabase/MemFire) under *.congjianai.com using `oc-site`. Use when the user asks to deploy, host, publish, or build a persistent fullstack website.
 priority: 10
+tags: [reference-for:coding-suite]
 ---
 
 # Persistent Site Publishing (`oc-site`) — Fullstack & Static Guide
 
 Use `oc-site` whenever the user asks for a **shareable public website, web app, or fullstack mini-tool** (`https://<slug>.congjianai.com`) that stays online permanently after the container hibernates.
+
+只在用户要求公开发布或更新线上网站时执行发布。核对目标站点、可见性与原版本；回执不明先用 `oc-site info` 回读，别直接重发。
 
 - Local fullstack debugging on a single port uses `oc-site dev [dir] [--port 8787]`.
 - **Visual design, scaffolding, CJK font subsetting & QA**: before building or retrofitting site UI, load `skill_view("site-design-craft")` to pick a non-generic aesthetic archetype, write `DESIGN.md`, scaffold or retrofit via `oc-site scaffold` + `oc-site font-subset` (China-safe zero-Google-Fonts loading), and run `oc-site audit` + `site_visual_qa.py` (dual-viewport `oc-browser` visual QA) prior to `oc-site publish`.

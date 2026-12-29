@@ -1,7 +1,7 @@
 ---
 name: oc-ingest
 description: 用 `oc-ingest` 把用户文档解析成可检索、可引用接地的权威文档；扫描PDF/图片先用 `oc-ocr` 异步文档解析，再把完整Markdown入库。用户上传 PDF/图片/CAJ/文档要读、分析、综述或提取证据时使用。
-tags: [research, ingest, parse, pdf, ocr]
+tags: [research, ingest, parse, pdf, ocr, reference-for:research-report]
 ---
 
 # oc-ingest 文档解析(CLI)

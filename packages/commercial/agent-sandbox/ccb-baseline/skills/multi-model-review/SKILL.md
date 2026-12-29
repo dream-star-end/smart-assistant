@@ -1,7 +1,7 @@
 ---
 name: multi-model-review
 description: 可解释多模型评审：按"模型×角色"指定 N 位评审员（默认 3 个不同家族）并行委派评审同一份稿件，各自产出结构化 JSON，用 `oc-review collate` 确定性汇总（共识/分歧/单发三分区，逐条保留来源模型），汇总卡留痕到会话 generated/。用户要"评审稿件/找多个模型互评/交叉审阅"时使用。
-tags: [research, review, multi-model]
+tags: [research, review, multi-model, reference-for:coding-suite, recall-topic]
 ---
 
 # multi-model-review 可解释多模型评审

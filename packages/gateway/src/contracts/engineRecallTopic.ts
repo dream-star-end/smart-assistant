@@ -1,5 +1,11 @@
 import { sha256Hex } from '@openclaude/kernel'
 
+export interface RecallSkill {
+  name: string
+  description: string
+  deliveryHint?: string
+}
+
 export const digest = (s: string) => sha256Hex(s).slice(0, 32)
 const PRIVATE =
   /(?:password|bearer|(?:api|access|private)[_ -]?(?:key|token)|secret|密钥|密码|口令|验证码|-----BEGIN|sk-[\w-]{10,}|https?:\/\/\S+\?)/i

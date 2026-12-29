@@ -2,7 +2,7 @@
 name: skill-authoring
 description: "技能管理与编写：创建、修改、合并、删除或训练 skill，编写评测用例，核对技能搜索结果、查重和同名来源。日常查找直接用工具。"
 version: "1.4.0"
-tags: [system, skill, authoring, evals, skill-search, skill-management, 技能目录, 查找技能, 盘点技能, 查重, alias:skill-management, alias:skill-search, 技能查重, 新建技能]
+tags: [system, skill, authoring, evals, skill-search, skill-management, 技能目录, 查找技能, 盘点技能, 查重, alias:skill-management, alias:skill-search, 技能查重, 新建技能, 创建技能, 修改技能, 合并技能, 删除技能, reference-for:platform-guide, recall-topic]
 related_skills: [memory-management, platform-capabilities]
 ---
 

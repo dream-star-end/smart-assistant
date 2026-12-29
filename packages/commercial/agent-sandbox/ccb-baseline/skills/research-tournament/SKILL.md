@@ -1,7 +1,7 @@
 ---
 name: research-tournament
 description: 用"锦标赛辩论"挑最优方案/假设/综述提纲:生成 N 个候选 → 两两评审(pairwise judge)→ 用 `oc-rank` 算确定性 Elo 排名 → 从胜者综合(融合亚军亮点)。适用于少量实质不同且难以直接量化排序的候选;有明确可测目标时直接按指标选择。
-tags: [research, tournament, debate, ranking, reference-for:multi-model-review]
+tags: [research, tournament, debate, ranking, reference-for:coding-suite]
 ---
 
 # 方案比较：何时需要两两评审
