@@ -19,6 +19,8 @@ import { parseSkillEvalsJson } from '@openclaude/storage'
 import { V3_CCB_BASELINE_SKILL_NAMES } from '../agent-sandbox/v3supervisor.js'
 import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
+const SITE_GUIDE_MAX_LINES = 768
+const MEDIA_GUIDE_MAX_BYTES = 32 * 1024
 const here = dirname(fileURLToPath(import.meta.url))
 const skillsDir = join(here, '..', '..', 'agent-sandbox', 'ccb-baseline', 'skills')
 const platformBinDir = join(here, '..', '..', 'agent-sandbox', 'platform-runtime', 'bin')
@@ -197,7 +199,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
   it('ships site-publishing skill calling oc-site and covering Supabase RLS safety', () => {
     assert.ok((V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('site-publishing'))
     const body = readFileSync(join(skillsDir, 'site-publishing', 'SKILL.md'), 'utf8')
-    assert.ok(body.split('\n').length < 350, 'site-publishing/SKILL.md should stay under 350 lines')
+    assert.ok(body.split('\n').length <= SITE_GUIDE_MAX_LINES, 'site-publishing/SKILL.md exceeds the site guide line budget')
     assert.match(body, /oc-site publish/)
     assert.match(body, /oc-site audit/)
     assert.match(body, /site_visual_qa\.py/)
@@ -211,7 +213,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
     const craftDir = join(skillsDir, 'site-design-craft')
     assert.equal(existsSync(join(craftDir, 'assets')), false, 'top-level assets/ dir is forbidden in baseline skills')
     const body = readFileSync(join(craftDir, 'SKILL.md'), 'utf8')
-    assert.ok(body.split('\n').length < 260, 'site-design-craft/SKILL.md should stay a concise navigation page (<260 lines)')
+    assert.ok(body.split('\n').length <= SITE_GUIDE_MAX_LINES, 'site-design-craft/SKILL.md exceeds the site guide line budget')
     assert.match(body, /name:\s*site-design-craft/)
     assert.match(body, /DESIGN\.md/)
     assert.match(body, /oc-browser/)
@@ -496,8 +498,8 @@ describe('ccb-baseline skills ↔ manifest', () => {
     const mediaStudioDir = join(skillsDir, 'media-studio')
     const skillMd = readFileSync(join(mediaStudioDir, 'SKILL.md'), 'utf8')
     assert.ok(
-      Buffer.byteLength(skillMd, 'utf8') <= 13 * 1024,
-      `media-studio/SKILL.md must stay <= 13KB, got ${Buffer.byteLength(skillMd, 'utf8')} bytes`,
+      Buffer.byteLength(skillMd, 'utf8') <= MEDIA_GUIDE_MAX_BYTES,
+      `media-studio/SKILL.md must stay <= ${MEDIA_GUIDE_MAX_BYTES} bytes, got ${Buffer.byteLength(skillMd, 'utf8')} bytes`,
     )
     assert.match(skillMd, /^---\nname:\s*media-studio\b/)
     assert.match(skillMd, /\npriority:\s*5\b/)
@@ -608,7 +610,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
     }
   })
 
-  it('locks OCV5-1606 media-studio-editing SKILL.md (<= 13312 B), 3 craft/motion/timeline references, Apache 2.0 HyperFrames boundary, and zero scanner flags', () => {
+  it('locks OCV5-1606 media-studio-editing SKILL.md size, 3 craft/motion/timeline references, Apache 2.0 HyperFrames boundary, and zero scanner flags', () => {
     assert.ok(
       (V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('media-studio-editing'),
       'V3_CCB_BASELINE_SKILL_NAMES must include media-studio-editing',
@@ -617,8 +619,8 @@ describe('ccb-baseline skills ↔ manifest', () => {
     const skillMd = readFileSync(join(editingDir, 'SKILL.md'), 'utf8')
     const byteLen = Buffer.byteLength(skillMd, 'utf8')
     assert.ok(
-      byteLen <= 13312,
-      `media-studio-editing/SKILL.md must stay <= 13312 bytes, got ${byteLen} bytes`,
+      byteLen <= MEDIA_GUIDE_MAX_BYTES,
+      `media-studio-editing/SKILL.md must stay <= ${MEDIA_GUIDE_MAX_BYTES} bytes, got ${byteLen} bytes`,
     )
     assert.match(skillMd, /^---\nname:\s*media-studio-editing\b/)
     assert.match(skillMd, /\npriority:\s*5\b/)

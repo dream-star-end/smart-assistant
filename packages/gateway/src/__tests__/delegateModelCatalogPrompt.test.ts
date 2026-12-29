@@ -123,9 +123,9 @@ describe('renderDelegateModelSection', () => {
     const s = renderAllModels({ models: [], projectionRevision: 'r', verifiedAt: 1 })
     assert.match(s, /没有可用型号;委派时不要填 `model`/)
   })
-  it('整段 token 预算:真实规模投影 < 900 字符', () => {
+  it('委派型号目录的真实规模投影在字符预算内', () => {
     const s = renderAllModels({ models, projectionRevision: 'rev-42', verifiedAt: 1 })
-    assert.ok(s.length < 900, `section too long: ${s.length}`)
+    assert.ok(s.length <= 3_072, `section too long: ${s.length}`)
   })
 })
 

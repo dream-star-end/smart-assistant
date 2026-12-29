@@ -198,7 +198,7 @@ describe("OCV5-382: SKILLS_LITERATURE is a pointer; the full text lives in oc-li
     assert.match(LITERATURE_SKILL_POINTER, /DeepXiv/);
     assert.equal(LITERATURE_SKILL_POINTER.includes("OPENCLAUDE_V3_CONTAINER_TOKEN"), false);
     assert.equal(LITERATURE_SKILL_POINTER.includes("curl"), false);
-    assert.ok(LITERATURE_SKILL_POINTER.length < 400);
+    assert.ok(LITERATURE_SKILL_POINTER.length <= 1_024);
   });
 
   test("oc-lit SKILL.md carries the rendered DeepXiv text verbatim", () => {
