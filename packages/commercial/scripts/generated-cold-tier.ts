@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { verifyLocalLease } from '../../../ops/ocv5-308/model-release-operator.js'
 import {
   COMMERCIAL_GCS_BUCKET,
+  parseGcsVersion,
   putSealedGenerated,
   readGeneratedColdKey,
 } from '../src/agent-sandbox/coldGeneratedStore.js'
@@ -37,7 +38,7 @@ import { loadBackup, promoteBackup, saveBackup, volumeIdle } from './lib/generat
 const stateDir = '/var/lib/openclaude-generated-cold'
 const policyPath = '/etc/openclaude/generated-cold.json'
 type Policy = {
-  gcsStage?: 'canary' | 'copy'
+  gcsStage?: 'canary' | 'copy' | 'release'
   profile: 'selfhost' | 'commercial'
   hostUuid: string
   database: string
@@ -71,6 +72,32 @@ async function privateJson<T>(filename: string): Promise<T> {
   }
 }
 
+function validateCommercialRecallProofs(p: Policy, now: number, gcsBucket?: string) {
+  // An HTTP preview is not proof that the sandbox can open the original path.
+  // Require the additional operator receipt *before* any commercial retirement.
+  for (const proof of p.proofs ?? []) {
+    const drill = proof?.agentRecall
+    const validRef =
+      typeof drill?.ref === 'string' &&
+      (gcsBucket
+        ? parseGcsVersion(drill.ref)?.bucket === gcsBucket
+        : /^ocv1:[a-f0-9]{64}$/.test(drill.ref))
+    if (
+      !drill ||
+      drill.via !== 'oc-archive-v1' ||
+      !validRef ||
+      drill.ref !== proof.restoredRef ||
+      !/^[a-f0-9]{64}$/.test(drill.sha256) ||
+      drill.sha256 !== proof.sha256 ||
+      !Number.isSafeInteger(drill.checkedMs) ||
+      drill.checkedMs <= 0 ||
+      drill.checkedMs > now ||
+      proof.expiresMs > drill.checkedMs + 86_400_000
+    )
+      throw new Error('Missing or invalid agent recall drill')
+  }
+}
+
 export function parseTierPolicy(p: Policy, host: string, db: string, now: number) {
   if (
     !p ||
@@ -96,22 +123,34 @@ export function parseTierPolicy(p: Policy, host: string, db: string, now: number
   )
     throw new Error('Invalid or expired enrollment')
   if (p.gcsStage !== undefined || p.endpoint === GCS_ENDPOINT) {
-    if (
-      p.profile !== 'commercial' ||
-      host === 'v3-dev-sg' ||
-      db === 'openclaude_v5_selfhost' ||
-      p.mode !== 'copy' ||
-      p.restoreDrill !== false ||
-      p.proofs !== undefined ||
-      p.endpoint !== GCS_ENDPOINT ||
-      typeof p.bucket !== 'string' ||
-      !COMMERCIAL_GCS_BUCKET.test(p.bucket) ||
-      p.prefix !== GCS_PREFIX ||
-      (p.gcsStage !== 'canary' && p.gcsStage !== 'copy') ||
-      (p.gcsStage === 'canary' ? p.users.length !== 0 : p.users.length !== 1) ||
-      p.expiresMs - now > 3600000
-    )
-      throw new Error('Invalid commercial GCS enrollment')
+    const commonOk =
+      p.profile === 'commercial' &&
+      host !== 'v3-dev-sg' &&
+      db !== 'openclaude_v5_selfhost' &&
+      p.endpoint === GCS_ENDPOINT &&
+      typeof p.bucket === 'string' &&
+      COMMERCIAL_GCS_BUCKET.test(p.bucket) &&
+      p.prefix === GCS_PREFIX &&
+      p.expiresMs - now <= 3600000
+    const stageOk =
+      (p.gcsStage === 'canary' &&
+        p.mode === 'copy' &&
+        p.restoreDrill === false &&
+        p.proofs === undefined &&
+        p.users.length === 0) ||
+      (p.gcsStage === 'copy' &&
+        p.mode === 'copy' &&
+        p.restoreDrill === false &&
+        p.proofs === undefined &&
+        p.users.length >= 1) ||
+      (p.gcsStage === 'release' &&
+        p.mode === 'release' &&
+        p.restoreDrill === true &&
+        Array.isArray(p.proofs) &&
+        p.proofs.length > 0 &&
+        p.users.length >= 1)
+    if (!commonOk || !stageOk) throw new Error('Invalid commercial GCS enrollment')
+    if (p.gcsStage === 'release') validateCommercialRecallProofs(p, now, p.bucket)
     return p
   }
   if (p.profile === 'selfhost') {
@@ -127,26 +166,7 @@ export function parseTierPolicy(p: Policy, host: string, db: string, now: number
   }
   if (host === 'v3-dev-sg' || db === 'openclaude_v5_selfhost')
     throw new Error('Wrong commercial storage')
-  // An HTTP preview is not proof that the sandbox can open the original path.
-  // Require the additional operator receipt *before* any commercial retirement.
-  if (p.mode === 'release') {
-    for (const proof of p.proofs ?? []) {
-      const drill = proof?.agentRecall
-      if (
-        !drill ||
-        drill.via !== 'oc-archive-v1' ||
-        !/^ocv1:[a-f0-9]{64}$/.test(drill.ref) ||
-        drill.ref !== proof.restoredRef ||
-        !/^[a-f0-9]{64}$/.test(drill.sha256) ||
-        drill.sha256 !== proof.sha256 ||
-        !Number.isSafeInteger(drill.checkedMs) ||
-        drill.checkedMs <= 0 ||
-        drill.checkedMs > now ||
-        proof.expiresMs > drill.checkedMs + 86_400_000
-      )
-        throw new Error('Missing or invalid agent recall drill')
-    }
-  }
+  if (p.mode === 'release') validateCommercialRecallProofs(p, now)
   const endpoint = new URL(p.endpoint)
   if (
     endpoint.username ||
@@ -227,7 +247,7 @@ async function run(mode: string, context: TierContext) {
     throw new Error('Recovery required')
   const gcs =
     p.gcsStage && p.bucket === process.env.COMMERCIAL_FILE_COLD_GCS_BUCKET
-      ? commercialGeneratedGcs(p.bucket, 'copy')
+      ? commercialGeneratedGcs(p.bucket, p.gcsStage === 'release' ? 'read' : 'copy')
       : null
   if (p.gcsStage && !gcs) throw new Error('GCS target mismatch')
   if (mode === '--gcs-canary') {
@@ -254,7 +274,10 @@ async function run(mode: string, context: TierContext) {
       key.fill(0)
     }
   }
-  const positionFile = stateDir + (gcs ? '/cursor-gcs.json' : '/cursor.json')
+  const gcsReleaseBucket = p.gcsStage === 'release' ? p.bucket : undefined
+  const positionFile =
+    stateDir +
+    (gcs ? (gcsReleaseBucket ? '/cursor-gcs-release.json' : '/cursor-gcs.json') : '/cursor.json')
   const pos = await privateJson<Position>(positionFile).catch((e: NodeJS.ErrnoException) => {
     if (e.code !== 'ENOENT') throw e
     return { cursors: {} } as Position
@@ -318,12 +341,21 @@ async function run(mode: string, context: TierContext) {
       context.relPath = file.relPath
       if (!(await allowed()) || !(await volumeIdle(pool, uid, p.hostUuid)))
         return { ...counters, stopped: true }
-      const known = await loadBackup(pool, uid, file.relPath, !!gcs)
+      const known = await loadBackup(
+        pool,
+        uid,
+        file.relPath,
+        gcsReleaseBucket ? { allowGcsBucket: gcsReleaseBucket } : !!gcs,
+      )
       if (known === 'pinned') {
         counters.skipped++
         continue
       }
       const proof = p.proofs?.find((item) => item.uid === uid && item.relPath === file.relPath)
+      if (gcsReleaseBucket && (!known || !proof)) {
+        counters.skipped++
+        continue
+      }
       const result = await tierOneGenerated({
         uid,
         file,
@@ -336,7 +368,14 @@ async function run(mode: string, context: TierContext) {
         allowed,
         find: async () => known,
         save: (r) => saveBackup(pool, p.hostUuid, r),
-        promote: (r, detach) => promoteBackup(pool, p.hostUuid, r, detach),
+        promote: (r, detach) =>
+          promoteBackup(
+            pool,
+            p.hostUuid,
+            r,
+            detach,
+            gcsReleaseBucket ? { allowGcsBucket: gcsReleaseBucket } : undefined,
+          ),
       })
       counters[result]++
       if (result === 'released') counters.releasedBytes += file.size

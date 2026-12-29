@@ -531,6 +531,7 @@ describe('skillUsageReporter', () => {
     const platformDir = await makePlatformSkills(['platform-guide', 'office-suite'])
     const { bus, emit } = fakeBus()
     const posts: any[] = []
+    let tick = 1_700_000_000_000
     const reporter = makeSkillUsageReporter({
       config: { masterBaseUrl: 'http://master', containerToken: 'tok' },
       queueDir,
@@ -538,6 +539,7 @@ describe('skillUsageReporter', () => {
       userSkillsDir: userDir,
       platformSkillsDir: platformDir,
       eventBus: bus as any,
+      now: () => ++tick,
       drainIntervalMs: 60_000,
       resolveTraceId: () => TRACE,
       fetchImpl: async (_i, init) => {
