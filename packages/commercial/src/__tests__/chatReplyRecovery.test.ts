@@ -370,3 +370,78 @@ test('a tail excerpt cannot hide an error or create a partial URL from an overlo
     files: [],
   })
 })
+
+test('staticCard preserves normal code/comparisons/URLs and renders draft/citations/runbook while fencing host paths', () => {
+  const raw = [
+    card({
+      type: 'table',
+      columns: ['节点', '延迟', '文档'],
+      rows: [['`v3-dev-sg`', 'P99 < 50ms', 'https://docs.example.org/status']],
+    }),
+    card({ type: 'draft', title: '公告草稿', body: '今日 18:00 完成升级。' }),
+    card({
+      type: 'citations',
+      items: [{ title: '发布规范', url: 'https://docs.example.org/release', note: '主干流程' }],
+    }),
+    card({
+      type: 'runbook',
+      title: '巡检步骤',
+      steps: [{ title: '查看状态', command: 'systemctl status openclaude' }],
+    }),
+  ].join('\n')
+  const { text } = channelAnswer(raw)
+  assert.match(text, /节点：v3-dev-sg · 延迟：P99 < 50ms · 文档：https:\/\/docs\.example\.org\/status/)
+  assert.match(text, /公告草稿\n今日 18:00 完成升级。/)
+  assert.match(text, /发布规范 · https:\/\/docs\.example\.org\/release · 主干流程/)
+  assert.match(text, /1\. 查看状态 · systemctl status openclaude/)
+  assert.doesNotMatch(text, /互动内容/)
+})
+
+test('collectAnswer surfaces mapped error codes and safe Chinese reasons without leaking internals', () => {
+  const sendErr = (frame: Record<string, unknown>) => {
+    let reply = ''
+    const receive = collectAnswer(
+      {
+        ...target,
+        uid: 7n,
+        model: 'model',
+        text: 'q',
+        agent: 'main',
+        signal: new AbortController().signal,
+        current,
+      },
+      () => {},
+      (text) => {
+        reply = text
+      },
+    )
+    receive({ type: 'sys.relay_ready' })
+    receive(frame)
+    return reply
+  }
+  assert.equal(
+    sendErr({
+      type: 'outbound.error',
+      peer: { id: target.peer },
+      clientMessageId: target.message,
+      errorCode: 'QUOTA_EXCEEDED',
+    }),
+    '本次任务未完成：当前模型配额已用尽，请稍后重试或切换模型。',
+  )
+  assert.equal(
+    sendErr({
+      type: 'error',
+      clientMessageId: target.message,
+      errorCode: 'INSUFFICIENT_BALANCE',
+    }),
+    '消息未能送达：账户余额不足，请充值后重试。',
+  )
+  assert.equal(
+    liveAnswer('[error] 模型响应超时，请稍后重试。').text,
+    '任务中断：模型响应超时，请稍后重试。',
+  )
+  assert.equal(
+    liveAnswer('[error] Error: ECONNREFUSED 127.0.0.1:5432').text,
+    '任务中断，请在从简查看详情。',
+  )
+})

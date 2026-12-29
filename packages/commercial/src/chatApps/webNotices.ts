@@ -1,8 +1,18 @@
-import { hash } from './protocol.js'
+import { replyPage } from './chatPages.js'
+import type { WebTaskNoticeResult } from './chatTaskTypes.js'
+import { hash, type Platform } from './protocol.js'
 
 type Claim = { timer?: ReturnType<typeof setTimeout> }
 type Ready = { completedAt: Date; eligible: boolean }
 const waits = [3000, 3000, 6000, 12000, 24000]
+
+function cleanTitle(raw?: string) {
+  if (!raw) return ''
+  const s = raw.replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' ').trim()
+  if (!s || s === '新会话') return ''
+  const chars = Array.from(s)
+  return chars.length <= 60 ? s : `${chars.slice(0, 60).join('')}…`
+}
 
 export function webTaskNotice(
   id: string,
@@ -10,6 +20,8 @@ export function webTaskNotice(
   at?: Date,
   base?: string,
   zone = 'Asia/Taipei',
+  content?: WebTaskNoticeResult,
+  platform: Platform = 'qq',
 ) {
   const when = at
     ? new Intl.DateTimeFormat('zh-CN', {
@@ -22,7 +34,25 @@ export function webTaskNotice(
         timeZoneName: 'shortOffset',
       }).format(at)
     : ''
-  const link = base && /^web[A-Za-z0-9_-]{1,80}$/.test(peer) ? `\n${base}/s/${peer}` : ''
+  const linkUrl = base && /^web[A-Za-z0-9_-]{1,80}$/.test(peer) ? `${base}/s/${peer}` : ''
+  const title = cleanTitle(content?.title)
+  const text = content?.text?.trim() ?? ''
+  const fileCount = content?.files?.length ?? 0
+  const header = title
+    ? `【${title}】已完成${when ? ` · ${when}` : ''}`
+    : `从简任务已完成${when ? ` · ${when}` : ''}`
+  if (text) {
+    const footer = [
+      fileCount ? `已生成 ${fileCount} 个文件，可在从简原会话查看。` : '',
+      linkUrl ? `原会话：${linkUrl}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+    return replyPage(`${header}\n\n${text}`, footer, platform, '', false).text
+  }
+  const link = linkUrl ? `\n${linkUrl}` : ''
+  if (fileCount) return `${header}\n\n已生成 ${fileCount} 个文件，可在从简原会话查看。${link}`
+  if (title) return `${header}。可在从简查看原会话。${link}`
   return `从简任务 #${id.slice(0, 6).toUpperCase()} 已完成${when ? ` · ${when}` : ''}。请登录从简查看原会话。${link}`
 }
 

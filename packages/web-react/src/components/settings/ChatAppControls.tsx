@@ -116,7 +116,7 @@ export function ChatAppControls({
           <div className="flex-1">
             <div>私聊提醒任务完成</div>
             <p className="mt-1 text-caption leading-relaxed text-muted">
-              网页任务超过 30 秒，完成时只提醒本人，不发送正文。此渠道的长任务结束后，也会在原渠道私聊提醒，可能附需登录的查看链接。受免打扰、平台主动消息权限和会话有效期限制。
+              网页任务超过 30 秒，完成时私聊推送标题、结果正文与原会话链接；此渠道的长任务结束后，也会直接推送结果正文（超长或含附件时附链接与取回提示）。受免打扰、平台主动消息权限和会话有效期限制。
             </p>
           </div>
           <Switch checked={row.notify} aria-label="私聊提醒任务完成" disabled={busy} onCheckedChange={(enabled) => onToggle("notify", enabled)} />

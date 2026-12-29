@@ -53,7 +53,23 @@ function artifact(path: string): DeliveryFile | undefined {
   return { path, filename }
 }
 
-export function extractArtifacts(text: string, cards: readonly string[]) {
+function cleanPrivatePath(path: string, redactAll: boolean): string {
+  if (redactAll || !path.startsWith(root)) return '（请在从简查看）'
+  const rel = path.slice(root.length)
+  if (!rel || rel.includes('..') || /[\\\p{Cc}\p{Cf}]/u.test(rel)) return '（请在从简查看）'
+  const segments = rel.split('/')
+  if (segments.some((seg) => !seg || seg.startsWith('.') || seg.toLowerCase() === 'secrets')) {
+    return '（请在从简查看）'
+  }
+  return rel
+}
+
+export function extractArtifacts(
+  text: string,
+  cards: readonly string[],
+  opts?: { redactPrivatePaths?: boolean },
+) {
+  const redactAll = Boolean(opts?.redactPrivatePaths)
   const files = new Map<string, DeliveryFile>()
   function add(path: string) {
     const f = artifact(path)
@@ -78,7 +94,7 @@ export function extractArtifacts(text: string, cards: readonly string[]) {
           return f ? f.filename : rel
         })
     }
-    return line.replace(privatePath, '（请在从简查看）')
+    return line.replace(privatePath, (match) => cleanPrivatePath(match, redactAll))
   })
   for (const path of cards) add(path)
   return { text: lines.join('\n').trim(), files: [...files.values()] }

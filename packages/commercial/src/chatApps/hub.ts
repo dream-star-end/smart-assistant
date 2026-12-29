@@ -23,7 +23,7 @@ import { createInbox } from './inbox.js'
 import { hasContext } from './receiveMedia.js'
 import type { Health } from './channelTurn.js'
 import { TaskRecall, type ChatRuntime } from './taskRecall.js'
-import type { ChatPendingReason } from './chatTaskTypes.js'
+import type { ChatPendingReason, WebTaskNoticeResult } from './chatTaskTypes.js'
 import {
   deliverNotices,
   parseChatPreferences,
@@ -425,6 +425,12 @@ export class ChatHub {
       message,
       this.store.noticeState ? () => this.store.noticeState(uid, peer, message) : undefined,
       (id, at) => {
+        let loaded: Promise<WebTaskNoticeResult | undefined> | undefined
+        const readContent = () =>
+          (loaded ??=
+            this.runtime.tasks
+              ?.readWebNotice?.({ uid, peer, message, group: false })
+              .catch(() => undefined) ?? Promise.resolve(undefined))
         const send = (prefs: ChatPreferences) =>
           deliverNotices(prefs, async (p) => {
             const run = eligible.get(p)
@@ -438,10 +444,11 @@ export class ChatHub {
             if (!(await this.store.claimNotice(run.row, peer, message))) return false
             if (!run.row.notify || !(await this.store.current(run.row)) || !run.row.notify)
               return false
+            const content = await readContent()
             try {
               await this.notify(
                 run,
-                webTaskNotice(id, peer, at, this.runtime.publicOrigin, prefs.quiet?.zone),
+                webTaskNotice(id, peer, at, this.runtime.publicOrigin, prefs.quiet?.zone, content, p),
               )
               return true
             } catch (error) {

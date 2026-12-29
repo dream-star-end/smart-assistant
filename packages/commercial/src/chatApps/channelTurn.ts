@@ -168,9 +168,16 @@ async function ask(
   if (task?.pending) {
     line.recall.remember(origin, task)
     const result = await line.recall.read(task)
+    if (result?.state === 'completed' && (result.text || result.files?.length)) {
+      const delivered = deliverCompletedTask(work, task, result)
+      return {
+        ...delivered,
+        notice: [prepared.notice, delivered.notice].filter(Boolean).join('\n'),
+      }
+    }
     return { body: taskStatus(result, task.pending, task.number), notice: prepared.notice }
   }
-  const output = extractArtifacts(answer, cards)
+  const output = extractArtifacts(answer, cards, { redactPrivatePaths: group })
   return {
     body: output.text,
     notice: prepared.notice,
@@ -180,49 +187,66 @@ async function ask(
   }
 }
 
+function buildFileDelivery(
+  work: Work,
+  task: ChatBookmark,
+  files: ReturnType<typeof extractArtifacts>['files'],
+  completedAt?: number,
+  url?: string,
+) {
+  const archived = work.memory.archive
+  const available = Boolean(
+    archived && archived.until > Date.now() && work.memory.archivedMessage === task.message,
+  )
+  const mayDeliver = Boolean(
+    task.pending && !available && completedAt && completedAt >= task.since && files.length,
+  )
+  if (task.pending && files.length && !mayDeliver && !available) {
+    work.memory.retry = work.memory.archive = work.memory.archivedMessage = undefined
+  }
+  const delivery = mayDeliver
+    ? { files, peer: task.peer, since: task.since, until: Date.now() + windowMs, notAfter: completedAt }
+    : undefined
+  const notice =
+    !mayDeliver && files.length
+      ? `${available ? '需要原件可回复“取回上次文件”，或在从简查看。' : '请在从简原会话查看原件。'}${url ? `\n${url}` : ''}`
+      : ''
+  return { delivery, notice }
+}
+
+function deliverCompletedTask(
+  work: Work,
+  task: ChatBookmark,
+  result: { text?: string; files?: string[]; completedAt?: number; url?: string },
+): TurnResult {
+  const output = extractArtifacts(result.text ?? '', result.files ?? [], {
+    redactPrivatePaths: Boolean(work.message.group),
+  })
+  if (!output.text && !output.files.length) {
+    return {
+      body: `任务已结束，请在从简原会话查看完整结果。${result.url ? `\n${result.url}` : ''}`,
+    }
+  }
+  if (task.pending) work.collected = task
+  // Files from old, already delivered turns are never blindly re-read by
+  // filename. A repeat download must match the original content fingerprint.
+  const { delivery, notice } = buildFileDelivery(
+    work,
+    task,
+    output.files,
+    result.completedAt,
+    result.url,
+  )
+  return { body: output.text, messageId: task.message, delivery, notice }
+}
+
 async function recallResult(work: Work) {
   const task =
     work.resultTask ?? (await work.line.recall.latest(work.origin, Boolean(work.message.group)))
   if (!task) return { body: '暂无可取回的任务，请在从简原会话查看。' }
   const result = await work.line.recall.read(task)
   if (result?.state !== 'completed') return { body: taskStatus(result, task.pending, task.number) }
-  const output = extractArtifacts(result.text ?? '', result.files ?? [])
-  if (!output.text && !output.files.length)
-    return {
-      body: `任务已结束，请在从简原会话查看完整结果。${result.url ? `\n${result.url}` : ''}`,
-    }
-  if (task.pending) work.collected = task
-  const archived = work.memory.archive
-  const available =
-    archived && archived.until > Date.now() && work.memory.archivedMessage === task.message
-  const mayDeliver =
-    task.pending &&
-    !available &&
-    result.completedAt &&
-    result.completedAt >= task.since &&
-    output.files.length
-  if (task.pending && output.files.length && !mayDeliver && !available) {
-    work.memory.retry = work.memory.archive = work.memory.archivedMessage = undefined
-  }
-  // Files from old, already delivered turns are never blindly re-read by
-  // filename. A repeat download must match the original content fingerprint.
-  return {
-    body: output.text,
-    messageId: task.message,
-    delivery: mayDeliver
-      ? {
-          files: output.files,
-          peer: task.peer,
-          since: task.since,
-          until: Date.now() + windowMs,
-          notAfter: result.completedAt,
-        }
-      : undefined,
-    notice:
-      !mayDeliver && output.files.length
-        ? `${available ? '需要原件可回复“取回上次文件”，或在从简查看。' : '请在从简原会话查看原件。'}${result.url ? `\n${result.url}` : ''}`
-        : '',
-  }
+  return deliverCompletedTask(work, task, result)
 }
 
 export async function channelTurn(work: Work) {

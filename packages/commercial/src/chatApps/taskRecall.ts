@@ -1,3 +1,4 @@
+import { replyPage } from './chatPages.js'
 import type { ChatPendingReason, ChatTasks, ChatTaskResult } from './chatTaskTypes.js'
 import { type ChatPreferenceAccess, quietNow } from './notifications.js'
 import type { Platform } from './protocol.js'
@@ -18,7 +19,10 @@ export function taskStatus(
   const suffix = number ? ` ${number}` : ''
   let label = '暂时查不到任务状态，请稍后再试。'
   if (result?.state === 'completed') label = `任务已完成，回复“取结果${suffix}”查看。`
-  else if (result?.state === 'failed') label = '这次任务未完成，请在从简查看原因。'
+  else if (result?.state === 'failed')
+    label = result.reason
+      ? `这次任务未完成：${result.reason}`
+      : '这次任务未完成，请在从简查看原因。'
   else if (result?.state === 'stopped') label = '任务已停止。'
   else if (
     result?.state === 'approval' ||
@@ -31,6 +35,37 @@ export function taskStatus(
     label = `消息连接中断，可稍后回复“查进度${suffix}”或“取结果${suffix}”。`
   if (number) label = `任务 ${number}｜${label}`
   return result?.url ? `${label}\n${result.url}` : label
+}
+
+export function formatRecallNotice(
+  result: ChatTaskResult,
+  number: number | undefined,
+  platform: Platform,
+): { text: string; complete: boolean } {
+  if (result.state !== 'completed') {
+    return { text: taskStatus(result, undefined, number), complete: false }
+  }
+  const suffix = number ? ` ${number}` : ''
+  const bodyText = result.text?.trim() ?? ''
+  const fileCount = result.files?.length ?? 0
+  if (!bodyText && !fileCount) {
+    return { text: taskStatus(result, undefined, number), complete: false }
+  }
+  const header = number ? `任务 ${number}｜已完成` : '任务已完成'
+  if (!bodyText) {
+    const label = `${header}，已生成 ${fileCount} 个附件，回复“取结果${suffix}”接收原件。`
+    return { text: result.url ? `${label}\n${result.url}` : label, complete: false }
+  }
+  const body = `${header}\n\n${bodyText}`
+  const fileHint = fileCount ? `含 ${fileCount} 个附件，回复“取结果${suffix}”接收原件。` : ''
+  const baseFooter = [fileHint, result.url ?? ''].filter(Boolean).join('\n')
+  const full = replyPage(body, baseFooter, platform, '', true)
+  if (!full.rest) return { text: full.text, complete: fileCount === 0 }
+  const moreHint = fileCount
+    ? `含 ${fileCount} 个附件，回复“取结果${suffix}”查看全文并接收原件。`
+    : `内容较长，回复“取结果${suffix}”分段查看全文。`
+  const truncFooter = [moreHint, result.url ?? ''].filter(Boolean).join('\n')
+  return { text: replyPage(body, truncFooter, platform, '', false).text, complete: false }
 }
 
 export interface TaskLine {
@@ -174,8 +209,12 @@ export class TaskRecall {
     if (!(await this.canNotify())) return
     if (this.pending.get(task.message)?.task !== task) return
     this.pending.delete(task.message)
-    // Pin even an older completion to its original task. Never push the body.
-    if (!this.closed && this.line.eligible())
-      await this.line.notify(taskStatus(result, undefined, task.number))
+    const notice = formatRecallNotice(result, task.number, this.line.platform)
+    if (!this.closed && this.line.eligible()) {
+      await this.line.notify(notice.text)
+      if (notice.complete) {
+        this.index.put(origin, { ...item, pending: undefined, terminal: 'completed' })
+      }
+    }
   }
 }

@@ -197,8 +197,8 @@ test('pending tasks survive a rejected submission, assistant switch and restart;
   restarted.inbox.sweep(Date.now())
   await settle()
   assert.equal(restarted.notices.length, 1)
-  assert.match(restarted.notices[0]!, /取结果 1/)
-  assert.doesNotMatch(restarted.notices[0]!, /独立结果甲/)
+  assert.match(restarted.notices[0]!, /任务 1｜已完成/)
+  assert.match(restarted.notices[0]!, /独立结果甲/)
   await restarted.send('取结果 1')
   assert.equal(restarted.sent.at(-1), '独立结果甲')
   await restarted.send('查进度 ２')
@@ -207,6 +207,66 @@ test('pending tasks survive a rejected submission, assistant switch and restart;
   assert.match(restarted.sent.at(-1)!, /编号不存在/)
   assert.equal(restarted.calls.length, 0)
   assert.equal(restarted.inbox.recovering(), true)
+})
+
+test('background completion pushes long body preview or attachment hint and keeps pending for follow-up retrieval', async () => {
+  const notices: string[] = []
+  let reply: Awaited<ReturnType<NonNullable<ChatRuntime['tasks']>['read']>> = {
+    state: 'completed',
+    text: '长文结果。'.repeat(300),
+    url: 'https://example.invalid/s/im1',
+  }
+  const recall = new TaskRecall(
+    { tasks: { read: async () => reply, stop: async () => false } },
+    {
+      uid: '7',
+      platform: 'qq',
+      eligible: () => true,
+      current: async () => true,
+      notify: async (text) => {
+        notices.push(text)
+      },
+    },
+  )
+  const makeEntry = (message: string) => ({
+    uid: '7',
+    message,
+    peer: 'peer',
+    pending: 'timeout' as const,
+    group: false,
+    since: Date.now(),
+    until: Date.now() + 60000,
+  })
+  recall.remember('origin', makeEntry('m-long'))
+  recall.final('peer', 'm-long')
+  recall.sweep(Date.now())
+  await settle()
+  assert.equal(notices.length, 1)
+  assert.ok(Array.from(notices[0]!).length <= 1000)
+  assert.match(notices[0]!, /任务 1｜已完成/)
+  assert.match(notices[0]!, /长文结果。/)
+  assert.match(notices[0]!, /取结果 1/)
+  assert.equal(recall.recovering('origin'), true)
+
+  reply = {
+    state: 'completed',
+    text: '已生成表格。',
+    files: ['/home/agent/.openclaude/generated/out.xlsx'],
+  }
+  recall.remember('origin', makeEntry('m-file'))
+  recall.final('peer', 'm-file')
+  recall.sweep(Date.now())
+  await settle()
+  assert.match(notices[1]!, /任务 2｜已完成/)
+  assert.match(notices[1]!, /已生成表格。/)
+  assert.match(notices[1]!, /含 1 个附件.*取结果 2/)
+
+  reply = { state: 'failed', reason: '账户余额不足，请充值后重试。' }
+  recall.remember('origin', makeEntry('m-fail'))
+  recall.final('peer', 'm-fail')
+  recall.sweep(Date.now())
+  await settle()
+  assert.match(notices[2]!, /任务 3｜这次任务未完成：账户余额不足/)
 })
 
 test('group revocation drops the entire group index, never a DM or the other way round', async () => {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { WebSocket } from 'ws'
 import type { MediaRef } from '@openclaude/protocol'
+import { formatChatErrorReason } from '../../chatApps/chatErrorReason.js'
 import type { ChatPendingReason } from '../../chatApps/chatTaskTypes.js'
 import {
   answerLimit,
@@ -85,14 +86,25 @@ export function collectAnswer(turn: PairedTurn, submit: () => void, done: (text:
       return
     }
     const id = frame.clientMessageId ?? frame.meta?.clientMessageId
-    if (frame.type === 'error' && (!id || id === turn.message))
-      return end('消息未能送达，请在从简检查模型和账户状态。')
+    if (frame.type === 'error' && (!id || id === turn.message)) {
+      const reason = formatChatErrorReason(
+        frame.errorCode ?? frame.code,
+        frame.errorMessage ?? frame.message,
+      )
+      return end(reason ? `消息未能送达：${reason}` : '消息未能送达，请在从简检查模型和账户状态。')
+    }
     if (!sent || frame.peer?.id !== turn.peer || id !== turn.message) return
     if (frame.type === 'outbound.permission_request') {
       turn.onPending?.('approval')
       return end('这一步需要你在从简网页中确认。')
     }
-    if (frame.type === 'outbound.error') return end('本次任务未完成，请在从简查看详情。')
+    if (frame.type === 'outbound.error') {
+      const reason = formatChatErrorReason(
+        frame.errorCode ?? frame.code,
+        frame.errorMessage ?? frame.message,
+      )
+      return end(reason ? `本次任务未完成：${reason}` : '本次任务未完成，请在从简查看详情。')
+    }
     if (frame.type !== 'outbound.message') return
     if (Number.isSafeInteger(frame.frameSeq)) {
       if (frame.frameSeq <= lastSeq) return
@@ -115,12 +127,16 @@ export function collectAnswer(turn: PairedTurn, submit: () => void, done: (text:
       if (changed) turn.onPreview?.(visibleText(answer, false))
       return
     }
-    const { text, files } = channelAnswer(
+    const { text, files, errorReason } = channelAnswer(
       answer,
       turn.source?.platform === 'qq' && !!turn.onPreview,
+      { redactPrivatePaths: Boolean(turn.source?.group) },
     )
-    if (frame.meta?.errorCode || frame.meta?.interrupted || text.startsWith('[error]'))
-      return end('任务中断，请在从简查看详情。')
+    if (frame.meta?.errorCode || frame.meta?.interrupted || text.startsWith('[error]')) {
+      const reason =
+        formatChatErrorReason(frame.meta?.errorCode, frame.meta?.errorMessage) ?? errorReason
+      return end(reason ? `任务中断：${reason}` : '任务中断，请在从简查看详情。')
+    }
     if (files.length) turn.onFiles?.(files)
     end(text || (turn.onFiles && files.length ? '' : '请打开从简查看本次任务的结果。'))
   }
