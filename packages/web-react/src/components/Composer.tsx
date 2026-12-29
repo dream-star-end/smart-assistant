@@ -835,21 +835,23 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     />
   );
 
-  const attachSlot = onUpload ? <ComposerAttachButton fileInputId={fileInputId} disabled={disabled} /> : undefined;
+  const attachSlot = onUpload ? (
+    <label
+      htmlFor={fileInputId} aria-label="添加附件" title="添加附件" role="button"
+      tabIndex={disabled ? -1 : 0} aria-disabled={disabled || undefined}
+      data-product-feature={PRODUCT_CAPABILITIES.files.id}
+      onKeyDown={(e) => handleAttachLabelKeyDown(e, disabled)}
+      className={cn(CIRCLE_TOOL_BTN_CLASS, "cursor-pointer", disabled && "pointer-events-none opacity-50")}
+    >
+      <Paperclip size={15} strokeWidth={1.65} />
+    </label>
+  ) : undefined;
 
   const dockBody = (
     <>
       {actionReply.banner}
       {environmentPreparing && <EnvironmentPrepBar />}
-      {limitMsg && (
-        <output
-          data-testid="composer-upload-total-limit"
-          className="mx-3 mt-3 block text-caption text-danger sm:mx-4"
-          aria-live="polite"
-        >
-          {limitMsg}
-        </output>
-      )}
+      <ComposerUploadLimitNotice limitMsg={limitMsg} />
       {replyTo && renderReplyQuote(replyTo, onCancelReply)}
       {attachments.length > 0 && renderAttachList(att, annotate, annotateUnavailableReason)}
       <ImageCapabilityNotice attachments={attachments} model={props.activeModel} modelId={props.activeModelId} onSwitchModel={props.onOpenModelPicker} />
@@ -1013,28 +1015,28 @@ function buildBuiltinTrayItems(
   return resolveComposerTrayItems(builtinTrayItems, trayItems);
 }
 
-function ComposerAttachButton({ fileInputId, disabled }: { fileInputId: string; disabled?: boolean }) {
+function ComposerUploadLimitNotice({ limitMsg }: { limitMsg: string | null }) {
+  if (!limitMsg) return null;
   return (
-    <label
-      htmlFor={fileInputId}
-      aria-label="添加附件"
-      title="添加附件"
-      role="button"
-      tabIndex={disabled ? -1 : 0}
-      aria-disabled={disabled || undefined}
-      data-product-feature={PRODUCT_CAPABILITIES.files.id}
-      onKeyDown={(e) => {
-        if (disabled) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          e.currentTarget.click();
-        }
-      }}
-      className={cn(CIRCLE_TOOL_BTN_CLASS, "cursor-pointer", disabled && "pointer-events-none opacity-50")}
+    <output
+      data-testid="composer-upload-total-limit"
+      className="mx-3 mt-3 block text-caption text-danger sm:mx-4"
+      aria-live="polite"
     >
-      <Paperclip size={15} strokeWidth={1.65} />
-    </label>
+      {limitMsg}
+    </output>
   );
+}
+
+function handleAttachLabelKeyDown(
+  e: React.KeyboardEvent<HTMLLabelElement>,
+  disabled: boolean | undefined,
+) {
+  if (disabled) return;
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    e.currentTarget.click();
+  }
 }
 
 function resolveEffectivePlaceholder(

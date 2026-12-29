@@ -726,7 +726,7 @@ function AutomationJobCard({
       {job.lastRunStatus === "failed" && (
         <div
           data-automation-last-error={job.id}
-          className="rounded-lg border border-danger/25 bg-danger-soft/60 px-2.5 py-1.5 text-caption text-danger"
+          className="oc-callout oc-callout-danger rounded-lg px-2.5 py-1.5 text-caption text-danger"
         >
           上次执行失败：{userFacingError(job.lastRunError, "请展开执行记录排查原因")}
         </div>

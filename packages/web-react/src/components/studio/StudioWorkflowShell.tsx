@@ -1396,9 +1396,9 @@ function StudioShellToast({
       data-tone={toast.tone}
       className={`absolute bottom-4 left-1/2 -translate-x-1/2 max-w-[min(520px,calc(100%-24px))] px-3.5 py-2 rounded-xl text-body font-medium shadow-float z-[var(--z-toast)] inline-flex items-center gap-2 ${
         toast.tone === "error"
-          ? "border border-danger/40 bg-elevated text-danger"
+          ? "oc-callout oc-callout-danger bg-elevated text-danger"
           : toast.tone === "success"
-            ? "border border-success/35 bg-elevated text-success"
+            ? "oc-callout oc-callout-success bg-elevated text-success"
             : "bg-fg text-bg"
       }`}
     >

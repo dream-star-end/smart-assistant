@@ -40,9 +40,9 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     // 非开发者模式下底层 Bash 运行中默认折叠，仅保留表头摘要
     expect(screen.getAllByText("ls -la")).toHaveLength(1);
     expect(screen.getByTitle("ls -la")).toHaveClass("truncate");
-    // 点击表头可按需展开
+    // 点击表头可按需展开，直接展示状态摘要与终端命令
     fireEvent.click(screen.getByRole("button", { name: /终端/ }));
-    expect(screen.getByText("查看终端命令与输出")).toBeInTheDocument();
+    expect(screen.getAllByText("ls -la")).toHaveLength(2);
 
     cleanup();
     setDeveloperModeEnabled(true);
@@ -157,7 +157,7 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     expect(screen.getByText("…/web-react/src/demo.ts")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button"));
     expect(screen.getByText("已写入 1 个文件")).toBeInTheDocument();
-    expect(screen.getByText("查看原始终端命令")).toBeInTheDocument();
+    expect(screen.getByText("原始终端命令")).toBeInTheDocument();
 
     cleanup();
     setDeveloperModeEnabled(true);
@@ -329,8 +329,7 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     expect(screen.getByText("未成功")).toBeInTheDocument();
     expect(screen.queryByText("失败")).not.toBeInTheDocument();
     expect(container.querySelector(".oc-card-danger-subtle")).toBeInTheDocument();
-    // 非开发者模式：主文案人话化，原文收入折叠技术详情
-    expect(screen.getAllByText("操作未成功").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("denied").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByTestId("error-tech-details")).toHaveTextContent("denied");
 
     cleanup();
@@ -1844,7 +1843,7 @@ describe("T-22/T-07:表头可及名、状态播报与迟到错误", () => {
     const inHeader = container.querySelector('[id$="-error"]');
     expect(inHeader?.className).toContain("sm:inline");
     const below = container.querySelector('[aria-hidden="true"].sm\\:hidden');
-    expect(below?.textContent).toBe("操作未成功");
+    expect(below?.textContent).toBe("denied");
   });
 });
 

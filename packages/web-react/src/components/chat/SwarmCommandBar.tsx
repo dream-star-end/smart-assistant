@@ -552,52 +552,6 @@ function roundtableCommandPlaceholder(canDispatch: boolean, target: string, paus
     : "向全体席位插话引导，或点击席位胶囊 @点名追问…";
 }
 
-function RoundtableConcludeConfirmStrip({
-  visible,
-  onCancel,
-  onConfirm,
-}: {
-  visible: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  if (!visible) return null;
-  return (
-    <div
-      data-testid="roundtable-conclude-confirm"
-      data-tone="warning"
-      className="oc-studio-tint mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2"
-    >
-      <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-fg">
-        <ShieldAlert size={14} aria-hidden className="shrink-0 text-warning" />
-        确认拍板结案？将结束本场讨论并生成最终决议纪要，结案后圆桌将转为只读归档。
-      </span>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          onClick={onCancel}
-          className="min-h-10 sm:min-h-8"
-        >
-          取消
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="accent"
-          data-testid="roundtable-conclude-confirm-btn"
-          onClick={onConfirm}
-          className="min-h-10 sm:min-h-8"
-        >
-          <CheckCircle2 size={12} aria-hidden />
-          确认结案
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export function RoundtableCommandBar({
   sessionId,
   auth,
@@ -617,7 +571,6 @@ export function RoundtableCommandBar({
   const [concluding, setConcluding] = useState(false);
   const [concludePending, setConcludePending] = useState(false);
   const [concludeSawNonPaused, setConcludeSawNonPaused] = useState(false);
-  const [confirmConclude, setConfirmConclude] = useState(false);
 
   useEffect(() => {
     if (!concludePending) return;
@@ -686,12 +639,6 @@ export function RoundtableCommandBar({
 
   const isConcludeBusy = concluding || concludePending;
 
-  useEffect(() => {
-    if (!canDispatch || isConcludeBusy || nextRounding || stage === "concluded") {
-      setConfirmConclude(false);
-    }
-  }, [canDispatch, isConcludeBusy, nextRounding, stage]);
-
   const handleNextRound = async () => {
     if (!paused || !canDispatch || !auth || !sessionId || nextRounding || isConcludeBusy) return;
     setNextRounding(true);
@@ -709,7 +656,6 @@ export function RoundtableCommandBar({
 
   const handleConclude = async () => {
     if (!canDispatch || !auth || !sessionId || isConcludeBusy || nextRounding) return;
-    setConfirmConclude(false);
     setConcluding(true);
     try {
       const note = message.trim() || undefined;
@@ -742,11 +688,6 @@ export function RoundtableCommandBar({
       data-testid="roundtable-command-bar"
       data-paused={paused ? "true" : undefined}
     >
-      <RoundtableConcludeConfirmStrip
-        visible={confirmConclude && canDispatch && !isConcludeBusy && !nextRounding}
-        onCancel={() => setConfirmConclude(false)}
-        onConfirm={() => void handleConclude()}
-      />
       <div className="oc-studio-well flex flex-wrap items-center gap-1.5 rounded-xl p-1.5 transition-colors focus-within:border-accent/45 focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/15 lg:flex-nowrap lg:gap-2">
         <SwarmTargetMenu
           target={target}
@@ -803,8 +744,7 @@ export function RoundtableCommandBar({
             variant="accent"
             disabled={!canDispatch || isConcludeBusy || nextRounding}
             data-testid="roundtable-conclude-btn"
-            aria-expanded={confirmConclude}
-            onClick={() => setConfirmConclude((v) => !v)}
+            onClick={() => void handleConclude()}
             className="oc-spring-press min-h-10 rounded-full sm:min-h-8"
           >
             {isConcludeBusy ? <Spinner size={12} /> : <CheckCircle2 size={12} aria-hidden />}

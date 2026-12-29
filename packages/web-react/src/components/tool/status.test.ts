@@ -57,7 +57,7 @@ describe('resolveToolStatus:卡片与面板共用的单一权威状态(T-05)', (
     })
     expect(s.label).toBe('未成功')
     expect(s.tone).toBe('danger')
-    expect(s.errorFirstLine).toBe('操作未成功')
+    expect(s.errorFirstLine).toBe('denied')
     expect(
       resolveToolStatus(
         { name: 'Write', tool: { _completed: true, error: true, output: 'denied' } },
@@ -113,7 +113,7 @@ describe('errorSummaryLine:表头错误摘要不露 JSON(T-02)', () => {
       isBackground: false,
     })
     expect(errorSummaryLine(failEnv, { developerMode: true })).toBe('FAIL a.test.ts')
-    expect(errorSummaryLine(failEnv, { developerMode: false })).toBe('命令执行未成功')
+    expect(errorSummaryLine(failEnv, { developerMode: false })).toBe('FAIL a.test.ts')
 
     const codeOnly = JSON.stringify({
       success: { command: 'x', exitCode: 2, stdout: '', stderr: '' },
@@ -140,7 +140,7 @@ describe('errorSummaryLine:表头错误摘要不露 JSON(T-02)', () => {
     ).toBe('Invalid IP address')
     expect(
       errorSummaryLine('{"ok":false,"error":"Invalid IP address"}', { developerMode: false }),
-    ).toBe('操作未成功')
+    ).toBe('Invalid IP address')
     expect(
       errorSummaryLine('{"error":{"message":"quota exceeded"}}', { developerMode: true }),
     ).toBe('quota exceeded')
@@ -190,7 +190,7 @@ describe('errorSummaryLine:表头错误摘要不露 JSON(T-02)', () => {
         'exit=1\n=== 1. CHECK ===\nok\n--- stderr ---\nfatal: not a git repository: /tmp/x',
         { developerMode: false },
       ),
-    ).toBe('命令执行未成功')
+    ).toBe('fatal: not a git repository: /tmp/x')
     expect(errorSummaryLine('exit=124 timed out after 60000ms')).toBe('命令执行超时（超过 60 秒）')
     expect(
       errorSummaryLine(

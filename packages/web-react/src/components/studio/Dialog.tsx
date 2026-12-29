@@ -14,7 +14,10 @@ export function StudioDialog(props: { label: string; onClose: () => void; childr
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (typeof el.showModal === 'function') el.showModal()
     else el.setAttribute('open', '')
-    const firstTarget = el.querySelector<HTMLElement>('input, textarea, button, [tabindex]') ?? el
+    const firstTarget =
+      el.querySelector<HTMLElement>('input, textarea') ??
+      el.querySelector<HTMLElement>('button, [tabindex]') ??
+      el
     firstTarget.focus()
     const cancel = (e: Event) => {
       e.preventDefault()

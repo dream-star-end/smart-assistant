@@ -16,7 +16,6 @@ import { createPortal } from "react-dom";
 import type { ChatMessage } from "../../lib/chat/model";
 import { isRecoveryTurnClientMessageId } from "../../lib/chat/pure";
 import { cn } from "../../lib/utils";
-import { useDeveloperMode } from "../../lib/developerMode";
 import { Markdown } from "../Markdown";
 import { asStr } from "../tool/format";
 import {
@@ -284,8 +283,6 @@ export function PermissionCard(props: PermissionCardProps) {
 function PermissionCardBody({
   msg, onRespond, readOnly = false, livePrompt = true, renderMode = "both",
 }: PermissionCardProps) {
-  const [devMode] = useDeveloperMode();
-  const exitPlanHeading = devMode ? "退出计划模式" : "确认执行计划";
   const questions = useMemo(() => asAskUserQuestion(msg), [msg, msg.inputJson, msg._inputTruncated]);
   const resolved = !!msg._resolved;
   const pending = msg._controlPending === true;
@@ -438,7 +435,7 @@ function PermissionCardBody({
           {questions ? <HelpCircle size={13} strokeWidth={1.65} /> : <AtelierIcon name="shield" size={14} />}
         </span>
         <span className="whitespace-nowrap text-body font-semibold text-fg">
-          {questions ? "用户问答" : isExitPlan ? exitPlanHeading : "权限请求"}
+          {questions ? "用户问答" : isExitPlan ? "退出计划模式" : "权限请求"}
         </span>
         {/* ExitPlanMode 的工具标签与卡标题是同一句「退出计划模式」(PC-17):一行里连写两遍,窄屏还要为它折行,去掉工具片。 */}
         {!questions && !isExitPlan && (
@@ -1004,7 +1001,6 @@ function ExitPlanModeModal({
   planFilePath?: string;
   onRespond: PermissionRespond;
 }) {
-  const [devMode] = useDeveloperMode();
   const decide = (behavior: "allow" | "deny") => {
     onRespond({
       requestId,
@@ -1020,7 +1016,7 @@ function ExitPlanModeModal({
       mobile="sheet"
       size="lg"
       fixedHeight
-      title={devMode ? "退出计划模式" : "确认执行计划"}
+      title="退出计划模式"
       description="关掉窗口不会批准或拒绝计划，执行侧仍在等待。可从卡片或待答入口重新打开。"
       footer={
         <>

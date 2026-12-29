@@ -529,11 +529,8 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     });
     expect(wave4Mocks.concludeRoundtable).not.toHaveBeenCalled();
 
-    // Conclude (two-step confirmation guardrail)
+    // Conclude
     fireEvent.click(screen.getByTestId("roundtable-conclude-btn"));
-    expect(screen.getByTestId("roundtable-conclude-confirm")).toBeInTheDocument();
-    expect(wave4Mocks.concludeRoundtable).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("roundtable-conclude-confirm-btn"));
     await waitFor(() => {
       expect(wave4Mocks.concludeRoundtable).toHaveBeenCalledWith(MOCK_AUTH, "sess-rt-paused", {});
       expect(wave4Mocks.concludeRoundtable).toHaveBeenCalledTimes(1);
@@ -1646,7 +1643,6 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     const concludeBtn = screen.getByTestId("roundtable-conclude-btn");
     expect(concludeBtn).toHaveTextContent("拍板结案");
     fireEvent.click(concludeBtn);
-    fireEvent.click(screen.getByTestId("roundtable-conclude-confirm-btn"));
     expect(concludeBtn).toBeDisabled();
     expect(concludeBtn).toHaveTextContent("结案中…");
 
@@ -1977,7 +1973,6 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     // 2. Async conclude returns status='concluding', shows toast and keeps button disabled
     const concludeBtn = screen.getByTestId("roundtable-conclude-btn");
     fireEvent.click(concludeBtn);
-    fireEvent.click(screen.getByTestId("roundtable-conclude-confirm-btn"));
     await waitFor(() => {
       expect(screen.getByText("已拍板，正在生成决议纪要…")).toBeInTheDocument();
     });

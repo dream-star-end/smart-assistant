@@ -632,7 +632,7 @@ function exitPlanMsg(overrides: Partial<ChatMessage> = {}): ChatMessage {
 describe("ExitPlanMode 计划确认", () => {
   test("活提问自动弹出 markdown 计划书", () => {
     render(<PermissionCard msg={exitPlanMsg()} onRespond={vi.fn()} livePrompt />);
-    expect(screen.getByRole("heading", { name: "确认执行计划" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "退出计划模式" })).toBeInTheDocument();
     expect(screen.getByTestId("exit-plan-markdown").textContent).toContain("改 PermissionCard");
     expect(screen.getByRole("button", { name: "按此计划执行" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "继续规划" })).toBeInTheDocument();
@@ -1240,7 +1240,7 @@ describe("未决态专审(PC-xx · t-875)", () => {
         livePrompt={false}
       />,
     );
-    expect(screen.getAllByText("确认执行计划")).toHaveLength(1);
+    expect(screen.getAllByText("退出计划模式")).toHaveLength(1);
     cleanup();
     render(<PermissionCard msg={bashPermMsg({ requestId: "req-bash-chip" })} onRespond={vi.fn()} livePrompt={false} />);
     expect(screen.getByText("权限请求")).toBeInTheDocument();

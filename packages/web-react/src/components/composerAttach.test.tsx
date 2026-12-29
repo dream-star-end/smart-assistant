@@ -555,7 +555,7 @@ describe("附件合计 2GiB", () => {
     return file;
   }
 
-  test("附件合计超过 2048MB 时保留可装下的文件并清晰提示超限详情", async () => {
+  test("附件合计超过 2048MB 时整批不上传并提示分两条发送", () => {
     const onUpload = vi.fn(async () => ({ kind: "file", url: "/api/media/big" }) as MediaRef);
     const onSend = vi.fn();
     render(<Composer onSend={onSend} onUpload={onUpload} />);
@@ -570,20 +570,18 @@ describe("附件合计 2GiB", () => {
         items: [],
       },
     });
-    expect(onUpload).toHaveBeenCalledTimes(2);
+    expect(onUpload).not.toHaveBeenCalled();
     const notice = screen.getByTestId("composer-upload-total-limit");
     expect(notice).toHaveTextContent("2200MB");
     expect(notice).toHaveTextContent("2048MB");
     expect(notice).toHaveTextContent("两条");
-    expect(notice).toHaveTextContent("已保留可上传的 2 个文件，忽略超限的 1 个");
     expect(notice.textContent ?? "").not.toContain("请重试");
-    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(onSend).toHaveBeenCalledTimes(1);
-    expect(onSend.mock.calls[0]?.[1] ?? []).toHaveLength(2);
+    expect(onSend.mock.calls[0]?.[1] ?? []).toHaveLength(0);
   });
 
-  test("同一帧内第二批附件超过 2048MB 时保留剩余容量可装下的文件并提示超限", () => {
+  test("同一帧内第二批附件超过 2048MB 时不再上传", () => {
     const onUpload = vi.fn(async () => ({ kind: "file", url: "/api/media/part" }) as MediaRef);
     render(<Composer onSend={() => {}} onUpload={onUpload} />);
     const shell = screen.getByTestId("composer-shell");
@@ -600,12 +598,10 @@ describe("附件合计 2GiB", () => {
       fireEvent.drop(shell, drop([fileWithSize("first.rar", 800 * mib)]));
       fireEvent.drop(shell, drop([fileWithSize("second.rar", 800 * mib), fileWithSize("third.rar", 600 * mib)]));
     });
-    // first(800) + second(800) = 1600MB <= 2048MB，third(600) 超限被跳过
-    expect(onUpload).toHaveBeenCalledTimes(2);
+    expect(onUpload).toHaveBeenCalledTimes(1);
     const notice = screen.getByTestId("composer-upload-total-limit");
     expect(notice).toHaveTextContent("2200MB");
     expect(notice).toHaveTextContent("2048MB");
-    expect(notice).toHaveTextContent("已保留可上传的 1 个文件，忽略超限的 1 个");
     expect(notice.textContent ?? "").not.toContain("请重试");
   });
 });

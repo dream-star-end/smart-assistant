@@ -21,7 +21,7 @@ import {
   shortPath,
   stripShellWrapperForDisplay,
 } from "../format";
-import { INLINE_SUMMARY_CLS, InlineAction } from "../inlineAction";
+import { InlineAction } from "../inlineAction";
 import { renderReleaseJobCard } from "../releaseCards";
 import { WebSearchResultsCard, researchToolCard } from "../researchCards";
 import { extractShellStepIntent } from "../shellSummary";
@@ -137,21 +137,11 @@ function BashFileWriteBody({
         </ul>
       </div>
       {tool.error && errDiag && (developerMode || errDiag !== errFriendly) && (
-        <ErrorTechDetails collapsible text={errDiag} />
+        <ErrorTechDetails collapsible defaultOpen={developerMode} text={errDiag} />
       )}
-      {developerMode ? (
-        <>
-          {headNote}
-          <FileMeta>原始终端命令</FileMeta>
-          <TerminalBlock command={fileWrite.rawCommand} output={outText} />
-        </>
-      ) : (
-        <details className="mt-2">
-          <summary className={INLINE_SUMMARY_CLS}>查看原始终端命令</summary>
-          {headNote}
-          <TerminalBlock command={fileWrite.rawCommand} output={outText} />
-        </details>
-      )}
+      {headNote}
+      <FileMeta>原始终端命令</FileMeta>
+      <TerminalBlock command={fileWrite.rawCommand} output={outText} />
     </>
   );
 }
@@ -179,22 +169,11 @@ function BashFriendlySummaryBody({
       : intent
         ? `正在${intent}…`
         : "正在执行命令…";
-  const errDiag = tool.error && outText ? diagnosticErrorText(outText) : "";
   return (
     <>
-      <StatusLine
-        text={summaryText}
-        error={tool.error}
-        tone={tool.error ? "danger" : "muted"}
-      />
-      {tool.error && errDiag && errDiag !== summaryText && (
-        <ErrorTechDetails collapsible text={errDiag} />
-      )}
-      <details className="mt-2">
-        <summary className={INLINE_SUMMARY_CLS}>查看终端命令与输出</summary>
-        {headNote}
-        <TerminalBlock command={command} output={outText} />
-      </details>
+      <StatusLine text={summaryText} error={tool.error} tone="muted" />
+      {headNote}
+      <TerminalBlock command={command} output={outText} />
     </>
   );
 }

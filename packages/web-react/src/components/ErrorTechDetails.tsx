@@ -1,21 +1,27 @@
 import { Check, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { useDeveloperMode } from "../lib/developerMode";
 import { cn } from "../lib/utils";
 
 /**
  * 「技术详情」的正文:错误码、请求 ID、消息 ID 这些排障信息,一行一项,带「复制」。
  * 放在 Notice 的 details 里时由 Notice 负责折叠;不在 Notice 里的地方(发送失败横幅、
- * 智能体出错面板)用 `collapsible` 自己折叠。默认视图里不出现这些号码；开启开发者模式时
- * 默认展开便于排障。
+ * 智能体出错面板)用 `collapsible` 自己折叠。默认视图里不出现这些号码；需要时可传
+ * `defaultOpen` 默认展开便于排障。
  */
-export function ErrorTechDetails({ text, collapsible = false }: { text: string; collapsible?: boolean }) {
-  const [developerMode] = useDeveloperMode();
-  const [open, setOpen] = useState(() => developerMode);
+export function ErrorTechDetails({
+  text,
+  collapsible = false,
+  defaultOpen = false,
+}: {
+  text: string;
+  collapsible?: boolean;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
   const userToggledRef = useRef(false);
   useEffect(() => {
-    if (!userToggledRef.current) setOpen(developerMode);
-  }, [developerMode]);
+    if (!userToggledRef.current) setOpen(defaultOpen);
+  }, [defaultOpen]);
   const id = useId();
   const body = (
     <span className="flex items-start gap-2">

@@ -8,8 +8,7 @@ import { shortBackgroundTaskId } from "@openclaude/client-core/tool/parsers";
 import { parseSearchExtraToolsResult, searchExtraToolsQuery } from "../../lib/chat/extraTool";
 import { formatLiveActivityAction, mappedLiveActivityLabel } from "../../lib/chat/liveActivityLabel";
 import { useDeveloperMode } from "../../lib/developerMode";
-import { diagnosticErrorText, userFacingError } from "../../lib/userErrorView";
-import { ErrorTechDetails } from "../ErrorTechDetails";
+import { userFacingError } from "../../lib/userErrorView";
 import { Badge } from "../ui";
 import {
   type ToolLike,
@@ -19,7 +18,6 @@ import {
   parseCodexTypeName,
   safeSubtaskDescription,
 } from "./format";
-import { INLINE_SUMMARY_CLS } from "./inlineAction";
 import { renderMcpResourcesCard } from './mcpResourceCards'
 import { parseMcpName } from './meta'
 import { EditBody, ReadBody, WriteBody } from './views/DiffAndEditViews'
@@ -111,7 +109,6 @@ function buildUserGenericView(
   summary: string,
 ) {
   const rawOut = typeof tool.output === "string" ? tool.output.trim() : "";
-  const looksJson = rawOut.startsWith("{") || rawOut.startsWith("[");
   const hasInputFields =
     !hideArgs && !!input && typeof input === "object" && Object.keys(input).length > 0;
   const statusText = tool.error
@@ -119,10 +116,7 @@ function buildUserGenericView(
     : tool._completed
       ? `已完成：${summary}`
       : `正在${summary}…`;
-  const errDiag = tool.error && rawOut ? diagnosticErrorText(rawOut) : "";
-  const showDirectOutput = !tool.error && !!rawOut && !looksJson && !hasInputFields;
-  const showDetails = hasInputFields || (!!rawOut && !tool.error);
-  return { statusText, errDiag, hasInputFields, showDirectOutput, showDetails };
+  return { statusText, hasInputFields };
 }
 
 function UserGenericBody({
@@ -131,22 +125,12 @@ function UserGenericBody({
   hideArgs,
   summary,
 }: BodyProps & { hideArgs: boolean; summary: string }) {
-  const { statusText, errDiag, hasInputFields, showDirectOutput, showDetails } =
-    buildUserGenericView(input, tool, hideArgs, summary);
-  const showErrDiag = Boolean(tool.error && errDiag && errDiag !== statusText);
+  const { statusText, hasInputFields } = buildUserGenericView(input, tool, hideArgs, summary);
   return (
     <>
-      <StatusLine text={statusText} error={tool.error} tone={tool.error ? "danger" : "muted"} />
-      {showErrDiag && <ErrorTechDetails collapsible text={errDiag} />}
-      {showDirectOutput ? (
-        <OutputBlock output={tool.output} />
-      ) : showDetails ? (
-        <details className="mt-2">
-          <summary className={INLINE_SUMMARY_CLS}>查看原始参数与输出</summary>
-          {hasInputFields && <KvList obj={input} />}
-          <OutputBlock output={tool.output} />
-        </details>
-      ) : null}
+      <StatusLine text={statusText} error={tool.error} tone="muted" />
+      {hasInputFields && <KvList obj={input} />}
+      <OutputBlock output={tool.output} />
     </>
   );
 }

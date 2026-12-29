@@ -943,21 +943,19 @@ export function ExpertDetailView({
                             >
                               {team.roles.map((role) => {
                                 const isReadOnlyRole = Boolean(team.readOnlyRoles?.includes(role));
-                                const roleLabel = developerMode
-                                  ? `@${role}`
-                                  : formatTeamRoleLabel(role);
+                                const roleHint = formatTeamRoleLabel(role);
                                 return (
                                   <span
                                     key={role}
+                                    title={roleHint !== role ? roleHint : undefined}
                                     className={cn(
-                                      "inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-caption",
-                                      developerMode && "font-mono",
+                                      "inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-caption",
                                       isReadOnlyRole
                                         ? "border-info/25 bg-info-soft/70 text-info"
                                         : "border-border bg-bg text-muted",
                                     )}
                                   >
-                                    <span>{roleLabel}</span>
+                                    <span>@{role}</span>
                                     {isReadOnlyRole && (
                                       <ShieldCheck size={11} strokeWidth={2} aria-hidden="true" />
                                     )}

@@ -1,5 +1,4 @@
 import { Renderer } from "@openuidev/react-lang";
-import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 import { memo, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { appUpdate } from "../../../lib/appUpdate";
 import { continuesProgram, OpenUiSession } from "../../../lib/chat/openUiSession";
@@ -59,7 +58,12 @@ function Unavailable({ code, onRetry }: { code?: string; onRetry?: () => void })
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <AlertTriangle size={15} strokeWidth={1.75} className="shrink-0 text-warning" aria-hidden="true" />
+          <span
+            aria-hidden="true"
+            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-warning-soft text-micro font-bold text-warning"
+          >
+            !
+          </span>
           <span className="min-w-0">
             {outdated
               ? "当前页面有新版。请先保存输入，再刷新页面查看交互，无需重发消息。"
@@ -73,7 +77,6 @@ function Unavailable({ code, onRetry }: { code?: string; onRetry?: () => void })
               className="oc-btn-tactile inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-caption font-medium text-accent-strong hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
               onClick={() => window.location.reload()}
             >
-              <RefreshCw size={12} strokeWidth={1.75} aria-hidden="true" />
               立即刷新
             </button>
           )}
@@ -83,7 +86,6 @@ function Unavailable({ code, onRetry }: { code?: string; onRetry?: () => void })
               className="oc-btn-tactile inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-caption font-medium text-accent-strong hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
               onClick={onRetry}
             >
-              <RotateCcw size={12} strokeWidth={1.75} aria-hidden="true" />
               重试
             </button>
           )}

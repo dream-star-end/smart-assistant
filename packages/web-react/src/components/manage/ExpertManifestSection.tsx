@@ -386,9 +386,7 @@ export function ExpertManifestSection({
                 cap.kind === "plugin"
                   ? getPluginStoreMeta(cap.slug).displayName
                   : skillDisplayTitle({ name: cap.slug }).title || cap.slug;
-              const capLabel = developerMode
-                ? `${kindText}: ${cap.slug}`
-                : `${kindText} · ${friendlyName}`;
+              const capLabel = `${kindText}: ${developerMode ? cap.slug : friendlyName}`;
               return (
                 <Badge
                   key={`${cap.kind}:${cap.slug}`}

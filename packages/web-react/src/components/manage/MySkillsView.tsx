@@ -305,7 +305,7 @@ export function MySkillsView({
 
                   {personal && expanded && item.enabled && (
                     <div className="flex min-w-0 items-center gap-2">
-                      <CopyChip value={`/${item.slug}`} />
+                      <CopyChip value={`$${item.slug}`} />
                       <span className="text-caption text-muted">复制到对话中键入即可指定使用</span>
                     </div>
                   )}

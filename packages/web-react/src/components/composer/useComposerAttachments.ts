@@ -60,25 +60,10 @@ function pickUploadableFiles(
   const pickedBytes = accepted.reduce((sum, file) => sum + finiteAttachmentBytes(file.size), 0);
   const room = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - currentCount);
   if (currentBytes + pickedBytes > MAX_UPLOAD_TOTAL_BYTES) {
-    const baseMessage = attachmentTotalLimitMessage(currentBytes + pickedBytes);
-    const fitting: File[] = [];
-    let runningBytes = currentBytes;
-    for (const file of accepted) {
-      if (fitting.length >= room) break;
-      const size = finiteAttachmentBytes(file.size);
-      if (runningBytes + size <= MAX_UPLOAD_TOTAL_BYTES) {
-        fitting.push(file);
-        runningBytes += size;
-      }
-    }
-    const skipped = accepted.length - fitting.length;
-    const message =
-      fitting.length > 0
-        ? `${baseMessage}；已保留可上传的 ${fitting.length} 个文件，忽略超限的 ${skipped} 个`
-        : baseMessage;
+    const message = attachmentTotalLimitMessage(currentBytes + pickedBytes);
     setNotice(message);
     toast(message, "info");
-    return fitting;
+    return [];
   }
   if (oversized.length === 0) setNotice(null);
   const arr = accepted.slice(0, room);

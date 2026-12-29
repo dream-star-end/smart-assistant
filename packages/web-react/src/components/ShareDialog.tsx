@@ -150,8 +150,7 @@ function SessionShare({
   );
   const filename = shareImageFilename(title);
   const handleExportMarkdown = onExportMarkdown ?? (async () => {
-    if (picked.length === 0) return;
-    const md = await exportSessionMarkdown(picked, false);
+    const md = await exportSessionMarkdown(messages, sending);
     saveBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), sessionExportFilename(title));
     toast("Markdown 文件已保存", "success");
   });
@@ -325,7 +324,6 @@ function SessionShare({
         <ShareExportActions
           touchHint={env.touch && !env.inApp && card.state === "ready"}
           hasPicked={picked.length > 0}
-          hasCustomMarkdownExport={Boolean(onExportMarkdown)}
           onExportHtml={() => void handleExportHtml()}
           onPrintPdf={() => void handlePrintPdf()}
           onExportMarkdown={() => void handleExportMarkdown()}
@@ -338,14 +336,12 @@ function SessionShare({
 function ShareExportActions({
   touchHint,
   hasPicked,
-  hasCustomMarkdownExport,
   onExportHtml,
   onPrintPdf,
   onExportMarkdown,
 }: {
   touchHint: boolean;
   hasPicked: boolean;
-  hasCustomMarkdownExport: boolean;
   onExportHtml: () => void;
   onPrintPdf: () => void;
   onExportMarkdown: () => void;
@@ -374,7 +370,6 @@ function ShareExportActions({
         </button>
         <button
           type="button"
-          disabled={!hasCustomMarkdownExport && !hasPicked}
           onClick={onExportMarkdown}
           className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [@media(hover:none)]:min-h-11"
         >

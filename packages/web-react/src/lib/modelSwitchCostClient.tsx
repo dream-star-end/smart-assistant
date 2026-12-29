@@ -82,11 +82,7 @@ export function ModelSwitchCostSummary({ quote: q }: { quote: ModelSwitchCostQuo
   const [developerMode] = useDeveloperMode();
   return (
     <div className="space-y-2 text-sm text-muted" data-testid="model-switch-cost-summary">
-      <p>
-        {developerMode
-          ? SWITCH_COST_WARNING
-          : "切换模型后，系统需要重新读取这段对话的全部历史，首轮费用会比平时更高。"}
-      </p>
+      <p>{SWITCH_COST_WARNING}</p>
       {q.mode === "risk" ? (
         <>
           <p className="font-medium text-fg">无法预估本轮费用</p>
@@ -103,7 +99,10 @@ export function ModelSwitchCostSummary({ quote: q }: { quote: ModelSwitchCostQuo
                 ，缓存写 {number(q.targetUnitPrice.cacheWrite)}。
               </p>
             ) : (
-              <p>实际费用将按目标模型单价与本轮对话长度计算。</p>
+              <p>
+                目标模型参考单价：输入 {number(q.targetUnitPrice.input)}，输出{" "}
+                {number(q.targetUnitPrice.output)}（按实际对话长度计费）。
+              </p>
             )
           ) : null}
         </>
@@ -132,11 +131,7 @@ export function ModelSwitchCostSummary({ quote: q }: { quote: ModelSwitchCostQuo
         </>
       ) : null}
       {q.balanceCredits !== null ? <p>当前可用余额：{number(q.balanceCredits)} 积分</p> : null}
-      {!q.canConfirm ? (
-        <p className="text-danger">
-          余额不足以覆盖切换后的首轮费用，请先前往账户充值，或取消切换继续使用原模型。
-        </p>
-      ) : null}
+      {!q.canConfirm ? <p className="text-danger">余额不足，请充值后重试或取消切换。</p> : null}
     </div>
   );
 }
@@ -144,10 +139,10 @@ export function ModelSwitchCostSummary({ quote: q }: { quote: ModelSwitchCostQuo
 function buildSwitchConfirmDialogOptions(
   q: ReturnType<typeof checkedQuote>,
   notice: ConfirmOpts | undefined,
-  insufficientBalance: boolean,
+  standaloneInsufficient: boolean,
 ): ConfirmOpts {
   return {
-    title: insufficientBalance
+    title: standaloneInsufficient
       ? "余额不足，无法切换模型"
       : (notice?.title ?? "切换模型？"),
     body: (
@@ -160,10 +155,10 @@ function buildSwitchConfirmDialogOptions(
         {notice?.body}
       </div>
     ),
-    confirmText: insufficientBalance ? "去充值" : (notice?.confirmText ?? "确认切换"),
-    cancelText: insufficientBalance ? "取消切换" : (notice?.cancelText ?? "取消"),
-    altText: insufficientBalance ? undefined : notice?.altText,
-    confirmDisabled: false,
+    confirmText: standaloneInsufficient ? "去充值" : (notice?.confirmText ?? "确认切换"),
+    cancelText: standaloneInsufficient ? "取消切换" : (notice?.cancelText ?? "取消"),
+    altText: standaloneInsufficient ? undefined : notice?.altText,
+    confirmDisabled: standaloneInsufficient ? false : !q.canConfirm,
   };
 }
 
@@ -256,14 +251,15 @@ export function createModelSwitchCostAuthorizer({
             code: 'MODEL_SWITCH_INSUFFICIENT_BALANCE',
             message: '可用余额不足以覆盖切换后的首轮预估，请充值或取消切换',
           })
-        const insufficientBalance = !q.canConfirm && (q.targetCost !== null || q.requiresConfirmation);
+        const standaloneInsufficient =
+          !q.canConfirm && !q.requiresConfirmation && !opts.notice && q.targetCost !== null;
         let choice: ConfirmChoice = true;
-        if (q.requiresConfirmation || opts.notice || insufficientBalance) {
+        if (q.requiresConfirmation || opts.notice || standaloneInsufficient) {
           if (opts.interactive === false || opts.canPrompt?.() === false) return null;
           choice = await confirmDialog(
-            buildSwitchConfirmDialogOptions(q, opts.notice, insufficientBalance),
+            buildSwitchConfirmDialogOptions(q, opts.notice, standaloneInsufficient),
           );
-          if (insufficientBalance) {
+          if (standaloneInsufficient) {
             if (choice === true && current()) {
               openRechargeSettings();
             }

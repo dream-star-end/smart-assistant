@@ -109,7 +109,11 @@ function finalizeErrorLine(raw: string, fallback: string, developerMode: boolean
   const cleaned = clampLine(raw);
   if (!cleaned) return "";
   if (developerMode) return cleaned;
-  return clampLine(userFacingError(cleaned, fallback));
+  // 保留简洁可读的真实错误首行（如 "File does not exist."），仅过滤裸退出码/堆栈/内部错误。
+  if (/^(?:exit=\d+|status=\w+|at\s+\S+\s*\(|Traceback\b|Error:\s*$)/i.test(cleaned)) {
+    return clampLine(userFacingError(cleaned, fallback));
+  }
+  return cleaned;
 }
 
 /** 解析 oc_bash 文本输出（exit=N / status=... / --- stderr ---），避免把裸 `exit=141` 直接甩给用户。 */

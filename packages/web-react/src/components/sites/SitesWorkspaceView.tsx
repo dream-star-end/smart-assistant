@@ -1048,7 +1048,7 @@ export function SitesWorkspaceView({
                               className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/80 bg-bg/60 px-2.5 text-caption font-medium text-fg transition-colors active:bg-hover"
                             >
                               <ExternalLink size={12} aria-hidden="true" />
-                              <span>访问网站</span>
+                              <span>打开网站</span>
                             </button>
                           )}
                           <button
@@ -1064,7 +1064,7 @@ export function SitesWorkspaceView({
                             ) : (
                               <Copy size={12} aria-hidden="true" />
                             )}
-                            <span>{isCopied ? "已复制" : "复制链接"}</span>
+                            <span>{isCopied ? "已复制" : "复制地址"}</span>
                           </button>
                         </div>
                       </div>

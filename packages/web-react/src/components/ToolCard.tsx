@@ -19,7 +19,7 @@
  * 的 diff/内容据此边流边渲；_completed 后切完整 inputJson。
  * 状态：四态 + 受阻 + 取消全部来自 {@link resolveToolStatus}（与详情面板同一权威，T-05）。
  */
-import { AlertTriangle, Check, ChevronRight, PanelRight } from "lucide-react";
+import { Check, ChevronRight, PanelRight } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useDeveloperMode } from "../lib/developerMode";
 import { cn } from "../lib/utils";
@@ -216,9 +216,8 @@ export function ToolCard({
           )}
         </div>
         {errorFirstLine && (
-          <div id={errorId} className="-mt-0.5 flex items-center gap-1 truncate pb-1 text-meta text-muted" title={errorFirstLine}>
-            <AlertTriangle size={12} strokeWidth={1.75} className="shrink-0 text-danger/80" aria-hidden="true" />
-            <span className="min-w-0 truncate">{errorFirstLine}</span>
+          <div id={errorId} className="-mt-0.5 truncate pb-1 text-meta text-faint" title={errorFirstLine}>
+            {errorFirstLine}
           </div>
         )}
         {body && (

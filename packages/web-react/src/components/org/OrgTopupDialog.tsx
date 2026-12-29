@@ -272,29 +272,35 @@ async function pollTopupOrderOnce(
   baseline: string,
 ): Promise<{ status: "paid"; credited: string | null } | { status: "expired" | "pending" }> {
   if (orderNo && typeof api.getOrder === "function") {
-    const order = await api.getOrder(auth, orderNo);
-    if (order?.status === "paid") {
-      let credited =
-        order.credits && /^\d+$/.test(order.credits) && BigInt(order.credits) > 0n
-          ? order.credits
-          : null;
-      if (!credited) {
-        try {
-          credited = creditedDelta(await api.getOrgBalance(auth), baseline);
-        } catch {
-          /* ignore */
+    try {
+      const order = await api.getOrder(auth, orderNo);
+      if (order?.status === "paid") {
+        let credited =
+          order.credits && /^\d+$/.test(order.credits) && BigInt(order.credits) > 0n
+            ? order.credits
+            : null;
+        if (!credited) {
+          try {
+            credited = creditedDelta(await api.getOrgBalance(auth), baseline);
+          } catch {
+            /* ignore */
+          }
         }
+        return { status: "paid", credited };
       }
-      return { status: "paid", credited };
+      if (
+        order?.status === "expired" ||
+        order?.status === "canceled" ||
+        order?.status === "cancelled"
+      ) {
+        return { status: "expired" };
+      }
+      if (order && typeof order.status === "string") {
+        return { status: "pending" };
+      }
+    } catch {
+      /* 查单端点不可用时兜底查组织余额 */
     }
-    if (
-      order?.status === "expired" ||
-      order?.status === "canceled" ||
-      order?.status === "cancelled"
-    ) {
-      return { status: "expired" };
-    }
-    return { status: "pending" };
   }
   const now = await api.getOrgBalance(auth);
   if (gt(now, baseline)) {

@@ -795,7 +795,7 @@ function FullscreenChartCanvas({ code, isDark }: { code: string; isDark: boolean
 }
 
 function RichBlockErrorCard({ kind, code }: { kind: "流程图" | "图表"; code: string }) {
-  const [sourceOpen, setSourceOpen] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(true);
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
