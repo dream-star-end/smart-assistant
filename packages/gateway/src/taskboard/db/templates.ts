@@ -2,14 +2,8 @@
 // 自定义模板快照进 tb_pipeline_template;套用时 createPipeline + createStage,
 // 与手工建线走同一条写路径,默认互斥仍由 pipelines.ts 兜住。
 
-import type {
-  OnFailureAction,
-  OnSuccessAction,
-  Pipeline,
-  PipelineStage,
-  StageKind,
-  TicketType,
-} from '../domain.js'
+import type { PipelineTemplate, TemplateStageSnapshot } from '@openclaude/protocol/taskboardTypes'
+import type { Pipeline, PipelineStage, TicketType } from '../domain.js'
 import { createPipeline, createStage, getPipeline, listStages } from './pipelines.js'
 import {
   type TaskboardDb,
@@ -30,42 +24,7 @@ import {
 
 export const TEMPLATE_SLUG_RE = /^[a-z][a-z0-9-]{1,39}$/
 
-export interface TemplateStageSnapshot {
-  ordinal: number
-  name: string
-  kind: StageKind
-  agentId: string | null
-  model: string | null
-  promptTemplate: string | null
-  toolsets: string[] | null
-  effort: string | null
-  patrolCron: string | null
-  patrolEnabled: boolean
-  patrolTimezone: string
-  quietHoursStart: number | null
-  quietHoursEnd: number | null
-  maxRunsPerDay: number
-  timeoutSec: number
-  maxRetries: number
-  circuitBreakerThreshold: number
-  onSuccess: OnSuccessAction
-  onFailure: OnFailureAction
-  entryCondition: string | null
-  exitChecklist: string | null
-  requireHumanAck: boolean
-  autoClose: boolean
-}
-
-export interface PipelineTemplate {
-  id: string
-  slug: string
-  name: string
-  ticketType: TicketType | null
-  source: 'builtin' | 'custom'
-  stages: TemplateStageSnapshot[]
-  createdAt: number
-  updatedAt: number
-}
+export type { PipelineTemplate, TemplateStageSnapshot } from '@openclaude/protocol/taskboardTypes'
 
 interface TemplateRow {
   id: string

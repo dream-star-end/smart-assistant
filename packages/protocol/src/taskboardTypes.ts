@@ -320,3 +320,79 @@ export interface TicketActivity {
   toValue: string | null
   createdAt: number
 }
+
+/** Local dates are inclusive; the timestamp range is [fromMs, toMs). */
+export interface WeeklyPeriod {
+  week: string
+  fromYmd: string
+  toYmd: string
+  fromMs: number
+  toMs: number
+  timeZone: string
+}
+
+export interface TicketFlow {
+  created: number
+  completed: number
+  canceled: number
+  waitingHuman: number
+  blockedNow: number
+  statusTransitions: { from: string; to: string; count: number }[]
+}
+
+export interface StageSpend {
+  stageId: string
+  stageName: string
+  runCount: number
+  succeeded: number
+  failed: number
+  timeout: number
+  totalDurationMs: number
+  avgDurationMs: number
+}
+
+export interface BlockedItem {
+  identifier: string
+  title: string
+  blockedReason: string | null
+}
+
+export interface FailedRunItem {
+  runId: string
+  identifier: string
+  stageName: string | null
+  status: string
+  error: string | null
+  createdAt: number
+}
+
+/** Gateway sends cost.amounts; Web also accepts reports from older servers without it. */
+export interface WeeklyReportPayload<TCost> {
+  period: WeeklyPeriod
+  projectId: string | null
+  flow: TicketFlow
+  stages: StageSpend[]
+  cost: TCost
+  blocked: BlockedItem[]
+  failedRuns: FailedRunItem[]
+}
+
+/** Explicit allow-list: a saved template must not acquire stage IDs, timestamps
+ * or new runtime-only stage properties when the live stage schema evolves. */
+export type TemplateStageSnapshot = Pick<PipelineStage,
+  | 'ordinal' | 'name' | 'kind' | 'agentId' | 'model' | 'promptTemplate' | 'toolsets' | 'effort'
+  | 'patrolCron' | 'patrolEnabled' | 'patrolTimezone' | 'quietHoursStart' | 'quietHoursEnd'
+  | 'maxRunsPerDay' | 'timeoutSec' | 'maxRetries' | 'circuitBreakerThreshold'
+  | 'onSuccess' | 'onFailure' | 'entryCondition' | 'exitChecklist' | 'requireHumanAck' | 'autoClose'
+>
+
+export interface PipelineTemplate {
+  id: string
+  slug: string
+  name: string
+  ticketType: TicketType | null
+  source: 'builtin' | 'custom'
+  stages: TemplateStageSnapshot[]
+  createdAt: number
+  updatedAt: number
+}

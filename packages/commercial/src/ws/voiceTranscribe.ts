@@ -14,6 +14,13 @@ import { PILOT_LIVE_MODEL } from "../platformDefaults.js";
 import { PILOT_LIVE_FORMAT, startPilotLive, type PilotLiveSession, type PilotSocketFactory } from "./pilotLiveTranscription.js";
 import type { Dispatcher } from "undici";
 import { ActiveVoiceLimiter, VOICE_TRANSCRIBE_LIMIT_IDS as LIM, resolveVoiceTranscribeRuntimeLimits, voiceTranscribeLimits } from "./voiceTranscribeLimits.js";
+import {
+  buildPolishPrompt, buildStreamingPolishPrompt, extractContentText, extractDeepgramTranscript,
+  joinTranscriptSegments, parseSseDeltaText, parseVoicePolishText, trimOneLine,
+  type VoiceContextMessage, type VoicePolishResult,
+} from "./voiceTranscriptText.js";
+
+export { joinTranscriptSegments, parseVoicePolishText, type VoiceContextMessage, type VoicePolishResult };
 
 export const VOICE_WS_PATH = "/ws/voice-transcribe";
 
@@ -38,22 +45,10 @@ const CLOSE_VOICE = {
   TRY_AGAIN_LATER: 1013,
 } as const;
 
-export interface VoiceContextMessage {
-  role: "user" | "assistant" | "system";
-  text: string;
-}
-
 export interface VoiceStartPayload {
   mimeType: string;
   context: VoiceContextMessage[];
   keyterms: string[];
-}
-
-export interface VoicePolishResult {
-  text: string;
-  changed: boolean;
-  confidence: number;
-  skipped?: boolean;
 }
 
 type FetchLike = typeof fetch;
@@ -151,6 +146,13 @@ function rawDataToBuffer(data: RawData): Buffer {
   return Buffer.alloc(0);
 }
 
+function parseVoiceControl(data: RawData): Record<string, unknown> | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawDataToString(data)); } catch { return null; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return parsed as Record<string, unknown>;
+}
+
 function sendJson(ws: WebSocket, payload: unknown): void {
   if (ws.readyState !== WebSocket.OPEN) return;
   try { ws.send(JSON.stringify(payload)); } catch { /* noop */ }
@@ -158,11 +160,6 @@ function sendJson(ws: WebSocket, payload: unknown): void {
 
 function sendErrorFrame(ws: WebSocket, code: string, message: string): void {
   sendJson(ws, { type: "error", code, message });
-}
-
-function safeNumber(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isFinite(value)) return null;
-  return value;
 }
 
 function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -182,39 +179,6 @@ function normalizeMimeType(raw: unknown): string {
   if (v.startsWith("audio/mp4")) return "audio/mp4";
   if (v.startsWith("audio/mpeg") || v.startsWith("audio/mp3")) return "audio/mpeg";
   return "audio/webm;codecs=opus";
-}
-
-function trimOneLine(s: string): string {
-  return s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
-}
-
-function isHanChar(ch: string): boolean {
-  return /^[\u3400-\u9fff]$/.test(ch);
-}
-
-function shouldJoinWithoutSpace(prev: string, next: string): boolean {
-  if (!prev || !next) return true;
-  if (/\s$/.test(prev) || /^\s/.test(next)) return true;
-  if (/^[,.;:!?，。！？；：、）)\]}】》]/.test(next)) return true;
-  if (/[，。！？；：、]$/.test(prev)) return true;
-  if (/[（([{【《]$/.test(prev)) return true;
-  const a = prev.at(-1) || "";
-  const b = next.at(0) || "";
-  return isHanChar(a) && isHanChar(b);
-}
-
-export function joinTranscriptSegments(parts: string[]): string {
-  let out = "";
-  for (const raw of parts) {
-    const text = trimOneLine(raw);
-    if (!text) continue;
-    if (!out) {
-      out = text;
-      continue;
-    }
-    out += shouldJoinWithoutSpace(out, text) ? text : ` ${text}`;
-  }
-  return out.trim();
 }
 
 export function sanitizeVoiceStartPayload(raw: unknown, limits = voiceTranscribeLimits): VoiceStartPayload {
@@ -283,137 +247,6 @@ export function buildDeepgramListenUrl(opts: {
   return url.toString();
 }
 
-function extractDeepgramTranscript(raw: unknown): {
-  text: string;
-  isFinal: boolean;
-  speechFinal: boolean;
-  confidence: number | null;
-  start: number | null;
-} | null {
-  if (!raw || typeof raw !== "object") return null;
-  const msg = raw as Record<string, unknown>;
-  if (msg.type !== "Results") return null;
-  const channel = msg.channel && typeof msg.channel === "object" ? msg.channel as Record<string, unknown> : null;
-  const alternatives = Array.isArray(channel?.alternatives) ? channel.alternatives : [];
-  const alt = alternatives[0] && typeof alternatives[0] === "object" ? alternatives[0] as Record<string, unknown> : null;
-  const text = typeof alt?.transcript === "string" ? alt.transcript : "";
-  return {
-    text,
-    isFinal: msg.is_final === true,
-    speechFinal: msg.speech_final === true,
-    confidence: safeNumber(alt?.confidence),
-    start: safeNumber(msg.start),
-  };
-}
-
-function extractContentText(raw: unknown): string {
-  if (!raw || typeof raw !== "object") return "";
-  const data = raw as Record<string, unknown>;
-  if (!Array.isArray(data.content)) return "";
-  return data.content
-    .map((part) => {
-      if (!part || typeof part !== "object") return "";
-      const text = (part as Record<string, unknown>).text;
-      return typeof text === "string" ? text : "";
-    })
-    .join("\n")
-    .trim();
-}
-
-function firstJsonObject(text: string): string {
-  const trimmed = text.trim();
-  if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed;
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start >= 0 && end > start) return trimmed.slice(start, end + 1);
-  return trimmed;
-}
-
-export function parseVoicePolishText(raw: string, fallback: string): VoicePolishResult {
-  try {
-    const parsed = JSON.parse(firstJsonObject(raw)) as Record<string, unknown>;
-    const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
-    if (!text) return { text: fallback, changed: false, confidence: 0, skipped: true };
-    const confidence = typeof parsed.confidence === "number" && Number.isFinite(parsed.confidence)
-      ? Math.max(0, Math.min(1, parsed.confidence))
-      : 0.5;
-    return {
-      text: text.slice(0, Math.max(4000, fallback.length * 2)),
-      changed: parsed.changed === true && text !== fallback,
-      confidence,
-    };
-  } catch {
-    return { text: fallback, changed: false, confidence: 0, skipped: true };
-  }
-}
-
-function buildPolishPrompt(input: {
-  transcript: string;
-  context: VoiceContextMessage[];
-  keyterms: string[];
-}): string {
-  const context = input.context
-    .map((m) => `${m.role}: ${m.text}`)
-    .join("\n");
-  const terms = input.keyterms.join("、");
-  return [
-    "你是从简的语音输入转写修正器。",
-    "任务: 根据用户最近对话上下文和术语表，修正语音识别文本里的同音/近音错误、英文大小写、专业术语、数字格式和标点。",
-    "严格规则:",
-    "1. 不要改写用户意图，不要扩写，不要总结。",
-    "2. 不要添加语音识别中完全缺失且无法从上下文高置信确认的信息。",
-    "3. 保持中文自然口语输入，保留必要英文/缩写/产品名格式。",
-    "4. 只输出 JSON，不要 Markdown。格式: {\"text\":\"修正后的文本\",\"changed\":true/false,\"confidence\":0到1}",
-    "",
-    `术语表: ${terms || "(无)"}`,
-    "最近上下文:",
-    context || "(无)",
-    "",
-    "语音识别原文:",
-    input.transcript,
-  ].join("\n");
-}
-
-function buildStreamingPolishPrompt(input: {
-  transcript: string;
-  context: VoiceContextMessage[];
-  keyterms: string[];
-}): string {
-  const context = input.context
-    .map((m) => `${m.role}: ${m.text}`)
-    .join("\n");
-  const terms = input.keyterms.join("、");
-  return [
-    "你是从简的语音输入转写修正器。",
-    "根据最近上下文和术语表，修正语音识别文本里的同音/近音错误、英文大小写、专业术语、数字格式和标点。",
-    "只输出修正后的最终文本本身，不要 JSON、不要 Markdown、不要解释。",
-    "不要改写用户意图，不要扩写，不要总结。",
-    "",
-    `术语表: ${terms || "(无)"}`,
-    "最近上下文:",
-    context || "(无)",
-    "",
-    "语音识别原文:",
-    input.transcript,
-  ].join("\n");
-}
-
-function parseSseDeltaText(block: string): string {
-  const dataLines: string[] = [];
-  for (const line of block.split(/\r?\n/)) {
-    if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-  }
-  const data = dataLines.join("\n").trim();
-  if (!data || data === "[DONE]") return "";
-  let parsed: unknown;
-  try { parsed = JSON.parse(data); } catch { return ""; }
-  if (!parsed || typeof parsed !== "object") return "";
-  const obj = parsed as Record<string, unknown>;
-  const delta = obj.delta && typeof obj.delta === "object" ? obj.delta as Record<string, unknown> : null;
-  const text = delta && typeof delta.text === "string" ? delta.text : "";
-  return text;
-}
-
 async function polishTranscriptStream(input: {
   transcript: string;
   context: VoiceContextMessage[];
@@ -465,7 +298,9 @@ async function polishTranscriptStream(input: {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      buffered += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      if (input.signal.aborted) return null;
+      // CR and LF may arrive in separate chunks, including the event delimiter.
+      buffered = (buffered + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
       let idx = buffered.indexOf("\n\n");
       while (idx >= 0) {
         const block = buffered.slice(0, idx);
@@ -610,6 +445,27 @@ async function transcribeWithOpenAi(input: {
   return json.text;
 }
 
+// Reject the wait even when a resolver or a response body ignores abort.
+function voiceDeadline(parent: AbortSignal, ms: number, onTimeout?: () => void) {
+  parent.throwIfAborted();
+  const timeout = new AbortController();
+  const signal = AbortSignal.any([parent, timeout.signal]);
+  const timer = setTimeout(() => {
+    timeout.abort();
+    onTimeout?.();
+  }, ms);
+  let cancel!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+  const dispose = () => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+  };
+  return { signal, cancelled, dispose };
+}
+
 async function polishTranscript(input: {
   transcript: string;
   context: VoiceContextMessage[];
@@ -620,9 +476,19 @@ async function polishTranscript(input: {
   signal: AbortSignal;
   onDelta?: (text: string) => void;
 }): Promise<VoicePolishResult> {
-  const streamed = await polishTranscriptStream(input);
-  if (streamed) return streamed;
-  return polishTranscriptOnce(input);
+  const deadline = voiceDeadline(input.signal, 10_000);
+  try {
+    const request = { ...input, signal: deadline.signal };
+    const streamed = await Promise.race([polishTranscriptStream(request), deadline.cancelled]);
+    if (streamed) return streamed;
+    deadline.signal.throwIfAborted();
+    return await Promise.race([polishTranscriptOnce(request), deadline.cancelled]);
+  } catch {
+    // A failed optional polish must not strand a completed transcription.
+    return { text: input.transcript, changed: false, confidence: 0, skipped: true };
+  } finally {
+    deadline.dispose();
+  }
 }
 
 // Single Ogg Opus stream only. RFC 7845 §4: decoded position is the
@@ -655,20 +521,26 @@ function createBufferedTranscriber(deps: VoiceTranscribeDeps, limiter: ActiveVoi
   limits: typeof voiceTranscribeLimits, fetchImpl: FetchLike) {
   const stopClips = new AbortController();
   const timeoutMs = limits.resolve(LIM.openAiTranscribeTimeoutMs);
+  const deadlineFor = (caller: AbortSignal) => voiceDeadline(caller, timeoutMs, () => {
+    limits.enforce(LIM.openAiTranscribeTimeoutMs, timeoutMs + 1);
+  });
+
+  async function resolveSessionKey(caller: AbortSignal): Promise<string | null> {
+    const deadline = deadlineFor(caller);
+    try {
+      return cleanVoiceSecret(await Promise.race([deps.resolveOpenAiApiKey?.(), deadline.cancelled]));
+    } catch {
+      // A failed lookup still permits Deepgram; distinguish timeout from no configuration.
+      return deadline.signal.aborted ? null : "";
+    } finally {
+      deadline.dispose();
+    }
+  }
 
   // The same deadline covers both key selection and upload; cancellation
   // releases the slot even if a resolver or request ignores the signal.
   async function run(audio: Buffer, mimeType: string, caller: AbortSignal, key?: string, prompt?: string) {
-    const timeout = new AbortController();
-    const signal = AbortSignal.any([caller, timeout.signal]);
-    signal.throwIfAborted();
-    const timer = setTimeout(() => {
-      limits.enforce(LIM.openAiTranscribeTimeoutMs, timeoutMs + 1);
-      timeout.abort();
-    }, timeoutMs);
-    const cancelled = new Promise<never>((_, reject) => {
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    });
+    const { signal, cancelled, dispose } = deadlineFor(caller);
     try {
       const apiKey = key ?? cleanVoiceSecret(deps.resolveOpenAiApiKey
         ? await Promise.race([deps.resolveOpenAiApiKey(), cancelled]) : deps.openAiApiKey);
@@ -680,7 +552,7 @@ function createBufferedTranscriber(deps: VoiceTranscribeDeps, limiter: ActiveVoi
         prompt, fetchImpl, signal,
       }), cancelled]);
     } finally {
-      clearTimeout(timer);
+      dispose();
     }
   }
 
@@ -704,13 +576,117 @@ function createBufferedTranscriber(deps: VoiceTranscribeDeps, limiter: ActiveVoi
       limiter.release(uid);
     }
   }
-  return { run, transcribeClip, shutdown: () => stopClips.abort() };
+  return { run, resolveSessionKey, transcribeClip, shutdown: () => stopClips.abort() };
+}
+
+type TranscriptSegment = NonNullable<ReturnType<typeof extractDeepgramTranscript>>;
+
+function createTranscript(ws: WebSocket) {
+  let last = "";
+  const segments = new Map<number, string>();
+  const current = () => {
+    const ordered = [...segments.entries()].sort((a, b) => a[0] - b[0]).map(([, text]) => text);
+    return (joinTranscriptSegments(ordered) || last).trim();
+  };
+  const append = ({ text, isFinal, speechFinal, confidence, start }: TranscriptSegment) => {
+    if (!text) return;
+    last = text;
+    if (isFinal) segments.set(start ?? segments.size, text);
+    sendJson(ws, { type: "transcript", text, finalText: current(), isFinal, speechFinal, confidence });
+  };
+  return { current, append };
+}
+
+// Keep upstream drain, timeout and downstream teardown mutually exclusive.
+function connectDeepgram(input: {
+  ws: WebSocket;
+  deps: VoiceTranscribeDeps;
+  payload: VoiceStartPayload;
+  limits: typeof voiceTranscribeLimits;
+  maxSeconds: number;
+  finalWaitMs: number;
+  ready(): void;
+  fail(code: string, message: string, reason: string): void;
+  append(segment: TranscriptSegment): void;
+  finish(reason: "deepgram_close" | "timeout"): void;
+}) {
+  const { ws, deps, payload, limits } = input;
+  const model = deps.asrModel || DEFAULT_ASR_MODEL;
+  const language = deps.asrLanguage || DEFAULT_ASR_LANGUAGE;
+  const url = buildDeepgramListenUrl({ model, language, keyterms: payload.keyterms });
+  const create = deps.createDeepgramSocket ?? ((url, opts) => new WebSocket(url, opts));
+  const socket = create(url, {
+    headers: { Authorization: `Token ${deps.deepgramApiKey}`, "Content-Type": payload.mimeType },
+  });
+  let disposed = false;
+  let stopping = false;
+  let finalTimer: NodeJS.Timeout | undefined;
+  const openMs = limits.resolve(LIM.deepgramOpenTimeoutMs);
+  const openTimer = setTimeout(() => {
+    limits.enforce(LIM.deepgramOpenTimeoutMs, openMs + 1);
+    input.fail("VOICE_UPSTREAM_TIMEOUT", "语音识别服务连接超时", "voice upstream timeout");
+    dispose();
+  }, openMs);
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    clearTimeout(openTimer);
+    clearTimeout(finalTimer);
+    if (socket.readyState < WebSocket.CLOSING) {
+      try { socket.close(); } catch { socket.terminate(); }
+    }
+  }
+  function scheduleFinalFallback() {
+    clearTimeout(finalTimer);
+    finalTimer = setTimeout(() => {
+      dispose();
+      input.finish("timeout");
+    }, input.finalWaitMs);
+  }
+  function stop() {
+    if (disposed || stopping) return;
+    stopping = true;
+    clearTimeout(openTimer);
+    // Arm before sending: an immediate close must cancel rather than re-arm it.
+    scheduleFinalFallback();
+    if (socket.readyState === WebSocket.OPEN) {
+      try { socket.send(JSON.stringify({ type: "CloseStream" })); } catch { /* Drain via the fallback. */ }
+    }
+  }
+  socket.on("open", () => {
+    if (disposed || stopping || ws.readyState !== WebSocket.OPEN) return;
+    clearTimeout(openTimer);
+    input.ready();
+    sendJson(ws, { type: "ready", model, language, maxSeconds: input.maxSeconds });
+  });
+  socket.on("message", data => {
+    if (disposed || ws.readyState !== WebSocket.OPEN) return;
+    let parsed: unknown;
+    try { parsed = JSON.parse(rawDataToString(data)); } catch { return; }
+    const result = extractDeepgramTranscript(parsed);
+    if (!result) return;
+    input.append(result);
+    if (stopping && result.isFinal) scheduleFinalFallback();
+  });
+  socket.on("close", () => {
+    if (disposed) return;
+    dispose();
+    if (stopping) input.finish("deepgram_close");
+    else input.fail("VOICE_UPSTREAM_CLOSED", "语音识别服务已断开", "voice upstream closed");
+  });
+  socket.on("error", () => {
+    if (disposed || stopping) return;
+    dispose();
+    input.fail("VOICE_UPSTREAM_ERROR", "语音识别服务连接失败", "voice upstream error");
+  });
+  return { socket, stop, dispose };
 }
 
 export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTranscribeHandler {
   const {
     maxPerUser, maxGlobal, maxSeconds, maxAudioFrameBytes, openAiTranscribeTimeoutMs,
-    deepgramOpenTimeoutMs, noAudioTimeoutMs, pilotContinuousNoAudioTimeoutMs, pilotContinuousStandbyMaxMs, limits,
+    noAudioTimeoutMs, pilotContinuousNoAudioTimeoutMs, limits,
   } = resolveVoiceTranscribeRuntimeLimits(deps);
   const finalWaitMs = clampInt(deps.finalWaitMs, DEFAULT_FINAL_WAIT_MS, 500, 15_000);
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxAudioFrameBytes });
@@ -719,7 +695,6 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
   const limiter = new ActiveVoiceLimiter(maxPerUser, maxGlobal, limits);
   const fetchImpl = deps.fetchImpl ?? fetch;
   const buffered = createBufferedTranscriber(deps, limiter, limits, fetchImpl);
-  const createDeepgramSocket = deps.createDeepgramSocket ?? ((url, options) => new WebSocket(url, options));
   const recordWsMaxPayloadHit = (err: unknown): void => {
     if ((err as { code?: string } | null)?.code !== "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") return;
     const ev: LimitHitEvent = {
@@ -747,16 +722,13 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     let stopping = false;
     let finalized = false;
     let startPayload: VoiceStartPayload = { mimeType: "audio/webm;codecs=opus", context: [], keyterms: [] };
-    let dg: WebSocket | null = null;
+    const lifetime = new AbortController();
+    const transcript = createTranscript(ws);
+    let dg: ReturnType<typeof connectDeepgram> | undefined;
     let startTimer: NodeJS.Timeout | null = null;
-    let openTimer: NodeJS.Timeout | null = null;
     let maxTimer: NodeJS.Timeout | null = null;
-    let finalTimer: NodeJS.Timeout | null = null;
     let noAudioTimer: NodeJS.Timeout | null = null;
-    let polishAbort: AbortController | null = null;
-    let lastTranscript = "";
     let receivedAudio = false;
-    let noAudioTimedOut = false;
     // A buffered stream provides its own finalizer; streaming sessions forward frames directly.
     let finishBufferedRecording: (() => void) | null = null;
     let pilotRequested = false;
@@ -768,23 +740,13 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     let resolvingOpenAi = false;
     let deferredStop = false;
     let openAiKey = "";
-    let transcribeAbort: AbortController | null = null;
     const audioChunks: Buffer[] = [];
     let audioBytes = 0;
-    const finalSegments = new Map<number, string>();
 
     const releaseSlot = (): void => {
       if (slotReleased) return;
       slotReleased = true;
       limiter.release(uid);
-    };
-
-    const currentFinalText = (): string => {
-      const segments = [...finalSegments.entries()]
-        .sort((a, b) => a[0] - b[0])
-        .map(([, text]) => text)
-        .filter(Boolean);
-      return (joinTranscriptSegments(segments) || lastTranscript).trim();
     };
 
     const cleanup = (): void => {
@@ -794,28 +756,30 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       releaseSlot();
       sockets.delete(ws);
       if (startTimer) clearTimeout(startTimer);
-      if (openTimer) clearTimeout(openTimer);
       if (maxTimer) clearTimeout(maxTimer);
-      if (finalTimer) clearTimeout(finalTimer);
       if (noAudioTimer) clearTimeout(noAudioTimer);
-      try { transcribeAbort?.abort(); } catch { /* noop */ }
-      try { polishAbort?.abort(); } catch { /* noop */ }
+      lifetime.abort();
+      dg?.dispose();
       audioChunks.length = 0;
       audioBytes = 0;
       openAiKey = "";
-      if (dg && dg.readyState < WebSocket.CLOSING) {
-        try { dg.close(); } catch { /* noop */ }
-      }
+    };
+
+    // A client may reopen immediately after seeing the terminal frame. Do not
+    // retain its slot until the server receives the closing handshake.
+    const fail = (code: string, message: string, reason: string, status: number = CLOSE_VOICE.INTERNAL) => {
+      if (released || ws.readyState !== WebSocket.OPEN) return;
+      sendErrorFrame(ws, code, message);
+      try { ws.close(status, reason); } catch { ws.terminate(); }
+      if (!stopping) dg?.stop();
+      cleanup();
     };
 
     const finish = async (reason: "deepgram_close" | "timeout" | "client_close"): Promise<void> => {
-      if (finalized) return;
+      if (released || finalized || ws.readyState !== WebSocket.OPEN) return;
       finalized = true;
-      if (finalTimer) clearTimeout(finalTimer);
-      const rawText = currentFinalText();
+      const rawText = transcript.current();
       sendJson(ws, { type: "polish_start", rawText });
-      polishAbort = new AbortController();
-      const timeout = setTimeout(() => polishAbort?.abort(), 10_000);
       const result = await polishTranscript({
         transcript: rawText,
         context: startPayload.context,
@@ -823,9 +787,10 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
         apiKey: deps.openCodeGoApiKey,
         model: deps.voicePolishModel || DEFAULT_POLISH_MODEL,
         fetchImpl,
-        signal: polishAbort.signal,
+        signal: lifetime.signal,
         onDelta: (text) => sendJson(ws, { type: "polish_delta", text, rawText }),
-      }).finally(() => clearTimeout(timeout));
+      });
+      if (released || ws.readyState !== WebSocket.OPEN) return;
       sendJson(ws, {
         type: "polish",
         text: result.text,
@@ -835,29 +800,16 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
         skipped: result.skipped === true,
         reason,
       });
-      try { ws.close(CLOSE_VOICE.NORMAL, "done"); } catch { /* noop */ }
+      releaseSlot();
+      try { ws.close(CLOSE_VOICE.NORMAL, "done"); } catch { ws.terminate(); }
     };
 
     const startMaxTimer = (): void => {
       if (maxTimer) return;
       maxTimer = setTimeout(() => {
         limits.enforce(LIM.sessionMaxSeconds, maxSeconds + 1);
-        sendErrorFrame(ws, "VOICE_MAX_DURATION", "单次语音输入时间过长");
-        try { ws.close(CLOSE_VOICE.POLICY, "voice max duration"); } catch { /* noop */ }
-        if (dg && dg.readyState === WebSocket.OPEN) {
-          try { dg.send(JSON.stringify({ type: "CloseStream" })); } catch { /* noop */ }
-        }
+        fail("VOICE_MAX_DURATION", "单次语音输入时间过长", "voice max duration", CLOSE_VOICE.POLICY);
       }, maxSeconds * 1000);
-    };
-
-    const scheduleFinalFallback = (): void => {
-      if (finalTimer) clearTimeout(finalTimer);
-      finalTimer = setTimeout(() => {
-        void finish("timeout");
-        if (dg && dg.readyState < WebSocket.CLOSING) {
-          try { dg.close(); } catch { /* noop */ }
-        }
-      }, finalWaitMs);
     };
 
     const armNoAudioTimeout = (): void => {
@@ -866,13 +818,8 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       if (noAudioTimer) clearTimeout(noAudioTimer);
       noAudioTimer = setTimeout(() => {
         if (receivedAudio || stopping || finalized) return;
-        noAudioTimedOut = true;
         limits.enforce(idleLimitId, idleTimeoutMs + 1);
-        sendErrorFrame(ws, "VOICE_NO_AUDIO_TIMEOUT", "语音输入待机超时");
-        try { ws.close(CLOSE_VOICE.POLICY, "voice no audio timeout"); } catch { /* noop */ }
-        if (dg && dg.readyState < WebSocket.CLOSING) {
-          try { dg.close(); } catch { /* noop */ }
-        }
+        fail("VOICE_NO_AUDIO_TIMEOUT", "语音输入待机超时", "voice no audio timeout", CLOSE_VOICE.POLICY);
       }, idleTimeoutMs);
     };
 
@@ -882,7 +829,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       if (maxTimer) clearTimeout(maxTimer);
       if (noAudioTimer) clearTimeout(noAudioTimer);
       noAudioTimer = null;
-      sendJson(ws, { type: "stopping", rawText: currentFinalText() });
+      sendJson(ws, { type: "stopping", rawText: transcript.current() });
       if (!receivedAudio || audioBytes === 0) {
         await finish("client_close");
         return;
@@ -890,12 +837,9 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       const audio = Buffer.concat(audioChunks, audioBytes);
       audioChunks.length = 0;
       audioBytes = 0;
-      const key = openAiKey;
-      const ac = new AbortController();
-      transcribeAbort = ac;
       let text = "";
       try {
-        text = await buffered.run(audio, startPayload.mimeType, ac.signal, key,
+        text = await buffered.run(audio, startPayload.mimeType, lifetime.signal, openAiKey,
           openAiPromptFromKeyterms(startPayload.keyterms));
       } catch {
         if (finalized || released) return;
@@ -903,39 +847,23 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
           uid: uid.toString(),
           connId,
         });
-        sendErrorFrame(ws, "VOICE_UPSTREAM_ERROR", "语音识别服务暂时不可用");
-        try { ws.close(CLOSE_VOICE.INTERNAL, "voice upstream error"); } catch { /* noop */ }
+        fail("VOICE_UPSTREAM_ERROR", "语音识别服务暂时不可用", "voice upstream error");
         return;
-      } finally {
-        if (transcribeAbort === ac) transcribeAbort = null;
       }
-      if (finalized || released) return;
-      const trimmed = trimOneLine(text);
-      if (trimmed) {
-        lastTranscript = trimmed;
-        finalSegments.set(0, trimmed);
-        sendJson(ws, {
-          type: "transcript",
-          text: trimmed,
-          finalText: trimmed,
-          isFinal: true,
-          speechFinal: true,
-          confidence: null,
-        });
-      }
+      if (finalized || released || ws.readyState !== WebSocket.OPEN) return;
+      transcript.append({ text: trimOneLine(text), start: 0, isFinal: true, speechFinal: true, confidence: null });
       await finish("client_close");
     };
 
-    const failOpenAiStop = (): void => {
-      void stopOpenAi().catch(() => {
-        if (finalized || released) return;
-        sendErrorFrame(ws, "VOICE_UPSTREAM_ERROR", "语音识别服务暂时不可用");
-        try { ws.close(CLOSE_VOICE.INTERNAL, "voice upstream error"); } catch { /* noop */ }
-      });
+    const upstreamFailed = () => fail("VOICE_UPSTREAM_ERROR", "语音识别服务暂时不可用", "voice upstream error");
+    const finishStream = (reason: "deepgram_close" | "timeout" | "client_close") => {
+      void finish(reason).catch(upstreamFailed);
     };
+    const stopBuffered = () => { void stopOpenAi().catch(upstreamFailed); };
 
     const beginOpenAi = (key: string): void => {
-      finishBufferedRecording = failOpenAiStop;
+      if (deferredStop) { stopBuffered(); return; }
+      finishBufferedRecording = stopBuffered;
       openAiKey = key;
       armNoAudioTimeout();
       sendJson(ws, {
@@ -944,88 +872,16 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
         language: deps.asrLanguage || DEFAULT_ASR_LANGUAGE,
         maxSeconds,
       });
-      if (deferredStop) failOpenAiStop();
-    };
-
-    const openDeepgram = (): void => {
-      finishBufferedRecording = null;
-      const url = buildDeepgramListenUrl({
-        model: deps.asrModel || DEFAULT_ASR_MODEL,
-        language: deps.asrLanguage || DEFAULT_ASR_LANGUAGE,
-        keyterms: startPayload.keyterms,
-      });
-      dg = createDeepgramSocket(url, {
-        headers: {
-          "Authorization": `Token ${deps.deepgramApiKey}`,
-          "Content-Type": startPayload.mimeType,
-        },
-      });
-      openTimer = setTimeout(() => {
-        limits.enforce(LIM.deepgramOpenTimeoutMs, deepgramOpenTimeoutMs + 1);
-        sendErrorFrame(ws, "VOICE_UPSTREAM_TIMEOUT", "语音识别服务连接超时");
-        try { ws.close(CLOSE_VOICE.INTERNAL, "voice upstream timeout"); } catch { /* noop */ }
-      }, deepgramOpenTimeoutMs);
-
-      dg.on("open", () => {
-        if (openTimer) clearTimeout(openTimer);
-        armNoAudioTimeout();
-        sendJson(ws, {
-          type: "ready",
-          model: deps.asrModel || DEFAULT_ASR_MODEL,
-          language: deps.asrLanguage || DEFAULT_ASR_LANGUAGE,
-          maxSeconds,
-        });
-      });
-
-      dg.on("message", (data) => {
-        let parsed: unknown;
-        try { parsed = JSON.parse(rawDataToString(data)); } catch { return; }
-        const result = extractDeepgramTranscript(parsed);
-        if (!result) return;
-        if (result.text) lastTranscript = result.text;
-        if (result.isFinal && result.text) {
-          finalSegments.set(result.start ?? finalSegments.size, result.text);
-        }
-        if (result.text) {
-          sendJson(ws, {
-            type: "transcript",
-            text: result.text,
-            finalText: currentFinalText(),
-            isFinal: result.isFinal,
-            speechFinal: result.speechFinal,
-            confidence: result.confidence,
-          });
-        }
-        if (stopping && result.isFinal) scheduleFinalFallback();
-      });
-
-      dg.on("close", () => {
-        if (noAudioTimedOut) return;
-        if (stopping) void finish("deepgram_close");
-        else if (!finalized) {
-          sendErrorFrame(ws, "VOICE_UPSTREAM_CLOSED", "语音识别服务已断开");
-          try { ws.close(CLOSE_VOICE.INTERNAL, "voice upstream closed"); } catch { /* noop */ }
-        }
-      });
-      dg.on("error", () => {
-        if (!stopping && !finalized) {
-          sendErrorFrame(ws, "VOICE_UPSTREAM_ERROR", "语音识别服务连接失败");
-          try { ws.close(CLOSE_VOICE.INTERNAL, "voice upstream error"); } catch { /* noop */ }
-        }
-      });
     };
 
     const stopDeepgram = (): void => {
-      if (stopping) return;
+      if (stopping || finalized) return;
       stopping = true;
       if (maxTimer) clearTimeout(maxTimer);
       if (noAudioTimer) clearTimeout(noAudioTimer);
-      noAudioTimer = null;
-      sendJson(ws, { type: "stopping", rawText: currentFinalText() });
-      if (dg?.readyState === WebSocket.OPEN) {
-        try { dg.send(JSON.stringify({ type: "CloseStream" })); } catch { /* noop */ }
-      }
-      scheduleFinalFallback();
+      sendJson(ws, { type: "stopping", rawText: transcript.current() });
+      if (dg) dg.stop();
+      else finishStream("client_close");
     };
 
     const failPilot = (timeout: boolean): void => {
@@ -1033,13 +889,12 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       finalized = true;
       pilot?.dispose();
       if (timeout) limits.enforce(LIM.openAiTranscribeTimeoutMs, openAiTranscribeTimeoutMs + 1);
-      sendErrorFrame(ws, timeout ? "VOICE_UPSTREAM_TIMEOUT" : "VOICE_UPSTREAM_ERROR", "实时语音转写未完成");
-      ws.close(CLOSE_VOICE.INTERNAL, "pilot transcription failed");
+      fail(timeout ? "VOICE_UPSTREAM_TIMEOUT" : "VOICE_UPSTREAM_ERROR", "实时语音转写未完成", "pilot transcription failed");
     };
     const stopPilot = (): void => {
       if (released || stopping || finalized) return;
       if (!pilotReady) { deferredStop = true; return; }
-      if (!receivedAudio) return failPilot(false);
+      if (!receivedAudio) { failPilot(false); return; }
       stopping = true;
       if (maxTimer) clearTimeout(maxTimer);
       if (noAudioTimer) clearTimeout(noAudioTimer);
@@ -1061,6 +916,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
           ready() {
             if (released || finalized || ws.readyState !== WebSocket.OPEN) return;
             pilotReady = true;
+            if (deferredStop) { stopPilot(); return; }
             standbyStartedAt = Date.now();
             armNoAudioTimeout();
             sendJson(ws, {
@@ -1070,7 +926,6 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
               maxSeconds,
               ...(pilotContinuous ? { keepaliveMs: Math.max(5_000, Math.floor(pilotContinuousNoAudioTimeoutMs / 2)) } : {}),
             });
-            if (deferredStop) stopPilot();
           },
           partial(text) {
             if (!released && !finalized) sendJson(ws, { type: "transcript", isFinal: false, text });
@@ -1090,74 +945,51 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       } catch { fallback(); }
     };
 
-    const chooseEngine = (key: string): void => {
-      if (pilotRequested && key && !deferredStop) return startPilot(key);
+    const chooseEngine = (key: string | null): void => {
+      if (released || finalized || ws.readyState !== WebSocket.OPEN) return;
+      // A stop before ready has no audio to transcribe.
+      if (deferredStop) { stopBuffered(); return; }
       if (key) {
-        beginOpenAi(key);
+        if (pilotRequested) startPilot(key);
+        else beginOpenAi(key);
         return;
       }
       if (!deps.deepgramApiKey) {
-        sendErrorFrame(ws, "VOICE_NOT_CONFIGURED", "语音识别服务未配置");
-        try { ws.close(CLOSE_VOICE.INTERNAL, "voice not configured"); } catch { /* noop */ }
+        if (key === null) fail("VOICE_UPSTREAM_TIMEOUT", "语音识别服务连接超时", "voice upstream timeout");
+        else fail("VOICE_NOT_CONFIGURED", "语音识别服务未配置", "voice not configured");
         return;
       }
-      if (deferredStop) {
-        stopDeepgram();
-        return;
+      try {
+        dg = connectDeepgram({
+          ws, deps, payload: startPayload, limits, maxSeconds, finalWaitMs,
+          ready: armNoAudioTimeout, append: transcript.append, finish: finishStream, fail,
+        });
+      } catch {
+        fail("VOICE_UPSTREAM_ERROR", "语音识别服务连接失败", "voice upstream error");
       }
-      openDeepgram();
+    };
+
+    const start = (msg: Record<string, unknown>): void => {
+      if (started) { fail("BAD_SEQUENCE", "voice session already started", "bad sequence", CLOSE_VOICE.POLICY); return; }
+      if (startTimer) clearTimeout(startTimer);
+      started = true;
+      pilotRequested = msg.pilotLive === PILOT_LIVE_FORMAT;
+      pilotContinuous = pilotRequested && msg.continuous === true;
+      startPayload = sanitizeVoiceStartPayload(msg, limits);
+      if (!deps.resolveOpenAiApiKey) { chooseEngine(cleanVoiceSecret(deps.openAiApiKey)); return; }
+      resolvingOpenAi = true;
+      void buffered.resolveSessionKey(lifetime.signal).then(key => {
+        resolvingOpenAi = false;
+        chooseEngine(key);
+      }).catch(upstreamFailed);
     };
 
     const handleTextFrame = (data: RawData): void => {
-      let msg: Record<string, unknown>;
-      try { msg = JSON.parse(rawDataToString(data)) as Record<string, unknown>; }
-      catch {
-        sendErrorFrame(ws, "BAD_JSON", "invalid control frame");
-        try { ws.close(CLOSE_VOICE.POLICY, "bad json"); } catch { /* noop */ }
-        return;
-      }
-      if (msg.type === "start") {
-        if (started) {
-          sendErrorFrame(ws, "BAD_SEQUENCE", "voice session already started");
-          try { ws.close(CLOSE_VOICE.POLICY, "bad sequence"); } catch { /* noop */ }
-          return;
-        }
-        pilotRequested = msg.pilotLive === PILOT_LIVE_FORMAT;
-        pilotContinuous = pilotRequested && msg.continuous === true;
-        const staticOpenAiKey = cleanVoiceSecret(deps.openAiApiKey);
-        // No OpenAI key and no per-session lookup: Deepgram path, unchanged.
-        if (!deps.resolveOpenAiApiKey && !staticOpenAiKey) {
-          if (!deps.deepgramApiKey) {
-            sendErrorFrame(ws, "VOICE_NOT_CONFIGURED", "语音识别服务未配置");
-            try { ws.close(CLOSE_VOICE.INTERNAL, "voice not configured"); } catch { /* noop */ }
-            return;
-          }
-          if (startTimer) clearTimeout(startTimer);
-          started = true;
-          startPayload = sanitizeVoiceStartPayload(msg, limits);
-          openDeepgram();
-          return;
-        }
-        if (startTimer) clearTimeout(startTimer);
-        started = true;
-        startPayload = sanitizeVoiceStartPayload(msg, limits);
-        if (!deps.resolveOpenAiApiKey) {
-          chooseEngine(staticOpenAiKey);
-          return;
-        }
-        resolvingOpenAi = true;
-        void (async () => {
-          let key = "";
-          try { key = cleanVoiceSecret(await deps.resolveOpenAiApiKey?.()); }
-          catch { key = ""; }
-          resolvingOpenAi = false;
-          if (released || finalized || ws.readyState !== WebSocket.OPEN) return;
-          chooseEngine(key);
-        })();
-        return;
-      }
+      const msg = parseVoiceControl(data);
+      if (!msg) { fail("BAD_JSON", "invalid control frame", "bad json", CLOSE_VOICE.POLICY); return; }
+      if (msg.type === "start") { start(msg); return; }
       if (msg.type === "stop") {
-        if (pilot) return stopPilot();
+        if (pilot) { stopPilot(); return; }
         if (finishBufferedRecording) {
           finishBufferedRecording();
           return;
@@ -1173,82 +1005,64 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
         if (!started || !pilotContinuous || !pilotReady || receivedAudio || stopping || finalized) return;
         const standbyElapsed = Date.now() - standbyStartedAt;
         if (limits.enforce(LIM.pilotContinuousStandbyMaxMs, standbyElapsed).exceeded) {
-          noAudioTimedOut = true;
-          sendErrorFrame(ws, "VOICE_NO_AUDIO_TIMEOUT", "语音输入待机超时");
-          try { ws.close(CLOSE_VOICE.POLICY, "voice standby max duration"); } catch { /* Socket may already be closing after standby timeout. */ }
+          fail("VOICE_NO_AUDIO_TIMEOUT", "语音输入待机超时", "voice standby max duration", CLOSE_VOICE.POLICY);
           return;
         }
         armNoAudioTimeout();
         return;
       }
       if (msg.type === "cancel") {
-        pilot?.dispose();
-        try { ws.close(CLOSE_VOICE.NORMAL, "cancel"); } catch { /* noop */ }
+        try { ws.close(CLOSE_VOICE.NORMAL, "cancel"); } catch { ws.terminate(); }
+        if (!stopping) dg?.stop();
+        cleanup();
         return;
       }
       sendErrorFrame(ws, "UNKNOWN_CONTROL", "unknown voice control frame");
     };
 
+    const appendBuffered = (buf: Buffer): void => {
+      if (pilot) {
+        // PCM16 mono, 24kHz: cap actual audio duration as well as wall time.
+        if (!pilotReady || !buf.length || buf.length % 2) { failPilot(false); return; }
+        if (limits.enforce(LIM.sessionMaxSeconds, (audioBytes + buf.length) / 48000).exceeded) {
+          pilot.dispose();
+          fail("VOICE_MAX_DURATION", "单次语音输入时间过长", "voice max duration", CLOSE_VOICE.POLICY);
+          return;
+        }
+        pilot.append(buf);
+      } else audioChunks.push(buf);
+      audioBytes += buf.length;
+    };
+
     const handleMessage = (data: RawData, isBinary: boolean): void => {
-      if (isBinary) {
-        if (!started || stopping || released || finalized || ws.readyState !== WebSocket.OPEN) return;
-        if (finishBufferedRecording || pilot) {
-          const buf = rawDataToBuffer(data);
-          if (limits.enforce(LIM.frameMaxBytes, buf.length).exceeded) {
-            sendErrorFrame(ws, "VOICE_FRAME_TOO_BIG", "audio frame too large");
-            try { ws.close(CLOSE_VOICE.TOO_BIG, "audio frame too large"); } catch { /* noop */ }
-            return;
-          }
-          if (limits.enforce(LIM.bufferedAudioMaxBytes, audioBytes + buf.length).exceeded) {
-            sendErrorFrame(ws, "VOICE_AUDIO_TOO_LARGE", "语音过长");
-            try { ws.close(CLOSE_VOICE.POLICY, "voice audio too large"); } catch { /* noop */ }
-            return;
-          }
-          if (!receivedAudio) {
-            receivedAudio = true;
-            if (noAudioTimer) clearTimeout(noAudioTimer);
-            noAudioTimer = null;
-            startMaxTimer();
-          }
-          if (pilot) {
-            // PCM16 mono, 24kHz: also cap actual audio duration, not just
-            // wall time. A fast client cannot upload minutes in one burst.
-            if (!pilotReady || !buf.length || buf.length % 2) return failPilot(false);
-            if (limits.enforce(LIM.sessionMaxSeconds, (audioBytes + buf.length) / 48000).exceeded) {
-              pilot.dispose();
-              sendErrorFrame(ws, "VOICE_MAX_DURATION", "单次语音输入时间过长");
-              ws.close(CLOSE_VOICE.POLICY, "voice max duration");
-              return;
-            }
-            pilot.append(buf);
-          } else audioChunks.push(buf);
-          audioBytes += buf.length;
-          return;
-        }
-        if (!dg || dg.readyState !== WebSocket.OPEN) return;
-        const bytes = rawDataLen(data);
-        if (limits.enforce(LIM.frameMaxBytes, bytes).exceeded) {
-          sendErrorFrame(ws, "VOICE_FRAME_TOO_BIG", "audio frame too large");
-          try { ws.close(CLOSE_VOICE.TOO_BIG, "audio frame too large"); } catch { /* noop */ }
-          return;
-        }
-        if (!receivedAudio) {
-          receivedAudio = true;
-          if (noAudioTimer) clearTimeout(noAudioTimer);
-          noAudioTimer = null;
-          startMaxTimer();
-        }
-        try { dg.send(rawDataToBuffer(data), { binary: true }); } catch { /* noop */ }
+      if (released || ws.readyState !== WebSocket.OPEN) return;
+      if (!isBinary) { handleTextFrame(data); return; }
+      if (!started || stopping || finalized) return;
+      const buffering = finishBufferedRecording || pilot;
+      if (!buffering && dg?.socket.readyState !== WebSocket.OPEN) return;
+      const bytes = rawDataLen(data);
+      if (limits.enforce(LIM.frameMaxBytes, bytes).exceeded) {
+        fail("VOICE_FRAME_TOO_BIG", "audio frame too large", "audio frame too large", CLOSE_VOICE.TOO_BIG);
         return;
       }
-      handleTextFrame(data);
+      if (buffering && limits.enforce(LIM.bufferedAudioMaxBytes, audioBytes + bytes).exceeded) {
+        fail("VOICE_AUDIO_TOO_LARGE", "语音过长", "voice audio too large", CLOSE_VOICE.POLICY);
+        return;
+      }
+      if (!receivedAudio) {
+        receivedAudio = true;
+        if (noAudioTimer) clearTimeout(noAudioTimer);
+        noAudioTimer = null;
+        startMaxTimer();
+      }
+      const buf = rawDataToBuffer(data);
+      if (buffering) { appendBuffered(buf); return; }
+      try { dg?.socket.send(buf, { binary: true }); } catch { /* noop */ }
     };
 
     ws.on("message", handleMessage);
     ws.on("close", () => {
-      if (started && !stopping && dg?.readyState === WebSocket.OPEN) {
-        try { dg.send(JSON.stringify({ type: "CloseStream" })); } catch { /* noop */ }
-      }
+      if (started && !stopping) dg?.stop();
       cleanup();
     });
     ws.on("error", (err) => { recordWsMaxPayloadHit(err); cleanup(); });
@@ -1256,8 +1070,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     startTimer = setTimeout(() => {
       if (started) return;
       limits.enforce(LIM.startTimeoutMs, DEFAULT_START_TIMEOUT_MS + 1);
-      sendErrorFrame(ws, "VOICE_START_TIMEOUT", "语音输入启动超时");
-      try { ws.close(CLOSE_VOICE.POLICY, "voice start timeout"); } catch { /* noop */ }
+      fail("VOICE_START_TIMEOUT", "语音输入启动超时", "voice start timeout", CLOSE_VOICE.POLICY);
     }, DEFAULT_START_TIMEOUT_MS);
 
     for (const m of pendingMessages) handleMessage(m.data, m.isBinary);

@@ -1,65 +1,22 @@
 // 周报:从已有 ticket / activity / run 现算,不另存快照。
 // 覆盖周期内单据流转、各阶段执行耗时、成本/token(含缺单价)、阻塞与失败。
 
+import type { WeeklyPeriod, WeeklyReportPayload } from '@openclaude/protocol/taskboardTypes'
 import { zonedDateParts, zonedDayRangeMs, zonedYmd } from '../patrolWindow.js'
 import { type CostTotals, queryCostStats } from './costStats.js'
 import type { TaskboardDb } from './schema.js'
 
 const TZ = 'Asia/Shanghai'
 
-export interface WeeklyPeriod {
-  week: string
-  fromYmd: string
-  toYmd: string
-  fromMs: number
-  toMs: number
-  timeZone: string
-}
+export type {
+  WeeklyPeriod,
+  TicketFlow,
+  StageSpend,
+  BlockedItem,
+  FailedRunItem,
+} from '@openclaude/protocol/taskboardTypes'
 
-export interface TicketFlow {
-  created: number
-  completed: number
-  canceled: number
-  waitingHuman: number
-  blockedNow: number
-  statusTransitions: { from: string; to: string; count: number }[]
-}
-
-export interface StageSpend {
-  stageId: string
-  stageName: string
-  runCount: number
-  succeeded: number
-  failed: number
-  timeout: number
-  totalDurationMs: number
-  avgDurationMs: number
-}
-
-export interface BlockedItem {
-  identifier: string
-  title: string
-  blockedReason: string | null
-}
-
-export interface FailedRunItem {
-  runId: string
-  identifier: string
-  stageName: string | null
-  status: string
-  error: string | null
-  createdAt: number
-}
-
-export interface WeeklyReport {
-  period: WeeklyPeriod
-  projectId: string | null
-  flow: TicketFlow
-  stages: StageSpend[]
-  cost: CostTotals
-  blocked: BlockedItem[]
-  failedRuns: FailedRunItem[]
-}
+export type WeeklyReport = WeeklyReportPayload<CostTotals>
 
 export interface WeeklyReportQuery {
   fromMs: number
@@ -120,20 +77,18 @@ export function currentWeekPeriod(now = new Date(), timeZone = TZ): WeeklyPeriod
   return periodFromMonday(shanghaiMondayYmd(now, timeZone), timeZone)
 }
 
-/** 解析 `2026-W34`(ISO 周,周一到周日,上海日历)。 */
+/** 解析 `2026-W34`：ISO 周一到周日，按请求时区确定起止时刻。 */
 export function periodFromIsoWeek(week: string, timeZone = TZ): WeeklyPeriod | null {
   const m = /^(\d{4})-W(\d{2})$/.exec(week.trim())
   if (!m) return null
   const year = Number(m[1])
   const weekNo = Number(m[2])
   if (weekNo < 1 || weekNo > 53) return null
-  const jan4 = new Date(Date.UTC(year, 0, 4, 4, 0, 0))
-  const mondayWeek1 = shanghaiMondayYmd(jan4, timeZone)
-  const monday = addDaysYmd(mondayWeek1, (weekNo - 1) * 7)
-  if (isoWeekLabel(monday) !== `${year}-W${String(weekNo).padStart(2, '0')}`) {
-    const period = periodFromMonday(monday, timeZone)
-    return period
-  }
+  // ISO 第一周包含 1 月 4 日；不能把一个固定的 UTC 时刻投影成本地日期再定周。
+  // 保留旧查询对 52 周年份 W53 的顺延行为。
+  const jan4 = new Date(Date.UTC(year, 0, 4))
+  const daysFromMonday = (jan4.getUTCDay() + 6) % 7
+  const monday = addDaysYmd(`${year}-01-04`, (weekNo - 1) * 7 - daysFromMonday)
   return periodFromMonday(monday, timeZone)
 }
 

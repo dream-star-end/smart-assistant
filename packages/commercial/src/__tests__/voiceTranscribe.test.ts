@@ -1,6 +1,6 @@
 import * as assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -247,6 +247,181 @@ describe("voiceTranscribe websocket", () => {
     assert.equal(called, false);
   }
 
+  test("non-object control frames close only their own session and release its slot", { timeout: 5000 }, async (t) => {
+    const h = createVoiceTranscribeHandler({ jwtSecret: SECRET });
+    const base = await listenWith(t, h);
+    const token = await makeToken();
+    for (const value of [null, [], "start"]) {
+      const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", token]);
+      const closed = once(ws, "close");
+      ws.on("open", () => ws.send(JSON.stringify(value)));
+      assert.equal((await recvJson(ws)).code, "BAD_JSON");
+      assert.equal((await closed)[0], 1008);
+      assert.equal(h.activeCount(), 0);
+    }
+  });
+
+  test("Deepgram construction failure after a failed lookup produces one terminal error", { timeout: 5000 }, async (t) => {
+    const h = createVoiceTranscribeHandler({
+      jwtSecret: SECRET, deepgramApiKey: "test",
+      resolveOpenAiApiKey: async () => null,
+      createDeepgramSocket() { throw new Error("failed to open provider"); },
+    });
+    const base = await listenWith(t, h);
+    const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
+    const frames: Record<string, unknown>[] = [];
+    ws.on("message", data => frames.push(JSON.parse(String(data))));
+    ws.on("open", () => ws.send(JSON.stringify({ type: "start" })));
+    assert.equal((await once(ws, "close"))[0], 1011);
+    assert.deepEqual(frames.map(frame => frame.code), ["VOICE_UPSTREAM_ERROR"]);
+    assert.equal(h.activeCount(), 0);
+  });
+
+  test("disconnect while draining Deepgram closes the upstream without starting polish", { timeout: 5000 }, async (t) => {
+    class DrainingDeepgram extends EventEmitter {
+      readyState: number = WebSocket.OPEN;
+      send() {} // Wait for the downstream to leave before emitting close.
+      close() { this.readyState = WebSocket.CLOSED; this.emit("close"); }
+    }
+    const upstream = new DrainingDeepgram();
+    let requests = 0;
+    const h = createVoiceTranscribeHandler({
+      jwtSecret: SECRET, deepgramApiKey: "test", openCodeGoApiKey: "test",
+      createDeepgramSocket() {
+        setImmediate(() => upstream.emit("open"));
+        return upstream as unknown as WebSocket;
+      },
+      fetchImpl: async () => { requests++; return streamResponse(['data: {"delta":{"text":"unexpected"}}\n\n']); },
+    });
+    const base = await listenWith(t, h);
+    const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
+    ws.on("open", () => ws.send(JSON.stringify({ type: "start" })));
+    assert.equal((await recvJson(ws)).type, "ready");
+    upstream.emit("message", JSON.stringify({
+      type: "Results", is_final: true, channel: { alternatives: [{ transcript: "原始转写" }] },
+    }));
+    assert.equal((await recvJson(ws)).text, "原始转写");
+    ws.send(JSON.stringify({ type: "stop" }));
+    assert.equal((await recvJson(ws)).type, "stopping");
+    const closed = once(upstream, "close");
+    ws.close();
+    await closed;
+    assert.equal(h.activeCount(), 0);
+    assert.equal(requests, 0);
+  });
+
+  test("stalled session resolver times out once and cannot select an engine late", { timeout: 5000 }, async (t) => {
+    let complete!: (key: string) => void;
+    const lookup = new Promise<string>(resolve => { complete = resolve; });
+    const hits: string[] = [];
+    const h = createVoiceTranscribeHandler({
+      jwtSecret: SECRET, openAiTranscribeTimeoutMs: 500,
+      resolveOpenAiApiKey: () => lookup,
+      onLimitHit: event => { hits.push(event.limitId); },
+    });
+    const base = await listenWith(t, h);
+    const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
+    ws.on("open", () => ws.send(JSON.stringify({ type: "start" })));
+    const closed = once(ws, "close");
+    const frame = await recvJson(ws);
+    complete("late-key");
+    await closed;
+    assert.equal(frame.code, "VOICE_UPSTREAM_TIMEOUT");
+    assert.deepEqual(hits, [VOICE_TRANSCRIBE_LIMIT_IDS.openAiTranscribeTimeoutMs]);
+    assert.equal(h.activeCount(), 0);
+  });
+
+  test("stop twice while resolving does not restart recording with a late ready", { timeout: 5000 }, async (t) => {
+    let complete!: (key: string) => void;
+    const lookup = new Promise<string>(resolve => { complete = resolve; });
+    let calls = 0;
+    const h = createVoiceTranscribeHandler({
+      jwtSecret: SECRET, resolveOpenAiApiKey: () => lookup,
+      fetchImpl: async () => { calls++; return Response.json({}); },
+    });
+    const base = await listenWith(t, h);
+    const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
+    const frames: Record<string, unknown>[] = [];
+    ws.on("message", data => frames.push(JSON.parse(String(data))));
+    ws.on("open", () => {
+      for (const type of ["start", "stop", "stop", "barrier"]) ws.send(JSON.stringify({ type }));
+    });
+    assert.equal((await recvJson(ws)).code, "UNKNOWN_CONTROL");
+    complete("test");
+    assert.equal((await once(ws, "close"))[0], 1000);
+    assert.deepEqual(frames.slice(1).map(frame => frame.type), ["stopping", "polish_start", "polish"]);
+    assert.equal(calls, 0);
+    assert.equal(h.activeCount(), 0);
+  });
+
+  test("cancelling a pending polish aborts it without a second request", { timeout: 5000 }, async (t) => {
+    const requests: string[] = [];
+    let started!: (signal: AbortSignal) => void;
+    const polishing = new Promise<AbortSignal>(resolve => { started = resolve; });
+    const h = createVoiceTranscribeHandler({
+      jwtSecret: SECRET, openAiApiKey: "test", openCodeGoApiKey: "test",
+      fetchImpl: async (url, init) => {
+        requests.push(String(url));
+        if (String(url).endsWith("/transcriptions")) return Response.json({ text: "原始转写" });
+        const signal = init!.signal!;
+        started(signal);
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    const base = await listenWith(t, h);
+    const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
+    ws.on("open", () => ws.send(JSON.stringify({ type: "start" })));
+    assert.equal((await recvJson(ws)).type, "ready");
+    ws.send(Buffer.from("audio"));
+    ws.send(JSON.stringify({ type: "stop" }));
+    const signal = await polishing;
+    ws.send(JSON.stringify({ type: "cancel" }));
+    await once(ws, "close");
+    assert.equal(signal.aborted, true);
+    assert.equal(requests.length, 2);
+    assert.equal(h.activeCount(), 0);
+  });
+
+  for (const locked of [true, false]) {
+    const title = locked
+      ? "unreadable polish stream still returns the original transcript once"
+      : "empty polish stream still permits one non-streaming correction";
+    test(title, { timeout: 5000 }, async (t) => {
+      let polishCalls = 0;
+      const h = createVoiceTranscribeHandler({
+        jwtSecret: SECRET, openAiApiKey: "test", openCodeGoApiKey: "test",
+        fetchImpl: async (url, init) => {
+          if (String(url).endsWith("/transcriptions")) return Response.json({ text: "原始转写" });
+          polishCalls++;
+          if (!locked) {
+            if (JSON.parse(String(init?.body)).stream) return streamResponse([]);
+            return Response.json({ content: [{ text: '{"text":"修正转写","changed":true}' }] });
+          }
+          const res = streamResponse([]);
+          res.body!.getReader(); // Already locked: getReader throws before the first read.
+          return res;
+        },
+      });
+      const base = await listenWith(t, h);
+      const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
+      const frames: Record<string, unknown>[] = [];
+      ws.on("message", data => frames.push(JSON.parse(String(data))));
+      ws.on("open", () => ws.send(JSON.stringify({ type: "start" })));
+      assert.equal((await recvJson(ws)).type, "ready");
+      ws.send(Buffer.from("audio"));
+      ws.send(JSON.stringify({ type: "stop" }));
+      const [code] = await once(ws, "close");
+      assert.equal(code, 1000);
+      assert.deepEqual(frames.map(frame => frame.type), ["ready", "stopping", "transcript", "polish_start", "polish"]);
+      assert.equal(frames.at(-1)?.text, locked ? "原始转写" : "修正转写");
+      assert.equal(frames.at(-1)?.skipped, locked);
+      assert.equal(polishCalls, locked ? 1 : 2);
+      assert.equal(h.activeCount(), 0);
+    });
+  }
+
   test("streams plain polish_delta frames before the final authoritative polish", async (t) => {
     class FakeDeepgram extends EventEmitter {
       readyState: number = WebSocket.CONNECTING;
@@ -282,7 +457,9 @@ describe("voiceTranscribe websocket", () => {
         assert.equal(body.stream, true);
         assert.match(body.system, /不输出 JSON/);
         return streamResponse([
-          `event: content_block_delta\r\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "晚上好呀" } })}\r\n\r\n`,
+          // The network may split a CRLF exactly at the SSE block boundary.
+          `event: content_block_delta\r\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "晚上好呀" } })}\r\n\r`,
+          "\n",
           `event: content_block_delta\r\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "，你在干什么？" } })}\r\n\r\n`,
           "event: message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n",
         ]);

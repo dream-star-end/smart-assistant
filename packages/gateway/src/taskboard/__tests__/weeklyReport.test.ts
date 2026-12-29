@@ -48,6 +48,39 @@ describe('周期计算', () => {
     assert.equal(period.fromYmd, '2026-08-17')
     assert.equal(period.toYmd, '2026-08-23')
   })
+
+  it('ISO 第一周按日历上的 1 月 4 日定周一，不受 UTC 跨日影响', () => {
+    const timeZone = 'America/New_York'
+    const first = periodFromIsoWeek('2027-W01', timeZone)
+    assert.ok(first)
+    assert.deepEqual(first, {
+      week: '2027-W01',
+      fromYmd: '2027-01-04',
+      toYmd: '2027-01-10',
+      fromMs: Date.parse('2027-01-04T05:00:00Z'),
+      toMs: Date.parse('2027-01-11T05:00:00Z'),
+      timeZone,
+    })
+    assert.equal(periodFromIsoWeek('2026-W53', timeZone)?.toMs, first.fromMs)
+    assert.equal(periodFromIsoWeek('2027-W01', 'Pacific/Kiritimati')?.fromYmd, first.fromYmd)
+    // 兼容原查询：没有第 53 周的年份顺延到下年首周，不新增 400。
+    assert.equal(periodFromIsoWeek(' 2025-W53 ')?.week, '2026-W01')
+  })
+
+  it('按请求时区跨夏令时计算半开区间，拒绝格式错误或越界的周号', () => {
+    const period = currentWeekPeriod(new Date('2026-03-09T03:59:59Z'), 'America/New_York')
+    assert.deepEqual(period, {
+      week: '2026-W10',
+      fromYmd: '2026-03-02',
+      toYmd: '2026-03-08',
+      fromMs: Date.parse('2026-03-02T05:00:00Z'),
+      toMs: Date.parse('2026-03-09T04:00:00Z'),
+      timeZone: 'America/New_York',
+    })
+    for (const invalid of ['2026-W00', '2026-W54', '2026-W1']) {
+      assert.equal(periodFromIsoWeek(invalid), null)
+    }
+  })
 })
 
 describe('buildWeeklyReport', () => {
@@ -161,6 +194,8 @@ describe('buildWeeklyReport', () => {
       week: period.week,
       projectId: project.id,
     })
+    assert.deepEqual(report.period, period)
+    assert.equal(report.projectId, project.id)
     assert.equal(report.flow.created, 1)
     assert.equal(report.flow.completed, 1)
     assert.equal(report.flow.waitingHuman, 1)
@@ -172,11 +207,22 @@ describe('buildWeeklyReport', () => {
     assert.equal(report.stages[0].totalDurationMs, 5000)
     assert.equal(report.cost.coverage, 'partial')
     assert.equal(report.cost.costUsd, 0.12)
+    assert.equal(report.cost.amounts.unverified.costUsd, 0.12)
     assert.equal(report.cost.unpriced.runCount, 1)
     assert.equal(report.blocked.length, 1)
     assert.equal(report.blocked[0].identifier, blocked.identifier)
     assert.equal(report.failedRuns.length, 1)
     assert.match(report.failedRuns[0].error ?? '', /502/)
+
+    const other = createProject(db, { key: 'EMPTY', name: '另一个项目' })
+    const empty = buildWeeklyReport(db, { ...period, projectId: other.id })
+    assert.equal(empty.flow.created, 0)
+    assert.deepEqual(empty.flow.statusTransitions, [])
+    assert.deepEqual(empty.stages, [])
+    assert.deepEqual(empty.blocked, [])
+    assert.deepEqual(empty.failedRuns, [])
+    assert.equal(empty.cost.coverage, 'none')
+    assert.equal(empty.cost.amounts.unverified.runCount, 0)
     db.close()
   })
 })

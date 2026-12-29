@@ -7,6 +7,8 @@ import {
   isInQuietHours,
   shouldPatrol,
   zonedDateParts,
+  zonedDayRangeMs,
+  zonedYmd,
 } from '../patrolWindow.js'
 
 /** 2026-08-16T16:00:00Z = 上海周一 00:00 / 纽约周日 12:00 / UTC 周日 16:00 */
@@ -22,6 +24,40 @@ function stage(over: Partial<PatrolStageView> = {}): PatrolStageView {
     ...over,
   }
 }
+
+describe('zonedDayRangeMs 本地日半开区间', () => {
+  for (const [zone, date, first, hours] of [
+    ['Asia/Shanghai', '2026-08-17', '2026-08-16T16:00:00Z', 24],
+    ['Asia/Kolkata', '2026-08-17', '2026-08-16T18:30:00Z', 24],
+    ['Asia/Kathmandu', '2026-08-17', '2026-08-16T18:15:00Z', 24],
+    ['Pacific/Kiritimati', '2027-01-01', '2026-12-31T10:00:00Z', 24],
+    ['Etc/GMT+12', '2026-08-17', '2026-08-17T12:00:00Z', 24],
+    ['America/New_York', '2026-03-08', '2026-03-08T05:00:00Z', 23],
+    ['America/New_York', '2026-11-01', '2026-11-01T04:00:00Z', 25],
+    ['Australia/Lord_Howe', '2026-10-04', '2026-10-03T13:30:00Z', 23.5],
+    ['America/Santiago', '2026-09-06', '2026-09-06T04:00:00Z', 23], // 缺少零点
+    ['America/Havana', '2026-11-01', '2026-11-01T04:00:00Z', 25], // 重复零点
+  ] as const) {
+    it(`${zone} ${date} 有 ${hours} 小时，前后日不重叠也不漏算`, () => {
+      const { start, end } = zonedDayRangeMs(date, zone)
+      assert.equal(start, Date.parse(first))
+      assert.equal(end - start, hours * 3_600_000)
+      assert.equal(zonedYmd(new Date(start), zone), date)
+      assert.equal(zonedYmd(new Date(end - 1), zone), date)
+      assert.equal(zonedDayRangeMs(zonedYmd(new Date(start - 1), zone), zone).end, start)
+      assert.equal(zonedDayRangeMs(zonedYmd(new Date(end), zone), zone).start, end)
+    })
+  }
+
+  it('跳过整个本地日时区间为空，非法时区仍抛错', () => {
+    const transition = Date.parse('2011-12-30T10:00:00Z')
+    assert.deepEqual(zonedDayRangeMs('2011-12-30', 'Pacific/Apia'), {
+      start: transition,
+      end: transition,
+    })
+    assert.throws(() => zonedDayRangeMs('2026-08-17', 'Invalid/Zone'), RangeError)
+  })
+})
 
 describe('cronMatches 时区', () => {
   it('同一瞬间只在对应时区命中', () => {

@@ -100,7 +100,8 @@
         "packages/commercial/src/db/sessions/pgSessionReadAndArchiveStore.ts",
         "packages/commercial/src/db/sessions/pgTimelineAuxReader.ts",
         "packages/commercial/src/db/sessions/sqlHelpers.ts",
-        "packages/web-react/src/lib/adapters/webSessionStorage.ts"
+        "packages/web-react/src/lib/adapters/webSessionStorage.ts",
+        "packages/gateway/src/session/compactionPolicy.ts"
       ],
       "reads": [
         "turn.final"
@@ -146,7 +147,8 @@
         "packages/commercial/src/ws/__tests__/assistantInflightBroadcast.test.ts",
         "packages/commercial/src/__tests__/pgSessionReadFallbacks.test.ts",
         "packages/client-core/src/__tests__/stopRehydration.test.ts",
-        "packages/web-react/src/lib/adapters/webSessionStorage.test.ts"
+        "packages/web-react/src/lib/adapters/webSessionStorage.test.ts",
+        "packages/gateway/src/__tests__/preStartStopAbortRace.test.ts"
       ],
       "targets": [
         "web",
@@ -513,7 +515,9 @@
         "packages/gateway/src/__tests__/subprocessRunnerSpawnTraceEnv.test.ts",
         "packages/gateway/src/__tests__/subprocessRunnerTranscriptRestore.test.ts",
         "packages/gateway/src/__tests__/subprocessRunnerUsageAttributionEnv.test.ts",
-        "packages/web-react/src/hooks/useComposerSend.execution.test.tsx"
+        "packages/web-react/src/hooks/useComposerSend.execution.test.tsx",
+        "packages/gateway/src/__tests__/codexTurnRetry.test.ts",
+        "packages/gateway/src/__tests__/codexPersistentTurn.test.ts"
       ],
       "targets": [
         "candidate-image",
@@ -743,7 +747,11 @@
         "packages/commercial/src/media-studio/voices/search.ts",
         "packages/commercial/src/gemini/geminiPlatformKey.ts",
         "packages/commercial/src/openai/openAiPlatformKey.ts",
-        "packages/commercial/src/openai/platformSkillEmbedding.ts"
+        "packages/commercial/src/openai/platformSkillEmbedding.ts",
+        "packages/commercial/src/media-studio/http.ts",
+        "packages/commercial/src/media-studio/httpContext.ts",
+        "packages/commercial/src/media-studio/httpUploads.ts",
+        "packages/commercial/src/media-studio/httpWorkflow.ts"
       ],
       "reads": [
         "studio.constraints"
@@ -764,7 +772,9 @@
         "packages/commercial/src/media-studio/__tests__/voiceCatalogSearch.test.ts",
         "packages/commercial/src/__tests__/openAiApiKeyPool.test.ts",
         "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts",
-        "packages/commercial/src/__tests__/studioWorkflowPlan.test.ts"
+        "packages/commercial/src/__tests__/studioWorkflowPlan.test.ts",
+        "packages/commercial/src/__tests__/studioHttp.test.ts",
+        "packages/commercial/src/media-studio/__tests__/httpRouting.test.ts"
       ],
       "targets": [
         "cli",
@@ -1579,7 +1589,10 @@
         "packages/gateway/src/transport/runtimeSettingsReader.ts",
         "packages/gateway/src/gatewayBindings.ts",
         "scripts/oc-lease.sh",
-        "scripts/__tests__/fixtures/leaseWorker.ts"
+        "scripts/__tests__/fixtures/leaseWorker.ts",
+        "scripts/v5-selfhost-frontdoor.mjs",
+        "scripts/lib/v5-selfhost-digest.py",
+        "scripts/lib/v5-selfhost-cc5-activation.sh"
       ],
       "reads": [],
       "writes": [
@@ -1618,7 +1631,10 @@
         "scripts/__tests__/v5LeaseFailureScoping.test.ts",
         "scripts/__tests__/v5LeasePrPreregister.test.ts",
         "scripts/__tests__/kernelReleaseClosure.test.ts",
-        "scripts/__tests__/v5SelfhostG8Replay.test.ts"
+        "scripts/__tests__/v5SelfhostG8Replay.test.ts",
+        "scripts/__tests__/v5-selfhost-frontdoor.test.mjs",
+        "scripts/__tests__/v5SelfhostDigest.node-test.mjs",
+        "scripts/__tests__/v5SelfhostCc5ActivationWiring.test.py"
       ],
       "targets": [
         "master",
@@ -1779,7 +1795,9 @@
         "scripts/lib/v5_pool_peer_checks.py",
         "scripts/lib/v5_pool_client_checks.py",
         "scripts/check-clones-ratchet.ts",
-        "scripts/check-complexity-ratchet.ts"
+        "scripts/check-complexity-ratchet.ts",
+        ".github/file-size-baseline.json",
+        "scripts/check-file-size-ratchet.ts"
       ],
       "reads": [],
       "writes": [
@@ -2295,7 +2313,14 @@
         "packages/gateway/src/gatewayBindings.ts",
         "packages/gateway/src/taskboard/domain.ts",
         "packages/protocol/src/taskboardTypes.ts",
-        "packages/web-react/src/lib/taskboardModel.ts"
+        "packages/web-react/src/lib/taskboardModel.ts",
+        "packages/commercial/src/http/admin/traceWaterfallTypes.ts",
+        "packages/web-react/src/lib/api/traceWaterfallApi.ts",
+        "packages/protocol/src/httpContractsTypes.ts",
+        "packages/protocol/src/promptQueueContracts.ts",
+        "packages/gateway/src/promptQueueClient.ts",
+        "packages/commercial/src/promptQueue/pgPromptQueueStoreHelpers.ts",
+        "packages/gateway/src/taskboard/db/templates.ts"
       ],
       "reads": [],
       "writes": [
@@ -2327,7 +2352,14 @@
         "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
         "packages/mcp-memory/src/__tests__/taskboardMcp.test.ts",
         "scripts/__tests__/protocolBrowserEntry.test.ts",
-        "packages/web-react/src/components/taskboard/taskboard.test.tsx"
+        "packages/web-react/src/components/taskboard/taskboard.test.tsx",
+        "packages/commercial/src/__tests__/adminTraceWaterfall.test.ts",
+        "packages/web-react/src/admin/pages/traceWaterfall/TraceWaterfallView.test.tsx",
+        "packages/gateway/src/__tests__/promptQueueClient.test.ts",
+        "packages/gateway/src/__tests__/promptQueueCoordinator.test.ts",
+        "packages/commercial/src/__tests__/internalPromptQueue.test.ts",
+        "packages/protocol/src/__tests__/promptQueueFrames.test.ts",
+        "packages/gateway/src/taskboard/__tests__/templates.test.ts"
       ],
       "targets": [
         "protocol",
@@ -2613,6 +2645,77 @@
       "targets": [
         "container-preview",
         "live-browser"
+      ]
+    },
+    {
+      "id": "J29",
+      "title": "语音输入与转写收尾",
+      "keywords": [
+        "语音输入",
+        "语音转写",
+        "转录润色"
+      ],
+      "reads": [
+        "auth.projection"
+      ],
+      "writes": [
+        "voice.transcript"
+      ],
+      "journey": "打开会话 → 接收音频 → 停止 → 转写或保留原文 → 释放并发位",
+      "identity": "用户 + WebSocket + 本次录音",
+      "expect": "一次录音只交付一次，润色失败时仍能获得原文；断开即释放资源",
+      "counterexample": "选池挂起、双停止、断连后的迟到事件、跨块换行和读流失败",
+      "targets": [
+        "voice",
+        "pilot"
+      ],
+      "paths": [
+        "packages/commercial/src/ws/voiceTranscribe.ts",
+        "packages/commercial/src/ws/voiceTranscriptText.ts"
+      ],
+      "tests": [
+        "packages/commercial/src/__tests__/voiceTranscribe.test.ts",
+        "packages/commercial/src/__tests__/voiceTranscribeClip.test.ts",
+        "packages/commercial/src/__tests__/pilotLiveTranscription.test.ts"
+      ]
+    },
+    {
+      "id": "J30",
+      "title": "任务板周报与本地日界",
+      "keywords": [
+        "任务周报",
+        "任务板周报",
+        "本地日界",
+        "ISO 周"
+      ],
+      "reads": [],
+      "writes": [
+        "taskboard.report"
+      ],
+      "journey": "查询日期或周号 → 本地日界 → 聚合 → 周报与费用展示",
+      "identity": "项目 + 查询时区 + 起止日期",
+      "expect": "相邻日期不重不漏；按本地周一和下周一确定半开区间，旧报表仍可读",
+      "counterexample": "夏令时、非整点时差、UTC+14、跨年周、项目隔离和旧版金额字段缺失",
+      "targets": [
+        "taskboard",
+        "web"
+      ],
+      "paths": [
+        "packages/gateway/src/taskboard/patrolWindow.ts",
+        "packages/gateway/src/taskboard/db/weeklyReport.ts",
+        "packages/gateway/src/taskboard/db/costStats.ts",
+        "packages/gateway/src/taskboard/notify.ts",
+        "packages/web-react/src/lib/taskboardModel.ts",
+        "packages/protocol/src/taskboardTypes.ts"
+      ],
+      "tests": [
+        "packages/gateway/src/taskboard/__tests__/patrolWindow.test.ts",
+        "packages/gateway/src/taskboard/__tests__/weeklyReport.test.ts",
+        "packages/gateway/src/taskboard/__tests__/costStats.test.ts",
+        "packages/gateway/src/taskboard/__tests__/notify.test.ts",
+        "packages/gateway/src/taskboard/__tests__/m4Http.test.ts",
+        "packages/web-react/src/components/taskboard/m4Board.test.tsx",
+        "packages/web-react/src/components/taskboard/p2Polish.test.tsx"
       ]
     }
   ],

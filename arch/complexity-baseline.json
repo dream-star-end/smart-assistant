@@ -6,10 +6,10 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1688,
-    "overLines": 1073,
-    "overCcDirect": 1122,
-    "overMaxNesting": 42
+    "exceedingFunctions": 1685,
+    "overLines": 1070,
+    "overCcDirect": 1119,
+    "overMaxNesting": 41
   },
   "functions": {
     "packages/channels/feishu/src/cards.ts::parseFeishuApprovalCardCallback": {
@@ -2562,11 +2562,6 @@
       "ccDirect": 30,
       "maxNesting": 3
     },
-    "packages/commercial/src/media-studio/http.ts::dispatchStudioRoute": {
-      "lines": 331,
-      "ccDirect": 110,
-      "maxNesting": 2
-    },
     "packages/commercial/src/media-studio/orchestrator/advance.ts::apply": {
       "lines": 200,
       "ccDirect": 34,
@@ -3713,12 +3708,12 @@
       "maxNesting": 5
     },
     "packages/commercial/src/ws/voiceTranscribe.ts::createVoiceTranscribeHandler": {
-      "lines": 523,
-      "ccDirect": 5,
+      "lines": 446,
+      "ccDirect": 2,
       "maxNesting": 0
     },
     "packages/commercial/src/ws/voiceTranscribe.ts::createVoiceTranscribeHandler.handleAuthenticated": {
-      "lines": 437,
+      "lines": 362,
       "ccDirect": 2,
       "maxNesting": 1
     },
@@ -4306,11 +4301,6 @@
       "lines": 77,
       "ccDirect": 29,
       "maxNesting": 1
-    },
-    "packages/gateway/src/engine/codexTurnExecution.ts::runTurn": {
-      "lines": 441,
-      "ccDirect": 71,
-      "maxNesting": 7
     },
     "packages/gateway/src/engine/cursorSandBox.ts::CursorSandBoxResolver.control": {
       "lines": 48,
@@ -5161,11 +5151,6 @@
       "lines": 69,
       "ccDirect": 23,
       "maxNesting": 1
-    },
-    "packages/gateway/src/sessionLifecycle.ts::compactSession": {
-      "lines": 288,
-      "ccDirect": 78,
-      "maxNesting": 4
     },
     "packages/gateway/src/sessionLifecycle.ts::preheatRunner": {
       "lines": 123,

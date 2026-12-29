@@ -235,6 +235,80 @@ describe('OCV5-840 Protocol extensions & backward compatibility', () => {
 })
 
 describe('OCV5-840 Cross-engine compactSession & concurrency guard', () => {
+  it('OCV5-1755: a rejected predecessor never strands the next turn behind the compact lock', async () => {
+    const error = new Error('previous lock rejected')
+    const session = makeFakeSession({ lock: Promise.reject(error), _plannedTeardown: 'service_restart' })
+    const host = makeFakeHost()
+    const compact = compactSession.call(host, session)
+    let successorReleased = false
+    const successor = session.lock.then(() => { successorReleased = true })
+    await assert.rejects(compact, (err) => err === error)
+    assert.equal(isSessionCompacting(session.sessionKey), false)
+    assert.equal(successorReleased, true)
+    await successor
+  })
+
+  it('OCV5-1755: rechecks client ownership after waiting, even when the caller owns one turn', async () => {
+    let release!: () => void
+    const lock = new Promise<void>((resolve) => { release = resolve })
+    const session = makeFakeSession({ lock, _activeClientTurnCount: 1 })
+    const compact = compactSession.call(makeFakeHost(), session, {
+      allowSingleSelfClientTurn: true,
+      loadHistoryMessages: async () => assert.fail('must not read history while busy'),
+    })
+    assert.notEqual(session.lock, lock)
+    session._activeClientTurnCount = 2
+    release()
+    assert.equal((await compact).error, 'SESSION_BUSY')
+    await session.lock
+    assert.equal(isSessionCompacting(session.sessionKey), false)
+  })
+
+  it('OCV5-1755: in-turn checkpoint write failure preserves the caller lock, native handle and resume map', async () => {
+    const checkpointDir = join(makeTempDir('oc-compact-write-fail-'), 'not-a-directory')
+    writeFileSync(checkpointDir, 'blocked')
+    const session = makeFakeSession({ _activeTurnCount: 1 })
+    const lock = session.lock
+    const host = makeFakeHost({ _saveResumeMap: () => assert.fail('unexpected save') })
+    host._resumeMap.set(session.sessionKey, 'native-123')
+    let shutdowns = 0
+    session.runner.shutdown = async () => { shutdowns++ }
+    session.runner.clearSessionId = () => assert.fail('unexpected reset')
+    const result = await compactSession.call(host, session, {
+      skipLock: true,
+      forceCheckpointReset: true,
+      checkpointDir,
+      loadHistoryMessages: async () => [{ role: 'user', text: 'keep this decision' }],
+    })
+    assert.equal(result.error, 'CHECKPOINT_PERSIST_FAILED')
+    assert.equal(shutdowns, 0)
+    assert.equal(session.lock, lock)
+    assert.equal(isSessionCompacting(session.sessionKey), false)
+    assert.equal(host._resumeMap.get(session.sessionKey), 'native-123')
+    assert.equal(session.ccbSessionId, 'native-123')
+  })
+
+  it('OCV5-1755: local slash drops stale text and loads only a fresh handoff without taking submit’s lock', async () => {
+    const session = makeFakeSession({ providerTag: 'ccb', _lastNativeCompactionSummary: 'stale' })
+    Object.assign(session.runner.capabilities, { supportsNativeCompact: true })
+    const lock = session.lock
+    const started = Date.now()
+    session.runner.readCompactionHandoffSince = async (compactStartedAt) => {
+      assert.ok(compactStartedAt >= started)
+      return { source: 'ccb', compactStartedAt, summaryText: '  保留任务  ' }
+    }
+    const result = await compactSession.call(makeFakeHost({
+      submit: async (current, prompt) => {
+        assert.equal(current.lock, lock)
+        assert.equal(current._lastNativeCompactionSummary, undefined)
+        assert.equal(prompt, '/compact keep decisions')
+      },
+    }), session, { instructions: ' keep decisions ' })
+    assert.equal(result.ok, true)
+    assert.equal(result.summaryPreview, '保留任务')
+    assert.equal(result.afterBytes, Buffer.byteLength('保留任务'))
+  })
+
   it('OCV5-1332: local RPC snapshots the pre-handoff watermark without calling submit()', async (t) => {
     const sessionKey = 'agent:main:webchat:dm:compact-rpc-watermark'
     t.after(() => clearSessionAutoCompactState(sessionKey))
