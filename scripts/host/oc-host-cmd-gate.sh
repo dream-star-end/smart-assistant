@@ -2508,7 +2508,7 @@ _refresh_budget() {
   elif (( _swap_hot || _mem_full >= 2 || _io_full >= 10 ||
           (_avail_mb >= 0 && _avail_mb < 4096) )); then
     _budget=1; _joint_limit=2
-  elif (( _mem_full >= 1 || (_avail_mb >= 0 && _avail_mb < 6144) )); then
+  elif (( _mem_full >= 1 || _io_full >= 3 || (_avail_mb >= 0 && _avail_mb < 6144) )); then
     if (( _budget > 2 )); then _budget=2; fi
     _joint_limit=4
   fi

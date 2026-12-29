@@ -32,7 +32,7 @@ function cleanUserMessage(raw: unknown): string | undefined {
     .replace(/\p{Cf}/gu, '')
     .trim()
   if (!stripped || stripped.length > 240 || /[\r\n]/.test(stripped)) return
-  if (!/[a-zA-Z\u4e00-\u9fff]/.test(stripped)) return
+  if (!/[\u4e00-\u9fff]/.test(stripped)) return
   if (UNSAFE_MESSAGE_RE.test(stripped)) return
   return stripped
 }

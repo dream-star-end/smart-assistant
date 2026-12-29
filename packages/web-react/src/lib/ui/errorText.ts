@@ -3,7 +3,7 @@ export function isTechnicalErrorText(value: string): boolean {
   return (
     // 只要混入诊断片段，整句回退；不截取前半句（可能是“已成功，但……”）。
     /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/.test(value) ||
-    /\b(?:[a-z]+(?:Error|Exception)|ECONN\w+|ETIMEDOUT|ENOTFOUND|EACCES|EPIPE|ENOENT|EAI_AGAIN|ERRNO|ENOSPC|OOM|CUDA|cuDNN|SQLSTATE|gpu-[a-z0-9-]+|SIG(?:TERM|KILL|ABRT|SEGV)|traceback|stack trace|unexpected token|failed to fetch|fetch failed|load failed|network request failed|internal server error|bad gateway|too many requests|service unavailable|request failed|fail-closed|exit=\d+|sha=[a-f0-9]{7,})\b/i.test(value) ||
+    /\b(?:Error|Exception)\s*:|\b(?:[a-z]+(?:Error|Exception)|ECONN\w+|ETIMEDOUT|ENOTFOUND|EACCES|EPIPE|ENOENT|EAI_AGAIN|ERRNO|ENOSPC|OOM|CUDA|cuDNN|SQLSTATE|gpu-[a-z0-9-]+|SIG(?:TERM|KILL|ABRT|SEGV)|traceback|stack trace|unexpected token|failed to fetch|fetch failed|load failed|network request failed|internal server error|bad gateway|too many requests|service unavailable|request failed|fail-closed|exit=\d+|sha=[a-f0-9]{7,})\b/i.test(value) ||
     /\b(?:connection refused|connection reset|broken pipe|out of memory|upstream|unhandled rejection|Cannot (?:read|set) propert(?:y|ies)|(?:undefined|null) is not|fatal:|sql syntax|internal failure)\b/i.test(value) ||
     /(?:\bHTTP(?:\/[\d.]+)?\s*[:：]?\s*|(?:请求失败|状态码|返回|status)\s*[:：=(（]?\s*)[45]\d\d\b(?!\d|\s*(?:条|字|词|个|次|项|行|列|页|篇|张|份|件|位|名|人|天|小时|分钟|秒|毫秒|点|积分|元|块|折|倍|层|级|步|轮|批|组|套|款|种|类|[kmgt]?i?b\b|%|％))/i.test(value) ||
     /(?:wss?|file):\/\/\S|https?:\/\/(?:[^/\s@]+@|(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|[^/\s:/]+\.(?:local|internal|lan)\b))|(?:^|[^a-z0-9])(?:\/(?:home|opt|var|usr|run|tmp|etc|root|mnt|srv|proc)\/|[a-z]:\\)|\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+|\b\w+\.[cm]?[jt]sx?:\d+:\d+\b|(?:^|[\r\n])\s*at\s+\S+\s*\(/i.test(value) ||
@@ -16,7 +16,7 @@ export function displayErrorText(value: unknown, fallback = ""): string {
   if (typeof value !== "string" || value.length > 512) return fallback;
   const text = value.replace(/[(（][跟追]踪号\s+[^）)]+[）)]\s*$/, "").trim();
   if (!text || /[\r\n]/.test(text)) return fallback;
-  return !isTechnicalErrorText(text) ? text : fallback;
+  return /[\u4e00-\u9fff]/.test(text) && !isTechnicalErrorText(text) ? text : fallback;
 }
 
 /**

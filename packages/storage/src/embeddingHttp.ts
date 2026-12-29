@@ -9,7 +9,7 @@ function sanitizeEmbeddingErrorBody(body: string): string {
 
 function parseRetryAfter(raw: string | undefined) {
   if (!raw) return
-  if (/^\d+(?:\.\d+)?$/.test(raw)) return Math.ceil(Number(raw) * 1000)
+  if (/^\d+$/.test(raw)) return Number(raw) * 1000
   // Only canonical HTTP dates: Date.parse also accepts fractions, ISO dates and
   // out-of-range calendar days, which could defer a query for years.
   const date = new Date(raw)

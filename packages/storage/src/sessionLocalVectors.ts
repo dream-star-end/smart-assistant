@@ -24,7 +24,6 @@ const MASTER_PROOF_PEER_CHUNK = 96
 const PERSONAL_DM_CHANNELS = new Set([
   'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
 ])
-const PERSONAL_IM_CHANNELS_SQL = "'wechat','wecom','feishu','dingtalk','qq','telegram','discord','slack'"
 type MasterGrant = { revision: string; userHashes: Set<string> }
 type MasterProof = { projectId: string | null; originRevision: string; grants: Map<string, MasterGrant> }
 type Prove = (originId: string, peers: string[]) => Promise<MasterProof | undefined>
@@ -79,7 +78,7 @@ function safePassage(row: Source): HistoryPassage | undefined {
 }
 
 export function sessionRecallScope(db: Database.Database, caller: Caller) {
-  const { owner, read } = sqliteRecallReader(db)
+  const { owner, read, readIm } = sqliteRecallReader(db)
   const parsed = parsePersonalDmKey(caller.agentId, caller.key)
   const peer = parsed?.peer ?? ''
   const origin = peer && caller.owner ? owner(peer) : undefined
@@ -90,14 +89,6 @@ export function sessionRecallScope(db: Database.Database, caller: Caller) {
     const now = trusted && owner(peer)
     return !!now && now.project_id === origin?.project_id && active(now, caller)
   }
-  const readIm = db.prepare(`SELECT f.rowid id, f.session_id session, f.turn_idx turn, f.content,
-      m.peer_id peer, m.title, m.last_at lastAt, m.channel, 0 history_revision, 0 timeline_generation
-    FROM sessions_fts f JOIN sessions_meta m ON m.id=f.session_id
-    LEFT JOIN client_sessions c ON c.id=m.peer_id AND c.agent_id=m.agent_id
-    WHERE f.rowid=? AND f.role='user' AND length(CAST(f.content AS BLOB)) BETWEEN 1 AND 8192
-      AND m.channel IN (${PERSONAL_IM_CHANNELS_SQL}) AND m.agent_id=?
-      AND m.id=('agent:' || m.agent_id || ':' || m.channel || ':dm:' || m.peer_id) AND m.id<>?
-      AND (c.id IS NULL OR (c.user_id=? AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.project_id IS NULL))`)
   const known = new Set<string>()
   return {
     current,
@@ -127,7 +118,7 @@ export function sessionRecallScope(db: Database.Database, caller: Caller) {
         const webRow = read(id, caller.agentId, caller.key, caller.owner, projectScope)
         if (webRow) return safePassage(webRow)
         if (projectScope === null && !caller.project) {
-          const imRow = readIm.get(id, caller.agentId, caller.key, caller.owner) as Source | undefined
+          const imRow = readIm(id, caller.agentId, caller.key, caller.owner)
           if (imRow) return safePassage(imRow)
         }
       }, current)

@@ -7,12 +7,16 @@ test('maps known error codes to localized reasons', () => {
   assert.equal(formatChatErrorReason('timeout', 'ignored'), '任务执行超时，请稍后重试。')
 })
 
-test('allows clean single-line English, public links, and messages up to 240 chars', () => {
-  assert.equal(formatChatErrorReason(undefined, 'Repository not found'), 'Repository not found')
-  assert.equal(formatChatErrorReason(undefined, '[error] Invalid AppSecret'), 'Invalid AppSecret')
+test('allows clean single-line Chinese with public links and up to 240 chars, while hiding raw English', () => {
+  assert.equal(formatChatErrorReason(undefined, 'Repository not found'), undefined)
+  assert.equal(formatChatErrorReason(undefined, '[error] not for IM'), undefined)
   assert.equal(
     formatChatErrorReason(undefined, '请参考 https://docs.clarvy.ai/guide 检查配置。'),
     '请参考 https://docs.clarvy.ai/guide 检查配置。',
+  )
+  assert.equal(
+    formatChatErrorReason(undefined, '[error] 应用凭证 AppSecret 校验失败，请重新配置。'),
+    '应用凭证 AppSecret 校验失败，请重新配置。',
   )
   const msg200 = '请求参数校验未通过：'.padEnd(200, '请')
   assert.equal(formatChatErrorReason(undefined, msg200), msg200)

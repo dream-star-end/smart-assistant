@@ -449,8 +449,10 @@ export async function _sqliteScanRecentClientSessionMessages(
 export type RecallOwner = { user_id: string; agent_id: string; project_id: string | null; board: string | null; deleted_at: number | null; archived_at: number | null }
 type RecallSource = {
   id: number; session: string; peer: string; turn: number; title: string | null; lastAt: number
-  content: string; history_revision: number; timeline_generation: number
+  content: string; history_revision: number; timeline_generation: number; channel?: string
 }
+
+const PERSONAL_IM_RECALL_CHANNELS_SQL = "'wechat','wecom','feishu','dingtalk','qq','telegram','discord','slack'"
 
 export function sqliteRecallReader(db: Database.Database) {
   const ownerOf = db.prepare(`SELECT c.user_id,c.agent_id,c.project_id,c.deleted_at,c.archived_at,p.board_project_id AS board
@@ -464,10 +466,21 @@ export function sqliteRecallReader(db: Database.Database) {
         WHERE f.rowid=? AND f.role='user' AND length(CAST(f.content AS BLOB)) BETWEEN 1 AND 8192
           AND m.channel='webchat' AND m.agent_id=?
           AND m.id=(? || m.peer_id) AND m.id<>? AND c.user_id=? AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.project_id IS ?`)
+  const readImStmt = db.prepare(`SELECT f.rowid id, f.session_id session, f.turn_idx turn, f.content,
+        m.peer_id peer, m.title, m.last_at lastAt, m.channel, 0 history_revision, 0 timeline_generation
+        FROM sessions_fts f JOIN sessions_meta m ON m.id=f.session_id
+        LEFT JOIN client_sessions c ON c.id=m.peer_id AND c.agent_id=m.agent_id
+        WHERE f.rowid=? AND f.role='user' AND length(CAST(f.content AS BLOB)) BETWEEN 1 AND 8192
+          AND m.channel IN (${PERSONAL_IM_RECALL_CHANNELS_SQL}) AND m.agent_id=?
+          AND m.id=('agent:' || m.agent_id || ':' || m.channel || ':dm:' || m.peer_id) AND m.id<>?
+          AND (c.id IS NULL OR (c.user_id=? AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.project_id IS NULL))`)
   return {
     owner,
     read(id: number, agentId: string, key: string, userId: string, projectId: string | null) {
       return read.get(id, agentId, `agent:${agentId}:webchat:dm:`, key, userId, projectId) as RecallSource | undefined
+    },
+    readIm(id: number, agentId: string, key: string, userId: string) {
+      return readImStmt.get(id, agentId, key, userId) as RecallSource | undefined
     },
   }
 }

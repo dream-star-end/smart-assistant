@@ -17,17 +17,18 @@ describe("错误展示与诊断分离", () => {
     expect(userFacingError(raw, fallback)).toBe(fallback);
     expect(error.message).toBe(raw);
   });
-  it("保留业务含义、数字、文件类型、干净单行英文、公开链接与 /workspace/ 路径，追踪号不进正文", () => {
+  it("保留业务含义、数字、文件类型、公开链接与 /workspace/ 路径，追踪号不进正文", () => {
     expect(userFacingError("当天额度已用完，明天 08:00:00 恢复", fallback)).toBe("当天额度已用完，明天 08:00:00 恢复");
     expect(userFacingError("仅支持 PNG、JPEG，文件不能超过 25 MB（追踪号 req-a）", fallback)).toBe("仅支持 PNG、JPEG，文件不能超过 25 MB");
     expect(userFacingError("API 密钥已过期，请更新后重试", fallback)).toBe("API 密钥已过期，请更新后重试");
     expect(userFacingError("单次最多返回 500 条记录", fallback)).toBe("单次最多返回 500 条记录");
     expect(userFacingError("Webhook 校验返回 error", fallback)).toBe("Webhook 校验返回 error");
-    expect(userFacingError("Repository not found", fallback)).toBe("Repository not found");
     expect(userFacingError("请参考 https://docs.clarvy.ai/guide 检查 /workspace/app.ts", fallback)).toBe(
       "请参考 https://docs.clarvy.ai/guide 检查 /workspace/app.ts",
     );
+    expect(userFacingError("Repository not found", fallback)).toBe(fallback);
     expect(isTechnicalErrorText("Waiting for client approval")).toBe(false);
+    expect(isTechnicalErrorText("Error: Access blocked.")).toBe(true);
   });
   it("未知错误和结构化错误同等检查，不传递异常的原始对象", () => {
     const userError = { code: "expired", message: "链接已过期", actions: [] };
