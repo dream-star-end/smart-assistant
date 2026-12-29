@@ -31,7 +31,7 @@ const LEASE_CLI = join(REPO_ROOT, 'scripts/oc-lease.sh')
 
 const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
-async function createPrFixture(t: { after: (fn: () => void) => void }) {
+async function createPrFixture(t: { after: (fn: () => void) => void }, projectId?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'ocv5-1191-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -335,7 +335,7 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
       const body = raw ? (JSON.parse(raw) as Record<string, string>) : {}
       res.writeHead(200, { 'Content-Type': 'application/json' })
       if (req.url === '/internal/v3/lease-callback/validate') {
-        res.end(JSON.stringify({ kind: 'validated' }))
+        res.end(JSON.stringify({ kind: 'validated', ...(projectId ? { deliveryVersion: 1, projectId } : {}) }))
         return
       }
       sessionDeliveries.push({
@@ -1656,7 +1656,7 @@ echo "merged #1401"`,
     })
   }
 
-  test('16. Anti-TOCTOU: headSha drift after registration fails closed with 0 merge calls and notifies session', async (t) => {
+  test('16. Anti-TOCTOU: headSha drift fails closed immediately, notifies once after grace without a relock', async (t) => {
     const f = await createPrFixture(t)
     const h1 = 'd'.repeat(40)
     const h2 = 'e'.repeat(40)
@@ -1696,8 +1696,82 @@ echo "merged #1401"`,
     assert.equal(f.mergeCalls().length, 0, 'must never merge a drifted headSha')
     assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${lid}';`), 'failed')
     assert.equal(f.sqlVal(`SELECT status FROM lease WHERE id='${lid}';`), 'failed')
+    assert.equal(f.sessionDeliveries.length, 0)
+    const failed = `WHERE lease_id='${lid}' AND kind='failed' AND target_kind='session'`
+    assert.equal(f.sqlVal(`SELECT status FROM outbox ${failed}`), 'pending')
+    assert.equal(f.sqlVal(`SELECT strftime('%s',next_attempt_at)-strftime('%s',created_at) BETWEEN 60 AND 65 FROM outbox ${failed}`), '1')
+    f.sqlVal(`UPDATE outbox SET next_attempt_at=created_at ${failed}`)
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal((await f.runWorker()).status, 0)
     assert.equal(f.sessionDeliveries.length, 1)
     assert.match(f.sessionDeliveries[0].text, /head SHA 漂移/)
+  })
+
+  test('16b. A matching auto-merge successor retires only its own pending head drift before dispatch', async (t) => {
+    const f = await createPrFixture(t, 'demo')
+    const setHead = (sha: string) => f.setPr(1602, {
+      number: 1602, state: 'open', merged: false, merged_at: null, draft: false, mergeable: true,
+      mergeable_state: 'blocked', base: { ref: 'feat/v5-aurora-rewrite' }, head: { ref: 'fix/drift', sha },
+    })
+    const register = async (session = 'origin', ticket = 'OCV5-1602', auto = true) => {
+      const r = await f.runCli([
+        'register', '--resource', 'deploy:selfhost', '--pr', '1602', '--owner', 'same',
+        '--ticket', ticket, ...(auto ? ['--auto-merge'] : []),
+      ], { OC_SESSION_KEY: `agent:main:webchat:dm:${session}` })
+      assert.equal(r.status, 0, r.stderr)
+    }
+    setHead('a'.repeat(40))
+    await register()
+    const old = f.sqlVal("SELECT lease_id FROM release_subscription_v1 WHERE project='demo'")
+    assert.ok(old)
+    const status = () => f.sqlVal(`SELECT status FROM outbox WHERE lease_id='${old}' AND kind='failed'`)
+    const head = 'b'.repeat(40)
+    setHead(head)
+    f.setCiStatus('pending\tv5-ci=in_progress')
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(status(), 'pending')
+    await register('other')
+    await register('origin', 'OCV5-1603')
+    await register('origin', 'OCV5-1602', false)
+    assert.equal(status(), 'pending', 'another session, ticket or passive watch cannot take over')
+    setHead(head.slice(0, 39) + 'c')
+    await register()
+    assert.equal(status(), 'pending', 'the displayed SHA prefix alone is not enough')
+    setHead(head)
+    await register()
+    assert.equal(status(), 'expired', 'registration itself must retire the stale callback')
+    f.sqlVal(`UPDATE outbox SET next_attempt_at=created_at WHERE lease_id='${old}'`)
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${old}'`), 'failed')
+    assert.equal(f.sessionDeliveries.length, 0)
+    assert.equal(f.mergeCalls().length, 0)
+  })
+
+  test('16c. PR #2314: a fresh lock supersedes a busy, ticketless action even if the worker already selected it', async (t) => {
+    const f = await createPrFixture(t, 'demo')
+    const session = 'agent:main:webchat:dm:busy'
+    const setHead = (sha: string) => f.setPr(2314, {
+      number: 2314, state: 'open', merged: false, merged_at: null, draft: false, mergeable: true,
+      mergeable_state: 'blocked', base: { ref: 'feat/v5-aurora-rewrite' }, head: { ref: 'fix/busy', sha },
+    })
+    const register = () => f.runCli(['register', '--resource', 'deploy:selfhost', '--pr', '2314', '--auto-merge'],
+      { OC_SESSION_KEY: session })
+    setHead('a'.repeat(40))
+    assert.equal((await register()).status, 0)
+    setHead('b'.repeat(40))
+    assert.equal((await f.runWorker()).status, 0)
+    const id = f.sqlVal("SELECT id FROM outbox WHERE kind='failed' AND status='pending'")
+    assert.ok(id)
+    const tid = f.sqlVal(`SELECT transport_id FROM outbox WHERE id='${id}'`)
+    f.sqlVal(`UPDATE outbox SET last_error='in_flight',next_attempt_at=created_at WHERE id='${id}'`)
+    assert.equal((await register()).status, 0)
+    assert.equal(f.sqlVal(`SELECT status FROM outbox WHERE id='${id}'`), 'expired')
+    assert.equal(f.sqlVal("SELECT COUNT(*) FROM pr_lease WHERE status='waiting'"), '1')
+    const late = await execAsync('bash', ['-c',
+      'source "$1"; deliver_session "$2" "$3" "$4" stale 0', 'bash', LEASE_WORKER, id, tid, session], f.workerEnv)
+    assert.equal(late.status, 0, late.stderr)
+    assert.equal(f.sessionDeliveries.length, 0)
+    assert.equal(f.sqlVal("SELECT COUNT(*) FROM release_notice_v1 WHERE phase='accepted'"), '0')
   })
 
   test('17. Merge conflict (dirty) and gh-pr-merge-guard DDL block both fail closed without infinite retries', async (t) => {
