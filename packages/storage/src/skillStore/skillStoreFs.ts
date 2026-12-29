@@ -4,7 +4,9 @@ import { lstat, mkdir, readdir, realpath, rename, rm, stat, writeFile } from 'no
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { IdentityAssetsError, isIdentityAssetsError } from '../identityCompatAssets.js'
 import { paths } from '../paths.js'
+import { forgetDeletedSkill } from '../skillLearningLedger.js'
 import { loadProjectSkillFileMap } from '../projectSkillLedger.js'
+import { readReviewedCases, reviewBase, writeReviewedSkill } from '../skillReviewBundle.js'
 import { copyPreservedSkillAssets, withSkillSaveLock } from '../skillAssetPreservation.js'
 import {
   bumpPatch,
@@ -19,6 +21,7 @@ import {
   MAX_SKILL_DESCRIPTION_LENGTH,
   MAX_SKILL_HISTORY_VERSIONS,
   SKILL_AGENT_SCOPE_FILE,
+  type SkillContent,
   type SkillFrontmatter,
   type SkillSaveOptions,
   type SkillStoreCompatOptions,
@@ -99,6 +102,38 @@ export class SkillStore extends SkillStoreReader {
     return { ok: true }
   }
 
+  private async matchesExpected(name: string, expected: SkillContent | null) {
+    const row = await this.view(name)
+    const dir = join(this.writeRoot, name)
+    if (expected === null) {
+      // A missing runtime row may mean hidden by scope, not available to overwrite.
+      if (row !== null || existsSync(dir) || await this.rootHas(this.sharedRoot, name)) return false
+      if (this.writesToShared) {
+        for (const legacy of await this.legacyRoots()) {
+          if (await this.rootHas(legacy.root, name)) return false
+        }
+      }
+      return true
+    }
+    if (!row || typeof row === 'string' || !row.writable || row.source !== 'user') return false
+    return row.name === name && expected.name === name && expected.writable && row.layer === expected.layer &&
+      row.path === dir && expected.path === dir && row.rawContent === expected.rawContent &&
+      JSON.stringify(row.agentIds) === JSON.stringify(expected.agentIds) && await realpath(dir) === dir
+  }
+
+  private async mutateSkill<T>(name: string, write: () => Promise<T>, expected?: SkillContent | null) {
+    const valid = validateSkillName(name)
+    if (!valid.ok) return { ok: false, error: valid.error }
+    const ensured = await this.ensureWriteRoot()
+    if (!ensured.ok) return ensured
+    return withSkillSaveLock(this.writeRoot, name, async () => {
+      if (expected !== undefined && !await this.matchesExpected(name, expected)) {
+        return { ok: false, error: '技能内容、来源或权限已变化，请刷新后重试' }
+      }
+      return write()
+    })
+  }
+
   async setAgentScope(
     name: string,
     agentIds: readonly string[],
@@ -113,7 +148,7 @@ export class SkillStore extends SkillStoreReader {
     if (!(await this.rootHas(this.sharedRoot, name))) {
       return { ok: false, error: 'skill not found in writable shared library' }
     }
-    return this.writeAgentScope(this.sharedRoot, name, scopeCheck.agentIds)
+    return this.mutateSkill(name, () => this.writeAgentScope(this.writeRoot, name, scopeCheck.agentIds!))
   }
 
   async save(
@@ -161,10 +196,7 @@ export class SkillStore extends SkillStoreReader {
       return { ok: false, error: 'invalid version format (expected N.N.N)' }
     }
 
-    const ensured = await this.ensureWriteRoot()
-    if (!ensured.ok) return ensured
-
-    return withSkillSaveLock(this.writeRoot, meta.name, async () => {
+    return this.mutateSkill(meta.name, async () => {
       const skillDir = join(this.writeRoot, meta.name)
       const skillMd = join(skillDir, 'SKILL.md')
       const now = new Date().toISOString()
@@ -325,10 +357,18 @@ export class SkillStore extends SkillStoreReader {
         if (!scopeWrite.ok) return scopeWrite
       }
       return { ok: true, version: nextVersion }
-    })
+    }, options.expectedBase)
   }
 
   async saveAuxFile(
+    name: string,
+    relPath: string,
+    content: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    return this.mutateSkill(name, () => this.saveAuxFileLocked(name, relPath, content))
+  }
+
+  private async saveAuxFileLocked(
     name: string,
     relPath: string,
     content: string,
@@ -383,6 +423,10 @@ export class SkillStore extends SkillStoreReader {
   }
 
   async deleteAuxFile(name: string, relPath: string): Promise<{ ok: boolean; error?: string }> {
+    return this.mutateSkill(name, () => this.deleteAuxFileLocked(name, relPath))
+  }
+
+  private async deleteAuxFileLocked(name: string, relPath: string): Promise<{ ok: boolean; error?: string }> {
     const v = validateSkillName(name)
     if (!v.ok) return { ok: false, error: v.error }
     if (
@@ -449,11 +493,41 @@ export class SkillStore extends SkillStoreReader {
     const raw = await this.safeReadFile(historyFile, this.writeRoot)
     if (!raw) return { ok: false, error: `version ${version} not found` }
     const { meta, body } = parseFrontmatter(raw)
-    if (!meta.name || !meta.description) return { ok: false, error: 'invalid skill content' }
+    if (meta.name !== name || !meta.description) return { ok: false, error: 'invalid skill content' }
     const { version: _discarded, ...metaWithoutVersion } = meta as SkillFrontmatter & {
       version?: string
     }
+    if (this.writesToShared && existsSync(join(this.writeRoot, name, 'history', version + '.evals.json'))) {
+      return this.restoreReviewed(metaWithoutVersion as SkillFrontmatter, body, version)
+    }
     return this.save(metaWithoutVersion as SkillFrontmatter, body)
+  }
+
+  private async restoreReviewed(meta: SkillFrontmatter, body: string, version: string) {
+    const name = meta.name
+    const current = await this.view(name)
+    if (!current || typeof current === 'string' || !current.writable || current.layer !== 'shared') {
+      return { ok: false, error: 'skill is no longer writable' }
+    }
+    try {
+      const base = await reviewBase(current)
+      return await this.mutateSkill(name, async () => {
+        const evals = await readReviewedCases(current.path, version)
+        if (evals === undefined) return { ok: false, error: '评测快照已变动，请刷新后重试' }
+        return writeReviewedSkill({
+          root: this.writeRoot, current, meta, body, evals,
+          stage: sharedDir => new SkillStore('main', { sharedDir }),
+          verify: async () => {
+            const live = await this.view(name)
+            if (!live || typeof live === 'string' || (await reviewBase(live)) !== base) {
+              throw new Error('技能或授权已经变动，请刷新后重试')
+            }
+          },
+        })
+      })
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '无法还原技能及评测用例' }
+    }
   }
 
   private async cleanLegacyResidue(name: string): Promise<number> {
@@ -489,7 +563,16 @@ export class SkillStore extends SkillStoreReader {
     return removed
   }
 
-  async delete(name: string): Promise<{ ok: boolean; error?: string; note?: string }> {
+  async delete(name: string, expectedBase?: SkillContent): Promise<{ ok: boolean; error?: string; note?: string }> {
+    return this.mutateSkill(name, () => this.deleteLocked(name, expectedBase === undefined), expectedBase)
+  }
+
+  private async clearDeletedEvidence(name: string) {
+    if (this.writeRoot !== paths.sharedSkillsDir || !existsSync(paths.sessionsDb)) return
+    await forgetDeletedSkill(name).catch(() => {})
+  }
+
+  private async deleteLocked(name: string, cleanLegacy: boolean): Promise<{ ok: boolean; error?: string; note?: string }> {
     const v = validateSkillName(name)
     if (!v.ok) return { ok: false, error: v.error }
     this.assertNoCompatSkillConflict(name)
@@ -507,10 +590,11 @@ export class SkillStore extends SkillStoreReader {
         return { ok: false, error: 'skill directory resolves outside skills root' }
       }
       await rm(realDir, { recursive: true, force: true })
+      await this.clearDeletedEvidence(name)
     }
 
     let legacyRemoved = 0
-    if (this.writesToShared) {
+    if (cleanLegacy && this.writesToShared) {
       legacyRemoved = await this.cleanLegacyResidue(name)
     }
 
@@ -748,6 +832,7 @@ export async function pruneSkillHistoryDir(
       if (!realItem.startsWith(realHistory + sep)) continue
       if (!opts?.dryRun) {
         await rm(realItem, { force: true })
+        await rm(join(realHistory, item.version + '.evals.json'), { force: true })
       }
       pruned += 1
       bytesFreed += st.size

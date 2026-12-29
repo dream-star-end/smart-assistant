@@ -9,8 +9,7 @@
  *      exact `pruneArchivalIds` selection; `dryRun` performs ZERO DB mutations)
  *   3. Rolling prune of `skills/<name>/history/` to <= 5 versions (honoring
  *      optional exact `pruneSkillHistoryNames` selection)
- *   4. Optional reversible archive of cold user skills (>60d unused, never
- *      platform or priority>=60)
+ *   4. Optional cold skill review (observations only, never automatic removal)
  *   5. Persist last 10 hygiene run receipts in `context-hygiene-history.json` (0600)
  */
 
@@ -23,10 +22,12 @@ import { atomicWriteJson } from '@openclaude/kernel'
 
 import {
   archiveMemoryFiles,
-  archiveUserSkill,
+  isSkillScopeVisibleToAgent,
+  resolveEffectiveSkillAgentScope,
   listArchivedMemories,
   listArchivedSkills,
 } from './contextArchive.js'
+import { skillRetirementDependencies } from './contextArchive/skillRetirement.js'
 import { isKernelFileLockBusyError } from './kernelFileLock.js'
 import {
   createMemoryDirForAgentDir,
@@ -93,6 +94,10 @@ export interface ContextHygieneRunRecord {
   finishedAt: string
   expiredMemoriesArchived: number
   coldSkillsArchived: number
+  /** Observed only. No batch, bytes saved or restore action implied. */
+  coldSkillsObserved?: number
+  coldSkillReviewNames?: string[]
+  duplicateSkillsSuggested?: number
   skillHistoriesPruned: number
   archivalDecayed: number
   archivalCleaned: number
@@ -164,9 +169,10 @@ export interface RunContextJanitorInput {
   dryRun?: boolean
   mode?: 'manual' | 'auto'
   archiveExpiredMemories?: boolean
+  /** Compatibility request for observation only. Use a named action to archive. */
   archiveColdSkills?: boolean
   coldSkillDays?: number
-  /** Cap cold skills archived in a single run (defaults to 10 in `auto` mode). */
+  /** Cap cold skills reviewed in a single run (defaults to 10 in `auto` mode). */
   maxColdSkillsPerRun?: number
   pruneSkillHistory?: boolean
   /** When provided, ONLY prune history for these exact skill names (empty array = prune none). */
@@ -197,7 +203,6 @@ const SKILLS_SOFT_BYTES = 512 * 1024
 const SKILLS_HARD_BYTES = 1024 * 1024
 const ARCHIVAL_SOFT_BYTES = 512 * 1024
 const ARCHIVAL_HARD_BYTES = 2 * 1024 * 1024
-const PINNED_PRIORITY_THRESHOLD = 60
 
 function slotStatus(bytes: number, soft: number, hard: number): 'healthy' | 'warning' | 'critical' {
   if (bytes >= hard) return 'critical'
@@ -249,7 +254,7 @@ interface ScannedSkillInfo {
   skillMdBytes: number
   mtimeMs: number
   priority?: number
-  description: string
+  meta: ReturnType<typeof parseFrontmatter>['meta']
   historyCount: number
   historyBytes: number
   excessHistoryCount: number
@@ -276,7 +281,8 @@ async function scanUserSkills(
     const skillMdPath = join(skillDir, 'SKILL.md')
     if (!existsSync(skillMdPath)) continue
     try {
-      const st = await stat(skillMdPath)
+      const st = await lstat(skillMdPath)
+      if (!st.isFile()) continue
       const raw = await readFile(skillMdPath, 'utf8')
       const { meta } = parseFrontmatter(raw)
       const historyDir = join(skillDir, 'history')
@@ -305,7 +311,7 @@ async function scanUserSkills(
         skillMdBytes: st.size,
         mtimeMs: st.mtimeMs,
         priority: normalizeSkillPriority(meta.priority),
-        description: meta.description || '',
+        meta,
         historyCount,
         historyBytes,
         excessHistoryCount: excess.pruned,
@@ -316,6 +322,30 @@ async function scanUserSkills(
     }
   }
   return out.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+// Inactivity, missing telemetry and a short hint replacing a full read are
+// indistinguishable here. Only a deliberate per-name action can archive.
+async function coldReview(
+  input: BuildContextHealthReportInput,
+  skills: ScannedSkillInfo[],
+  nowMs: number,
+) {
+  const blocked = skillRetirementDependencies(skills)
+  const usage = await readUsageMapReadonly(input.sessionsDb)
+  const days = Math.max(1, Math.floor(input.coldSkillDays ?? 60))
+  const ordered: ScannedSkillInfo[] = []
+  for (const skill of skills) {
+    const { name, priority, mtimeMs } = skill
+    if (blocked.has(name) || !input.skillsDir) continue
+    const tier = classifySkillTier(usage.get(name), { priority, nowMs, coldDays: days, mtimeMs })
+    if (tier !== 'cold') continue
+    const scope = await resolveEffectiveSkillAgentScope(join(input.skillsDir, name))
+    if (isSkillScopeVisibleToAgent(scope, input.agentId)) ordered.push(skill)
+  }
+  const lastUse = (s: ScannedSkillInfo) => usage.get(s.name)?.lastUsedAt ?? s.mtimeMs
+  ordered.sort((a, b) => lastUse(a) - lastUse(b) || a.name.localeCompare(b.name))
+  return { names: new Set(ordered.map(s => s.name)), usage, days }
 }
 
 function readArchivalSummaryFromDb(
@@ -612,7 +642,6 @@ export async function buildContextHealthReport(
 ): Promise<ContextHealthReport> {
   const nowMs = input.nowMs ?? Date.now()
   const today = input.today ?? memoryCalendarDate(new Date(nowMs))
-  const coldSkillDays = Math.max(1, Math.floor(input.coldSkillDays ?? 60))
 
   const soulBytes = await fileBytes(join(input.agentDir, 'SOUL.md'))
   const claudeFileBytes = await fileBytes(join(input.agentDir, 'CLAUDE.md'))
@@ -662,9 +691,8 @@ export async function buildContextHealthReport(
     }
   }
 
-  const usageMap = await readUsageMapReadonly(input.sessionsDb)
-
   const skills = await scanUserSkills(input.skillsDir, MAX_SKILL_HISTORY_VERSIONS)
+  const review = await coldReview(input, skills, nowMs)
   let activeSkillBytes = 0
   let coldSkillCount = 0
   let oversizedSkillCount = 0
@@ -675,14 +703,8 @@ export async function buildContextHealthReport(
     activeSkillBytes += skill.skillMdBytes
     skillHistoryCount += skill.historyCount
     skillHistoryBytes += skill.historyBytes
-    const usage = usageMap.get(skill.name)
-    const tier = classifySkillTier(usage, {
-      priority: skill.priority,
-      nowMs,
-      coldDays: coldSkillDays,
-      mtimeMs: skill.mtimeMs,
-    })
-    if (tier === 'cold' && (skill.priority ?? 0) < PINNED_PRIORITY_THRESHOLD) {
+    if (review.names.has(skill.name)) {
+      const usage = review.usage.get(skill.name)
       coldSkillCount += 1
       slimCandidates.push({
         id: `cold_skill:${skill.name}`,
@@ -690,14 +712,14 @@ export async function buildContextHealthReport(
         target: skill.name,
         label: skill.name,
         bytes: skill.skillMdBytes,
-        reason: `超过 ${coldSkillDays} 天未使用，可安全移入归档箱（随时可还原）`,
-        safeAutoArchive: true,
+        reason: `近 ${review.days} 天未见查读记录，不代表无用。归档前请确认无依赖且有可用替代。`,
+        safeAutoArchive: false,
         reversible: true,
         actionable: true,
         meta: {
           name: skill.name,
           lastUsedAt: usage?.lastUsedAt ?? null,
-          useCount: usage?.useCount ?? 0,
+          useCount: usage?.useCount ?? null,
         },
       })
     }
@@ -812,7 +834,7 @@ export async function buildContextHealthReport(
       status:
         skills.length >= 100 || activeSkillBytes >= SKILLS_HARD_BYTES
           ? 'critical'
-          : skills.length >= 60 || coldSkillCount > 0 || activeSkillBytes >= SKILLS_SOFT_BYTES
+          : skills.length >= 60 || activeSkillBytes >= SKILLS_SOFT_BYTES
             ? 'warning'
             : 'healthy',
       detail: `${skills.length} 个活跃 · ${coldSkillCount} 个冷门`,
@@ -835,7 +857,7 @@ export async function buildContextHealthReport(
     .reduce((sum, c) => sum + c.bytes, 0)
   const overallStatus: 'healthy' | 'warning' | 'critical' = slots.some((s) => s.status === 'critical')
     ? 'critical'
-    : slots.some((s) => s.status === 'warning') || slimCandidates.length > 0
+    : slots.some((s) => s.status === 'warning') || slimCandidates.some(item => item.kind !== 'cold_skill')
       ? 'warning'
       : 'healthy'
 
@@ -889,8 +911,6 @@ export async function runContextJanitor(
   const mode: 'manual' | 'auto' = input.mode ?? 'manual'
   const dryRun = input.dryRun === true
   const archiveExpired = input.archiveExpiredMemories !== false
-  const archiveCold = input.archiveColdSkills === true
-  const coldSkillDays = Math.max(1, Math.floor(input.coldSkillDays ?? 60))
   const hasExplicitSkillHistoryNames = input.pruneSkillHistoryNames !== undefined
   const selectedSkillHistoryNames = hasExplicitSkillHistoryNames
     ? new Set(input.pruneSkillHistoryNames!.map((n) => String(n ?? '').trim()).filter(Boolean))
@@ -915,7 +935,7 @@ export async function runContextJanitor(
 
   const execute = async (): Promise<ContextHygieneRunRecord> => {
     let expiredMemoriesArchived = 0
-    let coldSkillsArchived = 0
+    let coldReviewNames: string[] = []
     let skillHistoriesPruned = 0
     let archivalDecayed = 0
     let archivalCleaned = 0
@@ -924,7 +944,6 @@ export async function runContextJanitor(
     let memoryIndexBytesSaved = 0
     let memoryIndexBrokenLinksRemoved = 0
     const archivedMemoryFiles: string[] = []
-    const archivedSkillNames: string[] = []
     const errors: string[] = []
 
     // 1. Archive expired Core memories (expires < today)
@@ -1063,7 +1082,7 @@ export async function runContextJanitor(
       }
     }
 
-    // 3 & 4. Skill history pruning + optional cold skill archiving
+    // 3 & 4. Skill history pruning + optional cold skill observations
     if (input.skillsDir && existsSync(input.skillsDir)) {
       const skills = await scanUserSkills(input.skillsDir, maxSkillHistoryVersions)
 
@@ -1088,60 +1107,14 @@ export async function runContextJanitor(
         }
       }
 
-      if (archiveCold) {
-        const usageMap = await readUsageMapReadonly(input.sessionsDb)
-        const coldCap =
-          input.maxColdSkillsPerRun !== undefined
-            ? Math.max(0, Math.floor(input.maxColdSkillsPerRun))
-            : mode === 'auto'
-              ? 10
-              : Number.POSITIVE_INFINITY
-        const coldCandidates = skills
-          .filter((skill) => {
-            if ((skill.priority ?? 0) >= PINNED_PRIORITY_THRESHOLD) return false
-            const usage = usageMap.get(skill.name)
-            return (
-              classifySkillTier(usage, {
-                priority: skill.priority,
-                nowMs,
-                coldDays: coldSkillDays,
-                mtimeMs: skill.mtimeMs,
-              }) === 'cold'
-            )
-          })
-          .sort((a, b) => {
-            const aLast = usageMap.get(a.name)?.lastUsedAt ?? a.mtimeMs
-            const bLast = usageMap.get(b.name)?.lastUsedAt ?? b.mtimeMs
-            return aLast - bLast || a.name.localeCompare(b.name)
-          })
-          .slice(0, coldCap)
-
-        for (const skill of coldCandidates) {
-          try {
-            if (dryRun) {
-              coldSkillsArchived += 1
-              bytesFreed += skill.skillMdBytes
-              archivedSkillNames.push(skill.name)
-            } else {
-              const res = await archiveUserSkill(input.skillsDir, skill.name, {
-                reason: `cold_skill_inactive_${coldSkillDays}d`,
-                actor: `context-janitor:${mode}`,
-                batchId,
-              })
-              if (res.entry) {
-                coldSkillsArchived += 1
-                bytesFreed += res.entry.bytes
-                archivedSkillNames.push(res.entry.name)
-              }
-            }
-          } catch (err) {
-            errors.push(`cold_skill(${skill.name}): ${(err as Error)?.message ?? String(err)}`)
-          }
-        }
+      if (input.archiveColdSkills && (mode === 'manual' || input.agentId === 'main')) {
+        const review = await coldReview(input, skills, nowMs)
+        const cap = input.maxColdSkillsPerRun ?? (mode === 'auto' ? 10 : review.names.size)
+        coldReviewNames = [...review.names].slice(0, Math.max(0, Math.floor(cap)))
       }
     }
 
-    const didArchive = expiredMemoriesArchived > 0 || coldSkillsArchived > 0
+    const didArchive = expiredMemoriesArchived > 0
     const record: ContextHygieneRunRecord = {
       runId,
       batchId: didArchive ? batchId : null,
@@ -1151,13 +1124,15 @@ export async function runContextJanitor(
       startedAt,
       finishedAt: new Date(dryRun ? nowMs : Date.now()).toISOString(),
       expiredMemoriesArchived,
-      coldSkillsArchived,
+      coldSkillsArchived: 0,
+      coldSkillsObserved: coldReviewNames.length,
+      ...(dryRun ? { coldSkillReviewNames: coldReviewNames } : {}),
       skillHistoriesPruned,
       archivalDecayed,
       archivalCleaned,
       bytesFreed,
       archivedMemoryFiles,
-      archivedSkillNames,
+      archivedSkillNames: [],
       errors,
       memoryIndexCompacted,
       memoryIndexBytesSaved,

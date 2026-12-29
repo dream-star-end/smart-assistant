@@ -1,5 +1,6 @@
 import {
   Archive,
+  BookOpen,
   ChevronDown,
   FilePlus2,
   Play,
@@ -7,6 +8,7 @@ import {
   Rocket,
   Sparkles,
 } from "lucide-react";
+import { useState, useSyncExternalStore } from "react";
 import type { ModelRates } from "../../lib/skillRunCost";
 import type {
   AuthSession,
@@ -45,6 +47,7 @@ import type { SkillReadyGuidance } from "./useSkillsWorkspaceData";
 const ContextArchiveDrawer = createRetryableLazy(() =>
   import("./ContextArchiveDrawer").then((m) => ({ default: m.ContextArchiveDrawer })),
 );
+const SkillLearningDialog = createRetryableLazy(() => import("./SkillLearningDialog"));
 
 export interface SkillEditorTarget {
   skillName: string;
@@ -125,6 +128,27 @@ export interface SkillsManageMenuProps {
   onOpenPublishNew: () => void;
   onOpenCreate: () => void;
   onOpenArchive: () => void;
+  onOpenLearning?: () => void;
+}
+
+/** Keep local observation settings off the store, and outside the dropdown's lifetime. */
+export function MySkillsManageMenu({
+  auth,
+  ...props
+}: Omit<SkillsManageMenuProps, "trigger" | "onOpenLearning"> & { auth: AuthSession }) {
+  const readEpoch = () => auth.snapshot().epoch;
+  const epoch = useSyncExternalStore(auth.subscribeAccessGeneration, readEpoch, readEpoch);
+  const [owner, setOwner] = useState<{ auth: AuthSession; epoch: number } | null>(null);
+  return (
+    <>
+      <SkillsManageMenu {...props} trigger="mine" onOpenLearning={() => setOwner({ auth, epoch })} />
+      {owner?.auth === auth && owner.epoch === epoch && (
+        <LazyBoundary fallback={null}>
+          <SkillLearningDialog auth={auth} epoch={epoch} onClose={() => setOwner(null)} />
+        </LazyBoundary>
+      )}
+    </>
+  );
 }
 
 export function SkillsManageMenu({
@@ -134,6 +158,7 @@ export function SkillsManageMenu({
   onOpenPublishNew,
   onOpenCreate,
   onOpenArchive,
+  onOpenLearning,
 }: SkillsManageMenuProps) {
   return (
     <DropdownMenu modal={false}>
@@ -205,6 +230,15 @@ export function SkillsManageMenu({
           description="查看并随时恢复已收纳的技能"
           onSelect={onOpenArchive}
         />
+        {onOpenLearning && (
+          <WorkspaceActionMenuItem
+            testId="skills-menu-learning"
+            icon={BookOpen}
+            title="技能学习"
+            description="设置本地学习，查看或撤销改进"
+            onSelect={onOpenLearning}
+          />
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

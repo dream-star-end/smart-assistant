@@ -293,7 +293,7 @@ describe('ProjectMemoryLedger.restoreDeprecated — 废弃项目记忆恢复', (
 })
 
 describe('contextJanitor — 体检报告、L1 确定性清理与整批回滚', () => {
-  it('dryRun 不落盘，live 归档过期记忆/冷技能、裁剪历史、衰减 archival，并支持整批回滚', async () => {
+  it('dryRun 不落盘，live 归档过期记忆、仅观察冷技能、裁剪历史并支持显式归档与整批回滚', async () => {
     const root = await mkdtemp(join(testHome, 'janitor-'))
     const agentDir = join(root, 'agents', 'main')
     const skillsDir = join(root, 'skills')
@@ -388,7 +388,10 @@ describe('contextJanitor — 体检报告、L1 确定性清理与整批回滚', 
     assert.equal(report.summary.staleArchivalCount, 1)
     assert.ok(report.slimCandidates.some((c) => c.kind === 'expired_memory' && c.target === 'expired-note.md'))
     assert.ok(report.slimCandidates.some((c) => c.kind === 'oversized_memory' && c.target === 'huge-note.md'))
-    assert.ok(report.slimCandidates.some((c) => c.kind === 'cold_skill' && c.target === 'cold-old'))
+    const observed = report.slimCandidates.find(c => c.kind === 'cold_skill' && c.target === 'cold-old')
+    assert.equal(observed?.safeAutoArchive, false)
+    assert.equal(observed?.actionable, true, 'retain deliberate manual selection')
+    assert.match(observed!.reason, /不代表无用/)
     assert.ok(report.slimCandidates.some((c) => c.kind === 'skill_history' && c.target === 'excess-hist'))
     assert.ok(report.slimCandidates.some((c) => c.kind === 'stale_archival'))
 
@@ -409,7 +412,10 @@ describe('contextJanitor — 体检报告、L1 确定性清理与整批回滚', 
     })
     assert.equal(dry.dryRun, true)
     assert.equal(dry.expiredMemoriesArchived, 1)
-    assert.equal(dry.coldSkillsArchived, 1)
+    assert.equal(dry.coldSkillsArchived, 0)
+    assert.equal(dry.coldSkillsObserved, 1)
+    assert.deepEqual(dry.coldSkillReviewNames, ['cold-old'])
+    assert.deepEqual(dry.archivedSkillNames, [])
     assert.equal(dry.skillHistoriesPruned, 2)
     assert.equal(dry.archivalDecayed, 1)
     assert.equal(dry.archivalCleaned, 1)
@@ -434,18 +440,20 @@ describe('contextJanitor — 体检报告、L1 确定性清理与整批回滚', 
     })
     assert.equal(live.expiredMemoriesArchived, 1)
     assert.deepEqual(live.archivedMemoryFiles, ['expired-note.md'])
-    assert.equal(live.coldSkillsArchived, 1)
-    assert.deepEqual(live.archivedSkillNames, ['cold-old'])
+    assert.equal(live.coldSkillsArchived, 0)
+    assert.equal(live.coldSkillsObserved, 1)
+    assert.deepEqual(live.archivedSkillNames, [])
+    assert.equal((await listArchivedSkills(skillsDir)).length, 0)
     assert.equal(live.skillHistoriesPruned, 2)
     assert.equal(live.archivalDecayed, 1)
     assert.equal(live.archivalCleaned, 1)
     assert.ok(live.batchId)
     assert.equal(live.errors.length, 0)
 
-    // Pinned & hot skills untouched; cold-old archived; excess-hist trimmed to 5
+    // Pinned, cold and hot skills stay readable; excess-hist trimmed to 5
     assert.equal(existsSync(join(agentDir, 'memory', 'expired-note.md')), false)
     assert.equal(existsSync(join(agentDir, 'memory', 'fresh-note.md')), true)
-    assert.equal(existsSync(join(skillsDir, 'cold-old')), false)
+    assert.equal(existsSync(join(skillsDir, 'cold-old', 'SKILL.md')), true)
     assert.equal(existsSync(join(skillsDir, 'pinned-old', 'SKILL.md')), true)
     assert.equal(existsSync(join(skillsDir, 'hot-used', 'SKILL.md')), true)
     assert.equal((await readdir(histDir)).length, 5)
@@ -463,7 +471,13 @@ describe('contextJanitor — 体检报告、L1 确定性清理与整批回滚', 
     const histStat = await stat(join(agentDir, 'context-hygiene-history.json'))
     assert.equal(histStat.mode & 0o777, 0o600)
 
-    // 4. Whole-batch rollback restores BOTH expired memory and cold skill
+    // Explicitly select this skill before testing cross-asset batch restore.
+    const manual = await archiveUserSkill(skillsDir, 'cold-old', {
+      actor: 'user', reason: 'manual_archive', batchId: live.batchId!,
+    })
+    assert.equal(manual.entry?.name, 'cold-old')
+    assert.equal(existsSync(join(skillsDir, 'cold-old')), false)
+    // 4. Whole-batch rollback restores BOTH expired memory and manually archived skill
     const memRollback = await restoreArchivedMemories(agentDir, { batchId: live.batchId! })
     const skillRollback = await restoreArchivedSkills(skillsDir, { batchId: live.batchId! })
     assert.equal(memRollback.restored.length, 1)
@@ -1032,7 +1046,42 @@ describe('Wave 2 (OCV5-841) — 语义级可逆合并、归档兜底召回与冷
     assert.equal(skillHits[0]!.kind, 'skill')
   })
 
-  it('runContextJanitor 遵守 maxColdSkillsPerRun 限流，且 appendContextHygieneRun 持久化语义摘要', async () => {
+  it('cold observations exclude dependencies, scoped-out names, aliases and protected workflows', async () => {
+    const root = await mkdtemp(join(testHome, 'retirement-'))
+    const skillsDir = join(root, 'skills')
+    const agentDir = join(root, 'agents', 'main')
+    await mkdir(agentDir, { recursive: true })
+    const nowMs = Date.now()
+    const old = new Date(nowMs - 200 * 86_400_000)
+    const rows = new Map([
+      ['root', ''], ['retired-name', ''], ['alias-owner', 'tags: [alias:retired-name]'],
+      ['chapter', 'tags: [reference-for:root]'], ['caller', 'related_skills: [helper]'], ['helper', ''],
+      ['pinned', 'priority: 85'], ['guarded', 'tags: [disaster-recovery]'], ['external', 'layer: platform'],
+      ['private', ''], ['idle', ''],
+    ])
+    for (const [name, rule] of rows) {
+      const dir = join(skillsDir, name)
+      await mkdir(dir, { recursive: true })
+      const file = join(dir, 'SKILL.md')
+      await writeFile(file, `---\nname: ${name}\ndescription: work\n${rule}\n---\nnotes`)
+      if (name === 'private') await writeFile(join(dir, SKILL_AGENT_SCOPE_FILE), '{"agentIds":["other"]}')
+      await utimes(file, old, old)
+    }
+    const request = { agentId: 'main', agentDir, skillsDir, nowMs }
+    const report = await buildContextHealthReport(request)
+    const subjects = report.slimCandidates.filter(x => x.kind === 'cold_skill')
+    assert.deepEqual(subjects.map(x => x.target), ['idle'])
+    assert.equal(subjects[0]?.safeAutoArchive, false)
+    assert.equal(report.reclaimableBytes, 0)
+    assert.equal(report.slots.find(x => x.id === 'skills')?.status, 'healthy')
+    const run = await runContextJanitor({ ...request, mode: 'auto', archiveColdSkills: true,
+      archiveExpiredMemories: false, pruneSkillHistory: false, decayArchival: false })
+    assert.equal(run.coldSkillsObserved, 1)
+    assert.equal(run.coldSkillsArchived, 0)
+    assert.deepEqual((await readdir(skillsDir)).sort(), Array.from(rows.keys()).sort())
+  })
+
+  it('runContextJanitor 只给出有界的低频观察，且 appendContextHygieneRun 持久化语义摘要', async () => {
     const root = await mkdtemp(join(testHome, 'w2-cold-cap-'))
     const agentDir = join(root, 'agents', 'main')
     const skillsDir = join(root, 'skills')
@@ -1049,24 +1098,28 @@ describe('Wave 2 (OCV5-841) — 语义级可逆合并、归档兜底召回与冷
       await utimes(join(skillsDir, name, 'SKILL.md'), oldTime, oldTime)
     }
 
-    const run = await runContextJanitor({
-      agentId: 'main',
-      agentDir,
-      skillsDir,
-      mode: 'auto',
-      archiveExpiredMemories: false,
-      archiveColdSkills: true,
-      coldSkillDays: 60,
-      maxColdSkillsPerRun: 2,
-      pruneSkillHistory: false,
-      decayArchival: false,
-      today: '2026-11-22',
-      nowMs,
-    })
-    assert.equal(run.coldSkillsArchived, 2)
-    // Oldest two (cold-skill-5 at 95d, cold-skill-4 at 90d) archived first; 3 remain live
-    assert.deepEqual(run.archivedSkillNames, ['cold-skill-5', 'cold-skill-4'])
-    assert.equal((await readdir(skillsDir)).length, 3)
+    const request = {
+      agentId: 'main', agentDir, skillsDir, archiveExpiredMemories: false,
+      archiveColdSkills: true, coldSkillDays: 60, maxColdSkillsPerRun: 2,
+      pruneSkillHistory: false, decayArchival: false, today: '2026-11-22', nowMs,
+    }
+    const preview = await runContextJanitor({ ...request, mode: 'auto', dryRun: true })
+    // Oldest two are reviewed first. Neither dry run nor a generic bulk
+    // checkbox is evidence of approval to remove a particular workflow.
+    assert.deepEqual(preview.coldSkillReviewNames, ['cold-skill-5', 'cold-skill-4'])
+    assert.equal(preview.bytesFreed, 0)
+    assert.equal(preview.batchId, null)
+    const run = await runContextJanitor({ ...request, mode: 'auto' })
+    assert.equal(run.coldSkillsObserved, 2)
+    assert.equal(run.coldSkillsArchived, 0)
+    assert.deepEqual(run.archivedSkillNames, [])
+    assert.equal(run.coldSkillReviewNames, undefined, 'do not persist observed names')
+    assert.equal(run.batchId, null)
+    assert.equal(run.bytesFreed, 0)
+    const manual = await runContextJanitor({ ...request, mode: 'manual' })
+    assert.equal(manual.coldSkillsArchived, 0)
+    assert.equal((await readdir(skillsDir)).length, 5)
+    assert.equal(existsSync(join(root, 'skills-archive')), false)
 
     // appendContextHygieneRun records L2 semantic fields cleanly
     await appendContextHygieneRun(agentDir, {

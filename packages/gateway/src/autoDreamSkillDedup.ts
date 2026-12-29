@@ -1,122 +1,100 @@
-import { lstat, readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  archiveUserSkill, isSkillScopeSuperset, normalizeSkillPriority,
-  parseFrontmatter, resolveEffectiveSkillAgentScope, scanMemoryContent,
+  isSkillScopeVisibleToAgent, normalizeSkillPriority, parseFrontmatter,
+  resolveEffectiveSkillAgentScope, scanMemoryContent, skillRetirementDependencies,
+  validateSkillName,
 } from '@openclaude/storage'
 
 // L2 Phase B only. The caller retains the original cadence, call budget,
 // metadata-only prompt, schema checks and shared-skill authorization gate.
-export async function readFreshSkillDiskState(
-  skillsDir: string,
-  name: string,
-): Promise<{
-  exists: boolean
-  isUserLayer: boolean
-  priority: number
-  scope: string[]
-  safe: boolean
-  bytes: number
+export interface EligibleUserSkillMeta {
+  name: string
   description: string
   tags: string[]
-} | null> {
+  bytes: number
+  priority: number
+  layer: 'user'
+  agentsScope: readonly string[]
+  revision: string
+}
+
+export interface SkillReviewPair {
+  candidate: string
+  alternative: string
+}
+
+async function readFreshSkillDiskState(skillsDir: string, name: string) {
+  if (!validateSkillName(name).ok) return null
   const skillDir = join(skillsDir, name)
   const skillMd = join(skillDir, 'SKILL.md')
   try {
-    const dirStat = await lstat(skillDir)
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null
-    const mdStat = await lstat(skillMd)
-    if (mdStat.isSymbolicLink() || !mdStat.isFile()) return null
+    if (!(await lstat(skillDir)).isDirectory() || !(await lstat(skillMd)).isFile()) return null
     const content = await readFile(skillMd, 'utf8')
-    // B10: Full-content safety scan before reading metadata or sending to LLM!
-    if (!scanMemoryContent(content).ok) {
-      return { exists: true, isUserLayer: false, priority: 100, scope: [], safe: false, bytes: mdStat.size, description: '', tags: [] }
-    }
+    if (!scanMemoryContent(content).ok) return null
     const { meta } = parseFrontmatter(content)
-    const metaRec = meta as Record<string, unknown>
-    const rawLayer = typeof metaRec.layer === 'string' ? metaRec.layer.trim().toLowerCase() : 'user'
-    const isUserLayer = rawLayer !== 'platform' && rawLayer !== 'baseline' && rawLayer !== 'system'
-    const priority = normalizeSkillPriority(metaRec.priority) ?? 50
-    // B2: Reuse single-authority sidecar scope resolution aligned 1:1 with active SkillStore!
-    const scope = await resolveEffectiveSkillAgentScope(skillDir)
-    const description = (typeof metaRec.description === 'string' ? metaRec.description : '').slice(0, 240)
-    const tags = Array.isArray(metaRec.tags)
-      ? metaRec.tags.filter((t): t is string => typeof t === 'string').slice(0, 8)
-      : []
-    const metaSafe =
-      scanMemoryContent(name).ok &&
-      (!description || scanMemoryContent(description).ok) &&
-      tags.every((t) => scanMemoryContent(t).ok)
-    return {
-      exists: true,
-      isUserLayer,
-      priority,
-      scope,
-      safe: metaSafe,
-      bytes: mdStat.size,
-      description,
-      tags,
+    const description = typeof meta.description === 'string' ? meta.description.slice(0, 240) : ''
+    const tags = Array.isArray(meta.tags) ? meta.tags.slice(0, 8) : []
+    if (!scanMemoryContent(name).ok || !description || !scanMemoryContent(description).ok ||
+      !tags.every(tag => scanMemoryContent(tag).ok)) return null
+    const row: EligibleUserSkillMeta = {
+      name, description, tags, layer: 'user', bytes: Buffer.byteLength(content),
+      agentsScope: (await resolveEffectiveSkillAgentScope(skillDir)).sort(),
+      priority: normalizeSkillPriority(meta.priority) ?? 50,
+      revision: createHash('sha256').update(content).digest('hex'),
     }
+    return { name, meta, row }
   } catch {
     return null
   }
 }
 
-function planSkillArchives(eligibleSkills: readonly { name: string }[], duplicates: unknown[]) {
-  const eligibleNames = new Set(eligibleSkills.map((s) => s.name))
-  const plannedArchive = new Set<string>()
-  const keptNames = new Set<string>()
-  const candidates: Array<{ archiveName: string; keptName: string; reason: string }> = []
-  for (const item of duplicates) {
-    if (!item || typeof item !== 'object') continue
-    const d = item as Record<string, unknown>
-    const archiveName = typeof d.archiveName === 'string' ? d.archiveName.trim() : ''
-    const keptName = typeof d.keptName === 'string' ? d.keptName.trim() : ''
-    const reason =
-      typeof d.reason === 'string' && d.reason.trim()
-        ? d.reason.trim().slice(0, 200)
-        : 'semantic_duplicate_skill'
-    if (!archiveName || !keptName || archiveName === keptName) continue
-    if (!eligibleNames.has(archiveName) || !eligibleNames.has(keptName)) continue
-    if (plannedArchive.has(archiveName) || keptNames.has(archiveName) || plannedArchive.has(keptName)) {
-      continue
-    }
-    plannedArchive.add(archiveName)
-    keptNames.add(keptName)
-    candidates.push({ archiveName, keptName, reason })
+// Neither age nor aggregate view counts (formerly mislabeled "30 days") tell
+// us whether one guide can replace another. No access to user usage DB here.
+export async function reviewableSkills(skillsDir: string, agentId: string) {
+  const entries = await readdir(skillsDir).catch(() => [] as string[])
+  const rows = []
+  for (const name of entries.sort()) {
+    const item = await readFreshSkillDiskState(skillsDir, name)
+    if (item) rows.push(item)
   }
-  return candidates
+  // Include full tags on pinned and scoped-out rows to protect referenced
+  // roots, but do not expose these rows, extra tags or revisions to the model.
+  const blocked = skillRetirementDependencies(rows)
+  return rows.filter(({ name, row }) =>
+    !blocked.has(name) && isSkillScopeVisibleToAgent(row.agentsScope, agentId),
+  ).map(({ row }) => row)
 }
 
-export async function applySkillDedup(
-  skillsDir: string, batchId: string,
-  eligibleSkills: readonly { name: string }[], duplicates: unknown[],
-  checkAuthorized: () => Promise<boolean>, archivedSkillNames: string[],
-) {
-  const candidates = planSkillArchives(eligibleSkills, duplicates)
-  for (const cand of candidates) {
-    // B8 + B2: Re-read BOTH kept and candidate skills fresh from disk immediately before archiving!
-    const [freshKept, freshCand] = await Promise.all([
-      readFreshSkillDiskState(skillsDir, cand.keptName),
-      readFreshSkillDiskState(skillsDir, cand.archiveName),
-    ])
-    if (!freshKept?.exists || !freshCand?.exists) continue
-    if (!freshCand.isUserLayer || freshCand.priority >= 60) continue
-    // B2: Kept skill MUST be visible to every agent that could see the candidate skill!
-    if (!isSkillScopeSuperset(freshKept.scope, freshCand.scope)) continue
-
-    // B8: Bind priority, kept existence, and effective scope superset check INSIDE the archive lock!
-    if (!(await checkAuthorized())) break
-    const archived = await archiveUserSkill(skillsDir, cand.archiveName, {
-      reason: `semantic_duplicate_skill:${cand.reason}`,
-      batchId,
-      actor: 'auto-dream-semantic',
-      guard: {
-        maxPriorityExclusive: 60,
-        requireKeptSkillName: cand.keptName,
-        checkScopeSuperset: true,
-      },
-    })
-    if (archived.entry) archivedSkillNames.push(cand.archiveName)
+// A suggestion is never an archive ticket. Neither a model response nor a
+// matching body proves old-name compatibility, manual ownership, or absence
+// of scheduled callers. Re-check eligibility, scopes and revisions even here.
+export async function reviewSkillDuplicates(
+  skillsDir: string, agentId: string, submitted: readonly EligibleUserSkillMeta[],
+  duplicates: unknown[], checkAuthorized: () => Promise<boolean>,
+): Promise<SkillReviewPair[]> {
+  if (!duplicates.length || !(await checkAuthorized())) return []
+  const before = new Map(submitted.map(row => [row.name, row]))
+  const fresh = await reviewableSkills(skillsDir, agentId)
+  const stable = new Map<string, string>()
+  for (const row of fresh) {
+    const old = before.get(row.name)
+    const scope = JSON.stringify(row.agentsScope)
+    if (old?.revision === row.revision && JSON.stringify(old.agentsScope) === scope)
+      stable.set(row.name, scope)
   }
+  const pairs: SkillReviewPair[] = []
+  const seen = new Set<string>()
+  for (const entry of duplicates) {
+    if (!entry || typeof entry !== 'object') continue
+    const { archiveName: candidate, keptName: alternative } = entry as Record<string, unknown>
+    if (typeof candidate !== 'string' || typeof alternative !== 'string' || candidate === alternative) continue
+    if (!stable.has(candidate) || stable.get(candidate) !== stable.get(alternative)) continue
+    if (seen.has(candidate) || seen.has(alternative)) continue
+    seen.add(candidate)
+    seen.add(alternative)
+    pairs.push({ candidate, alternative })
+  }
+  return pairs
 }

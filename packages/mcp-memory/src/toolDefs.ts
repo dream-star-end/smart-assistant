@@ -46,8 +46,8 @@ export const TOOLS = [
   {
     name: 'skill_save',
     description: [
-      'Save/update a reusable skill after a complex task. `name`: lowercase `a-z 0-9 -` (≤64); `description`: when-to-use (≤1024); `body`: markdown instructions; `version`: optional semver (default 1.0.0 / auto patch-bump).',
-      'Updates preserve sibling files (`scripts/`, `references/`). Near-duplicates are declined unless `force:true` — prefer updating the existing skill.',
+      '本人在网页对话单独发送「把这套流程保存为个人技能」（代拟新名称）或「保存个人技能 <name>」新建，「更新个人技能 <name>」更新。自动建议不写正式库，不要自动重试。name: a-z 0-9 - (≤64); description: when-to-use (≤1024); body: markdown; version: optional semver (default 1.0.0 / auto patch-bump).',
+      'Updates preserve sibling files. force:true skips only semantic deduplication, never authorization.',
     ].join('\n'),
     inputSchema: {
       type: 'object',
@@ -65,7 +65,7 @@ export const TOOLS = [
   },
   {
     name: 'skill_delete',
-    description: 'Delete a wrong or obsolete skill by name.',
+    description: '仅本人在网页对话单独发送「删除个人技能 <name>」时删除对应技能。低频、过时或自动建议不是授权。',
     inputSchema: {
       type: 'object',
       properties: { name: { type: 'string' } },

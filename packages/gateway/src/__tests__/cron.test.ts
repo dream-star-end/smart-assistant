@@ -76,6 +76,9 @@ describe('ensureCronFile — OC_SEED_DEFAULT_CRON gate', () => {
     assert.equal(file.jobs.length, 4, 'expected 4 default jobs (personal version)')
     const ids = file.jobs.map((j) => j.id).sort()
     assert.deepEqual(ids, ['daily-reflection', 'heartbeat', 'skill-check', 'weekly-curation'])
+    for (const job of file.jobs) {
+      assert.doesNotMatch(job.prompt ?? '', /skill_save|skill_delete/)
+    }
     // Verify on-disk too — the gate path actually writes.
     const onDisk = parseYaml(readFileSync(paths.cronYaml, 'utf-8')) as { jobs: unknown[] }
     assert.equal(onDisk.jobs.length, 4)

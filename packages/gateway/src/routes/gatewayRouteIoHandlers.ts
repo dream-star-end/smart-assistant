@@ -40,6 +40,7 @@ export function buildPreAuthRoutesIo(
   return {
     ...localHandlers,
     get verifiedSessionRoutes() { return gw.verifiedSessionRoutes },
+    skillSession: (key) => gw.sessions.getByKey(key),
     ultraSession(key, sid) {
       const doc = gw.advisorConfigStore().read()
       return { session: gw.sessions.getByKey(key), mode: doc.sessions[sid]?.mode ?? doc.defaultMode, rev: doc.rev }

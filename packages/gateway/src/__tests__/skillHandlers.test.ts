@@ -306,3 +306,43 @@ describe('auto-regression notice path wording (P1-8)', () => {
     assert.doesNotMatch(notices[0].text, /管理中心/)
   })
 })
+
+
+describe('reviewed training uses the pinned base', () => {
+  it('retains a stale draft for review; only a matching proposal consumes its draft and closes the run', async () => {
+    const { buildUserSkillStore, SkillDraftStore } = await import('@openclaude/storage')
+    const store = buildUserSkillStore()
+    const drafts = new SkillDraftStore()
+    const name = 'review-gateway'
+    const meta = { name, description: 'orders' }
+    assert.ok((await store.save(meta, 'stable')).ok)
+    const statuses: string[] = []
+    const run = async (runId: string, change: boolean) => {
+      const baseSkill = await store.view(name)
+      assert.ok(baseSkill && typeof baseSkill !== 'string')
+      assert.ok((await drafts.writeDraft({ runId, baseSkill, meta, body: 'updated' })).ok)
+      if (change) await store.save(meta, 'manual')
+      const h = mockHost({ name })
+      Object.assign(h.host, {
+        _ownedTrainRun: () => ({ runId, userId: 'u1', status: 'diff_ready' }),
+        skillDrafts: drafts,
+        skillTrainJobs: {
+          setStatus: async (id: string, status: string) => { statuses.push(id + ':' + status) },
+          forget: () => {},
+        },
+      })
+      await _handleSkillTrainMerge.call(h.host as never, { method: 'POST' } as IncomingMessage, {} as ServerResponse, runId)
+      assert.equal(h.result().status, 200)
+      const result = h.result().body as { ok: boolean; results: Array<{ ok: boolean }> }
+      assert.equal(result.ok, !change)
+      assert.equal(result.results[0]?.ok, !change)
+      const current = await store.view(name)
+      assert.ok(current && typeof current !== 'string')
+      assert.equal(current.body.trim(), change ? 'manual' : 'updated')
+      assert.equal(Boolean(await drafts.readDraft(runId, name)), change)
+    }
+    await run('stale', true)
+    await run('accepted', false)
+    assert.deepEqual(statuses, ['accepted:merged'])
+  })
+})

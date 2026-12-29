@@ -7,6 +7,7 @@
  */
 
 import { getSessionsDb } from './sessions/sqliteHandle.js'
+import type { SkillLayer } from './skillStore/types.js'
 
 export interface LocalSkillUsageRecord {
   slug: string
@@ -49,11 +50,64 @@ CREATE TABLE IF NOT EXISTS skill_usage_local (
 `
 
 const DAY_MS = 86_400_000
+const HOUR_MS = DAY_MS / 24
 const DEFAULT_COLD_DAYS = 60
 const DEFAULT_HOT_DAYS = 30
 const PINNED_PRIORITY_THRESHOLD = 60
 
 const ensuredDbs = new WeakSet<object>()
+const hourlyDbs = new WeakSet<object>()
+
+// Keep the legacy counters for ranking. The management window needs the
+// resolved layer: a shared skill and an installed one can have the same name.
+// No transcript, identity, project, path, or per-call record is stored.
+function ensureViewHours(db: SkillUsageDbLike): void {
+  if (hourlyDbs.has(db as object)) return
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS skill_view_hours (
+      hour INTEGER NOT NULL,
+      layer TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      views INTEGER NOT NULL,
+      first_ms INTEGER NOT NULL,
+      last_ms INTEGER NOT NULL,
+      PRIMARY KEY (hour, layer, slug)
+    ) WITHOUT ROWID;
+  `)
+  hourlyDbs.add(db as object)
+}
+
+const hourOf = (ms: number) => Math.floor(ms / HOUR_MS)
+const windowStart = (ms: number) => ms - DEFAULT_HOT_DAYS * DAY_MS
+
+/**
+ * Measured reads in the trailing 30 days, keyed by `layer:slug`. Absent means
+ * unknown: historical lifetime totals are never backfilled. A boundary hour
+ * with multiple possible splits cannot be prorated or counted in full.
+ */
+export async function getLocalSkillViewCounts30d(
+  opts?: { db?: SkillUsageDbLike; nowMs?: number },
+): Promise<Map<string, number>> {
+  const db: SkillUsageDbLike = opts?.db ?? (await getSessionsDb())
+  const counts = new Map<string, number>()
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_view_hours'").get()) return counts
+  const now = opts?.nowMs ?? Date.now()
+  const start = windowStart(now)
+  const rows = db.prepare(`
+    WITH measured AS (
+      SELECT layer, slug, CASE
+        WHEN first_ms >= ? AND last_ms <= ? THEN views
+        WHEN views = 2 THEN 1
+      END AS included
+      FROM skill_view_hours
+      WHERE hour BETWEEN ? AND ? AND last_ms >= ? AND first_ms <= ?
+    )
+    SELECT layer, slug, SUM(included) AS total FROM measured
+    GROUP BY layer, slug HAVING COUNT(included) = COUNT(*)
+  `).all(start, now, hourOf(start), hourOf(now), start, now) as Array<{ layer: string; slug: string; total: number }>
+  for (const row of rows) counts.set(`${row.layer}:${row.slug}`, row.total)
+  return counts
+}
 
 export function ensureSkillUsageLocalTable(db: SkillUsageDbLike): void {
   if (ensuredDbs.has(db as object)) return
@@ -82,14 +136,14 @@ function normalizeLayer(layer?: string): string {
 export async function recordLocalSkillView(
   slug: string,
   layer = 'user',
-  opts?: { db?: SkillUsageDbLike; nowMs?: number },
+  opts?: { db?: SkillUsageDbLike; nowMs?: number; viewLayer?: SkillLayer },
 ): Promise<void> {
   const cleanSlug = normalizeSlug(slug)
   if (!cleanSlug) return
   const db = await resolveDb(opts?.db)
   const now = opts?.nowMs ?? Date.now()
   const cleanLayer = normalizeLayer(layer)
-  db.prepare(`
+  const lifetime = db.prepare(`
     INSERT INTO skill_usage_local (slug, layer, use_count, search_hit_count, last_used_at, last_search_hit_at)
     VALUES (?, ?, 1, 0, ?, NULL)
     ON CONFLICT(slug, layer) DO UPDATE SET
@@ -99,7 +153,26 @@ export async function recordLocalSkillView(
         THEN excluded.last_used_at
         ELSE skill_usage_local.last_used_at
       END
-  `).run(cleanSlug, cleanLayer, now)
+  `)
+  const viewLayer = opts?.viewLayer
+  // Project and per-agent namespaces require a finer identity than layer:slug.
+  if (viewLayer !== 'shared' && viewLayer !== 'hub' && viewLayer !== 'platform') {
+    lifetime.run(cleanSlug, cleanLayer, now)
+    return
+  }
+  ensureViewHours(db)
+  db.transaction(() => {
+    lifetime.run(cleanSlug, cleanLayer, now)
+    db.prepare('DELETE FROM skill_view_hours WHERE hour < ?').run(hourOf(windowStart(now)))
+    db.prepare(`
+      INSERT INTO skill_view_hours (hour, layer, slug, views, first_ms, last_ms)
+      VALUES (?, ?, ?, 1, ?, ?)
+      ON CONFLICT(hour, layer, slug) DO UPDATE SET
+        views = views + 1,
+        first_ms = MIN(first_ms, excluded.first_ms),
+        last_ms = MAX(last_ms, excluded.last_ms)
+    `).run(hourOf(now), viewLayer, cleanSlug, now, now)
+  })()
 }
 
 /**

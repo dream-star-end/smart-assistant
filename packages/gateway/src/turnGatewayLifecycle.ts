@@ -5,6 +5,7 @@ import { installMemoryControlsPort, startMemoryTurnObserver } from './memoryTurn
 import { startMemoryUsageReporter } from './memoryUsageReporter.js'
 import { startToolFailureReporter } from './v3ToolFailureReporter.js'
 import { startSkillUsageReporter } from './skillUsageReporter.js'
+import { startSkillLearningObserver } from './skillLearningObserver.js'
 import { startSkillShadowReporter } from './skillShadowReporter.js'
 import {
   buildSyntheticCrashedTapePayload,
@@ -209,6 +210,7 @@ export function startTurnObservers(this: ObserverHost): void {
   // never alter turn execution or user-visible memory results.
   installMemoryControlsPort()
   startMemoryTurnObserver()
+  startSkillLearningObserver(key => this.sessions.getByKey(key))
   startMemoryUsageReporter()
 
   // Start metrics collection (eventBus → prometheus counters)

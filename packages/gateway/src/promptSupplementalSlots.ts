@@ -84,7 +84,7 @@ export function buildToolsSlot(
       '',
       '## 技能自生成',
       '',
-      '仅沉淀跨任务重复 ≥2 次的通用方法：先 `skill_search(query)` 查重，过时用 `skill_save(...)` 同名更新，不存在才用 `skill_save` 新建。不得写入隐私、token 或短期路径。个案、临时脚本和单次排障只记 Archival 或工单，禁止建 Skill。见 `skill_view("skill-authoring")`。',
+      '跨任务重复 ≥2 次只是候选信号。先 `skill_search(query)` 查重；仅本人单独指令「把这套流程保存为个人技能」（可代拟新名称）或「保存/更新/删除个人技能 名称」才用 `skill_save` 或 `skill_delete`，不得自动写删。隐私、token、临时路径和个案禁止建 Skill。',
     )
   }
   if (resolvePromptSlotProfile(ctx.provider, ctx.capabilities) !== 'ccb') {

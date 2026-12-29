@@ -8,6 +8,7 @@ import { remoteCodexBaseId, type GrokExecutionDescriptor } from '@openclaude/pro
 import { withinMcpCallerScope } from './callerIdentity.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { getSystemHelpRelay } from './contracts/systemHelpBinding.js'
+import { bindSkillWriteAttempt } from './contracts/skillWriteIntent.js'
 import { refreshTurnModelAuthorityLease, RenewTurnLeaseError } from './masterTurnLease.js'
 import { consumeUnusedPreheat } from './engine/preheatReservations.js'
 import { readdirSync, statSync } from 'node:fs'
@@ -602,7 +603,31 @@ function wireAndRunAttempt(
   runner.on('spawn', events.handleSpawn)
   runner.on('model_progress', events.handleModelProgress)
   if (!runner.isRunning && !runner.hasWarmProcess) events.emitStartupPhase('engine_starting')
+  wireAttemptCallers(host, state, params, runner)
+  const finalize = (result: TurnSummary | null, rejectedBeforeSubmit = false) =>
+    finalizeTurnAttempt(state, params, deps, result, rejectedBeforeSubmit)
+  dispatchOrRenewEngineTurn({ host, state, params, deps, events, finalize })
+}
+
+function wireAttemptCallers(
+  host: TurnRunnerHost, state: TurnAttemptState, params: TurnAttemptParams, runner: AgentSession['runner'],
+) {
+  const { session } = params
   const capturedAbort = session._externalTurnAbort
+  const attemptCurrent = () =>
+    host.getByKey(session.sessionKey) === session &&
+    session.runner === runner &&
+    session._currentTurnKey === params.turnKey &&
+    session._currentTurnTraceId === params.traceId &&
+    session._externalTurnAbort === capturedAbort &&
+    capturedAbort !== undefined &&
+    !capturedAbort.signal.aborted &&
+    !session._plannedTeardown &&
+    !session._replacing &&
+    !state.settled &&
+    !state.detached &&
+    state.requestedTerminal === null &&
+    state.turn?.finalized !== true
   try {
     const relay = getSystemHelpRelay(host)
     if (relay && !session._turnReadOnly && !session._turnInternalCompact &&
@@ -615,20 +640,7 @@ function wireAndRunAttempt(
       state.closeHelpAttempt = relay.openAttempt(
         session,
         session.sessionKey,
-        () =>
-          host.getByKey(session.sessionKey) === session &&
-          session.runner === runner &&
-          session._currentTurnKey === params.turnKey &&
-          session._currentTurnTraceId === params.traceId &&
-          session._externalTurnAbort === capturedAbort &&
-          capturedAbort !== undefined &&
-          !capturedAbort.signal.aborted &&
-          !session._plannedTeardown &&
-          !session._replacing &&
-          !state.settled &&
-          !state.detached &&
-          state.requestedTerminal === null &&
-          state.turn?.finalized !== true,
+        attemptCurrent,
         state.mcpCallerScope,
       )
       if (!relay.activeAttemptBinding(session.sessionKey)) state.mcpCallerScope = undefined
@@ -641,9 +653,9 @@ function wireAndRunAttempt(
     state.mcpCallerScope = undefined
     getSystemHelpRelay(host)?.endAttempt(session)
   }
-  const finalize = (result: TurnSummary | null, rejectedBeforeSubmit = false) =>
-    finalizeTurnAttempt(state, params, deps, result, rejectedBeforeSubmit)
-  dispatchOrRenewEngineTurn({ host, state, params, deps, events, finalize })
+  if (!isRegisteredAssistantOrchestrator(session.sessionKey)) {
+    state.mcpCallerScope = bindSkillWriteAttempt(session, state.mcpCallerScope, attemptCurrent)
+  }
 }
 
 function getTurnCancellationDeps(): TurnCancellationDeps {

@@ -14,6 +14,7 @@ import { openContainerBridge, type BridgeRequest } from '../transport/containerH
 import type { TLSSocket } from 'node:tls'
 import {
   CODEX_NATIVE_BRIDGE_HEADER,
+  SKILL_LEARNING_BRIDGE_HEADER,
   COLLAB_BRIDGE_AGENT_HEADER,
   COLLAB_BRIDGE_MODEL_HEADER,
   COLLAB_BRIDGE_SESSION_HEADER,
@@ -56,6 +57,7 @@ export interface ContainerApiProxyDeps {
   bridgeSecret: string
   /** Present only on a verified selfhost owner request from the master. */
   codexNativeOwnerUid?: bigint
+  skillLearningOwnerUid?: bigint
   selfHostId?: string
   getHostById?: (id: string) => Promise<ComputeHostRow | null>
   tunnelDial?: typeof dialTunnelSocket
@@ -85,6 +87,16 @@ export function extractAgentBrowserAgentId(pathname: string): string | null {
 
 export function matchContainerApiProxyRoute(path: string, method: string): boolean {
   return Boolean(matchCommercialContainerApiProxy(path, method))
+}
+
+// Both controls require an authenticated selfhost owner. Bind the grant to
+// exactly one route: a Codex request cannot authorize a skill setting change.
+export function selfhostOwnerControl(path: string) {
+  if (path === '/api/codex-native') return { key: 'codexNativeOwnerUid', marker: CODEX_NATIVE_BRIDGE_HEADER } as const
+  if (path === '/api/skills/lifecycle/settings') {
+    return { key: 'skillLearningOwnerUid', marker: SKILL_LEARNING_BRIDGE_HEADER } as const
+  }
+  return undefined
 }
 
 function isBoundIpAllowed(ip: string): boolean {
@@ -133,6 +145,7 @@ function extractCollabSessionId(method: string, url: URL, body: Buffer): {
 }
 
 function buildBridgeHeaders(
+  pathname: string,
   req: IncomingMessage,
   status: Pick<V3ContainerStatus, 'containerId'>,
   bridgeSecret: string,
@@ -157,6 +170,8 @@ function buildBridgeHeaders(
     headers[COLLAB_BRIDGE_AGENT_HEADER] = collabParent.agentId
     if (collabParent.modelId) headers[COLLAB_BRIDGE_MODEL_HEADER] = collabParent.modelId
   }
+  const control = selfhostOwnerControl(pathname)
+  if (control) headers[control.marker] = 'selfhost'
   headers['Accept-Encoding'] = 'identity'
   if (body.length > 0) headers['Content-Length'] = String(body.length)
   return headers
@@ -302,8 +317,7 @@ async function dispatchLocal(
 ): Promise<void> {
   const host = req.headers.host ?? 'x.invalid'
   const reqUrl = new URL(req.url ?? '/', `http://${host}`)
-  const headers = buildBridgeHeaders(req, status, deps.bridgeSecret, body, collabParent)
-  if (reqUrl.pathname === '/api/codex-native') headers[CODEX_NATIVE_BRIDGE_HEADER] = 'selfhost'
+  const headers = buildBridgeHeaders(reqUrl.pathname, req, status, deps.bridgeSecret, body, collabParent)
   const requestImpl = deps.httpRequestImpl
 
   await new Promise<void>((resolve) => {
@@ -432,8 +446,7 @@ async function dispatchTunnel(
   try {
     const host = req.headers.host ?? 'x.invalid'
     const reqUrl = new URL(req.url ?? '/', `http://${host}`)
-    const headers = buildBridgeHeaders(req, status, deps.bridgeSecret, body, collabParent)
-    if (reqUrl.pathname === '/api/codex-native') headers[CODEX_NATIVE_BRIDGE_HEADER] = 'selfhost'
+    const headers = buildBridgeHeaders(reqUrl.pathname, req, status, deps.bridgeSecret, body, collabParent)
     const params = new URLSearchParams(reqUrl.search)
     params.set('port', String(status.port))
     const pathAndQuery = `${reqUrl.pathname}?${params.toString()}`
@@ -522,15 +535,15 @@ export async function containerApiProxy(
     return
   }
 
-  const codexNative = rule.label === '/api/codex-native'
-  if (codexNative && deps.codexNativeOwnerUid !== uid) {
+  const control = selfhostOwnerControl(rule.label)
+  if (control && deps[control.key] !== uid) {
     sendJsonError(res, 403, 'FORBIDDEN', 'owner session required', ctx.requestId)
     return
   }
 
   let body: Buffer
   try {
-    body = await readRequestBodyCapped(req, codexNative ? (method === 'GET' ? 0 : 4096) : MAX_REQUEST_BODY_BYTES)
+    body = await readRequestBodyCapped(req, control ? (method === 'GET' ? 0 : 4096) : MAX_REQUEST_BODY_BYTES)
   } catch (err) {
     if (err instanceof ContainerRequestBodyTooLargeError) {
       sendJsonError(res, 413, 'PAYLOAD_TOO_LARGE', 'request body too large', ctx.requestId)
@@ -552,7 +565,7 @@ export async function containerApiProxy(
     sendJsonError(res, 503, 'CONTAINER_NOT_RUNNING', 'container is not running', ctx.requestId)
     return
   }
-  if (codexNative && status.userId !== uidNum) {
+  if (control && status.userId !== uidNum) {
     sendJsonError(res, 403, 'FORBIDDEN', 'container binding mismatch', ctx.requestId)
     return
   }

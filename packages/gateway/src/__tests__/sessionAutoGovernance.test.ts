@@ -519,7 +519,8 @@ describe('OCV5-841 Wave 2: L2 Semantic Auto-Consolidator (Core Merge + Metadata-
         assert.ok(!prompt.includes('platform-core'))
         assert.ok(!prompt.includes('pinned-user-skill'))
         assert.ok(prompt.length <= MAX_SKILL_METADATA_CHARS + 1_500)
-        // Rogue LLM tries to archive platform-core and pinned-user-skill alongside valid pdf-extract-old
+        assert.doesNotMatch(prompt, /useCount30d|useCount|tier|revision/)
+        // Model proposals cannot archive even a plausible duplicate.
         return JSON.stringify({
           duplicate_skills: [
             { archiveName: 'pdf-extract-old', keptName: 'pdf-extract-pro', reason: 'superseded by pro version' },
@@ -535,7 +536,8 @@ describe('OCV5-841 Wave 2: L2 Semantic Auto-Consolidator (Core Merge + Metadata-
     assert.equal(res.mergedMemoryGroups, 1)
     assert.equal(res.mergedMemorySources, 2)
     assert.equal(res.supersededMemoriesArchived, 1)
-    assert.equal(res.duplicateSkillsArchived, 1)
+    assert.equal(res.duplicateSkillsArchived, 0)
+    assert.deepEqual(res.skillReviewPairs, [{ candidate: 'pdf-extract-old', alternative: 'pdf-extract-pro' }])
     assert.match(res.semanticSummary, /自动合并 1 组重复记忆（共 2 条）/)
     assert.match(res.semanticSummary, /随时可在已收纳记录恢复/)
 
@@ -550,20 +552,23 @@ describe('OCV5-841 Wave 2: L2 Semantic Auto-Consolidator (Core Merge + Metadata-
     const archivedMems = await listArchivedMemories(agentDir)
     assert.equal(archivedMems.filter((m) => m.batchId === res.batchId).length, 3)
 
-    // Verify protected skills untouched, redundant user skill archived reversibly
-    assert.equal(existsSync(join(skillsDir, 'pdf-extract-old')), false)
+    // Same-body skills can still be invoked by name or by automation.
+    assert.equal(existsSync(join(skillsDir, 'pdf-extract-old')), true)
     assert.equal(existsSync(join(skillsDir, 'pdf-extract-pro')), true)
     assert.equal(existsSync(join(skillsDir, 'platform-core')), true)
     assert.equal(existsSync(join(skillsDir, 'pinned-user-skill')), true)
     const archivedSkills = await listArchivedSkills(skillsDir)
-    assert.equal(archivedSkills.length, 1)
-    assert.equal(archivedSkills[0]!.name, 'pdf-extract-old')
+    assert.deepEqual(archivedSkills, [])
 
     // Verify hygiene history receipt recorded semanticSummary
     const historyRows = await listContextHygieneHistory(agentDir, 5)
     assert.equal(historyRows.length, 1)
     assert.equal(historyRows[0]!.batchId, res.batchId)
     assert.equal(historyRows[0]!.semanticSummary, res.semanticSummary)
+    assert.equal(historyRows[0]!.duplicateSkillsSuggested, 1)
+    assert.equal(historyRows[0]!.coldSkillsArchived, 0)
+    assert.deepEqual(historyRows[0]!.archivedSkillNames, [])
+    assert.doesNotMatch(JSON.stringify(historyRows), /pdf-extract-old|superseded by pro/)
 
     // 100% lossless batch rollback via restoreArchivedMemories(batchId)
     const restored = await restoreArchivedMemories(agentDir, { batchId: res.batchId! })
@@ -572,6 +577,51 @@ describe('OCV5-841 Wave 2: L2 Semantic Auto-Consolidator (Core Merge + Metadata-
     assert.equal(readFileSync(join(memDir, 'deploy-v1.md'), 'utf8'), note1)
     assert.equal(readFileSync(join(memDir, 'deploy-v2.md'), 'utf8'), note2)
     assert.equal(readFileSync(join(memDir, 'legacy-staging.md'), 'utf8'), noteOld)
+  })
+
+  it('keeps skill reviews scoped and non-destructive across edits, permission changes and stale suggestions', async () => {
+    const root = makeTempDir('oc-skill-review-')
+    const agentDir = join(root, 'agents', 'main')
+    const skillsDir = join(root, 'skills')
+    mkdirSync(join(agentDir, 'memory'), { recursive: true })
+    const put = (name: string, rule = '', body = 'body') => {
+      const dir = join(skillsDir, name)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: helper\n${rule}\n---\n${body}`)
+    }
+    for (const name of ['edited', 'rescope', 'first', 'second', 'root', 'private']) put(name)
+    put('chapter', 'tags: [a,b,c,d,e,f,g,h,reference-for:root]')
+    put('legacy', 'tags: [alias:old-name]')
+    const scope = (name: string, ids: string[]) => writeFileSync(
+      join(skillsDir, name, '.openclaude-agent-scope.json'), JSON.stringify({ agentIds: ids }),
+    )
+    scope('private', ['other'])
+    let submitted: string[] = []
+    const review = await runSemanticConsolidation({
+      agentId: 'main', agentDir, skillsDir, force: true,
+      runModel: async ({ prompt }) => {
+        const rows = JSON.parse(prompt.split('User skill metadata JSON:\n')[1]!) as { name: string }[]
+        submitted = rows.map(x => x.name).sort()
+        put('edited', '', 'human edit')
+        scope('rescope', ['main', 'other'])
+        return JSON.stringify({
+          duplicate_skills: ['root', 'private', 'edited', 'rescope', 'first'].map(archiveName =>
+            ({ archiveName, keptName: 'second', reason: 'model-only text' })),
+        })
+      },
+    })
+    assert.deepEqual(submitted, ['edited', 'first', 'rescope', 'second'])
+    assert.deepEqual(review.skillReviewPairs, [{ candidate: 'first', alternative: 'second' }])
+    assert.equal(review.batchId, null)
+    assert.equal(review.semanticSummary, '')
+    assert.equal(review.duplicateSkillsArchived, 0)
+    assert.deepEqual(await listArchivedSkills(skillsDir), [])
+    assert.match(readFileSync(join(skillsDir, 'edited', 'SKILL.md'), 'utf8'), /human edit/)
+    assert.equal(existsSync(join(skillsDir, 'first', 'SKILL.md')), true)
+    const receipt = (await listContextHygieneHistory(agentDir))[0]!
+    assert.equal(receipt.batchId, null)
+    assert.equal(receipt.duplicateSkillsSuggested, 1)
+    assert.doesNotMatch(JSON.stringify(receipt), /model-only text|first|second/)
   })
 
   it('fails open without data loss when LLM returns invalid JSON or throws', async () => {
@@ -1105,6 +1155,7 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
     assert.equal(res.supersededMemoriesArchived, 0, 'B8: mutated superseded memory must abort archive via expectedSha')
     assert.match(readFileSync(join(memDir, 'm1.md'), 'utf8'), /HUMAN EDIT DURING LLM/)
     assert.match(readFileSync(join(memDir, 'old-one.md'), 'utf8'), /HUMAN UPDATED OLD/)
+    assert.deepEqual(res.skillReviewPairs, [])
     assert.equal(res.duplicateSkillsArchived, 0, 'B8/B2: promoted skill, narrower-kept scope & disjoint sidecar agents must all be refused')
     assert.equal(existsSync(join(skillsDir, 'promoted-skill')), true)
     assert.equal(existsSync(join(skillsDir, 'wide-skill')), true)
@@ -1163,6 +1214,7 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
       )
     }
     const cjkSkills = await loadEligibleUserSkillsMetadata(cjkSkillsDir)
+    assert.equal(cjkSkills.length, 40)
     const dedupPrompt = buildSkillDedupPrompt(cjkSkills)
     const jsonLine = dedupPrompt.split('User skill metadata JSON:\n')[1] ?? ''
     const totalSkillJsonBytes = Buffer.byteLength(jsonLine, 'utf8')

@@ -3,7 +3,8 @@
  * Handlers take the per-connection `McpMemorySession`; they never read `process.env`.
  */
 import { isPlatformReservedSkillName, parseSkillEvalsJson, serializeSkillEvals, validateSkillName } from '@openclaude/storage'
-import { normalizeSkillSaveArgs } from './skillSaveArgs.js'
+import { normalizeSkillSaveArgs, type SkillSaveArgs } from './skillSaveArgs.js'
+import { prepareSkillWrite } from './skillWritePolicy.js'
 import { handleSkillListRead, handleSkillSearchRead, handleSkillViewRead } from './skillReadTools.js'
 import { postJsonToGateway } from './gatewayClient.js'
 import type { McpMemorySession } from './memoryServerSession.js'
@@ -79,6 +80,16 @@ async function findNearDuplicateSkill(
   }
 }
 
+async function checkNearDuplicate(s: McpMemorySession, args: SkillSaveArgs) {
+  const dup = await findNearDuplicateSkill(s, args, await s.skills.list())
+  if (!dup) return null
+  return [
+    `A semantically similar skill already exists: "${dup.name}" (similarity ${dup.score.toFixed(2)}).`,
+    'Prefer updating it only if explicitly requested.',
+    'To create this as a separate new skill anyway, call skill_save again with force:true.',
+  ].join(' ')
+}
+
 export async function handleSkillSave(s: McpMemorySession, rawArgs: unknown) {
   // Defense in depth: training sessions must never write the authoritative library
   // (the tool is also removed from the training tool list above).
@@ -90,30 +101,11 @@ export async function handleSkillSave(s: McpMemorySession, rawArgs: unknown) {
   const normalized = normalizeSkillSaveArgs(rawArgs)
   if (!normalized.ok) return toolError(normalized.error)
   const args = normalized.args
-  // Near-duplicate soft gate: steer toward updating an existing similar skill
-  // rather than growing the library uncontrolled. force:true bypasses. Only the
-  // v3 path (master configured) runs it — personal version skips entirely (no
-  // extra skills.list() cost).
-  if (
-    !args.force &&
-    s.ctx.env.OPENCLAUDE_V3_MASTER_BASE_URL &&
-    s.ctx.env.OPENCLAUDE_V3_CONTAINER_TOKEN
-  ) {
-    const dup = await findNearDuplicateSkill(s, 
-      { name: args.name, description: args.description, tags: args.tags },
-      await s.skills.list(),
-    )
-    if (dup) {
-      return toolError(
-        [
-          `A semantically similar skill already exists: "${dup.name}" (similarity ${dup.score.toFixed(2)}).`,
-          `Prefer updating it — call skill_save with name="${dup.name}".`,
-          'To create this as a separate new skill anyway, call skill_save again with force:true.',
-        ].join(' '),
-      )
-    }
-  }
   if (s.ctx.skillEvalMode) return toolError('skill writes are disabled in eval sessions')
+  const checkDuplicate = !args.force && s.ctx.env.OPENCLAUDE_V3_MASTER_BASE_URL && s.ctx.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+    ? () => checkNearDuplicate(s, args) : undefined
+  const policy = await prepareSkillWrite(s, args.name, 'save', checkDuplicate)
+  if (!policy.ok) return toolError(policy.error)
   const r = await s.skills.save(
     {
       name: args.name,
@@ -123,6 +115,7 @@ export async function handleSkillSave(s: McpMemorySession, rawArgs: unknown) {
       ...(args.related_skills ? { related_skills: args.related_skills } : {}),
     },
     args.body,
+    { expectedBase: policy.expectedBase },
   )
   if (!r.ok) return toolError(r.error ?? 'save failed')
   const notices: string[] = []
@@ -131,16 +124,6 @@ export async function handleSkillSave(s: McpMemorySession, rawArgs: unknown) {
     notices.push(
       `Notice: SKILL.md body is ${(bodyBytes / 1024).toFixed(1)} KB (>16 KB). Split detailed reference tables, examples, or long scripts into \`references/\` files so tier-2 loading stays compact.`,
     )
-  }
-  try {
-    const activeUserSkills = (await s.skills.list({ includePlatform: false })).length
-    if (activeUserSkills > 60) {
-      notices.push(
-        `Notice: You now have ${activeUserSkills} active user skills (>60). Consider merging overlapping skills or archiving unused cold skills via Manage Center -> Skills Archive to keep context clean.`,
-      )
-    }
-  } catch {
-    // fail-open guardrail
   }
   return toolOk(
     notices.length > 0 ? `Saved skill "${args.name}".\n\n${notices.join('\n')}` : `Saved skill "${args.name}".`,
@@ -154,7 +137,9 @@ export async function handleSkillDelete(s: McpMemorySession, args: { name: strin
     )
   }
   if (s.ctx.skillEvalMode) return toolError('skill writes are disabled in eval sessions')
-  const r = await s.skills.delete(args.name)
+  const policy = await prepareSkillWrite(s, args?.name, 'delete')
+  if (!policy.ok) return toolError(policy.error)
+  const r = await s.skills.delete(args.name, policy.expectedBase ?? undefined)
   if (!r.ok) return toolError(r.error ?? 'delete failed')
   // PR4: when a user shadow was removed but the platform baseline remains,
   // propagate the note so the agent understands why list still shows the name.
@@ -205,9 +190,9 @@ export async function handleSkillPropose(s: McpMemorySession, args: {
   // checks + base-version pinning.
   const current = await s.skills.view(args.name)
   const currentMeta = current && typeof current !== 'string' ? current : null
-  if (currentMeta && currentMeta.source === 'platform') {
+  if (currentMeta && (!currentMeta.writable || currentMeta.layer !== 'shared')) {
     return toolError(
-      `"${args.name}" is a platform skill (read-only) — cannot propose changes to it`,
+      `"${args.name}" is read-only or outside the personal library — cannot propose changes to it`,
     )
   }
   if (op === 'create' && currentMeta) {
@@ -216,45 +201,41 @@ export async function handleSkillPropose(s: McpMemorySession, args: {
   if ((op === 'update' || op === 'delete') && !currentMeta) {
     return toolError(`"${args.name}" not found among your skills — use op="create" to add it`)
   }
-  if (op !== 'delete') {
-    const description = typeof args.description === 'string' ? args.description.trim() : ''
-    const body = typeof args.body === 'string' ? args.body : ''
-    if (!description) return toolError('description required for create/update')
-    if (!body.trim()) return toolError('body required for create/update')
-    // 随草稿提议的评测用例:先过 schema 校验再落盘(坏用例直接拒,防污染评测门)。
-    let evalsJson: string | undefined
-    if (args.evals !== undefined) {
-      const parsedEvals = parseSkillEvalsJson(JSON.stringify(args.evals))
-      if (!parsedEvals.ok) {
-        return toolError(`evals 不合法: ${parsedEvals.errors.join('; ')}`)
-      }
-      evalsJson = serializeSkillEvals(parsedEvals.file)
-    }
-    const res = await s.drafts.writeDraft({
-      runId: s.ctx.skillTrainRunId,
-      op,
-      evalsJson,
-      meta: { name: args.name, description, tags: args.tags },
-      body,
-      rationale,
-      authoredBy: 'ai',
-      baseVersion: currentMeta?.version ?? null,
-    })
-    if (!res.ok) return toolError(res.error ?? 'propose failed')
-  } else {
-    const res = await s.drafts.writeDraft({
-      runId: s.ctx.skillTrainRunId,
-      op: 'delete',
-      meta: { name: args.name, description: currentMeta?.description ?? '' },
-      body: '',
-      rationale,
-      authoredBy: 'ai',
-      baseVersion: currentMeta?.version ?? null,
-    })
-    if (!res.ok) return toolError(res.error ?? 'propose failed')
-  }
+  const content = proposedContent(op, args.description, args.body, args.evals)
+  if (!content.ok) return toolError(content.error)
+  const res = await s.drafts.writeDraft({
+    runId: s.ctx.skillTrainRunId,
+    op,
+    evalsJson: content.evalsJson,
+    meta: { name: args.name, description: content.description, tags: args.tags ?? currentMeta?.tags },
+    baseSkill: currentMeta,
+    body: content.body,
+    rationale,
+    authoredBy: 'ai',
+  })
+  if (!res.ok) return toolError(res.error ?? 'propose failed')
   return toolOk(
     `Staged ${op} draft for "${args.name}" (run ${s.ctx.skillTrainRunId}). Awaiting user review in the diff panel.`,
   )
 }
 
+function proposedContent(op: string, description: unknown, body: unknown, evals: unknown) {
+  if (op === 'delete') return { ok: true as const, description: '', body: '', evalsJson: undefined }
+  if (typeof description !== 'string' || !description.trim()) {
+    return { ok: false as const, error: 'description required for create/update' }
+  }
+  if (typeof body !== 'string' || !body.trim()) return { ok: false as const, error: 'body required for create/update' }
+  const proposed = proposalEvals(evals)
+  if (!proposed.ok) return proposed
+  return { ok: true as const, description: description.trim(), body, evalsJson: proposed.evalsJson }
+}
+
+function proposalEvals(input: unknown): { ok: true; evalsJson?: string } | { ok: false; error: string } {
+  if (input === undefined) return { ok: true }
+  const parsed = parseSkillEvalsJson(JSON.stringify(input))
+  if (!parsed.ok) return { ok: false, error: `evals 不合法: ${parsed.errors.join('; ')}` }
+  if (parsed.file.autoRegression === true) {
+    return { ok: false, error: '自动回归会消耗额度，须由用户单独开启，不能通过训练草稿启用。' }
+  }
+  return { ok: true, evalsJson: serializeSkillEvals(parsed.file) }
+}

@@ -19,6 +19,7 @@ export interface BridgeApiAllowRule {
   proxyFromCommercial: boolean
 }
 
+export const SKILL_LEARNING_BRIDGE_HEADER = 'x-openclaude-skill-learning'
 export { CODEX_NATIVE_BRIDGE_HEADER } from './contracts/nativeBridge.js'
 export {
   COLLAB_BRIDGE_SESSION_HEADER, COLLAB_BRIDGE_AGENT_HEADER, COLLAB_BRIDGE_MODEL_HEADER,
@@ -387,6 +388,12 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     label: '/api/skills',
     re: /^\/api\/skills$/,
     methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/skills/lifecycle/settings',
+    re: /^\/api\/skills\/lifecycle\/settings$/,
+    methods: M('GET', 'POST'),
     proxyFromCommercial: true,
   },
   {

@@ -3382,6 +3382,115 @@
         "type": "object"
       }
     },
+    "GET /api/skills/lifecycle/settings": {
+      "domain": "agents",
+      "method": "GET",
+      "path": "/api/skills/lifecycle/settings",
+      "response": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "issues": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "const": "suggestion",
+                      "type": "string"
+                    },
+                    {
+                      "const": "review",
+                      "type": "string"
+                    },
+                    {
+                      "const": "hint",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "locked": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "const": "observed",
+                      "type": "string"
+                    },
+                    {
+                      "const": "candidate",
+                      "type": "string"
+                    },
+                    {
+                      "const": "active",
+                      "type": "string"
+                    },
+                    {
+                      "const": "paused",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "unknown": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "verified": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "views": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "reason",
+                "kind",
+                "status",
+                "views",
+                "issues",
+                "verified",
+                "unknown"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "revision",
+          "items"
+        ],
+        "type": "object"
+      }
+    },
     "GET /api/subscription/me": {
       "domain": "billing",
       "method": "GET",
@@ -6456,6 +6565,186 @@
           }
         },
         "type": "object"
+      }
+    },
+    "POST /api/skills/lifecycle/settings": {
+      "domain": "agents",
+      "method": "POST",
+      "path": "/api/skills/lifecycle/settings",
+      "response": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "issues": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "const": "suggestion",
+                      "type": "string"
+                    },
+                    {
+                      "const": "review",
+                      "type": "string"
+                    },
+                    {
+                      "const": "hint",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "locked": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "const": "observed",
+                      "type": "string"
+                    },
+                    {
+                      "const": "candidate",
+                      "type": "string"
+                    },
+                    {
+                      "const": "active",
+                      "type": "string"
+                    },
+                    {
+                      "const": "paused",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "unknown": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "verified": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "views": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "reason",
+                "kind",
+                "status",
+                "views",
+                "issues",
+                "verified",
+                "unknown"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "revision",
+          "items"
+        ],
+        "type": "object"
+      },
+      "request": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "anyOf": [
+                  {
+                    "const": "enable",
+                    "type": "string"
+                  },
+                  {
+                    "const": "disable",
+                    "type": "string"
+                  },
+                  {
+                    "const": "clear",
+                    "type": "string"
+                  }
+                ]
+              },
+              "revision": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "anyOf": [
+                  {
+                    "const": "pause",
+                    "type": "string"
+                  },
+                  {
+                    "const": "resume",
+                    "type": "string"
+                  },
+                  {
+                    "const": "revert",
+                    "type": "string"
+                  }
+                ]
+              },
+              "id": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "revision": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "action",
+              "id"
+            ],
+            "type": "object"
+          }
+        ]
       }
     },
     "POST /api/subscription/subscribe": {

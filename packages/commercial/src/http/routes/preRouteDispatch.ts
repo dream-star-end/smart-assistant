@@ -29,6 +29,7 @@ import {
   containerApiProxy,
   extractAgentBrowserAgentId,
   matchContainerApiProxyRoute,
+  selfhostOwnerControl,
 } from '../containerApiProxy.js'
 import { containerFileProxy } from '../containerFileProxy.js'
 import { handleCommercialSwarmCommand } from '../containerSwarmCommandProxy.js'
@@ -409,6 +410,27 @@ export async function tryHandleDirectPreRoute(input: {
   return true
 }
 
+function rejectInvalidOwnerRequest(
+  req: IncomingMessage, res: ServerResponse, method: string, deps: CommercialHttpDeps,
+  control: NonNullable<ReturnType<typeof selfhostOwnerControl>>, requestId: string,
+): boolean {
+  if (deps.isSelfhostV5 !== true) {
+    sendError(res, 404, 'NOT_FOUND', 'route unavailable', requestId)
+    return true
+  }
+  if (req.headers['x-oc-host-scope'] !== undefined ||
+      (method === 'POST' && req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+    sendError(res, 403, 'FORBIDDEN', 'owner session required', requestId)
+    return true
+  }
+  if (((method === 'POST' || control.key === 'skillLearningOwnerUid') && req.url?.includes('?')) ||
+      (method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? ''))) {
+    sendError(res, 400, 'BAD_REQUEST', 'expected a JSON request without query parameters', requestId)
+    return true
+  }
+  return false
+}
+
 export async function tryHandleContainerApiProxy(input: {
   req: IncomingMessage
   res: ServerResponse
@@ -421,11 +443,11 @@ export async function tryHandleContainerApiProxy(input: {
 }): Promise<boolean> {
   const { req, res, path, method, deps, httpLogger, extractToken, extractContainerUnready } = input
 
-  // This management route must never fall through to the host gateway, even
+  // Owner management routes must never fall through to the host gateway, even
   // for admins. isSelfhostV5 is derived from the verified deployment identity.
-  const codexNative = path === '/api/codex-native'
+  const control = selfhostOwnerControl(path)
   if (!deps.v3Supervisor || !deps.bridgeSecret || !matchContainerApiProxyRoute(path, method)) {
-    if (!codexNative) return false
+    if (!control) return false
     setSecurityHeaders(res)
     const requestId = ensureRequestId(req)
     res.setHeader(REQUEST_ID_HEADER, requestId)
@@ -436,22 +458,7 @@ export async function tryHandleContainerApiProxy(input: {
   setSecurityHeaders(res)
   const requestId = ensureRequestId(req)
   res.setHeader(REQUEST_ID_HEADER, requestId)
-  if (codexNative) {
-    if (deps.isSelfhostV5 !== true) {
-      sendError(res, 404, 'NOT_FOUND', 'route unavailable', requestId)
-      return true
-    }
-    if (req.headers['x-oc-host-scope'] !== undefined ||
-        (method === 'POST' && req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
-      sendError(res, 403, 'FORBIDDEN', 'owner session required', requestId)
-      return true
-    }
-    if (method === 'POST' && (req.url?.includes('?') ||
-        !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? ''))) {
-      sendError(res, 400, 'BAD_REQUEST', 'expected a JSON request without query parameters', requestId)
-      return true
-    }
-  }
+  if (control && rejectInvalidOwnerRequest(req, res, method, deps, control, requestId)) return true
 
   const apiProxyLog = httpLogger.child({
     requestId,
@@ -460,10 +467,10 @@ export async function tryHandleContainerApiProxy(input: {
     path,
     clientIp: clientIpOf(req),
   })
-  const token = codexNative ? getBearerToken(req) : extractToken(req)
+  const token = control ? getBearerToken(req) : extractToken(req)
   const claims = token ? verifyCommercialJwtSync(token, deps.jwtSecret) : null
   if (!claims) {
-    if (codexNative) {
+    if (control) {
       sendError(res, 401, 'UNAUTHORIZED', 'login required', requestId)
       return true
     }
@@ -529,7 +536,7 @@ export async function tryHandleContainerApiProxy(input: {
   }
 
   // Checking whether to show the entry must not start a sleeping container.
-  if (codexNative && method === 'GET' && req.url === '/api/codex-native?view=availability') {
+  if (control?.key === 'codexNativeOwnerUid' && method === 'GET' && req.url === '/api/codex-native?view=availability') {
     sendJson(res, 200, { enabled: true })
     return true
   }
@@ -574,7 +581,7 @@ export async function tryHandleContainerApiProxy(input: {
       {
         v3: deps.v3Supervisor,
         bridgeSecret: deps.bridgeSecret,
-        ...(codexNative ? { codexNativeOwnerUid: targetUid } : {}),
+        ...(control ? { [control.key]: targetUid } : {}),
         selfHostId: selfHostIdForProxy,
         getHostById: computePoolGetHostById,
         tunnelDial: defaultTunnelDial,

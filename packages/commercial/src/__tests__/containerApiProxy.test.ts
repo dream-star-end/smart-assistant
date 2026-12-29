@@ -11,6 +11,7 @@ import {
   COLLAB_BRIDGE_MODEL_HEADER,
   COLLAB_BRIDGE_SESSION_HEADER,
 } from '@openclaude/gateway'
+import { SKILL_LEARNING_BRIDGE_HEADER } from '@openclaude/gateway/bridge-policy'
 import { signAccess } from '../auth/jwt.js'
 import { resetPool, setPoolOverride } from '../db/index.js'
 import { containerApiProxy, matchContainerApiProxyRoute } from '../http/containerApiProxy.js'
@@ -130,6 +131,29 @@ describe('containerApiProxy', () => {
           httpRequestImpl: () => assert.fail('unauthorized request reached the bridge'),
         },
         7n,
+      )
+      assert.equal(res.statusCode, expected)
+    }
+  })
+
+  it('isolates skill learning from Codex grants and enforces the owner and control payload bounds', async () => {
+    const url = '/api/skills/lifecycle/settings'
+    for (const method of ['GET', 'POST']) assert.ok(matchContainerApiProxyRoute(url, method))
+    for (const path of [url + '/', url + '/extra', url + '%2Fx']) {
+      assert.equal(matchContainerApiProxyRoute(path, 'POST'), false)
+    }
+    for (const method of ['PUT', 'DELETE', 'PATCH', 'HEAD']) assert.equal(matchContainerApiProxyRoute(url, method), false)
+    for (const [owner, userId, size, expected] of [
+      [undefined, 7, 2, 403], [8n, 7, 2, 403], [7n, 8, 2, 403], [7n, 7, 4097, 413],
+    ] as const) {
+      const res = makeRes()
+      await containerApiProxy(
+        makeReq({ method: 'POST', url, body: 'a'.repeat(size) }) as any, res as any, makeCtx() as any,
+        {
+          v3: {} as any, bridgeSecret: 'bridge-secret', codexNativeOwnerUid: 7n, skillLearningOwnerUid: owner,
+          getStatus: async () => makeStatus({ userId }),
+          httpRequestImpl: () => assert.fail('unverified settings must not reach any container'),
+        }, 7n,
       )
       assert.equal(res.statusCode, expected)
     }
@@ -312,6 +336,31 @@ describe('containerApiProxy', () => {
     assert.equal(native.statusCode, 200)
     assert.equal(captured.current.options.path, nativeUrl)
     assert.equal(captured.current.options.headers[CODEX_NATIVE_BRIDGE_HEADER], 'selfhost')
+    assert.equal(captured.current.options.headers.cookie, undefined)
+    assert.equal(captured.current.options.headers.authorization, undefined)
+    assert.equal(captured.current.options.headers[SKILL_LEARNING_BRIDGE_HEADER], undefined)
+    const learning = makeRes()
+    const learningUrl = '/api/skills/lifecycle/settings'
+    await containerApiProxy(
+      makeReq({
+        url: learningUrl, method: 'POST', body: '{"action":"enable","revision":0}',
+        headers: {
+          authorization: 'Bearer commercial-token', cookie: 'oc=secret',
+          [CODEX_NATIVE_BRIDGE_HEADER]: 'selfhost', [SKILL_LEARNING_BRIDGE_HEADER]: 'forged',
+          'content-type': 'application/json',
+        },
+      }) as any,
+      learning as any, makeCtx() as any,
+      {
+        v3: {} as any, bridgeSecret: 'bridge-secret', skillLearningOwnerUid: 7n,
+        getStatus: async () => makeStatus(), httpRequestImpl: httpRequestImpl as any,
+      }, 7n,
+    )
+    assert.equal(learning.statusCode, 200)
+    assert.equal(captured.current.options.path, learningUrl)
+    assert.equal(captured.current.options.headers[SKILL_LEARNING_BRIDGE_HEADER], 'selfhost')
+    assert.equal(captured.current.options.headers[CODEX_NATIVE_BRIDGE_HEADER], undefined)
+    assert.equal(captured.current.options.headers['content-type'], 'application/json')
     assert.equal(captured.current.options.headers.cookie, undefined)
     assert.equal(captured.current.options.headers.authorization, undefined)
   })
@@ -886,6 +935,22 @@ describe('Clarvy context-health & archive router firewall (OCV5-859)', () => {
     assert.equal((await run(true, 'GET', path + '?view=catalog', bearer)).statusCode, 503)
     assert.equal((await run(true, 'POST', path, json)).statusCode, 503)
     assert.deepEqual(ready, [42n, 42n])
+    const learning = '/api/skills/lifecycle/settings'
+    for (const method of ['GET', 'POST']) {
+      assert.equal((await run(false, method, learning, json)).statusCode, 404)
+      assert.equal((await run(true, method, learning, json, false)).statusCode, 404)
+      assert.equal((await run(true, method, learning, { 'x-api-key': 'non-session', 'content-type': 'application/json' })).statusCode, 401)
+      assert.equal((await run(true, method, learning + '?uid=2', json)).statusCode, 400)
+      assert.equal((await run(true, method, learning, { ...json, 'x-oc-host-scope': '1' })).statusCode, 403)
+      assert.equal((await run(true, method, learning, json, true, false)).statusCode, 403)
+    }
+    assert.equal((await run(true, 'POST', learning, { ...json, 'sec-fetch-site': 'cross-site' })).statusCode, 403)
+    assert.equal((await run(true, 'POST', learning, bearer)).statusCode, 400)
+    assert.equal((await run(true, 'DELETE', learning, json)).statusCode, 404)
+    assert.deepEqual(ready, [42n, 42n])
+    assert.equal((await run(true, 'GET', learning, bearer)).statusCode, 503)
+    assert.equal((await run(true, 'POST', learning, json)).statusCode, 503)
+    assert.deepEqual(ready, [42n, 42n, 42n, 42n])
   })
 
   it('unauthenticated and gateway-only/cross-layer credential requests to Clarvy routes fail closed with 401 UNAUTHORIZED (never fall through to gateway)', async () => {
