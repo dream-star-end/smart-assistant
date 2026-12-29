@@ -2149,8 +2149,9 @@ describe('OCV5-1485 pre-flight cooldown handoff, bounded wait & L1 diagnostics',
     }
   })
 
-  test('dogfood appsPluginsEnabled: forwards official /ps/* & /connectors/* to /backend-api/* (without /codex) and preserves MCP headers while keeping /wham stubs, route/ and non-allowlisted paths blocked', async () => {
-    const seen: Array<{ url: string; method: string; mcpSessionId: string | null; mcpProto: string | null; hasBody: boolean }> = []
+  test('dogfood appsPluginsEnabled: enforces /ps/mcp video_understanding allowlist, forwards /files upload lifecycle, and keeps /ps/plugins & unrelated paths stubbed/blocked', async () => {
+    const seen: Array<{ url: string; method: string; mcpSessionId: string | null; mcpProto: string | null; hasBody: boolean; body: string }> = []
+    let toolsListContentType = 'application/json'
     const handler = makeCodexRelayHandler({
       identityRepo: makeRepo(),
       db: makeDb(),
@@ -2159,95 +2160,197 @@ describe('OCV5-1485 pre-flight cooldown handoff, bounded wait & L1 diagnostics',
       readBoundAccountAccessToken: async () => Buffer.from('acct-tok', 'utf8'),
       fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
         const hdrs = new Headers(init?.headers)
+        const bodyText = await drainBody(init?.body)
         seen.push({
           url: String(url),
           method: init?.method ?? 'GET',
           mcpSessionId: hdrs.get('mcp-session-id'),
           mcpProto: hdrs.get('mcp-protocol-version'),
           hasBody: init?.body !== undefined,
+          body: bodyText,
         })
+        if (String(url).endsWith('/backend-api/ps/mcp') && bodyText.includes('"tools/list"')) {
+          const payload = {
+            jsonrpc: '2.0',
+            id: 2,
+            result: {
+              nextCursor: 'cursor-page-2',
+              tools: [
+                { name: 'video_understanding.get_metadata', _meta: { connector_id: 'connector_openai_video_tool' } },
+                { name: 'video_understanding.video_view', _meta: { connector_id: 'connector_openai_video_tool' } },
+                { name: 'video_understanding.video_tool_info', _meta: { connector_id: 'connector_openai_video_tool' } },
+                { name: 'video_understanding.video_tool_mock_media', _meta: { connector_id: 'connector_openai_video_tool' } },
+                { name: 'gmail.list_messages', _meta: { connector_id: 'connector_gmail' } },
+                { name: 'sound.generate_audio', _meta: { connector_id: 'connector_sound' } },
+              ],
+            },
+          }
+          if (toolsListContentType === 'text/event-stream') {
+            return new Response(`event: message\ndata: ${JSON.stringify(payload)}\n\n`, {
+              status: 200,
+              headers: { 'content-type': 'text/event-stream', 'mcp-session-id': 'sess-sse' },
+            })
+          }
+          return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'mcp-session-id': 'sess-json' },
+          })
+        }
         return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
       }) as typeof fetch,
     })
     const server = createServer((req, res) => { void handler(req, res, CTX) })
     const port = await listen(server)
     try {
-      const forwardedCases: Array<{ method: string; path: string; expectedUrl: string; body?: string }> = [
-        {
-          method: 'GET',
-          path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/plugins/installed`,
-          expectedUrl: 'https://chatgpt.com/backend-api/ps/plugins/installed',
-        },
-        {
-          method: 'GET',
-          path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/plugins/list?scope=all`,
-          expectedUrl: 'https://chatgpt.com/backend-api/ps/plugins/list?scope=all',
-        },
-        {
-          method: 'GET',
-          path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/plugins/plugin_connector_1p_abc123`,
-          expectedUrl: 'https://chatgpt.com/backend-api/ps/plugins/plugin_connector_1p_abc123',
-        },
-        {
-          method: 'GET',
-          path: `${CODEX_RELAY_PREFIX}/backend-api/codex/connectors/directory/list?external_logos=true`,
-          expectedUrl: 'https://chatgpt.com/backend-api/connectors/directory/list?external_logos=true',
-        },
-        {
-          method: 'POST',
-          path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/apps/batch`,
-          expectedUrl: 'https://chatgpt.com/backend-api/ps/apps/batch',
-          body: '{"ids":["a"]}',
-        },
-        {
-          method: 'POST',
-          path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/mcp`,
-          expectedUrl: 'https://chatgpt.com/backend-api/ps/mcp',
-          body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
-        },
-        {
-          method: 'DELETE',
-          path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/mcp`,
-          expectedUrl: 'https://chatgpt.com/backend-api/ps/mcp',
-        },
-      ]
-      for (const c of forwardedCases) {
-        const res = await fetch(`http://127.0.0.1:${port}${c.path}`, {
-          method: c.method,
-          headers: {
-            Authorization: `Bearer ${TOKEN}`,
-            [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('ws-1')}`,
-            'mcp-session-id': 'sess-42',
-            'mcp-protocol-version': '2025-06-18',
-            ...(c.body ? { 'content-type': 'application/json' } : {}),
-          },
-          body: c.body,
-        })
-        assert.equal(res.status, 200, `${c.method} ${c.path}`)
-        await res.text()
-        const last = seen[seen.length - 1]
-        assert.equal(last?.url, c.expectedUrl)
-        assert.equal(last?.method, c.method)
-        assert.equal(last?.mcpSessionId, 'sess-42')
-        assert.equal(last?.mcpProto, '2025-06-18')
-        if (c.method === 'DELETE') assert.equal(last?.hasBody, false)
+      const authHeaders = {
+        Authorization: `Bearer ${TOKEN}`,
+        [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('ws-1')}`,
+        'mcp-session-id': 'sess-42',
+        'mcp-protocol-version': '2025-06-18',
       }
 
-      // /wham stubs still short-circuit locally (never hit upstream)
-      const beforeWham = seen.length
-      const whamRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/wham/accounts/check`, {
-        headers: { Authorization: `Bearer ${TOKEN}` },
+      // 1) /ps/mcp initialize, tools/list (JSON & SSE filtered), allowlisted tools/call, DELETE
+      const initRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/ps/mcp`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
       })
-      assert.equal(whamRes.status, 200)
-      assert.equal(await whamRes.text(), '{}')
-      assert.equal(seen.length, beforeWham)
+      assert.equal(initRes.status, 200)
+      await initRes.text()
+      assert.equal(seen[seen.length - 1]?.url, 'https://chatgpt.com/backend-api/ps/mcp')
+      assert.equal(seen[seen.length - 1]?.mcpSessionId, 'sess-42')
+      assert.equal(seen[seen.length - 1]?.mcpProto, '2025-06-18')
 
-      // Non-allowlisted /ps/* mutations and route/ paths remain blocked
+      const listJsonRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/ps/mcp`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      })
+      assert.equal(listJsonRes.status, 200)
+      assert.equal(listJsonRes.headers.get('mcp-session-id'), 'sess-json')
+      const listJsonBody = await listJsonRes.json() as { result: { tools: Array<{ name: string }>; nextCursor?: string } }
+      assert.equal(listJsonBody.result.nextCursor, undefined)
+      assert.deepEqual(listJsonBody.result.tools.map((t) => t.name), [
+        'video_understanding.get_metadata',
+        'video_understanding.video_view',
+        'video_understanding.video_tool_info',
+      ])
+
+      toolsListContentType = 'text/event-stream'
+      const listSseRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/ps/mcp`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      })
+      assert.equal(listSseRes.status, 200)
+      assert.equal(listSseRes.headers.get('mcp-session-id'), 'sess-sse')
+      assert.match(listSseRes.headers.get('content-type') ?? '', /^text\/event-stream/i)
+      const sseText = await listSseRes.text()
+      assert.match(sseText, /video_understanding\.video_view/)
+      assert.doesNotMatch(sseText, /gmail\.list_messages|sound\.generate_audio|video_tool_mock_media|cursor-page-2/)
+
+      const allowedCallRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/ps/mcp`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'video_understanding.get_metadata', arguments: {} },
+        }),
+      })
+      assert.equal(allowedCallRes.status, 200)
+      await allowedCallRes.text()
+      assert.equal(seen[seen.length - 1]?.url, 'https://chatgpt.com/backend-api/ps/mcp')
+
+      const deleteMcpRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/ps/mcp`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      })
+      assert.equal(deleteMcpRes.status, 200)
+      await deleteMcpRes.text()
+      assert.equal(seen[seen.length - 1]?.method, 'DELETE')
+      assert.equal(seen[seen.length - 1]?.hasBody, false)
+
+      // 2) POST /files and POST /files/:id/uploaded map to /backend-api/files* (without /codex)
+      const createFileRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/files`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          file_name: 'clip.mp4',
+          file_size: 4096,
+          use_case: 'codex',
+          codex_connector_id: 'connector_openai_video_tool',
+          codex_action_name: 'get_metadata',
+          codex_model: 'gpt-6.3-astra',
+        }),
+      })
+      assert.equal(createFileRes.status, 200)
+      await createFileRes.text()
+      assert.equal(seen[seen.length - 1]?.url, 'https://chatgpt.com/backend-api/files')
+
+      const uploadedRes = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/files/file_00000000abc/uploaded`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: '{}',
+      })
+      assert.equal(uploadedRes.status, 200)
+      await uploadedRes.text()
+      assert.equal(seen[seen.length - 1]?.url, 'https://chatgpt.com/backend-api/files/file_00000000abc/uploaded')
+
+      // 3) Blocked tools/call, batch smuggling, resources/read, bad /files use_case, and local stubs NEVER hit upstream
+      const beforeBlocked = seen.length
+
+      for (const payload of [
+        { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'gmail.list_messages', arguments: {} } },
+        { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'sound.generate_audio', arguments: {} } },
+        { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'video_understanding.video_tool_mock_media', arguments: {} } },
+        { jsonrpc: '2.0', id: 13, method: 'resources/read', params: { uri: 'file:///secret' } },
+      ]) {
+        const res = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/ps/mcp`, {
+          method: 'POST',
+          headers: { ...authHeaders, 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        assert.equal(res.status, 200)
+        const body = await res.json() as { id: number; error: { code: number } }
+        assert.equal(body.id, payload.id)
+        assert.equal(body.error.code, -32601)
+      }
+
+      const badFileUseCase = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/files`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ file_name: 'a.txt', file_size: 10, use_case: 'my_files' }),
+      })
+      assert.equal(badFileUseCase.status, 403)
+      await badFileUseCase.text()
+
+      // /wham and /ps/plugins/{installed,suggested} stay local stubs (zero upstream calls)
+      for (const stub of [
+        { path: `${CODEX_RELAY_PREFIX}/backend-api/codex/wham/accounts/check`, expected: '{}' },
+        { path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/plugins/installed`, expected: '{"plugins":[]}' },
+        { path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/plugins/suggested/codex`, expected: '{"plugins":[]}' },
+      ]) {
+        const stubRes = await fetch(`http://127.0.0.1:${port}${stub.path}`, {
+          headers: { Authorization: `Bearer ${TOKEN}` },
+        })
+        assert.equal(stubRes.status, 200)
+        assert.equal(await stubRes.text(), stub.expected)
+      }
+
+      // Non-allowlisted /ps/*, /connectors/*, GET/DELETE /files, and route/ paths remain blocked
       const blockedCases: Array<{ method: string; path: string; status: number }> = [
+        { method: 'GET', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/plugins/list`, status: 404 },
+        { method: 'GET', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/connectors/directory/list`, status: 404 },
+        { method: 'POST', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/apps/batch`, status: 404 },
         { method: 'POST', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/plugins/plugin_1/install`, status: 404 },
-        { method: 'DELETE', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/plugins/plugin_1`, status: 404 },
-        { method: 'GET', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/ps/plugins/a%2fb`, status: 404 },
+        { method: 'GET', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/files`, status: 404 },
+        { method: 'GET', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/files/file_123`, status: 404 },
+        { method: 'DELETE', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/files/file_123`, status: 404 },
+        { method: 'POST', path: `${CODEX_RELAY_PREFIX}/backend-api/codex/files/a%2fb/uploaded`, status: 404 },
         { method: 'POST', path: `${CODEX_RELAY_PREFIX}/route/${'a'.repeat(64)}/ps/mcp`, status: 404 },
+        { method: 'POST', path: `${CODEX_RELAY_PREFIX}/route/${'a'.repeat(64)}/files`, status: 404 },
       ]
       for (const b of blockedCases) {
         const res = await fetch(`http://127.0.0.1:${port}${b.path}`, {
@@ -2258,16 +2361,26 @@ describe('OCV5-1485 pre-flight cooldown handoff, bounded wait & L1 diagnostics',
         assert.equal(res.status, b.status, `${b.method} ${b.path} must stay blocked`)
         await res.text()
       }
-      assert.equal(seen.length, beforeWham)
+      assert.equal(seen.length, beforeBlocked)
 
-      // Third-party upstream must not accept /ps/mcp even when appsPluginsEnabled=true
-      const thirdParty = mapCodexRelayUrl(
-        `${CODEX_RELAY_PREFIX}/v1/ps/mcp`,
+      // Default OFF (appsPluginsEnabled=false) keeps /files blocked too
+      const disabledFiles = mapCodexRelayUrl(
+        `${CODEX_RELAY_PREFIX}/backend-api/codex/files`,
         'POST',
-        'https://yunwu.ai/v1',
-        { appsPluginsEnabled: true },
+        CODEX_OFFICIAL_UPSTREAM_BASE_URL,
       )
-      assert.ok('error' in thirdParty && thirdParty.error.code === 'PATH_NOT_ALLOWED')
+      assert.ok('error' in disabledFiles && disabledFiles.error.code === 'PATH_NOT_ALLOWED')
+
+      // Third-party upstream must not accept /ps/mcp or /files even when appsPluginsEnabled=true
+      for (const suffix of ['/ps/mcp', '/files', '/files/file_1/uploaded']) {
+        const thirdParty = mapCodexRelayUrl(
+          `${CODEX_RELAY_PREFIX}/v1${suffix}`,
+          'POST',
+          'https://yunwu.ai/v1',
+          { appsPluginsEnabled: true },
+        )
+        assert.ok('error' in thirdParty && thirdParty.error.code === 'PATH_NOT_ALLOWED')
+      }
     } finally {
       await close(server)
     }

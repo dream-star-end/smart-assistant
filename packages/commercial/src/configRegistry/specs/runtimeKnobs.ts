@@ -96,7 +96,7 @@ export const RUNTIME_KNOB_L1_SPECS: readonly ConfigKeySpec<any>[] = [
     envKey: 'OC_CODEX_RELAY_APPS_PLUGINS',
     domain: 'AccountPool/Proxy',
     owner: 'llm-proxy',
-    description: 'Dogfood opt-in to forward official Codex apps/plugins discovery and /ps/mcp paths through the Codex relay',
+    description: 'Dogfood opt-in to forward allowlisted official Codex /ps/mcp (video_understanding) and /files upload paths through the Codex relay',
     defaultValue: false,
     riskTier: 'T1',
   }),
