@@ -136,12 +136,13 @@ type Market = Awaited<ReturnType<typeof localMarket>>
 function isSafeRelManifestPath(value: unknown, expected: string, allowSubdir = false): boolean {
   if (typeof value !== 'string') return false
   const trimmed = value.trim()
-  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('\\') || trimmed.includes('..') || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('\\') || trimmed.includes('..') ||
+      Array.from(trimmed).some(ch => { const code = ch.charCodeAt(0); return code < 32 || code === 127 })) {
     return false
   }
   const normalized = trimmed.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')
   if (normalized === expected) return true
-  if (!allowSubdir || !normalized.startsWith(expected + '/')) return false
+  if (!allowSubdir || !normalized.startsWith(`${expected}/`)) return false
   return normalized.split('/').every(seg => seg.length > 0 && seg !== '.' && seg !== '..')
 }
 

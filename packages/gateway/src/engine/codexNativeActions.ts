@@ -23,8 +23,8 @@ async function stripCachedMcpDefinitions(cacheDir: string): Promise<void> {
     if (!st.isSymbolicLink() && st.isFile()) {
       const parsed = record(JSON.parse(await readFile(manifestPath, 'utf8')))
       if ('mcpServers' in parsed) {
-        delete parsed.mcpServers
-        await writeFile(manifestPath, JSON.stringify(parsed, null, 2))
+        const { mcpServers: _omitted, ...cleaned } = parsed
+        await writeFile(manifestPath, JSON.stringify(cleaned, null, 2))
       }
     }
   } catch (err) {

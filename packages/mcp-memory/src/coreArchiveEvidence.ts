@@ -65,7 +65,7 @@ export function archiveEvidence(
 
   // If an active document already matches all extracted query terms, keep live results.
   for (const doc of candidates) {
-    const text = (basename(doc.path) + '\n' + doc.content).normalize('NFKC').toLowerCase()
+    const text = `${basename(doc.path)}\n${doc.content}`.normalize('NFKC').toLowerCase()
     if (terms.every(term => text.includes(term))) return
   }
   return { requiredTerms: terms }

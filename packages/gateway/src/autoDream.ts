@@ -284,7 +284,7 @@ type DreamAttempt = DreamScan & {
 type ValidatedAttempt = DreamAttempt & { proposal: Proposal; anchors: EvidenceAnchors; decisionUsed: boolean }
 
 function sameLearningPolicy(actual: AutoDreamPolicy | null, expected: DreamPolicy): actual is DreamPolicy {
-  return Boolean(actual && actual.enabled && actual.mode === 'legacy_memory_v1' && actual.modelId === expected.modelId &&
+  return Boolean(actual?.enabled && actual.mode === 'legacy_memory_v1' && actual.modelId === expected.modelId &&
     actual.authorizationEpoch === expected.authorizationEpoch && actual.learningEpoch === expected.learningEpoch &&
     actual.enhanced === expected.enhanced)
 }

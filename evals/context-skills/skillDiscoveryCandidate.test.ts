@@ -47,14 +47,14 @@ test('refuses stale, revised and revoked metadata even when input is edited in p
 
 test('scope, echo and work bounds: no bodies, unique names, stable order, top three only', () => {
   const rows = ['d', 'c', 'b', 'a'].map(id => ({
-    name: 'binder-' + id, description: '整理彩色版画', body: '灰色档案', tags: ['装订'],
+    name: `binder-${id}`, description: '整理彩色版画', body: '灰色档案', tags: ['装订'],
   }))
   const index = compileSkillDiscovery(rows)
   assert.deepEqual(index.rank('装订', rows).names, ['binder-a', 'binder-b', 'binder-c'])
   assert.deepEqual(index.rank('灰色档案', rows).names, [])
-  assert.deepEqual(index.rank(' '.repeat(320) + '装订', rows).names, [])
+  assert.deepEqual(index.rank(`${' '.repeat(320)}装订`, rows).names, [])
   assert.throws(() => compileSkillDiscovery(rows.concat(rows)))
-  assert.throws(() => compileSkillDiscovery(Array.from({ length: 513 }, (_, i) => ({ name: 'test-' + i, description: '' }))))
+  assert.throws(() => compileSkillDiscovery(Array.from({ length: 513 }, (_, i) => ({ name: `test-${i}`, description: '' }))))
   const redacted = [{ name: 'private-key', description: '装订书籍' }]
   assert.deepEqual(compileSkillDiscovery(redacted).rank('private-key', redacted).names, [])
 })

@@ -76,7 +76,7 @@ test('same agent shares in-flight preparation only and loads once per sample; ov
   assert.equal(loads, 1)
   assert.deepEqual(results.map(r => r.rankings?.existing_keyword_fallback[0]?.name), ['office-sheet', 'summary-v2'])
   rows = [skill('fresh')]
-  const next = await work.observe('main', 'fresh ' + 'x'.repeat(3000), Date.now())
+  const next = await work.observe('main', `fresh ${'x'.repeat(3000)}`, Date.now())
   assert.equal(next.status, 'ok')
   assert.equal(next.rankings?.existing_keyword_fallback[0]?.name, 'fresh')
   assert.equal(loads, 2)

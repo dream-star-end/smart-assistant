@@ -442,8 +442,8 @@ export async function handleQmdEmbedLocal(
 /** Internal-only hot path: same validated local model and warm cache. It
  * cannot select a remote provider or accept an untrusted model location. */
 const QMD_RECALL_FAILURE_COOLDOWN_MS = 60_000
-const QMD_RECALL_CONCURRENCY_LIMIT = 2
-const QMD_RECALL_WAIT_TIMEOUT_MS = 1_500
+const QMD_RECALL_CONCURRENCY_LIMIT = 2 // limit-registered: gateway.qmd_recall.concurrency_limit
+const QMD_RECALL_WAIT_TIMEOUT_MS = 1_500 // limit-registered: gateway.qmd_recall.wait_timeout_ms
 
 export interface EmbedLocalForRecallDeps {
   env?: NodeJS.ProcessEnv

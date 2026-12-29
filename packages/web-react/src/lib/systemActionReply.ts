@@ -40,7 +40,7 @@ export function replyCard(
   actions: SystemActionCardActions | undefined,
   session: string | undefined,
   agent: string | undefined,
-  rows: readonly BuildModeMessageLike[] | null | undefined,
+  rows: readonly (BuildModeMessageLike & { cronPush?: boolean })[] | null | undefined,
 ): Card | null {
   const cards = actions && mounted.get(actions);
   if (!session || !agent || !cards || cards.size !== 1 || !rows?.length) return null;
