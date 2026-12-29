@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# OCV5-1350: shared-trunk CI reads each original commit's %b, not the PR body.
-# Catch syntax before the SHA exists; never rewrite a fix, invent an ID or
-# require a ledger entry here (the next commit binds the new SHA).
+# 2026-12-29: fix(v5) Incident trailer requirement removed by default per user instruction.
+# Set OC_V5_ENFORCE_FIX_TRAILER_GATE=1 to opt back into strict Incident trailer pre-check.
 set -euo pipefail
+[[ "${OC_V5_ENFORCE_FIX_TRAILER_GATE:-0}" == "1" ]] || exit 0
 msg="$(git stripspace --strip-comments < "$1")"
 [[ "$msg" == 'fix(v5)'* ]] || exit 0
 [[ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ]] || exit 0

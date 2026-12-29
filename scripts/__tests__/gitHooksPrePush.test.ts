@@ -152,7 +152,7 @@ test('.githooks/pre-push exists and is executable', () => {
   assert.ok((st.mode & 0o111) !== 0, '.githooks/pre-push must have executable permission bits')
 })
 
-test('OCV5-1350: commit-msg rejects a missing or malformed incident before minting the original SHA', (t) => {
+test('commit-msg allows fix(v5) without Incident trailer by default and enforces when OC_V5_ENFORCE_FIX_TRAILER_GATE=1', (t) => {
   const { dir, headSha } = createFixture(t)
   const hook = join(ROOT, '.githooks/commit-msg')
   assert.ok((statSync(hook).mode & 0o111) !== 0)
@@ -167,12 +167,34 @@ test('OCV5-1350: commit-msg rejects a missing or malformed incident before minti
   const paths = checker.match(/const TRAILER_GATE_SURFACES = (\[[^\]]+\]);/)![1]!
   const surfaces: string[] = JSON.parse(paths.replace(/,\s*\]/, ']'))
   assert.ok(surfaces.includes('packages/commercial/'))
+
+  // Default behavior: fix(v5) without Incident trailer is allowed across all surfaces.
+  mkdirSync(join(dir, 'packages/commercial'), { recursive: true })
+  writeFileSync(join(dir, 'packages/commercial/default-ok.ts'), 'export {}\n')
+  git(dir, 'add', 'packages/commercial/default-ok.ts')
+  const defaultEnv = { ...process.env }
+  Reflect.deleteProperty(defaultEnv, 'OC_V5_ENFORCE_FIX_TRAILER_GATE')
+  const defaultCommit = spawnSync('git', ['commit', '-m', subject], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: defaultEnv,
+  })
+  assert.equal(defaultCommit.status, 0, defaultCommit.stderr)
+  assert.equal(git(dir, 'log', '-1', '--format=%s'), subject)
+  git(dir, 'reset', '--hard', headSha)
+
+  // Opt-in enforcement: OC_V5_ENFORCE_FIX_TRAILER_GATE=1 still rejects missing/malformed trailers.
+  const optInEnv = { ...defaultEnv, OC_V5_ENFORCE_FIX_TRAILER_GATE: '1' }
   for (const surface of surfaces) {
     mkdirSync(join(dir, surface), { recursive: true })
     writeFileSync(join(dir, surface, 'producer.ts'), 'export {}\n')
     git(dir, 'add', surface)
     for (const suffix of ['', '\n\nIncident: OCV5-1312', '\nIncident: INC-20261215-TEST']) {
-      const r = spawnSync('git', ['commit', '-m', subject + suffix], { cwd: dir, encoding: 'utf8' })
+      const r = spawnSync('git', ['commit', '-m', subject + suffix], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: optInEnv,
+      })
       assert.equal(r.status, 1, surface + r.stderr)
       assert.match(r.stderr, /bug\(v5\).*Incident:/s)
       assert.equal(git(dir, 'rev-parse', 'HEAD'), headSha)
@@ -181,7 +203,12 @@ test('OCV5-1350: commit-msg rejects a missing or malformed incident before minti
     git(dir, 'reset', '-q', 'HEAD', '--', surface)
   }
   git(dir, 'add', 'packages/commercial/')
-  git(dir, 'commit', '-qm', subject, '-m', 'Incident: INC-20261215-TEST')
+  const optInOk = spawnSync('git', ['commit', '-qm', subject, '-m', 'Incident: INC-20261215-TEST'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: optInEnv,
+  })
+  assert.equal(optInOk.status, 0, optInOk.stderr)
   assert.equal(git(dir, 'log', '-1', '--format=%b'), 'Incident: INC-20261215-TEST')
   const fix = git(dir, 'rev-parse', 'HEAD')
   const ledger = 'e2e/session-display/incidents.json'
@@ -215,6 +242,42 @@ test('OCV5-1350: commit-msg rejects a missing or malformed incident before minti
   writeFileSync(join(dir, 'tracked.txt'), 'outside the six packages')
   git(dir, 'commit', '-qam', 'fix(v5): documentation only')
   assert.equal(git(dir, 'log', '-1', '--format=%B'), 'fix(v5): documentation only')
+})
+
+test('check-v5-fix-trailers.sh and check-v5-incident-regressions.ts skip fix(v5) Incident trailer enforcement by default', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-fix-trailer-default-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  git(dir, 'init', '-b', 'feat/v5-aurora-rewrite')
+  mkdirSync(join(dir, 'packages/commercial'), { recursive: true })
+  writeFileSync(join(dir, 'packages/commercial/app.ts'), 'export const a = 1\n')
+  git(dir, 'add', '.')
+  git(dir, 'commit', '-m', 'fix(v5): ordinary bug fix without incident trailer')
+
+  const cleanEnv = { ...process.env }
+  Reflect.deleteProperty(cleanEnv, 'OC_V5_ENFORCE_FIX_TRAILER_GATE')
+
+  const shRes = spawnSync('bash', [join(ROOT, 'scripts/check-v5-fix-trailers.sh'), '--repo', dir], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: cleanEnv,
+    timeout: 15_000,
+  })
+  assert.equal(shRes.status, 0, shRes.stderr)
+  assert.match(shRes.stdout, /disabled by default/)
+
+  const tsRes = spawnSync(
+    join(ROOT, 'node_modules/.bin/tsx'),
+    [join(ROOT, 'scripts/check-v5-incident-regressions.ts'), '--trailer-only'],
+    {
+      cwd: ROOT,
+      encoding: 'utf8',
+      env: cleanEnv,
+      timeout: 20_000,
+    },
+  )
+  assert.equal(tsRes.status, 0, tsRes.stderr)
+  assert.match(tsRes.stdout, /disabled by default/)
+  assert.match(tsRes.stdout, /PASS \(trailer-only\)/)
 })
 
 test('non-protected feature branch push exits 0 without blocking even when worktree is dirty', (t) => {

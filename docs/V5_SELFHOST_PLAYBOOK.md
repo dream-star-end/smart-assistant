@@ -146,14 +146,11 @@
 | 级别 | 触发范围 | 提交前缀 | 本地快门建议 | CI 与合并策略 |
 |---|---|---|---|---|
 | **T0** | env / 文案 / 配置 / 文档 | `chore/docs(v5):` | `<15s`（相关单测 + `npm run check:docs-links`） | **不上审**；PR 阻断 CI 绿灯即可合入 |
-| **T1** | 单包 UI / 样式 / 组件 / 局部 Bug | `ui/bug/perf/refactor(v5):`（事故见下） | 迭代 `<20s` / 收口 `<60s`（目标单测 + 增量 `tsc` + `npm run check:ui-gates`；改入口/CSS 跑 `npm run build:web-react`） | **不上审**；CI 跑前端单测 / `typecheck:preview` / `test:browser` / 布局不变量与 L1 静态门，阻断绿灯即可合入 |
-| **T2** | 跨包、`gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | `bug/perf/refactor(v5):`（事故见下） | `<2min`（四象限/迁移三问自查 + 目标单测 + `npm run check:governance:fast`（10 项纯机械 `core` 门）+ 涉容器包跑 `node packages/cli/scripts/build-container-gateway.mjs`） | **`dogfood` 默认 0 `auditor`、0 阻断 LLM 门禁**，本地过门后提 PR 并登记搭车，worker 等必需 CI 通过再合入；仅 **`prod`（`kl-mirror`）高危红线**或用户显式点名时按需派跨家族 `auditor`（上限 1 轮非阻断核查） |
+| **T1** | 单包 UI / 样式 / 组件 / 局部 Bug | `ui/fix/bug/perf/refactor(v5):` | 迭代 `<20s` / 收口 `<60s`（目标单测 + 增量 `tsc` + `npm run check:ui-gates`；改入口/CSS 跑 `npm run build:web-react`） | **不上审**；CI 跑前端单测 / `typecheck:preview` / `test:browser` / 布局不变量与 L1 静态门，阻断绿灯即可合入 |
+| **T2** | 跨包、`gateway` / 协议 / 存储 / 计费 / 迁移 / 权限 | `fix/bug/perf/refactor(v5):` | `<2min`（四象限/迁移三问自查 + 目标单测 + `npm run check:governance:fast`（10 项纯机械 `core` 门）+ 涉容器包跑 `node packages/cli/scripts/build-container-gateway.mjs`） | **`dogfood` 默认 0 `auditor`、0 阻断 LLM 门禁**，本地过门后提 PR 并登记搭车，worker 等必需 CI 通过再合入；仅 **`prod`（`kl-mirror`）高危红线**或用户显式点名时按需派跨家族 `auditor`（上限 1 轮非阻断核查） |
 | **纯机械保命底线（0 阻断 LLM）** | `dogfood` 自动执行破坏性 DB 迁移（`migrations/*.sql`）与日成本熔断 | 候选分支 PR | 准备 PR + 完整影响评估与回滚方案；先跑通 `npm run check:governance:fast`（含 `check-pg-migration-safety.ts`） | **`dogfood` 全链路 100% 确定性机械检查（OCV5-1194，0 自动 LLM 调用）**：`oc-governor` 机械破坏性 DDL 黑名单仅拦截 `migrations/*.sql` 中的真破坏/锁表语句（`DROP DATABASE/SCHEMA/TABLE`、`TRUNCATE`、`DROP COLUMN`/`RENAME`/`ALTER TYPE`/无默认 `ADD NOT NULL`/无 `WHERE` `DELETE`），常规 `CREATE OR REPLACE FUNCTION`/`GRANT`/`REVOKE`/`DROP CONSTRAINT`/安全 `DO $$` 与 `db/rollbacks/*.sql`、`db/manual/*.sql`、`db/compensations/*.sql`、`db/deferred/*.sql` 一律 0 LLM 秒放行；确需破坏性迁移时由人工/显式凭证 `issue-blast-voucher` 放行 |
 
-- **单主干提交与事故回归**：本地快门和个人版发车不强制每个修复建事故，但 PR 的必需检查 `web-react` 包含跨包 `check:v5:incidents`。它逐条读取原始非合并提交，不能靠改 PR 描述或后续空提交补编号。
-  - 普通修复用 `bug(v5):` 或准确的模块范围，PR 标题同理。真实事故不得改名前缀规避、虚构编号或用工单号充当事故号。
-  - 对 `scripts/check-v5-incident-regressions.ts` 的 `TRAILER_GATE_SURFACES`，`fix(v5)` 表示事故修复。原提交标题后空一行写 `Incident: INC-YYYYMMDD-SLUG`，**下一提交**再把原 SHA 登记到 `incidents.json` 的 `rootFixCommit` 或 `coverageCommits` 并绑定回归证据。例外仍须有效审批与精确 SHA 的 waiver。提 PR 前跑 `npm run check:v5:incidents`，按 §5.3 保留血缘。
-  - 本仓 `git config core.hooksPath .githooks`；`commit-msg` 只对相关暂存改动预检格式，不改写消息、不代签审批，不代替 CI。已推送的无效原提交不要强推：新分支重放、对比应用树、登记证据后替换 PR。
+- **单主干提交与事故回归（2026-12-29 简化）**：默认已移除 `fix(v5)` 提交强制附带 `Incident: INC-YYYYMMDD-SLUG` trailer 的限制（`.githooks/commit-msg`、`scripts/check-v5-fix-trailers.sh` 与 `scripts/check-v5-incident-regressions.ts` 均默认放行，仅显式设 `OC_V5_ENFORCE_FIX_TRAILER_GATE=1` 时启用）；普通修复可自由使用 `fix(v5):` 或 `bug(v5):`。既有已登记在 `e2e/session-display/incidents.json` 中的回归测试与断言仍由 `npm run check:v5:incidents` 持续校验。
 - **多会话并发防踩踏**：并行改码前必须声明触碰面，触碰面有交集时**强制串行**，各自在独立 worktree 开发。
 - **CI 结果判读**：阻断 job 变红必须修根因；`continue-on-error: true` 的 advisory 步骤仅供质量观测，不阻断合入（若出现明显由本次改动引入的真实缺陷则顺手修复）。
 
