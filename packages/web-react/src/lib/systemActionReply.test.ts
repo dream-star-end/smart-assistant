@@ -32,9 +32,9 @@ function fixture() {
 
 describe("user confirmation messages for the current agent's system actions", () => {
   it("accepts explicit whole instructions only and sends a lookup, not an approval credential", () => {
-    for (const s of ["确认", "帮我确认", "请帮我确认。", "确认执行", "同意执行", "确认，继续", "Confirm!"])
+    for (const s of ["确认", "帮我确认", "请帮我确认。", "确认执行", "同意执行", "确认，继续", "Confirm!", "好的，确认", "确认吧", "确认恢复", "同意"])
       expect(isConfirmationReply(s)).toBe(true);
-    for (const s of ["不确认", "确认？", "好", "我说的是我直接发送确认", "确认\n", "确认之前先暂停", "「确认」", ""])
+    for (const s of ["不确认", "确认？", "好", "好的", "我说的是我直接发送确认", "确认\n", "确认之前先暂停", "「确认」", ""])
       expect(isConfirmationReply(s)).toBe(false);
     const followup = confirmationFollowup("帮我确认", id);
     expect(followup).toContain("帮我确认\n");
@@ -54,18 +54,31 @@ describe("user confirmation messages for the current agent's system actions", ()
     expect(valid()).toBe(true);
     expect(await sendSystemActionReply(actions, card, valid)).toBe(true);
   });
-  it("requires a mounted owner card in this session and the last assistant response", () => {
+  it("requires a mounted owner card in this session and allows confirming after follow-up Q&A or cron notices", () => {
     const { card, actions, valid, remove } = fixture();
     expect(valid()).toBe(true);
     expect(replyCard(actions, "other", agent, [last])).toBeNull();
     expect(replyCard(actions, session, "other", [last])).toBeNull();
     expect(replyCard({ ...actions }, session, agent, [last])).toBeNull();
+    // Follow-up user questions, normal assistant answers, and cron pushes do not invalidate an unexpired card.
+    expect(replyCard(actions, session, agent, [
+      last,
+      { role: "user", text: "这会扣费吗？" },
+      { role: "assistant", text: "不会扣费，仅做只读校验。" },
+    ])).toBe(card);
+    expect(replyCard(actions, session, agent, [last, { role: "assistant", text: "定时提醒", cronPush: true }])).toBe(card);
+    // Streaming, duplicate/forged proposalId, or standalone cancelled/cronPush rows must still fail closed.
     for (const row of [
-      { ...last, role: "user" }, { ...last, _completed: false }, { ...last, cancelled: true }, { ...last, cronPush: true },
-      { ...last, text: "其他回答" }, { ...last, text: last.text + last.text },
+      { ...last, _completed: false },
+      { ...last, text: last.text + last.text },
       { ...last, text: last.text.replace('"proposalId"', '"args":{},"proposalId"') },
       { ...last, text: last.text.replace("```ui", "```example") },
     ]) expect(replyCard(actions, session, agent, [last, row])).toBeNull();
+    for (const standalone of [
+      { ...last, role: "user" },
+      { ...last, cancelled: true },
+      { ...last, cronPush: true },
+    ]) expect(replyCard(actions, session, agent, [standalone])).toBeNull();
     const detach = registerReplyCard(actions, { ...card });
     expect(valid()).toBe(false);
     detach();

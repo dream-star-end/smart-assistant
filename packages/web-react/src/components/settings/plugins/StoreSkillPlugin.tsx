@@ -12,7 +12,7 @@ type PackageAction = Exclude<CodexNativeAction["action"], "skill">;
 const verbs = { install: "安装", update: "更新", uninstall: "卸载", enable: "启用", disable: "停用" };
 
 function supported(detail: CodexNativeDetail) {
-  return installablePlugin(detail.plugin) && detail.mcpServers.length === 0;
+  return installablePlugin(detail.plugin);
 }
 
 // One review and one write path for the store's +, the detail CTA and My Plugins.
@@ -45,7 +45,7 @@ export function reviewStorePlugin(
           <span className="break-words [overflow-wrap:anywhere]">
             {p.name}{version && ` · ${version}`}<br />
             {action === "uninstall" ? "将移除此插件及其附带的技能，不会撤销外部服务的授权。"
-              : `含 ${fresh.skills.length} 项技能，下一轮对话起生效。插件可能提供指令和可执行脚本，已安装版本可能自动同步。请只使用可信插件。`}
+              : `含 ${fresh.skills.length} 项技能，下一轮对话起生效。${fresh.mcpServers.length > 0 || p.hasMcp ? "仅安装附带技能，不会启用该插件的独立 MCP 服务。" : ""}插件可能提供指令和可执行脚本，已安装版本可能自动同步。请只使用可信插件。`}
           </span>
         ),
       },

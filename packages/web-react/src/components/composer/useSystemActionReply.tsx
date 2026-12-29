@@ -17,6 +17,7 @@ export function useSystemActionReply(
   const chat = useChatLiveContext();
   const toast = useToast();
   const [armed, arm] = useState<ReturnType<typeof replyCard>>(null);
+  const [dismissedCardId, setDismissedCardId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const current = useRef<typeof armed>(null);
   const locked = useRef(false);
@@ -33,7 +34,7 @@ export function useSystemActionReply(
     if (!bound && armed) arm(null);
     return () => { current.current = null; };
   }, [bound, armed, actions, session]);
-  useLayoutEffect(() => { arm(null); }, [session, agent, actions]);
+  useLayoutEffect(() => { arm(null); setDismissedCardId(null); }, [session, agent, actions]);
   useLayoutEffect(() => {
     if (!bound) return;
     const timer = window.setTimeout(() => arm(old => old === bound ? null : old),
@@ -41,18 +42,34 @@ export function useSystemActionReply(
     return () => window.clearTimeout(timer);
   }, [bound]);
 
-  // Only actual typing or direct keyboard deletion in the foreground can arm
-  // the visible alternative send button. History, predictions, paste, composer
-  // prefill and restores never constitute an approval gesture.
+  // Allow explicit user gestures (voice transcription, clicking a `next` bubble)
+  // to arm the confirmation banner without requiring a keyboard InputEvent.
+  function armText(next: string) {
+    setDismissedCardId(null);
+    const candidate = enabled && !document.hidden && isConfirmationReply(next) ? activeCard() : null;
+    arm(candidate?.available() ? candidate : null);
+  }
+
+  // Allow any trusted foreground input (typing, IME, paste, dictation, deletion)
+  // to arm the confirmation banner; untrusted synthetic input events never arm.
   function onInput(event: InputEvent, next: string) {
-    const inputType = typeof event?.inputType === "string" ? event.inputType : "";
-    const allowedInputType =
-      ["insertText", "insertCompositionText", "insertFromComposition", "insertReplacementText"].includes(inputType) ||
-      inputType.startsWith("delete");
-    const candidate = enabled && event.isTrusted && !document.hidden && isConfirmationReply(next) &&
-      allowedInputType
+    setDismissedCardId(null);
+    const candidate = enabled && Boolean(event?.isTrusted) && !document.hidden && isConfirmationReply(next)
       ? activeCard() : null;
     arm(candidate?.available() ? candidate : null);
+  }
+
+  function resolveDirect(text?: string) {
+    if (bound) return bound;
+    if (!enabled || !text || document.hidden || !isConfirmationReply(text)) return null;
+    const candidate = activeCard();
+    if (!candidate || !candidate.available()) return null;
+    if (dismissedCardId && dismissedCardId === candidate.detail.id) return null;
+    return candidate;
+  }
+
+  function canSendText(text?: string) {
+    return Boolean(resolveDirect(text));
   }
 
   const live = useRef<() => boolean>(() => false);
@@ -61,17 +78,26 @@ export function useSystemActionReply(
       activeCard() === bound);
     return () => { live.current = () => false; };
   });
-  async function send(trusted: boolean, notifyAgent: (id: string, sessionId: string) => unknown) {
-    if (!trusted || !session || !actions || !bound || locked.current || !live.current()) return false;
+  async function send(
+    trusted: boolean,
+    notifyAgent: (id: string, sessionId: string) => unknown,
+    directText?: string,
+  ) {
+    const target = bound ?? (trusted ? resolveDirect(directText) : null);
+    if (!trusted || !session || !actions || !target || locked.current) return false;
+    const stillValid = bound
+      ? () => current.current === target && live.current()
+      : () => !document.hidden && activeCard() === target;
+    if (!stillValid()) return false;
     locked.current = true;
     setPending(true);
     try {
-      const received = await sendSystemActionReply(actions, bound, () => current.current === bound && live.current());
+      const received = await sendSystemActionReply(actions, target, stillValid);
       if (!received) return false;
       // The owner's decision is complete. Chat delivery has independent
       // billing/availability checks; never resubmit the action on a send error.
       try {
-        if (current.current !== bound || await notifyAgent(bound.detail.id, session) === false) {
+        if ((bound && current.current !== target) || await notifyAgent(target.detail.id, session) === false) {
           toast("操作已有回执，消息未发给助手。请查看卡片，无需再次确认。", "info");
         }
       } catch {
@@ -81,7 +107,7 @@ export function useSystemActionReply(
     } finally {
       locked.current = false;
       setPending(false);
-      arm(old => old === bound ? null : old);
+      arm(old => old === target ? null : old);
     }
   }
   const preview = bound?.detail.preview;
@@ -128,7 +154,10 @@ export function useSystemActionReply(
         <button
           type="button"
           disabled={pending}
-          onClick={() => arm(null)}
+          onClick={() => {
+            if (bound) setDismissedCardId(bound.detail.id);
+            arm(null);
+          }}
           className="shrink-0 rounded-md px-2 py-0.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:min-h-9"
         >
           仅发消息
@@ -159,5 +188,5 @@ export function useSystemActionReply(
       </p>
     </output>
   );
-  return { onInput, send, armed: Boolean(bound), high, pending, banner };
+  return { onInput, armText, canSendText, send, armed: Boolean(bound), high, pending, banner };
 }

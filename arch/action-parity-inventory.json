@@ -17,8 +17,8 @@
     },
     "byBusinessCapability": {
       "readable": 88,
-      "direct_writable": 33,
-      "confirm_required": 29,
+      "direct_writable": 34,
+      "confirm_required": 28,
       "manual_only": 110,
       "exempt": 12,
       "unverified": 335
@@ -8514,10 +8514,10 @@
         "admin.pools.flow-enable"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:admin-ops:write:high:admin",
+      "businessHandler": "oc-system:v1:master:admin-ops:write:low:admin",
       "authoritativePolicyId": "policy.admin.op.admin.pools.flow-enable",
       "coverageStatus": "full",
-      "businessCapability": "confirm_required",
+      "businessCapability": "direct_writable",
       "criticalDomain": true,
       "owner": "admin-ops",
       "targetMilestone": "P0"

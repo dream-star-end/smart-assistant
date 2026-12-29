@@ -31,6 +31,7 @@ import {
   sniffFlowMime,
 } from './protocol.js'
 import { POOL_VERSION, type FlowServicePool, type Slot } from './servicePool.js'
+import { verifyMusic } from './music.js'
 import {
   FlowPoolUpscaleStore,
   upscalePooledAsset,
@@ -54,6 +55,9 @@ const HEARTBEAT_TIMEOUT_MS = 90_000
 const TICK_INTERVAL_MS = 5_000
 const RESULT_RETENTION_MS = 2 * 60 * 60 * 1000
 const USER_RUNNING_PER_KIND = 3
+const BUSY_QUARANTINE_THRESHOLD = 3
+const BUSY_STRIKE_WINDOW_MS = 10 * 60_000
+const BUSY_BACKOFF_BASE_MS = 15_000
 
 export type FlowSessionCheck = 'ok' | 'superseded' | 'unknown'
 
@@ -144,6 +148,8 @@ export interface FlowBridgeHubOptions {
   poolContainer?: string
   servicePool?: FlowServicePool
   upscaleRunner?: FlowPoolUpscaleRunner
+  verifyMusic?: (slot: Slot) => Promise<boolean>
+  busyBackoffBaseMs?: number
   store: FlowStore
   billing: FlowBilling
   stateRoot: string
@@ -238,6 +244,8 @@ export class FlowBridgeHub {
   private readonly retention?: FlowRetention
   private readonly upscaleOrigins?: FlowPoolUpscaleStore
   private readonly upscaleRunner: FlowPoolUpscaleRunner
+  private readonly verifyMusicFn: (slot: Slot) => Promise<boolean>
+  private readonly busyBackoffBaseMs: number
   private readonly store: FlowStore
   private readonly billing: FlowBilling
   private readonly stateRoot: string
@@ -266,7 +274,9 @@ export class FlowBridgeHub {
   // Preserve queued (never submitted) jobs during an authorized BUSY recheck.
   // This only delays failure; it grants no permission to operate a held slot.
   private busyGraceUntil = 0
-  // The owner may delegate one BUSY recovery for this exact verification, never across a restart.
+  // Transient pre-submit BUSY strikes per slot: back off briefly before quarantining.
+  private readonly busyStrikes = new Map<Slot, { count: number; lastAt: number; cooldownUntil: number }>()
+  // Cached in-memory approval callbacks; persisted recoverOnceUntil lives on servicePool.
   private readonly recovery = new Map<Slot, { version: string; expires: number; approval: FlowOwnerApproval }>()
 
   constructor(opts: FlowBridgeHubOptions) {
@@ -298,6 +308,8 @@ export class FlowBridgeHub {
       opts.upscaleRunner ??
       ((input) =>
         upscalePooledAsset({ ...input, container: input.container ?? this.poolContainer }))
+    this.verifyMusicFn = opts.verifyMusic ?? verifyMusic
+    this.busyBackoffBaseMs = Math.max(0, opts.busyBackoffBaseMs ?? BUSY_BACKOFF_BASE_MS)
     this.store = opts.store
     this.billing = opts.billing
     this.stateRoot = opts.stateRoot
@@ -378,6 +390,7 @@ export class FlowBridgeHub {
   async stop(): Promise<void> {
     this.stopped = true
     this.recovery.clear()
+    this.busyStrikes.clear()
     if (this.tickTimer) {
       clearInterval(this.tickTimer)
       this.tickTimer = null
@@ -453,6 +466,16 @@ export class FlowBridgeHub {
     return { ...member, allUsers: this.allowedUids === 'all' }
   }
 
+  private busyCooldownSlots(): Set<number> {
+    const blocked = new Set<number>()
+    const now = Date.now()
+    for (const [slot, strike] of this.busyStrikes) {
+      if (strike.cooldownUntil > now) blocked.add(slot)
+      else if (now - strike.lastAt >= BUSY_STRIKE_WINDOW_MS) this.busyStrikes.delete(slot)
+    }
+    return blocked
+  }
+
   async enableOwnerFlow(
     slot: Slot, version: string, music: boolean, recoverOnce: boolean, approval: FlowOwnerApproval,
   ) {
@@ -462,20 +485,23 @@ export class FlowBridgeHub {
     check()
     await approval.reauthorize()
     check()
+    const recoverOnceUntil = recoverOnce ? Date.now() + 86_400_000 : undefined
     const member = await this.pool!.enableVerified(slot, version, music, approval.verifyMusic, async () => {
       await approval.reauthorize()
       check()
-    })
+    }, recoverOnceUntil)
     if (this.stopped || this.pool!.ownerState(slot)?.version !== member.version) return member
+    this.busyStrikes.delete(slot)
     this.recovery.delete(slot)
-    if (recoverOnce) this.recovery.set(slot, {
-      version: member.version, expires: Date.now() + 86_400_000, approval,
+    if (recoverOnce && recoverOnceUntil) this.recovery.set(slot, {
+      version: member.version, expires: recoverOnceUntil, approval,
     })
     this.dispatchQueued()
     return member
   }
 
-  // Quarantine remains synchronous. Only a pre-submit BUSY may consume the opt-in.
+  // Quarantine remains synchronous. Only a pre-submit BUSY may consume the opt-in
+  // (either in-memory or persisted across restarts in service-pool.json).
   // Failed jobs are final; a fresh verification only permits future submissions.
   private holdSlot(slot: Slot, issue: string) {
     const grant = this.recovery.get(slot)
@@ -485,18 +511,30 @@ export class FlowBridgeHub {
     this.busyGraceUntil = issue === 'FLOW_STUDIO_BROWSER_BUSY' && !this.pool?.online
       ? Date.now() + Math.min(120_000, this.queueWaitMs)
       : 0
-    if (!grant || !before || grant.version !== before.version || before.status !== 'active' ||
+    if (!before || before.status !== 'active' ||
         this.pool?.list(new Set()).some(s => s.slot === slot && s.musicBusy) ||
-        issue !== 'FLOW_STUDIO_BROWSER_BUSY' || grant.expires <= Date.now()) return
+        issue !== 'FLOW_STUDIO_BROWSER_BUSY') return
+    const now = Date.now()
+    const inMemoryValid = Boolean(grant && grant.version === before.version && grant.expires > now)
+    const persistedExpires = before.recoverOnceUntil
+    const persistedValid = Boolean(persistedExpires && persistedExpires > now)
+    if (!inMemoryValid && !persistedValid) return
+    const expires = inMemoryValid ? grant!.expires : persistedExpires!
+    const approval: FlowOwnerApproval = inMemoryValid
+      ? grant!.approval
+      : {
+          reauthorize: async () => {},
+          verifyMusic: this.verifyMusicFn,
+          recovered: async () => {},
+        }
     const held = this.pool?.ownerState(slot)
     if (!held || held.status !== 'review') return
     return async () => {
-      const approval = grant.approval
       await this.enableOwnerFlow(slot, held.version, before.music, false, {
         ...approval,
         reauthorize: async () => {
           await approval.reauthorize()
-          if (Date.now() >= grant.expires) throw new FlowError(409, 'FLOW_BUSY', '一次性授权已到期')
+          if (Date.now() >= expires) throw new FlowError(409, 'FLOW_BUSY', '一次性授权已到期')
         },
       })
       await approval.recovered()
@@ -575,6 +613,7 @@ export class FlowBridgeHub {
     if (active && !this.poolWorkerOnline()) throw new FlowError(503, 'FLOW_POOL_OFFLINE', '生成服务尚未连接')
     if (active && this.occupiedSlots().has(slot)) throw new FlowError(409, 'FLOW_BUSY', '等待当前任务完成')
     this.recovery.delete(slot)
+    this.busyStrikes.delete(slot)
     await this.pool.configure(slot, active)
     this.dispatchQueued()
     return this.poolView()
@@ -741,7 +780,9 @@ export class FlowBridgeHub {
         if (!pending.pooled && singleLaneBusy) { i++; continue }
         if (!directCli) {
           if (pending.pooled) {
-            const blocked = pending.rejectedSlot ? new Set(occupied).add(pending.rejectedSlot) : occupied
+            const blocked = new Set(occupied)
+            for (const s of this.busyCooldownSlots()) blocked.add(s)
+            if (pending.rejectedSlot) blocked.add(pending.rejectedSlot)
             const slot = sess.bridgeVersion === POOL_VERSION ? this.pool?.pick(blocked) : undefined
             if (!slot) { i++; continue }
             pending.slot = slot
@@ -989,8 +1030,22 @@ export class FlowBridgeHub {
       body = { ...body, flow_project_id: null, flow_media_ids: [], upstream_error_code: undefined }
       if (!body.ok) {
         const issue = body.error_code ?? ''
-        if (issue === 'FLOW_STUDIO_BROWSER_LOGIN' || issue === 'FLOW_STUDIO_BROWSER_UNCERTAIN' ||
-            issue === 'FLOW_CLI_EXIT_46' || issue === 'FLOW_STUDIO_BROWSER_BUSY') {
+        if (issue === 'FLOW_STUDIO_BROWSER_BUSY') {
+          const now = Date.now()
+          const prev = this.busyStrikes.get(job.slot)
+          const count = prev && now - prev.lastAt < BUSY_STRIKE_WINDOW_MS ? prev.count + 1 : 1
+          if (count < BUSY_QUARANTINE_THRESHOLD) {
+            const cooldownMs = this.busyBackoffBaseMs * count
+            this.busyStrikes.set(job.slot, { count, lastAt: now, cooldownUntil: now + cooldownMs })
+            this.log.warn('flow_pool_busy_backoff', { slot: job.slot, count, cooldownMs })
+          } else {
+            this.busyStrikes.delete(job.slot)
+            try { restore = this.holdSlot(job.slot, issue) }
+            catch { this.log.error('flow_pool_state_write_failed', { slot: job.slot }) }
+          }
+        } else if (issue === 'FLOW_STUDIO_BROWSER_LOGIN' || issue === 'FLOW_STUDIO_BROWSER_UNCERTAIN' ||
+            issue === 'FLOW_CLI_EXIT_46') {
+          this.busyStrikes.delete(job.slot)
           try { restore = this.holdSlot(job.slot, issue) }
           catch { this.log.error('flow_pool_state_write_failed', { slot: job.slot }) }
         }
@@ -1208,6 +1263,7 @@ export class FlowBridgeHub {
     }
 
     if (job.sessionId) this.sessions.get(job.sessionId)?.activeJobs.delete(job.id)
+    if (job.slot) this.busyStrikes.delete(job.slot)
     job.status = 'succeeded'
     job.files = records
     job.filePaths = writtenPaths

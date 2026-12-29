@@ -61,19 +61,22 @@ it('a normal user message uses the real card client once, then hands only the re
   input(false, 'insertText')
   expect(hook.armed).toBe(false)
   input(true, 'insertFromPaste')
-  expect(hook.armed).toBe(false)
-  input(true, 'historyUndo')
-  expect(hook.armed).toBe(false)
+  expect(hook.armed).toBe(true)
   input(false, 'deleteContentBackward')
   expect(hook.armed).toBe(false)
   input(true, 'deleteContentBackward')
   expect(hook.armed).toBe(true)
   input(true, 'deleteWordBackward')
   expect(hook.armed).toBe(true)
-  // Ordinary change events without inputType must not throw and must disarm.
+  // Ordinary trusted change events without inputType (e.g. IME/voice/paste shims) must not throw and arm cleanly.
   act(() => hook.onInput({ isTrusted: true } as InputEvent, '帮我确认'))
+  expect(hook.armed).toBe(true)
+  // Clicking "仅发消息" disarms and prevents accidental direct confirmation until user edits again.
+  fireEvent.click(screen.getByRole('button', { name: '仅发消息' }))
   expect(hook.armed).toBe(false)
-  input(true, 'insertCompositionText')
+  expect(hook.canSendText('帮我确认')).toBe(false)
+  // Voice or `next` bubble click arms explicitly.
+  act(() => hook.armText('确认'))
   expect(hook.armed).toBe(true)
   expect(await hook.send(false, notify)).toBe(false)
   expect(calls).toEqual([])

@@ -133,6 +133,22 @@ export async function localMarket(rpc: CodexNativeRpc, paths: NativePaths) {
 }
 type Market = Awaited<ReturnType<typeof localMarket>>
 
+function isSafeRelManifestPath(value: unknown, expected: string, allowSubdir = false): boolean {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('\\') || trimmed.includes('..') || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return false
+  }
+  const normalized = trimmed.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')
+  if (normalized === expected) return true
+  if (!allowSubdir || !normalized.startsWith(expected + '/')) return false
+  return normalized.split('/').every(seg => seg.length > 0 && seg !== '.' && seg !== '..')
+}
+
+function normalizeVersion(value: unknown): string {
+  return plain(value, 80).replace(/^v(?=\d)/i, '')
+}
+
 async function summary(market: Market, name: string, skills: SkillRow[]): Promise<CodexNativePlugin> {
   const raw = market.entries.get(name)
   if (!raw) throw new NativeFailure(404, '当前精选目录中没有这个插件。')
@@ -159,15 +175,17 @@ async function summary(market: Market, name: string, skills: SkillRow[]): Promis
   const hasSkills = !!meta.skills || files.includes('skills')
   const hasApps = !!meta.apps || files.includes('.app.json')
   const hasMcp = !!meta.mcpServers || files.includes('.mcp.json')
+  const metaVersion = normalizeVersion(meta.version)
+  const versionOk = Boolean(version) && (!metaVersion || metaVersion === normalizeVersion(version))
   let blocked: string | null = null
   if (raw.installPolicy !== 'AVAILABLE' || raw.availability !== 'AVAILABLE' || raw.disabledReason ||
       raw.mustShowInstallationInterstitial === true) blocked = '当前账号或工作区策略未允许安装。'
-  else if (meta.name !== name || !version || meta.version !== version ||
-    (meta.skills && !['./skills/', './skills'].includes(String(meta.skills))) ||
-    (meta.apps && meta.apps !== './.app.json')) blocked = '插件版本或清单格式需要核对。'
+  else if (meta.name !== name || !versionOk ||
+    (meta.skills !== undefined && !isSafeRelManifestPath(meta.skills, 'skills', true)) ||
+    (meta.apps !== undefined && !isSafeRelManifestPath(meta.apps, '.app.json', false))) blocked = '插件版本或清单格式需要核对。'
   else if (meta.hooks || files.includes('hooks.json') || files.includes('hooks') || files.includes('.hooks.json')) {
     blocked = '含执行钩子，需单独核准运行环境。'
-  } else if (hasMcp) blocked = '含独立 MCP 服务，需先确认连接方式和授权。'
+  } else if (hasMcp && !hasSkills) blocked = '含独立 MCP 服务，需先确认连接方式和授权。'
   else if (!hasSkills) blocked = '仅提供外部应用，需先完成官方应用授权。'
   return { ...base, hasSkills, hasApps, hasMcp, blocked }
 }
@@ -202,7 +220,7 @@ export async function readNativeDetail(rpc: CodexNativeRpc, paths: NativePaths, 
   })
   const mcpServers = (Array.isArray(data.mcpServers) ? data.mcpServers : [])
     .map(v => plain(typeof v === 'string' ? v : record(v).name, 100)).filter(Boolean)
-  if (!plugin.blocked && (rows(data.hooks).length || mcpServers.length || data.scheduledTasks ||
+  if (!plugin.blocked && (rows(data.hooks).length || data.scheduledTasks ||
       rows(data.appTemplates).length || !data.skills.length)) {
     plugin.blocked = '包含需单独授权的组件，暂不允许直接安装。'
   }

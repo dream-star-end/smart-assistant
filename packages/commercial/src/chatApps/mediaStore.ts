@@ -81,8 +81,12 @@ const TEXT_CODE_EXTS = new Set([
   'txt', 'md', 'csv', 'json', 'tsv', 'log', 'py', 'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs',
   'yaml', 'yml', 'xml', 'html', 'htm', 'css', 'scss', 'sql', 'sh', 'bash', 'toml', 'ini',
   'cfg', 'conf', 'rtf', 'tex', 'bib', 'svg', 'go', 'rs', 'java', 'kt', 'c', 'h', 'cpp',
-  'hpp', 'rb', 'php', 'swift',
+  'hpp', 'rb', 'php', 'swift', 'ipynb', 'jsonl', 'ndjson', 'vue', 'svelte', 'ets', 'proto',
+  'graphql', 'prisma', 'tf', 'dart', 'lua', 'r', 'cs', 'scala', 'ics', 'vcf', 'eml',
+  'dockerfile',
 ])
+
+const EXTENSIONLESS_TEXT_NAMES = new Set(['dockerfile', 'makefile'])
 
 function isSafeGeneratedRelPath(rel: string): boolean {
   if (!rel || rel.length > 380 || rel.includes('\\') || rel.includes('..')) return false
@@ -126,8 +130,12 @@ function fileExtension(data: Buffer, item: InboundMedia, name: string) {
   if (head.startsWith('\x1a\x45\xdf\xa3')) return 'webm'
   if (head.startsWith('\x1f\x8b')) return 'gz'
   if (head.startsWith('7z\xbc\xaf\x27\x1c')) return '7z'
+  if (head.startsWith('Rar!\x1a\x07')) return 'rar'
+  if (head.startsWith('PAR1')) return 'parquet'
   if (data.toString('ascii', 257, 262) === 'ustar') return 'tar'
   if (TEXT_CODE_EXTS.has(ext) && !data.subarray(0, 4096).includes(0)) return ext
+  const baseLower = basename(name).toLowerCase()
+  if (!ext && EXTENSIONLESS_TEXT_NAMES.has(baseLower) && !data.subarray(0, 4096).includes(0)) return 'txt'
   if (!ext && item.mimeType === 'text/plain' && !data.subarray(0, 4096).includes(0)) return 'txt'
   throw new UnrecognizedMedia()
 }
@@ -145,6 +153,14 @@ function classify(name: string) {
     ['flac', 'audio/flac'],
     ['aac', 'audio/aac'],
     ['7z', 'application/x-7z-compressed'],
+    ['rar', 'application/vnd.rar'],
+    ['parquet', 'application/vnd.apache.parquet'],
+    ['ipynb', 'application/x-ipynb+json'],
+    ['jsonl', 'application/x-ndjson'],
+    ['ndjson', 'application/x-ndjson'],
+    ['ics', 'text/calendar'],
+    ['vcf', 'text/vcard'],
+    ['eml', 'message/rfc822'],
     ['html', 'text/html'],
     ['htm', 'text/html'],
     ['xml', 'application/xml'],

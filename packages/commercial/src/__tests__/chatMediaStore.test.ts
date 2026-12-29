@@ -300,6 +300,15 @@ test('Common code, config, audio and archive uploads are accepted while NUL bina
     ['script.py', Buffer.from('print("hello")\n'), 'file'],
     ['index.ts', Buffer.from('export const ok = true\n'), 'file'],
     ['config.yaml', Buffer.from('port: 8080\n'), 'file'],
+    ['analysis.ipynb', Buffer.from('{"cells":[],"metadata":{},"nbformat":4}\n'), 'file'],
+    ['events.jsonl', Buffer.from('{"ok":true}\n'), 'file'],
+    ['App.vue', Buffer.from('<template><div/></template>\n'), 'file'],
+    ['Page.ets', Buffer.from('@Component struct Page {}\n'), 'file'],
+    ['schema.proto', Buffer.from('syntax = "proto3";\n'), 'file'],
+    ['Dockerfile', Buffer.from('FROM node:22-slim\n'), 'file'],
+    ['meeting.ics', Buffer.from('BEGIN:VCALENDAR\nEND:VCALENDAR\n'), 'file'],
+    ['table.parquet', Buffer.from('PAR1\x00\x00\x00\x00PAR1', 'latin1'), 'file'],
+    ['archive.rar', Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00]), 'file'],
     ['track.flac', Buffer.from('fLaC\x00\x00\x00\x22'), 'audio'],
     ['pack.7z', Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04]), 'file'],
   ] as const) {
@@ -308,6 +317,10 @@ test('Common code, config, audio and archive uploads are accepted while NUL bina
   }
   await assert.rejects(
     store.save('42', item('fake.py'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]), stop),
+    UnrecognizedMedia,
+  )
+  await assert.rejects(
+    store.save('42', item('Dockerfile'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]), stop),
     UnrecognizedMedia,
   )
 })

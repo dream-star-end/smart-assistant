@@ -7,7 +7,7 @@ import type { BuildModeMessageLike } from "./sessionBuildMode";
 // "好", pasted instructions, and the model's own words are not approvals.
 export function isConfirmationReply(value: string) {
   if (value.length > 48 || /[\r\n]/.test(value)) return false;
-  return /^(?:(?:请)?(?:帮我|替我)?确认(?:执行|操作|提交)?|我确认|同意执行|确认[，, ]?继续|confirm)[。！!]?$/iu.test(value.trim());
+  return /^(?:(?:好的|好|行|嗯|可以)[，,、\s]+)?(?:(?:请)?(?:帮我|替我)?确认(?:执行|操作|提交|恢复|继续|吧)?|我确认|同意(?:执行|操作|恢复|提交)?|确认[，, ]?继续|confirm)[。！!]?$/iu.test(value.trim());
 }
 
 /** The chat carries no authorization material, just a lookup key. Even if
@@ -52,21 +52,24 @@ export function replyCard(
   const { price } = d.preview;
   if ((price.kind === "usage" && !price.rates?.length) ||
       (price.kind === "fixed" && (!/^\d{1,24}$/.test(price.amountFen ?? "") || !price.unit))) return null;
-  // A subsequent prompt or reply ends the shortcut. Even an exact quote
-  // from another chat cannot replace the server's session binding above.
+  // Scan back past follow-up questions/answers and cron notifications to find
+  // the mounted card's authoritative assistant message, while still stopping if
+  // an assistant reply is streaming or introduces a newer/malformed proposalId.
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!;
-    if (row.role === "user") break;
+    if (row.role === "user") continue;
     if (row.role !== "assistant" || !row.text?.trim()) continue;
-    if (row.error || row.cancelled || row._completed === false || ("cronPush" in row && row.cronPush)) break;
+    if (row._completed === false) return null;
+    if (row.error || row.cancelled || ("cronPush" in row && row.cronPush)) continue;
     const text = row.text;
     const first = text.indexOf('"proposalId"');
-    if (first < 0 || first !== text.lastIndexOf('"proposalId"')) break;
+    if (first < 0) continue;
+    if (first !== text.lastIndexOf('"proposalId"')) return null;
     const start = text.lastIndexOf("```ui", first);
     const end = text.indexOf("```", first);
     if (start >= 0 && end > start && end - start <= 4101 &&
         parseSystemActionReference(text.slice(start + 5, end))?.proposalId === d.id) return card;
-    break;
+    return null;
   }
   return null;
 }
