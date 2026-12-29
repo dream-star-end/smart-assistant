@@ -156,6 +156,12 @@ def host_status():
     remote_configured = bool(
         cfg.remote_host and os.path.isfile(cfg.ssh_key) and os.path.isfile(cfg.known_hosts)
     )
+    commercial_peer = bool(cfg.skip_commercial_queue_check and cfg.commercial_host)
+    commercial_peer_configured = bool(
+        commercial_peer
+        and os.path.isfile(cfg.commercial_ssh_key)
+        and os.path.isfile(cfg.commercial_known_hosts)
+    )
     stats = history = queue = compiles = None
     try:
         r = subprocess.run(['journalctl', '-u', 'oc-v5-pool-broker.service', '-o', 'cat',
@@ -172,13 +178,13 @@ def host_status():
                                if report['decisions'] else None)
     except (OSError, subprocess.SubprocessError):
         pass
-    print(encode(dict(
+    out = dict(
         socket_trusted=trusted,
         available=bool(trusted and remote_configured and fence.startswith('clear-')),
-        mode='standalone-remote' if cfg.skip_commercial_queue_check else 'commercial-remote',
-        queue_check='skipped' if cfg.skip_commercial_queue_check else 'enforced',
+        mode='mixed-remote' if commercial_peer else ('standalone-remote' if cfg.skip_commercial_queue_check else 'commercial-remote'),
+        queue_check='per-node-commercial' if commercial_peer else ('skipped' if cfg.skip_commercial_queue_check else 'enforced'),
         remote_configured=remote_configured,
-        targets_configured=(1 + len(cfg.extra_remotes)) if cfg.remote_host else 0,
+        targets_configured=((1 + len(cfg.extra_remotes)) if cfg.remote_host else 0) + (1 if commercial_peer else 0),
         queue_wait_sec=cfg.queue_sec if cfg.skip_commercial_queue_check else 0,
         pressure_queue_wait_sec=cfg.pressure_queue_sec if cfg.skip_commercial_queue_check else 0,
         queue_24h_last_1000_lines=queue,
@@ -187,7 +193,15 @@ def host_status():
         broker_decisions_24h_last_1000_lines=stats,
         offload_history_24h_last_1000_lines=history,
         remote='not-probed',
-    )))
+    )
+    if commercial_peer:
+        from v5_pool_broker import release_queue_idle
+        out['commercial_peer_configured'] = commercial_peer_configured
+        out['commercial_peer_fence'] = (
+            'clear-local-only' if release_queue_idle(cfg.release_queue_db)
+            else 'release-queue-active-or-unverified'
+        )
+    print(encode(out))
     return 0
 
 

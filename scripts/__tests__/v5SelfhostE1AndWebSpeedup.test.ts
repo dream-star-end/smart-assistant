@@ -738,3 +738,215 @@ v5_selfhost_enforce_forward_cutover_guards ${q(sha1)} base1 feat/v5-selfhost
     assert.match(rDrift.stderr, /\[expected-head\]/)
   })
 })
+
+describe('OCV5-1740: build-pool remote web-ts verification in master_job_frontend', () => {
+  test('master_job_frontend skips local tsc -b on pool rc=0, falls back on rc=75, fails closed on rc!=0/75, and honors opt-out flags', (t) => {
+    const dir = safeTempDir(t, 'oc-web-pool-')
+    const frontendFn = extractFrontendJob()
+    const seedFn = extractFn(MASTER_LIB, 'master_seed_frontend_buildinfo')
+    const saveFn = extractFn(MASTER_LIB, 'master_save_frontend_buildinfo')
+    const sha = 'e'.repeat(40)
+
+    const runPoolCase = (
+      name: string,
+      poolScriptBody: string,
+      extraEnv = '',
+    ) => {
+      const st = join(dir, `st-${name}`)
+      const tmp = join(dir, `tmp-${name}`)
+      const scriptDir = join(dir, `scripts-${name}`)
+      const tscMarker = join(dir, `${name}-tsc-ran`)
+      const poolMarker = join(dir, `${name}-pool-ran`)
+      mkdirSync(join(st, 'packages/web-react'), { recursive: true })
+      mkdirSync(join(st, 'node_modules/.bin'), { recursive: true })
+      mkdirSync(join(scriptDir, 'lib'), { recursive: true })
+      mkdirSync(tmp, { recursive: true })
+      writeFileSync(join(scriptDir, 'lib/v5-selfhost-tsc-timer.cjs'), readFileSync(TIMER_CJS))
+      writeFileSync(
+        join(scriptDir, 'lib/v5-selfhost-pool-web-ts.py'),
+        `import pathlib, sys\npathlib.Path(${JSON.stringify(poolMarker)}).write_text('ran')\n${poolScriptBody}\n`,
+      )
+      writeFileSync(
+        join(st, 'node_modules/.bin/tsc'),
+        `#!/usr/bin/env bash\ntouch ${q(tscMarker)}\necho '0.123' >"\${OC_V5_SELFHOST_TSC_TIMER_FILE:-/dev/null}"\n`,
+      )
+      chmodSync(join(st, 'node_modules/.bin/tsc'), 0o755)
+      writeFileSync(
+        join(st, 'node_modules/.bin/vite'),
+        `#!/usr/bin/env bash\nmkdir -p dist\necho '<meta name="oc-build" content="0123456789abcdef">' >dist/index.html\n`,
+      )
+      chmodSync(join(st, 'node_modules/.bin/vite'), 0o755)
+      const r = runBash(
+        `
+SCRIPT_DIR=${q(scriptDir)}
+REPO_ROOT=${q(st)}
+staging=${q(st)}
+MASTER_GATE_TMPDIR=${q(tmp)}
+full_sha=${q(sha)}
+donor=""
+WEB_DIST_REUSE_RECORD=.web-dist-reuse.json
+LEASE_TRAIN_ACTIVE=1
+LEASE_TARGET_SHA=${q(sha)}
+LEASE_CAPACITY_OWNER=worker:1234
+mlog() { echo "$*" >&2; }
+master_web_dist_key() { :; }
+write_web_dist_reuse_record() { :; }
+${seedFn}
+${saveFn}
+${frontendFn}
+${extraEnv}
+master_job_frontend
+`,
+        {},
+        dir,
+      )
+      return {
+        status: r.status,
+        stderr: r.stderr,
+        tscRan: existsSync(tscMarker),
+        poolRan: existsSync(poolMarker),
+      }
+    }
+
+    // 1) Pool returns 0 -> skips local tsc -b, runs vite build, succeeds.
+    const rOk = runPoolCase('ok', 'sys.exit(0)')
+    assert.equal(rOk.status, 0, rOk.stderr)
+    assert.equal(rOk.poolRan, true)
+    assert.equal(rOk.tscRan, false)
+    assert.match(rOk.stderr, /构建池远端 KVM 已验证/)
+
+    // 2) Pool returns 75 (UNAVAILABLE) -> seamlessly falls back to local tsc -b.
+    const rFallback = runPoolCase('fallback', 'sys.exit(75)')
+    assert.equal(rFallback.status, 0, rFallback.stderr)
+    assert.equal(rFallback.poolRan, true)
+    assert.equal(rFallback.tscRan, true)
+    assert.match(rFallback.stderr, /无缝回退本地 tsc -b/)
+
+    // 3) Pool returns 2 (real TS compile error) -> fail-closed, never falls back or ships.
+    const rFail = runPoolCase('fail', 'sys.exit(2)')
+    assert.notEqual(rFail.status, 0, 'real remote TS failure must abort deploy')
+    assert.equal(rFail.poolRan, true)
+    assert.equal(rFail.tscRan, false)
+    assert.match(rFail.stderr, /构建池远端 typecheck 失败/)
+
+    // 4) Opt-out OC_V5_SELFHOST_POOL_WEB_TS=0 or OC_V5_FORCE_LOCAL_WEB_TSC=1 bypasses pool.
+    const rOptOut = runPoolCase('optout', 'sys.exit(0)', 'OC_V5_SELFHOST_POOL_WEB_TS=0')
+    assert.equal(rOptOut.status, 0, rOptOut.stderr)
+    assert.equal(rOptOut.poolRan, false)
+    assert.equal(rOptOut.tscRan, true)
+  })
+
+  test('v5-selfhost-pool-web-ts.py verifies exact snapshot over Unix socket and handles 0/2/75/mismatch fail-closed', (t) => {
+    const dir = safeTempDir(t, 'oc-web-pool-py-')
+    const repo = join(dir, 'repo')
+    const staging = join(dir, 'staging')
+    mkdirSync(join(repo, 'packages/web-react'), { recursive: true })
+    mkdirSync(join(staging, 'node_modules/.bin'), { recursive: true })
+    mkdirSync(join(staging, 'node_modules/typescript'), { recursive: true })
+
+    const env = {
+      PATH: process.env.PATH,
+      HOME: dir,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      LC_ALL: 'C.UTF-8',
+    }
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', repo, ...args], { env, encoding: 'utf8' }).trim()
+    execFileSync('git', ['init', '-q', repo], { env })
+    git('config', 'user.name', 't')
+    git('config', 'user.email', 't@example.invalid')
+    writeFileSync(join(repo, 'package-lock.json'), '{"name":"test","lockfileVersion":3}\n')
+    git('add', '.')
+    git('commit', '-qm', 'init')
+    const sha = git('rev-parse', 'HEAD')
+
+    writeFileSync(join(staging, 'package-lock.json'), '{"name":"test","lockfileVersion":3}\n')
+    writeFileSync(join(staging, 'node_modules/.bin/tsc'), '#!/usr/bin/env sh\nexit 0\n')
+    chmodSync(join(staging, 'node_modules/.bin/tsc'), 0o755)
+    writeFileSync(join(staging, 'node_modules/typescript/package.json'), '{"version":"5.9.3"}\n')
+
+    const pyScript = join(ROOT, 'scripts/lib/v5-selfhost-pool-web-ts.py')
+    const r = spawnSync(
+      'python3',
+      [
+        '-I',
+        '-B',
+        '-c',
+        `
+import importlib.util, json, os, socket, threading
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location('pool_web_ts', ${JSON.stringify(pyScript)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+sock_dir = Path(${JSON.stringify(dir)}) / 'sock'
+sock_dir.mkdir(mode=0o700)
+sock_path = sock_dir / 'guest.sock'
+uid = os.getuid()
+
+def run_with_reply(reply_fn):
+    if sock_path.exists():
+        sock_path.unlink()
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(sock_path))
+    os.chmod(sock_path, 0o600)
+    srv.listen(1)
+    def serve():
+        conn, _ = srv.accept()
+        with conn:
+            line = conn.makefile('rb').readline(4096)
+            req = json.loads(line.decode('ascii'))
+            conn.sendall(reply_fn(req))
+        srv.close()
+    th = threading.Thread(target=serve, daemon=True)
+    th.start()
+    try:
+        return mod.verify_web_ts_via_pool(
+            ${JSON.stringify(repo)}, ${JSON.stringify(sha)}, ${JSON.stringify(staging)},
+            sock_path=sock_path, expected_uid=uid, timeout_sec=5.0
+        )
+    finally:
+        th.join(timeout=2)
+
+# 1) Exact match rc=0
+rc, _ = run_with_reply(lambda req: (mod._encode({**req, 'rc': 0}) + '\\n').encode('ascii'))
+assert rc == 0, f'expected 0, got {rc}'
+
+# 2) Genuine compile failure rc=2
+rc, _ = run_with_reply(lambda req: (mod._encode({**req, 'rc': 2}) + '\\n').encode('ascii'))
+assert rc == 2, f'expected 2, got {rc}'
+
+# 3) Genuine guest rc=75 mapped to 2 (never conflated with UNAVAILABLE 75)
+rc, _ = run_with_reply(lambda req: (mod._encode({**req, 'rc': 75}) + '\\n').encode('ascii'))
+assert rc == 2, f'expected mapped 2, got {rc}'
+
+# 4) Broker UNAVAILABLE -> 75
+rc, _ = run_with_reply(lambda req: b'UNAVAILABLE\\n')
+assert rc == 75, f'expected 75, got {rc}'
+
+# 5) Nonce mismatch -> raises ValueError
+try:
+    run_with_reply(lambda req: (mod._encode({**req, 'nonce': '0'*32, 'rc': 0}) + '\\n').encode('ascii'))
+    raise AssertionError('nonce mismatch should raise')
+except ValueError:
+    pass
+
+# 6) Lockfile tampering -> raises ValueError
+(Path(${JSON.stringify(staging)}) / 'package-lock.json').write_text('{"tampered":true}\\n')
+try:
+    mod.build_staging_snapshot(${JSON.stringify(repo)}, ${JSON.stringify(sha)}, ${JSON.stringify(staging)})
+    raise AssertionError('lock mismatch should raise')
+except ValueError:
+    pass
+print('ALL_POOL_WEB_TS_CHECKS_OK')
+`,
+      ],
+      { env, encoding: 'utf8', timeout: 30_000 },
+    )
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.match(r.stdout, /ALL_POOL_WEB_TS_CHECKS_OK/)
+  })
+})
+

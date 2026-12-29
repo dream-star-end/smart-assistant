@@ -224,6 +224,112 @@ class RouterChecks(unittest.TestCase):
         self.assertEqual(self.a.commands, ['STATUS'])
         self.assertIn('reason=release_queue', self.journal.getvalue())
 
+    def test_mixed_commercial_peer_parallel_credentials_and_budget(self):
+        comm_ip = '192.0.2.9'
+        comm_ingress = FakeIngress()
+        comm_ingress.status = dict(ok=True, admissible=True, busy=False, deps=[LOCK], host_mode='commercial')
+        seen_cfgs = {}
+
+        def make_transport(cfg):
+            seen_cfgs[cfg.remote_host] = cfg
+            return {PRIMARY: self.a, comm_ip: comm_ingress}[cfg.remote_host]
+
+        cfg = broker.BrokerConfig(
+            remote_host=PRIMARY,
+            skip_commercial_queue_check=True,
+            commercial_host=comm_ip,
+            commercial_user='oc-pool-comm',
+            commercial_ssh_key=Path('/etc/openclaude/comm.ed25519'),
+            commercial_known_hosts=Path('/etc/openclaude/comm-known-hosts'),
+            dispatch_lock_path=self.cfg.dispatch_lock_path,
+            disabled_flag=self.cfg.disabled_flag,
+            release_queue_db=self.cfg.release_queue_db,
+        )
+        with patch.object(broker, 'SshIngressTransport', side_effect=make_transport), \
+                patch.object(broker, 'release_queue_idle', return_value=True):
+            srv = broker.BrokerServer(cfg)
+            self.assertEqual(len(srv.nodes), 2)
+            self.assertEqual(seen_cfgs[comm_ip].remote_user, 'oc-pool-comm')
+            self.assertEqual(seen_cfgs[comm_ip].ssh_key, Path('/etc/openclaude/comm.ed25519'))
+            self.assertEqual(seen_cfgs[comm_ip].known_hosts, Path('/etc/openclaude/comm-known-hosts'))
+            # Both nodes execute in parallel when two requests overlap.
+            self.a.status['deps'] = []
+            req1 = dict(REQ, profile='root-ts', nonce='1' * 32)
+            with patch.object(comm_ingress, 'call', wraps=comm_ingress.call) as comm_call:
+                self.assertEqual(srv.dispatch_request(req1), dict(req1, rc=0))
+                runs = [c for c in comm_call.call_args_list if json.loads(c.args[0])['cmd'] == 'RUN']
+                self.assertEqual(len(runs), 1)
+                self.assertEqual(runs[0].kwargs['timeout'], cfg.run_timeout_sec)
+
+    def test_mixed_commercial_peer_queue_guard_and_scope_isolation(self):
+        comm_ip = '192.0.2.9'
+        comm_ingress = FakeIngress()
+        comm_ingress.status = dict(ok=True, admissible=True, busy=False, deps=[LOCK], host_mode='commercial')
+        cfg = broker.BrokerConfig(
+            remote_host=PRIMARY,
+            skip_commercial_queue_check=True,
+            commercial_host=comm_ip,
+            dispatch_lock_path=self.cfg.dispatch_lock_path,
+            disabled_flag=self.cfg.disabled_flag,
+            release_queue_db=self.cfg.release_queue_db,
+        )
+        hosts = {PRIMARY: self.a, comm_ip: comm_ingress}
+        with patch.object(broker, 'SshIngressTransport', side_effect=lambda c: hosts[c.remote_host]):
+            srv = broker.BrokerServer(cfg)
+            # 1) Commercial queue busy: only commercial node is skipped (no SSH); primary still runs.
+            with patch.object(broker, 'release_queue_idle', return_value=False):
+                self.assertEqual(srv.dispatch_request(REQ), dict(REQ, rc=0))
+            self.assertEqual(comm_ingress.commands, [])
+            self.assertEqual(self.a.commands, ['STATUS', 'RUN'])
+
+            # 2) Commercial node returns wrong host_mode -> scope rejected; primary handles request.
+            comm_ingress.status['host_mode'] = 'site_db_shared'
+            with patch.object(broker, 'release_queue_idle', return_value=True):
+                self.assertEqual(srv.dispatch_request(dict(REQ, nonce='2' * 32))['rc'], 0)
+            self.assertEqual(comm_ingress.commands, ['STATUS'])
+
+            # 3) Commercial queue becomes active after pack -> refuse RUN on commercial node.
+            comm_ingress.status['host_mode'] = 'commercial'
+            self.a.status['admissible'] = False
+            with patch.object(broker, 'release_queue_idle', side_effect=[True, False]):
+                self.assertIsNone(srv.dispatch_request(dict(REQ, nonce='3' * 32)))
+            self.assertEqual(comm_ingress.commands, ['STATUS', 'STATUS'])
+            self.assertIn('reason=release_queue', self.journal.getvalue())
+
+    def test_mixed_commercial_peer_invalid_topologies_fail_closed(self):
+        for bad_host, extras, skip in (
+            (PRIMARY, (), True),
+            (ALT, (ALT,), True),
+            ('127.0.0.1', (), True),
+            ('bad-host', (), True),
+            ('192.0.2.9', ('192.0.2.2', '192.0.2.3', '192.0.2.4'), True),
+            ('192.0.2.9', (), False),
+        ):
+            cfg = broker.BrokerConfig(
+                remote_host=PRIMARY,
+                extra_remotes=extras,
+                commercial_host=bad_host,
+                skip_commercial_queue_check=skip,
+                dispatch_lock_path=self.cfg.dispatch_lock_path,
+                disabled_flag=self.cfg.disabled_flag,
+                release_queue_db=self.cfg.release_queue_db,
+            )
+            self.assertEqual(broker.BrokerServer(cfg).nodes, [])
+
+        with patch.dict(os.environ, {
+            'OC_POOL_BROKER_ENV': str(self.cfg.disabled_flag),
+            'OC_POOL_REMOTE_HOST': PRIMARY,
+            'OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK': '1',
+            'OC_POOL_COMMERCIAL_HOST': '192.0.2.9',
+            'OC_POOL_COMMERCIAL_USER': 'oc-pool-ingress',
+            'OC_POOL_COMMERCIAL_SSH_KEY': '/etc/openclaude/kl.key',
+            'OC_POOL_COMMERCIAL_KNOWN_HOSTS': '/etc/openclaude/kl.kh',
+        }, clear=True):
+            parsed = broker.config_from_env()
+            self.assertEqual(parsed.commercial_host, '192.0.2.9')
+            self.assertEqual(parsed.commercial_ssh_key, Path('/etc/openclaude/kl.key'))
+            self.assertEqual(parsed.commercial_known_hosts, Path('/etc/openclaude/kl.kh'))
+
 
 if __name__ == '__main__':
     unittest.main()
