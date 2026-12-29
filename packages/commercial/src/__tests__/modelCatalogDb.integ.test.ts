@@ -2,6 +2,7 @@ import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import {
+  CODEX_ASTRA_400K_ID,
   CODEX_ENGINE_MODELS,
   findRouteProviderForModel,
   isCodexEngineModel,
@@ -135,20 +136,42 @@ function expectedContextWindow(modelId: string): number | null {
   if (modelId.endsWith("-1m")) return 1_000_000;
   if (isCodexEngineModel(modelId)) return null;
   const m = modelId.trim().toLowerCase();
+  if (m === "minimax-m4") return 1_000_000;
   if (m === "minimax-m3") return 512_000;
+  if (m === "claude-opus-5-5") return 1_000_000;
   if (
     m === "deepseek-v4-flash" ||
     m === "deepseek-v4-pro" ||
     m === "deepseek-v4-flash-opencode-go"
   ) return 1_000_000;
-  if (m === "glm-5.2" || m === "glm-5.3" || m === "glm-5.3-zai" || m === "glm-5.3-opencode-flash") return 1_000_000;
+  if (
+    m === "glm-5.2" ||
+    m === "glm-5.3" ||
+    m === "glm-5.3-flash" ||
+    m === "glm-5.3-zai" ||
+    m === "glm-5.3-opencode-flash"
+  ) return 1_000_000;
   if (m === "glm-5.1") return 200_000;
   if (m === "qwen3.7-max" || m === "qwen3.7-plus") return 1_000_000;
   if (m === "kimi-k2.7-code") return 256_000;
   if (m === "k3-256k") return 262_144;
   if (m === "kimi-k3" || m === "kimi-k3-ark") return 1_048_576;
+  // OpenCode Go catalog rows (0313/0314), aligned with CCB STATIC_MODEL_CONTEXT_WINDOW.
+  if (m === "hy3-go") return 192_000;
+  if (m === "minimax-m3-go" || m === "qwen3.7-plus-go") return 200_000;
+  if (m === "beam-free-go" || m === "mimo-v2.6-flash-go" || m === "muse-spark-1.3-go") return 1_048_576;
+  if (m.endsWith("-go")) return 1_000_000;
   return 200_000;
 }
+
+const CODEX_VISION_PROTOCOL_IDS = new Set([
+  "gpt-5.6-luna",
+  "gpt-6-luna",
+  "gpt-6.1-sol",
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
+  "gpt-6.3-astra",
+]);
 
 describe("0143 回填 + 后续 catalog engine 迁移", () => {
   test("每个 model_pricing 行都有唯一 live catalog 行，静态基线与 protocol 等价、显式 engine 迁移匹配 catalog 终态", async (t) => {
@@ -182,12 +205,30 @@ describe("0143 回填 + 后续 catalog engine 迁移", () => {
       const protocolId = id.endsWith("-1m") ? id.slice(0, -3) : id;
       const catalogSwitchedQwen = id === "qwen3.8-max" || protocolId === "qwen3.8-max";
       const catalogOnlyEngine =
-        r.engine === "grok" || r.engine === "cursor" || r.engine === "zcode";
+        r.engine === "grok" ||
+        r.engine === "cursor" ||
+        r.engine === "zcode" ||
+        r.engine === "antigravity" ||
+        r.engine === "pi";
       if (catalogOnlyEngine) {
-        // 0207/0208/0227+ first-class engines are not in the CCB protocol
+        // 0207/0208/0227/0307/20261210 first-class engines are not in the CCB protocol
         // registry. Unique live catalog row is the invariant; skip protocol
         // engine/provider/upstream equivalence.
         assert.ok(r.provider_id, `${id}: ${r.engine} must carry provider_id`);
+        assert.equal(r.capability_schema_version, 1, `${id}: capability_schema_version`);
+        assert.equal(r.state === "active", r.enabled, `${id}: state/enabled equivalence`);
+        continue;
+      }
+      if (r.provider_id === "box_cli") {
+        // 0294/0295/0298/0301 commercial Box CLI rows are catalog-native CCB entries.
+        assert.equal(r.engine, "ccb", `${id}: box_cli must use ccb engine`);
+        assert.ok(r.upstream_model_id, `${id}: box_cli must carry upstream_model_id`);
+        assert.equal(
+          r.context_window,
+          id === "box-api-claude-haiku-4-5" ? 200_000 : 1_000_000,
+          `${id}: context_window`,
+        );
+        assert.equal(r.capability_schema_version, 1, `${id}: capability_schema_version`);
         assert.equal(r.state === "active", r.enabled, `${id}: state/enabled equivalence`);
         continue;
       }
@@ -213,37 +254,48 @@ describe("0143 回填 + 后续 catalog engine 迁移", () => {
       // engine='ccb' → provider_id 必非空(DB CHECK 的语义复核)
       if (r.engine === "ccb") assert.ok(r.provider_id, `${id}: ccb must carry provider_id`);
 
-      // Ark K3 uses the platform alias kimi-k3-ark for pricing and rewrites only upstream.
+      // Upstream model rewriting: Ark K3 alias, 0282 scnet GLM-5.3* case-sensitive literals,
+      // 0313/0314 OpenCode Go -go aliases, 20261207 MiniMax-M4, and -1m billing twins.
       const expectedUpstream =
         id === "kimi-k3-ark"
           ? "kimi-k3"
           : id === "deepseek-v4-flash" || id === "deepseek-v4-flash-opencode-go"
             ? "deepseek-v4-flash"
-            : id === "glm-5.3" || id === "glm-5.3-zai" || id === "glm-5.3-opencode-flash"
+            : id === "glm-5.3-zai" || id === "glm-5.3-opencode-flash"
               ? "glm-5.3"
-              : catalogSwitchedQwen
-                ? "qwen3.8-max"
-                : id.endsWith("-1m")
-                  ? id.slice(0, -3)
-                  : null;
+              : id === "MiniMax-M4"
+                ? "MiniMax-M4"
+                : provider?.id === "scnet" ||
+                    (provider?.id === "opencodego" && id.endsWith("-go"))
+                  ? (provider.upstreamModelForRequest?.(id) ?? null)
+                  : catalogSwitchedQwen
+                    ? "qwen3.8-max"
+                    : id.endsWith("-1m")
+                      ? id.slice(0, -3)
+                      : null;
       assert.equal(r.upstream_model_id, expectedUpstream, `${id}: upstream_model_id`);
 
       // context_window
       assert.equal(r.context_window, expectedContextWindow(id), `${id}: context_window`);
 
-      // Luna's later verified version enables vision; other live rows mirror the provider registry.
+      // Codex vision-enabled models (0293/0343/20261212) and qwen3.8-max; other live rows mirror the provider registry.
       assert.equal(
         r.capability_profile.supports_vision,
-        protocolId === "gpt-5.6-luna" || catalogSwitchedQwen
+        CODEX_VISION_PROTOCOL_IDS.has(protocolId) || catalogSwitchedQwen
           ? true
           : (provider?.supportsVision ?? false),
         `${id}: supports_vision`,
       );
 
       // capability_profile.reasoning == protocol modelReasoningPolicy(id)
+      // 0242/0282 keep glm-5.3-zai pinned to ['high', 'max'] as its historical Z.AI tier profile.
       assert.deepEqual(
         r.capability_profile.reasoning.supported,
-        catalogSwitchedQwen ? ["low", "medium", "xhigh"] : [...policy.supported],
+        catalogSwitchedQwen
+          ? ["low", "medium", "xhigh"]
+          : id === "glm-5.3-zai"
+            ? ["high", "max"]
+            : [...policy.supported],
         `${id}: reasoning.supported`,
       );
       assert.equal(
@@ -259,17 +311,41 @@ describe("0143 回填 + 后续 catalog engine 迁移", () => {
     }
   });
 
-  test("codex 三型号的默认思考深度回填正确(Sol/Terra=xhigh, Luna=medium)", async (t) => {
+  test("codex 型号的默认思考深度与迁移终态契约正确（含 0293 staged / 20261212 disabled / selfhost-only 400k）", async (t) => {
     if (skipIfNoPg(t)) return;
+    const expectedFreshState = new Map<string, string>([
+      ["gpt-6-astra", "active"],
+      ["gpt-6-astra-1m", "active"],
+      ["gpt-6.1-sol", "staged"],
+      ["gpt-6.1-sol-1m", "staged"],
+      ["gpt-6-luna", "staged"],
+      ["gpt-6-luna-1m", "staged"],
+      ["gpt-6.2-astra", "disabled"],
+      ["gpt-6.2-astra-1m", "disabled"],
+      ["gpt-6.2-sol", "active"],
+      ["gpt-6.2-sol-1m", "active"],
+      ["gpt-6.3-astra", "active"],
+      ["gpt-6.3-astra-1m", "active"],
+    ]);
     for (const m of CODEX_ENGINE_MODELS) {
-      const r = await query<{ def: string | null; engine: string }>(
-        `SELECT capability_profile->'reasoning'->>'codex_model_default' AS def, engine
-           FROM model_catalog WHERE model_id = $1 AND state = 'active'`,
+      if (m.id === CODEX_ASTRA_400K_ID) {
+        // 20261215053000_selfhost_astra_400k.sql intentionally skips non-selfhost databases.
+        continue;
+      }
+      const r = await query<{ def: string | null; engine: string; state: string }>(
+        `SELECT capability_profile->'reasoning'->>'codex_model_default' AS def, engine, state
+           FROM model_catalog
+          WHERE model_id = $1 AND state IN ('staged', 'active', 'disabled')`,
         [m.id],
       );
-      assert.equal(r.rows.length, 1, `${m.id} must exist in catalog`);
+      assert.equal(r.rows.length, 1, `${m.id} must have a unique non-retired row in catalog`);
       assert.equal(r.rows[0].engine, "codex");
       assert.equal(r.rows[0].def, m.defaultReasoningEffort, `${m.id}: default effort`);
+      assert.equal(
+        r.rows[0].state,
+        expectedFreshState.get(m.id) ?? "active",
+        `${m.id}: seeded migration state`,
+      );
     }
   });
 
