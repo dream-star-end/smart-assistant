@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -153,9 +153,9 @@ test('604: an earlier uncoded error is visible alongside the first available cod
   assert.equal(r.firstUncodedError?.at, bare.at)
 })
 
-test('604: real plain/gzip reader returns actual source windows and rejects free-text id matches', async () => {
-  // Keep the tiny fixtures as test evidence; never remove a shared directory or cache.
+test('604: real plain/gzip reader returns actual source windows and rejects free-text id matches', async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'oc-trace-604-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
   const line = (ids: Record<string, string>, ts: string, msg = 'event') =>
     JSON.stringify({
       ...ids,

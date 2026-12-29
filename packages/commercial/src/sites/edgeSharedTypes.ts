@@ -300,11 +300,12 @@ export function resolveRouteDefaultTimeoutMs(pathname: string, requestedTimeoutM
 }
 
 export function isInternalCronApiPath(rawPathname: string): boolean {
-  let decoded = rawPathname
+  let decoded: string
   try {
     decoded = decodeURIComponent(rawPathname)
-  } catch (err) {
-    void err
+  } catch {
+    // A malformed escape is client input, not a server error. Still check the literal path.
+    decoded = rawPathname
   }
   const normalized = decoded.replace(/\/+/g, '/').toLowerCase()
   return normalized === '/api/__cron' || normalized.startsWith('/api/__cron/')

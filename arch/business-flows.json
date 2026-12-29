@@ -94,7 +94,12 @@
         "packages/gateway/src/eventBus.ts",
         "packages/gateway/src/gatewayBindings.ts",
         "packages/commercial/src/__tests__/helpers/sqliteSessionsSource.ts",
-        "packages/commercial/src/ws/bridge/broadcastAndSessions.ts"
+        "packages/commercial/src/ws/bridge/broadcastAndSessions.ts",
+        "packages/commercial/src/db/sessions/pgEngineContextReader.ts",
+        "packages/commercial/src/db/sessions/pgFiniteModelContextReader.ts",
+        "packages/commercial/src/db/sessions/pgSessionReadAndArchiveStore.ts",
+        "packages/commercial/src/db/sessions/pgTimelineAuxReader.ts",
+        "packages/commercial/src/db/sessions/sqlHelpers.ts"
       ],
       "reads": [
         "turn.final"
@@ -137,7 +142,8 @@
         "packages/commercial/src/__tests__/sourceAggregators.test.ts",
         "packages/client-core/src/__tests__/socketCore.test.ts",
         "packages/commercial/src/__tests__/pgTimelinePerf.test.ts",
-        "packages/commercial/src/ws/__tests__/assistantInflightBroadcast.test.ts"
+        "packages/commercial/src/ws/__tests__/assistantInflightBroadcast.test.ts",
+        "packages/commercial/src/__tests__/pgSessionReadFallbacks.test.ts"
       ],
       "targets": [
         "web",
@@ -1185,7 +1191,8 @@
         "packages/gateway/src/gatewayBindings.ts",
         "packages/gateway/src/files/chatDelivery.ts",
         "packages/web-react/src/components/chat/ChatDeliveryPreview.tsx",
-        "packages/web-react/src/components/chat/ChatDeliveryDialog.tsx"
+        "packages/web-react/src/components/chat/ChatDeliveryDialog.tsx",
+        "packages/commercial/src/db/sessions/pgWechatBindingsStore.ts"
       ],
       "reads": [
         "delegate.notify"
@@ -1218,7 +1225,8 @@
         "packages/commercial/src/__tests__/taskboardEnv.test.ts",
         "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
         "packages/gateway/src/__tests__/wechatBindingRoutes.test.ts",
-        "packages/web-react/src/components/chat/ChatDeliveryDialog.test.tsx"
+        "packages/web-react/src/components/chat/ChatDeliveryDialog.test.tsx",
+        "packages/commercial/src/__tests__/pgSessionReadFallbacks.test.ts"
       ],
       "targets": [
         "isolated-delivery"
@@ -1450,7 +1458,10 @@
         "packages/gateway/src/taskboard/db/index.ts",
         "packages/gateway/src/taskboard/db/projects.ts",
         "packages/storage/src/projectContext.ts",
-        "packages/storage/src/sessionsDbProjects.ts"
+        "packages/storage/src/sessionsDbProjects.ts",
+        "packages/commercial/src/agent-sandbox/artifactBlobCore.ts",
+        "packages/commercial/src/agent-sandbox/artifactBlobMediaMirror.ts",
+        "packages/commercial/src/agent-sandbox/artifactBlobRuntime.ts"
       ],
       "reads": [
         "studio.result"
@@ -1481,7 +1492,8 @@
         "packages/gateway/src/__tests__/uploadChunk.test.ts",
         "packages/gateway/src/__tests__/uploadFsOpsSeam.test.ts",
         "packages/gateway/src/__tests__/projectContextRuntime.test.ts",
-        "packages/gateway/src/__tests__/projectPromptLedger.test.ts"
+        "packages/gateway/src/__tests__/projectPromptLedger.test.ts",
+        "packages/commercial/src/__tests__/artifactBlobFallbacks.test.ts"
       ],
       "targets": [
         "project-readback"
@@ -1594,7 +1606,9 @@
         "packages/commercial/src/__tests__/commercialLoggerKernel.test.ts",
         "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts",
         "scripts/__tests__/v5LeaseFailureScoping.test.ts",
-        "scripts/__tests__/v5LeasePrPreregister.test.ts"
+        "scripts/__tests__/v5LeasePrPreregister.test.ts",
+        "scripts/__tests__/kernelReleaseClosure.test.ts",
+        "scripts/__tests__/v5SelfhostG8Replay.test.ts"
       ],
       "targets": [
         "master",
@@ -1689,7 +1703,8 @@
         "packages/commercial/src/sites/db-agent/__tests__/siteDbAgent.test.ts",
         "packages/commercial/src/sites/__tests__/edgeAnalytics.test.ts",
         "packages/commercial/src/sites/__tests__/edgeListener.test.ts",
-        "packages/commercial/src/__tests__/sharedRecordContracts.unit.test.ts"
+        "packages/commercial/src/__tests__/sharedRecordContracts.unit.test.ts",
+        "packages/commercial/src/sites/__tests__/edgeOverhaul.test.ts"
       ],
       "targets": [
         "isolated-edge"
@@ -1741,7 +1756,10 @@
         "scripts/check-ui-hard-gates.ts",
         "scripts/check-docs-links.ts",
         "scripts/check-script-test-orphan.ts",
-        "scripts/script-test-orphan-allowlist.json"
+        "scripts/script-test-orphan-allowlist.json",
+        "scripts/lib/v5_pool_peer.py",
+        "scripts/lib/v5_pool_peer_checks.py",
+        "scripts/lib/v5_pool_client_checks.py"
       ],
       "reads": [],
       "writes": [
@@ -1771,7 +1789,10 @@
         "scripts/__tests__/checkConfigRegistry.test.ts",
         "scripts/__tests__/check-changelog-guard.test.ts",
         "scripts/__tests__/check-no-silent-model-downgrade.test.ts",
-        "scripts/__tests__/check-v5-route-sync.test.ts"
+        "scripts/__tests__/check-v5-route-sync.test.ts",
+        "scripts/__tests__/checkContextStatic.test.ts",
+        "scripts/__tests__/ocTraceChain.test.ts",
+        "scripts/__tests__/v5WorktreeNew.test.ts"
       ],
       "targets": [
         "path-replay",
@@ -2537,6 +2558,39 @@
       "targets": [
         "desktop",
         "gateway"
+      ]
+    },
+    {
+      "id": "J28",
+      "title": "容器预览与云浏览器实时画面",
+      "keywords": [
+        "容器预览",
+        "云浏览器",
+        "画面背压"
+      ],
+      "paths": [
+        "packages/commercial/src/ws/containerPreviewBridge.ts",
+        "packages/commercial/src/ws/liveBrowserBridge.ts",
+        "packages/commercial/src/ws/browserStreamBridge.ts"
+      ],
+      "reads": [
+        "auth.projection"
+      ],
+      "writes": [
+        "browser.stream"
+      ],
+      "journey": "单次票据 → 握手成功 → 连接容器 → 转发控制与最新画面 → 断开释放",
+      "identity": "uid + ticket + containerId + sessionId",
+      "expect": "同用户握手成功才接替旧流，控制按序，拥堵恢复后画面不倒退，断开释放占用",
+      "counterexample": "错源、票据重放、握手失败、早到控制溢出、旧连接迟到、代际释放异常",
+      "tests": [
+        "packages/commercial/src/__tests__/containerPreviewBridge.test.ts",
+        "packages/commercial/src/__tests__/liveBrowserBridge.test.ts",
+        "packages/commercial/src/__tests__/browserBridgeTransport.test.ts"
+      ],
+      "targets": [
+        "container-preview",
+        "live-browser"
       ]
     }
   ],

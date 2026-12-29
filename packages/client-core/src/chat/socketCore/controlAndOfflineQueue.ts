@@ -1,3 +1,4 @@
+import { onSocketFailure, syncSessionInBackground } from '../socket/asyncFailure'
 import type { StoredPendingControl } from '../../persist'
 import {
   type PendingControlItem,
@@ -103,11 +104,7 @@ export function settleControlItem(
   if (retryTimer) clearTimeout(retryTimer)
   ctx.controlPersistRetryTimers.delete(controlId)
   const durableClear = ctx.deps.deletePendingControl?.(item.sessId, controlId)
-  if (durableClear) {
-    void durableClear.catch((err) => {
-      void err
-    })
-  }
+  void durableClear?.catch(onSocketFailure(ctx, 'clear control'))
   const sess = ctx.sessions.get(item.sessId)
   if (!sess) return
   if (item.controlKind === 'stop' && item.fenceOnly === true) {
@@ -297,16 +294,14 @@ function enqueueServerStopControl(
     if (!cur || cur._stopSettlement !== settlement) return
     const idx = ctx.controlQueue.findIndex((i) => i.controlId === controlId)
     if (idx >= 0) ctx.controlQueue.splice(idx, 1)
-    void ctx.deps.deletePendingControl?.(sess.id, controlId)?.catch((err) => {
-      void err
-    })
+    void ctx.deps.deletePendingControl?.(sess.id, controlId)?.catch(onSocketFailure(ctx, 'clear control'))
     if (activeClientMessageId) ctx.finishDispatch(sess.id, activeClientMessageId)
     cur._stopSettlement = undefined
     ctx.clearSendingState(cur)
     cur._recoveryStatus = { kind: 'completed' }
     ctx.deps.persistSession?.(sess.id)
     ctx.scheduleNotify()
-    void ctx.deps.syncSession?.(sess.id)
+    syncSessionInBackground(ctx, sess.id)
   })
   ctx.enqueueControl({
     kind: 'control',

@@ -29,6 +29,7 @@ import {
   listSuppressedLocalDiskMediaNames,
   lstatNoFollow,
   masterCasBindings,
+  reportCasFallback,
   resolveCasStoreRuntimeBinding,
   safeMediaBasename,
   selectNewestActiveMediaBlob,
@@ -254,7 +255,7 @@ async function fileMatchesSha256NoFollow(filePath: string, expectedSha256: strin
     const bytes = await readFile(filePath)
     return createHash('sha256').update(bytes).digest('hex') === expectedSha256
   } catch (err) {
-    void err
+    reportCasFallback('verify_cache', err)
     return false
   }
 }
@@ -346,31 +347,21 @@ async function resolveLocalDirectMediaWithCas(
   if (uploadsStat?.isDirectory() || generatedStat?.isDirectory()) {
     return location
   }
-  try {
-    const blobs = await listMediaBlobsForTenant(blobStore, `c:${bridged.uid}`)
-    if (blobs.length === 0) return location
-    return (await buildMaterializedBridgeLocation(blobStore, bridged.uid, blobs, bridgeRootDir)) ?? location
-  } catch (err) {
-    void err
-    return location
-  }
+  return recoverMediaDirectory(location, bridged.uid, blobStore, bridgeRootDir)
 }
 
-async function recoverVolumeMissingFromCas(
-  location: Extract<UserMediaLocation, { readonly kind: 'fail' }>,
+async function recoverMediaDirectory(
+  location: UserMediaLocation,
+  uid: number,
   blobStore: LocalCasArtifactBlobStore,
   bridgeRootDir?: string,
 ): Promise<UserMediaLocation> {
-  const rawUid = location.logCtx.uid
-  if (typeof rawUid !== 'number' || !Number.isSafeInteger(rawUid) || rawUid <= 0) {
-    return location
-  }
   try {
-    const blobs = await listMediaBlobsForTenant(blobStore, `c:${rawUid}`)
+    const blobs = await listMediaBlobsForTenant(blobStore, `c:${uid}`)
     if (blobs.length === 0) return location
-    return (await buildMaterializedBridgeLocation(blobStore, rawUid, blobs, bridgeRootDir)) ?? location
+    return (await buildMaterializedBridgeLocation(blobStore, uid, blobs, bridgeRootDir)) ?? location
   } catch (err) {
-    void err
+    reportCasFallback('directory_recovery', err)
     return location
   }
 }
@@ -397,7 +388,9 @@ export async function resolveMasterMediaDirsWithCasBridge(
     return resolveLocalDirectMediaWithCas(location, bridged, blobStore, opts?.bridgeRootDir)
   }
   if (location.kind === 'fail' && location.reason === 'volume-missing') {
-    return recoverVolumeMissingFromCas(location, blobStore, opts?.bridgeRootDir)
+    const uid = location.logCtx.uid
+    if (typeof uid !== 'number' || !Number.isSafeInteger(uid) || uid <= 0) return location
+    return recoverMediaDirectory(location, uid, blobStore, opts?.bridgeRootDir)
   }
   return location
 }

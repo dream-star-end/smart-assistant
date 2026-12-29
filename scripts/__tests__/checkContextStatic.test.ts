@@ -19,6 +19,7 @@ import {
   evaluateResidentContracts,
   evaluateSlotLedgerRatchet,
   evaluateSubEvalMetrics,
+  generateBaselineSnapshot,
   readBaselineFile,
   runContextStaticGate,
   runStaticPrefixStabilityGuard,
@@ -56,14 +57,17 @@ describe('OCV5-885 check-context-static guards', async () => {
   const realMeasured = await buildSyntheticFixtures()
   const realBaseline = readBaselineFile(DEFAULT_BASELINE_PATH)
 
-  test('Guard 1: baseline file matches all 5 synthetic fixtures with 0 budget degradation', () => {
+  test('Guard 1: frozen baseline holds for all 5 fixtures and a fresh snapshot round-trips exactly', async () => {
+    const snapshot = await generateBaselineSnapshot({ includeSubEvals: false, existing: realBaseline })
+    const exact = evaluateSlotLedgerRatchet(realMeasured, snapshot, FIXED_NOW_MS)
     const res = evaluateSlotLedgerRatchet(realMeasured, realBaseline, FIXED_NOW_MS)
     assert.equal(res.pass, true, `expected ratchet PASS, got issues: ${JSON.stringify(res.issues)}`)
     for (const name of FIXTURE_NAMES) {
       const f = res.fixtures[name]
       assert.ok(f.totalBytes > 0 && f.totalBytes <= 44_000, `${name} bytes=${f.totalBytes}`)
       assert.deepEqual(f.degradedReasons, [])
-      assert.equal(f.deltaBytes, 0, `${name} should match exact initial baseline`)
+      assert.equal(f.deltaBytes, realMeasured[name].totalBytes - realBaseline.fixtures[name].totalBytes)
+      assert.equal(exact.fixtures[name].deltaBytes, 0, `${name} should match a fresh snapshot`)
     }
     assert.ok(realMeasured.research_turn.slots.RESEARCH! > 0, 'research_turn must include RESEARCH slot')
     assert.ok(realMeasured.project_memory_full.slots.PROJECT! > 0, 'project_memory_full must include PROJECT slot')

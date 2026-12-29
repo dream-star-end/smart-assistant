@@ -1,3 +1,4 @@
+import { rootLogger } from "../../logging/logger.js";
 import type { Pool, PoolClient } from "pg";
 import type {
   ClientSession,
@@ -20,7 +21,7 @@ import {
 } from "./pgTapeHydrateReader.js";
 import { readUserMessagePayloadImpl } from "./pgTapeRecordReader.js";
 import { readClientTimelinePageImpl } from "./pgTimelinePageReader.js";
-import { bigIntNum, bigIntNumOr, withTimelineSnapshot } from "./sqlHelpers.js";
+import { bigIntNum, bigIntNumOr, readLegacyMessages, withTimelineSnapshot } from "./sqlHelpers.js";
 
 type SessionDetailRow = {
   id: string;
@@ -170,8 +171,9 @@ async function scanRecentClientSessionMessagesImpl(
         });
       });
     });
-  } catch (err) {
-    void err;
+  } catch {
+    // Exhausted budgets and failed reads both mean "incomplete", never "no references".
+    rootLogger.debug("pgSessions: upload reference scan incomplete");
     return false;
   }
 }
@@ -245,16 +247,6 @@ async function readClientSessionRow(
   };
 }
 
-function parseSessionMessagesSafe(raw: string): MessageLike[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as MessageLike[]) : [];
-  } catch (err) {
-    void err;
-    return [];
-  }
-}
-
 async function buildTimelinePartialSession(
   ctx: PgSessionsCtx,
   queryable: Pool | PoolClient,
@@ -312,7 +304,7 @@ async function readClientSessionPartialRow(
   if (options.view === "timeline") {
     return buildTimelinePartialSession(ctx, queryable, snapshotClient, row, archivedCount, archivedThroughSeq, options);
   }
-  const allMsgs = deps.storage.deriveOrderSeqsForRead(parseSessionMessagesSafe(row.messages), archivedThroughSeq);
+  const allMsgs = deps.storage.deriveOrderSeqsForRead(readLegacyMessages(row.messages) ?? [], archivedThroughSeq);
   const anyMissingSeq = allMsgs.some((m) => !m || typeof m._seq !== "number" || !Number.isFinite(m._seq));
   let maxSeq = 0;
   for (const m of allMsgs) {
@@ -381,7 +373,7 @@ function appendArchivedChunkMessages(
   let lastSeq: number | null = null;
   for (const cr of chunks) {
     lastSeq = bigIntNum(cr.last_seq, "archive last_seq");
-    const arr = parseSessionMessagesSafe(cr.messages);
+    const arr = readLegacyMessages(cr.messages) ?? [];
     for (const m of deps.storage.deriveArchivedOrderSeqsForRead(arr)) {
       const s = typeof m?._orderSeq === "number" ? m._orderSeq : -1;
       if (s >= 0 && s < effectiveBefore) messagePool.push(m);

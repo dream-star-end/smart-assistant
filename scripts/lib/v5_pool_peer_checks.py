@@ -81,6 +81,42 @@ class Snapshot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 peer.snapshot()
 
+    def test_equal_size_edit_in_index_timestamp_tick(self):
+        with project() as root:
+            def git(*args):
+                return subprocess.check_output(
+                    ['/usr/bin/git', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                     '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', *args],
+                    env={'PATH': peer.PATH, 'HOME': str(root), 'GIT_CONFIG_NOSYSTEM': '1'},
+                ).decode().strip()
+
+            git('init', '-q')
+            # Model a coarse clock: the index entry and the edit have identical
+            # stat data. Age both timestamps so this does not depend on sleep.
+            git('config', 'core.trustctime', 'false')
+            Path('.gitignore').write_text('/node_modules/\n')
+            Path('node_modules/typescript').mkdir(parents=True)
+            Path('node_modules/typescript/package.json').write_text('{"version":"5.8.2"}')
+            Path('package-lock.json').write_text('{}')
+            src = Path('src.ts')
+            tick = (1_700_000_000, 1_700_000_000)
+            src.write_text('export const a = 1\n')
+            os.utime(src, tick)
+            git('add', '.')
+            git('commit', '-qm', 'fixture')
+            index = Path('.git/index')
+            os.utime(index, tick)
+            before = index.read_bytes()
+            src.write_text('export const a = 2\n')
+            os.utime(src, tick)
+
+            tree = peer.snapshot(allow_dirty=True)['tree']
+            self.assertEqual(git('show', f'{tree}:src.ts'), 'export const a = 2')
+            with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                peer.snapshot()
+            self.assertEqual(index.read_bytes(), before)
+            self.assertEqual(index.stat().st_mtime, tick[1])
+
     def test_allow_dirty_private_index_worktree_and_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             base_dir = Path(tmp).resolve()

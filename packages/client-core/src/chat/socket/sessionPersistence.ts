@@ -1,3 +1,4 @@
+import { onSocketFailure } from "./asyncFailure";
 import { AUTOMATIC_TURN_RETRY_MAX } from "@openclaude/protocol/turnErrorTaxonomy";
 import { isClientMessageId } from "@openclaude/protocol/framesTypes";
 import { reconstructJournalUserMessage } from "../dispatchClaimPolicy";
@@ -645,20 +646,17 @@ export function removeSessionState(ctx: SocketCtx, sessId: string): void {
   ctx.serverSessionEnsured.delete(sessId);
   ctx.serverSessionInflight.delete(sessId);
   ctx.dispatchSlots.delete(sessId);
+  const onRemoveFailure = onSocketFailure(ctx, "remove session queue");
   for (const [claimKey, claimed] of ctx.claimedSteerDispatches.entries()) {
     if (claimed.sessId === sessId) {
       ctx.claimedSteerDispatches.delete(claimKey);
-      void ctx.deps.deletePendingDispatch?.(sessId, claimed.msgId, { terminal: true }).catch((err) => {
-        void err;
-      });
+      void ctx.deps.deletePendingDispatch?.(sessId, claimed.msgId, { terminal: true }).catch(onRemoveFailure);
     }
   }
   const removed = ctx.offlineQueue.filter((item) => item.sessId === sessId);
   ctx.offlineQueue = ctx.offlineQueue.filter((item) => item.sessId !== sessId);
   for (const item of removed) {
-    void ctx.deps.deletePendingDispatch?.(sessId, item.msgId, { terminal: true }).catch((err) => {
-      void err;
-    });
+    void ctx.deps.deletePendingDispatch?.(sessId, item.msgId, { terminal: true }).catch(onRemoveFailure);
   }
   const removedControls = ctx.controlQueue.filter((item) => item.sessId === sessId);
   ctx.controlQueue = ctx.controlQueue.filter((item) => item.sessId !== sessId);
@@ -666,9 +664,7 @@ export function removeSessionState(ctx: SocketCtx, sessId: string): void {
     const retryTimer = ctx.controlPersistRetryTimers.get(item.controlId);
     if (retryTimer) clearTimeout(retryTimer);
     ctx.controlPersistRetryTimers.delete(item.controlId);
-    void ctx.deps.deletePendingControl?.(sessId, item.controlId).catch((err) => {
-      void err;
-    });
+    void ctx.deps.deletePendingControl?.(sessId, item.controlId).catch(onRemoveFailure);
   }
   ctx.clearUnpublishedTapeRetry(sessId);
   ctx.degradedJournalRetries.clear(sessId);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -19,8 +19,9 @@ test('the replay gate matches every desensitized case', () => {
   assert.equal(g8ReplayGateMain([fixtures]), 0)
 })
 
-test('a mismatched expectation fails the gate without exiting the importer', () => {
+test('a mismatched expectation fails the gate without exiting the importer', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'g8-replay-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(
     path.join(dir, 'bad.json'),
     JSON.stringify({

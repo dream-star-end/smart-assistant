@@ -1,3 +1,4 @@
+import { rootLogger } from '../logging/logger.js'
 import { edgeStartupInputs } from '../configRegistry/siteRuntime.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { verifySitePasswordAsync } from '../crypto/siteMaterial.js'
@@ -144,8 +145,8 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
         const domain = typeof meta.customDomain === 'string' ? meta.customDomain.trim().toLowerCase() : ''
         if (domain) customDomainMap.set(domain, slug)
       }
-    } catch (err) {
-      void err
+    } catch {
+      rootLogger.warn('sites_edge_domain_scan_incomplete')
     }
   }
   rebuildCustomDomainMap()
@@ -646,8 +647,8 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
             logsRing.renameSlug(newSlug, slug)
             await updateCustomDomainMapping(newSlug, null)
             if (oldMeta.customDomain) await updateCustomDomainMapping(slug, oldMeta.customDomain)
-          } catch (rollbackErr) {
-            void rollbackErr
+          } catch {
+            rootLogger.warn('sites_edge_rename_rollback_failed')
           }
           throw err
         }
@@ -1140,7 +1141,7 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
       currentReal,
       serverEntryReal,
       baseDomain,
-      controlPlaneOrigin: resolveControlPlaneOriginForSlug(dataRoot, controlPlaneOrigin, slug),
+      controlPlaneOrigin: await resolveControlPlaneOriginForSlug(dataRoot, controlPlaneOrigin, slug),
       edgeSecret: opts.secret,
       allowPrivateFetchForTest: Boolean(opts.allowPrivateFetchForTest),
       analytics,

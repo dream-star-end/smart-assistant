@@ -1,3 +1,4 @@
+import { rootLogger } from "../../logging/logger.js";
 import type { Pool, PoolClient } from "pg";
 import type { UpsertWechatBindingInput, WechatBinding } from "@openclaude/storage";
 import type { PgSessionsCtx, PgSessionsDeps } from "./deps.js";
@@ -45,41 +46,34 @@ function canonicalizeContextTokens(raw: Record<string, string>): Record<string, 
   return out;
 }
 
-function parseJsonRecord(raw: string | null | undefined): Record<string, string> {
-  try {
-    const parsed = JSON.parse(raw || "{}");
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, string>)
-      : {};
-  } catch (err) {
-    void err;
-    return {};
+// Only decoding is shared: upserts filter the inherited values while the read
+// path retains the stored whitelist and canonicalizes legacy WeChat key suffixes.
+function readBindingField(raw: string | null | undefined, field: "context_tokens" | "whitelist"): unknown {
+  if (raw) {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      rootLogger.debug("pgSessions: malformed WeChat binding field", { field });
+    }
   }
+  return field === "context_tokens" ? {} : [];
+}
+
+function parseJsonRecord(raw: string | null | undefined): Record<string, string> {
+  const parsed = readBindingField(raw, "context_tokens");
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as Record<string, string>)
+    : {};
 }
 
 function parseJsonStringArray(raw: string | null | undefined): string[] {
-  try {
-    const parsed = JSON.parse(raw || "[]");
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
-  } catch (err) {
-    void err;
-    return [];
-  }
+  const parsed = readBindingField(raw, "whitelist");
+  return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
 }
 
 function rowToBinding(r: WechatRow): WechatBinding {
-  let ctx: Record<string, string> = {};
-  let wl: string[] = [];
-  try {
-    ctx = canonicalizeContextTokens(JSON.parse(r.context_tokens || "{}"));
-  } catch (err) {
-    void err;
-  }
-  try {
-    wl = JSON.parse(r.whitelist || "[]");
-  } catch (err) {
-    void err;
-  }
+  const ctx = readBindingField(r.context_tokens, "context_tokens") ?? {};
+  const wl = readBindingField(r.whitelist, "whitelist");
   const st = r.status === "disabled" || r.status === "expired" ? r.status : "active";
   return {
     userId: r.user_id,
@@ -87,8 +81,8 @@ function rowToBinding(r: WechatRow): WechatBinding {
     loginUserId: r.login_user_id || "",
     botToken: r.bot_token,
     getUpdatesBuf: r.get_updates_buf || "",
-    contextTokens: ctx,
-    whitelist: wl,
+    contextTokens: canonicalizeContextTokens(ctx as Record<string, string>),
+    whitelist: wl as string[],
     status: st,
     createdAt: bigIntNum(r.created_at, "wechat.created_at"),
     updatedAt: bigIntNum(r.updated_at, "wechat.updated_at"),

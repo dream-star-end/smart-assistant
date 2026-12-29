@@ -1,3 +1,4 @@
+import { rootLogger } from "../../logging/logger.js";
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { LosslessTurnTapeFinalizeRequest } from "@openclaude/protocol";
@@ -38,8 +39,9 @@ export function bigIntNumOrNull(v: unknown): number | null {
 function releaseCorruptedClient(client: PoolClient, err: unknown): void {
   try {
     client.release(err instanceof Error ? err : new Error(String(err)));
-  } catch (releaseErr) {
-    void releaseErr;
+  } catch {
+    // Preserve the transaction error. The driver error can contain query text.
+    rootLogger.warn("pgSessions: client discard failed after rollback failure");
   }
 }
 
@@ -207,13 +209,16 @@ export function notifySessionsDeleted(
   sessionIds: readonly string[],
 ): void {
   if (!callback || !userId || sessionIds.length === 0) return;
+  // Deletion already committed. Neither a throw nor a rejection may turn it into a retry.
   try {
-    void Promise.resolve(callback(userId, sessionIds)).catch((err) => {
-      void err;
-    });
-  } catch (err) {
-    void err;
+    void Promise.resolve(callback(userId, sessionIds)).catch(reportDeleteNotificationFailure);
+  } catch {
+    reportDeleteNotificationFailure();
   }
+}
+
+function reportDeleteNotificationFailure(): void {
+  rootLogger.warn("pgSessions: post-commit deletion notification failed");
 }
 
 export async function notifyGoalUsageChanges(
@@ -424,8 +429,38 @@ export async function hydrateRecoverySourceUser(
       parsed.id !== source.id || parsed.role !== "user"
     ) return null;
     return parsed as MessageLike;
-  } catch (err) {
-    void err;
+  } catch {
+    rootLogger.debug("pgSessions: malformed deferred user payload");
+    return null;
+  }
+}
+
+// Read-only legacy fallback. Never use this for a write or a strict tape decode:
+// a damaged row is not proof that the session is empty. Do not log parse errors
+// themselves: the JSON parser can include fragments of a private conversation.
+export function readLegacyMessages(raw: string): MessageLike[] | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    rootLogger.debug("pgSessions: malformed legacy messages");
+    return null;
+  }
+}
+
+export function readLegacyOrderedMessages(
+  raw: string,
+  deps: PgSessionsDeps,
+  archivedThroughSeq?: number,
+): MessageLike[] | null {
+  const messages = readLegacyMessages(raw);
+  if (!messages) return null;
+  try {
+    return archivedThroughSeq === undefined
+      ? deps.storage.deriveArchivedOrderSeqsForRead(messages)
+      : deps.storage.deriveOrderSeqsForRead(messages, archivedThroughSeq);
+  } catch {
+    rootLogger.debug("pgSessions: invalid legacy message ordering");
     return null;
   }
 }

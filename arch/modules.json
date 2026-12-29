@@ -1363,6 +1363,7 @@
       "ws-chat-bridge"
      ],
      "match": [
+      "packages/commercial/src/ws/browserStreamBridge.ts",
       "packages/commercial/src/ws/containerPreviewBridge.ts",
       "packages/commercial/src/ws/directContainerPreview.ts",
       "packages/commercial/src/ws/liveBrowserBridge.ts"
