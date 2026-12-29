@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,8 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { parseTierPolicy } from '../../scripts/generated-cold-tier.js'
+import { scanGeneratedCandidates } from '../../scripts/lib/generatedColdCandidates.js'
+import { type ColdReceipt, tierOneGenerated } from '../../scripts/lib/generatedTierFile.js'
 import {
   isGeneratedRef,
   parseGcsVersion,
@@ -109,18 +111,88 @@ function fixture() {
   }
 }
 
-test('GCS enrollment is commercial only, time-limited, and never authorizes release', () => {
+test('GCS enrollment is commercial only, time-limited, and gates release on exact-bucket recall proofs', () => {
   const parse = (value: Parameters<typeof parseTierPolicy>[0]) =>
     parseTierPolicy(value, value.hostname, value.database, 100)
+  const gcsRef = `ocv1:gcs:${bucket}:${generation}:${'a'.repeat(64)}`
+  const proofSha = 'b'.repeat(64)
+  const validProof = {
+    access: 'proxy-only' as const,
+    uid: 19,
+    relPath: 'generated/result.pdf',
+    restoredRef: gcsRef,
+    sha256: proofSha,
+    expiresMs: 1000,
+    agentRecall: {
+      via: 'oc-archive-v1' as const,
+      ref: gcsRef,
+      sha256: proofSha,
+      checkedMs: 99,
+    },
+  }
   assert.equal(parse(policy).gcsStage, 'canary')
   assert.equal(parse({ ...policy, gcsStage: 'copy', users: [19] }).gcsStage, 'copy')
+  assert.equal(parse({ ...policy, gcsStage: 'copy', users: [19, 20] }).gcsStage, 'copy')
+  assert.equal(
+    parse({
+      ...policy,
+      gcsStage: 'release',
+      mode: 'release',
+      users: [19],
+      restoreDrill: true,
+      proofs: [validProof],
+    }).gcsStage,
+    'release',
+  )
   for (const bad of [
     { gcsStage: undefined, users: [19] },
     { users: [19] },
     { gcsStage: 'copy' as const },
-    { gcsStage: 'copy' as const, users: [19, 20] },
     { expiresMs: 3600101 },
-    { mode: 'release' as const, restoreDrill: true, proofs: [{}] },
+    { mode: 'release' as const, restoreDrill: true, proofs: [validProof] },
+    { gcsStage: 'copy' as const, users: [19], mode: 'release' as const, restoreDrill: true, proofs: [validProof] },
+    { gcsStage: 'release' as const, mode: 'copy' as const, users: [19], restoreDrill: true, proofs: [validProof] },
+    { gcsStage: 'release' as const, mode: 'release' as const, users: [], restoreDrill: true, proofs: [validProof] },
+    { gcsStage: 'release' as const, mode: 'release' as const, users: [19], restoreDrill: false, proofs: [validProof] },
+    { gcsStage: 'release' as const, mode: 'release' as const, users: [19], restoreDrill: true, proofs: [] },
+    { gcsStage: 'release' as const, mode: 'release' as const, users: [19], restoreDrill: true, proofs: [{ ...validProof, agentRecall: undefined }] },
+    {
+      gcsStage: 'release' as const,
+      mode: 'release' as const,
+      users: [19],
+      restoreDrill: true,
+      proofs: [{ ...validProof, restoredRef: `ocv1:${'a'.repeat(64)}`, agentRecall: { ...validProof.agentRecall, ref: `ocv1:${'a'.repeat(64)}` } }],
+    },
+    {
+      gcsStage: 'release' as const,
+      mode: 'release' as const,
+      users: [19],
+      restoreDrill: true,
+      proofs: [
+        {
+          ...validProof,
+          restoredRef: `ocv1:gcs:oc-commercial-other:${generation}:${'a'.repeat(64)}`,
+          agentRecall: {
+            ...validProof.agentRecall,
+            ref: `ocv1:gcs:oc-commercial-other:${generation}:${'a'.repeat(64)}`,
+          },
+        },
+      ],
+    },
+    {
+      gcsStage: 'release' as const,
+      mode: 'release' as const,
+      users: [19],
+      restoreDrill: true,
+      proofs: [{ ...validProof, agentRecall: { ...validProof.agentRecall, checkedMs: 101 } }],
+    },
+    {
+      gcsStage: 'release' as const,
+      mode: 'release' as const,
+      users: [19],
+      restoreDrill: true,
+      proofs: [{ ...validProof, expiresMs: 86_400_100 }],
+    },
     { hostname: 'v3-dev-sg' },
     { database: 'openclaude_v5_selfhost' },
     { profile: 'selfhost' as const },
@@ -422,3 +494,120 @@ sys.exit(main(['recall', sys.argv[4]]))
   assert.deepEqual(await readFile(join(proxyRoot, ctx.relPath)), plain)
   assert.equal(legacy, 0)
 })
+
+test('Stage 3 GCS release detaches backed-up file with reader-only ticket and restores via rehydrator', async (t) => {
+  const f = fixture()
+  const root = await mkdtemp(join(tmpdir(), 'oc-gcs-stage3-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const uid = Number(ctx.uid)
+  const vol = join(root, `u${uid}`)
+  const stagingRoot = join(root, 'state')
+  await mkdir(join(vol, 'generated'), { recursive: true })
+  await mkdir(stagingRoot, { mode: 0o700 })
+  const src = join(vol, ctx.relPath)
+  await writeFile(src, plain, { mode: 0o600 })
+  const old = new Date(Date.now() - 45 * 86_400_000)
+  await utimes(src, old, old)
+  const page = await scanGeneratedCandidates({
+    volumeDataDir: vol,
+    nowMs: Date.now(),
+    maxEntries: 10,
+    maxFiles: 2,
+  })
+  assert.equal(page.candidates.length, 1)
+  let row: ColdReceipt | null = null
+  let state: 'backed_up' | 'archived' | 'rehydrated' | undefined
+  // Copy step uses copy store (writer + reader)
+  const copied = await tierOneGenerated({
+    uid,
+    file: page.candidates[0],
+    volumeDataDir: vol,
+    key,
+    store: f.writer,
+    mode: 'copy',
+    stagingRoot,
+    allowed: async () => true,
+    find: async () => null,
+    save: async (r) => {
+      row = r
+      state = 'backed_up'
+      return true
+    },
+    promote: async () => false,
+  })
+  assert.equal(copied, 'verified')
+  assert.ok(row)
+  // Writer goes offline; Stage 3 release uses reader-only store + explicit proof
+  const issue = f.io.ticket
+  f.io.ticket = async (role) => {
+    if (role !== 'reader') throw new Error('writer-revoked')
+    return issue(role)
+  }
+  const released = await tierOneGenerated({
+    uid,
+    file: page.candidates[0],
+    volumeDataDir: vol,
+    key,
+    store: f.reader,
+    mode: 'release',
+    proof: {
+      uid,
+      relPath: ctx.relPath,
+      sha256: ctx.sha256,
+      access: 'proxy-only',
+      expiresMs: Date.now() + 60_000,
+      restoredRef: (row as ColdReceipt).ref,
+    },
+    stagingRoot,
+    allowed: async () => true,
+    find: async () => row,
+    save: async () => false,
+    promote: async (_r, detach) => {
+      await detach()
+      state = 'archived'
+      return true
+    },
+  })
+  assert.equal(released, 'released')
+  assert.equal(state, 'archived')
+  await assert.rejects(lstat(src), { code: 'ENOENT' })
+  // Rehydrate back to original path using reader-only store
+  const pool: ColdVolumeFilePool = {
+    async query<T extends Record<string, unknown>>(sql: string) {
+      if (sql.includes('SELECT rel_path, sha256')) {
+        const r = row!
+        return {
+          rows: [
+            {
+              rel_path: r.relPath,
+              sha256: r.sha256,
+              size_bytes: String(r.size),
+              orig_mtime_ms: String(r.mtimeMs),
+              cold_blob_ref: r.ref,
+            } as unknown as T,
+          ],
+          rowCount: 1,
+        }
+      }
+      state = 'rehydrated'
+      return { rows: [], rowCount: 1 }
+    },
+  }
+  const rehydrator = createColdVolumeFileRehydrator({
+    pool,
+    store: f.reader,
+    gcsStore: f.reader,
+    volumeDataDirForUid: () => vol,
+    targetUid: process.getuid!(),
+    targetGid: process.getgid!(),
+    readSealKey: async () => Buffer.from(key),
+  })
+  const outcome = await rehydrator.recallArchivedGenerated!({
+    uid,
+    containerPath: `/home/agent/.openclaude/${ctx.relPath}`,
+  })
+  assert.equal(outcome.status, 'rehydrated')
+  assert.equal(state, 'rehydrated')
+  assert.deepEqual(await readFile(src), plain)
+})
+

@@ -130,14 +130,84 @@ function fixture(
   return { pool, events, detach }
 }
 
-test('commercial GCS pilot never supersedes a ledger version or detaches a hot file', async () => {
-  const { pool, events, detach } = fixture()
+test('commercial GCS promotion stays default-closed and requires exact bucket authorization', async () => {
   const ref = `ocv1:gcs:oc-commercial-test:123:${file.sha256}`
-  assert.equal(await promoteBackup(pool, host, { ...file, ref }, detach), false)
-  assert.deepEqual(events, [])
+  const gcsFile = { ...file, ref }
+  const gcsFields = [
+    String(gcsFile.uid),
+    gcsFile.relPath,
+    gcsFile.sha256,
+    gcsFile.size,
+    gcsFile.mtimeMs,
+    gcsFile.ref,
+  ]
+  for (const opts of [undefined, { allowGcsBucket: 'oc-commercial-other' }]) {
+    const { pool, events, detach } = fixture()
+    assert.equal(await promoteBackup(pool, host, gcsFile, detach, opts), false)
+    assert.deepEqual(events, [])
+  }
+  {
+    const events: string[] = []
+    const detach = async () => {
+      events.push('detach')
+    }
+    const client = {
+      async query(sql: string, values?: unknown[]) {
+        const q = sql.toLowerCase().replace(/\s+/g, '')
+        if (['begin', 'commit', 'rollback'].includes(q)) events.push(q)
+        else if (q.startsWith('setlocal')) return { rows: [], rowCount: 0 }
+        else if (q.includes('pg_try_advisory_xact_lock')) {
+          events.push('lock')
+          return { rows: [{ locked: true }] }
+        } else if (q.endsWith('asallowed')) {
+          events.push('idle')
+          return { rows: [{ allowed: true }] }
+        } else if (q.startsWith("updatecold_volume_filessetstate='archived'")) {
+          assert.deepEqual(values, gcsFields)
+          assert.ok(q.includes("archived_at<=now()-interval'24hours'"))
+          assert.ok(q.includes("rehydrated_at<=now()-interval'30days'"))
+          events.push('promote')
+          return { rows: [], rowCount: 1 }
+        } else assert.fail('unexpected query: ' + sql)
+        return { rows: [], rowCount: 1 }
+      },
+      release() {
+        events.push('release')
+      },
+    }
+    const pool = { connect: async () => client } as unknown as Pool
+    assert.equal(
+      await promoteBackup(pool, host, gcsFile, detach, { allowGcsBucket: 'oc-commercial-test' }),
+      true,
+    )
+    assert.deepEqual(events, ['begin', 'lock', 'idle', 'promote', 'detach', 'commit', 'release'])
+  }
   for (const state of ['backed_up', 'rehydrated']) {
     const db = fixture({ row: { ...backup, state } })
     assert.equal(await loadBackup(db.pool, file.uid, file.relPath, true), 'pinned')
+  }
+  assert.deepEqual(
+    await loadBackup(
+      fixture({ row: { ...backup, cold_blob_ref: ref, state: 'backed_up' } }).pool,
+      file.uid,
+      file.relPath,
+      { allowGcsBucket: 'oc-commercial-test' },
+    ),
+    gcsFile,
+  )
+  for (const bad of [
+    { cold_blob_ref: ref, state: 'rehydrated' },
+    { cold_blob_ref: ref, state: 'archived' },
+    { cold_blob_ref: ref, cooling: true },
+    { cold_blob_ref: `ocv1:gcs:oc-commercial-other:123:${file.sha256}` },
+    { cold_blob_ref: file.ref },
+  ]) {
+    assert.equal(
+      await loadBackup(fixture({ row: { ...backup, ...bad } }).pool, file.uid, file.relPath, {
+        allowGcsBucket: 'oc-commercial-test',
+      }),
+      'pinned',
+    )
   }
 })
 

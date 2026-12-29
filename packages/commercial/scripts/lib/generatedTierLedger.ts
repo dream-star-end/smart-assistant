@@ -1,4 +1,5 @@
 import type { PoolClient, Pool } from 'pg'
+import { parseGcsVersion } from '../../src/agent-sandbox/coldGeneratedStore.js'
 import { tryAcquireUserLifecycleLock } from '../../src/agent-sandbox/v3supervisor/namingAndLocks.js'
 import type { ColdReceipt } from './generatedTierFile.js'
 
@@ -21,12 +22,19 @@ export async function volumeIdle(db: Pick<PoolClient, 'query'>, uid: number, hos
   return result.rows[0]?.allowed === true
 }
 
+export type LoadBackupOptions = {
+  onlyNew?: boolean
+  allowGcsBucket?: string
+}
+
 export async function loadBackup(
   db: Pool,
   uid: number,
   rel: string,
-  onlyNew = false,
+  onlyNewOrOpts: boolean | LoadBackupOptions = false,
 ): Promise<ColdReceipt | 'pinned' | null> {
+  const opts: LoadBackupOptions =
+    typeof onlyNewOrOpts === 'boolean' ? { onlyNew: onlyNewOrOpts } : onlyNewOrOpts
   const r = await db.query<{
     state: string
     sha256: string
@@ -42,9 +50,22 @@ export async function loadBackup(
   )
   const row = r.rows[0]
   if (!row) return null
-  // The initial GCS pilot never supersedes any existing ledger entry, even a
+  // GCS copy mode never supersedes any existing ledger entry, even a
   // rehydrated legacy file past cooldown. Avoid uploading an orphan on conflict.
-  if (onlyNew) return 'pinned'
+  if (opts.onlyNew) return 'pinned'
+  if (opts.allowGcsBucket) {
+    const parsed = parseGcsVersion(row.cold_blob_ref)
+    if (row.cooling || row.state !== 'backed_up' || !parsed || parsed.bucket !== opts.allowGcsBucket)
+      return 'pinned'
+    return {
+      uid,
+      relPath: rel,
+      sha256: row.sha256,
+      ref: row.cold_blob_ref,
+      size: Number(row.size_bytes),
+      mtimeMs: Number(row.orig_mtime_ms),
+    }
+  }
   if (row.cooling || row.state === 'archived' || !/^ocv1:[0-9a-f]{64}$/.test(row.cold_blob_ref))
     return 'pinned'
   return row.state === 'backed_up'
@@ -118,9 +139,14 @@ export async function promoteBackup(
   host: string,
   r: ColdReceipt,
   detach: () => Promise<void>,
+  opts?: { allowGcsBucket?: string },
 ) {
-  // The GCS pilot is copy-only, including callers outside the policy CLI.
-  if (r.ref.startsWith('ocv1:gcs:')) return false
+  // Default-closed for GCS refs unless the caller explicitly authorizes the
+  // exact matching commercial GCS bucket (Stage 3 release policy).
+  if (r.ref.startsWith('ocv1:gcs:')) {
+    const parsed = parseGcsVersion(r.ref)
+    if (!opts?.allowGcsBucket || !parsed || parsed.bucket !== opts.allowGcsBucket) return false
+  }
   return transaction(pool, r.uid, host, async (tx) => {
     const result = await tx.query(
       `UPDATE cold_volume_files SET state='archived',archived_at=now(),rehydrated_at=NULL
