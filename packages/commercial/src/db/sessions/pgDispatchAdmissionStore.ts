@@ -191,6 +191,29 @@ async function checkExclusiveSessionLock(
     )
   ).rows[0];
   if (busy) return { kind: "session_busy" };
+  if (!input.recovery && !input.recoveryJob) {
+    // Yield to an abnormal turn whose Phase B materialization (auto-recovery
+    // scheduling) has not committed yet, or to a queued recovery job waiting
+    // to claim its dispatch. Exclude failed materializations & bound rows.
+    const recovering = await client.query(
+      `SELECT 1
+         FROM client_session_turn_tapes t
+         LEFT JOIN turn_dispatches d ON d.dispatch_id=t.dispatch_id AND d.user_id=$1::bigint
+        WHERE t.session_id=$2 AND t.user_id=$3
+          AND t.finalized_at IS NULL AND t.status <> 'completed'
+          AND t.materialization_status IN ('pending','running')
+          AND COALESCE(t.client_message_id, d.client_message_id) IS DISTINCT FROM $4
+       UNION ALL
+       SELECT 1
+         FROM turn_recovery_jobs j
+        WHERE j.user_id=$1::bigint AND j.session_id=$2
+          AND j.status IN ('queued','leased','sent') AND j.dispatch_id IS NULL
+          AND j.root_client_message_id <> $4 AND j.source_client_message_id <> $4
+        LIMIT 1`,
+      [input.uid.toString(), input.sessionId, input.sessionUserId, input.clientMessageId],
+    );
+    if (recovering.rows.length) return { kind: "session_busy" };
+  }
   // All exclusive callbacks share this barrier (delegate, release, cron).
   // The dispatch may already be terminal while its remote charge is still
   // open. Return busy BEFORE append/id consumption so the original outbox

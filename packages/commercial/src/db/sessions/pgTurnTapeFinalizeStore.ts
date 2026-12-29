@@ -169,6 +169,9 @@ async function publishFinalizePostCommitCallbacks(
       ),
     ]);
   }
+  if (!outcome.recoveryDecision?.scheduled) {
+    signalReleaseIdle(userId, sessionId);
+  }
 }
 
 async function runLateDelegateGate(
@@ -230,7 +233,12 @@ async function runFinalizeLosslessTurnTape(
     ) {
       return phaseA;
     }
-    signalReleaseIdle(userId, request.sessionId);
+    // Only completed turns can signal release-callback idle immediately at
+    // Phase A; abnormal turns defer until Phase B decides whether to enqueue
+    // automatic recovery (avoiding callbacks racing ahead of auto-recovery).
+    if (request.status === "completed") {
+      signalReleaseIdle(userId, request.sessionId);
+    }
   }
   if (finalizeOptions?.materialize === false) {
     return phaseA ?? { applied: "incomplete" };
