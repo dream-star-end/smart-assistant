@@ -116,7 +116,7 @@ it("失效助手显示真实占位，须重选再提交，已存私聊和群聊�
   expect(select).toHaveValue("gone");
   expect(screen.getByRole("button", { name: "改用当前模型" })).toBeDisabled();
   expect(screen.getByText(/2 份文件可取回/)).toBeVisible();
-  expect(screen.getByText(/有任务可查询/)).toBeVisible();
+  expect(screen.getByText(/有进行中任务/)).toBeVisible();
   expect(screen.getByText(/最近验证/)).toBeVisible();
   fireEvent.change(select, { target: { value: "main" } });
   expect(screen.getByText(/当前私聊：主助理.*群聊 @：原助手不可用/)).toBeVisible();
@@ -139,7 +139,7 @@ it("提示按优先级只展示一条；同步状态未知时不把默认助手�
   expect(await screen.findByText(/3 份文件可取回/)).toBeVisible();
   expect(screen.queryByText(/有任务可查询|上次收取附件失败|首选通知/)).toBeNull();
   click("管理飞书");
-  expect(screen.getByText(/当前私聊：同步状态暂时未知/)).toBeVisible();
+  expect(screen.getByText(/当前私聊：同步待确认/)).toBeVisible();
 });
 
 it("跨夜免打扰按渠道设置的时区判定，结束瞬间恢复提醒", () => {
