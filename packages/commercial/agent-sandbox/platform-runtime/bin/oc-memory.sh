@@ -43,6 +43,17 @@ EOF
   exit 0
 fi
 
+# Tool launches can omit the gateway's baseline environment. Bind only the
+# canonical read-only platform mount; never infer a project or an agent here.
+case "${1:-}" in
+  skill-list|skill-search|skill-view)
+    mounted=/run/oc/claude-config/skills
+    if [ -z "${OPENCLAUDE_BASELINE_SKILLS_DIR+x}" ] && [ -d "$mounted" ] &&
+       [ "$(readlink -f "$mounted" 2>/dev/null || :)" = "$mounted" ]; then
+      export OPENCLAUDE_BASELINE_SKILLS_DIR="$mounted"
+    fi ;;
+esac
+
 # Existing precompiled CLIs may outlive their baseline mount. Bind only one
 # read of the reserved platform skill. All writes and other names stay intact.
 if [ "${1:-}" = skill-view ] && [ "${2:-}" = coding-suite ] &&

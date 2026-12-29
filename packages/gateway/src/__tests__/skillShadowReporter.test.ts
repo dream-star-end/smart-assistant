@@ -313,3 +313,36 @@ describe('skill shadow reporter', () => {
     reporter.stop()
   })
 })
+
+test('sampling coalesces a repeated trace, records capacity pressure, and isolates usage by session and owner', async () => {
+  const bus = new FakeBus()
+  const events: SkillShadowEvent[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const reporter = makeSkillShadowReporter({
+    config: config(), eventBus: bus as never, resolveTraceId: () => TRACE,
+    loadSkills: async () => { await gate; return oneSkill() },
+    sendEvent: async event => { events.push(event) },
+    budgetMs: 5000,
+  })
+  const turn = { agentId: 'main', sessionKey: 's1', traceId: TRACE, userMessage: 'Excel' }
+  assert.equal(reporter.observeTurn(turn), true)
+  assert.equal(reporter.observeTurn(turn), false)
+  assert.equal(reporter.observeTurn({ ...turn, traceId: 'b'.repeat(32) }), true)
+  assert.equal(reporter.observeTurn({ ...turn, traceId: 'c'.repeat(32) }), true)
+  await waitForCount(events, 1)
+  const first = events[0]
+  assert.equal(first.kind, 'selection')
+  if (first.kind === 'selection') {
+    assert.equal(first.status, 'error')
+    assert.ok(Object.values(first.routes).every(names => names.length === 0))
+  }
+  const call = { agentId: turn.agentId, sessionKey: turn.sessionKey, isError: false,
+    toolName: SKILL_VIEW_TOOL, inputPreview: JSON.stringify({ name: 'office-spreadsheet' }) }
+  bus.listener?.({ ...call, agentId: 'other' } as ToolCalledEvent)
+  bus.listener?.({ ...call, sessionKey: 'other' } as ToolCalledEvent)
+  reporter.stop()
+  release()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(events.length, 1, 'no cross-session attribution or late sample after stop')
+})

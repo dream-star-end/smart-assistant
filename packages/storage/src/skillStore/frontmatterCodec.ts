@@ -1,3 +1,4 @@
+import { parse as parseYaml } from 'yaml'
 import {
   MAX_SKILL_NAME_LENGTH,
   SKILL_PRIORITY_MAX,
@@ -178,7 +179,31 @@ function stripQuotes(input: string): string {
   return s
 }
 
-// Minimal YAML frontmatter parser — no external dep, handles the subset we care about
+// Some emitters wrap a quoted description at a column boundary with a
+// backslash, then escape the first space on the continuation line. Decode
+// only that scalar, not the whole header (priority/version remain strings).
+function wrappedDescription(lines: string[], start: number, first: string) {
+  if (!/^["'|>]/.test(first) || !/^[ \t]/.test(lines[start + 1] ?? '')) return
+  let end = start + 1
+  while (end < lines.length && (/^[ \t]/.test(lines[end]!) || !lines[end]!.trim())) end++
+  const scalar = [first, ...lines.slice(start + 1, end)].join('\n')
+  try {
+    // Fast path for the common "word\<newline>  \ word" form. Do not
+    // invoke a general YAML parser for every wrapped title on every scan.
+    const joined = scalar.replace(/\\\n[ \t]+\\ /g, ' ')
+    const value: unknown = /^"[^"\\\n]*"$/.test(joined)
+      ? joined.slice(1, -1)
+      : parseYaml(scalar, { logLevel: 'error', maxAliasCount: 0 })
+    if (typeof value !== 'string') return
+    const description = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim()
+    if (description) return { description, end }
+  } catch {
+    // A malformed continuation retains the previous first-line behavior.
+    return
+  }
+}
+
+// Keep the legacy subset for unrelated fields and single-line metadata.
 export function parseFrontmatter(raw: string): { meta: Partial<SkillFrontmatter>; body: string } {
   const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/)
   if (!fmMatch) return { meta: {}, body: raw }
@@ -186,8 +211,9 @@ export function parseFrontmatter(raw: string): { meta: Partial<SkillFrontmatter>
   const body = fmMatch[2] ?? ''
   const meta: Record<string, unknown> = {}
   let currentArray: string[] | null = null
-  for (const rawLine of fmText.split('\n')) {
-    const line = rawLine.replace(/\r$/, '')
+  const lines = fmText.replace(/\r$/gm, '').split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
     if (!line.trim()) {
       currentArray = null
       continue
@@ -204,6 +230,14 @@ export function parseFrontmatter(raw: string): { meta: Partial<SkillFrontmatter>
       const key = kv[1]!
       const rawVal = kv[2]!.trim()
       currentArray = null
+      if (key === 'description') {
+        const wrapped = wrappedDescription(lines, i, rawVal)
+        if (wrapped) {
+          meta.description = wrapped.description
+          i = wrapped.end - 1
+          continue
+        }
+      }
       if (!rawVal) {
         // next lines might be array
         currentArray = []

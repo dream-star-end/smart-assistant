@@ -9,6 +9,7 @@
  * today's `skill_search`: the semantic branch of that tool calls DashScope and
  * is therefore outside the cost-free shadow budget.
  */
+import { setImmediate as yieldToGateway } from 'node:timers/promises'
 import { type SkillMetadata, cleanSkillQuery, searchSkillMetadata } from '@openclaude/storage'
 
 export const SKILL_SHADOW_TOP_K = 5
@@ -161,14 +162,31 @@ function tokenSet(value: string): Set<string> {
   return new Set(tokenizeZhAware(value))
 }
 
+function intersectionSize(left: Set<string>, right: Set<string>): number {
+  const small = left.size <= right.size ? left : right
+  const large = small === left ? right : left
+  let count = 0
+  for (const value of small) if (large.has(value)) count++
+  return count
+}
+
 function weightedTokenOverlap(query: Set<string>, field: Set<string>, weight: number): number {
   if (query.size === 0 || field.size === 0) return 0
-  let overlap = 0
-  for (const token of query) if (field.has(token)) overlap += 1
+  const overlap = intersectionSize(query, field)
   if (overlap === 0) return 0
   const coverage = overlap / query.size
   const precision = overlap / field.size
   return weight * (0.75 * coverage + 0.25 * precision)
+}
+
+function lexicalDocument(skill: ShadowSkill) {
+  return {
+    name: tokenSet(normalize(skill.name).replaceAll('-', ' ')),
+    tags: tokenSet((skill.tags ?? []).join(' ')),
+    related: tokenSet((skill.related_skills ?? []).join(' ')),
+    description: tokenSet(skill.description),
+    key: compact(skill.name),
+  }
 }
 
 /** Chinese punctuation/word-boundary aware lexical ranker. */
@@ -177,26 +195,26 @@ export function rankZhLexical(
   query: string,
   limit = SKILL_SHADOW_TOP_K,
 ): SkillShadowRankedItem[] {
+  return rankLexical(skills, query, limit)
+}
+
+function rankLexical(
+  skills: readonly ShadowSkill[], query: string, limit: number,
+  prepared?: readonly ReturnType<typeof lexicalDocument>[],
+): SkillShadowRankedItem[] {
   const cleaned = cleanSkillQuery(query)
   const q = tokenSet(cleaned)
   const cq = compact(cleaned)
   if (q.size === 0) return []
-
-  return rankAndLimit(
-    skills.map((skill) => {
-      const name = normalize(skill.name)
-      const tags = (skill.tags ?? []).join(' ')
-      const related = (skill.related_skills ?? []).join(' ')
-      let score = 0
-      score += weightedTokenOverlap(q, tokenSet(name.replaceAll('-', ' ')), 12)
-      score += weightedTokenOverlap(q, tokenSet(tags), 8)
-      score += weightedTokenOverlap(q, tokenSet(related), 5)
-      score += weightedTokenOverlap(q, tokenSet(skill.description), 4)
-      if (cq && (compact(name) === cq || cq.includes(compact(name)))) score += 30
-      return { name: skill.name, score }
-    }),
-    limit,
-  )
+  return rankAndLimit(skills.map((skill, i) => {
+    const doc = prepared?.[i] ?? lexicalDocument(skill)
+    let score = weightedTokenOverlap(q, doc.name, 12)
+    score += weightedTokenOverlap(q, doc.tags, 8)
+    score += weightedTokenOverlap(q, doc.related, 5)
+    score += weightedTokenOverlap(q, doc.description, 4)
+    if (cq && (doc.key === cq || cq.includes(doc.key))) score += 30
+    return { name: skill.name, score }
+  }), limit)
 }
 
 function charNgrams(value: string): Set<string> {
@@ -210,15 +228,23 @@ function charNgrams(value: string): Set<string> {
   return grams
 }
 
-function ngramSimilarity(query: Set<string>, value: string): number {
-  const target = charNgrams(value)
+function ngramSimilarity(query: Set<string>, target: Set<string>): number {
   if (query.size === 0 || target.size === 0) return 0
-  let overlap = 0
-  for (const gram of query) if (target.has(gram)) overlap += 1
+  const overlap = intersectionSize(query, target)
   if (overlap === 0) return 0
   const queryRecall = overlap / query.size
   const dice = (2 * overlap) / (query.size + target.size)
   return 0.7 * queryRecall + 0.3 * dice
+}
+
+function ngramDocument(skill: ShadowSkill) {
+  return {
+    name: charNgrams(skill.name.replaceAll('-', ' ')),
+    tags: (skill.tags ?? []).map(charNgrams),
+    related: (skill.related_skills ?? []).map(charNgrams),
+    description: charNgrams(skill.description),
+    key: compact(skill.name),
+  }
 }
 
 /** Character 2/3-gram similarity for punctuation and mixed-language robustness. */
@@ -227,29 +253,29 @@ export function rankCharNgram(
   query: string,
   limit = SKILL_SHADOW_TOP_K,
 ): SkillShadowRankedItem[] {
+  return rankGrams(skills, query, limit)
+}
+
+function rankGrams(
+  skills: readonly ShadowSkill[], query: string, limit: number,
+  prepared?: readonly ReturnType<typeof ngramDocument>[],
+): SkillShadowRankedItem[] {
   const cleaned = cleanSkillQuery(query)
   const q = charNgrams(cleaned)
+  const cq = compact(cleaned)
   if (q.size === 0) return []
-  return rankAndLimit(
-    skills.map((skill) => {
-      const name = skill.name.replaceAll('-', ' ')
-      const tagScore = Math.max(0, ...(skill.tags ?? []).map((tag) => ngramSimilarity(q, tag)))
-      const relatedScore = Math.max(
-        0,
-        ...(skill.related_skills ?? []).map((related) => ngramSimilarity(q, related)),
-      )
-      let score =
-        12 * ngramSimilarity(q, name) +
-        7 * tagScore +
-        4 * relatedScore +
-        5 * ngramSimilarity(q, skill.description)
-      const cq = compact(cleaned)
-      const cn = compact(skill.name)
-      if (cq && cn && (cq === cn || cq.includes(cn))) score += 30
-      return { name: skill.name, score }
-    }),
-    limit,
-  )
+  return rankAndLimit(skills.map((skill, i) => {
+    const doc = prepared?.[i] ?? ngramDocument(skill)
+    const tagScore = Math.max(0, ...doc.tags.map(tag => ngramSimilarity(q, tag)))
+    const relatedScore = Math.max(0, ...doc.related.map(ref => ngramSimilarity(q, ref)))
+    let score =
+      12 * ngramSimilarity(q, doc.name) +
+      7 * tagScore +
+      4 * relatedScore +
+      5 * ngramSimilarity(q, doc.description)
+    if (cq && doc.key && (cq === doc.key || cq.includes(doc.key))) score += 30
+    return { name: skill.name, score }
+  }), limit)
 }
 
 /** Deterministic 2-3 query rewrite; no LLM/model call. */
@@ -270,11 +296,11 @@ export function deriveSkillQueries(query: string): string[] {
   return queries.slice(0, 3)
 }
 
-function bm25DocumentTokens(skill: ShadowSkill): string[] {
-  const name = tokenizeZhAware(skill.name.replaceAll('-', ' '))
-  const tags = tokenizeZhAware((skill.tags ?? []).join(' '))
-  const related = tokenizeZhAware((skill.related_skills ?? []).join(' '))
-  const description = tokenizeZhAware(skill.description)
+function bm25DocumentTokens(skill: ShadowSkill, fields = lexicalDocument(skill)): string[] {
+  // Keep the original split-before-normalize order for non-ASCII hyphens.
+  const name = /^[a-z0-9-]+$/.test(skill.name)
+    ? fields.name : tokenizeZhAware(skill.name.replaceAll('-', ' '))
+  const { tags, related, description } = fields
   return [...name, ...name, ...name, ...tags, ...tags, ...related, ...related, ...description]
 }
 
@@ -293,16 +319,30 @@ export function rankBm25MultiQuery(
   const rewrites = deriveSkillQueries(query)
   if (rewrites.length === 0 || skills.length === 0) return []
 
-  const docs = skills.map((skill) => bm25DocumentTokens(skill))
-  const docCounts = docs.map(countTokens)
-  const avgLength = docs.reduce((sum, doc) => sum + doc.length, 0) / docs.length || 1
-  const documentFrequency = new Map<string, number>()
-  for (const counts of docCounts) {
-    for (const token of counts.keys()) {
-      documentFrequency.set(token, (documentFrequency.get(token) ?? 0) + 1)
-    }
-  }
+  const corpus = newCorpus()
+  for (const skill of skills) addDocument(corpus, bm25DocumentTokens(skill))
+  return rankCorpus(skills, rewrites, limit, corpus)
+}
 
+function newCorpus() {
+  return { lengths: [] as number[], docCounts: [] as Map<string, number>[], documentFrequency: new Map<string, number>() }
+}
+
+function addDocument(corpus: ReturnType<typeof newCorpus>, tokens: string[]) {
+  const counts = countTokens(tokens)
+  corpus.docCounts.push(counts)
+  corpus.lengths.push(tokens.length)
+  for (const token of counts.keys()) {
+    const df = corpus.documentFrequency
+    df.set(token, (df.get(token) ?? 0) + 1)
+  }
+}
+
+function rankCorpus(
+  skills: readonly ShadowSkill[], rewrites: string[], limit: number,
+  { lengths, docCounts, documentFrequency }: ReturnType<typeof newCorpus>,
+): SkillShadowRankedItem[] {
+  const avgLength = lengths.reduce((sum, length) => sum + length, 0) / lengths.length || 1
   const k1 = 1.2
   const b = 0.75
   const scores = new Array<number>(skills.length).fill(0)
@@ -316,7 +356,7 @@ export function rankBm25MultiQuery(
       docCounts.forEach((counts, docIndex) => {
         const tf = counts.get(token) ?? 0
         if (tf === 0) return
-        const norm = tf + k1 * (1 - b + b * (docs[docIndex].length / avgLength))
+        const norm = tf + k1 * (1 - b + b * (lengths[docIndex] / avgLength))
         scores[docIndex] += rewriteWeight * idf * ((tf * (k1 + 1)) / norm)
       })
     })
@@ -326,6 +366,47 @@ export function rankBm25MultiQuery(
     skills.map((skill, index) => ({ name: skill.name, score: scores[index] })),
     limit,
   )
+}
+
+/**
+ * Query-independent work for a single in-flight, agent-scoped observation.
+ * No module cache: later turns can have a different catalog or permissions.
+ * Yield between small slices of CPU work, not just between promises in the
+ * microtask queue. The public synchronous rankers remain the offline oracle.
+ */
+export async function prepareSkillShadowRankers(
+  skills: readonly SkillMetadata[], signal: AbortSignal,
+) {
+  const lexical: ReturnType<typeof lexicalDocument>[] = []
+  const grams: ReturnType<typeof ngramDocument>[] = []
+  const corpus = newCorpus()
+  let sliceStart = performance.now()
+  for (const skill of skills) {
+    signal.throwIfAborted()
+    const fields = lexicalDocument(skill)
+    lexical.push(fields)
+    grams.push(ngramDocument(skill))
+    addDocument(corpus, bm25DocumentTokens(skill, fields))
+    if (performance.now() - sliceStart >= 2) {
+      await yieldToGateway()
+      sliceStart = performance.now()
+    }
+  }
+  signal.throwIfAborted()
+  return async (query: string, signal: AbortSignal, limit = SKILL_SHADOW_TOP_K): Promise<SkillShadowRankings> => {
+    signal.throwIfAborted()
+    const existing = rankExistingKeywordFallback(skills, query, limit)
+    await yieldToGateway()
+    signal.throwIfAborted()
+    const zh = rankLexical(skills, query, limit, lexical)
+    await yieldToGateway()
+    signal.throwIfAborted()
+    const ngrams = rankGrams(skills, query, limit, grams)
+    await yieldToGateway()
+    signal.throwIfAborted()
+    const bm25 = rankCorpus(skills, deriveSkillQueries(query), limit, corpus)
+    return { existing_keyword_fallback: existing, zh_lexical: zh, char_ngram: ngrams, bm25_multiquery: bm25 }
+  }
 }
 
 export function runSkillShadowRankers(

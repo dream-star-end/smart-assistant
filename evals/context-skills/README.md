@@ -84,3 +84,32 @@ node --import tsx --test --test-concurrency=1 packages/gateway/src/__tests__/{co
 - **跨引擎（C10）**：CCB、Codex、Grok、Antigravity、Pi、ZCode，六种装配情形 × 两组 = 72 次。这里的两组只切换 compactGuide；其余策略相同。只比较平台槽，不表示供应商已接收、不代表原生缓存命中或真实调用次数。强模型、真实成品、可核费用和延迟另列。
 
 进程级 `OC_CONTEXT_GOVERNANCE` 仅接受逗号分隔的独立赋值；默认开启 decisions、projectState、toolClaims、accounting、freezeRefresh，默认关闭 toolReplay、compactGuide、recallFill。重复或畸形赋值回到对应默认值。用例：`OC_CONTEXT_GOVERNANCE='decisions=off,toolReplay=on'`。回滚时仅针对风险项设 off 后重新启动试验进程，重新核对所选投影；不要在真实账号尝试全开。试验需固定版本、模型、权限、失败与重试口径，记录任务成功、干扰、实际消耗和尾延迟。证据缺失维持关闭；丢约束、撤权失效、重复执行或交付退化立即停用，不能借变更放宽验收。
+
+## 技能治理：发现与实际价值分开测
+
+目录发现挑战见 [discovery.md](discovery.md)。该入口不改变在线提示。下列静态对照关注「读到目标材料后，结果是否变好」，不能替代独立采集、真实执行与计费核对。**不调用模型、不自动发布、不修改技能或线上配置，不作为合并门。**
+
+### 三组材料和配对
+
+在独立开发树内，指定树外尚不存在的私有目录。站点题锁定仓内 `site-publishing` 版本，以真实 SkillStore 读取原文和分章版；只在新建的临时 HOME 选择分章。版本变化、覆盖层不符、分章不存在时停止，不悄悄替换样本。
+
+```sh
+node --import tsx evals/context-skills/value-lab.mjs prepare "$OUT/site"
+node --import tsx --test evals/context-skills/value-lab.test.mjs
+```
+
+- A 不附目标手册，B 附当前完整阅读结果，C 附热段并允许按实际需要展开。**强制提供**不是自然触发，局部消融不代表模型失去全部先验。只把一个随机任务目录内的 input.md 提供给一个新会话，三个回答者的模型、权限、时间与工具约束相同。禁止其访问清单、答案、其他任务与外部服务。回答者只生成决策 JSON，不进行真实站点操作。
+- 保管方独立留存标准输出的 digest。只有回答者明确请求自身输入里的 `@section/…` 时，才按 manifest 中该任务的 parts 映射，从该任务目录交付原分章；每次实际读取都记一次，包括重复展开。不把 manifest 或其它组的可用章节传给回答者。确保清单与输入隔离是调度方责任，本工具不是沙箱。
+- 发布交接题检查版本错位、送达降级/模型漂移、并发修改与过时检查、健康状态与运行入口分离。只对本地已经人工核过的两份**脱敏摘录**做对照，不能将摘录说成完整技能；不读取用户目录。树外材料为 JSON 对象，full 与 root 是两份非空文本，root 更短。不提供密钥、命令执行权限、真实会话或个人数据。
+
+```sh
+node evals/context-skills/value-lab.mjs prepare-delivery "$OUT/ops" "$OUT/reviewed-excerpts.json"
+node evals/context-skills/value-lab.mjs score "$OUT/site" "$SITE_DIGEST" "$OUT/site-replies.json"
+node evals/context-skills/value-lab.mjs score-delivery "$OUT/ops" "$OPS_DIGEST" "$OUT/ops-replies.json"
+```
+
+交接为 JSON 数组，每个任务恰好一条：`{key, sha, status, reads, answer}`。独立采集端填写随机任务 key、实际投递的 input.md 字节 SHA-256、status（finished / invalid / timeout / error）、实际追加材料的 `[{name,sha}]`，以及回答解析出的原始 JSON 对象。无效或重复字段的原文由采集端标 invalid，不替模型补写答案。材料与故障不得由回答者自报。摘要只查版本，不代表签名、真实计费或执行授权；累计字节只计附加的技能材料，不含请求正文、工具往返与模型输出。回执不全、输入错配、重复任务或跨组借章节会拒收；非 finished 不计成功。比较逐项结果、整任务完成和累计材料，不用一次观察决定删除技能、上调试验比例或改变网关默认值。
+
+### 后台观测的时钟
+
+后台采样与前台提示完全分离。过去整段 50 ms 的达标率应继续以端到端 elapsedMs 判断；**不能将新版 status=ok 直接与旧口径合并**。新版仅后台加载、分片准备、排序和重读总计限 2 s，单独排名仍限 50 ms。重读确认目录版本与可见范围，截断、过载、超期、撤权不填充假排名。无跨轮可见目录缓存。日志区分阶段和旧预算内外，不记录明文、文档或排名。首次启动、并发负载、失败样本应单列，不能仅报热态耗时。
