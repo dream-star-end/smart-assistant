@@ -18,7 +18,7 @@ const hash = data => createHash('sha256').update(data).digest('hex')
 test('CLI reports complete checked-in corpus, local top3 lists and consistent weak-label counts', async t => {
   const r = await buildCatalogReport()
   assert.equal(r.schemaVersion, 1)
-  assert.deepEqual(r.dataset, { catalogSize: 50, skillsWithEvals: 11, cases: 48 })
+  assert.deepEqual(r.dataset, { catalogSize: 43, skillsWithEvals: 11, cases: 48 })
   assert.equal(r.skills.length, r.dataset.catalogSize)
   assert.equal(r.cases.length, r.dataset.cases)
   assert.equal(r.fingerprint, hash(JSON.stringify(r.skills)))

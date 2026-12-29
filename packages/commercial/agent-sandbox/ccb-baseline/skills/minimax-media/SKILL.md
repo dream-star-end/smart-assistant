@@ -1,7 +1,8 @@
 ---
 name: minimax-media
-description: Generate ordinary videos with durable local MiniMax H3 jobs and minute-scale projects; use the safe `mmx` wrapper for images, speech, music, lyrics, and explicitly requested Hailuo/MMX cloud video.
+description: MiniMax H3 收费视频与分镜项目：必读原文；视频改版或改价先停，重获批准再锁版启动或渲染。oc-video 长片制作与版本核验。 Generate ordinary videos with durable local MiniMax H3 jobs and minute-scale projects; use the safe `mmx` wrapper for images, speech, music, lyrics, and explicitly requested Hailuo/MMX cloud video.
 priority: 4
+tags: [reference-for:media-studio, recall-topic]
 ---
 
 # MiniMax media in Clarvy (从简)
@@ -77,6 +78,8 @@ oc-video status <project_id>
 oc-video start <project_id> --expected-rev <rev>
 oc-video render <project_id> --expected-rev <rev>
 ```
+
+`start` 和 `render` 是不同阶段，不要连发。分别执行前先查 `oc-video status`，核对获批的项目、分镜、版本和费用；改价或改版就停，重新获批后才可传对应的 `--expected-rev`。回执不明先查原作业，别重提。
 
 ### Explicit Hailuo/MMX cloud video
 

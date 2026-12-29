@@ -61,6 +61,7 @@ test('C09: version-locked research-report sections through the real skill reader
     assert.ok(root.includes(raw.split('\n')[line - 1].trim()), `required line ${line}`)
   }
   assert.ok(root.endsWith(raw.slice(raw.indexOf('## 规则'))))
+  assert.match(root, /OCR 缺口.*盲测边界.*因果/)
   const section = (await read(path)).content[0].text
   assert.equal(section, raw.slice(raw.indexOf('## 工作流'), raw.indexOf('## 规则')))
   assert.equal((await read('SKILL.md')).content[0].text, raw)

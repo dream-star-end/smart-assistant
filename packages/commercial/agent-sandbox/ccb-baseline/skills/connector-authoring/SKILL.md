@@ -1,7 +1,7 @@
 ---
 name: connector-authoring
 description: 帮用户接入现成 Remote MCP 插件（`oc-plugin mcp`），或用 `oc-market plugin` 创建、校验、发布、更新定制 HTTP API 插件。当用户说“帮我接入某个服务 / 找个 MCP / 做个、创建、开发、发布、上架、维护插件或连接器”时使用；调用已绑定应用账号仍用 `app-connectors`。
-tags: [plugin, mcp, connectors, authoring, api, marketplace, publish, oauth]
+tags: [plugin, mcp, connectors, authoring, api, marketplace, publish, oauth, reference-for:app-connectors, recall-topic]
 ---
 
 # 接入 Remote MCP 与创建发布插件

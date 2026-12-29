@@ -263,19 +263,19 @@ function prepareSkillSearch(visible: SkillMetadata[], draftName: string, query: 
   const list = visible.map(s => {
     const parent = parentByName.get(s.name)
     if (parent === query) topics.push(s.name)
-    if (!s.tags?.some(tag => tag.startsWith('reference-for:'))) return s
-    return { ...s, tags: s.tags.filter(tag => !tag.startsWith('reference-for:')) }
+    const tags = s.tags?.filter(tag => !tag.startsWith('reference-for:') && tag !== 'recall-topic')
+    return tags?.length === s.tags?.length ? s : { ...s, tags }
   })
   function describe(row: SkillMetadata) {
     const parent = parentByName.get(row.name)
-    if (parent) return `[reference for ${parent}] ${row.description}`
     const hint = evalArm ? undefined : skillDeliveryHint(row)
     const description = hint ? `${row.description}\n${formatSkillDeliveryHint(hint)}` : row.description
+    if (parent) return `[reference for ${parent}] ${description}`
     if (query !== row.name || !topics.length) return description
     return `${description}\nOn demand (skill_view by name): ${topics.join(', ')}`
   }
   function nextStep(first: SkillMetadata) {
-    return !evalArm && !parentByName.has(first.name) && skillDeliveryHint(first)?.mode === 'quick'
+    return !evalArm && skillDeliveryHint(first)?.mode === 'quick'
       ? '快查仅适用简单只读问题；复杂、变更或状态不明，先用 skill_view(name) 读原指南。'
       : 'Next: call `skill_view(name)` (or `oc-memory skill-view <name>`) for the best match before applying it.'
   }

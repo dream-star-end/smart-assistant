@@ -1,7 +1,7 @@
 ---
 name: oc-cite
 description: 用 `oc-cite` 命令行做引用接地门禁:DOI/arXiv/OpenAlex/PMID/ADS bibcode 回查校验、撤稿过滤、生成 BibTeX / GB-T7714-2015 / APA 引用。任何要在报告/综述里写 `\cite`、列参考文献、声称某文献支持某结论时,引用必须先过 oc-cite。
-tags: [research, citation, grounding, verification]
+tags: [research, citation, grounding, verification, reference-for:research-report]
 ---
 
 # oc-cite 引用接地门禁(CLI)

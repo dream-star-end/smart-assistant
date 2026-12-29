@@ -1,7 +1,7 @@
 ---
 name: oc-litrag
 description: 用 `oc-litrag` 命令行在已 ingest 的权威文档上做 quote-first 检索,取出 verbatim quote(写论证/综述时唯一可引用的原文素材)。基于上传文献回答问题、抽取支撑证据、写有引用的分析时使用。
-tags: [research, rag, quote, grounding]
+tags: [research, rag, quote, grounding, reference-for:research-report]
 ---
 
 # oc-litrag quote-first 检索(CLI)

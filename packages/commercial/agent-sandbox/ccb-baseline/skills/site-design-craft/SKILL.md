@@ -2,7 +2,7 @@
 name: site-design-craft
 description: "新建或改造网站、门店官网、作品集、落地页和交互式 Web 应用。Design, scaffold or retrofit websites, portfolios, landing pages and fullstack oc-site apps. 按需做响应式设计与视觉验收；仅预览或内部试用不等于授权公开。"
 priority: 12
-tags: [网站, 建站, 网页设计, 官网, 个人主页, 落地页, 作品集, 交互工具, 计算器, 网站改版, web design, landing page, reference-for:site-publishing]
+tags: [网站, 建站, 网页设计, 官网, 个人主页, 落地页, 作品集, 交互工具, 计算器, 网站改版, web design, landing page, reference-for:coding-suite]
 ---
 
 # Site Design Craft (`site-design-craft`) — 分级路由（微调快车道 vs 五步工艺闭环）

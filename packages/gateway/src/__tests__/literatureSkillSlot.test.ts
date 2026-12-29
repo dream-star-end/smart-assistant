@@ -252,6 +252,8 @@ describe('buildSkillsSlot baseline overlay', () => {
     put(privateRoot, 'private-parent')
     put(baseline, 'main-guide')
     put(baseline, 'part-one', 'reference-for:main-guide')
+    put(baseline, 'blog-writer', 'reference-for:main-guide')
+    put(baseline, 'full-guide', 'reference-for:main-guide, recall-topic')
     put(baseline, 'ambiguous', 'reference-for:main-guide, reference-for:other')
     put(baseline, 'other')
     put(baseline, 'wrong-layer', 'reference-for:private-parent')
@@ -262,7 +264,12 @@ describe('buildSkillsSlot baseline overlay', () => {
       const deferred = new Set<string>()
       await buildSkillsSlot({
         ...ctx,
-        deferSkills: skills => skills.forEach(s => deferred.add(s.name)),
+        deferSkills: (skills, topics) => {
+          skills.forEach(s => deferred.add(s.name))
+          assert.deepEqual(topics?.map(s => s.name).sort(), ['blog-writer', 'full-guide'])
+          assert.match(topics?.find(s => s.name === 'blog-writer')?.deliveryHint ?? '', /正文用 body/)
+          assert.equal(topics?.find(s => s.name === 'full-guide')?.deliveryHint, undefined)
+        },
       })
       for (const slug of ['main-guide', 'ambiguous', 'wrong-layer', 'private-parent']) {
         assert.ok(menu?.content.includes(`**${slug}**`), slug)
@@ -270,6 +277,27 @@ describe('buildSkillsSlot baseline overlay', () => {
       }
       assert.doesNotMatch(menu!.content, /\*\*part-one\*\*/)
       assert.equal(deferred.has('part-one'), false)
+      assert.equal(deferred.has('blog-writer'), false)
+      assert.doesNotMatch(menu!.content, /blog-writer|full-guide|正文用 body/)
+      const overlay = await buildSkillsSlot({
+        ...ctx,
+        frozenProjectContext: {
+          boardProjectId: '22222222-2222-4222-8222-222222222222', bound: true,
+          contextVersion: 1, assetsRevision: 0, assets: [], workspaceSpec: null,
+          workspaceCwd: null, cwdSource: null, instructions: null, projectMdSha256: null,
+          skills: [{ name: 'blog-writer', description: 'project', files: [], skillMd: '', treeSha256: '' }],
+          skillManifestSha256: '', officialMemory: [], officialMemoryIndex: null, officialMemoryManifestSha256: null,
+        },
+        deferSkills: (skills, topics) => {
+          assert.deepEqual(skills.find(s => s.name === 'blog-writer'), { name: 'blog-writer', description: 'project' })
+          assert.deepEqual(topics?.map(s => s.name), ['full-guide'])
+        },
+      })
+      assert.doesNotMatch(overlay!.content, /正文用 body|full-guide|blog-writer/)
+      const parentDraft = await buildSkillsSlot({
+        ...ctx, skillEvalDraft: { name: 'main-guide', dir: join(baseline, 'main-guide') },
+      })
+      assert.match(parentDraft!.content, /\*\*blog-writer\*\*/)
 
       const draft = await buildSkillsSlot({
         ...ctx,

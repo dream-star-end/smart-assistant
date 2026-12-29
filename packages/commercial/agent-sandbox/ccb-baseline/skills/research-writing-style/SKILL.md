@@ -1,7 +1,7 @@
 ---
 name: research-writing-style
 description: 个性化科研写作风格库:用户明确要求长期维护或沿用已授权的写作风格时使用,按约定范围管理术语、句式、结构和禁用词。一次仿写、润色或统一术语只改本稿,不保存原稿或偏好。
-tags: [research, writing, personalization, style]
+tags: [research, writing, personalization, style, reference-for:research-report]
 ---
 
 # research-writing-style 个性化写作风格库

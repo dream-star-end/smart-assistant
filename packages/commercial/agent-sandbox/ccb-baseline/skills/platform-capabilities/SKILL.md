@@ -2,7 +2,7 @@
 name: platform-capabilities
 description: "从简 (claudeai.chat) 平台能力：多媒体收发、内联富内容、htmlpreview、容器网站原生预览、HTML Canvas、界面与交互 demo；按需核对本轮助手身份、运行环境、可用工具与文件持久化边界。"
 version: "2.3.0"
-tags: [system, platform, media, rich-content, htmlpreview, container-preview, canvas, ui-preview, system-info, alias:system-info, 生成图片, 图片生成, 你是谁]
+tags: [system, platform, media, rich-content, htmlpreview, container-preview, canvas, ui-preview, system-info, alias:system-info, 生成图片, 图片生成, 你是谁, reference-for:platform-guide]
 priority: 9
 ---
 

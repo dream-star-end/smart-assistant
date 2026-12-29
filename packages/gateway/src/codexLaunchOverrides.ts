@@ -413,8 +413,8 @@ export async function buildCodexLaunchOverrides(
       catalog.directory = ctx.gatewayToken ? content.replaceAll(ctx.gatewayToken, '') : content
       collaborationIndex = { file: resolve(ctx.sessionDir, 'collaborators.md'), content: catalog.directory }
     },
-    deferSkills: (skills: RecallCatalog['skills']) => {
-      catalog.skills = skills
+    deferSkills: (skills, topics) => {
+      Object.assign(catalog, { skills, topics })
     },
   })
   await persistRunContextSnapshot({

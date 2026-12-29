@@ -1,7 +1,7 @@
 ---
 name: research-experiment-loop
 description: 单轮/多轮实验闭环 + agentic tree-search:scientist 设计→coder 跑→scientist 评估→改进,跨多小时用 durable job 相位 checkpoint 续跑;多变体探索用 tree-search + oc-rank 选最优分支。要做可复现实验、参数搜索、方法迭代时使用。
-tags: [research, experiment, tree-search, reproducible]
+tags: [research, experiment, tree-search, reproducible, reference-for:research-report]
 ---
 
 # research-experiment-loop 实验闭环 / tree-search(CC 原生编排)

@@ -53,3 +53,21 @@ test('do not manufacture hints across project, private, plugin or evaluation ove
   const r = await handleSkillSearchRead(store(item), { query: 'Slider' }, ctx)
   assert.doesNotMatch(r.content[0]!.text, /### openui/)
 })
+
+test('folded workflows retain scoped cues without annotating the parent or evaluation arm', async () => {
+  const root = row('main-guide')
+  const topic = { ...row('blog-writer'), tags: ['reference-for:main-guide', 'recall-topic'] }
+  const rules = { ...row('office-spreadsheet'), tags: ['reference-for:main-guide'] }
+  const items = store(root, topic, rules)
+  const find = async (query: string, env = {}) =>
+    (await handleSkillSearchRead(items, { query, limit: 1 }, { ...ctx, env })).content[0]!.text
+  const result = await find(topic.name)
+  assert.match(result, /reference for main-guide.*原始说明\n快查：blog_draft 正文用 body/)
+  assert.match(result, /快查仅适用简单只读/)
+  assert.doesNotMatch(result, /recall-topic|reference-for:/)
+  assert.match(await find(rules.name), /验收：.*改输入重算/)
+  assert.doesNotMatch(await find(root.name), /正文用 body|验收：/)
+  assert.doesNotMatch(await find(topic.name, { OPENCLAUDE_SKILL_EVAL_EXCLUDE: 'another' }), /正文用 body/)
+  assert.doesNotMatch(await find('改输入重算'), /### office-spreadsheet/)
+  assert.doesNotMatch(await search({ ...topic, layer: 'project', source: 'user' }), /正文用 body/)
+})

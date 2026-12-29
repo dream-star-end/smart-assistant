@@ -1,7 +1,7 @@
 ---
 name: cursor-cli
 description: 仅在用户明确要求使用 Cursor 或 Cursor CLI 时，用其账号专属的官方 Cursor Agent CLI 执行一次编码、审阅或分析任务；普通编码任务不得自动调用。
-tags: [cursor, cli, coding, review]
+tags: [cursor, cli, coding, review, reference-for:coding-suite]
 ---
 
 # Cursor CLI（账号专属）

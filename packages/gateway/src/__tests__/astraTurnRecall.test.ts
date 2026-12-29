@@ -22,9 +22,9 @@ test('native turn hints survive task, price and catalog drift without changing p
     OC_PROMPT_FREEZE: 'off',
   }
   const previous = new Map(Object.keys(env).map(k => [k, process.env[k]]))
-  const seed = async (name: string, description: string) => {
+  const seed = async (name: string, description: string, tags = '') => {
     await mkdir(join(dir, name), { recursive: true })
-    await writeFile(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\nfull body`)
+    await writeFile(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\ntags: [${tags}]\n---\nfull body`)
   }
   async function launch(query: string, expected: RegExp) {
     const runner = new CodexAppServerRunner({
@@ -53,7 +53,12 @@ test('native turn hints survive task, price and catalog drift without changing p
   try {
     await seed('flow-media', 'fee-fixture-a')
     const a = await launch('flow-media 试算 515', /oc-flow status --json/)
-    await seed('flow-media', 'fee-fixture-b')
+    await seed('media-studio', 'media production')
+    await seed('flow-media', 'fee-fixture-b 平台图片估价', 'reference-for:media-studio')
+    await seed('version-guide', '收费视频改版必读原文', 'reference-for:media-studio, recall-topic')
+    const folded = await launch('平台图片估价', /flow-media .*oc-flow status --json.*缺价不猜.*skill_view）/)
+    const guide = await launch('收费视频改版', /version-guide .*必读原文.*skill_view/)
+    assert.ok(a.equals(folded) && a.equals(guide))
     await seed('openui', 'cue-new-skill')
     const b = await launch('openui 试算 729', /Slider\(\$n/)
     assert.ok(a.length > 0 && a.equals(b))
