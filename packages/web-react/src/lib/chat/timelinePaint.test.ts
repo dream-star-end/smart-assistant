@@ -30,6 +30,33 @@ function keyAt(ids: string[]) {
 }
 
 describe("computePaintRange prefix sums", () => {
+  test("reading deep in history scans the prefix only once for both overscan edges", () => {
+    const ids = keys(800);
+    let reads = 0;
+    const range = computePaintRange({
+      count: ids.length, scrollTop: 168_480, clientHeight: 720, followBottom: false,
+      keyAt: (i) => { reads++; return ids[i]!; },
+      heights: new Map(), gapPx: ROW_GAP_PX,
+    });
+    expect(range).toEqual({ start: 775, end: 789 });
+    expect(reads).toBeLessThanOrEqual(range.end);
+  });
+
+  test("reading edges keep exact row ends, gaps, tall rows and tail clamping", () => {
+    const ids = keys(80);
+    const heights = new Map([["row-0", 84], ["row-30", 3_000]]);
+    const rangeAt = (scrollTop: number) => computePaintRange({
+      count: ids.length, scrollTop, clientHeight: 400, followBottom: false,
+      keyAt: keyAt(ids), heights, estimatePx: 84, gapPx: ROW_GAP_PX,
+    });
+    // The overscan edges are top - 600 and top + 1000; each short row spans 84 + 16.
+    expect(rangeAt(683.5)).toEqual({ start: 0, end: 17 });
+    expect(rangeAt(684)).toEqual({ start: 1, end: 18 });
+    expect(rangeAt(692)).toEqual({ start: 1, end: 18 });
+    expect(rangeAt(4_000)).toEqual({ start: 30, end: 42 });
+    expect(rangeAt(20_000)).toEqual({ start: 68, end: 80 });
+  });
+
   test("stable or clearly changed ranges do not walk the whole history for hysteresis", () => {
     let reads = 0;
     const prev = { start: 260, end: 280 };

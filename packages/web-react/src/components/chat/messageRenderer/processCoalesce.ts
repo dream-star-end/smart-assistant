@@ -15,8 +15,7 @@ import {
   isErroredAssistant,
   isFoldableWorkRole,
   isHistoricalGoalRecord,
-  isInteractiveToolMessage,
-  isProcessMessage,
+  processMessagePlacement,
   promptShadowedToolIds,
 } from "../ProcessDisclosure";
 import {
@@ -419,6 +418,22 @@ function appendFoldedDisclosureItem(
   if (rows.some((message) => activeIds.has(message.id))) acc.group.active = true;
 }
 
+// A grouped item only moves as a whole. Mixed groups stay on the timeline.
+function disclosurePlacement(
+  rows: readonly ChatMessage[],
+  answerIds: ReadonlySet<string>,
+  ownedArtifacts: ReadonlySet<string> | undefined,
+  continuedErrors: ReadonlySet<string>,
+) {
+  let placement: ReturnType<typeof processMessagePlacement> | undefined;
+  for (const row of rows) {
+    const next = processMessagePlacement(row, answerIds.has(row.id), ownedArtifacts, continuedErrors.has(row.id));
+    if (next === "standalone" || (placement && placement !== next)) return "standalone";
+    placement = next;
+  }
+  return placement ?? "standalone";
+}
+
 export function discloseProcess(
   items: LeafRenderItem[],
   messages: ChatMessage[],
@@ -455,7 +470,8 @@ export function discloseProcess(
     acc.owner = advanced.owner;
     const nextBoundary = advanced.boundary;
     flushBoundaryQueuesOnTurnChange(acc, nextBoundary);
-    if (rows.length > 0 && rows.every(isInteractiveToolMessage)) {
+    const placement = disclosurePlacement(rows, answerIds, assistantArtifactKeys.get(nextBoundary), continuedErrors);
+    if (placement === "interactive") {
       (acc.interactive ??= { boundary: nextBoundary, items: [] }).items.push(item);
       continue;
     }
@@ -463,11 +479,7 @@ export function discloseProcess(
       (acc.terminal ??= { boundary: nextBoundary, items: [] }).items.push(item);
       continue;
     }
-    const ownedArtifacts = assistantArtifactKeys.get(nextBoundary);
-    const fold = rows.length > 0 && rows.every((message) =>
-      isProcessMessage(message, answerIds.has(message.id), ownedArtifacts, continuedErrors.has(message.id)),
-    );
-    if (!fold) {
+    if (placement !== "process") {
       handleUnfoldedDisclosureItem(acc, item, rows, nextBoundary, answerIds, rootOf);
       continue;
     }

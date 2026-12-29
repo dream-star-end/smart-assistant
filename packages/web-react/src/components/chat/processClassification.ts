@@ -13,7 +13,7 @@ import {
 import { activeRunningTools, activeToolWaveStart, toolStillRunning } from "../../lib/chat/stepTiming";
 import { isSyntheticEmptyTurnNotice } from "../../lib/chat/sanitizeChatMessages";
 import { agentDisplayName } from "./agentNames";
-import { detectShellFileWrites, normalizeToolForDisplay, parseCodexTypeName, stripShellWrapperForDisplay, type ToolInput } from "../tool/format";
+import { detectShellFileWrites, normalizeToolForDisplay, parseCodexTypeName, stripShellWrapperForDisplay, type DisplayTool, type ToolInput } from "../tool/format";
 import { detectOcCli, humanStepTitle, resolveToolMeta } from "../tool/meta";
 import { resolveToolStatus } from "../tool/status";
 import type { TurnActivityInfo } from "./TurnActivity";
@@ -63,10 +63,6 @@ const SHELL_TOOLS = new Set(["bash", "shell", "run_terminal_command", "run_termi
 const CAT_WRITE_RE = /(?:^|[^0-9&<>])>>?\s*[^\s&|>]/;
 
 const ARTIFACT_CLIS = new Set(["oc-report", "oc-slides", "oc-poster"]);
-
-function dedupe(keys: string[]): string[] {
-  return [...new Set(keys)];
-}
 
 function toolSucceeded(message: ChatMessage): boolean {
   return message.role === "tool" && message._completed === true && !message.error && !message._isError;
@@ -127,25 +123,13 @@ function artifactOutputKeys(command: string, output: string, outputJson: unknown
   return keys;
 }
 
-/** Only oc-report/slides/poster stay up when returning a viewable file; browser and media generation steps fold into 处理过程. */
-function renderedToolMediaKeys(message: ChatMessage): string[] {
-  if (!toolSucceeded(message)) return [];
-  let name = message.toolName ?? "";
-  let input: ToolInput = null;
-  let output = typeof message.output === "string" ? message.output : "";
-  let outputJson = message.outputJson;
+function processToolDisplay(message: ChatMessage): DisplayTool | null {
+  if (message.role !== "tool") return null;
   try {
-    const display = normalizeToolForDisplay(message);
-    name = display.name || name;
-    input = display.input;
-    if (typeof display.tool.output === "string") output = display.tool.output;
-    if (display.tool.outputJson !== undefined) outputJson = display.tool.outputJson;
+    return normalizeToolForDisplay(message);
   } catch {
-    /* fall back to the raw tool row */
+    return null; // Malformed historical wrappers fall back to the raw name.
   }
-  if (isInspectionTool(name)) return [];
-  const command = commandOf(input);
-  return dedupe(artifactOutputKeys(command, output, outputJson));
 }
 
 /**
@@ -155,11 +139,15 @@ function renderedToolMediaKeys(message: ChatMessage): string[] {
 export function toolShowsUniqueArtifact(
   message: ChatMessage,
   assistantArtifactKeys?: ReadonlySet<string>,
+  display = processToolDisplay(message),
 ): boolean {
-  const keys = renderedToolMediaKeys(message);
-  if (keys.length === 0) return false;
-  const owned = assistantArtifactKeys ?? new Set<string>();
-  return keys.some((key) => !owned.has(key));
+  if (!toolSucceeded(message) || !display || isInspectionTool(display.name || message.toolName || "")) return false;
+  const command = commandOf(display.input);
+  if (!command) return false;
+  const output = typeof display.tool.output === "string" ? display.tool.output
+    : typeof message.output === "string" ? message.output : "";
+  const outputJson = display.tool.outputJson !== undefined ? display.tool.outputJson : message.outputJson;
+  return artifactOutputKeys(command, output, outputJson).some((key) => !assistantArtifactKeys?.has(key));
 }
 
 /** CCB tools whose prompt card (role=permission) fully replaces the tool row. */
@@ -167,20 +155,15 @@ const PROMPT_CARD_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
 
 /** A tool row the user acts on (excluding AskUserQuestion / ExitPlanMode, which are owned by their permission prompt card). */
 export function isInteractiveToolMessage(message: ChatMessage): boolean {
-  if (message.role !== "tool") return false;
-  const rawName = message.toolName ?? "";
-  let name = rawName;
-  try {
-    name = normalizeToolForDisplay(message).name || rawName;
-  } catch {
-    name = rawName;
-  }
-  if (PROMPT_CARD_TOOLS.has(rawName) || PROMPT_CARD_TOOLS.has(name)) return false;
-  return INTERACTIVE_TOOL_RE.test(rawName) || INTERACTIVE_TOOL_RE.test(name);
+  return interactiveTool(message, processToolDisplay(message));
 }
 
-function interactiveTool(message: ChatMessage): boolean {
-  return isInteractiveToolMessage(message);
+function interactiveTool(message: ChatMessage, display: DisplayTool | null): boolean {
+  if (message.role !== "tool") return false;
+  const rawName = message.toolName ?? "";
+  const name = display?.name || rawName;
+  if (PROMPT_CARD_TOOLS.has(rawName) || PROMPT_CARD_TOOLS.has(name)) return false;
+  return INTERACTIVE_TOOL_RE.test(rawName) || INTERACTIVE_TOOL_RE.test(name);
 }
 
 /** Drop duplicate AskUserQuestion / ExitPlanMode tool rows that have an exact matching permission prompt card (`toolName` + `toolUseId`). */
@@ -243,47 +226,50 @@ function ordinaryToolMiss(message: ChatMessage): boolean {
   return Boolean(message.error || message._isError || message._errorCode);
 }
 
-/** Fold quiet process rows; keep interactive prompts, live background subtasks, and turn-level failures outside. */
-export function isProcessMessage(
+// OCV5-307: only turn-level failures stay outside the process. Tool misses,
+// finished subtasks and errors followed by a continuation are work steps.
+function isStandaloneFailure(message: ChatMessage, continued: boolean): boolean {
+  if (finishedSubtask(message)) return false;
+  if (message._delegateStatus === "failed" || message._delegateStatus === "timeout") return true;
+  return hasErrorMark(message) && !ordinaryToolMiss(message) && !(continued && message.role === "assistant");
+}
+
+/** Normalize once per row, never across publications: tool arguments can change in place. */
+export function processMessagePlacement(
   message: ChatMessage,
   final: boolean,
   assistantArtifactKeys?: ReadonlySet<string>,
   /** The turn did more work after this row (caller-computed). Only used for errored assistants. */
   continued = false,
-): boolean {
+): "interactive" | "process" | "standalone" {
+  const display = processToolDisplay(message);
+  if (interactiveTool(message, display)) return "interactive";
   if (
     message._turnStatusRecord ||
     message._genPlaceholder ||
     message._turnTapeProcess ||
     isSyntheticEmptyTurnNotice(message) || (message.role === "assistant" && !!message._userError)
   ) {
-    return false;
+    return "standalone";
   }
-  // OCV5-307: an error only keeps a row on the top level when it is the turn's
-  // outcome. Tool/thought/plan misses, finished (incl. failed) subtasks and an
-  // assistant error the turn continued past are steps — they fold like the rest.
-  if (
-    hasErrorMark(message) &&
-    !ordinaryToolMiss(message) &&
-    !finishedSubtask(message) &&
-    !(continued && message.role === "assistant")
-  ) {
-    return false;
-  }
-  if ((message._delegateStatus === "failed" || message._delegateStatus === "timeout") && !finishedSubtask(message)) {
-    return false;
-  }
-  if (liveBackgroundSubtask(message)) return false;
-  if (isAnsweredPrompt(message)) return true;
-  if (interactiveTool(message)) return false;
-  if (toolShowsUniqueArtifact(message, assistantArtifactKeys)) return false;
-  if (isHistoricalGoalRecord(message)) return true;
+  if (isStandaloneFailure(message, continued)) return "standalone";
+  if (liveBackgroundSubtask(message)) return "standalone";
+  if (isAnsweredPrompt(message)) return "process";
+  if (toolShowsUniqueArtifact(message, assistantArtifactKeys, display)) return "standalone";
+  if (isHistoricalGoalRecord(message)) return "process";
   if (message.role === "assistant") {
-    if (message.cronPush) return false;
-    if (assistantCarriesDeliverable(message)) return false;
-    return !final;
+    return message.cronPush || assistantCarriesDeliverable(message) || final ? "standalone" : "process";
   }
-  return isFoldableWorkRole(message);
+  return isFoldableWorkRole(message) ? "process" : "standalone";
+}
+
+export function isProcessMessage(
+  message: ChatMessage,
+  final: boolean,
+  assistantArtifactKeys?: ReadonlySet<string>,
+  continued = false,
+): boolean {
+  return processMessagePlacement(message, final, assistantArtifactKeys, continued) === "process";
 }
 
 function commandHead(message: ChatMessage): string {
