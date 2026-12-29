@@ -770,12 +770,12 @@ function createCodeComponent({
       if (lang === "mermaid") return <MermaidBlock code={raw} />;
       if (lang === "chart") return <ChartBlock code={raw} />;
       if (lang === "openui" || lang === "openui-lang") {
-        if (!iuiEnabled || readOnly) return <div className="text-meta text-muted">交互视图 · 请参考正文</div>;
+        if (!iuiEnabled) return <div className="text-meta text-muted">交互视图 · 请参考正文</div>;
         const start = _node?.position?.start.offset;
-        const blockId = answerId && start !== undefined ? JSON.stringify([answerId, answerOffset + start]) : undefined;
+        const blockId = !readOnly && answerId && start !== undefined ? JSON.stringify([answerId, answerOffset + start]) : undefined;
         return (
           <LazyBoundary fallback={IUI_LAZY_FALLBACK}>
-            <LazyOpenUiBlock blockId={blockId} code={raw} live={liveNow} />
+            <LazyOpenUiBlock blockId={blockId} code={raw} live={liveNow} readOnly={readOnly} />
           </LazyBoundary>
         );
       }

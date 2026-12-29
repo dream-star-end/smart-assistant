@@ -189,19 +189,22 @@ describe("协议文案", () => {
     assert.equal(v.tabs[1]!.block.type, "table");
   });
 
-  test("防截断硬门：分拆后 4 份参考文档与 2 份 SkillStore 技能均 <= 6144 字节且无扫描风险", () => {
+  test("防截断硬门：分拆后 4 份参考文档与 2 份 SkillStore 技能均 <= 6000 字节且无扫描风险", () => {
     const docs: Array<[string, string, number]> = [
-      ["references/ui.md", CORE_UI_PROTOCOL, 6144],
-      ["references/openui.md", OPENUI_PROTOCOL, 6144],
-      ["references/openui-visual.md", OPENUI_VISUAL_PROTOCOL, 6144],
+      ["references/ui.md", CORE_UI_PROTOCOL, 6000],
+      ["references/openui.md", OPENUI_PROTOCOL, 6000],
+      ["references/openui-visual.md", OPENUI_VISUAL_PROTOCOL, 6000],
       ["references/openui-science.md", OPENUI_SCIENCE_PROTOCOL, 4800],
-      ["skills/intelligent-ui/SKILL.md", SKILL_INTELLIGENT_UI, 6144],
-      ["skills/openui/SKILL.md", SKILL_OPENUI, 6144],
+      ["skills/intelligent-ui/SKILL.md", SKILL_INTELLIGENT_UI, 6000],
+      ["skills/openui/SKILL.md", SKILL_OPENUI, 6000],
     ];
     for (const [label, body, maxBytes] of docs) {
       const bytes = Buffer.byteLength(body, "utf8");
       assert.ok(bytes > 800 && bytes <= maxBytes, `${label} size=${bytes}B (limit ${maxBytes}B)`);
-      assert.doesNotMatch(body, /仅 Web 聊天明确启用 `openui` 时|普通文字能说清就用文字|只有现成组件不足以表达/);
+      assert.doesNotMatch(
+        body,
+        /仅 Web 聊天明确启用 `openui` 时|普通文字能说清就用文字|只有现成组件不足以表达|尽量少用|非必要不用|只读分享不用|任务看板\/只读分享\/审批不用|只读分享与审批不用/,
+      );
     }
     const first70 = CORE_UI_PROTOCOL.split("\n").slice(0, 70).join("\n");
     for (const token of ['"type":"table"', '"type":"compare"', '"type":"draft"', "```openui", "Slider("]) {
@@ -252,8 +255,11 @@ describe("协议文案", () => {
     assert.match(INTELLIGENT_UI_PROMPT, /oc-system skill openui/);
     assert.match(INTELLIGENT_UI_PROMPT, /skill_view\("intelligent-ui"\)/);
     assert.match(INTELLIGENT_UI_PROMPT, /skill_view\("openui"\)/);
-    assert.doesNotMatch(INTELLIGENT_UI_PROMPT, /"type"\s*:|```ui|"columns"|"formula"|普通文字优先|技术问答、审批、只读分享不用/);
-    assert.match(INTELLIGENT_UI_PROMPT, /仅单句答复、纯代码解释、审批与只读分享不用/);
+    assert.doesNotMatch(
+      INTELLIGENT_UI_PROMPT,
+      /"type"\s*:|```ui|"columns"|"formula"|普通文字优先|技术问答、审批、只读分享不用|尽量少用|非必要不用|只读分享不用/,
+    );
+    assert.match(INTELLIGENT_UI_PROMPT, /单句答复、纯代码与审批不用/);
     assert.ok(Buffer.byteLength(INTELLIGENT_UI_PROMPT) <= 1_100, `INTELLIGENT_UI_PROMPT too large: ${Buffer.byteLength(INTELLIGENT_UI_PROMPT)}`);
     const fullSlotBytes = Buffer.byteLength(`${INTELLIGENT_UI_PROMPT}\n\n${INPUT_PREDICTION_PROMPT}`);
     assert.ok(fullSlotBytes <= 1_420, `INTELLIGENT_UI slot too large: ${fullSlotBytes}`);
@@ -268,20 +274,31 @@ describe("协议文案", () => {
     for (const sym of ["Experiment", "Diagram", "Slider", "Bars", "Trend", "CompareTrend", "Scene3D", "Science", "root = Col([...])"]) {
       assert.ok(INTELLIGENT_UI_PROMPT.includes(sym), `INTELLIGENT_UI_PROMPT missing openui trigger ${sym}`);
     }
+    assert.match(TASKBOARD_UI_PROMPT, /2-3行进度回执[^\n]*`callout`[^\n]*`steps`[^\n]*勿套`table`/);
     assert.match(TASKBOARD_UI_PROMPT, /不重复手写同内容 Markdown 表格/);
-    assert.match(INTELLIGENT_UI_PROMPT, /多维方案\/评测权衡/);
+    assert.match(INTELLIGENT_UI_PROMPT, /参数试算\/灵敏度估算\(成本\/配额\/并发容量\/预算\)、多维方案交互权衡[^\n]*优先直出 `openui`/);
+    assert.match(INTELLIGENT_UI_PROMPT, /静态盘点不硬套/);
+    assert.match(INTELLIGENT_UI_PROMPT, /分享\/复制导默认态快照/);
     for (const [label, doc] of [
       ["references/ui.md", CORE_UI_PROTOCOL],
       ["skills/intelligent-ui/SKILL.md", SKILL_INTELLIGENT_UI],
     ] as const) {
+      assert.match(doc, /按形态选型[^\n]*`stats`\/`progress`[^\n]*`compare`\/`tabs`[^\n]*`chart`[^\n]*`table`/, `${label} missing shape-based ui component selection`);
+      assert.match(doc, /2–3 行简短状态\/进度回执优先用短句、`callout` 或 `steps`[^\n]*`table`/, `${label} missing anti-table-abuse rule for short status receipts`);
       assert.match(doc, /不在正文重复手写同内容 Markdown 表格/, `${label} missing anti-duplicate Markdown table rule`);
-      assert.match(doc, /多维方案权衡[^\n]*情景切换[^\n]*openui/, `${label} missing multi-dim tradeoff openui escalation`);
+      assert.match(doc, /普通静态盘点\/排障验收用静态 `ui`，不硬套 `openui`/, `${label} missing dual-track static ui vs openui boundary`);
+      assert.match(doc, /灵敏度估算[^\n]*并发容量[^\n]*多维方案权衡[^\n]*情景切换[^\n]*openui/, `${label} missing precision openui escalation`);
+      assert.match(doc, /分享\/复制自动导出默认态静态快照/, `${label} missing openui static snapshot export alignment`);
     }
     for (const [label, doc] of [
       ["references/openui.md", OPENUI_PROTOCOL],
       ["skills/openui/SKILL.md", SKILL_OPENUI],
     ] as const) {
       assert.match(doc, /不仅限于数学\/科研绘图[^\n]*成本测算、多维方案对比、评测指标权衡与分步机制演示/, `${label} missing broadened openui scenarios`);
+      assert.match(doc, /普通静态盘点、排障验收与状态回执用静态 `ui`，不硬套 `openui`/, `${label} missing dual-track static ui boundary`);
+      assert.match(doc, /参数试算\/灵敏度估算（成本、配额、并发容量、预算）、多维方案交互权衡/, `${label} missing precision openui trigger hooks`);
+      assert.match(doc, /分享\/复制自动导出默认初始态静态快照/, `${label} missing openui static snapshot export alignment`);
+      assert.match(doc, /峰值并发[^\n]*QPS/, `${label} missing realistic engineering capacity/cost openui example`);
     }
   });
 

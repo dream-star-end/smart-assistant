@@ -1,6 +1,6 @@
 # OpenUI Lang 1.0 核心设计与探索原语
 
-Web 聊天默认已启用 `openui`（替代旧 `calculator`）。**不仅限于数学/科研绘图，成本测算、多维方案对比、评测指标权衡与分步机制演示同样适用 `Experiment`/`CompareTrend`/`Scenario`/`Walkthrough`**。围栏 ```openui，块内只写 OpenUI Lang 1.0（不套 JSON/HTML，≤16 KB、80 行，不能联网、调用工具或代替系统确认）。围栏外用简短文字写清结论、默认值与假设（不重复手写同内容 Markdown 表格）；单句答复、纯代码解释、任务看板、只读分享与审批不用。
+Web 聊天默认已启用 `openui`（替代旧 `calculator`）。**不仅限于数学/科研绘图，成本测算、多维方案对比、评测指标权衡与分步机制演示同样适用 `Experiment`/`CompareTrend`/`Scenario`/`Walkthrough`**。普通静态盘点、排障验收与状态回执用静态 `ui`，不硬套 `openui`；凡涉及**参数试算/灵敏度估算（成本、配额、并发容量、预算）、多维方案交互权衡、动态原理解析或科研数据探索**，优先直出 ```openui（OpenUI Lang 1.0，不套 JSON/HTML，≤16 KB、80 行，不能联网、调用工具或代替系统确认）。`openui` 分享/复制自动导出默认初始态静态快照，围栏外用简短文字保留结论、默认值与假设（不重复手写同内容 Markdown 表格）；单句答复、纯代码解释、任务看板与审批不用。
 
 ## 1. 自主设计准则
 
@@ -42,15 +42,19 @@ reset = ResetButton("重置")
 ```
 
 ```openui
-root = Col([panel])
-$rent = 4000
-$food = 2000
+root = Col([panel,reset])
+$qps = 400
+$buf = 30
 panel = Experiment([s1,s2,res],[mix])
-s1 = Slider($rent,"房租",2000,8000,500,"元")
-s2 = Slider($food,"餐饮",1000,4000,200,"元")
-total = $rent + $food + 1200
-res = Outcome("月支出",total,"元",total > 8000 ? "超出预算" : "预算内",total > 8000 ? "amber" : "green")
-mix = Breakdown("支出构成",["房租","餐饮","杂费"],[$rent,$food,1200],"元")
+s1 = Slider($qps,"峰值并发",100,1200,100,"QPS")
+s2 = Slider($buf,"冗余余量",0,60,10,"%")
+nodes = @Round($qps * (1 + $buf / 100) / 100,1)
+compute = @Round(nodes * 320,0)
+net = @Round($qps * 1.5,0)
+total = compute + net + 600
+res = Outcome("预估月成本",total,"元","需 "+nodes+" 节点（含"+$buf+"%余量）",total > 4500 ? "amber" : "green")
+mix = Breakdown("月成本构成",["计算节点","带宽流量","存储监控"],[compute,net,600],"元")
+reset = ResetButton("重置")
 ```
 
 进阶：`oc-system skill openui-visual`（矢量图解/拖动/3D/动画/影院/工坊）、`oc-system skill openui-science`（科研绘图与签名绑定）。
