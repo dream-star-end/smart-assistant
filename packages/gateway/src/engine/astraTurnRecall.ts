@@ -5,7 +5,7 @@ import { memoryHintRevision, type HintDelivery } from './memoryPromptPolicy.js'
 import { memoryRanker } from './astraMemoryRanking.js'
 
 export interface RecallCatalog {
-  skills: { name: string; description: string }[]
+  skills: { name: string; description: string; deliveryHint?: string }[]
   directory: string
 }
 
@@ -39,6 +39,11 @@ function best(items: Hit[], reserves?: Reserve[], personal = false) {
   return primary
 }
 
+function skillLine({ name, description, deliveryHint }: RecallCatalog['skills'][number]) {
+  const detail = deliveryHint ? label(deliveryHint) : `${label(description, 52)}（用 skill_view 加载）`
+  return `${label(name)} — ${detail}`
+}
+
 function references(query: string, index: string, catalog: RecallCatalog, memoryFile: RegExp, pointers: Set<string>, semanticFile?: string, reserves?: Reserve[]) {
   const score = recallTopic(query)
   const words = new Set(query.match(/[a-z0-9_-]+/gi) ?? [])
@@ -56,11 +61,12 @@ function references(query: string, index: string, catalog: RecallCatalog, memory
   }
   const skills: Hit[] = []
   const deadline = performance.now() + 5
-  for (const [i, { name, description }] of catalog.skills.slice(0, 512).entries()) {
+  for (const [i, row] of catalog.skills.slice(0, 512).entries()) {
     if (i && i % 32 === 0 && performance.now() >= deadline) break
+    const { name, description } = row
     if (!/^[\p{L}\d_-]{2,96}$/u.test(name)) continue
     const rank = named(name) ? 1000 : score(`${name} ${description.slice(0, 220)}`)
-    if (rank >= 6) skills.push({ score: rank, line: `${label(name)} — ${label(description, 52)}（用 skill_view 加载）` })
+    if (rank >= 6) skills.push({ score: rank, line: skillLine(row) })
   }
   const experts: Hit[] = []
   const team = collab.test(query)

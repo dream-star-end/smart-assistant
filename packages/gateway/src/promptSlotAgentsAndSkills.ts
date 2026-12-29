@@ -7,7 +7,9 @@ import {
   buildAgentSkillStore,
   buildRunSkillStore,
   getLocalSkillUsageMap,
+  formatSkillDeliveryHint,
   groupSkillDirectory,
+  skillDeliveryHint,
   paths,
   readAgentsConfig,
 } from '@openclaude/storage'
@@ -384,6 +386,20 @@ function promptDirectory(skillList: SkillMetadata[], ctx: PromptSlotContext) {
   return groupSkillDirectory(skillList, ctx.skillEvalDraft?.name).roots
 }
 
+// Cues live only on the local runner's catalog. Never put them in the
+// frozen SKILLS slot, tool schemas or ranking descriptions.
+function deferredSkillRows(skills: SkillMetadata[], ctx: PromptSlotContext) {
+  const sanitize = createMcpClaimSanitizer(ctx.availableMcpTools)
+  return skills.map(row => {
+    const hint = skillDeliveryHint(row)
+    return {
+      name: row.name,
+      description: sanitize(row.description),
+      ...(hint ? { deliveryHint: formatSkillDeliveryHint(hint) } : {}),
+    }
+  })
+}
+
 export async function buildSkillsSlotWithBudget(
   ctx: PromptSlotContext,
   bucketLimits: SkillsBucketLimits,
@@ -420,8 +436,7 @@ export async function buildSkillsSlotWithBudget(
   let skillList = promptDirectory(initialSkillList, ctx)
   if (defer) {
     // Keep the authorized project overlay without embedding hotness rankings.
-    const sanitize = createMcpClaimSanitizer(ctx.availableMcpTools)
-    defer(skillList.map(({ name, description }) => ({ name, description: sanitize(description) })))
+    defer(deferredSkillRows(skillList, ctx))
     return {
       name: 'SKILLS',
       content: '# Skills\n按任务用 skill_search(query) 查找、skill_view(name) 加载；已知技能直接加载。',
