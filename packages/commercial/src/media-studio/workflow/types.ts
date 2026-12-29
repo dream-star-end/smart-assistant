@@ -460,7 +460,7 @@ function numberedLabelRank(label: string): number | null {
   const m =
     /(?:第\s*)?(?:镜头?|配音|口播|旁白|解说|台词|字幕|分镜|片段)\s*0*(\d+)/.exec(s) ??
     /(?:^|[\s·\-_/（(【\[])(?:shot|scene|clip|part|seg(?:ment)?|tts|stt|s)\s*[-_#]?\s*0*(\d+)(?:$|[^0-9])/i.exec(s) ??
-    /^0*(\d+)(?:[\s.、·\-_）)】\]]|$)/.exec(s) ??
+    /^0*(\d+)(?:[\s.、·\-_|｜:：）)】\]]|$)/.exec(s) ??
     /(?:[\s·\-_])0*(\d+)$/.exec(s)
   if (!m) return null
   const n = Number(m[1])

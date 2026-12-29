@@ -966,6 +966,12 @@ export async function collectUpstreamInputs(
       if (parsed.length > 0) cueGroups.push({ nodeId: src.id, cues: parsed })
     }
 
+    const isDataOnlyPort =
+      e.targetPort === 'cues' ||
+      e.targetPort === 'text' ||
+      e.sourcePort === 'cues' ||
+      e.sourcePort === 'text'
+
     const mediaKindHint = str(out.mediaKind) || str(src.config.mediaKind)
     const isImg =
       e.targetPort === 'image' ||
@@ -985,7 +991,7 @@ export async function collectUpstreamInputs(
       mediaKindHint === 'audio' ||
       Boolean(mime?.startsWith('audio/'))
 
-    if (media) {
+    if (media && !isDataOnlyPort) {
       if (e.targetPort === 'image_end') {
         lastFrame = media
       } else if (e.targetPort === 'image_ref') {
