@@ -88,6 +88,47 @@ describe('memoryManagedLocal loopback handlers (OCV5-1729)', () => {
     )
   })
 
+  it('carries only upstream throttling numbers across the loopback text and media boundary', async (t) => {
+    const { provider } = makeFakeProvider()
+    let status = 429
+    let retryAfterMs: unknown = 1250
+    const fail = async (): Promise<never> => {
+      throw Object.assign(new Error('must-not-escape'), { status, retryAfterMs, headers: { secret: 'private' } })
+    }
+    provider.embed = fail
+    provider.embedMultimodal = fail
+    const managed = memoryGeminiProvider({
+      OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
+      EMBEDDING_PROVIDER: 'gemini',
+      EMBEDDING_MODEL: GEMINI_EMBEDDING_2_MODEL,
+      EMBEDDING_DIMENSIONS: String(GEMINI_EMBEDDING_2_DIMENSIONS),
+      OPENCLAUDE_GATEWAY_TOKEN: 'loopback-test-only',
+    })
+    assert.ok(managed)
+    t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+      const result = await handleMemoryEmbedLocal({
+        method: 'POST',
+        remoteAddress: '127.0.0.1',
+        authorized: true,
+        readBody: async () => String(init.body),
+      }, { getProvider: () => provider })
+      const body = JSON.stringify(result.body)
+      assert.doesNotMatch(body, /must-not-escape|private|headers|invalid-delay/)
+      return new Response(body, { status: result.status })
+    })
+    const expectLimited = (expected: object) => (err: unknown) => {
+      assert.ok(err instanceof Error)
+      assert.doesNotMatch(err.message, /must-not-escape|private|headers|invalid-delay/)
+      assert.deepEqual({ ...err }, expected)
+      return true
+    }
+    await assert.rejects(managed.embed(['test']), expectLimited({ status: 429, retryAfterMs: 1250 }))
+    retryAfterMs = 'invalid-delay'
+    await assert.rejects(managed.embedMultimodal([{ parts: [{ text: 'doc' }] }]), expectLimited({ status: 429 }))
+    status = 503
+    await assert.rejects(managed.embed(['test']), /managed memory embed failed with HTTP 502/)
+  })
+
   it('proxies text, multimodal embed, and Decision 2 end-to-end without plaintext EMBEDDING_API_KEY', async () => {
     const { provider, textCalls, multimodalCalls } = makeFakeProvider()
     const decideCalls: string[] = []

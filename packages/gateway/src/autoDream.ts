@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { sha256Hex } from '@openclaude/kernel'
-import { fetchMasterAutoDreamScopes, prepareExcerpts, sourceAllowed, type QueuePage, type ReviewSlice } from './autoDreamQueue.js'
+import { fetchMasterAutoDreamScopes, fetchMasterAutoDreamScopesChecked, managedPendingOwner, prepareExcerpts, sourceAllowed, type QueuePage, type ReviewSlice } from './autoDreamQueue.js'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -393,11 +393,16 @@ export class AutoDreamService {
     await this.reconcileStaleRun(agentId)
     const state = await readState(paths.agentAutoDreamState(agentId))
     const status = projectAutoDreamPublicStatus(state)
-    if (state.sessionsProcessedThroughSeq !== undefined || state.lastScanAt) {
-      const queue = await loadAutoDreamQueue({ agentId, afterSeq: state.sessionsProcessedThroughSeq ?? 0 })
-      status.pendingSessions = queue.pendingSessions
-    }
     const policy = await this.policyClient.get()
+    if (state.sessionsProcessedThroughSeq !== undefined || state.lastScanAt) {
+      // Count candidates, not orphaned legacy markers; never alter the durable cursor.
+      const queue = await loadAutoDreamQueue({
+        agentId, afterSeq: state.sessionsProcessedThroughSeq ?? 0,
+        pendingOwner: policy.enabled && policy.mode === 'legacy_memory_v1' ? managedPendingOwner() : undefined,
+        learningEpoch: policy.enabled ? policy.learningEpoch : undefined,
+      })
+      status.pendingSessions = queue.boundPending ?? queue.pendingSessions
+    }
     return policy.enabled ? { ...status, mode: policy.mode } : status
   }
 
@@ -479,9 +484,9 @@ export class AutoDreamService {
     if (!scan) return
     const { page, resume } = scan
     const batch = await prepareExcerpts(trigger,
-      resume ? page.sources.filter(r => resume.reviewed.some(a => a.seq === r.seq)) : page.sources)
+      resume ? page.sources.filter(r => resume.reviewed.some(a => a.seq === r.seq)) : page.sources, page.locateTurns)
     if (!batch.excerpts.length || (resume && JSON.stringify(resume.reviewed) !== JSON.stringify(batch.reviewed))) {
-      await this.deferScan(trigger.agentId, scan)
+      await this.deferScan(trigger.agentId, scan, batch.scan)
       return
     }
     const memory = await snapshotMemory(trigger.agentId, trigger.projectId)
@@ -543,10 +548,10 @@ export class AutoDreamService {
     }
   }
 
-  private async deferScan(agentId: string, scan: DreamScan) {
+  private async deferScan(agentId: string, scan: DreamScan, diagnostics: DreamAttempt['batch']['scan']) {
     const { page, probe, scope, afterSeq, resume } = scan
     const statePath = paths.agentAutoDreamState(agentId)
-    if (!resume && (probe || page.nextProbe)) {
+    if (!resume && !diagnostics.unavailable && (probe || page.nextProbe)) {
       // Only rotate after checking the entire bounded page. Compare-and-set
       // the scan position under the existing interprocess lock; a concurrent
       // claim or receipt always wins. No acknowledgement or paid attempt.
@@ -566,7 +571,7 @@ export class AutoDreamService {
         await lock.release().catch(() => {})
       }
     }
-    this.log('auto_dream_queue_deferred', { agentId, pending: page.pendingSessions, unknown: page.unknownSources })
+    this.log('auto_dream_queue_deferred', { agentId, pending: page.pendingSessions, unknown: page.unknownSources, ...diagnostics })
   }
 
   private async claimRun(attempt: DreamAttempt): Promise<boolean> {
@@ -666,9 +671,13 @@ export class AutoDreamService {
       if (!result.ok)
         throw new Error(`AUTO_DREAM_MEMORY_ADD_ONLY_FAILED:${result.reason}:${result.error}`)
       appliedCreates = planned.filter((row) => result.created.includes(row.file))
-      for (const row of appliedCreates) {
-        const source = memoryControls().matchMemorySource(row.evidence, userSlices, selected)
-        await memoryControls().rememberMemoryOrigin(userId, agentId, row.file, row.content, source)
+      const origins = appliedCreates.map(row => ({
+        row, source: memoryControls().matchMemorySource(row.evidence, userSlices, selected),
+      }))
+      const peers = origins.flatMap(({ source }) => source?.peerId ? [source.peerId] : [])
+      const committed = peers.length ? await fetchMasterAutoDreamScopesChecked(peers, userId) : undefined
+      for (const { row, source } of origins) {
+        await memoryControls().rememberMemoryOrigin(userId, agentId, row.file, row.content, source, committed)
           .catch(() => this.log('auto_dream_origin_unavailable', { agentId }))
       }
     }

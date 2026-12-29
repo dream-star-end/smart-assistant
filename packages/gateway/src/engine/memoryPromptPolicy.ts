@@ -93,6 +93,7 @@ export interface HintDelivery {
     file?: string
     continuity?: boolean
     implicit?: boolean
+    observe?: import('./semanticIndex.js').RecallProof['observe']
     signal?: AbortSignal
     // Digests, never a grant. A named, actually delivered Core reference
     // can corroborate a close semantic winner on the immediately next turn.

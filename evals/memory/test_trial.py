@@ -108,3 +108,26 @@ class TrialTest(unittest.TestCase):
         self.results[0]["corrections"] = -1
         with self.assertRaises(ValueError):
             self.deliver()
+
+    def test_empty_missing_and_unobserved_are_distinct(self):
+        self.results[0]["firstAnswer"] = "  "
+        self.results.pop()
+        handoff = blind("personal", self.cases, self.results, self.root, self.review)
+        self.assertEqual(handoff, dict(jobs=6, delivered=4, empty=1, missing=1))
+        effects = score("personal", self.cases, [], self.root)["delivery"]
+        self.assertEqual(sum(a["failed"] for a in effects["arms"].values()), 1)
+        self.assertEqual(sum(a["unknown"] for a in effects["arms"].values()), 5)
+        self.assertEqual(effects["unpaired"], 2)
+
+    def test_undeclared_conditions_and_modified_execution_input_cannot_pass(self):
+        self.results[0]["model"] = "other"
+        with self.assertRaises(ValueError):
+            self.deliver()
+        del self.results[0]["model"]
+        job = next(j for j in self.jobs if j["arm"] == "off")
+        job["input"]["history"] = [{"at": 1, "text": "not empty"}]
+        path = self.root / "runs" / job["job"] / "request.json"
+        path.write_text(json.dumps(job))
+        with self.assertRaises(ValueError):
+            self.deliver()
+        self.assertFalse(self.review.exists())

@@ -8,6 +8,7 @@ import {
   GeminiEmbeddingProvider,
   embeddingBackendId,
 } from './embedding.js'
+import { embeddingRateLimited } from './embeddingHttp.js'
 import { scanMemoryContent } from './memoryShared.js'
 import {
   GEMINI_EMBEDDING_BASE_URL,
@@ -126,6 +127,10 @@ class GatewayManagedGeminiEmbeddingProvider implements MemoryGeminiProvider {
       },
       body: JSON.stringify(payload),
     })
+    if (response.status === 429) {
+      const info = await response.json().catch(() => null) as { retryAfterMs?: unknown } | null
+      throw embeddingRateLimited(info?.retryAfterMs)
+    }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined)
       throw new Error(`managed memory embed failed with HTTP ${response.status}`)

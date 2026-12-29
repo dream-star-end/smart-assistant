@@ -52,6 +52,11 @@ function containerTriggerMatchesTenant(triggerUserId: string): boolean {
   return triggerUserId === 'default' || triggerUserId === ocUid || triggerUserId === `c:${ocUid}`
 }
 
+export function managedPendingOwner() {
+  const id = containerBindingSettings().OC_USER_ID?.trim()
+  return id && /^[1-9]\d*$/.test(id) && masterChannelEndpoint() ? id : undefined
+}
+
 function parseMasterDreamScopes(raw: unknown): Map<string, MasterDreamScopeEntry> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const body = raw as Record<string, unknown>
@@ -60,10 +65,11 @@ function parseMasterDreamScopes(raw: unknown): Map<string, MasterDreamScopeEntry
   }
   const map = new Map<string, MasterDreamScopeEntry>()
   for (const [sessionId, value] of Object.entries(body.scopes as Record<string, unknown>)) {
-    if (!isCanonicalSessionId(sessionId) || !value || typeof value !== 'object' || Array.isArray(value)) continue
+    if (!isCanonicalSessionId(sessionId) || !value || typeof value !== 'object' || Array.isArray(value)) return null
     const row = value as Record<string, unknown>
-    if (typeof row.bound !== 'boolean') continue
-    if (row.boardProjectId !== null && typeof row.boardProjectId !== 'string') continue
+    if (typeof row.bound !== 'boolean') return null
+    if (row.boardProjectId !== null && typeof row.boardProjectId !== 'string') return null
+    if (row.bound ? !row.boardProjectId : row.boardProjectId !== null) return null
     map.set(sessionId, { bound: row.bound, boardProjectId: row.boardProjectId })
   }
   return map
@@ -78,11 +84,21 @@ export async function fetchMasterAutoDreamScopes(
   peerIds: readonly string[],
   triggerUserId: string,
 ): Promise<MasterDreamScopeMap | undefined> {
+  const result = await fetchMasterAutoDreamScopesChecked(peerIds, triggerUserId)
+  return result === null ? new Map() : result
+}
+
+// A temporary absence of evidence closes this read. It must not be confused
+// with positive evidence of a missing or rebound source when retiring a note.
+export async function fetchMasterAutoDreamScopesChecked(
+  peerIds: readonly string[],
+  triggerUserId: string,
+): Promise<MasterDreamScopeMap | null | undefined> {
   const master = masterChannelEndpoint()
   if (!master) return undefined
-  if (!containerTriggerMatchesTenant(triggerUserId)) return new Map()
-  const batch = [...new Set(peerIds.filter(isCanonicalSessionId))].slice(0, MASTER_DREAM_SCOPE_BATCH_MAX)
-  if (batch.length === 0) return new Map()
+  if (!containerTriggerMatchesTenant(triggerUserId)) return null
+  const batch = [...new Set(peerIds.filter(isCanonicalSessionId))]
+  if (!batch.length || batch.length > MASTER_DREAM_SCOPE_BATCH_MAX) return null
   try {
     const res = await fetch(`${master.baseUrl}${ASSISTANT_SESSIONS_INTERNAL_PATH}`, {
       method: 'POST',
@@ -94,10 +110,10 @@ export async function fetchMasterAutoDreamScopes(
       },
       body: JSON.stringify({ action: 'dream_scope', sessionIds: batch }),
     })
-    if (!res.ok) return new Map()
-    return parseMasterDreamScopes(await res.json()) ?? new Map()
+    if (!res.ok) return null
+    return parseMasterDreamScopes(await res.json())
   } catch {
-    return new Map()
+    return null
   }
 }
 
@@ -113,7 +129,7 @@ export async function sourceAllowed(
   preloadedMasterScopes?: MasterDreamScopeMap,
 ): Promise<boolean> {
   if (trigger.projectId && !isProjectContextEnabled()) return false
-  if (!source.peerId) return true
+  if (!source.peerId) return source.channel !== 'webchat' || !masterChannelEndpoint()
   if (preloadedMasterScopes) {
     return matchMasterScope(preloadedMasterScopes.get(source.peerId), trigger)
   }
@@ -128,7 +144,9 @@ export async function sourceAllowed(
   return bind.userId === trigger.userId && Boolean(bind.boardProjectId) && bind.boardProjectId === trigger.projectId
 }
 
-export async function prepareExcerpts(trigger: AutoDreamTrigger, sources: QueuePage['sources']) {
+export async function prepareExcerpts(
+  trigger: AutoDreamTrigger, sources: QueuePage['sources'], locateTurns: QueuePage['locateTurns'],
+) {
   const excerpts: Excerpt[] = []
   const reviewed: ReviewSlice[] = []
   const selected: Source[] = []
@@ -139,8 +157,16 @@ export async function prepareExcerpts(trigger: AutoDreamTrigger, sources: QueueP
   const maxUser = autoDreamLimits.resolve(LIM.excerptsMaxUserTurnChars)
   const peerIds = sources.map((s) => s.peerId).filter((id): id is string => Boolean(id))
   const masterScopes = peerIds.length
-    ? await fetchMasterAutoDreamScopes(peerIds, trigger.userId)
+    ? await fetchMasterAutoDreamScopesChecked(peerIds, trigger.userId)
     : undefined
+  const eligible: Source[] = []
+  for (const source of sources) {
+    if (masterScopes === null && source.peerId) continue
+    if (await sourceAllowed(source, trigger, masterScopes ?? undefined)) eligible.push(source)
+  }
+  const read = await locateTurns(eligible.map(row => row.seq))
+  let missing = 0
+  let changed = 0
   const add = (id: string, channel: string, user: string, assistant: string) => {
     if (!user.trim() || !classifyMemoryTurnPolicy(user, channel).allowed) return false
     const text = renderAutoDreamExcerpt([
@@ -152,15 +178,16 @@ export async function prepareExcerpts(trigger: AutoDreamTrigger, sources: QueueP
     remaining -= text.length
     return true
   }
-  for (const source of sources) {
+  for (const candidate of eligible) {
     if (excerpts.length >= maxCount || remaining <= 0) break
-    if (!(await sourceAllowed(source, trigger, masterScopes))) continue
+    const source = { ...candidate, readTurn: () => read(candidate.seq) }
     const current = source.seq === trigger.markerSeq && source.id === trigger.sessionKey
     const turn = current
       ? { user: trigger.userText, assistant: trigger.assistantText }
       : source.readTurn()
-    if (!turn || sha256Hex(turn.user) !== source.userHash ||
-        !classifyMemoryTurnPolicy(turn.user, source.channel).allowed) continue
+    if (!turn) { missing++; continue }
+    if (sha256Hex(turn.user) !== source.userHash) { changed++; continue }
+    if (!classifyMemoryTurnPolicy(turn.user, source.channel).allowed) continue
     const user = turn.user.trim()
     const end = Math.min(user.length, source.offset + maxUser)
     if (end <= source.offset) continue
@@ -174,5 +201,7 @@ export async function prepareExcerpts(trigger: AutoDreamTrigger, sources: QueueP
   if (!trigger.markerSeq && excerpts.length < maxCount && !selected.some((s) => s.id === trigger.sessionKey)) {
     add(trigger.sessionKey, trigger.channel, trigger.userText, trigger.assistantText)
   }
-  return { excerpts, reviewed, selected, userSlices }
+  return { excerpts, reviewed, selected, userSlices, scan: {
+    unavailable: masterScopes === null, eligible: eligible.length, missing, changed,
+  } }
 }
