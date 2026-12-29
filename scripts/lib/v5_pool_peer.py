@@ -48,7 +48,7 @@ def unique(pairs):
     return doc
 
 
-def snapshot():
+def snapshot(allow_dirty=False):
     # Keep the personal host's Node PATH but never inherit a GIT_DIR, alternate
     # index, credential helper, NODE_OPTIONS or caller npm configuration.
     env = {'PATH': os.environ.get('PATH', PATH), 'GIT_TERMINAL_PROMPT': '0',
@@ -70,22 +70,30 @@ def snapshot():
         private = Path(temp, 'index')
         private.write_bytes(initial)
         env['GIT_INDEX_FILE'] = str(private)
-        pin = inspect_index(out, git)
+        pin = inspect_index(out, git, allow_dirty=allow_dirty)
     need(index.read_bytes() == initial)
     return pin
 
 
-def inspect_index(out, git):
+def inspect_index(out, git, allow_dirty=False):
+    def check_others():
+        others = out(*git, 'ls-files', '-z', '--others', '--exclude-standard')
+        if others:
+            # Only the worktree manager's root metadata, never a link or glob.
+            stamp = Path('.v5-worktree-cache.json')
+            need(others == os.fsencode(stamp) + b'\0' and stat.S_ISREG(stamp.lstat().st_mode))
+
     base = out(*git, 'rev-parse', '--verify', 'HEAD')
-    tree = out(*git, 'write-tree')
-    need(all(re.fullmatch(b'[a-f0-9]{40}', value) for value in (base, tree)))
-    others = out(*git, 'ls-files', '-z', '--others', '--exclude-standard')
-    if others:
-        # Only the worktree manager's root metadata, never a link or glob.
-        stamp = Path('.v5-worktree-cache.json')
-        need(others == os.fsencode(stamp) + b'\0' and stat.S_ISREG(stamp.lstat().st_mode))
     # Honor neither assume-unchanged nor skip-worktree as evidence of equality.
     need(all(not f or f.startswith(b'H ') for f in out(*git, 'ls-files', '-v', '-z').split(b'\0')))
+    if allow_dirty:
+        # Stage uncommitted working tree files strictly inside the private temp
+        # index (respecting .gitignore) and exclude the worktree stamp file.
+        out(*git, 'add', '-A')
+        out(*git, 'rm', '--cached', '--ignore-unmatch', '-q', '--', '.v5-worktree-cache.json')
+    tree = out(*git, 'write-tree')
+    need(all(re.fullmatch(b'[a-f0-9]{40}', value) for value in (base, tree)))
+    check_others()
     out(*git, 'diff', '--quiet', '--no-ext-diff', '--ignore-submodules=none', '--')
     lock = Path('package-lock.json')
     need(not lock.is_symlink() and out(*git, 'rev-parse', ':package-lock.json') ==
@@ -93,6 +101,10 @@ def inspect_index(out, git):
     ts = json.loads(Path('node_modules/typescript/package.json').read_bytes())['version']
     node, npm = (out(cmd, '--version').decode('ascii') for cmd in ('node', 'npm'))
     need(all(re.fullmatch(r'v?\d+\.\d+\.\d+[\w.+-]{0,48}', v) for v in (node, npm, ts)))
+    if allow_dirty:
+        # Reject concurrent edits or newly created untracked files during snapshot.
+        check_others()
+        out(*git, 'diff', '--quiet', '--no-ext-diff', '--ignore-submodules=none', '--')
     need(tree == out(*git, 'write-tree') and base == out(*git, 'rev-parse', 'HEAD'))
     return dict(tree=tree.decode(), base=base.decode(), lock=sha256(lock.read_bytes()).hexdigest(),
                 node=node, npm=npm, ts=ts)
@@ -179,11 +191,11 @@ def run_child(argv, env, deadline):
         p.wait(timeout=3)
 
 
-def main(mode):
+def main(mode, allow_dirty=False):
     if mode == 'snapshot':
-        print(json.dumps(snapshot(), separators=(',', ':')))
+        print(json.dumps(snapshot(allow_dirty=allow_dirty), separators=(',', ':')))
         return 0
-    need(mode == 'serve')
+    need(mode == 'serve' and not allow_dirty)
     def expired(*_):
         raise TimeoutError('guest admission')
 
@@ -228,8 +240,11 @@ def admission_error(exc):
 
 if __name__ == '__main__':
     try:
-        need(len(sys.argv) == 2)
-        sys.exit(main(sys.argv[1]))
+        argv = sys.argv[1:]
+        if argv == ['snapshot', '--allow-dirty']:
+            sys.exit(main('snapshot', allow_dirty=True))
+        need(len(argv) == 1)
+        sys.exit(main(argv[0]))
     except Exception as exc:
         if sys.argv[1:] == ['serve']:
             print('GUEST_DENIED ' + admission_error(exc), flush=True)

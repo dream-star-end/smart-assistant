@@ -4,9 +4,13 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
@@ -95,25 +99,28 @@ class Client(unittest.TestCase):
             return {**req, 'rc': 0}
         self.wt.dispatch.side_effect = complete
         self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 0)
-        self.assertEqual([call.args[0]['profile'] for call in self.wt.dispatch.call_args_list],
-                         ['root-ts', 'web-ts'])
+        self.assertEqual({call.args[0]['profile'] for call in self.wt.dispatch.call_args_list},
+                         {'root-ts', 'web-ts'})
+        self.assertEqual(self.wt.dispatch.call_count, 2)
         self.wt.local.assert_not_called()
         self.wt.dispatch.reset_mock()
         self.wt.snapshot.side_effect = [PIN, PIN, PIN, dict(PIN, tree='e' * 40)]
         self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 75)
-        self.wt.dispatch.assert_called_once()
+        self.assertEqual(self.wt.dispatch.call_count, 2)
         self.wt.local.assert_not_called()
 
     def test_composite_local_dirty_and_nonzero(self):
         self.wt.dispatch.side_effect = lambda req: {**req, 'rc': 75}
         self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 75)
-        self.wt.dispatch.assert_called_once()
+        self.assertEqual({c.args[0]['profile'] for c in self.wt.dispatch.call_args_list},
+                         {'root-ts', 'web-ts'})
+        self.assertEqual(self.wt.dispatch.call_count, 2)
         self.wt.local.assert_not_called()
         self.wt.snapshot.return_value = None
         self.wt.host.return_value.returncode = 23
         self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 23)
         self.wt.host.assert_called_once_with(['npm', 'run', 'typecheck'], pool.LOCAL_SEC, capture=False)
-        self.wt.dispatch.assert_called_once()
+        self.assertEqual(self.wt.dispatch.call_count, 2)
 
     def test_remote_only_cannot_start_a_local_job_or_share_a_local_success(self):
         self.wt.snapshot.return_value = None
@@ -124,8 +131,8 @@ class Client(unittest.TestCase):
         self.assertEqual(pool.run_profiles(self.wt, 'root-ts', self.cache, False, remote_only=True), 75)
         self.wt.dispatch.side_effect = lambda req: dict(req, rc=0) if req['profile'] == 'root-ts' else None
         self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False, remote_only=True), 75)
-        self.assertEqual([c.args[0]['profile'] for c in self.wt.dispatch.call_args_list],
-                         ['root-ts', 'root-ts', 'web-ts'])
+        self.assertEqual(sorted(c.args[0]['profile'] for c in self.wt.dispatch.call_args_list),
+                         ['root-ts', 'root-ts', 'web-ts', 'web-ts'])
         for rc in (0, 1, 75, 124):
             self.wt.dispatch.side_effect = lambda req: dict(req, rc=rc)
             self.assertEqual(pool.run_profiles(self.wt, 'root-ts', self.cache, False, remote_only=True), rc)
@@ -246,6 +253,278 @@ class Client(unittest.TestCase):
                 self.assertEqual(pool.relay(), 0)
                 result.result(5)
                 self.assertEqual(json.loads(output.getvalue()), dict(req, rc=19))
+
+    def test_typecheck_parallel_dispatches_concurrently_and_rechecks_snapshot(self):
+        barrier = threading.Barrier(2, timeout=5)
+        seen = []
+        lock = threading.Lock()
+
+        def parallel_dispatch(req):
+            barrier.wait()
+            with lock:
+                seen.append(req['profile'])
+            return {**req, 'rc': 0}
+
+        self.wt.dispatch.side_effect = parallel_dispatch
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 0)
+        self.assertEqual(set(seen), {'root-ts', 'web-ts'})
+        self.wt.local.assert_not_called()
+
+    def test_typecheck_parallel_real_failure_waits_for_peer_and_skips_local_fallback(self):
+        peer_finished = threading.Event()
+
+        def fail_and_unavailable(req):
+            if req['profile'] == 'root-ts':
+                return {**req, 'rc': 2}
+            time.sleep(0.05)
+            peer_finished.set()
+            return None
+
+        self.wt.dispatch.side_effect = fail_and_unavailable
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 2)
+        self.assertTrue(peer_finished.is_set())
+        self.wt.local.assert_not_called()
+
+        peer_finished.clear()
+
+        def unavailable_and_fail(req):
+            if req['profile'] == 'web-ts':
+                return {**req, 'rc': 3}
+            time.sleep(0.05)
+            peer_finished.set()
+            return None
+
+        self.wt.dispatch.side_effect = unavailable_and_fail
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 3)
+        self.assertTrue(peer_finished.is_set())
+        self.wt.local.assert_not_called()
+
+    def test_typecheck_parallel_75_serial_fallback_and_local_only(self):
+        # Single-side 75 (unavailable): only the unavailable profile falls back locally.
+        self.wt.dispatch.side_effect = lambda req: {**req, 'rc': 0} if req['profile'] == 'root-ts' else None
+        self.wt.local.return_value = 0
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 0)
+        self.wt.local.assert_called_once_with('web-ts')
+
+        # Single-side 75 with failing local fallback propagates the local exit code.
+        self.wt.local.reset_mock()
+        self.wt.local.return_value = 4
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 4)
+        self.wt.local.assert_called_once_with('web-ts')
+
+        # Single-side 75 with remote_only=True returns 75 without any local fallback.
+        self.wt.local.reset_mock()
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False, remote_only=True), 75)
+        self.wt.local.assert_not_called()
+
+        # Single-side 75 retries once remotely on the slot freed by its succeeded sibling.
+        web_attempts = 0
+        def freed_slot_dispatch(req):
+            nonlocal web_attempts
+            if req['profile'] == 'root-ts':
+                return {**req, 'rc': 0}
+            web_attempts += 1
+            return None if web_attempts == 1 else {**req, 'rc': 0}
+        self.wt.dispatch.side_effect = freed_slot_dispatch
+        self.wt.local.reset_mock()
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False, remote_only=True), 0)
+        self.assertEqual(web_attempts, 2)
+        self.wt.local.assert_not_called()
+
+        # Both-side 75 (unavailable): local fallbacks run strictly serially (max concurrency = 1).
+        self.wt.dispatch.side_effect = lambda req: None
+        active = 0
+        max_active = 0
+        order = []
+        guard = threading.Lock()
+
+        def serial_local(profile):
+            nonlocal active, max_active
+            with guard:
+                active += 1
+                max_active = max(max_active, active)
+                order.append(profile)
+            time.sleep(0.02)
+            with guard:
+                active -= 1
+            return 0
+
+        self.wt.local.reset_mock()
+        self.wt.local.side_effect = serial_local
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 0)
+        self.assertEqual(max_active, 1)
+        self.assertEqual(order, ['root-ts', 'web-ts'])
+
+        # local_only=True stays strictly serial and never dispatches remotely.
+        self.wt.dispatch.reset_mock()
+        order.clear()
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, True), 0)
+        self.wt.dispatch.assert_not_called()
+        self.assertEqual(order, ['root-ts', 'web-ts'])
+
+    def test_host_direct_worktree_snapshot_dispatch_local_and_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            origin = base / 'origin'
+            origin.mkdir()
+            wt_parent = base / 'workspace'
+            wt_parent.mkdir()
+
+            def git_in(cwd, *args):
+                return subprocess.check_output(
+                    ['/usr/bin/git', '-c', 'user.name=fixture',
+                     '-c', 'user.email=fixture@example.invalid',
+                     '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false',
+                     *args],
+                    cwd=cwd, stderr=subprocess.DEVNULL,
+                    env={'PATH': os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'),
+                         'HOME': str(base), 'GIT_CONFIG_NOSYSTEM': '1'},
+                ).decode().strip()
+
+            git_in(origin, 'init', '-q')
+            (origin / '.gitignore').write_text('/node_modules/\n')
+            (origin / 'package-lock.json').write_text('{}\n')
+            (origin / 'src.ts').write_text('export const a = 1\n')
+            (origin / 'scripts/lib').mkdir(parents=True)
+            shutil.copy2(Path(__file__).with_name('v5_pool_peer.py'), origin / 'scripts/lib/v5_pool_peer.py')
+            git_in(origin, 'add', '.')
+            git_in(origin, 'commit', '-qm', 'init')
+
+            wt_dir = wt_parent / 'wt-direct'
+            git_in(origin, 'worktree', 'add', '-q', '-b', 'wt-direct-branch', str(wt_dir))
+            (wt_dir / 'node_modules/typescript').mkdir(parents=True)
+            (wt_dir / 'node_modules/typescript/package.json').write_text('{"version":"5.8.2"}')
+            # Dirty working tree + stamp file.
+            (wt_dir / 'src.ts').write_text('export const a = 2\n')
+            (wt_dir / 'extra.ts').write_text('export const b = 3\n')
+            (wt_dir / '.v5-worktree-cache.json').write_text('{}\n')
+
+            # Reject canonical repo (.git is dir) and non-managed root; accept via env or REMOTE.
+            with patch.dict(os.environ, {'OC_V5_POOL_HOST_DIRECT_ROOT': str(base)}, clear=False):
+                with self.assertRaises(ValueError):
+                    pool.Worktree(origin, host_direct=True)
+            symlink_wt = wt_parent / 'wt-link'
+            symlink_wt.symlink_to(wt_dir)
+            with patch.object(pool, 'REMOTE', wt_parent):
+                with self.assertRaises(ValueError):
+                    pool.Worktree(symlink_wt, host_direct=True)
+                strict_wt = pool.Worktree(wt_dir, host_direct=True, allow_dirty=False)
+                self.assertEqual(strict_wt.path, wt_dir)
+                self.assertIsNone(strict_wt.snapshot())
+
+            with patch.dict(os.environ, {'OC_V5_POOL_HOST_DIRECT_ROOT': str(wt_parent)}, clear=False):
+                dirty_wt = pool.Worktree(wt_dir, host_direct=True, allow_dirty=True)
+                pin = dirty_wt.snapshot()
+                self.assertIsNotNone(pin)
+                self.assertEqual(pin['base'], git_in(wt_dir, 'rev-parse', 'HEAD'))
+                self.assertNotEqual(pin['tree'], git_in(wt_dir, 'rev-parse', 'HEAD^{tree}'))
+
+            # Missing socket -> dispatch returns None -> remote-only returns 75.
+            missing_sock = base / 'missing' / 'guest.sock'
+            flight = base / 'flight-direct'
+            with patch.dict(os.environ, {'OC_V5_POOL_SOCK': str(missing_sock),
+                                         'OC_V5_POOL_FLIGHT_DIR': str(flight)}, clear=False):
+                self.assertEqual(pool.flight_dir(True), flight)
+                self.assertIsNone(dirty_wt.dispatch(dict(v=1, nonce='a' * 32, profile='web-ts', snapshot=pin)))
+                self.assertEqual(pool.run_profiles(dirty_wt, 'web-ts', flight, False, remote_only=True), 75)
+
+            # Default host-direct flight dir lives under tempdir, not /home/agent/.openclaude.
+            with patch.dict(os.environ, {'OC_V5_POOL_FLIGHT_DIR': ''}, clear=False):
+                default_flight = pool.flight_dir(True)
+                self.assertEqual(default_flight.parent, Path(tempfile.gettempdir()).resolve())
+                self.assertEqual(default_flight.name, f'oc-build-pool-host-v1-{os.getuid()}')
+
+            # Real Unix socket server: success, UNAVAILABLE, and fail-closed permission/type checks.
+            sock_dir = base / 'sockdir'
+            sock_dir.mkdir(mode=0o700)
+            sock_path = sock_dir / 'guest.sock'
+            responses = iter([0, 'UNAVAILABLE'])
+
+            def serve_two(server):
+                for _ in range(2):
+                    conn, _ = server.accept()
+                    with conn:
+                        req = json.loads(conn.makefile('rb').readline(2049))
+                        outcome = next(responses)
+                        if outcome == 'UNAVAILABLE':
+                            conn.sendall(b'UNAVAILABLE\n')
+                        else:
+                            conn.sendall((pool.encode(dict(req, rc=outcome)) + '\n').encode())
+
+            with socket.socket(socket.AF_UNIX) as server:
+                server.settimeout(5)
+                server.bind(str(sock_path))
+                sock_path.chmod(0o600)
+                server.listen()
+                with ThreadPoolExecutor(max_workers=1) as bg, \
+                        patch.dict(os.environ, {
+                            'CI': '',
+                            'GITHUB_ACTIONS': '',
+                            'OC_V5_POOL_SOCK': str(sock_path),
+                            'OC_V5_POOL_HOST_DIRECT_ROOT': str(wt_parent),
+                            'OC_V5_POOL_FLIGHT_DIR': str(flight),
+                        }, clear=False), \
+                        patch.object(pool, 'BROKER_UID', os.getuid()):
+                    fut = bg.submit(serve_two, server)
+                    # End-to-end main() in --host-direct --remote-only --allow-dirty mode.
+                    prev_cwd = Path.cwd()
+                    try:
+                        os.chdir(wt_dir)
+                        with patch.object(pool, '__file__', str(wt_dir / 'scripts/v5-build-pool.py')):
+                            self.assertEqual(
+                                pool.main(['--host-direct', '--remote-only', '--allow-dirty', 'web-ts']), 0)
+                            self.assertEqual(
+                                pool.main(['--host-direct', '--remote-only', '--allow-dirty', 'web-ts']), 75)
+                            with redirect_stdout(io.StringIO()) as status_out, \
+                                    patch.object(pool, 'host_status', return_value=0) as hs:
+                                self.assertEqual(pool.main(['--host-direct', '--status']), 0)
+                                hs.assert_called_once()
+                    finally:
+                        os.chdir(prev_cwd)
+                    fut.result(5)
+
+                # World-writable socket fails closed with ValueError (never silently 75).
+                sock_path.chmod(0o666)
+                with patch.dict(os.environ, {'OC_V5_POOL_SOCK': str(sock_path)}, clear=False), \
+                        patch.object(pool, 'BROKER_UID', os.getuid()):
+                    with self.assertRaises(ValueError):
+                        dirty_wt.dispatch(dict(v=1, nonce='b' * 32, profile='web-ts', snapshot=pin))
+                # Wrong BROKER_UID fails closed with ValueError.
+                sock_path.chmod(0o600)
+                with patch.dict(os.environ, {'OC_V5_POOL_SOCK': str(sock_path)}, clear=False), \
+                        patch.object(pool, 'BROKER_UID', os.getuid() + 1):
+                    with self.assertRaises(ValueError):
+                        dirty_wt.dispatch(dict(v=1, nonce='c' * 32, profile='web-ts', snapshot=pin))
+
+            # Non-socket regular file fails closed with ValueError.
+            fake_sock = sock_dir / 'not-a-sock'
+            fake_sock.write_text('nope')
+            fake_sock.chmod(0o600)
+            with patch.dict(os.environ, {'OC_V5_POOL_SOCK': str(fake_sock)}, clear=False), \
+                    patch.object(pool, 'BROKER_UID', os.getuid()):
+                with self.assertRaises(ValueError):
+                    dirty_wt.dispatch(dict(v=1, nonce='d' * 32, profile='web-ts', snapshot=pin))
+
+            # local() in --host-direct executes PROFILES[profile] directly without HOST wrapper.
+            with patch.dict(os.environ, {'OC_HOST_DETACH': '1'}, clear=False), \
+                    patch.object(pool.subprocess, 'run') as run_cmd:
+                run_cmd.return_value.returncode = 9
+                self.assertEqual(dirty_wt.local('root-ts'), 9)
+                args, kw = run_cmd.call_args
+                self.assertEqual(args[0], pool.PROFILES['root-ts'])
+                self.assertEqual(kw['cwd'], wt_dir)
+                self.assertEqual(kw['env'].get('OC_V5_WORKTREE_AUTO_POOL_ACTIVE'), '1')
+                self.assertFalse(any(k.startswith('OC_HOST_') for k in kw['env']))
+
+            # Container Worktree with allow_dirty=True forwards --allow-dirty over HOST.
+            container_wt = object.__new__(pool.Worktree)
+            container_wt.path = pool.REMOTE / 'sample'
+            container_wt.allow_dirty = True
+            with patch.object(pool.subprocess, 'run') as run_cmd:
+                run_cmd.return_value.returncode = 0
+                run_cmd.return_value.stdout = (pool.encode(PIN) + '\n').encode()
+                self.assertEqual(container_wt.snapshot(), PIN)
+                self.assertIn('snapshot --allow-dirty', run_cmd.call_args.args[0][1])
 
 
 if __name__ == '__main__':

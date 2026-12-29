@@ -1911,6 +1911,269 @@ assert_contains "OCV5-1109: medium scope uses --slice=oc-host-cmd.slice" "--slic
 assert_contains "OCV5-1109: medium scope uses --unit=oc-host-cmd-medium-" "--unit=oc-host-cmd-medium-" "$sr13_args"
 assert_contains "OCV5-1148: medium scope passes --property=CollectMode=inactive-or-failed" "--property=CollectMode=inactive-or-failed" "$sr13_args"
 
+# ─── 14. Pre-slot KVM build-pool offload for cold TS checks ───────────────────
+printf '\n=== 14. Pre-Slot KVM Build-Pool Offload ===\n'
+
+T14="$(realpath -m "${TMP_ROOT}/t14-pool-offload")"
+WT_DIR_14="${T14}/worktrees"
+WT14="${WT_DIR_14}/wt-alpha"
+WT14_OCV5="${WT_DIR_14}/openclaude-v5-feature"
+WT14_OTHER="${T14}/outside/wt-beta"
+WT14_BADNAME="${WT_DIR_14}/plain-dir"
+WT14_LINK="${WT_DIR_14}/wt-symlink"
+SLOTS_14_BUSY="${T14}/slots-busy"
+SLOTS_14_FREE="${T14}/slots-free"
+BIN_14="${T14}/bin"
+POOL_LOG_14="${T14}/pool.log"
+LOCAL_LOG_14="${T14}/local.log"
+SOCK_14="${T14}/guest.sock"
+MEMINFO_4G="${T14}/meminfo.4g"
+
+mkdir -p "$WT14/scripts" "$WT14/packages/web-react" "$WT14/packages/protocol" "$WT14/node_modules/.bin" \
+         "$WT14_OCV5/scripts" "$WT14_OCV5/packages/web-react" \
+         "$WT14_OTHER/scripts" "$WT14_BADNAME/scripts" "$BIN_14"
+: > "$WT14/.git"
+: > "$WT14/scripts/v5-build-pool.py"
+: > "$WT14_OCV5/.git"
+: > "$WT14_OCV5/scripts/v5-build-pool.py"
+: > "$WT14_OTHER/.git"
+: > "$WT14_OTHER/scripts/v5-build-pool.py"
+: > "$WT14_BADNAME/.git"
+: > "$WT14_BADNAME/scripts/v5-build-pool.py"
+ln -s "$WT14" "$WT14_LINK"
+
+cat > "$MEMINFO_4G" <<'EOF'
+MemTotal:       16384000 kB
+MemFree:         2048000 kB
+MemAvailable:    4096000 kB
+EOF
+
+cat > "$WT14/node_modules/.bin/tsc" <<EOF
+#!/usr/bin/env bash
+printf 'LOCAL_TSC:%s\n' "\$*" >> "${LOCAL_LOG_14}"
+printf 'local-tsc:%s\n' "\$*"
+EOF
+chmod +x "$WT14/node_modules/.bin/tsc"
+
+cat > "${BIN_14}/npm" <<EOF
+#!/usr/bin/env bash
+printf 'LOCAL_NPM:%s\n' "\$*" >> "${LOCAL_LOG_14}"
+printf 'local-npm:%s\n' "\$*"
+EOF
+chmod +x "${BIN_14}/npm"
+
+cat > "${BIN_14}/npx" <<EOF
+#!/usr/bin/env bash
+printf 'LOCAL_NPX:%s\n' "\$*" >> "${LOCAL_LOG_14}"
+printf 'local-npx:%s\n' "\$*"
+EOF
+chmod +x "${BIN_14}/npx"
+
+MOCK_POOL_PY_14="${T14}/mock-pool-py"
+cat > "$MOCK_POOL_PY_14" <<EOF
+#!/usr/bin/env bash
+printf 'cwd=%s active=%s args=%s\n' "\$PWD" "\${OC_V5_WORKTREE_AUTO_POOL_ACTIVE:-}" "\$*" >> "${POOL_LOG_14}"
+exit "\${MOCK_POOL_RC:-0}"
+EOF
+chmod +x "$MOCK_POOL_PY_14"
+
+python3 -c '
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1])
+s.listen(1)
+time.sleep(60)
+' "$SOCK_14" &
+SOCK_14_PID=$!
+for _ in $(seq 1 40); do
+  [[ -S "$SOCK_14" ]] && break
+  sleep 0.05
+done
+
+# Occupy heavy-1 (1/1 slots) to prove pure offload never touches heavy-1 or FIFO.
+env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_14_BUSY" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  OC_CALLER_SESSION="holder-14" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy sleep 30" \
+  "$GATE" >/dev/null 2>&1 &
+HOLDER_14_PID=$!
+for _ in $(seq 1 50); do
+  [[ -f "${SLOTS_14_BUSY}/heavy-1.meta" ]] && break
+  sleep 0.05
+done
+
+run_gate_14() {
+  local slots="$1" mem="$2" cmd="$3"
+  shift 3
+  env -u OC_HOST_GATE_ACTIVE -u CI -u GITHUB_ACTIONS \
+    PATH="${BIN_14}:$PATH" \
+    OC_HOST_GATE_SLOTS_DIR="$slots" \
+    OC_HOST_HEAVY_SLOTS=1 \
+    OC_HOST_MEMINFO_FILE="$mem" \
+    OC_HOST_WAIT_TIMEOUT_SEC=1 \
+    OC_HOST_POLL_INTERVAL_SEC=0.05 \
+    OC_HOST_SYSTEMD_RUN_BIN=none \
+    OC_HOST_POOL_SOCK="$SOCK_14" \
+    OC_HOST_POOL_WORKTREES_DIR="$WT_DIR_14" \
+    OC_HOST_POOL_PYTHON="$MOCK_POOL_PY_14" \
+    "$@" \
+    SSH_ORIGINAL_COMMAND="$cmd" \
+    "$GATE"
+}
+
+# 14a. Cold web-ts commands bypass busy heavy-1 (0ms slot occupancy)
+for web_cmd in \
+  "cd ${WT14} && npm run typecheck --workspace packages/web-react" \
+  "cd ${WT14} && ./node_modules/.bin/tsc -p packages/web-react/tsconfig.json --noEmit" \
+  "cd ${WT14} && node_modules/.bin/tsc --noEmit --project packages/web-react/tsconfig.json" \
+  "cd ${WT14} && npx --no-install tsc -b packages/web-react/tsconfig.json" \
+  "$(make_host_wrapper_cmd "cd ${WT14} && npm run typecheck --workspace packages/web-react" "sess-14a")"; do
+  : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+  rc14=0
+  run_gate_14 "$SLOTS_14_BUSY" "$MEMINFO_OK" "$web_cmd" >/dev/null 2>&1 || rc14=$?
+  plog="$(cat "$POOL_LOG_14")"
+  llog="$(cat "$LOCAL_LOG_14")"
+  assert_eq "14a: cold web-ts bypasses busy heavy-1 (rc=0) [$web_cmd]" "0" "$rc14"
+  assert_contains "14a: invokes v5-build-pool.py with --host-direct --remote-only --allow-dirty web-ts" \
+    "-I -B ${WT14}/scripts/v5-build-pool.py --host-direct --remote-only --allow-dirty web-ts" "$plog"
+  assert_contains "14a: runs pool client from worktree cwd" "cwd=${WT14} active=1" "$plog"
+  assert_eq "14a: does not invoke local compiler" "" "$llog"
+done
+
+# 14b. Cold root-ts bypasses busy heavy-1; warm dist-types skips pool
+for root_cmd in \
+  "cd ${WT14} && ./node_modules/.bin/tsc -b" \
+  "cd ${WT14} && node_modules/.bin/tsc --build" \
+  "cd ${WT14} && npx tsc -b" \
+  "cd ${WT14} && npx --no-install tsc --build"; do
+  : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+  rc14=0
+  run_gate_14 "$SLOTS_14_BUSY" "$MEMINFO_OK" "$root_cmd" >/dev/null 2>&1 || rc14=$?
+  assert_eq "14b: cold root-ts bypasses busy heavy-1 (rc=0) [$root_cmd]" "0" "$rc14"
+  assert_contains "14b: dispatches root-ts profile" "--host-direct --remote-only --allow-dirty root-ts" "$(cat "$POOL_LOG_14")"
+  assert_eq "14b: does not run local compiler" "" "$(cat "$LOCAL_LOG_14")"
+done
+
+mkdir -p "$WT14/packages/protocol/dist-types"
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+rc14_warm_root=0
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && ./node_modules/.bin/tsc -b" >/dev/null 2>&1 || rc14_warm_root=$?
+assert_eq "14b: warm root-ts runs locally (rc=0)" "0" "$rc14_warm_root"
+assert_eq "14b: warm root-ts does not invoke pool" "" "$(cat "$POOL_LOG_14")"
+assert_contains "14b: warm root-ts invokes local tsc" "LOCAL_TSC:-b" "$(cat "$LOCAL_LOG_14")"
+rmdir "$WT14/packages/protocol/dist-types"
+
+# 14c. Full-repo npm run typecheck offloads when cold, stays local when both root & web warm
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+rc14_tc=0
+run_gate_14 "$SLOTS_14_BUSY" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck" >/dev/null 2>&1 || rc14_tc=$?
+assert_eq "14c: cold npm run typecheck bypasses busy heavy-1 (rc=0)" "0" "$rc14_tc"
+assert_contains "14c: dispatches typecheck profile" "--host-direct --remote-only --allow-dirty typecheck" "$(cat "$POOL_LOG_14")"
+assert_eq "14c: no local npm on pool hit" "" "$(cat "$LOCAL_LOG_14")"
+
+mkdir -p "$WT14/packages/protocol/dist-types"
+: > "$WT14/packages/web-react/tsconfig.tsbuildinfo"
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+rc14_tc_warm=0
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck" >/dev/null 2>&1 || rc14_tc_warm=$?
+assert_eq "14c: fully warm npm run typecheck runs locally (rc=0)" "0" "$rc14_tc_warm"
+assert_eq "14c: fully warm npm run typecheck skips pool" "" "$(cat "$POOL_LOG_14")"
+assert_contains "14c: fully warm npm run typecheck executes local npm" "LOCAL_NPM:run typecheck" "$(cat "$LOCAL_LOG_14")"
+rmdir "$WT14/packages/protocol/dist-types"
+
+# 14d. Warm tsconfig.tsbuildinfo protects fast local incremental web-ts & build:web-react
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+rc14_wweb=0
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck --workspace packages/web-react" >/dev/null 2>&1 || rc14_wweb=$?
+assert_eq "14d: warm web-ts exits 0 locally" "0" "$rc14_wweb"
+assert_eq "14d: warm web-ts skips pool" "" "$(cat "$POOL_LOG_14")"
+assert_contains "14d: warm web-ts runs local npm" "LOCAL_NPM:run typecheck --workspace packages/web-react" "$(cat "$LOCAL_LOG_14")"
+
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+rc14_wbuild=0
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run build:web-react" >/dev/null 2>&1 || rc14_wbuild=$?
+assert_eq "14d: warm build:web-react exits 0 locally" "0" "$rc14_wbuild"
+assert_eq "14d: warm build:web-react skips pool" "" "$(cat "$POOL_LOG_14")"
+assert_contains "14d: warm build:web-react runs original build:web-react" "LOCAL_NPM:run build:web-react" "$(cat "$LOCAL_LOG_14")"
+rm -f "$WT14/packages/web-react/tsconfig.tsbuildinfo"
+
+# 14e. Cold build:web-react splits: pool web-ts (rc=0) -> lightweight bundle:web-react (admitted at 4000 MiB < 6144 MiB!)
+for split_cmd in \
+  "cd ${WT14} && npm run build:web-react" \
+  "$(make_host_wrapper_cmd "cd ${WT14} && npm run build --workspace packages/web-react" "sess-14e")"; do
+  : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+  rc14_split=0
+  out14_split="$(run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_4G" "$split_cmd" 2>/dev/null)" || rc14_split=$?
+  assert_eq "14e: split build:web-react succeeds at 4000 MiB (budget downgraded from 6144)" "0" "$rc14_split"
+  assert_contains "14e: ran web-ts in pool first" "--host-direct --remote-only --allow-dirty web-ts" "$(cat "$POOL_LOG_14")"
+  assert_contains "14e: rewrote heavy-slot execution to bundle:web-react" "LOCAL_NPM:run bundle:web-react" "$(cat "$LOCAL_LOG_14")"
+  assert_not_contains "14e: did not run build:web-react locally after split" "LOCAL_NPM:run build" "$(cat "$LOCAL_LOG_14")"
+  assert_contains "14e: stdout reflects bundle:web-react" "local-npm:run bundle:web-react" "$out14_split"
+done
+
+# 14f. Pool exit 75 (busy) and non-zero (2, real TS error) fall back seamlessly to original heavy-1 command
+for fail_rc in 75 2; do
+  : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+  rc14_fb=0
+  run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck --workspace packages/web-react" MOCK_POOL_RC="$fail_rc" >/dev/null 2>&1 || rc14_fb=$?
+  assert_eq "14f: web-ts pool rc=${fail_rc} falls back to local heavy slot (rc=0)" "0" "$rc14_fb"
+  assert_contains "14f: web-ts attempted pool first (rc=${fail_rc})" "--host-direct --remote-only --allow-dirty web-ts" "$(cat "$POOL_LOG_14")"
+  assert_contains "14f: web-ts executed original local command (rc=${fail_rc})" "LOCAL_NPM:run typecheck --workspace packages/web-react" "$(cat "$LOCAL_LOG_14")"
+
+  : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+  rc14_fbs=0
+  run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run build:web-react" MOCK_POOL_RC="$fail_rc" >/dev/null 2>&1 || rc14_fbs=$?
+  assert_eq "14f: build:web-react pool rc=${fail_rc} falls back to original build:web-react" "0" "$rc14_fbs"
+  assert_contains "14f: build:web-react ran original build:web-react (not bundle)" "LOCAL_NPM:run build:web-react" "$(cat "$LOCAL_LOG_14")"
+  assert_not_contains "14f: build:web-react did NOT rewrite to bundle on pool failure" "bundle:web-react" "$(cat "$LOCAL_LOG_14")"
+done
+
+# 14g. Opt-outs, safety guards, and --classify purity
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+rc14_opt=0
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck" OC_V5_WORKTREE_AUTO_POOL=0 >/dev/null 2>&1 || rc14_opt=$?
+assert_eq "14g: OC_V5_WORKTREE_AUTO_POOL=0 runs locally" "0" "$rc14_opt"
+assert_eq "14g: OC_V5_WORKTREE_AUTO_POOL=0 skips pool" "" "$(cat "$POOL_LOG_14")"
+
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+rc14_off=0
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck" OC_HOST_POOL_PRE_OFFLOAD=0 >/dev/null 2>&1 || rc14_off=$?
+assert_eq "14g: OC_HOST_POOL_PRE_OFFLOAD=0 runs locally" "0" "$rc14_off"
+assert_eq "14g: OC_HOST_POOL_PRE_OFFLOAD=0 skips pool" "" "$(cat "$POOL_LOG_14")"
+
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+rc14_ocv5=0
+run_gate_14 "$SLOTS_14_BUSY" "$MEMINFO_OK" "cd ${WT14_OCV5} && npm run typecheck --workspace packages/web-react" >/dev/null 2>&1 || rc14_ocv5=$?
+assert_eq "14g: openclaude-v5-* managed worktree offloads and bypasses busy heavy-1 (rc=0)" "0" "$rc14_ocv5"
+assert_contains "14g: openclaude-v5-* invokes v5-build-pool.py with web-ts" \
+  "cwd=${WT14_OCV5} active=1 args=-I -B ${WT14_OCV5}/scripts/v5-build-pool.py --host-direct --remote-only --allow-dirty web-ts" "$(cat "$POOL_LOG_14")"
+assert_eq "14g: openclaude-v5-* does not invoke local compiler" "" "$(cat "$LOCAL_LOG_14")"
+
+for guarded_dir in "$WT14_OTHER" "$WT14_BADNAME" "$WT14_LINK"; do
+  : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+  run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${guarded_dir} && npm run typecheck" >/dev/null 2>&1 || true
+  assert_eq "14g: untrusted worktree path skips pool [$guarded_dir]" "" "$(cat "$POOL_LOG_14")"
+done
+
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck && echo extra" >/dev/null 2>&1 || true
+assert_eq "14g: chained command skips pool" "" "$(cat "$POOL_LOG_14")"
+
+: > "$POOL_LOG_14"
+cls14="$(env -u OC_HOST_CLASS -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_POOL_SOCK="$SOCK_14" \
+  OC_HOST_POOL_WORKTREES_DIR="$WT_DIR_14" \
+  OC_HOST_POOL_PYTHON="$MOCK_POOL_PY_14" \
+  "$GATE" --classify "cd ${WT14} && npm run typecheck --workspace packages/web-react")"
+assert_eq "14g: --classify stays heavy" "heavy" "$cls14"
+assert_eq "14g: --classify never invokes pre-slot offload" "" "$(cat "$POOL_LOG_14")"
+
+kill -TERM "$HOLDER_14_PID" "$SOCK_14_PID" 2>/dev/null || true
+wait "$HOLDER_14_PID" "$SOCK_14_PID" 2>/dev/null || true
+
 # ─── Summary ──────────────────────────────────────────────────────────────────
 printf '\n=== Summary: %d passed, %d failed ===\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
