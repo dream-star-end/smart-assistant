@@ -9,6 +9,7 @@ import type {
 import { AlertTriangle, Check, ChevronRight, Circle, Clock3 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { Spinner } from "../ui";
 import { StatusPill } from "../ui/StatusPill";
 import { InlineBoardHeader } from "../ui/InlineBoardParts";
@@ -38,6 +39,59 @@ function swarmTopTintTone(active: boolean, phase: SwarmPhase): "accent" | "succe
   return phase === "error" ? "danger" : "warning";
 }
 
+function SwarmActiveStatusSummary({
+  snapshot,
+  collapsed,
+  counts,
+  phaseLabel,
+}: {
+  snapshot: SwarmSnapshot;
+  collapsed: boolean;
+  counts: ReturnType<typeof summarizeSwarmCounts>;
+  phaseLabel: string;
+}) {
+  // A failed live seat can still carry a stale "working" or "waiting" status.
+  const crew = liveCrew(snapshot.members);
+  const working = crew.working.length;
+  const waiting = crew.waiting.length;
+  return (
+    <span className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-faint tabular-nums", collapsed && "mt-1")}>
+      <span className="inline-flex items-center gap-2 pl-0.5 text-muted">
+        <StatusPill tone="running" decorative className="ring-2 ring-accent/10" />
+        {working > 0 ? `${working} 人执行中` : phaseLabel}
+      </span>
+      {(collapsed || !working) && waiting > 0 && (
+        <span className="inline-flex items-center gap-1.5">
+          <Circle size={10} aria-hidden />{waiting} 人待命
+        </span>
+      )}
+      {collapsed && counts.killed > 0 && (
+        <span className="inline-flex items-center gap-1">
+          <Check size={14} className="text-success" aria-hidden />{counts.killed} 人完成
+        </span>
+      )}
+      {collapsed && counts.failed > 0 && (
+        <>
+          <span className="opacity-40">·</span>
+          <span className="font-medium text-danger tabular-nums">{counts.failed} 异常</span>
+        </>
+      )}
+      {collapsed && (
+        <>
+          <span className="opacity-40">·</span>
+          <SwarmElapsedTicker
+            startedAt={snapshot.startedAt}
+            endedAt={snapshot.updatedAt}
+            active
+            data-testid="swarm-inline-elapsed"
+            className="font-mono text-micro text-muted tabular-nums"
+          />
+        </>
+      )}
+    </span>
+  );
+}
+
 function SwarmStatusSummary({
   snapshot,
   active,
@@ -51,49 +105,18 @@ function SwarmStatusSummary({
   counts: ReturnType<typeof summarizeSwarmCounts>;
   dirtyWorktrees: readonly string[];
 }) {
+  const [devMode] = useDeveloperMode();
   const phase = swarmPhaseMeta(snapshot.phase);
   const tintTone = swarmTopTintTone(active, snapshot.phase);
 
   if (active) {
-    // A failed live seat can still carry a stale "working" or "waiting" status.
-    const crew = liveCrew(snapshot.members);
-    const working = crew.working.length;
-    const waiting = crew.waiting.length;
     return (
-      <span className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-faint tabular-nums", collapsed && "mt-1")}>
-        <span className="inline-flex items-center gap-2 pl-0.5 text-muted">
-          <StatusPill tone="running" decorative className="ring-2 ring-accent/10" />
-          {working > 0 ? `${working} 人执行中` : phase.label}
-        </span>
-        {(collapsed || !working) && waiting > 0 && (
-          <span className="inline-flex items-center gap-1.5">
-            <Circle size={10} aria-hidden />{waiting} 人待命
-          </span>
-        )}
-        {collapsed && counts.killed > 0 && (
-          <span className="inline-flex items-center gap-1">
-            <Check size={14} className="text-success" aria-hidden />{counts.killed} 人完成
-          </span>
-        )}
-        {collapsed && counts.failed > 0 && (
-          <>
-            <span className="opacity-40">·</span>
-            <span className="font-medium text-danger tabular-nums">{counts.failed} 异常</span>
-          </>
-        )}
-        {collapsed && (
-          <>
-            <span className="opacity-40">·</span>
-            <SwarmElapsedTicker
-              startedAt={snapshot.startedAt}
-              endedAt={snapshot.updatedAt}
-              active={active}
-              data-testid="swarm-inline-elapsed"
-              className="font-mono text-micro text-muted tabular-nums"
-            />
-          </>
-        )}
-      </span>
+      <SwarmActiveStatusSummary
+        snapshot={snapshot}
+        collapsed={collapsed}
+        counts={counts}
+        phaseLabel={phase.label}
+      />
     );
   }
 
@@ -130,10 +153,14 @@ function SwarmStatusSummary({
         <span
           data-testid="swarm-dirty-worktree-notice"
           className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 py-0 text-micro font-medium text-warning tabular-nums"
-          title={`存在未合入改动的隔离工作树：${dirtyWorktrees.join(", ")}`}
+          title={
+            devMode
+              ? `存在未合入改动的隔离工作树：${dirtyWorktrees.join(", ")}`
+              : `存在待合并的独立修改：${dirtyWorktrees.join(", ")}`
+          }
         >
           <AlertTriangle size={10} aria-hidden />
-          {dirtyWorktrees.length} 未合入 worktree
+          {devMode ? `${dirtyWorktrees.length} 未合入 worktree` : `${dirtyWorktrees.length} 项改动待合并`}
         </span>
       )}
       {collapsed && (
@@ -300,7 +327,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
             data-testid="swarm-inline-switch-solo-btn"
             onClick={onExitSwarmMode}
             title="关闭蜂群编排，后续追问按单兵直接作答"
-            className="hidden py-1 text-caption font-medium text-muted hover:text-fg sm:inline-flex"
+            className="inline-flex min-h-10 items-center rounded-lg px-2 py-1 text-caption font-medium text-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 sm:min-h-0 sm:px-0"
           >
             切回单兵继续追问
           </button>

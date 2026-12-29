@@ -8,7 +8,7 @@ import { cn } from "../../lib/utils";
 import { Select } from "../ui/Select";
 import { chatInteractionUnavailableText, useChatInteraction } from "../../lib/chat/tool/context";
 import type { FormField, FormSpec, QuizSpec, RecipeSpec } from "./schema";
-import { Frame, Inline } from "./shell";
+import { Frame, Inline, useSendCardMessage } from "./shell";
 import { formatNumber, kitchenRound, specToMarkdown } from "./toMarkdown";
 
 type BlockProps<S> = { spec: S; notes: string[]; streaming: boolean; readOnly?: boolean; nested?: boolean };
@@ -259,32 +259,136 @@ export function composeFormMessage(spec: FormSpec, values: Record<string, FormVa
   return [spec.title ? `${spec.title}:` : "我的情况:", ...lines].join("\n");
 }
 
+function FormFieldControl({
+  baseId,
+  field: f,
+  value: v,
+  locked,
+  onChange,
+}: {
+  baseId: string;
+  field: FormSpec["fields"][number];
+  value: FormValue;
+  locked: boolean;
+  onChange: (id: string, v: FormValue) => void;
+}) {
+  const fid = `${baseId}-${f.id}`;
+  const label = (
+    <span className="oc-iui-field-label">
+      {f.label}
+      {f.required && <span className="oc-iui-required"> *</span>}
+    </span>
+  );
+  if (f.kind === "chips") {
+    const arr = Array.isArray(v) ? v : v ? [v] : [];
+    return (
+      <fieldset className="oc-iui-field is-full" disabled={locked}>
+        <legend className="contents">{label}</legend>
+        <div className="oc-iui-chips">
+          {f.options.map((o) => {
+            const on = arr.includes(o);
+            return (
+              <button
+                key={o}
+                type="button"
+                className={cn("oc-iui-chip-btn", on && "is-on")}
+                aria-pressed={on}
+                onClick={() => {
+                  if (f.multi) onChange(f.id, on ? arr.filter((x) => x !== o) : [...arr, o]);
+                  else onChange(f.id, on ? "" : o);
+                }}
+              >
+                {on && <Check size={13} strokeWidth={2.75} aria-hidden />}
+                {o}
+              </button>
+            );
+          })}
+        </div>
+      </fieldset>
+    );
+  }
+  const isFull = f.kind === "textarea" || f.kind === "text";
+  return (
+    <div className={cn("oc-iui-field", isFull && "is-full")}>
+      <label htmlFor={fid}>{label}</label>
+      {f.kind === "select" ? (
+        <Select
+          id={fid}
+          selectClassName="oc-iui-select"
+          value={v as string}
+          disabled={locked}
+          onValueChange={(next) => onChange(f.id, next)}
+          options={f.options.map((o) => ({ value: o, label: o }))}
+        />
+      ) : f.kind === "textarea" ? (
+        <textarea
+          id={fid}
+          className="oc-iui-textarea"
+          rows={3}
+          value={v as string}
+          placeholder={f.placeholder}
+          disabled={locked}
+          required={f.required}
+          onChange={(e) => onChange(f.id, e.target.value)}
+        />
+      ) : (
+        <div className="oc-iui-input-wrap">
+          <input
+            id={fid}
+            className="oc-iui-input"
+            type={f.kind === "date" ? "date" : "text"}
+            inputMode={f.kind === "number" ? "decimal" : undefined}
+            value={v as string}
+            placeholder={f.placeholder}
+            disabled={locked}
+            required={f.required}
+            onChange={(e) => onChange(f.id, e.target.value)}
+          />
+          {f.unit && <span className="oc-iui-field-unit">{f.unit}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function computeFormDisabledHint(opts: {
+  locked: boolean;
+  canSend: boolean;
+  hasSend: boolean;
+  reason?: Parameters<typeof chatInteractionUnavailableText>[0];
+  busy?: boolean;
+  missing: FormSpec["fields"];
+  hasAnyFilled: boolean;
+}): string | null {
+  if (opts.locked || opts.canSend) return null;
+  if (!opts.hasSend) return opts.reason ? chatInteractionUnavailableText(opts.reason) : null;
+  if (opts.busy) return "等待当前回合结束后可提交";
+  if (opts.missing.length > 0) {
+    const names = opts.missing.slice(0, 3).map((f) => f.label).join("、");
+    return `请先填写必填项：${names}${opts.missing.length > 3 ? ` 等 ${opts.missing.length} 项` : ""}`;
+  }
+  return !opts.hasAnyFilled ? "请至少填写一项内容后再提交" : null;
+}
+
 export function FormBlock({ spec, notes, streaming, readOnly, nested }: BlockProps<FormSpec>) {
   const { sendUserText, busy, reason } = useChatInteraction();
+  const { sending, send: sendForm } = useSendCardMessage(sendUserText);
   const baseId = useId();
   const [values, setValues] = useState<Record<string, FormValue>>(() => Object.fromEntries(spec.fields.map((f) => [f.id, initialValue(f)])));
   const [sent, setSent] = useState(false);
-  const locked = sent || !!readOnly || streaming;
+  const locked = sent || sending || !!readOnly || streaming;
   const missing = spec.fields.filter((f) => f.required && !isFilled(values[f.id] ?? ""));
   const hasAnyFilled = spec.fields.some((f) => isFilled(values[f.id] ?? ""));
   const canSend = !locked && !!sendUserText && !busy && missing.length === 0 && hasAnyFilled;
-  const disabledHint =
-    !sent && !readOnly && !streaming && !canSend
-      ? !sendUserText
-        ? reason
-          ? chatInteractionUnavailableText(reason)
-          : null
-        : busy
-          ? "等待当前回合结束后可提交"
-          : missing.length > 0
-            ? `请先填写必填项：${missing
-                .slice(0, 3)
-                .map((f) => f.label)
-                .join("、")}${missing.length > 3 ? ` 等 ${missing.length} 项` : ""}`
-            : !hasAnyFilled
-              ? "请至少填写一项内容后再提交"
-              : null
-      : null;
+  const disabledHint = computeFormDisabledHint({
+    locked,
+    canSend,
+    hasSend: !!sendUserText,
+    reason,
+    busy,
+    missing,
+    hasAnyFilled,
+  });
   const set = (id: string, v: FormValue) => setValues((s) => ({ ...s, [id]: v }));
   return (
     <Frame kind="form" title={spec.title} subtitle={spec.subtitle} notes={notes} streaming={streaming} nested={nested}>
@@ -294,89 +398,21 @@ export function FormBlock({ spec, notes, streaming, readOnly, nested }: BlockPro
           e.preventDefault();
           if (!canSend || !sendUserText) return;
           setSent(true);
-          sendUserText(composeFormMessage(spec, values));
+          void sendForm(composeFormMessage(spec, values), (ok) => {
+            if (!ok) setSent(false);
+          });
         }}
       >
-        {spec.fields.map((f) => {
-          const fid = `${baseId}-${f.id}`;
-          const v = values[f.id] ?? "";
-          const label = (
-            <span className="oc-iui-field-label">
-              {f.label}
-              {f.required && <span className="oc-iui-required"> *</span>}
-            </span>
-          );
-          if (f.kind === "chips") {
-            const arr = Array.isArray(v) ? v : v ? [v] : [];
-            return (
-              <fieldset key={f.id} className="oc-iui-field is-full" disabled={locked}>
-                <legend className="contents">{label}</legend>
-                <div className="oc-iui-chips">
-                  {f.options.map((o) => {
-                    const on = arr.includes(o);
-                    return (
-                      <button
-                        key={o}
-                        type="button"
-                        className={cn("oc-iui-chip-btn", on && "is-on")}
-                        aria-pressed={on}
-                        onClick={() => {
-                          if (f.multi) set(f.id, on ? arr.filter((x) => x !== o) : [...arr, o]);
-                          else set(f.id, on ? "" : o);
-                        }}
-                      >
-                        {on && <Check size={13} strokeWidth={2.75} aria-hidden />}
-                        {o}
-                      </button>
-                    );
-                  })}
-                </div>
-              </fieldset>
-            );
-          }
-          const isFull = f.kind === "textarea" || f.kind === "text";
-          return (
-            <div key={f.id} className={cn("oc-iui-field", isFull && "is-full")}>
-              <label htmlFor={fid}>{label}</label>
-              {f.kind === "select" ? (
-                <Select
-                  id={fid}
-                  selectClassName="oc-iui-select"
-                  value={v as string}
-                  disabled={locked}
-                  onValueChange={(next) => set(f.id, next)}
-                  options={f.options.map((o) => ({ value: o, label: o }))}
-                />
-              ) : f.kind === "textarea" ? (
-                <textarea
-                  id={fid}
-                  className="oc-iui-textarea"
-                  rows={3}
-                  value={v as string}
-                  placeholder={f.placeholder}
-                  disabled={locked}
-                  required={f.required}
-                  onChange={(e) => set(f.id, e.target.value)}
-                />
-              ) : (
-                <div className="oc-iui-input-wrap">
-                  <input
-                    id={fid}
-                    className="oc-iui-input"
-                    type={f.kind === "date" ? "date" : "text"}
-                    inputMode={f.kind === "number" ? "decimal" : undefined}
-                    value={v as string}
-                    placeholder={f.placeholder}
-                    disabled={locked}
-                    required={f.required}
-                    onChange={(e) => set(f.id, e.target.value)}
-                  />
-                  {f.unit && <span className="oc-iui-field-unit">{f.unit}</span>}
-                </div>
-              )}
-            </div>
-          );
-        })}
+        {spec.fields.map((f) => (
+          <FormFieldControl
+            key={f.id}
+            baseId={baseId}
+            field={f}
+            value={values[f.id] ?? ""}
+            locked={locked}
+            onChange={set}
+          />
+        ))}
         <div className="oc-iui-form-foot">
           {sent ? (
             <>

@@ -534,7 +534,7 @@ function AdminTeamsWorkspace({
             inputSize="sm"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索团队名称、@slug 或负责人"
+            placeholder="搜索团队名称、短号或负责人"
             aria-label="搜索团队"
             className="pl-9"
           />

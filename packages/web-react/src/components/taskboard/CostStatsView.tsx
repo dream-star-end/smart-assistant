@@ -1,6 +1,7 @@
 import { AlertTriangle, CheckCircle2, Coins, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AuthEpochStaleError } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import {
   COST_GROUP_BY,
   COST_GROUP_BY_LABEL,
@@ -89,6 +90,106 @@ export function buildQuickRangePresets(today: string): ReadonlyArray<{
   ];
 }
 
+function CostBucketCard({
+  bucket,
+  developerMode,
+}: {
+  bucket: CostStatsResult["buckets"][number];
+  developerMode: boolean;
+}) {
+  const isWarning = bucket.coverage === "partial" || bucket.coverage === "unpriced_only";
+  const unpricedSuffix =
+    bucket.coverage !== "partial" && bucket.unpriced.runCount > 0
+      ? ` · ${formatCount(bucket.unpriced.runCount)} 次缺单价`
+      : "";
+  return (
+    <Card
+      padding="sm"
+      className="oc-surface-card-hover flex flex-col gap-1.5"
+      data-testid="cost-bucket"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="min-w-0 truncate text-body font-medium text-fg">{bucket.label}</h4>
+        <Badge tone="neutral" size="sm" className="shrink-0 tabular-nums">
+          {bucket.runCount} 次执行
+        </Badge>
+      </div>
+      <p className={`text-meta font-medium ${isWarning ? "text-warning" : "text-fg"}`}>
+        {formatCostMoneyLine(bucket) ?? "无金额"}
+        {unpricedSuffix}
+      </p>
+      {developerMode && (
+        <p className="text-caption tabular-nums text-muted">
+          {formatTokenUsage(bucket.tokensIn, bucket.tokensOut)}
+        </p>
+      )}
+    </Card>
+  );
+}
+
+function CostStatsResults({
+  stats,
+  developerMode,
+}: {
+  stats: CostStatsResult;
+  developerMode: boolean;
+}) {
+  return (
+    <>
+      <Card padding="md" className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Coins size={15} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+            <h3 className="text-section font-semibold tracking-tight text-fg">合计</h3>
+          </div>
+          <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-mono text-caption tabular-nums text-muted">
+            {stats.from} → {stats.to} · {stats.totals.runCount} 次执行
+          </span>
+        </div>
+        <CostCoverageBlock totals={stats.totals} />
+      </Card>
+      {/* 合计之后、分桶之前:先看整体构成再看明细(审计 T-21 ⑤)。 */}
+      <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+        <StatCard
+          label="有记录金额的执行"
+          value={formatCount(stats.totals.priced.runCount)}
+          hint={
+            developerMode
+              ? formatTokenUsage(stats.totals.priced.tokensIn, stats.totals.priced.tokensOut)
+              : "已记入参考费用"
+          }
+          icon={CheckCircle2}
+          tone="success"
+        />
+        <StatCard
+          label="没有单价的执行"
+          value={formatCount(stats.totals.unpriced.runCount)}
+          hint={
+            developerMode
+              ? formatTokenUsage(stats.totals.unpriced.tokensIn, stats.totals.unpriced.tokensOut)
+              : "未回传单价，仅统计次数"
+          }
+          icon={AlertTriangle}
+          tone={stats.totals.unpriced.runCount > 0 ? "warning" : "neutral"}
+        />
+      </div>
+      {stats.buckets.length === 0 ? (
+        <EmptyState
+          icon={Coins}
+          title="这一组没有明细"
+          hint="合计已显示在上方。换分组或放宽筛选可以看到分桶。"
+        />
+      ) : (
+        <div className="flex flex-col gap-2">
+          {stats.buckets.map((bucket) => (
+            <CostBucketCard key={bucket.key} bucket={bucket} developerMode={developerMode} />
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 /**
  * 成本统计：由 TaskboardView 传入局部活跃看板项目 `projectId` 与项目列表，不再读写全局 `useProjectScope`。
  */
@@ -103,6 +204,7 @@ export function CostStatsView({
   projects?: readonly Project[];
   onProjectChange?: (projectId: string) => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   const scopedProjectId = projectId ?? null;
   const timeZone = useMemo(() => getLocalTimeZone(), []);
   const today = ymdInZone(new Date(), timeZone);
@@ -160,7 +262,7 @@ export function CostStatsView({
     >
       <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
         <p className="text-caption leading-relaxed text-muted">
-          按本地时区（{activeTimeZone}）统计。只统计任务面板里专家执行的用量，不含你在对话里的模型用量。先看 token；部分模型路线不回传单价，金额只作参考、不代表免费。
+          按本地时区（{activeTimeZone}）统计。仅统计任务看板内专家的执行次数与参考费用，不含你在对话里的用量；部分模型不回传单价，参考金额不代表免费。
         </p>
         <div className="flex flex-col gap-3 border-b border-border/60 pb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -235,7 +337,10 @@ export function CostStatsView({
                 inputSize="sm"
                 value={groupBy}
                 onValueChange={(v) => setGroupBy(v as CostGroupBy)}
-                options={COST_GROUP_BY.map((k) => ({ value: k, label: COST_GROUP_BY_LABEL[k] }))}
+                options={COST_GROUP_BY.map((k) => ({
+                  value: k,
+                  label: k === "ticket" ? "按任务" : COST_GROUP_BY_LABEL[k],
+                }))}
               />
             </Field>
             <Button
@@ -273,84 +378,7 @@ export function CostStatsView({
         ) : !stats ? (
           <EmptyState icon={Coins} title="没有成本数据" hint="换个日期范围或项目再试。" />
         ) : (
-          <>
-            <Card padding="md" className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Coins size={15} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-                  <h3 className="text-section font-semibold tracking-tight text-fg">合计</h3>
-                </div>
-                <span className="inline-flex items-center rounded-md bg-hover px-2 py-0.5 font-mono text-caption tabular-nums text-muted">
-                  {stats.from} → {stats.to} · {stats.totals.runCount} 次执行
-                </span>
-              </div>
-              <CostCoverageBlock totals={stats.totals} />
-            </Card>
-            {/* 合计之后、分桶之前:先看整体构成再看明细(审计 T-21 ⑤)。 */}
-            <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
-              <StatCard
-                label="有记录金额的执行"
-                value={formatCount(stats.totals.priced.runCount)}
-                hint={formatTokenUsage(stats.totals.priced.tokensIn, stats.totals.priced.tokensOut)}
-                icon={CheckCircle2}
-                tone="success"
-              />
-              <StatCard
-                label="没有单价的执行"
-                value={formatCount(stats.totals.unpriced.runCount)}
-                hint={formatTokenUsage(
-                  stats.totals.unpriced.tokensIn,
-                  stats.totals.unpriced.tokensOut,
-                )}
-                icon={AlertTriangle}
-                tone={stats.totals.unpriced.runCount > 0 ? "warning" : "neutral"}
-              />
-            </div>
-            {stats.buckets.length === 0 ? (
-              <EmptyState
-                icon={Coins}
-                title="这一组没有明细"
-                hint="合计已显示在上方。换分组或放宽筛选可以看到分桶。"
-              />
-            ) : (
-              <div className="flex flex-col gap-2">
-                {stats.buckets.map((bucket) => (
-                  <Card
-                    key={bucket.key}
-                    padding="sm"
-                    className="oc-surface-card-hover flex flex-col gap-1.5"
-                    data-testid="cost-bucket"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="min-w-0 truncate text-body font-medium text-fg">
-                        {bucket.label}
-                      </h4>
-                      <Badge tone="neutral" size="sm" className="shrink-0 tabular-nums">
-                        {bucket.runCount} 次
-                      </Badge>
-                    </div>
-                    <p className="text-meta font-medium tabular-nums text-fg">
-                      {formatTokenUsage(bucket.tokensIn, bucket.tokensOut)}
-                    </p>
-                    <p
-                      className={`text-caption ${
-                        bucket.coverage === "partial" || bucket.coverage === "unpriced_only"
-                          ? "text-warning"
-                          : "text-muted"
-                      }`}
-                    >
-                      {formatCostMoneyLine(bucket) ?? "无金额"}
-                      {bucket.coverage === "partial"
-                        ? ""
-                        : bucket.unpriced.runCount > 0
-                          ? ` · ${formatCount(bucket.unpriced.runCount)} 次缺单价`
-                          : ""}
-                    </p>
-                  </Card>
-                ))}
-              </div>
-            )}
-          </>
+          <CostStatsResults stats={stats} developerMode={developerMode} />
         )}
       </div>
     </div>

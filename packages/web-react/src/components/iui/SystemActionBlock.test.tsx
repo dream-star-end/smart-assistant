@@ -504,7 +504,7 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
     await waitFor(() => expect(a.getConfirmation).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(a.getDetail).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "请在本人登录的第一方页面重新打开确认（当前访问域名或登录态未通过第一方校验）。",
+      "请在官方网页登录本人账号后重新确认（当前访问地址或登录状态未通过校验）。",
     );
     expect(screen.getByRole("button", { name: "刷新状态" })).toBeVisible();
 

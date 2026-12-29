@@ -2,7 +2,7 @@
 name: wechat-notify
 description: "仅在用户明确要求微信通知、微信提醒、结果推送到微信或排查微信送达时用，区分已安排、微信收到和网页回退。"
 version: "1.0.1"
-tags: [system, wechat, notification, scheduling]
+tags: [system, wechat, notification, scheduling, reference-for:scheduled-tasks]
 related_skills: [scheduled-tasks]
 ---
 

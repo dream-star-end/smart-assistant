@@ -136,7 +136,7 @@ function Player({ film, title, palette = "ember", note, duration = 60, initialTi
 export function Cinema(props: Props) {
   const film = parseFilm(props.layers, !!props.onTime);
   if (!film || (props.palette !== undefined && !theme(props.palette))) {
-    return <div data-cinema-fallback="" className="text-meta text-muted">光影图层无效或超出预算，请检查参数。</div>;
+    return <div data-cinema-fallback="" className="text-meta text-muted">光影图层无效或超出预算，可尝试刷新或让助手重新生成。</div>;
   }
   return <Player {...props} film={film} />;
 }

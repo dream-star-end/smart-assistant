@@ -233,7 +233,12 @@ function useLibraryAssetMutations(params: {
 
   const handleDelete = useCallback(
     async (asset: ProjectAsset) => {
-      const choice = await confirm({ title: `删除文件「${asset.name}」？`, body: "删除后将从资料库移除，此操作不可撤销。", confirmText: "删除", danger: true });
+      const choice = await confirm({
+        title: `删除文件「${asset.name}」？`,
+        body: "删除后将从资料库移除，该文件的所有历史版本也会一并清除且不可恢复。",
+        confirmText: "删除",
+        danger: true,
+      });
       if (choice !== true) return;
       setMutatingIds((prev) => new Set(prev).add(asset.id));
       try {
@@ -450,19 +455,57 @@ function LibraryTruncationNotice({
   visible,
   fetchedIsSearch,
   fetchedLimit,
+  canLoadMore,
+  loadingMore,
+  exhaustedCap,
+  onLoadMore,
+  onFocusSearch,
 }: {
   visible: boolean;
   fetchedIsSearch: boolean;
   fetchedLimit: number;
+  canLoadMore?: boolean;
+  loadingMore?: boolean;
+  exhaustedCap?: boolean;
+  onLoadMore?: () => void;
+  onFocusSearch?: () => void;
 }) {
   if (!visible) return null;
   return (
-    <output data-testid="library-truncation-notice" className="flex min-w-0 items-center gap-2 rounded-xl border border-border/80 bg-hover/45 px-3.5 py-2 text-caption text-muted">
-      <Info size={14} className="shrink-0 text-faint" aria-hidden="true" />
-      <span className="min-w-0">
-        {fetchedIsSearch
-          ? `当前仅显示前 ${fetchedLimit} 条匹配结果，可通过更精确的关键词或筛选缩小范围。`
-          : `当前仅显示最近 ${fetchedLimit} 条文件，可通过搜索或筛选缩小范围。`}
+    <output data-testid="library-truncation-notice" className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-hover/45 px-3.5 py-2 text-caption text-muted">
+      <span className="flex min-w-0 items-center gap-2">
+        <Info size={14} className="shrink-0 text-faint" aria-hidden="true" />
+        <span className="min-w-0">
+          {fetchedIsSearch
+            ? `当前仅显示前 ${fetchedLimit} 条匹配结果，可通过更精确的关键词或筛选缩小范围。`
+            : exhaustedCap
+              ? `已达单次展示上限（最近 ${fetchedLimit} 条文件），可通过搜索或按项目/来源筛选快速定位更早文件。`
+              : `当前仅显示最近 ${fetchedLimit} 条文件，可通过搜索或筛选缩小范围，或继续加载更早记录。`}
+        </span>
+      </span>
+      <span className="flex shrink-0 items-center gap-2">
+        {canLoadMore && onLoadMore && (
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={loadingMore}
+            onClick={onLoadMore}
+            data-testid="library-load-more-btn"
+            className="h-7 px-2.5 text-caption"
+          >
+            加载更多
+          </Button>
+        )}
+        {onFocusSearch && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={onFocusSearch}
+            className="h-7 px-2 text-caption text-accent"
+          >
+            搜索定位
+          </Button>
+        )}
       </span>
     </output>
   );
@@ -573,9 +616,53 @@ function useLibraryController(props: LibraryWorkspaceViewProps) {
   };
 }
 
+function LibraryStatusBanners({
+  c,
+  searchInputRef,
+  mobileSearchInputRef,
+}: {
+  c: ReturnType<typeof useLibraryController>;
+  searchInputRef: React.RefObject<HTMLInputElement | null>;
+  mobileSearchInputRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  return (
+    <>
+      {c.upload.uploadProgress && (
+        <LibraryUploadProgressBanner progress={c.upload.uploadProgress} onCancel={c.upload.cancelUpload} />
+      )}
+      {c.data.error && (
+        <Alert tone="danger">
+          <div className="flex items-center justify-between gap-3">
+            <span>{c.data.error}</span>
+            <Button size="sm" variant="secondary" onClick={c.triggerReload}>
+              <RefreshCw size={13} className="mr-1.5" />
+              重试
+            </Button>
+          </div>
+        </Alert>
+      )}
+      <LibraryTruncationNotice
+        visible={!c.data.loading && !c.data.error && (c.data.assets.length >= c.data.fetchedLimit || c.data.exhaustedCap)}
+        fetchedIsSearch={c.data.fetchedIsSearch}
+        fetchedLimit={c.data.fetchedLimit}
+        canLoadMore={c.data.canLoadMore}
+        loadingMore={c.data.loadingMore}
+        exhaustedCap={c.data.exhaustedCap}
+        onLoadMore={c.data.loadMore}
+        onFocusSearch={() => {
+          const el = searchInputRef.current ?? mobileSearchInputRef.current;
+          el?.focus();
+          el?.select();
+        }}
+      />
+    </>
+  );
+}
+
 function LibraryMainSection(p: {
   c: ReturnType<typeof useLibraryController>;
   uploadInputId: string;
+  searchInputRef: React.RefObject<HTMLInputElement | null>;
   mobileSearchInputRef: React.RefObject<HTMLInputElement | null>;
   canQuoteInChat: boolean;
   onStartChatWithPrompt?: (prompt: string) => void;
@@ -602,19 +689,11 @@ function LibraryMainSection(p: {
         onViewModeChange={c.filters.setViewMode}
         onToggleSelectionMode={c.batch.toggleSelectionMode}
       />
-      {c.upload.uploadProgress && <LibraryUploadProgressBanner progress={c.upload.uploadProgress} onCancel={c.upload.cancelUpload} />}
-      {c.data.error && (
-        <Alert tone="danger">
-          <div className="flex items-center justify-between gap-3">
-            <span>{c.data.error}</span>
-            <Button size="sm" variant="secondary" onClick={c.triggerReload}>
-              <RefreshCw size={13} className="mr-1.5" />
-              重试
-            </Button>
-          </div>
-        </Alert>
-      )}
-      <LibraryTruncationNotice visible={!c.data.loading && !c.data.error && c.data.assets.length >= c.data.fetchedLimit} fetchedIsSearch={c.data.fetchedIsSearch} fetchedLimit={c.data.fetchedLimit} />
+      <LibraryStatusBanners
+        c={c}
+        searchInputRef={p.searchInputRef}
+        mobileSearchInputRef={p.mobileSearchInputRef}
+      />
       <LibraryContentBody
         loading={c.data.loading}
         filteredAssets={c.derived.filteredAssets}
@@ -784,6 +863,7 @@ export function LibraryWorkspaceView(props: LibraryWorkspaceViewProps): ReactEle
       <LibraryMainSection
         c={c}
         uploadInputId={uploadInputId}
+        searchInputRef={searchInputRef}
         mobileSearchInputRef={mobileSearchInputRef}
         canQuoteInChat={canQuoteInChat}
         onStartChatWithPrompt={props.onStartChatWithPrompt}

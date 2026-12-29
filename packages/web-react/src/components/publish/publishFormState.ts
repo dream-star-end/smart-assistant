@@ -21,6 +21,26 @@ import {
   suggestNextVersionForSlug,
 } from "./publishHelpers";
 
+/**
+ * 为纯中文或非 ASCII 名称生成稳定、合法的默认社区标识（如 `agent-k8x2m9` / `skill-p3n7q2`）。
+ * 优先使用 ASCII 规范化结果；若结果不足 2 位（例如纯中文标题），按名称内容生成确定性短后缀，
+ * 确保普通中文创作者无需手填英文 Slug 也能一次发布成功。
+ */
+export function resolveAutoPublishSlug(kind: MarketplaceKind, name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "";
+  const ascii = normalizePublishSlug(trimmed);
+  if (PUBLISH_SLUG_RE.test(ascii)) return ascii;
+  let hash = 2166136261;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    hash ^= trimmed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const suffix = (hash >>> 0).toString(36).padStart(6, "0").slice(0, 6);
+  const prefix = kind === "agent" ? "agent" : kind === "skill" ? "skill" : "plugin";
+  return ascii ? `${prefix}-${ascii}-${suffix}`.slice(0, 64) : `${prefix}-${suffix}`;
+}
+
 export interface PublishAgentPreset {
   /** 对应本地私用专家 id；提供时自动调用 getAgentPersona 回填人设正文。 */
   sourceId?: string;
@@ -231,6 +251,106 @@ export function draftToFormPatch(
   return patch;
 }
 
+function buildPresetSharedFields(preset: {
+  tags?: readonly string[];
+  category?: string;
+  useCases?: readonly string[];
+  outcomeExamples?: readonly string[];
+  humanMd?: string;
+}) {
+  const outcomes = preset.outcomeExamples ?? [];
+  const hmd = preset.humanMd ?? "";
+  return {
+    tagsText: (preset.tags ?? []).join(", "),
+    category: preset.category || "",
+    useCasesText: (preset.useCases ?? []).join("\n"),
+    outcomeExamplesText: outcomes.join("\n"),
+    humanMd: hmd,
+    showOptional: outcomes.length > 0 || hmd.trim().length > 0,
+  };
+}
+
+function buildAgentPresetState(
+  initialAgent: PublishAgentPreset,
+  existingPublishes?: readonly MarketplaceMyPublish[],
+): PublishFormState {
+  const explicitSlug = normalizePublishSlug(initialAgent.slug || initialAgent.sourceId || "");
+  const fallbackName = initialAgent.name || initialAgent.displayName || "";
+  const derivedSlug = explicitSlug || resolveAutoPublishSlug("agent", fallbackName);
+  const presetTools = (initialAgent.toolsets ?? []).filter((t) => VETTED_AGENT_TOOLSET_IDS.has(t));
+  return {
+    ...createEmptyFormState(),
+    ...buildPresetSharedFields(initialAgent),
+    slug: derivedSlug,
+    slugManuallyEdited: Boolean(explicitSlug),
+    name: fallbackName || derivedSlug,
+    displayName: initialAgent.displayName || initialAgent.name || "",
+    description: initialAgent.description || "",
+    avatarEmoji: initialAgent.avatarEmoji || "",
+    greeting: initialAgent.greeting || "",
+    model: initialAgent.model || "",
+    toolsets: presetTools.length > 0 ? presetTools : ["core"],
+    skillDepsText: (initialAgent.skillDeps ?? []).join(", "),
+    persona: initialAgent.persona || "",
+    version: suggestNextVersionForSlug(derivedSlug, existingPublishes),
+    selectedImportAgentId: initialAgent.sourceId ?? "",
+  };
+}
+
+function buildSkillPresetState(
+  initialSkill: PublishSkillPreset,
+  existingPublishes?: readonly MarketplaceMyPublish[],
+): PublishFormState {
+  const explicitSlug = normalizePublishSlug(initialSkill.slug || initialSkill.sourceSkillName || "");
+  const derivedSlug = explicitSlug || resolveAutoPublishSlug("skill", initialSkill.name || "");
+  const outcomes = initialSkill.outcomeExamples ?? [];
+  const hmd = initialSkill.humanMd ?? "";
+  return {
+    ...createEmptyFormState(),
+    slug: derivedSlug,
+    slugManuallyEdited: Boolean(explicitSlug),
+    name: initialSkill.name || initialSkill.sourceSkillName || derivedSlug,
+    description: initialSkill.description || "",
+    skillBody: initialSkill.body || "",
+    tagsText: (initialSkill.tags ?? []).join(", "),
+    category: initialSkill.category || "",
+    useCasesText: (initialSkill.useCases ?? []).join("\n"),
+    outcomeExamplesText: outcomes.join("\n"),
+    humanMd: hmd,
+    showOptional: outcomes.length > 0 || hmd.trim().length > 0,
+    version: suggestNextVersionForSlug(derivedSlug, existingPublishes),
+    selectedImportSkillName: initialSkill.sourceSkillName ?? "",
+  };
+}
+
+function buildConnectorPresetState(
+  initialConnector: PublishConnectorPreset,
+  existingPublishes?: readonly MarketplaceMyPublish[],
+): PublishFormState {
+  const specObj = initialConnector.spec;
+  const specSlug =
+    initialConnector.slug || (specObj && typeof specObj.id === "string" ? specObj.id : "");
+  const derivedSlug = normalizePublishSlug(specSlug);
+  const outcomes = initialConnector.outcomeExamples ?? [];
+  const hmd = initialConnector.humanMd ?? "";
+  return {
+    ...createEmptyFormState(),
+    slug: derivedSlug,
+    version:
+      initialConnector.version || suggestNextVersionForSlug(derivedSlug, existingPublishes),
+    specText: specObj ? JSON.stringify(specObj, null, 2) : "",
+    securityDecisionText: initialConnector.securityDecision
+      ? JSON.stringify(initialConnector.securityDecision, null, 2)
+      : "",
+    tagsText: (initialConnector.tags ?? []).join(", "),
+    category: initialConnector.category || "",
+    useCasesText: (initialConnector.useCases ?? []).join("\n"),
+    outcomeExamplesText: outcomes.join("\n"),
+    humanMd: hmd,
+    showOptional: outcomes.length > 0 || hmd.trim().length > 0,
+  };
+}
+
 export function buildPresetFormState(params: {
   kind: MarketplaceKind;
   initialAgent?: PublishAgentPreset | null;
@@ -240,81 +360,13 @@ export function buildPresetFormState(params: {
 }): PublishFormState {
   const { kind, initialAgent, initialSkill, initialConnector, existingPublishes } = params;
   if (kind === "agent" && initialAgent) {
-    const derivedSlug = normalizePublishSlug(
-      initialAgent.slug || initialAgent.sourceId || initialAgent.name || initialAgent.displayName || "",
-    );
-    const presetTools = (initialAgent.toolsets ?? []).filter((t) => VETTED_AGENT_TOOLSET_IDS.has(t));
-    const outcomes = initialAgent.outcomeExamples ?? [];
-    const hmd = initialAgent.humanMd ?? "";
-    return {
-      ...createEmptyFormState(),
-      slug: derivedSlug,
-      slugManuallyEdited: Boolean(derivedSlug),
-      name: initialAgent.name || initialAgent.displayName || derivedSlug,
-      displayName: initialAgent.displayName || initialAgent.name || "",
-      description: initialAgent.description || "",
-      avatarEmoji: initialAgent.avatarEmoji || "",
-      greeting: initialAgent.greeting || "",
-      model: initialAgent.model || "",
-      toolsets: presetTools.length > 0 ? presetTools : ["core"],
-      skillDepsText: (initialAgent.skillDeps ?? []).join(", "),
-      persona: initialAgent.persona || "",
-      tagsText: (initialAgent.tags ?? []).join(", "),
-      category: initialAgent.category || "",
-      useCasesText: (initialAgent.useCases ?? []).join("\n"),
-      outcomeExamplesText: outcomes.join("\n"),
-      humanMd: hmd,
-      showOptional: outcomes.length > 0 || hmd.trim().length > 0,
-      version: suggestNextVersionForSlug(derivedSlug, existingPublishes),
-      selectedImportAgentId: initialAgent.sourceId ?? "",
-    };
+    return buildAgentPresetState(initialAgent, existingPublishes);
   }
   if (kind === "skill" && initialSkill) {
-    const derivedSlug = normalizePublishSlug(
-      initialSkill.slug || initialSkill.sourceSkillName || initialSkill.name || "",
-    );
-    const outcomes = initialSkill.outcomeExamples ?? [];
-    const hmd = initialSkill.humanMd ?? "";
-    return {
-      ...createEmptyFormState(),
-      slug: derivedSlug,
-      slugManuallyEdited: Boolean(derivedSlug),
-      name: initialSkill.name || initialSkill.sourceSkillName || derivedSlug,
-      description: initialSkill.description || "",
-      skillBody: initialSkill.body || "",
-      tagsText: (initialSkill.tags ?? []).join(", "),
-      category: initialSkill.category || "",
-      useCasesText: (initialSkill.useCases ?? []).join("\n"),
-      outcomeExamplesText: outcomes.join("\n"),
-      humanMd: hmd,
-      showOptional: outcomes.length > 0 || hmd.trim().length > 0,
-      version: suggestNextVersionForSlug(derivedSlug, existingPublishes),
-      selectedImportSkillName: initialSkill.sourceSkillName ?? "",
-    };
+    return buildSkillPresetState(initialSkill, existingPublishes);
   }
   if (kind === "connector" && initialConnector) {
-    const specObj = initialConnector.spec;
-    const specSlug =
-      initialConnector.slug || (specObj && typeof specObj.id === "string" ? specObj.id : "");
-    const derivedSlug = normalizePublishSlug(specSlug);
-    const outcomes = initialConnector.outcomeExamples ?? [];
-    const hmd = initialConnector.humanMd ?? "";
-    return {
-      ...createEmptyFormState(),
-      slug: derivedSlug,
-      version:
-        initialConnector.version || suggestNextVersionForSlug(derivedSlug, existingPublishes),
-      specText: specObj ? JSON.stringify(specObj, null, 2) : "",
-      securityDecisionText: initialConnector.securityDecision
-        ? JSON.stringify(initialConnector.securityDecision, null, 2)
-        : "",
-      tagsText: (initialConnector.tags ?? []).join(", "),
-      category: initialConnector.category || "",
-      useCasesText: (initialConnector.useCases ?? []).join("\n"),
-      outcomeExamplesText: outcomes.join("\n"),
-      humanMd: hmd,
-      showOptional: outcomes.length > 0 || hmd.trim().length > 0,
-    };
+    return buildConnectorPresetState(initialConnector, existingPublishes);
   }
   return createEmptyFormState();
 }
@@ -325,98 +377,102 @@ export type BuiltPublishPayload =
   | { ok: true; kind: "skill"; payload: MarketplacePublishInput }
   | { ok: true; kind: "connector"; payload: MarketplaceConnectorPublishInput };
 
-export function validateAndBuildPublishPayload(
-  kind: MarketplaceKind,
+type SharedHumanMeta = {
+  category: string;
+  useCases: string[];
+  outcomeExamples?: string[];
+  humanMd?: string;
+};
+
+function resolveValidatedSlug(kind: "agent" | "skill", form: PublishFormState): string {
+  const rawSlug = normalizePublishSlug(form.slug);
+  if (PUBLISH_SLUG_RE.test(rawSlug)) return rawSlug;
+  if (!form.slugManuallyEdited || !form.slug.trim()) {
+    return resolveAutoPublishSlug(kind, form.name);
+  }
+  return rawSlug;
+}
+
+function buildAgentPublishPayload(
   form: PublishFormState,
+  trimmedVersion: string,
+  tags: string[],
+  sharedHumanMeta: SharedHumanMeta,
 ): BuiltPublishPayload {
-  const trimmedVersion = form.version.trim();
-  if (!PUBLISH_VERSION_RE.test(trimmedVersion)) {
-    return { ok: false, error: "版本号须为 x.y.z 格式（例如 1.0.0）" };
+  const normalizedSlug = resolveValidatedSlug("agent", form);
+  if (!PUBLISH_SLUG_RE.test(normalizedSlug)) {
+    return { ok: false, error: "唯一标识须为 2–64 位小写字母、数字或连字符（如 weekly-report-agent）" };
   }
+  if (!form.name.trim() || !form.description.trim()) {
+    return { ok: false, error: "请填写完整的专家名称与简介" };
+  }
+  if (!form.model.trim()) return { ok: false, error: "请选择专家使用的模型" };
+  if (form.toolsets.length === 0) return { ok: false, error: "请至少勾选 1 个允许使用的能力" };
+  if (!form.persona.trim()) return { ok: false, error: "请填写专家角色说明" };
 
-  const useCases = parseLineList(form.useCasesText);
-  const outcomeExamples = parseLineList(form.outcomeExamplesText);
-  const humanMetaErr = validateHumanMeta({
-    category: form.category,
-    useCases,
-    outcomeExamples,
-    humanMd: form.humanMd,
-  });
-  if (humanMetaErr) return { ok: false, error: humanMetaErr };
-
-  const tags = parseCommaTags(form.tagsText);
-  const trimmedHumanMd = form.humanMd.trim();
-  const sharedHumanMeta = {
-    category: form.category,
-    useCases,
-    ...(outcomeExamples.length > 0 ? { outcomeExamples } : {}),
-    ...(trimmedHumanMd ? { humanMd: trimmedHumanMd } : {}),
+  const skillDeps = parseCommaTags(form.skillDepsText, 32)
+    .map(normalizePublishSlug)
+    .filter(Boolean);
+  return {
+    ok: true,
+    kind: "agent",
+    payload: {
+      slug: normalizedSlug,
+      version: trimmedVersion,
+      name: form.name.trim(),
+      description: form.description.trim(),
+      tags,
+      model: form.model.trim(),
+      toolsets: [...form.toolsets],
+      capabilities: [
+        ...skillDeps.map((depSlug) => ({ kind: "skill" as const, slug: depSlug, optional: false })),
+        ...form.preservedPluginCapabilities,
+      ],
+      skillDeps,
+      persona: form.persona.trim(),
+      ...(form.displayName.trim() ? { displayName: form.displayName.trim() } : {}),
+      ...(form.avatarEmoji.trim() ? { avatarEmoji: form.avatarEmoji.trim() } : {}),
+      ...(form.greeting.trim() ? { greeting: form.greeting.trim() } : {}),
+      ...sharedHumanMeta,
+    },
   };
+}
 
-  if (kind === "agent") {
-    const normalizedSlug = normalizePublishSlug(form.slug);
-    if (!PUBLISH_SLUG_RE.test(normalizedSlug)) {
-      return { ok: false, error: "Slug 须为 2–64 位小写字母、数字或连字符（如 weekly-report-agent）" };
-    }
-    if (!form.name.trim() || !form.description.trim()) {
-      return { ok: false, error: "请填写完整的专家名称与简介" };
-    }
-    if (!form.model.trim()) return { ok: false, error: "请选择专家使用的模型" };
-    if (form.toolsets.length === 0) return { ok: false, error: "请至少勾选 1 个工具集权限" };
-    if (!form.persona.trim()) return { ok: false, error: "请填写专家人设正文（Persona）" };
-
-    const skillDeps = parseCommaTags(form.skillDepsText, 32)
-      .map(normalizePublishSlug)
-      .filter(Boolean);
-    return {
-      ok: true,
-      kind: "agent",
-      payload: {
-        slug: normalizedSlug,
-        version: trimmedVersion,
-        name: form.name.trim(),
-        description: form.description.trim(),
-        tags,
-        model: form.model.trim(),
-        toolsets: [...form.toolsets],
-        capabilities: [
-          ...skillDeps.map((depSlug) => ({ kind: "skill" as const, slug: depSlug, optional: false })),
-          ...form.preservedPluginCapabilities,
-        ],
-        skillDeps,
-        persona: form.persona.trim(),
-        ...(form.displayName.trim() ? { displayName: form.displayName.trim() } : {}),
-        ...(form.avatarEmoji.trim() ? { avatarEmoji: form.avatarEmoji.trim() } : {}),
-        ...(form.greeting.trim() ? { greeting: form.greeting.trim() } : {}),
-        ...sharedHumanMeta,
-      },
-    };
+function buildSkillPublishPayload(
+  form: PublishFormState,
+  trimmedVersion: string,
+  tags: string[],
+  sharedHumanMeta: SharedHumanMeta,
+): BuiltPublishPayload {
+  const normalizedSlug = resolveValidatedSlug("skill", form);
+  if (!PUBLISH_SLUG_RE.test(normalizedSlug)) {
+    return { ok: false, error: "唯一标识须为 2–64 位小写字母、数字或连字符（如 weekly-summary）" };
   }
-
-  if (kind === "skill") {
-    const normalizedSlug = normalizePublishSlug(form.slug);
-    if (!PUBLISH_SLUG_RE.test(normalizedSlug)) {
-      return { ok: false, error: "Slug 须为 2–64 位小写字母、数字或连字符（如 weekly-summary）" };
-    }
-    if (!form.name.trim() || !form.description.trim() || !form.skillBody.trim()) {
-      return { ok: false, error: "请填写完整的技能名称、简介与正文" };
-    }
-    return {
-      ok: true,
-      kind: "skill",
-      payload: {
-        slug: normalizedSlug,
-        version: trimmedVersion,
-        name: form.name.trim(),
-        description: form.description.trim(),
-        body: form.skillBody.trim(),
-        tags,
-        ...(form.extraSkillFiles.length > 0 ? { files: form.extraSkillFiles } : {}),
-        ...sharedHumanMeta,
-      },
-    };
+  if (!form.name.trim() || !form.description.trim() || !form.skillBody.trim()) {
+    return { ok: false, error: "请填写完整的技能名称、简介与正文" };
   }
+  return {
+    ok: true,
+    kind: "skill",
+    payload: {
+      slug: normalizedSlug,
+      version: trimmedVersion,
+      name: form.name.trim(),
+      description: form.description.trim(),
+      body: form.skillBody.trim(),
+      tags,
+      ...(form.extraSkillFiles.length > 0 ? { files: form.extraSkillFiles } : {}),
+      ...sharedHumanMeta,
+    },
+  };
+}
 
+function buildConnectorPublishPayload(
+  form: PublishFormState,
+  trimmedVersion: string,
+  tags: string[],
+  sharedHumanMeta: SharedHumanMeta,
+): BuiltPublishPayload {
   const specState = parseJsonObject(form.specText, "ConnectorSpec");
   if (specState.empty || specState.error || !specState.value) {
     return { ok: false, error: specState.error ?? "请填写合法的 ConnectorSpec JSON" };
@@ -440,4 +496,41 @@ export function validateAndBuildPublishPayload(
       ...sharedHumanMeta,
     },
   };
+}
+
+export function validateAndBuildPublishPayload(
+  kind: MarketplaceKind,
+  form: PublishFormState,
+): BuiltPublishPayload {
+  const trimmedVersion = form.version.trim();
+  if (!PUBLISH_VERSION_RE.test(trimmedVersion)) {
+    return { ok: false, error: "版本号须为 x.y.z 格式（例如 1.0.0）" };
+  }
+
+  const useCases = parseLineList(form.useCasesText);
+  const outcomeExamples = parseLineList(form.outcomeExamplesText);
+  const humanMetaErr = validateHumanMeta({
+    category: form.category,
+    useCases,
+    outcomeExamples,
+    humanMd: form.humanMd,
+  });
+  if (humanMetaErr) return { ok: false, error: humanMetaErr };
+
+  const tags = parseCommaTags(form.tagsText);
+  const trimmedHumanMd = form.humanMd.trim();
+  const sharedHumanMeta: SharedHumanMeta = {
+    category: form.category,
+    useCases,
+    ...(outcomeExamples.length > 0 ? { outcomeExamples } : {}),
+    ...(trimmedHumanMd ? { humanMd: trimmedHumanMd } : {}),
+  };
+
+  if (kind === "agent") {
+    return buildAgentPublishPayload(form, trimmedVersion, tags, sharedHumanMeta);
+  }
+  if (kind === "skill") {
+    return buildSkillPublishPayload(form, trimmedVersion, tags, sharedHumanMeta);
+  }
+  return buildConnectorPublishPayload(form, trimmedVersion, tags, sharedHumanMeta);
 }

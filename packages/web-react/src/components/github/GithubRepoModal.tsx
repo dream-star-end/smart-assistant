@@ -12,7 +12,7 @@ import type {
 } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import type { ToastTone } from "../ui";
-import { Avatar, Badge, Button, Input, Modal, Spinner } from "../ui";
+import { Avatar, Badge, Button, Input, Modal, Spinner, useConfirm } from "../ui";
 
 /**
  * GitHub 仓库绑定 modal（对齐 v3 github.js openGithubModal）。
@@ -22,6 +22,77 @@ import { Avatar, Badge, Button, Input, Modal, Spinner } from "../ui";
  * 主体：仓库列表(GET /me/github/repos，搜索过滤、private 标记) + 分支列表(default 顶置)。
  * 底部：确认绑定(经 onConfirm → PUT + WS bind) / 解除当前会话绑定(onUnbind)。
  */
+function GithubBranchColumn({
+  selRepo,
+  branches,
+  branchesLoading,
+  selBranch,
+  onSelectBranch,
+}: {
+  selRepo: GithubRepo | null;
+  branches: readonly GithubBranch[];
+  branchesLoading: boolean;
+  selBranch: string | null;
+  onSelectBranch: (name: string) => void;
+}) {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-col border-t border-border/70 bg-bg/40 sm:border-t-0">
+      <div className="flex items-center justify-between px-3.5 pt-3 text-caption font-semibold uppercase tracking-wide text-faint">
+        <span>分支</span>
+        {branches.length > 0 && (
+          <span className="tabular-nums font-normal">{branches.length}</span>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+        {!selRepo ? (
+          <p className="px-2 py-8 text-center text-meta text-faint">
+            先选择左侧仓库
+          </p>
+        ) : branchesLoading ? (
+          <div aria-live="polite" className="flex items-center justify-center gap-2 py-10 text-body text-faint">
+            <Spinner /> 加载分支…
+          </div>
+        ) : branches.length === 0 ? (
+          <p aria-live="polite" className="px-2 py-8 text-center text-meta text-faint">
+            无分支
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-1" aria-label="分支">
+            {branches.map((b) => {
+              const active = selBranch === b.name;
+              return (
+                <li key={b.name} className="min-w-0">
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onSelectBranch(b.name)}
+                    className={cn(
+                      "oc-btn-tactile flex w-full min-w-0 items-center gap-2 rounded-xl px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                      active
+                        ? "border border-accent/35 bg-accent-soft text-accent shadow-soft"
+                        : "border border-transparent hover:bg-hover/70",
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 truncate font-mono text-meta font-medium text-fg" title={b.name}>
+                      {b.name}
+                    </span>
+                    {b.name === selRepo.default_branch && (
+                      <Badge tone="neutral">默认分支</Badge>
+                    )}
+                    {active && (
+                      <Check size={14} className="shrink-0" aria-hidden />
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function GithubRepoModal({
   open,
   auth,
@@ -63,7 +134,7 @@ export function GithubRepoModal({
 
   const [confirming, setConfirming] = useState(false);
   const [unbinding, setUnbinding] = useState(false);
-  const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const [confirm, confirmEl] = useConfirm();
 
   const linked = link?.linked === true;
   const hasBinding = !!selection && selection.selected;
@@ -93,7 +164,6 @@ export function GithubRepoModal({
       setSelRepo(null);
       setBranches([]);
       setSelBranch(null);
-      setConfirmUnlink(false);
       return;
     }
     let alive = true;
@@ -114,6 +184,24 @@ export function GithubRepoModal({
       alive = false;
     };
   }, [open, auth]);
+
+  const loadRepos = useCallback(() => {
+    if (!auth) return;
+    setReposLoading(true);
+    setReposErr(null);
+    return api
+      .listGithubRepos(auth)
+      .then((r) => {
+        setRepos(r);
+        setReposErr(null);
+      })
+      .catch((e) => {
+        setReposErr(apiErrorMessage(e, "加载仓库失败"));
+      })
+      .finally(() => {
+        setReposLoading(false);
+      });
+  }, [auth]);
 
   // 已关联：拉仓库列表。
   useEffect(() => {
@@ -182,6 +270,13 @@ export function GithubRepoModal({
 
   const doUnlink = useCallback(async () => {
     if (!auth || unlinking) return;
+    const ok = await confirm({
+      title: "解绑 GitHub 账号？",
+      body: "解绑后将同时清空全部会话已绑定的 GitHub 仓库，正在进行中的仓库同步也会中止。此操作不会删除 GitHub 上的代码。",
+      confirmText: "确认解绑",
+      danger: true,
+    });
+    if (ok !== true) return;
     setUnlinking(true);
     try {
       const r = await api.unlinkGithub(auth);
@@ -190,7 +285,6 @@ export function GithubRepoModal({
       setSelRepo(null);
       setBranches([]);
       setSelBranch(null);
-      setConfirmUnlink(false);
       // 后端已级联清所有会话选择 → 通知上层重拉当前会话 selection（清 pill/banner + 升版本哨兵，
       // 防迟到 status 复活已清 UI；对齐 v3 解绑后 refreshGithubPill）。
       onAccountUnlinked?.();
@@ -204,7 +298,7 @@ export function GithubRepoModal({
     } finally {
       setUnlinking(false);
     }
-  }, [auth, unlinking, toast]);
+  }, [auth, unlinking, confirm, onAccountUnlinked, toast]);
 
   const doConfirm = useCallback(async () => {
     if (!selRepo || !selBranch || confirming) return;
@@ -247,6 +341,8 @@ export function GithubRepoModal({
   const draftHint = "先发送一条消息创建会话，再绑定仓库";
 
   return (
+    <>
+    {confirmEl}
     <Modal
       open={open}
       onOpenChange={(o) => !o && onClose()}
@@ -306,7 +402,7 @@ export function GithubRepoModal({
                   size="sm"
                   onClick={() => void loadLink()}
                 >
-                  继续
+                  重试
                 </Button>
               </div>
             ) : link && !link.linked ? (
@@ -337,40 +433,21 @@ export function GithubRepoModal({
                   className="oc-avatar-ring"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-section font-semibold text-fg">
+                  <div className="truncate text-section font-semibold text-fg" title={`@${link.login}`}>
                     @{link.login}
                   </div>
                   <div className="truncate text-caption text-faint" title={link.scopes || undefined}>
                     {describeGithubScopes(link.scopes)}
                   </div>
                 </div>
-                {confirmUnlink ? (
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      onClick={doUnlink}
-                      disabled={unlinking}
-                    >
-                      {unlinking ? "解绑中…" : "确认解绑"}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setConfirmUnlink(false)}
-                    >
-                      取消
-                    </Button>
-                  </div>
-                ) : (
-                  <Button
-                    variant="subtle"
-                    size="sm"
-                    onClick={() => setConfirmUnlink(true)}
-                  >
-                    解绑
-                  </Button>
-                )}
+                <Button
+                  variant="subtle"
+                  size="sm"
+                  onClick={() => void doUnlink()}
+                  disabled={unlinking}
+                >
+                  {unlinking ? "解绑中…" : "解绑"}
+                </Button>
               </div>
             ) : null}
           </div>
@@ -402,9 +479,12 @@ export function GithubRepoModal({
                       <Spinner /> 加载仓库…
                     </div>
                   ) : reposErr ? (
-                    <p role="alert" className="px-2 py-8 text-center text-body text-danger">
-                      {reposErr}
-                    </p>
+                    <div role="alert" className="flex flex-col items-center gap-2.5 px-2 py-8 text-center">
+                      <p className="text-body text-danger">{reposErr}</p>
+                      <Button variant="secondary" size="sm" onClick={() => void loadRepos()}>
+                        重试
+                      </Button>
+                    </div>
                   ) : filteredRepos.length === 0 ? (
                     <p aria-live="polite" className="px-2 py-8 text-center text-body text-faint">
                       无匹配仓库
@@ -454,62 +534,16 @@ export function GithubRepoModal({
               </div>
 
               {/* 分支列 */}
-              <div className="flex min-h-0 min-w-0 flex-col border-t border-border/70 bg-bg/40 sm:border-t-0">
-                <div className="flex items-center justify-between px-3.5 pt-3 text-caption font-semibold uppercase tracking-wide text-faint">
-                  <span>分支</span>
-                  {branches.length > 0 && (
-                    <span className="tabular-nums font-normal">{branches.length}</span>
-                  )}
-                </div>
-                <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
-                  {!selRepo ? (
-                    <p className="px-2 py-8 text-center text-meta text-faint">
-                      先选择左侧仓库
-                    </p>
-                  ) : branchesLoading ? (
-                    <div aria-live="polite" className="flex items-center justify-center gap-2 py-10 text-body text-faint">
-                      <Spinner /> 加载分支…
-                    </div>
-                  ) : branches.length === 0 ? (
-                    <p aria-live="polite" className="px-2 py-8 text-center text-meta text-faint">
-                      无分支
-                    </p>
-                  ) : (
-                    <ul className="flex flex-col gap-1" aria-label="分支">
-                      {branches.map((b) => {
-                        const active = selBranch === b.name;
-                        return (
-                          <li key={b.name} className="min-w-0">
-                            <button
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() => setSelBranch(b.name)}
-                              className={cn(
-                                "oc-btn-tactile flex w-full min-w-0 items-center gap-2 rounded-xl px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-                                active
-                                  ? "border border-accent/35 bg-accent-soft text-accent shadow-soft"
-                                  : "border border-transparent hover:bg-hover/70",
-                              )}
-                            >
-                              <span className="min-w-0 flex-1 truncate font-mono text-meta font-medium text-fg" title={b.name}>
-                                {b.name}
-                              </span>
-                              {b.name === selRepo.default_branch && (
-                                <Badge tone="neutral">default</Badge>
-                              )}
-                              {active && (
-                                <Check size={14} className="shrink-0" aria-hidden />
-                              )}
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </div>
-              </div>
+              <GithubBranchColumn
+                selRepo={selRepo}
+                branches={branches}
+                branchesLoading={branchesLoading}
+                selBranch={selBranch}
+                onSelectBranch={setSelBranch}
+              />
             </div>
           )}
     </Modal>
+    </>
   );
 }

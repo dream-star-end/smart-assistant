@@ -8,12 +8,16 @@ import { executionLink } from './turn-execution-link.mjs'
 
 const modules = [
   'session/turnExecutorEntry', 'ccbMessageParser', 'engine/codexTurnProgram',
-  'sessionSubmit', 'sessionTurnRunner', 'session/submitContextPrep',
+  'sessionSubmit', 'sessionTurnRunner', 'session/submitContextPrep', 'session/recallTrace',
   'session/turnEvents', 'session/turnTerminal', 'session/turnFinalizer',
   'session/turnCompletedPersist', 'session/turnRetryLoop', 'session/runnerFailure',
   'session/submitLifecycle', 'inbound/appDevelopmentMode', 'inbound/buildModeSkills',
-  'inbound/buildModeContext', 'assistant/peekProjection',
+  'inbound/buildModeContext', 'assistant/peekProjection', 'contracts/peekProjection',
 ]
+// A private unit is shipped *inside* a generation, never resolved relative to
+// the running container's old dist tree. New units need no loader change. An
+// import from a resident consumer or an orphaned unit fails the build below.
+const units = /^session\/turnUnits\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.js$/
 
 // A host importing a hot helper directly would silently keep using its boot
 // copy. Only these explicit dispatch points may cross into the closed set.
@@ -32,15 +36,16 @@ const bootEdges = new Map([
 export function checkTurnImports(root, outputs) {
   const dist = join(root, 'packages/gateway/dist')
   const hot = new Set(modules.map(name => name + '.js'))
+  const versioned = path => hot.has(path) || units.test(path)
   for (const [output, { imports }] of Object.entries(outputs)) {
     const file = resolve(root, output)
     const from = relative(dist, file).split(sep).join('/')
-    if (hot.has(from)) continue
+    if (versioned(from)) continue
     for (const entry of imports) {
       if (!entry.path.startsWith('.')) continue
       const resolved = relative(dist, resolve(dirname(file), entry.path)).split(sep).join('/')
       const to = resolved.replace(/\.(?:js|ts)$/, '')
-      if (hot.has(to + '.js') && !bootEdges.get(from.replace(/\.js$/, ''))?.has(to)) {
+      if (versioned(to + '.js') && !bootEdges.get(from.replace(/\.js$/, ''))?.has(to)) {
         throw new Error('Unpinned turn import: ' + from + ' -> ' + to)
       }
     }
@@ -50,6 +55,15 @@ export function checkTurnImports(root, outputs) {
 export async function buildTurnGeneration({ root, esbuild, walk }) {
   const dist = join(root, 'packages/gateway/dist')
   const allowed = new Set(modules.map(name => join(dist, name + '.js')))
+  const privateDir = join(dist, 'session/turnUnits')
+  if (existsSync(privateDir)) {
+    for (const path of walk(privateDir, () => true)) {
+      if (!units.test(relative(dist, path).split(sep).join('/'))) {
+        throw new Error('Unsupported turn unit: ' + path)
+      }
+      allowed.add(path)
+    }
+  }
   const bundle = contents => esbuild.build({
     stdin: {
       contents,

@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 606,
+    "totalEntries": 607,
     "bySurface": {
       "http_commercial": 389,
       "http_org": 40,
       "system_operation": 56,
-      "gateway_bridge": 121
+      "gateway_bridge": 122
     },
     "byCoverageStatus": {
       "full": 89,
       "partial": 94,
-      "manual_l3": 76,
+      "manual_l3": 77,
       "exempt_internal": 12,
       "unresolved": 335
     },
@@ -19,11 +19,11 @@
       "readable": 88,
       "direct_writable": 33,
       "confirm_required": 29,
-      "manual_only": 109,
+      "manual_only": 110,
       "exempt": 12,
       "unverified": 335
     },
-    "criticalDomainCount": 131,
+    "criticalDomainCount": 132,
     "linkedOperationCount": 91
   },
   "entries": [
@@ -1744,6 +1744,21 @@
       "criticalDomain": false,
       "owner": "container-bridge",
       "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/skills/lifecycle/settings",
+      "sourceSurface": "gateway_bridge",
+      "method": "ANY",
+      "canonicalPath": "/api/skills/lifecycle/settings",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET,POST)",
+      "authoritativePolicyId": "policy.skills.learning.owner.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "skill-management",
+      "targetMilestone": "P3"
     },
     {
       "actionKey": "gateway_bridge:/api/tasks",

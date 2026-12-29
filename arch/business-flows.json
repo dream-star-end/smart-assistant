@@ -94,7 +94,13 @@
         "packages/gateway/src/eventBus.ts",
         "packages/gateway/src/gatewayBindings.ts",
         "packages/commercial/src/__tests__/helpers/sqliteSessionsSource.ts",
-        "packages/commercial/src/ws/bridge/broadcastAndSessions.ts"
+        "packages/commercial/src/ws/bridge/broadcastAndSessions.ts",
+        "packages/commercial/src/db/sessions/pgEngineContextReader.ts",
+        "packages/commercial/src/db/sessions/pgFiniteModelContextReader.ts",
+        "packages/commercial/src/db/sessions/pgSessionReadAndArchiveStore.ts",
+        "packages/commercial/src/db/sessions/pgTimelineAuxReader.ts",
+        "packages/commercial/src/db/sessions/sqlHelpers.ts",
+        "packages/web-react/src/lib/adapters/webSessionStorage.ts"
       ],
       "reads": [
         "turn.final"
@@ -137,7 +143,10 @@
         "packages/commercial/src/__tests__/sourceAggregators.test.ts",
         "packages/client-core/src/__tests__/socketCore.test.ts",
         "packages/commercial/src/__tests__/pgTimelinePerf.test.ts",
-        "packages/commercial/src/ws/__tests__/assistantInflightBroadcast.test.ts"
+        "packages/commercial/src/ws/__tests__/assistantInflightBroadcast.test.ts",
+        "packages/commercial/src/__tests__/pgSessionReadFallbacks.test.ts",
+        "packages/client-core/src/__tests__/stopRehydration.test.ts",
+        "packages/web-react/src/lib/adapters/webSessionStorage.test.ts"
       ],
       "targets": [
         "web",
@@ -199,7 +208,12 @@
         "packages/commercial/src/types/billingOperations.ts",
         "packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.ts",
         "packages/gateway/src/gatewayApplication.ts",
-        "packages/gateway/src/gatewayBindings.ts"
+        "packages/gateway/src/gatewayBindings.ts",
+        "packages/commercial/src/ws/bridge/recoveryScheduler.ts",
+        "packages/commercial/src/ws/bridge/masterTurnAdmission.ts",
+        "packages/commercial/src/ws/bridge/masterTurnState.ts",
+        "packages/commercial/src/ws/bridge/turnExecution.ts",
+        "packages/commercial/src/ws/bridge/connectionAuthority.ts"
       ],
       "reads": [
         "turn.final"
@@ -225,7 +239,8 @@
         "packages/commercial/src/__tests__/admissionRestartRecovery.integ.test.ts",
         "packages/commercial/src/__tests__/turnDispatchReconciler.test.ts",
         "packages/commercial/src/__tests__/crashFencingAndProblemCardDebounce.test.ts",
-        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts"
+        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
+        "packages/commercial/src/ws/bridge/__tests__/recoverySettlement.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -748,7 +763,8 @@
         "packages/commercial/src/__tests__/mediaGeneration.integ.test.ts",
         "packages/commercial/src/media-studio/__tests__/voiceCatalogSearch.test.ts",
         "packages/commercial/src/__tests__/openAiApiKeyPool.test.ts",
-        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts"
+        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts",
+        "packages/commercial/src/__tests__/studioWorkflowPlan.test.ts"
       ],
       "targets": [
         "cli",
@@ -1185,7 +1201,8 @@
         "packages/gateway/src/gatewayBindings.ts",
         "packages/gateway/src/files/chatDelivery.ts",
         "packages/web-react/src/components/chat/ChatDeliveryPreview.tsx",
-        "packages/web-react/src/components/chat/ChatDeliveryDialog.tsx"
+        "packages/web-react/src/components/chat/ChatDeliveryDialog.tsx",
+        "packages/commercial/src/db/sessions/pgWechatBindingsStore.ts"
       ],
       "reads": [
         "delegate.notify"
@@ -1218,7 +1235,8 @@
         "packages/commercial/src/__tests__/taskboardEnv.test.ts",
         "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
         "packages/gateway/src/__tests__/wechatBindingRoutes.test.ts",
-        "packages/web-react/src/components/chat/ChatDeliveryDialog.test.tsx"
+        "packages/web-react/src/components/chat/ChatDeliveryDialog.test.tsx",
+        "packages/commercial/src/__tests__/pgSessionReadFallbacks.test.ts"
       ],
       "targets": [
         "isolated-delivery"
@@ -1450,7 +1468,10 @@
         "packages/gateway/src/taskboard/db/index.ts",
         "packages/gateway/src/taskboard/db/projects.ts",
         "packages/storage/src/projectContext.ts",
-        "packages/storage/src/sessionsDbProjects.ts"
+        "packages/storage/src/sessionsDbProjects.ts",
+        "packages/commercial/src/agent-sandbox/artifactBlobCore.ts",
+        "packages/commercial/src/agent-sandbox/artifactBlobMediaMirror.ts",
+        "packages/commercial/src/agent-sandbox/artifactBlobRuntime.ts"
       ],
       "reads": [
         "studio.result"
@@ -1481,7 +1502,8 @@
         "packages/gateway/src/__tests__/uploadChunk.test.ts",
         "packages/gateway/src/__tests__/uploadFsOpsSeam.test.ts",
         "packages/gateway/src/__tests__/projectContextRuntime.test.ts",
-        "packages/gateway/src/__tests__/projectPromptLedger.test.ts"
+        "packages/gateway/src/__tests__/projectPromptLedger.test.ts",
+        "packages/commercial/src/__tests__/artifactBlobFallbacks.test.ts"
       ],
       "targets": [
         "project-readback"
@@ -1594,7 +1616,9 @@
         "packages/commercial/src/__tests__/commercialLoggerKernel.test.ts",
         "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts",
         "scripts/__tests__/v5LeaseFailureScoping.test.ts",
-        "scripts/__tests__/v5LeasePrPreregister.test.ts"
+        "scripts/__tests__/v5LeasePrPreregister.test.ts",
+        "scripts/__tests__/kernelReleaseClosure.test.ts",
+        "scripts/__tests__/v5SelfhostG8Replay.test.ts"
       ],
       "targets": [
         "master",
@@ -1623,7 +1647,10 @@
         "packages/commercial/src/intelligentUi/",
         "packages/gateway/src/contracts/sessionChannels.ts",
         "packages/web-react/src/lib/tableTsv.ts",
-        "packages/web-react/src/components/chat/cards.tsx"
+        "packages/web-react/src/components/chat/cards.tsx",
+        "packages/protocol/src/presentOptions.ts",
+        "packages/gateway/src/engine/presentOptions.ts",
+        "packages/mcp-memory/src/presentOptions.ts"
       ],
       "reads": [
         "chat.projection"
@@ -1640,7 +1667,9 @@
         "packages/commercial/src/__tests__/visibleFinalize.test.ts",
         "packages/gateway/src/__tests__/intelligentUi.test.ts",
         "packages/web-react/src/components/iui/core.test.ts",
-        "packages/web-react/src/components/chat/cards.test.tsx"
+        "packages/web-react/src/components/chat/cards.test.tsx",
+        "packages/gateway/src/__tests__/presentOptions.test.ts",
+        "packages/mcp-memory/src/__tests__/presentOptions.test.ts"
       ],
       "targets": [
         "web",
@@ -1671,7 +1700,9 @@
         "packages/commercial/src/transport/siteHttp.ts",
         "packages/commercial/src/sites/edgeServer.ts",
         "packages/commercial/src/crypto/siteMaterial.ts",
-        "packages/commercial/src/sites/envCrypto.ts"
+        "packages/commercial/src/sites/envCrypto.ts",
+        "packages/commercial/src/http/siteVisitorAiAdapter.ts",
+        "packages/commercial/src/http/siteVisitorAiRequest.ts"
       ],
       "reads": [],
       "writes": [
@@ -1689,7 +1720,9 @@
         "packages/commercial/src/sites/db-agent/__tests__/siteDbAgent.test.ts",
         "packages/commercial/src/sites/__tests__/edgeAnalytics.test.ts",
         "packages/commercial/src/sites/__tests__/edgeListener.test.ts",
-        "packages/commercial/src/__tests__/sharedRecordContracts.unit.test.ts"
+        "packages/commercial/src/__tests__/sharedRecordContracts.unit.test.ts",
+        "packages/commercial/src/sites/__tests__/edgeOverhaul.test.ts",
+        "packages/commercial/src/http/siteVisitorAiAdapter.test.ts"
       ],
       "targets": [
         "isolated-edge"
@@ -1741,7 +1774,12 @@
         "scripts/check-ui-hard-gates.ts",
         "scripts/check-docs-links.ts",
         "scripts/check-script-test-orphan.ts",
-        "scripts/script-test-orphan-allowlist.json"
+        "scripts/script-test-orphan-allowlist.json",
+        "scripts/lib/v5_pool_peer.py",
+        "scripts/lib/v5_pool_peer_checks.py",
+        "scripts/lib/v5_pool_client_checks.py",
+        "scripts/check-clones-ratchet.ts",
+        "scripts/check-complexity-ratchet.ts"
       ],
       "reads": [],
       "writes": [
@@ -1771,7 +1809,12 @@
         "scripts/__tests__/checkConfigRegistry.test.ts",
         "scripts/__tests__/check-changelog-guard.test.ts",
         "scripts/__tests__/check-no-silent-model-downgrade.test.ts",
-        "scripts/__tests__/check-v5-route-sync.test.ts"
+        "scripts/__tests__/check-v5-route-sync.test.ts",
+        "scripts/__tests__/checkContextStatic.test.ts",
+        "scripts/__tests__/ocTraceChain.test.ts",
+        "scripts/__tests__/v5WorktreeNew.test.ts",
+        "scripts/__tests__/checkScriptTestOrphan.test.ts",
+        "scripts/__tests__/checkDebtTtl.test.ts"
       ],
       "targets": [
         "path-replay",
@@ -2537,6 +2580,39 @@
       "targets": [
         "desktop",
         "gateway"
+      ]
+    },
+    {
+      "id": "J28",
+      "title": "容器预览与云浏览器实时画面",
+      "keywords": [
+        "容器预览",
+        "云浏览器",
+        "画面背压"
+      ],
+      "paths": [
+        "packages/commercial/src/ws/containerPreviewBridge.ts",
+        "packages/commercial/src/ws/liveBrowserBridge.ts",
+        "packages/commercial/src/ws/browserStreamBridge.ts"
+      ],
+      "reads": [
+        "auth.projection"
+      ],
+      "writes": [
+        "browser.stream"
+      ],
+      "journey": "单次票据 → 握手成功 → 连接容器 → 转发控制与最新画面 → 断开释放",
+      "identity": "uid + ticket + containerId + sessionId",
+      "expect": "同用户握手成功才接替旧流，控制按序，拥堵恢复后画面不倒退，断开释放占用",
+      "counterexample": "错源、票据重放、握手失败、早到控制溢出、旧连接迟到、代际释放异常",
+      "tests": [
+        "packages/commercial/src/__tests__/containerPreviewBridge.test.ts",
+        "packages/commercial/src/__tests__/liveBrowserBridge.test.ts",
+        "packages/commercial/src/__tests__/browserBridgeTransport.test.ts"
+      ],
+      "targets": [
+        "container-preview",
+        "live-browser"
       ]
     }
   ],

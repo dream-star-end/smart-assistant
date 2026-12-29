@@ -374,50 +374,7 @@ export function ReportsTab({
           </ChartCard>
 
           {/* Token 构成 */}
-          <div className="oc-surface-card rounded-xl p-4">
-            <div className="flex items-center justify-between pb-2.5">
-              <span className="text-section font-semibold normal-case text-fg">Token 构成</span>
-              {tokenTotal !== "0" && (
-                <span className="text-caption tabular-nums text-faint">
-                  共 {formatCompactCount(tokenTotal)}
-                </span>
-              )}
-            </div>
-            {tokenTotal === "0" ? (
-              <p className="py-2 text-meta text-faint">该时段暂无用量数据。</p>
-            ) : (
-              <>
-                <div className="oc-surface-recessed flex h-3 w-full overflow-hidden rounded-full p-0.5">
-                  {TOKEN_PARTS.map((p) => {
-                    const pct = ratioPct(s[p.key], tokenTotal);
-                    if (pct <= 0) return null;
-                    return (
-                      <div
-                        key={p.key}
-                        className={cn("h-full first:rounded-l-full last:rounded-r-full", p.color)}
-                        style={{ width: `${pct}%` }}
-                        title={`${p.label} ${formatCompactCount(s[p.key])}`}
-                      />
-                    );
-                  })}
-                </div>
-                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {TOKEN_PARTS.map((p) => (
-                    <div
-                      key={p.key}
-                      className="oc-surface-recessed flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-meta"
-                    >
-                      <span className={cn("size-2 shrink-0 rounded-xs", p.color)} />
-                      <span className="truncate text-muted">{p.label}</span>
-                      <span className="ml-auto font-medium tabular-nums text-fg">
-                        {formatCompactCount(s[p.key])}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
+          <TokenBreakdownCard summary={s} tokenTotal={tokenTotal} />
 
           {/* 三维明细排行视图：按成员 | 按部门团队 | 按模型 */}
           <div className="oc-surface-card overflow-hidden rounded-xl">
@@ -472,6 +429,70 @@ export function ReportsTab({
                 }))}
               />
             )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function TokenBreakdownCard({
+  summary: s,
+  tokenTotal,
+}: {
+  summary: OrgUsageTotals;
+  tokenTotal: string;
+}) {
+  return (
+    <div className="oc-surface-card rounded-xl p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2.5">
+        <div>
+          <span className="text-section font-semibold normal-case text-fg">Token 构成</span>
+          <p className="mt-0.5 text-caption text-faint">
+            统计对话输入、AI 回复与上下文缓存复用量（缓存命中可显著节省积分）
+          </p>
+        </div>
+        {tokenTotal !== "0" && (
+          <span className="text-caption tabular-nums text-faint">
+            共 {formatCompactCount(tokenTotal)}
+          </span>
+        )}
+      </div>
+      {tokenTotal === "0" ? (
+        <p className="py-2 text-meta text-faint">该时段暂无用量数据。</p>
+      ) : (
+        <>
+          <div
+            role="img"
+            aria-label={`Token 构成：共 ${formatCompactCount(tokenTotal)}，${TOKEN_PARTS.map((p) => `${p.label} ${formatCompactCount(s[p.key])}`).join("，")}`}
+            className="oc-surface-recessed flex h-3 w-full overflow-hidden rounded-full p-0.5"
+          >
+            {TOKEN_PARTS.map((p) => {
+              const pct = ratioPct(s[p.key], tokenTotal);
+              if (pct <= 0) return null;
+              return (
+                <div
+                  key={p.key}
+                  className={cn("h-full first:rounded-l-full last:rounded-r-full", p.color)}
+                  style={{ width: `${pct}%` }}
+                  title={`${p.label} ${formatCompactCount(s[p.key])}`}
+                />
+              );
+            })}
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {TOKEN_PARTS.map((p) => (
+              <div
+                key={p.key}
+                className="oc-surface-recessed flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-meta"
+              >
+                <span className={cn("size-2 shrink-0 rounded-xs", p.color)} />
+                <span className="truncate text-muted">{p.label}</span>
+                <span className="ml-auto font-medium tabular-nums text-fg">
+                  {formatCompactCount(s[p.key])}
+                </span>
+              </div>
+            ))}
           </div>
         </>
       )}

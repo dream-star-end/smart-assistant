@@ -53,6 +53,7 @@ export interface PreAuthRoutesIo {
   ensureDelegateInflightSurface?(): DelegateInflightSurfaceStore
   delegateCancelHost?(): DelegateCancelHost
   ultraSession?: import('../contracts/ultraConsentPort.js').UltraSessionLookup
+  verifySkillWriteCaller?: ReturnType<typeof bindManagedMemory>['verifySkillWriteCaller']
   skillSession?: (sessionKey: string) => import('../sessionTypes.js').AgentSession | undefined
   ultraOwner?: () => string | undefined
   listCronJobsWithMeta?: CronJobsWithMetaReader

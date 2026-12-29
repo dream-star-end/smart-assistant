@@ -1,7 +1,7 @@
 ---
 name: ssh
 description: 使用容器内置 OpenSSH 客户端（ssh/scp/sftp/ssh-keygen）连接远程主机、拷文件或管理密钥。用户要 SSH 登录、scp/sftp、生成密钥，或在自用 V5 实例用 host 通道操作宿主机时使用。
-tags: [ssh, scp, sftp, openssh, host, reference-for:platform-capabilities]
+tags: [ssh, scp, sftp, openssh, host, reference-for:platform-guide]
 priority: 4
 ---
 

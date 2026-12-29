@@ -315,7 +315,12 @@ describe("LibraryWorkspaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "定位原会话 Q4市场调研报告.pdf" }));
     expect(onOpenSession).toHaveBeenCalledWith("sess-report");
 
-    fireEvent.click(screen.getByRole("button", { name: "复制路径 Q4市场调研报告.pdf" }));
+    // 复制路径默认收进「更多操作」菜单（非开发者模式不突出展示）
+    expect(screen.queryByRole("button", { name: "复制路径 Q4市场调研报告.pdf" })).not.toBeInTheDocument();
+    const moreTrigger = screen.getByRole("button", { name: "Q4市场调研报告.pdf 更多操作" });
+    fireEvent.pointerDown(moreTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(moreTrigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "复制路径" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("/workspace/output/Q4市场调研报告.pdf");
 
     // Toggle pin
@@ -344,7 +349,7 @@ describe("LibraryWorkspaceView", () => {
     expect(await screen.findByTestId("library-empty-state")).toBeInTheDocument();
     expect(screen.getByText("资料库还是空的")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /新建会话/ }));
+    fireEvent.click(screen.getByRole("button", { name: /去对话生成文档/ }));
     expect(onStartChatWithPrompt).toHaveBeenCalledTimes(1);
   });
 
@@ -590,8 +595,8 @@ describe("LibraryWorkspaceView", () => {
       within(pdfCard).getByRole("button", { name: "在对话中引用 Q4市场调研报告.pdf" }).className,
     ).toContain("hidden sm:inline-flex");
     expect(
-      within(pdfCard).getByRole("button", { name: "复制路径 Q4市场调研报告.pdf" }).className,
-    ).toContain("hidden sm:inline-flex");
+      within(pdfCard).queryByRole("button", { name: "复制路径 Q4市场调研报告.pdf" }),
+    ).not.toBeInTheDocument();
     expect(
       within(pdfCard).getByRole("button", { name: "定位原会话 Q4市场调研报告.pdf" }).className,
     ).toContain("hidden sm:inline-flex");
@@ -1412,9 +1417,11 @@ describe("LibraryWorkspaceView", () => {
     expect(within(items[0]!).queryByRole("button", { name: "恢复此版本" })).not.toBeInTheDocument();
     expect(items[2]).toHaveTextContent("v1");
 
-    // Restore v1 -> calls POST /restore, shows toast, refreshes list
+    // Restore v1 -> asks confirmation, then calls POST /restore, shows toast, refreshes list
     const listCallsBeforeRestore = listCalls;
     fireEvent.click(within(items[2]!).getByRole("button", { name: "恢复此版本" }));
+    const confirmDialog = await screen.findByRole("dialog", { name: "恢复为 v1 版本？" });
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "确认恢复" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(

@@ -214,37 +214,22 @@ describe("ShareDialog", () => {
     expect(last.messages.map((m) => m.text)).toEqual(["整理客户名单", "整理好了，共 12 位。"]);
   });
 
-  it("默认 Markdown 导出使用实时完整消息和标题,不受图片快照和范围影响", async () => {
+  it("默认 Markdown 导出严格遵守当前所选分享范围，不泄露范围外消息", async () => {
     renderShareCard.mockResolvedValue({ blob: new Blob(["png"]), layout: {} });
     const live = [
-      msg({ id: "u1", role: "user", text: "第一轮问题" }),
-      msg({ id: "a1", role: "assistant", text: "第一轮原回答", _clientMessageId: "u1" }),
+      msg({ id: "u1", role: "user", text: "第一轮敏感问题" }),
+      msg({ id: "a1", role: "assistant", text: "第一轮敏感回答", _clientMessageId: "u1" }),
       msg({ id: "u2", role: "user", text: "第二轮问题" }),
       msg({ id: "a2", role: "assistant", text: "第二轮回答", _clientMessageId: "u2" }),
       msg({ id: "u3", role: "user", text: "第三轮问题" }),
       msg({ id: "a3", role: "assistant", text: "第三轮回答", _clientMessageId: "u3" }),
+      msg({ id: "u4", role: "user", text: "第四轮公开问题" }),
+      msg({ id: "a4", role: "assistant", text: "第四轮公开回答", _clientMessageId: "u4" }),
     ];
-    const view = open({ messages: live });
+    open({ messages: live, title: "新/标题" });
     await screen.findByRole("img", { name: "分享长图预览" });
-    live[1].text = "第一轮更新回答";
-    live.push(
-      msg({ id: "u4", role: "user", text: "第四轮问题" }),
-      msg({ id: "process4", role: "assistant", text: "PRIVATE_PROCESS", _clientMessageId: "u4" }),
-      msg({ id: "tool4", role: "tool", text: "PRIVATE_TOOL", _clientMessageId: "u4" }),
-      msg({ id: "a4", role: "assistant", text: "第四轮进行中回答", _clientMessageId: "u4" }),
-    );
-    view.rerender(
-      <ToastProvider>
-        <ShareDialog open onOpenChange={() => {}} messages={live} sending title="新/标题" agentName="全能助手" />
-      </ToastProvider>,
-    );
-    fireEvent.click(screen.getByRole("radio", { name: "最近三轮" }));
-    await waitFor(() => {
-      const image = renderShareCard.mock.calls.at(-1)?.[0] as { messages: { text: string }[] };
-      expect(image.messages.map((m) => m.text)).toEqual([
-        "第一轮问题", "第一轮原回答", "第二轮问题", "第二轮回答", "第三轮问题", "第三轮回答",
-      ]);
-    });
+
+    // 默认选中「最近一轮」，导出 Markdown 只应包含第四轮，不能泄露第一轮敏感内容
     fireEvent.click(screen.getByRole("button", { name: /导出 Markdown/ }));
     await waitFor(() => expect(saveBlob).toHaveBeenCalledTimes(1));
     const [blob, filename] = saveBlob.mock.calls[0] as [Blob, string];
@@ -256,14 +241,11 @@ describe("ShareDialog", () => {
       reader.onerror = () => reject(reader.error);
       reader.readAsText(blob);
     });
-    expect(markdown).toContain("第一轮问题");
-    expect(markdown).toContain("第一轮更新回答");
-    expect(markdown).toContain("第四轮问题");
-    expect(markdown).not.toContain("第一轮原回答");
-    expect(markdown).toContain("第四轮进行中回答");
-    expect(markdown).toContain("## 助手（未完成）");
-    expect(markdown).not.toContain("PRIVATE_PROCESS");
-    expect(markdown).not.toContain("PRIVATE_TOOL");
+    expect(markdown).toContain("第四轮公开问题");
+    expect(markdown).toContain("第四轮公开回答");
+    expect(markdown).not.toContain("第一轮敏感问题");
+    expect(markdown).not.toContain("第一轮敏感回答");
+    expect(await screen.findByText("Markdown 文件已保存")).toBeInTheDocument();
   });
 
   it("桌面浏览器即使支持系统分享也不显示「分享…」,保存图片为主按钮", async () => {
@@ -371,15 +353,30 @@ describe("ShareDialog", () => {
 
     const urlInput = (await screen.findByLabelText("公开分享链接")) as HTMLInputElement;
     expect(urlInput.value).toContain("/share/tok-plain-1234567890");
+    expect(screen.getByText(/完整链接仅本次展示/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("share-link-copy-btn"));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(urlInput.value));
 
     const revokeBtn = await screen.findByTestId("share-link-revoke-share-uuid-1");
     fireEvent.click(revokeBtn);
+    expect(revokeSessionShareMock).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "确认撤销" }));
     await waitFor(() =>
       expect(revokeSessionShareMock).toHaveBeenCalledWith(fakeAuth, "sess-1", "share-uuid-1"),
     );
+  });
+
+  it("公开分享链接列表加载失败时显示报错与重试，不伪装为空态", async () => {
+    renderShareCard.mockResolvedValue({ blob: new Blob(["png"]), layout: {} });
+    const fakeAuth = { snapshot: () => ({ token: "t", epoch: 1 }) } as never;
+    listSessionSharesMock
+      .mockRejectedValueOnce(new Error("网络异常"))
+      .mockResolvedValueOnce([]);
+    open({ auth: fakeAuth, sessionId: "sess-err" });
+    expect(await screen.findByText("网络异常")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText(/按当前所选范围冻结只读快照/)).toBeInTheDocument();
   });
 
   it("切换分享范围会清除旧公开链接，且导出 HTML 与打印仅包含当前选中范围", async () => {

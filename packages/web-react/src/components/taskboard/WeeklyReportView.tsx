@@ -24,6 +24,7 @@ import {
   taskboardApi,
   taskboardErrorMessage,
 } from "../../lib/taskboard";
+import { humanizeTicketStatus } from "./fourColumnModel";
 import { blockedReasonText, runNotice, wasStopped } from "./runNotices";
 import type { AuthSession } from "../../lib/types";
 import {
@@ -49,9 +50,159 @@ import {
 
 function statusLabel(raw: string): string {
   if ((raw as TicketStatus) in TICKET_STATUS_LABEL) {
-    return TICKET_STATUS_LABEL[raw as TicketStatus];
+    return humanizeTicketStatus(raw as TicketStatus);
   }
   return raw || "空";
+}
+
+function WeeklyBlockedSection({
+  blocked,
+  onOpenTicket,
+}: {
+  blocked: WeeklyReport["blocked"];
+  onOpenTicket?: (identifier: string) => void;
+}) {
+  return (
+    <Card padding="md" className="flex flex-col gap-2.5" data-testid="weekly-blocked">
+      <div className="flex items-center gap-2">
+        <AlertOctagon size={15} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+        <h3 className="text-section font-semibold tracking-tight text-fg">暂缓中任务</h3>
+        {blocked.length > 0 && (
+          <Badge tone="warning" size="sm" className="ml-auto tabular-nums">
+            {blocked.length}
+          </Badge>
+        )}
+      </div>
+      {blocked.length === 0 ? (
+        <p className="text-caption text-muted">当前没有暂缓中的任务。</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {blocked.map((item) =>
+            onOpenTicket ? (
+              <button
+                key={item.identifier}
+                type="button"
+                data-testid={`weekly-blocked-item-${item.identifier}`}
+                onClick={() => onOpenTicket(item.identifier)}
+                className="oc-callout oc-callout-warning group flex w-full flex-col gap-1 rounded-xl px-3.5 py-2.5 text-left transition-colors hover:brightness-[0.98] outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              >
+                <div className="flex w-full flex-wrap items-center gap-1.5 text-body font-medium text-fg">
+                  <span className="inline-flex items-center rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted tabular-nums">
+                    {item.identifier}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate group-hover:text-accent">
+                    {item.title}
+                  </span>
+                  <ChevronRight
+                    size={14}
+                    aria-hidden="true"
+                    className="ml-auto shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-accent"
+                  />
+                </div>
+                {item.blockedReason && (
+                  <p className="text-caption text-muted">{blockedReasonText(item.blockedReason)}</p>
+                )}
+              </button>
+            ) : (
+              <div
+                key={item.identifier}
+                className="oc-callout oc-callout-warning flex flex-col gap-1 rounded-xl px-3.5 py-2.5"
+              >
+                <p className="flex flex-wrap items-center gap-1.5 text-body font-medium text-fg">
+                  <span className="inline-flex items-center rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted tabular-nums">
+                    {item.identifier}
+                  </span>
+                  <span>{item.title}</span>
+                </p>
+                {item.blockedReason && (
+                  <p className="text-caption text-muted">{blockedReasonText(item.blockedReason)}</p>
+                )}
+              </div>
+            ),
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function WeeklyFailedRunsSection({
+  failedRuns,
+  hasStops,
+  onOpenTicket,
+}: {
+  failedRuns: WeeklyReport["failedRuns"];
+  hasStops: boolean;
+  onOpenTicket?: (identifier: string) => void;
+}) {
+  return (
+    <Card padding="md" className="flex flex-col gap-2.5" data-testid="weekly-failed-runs">
+      <div className="flex items-center gap-2">
+        <AlertTriangle size={15} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+        <h3 className="text-section font-semibold tracking-tight text-fg">
+          {hasStops ? "未完成的执行" : "失败的执行"}
+        </h3>
+        {failedRuns.length > 0 && (
+          <Badge tone={hasStops ? "neutral" : "danger"} size="sm" className="ml-auto tabular-nums">
+            {failedRuns.length}
+          </Badge>
+        )}
+      </div>
+      {failedRuns.length === 0 ? (
+        <p className="text-caption text-muted">本周没有失败或超时的执行。</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {failedRuns.map((run) => {
+            const stopped = wasStopped(run.error);
+            const cardClass = stopped
+              ? "oc-surface-recessed flex w-full flex-col gap-1 rounded-xl px-3.5 py-2.5"
+              : "oc-callout oc-callout-danger flex w-full flex-col gap-1 rounded-xl px-3.5 py-2.5";
+            const inner = (
+              <>
+                <div className="flex w-full flex-wrap items-center gap-1.5 text-body font-medium text-fg">
+                  <span className="inline-flex items-center rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted tabular-nums">
+                    {run.identifier}
+                  </span>
+                  {run.stageName ? <span className="text-body text-fg">· {run.stageName}</span> : null}
+                  <Badge tone={stopped ? "neutral" : "danger"} size="sm">
+                    {stopped ? "已停止" : run.status === "timeout" ? "超时" : "失败"}
+                  </Badge>
+                  <span className="ml-auto inline-flex items-center gap-1 text-caption tabular-nums text-faint">
+                    <TimeAgo value={run.createdAt} />
+                    {onOpenTicket && (
+                      <ChevronRight
+                        size={14}
+                        aria-hidden="true"
+                        className="shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-accent"
+                      />
+                    )}
+                  </span>
+                </div>
+                {run.error && !stopped && (
+                  <p className="text-caption break-words text-danger">{runNotice(run)}</p>
+                )}
+              </>
+            );
+            return onOpenTicket ? (
+              <button
+                key={run.runId}
+                type="button"
+                data-testid={`weekly-failed-run-${run.runId}`}
+                onClick={() => onOpenTicket(run.identifier)}
+                className={`${cardClass} group text-left transition-colors hover:brightness-[0.98] outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11`}
+              >
+                {inner}
+              </button>
+            ) : (
+              <div key={run.runId} className={cardClass}>
+                {inner}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
 }
 
 /**
@@ -62,11 +213,13 @@ export function WeeklyReportView({
   projectId,
   projects,
   onProjectChange,
+  onOpenTicket,
 }: {
   auth: AuthSession;
   projectId?: string | null;
   projects?: readonly Project[];
   onProjectChange?: (projectId: string) => void;
+  onOpenTicket?: (identifier: string) => void;
 }) {
   const scopedProjectId = projectId ?? null;
   const timeZone = useMemo(() => getLocalTimeZone(), []);
@@ -266,8 +419,8 @@ export function WeeklyReportView({
               <StatCard label="新建" value={report.flow.created} icon={PlusCircle} />
               <StatCard label="完成" value={report.flow.completed} tone="success" icon={CheckCircle2} />
               <StatCard label="取消" value={report.flow.canceled} icon={XCircle} />
-              <StatCard label="待确认" value={report.flow.waitingHuman} tone="accent" icon={Clock} />
-              <StatCard label="受阻" value={report.flow.blockedNow} tone="danger" icon={AlertOctagon} />
+              <StatCard label="等你确认" value={report.flow.waitingHuman} tone="accent" icon={Clock} />
+              <StatCard label="暂缓中" value={report.flow.blockedNow} tone="danger" icon={AlertOctagon} />
             </div>
             <Card padding="md" className="flex flex-col gap-2.5">
               <div className="flex items-center gap-2">
@@ -313,78 +466,12 @@ export function WeeklyReportView({
                 </DescriptionList>
               </Card>
             )}
-            <Card padding="md" className="flex flex-col gap-2.5" data-testid="weekly-blocked">
-              <div className="flex items-center gap-2">
-                <AlertOctagon size={15} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-                <h3 className="text-section font-semibold tracking-tight text-fg">受阻单</h3>
-                {report.blocked.length > 0 && (
-                  <Badge tone="warning" size="sm" className="ml-auto tabular-nums">
-                    {report.blocked.length}
-                  </Badge>
-                )}
-              </div>
-              {report.blocked.length === 0 ? (
-                <p className="text-caption text-muted">当前没有受阻单据。</p>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {report.blocked.map((item) => (
-                    <div
-                      key={item.identifier}
-                      className="oc-callout oc-callout-warning flex flex-col gap-1 rounded-xl px-3.5 py-2.5"
-                    >
-                      <p className="flex flex-wrap items-center gap-1.5 text-body font-medium text-fg">
-                        <span className="inline-flex items-center rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted tabular-nums">
-                          {item.identifier}
-                        </span>
-                        <span>{item.title}</span>
-                      </p>
-                      {item.blockedReason && (
-                        <p className="text-caption text-muted">{blockedReasonText(item.blockedReason)}</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
-            <Card padding="md" className="flex flex-col gap-2.5" data-testid="weekly-failed-runs">
-              <div className="flex items-center gap-2">
-                <AlertTriangle size={15} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-                <h3 className="text-section font-semibold tracking-tight text-fg">{hasStops ? "未完成的执行" : "失败的执行"}</h3>
-                {report.failedRuns.length > 0 && (
-                  <Badge tone={hasStops ? "neutral" : "danger"} size="sm" className="ml-auto tabular-nums">
-                    {report.failedRuns.length}
-                  </Badge>
-                )}
-              </div>
-              {report.failedRuns.length === 0 ? (
-                <p className="text-caption text-muted">本周没有失败或超时的执行。</p>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {report.failedRuns.map((run) => (
-                    <div
-                      key={run.runId}
-                      className={wasStopped(run.error)
-                        ? "oc-surface-recessed flex flex-col gap-1 rounded-xl px-3.5 py-2.5"
-                        : "oc-callout oc-callout-danger flex flex-col gap-1 rounded-xl px-3.5 py-2.5"}
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5 text-body font-medium text-fg">
-                        <span className="inline-flex items-center rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted tabular-nums">
-                          {run.identifier}
-                        </span>
-                        {run.stageName ? <span className="text-body text-fg">· {run.stageName}</span> : null}
-                        <Badge tone={wasStopped(run.error) ? "neutral" : "danger"} size="sm">
-                          {wasStopped(run.error) ? "已停止" : run.status === "timeout" ? "超时" : "失败"}
-                        </Badge>
-                        <span className="ml-auto text-caption tabular-nums text-faint">
-                          <TimeAgo value={run.createdAt} />
-                        </span>
-                      </div>
-                      {run.error && !wasStopped(run.error) && <p className="text-caption break-words text-danger">{runNotice(run)}</p>}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
+            <WeeklyBlockedSection blocked={report.blocked} onOpenTicket={onOpenTicket} />
+            <WeeklyFailedRunsSection
+              failedRuns={report.failedRuns}
+              hasStops={Boolean(hasStops)}
+              onOpenTicket={onOpenTicket}
+            />
           </>
         )}
       </div>

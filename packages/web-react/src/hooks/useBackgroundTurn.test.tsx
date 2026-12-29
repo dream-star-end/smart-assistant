@@ -95,7 +95,7 @@ describe("useBackgroundTurn 提示条退场（独立横幅并入 QueuedSendList�
 });
 
 describe("BackgroundTurnBanner", () => {
-  test("独立横幅组件已退场返回 null（排队与计费提醒由 QueuedSendList 与 TurnCostReminder 承接）", () => {
+  test("独立横幅组件已退场返回 null（排队状态由 QueuedSendList 承接）", () => {
     const { container, rerender } = render(
       <BackgroundTurnBanner notice={{ text: BACKGROUND_TURN_TEXT, compact: false }} />,
     );

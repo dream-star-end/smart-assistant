@@ -8,6 +8,8 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useDeveloperMode } from "../../lib/developerMode";
 import {
   OUTCOMES_MAX,
   OUTCOME_MAX_LEN,
@@ -35,6 +37,123 @@ const CATEGORY_OPTIONS: SelectOption[] = MARKETPLACE_CATEGORIES.map((cat) => ({
   value: cat.id,
   label: cat.label,
 }));
+
+function getUseCaseValidation(
+  useCasesText: string,
+  useCasesList: readonly string[],
+): { hint: string; hasError: boolean } {
+  let hint: string;
+  if (useCasesList.length === 0) {
+    hint = `已填 0 / ${USE_CASES_MAX} 条（至少 1 条，每条 ${USE_CASE_MIN_LEN}–${USE_CASE_MAX_LEN} 字）`;
+  } else if (useCasesList.length > USE_CASES_MAX) {
+    hint = `已填 ${useCasesList.length} 条，超出上限（最多 ${USE_CASES_MAX} 条）`;
+  } else {
+    const invalidIdx = useCasesList.findIndex(
+      (line) => line.length < USE_CASE_MIN_LEN || line.length > USE_CASE_MAX_LEN,
+    );
+    hint =
+      invalidIdx >= 0
+        ? `第 ${invalidIdx + 1} 条长度为 ${useCasesList[invalidIdx].length} 字，需在 ${USE_CASE_MIN_LEN}–${USE_CASE_MAX_LEN} 字之间`
+        : `已填 ${useCasesList.length} / ${USE_CASES_MAX} 条，符合发布要求`;
+  }
+  const hasError =
+    useCasesText.trim().length > 0 &&
+    (useCasesList.length > USE_CASES_MAX ||
+      useCasesList.some((line) => line.length < USE_CASE_MIN_LEN || line.length > USE_CASE_MAX_LEN));
+  return { hint, hasError };
+}
+
+function AdvancedIdDetails({
+  kind,
+  slug,
+  version,
+  developerMode,
+  open,
+  onToggle,
+  onSlugChange,
+  onVersionChange,
+}: {
+  kind: MarketplaceKind;
+  slug: string;
+  version: string;
+  developerMode: boolean;
+  open: boolean;
+  onToggle: () => void;
+  onSlugChange: (value: string) => void;
+  onVersionChange: (value: string) => void;
+}) {
+  return (
+    <details
+      data-testid="publish-advanced-id-details"
+      open={open}
+      className="group rounded-xl border border-border/75 bg-hover/20"
+    >
+      <summary
+        onClick={(e) => {
+          e.preventDefault();
+          onToggle();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggle();
+          }
+        }}
+        className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-caption font-medium text-muted select-none transition-colors hover:text-fg [&::-webkit-details-marker]:hidden"
+      >
+        <span className="truncate">
+          高级选项（{kind !== "connector" ? "唯一标识与版本号" : "版本号"}）
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 font-mono text-micro text-faint">
+          <span>
+            {kind !== "connector"
+              ? `${slug || "自动生成"} · v${version || "1.0.0"}`
+              : `v${version || "1.0.0"}`}
+          </span>
+          <ChevronDown
+            size={14}
+            aria-hidden="true"
+            className="transition-transform duration-150 group-open:rotate-180"
+          />
+        </span>
+      </summary>
+      <div className="grid grid-cols-1 gap-3 border-t border-border/60 p-3 sm:grid-cols-2">
+        {kind !== "connector" && (
+          <Field
+            label={developerMode ? "唯一标识（Slug）" : "唯一标识（自动生成，可不改）"}
+            hint="小写字母、数字和连字符（2–64 位），中文名称会自动生成"
+          >
+            <Input
+              value={slug}
+              placeholder={
+                kind === "agent"
+                  ? "自动生成，如 weekly-report-agent"
+                  : "自动生成，如 weekly-report-skill"
+              }
+              className="font-mono"
+              onChange={(e) => onSlugChange(e.target.value)}
+            />
+          </Field>
+        )}
+        <Field
+          label={developerMode ? "版本号" : "发布版本号"}
+          hint={
+            developerMode
+              ? "遵循语义化版本 x.y.z，同 Slug 自动递增补丁位"
+              : "默认自动分配并递增（格式如 1.0.0）"
+          }
+        >
+          <Input
+            value={version}
+            placeholder="1.0.0"
+            className="font-mono"
+            onChange={(e) => onVersionChange(e.target.value)}
+          />
+        </Field>
+      </div>
+    </details>
+  );
+}
 
 export function CommonStorefrontFields({
   kind,
@@ -71,33 +190,23 @@ export function CommonStorefrontFields({
   onUseCasesChange: (value: string) => void;
   onTagsChange: (value: string) => void;
 }) {
+  const [developerMode] = useDeveloperMode();
+  const [advancedOpen, setAdvancedOpen] = useState(developerMode);
+  useEffect(() => {
+    if (developerMode) setAdvancedOpen(true);
+  }, [developerMode]);
+
   const kindMeta = PUBLISH_KIND_META[kind];
   const selectedCategoryDef = MARKETPLACE_CATEGORIES.find((c) => c.id === category) ?? null;
-
-  let useCaseHint: string;
-  if (useCasesList.length === 0) {
-    useCaseHint = `已填 0 / ${USE_CASES_MAX} 条（至少 1 条，每条 ${USE_CASE_MIN_LEN}–${USE_CASE_MAX_LEN} 字）`;
-  } else if (useCasesList.length > USE_CASES_MAX) {
-    useCaseHint = `已填 ${useCasesList.length} 条，超出上限（最多 ${USE_CASES_MAX} 条）`;
-  } else {
-    const invalidIdx = useCasesList.findIndex(
-      (line) => line.length < USE_CASE_MIN_LEN || line.length > USE_CASE_MAX_LEN,
-    );
-    useCaseHint =
-      invalidIdx >= 0
-        ? `第 ${invalidIdx + 1} 条长度为 ${useCasesList[invalidIdx].length} 字，需在 ${USE_CASE_MIN_LEN}–${USE_CASE_MAX_LEN} 字之间`
-        : `已填 ${useCasesList.length} / ${USE_CASES_MAX} 条，符合发布要求`;
-  }
-
-  const useCaseHasError =
-    useCasesText.trim().length > 0 &&
-    (useCasesList.length > USE_CASES_MAX ||
-      useCasesList.some((line) => line.length < USE_CASE_MIN_LEN || line.length > USE_CASE_MAX_LEN));
+  const { hint: useCaseHint, hasError: useCaseHasError } = getUseCaseValidation(
+    useCasesText,
+    useCasesList,
+  );
 
   return (
     <>
-      {kind !== "connector" && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className={kind !== "connector" ? "grid grid-cols-1 gap-3 sm:grid-cols-2" : ""}>
+        {kind !== "connector" && (
           <Field label={`${kindMeta.noun}名称`} required>
             <Input
               value={name}
@@ -105,26 +214,7 @@ export function CommonStorefrontFields({
               onChange={(e) => onNameChange(e.target.value)}
             />
           </Field>
-          <Field label="唯一标识（Slug）" required hint="小写字母、数字和连字符（2–64 位）">
-            <Input
-              value={slug}
-              placeholder={kind === "agent" ? "weekly-report-agent" : "weekly-report-skill"}
-              className="font-mono"
-              onChange={(e) => onSlugChange(e.target.value)}
-            />
-          </Field>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="版本号" required hint="遵循语义化版本 x.y.z，同 Slug 自动递增补丁位">
-          <Input
-            value={version}
-            placeholder="1.0.0"
-            className="font-mono"
-            onChange={(e) => onVersionChange(e.target.value)}
-          />
-        </Field>
+        )}
         <Field
           label="社区分类"
           required
@@ -139,6 +229,17 @@ export function CommonStorefrontFields({
           />
         </Field>
       </div>
+
+      <AdvancedIdDetails
+        kind={kind}
+        slug={slug}
+        version={version}
+        developerMode={developerMode}
+        open={advancedOpen}
+        onToggle={() => setAdvancedOpen((prev) => !prev)}
+        onSlugChange={onSlugChange}
+        onVersionChange={onVersionChange}
+      />
 
       {kind !== "connector" && (
         <Field label="一句话简介" required>
@@ -208,6 +309,7 @@ export function PublishReceiptPanel({
   onPublishAnother: () => void;
   onClose: () => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   return (
     <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-5">
       <Alert
@@ -220,11 +322,18 @@ export function PublishReceiptPanel({
 
       <Notice
         tone="info"
-        title="提交回执"
+        title="审核进度与通知说明"
         details={`versionId: ${receipt.versionId}\nstatus: ${receipt.status}`}
         detailsLabel="查看回执编号"
       >
-        版本编号 <code className="font-mono text-fg">{receipt.versionId}</code> 已进入审核队列，审核结果会实时同步至「我的社区发布」。
+        <p>
+          预计 <strong>1–2 个工作日</strong>内完成安全扫描与人工审核。审核通过或需要补充修改时，系统会通过<strong>站内消息</strong>通知你，也可随时在「我的社区发布」查看实时状态。
+        </p>
+        {developerMode && (
+          <p className="mt-1.5 text-caption text-muted">
+            版本编号：<code className="font-mono text-fg">{receipt.versionId}</code>
+          </p>
+        )}
       </Notice>
 
       {receiptFlags.length > 0 && (
@@ -292,6 +401,7 @@ export function AgentPublishSection({
   onSkillDepsChange: (value: string) => void;
   onGreetingChange: (value: string) => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   return (
     <div className="space-y-3.5 border-t border-border/70 pt-3.5">
       <Field
@@ -311,13 +421,14 @@ export function AgentPublishSection({
 
       <div className="space-y-1.5">
         <div className="text-meta font-medium text-fg/85">
-          工具集白名单<span className="ml-0.5 text-danger">*</span>
+          {developerMode ? "工具集白名单" : "允许使用的能力"}
+          <span className="ml-0.5 text-danger">*</span>
         </div>
         <div className="grid grid-cols-1 gap-2 rounded-lg border border-border bg-hover/30 p-3 sm:grid-cols-2">
           {AGENT_TOOLSET_OPTIONS.map((opt) => (
             <Checkbox
               key={opt.id}
-              label={opt.label}
+              label={developerMode ? opt.label : opt.label.replace(/\s*\([a-z_]+\)$/i, "")}
               description={opt.description}
               checked={toolsets.includes(opt.id)}
               onChange={(e) => onToggleToolset(opt.id, e.target.checked)}
@@ -327,9 +438,9 @@ export function AgentPublishSection({
       </div>
 
       <Field
-        label="专家人设正文（Persona）"
+        label={developerMode ? "专家人设正文（Persona）" : "专家角色说明"}
         required
-        hint="系统将对人设正文做安全扫描，请勿写入密钥、内网地址或提示词注入指令。"
+        hint="系统将对角色说明做安全扫描，请勿写入密钥、内网地址或异常引导指令。"
       >
         <Textarea
           rows={6}
@@ -339,6 +450,44 @@ export function AgentPublishSection({
         />
       </Field>
 
+      <AgentOptionalMetaFields
+        developerMode={developerMode}
+        displayName={displayName}
+        avatarEmoji={avatarEmoji}
+        skillDepsText={skillDepsText}
+        greeting={greeting}
+        onDisplayNameChange={onDisplayNameChange}
+        onAvatarEmojiChange={onAvatarEmojiChange}
+        onSkillDepsChange={onSkillDepsChange}
+        onGreetingChange={onGreetingChange}
+      />
+    </div>
+  );
+}
+
+function AgentOptionalMetaFields({
+  developerMode,
+  displayName,
+  avatarEmoji,
+  skillDepsText,
+  greeting,
+  onDisplayNameChange,
+  onAvatarEmojiChange,
+  onSkillDepsChange,
+  onGreetingChange,
+}: {
+  developerMode: boolean;
+  displayName: string;
+  avatarEmoji: string;
+  skillDepsText: string;
+  greeting: string;
+  onDisplayNameChange: (value: string) => void;
+  onAvatarEmojiChange: (value: string) => void;
+  onSkillDepsChange: (value: string) => void;
+  onGreetingChange: (value: string) => void;
+}) {
+  return (
+    <>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Field label="展示昵称（可选）">
           <Input
@@ -354,10 +503,12 @@ export function AgentPublishSection({
             onChange={(e) => onAvatarEmojiChange(e.target.value)}
           />
         </Field>
-        <Field label="依赖社区技能 Slug（可选）">
+        <Field label={developerMode ? "依赖社区技能 Slug（可选）" : "关联社区技能（可选）"}>
           <Input
             value={skillDepsText}
-            placeholder="逗号分隔，如：doc-polish"
+            placeholder={
+              developerMode ? "逗号分隔，如：doc-polish" : "逗号分隔技能标识，如：doc-polish"
+            }
             className="font-mono"
             onChange={(e) => onSkillDepsChange(e.target.value)}
           />
@@ -371,7 +522,7 @@ export function AgentPublishSection({
           onChange={(e) => onGreetingChange(e.target.value)}
         />
       </Field>
-    </div>
+    </>
   );
 }
 
@@ -384,12 +535,13 @@ export function SkillPublishSection({
   extraSkillFiles: ReadonlyArray<{ path: string; content: string }>;
   onSkillBodyChange: (value: string) => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   return (
     <div className="space-y-3 border-t border-border/70 pt-3.5">
       <Field
-        label="技能正文（SKILL.md）"
+        label={developerMode ? "技能正文（SKILL.md）" : "技能正文"}
         required
-        hint="Markdown 格式；提交前将进行静态安全扫描，请勿包含真实密钥或内部令牌。"
+        hint="支持 Markdown 格式；提交前将进行安全扫描，请勿包含真实密钥或内部令牌。"
       >
         <Textarea
           rows={8}

@@ -5,7 +5,7 @@ import { installMemoryControlsPort, startMemoryTurnObserver } from './memoryTurn
 import { startMemoryUsageReporter } from './memoryUsageReporter.js'
 import { startToolFailureReporter } from './v3ToolFailureReporter.js'
 import { startSkillUsageReporter } from './skillUsageReporter.js'
-import { startSkillLearningObserver } from './skillLearningObserver.js'
+import { startSkillLearningObserver, stopSkillLearningObserver } from './skillLearningObserver.js'
 import { startSkillShadowReporter } from './skillShadowReporter.js'
 import {
   buildSyntheticCrashedTapePayload,
@@ -187,6 +187,8 @@ export async function connectTurnJournal(this: JournalHost): Promise<void> {
 }
 
 export async function releaseTurnJournal(this: Pick<JournalHost, '_kickV3RetryDrainer' | 'log'>): Promise<void> {
+  // Detach in the turn process after sessions have drained.
+  stopSkillLearningObserver()
   try {
     const { setV3MasterSinkSingleton } = await import('./v3MasterSink.js')
     setV3MasterSinkSingleton(null)

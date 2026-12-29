@@ -6,6 +6,7 @@
 import { useConfirm } from "../ui/ConfirmDialog";
 import {
   Activity,
+  AlertCircle,
   Clapperboard,
   Download,
   Film,
@@ -34,7 +35,9 @@ import {
   useState,
 } from "react";
 import { useViewportClass } from "../../hooks/useMdViewport";
+import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import { useStudioWorkflow } from "../../hooks/useStudioWorkflow";
+import { useDeveloperMode } from "../../lib/developerMode";
 import {
   StudioApiError,
   studioApi,
@@ -51,9 +54,16 @@ import type {
   StudioWorkflowPatchPayload,
 } from "../../lib/studio/iuiContext";
 import type { StudioPage, StudioRoute } from "../../lib/studio/path";
-import type { ProviderInfo, ProvidersView, StudioProject, StudioProjectView } from "../../lib/studio/types";
+import type {
+  ExportResolution,
+  ExportSubtitles,
+  ProviderInfo,
+  ProvidersView,
+  StudioProject,
+  StudioProjectView,
+} from "../../lib/studio/types";
 import { isActiveNode, legacyStoryboardCopies, needsRun } from "../../lib/studio/workflowProposal";
-import type { WorkflowGraphView } from "../../lib/studio/workflowTypes";
+import type { WorkflowGraphView, WorkflowNode as StudioWorkflowNode } from "../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../lib/types";
 import { domainViews, viewSlot } from "../../hooks/domainViews";
 import { StudioIuiContext } from "../../lib/studio/iuiContext";
@@ -119,11 +129,24 @@ const KIND_LABELS: Record<string, string> = {
   music: "配乐",
 };
 
-function providerStatusLabel(p: ProviderInfo): string {
+const NODE_KIND_BATCH_LABEL: Record<string, string> = {
+  gen_image: "生图",
+  gen_video: "生视频",
+  gen_tts: "配音",
+  gen_music: "配乐",
+  gen_sfx: "音效",
+  proc_upscale: "画质增强",
+  proc_extract_frame: "抽帧",
+  compose_cut: "成片合成",
+};
+
+const PAID_NODE_KINDS = new Set(["gen_image", "gen_video", "gen_tts", "gen_music", "gen_sfx"]);
+
+function providerStatusLabel(p: ProviderInfo, developerMode: boolean): string {
   if (p.state === "ready") return "在线";
   if (p.reason === "NOT_ALLOWED_FOR_USER" || p.reason === "FLOW_NOT_ENABLED") return "未开通/无权限";
   if (p.reason === "BRIDGE_OFFLINE" || p.reason === "FLOW_BRIDGE_OFFLINE" || p.reason === "FLOW_BRIDGE_LOST") {
-    return "桥接离线";
+    return developerMode ? "桥接离线" : "服务暂时离线";
   }
   if (p.state === "offline") return "离线";
   if (p.state === "disabled") return "已停用";
@@ -133,11 +156,13 @@ function providerStatusLabel(p: ProviderInfo): string {
 function ProviderHealthPopover({
   providers,
   open,
+  developerMode,
   onToggle,
   onClose,
 }: {
   providers: ProvidersView;
   open: boolean;
+  developerMode: boolean;
   onToggle: () => void;
   onClose: () => void;
 }) {
@@ -189,7 +214,7 @@ function ProviderHealthPopover({
     <div className="relative" ref={wrapRef}>
       <button
         type="button"
-        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-md border border-border bg-surface text-fg text-meta cursor-pointer whitespace-nowrap hover:bg-hover"
+        className="max-[900px]:hidden inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-md border border-border bg-surface text-fg text-meta cursor-pointer whitespace-nowrap hover:bg-hover"
         data-tone={tone}
         aria-expanded={open}
         onClick={onToggle}
@@ -202,74 +227,100 @@ function ProviderHealthPopover({
         <Activity size={14} />
         <span className={`size-[7px] rounded-full shrink-0 ${SWS_DOT_TONE[tone] ?? "bg-muted"}`} data-tone={tone} />
         <span>
-          模型池 {readyKindsCount}/{providers.kinds.length}
+          {developerMode ? "模型池" : "服务通道"} {readyKindsCount}/{providers.kinds.length}
         </span>
       </button>
       {open && (
-        <div
-          className="absolute top-[calc(100%+6px)] right-0 w-[min(420px,calc(100vw-24px))] px-3.5 py-3 rounded-lg border border-border bg-surface shadow-float z-[var(--z-popover-portal)]"
-          role="dialog"
-          aria-label="模型通道状态"
-        >
-          <div className="flex items-center justify-between gap-2 mb-2.5 text-body">
-            <div className="flex items-center gap-2 min-w-0">
-              <strong>{kindsSummary}</strong>
-              {allProviders.length > 0 && (
-                <span className="text-caption text-muted whitespace-nowrap tabular-nums">
-                  {readyProvidersCount}/{allProviders.length} 通道在线
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg shrink-0"
-              onClick={onClose}
-              aria-label="关闭模型状态"
-            >
-              <X size={14} />
-            </button>
-          </div>
-          <p className="mb-2.5 text-caption text-muted">
-            每人最多同时生图 3 张、生成视频 3 条。在线不代表窗口空闲，通道忙时任务会排队。
-          </p>
-          <ul className="list-none m-0 p-0 flex flex-col gap-2 text-meta">
-            {providers.kinds.map((k) => {
-              const rowTone = k.state === "ready" ? "ok" : k.state === "offline" ? "warn" : "muted";
-              return (
-                <li key={k.kind} className="flex items-start gap-2">
-                  <span
-                    className={`size-[7px] rounded-full shrink-0 mt-[6px] ${SWS_DOT_TONE[rowTone]}`}
-                    data-tone={rowTone}
-                  />
-                  <b className="whitespace-nowrap shrink-0 min-w-[44px]">
-                    {KIND_LABELS[k.kind] ?? k.kind}
-                  </b>
-                  <span className="text-muted text-meta leading-[1.45] break-words min-w-0 flex-1">
-                    {k.providers.length
-                      ? k.providers
-                          .map((p) => `${p.label}(${providerStatusLabel(p)})`)
-                          .join(" · ")
-                      : "未配置"}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-          {creativeItems.length > 0 && (
-            <div className="mt-2.5 pt-2 border-t border-border flex flex-wrap items-center gap-1.5 text-caption text-muted">
-              <span className="whitespace-nowrap font-medium text-fg">扩展能力：</span>
-              {creativeItems.map((item) => (
-                <span
-                  key={item.label}
-                  className={`px-1.5 py-0.5 rounded-sm whitespace-nowrap ${
-                    item.ready ? "bg-success-soft text-success" : "bg-hover text-muted"
-                  }`}
-                >
-                  {item.label}({item.ready ? "可用" : "未开通"})
-                </span>
-              ))}
-            </div>
+        <ProviderHealthDialog
+          providers={providers}
+          kindsSummary={kindsSummary}
+          readyProvidersCount={readyProvidersCount}
+          totalProvidersCount={allProviders.length}
+          developerMode={developerMode}
+          creativeItems={creativeItems}
+          onClose={onClose}
+        />
+      )}
+    </div>
+  );
+}
+
+function ProviderHealthDialog({
+  providers,
+  kindsSummary,
+  readyProvidersCount,
+  totalProvidersCount,
+  developerMode,
+  creativeItems,
+  onClose,
+}: {
+  providers: ProvidersView;
+  kindsSummary: string;
+  readyProvidersCount: number;
+  totalProvidersCount: number;
+  developerMode: boolean;
+  creativeItems: Array<{ label: string; ready: boolean }>;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      className="absolute top-[calc(100%+6px)] right-0 w-[min(420px,calc(100vw-24px))] px-3.5 py-3 rounded-lg border border-border bg-surface shadow-float z-[var(--z-popover-portal)]"
+      role="dialog"
+      aria-label="模型通道状态"
+    >
+      <div className="flex items-center justify-between gap-2 mb-2.5 text-body">
+        <div className="flex items-center gap-2 min-w-0">
+          <strong>{kindsSummary}</strong>
+          {totalProvidersCount > 0 && (
+            <span className="text-caption text-muted whitespace-nowrap tabular-nums">
+              {readyProvidersCount}/{totalProvidersCount} 通道在线
+            </span>
           )}
+        </div>
+        <button
+          type="button"
+          className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg shrink-0"
+          onClick={onClose}
+          aria-label="关闭模型状态"
+        >
+          <X size={14} />
+        </button>
+      </div>
+      <p className="mb-2.5 text-caption text-muted">
+        每人最多同时生图 3 张、生成视频 3 条。在线不代表窗口空闲，通道忙时任务会排队。
+      </p>
+      <ul className="list-none m-0 p-0 flex flex-col gap-2 text-meta">
+        {providers.kinds.map((k) => {
+          const rowTone = k.state === "ready" ? "ok" : k.state === "offline" ? "warn" : "muted";
+          return (
+            <li key={k.kind} className="flex items-start gap-2">
+              <span
+                className={`size-[7px] rounded-full shrink-0 mt-[6px] ${SWS_DOT_TONE[rowTone]}`}
+                data-tone={rowTone}
+              />
+              <b className="whitespace-nowrap shrink-0 min-w-[44px]">{KIND_LABELS[k.kind] ?? k.kind}</b>
+              <span className="text-muted text-meta leading-[1.45] break-words min-w-0 flex-1">
+                {k.providers.length
+                  ? k.providers.map((p) => `${p.label}(${providerStatusLabel(p, developerMode)})`).join(" · ")
+                  : "未配置"}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {creativeItems.length > 0 && (
+        <div className="mt-2.5 pt-2 border-t border-border flex flex-wrap items-center gap-1.5 text-caption text-muted">
+          <span className="whitespace-nowrap font-medium text-fg">扩展能力：</span>
+          {creativeItems.map((item) => (
+            <span
+              key={item.label}
+              className={`px-1.5 py-0.5 rounded-sm whitespace-nowrap ${
+                item.ready ? "bg-success-soft text-success" : "bg-hover text-muted"
+              }`}
+            >
+              {item.label}({item.ready ? "可用" : "未开通"})
+            </span>
+          ))}
         </div>
       )}
     </div>
@@ -351,6 +402,7 @@ function ProjectTitleRenameRow({
 
 export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   const [confirm, confirmEl] = useConfirm();
+  const [developerMode] = useDeveloperMode();
   const {
     auth,
     projectId,
@@ -406,10 +458,25 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   }
   const directorDraft = draftStore.current;
   const [compareNodeId, setCompareNodeId] = useState<string | null>(null);
-  const [toast, setToast] = useState<string>("");
+  const [toast, setToast] = useState<{ msg: string; tone: "info" | "success" | "error" } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const directorRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const prevCompactRef = useRef(compact);
+
+  const guardTimelineLeave = useUnsavedChangesGuard(mode === "timeline" && timelineDirty, confirm, {
+    title: "放弃未保存的剪辑？",
+    body: "当前时间轴剪辑尚未保存，离开后将丢失本次修改。",
+    confirmText: "放弃并离开",
+    cancelText: "继续编辑",
+  });
+
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    },
+    [],
+  );
 
   // Sync mode/overlay whenever route `page` changes (deep-links, back/forward navigation).
   useEffect(() => {
@@ -505,14 +572,19 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
     [mode, navigate, projectId],
   );
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
+  const showToast = useCallback((msg: string, tone: "info" | "success" | "error" = "info") => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    setToast({ msg, tone });
+    const ms = tone === "error" ? 6500 : 3500;
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast((cur) => (cur?.msg === msg ? null : cur));
+    }, ms);
   }, []);
 
   const handleActionError = useCallback(
     (err: unknown) => {
-      showToast(studioErrorText(err));
+      showToast(studioErrorText(err), "error");
     },
     [showToast],
   );
@@ -533,7 +605,8 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
     ? wf.edges.filter(e => !copies.has(e.sourceNodeId) && !copies.has(e.targetNodeId)) : wf.edges,
     [copies, hideCopies, wf.edges]);
   const directing = wf.streaming || directorInProgress(wf.directorTurns);
-  const dirtyIds = wf.nodes.filter(n => needsRun(n) && !copies.has(n.id)).map(n => n.id);
+  const dirtyNodes = wf.nodes.filter(n => needsRun(n) && !copies.has(n.id));
+  const dirtyIds = dirtyNodes.map(n => n.id);
   const dirtyCount = dirtyIds.length;
   const activeCount = wf.nodes.filter(isActiveNode).length;
   const queuedCount = wf.nodes.filter(n => n.status === "queued").length;
@@ -543,11 +616,24 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
     : queuedCount ? `等待中 (${queuedCount})` : `运行中 (${runningCount})`;
   const runPending = async () => {
     if (startingBatch || activeCount || !dirtyCount || directing) return;
-    if (copies.size && !(await confirm({
-      title: `运行其他 ${dirtyCount} 个待更新节点？`,
-      body: "已有成片不会重做，重复草稿也会跳过。生成可能消耗积分。",
-      confirmText: "运行",
-    }))) return;
+    const paidCount = dirtyNodes.filter((n) => PAID_NODE_KINDS.has(n.kind)).length;
+    if (dirtyCount >= 2 || copies.size > 0 || paidCount > 0) {
+      const counts = new Map<string, number>();
+      for (const n of dirtyNodes) {
+        const label = NODE_KIND_BATCH_LABEL[n.kind] ?? "处理";
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+      const breakdown = [...counts.entries()].map(([k, v]) => `${k} ${v} 个`).join("、");
+      const ok = await confirm({
+        title: copies.size
+          ? `运行其他 ${dirtyCount} 个待更新节点？`
+          : `确认运行 ${dirtyCount} 个待更新节点？`,
+        body: `本次将按顺序运行：${breakdown}。${paidCount > 0 ? `其中包含 ${paidCount} 个付费生成节点，将按实际生成消耗账户积分；` : ""}已完成节点不会重做${copies.size ? "，重复草稿也会跳过" : ""}。任务提交后离开页面仍会在后台继续。`,
+        confirmText: "确认运行",
+        cancelText: "取消",
+      });
+      if (ok !== true) return;
+    }
     setStartingBatch(true);
     try {
       // Never pass an empty scope; it means the whole project on the server.
@@ -599,9 +685,9 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
           ],
         });
         focusNode(nodeId);
-        showToast(`已上传素材并创建节点「${asset.name || file.name}」`);
+        showToast(`已上传素材并创建节点「${asset.name || file.name}」`, "success");
       } catch (err) {
-        showToast(`上传失败：${studioErrorText(err)}`);
+        showToast(`上传失败：${studioErrorText(err)}`, "error");
       }
     },
     [auth, projectId, refresh, wf, focusNode, showToast],
@@ -795,7 +881,10 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
             aria-label="返回媒体工坊项目列表"
             onClick={(e) => {
               e.preventDefault();
-              navigate({ kind: "home" });
+              void guardTimelineLeave(() => {
+                setTimelineDirty(false);
+                navigate({ kind: "home" });
+              });
             }}
           >
             <Clapperboard size={19} />
@@ -851,10 +940,11 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
         </nav>
 
         <div className="flex items-center gap-1.5 min-w-0 shrink-0">
-          <div className="max-[900px]:hidden flex items-center gap-2">
+          <div className="flex items-center gap-2">
             <ProviderHealthPopover
               providers={providers}
               open={healthOpen}
+              developerMode={developerMode}
               onToggle={() => setHealthOpen((v) => !v)}
               onClose={() => setHealthOpen(false)}
             />
@@ -897,7 +987,18 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
           </button>
           <a
             href="/"
-            onClick={onBackToChat}
+            onClick={(e) => {
+              if (mode === "timeline" && timelineDirty) {
+                e.preventDefault();
+                void guardTimelineLeave(() => {
+                  setTimelineDirty(false);
+                  if (onBackToChat) onBackToChat();
+                  else window.location.assign("/");
+                });
+                return;
+              }
+              onBackToChat?.(e);
+            }}
             className={`${SWS_ICON_BTN} max-[900px]:hidden`}
             title="返回对话"
             aria-label="返回对话"
@@ -921,7 +1022,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
               aria-label="展开导演副驾驶"
             >
               <Sparkles size={14} className="shrink-0" />
-              <span className="max-[420px]:hidden">导演</span>
+              <span className="max-[420px]:hidden">导演助手</span>
               <PanelRightOpen size={14} className="max-[640px]:hidden" />
             </button>
           )}
@@ -937,9 +1038,21 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
             </button>
             {moreMenuOpen && (
               <div
-                className="absolute right-0 top-[calc(100%+6px)] w-44 py-1.5 rounded-lg border border-border bg-surface shadow-float z-[var(--z-popover-portal)] flex flex-col"
+                className="absolute right-0 top-[calc(100%+6px)] w-48 py-1.5 rounded-lg border border-border bg-surface shadow-float z-[var(--z-popover-portal)] flex flex-col"
                 role="menu"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex items-center gap-2 px-3 py-2 text-left text-meta text-fg bg-transparent border-0 cursor-pointer hover:bg-hover"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setHealthOpen(true);
+                  }}
+                >
+                  <Activity size={14} /> {developerMode ? "模型池状态" : "服务通道状态"}（
+                  {providers.kinds.filter((k) => k.state === "ready").length}/{providers.kinds.length}）
+                </button>
                 <button
                   type="button"
                   role="menuitem"
@@ -962,6 +1075,19 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 >
                   <Download size={14} /> 导出成片与费用
                 </button>
+                {view.shots.length > 0 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex items-center gap-2 px-3 py-2 text-left text-meta text-fg bg-transparent border-0 cursor-pointer hover:bg-hover"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onSwitchLegacy();
+                    }}
+                  >
+                    <LayoutGrid size={14} /> 旧版分镜看板
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -979,6 +1105,15 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                   role="menuitem"
                   onClick={(e) => {
                     setMoreMenuOpen(false);
+                    if (mode === "timeline" && timelineDirty) {
+                      e.preventDefault();
+                      void guardTimelineLeave(() => {
+                        setTimelineDirty(false);
+                        if (onBackToChat) onBackToChat();
+                        else window.location.assign("/");
+                      });
+                      return;
+                    }
                     onBackToChat?.(e);
                   }}
                   className="flex items-center gap-2 px-3 py-2 text-left text-meta text-fg no-underline hover:bg-hover"
@@ -1096,7 +1231,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                   try {
                     await wf.patchGraph({ timeline: nextTimeline, autoStale: false });
                     setTimelineDirty(false);
-                    showToast("时间轴剪辑已保存");
+                    showToast("时间轴剪辑已保存", "success");
                   } catch (err) {
                     handleActionError(err);
                     throw err;
@@ -1110,7 +1245,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                     }
                     if (composeNodeId) {
                       await wf.runNodes("single", [composeNodeId]);
-                      showToast("已启动多轨成片合成任务");
+                      showToast("已启动多轨成片合成任务，离开页面仍会在后台继续", "success");
                     } else {
                       toggleOverlay("export");
                     }
@@ -1127,164 +1262,324 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
             </div>
           )}
 
-          {toast && (
-            <output className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-full bg-fg text-bg text-body font-medium shadow-float z-[var(--z-toast)]">
-              {toast}
-            </output>
-          )}
+          {toast && <StudioShellToast toast={toast} onClose={() => setToast(null)} />}
 
           {overlay && (
-            <div
-              className="fixed inset-0 bg-black/45 flex items-center justify-center z-[var(--z-modal)] p-5 max-[640px]:p-2.5"
-              onClick={() => toggleOverlay(null)}
-            >
-              <section
-                className="w-[min(860px,100%)] max-h-[86vh] rounded-2xl border border-border bg-surface flex flex-col overflow-hidden shadow-float"
-                role="dialog"
-                aria-label={overlay === "settings" ? "项目设置" : "成片与导出"}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex items-center justify-between px-4 py-3 border-b border-border text-section shrink-0">
-                  <strong>{overlay === "settings" ? "项目需求与默认模型设置" : "成片与导出"}</strong>
-                  <button
-                    type="button"
-                    className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg"
-                    onClick={() => toggleOverlay(null)}
-                    aria-label="关闭弹窗"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-                <div className="sw-main p-4 overflow-y-auto min-h-0 flex-1 [&_.st-brief-main]:p-4 [&_.st-brief-side]:border-l-0 [&_.st-brief-side]:border-t [&_.st-brief-side]:border-border [&_.st-final]:flex-col [&_.st-final]:overflow-y-auto [&_.st-final-main]:flex-none [&_.st-final-main]:overflow-visible [&_.st-final-main]:p-3.5 [&_.st-final-side]:w-auto [&_.st-final-side]:flex-none [&_.st-final-side]:border-l-0 [&_.st-final-side]:border-t [&_.st-final-side]:border-border [&_.st-final-side-body]:overflow-visible [&_.st-final-side-body]:p-3.5">
-                  {overlay === "settings" ? (
-                    <>
-                      <ProjectTitleRenameRow
-                        auth={auth}
-                        project={project}
-                        onProject={onProject}
-                        onReload={reload}
-                        onToast={showToast}
-                      />
-                      <BriefPage
-                        auth={auth}
-                        view={view}
-                        providers={providers}
-                        onProject={onProject}
-                        onReload={reload}
-                        onDeleted={() => navigate({ kind: "home" }, true)}
-                        onEdit={onEdit}
-                      />
-                    </>
-                  ) : (
-                    <FinalPage
-                      auth={auth}
-                      view={view}
-                      onOpenBoard={() => toggleOverlay(null)}
-                      onReload={refresh}
-                    />
-                  )}
-                </div>
-              </section>
-            </div>
+            <StudioShellOverlayDialog
+              overlay={overlay}
+              auth={auth}
+              project={project}
+              view={view}
+              providers={providers}
+              wf={wf}
+              onProject={onProject}
+              onReload={reload}
+              onRefresh={refresh}
+              onToast={showToast}
+              onDeleted={() => navigate({ kind: "home" }, true)}
+              onEdit={onEdit}
+              onClose={() => toggleOverlay(null)}
+              onOpenTimeline={() => {
+                toggleOverlay(null);
+                void switchMode("timeline");
+              }}
+            />
           )}
 
           {compareNode && (
-            <div
-              className="fixed inset-0 bg-black/45 flex items-center justify-center z-[var(--z-modal)] p-5"
-              onClick={() => setCompareNodeId(null)}
-            >
-              <section
-                className="w-[min(860px,100%)] max-h-[86vh] rounded-2xl border border-border bg-surface flex flex-col overflow-hidden shadow-float"
-                role="dialog"
-                aria-label={`对比候选版本 · ${compareNode.label}`}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex items-center justify-between px-4 py-3 border-b border-border text-section">
-                  <strong>候选版本对比 · {compareNode.label}</strong>
-                  <button
-                    type="button"
-                    className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg"
-                    onClick={() => setCompareNodeId(null)}
-                    aria-label="关闭版本对比"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-                <div className="p-4 overflow-y-auto min-h-0">
-                  <StudioIuiContext.Provider value={studioIui}>
-                    <StudioTakeCompareBlock
-                      spec={{
-                        type: "studio_take_compare",
-                        title: compareNode.label,
-                        nodeId: compareNode.id,
-                        nodeLabel: compareNode.label,
-                        takes: compareTakes,
-                      }}
-                      notes={[]}
-                      streaming={false}
-                    />
-                  </StudioIuiContext.Provider>
-                </div>
-              </section>
-            </div>
+            <StudioCompareNodeDialog
+              compareNode={compareNode}
+              compareTakes={compareTakes}
+              studioIui={studioIui}
+              onClose={() => setCompareNodeId(null)}
+            />
           )}
         </main>
 
         {directorOpen && (
-          <>
-            <div
-              className="hidden max-lg:block fixed inset-0 bg-black/40 z-30"
-              aria-hidden="true"
-              onClick={() => setDirectorOpen(false)}
-            />
-            <div
-              className="w-[var(--sws-director-w,390px)] lg:max-w-[min(42vw,560px)] shrink-0 min-h-0 relative flex [&>aside]:flex-1 [&>aside]:min-w-0 max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:w-[min(420px,calc(100vw-24px))] max-lg:z-40 max-lg:shadow-float"
-              ref={directorRef}
-            >
-              {!compact && (
-                <div
-                  className="absolute -left-[3px] top-0 bottom-0 w-1.5 cursor-col-resize z-10"
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label="调整导演面板宽度"
-                  tabIndex={0}
-                  aria-valuemin={320}
-                  aria-valuemax={560}
-                  aria-valuenow={directorWidth}
-                  onKeyDown={event => {
-                    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                    event.preventDefault();
-                    const delta = event.key === "ArrowLeft" ? 20 : -20;
-                    setDirectorWidth(w => Math.min(560, Math.max(320, w + delta)));
-                  }}
-                  onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-                  onPointerMove={handleResizePointerMove}
-                />
-              )}
-              <StudioDirectorLive
-                view={view}
-                providers={providers}
-                nodes={canvasNodes}
-                selectedNodeIds={selectedNodeIds}
-                turns={wf.directorTurns}
-                streaming={wf.streaming}
-                streamError={wf.streamError}
-                studioIui={studioIui}
-                onSelectNodes={setSelectedNodeIds}
-                onFocusNode={focusNode}
-                preview={wf.directorPreview}
-                files={directorFiles}
-                onSend={wf.sendDirectorStream}
-                onStop={wf.stopDirectorStream}
-                onClose={() => setDirectorOpen(false)}
-                onOpenSettings={() => toggleOverlay("settings")}
-                focusSeq={directorFocusSeq}
-                draftRef={directorDraft}
-              />
-            </div>
-          </>
+          <StudioDirectorDrawer
+            compact={compact}
+            directorWidth={directorWidth}
+            directorRef={directorRef}
+            onAdjustWidth={(delta) => setDirectorWidth((w) => Math.min(560, Math.max(320, w + delta)))}
+            onResizePointerMove={handleResizePointerMove}
+            view={view}
+            providers={providers}
+            nodes={canvasNodes}
+            selectedNodeIds={selectedNodeIds}
+            turns={wf.directorTurns}
+            streaming={wf.streaming}
+            streamError={wf.streamError}
+            studioIui={studioIui}
+            onSelectNodes={setSelectedNodeIds}
+            onFocusNode={focusNode}
+            preview={wf.directorPreview}
+            files={directorFiles}
+            onSend={wf.sendDirectorStream}
+            onStop={wf.stopDirectorStream}
+            onClose={() => setDirectorOpen(false)}
+            onOpenSettings={() => toggleOverlay("settings")}
+            focusSeq={directorFocusSeq}
+            draftRef={directorDraft}
+          />
         )}
       </div>
+    </div>
+  );
+}
+
+type StudioDirectorDrawerProps = StudioDirectorLiveProps & {
+  compact: boolean;
+  directorWidth: number;
+  directorRef: React.RefObject<HTMLDivElement | null>;
+  onAdjustWidth: (delta: number) => void;
+  onResizePointerMove: React.PointerEventHandler<HTMLDivElement>;
+};
+
+function StudioDirectorDrawer({
+  compact,
+  directorWidth,
+  directorRef,
+  onAdjustWidth,
+  onResizePointerMove,
+  onClose,
+  ...liveProps
+}: StudioDirectorDrawerProps) {
+  return (
+    <>
+      <div
+        className="hidden max-lg:block fixed inset-0 bg-black/40 z-30"
+        aria-hidden="true"
+        onClick={onClose}
+      />
+      <div
+        className="w-[var(--sws-director-w,390px)] lg:max-w-[min(42vw,560px)] shrink-0 min-h-0 relative flex [&>aside]:flex-1 [&>aside]:min-w-0 max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:w-[min(420px,calc(100vw-24px))] max-lg:z-40 max-lg:shadow-float"
+        ref={directorRef}
+      >
+        {!compact && (
+          <div
+            className="absolute -left-[3px] top-0 bottom-0 w-1.5 cursor-col-resize z-10"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整导演面板宽度"
+            tabIndex={0}
+            aria-valuemin={320}
+            aria-valuemax={560}
+            aria-valuenow={directorWidth}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              onAdjustWidth(event.key === "ArrowLeft" ? 20 : -20);
+            }}
+            onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+            onPointerMove={onResizePointerMove}
+          />
+        )}
+        <StudioDirectorLive {...liveProps} onClose={onClose} />
+      </div>
+    </>
+  );
+}
+
+function StudioShellToast({
+  toast,
+  onClose,
+}: {
+  toast: { msg: string; tone: "info" | "success" | "error" };
+  onClose: () => void;
+}) {
+  return (
+    <div
+      role={toast.tone === "error" ? "alert" : "status"}
+      aria-live={toast.tone === "error" ? "assertive" : "polite"}
+      data-testid="studio-shell-toast"
+      data-tone={toast.tone}
+      className={`absolute bottom-4 left-1/2 -translate-x-1/2 max-w-[min(520px,calc(100%-24px))] px-3.5 py-2 rounded-xl text-body font-medium shadow-float z-[var(--z-toast)] inline-flex items-center gap-2 ${
+        toast.tone === "error"
+          ? "oc-callout oc-callout-danger bg-elevated text-danger"
+          : toast.tone === "success"
+            ? "oc-callout oc-callout-success bg-elevated text-success"
+            : "bg-fg text-bg"
+      }`}
+    >
+      {toast.tone === "error" && <AlertCircle size={15} className="shrink-0" aria-hidden="true" />}
+      <span className="min-w-0 break-words">{toast.msg}</span>
+      <button
+        type="button"
+        aria-label="关闭提示"
+        onClick={onClose}
+        className="ml-1 inline-flex size-5 shrink-0 items-center justify-center rounded opacity-70 hover:opacity-100"
+      >
+        <X size={13} />
+      </button>
+    </div>
+  );
+}
+
+async function recomposeWorkflowCut(
+  wf: ReturnType<typeof useStudioWorkflow>,
+  opts: { resolution: ExportResolution; subtitles: ExportSubtitles },
+  onFallbackTimeline: () => void,
+) {
+  const composeNode = wf.nodes.find((n) => n.kind === "compose_cut");
+  if (!composeNode) {
+    onFallbackTimeline();
+    return;
+  }
+  await wf.patchGraph({
+    upsertNodes: [
+      {
+        id: composeNode.id,
+        kind: composeNode.kind,
+        label: composeNode.label,
+        position: composeNode.position,
+        config: { ...composeNode.config, resolution: opts.resolution, subtitles: opts.subtitles },
+        groupId: composeNode.groupId,
+      },
+    ],
+    timeline: { ...wf.timeline, resolution: opts.resolution, subtitles: opts.subtitles },
+    autoStale: false,
+  });
+  await wf.runNodes("single", [composeNode.id]);
+}
+
+function StudioShellOverlayDialog({
+  overlay,
+  auth,
+  project,
+  view,
+  providers,
+  wf,
+  onProject,
+  onReload,
+  onRefresh,
+  onToast,
+  onDeleted,
+  onEdit,
+  onClose,
+  onOpenTimeline,
+}: {
+  overlay: "settings" | "export";
+  auth: AuthSession;
+  project: StudioProject;
+  view: StudioProjectView;
+  providers: ProvidersView;
+  wf: ReturnType<typeof useStudioWorkflow>;
+  onProject: (p: StudioProject) => void;
+  onReload: () => Promise<void>;
+  onRefresh: () => void;
+  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onDeleted: () => void;
+  onEdit: () => void;
+  onClose: () => void;
+  onOpenTimeline: () => void;
+}) {
+  return (
+    <div
+      className="fixed inset-0 bg-black/45 flex items-center justify-center z-[var(--z-modal)] p-5 max-[640px]:p-2.5"
+      onClick={onClose}
+    >
+      <section
+        className="w-[min(860px,100%)] max-h-[86vh] rounded-2xl border border-border bg-surface flex flex-col overflow-hidden shadow-float"
+        role="dialog"
+        aria-label={overlay === "settings" ? "项目设置" : "成片与导出"}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-4 py-3 border-b border-border text-section shrink-0">
+          <strong>{overlay === "settings" ? "项目需求与默认模型设置" : "成片与导出"}</strong>
+          <button
+            type="button"
+            className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg"
+            onClick={onClose}
+            aria-label="关闭弹窗"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="sw-main p-4 overflow-y-auto min-h-0 flex-1 [&_.st-brief-main]:p-4 [&_.st-brief-side]:border-l-0 [&_.st-brief-side]:border-t [&_.st-brief-side]:border-border [&_.st-final]:flex-col [&_.st-final]:overflow-y-auto [&_.st-final-main]:flex-none [&_.st-final-main]:overflow-visible [&_.st-final-main]:p-3.5 [&_.st-final-side]:w-auto [&_.st-final-side]:flex-none [&_.st-final-side]:border-l-0 [&_.st-final-side]:border-t [&_.st-final-side]:border-border [&_.st-final-side-body]:overflow-visible [&_.st-final-side-body]:p-3.5">
+          {overlay === "settings" ? (
+            <>
+              <ProjectTitleRenameRow
+                auth={auth}
+                project={project}
+                onProject={onProject}
+                onReload={onReload}
+                onToast={onToast}
+              />
+              <BriefPage
+                auth={auth}
+                view={view}
+                providers={providers}
+                onProject={onProject}
+                onReload={onReload}
+                onDeleted={onDeleted}
+                onEdit={onEdit}
+              />
+            </>
+          ) : (
+            <FinalPage
+              auth={auth}
+              view={view}
+              onOpenBoard={onClose}
+              onReload={onRefresh}
+              onRecomposeWorkflow={(opts) => recomposeWorkflowCut(wf, opts, onOpenTimeline)}
+            />
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function StudioCompareNodeDialog({
+  compareNode,
+  compareTakes,
+  studioIui,
+  onClose,
+}: {
+  compareNode: { id: string; label: string };
+  compareTakes: Parameters<typeof StudioTakeCompareBlock>[0]["spec"]["takes"];
+  studioIui: React.ContextType<typeof StudioIuiContext>;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      className="fixed inset-0 bg-black/45 flex items-center justify-center z-[var(--z-modal)] p-5"
+      onClick={onClose}
+    >
+      <section
+        className="w-[min(860px,100%)] max-h-[86vh] rounded-2xl border border-border bg-surface flex flex-col overflow-hidden shadow-float"
+        role="dialog"
+        aria-label={`对比候选版本 · ${compareNode.label}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-4 py-3 border-b border-border text-section">
+          <strong>候选版本对比 · {compareNode.label}</strong>
+          <button
+            type="button"
+            className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg"
+            onClick={onClose}
+            aria-label="关闭版本对比"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="p-4 overflow-y-auto min-h-0">
+          <StudioIuiContext.Provider value={studioIui}>
+            <StudioTakeCompareBlock
+              spec={{
+                type: "studio_take_compare",
+                title: compareNode.label,
+                nodeId: compareNode.id,
+                nodeLabel: compareNode.label,
+                takes: compareTakes,
+              }}
+              notes={[]}
+              streaming={false}
+            />
+          </StudioIuiContext.Provider>
+        </div>
+      </section>
     </div>
   );
 }

@@ -340,7 +340,7 @@ function ReusePromptButton({ job, onReuse }: { job: MediaGenerationJob; onReuse:
       onClick={() => onReuse(job)}
     >
       <RotateCcw size={12} />
-      继续
+      重试
     </Button>
   )
 }
@@ -412,7 +412,6 @@ function JobResult({ job, auth }: { job: MediaGenerationJob; auth: AuthSession |
               {...({ 'webkit-playsinline': 'true', 'x5-playsinline': 'true' } as Record<string, string>)}
               preload="metadata"
               src={resultUrl}
-              onEnded={collapseResult}
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -731,7 +730,7 @@ export function MediaTaskCenter({
             <span className="oc-icon-badge size-9 shrink-0 rounded-xl" aria-hidden="true">
               <Film size={16} strokeWidth={1.8} />
             </span>
-            <p className="pt-1 leading-relaxed">本账号暂未开放本地 H3 视频生成。</p>
+            <p className="pt-1 leading-relaxed">本账号暂未开放视频生成功能。</p>
           </div>
         )}
         {capability?.available && capability.workerReachable === false && (
@@ -825,7 +824,7 @@ export function MediaTaskCenter({
                           </p>
                           {shot.stale && project.status !== 'canceled' && (
                             <Badge tone="warning" size="sm">
-                              依赖已变
+                              前置分镜已更新
                             </Badge>
                           )}
                         </div>
@@ -1046,7 +1045,7 @@ export function MediaTaskCenter({
                 <Film size={20} strokeWidth={1.8} />
               </span>
               <p className="text-body leading-relaxed text-muted">
-                还没有视频任务。直接告诉 Agent 想制作的内容即可。
+                还没有视频任务。直接告诉助手想制作的内容即可。
               </p>
             </div>
           )}

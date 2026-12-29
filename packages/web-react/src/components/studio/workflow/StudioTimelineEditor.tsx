@@ -52,9 +52,9 @@ import type { AuthSession } from "../../../lib/types";
 import { MediaThumb } from "../MediaThumb";
 
 const TL_ICON_BTN =
-  "inline-flex items-center justify-center size-7 rounded-sm text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-35 disabled:cursor-default";
+  "inline-flex items-center justify-center size-7 rounded-sm text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-35 disabled:cursor-default [@media(hover:none)]:size-11";
 const TL_MINI_BTN =
-  "inline-flex items-center justify-center size-[22px] rounded-xs text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-30 disabled:cursor-default";
+  "inline-flex items-center justify-center size-[22px] rounded-xs text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-30 disabled:cursor-default [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11";
 const TL_NUM_INPUT =
   "w-16 h-[26px] px-1.5 rounded-sm border border-border-strong bg-surface text-fg font-mono text-meta outline-none focus:border-accent";
 function tlPillClass(state?: "active" | "danger"): string {
@@ -1259,7 +1259,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                           onClick={() => removeClip(clip.id)}
                           aria-label={`移除 ${clip.label}`}
                           title="移除片段"
-                          className={`${TL_MINI_BTN} hover:text-danger`}
+                          className={`${TL_MINI_BTN} ml-2 border-l border-border/60 pl-1.5 hover:text-danger`}
                         >
                           <Trash2 size={11} />
                         </button>
@@ -1515,8 +1515,8 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
               <span className="text-meta text-muted mr-1">字幕</span>
               {(
                 [
-                  ["burn", "烧录字幕"],
-                  ["srt", "外挂 SRT"],
+                  ["burn", "画面内嵌字幕"],
+                  ["srt", "独立字幕文件 (.srt)"],
                   ["none", "无字幕"],
                 ] as const
               ).map(([sub, label]) => {

@@ -1,8 +1,8 @@
-import { AlertTriangle, Crown, LogOut } from "lucide-react";
+import { AlertTriangle, Crown, LifeBuoy, LogOut } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import type { AuthSession, OrgMember, OrgSummary } from "../../lib/types";
-import { Alert, Button, Input, Modal, Select, Spinner, useToast } from "../ui";
+import { Alert, Button, CopyChip, Input, Modal, Select, Spinner, useToast } from "../ui";
 import { orgErrText, orgRoleLabel } from "./orgShared";
 
 export interface SettingsDangerZoneProps {
@@ -16,6 +16,7 @@ export interface SettingsDangerZoneProps {
 /**
  * 组织危险操作区（独立子组件，内置二次确认 Modal）：
  * - `owner`：将组织所有权转让给其他活跃成员（需输入组织名二次确认）；
+ *   若为单人组织（`member_count <= 1`），明确展示「邀请新拥有者后转让」与「联系客服协助解散/注销」双路径，避免死循环；
  * - `admin` / `member`：自主退出当前组织（二次确认弹窗）。
  */
 export function SettingsDangerZone({
@@ -38,6 +39,9 @@ export function SettingsDangerZone({
   const [transferConfirmName, setTransferConfirmName] = useState("");
   const [transferring, setTransferring] = useState(false);
   const [transferErr, setTransferErr] = useState<string | null>(null);
+
+  const isSoloOwner = isOwner && org.member_count <= 1;
+  const supportTicketInfo = `组织注销/解散申请｜组织名称：${org.name}｜组织 ID：${org.id}`;
 
   useEffect(() => {
     if (!transferModalOpen || !isOwner) return;
@@ -130,28 +134,60 @@ export function SettingsDangerZone({
         </div>
 
         {isOwner ? (
-          <div className="mt-4 flex flex-col gap-3 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 flex-1">
-              <div className="text-body font-semibold text-fg">转让组织所有权</div>
-              <p className="mt-0.5 text-caption text-muted">
-                将拥有者身份移交给组织内另一位活跃成员；转让后你的角色将降为管理员（如需退出组织请先完成转让）。
-              </p>
+          <div className="mt-4 flex flex-col gap-4 border-t border-border/60 pt-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <div className="text-body font-semibold text-fg">转让组织所有权</div>
+                <p className="mt-0.5 text-caption text-muted">
+                  将拥有者身份移交给组织内另一位活跃成员；转让后你的角色将降为管理员（如需退出组织请先完成转让）。
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  setTransferConfirmName("");
+                  setTransferErr(null);
+                  setTransferModalOpen(true);
+                }}
+                data-testid="org-open-transfer-btn"
+                className="shrink-0 gap-1.5 [@media(hover:none)]:min-h-11"
+              >
+                <Crown size={14} strokeWidth={1.75} />
+                转让组织所有权
+              </Button>
             </div>
-            <Button
-              type="button"
-              variant="danger"
-              size="sm"
-              onClick={() => {
-                setTransferConfirmName("");
-                setTransferErr(null);
-                setTransferModalOpen(true);
-              }}
-              data-testid="org-open-transfer-btn"
-              className="shrink-0 gap-1.5 [@media(hover:none)]:min-h-11"
-            >
-              <Crown size={14} strokeWidth={1.75} />
-              转让组织所有权
-            </Button>
+
+            {isSoloOwner && (
+              <div
+                className="oc-surface-recessed flex flex-col gap-2.5 rounded-xl p-3.5"
+                data-testid="org-solo-owner-guidance"
+              >
+                <div className="flex items-center gap-1.5 text-meta font-semibold text-fg">
+                  <LifeBuoy size={14} strokeWidth={1.75} className="text-warning" aria-hidden="true" />
+                  当前组织仅你 1 位成员，如何退出或解散组织？
+                </div>
+                <ul className="list-disc space-y-1 pl-4 text-caption leading-relaxed text-muted">
+                  <li>
+                    <strong className="font-medium text-fg">方式一（保留组织并移交）</strong>
+                    ：先在「成员与邀请」中邀请新拥有者加入，再通过上方「转让组织所有权」完成交接后即可自行退出。
+                  </li>
+                  <li>
+                    <strong className="font-medium text-fg">方式二（解散 / 注销组织）</strong>
+                    ：单人组织涉及余额与发票资产核销，暂不支持在线自助注销。请复制下方组织信息联系平台客服协助解散。
+                  </li>
+                </ul>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-caption text-faint">
+                  <span>客服核验信息：</span>
+                  <CopyChip
+                    value={supportTicketInfo}
+                    label={`复制组织信息（${org.name}）`}
+                    className="bg-surface text-fg"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="mt-4 flex flex-col gap-3 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">
@@ -218,84 +254,111 @@ export function SettingsDangerZone({
         </div>
       </Modal>
 
-      <Modal
+      <TransferOwnerModal
         open={transferModalOpen}
         onOpenChange={(o) => !transferring && setTransferModalOpen(o)}
-        size="md"
-        title="转让组织所有权"
-      >
-        <div className="flex flex-col gap-4">
-          <Alert tone="warning" className="text-meta">
-            转让完成后新拥有者将接管全部计费、套餐续费、默认钱包开关与成员角色权限，你本人将转为管理员。
-          </Alert>
-
-          {membersLoading ? (
-            <div className="flex items-center gap-2 py-4 text-body text-muted">
-              <Spinner size={15} /> 正在加载可接任成员…
-            </div>
-          ) : memberOptions.length === 0 ? (
-            <p className="text-body text-muted">
-              当前组织暂无其他活跃成员可接任拥有者，请先在「成员与邀请」中邀请新成员加入。
-            </p>
-          ) : (
-            <>
-              <div className="flex flex-col gap-1.5">
-                <span className="text-meta font-medium text-fg">选择新拥有者</span>
-                <Select
-                  aria-label="选择新拥有者"
-                  value={targetOwnerId}
-                  onValueChange={setTargetOwnerId}
-                  options={memberOptions}
-                />
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="org-transfer-confirm-input" className="text-meta font-medium text-fg">
-                  请输入组织名称「{org.name}」确认操作
-                </label>
-                <Input
-                  id="org-transfer-confirm-input"
-                  value={transferConfirmName}
-                  onChange={(e) => setTransferConfirmName(e.target.value)}
-                  placeholder={org.name}
-                />
-              </div>
-            </>
-          )}
-
-          {transferErr && (
-            <Alert tone="danger" className="text-meta">
-              {transferErr}
-            </Alert>
-          )}
-
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={transferring}
-              onClick={() => setTransferModalOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              variant="danger"
-              disabled={
-                transferring ||
-                memberOptions.length === 0 ||
-                !targetOwnerId ||
-                transferConfirmName.trim() !== org.name.trim()
-              }
-              onClick={() => void handleConfirmTransfer()}
-              data-testid="org-confirm-transfer-btn"
-            >
-              {transferring ? <Spinner size={14} /> : null}
-              确认转让所有权
-            </Button>
-          </div>
-        </div>
-      </Modal>
+        orgName={org.name}
+        supportTicketInfo={supportTicketInfo}
+        membersLoading={membersLoading}
+        memberOptions={memberOptions}
+        targetOwnerId={targetOwnerId}
+        onTargetOwnerChange={setTargetOwnerId}
+        transferConfirmName={transferConfirmName}
+        onTransferConfirmNameChange={setTransferConfirmName}
+        transferErr={transferErr}
+        transferring={transferring}
+        onConfirm={() => void handleConfirmTransfer()}
+      />
     </>
+  );
+}
+
+interface TransferOwnerModalProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  orgName: string;
+  supportTicketInfo: string;
+  membersLoading: boolean;
+  memberOptions: Array<{ value: string; label: string; description: string }>;
+  targetOwnerId: string;
+  onTargetOwnerChange: (value: string) => void;
+  transferConfirmName: string;
+  onTransferConfirmNameChange: (value: string) => void;
+  transferErr: string | null;
+  transferring: boolean;
+  onConfirm: () => void;
+}
+
+function TransferOwnerModal(props: TransferOwnerModalProps) {
+  const {
+    open, onOpenChange, orgName, supportTicketInfo, membersLoading, memberOptions,
+    targetOwnerId, onTargetOwnerChange, transferConfirmName, onTransferConfirmNameChange,
+    transferErr, transferring, onConfirm,
+  } = props;
+  const confirmDisabled =
+    transferring ||
+    memberOptions.length === 0 ||
+    !targetOwnerId ||
+    transferConfirmName.trim() !== orgName.trim();
+  return (
+    <Modal open={open} onOpenChange={onOpenChange} size="md" title="转让组织所有权">
+      <div className="flex flex-col gap-4">
+        <Alert tone="warning" className="text-meta">
+          转让完成后新拥有者将接管全部计费、套餐续费、默认钱包开关与成员角色权限，你本人将转为管理员。
+        </Alert>
+
+        {membersLoading ? (
+          <div className="flex items-center gap-2 py-4 text-body text-muted">
+            <Spinner size={15} /> 正在加载可接任成员…
+          </div>
+        ) : memberOptions.length === 0 ? (
+          <div className="oc-surface-recessed flex flex-col gap-2.5 rounded-xl p-3.5 text-body text-muted">
+            <p>当前组织暂无其他活跃成员可接任拥有者，你可以选择以下任一方式：</p>
+            <ul className="list-disc space-y-1 pl-4 text-meta">
+              <li>先在「成员与邀请」中邀请一位新成员加入，随后返回此处将所有权转让给对方。</li>
+              <li>若希望解散或注销当前单人组织，请复制下方组织信息联系平台客服协助处理。</li>
+            </ul>
+            <div className="pt-0.5">
+              <CopyChip value={supportTicketInfo} label={`复制组织信息（${orgName}）`} className="bg-surface text-fg" />
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-meta font-medium text-fg">选择新拥有者</span>
+              <Select aria-label="选择新拥有者" value={targetOwnerId} onValueChange={onTargetOwnerChange} options={memberOptions} />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="org-transfer-confirm-input" className="text-meta font-medium text-fg">
+                请输入组织名称「{orgName}」确认操作
+              </label>
+              <Input
+                id="org-transfer-confirm-input"
+                value={transferConfirmName}
+                onChange={(e) => onTransferConfirmNameChange(e.target.value)}
+                placeholder={orgName}
+              />
+            </div>
+          </>
+        )}
+
+        {transferErr && (
+          <Alert tone="danger" className="text-meta">
+            {transferErr}
+          </Alert>
+        )}
+
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" disabled={transferring} onClick={() => onOpenChange(false)}>
+            取消
+          </Button>
+          <Button type="button" variant="danger" disabled={confirmDisabled} onClick={onConfirm} data-testid="org-confirm-transfer-btn">
+            {transferring ? <Spinner size={14} /> : null}
+            确认转让所有权
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }

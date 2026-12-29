@@ -26,6 +26,9 @@ export function engineUiHints(engine?: string): Readonly<EngineHints> | undefine
 }
 
 export const IMAGE_CAPABILITY_NOTICE_TEXT =
+  "当前模型暂不支持直接看图，发送后无法识别图片内容，建议切换支持看图的模型";
+
+export const IMAGE_CAPABILITY_NOTICE_DEV_TEXT =
   "当前模型不支持原生图片输入，发送后图片将被文字占位，建议切换支持视觉的模型";
 
 export const FORCED_UNATTENDED_SETTINGS_HINT =

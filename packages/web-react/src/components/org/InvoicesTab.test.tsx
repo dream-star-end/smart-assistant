@@ -178,4 +178,19 @@ describe("InvoicesTab（账单、充值订单、积分流水与发票工作区�
     expect(screen.queryByRole("button", { name: "申请开票" })).not.toBeInTheDocument();
     expect(screen.getByText(/电子普票已发送至邮箱/)).toBeInTheDocument();
   });
+
+  test("未填发票抬头时禁用申请开票并展示去填写抬头引导，订单主标题展示业务用途且未知状态中文兜底", async () => {
+    vi.mocked(api.getOrgInvoiceProfile).mockResolvedValue(null);
+    vi.mocked(api.listOrgInvoices).mockResolvedValue([
+      { ...sampleInvoices[0], status: "reviewing" as OrgInvoiceRequest["status"] },
+    ]);
+
+    render(<InvoicesTab auth={auth} canManageBilling org={sampleOrg} />);
+    expect(await screen.findByText("组织钱包充值")).toBeInTheDocument();
+    expect(screen.getByText("处理中")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: "申请开票" })).toBeDisabled();
+    expect(screen.getByTestId("invoice-goto-profile-btn")).toBeInTheDocument();
+  });
 });

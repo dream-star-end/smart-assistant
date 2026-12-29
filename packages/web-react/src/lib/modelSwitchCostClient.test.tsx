@@ -2,10 +2,12 @@ import { cleanup, render } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { api, ApiError } from './api'
 import { createMemoryAuthSession } from './authSession'
+import { setDeveloperModeEnabled } from './developerMode'
 import { ModelSwitchCostSummary, createModelSwitchCostAuthorizer } from './modelSwitchCostClient'
 import { fixtureSwitchQuote } from '../../browser-tests/model-switch-cost-fixture.mjs'
 afterEach(() => {
   cleanup()
+  setDeveloperModeEnabled(false)
   vi.restoreAllMocks()
 })
 test('malformed successful API data cannot authorize a switch or masquerade as offline work', async () => {
@@ -84,7 +86,7 @@ test('navigation preserves a submitted cheap task but never opens its fee prompt
   }
 })
 
-test('known insufficient balance does not silently authorize a low-cost switch', async () => {
+test('P0-2: known insufficient balance opens recharge modal instead of dead-end or flashing toast, and dispatches clarvy:open-settings on confirm', async () => {
   const input = {
     sessionId: 'own',
     requestId: 'm-small-insufficient',
@@ -96,16 +98,29 @@ test('known insufficient balance does not silently authorize a low-cost switch',
     balanceCredits: '1',
     canConfirm: false,
   })
-  const confirmDialog = vi.fn()
+  const confirmDialog = vi.fn().mockResolvedValue(true)
   const toast = vi.fn()
-  const authorize = createModelSwitchCostAuthorizer({
-    authRef: { current: createMemoryAuthSession(() => {}, 'fixture') },
-    confirmDialog,
-    toast,
-  })
-  expect(await authorize(input, { allowOfflineQueue: true })).toBeNull()
-  expect(confirmDialog).not.toHaveBeenCalled()
-  expect(toast).toHaveBeenCalled()
+  const onOpenSettings = vi.fn()
+  window.addEventListener('clarvy:open-settings', onOpenSettings)
+  try {
+    const authorize = createModelSwitchCostAuthorizer({
+      authRef: { current: createMemoryAuthSession(() => {}, 'fixture') },
+      confirmDialog,
+      toast,
+    })
+    expect(await authorize(input, { allowOfflineQueue: true })).toBeNull()
+    expect(confirmDialog).toHaveBeenCalledTimes(1)
+    expect(confirmDialog.mock.calls[0]?.[0]).toMatchObject({
+      title: '余额不足，无法切换模型',
+      confirmText: '去充值',
+      cancelText: '取消切换',
+      confirmDisabled: false,
+    })
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+    expect(toast).not.toHaveBeenCalled()
+  } finally {
+    window.removeEventListener('clarvy:open-settings', onOpenSettings)
+  }
 })
 
 test.each([
@@ -336,4 +351,12 @@ test('ModelSwitchCostSummary uses defined text-fg token instead of undefined tex
   const { container: riskContainer } = render(<ModelSwitchCostSummary quote={riskQuote} />)
   expect(riskContainer.querySelector('.text-foreground')).toBeNull()
   expect(riskContainer.querySelector('.text-fg')?.textContent).toBe('无法预估本轮费用')
+  expect(riskContainer.textContent).not.toContain('缓存读')
+  expect(riskContainer.textContent).not.toContain('tokens')
+
+  cleanup()
+  setDeveloperModeEnabled(true)
+  const { container: devRiskContainer } = render(<ModelSwitchCostSummary quote={riskQuote} />)
+  expect(devRiskContainer.textContent).toContain('缓存读')
+  expect(devRiskContainer.textContent).toContain('tokens')
 })

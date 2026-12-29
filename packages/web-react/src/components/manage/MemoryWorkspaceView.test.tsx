@@ -258,8 +258,9 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.queryByTestId("memory-mobile-agent-bar")).not.toBeInTheDocument();
     expect(container.textContent).not.toContain("智能体");
 
-    // 切到「关于我」
+    // 切到「关于我」：同页直接可见已记住的个人偏好与个人名片表单
     fireEvent.click(screen.getByRole("tab", { name: "关于我" }));
+    expect(await screen.findByTestId("about-me-personal-memories")).toHaveTextContent("深色模式偏好");
     expect(await screen.findByDisplayValue(/称呼：Alice/)).toBeInTheDocument();
     expect(api.getMemory).toHaveBeenCalledWith(auth, "main", "user");
     expect(screen.getByText("所有专家共享 · 已同步")).toBeInTheDocument();

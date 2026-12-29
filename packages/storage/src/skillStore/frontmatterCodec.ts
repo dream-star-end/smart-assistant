@@ -58,7 +58,7 @@ export function groupSkillDirectory(visible: readonly SkillMetadata[], draftName
     const parent = byName.get(target)
     // Missing parent, malformed names, ambiguous links, cycles and chains
     // leave the affected guide discoverable. Never bind to an untrusted overlay.
-    if (!parent || markers.has(target) || !validateSkillName(target).ok) continue
+    if (!parent || target === draftName || markers.has(target) || !validateSkillName(target).ok) continue
     if (!isDirectoryLayer(child) || !isDirectoryLayer(parent)) continue
     if (child.source === 'platform' && parent.layer !== 'platform') continue
     parentByName.set(name, target)

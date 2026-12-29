@@ -2,6 +2,7 @@ import { ChevronDown, ChevronUp, GripVertical, Plus, Workflow } from 'lucide-rea
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AuthEpochStaleError, api } from '../../lib/api'
 import { buildSchedule, cronHuman } from '../../lib/cron'
+import { useDeveloperMode } from '../../lib/developerMode'
 import {
   type BoardAgent,
   DELEGATE_IDLE_TIMEOUT_MAX_SEC,
@@ -56,15 +57,40 @@ const HOUR_OPTIONS = [
 ]
 
 const ENTRY_CONDITION_PRESETS = [
-  { value: '', label: '插入常用准入条件预设…' },
+  { value: '', label: '无限制（默认放行）' },
   { value: 'no_open_blockers', label: '无未解除阻塞项' },
   { value: 'last_run_succeeded', label: '上一阶段执行成功' },
   { value: 'has_comment_from(human)', label: '已有人工评论确认' },
-  { value: 'priority_at_least(P1)', label: '优先级 P1 及以上' },
+  { value: 'priority_at_least(P1)', label: '高优先级任务（紧急/高优）' },
   { value: 'always', label: '始终放行' },
 ]
 
-const ENTRY_HINT =
+const PROMPT_VAR_CHIPS = [
+  { label: '任务名称', token: '{{ticket.title}}' },
+  { label: '任务说明', token: '{{ticket.body}}' },
+  { label: '上次总结', token: '{{last_run.summary}}' },
+  { label: '全部评论', token: '{{comments}}' },
+] as const
+
+const PATROL_SCHEDULE_PRESETS = [
+  { value: '', label: '选择常用调度频率…' },
+  { value: '*/30 9-19 * * 1-5', label: '工作日每 30 分钟（09:00–19:00）' },
+  { value: '*/30 * * * *', label: '全天每 30 分钟' },
+  { value: '0 * * * *', label: '每小时整点' },
+  { value: '0 9 * * 1-5', label: '工作日每天 09:00' },
+  { value: '0 9 * * *', label: '每天 09:00' },
+  { value: '__clear__', label: '清空调度规则' },
+] as const
+
+function humanizeEntryCondition(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return '无限制（默认放行）'
+  const matched = ENTRY_CONDITION_PRESETS.find((item) => item.value === trimmed)
+  if (matched) return matched.label
+  return '已配置自定义准入规则'
+}
+
+const ENTRY_HINT_DEV =
   '留空默认放行。可通过上方预设快速选择，或组合规则（支持 &&、||、! 以及章节/标签/评论来源校验）。'
 
 function blankToNull(s: string): string | null {
@@ -261,6 +287,205 @@ function EditorSection({
  *   由用户决定放弃本地修改还是继续;
  * - 通过 `onDirtyChange` 把脏状态报给父级,关闭抽屉时可以拦截。
  */
+function StageExecutionSection({
+  draft, setDraft, ai, developerMode, agentOptions, modelOptions,
+}: {
+  draft: StageDraft; setDraft: (fn: (d: StageDraft) => StageDraft) => void;
+  ai: boolean; developerMode: boolean;
+  agentOptions: Array<{ value: string; label: string }>;
+  modelOptions: Array<{ value: string; label: string }>;
+}) {
+  return (
+    <EditorSection title="执行" hint={ai ? undefined : '仅 AI 阶段需要'} defaultOpen={ai}>
+      <Field label="绑定专家" hint={ai ? '只列出可绑定的专家，隐藏专家不在其中。' : '仅 AI 阶段需要绑定专家'}>
+        <Select aria-label="绑定专家" inputSize="sm" value={draft.agentId} disabled={!ai} onValueChange={(v) => setDraft((d) => ({ ...d, agentId: v }))} options={agentOptions} />
+      </Field>
+      <Field label="模型" hint={ai ? '留空则沿用该专家的默认模型。' : '仅 AI 阶段可覆盖模型'}>
+        <Select aria-label="模型覆盖" inputSize="sm" value={draft.model} disabled={!ai} onValueChange={(v) => setDraft((d) => ({ ...d, model: v }))} options={modelOptions} />
+      </Field>
+      <Field
+        label="提示词模板"
+        hint={
+          developerMode
+            ? '可用 {{ticket.identifier}} {{ticket.title}} {{ticket.body}} {{last_run.summary}} {{last_run.output}} {{comments}}'
+            : '写明希望专家在本阶段做什么；点击下方按钮可快速插入任务信息。'
+        }
+      >
+        <div className="flex flex-col gap-2">
+          <Textarea aria-label="提示词模板" rows={5} disabled={!ai} value={draft.promptTemplate} onChange={(e) => setDraft((d) => ({ ...d, promptTemplate: e.target.value }))} />
+          {ai && (
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="stage-prompt-var-chips">
+              <span className="text-caption text-faint">快速插入：</span>
+              {PROMPT_VAR_CHIPS.map((chip) => (
+                <button
+                  key={chip.token}
+                  type="button"
+                  onClick={() =>
+                    setDraft((d) => ({
+                      ...d,
+                      promptTemplate: d.promptTemplate
+                        ? `${d.promptTemplate}${d.promptTemplate.endsWith(' ') || d.promptTemplate.endsWith('\n') ? '' : ' '}${chip.token}`
+                        : chip.token,
+                    }))
+                  }
+                  className="rounded-md border border-border bg-surface px-2 py-0.5 text-caption text-muted transition-colors hover:border-accent/40 hover:text-accent"
+                >
+                  + {chip.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </Field>
+      {developerMode && (
+        <Field label="工具集" hint="逗号分隔；留空则用专家默认">
+          <Input aria-label="工具集" inputSize="sm" value={draft.toolsets} onChange={(e) => setDraft((d) => ({ ...d, toolsets: e.target.value }))} />
+        </Field>
+      )}
+      <Field label="推理档位">
+        <Select
+          aria-label="推理档位"
+          inputSize="sm"
+          value={draft.effort}
+          onValueChange={(v) => setDraft((d) => ({ ...d, effort: v }))}
+          options={[
+            { value: '', label: '跟随专家默认' },
+            ...STAGE_EFFORTS.map((k) => ({ value: k, label: STAGE_EFFORT_LABEL[k] })),
+          ]}
+        />
+      </Field>
+      <Field label="无活动超时（秒）" hint={`连续无输出达到该值才中断；活跃任务不受 45 分钟总时长限制。上限 ${DELEGATE_IDLE_TIMEOUT_MAX_SEC} 秒`}>
+        <Input aria-label="单次超时" type="number" min={1} max={DELEGATE_IDLE_TIMEOUT_MAX_SEC} inputSize="sm" value={draft.timeoutSec} onChange={(e) => setDraft((d) => ({ ...d, timeoutSec: e.target.value }))} />
+      </Field>
+    </EditorSection>
+  )
+}
+
+function StagePatrolCronFields({
+  draft, setDraft, human, developerMode, cronPreview, cronErr,
+}: {
+  draft: StageDraft; setDraft: (fn: (d: StageDraft) => StageDraft) => void;
+  human: boolean; developerMode: boolean; cronPreview: string; cronErr: string | null;
+}) {
+  const devHint = human
+    ? '人工阶段不参与自动调度，不能填写自动调度表达式。'
+    : cronPreview ? `预览：${cronPreview}` : '5 段 Cron：分 时 日 月 周，例如 */30 9-19 * * 1-5'
+  const userHint = human
+    ? '人工阶段不参与自动调度。'
+    : cronPreview ? `当前节奏：${cronPreview}` : '留空或由上方频率预设自动填充。'
+  if (developerMode) {
+    return (
+      <>
+        <Field label="自动调度表达式" hint={devHint} error={cronErr ?? undefined}>
+          <Input aria-label="自动调度表达式" inputSize="sm" disabled={human} placeholder="*/30 9-19 * * 1-5" value={human ? '' : draft.patrolCron} onChange={(e) => setDraft((d) => ({ ...d, patrolCron: e.target.value }))} />
+        </Field>
+        <Field label="自动调度时区">
+          <Input aria-label="自动调度时区" inputSize="sm" disabled={human} value={draft.patrolTimezone} onChange={(e) => setDraft((d) => ({ ...d, patrolTimezone: e.target.value }))} />
+        </Field>
+      </>
+    )
+  }
+  return (
+    <details open={Boolean(cronErr)} data-testid="stage-patrol-cron-details" className="rounded-lg border border-border/60 bg-bg/40 px-2.5 py-2">
+      <summary className="cursor-pointer select-none text-caption font-medium text-muted">
+        自定义调度表达式与时区（开发者）
+      </summary>
+      <div className="mt-2 flex flex-col gap-2.5">
+        <Field label="自动调度表达式" hint={userHint} error={cronErr ?? undefined}>
+          <Input aria-label="自动调度表达式" inputSize="sm" disabled={human} placeholder="例如：*/30 9-19 * * 1-5" value={human ? '' : draft.patrolCron} onChange={(e) => setDraft((d) => ({ ...d, patrolCron: e.target.value }))} />
+        </Field>
+        <Field label="自动调度时区">
+          <Input aria-label="自动调度时区" inputSize="sm" disabled={human} value={draft.patrolTimezone} onChange={(e) => setDraft((d) => ({ ...d, patrolTimezone: e.target.value }))} />
+        </Field>
+      </div>
+    </details>
+  )
+}
+
+function AddStageForm({
+  pipelineId, isExpanded, newStageName, setNewStageName, newStageKind, setNewStageKind,
+  newStageAgentId, setNewStageAgentId, newStagePrompt, setNewStagePrompt, agents, saving, onAdd,
+}: {
+  pipelineId: string; isExpanded: boolean; newStageName: string; setNewStageName: (v: string) => void;
+  newStageKind: StageKind; setNewStageKind: (v: StageKind) => void;
+  newStageAgentId: string; setNewStageAgentId: (v: string) => void;
+  newStagePrompt: string; setNewStagePrompt: (v: string) => void;
+  agents: BoardAgent[]; saving: boolean; onAdd: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2 pt-1">
+      <div className="flex flex-wrap items-end gap-2">
+        <Input aria-label="新阶段名称" inputSize="sm" className="min-w-[8rem] flex-1" placeholder="新阶段名称" value={isExpanded ? newStageName : ''} onChange={(e) => setNewStageName(e.target.value)} />
+        <Select aria-label="新阶段类型" className="w-28" inputSize="sm" value={newStageKind} onValueChange={(v) => setNewStageKind(v as StageKind)} options={STAGE_KINDS.map((k) => ({ value: k, label: STAGE_KIND_LABEL[k] }))} />
+        {newStageKind === 'ai' && (
+          <Select
+            aria-label="新阶段绑定专家"
+            data-testid={`stage-add-agent-${pipelineId}`}
+            className="min-w-[9rem] flex-1 sm:flex-none"
+            inputSize="sm"
+            value={newStageAgentId}
+            onValueChange={setNewStageAgentId}
+            placeholder="选择绑定专家"
+            options={[{ value: '', label: '请选择绑定专家' }, ...agents.map((a) => ({ value: a.id, label: a.name || a.id }))]}
+          />
+        )}
+        <Button type="button" size="sm" variant="secondary" data-testid={`stage-add-${pipelineId}`} loading={saving} onClick={onAdd}>
+          <Plus size={14} />
+          新增阶段
+        </Button>
+      </div>
+      {newStageKind === 'ai' && (
+        <Input aria-label="新阶段任务指令（选填）" inputSize="sm" placeholder="选填：写明本阶段希望专家做什么，留空将自动生成默认指令" value={isExpanded ? newStagePrompt : ''} onChange={(e) => setNewStagePrompt(e.target.value)} />
+      )}
+      <p className="text-caption text-muted">
+        可直接新增 AI 阶段并选择绑定专家一步创建，也可新增人工确认阶段或规则闸门。
+      </p>
+    </div>
+  )
+}
+
+function NewPipelineCard({
+  developerMode, newPipeName, setNewPipeName, newPipeType, setNewPipeType,
+  newPipeDefault, setNewPipeDefault, saving, onCreate,
+}: {
+  developerMode: boolean; newPipeName: string; setNewPipeName: (v: string) => void;
+  newPipeType: TicketType; setNewPipeType: (v: TicketType) => void;
+  newPipeDefault: boolean; setNewPipeDefault: (v: boolean) => void;
+  saving: boolean; onCreate: () => void;
+}) {
+  return (
+    <Card padding="sm" className="flex flex-col gap-2.5">
+      <div className="flex items-center gap-2">
+        <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg" aria-hidden>
+          <Plus size={14} />
+        </span>
+        <h3 className="text-section font-semibold tracking-tight text-fg">新建执行流程</h3>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="名称" className="min-w-[8rem] flex-1">
+          <Input aria-label="新流水线名称" data-testid="pipeline-create-name" inputSize="sm" value={newPipeName} onChange={(e) => setNewPipeName(e.target.value)} />
+        </Field>
+        {developerMode && (
+          <Field label="任务类型" className="w-32">
+            <Select aria-label="新流水线类型" inputSize="sm" value={newPipeType} onValueChange={(v) => setNewPipeType(v as TicketType)} options={TICKET_TYPES.map((t) => ({ value: t, label: TICKET_TYPE_LABEL[t] }))} />
+          </Field>
+        )}
+      </div>
+      <div className="oc-surface-recessed flex items-center justify-between gap-3 rounded-lg px-3 py-2">
+        <span className="text-meta font-medium text-fg">
+          {developerMode ? '设为该类型默认流程' : '设为项目默认流程'}
+        </span>
+        <Switch aria-label="设为该类型默认线" checked={newPipeDefault} onCheckedChange={setNewPipeDefault} />
+      </div>
+      <div>
+        <Button type="button" size="sm" variant="primary" data-testid="pipeline-create-submit" loading={saving} onClick={onCreate}>
+          创建流程
+        </Button>
+      </div>
+    </Card>
+  )
+}
+
 function StageEditor({
   stage,
   agents,
@@ -277,6 +502,7 @@ function StageEditor({
   onDirtyChange?: (stageId: string, dirty: boolean) => void
 }) {
   const toast = useToast()
+  const [developerMode] = useDeveloperMode()
   const [draft, setDraft] = useState<StageDraft>(() => draftFromStage(stage))
   // baseline = 当前草稿所依据的服务端版本;draft 与它不同即为「有未保存修改」。
   const baselineRef = useRef<StageDraft>(draftFromStage(stage))
@@ -388,32 +614,57 @@ function StageEditor({
             options={STAGE_KINDS.map((k) => ({ value: k, label: STAGE_KIND_LABEL[k] }))}
           />
         </Field>
-        <Field label="准入条件" hint={ENTRY_HINT}>
+        <Field
+          label="准入条件"
+          hint={
+            developerMode
+              ? ENTRY_HINT_DEV
+              : `当前规则：${humanizeEntryCondition(draft.entryCondition)}。留空默认放行。`
+          }
+        >
           <div className="flex flex-col gap-2">
             <Select
               aria-label="常用准入条件预设"
               inputSize="sm"
-              value=""
+              value={
+                ENTRY_CONDITION_PRESETS.some((p) => p.value === draft.entryCondition.trim())
+                  ? draft.entryCondition.trim()
+                  : ''
+              }
               onValueChange={(preset) => {
-                if (!preset) return
-                setDraft((d) => {
-                  const cur = d.entryCondition.trim()
-                  if (!cur || preset === 'always') return { ...d, entryCondition: preset }
-                  if (cur.includes(preset)) return d
-                  return { ...d, entryCondition: `${cur} && ${preset}` }
-                })
+                setDraft((d) => ({ ...d, entryCondition: preset }))
               }}
               options={ENTRY_CONDITION_PRESETS}
             />
-            <Textarea
-              aria-label="准入条件"
-              rows={3}
-              value={draft.entryCondition}
-              onChange={(e) => setDraft((d) => ({ ...d, entryCondition: e.target.value }))}
-            />
+            {developerMode ? (
+              <Textarea
+                aria-label="准入条件"
+                rows={3}
+                value={draft.entryCondition}
+                onChange={(e) => setDraft((d) => ({ ...d, entryCondition: e.target.value }))}
+              />
+            ) : (
+              <details
+                data-testid="stage-entry-dsl-details"
+                className="rounded-lg border border-border/60 bg-bg/40 px-2.5 py-2"
+              >
+                <summary className="cursor-pointer select-none text-caption font-medium text-muted">
+                  高级条件表达式（开发者）
+                </summary>
+                <div className="mt-2 flex flex-col gap-1.5">
+                  <p className="text-caption text-faint">{ENTRY_HINT_DEV}</p>
+                  <Textarea
+                    aria-label="准入条件"
+                    rows={3}
+                    value={draft.entryCondition}
+                    onChange={(e) => setDraft((d) => ({ ...d, entryCondition: e.target.value }))}
+                  />
+                </div>
+              </details>
+            )}
           </div>
         </Field>
-        <Field label="产出要求" hint="这一站做完要交出什么，专家会据此自检。">
+        <Field label="产出要求" hint="这一阶段做完要交出什么，专家会据此自检。">
           <Textarea
             aria-label="产出要求"
             rows={3}
@@ -422,77 +673,14 @@ function StageEditor({
           />
         </Field>
       </EditorSection>
-      <EditorSection title="执行" hint={ai ? undefined : '仅 AI 阶段需要'} defaultOpen={ai}>
-        <Field
-          label="绑定专家"
-          hint={ai ? '只列出可绑定的专家，隐藏专家不在其中。' : '仅 AI 阶段需要绑定专家'}
-        >
-          <Select
-            aria-label="绑定专家"
-            inputSize="sm"
-            value={draft.agentId}
-            disabled={!ai}
-            onValueChange={(v) => setDraft((d) => ({ ...d, agentId: v }))}
-            options={agentOptions}
-          />
-        </Field>
-        <Field label="模型" hint={ai ? '留空则沿用该专家的默认模型。' : '仅 AI 阶段可覆盖模型'}>
-          <Select
-            aria-label="模型覆盖"
-            inputSize="sm"
-            value={draft.model}
-            disabled={!ai}
-            onValueChange={(v) => setDraft((d) => ({ ...d, model: v }))}
-            options={modelOptions}
-          />
-        </Field>
-        <Field
-          label="提示词模板"
-          hint="可用 {{ticket.identifier}} {{ticket.title}} {{ticket.body}} {{last_run.summary}} {{last_run.output}} {{comments}}"
-        >
-          <Textarea
-            aria-label="提示词模板"
-            rows={5}
-            disabled={!ai}
-            value={draft.promptTemplate}
-            onChange={(e) => setDraft((d) => ({ ...d, promptTemplate: e.target.value }))}
-          />
-        </Field>
-        <Field label="工具集" hint="逗号分隔；留空则用专家默认">
-          <Input
-            aria-label="工具集"
-            inputSize="sm"
-            value={draft.toolsets}
-            onChange={(e) => setDraft((d) => ({ ...d, toolsets: e.target.value }))}
-          />
-        </Field>
-        <Field label="推理档位">
-          <Select
-            aria-label="推理档位"
-            inputSize="sm"
-            value={draft.effort}
-            onValueChange={(v) => setDraft((d) => ({ ...d, effort: v }))}
-            options={[
-              { value: '', label: '跟随专家默认' },
-              ...STAGE_EFFORTS.map((k) => ({ value: k, label: STAGE_EFFORT_LABEL[k] })),
-            ]}
-          />
-        </Field>
-        <Field
-          label="无活动超时（秒）"
-          hint={`连续无输出达到该值才中断；活跃任务不受 45 分钟总时长限制。上限 ${DELEGATE_IDLE_TIMEOUT_MAX_SEC} 秒`}
-        >
-          <Input
-            aria-label="单次超时"
-            type="number"
-            min={1}
-            max={DELEGATE_IDLE_TIMEOUT_MAX_SEC}
-            inputSize="sm"
-            value={draft.timeoutSec}
-            onChange={(e) => setDraft((d) => ({ ...d, timeoutSec: e.target.value }))}
-          />
-        </Field>
-      </EditorSection>
+      <StageExecutionSection
+        draft={draft}
+        setDraft={setDraft}
+        ai={ai}
+        developerMode={developerMode}
+        agentOptions={agentOptions}
+        modelOptions={modelOptions}
+      />
       <EditorSection
         title="自动调度"
         hint={human ? '人工阶段无需配置' : undefined}
@@ -504,35 +692,36 @@ function StageEditor({
           (v) => setDraft((d) => ({ ...d, patrolEnabled: v })),
           human,
         )}
-        <Field
-          label="自动调度表达式"
-          hint={
-            human
-              ? '人工阶段不参与自动调度，不能填写自动调度表达式。'
-              : cronPreview
-                ? `预览：${cronPreview}`
-                : '5 段 Cron：分 时 日 月 周，例如 */30 9-19 * * 1-5'
-          }
-          error={cronErr ?? undefined}
-        >
-          <Input
-            aria-label="自动调度表达式"
-            inputSize="sm"
-            disabled={human}
-            placeholder="*/30 9-19 * * 1-5"
-            value={human ? '' : draft.patrolCron}
-            onChange={(e) => setDraft((d) => ({ ...d, patrolCron: e.target.value }))}
-          />
-        </Field>
-        <Field label="自动调度时区">
-          <Input
-            aria-label="自动调度时区"
-            inputSize="sm"
-            disabled={human}
-            value={draft.patrolTimezone}
-            onChange={(e) => setDraft((d) => ({ ...d, patrolTimezone: e.target.value }))}
-          />
-        </Field>
+        {!human && (
+          <Field
+            label="自动调度频率"
+            hint={cronPreview ? `当前节奏：${cronPreview}` : '选择预设频率，或在下方开发者选项中自定义。'}
+            error={cronErr ?? undefined}
+          >
+            <Select
+              aria-label="自动调度频率预设"
+              inputSize="sm"
+              value={
+                PATROL_SCHEDULE_PRESETS.some((p) => p.value && p.value !== '__clear__' && p.value === draft.patrolCron.trim())
+                  ? draft.patrolCron.trim()
+                  : ''
+              }
+              onValueChange={(v) => {
+                if (!v) return
+                setDraft((d) => ({ ...d, patrolCron: v === '__clear__' ? '' : v }))
+              }}
+              options={[...PATROL_SCHEDULE_PRESETS]}
+            />
+          </Field>
+        )}
+        <StagePatrolCronFields
+          draft={draft}
+          setDraft={setDraft}
+          human={human}
+          developerMode={developerMode}
+          cronPreview={cronPreview}
+          cronErr={cronErr}
+        />
         <div className="grid grid-cols-2 gap-2">
           <Field label="静默开始">
             <Select
@@ -609,7 +798,7 @@ function StageEditor({
             />
           </Field>
         </div>
-        {toggleRow('成功后自动关单', draft.autoClose, (v) => setDraft((d) => ({ ...d, autoClose: v })))}
+        {toggleRow('成功后自动标记完成', draft.autoClose, (v) => setDraft((d) => ({ ...d, autoClose: v })))}
         {toggleRow('完成后须我确认', draft.requireHumanAck, (v) =>
           setDraft((d) => ({ ...d, requireHumanAck: v })),
         )}
@@ -637,6 +826,45 @@ function StageEditor({
   )
 }
 
+function StageSettingsTrigger({
+  compact,
+  projectId,
+  onOpen,
+}: {
+  compact: boolean
+  projectId: string | null
+  onOpen: () => void
+}) {
+  if (compact) {
+    return (
+      <IconButton
+        type="button"
+        shape="square"
+        data-testid="stage-settings-open"
+        aria-label="流水线配置"
+        title="流水线配置"
+        disabled={!projectId}
+        onClick={onOpen}
+      >
+        <Workflow size={16} />
+      </IconButton>
+    )
+  }
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="secondary"
+      data-testid="stage-settings-open"
+      disabled={!projectId}
+      onClick={onOpen}
+    >
+      <Workflow size={14} />
+      流水线配置
+    </Button>
+  )
+}
+
 export function StageSettings({
   auth,
   projectId,
@@ -657,6 +885,7 @@ export function StageSettings({
   hideTrigger?: boolean
 }) {
   const toast = useToast()
+  const [developerMode] = useDeveloperMode()
   const [promptText, promptEl] = usePrompt()
   const [confirm, confirmEl] = useConfirm()
   const [openState, setOpenState] = useState(false)
@@ -701,10 +930,12 @@ export function StageSettings({
   const [expanded, setExpanded] = useState<string | null>(null)
   const [editingStageId, setEditingStageId] = useState<string | null>(null)
   const [newPipeName, setNewPipeName] = useState('')
-  const [newPipeType, setNewPipeType] = useState<TicketType>('bug')
+  const [newPipeType, setNewPipeType] = useState<TicketType>('feature')
   const [newPipeDefault, setNewPipeDefault] = useState(false)
   const [newStageName, setNewStageName] = useState('')
-  const [newStageKind, setNewStageKind] = useState<StageKind>('human')
+  const [newStageKind, setNewStageKind] = useState<StageKind>('ai')
+  const [newStageAgentId, setNewStageAgentId] = useState('')
+  const [newStagePrompt, setNewStagePrompt] = useState('')
   const [rename, setRename] = useState<Record<string, string>>({})
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [dropTargetId, setDropTargetId] = useState<string | null>(null)
@@ -871,7 +1102,7 @@ export function StageSettings({
       await taskboardApi.createPipeline(auth, {
         projectId,
         name,
-        ticketType: newPipeType,
+        ticketType: developerMode ? newPipeType : 'feature',
         isDefault: newPipeDefault,
       })
       setNewPipeName('')
@@ -905,6 +1136,10 @@ export function StageSettings({
       toast('请填写阶段名称', 'error')
       return
     }
+    if (newStageKind === 'ai' && !newStageAgentId) {
+      toast('AI 阶段请先选择绑定专家', 'error')
+      return
+    }
     const bundle = bundles.find((b) => b.pipeline.id === pipelineId)
     const ordinal = bundle ? bundle.stages.length : 0
     await runWrite(async () => {
@@ -912,11 +1147,19 @@ export function StageSettings({
         name,
         kind: newStageKind,
         ordinal,
+        ...(newStageKind === 'ai'
+          ? {
+              agentId: newStageAgentId,
+              promptTemplate:
+                newStagePrompt.trim() || `请按任务说明完成「${name}」阶段的工作并输出清晰结果。`,
+            }
+          : {}),
       })
       setNewStageName('')
-      // 建好直接展开编辑器:要改成 AI 阶段的,在这里改类型并绑定 agent 即可。
+      setNewStageAgentId('')
+      setNewStagePrompt('')
       setEditingStageId(out.stage.id)
-      toast('已新增阶段，可以继续在下方完善配置', 'success')
+      toast('已新增阶段，可在下方继续调整详细配置', 'success')
     })
   }
 
@@ -927,7 +1170,11 @@ export function StageSettings({
       items: bundles.filter((b) => b.pipeline.ticketType === type),
     }))
     const untyped = bundles.filter((b) => b.pipeline.ticketType == null)
-    return { byType, untyped }
+    const defaultFlow = bundles.filter(
+      (b) => b.pipeline.ticketType === 'feature' || b.pipeline.ticketType == null,
+    )
+    const otherTypes = byType.filter((g) => g.type !== 'feature' && g.items.length > 0)
+    return { byType, untyped, defaultFlow, otherTypes }
   }, [bundles])
 
   const renderPipeline = (bundle: PipelineBundle) => {
@@ -958,7 +1205,7 @@ export function StageSettings({
               </Badge>
             )}
             <Badge tone="neutral" size="sm" className="shrink-0">
-              {stages.length} 站
+              {stages.length} 个阶段
             </Badge>
           </div>
           <div className="flex flex-wrap items-center gap-1">
@@ -1122,43 +1369,21 @@ export function StageSettings({
                 )
               })
             )}
-            <div className="flex flex-col gap-1 pt-1">
-              <div className="flex flex-wrap items-end gap-2">
-                <Input
-                  aria-label="新阶段名称"
-                  inputSize="sm"
-                  className="min-w-[8rem] flex-1"
-                  placeholder="新阶段名称"
-                  value={expanded === p.id ? newStageName : ''}
-                  onChange={(e) => setNewStageName(e.target.value)}
-                />
-                <Select
-                  aria-label="新阶段类型"
-                  className="w-28"
-                  inputSize="sm"
-                  value={newStageKind}
-                  onValueChange={(v) => setNewStageKind(v as StageKind)}
-                  options={STAGE_KINDS.filter((k) => k !== 'ai').map((k) => ({
-                    value: k,
-                    label: STAGE_KIND_LABEL[k],
-                  }))}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  data-testid={`stage-add-${p.id}`}
-                  loading={saving}
-                  onClick={() => void addStage(p.id)}
-                >
-                  <Plus size={14} />
-                  新增阶段
-                </Button>
-              </div>
-              <p className="text-caption text-muted">
-                要加 AI 阶段：先建成人工或闸门，建好会自动展开编辑，把类型改成 AI 并绑定专家即可。
-              </p>
-            </div>
+            <AddStageForm
+              pipelineId={p.id}
+              isExpanded={expanded === p.id}
+              newStageName={newStageName}
+              setNewStageName={setNewStageName}
+              newStageKind={newStageKind}
+              setNewStageKind={setNewStageKind}
+              newStageAgentId={newStageAgentId}
+              setNewStageAgentId={setNewStageAgentId}
+              newStagePrompt={newStagePrompt}
+              setNewStagePrompt={setNewStagePrompt}
+              agents={agents}
+              saving={saving}
+              onAdd={() => void addStage(p.id)}
+            />
           </div>
         )}
       </Card>
@@ -1167,133 +1392,127 @@ export function StageSettings({
 
   return (
     <>
-      {hideTrigger ? null : compact ? (
-        <IconButton
-          type="button"
-          shape="square"
-          data-testid="stage-settings-open"
-          aria-label="流水线配置"
-          title="流水线配置"
-          disabled={!projectId}
-          onClick={() => setOpen(true)}
-        >
-          <Workflow size={16} />
-        </IconButton>
-      ) : (
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          data-testid="stage-settings-open"
-          disabled={!projectId}
-          onClick={() => setOpen(true)}
-        >
-          <Workflow size={14} />
-          流水线配置
-        </Button>
+      {hideTrigger ? null : (
+        <StageSettingsTrigger compact={compact} projectId={projectId} onOpen={() => setOpen(true)} />
       )}
       <PanelSheet
         open={open}
         onOpenChange={(next) => void requestClose(next)}
-        title="流水线配置"
-        hint="按单据类型分组。默认线决定新建该类型单据时走哪条。阶段顺序可拖拽，也可用上/下移按钮调整。"
+        title="执行阶段配置"
+        hint={
+          developerMode
+            ? '按任务类型分组。默认流程决定新建该类型任务时走哪条。阶段顺序可拖拽，也可用上/下移按钮调整。'
+            : '配置看板新建任务默认走的执行流程与各阶段专家。阶段顺序可拖拽，也可用上/下移按钮调整。'
+        }
         testId="stage-settings"
       >
         {!projectId ? (
             <EmptyState
               icon={Workflow}
               title="请先选择或新建项目"
-              hint="有项目之后才能配置流水线。"
+              hint="有项目之后才能配置执行阶段。"
             />
           ) : loading && bundles.length === 0 ? (
             <ListSkeleton rows={6} variant="row" />
           ) : (
             <>
-              {grouped.byType.map((g) => {
-                const TypeIcon = ticketTypeIcon(g.type)
-                return (
-                  <section key={g.type} className="flex flex-col gap-2">
+              {developerMode ? (
+                <>
+                  {grouped.byType.map((g) => {
+                    const TypeIcon = ticketTypeIcon(g.type)
+                    return (
+                      <section key={g.type} className="flex flex-col gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className={cn('size-6 rounded-md', ticketTypeBadgeClass(g.type))} aria-hidden>
+                            <TypeIcon size={12} />
+                          </span>
+                          <h3 className="text-section font-semibold tracking-tight text-fg">{g.label}</h3>
+                          <Badge tone="neutral" size="sm" className="tabular-nums">
+                            {g.items.length}
+                          </Badge>
+                        </div>
+                        {g.items.length === 0 ? (
+                          <p className="oc-surface-recessed rounded-xl px-3 py-2.5 text-caption text-muted">
+                            还没有 {g.label} 流程。
+                          </p>
+                        ) : (
+                          g.items.map(renderPipeline)
+                        )}
+                      </section>
+                    )
+                  })}
+                  {grouped.untyped.length > 0 && (
+                    <section className="flex flex-col gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="oc-icon-badge size-6 rounded-md" aria-hidden>
+                          <Workflow size={12} />
+                        </span>
+                        <h3 className="text-section font-semibold tracking-tight text-fg">通用</h3>
+                        <Badge tone="neutral" size="sm" className="tabular-nums">
+                          {grouped.untyped.length}
+                        </Badge>
+                      </div>
+                      {grouped.untyped.map(renderPipeline)}
+                    </section>
+                  )}
+                </>
+              ) : (
+                <>
+                  <section className="flex flex-col gap-2" data-testid="stage-default-flow">
                     <div className="flex items-center gap-2">
-                      <span className={cn('size-6 rounded-md', ticketTypeBadgeClass(g.type))} aria-hidden>
-                        <TypeIcon size={12} />
+                      <span className="oc-icon-badge oc-icon-badge-accent size-6 rounded-md" aria-hidden>
+                        <Workflow size={12} />
                       </span>
-                      <h3 className="text-section font-semibold tracking-tight text-fg">{g.label}</h3>
+                      <h3 className="text-section font-semibold tracking-tight text-fg">项目默认流程</h3>
                       <Badge tone="neutral" size="sm" className="tabular-nums">
-                        {g.items.length}
+                        {grouped.defaultFlow.length > 0 ? grouped.defaultFlow.length : bundles.length}
                       </Badge>
                     </div>
-                    {g.items.length === 0 ? (
-                      <p className="oc-surface-recessed rounded-xl px-3 py-2.5 text-caption text-muted">
-                        还没有 {g.label} 流水线。
-                      </p>
+                    {grouped.defaultFlow.length > 0 ? (
+                      grouped.defaultFlow.map(renderPipeline)
+                    ) : bundles.length > 0 ? (
+                      bundles.map(renderPipeline)
                     ) : (
-                      g.items.map(renderPipeline)
+                      <p className="oc-surface-recessed rounded-xl px-3 py-2.5 text-caption text-muted">
+                        当前项目还没有执行流程，可在下方新建或从模板库套用。
+                      </p>
                     )}
                   </section>
-                )
-              })}
-              {grouped.untyped.length > 0 && (
-                <section className="flex flex-col gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="oc-icon-badge size-6 rounded-md" aria-hidden>
-                      <Workflow size={12} />
-                    </span>
-                    <h3 className="text-section font-semibold tracking-tight text-fg">通用</h3>
-                    <Badge tone="neutral" size="sm" className="tabular-nums">
-                      {grouped.untyped.length}
-                    </Badge>
-                  </div>
-                  {grouped.untyped.map(renderPipeline)}
-                </section>
+                  {grouped.defaultFlow.length > 0 && grouped.otherTypes.length > 0 && (
+                    <details
+                      data-testid="stage-other-types-details"
+                      className="oc-surface-recessed rounded-xl px-3.5 py-2.5"
+                    >
+                      <summary className="cursor-pointer select-none text-caption font-medium text-muted">
+                        其他研发类型流程（仅开发者模式新建任务时生效，共{' '}
+                        {grouped.otherTypes.reduce((sum, g) => sum + g.items.length, 0)} 条）
+                      </summary>
+                      <div className="mt-3 flex flex-col gap-3">
+                        <p className="text-caption text-faint">
+                          普通模式下在看板新建的任务统一走上方「项目默认流程」。如需按问题单、调研单、杂务单分别走不同流程，请在设置中开启开发者模式。
+                        </p>
+                        {grouped.otherTypes.map((g) => (
+                          <section key={g.type} className="flex flex-col gap-2">
+                            <h4 className="text-meta font-medium text-muted">{g.label}</h4>
+                            {g.items.map(renderPipeline)}
+                          </section>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </>
               )}
-              <Card padding="sm" className="flex flex-col gap-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg" aria-hidden>
-                    <Plus size={14} />
-                  </span>
-                  <h3 className="text-section font-semibold tracking-tight text-fg">新建流水线</h3>
-                </div>
-                <div className="flex flex-wrap items-end gap-2">
-                  <Field label="名称" className="min-w-[8rem] flex-1">
-                    <Input
-                      aria-label="新流水线名称"
-                      data-testid="pipeline-create-name"
-                      inputSize="sm"
-                      value={newPipeName}
-                      onChange={(e) => setNewPipeName(e.target.value)}
-                    />
-                  </Field>
-                  <Field label="单据类型" className="w-32">
-                    <Select
-                      aria-label="新流水线类型"
-                      inputSize="sm"
-                      value={newPipeType}
-                      onValueChange={(v) => setNewPipeType(v as TicketType)}
-                      options={TICKET_TYPES.map((t) => ({ value: t, label: TICKET_TYPE_LABEL[t] }))}
-                    />
-                  </Field>
-                </div>
-                <div className="oc-surface-recessed flex items-center justify-between gap-3 rounded-lg px-3 py-2">
-                  <span className="text-meta font-medium text-fg">设为该类型默认线</span>
-                  <Switch
-                    aria-label="设为该类型默认线"
-                    checked={newPipeDefault}
-                    onCheckedChange={setNewPipeDefault}
-                  />
-                </div>
-                <div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    data-testid="pipeline-create-submit"
-                    loading={saving}
-                    onClick={() => void createPipe()}
-                  >
-                    创建流水线
-                  </Button>
-                </div>
-              </Card>
+              <NewPipelineCard
+                developerMode={developerMode}
+                newPipeName={newPipeName}
+                setNewPipeName={setNewPipeName}
+                newPipeType={newPipeType}
+                setNewPipeType={setNewPipeType}
+                newPipeDefault={newPipeDefault}
+                setNewPipeDefault={setNewPipeDefault}
+                saving={saving}
+                onCreate={() => void createPipe()}
+              />
             </>
           )}
       </PanelSheet>

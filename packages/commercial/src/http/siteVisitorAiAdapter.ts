@@ -3,11 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { PassThrough, Readable } from 'node:stream'
-import {
-  OPENCODE_GO_CHAT_MODELS,
-  OPENCODE_GO_RESPONSES_MODELS,
-  type StaticProviderKeys,
-} from '@openclaude/protocol'
+import type { StaticProviderKeys } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { listEnabledGroupsForModel } from '../account-pool/groups.js'
 import type { AccountHealthTracker } from '../account-pool/health.js'
@@ -21,21 +17,17 @@ import type { CommercialConfig } from '../config.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import type { RateLimitRedis } from '../middleware/rateLimit.js'
 import type { PlatformContextLoader } from '../platform/platformContextLoader.js'
+import { DEFAULT_VISITOR_AI_MODEL } from '../platformDefaults.js'
 import type { SiteVisitorAiPort, SiteVisitorAiRequest, SiteVisitorAiResult } from '../sites/siteOverhaulTypes.js'
-import { SitesError } from '../sites/types.js'
 import { makeAnthropicProxyHandler } from './proxy/index.js'
-import { OPENAI_CHAT_GO_MAX_TOKENS } from './proxy/openAiChatGoBridge.js'
-import { OPENAI_RESPONSES_GO_MAX_TOKENS } from './proxy/openAiResponsesGoBridge.js'
 import type { AnthropicProxyDeps } from './proxy/proxyDepsTypes.js'
-import {
-  ANTHROPIC_VERSION,
-  PROXY_MAX_OUTPUT_TOKENS,
-  estimateInputTokens,
-} from './proxy/shared.js'
+import { ANTHROPIC_VERSION } from './proxy/shared.js'
 import { staticProviderKeysFromConfig } from './proxy/staticProviderMeta.js'
+import { buildAnthropicMessagesBody } from './siteVisitorAiRequest.js'
 
-export const DEFAULT_VISITOR_AI_MODEL = 'deepseek-v4-flash' // oc-model-chore: hosted-site visitor AI default when caller omits model
-const DEFAULT_UNKNOWN_MODEL_MAX_TOKENS = 65_536
+export { DEFAULT_VISITOR_AI_MODEL }
+export { resolveNativeMaxOutputTokens, resolveVisitorMaxTokens } from './siteVisitorAiRequest.js'
+
 export const VISITOR_AI_IDLE_TIMEOUT_MS = 120_000
 /** Strictly below preCheck's 300s default reservation TTL so credit holds stay valid for the full call. */
 export const VISITOR_AI_MAX_WALL_MS = 270_000
@@ -44,113 +36,6 @@ const MAX_SSE_EVENT_BUFFER_BYTES = 2 * 1024 * 1024
 const ISOLATED_SITE_CONTEXT_LOADER: PlatformContextLoader = {
   async load() { return null },
   invalidate() {},
-}
-
-interface NativeOutputLimitSpec {
-  readonly maxOutput: number
-  /** Models whose upstream max_tokens shares the full context window (input + output <= maxOutput). */
-  readonly contextBound?: boolean
-}
-
-const NATIVE_EXACT_OUTPUT_LIMITS: Readonly<Record<string, NativeOutputLimitSpec>> = {
-  'deepseek-chat': { maxOutput: 8_192 },
-  'deepseek-reasoner': { maxOutput: 65_536 },
-  'deepseek-flash': { maxOutput: 384_000 },
-  'kimi-k2.7-code': { maxOutput: 32_768 },
-  'kimi-k2.7-code-go': { maxOutput: 32_768 },
-  'kimi-k2.5': { maxOutput: 65_536 },
-  'k3-256k': { maxOutput: 262_144, contextBound: true },
-  'minimax-m4': { maxOutput: 262_144 },
-  'oc-catalog-canary-glm52': { maxOutput: 131_072 },
-  'box-api-claude-haiku-4-5': { maxOutput: 64_000 },
-}
-
-const NATIVE_PREFIX_OUTPUT_LIMITS: ReadonlyArray<readonly [string, NativeOutputLimitSpec]> = [
-  ['deepseek-v4-flash', { maxOutput: 384_000 }],
-  ['deepseek-v4.1-flash', { maxOutput: 384_000 }],
-  ['deepseek-v4-pro', { maxOutput: 384_000 }],
-  ['kimi-k2.6', { maxOutput: 65_536 }],
-  ['kimi-k3', { maxOutput: 1_048_576, contextBound: true }],
-  ['k3.1-pro', { maxOutput: 1_048_576, contextBound: true }],
-  ['minimax-m4-', { maxOutput: 262_144 }],
-  ['minimax-m3.1-flash', { maxOutput: 524_288 }],
-  ['minimax-m3', { maxOutput: 131_072 }],
-  ['minimax-m2', { maxOutput: 131_072 }],
-  ['glm-5', { maxOutput: 131_072 }],
-  ['qwen3.8-max', { maxOutput: 131_072 }],
-  ['qwen3.8-flash', { maxOutput: 131_072 }],
-  ['qwen3.7-plus', { maxOutput: 65_536 }],
-  ['qwen3.7-max', { maxOutput: 65_536 }],
-  ['gemini-4-', { maxOutput: 65_536 }],
-  ['gemini-3', { maxOutput: 65_536 }],
-  ['box-api-claude-', { maxOutput: 128_000 }],
-  ['box-claude-', { maxOutput: 128_000 }],
-  ['box-gpt-', { maxOutput: 128_000 }],
-  ['gpt-6', { maxOutput: 128_000 }],
-  ['gpt-5', { maxOutput: 128_000 }],
-  ['opencode-grok-', { maxOutput: 128_000 }],
-  ['grok-', { maxOutput: 128_000 }],
-]
-
-const NATIVE_SUBSTRING_OUTPUT_LIMITS: ReadonlyArray<readonly [string, NativeOutputLimitSpec]> = [
-  ['claude-opus-4-6', { maxOutput: 128_000 }],
-  ['claude-opus-4-7', { maxOutput: 128_000 }],
-  ['claude-opus-4-8', { maxOutput: 128_000 }],
-  ['claude-sonnet-4-6', { maxOutput: 128_000 }],
-  ['claude-haiku-5-5', { maxOutput: 128_000 }],
-  ['claude-opus-5', { maxOutput: 128_000 }],
-  ['claude-sonnet-5', { maxOutput: 128_000 }],
-  ['claude-opus-4-5', { maxOutput: 64_000 }],
-  ['claude-sonnet-4-5', { maxOutput: 64_000 }],
-  ['claude-haiku-4-5', { maxOutput: 64_000 }],
-  ['claude-3-7-sonnet', { maxOutput: 64_000 }],
-  ['claude-sonnet-4', { maxOutput: 64_000 }],
-  ['claude-opus-4-1', { maxOutput: 32_000 }],
-  ['claude-opus-4', { maxOutput: 32_000 }],
-  ['claude-3-5-sonnet', { maxOutput: 8_192 }],
-  ['claude-3-5-haiku', { maxOutput: 8_192 }],
-  ['claude-3-sonnet', { maxOutput: 8_192 }],
-  ['claude-3-opus', { maxOutput: 4_096 }],
-  ['claude-3-haiku', { maxOutput: 4_096 }],
-]
-
-export function resolveNativeMaxOutputTokens(model: string): NativeOutputLimitSpec | null {
-  const m = model.trim().toLowerCase()
-  if (!m) return null
-  // Align with OpenCode Go Chat/Responses bridges so preCheck reservation matches actual upstream cap.
-  if (Object.hasOwn(OPENCODE_GO_CHAT_MODELS, m)) return { maxOutput: OPENAI_CHAT_GO_MAX_TOKENS }
-  if (Object.hasOwn(OPENCODE_GO_RESPONSES_MODELS, m)) return { maxOutput: OPENAI_RESPONSES_GO_MAX_TOKENS }
-  if (Object.hasOwn(NATIVE_EXACT_OUTPUT_LIMITS, m)) return NATIVE_EXACT_OUTPUT_LIMITS[m]!
-  for (const [prefix, spec] of NATIVE_PREFIX_OUTPUT_LIMITS) {
-    if (m.startsWith(prefix)) return spec
-  }
-  for (const [substr, spec] of NATIVE_SUBSTRING_OUTPUT_LIMITS) {
-    if (m.includes(substr)) return spec
-  }
-  return null
-}
-
-export function resolveVisitorMaxTokens(
-  model: string,
-  requestedMaxTokens?: number,
-  estimatedInputTokens = 0,
-): number {
-  const nativeSpec = resolveNativeMaxOutputTokens(model)
-  if (nativeSpec) {
-    const safeInput = Math.max(0, Math.trunc(estimatedInputTokens))
-    const nativeCap = nativeSpec.contextBound
-      ? Math.max(1, nativeSpec.maxOutput - Math.min(safeInput, nativeSpec.maxOutput - 1))
-      : nativeSpec.maxOutput
-    const boundedNativeCap = Math.min(nativeCap, PROXY_MAX_OUTPUT_TOKENS)
-    if (requestedMaxTokens !== undefined) {
-      return Math.max(1, Math.min(Math.trunc(requestedMaxTokens), boundedNativeCap))
-    }
-    return boundedNativeCap
-  }
-  if (requestedMaxTokens !== undefined) {
-    return Math.max(1, Math.min(Math.trunc(requestedMaxTokens), PROXY_MAX_OUTPUT_TOKENS))
-  }
-  return DEFAULT_UNKNOWN_MODEL_MAX_TOKENS
 }
 
 export interface SiteVisitorAiAdapterDeps {
@@ -294,46 +179,6 @@ function createMemoryProxyReq(bodyJson: string, requestId: string): IncomingMess
 function asServerResponse(res: MemoryProxyResponse): ServerResponse {
   const emitter: EventEmitter = res
   return emitter as ServerResponse
-}
-
-function buildAnthropicMessagesBody(req: SiteVisitorAiRequest, defaultModel: string): Record<string, unknown> {
-  const systemParts: string[] = []
-  const chatMessages: Array<{ role: 'user' | 'assistant'; content: string }> = []
-  for (const msg of req.messages) {
-    if (msg.role === 'system') systemParts.push(msg.content)
-    else chatMessages.push({ role: msg.role, content: msg.content })
-  }
-  if (chatMessages.length === 0) {
-    throw new SitesError('INVALID_INPUT', 'messages 至少需要包含一条 user 对话消息', 400)
-  }
-  const model = req.model || defaultModel
-  const system = systemParts.length > 0 ? systemParts.join('\n\n') : undefined
-  const estimatedInputTokens = estimateInputTokens({
-    model,
-    max_tokens: 1,
-    messages: chatMessages,
-    ...(system !== undefined ? { system } : {}),
-  })
-  const body: Record<string, unknown> = {
-    model,
-    max_tokens: resolveVisitorMaxTokens(model, req.maxTokens, estimatedInputTokens),
-    messages: chatMessages,
-    stream: true,
-    metadata: { session_id: `site:${req.slug}` },
-  }
-  if (system !== undefined) body.system = system
-  if (req.temperature !== undefined) body.temperature = req.temperature
-  if (req.thinking !== undefined) {
-    body.thinking = req.thinking
-  } else if (!req.model && !req.reasoningEffort) {
-    // Visitor AI default route (deepseek-v4-flash) disables hidden deep thinking by default
-    // so ordinary site chat returns low-latency direct answers instead of burning tokens on CoT.
-    body.thinking = { type: 'disabled' }
-  }
-  if (req.reasoningEffort !== undefined) {
-    body.output_config = { effort: req.reasoningEffort }
-  }
-  return body
 }
 
 interface ParsedSseEvent { event: string; data: Record<string, unknown> }

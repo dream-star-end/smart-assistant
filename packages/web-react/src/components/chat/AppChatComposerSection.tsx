@@ -40,7 +40,6 @@ function computeBannerKinds(props: AppChatViewportProps): BannerKind[] {
   if (!props.gated && props.connBanner && props.isMdViewport) kinds.push("connection");
   if (props.assistant.enabled) return kinds;
   if (!props.demo && props.updateBannerVisible) kinds.push("update");
-  if (!props.demo && !props.gated && props.activeSess?._turnCostReminderCredits) kinds.push("cost");
   return kinds;
 }
 
@@ -178,7 +177,6 @@ function AppChatBannerStack(
   const showBanner = (kind: BannerKind) => bannerStack.visible.includes(kind);
   const creditsDepleted =
     !demo && !gated && user?.credits != null && Number.isFinite(Number(user.credits)) && Number(user.credits) <= 0;
-  const costReminder = props.activeSess?._turnCostReminderCredits;
 
   return (
     <>
@@ -205,11 +203,6 @@ function AppChatBannerStack(
         </div>
       )}
       {showBanner("update") && <views.UpdateBanner />}
-      {showBanner("cost") && costReminder && (
-        <div className="mx-auto mb-2 max-w-3xl px-4">
-          <views.TurnCostReminder credits={costReminder} />
-        </div>
-      )}
       <AppChatSecondaryBanners
         demo={demo}
         gated={gated}
@@ -277,6 +270,29 @@ function AppChatPinnedHud(props: AppChatViewportProps) {
   );
 }
 
+function ComposerCloudOnlyHint() {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <output
+      data-testid="composer-model-cloud-only"
+      className="relative inline-flex shrink-0 items-center"
+    >
+      <button
+        type="button"
+        title="该模型仅在云端可用"
+        aria-expanded={expanded}
+        aria-label="该模型仅在云端可用"
+        onClick={() => setExpanded((v) => !v)}
+        className="inline-flex min-h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-warning-soft/70 px-2 py-0.5 text-caption font-medium text-warning transition-colors hover:bg-warning-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 sm:min-h-0 sm:bg-transparent sm:px-0 sm:py-0 sm:font-normal sm:hover:bg-transparent"
+      >
+        <AlertCircle size={13} aria-hidden className="shrink-0" />
+        <span className="sm:hidden">{expanded ? "该模型仅在云端可用" : "仅云端可用"}</span>
+        <span className="hidden sm:inline">该模型仅在云端可用</span>
+      </button>
+    </output>
+  );
+}
+
 function AppChatModelSelectorSlot(
   props: AppChatViewportProps & {
     modelSwitchQuoting?: boolean;
@@ -294,13 +310,7 @@ function AppChatModelSelectorSlot(
     props.models.length > 0 && !isModelIdRemotePool(props.modelId, props.models);
   return (
     <>
-    {cloudOnly && (
-      <output data-testid="composer-model-cloud-only" title="该模型仅在云端可用"
-        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-warning">
-        <AlertCircle size={13} aria-hidden />
-        <span className="max-sm:sr-only">该模型仅在云端可用</span>
-      </output>
-    )}
+    {cloudOnly && <ComposerCloudOnlyHint />}
     <ModelSelector
       placement="composer"
       executionEnv={demo ? "cloud" : (props.executionEnv ?? "cloud")}

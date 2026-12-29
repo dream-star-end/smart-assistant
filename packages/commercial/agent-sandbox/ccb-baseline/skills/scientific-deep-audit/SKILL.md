@@ -1,7 +1,7 @@
 ---
 name: scientific-deep-audit
 description: 零硬伤科研深审（物理硬伤、数学推导、公式代码等价性、四层正交深审、反例仲裁与零回归封版）：在论文、技术报告与数值仿真代码交付前，运行机器确定性净室底座（SymPy/Octave/pint/hypothesis+pytest/z3 SMT/SSOT/调用链影响面扫描）+ 正交物理域切片蜂群 + 真跨家族盲审红队 + `oc-review verify` 反例法庭与 Chao1 残余风险停机闸门，根治"修1破2"与纯多模型投票集体误判。用户要求"科研深审/查物理硬伤/公式代码对齐/零回归封版/scientific-deep-audit"时使用。
-tags: [research, scientific-audit, physics, verification, multi-model, swarm]
+tags: [research, scientific-audit, physics, verification, multi-model, swarm, reference-for:research-report]
 ---
 
 # scientific-deep-audit 零硬伤科研深审

@@ -1,14 +1,18 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { createMemoryAuthSession } from "../../lib/authSession";
-import { PendingPaymentRecovery } from "./PendingPaymentRecovery";
+import {
+  PendingPaymentRecovery,
+  RECOVERY_POLL_TIMEOUT_MS,
+} from "./PendingPaymentRecovery";
 
 const apiMocks = vi.hoisted(() => ({ getOrder: vi.fn() }));
 
 vi.mock("../../lib/api", () => ({ api: apiMocks }));
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   sessionStorage.clear();
   vi.clearAllMocks();
@@ -77,4 +81,67 @@ test("旧前端遗留的最小订单结构也能恢复，pending 状态不被提
   expect(screen.getByTestId("payment-recovery-pending")).toHaveTextContent("正在确认微信支付结果");
   await waitFor(() => expect(apiMocks.getOrder).toHaveBeenCalledOnce());
   expect(sessionStorage.getItem("openclaude_pending_order")).not.toBeNull();
+});
+
+test("轮询超过超时上限后停止自动轮询，切换为安抚+手动刷新态并保留订单号", async () => {
+  vi.useFakeTimers();
+  sessionStorage.setItem(
+    "openclaude_pending_order",
+    JSON.stringify({ order_no: "order-timeout-1", label: "组织充值" }),
+  );
+  apiMocks.getOrder.mockResolvedValue({ status: "pending" });
+  const onPaid = vi.fn();
+
+  render(
+    <PendingPaymentRecovery
+      auth={createMemoryAuthSession(() => {}, "t")}
+      onPaid={onPaid}
+    />,
+  );
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(RECOVERY_POLL_TIMEOUT_MS + 3000);
+  });
+
+  expect(screen.getByTestId("payment-recovery-timeout")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /order-timeout-1/ })).toBeInTheDocument();
+  const callsAfterTimeout = apiMocks.getOrder.mock.calls.length;
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000);
+  });
+  expect(apiMocks.getOrder).toHaveBeenCalledTimes(callsAfterTimeout);
+
+  apiMocks.getOrder.mockResolvedValueOnce({ status: "paid" });
+  await act(async () => {
+    fireEvent.click(screen.getByTestId("payment-recovery-refresh"));
+  });
+  expect(screen.getByTestId("payment-recovery-paid")).toHaveTextContent("组织充值成功");
+  expect(onPaid).toHaveBeenCalledTimes(1);
+});
+
+test("点击「暂不等待」保留可复制订单号与重新核对入口，不再静默丢单号", async () => {
+  sessionStorage.setItem(
+    "openclaude_pending_order",
+    JSON.stringify({ order_no: "order-keep-1", label: "组织充值" }),
+  );
+  apiMocks.getOrder.mockResolvedValue({ status: "pending" });
+
+  render(
+    <PendingPaymentRecovery
+      auth={createMemoryAuthSession(() => {}, "t")}
+      onPaid={() => {}}
+    />,
+  );
+
+  await waitFor(() => expect(apiMocks.getOrder).toHaveBeenCalled());
+  fireEvent.click(screen.getByTestId("payment-recovery-dismiss"));
+
+  const dismissed = screen.getByTestId("payment-recovery-dismissed");
+  expect(dismissed).toHaveTextContent("已暂停核对组织充值");
+  expect(screen.getByRole("button", { name: /order-keep-1/ })).toBeInTheDocument();
+  expect(screen.getByTestId("payment-recovery-recheck")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByTestId("payment-recovery-close"));
+  expect(screen.queryByTestId("payment-recovery-dismissed")).not.toBeInTheDocument();
 });

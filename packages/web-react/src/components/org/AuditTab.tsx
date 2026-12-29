@@ -8,10 +8,11 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type { AuthSession, OrgAuditEvent } from "../../lib/types";
-import { cn } from "../../lib/utils";
+import { cn, formatCentsYuan, formatCredits } from "../../lib/utils";
 import { Alert, Avatar, Badge, Button, EmptyState, Input, Spinner } from "../ui";
-import { orgErrText, orgInitials } from "./orgShared";
+import { orgErrText, orgInitials, orgRoleLabel } from "./orgShared";
 
 export type OrgAuditCategory = "all" | "member" | "team" | "policy" | "skill" | "billing";
 
@@ -24,7 +25,10 @@ const AUDIT_CATEGORIES: ReadonlyArray<{ id: OrgAuditCategory; label: string }> =
   { id: "billing", label: "账单" },
 ];
 
-const ACTION_LABELS: Record<string, { label: string; tone: "neutral" | "accent" | "success" | "warning" | "danger" }> = {
+const ACTION_LABELS: Record<
+  string,
+  { label: string; tone: "neutral" | "accent" | "success" | "warning" | "danger" }
+> = {
   "org.created": { label: "创建组织", tone: "success" },
   "org.settings.updated": { label: "更新组织设置", tone: "accent" },
   "org.owner.transferred": { label: "转让所有权", tone: "warning" },
@@ -55,22 +59,91 @@ const ACTION_LABELS: Record<string, { label: string; tone: "neutral" | "accent" 
   "invoice.request_created": { label: "提交发票申请", tone: "accent" },
 };
 
-function resolveActionMeta(action: string): {
+const TARGET_TYPE_LABELS: Record<string, string> = {
+  org: "组织",
+  organization: "组织",
+  member: "成员",
+  membership: "成员",
+  team: "团队",
+  invitation: "邮件邀请",
+  invite_link: "邀请链接",
+  skill: "共享技能",
+  order: "支付订单",
+  invoice: "发票申请",
+  invoice_profile: "发票抬头",
+  subscription: "企业订阅",
+  settings: "组织设置",
+  policy: "安全策略",
+};
+
+const METADATA_FIELD_LABELS: Record<string, string> = {
+  name: "名称",
+  org_name: "组织名称",
+  team_name: "团队名称",
+  slug: "短号",
+  description: "简介",
+  email: "邮箱",
+  org_role: "组织角色",
+  role: "角色",
+  billing_enabled: "组织结算",
+  billing_delegate: "财务委派",
+  monthly_budget: "月度预算",
+  monthly_org_budget: "月度组织预算",
+  default_member_monthly_budget: "新成员默认月度预算",
+  default_billing_enabled: "默认开启组织结算",
+  low_balance_threshold: "低余额预警阈值",
+  allowed_email_domains: "允许邮箱域名",
+  allow_member_directory: "开放成员通讯录",
+  amount_cents: "订单金额",
+  credits: "积分数量",
+  order_no: "订单号",
+  plan_code: "套餐档位",
+  seats: "席位数",
+  provider: "支付渠道",
+  max_uses: "使用次数上限",
+  expires_at: "有效期至",
+  count: "数量",
+  member_count: "成员数",
+  status: "状态",
+  label: "备注标签",
+};
+
+function resolveTargetTypeLabel(targetType: string): string {
+  return TARGET_TYPE_LABELS[targetType] ?? "关联对象";
+}
+
+function resolveActionMeta(
+  action: string,
+  developerMode: boolean,
+): {
   label: string;
   tone: "neutral" | "accent" | "success" | "warning" | "danger";
 } {
   const exact = ACTION_LABELS[action];
   if (exact) return exact;
+  if (developerMode) {
+    if (action.startsWith("member.") || action.startsWith("invite_link.")) {
+      return { label: action, tone: "accent" };
+    }
+    if (action.startsWith("team.")) return { label: action, tone: "accent" };
+    if (action.startsWith("skill.")) return { label: action, tone: "success" };
+    if (action.startsWith("billing.") || action.startsWith("subscription.")) {
+      return { label: action, tone: "success" };
+    }
+    if (action.startsWith("invoice.")) return { label: action, tone: "accent" };
+    return { label: action, tone: "neutral" };
+  }
   if (action.startsWith("member.") || action.startsWith("invite_link.")) {
-    return { label: action, tone: "accent" };
+    return { label: "成员与邀请变更", tone: "accent" };
   }
-  if (action.startsWith("team.")) return { label: action, tone: "accent" };
-  if (action.startsWith("skill.")) return { label: action, tone: "success" };
+  if (action.startsWith("team.")) return { label: "团队架构变更", tone: "accent" };
+  if (action.startsWith("skill.")) return { label: "共享能力变更", tone: "success" };
   if (action.startsWith("billing.") || action.startsWith("subscription.")) {
-    return { label: action, tone: "success" };
+    return { label: "账单与套餐操作", tone: "success" };
   }
-  if (action.startsWith("invoice.")) return { label: action, tone: "accent" };
-  return { label: action, tone: "neutral" };
+  if (action.startsWith("invoice.")) return { label: "发票相关操作", tone: "accent" };
+  if (action.startsWith("org.")) return { label: "组织配置变更", tone: "accent" };
+  return { label: "组织管理操作", tone: "neutral" };
 }
 
 function formatAuditTime(iso: string): string {
@@ -84,13 +157,198 @@ function hasMetadataKeys(meta: Record<string, unknown> | null | undefined): bool
   return Boolean(meta && typeof meta === "object" && Object.keys(meta).length > 0);
 }
 
+const CREDIT_METADATA_KEYS = new Set([
+  "credits",
+  "monthly_budget",
+  "monthly_org_budget",
+  "default_member_monthly_budget",
+  "low_balance_threshold",
+]);
+
+const ROLE_METADATA_KEYS = new Set(["org_role", "role"]);
+
+function isOrgRoleValue(s: string): s is "owner" | "admin" | "member" {
+  return s === "owner" || s === "admin" || s === "member";
+}
+
+function formatMetadataValue(key: string, value: unknown): string {
+  if (value === null || value === undefined || value === "") return "无";
+  if (typeof value === "boolean") return value ? "已开启" : "已关闭";
+  if (Array.isArray(value)) {
+    return value.length === 0 ? "无" : value.map((item) => formatMetadataValue("", item)).join("、");
+  }
+  if (typeof value === "object") return "已更新";
+  const str = String(value);
+  if (key === "amount_cents" && /^\d+$/.test(str)) return formatCentsYuan(str);
+  if (CREDIT_METADATA_KEYS.has(key) && /^\d+$/.test(str)) return `${formatCredits(str)} 积分`;
+  if (ROLE_METADATA_KEYS.has(key) && isOrgRoleValue(str)) return orgRoleLabel(str);
+  return str;
+}
+
+function humanizeMetadataEntries(
+  meta: Record<string, unknown> | null | undefined,
+): Array<{ key: string; label: string; value: string }> {
+  if (!meta || typeof meta !== "object") return [];
+  const entries: Array<{ key: string; label: string; value: string }> = [];
+  for (const [key, val] of Object.entries(meta)) {
+    const label = METADATA_FIELD_LABELS[key];
+    if (!label) continue;
+    entries.push({ key, label, value: formatMetadataValue(key, val) });
+  }
+  return entries;
+}
+
+function AuditTechDetails({
+  ev,
+  targetSuffix,
+  hasRawMeta,
+  expanded,
+  onToggle,
+}: {
+  ev: OrgAuditEvent;
+  targetSuffix: string;
+  hasRawMeta: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+      >
+        {expanded ? (
+          <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
+        )}
+        {expanded ? "收起技术详情" : "查看技术详情"}
+      </button>
+
+      {expanded && (
+        <div
+          className="oc-surface-recessed mt-2 flex flex-col gap-2 rounded-xl p-3 text-caption text-muted"
+          data-testid="audit-tech-details"
+        >
+          <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-faint">
+            <span>事件键：{ev.action}</span>
+            {ev.target_type && (
+              <span>
+                对象标识：{ev.target_type}
+                {targetSuffix}
+              </span>
+            )}
+          </div>
+          {hasRawMeta && (
+            <pre className="overflow-x-auto font-mono text-caption leading-relaxed tabular-nums text-muted">
+              {JSON.stringify(ev.metadata, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AuditEventItem({
+  ev,
+  developerMode,
+  expanded,
+  onToggleExpanded,
+}: {
+  ev: OrgAuditEvent;
+  developerMode: boolean;
+  expanded: boolean;
+  onToggleExpanded: (id: string) => void;
+}) {
+  const actorLabel = ev.actor_name?.trim() || ev.actor_email?.trim() || "系统";
+  const actionMeta = resolveActionMeta(ev.action, developerMode);
+  const humanFields = humanizeMetadataEntries(ev.metadata);
+  const hasRawMeta = hasMetadataKeys(ev.metadata);
+  const hasTechDetails = hasRawMeta || Boolean(ev.target_type) || Boolean(ev.action);
+  const targetSuffix = ev.target_id ? `:${ev.target_id}` : "";
+
+  return (
+    <li className="px-4 py-3.5 transition-colors hover:bg-hover/40 sm:px-5">
+      <div className="flex items-start gap-3">
+        <Avatar size="sm" tone="ink" className="mt-0.5 shrink-0 text-caption font-semibold">
+          {orgInitials(actorLabel)}
+        </Avatar>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="truncate text-body font-semibold text-fg">{actorLabel}</span>
+              {ev.actor_name && ev.actor_email && (
+                <span className="truncate text-caption text-faint">{ev.actor_email}</span>
+              )}
+              <Badge tone={actionMeta.tone} size="sm">
+                {actionMeta.label}
+              </Badge>
+              {ev.target_type &&
+                (developerMode ? (
+                  <span
+                    className="rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted"
+                    data-testid="audit-raw-target"
+                  >
+                    {ev.target_type}
+                    {targetSuffix}
+                  </span>
+                ) : (
+                  <span className="rounded-md bg-hover px-1.5 py-0.5 text-caption text-muted">
+                    {resolveTargetTypeLabel(ev.target_type)}
+                  </span>
+                ))}
+            </div>
+
+            <time
+              dateTime={ev.created_at}
+              className="shrink-0 font-mono text-caption tabular-nums text-faint"
+            >
+              {formatAuditTime(ev.created_at)}
+            </time>
+          </div>
+
+          <p className="mt-1 text-body leading-relaxed text-muted">
+            {ev.summary || (developerMode ? `${actionMeta.label}（${ev.action}）` : actionMeta.label)}
+          </p>
+
+          {humanFields.length > 0 && (
+            <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted">
+              {humanFields.map((item) => (
+                <div key={item.key} className="inline-flex items-baseline gap-1">
+                  <dt className="text-faint">{item.label}：</dt>
+                  <dd className="font-medium text-fg">{item.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+
+          {hasTechDetails && (
+            <AuditTechDetails
+              ev={ev}
+              targetSuffix={targetSuffix}
+              hasRawMeta={hasRawMeta}
+              expanded={expanded}
+              onToggle={() => onToggleExpanded(ev.id)}
+            />
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
 /**
  * 企业级操作审计时间线（`owner` / `admin` 可见）：
- * - 支持分类胶囊筛选（全部 | 成员 | 团队 | 策略 | 能力 | 账单）
- * - 支持关键词防抖搜索
- * - 展示操作人头像、语义动作标签、目标实体胶囊、等宽时间戳及可展开 JSON 元数据详情
+ * - 支持分类胶囊筛选（全部 | 成员 | 团队 | 策略 | 能力 | 账单）与关键词防抖搜索；
+ * - 接入 `useDeveloperMode()`：默认展示人话化实体类型、动作与变更摘要，
+ *   原始 `target_type:target_id` 与 JSON 收进「查看技术详情」折叠区。
  */
 export function AuditTab({ auth }: { auth: AuthSession }) {
+  const [developerMode] = useDeveloperMode();
   const [category, setCategory] = useState<OrgAuditCategory>("all");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -223,7 +481,7 @@ export function AuditTab({ auth }: { auth: AuthSession }) {
                 type="button"
                 aria-label="清空审计搜索"
                 onClick={() => setSearchInput("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-faint hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="absolute right-1.5 top-1/2 inline-flex -translate-y-1/2 items-center justify-center rounded p-1 text-faint hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
               >
                 <X size={13} strokeWidth={2} />
               </button>
@@ -268,81 +526,15 @@ export function AuditTab({ auth }: { auth: AuthSession }) {
       ) : (
         <section className="oc-surface-card overflow-hidden rounded-2xl">
           <ul className="divide-y divide-border/70" aria-label="审计事件时间线">
-            {events.map((ev) => {
-              const actorLabel = ev.actor_name?.trim() || ev.actor_email?.trim() || "系统";
-              const actionMeta = resolveActionMeta(ev.action);
-              const expandable = hasMetadataKeys(ev.metadata);
-              const expanded = expandedIds.has(ev.id);
-
-              return (
-                <li key={ev.id} className="px-4 py-3.5 transition-colors hover:bg-hover/40 sm:px-5">
-                  <div className="flex items-start gap-3">
-                    <Avatar size="sm" tone="ink" className="mt-0.5 shrink-0 text-caption font-semibold">
-                      {orgInitials(actorLabel)}
-                    </Avatar>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <span className="truncate text-body font-semibold text-fg">
-                            {actorLabel}
-                          </span>
-                          {ev.actor_name && ev.actor_email && (
-                            <span className="truncate text-caption text-faint">
-                              {ev.actor_email}
-                            </span>
-                          )}
-                          <Badge tone={actionMeta.tone} size="sm">
-                            {actionMeta.label}
-                          </Badge>
-                          {ev.target_type && (
-                            <span className="rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted">
-                              {ev.target_type}
-                              {ev.target_id ? `:${ev.target_id}` : ""}
-                            </span>
-                          )}
-                        </div>
-
-                        <time
-                          dateTime={ev.created_at}
-                          className="shrink-0 font-mono text-caption tabular-nums text-faint"
-                        >
-                          {formatAuditTime(ev.created_at)}
-                        </time>
-                      </div>
-
-                      <p className="mt-1 text-body leading-relaxed text-muted">
-                        {ev.summary || `${actionMeta.label}（${ev.action}）`}
-                      </p>
-
-                      {expandable && (
-                        <div className="mt-2">
-                          <button
-                            type="button"
-                            aria-expanded={expanded}
-                            onClick={() => toggleExpanded(ev.id)}
-                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-                          >
-                            {expanded ? (
-                              <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
-                            ) : (
-                              <ChevronRight size={13} strokeWidth={1.75} aria-hidden="true" />
-                            )}
-                            {expanded ? "收起元数据详情" : "展开元数据详情"}
-                          </button>
-
-                          {expanded && (
-                            <pre className="oc-surface-recessed mt-2 overflow-x-auto rounded-xl p-3 font-mono text-caption leading-relaxed tabular-nums text-muted">
-                              {JSON.stringify(ev.metadata, null, 2)}
-                            </pre>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
+            {events.map((ev) => (
+              <AuditEventItem
+                key={ev.id}
+                ev={ev}
+                developerMode={developerMode}
+                expanded={expandedIds.has(ev.id)}
+                onToggleExpanded={toggleExpanded}
+              />
+            ))}
           </ul>
         </section>
       )}

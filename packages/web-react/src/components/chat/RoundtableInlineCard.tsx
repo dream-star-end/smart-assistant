@@ -12,6 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import { InlineActivityWave, InlineBoardHeader, inlineSeat, timelineMarker, timelineRow } from "../ui/InlineBoardParts";
@@ -66,6 +67,42 @@ function resolveStageTextClass(tone: "accent" | "success" | "warning" | "danger"
   }
 }
 
+function RoundtableInlineFooter({
+  seatCount,
+  totalPosts,
+  costLabel,
+}: {
+  seatCount: number;
+  totalPosts: number;
+  costLabel: string | null;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-2 text-caption text-faint">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 tabular-nums">
+        <span className="inline-flex items-center gap-1">
+          <Users size={11} aria-hidden />
+          {seatCount} 席位
+        </span>
+        <span className="opacity-40" aria-hidden>
+          ·
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <MessageSquare size={11} aria-hidden />
+          {totalPosts} 条发言
+        </span>
+      </div>
+      {costLabel && (
+        <span
+          className="inline-flex items-center text-caption text-muted tabular-nums"
+          title="本次圆桌累计模型费用估算"
+        >
+          {costLabel}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function RoundtableInlineCard({
   snapshot,
   collapsed,
@@ -77,7 +114,8 @@ export function RoundtableInlineCard({
 }: RoundtableInlineCardProps) {
   const active = isSwarmActive(snapshot.phase);
   const rtMeta = snapshot.roundtable;
-  const rtStage = roundtableStageMeta(rtMeta?.stage);
+  const [devMode] = useDeveloperMode();
+  const rtStage = roundtableStageMeta(rtMeta?.stage, devMode);
   const topTone = resolveTopTone(rtStage.isConcluded, rtStage.isPaused, snapshot.phase);
   const isPlanning = rtMeta?.stage === "planning";
   const plannerModelLabel = humanizeSwarmModel(rtMeta?.plannerModel);
@@ -94,7 +132,7 @@ export function RoundtableInlineCard({
   const consensusCount = wb?.consensus?.length ?? 0;
   const conflictCount = wb?.conflicts?.length ?? 0;
   const maxRounds = rtMeta ? Math.max(1, rtMeta.roundsPerCycle * rtMeta.maxCycles) : 9;
-  const costLabel = formatRoundtableCostUsd(rtMeta?.totalCostUsd);
+  const costLabel = formatRoundtableCostUsd(rtMeta?.totalCostUsd, { developerMode: devMode });
   const blindRevealed = Boolean(rtMeta?.blindOpeningRevealed);
 
   return (
@@ -414,29 +452,11 @@ export function RoundtableInlineCard({
           </div>
 
           {/* Quiet Soft Studio footer bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-2 text-caption text-faint">
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 tabular-nums">
-              <span className="inline-flex items-center gap-1">
-                <Users size={11} aria-hidden />
-                {liveMembers.length} 席位
-              </span>
-              <span className="opacity-40" aria-hidden>
-                ·
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <MessageSquare size={11} aria-hidden />
-                {snapshot.totalPosts} 条发言
-              </span>
-            </div>
-            {costLabel && (
-              <span
-                className="inline-flex items-center text-caption text-muted tabular-nums"
-                title="本次圆桌累计模型费用估算"
-              >
-                {costLabel}
-              </span>
-            )}
-          </div>
+          <RoundtableInlineFooter
+            seatCount={liveMembers.length}
+            totalPosts={snapshot.totalPosts}
+            costLabel={costLabel}
+          />
         </div>
       )}
     </div>

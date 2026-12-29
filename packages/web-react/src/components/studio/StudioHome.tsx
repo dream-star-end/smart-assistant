@@ -13,14 +13,17 @@ import {
   Hand,
   Mic,
   Moon,
+  MoreHorizontal,
   Music,
   PenLine,
+  Pencil,
   Plus,
   Ratio,
   ShoppingBag,
   Sparkles,
   Sun,
   Timer,
+  Trash2,
   WandSparkles,
   X,
 } from 'lucide-react'
@@ -39,7 +42,15 @@ import {
 } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
 import { BrandMark } from '../BrandMark'
-import { useToast } from '../ui'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  useConfirm,
+  usePrompt,
+  useToast,
+} from '../ui'
 import { StateView } from './StateViews'
 
 const ASPECTS: StudioAspect[] = ['16:9', '9:16', '1:1']
@@ -148,7 +159,7 @@ const GALLERY_HIGHLIGHTS: ReadonlyArray<{
 }> = [
   { k: '16:9 横屏', v: '知识科普与纪录片', tag: '智能分镜' },
   { k: '9:16 竖屏', v: '产品广告与预告片', tag: '节奏配乐' },
-  { k: 'DAG 画布', v: '镜头与角色可控编辑', tag: '随时微调' },
+  { k: '分镜画布', v: '镜头与角色可控编辑', tag: '随时微调' },
   { k: '审片导出', v: '配音字幕一键精剪', tag: '高清成片' },
 ]
 
@@ -163,6 +174,8 @@ export function StudioHome(props: {
 }) {
   const { auth, navigate, userCredits, dark, onToggleTheme, onBackToChat } = props
   const toast = useToast()
+  const [confirm, confirmEl] = useConfirm()
+  const [promptText, promptEl] = usePrompt()
   const [brief, setBrief] = useState('')
   const [aspect, setAspect] = useState<StudioAspect>('16:9')
   const [finishMode, setFinishMode] = useState<'auto' | 'titles' | 'plain'>('auto')
@@ -250,6 +263,15 @@ export function StudioHome(props: {
   const start = async () => {
     const text = brief.trim()
     if (!text || creating || unavailable) return
+    const choice = await confirm({
+      title: '确认全自动开拍？',
+      body: `将按你的需求自动编写分镜并生成 ${sec} 秒（${aspect}）的画面、配音与成片，按实际生成步骤消耗账户积分${userCredits != null ? `（当前余额 ${formatCredits(userCredits)} 积分）` : ''}。如需先审阅分镜与预估积分再扣费，可选择「先生成分镜方案」。`,
+      confirmText: '确认全自动开拍',
+      altText: '先生成分镜方案',
+      cancelText: '取消',
+    })
+    if (choice === false) return
+    const confirmFirst = choice === 'alt'
     setCreating(true)
     try {
       const project = await studioApi.createProject(auth, {
@@ -258,6 +280,7 @@ export function StudioHome(props: {
         aspect,
         targetSec: sec,
         finishMode,
+        ...(confirmFirst ? { autonomy: 'confirm' as const } : {}),
         ...(director ? { directorModel: director.id } : {}),
       })
       // 全自动开拍 means start: the director begins planning now, not after a second click on the
@@ -276,6 +299,49 @@ export function StudioHome(props: {
       setCreating(false)
     }
   }
+
+  const renameProject = useCallback(
+    async (p: StudioProject) => {
+      const nextTitle = await promptText({
+        title: '重命名项目',
+        initial: p.title || '',
+        placeholder: '请输入新的项目名称',
+        confirmText: '保存',
+        maxLength: 80,
+      })
+      const trimmed = nextTitle?.trim()
+      if (!trimmed || trimmed === p.title) return
+      try {
+        const updated = await studioApi.updateProject(auth, p.id, p.rev, { title: trimmed })
+        setProjects((cur) => (cur ? cur.map((item) => (item.id === p.id ? updated : item)) : cur))
+        toast(`已重命名为「${updated.title}」`, 'success')
+      } catch (err) {
+        toast(studioErrorText(err), 'error')
+      }
+    },
+    [auth, promptText, toast],
+  )
+
+  const deleteProject = useCallback(
+    async (p: StudioProject) => {
+      const ok = await confirm({
+        title: `删除项目「${p.title || '未命名影片'}」？`,
+        body: '删除后该项目的所有分镜、画布与已生成素材都将移除且无法恢复。',
+        confirmText: '删除项目',
+        cancelText: '取消',
+        danger: true,
+      })
+      if (ok !== true) return
+      try {
+        await studioApi.deleteProject(auth, p.id)
+        setProjects((cur) => (cur ? cur.filter((item) => item.id !== p.id) : cur))
+        toast('已删除项目', 'success')
+      } catch (err) {
+        toast(studioErrorText(err), 'error')
+      }
+    },
+    [auth, confirm, toast],
+  )
 
   const shown = useMemo(
     () => (projects ?? []).filter((p) => matches(p, filter)),
@@ -469,7 +535,7 @@ export function StudioHome(props: {
             style={{ marginTop: 12, gap: 6 }}
           >
             <Coins size={13} />
-            按实际生成扣积分，不设项目预算上限
+            按实际生成扣积分；点击「全自动开拍」前可选择先看分镜方案再扣费
           </div>
         </div>
         <div className="st-home-collage" aria-hidden="true">
@@ -503,105 +569,30 @@ export function StudioHome(props: {
             ))}
           </fieldset>
         </div>
-        {loadError ? (
-          <StateView
-            kind="error"
-            title="项目加载失败"
-            body={loadError}
-            action={{ label: '重试', onClick: () => void load() }}
-          />
-        ) : projects === null ? (
-          <div className="st-grid">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i}>
-                <div className="st-home-thumb" style={{ borderRadius: 12 }}>
-                  <div
-                    className="st-sk"
-                    style={{ position: 'absolute', inset: 0, borderRadius: 12 }}
-                  />
-                </div>
-                <div className="st-sk" style={{ height: 10, width: '70%', marginTop: 8 }} />
-              </div>
-            ))}
-          </div>
-        ) : shown.length === 0 ? (
-          <div className="st-card" style={{ padding: 22, boxShadow: 'none' }}>
-            <div className="st-h3" style={{ fontSize: 14 }}>
-              {projects.length === 0 ? '还没有项目' : '这个分类下没有项目'}
-            </div>
-            <div className="st-cap" style={{ marginTop: 4 }}>
-              {projects.length === 0 ? '在上面写一句话，或者从下面的模板开始。' : '换个筛选看看。'}
-            </div>
-          </div>
-        ) : (
-          <div className="st-grid">
-            {shown.map((p) => (
-              <ProjectCard
-                key={p.id}
-                auth={auth}
-                project={p}
-                onOpen={() =>
-                  navigate({
-                    kind: 'project',
-                    id: p.id,
-                    page: 'board',
-                  })
-                }
-              />
-            ))}
-          </div>
-        )}
-        {next ? (
-          <div style={{ textAlign: 'center', marginTop: 16 }}>
-            <button type="button" className="st-btn st-btn-sm" onClick={() => void loadMore()}>
-              加载更多
-            </button>
-          </div>
-        ) : null}
+        <StudioProjectsList
+          auth={auth}
+          projects={projects}
+          shown={shown}
+          loadError={loadError}
+          hasMore={Boolean(next)}
+          onRetry={() => void load()}
+          onLoadMore={() => void loadMore()}
+          onOpen={(id) => navigate({ kind: 'project', id, page: 'board' })}
+          onRename={(p) => void renameProject(p)}
+          onDelete={(p) => void deleteProject(p)}
+        />
 
-        <div className="st-row" style={{ margin: '24px 0 12px', gap: 8 }}>
-          <h2 className="st-h3">从模板开始</h2>
-          <span className="st-cap">导演助手会按模板的节奏写分镜</span>
-        </div>
-        <div className="st-grid">
-          {TEMPLATES.map((t) => (
-            <button
-              key={t.name}
-              type="button"
-              className="st-card hoverable st-row"
-              style={{ padding: 12, gap: 12, textAlign: 'left' }}
-              onClick={() => {
-                setBrief(t.brief)
-                setAspect(t.aspect)
-                setSec(t.sec)
-                document.getElementById('st-brief')?.focus()
-              }}
-            >
-              <span
-                aria-hidden="true"
-                style={{
-                  width: 52,
-                  height: 52,
-                  borderRadius: 14,
-                  background: t.bg,
-                  color: t.fg,
-                  border: '1px solid var(--border)',
-                  display: 'grid',
-                  placeItems: 'center',
-                  flex: 'none',
-                }}
-              >
-                {t.icon}
-              </span>
-              <span style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ display: 'block', fontWeight: 600 }}>{t.name}</span>
-                <span className="st-cap">{t.meta}</span>
-              </span>
-              <ArrowUpRight size={16} style={{ color: 'var(--faint)' }} />
-            </button>
-          ))}
-        </div>
+        <StudioTemplateGrid
+          onSelect={(t) => {
+            setBrief(t.brief)
+            setAspect(t.aspect)
+            setSec(t.sec)
+            document.getElementById('st-brief')?.focus()
+          }}
+        />
       </section>
+      {confirmEl}
+      {promptEl}
     </div>
   )
 }
@@ -620,82 +611,252 @@ function ProjectCard({
   auth,
   project: p,
   onOpen,
+  onRename,
+  onDelete,
 }: {
   auth: AuthSession
   project: StudioProject
   onOpen: () => void
+  onRename: () => void
+  onDelete: () => void
 }) {
   const active = ACTIVE_STATUSES.has(p.status)
   const coverSha = projectCoverSha(p)
   const coverUrl = useBlobUrl(auth, coverSha)
   const stageWidth = p.status === 'composing' ? 85 : p.status === 'running' ? 55 : 22
+  const displayName = p.title || '未命名影片'
   return (
-    <button
-      type="button"
-      className="st-card hoverable"
+    <div
+      className="st-card hoverable relative"
       style={{ overflow: 'hidden', padding: 0, textAlign: 'left' }}
-      onClick={onOpen}
       data-testid="studio-project-card"
     >
-      <div
-        className={coverUrl ? 'st-media shade' : 'st-home-thumb'}
-        style={{
-          aspectRatio: '16 / 9',
-          borderRadius: 0,
-        }}
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={`打开项目 ${displayName}`}
+        className="block w-full border-0 bg-transparent p-0 text-left cursor-pointer text-inherit"
       >
-        {coverUrl ? (
-          <img
-            src={coverUrl}
-            alt=""
-            className="st-media-fill"
-            loading="lazy"
-            decoding="async"
-          />
-        ) : (
-          <div
-            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-caption font-semibold tracking-[0.06em] text-faint"
-            aria-hidden="true"
-          >
-            <Clapperboard size={20} strokeWidth={1.6} />
-            <span className="tnum">{p.aspect}</span>
-          </div>
-        )}
-        <div style={{ position: 'absolute', left: 10, top: 10 }}>
-          <StatusChip status={p.status} onMedia={Boolean(coverUrl)} />
-        </div>
-        <div className="st-pcard-overlay st-only-sm" aria-hidden="true">
-          {p.title || '未命名影片'}
-        </div>
-        {active ? (
-          <>
-            <div className="st-gen" />
-            <div className="st-genbar">
-              <i style={{ width: `${stageWidth}%` }} />
-            </div>
-          </>
-        ) : null}
-      </div>
-      <div style={{ padding: '12px 14px 14px' }}>
         <div
-          className="st-h3 st-pcard-title"
+          className={coverUrl ? 'st-media shade' : 'st-home-thumb'}
           style={{
-            fontSize: 14,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
+            aspectRatio: '16 / 9',
+            borderRadius: 0,
           }}
         >
-          {p.title || '未命名影片'}
+          {coverUrl ? (
+            <img
+              src={coverUrl}
+              alt=""
+              className="st-media-fill"
+              loading="lazy"
+              decoding="async"
+            />
+          ) : (
+            <div
+              className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-caption font-semibold tracking-[0.06em] text-faint"
+              aria-hidden="true"
+            >
+              <Clapperboard size={20} strokeWidth={1.6} />
+              <span className="tnum">{p.aspect}</span>
+            </div>
+          )}
+          <div style={{ position: 'absolute', left: 10, top: 10 }}>
+            <StatusChip status={p.status} onMedia={Boolean(coverUrl)} />
+          </div>
+          <div className="st-pcard-overlay st-only-sm" aria-hidden="true">
+            {displayName}
+          </div>
+          {active ? (
+            <>
+              <div className="st-gen" />
+              <div className="st-genbar">
+                <i style={{ width: `${stageWidth}%` }} />
+              </div>
+            </>
+          ) : null}
         </div>
-        <div className="st-cap st-row" style={{ marginTop: 4, gap: 6 }}>
-          <span>
-            {p.aspect} · {p.targetSec} 秒 · 已用 {formatCredits(p.spentCredits)} 积分
-          </span>
-          <span style={{ flex: 1 }} />
-          <span>{formatAgo(p.updatedAt)}</span>
+        <div style={{ padding: '12px 14px 14px' }}>
+          <div
+            className="st-h3 st-pcard-title pr-7"
+            style={{
+              fontSize: 14,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {displayName}
+          </div>
+          <div className="st-cap st-row" style={{ marginTop: 4, gap: 6 }}>
+            <span>
+              {p.aspect} · {p.targetSec} 秒 · 已用 {formatCredits(p.spentCredits)} 积分
+            </span>
+            <span style={{ flex: 1 }} />
+            <span>{formatAgo(p.updatedAt)}</span>
+          </div>
         </div>
+      </button>
+      <ProjectCardMenu displayName={displayName} onRename={onRename} onDelete={onDelete} />
+    </div>
+  )
+}
+
+function StudioProjectsList({
+  auth,
+  projects,
+  shown,
+  loadError,
+  hasMore,
+  onRetry,
+  onLoadMore,
+  onOpen,
+  onRename,
+  onDelete,
+}: {
+  auth: AuthSession
+  projects: StudioProject[] | null
+  shown: StudioProject[]
+  loadError: string | null
+  hasMore: boolean
+  onRetry: () => void
+  onLoadMore: () => void
+  onOpen: (id: string) => void
+  onRename: (project: StudioProject) => void
+  onDelete: (project: StudioProject) => void
+}) {
+  return (
+    <>
+      {loadError ? (
+        <StateView
+          kind="error"
+          title="项目加载失败"
+          body={loadError}
+          action={{ label: '重试', onClick: onRetry }}
+        />
+      ) : projects === null ? (
+        <div className="st-grid">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i}>
+              <div className="st-home-thumb" style={{ borderRadius: 12 }}>
+                <div className="st-sk" style={{ position: 'absolute', inset: 0, borderRadius: 12 }} />
+              </div>
+              <div className="st-sk" style={{ height: 10, width: '70%', marginTop: 8 }} />
+            </div>
+          ))}
+        </div>
+      ) : shown.length === 0 ? (
+        <div className="st-card" style={{ padding: 22, boxShadow: 'none' }}>
+          <div className="st-h3" style={{ fontSize: 14 }}>
+            {projects.length === 0 ? '还没有项目' : '这个分类下没有项目'}
+          </div>
+          <div className="st-cap" style={{ marginTop: 4 }}>
+            {projects.length === 0 ? '在上面写一句话，或者从下面的模板开始。' : '换个筛选看看。'}
+          </div>
+        </div>
+      ) : (
+        <div className="st-grid">
+          {shown.map((p) => (
+            <ProjectCard
+              key={p.id}
+              auth={auth}
+              project={p}
+              onOpen={() => onOpen(p.id)}
+              onRename={() => onRename(p)}
+              onDelete={() => onDelete(p)}
+            />
+          ))}
+        </div>
+      )}
+      {hasMore ? (
+        <div style={{ textAlign: 'center', marginTop: 16 }}>
+          <button type="button" className="st-btn st-btn-sm" onClick={onLoadMore}>
+            加载更多
+          </button>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+function StudioTemplateGrid({ onSelect }: { onSelect: (t: (typeof TEMPLATES)[number]) => void }) {
+  return (
+    <>
+      <div className="st-row" style={{ margin: '24px 0 12px', gap: 8 }}>
+        <h2 className="st-h3">从模板开始</h2>
+        <span className="st-cap">导演助手会按模板的节奏写分镜</span>
       </div>
-    </button>
+      <div className="st-grid">
+        {TEMPLATES.map((t) => (
+          <button
+            key={t.name}
+            type="button"
+            className="st-card hoverable st-row"
+            style={{ padding: 12, gap: 12, textAlign: 'left' }}
+            onClick={() => onSelect(t)}
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 14,
+                background: t.bg,
+                color: t.fg,
+                border: '1px solid var(--border)',
+                display: 'grid',
+                placeItems: 'center',
+                flex: 'none',
+              }}
+            >
+              {t.icon}
+            </span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: 'block', fontWeight: 600 }}>{t.name}</span>
+              <span className="st-cap">{t.meta}</span>
+            </span>
+            <ArrowUpRight size={16} style={{ color: 'var(--faint)' }} />
+          </button>
+        ))}
+      </div>
+    </>
+  )
+}
+
+function ProjectCardMenu({
+  displayName,
+  onRename,
+  onDelete,
+}: {
+  displayName: string
+  onRename: () => void
+  onDelete: () => void
+}) {
+  return (
+    <div className="absolute right-2 top-2 z-[2]">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={`项目「${displayName}」更多操作`}
+            title="更多操作"
+            onClick={(e) => e.stopPropagation()}
+            className="inline-flex size-7 items-center justify-center rounded-md border border-border/70 bg-surface/85 text-muted backdrop-blur-xs transition-colors hover:bg-surface hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
+          >
+            <MoreHorizontal size={14} aria-hidden="true" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-36">
+          <DropdownMenuItem onSelect={onRename} className="[@media(hover:none)]:min-h-11">
+            <Pencil size={13} className="mr-2 text-muted" />
+            重命名
+          </DropdownMenuItem>
+          <DropdownMenuItem destructive onSelect={onDelete} className="[@media(hover:none)]:min-h-11">
+            <Trash2 size={13} className="mr-2" />
+            删除项目
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   )
 }

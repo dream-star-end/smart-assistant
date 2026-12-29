@@ -175,7 +175,7 @@ describe('StudioFlowLayersPreview & StudioFlowLibrary layers/SVG flows (OCV5-139
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /拆解 RGBA 图层/ }))
+    fireEvent.click(screen.getByRole('button', { name: /拆解透明图层/ }))
     expect(onRemix).toHaveBeenCalledWith(
       expect.objectContaining({
         mode: 'layers',

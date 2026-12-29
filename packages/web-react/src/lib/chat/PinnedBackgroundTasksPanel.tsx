@@ -26,7 +26,8 @@ import {
   type SessionMuseJobItem,
 } from "./sessionBackgroundTasks";
 import { cn } from "../utils";
-import { Button } from "../../components/ui";
+import { useDeveloperMode } from "../developerMode";
+import { Button, useConfirm, useToast } from "../../components/ui";
 import { AtelierIcon } from "../../components/ui/AtelierIcons";
 
 /** 成功终态条目短暂展示后自动静默收起，不再强迫用户手动点「知道了」。 */
@@ -239,6 +240,95 @@ function parseIsoMs(iso: string | undefined): number {
   return Number.isFinite(t) ? t : 0;
 }
 
+function SessionCronRow({
+  cron,
+  now,
+  toggleBusy,
+  deleteBusy,
+  onToggle,
+  onDelete,
+}: {
+  cron: SessionCronItem;
+  now: number;
+  toggleBusy: boolean;
+  deleteBusy: boolean;
+  onToggle?: () => void;
+  onDelete?: () => void;
+}) {
+  const countdown = cron.enabled ? formatCountdown(cron.nextRunAt, now) : "";
+  const scheduleText = cron.schedule ? cronHuman(cron.schedule) : "";
+  const anyBusy = toggleBusy || deleteBusy;
+  return (
+    <div className="oc-bg-tasks-row" data-testid={`bg-cron-row-${cron.id}`}>
+      <Clock
+        className={cn("mt-0.5 size-3.5 shrink-0", cron.enabled ? "text-accent" : "text-faint")}
+        aria-hidden
+      />
+      <div className="min-w-0 flex-1">
+        <div
+          className={cn("truncate text-body", cron.enabled ? "text-fg" : "text-muted")}
+          title={cron.prompt || cron.name}
+        >
+          {cron.name}
+        </div>
+        <div className="mt-0.5 flex items-center gap-2 text-caption text-faint">
+          {cron.enabled ? (
+            <StatusPill label={countdown || "待触发"} tone="accent" />
+          ) : (
+            <StatusPill label="已暂停" tone="muted" />
+          )}
+          {scheduleText ? (
+            <span className="truncate" title={cron.schedule}>
+              {scheduleText}
+            </span>
+          ) : null}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {onToggle ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={anyBusy}
+            aria-label={cron.enabled ? `暂停定时续跑：${cron.name}` : `恢复定时续跑：${cron.name}`}
+            className="gap-1 text-muted hover:text-fg"
+            onClick={onToggle}
+          >
+            {cron.enabled ? (
+              <>
+                <Pause className="size-3" aria-hidden />
+                <span>{toggleBusy ? "处理中…" : "暂停"}</span>
+              </>
+            ) : (
+              <>
+                <Play className="size-3" aria-hidden />
+                <span>{toggleBusy ? "处理中…" : "恢复"}</span>
+              </>
+            )}
+          </Button>
+        ) : null}
+        {onDelete ? (
+          <span className={cn(onToggle && "ml-1 border-l border-border/60 pl-2")}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={anyBusy}
+              aria-label={`删除定时续跑：${cron.name}`}
+              className="text-muted hover:bg-danger/10 hover:text-danger"
+              onClick={onDelete}
+            >
+              <Trash2 className="size-3.5" aria-hidden />
+              <span className="sr-only">删除</span>
+            </Button>
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function PinnedBackgroundTasksPanel({
   museJobs,
   mediaJobs,
@@ -256,6 +346,9 @@ export function PinnedBackgroundTasksPanel({
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [autoHiddenIds, setAutoHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedDetails, setExpandedDetails] = useState<ReadonlySet<string>>(() => new Set());
+  const [devMode] = useDeveloperMode();
+  const toast = useToast();
+  const [confirmDeleteCron, confirmDeleteCronEl] = useConfirm();
   const dismissTimersRef = useRef(new Map<string, number>());
   const onDismissMuseJobRef = useRef(onDismissMuseJob);
   onDismissMuseJobRef.current = onDismissMuseJob;
@@ -322,11 +415,16 @@ export function PinnedBackgroundTasksPanel({
     });
   };
 
-  const runAction = async (key: string, fn: () => unknown) => {
+  const runAction = async (key: string, fn: () => unknown, failMessage: string) => {
     if (busyKeys.has(key)) return;
     setBusyKeys((prev) => new Set(prev).add(key));
     try {
-      await fn();
+      const result = await fn();
+      if (result === false) {
+        toast(failMessage, "error");
+      }
+    } catch (err: unknown) {
+      toast(userFacingError(err, failMessage), "error");
     } finally {
       setBusyKeys((prev) => {
         if (!prev.has(key)) return prev;
@@ -337,16 +435,32 @@ export function PinnedBackgroundTasksPanel({
     }
   };
 
+  const handleDeleteCron = async (cron: SessionCronItem) => {
+    if (!onDeleteSessionCron) return;
+    const choice = await confirmDeleteCron({
+      title: "删除定时续跑？",
+      body: `删除「${cron.name}」后将不再按计划自动运行，且无法撤销。`,
+      confirmText: "确认删除",
+      cancelText: "取消",
+      danger: true,
+    });
+    if (choice !== true) return;
+    await runAction(`cron-del:${cron.id}`, () => onDeleteSessionCron(cron.id), "删除定时续跑失败，请稍后重试");
+  };
+
+  const mediaSectionTitle = devMode ? "异步媒体" : "图片与视频生成";
+
   return (
     <div
       className="mx-auto mb-2 w-full max-w-3xl px-4"
       data-testid="pinned-background-tasks-panel"
     >
+      {confirmDeleteCronEl}
       <div className="oc-surface-glass oc-bg-tasks-panel overflow-hidden rounded-xl shadow-soft">
         {hasMedia && (
-          <section className="oc-bg-tasks-section" aria-label="异步媒体任务">
+          <section className="oc-bg-tasks-section" aria-label={mediaSectionTitle}>
             <div className="oc-bg-tasks-section-head">
-              <span className="oc-bg-tasks-section-title">异步媒体</span>
+              <span className="oc-bg-tasks-section-title">{mediaSectionTitle}</span>
               <span className="oc-bg-tasks-section-count">
                 {visibleMuseJobs.length + visibleMediaJobs.length}
               </span>
@@ -393,7 +507,7 @@ export function PinnedBackgroundTasksPanel({
                           </span>
                         ) : null}
                         {errorText ? (
-                          <span className="truncate text-caption text-danger" title={errorText}>
+                          <span className="line-clamp-2 break-words text-caption text-danger" title={errorText}>
                             {errorText}
                           </span>
                         ) : null}
@@ -419,7 +533,9 @@ export function PinnedBackgroundTasksPanel({
                         disabled={busy}
                         aria-label={`取消媒体任务：${prompt}`}
                         className="shrink-0 text-muted hover:bg-danger/10 hover:text-danger"
-                        onClick={() => void runAction(`muse:${job.id}`, () => onCancelMuseJob(job.id))}
+                        onClick={() =>
+                          void runAction(`muse:${job.id}`, () => onCancelMuseJob(job.id), "取消生成任务失败，请稍后重试")
+                        }
                       >
                         {busy ? "取消中…" : "取消"}
                       </Button>
@@ -470,7 +586,7 @@ export function PinnedBackgroundTasksPanel({
                           </span>
                         ) : null}
                         {errorText ? (
-                          <span className="truncate text-caption text-danger" title={errorText}>
+                          <span className="line-clamp-2 break-words text-caption text-danger" title={errorText}>
                             {errorText}
                           </span>
                         ) : null}
@@ -497,7 +613,7 @@ export function PinnedBackgroundTasksPanel({
                         aria-label={`取消媒体任务：${prompt}`}
                         className="shrink-0 text-muted hover:bg-danger/10 hover:text-danger"
                         onClick={() =>
-                          void runAction(`media:${job.id}`, () => onCancelMediaJob(job.id))
+                          void runAction(`media:${job.id}`, () => onCancelMediaJob(job.id), "取消生成任务失败，请稍后重试")
                         }
                       >
                         {busy ? "取消中…" : "取消"}
@@ -594,7 +710,7 @@ export function PinnedBackgroundTasksPanel({
                         aria-label={`终止后台任务：${summary}`}
                         className="shrink-0 text-muted hover:bg-danger/10 hover:text-danger"
                         onClick={() =>
-                          void runAction(`cmd:${cmd.id}`, () => onCancelBgCommand(cmd.id))
+                          void runAction(`cmd:${cmd.id}`, () => onCancelBgCommand(cmd.id), "终止后台任务失败，请稍后重试")
                         }
                       >
                         {busy ? "终止中…" : "终止"}
@@ -614,102 +730,26 @@ export function PinnedBackgroundTasksPanel({
               <span className="oc-bg-tasks-section-count">{sessionCrons.length}</span>
             </div>
             <div className="flex flex-col gap-1.5">
-              {sessionCrons.map((cron) => {
-                const countdown = cron.enabled ? formatCountdown(cron.nextRunAt, now) : "";
-                const scheduleText = cron.schedule ? cronHuman(cron.schedule) : "";
-                const toggleBusy = busyKeys.has(`cron-toggle:${cron.id}`);
-                const deleteBusy = busyKeys.has(`cron-del:${cron.id}`);
-                const anyBusy = toggleBusy || deleteBusy;
-                return (
-                  <div
-                    key={cron.id}
-                    className="oc-bg-tasks-row"
-                    data-testid={`bg-cron-row-${cron.id}`}
-                  >
-                    <Clock
-                      className={cn(
-                        "mt-0.5 size-3.5 shrink-0",
-                        cron.enabled ? "text-accent" : "text-faint",
-                      )}
-                      aria-hidden
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className={cn(
-                          "truncate text-body",
-                          cron.enabled ? "text-fg" : "text-muted",
-                        )}
-                        title={cron.prompt || cron.name}
-                      >
-                        {cron.name}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-2 text-caption text-faint">
-                        {cron.enabled ? (
-                          <StatusPill label={countdown || "待触发"} tone="accent" />
-                        ) : (
-                          <StatusPill label="已暂停" tone="muted" />
-                        )}
-                        {scheduleText ? (
-                          <span className="truncate" title={cron.schedule}>
-                            {scheduleText}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {onToggleSessionCron ? (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={anyBusy}
-                          aria-label={
-                            cron.enabled
-                              ? `暂停定时续跑：${cron.name}`
-                              : `恢复定时续跑：${cron.name}`
-                          }
-                          className="gap-1 text-muted hover:text-fg"
-                          onClick={() =>
-                            void runAction(`cron-toggle:${cron.id}`, () =>
-                              onToggleSessionCron(cron.id, !cron.enabled),
-                            )
-                          }
-                        >
-                          {cron.enabled ? (
-                            <>
-                              <Pause className="size-3" aria-hidden />
-                              <span>{toggleBusy ? "处理中…" : "暂停"}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Play className="size-3" aria-hidden />
-                              <span>{toggleBusy ? "处理中…" : "恢复"}</span>
-                            </>
-                          )}
-                        </Button>
-                      ) : null}
-                      {onDeleteSessionCron ? (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={anyBusy}
-                          aria-label={`删除定时续跑：${cron.name}`}
-                          className="text-muted hover:bg-danger/10 hover:text-danger"
-                          onClick={() =>
-                            void runAction(`cron-del:${cron.id}`, () =>
-                              onDeleteSessionCron(cron.id),
-                            )
-                          }
-                        >
-                          <Trash2 className="size-3.5" aria-hidden />
-                          <span className="sr-only">删除</span>
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                );
-              })}
+              {sessionCrons.map((cron) => (
+                <SessionCronRow
+                  key={cron.id}
+                  cron={cron}
+                  now={now}
+                  toggleBusy={busyKeys.has(`cron-toggle:${cron.id}`)}
+                  deleteBusy={busyKeys.has(`cron-del:${cron.id}`)}
+                  onToggle={
+                    onToggleSessionCron
+                      ? () =>
+                          void runAction(
+                            `cron-toggle:${cron.id}`,
+                            () => onToggleSessionCron(cron.id, !cron.enabled),
+                            cron.enabled ? "暂停定时续跑失败，请稍后重试" : "恢复定时续跑失败，请稍后重试",
+                          )
+                      : undefined
+                  }
+                  onDelete={onDeleteSessionCron ? () => void handleDeleteCron(cron) : undefined}
+                />
+              ))}
             </div>
           </section>
         )}

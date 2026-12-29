@@ -212,4 +212,70 @@ describe("SiteOverviewTab SQLite backup restore UI", () => {
     fireEvent.click(await screen.findByRole("button", { name: "确认覆盖恢复" }));
     expect(await screen.findByText(/文件头魔数校验失败/)).toBeInTheDocument();
   });
+
+  test("P0-10: shows upload/restore progress bar, do-not-close hint, and beforeunload guard while restoring", async () => {
+    let resolveRestore!: (val: ReturnType<typeof okJson>) => void;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/sites/booking-app/db/restore" && method === "POST") {
+        return new Promise((resolve) => {
+          resolveRestore = resolve;
+        });
+      }
+      if (url.startsWith("/api/sites/booking-app/analytics")) {
+        return okJson({
+          analytics: { days: 7, totals: { uniqueVisitors: 5, requests: 10, pageViews: 8 }, series: [] },
+        });
+      }
+      if (url.startsWith("/api/sites/booking-app/db")) {
+        return okJson({
+          db: {
+            connected: true,
+            hasDatabaseFile: true,
+            sizeBytes: 4096,
+            tables: [{ name: "bookings", rowCount: 1 }],
+            selectedTable: "bookings",
+            columns: [{ name: "guest", type: "TEXT", pk: false, notnull: true }],
+            rows: [{ guest: "旧记录" }],
+          },
+        });
+      }
+      if (url === "/api/sites/booking-app/cron") return okJson({ jobs: [] });
+      if (url.startsWith("/api/sites/booking-app/logs")) return okJson({ logs: [] });
+      if (url === "/api/sites/booking-app/deployments") {
+        return okJson({ activeRevision: 2, currentRevision: 2, deployments: [] });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    renderOverview(true);
+    expect(await screen.findByText("旧记录")).toBeInTheDocument();
+    const fileInput = screen.getByTestId("site-db-restore-input") as HTMLInputElement;
+    const validFile = new File([new Uint8Array(256)], "large-backup.sqlite", {
+      type: "application/x-sqlite3",
+    });
+
+    fireEvent.change(fileInput, { target: { files: [validFile] } });
+    fireEvent.click(await screen.findByRole("button", { name: "确认覆盖恢复" }));
+
+    expect(await screen.findByTestId("site-db-restore-progress")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "数据库备份恢复进度" })).toBeInTheDocument();
+    expect(screen.getByText(/恢复期间请勿关闭或刷新页面/)).toBeInTheDocument();
+
+    // beforeunload guard active while restoring
+    const unloadEv = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadEv);
+    expect(unloadEv.defaultPrevented).toBe(true);
+
+    resolveRestore(okJson({ ok: true, sizeBytes: 8192, pageCount: 2, tableCount: 1 }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("site-db-restore-progress")).not.toBeInTheDocument(),
+    );
+
+    // beforeunload guard released once complete
+    const unloadAfter = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadAfter);
+    expect(unloadAfter.defaultPrevented).toBe(false);
+  });
 });

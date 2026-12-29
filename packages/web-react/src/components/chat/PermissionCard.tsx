@@ -10,8 +10,8 @@
  *    modal 窄屏均为贴底 sheet(mobile="sheet")。
  *  - 全部经 props.onRespond（= useChatSocket.respondPermission，已绑 sessId）。
  */
-import { AlertTriangle, Check, Clock, HelpCircle, LoaderCircle, X } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AlertTriangle, Check, Clock, HelpCircle, LoaderCircle, type LucideIcon, X } from "lucide-react";
+import { type ComponentType, type KeyboardEvent as ReactKeyboardEvent, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { ChatMessage } from "../../lib/chat/model";
 import { isRecoveryTurnClientMessageId } from "../../lib/chat/pure";
@@ -613,46 +613,90 @@ function PermissionCardBody({
       )}
 
       {/* 审批 modal */}
-      {showModal && canAnswer &&
-        (questions ? (
-          <AskUserQuestionModal
-            key={msg.requestId}
-            open={open}
-            onOpenChange={handleDismissableOpenChange}
-            requestId={msg.requestId!}
-            questions={questions}
-            inputJson={(msg.inputJson as AqInput) ?? { questions }}
-            onRespond={onRespond}
-          />
-        ) : isExitPlan ? (
-          <ExitPlanModeModal
-            key={msg.requestId}
-            open={open}
-            onOpenChange={handleDismissableOpenChange}
-            requestId={msg.requestId!}
-            plan={planMarkdown}
-            planFilePath={asStr(input?.planFilePath)}
-            onRespond={onRespond}
-          />
-        ) : (
-          <GenericPermissionModal
-            key={msg.requestId}
-            open={open}
-            onOpenChange={handleDismissableOpenChange}
-            requestId={msg.requestId!}
-            toolName={msg.toolName || ""}
-            toolLabel={toolLabel}
-            toolIcon={ToolIcon}
-            input={input}
-            inputPreview={msg.inputPreview}
-            onRespond={onRespond}
-          />
-        ))}
+      {showModal && canAnswer && (
+        <PermissionApprovalModal
+          msg={msg}
+          open={open}
+          onOpenChange={handleDismissableOpenChange}
+          questions={questions}
+          isExitPlan={isExitPlan}
+          planMarkdown={planMarkdown}
+          input={input}
+          toolLabel={toolLabel}
+          ToolIcon={ToolIcon}
+          onRespond={onRespond!}
+        />
+      )}
       {showPendingBar && <PendingApprovalBar requestId={msg.requestId!} onReopen={() => {
         reopenPermissionUi(msg.requestId!);
         setOpen(true);
       }} />}
     </div>
+  );
+}
+
+function PermissionApprovalModal({
+  msg,
+  open,
+  onOpenChange,
+  questions,
+  isExitPlan,
+  planMarkdown,
+  input,
+  toolLabel,
+  ToolIcon,
+  onRespond,
+}: {
+  msg: PermissionCardProps["msg"];
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  questions: ReturnType<typeof asAskUserQuestion>;
+  isExitPlan: boolean;
+  planMarkdown: string;
+  input: Record<string, unknown> | null;
+  toolLabel: string;
+  ToolIcon: LucideIcon | null;
+  onRespond: PermissionRespond;
+}) {
+  if (questions) {
+    return (
+      <AskUserQuestionModal
+        key={msg.requestId}
+        open={open}
+        onOpenChange={onOpenChange}
+        requestId={msg.requestId!}
+        questions={questions}
+        inputJson={(msg.inputJson as AqInput) ?? { questions }}
+        onRespond={onRespond}
+      />
+    );
+  }
+  if (isExitPlan) {
+    return (
+      <ExitPlanModeModal
+        key={msg.requestId}
+        open={open}
+        onOpenChange={onOpenChange}
+        requestId={msg.requestId!}
+        plan={planMarkdown}
+        planFilePath={asStr(input?.planFilePath)}
+        onRespond={onRespond}
+      />
+    );
+  }
+  return (
+    <GenericPermissionModal
+      key={msg.requestId}
+      open={open}
+      onOpenChange={onOpenChange}
+      requestId={msg.requestId!}
+      toolName={msg.toolName || ""}
+      toolLabel={toolLabel}
+      toolIcon={ToolIcon}
+      input={input}
+      inputPreview={msg.inputPreview}
+      onRespond={onRespond}
+    />
   );
 }
 

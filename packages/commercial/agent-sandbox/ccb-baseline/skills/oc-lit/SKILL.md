@@ -1,7 +1,7 @@
 ---
 name: oc-lit
-description: 文献检索、题录与开放全文获取：用 `oc-lit` 命令行做多源元数据检索(OpenAlex / Crossref / arXiv / PubMed / Semantic Scholar,含中文与生医文献),去重 + 开放获取(OA)发现。用户要查文献、找论文综述素材、按主题检索近年研究、列参考候选时使用。
-tags: [research, literature, search, citation, scansci-pdf, alias:scansci-pdf]
+description: 文献检索、题录与开放全文获取：用 `oc-lit` 命令行做多源元数据检索(OpenAlex / Crossref / arXiv / PubMed / Semantic Scholar,含中文与生医文献),去重 + 开放获取(OA)发现。文献批量拉取、作业状态与断点续跑，区分 requestId 和 jobId。用户要查文献、找论文综述素材、按主题检索近年研究、列参考候选时使用。
+tags: [research, literature, search, citation, scansci-pdf, alias:scansci-pdf, reference-for:research-report]
 ---
 
 # oc-lit 多源文献检索(CLI)

@@ -1,7 +1,8 @@
 ---
 name: flow-media
-description: Generate Google Flow images (Nano Banana 3 / Nano Banana Pro / Imagen 4) and videos (Gemini Omni 1.2 Flash 3-15s, Veo 3.1 Lite 4-8s) through the platform `oc-flow` CLI — text-to-image, image editing, text-to-video, first/end-frame image-to-video, and multi-reference video. Use when the user asks for Google Flow, Nano Banana, Omni 1.2 Flash, Veo Lite, first+end-frame video, or controllable-duration Flow clips.
+description: 平台 Google Flow 生图、生视频与积分估价，查实际分段费率。 Generate Google Flow images (Nano Banana 3 / Nano Banana Pro / Imagen 4) and videos (Gemini Omni 1.2 Flash 3-15s, Veo 3.1 Lite 4-8s) through the platform `oc-flow` CLI — text-to-image, image editing, text-to-video, first/end-frame image-to-video, and multi-reference video. Use when the user asks for Google Flow, Nano Banana, Omni 1.2 Flash, Veo Lite, first+end-frame video, or controllable-duration Flow clips.
 priority: 5
+tags: [reference-for:media-studio]
 ---
 
 # Google Flow media (从简平台技能)
@@ -11,6 +12,8 @@ Use this skill whenever the user wants a **Google Flow** image or video (`nano3`
 Always call the platform CLI `oc-flow`. Container identity, credits billing, queueing, SHA-256 verification, and file delivery are handled by the platform gateway.
 
 ## Pricing & billing (平台计费口径)
+
+先查平台 `oc-flow status --json` 的 `pricing` 和 `models`，核对本项目倍率、图片单价、基础段与超额段。下列是默认示例，不覆盖实际报价或当前配置；缺价不猜，不混用个人订阅。
 
 - **换算规则**：**1 Google Flow credit = 10 平台积分**。
 - **生图（Nano Banana 3 / Pro / Nano 2 / Imagen 4）**：固定 **10 积分/张**（上游消耗 0 Flow credit）。

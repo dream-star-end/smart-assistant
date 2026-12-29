@@ -1,6 +1,8 @@
 import { Check, Copy, Eye, EyeOff, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import { api, apiErrorMessage } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type {
   AuthSession,
   WebhookCreateInput,
@@ -89,6 +91,187 @@ export function webhookNeedsSignature(
   return Boolean(wh.hasSecret ?? wh.secret);
 }
 
+function WebhookModalFooter({
+  isEdit,
+  webhook,
+  onDelete,
+  deleteDisabled,
+  submitting,
+  idError,
+  onCancel,
+}: {
+  isEdit: boolean;
+  webhook?: WebhookItem;
+  onDelete?: (webhook: WebhookItem) => void;
+  deleteDisabled: boolean;
+  submitting: boolean;
+  idError?: string;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="flex w-full flex-wrap items-center justify-between gap-2 max-sm:flex-col-reverse max-sm:[&>*]:w-full">
+      <div>
+        {isEdit && webhook && onDelete ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={submitting || deleteDisabled}
+            data-testid="webhook-modal-delete"
+            onClick={() => onDelete(webhook)}
+            className="gap-1.5 text-danger hover:bg-danger-soft hover:text-danger max-sm:min-h-11 max-sm:w-full [@media(hover:none)]:min-h-11"
+          >
+            <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
+            删除触发器
+          </Button>
+        ) : null}
+      </div>
+      <div className="flex items-center justify-end gap-2 max-sm:w-full max-sm:flex-col-reverse max-sm:[&>*]:w-full">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={submitting}
+          onClick={onCancel}
+          className="max-sm:min-h-11 [@media(hover:none)]:min-h-11"
+        >
+          取消
+        </Button>
+        <Button
+          type="submit"
+          form="webhook-form"
+          size="sm"
+          variant="accent"
+          data-testid="webhook-form-submit"
+          loading={submitting}
+          disabled={submitting || Boolean(idError)}
+          className="max-sm:min-h-11 [@media(hover:none)]:min-h-11"
+        >
+          {submitting ? (isEdit ? "保存中…" : "创建中…") : isEdit ? "保存修改" : "创建触发器"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function computeWebhookFormDirty({
+  open,
+  submitting,
+  webhook,
+  seed,
+  label,
+  customId,
+  prompt,
+  agent,
+  deliver,
+  requireSignature,
+}: {
+  open: boolean;
+  submitting: boolean;
+  webhook?: WebhookItem;
+  seed?: WebhookFormSeed | null;
+  label: string;
+  customId: string;
+  prompt: string;
+  agent: string;
+  deliver: "webchat" | "local" | "telegram";
+  requireSignature: boolean;
+}): boolean {
+  if (!open || submitting) return false;
+  const initialLabel = webhook?.label ?? seed?.label ?? "";
+  const initialCustomId = webhook?.id ?? seed?.id ?? "";
+  const initialPrompt = webhook?.prompt ?? seed?.prompt ?? "";
+  const initialAgent = webhook?.agent ?? seed?.agent ?? "main";
+  const initialDeliver = webhook?.deliver ?? seed?.deliver ?? "webchat";
+  const initialRequireSig = webhook ? webhookNeedsSignature(webhook) : Boolean(seed?.requireSignature);
+  return (
+    label !== initialLabel ||
+    customId !== initialCustomId ||
+    prompt !== initialPrompt ||
+    agent !== initialAgent ||
+    deliver !== initialDeliver ||
+    requireSignature !== initialRequireSig
+  );
+}
+
+function formatMaskedSecret(currentSecret: string, webhook?: WebhookItem): string {
+  if (currentSecret) {
+    return `${currentSecret.slice(0, Math.min(8, currentSecret.length))}${"•".repeat(16)}`;
+  }
+  if (webhook?.secretPreview) return webhook.secretPreview;
+  if (webhook?.hasSecret) return "whsec_••••••••••••••••";
+  return "保存后自动生成";
+}
+
+function WebhookSecretSection({
+  webhook, currentSecret, maskedSecret, showSecret, copiedSecret,
+  rotatingSecret, submitting, onToggleShow, onCopy, onRotate,
+}: {
+  webhook: WebhookItem; currentSecret: string; maskedSecret: string; showSecret: boolean;
+  copiedSecret: boolean; rotatingSecret: boolean; submitting: boolean;
+  onToggleShow: () => void; onCopy: () => void; onRotate: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-caption font-medium text-muted">签名密钥</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {currentSecret && (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="webhook-secret-toggle"
+                onClick={onToggleShow}
+                className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
+              >
+                {showSecret ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}
+                {showSecret ? "隐藏" : "显示"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="webhook-secret-copy"
+                onClick={onCopy}
+                className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
+              >
+                {copiedSecret ? <Check size={12} className="text-success" aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                {copiedSecret ? "已复制" : "复制密钥"}
+              </Button>
+            </>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            data-testid="webhook-secret-rotate"
+            loading={rotatingSecret}
+            disabled={rotatingSecret || submitting}
+            onClick={onRotate}
+            className="h-7 gap-1 px-2.5 text-caption max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
+          >
+            <RefreshCw size={12} aria-hidden="true" />
+            重置密钥
+          </Button>
+        </div>
+      </div>
+      <div
+        data-testid="webhook-secret-value"
+        className="rounded-lg border border-border/80 bg-surface px-3 py-2 font-mono text-caption text-fg break-all select-all"
+      >
+        {showSecret && currentSecret ? currentSecret : maskedSecret}
+      </div>
+      {!currentSecret && (webhook.hasSecret || webhook.secretPreview) && (
+        <p className="text-caption text-muted">
+          出于安全考虑，完整签名密钥仅在创建或重置后显示一次；如需重新获取，请点击「重置密钥」。
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function WebhookFormModal({
   open,
   onOpenChange,
@@ -102,6 +285,7 @@ export function WebhookFormModal({
   deleteDisabled = false,
 }: WebhookFormModalProps) {
   const isEdit = Boolean(webhook);
+  const [developerMode] = useDeveloperMode();
   const toast = useToast();
   const [confirmDialog, confirmDialogEl] = useConfirm();
   const labelId = useId();
@@ -275,67 +459,61 @@ export function WebhookFormModal({
     }
   };
 
-  const maskedSecret = currentSecret
-    ? `${currentSecret.slice(0, Math.min(8, currentSecret.length))}${"•".repeat(16)}`
-    : webhook?.secretPreview
-      ? webhook.secretPreview
-      : webhook?.hasSecret
-        ? "whsec_••••••••••••••••"
-        : "保存后自动生成";
+  const dirty = computeWebhookFormDirty({
+    open,
+    submitting,
+    webhook,
+    seed,
+    label,
+    customId,
+    prompt,
+    agent,
+    deliver,
+    requireSignature,
+  });
+
+  const guardClose = useUnsavedChangesGuard(dirty, confirmDialog, {
+    title: "放弃未保存的触发器修改？",
+    body: "当前表单内容尚未保存，关闭后将丢失本次编辑。",
+    confirmText: "放弃并关闭",
+    cancelText: "继续编辑",
+  });
+
+  const handleOpenChange = (next: boolean) => {
+    if (next) {
+      onOpenChange(true);
+      return;
+    }
+    if (submitting) return;
+    void guardClose(() => onOpenChange(false));
+  };
+
+  const maskedSecret = formatMaskedSecret(currentSecret, webhook);
 
   return (
     <>
       {confirmDialogEl}
       <Modal
         open={open}
-        onOpenChange={onOpenChange}
+        onOpenChange={handleOpenChange}
         title={isEdit ? "编辑 Webhook 触发器" : "新建 Webhook 触发器"}
-        description="为外部系统生成专属回调地址；收到 JSON 推送后，由专家自动按指令处理并通知你。"
+        description={
+          developerMode
+            ? "为外部系统生成专属回调地址；收到 JSON 推送后，由专家自动按指令处理并通知你。"
+            : "为外部应用生成专属接收地址；收到事件通知后，由专家自动按指令处理并通知你。"
+        }
         size="lg"
         mobile="sheet"
         footer={
-          <div className="flex w-full flex-wrap items-center justify-between gap-2 max-sm:flex-col-reverse max-sm:[&>*]:w-full">
-            <div>
-              {isEdit && webhook && onDelete ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={submitting || deleteDisabled}
-                  data-testid="webhook-modal-delete"
-                  onClick={() => onDelete(webhook)}
-                  className="gap-1.5 text-danger hover:bg-danger-soft hover:text-danger max-sm:min-h-11 max-sm:w-full [@media(hover:none)]:min-h-11"
-                >
-                  <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
-                  删除触发器
-                </Button>
-              ) : null}
-            </div>
-            <div className="flex items-center justify-end gap-2 max-sm:w-full max-sm:flex-col-reverse max-sm:[&>*]:w-full">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={submitting}
-                onClick={() => onOpenChange(false)}
-                className="max-sm:min-h-11 [@media(hover:none)]:min-h-11"
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                form="webhook-form"
-                size="sm"
-                variant="accent"
-                data-testid="webhook-form-submit"
-                loading={submitting}
-                disabled={submitting || Boolean(idError)}
-                className="max-sm:min-h-11 [@media(hover:none)]:min-h-11"
-              >
-                {submitting ? (isEdit ? "保存中…" : "创建中…") : isEdit ? "保存修改" : "创建触发器"}
-              </Button>
-            </div>
-          </div>
+          <WebhookModalFooter
+            isEdit={isEdit}
+            webhook={webhook}
+            onDelete={onDelete}
+            deleteDisabled={deleteDisabled}
+            submitting={submitting}
+            idError={idError}
+            onCancel={() => handleOpenChange(false)}
+          />
         }
       >
         <form id="webhook-form" onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -388,7 +566,11 @@ export function WebhookFormModal({
             label="收到事件后执行的指令"
             htmlFor={promptId}
             required
-            hint="支持 {{字段路径}} 变量占位符，例如 {{repository.full_name}}、{{title}}、{{message}}，触发时会自动替换为推送 JSON 中的对应字段。"
+            hint={
+              developerMode
+                ? "支持 {{字段路径}} 变量占位符，例如 {{repository.full_name}}、{{title}}、{{message}}，触发时会自动替换为推送 JSON 中的对应字段。"
+                : "用自然语言写明收到事件后希望专家怎么处理，触发时会自动带上外部传入的事件内容。"
+            }
           >
             <Textarea
               id={promptId}
@@ -438,7 +620,9 @@ export function WebhookFormModal({
                   <span>要求签名 / 密钥校验</span>
                 </div>
                 <p className="mt-1 text-caption leading-relaxed text-muted">
-                  默认回调链接已带防伪签名，直接 POST 即可；对接 GitHub 或需双层校验时开启。
+                  {developerMode
+                    ? "默认回调链接已带防伪签名，直接 POST 即可；对接 GitHub 或需双层校验时开启。"
+                    : "默认专属链接已具备安全防护，可直接接入；对接 GitHub 等需要额外校验密钥的场景再开启。"}
                 </p>
               </div>
               <Switch
@@ -450,81 +634,18 @@ export function WebhookFormModal({
             </div>
 
             {isEdit && webhook && (
-              <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-caption font-medium text-muted">签名密钥</span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {currentSecret && (
-                      <>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          data-testid="webhook-secret-toggle"
-                          onClick={() => setShowSecret((v) => !v)}
-                          className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
-                        >
-                          {showSecret ? (
-                            <>
-                              <EyeOff size={12} aria-hidden="true" />
-                              隐藏
-                            </>
-                          ) : (
-                            <>
-                              <Eye size={12} aria-hidden="true" />
-                              显示
-                            </>
-                          )}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          data-testid="webhook-secret-copy"
-                          onClick={() => void handleCopySecret()}
-                          className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
-                        >
-                          {copiedSecret ? (
-                            <>
-                              <Check size={12} className="text-success" aria-hidden="true" />
-                              已复制
-                            </>
-                          ) : (
-                            <>
-                              <Copy size={12} aria-hidden="true" />
-                              复制密钥
-                            </>
-                          )}
-                        </Button>
-                      </>
-                    )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      data-testid="webhook-secret-rotate"
-                      loading={rotatingSecret}
-                      disabled={rotatingSecret || submitting}
-                      onClick={() => void handleRotateSecret()}
-                      className="h-7 gap-1 px-2.5 text-caption max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
-                    >
-                      <RefreshCw size={12} aria-hidden="true" />
-                      重置密钥
-                    </Button>
-                  </div>
-                </div>
-                <div
-                  data-testid="webhook-secret-value"
-                  className="rounded-lg border border-border/80 bg-surface px-3 py-2 font-mono text-caption text-fg break-all select-all"
-                >
-                  {showSecret && currentSecret ? currentSecret : maskedSecret}
-                </div>
-                {!currentSecret && (webhook.hasSecret || webhook.secretPreview) && (
-                  <p className="text-caption text-muted">
-                    出于安全考虑，完整签名密钥仅在创建或重置后显示一次；如需重新获取，请点击「重置密钥」。
-                  </p>
-                )}
-              </div>
+              <WebhookSecretSection
+                webhook={webhook}
+                currentSecret={currentSecret}
+                maskedSecret={maskedSecret}
+                showSecret={showSecret}
+                copiedSecret={copiedSecret}
+                rotatingSecret={rotatingSecret}
+                submitting={submitting}
+                onToggleShow={() => setShowSecret((v) => !v)}
+                onCopy={() => void handleCopySecret()}
+                onRotate={() => void handleRotateSecret()}
+              />
             )}
           </div>
         </form>

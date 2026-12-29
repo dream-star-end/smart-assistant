@@ -11,8 +11,9 @@ import {
   Settings2,
   Archive,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuthAccessGeneration } from "../../hooks/useAuthAccessGeneration";
+import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import "./memoryGarden.css";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession } from "../../lib/types";
@@ -28,6 +29,7 @@ import {
   Tabs,
   Tooltip,
   WorkspacePageShell,
+  useConfirm,
 } from "../ui";
 import { MemoryAboutMeTab } from "./MemoryAboutMeTab";
 import { MemoryAutomationModal, type MemorySettingsTab } from "./MemoryAutomationModal";
@@ -38,6 +40,7 @@ import {
   type MemoryFileMetaExt,
   type MemorySessionNavigation,
   UNIFIED_MEMORY_AGENT_ID,
+  memoryTitle,
 } from "./MemoryShared";
 
 export type MemoryWorkspaceTab = "long-term" | "about-me" | "projects";
@@ -53,6 +56,10 @@ export interface MemoryWorkspaceViewProps {
   embedded?: boolean;
   /** 可选默认展示的一级 Tab（默认 long-term）。 */
   initialTab?: MemoryWorkspaceTab;
+  /** 设置中心搜索直达指定记忆子视图。 */
+  requestedTab?: { tab: MemoryWorkspaceTab; nonce: number } | null;
+  /** 向外层壳（如设置中心）同步「关于我」未保存草稿状态。 */
+  onUnsavedChange?: (dirty: boolean) => void;
   onOpenMobileNav?: () => void;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
@@ -126,8 +133,12 @@ export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
   return <AuthenticatedMemoryWorkspace key={props.auth.snapshot?.().epoch ?? generation} {...props} auth={props.auth} />;
 }
 
-function useMemoryGarden(initialTab?: MemoryWorkspaceTab) {
-  const [view, setView] = useState<MemoryGardenView>(initialTab ?? "home");
+function useMemoryGarden(
+  initialTab?: MemoryWorkspaceTab,
+  requestedTab?: { tab: MemoryWorkspaceTab; nonce: number } | null,
+) {
+  const [view, setView] = useState<MemoryGardenView>(requestedTab?.tab ?? initialTab ?? "home");
+  const lastRequestedNonceRef = useRef<number | null>(requestedTab?.nonce ?? null);
   const [searchSignal, setSearchSignal] = useState(0);
   const [settings, setSettings] = useState<MemorySettingsTab | null>(null);
   const [createSignal, setCreateSignal] = useState(0);
@@ -143,6 +154,10 @@ function useMemoryGarden(initialTab?: MemoryWorkspaceTab) {
   }, []);
   const home = view === "home";
   const activeTab = view === "projects" || view === "about-me" ? view : "long-term";
+  const personalFiles = useMemo(() => {
+    if (!loadedFiles) return [];
+    return loadedFiles.filter((file) => !file.expired && !file.paused && file.type === "user");
+  }, [loadedFiles]);
   const counts = useMemo(() => {
     if (!loadedFiles) return null;
     const available = loadedFiles.filter((file) => !file.expired && !file.paused);
@@ -154,33 +169,46 @@ function useMemoryGarden(initialTab?: MemoryWorkspaceTab) {
     if (initialTab) setView(initialTab);
   }, [initialTab]);
 
+  useEffect(() => {
+    if (!requestedTab || requestedTab.nonce === lastRequestedNonceRef.current) return;
+    lastRequestedNonceRef.current = requestedTab.nonce;
+    setView(requestedTab.tab);
+  }, [requestedTab]);
+
   const handleOpenMemoryFromReport = useCallback((file: MemoryFileMetaExt) => {
     setView("long-term");
     setOpenFileSignal((prev) => ({ file: file.file, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
+  const handleOpenMemoryInPlace = useCallback((file: MemoryFileMetaExt) => {
+    setOpenFileSignal((prev) => ({ file: file.file, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
   const handleAutomationChanged = useCallback(() => setRefreshSignal((n) => n + 1), []);
   return {
-    view, setView, home, activeTab, settings, setSettings, counts, loadedFiles, receiveIndex, pausedSupported,
+    view, setView, home, activeTab, settings, setSettings, counts, personalFiles, loadedFiles, receiveIndex, pausedSupported,
     personalRecall, setPersonalRecall, createSignal, setCreateSignal, refreshSignal, searchSignal, setSearchSignal,
-    openFileSignal, handleOpenMemoryFromReport, handleAutomationChanged,
+    openFileSignal, handleOpenMemoryFromReport, handleOpenMemoryInPlace, handleAutomationChanged,
   };
 }
 
 type Garden = ReturnType<typeof useMemoryGarden>;
 
-function GardenActions({ garden, onOpenHelp }: {
+function GardenActions({
+  garden,
+  onOpenHelp,
+  onNavigateView,
+}: {
   garden: Garden;
   onOpenHelp?: MemoryWorkspaceViewProps["onOpenHelp"];
+  onNavigateView: (next: MemoryGardenView, after?: () => void) => void;
 }) {
-  const { home, pausedSupported, setView, setSearchSignal, setSettings, setCreateSignal } = garden;
+  const { home, pausedSupported, setSearchSignal, setSettings, setCreateSignal } = garden;
   return (
     <>
       <IconButton
         size="sm" shape="square" aria-label="搜索记忆" title="搜索记忆"
         className="size-9 rounded-xl text-muted hover:bg-hover hover:text-fg max-sm:size-11"
         onClick={() => {
-          setView("long-term");
-          setSearchSignal((n) => n + 1);
+          onNavigateView("long-term", () => setSearchSignal((n) => n + 1));
         }}
       >
         <Search size={17} strokeWidth={1.8} />
@@ -204,7 +232,7 @@ function GardenActions({ garden, onOpenHelp }: {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[13rem]">
           {pausedSupported && (
-            <DropdownMenuItem onSelect={() => setView("paused")}>
+            <DropdownMenuItem onSelect={() => onNavigateView("paused")}>
               <PauseCircle size={14} aria-hidden="true" />
               已暂停的记忆
             </DropdownMenuItem>
@@ -243,11 +271,16 @@ function GardenActions({ garden, onOpenHelp }: {
   );
 }
 
-function GardenNavigation({ garden, onOpenHelp }: {
+function GardenNavigation({
+  garden,
+  onOpenHelp,
+  onNavigateView,
+}: {
   garden: Garden;
   onOpenHelp?: MemoryWorkspaceViewProps["onOpenHelp"];
+  onNavigateView: (next: MemoryGardenView, after?: () => void) => void;
 }) {
-  const { view, setView, home, counts, activeTab, personalRecall, setSettings } = garden;
+  const { view, home, counts, activeTab, personalRecall, setSettings } = garden;
   const tabs: TabItem[] = home ? [
     { value: "about-me", label: <Collection name="关于我" picture="heart" count={counts?.personal} /> },
     { value: "long-term", label: <Collection name="做事习惯" picture="notes" count={counts?.habits} /> },
@@ -262,7 +295,7 @@ function GardenNavigation({ garden, onOpenHelp }: {
       <div className="garden-header">
         {!home && (
           <IconButton size="sm" shape="square" aria-label="返回我的记忆"
-            onClick={() => setView("home")} className="size-9 shrink-0 rounded-lg hover:bg-hover max-sm:size-11">
+            onClick={() => onNavigateView("home")} className="size-9 shrink-0 rounded-lg hover:bg-hover max-sm:size-11">
             <ArrowLeft size={17} />
           </IconButton>
         )}
@@ -270,7 +303,7 @@ function GardenNavigation({ garden, onOpenHelp }: {
           {home ? "我的记忆" : view === "paused" ? "已暂停" : view === "habits" ? "做事习惯" : view === "personal" ? "个人偏好"
             : view === "projects" ? "项目约定" : view === "about-me" ? "关于我" : "全部记忆"}
         </h2>
-        <GardenActions garden={garden} onOpenHelp={onOpenHelp} />
+        <GardenActions garden={garden} onOpenHelp={onOpenHelp} onNavigateView={onNavigateView} />
       </div>
       {home && (
         <section className="garden-hero oc-surface-card" aria-label="记忆概览">
@@ -296,7 +329,9 @@ function GardenNavigation({ garden, onOpenHelp }: {
         idBase="memory-ws"
         aria-label="记忆视图切换"
         value={activeTab}
-        onValueChange={(next) => setView(next === "long-term" && home ? "habits" : next as MemoryWorkspaceTab)}
+        onValueChange={(next) =>
+          onNavigateView(next === "long-term" && home ? "habits" : (next as MemoryWorkspaceTab))
+        }
         items={tabs}
         className={home ? "garden-collections" : undefined}
       />
@@ -304,39 +339,126 @@ function GardenNavigation({ garden, onOpenHelp }: {
   );
 }
 
-function AuthenticatedMemoryWorkspace({
+function AboutMePersonalMemoriesCard({
+  personalFiles,
+  counts,
+  onNavigatePersonal,
+  onOpenMemoryInPlace,
+}: {
+  personalFiles: ReturnType<typeof useMemoryGarden>["personalFiles"];
+  counts: ReturnType<typeof useMemoryGarden>["counts"];
+  onNavigatePersonal: () => void;
+  onOpenMemoryInPlace: ReturnType<typeof useMemoryGarden>["handleOpenMemoryInPlace"];
+}) {
+  if (personalFiles.length === 0) {
+    return (
+      <button type="button" className="garden-link mt-2" onClick={onNavigatePersonal}>
+        查看个人偏好{counts && `（${counts.personal} 条）`} <ChevronRight size={15} />
+      </button>
+    );
+  }
+  return (
+    <section
+      aria-label="已记住的个人偏好"
+      data-testid="about-me-personal-memories"
+      className="oc-surface-card mt-3 rounded-xl border border-border/80 bg-surface p-3.5"
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="text-section font-semibold text-fg">
+          已记住的个人偏好（{personalFiles.length} 条）
+        </div>
+        <button type="button" className="garden-link text-meta" onClick={onNavigatePersonal}>
+          管理全部偏好 <ChevronRight size={14} aria-hidden="true" />
+        </button>
+      </div>
+      <ul className="divide-y divide-border/70">
+        {personalFiles.slice(0, 5).map((file) => (
+          <li key={file.file}>
+            <button
+              type="button"
+              onClick={() => onOpenMemoryInPlace(file)}
+              className="group flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-body font-medium text-fg">
+                  {memoryTitle(file)}
+                </span>
+                {file.description?.trim() && (
+                  <span className="mt-0.5 block truncate text-caption text-muted">
+                    {file.description}
+                  </span>
+                )}
+              </span>
+              <ChevronRight
+                size={14}
+                aria-hidden="true"
+                className="shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
+              />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {personalFiles.length > 5 && (
+        <button
+          type="button"
+          className="mt-2 w-full rounded-lg py-1.5 text-center text-meta font-medium text-accent transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={onNavigatePersonal}
+        >
+          查看全部 {personalFiles.length} 条个人偏好
+        </button>
+      )}
+    </section>
+  );
+}
+
+function MemoryWorkspaceBody({
   auth,
+  garden,
   memorySession,
-  embedded = false,
-  initialTab,
-  onOpenMobileNav,
-  sidebarCollapsed,
-  onExpandSidebar,
-  sessionUnreadCount,
   onOpenHelp,
-}: Omit<MemoryWorkspaceViewProps, "auth"> & { auth: AuthSession }) {
-  const garden = useMemoryGarden(initialTab);
+  onNavigateView,
+  onAboutMeDirtyChange,
+}: {
+  auth: AuthSession;
+  garden: ReturnType<typeof useMemoryGarden>;
+  memorySession: MemoryWorkspaceViewProps["memorySession"];
+  onOpenHelp?: MemoryWorkspaceViewProps["onOpenHelp"];
+  onNavigateView: (next: MemoryGardenView, after?: () => void) => void;
+  onAboutMeDirtyChange: (dirty: boolean) => void;
+}) {
   const {
-    view, setView, activeTab, settings, setSettings, counts, pausedSupported, personalRecall, setPersonalRecall,
-    createSignal, refreshSignal, searchSignal, openFileSignal, receiveIndex, loadedFiles,
-    handleOpenMemoryFromReport, handleAutomationChanged,
+    view, activeTab, settings, setSettings, counts, personalFiles, pausedSupported,
+    personalRecall, setPersonalRecall, createSignal, refreshSignal, searchSignal,
+    openFileSignal, receiveIndex, loadedFiles, handleOpenMemoryFromReport,
+    handleOpenMemoryInPlace, handleAutomationChanged,
   } = garden;
-  const content = (
-    <div className="memory-garden">
-      <GardenNavigation garden={garden} onOpenHelp={onOpenHelp} />
+  return (
+    <>
+      <GardenNavigation garden={garden} onOpenHelp={onOpenHelp} onNavigateView={onNavigateView} />
       <div
         role="tabpanel" id={`memory-ws-panel-${activeTab}`}
         aria-labelledby={`memory-ws-tab-${activeTab}`}
       >
         {view === "about-me" && (
           <>
-            <button type="button" className="garden-link mt-2" onClick={() => setView("personal")}>
-              查看个人偏好{counts && `（${counts.personal} 条）`} <ChevronRight size={15} />
-            </button>
-            <MemoryAboutMeTab auth={auth} agentId={UNIFIED_MEMORY_AGENT_ID} />
+            <AboutMePersonalMemoriesCard
+              personalFiles={personalFiles}
+              counts={counts}
+              onNavigatePersonal={() => onNavigateView("personal")}
+              onOpenMemoryInPlace={handleOpenMemoryInPlace}
+            />
+            <MemoryAboutMeTab
+              auth={auth}
+              agentId={UNIFIED_MEMORY_AGENT_ID}
+              onDirtyChange={onAboutMeDirtyChange}
+            />
           </>
         )}
-        {view === "projects" && <MemoryProjectTab auth={auth} />}
+        {view === "projects" && (
+          <div id="settings-memory-projects" className="scroll-mt-4">
+            <MemoryProjectTab auth={auth} />
+          </div>
+        )}
         {view === "paused" && (
           <MemoryPausedPanel auth={auth} agentId={UNIFIED_MEMORY_AGENT_ID}
             memorySession={memorySession} onChanged={handleAutomationChanged} />
@@ -344,8 +466,8 @@ function AuthenticatedMemoryWorkspace({
         <MemoryListTab
           auth={auth} agentId={UNIFIED_MEMORY_AGENT_ID}
           memorySession={memorySession} personalRecall={personalRecall}
-          onShowPaused={pausedSupported ? () => setView("paused") : undefined}
-          view={view} onShowAll={() => setView("long-term")} searchSignal={searchSignal}
+          onShowPaused={pausedSupported ? () => onNavigateView("paused") : undefined}
+          view={view} onShowAll={() => onNavigateView("long-term")} searchSignal={searchSignal}
           createSignal={createSignal} openFileSignal={openFileSignal}
           refreshSignal={refreshSignal} onFilesLoaded={receiveIndex}
         />
@@ -357,6 +479,71 @@ function AuthenticatedMemoryWorkspace({
         personalRecall={personalRecall} onRecallChanged={setPersonalRecall}
         onChanged={handleAutomationChanged} onOpenMemory={handleOpenMemoryFromReport}
       />
+    </>
+  );
+}
+
+function AuthenticatedMemoryWorkspace({
+  auth,
+  memorySession,
+  embedded = false,
+  initialTab,
+  requestedTab,
+  onUnsavedChange,
+  onOpenMobileNav,
+  sidebarCollapsed,
+  onExpandSidebar,
+  sessionUnreadCount,
+  onOpenHelp,
+}: Omit<MemoryWorkspaceViewProps, "auth"> & { auth: AuthSession }) {
+  const garden = useMemoryGarden(initialTab, requestedTab);
+  const { view, setView } = garden;
+  const [aboutMeDirty, setAboutMeDirty] = useState(false);
+  const [confirmUnsaved, confirmUnsavedEl] = useConfirm();
+  const guardAboutMeLeave = useUnsavedChangesGuard(view === "about-me" && aboutMeDirty, confirmUnsaved, {
+    title: "放弃「关于我」中未保存的更改？",
+    body: "你在「关于我」中修改的内容尚未保存，离开后将丢失本次修改。",
+    confirmText: "放弃更改",
+    cancelText: "继续编辑",
+    enableBeforeUnload: !embedded,
+  });
+
+  useEffect(() => {
+    onUnsavedChange?.(view === "about-me" && aboutMeDirty);
+  }, [view, aboutMeDirty, onUnsavedChange]);
+
+  useEffect(() => {
+    return () => {
+      onUnsavedChange?.(false);
+    };
+  }, [onUnsavedChange]);
+
+  const navigateView = useCallback(
+    (next: MemoryGardenView, after?: () => void) => {
+      if (next === view) {
+        after?.();
+        return;
+      }
+      void guardAboutMeLeave(() => {
+        setAboutMeDirty(false);
+        setView(next);
+        after?.();
+      });
+    },
+    [guardAboutMeLeave, setView, view],
+  );
+
+  const content = (
+    <div id="settings-memory-workspace" className="memory-garden scroll-mt-4">
+      <MemoryWorkspaceBody
+        auth={auth}
+        garden={garden}
+        memorySession={memorySession}
+        onOpenHelp={onOpenHelp}
+        onNavigateView={navigateView}
+        onAboutMeDirtyChange={setAboutMeDirty}
+      />
+      {confirmUnsavedEl}
     </div>
   );
 

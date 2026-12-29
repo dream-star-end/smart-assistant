@@ -49,6 +49,183 @@ function fmtDate(iso: string): string {
     : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+function planActionLabel(p: SubscriptionPlanWire, sub: MySubscription, isCurrent: boolean, isUpgrade: boolean): string | null {
+  if (p.tier === 0) return null;
+  if (isCurrent) return "续费";
+  if (isUpgrade) return "升档";
+  return p.tier > sub.tier ? "订阅" : "切换";
+}
+
+function planTierBenefitHint(tier: number): string {
+  if (tier === 0) return "适合轻度体验与日常问答";
+  if (tier === 1) return "解锁高阶模型、云端托管与基础多步骤任务";
+  if (tier === 2) return "更高月度积分池，适合高频深度工作与长任务";
+  return "最高月度积分池，适合重度多路协作与大项目";
+}
+
+function planBenefitLine(
+  p: SubscriptionPlanWire,
+  plans: SubscriptionPlanWire[],
+  sub: MySubscription,
+  isUpgrade: boolean,
+): string {
+  const currentPlan = isUpgrade ? (plans.find((x) => x.code === sub.planCode) ?? null) : null;
+  if (!currentPlan) return planTierBenefitHint(p.tier);
+  const diffCents = Math.max(0, Number(p.priceCents) - Number(currentPlan.priceCents));
+  const extraCredits = Math.max(0, Number(p.monthlyCredits) - Number(currentPlan.monthlyCredits));
+  const extraNote = extraCredits ? `，本期补足 +${formatCredits(String(extraCredits))} 积分` : "";
+  return `升档参考差价约 ${formatCentsYuan(String(diffCents))}${extraNote}（以实付为准）`;
+}
+
+function SubscriptionPlanCard({
+  plan: p,
+  plans,
+  sub,
+  intent,
+  busyCode,
+  onChoose,
+}: {
+  plan: SubscriptionPlanWire;
+  plans: SubscriptionPlanWire[];
+  sub: MySubscription;
+  intent: SubscribeIntent | null;
+  busyCode: string | null;
+  onChoose: (plan: SubscriptionPlanWire) => void;
+}) {
+  const isCurrent = p.code === sub.planCode;
+  const isFree = p.tier === 0;
+  const isUpgrade = p.tier > sub.tier && sub.paid;
+  const busy = busyCode === p.code;
+  const preselected = intent === "lite" && litePlanOf(plans)?.code === p.code;
+  const action = planActionLabel(p, sub, isCurrent, isUpgrade);
+  const benefitLine = planBenefitLine(p, plans, sub, isUpgrade);
+  return (
+    <div
+      data-preselected={preselected ? "lite" : undefined}
+      className={cn(
+        "oc-surface-card oc-surface-card-hover flex items-center justify-between gap-3 rounded-xl px-4 py-3.5",
+        (isCurrent || preselected) && "border-accent/45 bg-accent-soft/60",
+      )}
+    >
+      <div className="min-w-0">
+        <div className="flex items-center gap-2">
+          <span className="text-title font-semibold text-fg">{p.name}</span>
+          {isCurrent && (
+            <Badge tone="accent" size="sm">
+              当前
+            </Badge>
+          )}
+        </div>
+        <div className="mt-0.5 text-meta tabular-nums text-faint">
+          {isFree ? "免费" : `${formatCentsYuan(p.priceCents)}/月`} · 每月{" "}
+          {formatCredits(p.monthlyCredits)} 积分
+        </div>
+        <div className="mt-0.5 text-caption text-muted">{benefitLine}</div>
+      </div>
+      {action ? (
+        <Button
+          variant={isUpgrade || (p.tier > sub.tier && !isCurrent) ? "primary" : "secondary"}
+          size="sm"
+          disabled={busyCode != null}
+          onClick={() => onChoose(p)}
+          className="shrink-0"
+        >
+          {busy ? (
+            <Loader2 size={14} className="animate-spin" />
+          ) : isUpgrade ? (
+            <ArrowUpCircle size={14} strokeWidth={1.75} />
+          ) : null}
+          {action}
+        </Button>
+      ) : (
+        // 免费档没有动作按钮;说清为什么(审计 SET-19),而不是一个孤零零的「—」。
+        <span className="shrink-0 text-right text-caption text-faint">
+          {isCurrent ? "" : "到期未续自动回落"}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function CurrentSubscriptionSummary({ sub }: { sub: MySubscription }) {
+  return (
+    <div className="oc-surface-recessed rounded-xl p-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="oc-icon-badge oc-icon-badge-accent h-7 w-7 rounded-sm" aria-hidden>
+            <Crown size={14} strokeWidth={1.75} />
+          </span>
+          <span className="text-body font-medium text-muted">当前套餐</span>
+        </div>
+        <span className="text-title font-semibold text-fg">{sub.planName}</span>
+      </div>
+      {/* 两段都不许从中间折行(390px 下日期曾断成「2026-09-」「20」,审计 SET-18);放不下就整段换行。 */}
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-meta tabular-nums text-faint">
+        <span className="whitespace-nowrap">本期到期 {fmtDate(sub.periodEnd)}</span>
+        <span className="whitespace-nowrap">
+          期内 {formatCredits(sub.periodCredits)} · 钱包 {formatCredits(sub.balance.wallet)}
+        </span>
+      </div>
+      <div className="mt-2 flex items-center">
+        <span className="oc-badge-craft inline-flex items-center rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-semibold tabular-nums text-accent">
+          总可用 {formatCredits(sub.balance.total)} 积分
+        </span>
+      </div>
+    </div>
+  );
+}
+
+const SUBSCRIPTION_STAGE_TITLE: Record<Stage["kind"], string> = {
+  plans: "套餐订阅",
+  qr: "微信支付",
+  paid: "开通成功",
+};
+
+function TopupPackCard({
+  intent,
+  busyCode,
+  onChoosePack,
+}: {
+  intent: SubscribeIntent | null;
+  busyCode: string | null;
+  onChoosePack: () => void;
+}) {
+  return (
+    <div
+      data-preselected={intent === "pack" ? "pack" : undefined}
+      className={cn(
+        "oc-surface-card-hover flex items-center justify-between gap-3 rounded-xl border border-dashed px-4 py-3.5",
+        intent === "pack"
+          ? "border-accent/55 bg-accent-soft/60"
+          : "border-border-strong bg-bg/70",
+      )}
+    >
+      <div className="flex min-w-0 items-start gap-2.5">
+        <span className="oc-icon-badge oc-icon-badge-accent mt-0.5 h-7 w-7 rounded-sm" aria-hidden>
+          <Sparkles size={14} strokeWidth={1.75} />
+        </span>
+        <div className="min-w-0">
+          <div className="text-title font-semibold text-fg">积分加量包</div>
+          <div className="mt-0.5 text-meta tabular-nums text-faint">
+            ¥{TOPUP_PACK.price} 加 {TOPUP_PACK.credits.toLocaleString("zh-CN")} 积分 ·
+            仅当前套餐有效期内可用
+          </div>
+        </div>
+      </div>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={busyCode != null}
+        onClick={onChoosePack}
+        className="shrink-0"
+      >
+        {busyCode === "__pack__" ? <Loader2 size={14} className="animate-spin" /> : null}
+        加量
+      </Button>
+    </div>
+  );
+}
+
 /**
  * 订阅中心：当前套餐 + 双钱包余额 + 4 档套餐卡（续费 / 升档·补差价 / 切换）→ 虎皮椒扫码到账。
  * 履约后端按 kind 分支（subscribe 重置期内桶 + 周期顺延；upgrade 补到新档额度 + 周期不变）。
@@ -260,7 +437,7 @@ export function SubscriptionDialog({
     setStage({ kind: "plans" });
   }
 
-  const title = stage.kind === "paid" ? "开通成功" : stage.kind === "qr" ? "微信支付" : "套餐订阅";
+  const title = SUBSCRIPTION_STAGE_TITLE[stage.kind];
   // 免费档月度额度从 plans 真值取(审计 SET-15),不再手抄「每月 300 积分」。
   const freePlan = plans?.find((p) => p.tier === 0) ?? null;
 
@@ -296,132 +473,29 @@ export function SubscriptionDialog({
               </div>
             )}
 
-            {!loading && sub && (
-              <div className="oc-surface-recessed rounded-xl p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="oc-icon-badge oc-icon-badge-accent h-7 w-7 rounded-sm" aria-hidden>
-                      <Crown size={14} strokeWidth={1.75} />
-                    </span>
-                    <span className="text-body font-medium text-muted">当前套餐</span>
-                  </div>
-                  <span className="text-title font-semibold text-fg">{sub.planName}</span>
-                </div>
-                {/* 两段都不许从中间折行(390px 下日期曾断成「2026-09-」「20」,审计 SET-18);放不下就整段换行。 */}
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-meta tabular-nums text-faint">
-                  <span className="whitespace-nowrap">本期到期 {fmtDate(sub.periodEnd)}</span>
-                  <span className="whitespace-nowrap">
-                    期内 {formatCredits(sub.periodCredits)} · 钱包 {formatCredits(sub.balance.wallet)}
-                  </span>
-                </div>
-                <div className="mt-2 flex items-center">
-                  <span className="oc-badge-craft inline-flex items-center rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-semibold tabular-nums text-accent">
-                    总可用 {formatCredits(sub.balance.total)} 积分
-                  </span>
-                </div>
-              </div>
-            )}
+            {!loading && sub && <CurrentSubscriptionSummary sub={sub} />}
 
             {!loading &&
-              plans?.map((p) => {
-                if (!sub) return null;
-                const isCurrent = p.code === sub.planCode;
-                const isFree = p.tier === 0;
-                const isUpgrade = p.tier > sub.tier && sub.paid;
-                const busy = busyCode === p.code;
-                const liteTarget = litePlanOf(plans);
-                const preselected = intent === "lite" && liteTarget?.code === p.code;
-                const action = isFree
-                  ? null
-                  : isCurrent
-                    ? "续费"
-                    : isUpgrade
-                      ? "升档"
-                      : p.tier > sub.tier
-                        ? "订阅"
-                        : "切换";
-                return (
-                  <div
-                    key={p.code}
-                    data-preselected={preselected ? "lite" : undefined}
-                    className={cn(
-                      "oc-surface-card oc-surface-card-hover flex items-center justify-between gap-3 rounded-xl px-4 py-3.5",
-                      (isCurrent || preselected) && "border-accent/45 bg-accent-soft/60",
-                    )}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-title font-semibold text-fg">{p.name}</span>
-                        {isCurrent && (
-                          <Badge tone="accent" size="sm">
-                            当前
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="mt-0.5 text-meta tabular-nums text-faint">
-                        {isFree ? "免费" : `${formatCentsYuan(p.priceCents)}/月`} · 每月{" "}
-                        {formatCredits(p.monthlyCredits)} 积分
-                      </div>
-                    </div>
-                    {action ? (
-                      <Button
-                        variant={isUpgrade || (p.tier > sub.tier && !isCurrent) ? "primary" : "secondary"}
-                        size="sm"
-                        disabled={busyCode != null}
-                        onClick={() => choose(p)}
-                        className="shrink-0"
-                      >
-                        {busy ? (
-                          <Loader2 size={14} className="animate-spin" />
-                        ) : isUpgrade ? (
-                          <ArrowUpCircle size={14} strokeWidth={1.75} />
-                        ) : null}
-                        {action}
-                      </Button>
-                    ) : (
-                      // 免费档没有动作按钮;说清为什么(审计 SET-19),而不是一个孤零零的「—」。
-                      <span className="shrink-0 text-right text-caption text-faint">
-                        {isCurrent ? "" : "到期未续自动回落"}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
+              sub &&
+              plans?.map((p) => (
+                <SubscriptionPlanCard
+                  key={p.code}
+                  plan={p}
+                  plans={plans}
+                  sub={sub}
+                  intent={intent}
+                  busyCode={busyCode}
+                  onChoose={choose}
+                />
+              ))}
 
             {/* 加量包：套餐用量不够时按需加（进期内桶，仅当前套餐有效期内可用）。 */}
             {!loading && sub && (
-              <div
-                data-preselected={intent === "pack" ? "pack" : undefined}
-                className={cn(
-                  "oc-surface-card-hover flex items-center justify-between gap-3 rounded-xl border border-dashed px-4 py-3.5",
-                  intent === "pack"
-                    ? "border-accent/55 bg-accent-soft/60"
-                    : "border-border-strong bg-bg/70",
-                )}
-              >
-                <div className="flex min-w-0 items-start gap-2.5">
-                  <span className="oc-icon-badge oc-icon-badge-accent mt-0.5 h-7 w-7 rounded-sm" aria-hidden>
-                    <Sparkles size={14} strokeWidth={1.75} />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-title font-semibold text-fg">积分加量包</div>
-                    <div className="mt-0.5 text-meta tabular-nums text-faint">
-                      ¥{TOPUP_PACK.price} 加 {TOPUP_PACK.credits.toLocaleString("zh-CN")} 积分 ·
-                      仅当前套餐有效期内可用
-                    </div>
-                  </div>
-                </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={busyCode != null}
-                  onClick={() => void choosePack()}
-                  className="shrink-0"
-                >
-                  {busyCode === "__pack__" ? <Loader2 size={14} className="animate-spin" /> : null}
-                  加量
-                </Button>
-              </div>
+              <TopupPackCard
+                intent={intent}
+                busyCode={busyCode}
+                onChoosePack={() => void choosePack()}
+              />
             )}
 
             <p className="text-caption leading-relaxed text-faint">

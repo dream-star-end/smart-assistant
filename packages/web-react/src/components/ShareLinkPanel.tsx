@@ -1,4 +1,4 @@
-import { Check, Copy, Link2, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, Link2, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   type CreatedSessionShare,
@@ -10,7 +10,9 @@ import {
 import type { ChatMessage } from "../lib/chat/model";
 import { type ShareRange, prepareShareMessages } from "../lib/chat/shareCard";
 import type { AuthSession } from "../lib/types";
+import { Alert } from "./ui/Alert";
 import { Button } from "./ui/Button";
+import { useConfirm } from "./ui/ConfirmDialog";
 import { useToast } from "./ui/Toast";
 
 const EXPIRY_OPTIONS: ReadonlyArray<{ value: number | null; label: string }> = [
@@ -44,6 +46,7 @@ export function ShareLinkPanel({
   pickedMessages: readonly ChatMessage[];
 }) {
   const toast = useToast();
+  const [confirm, confirmEl] = useConfirm();
   const [expiresInDays, setExpiresInDays] = useState<number | null>(30);
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<{
@@ -54,15 +57,17 @@ export function ShareLinkPanel({
   const [copied, setCopied] = useState(false);
   const [shares, setShares] = useState<SessionShareSummary[]>([]);
   const [loadingList, setLoadingList] = useState(false);
+  const [listErr, setListErr] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
   const refreshList = useCallback(async () => {
     setLoadingList(true);
+    setListErr(null);
     try {
       const items = await listSessionShares(auth, sessionId);
       setShares(items);
-    } catch {
-      // 静默回退为空列表，不阻塞本地图片/HTML/Markdown 导出
+    } catch (err) {
+      setListErr(err instanceof Error ? err.message : "加载已生成的分享链接失败");
     } finally {
       setLoadingList(false);
     }
@@ -120,13 +125,20 @@ export function ShareLinkPanel({
     }
   };
 
-  const handleRevoke = async (shareId: string) => {
+  const handleRevoke = async (item: SessionShareSummary) => {
     if (revokingId) return;
-    setRevokingId(shareId);
+    const ok = await confirm({
+      title: "撤销此公开分享链接？",
+      body: `撤销后，拿到「${item.title || "未命名分享"}」链接的访客将无法继续查看该会话内容，且无法恢复。`,
+      confirmText: "确认撤销",
+      danger: true,
+    });
+    if (ok !== true) return;
+    setRevokingId(item.id);
     try {
-      await revokeSessionShare(auth, sessionId, shareId);
-      setShares((prev) => prev.filter((item) => item.id !== shareId));
-      if (created?.share.id === shareId) setCreated(null);
+      await revokeSessionShare(auth, sessionId, item.id);
+      setShares((prev) => prev.filter((s) => s.id !== item.id));
+      if (created?.share.id === item.id) setCreated(null);
       toast("分享链接已撤销", "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : "撤销失败，请稍后再试", "error");
@@ -140,6 +152,7 @@ export function ShareLinkPanel({
       className="space-y-2.5 rounded-xl border border-border/80 bg-surface-subtle/40 p-3"
       data-testid="share-link-panel"
     >
+      {confirmEl}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-meta font-medium text-fg">
           <Link2 size={14} strokeWidth={1.75} />
@@ -177,56 +190,110 @@ export function ShareLinkPanel({
       </div>
 
       {activeCreated && (
-        <div className="flex items-center gap-2 rounded-lg border border-accent/30 bg-surface px-2.5 py-2" data-testid="share-link-created">
-          <input
-            type="text"
-            readOnly
-            aria-label="公开分享链接"
-            value={fullShareUrl}
-            onFocus={(e) => e.currentTarget.select()}
-            className="min-w-0 flex-1 bg-transparent font-mono text-caption text-fg outline-none"
-          />
-          <Button variant="primary" size="sm" onClick={() => void handleCopyUrl()} data-testid="share-link-copy-btn">
-            {copied ? <Check size={13} /> : <Copy size={13} />}
-            {copied ? "已复制" : "复制链接"}
-          </Button>
+        <div
+          className="space-y-2 rounded-xl border border-accent/45 bg-accent-soft/20 p-3"
+          data-testid="share-link-created"
+        >
+          <div className="flex items-center gap-2 rounded-lg border border-accent/30 bg-surface px-2.5 py-2">
+            <input
+              type="text"
+              readOnly
+              aria-label="公开分享链接"
+              value={fullShareUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className="min-w-0 flex-1 bg-transparent font-mono text-caption text-fg outline-none"
+            />
+            <Button variant="primary" size="sm" onClick={() => void handleCopyUrl()} data-testid="share-link-copy-btn">
+              {copied ? <Check size={13} /> : <Copy size={13} />}
+              {copied ? "已复制" : "复制链接"}
+            </Button>
+          </div>
+          <p className="flex items-start gap-1.5 text-caption leading-relaxed text-warning">
+            <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden />
+            <span>出于安全原因，完整链接仅本次展示，关闭弹窗或更换分享范围与有效期后将无法再次查看，请及时复制保存。</span>
+          </p>
         </div>
       )}
 
-      {loadingList && shares.length === 0 ? (
-        <p className="text-caption text-muted">正在加载已生成的链接…</p>
-      ) : shares.length > 0 ? (
-        <ul className="space-y-1.5" data-testid="share-link-list">
-          {shares.map((item) => (
-            <li
-              key={item.id}
-              className="flex items-center justify-between gap-2 rounded-lg bg-surface px-2.5 py-1.5 text-caption"
-            >
-              <div className="min-w-0 truncate text-muted">
-                <span className="font-medium text-fg">{item.title || "未命名分享"}</span>
-                <span className="ml-2">
-                  创建于 {shortDate(item.createdAt)} ·{" "}
-                  {item.expired ? "已过期" : `有效期：${shortDate(item.expiresAt)}`}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={revokingId === item.id}
-                onClick={() => void handleRevoke(item.id)}
-                data-testid={`share-link-revoke-${item.id}`}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-caption text-danger transition-colors hover:bg-hover disabled:opacity-50"
-              >
-                <Trash2 size={12} />
-                {revokingId === item.id ? "撤销中…" : "撤销"}
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-caption text-muted">
-          按当前所选范围冻结只读快照，无需登录即可打开，随时可撤销。
-        </p>
-      )}
+      <ShareLinkList
+        loading={loadingList}
+        error={listErr}
+        shares={shares}
+        revokingId={revokingId}
+        onRetry={() => void refreshList()}
+        onRevoke={(item) => void handleRevoke(item)}
+      />
     </div>
+  );
+}
+
+function ShareLinkList({
+  loading,
+  error,
+  shares,
+  revokingId,
+  onRetry,
+  onRevoke,
+}: {
+  loading: boolean;
+  error: string | null;
+  shares: SessionShareSummary[];
+  revokingId: string | null;
+  onRetry: () => void;
+  onRevoke: (item: SessionShareSummary) => void;
+}) {
+  if (loading && shares.length === 0) {
+    return <p className="text-caption text-muted">正在加载已生成的链接…</p>;
+  }
+  if (error) {
+    return (
+      <Alert
+        tone="danger"
+        density="compact"
+        action={
+          <Button variant="secondary" size="sm" onClick={onRetry}>
+            重试
+          </Button>
+        }
+      >
+        {error}
+      </Alert>
+    );
+  }
+  if (shares.length === 0) {
+    return (
+      <p className="text-caption text-muted">
+        按当前所选范围冻结只读快照，无需登录即可打开，随时可撤销。
+      </p>
+    );
+  }
+  return (
+    <ul className="space-y-1.5" data-testid="share-link-list">
+      {shares.map((item) => {
+        const shareTitle = item.title || "未命名分享";
+        const shareMeta = `创建于 ${shortDate(item.createdAt)} · ${item.expired ? "已过期" : `有效期：${shortDate(item.expiresAt)}`}`;
+        return (
+          <li
+            key={item.id}
+            className="flex items-center justify-between gap-2 rounded-lg bg-surface px-2.5 py-1.5 text-caption"
+          >
+            <div className="min-w-0 truncate text-muted" title={`${shareTitle} · ${shareMeta}`}>
+              <span className="font-medium text-fg">{shareTitle}</span>
+              <span className="ml-2">{shareMeta}</span>
+            </div>
+            <button
+              type="button"
+              disabled={revokingId === item.id}
+              onClick={() => onRevoke(item)}
+              data-testid={`share-link-revoke-${item.id}`}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-caption text-danger transition-colors hover:bg-hover disabled:opacity-50"
+            >
+              <Trash2 size={12} />
+              {revokingId === item.id ? "撤销中…" : "撤销"}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

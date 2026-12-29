@@ -203,7 +203,8 @@ it("recovers via retry after fetch error and aborts in-flight fetch on unmount",
       <Science spec={{ title: "重试测试", mode: "line", dataPath: "generated/retry.csv" }} />
     </MediaSignProvider>,
   );
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("HTTP 500"));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("数据加载失败"));
+  expect(screen.getByRole("alert")).not.toHaveTextContent("HTTP 500");
   expect(screen.getByRole("alert")).toHaveTextContent("在对话里");
   expect(view.container.querySelector('input[type="file"], [data-science-plot]')).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "重试" }));

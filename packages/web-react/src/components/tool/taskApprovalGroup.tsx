@@ -387,10 +387,13 @@ function selectApprovableEntries(snap: TaskApprovalGroupSnapshot | null): TaskAp
   return out;
 }
 
+const AUTO_SEND_COUNTDOWN_SECONDS = 3;
+
 function resolveFooterHint(params: {
   sendingSummary: boolean;
   autoSendFailed: boolean;
   readyForAutoSend: boolean;
+  autoCountdown: number | null;
   chatBusy: boolean;
   batchApproving: boolean;
   hasSendUserText: boolean;
@@ -402,6 +405,7 @@ function resolveFooterHint(params: {
     sendingSummary,
     autoSendFailed,
     readyForAutoSend,
+    autoCountdown,
     chatBusy,
     batchApproving,
     hasSendUserText,
@@ -412,6 +416,9 @@ function resolveFooterHint(params: {
   if (sendingSummary) return "正在发送审批结果…";
   if (autoSendFailed) return "发送失败，请点击重试（单据已生效）";
   if (readyForAutoSend && chatBusy) return "全部审批已生效，待当前回合结束后自动发给助手";
+  if (autoCountdown !== null && autoCountdown > 0) {
+    return `全部已处理，${autoCountdown} 秒后自动发给助手（点「补充说明」可取消）`;
+  }
   if (chatBusy) return "等待当前回合结束后可操作";
   if (batchApproving) return "正在逐项提交审批…";
   if (!hasSendUserText) return "单据已实时生效，请手动回复助手继续";
@@ -449,23 +456,45 @@ function buildFooterDisplayState(params: {
   hasSendUserText: boolean;
   noteOpen: boolean;
   groupNote: string;
+  autoCancelled: boolean;
+  autoCountdown: number | null;
   batchError: string | null;
   sendStatus: SummarySendStatus;
 }) {
-  const { snap, approvableEntries, chatBusy, hasSendUserText, noteOpen, groupNote, batchError, sendStatus } = params;
+  const {
+    snap,
+    approvableEntries,
+    chatBusy,
+    hasSendUserText,
+    noteOpen,
+    groupNote,
+    autoCancelled,
+    autoCountdown,
+    batchError,
+    sendStatus,
+  } = params;
   const sendingSummary = sendStatus === "sending";
   const autoSendFailed = sendStatus === "failed";
   const busy = chatBusy || snap.batchApproving || snap.anyDeciding || sendingSummary;
   const canSend = hasSendUserText && snap.decidedCount >= 1 && !busy;
   const remaining = Math.max(0, snap.totalCount - snap.handledCount);
   const allHandled = remaining === 0 && snap.handledCount > 0 && !snap.anyLoading && snap.approvableCount === 0;
-  const readyForAutoSend = isGroupReadyForAutoSend({
-    snap, allHandled, noteOpen, groupNote, batchError, sendStatus, hasSendUserText,
-  });
+  const readyForAutoSend =
+    !autoCancelled &&
+    isGroupReadyForAutoSend({
+      snap,
+      allHandled,
+      noteOpen,
+      groupNote,
+      batchError,
+      sendStatus,
+      hasSendUserText,
+    });
   const hint = resolveFooterHint({
     sendingSummary,
     autoSendFailed,
     readyForAutoSend,
+    autoCountdown,
     chatBusy,
     batchApproving: snap.batchApproving,
     hasSendUserText,
@@ -638,15 +667,17 @@ function TaskApprovalGroupFooterCard(props: {
   chatBusy: boolean;
   noteOpen: boolean;
   groupNote: string;
+  autoCountdown: number | null;
   errorMessage: string | null;
   onApproveAll: () => void;
   onToggleNote: () => void;
+  onCancelAutoSend: () => void;
   onNoteChange: (val: string) => void;
   onSendSummary: () => void;
 }) {
   const {
     snap, display, approvableCount, sendStatus, hasSendUserText, chatBusy, noteOpen, groupNote,
-    errorMessage, onApproveAll, onToggleNote, onNoteChange, onSendSummary,
+    autoCountdown, errorMessage, onApproveAll, onToggleNote, onCancelAutoSend, onNoteChange, onSendSummary,
   } = props;
   const { busy, canSend, allHandled, sendingSummary, hint, approveAllLabel } = display;
   return (
@@ -674,6 +705,16 @@ function TaskApprovalGroupFooterCard(props: {
           ) : null}
           {hasSendUserText ? (
             <>
+              {autoCountdown !== null && autoCountdown > 0 ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onCancelAutoSend}
+                  className="oc-btn-tactile rounded-md px-2 py-1 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-40 [@media(hover:none)]:min-h-11"
+                >
+                  取消自动发送
+                </button>
+              ) : null}
               <button
                 type="button" aria-expanded={noteOpen} disabled={busy} onClick={onToggleNote}
                 className="oc-btn-tactile rounded-md px-2 py-1 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-40 [@media(hover:none)]:min-h-11"
@@ -707,6 +748,41 @@ function TaskApprovalGroupFooterCard(props: {
   );
 }
 
+function useAutoSendCountdown({
+  readyForAutoSend,
+  chatBusy,
+  deliverSummary,
+  summaryText,
+  setAutoCountdown,
+}: {
+  readyForAutoSend: boolean;
+  chatBusy: boolean;
+  deliverSummary: (text: string, opts: { auto: boolean }) => Promise<unknown> | void;
+  summaryText: string;
+  setAutoCountdown: (value: number | null) => void;
+}) {
+  // 全部审批完成后给 3 秒可取消倒计时，避免抢断用户点「补充说明」或输入内容。
+  useEffect(() => {
+    if (!readyForAutoSend || chatBusy) {
+      setAutoCountdown(null);
+      return;
+    }
+    setAutoCountdown(AUTO_SEND_COUNTDOWN_SECONDS);
+    let remaining = AUTO_SEND_COUNTDOWN_SECONDS;
+    const timer = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        window.clearInterval(timer);
+        setAutoCountdown(null);
+        void deliverSummary(summaryText, { auto: true });
+      } else {
+        setAutoCountdown(remaining);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [readyForAutoSend, chatBusy, deliverSummary, summaryText, setAutoCountdown]);
+}
+
 /** 多张任务审批卡底部的统一操作与汇总发送条。 */
 export function TaskApprovalGroupFooter() {
   const store = useTaskApprovalGroup();
@@ -715,6 +791,8 @@ export function TaskApprovalGroupFooter() {
   const { sendUserText, busy: chatBusy } = useChatInteraction();
   const [noteOpen, setNoteOpen] = useState(false);
   const [groupNote, setGroupNote] = useState("");
+  const [autoCancelled, setAutoCancelled] = useState(false);
+  const [autoCountdown, setAutoCountdown] = useState<number | null>(null);
   const [failedBatchKeys, setFailedBatchKeys] = useState<string[]>([]);
 
   const approvableEntries = useMemo(() => selectApprovableEntries(snap), [snap]);
@@ -725,19 +803,43 @@ export function TaskApprovalGroupFooter() {
 
   const display = snap
     ? buildFooterDisplayState({
-        snap, approvableEntries, chatBusy: Boolean(chatBusy), hasSendUserText: Boolean(sendUserText),
-        noteOpen, groupNote, batchError, sendStatus,
+        snap,
+        approvableEntries,
+        chatBusy: Boolean(chatBusy),
+        hasSendUserText: Boolean(sendUserText),
+        noteOpen,
+        groupNote,
+        autoCancelled,
+        autoCountdown,
+        batchError,
+        sendStatus,
       })
     : null;
   const readyForAutoSend = Boolean(store && snap?.grouped && taskApproval && display?.readyForAutoSend);
 
-  useEffect(() => {
-    if (!readyForAutoSend || chatBusy) return;
-    void deliverSummary(summaryText, { auto: true });
-  }, [readyForAutoSend, chatBusy, deliverSummary, summaryText]);
+  useAutoSendCountdown({
+    readyForAutoSend,
+    chatBusy: Boolean(chatBusy),
+    deliverSummary,
+    summaryText,
+    setAutoCountdown,
+  });
+
+  const handleToggleNote = useCallback(() => {
+    setAutoCancelled(true);
+    setAutoCountdown(null);
+    setNoteOpen((v) => !v);
+  }, []);
+
+  const handleCancelAutoSend = useCallback(() => {
+    setAutoCancelled(true);
+    setAutoCountdown(null);
+  }, []);
 
   const handleSendSummary = useCallback(() => {
     if (!store || !sendUserText || !snap || snap.decidedCount < 1 || snap.batchApproving || chatBusy) return;
+    setAutoCancelled(true);
+    setAutoCountdown(null);
     setFailedBatchKeys([]);
     void deliverSummary(summaryText, { auto: false });
   }, [store, sendUserText, snap, chatBusy, deliverSummary, summaryText]);
@@ -748,10 +850,25 @@ export function TaskApprovalGroupFooter() {
 
   return (
     <TaskApprovalGroupFooterCard
-      snap={snap} display={display} approvableCount={approvableEntries.length} sendStatus={sendStatus}
-      hasSendUserText={Boolean(sendUserText)} chatBusy={Boolean(chatBusy)} noteOpen={noteOpen} groupNote={groupNote}
-      errorMessage={batchError ?? sendError} onApproveAll={() => void handleApproveAll()}
-      onToggleNote={() => setNoteOpen((v) => !v)} onNoteChange={setGroupNote} onSendSummary={handleSendSummary}
+      snap={snap}
+      display={display}
+      approvableCount={approvableEntries.length}
+      sendStatus={sendStatus}
+      hasSendUserText={Boolean(sendUserText)}
+      chatBusy={Boolean(chatBusy)}
+      noteOpen={noteOpen}
+      groupNote={groupNote}
+      autoCountdown={autoCountdown}
+      errorMessage={batchError ?? sendError}
+      onApproveAll={() => void handleApproveAll()}
+      onToggleNote={handleToggleNote}
+      onCancelAutoSend={handleCancelAutoSend}
+      onNoteChange={(val) => {
+        setAutoCancelled(true);
+        setAutoCountdown(null);
+        setGroupNote(val);
+      }}
+      onSendSummary={handleSendSummary}
     />
   );
 }

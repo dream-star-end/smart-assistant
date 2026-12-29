@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowLeftRight, BadgeCheck, ChevronDown, Flag, History, MessageSquare, Play } from 'lucide-react'
 import { type ReactNode, memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useDeveloperMode } from '../../lib/developerMode'
 import {
   RUN_STATUS_LABEL,
   RUN_TRIGGER_LABEL,
@@ -271,14 +272,88 @@ function runStatusTone(status: string): 'success' | 'danger' | 'warning' | 'info
   return 'neutral'
 }
 
+function SystemRunPreview({ preview }: { preview: NonNullable<TicketRun['preview']> }) {
+  return (
+    <div
+      className="oc-surface-recessed rounded-xl px-3 py-2.5"
+      data-testid="ticket-run-preview"
+    >
+      <p className="text-caption text-muted">
+        实时进展
+        {preview.lastActivityAt
+          ? ` · ${new Date(preview.lastActivityAt).toLocaleTimeString()}`
+          : ''}
+      </p>
+      {preview.toolNames.length > 0 && (
+        <p className="mt-1 break-words text-caption text-faint">
+          正在调用：{preview.toolNames.join('、')}
+        </p>
+      )}
+      {preview.text && (
+        <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-body">
+          {preview.text}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function SystemRunTechDetails({
+  run,
+  stageName,
+  duration,
+  tokens,
+  developerMode,
+}: {
+  run: TicketRun
+  stageName: string | null | undefined
+  duration: string | null
+  tokens: string | null
+  developerMode: boolean
+}) {
+  return (
+    <details
+      open={developerMode}
+      className="group mt-0.5 rounded-lg border border-border/55 bg-bg/50 px-2.5 py-1.5 text-caption text-muted"
+      data-testid="ticket-run-tech-details"
+    >
+      <summary className="flex cursor-pointer select-none items-center justify-between gap-2 text-caption font-medium text-faint hover:text-muted [&::-webkit-details-marker]:hidden">
+        <span>技术明细</span>
+        <ChevronDown
+          size={12}
+          aria-hidden="true"
+          className="shrink-0 transition-transform duration-150 group-open:rotate-180"
+        />
+      </summary>
+      <div className="mt-1.5 flex flex-col gap-1 border-t border-border/50 pt-1.5">
+        {stageName && <p className="text-caption text-muted">处理环节：{stageName}</p>}
+        <p className="text-caption text-muted break-words">
+          {[!duration ? '耗时未记录' : null, tokens ?? '用量未记录'].filter(Boolean).join(' · ')}
+        </p>
+        <p className="text-caption text-muted break-all" data-testid="ticket-run-models">
+          执行模型：{run.actualModels?.length ? run.actualModels.join('、') : '未记录'}
+        </p>
+        {developerMode && (run.contextSha256 || run.contextVersion != null) && (
+          <p className="break-words text-caption text-faint" data-testid="ticket-run-context">
+            项目上下文版本 v{run.contextVersion ?? '—'}
+            {run.contextSha256 ? `（指纹 ${run.contextSha256.slice(0, 12)}）` : ''}
+          </p>
+        )}
+      </div>
+    </details>
+  )
+}
+
 function SystemRun({
   run,
   stageName,
   compact,
+  developerMode,
 }: {
   run: TicketRun
   stageName: string | null | undefined
   compact: boolean
+  developerMode: boolean
 }) {
   const cancelled = wasStopped(run.error)
   const output = run.outputMd?.trim() || (isErrorCopy(run, run.summary) ? null : run.summary)
@@ -299,47 +374,28 @@ function SystemRun({
       </div>
     )
   }
+  const badgeLabel =
+    run.stopRequested && (run.status === 'running' || run.status === 'queued')
+      ? '停止处理中'
+      : cancelled
+        ? '已停止'
+        : (RUN_STATUS_LABEL[run.status] ?? run.status)
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-testid="ticket-run-detail">
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge tone={cancelled ? 'neutral' : runStatusTone(run.status)} size="sm">
-          {run.stopRequested && (run.status === 'running' || run.status === 'queued')
-            ? '停止处理中'
-            : cancelled
-              ? '已停止'
-              : (RUN_STATUS_LABEL[run.status] ?? run.status)}
+          {badgeLabel}
         </Badge>
         <span className="text-caption text-faint">{triggerText}</span>
         {duration && <span className="text-caption tabular-nums text-faint">· {duration}</span>}
+        {costText && <span className="text-caption text-faint">· {costText}</span>}
       </div>
       {run.settling && run.status !== 'running' && run.status !== 'queued' && (
         <p className="text-caption text-muted" data-testid="ticket-run-settling">
           执行仍在收尾，结果归档后可重试。
         </p>
       )}
-      {run.status === 'running' && run.preview && (
-        <div
-          className="oc-surface-recessed rounded-xl px-3 py-2.5"
-          data-testid="ticket-run-preview"
-        >
-          <p className="text-caption text-muted">
-            实时进展
-            {run.preview.lastActivityAt
-              ? ` · ${new Date(run.preview.lastActivityAt).toLocaleTimeString()}`
-              : ''}
-          </p>
-          {run.preview.toolNames.length > 0 && (
-            <p className="mt-1 break-words text-caption text-faint">
-              正在调用：{run.preview.toolNames.join('、')}
-            </p>
-          )}
-          {run.preview.text && (
-            <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-body">
-              {run.preview.text}
-            </p>
-          )}
-        </div>
-      )}
+      {run.status === 'running' && run.preview && <SystemRunPreview preview={run.preview} />}
       {skip && <p className="text-body text-warning">跳过：{skip}</p>}
       {output && <CollapsibleMarkdown testId="ticket-run-md" body={output} />}
       {run.error && (
@@ -347,34 +403,13 @@ function SystemRun({
           {runNotice(run)}
         </p>
       )}
-      <details
-        className="group mt-0.5 rounded-lg border border-border/55 bg-bg/50 px-2.5 py-1.5 text-caption text-muted"
-        data-testid="ticket-run-tech-details"
-      >
-        <summary className="flex cursor-pointer select-none items-center justify-between gap-2 text-caption font-medium text-faint hover:text-muted [&::-webkit-details-marker]:hidden">
-          <span>查看执行明细</span>
-          <ChevronDown
-            size={12}
-            aria-hidden="true"
-            className="shrink-0 transition-transform duration-150 group-open:rotate-180"
-          />
-        </summary>
-        <div className="mt-1.5 flex flex-col gap-1 border-t border-border/50 pt-1.5">
-          {stageName && <p className="text-caption text-muted">处理环节：{stageName}</p>}
-          <p className="text-caption text-muted break-words">
-            {[duration ?? '耗时未记录', tokens ?? '用量未记录', costText].filter(Boolean).join(' · ')}
-          </p>
-          <p className="text-caption text-muted break-all" data-testid="ticket-run-models">
-            执行模型：{run.actualModels?.length ? run.actualModels.join('、') : '未记录'}
-          </p>
-          {(run.contextSha256 || run.contextVersion != null) && (
-            <p className="break-words text-caption text-faint" data-testid="ticket-run-context">
-              项目上下文版本 v{run.contextVersion ?? '—'}
-              {run.contextSha256 ? `（指纹 ${run.contextSha256.slice(0, 12)}）` : ''}
-            </p>
-          )}
-        </div>
-      </details>
+      <SystemRunTechDetails
+        run={run}
+        stageName={stageName}
+        duration={duration}
+        tokens={tokens}
+        developerMode={developerMode}
+      />
     </div>
   )
 }
@@ -419,10 +454,12 @@ function NodeBody({
   node,
   stageById,
   stageName,
+  developerMode,
 }: {
   node: TicketTimelineNode
   stageById: Map<string, string>
   stageName: string | null
+  developerMode: boolean
 }) {
   if (node.kind === 'comment' && node.comment) return <CommentBody comment={node.comment} />
   if (node.run) {
@@ -432,6 +469,7 @@ function NodeBody({
           run={node.run}
           stageName={stageText(node, stageById, stageName)}
           compact={node.runPhase === 'start'}
+          developerMode={developerMode}
         />
       </div>
     )
@@ -510,10 +548,12 @@ function GroupBodies({
   group,
   stageById,
   stageName,
+  developerMode,
 }: {
   group: TicketTimelineGroup
   stageById: Map<string, string>
   stageName: string | null
+  developerMode: boolean
 }) {
   const stacked = stackedCommentPreview(group)
   if (stacked) {
@@ -534,7 +574,13 @@ function GroupBodies({
   return (
     <div className="mt-1 flex min-w-0 flex-col gap-2">
       {group.nodes.map((node) => (
-        <NodeBody key={node.id} node={node} stageById={stageById} stageName={stageName} />
+        <NodeBody
+          key={node.id}
+          node={node}
+          stageById={stageById}
+          stageName={stageName}
+          developerMode={developerMode}
+        />
       ))}
     </div>
   )
@@ -547,6 +593,7 @@ function TimelineGroupView({
   now,
   isFirst,
   isLast,
+  developerMode,
 }: {
   group: TicketTimelineGroup
   stageById: Map<string, string>
@@ -554,6 +601,7 @@ function TimelineGroupView({
   now: number
   isFirst: boolean
   isLast: boolean
+  developerMode: boolean
 }) {
   const head = group.nodes[0]
   if (!head) return null
@@ -583,10 +631,67 @@ function TimelineGroupView({
               : "mt-1.5 rounded-lg bg-hover/40 px-3 py-2"
           }
         >
-          <GroupBodies group={group} stageById={stageById} stageName={stageName} />
+          <GroupBodies
+            group={group}
+            stageById={stageById}
+            stageName={stageName}
+            developerMode={developerMode}
+          />
         </div>
       </div>
     </li>
+  )
+}
+
+function TimelineFilterBar({
+  filter,
+  counts,
+  onSelect,
+  onJumpLatest,
+}: {
+  filter: TicketTimelineFilter
+  counts: Record<TicketTimelineFilter, number>
+  onSelect: (id: TicketTimelineFilter) => void
+  onJumpLatest: () => void
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <div
+        className="oc-surface-recessed inline-flex flex-wrap items-center gap-0.5 rounded-full p-0.5"
+        role="tablist"
+        aria-label="时间线筛选"
+      >
+        {TIMELINE_FILTERS.map((id) => {
+          const selected = filter === id
+          const count = counts[id]
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              data-testid={`ticket-timeline-filter-${id}`}
+              className={`rounded-full px-2.5 py-1 text-caption tabular-nums transition-[background-color,color,box-shadow] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 ${
+                selected ? 'oc-segmented-thumb font-medium text-fg' : 'text-muted hover:text-fg'
+              }`}
+              onClick={() => onSelect(id)}
+            >
+              {FILTER_LABEL[id]}
+              {count ? ` ${count}` : ''}
+            </button>
+          )
+        })}
+      </div>
+      <button
+        type="button"
+        data-testid="ticket-timeline-jump"
+        className="oc-btn-tactile ml-auto inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-caption font-medium text-accent hover:bg-accent-soft/60 [@media(hover:none)]:min-h-11"
+        onClick={onJumpLatest}
+      >
+        <ArrowDown size={12} aria-hidden />
+        跳到最新
+      </button>
+    </div>
   )
 }
 
@@ -604,6 +709,7 @@ export function TicketTimeline({
   /** 评论输入区。放在时间线末尾，发表后新评论排在旧→新的最后。 */
   composer?: ReactNode
 }) {
+  const [developerMode] = useDeveloperMode()
   const [filter, setFilter] = useState<TicketTimelineFilter>('all')
   const now = useNow()
   const endRef = useRef<HTMLDivElement>(null)
@@ -639,45 +745,12 @@ export function TicketTimeline({
       data-testid="ticket-timeline"
       data-filter={filter}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <div
-          className="oc-surface-recessed inline-flex flex-wrap items-center gap-0.5 rounded-full p-0.5"
-          role="tablist"
-          aria-label="时间线筛选"
-        >
-          {TIMELINE_FILTERS.map((id) => {
-            const selected = filter === id
-            const count = model.counts[id]
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                data-testid={`ticket-timeline-filter-${id}`}
-                className={`rounded-full px-2.5 py-1 text-caption tabular-nums transition-[background-color,color,box-shadow] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 ${
-                  selected
-                    ? 'oc-segmented-thumb font-medium text-fg'
-                    : 'text-muted hover:text-fg'
-                }`}
-                onClick={() => setFilter(id)}
-              >
-                {FILTER_LABEL[id]}
-                {count ? ` ${count}` : ''}
-              </button>
-            )
-          })}
-        </div>
-        <button
-          type="button"
-          data-testid="ticket-timeline-jump"
-          className="oc-btn-tactile ml-auto inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-caption font-medium text-accent hover:bg-accent-soft/60 [@media(hover:none)]:min-h-11"
-          onClick={() => endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })}
-        >
-          <ArrowDown size={12} aria-hidden />
-          跳到最新
-        </button>
-      </div>
+      <TimelineFilterBar
+        filter={filter}
+        counts={model.counts}
+        onSelect={setFilter}
+        onJumpLatest={() => endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })}
+      />
 
       {loading && items.length === 0 ? (
         <ListSkeleton rows={3} variant="row" />
@@ -686,7 +759,7 @@ export function TicketTimeline({
           {emptyText}
         </p>
       ) : (
-        <ol className="m-0 flex list-none flex-col p-0" aria-label="单据时间线">
+        <ol className="m-0 flex list-none flex-col p-0" aria-label="任务时间线">
           {model.groups.map((group, index) => (
             <TimelineGroupView
               key={group.id}
@@ -696,6 +769,7 @@ export function TicketTimeline({
               now={now}
               isFirst={index === 0}
               isLast={index === model.groups.length - 1}
+              developerMode={developerMode}
             />
           ))}
         </ol>

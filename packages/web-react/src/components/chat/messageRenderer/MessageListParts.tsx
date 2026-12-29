@@ -192,8 +192,9 @@ const SingleMessageRow = memo(
   function SingleMessageRow({
     rowId, renderRecord: RenderRecord, ...props
   }: RendererProps & { rowId: string; renderRecord: MessageRendererComponent }) {
+    const rawText = props.message.text || props.message.summary || undefined;
     return (
-      <MessageBoundary messageId={rowId} sig={props.sig}>
+      <MessageBoundary messageId={rowId} sig={props.sig} rawText={rawText}>
         <RenderRecord {...props} />
       </MessageBoundary>
     );

@@ -298,7 +298,7 @@ describe("InboxDialog", () => {
     render(<InboxDialog open auth={auth} onClose={() => {}} onUnreadChange={() => {}} />);
     expect(await screen.findByText("加载站内信失败")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("标题1")).toBeInTheDocument();
   });
 
@@ -337,12 +337,12 @@ describe("InboxDialog", () => {
 
     // 3 条同类告警自动折叠为 1 张叠卡。
     expect(await screen.findByText("×3 条同类合并")).toBeInTheDocument();
-    expect(screen.getByText("2 条重复告警")).toBeInTheDocument();
+    expect(screen.getByText("2 条相似通知")).toBeInTheDocument();
     expect(markInboxRead).not.toHaveBeenCalled();
 
     // 点开叠卡：自动标整组 3 条为已读，展示聚合时间线与指标增量。
     fireEvent.click(screen.getByRole("button", { name: /×3 条同类合并/ }));
-    expect(await screen.findByText("同类告警记录 (3)")).toBeInTheDocument();
+    expect(await screen.findByText("同类通知记录 (3)")).toBeInTheDocument();
     expect(screen.getByText("↑ +1%")).toBeInTheDocument();
     await waitFor(() => expect(markInboxRead).toHaveBeenCalledTimes(3));
     expect(markInboxRead).toHaveBeenCalledWith(auth, "d3");

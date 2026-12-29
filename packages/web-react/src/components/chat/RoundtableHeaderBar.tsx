@@ -8,6 +8,7 @@ import * as RD from "@radix-ui/react-dialog";
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { AlertTriangle, OctagonX, Scale, Search, X } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { Badge, Button, IconButton, Spinner } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
@@ -34,6 +35,120 @@ export type RoundtableHeaderBarProps = {
   onClose: () => void;
 };
 
+function RoundtableStageStepper({
+  stageInfo,
+}: {
+  stageInfo: ReturnType<typeof roundtableStageMeta>;
+}) {
+  return (
+    <div
+      data-testid="roundtable-stage-stepper"
+      aria-label="圆桌讨论阶段进度"
+      className="mt-2.5 flex flex-wrap items-center gap-1"
+    >
+      {ROUNDTABLE_STAGE_STEPS.map((step, idx) => {
+        const isCurrent = step.stage === stageInfo.stage;
+        const isDone = idx < stageInfo.index;
+        const stepTone =
+          step.stage === "concluded"
+            ? "success"
+            : step.stage === "paused_for_user"
+              ? "warning"
+              : "accent";
+        return (
+          <div key={step.stage} className="flex items-center gap-1">
+            <span
+              data-stage={step.stage}
+              data-active={isCurrent ? "true" : undefined}
+              data-done={isDone ? "true" : undefined}
+              data-tone={isCurrent ? stepTone : undefined}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-micro transition-colors",
+                isCurrent
+                  ? cn(
+                      "oc-studio-tint font-semibold shadow-soft",
+                      stepTone === "success"
+                        ? "text-success"
+                        : stepTone === "warning"
+                          ? "text-warning"
+                          : "text-accent",
+                    )
+                  : isDone
+                    ? "border border-border-strong/70 bg-hover/80 text-muted"
+                    : "oc-studio-well text-faint",
+              )}
+            >
+              <span
+                aria-hidden
+                data-tone={isCurrent ? stepTone : undefined}
+                className={cn(
+                  "inline-block size-1.5 shrink-0 rounded-full",
+                  isCurrent
+                    ? "oc-swarm-live-dot"
+                    : isDone
+                      ? "bg-fg/45"
+                      : "bg-border-strong",
+                )}
+              />
+              <span className="hidden sm:inline">{step.label}</span>
+              <span className="sm:hidden">{step.shortLabel}</span>
+            </span>
+            {idx < ROUNDTABLE_STAGE_STEPS.length - 1 && (
+              <span
+                aria-hidden
+                className={cn(
+                  "h-px w-2 shrink-0 sm:w-3",
+                  isDone ? "bg-fg/25" : "bg-border-strong/60",
+                )}
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function RoundtableJudgeHintStrip({
+  verdict,
+  lastJudgeReason,
+  devMode,
+}: {
+  verdict: ReturnType<typeof roundtableVerdictMeta>;
+  lastJudgeReason?: string;
+  devMode: boolean;
+}) {
+  if (!verdict && !lastJudgeReason) return null;
+  return (
+    <div
+      data-testid="roundtable-judge-hint"
+      data-tone={verdict?.tone ?? "accent"}
+      data-edge="left"
+      className="oc-studio-tint mt-2.5 flex flex-wrap items-center gap-2 rounded-lg px-3 py-1.5 text-caption"
+    >
+      <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-fg">
+        <Scale
+          size={12}
+          aria-hidden
+          className={cn(
+            verdict?.tone === "success"
+              ? "text-success"
+              : verdict?.tone === "warning"
+                ? "text-warning"
+                : "text-accent",
+          )}
+        />
+        <span>{verdict?.label ?? (devMode ? "Carbon 裁判提示" : "圆桌主持人提示")}</span>
+      </span>
+      {lastJudgeReason && (
+        <span className="min-w-0 flex-1 truncate text-muted" title={lastJudgeReason}>
+          {lastJudgeReason}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function RoundtableHeaderBar({
   snapshot,
   active,
@@ -47,8 +162,9 @@ export function RoundtableHeaderBar({
   onStopSwarm,
   onClose,
 }: RoundtableHeaderBarProps) {
+  const [devMode] = useDeveloperMode();
   const meta = snapshot.roundtable;
-  const stageInfo = roundtableStageMeta(meta?.stage);
+  const stageInfo = roundtableStageMeta(meta?.stage, devMode);
   const topTone: "accent" | "success" | "warning" = stageInfo.isConcluded
     ? "success"
     : stageInfo.isPaused
@@ -57,7 +173,7 @@ export function RoundtableHeaderBar({
   const isPlanning = meta?.stage === "planning";
   const plannerModelLabel = humanizeSwarmModel(meta?.plannerModel);
   const verdict = roundtableVerdictMeta(meta?.lastVerdict);
-  const costLabel = formatRoundtableCostUsd(meta?.totalCostUsd);
+  const costLabel = formatRoundtableCostUsd(meta?.totalCostUsd, { developerMode: devMode });
   const maxRounds = meta ? Math.max(1, meta.roundsPerCycle * meta.maxCycles) : 9;
   const currentCycle = meta?.cycle ?? 1;
   const currentRound = meta?.round ?? 1;
@@ -168,7 +284,7 @@ export function RoundtableHeaderBar({
               <span
                 data-testid="roundtable-cost-badge"
                 className="oc-studio-well inline-flex shrink-0 items-center rounded-full px-2 py-0.5 font-mono text-micro text-muted tabular-nums"
-                title="本次圆桌累计模型费用估算"
+                title="本次圆桌累计消耗估算（按平台积分口径换算，最终以账单为准）"
               >
                 {costLabel}
               </span>
@@ -193,71 +309,7 @@ export function RoundtableHeaderBar({
           </div>
 
           {/* 6-stage Soft Studio capsule progress stepper */}
-          <div
-            data-testid="roundtable-stage-stepper"
-            aria-label="圆桌讨论阶段进度"
-            className="mt-2.5 flex flex-wrap items-center gap-1"
-          >
-            {ROUNDTABLE_STAGE_STEPS.map((step, idx) => {
-              const isCurrent = step.stage === stageInfo.stage;
-              const isDone = idx < stageInfo.index;
-              const stepTone =
-                step.stage === "concluded"
-                  ? "success"
-                  : step.stage === "paused_for_user"
-                    ? "warning"
-                    : "accent";
-              return (
-                <div key={step.stage} className="flex items-center gap-1">
-                  <span
-                    data-stage={step.stage}
-                    data-active={isCurrent ? "true" : undefined}
-                    data-done={isDone ? "true" : undefined}
-                    data-tone={isCurrent ? stepTone : undefined}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-micro transition-colors",
-                      isCurrent
-                        ? cn(
-                            "oc-studio-tint font-semibold shadow-soft",
-                            stepTone === "success"
-                              ? "text-success"
-                              : stepTone === "warning"
-                                ? "text-warning"
-                                : "text-accent",
-                          )
-                        : isDone
-                          ? "border border-border-strong/70 bg-hover/80 text-muted"
-                          : "oc-studio-well text-faint",
-                    )}
-                  >
-                    <span
-                      aria-hidden
-                      data-tone={isCurrent ? stepTone : undefined}
-                      className={cn(
-                        "inline-block size-1.5 shrink-0 rounded-full",
-                        isCurrent
-                          ? "oc-swarm-live-dot"
-                          : isDone
-                            ? "bg-fg/45"
-                            : "bg-border-strong",
-                      )}
-                    />
-                    <span className="hidden sm:inline">{step.label}</span>
-                    <span className="sm:hidden">{step.shortLabel}</span>
-                  </span>
-                  {idx < ROUNDTABLE_STAGE_STEPS.length - 1 && (
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "h-px w-2 shrink-0 sm:w-3",
-                        isDone ? "bg-fg/25" : "bg-border-strong/60",
-                      )}
-                    />
-                  )}
-                </div>
-              );
-            })}
-          </div>
+          <RoundtableStageStepper stageInfo={stageInfo} />
         </div>
 
         {/* Right controls: abort + search + close */}
@@ -320,34 +372,11 @@ export function RoundtableHeaderBar({
       </div>
 
       {/* Carbon Judge editorial quote strip */}
-      {(verdict || meta?.lastJudgeReason) && (
-        <div
-          data-testid="roundtable-judge-hint"
-          data-tone={verdict?.tone ?? "accent"}
-          data-edge="left"
-          className="oc-studio-tint mt-2.5 flex flex-wrap items-center gap-2 rounded-lg px-3 py-1.5 text-caption"
-        >
-          <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-fg">
-            <Scale
-              size={12}
-              aria-hidden
-              className={cn(
-                verdict?.tone === "success"
-                  ? "text-success"
-                  : verdict?.tone === "warning"
-                    ? "text-warning"
-                    : "text-accent",
-              )}
-            />
-            <span>{verdict?.label ?? "Carbon 裁判提示"}</span>
-          </span>
-          {meta?.lastJudgeReason && (
-            <span className="min-w-0 flex-1 truncate text-muted" title={meta.lastJudgeReason}>
-              {meta.lastJudgeReason}
-            </span>
-          )}
-        </div>
-      )}
+      <RoundtableJudgeHintStrip
+        verdict={verdict}
+        lastJudgeReason={meta?.lastJudgeReason}
+        devMode={devMode}
+      />
     </div>
   );
 }

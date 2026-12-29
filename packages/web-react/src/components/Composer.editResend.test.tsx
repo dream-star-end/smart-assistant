@@ -4,11 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetComposerAttachmentCache } from "../lib/composerAttachments";
 import { teardownComposerDrafts } from "../lib/composerDraft";
 import { ToastProvider } from "./ui";
-import { Composer, type ComposerPrefill } from "./Composer";
+import { Composer, resetComposerContextCache, type ComposerPrefill } from "./Composer";
 
 afterEach(() => {
   cleanup();
   resetComposerAttachmentCache();
+  resetComposerContextCache();
   teardownComposerDrafts();
 });
 
@@ -136,5 +137,60 @@ describe("Composer 编辑重发", () => {
     const sentText = String(onSend.mock.calls[0]?.[0] ?? "");
     expect(sentText).toContain("sess-origin");
     expect(sentText).toContain("接着「产品评审」继续：");
+  });
+
+  it("P0-3: 切换会话后再切回，保留已挂载上下文与编辑重发状态，取消编辑无损恢复原草稿", async () => {
+    const onSend = vi.fn().mockReturnValue(true);
+    const prefillEdit: ComposerPrefill = {
+      text: "被编辑的历史消息",
+      nonce: 3001,
+      libraryFiles: [{ id: "lib-1", name: "产品规格书.pdf" }],
+      editingInfo: { messageId: "u-9" },
+    };
+
+    const { rerender } = render(
+      <ToastProvider>
+        <Composer draftKey="u1:sess-a" onSend={onSend} prefill={null} />
+      </ToastProvider>,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "消息输入框" }) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "会话A未发完的原草稿" } });
+    expect(textarea.value).toBe("会话A未发完的原草稿");
+
+    // 在会话 A 进入编辑重发并挂载资料库文件
+    rerender(
+      <ToastProvider>
+        <Composer draftKey="u1:sess-a" onSend={onSend} prefill={prefillEdit} />
+      </ToastProvider>,
+    );
+    expect(textarea.value).toBe("被编辑的历史消息");
+    expect(screen.getByTestId("composer-library-chip-lib-1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "取消编辑" })).toBeInTheDocument();
+
+    // 临时切到会话 B：会话 B 干净无残留
+    rerender(
+      <ToastProvider>
+        <Composer draftKey="u1:sess-b" onSend={onSend} prefill={prefillEdit} />
+      </ToastProvider>,
+    );
+    expect(textarea.value).toBe("");
+    expect(screen.queryByTestId("composer-library-chip-lib-1")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "取消编辑" })).not.toBeInTheDocument();
+
+    // 切回会话 A：挂载资料库文件与编辑重发态均完整保留
+    rerender(
+      <ToastProvider>
+        <Composer draftKey="u1:sess-a" onSend={onSend} prefill={prefillEdit} />
+      </ToastProvider>,
+    );
+    expect(textarea.value).toBe("被编辑的历史消息");
+    expect(screen.getByTestId("composer-library-chip-lib-1")).toBeInTheDocument();
+    const cancelBtn = screen.getByRole("button", { name: "取消编辑" });
+
+    // 取消编辑：无损恢复进入编辑前的原草稿
+    fireEvent.click(cancelBtn);
+    expect(textarea.value).toBe("会话A未发完的原草稿");
+    expect(screen.queryByRole("button", { name: "取消编辑" })).not.toBeInTheDocument();
   });
 });

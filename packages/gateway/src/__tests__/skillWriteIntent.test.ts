@@ -10,13 +10,14 @@ import type { ExtendedInboundMessage } from '../inbound/types.js'
 import type { PreAuthRoutesIo } from '../routes/preAuth.js'
 import { handleSkillWriteIntent } from '../routes/skillWriteIntent.js'
 import type { AgentSession } from '../sessionTypes.js'
+import { bindManagedMemory } from '../turnHost.js'
 
 const identity = { agentId: 'main', sessionKey: 'agent:main:webchat:dm:mine' }
 const traceId = 'c'.repeat(32)
 const clientMessageId = 'my-direct-message'
 
 function start(text: string, opts: {
-  admitted?: boolean; patch?: Partial<ExtendedInboundMessage>; session?: Partial<AgentSession>
+  verifierUnavailable?: boolean; admitted?: boolean; patch?: Partial<ExtendedInboundMessage>; session?: Partial<AgentSession>
 } = {}) {
   const frame = {
     channel: 'webchat', type: 'inbound.message', peer: { kind: 'dm', id: 'mine' },
@@ -43,6 +44,7 @@ function start(text: string, opts: {
       extractToken: () => valid ? 'test-access' : 'invalid',
       readBody: async () => JSON.stringify({ ...identity, projectId: null, operation: action, consume: true, ...extra }),
       sendJson: (_: unknown, code: number) => { status = code },
+      verifySkillWriteCaller: opts.verifierUnavailable ? undefined : bindManagedMemory().verifySkillWriteCaller,
       skillSession: () => session,
     } as unknown as PreAuthRoutesIo
     const req = new IncomingMessage(new Socket())
@@ -58,6 +60,7 @@ test('only matching current user, name, operation, session and attempt consume a
   const path = SKILL_LOCAL_RELAY_PREFIX + '/skills/my-method/write-intent'
   assert.equal(decideSkillLocalRelay(path, '172.16.1.2').action, 'forbidden')
   assert.deepEqual(decideSkillLocalRelay(path, '::1'), { action: 'dispatch', route: 'write-intent', param: 'my-method' })
+  assert.equal(await start('保存个人技能 my-method', { verifierUnavailable: true }).request('create'), 403)
   const { request, bind, session, attempt } = start('请把这套流程保存为个人技能 my-method。')
   assert.equal(await request('create', {}, undefined, 'my-method', false), 403)
   assert.equal(await request('create', {}, undefined, 'another'), 403)

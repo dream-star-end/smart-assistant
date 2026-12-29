@@ -84,7 +84,7 @@ function RawFallback({ code, message }: { code: string; message: string }) {
       <details className="rounded-xl border border-border bg-surface/80 px-3 py-2">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-meta text-muted outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11">
           <span>{message} · 查看原始数据</span>
-          <CopyButton getText={() => code} label="原始数据" />
+          <CopyButton getText={() => code} label="原始数据" title="复制原始数据" stopPropagation />
         </summary>
         <pre className="mt-2 max-h-64 overflow-auto rounded-lg bg-code px-3 py-2 font-mono text-meta text-fg">
           {code}
@@ -330,12 +330,17 @@ export function IuiBlock({ code, live, readOnly }: IuiBlockProps) {
       return <RawFallback code={code} message={outcome.message} />;
     case "unknown":
       return <UnknownFallback raw={outcome.raw} code={code} />;
-    case "ok":
+    case "ok": {
+      const md = safeMarkdown(outcome.spec);
       return (
-        <BlockBoundary resetKey={code} fallback={<BodyMarkdown text={safeMarkdown(outcome.spec)} />}>
+        <BlockBoundary
+          resetKey={code}
+          fallback={md.trim() ? <BodyMarkdown text={md} /> : <RawFallback code={code} message="卡片暂时无法显示" />}
+        >
           {renderSpec(outcome.spec, outcome.notes, outcome.streaming, readOnly)}
         </BlockBoundary>
       );
+    }
   }
 }
 

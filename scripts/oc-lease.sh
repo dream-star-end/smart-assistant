@@ -452,6 +452,28 @@ SELECT '$id','$(lease_q "$resource")','$mode','waiting','$(lease_q "$owner")',
 INSERT INTO release_subscription_v1(lease_id,uid,session_key,project,on_success)
  SELECT '$id','$(lease_q "$uid")','$(lease_q "$sk")','$(lease_q "$project")','$(lease_q "$on_success")'
  WHERE $version=1 AND (SELECT inserted FROM _pr_registration)=1;
+-- The worker may have failed the old lock before this registration won
+-- BEGIN IMMEDIATE. Retire only its still-pending session action, including
+-- busy retries, in the same commit that installs the matching new lock.
+UPDATE outbox
+   SET status='expired', last_error='superseded:pr-head-relocked'
+ WHERE $pr_auto_merge_req=1 AND status='pending' AND kind='failed' AND target_kind='session'
+   AND target='$(lease_q "$sk")'
+   AND EXISTS (
+     SELECT 1 FROM pr_lease prev
+     JOIN pr_lease cur ON cur.id=(SELECT id FROM _pr_registration)
+     LEFT JOIN release_subscription_v1 a ON a.lease_id=prev.id
+     LEFT JOIN release_subscription_v1 b ON b.lease_id=cur.id
+     WHERE prev.id=outbox.lease_id AND prev.status='failed'
+       AND cur.status='waiting' AND cur.seq>prev.seq
+       AND prev.resource=cur.resource AND prev.mode=cur.mode AND prev.want_pr=cur.want_pr
+       AND prev.owner_uid=cur.owner_uid AND prev.owner=cur.owner
+       AND prev.callback_session_key=cur.callback_session_key AND cur.callback_session_key=outbox.target
+       AND prev.ticket_ref IS cur.ticket_ref AND a.project IS b.project
+       AND json_extract(cur.result_json,'$.prAutoMerge.enabled')=1
+       AND json_extract(cur.result_json,'$.prAutoMerge.lockedHeadSha')=
+           CASE WHEN json_valid(prev.result_json) THEN json_extract(prev.result_json,'$.prHeadDrift.actualSha') END
+   );
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT '$id','pr-registered','$(lease_q "$owner")',
  'resource=$(lease_q "$resource") pr=#$pr_num base=$(lease_q "$pr_base") lane=$lane auto_merge=$pr_auto_merge_req$( (( pr_auto_merge_req == 1 )) && printf ' locked_head=%s method=%s' "$pr_head_sha" "$pr_merge_method" ) ticket=$(lease_q "$ticket")',
@@ -484,7 +506,7 @@ SQL
     if (( pr_auto_merge_req == 1 )); then
       echo "  PR: ${pr_url:-#$pr_num} (head=${pr_head_sha:0:12}, worker_auto_merge=locked:$pr_merge_method, draft=$pr_draft)"
       echo "  $cb_note"
-      echo "▶ 请立即收口本回合。worker 每 30s 跟踪 PR #${pr_num}：锁定 SHA ${pr_head_sha:0:12} 的 CI 全绿可合入后，将由宿主机 /usr/local/bin/gh (--match-head-commit) 自动过 DDL 审计并合入、升格排队发车；若 head 漂移/冲突/被 guard 拒绝将立即终止并回调通知。禁止再建定时任务。"
+      echo "▶ 请立即收口本回合。worker 每 30s 跟踪 PR #${pr_num}：锁定 SHA ${pr_head_sha:0:12} 的 CI 全绿可合入后，将由宿主机 /usr/local/bin/gh (--match-head-commit) 自动过 DDL 审计并合入、升格排队发车；冲突或被 guard 拒绝立即回调。head 漂移立即停合，给原会话 60 秒重锁新 SHA，已接替则不再唤醒。禁止再建定时任务。"
     else
       echo "  PR: ${pr_url:-#$pr_num} (head=${pr_head_sha:0:12}, auto_merge=$pr_auto_merge, draft=$pr_draft)"
       echo "  $cb_note"

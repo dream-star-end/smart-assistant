@@ -25,6 +25,7 @@ import {
 import { qaScoreOf, takesOf } from '../../../lib/studio/model'
 import type {
   ProvidersView,
+  StudioAspect,
   StudioAsset,
   StudioProjectView,
   StudioTake,
@@ -116,7 +117,8 @@ export function ImageStudioPage(props: {
   const [uploading, setUploading] = useState(false)
   const [savingModel, setSavingModel] = useState(false)
   const imageKind = kindView(props.providers, 'image')
-  const [aspect, setAspect] = useState<string>(view.project.aspect)
+  const aspect = view.project.aspect
+  const isDraft = view.project.status === 'draft'
   const score = qaScoreOf(take)
 
   const saveModel = async (patch: ProjectDraft) => {
@@ -454,68 +456,104 @@ export function ImageStudioPage(props: {
         </div>
       </section>
 
-      <aside className="st-panel st-image-side" aria-label="生成">
-        <div className="st-row st-image-side-head">
-          <h2 className="st-h3">生成</h2>
-          <span style={{ flex: 1 }} />
-          {versions.length ? <span className="st-chip">{versions.length} 个版本</span> : null}
-        </div>
-        <div className="st-image-side-body">
-          <div>
-            <div className="st-label" style={{ marginBottom: 8 }}>
-              画面描述
-            </div>
-            <div className="st-card st-prompt-box">
-              {asset?.descriptor ?? '开拍后由导演助手根据需求写出画面描述。'}
-              {asset?.locked ? (
-                <div className="st-row" style={{ marginTop: 8, gap: 6 }}>
-                  <span className="st-chip st-chip-agent">
-                    <Lock />
-                    固定描述
-                  </span>
-                </div>
-              ) : null}
-            </div>
-          </div>
-          <div>
-            <div className="st-label" style={{ marginBottom: 8 }}>
-              图片模型{view.project.status === 'draft' ? '' : ' · 开拍后不可修改'}
-            </div>
-            <MediaModelPicker
-              expanded
-              kind="image"
-              providers={imageKind.providers}
-              project={view.project}
-              saving={savingModel}
-              onSave={(patch) => void saveModel(patch)}
-            />
-          </div>
-          <div>
-            <div className="st-label" style={{ marginBottom: 8 }}>
-              画幅
-            </div>
-            <div className="st-row" style={{ gap: 6, flexWrap: 'wrap' }}>
-              {ASPECT_CHOICES.map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  className={`st-btn st-btn-sm${aspect === r ? ' st-btn-on' : ''}`}
-                  aria-pressed={aspect === r}
-                  onClick={() => setAspect(r)}
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-        <div className="st-image-side-foot">
-          <div className="st-cap st-row" style={{ gap: 6, alignItems: 'flex-start' }}>
-            <Info size={13} style={{ flex: 'none', marginTop: 2 }} />
-            在画面上点按可留下批注草稿，后续会作为修改指令交给导演助手。
-          </div>
-        </div>
-      </aside>
+      <ImageStudioSidePanel
+        asset={asset}
+        project={view.project}
+        imageProviders={imageKind.providers}
+        versionsCount={versions.length}
+        aspect={aspect}
+        isDraft={isDraft}
+        savingModel={savingModel}
+        onSaveModel={(patch) => void saveModel(patch)}
+      />
     </div>
+  )
+}
+
+function ImageStudioSidePanel({
+  asset,
+  project,
+  imageProviders,
+  versionsCount,
+  aspect,
+  isDraft,
+  savingModel,
+  onSaveModel,
+}: {
+  asset: StudioProjectView['assets'][number] | undefined
+  project: StudioProjectView['project']
+  imageProviders: ProvidersView['kinds'][number]['providers']
+  versionsCount: number
+  aspect: StudioAspect
+  isDraft: boolean
+  savingModel: boolean
+  onSaveModel: (patch: ProjectDraft) => void
+}) {
+  return (
+    <aside className="st-panel st-image-side" aria-label="生成">
+      <div className="st-row st-image-side-head">
+        <h2 className="st-h3">生成</h2>
+        <span style={{ flex: 1 }} />
+        {versionsCount ? <span className="st-chip">{versionsCount} 个版本</span> : null}
+      </div>
+      <div className="st-image-side-body">
+        <div>
+          <div className="st-label" style={{ marginBottom: 8 }}>
+            画面描述
+          </div>
+          <div className="st-card st-prompt-box">
+            {asset?.descriptor ?? '开拍后由导演助手根据需求写出画面描述。'}
+            {asset?.locked ? (
+              <div className="st-row" style={{ marginTop: 8, gap: 6 }}>
+                <span className="st-chip st-chip-agent">
+                  <Lock />
+                  固定描述
+                </span>
+              </div>
+            ) : null}
+          </div>
+        </div>
+        <div>
+          <div className="st-label" style={{ marginBottom: 8 }}>
+            图片模型{project.status === 'draft' ? '' : ' · 开拍后不可修改'}
+          </div>
+          <MediaModelPicker
+            expanded
+            kind="image"
+            providers={imageProviders}
+            project={project}
+            saving={savingModel}
+            onSave={onSaveModel}
+          />
+        </div>
+        <div>
+          <div className="st-label" style={{ marginBottom: 8 }}>
+            画幅{isDraft ? '' : ' · 开拍后不可修改'}
+          </div>
+          <div className="st-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {ASPECT_CHOICES.map((r) => (
+              <button
+                key={r}
+                type="button"
+                className={`st-btn st-btn-sm${aspect === r ? ' st-btn-on' : ''}`}
+                aria-pressed={aspect === r}
+                disabled={!isDraft || savingModel}
+                onClick={() => {
+                  if (r !== aspect) onSaveModel({ aspect: r })
+                }}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="st-image-side-foot">
+        <div className="st-cap st-row" style={{ gap: 6, alignItems: 'flex-start' }}>
+          <Info size={13} style={{ flex: 'none', marginTop: 2 }} />
+          在画面上点按可留下批注草稿，后续会作为修改指令交给导演助手。
+        </div>
+      </div>
+    </aside>
   )
 }

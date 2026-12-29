@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -6,6 +7,7 @@ import {
   KeyRound,
   Lock,
   PauseCircle,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
@@ -129,6 +131,8 @@ export function SiteSettingsTab({
     busy: false,
     verifying: false,
     err: null as string | null,
+    verifyErr: null as string | null,
+    verifyErrKind: null as "propagation" | "mismatch" | null,
   });
   const [selectedVisibility, setSelectedVisibility] = useState<UserSiteVisibility>(site.visibility);
   const [passwordDraft, setPasswordDraft] = useState("");
@@ -177,7 +181,15 @@ export function SiteSettingsTab({
 
   const guard = useSiteMutationGuard(site.id, site.slug, () => {
     setRename((r) => ({ ...r, open: false, busy: false, err: null }));
-    setDomain((d) => ({ ...d, open: false, busy: false, verifying: false, err: null }));
+    setDomain((d) => ({
+      ...d,
+      open: false,
+      busy: false,
+      verifying: false,
+      err: null,
+      verifyErr: null,
+      verifyErrKind: null,
+    }));
     setPasswordErr(null);
     setPasswordDraft("");
     setSavingTitle(false);
@@ -305,15 +317,23 @@ export function SiteSettingsTab({
   async function verifyDomainDns() {
     if (ownerMutationBlocked || domain.verifying || !site.customDomain) return;
     const gen = guard.currentGen();
-    setDomain((d) => ({ ...d, verifying: true, err: null }));
+    setDomain((d) => ({ ...d, verifying: true, err: null, verifyErr: null, verifyErrKind: null }));
     try {
       const res = await sitesApi.verifyCustomDomain(auth, site.slug);
       if (!guard.isCurrent(gen)) return;
       onSiteUpdated(res.site);
-      toast(`独立域名 ${res.site.customDomain} 验证通过并已启用`, "success");
+      toast(`独立域名 ${res.site.customDomain} 验证通过，HTTPS 证书将自动启用`, "success");
     } catch (err) {
       if (!guard.isCurrent(gen)) return;
-      toast(apiErrorMessage(err, "DNS 验证尚未生效，请稍后重试", "toast"), "error");
+      const msg = apiErrorMessage(err, "DNS 验证尚未生效，请稍后重试");
+      const isMismatch =
+        /不匹配|mismatch|wrong|不一致|冲突|invalid|txt|cname|指向|记录值/i.test(msg);
+      setDomain((d) => ({
+        ...d,
+        verifyErr: msg,
+        verifyErrKind: isMismatch ? "mismatch" : "propagation",
+      }));
+      toast(msg, "error");
     } finally {
       if (guard.isCurrent(gen)) setDomain((d) => ({ ...d, verifying: false }));
     }
@@ -471,7 +491,11 @@ export function SiteSettingsTab({
                   </span>
                 )}
               </div>
-              <p className="text-caption text-muted">展示在网站列表与详情页标题中</p>
+              <p className="text-caption text-muted">
+                {canEditBasic
+                  ? "展示在网站列表与详情页标题中"
+                  : "仅网站所有者或可编辑成员可修改网站名称"}
+              </p>
             </div>
             <div className="w-full sm:w-80">
               <Input
@@ -498,7 +522,9 @@ export function SiteSettingsTab({
             <div>
               <p className="text-body font-medium text-fg">专属网址</p>
               <p className="text-caption text-muted">
-                {isOwner ? "修改后原数据与配置都会自动保留" : "仅网站所有者可修改专属网址"}
+                {isOwner
+                  ? "修改后原数据与配置都会自动保留，但旧网址将立即失效且不自动跳转"
+                  : "仅网站所有者可修改专属网址"}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
@@ -536,14 +562,26 @@ export function SiteSettingsTab({
                       {site.customDomain}
                     </span>
                     {site.customDomainStatus === "verified" ? (
-                      <Badge tone="success" size="sm">
-                        <CheckCircle2 size={12} aria-hidden="true" />
-                        已启用
-                      </Badge>
+                      <>
+                        <Badge tone="success" size="sm">
+                          <CheckCircle2 size={12} aria-hidden="true" />
+                          已启用
+                        </Badge>
+                        <Badge tone="success" size="sm" data-testid="custom-domain-https-status">
+                          <ShieldCheck size={12} aria-hidden="true" />
+                          HTTPS 证书已自动生效
+                        </Badge>
+                      </>
                     ) : (
-                      <Badge tone="warning" size="sm">
-                        待验证
-                      </Badge>
+                      <>
+                        <Badge tone="warning" size="sm">
+                          待验证
+                        </Badge>
+                        <Badge tone="neutral" size="sm" data-testid="custom-domain-https-status">
+                          <ShieldCheck size={12} aria-hidden="true" />
+                          验证后自动签发 HTTPS
+                        </Badge>
+                      </>
                     )}
                   </>
                 )}
@@ -585,7 +623,7 @@ export function SiteSettingsTab({
               site.customDomainTxtValue && (
                 <div className="oc-callout oc-callout-info space-y-3 rounded-xl p-4 text-caption text-muted">
                   <p className="font-medium text-fg">
-                    请在你的域名服务商处完成以下两步 DNS 配置，再点击「验证域名」启用：
+                    请在你的域名服务商处完成以下两步 DNS 配置，再点击「验证域名」启用（通常 5–10 分钟生效，可离开页面稍后再验）：
                   </p>
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -607,6 +645,38 @@ export function SiteSettingsTab({
                       <CopyChip value={primaryHost} />
                     </div>
                   </div>
+                  <p className="text-caption text-muted">
+                    <ShieldCheck size={13} className="mr-1 inline-block text-success align-text-bottom" aria-hidden="true" />
+                    DNS 验证通过后，平台将自动签发并托管免费 HTTPS 证书（通常 1–3 分钟完成）。
+                  </p>
+                  {domain.verifyErr && (
+                    <Alert
+                      tone="warning"
+                      density="compact"
+                      icon={<AlertTriangle size={14} />}
+                      data-testid="custom-domain-dns-troubleshoot"
+                      title={
+                        domain.verifyErrKind === "mismatch"
+                          ? "DNS 配置可能不匹配"
+                          : "DNS 解析尚未生效"
+                      }
+                    >
+                      <p>{domain.verifyErr}</p>
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-caption">
+                        {domain.verifyErrKind === "mismatch" ? (
+                          <>
+                            <li>请核对 TXT 记录名/记录值与 CNAME 主机名/指向值是否与上方完全一致，注意部分域名商会自动补全主域名后缀。</li>
+                            <li>确认该主机名下没有与之冲突的 A / AAAA 记录。</li>
+                          </>
+                        ) : (
+                          <>
+                            <li>新添加或修改的 DNS 记录通常需要 5–10 分钟在全球生效，可稍后再点「验证域名」。</li>
+                            <li>若超过 30 分钟仍未通过，请确认 TXT 与 CNAME 两条记录均已保存且无拼写误差。</li>
+                          </>
+                        )}
+                      </ul>
+                    </Alert>
+                  )}
                   {onAskAgent && (
                     <div className="border-t border-border/50 pt-2.5">
                       <Button
@@ -717,62 +787,23 @@ export function SiteSettingsTab({
                 </div>
 
                 {selectedVisibility === "password" && (
-                  <form
+                  <SitePasswordProtectionForm
+                    siteVisibility={site.visibility}
+                    passwordDraft={passwordDraft}
+                    passwordErr={passwordErr}
+                    disabled={ownerMutationBlocked || savingVisibility}
+                    saving={savingVisibility}
                     onSubmit={(e) => void handleSavePassword(e)}
-                    className="oc-surface-recessed space-y-2.5 rounded-xl p-3.5"
-                  >
-                    {passwordErr && <Alert tone="danger">{passwordErr}</Alert>}
-                    <p className="text-caption text-muted">
-                      {site.visibility === "password"
-                        ? "当前已开启口令保护。输入新口令可更新，留空则保持原口令不变。"
-                        : "请设置 4–128 位访问口令，保存后即开启口令保护。"}
-                    </p>
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                      <div className="min-w-0 flex-1">
-                        <Input
-                          type="password"
-                          value={passwordDraft}
-                          disabled={ownerMutationBlocked || savingVisibility}
-                          aria-label="访问口令"
-                          placeholder={
-                            site.visibility === "password"
-                              ? "输入新口令（4–128 位，留空保持不变）"
-                              : "输入 4–128 位访问口令"
-                          }
-                          onChange={(e) => {
-                            setPasswordDraft(e.target.value);
-                            if (passwordErr) setPasswordErr(null);
-                          }}
-                        />
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <Button
-                          type="submit"
-                          variant="primary"
-                          size="sm"
-                          className="rounded-full"
-                          disabled={ownerMutationBlocked || savingVisibility}
-                        >
-                          {savingVisibility ? "保存中…" : "保存口令"}
-                        </Button>
-                        {site.visibility !== "password" && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={savingVisibility}
-                            onClick={() => {
-                              setSelectedVisibility(site.visibility);
-                              setPasswordDraft("");
-                              setPasswordErr(null);
-                            }}
-                          >
-                            取消
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  </form>
+                    onDraftChange={(val) => {
+                      setPasswordDraft(val);
+                      if (passwordErr) setPasswordErr(null);
+                    }}
+                    onCancel={() => {
+                      setSelectedVisibility(site.visibility);
+                      setPasswordDraft("");
+                      setPasswordErr(null);
+                    }}
+                  />
                 )}
               </>
             )}
@@ -788,81 +819,14 @@ export function SiteSettingsTab({
         </div>
       </section>
 
-      {isOwner && envVars.length > 0 && (
-        <section className="oc-surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="oc-icon-badge size-8 rounded-lg" aria-hidden="true">
-              <KeyRound size={15} strokeWidth={1.75} />
-            </span>
-            <div className="min-w-0">
-              <p className="text-body font-medium text-fg">外部服务密钥</p>
-              <p className="text-caption text-muted">
-                已安全存储 <span className="font-medium tabular-nums text-fg">{envVars.length}</span>{" "}
-                项服务密钥
-              </p>
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="rounded-full"
-            onClick={() => openDeveloperDrawer("env")}
-          >
-            管理密钥
-          </Button>
-        </section>
-      )}
-
-      {isOwner && (
-        <section className="oc-callout oc-callout-danger space-y-3 rounded-2xl p-5">
-          <h3 className="text-section font-semibold text-danger">危险操作</h3>
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="text-body font-medium text-fg">删除网站</p>
-              <p className="text-caption text-muted">
-                删除后网址将立即失效，网站内容与已保存数据将一并清空且无法恢复
-              </p>
-            </div>
-            <Button
-              variant="danger"
-              size="sm"
-              disabled={ownerMutationBlocked || deleteDialog.busy}
-              onClick={openDeleteSiteDialog}
-              className="rounded-full"
-            >
-              {deleteDialog.busy ? "删除中…" : "删除网站"}
-            </Button>
-          </div>
-        </section>
-      )}
-
-      <section
-        aria-label="开发者与运维工具入口"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-bg/40 px-5 py-4"
-      >
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="oc-icon-badge size-8 rounded-lg" aria-hidden="true">
-            <SlidersHorizontal size={14} strokeWidth={1.75} />
-          </span>
-          <div className="min-w-0">
-            <p className="text-body font-medium text-fg">开发者与运维工具</p>
-            <p className="text-caption text-muted">
-              常规修改直接告诉 AI 即可；仅在需要手动查看日志、密钥、数据或接入细节时打开
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="shrink-0 rounded-full text-muted hover:text-fg"
-          onClick={() => openDeveloperDrawer("database")}
-        >
-          打开工具
-          <ChevronRight size={14} aria-hidden="true" />
-        </Button>
-      </section>
+      <SiteSettingsFooterSections
+        isOwner={isOwner}
+        envVarsCount={envVars.length}
+        ownerMutationBlocked={ownerMutationBlocked}
+        deleting={deleteDialog.busy}
+        onOpenDeveloperDrawer={openDeveloperDrawer}
+        onOpenDeleteSiteDialog={openDeleteSiteDialog}
+      />
 
       <SiteDeveloperDrawer
         open={effectiveDrawerOpen}
@@ -909,5 +873,158 @@ export function SiteSettingsTab({
 
       {confirmDialogEl}
     </div>
+  );
+}
+
+function SitePasswordProtectionForm({
+  siteVisibility,
+  passwordDraft,
+  passwordErr,
+  disabled,
+  saving,
+  onSubmit,
+  onDraftChange,
+  onCancel,
+}: {
+  siteVisibility: SiteItem["visibility"];
+  passwordDraft: string;
+  passwordErr: string | null;
+  disabled: boolean;
+  saving: boolean;
+  onSubmit: (e: React.FormEvent) => void;
+  onDraftChange: (value: string) => void;
+  onCancel: () => void;
+}) {
+  return (
+    <form onSubmit={onSubmit} className="oc-surface-recessed space-y-2.5 rounded-xl p-3.5">
+      {passwordErr && <Alert tone="danger">{passwordErr}</Alert>}
+      <p className="text-caption text-muted">
+        {siteVisibility === "password"
+          ? "当前已开启口令保护。输入新口令可更新，留空则保持原口令不变。"
+          : "请设置 4–128 位访问口令，保存后即开启口令保护。"}
+      </p>
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="min-w-0 flex-1">
+          <Input
+            type="password"
+            value={passwordDraft}
+            disabled={disabled}
+            aria-label="访问口令"
+            placeholder={
+              siteVisibility === "password"
+                ? "输入新口令（4–128 位，留空保持不变）"
+                : "输入 4–128 位访问口令"
+            }
+            onChange={(e) => onDraftChange(e.target.value)}
+          />
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button type="submit" variant="primary" size="sm" className="rounded-full" disabled={disabled}>
+            {saving ? "保存中…" : "保存口令"}
+          </Button>
+          {siteVisibility !== "password" && (
+            <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onCancel}>
+              取消
+            </Button>
+          )}
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function SiteSettingsFooterSections({
+  isOwner,
+  envVarsCount,
+  ownerMutationBlocked,
+  deleting,
+  onOpenDeveloperDrawer,
+  onOpenDeleteSiteDialog,
+}: {
+  isOwner: boolean;
+  envVarsCount: number;
+  ownerMutationBlocked: boolean;
+  deleting: boolean;
+  onOpenDeveloperDrawer: (section: SiteAdvancedSection) => void;
+  onOpenDeleteSiteDialog: () => void;
+}) {
+  return (
+    <>
+      {isOwner && envVarsCount > 0 && (
+        <section className="oc-surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="oc-icon-badge size-8 rounded-lg" aria-hidden="true">
+              <KeyRound size={15} strokeWidth={1.75} />
+            </span>
+            <div className="min-w-0">
+              <p className="text-body font-medium text-fg">外部服务密钥</p>
+              <p className="text-caption text-muted">
+                已安全存储 <span className="font-medium tabular-nums text-fg">{envVarsCount}</span>{" "}
+                项服务密钥
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            onClick={() => onOpenDeveloperDrawer("env")}
+          >
+            管理密钥
+          </Button>
+        </section>
+      )}
+
+      {isOwner && (
+        <section className="oc-callout oc-callout-danger space-y-3 rounded-2xl p-5">
+          <h3 className="text-section font-semibold text-danger">危险操作</h3>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="text-body font-medium text-fg">删除网站</p>
+              <p className="text-caption text-muted">
+                删除后网址将立即失效，网站内容与已保存数据将一并清空且无法恢复
+              </p>
+            </div>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={ownerMutationBlocked || deleting}
+              onClick={onOpenDeleteSiteDialog}
+              className="rounded-full"
+            >
+              {deleting ? "删除中…" : "删除网站"}
+            </Button>
+          </div>
+        </section>
+      )}
+
+      <section
+        aria-label="开发者与运维工具入口"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-bg/40 px-5 py-4"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="oc-icon-badge size-8 rounded-lg" aria-hidden="true">
+            <SlidersHorizontal size={14} strokeWidth={1.75} />
+          </span>
+          <div className="min-w-0">
+            <p className="text-body font-medium text-fg">开发者与运维工具</p>
+            <p className="text-caption text-muted">
+              常规修改直接告诉 AI 即可；仅在需要手动查看日志、密钥、数据或接入细节时打开
+            </p>
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="shrink-0 rounded-full text-muted hover:text-fg"
+          onClick={() => onOpenDeveloperDrawer("database")}
+        >
+          打开工具
+          <ChevronRight size={14} aria-hidden="true" />
+        </Button>
+      </section>
+    </>
   );
 }

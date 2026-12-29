@@ -556,7 +556,7 @@ export function WithdrawModal({
         payeeBankName: isBank ? payeeBankName.trim() || null : null,
         creatorNote: creatorNote.trim() || null,
       });
-      toast("提现申请已提交，审核通过后将为您打款", "success");
+      toast("提现申请已提交，审核通过后预计 1–3 个工作日打款", "success");
       onOpenChange(false);
       await onSubmitted();
     } catch (e) {
@@ -572,7 +572,7 @@ export function WithdrawModal({
       onOpenChange={onOpenChange}
       size="lg"
       title="申请提现"
-      description={`满 ¥100 起提，${WITHDRAWAL_FEE_PERCENT}% 综合手续费（含通道与税费），每次限 1 笔在途`}
+      description={`满 ¥100 起提，${WITHDRAWAL_FEE_PERCENT}% 综合手续费（含通道与税费），每次限 1 笔在途，审核通过后预计 1–3 个工作日到账`}
       footer={
         <ModalFooterActions
           busy={busy}

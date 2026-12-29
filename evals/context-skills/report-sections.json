@@ -3,7 +3,7 @@
   "skills": {
     "research-report": {
       "layer": "platform",
-      "sha256": "7df0c60b289f39b300da0211d94354f8412b0f6eb9cb4cfd3fccfed23b6a23c6",
+      "sha256": "5ac5ce5763026142d1f4f15ffb326ebfd18e5db53e4e62bb5f7cc591feb05347",
       "percent": 0,
       "sections": [
         { "line": 11, "id": "workflow", "retain": [14, 15, 16, 17, 30] }

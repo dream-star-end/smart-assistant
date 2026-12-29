@@ -294,30 +294,37 @@ export function ModelSelector({
   const persistentLabel = persistent?.active ? (persistent.stale ? '持续已失效' : '∞ 持续') : null
   const mobileSpeedBadge = (() => {
     if (persistentLabel) return persistentLabel
-    if (selectedCursor?.fast) return 'Fast'
-    if (grokBuildFastSelected(effectiveSelectedId)) return 'Fast'
-    if (effectiveServiceTier === 'ultrafast') return `Ultra ${ultraTierMult}×`
-    if (effectiveServiceTier === 'fast') return `Fast ${fastTierMult}×`
+    if (selectedCursor?.fast) return '快速'
+    if (grokBuildFastSelected(effectiveSelectedId)) return '快速'
+    if (effectiveServiceTier === 'ultrafast') return `极速 ${ultraTierMult}×`
+    if (effectiveServiceTier === 'fast') return `快速 ${fastTierMult}×`
+    return null
+  })()
+  const effortLabel = (() => {
+    if (selectedCursor) {
+      return EFFORT_OPTIONS.find((o) => o.value === selectedCursor.effort)?.label ?? null
+    }
+    if (effortSupported && effortSupported.length > 0 && effortActive) {
+      return SESSION_EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label ?? null
+    }
     return null
   })()
   const tierLabel = (() => {
     if (persistentLabel) return persistentLabel
     const parts: string[] = []
     if (selectedCursor) {
-      const effort = EFFORT_OPTIONS.find((o) => o.value === selectedCursor.effort)?.label
-      if (effort) parts.push(effort)
-      if (selectedCursor.fast) parts.push('Fast')
+      if (effortLabel) parts.push(effortLabel)
+      if (selectedCursor.fast) parts.push('快速')
     } else {
-      if (effortSupported && effortSupported.length > 0 && effortActive) {
-        const effort = SESSION_EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label
-        if (effort) parts.push(effort)
-      }
-      if (grokBuildFastSelected(effectiveSelectedId)) parts.push('Fast')
-      else if (effectiveServiceTier === 'ultrafast') parts.push('Ultrafast')
-      else if (effectiveServiceTier === 'fast') parts.push('Fast')
+      if (effortLabel) parts.push(effortLabel)
+      if (grokBuildFastSelected(effectiveSelectedId)) parts.push('快速')
+      else if (effectiveServiceTier === 'ultrafast') parts.push('极速')
+      else if (effectiveServiceTier === 'fast') parts.push('快速')
     }
     return parts.length > 0 ? parts.join(' · ') : null
   })()
+  const mobileCostElevated =
+    triggerCostMultiplier > 1 || (typeof selected?.cost_x === 'number' && selected.cost_x > 1)
   const disabled = Boolean(
     loading ||
       (!isDesktopEnv && effectiveModels.length === 0 && effectiveLockedModels.length === 0),
@@ -488,70 +495,21 @@ export function ModelSelector({
           {label}
         </span>
       )}
-      {loading && selected ? (
-        <span
-          className={cn('text-faint', isComposer ? 'hidden shrink-0 sm:inline' : 'shrink-0')}
-          data-testid="model-trigger-loading"
-        >
-          · 切换中…
-        </span>
-      ) : (
-        <>
-          {tierLabel && (
-            <span className="hidden shrink-0 text-meta font-normal text-muted sm:inline" data-testid="model-trigger-tier">
-              · {tierLabel}
-            </span>
-          )}
-          {swarmActive && (
-            <span
-              data-testid="model-trigger-swarm-badge"
-              className={cn(
-                'oc-badge-craft shrink-0 items-center rounded-full bg-fg/[0.065] px-1.5 py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
-                isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
-              )}
-            >
-              蜂群
-            </span>
-          )}
-          {teamActive && (
-            <span
-              data-testid="model-trigger-collab-badge"
-              className={cn(
-                'oc-badge-craft shrink-0 items-center rounded-full bg-fg/[0.065] px-1.5 py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
-                isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
-              )}
-            >
-              圆桌
-            </span>
-          )}
-          {advisorActive && (
-            <span
-              data-testid="model-trigger-collab-badge"
-              className={cn(
-                'oc-badge-craft shrink-0 items-center rounded-full bg-fg/[0.065] px-1.5 py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
-                isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
-              )}
-            >
-              顾问
-            </span>
-          )}
-          {mobileSpeedBadge && (
-            <span
-              data-testid="model-trigger-speed-mobile"
-              className={cn(
-                'oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent-soft py-0.5 text-micro font-semibold leading-none tabular-nums text-accent sm:hidden',
-                isComposer ? 'px-1' : 'px-1.5',
-              )}
-            >
-              {mobileSpeedBadge}
-            </span>
-          )}
-        </>
-      )}
+      <ModelTriggerStatusBadges
+        loading={Boolean(loading)}
+        hasSelected={Boolean(selected)}
+        isComposer={isComposer}
+        tierLabel={tierLabel}
+        swarmActive={swarmActive}
+        teamActive={teamActive}
+        advisorActive={advisorActive}
+        mobileSpeedBadge={mobileSpeedBadge}
+        effortLabel={effortLabel}
+      />
       <CostMark
         model={selected}
         multiplier={triggerCostMultiplier}
-        className={cn(isComposer && 'hidden sm:inline')}
+        className={cn(isComposer && !mobileCostElevated && 'hidden sm:inline')}
       />
       <PromoBadge label={selectedPromo} className="hidden sm:inline-flex" />
       <ChevronDown
@@ -643,6 +601,86 @@ export function ModelSelector({
         >
           取消
         </button>
+      )}
+    </>
+  )
+}
+
+function ModelTriggerStatusBadges({
+  loading,
+  hasSelected,
+  isComposer,
+  tierLabel,
+  swarmActive,
+  teamActive,
+  advisorActive,
+  mobileSpeedBadge,
+  effortLabel,
+}: {
+  loading: boolean
+  hasSelected: boolean
+  isComposer: boolean
+  tierLabel: string | null
+  swarmActive: boolean
+  teamActive: boolean
+  advisorActive: boolean
+  mobileSpeedBadge: string | null
+  effortLabel: string | null
+}) {
+  if (loading && hasSelected) {
+    return (
+      <span
+        className={cn('text-faint', isComposer ? 'hidden shrink-0 sm:inline' : 'shrink-0')}
+        data-testid="model-trigger-loading"
+      >
+        · 切换中…
+      </span>
+    )
+  }
+  const collabBadgeClass = cn(
+    'oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-fg/[0.065] py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
+    isComposer ? 'px-1 sm:px-1.5' : 'px-1.5',
+  )
+  return (
+    <>
+      {tierLabel && (
+        <span className="hidden shrink-0 text-meta font-normal text-muted sm:inline" data-testid="model-trigger-tier">
+          · {tierLabel}
+        </span>
+      )}
+      {swarmActive && (
+        <span data-testid="model-trigger-swarm-badge" className={collabBadgeClass}>
+          蜂群
+        </span>
+      )}
+      {teamActive && (
+        <span data-testid="model-trigger-collab-badge" className={collabBadgeClass}>
+          圆桌
+        </span>
+      )}
+      {advisorActive && (
+        <span data-testid="model-trigger-collab-badge" className={collabBadgeClass}>
+          顾问
+        </span>
+      )}
+      {mobileSpeedBadge && (
+        <span
+          data-testid="model-trigger-speed-mobile"
+          className={cn(
+            'oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent-soft py-0.5 text-micro font-semibold leading-none tabular-nums text-accent sm:hidden',
+            isComposer ? 'px-1' : 'px-1.5',
+          )}
+        >
+          {mobileSpeedBadge}
+        </span>
+      )}
+      {!mobileSpeedBadge && effortLabel && (
+        <span
+          data-testid="model-trigger-effort-mobile"
+          className="oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-fg/[0.055] px-1 py-0.5 text-micro font-medium leading-none text-muted sm:hidden"
+        >
+          {effortLabel}
+        </span>
       )}
     </>
   )

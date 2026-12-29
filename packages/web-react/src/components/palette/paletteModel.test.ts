@@ -294,6 +294,6 @@ describe("paletteModel 模糊搜索与强模型显式标注", () => {
       canToggleSwarm: true,
       swarmModeActive: true,
     });
-    expect(swarmActionsOn.find((a) => a.id === "toggle-swarm")?.label).toBe("关闭蜂群协作模式（切回单兵）");
+    expect(swarmActionsOn.find((a) => a.id === "toggle-swarm")?.label).toBe("关闭蜂群协作模式（切回单模型）");
   });
 });

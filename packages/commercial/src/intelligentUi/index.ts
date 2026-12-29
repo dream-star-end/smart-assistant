@@ -53,22 +53,25 @@ const F = "```";
  * 避免完整 schema 常驻占窗，也避免新模型因只看到条件式加载指针而不触发组件或预测（OCV5-884）。
  */
 export const TASKBOARD_UI_PROMPT = [
-  "交互式回答：静态盘点用 `ui`(指标 `stats/progress/kv`、权衡 `compare/tabs`、趋势明细 `chart/table`、步骤 `callout/steps/timeline`、交付 `choice/form/draft/runbook/deliverables/citations`)。2-3行进度回执用短句、`callout`或`steps`勿套`table`；已用`ui`不重复手写同内容 Markdown 表格。",
-  '详查 `skill_view("intelligent-ui")` 或 `/run/oc/platform/current/bin/oc-system skill ui`。',
+  "静态盘点用 `ui`(指标`stats/progress/kv` 权衡`compare/tabs` 趋势明细`chart/table` 步骤`callout/steps/timeline` 交付`choice/form/draft/runbook/deliverables/citations`)。2-3行进度回执用短句、`callout`或`steps`勿套`table`;已用`ui`不重复手写同内容 Markdown 表格。",
+  '`skill_view("intelligent-ui")`/`oc-system skill ui`',
 ].join("\n");
 
 // 任务正文和评论为只读 Markdown，保留原组件提示；只有 Web 聊天可生成本地联动面板。
 export const INTELLIGENT_UI_PROMPT = [
   TASKBOARD_UI_PROMPT,
-  '参数试算/灵敏度估算(成本/配额/并发容量/预算)、多维方案交互权衡、动态原理解析、矢量/3D或科研探索优先直出 `openui`(`Experiment/Diagram/Slider/Bars/Trend/CompareTrend/Scene3D/Science`,`root = Col([...])`,`$x = 初值`,`skill_view("openui")`/`oc-system skill openui`)；静态盘点不硬套。分享/复制导默认态快照，正文留结论与默认值；单句答复、纯代码与审批不用。',
+  '参数试算/灵敏度估算(成本/配额/并发容量/预算)、多维方案交互权衡、动态原理、矢量/3D/科研探索优先直出 `openui`(`Experiment/Diagram/Slider/Bars/Trend/CompareTrend/Scene3D/Science`,`root = Col([...])`,`$x=初值`,`skill_view("openui")`/`oc-system skill openui`);静态盘点不硬套。分享/复制导默认态快照,正文留结论与默认值;单句答复、纯代码与审批不用。',
 ].join("\n");
 
+// V2 和正文同轮生成；与按需说明共用末尾 next 协议，不另发预测请求。
 export const INPUT_PREDICTION_PROMPT = [
-  `输入预测已开启：每条回答末尾单独附一个 ${F}ui 块，预测用户接下来最可能输入的一句话（仅显示在输入框供 Tab 采用，不会出现在回答里）：`,
+  "输入预测：结合全程目标和最新纠正，用用户的语言和口吻预测下一句。优先承接用户明说的下一步，不另起任务。",
+  "看是否要修改、补充或验证已有成果。方案未定可同条件对比；保留会改变结论的关联要求和操作限制，能自然承接的不用重复。",
+  "缺关键事实可追问核实办法；只能等用户补充、明确收尾或无依据时不写。不编造事实，不替用户选定、确认或授权。",
+  "仅在回答末尾附一个隐藏块，单行短句，优先30字内，必要时最多60字：",
   `${F}ui`,
-  '{"type":"next","text":"用户接下来最可能输入的话"}',
+  '{"type":"next","text":"用户下一句话"}',
   F,
-  "要求：用用户口吻、≤30字、可直接发出、不写客套（如谢谢/好的没问题）；猜不出则不写；写了必须是整条回答最后一个块且后面无文字（需完整细则可查 `/run/oc/platform/current/bin/oc-system skill input-prediction`）。",
 ].join("\n");
 
 export type IntelligentUiSurface = "webchat" | "taskboard";

@@ -507,6 +507,25 @@ describe("check:v5:fast 不得削弱 CI", () => {
     }
   });
 
+  test("restored ops suites follow their implementations and fixtures, not entire packages", () => {
+    for (const source of [
+      "scripts/arch-measure/lib.mjs", "scripts/fixtures/g8-replay/case.json",
+      "scripts/check-cross-family-audit.ts", "scripts/check-vlm-aesthetic-judge.ts",
+      "packages/web-react/browser-tests/vlm-rubric/rubric.json", "scripts/v5-selfhost-watch.sh",
+      "scripts/check-biome-changed.sh", "scripts/check-feature-flags-ttl.ts", "deploy/v5/feature-flags-registry.json",
+      "scripts/check-context-static.ts", ".github/context-eval-baseline.json", "scripts/context-release-scorecard.ts",
+      "scripts/ocv5-496/export-codex-http-timing.py", "scripts/ocv5-605/container-archive-drill.ts",
+      "scripts/oc-trace.ts", "scripts/deploy-v5/phaseStateMachine.ts", ".github/scripts/commercial-unit-gate.sh",
+      "scripts/check-v5-system-executor-proofs.ts", "scripts/check-v5-system-approval-proofs.ts",
+      "packages/kernel/package.json", "packages/protocol/package.json", "packages/protocol/src/browser.ts",
+      "packages/protocol/src/index.ts", "packages/commercial/src/ws/userChatBridge.ts",
+      "packages/commercial/src/ws/turnDispatchReceipt.ts",
+    ]) assert.ok(ids([source]).includes("test:v5:ops"), source);
+    for (const source of ["packages/protocol/src/frames.ts", "packages/commercial/src/ws/unrelated.ts"]) {
+      assert.ok(!ids([source]).includes("test:v5:ops"), source);
+    }
+  });
+
   test("lease and governance implementations select the real ops regressions, not unrelated products", () => {
     for (const source of [
       "oc-lease.sh", "v5-lease-lib.sh", "v5-lease-worker.sh", "check-architecture.ts",

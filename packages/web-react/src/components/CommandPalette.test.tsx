@@ -499,7 +499,7 @@ describe("CommandPalette", () => {
     expect(props.onNewSessionInProject).toHaveBeenCalledWith(V5.id);
     fireEvent.click(screen.getByRole("option", { name: "打开项目主页" }));
     expect(props.onOpenProject).toHaveBeenCalledWith(V5.id);
-    fireEvent.click(screen.getByRole("option", { name: "打开看板" }));
+    fireEvent.click(screen.getByRole("option", { name: "打开我的任务" }));
     expect(props.onOpenBoard).toHaveBeenCalled();
     type(input, "看板");
     expect(keys()).toEqual(["action:open-board", "action:new-project"]);
@@ -580,8 +580,8 @@ describe("CommandPalette", () => {
       unreadIds: new Set(["s-done"]),
       onMarkRead,
     });
-    expect(groupLabels()[0]).toBe("活态会话");
-    const liveGroup = within(screen.getByRole("group", { name: "活态会话" })).getAllByRole("option");
+    expect(groupLabels()[0]).toBe("进行中与待处理");
+    const liveGroup = within(screen.getByRole("group", { name: "进行中与待处理" })).getAllByRole("option");
     expect(liveGroup.map((o) => o.getAttribute("data-palette-key"))).toEqual([
       "session:s-approve",
       "session:s-running",
@@ -614,8 +614,9 @@ describe("CommandPalette", () => {
       onOpenQuickAsk,
     });
 
-    // 模型分区带旗舰与当前标记；点旗舰模型显式切换；点降级模型不触发切换
-    const modelGroup = within(screen.getByRole("group", { name: "显式切换模型" }));
+    // 模型分区带旗舰与当前标记；默认非开发者模式隐藏原始 model.id；点旗舰模型切换；点降级模型不触发切换
+    const modelGroup = within(screen.getByRole("group", { name: "切换模型" }));
+    expect(modelGroup.queryByText("claude-opus-4-6")).toBeNull();
     expect(modelGroup.getAllByTestId("palette-model-flagship").length).toBeGreaterThanOrEqual(2);
     expect(modelGroup.getByTestId("palette-model-current")).toHaveTextContent("当前");
     fireEvent.click(modelGroup.getByRole("option", { name: /Degraded Pro/ }));
@@ -720,7 +721,7 @@ describe("CommandPalette", () => {
 
     type(input, ">站内信");
     expect(keys()).toEqual(["action:open-inbox"]);
-    fireEvent.click(screen.getByRole("option", { name: /打开站内信/ }));
+    fireEvent.click(screen.getByRole("option", { name: /打开消息通知/ }));
     expect(onOpenInbox).toHaveBeenCalledTimes(1);
 
     type(input, ">查找");

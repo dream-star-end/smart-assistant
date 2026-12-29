@@ -1,11 +1,11 @@
 import { ChevronRight, FolderOpen, Monitor } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { UseClientEnvResult } from "../../hooks/useClientEnv";
 import type { DesktopReleaseLatest } from "../../lib/api";
 import { resolveDesktopUpdateCapability, supportsDesktopComputerUse } from "../../lib/desktopClientEnv";
 import { userFacingError } from "../../lib/userErrorView";
 import { useDesktopPreferences } from "../../lib/desktopPreferences";
-import { Alert, Badge, Button, SegmentedControl, Spinner, Switch } from "../ui";
+import { Alert, Badge, Button, SegmentedControl, Spinner, Switch, useToast } from "../ui";
 
 const APPROVAL_OPTIONS = [
   { value: "default", label: "自动审批" },
@@ -40,6 +40,64 @@ function PreferenceRow({ label, hint, children }: { label: string; hint?: string
   );
 }
 
+function DesktopAuthorizedFoldersSection({
+  folders,
+  phase,
+  computerUse,
+  signedIn,
+  busy,
+  canUseLocal,
+  run,
+}: {
+  folders: Array<{ id: string; name: string; available: boolean }>;
+  phase: string;
+  computerUse: boolean;
+  signedIn: boolean;
+  busy: boolean;
+  canUseLocal: boolean;
+  run: ReturnType<typeof useDesktopPreferences>["run"];
+}) {
+  return (
+    <div className="py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-body font-medium text-fg">已授权文件夹</h4>
+        <Button size="sm" variant={phase === "folder" && !computerUse ? "primary" : "secondary"}
+          disabled={busy || !canUseLocal} onClick={() => run("add-folder")}>
+          添加文件夹
+        </Button>
+      </div>
+      {folders.length > 0 && (
+        <ul className="mt-2 divide-y divide-border" aria-label="已授权文件夹">
+          {folders.map(folder => (
+            <li key={folder.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1">
+              <FolderOpen size={14} className="shrink-0 text-muted" aria-hidden />
+              <span className="min-w-0 flex-1 basis-24 break-all text-body text-fg">{folder.name}</span>
+              {!folder.available && (
+                <>
+                  <span className="text-caption text-warning">无法访问</span>
+                  <Button size="sm" variant="secondary" disabled={busy || !canUseLocal}
+                    aria-label={`重新定位 ${folder.name}`}
+                    onClick={() => run({ type: "relocate-folder", id: folder.id })}>
+                    重新定位
+                  </Button>
+                </>
+              )}
+              <Button size="sm" variant="ghost" disabled={busy || !signedIn}
+                aria-label={`移除授权 ${folder.name}`}
+                onClick={() => run({ type: "remove-folder", id: folder.id })}>
+                移除授权
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-1 text-meta text-muted">
+        {folders.length ? "移除授权不会删除电脑上的文件。" : "添加后，从简才能在这些文件夹中工作。"}
+      </p>
+    </div>
+  );
+}
+
 /** The native snapshot is authoritative. In particular, don't mark a permission
  * change as saved before its native confirmation has actually succeeded. */
 export function DesktopPreferencesCard({
@@ -52,6 +110,14 @@ export function DesktopPreferencesCard({
   activationBlocked: boolean;
 }) {
   const { state, busy, error, run } = useDesktopPreferences(true);
+  const toast = useToast();
+  const [diagCopied, setDiagCopied] = useState(false);
+  const diagTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (diagTimerRef.current !== null) window.clearTimeout(diagTimerRef.current);
+    };
+  }, []);
   if (!state) {
     return error ? (
       <Alert tone="warning" action={<Button size="sm" disabled={busy} onClick={() => run("refresh")}>重试</Button>}>
@@ -112,7 +178,11 @@ export function DesktopPreferencesCard({
 
       <PreferenceRow
         label="本机操作审批"
-        hint={automatic ? "日常操作自动通过，高风险操作在对话中向你确认。" : "允许 Agent 在已授权范围内直接执行操作。"}
+        hint={
+          automatic
+            ? "日常操作自动通过，高风险操作在对话中向你确认。"
+            : "允许从简在已授权范围内直接执行操作（含修改或删除文件等高风险操作，不再逐一询问）。"
+        }
       >
         <SegmentedControl
           aria-label="本机操作审批"
@@ -131,43 +201,15 @@ export function DesktopPreferencesCard({
         />
       </PreferenceRow>
 
-      <div className="py-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-body font-medium text-fg">已授权文件夹</h4>
-          <Button size="sm" variant={state.phase === "folder" && !computerUse ? "primary" : "secondary"}
-            disabled={busy || !canUseLocal} onClick={() => run("add-folder")}>
-            添加文件夹
-          </Button>
-        </div>
-        {state.folders.length > 0 && (
-          <ul className="mt-2 divide-y divide-border" aria-label="已授权文件夹">
-            {state.folders.map(folder => (
-              <li key={folder.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1">
-                <FolderOpen size={14} className="shrink-0 text-muted" aria-hidden />
-                <span className="min-w-0 flex-1 basis-24 break-all text-body text-fg">{folder.name}</span>
-                {!folder.available && (
-                  <>
-                    <span className="text-caption text-warning">无法访问</span>
-                    <Button size="sm" variant="secondary" disabled={busy || !canUseLocal}
-                      aria-label={`重新定位 ${folder.name}`}
-                      onClick={() => run({ type: "relocate-folder", id: folder.id })}>
-                      重新定位
-                    </Button>
-                  </>
-                )}
-                <Button size="sm" variant="ghost" disabled={busy || !state.signedIn}
-                  aria-label={`移除授权 ${folder.name}`}
-                  onClick={() => run({ type: "remove-folder", id: folder.id })}>
-                  移除授权
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="mt-1 text-meta text-muted">
-          {state.folders.length ? "移除授权不会删除电脑上的文件。" : "添加后，从简才能在这些文件夹中工作。"}
-        </p>
-      </div>
+      <DesktopAuthorizedFoldersSection
+        folders={state.folders}
+        phase={state.phase}
+        computerUse={computerUse}
+        signedIn={state.signedIn}
+        busy={busy}
+        canUseLocal={canUseLocal}
+        run={run}
+      />
 
       <div>
         <PreferenceRow label="开机自动启动">
@@ -192,7 +234,20 @@ export function DesktopPreferencesCard({
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="min-w-0 flex-1 break-all text-meta text-muted">{location.host}</span>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => run("servers")}>管理服务器</Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => run("diagnostics")}>复制诊断信息</Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => {
+              run("diagnostics");
+              setDiagCopied(true);
+              toast("已复制诊断信息", "success");
+              if (diagTimerRef.current !== null) window.clearTimeout(diagTimerRef.current);
+              diagTimerRef.current = window.setTimeout(() => setDiagCopied(false), 2000);
+            }}
+          >
+            {diagCopied ? "已复制诊断信息" : "复制诊断信息"}
+          </Button>
         </div>
       </details>
     </div>

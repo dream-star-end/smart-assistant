@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import * as qrModule from "../../lib/qr";
 import type { PublicCheckoutDto } from "../../lib/sitePayApi";
@@ -224,5 +224,50 @@ describe("SitePayCheckoutPage H5 支付域名白名单与凭据拦截", () => {
 
     await screen.findByTestId("checkout-product-title");
     expect(screen.queryByTestId("checkout-h5-link")).not.toBeInTheDocument();
+  });
+
+  test("P1-21: 轮询满 5 分钟后显式切换为「同步超时」态并提供「手动刷新结果」按钮重启查询", async () => {
+    vi.useFakeTimers();
+    const checkout = makeCheckout({
+      qrcodeUrl: "weixin://wxpay/bizpayurl?pr=timeout-test",
+    });
+    const fetchMock = vi.fn(async () => jsonResponse({ checkout }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <ToastProvider>
+        <SitePayCheckoutPage orderNo={checkout.orderNo} />
+      </ToastProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByText("请完成支付，每 3 秒自动同步结果…")).toBeInTheDocument();
+
+    // 推进 5 分钟触发超时停止轮询
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 3_000);
+    });
+
+    const timeoutAlert = screen.getByTestId("checkout-poll-timeout");
+    expect(timeoutAlert).toHaveTextContent("同步超时");
+    expect(screen.queryByText("请完成支付，每 3 秒自动同步结果…")).not.toBeInTheDocument();
+
+    const callsBeforeRefresh = fetchMock.mock.calls.length;
+    // 点击「手动刷新结果」立即查单并恢复自动同步状态
+    const refreshBtn = timeoutAlert.querySelector("button")!;
+    fireEvent.click(refreshBtn);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBeforeRefresh);
+    expect(screen.queryByTestId("checkout-poll-timeout")).not.toBeInTheDocument();
+    expect(screen.getByText("请完成支付，每 3 秒自动同步结果…")).toBeInTheDocument();
+
+    vi.useRealTimers();
   });
 });

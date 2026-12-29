@@ -64,11 +64,15 @@ def snapshot(allow_dirty=False):
     # git write-tree takes index.lock even with a populated cache-tree.
     # Concurrent observers must not collide with one another or git add.
     index = Path(os.fsdecode(out(*git, 'rev-parse', '--git-path', 'index')))
-    need(stat.S_ISREG(index.lstat().st_mode))
+    index_stat = index.lstat()
+    need(stat.S_ISREG(index_stat.st_mode))
     initial = index.read_bytes()
     with tempfile.TemporaryDirectory() as temp:
         private = Path(temp, 'index')
         private.write_bytes(initial)
+        # Git uses the index timestamp to recheck same-tick, equal-size edits.
+        # A fresh timestamp on the copy can make a dirty file look clean.
+        os.utime(private, ns=(index_stat.st_atime_ns, index_stat.st_mtime_ns))
         env['GIT_INDEX_FILE'] = str(private)
         pin = inspect_index(out, git, allow_dirty=allow_dirty)
     need(index.read_bytes() == initial)

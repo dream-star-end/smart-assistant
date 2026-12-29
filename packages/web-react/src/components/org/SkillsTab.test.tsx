@@ -55,7 +55,9 @@ describe("SkillsTab（组织共享技能与能力中心）", () => {
     expect(screen.queryByRole("button", { name: /移除技能/ })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "在对话中使用" }));
-    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("code-review-pro"));
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("代码审查专家"));
+    expect(onAskInChat).toHaveBeenCalledWith(expect.not.stringContaining("code-review-pro"));
+    expect(screen.queryByText("code-review-pro")).not.toBeInTheDocument();
 
     // 实时搜索过滤
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索组织技能" }), {

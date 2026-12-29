@@ -346,7 +346,7 @@ describe('ContainerWebPreview immersive UI', () => {
         'allow-scripts allow-forms allow-same-origin allow-modals allow-popups',
       )
       expect(screen.queryByLabelText('可交互网页画面')).not.toBeInTheDocument()
-      expect(screen.getByText('原生清晰预览')).toBeInTheDocument()
+      expect(screen.getByText('清晰预览')).toBeInTheDocument()
 
       fireEvent.click(screen.getByRole('button', { name: '切换兼容预览' }))
       expect(previewMock.useLegacyFallback).toHaveBeenCalledTimes(1)
@@ -486,7 +486,8 @@ describe('ContainerWebPreview immersive UI', () => {
     fireEvent.click(screen.getByRole('button', { name: '1 条评论' }))
     const drawer = screen.getByRole('dialog', { name: '网页评论列表' })
     expect(drawer).toContainElement(document.activeElement as HTMLElement)
-    fireEvent.click(within(drawer).getByRole('button', { name: /#hero-cta/ }))
+    expect(within(drawer).queryByText('#hero-cta')).not.toBeInTheDocument()
+    fireEvent.click(within(drawer).getByRole('button', { name: /按钮「开始使用」/ }))
     const editor = screen.getByRole('textbox', { name: '描述网页修改' })
     expect(editor).toHaveValue('旧评论')
     fireEvent.change(editor, { target: { value: '更新后的评论' } })
@@ -684,8 +685,9 @@ describe('ContainerWebPreview immersive UI', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('无法连接网页预览')
     expect(screen.getByText('诊断详情')).toBeInTheDocument()
     const before = previewMock.calls.at(-1)?.reconnectKey ?? 0
-    fireEvent.click(screen.getByRole('button', { name: '继续' }))
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(previewMock.calls.at(-1)?.reconnectKey).toBe(before + 1)
+    expect(screen.getByRole('button', { name: '让助手排查' })).toBeInTheDocument()
   })
 
   test('shows the status pill only once the page is ready', () => {
@@ -944,7 +946,8 @@ describe('ContainerWebPreview audit fixes', () => {
     expect(alert).toHaveTextContent('连接已断开')
     expect(alert).toHaveTextContent('重新连接即可继续')
     expect(alert).not.toHaveTextContent('无法连接网页预览')
-    expect(screen.getByRole('button', { name: '继续' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '让助手排查' })).toBeInTheDocument()
     const summary = screen.getByText('诊断详情')
     expect(summary).toHaveClass('text-meta')
     expect(summary).toHaveStyle({ minHeight: '44px' })
@@ -952,7 +955,8 @@ describe('ContainerWebPreview audit fixes', () => {
     previewMock.error = { message: 'ticket rejected', retryable: false }
     view.rerender(<PreviewHarness />)
     expect(screen.getByRole('alert')).toHaveTextContent('无法连接网页预览')
-    expect(screen.queryByRole('button', { name: '继续' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '让助手排查' })).toBeInTheDocument()
   })
 
   test('M-20: the narrow-screen submit label says 加入, not 完成', () => {

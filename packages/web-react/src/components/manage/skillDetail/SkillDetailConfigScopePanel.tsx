@@ -79,7 +79,7 @@ export function SkillDetailConfigScopePanel({
         />
       </button>
 
-      {/* 常用直达按钮条：始终克制露出，方便老用户和单测一步直达 */}
+      {/* 常用直达按钮条：始终克制露出，方便用户一步编辑、发布或删除 */}
       <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
         <button
           type="button"
@@ -87,7 +87,7 @@ export function SkillDetailConfigScopePanel({
           className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
         >
           <FileText size={13} strokeWidth={1.75} aria-hidden="true" />
-          <span>查看详情</span>
+          <span>查看技能文件</span>
         </button>
         {installedState && onOpenWorkbench && (
           <>

@@ -58,7 +58,7 @@ export function AgentGate({
         <Panel
           icon={<Spinner size={26} className="text-accent" />}
           title="正在检查专家状态"
-          desc="确认你的订阅与专属容器状态，稍候片刻…"
+          desc="正在确认你的服务与专属工作空间状态，稍候片刻…"
         />
       );
 
@@ -80,7 +80,7 @@ export function AgentGate({
         <Panel
           icon={<Spinner size={26} className="text-accent" />}
           title="正在开通"
-          desc="正在为你创建订阅并启动专属容器…"
+          desc="正在为你开通并启动专属工作空间…"
         />
       );
 
@@ -89,8 +89,8 @@ export function AgentGate({
       return (
         <Panel
           icon={<Spinner size={26} className="text-accent" />}
-          title="正在启动专属容器"
-          desc="首次开机通常需要几十秒，就绪后即可开始对话，请稍候…"
+          title="正在启动专属工作空间"
+          desc="首次启动通常需要几十秒，就绪后即可开始对话，请稍候…"
         />
       );
 
@@ -120,7 +120,7 @@ export function AgentGate({
         <Panel
           icon={<AlertTriangle size={28} className="text-warning" />}
           title="专家服务暂未就绪"
-          desc="系统的专家运行时正在准备中，请稍后再试。"
+          desc="专家服务正在维护准备中，请稍后再试。"
         >
           <Button variant="secondary" size="md" shape="pill" onClick={onRetry}>
             <RotateCcw size={15} /> 重试

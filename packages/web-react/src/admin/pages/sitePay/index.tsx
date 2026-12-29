@@ -668,7 +668,7 @@ export function ApplicationAiReviewCard({
 
         <p className="text-body leading-relaxed text-fg">
           {application.aiSummary?.trim() ||
-            "尚未生成 AI 白话摘要（或 AI 通道暂不可用），请按 fail-closed 原则由管理员人工核查站点后决策。"}
+            "尚未生成 AI 白话摘要（或 AI 通道暂不可用），请按安全兜底原则由管理员人工核查站点后决策。"}
         </p>
 
         {findings.length > 0 && (

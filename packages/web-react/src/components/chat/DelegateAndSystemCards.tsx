@@ -3,7 +3,26 @@ import { Check, ChevronRight, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 import { contextRebuiltDividerLabel } from "../../lib/chat/contextRebuilt";
 import type { ChatMessage } from "../../lib/chat/model";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { cn } from "../../lib/utils";
+
+const DELEGATE_PHASE_LABEL: Record<string, string> = {
+  progress: "进展",
+  status: "状态",
+  tool: "执行",
+  thinking: "思考",
+  result: "结果",
+  warning: "提示",
+  error: "异常",
+  step: "步骤",
+};
+
+function formatDelegatePhase(phase: string, developerMode: boolean): string {
+  if (developerMode) return `[${phase}]`;
+  const key = phase.trim().toLowerCase();
+  const mapped = DELEGATE_PHASE_LABEL[key];
+  return mapped ? `${mapped}：` : "";
+}
 import { Badge } from "../ui";
 import { DelegateProcessListLazy } from "./lazyTimelineCards";
 import { delegateTokenUsage, TokenUsageBadge } from "./tokenUsage";
@@ -32,6 +51,7 @@ function DelegateSummaryPlainText({ text, className }: { text: string; className
 // 不外包 memo(同 PlanCard:就地 mutate + {msg} 会永不重渲)。可折叠:进行中默认展开(看实时进度)、
 // 完成默认折叠(收成一行摘要),与 AgentGroupCard 同款头部 chevron 交互;用户点击后本地锁定。
 export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
+  const [devMode] = useDeveloperMode();
   const entries = (msg.entries ?? []).filter((e) => e.phase !== "start" && e.phase !== "done");
   const children = msg.childBlocks ?? [];
   const done = !!msg._completed;
@@ -77,11 +97,15 @@ export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
       )}
       {!collapsed && entries.length > 0 && (
         <ul className="oc-surface-recessed border-t border-border/70 px-3.5 py-2 text-meta text-muted">
-          {entries.slice(0, visibleEntries).map((e, i) => (
-            <li key={`${e.phase}:${i}:${e.text.slice(0, 24)}`} className="whitespace-pre-wrap break-words">
-              <span className="text-faint">[{e.phase}]</span> {e.text}
-            </li>
-          ))}
+          {entries.slice(0, visibleEntries).map((e, i) => {
+            const phaseLabel = formatDelegatePhase(e.phase, devMode);
+            return (
+              <li key={`${e.phase}:${i}:${e.text.slice(0, 24)}`} className="whitespace-pre-wrap break-words">
+                {phaseLabel ? <span className="text-faint">{phaseLabel} </span> : null}
+                {e.text}
+              </li>
+            );
+          })}
           {visibleEntries < entries.length && (
             <li>
               <button

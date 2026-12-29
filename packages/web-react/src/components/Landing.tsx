@@ -432,7 +432,7 @@ export function Landing(props: {
           >
             <span className="congjian-kicker animate-in">
               <span className="size-1.5 rounded-full bg-accent" aria-hidden />
-              全能 Agent 工作台 · 旗舰多模型协同
+              全能智能工作台 · 旗舰多模型协同
             </span>
             <h1 className="mx-auto mt-7 max-w-5xl text-balance text-[52px] font-semibold leading-[1.08] tracking-[-0.02em] text-fg sm:text-[68px] md:text-[88px] [@media(max-height:740px)]:mt-4 [@media(max-height:740px)]:text-4xl sm:[@media(max-height:740px)]:text-5xl md:[@media(max-height:740px)]:text-6xl animate-in">
               让复杂，<span className="congjian-hero-word">从简。</span>
@@ -469,7 +469,7 @@ export function Landing(props: {
           >
             <div className="relative mb-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-2 text-[12px] text-faint">
               <span className="font-mono tracking-[0.06em]">
-                {BRAND.nameEn.toLowerCase()} · live deliverables
+                {BRAND.name} · 真实交付成品
               </span>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="inline-flex items-center gap-1.5 text-muted">
@@ -479,7 +479,7 @@ export function Landing(props: {
                 <span aria-hidden className="hidden text-border-strong sm:inline">
                   ·
                 </span>
-                <span className="text-faint">5 大 GitHub MIT 开源标杆实景样板</span>
+                <span className="text-faint">5 大真实场景交互样板</span>
                 <span aria-hidden className="hidden text-border-strong sm:inline">
                   ·
                 </span>

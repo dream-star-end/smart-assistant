@@ -3,6 +3,7 @@ import type { Theme } from "../../hooks/useTheme";
 import type { ManageTab } from "../../lib/manageTabs";
 import type { ProductFeatureId, SettingsDestinationSection } from "../../lib/productCapabilities";
 import type { User } from "../../lib/types";
+import type { MemoryWorkspaceTab } from "../manage/MemoryWorkspaceView";
 import type { UsageView } from "./UsageTab";
 
 export type SettingsSection = SettingsDestinationSection;
@@ -47,6 +48,9 @@ export type SubSectionDef = {
   sectionLabel: string;
   keywords: string[];
   usageView?: UsageView;
+  accountSubTab?: "billing" | "usage";
+  aboutSubTab?: "about" | "feedback";
+  memoryTab?: MemoryWorkspaceTab;
 };
 
 export const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
@@ -91,12 +95,40 @@ export const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
     keywords: ["通知", "提醒", "桌面通知", "邮件通知", "notify"],
   },
   {
-    id: "sub-pref-hotkeys",
-    section: "hotkeys",
-    anchorId: "settings-pref-hotkeys",
-    label: "键盘快捷键",
-    sectionLabel: "快捷键",
-    keywords: ["快捷键", "键盘", "录制", "绑定", "hotkeys", "shortcuts"],
+    id: "sub-account-quota",
+    section: "account",
+    anchorId: "settings-account-quota",
+    label: "套餐与积分余额",
+    sectionLabel: "账户",
+    keywords: ["套餐", "积分", "余额", "加量包", "升级", "钱包", "订阅", "quota", "credits"],
+    accountSubTab: "billing",
+  },
+  {
+    id: "sub-account-security",
+    section: "account",
+    anchorId: "settings-account-security",
+    label: "账号安全与退出登录",
+    sectionLabel: "账户",
+    keywords: ["安全", "密码", "修改密码", "重置密码", "退出", "退出登录", "登出", "邮箱", "password", "security", "logout"],
+    accountSubTab: "billing",
+  },
+  {
+    id: "sub-account-org",
+    section: "account",
+    anchorId: "settings-account-org",
+    label: "组织与团队",
+    sectionLabel: "账户",
+    keywords: ["组织", "团队", "企业", "发票", "org", "team"],
+    accountSubTab: "billing",
+  },
+  {
+    id: "sub-account-ledger",
+    section: "account",
+    anchorId: "settings-account-ledger",
+    label: "账单流水",
+    sectionLabel: "账户",
+    keywords: ["账单", "流水", "扣费记录", "充值记录", "收支", "ledger", "billing"],
+    accountSubTab: "billing",
   },
   {
     id: "sub-usage-daily",
@@ -105,6 +137,7 @@ export const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
     label: "按日用量明细",
     sectionLabel: "账户",
     keywords: ["按日", "每日", "按日明细", "按日查看", "日消耗", "积分历史", "daily"],
+    accountSubTab: "usage",
     usageView: "daily",
   },
   {
@@ -114,7 +147,59 @@ export const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
     label: "按模型用量",
     sectionLabel: "账户",
     keywords: ["按模型", "模型用量", "模型消耗"],
+    accountSubTab: "usage",
     usageView: "by-model",
+  },
+  {
+    id: "sub-memory-about-me",
+    section: "memory",
+    anchorId: "settings-memory-about-me",
+    label: "关于我（个人名片）",
+    sectionLabel: "个性化",
+    keywords: ["关于我", "个人名片", "称呼", "职业", "沟通风格", "画像", "偏好", "about"],
+    memoryTab: "about-me",
+  },
+  {
+    id: "sub-memory-long-term",
+    section: "memory",
+    anchorId: "settings-memory-workspace",
+    label: "长期记忆与回收站",
+    sectionLabel: "个性化",
+    keywords: ["长期记忆", "记忆", "自动学习", "记住", "记忆设置", "回收站", "做事习惯", "memory"],
+    memoryTab: "long-term",
+  },
+  {
+    id: "sub-memory-projects",
+    section: "memory",
+    anchorId: "settings-memory-projects",
+    label: "项目约定",
+    sectionLabel: "个性化",
+    keywords: ["项目记忆", "项目约定", "项目规范", "project memory"],
+    memoryTab: "projects",
+  },
+  {
+    id: "sub-devices-list",
+    section: "devices",
+    anchorId: "settings-devices",
+    label: "已绑定电脑与桌面版下载",
+    sectionLabel: "我的电脑",
+    keywords: ["我的电脑", "电脑", "桌面版", "下载", "安装包", "绑定", "配对", "授权文件夹", "本机", "Windows", "macOS", "desktop"],
+  },
+  {
+    id: "sub-channels-apps",
+    section: "channels",
+    anchorId: "settings-channels-section",
+    label: "微信 / 飞书 / 钉钉 / 企微 / QQ",
+    sectionLabel: "消息渠道",
+    keywords: ["消息渠道", "微信", "飞书", "钉钉", "企业微信", "企微", "QQ", "机器人", "通知偏好", "免打扰", "channels"],
+  },
+  {
+    id: "sub-pref-hotkeys",
+    section: "hotkeys",
+    anchorId: "settings-pref-hotkeys",
+    label: "键盘快捷键",
+    sectionLabel: "快捷键",
+    keywords: ["快捷键", "键盘", "录制", "绑定", "hotkeys", "shortcuts"],
   },
   {
     id: "sub-developer-mode",
@@ -123,6 +208,32 @@ export const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
     label: "开发者模式",
     sectionLabel: "开发者",
     keywords: ["开发者", "开发者模式", "MCP", "OpenAPI", "源码模式", "调试", "斜杠", "developer"],
+  },
+  {
+    id: "sub-developer-api",
+    section: "api-access",
+    anchorId: "settings-developer-api",
+    label: "开发者 API 与密钥",
+    sectionLabel: "开发者",
+    keywords: ["API", "密钥", "API Key", "OpenAI", "Anthropic", "Gemini", "Playground", "在线调试", "审计", "SDK"],
+  },
+  {
+    id: "sub-about-version",
+    section: "about",
+    anchorId: "settings-about-version",
+    label: "产品版本与更新日志",
+    sectionLabel: "关于",
+    keywords: ["版本", "更新", "检查更新", "更新日志", "用户协议", "隐私政策", "公众号", "about"],
+    aboutSubTab: "about",
+  },
+  {
+    id: "sub-about-feedback",
+    section: "about",
+    anchorId: "settings-about-feedback",
+    label: "意见反馈",
+    sectionLabel: "关于",
+    keywords: ["反馈", "意见反馈", "问题反馈", "功能建议", "体验问题", "feedback"],
+    aboutSubTab: "feedback",
   },
 ];
 

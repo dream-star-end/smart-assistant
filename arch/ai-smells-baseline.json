@@ -9,11 +9,11 @@
     "lintSuppress"
   ],
   "totals": {
-    "emptyCatch": 1190,
+    "emptyCatch": 1162,
     "typeEscape": 491,
     "syncIo": 1859,
     "lintSuppress": 141,
-    "all": 3681
+    "all": 3653
   },
   "files": {
     "packages/channels/feishu/src/client.ts": {
@@ -1912,12 +1912,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/commercial/src/ws/containerPreviewBridge.ts": {
-      "emptyCatch": 13,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/commercial/src/ws/desktopMux.ts": {
       "emptyCatch": 3,
       "typeEscape": 0,
@@ -1952,12 +1946,6 @@
       "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 2,
-      "lintSuppress": 0
-    },
-    "packages/commercial/src/ws/liveBrowserBridge.ts": {
-      "emptyCatch": 15,
-      "typeEscape": 0,
-      "syncIo": 0,
       "lintSuppress": 0
     },
     "packages/commercial/src/ws/seedDeclarationLoader.ts": {

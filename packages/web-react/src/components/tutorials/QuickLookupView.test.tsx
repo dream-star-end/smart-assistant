@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PRODUCT_CAPABILITY_LIST } from "../../lib/productCapabilities";
+import { altKeyLabel, modKeyLabel } from "../../lib/ui/modifierKeys";
 import { QuickLookupView } from "./QuickLookupView";
 
 afterEach(() => {
@@ -50,13 +51,13 @@ describe("QuickLookupView", () => {
     expect(searchInput).toHaveClass("text-base");
     expect(searchInput).toHaveClass("md:text-body");
 
-    // 常用命令与快捷键卡
+    // 常用命令与快捷键卡（按当前平台动态显示修饰键）
     expect(screen.getByText("/btw")).toBeInTheDocument();
     expect(screen.getByText("/ask")).toBeInTheDocument();
     expect(screen.getByText("/swarm")).toBeInTheDocument();
-    expect(screen.getByText("⌘/Ctrl+K")).toBeInTheDocument();
-    expect(screen.getByText("⌥/Alt+S")).toBeInTheDocument();
-    expect(screen.getByText("⌘/Ctrl+\\")).toBeInTheDocument();
+    expect(screen.getByText(`${modKeyLabel()}K`)).toBeInTheDocument();
+    expect(screen.getByText(`${altKeyLabel()}S`)).toBeInTheDocument();
+    expect(screen.getByText(`${modKeyLabel()}\\`)).toBeInTheDocument();
     // 宪章 3.1 红线：绝不允许 /compact
     expect(document.body.textContent).not.toContain("/compact");
 

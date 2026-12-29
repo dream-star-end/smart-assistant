@@ -172,7 +172,7 @@ export const WorkflowMiniMap = memo(function WorkflowMiniMap(props: WorkflowMini
       {/* Bottom-left MiniMap */}
       {nodes.length > 0 && (
         <div
-          className="absolute left-3.5 bottom-3.5 z-[14] rounded-lg border border-border-strong bg-surface/92 backdrop-blur-md shadow-soft overflow-hidden"
+          className="max-[660px]:hidden absolute left-3.5 bottom-3.5 z-[14] rounded-lg border border-border-strong bg-surface/92 backdrop-blur-md shadow-soft overflow-hidden"
           aria-label="工作流画布缩略图"
           onPointerDown={(e) => e.stopPropagation()}
         >

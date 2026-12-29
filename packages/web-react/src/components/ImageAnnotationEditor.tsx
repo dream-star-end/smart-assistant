@@ -967,7 +967,7 @@ export function ImageAnnotationEditor({
             <p id="image-edit-help" className="sr-only">
               只重绘圈选的区域；未圈选部分按原图像素保留。手机可双指缩放、移动画布。
             </p>
-            <div className="mx-auto flex w-full max-w-2xl items-center justify-center gap-2">
+            <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-center gap-1.5 sm:gap-2">
               {/* 次级:矩形/套索/橡皮/清空收进「更多工具」——受控开合(需求 §4):选完/点外部/ESC
                   都自动收起(原生 <details> 做不到);触发钮回显当前工具图标,收起后仍看得出选了谁。 */}
               <div className="relative">
@@ -1051,37 +1051,54 @@ export function ImageAnnotationEditor({
 
           {/* 误触保护确认层(需求 §5):有未提交圈选/描述时点 X 或按 ESC → 此层;空白则直接退。 */}
           {confirmClose && (
-            <div
-              role="alertdialog"
-              aria-label="放弃编辑确认"
-              className="absolute inset-0 z-40 flex items-center justify-center bg-bg/75 px-6 backdrop-blur-sm"
-            >
-              <div className="w-full max-w-xs rounded-2xl border border-white/10 bg-elevated p-5 text-center shadow-float">
-                <p className="text-sm text-fg">放弃当前编辑？已圈选的区域和描述都不会保存。</p>
-                <div className="mt-4 flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClose(false)}
-                    className="oc-spring-press min-h-10 flex-1 rounded-full bg-white/10 text-sm font-medium text-fg outline-none transition-colors hover:bg-white/20 focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    继续编辑
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmClose(false)
-                      onOpenChange(false)
-                    }}
-                    className="oc-spring-press min-h-10 flex-1 rounded-full bg-danger text-sm font-semibold text-danger-fg outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    放弃
-                  </button>
-                </div>
-              </div>
-            </div>
+            <ConfirmCloseOverlay
+              onContinue={() => setConfirmClose(false)}
+              onDiscard={() => {
+                setConfirmClose(false)
+                onOpenChange(false)
+              }}
+            />
           )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  )
+}
+
+function ConfirmCloseOverlay({
+  onContinue,
+  onDiscard,
+}: {
+  onContinue: () => void
+  onDiscard: () => void
+}) {
+  return (
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      aria-label="放弃编辑确认"
+      className="absolute inset-0 z-40 flex items-center justify-center bg-bg/75 px-6 backdrop-blur-sm"
+    >
+      <div className="w-full max-w-xs rounded-2xl border border-white/10 bg-elevated p-5 text-center shadow-float">
+        <p className="text-sm text-fg">放弃当前编辑？已圈选的区域和描述都不会保存。</p>
+        <div className="mt-4 flex gap-2">
+          <button
+            type="button"
+            ref={(el) => el?.focus()}
+            onClick={onContinue}
+            className="oc-spring-press min-h-11 flex-1 rounded-full bg-white/10 text-sm font-medium text-fg outline-none transition-colors hover:bg-white/20 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            继续编辑
+          </button>
+          <button
+            type="button"
+            onClick={onDiscard}
+            className="oc-spring-press min-h-11 flex-1 rounded-full bg-danger text-sm font-semibold text-danger-fg outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            放弃
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }

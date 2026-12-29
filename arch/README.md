@@ -51,3 +51,13 @@
 ## 架构增长键与执行入口
 
 每日慢检另有独立的只读索引任务；本地用 `npm run impact:inventory --silent > "$OUT/architecture-inventory.json"`（OUT 在树外）。复用真实检查器和两张既有基线，逐键输出规则、模块责任、命中的业务契约、建议修法与过期项；`unreviewed` 是待复核，不能据此把候选认作实际故障、已结案或误报。模块不是个人签审人。文件环单列计数，未分派项不得跳过。以干净树、脚本摘要和工作流触发/调用位置核对规则版本；不刷新基线、不替代原治理回执。
+
+## 复杂度与重复代码：区分实扫和登记
+
+用 `node --import tsx scripts/check-complexity-ratchet.ts --json` 和
+`node --import tsx scripts/check-clones-ratchet.ts --json` 在同一干净提交上复测。
+先确认 `mode=full` 和 `scannedFiles`。实扫超限函数是 `activeFunctions`，
+跨文件重复簇及其重叠窗口是 `activeClusters` 和 `activeInstances`。
+`baselined*` 是全库历史预算，不是当前数量；`violations` 是规则差异，可能包含单项增长。
+增量结果只代表选中的函数或涉及选中文件的簇，不能和全量直接比较。
+归一化后字符串表、固定版本快照也可能命中，勿按窗口数推算能删的代码行。

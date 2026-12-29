@@ -1,4 +1,3 @@
-import { stopSkillLearningObserver } from './skillLearningObserver.js'
 import { preheatRequiresRoute } from './contracts/enginePreheat.js'
 import { gatewayBridgeIp, dispatchSweepPeriod, isEngineLocalTurnExempt } from './gatewayRuntimeSettings.js'
 import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
@@ -692,12 +691,6 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   }
 }
 
-function releaseSkillObservers(host: Pick<GatewayLifecycleHost, '_skillShadowReporter'>) {
-  stopSkillLearningObserver()
-  host._skillShadowReporter?.stop()
-  host._skillShadowReporter = null
-}
-
 export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Promise<void> {
   catalogHealStops.get(this)?.()
   catalogHealStops.delete(this)
@@ -749,7 +742,8 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
       err as Error,
     )
   }
-  releaseSkillObservers(this)
+  this._skillShadowReporter?.stop()
+  this._skillShadowReporter = null
   if (this._wsKeepaliveTimer !== null) {
     clearInterval(this._wsKeepaliveTimer)
     this._wsKeepaliveTimer = null

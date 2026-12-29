@@ -384,14 +384,128 @@ function saveShortcutLabel(): string {
  * - 补充说明与系统维护注释智能隔离（默认隐藏 `<!-- ... -->` 脏文本，保存时 100% 无损保留）；
  * - 克制的底部操作栏（仅改动时亮起保存与还原，支持 ⌘S/Ctrl+S，接近上限时才强调字符预算）。
  */
+function AboutMeSyncBadge({ saved, dirty }: { saved: boolean; dirty: boolean }) {
+  return (
+    <span
+      data-testid="about-me-sync-status"
+      className={cn(
+        "inline-flex items-center gap-1.5 text-caption font-medium",
+        saved ? "text-success" : dirty ? "text-warning" : "text-muted",
+      )}
+    >
+      {saved ? (
+        <>
+          <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+          <span>已保存并同步</span>
+        </>
+      ) : dirty ? (
+        <>
+          <StatusDot tone="warning" className="shrink-0" />
+          <span>有未保存更改</span>
+        </>
+      ) : (
+        <>
+          <StatusDot tone="success" className="shrink-0" />
+          <span>所有专家共享 · 已同步</span>
+        </>
+      )}
+    </span>
+  );
+}
+
+type AboutMePreviewCardProps = {
+  avatarInitial: string | null;
+  saved: boolean;
+  dirty: boolean;
+  hasPreviewContent: boolean;
+  identity: string;
+  previewStackTags: string[];
+  previewStyles: string[];
+};
+
+function AboutMePreviewCard({
+  avatarInitial,
+  saved,
+  dirty,
+  hasPreviewContent,
+  identity,
+  previewStackTags,
+  previewStyles,
+}: AboutMePreviewCardProps) {
+  return (
+    <section
+      aria-label="AI 眼中的你"
+      data-testid="about-me-preview-card"
+      className="oc-surface-card rounded-xl border border-border/80 bg-bg/65 p-4"
+    >
+      <div className="flex flex-wrap items-start gap-3.5">
+        <span
+          aria-hidden="true"
+          className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-accent/20 bg-accent-soft text-title font-semibold text-accent"
+        >
+          {avatarInitial ?? <User size={18} strokeWidth={1.75} />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-caption font-medium tracking-wide text-faint">AI 眼中的你</span>
+            <AboutMeSyncBadge saved={saved} dirty={dirty} />
+          </div>
+          {hasPreviewContent ? (
+            <>
+              <p className="mt-1 truncate text-section font-semibold text-fg">
+                {identity.trim() || "未填写称呼与角色"}
+              </p>
+              {(previewStackTags.length > 0 || previewStyles.length > 0) && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {previewStackTags.slice(0, 6).map((tag) => (
+                    <span
+                      key={`pv-stack-${tag}`}
+                      className="rounded-md border border-border/80 bg-surface px-2 py-0.5 text-caption text-muted"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                  {previewStackTags.length > 6 && (
+                    <span className="text-caption text-faint">+{previewStackTags.length - 6}</span>
+                  )}
+                  {previewStyles.slice(0, 4).map((style) => (
+                    <span
+                      key={`pv-style-${style}`}
+                      className="rounded-full bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent"
+                    >
+                      {style}
+                    </span>
+                  ))}
+                  {previewStyles.length > 4 && (
+                    <span className="text-caption text-faint">+{previewStyles.length - 4}</span>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="mt-1">
+              <p className="text-body font-medium text-fg">还没有告诉 AI 如何称呼你</p>
+              <p className="mt-0.5 text-meta text-muted">
+                填写下方名片与沟通偏好，所有专家都会按你的背景与习惯来配合你。
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function MemoryAboutMeTab({
   auth,
   agentId,
   className,
+  onDirtyChange,
 }: {
   auth: AuthSession;
   agentId: string;
   className?: string;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [draft, setDraft] = useState<AboutMeDraft>({
     identity: "",
@@ -481,7 +595,17 @@ export function MemoryAboutMeTab({
 
   const serialized = useMemo(() => serializeAboutMeProfile(effectiveDraft), [effectiveDraft]);
   const norm = (s: string) => s.replace(/\r\n/g, "\n");
-  const dirty = norm(serialized) !== norm(baseline.text);
+  const dirty = loaded && norm(serialized) !== norm(baseline.text);
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
   const chars = norm(serialized).length;
   const overLimit = limit > 0 && chars > limit;
   const nearLimit = limit > 0 && !overLimit && chars / limit >= 0.8;
@@ -646,8 +770,9 @@ export function MemoryAboutMeTab({
 
   return (
     <div
+      id="settings-memory-about-me"
       data-testid="memory-about-me-tab"
-      className={cn("flex flex-col gap-4 pt-4 pb-6", className)}
+      className={cn("scroll-mt-4 flex flex-col gap-4 pt-4 pb-6", className)}
     >
       {notice && (
         <Alert
@@ -727,103 +852,15 @@ export function MemoryAboutMeTab({
           )}
 
           {/* 顶部实时名片预览条 · AI 眼中的你 */}
-          <section
-            aria-label="AI 眼中的你"
-            data-testid="about-me-preview-card"
-            className="oc-surface-card rounded-xl border border-border/80 bg-bg/65 p-4"
-          >
-            <div className="flex flex-wrap items-start gap-3.5">
-              <span
-                aria-hidden="true"
-                className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-accent/20 bg-accent-soft text-title font-semibold text-accent"
-              >
-                {avatarInitial ?? <User size={18} strokeWidth={1.75} />}
-              </span>
-
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-caption font-medium tracking-wide text-faint">
-                    AI 眼中的你
-                  </span>
-                  <span
-                    data-testid="about-me-sync-status"
-                    className={cn(
-                      "inline-flex items-center gap-1.5 text-caption font-medium",
-                      saved
-                        ? "text-success"
-                        : dirty
-                          ? "text-warning"
-                          : "text-muted",
-                    )}
-                  >
-                    {saved ? (
-                      <>
-                        <Check size={12} strokeWidth={2.2} aria-hidden="true" />
-                        <span>已保存并同步</span>
-                      </>
-                    ) : dirty ? (
-                      <>
-                        <StatusDot tone="warning" className="shrink-0" />
-                        <span>有未保存更改</span>
-                      </>
-                    ) : (
-                      <>
-                        <StatusDot tone="success" className="shrink-0" />
-                        <span>所有专家共享 · 已同步</span>
-                      </>
-                    )}
-                  </span>
-                </div>
-
-                {hasPreviewContent ? (
-                  <>
-                    <p className="mt-1 truncate text-section font-semibold text-fg">
-                      {effectiveDraft.identity.trim() || "未填写称呼与角色"}
-                    </p>
-                    {(previewStackTags.length > 0 || previewStyles.length > 0) && (
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        {previewStackTags.slice(0, 6).map((tag) => (
-                          <span
-                            key={`pv-stack-${tag}`}
-                            className="rounded-md border border-border/80 bg-surface px-2 py-0.5 text-caption text-muted"
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                        {previewStackTags.length > 6 && (
-                          <span className="text-caption text-faint">
-                            +{previewStackTags.length - 6}
-                          </span>
-                        )}
-                        {previewStyles.slice(0, 4).map((style) => (
-                          <span
-                            key={`pv-style-${style}`}
-                            className="rounded-full bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent"
-                          >
-                            {style}
-                          </span>
-                        ))}
-                        {previewStyles.length > 4 && (
-                          <span className="text-caption text-faint">
-                            +{previewStyles.length - 4}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="mt-1">
-                    <p className="text-body font-medium text-fg">
-                      还没有告诉 AI 如何称呼你
-                    </p>
-                    <p className="mt-0.5 text-meta text-muted">
-                      填写下方名片与沟通偏好，所有专家都会按你的背景与习惯来配合你。
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
+          <AboutMePreviewCard
+            avatarInitial={avatarInitial}
+            saved={saved}
+            dirty={dirty}
+            hasPreviewContent={hasPreviewContent}
+            identity={effectiveDraft.identity}
+            previewStackTags={previewStackTags}
+            previewStyles={previewStyles}
+          />
 
           {/* 分区一 · 身份与专业背景 */}
           <section className="oc-surface-card flex flex-col gap-4 rounded-xl p-4 sm:p-5">

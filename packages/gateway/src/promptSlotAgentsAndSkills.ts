@@ -382,8 +382,12 @@ function promptDirectory(skillList: SkillMetadata[], ctx: PromptSlotContext) {
   }
   if (ctx.skillEvalExclude) skillList = skillList.filter((s) => s.name !== ctx.skillEvalExclude)
   // Project overlays and the evaluated arm have to agree with skill_list.
-  // Only the independent entries compete for automatic recall or inline space.
-  return groupSkillDirectory(skillList, ctx.skillEvalDraft?.name).roots
+  const { roots, parentByName } = groupSkillDirectory(skillList, ctx.skillEvalDraft?.name)
+  // Keep ordinary chapters search-only. A moved workflow may still need
+  // its own cue or full-guide pointer. Never enumerate a parent's files.
+  const topics = skillList.filter(row => parentByName.has(row.name) &&
+    (row.tags?.includes('recall-topic') || skillDeliveryHint(row)))
+  return { roots, topics }
 }
 
 // Cues live only on the local runner's catalog. Never put them in the
@@ -433,10 +437,10 @@ export async function buildSkillsSlotWithBudget(
         ? Promise.resolve(ctx.skillUsageMap)
         : readLocalSkillUsageMapBestEffort(),
   ])
-  let skillList = promptDirectory(initialSkillList, ctx)
+  let { roots: skillList, topics } = promptDirectory(initialSkillList, ctx)
   if (defer) {
     // Keep the authorized project overlay without embedding hotness rankings.
-    defer(deferredSkillRows(skillList, ctx))
+    defer(deferredSkillRows(skillList, ctx), deferredSkillRows(topics, ctx))
     return {
       name: 'SKILLS',
       content: '# Skills\n按任务用 skill_search(query) 查找、skill_view(name) 加载；已知技能直接加载。',

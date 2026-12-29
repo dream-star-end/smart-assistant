@@ -429,7 +429,7 @@ export default function LedgerPage() {
                 ? formatCredits(String(stats.spent))
                 : '—'
             }
-            hint="不含结清、调整和退款"
+            hint="单位：积分 · 不含结清、调整和退款"
             tone="accent"
             loading={loading}
           />
@@ -437,7 +437,7 @@ export default function LedgerPage() {
             icon={ArrowUpRight}
             label="总扣减"
             value={formatCredits(String(stats.outgoing))}
-            hint="含消费及其他扣减"
+            hint="单位：积分 · 含消费及其他扣减"
             tone="danger"
             loading={loading}
           />
@@ -445,7 +445,7 @@ export default function LedgerPage() {
             icon={ArrowDownLeft}
             label="总入账"
             value={formatCredits(String(stats.incoming))}
-            hint="含充值、发放和退回"
+            hint="单位：积分 · 含充值、发放和退回"
             tone="success"
             loading={loading}
           />
@@ -453,7 +453,7 @@ export default function LedgerPage() {
             icon={Scale}
             label="净变动"
             value={formatCredits(String(stats.net))}
-            hint="入账 − 扣减"
+            hint="单位：积分 · 入账 − 扣减"
             loading={loading}
           />
         </StatCardRow>

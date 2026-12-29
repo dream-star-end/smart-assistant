@@ -20,6 +20,7 @@ import {
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { kindView } from '../../../hooks/useStudioProviders'
+import { useDeveloperMode } from '../../../lib/developerMode'
 import {
   type ProjectDraft,
   StudioApiError,
@@ -58,6 +59,7 @@ function DirectorModel(props: {
   onPick: (id: string) => void
 }) {
   const defaultId = DEFAULT_CODEX_ENGINE_MODEL
+  const [developerMode] = useDeveloperMode()
   const current = props.selected || defaultId
   const options = props.directorModels ?? []
   const available = options.some((m) => m.id === current)
@@ -65,7 +67,9 @@ function DirectorModel(props: {
     <div style={{ marginTop: 12 }}>
       <div className="st-label">导演模型</div>
       <div className="st-cap" style={{ margin: '6px 0 8px' }}>
-        导演负责分镜、对话和画面质检，按所选模型计费。默认 GPT-6.3 Astra · xhigh。
+        {developerMode
+          ? '导演助手负责分镜、对话和画面质检，按所选模型计费。默认 GPT-6.3 Astra · xhigh。'
+          : '导演助手负责分镜、对话和画面质检，按所选模型计费。默认使用推荐导演模型。'}
       </div>
       <Select
         aria-label="导演模型"
@@ -262,6 +266,16 @@ export function BriefPage(props: {
   }
 
   const transition = async (action: 'pause' | 'resume' | 'cancel') => {
+    if (action === 'cancel') {
+      const ok = await confirm({
+        title: '永久终止该项目？',
+        body: '终止后将立即停止所有进行中的生成任务，项目会永久进入终态，无法恢复运行或继续与导演助手对话。',
+        confirmText: '确认终止',
+        cancelText: '再想想',
+        danger: true,
+      })
+      if (ok !== true) return
+    }
     try {
       onProject(await studioApi.transition(auth, project.id, action))
     } catch (err) {
@@ -678,59 +692,79 @@ export function BriefPage(props: {
                 : '导演助手正在工作。'}
           </div>
         ) : null}
-        <div className="st-row" style={{ gap: 8 }}>
-          {project.status === 'running' || project.status === 'planning' ? (
-            <button
-              type="button"
-              className="st-btn st-btn-sm"
-              style={{ flex: 1 }}
-              onClick={() => void transition('pause')}
-            >
-              <Pause />
-              暂停
-            </button>
-          ) : null}
-          {project.status === 'paused' ||
-          (project.status === 'awaiting_user' && awaitingReason === 'provider_failure') ? (
-            <button
-              type="button"
-              className="st-btn st-btn-sm"
-              style={{ flex: 1 }}
-              onClick={() =>
-                void (awaitingReason === 'provider_failure' && project.status === 'awaiting_user'
-                  ? approvePlan()
-                  : transition('resume'))
-              }
-            >
-              <Play />
-              继续
-            </button>
-          ) : null}
-          {project.status !== 'draft' &&
-          project.status !== 'done' &&
-          project.status !== 'canceled' &&
-          project.status !== 'failed' ? (
-            <button
-              type="button"
-              className="st-btn st-btn-sm"
-              style={{ flex: 1 }}
-              onClick={() => void transition('cancel')}
-            >
-              <X />
-              取消
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="st-btn st-btn-sm st-btn-ghost"
-            style={{ flex: 1, color: 'var(--danger)' }}
-            onClick={() => void remove()}
-          >
-            <Trash2 />
-            删除项目
-          </button>
-        </div>
+        <BriefActionButtons
+          status={project.status}
+          awaitingReason={awaitingReason}
+          onApprovePlan={() => void approvePlan()}
+          onTransition={(action) => void transition(action)}
+          onRemove={() => void remove()}
+        />
       </aside>
+    </div>
+  )
+}
+
+function BriefActionButtons({
+  status,
+  awaitingReason,
+  onApprovePlan,
+  onTransition,
+  onRemove,
+}: {
+  status: StudioProject['status']
+  awaitingReason: string | null
+  onApprovePlan: () => void
+  onTransition: (action: 'pause' | 'resume' | 'cancel') => void
+  onRemove: () => void
+}) {
+  return (
+    <div className="st-row" style={{ gap: 8 }}>
+      {status === 'running' || status === 'planning' ? (
+        <button
+          type="button"
+          className="st-btn st-btn-sm"
+          style={{ flex: 1 }}
+          onClick={() => onTransition('pause')}
+        >
+          <Pause />
+          暂停
+        </button>
+      ) : null}
+      {status === 'paused' || (status === 'awaiting_user' && awaitingReason === 'provider_failure') ? (
+        <button
+          type="button"
+          className="st-btn st-btn-sm"
+          style={{ flex: 1 }}
+          onClick={() =>
+            awaitingReason === 'provider_failure' && status === 'awaiting_user'
+              ? onApprovePlan()
+              : onTransition('resume')
+          }
+        >
+          <Play />
+          继续
+        </button>
+      ) : null}
+      {status !== 'draft' && status !== 'done' && status !== 'canceled' && status !== 'failed' ? (
+        <button
+          type="button"
+          className="st-btn st-btn-sm"
+          style={{ flex: 1, color: 'var(--danger)' }}
+          onClick={() => onTransition('cancel')}
+        >
+          <X />
+          终止项目
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className="st-btn st-btn-sm st-btn-ghost"
+        style={{ flex: 1, color: 'var(--danger)' }}
+        onClick={onRemove}
+      >
+        <Trash2 />
+        删除项目
+      </button>
     </div>
   )
 }

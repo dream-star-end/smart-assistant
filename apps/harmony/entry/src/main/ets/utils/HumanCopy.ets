@@ -1059,13 +1059,46 @@ export function humanizeError(
 
 export function serverDisplayName(baseUrl: string): string {
   const lower: string = baseUrl.trim().toLowerCase();
-  if (lower.length === 0 || lower.indexOf('38.55.252.217') >= 0) {
-    return '从简默认服务';
-  }
-  if (lower.indexOf('congjianai.com') >= 0) {
-    return '从简商业版';
+  if (lower.length === 0 || lower.indexOf('congjianai.com') >= 0) {
+    return '从简官方服务';
   }
   return '自定义服务';
+}
+
+export function formatCreditsLabel(raw: string): string {
+  const trimmed: string = raw.trim();
+  if (trimmed.length === 0 || trimmed === '--') {
+    return '--';
+  }
+  let negative: boolean = false;
+  let body: string = trimmed;
+  if (body.startsWith('-')) {
+    negative = true;
+    body = body.substring(1);
+  } else if (body.startsWith('+')) {
+    body = body.substring(1);
+  }
+  const dotIdx: number = body.indexOf('.');
+  const intPart: string = dotIdx >= 0 ? body.substring(0, dotIdx) : body;
+  const fracPart: string = dotIdx >= 0 ? body.substring(dotIdx) : '';
+  if (intPart.length === 0) {
+    return trimmed + ' 积分';
+  }
+  for (let i: number = 0; i < intPart.length; i++) {
+    const ch: string = intPart.charAt(i);
+    if (ch < '0' || ch > '9') {
+      return trimmed + ' 积分';
+    }
+  }
+  let grouped: string = '';
+  const len: number = intPart.length;
+  for (let i: number = 0; i < len; i++) {
+    if (i > 0 && (len - i) % 3 === 0) {
+      grouped += ',';
+    }
+    grouped += intPart.charAt(i);
+  }
+  return (negative ? '-' : '') + grouped + fracPart + ' 积分';
 }
 
 export function humanizeTaskStatus(status: string): string {

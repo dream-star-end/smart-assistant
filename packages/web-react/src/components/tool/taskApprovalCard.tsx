@@ -152,7 +152,7 @@ function CompactTaskReceipt({
             <button
               type="button"
               onClick={() => onOpenTaskboard(ticket.identifier ?? fallbackId)}
-              className="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft hover:text-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft hover:text-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
             >
               在任务面板查看
             </button>

@@ -10,6 +10,7 @@ import {
   Upload,
 } from "lucide-react";
 import { type CSSProperties, type ReactNode, useState } from "react";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type { MarketplaceKind, MarketplaceMyPublish } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { SkillAppIcon } from "../manage/skillDetail/SkillIcons";
@@ -291,6 +292,7 @@ export function PublishGroupCard({
   onUnlist,
   renderItemIcon,
 }: PublishGroupCardProps) {
+  const [developerMode] = useDeveloperMode();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
 
@@ -302,7 +304,9 @@ export function PublishGroupCard({
   const hasFooter = group.history.length > 0 || hasQuietPrimaryNote;
   const dateVerb = primaryMeta.canUnlist ? "更新于" : "提交于";
   const showSlug = Boolean(
-    primary.slug && primary.slug.trim().toLowerCase() !== primary.name.trim().toLowerCase(),
+    developerMode &&
+      primary.slug &&
+      primary.slug.trim().toLowerCase() !== primary.name.trim().toLowerCase(),
   );
   const hasPrimaryActions =
     (primaryMeta.canWithdraw && Boolean(onWithdraw)) ||
@@ -396,50 +400,16 @@ export function PublishGroupCard({
       </div>
 
       {/* 同作品在途子版本（如已上架作品同时提交了待审/驳回的新版本） */}
-      {group.inFlight.length > 0 && (
-        <div className="divide-y divide-border/50 border-t border-border/50 bg-hover/25">
-          {group.inFlight.map((row) => {
-            const meta = resolvePublishStatusMeta(row);
-            const note = (row.reviewNote ?? "").trim();
-            const noteUrgent = Boolean(note) && isUrgentReviewNote(row, meta);
-
-            return (
-              <div
-                key={row.versionId}
-                data-testid={`my-publish-row-${row.versionId}`}
-                className={cn(compact ? "px-3.5 py-2.5" : "px-4 py-3 sm:px-5")}
-              >
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-caption">
-                    <span className="font-medium text-fg/85">新版本提交</span>
-                    <span className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-micro font-medium text-muted ring-1 ring-inset ring-border/60">
-                      v{row.version}
-                    </span>
-                    <StatusPill tone={meta.tone} label={meta.label} size="xs" />
-                    <span className="text-muted">
-                      提交于 {formatSubmittedDate(row.createdAt)}
-                    </span>
-                  </div>
-
-                  <PublishRowActions
-                    row={row}
-                    meta={meta}
-                    anyBusy={anyBusy}
-                    busyVersionId={busyVersionId}
-                    busySlug={busySlug}
-                    onWithdraw={onWithdraw}
-                    onEditAndResubmit={onEditAndResubmit}
-                    onUnlist={onUnlist}
-                    compact
-                  />
-                </div>
-
-                {noteUrgent && <UrgentReviewCallout row={row} meta={meta} note={note} />}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <PublishInFlightList
+        inFlight={group.inFlight}
+        compact={compact}
+        anyBusy={anyBusy}
+        busyVersionId={busyVersionId}
+        busySlug={busySlug}
+        onWithdraw={onWithdraw}
+        onEditAndResubmit={onEditAndResubmit}
+        onUnlist={onUnlist}
+      />
 
       {/* 底部低干扰折叠栏：历史版本 & 常规审核记录 */}
       {hasFooter && (
@@ -551,6 +521,70 @@ export function PublishGroupCard({
         </div>
       )}
     </article>
+  );
+}
+
+function PublishInFlightList({
+  inFlight,
+  compact,
+  anyBusy,
+  busyVersionId,
+  busySlug,
+  onWithdraw,
+  onEditAndResubmit,
+  onUnlist,
+}: {
+  inFlight: readonly MarketplaceMyPublish[];
+  compact: boolean;
+  anyBusy: boolean;
+  busyVersionId: string | null;
+  busySlug: string | null;
+  onWithdraw?: (row: MarketplaceMyPublish) => void;
+  onEditAndResubmit?: (row: MarketplaceMyPublish) => void;
+  onUnlist?: (row: MarketplaceMyPublish) => void;
+}) {
+  if (inFlight.length === 0) return null;
+  return (
+    <div className="divide-y divide-border/50 border-t border-border/50 bg-hover/25">
+      {inFlight.map((row) => {
+        const meta = resolvePublishStatusMeta(row);
+        const note = (row.reviewNote ?? "").trim();
+        const noteUrgent = Boolean(note) && isUrgentReviewNote(row, meta);
+
+        return (
+          <div
+            key={row.versionId}
+            data-testid={`my-publish-row-${row.versionId}`}
+            className={cn(compact ? "px-3.5 py-2.5" : "px-4 py-3 sm:px-5")}
+          >
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 text-caption">
+                <span className="font-medium text-fg/85">新版本提交</span>
+                <span className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-micro font-medium text-muted ring-1 ring-inset ring-border/60">
+                  v{row.version}
+                </span>
+                <StatusPill tone={meta.tone} label={meta.label} size="xs" />
+                <span className="text-muted">提交于 {formatSubmittedDate(row.createdAt)}</span>
+              </div>
+
+              <PublishRowActions
+                row={row}
+                meta={meta}
+                anyBusy={anyBusy}
+                busyVersionId={busyVersionId}
+                busySlug={busySlug}
+                onWithdraw={onWithdraw}
+                onEditAndResubmit={onEditAndResubmit}
+                onUnlist={onUnlist}
+                compact
+              />
+            </div>
+
+            {noteUrgent && <UrgentReviewCallout row={row} meta={meta} note={note} />}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

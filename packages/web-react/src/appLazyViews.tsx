@@ -75,9 +75,6 @@ const UpdateBannerLazy = createRetryableLazy(() =>
 const BackgroundTurnBannerLazy = createRetryableLazy(() =>
   import("./components/chat/BackgroundTurnBanner").then((m) => ({ default: m.BackgroundTurnBanner })),
 );
-const TurnCostReminderLazy = createRetryableLazy(() =>
-  import("./components/chat/TurnCostReminder").then((m) => ({ default: m.TurnCostReminder })),
-);
 const PinnedHudStackLazy = createRetryableLazy(() =>
   import("./components/chat/PinnedHudStack").then((m) => ({ default: m.PinnedHudStack })),
 );
@@ -95,9 +92,6 @@ export function UpdateBanner() {
 }
 export function BackgroundTurnBanner(props: ComponentProps<typeof BackgroundTurnBannerLazy>) {
   return <LazyBoundary fallback={null}><BackgroundTurnBannerLazy {...props} /></LazyBoundary>;
-}
-export function TurnCostReminder(props: ComponentProps<typeof TurnCostReminderLazy>) {
-  return <LazyBoundary fallback={null}><TurnCostReminderLazy {...props} /></LazyBoundary>;
 }
 export function PinnedHudStack(props: ComponentProps<typeof PinnedHudStackLazy>) {
   return <LazyBoundary fallback={null}><PinnedHudStackLazy {...props} /></LazyBoundary>;

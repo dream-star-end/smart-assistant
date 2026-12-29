@@ -1,4 +1,4 @@
-import { Clock, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { ChevronDown, Clock, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import {
   type Dispatch,
   type FormEvent,
@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { apiErrorMessage } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import {
   type SiteCronJobItem,
   type SiteCronRunResult,
@@ -54,6 +55,45 @@ const CRON_PRESET_EXPRS = [
   "0 3 * * *",
   "0 9 * * 1",
 ] as const;
+
+type VisualFreqKind = "every15m" | "hourly" | "daily" | "weekly";
+
+const VISUAL_WEEKDAY_OPTIONS = [
+  { value: 1, label: "周一" },
+  { value: 2, label: "周二" },
+  { value: 3, label: "周三" },
+  { value: 4, label: "周四" },
+  { value: 5, label: "周五" },
+  { value: 6, label: "周六" },
+  { value: 0, label: "周日" },
+] as const;
+
+const LOCAL_HOUR_OPTIONS = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+] as const;
+
+/** 将本地时区的可视化频率选择换算为标准 5 段 UTC Cron 表达式。 */
+export function buildUtcCronFromLocal(params: {
+  freq: VisualFreqKind;
+  localHour: number;
+  localMinute: number;
+  localWeekday: number;
+  offsetMinutes?: number;
+}): string {
+  const { freq, localHour, localMinute, localWeekday } = params;
+  const offsetMinutes = params.offsetMinutes ?? -new Date().getTimezoneOffset();
+  if (freq === "every15m") return "*/15 * * * *";
+  if (freq === "hourly") return `${Math.max(0, Math.min(59, localMinute))} * * * *`;
+
+  const rawUtcMin = localHour * 60 + localMinute - offsetMinutes;
+  const dayShift = Math.floor(rawUtcMin / 1440);
+  const utcMinMod = ((rawUtcMin % 1440) + 1440) % 1440;
+  const utcH = Math.floor(utcMinMod / 60);
+  const utcM = utcMinMod % 60;
+  if (freq === "daily") return `${utcM} ${utcH} * * *`;
+  const utcDow = (((localWeekday + dayShift) % 7) + 7) % 7;
+  return `${utcM} ${utcH} * * ${utcDow}`;
+}
 
 const WEEKDAY_LABELS: Record<string, string> = {
   "0": "周日",
@@ -172,14 +212,210 @@ type SiteCronDraftFieldsProps = {
   onPathChange: (v: string) => void;
 };
 
+const VISUAL_FREQ_OPTIONS = [
+  { id: "every15m", label: "每 15 分钟" },
+  { id: "hourly", label: "每小时" },
+  { id: "daily", label: "每天" },
+  { id: "weekly", label: "每周" },
+] as const;
+
+type SiteCronVisualFrequencyPickerProps = {
+  visualFreq: VisualFreqKind;
+  localWeekday: number;
+  localHour: number;
+  localMinute: number;
+  friendlySchedule: string;
+  onApply: (next: {
+    freq?: VisualFreqKind;
+    hour?: number;
+    minute?: number;
+    weekday?: number;
+  }) => void;
+};
+
+function SiteCronVisualFrequencyPicker({
+  visualFreq,
+  localWeekday,
+  localHour,
+  localMinute,
+  friendlySchedule,
+  onApply,
+}: SiteCronVisualFrequencyPickerProps) {
+  return (
+    <div
+      data-testid="site-cron-visual-picker"
+      className="oc-surface-recessed space-y-2.5 rounded-xl border border-border/70 p-3.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-caption font-medium text-fg">可视化频率设置（本地时间）</span>
+        <span className="text-caption text-accent">{friendlySchedule}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {VISUAL_FREQ_OPTIONS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onApply({ freq: item.id })}
+            className={cn(
+              "oc-btn-tactile rounded-full border px-2.5 py-1 text-caption transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              visualFreq === item.id
+                ? "border-accent bg-accent-soft font-medium text-accent"
+                : "border-border bg-surface text-muted hover:border-border-strong hover:text-fg",
+            )}
+          >
+            {item.label}
+          </button>
+        ))}
+
+        {visualFreq === "weekly" && (
+          <select
+            aria-label="选择星期"
+            value={localWeekday}
+            onChange={(e) => onApply({ weekday: Number(e.target.value) })}
+            className="oc-field-control h-8 rounded-lg border border-border bg-surface px-2 text-caption text-fg outline-none focus:border-accent"
+          >
+            {VISUAL_WEEKDAY_OPTIONS.map((d) => (
+              <option key={d.value} value={d.value}>
+                每{d.label}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {(visualFreq === "daily" || visualFreq === "weekly") && (
+          <label className="inline-flex items-center gap-1 text-caption text-muted">
+            <span>本地时间</span>
+            <select
+              aria-label="选择执行小时"
+              value={localHour}
+              onChange={(e) => onApply({ hour: Number(e.target.value) })}
+              className="oc-field-control h-8 rounded-lg border border-border bg-surface px-2 font-mono text-caption text-fg outline-none focus:border-accent"
+            >
+              {LOCAL_HOUR_OPTIONS.map((h) => (
+                <option key={h} value={h}>
+                  {String(h).padStart(2, "0")} 时
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="选择执行分钟"
+              value={localMinute}
+              onChange={(e) => onApply({ minute: Number(e.target.value) })}
+              className="oc-field-control h-8 rounded-lg border border-border bg-surface px-2 font-mono text-caption text-fg outline-none focus:border-accent"
+            >
+              {[0, 15, 30, 45].map((m) => (
+                <option key={m} value={m}>
+                  {String(m).padStart(2, "0")} 分
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SiteCronAdvancedExprDisclosure({
+  open,
+  cronDraft,
+  cronHint,
+  onToggle,
+  onCronChange,
+}: {
+  open: boolean;
+  cronDraft: string;
+  cronHint: string;
+  onToggle: () => void;
+  onCronChange: (v: string) => void;
+}) {
+  return (
+    <details
+      data-testid="site-cron-advanced-expr"
+      open={open}
+      className="group rounded-xl border border-border/75 bg-bg/35"
+    >
+      <summary
+        onClick={(e) => {
+          e.preventDefault();
+          onToggle();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggle();
+          }
+        }}
+        className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-caption font-medium text-muted select-none hover:text-fg [&::-webkit-details-marker]:hidden"
+      >
+        <span>高级：自定义 Cron 表达式</span>
+        <span className="inline-flex items-center gap-1.5 font-mono text-micro text-faint">
+          <span>{cronDraft}</span>
+          <ChevronDown
+            size={14}
+            aria-hidden="true"
+            className="transition-transform duration-150 group-open:rotate-180"
+          />
+        </span>
+      </summary>
+      <div className="border-t border-border/60 p-3">
+        <Field label="执行频率（Cron 表达式 · 按 UTC 调度）" hint={cronHint}>
+          <Input
+            aria-label="Cron 表达式"
+            value={cronDraft}
+            placeholder="0 * * * *"
+            className="font-mono"
+            onChange={(e) => onCronChange(e.target.value)}
+          />
+        </Field>
+      </div>
+    </details>
+  );
+}
+
 function SiteCronDraftFields({
   nameDraft,
   cronDraft,
   pathDraft,
+  developerMode,
   onNameChange,
   onCronChange,
   onPathChange,
-}: SiteCronDraftFieldsProps) {
+}: SiteCronDraftFieldsProps & { developerMode: boolean }) {
+  const [advancedCronOpen, setAdvancedCronOpen] = useState(developerMode);
+  const [visualFreq, setVisualFreq] = useState<VisualFreqKind>("hourly");
+  const [localHour, setLocalHour] = useState(9);
+  const [localMinute, setLocalMinute] = useState(0);
+  const [localWeekday, setLocalWeekday] = useState(1);
+
+  useEffect(() => {
+    if (developerMode) setAdvancedCronOpen(true);
+  }, [developerMode]);
+
+  const applyVisualSchedule = (next: {
+    freq?: VisualFreqKind;
+    hour?: number;
+    minute?: number;
+    weekday?: number;
+  }) => {
+    const freq = next.freq ?? visualFreq;
+    const hour = next.hour ?? localHour;
+    const minute = next.minute ?? localMinute;
+    const weekday = next.weekday ?? localWeekday;
+    setVisualFreq(freq);
+    setLocalHour(hour);
+    setLocalMinute(minute);
+    setLocalWeekday(weekday);
+    onCronChange(
+      buildUtcCronFromLocal({
+        freq,
+        localHour: hour,
+        localMinute: minute,
+        localWeekday: weekday,
+      }),
+    );
+  };
+
   const friendlySchedule = humanizeCronExpr(cronDraft);
   const cronHint =
     cronDraft.trim() && friendlySchedule !== cronDraft.trim()
@@ -189,33 +425,44 @@ function SiteCronDraftFields({
       : "支持标准 5 段 Cron 表达式（按 UTC 调度），也可直接点选上方常用频率";
 
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-      <Field label="任务名称" hint="起个容易识别的名字，方便日后管理">
-        <Input
-          aria-label="任务名称"
-          value={nameDraft}
-          placeholder="例如：刷新热榜数据"
-          onChange={(e) => onNameChange(e.target.value)}
-        />
-      </Field>
-      <Field label="执行频率（Cron 表达式 · 按 UTC 调度）" hint={cronHint}>
-        <Input
-          aria-label="Cron 表达式"
-          value={cronDraft}
-          placeholder="0 * * * *"
-          className="font-mono"
-          onChange={(e) => onCronChange(e.target.value)}
-        />
-      </Field>
-      <Field label="触发路径" hint="到期后自动调用的网站接口路径">
-        <Input
-          aria-label="触发路径"
-          value={pathDraft}
-          placeholder="/api/refresh"
-          className="font-mono"
-          onChange={(e) => onPathChange(e.target.value)}
-        />
-      </Field>
+    <div className="space-y-3.5">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="任务名称" hint="起个容易识别的名字，方便日后管理">
+          <Input
+            aria-label="任务名称"
+            value={nameDraft}
+            placeholder="例如：刷新热榜数据"
+            onChange={(e) => onNameChange(e.target.value)}
+          />
+        </Field>
+        <Field label="触发路径" hint="到期后自动调用的网站接口路径">
+          <Input
+            aria-label="触发路径"
+            value={pathDraft}
+            placeholder="/api/refresh"
+            className="font-mono"
+            onChange={(e) => onPathChange(e.target.value)}
+          />
+        </Field>
+      </div>
+
+      {/* 本地时区可视化频率选择器（普通用户无需手写 UTC Cron） */}
+      <SiteCronVisualFrequencyPicker
+        visualFreq={visualFreq}
+        localWeekday={localWeekday}
+        localHour={localHour}
+        localMinute={localMinute}
+        friendlySchedule={friendlySchedule}
+        onApply={applyVisualSchedule}
+      />
+
+      <SiteCronAdvancedExprDisclosure
+        open={advancedCronOpen}
+        cronDraft={cronDraft}
+        cronHint={cronHint}
+        onToggle={() => setAdvancedCronOpen((v) => !v)}
+        onCronChange={onCronChange}
+      />
     </div>
   );
 }
@@ -227,12 +474,46 @@ type SiteCronCreateFormProps = {
   onSubmit: (draft: CronJobUpsertDraft) => Promise<void>;
 };
 
+function SiteCronPresetButtons({
+  cronDraft,
+  onSelect,
+}: {
+  cronDraft: string;
+  onSelect: (expr: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {CRON_PRESET_EXPRS.map((expr) => {
+        const active = cronDraft.trim() === expr;
+        const label = humanizeCronExpr(expr);
+        return (
+          <button
+            key={expr}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onSelect(expr)}
+            className={cn(
+              "oc-btn-tactile rounded-full border px-2.5 py-1 text-caption transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              active
+                ? "border-accent bg-accent-soft font-medium text-accent"
+                : "border-border bg-bg text-muted hover:border-border-strong hover:text-fg",
+            )}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function SiteCronCreateForm({
   initialJob = null,
   submitting,
   onCancel,
   onSubmit,
 }: SiteCronCreateFormProps) {
+  const [developerMode] = useDeveloperMode();
   const isEditing = Boolean(initialJob);
   const [nameDraft, setNameDraft] = useState(initialJob?.name ?? "");
   const [cronDraft, setCronDraft] = useState(initialJob?.cronExpr ?? "0 * * * *");
@@ -268,34 +549,14 @@ function SiteCronCreateForm({
         <h4 className="text-section font-semibold text-fg">
           {isEditing ? "编辑定时任务" : "新建定时任务"}
         </h4>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {CRON_PRESET_EXPRS.map((expr) => {
-            const active = cronDraft.trim() === expr;
-            const label = humanizeCronExpr(expr);
-            return (
-              <button
-                key={expr}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setCronDraft(expr)}
-                className={cn(
-                  "oc-btn-tactile rounded-full border px-2.5 py-1 text-caption transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  active
-                    ? "border-accent bg-accent-soft font-medium text-accent"
-                    : "border-border bg-bg text-muted hover:border-border-strong hover:text-fg",
-                )}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
+        <SiteCronPresetButtons cronDraft={cronDraft} onSelect={setCronDraft} />
       </div>
 
       <SiteCronDraftFields
         nameDraft={nameDraft}
         cronDraft={cronDraft}
         pathDraft={pathDraft}
+        developerMode={developerMode}
         onNameChange={setNameDraft}
         onCronChange={setCronDraft}
         onPathChange={setPathDraft}
@@ -368,6 +629,7 @@ function SiteCronLatestRunCard({
 type SiteCronJobRowProps = {
   job: SiteCronJobItem;
   busy: boolean;
+  running: boolean;
   readOnly: boolean;
   onToggleEnabled: (job: SiteCronJobItem, next: boolean) => void;
   onEditJob: (job: SiteCronJobItem) => void;
@@ -376,9 +638,81 @@ type SiteCronJobRowProps = {
   onFixWithAi?: (job: SiteCronJobItem) => void;
 };
 
+function SiteCronJobRowActions({
+  job,
+  hasError,
+  busy,
+  running,
+  readOnly,
+  onToggleEnabled,
+  onEditJob,
+  onRunNow,
+  onDeleteJob,
+  onFixWithAi,
+}: SiteCronJobRowProps & { hasError: boolean }) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+      {hasError && onFixWithAi && !readOnly && (
+        <Button
+          variant="secondary"
+          size="sm"
+          className="rounded-full"
+          disabled={busy}
+          onClick={() => onFixWithAi(job)}
+        >
+          <Sparkles size={13} aria-hidden="true" />
+          让 AI 排查
+        </Button>
+      )}
+      <Switch
+        checked={job.enabled}
+        disabled={readOnly || busy}
+        aria-label={`启用定时任务 ${job.name}`}
+        onCheckedChange={(checked) => onToggleEnabled(job, checked)}
+      />
+      <Button
+        variant="secondary"
+        size="sm"
+        className="rounded-full"
+        loading={running}
+        disabled={readOnly || busy}
+        onClick={() => onRunNow(job)}
+      >
+        <Play size={13} aria-hidden="true" />
+        {running ? "试跑中…" : "立即试跑"}
+      </Button>
+      {!readOnly && (
+        <Button
+          variant="secondary"
+          size="sm"
+          className="rounded-full"
+          disabled={busy}
+          aria-label={`编辑定时任务 ${job.name}`}
+          onClick={() => onEditJob(job)}
+        >
+          <Pencil size={13} aria-hidden="true" />
+          编辑
+        </Button>
+      )}
+      {!readOnly && (
+        <IconButton
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          aria-label={`删除定时任务 ${job.name}`}
+          onClick={() => onDeleteJob(job)}
+        >
+          <Trash2 size={15} className="text-muted" aria-hidden="true" />
+        </IconButton>
+      )}
+    </div>
+  );
+}
+
 function SiteCronJobRow({
   job,
   busy,
+  running,
   readOnly,
   onToggleEnabled,
   onEditJob,
@@ -426,60 +760,18 @@ function SiteCronJobRow({
         )}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-        {hasError && onFixWithAi && !readOnly && (
-          <Button
-            variant="secondary"
-            size="sm"
-            className="rounded-full"
-            disabled={busy}
-            onClick={() => onFixWithAi(job)}
-          >
-            <Sparkles size={13} aria-hidden="true" />
-            让 AI 排查
-          </Button>
-        )}
-        <Switch
-          checked={job.enabled}
-          disabled={readOnly || busy}
-          aria-label={`启用定时任务 ${job.name}`}
-          onCheckedChange={(checked) => onToggleEnabled(job, checked)}
-        />
-        <Button
-          variant="secondary"
-          size="sm"
-          className="rounded-full"
-          disabled={readOnly || busy}
-          onClick={() => onRunNow(job)}
-        >
-          <Play size={13} aria-hidden="true" />
-          立即试跑
-        </Button>
-        {!readOnly && (
-          <Button
-            variant="secondary"
-            size="sm"
-            className="rounded-full"
-            disabled={busy}
-            aria-label={`编辑定时任务 ${job.name}`}
-            onClick={() => onEditJob(job)}
-          >
-            <Pencil size={13} aria-hidden="true" />
-            编辑
-          </Button>
-        )}
-        {!readOnly && (
-          <IconButton
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            aria-label={`删除定时任务 ${job.name}`}
-            onClick={() => onDeleteJob(job)}
-          >
-            <Trash2 size={15} className="text-muted" aria-hidden="true" />
-          </IconButton>
-        )}
-      </div>
+      <SiteCronJobRowActions
+        job={job}
+        hasError={hasError}
+        busy={busy}
+        running={running}
+        readOnly={readOnly}
+        onToggleEnabled={onToggleEnabled}
+        onEditJob={onEditJob}
+        onRunNow={onRunNow}
+        onDeleteJob={onDeleteJob}
+        onFixWithAi={onFixWithAi}
+      />
     </div>
   );
 }
@@ -488,6 +780,7 @@ type SiteCronJobListProps = {
   loading: boolean;
   jobs: SiteCronJobItem[];
   busyJobId: string | null;
+  runningJobId: string | null;
   readOnly: boolean;
   onAskAiCreate?: () => void;
   onStartCreate: () => void;
@@ -502,6 +795,7 @@ function SiteCronJobList({
   loading,
   jobs,
   busyJobId,
+  runningJobId,
   readOnly,
   onAskAiCreate,
   onStartCreate,
@@ -577,6 +871,7 @@ function SiteCronJobList({
           key={job.id}
           job={job}
           busy={busyJobId === job.id}
+          running={runningJobId === job.id}
           readOnly={readOnly}
           onToggleEnabled={onToggleEnabled}
           onEditJob={onEditJob}
@@ -652,11 +947,13 @@ function useSiteCronRowActions({
   const toast = useToast();
   const [confirmDialog, confirmDialogEl] = useConfirm();
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const [runningJobId, setRunningJobId] = useState<string | null>(null);
   const [latestRun, setLatestRun] = useState<LatestRunState | null>(null);
 
   useEffect(() => {
     slugRef.current = slug;
     setBusyJobId(null);
+    setRunningJobId(null);
     setLatestRun(null);
   }, [slug, slugRef]);
 
@@ -692,6 +989,7 @@ function useSiteCronRowActions({
 
   const runNow = (job: SiteCronJobItem) => {
     void withBusyJob(job.id, async (reqSlug) => {
+      setRunningJobId(job.id);
       try {
         const res = await sitesApi.runSiteCronJob(auth, reqSlug, job.id);
         if (slugRef.current !== reqSlug) return;
@@ -706,6 +1004,8 @@ function useSiteCronRowActions({
         );
       } catch (err) {
         if (slugRef.current === reqSlug) toast(apiErrorMessage(err, `试跑「${job.name}」失败`, "toast"), "error");
+      } finally {
+        if (slugRef.current === reqSlug) setRunningJobId(null);
       }
     });
   };
@@ -734,7 +1034,7 @@ function useSiteCronRowActions({
     });
   };
 
-  return { busyJobId, latestRun, setLatestRun, toggleEnabled, runNow, deleteJob, confirmDialogEl };
+  return { busyJobId, runningJobId, latestRun, setLatestRun, toggleEnabled, runNow, deleteJob, confirmDialogEl };
 }
 
 function useSiteCronLoader(auth: AuthSession, slug: string, enabled: boolean) {
@@ -846,6 +1146,43 @@ export type SiteCronTabProps = {
   onEditSite?: (site: SiteItem) => void;
 };
 
+function SiteCronStaticGuide({
+  onUpgradeToInteractive,
+}: {
+  onUpgradeToInteractive?: () => void;
+}) {
+  return (
+    <div className="space-y-4" data-testid="site-cron-static-guide">
+      <div>
+        <h3 className="text-section font-semibold text-fg">定时任务</h3>
+        <p className="text-caption text-muted">
+          自动刷新数据、清理过期记录或定时同步内容需要网站启用服务端接口
+        </p>
+      </div>
+      <div className="oc-surface-card rounded-2xl py-10">
+        <EmptyState
+          icon={Clock}
+          title="当前为静态展示站，暂未启用服务端接口"
+          hint="静态展示站由边缘节点直接托管页面，暂不支持配置后端定时调度任务。如需定时刷新榜单、同步内容或处理表单数据，可以让 AI 帮你一键升级为互动应用。"
+          action={
+            onUpgradeToInteractive ? (
+              <Button
+                variant="primary"
+                size="sm"
+                className="rounded-full"
+                onClick={onUpgradeToInteractive}
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                让 AI 帮你升级为互动应用
+              </Button>
+            ) : undefined
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
 export function SiteCronTab({
   auth,
   slug,
@@ -896,36 +1233,7 @@ export function SiteCronTab({
       : undefined;
 
   if (isStaticSite) {
-    return (
-      <div className="space-y-4" data-testid="site-cron-static-guide">
-        <div>
-          <h3 className="text-section font-semibold text-fg">定时任务</h3>
-          <p className="text-caption text-muted">
-            自动刷新数据、清理过期记录或定时同步内容需要网站启用服务端接口
-          </p>
-        </div>
-        <div className="oc-surface-card rounded-2xl py-10">
-          <EmptyState
-            icon={Clock}
-            title="当前为静态展示站，暂未启用服务端接口"
-            hint="静态展示站由边缘节点直接托管页面，暂不支持配置后端定时调度任务。如需定时刷新榜单、同步内容或处理表单数据，可以让 AI 帮你一键升级为互动应用。"
-            action={
-              handleUpgradeToInteractive ? (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="rounded-full"
-                  onClick={handleUpgradeToInteractive}
-                >
-                  <Sparkles size={14} aria-hidden="true" />
-                  让 AI 帮你升级为互动应用
-                </Button>
-              ) : undefined
-            }
-          />
-        </div>
-      </div>
-    );
+    return <SiteCronStaticGuide onUpgradeToInteractive={handleUpgradeToInteractive} />;
   }
 
   const handleAskAiCreate = onAskAgent
@@ -994,6 +1302,7 @@ export function SiteCronTab({
         loading={loader.loading}
         jobs={loader.jobs}
         busyJobId={actions.busyJobId}
+        runningJobId={actions.runningJobId}
         readOnly={readOnly}
         onAskAiCreate={handleAskAiCreate}
         onStartCreate={() => {

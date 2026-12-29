@@ -112,7 +112,9 @@ describe('PublishFromSessionDialog', () => {
     expect(screen.getByText('帮我整理这份公开数据')).toBeInTheDocument()
     expect(screen.queryByText('内部提示')).not.toBeInTheDocument()
     expect(screen.getByText(/会剥离的内部角色/)).toBeInTheDocument()
-    expect(screen.getByText(/permission/)).toBeInTheDocument()
+    // 非开发者模式隐藏英文角色代码，展示中文说明且不暴露 "output 成果"
+    expect(screen.queryByText('permission')).not.toBeInTheDocument()
+    expect(screen.getByText(/仅列出当前会话生成的产出文件/)).toBeInTheDocument()
 
     fireEvent.change(screen.getByLabelText(/摘要/), {
       target: { value: '把一次真实会话变成可复查的教程快照。' },

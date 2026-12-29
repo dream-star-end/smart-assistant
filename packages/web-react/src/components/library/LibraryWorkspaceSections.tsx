@@ -350,7 +350,7 @@ function LibraryEmptyView({
                   }}
                 >
                   <Sparkles size={14} aria-hidden="true" />
-                  新建会话
+                  {onStartChatWithPrompt ? "去对话生成文档" : "新建会话"}
                 </Button>
               )}
             </div>

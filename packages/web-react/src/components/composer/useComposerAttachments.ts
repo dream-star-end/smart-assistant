@@ -58,6 +58,7 @@ function pickUploadableFiles(
   }
   if (accepted.length === 0) return [];
   const pickedBytes = accepted.reduce((sum, file) => sum + finiteAttachmentBytes(file.size), 0);
+  const room = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - currentCount);
   if (currentBytes + pickedBytes > MAX_UPLOAD_TOTAL_BYTES) {
     const message = attachmentTotalLimitMessage(currentBytes + pickedBytes);
     setNotice(message);
@@ -65,7 +66,6 @@ function pickUploadableFiles(
     return [];
   }
   if (oversized.length === 0) setNotice(null);
-  const room = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - currentCount);
   const arr = accepted.slice(0, room);
   const dropped = accepted.length - arr.length;
   if (dropped > 0) toast(`最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件，已忽略 ${dropped} 个`, "info");

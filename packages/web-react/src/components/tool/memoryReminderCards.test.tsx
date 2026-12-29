@@ -6,10 +6,14 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import { LIST_REMINDERS_TEXT } from "./__fixtures__/sessionToolTexts";
 import { parseReminderListOutput, renderReminderListCard } from "./memoryReminderCards";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setDeveloperModeEnabled(false);
+});
 
 describe("parseReminderListOutput 多行缝合(击穿案例)", () => {
   test("内嵌换行的系统任务标题被缝合,3 条全部解析(不整卡作废)", () => {
@@ -43,12 +47,19 @@ describe("parseReminderListOutput 多行缝合(击穿案例)", () => {
 });
 
 describe("renderReminderListCard", () => {
-  test("击穿 fixture → 渲染 3 张任务卡(不是文字墙)", () => {
+  test("击穿 fixture → 渲染 3 张任务卡(普通模式隐藏原始 Cron 与内部 ID，开发者模式展示)", () => {
     render(<div>{renderReminderListCard(LIST_REMINDERS_TEXT)}</div>);
     expect(screen.getByText("当前共有 3 个定时任务")).toBeInTheDocument();
+    expect(screen.queryByText("daily-reflection")).not.toBeInTheDocument();
+    expect(screen.queryByText("17 3 * * *")).not.toBeInTheDocument();
+
+    cleanup();
+    setDeveloperModeEnabled(true);
+    render(<div>{renderReminderListCard(LIST_REMINDERS_TEXT)}</div>);
     expect(screen.getByText("daily-reflection")).toBeInTheDocument();
     expect(screen.getByText("weekly-curation")).toBeInTheDocument();
     expect(screen.getByText("skill-check")).toBeInTheDocument();
+    expect(screen.getByText("17 3 * * *")).toBeInTheDocument();
   });
 
   test("系统任务渲染「系统」徽标", () => {

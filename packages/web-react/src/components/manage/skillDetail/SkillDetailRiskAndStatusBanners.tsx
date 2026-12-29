@@ -173,7 +173,7 @@ export function SkillDetailStatusAlerts({
             </div>
             <p className="text-caption opacity-90">
               {lifecycle.isRevoked
-                ? "管理员已撤销该技能的上架状态，建议立即卸载以停止使用并清理容器本地目录。"
+                ? "管理员已撤销该技能的上架状态，建议立即卸载以停止使用并清理本地文件。"
                 : "作者已将该技能下架，不再提供版本更新或维护；如不再需要建议卸载清理。"}
             </p>
           </div>

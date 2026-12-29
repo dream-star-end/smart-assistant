@@ -9,6 +9,10 @@ import type {
 } from "@openclaude/protocol/browser";
 import type { PublicModel } from "../../lib/types";
 import { isAntigravityModelForUi } from "../../lib/chat/swarmDetect";
+import { formatCredits } from "../../lib/utils";
+
+/** 平台统一换算口径：1 USD = 6.7905 CNY（protocol computeCost），¥1 = 100 积分。 */
+const ROUNDTABLE_CREDITS_PER_USD = 679.05;
 
 export const ROUNDTABLE_STAGE_STEPS: readonly {
   stage: RoundtableStage;
@@ -18,7 +22,7 @@ export const ROUNDTABLE_STAGE_STEPS: readonly {
   { stage: "planning", label: "摸排组局", shortLabel: "摸排" },
   { stage: "opening", label: "独立盲投", shortLabel: "盲投" },
   { stage: "cross_exam", label: "交锋辩论", shortLabel: "交锋" },
-  { stage: "judging", label: "Carbon 裁判", shortLabel: "裁判" },
+  { stage: "judging", label: "圆桌主持", shortLabel: "主持" },
   { stage: "paused_for_user", label: "待你拍板", shortLabel: "拍板" },
   { stage: "concluded", label: "已决议", shortLabel: "决议" },
 ];
@@ -27,7 +31,7 @@ export function isRoundtableSnapshot(snapshot: SwarmSnapshot | null | undefined)
   return snapshot?.boardMode === "roundtable";
 }
 
-export function roundtableStageMeta(stage?: RoundtableStage): {
+export function roundtableStageMeta(stage?: RoundtableStage, developerMode = false): {
   stage: RoundtableStage;
   label: string;
   tone: "accent" | "success" | "warning" | "neutral";
@@ -71,7 +75,7 @@ export function roundtableStageMeta(stage?: RoundtableStage): {
     case "judging":
       return {
         stage: "judging",
-        label: "Carbon 裁判",
+        label: developerMode ? "Carbon 裁判" : "圆桌主持",
         tone: "accent",
         index: 3,
         isLive: true,
@@ -156,11 +160,16 @@ export function formatRoundtableEffortLabel(effort?: string): string | null {
   }
 }
 
-export function formatRoundtableCostUsd(costUsd?: number): string {
+export function formatRoundtableCostUsd(
+  costUsd?: number,
+  opts?: { developerMode?: boolean },
+): string {
   if (typeof costUsd !== "number" || !Number.isFinite(costUsd) || costUsd <= 0) return "";
-  if (costUsd < 0.001) return "<$0.001";
-  if (costUsd < 0.1) return `$${costUsd.toFixed(3)}`;
-  return `$${costUsd.toFixed(2)}`;
+  const usdText =
+    costUsd < 0.001 ? "<$0.001" : costUsd < 0.1 ? `$${costUsd.toFixed(3)}` : `$${costUsd.toFixed(2)}`;
+  const estCredits = Math.max(1, Math.round(costUsd * ROUNDTABLE_CREDITS_PER_USD));
+  const creditsText = `约 ${formatCredits(String(estCredits))} 积分`;
+  return opts?.developerMode ? `${creditsText} (${usdText})` : creditsText;
 }
 
 export function roundtableMemberDisplayName(member: SwarmMemberSnapshot): string {
@@ -172,12 +181,13 @@ export function roundtablePostSpeakerName(
   agent: string,
   member?: SwarmMemberSnapshot,
   tag?: RoundtablePostTag,
+  developerMode = false,
 ): string {
   const lower = agent.trim().toLowerCase();
   if (tag === "user" || lower === "user") return "主席";
   if (tag === "briefing" || lower === "chair-planner") return "主模型组局";
   if (tag === "judge" || lower === "carbon-judge" || lower.includes("judge")) {
-    return member?.displayName?.trim() || "Carbon 裁判";
+    return member?.displayName?.trim() || (developerMode ? "Carbon 裁判" : "圆桌主持人");
   }
   if (member) return roundtableMemberDisplayName(member);
   return agent;

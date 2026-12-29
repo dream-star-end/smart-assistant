@@ -542,7 +542,7 @@ describe("ChatHeader Web ↔ Desktop 跨端协同入口", () => {
     openOverflowMenu();
 
     const item = await screen.findByTestId("overflow-open-in-desktop-item");
-    expect(item).toHaveTextContent("在桌面端打开");
+    expect(item).toHaveTextContent("在桌面版打开");
     expect(item).toHaveClass("hidden", "sm:flex");
     expect(screen.queryByTestId("overflow-open-in-browser-item")).toBeNull();
     expect(screen.queryByTestId("overflow-desktop-pilot-item")).toBeNull();

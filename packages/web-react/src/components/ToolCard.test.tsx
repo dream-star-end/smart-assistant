@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
+import { setDeveloperModeEnabled } from "../lib/developerMode";
 import { MediaSignProvider } from "./chat/media";
 import { ToolCard } from "./ToolCard";
 import { preloadToolBody } from "./tool/lazyToolBody";
@@ -9,7 +10,10 @@ import { loadBeforeAll } from "../test/moduleLoad";
 // These tests assert expanded tool bodies synchronously, so the lazy chunk must be loaded first.
 loadBeforeAll(preloadToolBody);
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setDeveloperModeEnabled(false);
+});
 
 describe("ToolCard 二级分派 + 状态 (P5)", () => {
   test("带 task_ids 的 TaskOutput 标签是等待输出", () => {
@@ -27,16 +31,26 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     expect(screen.getByText(/等待后台命令/)).toBeInTheDocument();
   });
 
-  test("Bash 运行中：spinner + 默认展开终端命令", () => {
+  test("Bash 运行中：非开发者模式默认折叠保留一行进度，开发者模式默认展开终端命令", () => {
     const { container } = render(
       <ToolCard message={{ toolName: "Bash", inputJson: { command: "ls -la" }, _completed: false }} />,
     );
     expect(screen.getByText("终端")).toBeInTheDocument();
-    // 运行中 → spinner（animate-spin）
     expect(container.querySelector(".animate-spin")).toBeInTheDocument();
-    // 运行中默认展开 → 命令出现两处：header 摘要 + 展开体终端行
-    expect(screen.getAllByText("ls -la")).toHaveLength(2);
+    // 非开发者模式下底层 Bash 运行中默认折叠，仅保留表头摘要
+    expect(screen.getAllByText("ls -la")).toHaveLength(1);
     expect(screen.getByTitle("ls -la")).toHaveClass("truncate");
+    // 点击表头可按需展开，直接展示状态摘要与终端命令
+    fireEvent.click(screen.getByRole("button", { name: /终端/ }));
+    expect(screen.getAllByText("ls -la")).toHaveLength(2);
+
+    cleanup();
+    setDeveloperModeEnabled(true);
+    render(
+      <ToolCard message={{ toolName: "Bash", inputJson: { command: "ls -la" }, _completed: false }} />,
+    );
+    // 开发者模式下运行中默认展开，命令出现两处：header 摘要 + 展开体终端行
+    expect(screen.getAllByText("ls -la")).toHaveLength(2);
   });
 
   test("被中断 turn 的未完成历史子任务显示已取消，不再伪装运行中", () => {
@@ -136,13 +150,19 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     expect(pre?.textContent).not.toMatch(/\[33m|\[2m|\[22m|\[39m|\[32m/);
   });
 
-  test("Bash heredoc 纯写文件：显示写入文件语义卡，展开仍保留原始命令", () => {
+  test("Bash heredoc 纯写文件：普通模式收起原始命令，开发者模式直出原始命令", () => {
     const command = "mkdir -p packages/web-react/src && cat > packages/web-react/src/demo.ts <<'EOF'\nexport const x = 1;\nEOF";
     render(<ToolCard message={{ toolName: "Bash", inputJson: { command }, _completed: true, output: "ok" }} />);
     expect(screen.getByText("写入文件")).toBeInTheDocument();
     expect(screen.getByText("…/web-react/src/demo.ts")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button"));
     expect(screen.getByText("已写入 1 个文件")).toBeInTheDocument();
+    expect(screen.getByText("原始终端命令")).toBeInTheDocument();
+
+    cleanup();
+    setDeveloperModeEnabled(true);
+    render(<ToolCard message={{ toolName: "Bash", inputJson: { command }, _completed: true, output: "ok" }} />);
+    fireEvent.click(screen.getByRole("button"));
     expect(screen.getByText("原始终端命令")).toBeInTheDocument();
     const pre = document.querySelector("pre");
     expect(pre?.textContent).toContain("$ mkdir -p packages/web-react/src");
@@ -200,7 +220,7 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     expect(screen.queryByText("查看原始完整记录")).not.toBeInTheDocument();
   });
 
-  test("Bash heredoc 失败：错误输出仍可见，非纯写命令不误标", () => {
+  test("Bash heredoc 失败：错误走人话与技术详情，非纯写命令不误标", () => {
     const command = "cat > a.ts <<'EOF'\ncontent\nEOF";
     render(
       <ToolCard
@@ -214,12 +234,10 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
       />,
     );
     expect(screen.getByText("写入文件")).toBeInTheDocument();
-    // F1:不再藏成中性「已结束」,徽标如实标「未成功」(但不用「失败」字眼恐吓)。
     expect(screen.getByText("未成功")).toBeInTheDocument();
     expect(screen.queryByText("失败")).not.toBeInTheDocument();
-    // 未成功的卡默认展开:错误详情免点击直接可见。
-    expect(screen.getByText("写入文件命令失败")).toBeInTheDocument();
-    expect(document.querySelector("pre")?.textContent).toContain("Permission denied");
+    expect(screen.getByText("写入文件未成功，请稍后重试")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /技术详情/ })).toBeInTheDocument();
     cleanup();
 
     render(
@@ -309,10 +327,18 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
       />,
     );
     expect(screen.getByText("未成功")).toBeInTheDocument();
-    // 用「未成功」不用「失败」,颜色用淡色(oc-card-danger-subtle)不用大红。
     expect(screen.queryByText("失败")).not.toBeInTheDocument();
     expect(container.querySelector(".oc-card-danger-subtle")).toBeInTheDocument();
-    // 默认展开:错误详情免点击可见;错误首行同时进表头摘要区(至少出现一处)。
+    expect(screen.getAllByText("denied").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByTestId("error-tech-details")).toHaveTextContent("denied");
+
+    cleanup();
+    setDeveloperModeEnabled(true);
+    render(
+      <ToolCard
+        message={{ toolName: "Write", inputJson: { file_path: "/a" }, error: true, _completed: true, output: "denied" }}
+      />,
+    );
     expect(screen.getAllByText("denied").length).toBeGreaterThanOrEqual(2);
   });
 
@@ -970,7 +996,10 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
     expect(screen.getByText("当前共有 3 个定时任务")).toBeInTheDocument();
     expect(screen.getAllByText("daily-reflection").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("weekly-curation").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("skill-check").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Quick skill extraction pass")).toBeInTheDocument();
+    // 普通模式隐藏内部 ID 与原始 Cron
+    expect(screen.queryByText("skill-check")).not.toBeInTheDocument();
+    expect(screen.queryByText("17 3 * * *")).not.toBeInTheDocument();
     expect(document.body.textContent || "").not.toContain("- **daily-reflection**");
   });
 
@@ -1033,24 +1062,24 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
       "create_reminder",
       { schedule: "bad cron", message: "喝水" },
       "error: 创建提醒失败: bad cron",
-      "创建提醒失败",
+      "创建提醒未成功",
       "",
     ],
     [
       "update_reminder",
       { id: "missing", schedule: "0 9 * * *" },
       "error: 任务不存在: missing(用 list_reminders 查 ID)",
-      "修改任务失败",
+      "修改任务未成功",
       "任务信息已更新",
     ],
     [
       "delete_reminder",
       { id: "missing" },
       "error: 任务不存在: missing(用 list_reminders 查 ID)",
-      "删除任务失败",
+      "删除任务未成功",
       "这个任务不会再触发。",
     ],
-  ])("openclaude-memory %s 失败时展示 raw error 而不是成功文案", (op, inputJson, output, title, misleading) => {
+  ])("openclaude-memory %s 失败时展示人话错误与技术详情而不是成功文案", (op, inputJson, output, title, misleading) => {
     render(
       <ToolCard
         message={{
@@ -1062,10 +1091,7 @@ describe("ToolCard 二级分派 + 状态 (P5)", () => {
         }}
       />,
     );
-    // 表头徽标与卡内徽标口径一致,都是「未成功」(T-29:不再一处「未成功」一处「失败」)。
     expect(screen.getAllByText("未成功").length).toBeGreaterThanOrEqual(2);
-    expect(screen.queryByText("失败")).not.toBeInTheDocument();
-    // F1:未成功默认展开,错误标题与原因免点击可见;原因去掉给模型看的 `error:` 前缀(T-29)。
     expect(screen.getByText(title)).toBeInTheDocument();
     const reason = output.replace(/^error:\s*/i, "");
     expect(document.body.textContent || "").toContain(reason);
@@ -1649,7 +1675,8 @@ describe("T-02/T-03:Cursor shell 信封的表头摘要与展开体", () => {
     isBackground: false,
   });
 
-  test("表头错误摘要取 stderr 首行,不露 JSON;展开体拆成 stdout / stderr / 退出码", () => {
+  test("表头错误摘要取 stderr 首行,不露 JSON;开发者模式展开体拆成 stdout / stderr / 退出码", () => {
+    setDeveloperModeEnabled(true);
     render(<ToolCard message={{ toolName: "Bash", inputJson: { command: "npm test" }, output: envelope, _completed: true }} />);
     expect(screen.getByText("未成功")).toBeInTheDocument();
     const header = screen.getByRole("button", { name: /终端/ });
@@ -1720,6 +1747,7 @@ describe("T-09:终端输出接展开原语,不再是嵌套滚动区", () => {
   });
 
   test("bashTail 头部截断提示用千分位数字、中文标点", () => {
+    setDeveloperModeEnabled(true);
     render(
       <ToolCard
         message={{

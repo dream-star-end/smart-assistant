@@ -72,7 +72,7 @@ export function useSystemActionReply(
       // billing/availability checks; never resubmit the action on a send error.
       try {
         if (current.current !== bound || await notifyAgent(bound.detail.id, session) === false) {
-          toast("操作已有回执，消息未发给 Agent。请查看卡片，无需再次确认。", "info");
+          toast("操作已有回执，消息未发给助手。请查看卡片，无需再次确认。", "info");
         }
       } catch {
         toast("操作已有回执，消息送达未核实。请查看卡片，无需再次确认。", "info");
@@ -155,7 +155,7 @@ export function useSystemActionReply(
         </div>
       )}
       <p className="mt-1 text-micro text-faint">
-        确认后将消息发给 Agent 核对结果，按当前模型计费。
+        确认后将消息发给助手核对结果，按当前模型计费。
       </p>
     </output>
   );

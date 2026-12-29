@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ChatMessage } from "../lib/chat/model";
 import { MessageBoundary } from "./MessageBoundary";
@@ -101,6 +101,33 @@ describe("MessageBoundary per-message 错误边界", () => {
     expect(screen.getByText("后一条消息")).toBeInTheDocument();
     expect(screen.getByText("该条内容暂时无法显示")).toBeInTheDocument();
     expect(screen.queryByText("坏计划")).toBeNull();
+    err.mockRestore();
+  });
+
+  test("提供重试渲染与复制原文入口，点击重试可恢复正常显示", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    let shouldThrow = true;
+    function FlakyChild() {
+      if (shouldThrow) throw new Error("瞬态渲染异常");
+      return <div>恢复后的正文</div>;
+    }
+    render(
+      <MessageBoundary messageId="m-retry" sig="s-same" rawText="原始消息正文">
+        <FlakyChild />
+      </MessageBoundary>,
+    );
+    expect(screen.getByText("该条内容暂时无法显示")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "复制原文" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("原始消息正文"));
+
+    shouldThrow = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试渲染" }));
+    expect(screen.getByText("恢复后的正文")).toBeInTheDocument();
     err.mockRestore();
   });
 });

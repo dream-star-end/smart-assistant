@@ -214,8 +214,8 @@ function parseEdgeErrorBody(rawBuf: Buffer): { code: string; message: string } {
   try {
     const parsed = JSON.parse(rawBuf.toString('utf8')) as { error?: { code?: string; message?: string } }
     return { code: parsed.error?.code ?? '', message: parsed.error?.message ?? '' }
-  } catch (err) {
-    void err
+  } catch {
+    // A proxy can return a non-JSON response; throwEdgeHttpError still reports its HTTP status.
     return { code: '', message: '' }
   }
 }

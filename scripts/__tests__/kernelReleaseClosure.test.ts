@@ -68,7 +68,7 @@ describe('kernel release closure', () => {
       if (!('@openclaude/kernel' in deps)) continue
       const tsc = json(`${dir}/tsconfig.json`)
       assert.ok(
-        tsc.references?.some((r: { path: string }) => r.path === '../kernel'),
+        tsc.references?.some((r: { path: string }) => path.resolve(ROOT, dir, r.path) === path.resolve(ROOT, KERNEL)),
         `${dir} tsconfig references kernel`,
       )
       const dependents: string[] = TYPECHECK_DEPENDENTS[KERNEL]

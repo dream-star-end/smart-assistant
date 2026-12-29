@@ -119,6 +119,12 @@ const STATUS_QUICK_PILLS = [
   { value: "issue", label: "异常或停用" },
 ] as const;
 
+function quotaClassLabel(cls: AccountRow["cursor_quota_class"]): string {
+  if (cls === "other_ok") return "全模型可用";
+  if (cls === "cursor_only") return "仅基础模型";
+  return "未观察";
+}
+
 function errMsg(e: unknown): string {
   return apiErrorMessage(e, "请求失败");
 }
@@ -138,6 +144,99 @@ function keyMembersOf(pools: PoolsResponse | null, service: string): PoolView | 
   const members = pool.members.filter((m) => m.memberKind !== "account" && m.memberKind !== "box_profile");
   if (members.length === 0 && !pool.accepts_api_keys) return null;
   return { ...pool, members };
+}
+
+function StatusQuickPills({
+  status,
+  onStatusChange,
+}: {
+  status: string;
+  onStatusChange: (v: string) => void;
+}) {
+  return (
+    <fieldset
+      aria-label="状态快捷筛选"
+      className="m-0 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0"
+    >
+      {STATUS_QUICK_PILLS.map((pill) => {
+        const active =
+          pill.value === "issue"
+            ? status === "issue" || status === "disabled" || status === "banned"
+            : status === pill.value;
+        return (
+          <button
+            key={pill.value || "all"}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onStatusChange(pill.value)}
+            className={cn(
+              "oc-btn-tactile rounded-full px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+              active
+                ? "oc-surface-card font-semibold text-accent"
+                : "font-medium text-muted hover:bg-hover hover:text-fg",
+            )}
+          >
+            {pill.label}
+          </button>
+        );
+      })}
+    </fieldset>
+  );
+}
+
+function ProviderQuickNav({
+  allProviders,
+  provider,
+  totalVisible,
+  providerCounts,
+  onProviderChange,
+}: {
+  allProviders: boolean;
+  provider: string;
+  totalVisible: number;
+  providerCounts: Record<string, number>;
+  onProviderChange: (v: string) => void;
+}) {
+  return (
+    <nav aria-label="服务商快捷跳转" className="flex flex-wrap items-center gap-1.5">
+      <button
+        type="button"
+        aria-pressed={allProviders}
+        onClick={() => onProviderChange("")}
+        className={cn(
+          "oc-btn-tactile rounded-full border px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+          allProviders
+            ? "border-accent/40 bg-accent-soft/60 font-semibold text-accent"
+            : "border-border bg-surface/60 font-medium text-muted hover:bg-hover hover:text-fg",
+        )}
+      >
+        全部服务商 ({totalVisible})
+      </button>
+      {PROVIDER_SECTIONS.map((sec) => {
+        const active = provider === sec.id;
+        const cnt = providerCounts[sec.id] ?? 0;
+        return (
+          <button
+            key={sec.id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onProviderChange(active ? "" : sec.id)}
+            className={cn(
+              "oc-btn-tactile rounded-full border px-3 py-1 text-meta tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+              active
+                ? "border-accent/40 bg-accent-soft/60 font-semibold text-accent"
+                : "border-border bg-surface/60 font-medium text-muted hover:bg-hover hover:text-fg",
+            )}
+          >
+            {sec.shortLabel} ({cnt})
+          </button>
+        );
+      })}
+    </nav>
+  );
 }
 
 export default function AccountsPage() {
@@ -223,6 +322,7 @@ export default function AccountsPage() {
   const [cursorUsageAcc, setCursorUsageAcc] = useState<{ id: string; label: string } | null>(null);
   const [grokUsageAcc, setGrokUsageAcc] = useState<{ id: string; label: string } | null>(null);
   const [boxClaudeAcc, setBoxClaudeAcc] = useState<{ id: string; label: string } | null>(null);
+  const [refreshingIds, setRefreshingIds] = useState<Set<string>>(() => new Set());
 
   const onStatusChange = useCallback((v: string) => {
     setStatus(v);
@@ -237,7 +337,7 @@ export default function AccountsPage() {
     async (a: AccountRow) => {
       const ok = await confirm({
         title: `释放账号冷却 #${a.id}`,
-        body: `账号:${a.label}。清除 cooldown 与 last_error,不修改 status。`,
+        body: `账号：${a.label}。将清除冷却时间与最近报错记录，不会修改账号启停状态。`,
       });
       if (!ok) return;
       try {
@@ -245,7 +345,7 @@ export default function AccountsPage() {
         toast(`#${a.id} 冷却已释放`, "success");
         refresh();
       } catch (e) {
-        toast(`释放失败:${errMsg(e)}`, "error");
+        toast(`释放失败：${errMsg(e)}`, "error");
       }
     },
     [confirm, toast, refresh],
@@ -255,7 +355,7 @@ export default function AccountsPage() {
     async (a: AccountRow) => {
       const ok = await confirm({
         title: `重置 Cursor 配额分类 #${a.id}`,
-        body: `账号:${a.label}。将两池学习状态从 ${a.cursor_quota_class} 重置为未观察 (unknown)，直接放开 Opus / Other Models 调度。`,
+        body: `账号：${a.label}。将两池学习状态从「${quotaClassLabel(a.cursor_quota_class)}」重置为「未观察」，直接放开 Opus / 其他高级模型调度。`,
       });
       if (!ok) return;
       try {
@@ -265,7 +365,7 @@ export default function AccountsPage() {
         toast(`#${a.id} 配额分类已重置为未观察`, "success");
         refresh();
       } catch (e) {
-        toast(`重置失败:${errMsg(e)}`, "error");
+        toast(`重置失败：${errMsg(e)}`, "error");
       }
     },
     [confirm, toast, refresh],
@@ -291,18 +391,30 @@ export default function AccountsPage() {
     [confirm, toast, refresh],
   );
 
-  // 0262 — 立即回源刷新一行的 Sand 用量(同 sweeper 路径:落库 + 重算 slot 权重)。
+  // 0262 — 立即回源刷新一行的代理会话用量(同 sweeper 路径:落库 + 重算 slot 权重)。
   const doRefreshCursorUsage = useCallback(
     async (a: AccountRow) => {
+      if (refreshingIds.has(a.id)) return;
+      setRefreshingIds((prev) => {
+        const next = new Set(prev);
+        next.add(a.id);
+        return next;
+      });
       try {
         await adminGet(`/accounts/${encodeURIComponent(a.id)}/cursor-usage?refresh=1`);
-        toast(`#${a.id} Sand 用量已刷新`, "success");
+        toast(`#${a.id} 代理会话用量已刷新`, "success");
         refresh();
       } catch (e) {
-        toast(`刷新失败:${errMsg(e)}`, "error");
+        toast(`刷新失败：${errMsg(e)}`, "error");
+      } finally {
+        setRefreshingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(a.id);
+          return next;
+        });
       }
     },
-    [toast, refresh],
+    [refreshingIds, toast, refresh],
   );
 
   // OCV5-424 — API keys and Antigravity accounts are enabled / disabled from their pool row.
@@ -332,15 +444,27 @@ export default function AccountsPage() {
   // 0276 — 立即回源刷新一行的 Grok 周额度(同 grokUsageSweeper 路径)。
   const doRefreshGrokUsage = useCallback(
     async (a: AccountRow) => {
+      if (refreshingIds.has(a.id)) return;
+      setRefreshingIds((prev) => {
+        const next = new Set(prev);
+        next.add(a.id);
+        return next;
+      });
       try {
         await adminGet(`/accounts/${encodeURIComponent(a.id)}/grok-usage?refresh=1`);
         toast(`#${a.id} Grok 额度已刷新`, "success");
         refresh();
       } catch (e) {
-        toast(`刷新失败:${errMsg(e)}`, "error");
+        toast(`刷新失败：${errMsg(e)}`, "error");
+      } finally {
+        setRefreshingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(a.id);
+          return next;
+        });
       }
     },
-    [toast, refresh],
+    [refreshingIds, toast, refresh],
   );
 
   const columns: Column<AccountRow>[] = [
@@ -452,8 +576,15 @@ export default function AccountsPage() {
       render: (a) => {
         const cooling = isAccountCooling(a);
         const actions = SECTION_BY_ID.get(a.provider)?.actions?.(a);
+        const isRefreshing = refreshingIds.has(a.id);
         return (
           <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+            {isRefreshing && (
+              <span className="inline-flex items-center gap-1 px-1.5 text-caption text-accent">
+                <RefreshCw size={12} className="animate-spin" aria-hidden="true" />
+                刷新中…
+              </span>
+            )}
             {cooling && (
               <Button size="sm" variant="secondary" onClick={() => doReset(a)}>
                 释放冷却
@@ -477,7 +608,7 @@ export default function AccountsPage() {
                 )}
                 {actions?.resetQuotaClass && (
                   <DropdownMenuItem onSelect={() => doResetQuotaClass(a)}>
-                    重置配额分类 (解除 {a.cursor_quota_class})
+                    重置配额分类（当前：{quotaClassLabel(a.cursor_quota_class)}）
                   </DropdownMenuItem>
                 )}
                 {actions?.sandSession && (
@@ -491,8 +622,8 @@ export default function AccountsPage() {
                   </DropdownMenuItem>
                 )}
                 {actions?.sandSession && (
-                  <DropdownMenuItem onSelect={() => doRefreshCursorUsage(a)}>
-                    立即刷新 Sand 用量
+                  <DropdownMenuItem disabled={isRefreshing} onSelect={() => void doRefreshCursorUsage(a)}>
+                    {isRefreshing ? "正在刷新代理会话用量…" : "立即刷新代理会话用量"}
                   </DropdownMenuItem>
                 )}
                 {actions?.grokUsage && (
@@ -501,8 +632,8 @@ export default function AccountsPage() {
                   </DropdownMenuItem>
                 )}
                 {actions?.grokUsage && (
-                  <DropdownMenuItem onSelect={() => doRefreshGrokUsage(a)}>
-                    立即刷新 Grok 额度
+                  <DropdownMenuItem disabled={isRefreshing} onSelect={() => void doRefreshGrokUsage(a)}>
+                    {isRefreshing ? "正在刷新 Grok 额度…" : "立即刷新 Grok 额度"}
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuItem onSelect={() => setRecentAcc({ id: a.id, label: a.label })}>
@@ -627,34 +758,7 @@ export default function AccountsPage() {
           debounceMs={0}
           placeholder="搜索账号名、编号或出口代理…"
         />
-        <fieldset
-          aria-label="状态快捷筛选"
-          className="m-0 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0"
-        >
-          {STATUS_QUICK_PILLS.map((pill) => {
-            const active =
-              pill.value === "issue"
-                ? status === "issue" || status === "disabled" || status === "banned"
-                : status === pill.value;
-            return (
-              <button
-                key={pill.value || "all"}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onStatusChange(pill.value)}
-                className={cn(
-                  "oc-btn-tactile rounded-full px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
-                  active
-                    ? "oc-surface-card font-semibold text-accent"
-                    : "font-medium text-muted hover:bg-hover hover:text-fg",
-                )}
-              >
-                {pill.label}
-              </button>
-            );
-          })}
-        </fieldset>
+        <StatusQuickPills status={status} onStatusChange={onStatusChange} />
         <SelectFilter
           label="服务商"
           value={provider}
@@ -676,46 +780,13 @@ export default function AccountsPage() {
         />
       </FilterBar>
 
-      <nav
-        aria-label="服务商快捷跳转"
-        className="flex flex-wrap items-center gap-1.5"
-      >
-        <button
-          type="button"
-          aria-pressed={allProviders}
-          onClick={() => onProviderChange("")}
-          className={cn(
-            "oc-btn-tactile rounded-full border px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
-            allProviders
-              ? "border-accent/40 bg-accent-soft/60 font-semibold text-accent"
-              : "border-border bg-surface/60 font-medium text-muted hover:bg-hover hover:text-fg",
-          )}
-        >
-          全部服务商 ({visibleRows.length})
-        </button>
-        {PROVIDER_SECTIONS.map((sec) => {
-          const active = provider === sec.id;
-          const cnt = providerCounts[sec.id] ?? 0;
-          return (
-            <button
-              key={sec.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => onProviderChange(active ? "" : sec.id)}
-              className={cn(
-                "oc-btn-tactile rounded-full border px-3 py-1 text-meta tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
-                active
-                  ? "border-accent/40 bg-accent-soft/60 font-semibold text-accent"
-                  : "border-border bg-surface/60 font-medium text-muted hover:bg-hover hover:text-fg",
-              )}
-            >
-              {sec.shortLabel} ({cnt})
-            </button>
-          );
-        })}
-      </nav>
+      <ProviderQuickNav
+        allProviders={allProviders}
+        provider={provider}
+        totalVisible={visibleRows.length}
+        providerCounts={providerCounts}
+        onProviderChange={onProviderChange}
+      />
 
       {error ? (
         <div className="oc-callout oc-callout-danger rounded-xl px-4 py-6 text-center text-sm text-danger">

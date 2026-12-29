@@ -158,12 +158,19 @@ SQL
 # P2 #5/#7: CAS 终态迁移（区分“正常 CAS 未命中”与“真 SQLite 错误”，绝不中止整个 tick）；
 # 并在同一事务内写入一条终态墓碑归属记录到 lease 表（status 为 failed/satisfied，绝非 ready），
 # 确保即便回滚到旧版 worker 消费共享 outbox，也能准确反查 owner_uid / ticket_ref 完成会话降级投递。
-transition_pr_lease_with_outbox() { # <id> <waiting snapshot predicate> <to> <detail> <body> [extra_set_sql] [terminal_sha]
+transition_pr_lease_with_outbox() { # <id> <waiting snapshot predicate> <to> <detail> <body> [extra_set_sql] [terminal_sha] [drift_head]
   local id="$1" from=waiting pr_match="${2:?missing PR snapshot}" to="$3" detail="$4" body="$5" extra_set="${6:-}" tsha="${7:-}" tk tt
   IFS=$'\t' read -r tk tt < <(pr_lease_callback_target "$id")
-  local result_patch result_merge now changed=""
+  local result_patch result_merge now changed="" drift_head="${8:-}" delay=0
   now="$(lease_now)"
-  result_patch="$(jq -cn --arg d "$detail" '{detail:$d}')" || return 1
+  # Stop the old merge immediately. Only its session notification gets a
+  # re-lock window; never infer the replacement from the abbreviated message.
+  if [[ "$tk" == session && "$to" == failed ]] && lease_valid_sha "$drift_head"; then
+    result_patch="$(jq -cn --arg d "$detail" --arg h "$drift_head" '{detail:$d,prHeadDrift:{actualSha:$h}}')" || return 1
+    if (( LEASE_NOTIFY_DEADLINE_SECONDS > 60 )); then delay=60; fi
+  else
+    result_patch="$(jq -cn --arg d "$detail" '{detail:$d}')" || return 1
+  fi
   result_merge="$(lease_json_object_merge_sql result_json "$result_patch")" || return 1
   if ! changed="$(lease_tx <<SQL
 .bail on
@@ -182,7 +189,7 @@ INSERT OR IGNORE INTO lease(id,resource,mode,status,owner,owner_uid,callback_ses
   WHERE p.id='$(lease_q "$id")' AND (SELECT changed FROM _pr_cas)=1;
 INSERT OR IGNORE INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,attempts,next_attempt_at,deadline,created_at)
  SELECT '$(lease_q "lease:$id:$to")','$(lease_transport_id "lease:$id:$to")','$(lease_q "$id")','$to','$(lease_q "$tk")','$(lease_q "$tt")','$(lease_q "$body")',
-        'pending',0,strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+        'pending',0,strftime('%Y-%m-%dT%H:%M:%SZ','now','+$delay seconds'),
         strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds'),'$now'
   WHERE (SELECT changed FROM _pr_cas)=1;
 INSERT INTO event(subject_id,event,actor,detail,created_at)
@@ -349,7 +356,7 @@ SQL
       fi
       if [[ "$pr_head_sha" != "$am_locked_sha" ]]; then
         transition_pr_lease_with_outbox "$id" "$pr_match" failed "PR #$pr_num head SHA 漂移(locked=${am_locked_sha:0:12} actual=${pr_head_sha:0:12})" \
-          "$(lease_body_pr_head_drifted "$id" "$pr_num" "$am_locked_sha" "${pr_head_sha:-empty}" "$pr_url")" || true
+          "$(lease_body_pr_head_drifted "$id" "$pr_num" "$am_locked_sha" "${pr_head_sha:-empty}" "$pr_url")" "" "" "$pr_head_sha" || true
         continue
       fi
       if [[ "$pr_draft" == "true" ]]; then
@@ -1935,7 +1942,12 @@ deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
   local payload
   payload="$(jq -cn --arg uid "$uid" --arg sid "$sid" --arg agent "$agent" --arg cmid "$tid" --arg text "$body" '{uid:$uid,sessionId:$sid,agentId:$agent,clientMessageId:$cmid,text:$text}')"
   local scoped
-  scoped="$(lease_sql "SELECT count(*) FROM release_subscription_v1 WHERE lease_id='$(lease_q "$lid")';")" || return
+  # A replacement may have retired this row after the tick took its snapshot
+  # (including during session pacing). Recheck even for legacy transports.
+  scoped="$(lease_sql "SELECT EXISTS(SELECT 1 FROM release_subscription_v1 WHERE lease_id=o.lease_id)
+                       FROM outbox o WHERE o.id='$(lease_q "$id")' AND o.status='pending'
+                         AND o.target_kind='session' AND o.target='$(lease_q "$sk")';")" || return
+  if [[ -z "$scoped" ]]; then _last_session_delivery_outcome="superseded"; return 0; fi
   if [[ "$scoped" == 1 ]]; then
     payload="$(jq -c '.deliveryVersion=1' <<<"$payload")"
   fi
@@ -2269,6 +2281,16 @@ main() {
     fi
   else
     wlog "recovery pending: hold dispatch until reconciliation"
+  fi
+  # Only accelerate already-blocked verification. Never delay failure delivery
+  # or train dispatch to compute a scope. Missing evidence keeps the full gate.
+  if [[ "$DRY" == 0 && "$AR_BLOCK_DISPATCH" == 0 ]] && (( cnt_due_outbox > 0 && cnt_open_trains == 0 )) &&
+     [[ "$(lease_sql "SELECT 1 FROM outbox WHERE status='pending' AND kind='satisfied' AND target_kind='session' AND last_error='runtime_handoff' LIMIT 1;" 2>/dev/null || true)" == 1 ]]; then
+    local committed_sha
+    if committed_sha="$(lease_live_committed_sha 2>/dev/null)"; then
+      timeout -k 1 2 python3 -I -B "$SCRIPT_DIR/lib/v5_lease_verify_scope.py" "$LEASE_DB" "$LEASE_REPO_ROOT" \
+        "$committed_sha" "$(lease_live_rel_path)" || wlog "verify scope deferred; retaining full writer verification"
+    fi
   fi
   if (( cnt_due_outbox > 0 || cnt_alerts > 0 || cnt_pend_fail > 0 || pend_fail_ran || cnt_pr_alert > 0 || settled_once || cnt_unnotified_tr > 0 || pr_ran || cnt_granted > 0 || cnt_reg > 0 )); then
     deliver_outbox remaining "${early_ids[@]}"

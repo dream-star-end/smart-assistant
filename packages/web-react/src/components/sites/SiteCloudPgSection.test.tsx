@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import type { SitePgDatabaseInfo, SitePgOverview, SitePgTierSpec } from "../../lib/sitesApi";
 import { consumeSubscribeIntent, resetSubscribeUiState } from "../../lib/subscribeIntent";
 import type { AuthSession } from "../../lib/types";
@@ -66,17 +67,23 @@ function okJson(body: unknown, status = 200) {
 
 describe("SiteCloudPgSection", () => {
   beforeEach(() => {
+    setDeveloperModeEnabled(false);
     resetSubscribeUiState();
   });
 
   afterEach(() => {
+    setDeveloperModeEnabled(false);
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     resetSubscribeUiState();
   });
 
-  function renderSection(props?: { isOwner?: boolean; onAskAgent?: (prompt: string) => void }) {
+  function renderSection(props?: {
+    isOwner?: boolean;
+    onAskAgent?: (prompt: string) => void;
+    forceDeveloperView?: boolean;
+  }) {
     return render(
       <ToastProvider>
         <SiteCloudPgSection
@@ -84,12 +91,13 @@ describe("SiteCloudPgSection", () => {
           slug="booking-app"
           isOwner={props?.isOwner ?? true}
           onAskAgent={props?.onAskAgent}
+          forceDeveloperView={props?.forceDeveloperView}
         />
       </ToastProvider>,
     );
   }
 
-  test("free tier displays 4 tier quotas, hides direct provision button, and shows upgrade guidance", async () => {
+  test("free tier displays 4 tier quotas, hides direct provision button, and dispatches clarvy:open-settings upgrade intent", async () => {
     const overview: SitePgOverview = {
       poolAvailable: true,
       provisioned: false,
@@ -114,6 +122,13 @@ describe("SiteCloudPgSection", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
+    const settingsEvents: Array<Record<string, unknown>> = [];
+    const onSettings = (e: Event) => {
+      settingsEvents.push((e as CustomEvent).detail as Record<string, unknown>);
+      e.preventDefault();
+    };
+    window.addEventListener("clarvy:open-settings", onSettings);
+
     renderSection({ onAskAgent: vi.fn() });
 
     expect(await screen.findByText("500 MiB")).toBeInTheDocument();
@@ -121,16 +136,20 @@ describe("SiteCloudPgSection", () => {
     expect(screen.getByText("2 GiB")).toBeInTheDocument();
     expect(screen.getByText("5 GiB")).toBeInTheDocument();
 
-    expect(screen.queryByRole("button", { name: /一键开通云端 PG/ })).not.toBeInTheDocument();
-    expect(screen.getByText(/当前为免费版（默认内置 200 MiB SQLite）/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /一键开通云端/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/当前为免费版（默认自带 200 MiB 基础存储）/)).toBeInTheDocument();
+    expect(screen.queryByText(/PostgreSQL 16/)).not.toBeInTheDocument();
 
     const upgradeBtn = screen.getByRole("button", { name: /仅会员可用 · 升级 Lite 起/ });
     fireEvent.click(upgradeBtn);
     expect(consumeSubscribeIntent()).toBe("lite");
+    expect(settingsEvents).toEqual([{ section: "account", action: "upgrade", planCode: "lite" }]);
     expect(await screen.findByText(/已为你预选 Lite 套餐/)).toBeInTheDocument();
+
+    window.removeEventListener("clarvy:open-settings", onSettings);
   });
 
-  test("Pro member highlights current tier, shows account usage separately from site size, and provisions database", async () => {
+  test("Pro member in non-developer mode hides PG node/SQL/CLI jargon; developer mode reveals technical details", async () => {
     const proEntitlement = {
       eligible: true,
       planCode: "pro",
@@ -164,24 +183,81 @@ describe("SiteCloudPgSection", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
+    // 1. 普通用户模式：隐藏节点/库名/ctx.pg.query/oc-site pg
     renderSection();
-
-    const provisionBtn = await screen.findByRole("button", { name: /一键开通云端 PG/ });
-    expect(provisionBtn).toBeInTheDocument();
+    const normalProvisionBtn = await screen.findByRole("button", { name: /一键开通云端存储/ });
     expect(screen.getByText("当前档位")).toBeInTheDocument();
     const proCard = screen.getByText("当前档位").closest("[data-current-tier]");
     expect(proCard).toHaveAttribute("data-current-tier", "true");
     expect(proCard).toHaveTextContent("Pro");
 
-    fireEvent.click(provisionBtn);
-
+    fireEvent.click(normalProvisionBtn);
     await waitFor(() => expect(provisionCalls).toHaveLength(1));
     expect(await screen.findByText("已开通")).toBeInTheDocument();
-    expect(screen.getByText("pg-sg-01 (ap-sg)")).toBeInTheDocument();
     expect(screen.getByText("0 B")).toBeInTheDocument();
+    expect(screen.getByText("运行正常")).toBeInTheDocument();
+    expect(screen.queryByText("pg-sg-01 (ap-sg)")).not.toBeInTheDocument();
+    expect(screen.queryByText(/ctx\.pg\.query/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/oc-site pg/)).not.toBeInTheDocument();
+
+    // 2. 切换开发者模式后展示完整技术细节
+    cleanup();
+    setDeveloperModeEnabled(true);
+    renderSection();
+    const devProvisionBtn = await screen.findByRole("button", { name: /一键开通云端 PG/ });
+    fireEvent.click(devProvisionBtn);
+    expect(await screen.findByText("pg-sg-01 (ap-sg)")).toBeInTheDocument();
     expect(screen.getByText("账户共享用量：256 MiB / 1 GiB")).toBeInTheDocument();
     expect(screen.getByText(/2 个站点共用 · 剩余 768 MiB/)).toBeInTheDocument();
     expect(screen.getByText(/oc-site pg/)).toBeInTheDocument();
+  });
+
+  test("destroying provisioned cloud DB requires typing exact site slug confirmation", async () => {
+    const overview: SitePgOverview = {
+      poolAvailable: true,
+      provisioned: true,
+      database: makeDb(),
+      entitlement: {
+        eligible: true,
+        planCode: "pro",
+        tierKey: "pro",
+        planName: "Pro",
+        maxBytes: 1024 * 1024 * 1024,
+        quotaLabel: "1 GiB",
+        isAdmin: false,
+        tiers: TIERS,
+      },
+      canSyncQuota: false,
+    };
+    const deleteCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/sites/booking-app/pg" && method === "GET") return okJson(overview);
+      if (url === "/api/sites/booking-app/pg" && method === "DELETE") {
+        deleteCalls.push(url);
+        return okJson({ ok: true });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderSection();
+    fireEvent.click(await screen.findByRole("button", { name: /销毁云端存储/ }));
+    expect(await screen.findByTestId("site-cloud-pg-destroy-modal")).toBeInTheDocument();
+
+    const confirmBtn = screen.getByRole("button", { name: "确认永久销毁" });
+    expect(confirmBtn).toBeDisabled();
+
+    const slugInput = screen.getByLabelText("确认销毁云端库的站点标识");
+    fireEvent.change(slugInput, { target: { value: "wrong-slug" } });
+    expect(confirmBtn).toBeDisabled();
+
+    fireEvent.change(slugInput, { target: { value: "booking-app" } });
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => expect(deleteCalls).toHaveLength(1));
   });
 
   test("existing sites can exhaust the shared quota before this site is provisioned", async () => {
@@ -196,7 +272,7 @@ describe("SiteCloudPgSection", () => {
     };
     vi.stubGlobal("fetch", vi.fn(async () => okJson(overview)));
     renderSection();
-    expect(await screen.findByRole("button", {name: /一键开通云端 PG/})).toBeDisabled();
+    expect(await screen.findByRole("button", { name: /一键开通云端存储/ })).toBeDisabled();
     expect(screen.getByText(/3 个站点共用 · 剩余 0 B/)).toBeInTheDocument();
   });
 
@@ -241,7 +317,7 @@ describe("SiteCloudPgSection", () => {
     const syncBtn = await screen.findByRole("button", { name: /扩容至 2 GiB/ });
     expect(syncBtn).toBeInTheDocument();
     expect(
-      screen.getByText(/你的会员等级已升级至 Max，可将当前库上限从 500 MiB 升级至 2 GiB/),
+      screen.getByText(/你的会员等级已升级至 Max，可将当前存储上限从 500 MiB 升级至 2 GiB/),
     ).toBeInTheDocument();
     expect(screen.getByText("120 MiB")).toBeInTheDocument();
 

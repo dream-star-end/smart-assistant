@@ -1,6 +1,8 @@
 import type { PromptPrivacySupport } from "@openclaude/protocol/promptPrivacy";
 import {
   ChevronLeft,
+  CornerDownRight,
+  Search,
   X,
   Brain,
   Code2,
@@ -14,8 +16,9 @@ import {
   ChevronRight,
   Lock,
 } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef } from "react";
 import type { Theme } from "../hooks/useTheme";
+import type { UnsavedGuardOpts } from "../hooks/useUnsavedChangesGuard";
 import { getCachedPublicConfig } from "../lib/api";
 import { useDeveloperMode } from "../lib/developerMode";
 import { type ProductFeatureId, PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
@@ -23,9 +26,10 @@ import type { AutoDreamFeatureView, PrefsView } from "../lib/modelPreferences";
 import type { Agent } from "../lib/agents";
 import type { AuthSession, User } from "../lib/types";
 import { cn } from "../lib/utils";
+import type { MemoryWorkspaceTab } from "./manage/MemoryWorkspaceView";
 import { SubscriptionDialog } from "./settings/SubscriptionDialog";
 import { type UsageView, UsageTab } from "./settings/UsageTab";
-import { IconButton, Modal, SectionNav, Button, Spinner, Switch, Tabs } from "./ui";
+import { IconButton, Modal, SectionNav, Button, Spinner, Switch, Tabs, useToast } from "./ui";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import {
   useSettingsCenter,
@@ -45,8 +49,10 @@ import { createRetryableLazy } from "./ui/retryableLazy";
 import {
   type SettingsSection,
   type SectionDef,
+  type SubSectionDef,
   MOBILE_SECTION_GROUPS,
   isAdminUser,
+  matchesNavQuery,
   themeSummaryLabel,
   userInitial,
 } from "./settings/settingsNavigation";
@@ -60,11 +66,13 @@ export { fetchServerBuild } from "./settings/SettingsAbout";
  * 不是 `/settings` 路由。教程深链仍走 `openSettings(section)`。
  */
 export function SettingsCenter(props: SettingsCenterProps) {
-  const { open, onClose, user, theme, auth } = props;
+  const { open, user, theme, auth } = props;
   const {
-    desktop, isMobileDetail, isMobileHome, section, hasPendingAnchor, handleSelectSection, filteredGroups, extraGroups,
+    desktop, isMobileDetail, isMobileHome, section, hasPendingAnchor,
+    handleSelectSection, handleClose, filteredGroups, extraGroups,
+    searchQuery, setSearchQuery, matchedMobileSubsections, jumpToSubsection,
     accountHeaderSlot, currentSection, panelProps, sections, mobileDir, handleMobileDrillIn,
-    handleMobileBack, subOpen, setSubOpen, onPaid,
+    handleMobileBack, subOpen, setSubOpen, onPaid, confirmUnsavedEl,
   } = useSettingsCenter(props, SECTIONS);
   const tabpanelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -88,7 +96,7 @@ export function SettingsCenter(props: SettingsCenterProps) {
       <Modal
         open={open}
         onOpenChange={(next) => {
-          if (!next) onClose();
+          if (!next) handleClose();
         }}
         title={isMobileDetail ? undefined : modalTitle}
         srTitle="设置"
@@ -130,7 +138,7 @@ export function SettingsCenter(props: SettingsCenterProps) {
                   </h2>
                 </div>
               )}
-              <SettingsPanel {...panelProps} onCloseSettings={onClose} />
+              <SettingsPanel {...panelProps} onCloseSettings={handleClose} />
             </div>
           </div>
         ) : isMobileHome ? (
@@ -139,54 +147,23 @@ export function SettingsCenter(props: SettingsCenterProps) {
             theme={theme}
             sections={sections}
             animateBack={mobileDir === "back"}
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
+            matchedSubsections={matchedMobileSubsections}
             onSelect={handleMobileDrillIn}
+            onSelectSubsection={jumpToSubsection}
           />
         ) : (
-          <div
-            key={section}
-            className={cn(
-              "flex min-h-0 min-w-0 flex-1 flex-col bg-surface",
-              mobileDir === "in" && "oc-settings-drill-in",
-            )}
+          <SettingsMobileDetailView
+            section={section}
+            mobileDir={mobileDir}
+            title={currentSection?.heading ?? currentSection?.label}
+            tabpanelRef={tabpanelRef}
+            onBack={handleMobileBack}
+            onClose={handleClose}
           >
-            <header
-              data-testid="settings-mobile-detail-header"
-              className="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-border/80 bg-surface px-3"
-            >
-              <div className="flex items-center justify-start">
-                <button
-                  type="button"
-                  onClick={handleMobileBack}
-                  aria-label="返回设置"
-                  className="inline-flex min-h-10 items-center gap-0.5 rounded-lg px-2 text-body font-medium text-accent transition-colors hover:bg-hover active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <ChevronLeft size={18} strokeWidth={2} aria-hidden="true" />
-                  <span>返回</span>
-                </button>
-              </div>
-              <span
-                id="settings-mobile-detail-title"
-                data-testid="settings-mobile-detail-title"
-                className="truncate text-title font-semibold tracking-tight text-fg"
-              >
-                {currentSection?.heading ?? currentSection?.label}
-              </span>
-              <div className="flex items-center justify-end">
-                <IconButton aria-label="关闭" size="sm" shape="square" onClick={onClose}>
-                  <X size={16} />
-                </IconButton>
-              </div>
-            </header>
-            <div
-              ref={tabpanelRef}
-              role="tabpanel"
-              id={`settings-panel-${section}`}
-              aria-labelledby="settings-mobile-detail-title"
-              className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface outline-none"
-            >
-              <SettingsPanel {...panelProps} onCloseSettings={onClose} />
-            </div>
-          </div>
+            <SettingsPanel {...panelProps} onCloseSettings={handleClose} />
+          </SettingsMobileDetailView>
         )}
       </Modal>
 
@@ -198,7 +175,74 @@ export function SettingsCenter(props: SettingsCenterProps) {
           onPaid={onPaid}
         />
       )}
+      {confirmUnsavedEl}
     </>
+  );
+}
+
+function SettingsMobileDetailView({
+  section,
+  mobileDir,
+  title,
+  tabpanelRef,
+  onBack,
+  onClose,
+  children,
+}: {
+  section: SettingsSection;
+  mobileDir: "in" | "back" | "none" | null;
+  title?: string;
+  tabpanelRef: RefObject<HTMLDivElement | null>;
+  onBack: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      key={section}
+      className={cn(
+        "flex min-h-0 min-w-0 flex-1 flex-col bg-surface",
+        mobileDir === "in" && "oc-settings-drill-in",
+      )}
+    >
+      <header
+        data-testid="settings-mobile-detail-header"
+        className="grid h-[52px] shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-border/80 bg-surface px-3"
+      >
+        <div className="flex items-center justify-start">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="返回设置"
+            className="inline-flex min-h-10 items-center gap-0.5 rounded-lg px-2 text-body font-medium text-accent transition-colors hover:bg-hover active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ChevronLeft size={18} strokeWidth={2} aria-hidden="true" />
+            <span>返回</span>
+          </button>
+        </div>
+        <span
+          id="settings-mobile-detail-title"
+          data-testid="settings-mobile-detail-title"
+          className="truncate text-title font-semibold tracking-tight text-fg"
+        >
+          {title}
+        </span>
+        <div className="flex items-center justify-end">
+          <IconButton aria-label="关闭" size="sm" shape="square" onClick={onClose}>
+            <X size={16} />
+          </IconButton>
+        </div>
+      </header>
+      <div
+        ref={tabpanelRef}
+        role="tabpanel"
+        id={`settings-panel-${section}`}
+        aria-labelledby="settings-mobile-detail-title"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface outline-none"
+      >
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -213,26 +257,52 @@ function MobileSettingsHome({
   theme,
   sections,
   animateBack,
+  searchQuery,
+  onSearchQueryChange,
+  matchedSubsections,
   onSelect,
+  onSelectSubsection,
 }: {
   user: User | null;
   theme: Theme;
   sections: SectionDef[];
   animateBack: boolean;
+  searchQuery: string;
+  onSearchQueryChange: (q: string) => void;
+  matchedSubsections: readonly SubSectionDef[];
   onSelect: (section: SettingsSection) => void;
+  onSelectSubsection: (sub: SubSectionDef) => void;
 }) {
   const displayName = user?.displayName?.trim() || "未登录";
   const scopeLabel = user?.org ? user.org.name : "个人版";
   const subtitle = user ? `${scopeLabel} · 管理账户和账单` : "登录以同步设置";
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const accountSection = useMemo(
+    () => sections.find((s) => s.id === "account"),
+    [sections],
+  );
+  const showAccountCard =
+    !normalizedQuery ||
+    (accountSection ? matchesNavQuery(normalizedQuery, "账户", accountSection) : false);
 
   const grouped = useMemo(
     () =>
       MOBILE_SECTION_GROUPS.map((group) => ({
         ...group,
-        items: sections.filter((s) => s.mobileGroup === group.id),
+        items: sections.filter(
+          (s) =>
+            s.mobileGroup === group.id &&
+            (!normalizedQuery || matchesNavQuery(normalizedQuery, group.label, s)),
+        ),
       })).filter((group) => group.items.length > 0),
-    [sections],
+    [sections, normalizedQuery],
   );
+
+  const hasAnyResult =
+    showAccountCard || grouped.length > 0 || matchedSubsections.length > 0;
+  const pluginWorkspaceHint =
+    normalizedQuery.length > 0 && /插件|连接器|connector|plugin/.test(normalizedQuery);
 
   return (
     <nav
@@ -244,93 +314,217 @@ function MobileSettingsHome({
       )}
     >
       <div className="mx-auto flex max-w-lg flex-col gap-5 sm:max-w-2xl">
-        <button
-          type="button"
-          onClick={() => onSelect("account")}
-          data-testid="settings-mobile-account-card"
-          data-mobile-section="account"
-          data-product-feature={PRODUCT_CAPABILITIES.billing.id}
-          className="flex w-full items-center gap-3.5 rounded-2xl border border-border/80 bg-surface p-3.5 text-left shadow-soft transition-colors hover:bg-hover/40 active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {user?.avatarUrl ? (
-            <img
-              src={user.avatarUrl}
-              alt={displayName}
-              className="size-11 shrink-0 rounded-full border border-border object-cover"
-            />
-          ) : (
-            <span
-              aria-hidden="true"
-              className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-section font-semibold text-accent-fg"
-            >
-              {userInitial(user?.displayName)}
-            </span>
-          )}
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-section font-semibold leading-tight text-fg">
-              {displayName}
-            </div>
-            <div className="mt-1 truncate text-meta leading-tight text-muted">{subtitle}</div>
-          </div>
-          <ChevronRight
-            size={17}
+        <div className="relative flex items-center">
+          <Search
+            size={15}
             strokeWidth={1.75}
-            className="shrink-0 text-faint"
             aria-hidden="true"
+            className="pointer-events-none absolute left-3 text-faint"
           />
-        </button>
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => onSearchQueryChange(e.target.value)}
+            placeholder="搜索设置、密码、渠道、记忆…"
+            aria-label="搜索设置"
+            data-testid="settings-mobile-search"
+            className="oc-field-control min-h-11 w-full rounded-xl border border-border/80 bg-surface pl-9 pr-9 text-base text-fg shadow-soft outline-none placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 [&::-webkit-search-cancel-button]:hidden"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => onSearchQueryChange("")}
+              aria-label="清空搜索"
+              className="absolute right-1.5 flex size-9 items-center justify-center rounded-lg text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X size={14} strokeWidth={2} />
+            </button>
+          )}
+        </div>
 
-        {grouped.map((group) => (
-          <section key={group.id} aria-label={group.label}>
-            <div className="px-3 pb-1.5 text-caption font-medium tracking-wide text-faint">
-              {group.label}
-            </div>
-            <div className="overflow-hidden rounded-2xl border border-border/80 bg-surface shadow-soft">
-              {group.items.map((it, idx) => {
-                const trailingSummary =
-                  it.id === "preferences" ? themeSummaryLabel(theme) : null;
-                return (
-                  <div key={it.id}>
-                    {idx > 0 && <div className="ml-[58px] h-px bg-border/70" aria-hidden="true" />}
-                    <button
-                      type="button"
-                      onClick={() => onSelect(it.id)}
-                      data-mobile-section={it.id}
-                      data-product-feature={it.featureId}
-                      className="flex min-h-[52px] w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/40 active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "flex size-8 shrink-0 items-center justify-center rounded-xl",
-                          it.mobileIconClass ?? "bg-hover text-muted",
-                        )}
-                      >
-                        {it.icon}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-section font-medium text-fg">
-                        {it.label}
-                      </span>
-                      {trailingSummary && (
-                        <span className="max-w-[110px] shrink-0 truncate text-meta text-faint">
-                          {trailingSummary}
-                        </span>
-                      )}
-                      <ChevronRight
-                        size={16}
-                        strokeWidth={1.75}
-                        className="shrink-0 text-faint"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        ))}
+        {showAccountCard && (
+          <MobileSettingsAccountCard
+            user={user}
+            displayName={displayName}
+            subtitle={subtitle}
+            onSelect={() => onSelect("account")}
+          />
+        )}
+
+        <MobileSettingsGroups grouped={grouped} theme={theme} onSelect={onSelect} />
+
+        {normalizedQuery && matchedSubsections.length > 0 && (
+          <MobileSettingsSubsections
+            matchedSubsections={matchedSubsections}
+            onSelectSubsection={onSelectSubsection}
+          />
+        )}
+
+        {normalizedQuery && !hasAnyResult && (
+          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-8 text-center">
+            <p className="text-body text-muted">未找到匹配项</p>
+            {pluginWorkspaceHint && (
+              <p className="mt-1.5 text-caption text-faint">
+                插件与连接器已移至左侧栏「插件」工作区
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </nav>
+  );
+}
+
+function MobileSettingsAccountCard({
+  user,
+  displayName,
+  subtitle,
+  onSelect,
+}: {
+  user: User | null;
+  displayName: string;
+  subtitle: string;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      data-testid="settings-mobile-account-card"
+      data-mobile-section="account"
+      data-product-feature={PRODUCT_CAPABILITIES.billing.id}
+      className="flex w-full items-center gap-3.5 rounded-2xl border border-border/80 bg-surface p-3.5 text-left shadow-soft transition-colors hover:bg-hover/40 active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {user?.avatarUrl ? (
+        <img
+          src={user.avatarUrl}
+          alt={displayName}
+          className="size-11 shrink-0 rounded-full border border-border object-cover"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-section font-semibold text-accent-fg"
+        >
+          {userInitial(user?.displayName)}
+        </span>
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-section font-semibold leading-tight text-fg">
+          {displayName}
+        </div>
+        <div className="mt-1 truncate text-meta leading-tight text-muted">{subtitle}</div>
+      </div>
+      <ChevronRight
+        size={17}
+        strokeWidth={1.75}
+        className="shrink-0 text-faint"
+        aria-hidden="true"
+      />
+    </button>
+  );
+}
+
+function MobileSettingsGroups({
+  grouped,
+  theme,
+  onSelect,
+}: {
+  grouped: Array<{ id: string; label: string; items: SectionDef[] }>;
+  theme: Theme;
+  onSelect: (section: SettingsSection) => void;
+}) {
+  return (
+    <>
+      {grouped.map((group) => (
+        <section key={group.id} aria-label={group.label}>
+          <div className="px-3 pb-1.5 text-caption font-medium tracking-wide text-faint">
+            {group.label}
+          </div>
+          <div className="overflow-hidden rounded-2xl border border-border/80 bg-surface shadow-soft">
+            {group.items.map((it, idx) => {
+              const trailingSummary =
+                it.id === "preferences" ? themeSummaryLabel(theme) : null;
+              return (
+                <div key={it.id}>
+                  {idx > 0 && <div className="ml-[58px] h-px bg-border/70" aria-hidden="true" />}
+                  <button
+                    type="button"
+                    onClick={() => onSelect(it.id)}
+                    data-mobile-section={it.id}
+                    data-product-feature={it.featureId}
+                    className="flex min-h-[52px] w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/40 active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "flex size-8 shrink-0 items-center justify-center rounded-xl",
+                        it.mobileIconClass ?? "bg-hover text-muted",
+                      )}
+                    >
+                      {it.icon}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-section font-medium text-fg">
+                      {it.label}
+                    </span>
+                    {trailingSummary && (
+                      <span className="max-w-[110px] shrink-0 truncate text-meta text-faint">
+                        {trailingSummary}
+                      </span>
+                    )}
+                    <ChevronRight
+                      size={16}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-faint"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+
+function MobileSettingsSubsections({
+  matchedSubsections,
+  onSelectSubsection,
+}: {
+  matchedSubsections: readonly SubSectionDef[];
+  onSelectSubsection: (sub: SubSectionDef) => void;
+}) {
+  return (
+    <section aria-label="直达设置项" data-testid="settings-mobile-subsections">
+      <div className="px-3 pb-1.5 text-caption font-medium tracking-wide text-faint">
+        直达设置项
+      </div>
+      <div className="overflow-hidden rounded-2xl border border-border/80 bg-surface shadow-soft">
+        {matchedSubsections.map((sub, idx) => (
+          <div key={sub.id}>
+            {idx > 0 && <div className="ml-11 h-px bg-border/70" aria-hidden="true" />}
+            <button
+              type="button"
+              onClick={() => onSelectSubsection(sub)}
+              className="flex min-h-[48px] w-full items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/40 active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <CornerDownRight
+                size={15}
+                strokeWidth={1.75}
+                className="shrink-0 text-muted"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
+                {sub.label}
+              </span>
+              <span className="shrink-0 text-caption text-faint">{sub.sectionLabel}</span>
+            </button>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -354,6 +548,21 @@ function DeveloperModeSection({
   canAccessDeveloperApi: boolean;
 }) {
   const [developerMode, setDeveloperMode] = useDeveloperMode();
+  const toast = useToast();
+
+  const toggleDeveloperMode = (next: boolean) => {
+    setDeveloperMode(next);
+    toast(
+      next
+        ? canAccessDeveloperApi
+          ? "已开启开发者模式，技术明细与 API 工作台已展开"
+          : "已开启开发者模式，将显示技术明细与调试选项"
+        : canAccessDeveloperApi
+          ? "已关闭开发者模式，API 工作台与技术明细已收起"
+          : "已关闭开发者模式，已隐藏技术明细",
+      next ? "success" : "info",
+    );
+  };
 
   return (
     <div className="flex flex-col">
@@ -373,15 +582,44 @@ function DeveloperModeSection({
             aria-label="开发者模式"
             data-testid="developer-mode-switch"
             checked={developerMode}
-            onCheckedChange={setDeveloperMode}
+            onCheckedChange={toggleDeveloperMode}
           />
         </div>
       </section>
 
       {canAccessDeveloperApi ? (
-        <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} canAccess={canAccessDeveloperApi} />
+        developerMode ? (
+          <div id="settings-developer-api" className="scroll-mt-4">
+            <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} canAccess={canAccessDeveloperApi} />
+          </div>
+        ) : (
+          <section
+            id="settings-developer-api"
+            data-testid="developer-api-collapsed-card"
+            className="scroll-mt-4 px-5 py-5 md:px-7"
+          >
+            <div className="oc-surface-recessed flex flex-wrap items-center justify-between gap-4 rounded-xl p-4">
+              <div className="min-w-0 flex-1">
+                <div className="text-section font-semibold text-fg">开发者 API 工作台已收起</div>
+                <p className="mt-1 text-meta leading-relaxed text-muted">
+                  当前账号已具备 API 接入权限（支持 OpenAI / Anthropic / Gemini 协议、密钥管理与在线调试）。开启上方「开发者模式」后即可展开工作台。
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                data-testid="developer-api-enable-btn"
+                onClick={() => toggleDeveloperMode(true)}
+                className="shrink-0 rounded-lg"
+              >
+                开启开发者模式
+              </Button>
+            </div>
+          </section>
+        )
       ) : (
-        <div className="px-5 py-5 md:px-7">
+        <div id="settings-developer-api" className="scroll-mt-4 px-5 py-5 md:px-7">
           <p className="text-caption text-faint">
             开发者 API 工作台暂未对当前账号开放，仅支持管理员或已开通权限的账号使用。
           </p>
@@ -401,6 +639,7 @@ function ChannelsPanel({
   onRetryPrefs,
   onPatch,
   onOpenChatApps,
+  onUnsavedChange,
 }: {
   auth: AuthSession;
   agents: { id: string; name: string }[];
@@ -411,6 +650,7 @@ function ChannelsPanel({
   onRetryPrefs: () => void;
   onPatch: (patch: Record<string, unknown>) => Promise<void>;
   onOpenChatApps?: () => void;
+  onUnsavedChange?: (sourceId: string, dirty: boolean, opts?: UnsavedGuardOpts) => void;
 }) {
   void onOpenChatApps;
   const cfg = getCachedPublicConfig();
@@ -419,8 +659,9 @@ function ChannelsPanel({
   if (!chatAppsEnabled) {
     return (
       <div
+        id="settings-channels-section"
         data-testid="settings-channels-section"
-        className="flex min-w-0 max-w-2xl flex-col gap-5 px-4 py-4 md:px-7 md:py-5"
+        className="scroll-mt-4 flex min-w-0 max-w-2xl flex-col gap-5 px-4 py-4 md:px-7 md:py-5"
       >
         {prefsLoading || !prefs ? (
           <div className="flex items-center justify-center px-5 py-14">
@@ -457,8 +698,9 @@ function ChannelsPanel({
 
   return (
     <div
+      id="settings-channels-section"
       data-testid="settings-channels-section"
-      className="flex min-w-0 max-w-2xl flex-col px-4 py-4 md:px-7 md:py-5"
+      className="scroll-mt-4 flex min-w-0 max-w-2xl flex-col px-4 py-4 md:px-7 md:py-5"
     >
       <LazyBoundary
         fallback={
@@ -469,7 +711,20 @@ function ChannelsPanel({
           </div>
         }
       >
-        <LazyChatAppsDialog embedded auth={auth} agents={agents as Agent[]} model={modelId} />
+        <LazyChatAppsDialog
+          embedded
+          auth={auth}
+          agents={agents as Agent[]}
+          model={modelId}
+          onDirtyChange={(dirty) =>
+            onUnsavedChange?.("channels", dirty, {
+              title: "放弃未保存的修改？",
+              body: "消息渠道中有尚未保存的设置修改，离开后将保留原有设置。",
+              confirmText: "放弃修改",
+              cancelText: "继续编辑",
+            })
+          }
+        />
       </LazyBoundary>
     </div>
   );
@@ -501,15 +756,18 @@ function SettingsPanel({
   onManageSub,
   ledgerReload,
   onRefreshMe,
+  onLogout,
   onOpenHelp,
   changelogVersion,
   onOpenChangelog,
   onOpenChatApps,
   feedbackContext,
   requestedUsageView,
+  requestedMemoryTab,
   canAccessDeveloperApi,
   onOpenProjectSettings,
   onCloseSettings,
+  onUnsavedChange,
 }: {
   memorySession?: SettingsCenterProps["memorySession"];
   activeSessionId?: string;
@@ -536,15 +794,18 @@ function SettingsPanel({
   onManageSub: () => void;
   ledgerReload: number;
   onRefreshMe?: () => void;
+  onLogout?: () => void;
   onOpenHelp?: (featureId: ProductFeatureId) => void;
   changelogVersion?: string | null;
   onOpenChangelog?: () => void;
   onOpenChatApps?: () => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
   requestedUsageView?: { view: UsageView; nonce: number } | null;
+  requestedMemoryTab?: { tab: MemoryWorkspaceTab; nonce: number } | null;
   canAccessDeveloperApi: boolean;
   onOpenProjectSettings?: () => void;
   onCloseSettings?: () => void;
+  onUnsavedChange?: (sourceId: string, dirty: boolean, opts?: UnsavedGuardOpts) => void;
 }) {
   void desktop;
   if (!auth) {
@@ -589,6 +850,8 @@ function SettingsPanel({
             onManageSub={onManageSub}
             reloadKey={ledgerReload}
             onRefreshMe={onRefreshMe}
+            onLogout={onLogout}
+            onCloseSettings={onCloseSettings}
           />
         )}
       </div>
@@ -622,7 +885,16 @@ function SettingsPanel({
           auth={auth}
           agentId={agentId}
           agents={agents}
+          requestedTab={requestedMemoryTab}
           onOpenHelp={onOpenHelp}
+          onUnsavedChange={(dirty) =>
+            onUnsavedChange?.("memory-about-me", dirty, {
+              title: "放弃「关于我」中未保存的更改？",
+              body: "你在「关于我」中修改的内容尚未保存，离开后将丢失本次修改。",
+              confirmText: "放弃更改",
+              cancelText: "继续编辑",
+            })
+          }
         />
       </LazyBoundary>
     );
@@ -693,6 +965,7 @@ function SettingsPanel({
         onRetryPrefs={onRetryPrefs}
         onPatch={onPatch}
         onOpenChatApps={onOpenChatApps}
+        onUnsavedChange={onUnsavedChange}
       />
     );
   }
@@ -708,39 +981,15 @@ function SettingsPanel({
 
   if (section === "about" || section === "feedback") {
     return (
-      <div className="flex flex-col">
-        <div
-          className="border-b border-border/80 px-5 pt-2 md:px-7"
-          data-testid="about-section-subtabs"
-        >
-          <Tabs
-            aria-label="关于子视图"
-            variant="underline"
-            value={aboutSubTab}
-            onValueChange={(v) => onSelectAboutSubTab(v as AboutSubTab)}
-            items={ABOUT_SUBTABS}
-            className="-mb-px"
-          />
-        </div>
-        {aboutSubTab === "feedback" ? (
-          <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.feedback.id}>
-            {user ? (
-              <FeedbackTab auth={auth} userId={user.id} context={feedbackContext} />
-            ) : (
-              <div className="flex justify-center px-5 py-12">
-                <div className="oc-surface-card inline-flex items-center gap-2 rounded-full px-4 py-2 text-body text-muted">
-                  <Spinner /> 正在加载账号信息…
-                </div>
-              </div>
-            )}
-          </div>
-        ) : (
-          <AboutSection
-            changelogVersion={changelogVersion}
-            onOpenChangelog={onOpenChangelog}
-          />
-        )}
-      </div>
+      <SettingsAboutPanel
+        auth={auth}
+        user={user}
+        aboutSubTab={aboutSubTab}
+        onSelectAboutSubTab={onSelectAboutSubTab}
+        feedbackContext={feedbackContext}
+        changelogVersion={changelogVersion}
+        onOpenChangelog={onOpenChangelog}
+      />
     );
   }
 
@@ -753,7 +1002,69 @@ function SettingsPanel({
         onManageSub={onManageSub}
         reloadKey={ledgerReload}
         onRefreshMe={onRefreshMe}
+        onLogout={onLogout}
+        onCloseSettings={onCloseSettings}
       />
+    </div>
+  );
+}
+
+function SettingsAboutPanel({
+  auth,
+  user,
+  aboutSubTab,
+  onSelectAboutSubTab,
+  feedbackContext,
+  changelogVersion,
+  onOpenChangelog,
+}: {
+  auth: AuthSession;
+  user: User | null;
+  aboutSubTab: AboutSubTab;
+  onSelectAboutSubTab: (next: AboutSubTab) => void;
+  feedbackContext?: { sessionId: string | null; requestId: string | null };
+  changelogVersion?: string | null;
+  onOpenChangelog?: () => void;
+}) {
+  return (
+    <div className="flex flex-col">
+      <div
+        className="border-b border-border/80 px-5 pt-2 md:px-7"
+        data-testid="about-section-subtabs"
+      >
+        <Tabs
+          aria-label="关于子视图"
+          variant="underline"
+          value={aboutSubTab}
+          onValueChange={(v) => onSelectAboutSubTab(v as AboutSubTab)}
+          items={ABOUT_SUBTABS}
+          className="-mb-px"
+        />
+      </div>
+      {aboutSubTab === "feedback" ? (
+        <div
+          id="settings-about-feedback"
+          className="scroll-mt-4"
+          data-product-feature={PRODUCT_CAPABILITIES.feedback.id}
+        >
+          {user ? (
+            <FeedbackTab auth={auth} userId={user.id} context={feedbackContext} />
+          ) : (
+            <div className="flex justify-center px-5 py-12">
+              <div className="oc-surface-card inline-flex items-center gap-2 rounded-full px-4 py-2 text-body text-muted">
+                <Spinner /> 正在加载账号信息…
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div id="settings-about-version" className="scroll-mt-4">
+          <AboutSection
+            changelogVersion={changelogVersion}
+            onOpenChangelog={onOpenChangelog}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -807,10 +1118,21 @@ const SECTIONS: SectionDef[] = [
       "模型",
       "邮箱",
       "组织",
+      "安全",
+      "密码",
+      "重置密码",
+      "修改密码",
+      "退出",
+      "退出登录",
+      "登出",
+      "流水",
       "account",
       "billing",
       "usage",
       "credits",
+      "password",
+      "security",
+      "logout",
     ],
     featureId: PRODUCT_CAPABILITIES.billing.id,
   },
@@ -827,6 +1149,9 @@ const SECTIONS: SectionDef[] = [
       "个人画像",
       "项目记忆",
       "自动学习",
+      "回收站",
+      "个人偏好",
+      "做事习惯",
       "风格",
       "memory",
       "personalization",

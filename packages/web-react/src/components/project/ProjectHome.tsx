@@ -844,6 +844,7 @@ type PendingStartAttachment = {
   id: string;
   name: string;
   isImage: boolean;
+  file?: File;
   previewUrl?: string;
   media?: MediaRef;
   uploading: boolean;
@@ -897,6 +898,31 @@ function StartBox({
     };
   }, []);
 
+  const uploadEntry = (entryId: string, name: string, file: File) => {
+    if (!onUploadMedia || demo) return;
+    setAttachments((cur) =>
+      cur.map((item) =>
+        item.id === entryId ? { ...item, uploading: true, error: undefined } : item,
+      ),
+    );
+    void onUploadMedia(file)
+      .then((media) => {
+        setAttachments((cur) =>
+          cur.map((item) =>
+            item.id === entryId ? { ...item, media, uploading: false, error: undefined } : item,
+          ),
+        );
+      })
+      .catch(() => {
+        setAttachments((cur) =>
+          cur.map((item) =>
+            item.id === entryId ? { ...item, uploading: false, error: "上传失败" } : item,
+          ),
+        );
+        toast(`附件「${name}」上传失败，请重试。`, "error");
+      });
+  };
+
   const addFiles = (files: File[]) => {
     if (!files.length) return;
     const created: Array<{ entry: PendingStartAttachment; file: File }> = files.map((file) => {
@@ -909,6 +935,7 @@ function StartBox({
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           name: file.name || (isImage ? "粘贴图片.png" : "附件"),
           isImage,
+          file,
           previewUrl,
           uploading: Boolean(onUploadMedia && !demo),
           media:
@@ -928,24 +955,15 @@ function StartBox({
 
     if (onUploadMedia && !demo) {
       for (const { entry, file } of created) {
-        void onUploadMedia(file)
-          .then((media) => {
-            setAttachments((cur) =>
-              cur.map((item) =>
-                item.id === entry.id ? { ...item, media, uploading: false, error: undefined } : item,
-              ),
-            );
-          })
-          .catch(() => {
-            setAttachments((cur) =>
-              cur.map((item) =>
-                item.id === entry.id ? { ...item, uploading: false, error: "上传失败" } : item,
-              ),
-            );
-            toast(`附件「${entry.name}」上传失败，请重试。`, "error");
-          });
+        uploadEntry(entry.id, entry.name, file);
       }
     }
+  };
+
+  const retryAttachment = (id: string) => {
+    const target = attachmentsRef.current.find((item) => item.id === id);
+    if (!target?.file || target.uploading) return;
+    uploadEntry(target.id, target.name, target.file);
   };
 
   const removeAttachment = (id: string) => {
@@ -959,19 +977,7 @@ function StartBox({
   };
 
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const imageFiles: File[] = [];
-    for (const item of items) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const f = item.getAsFile();
-        if (f) imageFiles.push(f);
-      }
-    }
-    if (imageFiles.length === 0 && e.clipboardData?.files?.length) {
-      for (const f of Array.from(e.clipboardData.files)) {
-        if (f.type.startsWith("image/")) imageFiles.push(f);
-      }
-    }
+    const imageFiles = extractPastedImageFiles(e.clipboardData);
     if (imageFiles.length > 0) {
       e.preventDefault();
       addFiles(imageFiles);
@@ -1011,45 +1017,15 @@ function StartBox({
         submit();
       }}
     >
-      {attachments.length > 0 && (
-        <div
-          data-testid="project-start-attachments"
-          className="flex flex-wrap items-center gap-2"
-        >
-          {attachments.map((item) => (
-            <span
-              key={item.id}
-              data-testid="project-start-attachment-chip"
-              className={cn(
-                "inline-flex max-w-[220px] items-center gap-1.5 rounded-xl border px-2 py-1 text-caption",
-                item.error
-                  ? "border-border-strong bg-surface text-danger"
-                  : "border-border bg-bg/70 text-fg",
-              )}
-            >
-              {item.previewUrl ? (
-                <img
-                  src={item.previewUrl}
-                  alt={item.name}
-                  className="size-6 shrink-0 rounded-md object-cover"
-                />
-              ) : (
-                <FileText size={13} aria-hidden className="shrink-0 text-muted" />
-              )}
-              <span className="min-w-0 truncate">{item.name}</span>
-              {item.uploading && <Spinner size={12} />}
-              {item.error && <span className="shrink-0">{item.error}</span>}
-              <button
-                type="button"
-                aria-label={`移除附件 ${item.name}`}
-                onClick={() => removeAttachment(item.id)}
-                className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <X size={12} aria-hidden />
-              </button>
-            </span>
-          ))}
-        </div>
+      <StartAttachmentList
+        attachments={attachments}
+        onRetry={retryAttachment}
+        onRemove={removeAttachment}
+      />
+      {hasFailed && (
+        <p role="status" className="text-caption text-danger">
+          有附件上传失败，请重试或移除后再发送。
+        </p>
       )}
       <textarea
         aria-label={`在「${projectName}」里开始`}
@@ -1079,9 +1055,17 @@ function StartBox({
           />
           <label
             htmlFor={fileInputId}
+            role="button"
+            tabIndex={0}
             data-testid="project-start-attach-label"
             title="上传附件"
-            className="oc-btn-tactile oc-spring-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-within:ring-2 focus-within:ring-ring [@media(hover:none)]:min-h-11"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            className="oc-btn-tactile oc-spring-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 text-caption font-medium text-muted outline-none transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           >
             <Paperclip size={14} strokeWidth={1.75} aria-hidden />
             <span>附件</span>
@@ -1102,6 +1086,13 @@ function StartBox({
           <IconButton
             type="submit"
             aria-label="开始新会话"
+            title={
+              hasFailed
+                ? "有附件上传失败，请重试或移除后再发送"
+                : hasUploading
+                  ? "附件正在上传…"
+                  : undefined
+            }
             variant="solid"
             disabled={!canSubmit}
             className="shrink-0"
@@ -1111,6 +1102,89 @@ function StartBox({
         </div>
       </div>
     </form>
+  );
+}
+
+function extractPastedImageFiles(clipboardData: DataTransfer | null): File[] {
+  const items = Array.from(clipboardData?.items ?? []);
+  const imageFiles: File[] = [];
+  for (const item of items) {
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      const f = item.getAsFile();
+      if (f) imageFiles.push(f);
+    }
+  }
+  if (imageFiles.length === 0 && clipboardData?.files?.length) {
+    for (const f of Array.from(clipboardData.files)) {
+      if (f.type.startsWith("image/")) imageFiles.push(f);
+    }
+  }
+  return imageFiles;
+}
+
+function StartAttachmentList({
+  attachments,
+  onRetry,
+  onRemove,
+}: {
+  attachments: PendingStartAttachment[];
+  onRetry: (id: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  if (attachments.length === 0) return null;
+  return (
+    <div data-testid="project-start-attachments" className="flex flex-wrap items-center gap-2">
+      {attachments.map((item) => (
+        <span
+          key={item.id}
+          data-testid="project-start-attachment-chip"
+          className={cn(
+            "inline-flex max-w-[220px] items-center gap-1.5 rounded-xl border px-2 py-1 text-caption",
+            item.error
+              ? "border-border-strong bg-surface text-danger"
+              : "border-border bg-bg/70 text-fg",
+          )}
+        >
+          {item.previewUrl ? (
+            <img
+              src={item.previewUrl}
+              alt={item.name}
+              className="size-6 shrink-0 rounded-md object-cover"
+            />
+          ) : (
+            <FileText size={13} aria-hidden className="shrink-0 text-muted" />
+          )}
+          <span className="min-w-0 truncate" title={item.name}>
+            {item.name}
+          </span>
+          {item.uploading && <Spinner size={12} />}
+          {item.error && (
+            <>
+              <span className="shrink-0">{item.error}</span>
+              {item.file && (
+                <button
+                  type="button"
+                  aria-label={`重试上传 ${item.name}`}
+                  onClick={() => onRetry(item.id)}
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-caption font-medium text-accent hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <RotateCcw size={11} aria-hidden />
+                  重试
+                </button>
+              )}
+            </>
+          )}
+          <button
+            type="button"
+            aria-label={`移除附件 ${item.name}`}
+            onClick={() => onRemove(item.id)}
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <X size={12} aria-hidden />
+          </button>
+        </span>
+      ))}
+    </div>
   );
 }
 
@@ -1144,9 +1218,13 @@ function SessionLine({
     >
       <MessageSquare size={14} aria-hidden className="shrink-0 text-faint" />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-body font-medium text-fg">{session.title || "新对话"}</span>
+        <span className="truncate text-body font-medium text-fg" title={session.title || "新对话"}>
+          {session.title || "新对话"}
+        </span>
         {showPreview && session.lastMessagePreview && (
-          <span className="truncate text-caption text-muted">{session.lastMessagePreview}</span>
+          <span className="truncate text-caption text-muted" title={session.lastMessagePreview}>
+            {session.lastMessagePreview}
+          </span>
         )}
       </span>
       {session.archived && <Badge size="sm">已归档</Badge>}
@@ -1326,7 +1404,16 @@ function OutputVersionsDialog({
     >
       <div data-testid="output-versions" className="flex flex-col">
         {error ? (
-          <Alert tone="danger">{error}</Alert>
+          <Alert
+            tone="danger"
+            action={
+              <Button size="sm" variant="secondary" onClick={() => setNonce((n) => n + 1)}>
+                重试
+              </Button>
+            }
+          >
+            {error}
+          </Alert>
         ) : versions === null ? (
           <div className="flex items-center justify-center gap-2 py-8 text-meta text-muted">
             <Spinner size={14} />

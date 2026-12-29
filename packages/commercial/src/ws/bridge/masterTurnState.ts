@@ -508,12 +508,12 @@ export async function attachMasterTurnState(
     const check = validateRecoveryMetadata(frameObj, recovery, peerId, clientMessageId, recoveryJob);
     if (!check.ok) {
       turnLog?.warn("user-chat-bridge: invalid recovery lineage", { sessionId: peerId, clientMessageId });
-      sendRecoverySkippedAck(ctx, frameObj, recovery, peerId, clientMessageId, recoveryJob, turnLog, "invalid_lineage");
+      await sendRecoverySkippedAck(ctx, frameObj, recovery, peerId, clientMessageId, recoveryJob, turnLog, "invalid_lineage");
       return null;
     }
     validatedRecovery = check.value;
     if (!useDispatchAdmission) {
-      sendRecoverySkippedAck(ctx, frameObj, recovery, peerId, clientMessageId, recoveryJob, turnLog, "capability_unavailable");
+      await sendRecoverySkippedAck(ctx, frameObj, recovery, peerId, clientMessageId, recoveryJob, turnLog, "capability_unavailable");
       return null;
     }
   }

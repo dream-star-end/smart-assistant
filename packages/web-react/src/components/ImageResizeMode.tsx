@@ -170,8 +170,11 @@ export function ImageResizeMode({
         <button
           type="button"
           aria-label="返回预览"
-          onClick={onBack}
-          className="flex size-10 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur transition-colors hover:bg-white/20 [@media(hover:none)]:size-11"
+          disabled={busy != null}
+          onClick={() => {
+            if (busy == null) onBack()
+          }}
+          className="flex size-10 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur transition-colors hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40 [@media(hover:none)]:size-11"
         >
           <X size={20} />
         </button>
@@ -192,7 +195,7 @@ export function ImageResizeMode({
               }}
               className="min-h-10 rounded-full bg-white/10 px-4 text-sm text-white hover:bg-white/20"
             >
-              继续
+              重试
             </button>
           </div>
         ) : (
@@ -233,39 +236,63 @@ export function ImageResizeMode({
       </div>
 
       {/* 底部弹出:五比例菜单 */}
-      <div className="shrink-0 px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2">
-        {error && (
-          <Alert density="compact" tone="danger" className="mx-auto mb-2 w-full max-w-2xl justify-center text-center">
-            {error}
-          </Alert>
-        )}
-        {!canSubmit && (
-          <p className="mb-2 text-center text-xs text-white/60">当前模型不支持调整大小</p>
-        )}
-        <div className="mx-auto flex w-full max-w-2xl flex-col gap-1 rounded-2xl bg-elevated/90 p-1.5 backdrop-blur">
-          {RATIOS.map((r) => (
-            <button
-              key={r.value}
-              type="button"
-              disabled={!canSubmit || busy != null}
-              onClick={() => void choose(r)}
-              className={cn(
-                'flex min-h-12 items-center gap-3 rounded-xl px-3 text-left text-white transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40',
-                busy === r.value && 'bg-white/10',
-              )}
-            >
-              <RatioGlyph w={r.w} h={r.h} />
-              <span className="flex-1 text-sm font-medium">
-                {r.label} <span className="text-white/50">{r.value}</span>
+      <ResizeRatioPanel
+        error={error}
+        canSubmit={canSubmit}
+        busy={busy}
+        loadPercent={loadPercent}
+        onChoose={(r) => void choose(r)}
+      />
+    </div>
+  )
+}
+
+function ResizeRatioPanel({
+  error,
+  canSubmit,
+  busy,
+  loadPercent,
+  onChoose,
+}: {
+  error: string | null
+  canSubmit: boolean
+  busy: ImageAspectRatio | null
+  loadPercent: number | null
+  onChoose: (ratio: RatioOption) => void
+}) {
+  return (
+    <div className="shrink-0 px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2">
+      {error && (
+        <Alert density="compact" tone="danger" className="mx-auto mb-2 w-full max-w-2xl justify-center text-center">
+          {error}
+        </Alert>
+      )}
+      {!canSubmit && (
+        <p className="mb-2 text-center text-xs text-white/60">当前模型不支持调整大小</p>
+      )}
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-1 rounded-2xl bg-elevated/90 p-1.5 backdrop-blur">
+        {RATIOS.map((r) => (
+          <button
+            key={r.value}
+            type="button"
+            disabled={!canSubmit || busy != null}
+            onClick={() => onChoose(r)}
+            className={cn(
+              'flex min-h-12 items-center gap-3 rounded-xl px-3 text-left text-white transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40',
+              busy === r.value && 'bg-white/10',
+            )}
+          >
+            <RatioGlyph w={r.w} h={r.h} />
+            <span className="flex-1 text-sm font-medium">
+              {r.label} <span className="text-white/50">{r.value}</span>
+            </span>
+            {busy === r.value && (
+              <span className="text-xs tabular-nums text-white/60">
+                {loadPercent != null ? `${loadPercent}%` : '提交…'}
               </span>
-              {busy === r.value && (
-                <span className="text-xs tabular-nums text-white/60">
-                  {loadPercent != null ? `${loadPercent}%` : '提交…'}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
+            )}
+          </button>
+        ))}
       </div>
     </div>
   )

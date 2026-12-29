@@ -31,4 +31,29 @@ describe('gateway presentOptions 与 OptionsBlock 契约对齐', () => {
     assert.equal(normalizePresentOptions({ options: [] }), null)
     assert.equal(formatPresentOptionsFence({ options: Array.from({ length: 13 }, (_, i) => `x${i}`) }), null)
   })
+
+  it('keeps the registered UTF-16 caps inclusive after trimming; desc overflow only drops desc', () => {
+    const label = '🐳'.repeat(150)
+    const question = '题'.repeat(2_000)
+    const desc = ' '.repeat(1_000)
+    const options = Array.from({ length: 12 }, () => ({ label: ` ${label} `, desc }))
+    assert.deepEqual(normalizePresentOptions({ question: ` ${question}`, options }), {
+      question,
+      options: options.map(() => ({ label, desc })),
+    })
+    assert.equal(normalizePresentOptions({ question: `${question}?`, options }), null)
+    assert.equal(normalizePresentOptions({ options: [`${label}!`] }), null)
+    assert.equal(formatPresentOptionsFence({ options: ['first', { label: `${label}!` }] }), null)
+    assert.deepEqual(normalizePresentOptions({ options: [{ label, desc: `${desc}!`, description: 'x' }] }), {
+      options: [{ label }],
+    })
+  })
+
+  it('uses the direct array even when empty and rejects non-string questions', () => {
+    const questions = [{ options: ['nested'] }]
+    assert.equal(formatPresentOptionsFence({ options: [], questions }), null)
+    assert.equal(formatPresentOptionsFence({ options: ['ok'], question: 4 }), null)
+    assert.equal(formatPresentOptionsFence({ options: ['ok'], questions, multi: 'true' }),
+      '```options\n{"options":[{"label":"ok"}]}\n```')
+  })
 })

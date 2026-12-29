@@ -44,17 +44,27 @@ test('OCV5-759 real MCP advertises on-demand discovery and serves concise baseli
       return content.filter((item) => item.type === 'text').map((item) => item.text ?? '').join('\n')
     }
     const catalog = await call('skill_list', {})
-    for (const [name, query] of [
-      ['coding-suite', '编程'],
-      ['scientific-figures', '科学示意图'],
-      ['skill-search', '技能'],
-      ['skill-authoring', 'skill'],
-    ]) {
-      assert.ok(catalog.includes(name))
+    const headings = (text: string) => [...text.matchAll(/^### (\S+)/gm)].map(match => match[1])
+    const roots = headings(catalog)
+    // The inventory lists roots only. A topic must still be discoverable by
+    // task, reachable from its visible parent and readable by its original name.
+    for (const [name, query, parent] of [
+      ['coding-suite', '编程', 'coding-suite'],
+      ['scientific-figures', '科学示意图', 'document-writing'],
+      ['skill-authoring', '技能', 'platform-guide'],
+      ['skill-authoring', 'skill', 'platform-guide'],
+      ['blog-writer', '经验稿', 'platform-guide'],
+    ] as const) {
+      assert.ok(roots.includes(parent), `missing root: ${parent}`)
       const results = await call('skill_search', { query, limit: 25 })
-      assert.ok(results.includes(name), `${query} must discover ${name}`)
+      assert.ok(headings(results).includes(name), `${query} must discover ${name}`)
+      if (parent !== name) {
+        assert.ok(!roots.includes(name), `topic listed as root: ${name}`)
+        const index = await call('skill_search', { query: parent, limit: 1 })
+        assert.ok(index.includes('On demand (skill_view by name):') && index.includes(name), `${parent} → ${name}`)
+      }
       const viewed = await call('skill_view', { name })
-      assert.ok(viewed.includes(name))
+      assert.match(viewed, new RegExp(`^name: ${name}$`, 'm'))
       const description = viewed.match(/^description: (.+)$/m)?.[1]
       assert.ok(description && description.length < 150, `${name}: concise trigger metadata`)
       if (name === 'scientific-figures') {
@@ -68,6 +78,15 @@ test('OCV5-759 real MCP advertises on-demand discovery and serves concise baseli
         assert.ok(viewed.includes('不改测试让它假过'))
       }
     }
+    assert.ok(!roots.includes('skill-search'))
+    const legacy = await call('skill_search', { query: 'skill-search', limit: 1 })
+    assert.deepEqual(headings(legacy), ['skill-authoring'])
+    assert.equal(await call('skill_view', { name: 'skill-search' }), await call('skill_view', { name: 'skill-authoring' }))
+    assert.doesNotMatch(catalog, /blog_draft/)
+    const blog = await call('skill_search', { query: 'blog-writer', limit: 1 })
+    assert.match(blog, /blog_draft 正文用 body/)
+    const protocol = await call('skill_view', { name: 'blog-writer', subfile: 'references/ui-blog.md' })
+    assert.match(protocol, /blog_draft/)
   } finally {
     await client.close()
     await rm(home, { recursive: true, force: true })

@@ -91,7 +91,9 @@ export function SettingsTab({
   const [fetchedOrg, setFetchedOrg] = useState<OrgSummary | null>(null);
   const [loading, setLoading] = useState(!externalOrg);
   const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadTick triggers manual retry
   useEffect(() => {
     if (externalOrg) {
       setLoading(false);
@@ -114,7 +116,7 @@ export function SettingsTab({
     return () => {
       alive = false;
     };
-  }, [auth, externalOrg]);
+  }, [auth, externalOrg, reloadTick]);
 
   const org = externalOrg ?? fetchedOrg;
 
@@ -184,7 +186,7 @@ export function SettingsTab({
       }
       const trimmedSlug = slug.trim().toLowerCase();
       if (trimmedSlug && !SLUG_RE.test(trimmedSlug)) {
-        setSaveErr("唯一标识仅支持 3–48 位小写字母、数字与短横线（且首尾不能为短横线）");
+        setSaveErr("组织短号仅支持 3–48 位小写字母、数字与短横线（且首尾不能为短横线）");
         return;
       }
       const trimmedBudget = defaultBudget.trim();
@@ -324,79 +326,31 @@ export function SettingsTab({
 
   if (loadErr || !org) {
     return (
-      <Alert tone="danger" className="text-meta">
+      <Alert
+        tone="danger"
+        className="text-meta"
+        action={
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              if (externalOrg === undefined) setReloadTick((n) => n + 1);
+              else onRefreshAll?.();
+            }}
+          >
+            重试
+          </Button>
+        }
+      >
         {loadErr || "暂时无法读取组织设置"}
       </Alert>
     );
   }
 
-  const myMembership = org.my_membership;
-
   return (
     <div className="flex flex-col gap-5" data-testid="org-settings-tab">
       {!isAdmin ? (
-        <section className="oc-surface-card rounded-2xl p-5">
-          <div className="flex items-center gap-3">
-            <span
-              className="flex size-11 shrink-0 items-center justify-center rounded-xl text-title font-semibold"
-              style={getOrgAvatarColorMeta(org.avatar_color).badgeStyle}
-              aria-hidden="true"
-            >
-              {orgInitials(org.name)}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-title font-semibold text-fg">{org.name}</h2>
-                {org.slug && (
-                  <span className="rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted">
-                    @{org.slug}
-                  </span>
-                )}
-                <Badge tone="neutral" size="sm">
-                  {orgRoleLabel(callerRole)}
-                </Badge>
-              </div>
-              {org.description && (
-                <p className="mt-1 text-meta text-muted">{org.description}</p>
-              )}
-            </div>
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="oc-surface-recessed rounded-xl p-3.5">
-              <div className="flex items-center gap-1.5 text-caption font-medium text-faint">
-                <UserCheck size={13} strokeWidth={1.75} aria-hidden="true" />
-                我的本月组织消耗 / 月度限额
-              </div>
-              <div className="mt-1.5 text-lg font-semibold tabular-nums text-fg">
-                {formatCredits(myMembership?.month_org_spent ?? "0")}
-                <span className="ml-1 text-meta font-normal text-muted">
-                  /{" "}
-                  {myMembership?.monthly_org_budget
-                    ? `${formatCredits(myMembership.monthly_org_budget)} 积分`
-                    : "不限额度"}
-                </span>
-              </div>
-            </div>
-
-            <div className="oc-surface-recessed rounded-xl p-3.5">
-              <div className="flex items-center gap-1.5 text-caption font-medium text-faint">
-                <Shield size={13} strokeWidth={1.75} aria-hidden="true" />
-                组织结算与隐私状态
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-meta font-medium text-fg">
-                <span>
-                  {(myMembership?.billing_enabled ?? org.billing_enabled)
-                    ? "已启用组织钱包统一结算"
-                    : "当前使用个人账户积分结算"}
-                </span>
-                <Badge tone="neutral" size="sm">
-                  {org.allow_member_directory !== false ? "通讯录已开放" : "通讯录受保护"}
-                </Badge>
-              </div>
-            </div>
-          </div>
-        </section>
+        <MemberSettingsOverview org={org} callerRole={callerRole} />
       ) : (
         <form onSubmit={handleSave} className="flex flex-col gap-5">
           {/* 1. 组织基本资料 */}
@@ -430,18 +384,18 @@ export function SettingsTab({
 
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="org-setting-slug" className="text-meta font-medium text-fg">
-                  唯一标识（Slug）
+                  组织短号（选填）
                 </label>
                 <Input
                   id="org-setting-slug"
                   value={slug}
                   onChange={(e) => setSlug(e.target.value.toLowerCase())}
                   maxLength={48}
-                  placeholder="例如：clarvy-research（可选）"
+                  placeholder="例如：clarvy-research"
                   className="font-mono"
                 />
                 <span className="text-caption text-faint">
-                  3–48 位小写字母、数字与短横线；留空可清除标识。
+                  用于工作台与邀请名片中快速识别组织（3–48 位小写字母、数字与短横线），留空可不设置。
                 </span>
               </div>
             </div>
@@ -559,7 +513,7 @@ export function SettingsTab({
                       type="button"
                       onClick={() => setDefaultBudget(preset.value)}
                       className={cn(
-                        "rounded-md border px-2 py-0.5 text-caption tabular-nums transition-colors",
+                        "rounded-md border px-2 py-0.5 text-caption tabular-nums transition-colors [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3",
                         defaultBudget === preset.value
                           ? "border-border-strong bg-sidebar-active font-medium text-fg"
                           : "border-border bg-surface text-muted hover:bg-hover",
@@ -647,7 +601,7 @@ export function SettingsTab({
                         type="button"
                         aria-label={`移除域名 ${d}`}
                         onClick={() => removeDomain(d)}
-                        className="ml-0.5 rounded p-0.5 text-faint hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="ml-0.5 inline-flex items-center justify-center rounded p-0.5 text-faint hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                       >
                         <X size={12} strokeWidth={2} />
                       </button>
@@ -736,5 +690,71 @@ export function SettingsTab({
         onRefreshAll={onRefreshAll}
       />
     </div>
+  );
+}
+
+function MemberSettingsOverview({ org, callerRole }: { org: OrgSummary; callerRole: OrgRole }) {
+  const myMembership = org.my_membership;
+  return (
+    <section className="oc-surface-card rounded-2xl p-5">
+      <div className="flex items-center gap-3">
+        <span
+          className="flex size-11 shrink-0 items-center justify-center rounded-xl text-title font-semibold"
+          style={getOrgAvatarColorMeta(org.avatar_color).badgeStyle}
+          aria-hidden="true"
+        >
+          {orgInitials(org.name)}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="truncate text-title font-semibold text-fg">{org.name}</h2>
+            {org.slug && (
+              <span className="rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted">
+                @{org.slug}
+              </span>
+            )}
+            <Badge tone="neutral" size="sm">
+              {orgRoleLabel(callerRole)}
+            </Badge>
+          </div>
+          {org.description && <p className="mt-1 text-meta text-muted">{org.description}</p>}
+        </div>
+      </div>
+
+      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="oc-surface-recessed rounded-xl p-3.5">
+          <div className="flex items-center gap-1.5 text-caption font-medium text-faint">
+            <UserCheck size={13} strokeWidth={1.75} aria-hidden="true" />
+            我的本月组织消耗 / 月度限额
+          </div>
+          <div className="mt-1.5 text-lg font-semibold tabular-nums text-fg">
+            {formatCredits(myMembership?.month_org_spent ?? "0")}
+            <span className="ml-1 text-meta font-normal text-muted">
+              /{" "}
+              {myMembership?.monthly_org_budget
+                ? `${formatCredits(myMembership.monthly_org_budget)} 积分`
+                : "不限额度"}
+            </span>
+          </div>
+        </div>
+
+        <div className="oc-surface-recessed rounded-xl p-3.5">
+          <div className="flex items-center gap-1.5 text-caption font-medium text-faint">
+            <Shield size={13} strokeWidth={1.75} aria-hidden="true" />
+            组织结算与隐私状态
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-meta font-medium text-fg">
+            <span>
+              {(myMembership?.billing_enabled ?? org.billing_enabled)
+                ? "已启用组织钱包统一结算"
+                : "当前使用个人账户积分结算"}
+            </span>
+            <Badge tone="neutral" size="sm">
+              {org.allow_member_directory !== false ? "通讯录已开放" : "通讯录受保护"}
+            </Badge>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }

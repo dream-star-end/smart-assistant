@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as apiModule from "../lib/api";
 import { api } from "../lib/api";
@@ -12,7 +12,13 @@ import * as desktopClientEnv from "../lib/desktopClientEnv";
 import { isDeveloperModeEnabled, setDeveloperModeEnabled } from "../lib/developerMode";
 import { SettingsCenter, fetchServerBuild } from "./SettingsCenter";
 
-vi.mock("./settings/AccountTab", () => ({ AccountTab: () => <div>账户页</div> }));
+const accountTabProps = vi.hoisted(() => vi.fn());
+vi.mock("./settings/AccountTab", () => ({
+  AccountTab: (props: unknown) => {
+    accountTabProps(props);
+    return <div>账户页</div>;
+  },
+}));
 vi.mock("./settings/UsageTab", () => ({ UsageTab: () => <div>用量页</div> }));
 const preferencesProps = vi.hoisted(() => vi.fn());
 const hotkeysProps = vi.hoisted(() => vi.fn());
@@ -49,16 +55,30 @@ vi.mock("./settings/DesktopDevicesSection", () => ({
 }));
 const chatAppsProps = vi.hoisted(() => vi.fn());
 vi.mock("./settings/ChatAppsDialog", () => ({
-  default: (props: unknown) => {
+  default: (props: { onDirtyChange?: (dirty: boolean) => void }) => {
     chatAppsProps(props);
-    return <div data-testid="mock-chat-apps-panel">内嵌消息渠道面板</div>;
+    return (
+      <div data-testid="mock-chat-apps-panel">
+        内嵌消息渠道面板
+        <button type="button" onClick={() => props.onDirtyChange?.(true)}>
+          模拟渠道脏状态
+        </button>
+      </div>
+    );
   },
 }));
 const memoryWorkspaceProps = vi.hoisted(() => vi.fn());
 vi.mock("./manage/MemoryWorkspaceView", () => ({
-  MemoryWorkspaceView: (props: unknown) => {
+  MemoryWorkspaceView: (props: { onUnsavedChange?: (dirty: boolean) => void }) => {
     memoryWorkspaceProps(props);
-    return <div data-testid="mock-embedded-memory">内嵌记忆工作区</div>;
+    return (
+      <div data-testid="mock-embedded-memory">
+        内嵌记忆工作区
+        <button type="button" onClick={() => props.onUnsavedChange?.(true)}>
+          模拟关于我脏状态
+        </button>
+      </div>
+    );
   },
 }));
 
@@ -93,6 +113,7 @@ afterEach(() => {
   setDeveloperModeEnabled(false);
   preferencesProps.mockClear();
   hotkeysProps.mockClear();
+  accountTabProps.mockClear();
   apiAccessProps.mockClear();
   desktopDevicesProps.mockClear();
   chatAppsProps.mockClear();
@@ -474,7 +495,7 @@ test("开发者分区对全体用户开放「开发者模式」总开关；普�
   );
 });
 
-test("当 featureDeveloperApiPublic=true 时，普通登录用户在「开发者」可见 API 接入并支持关键词搜索", async () => {
+test("当 featureDeveloperApiPublic=true 时，关闭开发者模式收起 API 工作台，开启后展开并支持关键词搜索", async () => {
   stubMd(true);
   vi.spyOn(api, "getPublicConfig").mockResolvedValue({
     ...DEFAULT_PUBLIC_CONFIG,
@@ -483,10 +504,19 @@ test("当 featureDeveloperApiPublic=true 时，普通登录用户在「开发者
   render(<SettingsCenter {...base} initialSection="api-access" />);
 
   expect(await screen.findByRole("tab", { name: "开发者" })).toBeInTheDocument();
+  expect(await screen.findByTestId("developer-api-collapsed-card")).toBeInTheDocument();
+  expect(screen.queryByText("API 接入页")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByTestId("developer-api-enable-btn"));
   expect(await screen.findByText("API 接入页")).toBeInTheDocument();
   expect(apiAccessProps).toHaveBeenLastCalledWith(
     expect.objectContaining({ isAdmin: false, canAccess: true }),
   );
+
+  // 关闭开发者模式后再次收起工作台
+  fireEvent.click(screen.getByTestId("developer-mode-switch"));
+  expect(screen.queryByText("API 接入页")).not.toBeInTheDocument();
+  expect(screen.getByTestId("developer-api-collapsed-card")).toBeInTheDocument();
 
   const search = screen.getByRole("searchbox", { name: "搜索" });
   fireEvent.change(search, { target: { value: "Playground" } });
@@ -774,4 +804,46 @@ test("OCV5-1484: 桌面双栏模式切换左侧设置分区时，右侧内容面
   fireEvent.click(screen.getByRole("tab", { name: "关于" }));
   expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
   expect(tabpanel.scrollTop).toBe(0);
+});
+
+test("移动端设置首页支持搜索全部高频子项直达，且未命中插件时提示工作区位置", () => {
+  stubMd(false);
+  render(<SettingsCenter {...base} />);
+
+  const search = screen.getByTestId("settings-mobile-search");
+  fireEvent.change(search, { target: { value: "密码" } });
+  expect(screen.getByTestId("settings-mobile-subsections")).toHaveTextContent("账号安全与退出登录");
+
+  fireEvent.change(search, { target: { value: "插件" } });
+  expect(screen.getByText("插件与连接器已移至左侧栏「插件」工作区")).toBeInTheDocument();
+
+  fireEvent.change(search, { target: { value: "意见反馈" } });
+  fireEvent.click(screen.getByRole("button", { name: /意见反馈/ }));
+  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("关于");
+  expect(screen.getByRole("form", { name: "反馈表单" })).toBeInTheDocument();
+});
+
+test("「关于我」与「消息渠道」存在未保存草稿时，切换左侧分区与关闭弹窗会弹出挽留确认", async () => {
+  stubMd(true);
+  const onClose = vi.fn();
+  render(<SettingsCenter {...base} initialSection="memory" onClose={onClose} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "模拟关于我脏状态" }));
+  fireEvent.click(screen.getByRole("tab", { name: "关于" }));
+  expect(await screen.findByRole("dialog", { name: "放弃「关于我」中未保存的更改？" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+  expect(screen.getByRole("tab", { name: "个性化" })).toHaveAttribute("aria-selected", "true");
+
+  // 确认放弃后成功切换到「消息渠道」
+  fireEvent.click(screen.getByRole("tab", { name: "消息渠道" }));
+  fireEvent.click(await screen.findByRole("button", { name: "放弃更改" }));
+  expect(await screen.findByTestId("mock-chat-apps-panel")).toBeInTheDocument();
+
+  // 消息渠道脏态拦截关闭弹窗
+  fireEvent.click(screen.getByRole("button", { name: "模拟渠道脏状态" }));
+  fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+  expect(await screen.findByRole("dialog", { name: "放弃未保存的修改？" })).toBeInTheDocument();
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "放弃修改" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
 });

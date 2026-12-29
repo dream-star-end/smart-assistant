@@ -115,6 +115,21 @@ type ShareDialogProps = {
   onExportMarkdown?: () => void | Promise<void>;
 };
 
+function sliceMessagesForMarkdownRange(
+  messages: readonly ChatMessage[],
+  range: ShareRange,
+): readonly ChatMessage[] {
+  if (range === "all") return messages;
+  const keepTurns = range === "last" ? 1 : 3;
+  const userIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]?.role === "user") userIndices.push(i);
+  }
+  if (userIndices.length <= keepTurns) return messages;
+  const start = userIndices[userIndices.length - keepTurns] ?? 0;
+  return messages.slice(start);
+}
+
 /**
  * 分享会话(OCV5-369):把会话画成一张长图,配一段文字版,可系统分享 / 保存 / 复制。
  * 打开时对消息拍一次快照,流式更新不会让预览反复重画。
@@ -150,8 +165,10 @@ function SessionShare({
   );
   const filename = shareImageFilename(title);
   const handleExportMarkdown = onExportMarkdown ?? (async () => {
-    const md = await exportSessionMarkdown(messages, sending);
+    const scoped = sliceMessagesForMarkdownRange(messages, range);
+    const md = await exportSessionMarkdown(scoped, sending);
     saveBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), sessionExportFilename(title));
+    toast("Markdown 文件已保存", "success");
   });
   const handleExportHtml = async () => {
     if (picked.length === 0) return;
@@ -320,38 +337,62 @@ function SessionShare({
             pickedMessages={picked}
           />
         )}
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-          <p className="text-meta text-muted">{env.touch && !env.inApp && card.state === "ready" ? "也可以长按图片直接保存或转发。" : ""}</p>
-          <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              disabled={picked.length === 0}
-              onClick={() => void handleExportHtml()}
-              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [@media(hover:none)]:min-h-11"
-            >
-              <FileCode2 size={14} strokeWidth={1.75} />
-              导出 HTML
-            </button>
-            <button
-              type="button"
-              disabled={picked.length === 0}
-              onClick={() => void handlePrintPdf()}
-              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [@media(hover:none)]:min-h-11"
-            >
-              <Printer size={14} strokeWidth={1.75} />
-              打印 / 另存为 PDF
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleExportMarkdown()}
-              className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-            >
-              <FileDown size={14} strokeWidth={1.75} />
-              导出 Markdown
-            </button>
-          </div>
-        </div>
+        <ShareExportActions
+          touchHint={env.touch && !env.inApp && card.state === "ready"}
+          hasPicked={picked.length > 0}
+          onExportHtml={() => void handleExportHtml()}
+          onPrintPdf={() => void handlePrintPdf()}
+          onExportMarkdown={() => void handleExportMarkdown()}
+        />
       </div>
     </Modal>
+  );
+}
+
+function ShareExportActions({
+  touchHint,
+  hasPicked,
+  onExportHtml,
+  onPrintPdf,
+  onExportMarkdown,
+}: {
+  touchHint: boolean;
+  hasPicked: boolean;
+  onExportHtml: () => void;
+  onPrintPdf: () => void;
+  onExportMarkdown: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+      <p className="text-meta text-muted">{touchHint ? "也可以长按图片直接保存或转发。" : ""}</p>
+      <div className="flex flex-wrap items-center gap-1">
+        <button
+          type="button"
+          disabled={!hasPicked}
+          onClick={onExportHtml}
+          className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [@media(hover:none)]:min-h-11"
+        >
+          <FileCode2 size={14} strokeWidth={1.75} />
+          导出 HTML
+        </button>
+        <button
+          type="button"
+          disabled={!hasPicked}
+          onClick={onPrintPdf}
+          className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [@media(hover:none)]:min-h-11"
+        >
+          <Printer size={14} strokeWidth={1.75} />
+          打印 / 另存为 PDF
+        </button>
+        <button
+          type="button"
+          onClick={onExportMarkdown}
+          className="oc-btn-tactile inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-meta text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [@media(hover:none)]:min-h-11"
+        >
+          <FileDown size={14} strokeWidth={1.75} />
+          导出 Markdown
+        </button>
+      </div>
+    </div>
   );
 }

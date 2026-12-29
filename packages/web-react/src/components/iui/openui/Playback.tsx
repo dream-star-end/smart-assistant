@@ -12,26 +12,34 @@ type Props = {
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 const copy = (v: unknown, limit: number) => typeof v === "string" ? v.slice(0, limit) : "";
 
+function useReducedMotion(setPlaying: (v: boolean) => void): boolean {
+  const [reduced, setReduced] = useState(() =>
+    globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
+
+  useEffect(() => {
+    const media = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!media) return;
+    const update = () => {
+      setReduced(media.matches);
+      if (media.matches) setPlaying(false);
+    };
+    update();
+    media.addEventListener?.("change", update);
+    return () => media.removeEventListener?.("change", update);
+  }, [setPlaying]);
+
+  return reduced;
+}
+
 export function Playback({ title, labels, details, current, change, stepMs = 900 }: Props) {
   const id = useId();
   const count = Math.min(Array.isArray(labels) ? labels.length : 0, 24);
   const step = Number.isInteger(current) ? clamp(current, 1, Math.max(1, count)) : 1;
   const [playing, setPlaying] = useState(false);
-  const [reduced, setReduced] = useState(() =>
-    globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
+  const reduced = useReducedMotion(setPlaying);
   const safeMs = Number.isFinite(stepMs) ? clamp(stepMs, 240, 5000) : 900;
   const label = copy(labels?.[step - 1], 80) || "帧 " + step;
   const detail = copy(details?.[step - 1], 240);
-
-  useEffect(() => {
-    const query = "(prefers-reduced-motion: reduce)";
-    const media = globalThis.matchMedia?.(query);
-    if (!media) return;
-    const update = () => { setReduced(media.matches); if (media.matches) setPlaying(false); };
-    update();
-    media.addEventListener?.("change", update);
-    return () => media.removeEventListener?.("change", update);
-  }, []);
 
   useEffect(() => {
     if (!playing || reduced || count < 2) return;
@@ -47,9 +55,27 @@ export function Playback({ title, labels, details, current, change, stepMs = 900
     return <div className="text-meta text-muted">播放帧与说明不匹配，暂时无法演示。</div>;
   }
 
+  const atEnd = step >= count;
+  const prev = () => {
+    setPlaying(false);
+    change(Math.max(1, step - 1));
+  };
   const next = () => {
     setPlaying(false);
     change(Math.min(count, step + 1));
+  };
+  const togglePlay = () => {
+    if (reduced) return;
+    if (playing) {
+      setPlaying(false);
+      return;
+    }
+    if (atEnd) {
+      change(1);
+      setPlaying(true);
+      return;
+    }
+    setPlaying(true);
   };
   return (
     <section className="grid min-w-0 gap-2 text-fg" role="group" aria-labelledby={id}
@@ -60,14 +86,34 @@ export function Playback({ title, labels, details, current, change, stepMs = 900
       </header>
       <div className="grid min-w-0 gap-2 rounded-lg bg-fg/[0.035] p-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <button type="button" className="min-h-11 rounded-md border border-border px-3 text-meta hover:bg-accent-soft"
-            aria-label={playing ? "暂停播放" : "播放动画"}
-            onClick={() => setPlaying((v) => reduced || step >= count ? false : !v)}>
-            {playing ? "暂停" : "播放"}
+          <button
+            type="button"
+            className="min-h-11 rounded-md border border-border px-3 text-meta hover:bg-accent-soft disabled:opacity-45"
+            aria-label={playing ? "暂停播放" : atEnd ? "重播动画" : "播放动画"}
+            disabled={reduced}
+            onClick={togglePlay}
+          >
+            {playing ? "暂停" : atEnd ? "重播" : "播放"}
           </button>
           {reduced && <span className="text-meta text-muted">已关闭自动动画</span>}
-          <button type="button" className="min-h-11 rounded-md border border-border px-3 text-meta hover:bg-accent-soft"
-            aria-label="下一帧" onClick={next}>下一帧</button>
+          <button
+            type="button"
+            className="min-h-11 rounded-md border border-border px-3 text-meta hover:bg-accent-soft disabled:opacity-45"
+            aria-label="上一帧"
+            disabled={step <= 1}
+            onClick={prev}
+          >
+            上一帧
+          </button>
+          <button
+            type="button"
+            className="min-h-11 rounded-md border border-border px-3 text-meta hover:bg-accent-soft disabled:opacity-45"
+            aria-label="下一帧"
+            disabled={atEnd}
+            onClick={next}
+          >
+            下一帧
+          </button>
         </div>
         <label className="grid min-w-0 gap-1">
           <span className="text-meta text-muted">{label}</span>

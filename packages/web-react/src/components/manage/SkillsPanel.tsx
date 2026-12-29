@@ -1,8 +1,10 @@
 import { Archive, Lock, MessageSquarePlus, Plus, SearchX, Sparkles, Store, Upload } from "lucide-react";
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
+import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import { api, apiErrorMessage } from "../../lib/api";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
+import { useDeveloperMode } from "../../lib/developerMode";
 import {
   SKILL_STORE_CATEGORIES,
   resolveSkillCategory,
@@ -979,6 +981,130 @@ export function parseSkillMarkdownFile(
 const DEFAULT_SKILL_BODY_TEMPLATE =
   "# 技能名称\n\n## 适用场景\n当用户需要完成某类固定流程时使用。\n\n## 执行步骤\n1. 先确认输入目标与约束条件。\n2. 按约定结构输出结果并自检。\n";
 
+function readSkillFileText(file: File): Promise<string> {
+  if (typeof file.text === "function") return file.text();
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error ?? new Error("读取失败"));
+    reader.readAsText(file);
+  });
+}
+
+function CreateSkillImportBar({
+  importFileInputId,
+  developerMode,
+  busy,
+  importNotice,
+  onDismissNotice,
+  onImportFile,
+}: {
+  importFileInputId: string;
+  developerMode: boolean;
+  busy: boolean;
+  importNotice: string | null;
+  onDismissNotice: () => void;
+  onImportFile: (e: ChangeEvent<HTMLInputElement>) => void;
+}) {
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface/60 px-3 py-2">
+        <span className="text-caption text-muted">
+          {developerMode
+            ? "已有现成的 SKILL.md 文档？可直接导入并自动识别字段"
+            : "已有现成的技能说明文档？可直接导入并自动填充内容"}
+        </span>
+        <input
+          id={importFileInputId}
+          type="file"
+          accept=".md,.markdown,text/markdown,text/plain"
+          data-testid="import-skill-md-input"
+          disabled={busy}
+          tabIndex={-1}
+          onChange={onImportFile}
+          className="sr-only"
+        />
+        <label
+          htmlFor={importFileInputId}
+          data-testid="import-skill-md-btn"
+          aria-disabled={busy || undefined}
+          className={cn(
+            buttonVariants({ variant: "secondary", size: "sm" }),
+            "cursor-pointer max-md:min-h-11 [@media(hover:none)]:min-h-11",
+            busy && "pointer-events-none opacity-50",
+          )}
+        >
+          <Upload size={13} aria-hidden="true" />
+          {developerMode ? "导入本地 SKILL.md" : "导入技能文件"}
+        </label>
+      </div>
+
+      {importNotice && (
+        <Alert tone="info" density="compact" onDismiss={onDismissNotice}>
+          {importNotice}
+        </Alert>
+      )}
+    </>
+  );
+}
+
+function CreateSkillSlugField({
+  developerMode,
+  slug,
+  normalizedSlug,
+  slugValid,
+  onSlugChange,
+}: {
+  developerMode: boolean;
+  slug: string;
+  normalizedSlug: string;
+  slugValid: boolean;
+  onSlugChange: (next: string) => void;
+}) {
+  const slugError =
+    slug.trim().length > 0 && !slugValid ? "请输入 2~63 位小写字母、数字或连字符" : undefined;
+  const input = (
+    <Input
+      value={slug}
+      onChange={(e) => onSlugChange(e.target.value)}
+      placeholder="weekly-report"
+      className="font-mono"
+    />
+  );
+  if (developerMode) {
+    return (
+      <Field
+        label="技能标识（Slug）"
+        required
+        hint="小写字母、数字或连字符（如 weekly-report）"
+        error={slugError}
+      >
+        {input}
+      </Field>
+    );
+  }
+  return (
+    <details
+      open={slug.trim().length > 0 && !slugValid}
+      className="rounded-xl border border-border/70 bg-bg/45 px-3 py-2.5"
+    >
+      <summary className="cursor-pointer list-none text-caption font-medium text-muted select-none [&::-webkit-details-marker]:hidden">
+        高级选项：自定义技能标识{normalizedSlug ? `（当前：${normalizedSlug}）` : "（按名称自动生成）"}
+      </summary>
+      <div className="mt-2.5 border-t border-border/50 pt-2.5">
+        <Field
+          label="技能标识"
+          required
+          hint="小写字母、数字或连字符（如 weekly-report）"
+          error={slugError}
+        >
+          {input}
+        </Field>
+      </div>
+    </details>
+  );
+}
+
 /** 从零新建技能弹窗（直连真实 PUT /api/skills/:name createOnly；供 SkillsPanel 与 SkillsWorkspaceView 复用）。 */
 export function CreateSkillModal({
   auth,
@@ -994,6 +1120,8 @@ export function CreateSkillModal({
   onAskInChat?: (text: string) => void;
 }) {
   const toast = useToast();
+  const [developerMode] = useDeveloperMode();
+  const [confirmDialog, confirmDialogEl] = useConfirm();
   const importFileInputId = useId();
   const [displayName, setDisplayName] = useState("");
   const [slug, setSlug] = useState("");
@@ -1016,6 +1144,24 @@ export function CreateSkillModal({
     setError(null);
     setImportNotice(null);
   }, [open]);
+
+  const isDirty =
+    open &&
+    (displayName.trim().length > 0 ||
+      slug.trim().length > 0 ||
+      description.trim().length > 0 ||
+      tagsRaw.trim().length > 0 ||
+      body !== DEFAULT_SKILL_BODY_TEMPLATE);
+
+  const guardClose = useUnsavedChangesGuard(isDirty, confirmDialog, {
+    title: "放弃未保存的技能草稿？",
+    body: "当前技能尚未创建，关闭后将丢失已填写内容。",
+  });
+
+  const handleRequestClose = () => {
+    if (busy) return;
+    void guardClose(onClose);
+  };
 
   const normalizedSlug = slug.trim();
   const slugValid = VALID_SLUG_RE.test(normalizedSlug);
@@ -1045,15 +1191,7 @@ export function CreateSkillModal({
     e.target.value = "";
     if (!file) return;
     try {
-      const text =
-        typeof file.text === "function"
-          ? await file.text()
-          : await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result ?? ""));
-              reader.onerror = () => reject(reader.error ?? new Error("读取失败"));
-              reader.readAsText(file);
-            });
+      const text = await readSkillFileText(file);
       const parsed = parseSkillMarkdownFile(text, file.name);
       if (parsed.name) {
         setDisplayName(parsed.name);
@@ -1117,164 +1255,140 @@ export function CreateSkillModal({
   };
 
   return (
-    <Modal
-      open={open}
-      onOpenChange={(next) => {
-        if (!next && !busy) onClose();
-      }}
-      title="从零新建技能"
-      description="创建一个保存在你个人容器中的 SKILL.md 技能，创建后可继续在工作台中补充脚本与评测用例。"
-      size="lg"
-    >
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3.5">
-        {onAskInChat && (
-          <Alert
-            tone="info"
-            density="compact"
-            data-testid="create-skill-chat-guide"
-            action={
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => {
-                  onClose();
-                  onAskInChat(CHAT_CREATE_TEMPLATES.skill);
-                }}
-              >
-                <MessageSquarePlus size={13} aria-hidden="true" />
-                对话引导创建
-              </Button>
-            }
-          >
-            不熟悉 Markdown 或参数配置？推荐优先使用「对话引导创建」，直接描述需求由助手帮你生成技能。
-          </Alert>
-        )}
+    <>
+      {confirmDialogEl}
+      <Modal
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) handleRequestClose();
+        }}
+        title="从零新建技能"
+        description={
+          developerMode
+            ? "创建一个保存在你个人空间中的 SKILL.md 技能，创建后可继续在工作台中补充脚本与评测用例。"
+            : "创建一个属于你的专属技能，创建后可随时编辑说明或补充使用示例。"
+        }
+        size="lg"
+      >
+        <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3.5">
+          {onAskInChat && (
+            <Alert
+              tone="info"
+              density="compact"
+              data-testid="create-skill-chat-guide"
+              action={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => {
+                    onClose();
+                    onAskInChat(CHAT_CREATE_TEMPLATES.skill);
+                  }}
+                >
+                  <MessageSquarePlus size={13} aria-hidden="true" />
+                  对话引导创建
+                </Button>
+              }
+            >
+              不熟悉编写技能指令？推荐优先使用「对话引导创建」，直接描述需求由助手帮你生成技能。
+            </Alert>
+          )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface/60 px-3 py-2">
-          <span className="text-caption text-muted">已有现成的 SKILL.md 文档？可直接导入并自动识别字段</span>
-          <input
-            id={importFileInputId}
-            type="file"
-            accept=".md,.markdown,text/markdown,text/plain"
-            data-testid="import-skill-md-input"
-            disabled={busy}
-            tabIndex={-1}
-            onChange={(e) => void handleImportFile(e)}
-            className="sr-only"
+          <CreateSkillImportBar
+            importFileInputId={importFileInputId}
+            developerMode={developerMode}
+            busy={busy}
+            importNotice={importNotice}
+            onDismissNotice={() => setImportNotice(null)}
+            onImportFile={(e) => void handleImportFile(e)}
           />
-          <label
-            htmlFor={importFileInputId}
-            data-testid="import-skill-md-btn"
-            aria-disabled={busy || undefined}
-            className={cn(
-              buttonVariants({ variant: "secondary", size: "sm" }),
-              "cursor-pointer max-md:min-h-11 [@media(hover:none)]:min-h-11",
-              busy && "pointer-events-none opacity-50",
-            )}
-          >
-            <Upload size={13} aria-hidden="true" />
-            导入本地 SKILL.md
-          </label>
-        </div>
 
-        {importNotice && (
-          <Alert tone="info" density="compact" onDismiss={() => setImportNotice(null)}>
-            {importNotice}
-          </Alert>
-        )}
-
-        <fieldset disabled={busy} className="flex flex-col gap-3.5">
-          <Field
-            label="技能名称（可选）"
-            hint="支持中文展示名，将自动生成下方合规英文标识"
-          >
-            <Input
-              value={displayName}
-              onChange={(e) => handleDisplayNameChange(e.target.value)}
-              placeholder="例如：周报整理助手"
-            />
-          </Field>
-          <Field
-            label="技能标识（Slug）"
-            required
-            hint="小写字母、数字或连字符（如 weekly-report）"
-            error={slug.trim().length > 0 && !slugValid ? "请输入 2~63 位小写字母、数字或连字符" : undefined}
-          >
-            <Input
-              value={slug}
-              onChange={(e) => {
-                const next = e.target.value;
+          <fieldset disabled={busy} className="flex flex-col gap-3.5">
+            <Field
+              label="技能名称"
+              hint="填写中文名称即可，系统会自动生成唯一标识"
+            >
+              <Input
+                value={displayName}
+                onChange={(e) => handleDisplayNameChange(e.target.value)}
+                placeholder="例如：周报整理助手"
+              />
+            </Field>
+            <CreateSkillSlugField
+              developerMode={developerMode}
+              slug={slug}
+              normalizedSlug={normalizedSlug}
+              slugValid={slugValid}
+              onSlugChange={(next) => {
                 setSlug(next);
                 setSlugManuallyEdited(next.trim().length > 0);
               }}
-              placeholder="weekly-report"
-              className="font-mono"
             />
-          </Field>
-          <Field
-            label="技能简介"
-            required
-            hint={
-              <span className="flex items-center justify-between gap-2">
-                <span>助手会在对话里根据这段简介判断是否触发该技能</span>
-                <span
-                  data-testid="create-skill-desc-count"
-                  className={cn(
-                    "shrink-0 tabular-nums",
-                    descValidation.isTooLong && "font-medium text-danger",
-                  )}
-                >
-                  {descValidation.length} / {MAX_SKILL_DESCRIPTION_LENGTH}
+            <Field
+              label="技能简介"
+              required
+              hint={
+                <span className="flex items-center justify-between gap-2">
+                  <span>助手会在对话里根据这段简介判断是否触发该技能</span>
+                  <span
+                    data-testid="create-skill-desc-count"
+                    className={cn(
+                      "shrink-0 tabular-nums",
+                      descValidation.isTooLong && "font-medium text-danger",
+                    )}
+                  >
+                    {descValidation.length} / {MAX_SKILL_DESCRIPTION_LENGTH}
+                  </span>
                 </span>
-              </span>
-            }
-            error={descValidation.isTooLong ? descValidation.error : undefined}
-          >
-            <Input
-              value={description}
-              onChange={(e) => {
-                setDescription(e.target.value);
-                if (error) setError(null);
-              }}
-              placeholder="整理本周工作进展并输出结构化周报时使用。"
-              aria-invalid={descValidation.isTooLong || undefined}
-              className={cn(descValidation.isTooLong && "border-status-failed focus-visible:ring-status-failed")}
-            />
-          </Field>
-          <Field label="标签（可选）" hint="用逗号或空格分隔，例如：办公, 周报">
-            <Input
-              value={tagsRaw}
-              onChange={(e) => setTagsRaw(e.target.value)}
-              placeholder="办公, 周报"
-            />
-          </Field>
-          <Field label="技能指令（Markdown）" required>
-            <Textarea
-              rows={7}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              className="resize-y font-mono"
-            />
-          </Field>
-        </fieldset>
+              }
+              error={descValidation.isTooLong ? descValidation.error : undefined}
+            >
+              <Input
+                value={description}
+                onChange={(e) => {
+                  setDescription(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="整理本周工作进展并输出结构化周报时使用。"
+                aria-invalid={descValidation.isTooLong || undefined}
+                className={cn(descValidation.isTooLong && "border-status-failed focus-visible:ring-status-failed")}
+              />
+            </Field>
+            <Field label="标签（可选）" hint="用逗号或空格分隔，例如：办公, 周报">
+              <Input
+                value={tagsRaw}
+                onChange={(e) => setTagsRaw(e.target.value)}
+                placeholder="办公, 周报"
+              />
+            </Field>
+            <Field label={developerMode ? "技能指令（Markdown）" : "技能指令"} required>
+              <Textarea
+                rows={7}
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                className={cn("resize-y", developerMode && "font-mono")}
+              />
+            </Field>
+          </fieldset>
 
-        {error && (
-          <Alert tone="danger" density="compact" onDismiss={() => setError(null)}>
-            {error}
-          </Alert>
-        )}
+          {error && (
+            <Alert tone="danger" density="compact" onDismiss={() => setError(null)}>
+              {error}
+            </Alert>
+          )}
 
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button type="submit" variant="primary" size="sm" loading={busy} disabled={!canSubmit}>
-            创建技能
-          </Button>
-        </div>
-      </form>
-    </Modal>
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button variant="ghost" size="sm" onClick={handleRequestClose} disabled={busy}>
+              取消
+            </Button>
+            <Button type="submit" variant="primary" size="sm" loading={busy} disabled={!canSubmit}>
+              创建技能
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </>
   );
 }

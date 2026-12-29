@@ -592,7 +592,7 @@ export function AccountFormModal({
                 <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg">
                   <KeyRound size={14} strokeWidth={2} />
                 </span>
-                登录 Cursor 账号（Sand 会话，无需 API Key）
+                登录 Cursor 账号（代理会话凭证，无需 API Key）
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -640,8 +640,8 @@ export function AccountFormModal({
 
           {!isCreate && isCursorSession && (
             <div className="oc-callout oc-callout-info rounded-xl p-3.5 text-body text-muted">
-              该账号为 Cursor 账号登录会话凭证（Sand）{account?.cursor_auth_id ? `，auth id ${account.cursor_auth_id}` : ""}。
-              Sand 模式固定开启；如需换 token，请粘贴同一账号重新登录得到的 accessToken / refreshToken。
+              该账号为 Cursor 账号登录代理会话凭证{account?.cursor_auth_id ? `（账号标识 ${account.cursor_auth_id}）` : ""}。
+              代理会话模式固定开启；如需换令牌，请粘贴同一账号重新登录得到的凭证。
             </div>
           )}
 
@@ -715,11 +715,11 @@ export function AccountFormModal({
           {supportsSand && (
             <div className="oc-surface-recessed flex items-center justify-between gap-3 rounded-xl p-3.5">
               <div className="flex flex-col">
-                <span className="text-body font-medium text-fg">启用 Sand 客户端模式</span>
+                <span className="text-body font-medium text-fg">启用代理会话模式</span>
                 <span className="text-caption text-muted">
                   {isCursorSession
-                    ? "会话凭证仅用于 Sand，此项固定开启；后台自动准备，工具仍在本地执行，不回退普通额度"
-                    : "后台自动准备此账号的 Sand 连接；就绪后供 Sand 模型使用，工具仍在本地执行，不回退普通额度"}
+                    ? "登录会话凭证仅用于代理会话，此项固定开启；后台自动准备，工具仍在本地执行，不回退普通额度"
+                    : "后台自动准备此账号的代理会话连接；就绪后供代理会话模型使用，工具仍在本地执行，不回退普通额度"}
                 </span>
               </div>
               <label className="relative inline-flex cursor-pointer items-center">
@@ -736,8 +736,8 @@ export function AccountFormModal({
 
           {supportsSand && (
             <Field
-              label="Cursor 配额分类 (Quota Class)"
-              hint="两池调度控制：cursor_only 会跳过 Opus 等高级模型；手动切为「未观察」或「全部可用」可直接放开调度限制。"
+              label="Cursor 配额分类"
+              hint="两池调度控制：「仅基础模型」会跳过 Opus 等高级模型；手动切为「未观察」或「全部可用」可直接放开调度限制。"
             >
               <Select
                 value={cursorQuotaClass}

@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { Markdown } from "../../hooks/sharedRenderers";
 import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
@@ -129,6 +130,36 @@ function RoundtablePostBody({
   );
 }
 
+function resolveRoundtablePostMeta(
+  post: SwarmBoardPost,
+  member: SwarmMemberSnapshot | undefined,
+  plannerModel: string | undefined,
+  devMode: boolean,
+) {
+  const lowerAgent = post.agent.toLowerCase();
+  const isUser = post.tag === "user" || lowerAgent === "user";
+  const isBriefing = post.tag === "briefing" || lowerAgent === "chair-planner";
+  const isJudge =
+    !isBriefing &&
+    (post.tag === "judge" || lowerAgent.includes("judge") || lowerAgent === "carbon-judge");
+  const postKind = isBriefing ? "briefing" : isJudge ? "judge" : isUser ? "user" : "seat";
+  const speakerLabel = isUser
+    ? "主席（你）"
+    : isBriefing
+      ? "主模型组局"
+      : isJudge
+        ? member?.displayName || (devMode ? "Carbon 裁判" : "圆桌主持人")
+        : member
+          ? roundtableMemberDisplayName(member)
+          : post.agent;
+  const modelText = isBriefing
+    ? humanizeSwarmModel(plannerModel)
+    : member?.model
+      ? humanizeSwarmModel(member.model)
+      : "";
+  return { isUser, isBriefing, isJudge, postKind, speakerLabel, modelText };
+}
+
 const RoundtablePostCard = memo(function RoundtablePostCard({
   post,
   member,
@@ -150,30 +181,12 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
   onQuote?: (post: SwarmBoardPost) => void;
   registerRowRef?: (seq: number, el: HTMLDivElement | null) => void;
 }) {
-  const lowerAgent = post.agent.toLowerCase();
-  const isUser = post.tag === "user" || lowerAgent === "user";
-  const isBriefing = post.tag === "briefing" || lowerAgent === "chair-planner";
-  const isJudge =
-    !isBriefing &&
-    (post.tag === "judge" || lowerAgent.includes("judge") || lowerAgent === "carbon-judge");
-  const postKind = isBriefing ? "briefing" : isJudge ? "judge" : isUser ? "user" : "seat";
-  const speakerLabel = isUser
-    ? "主席（你）"
-    : isBriefing
-      ? "主模型组局"
-      : isJudge
-        ? member?.displayName || "Carbon 裁判"
-        : member
-          ? roundtableMemberDisplayName(member)
-          : post.agent;
+  const [devMode] = useDeveloperMode();
+  const { isUser, isBriefing, isJudge, postKind, speakerLabel, modelText } =
+    resolveRoundtablePostMeta(post, member, plannerModel, devMode);
   const tagMeta = roundtablePostTagMeta(post.tag);
   const style = swarmMemberStyle(post.agent, member?.role);
   const clock = formatPostClock(post.time);
-  const modelText = isBriefing
-    ? humanizeSwarmModel(plannerModel)
-    : member?.model
-      ? humanizeSwarmModel(member.model)
-      : "";
 
   const cardTone = isBriefing ? "info" : isJudge || highlighted ? "accent" : undefined;
 
@@ -340,6 +353,138 @@ function RoundtableArchivePathRow({
   );
 }
 
+function RoundtableFeedMemberError({ member }: { member: SwarmMemberSnapshot }) {
+  const displayName = roundtableMemberDisplayName(member);
+  const modelText = humanizeSwarmModel(member.model);
+  const errorDetail = memberFailureText(member);
+  return (
+    <div
+      data-testid="roundtable-feed-member-error"
+      className="oc-callout oc-callout-danger mx-auto my-6 max-w-xl rounded-2xl p-4 text-left"
+    >
+      <div className="flex items-start gap-2.5">
+        <span className="oc-icon-badge oc-icon-badge-danger mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl">
+          <AlertTriangle size={16} aria-hidden />
+        </span>
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-body font-semibold text-fg">{displayName}</span>
+            <Badge tone="danger" size="sm" className="py-0 text-micro">
+              席位执行异常
+            </Badge>
+          </div>
+          {modelText && (
+            <div className="flex items-center gap-1 text-caption text-muted">
+              {member.model && (
+                <ModelFamilyIcon model={member.model} size={12} className="shrink-0" />
+              )}
+              <span>{modelText}</span>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="oc-surface-recessed mt-3 rounded-xl px-3 py-2.5">
+        <p className="select-text whitespace-pre-wrap break-words text-meta leading-relaxed text-danger">
+          {errorDetail}
+        </p>
+      </div>
+      <p className="mt-2.5 text-caption text-muted">
+        该席位本轮未产生有效发言，可点击上方「查看全员」继续浏览其他席位讨论。
+      </p>
+    </div>
+  );
+}
+
+function RoundtableFeedArchivedEmpty({
+  isError,
+  isConcluded,
+  isPaused,
+  hasArchivedPosts,
+  archivedCount,
+  devMode,
+  transcriptPath,
+  resolutionPath,
+}: {
+  isError: boolean;
+  isConcluded: boolean;
+  isPaused: boolean;
+  hasArchivedPosts: boolean;
+  archivedCount: number;
+  devMode: boolean;
+  transcriptPath: string;
+  resolutionPath: string;
+}) {
+  const archiveSuffix = devMode ? "（快照未内嵌全文）" : "（完整记录见下方纪要文件）";
+  const heading = isError
+    ? hasArchivedPosts
+      ? `本场圆桌异常结束，共 ${archivedCount} 条讨论记录已归档${archiveSuffix}`
+      : "本场圆桌异常结束"
+    : isConcluded
+      ? hasArchivedPosts
+        ? `本场圆桌已完成，共 ${archivedCount} 条讨论记录已归档${archiveSuffix}`
+        : "本场圆桌已完成"
+      : isPaused
+        ? `本场圆桌已暂停，共 ${archivedCount} 条讨论记录已归档${archiveSuffix}`
+        : `共 ${archivedCount} 条讨论记录已归档${archiveSuffix}`;
+  const description =
+    isError && !hasArchivedPosts
+      ? "本场圆桌未产生有效讨论记录，可查看上方席位状态或重新发起讨论。"
+      : hasArchivedPosts
+        ? "右侧活体白板保留了核心共识、分歧与决议摘要；如需查阅逐条发言全文，可查看下方归档纪要文件。"
+        : "右侧活体白板与决议摘要已保留本场结论。";
+
+  return (
+    <div
+      data-testid="roundtable-feed-archived"
+      className="oc-studio-well mx-auto my-6 flex max-w-xl flex-col items-center gap-3 rounded-2xl px-5 py-6 text-center shadow-soft"
+    >
+      <span
+        data-tone={isError ? "danger" : isConcluded ? "success" : "accent"}
+        className={cn(
+          "oc-icon-badge oc-swarm-studio-orb flex size-10 items-center justify-center rounded-2xl",
+          isError
+            ? "oc-icon-badge-danger"
+            : isConcluded
+              ? "oc-icon-badge-success"
+              : "oc-icon-badge-accent",
+        )}
+      >
+        {isError ? (
+          <AlertTriangle size={20} aria-hidden />
+        ) : isConcluded ? (
+          <CheckCircle2 size={20} aria-hidden />
+        ) : (
+          <Archive size={20} aria-hidden />
+        )}
+      </span>
+      <div className="space-y-1">
+        <p className="text-body font-semibold text-fg">{heading}</p>
+        <p className="text-caption leading-relaxed text-muted">{description}</p>
+      </div>
+      {(transcriptPath || resolutionPath) && (
+        <div className="mt-1 w-full space-y-2">
+          {transcriptPath && (
+            <RoundtableArchivePathRow
+              label="完整圆桌纪要"
+              path={transcriptPath}
+              pathTestId="roundtable-archive-transcript-path"
+              copyTestId="roundtable-copy-transcript-path"
+            />
+          )}
+          {resolutionPath && (
+            <RoundtableArchivePathRow
+              label="圆桌决议书"
+              path={resolutionPath}
+              pathTestId="roundtable-archive-resolution-path"
+              copyTestId="roundtable-copy-resolution-path"
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export type RoundtableFeedProps = {
   snapshot: SwarmSnapshot;
   posts: readonly SwarmBoardPost[];
@@ -349,6 +494,9 @@ export type RoundtableFeedProps = {
   onJumpSeq?: (seq: number) => void;
   onQuote?: (post: SwarmBoardPost) => void;
   registerRowRef?: (seq: number, el: HTMLDivElement | null) => void;
+  onInspectFirstFailed?: () => void;
+  onAdjustModelRetry?: () => void;
+  onFollowUpRetry?: () => void;
 };
 
 export function RoundtableFeed({
@@ -360,7 +508,11 @@ export function RoundtableFeed({
   onJumpSeq,
   onQuote,
   registerRowRef,
+  onInspectFirstFailed,
+  onAdjustModelRetry,
+  onFollowUpRetry,
 }: RoundtableFeedProps) {
+  const [devMode] = useDeveloperMode();
   const blindOpeningRevealed = Boolean(snapshot.roundtable?.blindOpeningRevealed);
   const groups = useMemo(() => groupRoundtablePostsByRound(posts), [posts]);
   const [collapsedRounds, setCollapsedRounds] = useState<ReadonlySet<number>>(() => new Set());
@@ -410,45 +562,7 @@ export function RoundtableFeed({
 
   if (posts.length === 0) {
     if (selectedMemberObj?.failed) {
-      const displayName = roundtableMemberDisplayName(selectedMemberObj);
-      const modelText = humanizeSwarmModel(selectedMemberObj.model);
-      const errorDetail = memberFailureText(selectedMemberObj);
-      return (
-        <div
-          data-testid="roundtable-feed-member-error"
-          className="oc-callout oc-callout-danger mx-auto my-6 max-w-xl rounded-2xl p-4 text-left"
-        >
-          <div className="flex items-start gap-2.5">
-            <span className="oc-icon-badge oc-icon-badge-danger mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl">
-              <AlertTriangle size={16} aria-hidden />
-            </span>
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-body font-semibold text-fg">{displayName}</span>
-                <Badge tone="danger" size="sm" className="py-0 text-micro">
-                  席位执行异常
-                </Badge>
-              </div>
-              {modelText && (
-                <div className="flex items-center gap-1 text-caption text-muted">
-                  {selectedMemberObj.model && (
-                    <ModelFamilyIcon model={selectedMemberObj.model} size={12} className="shrink-0" />
-                  )}
-                  <span>{modelText}</span>
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="oc-surface-recessed mt-3 rounded-xl px-3 py-2.5">
-            <p className="select-text whitespace-pre-wrap break-words text-meta leading-relaxed text-danger">
-              {errorDetail}
-            </p>
-          </div>
-          <p className="mt-2.5 text-caption text-muted">
-            该席位本轮未产生有效发言，可点击上方「查看全员」继续浏览其他席位讨论。
-          </p>
-        </div>
-      );
+      return <RoundtableFeedMemberError member={selectedMemberObj} />;
     }
 
     if (snapshot.posts.length === 0 && allLiveFailed) {
@@ -462,8 +576,42 @@ export function RoundtableFeed({
           </span>
           <p className="text-body font-semibold text-fg">本轮圆桌席位均执行异常</p>
           <p className="text-caption text-muted">
-            请点击上方席位条中的异常席位查看具体报错信息，或调整模型后重试。
+            请查看异常席位的具体报错信息，或更换可用模型后重新发起讨论。
           </p>
+          {(onAdjustModelRetry || onInspectFirstFailed || onFollowUpRetry) && (
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+              {onAdjustModelRetry && (
+                <button
+                  type="button"
+                  data-testid="roundtable-all-failed-adjust-model"
+                  onClick={onAdjustModelRetry}
+                  className="oc-spring-press inline-flex min-h-10 items-center gap-1.5 rounded-full bg-accent px-3.5 py-1.5 text-caption font-medium text-accent-fg hover:opacity-90 sm:min-h-8"
+                >
+                  调整模型并邀人重试
+                </button>
+              )}
+              {onInspectFirstFailed && (
+                <button
+                  type="button"
+                  data-testid="roundtable-all-failed-inspect-seat"
+                  onClick={onInspectFirstFailed}
+                  className="oc-spring-press inline-flex min-h-10 items-center gap-1.5 rounded-full border border-border-strong bg-surface px-3.5 py-1.5 text-caption font-medium text-fg hover:bg-hover sm:min-h-8"
+                >
+                  查看报错详情
+                </button>
+              )}
+              {!onAdjustModelRetry && onFollowUpRetry && (
+                <button
+                  type="button"
+                  data-testid="roundtable-all-failed-followup"
+                  onClick={onFollowUpRetry}
+                  className="oc-spring-press inline-flex min-h-10 items-center gap-1.5 rounded-full bg-accent px-3.5 py-1.5 text-caption font-medium text-accent-fg hover:opacity-90 sm:min-h-8"
+                >
+                  返回主线调整模型重试
+                </button>
+              )}
+            </div>
+          )}
         </div>
       );
     }
@@ -478,73 +626,17 @@ export function RoundtableFeed({
     const resolutionPath = snapshot.roundtable?.resolutionPath?.trim() || "";
 
     if (snapshot.posts.length === 0 && (isConcluded || isError || hasArchivedPosts)) {
-      const heading = isError
-        ? hasArchivedPosts
-          ? `本场圆桌异常结束，共 ${archivedCount} 条讨论记录已归档（快照未内嵌全文）`
-          : "本场圆桌异常结束"
-        : isConcluded
-          ? hasArchivedPosts
-            ? `本场圆桌已完成，共 ${archivedCount} 条讨论记录已归档（快照未内嵌全文）`
-            : "本场圆桌已完成"
-          : isPaused
-            ? `本场圆桌已暂停，共 ${archivedCount} 条讨论记录已归档（快照未内嵌全文）`
-            : `共 ${archivedCount} 条讨论记录已归档（快照未内嵌全文）`;
-      const description =
-        isError && !hasArchivedPosts
-          ? "本场圆桌未产生有效讨论记录，可查看上方席位状态或重新发起讨论。"
-          : hasArchivedPosts
-            ? "右侧活体白板保留了核心共识、分歧与决议摘要；如需查阅逐条发言全文，可查看下方归档纪要文件。"
-            : "右侧活体白板与决议摘要已保留本场结论。";
-
       return (
-        <div
-          data-testid="roundtable-feed-archived"
-          className="oc-studio-well mx-auto my-6 flex max-w-xl flex-col items-center gap-3 rounded-2xl px-5 py-6 text-center shadow-soft"
-        >
-          <span
-            data-tone={isError ? "danger" : isConcluded ? "success" : "accent"}
-            className={cn(
-              "oc-icon-badge oc-swarm-studio-orb flex size-10 items-center justify-center rounded-2xl",
-              isError
-                ? "oc-icon-badge-danger"
-                : isConcluded
-                  ? "oc-icon-badge-success"
-                  : "oc-icon-badge-accent",
-            )}
-          >
-            {isError ? (
-              <AlertTriangle size={20} aria-hidden />
-            ) : isConcluded ? (
-              <CheckCircle2 size={20} aria-hidden />
-            ) : (
-              <Archive size={20} aria-hidden />
-            )}
-          </span>
-          <div className="space-y-1">
-            <p className="text-body font-semibold text-fg">{heading}</p>
-            <p className="text-caption leading-relaxed text-muted">{description}</p>
-          </div>
-          {(transcriptPath || resolutionPath) && (
-            <div className="mt-1 w-full space-y-2">
-              {transcriptPath && (
-                <RoundtableArchivePathRow
-                  label="完整圆桌纪要"
-                  path={transcriptPath}
-                  pathTestId="roundtable-archive-transcript-path"
-                  copyTestId="roundtable-copy-transcript-path"
-                />
-              )}
-              {resolutionPath && (
-                <RoundtableArchivePathRow
-                  label="圆桌决议书"
-                  path={resolutionPath}
-                  pathTestId="roundtable-archive-resolution-path"
-                  copyTestId="roundtable-copy-resolution-path"
-                />
-              )}
-            </div>
-          )}
-        </div>
+        <RoundtableFeedArchivedEmpty
+          isError={isError}
+          isConcluded={isConcluded}
+          isPaused={isPaused}
+          hasArchivedPosts={hasArchivedPosts}
+          archivedCount={archivedCount}
+          devMode={devMode}
+          transcriptPath={transcriptPath}
+          resolutionPath={resolutionPath}
+        />
       );
     }
 

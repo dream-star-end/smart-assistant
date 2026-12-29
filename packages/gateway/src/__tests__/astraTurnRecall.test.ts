@@ -22,9 +22,9 @@ test('native turn hints survive task, price and catalog drift without changing p
     OC_PROMPT_FREEZE: 'off',
   }
   const previous = new Map(Object.keys(env).map(k => [k, process.env[k]]))
-  const seed = async (name: string, description: string) => {
+  const seed = async (name: string, description: string, tags = '') => {
     await mkdir(join(dir, name), { recursive: true })
-    await writeFile(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\nfull body`)
+    await writeFile(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\ntags: [${tags}]\n---\nfull body`)
   }
   async function launch(query: string, expected: RegExp) {
     const runner = new CodexAppServerRunner({
@@ -53,7 +53,12 @@ test('native turn hints survive task, price and catalog drift without changing p
   try {
     await seed('flow-media', 'fee-fixture-a')
     const a = await launch('flow-media 试算 515', /oc-flow status --json/)
-    await seed('flow-media', 'fee-fixture-b')
+    await seed('media-studio', 'media production')
+    await seed('flow-media', 'fee-fixture-b 平台图片估价', 'reference-for:media-studio')
+    await seed('version-guide', '收费视频改版必读原文', 'reference-for:media-studio, recall-topic')
+    const folded = await launch('平台图片估价', /flow-media .*oc-flow status --json.*缺价不猜.*skill_view）/)
+    const guide = await launch('收费视频改版', /version-guide .*必读原文.*skill_view/)
+    assert.ok(a.equals(folded) && a.equals(guide))
     await seed('openui', 'cue-new-skill')
     const b = await launch('openui 试算 729', /Slider\(\$n/)
     assert.ok(a.length > 0 && a.equals(b))
@@ -146,6 +151,25 @@ test('skill time budget only stops the remaining skills, not memory or expert ma
   assert.doesNotMatch(tail, /late-skill/)
   assert.match(tail, /cloud-agent/)
   assert.match(tail, /OC_COLLABORATORS_FILE/)
+})
+
+test('explicit skill and topic names survive an exhausted fuzzy budget without scoring the tail', async t => {
+  const state = new AstraTurnRecall(MEMORY_FILE_RE)
+  await state.bind('请查阅 close-ledger 和 RUNTIME-NOTES', false, async () => null)
+  const skills = Array.from({ length: 32 }, (_, i) => ({ name: 'other-' + i, description: '无关' }))
+  skills.push({ name: 'close-ledger', description: '月结流程' })
+  const topics = [
+    { name: 'unrelated', description: '请查阅 close-ledger 和 runtime-notes' },
+    { name: 'runtime-notes', description: '运行手册', deliveryHint: '先读原文核对版本' },
+  ]
+  let now = 0
+  const clock = t.mock.method(performance, 'now', () => (now += 6))
+  const tail = state.append('', { skills, topics, directory: '' })
+  clock.mock.restore()
+  assert.match(tail, /close-ledger — 月结流程.*skill_view/)
+  assert.match(tail, /runtime-notes — 先读原文核对版本/)
+  assert.doesNotMatch(tail, /unrelated/)
+  assert.equal(state.append('', { skills: [], directory: '' }), tail)
 })
 
 test('bounded memory and skill pointers, safe slugs, no tag injection, no raw secrets', async () => {

@@ -38,6 +38,7 @@ import {
   useState,
 } from "react";
 import { apiErrorMessage } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type { ContainerWebAnnotation } from "../../lib/containerPreview";
 import { type SiteItem, type SitePreviewSession, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
@@ -715,7 +716,7 @@ export function SiteLiveEditModal({
                 <span className="truncate">{annotations.length} 条修改意见</span>
               </button>
               <div className="flex shrink-0 items-center gap-1.5">
-                <div className="preview-device-switch hidden md:flex" aria-label="预览设备">
+                <div className="preview-device-switch flex" aria-label="预览设备">
                   <DeviceBtn active={device === "desktop"} label="桌面" onClick={() => switchDevice("desktop")}>
                     <Monitor size={17} />
                   </DeviceBtn>
@@ -1159,6 +1160,51 @@ function DeviceBtn({
   );
 }
 
+function SiteCommentEditorActions({
+  editing,
+  canSave,
+  onCancel,
+  onSave,
+  onDelete,
+}: {
+  editing: boolean;
+  canSave: boolean;
+  onCancel: () => void;
+  onSave: () => void;
+  onDelete?: () => void;
+}) {
+  return (
+    <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/10 pt-2">
+      <div className="flex items-center gap-1">
+        {onDelete && (
+          <button
+            type="button"
+            aria-label="删除该评论"
+            onClick={onDelete}
+            className="preview-secondary-button preview-destructive-button"
+          >
+            <Trash2 size={15} />
+            删除
+          </button>
+        )}
+        <button type="button" onClick={onCancel} className="preview-secondary-button">
+          {editing ? "取消修改" : "取消草稿"}
+        </button>
+      </div>
+      <button
+        type="button"
+        disabled={!canSave}
+        onClick={onSave}
+        title="⌘/Ctrl + Enter"
+        className="preview-primary-button oc-btn-tactile"
+      >
+        <Check size={15} />
+        {editing ? "保存" : "添加评论"}
+      </button>
+    </div>
+  );
+}
+
 function SiteCommentEditor({
   draft,
   annotationIndex,
@@ -1176,6 +1222,7 @@ function SiteCommentEditor({
   onSave: () => void;
   onDelete?: () => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   const textareaRef: RefObject<HTMLTextAreaElement | null> = useRef(null);
   const canSave = Boolean(draft.comment.trim()) && !draft.targetMissing;
 
@@ -1202,7 +1249,7 @@ function SiteCommentEditor({
                   {kindLabel}
                 </span>
               )}
-              {draft.target.selector && (
+              {developerMode && draft.target.selector && (
                 <span className="hidden min-w-0 truncate font-mono text-white/40 sm:inline">
                   {draft.target.selector}
                 </span>
@@ -1233,35 +1280,76 @@ function SiteCommentEditor({
           placeholder="例如：主标题字号调大一些，按钮改成圆角绿色并居中。"
           className="mt-3 min-h-20 w-full resize-none bg-transparent text-base leading-6 text-white outline-none placeholder:text-white/70 md:text-sm"
         />
-        <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/10 pt-2">
-          <div className="flex items-center gap-1">
-            {onDelete && (
-              <button
-                type="button"
-                aria-label="删除该评论"
-                onClick={onDelete}
-                className="preview-secondary-button preview-destructive-button"
-              >
-                <Trash2 size={15} />
-                删除
-              </button>
-            )}
-            <button type="button" onClick={onCancel} className="preview-secondary-button">
-              {draft.editingId ? "取消修改" : "取消草稿"}
-            </button>
-          </div>
-          <button
-            type="button"
-            disabled={!canSave}
-            onClick={onSave}
-            title="⌘/Ctrl + Enter"
-            className="preview-primary-button oc-btn-tactile"
-          >
-            <Check size={15} />
-            {draft.editingId ? "保存" : "添加评论"}
-          </button>
-        </div>
+        <SiteCommentEditorActions
+          editing={Boolean(draft.editingId)}
+          canSave={canSave}
+          onCancel={onCancel}
+          onSave={onSave}
+          onDelete={onDelete}
+        />
       </section>
+    </div>
+  );
+}
+
+function SiteCommentDrawerItem({
+  annotation,
+  index,
+  developerMode,
+  onEdit,
+  onDelete,
+}: {
+  annotation: ContainerWebAnnotation;
+  index: number;
+  developerMode: boolean;
+  onEdit: (annotation: ContainerWebAnnotation) => void;
+  onDelete: (id: string) => void;
+}) {
+  const { kindLabel, readableText, primaryLabel } = describeElementTarget(annotation.target);
+  return (
+    <div className="flex items-start gap-1 rounded-2xl border border-white/15 bg-white/[0.06] p-2 transition-colors hover:border-white/25 hover:bg-white/[0.08]">
+      <button
+        type="button"
+        onClick={() => onEdit(annotation)}
+        className="preview-comment-item flex min-h-11 min-w-0 flex-1 items-start gap-3 rounded-xl p-2 text-left hover:bg-white/[0.05]"
+      >
+        <span
+          className={cn(
+            "preview-anchor-dot static shrink-0 translate-x-0 translate-y-0 tabular-nums",
+            annotation.missing && "preview-anchor-dot-missing",
+          )}
+        >
+          {index + 1}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {readableText && (
+              <span className="shrink-0 rounded-md bg-white/[0.1] px-1.5 py-0.5 text-micro text-white/80">
+                {kindLabel}
+              </span>
+            )}
+            <span className="truncate text-meta font-semibold text-white/95">
+              {primaryLabel}
+            </span>
+          </span>
+          <span className="mt-1 line-clamp-3 block text-sm leading-5 text-white/85">
+            {annotation.comment}
+          </span>
+          {developerMode && annotation.target.selector && (
+            <span className="mt-1 block truncate font-mono text-micro text-white/40">
+              {annotation.target.selector}
+            </span>
+          )}
+        </span>
+      </button>
+      <button
+        type="button"
+        aria-label={`删除评论 ${index + 1}`}
+        onClick={() => onDelete(annotation.id)}
+        className="preview-icon-button preview-delete-button oc-icon-btn-tactile"
+      >
+        <Trash2 size={15} />
+      </button>
     </div>
   );
 }
@@ -1279,6 +1367,7 @@ function SiteCommentsDrawer({
   onDelete: (id: string) => void;
   onSubmitReview: (autoSend: boolean) => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   return (
     <section className="preview-comments-drawer">
       <header className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
@@ -1307,60 +1396,16 @@ function SiteCommentsDrawer({
           </div>
         ) : (
           <div className="space-y-2">
-            {annotations.map((annotation, index) => {
-              const { kindLabel, readableText, primaryLabel } = describeElementTarget(
-                annotation.target,
-              );
-              return (
-                <div
-                  key={annotation.id}
-                  className="flex items-start gap-1 rounded-2xl border border-white/15 bg-white/[0.06] p-2 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onEdit(annotation)}
-                    className="preview-comment-item flex min-h-11 min-w-0 flex-1 items-start gap-3 rounded-xl p-2 text-left hover:bg-white/[0.05]"
-                  >
-                    <span
-                      className={cn(
-                        "preview-anchor-dot static shrink-0 translate-x-0 translate-y-0 tabular-nums",
-                        annotation.missing && "preview-anchor-dot-missing",
-                      )}
-                    >
-                      {index + 1}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {readableText && (
-                          <span className="shrink-0 rounded-md bg-white/[0.1] px-1.5 py-0.5 text-micro text-white/80">
-                            {kindLabel}
-                          </span>
-                        )}
-                        <span className="truncate text-meta font-semibold text-white/95">
-                          {primaryLabel}
-                        </span>
-                      </span>
-                      <span className="mt-1 line-clamp-3 block text-sm leading-5 text-white/85">
-                        {annotation.comment}
-                      </span>
-                      {annotation.target.selector && (
-                        <span className="mt-1 block truncate font-mono text-micro text-white/40">
-                          {annotation.target.selector}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`删除评论 ${index + 1}`}
-                    onClick={() => onDelete(annotation.id)}
-                    className="preview-icon-button preview-delete-button oc-icon-btn-tactile"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              );
-            })}
+            {annotations.map((annotation, index) => (
+              <SiteCommentDrawerItem
+                key={annotation.id}
+                annotation={annotation}
+                index={index}
+                developerMode={developerMode}
+                onEdit={onEdit}
+                onDelete={onDelete}
+              />
+            ))}
           </div>
         )}
       </div>

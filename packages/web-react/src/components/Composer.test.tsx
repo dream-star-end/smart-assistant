@@ -460,15 +460,17 @@ describe("Composer 拖拽上传", () => {
     await waitFor(() => expect(screen.getByText("drop-note.txt")).toBeInTheDocument());
   });
 
-  test("dragover 含 Files 时根容器出现高亮 class；拖纯文本不高亮", () => {
+  test("dragover 含 Files 时根容器出现高亮 class 与拖拽浮层；拖纯文本不高亮", () => {
     const onUpload = vi.fn(async () => ({ kind: "file" as const, url: "/x" }));
     render(<Composer onSend={() => {}} onUpload={onUpload} />);
     const shell = screen.getByTestId("composer-shell");
     fireEvent.dragOver(shell, { dataTransfer: fileDt(undefined, ["Files"]) });
     expect(shell.className).toContain("ring-2");
     expect(shell.className).toContain("ring-ring");
+    expect(screen.getByTestId("composer-drop-overlay")).toHaveTextContent("松开鼠标添加附件");
     fireEvent.dragLeave(shell, { dataTransfer: fileDt(undefined, ["Files"]) });
     expect(shell.className).not.toContain("ring-2");
+    expect(screen.queryByTestId("composer-drop-overlay")).toBeNull();
     fireEvent.dragOver(shell, { dataTransfer: fileDt(undefined, ["text/plain"]) });
     expect(shell.className).not.toContain("ring-2");
   });

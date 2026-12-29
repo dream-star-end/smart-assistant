@@ -71,7 +71,7 @@ export function formatConfirmSkipMessage(detail: {
   const skipped = skippedList.map((s) => s.name).filter(Boolean)
   const lines: string[] = []
   if (abandoned) {
-    lines.push(`「${abandoned}」站的工作将被视为不需要。`)
+    lines.push(`「${abandoned}」阶段的工作将被视为不需要。`)
   }
   if (hasHumanReview) {
     lines.push(
@@ -83,7 +83,7 @@ export function formatConfirmSkipMessage(detail: {
     lines.push(`将跳过：${otherSkipped.map((n) => `「${n}」`).join('、')}。`)
   }
   if (!lines.length) {
-    lines.push('这次移动会跳过中间站，需要确认后再继续。')
+    lines.push('这次移动会跳过中间阶段，需要确认后再继续。')
   }
   return {
     title: hasHumanReview ? '确认跳过人工审核阶段？' : '确认跳过阶段？',
@@ -95,8 +95,8 @@ export function formatConfirmSkipMessage(detail: {
 export function formatBlockersMessage(
   blockers: Array<{ identifier?: string; title?: string }>,
 ): string {
-  if (!blockers.length) return '存在未解除的阻塞依赖，不能往后续站移动。'
-  const names = blockers.map((b) => b.identifier || b.title || '未命名单据').join('、')
+  if (!blockers.length) return '存在未解除的阻塞依赖，不能往后续阶段移动。'
+  const names = blockers.map((b) => b.identifier || b.title || '未命名任务').join('、')
   return `依赖未解除：${names}`
 }
 
@@ -107,14 +107,14 @@ export function formatNoIntentMessage(why?: string): string {
 
 export function formatRunningRunMessage(runId?: string | null): string {
   return runId
-    ? `单据正在执行（run ${runId}）。取消当前 run 后再移动？`
-    : '单据正在执行。取消当前 run 后再移动？'
+    ? `任务正在执行（记录 ${runId}）。停止当前执行后再移动？`
+    : '任务正在执行。停止当前执行后再移动？'
 }
 
 export function moveOptionLabel(
   move: AllowedMove,
   stageNameById: ReadonlyMap<string, string>,
 ): string {
-  const dest = move.toStageId === null ? '积压' : (stageNameById.get(move.toStageId) ?? '目标站')
+  const dest = move.toStageId === null ? '待开始' : (stageNameById.get(move.toStageId) ?? '目标阶段')
   return `${move.label} · ${dest}`
 }

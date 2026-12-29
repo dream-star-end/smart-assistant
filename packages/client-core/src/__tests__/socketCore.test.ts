@@ -753,3 +753,128 @@ describe('durable hydration dispatch', () => {
     assert.equal(socket.durableHydrationTails.size, 0)
   })
 })
+
+describe('socket background failures', () => {
+  it('deletes queued and claimed rows independently, reports one failure per removal and leaks no payloads', async t => {
+    const { socket } = createHarness()
+    t.after(() => socket.stop())
+    const warnings = t.mock.method(console, 'warn', () => {})
+    const sid = 'private-session'
+    for (const text of ['one', 'two', 'three']) {
+      await socket.sendMessage({ sessId: sid, agentId: 'main', collabMode: 'swarm', text })
+    }
+    const ids = socket.offlineQueue.map(item => item.msgId)
+    assert.equal(ids.length, 3)
+    const claim = socket.claimQueuedSteer(sid, ids[0]!)
+    assert.ok(claim && await claim.ensureDurable())
+    const deleted: string[] = []
+    socket.deps.deletePendingDispatch = async (_, id, opts) => {
+      if (opts?.terminal) deleted.push(id)
+      if (id === ids[0]) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      throw new Error('private failure')
+    }
+    socket.removeSession(sid)
+    assert.deepEqual(deleted, ids)
+    assert.equal(socket.sessions.has(sid), false)
+    assert.equal(socket.offlineQueue.length, 0)
+    assert.equal(socket.claimedSteerDispatches.size, 0)
+    await Promise.resolve()
+    assert.deepEqual(warnings.mock.calls.map(c => c.arguments), [['[socketCore] failed:', 'remove session queue']])
+  })
+
+  it('preserves a queued steer on failed durable release and does not log the private reason', async t => {
+    const { socket } = createHarness()
+    t.after(() => socket.stop())
+    const warnings = t.mock.method(console, 'warn', () => {})
+    const sessId = 'private-session'
+    await socket.sendMessage({ sessId, agentId: 'main', collabMode: 'swarm', text: 'sensitive' })
+    const id = socket.offlineQueue[0]!.msgId
+    const claim = socket.claimQueuedSteer(sessId, id)
+    assert.ok(claim && await claim.ensureDurable())
+    socket.deps.persistPendingDispatch = async () => { throw new Error('private failure') }
+    assert.equal(claim.release(), true)
+    await Promise.resolve()
+    assert.equal(socket.offlineQueue[0]?.msgId, id)
+    assert.equal(socket.offlineQueue[0]?._steerPendingKey, claim.idempotencyKey)
+    assert.equal(socket.sessions.get(sessId)?._dispatchPaused, true)
+    assert.deepEqual(warnings.mock.calls.map(c => c.arguments), [['[socketCore] failed:', 'release steer']])
+  })
+
+  it('finishes stop settlement even when deleting the persisted control fails', async t => {
+    const { socket } = createHarness()
+    t.after(() => socket.stop())
+    const warnings = t.mock.method(console, 'warn', () => {})
+    const session = socket.ensureSession('origin', 'main')
+    socket.beginTurn(session, 'active', 'main')
+    socket.stopTurn(session.id)
+    const id = session._stopSettlement!.controlId!
+    socket.deps.deletePendingControl = async () => { throw new Error('private failure') }
+    socket.settleControl(id, 'terminal')
+    await Promise.resolve()
+    assert.equal(session._stopSettlement, undefined)
+    assert.equal(socket.controlQueue.length, 0)
+    assert.deepEqual(warnings.mock.calls.map(c => c.arguments), [['[socketCore] failed:', 'clear control']])
+  })
+
+  it('continues teardown after a broken host unsubscribe, without logging repeated failures', t => {
+    const h = createHarness()
+    const warnings = t.mock.method(console, 'warn', () => {})
+    const fail = () => { throw new Error('private failure') }
+    h.host.runtimeEnv!.subscribeNetworkChange = () => fail
+    h.host.runtimeEnv!.subscribeBackgroundChange = () => fail
+    h.socket.start()
+    assert.equal(h.listenerCounts().life, 4)
+    h.socket.stop()
+    assert.equal(h.listenerCounts().life, 0)
+    assert.deepEqual(warnings.mock.calls.map(c => c.arguments), [['[socketCore] failed:', 'unsubscribe']])
+  })
+
+  it('observes rejected background reads and leaves stop settlement pending until a successful sync', async t => {
+    const { socket } = createHarness()
+    t.after(() => socket.stop())
+    const warnings = t.mock.method(console, 'warn', () => {})
+    const session = socket.ensureSession('origin', 'main')
+    const reads: string[] = []
+    socket.deps.syncSession = async id => {
+      reads.push(id)
+      throw new Error('private failure')
+    }
+    socket.syncHistoryNow(session.id)
+    const settlement = { phase: 'sync' as const, controlId: 'private-control' }
+    session._stopSettlement = settlement
+    socket.syncSessionAndSettleStop(session.id)
+    assert.deepEqual(reads, ['origin', 'origin'])
+    await Promise.resolve()
+    assert.equal(session._stopSettlement, settlement)
+    assert.deepEqual(warnings.mock.calls.map(c => c.arguments), [
+      ['[socketCore] failed:', 'session sync'],
+      ['[socketCore] failed:', 'session sync'],
+    ])
+    socket.deps.syncSession = async () => true
+    socket.syncSessionAndSettleStop(session.id)
+    await Promise.resolve()
+    assert.equal(session._stopSettlement, undefined)
+  })
+
+  it('reports a live sync rejection, but not an abort, offline sync or a late rejection after teardown', async t => {
+    const { socket } = createHarness()
+    const warnings = t.mock.method(console, 'warn', () => {})
+    const sess = socket.ensureSession('origin', 'main')
+    const hint = { type: 'sys.science_result' as const, sessionId: sess.id, jobId: 'job', ts: 1 }
+    socket.deps.syncSession = async () => { throw Object.assign(new Error('cancelled'), { name: 'AbortError' }) }
+    socket.dispatch(hint)
+    await Promise.resolve()
+    socket.deps.syncSession = async () => { throw new Error('private failure') }
+    socket.isBrowserOnline = false
+    socket.dispatch(hint)
+    await Promise.resolve()
+    assert.equal(warnings.mock.callCount(), 0)
+    socket.isBrowserOnline = true
+    socket.dispatch(hint)
+    await Promise.resolve()
+    socket.dispatch(hint)
+    socket.stop()
+    await Promise.resolve()
+    assert.deepEqual(warnings.mock.calls.map(c => c.arguments), [['[socketCore] failed:', 'session sync']])
+  })
+})

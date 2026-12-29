@@ -4,12 +4,10 @@ import { describe, expect, test } from "vitest";
 import { TurnCostReminder } from "./TurnCostReminder";
 
 describe("TurnCostReminder", () => {
-  test("shows exact settled cumulative spend without duplicating the composer Stop", () => {
-    render(<TurnCostReminder credits="731" />);
+  test("高额消费强告警已退场，不再渲染任何横幅或 alert", () => {
+    const { container } = render(<TurnCostReminder credits="731" />);
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "本轮多步骤任务已累计消耗 731 积分，任务仍在继续。",
-    );
-    expect(screen.queryByRole("button", { name: /停止/ })).not.toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

@@ -17,22 +17,24 @@ const flushFrames = () => act(async () => new Promise((r) => requestAnimationFra
 // 桌面端按 Tab / → 或点击行尾 Tab 填入后再改,触屏端点击行尾「填入」按钮填入后再改,Esc 收起。
 // 浅色字浮层是懒加载的(不进首屏包),出现要 findBy 等它加载。
 describe("Composer 输入预测", () => {
-  test("空输入框显示整句预测,占位符让位,行尾显示可点击 Tab 按钮;读屏通过 aria-describedby 读到", async () => {
+  test("空输入框显示整句预测,占位符让位,发送按钮保持禁用防误发;行尾显示 Tab 采纳与 Esc 忽略提示", async () => {
     render(<Composer onSend={() => {}} placeholder="和「全能助手」对话…" prediction={prediction} />);
     const ta = screen.getByLabelText("消息输入框");
     expect(await screen.findByTestId("composer-prediction")).toHaveTextContent(/^把木星的卫星也加上/);
     expect(ta).toHaveAttribute("placeholder", "");
     const overlay = screen.getByTestId("composer-prediction");
     const acceptBtn = screen.getByTestId("composer-prediction-accept");
-    expect(acceptBtn).toHaveTextContent("Tab");
+    expect(acceptBtn).toHaveTextContent("Tab 采纳");
     expect(acceptBtn).toHaveAttribute("tabindex", "-1");
     expect(acceptBtn).toHaveAccessibleName("填入预测文字以修改");
+    const dismissBtn = screen.getByTestId("composer-prediction-dismiss");
+    expect(dismissBtn).toHaveTextContent("Esc 忽略");
     expect([...overlay.querySelectorAll('[aria-hidden="true"]')].map((n) => n.textContent).join("")).toBe(
       "把木星的卫星也加上",
     );
     const hint = document.getElementById(ta.getAttribute("aria-describedby") ?? "");
-    expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。直接发送就发出这句；按 Tab 填入后可以修改。");
-    expect(screen.getByRole("button", { name: "发送" })).toHaveAttribute("aria-describedby", hint?.id);
+    expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。按 Tab 采纳填入后再确认发送，按 Esc 忽略。");
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 
   test("桌面端点击行尾 Tab 按钮将预测填入输入框并聚焦光标至末尾，不直接发送", async () => {
@@ -72,7 +74,7 @@ describe("Composer 输入预测", () => {
       expect(acceptBtn).toHaveTextContent("填入");
       expect(acceptBtn.className).toContain("pointer-events-auto");
       const hint = document.getElementById(ta.getAttribute("aria-describedby") ?? "");
-      expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。直接发送就发出这句；点「填入」后可以修改。");
+      expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。点「填入」后可修改并发送，点「忽略」收起。");
 
       fireEvent.click(acceptBtn);
       expect(ta.value).toBe("把木星的卫星也加上");
@@ -94,22 +96,35 @@ describe("Composer 输入预测", () => {
     }
   });
 
-  test("不打字直接点发送 → 发出整句预测,输入框保持空", async () => {
+  test("P0-1: 空输入框仅有浅灰预测时不点亮发送按钮，点发送或按 Enter 均不误发扣费；采纳填入后才可确认发送", async () => {
     const onSend = vi.fn();
     render(<Composer onSend={onSend} prediction={prediction} />);
     await screen.findByTestId("composer-prediction");
+    const ta = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
     const send = screen.getByRole("button", { name: "发送" });
+    expect(send).toBeDisabled();
+    fireEvent.click(send);
+    fireEvent.keyDown(ta, { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+
+    // 点击「采纳」填入输入框后，发送按钮点亮并可确认发送
+    fireEvent.click(screen.getByTestId("composer-prediction-accept"));
+    expect(ta.value).toBe("把木星的卫星也加上");
     expect(send).toBeEnabled();
-    expect(send).toHaveAttribute("title", "发送这句预测");
+    expect(onSend).not.toHaveBeenCalled();
     fireEvent.click(send);
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend).toHaveBeenCalledWith("把木星的卫星也加上", undefined, undefined);
-    expect((screen.getByLabelText("消息输入框") as HTMLTextAreaElement).value).toBe("");
-    // 发出后这句立即作废:父层还没换掉 prediction 时连点也不会再发一次(Codex r1 P1)
+  });
+
+  test("点击行尾「Esc 忽略」按钮可收起预测且不触发发送", async () => {
+    const onSend = vi.fn();
+    render(<Composer onSend={onSend} prediction={prediction} />);
+    const dismissBtn = await screen.findByTestId("composer-prediction-dismiss");
+    fireEvent.click(dismissBtn);
     expect(screen.queryByTestId("composer-prediction")).toBeNull();
-    expect(send).toBeDisabled();
-    fireEvent.click(send);
-    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 
   test("空输入框按 Enter 不发预测(防误发,要先 Tab 填入)", async () => {

@@ -21,7 +21,7 @@ import {
   mergeTapeFallbackSettlements,
   stampTapeLifecycle,
 } from "./pgTapeUsageAndRecordHydrate.js";
-import { bigIntNum } from "./sqlHelpers.js";
+import { bigIntNum, readLegacyOrderedMessages } from "./sqlHelpers.js";
 import { decodeTapeRecordFieldsAsync } from "../tapePayloadCodec.js";
 import type {
   DirectTapePageHead,
@@ -55,17 +55,6 @@ async function fetchTimelineArchiveChunkBatch(
   return (await client.query<{ messages: string; last_seq: string }>(
     READ_TIMELINE_ARCHIVE_CHUNKS_SQL, [sessionId, userId, archiveBefore, beforeLastSeq],
   )).rows;
-}
-
-function parseTimelineArchiveChunk(raw: string, deps: PgSessionsDeps): MessageLike[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? deps.storage.deriveArchivedOrderSeqsForRead(parsed as MessageLike[]) : [];
-  } catch (err) {
-    // Match the existing archive contract: skip malformed chunks without fabrication.
-    void err;
-    return [];
-  }
 }
 
 function isEligibleOuterCandidate(message: MessageLike, beforeOrderSeq: number, resumeTape: boolean): boolean {
@@ -109,7 +98,7 @@ export async function readUnifiedTimelineOuterCandidates(
     }
     for (const chunk of chunks) {
       beforeLastSeq = bigIntNum(chunk.last_seq, "archive last_seq");
-      for (const message of parseTimelineArchiveChunk(chunk.messages, deps)) addEligible(message);
+      for (const message of readLegacyOrderedMessages(chunk.messages, deps) ?? []) addEligible(message);
       if (deduped.size > maxCandidates) break;
     }
     if (chunks.length < 4) archiveExhausted = true;

@@ -13,6 +13,7 @@ import {
 import { useEffect, useState } from "react";
 import { apiErrorMessage, fetchTextPreview } from "../../lib/api";
 import { formatBytes, openInNewTab } from "../../lib/chat/download";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { TextPreviewHttpError } from "../../lib/projectAssetsTextPreview";
 import type { ProjectAsset } from "../../lib/types";
 import { useFreshSignedUrl, useSignedDownload } from "../chat/media";
@@ -276,10 +277,12 @@ function PreviewFallbackCard({
   asset,
   category,
   textError,
+  developerMode,
 }: {
   asset: ProjectAsset;
   category: Exclude<LibraryCategory, "all">;
   textError: string | null;
+  developerMode: boolean;
 }) {
   return (
     <div className="oc-surface-recessed space-y-2 rounded-xl p-4">
@@ -290,14 +293,14 @@ function PreviewFallbackCard({
           <p className="text-caption text-muted">
             {formatAssetSourceLabel(asset)}
             {asset.sizeBytes != null ? ` · ${formatBytes(asset.sizeBytes)}` : ""}
-            {asset.mime ? ` · ${asset.mime}` : ""}
+            {` · ${developerMode && asset.mime ? asset.mime : formatFileKindLabel(asset, category)}`}
           </p>
         </div>
       </div>
       {textError && (
         <p className="text-caption text-muted">在线内容预览暂不可用，可点击下方「新标签打开」或「下载」查看完整文件。</p>
       )}
-      {asset.containerPath && (
+      {developerMode && asset.containerPath && (
         <p className="break-all rounded-lg bg-surface px-3 py-2 font-mono text-caption text-muted">{asset.containerPath}</p>
       )}
       {asset.excerpt && <p className="whitespace-pre-wrap text-body text-fg/90">{asset.excerpt}</p>}
@@ -321,6 +324,7 @@ type PreviewBodyProps = {
   isMd: boolean;
   copiedContent: boolean;
   onCopyText: () => void;
+  developerMode: boolean;
 };
 
 function PreviewBody(p: PreviewBodyProps) {
@@ -339,7 +343,7 @@ function PreviewBody(p: PreviewBodyProps) {
         <LibraryFileTile asset={p.asset} category={p.category} size="lg" showImageThumb={false} />
         <div className="space-y-1">
           <p className="text-body font-medium text-fg">预览加载失败</p>
-          <p className="text-caption text-muted">媒体签名可能已过期或网络波动，可尝试重新加载或下载查看。</p>
+          <p className="text-caption text-muted">文件访问链接可能已过期或网络波动，可尝试重新加载或下载查看。</p>
         </div>
         <Button variant="secondary" size="sm" onClick={p.onRetrySign} className="[@media(hover:none)]:min-h-11">
           <RefreshCw size={13} className="mr-1.5" />
@@ -354,7 +358,7 @@ function PreviewBody(p: PreviewBodyProps) {
   if (p.canPreviewText && p.displayUrl && (p.textState.textLoading || p.textState.textContent !== null)) {
     return <PreviewTextSection asset={p.asset} extLabel={p.extLabel} isMd={p.isMd} textState={p.textState} copiedContent={p.copiedContent} onCopyText={p.onCopyText} />;
   }
-  return <PreviewFallbackCard asset={p.asset} category={p.category} textError={p.textState.textError} />;
+  return <PreviewFallbackCard asset={p.asset} category={p.category} textError={p.textState.textError} developerMode={p.developerMode} />;
 }
 
 const TOUCH_BTN_CLASS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11";
@@ -406,6 +410,7 @@ function PreviewFooterLeft({
 function PreviewFooterRight({
   asset,
   src,
+  developerMode,
   downloading,
   isDownloadError,
   onClose,
@@ -417,6 +422,7 @@ function PreviewFooterRight({
 }: {
   asset: ProjectAsset;
   src: string | null;
+  developerMode: boolean;
   downloading: boolean;
   isDownloadError: boolean;
   onClose: () => void;
@@ -428,7 +434,7 @@ function PreviewFooterRight({
 }) {
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
-      {(asset.containerPath || asset.url) && (
+      {developerMode && (asset.containerPath || asset.url) && (
         <Button variant="ghost" size="sm" onClick={() => onCopyPath(asset)} className={TOUCH_BTN_CLASS}>
           <Copy size={14} className="mr-1.5" />
           复制路径
@@ -551,6 +557,7 @@ export function AssetPreviewModal(props: {
   onDelete?: (asset: ProjectAsset) => void;
 }) {
   const { asset, project, mutating = false, onClose, onQuoteInChat, onCopyPath, onOpenSession, onOpenVersions, onRename, onDelete } = props;
+  const [developerMode] = useDeveloperMode();
   const s = useAssetPreviewModalState(asset);
   const isDownloadError = Boolean(asset) && s.downloadPhase === "error";
   const showMetaHeader = Boolean(asset && (project || (asset.versionCount ?? 0) > 1));
@@ -587,6 +594,7 @@ export function AssetPreviewModal(props: {
             isMd={isMarkdownAsset(asset)}
             copiedContent={s.copiedContent}
             onCopyText={() => void s.handleCopyPreviewText()}
+            developerMode={developerMode}
           />
 
           {isDownloadError && (
@@ -606,6 +614,7 @@ export function AssetPreviewModal(props: {
             <PreviewFooterRight
               asset={asset}
               src={s.src}
+              developerMode={developerMode}
               downloading={s.downloadPhase === "downloading"}
               isDownloadError={isDownloadError}
               onClose={onClose}

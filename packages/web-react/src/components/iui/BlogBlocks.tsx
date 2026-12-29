@@ -33,7 +33,7 @@ import {
 } from "./blogChat";
 import { blogToMarkdown } from "./blogMarkdown";
 import { type BlogDraftSpec, type BlogPublishedSpec, type BlogStatusSpec, bodyForPrecheck, draftImages, placeholderSha, replaceDraftImages } from "./blogSchema";
-import { CopyButton, Frame, Media } from "./shell";
+import { CopyButton, Frame, Media, useClipboardCopy, useSendCardMessage } from "./shell";
 
 type BlockProps<S> = { spec: S; notes: string[]; streaming: boolean; readOnly?: boolean; nested?: boolean };
 
@@ -73,10 +73,64 @@ function useLatestVersion(draftId: string, version: number): number {
   return useSyncExternalStore(subscribeDraftVersions, () => latestDraftVersion(draftId), () => version);
 }
 
+function BlogDraftConfirmModal({
+  open,
+  spec,
+  imageCount,
+  submit,
+  onOpenChange,
+  onSubmit,
+}: {
+  open: boolean;
+  spec: BlogDraftSpec;
+  imageCount: number;
+  submit: SubmitState;
+  onOpenChange: (open: boolean) => void;
+  onSubmit: () => void;
+}) {
+  const working = submit.kind === "working";
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => {
+        if (!working) onOpenChange(next);
+      }}
+      title="确认投稿到经验分享？"
+      size="sm"
+      mobile="sheet"
+      footer={
+        <>
+          <Button variant="secondary" disabled={working} onClick={() => onOpenChange(false)}>
+            再看看
+          </Button>
+          <Button variant="accent" loading={working} onClick={onSubmit}>
+            {working ? submit.step : "确认投稿"}
+          </Button>
+        </>
+      }
+    >
+      <dl className="oc-blog-chat-confirm">
+        <dt>标题</dt>
+        <dd>{spec.title}</dd>
+        <dt>分类</dt>
+        <dd>{blogCategoryLabel(spec.category)}</dd>
+        <dt>图片</dt>
+        <dd>{imageCount > 0 ? `${imageCount} 张（投稿时自动压缩上传）` : "无"}</dd>
+      </dl>
+      <ul className="oc-blog-chat-confirm-notes">
+        <li>投稿后由 AI 审核：明确没问题的自动公开，拿不准的转站长复核，未通过会告诉你理由。</li>
+        <li>公开后所有人可见，不会被搜索引擎收录；随时可以在「我的投稿」修改（会重新审核）或撤回。</li>
+      </ul>
+      {submit.kind === "error" && <p className="oc-blog-chat-error" role="alert">{submit.message}</p>}
+    </Modal>
+  );
+}
+
 export function BlogDraftBlock({ spec, notes, streaming, readOnly, nested }: BlockProps<BlogDraftSpec>) {
   const { communityBlog: navigation } = useToolCardActions();
   const actions = communityBlogBusinessActions(navigation);
   const { sendUserText, busy, reason } = useChatInteraction();
+  const { sending: fixSending, send: sendFixMessage } = useSendCardMessage(sendUserText);
   const latest = useLatestVersion(spec.draftId, spec.version);
   const superseded = latest > spec.version;
   const [submitted, setSubmitted] = useState(() => submittedFor(spec.draftId, spec.version));
@@ -110,11 +164,13 @@ export function BlogDraftBlock({ spec, notes, streaming, readOnly, nested }: Blo
   const issues = check.kind === "ready" ? check.result.issues : [];
   const blocking = issues.filter((i) => i.level === "block");
   const images = draftImages(spec.body);
-  const canAsk = !!sendUserText && !busy && interactive && !fixSent;
+  const canAsk = !!sendUserText && !busy && interactive && !fixSent && !fixSending;
   const sendFix = (list: readonly BlogIssue[]) => {
     if (!canAsk || !sendUserText || list.length === 0) return;
     setFixSent(true);
-    sendUserText(composeFixMessage(spec, list));
+    void sendFixMessage(composeFixMessage(spec, list), (ok) => {
+      if (!ok) setFixSent(false);
+    });
   };
   const working = submit.kind === "working";
 
@@ -201,39 +257,14 @@ export function BlogDraftBlock({ spec, notes, streaming, readOnly, nested }: Blo
         {interactive && !sendUserText && reason && <span className="oc-blog-chat-hint is-inline">{chatInteractionUnavailableText(reason)}</span>}
       </div>
       {actions && (
-        <Modal
+        <BlogDraftConfirmModal
           open={confirmOpen}
-          onOpenChange={(open) => {
-            if (!working) setConfirmOpen(open);
-          }}
-          title="确认投稿到经验分享？"
-          size="sm"
-          mobile="sheet"
-          footer={
-            <>
-              <Button variant="secondary" disabled={working} onClick={() => setConfirmOpen(false)}>
-                再看看
-              </Button>
-              <Button variant="accent" loading={working} onClick={() => void doSubmit()}>
-                {working ? submit.step : "确认投稿"}
-              </Button>
-            </>
-          }
-        >
-          <dl className="oc-blog-chat-confirm">
-            <dt>标题</dt>
-            <dd>{spec.title}</dd>
-            <dt>分类</dt>
-            <dd>{blogCategoryLabel(spec.category)}</dd>
-            <dt>图片</dt>
-            <dd>{images.length > 0 ? `${images.length} 张（投稿时自动压缩上传）` : "无"}</dd>
-          </dl>
-          <ul className="oc-blog-chat-confirm-notes">
-            <li>投稿后由 AI 审核：明确没问题的自动公开，拿不准的转站长复核，未通过会告诉你理由。</li>
-            <li>公开后所有人可见，不会被搜索引擎收录；随时可以在「我的投稿」修改（会重新审核）或撤回。</li>
-          </ul>
-          {submit.kind === "error" && <p className="oc-blog-chat-error" role="alert">{submit.message}</p>}
-        </Modal>
+          spec={spec}
+          imageCount={images.length}
+          submit={submit}
+          onOpenChange={setConfirmOpen}
+          onSubmit={() => void doSubmit()}
+        />
       )}
     </Frame>
   );
@@ -461,11 +492,46 @@ function clock(iso: string | null): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+function BlogStatusLoadingFrame({
+  id,
+  nested,
+  state,
+  onRetry,
+}: {
+  id: string;
+  nested?: boolean;
+  state: Exclude<LoadState, { kind: "ok" }>;
+  onRetry: () => void;
+}) {
+  return (
+    <Frame kind="blog_status" title={`经验分享稿件 #${id}`} nested={nested} className="oc-blog-chat-card">
+      <div className="oc-blog-chat-pad" aria-live="polite">
+        {state.kind === "loading" ? (
+          <p className="oc-blog-chat-checking">
+            <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden />
+            正在读取审核状态…
+          </p>
+        ) : state.kind === "missing" ? (
+          <p className="oc-blog-chat-hint">找不到这篇投稿，或者它不是你的投稿。</p>
+        ) : (
+          <p className="oc-blog-chat-error">
+            {state.message}
+            <button type="button" className="oc-iui-text-btn" onClick={onRetry}>
+              重试
+            </button>
+          </p>
+        )}
+      </div>
+    </Frame>
+  );
+}
+
 function BlogStatusView({ id, nested, readOnly }: { id: string; nested?: boolean; readOnly?: boolean }) {
   // 只读上下文（站内信、分享页）不查状态：稿件只对作者本人可见。
   const blogActions = useToolCardActions().communityBlog;
   const actions = readOnly ? undefined : communityBlogBusinessActions(blogActions);
   const { sendUserText, busy } = useChatInteraction();
+  const { sending: revisionSending, send: sendRevisionMessage } = useSendCardMessage(sendUserText);
   const { state, stopped, refresh } = useOwnTutorial(id, actions);
   const [asked, setAsked] = useState(false);
   if (!actions) {
@@ -476,27 +542,7 @@ function BlogStatusView({ id, nested, readOnly }: { id: string; nested?: boolean
     );
   }
   if (state.kind !== "ok") {
-    return (
-      <Frame kind="blog_status" title={`经验分享稿件 #${id}`} nested={nested} className="oc-blog-chat-card">
-        <div className="oc-blog-chat-pad" aria-live="polite">
-          {state.kind === "loading" ? (
-            <p className="oc-blog-chat-checking">
-              <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden />
-              正在读取审核状态…
-            </p>
-          ) : state.kind === "missing" ? (
-            <p className="oc-blog-chat-hint">找不到这篇投稿，或者它不是你的投稿。</p>
-          ) : (
-            <p className="oc-blog-chat-error">
-              {state.message}
-              <button type="button" className="oc-iui-text-btn" onClick={refresh}>
-                重试
-              </button>
-            </p>
-          )}
-        </div>
-      </Frame>
-    );
+    return <BlogStatusLoadingFrame id={id} nested={nested} state={state} onRetry={refresh} />;
   }
   const item = state.item;
   const stage = blogMineStage(item);
@@ -504,9 +550,11 @@ function BlogStatusView({ id, nested, readOnly }: { id: string; nested?: boolean
   const chip = STAGE_CHIP[stage];
   const ChipIcon = chip.icon;
   const askRevision = () => {
-    if (!sendUserText || busy || asked) return;
+    if (!sendUserText || busy || asked || revisionSending) return;
     setAsked(true);
-    sendUserText(composeRevisionMessage(item.id, item.reviewNote));
+    void sendRevisionMessage(composeRevisionMessage(item.id, item.reviewNote), (ok) => {
+      if (!ok) setAsked(false);
+    });
   };
   return (
     <Frame
@@ -572,14 +620,11 @@ function BlogStatusView({ id, nested, readOnly }: { id: string; nested?: boolean
 
 function PublishedView({ item, nested }: { item: CommunityTutorialMine; nested?: boolean }) {
   const { communityBlog: actions } = useToolCardActions();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy: copyLink } = useClipboardCopy();
   if (!actions) return null;
   const href = actions.postUrl(item.id);
   const copy = () => {
-    void navigator.clipboard?.writeText(href).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+    void copyLink(href);
   };
   return (
     <Frame

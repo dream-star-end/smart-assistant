@@ -6,8 +6,10 @@ import { AuthEpochStaleError, api } from "../../lib/api";
 import type { ProductFeatureId } from "../../lib/productCapabilities";
 import {
   type Project,
+  type RunStatus,
   type Ticket,
   type TicketPriority,
+  type TicketRun,
   type TicketType,
   readLastProjectId,
   taskboardApi,
@@ -45,11 +47,7 @@ export interface TaskboardViewProps {
   onOpenPlugins?: () => void;
 }
 
-export function useTaskboardWorkspace(props: TaskboardViewProps) {
-  const { auth, view, ticketId, ticketType: ticketTypeFromUrl = null, onOpenTicket, onTicketTypeChange, onOpenProjectSettings } = props;
-  void onOpenProjectSettings;
-  void onTicketTypeChange;
-
+function useBootstrapProjects(auth: AuthSession) {
   const [bootstrapProjects, setBootstrapProjects] = useState<Project[] | null>(null);
   const [bootstrapReloadTick, setBootstrapReloadTick] = useState(0);
   const authEpoch = auth.snapshot().epoch;
@@ -72,12 +70,6 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
   }, []);
   const [selectedProjectId, setActiveBoardProjectId] = useState<string | null>(null);
   const activeBoardProjectId = enabled ? selectedProjectId : null;
-
-  // 顶层 3 分区的轻计数（后台静默拉取，不影响主看板渲染或测试）
-  const [scheduledActiveCount, setScheduledActiveCount] = useState<number>(0);
-  const [eventsActiveCount, setEventsActiveCount] = useState<number>(0);
-  const [scheduledCreateNonce, setScheduledCreateNonce] = useState(0);
-  const [eventsCreateNonce, setEventsCreateNonce] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -111,6 +103,23 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
     };
   }, [auth, authEpoch, bootstrapReloadTick]);
 
+  return {
+    bootstrapProjects,
+    setBootstrapProjects,
+    setBootstrapReloadTick,
+    settled,
+    bootstrapError,
+    enabled,
+    takeInitialProjects,
+    activeBoardProjectId,
+    setActiveBoardProjectId,
+  };
+}
+
+function useWorkspaceBackgroundCounts(auth: AuthSession) {
+  const [scheduledActiveCount, setScheduledActiveCount] = useState<number>(0);
+  const [eventsActiveCount, setEventsActiveCount] = useState<number>(0);
+
   // 静默拉取定时任务与事件触发计数，让 3 个分区 Tab 首屏就能看到真实活跃数且不重复计数
   useEffect(() => {
     let alive = true;
@@ -136,6 +145,41 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
       alive = false;
     };
   }, [auth]);
+
+  return {
+    scheduledActiveCount,
+    setScheduledActiveCount,
+    eventsActiveCount,
+    setEventsActiveCount,
+  };
+}
+
+export function useTaskboardWorkspace(props: TaskboardViewProps) {
+  const { auth, view, ticketId, ticketType: ticketTypeFromUrl = null, onOpenTicket, onTicketTypeChange, onOpenProjectSettings } = props;
+  void onOpenProjectSettings;
+  void onTicketTypeChange;
+
+  const {
+    bootstrapProjects,
+    setBootstrapProjects,
+    setBootstrapReloadTick,
+    settled,
+    bootstrapError,
+    enabled,
+    takeInitialProjects,
+    activeBoardProjectId,
+    setActiveBoardProjectId,
+  } = useBootstrapProjects(auth);
+
+  // 顶层 3 分区的轻计数（后台静默拉取，不影响主看板渲染或测试）
+  const {
+    scheduledActiveCount,
+    setScheduledActiveCount,
+    eventsActiveCount,
+    setEventsActiveCount,
+  } = useWorkspaceBackgroundCounts(auth);
+  const [scheduledCreateNonce, setScheduledCreateNonce] = useState(0);
+  const [eventsCreateNonce, setEventsCreateNonce] = useState(0);
 
   const board = useTaskboard(
     auth,
@@ -172,7 +216,9 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
   const [draftTitle, setDraftTitle] = useState("");
   const [draftBody, setDraftBody] = useState("");
   const [draftPriority, setDraftPriority] = useState<TicketPriority>("P2");
+  const [draftType, setDraftType] = useState<TicketType>("feature");
   const [draftQueueImmediately, setDraftQueueImmediately] = useState(false);
+  const [drawerRunsByTicketId, setDrawerRunsByTicketId] = useState<Record<string, TicketRun>>({});
 
   const [boardSearch, setBoardSearch] = useState("");
   const prevBoardProjectRef = useRef<string | null>(activeBoardProjectId);
@@ -271,6 +317,37 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
     [onOpenTicket],
   );
 
+  const handleExecutionObserved = useCallback((id: string, run: TicketRun | null) => {
+    if (!run) return;
+    setDrawerRunsByTicketId((cur) => {
+      const prev = cur[id];
+      if (prev && prev.id === run.id && prev.status === run.status && prev.finishedAt === run.finishedAt) {
+        return cur;
+      }
+      if (prev && prev.createdAt > run.createdAt) return cur;
+      return { ...cur, [id]: run };
+    });
+  }, []);
+
+  const latestRunByTicketId = useMemo(() => {
+    const merged: Record<string, TicketRun> = { ...drawerRunsByTicketId };
+    for (const [id, run] of Object.entries(board.latestRuns)) {
+      const existing = merged[id];
+      if (!existing || run.createdAt >= existing.createdAt) {
+        merged[id] = run;
+      }
+    }
+    return merged;
+  }, [board.latestRuns, drawerRunsByTicketId]);
+
+  const latestRunStatusByTicketId = useMemo(() => {
+    const map: Record<string, RunStatus> = {};
+    for (const [id, run] of Object.entries(latestRunByTicketId)) {
+      map[id] = run.status;
+    }
+    return map;
+  }, [latestRunByTicketId]);
+
   const currentProject = enabled ? board.projects?.find((p) => p.id === board.projectId) ?? null : null;
   const boardStages = useMemo(
     () => (board.board?.columns ?? []).map((c) => c.stage).filter(Boolean),
@@ -283,11 +360,12 @@ export function useTaskboardWorkspace(props: TaskboardViewProps) {
     setEventsActiveCount, scheduledCreateNonce, setScheduledCreateNonce, eventsCreateNonce,
     setEventsCreateNonce, board, activeProjects, toast, confirm, confirmEl, promptText, promptEl,
     desktop, creating, setCreating, draftTitle, setDraftTitle, draftBody, setDraftBody, draftPriority,
-    setDraftPriority, draftQueueImmediately, setDraftQueueImmediately, boardSearch, setBoardSearch,
-    reviseOpen, setReviseOpen, lastTaskView, projectMode, setProjectMode, stageSettingsOpen,
-    setStageSettingsOpen, boardSettingsOpen, setBoardSettingsOpen, templateLibraryOpen,
-    setTemplateLibraryOpen, batchBusy, setBatchBusy, pendingAction, setPendingAction, setDetailTicket,
-    filteredBoardTickets, activeBoardCount, webhookTickets, selected, actionTicket, openTicket,
-    currentProject, boardStages,
+    setDraftPriority, draftType, setDraftType, draftQueueImmediately, setDraftQueueImmediately,
+    boardSearch, setBoardSearch, reviseOpen, setReviseOpen, lastTaskView, projectMode, setProjectMode,
+    stageSettingsOpen, setStageSettingsOpen, boardSettingsOpen, setBoardSettingsOpen,
+    templateLibraryOpen, setTemplateLibraryOpen, batchBusy, setBatchBusy, pendingAction,
+    setPendingAction, setDetailTicket, filteredBoardTickets, activeBoardCount, webhookTickets,
+    selected, actionTicket, openTicket, currentProject, boardStages, latestRunByTicketId,
+    latestRunStatusByTicketId, handleExecutionObserved,
   };
 }

@@ -73,7 +73,7 @@ function describeResumeForReceipt(approval: PendingGovernanceApproval): string {
     case "completed":
       return "，发版已完成";
     case "not_started_busy":
-      return "，当前有其他发版进行中暂未自动发车";
+      return "，当前有其他发版进行中，暂未自动启动";
     case "head_moved":
       return "，主分支已有新提交未自动发版";
     case "failed": {

@@ -72,6 +72,22 @@ function invStatusMeta(status: OrgInvitation["status"]): {
   }
 }
 
+const SKIP_REASON_LABELS: Record<string, string> = {
+  already_member: "已是组织成员",
+  already_in_org: "该账号已归属其他组织",
+  already_invited: "已有待处理的邀请",
+  duplicate: "列表中重复邮箱",
+  invalid_email: "邮箱格式无效",
+  domain_not_allowed: "邮箱域名不在白名单内",
+  seats_full: "组织席位已满",
+};
+
+function formatSkipReason(reason: string): string {
+  const trimmed = reason.trim();
+  if (!trimmed) return "跳过";
+  return SKIP_REASON_LABELS[trimmed.toLowerCase()] ?? trimmed;
+}
+
 function linkStatusMeta(status: OrgInviteLink["status"]): {
   label: string;
   tone: "success" | "warning" | "neutral";
@@ -392,7 +408,7 @@ export function ModuleInvitePanel({
                   {batchResult.skipped.map((s) => (
                     <li key={`${s.email}-${s.reason}`} className="flex items-center justify-between gap-2">
                       <span className="truncate font-mono text-fg">{s.email}</span>
-                      <span className="shrink-0 text-warning">{s.reason}</span>
+                      <span className="shrink-0 text-warning">{formatSkipReason(s.reason)}</span>
                     </li>
                   ))}
                 </ul>

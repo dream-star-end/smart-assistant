@@ -3,6 +3,7 @@ import {
   IdbTransactionError,
   SessionStore,
   type IdbTransactionDiagnostics,
+  type StoredPendingControl,
   type StoredPendingDispatch,
   type StoredSession,
 } from "./webSessionStorage";
@@ -181,6 +182,61 @@ function createLifecycleIdbFactory(opts: {
 
   return { factory, txHandles, stores };
 }
+
+describe("durable stop retirement", () => {
+  const control = (id: string): StoredPendingControl => ({
+    kind: "control", controlKind: "stop", controlId: id, sessId: "s1", agentId: "main",
+    clientMessageId: "m", enqueuedAt: 1, attempt: 0,
+    payload: {
+      type: "inbound.control.stop", controlId: id, channel: "webchat",
+      agentId: "main", peer: { id: "s1", kind: "dm" }, clientMessageId: "m",
+    },
+  });
+
+  it("retires the exact control after an aborted settlement, including a late write from another tab", async () => {
+    let abortSettlement = true;
+    const { factory, stores } = createLifecycleIdbFactory({
+      onTxCreated: (tx) => queueMicrotask(() => {
+        if (abortSettlement && tx.requests[0]?.storeName === "settled_dispatches" &&
+          tx.requests[1]?.storeName === "pending_dispatches" && tx.requests[1]?.op === "get") {
+          abortSettlement = false;
+          tx.fireAbort();
+          return;
+        }
+        for (const { req } of tx.requests) req.onsuccess?.();
+        tx.fireComplete();
+      }),
+    });
+    const first = new SessionStore("user", factory);
+    const other = new SessionStore("user", factory);
+    const item = control("control:stop:m");
+    await first.putPendingControl(item);
+    await first.deletePendingControl("s1", item.controlId);
+    expect(abortSettlement).toBe(false);
+    await other.putPendingControl(item);
+    const retry = control("control:stop:m:attempt:2");
+    await other.putPendingControl(retry);
+    const key = `control\0s1\0${item.controlId}`;
+    expect(stores.get("pending_dispatches")?.has(key)).toBe(false);
+    expect(stores.get("settled_dispatches")?.get(key)).toMatchObject({ terminal: true });
+    expect(await other.getPendingControls()).toEqual([retry]);
+    expect((await other.getAllForHydration())[0]?._pendingControls).toEqual([retry]);
+    first.close();
+    other.close();
+  });
+
+  it("does not report successful retirement if both durable transactions abort", async () => {
+    const { factory, txHandles } = createLifecycleIdbFactory({
+      onTxCreated: (tx) => queueMicrotask(() => tx.fireAbort()),
+    });
+    const store = new SessionStore("user", factory);
+    await expect(store.deletePendingControl("s1", "control:stop:m")).rejects.toMatchObject({
+      diagnostics: { stage: "retireControl:abort" },
+    });
+    expect(txHandles).toHaveLength(2);
+    store.close();
+  });
+});
 
 describe("dispatch acknowledgement request budget", () => {
   it("queues both reads up front, preserves newer attempts and skips only absent deletes", async () => {

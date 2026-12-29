@@ -15,13 +15,13 @@ export const TOOLS = [
   {
     name: 'skill_list',
     description:
-      'List all skills (metadata only) for an inventory or catalog audit. Prefer `skill_search` for task lookup or `skill_view` when the name is known.',
+      'Skill metadata for inventory or catalog audit. Use skill_search for tasks, skill_view for known names.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'skill_search',
     description:
-      'Search skills by name, description, tags, and related_skills (metadata only; use `skill_view` for full body). Call before `skill_save` to avoid duplicates.',
+      'Search name, description, tags and related_skills before skill_save. Full text: skill_view.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -33,7 +33,7 @@ export const TOOLS = [
   },
   {
     name: 'skill_view',
-    description: 'Load full instructions of a skill; optionally pass `subfile` for a file inside its dir.',
+    description: 'Read full skill or its relative subfile.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -46,8 +46,8 @@ export const TOOLS = [
   {
     name: 'skill_save',
     description: [
-      '本人在网页对话单独发送「把这套流程保存为个人技能」（代拟新名称）或「保存个人技能 <name>」新建，「更新个人技能 <name>」更新。自动建议不写正式库，不要自动重试。name: a-z 0-9 - (≤64); description: when-to-use (≤1024); body: markdown; version: optional semver (default 1.0.0 / auto patch-bump).',
-      'Updates preserve sibling files. force:true skips only semantic deduplication, never authorization.',
+      '仅本人网页单独指令：新建「把这套流程保存为个人技能」（代拟名）或「保存个人技能 <name>」；更新「更新个人技能 <name>」。勿自动重试。name: a-z 0-9 - (≤64); description: usage ≤1024; body: Markdown; version: semver (1.0.0/auto patch).',
+      'Keeps attachments. force:true skips semantic dedup only, not authorization.',
     ].join('\n'),
     inputSchema: {
       type: 'object',
@@ -65,7 +65,7 @@ export const TOOLS = [
   },
   {
     name: 'skill_delete',
-    description: '仅本人在网页对话单独发送「删除个人技能 <name>」时删除对应技能。低频、过时或自动建议不是授权。',
+    description: '仅本人网页单独指令「删除个人技能 <name>」可删除。低频不是授权。',
     inputSchema: {
       type: 'object',
       properties: { name: { type: 'string' } },

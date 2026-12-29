@@ -336,8 +336,8 @@ export function VoiceLibrary(props: {
           </div>
           <div className="st-cap">
             {customOpen
-              ? '开拍后导演 agent 会从系统音色里挑一个；也可以自己设计或复刻一个。'
-              : '开拍后导演 agent 会从系统音色里挑一个。'}
+              ? '开拍后导演助手会从系统音色里挑一个；也可以自己设计或复刻一个。'
+              : '开拍后导演助手会从系统音色里挑一个。'}
           </div>
         </div>
       ) : (
@@ -389,7 +389,7 @@ export function VoiceLibrary(props: {
         </div>
       ) : (
         <div className="st-cap" data-testid="voice-custom-soon">
-          自定义音色（一句话设计、上传克隆）即将开放；现在可以用系统音色，导演 agent
+          自定义音色（一句话设计、上传克隆）即将开放；现在可以用系统音色，导演助手
           开拍时会挑一个合适的。
         </div>
       )}

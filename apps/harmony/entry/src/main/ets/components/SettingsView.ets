@@ -1,7 +1,9 @@
+import { bundleManager } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
+  DEFAULT_SERVER_URL,
   defaultServerPresets,
   HealthResult,
   ServerPreset,
@@ -11,7 +13,7 @@ import { ChatStreamController, getSharedStreamController } from '../net/ChatStre
 import { ApiResult, ClarvyApiClient, getSharedApiClient } from '../net/ClarvyApiClient';
 import { ClarvyStore, getSharedStore } from '../storage/ClarvyStore';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
-import { humanizeError, serverDisplayName } from '../utils/HumanCopy';
+import { formatCreditsLabel, humanizeError, serverDisplayName } from '../utils/HumanCopy';
 import { setHapticsEnabled, triggerConfirmTap, triggerLightTap } from '../utils/Haptics';
 
 class ThemeOption {
@@ -38,18 +40,20 @@ export struct SettingsView {
   onServerChange: (url: string) => void = () => {};
   onLogout: () => void = () => {};
 
-  // Profile state (single remaining balance, silent refresh)
+  // Profile state (remaining balance with explicit unit, silent refresh)
   @State userDisplayName: string = '';
   @State userEmail: string = '';
   @State userCredits: string = '--';
+  @State userCreditsBreakdown: string = '';
 
   // Preferences & storage state
   @State hapticEnabled: boolean = true;
   @State clearingCache: boolean = false;
+  @State appVersion: string = '';
 
-  // Hidden developer sheet state (triggered by 5 rapid taps on About within 1.5s)
-  @State currentServerUrl: string = 'https://38.55.252.217';
-  @State serverUrlInput: string = 'https://38.55.252.217';
+  // Server & connection sheet state
+  @State currentServerUrl: string = DEFAULT_SERVER_URL;
+  @State serverUrlInput: string = DEFAULT_SERVER_URL;
   @State showCustomServerInput: boolean = false;
   @State healthState: string = 'idle'; // 'idle' | 'checking' | 'ok' | 'fail'
   @State savingServer: boolean = false;
@@ -73,11 +77,26 @@ export struct SettingsView {
   aboutToAppear(): void {
     this.syncProfileFromStore();
     const savedBase: string = this.store.getBaseUrl();
-    this.currentServerUrl = savedBase.length > 0 ? savedBase : 'https://38.55.252.217';
+    this.currentServerUrl = savedBase.length > 0 ? savedBase : DEFAULT_SERVER_URL;
     this.serverUrlInput = this.currentServerUrl;
     this.hapticEnabled = this.store.isHapticEnabled();
     setHapticsEnabled(this.hapticEnabled);
+    this.loadAppVersion();
     this.refreshProfileSilent();
+  }
+
+  private loadAppVersion(): void {
+    try {
+      bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
+        .then((info: bundleManager.BundleInfo) => {
+          if (info.versionName !== undefined && info.versionName.trim().length > 0) {
+            this.appVersion = 'v' + info.versionName.trim();
+          }
+        })
+        .catch(() => {});
+    } catch (_err) {
+      // Ignore bundle info errors in preview/test environments
+    }
   }
 
   private openSheet(name: string): void {
@@ -147,7 +166,16 @@ export struct SettingsView {
       ? user.displayName
       : (user.email.length > 0 ? user.email : '从简用户');
     this.userEmail = user.email;
-    this.userCredits = user.credits.length > 0 ? user.credits : '0';
+    const rawCredits: string = user.credits.length > 0 ? user.credits : '0';
+    this.userCredits = formatCreditsLabel(rawCredits);
+    const parts: string[] = [];
+    if (user.periodCredits.length > 0) {
+      parts.push('周期额度 ' + formatCreditsLabel(user.periodCredits));
+    }
+    if (user.walletCredits.length > 0) {
+      parts.push('钱包余额 ' + formatCreditsLabel(user.walletCredits));
+    }
+    this.userCreditsBreakdown = parts.join(' · ');
   }
 
   private getAvatarInitial(): string {
@@ -484,18 +512,29 @@ export struct SettingsView {
         .color(this.colors.border)
         .strokeWidth(1)
 
-      Row() {
-        Text('剩余额度')
-          .fontSize(13.5)
-          .fontColor(this.colors.muted)
-        Blank()
-        Text(this.userCredits)
-          .fontSize(15.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors.fg)
+      Column({ space: 4 }) {
+        Row() {
+          Text('剩余额度')
+            .fontSize(13.5)
+            .fontColor(this.colors.muted)
+          Blank()
+          Text(this.userCredits)
+            .fontSize(15.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.fg)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.userCreditsBreakdown.length > 0) {
+          Text(this.userCreditsBreakdown)
+            .fontSize(12)
+            .fontColor(this.colors.faint)
+            .width('100%')
+            .textAlign(TextAlign.End)
+        }
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .padding(16)
@@ -574,7 +613,36 @@ export struct SettingsView {
         .strokeWidth(1)
         .margin({ left: 16, right: 16 })
 
-      // 4. 清理缓存
+      // 4. 切换服务器与连接
+      Row({ space: 10 }) {
+        Text('切换服务器')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.colors.fg)
+          .layoutWeight(1)
+
+        Text(serverDisplayName(this.currentServerUrl))
+          .fontSize(13)
+          .fontColor(this.colors.faint)
+
+        Image($r('app.media.ic_nav_chevron_right'))
+          .width(17)
+          .height(17)
+          .fillColor(this.colors.faint)
+      }
+      .width('100%')
+      .padding(16)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.openSheet('dev');
+      })
+
+      Divider()
+        .color(this.colors.border)
+        .strokeWidth(1)
+        .margin({ left: 16, right: 16 })
+
+      // 5. 清理缓存
       Row({ space: 10 }) {
         Text('清理缓存')
           .fontSize(15)
@@ -607,7 +675,7 @@ export struct SettingsView {
         .strokeWidth(1)
         .margin({ left: 16, right: 16 })
 
-      // 5. 关于从简（连点5次彩蛋）
+      // 6. 关于从简
       Row({ space: 10 }) {
         Image($r('app.media.ic_brand_mark'))
           .width(22)
@@ -621,9 +689,11 @@ export struct SettingsView {
           .fontColor(this.colors.fg)
           .layoutWeight(1)
 
-        Text('v1.0.0')
-          .fontSize(13.5)
-          .fontColor(this.colors.faint)
+        if (this.appVersion.length > 0) {
+          Text(this.appVersion)
+            .fontSize(13.5)
+            .fontColor(this.colors.faint)
+        }
       }
       .width('100%')
       .padding(16)

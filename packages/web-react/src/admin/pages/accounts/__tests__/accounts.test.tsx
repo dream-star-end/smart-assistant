@@ -169,7 +169,7 @@ describe("AccountsPage", () => {
       button: 0, ctrlKey: false, pointerType: "mouse",
     });
     expect(await screen.findByRole("menuitem", { name: /重置配额分类/ })).toBeTruthy();
-    for (const name of ["Cursor 额度 / 用量", "Box 内的 Claude Code 账号", "立即刷新 Sand 用量"]) {
+    for (const name of ["Cursor 额度 / 用量", "Box 内的 Claude Code 账号", "立即刷新代理会话用量"]) {
       expect(Boolean(screen.queryByRole("menuitem", { name }))).toBe(credential === "session");
     }
     expect(screen.queryByRole("menuitem", { name: "立即刷新 Grok 额度" })).toBeNull();

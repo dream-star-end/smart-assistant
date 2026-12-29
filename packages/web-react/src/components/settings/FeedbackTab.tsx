@@ -4,7 +4,7 @@ import { type FeedbackCategory, api, apiErrorMessage } from '../../lib/api'
 import { reportClientFriction } from '../../lib/clientFriction'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
-import { Alert, Button, Spinner, Textarea, alertVariants } from '../ui'
+import { Alert, Button, Checkbox, Spinner, Textarea, alertVariants } from '../ui'
 
 export const FEEDBACK_DESCRIPTION_MAX = 10_000
 
@@ -339,21 +339,16 @@ export function FeedbackTab({
             </div>
 
             {(context?.sessionId || context?.requestId) && (
-              <label className="oc-surface-recessed mt-3.5 flex cursor-pointer items-start gap-2.5 rounded-xl px-3.5 py-3 text-meta text-muted">
-                <input
-                  type="checkbox"
+              <div className="oc-surface-recessed mt-3.5 rounded-xl px-3.5 py-3">
+                <Checkbox
                   checked={includeContext}
                   disabled={submitting}
                   onChange={(event) => setIncludeContext(event.target.checked)}
-                  className="mt-0.5 size-4 accent-[var(--color-accent)]"
+                  controlClassName="mt-0.5"
+                  label="附带当前会话定位信息"
+                  description="仅附带会话 ID 和最近回复的请求 ID，不包含对话正文或工具记录。"
                 />
-                <span>
-                  <span className="block font-medium text-fg">附带当前会话定位信息</span>
-                  <span className="mt-0.5 block text-caption text-faint">
-                    仅附带会话 ID 和最近回复的请求 ID，不包含对话正文或工具记录。
-                  </span>
-                </span>
-              </label>
+              </div>
             )}
 
             {error && (

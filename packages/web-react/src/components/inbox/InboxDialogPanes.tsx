@@ -5,6 +5,7 @@ import type {
   ReactNode,
   RefObject,
 } from "react";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type {
   InboxDateBucket,
   InboxFilterKind,
@@ -114,6 +115,7 @@ export function InboxSearchInput({
   onChange: (value: string) => void;
   onClear: () => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   return (
     <div
       className={cn(
@@ -134,7 +136,7 @@ export function InboxSearchInput({
         type="search"
         value={searchQuery}
         onChange={(e) => onChange(e.target.value)}
-        placeholder="搜索标题、服务名或正文…"
+        placeholder={developerMode ? "搜索标题、服务名或正文…" : "搜索标题或正文…"}
         aria-label="搜索站内信"
         className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-8 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
       />
@@ -159,6 +161,71 @@ export function InboxSearchInput({
   );
 }
 
+function InboxCategoryTabs({
+  tabs,
+  category,
+  localUnreadByCategory,
+  categoryTabRefs,
+  onSelectCategory,
+  onCategoryKeyDown,
+}: {
+  tabs: readonly { key: InboxCategoryFilter; label: string }[];
+  category: InboxCategoryFilter;
+  localUnreadByCategory: InboxUnreadByCategory | undefined;
+  categoryTabRefs: MutableRefObject<Array<HTMLButtonElement | null>>;
+  onSelectCategory: (cat: InboxCategoryFilter) => void;
+  onCategoryKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => void;
+}) {
+  return (
+    <div className="border-b border-border bg-surface px-4 lg:px-4.5">
+      <div
+        role="tablist"
+        aria-label="站内信分类"
+        aria-orientation="horizontal"
+        data-inbox-categories="tabs"
+        className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto"
+      >
+        {tabs.map((item, idx) => {
+          const active = category === item.key;
+          const catUnread =
+            item.key === "all"
+              ? 0
+              : (localUnreadByCategory?.[item.key] ?? 0);
+          return (
+            <button
+              key={item.key}
+              ref={(el) => {
+                categoryTabRefs.current[idx] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-active={active ? "true" : undefined}
+              data-category={item.key}
+              tabIndex={active ? 0 : -1}
+              onClick={() => onSelectCategory(item.key)}
+              onKeyDown={(e) => onCategoryKeyDown(e, idx)}
+              className={cn(
+                "relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-meta outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                active
+                  ? "font-semibold text-fg after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-fg"
+                  : "font-medium text-muted hover:text-fg",
+              )}
+            >
+              <span>{item.label}</span>
+              {catUnread > 0 && (
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-hover px-1 text-caption font-medium tabular-nums text-muted">
+                  {catUnread > 99 ? "99+" : catUnread}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function InboxFilterBars({
   category,
   localUnreadByCategory,
@@ -169,6 +236,7 @@ export function InboxFilterBars({
   onSelectCategory,
   onCategoryKeyDown,
   filterPills,
+  showOperations = false,
 }: {
   category: InboxCategoryFilter;
   localUnreadByCategory: InboxUnreadByCategory | undefined;
@@ -179,56 +247,28 @@ export function InboxFilterBars({
   onSelectCategory: (cat: InboxCategoryFilter) => void;
   onCategoryKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>, idx: number) => void;
   filterPills: ReactNode;
+  showOperations?: boolean;
 }) {
+  const [developerMode] = useDeveloperMode();
+  const includeOperations =
+    developerMode ||
+    showOperations ||
+    category === "operations" ||
+    (localUnreadByCategory?.operations ?? 0) > 0;
+  const visibleCategoryTabs = includeOperations
+    ? INBOX_CATEGORY_TABS
+    : INBOX_CATEGORY_TABS.filter((item) => item.key !== "operations");
   return (
     <>
       {/* 分类栏 */}
-      <div className="border-b border-border bg-surface px-4 lg:px-4.5">
-        <div
-          role="tablist"
-          aria-label="站内信分类"
-          aria-orientation="horizontal"
-          data-inbox-categories="tabs"
-          className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto"
-        >
-          {INBOX_CATEGORY_TABS.map((item, idx) => {
-            const active = category === item.key;
-            const catUnread =
-              item.key === "all"
-                ? 0
-                : (localUnreadByCategory?.[item.key] ?? 0);
-            return (
-              <button
-                key={item.key}
-                ref={(el) => {
-                  categoryTabRefs.current[idx] = el;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-active={active ? "true" : undefined}
-                data-category={item.key}
-                tabIndex={active ? 0 : -1}
-                onClick={() => onSelectCategory(item.key)}
-                onKeyDown={(e) => onCategoryKeyDown(e, idx)}
-                className={cn(
-                  "relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-meta outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  active
-                    ? "font-semibold text-fg after:pointer-events-none after:absolute after:inset-x-2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-fg"
-                    : "font-medium text-muted hover:text-fg",
-                )}
-              >
-                <span>{item.label}</span>
-                {catUnread > 0 && (
-                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-hover px-1 text-caption font-medium tabular-nums text-muted">
-                    {catUnread > 99 ? "99+" : catUnread}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <InboxCategoryTabs
+        tabs={visibleCategoryTabs}
+        category={category}
+        localUnreadByCategory={localUnreadByCategory}
+        categoryTabRefs={categoryTabRefs}
+        onSelectCategory={onSelectCategory}
+        onCategoryKeyDown={onCategoryKeyDown}
+      />
 
       {/* 筛选副栏 */}
       <div className="flex items-center justify-between gap-2 border-b border-border bg-bg/60 px-4 py-2 lg:px-4.5">
@@ -236,7 +276,7 @@ export function InboxFilterBars({
 
         {smartMerge && mergedCount > 0 && (
           <span className="hidden shrink-0 text-caption tabular-nums text-faint lg:inline">
-            已自动折叠 {mergedCount} 条重复告警
+            已自动折叠 {mergedCount} 条{developerMode ? "重复告警" : "相似通知"}
           </span>
         )}
       </div>
@@ -249,6 +289,127 @@ export function InboxFilterBars({
         </div>
       )}
     </>
+  );
+}
+
+function InboxSmartMergeBanner({
+  smartMerge,
+  mergedCount,
+  developerMode,
+  onToggleSmartMerge,
+}: {
+  smartMerge: boolean;
+  mergedCount: number;
+  developerMode: boolean;
+  onToggleSmartMerge: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-caption text-muted">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Layers
+          size={13}
+          strokeWidth={2}
+          aria-hidden
+          className="shrink-0 text-accent"
+        />
+        <span className="truncate">
+          {smartMerge ? (
+            <>
+              已合并{" "}
+              <strong className="font-semibold text-fg">
+                {mergedCount} 条{developerMode ? "重复告警" : "相似通知"}
+              </strong>
+            </>
+          ) : developerMode ? (
+            "已展开全部重复告警"
+          ) : (
+            "已展开全部相似通知"
+          )}
+        </span>
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={smartMerge}
+        aria-label={developerMode ? "智能合并重复告警" : "智能合并相似通知"}
+        onClick={onToggleSmartMerge}
+        className={cn(
+          "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          smartMerge ? "bg-accent" : "bg-border-strong",
+        )}
+      >
+        <span
+          className={cn(
+            "inline-block size-3 rounded-full bg-surface shadow-soft transition-transform",
+            smartMerge ? "translate-x-3.5" : "translate-x-0.5",
+          )}
+        />
+      </button>
+    </div>
+  );
+}
+
+function InboxDateBucketSection({
+  bucket,
+  selectedGroupId,
+  canMarkUnread,
+  onSelectGroup,
+  onToggleGroupRead,
+}: {
+  bucket: InboxDateBucket;
+  selectedGroupId: string | null;
+  canMarkUnread: boolean;
+  onSelectGroup: (group: InboxGroup) => void;
+  onToggleGroupRead: (group: InboxGroup) => void;
+}) {
+  const segments = partitionBucketGroups(bucket.groups);
+  return (
+    <section aria-label={bucket.label} className="flex flex-col gap-2">
+      <div className="flex items-center justify-between px-1.5 text-caption font-semibold text-faint">
+        <span>{bucket.label}</span>
+        <span className="tabular-nums">
+          {bucket.unreadGroupCount > 0
+            ? `${bucket.unreadGroupCount} 组未读`
+            : "已读"}
+        </span>
+      </div>
+
+      {segments.map((seg, segIdx) =>
+        seg.kind === "stacked" ? (
+          <div key={seg.group.id} className="relative mb-1.5">
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-3 -bottom-1.5 h-2.5 rounded-b-xl border border-t-0 border-border bg-surface/80"
+            />
+            <ul className="relative z-[1] overflow-hidden rounded-2xl border border-border bg-surface shadow-soft">
+              <InboxRowCard
+                group={seg.group}
+                selected={selectedGroupId === seg.group.id}
+                onSelect={onSelectGroup}
+                onToggleRead={onToggleGroupRead}
+                canMarkUnread={canMarkUnread}
+              />
+            </ul>
+          </div>
+        ) : (
+          <ul
+            key={`${bucket.key}-list-${segIdx}`}
+            className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface shadow-soft"
+          >
+            {seg.groups.map((group) => (
+              <InboxRowCard
+                key={group.id}
+                group={group}
+                selected={selectedGroupId === group.id}
+                onSelect={onSelectGroup}
+                onToggleRead={onToggleGroupRead}
+                canMarkUnread={canMarkUnread}
+              />
+            ))}
+          </ul>
+        ),
+      )}
+    </section>
   );
 }
 
@@ -301,6 +462,7 @@ export function InboxListPane({
   onToggleGroupRead: (group: InboxGroup) => void;
   onLoadMore: () => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   return (
     <div
       aria-busy={loading || undefined}
@@ -329,7 +491,7 @@ export function InboxListPane({
         >
           <p className="text-body text-danger">{err}</p>
           <Button variant="secondary" size="sm" onClick={onRetry}>
-            继续
+            重试
           </Button>
         </div>
       ) : messageCount === 0 ? (
@@ -352,46 +514,12 @@ export function InboxListPane({
         <div className="flex flex-col gap-3">
           {/* 智能合并状态提示条：有合并重复项或关闭合并时展示，支持一键开关 */}
           {(mergedCount > 0 || !smartMerge) && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-caption text-muted">
-              <span className="flex min-w-0 items-center gap-1.5">
-                <Layers
-                  size={13}
-                  strokeWidth={2}
-                  aria-hidden
-                  className="shrink-0 text-accent"
-                />
-                <span className="truncate">
-                  {smartMerge ? (
-                    <>
-                      已合并{" "}
-                      <strong className="font-semibold text-fg">
-                        {mergedCount} 条重复告警
-                      </strong>
-                    </>
-                  ) : (
-                    "已展开全部重复告警"
-                  )}
-                </span>
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={smartMerge}
-                aria-label="智能合并重复告警"
-                onClick={onToggleSmartMerge}
-                className={cn(
-                  "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  smartMerge ? "bg-accent" : "bg-border-strong",
-                )}
-              >
-                <span
-                  className={cn(
-                    "inline-block size-3 rounded-full bg-surface shadow-soft transition-transform",
-                    smartMerge ? "translate-x-3.5" : "translate-x-0.5",
-                  )}
-                />
-              </button>
-            </div>
+            <InboxSmartMergeBanner
+              smartMerge={smartMerge}
+              mergedCount={mergedCount}
+              developerMode={developerMode}
+              onToggleSmartMerge={onToggleSmartMerge}
+            />
           )}
 
           {/* 搜索结果提示 */}
@@ -426,61 +554,16 @@ export function InboxListPane({
               />
             </div>
           ) : (
-            dateBuckets.map((bucket) => {
-              const segments = partitionBucketGroups(bucket.groups);
-              return (
-                <section
-                  key={bucket.key}
-                  aria-label={bucket.label}
-                  className="flex flex-col gap-2"
-                >
-                  <div className="flex items-center justify-between px-1.5 text-caption font-semibold text-faint">
-                    <span>{bucket.label}</span>
-                    <span className="tabular-nums">
-                      {bucket.unreadGroupCount > 0
-                        ? `${bucket.unreadGroupCount} 组未读`
-                        : "已读"}
-                    </span>
-                  </div>
-
-                  {segments.map((seg, segIdx) =>
-                    seg.kind === "stacked" ? (
-                      <div key={seg.group.id} className="relative mb-1.5">
-                        <div
-                          aria-hidden
-                          className="pointer-events-none absolute inset-x-3 -bottom-1.5 h-2.5 rounded-b-xl border border-t-0 border-border bg-surface/80"
-                        />
-                        <ul className="relative z-[1] overflow-hidden rounded-2xl border border-border bg-surface shadow-soft">
-                          <InboxRowCard
-                            group={seg.group}
-                            selected={selectedGroupId === seg.group.id}
-                            onSelect={onSelectGroup}
-                            onToggleRead={onToggleGroupRead}
-                            canMarkUnread={canMarkUnread}
-                          />
-                        </ul>
-                      </div>
-                    ) : (
-                      <ul
-                        key={`${bucket.key}-list-${segIdx}`}
-                        className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface shadow-soft"
-                      >
-                        {seg.groups.map((group) => (
-                          <InboxRowCard
-                            key={group.id}
-                            group={group}
-                            selected={selectedGroupId === group.id}
-                            onSelect={onSelectGroup}
-                            onToggleRead={onToggleGroupRead}
-                            canMarkUnread={canMarkUnread}
-                          />
-                        ))}
-                      </ul>
-                    ),
-                  )}
-                </section>
-              );
-            })
+            dateBuckets.map((bucket) => (
+              <InboxDateBucketSection
+                key={bucket.key}
+                bucket={bucket}
+                selectedGroupId={selectedGroupId}
+                canMarkUnread={canMarkUnread}
+                onSelectGroup={onSelectGroup}
+                onToggleGroupRead={onToggleGroupRead}
+              />
+            ))
           )}
 
           {/* 翻页加载更多 / 失败重试 */}
@@ -492,7 +575,7 @@ export function InboxListPane({
                 onClick={onLoadMore}
                 className="text-danger"
               >
-                加载失败，点击继续
+                加载失败，点击重试
               </Button>
             </div>
           ) : hasMore ? (

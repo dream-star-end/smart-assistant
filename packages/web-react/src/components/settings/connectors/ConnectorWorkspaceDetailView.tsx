@@ -58,6 +58,65 @@ export interface ConnectorWorkspaceDetailViewProps {
   dialogs: ReactNode;
 }
 
+function MarketCardDetailView({
+  card,
+  installingMarketSlug,
+  selectedNotice,
+  onDismissNotice,
+  onInstallMarketConnector,
+  onBack,
+  onAskInChat,
+  dialogs,
+}: {
+  card: MarketplaceCard;
+  installingMarketSlug: string | null;
+  selectedNotice: CardNotice | null;
+  onDismissNotice: () => void;
+  onInstallMarketConnector: (card: MarketplaceCard) => void;
+  onBack: () => void;
+  onAskInChat?: (text: string) => void;
+  dialogs: ReactNode;
+}) {
+  const meta = getPluginStoreMeta(card.slug, {
+    label: card.name,
+    description: card.description,
+    developer: card.official ? "官方插件" : "社区插件",
+    category: card.category,
+    useCases: card.useCases,
+  });
+
+  return (
+    <div data-testid="plugin-detail">
+      <PluginStoreDetail
+        slug={card.slug}
+        meta={meta}
+        description={meta.description || card.description}
+        connected={false}
+        enabled={true}
+        installing={installingMarketSlug === card.slug}
+        primaryActionLabel="安装并连接"
+        canConnect={true}
+        onPrimaryAction={() => onInstallMarketConnector(card)}
+        onBack={onBack}
+        onAskInChat={onAskInChat}
+        notice={
+          selectedNotice ? (
+            <Alert
+              tone={selectedNotice.tone}
+              density="compact"
+              onDismiss={onDismissNotice}
+              data-testid="plugin-detail-card-notice"
+            >
+              {selectedNotice.text}
+            </Alert>
+          ) : undefined
+        }
+      />
+      {dialogs}
+    </div>
+  );
+}
+
 /** workspace 态详情子面板：统一承载内置/运行时/声明式插件、精选预设 MCP、自定义 MCP 与社区市场插件详情。 */
 export function ConnectorWorkspaceDetailView({
   selected,
@@ -153,11 +212,17 @@ export function ConnectorWorkspaceDetailView({
     }
 
     const handleDetailPrimaryAction = () => {
+      if (!row.enabled) {
+        onSetEnabled(selected, meta.displayName, true);
+        return;
+      }
       if (!selectedCard) return;
       if (selectedCard.kind === "provider") onStartBind(selectedCard.u);
       else onLaunchRuntimeSetup(selectedCard.plugin);
     };
 
+    const effectiveCanConnect = !row.enabled ? preferencesKnown : canConnect;
+    const effectivePrimaryActionLabel = !row.enabled ? "重新启用插件" : primaryActionLabel;
     const selectedNotice = noticeFor(selected);
 
     return (
@@ -182,9 +247,9 @@ export function ConnectorWorkspaceDetailView({
           }
           statusTone={row.enabled ? row.tone : "neutral"}
           showEnableToggle={connected || !row.enabled}
-          primaryActionLabel={primaryActionLabel}
-          canConnect={canConnect}
-          onPrimaryAction={canConnect ? handleDetailPrimaryAction : undefined}
+          primaryActionLabel={effectivePrimaryActionLabel}
+          canConnect={effectiveCanConnect}
+          onPrimaryAction={effectiveCanConnect ? handleDetailPrimaryAction : undefined}
           onBack={onBack}
           onToggleEnabled={(on) => onSetEnabled(selected, meta.displayName, on)}
           onAskInChat={onAskInChat}
@@ -464,44 +529,17 @@ export function ConnectorWorkspaceDetailView({
   }
 
   if (selectedMarketCard) {
-    const meta = getPluginStoreMeta(selectedMarketCard.slug, {
-      label: selectedMarketCard.name,
-      description: selectedMarketCard.description,
-      developer: selectedMarketCard.official ? "官方插件" : "社区插件",
-      category: selectedMarketCard.category,
-      useCases: selectedMarketCard.useCases,
-    });
-    const selectedNotice = noticeFor(selectedMarketCard.slug);
-
     return (
-      <div data-testid="plugin-detail">
-        <PluginStoreDetail
-          slug={selectedMarketCard.slug}
-          meta={meta}
-          description={meta.description || selectedMarketCard.description}
-          connected={false}
-          enabled={true}
-          installing={installingMarketSlug === selectedMarketCard.slug}
-          primaryActionLabel="安装并连接"
-          canConnect={true}
-          onPrimaryAction={() => onInstallMarketConnector(selectedMarketCard)}
-          onBack={onBack}
-          onAskInChat={onAskInChat}
-          notice={
-            selectedNotice ? (
-              <Alert
-                tone={selectedNotice.tone}
-                density="compact"
-                onDismiss={onDismissNotice}
-                data-testid="plugin-detail-card-notice"
-              >
-                {selectedNotice.text}
-              </Alert>
-            ) : undefined
-          }
-        />
-        {dialogs}
-      </div>
+      <MarketCardDetailView
+        card={selectedMarketCard}
+        installingMarketSlug={installingMarketSlug}
+        selectedNotice={noticeFor(selectedMarketCard.slug)}
+        onDismissNotice={onDismissNotice}
+        onInstallMarketConnector={onInstallMarketConnector}
+        onBack={onBack}
+        onAskInChat={onAskInChat}
+        dialogs={dialogs}
+      />
     );
   }
 

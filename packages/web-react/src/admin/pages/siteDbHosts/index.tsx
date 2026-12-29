@@ -38,10 +38,68 @@ const POLL_MS = 30_000;
 const STATUS_OPTIONS: { label: string; value: "" | SiteDbHostStatus }[] = [
   { label: "全部状态", value: "" },
   { label: "在线接流", value: "ready" },
-  { label: "排水中", value: "draining" },
+  { label: "排空中", value: "draining" },
   { label: "初始化中", value: "bootstrapping" },
   { label: "已下线", value: "offline" },
 ];
+
+function SiteDbHostCardActions({
+  host,
+  isBusy,
+  onProbe,
+  onOpenDbs,
+  onBackup,
+  onDrain,
+  onReady,
+  onRemove,
+}: {
+  host: SiteDbHostRow;
+  isBusy: boolean;
+  onProbe: () => void;
+  onOpenDbs: () => void;
+  onBackup: () => void;
+  onDrain: () => void;
+  onReady: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button type="button" size="sm" variant="secondary" disabled={isBusy} onClick={onProbe}>
+          <RefreshCw size={13} aria-hidden="true" />
+          探活
+        </Button>
+        <Button type="button" size="sm" variant="secondary" disabled={isBusy} onClick={onOpenDbs}>
+          <Database size={13} aria-hidden="true" />
+          站点库 / 迁移
+        </Button>
+        <Button type="button" size="sm" variant="secondary" disabled={isBusy} onClick={onBackup}>
+          <Archive size={13} aria-hidden="true" />
+          立即备份
+        </Button>
+      </div>
+      <div className="flex items-center gap-1.5">
+        {host.status === "ready" ? (
+          <Button type="button" size="sm" variant="ghost" disabled={isBusy} onClick={onDrain}>
+            <PauseCircle size={13} aria-hidden="true" />
+            排空
+          </Button>
+        ) : (
+          <Button type="button" size="sm" variant="ghost" disabled={isBusy} onClick={onReady}>
+            <PlayCircle size={13} aria-hidden="true" />
+            恢复接流
+          </Button>
+        )}
+        {host.status !== "ready" && host.activeDatabases === 0 && (
+          <Button type="button" size="sm" variant="ghost" disabled={isBusy} onClick={onRemove}>
+            <Trash2 size={13} className="text-danger" aria-hidden="true" />
+            移除
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function SiteDbHostsPage() {
   const meta = getAdminPage("siteDbHosts");
@@ -111,10 +169,31 @@ export default function SiteDbHostsPage() {
     }
   };
 
+  const handleBackup = async (host: SiteDbHostRow) => {
+    const ok = await confirm({
+      title: `立即备份数据库节点 ${host.name}？`,
+      body: `将对节点上全部 ${host.activeDatabases} 个托管站点库触发一次性备份，期间可能短暂增加磁盘与 I/O 负载。`,
+      confirmText: "开始备份",
+    });
+    if (!ok) return;
+    await runAction(host, "backup", `节点 ${host.name} 已完成一次备份`);
+  };
+
+  const handleDrain = async (host: SiteDbHostRow) => {
+    const ok = await confirm({
+      title: `排空数据库节点 ${host.name}？`,
+      body: `节点将停止承接新托管站点建库（当前已托管 ${host.activeDatabases} / ${host.maxDatabases} 个站点库，现有站点读写不受影响，后续可逐站热迁移）。`,
+      danger: true,
+      confirmText: "确认排空",
+    });
+    if (!ok) return;
+    await runAction(host, "drain", `节点 ${host.name} 已切入排空模式（停止接新站）`);
+  };
+
   const handleRemove = async (host: SiteDbHostRow) => {
     const ok = await confirm({
       title: `移除数据库节点 ${host.name}？`,
-      body: "仅移除节点池登记记录，不会删除目标机本地文件。要求节点已处于「排水中」且托管站点库数为 0。",
+      body: "仅移除节点池登记记录，不会删除目标机本地文件。要求节点已处于「排空中」且托管站点库数为 0。",
       danger: true,
       confirmText: "确认移除",
     });
@@ -332,85 +411,16 @@ export default function SiteDbHostsPage() {
                     {h.note && <p className="text-caption text-muted">备注：{h.note}</p>}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={isBusy}
-                        onClick={() => void runAction(h, "probe", `节点 ${h.name} 实时探活已更新`)}
-                      >
-                        <RefreshCw size={13} aria-hidden="true" />
-                        探活
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={isBusy}
-                        onClick={() => setDbsHost(h)}
-                      >
-                        <Database size={13} aria-hidden="true" />
-                        站点库 / 迁移
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={isBusy}
-                        onClick={() => void runAction(h, "backup", `节点 ${h.name} 已完成一次备份`)}
-                      >
-                        <Archive size={13} aria-hidden="true" />
-                        立即备份
-                      </Button>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {h.status === "ready" ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void runAction(
-                              h,
-                              "drain",
-                              `节点 ${h.name} 已切入排水模式（停止接新站）`,
-                            )
-                          }
-                        >
-                          <PauseCircle size={13} aria-hidden="true" />
-                          排水
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void runAction(h, "ready", `节点 ${h.name} 已恢复在线接流`)
-                          }
-                        >
-                          <PlayCircle size={13} aria-hidden="true" />
-                          恢复接流
-                        </Button>
-                      )}
-                      {h.status !== "ready" && h.activeDatabases === 0 && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          disabled={isBusy}
-                          onClick={() => void handleRemove(h)}
-                        >
-                          <Trash2 size={13} className="text-danger" aria-hidden="true" />
-                          移除
-                        </Button>
-                      )}
-                    </div>
-                  </div>
+                  <SiteDbHostCardActions
+                    host={h}
+                    isBusy={isBusy}
+                    onProbe={() => void runAction(h, "probe", `节点 ${h.name} 实时探活已更新`)}
+                    onOpenDbs={() => setDbsHost(h)}
+                    onBackup={() => void handleBackup(h)}
+                    onDrain={() => void handleDrain(h)}
+                    onReady={() => void runAction(h, "ready", `节点 ${h.name} 已恢复在线接流`)}
+                    onRemove={() => void handleRemove(h)}
+                  />
                 </div>
               );
             })}

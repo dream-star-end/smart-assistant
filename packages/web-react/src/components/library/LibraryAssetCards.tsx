@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { memo } from "react";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type { ProjectAsset } from "../../lib/types";
 import { formatBytes } from "../../lib/chat/download";
 import { cn } from "../../lib/utils";
@@ -425,6 +426,7 @@ function ListRowQuickActions({
   asset,
   src,
   pathValue,
+  developerMode,
   downloadPhase,
   onStartDownload,
   onCancelDownload,
@@ -436,6 +438,7 @@ function ListRowQuickActions({
   asset: ProjectAsset;
   src: string | null;
   pathValue: string | null;
+  developerMode: boolean;
   downloadPhase: "idle" | "downloading" | "error";
   onStartDownload: () => void;
   onCancelDownload: () => void;
@@ -447,7 +450,7 @@ function ListRowQuickActions({
   return (
     <div
       data-testid="library-row-quick-actions"
-      className="hidden items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 sm:flex"
+      className="hidden items-center gap-0.5 opacity-75 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 sm:flex"
     >
       {onQuoteInChat && (
         <IconButton aria-label={`在对话中引用 ${asset.name}`} title="在对话中引用" variant="ghost" size="sm" shape="square" onClick={() => onQuoteInChat(asset)}>
@@ -457,7 +460,7 @@ function ListRowQuickActions({
       {src && (
         <DownloadActionButton assetName={asset.name} phase={downloadPhase} iconSize={14} onStart={onStartDownload} onCancel={onCancelDownload} />
       )}
-      {pathValue && (
+      {developerMode && pathValue && (
         <IconButton aria-label={`复制路径 ${asset.name}`} title="复制路径" variant="ghost" size="sm" shape="square" onClick={() => onCopyPath(asset)}>
           <Copy size={14} />
         </IconButton>
@@ -480,6 +483,7 @@ function ListRowQuickActions({
 
 export const LibraryListRow = memo(function LibraryListRow(props: AssetActionProps) {
   const { asset, category, sessionTitle, project, showUnassignedProject = false, selectionMode = false, selected = false, onToggleSelect, pinning, mutating = false, onPreview, onCopyPath, onQuoteInChat, onQuoteInNewChat, onOpenSession, onOpenVersions, onTogglePin, onRename, onDelete } = props;
+  const [developerMode] = useDeveloperMode();
   const src = resolveAssetSrc(asset);
   const { state, start, cancel } = useSignedDownload(src, asset.name);
   useDownloadErrorToast(state.phase);
@@ -524,6 +528,7 @@ export const LibraryListRow = memo(function LibraryListRow(props: AssetActionPro
           asset={asset}
           src={src}
           pathValue={pathValue}
+          developerMode={developerMode}
           downloadPhase={state.phase}
           onStartDownload={() => void start()}
           onCancelDownload={cancel}
@@ -568,6 +573,7 @@ function GridCardLeftActions({
   asset,
   src,
   pathValue,
+  developerMode,
   downloadPhase,
   onStartDownload,
   onCancelDownload,
@@ -577,6 +583,7 @@ function GridCardLeftActions({
   asset: ProjectAsset;
   src: string | null;
   pathValue: string | null;
+  developerMode: boolean;
   downloadPhase: "idle" | "downloading" | "error";
   onStartDownload: () => void;
   onCancelDownload: () => void;
@@ -591,7 +598,7 @@ function GridCardLeftActions({
         </IconButton>
       )}
       {src && <DownloadActionButton assetName={asset.name} phase={downloadPhase} iconSize={13} onStart={onStartDownload} onCancel={onCancelDownload} />}
-      {pathValue && (
+      {developerMode && pathValue && (
         <IconButton aria-label={`复制路径 ${asset.name}`} title="复制路径" variant="ghost" size="sm" shape="square" onClick={() => onCopyPath(asset)} className="hidden sm:inline-flex">
           <Copy size={13} />
         </IconButton>
@@ -600,13 +607,14 @@ function GridCardLeftActions({
   );
 }
 
-function GridCardActionBar(p: MenuProps & { downloadPhase: "idle" | "downloading" | "error"; onCancelDownload: () => void }) {
+function GridCardActionBar(p: MenuProps & { developerMode: boolean; downloadPhase: "idle" | "downloading" | "error"; onCancelDownload: () => void }) {
   return (
     <div className="flex items-center justify-between gap-0.5 pt-1 text-faint opacity-80 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
       <GridCardLeftActions
         asset={p.asset}
         src={p.src}
         pathValue={p.pathValue}
+        developerMode={p.developerMode}
         downloadPhase={p.downloadPhase}
         onStartDownload={p.onDownload}
         onCancelDownload={p.onCancelDownload}
@@ -706,6 +714,7 @@ function GridCardMetaBody({
 
 export const LibraryGridCard = memo(function LibraryGridCard(props: AssetActionProps & { galleryMode?: boolean }) {
   const { asset, category, galleryMode = false, sessionTitle, project, showUnassignedProject = false, selectionMode = false, selected = false, onToggleSelect, pinning, mutating = false, onPreview, onCopyPath, onQuoteInChat, onQuoteInNewChat, onOpenSession, onOpenVersions, onTogglePin, onRename, onDelete } = props;
+  const [developerMode] = useDeveloperMode();
   const src = resolveAssetSrc(asset);
   const { state, start, cancel } = useSignedDownload(src, asset.name);
   useDownloadErrorToast(state.phase);
@@ -741,6 +750,7 @@ export const LibraryGridCard = memo(function LibraryGridCard(props: AssetActionP
           asset={asset}
           src={src}
           pathValue={pathValue}
+          developerMode={developerMode}
           downloadPhase={state.phase}
           pinning={pinning}
           mutating={mutating}

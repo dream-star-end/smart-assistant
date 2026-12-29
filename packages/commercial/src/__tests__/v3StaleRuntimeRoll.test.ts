@@ -1336,6 +1336,15 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         assert.equal(await verify(), true);
         assert.equal(pool.boundaryReads, coldReads + 3, "terminal edge invalidates busy denial");
         assert.equal(writerWaitMs(id), 0, "an overlapping reader must not cost every tab eight seconds");
+        const scoped = (surface: "master" | "turn", release = "/live") =>
+          deps.imageHandoff!.beforeVerify!(BigInt(uid), { surface, release });
+        assert.equal(await scoped("master", "/reverted"), true);
+        assert.equal(await scoped("master"), false, "unrelated busy writer does not gate an exact host-only receipt");
+        assert.equal(await scoped("turn"), true, "the turn itself must actually be serving");
+        assert.equal(await verify(), true, "unscoped still needs the full writer");
+        pointer = "{}";
+        assert.equal(await scoped("master"), true, "a missing or rolled back receipt cannot accelerate");
+        pointer = JSON.stringify(receipt);
         atImageBoundary(id);
         await deps.imageHandoff.discover(1);
         pool.afterBoundaryRead = () => {
@@ -2840,6 +2849,15 @@ test("OCV5-1393: ESM capacity requires an exact response for this boot, target a
   assert.equal(await serves(), true);
   reply.turnRuntime.state = "incompatible";
   assert.equal(await serves(), false);
+  const turnOnly = () => turnHostServing(status, OLD_RELEASE_NAME, DESIRED_RELEASE_NAME, true);
+  assert.equal(await turnOnly(), false);
+  reply.turnRuntime.state = "program";
+  assert.equal(await turnOnly(), false);
+  reply.turnRuntime.state = "bridged";
+  assert.equal(await serves(), false, "partial execution is never a complete writer");
+  assert.equal(await turnOnly(), true);
+  reply.turnRuntime.active = OLD_RELEASE_NAME;
+  assert.equal(await turnOnly(), false);
   reply.turnRuntime = { base: DESIRED_RELEASE_NAME, active: DESIRED_RELEASE_NAME, state: "boot" };
   assert.equal(await serves(), false);
   assert.equal(await serves(DESIRED_RELEASE_NAME), true);

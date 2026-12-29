@@ -27,6 +27,7 @@ import {
   RotateCw,
   Send,
   Smartphone,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
@@ -50,6 +51,7 @@ import {
 } from '../hooks/useContainerPreview'
 import { apiErrorMessage } from '../lib/api'
 import { type ContainerWebAnnotation, buildContainerWebReviewPrompt } from '../lib/containerPreview'
+import { useDeveloperMode } from '../lib/developerMode'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { AuthSession } from '../lib/types'
 import { cn } from '../lib/utils'
@@ -168,6 +170,7 @@ export function ContainerWebPreview({
   onResizeStart?: (e: ReactPointerEvent) => void
   onResizeKeyDown?: (e: ReactKeyboardEvent) => void
 }) {
+  const [developerMode] = useDeveloperMode()
   const [expandedFullscreen, setExpandedFullscreen] = useState(false)
   const isDockedLayout = Boolean(docked)
   const isDockedAside = isDockedLayout && !expandedFullscreen
@@ -895,7 +898,7 @@ export function ContainerWebPreview({
 
   const aspect = viewport.width / viewport.height
   const previewWidth = `min(${device === 'mobile' ? '430px' : '1280px'}, 100%, calc((100dvh - 168px) * ${aspect}))`
-  const displayTitle = session.navigation?.title || session.ready?.title || '容器内网页'
+  const displayTitle = session.navigation?.title || session.ready?.title || '应用预览'
   const displayUrl = session.navigation?.url || sourceUrl
   const hasError = Boolean(session.error || (session.phase === 'closed' && !session.error))
 
@@ -1070,7 +1073,7 @@ export function ContainerWebPreview({
                     session.useLegacyFallback()
                   }}
                   aria-label="切换兼容预览"
-                  title="兼容模式（远程浏览器）"
+                  title="切换兼容预览"
                   className="preview-icon-button oc-spring-press"
                 >
                   <RefreshCw size={16} />
@@ -1145,6 +1148,7 @@ export function ContainerWebPreview({
               ready={ready}
               frameStats={frameStats}
               transport={session.transport}
+              developerMode={developerMode}
             />
           )}
           <div
@@ -1286,8 +1290,8 @@ export function ContainerWebPreview({
                 </span>
                 <span className="preview-state-copy">
                   {session.transport === 'direct'
-                    ? '正在建立原生网页通道，失败会自动切换兼容模式'
-                    : '首次启动独立浏览器可能需要几秒'}
+                    ? '正在建立网页预览连接，失败会自动切换兼容预览'
+                    : '首次启动预览窗口可能需要几秒'}
                 </span>
               </output>
             )}
@@ -1301,6 +1305,12 @@ export function ContainerWebPreview({
                 onRetry={() =>
                   session.transport === 'direct' ? session.useLegacyFallback() : reconnect()
                 }
+                onAskAssistant={() => {
+                  onUseComments(
+                    `应用预览（${displayUrl}）暂时无法连接，请帮我检查网页服务是否已启动，如有异常请排查并重启。`,
+                  )
+                  if (!isDockedLayout) onClose()
+                }}
               />
             )}
           </div>
@@ -1411,6 +1421,7 @@ export function ContainerWebPreview({
           <CommentEditor
             key={`${draft.editingId ?? 'new'}:${draft.target.selector}`}
             draft={draft}
+            developerMode={developerMode}
             annotationIndex={
               draft.editingId
                 ? annotations.findIndex((annotation) => annotation.id === draft.editingId)
@@ -1473,6 +1484,7 @@ export function ContainerWebPreview({
           >
             <CommentsDrawer
               annotations={annotations}
+              developerMode={developerMode}
               closeButtonRef={drawerCloseRef}
               setItemRef={(id, node) => {
                 if (node) drawerItemRefs.current.set(id, node)
@@ -1529,25 +1541,7 @@ export function ContainerWebPreview({
           />
         )}
         {expandedFullscreen && (
-          <div
-            className="flex flex-1 flex-col items-center justify-center bg-bg/40 px-6 text-center"
-            data-testid="container-preview-fullscreen-docked"
-          >
-            <div className="oc-surface-card flex max-w-xs flex-col items-center gap-3 rounded-2xl px-6 py-7">
-              <span className="oc-icon-badge oc-icon-badge-accent size-11 rounded-xl">
-                <Maximize2 size={18} strokeWidth={1.75} aria-hidden />
-              </span>
-              <p className="text-meta leading-relaxed text-muted">正在全屏预览网页</p>
-              <button
-                type="button"
-                onClick={() => setExpandedFullscreen(false)}
-                className="oc-btn-tactile oc-btn-secondary-craft inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3.5 text-meta font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-              >
-                <Minimize2 size={13} aria-hidden />
-                收起到右侧
-              </button>
-            </div>
-          </div>
+          <FullscreenDockedPlaceholder onCollapse={() => setExpandedFullscreen(false)} />
         )}
         <div
           ref={dockedDialogRef}
@@ -1621,16 +1615,42 @@ export function ContainerWebPreview({
   )
 }
 
+function FullscreenDockedPlaceholder({ onCollapse }: { onCollapse: () => void }) {
+  return (
+    <div
+      className="flex flex-1 flex-col items-center justify-center bg-bg/40 px-6 text-center"
+      data-testid="container-preview-fullscreen-docked"
+    >
+      <div className="oc-surface-card flex max-w-xs flex-col items-center gap-3 rounded-2xl px-6 py-7">
+        <span className="oc-icon-badge oc-icon-badge-accent size-11 rounded-xl">
+          <Maximize2 size={18} strokeWidth={1.75} aria-hidden />
+        </span>
+        <p className="text-meta leading-relaxed text-muted">正在全屏预览网页</p>
+        <button
+          type="button"
+          onClick={onCollapse}
+          className="oc-btn-tactile oc-btn-secondary-craft inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3.5 text-meta font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+        >
+          <Minimize2 size={13} aria-hidden />
+          收起到右侧
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function PreviewStatus({
   phase,
   ready,
   frameStats,
   transport,
+  developerMode,
 }: {
   phase: string
   ready: boolean
   frameStats: FrameStats | null
   transport: ContainerPreviewTransport
+  developerMode: boolean
 }) {
   return (
     <output className="preview-status-pill" aria-live="polite">
@@ -1638,10 +1658,10 @@ function PreviewStatus({
       <span>{PHASE_LABEL[phase] ?? phase}</span>
       {ready && transport === 'direct' && (
         <span className="preview-direct-badge hidden border-l border-white/10 pl-2 sm:inline">
-          原生清晰预览
+          清晰预览
         </span>
       )}
-      {frameStats && (
+      {developerMode && frameStats && (
         <span className="hidden border-l border-white/10 pl-2 text-white/45 lg:inline">
           {frameStats.width}×{frameStats.height} · {frameStats.fps} fps ·{' '}
           {frameStats.highQuality ? '高清' : '实时'}
@@ -1655,7 +1675,7 @@ function PreviewStatus({
 const PREVIEW_ERROR_COPY = {
   error: {
     title: '无法连接网页预览',
-    copy: '运行环境可能仍在启动，或网页服务暂时不可用。请确认网页已运行后重试。',
+    copy: '运行环境可能仍在启动，或网页服务暂时不可用。可点击「重试」，或让助手帮你排查并重启网页。',
   },
   disconnected: {
     title: '连接已断开',
@@ -1668,11 +1688,13 @@ function PreviewError({
   detail,
   retryable,
   onRetry,
+  onAskAssistant,
 }: {
   variant: keyof typeof PREVIEW_ERROR_COPY
   detail: string
   retryable: boolean
   onRetry: () => void
+  onAskAssistant: () => void
 }) {
   const copy = PREVIEW_ERROR_COPY[variant]
   return (
@@ -1683,16 +1705,26 @@ function PreviewError({
         </span>
         <h2 className="preview-error-title">{copy.title}</h2>
         <p className="preview-error-copy">{copy.copy}</p>
-        {retryable && (
+        <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+          {retryable && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="preview-primary-button oc-spring-press"
+            >
+              <RefreshCw size={16} />
+              重试
+            </button>
+          )}
           <button
             type="button"
-            onClick={onRetry}
-            className="preview-primary-button oc-spring-press mx-auto mt-3.5"
+            onClick={onAskAssistant}
+            className="preview-secondary-button oc-spring-press"
           >
-            <RefreshCw size={16} />
-            继续
+            <Sparkles size={15} />
+            让助手排查
           </button>
-        )}
+        </div>
         <details className="preview-error-details group">
           {/* 12px + 44px 触控高:styles.css 的 .preview-error-details summary 写死了 11px/32px,
               归 shell owner(审计 M-19/M-27),这里先用元素自身的字号类与内联高度顶上。 */}
@@ -1770,6 +1802,7 @@ function DeviceButton({
 
 function CommentEditor({
   draft,
+  developerMode,
   annotationIndex,
   onChange,
   onHide,
@@ -1778,6 +1811,7 @@ function CommentEditor({
   onDelete,
 }: {
   draft: CommentDraft
+  developerMode: boolean
   annotationIndex: number
   onChange: (value: string) => void
   onHide: () => void
@@ -1801,7 +1835,7 @@ function CommentEditor({
             {annotationIndex + 1}
           </span>
           <div className="min-w-0 flex-1">
-            <ElementSummary target={draft.target} />
+            <ElementSummary target={draft.target} developerMode={developerMode} />
             {draft.targetMissing && (
               <p className="preview-warning-copy mt-2 text-xs leading-5">
                 页面变化后未找到这个元素，请在画面中重新选择后再保存。
@@ -1834,46 +1868,130 @@ function CommentEditor({
           placeholder="例如：按钮改成品牌色，文案改为“立即开始”，移动端占满一行。"
           className="mt-3 min-h-20 w-full resize-none bg-transparent text-base leading-6 text-white outline-none placeholder:text-white/55 md:text-sm"
         />
-        <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/10 pt-2">
-          <div className="flex items-center gap-1">
-            {onDelete && (
-              <button
-                type="button"
-                aria-label="删除该评论"
-                onClick={onDelete}
-                className="preview-secondary-button preview-destructive-button oc-spring-press"
-              >
-                <Trash2 size={15} />
-                删除
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onCancel}
-              className="preview-secondary-button oc-spring-press"
-            >
-              {draft.editingId ? '取消修改' : '取消草稿'}
-            </button>
-          </div>
-          <button
-            type="button"
-            disabled={!canSave}
-            onClick={onSave}
-            aria-label={draft.editingId ? '保存评论' : '添加评论'}
-            title="⌘/Ctrl + Enter"
-            className="preview-primary-button oc-spring-press"
-          >
-            <Check size={15} />
-            {draft.editingId ? '保存' : '添加评论'}
-          </button>
-        </div>
+        <CommentEditorActions
+          editing={Boolean(draft.editingId)}
+          canSave={canSave}
+          onCancel={onCancel}
+          onSave={onSave}
+          onDelete={onDelete}
+        />
       </section>
     </div>
   )
 }
 
+function CommentEditorActions({
+  editing,
+  canSave,
+  onCancel,
+  onSave,
+  onDelete,
+}: {
+  editing: boolean
+  canSave: boolean
+  onCancel: () => void
+  onSave: () => void
+  onDelete?: () => void
+}) {
+  return (
+    <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/10 pt-2">
+      <div className="flex items-center gap-1">
+        {onDelete && (
+          <button
+            type="button"
+            aria-label="删除该评论"
+            onClick={onDelete}
+            className="preview-secondary-button preview-destructive-button oc-spring-press"
+          >
+            <Trash2 size={15} />
+            删除
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onCancel}
+          className="preview-secondary-button oc-spring-press"
+        >
+          {editing ? '取消修改' : '取消草稿'}
+        </button>
+      </div>
+      <button
+        type="button"
+        disabled={!canSave}
+        onClick={onSave}
+        aria-label={editing ? '保存评论' : '添加评论'}
+        title="⌘/Ctrl + Enter"
+        className="preview-primary-button oc-spring-press"
+      >
+        <Check size={15} />
+        {editing ? '保存' : '添加评论'}
+      </button>
+    </div>
+  )
+}
+
+const ELEMENT_TAG_LABEL: Record<string, string> = {
+  a: '链接',
+  article: '内容卡片',
+  aside: '侧栏区块',
+  button: '按钮',
+  footer: '页脚',
+  form: '表单',
+  h1: '主标题',
+  h2: '标题',
+  h3: '小标题',
+  h4: '小标题',
+  h5: '小标题',
+  h6: '小标题',
+  header: '页眉',
+  img: '图片',
+  input: '输入框',
+  label: '标签',
+  li: '列表项',
+  main: '主内容区',
+  nav: '导航栏',
+  p: '段落',
+  section: '区块',
+  select: '下拉框',
+  span: '文本',
+  svg: '图标',
+  table: '表格',
+  textarea: '文本输入框',
+  video: '视频',
+}
+
+const ELEMENT_ROLE_LABEL: Record<string, string> = {
+  button: '按钮',
+  checkbox: '复选框',
+  combobox: '下拉框',
+  dialog: '弹窗',
+  heading: '标题',
+  img: '图片',
+  link: '链接',
+  listitem: '列表项',
+  menu: '菜单',
+  menuitem: '菜单项',
+  navigation: '导航栏',
+  radio: '单选项',
+  searchbox: '搜索框',
+  switch: '开关',
+  tab: '标签页',
+  textbox: '输入框',
+}
+
+function formatElementHeadline(target: ContainerPreviewElementTarget): string {
+  const roleKey = (target.role ?? '').trim().toLowerCase()
+  const tagKey = (target.tag ?? '').trim().toLowerCase()
+  const kind = ELEMENT_ROLE_LABEL[roleKey] ?? ELEMENT_TAG_LABEL[tagKey] ?? '页面元素'
+  const raw = (target.ariaLabel || target.text || '').replace(/\s+/g, ' ').trim()
+  if (!raw) return kind
+  const clipped = raw.length > 32 ? `${raw.slice(0, 32)}…` : raw
+  return `${kind}「${clipped}」`
+}
+
 function CommentsDrawer({
   annotations,
+  developerMode,
   closeButtonRef,
   setItemRef,
   onClose,
@@ -1881,6 +1999,7 @@ function CommentsDrawer({
   onDelete,
 }: {
   annotations: ContainerWebAnnotation[]
+  developerMode: boolean
   closeButtonRef: RefObject<HTMLButtonElement | null>
   setItemRef: (id: string, node: HTMLButtonElement | null) => void
   onClose: () => void
@@ -1915,47 +2034,15 @@ function CommentsDrawer({
         ) : (
           <div className="space-y-2">
             {annotations.map((annotation, index) => (
-              <div
+              <CommentsDrawerItem
                 key={annotation.id}
-                className="flex items-start gap-1 rounded-2xl border border-white/10 bg-white/[0.035] p-2"
-              >
-                <button
-                  ref={(node) => setItemRef(annotation.id, node)}
-                  type="button"
-                  onClick={() => onEdit(annotation)}
-                  className="preview-comment-item flex min-h-11 min-w-0 flex-1 items-start gap-3 rounded-xl p-2 text-left hover:bg-white/[0.05]"
-                >
-                  <span
-                    className={cn(
-                      'preview-anchor-dot static shrink-0 translate-x-0 translate-y-0',
-                      annotation.missing && 'preview-anchor-dot-missing',
-                    )}
-                  >
-                    {index + 1}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="preview-accent-text block truncate text-xs font-medium">
-                      {annotation.target.selector}
-                    </span>
-                    <span className="mt-1 line-clamp-3 block text-sm leading-5 text-white/70">
-                      {annotation.comment}
-                    </span>
-                    {annotation.missing && (
-                      <span className="preview-warning-copy mt-1 block text-xs">
-                        页面变化后未重新匹配
-                      </span>
-                    )}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`删除评论 ${index + 1}`}
-                  onClick={() => onDelete(annotation.id, index)}
-                  className="preview-icon-button preview-delete-button oc-spring-press"
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
+                annotation={annotation}
+                index={index}
+                developerMode={developerMode}
+                setItemRef={setItemRef}
+                onEdit={onEdit}
+                onDelete={onDelete}
+              />
             ))}
           </div>
         )}
@@ -1967,18 +2054,88 @@ function CommentsDrawer({
   )
 }
 
-function ElementSummary({ target }: { target: ContainerPreviewElementTarget }) {
-  const label = target.ariaLabel || target.text
+function CommentsDrawerItem({
+  annotation,
+  index,
+  developerMode,
+  setItemRef,
+  onEdit,
+  onDelete,
+}: {
+  annotation: ContainerWebAnnotation
+  index: number
+  developerMode: boolean
+  setItemRef: (id: string, node: HTMLButtonElement | null) => void
+  onEdit: (annotation: ContainerWebAnnotation) => void
+  onDelete: (id: string, index: number) => void
+}) {
+  return (
+    <div className="flex items-start gap-1 rounded-2xl border border-white/10 bg-white/[0.035] p-2">
+      <button
+        ref={(node) => setItemRef(annotation.id, node)}
+        type="button"
+        onClick={() => onEdit(annotation)}
+        className="preview-comment-item flex min-h-11 min-w-0 flex-1 items-start gap-3 rounded-xl p-2 text-left hover:bg-white/[0.05]"
+      >
+        <span
+          className={cn(
+            'preview-anchor-dot static shrink-0 translate-x-0 translate-y-0',
+            annotation.missing && 'preview-anchor-dot-missing',
+          )}
+        >
+          {index + 1}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="preview-accent-text block truncate text-xs font-medium">
+            {formatElementHeadline(annotation.target)}
+          </span>
+          {developerMode && (
+            <span className="mt-0.5 block truncate font-mono text-micro text-white/40">
+              {annotation.target.selector}
+            </span>
+          )}
+          <span className="mt-1 line-clamp-3 block text-sm leading-5 text-white/70">
+            {annotation.comment}
+          </span>
+          {annotation.missing && (
+            <span className="preview-warning-copy mt-1 block text-xs">
+              页面变化后未重新匹配
+            </span>
+          )}
+        </span>
+      </button>
+      <button
+        type="button"
+        aria-label={`删除评论 ${index + 1}`}
+        onClick={() => onDelete(annotation.id, index)}
+        className="preview-icon-button preview-delete-button oc-spring-press"
+      >
+        <Trash2 size={15} />
+      </button>
+    </div>
+  )
+}
+
+function ElementSummary({
+  target,
+  developerMode,
+}: {
+  target: ContainerPreviewElementTarget
+  developerMode: boolean
+}) {
+  const headline = formatElementHeadline(target)
   return (
     <div className="min-w-0">
-      <div className="preview-accent-text truncate text-xs font-semibold">{target.selector}</div>
-      <div className="mt-1 flex flex-wrap gap-1 text-micro text-white/45">
-        <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5">&lt;{target.tag}&gt;</span>
-        {target.role && (
-          <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5">role={target.role}</span>
-        )}
-        {label && <span className="line-clamp-1">{label}</span>}
-      </div>
+      <div className="preview-accent-text truncate text-xs font-semibold">{headline}</div>
+      {developerMode && (
+        <div className="mt-1 flex flex-wrap gap-1 text-micro text-white/45">
+          <span className="max-w-full truncate font-mono">{target.selector}</span>
+          <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5">&lt;{target.tag}&gt;</span>
+          {target.role && (
+            <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5">role={target.role}</span>
+          )}
+        </div>
+      )}
     </div>
   )
 }

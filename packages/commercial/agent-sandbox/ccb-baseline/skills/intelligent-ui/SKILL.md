@@ -2,7 +2,7 @@
 name: intelligent-ui
 description: "交互式回答（Intelligent UI）免 Bash 速查：16 个高频 `ui` JSON 组件与 `openui` 入门语法，适用于桌面本机模式、圆桌与只读角色。"
 version: "1.0.0"
-tags: [ui, intelligent-ui, table, chart, compare, interactive]
+tags: [ui, intelligent-ui, table, chart, compare, interactive, reference-for:platform-guide]
 priority: 8
 ---
 

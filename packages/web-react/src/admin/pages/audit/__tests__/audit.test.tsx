@@ -387,9 +387,15 @@ describe("AuditPage", () => {
     fireEvent.change(input, { target: { value: "tr-abc-123" } });
     fireEvent.click(screen.getByRole("button", { name: "反查" }));
 
-    // Modal 标题 + 模型字段（唯一）
+    // Modal 标题 + 模型字段（唯一）+ 一键跳转瀑布与用户详情深链
     expect(await screen.findByText("请求ID反查")).toBeTruthy();
     expect(await screen.findByText("glm-5.2")).toBeTruthy();
+    expect(screen.getByText("查看分阶段耗时瀑布").closest("a")?.getAttribute("href")).toBe(
+      "#tab=traceWaterfall&traceId=tr-abc-123",
+    );
+    expect(screen.getByText("查看用户详情").closest("a")?.getAttribute("href")).toBe(
+      "#tab=users&q=42",
+    );
     // 命中的 trace 路径（encodeURIComponent 后仍以 /trace/ 起头）
     expect(adminGet.mock.calls.some((c) => String(c[0]).startsWith("/trace/"))).toBe(true);
   });

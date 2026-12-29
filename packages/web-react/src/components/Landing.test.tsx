@@ -36,7 +36,7 @@ describe('从简 Landing 两屏核心架构（OCV5-1179）', () => {
     expect(screen.getByTestId('landing-hero-container')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '让复杂，从简。' })).toBeInTheDocument()
     expect(screen.getAllByLabelText('从简 · Clarvy').length).toBeGreaterThan(0)
-    expect(screen.getByText('全能 Agent 工作台 · 旗舰多模型协同')).toBeInTheDocument()
+    expect(screen.getByText('全能智能工作台 · 旗舰多模型协同')).toBeInTheDocument()
     expect(
       screen.getByText(/把目标像派活一样说出来。从简自动拆解步骤、调度旗舰模型与领域专家持续执行/),
     ).toBeInTheDocument()
@@ -58,9 +58,9 @@ describe('从简 Landing 两屏核心架构（OCV5-1179）', () => {
     // 第二屏真成品舞台眉栏与案例展厅入口
     const demoSection = document.getElementById('demo')
     expect(demoSection).not.toBeNull()
-    expect(within(demoSection!).getByText('clarvy · live deliverables')).toBeInTheDocument()
+    expect(within(demoSection!).getByText('从简 · 真实交付成品')).toBeInTheDocument()
     expect(within(demoSection!).getByText('可交互真成品舞台 · 即点即试')).toBeInTheDocument()
-    expect(within(demoSection!).getByText('5 大 GitHub MIT 开源标杆实景样板')).toBeInTheDocument()
+    expect(within(demoSection!).getByText('5 大真实场景交互样板')).toBeInTheDocument()
     expect(within(demoSection!).getByRole('link', { name: /浏览全部案例展厅/ })).toHaveAttribute(
       'href',
       '/?panel=help',

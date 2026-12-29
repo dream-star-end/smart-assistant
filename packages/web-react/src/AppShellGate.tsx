@@ -181,7 +181,7 @@ function AppShellGateInner() {
   const authState = useAuth({
     demo,
     resetToken,
-    initialUser: demo ? { id: "demo", displayName: "rqmn", roles: ["user"] } : null,
+    initialUser: demo ? { id: "demo", displayName: "演示用户", roles: ["user"] } : null,
     onClearAuth: () => {
       siteAuth.resetRegistrationFlag();
       if (authCallbacksRef.current.onClearAuth) {

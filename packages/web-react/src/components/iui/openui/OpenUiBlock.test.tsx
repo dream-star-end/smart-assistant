@@ -177,10 +177,11 @@ it("supports glued openui fences and the openui-lang alias in Markdown", async (
   expect(uiFencesToMarkdown(glued)).toContain("结论如下。");
 });
 
-it("offers a default-collapsed raw source toggle when an openui block terminally fails", () => {
+it("offers a default-collapsed raw source toggle and retry button when an openui block terminally fails", () => {
   const broken = 'root = Col([HtmlView("blocked")])';
   const { container } = render(<OpenUiBlock code={broken} />);
   expect(screen.getByText(/交互视图暂不可用/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "重试" })).toBeVisible();
   const toggle = screen.getByRole("button", { name: "查看原始代码" });
   expect(toggle).toHaveAttribute("aria-expanded", "false");
   expect(container.querySelector("pre")).toBeNull();
@@ -189,4 +190,12 @@ it("offers a default-collapsed raw source toggle when an openui block terminally
   expect(container.querySelector("pre")).toHaveTextContent(broken);
   fireEvent.click(screen.getByRole("button", { name: "收起原始代码" }));
   expect(container.querySelector("pre")).toBeNull();
+});
+
+it("renders a reserved-height skeleton while streaming program is pending", () => {
+  const { container } = render(<OpenUiBlock live code="$n = 1" />);
+  const pending = container.querySelector("[data-openui-pending]");
+  expect(pending).not.toBeNull();
+  expect(pending).toHaveAttribute("aria-busy", "true");
+  expect(screen.getByText("正在生成交互视图…")).toBeVisible();
 });

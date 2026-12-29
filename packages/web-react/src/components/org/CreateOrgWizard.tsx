@@ -29,6 +29,60 @@ type Phase =
  * 契约(批次 F):getOrgPlans / provisionOrg;字段名经 api.ts normalizeOrgPlan 适配。
  * 大数(每席价 / 每席积分)全字符串,禁 Number 化。
  */
+function CreateOrgNameStep({
+  orgName,
+  onChangeName,
+  onNext,
+  onCancel,
+}: {
+  orgName: string;
+  onChangeName: (next: string) => void;
+  onNext: () => void;
+  onCancel?: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <label htmlFor="create-org-name" className="mb-1.5 block text-meta text-muted">
+          组织名称
+        </label>
+        <Input
+          id="create-org-name"
+          value={orgName}
+          onChange={(e) => onChangeName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing && canLeaveNameStep(orgName)) {
+              e.preventDefault();
+              onNext();
+            }
+          }}
+          placeholder="例如：某某科技有限公司"
+          maxLength={60}
+          autoFocus
+        />
+        <p className="mt-1.5 text-caption text-faint">
+          将作为组织在平台内的显示名，创建后可随时在「组织设置」中修改。
+        </p>
+      </div>
+      <div className="flex items-center justify-end gap-2">
+        {onCancel && (
+          <Button variant="ghost" size="sm" onClick={onCancel} className="text-muted">
+            取消
+          </Button>
+        )}
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={!canLeaveNameStep(orgName)}
+          onClick={onNext}
+        >
+          下一步 <ArrowRight size={15} />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function CreateOrgWizard({
   auth,
   onCreated,
@@ -116,6 +170,7 @@ export function CreateOrgWizard({
             amountCents={phase.totalCents}
             note={phase.note}
             onPaid={onPaid}
+            onReorder={() => void submit()}
             onBack={() => setPhase({ kind: "form" })}
             backLabel="改配置"
           />
@@ -150,47 +205,12 @@ export function CreateOrgWizard({
         )}
 
         {step === "name" && (
-          <div className="flex flex-col gap-3">
-            <div>
-              <label htmlFor="create-org-name" className="mb-1.5 block text-meta text-muted">
-                组织名称
-              </label>
-              <Input
-                id="create-org-name"
-                value={orgName}
-                onChange={(e) => setOrgName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing && canLeaveNameStep(orgName)) {
-                    e.preventDefault();
-                    setStep("plan");
-                  }
-                }}
-                placeholder="例如：某某科技有限公司"
-                maxLength={60}
-                autoFocus
-              />
-              {/* 组织中心没有改名入口、后端也没有 rename 接口（审计 SET-10，需后端配合）：
-                  不再承诺「可稍后修改」，如实说明并给出变更途径。 */}
-              <p className="mt-1.5 text-caption text-faint">
-                将作为组织在平台内的显示名。创建后暂不支持自助修改，如需变更请联系客服。
-              </p>
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              {onCancel && (
-                <Button variant="ghost" size="sm" onClick={onCancel} className="text-muted">
-                  取消
-                </Button>
-              )}
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={!canLeaveNameStep(orgName)}
-                onClick={() => setStep("plan")}
-              >
-                下一步 <ArrowRight size={15} />
-              </Button>
-            </div>
-          </div>
+          <CreateOrgNameStep
+            orgName={orgName}
+            onChangeName={setOrgName}
+            onNext={() => setStep("plan")}
+            onCancel={onCancel}
+          />
         )}
 
         {step === "plan" && (
@@ -220,7 +240,11 @@ export function CreateOrgWizard({
 
             {plans && plans.length > 0 && (
               <>
-                <div className="flex flex-col gap-2">
+                <div
+                  role="radiogroup"
+                  aria-label="选择企业套餐"
+                  className="flex flex-col gap-2"
+                >
                   {plans.map((p) => (
                     <PlanCard
                       key={p.code}
@@ -380,8 +404,10 @@ function PlanCard({
   return (
     <button
       type="button"
+      // biome-ignore lint/a11y/useSemanticElements: WAI-ARIA radiogroup plan card
+      role="radio"
       onClick={onSelect}
-      aria-pressed={selected}
+      aria-checked={selected}
       className={cn(
         "flex items-center justify-between gap-3 rounded-xl px-4 py-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
         selected

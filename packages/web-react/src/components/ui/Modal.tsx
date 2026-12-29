@@ -6,6 +6,7 @@ import { cn } from "../../lib/utils";
 import { revealFocusedElement, useScrollBodyTabbable } from "./a11y";
 import { IconButton } from "./IconButton";
 import { guardSelectPortalOutside, isWithinSelectPortalEvent } from "./selectPortal";
+import { useFullscreenModalToastOverlay } from "./Toast";
 import { useSheetSwipeDismiss } from "./useSheetSwipeDismiss";
 
 /** 桌面宽度档。默认 md = 改造前的 max-w-lg。 */
@@ -152,6 +153,49 @@ export function useModalStackRegistration(open: boolean): void {
   }, [open, layerId]);
 }
 
+function ModalHeader({
+  title,
+  description,
+  srTitle,
+  toolbar,
+  headerActions,
+  hideClose,
+}: Pick<ModalProps, "title" | "description" | "toolbar" | "headerActions" | "hideClose"> & {
+  srTitle: string;
+}) {
+  if (!title) {
+    return <RD.Title className="sr-only">{srTitle}</RD.Title>;
+  }
+  return (
+    <div
+      className={cn(
+        "flex items-start justify-between gap-4 px-5 pt-5",
+        // 有 toolbar 时标题区自己承担下间距,否则标题会贴到分隔线上。
+        toolbar && "pb-4",
+      )}
+    >
+      <div className="min-w-0">
+        <RD.Title className="text-base font-semibold tracking-tight text-fg">{title}</RD.Title>
+        {description && (
+          <RD.Description className="mt-1 text-body leading-relaxed text-muted">{description}</RD.Description>
+        )}
+      </div>
+      {(headerActions || !hideClose) && (
+        <div className="flex shrink-0 items-center gap-1">
+          {headerActions}
+          {!hideClose && (
+            <RD.Close asChild>
+              <IconButton aria-label="关闭" size="sm" shape="square">
+                <X size={16} />
+              </IconButton>
+            </RD.Close>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * 居中模态。基于 Radix Dialog,免费获得焦点陷阱 / Escape / aria-modal。
  * 无可见标题时传 srTitle 提供无障碍名(Radix 要求每个 Dialog 有 Title)。
@@ -180,6 +224,7 @@ export function Modal({
   "data-product-feature": dataProductFeature,
 }: ModalProps) {
   const effectiveMobile = mobile ?? (size === "sm" ? "center" : "sheet");
+  useFullscreenModalToastOverlay(open && effectiveMobile === "fullscreen");
   const contentRef = useRef<HTMLDivElement>(null);
   const handleSheetDismiss = useCallback(() => onOpenChange(false), [onOpenChange]);
   const {
@@ -274,36 +319,14 @@ export function Modal({
               <span className="h-1 w-10 rounded-full bg-border-strong/80" />
             </div>
           )}
-          {title ? (
-            <div
-              className={cn(
-                "flex items-start justify-between gap-4 px-5 pt-5",
-                // 有 toolbar 时标题区自己承担下间距,否则标题会贴到分隔线上。
-                toolbar && "pb-4",
-              )}
-            >
-              <div className="min-w-0">
-                <RD.Title className="text-base font-semibold tracking-tight text-fg">{title}</RD.Title>
-                {description && (
-                  <RD.Description className="mt-1 text-body leading-relaxed text-muted">{description}</RD.Description>
-                )}
-              </div>
-              {(headerActions || !hideClose) && (
-                <div className="flex shrink-0 items-center gap-1">
-                  {headerActions}
-                  {!hideClose && (
-                    <RD.Close asChild>
-                      <IconButton aria-label="关闭" size="sm" shape="square">
-                        <X size={16} />
-                      </IconButton>
-                    </RD.Close>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : (
-            <RD.Title className="sr-only">{srTitle}</RD.Title>
-          )}
+          <ModalHeader
+            title={title}
+            description={description}
+            srTitle={srTitle}
+            toolbar={toolbar}
+            headerActions={headerActions}
+            hideClose={hideClose}
+          />
           {toolbar && (
             // px-4 而非 px-5:Tabs 药丸自带 p-1,4+4=20px 后首个 tab 的文字正好与正文左缘对齐。
             <div className={cn("shrink-0 border-b border-border px-4 pb-3", !title && "pt-4")}>

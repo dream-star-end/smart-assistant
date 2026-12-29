@@ -202,9 +202,11 @@ export function MediaSignProvider({
  * (retriedRef 防 403 循环;真 ACL 拒绝重签一次后停在占位)。
  */
 /** 命令式签名(htmlpreview 文件桥):要取哪个文件由嵌入内容在运行时提出,用不了按 src 挂载的 hook。 */
-export function useMediaSigner(): Pick<MediaSignCtx, "resolve" | "invalidate"> {
-  const { resolve, invalidate } = useContext(Ctx);
-  return useMemo(() => ({ resolve, invalidate }), [resolve, invalidate]);
+export function useMediaSigner(): Pick<MediaSignCtx, "resolve" | "invalidate"> & {
+  authKey?: MediaSignCtx["authKey"];
+} {
+  const { resolve, invalidate, authKey } = useContext(Ctx);
+  return useMemo(() => ({ resolve, invalidate, authKey }), [resolve, invalidate, authKey]);
 }
 
 export function useSignedSrc(src: string | null | undefined): {

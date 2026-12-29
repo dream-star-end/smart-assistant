@@ -156,7 +156,7 @@ export function ZoomableImage({
               <span className="flex items-center gap-1 text-center text-xs font-medium tabular-nums text-white/85 drop-shadow">
                 {status === "error" ? (
                   <>
-                    <RotateCcw size={12} /> 加载失败 · 点击继续
+                    <RotateCcw size={12} /> 加载失败 · 点击重试
                   </>
                 ) : percent != null ? (
                   `${percent}%`
@@ -172,7 +172,7 @@ export function ZoomableImage({
             type="button"
             data-product-feature={PRODUCT_CAPABILITIES.images.id}
             aria-label="编辑图片"
-            title="编辑 · Image 2"
+            title="编辑图片"
             onClick={() => openViewer()}
             // 桌面**常显**(此前 sm:opacity-0 仅 hover 才现 → 鼠标用户发现不了编辑入口,是
             // 「电脑端用不了」的主因之一);移动端本就常显。hover 只做底色加深的强调,不再靠它
@@ -599,7 +599,7 @@ export function SignedFileCard({
             onClick={() => void start()}
             className="inline-flex h-full shrink-0 items-center gap-1 px-1.5 text-caption font-medium text-accent transition-colors hover:bg-surface/60"
           >
-            <RotateCcw size={11} aria-hidden /> 继续
+            <RotateCcw size={11} aria-hidden /> 重试
           </button>
           <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
           <a
@@ -632,7 +632,7 @@ export function SignedFileCard({
             onClick={() => void start()}
             className="inline-flex h-6 items-center gap-1 font-medium text-accent hover:underline"
           >
-            <RotateCcw size={12} aria-hidden /> 继续
+            <RotateCcw size={12} aria-hidden /> 重试
           </button>
           <a
             data-filecard-link="true"

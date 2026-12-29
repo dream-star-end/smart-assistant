@@ -3,6 +3,7 @@ import { isRunningInDesktopApp } from "../../lib/desktopClientEnv";
 import { type ExecutionEnv, isRemotePoolModel } from "../../lib/modelExecutionEnv";
 import type { PaletteRecent } from "../../lib/paletteRecents";
 import type { SessionNeedsYouKind } from "../../lib/sessionStatus";
+import { modKeyLabel } from "../../lib/ui/modifierKeys";
 import type {
   ChatProject,
   ProjectAsset,
@@ -584,7 +585,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
       input.executionEnv,
     );
     if (modelItems.length) {
-      groups.push({ id: "models", label: "显式切换模型", items: modelItems });
+      groups.push({ id: "models", label: "切换模型", items: modelItems });
     }
     const agentItems = buildAgentItems(
       input.agents,
@@ -647,7 +648,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
           isSwarm: item.isSwarm,
         });
       });
-      groups.push({ id: "live", label: "活态会话", items: liveItems });
+      groups.push({ id: "live", label: "进行中与待处理", items: liveItems });
     }
 
     const recentItems: PaletteItem[] = [];
@@ -773,7 +774,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
       input.executionEnv,
     );
     if (modelItems.length) {
-      groups.push({ id: "models", label: "显式切换模型", items: modelItems });
+      groups.push({ id: "models", label: "切换模型", items: modelItems });
     }
 
     if (q) {
@@ -836,9 +837,9 @@ function appendSwarmAndContextActions(
   if (opts.canToggleSwarm) {
     out.push({
       id: "toggle-swarm",
-      label: opts.swarmModeActive ? "关闭蜂群协作模式（切回单兵）" : "开启蜂群协作模式",
-      keywords: "swarm mode toggle 蜂群 多代理 协作 单兵 模式 开关",
-      hint: opts.swarmModeActive ? "当前：蜂群" : "当前：单兵",
+      label: opts.swarmModeActive ? "关闭蜂群协作模式（切回单模型）" : "开启蜂群协作模式",
+      keywords: "swarm mode toggle 蜂群 多代理 协作 单兵 单模型 模式 开关",
+      hint: opts.swarmModeActive ? "当前：蜂群" : "当前：单模型",
     });
   }
   if (opts.canOpenSwarmBoard) {
@@ -903,17 +904,17 @@ export function paletteActions(opts: {
   if (opts.canOpenBoard) {
     out.push({
       id: "open-board",
-      label: "打开看板",
-      keywords: "board kanban 我的任务 任务看板 任务 定时任务 事件触发",
+      label: "打开我的任务",
+      keywords: "board kanban 我的任务 任务看板 看板 任务 定时任务 事件触发",
       hint: "我的任务",
     });
   }
   if (opts.canOpenSites) {
     out.push({
       id: "open-sites",
-      label: "打开站点",
+      label: "打开网站",
       keywords: "sites website 站点工作区 站点 网站 部署",
-      hint: "站点工作区",
+      hint: "网站",
     });
   }
   if (opts.canOpenExperts) {
@@ -960,13 +961,13 @@ export function paletteActions(opts: {
     out.push({ id: "switch-agent", label: "切换专家", keywords: "agent expert switch 专家 智能体 助手 角色", hint: "@" });
   }
   if (opts.canFindInSession) {
-    out.push({ id: "find-in-session", label: "会话内查找", keywords: "find search ctrl+f cmd+f 查找 搜索 消息", hint: "⌘F" });
+    out.push({ id: "find-in-session", label: "会话内查找", keywords: "find search ctrl+f cmd+f 查找 搜索 消息", hint: `${modKeyLabel()}F` });
   }
   if (opts.canShareSession) {
     out.push({ id: "share-session", label: "分享会话", keywords: "share session link 分享 链接 公开", hint: "分享" });
   }
   if (opts.canOpenInbox) {
-    out.push({ id: "open-inbox", label: "打开站内信", keywords: "inbox notification message 站内信 通知 消息", hint: "通知" });
+    out.push({ id: "open-inbox", label: "打开消息通知", keywords: "inbox notification message 站内信 通知 消息", hint: "消息通知" });
   }
   if (opts.canToggleTheme) {
     out.push({ id: "toggle-theme", label: "切换明暗主题", keywords: "theme dark light 主题 深色 浅色 夜间 外观", hint: "外观" });

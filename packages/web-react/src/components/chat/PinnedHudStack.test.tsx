@@ -414,6 +414,11 @@ describe("PinnedHudStack — unified Live Agent capsule", () => {
     await act(async () => {
       fireEvent.click(within(panel).getByRole("button", { name: "删除定时续跑：巡检部署状态" }));
     });
+    expect(onDeleteSessionCron).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toHaveTextContent("删除定时续跑？");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    });
     expect(onDeleteSessionCron).toHaveBeenCalledWith("cron-1");
   });
 

@@ -348,8 +348,8 @@ describe("协议文案", () => {
     }
   });
 
-  test("输入预测常驻极简内联格式（免首轮 Bash）且保留按需完整正文", () => {
-    assert.match(INPUT_PREDICTION_PROMPT, /oc-system skill input-prediction/);
+  test("输入预测 V2 同轮给出末尾隐藏块，保留边界并允许省略", () => {
+    assert.ok(PREDICTION_PROTOCOL.includes(INPUT_PREDICTION_PROMPT), "按需文档应包含同一份常驻预测规则");
     assert.doesNotMatch(INPUT_PREDICTION_PROMPT, /"columns"|"formula"/);
     assert.ok(Buffer.byteLength(INPUT_PREDICTION_PROMPT) < Buffer.byteLength(PREDICTION_PROTOCOL));
     const inline = /```ui\n(\{[^\n]*\})\n```/.exec(INPUT_PREDICTION_PROMPT);
@@ -357,9 +357,13 @@ describe("协议文案", () => {
     const parsed = JSON.parse(inline[1]!) as { type?: unknown; text?: unknown };
     assert.equal(parsed.type, "next");
     assert.ok(typeof parsed.text === "string" && parsed.text.trim().length > 0);
-    assert.match(INPUT_PREDICTION_PROMPT, /最后一个块/);
-    assert.match(INPUT_PREDICTION_PROMPT, /≤30字/);
-    assert.match(INPUT_PREDICTION_PROMPT, /猜不出/);
+    assert.ok(INPUT_PREDICTION_PROMPT.endsWith(inline[0]));
+    assert.match(INPUT_PREDICTION_PROMPT, /仅在回答末尾附一个隐藏块/);
+    assert.match(INPUT_PREDICTION_PROMPT, /优先30字内，必要时最多60字/);
+    assert.match(INPUT_PREDICTION_PROMPT, /保留会改变结论的关联要求和操作限制/);
+    assert.match(INPUT_PREDICTION_PROMPT, /只能等用户补充、明确收尾或无依据时不写/);
+    assert.match(INPUT_PREDICTION_PROMPT, /不编造事实，不替用户选定、确认或授权/);
+    assert.doesNotMatch(PREDICTION_PROTOCOL, /好的,继续|用第二个方案|30 字以内/);
 
     const m = /```ui\n(\{[^\n]*\})\n```/.exec(PREDICTION_PROTOCOL);
     assert.ok(m);

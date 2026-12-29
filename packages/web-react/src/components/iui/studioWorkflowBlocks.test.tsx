@@ -1221,4 +1221,82 @@ describe("OCV5-1392 studio_project_card, storyboardExpand, chat bridge & oc-stud
       expect(projectFetchCount).toBe(2);
     });
   });
+
+  it("StudioProjectCardBlock transitions blob failure to error state with retry button and recovers", async () => {
+    const auth = createMemoryAuthSession(vi.fn(), "chat-token");
+    const pid = "55555555-2222-4333-8444-555555555555";
+    let ticketAttempts = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url === `/api/studio/projects/${pid}`) {
+          return new Response(
+            JSON.stringify({
+              project: {
+                id: pid,
+                title: "预览失败重试项目",
+                brief: "",
+                status: "done",
+                autonomy: "confirm",
+                aspect: "16:9",
+                fps: 24,
+                targetSec: 10,
+                budgetCredits: "500",
+                spentCredits: "10",
+                reservedCredits: "0",
+                settings: {},
+                rev: 1,
+                createdAt: "",
+                updatedAt: "",
+              },
+              shots: [],
+              lines: [],
+              assets: [],
+              takes: [],
+              events: [],
+              workflow: { nodes: [], edges: [], timeline: { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" }, directorTurns: [] },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (method === "GET" && url === "/api/studio/providers") {
+          return new Response(JSON.stringify({ kinds: [] }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (method === "POST" && url.startsWith("/api/studio/blobs/") && url.endsWith("/ticket")) {
+          ticketAttempts += 1;
+          if (ticketAttempts === 1) return new Response("err", { status: 502 });
+          return new Response(JSON.stringify({ url: "https://cdn.example.test/recovered.mp4", expiresInSeconds: 900 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 404 });
+      }),
+    );
+
+    render(
+      <ToolCardActionsContext.Provider value={{ studio: { getAuth: () => auth } }}>
+        <StudioProjectCardBlock
+          spec={{
+            type: "studio_project_card",
+            projectId: pid,
+            title: "预览失败重试项目",
+            outputs: [{ kind: "video", label: "主成片", blobSha: "sha_retry_video_01" }],
+          }}
+          notes={[]}
+          streaming={false}
+        />
+      </ToolCardActionsContext.Provider>,
+    );
+
+    expect(await screen.findByText("视频预览加载失败")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("主成片").tagName).toBe("VIDEO");
+    });
+    expect(ticketAttempts).toBe(2);
+  });
 });

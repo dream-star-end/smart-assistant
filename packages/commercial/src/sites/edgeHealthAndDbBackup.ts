@@ -1,6 +1,7 @@
+import { warnEdgeCleanup } from './edgeCleanup.js'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { createReadStream, readFileSync, statSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
@@ -79,7 +80,7 @@ interface CachedControlOrigins {
   filePath: string
   mtimeMs: number
   size: number
-  map: Map<string, string>
+  map: Promise<Map<string, string>>
 }
 
 let cachedControlOrigins: CachedControlOrigins | null = null
@@ -103,10 +104,10 @@ function normalizeControlOriginOverride(raw: unknown): string | null {
   }
 }
 
-function loadControlOriginsMap(filePath: string): Map<string, string> {
+async function loadControlOriginsMap(filePath: string): Promise<Map<string, string>> {
   const nextMap = new Map<string, string>()
   try {
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+    const parsed = JSON.parse(await readFile(filePath, 'utf8')) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return nextMap
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       const normalized = normalizeControlOriginOverride(v)
@@ -118,15 +119,15 @@ function loadControlOriginsMap(filePath: string): Map<string, string> {
   return nextMap
 }
 
-export function resolveControlPlaneOriginForSlug(
+export async function resolveControlPlaneOriginForSlug(
   dataRoot: string,
   defaultOrigin: string,
   slug: string,
-): string {
+): Promise<string> {
   const filePath = join(dataRoot, CONTROL_ORIGINS_FILENAME)
   let st: { mtimeMs: number; size: number }
   try {
-    st = statSync(filePath)
+    st = await stat(filePath)
   } catch {
     if (cachedControlOrigins?.filePath === filePath) cachedControlOrigins = null
     return defaultOrigin
@@ -141,10 +142,12 @@ export function resolveControlPlaneOriginForSlug(
       filePath,
       mtimeMs: st.mtimeMs,
       size: st.size,
+      // Concurrent visitors share the read for this exact file revision.
       map: loadControlOriginsMap(filePath),
     }
   }
-  return cachedControlOrigins.map.get(slug.trim().toLowerCase()) ?? defaultOrigin
+  const origins = await cachedControlOrigins.map
+  return origins.get(slug.trim().toLowerCase()) ?? defaultOrigin
 }
 
 function loadLocalBetterSqliteCtor(): BetterSqliteCtor | null {
@@ -197,7 +200,7 @@ async function runHealthProbeOnce(): Promise<Omit<EdgeHealthzResponse, 'baseDoma
       } catch {
         localSqliteOk = false
       } finally {
-        try { db?.close() } catch (err) { void err }
+        try { db?.close() } catch (err) { warnEdgeCleanup('sqlite_probe', err) }
       }
     }
     return {

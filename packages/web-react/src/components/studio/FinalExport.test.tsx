@@ -190,6 +190,43 @@ describe('final page export (OCV5-593 FE-6)', () => {
     expect(screen.getByTestId('export-format-note')).toHaveTextContent('成片完成后')
   })
 
+  test('P0-5: workflow projects with a compose_cut node unlock format switching even when status is draft', async () => {
+    const onRecomposeWorkflow = vi.fn(async () => {})
+    const wfView = view([film({ id: 'f-wf', ownerId: 'n-compose', key: '1080p-burn', version: 1 })], 'draft')
+    wfView.workflow = {
+      nodes: [
+        {
+          id: 'n-compose',
+          kind: 'compose_cut',
+          label: '多轨合成导出',
+          position: { x: 0, y: 0 },
+          config: {},
+          status: 'succeeded',
+          activeTakeId: 'f-wf',
+          createdAt: '',
+          updatedAt: '',
+        } as never,
+      ],
+      edges: [],
+      timeline: { clips: [], audioTracks: [], resolution: '1080p', subtitles: 'burn' },
+    } as never
+    render(
+      <FinalPage
+        auth={auth}
+        view={wfView}
+        onOpenBoard={() => {}}
+        onRecomposeWorkflow={onRecomposeWorkflow}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '720p' }))
+    const btn = screen.getByTestId('final-export')
+    expect(btn).toBeEnabled()
+    await act(async () => {
+      fireEvent.click(btn)
+    })
+    expect(onRecomposeWorkflow).toHaveBeenCalledWith({ resolution: '720p', subtitles: 'burn' })
+  })
+
   test('a failed export request is reported and can be retried', async () => {
     requestExport.mockRejectedValueOnce(new StudioApiError(409, 'STUDIO_NOT_DONE', 'not done'))
     render(<FinalPage auth={auth} view={view([film({})])} onOpenBoard={() => {}} />)

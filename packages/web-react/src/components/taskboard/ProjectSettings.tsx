@@ -1,6 +1,7 @@
 import { Archive, Brain, FolderCog, FolderPlus, Layers, Pencil } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AuthEpochStaleError } from '../../lib/api'
+import { useDeveloperMode } from '../../lib/developerMode'
 import { isImeComposingKeyEvent } from '../../lib/ime'
 import {
   type BoardAgent,
@@ -51,6 +52,134 @@ const LEGACY_WORKSPACE_OPTION = {
   hint: '这个项目沿用之前设置的自定义目录，保持不变即可；也可以改成下面任一种。',
 }
 
+function WorkspaceSpecField({
+  developerMode,
+  options,
+  value,
+  onChange,
+}: {
+  developerMode: boolean
+  options: Array<{ kind: WorkspaceKind; label: string; hint: string }>
+  value: WorkspaceKind
+  onChange: (kind: WorkspaceKind) => void
+}) {
+  return (
+    <Field
+      label="工作区"
+      hint={
+        developerMode
+          ? '绑定到本项目的会话默认在这里存放文件；若会话绑定了 GitHub 仓库且仓库已就绪，会优先使用仓库目录。'
+          : '绑定到本项目的会话默认在这里存放文件。'
+      }
+    >
+      <div className="flex flex-col gap-2" data-testid="project-workspace-spec">
+        {options.map((opt) => {
+          const selected = value === opt.kind
+          return (
+            <label
+              key={opt.kind}
+              className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-body text-fg transition-all ${
+                selected
+                  ? 'oc-surface-card ring-1 ring-accent/55'
+                  : 'oc-surface-recessed hover:border-border-strong'
+              }`}
+            >
+              <input
+                type="radio"
+                name="project-workspace-kind"
+                className="mt-1 accent-accent"
+                data-testid={`project-workspace-${opt.kind}`}
+                checked={selected}
+                onChange={() => onChange(opt.kind)}
+              />
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="font-medium">{opt.label}</span>
+                <span className="text-caption leading-snug text-muted">{opt.hint}</span>
+              </span>
+            </label>
+          )
+        })}
+      </div>
+    </Field>
+  )
+}
+
+function ArchivedProjectsCard({
+  archived,
+  onUnarchive,
+}: {
+  archived: Project[]
+  onUnarchive: (id: string) => void
+}) {
+  return (
+    <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5">
+      <div className="flex items-center gap-2">
+        <span className="oc-icon-badge size-7 rounded-lg" aria-hidden>
+          <Archive size={14} />
+        </span>
+        <h3 className="text-section font-semibold tracking-tight text-fg">已归档项目</h3>
+      </div>
+      <p className="text-caption text-muted">默认不出现在顶栏下拉里。</p>
+      {archived.map((p) => (
+        <div
+          key={p.id}
+          className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2"
+        >
+          <span className="min-w-0 truncate text-body font-medium text-fg">
+            {p.key} {p.name}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            data-testid={`project-unarchive-${p.id}`}
+            onClick={() => onUnarchive(p.id)}
+          >
+            取消归档
+          </Button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function ProjectArchiveSection({
+  saving,
+  onArchive,
+}: {
+  saving: boolean
+  onArchive: () => void
+}) {
+  return (
+    <section
+      className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5"
+      data-testid="project-archive-section"
+    >
+      <div className="flex items-center gap-2">
+        <span className="oc-icon-badge size-7 rounded-lg" aria-hidden>
+          <Archive size={14} />
+        </span>
+        <h3 className="text-section font-semibold tracking-tight text-fg">归档项目</h3>
+      </div>
+      <p className="text-caption leading-relaxed text-muted">
+        归档后项目不再出现在切换列表里，任务都会保留，随时可以取消归档。
+      </p>
+      <div>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          loading={saving}
+          data-testid="project-archive"
+          onClick={onArchive}
+        >
+          归档项目
+        </Button>
+      </div>
+    </section>
+  )
+}
+
 export function ProjectSettings({
   auth,
   agents,
@@ -79,6 +208,7 @@ export function ProjectSettings({
   hideTrigger?: boolean
 }) {
   const toast = useToast()
+  const [developerMode] = useDeveloperMode()
   const [confirm, confirmEl] = useConfirm()
   const [modeState, setModeState] = useState<Mode | null>(null)
   const mode = modeProp !== undefined ? modeProp : modeState
@@ -352,39 +482,12 @@ export function ProjectSettings({
             />
           </Field>
           {mode === 'edit' && (
-            <Field
-              label="工作区"
-              hint="绑定到本项目的会话默认在这里存放文件；若会话绑定了 GitHub 仓库且仓库已就绪，会优先使用仓库目录。"
-            >
-              <div className="flex flex-col gap-2" data-testid="project-workspace-spec">
-                {workspaceOptions.map((opt) => {
-                  const selected = workspaceKind === opt.kind
-                  return (
-                    <label
-                      key={opt.kind}
-                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-body text-fg transition-all ${
-                        selected
-                          ? 'oc-surface-card ring-1 ring-accent/55'
-                          : 'oc-surface-recessed hover:border-border-strong'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="project-workspace-kind"
-                        className="mt-1 accent-accent"
-                        data-testid={`project-workspace-${opt.kind}`}
-                        checked={selected}
-                        onChange={() => setWorkspaceKind(opt.kind)}
-                      />
-                      <span className="flex min-w-0 flex-col gap-0.5">
-                        <span className="font-medium">{opt.label}</span>
-                        <span className="text-caption leading-snug text-muted">{opt.hint}</span>
-                      </span>
-                    </label>
-                  )
-                })}
-              </div>
-            </Field>
+            <WorkspaceSpecField
+              developerMode={developerMode}
+              options={workspaceOptions}
+              value={workspaceKind}
+              onChange={setWorkspaceKind}
+            />
           )}
         </div>
         {mode === "create" && templateIds.length > 0 && (
@@ -425,39 +528,12 @@ export function ProjectSettings({
                   onChange={(e) => setKeyDraft(e.target.value.toUpperCase())}
                 />
               </Field>
-              <Field
-                label="工作区"
-                hint="绑定到本项目的会话默认在这里存放文件；若会话绑定了 GitHub 仓库且仓库已就绪，会优先使用仓库目录。"
-              >
-                <div className="flex flex-col gap-2" data-testid="project-workspace-spec">
-                  {WORKSPACE_OPTIONS.map((opt) => {
-                    const selected = workspaceKind === opt.kind;
-                    return (
-                      <label
-                        key={opt.kind}
-                        className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-body text-fg transition-all ${
-                          selected
-                            ? "oc-surface-card ring-1 ring-accent/55"
-                            : "oc-surface-recessed hover:border-border-strong"
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="project-workspace-kind"
-                          className="mt-1 accent-accent"
-                          data-testid={`project-workspace-${opt.kind}`}
-                          checked={selected}
-                          onChange={() => setWorkspaceKind(opt.kind)}
-                        />
-                        <span className="flex min-w-0 flex-col gap-0.5">
-                          <span className="font-medium">{opt.label}</span>
-                          <span className="text-caption leading-snug text-muted">{opt.hint}</span>
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </Field>
+              <WorkspaceSpecField
+                developerMode={developerMode}
+                options={WORKSPACE_OPTIONS}
+                value={workspaceKind}
+                onChange={setWorkspaceKind}
+              />
               <Field
                 label="流水线模板"
                 hint="选定默认执行助手后将自动套用所选内置模板；也可创建后在任务看板右上角「··· → 高级设置 → 模板库」中随时套用。内置模板不可删除。"
@@ -547,69 +623,20 @@ export function ProjectSettings({
           </>
         )}
         {mode === 'edit' && archived.length > 0 && (
-          <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5">
-            <div className="flex items-center gap-2">
-              <span className="oc-icon-badge size-7 rounded-lg" aria-hidden>
-                <Archive size={14} />
-              </span>
-              <h3 className="text-section font-semibold tracking-tight text-fg">已归档项目</h3>
-            </div>
-            <p className="text-caption text-muted">默认不出现在顶栏下拉里。</p>
-            {archived.map((p) => (
-              <div
-                key={p.id}
-                className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2"
-              >
-                <span className="min-w-0 truncate text-body font-medium text-fg">
-                  {p.key} {p.name}
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  data-testid={`project-unarchive-${p.id}`}
-                  onClick={() => {
-                    void onUnarchive(p.id).then((ok) => {
-                      if (ok) {
-                        setProjects((cur) => cur.map((x) => (x.id === p.id ? { ...x, archivedAt: null } : x)))
-                      }
-                    })
-                  }}
-                >
-                  取消归档
-                </Button>
-              </div>
-            ))}
-          </div>
+          <ArchivedProjectsCard
+            archived={archived}
+            onUnarchive={(id) => {
+              void onUnarchive(id).then((ok) => {
+                if (ok) {
+                  setProjects((cur) => cur.map((x) => (x.id === id ? { ...x, archivedAt: null } : x)))
+                }
+              })
+            }}
+          />
         )}
         {mode === 'edit' && current && !current.archivedAt && (
           // 归档可随时撤销，单独放在底部次要操作区，不作为红色危险操作（P2-4）。
-          <section
-            className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5"
-            data-testid="project-archive-section"
-          >
-            <div className="flex items-center gap-2">
-              <span className="oc-icon-badge size-7 rounded-lg" aria-hidden>
-                <Archive size={14} />
-              </span>
-              <h3 className="text-section font-semibold tracking-tight text-fg">归档项目</h3>
-            </div>
-            <p className="text-caption leading-relaxed text-muted">
-              归档后项目不再出现在切换列表里，任务都会保留，随时可以取消归档。
-            </p>
-            <div>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                loading={saving}
-                data-testid="project-archive"
-                onClick={() => void archiveCurrent()}
-              >
-                归档项目
-              </Button>
-            </div>
-          </section>
+          <ProjectArchiveSection saving={saving} onArchive={() => void archiveCurrent()} />
         )}
       </PanelSheet>
       {confirmEl}
@@ -621,7 +648,7 @@ export function ProjectSettings({
 const SLOT_LABEL: Record<string, string> = {
   'project.instructions': '项目说明',
   'memory.official': '项目记忆',
-  'live.git_status': '实时 git 状态',
+  'live.git_status': '实时代码仓库状态',
   'live.workspace': '实时工作区信息',
 }
 
@@ -639,6 +666,7 @@ function describeWorkspace(spec: unknown): string {
 
 function ProjectContextPanel({ auth, project }: { auth: AuthSession; project: Project }) {
   const toast = useToast()
+  const [developerMode] = useDeveloperMode()
   const [summary, setSummary] = useState<Record<string, unknown> | null>(null)
   const [preview, setPreview] = useState<Record<string, unknown> | null>(null)
   useEffect(() => {
@@ -665,7 +693,9 @@ function ProjectContextPanel({ auth, project }: { auth: AuthSession; project: Pr
         <h3 className="text-section font-semibold tracking-tight text-fg">项目上下文</h3>
       </div>
       <p className="text-caption leading-relaxed text-muted">
-        专家开工时会带上这些项目信息；其中的实时信息（如 git 状态）每次执行时重新读取。
+        {developerMode
+          ? '专家开工时会带上这些项目信息；其中的实时信息（如 git 状态）每次执行时重新读取。'
+          : '专家开工时会带上这些项目信息；其中的实时工作区状态会在每次执行时重新读取。'}
       </p>
       {summary && (
         <p className="oc-surface-recessed rounded-lg px-2.5 py-1.5 text-caption text-muted" title={`上下文版本 v${String(version)}`}>

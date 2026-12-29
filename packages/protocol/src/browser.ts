@@ -11,6 +11,7 @@ export * from './idleRecoveryError.js'
  */
 export { PERSONAL_CHAT_PLATFORMS, PERSONAL_CHAT_LABELS, PersonalChatContext } from './personalChatContext.js'
 export * from './frames.js'
+export { createPresentOptionsCodec, PRESENT_OPTIONS_LIMITS, type PresentOption, type PresentOptionsPayload } from './presentOptions.js'
 export * from './swarm.js'
 export { extractSwarmSteerIdempotencyKey, normalizeSwarmIdempotencyKey } from './swarmIdempotency.js'
 export * from './contextPressure.js'

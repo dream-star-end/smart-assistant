@@ -27,6 +27,7 @@ import type {
   RuntimePluginAccount,
 } from "../../lib/connectors";
 import { declarativeConnectorsApi } from "../../lib/connectorsDeclarativeApi";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import { type RemoteMcpServerView, remoteMcpApi } from "../../lib/remoteMcpApi";
 import type { AuthSession } from "../../lib/types";
 import { ToastProvider } from "../ui";
@@ -3307,14 +3308,20 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     expect(screen.getByRole("button", { name: /^高德地图：/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^GitHub 仓库检索：/ })).not.toBeInTheDocument();
 
-    // 底部引导条改写为自然 AI 引导 + 低调「粘贴 MCP 地址」
+    // 底部引导条改写为自然 AI 引导；「粘贴 MCP 地址」默认仅在开发者模式露出
     const footer = screen.getByTestId("plugins-ai-assist-footer");
     expect(within(footer).getByTestId("plugins-open-ai-assist-footer")).toHaveTextContent(
       "让 AI 帮我接入",
     );
-    expect(within(footer).getByTestId("plugins-open-paste-mcp-footer")).toHaveTextContent(
-      "粘贴 MCP 地址",
-    );
+    expect(within(footer).queryByTestId("plugins-open-paste-mcp-footer")).not.toBeInTheDocument();
+    setDeveloperModeEnabled(true);
+    try {
+      expect(await within(footer).findByTestId("plugins-open-paste-mcp-footer")).toHaveTextContent(
+        "粘贴 MCP 地址",
+      );
+    } finally {
+      setDeveloperModeEnabled(false);
+    }
 
     // 点击顶部「我的插件」入口卡触发切换二级视图
     fireEvent.click(myPluginsEntry);

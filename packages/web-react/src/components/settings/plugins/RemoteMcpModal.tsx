@@ -10,6 +10,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useUnsavedChangesGuard } from "../../../hooks/useUnsavedChangesGuard";
 import {
   type RemoteMcpAuthType,
   type RemoteMcpProbeResult,
@@ -32,6 +33,7 @@ import {
   Modal,
   SegmentedControl,
   Textarea,
+  useConfirm,
 } from "../../ui";
 import { errText } from "./shared";
 
@@ -261,6 +263,57 @@ export function parseRemoteMcpJsonConfig(raw: string): ParseRemoteMcpJsonResult 
   };
 }
 
+function RemoteMcpProbePreviewCard({ probeResult }: { probeResult: RemoteMcpProbeResult }) {
+  return (
+    <div
+      data-testid="remote-mcp-probe-preview"
+      className="rounded-xl border border-border bg-surface p-3"
+    >
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-body font-medium text-fg">
+          <CheckCircle2 size={15} className="text-success" aria-hidden="true" />
+          <span>
+            连接成功
+            {probeResult.serverInfo?.name ? ` · ${probeResult.serverInfo.name}` : ""}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Badge tone="success" size="sm">
+            发现 {probeResult.tools.length} 个工具
+          </Badge>
+          <Badge tone="neutral" size="sm">
+            {probeResult.latencyMs}ms
+          </Badge>
+        </div>
+      </div>
+      {probeResult.tools.length === 0 ? (
+        <p className="text-meta text-muted">远端服务握手成功，但暂未返回任何工具定义。</p>
+      ) : (
+        <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+          {probeResult.tools.map((tool) => (
+            <li
+              key={tool.name}
+              className="flex items-start gap-2 rounded-lg bg-hover/60 px-2.5 py-1.5 text-meta"
+            >
+              <Wrench size={13} className="mt-0.5 shrink-0 text-muted" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <div className="font-mono text-caption font-semibold text-fg">
+                  {tool.name}
+                </div>
+                {tool.description && (
+                  <div className="line-clamp-2 text-caption text-muted">
+                    {tool.description}
+                  </div>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function RemoteMcpModal({
   auth,
   open,
@@ -294,6 +347,20 @@ export function RemoteMcpModal({
     tone: "success" | "warning" | "danger";
     text: string;
   } | null>(null);
+  const [formDirty, setFormDirty] = useState(false);
+  const [confirmDialog, confirmDialogEl] = useConfirm();
+  const guardClose = useUnsavedChangesGuard(open && formDirty, confirmDialog, {
+    title: "放弃未保存的插件配置？",
+    body: "当前自定义插件配置尚未保存，关闭后将丢失已填写内容。",
+  });
+
+  const handleRequestClose = useCallback(() => {
+    if (saving) return;
+    void guardClose(() => {
+      setFormDirty(false);
+      onClose();
+    });
+  }, [guardClose, onClose, saving]);
 
   const applyPresetToForm = useCallback((target: RemoteMcpPreset | null) => {
     setActivePreset(target);
@@ -368,6 +435,7 @@ export function RemoteMcpModal({
     setJsonPasteOpen(false);
     setJsonPasteText("");
     setJsonPasteFeedback(null);
+    setFormDirty(false);
   }, [open, editing, preset, applyPresetToForm]);
 
   const collectHeaders = (): Record<string, string> => {
@@ -518,6 +586,7 @@ export function RemoteMcpModal({
         });
         onSaved(res.server);
       }
+      setFormDirty(false);
       onClose();
     } catch (e) {
       setSaveErr(errText(e, "保存自定义插件失败"));
@@ -534,41 +603,47 @@ export function RemoteMcpModal({
       : "粘贴 MCP 地址或配置";
 
   return (
-    <Modal
-      open={open}
-      size="lg"
-      mobile="sheet"
-      onOpenChange={(isOpen) => !isOpen && onClose()}
-      title={modalTitle}
-      description="粘贴标准 MCP 配置 JSON 自动填表，或直接输入服务名称与远程地址连接。"
-      footer={
-        <>
-          <Button variant="ghost" size="sm" onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={probing}
-            disabled={!canProbePreview}
-            onClick={() => void handleProbePreview()}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>测试连接并拉取工具</span>
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            loading={saving}
-            disabled={!canSave}
-            onClick={() => void handleSave()}
-          >
-            {editing ? "保存修改" : "保存服务"}
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-3.5">
+    <>
+      {confirmDialogEl}
+      <Modal
+        open={open}
+        size="lg"
+        mobile="sheet"
+        onOpenChange={(isOpen) => !isOpen && handleRequestClose()}
+        title={modalTitle}
+        description="粘贴标准 MCP 配置 JSON 自动填表，或直接输入服务名称与远程地址连接。"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" disabled={saving} onClick={handleRequestClose}>
+              取消
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={probing}
+              disabled={!canProbePreview}
+              onClick={() => void handleProbePreview()}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              <span>测试连接并拉取工具</span>
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={saving}
+              disabled={!canSave}
+              onClick={() => void handleSave()}
+            >
+              {editing ? "保存修改" : "保存服务"}
+            </Button>
+          </>
+        }
+      >
+        <div
+          className="flex flex-col gap-3.5"
+          onInput={() => setFormDirty(true)}
+          onChange={() => setFormDirty(true)}
+        >
         {showJsonPasteEntry && (
           <div className="rounded-xl border border-border bg-bg/50">
             <button
@@ -909,55 +984,9 @@ export function RemoteMcpModal({
           </Alert>
         )}
 
-        {probeResult && (
-          <div
-            data-testid="remote-mcp-probe-preview"
-            className="rounded-xl border border-border bg-surface p-3"
-          >
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-body font-medium text-fg">
-                <CheckCircle2 size={15} className="text-success" aria-hidden="true" />
-                <span>
-                  连接成功
-                  {probeResult.serverInfo?.name ? ` · ${probeResult.serverInfo.name}` : ""}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Badge tone="success" size="sm">
-                  发现 {probeResult.tools.length} 个工具
-                </Badge>
-                <Badge tone="neutral" size="sm">
-                  {probeResult.latencyMs}ms
-                </Badge>
-              </div>
-            </div>
-            {probeResult.tools.length === 0 ? (
-              <p className="text-meta text-muted">远端服务握手成功，但暂未返回任何工具定义。</p>
-            ) : (
-              <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
-                {probeResult.tools.map((tool) => (
-                  <li
-                    key={tool.name}
-                    className="flex items-start gap-2 rounded-lg bg-hover/60 px-2.5 py-1.5 text-meta"
-                  >
-                    <Wrench size={13} className="mt-0.5 shrink-0 text-muted" aria-hidden="true" />
-                    <div className="min-w-0 flex-1">
-                      <div className="font-mono text-caption font-semibold text-fg">
-                        {tool.name}
-                      </div>
-                      {tool.description && (
-                        <div className="line-clamp-2 text-caption text-muted">
-                          {tool.description}
-                        </div>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
+        {probeResult && <RemoteMcpProbePreviewCard probeResult={probeResult} />}
       </div>
     </Modal>
+    </>
   );
 }
