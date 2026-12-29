@@ -27,6 +27,8 @@ import { isPlatformAgentId } from '../contracts/delegateTarget.js'
 
 export const HUB_DEFAULT_X = 282
 export const HUB_DEFAULT_Y = 170
+export const CLUSTER_NODE_CLEARANCE_X = 264
+export const CLUSTER_NODE_CLEARANCE_Y = 160
 export const MAX_NODE_LOGS = 30 // limit-registered: assistant.cluster-node-logs
 export const MAX_EDGE_HISTORY = 20 // limit-registered: assistant.cluster-edge-history
 export const MAX_STORED_EVENTS_PER_USER = 100 // limit-registered: assistant.cluster-stored-events
@@ -188,8 +190,8 @@ export const STARTER_NODES: readonly {
   readonly modelTier: ClusterModelTier
   readonly intervalHours: ClusterIntervalHours
   readonly duty: string
-  readonly x: number
-  readonly y: number
+  readonly offsetX: number
+  readonly offsetY: number
 }[] = [
   {
     id: 'scout',
@@ -200,8 +202,8 @@ export const STARTER_NODES: readonly {
     modelTier: 'fast',
     intervalHours: 24,
     duty: '定期巡检关注领域与关键项目变化，提炼高价值异动线索；无实质变化仅回复 HEARTBEAT_OK。',
-    x: 42,
-    y: 44,
+    offsetX: -370,
+    offsetY: -250,
   },
   {
     id: 'analyst',
@@ -212,8 +214,8 @@ export const STARTER_NODES: readonly {
     modelTier: 'heavy',
     intervalHours: 24,
     duty: '平时保持休眠节省额度；接收上游高价值线索后进行深入核验、影响评估与行动建议。',
-    x: 42,
-    y: 296,
+    offsetX: 0,
+    offsetY: -250,
   },
   {
     id: 'brief',
@@ -224,8 +226,8 @@ export const STARTER_NODES: readonly {
     modelTier: 'balanced',
     intervalHours: 24,
     duty: '将多源研判结果压缩为 3–5 条结论先行的高可读速览，剔除重复信息后汇交个人助理。',
-    x: 528,
-    y: 44,
+    offsetX: 370,
+    offsetY: -250,
   },
   {
     id: 'watchdog',
@@ -236,8 +238,8 @@ export const STARTER_NODES: readonly {
     modelTier: 'fast',
     intervalHours: 6,
     duty: '巡检关键仓库状态、单测回归与未决告警；一切正常仅回复 HEARTBEAT_OK，异常才定位根因并上报。',
-    x: 528,
-    y: 296,
+    offsetX: -370,
+    offsetY: 0,
   },
   {
     id: 'steward',
@@ -248,10 +250,108 @@ export const STARTER_NODES: readonly {
     modelTier: 'fast',
     intervalHours: 24,
     duty: '跟踪到期提醒、重要日程与资源额度异动；凡涉外发、删除或扣费一律准备建议并挂起等你拍板。',
-    x: 282,
-    y: 396,
+    offsetX: 370,
+    offsetY: 0,
   },
 ] as const
+
+const UPSTREAM_DIRS: ReadonlyArray<readonly [number, number]> = [
+  [-1, 0],
+  [0, -1],
+  [-1, -1],
+  [-1, 1],
+  [0, 1],
+  [1, -1],
+  [1, 0],
+  [1, 1],
+]
+
+const DOWNSTREAM_DIRS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [0, 1],
+  [1, 1],
+  [1, -1],
+  [0, -1],
+  [-1, 1],
+  [-1, 0],
+  [-1, -1],
+]
+
+const NEUTRAL_DIRS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [-1, 0],
+  [0, -1],
+  [0, 1],
+  [1, -1],
+  [-1, -1],
+  [1, 1],
+  [-1, 1],
+]
+
+function overlapsAnyNode(
+  x: number,
+  y: number,
+  nodes: readonly Pick<ClusterNode, 'x' | 'y'>[],
+): boolean {
+  return nodes.some(
+    (n) => Math.abs(x - n.x) < CLUSTER_NODE_CLEARANCE_X && Math.abs(y - n.y) < CLUSTER_NODE_CLEARANCE_Y,
+  )
+}
+
+function roundCoord(value: number): number {
+  return Math.round(value * 10) / 10
+}
+
+function resolvePlacementAnchor(
+  nodes: readonly Pick<ClusterNode, 'id' | 'isHub' | 'x' | 'y'>[],
+  opts?: { connectToNodeId?: string; connectFromNodeId?: string },
+): { anchor: { x: number; y: number }; dirs: ReadonlyArray<readonly [number, number]> } {
+  const toNode = opts?.connectToNodeId ? nodes.find((n) => n.id === opts.connectToNodeId) : undefined
+  if (toNode) return { anchor: { x: toNode.x, y: toNode.y }, dirs: UPSTREAM_DIRS }
+  const fromNode = opts?.connectFromNodeId
+    ? nodes.find((n) => n.id === opts.connectFromNodeId)
+    : undefined
+  if (fromNode) return { anchor: { x: fromNode.x, y: fromNode.y }, dirs: DOWNSTREAM_DIRS }
+  const hub = nodes.find((n) => n.isHub)
+  return { anchor: { x: hub?.x ?? HUB_DEFAULT_X, y: hub?.y ?? HUB_DEFAULT_Y }, dirs: NEUTRAL_DIRS }
+}
+
+function* ringOffsets(ring: number, dirs: ReadonlyArray<readonly [number, number]>) {
+  const seen = new Set<string>()
+  for (const [dx, dy] of dirs) {
+    const gx = dx * ring
+    const gy = dy * ring
+    seen.add(`${gx},${gy}`)
+    yield [gx, gy] as const
+  }
+  for (let gx = -ring; gx <= ring; gx++) {
+    for (let gy = -ring; gy <= ring; gy++) {
+      if (Math.max(Math.abs(gx), Math.abs(gy)) !== ring) continue
+      const key = `${gx},${gy}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        yield [gx, gy] as const
+      }
+    }
+  }
+}
+
+export function findFreeNodeCoords(
+  existingNodes: readonly Pick<ClusterNode, 'id' | 'isHub' | 'x' | 'y'>[],
+  opts?: { connectToNodeId?: string; connectFromNodeId?: string },
+): { x: number; y: number } {
+  const { anchor, dirs } = resolvePlacementAnchor(existingNodes, opts)
+  const stepX = 330
+  const stepY = 200
+  for (let ring = 1; ring <= 8; ring++) {
+    for (const [gx, gy] of ringOffsets(ring, dirs)) {
+      const cx = roundCoord(anchor.x + gx * stepX)
+      const cy = roundCoord(anchor.y + gy * stepY)
+      if (!overlapsAnyNode(cx, cy, existingNodes)) return { x: cx, y: cy }
+    }
+  }
+  return { x: roundCoord(anchor.x + stepX * 9), y: roundCoord(anchor.y) }
+}
 
 export const STARTER_EDGES: readonly {
   readonly id: string

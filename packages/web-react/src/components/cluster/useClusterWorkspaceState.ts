@@ -539,7 +539,7 @@ function useClusterDemoAndCommandOps(params: {
       setCommandBusy(true);
       try {
         const res = await sendClusterCommand(auth, { text });
-        if (res.snapshot) applySnapshot(res.snapshot);
+        if (res.snapshot) applySnapshot(res.snapshot, { refit: Boolean(res.createdNodeId) });
         if (res.reply) {
           flashHubBubble(res.reply);
           showToast(res.reply, "success");

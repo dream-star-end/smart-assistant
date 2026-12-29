@@ -3,9 +3,12 @@ import {
   NODE_CARD_APPROVAL_EXTRA_HEIGHT,
   NODE_CARD_HEIGHT,
   NODE_CARD_WIDTH,
+  chooseEdgeLabelCenter,
   computeEdgeCurve,
+  computeParticleCapsuleAlpha,
   evalCubic,
   evalCubicTangent,
+  rectsOverlap,
   type CubicCurve,
   type NodeRect,
   type Point,
@@ -269,7 +272,9 @@ function resolveEdgeStrokeColor(
 
 function drawEdgeLabelPill(
   ctx: CanvasRenderingContext2D,
-  curve: CubicCurve,
+  center: Point,
+  pillW: number,
+  pillH: number,
   labelText: string,
   palette: CachedPalette,
   strokeColor: string,
@@ -278,9 +283,7 @@ function drawEdgeLabelPill(
 ) {
   ctx.save();
   ctx.font = '500 10.5px "Inter Variable", system-ui, -apple-system, "PingFang SC", sans-serif';
-  const pillW = ctx.measureText(labelText).width + 14;
-  const pillH = 20;
-  drawRoundedRect(ctx, curve.mid.x - pillW / 2, curve.mid.y - pillH / 2, pillW, pillH, 10);
+  drawRoundedRect(ctx, center.x - pillW / 2, center.y - pillH / 2, pillW, pillH, 10);
   ctx.fillStyle = palette.surface;
   ctx.globalAlpha = emphasize ? 0.98 : 0.92;
   ctx.fill();
@@ -290,7 +293,45 @@ function drawEdgeLabelPill(
   ctx.fillStyle = emphasize ? strokeColor : palette.muted;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(labelText, curve.mid.x, curve.mid.y + 0.5);
+  ctx.fillText(labelText, center.x, center.y + 0.5);
+  ctx.restore();
+}
+
+interface PendingEdgePill {
+  readonly curve: CubicCurve;
+  readonly labelText: string;
+  readonly strokeColor: string;
+  readonly emphasize: boolean;
+  readonly isSelected: boolean;
+}
+
+function drawPendingEdgePills(
+  ctx: CanvasRenderingContext2D,
+  pendingPills: readonly PendingEdgePill[],
+  palette: CachedPalette,
+  obstacleRects: readonly NodeRect[],
+) {
+  if (pendingPills.length === 0) return;
+  ctx.save();
+  ctx.font = '500 10.5px "Inter Variable", system-ui, -apple-system, "PingFang SC", sans-serif';
+  const placedRects: NodeRect[] = [];
+  const pillH = 20;
+  for (const item of pendingPills) {
+    const pillW = ctx.measureText(item.labelText).width + 14;
+    const placed = chooseEdgeLabelCenter(item.curve, pillW, pillH, placedRects, obstacleRects);
+    placedRects.push(placed.rect);
+    drawEdgeLabelPill(
+      ctx,
+      placed.center,
+      pillW,
+      pillH,
+      item.labelText,
+      palette,
+      item.strokeColor,
+      item.emphasize,
+      item.isSelected,
+    );
+  }
   ctx.restore();
 }
 
@@ -306,7 +347,10 @@ export function drawPersistentEdges(
     selectedNodeId: string | null;
     hoveredEdgeId: string | null;
   },
+  obstacleRects: readonly NodeRect[] = [],
 ) {
+  const pendingPills: PendingEdgePill[] = [];
+
   for (const edge of edges) {
     const curve = curves.get(edge.id);
     if (!curve) continue;
@@ -335,17 +379,17 @@ export function drawPersistentEdges(
     drawArrowhead(ctx, curve.p3, Math.atan2(endTan.y, endTan.x), highlighted ? 9 : 7.5, strokeColor);
 
     if (edge.label && scale >= 0.45) {
-      drawEdgeLabelPill(
-        ctx,
+      pendingPills.push({
         curve,
-        truncateLabel(edge.label, 14),
-        palette,
+        labelText: truncateLabel(edge.label, 14),
         strokeColor,
-        isSelected || isHovered || Boolean(activeTone),
+        emphasize: isSelected || isHovered || Boolean(activeTone),
         isSelected,
-      );
+      });
     }
   }
+
+  drawPendingEdgePills(ctx, pendingPills, palette, obstacleRects);
 }
 
 export function drawDraftLink(
@@ -397,21 +441,30 @@ function drawParticleCapsule(
   label: string,
   color: string,
   palette: CachedPalette,
+  alpha: number,
+  obstacleRects: readonly NodeRect[],
 ) {
+  if (alpha <= 0.02) return;
   ctx.save();
   ctx.font = '600 10px "Inter Variable", system-ui, -apple-system, "PingFang SC", sans-serif';
   const bw = ctx.measureText(label).width + 12;
   const bh = 18;
   const bx = head.x - bw / 2;
   const by = head.y - 26;
+  const capsuleRect: NodeRect = { x: bx, y: by, width: bw, height: bh };
+  if (obstacleRects.some((r) => rectsOverlap(capsuleRect, r, 4))) {
+    ctx.restore();
+    return;
+  }
   drawRoundedRect(ctx, bx, by, bw, bh, 9);
   ctx.fillStyle = palette.surface;
-  ctx.globalAlpha = 0.96;
+  ctx.globalAlpha = 0.96 * alpha;
   ctx.fill();
   ctx.lineWidth = 1.2;
   ctx.strokeStyle = color;
   ctx.stroke();
   ctx.fillStyle = color;
+  ctx.globalAlpha = alpha;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(label, head.x, by + bh / 2 + 0.5);
@@ -425,6 +478,8 @@ export function drawParticles(
   rectById: ReadonlyMap<string, NodeRect>,
   palette: CachedPalette,
   now: number,
+  edgeLabelById?: ReadonlyMap<string, string>,
+  obstacleRects: readonly NodeRect[] = [],
 ) {
   for (const p of particles) {
     const curve = resolveParticleCurve(p, curves, rectById);
@@ -463,7 +518,18 @@ export function drawParticles(
     ctx.fill();
     ctx.restore();
 
-    if (p.label) drawParticleCapsule(ctx, head, p.label, color, palette);
+    const staticLabel = p.edgeId ? edgeLabelById?.get(p.edgeId) : undefined;
+    if (p.label && p.label !== staticLabel) {
+      drawParticleCapsule(
+        ctx,
+        head,
+        p.label,
+        color,
+        palette,
+        computeParticleCapsuleAlpha(eased),
+        obstacleRects,
+      );
+    }
   }
 }
 
@@ -529,7 +595,20 @@ export function renderClusterCanvasFrame(
 
   const curves = buildEdgeCurves(state.nodes, state.edges, state.nodePositions);
   const rectById = new Map<string, NodeRect>();
-  for (const node of state.nodes) rectById.set(node.id, getNodeRect(node, state.nodePositions));
+  const obstacleRects: NodeRect[] = [];
+  for (const node of state.nodes) {
+    const rect = getNodeRect(node, state.nodePositions);
+    rectById.set(node.id, rect);
+    obstacleRects.push(
+      node.liveBubble?.trim()
+        ? { x: rect.x, y: rect.y - 38, width: rect.width, height: rect.height + 38 }
+        : rect,
+    );
+  }
+  const edgeLabelById = new Map<string, string>();
+  for (const edge of state.edges) {
+    if (edge.label) edgeLabelById.set(edge.id, truncateLabel(edge.label, 12));
+  }
 
   const nextRipples = [...ripples];
   const { remaining, activeEdgeTones } = advanceParticles(
@@ -541,13 +620,22 @@ export function renderClusterCanvasFrame(
     now,
     allocId,
   );
-  drawPersistentEdges(ctx, state.edges, curves, activeEdgeTones, palette, state.transform.scale, {
-    selectedEdgeId: state.selectedEdgeId,
-    selectedNodeId: state.selectedNodeId,
-    hoveredEdgeId: state.hoveredEdgeId,
-  });
+  drawPersistentEdges(
+    ctx,
+    state.edges,
+    curves,
+    activeEdgeTones,
+    palette,
+    state.transform.scale,
+    {
+      selectedEdgeId: state.selectedEdgeId,
+      selectedNodeId: state.selectedNodeId,
+      hoveredEdgeId: state.hoveredEdgeId,
+    },
+    obstacleRects,
+  );
   drawDraftLink(ctx, state.draftLink, rectById, palette);
-  drawParticles(ctx, remaining, curves, rectById, palette, now);
+  drawParticles(ctx, remaining, curves, rectById, palette, now, edgeLabelById, obstacleRects);
   const survivingRipples = drawRipples(ctx, nextRipples, palette, now);
 
   ctx.restore();
