@@ -17,7 +17,7 @@ import {
   parseSessionPath, type WorkspaceView, parseOrgPath, orgPath, resolveLegacyOrgRedirect,
   parseExpertsPath, isLegacyMarketPath, resolveLegacyMarketRedirect, legacyMarketRedirectPath,
   parseLibraryPath, type PluginsSkillsRouteTab, parsePluginsSkillsPath, parseAutomationsPath,
-  parseMemoryPath, parseSitesPath, type ProjectRoute, parseProjectPath,
+  parseMemoryPath, parseClusterPath, parseSitesPath, type ProjectRoute, parseProjectPath,
   type BoardViewParam, parseBoardPath, workspaceWantPath, parseBoardView, parseBoardTicket,
   parseBoardTicketType, withBoardParams, parsePanelParam, parseSettingsSection,
   parseTutorialCommunity, parseTutorialTopic, parseTutorialCase, parseTutorialTab,
@@ -38,7 +38,7 @@ export {
   type MarketRouteKind, parseLegacyMarketKind, parseExpertsPath,
   type LegacyMarketRedirectTarget, resolveLegacyMarketRedirect, legacyMarketRedirectPath,
   parseLibraryPath, type PluginsSkillsRouteTab, parsePluginsSkillsPath, pluginsSkillsPath,
-  parseAutomationsPath, parseMemoryPath, type SitesRoute, parseSitesPath,
+  parseAutomationsPath, parseMemoryPath, parseClusterPath, type SitesRoute, parseSitesPath,
   sitesPath, type ProjectTab, PROJECT_TABS, type ProjectRoute, parseProjectPath, projectPath,
   type BoardViewParam, parseBoardPath, workspaceWantPath, parseBoardView, parseBoardTicket,
   parseBoardTicketType, withBoardParams, parsePanelParam, parseSettingsSection,
@@ -189,6 +189,16 @@ export type UseAppRouteOptions = {
   ) => void
 }
 
+function matchStaticWorkspacePath(
+  pathname: string,
+): 'library' | 'experts' | 'automations' | 'cluster' | null {
+  if (parseLibraryPath(pathname)) return 'library'
+  if (parseExpertsPath(pathname)) return 'experts'
+  if (parseAutomationsPath(pathname)) return 'automations'
+  if (parseClusterPath(pathname)) return 'cluster'
+  return null
+}
+
 export function useAppRoute(opts: UseAppRouteOptions): void {
   const { enabled, inWorkspace, activeId, sessions, serverListSettled, pendingSessionId } = opts
   const { activePanel, activeSettingsSection, activeTopic, activeCase, activeCommunity } = opts
@@ -232,6 +242,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       const poppedSites = parseSitesPath(location.pathname)
       const poppedPluginsTab = parsePluginsSkillsPath(location.pathname)
       const poppedOrg = parseOrgPath(location.pathname)
+      const poppedStaticWs = matchStaticWorkspacePath(location.pathname)
       if (legacyMarketRedirect) {
         if (legacyMarketRedirect === 'experts') {
           cbRef.current.onPopWorkspace?.('experts')
@@ -290,15 +301,11 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
           parseBoardTicket(query),
           parseBoardTicketType(query),
         )
-      } else if (parseLibraryPath(location.pathname)) {
-        cbRef.current.onPopWorkspace?.('library')
-      } else if (parseExpertsPath(location.pathname)) {
-        cbRef.current.onPopWorkspace?.('experts')
       } else if (poppedPluginsTab) {
         cbRef.current.onPopWorkspace?.('plugins')
         cbRef.current.onOpenPluginsSkills?.(poppedPluginsTab)
-      } else if (parseAutomationsPath(location.pathname)) {
-        cbRef.current.onPopWorkspace?.('automations')
+      } else if (poppedStaticWs) {
+        cbRef.current.onPopWorkspace?.(poppedStaticWs)
       } else if (parseMemoryPath(location.pathname)) {
         cbRef.current.onPopWorkspace?.('memory')
         const normalized = withPanelParams(query, 'settings', null, null, null, {

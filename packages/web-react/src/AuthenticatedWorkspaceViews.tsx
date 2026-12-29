@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { confirmationFollowup } from "./lib/systemActionReply";
 import {
-  AccountSwitchNotice, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
+  AccountSwitchNotice, AgentGate, AppDialogs, AssistantClusterWorkspace, AuthGate, AutomationsWorkspaceView,
   ContainerWebPreview, DesktopEnrollPage, ErrorBanner, ExpertsWorkspaceView, IdentityRecoveryNotice,
   ImageAnnotationEditor, InspectorPanel, InspectorPanelContent, Landing, LibraryWorkspaceView,
   MemoryWorkspaceView, OrgWorkspaceView, PinnedHudStack, PluginsWorkspaceView, ProjectHome,
@@ -91,6 +91,7 @@ const ROUTER_VIEWS: AppRouterViews = {
   AutomationsWorkspaceView,
   MemoryWorkspaceView,
   OrgWorkspaceView,
+  AssistantClusterWorkspace,
   ProjectHome,
   InspectorPanel,
   InspectorPanelContent,
@@ -98,6 +99,10 @@ const ROUTER_VIEWS: AppRouterViews = {
   ImageAnnotationEditor,
   ContainerWebPreview,
 };
+
+function optionalWhenLive<T>(demo: boolean, fn: T): T | undefined {
+  return demo ? undefined : fn;
+}
 
 /** Render inline so provider nesting, child identity and early returns stay unchanged. */
 export function renderAuthenticatedWorkspace(
@@ -115,7 +120,7 @@ export function renderAuthenticatedWorkspace(
   const {
     demo, resetToken, desktopEnroll, studio, boardOpen, setBoardOpen, setBoardOpenState, sitesOpen,
     activeSiteSlug, setActiveSiteSlug, openSites, libraryOpen, openLibrary, expertsOpen, openExperts,
-    pluginsSkillsOpen, pluginsSkillsTab, openPluginsSkills, automationsOpen, memoryOpen,
+    pluginsSkillsOpen, pluginsSkillsTab, openPluginsSkills, automationsOpen, memoryOpen, clusterOpen, openCluster,
     orgWorkspaceOpen, setOrgWorkspaceOpenState, orgWorkspaceSection, setOrgWorkspaceSection,
     openOrgWorkspace, projectHome, setProjectHome,
     setPendingRouteProject, boardView, setBoardView, boardTicketId, setBoardTicketId,
@@ -357,7 +362,7 @@ export function renderAuthenticatedWorkspace(
   const chatMain = (
     <AppChatViewport assistant={assistant} assistantEnabled={assistantModeEnabled} assistantRefreshTrigger={delegateRefreshTrigger}
       assistantArtifact={assistantArtifact} onPreviewAssistantArtifact={setAssistantArtifact}
-      assistantBrowserTakeover={assistantBrowserTakeover} onOpenAssistantBrowserTakeover={setAssistantBrowserTakeover}
+      assistantBrowserTakeover={assistantBrowserTakeover} onOpenAssistantBrowserTakeover={setAssistantBrowserTakeover} onOpenCluster={optionalWhenLive(demo, openCluster)}
       views={CHAT_LAZY_VIEWS} demo={demo} auth={auth} authRef={authRef}
       authRecoveryAvailable={authRecoveryAvailable} retryBoot={retryBoot} user={user} agent={agent}
       myAgents={myAgents} activeExpertTeam={activeExpertTeam}
@@ -504,7 +509,7 @@ export function renderAuthenticatedWorkspace(
             openPluginsSkills("plugins");
           }}
           pluginsSkillsOpen={pluginsSkillsOpen} pluginsSkillsTab={pluginsSkillsTab}
-          automationsOpen={automationsOpen} memoryOpen={memoryOpen}
+          automationsOpen={automationsOpen} memoryOpen={memoryOpen} clusterOpen={clusterOpen}
           orgOpen={orgWorkspaceOpen} orgSection={orgWorkspaceSection}
           onChangeOrgSection={setOrgWorkspaceSection}
           user={user} onRefreshMe={refreshMeWithSub}

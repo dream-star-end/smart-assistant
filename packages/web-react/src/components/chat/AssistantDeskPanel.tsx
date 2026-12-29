@@ -49,7 +49,7 @@ export default function AssistantDeskPanel(props: DeskProps) {
 const loading = <p className="py-3 text-meta text-muted">正在读取…</p>
 
 function Desk(props: DeskProps) {
-  const { auth, hasUnread, markAllRead, onClose, onPreviewArtifact } = props
+  const { auth, hasUnread, markAllRead, onClose, onPreviewArtifact, onOpenCluster } = props
   const [tab, setTab] = useState<AssistantDrawerTab>('tasks')
   const [visited, setVisited] = useState<Partial<Record<AssistantDrawerTab, boolean>>>({})
   const [prefsOpen, setPrefsOpen] = useState(false)
@@ -96,6 +96,14 @@ function Desk(props: DeskProps) {
         autonomy={prefs?.autonomy}
         prefsOpen={prefsOpen}
         onTogglePrefs={() => setPrefsOpen(!prefsOpen)}
+        onOpenCluster={
+          onOpenCluster
+            ? () => {
+                onClose()
+                onOpenCluster()
+              }
+            : undefined
+        }
         onClose={onClose}
       />
       {/* Independent scroll containers retain native scroll position, selection and drafts.

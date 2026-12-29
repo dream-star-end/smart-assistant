@@ -62,6 +62,41 @@ import { isPlatformAgentId } from '../contracts/delegateTarget.js'
 
 import { shapeDispatchForExecMode } from '../contracts/assistantDispatch.js'
 
+const CLUSTER_ACTIONS = new Set([
+  'clusterGet',
+  'clusterSeed',
+  'clusterCreateNode',
+  'clusterPatchNode',
+  'clusterDeleteNode',
+  'clusterWakeNode',
+  'clusterSteerNode',
+  'clusterCreateEdge',
+  'clusterDeleteEdge',
+  'clusterTestEdge',
+  'clusterCommand',
+])
+
+function handleClusterAction(
+  action: string,
+  io: AssistantRoutesIo,
+  req: IncomingMessage,
+  userId: string,
+  id: string,
+  body: Body,
+  parent: OwnedSession | null,
+) {
+  if (!io.cluster) throw new AssistantError(503, 'CLUSTER_UNAVAILABLE')
+  const steerActiveJob =
+    action === 'clusterSteerNode' && (io.inspectWorker || io.tryNativeSteer)
+      ? async (jobId: string, message: string) => {
+          await executeWorkerSteer(io, userId, jobId, { message }, parent, (parentKey, input, opts) =>
+            executeAssistantDispatch(io, req, userId, parentKey, input, opts),
+          )
+        }
+      : undefined
+  return io.cluster.handleHttp(action, userId, id, body, steerActiveJob ? { steerActiveJob } : undefined)
+}
+
 const primarySessionInFlight = new WeakMap<AssistantRoutesIo, Map<string, Promise<AssistantPrimarySessionResponse>>>()
 function key(session: OwnedSession) {
   return `agent:${session.agentId}:webchat:dm:${session.sessionId}`
@@ -638,6 +673,7 @@ export async function executeAssistantAction(
     return { ...result, sessionCoordination: true }
   }
   const parent = await authorizeAndResolveParent(action, io, signed, userId, body, id)
+  if (CLUSTER_ACTIONS.has(action)) return handleClusterAction(action, io, req, userId, id, body, parent)
 
   const simpleResult = await handleSimpleAction(action, io, req, userId, url, id, body, parent, signed)
   if (simpleResult !== undefined) return simpleResult

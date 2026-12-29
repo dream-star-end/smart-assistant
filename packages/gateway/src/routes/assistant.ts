@@ -8,6 +8,7 @@ import type {
 import type { ArtifactDirs } from '../assistant/artifacts.js'
 import type { AssistantCallbackDelivery } from '../assistant/callbackDelivery.js'
 import type { AssistantCallbackInbox } from '../assistant/callbackInbox.js'
+import type { AssistantClusterRuntime } from '../assistant/clusterRuntime.js'
 import type { DecisionRouter } from '../assistant/decisionRouter.js'
 import type { MasterChatAppsPushInput } from '../assistant/masterSessionsBridge.js'
 import type { AssistantOffice } from '../assistant/office.js'
@@ -29,6 +30,7 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
   executeAction: typeof import('../assistant/actions.js').executeAssistantAction
   snapshotPeekProjection(): PeekProjection
   office?: Pick<AssistantOffice, 'handle'>
+  cluster?: Pick<AssistantClusterRuntime, 'handleHttp'>
   coordination?: PersonalCoordination
   inbox: AssistantCallbackInbox
   operations: AssistantOperations
@@ -168,6 +170,41 @@ export const ASSISTANT_ROUTES = [
   route('GET /api/assistant/artifacts/preview', 'artifactPreview', url => url.pathname === '/api/assistant/artifacts/preview'),
   route('GET /api/assistant/office', 'office', url => url.pathname === '/api/assistant/office'),
   route('PUT /api/assistant/office', 'office', url => url.pathname === '/api/assistant/office'),
+  route('GET /api/assistant/cluster', 'clusterGet', url => url.pathname === '/api/assistant/cluster'),
+  route('POST /api/assistant/cluster/seed', 'clusterSeed', url => url.pathname === '/api/assistant/cluster/seed'),
+  route('POST /api/assistant/cluster/nodes', 'clusterCreateNode', url => url.pathname === '/api/assistant/cluster/nodes'),
+  route(
+    'PATCH /api/assistant/cluster/nodes/:id',
+    'clusterPatchNode',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)$/),
+  ),
+  route(
+    'DELETE /api/assistant/cluster/nodes/:id',
+    'clusterDeleteNode',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)$/),
+  ),
+  route(
+    'POST /api/assistant/cluster/nodes/:id/wake',
+    'clusterWakeNode',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)\/wake$/),
+  ),
+  route(
+    'POST /api/assistant/cluster/nodes/:id/steer',
+    'clusterSteerNode',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)\/steer$/),
+  ),
+  route('POST /api/assistant/cluster/edges', 'clusterCreateEdge', url => url.pathname === '/api/assistant/cluster/edges'),
+  route(
+    'DELETE /api/assistant/cluster/edges/:id',
+    'clusterDeleteEdge',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/edges\/([a-zA-Z0-9_-]+)$/),
+  ),
+  route(
+    'POST /api/assistant/cluster/edges/:id/test',
+    'clusterTestEdge',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/edges\/([a-zA-Z0-9_-]+)\/test$/),
+  ),
+  route('POST /api/assistant/cluster/command', 'clusterCommand', url => url.pathname === '/api/assistant/cluster/command'),
   route('GET /api/assistant/preferences', 'getPreferences', url => url.pathname === '/api/assistant/preferences'),
   route('PUT /api/assistant/preferences', 'updatePreferences', url => url.pathname === '/api/assistant/preferences'),
   route(

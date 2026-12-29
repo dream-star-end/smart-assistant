@@ -1887,4 +1887,22 @@ describe('个人助理微状态胶囊与欢迎态', () => {
     const dialogMissing = await openPrefsWithRouting(undefined)
     expect(within(dialogMissing).queryByTestId('assistant-prefs-routing-summary')).toBeNull()
   })
+
+  it('传入 onOpenCluster 时在个人助理顶栏展示集群入口，点击先收起抽屉再打开集群画布', async () => {
+    const onOpenCluster = vi.fn()
+    const { rerender } = render(<AssistantStatusCapsule {...props()} />)
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialogWithout = await screen.findByRole('dialog', { name: '后台任务' })
+    expect(within(dialogWithout).queryByTestId('assistant-cluster-open')).toBeNull()
+    fireEvent.click(within(dialogWithout).getByLabelText('收起面板'))
+
+    rerender(<AssistantStatusCapsule {...props()} onOpenCluster={onOpenCluster} />)
+    fireEvent.click(screen.getByTestId('assistant-status-capsule'))
+    const dialogWith = await screen.findByRole('dialog', { name: '后台任务' })
+    const clusterBtn = within(dialogWith).getByTestId('assistant-cluster-open')
+    expect(clusterBtn).toHaveAttribute('data-product-control')
+    fireEvent.click(clusterBtn)
+    expect(onOpenCluster).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog', { name: '后台任务' })).toBeNull()
+  })
 })

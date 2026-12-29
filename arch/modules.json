@@ -1702,7 +1702,8 @@
     "packages/web-react/src/components/LazyAgentPicker.tsx",
     "packages/web-react/src/components/github/**",
     "packages/web-react/src/components/library/**",
-    "packages/web-react/src/components/research/**"
+    "packages/web-react/src/components/research/**",
+    "packages/web-react/src/components/cluster/**"
    ],
    "scope": [
     "browser"

@@ -466,6 +466,48 @@ function renderCatalogWorkspacesBranch(
   return null;
 }
 
+function renderClusterOrMemoryBranch(
+  props: AppWorkspaceMainBranchProps,
+  withBackToChat: (node: ReactNode) => ReactNode,
+): ReactNode | null {
+  const { views, demo, auth } = props;
+  if (props.clusterOpen && !demo && auth && views.AssistantClusterWorkspace) {
+    const ClusterView = views.AssistantClusterWorkspace;
+    return withBackToChat(
+      <div className="flex h-full min-h-0 flex-1 flex-col">
+        <LazyBoundary fallback={<views.SplashFallback />}>
+          <ClusterView
+            auth={props.authRef.current}
+            onBack={() => props.setBoardOpen(false)}
+          />
+        </LazyBoundary>
+      </div>,
+    );
+  }
+  if (props.memoryOpen && !demo && auth) {
+    return withBackToChat(
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.MemoryWorkspaceView
+          auth={auth}
+          memorySession={{
+            canOpen: (id) => Boolean(id) && !id.includes(":"),
+            open: (id) => void openSecondarySessionWithFallback(props, id),
+          }}
+          agentId={props.agentId ?? "main"}
+          agents={props.agents ?? []}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
+          onOpenHelp={props.onOpenHelp}
+          onRequireLogin={props.onRequireLogin}
+        />
+      </LazyBoundary>,
+    );
+  }
+  return null;
+}
+
 export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
   const { views, demo, auth, homeProject, projectHome } = props;
   const activeSessionRow = props.activeId ? props.sessions.find((s) => s.id === props.activeId) : undefined;
@@ -536,27 +578,8 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
       </LazyBoundary>,
     );
   }
-  if (props.memoryOpen && !demo && auth) {
-    return withBackToChat(
-      <LazyBoundary fallback={<views.SplashFallback />}>
-        <views.MemoryWorkspaceView
-          auth={auth}
-          memorySession={{
-            canOpen: (id) => Boolean(id) && !id.includes(":"),
-            open: (id) => void openSecondarySessionWithFallback(props, id),
-          }}
-          agentId={props.agentId ?? "main"}
-          agents={props.agents ?? []}
-          onOpenMobileNav={() => props.setMobileNavOpen(true)}
-          sidebarCollapsed={props.collapsed}
-          onExpandSidebar={() => props.setCollapsed(false)}
-          sessionUnreadCount={props.unreadCount}
-          onOpenHelp={props.onOpenHelp}
-          onRequireLogin={props.onRequireLogin}
-        />
-      </LazyBoundary>,
-    );
-  }
+  const clusterOrMemory = renderClusterOrMemoryBranch(props, withBackToChat);
+  if (clusterOrMemory) return clusterOrMemory;
   if (homeProject && projectHome) {
     return <AppProjectHomeBranch {...props} homeProject={homeProject} projectHome={projectHome} />;
   }

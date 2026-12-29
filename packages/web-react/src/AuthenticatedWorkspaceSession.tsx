@@ -59,6 +59,18 @@ import { isTaskboardEnabled } from "./lib/taskboardFeature";
 import { clearTeamModeForSession } from "./lib/teamMode";
 import type { ChatProject, Message, ToolCard } from "./lib/types";
 
+function hasSecondaryWorkspaceOpen(ws: {
+  boardOpen: boolean; sitesOpen: boolean; libraryOpen: boolean; expertsOpen: boolean;
+  pluginsSkillsOpen: boolean; automationsOpen: boolean; memoryOpen: boolean;
+  clusterOpen: boolean; orgWorkspaceOpen: boolean;
+}): boolean {
+  return (
+    ws.boardOpen || ws.sitesOpen || ws.libraryOpen || ws.expertsOpen ||
+    ws.pluginsSkillsOpen || ws.automationsOpen || ws.memoryOpen ||
+    ws.clusterOpen || ws.orgWorkspaceOpen
+  );
+}
+
 /** Account, route and session state shared by the live controllers and the view. */
 export function useWorkspaceSession({
   authState,
@@ -85,7 +97,7 @@ export function useWorkspaceSession({
     expertsOpen, setExpertsOpenState, openExperts,
     pluginsSkillsOpen, setPluginsSkillsOpenState, openPluginsSkills,
     automationsOpen, setAutomationsOpenState, openAutomations,
-    memoryOpen, setMemoryOpenState,
+    memoryOpen, setMemoryOpenState, clusterOpen, setClusterOpenState,
     orgWorkspaceOpen, setOrgWorkspaceOpenState, openOrgWorkspace,
     projectHome, setProjectHome, setPendingRouteProject,
   } = workspace;
@@ -331,17 +343,11 @@ export function useWorkspaceSession({
   const projectsRef = useRef<ChatProject[]>([]);
   const openProject = useCallback((projectId: string) => {
     if (!projectsRef.current.some((x) => x.id === projectId)) return;
-    setPendingRouteProject(null);
-    setBoardOpenState(false);
-    setSitesOpenState(false);
-    setActiveSiteSlug(null);
-    setLibraryOpenState(false);
-    setExpertsOpenState(false);
-    setPluginsSkillsOpenState(false);
-    setAutomationsOpenState(false);
-    setMemoryOpenState(false); setOrgWorkspaceOpenState(false);
+    setPendingRouteProject(null); setBoardOpenState(false); setSitesOpenState(false); setActiveSiteSlug(null);
+    setLibraryOpenState(false); setExpertsOpenState(false); setPluginsSkillsOpenState(false);
+    setAutomationsOpenState(false); setMemoryOpenState(false); setClusterOpenState(false); setOrgWorkspaceOpenState(false);
     setProjectHome({ projectId, tab: "overview" });
-  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setExpertsOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setOrgWorkspaceOpenState, setProjectHome]);
+  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setExpertsOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setClusterOpenState, setOrgWorkspaceOpenState, setProjectHome]);
 
   const chatProjects = useChatProjects({
     demo, auth, authSession: authRef.current, userId: user?.id, promptText, confirmDialog,
@@ -382,7 +388,8 @@ export function useWorkspaceSession({
     if (projectHome && projectsLoaded && !homeProject) setProjectHome(null);
   }, [projectHome, projectsLoaded, homeProject, setProjectHome]);
 
-  const chatOpen = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgWorkspaceOpen && !projectHome;
+  const secondaryWorkspaceOpen = hasSecondaryWorkspaceOpen(workspace);
+  const chatOpen = !secondaryWorkspaceOpen && !projectHome;
   const chatViewActiveId = chatOpen ? activeId : undefined;
 
   // Queue the list before the timeline's dependency fan-out, in the same commit.
@@ -512,7 +519,7 @@ export function useWorkspaceSession({
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
     enabled: !desktopExecEnv.awaitingConfirmation && !desktopExecEnv.deviceId && !assistantPreferred && isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
-      projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
+      projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, clusterOpen, orgOpen: orgWorkspaceOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,
     }),
   });
@@ -539,7 +546,7 @@ export function useWorkspaceSession({
     swarmAllowCrossFamily: swarmFamily.allowed, promoteDraftSwarmFamily: swarmFamily.promoteDraft,
     assistantMode, canSendInMode: assistant.canSend,
     activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
-    boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || orgWorkspaceOpen, collabAsDefault: modelCollab.collabAsDefault,
+    boardOpen: secondaryWorkspaceOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
     promoteDraftCollab: modelCollab.promoteDraftCollab, contextTier, demo, draftProjectId,
     draftProjectRef, draftSessionId, modelId: catalog.modelId, models, newSessionInProject,

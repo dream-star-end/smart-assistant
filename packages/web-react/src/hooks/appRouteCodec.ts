@@ -19,7 +19,7 @@ import {
 
 export { parseSessionPath } from '../lib/sessionPath'
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 组织。 */
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 组织 vs 集群画布。 */
 export type WorkspaceView =
   | 'chat'
   | 'board'
@@ -31,6 +31,7 @@ export type WorkspaceView =
   | 'automations'
   | 'memory'
   | 'org'
+  | 'cluster'
 
 export type OrgRoute = { section: OrgSection }
 
@@ -124,6 +125,11 @@ export function parseMemoryPath(pathname: string): boolean {
   return pathname === '/memory'
 }
 
+/** `/cluster` → true。只认精确路径，不吃 `/cluster/` 或子路径。 */
+export function parseClusterPath(pathname: string): boolean {
+  return pathname === '/cluster'
+}
+
 /** 站点工作区位置：null = 列表主页 `/sites`；非空 = 站点详情 `/sites/<slug>`。 */
 export type SitesRoute = { slug: string | null }
 
@@ -198,6 +204,7 @@ export function workspaceWantPath(
   if (workspace === 'automations') return '/automations'
   if (workspace === 'memory') return '/memory'
   if (workspace === 'org') return orgPath(orgSection)
+  if (workspace === 'cluster') return '/cluster'
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   if (activeId && isAssistantPrimarySessionId(activeId)) return '/'
