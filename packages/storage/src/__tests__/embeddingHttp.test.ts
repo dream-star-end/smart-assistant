@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
-import { sendEmbeddingRequest } from '../embeddingHttp.js'
+import { requestManagedEmbedding, sendEmbeddingRequest } from '../embeddingHttp.js'
 
 describe('embedding provider backpressure', () => {
   const original = globalThis.fetch
@@ -22,6 +22,21 @@ describe('embedding provider backpressure', () => {
     }
     assert.fail('expected an embedding failure')
   }
+
+  it('managed throttles ignore error bodies and malformed delay headers', async () => {
+    for (const value of ['1234', '1.5', '1e3', '-2', '0', '99999999999999999999']) {
+      const response = Response.json({ retryAfterMs: 999 }, { status: 429, headers: { 'retry-after-ms': value } })
+      globalThis.fetch = async () => response
+      await assert.rejects(
+        requestManagedEmbedding('http://127.0.0.1', 'fixture', {}, new AbortController().signal),
+        (error: Error) => {
+          assert.deepEqual({ ...error }, value === '1234' ? { status: 429, retryAfterMs: 1234 } : { status: 429 })
+          return true
+        },
+      )
+      assert.equal(response.body?.locked, false)
+    }
+  })
 
   it('propagates only rate-limit status and valid positive Retry-After seconds or HTTP date', async (t) => {
     const now = Date.UTC(2026, 8, 4, 0, 0, 0)

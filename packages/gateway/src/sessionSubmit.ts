@@ -57,7 +57,7 @@ import { wantsPersonalRecall } from './engine/semanticIndex.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { recordProvidedMemoryHints, shouldEnableImplicitMemoryRecall } from './session/turnMemory.js'
-import { recallTrace } from './recallTrace.js'
+import { recallTrace } from './session/recallTrace.js'
 
 export { shouldEnableImplicitMemoryRecall } from './session/turnMemory.js'
 import type { ContextTurnHandle } from './contextAuthority.js'

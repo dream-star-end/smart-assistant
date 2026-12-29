@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { sha256Hex } from '@openclaude/kernel'
-import { fetchMasterAutoDreamScopes, fetchMasterAutoDreamScopesChecked, managedPendingOwner, prepareExcerpts, sourceAllowed, type QueuePage, type ReviewSlice } from './autoDreamQueue.js'
+import { prepareExcerpts, sourceAllowed, type QueuePage, type ReviewSlice } from './autoDreamQueue.js'
+import { fetchMasterAutoDreamScopes, fetchMasterAutoDreamScopesChecked, managedPendingOwner } from './ocDreamScopeClient.js'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'

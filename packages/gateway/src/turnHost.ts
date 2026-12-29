@@ -17,6 +17,13 @@ import { type TurnHandlerHost, TurnSessionRuntime, HttpPromptQueueClient, Prompt
 import { bindBoardAutomation, bindWorkspaceBoard, createTaskboardPreflight, installAssistantBoardPort, projectTaskboardRunSnapshots } from './taskboard/hostBindings.js'
 import { runSessionPreheat, validateEnginePreheatBody } from './sessionPreheat.js'
 import { bindSkillWork, gatewaySkillJobs, type SkillWorkOwner } from './skillGatewayJobs.js'
+import {
+  handleMemoryDecideLocal,
+  handleMemoryEmbedLocal,
+  MEMORY_DECIDE_LOCAL_MAX_BODY_BYTES,
+  MEMORY_EMBED_LOCAL_MAX_BODY_BYTES,
+  type MemoryManagedLocalRequest,
+} from './memoryManagedLocal.js'
 import { createDreamService, createDreamOptimizer, dreamOperations } from './autoDreamGatewayServices.js'
 import {
   decideLocalExecution, resolveLocalExecutionIfEnforced, localExecutionOverride, resolveExecutionModel,
@@ -86,6 +93,19 @@ export function installTurnHost() {
   registerGatewayPort('preheat', preheat)
   registerGatewayPort('preheatCodexRoute', _buildSafeCodexRouteOverride)
   return { local, preheat }
+}
+
+/** Both execution roles own these loopback handlers. The shared HTTP shell
+ * supplies the authorized request metadata and a per-request bounded reader. */
+export function bindManagedMemory() {
+  return {
+    memoryEmbedLocal(input: Pick<MemoryManagedLocalRequest, 'method' | 'authorized' | 'remoteAddress'>, read: (limit: number) => Promise<string>) {
+      return handleMemoryEmbedLocal({ ...input, readBody: () => read(MEMORY_EMBED_LOCAL_MAX_BODY_BYTES) })
+    },
+    memoryDecideLocal(input: Pick<MemoryManagedLocalRequest, 'method' | 'authorized' | 'remoteAddress'>, read: (limit: number) => Promise<string>) {
+      return handleMemoryDecideLocal({ ...input, readBody: () => read(MEMORY_DECIDE_LOCAL_MAX_BODY_BYTES) })
+    },
+  }
 }
 
 export function createSkillStores() {

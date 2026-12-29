@@ -54,7 +54,7 @@ channels 需真实网关，storage 还运行 MCP 测试，均保持全仓安装�
 | changes | `bash .github/scripts/ci-commercial-paths-filter.sh` | 纯 `git diff` fail-closed 白名单路径过滤(`push`/`workflow_dispatch`/共享根文件/未知路径/异常一律输出全量 `true`):仅当 `changes.result == 'success'` 且对应输出显式为 `'false'` 时裁剪;非 required 重型 job 与整组无任务的 gateway/web 分片在 job 级跳过；storage 保留 step 级跳过。原名 required 汇总照跑，web 额外核对跨包事故门,绝不因 `changes` 失败或缺失输出导致 required check 跳过 | 5 min |
 | ci-queue-sentinel | `(none; scheduling gate)` | 秒级调度闸:先让第一梯队(含 required 7 job)抢 runner,再放行 integ/browser | 2 min |
 | typecheck | `npm run typecheck && npm run check:ci-parity` | 全仓类型闭合（含前端 noEmit，一次供两门使用）；独立 build:web-react 仍检查类型再打包，CI 与 check:v5 的 bundle 仍执行同一 Vite 构建及预算门。CI 门集合 ≡ `check:v5` 门集合(见下「CI parity 门」) | 20 min |
-| lint | `npm run lint:scheduler-wiring && npm run lint:agent-containers-sql && npm run check:test-retries && npm run check:governance:fast && npm run check:route-sync && npm run check:rest-contract && npm run check:ui-gates` | 导出的调度器/轮询器真的被 start(HealthPoller 事故);读 `agent_containers` 显式带 state,vanished 行不渗进用户视图/计费聚合;禁止静默 test retry;核心安全快门(`check:governance:fast`)、多租户路由同步(`check:route-sync`)、核心 REST 契约(`check:rest-contract`)与 UI 硬门(`check:ui-gates`) | 10 min |
+| lint | `npm run lint:scheduler-wiring && npm run lint:agent-containers-sql && npm run check:test-retries && npm run check:governance:fast && npm run check:route-sync && npm run check:rest-contract && npm run check:ui-gates && npm run check:action-parity && npm run check:architecture:zero` | 导出的调度器/轮询器真的被 start(HealthPoller 事故);读 `agent_containers` 显式带 state,vanished 行不渗进用户视图/计费聚合;禁止静默 test retry;核心安全快门(`check:governance:fast`)、多租户路由同步(`check:route-sync`)、核心 REST 契约(`check:rest-contract`)与 UI 硬门(`check:ui-gates`)、动作清单与架构零违规 | 10 min |
 | protocol | `npm run test:protocol && npm run test:kernel` | gateway↔web-react↔容器的帧与错误码单一权威(frames / turnErrorTaxonomy / promptQueueFrames / modelAuthority)未漂;kernel 脱敏/日志/trace 契约 | 10 min |
 | client-core | `npm run test:client-core` | Web/Desktop/Mobile 三端共享零 DOM 客户端核心（含 `typedRestClient`）契约 | 10 min |
 | channels | `npm run test:channels` | 企微 iLink 收发/媒体/配对链路契约 | 10 min |
@@ -117,6 +117,7 @@ vanilla 前端包及其 `test:web` 脚本已在 V5 仓库彻底移除。
 ### 快门 vs 慢速治理巡检（OCV5-1185）
 
 - **PR / push 阻断快门（`.github/workflows/v5-ci.yml` `lint` job + `check:v5`）**：运行 `npm run check:governance:fast`（核心安全与结构守卫）、`npm run check:route-sync`、`npm run check:rest-contract` 与 `npm run check:ui-gates`。
+- **架构零违规（必过 `lint`，不按 PR 路径裁剪）**：本地运行 `npm run check:architecture:zero`。复用 `check-architecture.ts` 全量扫描生产源码；普通违规（含未映射文件）、子域越界和文件循环依赖都必须为零。三份架构基线必须有效且 `entries` 为空，缺文件、解析失败或空扫均阻断。修复实际依赖，不要重写基线；单独运行旧的 `--enforce` 增量检查不等价。
 - **每日慢速治理巡检（`.github/workflows/v5-governance-slow.yml`）**：每日 `20:00 UTC` 及 `workflow_dispatch` 运行全量历史棘轮与治理套件（`npm run check:governance:fast -- --legacy-all`）及死代码周检（`scripts/check-dead-code-weekly.ts`），并上传 JSON 回执产物 `v5-governance-slow-receipt`。
 
 ### OCV5-1263：队列和长作业的验收口径

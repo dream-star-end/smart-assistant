@@ -17,7 +17,7 @@ function parseRetryAfter(raw: string | undefined) {
 }
 
 /** Both direct and gateway-managed paths expose numbers only for throttles. */
-export function embeddingRateLimited(retryAfterMs: unknown) {
+function embeddingRateLimited(retryAfterMs: unknown) {
   const error = Object.assign(new Error('Embedding API error 429: rate limited'), { status: 429 })
   if (typeof retryAfterMs !== 'number' || !Number.isSafeInteger(retryAfterMs) || retryAfterMs <= 0) return error
   return Object.assign(error, { retryAfterMs })
@@ -42,4 +42,29 @@ export async function sendEmbeddingRequest(
     throw Object.assign(error, { status: resp.status })
   }
   return resp
+}
+
+/** Managed errors expose only status and a numeric throttle delay. Never read the error body. */
+export async function requestManagedEmbedding(
+  url: string,
+  token: string,
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await fetch(url, {
+    method: 'POST',
+    redirect: 'error',
+    signal,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined)
+    if (response.status === 429) {
+      const delay = response.headers?.get('retry-after-ms')
+      throw embeddingRateLimited(delay && /^\d+$/.test(delay) ? Number(delay) : undefined)
+    }
+    throw new Error(`managed memory embed failed with HTTP ${response.status}`)
+  }
+  return response.json()
 }

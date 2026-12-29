@@ -94,6 +94,7 @@ export interface MemoryManagedLocalRequest {
 
 export interface MemoryManagedLocalResult {
   status: number
+  retryAfterMs?: number
   body: Record<string, unknown>
 }
 
@@ -114,7 +115,7 @@ function embedFailure(cause: unknown, message: string): MemoryManagedLocalResult
   if (failure?.status !== 429) return err(502, 'EMBED_FAILED', message)
   const { retryAfterMs } = failure
   const valid = typeof retryAfterMs === 'number' && Number.isSafeInteger(retryAfterMs) && retryAfterMs > 0
-  return { status: 429, body: valid ? { retryAfterMs } : {} }
+  return { status: 429, body: {}, ...(valid ? { retryAfterMs } : {}) }
 }
 
 function checkGate(req: MemoryManagedLocalRequest): MemoryManagedLocalResult | null {

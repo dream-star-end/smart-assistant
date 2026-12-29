@@ -4,17 +4,36 @@ function sanitizeErrorBody(body: string): string {
 }
 
 /** The caller owns assignment, validation and the deadline through body consumption. */
-export async function requestMemoryDecision(
+export function requestMemoryDecision(
   baseUrl: string,
   apiKey: string,
   payload: { model: string; input: string; questions: Record<string, unknown> },
   signal: AbortSignal,
 ): Promise<unknown> {
-  const response = await fetch(`${baseUrl}/decisions`, {
+  return postDecision(`${baseUrl}/decisions`, { 'x-goog-api-key': apiKey }, payload, signal)
+}
+
+/** The loopback contract accepts only checked questions, not a model or a provider key. */
+export function requestManagedMemoryDecision(
+  url: string,
+  token: string,
+  payload: { input: string; questions: Record<string, unknown> },
+  signal: AbortSignal,
+): Promise<unknown> {
+  return postDecision(url, { authorization: `Bearer ${token}` }, payload, signal)
+}
+
+async function postDecision(
+  url: string,
+  auth: Record<string, string>,
+  payload: { model?: string; input: string; questions: Record<string, unknown> },
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await fetch(url, {
     method: 'POST',
     signal,
     redirect: 'error',
-    headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+    headers: { 'content-type': 'application/json', ...auth },
     body: JSON.stringify(payload),
   })
   // Never surface provider error bodies or consume a response that arrived after cancellation.

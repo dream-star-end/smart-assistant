@@ -1,4 +1,4 @@
-import type { RecallProof } from './engine/semanticIndex.js'
+import type { RecallProof } from '../engine/semanticIndex.js'
 
 type Observer = NonNullable<RecallProof['observe']>
 type Event = Parameters<Observer>[0]

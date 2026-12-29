@@ -5,7 +5,8 @@ import {
   getChatProjectBindBySessionId, getSessionsDb, verifyClientSessionOwnership,
   isMemoryExpired, memoryCalendarDate, parseMemoryFrontmatter,
 } from '@openclaude/storage'
-import { fetchMasterAutoDreamScopesChecked, type MasterDreamScopeMap, type QueuePage } from './autoDreamQueue.js'
+import type { QueuePage } from './autoDreamQueue.js'
+import { fetchMasterAutoDreamScopesChecked, type MasterDreamScopeMap } from './ocDreamScopeClient.js'
 import { containerBindingSettings, masterChannelEndpoint } from './settings/containerRuntime.js'
 
 type Source = QueuePage['sources'][number]

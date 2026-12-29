@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { PRE_AUTH_ROUTES, type PreAuthRoutesIo } from '../routes/preAuth.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -105,17 +106,29 @@ describe('memoryManagedLocal loopback handlers (OCV5-1729)', () => {
       OPENCLAUDE_GATEWAY_TOKEN: 'loopback-test-only',
     })
     assert.ok(managed)
-    t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
-      const result = await handleMemoryEmbedLocal({
-        method: 'POST',
-        remoteAddress: '127.0.0.1',
-        authorized: true,
+    const route = PRE_AUTH_ROUTES.find(r => r.id === 'MEMORY_EMBED_LOCAL_PATH')!
+    t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
+      const headers = new Headers()
+      const req = { method: 'POST', socket: { remoteAddress: '127.0.0.1' } } as IncomingMessage
+      const res = { setHeader(name: string, value: number) { headers.set(name, String(value)) } } as unknown as ServerResponse
+      const io: Partial<PreAuthRoutesIo> = {
+        deps: { config: { gateway: { accessToken: 'loopback-test-only' } } } as PreAuthRoutesIo['deps'],
+        extractToken: () => new Headers(init.headers).get('authorization')!.slice(7),
         readBody: async () => String(init.body),
-      }, { getProvider: () => provider })
-      const body = JSON.stringify(result.body)
-      assert.doesNotMatch(body, /must-not-escape|private|headers|invalid-delay/)
-      return new Response(body, { status: result.status })
-    })
+        memoryEmbedLocal: (input, read) => handleMemoryEmbedLocal({
+          ...input, readBody: () => read(4096),
+        }, { getProvider: () => provider }),
+        sendJson: (_, code, body) => {
+          assert.doesNotMatch(JSON.stringify(body), /must-not-escape|private|headers|invalid-delay/)
+          if (code === 429) assert.deepEqual(body, {})
+          resolve(Response.json(body, { status: code, headers }))
+        },
+        sendInternalError: (_, error) => reject(error),
+      }
+      const url = new URL(_url)
+      assert.equal(route.match(req, url), true)
+      assert.ok(route.handle(io as PreAuthRoutesIo, req, res, url, true))
+    }))
     const expectLimited = (expected: object) => (err: unknown) => {
       assert.ok(err instanceof Error)
       assert.doesNotMatch(err.message, /must-not-escape|private|headers|invalid-delay/)

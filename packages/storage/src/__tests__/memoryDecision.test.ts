@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
 import { memoryDecisionForEnv, type MemoryDecisionQuestion } from '../memoryDecision.js'
+import { memoryGeminiProvider } from '../memoryGemini.js'
 
 const assigned = {
   OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
@@ -45,6 +46,40 @@ describe('personal memory decisions', () => {
     assert.equal(init?.redirect, 'error')
     assert.equal(new Headers(init?.headers).get('x-goog-api-key'), 'mock-assigned')
     assert.deepEqual(JSON.parse(String(init?.body)), { model: 'gemini-decision-2', input, questions })
+  })
+
+  it('keeps managed requests on loopback and discards error bodies without retrying', async () => {
+    const env = {
+      ...assigned,
+      EMBEDDING_API_KEY: undefined,
+      OPENCLAUDE_GATEWAY_PORT: '18788',
+      OPENCLAUDE_GATEWAY_TOKEN: 'mock-managed',
+    }
+    const decide = memoryDecisionForEnv(env)
+    const provider = memoryGeminiProvider(env)
+    assert.ok(decide && provider)
+    const requests: Array<{ url: string; init?: RequestInit; response: Response }> = []
+    globalThis.fetch = async (url, init) => {
+      const response = new Response('not for disclosure', { status: 503 })
+      requests.push({ url: String(url), init, response })
+      return response
+    }
+    assert.equal(await decide(input, questions), null)
+    await assert.rejects(provider.embed([input]), { message: 'managed memory embed failed with HTTP 503' })
+    assert.deepEqual(requests.map(r => r.url), [
+      'http://127.0.0.1:18788/internal/v3/memory-decide-local',
+      'http://127.0.0.1:18788/internal/v3/memory-embed-local',
+    ])
+    for (const { init, response } of requests) {
+      assert.equal(init?.method, 'POST')
+      assert.equal(init?.redirect, 'error')
+      const headers = new Headers(init?.headers)
+      assert.equal(headers.get('authorization'), 'Bearer mock-managed')
+      assert.equal(headers.has('x-goog-api-key'), false)
+      assert.equal(response.bodyUsed, true)
+    }
+    assert.deepEqual(JSON.parse(String(requests[0]?.init?.body)), { input, questions })
+    assert.deepEqual(JSON.parse(String(requests[1]?.init?.body)), { kind: 'document', texts: [input] })
   })
 
   it('requires a compatible personal assignment; no fallback to developer settings', async () => {

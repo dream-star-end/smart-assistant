@@ -117,6 +117,7 @@ const {
   bindWorkspaceFeatures,
   bindBoardAutomation,
   attachGatewayAssistant,
+  bindManagedMemory,
   createSkillStores,
   bindSkillWork,
   createTurnMaintenance,
@@ -174,7 +175,7 @@ export { hasContainerCatalogEnv, shouldServeInline }
 export {
   TurnSessionRuntime, bindTurnDecisions, _persistDetachedAskUserCardImpl,
   _patchDetachedAskUserResolvedImpl, advisorChoices, bindTurnLifecycle, bindWorkspaceFeatures,
-  bindBoardAutomation, attachGatewayAssistant, createSkillStores, bindSkillWork,
+  bindBoardAutomation, attachGatewayAssistant, bindManagedMemory, createSkillStores, bindSkillWork,
   createTurnMaintenance, dreamOperations, bindDelegatedWork, delegationPolicy,
   startGatewayScheduling, restoreCronOccurrenceLinks, _drainFlagOffCronOriginNotifiesImpl,
   _handleWebhooksApiImpl, _handleWebhookImpl, _handleWebhookTestImpl, _handleTasksApiImpl,

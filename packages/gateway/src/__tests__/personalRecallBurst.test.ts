@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { GEMINI_EMBEDDING_2_DIMENSIONS } from '@openclaude/storage'
 import { PersonalRecall } from '../personalRecall.js'
-import { recallTrace } from '../recallTrace.js'
+import { recallTrace } from '../session/recallTrace.js'
 import type { RecallProof } from '../engine/semanticIndex.js'
 
 const rows = [
