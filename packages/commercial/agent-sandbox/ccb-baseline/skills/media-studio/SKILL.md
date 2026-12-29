@@ -1,6 +1,6 @@
 ---
 name: media-studio
-description: Drive Clarvy Media Studio end-to-end via `oc-studio` CLI — model selection, parameter contracts, DAG orchestration, image/video/TTS/dialogue/music/SFX/ambient/voice-cloning/STT/upscale/export, and live-synced Intelligent UI cards (`studio_project_card` + 6 studio cards). Use for multi-shot video production, Media Studio workflows, voiceover/BGM/SFX/subtitles, or canvas-synced outputs.
+description: "媒体工坊多镜头制作、画布编排与导出，精剪见 media-studio-editing。Drive Clarvy Media Studio via oc-studio CLI: model selection, DAG, images, video, TTS, dialogue, music, SFX, voice cloning, STT, upscale, BGM, subtitles, live-synced UI cards (studio_project_card), export."
 priority: 5
 ---
 

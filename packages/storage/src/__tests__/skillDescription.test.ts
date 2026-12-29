@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseFrontmatter, searchSkillMetadata } from '../skillStore/frontmatterCodec.js'
+import { groupSkillDirectory, parseFrontmatter, searchSkillMetadata } from '../skillStore/frontmatterCodec.js'
 
 test('skill discovery reads the complete wrapped description, not later fields or body', () => {
   const raw = [
@@ -43,4 +43,25 @@ test('frontmatter folding stays scalar and does not consume adjacent metadata', 
   assert.equal(bad.meta.description, '"unfinished\\')
   assert.equal(bad.meta.version, '1.0.0')
   assert.equal(bad.body, 'body')
+})
+
+
+test('catalog groups only one-hop topics below unambiguous visible parents, not management data', () => {
+  const guide = (name: string, ...links: string[]) => ({
+    name, description: name, source: 'user' as const, layer: 'shared' as const,
+    tags: links.map(n => 'reference-for:' + n), agentIds: ['main'], writable: true, path: name,
+  })
+  const visible = [guide('root'), guide('item', 'root'), guide('missing', 'gone'),
+    guide('self', 'self'), guide('a', 'b'), guide('b', 'a'), guide('chain', 'item'),
+    guide('ambiguous', 'root', 'missing'), guide('dub'), guide('dub'), guide('multi', 'dub'),
+    { ...guide('project', 'root'), layer: 'project' as const },
+    { ...guide('market', 'root'), layer: 'hub' as const },
+  ]
+  const snap = structuredClone(visible)
+  const { roots, parentByName } = groupSkillDirectory(visible)
+  assert.deepEqual([...parentByName], [['item', 'root']])
+  assert.deepEqual(roots, snap.filter(x => x.name !== 'item'))
+  assert.deepEqual(visible, snap)
+  assert.deepEqual(groupSkillDirectory(visible, 'item').roots, snap)
+  assert.deepEqual(groupSkillDirectory([guide('item', 'root')]).roots, [guide('item', 'root')])
 })

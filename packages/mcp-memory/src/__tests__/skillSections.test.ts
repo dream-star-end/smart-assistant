@@ -8,8 +8,8 @@ import { after, test } from 'node:test'
 const home = mkdtempSync(join(tmpdir(), 'oc-sections-'))
 const prev = process.env.OPENCLAUDE_HOME
 process.env.OPENCLAUDE_HOME = home
-const { closeSessionsDb, getLocalSkillUsageMap } = await import('@openclaude/storage')
-const { handleSkillViewRead } = await import('../skillReadTools.js')
+const { closeSessionsDb, getLocalSkillUsageMap, SkillStore, SKILL_AGENT_SCOPE_FILE } = await import('@openclaude/storage')
+const { handleSkillListRead, handleSkillSearchRead, handleSkillViewRead } = await import('../skillReadTools.js')
 const { buildMcpSkillStore } = await import('../skillStoreContext.js')
 const { projectSections, sectionArm } = await import('../skillSections.js')
 
@@ -158,4 +158,58 @@ test('folded names resolve once in the visible catalog; real entries and eval ar
   writeFileSync(join(exact, 'SKILL.md'), guide('old-guide', 'some-other-name'))
   assert.match((await read()).content[0]!.text, /old-guide content/)
   assert.equal((await read('references/one.md')).isError, true)
+})
+
+test('reference chapters stay searchable and readable only within their own scope', async () => {
+  const sharedDir = mkdtempSync(join(home, 'catalog-'))
+  const put = (slug: string, agentIds: string[], description: string, tags = '') => {
+    const folder = join(sharedDir, slug)
+    mkdirSync(folder)
+    writeFileSync(join(folder, SKILL_AGENT_SCOPE_FILE), JSON.stringify({ agentIds }))
+    writeFileSync(join(folder, 'SKILL.md'),
+      `---\nname: ${slug}\ndescription: ${description}\ntags: [${tags}]\n---\n# ${slug} body\n`)
+  }
+  put('handbook', ['both', 'reader'], 'overview')
+  const tags = 'reference-for:handbook, alias:old-receipts'
+  put('receipts', ['both', 'specialist'], '重复送达', tags)
+  const tools = (agentId: string, env: NodeJS.ProcessEnv = {}) => {
+    const store = new SkillStore(agentId, { sharedDir })
+    const ctx = { agentId, env, allowSideEffects: false }
+    return {
+      store,
+      list: async () => (await handleSkillListRead(store, ctx)).content[0]!.text,
+      search: async (query: string) => (await handleSkillSearchRead(store, { query }, ctx)).content[0]!.text,
+      view: (slug: string) => handleSkillViewRead(store, { name: slug }, ctx),
+    }
+  }
+  const both = tools('both')
+  assert.deepEqual((await both.store.list()).map(s => s.name), ['handbook', 'receipts'])
+  const menu = await both.list()
+  assert.match(menu, /^### handbook\b/m)
+  assert.doesNotMatch(menu, /^### receipts\b/m)
+  assert.match(await both.search('handbook'), /On demand .*receipts/)
+  assert.doesNotMatch(await tools('reader').search('handbook'), /receipts/)
+  for (const query of ['receipts', '重复送达', 'old-receipts']) {
+    const result = await both.search(query)
+    assert.match(result, /\breceipts\b/)
+    assert.match(result, /重复送达/)
+    assert.match(result, /reference for handbook/)
+    assert.doesNotMatch(result, /reference-for:/)
+  }
+  assert.match((await both.view('receipts')).content[0]!.text, /receipts body/)
+  assert.deepEqual(await both.view('old-receipts'), await both.view('receipts'))
+  assert.match(await tools('specialist').list(), /^### receipts\b/m)
+  for (const denied of [tools('reader'), tools('both', { OPENCLAUDE_SKILL_EVAL_EXCLUDE: 'receipts' })]) {
+    assert.doesNotMatch(await denied.list(), /receipts|重复送达/)
+    assert.doesNotMatch(await denied.search('重复送达'), /receipts/)
+    assert.equal((await denied.view('receipts')).isError, true)
+    assert.equal((await denied.view('old-receipts')).isError, true)
+  }
+  const dir = mkdtempSync(join(home, 'catalog-draft-'))
+  writeFileSync(join(dir, 'SKILL.md'),
+    `---\nname: receipts\ndescription: draft-only\ntags: [${tags}]\n---\n# revision\n`)
+  const trial = tools('both', { OPENCLAUDE_SKILL_EVAL_DRAFT_NAME: 'receipts', OPENCLAUDE_SKILL_EVAL_DRAFT_DIR: dir })
+  assert.match(await trial.list(), /draft-only/)
+  assert.match((await trial.view('receipts')).content[0]!.text, /# revision/)
+  assert.equal((await trial.view('old-receipts')).isError, true)
 })

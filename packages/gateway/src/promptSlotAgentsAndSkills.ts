@@ -1,11 +1,13 @@
 import { readFileSync, statSync } from 'node:fs'
 import { AGENT_MODEL_AUTO } from '@openclaude/protocol'
 import {
+  type SkillMetadata,
   type SkillStore,
   type SkillStoreCompatOptions,
   buildAgentSkillStore,
   buildRunSkillStore,
   getLocalSkillUsageMap,
+  groupSkillDirectory,
   paths,
   readAgentsConfig,
 } from '@openclaude/storage'
@@ -359,6 +361,29 @@ export interface SkillsBucketLimits {
   user: number
 }
 
+function promptDirectory(skillList: SkillMetadata[], ctx: PromptSlotContext) {
+  const frozenSkills = ctx.frozenProjectContext?.skills
+  if (frozenSkills) {
+    const overlay = new Set(frozenSkills.map((s) => s.name))
+    skillList = skillList.filter((s) => !overlay.has(s.name))
+    for (const s of frozenSkills) {
+      skillList.push({
+        name: s.name,
+        description: s.description,
+        path: `${paths.projectSkillsDir(ctx.frozenProjectContext!.boardProjectId)}/${s.name}`,
+        source: 'user',
+        layer: 'project',
+        writable: false,
+        agentIds: [ctx.agentId],
+      })
+    }
+  }
+  if (ctx.skillEvalExclude) skillList = skillList.filter((s) => s.name !== ctx.skillEvalExclude)
+  // Project overlays and the evaluated arm have to agree with skill_list.
+  // Only the independent entries compete for automatic recall or inline space.
+  return groupSkillDirectory(skillList, ctx.skillEvalDraft?.name).roots
+}
+
 export async function buildSkillsSlotWithBudget(
   ctx: PromptSlotContext,
   bucketLimits: SkillsBucketLimits,
@@ -392,22 +417,7 @@ export async function buildSkillsSlotWithBudget(
         ? Promise.resolve(ctx.skillUsageMap)
         : readLocalSkillUsageMapBestEffort(),
   ])
-  let skillList = initialSkillList
-  if (frozenSkills) {
-    const overlay = new Set(frozenSkills.map((s) => s.name))
-    skillList = skillList.filter((s) => !overlay.has(s.name))
-    for (const s of frozenSkills) {
-      skillList.push({
-        name: s.name,
-        description: s.description,
-        path: `${paths.projectSkillsDir(ctx.frozenProjectContext!.boardProjectId)}/${s.name}`,
-        source: 'user',
-        layer: 'project',
-        writable: false,
-        agentIds: [ctx.agentId],
-      })
-    }
-  }
+  let skillList = promptDirectory(initialSkillList, ctx)
   if (defer) {
     // Keep the authorized project overlay without embedding hotness rankings.
     const sanitize = createMcpClaimSanitizer(ctx.availableMcpTools)
@@ -418,7 +428,6 @@ export async function buildSkillsSlotWithBudget(
     }
   }
   // Skill-eval arm 控制:exclude 滤掉;draft 用草稿描述替换(内容 view 由 mcp 侧接管)。
-  if (ctx.skillEvalExclude) skillList = skillList.filter((s) => s.name !== ctx.skillEvalExclude)
   if (ctx.skillEvalDraft) {
     try {
       const raw = readFileSync(`${ctx.skillEvalDraft.dir}/SKILL.md`, 'utf-8')

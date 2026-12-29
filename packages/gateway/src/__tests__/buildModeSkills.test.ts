@@ -6,6 +6,68 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { loadBuildModeSkills } from '../inbound/buildModeSkills.js'
 
+test('build modes read the real testing chapter, pin its snapshot and support the former standalone guide', async t => {
+  const baseline = '/run/oc/claude-config/skills'
+  const snapshots = '/run/oc/platform/appkit-skills'
+  const snapshot = `${snapshots}/${'b'.repeat(64)}`
+  const chapter = 'coding-suite/references/testing/SKILL.md'
+  const legacy = `${baseline}/testing/SKILL.md`
+  const { lstat, realpath, readFile } = fs
+  const body = await readFile(join(import.meta.dirname, '../../../commercial/agent-sandbox/ccb-baseline/skills', chapter), 'utf8')
+  const [info, standalone] = await Promise.all([lstat(import.meta.filename), lstat(import.meta.filename)])
+  for (const file of [info, standalone]) {
+    file.uid = 0
+    file.mode &= ~0o022
+  }
+  const files = new Map([
+    [legacy, '1. **红**:先写失败用例\n2. **绿**:再使测试通过'],
+    [`${baseline}/${chapter}`, body],
+    [`${snapshot}/${chapter}`, '- **红**：来自本轮快照'],
+  ])
+  let overlay = false
+  let resolutions = 0
+  const missing = () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) }
+  t.after(() => {
+    fs.lstat = lstat
+    fs.realpath = realpath
+    fs.readFile = readFile
+    syncBuiltinESMExports()
+  })
+  fs.realpath = (async (path: string) => {
+    if (path === `${snapshots}/current`) {
+      resolutions++
+      return overlay ? snapshot : missing()
+    }
+    return files.has(path) ? path : realpath(path)
+  }) as typeof fs.realpath
+  fs.lstat = (async (path: string) => {
+    if (path === legacy) return standalone
+    if (files.has(path)) return info
+    if (path === `${snapshots}/current` || path.endsWith(chapter)) return missing()
+    return lstat(path)
+  }) as typeof fs.lstat
+  fs.readFile = (async (path: string) => files.get(path) ?? readFile(path, 'utf8')) as typeof fs.readFile
+  syncBuiltinESMExports()
+  for (const mode of ['app', 'website'] as const) {
+    const pack = await loadBuildModeSkills(mode, false)
+    assert.match(pack, /【testing · 本轮已载入节选】/)
+    assert.match(pack, /确认用例确实执行/)
+    assert.match(pack, /\*\*绿\*\*：/)
+    assert.match(pack, /\*\*重构\*\*：/)
+    assert.doesNotMatch(pack, /先写失败用例|来自本轮快照/)
+  }
+  files.delete(`${baseline}/${chapter}`)
+  assert.match(await loadBuildModeSkills('website', false), /先写失败用例/)
+  overlay = true
+  resolutions = 0
+  assert.match(await loadBuildModeSkills('app', false), /来自本轮快照/)
+  assert.equal(resolutions, 1)
+  info.mode |= 0o020
+  const rejected = await loadBuildModeSkills('app', false)
+  assert.match(rejected, /未能载入 testing/)
+  assert.doesNotMatch(rejected, /来自本轮快照|先写失败用例/)
+})
+
 test('pin native commands to one trusted snapshot; an untrusted helper never falls back to a demo', async t => {
   const base = '/run/oc/platform/appkit-skills'
   const snapshot = `${base}/${'a'.repeat(64)}`

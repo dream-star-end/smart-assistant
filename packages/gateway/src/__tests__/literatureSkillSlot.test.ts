@@ -15,7 +15,7 @@
  * 测试隔离:每个 test 后 setLiteratureSkillProvider(null) 防交叉污染(模块级状态)。
  */
 import * as assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
@@ -236,6 +236,49 @@ describe('buildPromptContext literature slot ordering', () => {
 })
 
 describe('buildSkillsSlot baseline overlay', () => {
+  it('keeps only valid reference chapters out of both the menu and deferred recall', async (t) => {
+    const agentId = 'reference-slot-agent'
+    const baseline = mkdtempSync(join(TEST_HOME, 'catalog-'))
+    const privateRoot = join(TEST_HOME, 'agents', agentId, 'skills')
+    t.after(() => {
+      rmSync(baseline, { recursive: true, force: true })
+      rmSync(privateRoot, { recursive: true, force: true })
+    })
+    const put = (root: string, slug: string, tags = '') => {
+      mkdirSync(join(root, slug), { recursive: true })
+      writeFileSync(join(root, slug, 'SKILL.md'),
+        `---\nname: ${slug}\ndescription: ${slug} guide\ntags: [${tags}]\n---\n# ${slug}\n`)
+    }
+    put(privateRoot, 'private-parent')
+    put(baseline, 'main-guide')
+    put(baseline, 'part-one', 'reference-for:main-guide')
+    put(baseline, 'ambiguous', 'reference-for:main-guide, reference-for:other')
+    put(baseline, 'other')
+    put(baseline, 'wrong-layer', 'reference-for:private-parent')
+
+    await withEnv({ OPENCLAUDE_BASELINE_SKILLS_DIR: baseline }, async () => {
+      const ctx = { agentId, availableMcpTools: ['skill_search', 'skill_view'] }
+      const menu = await buildSkillsSlot(ctx)
+      const deferred = new Set<string>()
+      await buildSkillsSlot({
+        ...ctx,
+        deferSkills: skills => skills.forEach(s => deferred.add(s.name)),
+      })
+      for (const slug of ['main-guide', 'ambiguous', 'wrong-layer', 'private-parent']) {
+        assert.ok(menu?.content.includes(`**${slug}**`), slug)
+        assert.ok(deferred.has(slug), slug)
+      }
+      assert.doesNotMatch(menu!.content, /\*\*part-one\*\*/)
+      assert.equal(deferred.has('part-one'), false)
+
+      const draft = await buildSkillsSlot({
+        ...ctx,
+        skillEvalDraft: { name: 'part-one', dir: join(baseline, 'part-one') },
+      })
+      assert.match(draft!.content, /\*\*part-one\*\*/)
+    })
+  })
+
   it('includes platform baseline skills when OPENCLAUDE_BASELINE_SKILLS_DIR is set', async () => {
     const baselineRoot = mkdtempSync(join(tmpdir(), 'prompt-baseline-skills-'))
     mkdirSync(join(baselineRoot, 'skill-search'), { recursive: true })

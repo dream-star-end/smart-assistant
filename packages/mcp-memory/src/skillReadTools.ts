@@ -11,12 +11,14 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve, sep } from 'node:path'
 import {
+  groupSkillDirectory,
   parseFrontmatter,
   paths,
   recordLocalSkillSearchHits,
   recordLocalSkillView,
   searchArchivedSkills,
   searchSkillMetadata,
+  type SkillMetadata,
   type SkillStore,
 } from '@openclaude/storage'
 import { postJsonToGateway } from './gatewayClient.js'
@@ -200,7 +202,9 @@ export async function handleSkillListRead(
   args?: { source?: string },
 ): Promise<SkillReadToolResult> {
   const env = ctx.env
-  let list = applySkillEvalArmToList(await skills.list(), env)
+  const visible = applySkillEvalArmToList(await skills.list(), env)
+  const directory = groupSkillDirectory(visible, readEvalArm(env).draftName)
+  let list = directory.roots
   const sourceFilter = args?.source?.trim().toLowerCase()
   if (sourceFilter) {
     if (sourceFilter !== 'platform' && sourceFilter !== 'user') {
@@ -208,7 +212,10 @@ export async function handleSkillListRead(
     }
     list = list.filter((s) => s.source === sourceFilter)
   }
-  if (list.length === 0) {
+  const topicCount = visible.filter(row =>
+    directory.parentByName.has(row.name) && (!sourceFilter || row.source === sourceFilter),
+  ).length
+  if (list.length === 0 && !topicCount) {
     return {
       content: [
         {
@@ -223,6 +230,9 @@ export async function handleSkillListRead(
   const platform = list.filter((s) => s.source === 'platform')
   const user = list.filter((s) => s.source === 'user')
   const lines = [`You have ${list.length} skill(s):`, '']
+  if (topicCount) {
+    lines.push(`${topicCount} additional references are available on demand. Search a topic or the exact parent name with skill_search; skill_view still accepts the original name.`, '')
+  }
   const pushSection = (heading: string, items: typeof list) => {
     if (items.length === 0) return
     lines.push(heading)
@@ -243,6 +253,59 @@ export async function handleSkillListRead(
   return { content: [{ type: 'text', text: lines.join('\n') }] }
 }
 
+// Search keeps topic-specific vocabulary and the original direct read path.
+// Routing metadata itself must not boost every topic on a parent-name query.
+function prepareSkillSearch(visible: SkillMetadata[], draftName: string, query: string) {
+  const { parentByName } = groupSkillDirectory(visible, draftName)
+  const topics: string[] = []
+  const list = visible.map(s => {
+    const parent = parentByName.get(s.name)
+    if (parent === query) topics.push(s.name)
+    if (!s.tags?.some(tag => tag.startsWith('reference-for:'))) return s
+    return { ...s, tags: s.tags.filter(tag => !tag.startsWith('reference-for:')) }
+  })
+  function describe(row: SkillMetadata) {
+    const parent = parentByName.get(row.name)
+    if (parent) return `[reference for ${parent}] ${row.description}`
+    if (query !== row.name || !topics.length) return row.description
+    return `${row.description}\nOn demand (skill_view by name): ${topics.join(', ')}`
+  }
+  // Do not let a semantic alternative displace an explicitly requested topic.
+  const exact = topics.length > 0 || parentByName.has(query) ||
+    list.some(s => parentByName.has(s.name) && s.tags?.includes(`alias:${query}`))
+  return { list, describe, exact }
+}
+
+async function semanticSearchResult(
+  ctx: SkillReadContext,
+  query: string,
+  limit: number | undefined,
+  list: SkillMetadata[],
+  describe: (row: SkillMetadata) => string,
+  exact: boolean,
+): Promise<SkillReadToolResult | null> {
+  if (!ctx.allowSideEffects || exact) return null
+  const semantic = await semanticSkillRank(list, query, limit, ctx.env)
+  if (!semantic) return null
+  const byName = new Map(list.map(s => [s.name, s]))
+  const matched = semantic.flatMap(r => {
+    const s = byName.get(r.name)
+    return s ? [{ r, s }] : []
+  })
+  if (!matched.length) return null
+  await recordLocalSkillSearchHits(matched.map(({ r }) => r.name), 'user').catch(() => {})
+  const lines = [`Found ${matched.length} relevant skill(s) for "${query}" (semantic):`, '']
+  for (const { r, s } of matched) {
+    lines.push(`### ${r.name} [source: ${s.source}, relevance: ${r.score.toFixed(3)}]`)
+    lines.push(describe(s))
+    if (s.tags?.length) lines.push(`tags: ${s.tags.join(', ')}`)
+    if (s.related_skills?.length) lines.push(`related_skills: ${s.related_skills.join(', ')}`)
+    lines.push('')
+  }
+  lines.push('Next: call `skill_view(name)` (or `oc-memory skill-view <name>`) for the best match before applying it.')
+  return { content: [{ type: 'text', text: lines.join('\n') }] }
+}
+
 export async function handleSkillSearchRead(
   skills: SkillStore,
   args: { query: string; limit?: number } | undefined,
@@ -253,32 +316,11 @@ export async function handleSkillSearchRead(
   if (!query) return readError('query required')
 
   const { exclude, draftName, draftDir } = readEvalArm(env)
-  const list = applySkillEvalArmToList(await skills.list(), env)
+  const visible = applySkillEvalArmToList(await skills.list(), env)
+  const { list, describe, exact } = prepareSkillSearch(visible, draftName, query)
 
-  if (ctx.allowSideEffects) {
-    const semantic = await semanticSkillRank(list, query, args?.limit, env)
-    if (semantic) {
-      const byName = new Map(list.map((s) => [s.name, s]))
-      const matched = semantic.map((r) => ({ r, s: byName.get(r.name) })).filter((x) => x.s)
-      if (matched.length > 0) {
-        await recordLocalSkillSearchHits(
-          matched.map(({ r }) => r.name),
-          'user',
-        ).catch(() => {})
-        const lines = [`Found ${matched.length} relevant skill(s) for "${query}" (semantic):`, '']
-        for (const { r, s } of matched) {
-          lines.push(`### ${r.name} [source: ${s!.source}, relevance: ${r.score.toFixed(3)}]`)
-          lines.push(s!.description)
-          if (s!.tags && s!.tags.length > 0) lines.push(`tags: ${s!.tags.join(', ')}`)
-          if (s!.related_skills && s!.related_skills.length > 0)
-            lines.push(`related_skills: ${s!.related_skills.join(', ')}`)
-          lines.push('')
-        }
-        lines.push('Next: call `skill_view(name)` (or `oc-memory skill-view <name>`) for the best match before applying it.')
-        return { content: [{ type: 'text', text: lines.join('\n') }] }
-      }
-    }
-  }
+  const semantic = await semanticSearchResult(ctx, query, args?.limit, list, describe, exact)
+  if (semantic) return semantic
 
   const hits = searchSkillMetadata(list, query, args?.limit)
   if (hits.length === 0) {
@@ -292,8 +334,8 @@ export async function handleSkillSearchRead(
       hiddenNames.size > 0 ? archivedRaw.filter((h) => !hiddenNames.has(h.target)) : archivedRaw
     const baseLines = [
       `No matching skills found for "${query}".`,
-      'Try a broader query or call `skill_list()` (or `oc-memory skill-list`) to browse all available skills.',
-      'If this was a reusable workflow you just validated, create it with `skill_save` after the task is complete.',
+      'Try a broader query or call `skill_list()` (or `oc-memory skill-list`) to browse the main guides.',
+      'A search miss alone is not a reason to create a skill.',
     ]
     if (archivedHits.length > 0) {
       baseLines.push(
@@ -323,7 +365,7 @@ export async function handleSkillSearchRead(
   }
   for (const s of hits) {
     lines.push(`### ${s.name} [source: ${s.source}, score: ${s.score}]`)
-    lines.push(s.description)
+    lines.push(describe(s))
     if (s.tags && s.tags.length > 0) lines.push(`tags: ${s.tags.join(', ')}`)
     if (s.related_skills && s.related_skills.length > 0)
       lines.push(`related_skills: ${s.related_skills.join(', ')}`)
