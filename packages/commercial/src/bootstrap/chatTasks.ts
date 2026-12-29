@@ -1,5 +1,9 @@
 import { isAssistantPrimarySessionId } from '@openclaude/protocol'
-import { readTapeRecordPayload, verifyClientSessionOwnership } from '@openclaude/storage'
+import {
+  getClientSession,
+  readTapeRecordPayload,
+  verifyClientSessionOwnership,
+} from '@openclaude/storage'
 import { formatChatErrorReason } from '../chatApps/chatErrorReason.js'
 import type {
   ChatTasks,
@@ -21,7 +25,6 @@ interface Row {
   failure?: string | null
   approval?: boolean
   ended?: Date | null
-  title?: string | null
   tape?: string | null
   sha?: string | null
   anchor?: string | null
@@ -39,7 +42,6 @@ async function loadTask(
 ): Promise<Row | undefined> {
   const result = await pool.query<Row>(
     `SELECT d.status, d.outcome, d.failure_code AS failure, d.terminal_at AS ended,
-       s.title AS title,
        EXISTS(SELECT 1 FROM turn_permission_requests p
         WHERE p.user_id=d.user_id AND p.session_id=d.session_id
           AND p.client_message_id=d.client_message_id
@@ -60,8 +62,6 @@ async function loadTask(
           AND (t.visible_head->>'truncated')='true'
         THEN LEFT(t.visible_head->>'text',16384) END AS "headPreview"
      FROM turn_dispatches d
-     LEFT JOIN client_sessions s
-       ON s.id=d.session_id AND s.user_id=$4 AND s.deleted_at IS NULL
      LEFT JOIN client_session_turn_tapes t
        ON t.session_id=d.session_id AND t.user_id=$4 AND t.agent_id=d.agent_id
       AND t.client_message_id=d.client_message_id AND t.dispatch_id=d.dispatch_id
@@ -126,6 +126,7 @@ async function finalText(target: ChatTaskTarget, row: Row, payload: typeof readT
 interface Dependencies {
   verify?: typeof verifyClientSessionOwnership
   load?: (target: ChatTaskTarget) => Promise<Row | undefined>
+  sessionTitle?: (peer: string, userId: string) => Promise<string | undefined>
   payload?: typeof readTapeRecordPayload
   admit?: typeof admitDurableControl
   pool?: typeof getPool
@@ -171,8 +172,12 @@ function enrichCompletedResult(
   return result
 }
 
-function buildWebNotice(row: Row, answer: string | undefined): WebTaskNoticeResult | undefined {
-  const rawTitle = typeof row.title === 'string' ? row.title.replace(/\s+/gu, ' ').trim() : ''
+function buildWebNotice(
+  rawSessionTitle: string | undefined,
+  answer: string | undefined,
+): WebTaskNoticeResult | undefined {
+  const rawTitle =
+    typeof rawSessionTitle === 'string' ? rawSessionTitle.replace(/\s+/gu, ' ').trim() : ''
   const title = rawTitle && rawTitle !== '新会话' ? rawTitle : undefined
   const out: WebTaskNoticeResult = {}
   if (title) out.title = title
@@ -194,6 +199,10 @@ export function createChatTasks(
   const verify = deps.verify ?? verifyClientSessionOwnership
   const pool = deps.pool ?? getPool
   const load = deps.load ?? ((target: ChatTaskTarget) => loadTask(target, pool()))
+  const readTitle =
+    deps.sessionTitle ??
+    (async (peer: string, userId: string) =>
+      (await getClientSession(peer, userId, { view: 'timeline' }))?.title)
   const payload = deps.payload ?? readTapeRecordPayload
   const owns = async (target: ChatTaskTarget) =>
     isValidImTarget(target) && (await verify(target.peer, MASTER_USER_PREFIX + target.uid)) === 'owner'
@@ -225,12 +234,14 @@ export function createChatTasks(
       if (!(await ownsWeb(target))) return
       const row = await load(target)
       if (!row || describe(row) !== 'completed') return
-      const answer =
-        (await finalText(target, row, payload).catch(() => undefined)) ??
-        row.headPreview ??
-        undefined
+      const [answer, title] = await Promise.all([
+        finalText(target, row, payload)
+          .catch(() => undefined)
+          .then((text) => text ?? row.headPreview ?? undefined),
+        readTitle(target.peer, MASTER_USER_PREFIX + target.uid).catch(() => undefined),
+      ])
       if (!(await ownsWeb(target))) return
-      return buildWebNotice(row, answer)
+      return buildWebNotice(title, answer)
     },
     async stop(target) {
       const frame = pairedStopFrame(target.uid, target.peer, target.message)

@@ -233,10 +233,10 @@ test('recall uses only final text, keeps clean DM paths, redacts secrets/groups,
 
 test('readWebNotice returns owner-verified web session title, cleaned body and deliverables, with headPreview fallback', async () => {
   let owner = true
+  let title: string | undefined = '  宿主机排查  '
   let row: {
     status: string
     outcome?: string
-    title?: string
     body?: string
     headPreview?: string
     tape?: string
@@ -245,12 +245,15 @@ test('readWebNotice returns owner-verified web session title, cleaned body and d
     ordinal?: number
   } = {
     ...finished,
-    title: '  宿主机排查  ',
     body: `结论已完成，报告见 ${file}\n\`\`\`ui\n{"type":"next","text":"hidden"}\n\`\`\``,
   }
   const tasks = createChatTasks(ctx, {
     verify: async () => (owner ? 'owner' : 'forbidden'),
     load: async () => row,
+    sessionTitle: async (peer, userId) => {
+      assert.deepEqual([peer, userId], ['webmy7zefec73autu', 'c:7'])
+      return title
+    },
   })
   const webTarget = { uid: '7', peer: 'webmy7zefec73autu', message: 'm-my86hp80-e-8g0u', group: false }
   assert.deepEqual(await tasks.readWebNotice!(webTarget), {
@@ -258,7 +261,8 @@ test('readWebNotice returns owner-verified web session title, cleaned body and d
     text: '结论已完成，报告见 报告.pdf',
     files: [file],
   })
-  row = { status: 'terminal', outcome: 'completed', title: '新会话', headPreview: '阶段性完整摘要' }
+  title = '新会话'
+  row = { status: 'terminal', outcome: 'completed', headPreview: '阶段性完整摘要' }
   assert.deepEqual(await tasks.readWebNotice!(webTarget), {
     text: '阶段性完整摘要',
   })
