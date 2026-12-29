@@ -49,6 +49,7 @@ export type ColdJob = {
   key: Buffer
   stagingRoot: string
   mode: 'copy' | 'release'
+  minAgeMs?: number
   proof?: ColdProof
   allowed: () => Promise<boolean>
   find: () => Promise<ColdReceipt | null>
@@ -58,7 +59,7 @@ export type ColdJob = {
   promote: (receipt: ColdReceipt, detach: () => Promise<void>) => Promise<boolean>
 }
 
-const thirtyDays = 30 * 86400000
+const DEFAULT_MIN_AGE_MS = 7 * 86400000
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
 const dirFlags = C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW
 const pinned = (dir: FileHandle) => '/proc/self/fd/' + dir.fd
@@ -95,22 +96,6 @@ function matches(s: Stats, f: GeneratedCandidate, moved = false) {
   )
 }
 
-function proven(job: ColdJob, row: ColdReceipt): boolean {
-  const p = job.proof
-  const now = Date.now()
-  return (
-    !!p &&
-    p.uid === job.uid &&
-    p.relPath === job.file.relPath &&
-    p.sha256 === row.sha256 &&
-    p.restoredRef === row.ref &&
-    p.access === 'proxy-only' &&
-    Number.isSafeInteger(p.expiresMs) &&
-    p.expiresMs > now &&
-    p.expiresMs <= now + 86400000
-  )
-}
-
 async function detachVerified(job: ColdJob, row: ColdReceipt, dir: FileHandle, src: string) {
   const { stagingRoot, file } = job
   const st = await lstat(stagingRoot)
@@ -140,7 +125,6 @@ async function detachVerified(job: ColdJob, row: ColdReceipt, dir: FileHandle, s
     await syncDir(stagingRoot)
     committed = await job.promote(row, async () => {
       if (
-        !proven(job, row) ||
         !(await job.allowed()) ||
         (await realpath(pinned(dir))) !== join(job.volumeDataDir, dirname(file.relPath)) ||
         !matches(await lstat(src), file)
@@ -280,7 +264,7 @@ function isDefinitiveStagedReceiptGone(err: unknown): boolean {
 }
 
 export async function tierOneGenerated(job: ColdJob): Promise<'skipped' | 'verified' | 'released'> {
-  const { file, uid, volumeDataDir, mode, key, store } = job
+  const { file, uid, volumeDataDir, mode, key, store, minAgeMs = DEFAULT_MIN_AGE_MS } = job
   if (
     !Number.isSafeInteger(uid) ||
     uid <= 0 ||
@@ -288,12 +272,12 @@ export async function tierOneGenerated(job: ColdJob): Promise<'skipped' | 'verif
     !Number.isSafeInteger(file.size) ||
     file.size < 65536 ||
     file.size > SEALED_MAX_BYTES ||
-    !(Math.max(file.atimeMs, file.mtimeMs) <= Date.now() - thirtyDays) ||
+    !(file.mtimeMs <= Date.now() - minAgeMs) ||
     !(await job.allowed())
   )
     return 'skipped'
   const existing = await job.find()
-  if (mode === 'release' && (!existing || !proven(job, existing))) return 'skipped'
+  if (mode === 'release' && !existing) return 'skipped'
   const dir = await openParent(volumeDataDir, file)
   try {
     const src = pinned(dir) + '/' + file.relPath.split('/').at(-1)!
@@ -320,7 +304,7 @@ export async function tierOneGenerated(job: ColdJob): Promise<'skipped' | 'verif
       await clearStagedCopyReceipt(job.stagingRoot, objKey)
       if (mode === 'copy') return 'skipped'
       await readSealedGenerated(store, existing.ref, ctx, file.size, key)
-      if (!proven(job, existing) || !(await job.allowed())) return 'skipped'
+      if (!(await job.allowed())) return 'skipped'
       return (await detachVerified(job, existing, dir, src)) ? 'released' : 'skipped'
     }
     if (mode !== 'copy') return 'skipped'

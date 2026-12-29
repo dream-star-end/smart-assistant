@@ -44,13 +44,30 @@ class TestScope(unittest.TestCase):
         for paths, expected in [
             ([WEB], "master"), ([MASTER], "master"), ([TURN], "turn"),
             ([TURN, "packages/gateway/src/__tests__/terminal.test.ts"], "turn"),
+            (["docs/ops/guide.md"], "master"),
+            (["README.md"], "master"),
+            (["skills/demo/SKILL.md"], "master"),
+            (["scripts/host/oc-host-cmd-gate.sh"], "master"),
+            (["deploy/v5/config.json"], "master"),
+            (["packages/web-react/index.html", "docs/notes.md"], "master"),
+            (["packages/commercial/scripts/generated-cold-tier.ts"], "master"),
             (["packages/gateway/src/session/recallTrace.ts"], "full"),  # pre-1751 builder
             ([WEB, BOOT], "full"), ([TURN, WEB], "full"),
             (["packages/gateway/src/sessionSubmit.ts"], "full"),
             (["packages/commercial/src/agent-sandbox/v3ImageHandoff.ts"], "full"),
         ]:
             want = self.commit(*paths)
-            self.assertEqual(scope["classify"](self.repo, want, want, want), expected)
+            self.assertEqual(scope["classify"](self.repo, want, want, want), expected, paths)
+        # Executable regular scripts (100755) are allowed; symlinks (120000) are still rejected.
+        script = self.repo / "scripts/run-check.sh"
+        script.parent.mkdir(exist_ok=True, parents=True)
+        script.write_text("#!/bin/sh\necho ok\n")
+        script.chmod(0o755)
+        self.git("add", ".")
+        self.git("commit", "-qm", "exec-script")
+        exec_sha = self.git("rev-parse", "HEAD")
+        self.assertEqual(scope["classify"](self.repo, exec_sha, exec_sha, exec_sha), "master")
+
         self.git("checkout", "-q", "--detach", self.base)
         locked = self.commit(WEB, BOOT)
         self.git("checkout", "-q", "--detach", self.base)
@@ -85,7 +102,9 @@ class TestScope(unittest.TestCase):
             scope["refresh"](db, self.repo, sha, "/live")
             return db.execute("SELECT train_id,surface FROM release_verify_scope_v1").fetchall()
         self.assertEqual(train("a", live), [("a", "master")])
-        self.assertEqual(train("b", self.commit(WEB)), [("b", "full")])
+        # A later PR touching the same frontend file keeps the earlier PR's master scope.
+        self.assertEqual(train("b", self.commit(WEB)), [("b", "master")])
+        # Rollback before want still reverts to full.
         self.assertEqual(train("c", self.base), [("c", "full")])
         self.assertEqual(db.execute("SELECT status,attempts FROM outbox").fetchone(), ("pending", 0))
 

@@ -15,7 +15,8 @@ export interface GeneratedCandidate {
 
 const media =
   /\.(?:avif|gif|jpe?g|png|webp|bmp|tiff?|mp4|mov|m4v|webm|mkv|mp3|wav|flac|ogg|m4a|aac|opus)$/i
-const documents = /\.(?:pdf|docx|pptx|xlsx|odt|odp|ods)$/i
+const documents = /\.(?:pdf|docx|pptx|xlsx|odt|odp|ods|zip|csv|json)$/i
+const DEFAULT_MIN_AGE_DAYS = 7
 const temporary =
   /(?:^|[._-])(?:tmp|temp|part|partial|crdownload|download|swp|bak|lock|pending|staging)(?:$|[._-])/i
 
@@ -105,7 +106,7 @@ async function openVolume(base: string): Promise<FileHandle | null> {
 }
 
 function lastUse(file: GeneratedCandidate): number {
-  return Math.max(file.mtimeMs, file.atimeMs)
+  return file.mtimeMs
 }
 
 export async function scanGeneratedCandidates(args: {
@@ -113,6 +114,7 @@ export async function scanGeneratedCandidates(args: {
   nowMs: number
   maxEntries: number
   maxFiles: number
+  minAgeDays?: number
   cursor?: string
   shouldStop?: () => Promise<boolean>
 }): Promise<{
@@ -121,17 +123,19 @@ export async function scanGeneratedCandidates(args: {
   stopped: boolean
   nextCursor?: string
 }> {
-  const { volumeDataDir, maxEntries, maxFiles, nowMs } = args
+  const { volumeDataDir, maxEntries, maxFiles, nowMs, minAgeDays = DEFAULT_MIN_AGE_DAYS } = args
   if (
     !Number.isFinite(nowMs) ||
     nowMs <= 0 ||
+    !Number.isFinite(minAgeDays) ||
+    minAgeDays < 0 ||
     ![maxEntries, maxFiles].every((n) => Number.isSafeInteger(n) && n > 0)
   ) {
     throw new Error('Invalid generated scan bounds')
   }
   const start = parseCursor(args.cursor)
   const offsets = [...start.offsets]
-  const cutoff = nowMs - 30 * 86_400_000
+  const cutoff = nowMs - minAgeDays * 86_400_000
   const candidates: GeneratedCandidate[] = []
   let visited = 0
   let reads = 0
@@ -153,8 +157,7 @@ export async function scanGeneratedCandidates(args: {
         (st.mode & 0o7111) !== 0 ||
         !Number.isSafeInteger(st.ino) ||
         st.size < 64 * 1024 ||
-        st.size > 64 * 1024 * 1024 ||
-        !(st.mtimeMs <= cutoff && st.atimeMs <= cutoff)
+        !(st.mtimeMs <= cutoff)
       )
         return
       const { size, mtimeMs, ctimeMs, atimeMs, ino, dev } = st

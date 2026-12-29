@@ -11,7 +11,7 @@ import {
 import type { ColdVolumeFileBlobStore } from './coldVolumeFiles.js'
 
 export const SEALED_GENERATED_PREFIX = 'ocv1:'
-export const SEALED_MAX_BYTES = 64 * 1024 * 1024
+export const SEALED_MAX_BYTES = 512 * 1024 * 1024
 export const GCS_REF_PREFIX = 'ocv1:gcs:'
 export const COMMERCIAL_GCS_BUCKET = /^oc-commercial-[a-z0-9][a-z0-9-]{0,47}[a-z0-9]$/
 export type GcsVersion = { bucket: string; generation: string; sha: string }

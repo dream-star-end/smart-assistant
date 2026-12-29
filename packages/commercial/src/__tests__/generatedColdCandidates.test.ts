@@ -42,14 +42,16 @@ async function fixture(t: TestContext) {
   return { root, dir, args, add }
 }
 
-test('coldness uses both clocks, inclusive size/age limits and exact identity; touches no data', async (t) => {
+test('coldness uses mtime with configurable 7d default, allows >64MiB and .zip/.csv/.json, and touches no data', async (t) => {
   const { args, add } = await fixture(t)
-  const oldest = await add('报告/图 1.PNG', minimum, 60, 55)
-  await add('next.pdf', maximum, 30)
-  await add('never-read-but-changed.pdf', minimum, 29, 60)
-  await add('read-recently.pdf', minimum, 60, 29)
+  const oldest = await add('报告/图 1.PNG', minimum, 60, 1)
+  await add('next.pdf', maximum, 7, 1)
+  await add('large-video.mp4', maximum + 1024, 14, 1)
+  await add('bundle.zip', minimum, 10, 1)
+  await add('table.csv', minimum, 9, 1)
+  await add('export.json', minimum, 8, 1)
+  await add('too-recent.pdf', minimum, 6, 60)
   await add('too-small.mp3', minimum - 1)
-  await add('too-large.mp4', maximum + 1)
   await add('../uploads/not-generated.pdf')
   const before = await lstat(oldest)
   const result = await scanGeneratedCandidates(args)
@@ -57,7 +59,14 @@ test('coldness uses both clocks, inclusive size/age limits and exact identity; t
   assert.equal(result.nextCursor, undefined)
   assert.deepEqual(
     result.candidates.map((f) => f.relPath),
-    ['generated/报告/图 1.PNG', 'generated/next.pdf'],
+    [
+      'generated/报告/图 1.PNG',
+      'generated/large-video.mp4',
+      'generated/bundle.zip',
+      'generated/table.csv',
+      'generated/export.json',
+      'generated/next.pdf',
+    ],
   )
   const { size, mtimeMs, ctimeMs, atimeMs, ino, dev } = before
   assert.deepEqual(result.candidates[0], {
@@ -69,8 +78,14 @@ test('coldness uses both clocks, inclusive size/age limits and exact identity; t
     ino,
     dev,
   })
-  assert.equal(result.candidates[1].size, maximum)
+  assert.equal(result.candidates[1].size, maximum + 1024)
   assert.deepEqual(await lstat(oldest), before)
+  // Custom minAgeDays=30 keeps only files older than 30 days by mtime.
+  const older = await scanGeneratedCandidates({ ...args, minAgeDays: 30 })
+  assert.deepEqual(
+    older.candidates.map((f) => f.relPath),
+    ['generated/报告/图 1.PNG'],
+  )
 })
 
 test('hidden and unsafe names, executable files, links and non-generated paths stay local', async (t) => {
@@ -85,7 +100,6 @@ test('hidden and unsafe names, executable files, links and non-generated paths s
     'a.db',
     'a.sh',
     'x.html',
-    'a.zip',
     'a.docm',
     '报告[1].pdf',
     'a?.pdf',
@@ -159,10 +173,10 @@ test('small pages visit nested cold candidates once even when earlier files rema
   }
 })
 
-test('file cap keeps the oldest by last use, not merely the oldest mtime', async (t) => {
+test('file cap keeps the oldest by mtime across paged cursors', async (t) => {
   const { args, add } = await fixture(t)
-  await add('low-mtime.pdf', minimum, 80, 31)
-  await add('oldest.pdf', minimum, 45, 65)
+  await add('oldest.pdf', minimum, 80, 1)
+  await add('newer.pdf', minimum, 45, 65)
   const page = await scanGeneratedCandidates({ ...args, maxFiles: 1 })
   assert.deepEqual(
     page.candidates.map((f) => f.relPath),
@@ -171,7 +185,7 @@ test('file cap keeps the oldest by last use, not merely the oldest mtime', async
   const next = await scanGeneratedCandidates({ ...args, maxFiles: 1, cursor: page.nextCursor })
   assert.deepEqual(
     next.candidates.map((f) => f.relPath),
-    ['generated/low-mtime.pdf'],
+    ['generated/newer.pdf'],
   )
 })
 

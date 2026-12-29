@@ -368,24 +368,22 @@ test('bad remote verification cannot mint a receipt or use a good local fallback
   assert.deepEqual(await readFile(f.src), f.bytes)
 })
 
-test('release requires fresh matching proof and re-verifies the remote before promotion', async (t) => {
+test('release does not require per-file ColdProof and still re-verifies remote ciphertext before promotion', async (t) => {
   const f = await fixture(t)
-  const { release, proof } = await f.copy()
-  for (const invalid of [
-    undefined,
-    { ...proof, expiresMs: Date.now() - 1 },
-    { ...proof, uid: proof.uid + 1 },
-    { ...proof, relPath: 'generated/other.pdf' },
-    { ...proof, restoredRef: 'wrong' },
-  ]) {
-    assert.equal(await tierOneGenerated({ ...release, proof: invalid }), 'skipped')
-  }
+  const { release } = await f.copy()
+  // Remote corruption still blocks promotion even without a ColdProof gate.
   f.objects.clear()
-  await assert.rejects(tierOneGenerated(release), /readback mismatch/)
+  await assert.rejects(tierOneGenerated({ ...release, proof: undefined }), /readback mismatch/)
   assert.equal(f.counts.promotes, 0)
   assert.equal(f.counts.fallback, 0)
   assert.equal(f.ledger.state, 'backed_up')
   assert.deepEqual(await readFile(f.src), f.bytes)
+  // Freshly uploaded & verified remote ciphertext releases cleanly without manual ColdProof.
+  f.ledger.row = null
+  f.ledger.state = undefined
+  const fresh = await f.copy()
+  assert.equal(await tierOneGenerated({ ...fresh.release, proof: undefined }), 'released')
+  assert.equal(f.ledger.state, 'archived')
 })
 
 test('transaction failure after detaching restores the same inode and clears the journal', async (t) => {

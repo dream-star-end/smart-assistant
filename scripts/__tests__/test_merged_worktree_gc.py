@@ -33,18 +33,21 @@ class GuardTest(unittest.TestCase):
             self.assertEqual(gc.note_pressure(state, 90, 100), 0)
             self.assertEqual(gc.note_pressure(state, 87, 0), 0)
 
-    def test_ticket_evidence_is_required_for_all_shared_tasks(self):
+    def test_ticket_evidence_is_required_for_tagged_tasks_and_untagged_trees_are_allowed(self):
         meta = {'branch': 'refs/heads/fix/ocv5-1234-gc', 'HEAD': 'f'*40}
         with patch.object(gc, 'git', return_value=b'also OCV5-9876'):
             self.assertFalse(gc.accepted(self.root, self.root/'wt-1234', meta, {'OCV5-1234'}))
             self.assertTrue(gc.accepted(self.root, self.root/'wt-1234', meta,
                                         {'OCV5-1234', 'OCV5-9876'}))
+        # Clean merged worktrees without an OCV5-NNN ticket prefix are allowed.
+        untagged = {'branch': 'refs/heads/feat/build-pool-cleanup', 'HEAD': 'a'*40}
+        self.assertTrue(gc.accepted(self.root, self.root/'wt-plan-a-buildpool', untagged, set()))
         with patch.object(gc.subprocess, 'check_output', side_effect=OSError):
             self.assertEqual(gc.accepted_tickets(), set())
 
     def test_pages_are_bounded_and_fresh(self):
-        def page(*ids):
-            return json.dumps({'total': 5, 'items': [
+        def page(*ids, total=5):
+            return json.dumps({'total': total, 'items': [
                 {'identifier': 'OCV5-' + str(i), 'status': 'done'} for i in ids]})
 
         want = {'OCV5-5', 'OCV5-2'}
@@ -56,11 +59,15 @@ class GuardTest(unittest.TestCase):
             self.assertFalse(want <= gc.accepted_tickets(want))
             self.assertEqual([c.args[0][-1] for c in cmd.call_args_list], ['0', '2', '0', '2', '4'])
             self.assertIn('--project-id', cmd.call_args.args[0])
+        # Total growing mid-pagination no longer drops the entire done set.
+        with patch.object(gc, 'TICKET_PAGE', 2), patch.object(
+                gc.subprocess, 'check_output', side_effect=[page(5, 4, total=4), page(3, 2, total=5)]):
+            self.assertTrue(want <= gc.accepted_tickets(want))
         with patch.multiple(gc, TICKET_PAGE=2, MAX_PAGES=1), patch.object(
                 gc.subprocess, 'check_output', return_value=page(5, 4)) as cmd:
             self.assertNotIn('OCV5-2', gc.accepted_tickets(want))
             cmd.assert_called_once()
-        for bad in (page(5, 4), page(3), page(3, 2).replace('done', 'running'),
+        for bad in (page(3, 2).replace('done', 'running'),
                     page(3, 2).replace('OCV5-', 'FOREIGN-'), b'{', OSError()):
             with patch.object(gc, 'TICKET_PAGE', 2), patch.object(
                     gc.subprocess, 'check_output', side_effect=[page(5, 4), bad]):
@@ -259,17 +266,20 @@ class GuardTest(unittest.TestCase):
     def test_personal_vetoes_avoid_full_reverse_walk_and_explain_holds(self):
         text, incoming = self._screen({
             'wt-12': 'dirty', 'wt-12-i': 'ignored', 'wt-12-s': 'sensitive',
-            'wt-12-m': 'submodule', 'wt-12-r': 'recent', 'wt-unassigned': 'none',
-            'wt-14': 'missing',
+            'wt-12-m': 'submodule', 'wt-12-r': 'recent', 'wt-14': 'missing',
         })
         incoming.assert_not_called()
         for reason in ('dirty', 'ignored', 'sensitive', 'submodule'):
             self.assertIn('[SKIP:' + reason + ']', text)
-        self.assertIn('wt-unassigned ticket=unidentified', text)
         self.assertIn('wt-14 missingDone=OCV5-14', text)
         self.assertIn('wt-12-r recheckUTC=1970-01-02T09:46:40Z', text)
         self.assertIn('accepted=4 candidates=0 reverseRoots=0', text)
         self.assertIn('eligible=0', text)
+        # Clean merged worktree without OCV5-NNN prefix is admitted as a candidate.
+        untagged_text, untagged_incoming = self._screen({'wt-unassigned': 'ok'})
+        untagged_incoming.assert_called_once()
+        self.assertIn('accepted=1 candidates=1', untagged_text)
+        self.assertIn('eligible=1', untagged_text)
 
     def test_cross_tree_fence_can_only_reject_a_direct_donor(self):
         def setup(work):

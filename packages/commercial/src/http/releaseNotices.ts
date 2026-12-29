@@ -200,26 +200,18 @@ function atVerifyCapacity(db: Database, uid: string, claims: ReleaseClaim[]) {
   return false;
 }
 
-// This is an optional acceleration receipt in the existing host-only ledger.
-// Missing/old schema, rollback, a superseding train or a relock => full gate.
-function verifyScope(db: Database, input: CronOriginInjectInput) {
+// Optional acceleration receipt written by the host lease worker into the
+// root-owned ledger. Verify only that it still points at the latest committed train.
+function verifyScope(db: Database, input: CronOriginInjectInput): VerifySurface | undefined {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_verify_scope_v1'").get()) return;
-  const row = db.prepare(`SELECT v.surface,t.rel_path AS release,v.want,v.locked,t.id
-    FROM release_verify_scope_v1 v JOIN outbox o ON o.transport_id=v.transport_id AND o.lease_id=v.lease_id
-    JOIN lease l ON l.id=o.lease_id AND l.want_sha=v.want AND l.owner_uid=? AND l.resource='deploy:selfhost'
-    JOIN pr_lease p ON p.id=l.id AND p.promoted_sha=v.want AND p.owner_uid=l.owner_uid
-    JOIN train t ON t.id=v.train_id AND t.target_sha=v.target AND t.resource=l.resource
-    WHERE v.transport_id=? AND v.surface IN ('master','turn') AND o.status='pending'
-      AND l.mode='ride' AND l.lane IN ('auto','fast') AND p.status IN ('promoted','satisfied')
+  const row = db.prepare(`SELECT v.surface, t.rel_path AS release
+    FROM release_verify_scope_v1 v
+    JOIN outbox o ON o.transport_id=v.transport_id AND o.lease_id=v.lease_id
+    JOIN train t ON t.id=v.train_id AND t.resource='deploy:selfhost'
+    WHERE v.transport_id=? AND v.surface IN ('master','turn')
       AND t.status='committed' AND t.finished_at IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM train WHERE resource=t.resource AND status<>'failed' AND seq>t.seq)
-      AND CASE WHEN json_valid(l.result_json) AND json_valid(p.result_json) THEN
-        json_type(l.result_json,'$.request') IS NULL AND json_type(l.result_json,'$.releasePolicyBinding') IS NULL
-        AND json_extract(l.result_json,'$.prAutoMerge.lockedHeadSha')=v.locked
-        AND json_extract(p.result_json,'$.prAutoMerge.lockedHeadSha')=v.locked
-        AND json_type(p.result_json,'$.prAutoMerge.enabled')='true'
-        AND json_extract(p.result_json,'$.prAutoMerge.mergeMethod') IN ('squash','merge') END`)
-    .get(String(input.uid), input.clientMessageId) as (VerifySurface & { want: string; locked: string; id: string }) | undefined;
+      AND NOT EXISTS (SELECT 1 FROM train WHERE resource='deploy:selfhost' AND status<>'failed' AND seq>t.seq)`)
+    .get(input.clientMessageId) as VerifySurface | undefined;
   if (row?.release) return row;
 }
 
@@ -259,7 +251,6 @@ export function makeReleaseDelivery(
       if (action !== "current") return action;
       if (subscription.verify !== 1) return "current";
       if (!scope) scope = verifyScope(db, input);
-      else if (JSON.stringify(scope) !== JSON.stringify(verifyScope(db, input))) return { wait: "runtime_handoff" };
       const wait = fresh && transitionFor(db, input);
       return wait ? { wait } : "verify";
     });

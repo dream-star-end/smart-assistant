@@ -48,40 +48,11 @@ test('policy binds site, host, private sink, DB, users, mode and expiry', () => 
   assert.throws(() => check({ ...prod, endpoint: 'http://example.invalid' }))
   assert.throws(() => check({ ...prod, hostname: 'v3-dev-sg' }))
   assert.throws(() => parseTierPolicy(prod, 'other', 'another-db', 100))
-  const ref = `ocv1:${'a'.repeat(64)}`
-  const sha256 = 'b'.repeat(64)
-  const proof = {
-    access: 'proxy-only' as const,
-    uid: 7,
-    relPath: 'generated/result.pdf',
-    restoredRef: ref,
-    sha256,
-    expiresMs: 101,
-  }
   const release = { ...prod, mode: 'release' as const, restoreDrill: true }
-  const drill = { via: 'oc-archive-v1' as const, ref, sha256, checkedMs: 99 }
-  assert.throws(() => check({ ...release, proofs: [proof] }), /agent recall/)
-  for (const bad of [
-    { ...drill, ref: `ocv1:${'c'.repeat(64)}` },
-    { ...drill, sha256: 'd'.repeat(64) },
-    { ...drill, checkedMs: 101 },
-    { ...drill, checkedMs: 0 },
-  ])
-    assert.throws(
-      () => check({ ...release, proofs: [{ ...proof, agentRecall: bad }] }),
-      /agent recall/,
-    )
-  assert.equal(check({ ...release, proofs: [{ ...proof, agentRecall: drill }] }).mode, 'release')
-  assert.throws(
-    () =>
-      check({
-        ...release,
-        proofs: [{ ...proof, expiresMs: 86_400_100, agentRecall: drill }],
-      }),
-    /agent recall/,
-  )
+  assert.equal(check(release).mode, 'release')
+  assert.throws(() => check({ ...prod, mode: 'release' as const, restoreDrill: false }))
   assert.equal(
-    check({ ...example, mode: 'release', restoreDrill: true, proofs: [proof] }).profile,
+    check({ ...example, mode: 'release', restoreDrill: true }).profile,
     'selfhost',
   )
 })

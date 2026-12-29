@@ -2158,9 +2158,22 @@ for guarded_dir in "$WT14_OTHER" "$WT14_BADNAME" "$WT14_LINK"; do
   assert_eq "14g: untrusted worktree path skips pool [$guarded_dir]" "" "$(cat "$POOL_LOG_14")"
 done
 
+# 14g2. Root tsc -b --verbose and && chained commands offload cleanly
 : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
-run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck && echo extra" >/dev/null 2>&1 || true
-assert_eq "14g: chained command skips pool" "" "$(cat "$POOL_LOG_14")"
+rc14_v=0
+run_gate_14 "$SLOTS_14_BUSY" "$MEMINFO_OK" "cd ${WT14} && npx tsc -b --verbose" >/dev/null 2>&1 || rc14_v=$?
+assert_eq "14g: npx tsc -b --verbose offloads and bypasses busy heavy-1 (rc=0)" "0" "$rc14_v"
+assert_contains "14g: npx tsc -b --verbose invokes pool root-ts" \
+  "--host-direct --remote-only --allow-dirty root-ts" "$(cat "$POOL_LOG_14")"
+
+: > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
+rc14_chain=0
+out14_chain="$(run_gate_14 "$SLOTS_14_FREE" "$MEMINFO_OK" "cd ${WT14} && npm run typecheck && echo extra-chain" 2>/dev/null)" || rc14_chain=$?
+assert_eq "14g: chained command offloads typecheck then runs tail locally (rc=0)" "0" "$rc14_chain"
+assert_contains "14g: chained command invokes pool typecheck" \
+  "--host-direct --remote-only --allow-dirty typecheck" "$(cat "$POOL_LOG_14")"
+assert_eq "14g: chained command does not rerun typecheck locally" "" "$(cat "$LOCAL_LOG_14")"
+assert_contains "14g: chained command runs tail segment" "extra-chain" "$out14_chain"
 
 : > "$POOL_LOG_14"
 cls14="$(env -u OC_HOST_CLASS -u OC_HOST_GATE_ACTIVE \

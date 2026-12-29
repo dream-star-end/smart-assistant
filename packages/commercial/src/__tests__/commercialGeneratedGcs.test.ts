@@ -111,28 +111,17 @@ function fixture() {
   }
 }
 
-test('GCS enrollment is commercial only, time-limited, and gates release on exact-bucket recall proofs', () => {
+test('GCS enrollment is commercial only, bounded to 30d TTL, and gates release on restoreDrill without per-file proofs', () => {
   const parse = (value: Parameters<typeof parseTierPolicy>[0]) =>
     parseTierPolicy(value, value.hostname, value.database, 100)
-  const gcsRef = `ocv1:gcs:${bucket}:${generation}:${'a'.repeat(64)}`
-  const proofSha = 'b'.repeat(64)
-  const validProof = {
-    access: 'proxy-only' as const,
-    uid: 19,
-    relPath: 'generated/result.pdf',
-    restoredRef: gcsRef,
-    sha256: proofSha,
-    expiresMs: 1000,
-    agentRecall: {
-      via: 'oc-archive-v1' as const,
-      ref: gcsRef,
-      sha256: proofSha,
-      checkedMs: 99,
-    },
-  }
   assert.equal(parse(policy).gcsStage, 'canary')
   assert.equal(parse({ ...policy, gcsStage: 'copy', users: [19] }).gcsStage, 'copy')
   assert.equal(parse({ ...policy, gcsStage: 'copy', users: [19, 20] }).gcsStage, 'copy')
+  // Policy TTL > 1h (e.g. 7 days) is permitted up to 30 days.
+  assert.equal(
+    parse({ ...policy, gcsStage: 'copy', users: [19], expiresMs: 100 + 7 * 86_400_000 }).gcsStage,
+    'copy',
+  )
   assert.equal(
     parse({
       ...policy,
@@ -140,7 +129,6 @@ test('GCS enrollment is commercial only, time-limited, and gates release on exac
       mode: 'release',
       users: [19],
       restoreDrill: true,
-      proofs: [validProof],
     }).gcsStage,
     'release',
   )
@@ -148,51 +136,12 @@ test('GCS enrollment is commercial only, time-limited, and gates release on exac
     { gcsStage: undefined, users: [19] },
     { users: [19] },
     { gcsStage: 'copy' as const },
-    { expiresMs: 3600101 },
-    { mode: 'release' as const, restoreDrill: true, proofs: [validProof] },
-    { gcsStage: 'copy' as const, users: [19], mode: 'release' as const, restoreDrill: true, proofs: [validProof] },
-    { gcsStage: 'release' as const, mode: 'copy' as const, users: [19], restoreDrill: true, proofs: [validProof] },
-    { gcsStage: 'release' as const, mode: 'release' as const, users: [], restoreDrill: true, proofs: [validProof] },
-    { gcsStage: 'release' as const, mode: 'release' as const, users: [19], restoreDrill: false, proofs: [validProof] },
-    { gcsStage: 'release' as const, mode: 'release' as const, users: [19], restoreDrill: true, proofs: [] },
-    { gcsStage: 'release' as const, mode: 'release' as const, users: [19], restoreDrill: true, proofs: [{ ...validProof, agentRecall: undefined }] },
-    {
-      gcsStage: 'release' as const,
-      mode: 'release' as const,
-      users: [19],
-      restoreDrill: true,
-      proofs: [{ ...validProof, restoredRef: `ocv1:${'a'.repeat(64)}`, agentRecall: { ...validProof.agentRecall, ref: `ocv1:${'a'.repeat(64)}` } }],
-    },
-    {
-      gcsStage: 'release' as const,
-      mode: 'release' as const,
-      users: [19],
-      restoreDrill: true,
-      proofs: [
-        {
-          ...validProof,
-          restoredRef: `ocv1:gcs:oc-commercial-other:${generation}:${'a'.repeat(64)}`,
-          agentRecall: {
-            ...validProof.agentRecall,
-            ref: `ocv1:gcs:oc-commercial-other:${generation}:${'a'.repeat(64)}`,
-          },
-        },
-      ],
-    },
-    {
-      gcsStage: 'release' as const,
-      mode: 'release' as const,
-      users: [19],
-      restoreDrill: true,
-      proofs: [{ ...validProof, agentRecall: { ...validProof.agentRecall, checkedMs: 101 } }],
-    },
-    {
-      gcsStage: 'release' as const,
-      mode: 'release' as const,
-      users: [19],
-      restoreDrill: true,
-      proofs: [{ ...validProof, expiresMs: 86_400_100 }],
-    },
+    { expiresMs: 100 + 30 * 86_400_000 + 1 },
+    { mode: 'release' as const, restoreDrill: true },
+    { gcsStage: 'copy' as const, users: [19], mode: 'release' as const, restoreDrill: true },
+    { gcsStage: 'release' as const, mode: 'copy' as const, users: [19], restoreDrill: true },
+    { gcsStage: 'release' as const, mode: 'release' as const, users: [], restoreDrill: true },
+    { gcsStage: 'release' as const, mode: 'release' as const, users: [19], restoreDrill: false },
     { hostname: 'v3-dev-sg' },
     { database: 'openclaude_v5_selfhost' },
     { profile: 'selfhost' as const },

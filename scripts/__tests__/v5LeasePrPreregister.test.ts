@@ -1707,44 +1707,62 @@ echo "merged #1401"`,
     assert.match(f.sessionDeliveries[0].text, /head SHA 漂移/)
   })
 
-  test('16b. A matching auto-merge successor retires only its own pending head drift before dispatch', async (t) => {
+  test('16b. Auto-merge relock retires prior prHeadDrift callback across multi-commit push and ticket binding', async (t) => {
     const f = await createPrFixture(t, 'demo')
     const setHead = (sha: string) => f.setPr(1602, {
       number: 1602, state: 'open', merged: false, merged_at: null, draft: false, mergeable: true,
       mergeable_state: 'blocked', base: { ref: 'feat/v5-aurora-rewrite' }, head: { ref: 'fix/drift', sha },
     })
-    const register = async (session = 'origin', ticket = 'OCV5-1602', auto = true) => {
-      const r = await f.runCli([
+    const register = async (
+      opts: { session?: string; ticket?: string; auto?: boolean; uid?: string } = {},
+    ) => {
+      const { session = 'origin', ticket, auto = true, uid } = opts
+      const args = [
         'register', '--resource', 'deploy:selfhost', '--pr', '1602', '--owner', 'same',
-        '--ticket', ticket, ...(auto ? ['--auto-merge'] : []),
-      ], { OC_SESSION_KEY: `agent:main:webchat:dm:${session}` })
+        ...(ticket ? ['--ticket', ticket] : []),
+        ...(auto ? ['--auto-merge'] : []),
+      ]
+      const r = await f.runCli(args, {
+        OC_SESSION_KEY: `agent:main:webchat:dm:${session}`,
+        ...(uid ? { OC_USER_ID: uid } : {}),
+      })
       assert.equal(r.status, 0, r.stderr)
     }
+
+    // Scenario 1: Push 2 commits (A -> B drift -> C relock) still retires B's pending drift callback;
+    // passive watch (no --auto-merge) and other owner_uid must not retire it.
     setHead('a'.repeat(40))
-    await register()
-    const old = f.sqlVal("SELECT lease_id FROM release_subscription_v1 WHERE project='demo'")
-    assert.ok(old)
-    const status = () => f.sqlVal(`SELECT status FROM outbox WHERE lease_id='${old}' AND kind='failed'`)
-    const head = 'b'.repeat(40)
-    setHead(head)
+    await register({ ticket: 'OCV5-1602' })
+    const old1 = f.sqlVal("SELECT lease_id FROM release_subscription_v1 WHERE project='demo'")
+    assert.ok(old1)
+    const statusOf = (id: string) => f.sqlVal(`SELECT status FROM outbox WHERE lease_id='${id}' AND kind='failed'`)
+    setHead('b'.repeat(40))
     f.setCiStatus('pending\tv5-ci=in_progress')
     assert.equal((await f.runWorker()).status, 0)
-    assert.equal(status(), 'pending')
-    await register('other')
-    await register('origin', 'OCV5-1603')
-    await register('origin', 'OCV5-1602', false)
-    assert.equal(status(), 'pending', 'another session, ticket or passive watch cannot take over')
-    setHead(head.slice(0, 39) + 'c')
-    await register()
-    assert.equal(status(), 'pending', 'the displayed SHA prefix alone is not enough')
-    setHead(head)
-    await register()
-    assert.equal(status(), 'expired', 'registration itself must retire the stale callback')
-    f.sqlVal(`UPDATE outbox SET next_attempt_at=created_at WHERE lease_id='${old}'`)
+    assert.equal(statusOf(old1), 'pending')
+    await register({ ticket: 'OCV5-1602', auto: false })
+    assert.equal(statusOf(old1), 'pending', 'passive watch without --auto-merge cannot retire drift callback')
+    setHead('c'.repeat(40))
+    await register({ ticket: 'OCV5-1602' })
+    assert.equal(statusOf(old1), 'expired', 'relocking after 2nd commit must retire earlier drift callback')
+    f.sqlVal(`UPDATE outbox SET next_attempt_at=created_at WHERE lease_id='${old1}'`)
     assert.equal((await f.runWorker()).status, 0)
-    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${old}'`), 'failed')
+    assert.equal(f.sqlVal(`SELECT status FROM pr_lease WHERE id='${old1}'`), 'failed')
     assert.equal(f.sessionDeliveries.length, 0)
     assert.equal(f.mergeCalls().length, 0)
+
+    // Scenario 2: Re-registering while newly binding --ticket (and even from another session) retires drift callback.
+    setHead('d'.repeat(40))
+    assert.equal((await f.runWorker()).status, 0)
+    const old2 = f.sqlVal("SELECT id FROM pr_lease WHERE status='failed' ORDER BY seq DESC LIMIT 1")
+    assert.ok(old2 && old2 !== old1)
+    assert.equal(statusOf(old2), 'pending')
+    setHead('e'.repeat(40))
+    await register({ session: 'followup', ticket: 'OCV5-1603' })
+    assert.equal(statusOf(old2), 'expired', 'relocking with added/changed --ticket must retire drift callback')
+    f.sqlVal(`UPDATE outbox SET next_attempt_at=created_at WHERE lease_id='${old2}'`)
+    assert.equal((await f.runWorker()).status, 0)
+    assert.equal(f.sessionDeliveries.length, 0)
   })
 
   test('16c. PR #2314: a fresh lock supersedes a busy, ticketless action even if the worker already selected it', async (t) => {

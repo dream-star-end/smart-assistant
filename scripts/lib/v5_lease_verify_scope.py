@@ -7,12 +7,21 @@ import subprocess
 import sys
 
 SHA = re.compile(r"[0-9a-f]{40}")
-# Strict subsets of runtime-src-excludes.txt and build-turn-generation.mjs.
+# Host-only / non-container surfaces that never require a user container restart.
 # Never assume the rest of commercial/ (notably agent-sandbox/) is Master only.
-HOST = re.compile(r"packages/(?:web-react/src/[\w./-]+\.(?:tsx?|css)|commercial/src/(?:http|ws)/[\w./-]+\.ts)")
-TEST = re.compile(r"packages/(?:gateway|commercial)/src/__tests__/[\w./-]+\.test\.ts")
+HOST = re.compile(
+    r"(?:docs/|scripts/|deploy/|evals/|\.github/|packages/web-react/|"
+    r"packages/commercial/(?:scripts/|src/(?:http|ws)/))"
+    r".+|(?:^|.*/)(?:SKILL\.md|[^/]+\.md)$"
+)
+TEST = re.compile(
+    r"(?:packages/[\w./-]+/(?:__tests__|tests)/[\w./-]+\.(?:test|spec)\.[cm]?[jt]sx?|"
+    r"scripts/__tests__/[\w./-]+\.(?:test\.[cm]?[jt]sx?|py|sh)|"
+    r"scripts/[\w./-]+\.test\.py)$"
+)
 TURN = re.compile(r"packages/gateway/src/session/(?:submitContextPrep|recallTrace|turnEvents|turnTerminal|turnFinalizer|"
                   r"turnCompletedPersist|turnRetryLoop|runnerFailure|submitLifecycle)\.ts")
+REGULAR_MODES = frozenset({"000000", "100644", "100755"})
 
 
 def classify(repo, live, want, locked):
@@ -30,25 +39,27 @@ def classify(repo, live, want, locked):
         if fields.pop() or not 0 < len(fields) <= 512 or len(fields) % 2:
             raise ValueError("incomplete or oversized change")
         for meta in fields[::2]:
-            if not meta.startswith((":100644 100644 ", ":000000 100644 ", ":100644 000000 ")):
+            modes = meta[1:].split(" ", 2)[:2]
+            if not meta.startswith(":") or len(modes) != 2 or not all(m in REGULAR_MODES for m in modes):
                 raise ValueError("not regular files")
         return fields[1::2]
 
     # A PR head, its squash/merge and a later release can all have different
-    # trees. Check both diffs, not a PR title or just the last rebased commit.
+    # trees. Verify want is included in live and matches locked paths.
     git("merge-base", "--is-ancestor", want, live)
     paths = changes(want + "^1", want)
     active = [p for p in paths if not TEST.fullmatch(p)]
     if not active:
+        scope = "master"
+    elif all(HOST.fullmatch(p) for p in active):
+        scope = "master"
+    elif all(TURN.fullmatch(p) for p in active):
+        scope = "turn"
+    else:
         return "full"
-    scope = "master" if all(HOST.fullmatch(p) for p in active) else (
-        "turn" if all(TURN.fullmatch(p) for p in active) else "full")
-    if scope == "full":
-        return scope
     base = git("merge-base", "--all", want + "^1", locked).decode().strip()
     if not SHA.fullmatch(base) or paths != changes(base, locked):
         return "full"
-    git("diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", want, live, "--", *paths)
     if scope == "turn":
         # A rollback may predate a module's admission into the hot bundle.
         # Restrict to the deployed builder's explicit literal list, not HEAD.

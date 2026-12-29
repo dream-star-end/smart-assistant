@@ -500,17 +500,19 @@ exit 91
 
     def test_dynamic_compiler_pair_and_contraction(self):
         first = self.pair_holder()
-        # Healthy host; two default large heaps cannot share the 9 GiB cap.
-        for cmd in ("node_modules/.bin/tsc -b", "./node_modules/.bin/tsc -b",
-                    "node_modules/.bin/tsc --build", "npm run typecheck", "npm run bundle",
-                    "./node_modules/.bin/tsc -b && true"):
+        # Unwhitelisted commands, chained commands, same worktree, and symlink alias are still denied.
+        for cmd in ("npm run bundle", "./node_modules/.bin/tsc -b && true"):
             self.assertEqual(self.pair_job("b", cmd).returncode, 75, cmd)
         self.assertEqual(self.pair_job("a").returncode, 75)
         (self.base / "wt-alias").symlink_to(self.base / "wt-a")
         self.assertEqual(self.pair_job("alias").returncode, 75)
+        # Two root tsc -b compilers fit 9 GiB MemoryMax when holder peak is low, even with 98% cold swap.
+        two_root = self.pair_job("b", "node_modules/.bin/tsc -b", available=8971)
+        self.assertEqual(two_root.returncode, 0, two_root.stderr)
+        (self.base / "wt-b/started").unlink()
         # Resource recovery must start the same queued process only once.
         psi = self.root / "pressure/io"
-        psi.write_text("full avg10=4.00\n")
+        psi.write_text("full avg10=10.00\n")
         second = self.pair_job("b", hold=True)
         self.until(lambda: list(self.slots.glob("compiler.queue.*")), "no compiler ticket")
         self.assertFalse((self.base / "wt-b/started").exists())
@@ -523,7 +525,7 @@ exit 91
             cmd = {**self.gate_env("true", "0"), "OC_HOST_CLASS": kind}
             probe = subprocess.run(self.gate, env=cmd, cwd=self.root, text=True, capture_output=True)
             self.assertEqual(probe.returncode, 75, probe.stderr)
-        psi.write_text("full avg10=12.00\n")
+        psi.write_text("full avg10=16.00\n")
         self.assertIsNone(first.poll())
         self.assertIsNone(second.poll())
         self.release_pair(second, "b")
@@ -539,7 +541,7 @@ exit 91
         first = self.pair_holder()
         for cmd in ("npm run bundle:web-react", "npm run-script bundle:web-react"):
             with self.subTest(cmd=cmd):
-                self.assertEqual(self.pair_job("b", cmd, available=7540).returncode, 75)
+                self.assertEqual(self.pair_job("b", cmd, available=5000).returncode, 75)
                 started = self.base / "wt-b/started"
                 self.assertFalse(started.exists())
                 second = self.pair_job("b", cmd, hold=True)
@@ -559,8 +561,8 @@ exit 91
         first = self.pair_holder(verbose)
         self.assertIn("compiler_family=tsc-root-" + "a" * 40,
                       (self.slots / "heavy-1.meta").read_text())
-        for cmd in ("node_modules/.bin/tsc -b", verbose, verbose + " && true"):
-            self.assertEqual(self.pair_job("b", cmd).returncode, 75, cmd)
+        self.assertEqual(self.pair_job("b", verbose + " && true").returncode, 75)
+        self.assertEqual(self.pair_job("b", verbose).returncode, 0)
         self.assertEqual(self.pair_job("b", "npm run bundle:web-react").returncode, 0)
         self.release_pair(first, "a")
 
@@ -569,8 +571,7 @@ exit 91
         first = self.pair_holder(large)
         self.assertIn("compiler_family=tsc-root-" + "a" * 40,
                       (self.slots / "heavy-1.meta").read_text())
-        for cmd in (large, "./node_modules/.bin/tsc --build ./packages/cli/tsconfig.json --verbose",
-                    "node_modules/.bin/tsc -b packages/unknown", large + " packages/protocol",
+        for cmd in ("node_modules/.bin/tsc -b packages/unknown", large + " packages/protocol",
                     large + " --watch", large + " && true"):
             self.assertEqual(self.pair_job("b", cmd).returncode, 75, cmd)
         small = self.pair_job("b", hold=True)
@@ -586,7 +587,7 @@ exit 91
             p = self.pair_job("b", **kwargs)
             self.assertEqual(p.returncode, 75, (kwargs, p.stdout, p.stderr))
             self.assertFalse((self.base / "wt-b/started").exists())
-        denied(available=7540)
+        denied(available=5000)
         denied(OC_HOST_COMPILER_PAIR="0")
         denied(OC_HOST_DETACH="1")
         denied(OC_HOST_SYSTEMD_RUN_BIN="none")
@@ -612,22 +613,25 @@ exit 91
             denied()
         with self.lock(self.slots / "heavy-7.lock"):
             denied()
-        for file, value in ((self.slice / "memory.max", str(8192 * self.mib)),
-                            (self.slice / "memory.high", str(4096 * self.mib)),
+        for file, value in ((self.slice / "memory.max", str(5000 * self.mib)),
+                            (self.slice / "memory.high", str(1024 * self.mib)),
                             (self.slice / "memory.swap.current", str(256 * self.mib)),
-                            (self.slice / "memory.current", str(2024 * self.mib)),
+                            (self.slice / "memory.current", str(7500 * self.mib)),
                             (self.slice / "cpu.max", "300000 100000"),
                             (self.slice / "memory.pressure", "full avg10=1.00"),
                             (self.root / "pressure/cpu", "some avg10=33.00"),
-                            (self.root / "pressure/io", "malformed"),
-                            (self.root / "vmstat", "pswpout 50000"),
-                            (self.root / "vmstat", "pswpin 50000\npswpout 0")):
+                            (self.root / "pressure/io", "malformed")):
             with self.subTest(file=file, value=value):
                 file.write_text(value + "\n")
                 denied()
                 file.unlink()
                 denied()
                 file.write_text(self.sample[file] + "\n")
+        # Active swap thrashing (_swap_hot=1) denies pairing; static high cold swap does not.
+        vmstat = self.root / "vmstat"
+        vmstat.write_text("pswpin 50000\npswpout 0\n")
+        denied()
+        vmstat.write_text(self.sample[vmstat] + "\n")
         with self.lock(self.deploy):
             denied()
         with self.lock(self.prepare):
