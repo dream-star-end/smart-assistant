@@ -92,6 +92,15 @@ export const RUNTIME_KNOB_L1_SPECS: readonly ConfigKeySpec<any>[] = [
     riskTier: 'T1',
   }),
   l1BoolSpec({
+    id: 'codex_relay_apps_plugins',
+    envKey: 'OC_CODEX_RELAY_APPS_PLUGINS',
+    domain: 'AccountPool/Proxy',
+    owner: 'llm-proxy',
+    description: 'Dogfood opt-in to forward official Codex apps/plugins discovery and /ps/mcp paths through the Codex relay',
+    defaultValue: false,
+    riskTier: 'T1',
+  }),
+  l1BoolSpec({
     id: 'system_actions_enabled',
     envKey: 'OC_SYSTEM_ACTIONS_ENABLED',
     domain: 'System/Assistant',
