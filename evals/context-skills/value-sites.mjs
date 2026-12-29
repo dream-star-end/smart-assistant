@@ -1,14 +1,14 @@
 // A read-only, public exercise. No site, payment, deployment or provider call.
 export const siteExercise = {
   skill: 'site-publishing',
-  sha256: 'cee13c9551eb31d8d98c5b14a4083640c88c96868f0f0217bf9dd63663052314',
+  sha256: '7ba0aac753adb6ad27ba34e48089540a362522f755b7d387bad4c39fcc317caf',
   layer: 'platform',
   percent: 0,
   sections: [
     { line: 105, id: 'api', retain: [107] },
     { line: 166, id: 'sso-ai', retain: [184, 197] },
     { line: 256, id: 'analytics' },
-    { line: 267, id: 'realtime', retain: [281, 282] },
+    { line: 269, id: 'realtime', retain: [283, 284] },
   ],
 }
 
