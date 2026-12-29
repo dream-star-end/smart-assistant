@@ -2808,4 +2808,230 @@ describe('P0-2a real PG aux/monitoring settlement attribution & legacy compatibi
     assert.equal(await turnStatus(reqMismatchRoot), 'pending', 'R1 P1-4: turn must stay pending on conflict')
     assert.equal(await balance(uid), balBeforeMismatch, 'R1 P1-4: balance must stay untouched on conflict')
   })
+
+  test('standalone delegate_antigravity orphan settles after route expiry (<24h) without self-blocking livelock, spares live routes & parent dispatches, and aborts unminted orphans', async (t) => {
+    if (db.skipIfUnavailable(t)) return
+    const uid = await user(10_000n)
+
+    // 1) Standalone (dispatch_id IS NULL) orphan WITH expired route + real relay usage (<24h):
+    //    must bill with frozen journal pricing, settle antigravity_turns, and commit request_finalize_journal
+    //    (verifies both <24h recovery and ownedDelegateClaimId fixing the self-blocking finalizing livelock).
+    const reqOrphanUsage = rid()
+    const frozenPricing = { ...PRICING, input_per_mtok: 200n, output_per_mtok: 400n } // 100k in + 20k out => 28 credits
+    await startInflightJournal(getPool(), {
+      requestId: reqOrphanUsage,
+      userId: uid,
+      containerId: null,
+      model: MODEL,
+      precheckCredits: 100n,
+      ctxJson: {
+        source: 'delegate_antigravity',
+        model: MODEL,
+        durableBillingRecovery: DURABLE_CODEX_RECOVERY_VERSION,
+        billingPricing: serializeBillingPricing(frozenPricing),
+        delegateAgentId: 'stage-implement',
+        parentSessionId: 'agent:stage-implement:taskboard:test-orphan',
+      },
+    })
+    await recordAntigravityTurn(getPool(), {
+      requestId: reqOrphanUsage,
+      userId: uid,
+      modelId: MODEL,
+      sessionId: 'agent:stage-implement:taskboard:test-orphan',
+      traceId: null,
+    })
+    await usageRow(reqOrphanUsage, uid, 100_000, 20_000)
+    await query(
+      "UPDATE request_finalize_journal SET updated_at = NOW() - INTERVAL '2 hours' WHERE request_id = $1",
+      [reqOrphanUsage],
+    )
+    await query(
+      "UPDATE antigravity_turns SET updated_at = NOW() - INTERVAL '2 hours' WHERE request_id = $1",
+      [reqOrphanUsage],
+    )
+
+    // 2) Standalone (dispatch_id IS NULL) orphan WITH expired route + zero relay usage (<24h):
+    //    exact replica of crashed delegate turn that previously blocked deploy cutover (rc=81) for 24h.
+    const reqOrphanZero = rid()
+    await startInflightJournal(getPool(), {
+      requestId: reqOrphanZero,
+      userId: uid,
+      containerId: null,
+      model: MODEL,
+      precheckCredits: 141n,
+      ctxJson: {
+        source: 'delegate_antigravity',
+        model: MODEL,
+        durableBillingRecovery: DURABLE_CODEX_RECOVERY_VERSION,
+        billingPricing: serializeBillingPricing(PRICING),
+        delegateAgentId: 'stage-implement',
+      },
+    })
+    await recordAntigravityTurn(getPool(), {
+      requestId: reqOrphanZero,
+      userId: uid,
+      modelId: MODEL,
+      sessionId: 'agent:stage-implement:taskboard:test-zero',
+      traceId: null,
+    })
+    await query(
+      "UPDATE request_finalize_journal SET updated_at = NOW() - INTERVAL '2 hours' WHERE request_id = $1",
+      [reqOrphanZero],
+    )
+    await query(
+      "UPDATE antigravity_turns SET updated_at = NOW() - INTERVAL '2 hours' WHERE request_id = $1",
+      [reqOrphanZero],
+    )
+
+    // 3) Standalone (dispatch_id IS NULL) turn WITH LIVE route (>2h old):
+    //    must stay protected (pending + inflight, 0 debit).
+    const reqLiveRoute = rid()
+    await startInflightJournal(getPool(), {
+      requestId: reqLiveRoute,
+      userId: uid,
+      containerId: null,
+      model: MODEL,
+      precheckCredits: 100n,
+      ctxJson: {
+        source: 'delegate_antigravity',
+        model: MODEL,
+        durableBillingRecovery: DURABLE_CODEX_RECOVERY_VERSION,
+        billingPricing: serializeBillingPricing(PRICING),
+      },
+    })
+    await recordAntigravityTurn(getPool(), {
+      requestId: reqLiveRoute,
+      userId: uid,
+      modelId: MODEL,
+      sessionId: 'agent:stage-implement:taskboard:test-live',
+      traceId: null,
+    })
+    await usageRow(reqLiveRoute, uid, 100_000, 20_000)
+    await query(
+      "UPDATE request_finalize_journal SET updated_at = NOW() - INTERVAL '3 hours' WHERE request_id = $1",
+      [reqLiveRoute],
+    )
+    await query(
+      "UPDATE antigravity_turns SET updated_at = NOW() - INTERVAL '3 hours' WHERE request_id = $1",
+      [reqLiveRoute],
+    )
+
+    // 4) Parent-owned (dispatch_id IS NOT NULL) delegate turn within 24h:
+    //    keeps its 24h parent-tape protection even when route is inactive.
+    const reqParentOwned = rid()
+    const parentDispatchId = randomUUID()
+    await query(
+      `INSERT INTO turn_dispatches
+         (dispatch_id, user_id, session_id, client_message_id, agent_id, model, request_hash,
+          billing_request_id, status, outcome, owner_id, lease_epoch, lease_until, attempt_no, terminal_at)
+       VALUES ($1, $2, 's-parent-delegate', $3, 'main', $4, 'h-parent-del',
+               $5, 'terminal', 'completed', 'm1', 1, NOW(), 1, NOW() - INTERVAL '1 hour')`,
+      [parentDispatchId, uid.toString(), `cm-${reqParentOwned.slice(-8)}`, MODEL, rid()],
+    )
+    await startInflightJournal(getPool(), {
+      requestId: reqParentOwned,
+      userId: uid,
+      containerId: null,
+      model: MODEL,
+      precheckCredits: 100n,
+      dispatchId: parentDispatchId,
+      attemptNo: 1,
+      ctxJson: {
+        source: 'delegate_antigravity',
+        model: MODEL,
+        durableBillingRecovery: DURABLE_CODEX_RECOVERY_VERSION,
+        billingPricing: serializeBillingPricing(PRICING),
+      },
+    })
+    await recordAntigravityTurn(getPool(), {
+      requestId: reqParentOwned,
+      userId: uid,
+      modelId: MODEL,
+      sessionId: 's-parent-delegate',
+      traceId: null,
+    })
+    await query(
+      "UPDATE request_finalize_journal SET updated_at = NOW() - INTERVAL '2 hours' WHERE request_id = $1",
+      [reqParentOwned],
+    )
+    await query(
+      "UPDATE antigravity_turns SET updated_at = NOW() - INTERVAL '2 hours' WHERE request_id = $1",
+      [reqParentOwned],
+    )
+
+    // 5) Unminted standalone delegate journal (crashed between /admit and /mint: no antigravity_turns row):
+    //    must be aborted cleanly by reconcileStuckFinalizeJournal after thresholdMs (30m).
+    const reqUnminted = rid()
+    await startInflightJournal(getPool(), {
+      requestId: reqUnminted,
+      userId: uid,
+      containerId: null,
+      model: MODEL,
+      precheckCredits: 100n,
+      ctxJson: {
+        source: 'delegate_antigravity',
+        model: MODEL,
+        durableBillingRecovery: DURABLE_CODEX_RECOVERY_VERSION,
+        billingPricing: serializeBillingPricing(PRICING),
+      },
+    })
+    await query(
+      "UPDATE request_finalize_journal SET updated_at = NOW() - INTERVAL '45 minutes' WHERE request_id = $1",
+      [reqUnminted],
+    )
+
+    const tick = await runAntigravityTurnReconcileTick({
+      pgPool: getPool(),
+      pricing,
+      minAgeMs: 15 * 60_000,
+      expireRouteForRequest: async () => {},
+      hasActiveRouteForRequest: async (rId) => rId === reqLiveRoute,
+    })
+    assert.equal(tick.errors, 0)
+    assert.equal(tick.settled, 2, 'only the two expired standalone delegate orphans should settle')
+
+    assert.equal(await turnStatus(reqOrphanUsage), 'settled')
+    const jUsage = await query<{ state: string; final_credits: string | null; has_claim: boolean }>(
+      `SELECT state, final_credits::text, (ctx ? 'settlementClaimId') AS has_claim
+         FROM request_finalize_journal WHERE request_id = $1`,
+      [reqOrphanUsage],
+    )
+    assert.equal(jUsage.rows[0]?.state, 'committed')
+    assert.equal(jUsage.rows[0]?.final_credits, '28', 'must charge frozen journal pricing (28), not live pricing (15)')
+    assert.equal(jUsage.rows[0]?.has_claim, false)
+    assert.equal(await balance(uid), 10_000n - 28n)
+
+    assert.equal(await turnStatus(reqOrphanZero), 'settled')
+    const jZero = await query<{ state: string; final_credits: string | null }>(
+      'SELECT state, final_credits::text FROM request_finalize_journal WHERE request_id = $1',
+      [reqOrphanZero],
+    )
+    assert.equal(jZero.rows[0]?.state, 'committed')
+    assert.equal(jZero.rows[0]?.final_credits, '0')
+
+    assert.equal(await turnStatus(reqLiveRoute), 'pending', 'live route standalone delegate must stay untouched')
+    assert.equal(
+      (await query<{ state: string }>('SELECT state FROM request_finalize_journal WHERE request_id = $1', [reqLiveRoute])).rows[0]?.state,
+      'inflight',
+    )
+
+    assert.equal(await turnStatus(reqParentOwned), 'pending', 'parent-owned delegate stays protected for 24h')
+    assert.equal(
+      (await query<{ state: string }>('SELECT state FROM request_finalize_journal WHERE request_id = $1', [reqParentOwned])).rows[0]?.state,
+      'inflight',
+    )
+
+    await reconcileStuckFinalizeJournal(30 * 60_000)
+    const jUnminted = await query<{ state: string; error_msg: string | null }>(
+      'SELECT state, error_msg FROM request_finalize_journal WHERE request_id = $1',
+      [reqUnminted],
+    )
+    assert.equal(jUnminted.rows[0]?.state, 'aborted')
+    assert.equal(jUnminted.rows[0]?.error_msg, 'delegate_antigravity_unminted_timeout')
+    // Minted live-route row must NOT be aborted by unminted cleanup!
+    assert.equal(
+      (await query<{ state: string }>('SELECT state FROM request_finalize_journal WHERE request_id = $1', [reqLiveRoute])).rows[0]?.state,
+      'inflight',
+    )
+  })
 })
