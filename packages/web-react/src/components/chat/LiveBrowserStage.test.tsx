@@ -78,8 +78,11 @@ describe("LiveBrowserStage", () => {
     expect(requestTicketMock).toHaveBeenCalledTimes(1);
     await act(async () => { finishProbe(); await probe; });
     rerender(stage(false));
-    expect(screen.getByTestId("live-browser-type-input")).toHaveValue("unsent");
-    expect(sendActionMock.mock.calls.some((call) => call[2]?.action === "type")).toBe(false);
+    // Hiding and showing the pane preserves the real input and its HTTP ownership,
+    // not merely the visible text copied into a newly mounted field.
+    expect(screen.getByTestId("live-browser-type-input")).toBe(input);
+    expect(input).toHaveValue("unsent");
+    expect(sendActionMock.mock.calls.map((call) => call[2])).toEqual([{ action: "takeover", active: true }]);
   });
 
   test("renders idle launcher and opens browser on submit", async () => {

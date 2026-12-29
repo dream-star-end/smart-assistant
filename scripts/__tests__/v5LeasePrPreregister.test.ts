@@ -16,41 +16,20 @@
  *  11. Concurrent legacy DB init (no duplicate column race), status table/JSON (+ error propagation), and cancel
  */
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { execAsync, leaseWorkerState } from './fixtures/leaseWorker.ts'
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const LEASE_WORKER = join(REPO_ROOT, 'scripts/v5-lease-worker.sh')
 const LEASE_CLI = join(REPO_ROOT, 'scripts/oc-lease.sh')
 
 const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
-
-function execAsync(
-  cmd: string,
-  args: string[],
-  env: NodeJS.ProcessEnv,
-): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (d) => {
-      stdout += d
-    })
-    child.stderr.on('data', (d) => {
-      stderr += d
-    })
-    child.on('error', reject)
-    child.on('close', (status) => resolve({ status, stdout, stderr }))
-  })
-}
 
 async function createPrFixture(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'ocv5-1191-'))
@@ -380,9 +359,7 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
     OC_V5_GOVERNOR_MODE_FILE: join(runDir, 'no-mode.json'),
     OC_V5_GOVERNOR_BIN: join(dir, 'no-governor'),
     OC_V5_LEASE_DB: db,
-    OC_V5_LEASE_LOCK: join(runDir, 'lease-db.lock'),
-    OC_V5_LEASE_WORKER_LOCK: join(runDir, 'lease-worker.lock'),
-    OC_V5_SELFHOST_DEPLOY_LOCK: join(runDir, 'deploy.lock'),
+    ...leaseWorkerState(runDir),
     OC_V5_LEASE_LIVE_LINK: liveLink,
     OC_V5_LEASE_SURVIVOR_STATE: survivorState,
     OC_V5_LEASE_SURVIVOR_COMMITTED: survivorCommitted,
@@ -1370,7 +1347,9 @@ describe('OCV5-1203: locked-head PR auto-merge in v5-lease-worker', () => {
     const original = f.localHead()
     const ledger = f.localHead('e2e/session-display/incidents.json')
     const waiver = f.localHead('e2e/session-display/incident-waivers.json')
-    const register = (num: number, head: string, title: string, method?: string, base = f.c0) => {
+    const register = (
+      num: number, head: string, title: string, method?: string, base = f.c0, env?: NodeJS.ProcessEnv,
+    ) => {
       f.setPr(num, {
         number: num,
         state: 'open',
@@ -1396,7 +1375,7 @@ describe('OCV5-1203: locked-head PR auto-merge in v5-lease-worker', () => {
         '--callback',
         'none',
         ...(method ? ['--merge-method', method] : []),
-      ])
+      ], env)
     }
     const methodOf = (num: number) =>
       f.sqlVal(
@@ -1411,6 +1390,12 @@ describe('OCV5-1203: locked-head PR auto-merge in v5-lease-worker', () => {
     assert.equal((await register(1351, original, 'bug(v5): ordinary')).status, 0)
     assert.equal(methodOf(1351), 'squash')
     assert.equal((await register(1351, original, 'fix(v5): new title')).status, 0)
+    // A title alone no longer requires ancestry unless the trailer policy is opted in.
+    assert.equal(methodOf(1351), 'squash')
+    const strict = await register(1351, original, 'fix(v5): new title', undefined, f.c0, {
+      OC_V5_ENFORCE_FIX_TRAILER_GATE: '1',
+    })
+    assert.equal(strict.status, 0, strict.stderr)
     assert.equal(methodOf(1351), 'merge')
     assert.equal((await register(1352, waiver, 'waiver', undefined, ledger)).status, 0)
     assert.equal(methodOf(1352), 'merge')

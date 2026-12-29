@@ -4,7 +4,6 @@
  * Run: npx tsx --test packages/mcp-memory/src/__tests__/taskboardMcp.test.ts
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 
 import {
@@ -398,17 +397,13 @@ describe('toolNames.ts ↔ toolDefs.ts 的 task_* 锁步', () => {
     }
   })
 
-  it('OCV5-910: toolDefs 枚举与 gateway domain.ts 权威常量 100% 一致', () => {
-    const domainSrc = readFileSync(new URL('../../../gateway/src/taskboard/domain.ts', import.meta.url), 'utf8')
-    const extractArray = (name: string): string[] => {
-      const m = new RegExp(`export const ${name} = \\[([\\s\\S]*?)\\] as const`).exec(domainSrc)
-      assert.ok(m, `domain.ts 缺少 ${name}`)
-      return [...m[1]!.matchAll(/'([^']+)'/g)].map((hit) => hit[1]!)
-    }
-    assert.deepEqual([...TASKBOARD_TICKET_TYPES], extractArray('TICKET_TYPES'))
-    assert.deepEqual([...TASKBOARD_TICKET_STATUSES], extractArray('TICKET_STATUSES'))
-    assert.deepEqual([...TASKBOARD_TICKET_PRIORITIES], extractArray('TICKET_PRIORITIES'))
-    assert.deepEqual([...TASKBOARD_TICKET_SEVERITIES], extractArray('TICKET_SEVERITIES'))
+  it('OCV5-910: toolDefs 枚举与 gateway domain.ts 权威常量 100% 一致', async () => {
+    // Check the actual gateway exports, including values re-exported from protocol.
+    const domain = await import(new URL('../../../gateway/src/taskboard/domain.ts', import.meta.url).href)
+    assert.deepEqual([...TASKBOARD_TICKET_TYPES], domain.TICKET_TYPES)
+    assert.deepEqual([...TASKBOARD_TICKET_STATUSES], domain.TICKET_STATUSES)
+    assert.deepEqual([...TASKBOARD_TICKET_PRIORITIES], domain.TICKET_PRIORITIES)
+    assert.deepEqual([...TASKBOARD_TICKET_SEVERITIES], domain.TICKET_SEVERITIES)
     const createTool = TOOLS.find((t) => t.name === 'task_create')!
     const createProps = createTool.inputSchema.properties as Record<string, { enum?: string[]; description?: string }>
     assert.deepEqual(createProps.type?.enum, [...TASKBOARD_TICKET_TYPES])

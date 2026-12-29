@@ -142,3 +142,14 @@ test('a late refusal cannot mutate a queue cleared by identity change', async ()
   expect(f.deps.notice).not.toHaveBeenCalled()
   expect(f.session._dispatchPaused).not.toBe(true)
 })
+
+test('a non-API rejection with a status-shaped payload is still retryable on Web', async () => {
+  const { item, session, deps } = fixture()
+  const result = await authorizeQueuedModelSwitch(item, async () => {
+    throw Object.assign(new Error('transport'), { status: 409, code: 'UNAUTHORIZED_MODEL' })
+  }, deps)
+  expect(result).toBe(false)
+  expect(item.state).toBe('queued')
+  expect(deps.clear).not.toHaveBeenCalled()
+  expect(session._dispatchPaused).not.toBe(true)
+})

@@ -38,9 +38,8 @@ export function runDurableLiveFrameHydrationSerial(
 ): Promise<void> {
   const previous = ctx.durableHydrationTails.get(sessId) ?? Promise.resolve();
   const run = previous
-    .catch((err) => {
-      void err;
-    })
+    // The preceding caller owns its rejection. A failed page must not stall this session.
+    .catch(() => undefined)
     .then(async () => {
       const state = { buffered: [] as OutboundWire[] };
       ctx.durableHydrationStates.set(sessId, state);
@@ -50,13 +49,16 @@ export function runDurableLiveFrameHydrationSerial(
         if (ctx.durableHydrationStates.get(sessId) === state) {
           ctx.durableHydrationStates.delete(sessId);
         }
+        let failed = 0;
         for (const frame of state.buffered) {
           try {
             ctx.dispatch(frame);
-          } catch (err) {
-            void err;
+          } catch {
+            failed++;
           }
         }
+        // Match live dispatch diagnostics without logging any frame contents or flooding the console.
+        if (failed) console.warn("[socketCore] buffered dispatch failures:", failed);
         if (state.buffered.length > 0) ctx.scheduleNotify();
       }
     });

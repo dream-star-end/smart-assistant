@@ -6,11 +6,7 @@ import { createCcbTranscriptRestoreSocket, type CcbTranscriptRestoreSocket } fro
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import { PassiveStageTiming } from './contracts/engineStageTiming.js'
 import { fastServiceTierRoute } from '@openclaude/protocol'
-import { identityCompatEnvironment, isProjectSearchEnabled } from '@openclaude/storage/launch'
-import { paths as storagePaths } from '@openclaude/storage/paths'
-import { CCB_ADVISOR_HERMETIC_ENV } from './contracts/launchNames.js'
-import { boxAutoCompactWindowEnv } from './engine/boxContextBudget.js'
-import { systemHelpEnvironment } from './contracts/engineSystemHelp.js'
+import { isProjectSearchEnabled } from '@openclaude/storage/launch'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -36,7 +32,7 @@ import { applyOrchestratorCliArgs } from './engine/ccbSubprocessPolicy.js'
 import { resolveMcpMemoryLaunch } from './engine/memoryMcpLaunch.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
-import { type SpawnOpts, type TerminalBackend, createBackend } from './terminalBackend.js'
+import { type SpawnOpts, createBackend } from './terminalBackend.js'
 import {
   type LearningContextPaths,
   buildPromptContext,
@@ -55,19 +51,12 @@ import {
 import {
   _officialCcProxyLane,
   BOX_NATIVE_CONTEXT_OWNER,
-  MODEL_EXECUTION_DESCRIPTOR_ENV,
   type CcbExecutionDescriptor,
   shouldRecycleForVisionCapability,
   type TurnModelAuthority,
   type TurnUpstreamHeaders,
   _buildAnthropicCustomHeadersEnv,
-  _buildCcbServiceTierEnv,
-  _buildCcbSpawnTraceEnv,
-  _buildCcbUsageAttributionEnv,
   _buildUpdateEnvStdinLine,
-  _ccbUpstreamIsEgress,
-  _withTraceIdHeader,
-  buildRemoteTargetEnv,
   renewTurnHeaderBundle,
   resolveTurnRuntime,
   assertCcbAdvisorCatalogLock,
@@ -75,7 +64,6 @@ import {
   type SdkMessage,
   type PermissionResponse,
   isOfficialClaudeCursorSandLoopbackEnv,
-  usesStaticFirstPromptLayout,
   resolveCcbHarness,
   BoxNativeHarnessError,
   applyBoxNativeHarness,
@@ -89,6 +77,7 @@ import {
   appendMaxTurnsCliArgs,
   buildCcbSessionSettings,
   buildCcbTurnStdinEnvUpdateVars,
+  assembleRunnerSpawnOpts,
   buildRunnerHarnessCliArgs,
   isCcbAdvisorHermeticProfile,
   resolveFinalizedProviderEnv,
@@ -199,6 +188,12 @@ export function __setCcbSpawnForTests(fn: CcbSpawnForTests | null): void {
 let transcriptRestoreSocketFactory = createCcbTranscriptRestoreSocket
 export function __setCcbTranscriptRestoreSocketFactoryForTests(fn: typeof createCcbTranscriptRestoreSocket | null): void {
   transcriptRestoreSocketFactory = fn ?? createCcbTranscriptRestoreSocket
+}
+
+/** Owns its socket until the child exit listener takes it, even across shutdown + restart. */
+interface StartGeneration {
+  readonly epoch: number
+  restoreSocket: CcbTranscriptRestoreSocket | null
 }
 
 export class SubprocessRunner extends EventEmitter {
@@ -492,12 +487,70 @@ export class SubprocessRunner extends EventEmitter {
   }
 
   private async _startInternal(): Promise<void> {
-    const epoch = this._startEpoch
-    let generationRestoreSocket: CcbTranscriptRestoreSocket | null = null
-    let restoreSocketTransferred = false
-    try {
-
     if (this.proc || this.starting) return
+    const generation: StartGeneration = { epoch: this._startEpoch, restoreSocket: null }
+    const timing = this.beginLaunch()
+    try {
+      const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
+      let spawnOpts: SpawnOpts
+      if (this.opts.cc5BridgePort) {
+        const remote = await this.prepareBridgeLaunch(this.opts.cc5BridgePort, generation.epoch)
+        if (!remote) return
+        spawnOpts = remote
+      } else {
+        const launch = await this.prepareLocalLaunch(generation, assistantOrchestrator)
+        if (!launch || generation.epoch !== this._startEpoch) return
+        const assembled = assembleRunnerSpawnOpts({
+          ...launch,
+          opts: this.opts,
+          delegateContextFile: this.delegateContextFile,
+          serviceTier: this._serviceTier,
+          // Only the spawn env shares the two tool restrictions. CLI permissions
+          // still use the actual turn mode and the orchestrator-specific tool list.
+          readOnlyTurn: this.readOnlyTurn || assistantOrchestrator,
+          ccbContextFreezeFile: this._ccbContextFreezeFile,
+          currentExecutionDescriptorEnv: this.currentExecutionDescriptorEnv,
+          generationRestoreSocket: generation.restoreSocket,
+          advisorHomeDir: this.advisorHomeDir,
+          advisorConfigDir: this.advisorConfigDir,
+          pendingOfficialSpawnEnv: this.pendingOfficialSpawnEnv,
+        })
+        spawnOpts = assembled.spawnOpts
+        this.spawnedUpstreamIsEgress = assembled.spawnedUpstreamIsEgress
+      }
+      const backend = createBackend(this.opts.config.terminal)
+      if (generation.epoch !== this._startEpoch) return
+      timing.once('spawn_requested')
+      const proc = ccbSpawnForTests ? ccbSpawnForTests(spawnOpts) : backend.spawn(spawnOpts)
+      timing.once('spawned')
+      if (generation.epoch !== this._startEpoch) {
+        try {
+          proc.kill('SIGKILL')
+        } catch {
+          /* best-effort: start was aborted by shutdown */
+        }
+        return
+      }
+
+      this.publishProcess(proc, timing, assistantOrchestrator, generation)
+      this._lastStartAt = Date.now()
+      this.starting = false
+    } catch (err) {
+      // A cancelled preheat can reject after its replacement is already running.
+      // Only the active start owns the repo binding, crash counter and bridge.
+      if (generation.epoch === this._startEpoch) {
+        this.starting = false
+        if (!this.proc) this._boundRepoBinding = null
+        this._recordCrash({ startError: err instanceof Error ? err.message : String(err) })
+        if (this.opts.cc5BridgePort) await this.opts.cc5BridgePort.close()
+      }
+      throw err
+    } finally {
+      if (generation.restoreSocket) await this.releaseRestoreSocket(generation.restoreSocket)
+    }
+  }
+
+  private beginLaunch(): PassiveStageTiming {
     assertCrashBackoffGateOpen({
       consecutiveCrashes: this._consecutiveCrashes,
       backoffUntil: this._backoffUntil,
@@ -515,121 +568,62 @@ export class SubprocessRunner extends EventEmitter {
     this.stdoutBuf = ''
     this.stderrBufBytes = 0
     this.stderrTail = ''
+    return timing
+  }
 
-    // Wrap the entire setup in try/catch so ANY pre-spawn failure (config
-    // resolution, buildLearningContext, backend.spawn, …) records a crash and
-    // triggers backoff. Without this, a start() that throws before `this.proc`
-    // is assigned would never bump _consecutiveCrashes, and the caller could
-    // retry immediately and re-throw, burning CPU.
-    try {
-    const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
-    let proc: ReturnType<TerminalBackend['spawn']>
-    let spawnOpts: SpawnOpts
-    try {
-    if (this.opts.cc5BridgePort) {
-      // The remote model gets what a local chat gets: this prompt, and tools from these files run here.
-      const { learning, profile, env: laneEnv } = await this.prepareRemoteToolContext()
-      const laneCwd = learning.workingDir ?? this.opts.agentBaseDir
-      const laneProfile = resolve(this.sessionDir!, 'lane-profile.json')
-      writeFileSync(laneProfile, JSON.stringify({
-        version: 1,
-        platformPrompt: learning.extraPromptFile ? readFileSync(learning.extraPromptFile, 'utf8') : '',
-        host: profile,
-      }), { mode: 0o600, flag: 'wx' })
-      spawnOpts = await this.opts.cc5BridgePort.prepare({ cwd: laneCwd, laneProfile, env: laneEnv })
-      this._boundRepoBinding = null
-      this.spawnedUpstreamIsEgress = false
-      this.pendingOfficialSpawnEnv = null
-      this.spawnedOfficialHeaderFingerprint = undefined
-      this.spawnedAssistantOrchestrator = null
-      if (this.promptPolicy) {
-        this._promptPolicyFingerprint = promptPrivacyFingerprint(
-          this.promptPolicy,
-          this.opts.sessionId ?? this.promptPolicy.profile?.sessionId,
-        )
-      }
-    } else {
+  // The remote model gets the same local tools and platform prompt as a local chat.
+  private async prepareBridgeLaunch(
+    bridge: NonNullable<SubprocessRunnerOpts['cc5BridgePort']>,
+    epoch: number,
+  ): Promise<SpawnOpts | undefined> {
+    const { learning, profile, env } = await this.prepareRemoteToolContext()
+    if (epoch !== this._startEpoch) return
+    const cwd = learning.workingDir ?? this.opts.agentBaseDir
+    const laneProfile = resolve(this.sessionDir!, 'lane-profile.json')
+    writeFileSync(laneProfile, JSON.stringify({
+      version: 1,
+      platformPrompt: learning.extraPromptFile ? readFileSync(learning.extraPromptFile, 'utf8') : '',
+      host: profile,
+    }), { mode: 0o600, flag: 'wx' })
+    const remote = await bridge.prepare({ cwd, laneProfile, env })
+    if (epoch !== this._startEpoch) return
+    this._boundRepoBinding = null
+    this.spawnedUpstreamIsEgress = false
+    this.pendingOfficialSpawnEnv = null
+    this.spawnedOfficialHeaderFingerprint = undefined
+    this.spawnedAssistantOrchestrator = null
+    if (this.promptPolicy) {
+      this._promptPolicyFingerprint = promptPrivacyFingerprint(
+        this.promptPolicy,
+        this.opts.sessionId ?? this.promptPolicy.profile?.sessionId,
+      )
+    }
+    return remote
+  }
+
+  private async prepareLocalLaunch(generation: StartGeneration, assistantOrchestrator: boolean) {
     if (this.opts.boxResidentCc && !this.boxCcControlPath) {
-      if (!this.opts.prepareBoxCc) {
-        this.starting = false
-        throw new Error('BOX_CC_CONTROL_REQUIRED')
-      }
+      if (!this.opts.prepareBoxCc) throw new Error('BOX_CC_CONTROL_REQUIRED')
       this.boxCcControlPath = await this.opts.prepareBoxCc()
     }
     const harness = resolveCcbHarness(this.opts.harness)
     if (this.opts.boxResidentCc) {
-      this.starting = false
       throw new Error('CURSOR_BOX_CC_BRIDGE_RETIRED: box-resident cursor bridge is retired')
     }
-    let launchBinary: ReturnType<typeof resolveHarnessBinaryLaunch>
-    try {
-      launchBinary = resolveHarnessBinaryLaunch({ harness, opts: this.opts })
-    } catch (err) {
-      this.starting = false
-      throw err
-    }
-    const { command, binaryDir, ccbEntry, ccbRuntime } = launchBinary
-
+    const { command, binaryDir, ccbEntry, ccbRuntime } = resolveHarnessBinaryLaunch({ harness, opts: this.opts })
     // ─── Phase 5: read repo snapshot ONCE before learning context + spawn args ──
     const { repoSnapshot, effectiveAddDir, boundRepoBinding } = readSessionRepoSnapshot({
       opts: this.opts,
       log: runnerLog,
     })
     this._boundRepoBinding = boundRepoBinding
+    const learningContext = await this.buildLearningContext(repoSnapshot)
+    if (generation.epoch !== this._startEpoch) return
+    const isV3Container = isV3ContainerRuntime()
+    const workingOrAddDir = learningContext.workingDir ?? effectiveAddDir
+    await this.prepareTranscript(generation, harness, workingOrAddDir, isV3Container)
+    if (generation.epoch !== this._startEpoch) return
 
-    // ─── L1/L2/L3: prepare learning-loop context for the subprocess ───
-    let learningContext: LearningContextPaths
-    try {
-      learningContext = await this.buildLearningContext(repoSnapshot)
-    } catch (err) {
-      this.starting = false
-      // _boundRepoBinding 已在 439-444 落字段;start() 抛错没真正 spawn,清掉
-      // 避免 isRunning=false + binding!=null 的不变量割裂。
-      this._boundRepoBinding = null
-      throw err
-    }
-
-    if (epoch !== this._startEpoch) return
-    const restrictedMemorySources = isV3ContainerRuntime()
-    // Claude Code resolves `--resume <uuid>` ONLY under
-    // `$CLAUDE_CONFIG_DIR/projects/<sanitize(cwd)>/`. Our resume-map probe
-    // (`ccbJsonlArtifact`) scans every project dir, so the two disagree the
-    // moment a session's spawn cwd changes between turns (isolated_v1 unbound
-    // first turn → project-bound follow-up; repo clone becoming ready; desktop
-    // OPENCLAUDE_ENGINE_CWD). Make the transcript visible where CCB will look
-    // before we hand it the id, otherwise CCB exits 1 with "No conversation
-    // found" and the gateway loops on STALE_RESUME_ID (2026-09-07 incident).
-    // Docker backend pins cwd to /workspace inside the container; the host
-    // projection would be meaningless there, so only the local backend runs it.
-    const spawnCwd = learningContext.workingDir ?? effectiveAddDir
-    const backendType = this.opts.config.terminal?.type ?? 'local'
-    if (this.currentSessionId && !this.opts.hermeticNoTools && backendType === 'local') {
-      const relocation = isV3ContainerRuntime() && harness === 'ccb'
-        ? await relocateCcbJsonlToCwdManaged({ innerId: this.currentSessionId, cwd: spawnCwd })
-        : relocateCcbJsonlToCwd({ innerId: this.currentSessionId, cwd: spawnCwd })
-      if (relocation?.relocated) {
-        runnerLog.info('resume transcript relocated for spawn cwd', {
-          sessionKey: this.opts.sessionKey,
-          resumeId: this.currentSessionId,
-          from: relocation.from,
-          cwd: spawnCwd,
-        })
-      }
-    }
-    if (epoch !== this._startEpoch) return
-    const previousRestoreSocket = this.transcriptRestoreSocket
-    if (previousRestoreSocket) {
-      await previousRestoreSocket.close()
-      if (this.transcriptRestoreSocket === previousRestoreSocket) this.transcriptRestoreSocket = null
-    }
-    if (epoch !== this._startEpoch) return
-    if (isV3ContainerRuntime() && harness === 'ccb' && this.currentSessionId && this.opts.peerId && !this.opts.hermeticNoTools) {
-      generationRestoreSocket = await transcriptRestoreSocketFactory({
-        peerId: this.opts.peerId, agentId: this.opts.agentId, nativeSessionId: this.currentSessionId,
-      })
-      if (epoch !== this._startEpoch) return
-      this.transcriptRestoreSocket = generationRestoreSocket
-    }
     const args = applyOrchestratorCliArgs(
       buildRunnerHarnessCliArgs({
         harness,
@@ -638,7 +632,7 @@ export class SubprocessRunner extends EventEmitter {
         readOnlyTurn: this.readOnlyTurn,
         maxTurns: this.maxTurns,
         currentSessionId: this.currentSessionId,
-        restrictedMemorySources,
+        restrictedMemorySources: isV3Container,
         effectiveAddDir,
         learningContext,
         ccbRuntime,
@@ -648,134 +642,76 @@ export class SubprocessRunner extends EventEmitter {
       assistantOrchestrator,
       this.opts.hermeticNoTools,
     )
-
-    let finalizedProviderEnv: Record<string, string>
-    try {
-      const resolvedEnv = resolveFinalizedProviderEnv({ harness, opts: this.opts })
-      finalizedProviderEnv = resolvedEnv.finalizedProviderEnv
-      if (resolvedEnv.hostSpawnRouting.routing === 'host-static') {
-        runnerLog.info('host static provider direct routing injected', {
-          sessionKey: this.opts.sessionKey,
-          model: this.opts.model,
-          provider: resolvedEnv.hostSpawnRouting.providerId,
-        })
-      }
-    } catch (err) {
-      this.starting = false
-      this._boundRepoBinding = null
-      throw err
+    const { finalizedProviderEnv, hostSpawnRouting } = resolveFinalizedProviderEnv({ harness, opts: this.opts })
+    if (hostSpawnRouting.routing === 'host-static') {
+      runnerLog.info('host static provider direct routing injected', {
+        sessionKey: this.opts.sessionKey,
+        model: this.opts.model,
+        provider: hostSpawnRouting.providerId,
+      })
     }
     if (isCcbAdvisorHermeticProfile(this.opts)) {
-      try {
-        await assertCcbAdvisorCatalogLock({
-          lock: this.opts.advisorExecutionLock,
-          model: this.opts.model,
+      await assertCcbAdvisorCatalogLock({
+        lock: this.opts.advisorExecutionLock,
+        model: this.opts.model,
+      })
+    }
+    return { command, args, binaryDir, harness, workingOrAddDir, finalizedProviderEnv, isV3Container }
+  }
+
+  private async prepareTranscript(
+    generation: StartGeneration,
+    harness: 'ccb' | 'official-cc',
+    workingOrAddDir: string,
+    isV3Container: boolean,
+  ): Promise<void> {
+    const backendType = this.opts.config.terminal?.type ?? 'local'
+    // --resume looks only under the spawn cwd, which can change as a repo
+    // becomes ready. Docker pins /workspace, so relocate only on local backends.
+    if (this.currentSessionId && !this.opts.hermeticNoTools && backendType === 'local') {
+      const relocation = isV3Container && harness === 'ccb'
+        ? await relocateCcbJsonlToCwdManaged({ innerId: this.currentSessionId, cwd: workingOrAddDir })
+        : relocateCcbJsonlToCwd({ innerId: this.currentSessionId, cwd: workingOrAddDir })
+      if (relocation?.relocated) {
+        runnerLog.info('resume transcript relocated for spawn cwd', {
+          sessionKey: this.opts.sessionKey,
+          resumeId: this.currentSessionId,
+          from: relocation.from,
+          cwd: workingOrAddDir,
         })
-      } catch (err) {
-        this.starting = false
-        this._boundRepoBinding = null
-        throw err
       }
     }
+    if (generation.epoch !== this._startEpoch) return
+    const previousRestoreSocket = this.transcriptRestoreSocket
+    if (previousRestoreSocket) {
+      await previousRestoreSocket.close()
+      if (this.transcriptRestoreSocket === previousRestoreSocket) this.transcriptRestoreSocket = null
+    }
+    if (generation.epoch !== this._startEpoch) return
+    if (isV3Container && harness === 'ccb' && this.currentSessionId && this.opts.peerId && !this.opts.hermeticNoTools) {
+      generation.restoreSocket = await transcriptRestoreSocketFactory({
+        peerId: this.opts.peerId, agentId: this.opts.agentId, nativeSessionId: this.currentSessionId,
+      })
+      if (generation.epoch !== this._startEpoch) return
+      this.transcriptRestoreSocket = generation.restoreSocket
+    }
+  }
 
-      spawnOpts = {
-        command,
-        args,
-        ccbBinaryDir: binaryDir,
-        workspaceHostDir: learningContext.workingDir ?? effectiveAddDir,
-        subprocessCwd: learningContext.workingDir ?? effectiveAddDir,
-        env: {
-          ...finalizedProviderEnv,
-          OC_SESSION_KEY: this.opts.sessionKey,
-          OPENCLAUDE_SESSION_KEY: this.opts.sessionKey,
-          OPENCLAUDE_AGENT_ID: this.opts.agentId,
-          OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: this.opts.systemHelpContextFile ?? '',
-          ...systemHelpEnvironment(this.opts.systemHelpContextFile, this.opts.config.gateway?.port),
-          OC_AGENT_ID: this.opts.agentId,
-          ...identityCompatEnvironment(this.opts.identityCompat),
-          ...(this.delegateContextFile ? { OPENCLAUDE_DELEGATE_CONTEXT_FILE: this.delegateContextFile } : {}),
-          ...(this.opts.skillEvalExclude ? { OPENCLAUDE_SKILL_EVAL_EXCLUDE: this.opts.skillEvalExclude } : {}),
-          ...(this.opts.skillEvalDraft ? { OPENCLAUDE_SKILL_EVAL_DRAFT_NAME: this.opts.skillEvalDraft.name, OPENCLAUDE_SKILL_EVAL_DRAFT_DIR: this.opts.skillEvalDraft.dir } : {}),
-          CLAUDE_CODE_EFFORT_LEVEL: this.opts.effortLevel ?? '',
-          ..._buildCcbServiceTierEnv(this._serviceTier),
-          ...(this.opts.hermeticNoTools || this.readOnlyTurn || assistantOrchestrator ? { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' } : {}),
-          ...(this.readOnlyTurn || assistantOrchestrator ? { ENABLE_SEARCH_EXTRA_TOOLS: 'false' } : {}),
-          IS_SANDBOX: '1',
-          ...(harness === 'ccb' ? { FEATURE_VERIFICATION_AGENT: '1' } : {}),
-          CLAUDE_CODE_DISABLE_CRON: '1',
-          OPENCLAUDE_PROMPT_LAYOUT: usesStaticFirstPromptLayout(harness, this.opts.boxResidentCc)
-            ? '2'
-            : '',
-          OPENCLAUDE_CONTEXT_FREEZE_FILE: this._ccbContextFreezeFile,
-          CLAUDE_CODE_AUTO_COMPACT_WINDOW: boxAutoCompactWindowEnv(this.opts.model, storagePaths.home),
-          ...(harness === 'official-cc'
-            ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }
-            : {}),
-          ...(generationRestoreSocket ? {
-            OPENCLAUDE_TRANSCRIPT_RECOVERY_SOCKET: generationRestoreSocket.socketPath,
-            OPENCLAUDE_TRANSCRIPT_RECOVERY_PEER: this.opts.peerId!,
-            OPENCLAUDE_TRANSCRIPT_RECOVERY_AGENT: this.opts.agentId,
-          } : {}),
-          ...(isV3ContainerRuntime() ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ...(harness === 'ccb' ? { OPENCLAUDE_TRANSCRIPT_INTEGRITY: '1' } : {}) } : {}),
-          ...buildRemoteTargetEnv(this.opts.executionTarget),
-          ...(harness === 'ccb'
-            ? _buildCcbUsageAttributionEnv(this.opts.usageAttribution)
-            : { CLAUDE_CODE_EXTRA_METADATA: '' }),
-          ..._buildCcbSpawnTraceEnv(this.opts.traceId),
-          [MODEL_EXECUTION_DESCRIPTOR_ENV]: this.currentExecutionDescriptorEnv,
-          ...(isCcbAdvisorHermeticProfile(this.opts)
-            ? {
-                ...(this.advisorHomeDir ? { HOME: this.advisorHomeDir } : {}),
-                ...(this.advisorConfigDir ? { CLAUDE_CONFIG_DIR: this.advisorConfigDir } : {}),
-                ...(this.advisorHomeDir
-                  ? {
-                      XDG_CONFIG_HOME: resolve(this.advisorHomeDir, '.config'),
-                      XDG_CACHE_HOME: resolve(this.advisorHomeDir, '.cache'),
-                    }
-                  : {}),
-                [CCB_ADVISOR_HERMETIC_ENV]: '1',
-                CLAUDE_CODE_UNATTENDED_RETRY: '0',
-              }
-            : {}),
-          ...(harness === 'official-cc' && !this.opts.boxResidentCc && this.pendingOfficialSpawnEnv
-            ? this.pendingOfficialSpawnEnv
-            : {}),
-        },
-        stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'],
-        detached: true,
-      }
-      this.spawnedUpstreamIsEgress = _ccbUpstreamIsEgress(spawnOpts.env as NodeJS.ProcessEnv)
-      const officialSpawnTrace = harness === 'official-cc' && !this.opts.boxResidentCc && this.pendingOfficialSpawnEnv
-        ? this.egressTraceId()
-        : undefined
-      if (officialSpawnTrace !== undefined) {
-        const env = spawnOpts.env as Record<string, string>
-        env.ANTHROPIC_CUSTOM_HEADERS = _withTraceIdHeader(env.ANTHROPIC_CUSTOM_HEADERS ?? '', officialSpawnTrace)
-      }
-    }
-      const backend: TerminalBackend = createBackend(this.opts.config.terminal)
-      if (epoch !== this._startEpoch) return
-      timing.once('spawn_requested')
-      proc = ccbSpawnForTests ? ccbSpawnForTests(spawnOpts) : backend.spawn(spawnOpts)
-      timing.once('spawned')
-    } catch (err) {
-      this.starting = false
-      // 见 449 catch 同理:spawn 抛错时 binding 字段已置位,清掉保不变量。
-      this._boundRepoBinding = null
-      throw err
-    }
+  private releaseRestoreSocket(socket: CcbTranscriptRestoreSocket): Promise<void> {
+    if (this.transcriptRestoreSocket === socket) this.transcriptRestoreSocket = null
+    return socket.close().catch((err) => {
+      runnerLog.warn('transcript restore socket cleanup failed', { sessionKey: this.opts.sessionKey }, err)
+    })
+  }
 
-    if (epoch !== this._startEpoch) {
-      try {
-        proc.kill('SIGKILL')
-      } catch {
-        /* best-effort: start was aborted by shutdown */
-      }
-      this.starting = false
-      return
-    }
+  private publishProcess(
+    proc: ChildProcessWithoutNullStreams,
+    timing: PassiveStageTiming,
+    assistantOrchestrator: boolean,
+    generation: StartGeneration,
+  ): void {
     this.processTiming = timing
-    this.proc = proc as unknown as ChildProcessWithoutNullStreams
+    this.proc = proc
     // Capture the resolver by value: a retired generation (official-cc abort
     // recycle) may close stdout after a newer process already owns the shared
     // field, and must not settle the newer barrier.
@@ -802,6 +738,15 @@ export class SubprocessRunner extends EventEmitter {
     // gateway's per-session cost-delta baseline must NOT be reset to 0.
     this.emit('spawn', { resumed: !!this.currentSessionId })
 
+    this.watchProcess(proc, timing, resolveThisDrain, generation)
+  }
+
+  private watchProcess(
+    proc: ChildProcessWithoutNullStreams,
+    timing: PassiveStageTiming,
+    resolveThisDrain: () => void,
+    generation: StartGeneration,
+  ): void {
     // The OS process 'exit' event can precede delivery of bytes already in
     // its stdout pipe. Forward the runner-level exit only after stdout closes,
     // which is Node's guarantee that every preceding data chunk was emitted.
@@ -861,41 +806,13 @@ export class SubprocessRunner extends EventEmitter {
       this.emit('stderr', chunk)
     })
 
-    const restoreSocket = generationRestoreSocket
+    const restoreSocket = generation.restoreSocket
     proc.on('exit', (code, signal) => {
-      if (restoreSocket) { void restoreSocket.close().catch(() => {}); if (this.transcriptRestoreSocket === restoreSocket) this.transcriptRestoreSocket = null }
-      if (this.proc !== proc) {
-        runnerLog.info('stale subprocess exit ignored', {
-          sessionKey: this.opts.sessionKey,
-          code,
-          signal,
-        })
-        return
-      }
-      this.spawnedExecutionDescriptor = undefined
-      this.spawnedAssistantOrchestrator = null
-      this.closed = true
-      this._boundRepoBinding = null
-      const { crashed, skipCrashLoop } = classifySubprocessExitOutcome({
-        harness: this.opts.harness ?? 'ccb',
-        boxResidentCc: this.opts.boxResidentCc === true,
-        shuttingDown: this.shuttingDown,
-        abortResultObserved: this.officialAbortResultObserved,
-        code,
-        signal,
-      })
-      if (crashed && !skipCrashLoop) {
-        this._recordCrash({ code, signal })
-      } else {
-        this._consecutiveCrashes = 0
-        this._backoffUntil = 0
-        this._lastStartAt = 0
-      }
-      pendingExitInfo = { code, signal, crashed }
+      if (restoreSocket) void this.releaseRestoreSocket(restoreSocket)
+      pendingExitInfo = this.recordProcessExit(proc, code, signal)
       forwardDrainedExit()
     })
-    restoreSocketTransferred = true
-
+    generation.restoreSocket = null // exit now owns the capability
 
     proc.on('error', (err) => {
       if (this.proc !== proc) {
@@ -907,28 +824,42 @@ export class SubprocessRunner extends EventEmitter {
       }
       this.emit('error', err)
     })
+  }
 
-    // Spawn succeeded — record timestamp for STABLE_UPTIME_MS check. A crash
-    // more than STABLE_UPTIME_MS after this point is treated as a fresh failure
-    // (counter resets) rather than compounding on past crashes.
-    this._lastStartAt = Date.now()
-    this.starting = false
-    } catch (err) {
-      // Any failure between backoff-gate-pass and spawn-succeeded is a "start
-      // failed" crash. Record it so the gate fires on the next call.
-      this.starting = false
-      this._recordCrash({ startError: err instanceof Error ? err.message : String(err) })
-      if (this.opts.cc5BridgePort) await this.opts.cc5BridgePort.close()
-      throw err
+  private recordProcessExit(
+    proc: ChildProcessWithoutNullStreams,
+    code: number | null,
+    signal: NodeJS.Signals | null,
+  ): RunnerExitInfo | null {
+    if (this.proc !== proc) {
+      runnerLog.info('stale subprocess exit ignored', {
+        sessionKey: this.opts.sessionKey,
+        code,
+        signal,
+      })
+      return null
     }
-
-    } finally {
-      if (!restoreSocketTransferred && generationRestoreSocket) {
-        if (this.transcriptRestoreSocket === generationRestoreSocket) this.transcriptRestoreSocket = null
-        await generationRestoreSocket.close().catch(() => {})
-      }
+    this.spawnedExecutionDescriptor = undefined
+    this.spawnedAssistantOrchestrator = null
+    this.closed = true
+    this._boundRepoBinding = null
+    const { crashed, skipCrashLoop } = classifySubprocessExitOutcome({
+      harness: this.opts.harness ?? 'ccb',
+      boxResidentCc: this.opts.boxResidentCc === true,
+      shuttingDown: this.shuttingDown,
+      abortResultObserved: this.officialAbortResultObserved,
+      code,
+      signal,
+    })
+    if (crashed && !skipCrashLoop) {
+      this._recordCrash({ code, signal })
+    } else {
+      this._consecutiveCrashes = 0
+      this._backoffUntil = 0
+      this._lastStartAt = 0
     }
-}
+    return { code, signal, crashed }
+  }
 
   /**
    * Bump the crash counter and compute the next backoff window.

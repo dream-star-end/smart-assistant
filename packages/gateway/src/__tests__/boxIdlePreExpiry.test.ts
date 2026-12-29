@@ -458,9 +458,9 @@ describe('Box idle drain: pre-expiry scheduling and compaction window', () => {
 
   test('the real CCB spawn env carries the window exactly once', async () => {
     const { readFileSync } = await import('node:fs')
-    const src = readFileSync(new URL('../subprocessRunner.ts', import.meta.url), 'utf8')
+    const src = readFileSync(new URL('../engine/runner/spawnEnvBuilder.ts', import.meta.url), 'utf8')
     assert.equal(
-      src.split('CLAUDE_CODE_AUTO_COMPACT_WINDOW: boxAutoCompactWindowEnv(this.opts.model, storagePaths.home),').length - 1,
+      src.split('CLAUDE_CODE_AUTO_COMPACT_WINDOW: boxAutoCompactWindowEnv(opts.model, storagePaths.home),').length - 1,
       1,
     )
   })

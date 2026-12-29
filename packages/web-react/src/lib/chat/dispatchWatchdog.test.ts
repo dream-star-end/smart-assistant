@@ -690,6 +690,32 @@ describe("OCV5-1157: awaiting_admission ACK watchdog", () => {
     sock.stop();
   });
 
+  test.each([1, 3])("close throwing at readyState %s only warns for a still-open stalled socket", async (state) => {
+    vi.useFakeTimers();
+    FakeWS.autoPong = true;
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket();
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+    ws.open();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await sock.sendMessage({ sessId: "s1", agentId: "main", text: "stall" });
+      vi.spyOn(ws, "close").mockImplementationOnce(() => {
+        ws.readyState = state;
+        throw new Error("private cause");
+      });
+      await vi.advanceTimersByTimeAsync(
+        DISPATCH_ADMISSION_ACK_TIMEOUT_MS + DISPATCH_ADMISSION_PROBE_TIMEOUT_MS + DISPATCH_ADMISSION_SECOND_WAIT_MS + 100,
+      );
+      expect(inboundMessages(ws)).toHaveLength(2);
+      expect(warn.mock.calls).toEqual(state === 1 ? [["[socketCore] admission timeout: socket close failed"]] : []);
+    } finally {
+      warn.mockRestore();
+      sock.stop();
+    }
+  });
+
   test("live WS with wedged bridge (still zero ACK after resend + second wait) force-closes to rebind fresh bridge", async () => {
     vi.useFakeTimers();
     FakeWS.autoPong = true;

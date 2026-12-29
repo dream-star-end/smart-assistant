@@ -1031,7 +1031,17 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
     assert.equal(r.status, 2);
     assert.equal(r.stdout, "");
   }
-  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", impact], ["1/3", safety], ["1/3", convergence], ["1/3", mutation], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
+  // These were unexecuted allowlist entries. Prove real argv and fail-on-red for
+  // each shard, not just an occurrence of the file name in the npm script.
+  const regressions = [
+    ["1/3", "v5LeaseFailureScoping"], ["1/3", "checkArchitecture"],
+    ["2/3", "v5LeasePrPreregister"],
+    ["3/3", "check-monotonic-baselines"], ["3/3", "check-incremental-hygiene"],
+  ].map(([part, name]) => [part, `scripts/__tests__/${name}.test.ts`]);
+  for (const [, file] of regressions) {
+    assert.equal(full.stdout.split(/\s+/).filter(arg => arg === file).length, 1, file);
+  }
+  for (const [part, file] of [...regressions, ["1/3", "host-chat-pressure.test.sh"], ["1/3", impact], ["1/3", safety], ["1/3", convergence], ["1/3", mutation], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
     for (const spec of [part, undefined]) {
       const stopped = run(spec, file);
       assert.equal(stopped.status, 41);

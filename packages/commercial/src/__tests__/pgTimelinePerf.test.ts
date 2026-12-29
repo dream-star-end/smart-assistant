@@ -393,6 +393,52 @@ describe("sessionSnapshot O(1) 3-state pointers, bounded fallback & single-tx ba
     assert.equal(snap.gap?.reason, "sequence_gap", "budget exhaustion with earlier unscanned frames must emit explicit gap");
   });
 
+  test("mixed pointers: exact status survives malformed and stale legacy frames; stop scanning once usage is found", async () => {
+    const calls: string[] = [];
+    const client = {
+      async query(sql: string, params?: unknown[]) {
+        if (sql.includes("session-snapshot-owner")) return { rows: [{ as_of: "5000" }] };
+        if (sql.includes("session-snapshot-dispatch")) {
+          return { rows: [{
+            dispatch_id: "d", client_message_id: "cm", agent_id: "main", status: "accepted",
+            attempt_no: 1, admitted_at: new Date(1000), accepted_at: new Date(2000),
+          }] };
+        }
+        if (sql.includes("session-snapshot-watermark")) {
+          return { rows: [{
+            projection_source: "live", frame_seq: "900", latest_turn_status_seq: "899",
+            latest_turn_usage_seq: null, created_at: new Date(4000),
+          }] };
+        }
+        if (sql.includes("session-snapshot-fact-by-seq")) {
+          calls.push("exact");
+          assert.deepEqual(params?.[1], [899]);
+          return { rows: [{ frame_seq: "899", payload: Buffer.from('{"type":"outbound.turn_status","status":"retrying"}') }] };
+        }
+        if (sql.includes("session-snapshot-facts")) {
+          calls.push("legacy");
+          const rows = [
+            '{"type":"outbound.turn_status","status":"working"}',
+            'invalid JSON',
+            '{"type":"outbound.turn_usage","usage":{"totalTokens":73}}',
+            '{"type":"outbound.turn_usage","usage":{"totalTokens":11}}',
+          ].map((value, index) => ({
+            frame_seq: String(898 - index), record_id: String(903 - index), payload: Buffer.from(value),
+            scanned_count: 256, min_frame_seq: "645", min_record_id: "650", has_more_earlier: true,
+          }));
+          return { rows };
+        }
+        return { rows: [] };
+      },
+    } as unknown as PoolClient;
+
+    const snap = await buildSessionSnapshot(client, "3", "mixed");
+    assert.deepEqual(calls, ["exact", "legacy"]);
+    assert.equal(snap?.turnStatus?.status, "retrying");
+    assert.deepEqual(snap?.usage, { frameSeq: 896, usage: { totalTokens: 73 } });
+    assert.equal(snap?.gap, null);
+  });
+
   test("readSessionSnapshotsBatch executes strictly sequentially in 1 tx and releases on error", async () => {
     let connects = 0;
     let releases = 0;

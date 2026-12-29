@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
+import { api } from "../lib/api";
 import { createMemoryAuthSession } from "../lib/authSession";
 import { EMPTY_COLLAB_UI } from "../lib/collaborationConfig";
 import { selectSessionDevice } from "../lib/sessionExecution";
@@ -128,7 +129,7 @@ for (const [model, mode] of [
   ["gpt-6.3-astra-400k", "solo"], ["gpt-6.3-astra-1m", "swarm"],
   ["gpt-6.3-astra", "solo"], ["gpt-6.3-astra", "swarm"], [remoteAstra.id, "solo"],
 ] as const) {
-  test("chat keeps the selected Ultra across turns and a remount until changed: " + model + "/" + mode, async () => {
+  test(`chat keeps the selected Ultra across turns and a remount until changed: ${model}/${mode}`, async () => {
     const id = "web1342";
     const noop = () => {};
     const auth = createMemoryAuthSession(noop, "fixture");
@@ -155,7 +156,7 @@ for (const [model, mode] of [
     });
     let hook = mount();
     try {
-      const fresh = "not pre-staged " + crypto.randomUUID();
+      const fresh = `not pre-staged ${crypto.randomUUID()}`;
       act(() => hook.result.current.setSessionEffort("ultra"));
       expect(send).not.toHaveBeenCalled();
       await act(async () => {
@@ -411,5 +412,57 @@ test("startInProject 在发送被拦截时保留用户输入草稿不丢字，�
     clearDraft(draftKey);
     selectSessionDevice("u-draft", draftId, null);
     hook.unmount();
+  }
+});
+
+test.each([false, true])("only accepted messages settle draft metadata; identity change cancels retries: %s", async (changeIdentity) => {
+  const id = "web-first-send";
+  const noop = () => {};
+  const auth = createMemoryAuthSession(noop, "fixture");
+  const authRef = { current: auth };
+  const patch = vi.spyOn(api, "patchSessionMeta").mockRejectedValue(new Error("row pending"));
+  const send = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const setActiveId = vi.fn();
+  const setDraftProject = vi.fn();
+  const persistCollab = vi.fn();
+  const fixture = {
+    draftSessionId: id, user: { id: "u" }, auth: null, authRef,
+    agent: { id: "main" }, modelId: remoteAstra.id, models: [remoteAstra],
+    sessions: [], collabUi: { ...EMPTY_COLLAB_UI }, collabEpochRef: { current: 0 },
+    selectedSessionIdRef: { current: undefined }, draftProjectRef: { current: "proj" },
+    sendImplicitRatingRef: { current: null }, persistCollab, stopPreparing: noop,
+    sockRef: { current: {
+      execution: { sessionId: id, deviceId: "pc", executionEnv: "desktop" },
+      localReady: () => true, getMessages: () => [], ensureSession: noop, setSessionModel: noop, send,
+    } },
+    setSessions: noop, setChatError: noop, setActiveId, setDraftProject, promoteDraftCollab: noop, toast: noop,
+  } as unknown as ComposerSendInput;
+  selectSessionDevice("u", id, "pc");
+  vi.useFakeTimers();
+  const hook = renderHook(() => useComposerSend(fixture));
+  try {
+    const submit = hook.result.current.send;
+    expect(await submit("/team")).toBe(true);
+    expect(persistCollab).toHaveBeenCalledWith("team");
+    expect(send).not.toHaveBeenCalled();
+    expect(await submit("retry me")).toBe(false);
+    expect(setActiveId).not.toHaveBeenCalled();
+    expect(setDraftProject).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+    expect(await submit("/solo retry me")).toBe(true);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: "retry me", collabMode: "solo" }));
+    expect(setActiveId).toHaveBeenCalledWith(id);
+    expect(setDraftProject).toHaveBeenCalledWith(null);
+    expect(patch.mock.calls).toEqual([[auth, id, { projectId: "proj" }], [auth, id, { executionDeviceId: "pc" }]]);
+    patch.mockResolvedValue({ ok: true, updatedAt: 1 });
+    if (changeIdentity) authRef.current = createMemoryAuthSession(noop, "other");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(patch).toHaveBeenCalledTimes(changeIdentity ? 2 : 4);
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    hook.unmount();
+    patch.mockRestore();
+    vi.useRealTimers();
+    selectSessionDevice("u", id, null);
   }
 });
