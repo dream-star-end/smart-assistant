@@ -21,8 +21,12 @@ for (const [id, value, rationale] of [
 
 const actions = ['list', 'open', 'focus', 'observe', 'screenshot', 'click', 'doubleClick',
   'move', 'scroll', 'key', 'type', 'drag', 'mark', 'clear']
-const keys = ['primary+c', 'primary+v', 'primary+a', 'primary+f', 'primary+s',
-  'tab', 'enter', 'escape', 'up', 'down', 'left', 'right']
+const keys = [
+  'primary+c', 'primary+v', 'primary+x', 'primary+a', 'primary+f', 'primary+s',
+  'primary+z', 'primary+shift+z', 'primary+y', 'primary+t', 'primary+w', 'primary+l', 'primary+r',
+  'tab', 'shift+tab', 'enter', 'escape', 'space', 'backspace', 'delete',
+  'home', 'end', 'pageup', 'pagedown', 'up', 'down', 'left', 'right',
+]
 const reasons = new Set(['computer-access', 'computer-capture', 'computer-risk', 'computer-critical'])
 const point = { type: 'integer', minimum: 0, maximum: 1000 }
 const component = { type: 'string', maxLength: 8 }
@@ -32,7 +36,7 @@ const properties = {
   frame: { type: 'string', maxLength: 64, description: 'Latest frame returned by Computer.' },
   ref: { ...component, description: 'Window ref from list or control ref from observe.' },
   to: { ...component, description: 'Destination control ref for drag.' },
-  text: { type: 'string', maxLength: 2000, description: 'Single line of non-sensitive text to type.' },
+  text: { type: 'string', maxLength: 2000, description: 'Non-sensitive text to type (multiline supported).' },
   key: { type: 'string', enum: keys },
   delta: { type: 'integer', minimum: -10, maximum: 10, description: 'Scroll steps; negative for up, positive for down.' },
   x: point, y: point, toX: point, toY: point,
@@ -79,6 +83,11 @@ function singleLine(value: unknown, maxLength: number): value is string {
     !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value)
 }
 
+function validText(value: unknown, maxLength: number): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= maxLength &&
+    !/(?!\n|\t)[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value)
+}
+
 // Validate the transport shape here. The parent also validates action-specific
 // combinations and binds all references to the current window and frame.
 function validInput(args: Record<string, unknown>): boolean {
@@ -87,11 +96,11 @@ function validInput(args: Record<string, unknown>): boolean {
     switch (field) {
       case 'action': return true
       case 'app': return singleLine(value, properties.app.maxLength)
-      case 'text': return singleLine(value, properties.text.maxLength)
+      case 'text': return validText(value, properties.text.maxLength)
       case 'key': return typeof value === 'string' && keys.includes(value)
       case 'frame': return singleLine(value, properties.frame.maxLength)
       case 'ref':
-      case 'to': return singleLine(value, component.maxLength) && /^[cw][1-9]\d?$/.test(value)
+      case 'to': return singleLine(value, component.maxLength) && /^[cw][1-9]\d{0,2}$/.test(value)
       case 'delta': return typeof value === 'number' && Number.isInteger(value) && value !== 0 && Math.abs(value) <= 10
       case 'x':
       case 'y':

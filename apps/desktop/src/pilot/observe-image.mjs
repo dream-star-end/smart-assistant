@@ -1,21 +1,10 @@
 // Ask before any upload. No monitor fallback: other windows are not in scope.
 import { createHash } from 'node:crypto'
 import { problem } from './problem.mjs'
-import { sameBox } from './scene.mjs'
+import { isProtectedControl, sameBox } from './scene.mjs'
 const noCapture = () => problem('无法唯一定位当前窗口，请检查屏幕录制权限或改用指引')
 const protectedCapture = () => problem('当前窗口包含密码或敏感输入，为保护隐私未截取画面')
 const SENSITIVE_WINDOW = /\b(?:1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|enpass|keychain\s*access)\b|钥匙串访问|密码管理器/i
-const SENSITIVE_INPUT_NAME = /password|passcode|otp|\bpin\b|secret|private[\s_-]*key|seed[\s_-]*phrase|mnemonic|验证码|密码|密钥|口令|助记词|私钥/i
-const SENSITIVE_ROLE = /password|secure/i
-const INPUT_ROLES = new Set(['edit', 'textbox', 'textfield', 'textarea', 'combobox', 'securetextfield'])
-
-function isProtectedControl(c) {
-  if (!c) return false
-  if (c.secure) return true
-  const role = String(c.role || '').toLowerCase()
-  if (SENSITIVE_ROLE.test(role)) return true
-  return INPUT_ROLES.has(role) && SENSITIVE_INPUT_NAME.test(c.name || '')
-}
 
 export function hasProtectedContent(obs) {
   if (obs.protectedInput) return true

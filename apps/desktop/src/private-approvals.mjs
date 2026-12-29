@@ -75,7 +75,7 @@ function mountPrivateApprovals(origin, tickets) {
         })
         button.type = 'button'
         button.addEventListener('click', event => {
-          if (!event.isTrusted || !document.hasFocus() || document.hidden || host !== card ||
+          if (!event.isTrusted || document.hidden || host !== card ||
               !host.isConnected || host.parentNode !== slot || sessionOf(slot) !== sessionId ||
               !button.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
               Date.now() >= ticket.deadlineAt) return

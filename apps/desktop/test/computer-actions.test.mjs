@@ -79,7 +79,7 @@ function rig(options = {}) {
     changeImage() { pixels = 'changed' }, advance(ms) { clock += ms } }
 }
 
-test('open/list/focus from no foreground: no title, native id or other app data in scenes', async () => {
+test('open/list/focus from no foreground: returns cleaned active title, never native id or other app data', async () => {
   const r = rig()
   r.source.window = null
   r.windows.push(win('99:77', '1Password'))
@@ -92,10 +92,12 @@ test('open/list/focus from no foreground: no title, native id or other app data 
   assert.deepEqual(listed.windows, [{ ref: 'w1', app: 'Notepad' }, { ref: 'w2', app: 'msedge' }])
   const focus = await r.run({ action: 'focus', frame: listed.frame, ref: 'w2' }, 'computer-access')
   assert.equal(focus.window.app, 'msedge')
+  assert.equal(focus.window.title, '私人标题：user@example.test')
   r.source.window = null
   const opened = await r.run({ action: 'open', app: '记事本' }, 'computer-access')
   assert.equal(opened.window.app, 'Notepad')
-  assert.doesNotMatch(JSON.stringify([focus, opened]), /example|native-|123:456|333:444/)
+  assert.equal(opened.window.title, '私人标题：user@example.test')
+  assert.doesNotMatch(JSON.stringify([focus, opened]), /native-|123:456|333:444/)
   await r.run({ action: 'focus', app: 'Edge' })
   assert.deepEqual(r.sent, [{ focus: '333:444' }, { launch: '记事本' }, { focus: '333:444' }])
 })
@@ -112,11 +114,16 @@ test('list and focus bind the exact identity; a changed title or duplicate app i
   assert.deepEqual(r.sent, [])
 })
 
-test('app grant is session bound; frame also bound to turn. Text, prompt fields and OS handles stay private', async () => {
+test('app grant is session bound; ordinary Edit/Text/@ visible while secrets and OS handles stay private', async () => {
   const r = rig()
-  r.source.controls.push(button('user@example.test'), { ...button('private'), role: 'edit' })
+  r.source.controls.push(
+    button('user@example.test', 220),
+    { ...button('搜索框', 260), role: 'edit' },
+    { ...button('1234567', 300), role: 'StaticText' },
+    { ...button('sk-live-12345678', 340), role: 'edit' },
+  )
   const observed = await r.run({ action: 'observe' }, 'computer-access')
-  assert.deepEqual(observed.controls.map(c => c.name), ['编辑', '发送'])
+  assert.deepEqual(observed.controls.map(c => c.name), ['编辑', '发送', 'user@example.test', '搜索框', '1234567'])
   for (const id of [{ sessionId: 'other' }, { turnKey: 'other' }]) {
     const msg = request({ action: 'click', ref: 'c1', frame: observed.frame }, id)
     assert.equal((await r.controller.prepare(msg)).ok, false)
@@ -190,8 +197,11 @@ test('application metadata and keyboard/mouse payloads never accept commands, ar
     { action: 'list', foo: true }, { action: 'exec', text: 'start' },
     { action: 'click', ref: 'c1', x: 1, y: 2, frame }, { action: 'mark', ref: 'c10', frame },
     { action: 'drag', ref: 'c1', to: 'c1', frame }, { action: 'scroll', delta: 0, frame },
-    { action: 'key', key: 'primary+q', frame }, { action: 'type', frame, text: 'a\nb' },
-    { action: 'type', frame, text: 'password=secret' }, { action: 'type', frame, text: 'x'.repeat(2001) },
+    { action: 'key', key: 'primary+q', frame }, { action: 'type', frame, text: 'a\x00b' },
+    { action: 'type', frame, text: 'password=secret' }, { action: 'type', frame, text: 'sk-ant-api03-1234567890' },
+    { action: 'type', frame, text: 'Bearer eyJhbGciOiJIUzI1NiJ9' },
+    { action: 'type', frame, text: '-----BEGIN RSA PRIVATE KEY-----\nMIIE' },
+    { action: 'type', frame, text: 'x'.repeat(2001) },
     { action: 'click', x: 22, y: 199, frame }, { action: 'click', windowId: '123:456', ref: 'c1', frame },
   ]) assert.equal((await r.controller.prepare(request(args))).ok, false, args.action)
   assert.deepEqual(r.sent, [])
@@ -235,9 +245,14 @@ test('separate screen grant, 0..1000 mapping and point policy; JPEG is not reuse
   const shot2 = await r.run({ action: 'screenshot', frame: after.frame })
   await r.run({ action: 'drag', frame: shot2.frame, x: 0, y: 0, toX: 1000, toY: 1000 }, 'computer-risk')
   assert.deepEqual(r.sent[1], { type: 'drag', windowId: '123:456', x: 80, y: 60, toX: 379, toY: 259 })
+  // Changing tab/document title in the same window keeps the capture grant without re-prompting.
   r.source.window.title = 'another'
   const next = await r.run({ action: 'observe' })
-  await r.run({ action: 'screenshot', frame: next.frame }, 'computer-capture')
+  assert.equal(next.window.title, 'another')
+  await r.run({ action: 'screenshot', frame: next.frame }, null)
+  // Switching to a different window still requires its own capture grant.
+  const other = await r.run({ action: 'focus', app: 'Edge' }, 'computer-access')
+  await r.run({ action: 'screenshot', frame: other.frame }, 'computer-capture')
 })
 
 test('screen changes during decision and physical activity cancel a stale input before dispatch', async () => {
@@ -393,3 +408,65 @@ test('canvas-only change is described, not claimed as success; no post-action pi
     assert.equal(r.sent.length, 1)
   }
 })
+
+test('ordinary Edit/AXTextField/StaticText and >48 controls stay visible; password fields and sensitive titles stay protected', async () => {
+  const r = rig()
+  r.source.controls = [
+    ...Array.from({ length: 105 }, (_, i) => ({
+      name: i === 0 ? '地址栏' : i === 1 ? '4200000' : `条目${i + 1}`,
+      id: `native-item-${i + 1}`,
+      role: i === 0 ? 'AXTextField' : i === 1 ? 'AXStaticText' : 'button',
+      x: 10 + i * 2, y: 10, width: 30, height: 20,
+    })),
+  ]
+  const observed = await r.run({ action: 'observe' }, 'computer-access')
+  assert.equal(observed.controls.length, 105)
+  assert.equal(observed.controls[0].name, '地址栏')
+  assert.equal(observed.controls[0].role, 'AXTextField')
+  assert.equal(observed.controls[1].name, '4200000')
+  assert.equal(observed.controls[1].role, 'AXStaticText')
+  assert.equal(observed.controls[104].ref, 'c105')
+  // Clicking ref >= c100 works cleanly.
+  const clicked = await r.run({ action: 'click', ref: 'c105', frame: observed.frame })
+  assert.equal(r.sent[0].targetId, 'native-item-105')
+  assert.ok(clicked.frame)
+
+  // Sensitive window title (containing sk- key) is omitted instead of leaked.
+  r.source.window.title = 'config sk-prod-1234567890 - Notepad'
+  const cleanObs = await r.run({ action: 'observe' })
+  assert.equal(cleanObs.window.title, undefined)
+
+  // Password box still blocks observation.
+  r.source.window.title = '登录'
+  r.source.controls = [{ name: '密码', id: 'pw-1', role: 'AXTextField', x: 10, y: 10, width: 80, height: 24 }]
+  assert.equal((await r.controller.prepare(request({ action: 'observe' }))).ok, false)
+})
+
+test('Computer.type allows URL, email, date, numbers, generic token word and multiline text; expanded keys work', async () => {
+  const r = rig({
+    act: async (action, source) => {
+      source.controls[0].checked = !source.controls[0].checked
+      source.activity++
+      return action.type === 'type' ? { ok: true, inputVerified: true } : { ok: true }
+    },
+  })
+  let current = await r.run({ action: 'observe' }, 'computer-access')
+  const validPayloads = [
+    'https://github.com/openclaude/v5/pull/2230',
+    'alice@example.com',
+    '20261229',
+    'token usage: 1000000',
+    '第一行内容\n第二行\t缩进',
+    '{"quote":"你好「世界」"}',
+  ]
+  for (const text of validPayloads) {
+    current = await r.run({ action: 'type', text, frame: current.frame }, 'computer-risk')
+    assert.equal(r.sent.at(-1).text, text)
+  }
+  const expandedKeys = ['backspace', 'delete', 'space', 'home', 'end', 'pageup', 'pagedown', 'primary+z', 'primary+t', 'primary+w', 'primary+l']
+  for (const key of expandedKeys) {
+    current = await r.run({ action: 'key', key, frame: current.frame }, 'computer-risk')
+    assert.equal(r.sent.at(-1).key, key)
+  }
+})
+

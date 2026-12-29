@@ -182,8 +182,9 @@ it('fails closed on missing approvals, altered decisions, stale replies, malform
   const host = new DesktopNodeToolHost(profile, allow, env, { computerPort: port })
   t.after(() => host.close())
   for (const args of [
-    { action: 'bash' }, { action: 'open', command: 'invalid' }, { ...typed, text: 'x\ny' },
+    { action: 'bash' }, { action: 'open', command: 'invalid' }, { ...typed, text: 'x\x00y' },
     { action: 'click', x: -1, y: 0 }, { action: 'scroll', delta: 0 }, { action: 'key', key: 'alt+f4' },
+    { action: 'click', frame: 'frame-1', ref: 'c0' }, { action: 'click', frame: 'frame-1', ref: 'c1000' },
   ]) assert.equal((await host.execute('Computer', args, identity)).isError, true)
   assert.deepEqual(port.requests, [])
   for (const approval of [undefined, { ...pending, reason: 'invalid' }, { ...pending, summary: 'x\ny' }]) {
@@ -273,3 +274,30 @@ it('chat stream and recoverable tool state do not retain typing, screen labels o
   assert.match(serialized, /"action":"type"/)
   assert.doesNotMatch(serialized, /private-user-input|frame-1|window-label-private|cHJpdmF0ZQ==/)
 })
+
+it('accepts multiline text, expanded everyday keys and 3-digit control/window refs', async t => {
+  const profile = await workspace(t)
+  const port = new Parent()
+  port.prepare = { ok: true, approval: null }
+  port.execute = { ok: true, result: observed }
+  const host = new DesktopNodeToolHost(profile, allow, env, { computerPort: port })
+  t.after(() => host.close())
+  for (const args of [
+    { action: 'type', frame: 'frame-1', text: 'https://example.com\nalice@example.com\t20261229' },
+    { action: 'key', frame: 'frame-1', key: 'backspace' },
+    { action: 'key', frame: 'frame-1', key: 'delete' },
+    { action: 'key', frame: 'frame-1', key: 'space' },
+    { action: 'key', frame: 'frame-1', key: 'home' },
+    { action: 'key', frame: 'frame-1', key: 'end' },
+    { action: 'key', frame: 'frame-1', key: 'pageup' },
+    { action: 'key', frame: 'frame-1', key: 'pagedown' },
+    { action: 'key', frame: 'frame-1', key: 'primary+z' },
+    { action: 'key', frame: 'frame-1', key: 'primary+t' },
+    { action: 'key', frame: 'frame-1', key: 'primary+w' },
+    { action: 'click', frame: 'frame-1', ref: 'c120' },
+    { action: 'focus', frame: 'frame-1', ref: 'w105' },
+  ]) {
+    assert.deepEqual(await host.execute('Computer', args, identity), observed)
+  }
+})
+

@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { launchApp, launchName, matchesApp } from './launch.mjs'
-import { frameId, snapshot } from './scene.mjs'
+import { clean, frameId, snapshot } from './scene.mjs'
 import {
   ComputerError, checkObservation, eligibleWindow, parseAction, prepareInput, requireSafe,
 } from './computerActions.mjs'
@@ -110,9 +110,9 @@ export function createComputerController({
   }
   function publish(t, obs, status, view) {
     check(t)
-    const shot = snapshot(obs, '')
-    // The model may see cleaned labels but never an OS id, title, full scene,
-    // other running apps, pixels from an earlier call or editable field values.
+    const shot = snapshot(obs, '', undefined, 0, { maxControls: 160, maxBytes: 12000 })
+    // The model may see cleaned labels and the sanitized active window title,
+    // never an OS id, other running apps, pixels from an earlier call or password values.
     const { controls, partial } = shot.scene
     const id = randomUUID()
     const screen = { kind: 'screen', scope: t.scope, id, time: now(), obs, shot }
@@ -121,7 +121,9 @@ export function createComputerController({
       screen.view = { source, windowId, bounds, digest }
     }
     latest = screen
-    return result({ status, frame: id, window: { app: obs.window.app }, controls, partial }, view?.image)
+    const title = clean(obs.window.title)
+    const window = title ? { app: obs.window.app, title } : { app: obs.window.app }
+    return result({ status, frame: id, window, controls, partial }, view?.image)
   }
 
   async function target(t) {
@@ -166,7 +168,9 @@ export function createComputerController({
     requireSafe(grants.has(appGrant(t, win.app)), '请在本次对话中重新授权应用')
     if (args.action === 'screenshot') {
       requireSafe(typeof capture === 'function', '本机暂不支持窗口截图')
-      t.grant = grant(t, 'capture', [win.app, frameId({ window: { ...win, bounds: null }, controls: [] })])
+      const appKey = (launchName(win.app, platform) || win.app).toLowerCase()
+      const winKey = platform === 'darwin' ? String(win.id).split(':')[0] : win.id
+      t.grant = grant(t, 'capture', [appKey, winKey])
       return grants.has(t.grant) ? null : {
         reason: 'computer-capture', summary: `允许本次对话读取「${win.app}」当前窗口的截图`,
       }

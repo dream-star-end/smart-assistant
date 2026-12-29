@@ -7,9 +7,17 @@ const shapes = {
   point:['x','y','mark'], drag:['ref','to'], scroll:['delta'], key:['key'], type:[],
   dragPoint:['x','y','toX','toY'],more:[],inspect:[], wait:[], ask:[], done:['evidence'],
 }
-const keys = new Set(['primary+c','primary+v','primary+a','primary+f','primary+s','tab','enter','escape','up','down','left','right'])
+const keys = new Set([
+  'primary+c', 'primary+v', 'primary+x', 'primary+a', 'primary+f', 'primary+s',
+  'primary+z', 'primary+shift+z', 'primary+y', 'primary+t', 'primary+w', 'primary+l', 'primary+r',
+  'tab', 'shift+tab', 'enter', 'escape', 'space', 'backspace', 'delete',
+  'home', 'end', 'pageup', 'pagedown', 'up', 'down', 'left', 'right',
+])
 const kinds = new Set(['present','absent','checked','unchecked','selected','focused','app','changed'])
-const BENIGN_AGENT_KEYS = new Set(['tab', 'escape', 'up', 'down', 'left', 'right', 'primary+c', 'primary+a', 'primary+f'])
+const BENIGN_AGENT_KEYS = new Set([
+  'tab', 'shift+tab', 'escape', 'up', 'down', 'left', 'right',
+  'home', 'end', 'pageup', 'pagedown', 'primary+c', 'primary+a', 'primary+f', 'primary+l',
+])
 const HIGH_RISK_CONTROL = /删除|移除|清空|卸载|注销|解绑|退订|发送|提交|发布|付款|支付|转账|购买|下单|授权|覆盖|替换|格式化|重置|回收站|废纸篓|垃圾桶|\b(?:delete|remove|clear|uninstall|revoke|send|submit|publish|pay|transfer|buy|purchase|checkout|overwrite|replace|format|reset|trash|recycle\s*bin)\b/i
 
 const ROLE_LABELS = new Map([
@@ -41,10 +49,24 @@ export function keyLabel(key, platform = process.platform) {
     'primary+f': `查找（${mod}+F）`,
     'primary+s': `保存（${mod}+S）`,
     'primary+z': `撤销（${mod}+Z）`,
+    'primary+shift+z': `重做（${mod}+Shift+Z）`,
+    'primary+y': `重做（${mod}+Y）`,
     'primary+x': `剪切（${mod}+X）`,
+    'primary+t': `新建标签页（${mod}+T）`,
+    'primary+w': `关闭标签页（${mod}+W）`,
+    'primary+l': `聚焦地址栏（${mod}+L）`,
+    'primary+r': `刷新（${mod}+R）`,
     enter: '回车键',
     tab: '切换键（Tab）',
+    'shift+tab': '反向切换（Shift+Tab）',
     escape: '取消键（Esc）',
+    space: '空格键',
+    backspace: '退格键（Backspace）',
+    delete: '删除键（Delete）',
+    home: '行首键（Home）',
+    end: '行尾键（End）',
+    pageup: '上一页（PageUp）',
+    pagedown: '下一页（PageDown）',
     up: '方向键上',
     down: '方向键下',
     left: '方向键左',

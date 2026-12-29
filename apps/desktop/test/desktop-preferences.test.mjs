@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { createDesktopPreferencesBridge, hasSessionWorkspace, readPermissionMode, savePermissionMode, setSessionWorkspace } from '../src/desktop-preferences.mjs'
 import { classifyDesktopShellTrigger, PINNED_APP_ORIGIN } from '../src/security-policy.mjs'
 import { createPendingApprovalStore } from '../src/approvalWindow.mjs'
@@ -119,3 +120,59 @@ test('isolated decisions match private live requests only, never remote, foreign
   assert.equal(store.resolve(result.opId, result.allow).ok, true)
   assert.equal(store.resolve(result.opId, result.allow).ok, false)
 })
+
+test('private approval card accepts first trusted click even when window is unfocused, still blocks untrusted/hidden clicks', async () => {
+  const store = createPendingApprovalStore()
+  store.add({ id: 'unfocused-op', detail: { channel: 'webchat', peerId: 'session-9', toolName: 'Computer', summary: '在「记事本」中点击' } })
+  const buttons = []
+  function makeNode(tag) {
+    const listeners = new Map()
+    const node = {
+      tag, style: {}, children: [], parentNode: null, isConnected: true, dataset: {},
+      setAttribute() {},
+      append(...items) {
+        for (const item of items) {
+          item.parentNode = node
+          node.children.push(item)
+        }
+      },
+      remove() {
+        node.isConnected = false
+        node.parentNode = null
+      },
+      attachShadow() { return makeNode('shadow') },
+      addEventListener(type, fn) { listeners.set(type, fn) },
+      checkVisibility() { return true },
+      click(event) { listeners.get('click')?.(event) },
+    }
+    if (tag === 'button') buttons.push(node)
+    return node
+  }
+  const slot = makeNode('div')
+  slot.dataset.sessionId = 'session-9'
+  const document = {
+    hidden: false,
+    hasFocus: () => false,
+    getElementById: id => id === 'pending-approval-bar-slot' ? slot : null,
+    createElement: tag => makeNode(tag),
+  }
+  class MutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+  const answer = showPrivateApprovals({
+    executeJavaScriptInIsolatedWorld: async (_id, [{ code }]) =>
+      runInNewContext(code, { document, location: { origin: PINNED_APP_ORIGIN, pathname: '/s/session-9' }, MutationObserver, setTimeout, clearTimeout, Date }),
+  }, PINNED_APP_ORIGIN, store.list())
+  const allowBtn = buttons.find(b => b.textContent === '允许本次')
+  assert.ok(allowBtn)
+  // Untrusted click and hidden document are still ignored.
+  allowBtn.click({ isTrusted: false })
+  document.hidden = true
+  allowBtn.click({ isTrusted: true })
+  // First trusted click while window is unfocused (hasFocus() === false) succeeds immediately.
+  document.hidden = false
+  allowBtn.click({ isTrusted: true })
+  assert.deepEqual(await answer, { opId: 'unfocused-op', allow: true })
+})
+
