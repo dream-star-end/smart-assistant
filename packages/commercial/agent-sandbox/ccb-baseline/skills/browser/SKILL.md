@@ -1,7 +1,7 @@
 ---
 name: browser
 description: 用官方 Playwright CLI 操作真实浏览器：打开网页、抓 accessibility 快照、按 ref 点击/输入、管理标签页、截图和复用持久化登录态。用户要操作动态网页、填表、登录或视觉确认时使用。
-tags: [browser, playwright, automation, web]
+tags: [browser, playwright, automation, web, browser-automation, browser_navigate, browser_snapshot, alias:browser-automation]
 priority: 5
 ---
 
@@ -71,3 +71,7 @@ oc-browser state-save /home/agent/.openclaude/generated/auth-state.json
 - 若提示浏览器未打开，只执行一次 `open <最后确认的 URL>`，然后重新 snapshot；**绝不自动重放** click/fill/press 等有副作用动作。
 - 不绕过 CAPTCHA、登录墙或反爬；尝试受阻时保持页面打开并输出 `browser_handoff` 请用户接管，或改用官方 API / 用户提供的数据源。
 - 截图和交付文件写到 `/home/agent/.openclaude/generated/<安全文件名>`，最终回复给出绝对路径。
+
+## 迁移旧 Playwright MCP 脚本
+
+`browser-automation` 旧称不代表另一套浏览器。将 `browser_navigate` 改为第一次 `oc-browser open <url>`、已有页面 `oc-browser goto <url>`；`browser_snapshot` 改为 `oc-browser snapshot`。点击、填写、按键分别用 `click`、`fill`、`press`，截图用 `screenshot`。重新取当前 ref，不复用历史元素或重放提交，登录验证仍由本人接管。

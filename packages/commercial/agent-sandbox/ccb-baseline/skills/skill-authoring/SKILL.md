@@ -1,11 +1,26 @@
 ---
 name: skill-authoring
-description: "编写与维护平台 skill 的结构、触发范围和验证规范。创建、修改或训练 skill 时使用。"
-version: "1.3.0"
-tags: [system, skill, authoring, evals]
+description: "技能管理与编写：创建、修改、合并、删除或训练 skill，编写评测用例，核对技能搜索结果、查重和同名来源。日常查找直接用工具。"
+version: "1.4.0"
+tags: [system, skill, authoring, evals, skill-search, skill-management, 技能目录, 查找技能, 盘点技能, 查重, alias:skill-management, alias:skill-search, 技能查重, 新建技能]
+related_skills: [memory-management, platform-capabilities]
 ---
 
-# Skill 编写规范(平台权威)
+# 技能管理与编写
+
+## 发现与取舍
+
+- 已知名称直接 `skill_view(name)`；名称不明用 `skill_search(query="任务关键词")`，只返回摘要，未命中可换词再查。仅在盘点时用 `skill_list()`。普通任务不为搜索加载本指南；没有合适技能时按已有能力处理，不编造或顺手新建。
+- 除用户明确要求外，只在至少两个独立任务中验证过同一方法后考虑沉淀。说明没有它会做错什么：通用常识不建，专项知识优先并入已有手册的参考。一次性事故、个人偏好、项目事实不当作技能。禁止写入隐私、密钥、临时路径。
+- 写前搜索查重，读候选正文，核对来源、可写性与适用成员。合并时先保留独有步骤、附件和授权边界，更新旧引用，用代表任务确认可读、可用，再按授权清理旧项。
+
+## 读写与删除边界
+
+- **平台基线**（`source=platform`）只读，同名时基线优先（baseline-wins）：目录和读取只展示基线，`skill_save` 不能覆盖。不要按名字前缀猜来源。
+- **用户技能**（`source=user`）不一定对当前成员可写。默认助手通常写共享库，其他成员可能写独立目录；不得擅自扩大可见范围。确有补充才同名更新，没有合适项才新建。用 `skill_save(name="verify-release", description="何时用", body="Markdown 正文")`；名称用小写英文和连字符，≤64 字符，描述 ≤1024 字符。保存后读回核实。
+- **删除**仅限授权范围。先核实同名副本、关联附件与可恢复备份；`skill_delete(name)` 可连同目录和同名历史残件一起清理。若用户副本被基线遮蔽，删除的是用户副本，基线依然可见；只有基线时会被拒绝。检查结果及剩余来源。
+
+## 文件组织
 
 skill = **目录**,不只是一个 SKILL.md。按内容性质分层存放:
 
@@ -70,6 +85,15 @@ skill-name/
 scripts/ 会过危险模式扫描(毁灭性命令/远程管道执行直接拦截)+人工逐行审核,
 安装者在详情页能看到每个文件全文。不要在脚本里放密钥、内网地址或混淆代码。
 
-## 成本提醒
+## 对话内训练与生成评测用例
 
-评测与训练跑真实模型、消耗积分:用例数即成本上限;不要为琐碎技能建大评测。
+仅适用于用户自建技能，平台基线不可训练。评测和训练使用真实模型，会消耗积分。只有用户明确要求训练优化或生成用例，且已告知会消耗积分并取得同意后，才能带 `--confirm` 发起对应操作。手工修改、查看或查重不触发训练。
+
+```
+oc-skill train <name> --confirm [--focus <侧重>]
+oc-skill train-status <runId>
+oc-skill evals-generate <name> --confirm
+oc-skill evals-gen-status <runId>
+```
+
+收到 runId 只代表后台已受理；告知完成后会收到站内信，按需查询状态，不反复轮询。用户到**管理中心 → 技能 → 训练优化**查看草稿差异，是否合并由用户决定，不代为合并。

@@ -334,50 +334,94 @@ export async function handleSkillSearchRead(
   return { content: [{ type: 'text', text: lines.join('\n') }] }
 }
 
+// A folded guide isn't another catalog entry. Resolve only a real miss,
+// once, using this agent's visible metadata. No fuzzy redirects, writes,
+// marketplace/project aliases, or fallback around the eval arm.
+async function readPublishedSkill(
+  skills: SkillStore,
+  name: string,
+  sub: string | undefined,
+  exclude: string,
+  draftName: string,
+) {
+  const direct = { name, sub, value: await skills.view(name, sub) }
+  if (direct.value || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) return direct
+  const visible = await skills.list()
+  if (visible.some(s => s.name === name)) return direct
+  const tag = `alias:${name}`
+  const targets = visible.filter(s =>
+    (s.layer === 'platform' || s.layer === 'shared' || s.layer === 'legacy') &&
+    s.tags?.includes(tag),
+  )
+  const target = targets.length === 1 ? targets[0] : undefined
+  if (!target || target.name === exclude || target.name === draftName) return direct
+  // Re-read through the store; never treat a tag as a file path.
+  const parent = await skills.view(target.name)
+  if (!parent || typeof parent === 'string' || parent.layer !== target.layer ||
+      parent.name !== target.name || !parent.tags?.includes(tag)) return direct
+  if (isMainSkillFileAlias(sub)) return { name: parent.name, sub: undefined, value: parent }
+  const rel = normalizeSafeRelativeSubfile(sub ?? '')
+  if (!rel?.startsWith('references/')) return direct
+  const nested = `references/${name}/${rel}`
+  return { name: parent.name, sub: nested, value: await skills.view(parent.name, nested) }
+}
+
+async function readEvalDraftSkillView(
+  skills: SkillStore,
+  name: string,
+  subfile: string | undefined,
+  draftName: string,
+  draftDir: string,
+): Promise<SkillReadToolResult> {
+  // Candidate SKILL.md must exist, pass containment checks, and carry valid
+  // candidate metadata; if unavailable (missing/deleted/invalid draft), fail
+  // closed for main body, subfiles, list, and search consistently.
+  const draftMain = readEvalDraftFile(draftDir, 'SKILL.md')
+  if (draftMain.kind !== 'ok' || !readValidEvalDraftMeta(draftDir, draftName)) {
+    return readError('skill draft not found')
+  }
+  if (isMainSkillFileAlias(subfile)) {
+    return { content: [{ type: 'text', text: `[source: user]\n\n${draftMain.content}` }] }
+  }
+  const cleanSub = normalizeSafeRelativeSubfile(subfile!)
+  if (!cleanSub || DRAFT_INTERNAL_STAGING_FILES.has(cleanSub.toLowerCase())) {
+    return readError('skill draft subfile not found')
+  }
+  // 1. Prefer an explicitly staged draft subfile if present; reject invalid/symlinked entries fail-closed.
+  const draftSub = readEvalDraftFile(draftDir, cleanSub)
+  if (draftSub.kind === 'ok') {
+    return { content: [{ type: 'text', text: draftSub.content }] }
+  }
+  if (draftSub.kind === 'invalid') {
+    return readError('skill draft subfile not found')
+  }
+  // 2. Real SkillDraftStore.writeDraft only stages SKILL.md and preserves unchanged
+  //    published attachments upon merge. Mirror the post-merge view by reading unchanged
+  //    attachments through SkillStore's validated subfile reader (never SKILL.md).
+  const publishedSub = await skills.view(name, cleanSub)
+  if (typeof publishedSub !== 'string') return readError('skill draft subfile not found')
+  return { content: [{ type: 'text', text: publishedSub }] }
+}
+
 export async function handleSkillViewRead(
   skills: SkillStore,
   args: { name: string; subfile?: string } | undefined,
   ctx: SkillReadContext,
 ): Promise<SkillReadToolResult> {
   const env = ctx.env
-  const name = typeof args?.name === 'string' ? args.name.trim() : ''
+  let name = typeof args?.name === 'string' ? args.name.trim() : ''
   if (!name) return readError('skill name required')
   const { exclude, draftName, draftDir } = readEvalArm(env)
   if (exclude && name === exclude) return readError('skill not found')
   if (draftName && name === draftName) {
-    // Candidate SKILL.md must exist, pass containment checks, and carry valid
-    // candidate metadata; if unavailable (missing/deleted/invalid draft), fail
-    // closed for main body, subfiles, list, and search consistently.
-    const draftMain = readEvalDraftFile(draftDir, 'SKILL.md')
-    if (draftMain.kind !== 'ok' || !readValidEvalDraftMeta(draftDir, draftName)) {
-      return readError('skill draft not found')
-    }
-    if (isMainSkillFileAlias(args?.subfile)) {
-      return { content: [{ type: 'text', text: `[source: user]\n\n${draftMain.content}` }] }
-    }
-    const cleanSub = normalizeSafeRelativeSubfile(args!.subfile!)
-    if (!cleanSub || DRAFT_INTERNAL_STAGING_FILES.has(cleanSub.toLowerCase())) {
-      return readError('skill draft subfile not found')
-    }
-    // 1. Prefer an explicitly staged draft subfile if present; reject invalid/symlinked entries fail-closed.
-    const draftSub = readEvalDraftFile(draftDir, cleanSub)
-    if (draftSub.kind === 'ok') {
-      return { content: [{ type: 'text', text: draftSub.content }] }
-    }
-    if (draftSub.kind === 'invalid') {
-      return readError('skill draft subfile not found')
-    }
-    // 2. Real SkillDraftStore.writeDraft only stages SKILL.md and preserves unchanged
-    //    published attachments upon merge. Mirror the post-merge view by reading unchanged
-    //    attachments through SkillStore's validated subfile reader (never SKILL.md).
-    const publishedSub = await skills.view(name, cleanSub)
-    if (typeof publishedSub !== 'string') return readError('skill draft subfile not found')
-    return { content: [{ type: 'text', text: publishedSub }] }
+    return readEvalDraftSkillView(skills, name, args?.subfile, draftName, draftDir)
   }
   // Resolve real attachments first; a virtual section never opens a path from
   // a plan. Re-authorize and hash the root on *every* read (including retries).
-  const sub = args?.subfile
-  let v = await skills.view(name, sub)
+  const published = await readPublishedSkill(skills, name, args?.subfile, exclude, draftName)
+  name = published.name
+  const sub = published.sub
+  let v = published.value
   const virtual = !v && typeof sub === 'string' && SECTION_PATH.test(sub)
   const plan = !sub || virtual ? readSectionPlan(ctx, name) : undefined
   if (virtual && plan) v = await skills.view(name)

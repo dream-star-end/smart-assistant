@@ -2166,8 +2166,8 @@ describe('v5 release safety lanes', () => {
     })
     const madeWritable = spawnSync('chmod', ['-R', 'g+w', baseline], { encoding: 'utf8' })
     assert.equal(madeWritable.status, 0, madeWritable.stderr)
-    await chmod(path.join(baseline, 'skills/system-info'), 0o700)
-    await chmod(path.join(baseline, 'skills/system-info/SKILL.md'), 0o600)
+    await chmod(path.join(baseline, 'skills/platform-capabilities'), 0o700)
+    await chmod(path.join(baseline, 'skills/platform-capabilities/SKILL.md'), 0o600)
 
     const before = spawnSync('bash', [baselineGuard, 'check-release', release], {
       encoding: 'utf8',
@@ -2180,12 +2180,12 @@ describe('v5 release safety lanes', () => {
     assert.equal(hardened.status, 0, hardened.stderr)
     const after = spawnSync('bash', [baselineGuard, 'check-release', release], { encoding: 'utf8' })
     assert.equal(after.status, 0, after.stderr)
-    const dirMode = spawnSync('stat', ['-c', '%a', path.join(baseline, 'skills/system-info')], {
+    const dirMode = spawnSync('stat', ['-c', '%a', path.join(baseline, 'skills/platform-capabilities')], {
       encoding: 'utf8',
     })
     const fileMode = spawnSync(
       'stat',
-      ['-c', '%a', path.join(baseline, 'skills/system-info/SKILL.md')],
+      ['-c', '%a', path.join(baseline, 'skills/platform-capabilities/SKILL.md')],
       { encoding: 'utf8' },
     )
     assert.equal(dirMode.stdout.trim(), '755')
@@ -2206,7 +2206,7 @@ describe('v5 release safety lanes', () => {
     }
 
     const linked = await makeRelease('symlink')
-    const linkedSkill = path.join(linked.baseline, 'skills/system-info/SKILL.md')
+    const linkedSkill = path.join(linked.baseline, 'skills/platform-capabilities/SKILL.md')
     await rm(linkedSkill)
     await symlink('/etc/passwd', linkedSkill)
     const linkedResult = spawnSync('bash', [baselineGuard, 'harden-release', linked.release], {
@@ -2216,7 +2216,7 @@ describe('v5 release safety lanes', () => {
     assert.match(linkedResult.stderr, /symlink\/special node/)
 
     const special = await makeRelease('fifo')
-    const specialSkill = path.join(special.baseline, 'skills/system-info/SKILL.md')
+    const specialSkill = path.join(special.baseline, 'skills/platform-capabilities/SKILL.md')
     await rm(specialSkill)
     const fifo = spawnSync('mkfifo', [specialSkill], { encoding: 'utf8' })
     assert.equal(fifo.status, 0, fifo.stderr)
@@ -2246,7 +2246,7 @@ describe('v5 release safety lanes', () => {
     assert.match(extraFileResult.stderr, /skill manifest mismatch/)
 
     const unreadable = await makeRelease('unreadable')
-    await chmod(path.join(unreadable.baseline, 'skills/system-info/SKILL.md'), 0o600)
+    await chmod(path.join(unreadable.baseline, 'skills/platform-capabilities/SKILL.md'), 0o600)
     const unreadableResult = spawnSync(
       'bash',
       [baselineGuard, 'check-release', unreadable.release],
@@ -2256,7 +2256,7 @@ describe('v5 release safety lanes', () => {
     assert.match(unreadableResult.stderr, /not world-readable/)
 
     const untraversable = await makeRelease('untraversable')
-    await chmod(path.join(untraversable.baseline, 'skills/system-info'), 0o700)
+    await chmod(path.join(untraversable.baseline, 'skills/platform-capabilities'), 0o700)
     const untraversableResult = spawnSync(
       'bash',
       [baselineGuard, 'check-release', untraversable.release],
@@ -2300,7 +2300,7 @@ describe('v5 release safety lanes', () => {
     assert.notEqual(drift.status, 0)
     assert.match(drift.stderr, /skill manifest mismatch/)
     await rm(path.join(baseline, 'skills/undeclared'), { recursive: true })
-    await rm(path.join(baseline, 'skills/system-info'), { recursive: true })
+    await rm(path.join(baseline, 'skills/platform-capabilities'), { recursive: true })
     const forbiddenGap = spawnSync(
       'bash',
       [baselineGuard, 'check-release-legacy-cursor', release],
@@ -2350,7 +2350,7 @@ describe('v5 release safety lanes', () => {
     })
     assert.notEqual(badInner.status, 0)
   })
-  test('legacy serving baseline compat accepts a still-present retired oc-vision skill, strict mode does not', async () => {
+  test('legacy serving baseline compat accepts predecessor skills folded into current guides, strict mode does not', async () => {
     // OCV5-576: commercial deploy of ba6b77f84 failed before activation (live unchanged) because the
     // serving rel-153c6bf14 still carries oc-vision, which OCV5-547 retired from EXPECTED_SKILLS.
     const dir = await mkdtemp(path.join(tmpdir(), 'v5-baseline-legacy-retired-'))
@@ -2361,8 +2361,15 @@ describe('v5 release safety lanes', () => {
     await cp(path.join(root, 'packages/commercial/agent-sandbox/ccb-baseline'), baseline, {
       recursive: true,
     })
-    await mkdir(path.join(baseline, 'skills/oc-vision'))
-    await writeFile(path.join(baseline, 'skills/oc-vision/SKILL.md'), '# oc-vision\n')
+    const retired = [
+      'oc-vision', 'system-info', 'skill-management', 'skill-search', 'scansci-pdf',
+      'code-review', 'debugging', 'testing',
+    ]
+    for (const name of retired) {
+      const folder = path.join(baseline, 'skills', name)
+      await mkdir(folder)
+      await writeFile(path.join(folder, 'SKILL.md'), '# ' + name + '\n')
+    }
     const strict = spawnSync('bash', [baselineGuard, 'check-release', release], {
       encoding: 'utf8',
     })
@@ -10508,7 +10515,7 @@ esac
       'scheduled-tasks',
       'scientific-figures',
       'site-design-craft',
-      'skill-search',
+      'skill-authoring',
       'web-context',
     ])
   })

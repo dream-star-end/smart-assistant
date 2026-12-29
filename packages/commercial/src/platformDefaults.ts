@@ -139,9 +139,8 @@ export const DEFAULT_V3_CCB_BASELINE_DIR =
 
 /** Keep in lock-step with EXPECTED_SKILLS in scripts/v5-baseline-security.sh. */
 export const V3_CCB_BASELINE_SKILL_NAMES = [
-  "system-info", "memory-management", "platform-capabilities",
-  "scheduled-tasks", "wechat-notify", "skill-management",
-  "skill-search", "scansci-pdf", "web-context",
+  "memory-management", "platform-capabilities",
+  "scheduled-tasks", "wechat-notify", "web-context",
   "browser", "document-writing", "minimax-media",
   "muse-media", "flow-media", "media-studio", "media-studio-editing", "market", "oc-lit",
   "oc-cite", "oc-ingest", "oc-litrag",
@@ -149,8 +148,7 @@ export const V3_CCB_BASELINE_SKILL_NAMES = [
   "research-slides", "research-tournament", "multi-model-review",
   "research-experiment-loop", "research-writing-style", "office-spreadsheet",
   "office-pdf", "office-suite", "coding-suite",
-  "cursor-cli", "code-review", "debugging",
-  "testing", "skill-authoring", "app-connectors",
+  "cursor-cli", "skill-authoring", "app-connectors",
   "connector-authoring", "manage-taskboard", "ssh",
   "ths", "blog-writer", "site-publishing", "site-design-craft", "scientific-deep-audit",
   "platform-guide", "intelligent-ui", "openui",

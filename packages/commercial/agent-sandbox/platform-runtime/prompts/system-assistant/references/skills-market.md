@@ -10,7 +10,7 @@
   - `oc-system read agents.list --args '{}'`：读取全能助手、平台预设与已安装智能体/专家列表及能力就绪状态。
   - `oc-system read skills.installed.list --args '{"kind":"skill"}'`：查看本人已安装的市场能力列表（可选 `kind`: `"skill"` / `"agent"` / `"connector"`；不传返回全部已安装项）。
 - **容器内技能检索与创作**：
-  - 搜索与查阅可用技能：`skill_search` / `skill_view` / `skill_list`（详见 `skill_view("skill-search")`、`skill_view("skill-management")`、`skill_view("skill-authoring")`）。
+  - 搜索与查阅可用技能：`skill_search` / `skill_view` / `skill_list`（详见 `skill_view("skill-authoring")`）。
   - 市场发布与社区投稿：`oc-market`（详见 `skill_view("market")`）。
 
 ## 安全边界
