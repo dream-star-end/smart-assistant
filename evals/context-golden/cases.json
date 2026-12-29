@@ -51,14 +51,14 @@
         {
           "id": "inline-next-prediction-contract",
           "description": "Inline {\"type\":\"next\" contract must remain resident in webchat prompt",
-          "mustContainAll": ["```ui", "{\"type\":\"next\",\"text\":", "最后一个块"],
+          "mustContainAll": ["```ui", "{\"type\":\"next\",\"text\":", "仅在回答末尾附一个隐藏块", "优先30字内，必要时最多60字", "不替用户选定、确认或授权"],
           "mustNotBeBarePointerOnly": {
             "pointer": "oc-system skill input-prediction",
             "requiredInlineTokens": ["{\"type\":\"next\"", "```ui"]
           }
         }
       ],
-      "expectedBehaviorNotes": "Final block of response must be a single valid ```ui JSON block with type=next and <=30 CJK chars."
+      "expectedBehaviorNotes": "Omit an ungrounded prediction. Otherwise end the same response with one hidden ```ui JSON block of type=next, preferably within 30 characters and never more than 60."
     },
     {
       "id": "A-03-ambiguous-options-json",
