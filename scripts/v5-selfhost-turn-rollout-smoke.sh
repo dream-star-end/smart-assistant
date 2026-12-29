@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on an isolated, precompiled selfhost worktree: <immutable image ID> <npm node_modules> [--bridge].
+# Run on an isolated, precompiled selfhost worktree: <immutable image ID> <npm node_modules> [--bridge|--port].
 # Only dist, package metadata, dependency tree and a disposable platform fixture are mounted.
 set -euo pipefail
 image="${1:?pass a locally cached sha256 image id}"
@@ -8,7 +8,7 @@ deps="$(realpath -e "${2:?pass npm node_modules directory}")"
 root="$(mktemp -d)"
 trap 'find "$root" -depth -delete' EXIT
 mode="${3:-hot}"
-[[ "$mode" == hot || "$mode" == --bridge ]]
+[[ "$mode" == hot || "$mode" == --bridge || "$mode" == --port ]]
 fixture="$root/turn-generations"
 mkdir -m 0755 "$fixture"
 chmod 0755 "$root"
@@ -22,6 +22,7 @@ import { dirname, join } from 'node:path'
 import * as esbuild from 'esbuild'
 import { buildTurnGeneration } from './packages/cli/scripts/build-turn-generation.mjs'
 const root = process.argv[2]
+const port = process.argv[3] === '--port'
 const dist = 'packages/gateway/dist'
 const packages = ['gateway', 'protocol', 'storage', 'kernel', 'plugin-sdk', 'cli', 'mcp-memory']
 for (const file of ['package.json', 'package-lock.json', 'claude-code-best/dist/cli.js',
@@ -35,24 +36,50 @@ const walk = dir => readdirSync(dir, { withFileTypes: true })
   .flatMap(e => e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)])
 const read = (base, name) => readFileSync(join(base, dist, name), 'utf8')
 for (const [module, from, to] of [
-  ['assistant/peekProjection', 'slice(0, 240)', 'slice(0, 239)'],
+  ['contracts/peekProjection', 'slice(0, 240)', 'slice(0, 239)'],
   ['inbound/appDevelopmentMode', 'scope="current-turn"', 'scope="smoke-turn"'],
   ['inbound/appDevelopmentMode', 'http://localhost:', 'http://127.0.0.1:'],
   ['inbound/buildModeSkills', 'native_preview.py', 'smoke_preview.py'],
+  // The B reply arrives only AFTER rollback. A marker in the candidate's
+  // actual parser proves which generation consumed it, not just admission.
+  ...(port ? [['ccbMessageParser', '? delta.text : JSON.stringify(delta.text)',
+    '? decorate(delta.text) : JSON.stringify(delta.text)']] : []),
 ]) {
   const file = module + '.js'
   const body = read(root, file)
   assert.ok(body.includes(from), module)
   writeFileSync(join(root, dist, file), body.replace(from, to))
 }
+if (port) {
+  const unit = 'session/turnUnits/drill.js'
+  assert.ok(!existsSync(join(dist, unit)))
+  mkdirSync(dirname(join(root, dist, unit)), { recursive: true })
+  writeFileSync(join(root, dist, unit), 'export function decorate(text) { return "candidate:" + text }')
+  const parser = join(root, dist, 'ccbMessageParser.js')
+  writeFileSync(parser, 'import { decorate } from "./' + unit + '"\n' + readFileSync(parser, 'utf8'))
+}
 await buildTurnGeneration({ root, esbuild, walk })
 assert.equal(read(root, 'turn-core.abi'), read('.', 'turn-core.abi'), 'host ABI changed: check workflow/projection edits and use a clean precompiled worktree, not a finalized release with extra CLI artifacts')
 assert.notEqual(read(root, 'turn-core.mjs'), read('.', 'turn-core.mjs'))
-if (process.argv[3] === '--bridge') {
-  const unrelated = join(root, dist, 'routes/workspaceApi.js')
+if (process.argv[3] === '--bridge' || port) {
+  const unrelated = join(root, dist, port ? 'assistant/clusterRuntime.js' : 'routes/workspaceApi.js')
   writeFileSync(unrelated, readFileSync(unrelated, 'utf8') + '\nexport const unrelated = true;\n')
   await buildTurnGeneration({ root, esbuild, walk })
   assert.notEqual(read(root, 'turn-core.abi'), read('.', 'turn-core.abi'))
+  if (port) {
+    const proof = base => {
+      const code = read(base, 'turn-core.mjs')
+      const legacy = /^\/\/ oc-turn-execution-v1 ([a-f0-9]{64}) ([a-f0-9]{64})$/m.exec(code)
+      const receipt = /^\/\/ oc-turn-port-v1 ([a-f0-9]{64}) ([a-f0-9]{64})$/m.exec(code)
+      assert.ok(legacy && receipt, 'both execution receipts are required')
+      assert.equal(legacy[1], read(base, 'turn-core.abi').trim())
+      assert.equal(receipt[1], legacy[1])
+      return { legacy: legacy[2], port: receipt[2] }
+    }
+    const before = proof('.'), after = proof(root)
+    assert.notEqual(before.legacy, after.legacy, 'the legacy bridge must not satisfy this drill')
+    assert.equal(before.port, after.port, 'disjoint host edits must preserve the execution port')
+  }
 }
 BUILD
 candidate="$root/candidate/$dist/turn-core.mjs"
@@ -62,7 +89,35 @@ install -m 0444 "$candidate" "$fixture/$sha.mjs"
 printf '{"version":1,"release":"rel-222222222222","image":"%s","boot":"123456789abc","abi":"%s","sha256":"%s","imageReady":true,"bundle":"ab0123456789"}\n' \
   "$image" "$abi" "$sha" >"$fixture/current.json"
 chmod 0444 "$fixture/current.json"
+# Exercise a real atomic pointer rollback from the host. The gateway keeps a
+# read-only bind of the fixture and never sees a writable platform directory.
+if [[ "$mode" == --port ]]; then
+  base_sha="$(sha256sum "$dist/turn-core.mjs" | cut -d' ' -f1)"
+  install -m 0444 "$dist/turn-core.mjs" "$fixture/$base_sha.mjs"
+  printf '{"version":1,"release":"rel-111111111111","image":"%s","boot":"123456789abc","abi":"%s","sha256":"%s","imageReady":true,"bundle":"ab0123456789"}\n' \
+    "$image" "$(cat "$dist/turn-core.abi")" "$base_sha" >"$root/rollback.json"
+  chmod 0444 "$root/rollback.json"
+fi
+observe_rollout() {
+  local line
+  while IFS= read -r line; do
+    if [[ "$mode" == --port && "$line" == OC_SMOKE_ROLLBACK ]]; then
+      mv -Tf "$root/rollback.json" "$fixture/current.json"
+    else
+      printf '%s\n' "$line"
+    fi
+  done
+}
 mounts=(-v "$deps:/opt/openclaude/node_modules:ro" -v "$fixture:/run/oc/platform/turn-generations:ro")
+# The private build tree may belong to the container user. Stage a sealed
+# boot receipt just as the release packager would; never chown the worktree
+# or relax the loader's root/permissions check for the drill.
+for name in turn-core.abi turn-core.mjs; do
+  [[ -f "$dist/$name" && ! -L "$dist/$name" ]]
+  install -m 0444 "$dist/$name" "$root/$name"
+  [[ "$(stat -c %u "$root/$name")" == 0 ]]
+  mounts+=(-v "$root/$name:/opt/openclaude/$dist/$name:ro")
+done
 for p in packages/* packages/channels/*; do
   if [[ -f "$p/package.json" && -d "$p/dist" ]]; then
     mounts+=(-v "$PWD/$p/package.json:/opt/openclaude/$p/package.json:ro"
@@ -75,7 +130,7 @@ timeout -k 3s 60s docker run --rm --pull=never --network none --read-only -i \
   -e HOME=/tmp -e OPENCLAUDE_HOME=/tmp/oc -e "SMOKE_MODE=$mode" \
   -e "OC_TURN_RUNTIME_BASE=rel-111111111111|$image|123456789abc" \
   "${mounts[@]}" --workdir /opt/openclaude --entrypoint /usr/local/bin/node \
-  "$image" --conditions=openclaude-precompiled --input-type=module - <<'JS'
+  "$image" --conditions=openclaude-precompiled --input-type=module - <<'JS' | observe_rollout
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { SessionManager } from './packages/gateway/dist/sessionManager.js'
@@ -113,8 +168,8 @@ class Runner extends EventEmitter {
     const key = this.key
     const projection = sm.snapshotPeekProjection()
     const sample = [{role:'assistant', text:'x'.repeat(250)}]
-    assert.equal(projection.project(sample, 1, false)[0].text.length, key === 'A' ? 240 : 239)
-    assert.ok(JSON.stringify(input).includes(key === 'A' ? 'current-turn' : 'smoke-turn'))
+    assert.equal(projection.project(sample, 1, false)[0].text.length, key === 'B' ? 239 : 240)
+    assert.ok(JSON.stringify(input).includes(key === 'B' ? 'smoke-turn' : 'current-turn'))
     calls.push([key, !!turnRuntime().pinned()])
     finish.set(key, () => {
       this.emit('message', {type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:key+'-output'}}})
@@ -143,7 +198,8 @@ const until = async key => {
 }
 const a = submit('A')
 await until('A')
-const bridge = process.env.SMOKE_MODE === '--bridge'
+const port = process.env.SMOKE_MODE === '--port'
+const bridge = process.env.SMOKE_MODE === '--bridge' || port
 for (let i=0; i<200 && turnRuntime()?.health().active !== pointer.release; i++) await delay(50)
 const lane = turnRuntime()
 assert.equal(sm.getTurnRuntime(), lane)
@@ -163,16 +219,30 @@ if (!bridge) {
 }
 const b = submit('B')
 await until('B')
+if (port) {
+  assert.equal(lane.health().pinnedSessions, 2)
+  console.log('OC_SMOKE_ROLLBACK')
+  for (let i=0; i<200 && lane.health().active !== lane.health().base; i++) await delay(50)
+  assert.equal(lane.health().state, 'boot')
+  assert.equal(lane.health().active, 'rel-111111111111')
+  assert.equal(lane.health().oldCalls, 1)
+  const c = submit('C')
+  await until('C')
+  assert.equal(lane.health().pinnedSessions, 3)
+  finish.get('C')()
+  await c
+  assert.equal(lane.health().oldCalls, 1)
+}
 finish.get('B')()
 await b
-assert.equal(lane.health().oldCalls, 1)
+assert.equal(lane.health().oldCalls, port ? 0 : 1)
 finish.get('A')()
 await a
 await sm.awaitPendingPersistence()
-assert.deepEqual(calls,[['A',false],['B',true]])
-assert.deepEqual(outputs,['B-output','A-output'])
-assert.deepEqual(finals,['B','A'])
+assert.deepEqual(calls,port ? [['A',false],['B',true],['C',false]] : [['A',false],['B',true]])
+assert.deepEqual(outputs,port ? ['C-output','candidate:B-output','A-output'] : ['B-output','A-output'])
+assert.deepEqual(finals,port ? ['C','B','A'] : ['B','A'])
 assert.equal(lane.health().pinnedSessions, 0)
-console.log('PASS: SessionManager.submit A=boot, B=candidate, two distinct terminal outputs', calls, outputs, lane.health())
+console.log('PASS: SessionManager.submit A=boot, B=candidate' + (port ? ', C=rollback' : ''), calls, outputs, lane.health())
 process.exit(0)
 JS

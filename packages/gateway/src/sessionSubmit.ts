@@ -56,10 +56,10 @@ import { acquireMemoryTurnLease } from './contracts/turnPolicyLease.js'
 import { wantsPersonalRecall } from './engine/semanticIndex.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
-import { recordProvidedMemoryHints, shouldEnableImplicitMemoryRecall } from './session/turnMemory.js'
-import { recallTrace } from './session/recallTrace.js'
+import { recordProvidedMemoryHints } from './session/turnMemory.js'
+import { recallTrace, shouldEnableImplicitMemoryRecall } from './session/recallTrace.js'
 
-export { shouldEnableImplicitMemoryRecall } from './session/turnMemory.js'
+export { shouldEnableImplicitMemoryRecall }
 import type { ContextTurnHandle } from './contextAuthority.js'
 import { parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { log } from './sessionManagerLog.js'

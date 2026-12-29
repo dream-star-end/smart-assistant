@@ -136,6 +136,10 @@ export interface ResolvedCcbBaselineMounts {
   skillsDirHostPath: string;
 }
 
+/** Derived from a local committed train + exact PR receipt, never a client hint. */
+export type VerifySurface = { release: string; surface: "master" | "turn" };
+export type BeforeRuntimeVerify = (uid: bigint, scope?: VerifySurface) => Promise<boolean>;
+
 export interface V3SupervisorDeps {
   /** Only the verified V5 selfhost bootstrap enables local admin memory.low. */
   protectLocalAdminChat?: boolean;
@@ -149,7 +153,7 @@ export interface V3SupervisorDeps {
   imageHandoff?: {
     retire(status: V3ContainerStatus): Promise<"defer" | "removed">;
     discover(limit: number): Promise<number>;
-    beforeVerify?(uid: bigint): Promise<boolean>;
+    beforeVerify?: BeforeRuntimeVerify;
   };
   /** Dedicated Google Flow service-pool container uid; ONLY this uid receives `OC_FLOW_POOL_BROWSER_ENABLED=1`. */
   flowPoolUid?: number;

@@ -25,9 +25,7 @@ test('selfhost daemons contain no slot resolver, native hooks or code-loading br
 // Native ESM in the runtime image (22.15+); the master and its Node 20 CI
 // workers must neither install hooks nor import turn code. The virtual disk
 // models the immutable mount and deliberately has no real backing path.
-test('sealed turn loader links only verified bytes, reuses identities and removes hooks on failure', {
-  skip: typeof nodeModule.registerHooks !== 'function' && 'requires the Node 22 container loader',
-}, async () => {
+async function withLoader(run) {
   const dir = await mkdtemp(join(tmpdir(), 'turn-esm-'))
   try {
     const file = join(dir, 'loader.mjs')
@@ -49,8 +47,16 @@ test('sealed turn loader links only verified bytes, reuses identities and remove
       'export const readFile = async key => { const value = disk.get(key); disk.delete(key); return value }',
     ].join('\n'))
     const { disk, attrs } = await import(pathToFileURL(join(dir, 'mount.mjs')).href)
-    const { sealedTurnSource } = await import(pathToFileURL(file).href)
-    const source = sealedTurnSource()
+    const { sealedTurnSource, TurnGenerations } = await import(pathToFileURL(file).href)
+    await run({ source: sealedTurnSource(), TurnGenerations, disk, attrs, dir })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+test('sealed turn loader links only verified bytes, reuses identities and removes hooks on failure', {
+  skip: typeof nodeModule.registerHooks !== 'function' && 'requires the Node 22 container loader',
+}, () => withLoader(async ({ source, disk, attrs, dir }) => {
     const load = (code, digest = hash(code)) => {
       const path = '/run/oc/platform/turn-generations/' + digest + '.mjs'
       disk.set(path, Buffer.from(code))
@@ -85,7 +91,69 @@ test('sealed turn loader links only verified bytes, reuses identities and remove
     assert.equal(await selected.load(), await selected.load())
     assert.equal(disk.size, 0)
     await assert.rejects(import(pathToFileURL(join(dir, 'sealedTurnSlot.js')).href), { code: 'ERR_MODULE_NOT_FOUND' })
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
+}))
+
+test('receipt churn reuses a sealed core without reusing permission or relaxing the 12 namespace cap',
+  () => withLoader(async ({ source, TurnGenerations, disk }) => {
+    const base = { release: 'rel-000000000000', image: 'sha256:' + hash('image'), boot: 'a'.repeat(12), abi: hash('boot') }
+    const proof = hash('owner')
+    const body = 'export const submit=()=>1,runOneTurnWithRetry=()=>1,_runOneTurn=()=>1,peekProjection={select(){},project(){}}'
+    function artifact(n, content, port = proof) {
+      const abi = hash(String(n))
+      const program = Buffer.from('export const value=' + n)
+      const header = '// oc-turn-execution-v1 ' + abi + ' ' + port + '\n' +
+        '// oc-codex-attempt-v1 ' + hash('consumer') + ' ' + hash(program) + ' ' + program.toString('base64') + '\n' +
+        '// oc-turn-port-v1 ' + abi + ' ' + hash('port' + n) + '\n'
+      return { abi, bytes: Buffer.from(header + content) }
+    }
+    const corePath = id => '/run/oc/platform/turn-generations/' + id + '.mjs'
+    const boot = Buffer.from('// oc-turn-execution-v1 ' + base.abi + ' ' + proof + '\nexport {}')
+    let raw
+    let candidate
+    let changed = false
+    const checked = {
+      ...source, pointer: async () => raw,
+      async canBridge(...args) {
+        disk.set('/opt/openclaude/packages/gateway/dist/turn-core.mjs', boot)
+        disk.set(corePath(args[2]), candidate)
+        return source.canBridge(...args)
+      },
+      async prepareCore(id) {
+        disk.set(corePath(id), changed ? Buffer.concat([candidate, Buffer.from('!')]) : candidate)
+        const prepared = await source.prepareCore(id)
+        // The CI host may lack native hooks. Test the authentic pre-link
+        // decision there; the actual ESM path is exercised on Node 22.
+        if (typeof nodeModule.registerHooks !== 'function') prepared.load = async () => fake
+        return prepared
+      },
+      attemptModule: undefined,
+    }
+    const fake = { submit() {}, runOneTurnWithRetry() {}, _runOneTurn() {}, peekProjection: {select() {}, project() {}} }
+    const lane = new TurnGenerations(base, checked, fake.peekProjection)
+    async function publish(n, content = body, port = proof) {
+      const { abi, bytes } = artifact(n, content, port)
+      candidate = bytes
+      const release = 'rel-' + String(n).padStart(12, '0')
+      raw = JSON.stringify({ ...base, release, abi, sha256: hash(candidate), version: 1, imageReady: true, bundle: 'b'.repeat(12) })
+      await lane.refresh()
+      return lane.health()
+    }
+    assert.equal((await publish(1)).state, 'bridged')
+    const first = await lane.run('a', async core => core)
+    for (let i = 2; i <= 16; i++) {
+      const current = await publish(i)
+      assert.equal(current.active, 'rel-' + String(i).padStart(12, '0'))
+      assert.equal(current.imports, 1)
+      assert.equal(await lane.run('b', async core => core), first)
+    }
+    assert.equal((await publish(17, body, hash('wrong proof'))).state, 'incompatible')
+    changed = true
+    assert.equal((await publish(18)).state, 'rejected')
+    changed = false
+    assert.equal((await publish(19, '// oc-turn-port-v1 not-a-receipt\n' + body)).imports, 2)
+    for (let i = 20; i < 30; i++) assert.equal((await publish(i, body + ';export const n=' + i)).imports, i - 17)
+    assert.equal((await publish(30, body + ';throw Error()')).state, 'capacity')
+    assert.equal((await publish(1)).state, 'bridged')
+    assert.equal(await lane.run('a', async core => core), first)
+    assert.equal(lane.health().imports, 12)
+  }))

@@ -60,6 +60,7 @@ async function readSealed(path: string, max: number): Promise<Buffer> {
 export interface TurnSource {
   pointer(): Promise<string>
   load(digest: string): Promise<unknown>
+  prepareCore?(digest: string): Promise<{ identity: string; load(): Promise<unknown> }>
   attemptModule?(base: string, target: string, digest: string): Promise<AttemptModule | undefined>
   canBridge?(base: string, target: string, digest: string): Promise<boolean>
 }
@@ -99,6 +100,17 @@ async function linkSealedCore(path: string, bytes: Buffer, loadSlot: () => Promi
   }
 }
 
+// Receipts bind a particular release, not the lifetime of its executable.
+// Match ASCII lines at byte zero only (latin1 preserves byte offsets). An
+// unrecognized envelope costs an extra slot rather than aliasing programs.
+const RECEIPT = /^\/\/ oc-turn-execution-v1 [a-f0-9]{64} [a-f0-9]{64}\n(?:\/\/ oc-codex-attempt-v1 [a-f0-9]{64} [a-f0-9]{64} [A-Za-z0-9+/]{1,21846}={0,2}\n)?(?:\/\/ oc-turn-port-v1 [a-f0-9]{64} [a-f0-9]{64}\n)?/
+function executableIdentity(bytes: Buffer, digest: string) {
+  const prefix = bytes.subarray(0, 24 * 1024).toString('latin1')
+  const offset = RECEIPT.exec(prefix)?.[0].length
+  if (!offset || prefix.startsWith('// oc-', offset) || prefix.startsWith('#!', offset)) return digest
+  return createHash('sha256').update(bytes.subarray(offset)).digest('hex')
+}
+
 // Both ancestors are root-owned and mounted read-only by the local supervisor.
 // Nothing here accepts a URL, path or source string from a client or a turn.
 export function sealedTurnSource(): TurnSource {
@@ -109,6 +121,15 @@ export function sealedTurnSource(): TurnSource {
     if (!loaded) throw new Error('turn generations require the container gateway')
     return loaded
   }
+  async function prepareCore(digest: string) {
+    if (!SHA.test(digest)) throw new Error('invalid digest')
+    const bytes = await readSealed(join(DIR, digest + '.mjs'), 2 * 1024 * 1024)
+    if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('invalid turn core')
+    // Never trust a supplied body hash. Keep the original authenticated
+    // buffer for native linking, even when reusing a previous ESM identity.
+    const identity = executableIdentity(bytes, digest)
+    return { identity, load: () => link(join(DIR, identity + '.core.mjs'), bytes) }
+  }
   return {
     attemptModule: codexPortVerifier(readSealed, link),
     canBridge: executionLinkVerifier(readSealed),
@@ -117,13 +138,8 @@ export function sealedTurnSource(): TurnSource {
       if (!dir.isDirectory() || dir.uid !== 0 || (dir.mode & 0o022) !== 0) throw new Error('bad turn root')
       return (await readSealed(join(DIR, 'current.json'), 1024)).toString('utf8')
     },
-    async load(digest) {
-      if (!SHA.test(digest)) throw new Error('invalid digest')
-      const path = join(DIR, digest + '.mjs')
-      const bytes = await readSealed(path, 2 * 1024 * 1024)
-      if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('invalid turn core')
-      return link(path, bytes)
-    },
+    prepareCore,
+    async load(digest) { return (await prepareCore(digest)).load() },
   }
 }
 
@@ -189,7 +205,8 @@ export class TurnGenerations {
   }
 
   private async activate(raw: string, next: { release: string; sha256: string }, bridge: boolean, attempt?: AttemptModule) {
-    const identity = attempt ? 'codex:' + attempt.digest : next.sha256
+    const prepared = attempt ? undefined : await this.source.prepareCore?.(next.sha256)
+    const identity = attempt ? 'codex:' + attempt.digest : prepared?.identity ?? next.sha256
     if (!this.loaded.has(identity) && this.loaded.size >= MAX_GENERATIONS) {
       // A full ESM cache cannot be evicted. Keep the last verified generation
       // for new work instead of silently rolling it back to boot. The master
@@ -205,7 +222,7 @@ export class TurnGenerations {
     if (attempt) {
       generation.program = await attempt.load()
     } else {
-      const core = await this.source.load(next.sha256)
+      const core = await (prepared ? prepared.load() : this.source.load(next.sha256))
       if (!isTurnCore(core)) return this.reset('rejected')
       generation.core = core
     }
