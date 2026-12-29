@@ -1,11 +1,11 @@
 import { memo, useMemo } from "react";
 import { evaluateOpenUiSnapshot, type OpenUiSnapshot, type SnapshotBlock, type SnapshotTone } from "./snapshot";
 
-const OUTCOME_TONE_CLASS: Record<SnapshotTone, { box: string; value: string }> = {
-  accent: { box: "border-accent/25 bg-accent-soft/60", value: "text-accent-strong" },
-  green: { box: "border-success/25 bg-success-soft/60", value: "text-success" },
-  amber: { box: "border-warning/25 bg-warning-soft/60", value: "text-warning" },
-  red: { box: "border-danger/25 bg-danger-soft/60", value: "text-danger" },
+const OUTCOME_TONE_INK: Record<SnapshotTone, string> = {
+  accent: "var(--accent-strong)",
+  green: "var(--success)",
+  amber: "var(--warning)",
+  red: "var(--danger)",
 };
 
 type Keyed<T> = { key: string; item: T };
@@ -78,11 +78,17 @@ function groupBlocks(blocks: SnapshotBlock[]): BlockGroup[] {
 }
 
 function StaticOutcomeBlock({ block }: { block: Extract<SnapshotBlock, { kind: "outcome" }> }) {
-  const style = OUTCOME_TONE_CLASS[block.tone ?? "accent"];
+  const color = OUTCOME_TONE_INK[block.tone ?? "accent"];
   return (
-    <div className={`grid min-w-0 gap-1 rounded-lg border px-3 py-2.5 ${style.box}`} data-oui-static-outcome="">
+    <div
+      className="grid min-w-0 gap-1 rounded-xl p-3 wrap-anywhere"
+      data-oui-static-outcome=""
+      style={{ background: `color-mix(in oklch, ${color} 7%, transparent)` }}
+    >
       <span className="text-meta font-medium text-muted">{block.label}</span>
-      <strong className={`text-title font-semibold tabular-nums ${style.value}`}>{block.value}</strong>
+      <strong className="text-title font-semibold tabular-nums" style={{ color }}>
+        {block.value}
+      </strong>
       {block.detail && <span className="text-meta text-muted">{block.detail}</span>}
     </div>
   );
