@@ -320,6 +320,20 @@ export const GATE_RULES: GateRule[] = [
       f.startsWith("scripts/v5-") ||
       f.startsWith("scripts/lib/") ||
       f.startsWith("scripts/harness-gate/") ||
+      f === "scripts/oc-lease.sh" ||
+      f === "scripts/check-architecture.ts" ||
+      f === "scripts/check-architecture-zero.ts" ||
+      f === "scripts/check-monotonic-baselines.ts" ||
+      f === "scripts/check-incremental-hygiene.ts" ||
+      f === "scripts/check-config-registry.ts" ||
+      f === "scripts/check-changelog-guard.ts" ||
+      f === "scripts/check-no-silent-model-downgrade.ts" ||
+      f === "scripts/check-v5-route-sync.ts" ||
+      f === "scripts/check-gate-couplings.ts" ||
+      f === "scripts/check-ui-hard-gates.ts" ||
+      f === "scripts/check-docs-links.ts" ||
+      f === "scripts/check-script-test-orphan.ts" ||
+      f === "scripts/script-test-orphan-allowlist.json" ||
       f === "scripts/check-ddl-audit-premerge.ts" ||
       f === "scripts/deploy-v5.sh" ||
       f === "scripts/deploy-v5-selfhost.sh" ||

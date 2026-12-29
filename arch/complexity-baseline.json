@@ -6,10 +6,10 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1703,
-    "overLines": 1083,
-    "overCcDirect": 1135,
-    "overMaxNesting": 44
+    "exceedingFunctions": 1692,
+    "overLines": 1075,
+    "overCcDirect": 1124,
+    "overMaxNesting": 42
   },
   "functions": {
     "packages/channels/feishu/src/cards.ts::parseFeishuApprovalCardCallback": {
@@ -1256,16 +1256,6 @@
       "lines": 84,
       "ccDirect": 44,
       "maxNesting": 5
-    },
-    "packages/commercial/src/db/sessionSnapshot.ts::buildSessionSnapshot": {
-      "lines": 338,
-      "ccDirect": 129,
-      "maxNesting": 5
-    },
-    "packages/commercial/src/db/sessionSnapshot.ts::readSessionSnapshotsBatch": {
-      "lines": 191,
-      "ccDirect": 45,
-      "maxNesting": 7
     },
     "packages/commercial/src/db/tapeJobScheduler.ts::startTapeJobScheduler": {
       "lines": 122,
@@ -5227,16 +5217,6 @@
       "ccDirect": 15,
       "maxNesting": 2
     },
-    "packages/gateway/src/sessionSubmit.ts::_getOrCreateExclusive": {
-      "lines": 93,
-      "ccDirect": 37,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/sessionSubmit.ts::submit": {
-      "lines": 126,
-      "ccDirect": 26,
-      "maxNesting": 2
-    },
     "packages/gateway/src/sessionTail.ts::_persistTailBatch": {
       "lines": 96,
       "ccDirect": 25,
@@ -5331,11 +5311,6 @@
       "lines": 101,
       "ccDirect": 11,
       "maxNesting": 2
-    },
-    "packages/gateway/src/subprocessRunner.ts::SubprocessRunner._startInternal": {
-      "lines": 438,
-      "ccDirect": 81,
-      "maxNesting": 6
     },
     "packages/gateway/src/subprocessRunner.ts::SubprocessRunner.buildLearningContext": {
       "lines": 137,
@@ -6787,16 +6762,6 @@
       "ccDirect": 25,
       "maxNesting": 4
     },
-    "packages/web-react/src/components/chat/LiveBrowserStage.tsx::LiveBrowserStage": {
-      "lines": 1790,
-      "ccDirect": 25,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/chat/LiveBrowserStage.tsx::LiveBrowserStage.runAction": {
-      "lines": 112,
-      "ccDirect": 38,
-      "maxNesting": 4
-    },
     "packages/web-react/src/components/chat/LiveBrowserToolbar.tsx::LiveBrowserToolbar": {
       "lines": 485,
       "ccDirect": 76,
@@ -6985,16 +6950,6 @@
     "packages/web-react/src/components/chat/WorkbenchBottomBar.tsx::WorkbenchBottomBar": {
       "lines": 104,
       "ccDirect": 10,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/chat/cards.tsx::AssistantCard": {
-      "lines": 371,
-      "ccDirect": 115,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/chat/cards.tsx::DelegateProgressCard": {
-      "lines": 84,
-      "ccDirect": 25,
       "maxNesting": 0
     },
     "packages/web-react/src/components/chat/cards.tsx::MessageActions": {
@@ -8138,14 +8093,9 @@
       "maxNesting": 1
     },
     "packages/web-react/src/hooks/useComposerSend.ts::useComposerSend": {
-      "lines": 571,
+      "lines": 294,
       "ccDirect": 8,
       "maxNesting": 0
-    },
-    "packages/web-react/src/hooks/useComposerSend.ts::useComposerSend.send": {
-      "lines": 333,
-      "ccDirect": 90,
-      "maxNesting": 3
     },
     "packages/web-react/src/hooks/useContainerPreview.ts::parseDirectMessage": {
       "lines": 66,
@@ -8296,11 +8246,6 @@
       "lines": 52,
       "ccDirect": 30,
       "maxNesting": 2
-    },
-    "packages/web-react/src/lib/chat/modelSwitchCostDispatch.ts::authorizeQueuedModelSwitch": {
-      "lines": 57,
-      "ccDirect": 21,
-      "maxNesting": 4
     },
     "packages/web-react/src/lib/chat/order.ts::clampProcessCardsToOwnerUserBounds": {
       "lines": 74,

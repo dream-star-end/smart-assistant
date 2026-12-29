@@ -6,7 +6,7 @@
 import './subprocessRunnerSpawnEnvIsolate.js'
 
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
@@ -15,6 +15,8 @@ import {
   SubprocessRunner,
   __setCcbSpawnForTests,
 } from '../../subprocessRunner.js'
+
+export const builderSource = readFileSync(new URL('../../engine/runner/spawnEnvBuilder.ts', import.meta.url), 'utf8')
 
 const FIXTURE_ENTRY = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -98,13 +100,11 @@ function className(cls: ts.ClassDeclaration): string | undefined {
   return cls.name?.text
 }
 
-function isThisOptsAccess(expr: ts.Expression, field: string): boolean {
+function isBuilderOptsAccess(expr: ts.Expression, field: string): boolean {
   return (
     ts.isPropertyAccessExpression(expr)
     && expr.name.text === field
-    && ts.isPropertyAccessExpression(expr.expression)
-    && expr.expression.name.text === 'opts'
-    && expr.expression.expression.kind === ts.SyntaxKind.ThisKeyword
+    && isIdentifierNamed(expr.expression, 'opts')
   )
 }
 
@@ -121,7 +121,7 @@ function isTraceHelperCall(expr: ts.Expression): boolean {
   if (!ts.isCallExpression(expr)) return false
   if (!isIdentifierNamed(expr.expression, '_buildCcbSpawnTraceEnv')) return false
   if (expr.arguments.length !== 1) return false
-  return isThisOptsAccess(expr.arguments[0]!, 'traceId')
+  return isBuilderOptsAccess(expr.arguments[0]!, 'traceId')
 }
 
 function isBackendSpawnOf(expr: ts.Expression, spawnOptsName: string): expr is ts.CallExpression {
@@ -171,8 +171,61 @@ function defaultBackendSpawnCount(method: ts.MethodDeclaration, spawnOptsName: s
   return count
 }
 
+// Require the default local branch to pass the runner's own options to the
+// real builder and use its exact spawnOpts, not a test-only lookalike.
+function usesSpawnBuilder(owner: ts.MethodDeclaration, sf: ts.SourceFile): boolean {
+  const calls: ts.CallExpression[] = []
+  const assignments: ts.BinaryExpression[] = []
+  function visit(node: ts.Node): void {
+    if (ts.isCallExpression(node) && isIdentifierNamed(node.expression, 'assembleRunnerSpawnOpts')) {
+      calls.push(node)
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && isIdentifierNamed(node.left, 'spawnOpts')) assignments.push(node)
+    ts.forEachChild(node, visit)
+  }
+  visit(owner)
+  if (calls.length !== 1 || assignments.length !== 2) return false
+  const call = calls[0]!
+  const decl = call.parent
+  const input = call.arguments[0]
+  if (!ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name)
+    || !input || !ts.isObjectLiteralExpression(input)) return false
+  const options = input.properties.filter((prop) => ts.isPropertyAssignment(prop)
+    && propertyNameText(prop.name) === 'opts')
+  if (options.length !== 1 || options[0]!.getText(sf) !== 'opts: this.opts') return false
+  const block = decl.parent.parent.parent
+  if (!ts.isBlock(block) || !ts.isIfStatement(block.parent) || block.parent.elseStatement !== block
+    || block.parent.expression.getText(sf) !== 'this.opts.cc5BridgePort') return false
+  const local = assignments.filter((assignment) => assignment.parent.parent === block)
+  return local.length === 1 && local[0]!.right.getText(sf) === `${decl.name.text}.spawnOpts`
+}
+
+function inspectBuilderEnv(source: string): ts.ObjectLiteralExpression | undefined {
+  const sf = ts.createSourceFile('spawnEnvBuilder.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+  const builders = sf.statements.filter(ts.isFunctionDeclaration)
+    .filter(fn => fn.name?.text === 'assembleRunnerSpawnOpts')
+  const body = builders[0]?.body
+  if (builders.length !== 1 || !body) return undefined
+  const declarations = body.statements.filter(ts.isVariableStatement)
+    .flatMap(stmt => [...stmt.declarationList.declarations])
+  if (!declarations.some(decl => decl.initializer?.getText(sf) === 'input'
+    && ts.isObjectBindingPattern(decl.name)
+    && decl.name.elements.some(el => el.getText(sf) === 'opts'))) return undefined
+  const maps = declarations.filter(decl => decl.name.getText(sf) === 'envMap')
+  const env = maps[0]?.initializer
+  if (maps.length !== 1 || !env || !ts.isObjectLiteralExpression(env)) return undefined
+  const returns = body.statements.filter(ts.isReturnStatement)
+  const result = returns[0]?.expression
+  if (returns.length !== 1 || !result || !ts.isObjectLiteralExpression(result)) return undefined
+  const spawn = result.properties.find(prop => prop.name?.getText(sf) === 'spawnOpts')
+  if (!spawn || !ts.isPropertyAssignment(spawn) || !ts.isObjectLiteralExpression(spawn.initializer)) return undefined
+  return spawn.initializer.properties.some(prop => prop.getText(sf) === 'env: envMap') ? env : undefined
+}
+
 export function inspectCcbSpawnWiring(
   source: string,
+  builder = builderSource,
 ): { ok: true; wiring: CcbSpawnWiring } | { ok: false; reason: string } {
   const sf = ts.createSourceFile(
     'subprocessRunner.ts',
@@ -234,44 +287,11 @@ export function inspectCcbSpawnWiring(
     return { ok: false, reason: 'start() does not call _startInternal(); spawnOpts is not on the real start path' }
   }
 
-  // cc5 skips the legacy setup. Its hoisted declaration has one default-path
-  // object assignment inside the real cc5 branch's else; keep checking that object.
-  const objects: ts.ObjectLiteralExpression[] = []
-  if (spawnOptsDecl.initializer) {
-    if (!ts.isObjectLiteralExpression(spawnOptsDecl.initializer)) {
-      return { ok: false, reason: 'spawnOpts initializer is not an object literal' }
-    }
-    objects.push(spawnOptsDecl.initializer)
+  if (spawnOptsDecl.initializer || !usesSpawnBuilder(owner, sf)) {
+    return { ok: false, reason: 'expected exactly one default spawnOpts object from assembleRunnerSpawnOpts using this.opts' }
   }
-  let invalidObjectAssignment = false
-  const visitAssignments = (node: ts.Node): void => {
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
-      && isIdentifierNamed(node.left, 'spawnOpts') && ts.isObjectLiteralExpression(node.right)
-      && containingMethod(node) === owner) {
-      let insideDefaultBranch = false
-      for (let ancestor: ts.Node = node; ancestor.parent && ancestor !== owner; ancestor = ancestor.parent) {
-        const parent = ancestor.parent
-        if (ts.isIfStatement(parent) && parent.elseStatement === ancestor
-          && parent.expression.getText(sf) === 'this.opts.cc5BridgePort') insideDefaultBranch = true
-      }
-      if (insideDefaultBranch) objects.push(node.right)
-      else invalidObjectAssignment = true
-    }
-    ts.forEachChild(node, visitAssignments)
-  }
-  visitAssignments(owner)
-  if (invalidObjectAssignment || objects.length !== 1) {
-    return { ok: false, reason: 'expected exactly one default spawnOpts object on the real start path' }
-  }
-  const init = objects[0]!
-
-  const envProp = init.properties.find((prop) => {
-    if (!ts.isPropertyAssignment(prop)) return false
-    return propertyNameText(prop.name) === 'env'
-  })
-  if (!envProp || !ts.isPropertyAssignment(envProp) || !ts.isObjectLiteralExpression(envProp.initializer)) {
-    return { ok: false, reason: 'spawnOpts.env object literal not found' }
-  }
+  const env = inspectBuilderEnv(builder)
+  if (!env) return { ok: false, reason: 'spawnOpts.env must use the builder envMap with input.opts' }
 
   let providerSpreadIndex = -1
   let ocSessionKeyIndex = -1
@@ -281,9 +301,9 @@ export function inspectCcbSpawnWiring(
   let ocSessionFromSessionKey = false
   let openclaudeSessionFromSessionKey = false
 
-  envProp.initializer.properties.forEach((prop, index) => {
+  env.properties.forEach((prop, index) => {
     if (ts.isSpreadAssignment(prop)) {
-      if (isIdentifierNamed(prop.expression, 'finalizedProviderEnv')) {
+      if (prop.expression.getText() === 'input.finalizedProviderEnv') {
         providerSpreadIndex = index
       }
       if (isTraceHelperCall(prop.expression)) {
@@ -296,11 +316,11 @@ export function inspectCcbSpawnWiring(
     if (name === 'OC_SESSION_KEY') {
       ocSessionKeyCount += 1
       ocSessionKeyIndex = index
-      ocSessionFromSessionKey = isThisOptsAccess(prop.initializer, 'sessionKey')
+      ocSessionFromSessionKey = isBuilderOptsAccess(prop.initializer, 'sessionKey')
     }
     if (name === 'OPENCLAUDE_SESSION_KEY') {
       openclaudeSessionKeyIndex = index
-      openclaudeSessionFromSessionKey = isThisOptsAccess(prop.initializer, 'sessionKey')
+      openclaudeSessionFromSessionKey = isBuilderOptsAccess(prop.initializer, 'sessionKey')
     }
   })
 
@@ -314,7 +334,7 @@ export function inspectCcbSpawnWiring(
     return { ok: false, reason: 'session alias properties missing from spawnOpts.env' }
   }
   if (!ocSessionFromSessionKey || !openclaudeSessionFromSessionKey) {
-    return { ok: false, reason: 'session aliases must both be this.opts.sessionKey' }
+    return { ok: false, reason: 'session aliases must both be opts.sessionKey' }
   }
   if (ocSessionKeyIndex <= providerSpreadIndex || openclaudeSessionKeyIndex <= providerSpreadIndex) {
     return { ok: false, reason: 'finalizedProviderEnv must spread before both session aliases' }
@@ -322,7 +342,7 @@ export function inspectCcbSpawnWiring(
   if (traceHelperSpreadIndices.length !== 1) {
     return {
       ok: false,
-      reason: `spawnOpts.env must directly spread _buildCcbSpawnTraceEnv(this.opts.traceId) exactly once (got ${traceHelperSpreadIndices.length})`,
+      reason: `spawnOpts.env must directly spread _buildCcbSpawnTraceEnv(opts.traceId) exactly once (got ${traceHelperSpreadIndices.length})`,
     }
   }
 
@@ -362,16 +382,16 @@ function replaceOnce(source: string, needle: string, replacement: string, label:
   return source.slice(0, idx) + replacement + source.slice(idx + needle.length)
 }
 
-const TRACE_SPREAD = '..._buildCcbSpawnTraceEnv(this.opts.traceId),'
+const TRACE_SPREAD = '..._buildCcbSpawnTraceEnv(opts.traceId),'
 const PROVIDER_THEN_ALIASES = [
-  '          ...finalizedProviderEnv,',
-  '          OC_SESSION_KEY: this.opts.sessionKey,',
-  '          OPENCLAUDE_SESSION_KEY: this.opts.sessionKey,',
+  '    ...input.finalizedProviderEnv,',
+  '    OC_SESSION_KEY: opts.sessionKey,',
+  '    OPENCLAUDE_SESSION_KEY: opts.sessionKey,',
 ].join('\n')
 const ALIASES_THEN_PROVIDER = [
-  '          OC_SESSION_KEY: this.opts.sessionKey,',
-  '          OPENCLAUDE_SESSION_KEY: this.opts.sessionKey,',
-  '          ...finalizedProviderEnv,',
+  '    OC_SESSION_KEY: opts.sessionKey,',
+  '    OPENCLAUDE_SESSION_KEY: opts.sessionKey,',
+  '    ...input.finalizedProviderEnv,',
 ].join('\n')
 
 export function variantDeleteTraceHelper(source: string): string {
@@ -386,7 +406,7 @@ export function variantWrongSessionAlias(source: string): string {
   return replaceOnce(
     source,
     PROVIDER_THEN_ALIASES,
-    PROVIDER_THEN_ALIASES.replace('OC_SESSION_KEY: this.opts.sessionKey,', 'OC_SESSION_KEY: this.opts.sessionId,'),
+    PROVIDER_THEN_ALIASES.replace('OC_SESSION_KEY: opts.sessionKey,', 'OC_SESSION_KEY: opts.sessionId,'),
     'wrong-session-alias',
   )
 }

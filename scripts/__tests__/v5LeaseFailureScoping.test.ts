@@ -6,41 +6,20 @@
  *   4. Train-failed & pre-CI rejection protect innocent co-riders across tick 1 and tick 2 without re-dispatch loops
  */
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { execAsync, leaseWorkerState } from './fixtures/leaseWorker.ts'
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const LEASE_WORKER = join(REPO_ROOT, 'scripts/v5-lease-worker.sh')
 const LEASE_CLI = join(REPO_ROOT, 'scripts/oc-lease.sh')
 
 const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
-
-function execAsync(
-  cmd: string,
-  args: string[],
-  env: NodeJS.ProcessEnv,
-): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (d) => {
-      stdout += d
-    })
-    child.stderr.on('data', (d) => {
-      stderr += d
-    })
-    child.on('error', reject)
-    child.on('close', (status) => resolve({ status, stdout, stderr }))
-  })
-}
 
 async function createScopingFixture(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync(join(tmpdir(), 'ocv5-1159-'))
@@ -216,9 +195,7 @@ touch ${q(runDir)}/"finished-$target"
     OC_V5_GOVERNOR_MODE_FILE: join(runDir, 'no-mode.json'),
     OC_V5_GOVERNOR_BIN: join(dir, 'no-governor'),
     OC_V5_LEASE_DB: db,
-    OC_V5_LEASE_LOCK: join(runDir, 'lease-db.lock'),
-    OC_V5_LEASE_WORKER_LOCK: join(runDir, 'lease-worker.lock'),
-    OC_V5_SELFHOST_DEPLOY_LOCK: join(runDir, 'deploy.lock'),
+    ...leaseWorkerState(runDir),
     OC_V5_LEASE_LIVE_LINK: liveLink,
     OC_V5_LEASE_SURVIVOR_STATE: survivorState,
     OC_V5_LEASE_SURVIVOR_COMMITTED: survivorCommitted,

@@ -714,3 +714,42 @@ describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
     }
   })
 })
+
+describe('durable hydration dispatch', () => {
+  it('drains later frames in order after failures and emits one content-free diagnostic per batch', async t => {
+    const { socket } = createHarness()
+    t.after(() => socket.stop())
+    const warnings = t.mock.method(console, 'warn', () => {})
+    const seen: number[] = []
+    let notified = 0
+    socket.scheduleNotify = () => { notified++ }
+    socket.dispatch = frame => {
+      if (frame.type !== 'pong') return
+      seen.push(frame.id!)
+      if (frame.id !== 3) throw new Error('private frame body')
+    }
+    await socket.runDurableLiveFrameHydration('s', async () => {
+      for (const id of [1, 2, 3]) socket.durableHydrationStates.get('s')!.buffered.push({ type: 'pong', id })
+    })
+    assert.deepEqual(seen, [1, 2, 3])
+    assert.equal(notified, 1)
+    assert.equal(socket.durableHydrationStates.size, 0)
+    assert.equal(socket.durableHydrationTails.size, 0)
+    assert.deepEqual(warnings.mock.calls.map(c => c.arguments), [['[socketCore] buffered dispatch failures:', 2]])
+  })
+
+  it('keeps a rejected hydrate visible to its caller without poisoning the next read', async t => {
+    const { socket } = createHarness()
+    t.after(() => socket.stop())
+    const order: string[] = []
+    const first = socket.runDurableLiveFrameHydration('s', async () => {
+      order.push('failed')
+      throw new Error('page failed')
+    })
+    const second = socket.runDurableLiveFrameHydration('s', async () => { order.push('next') })
+    await assert.rejects(first, /page failed/)
+    await second
+    assert.deepEqual(order, ['failed', 'next'])
+    assert.equal(socket.durableHydrationTails.size, 0)
+  })
+})

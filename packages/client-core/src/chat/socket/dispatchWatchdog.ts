@@ -17,27 +17,25 @@ export function dispatchTimerKey(sessId: string, msgId: string): string {
   return `${sessId}\0${msgId}`;
 }
 
+function clearDispatchTimer(timers: Map<string, ReturnType<typeof setTimeout>>, key: string): void {
+  const timer = timers.get(key);
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  timers.delete(key);
+}
+
 export function clearDispatchPersistTimer(ctx: SocketCtx, sessId: string, msgId: string): void {
-  const key = dispatchTimerKey(sessId, msgId);
-  const timer = ctx.dispatchPersistTimers.get(key);
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    ctx.dispatchPersistTimers.delete(key);
-  }
+  clearDispatchTimer(ctx.dispatchPersistTimers, dispatchTimerKey(sessId, msgId));
 }
 
 export function clearDispatchAdmissionTimer(ctx: SocketCtx, sessId: string, msgId: string): void {
-  const key = dispatchTimerKey(sessId, msgId);
-  const timer = ctx.dispatchAdmissionTimers.get(key);
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    ctx.dispatchAdmissionTimers.delete(key);
-  }
+  clearDispatchTimer(ctx.dispatchAdmissionTimers, dispatchTimerKey(sessId, msgId));
 }
 
 export function clearDispatchTimersForItem(ctx: SocketCtx, sessId: string, msgId: string): void {
-  clearDispatchPersistTimer(ctx, sessId, msgId);
-  clearDispatchAdmissionTimer(ctx, sessId, msgId);
+  const key = dispatchTimerKey(sessId, msgId);
+  clearDispatchTimer(ctx.dispatchPersistTimers, key);
+  clearDispatchTimer(ctx.dispatchAdmissionTimers, key);
 }
 
 export function clearAllDispatchWatchdogTimers(ctx: SocketCtx): void {
@@ -53,8 +51,8 @@ export function armDispatchPersistWatchdog(
   epoch: number,
   onTimeout: (item: OfflineItem, epoch: number) => void,
 ): void {
-  clearDispatchPersistTimer(ctx, item.sessId, item.msgId);
   const key = dispatchTimerKey(item.sessId, item.msgId);
+  clearDispatchTimer(ctx.dispatchPersistTimers, key);
   const timer = setTimeout(() => {
     if (ctx.dispatchPersistTimers.get(key) === timer) {
       ctx.dispatchPersistTimers.delete(key);
@@ -72,8 +70,8 @@ export function armDispatchPersistWatchdog(
 }
 
 export function armDispatchAdmissionWatchdog(ctx: SocketCtx, item: OfflineItem): void {
-  clearDispatchAdmissionTimer(ctx, item.sessId, item.msgId);
   const key = dispatchTimerKey(item.sessId, item.msgId);
+  clearDispatchTimer(ctx.dispatchAdmissionTimers, key);
   const attempt = item._admissionWatchAttempt ?? 0;
   const waitMs =
     attempt === 0 ? DISPATCH_ADMISSION_ACK_TIMEOUT_MS : DISPATCH_ADMISSION_SECOND_WAIT_MS;
@@ -87,8 +85,11 @@ export function armDispatchAdmissionWatchdog(ctx: SocketCtx, item: OfflineItem):
     if (attempt >= 1) {
       try {
         ws.close(WS_CLOSE_CODE_STALLED, "admission ack timeout");
-      } catch (err) {
-        void err;
+      } catch {
+        // A concurrent disconnect already drives recovery; only flag a stuck transport.
+        if (ctx.ws === ws && ws.readyState === 1) {
+          console.warn("[socketCore] admission timeout: socket close failed");
+        }
       }
       return;
     }

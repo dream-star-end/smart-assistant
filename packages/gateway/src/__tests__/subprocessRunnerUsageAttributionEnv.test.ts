@@ -93,11 +93,11 @@ test('buildCcbUsageAttributionEnv: 超长值截断(parent ≤128 / agent ≤64,�
 
 test('subprocessRunner.ts spawn env: CCB 注入归因，official Claude Code 显式清空', () => {
   const src = readFileSync(
-    new URL('../subprocessRunner.ts', import.meta.url),
+    new URL('../engine/runner/spawnEnvBuilder.ts', import.meta.url),
     'utf8',
   )
   const guardedSpreads = src.match(
-    /harness\s*===\s*['"]ccb['"]\s*\?\s*_buildCcbUsageAttributionEnv\(this\.opts\.usageAttribution\)\s*:\s*\{\s*CLAUDE_CODE_EXTRA_METADATA:\s*['"]{2}\s*\}/g,
+    /harness\s*===\s*['"]ccb['"]\s*\?\s*_buildCcbUsageAttributionEnv\(opts\.usageAttribution\)\s*:\s*\{\s*CLAUDE_CODE_EXTRA_METADATA:\s*['"]{2}\s*\}/g,
   )
   assert.equal(
     guardedSpreads?.length,

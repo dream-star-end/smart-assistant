@@ -108,26 +108,17 @@ export function syncGoalToContainers(
   uid: bigint,
   goal: unknown,
 ): number {
-  const set = shared.uidToContainerWs.get(uid.toString());
+  const uidStr = uid.toString();
+  const set = shared.uidToContainerWs.get(uidStr);
   if (!set || set.size === 0) return 0;
   let text: string;
   try {
     text = JSON.stringify({ type: "inbound.goal_sync", goal });
   } catch (err) {
-    void err;
+    shared.log?.warn("user-chat-bridge: syncGoalToContainers stringify failed", { uid: uidStr, err });
     return 0;
   }
-  let sent = 0;
-  for (const ws of set) {
-    if (ws.readyState !== WebSocket.OPEN) continue;
-    try {
-      ws.send(text);
-      sent += 1;
-    } catch (err) {
-      void err;
-    }
-  }
-  return sent;
+  return sendTextToSockets(set, text, shared.log, "syncGoalToContainers", { uid: uidStr });
 }
 
 export function broadcastAll(shared: BridgeSharedState, payload: unknown): number {
@@ -175,34 +166,28 @@ export function onlineUserSubset(shared: BridgeSharedState, uids: string[]): str
   return out;
 }
 
+function readFrontendBuild(shared: BridgeSharedState): string | null {
+  try {
+    return shared.deps.getFrontendBuildId?.() ?? null;
+  } catch (err) {
+    // A missing build normally returns null. Keep unexpected probe errors
+    // observable without warning on every best-effort timer tick.
+    shared.log?.debug("user-chat-bridge: frontend build probe failed", { err });
+    return shared.announcedFrontendBuild;
+  }
+}
+
 export function startFrontendBuildReannounceTimer(
   shared: BridgeSharedState,
 ): NodeJS.Timeout | null {
-  try {
-    shared.announcedFrontendBuild = shared.deps.getFrontendBuildId?.() ?? null;
-  } catch (err) {
-    void err;
-  }
+  shared.announcedFrontendBuild = readFrontendBuild(shared);
   if (!shared.deps.getFrontendBuildId) return null;
   const timer = setInterval(() => {
-    let build: string | null = null;
-    try {
-      build = shared.deps.getFrontendBuildId?.() ?? null;
-    } catch (err) {
-      void err;
-      return;
-    }
+    const build = readFrontendBuild(shared);
     if (!build || build === shared.announcedFrontendBuild) return;
     shared.announcedFrontendBuild = build;
     const frame = JSON.stringify({ type: "sys.frontend_build", build });
-    for (const client of shared.wss.clients) {
-      if (client.readyState !== WebSocket.OPEN) continue;
-      try {
-        client.send(frame);
-      } catch (err) {
-        void err;
-      }
-    }
+    sendTextToSockets(shared.wss.clients, frame, shared.log, "frontend_build", { build });
   }, shared.deps.frontendBuildReannounceMs ?? 15_000);
   timer.unref?.();
   return timer;

@@ -5,7 +5,7 @@ import type { SysAssistantInflight } from '@openclaude/protocol'
 import { WebSocket, WebSocketServer } from 'ws'
 import { signAccess } from '../../auth/jwt.js'
 import type { Logger } from '../../logging/logger.js'
-import { broadcastToUser } from '../bridge/broadcastAndSessions.js'
+import { broadcastToUser, syncGoalToContainers } from '../bridge/broadcastAndSessions.js'
 import { BRIDGE_WS_PATH } from '../bridge/constants.js'
 import { onContainerMessage } from '../bridge/outboundMessage.js'
 import type { BridgeConnectionCtx, BridgeSharedState } from '../bridge/types.js'
@@ -138,6 +138,38 @@ function makeUnitBridgeEnv(args: {
     warnLogs,
   }
 }
+
+describe('goal sync fanout', () => {
+  test('isolates closed or broken recipients, reports sync and callback failures, and never sends to other users', () => {
+    const { shared, warnLogs } = makeUnitBridgeEnv({ uid: 42n })
+    const closed = makeFakeUserWs({ readyState: WebSocket.CLOSED })
+    const other = makeFakeUserWs()
+    const open = makeFakeUserWs()
+    const broken = makeFakeUserWs()
+    broken.ws.send = () => { throw new Error('send failed') }
+    const queued = makeFakeUserWs()
+    queued.ws.send = ((_data: unknown, _opts: unknown, cb?: (err: Error) => void) => cb?.(new Error('flush failed'))) as WebSocket['send']
+    const bridge = {
+      ...shared,
+      uidToContainerWs: new Map([
+        ['42', new Set([closed.ws, broken.ws, queued.ws, open.ws])],
+        ['99', new Set([other.ws])],
+      ]),
+    }
+    const goal = { text: 'private goal' }
+    assert.equal(syncGoalToContainers(bridge, 42n, goal), 2, 'count synchronously enqueued sends')
+    assert.deepEqual(open.sentFrames, [{ type: 'inbound.goal_sync', goal }])
+    assert.deepEqual(closed.sentFrames, [])
+    assert.deepEqual(other.sentFrames, [])
+    assert.equal(syncGoalToContainers(bridge, 42n, { ...goal, invalid: 1n }), 0)
+    assert.deepEqual(warnLogs.map((entry) => entry.msg), [
+      'user-chat-bridge: syncGoalToContainers send threw',
+      'user-chat-bridge: syncGoalToContainers send error',
+      'user-chat-bridge: syncGoalToContainers stringify failed',
+    ])
+    assert.doesNotMatch(JSON.stringify(warnLogs), /private goal/)
+  })
+})
 
 describe('OCV5-1266 sys.assistant_inflight cross-tab broadcast (unit)', () => {
   test('broadcasts once to all active tabs of ctx.uid without forwarding a duplicate via forwardCommittedFrame', () => {

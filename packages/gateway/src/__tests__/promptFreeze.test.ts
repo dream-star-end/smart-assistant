@@ -6,18 +6,17 @@
  * Run:
  *   npx tsx --test packages/gateway/src/__tests__/promptFreeze.test.ts
  */
-import './helpers/subprocessRunnerSpawnEnvIsolate.js'
+import { spawnEnvIsolate } from './helpers/subprocessRunnerSpawnEnvIsolate.js'
 
 import * as assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { afterEach, test } from 'node:test'
 
-const HOME = mkdtempSync(join(tmpdir(), 'ocv5-755-home-'))
+const HOME = mkdtempSync(join(spawnEnvIsolate.root, 'ocv5-755-home-'))
 process.env.OPENCLAUDE_HOME = HOME
-delete process.env.OC_PROMPT_FREEZE
+afterEach(() => { Reflect.deleteProperty(process.env, 'OC_PROMPT_FREEZE') })
 
 const freeze = await import('../promptFreeze.js')
 const { SubprocessRunner } = await import('../subprocessRunner.js')
@@ -38,7 +37,7 @@ function key(): string {
 }
 
 test('mode: env wins, then the flag file, default enforce (OCV5-840)', () => {
-  const home = mkdtempSync(join(tmpdir(), 'ocv5-755-mode-'))
+  const home = mkdtempSync(join(spawnEnvIsolate.root, 'ocv5-755-mode-'))
   freeze.resetPromptFreezeFlagCache()
   assert.equal(freeze.resolvePromptFreezeMode(home, {}), 'enforce')
   mkdirSync(join(home, 'runtime-flags'))
@@ -52,7 +51,7 @@ test('mode: env wins, then the flag file, default enforce (OCV5-840)', () => {
 })
 
 test('mode: runtime-flag file reads use 5s in-memory TTL cache with test reset export', () => {
-  const home = mkdtempSync(join(tmpdir(), 'ocv5-755-ttl-'))
+  const home = mkdtempSync(join(spawnEnvIsolate.root, 'ocv5-755-ttl-'))
   mkdirSync(join(home, 'runtime-flags'))
   const flagPath = join(home, 'runtime-flags', 'prompt-freeze')
   writeFileSync(flagPath, 'shadow\n')
@@ -195,7 +194,7 @@ const agentDirs = new Map<string, string>()
 function runner(sessionKey: string) {
   let base = agentDirs.get(sessionKey)
   if (!base) {
-    base = mkdtempSync(join(tmpdir(), 'ocv5-755-agent-'))
+    base = mkdtempSync(join(spawnEnvIsolate.root, 'ocv5-755-agent-'))
     agentDirs.set(sessionKey, base)
   }
   return new SubprocessRunner({
@@ -226,17 +225,13 @@ async function spawnPrompt(r: InstanceType<typeof SubprocessRunner>): Promise<st
 
 async function respawnAcrossMemoryDrift(mode: 'shadow' | 'enforce'): Promise<[string, string]> {
   process.env.OC_PROMPT_FREEZE = mode
-  try {
-    const sessionKey = key()
-    writeMemoryIndex(`- [first](memory/first.md) — ${mode} before`)
-    const first = await spawnPrompt(runner(sessionKey))
-    writeMemoryIndex(`- [second](memory/second.md) — ${mode} after`)
-    // A fresh runner = a respawn after container rebuild / config restart.
-    const second = await spawnPrompt(runner(sessionKey))
-    return [first, second]
-  } finally {
-    delete process.env.OC_PROMPT_FREEZE
-  }
+  const sessionKey = key()
+  writeMemoryIndex(`- [first](memory/first.md) — ${mode} before`)
+  const first = await spawnPrompt(runner(sessionKey))
+  writeMemoryIndex(`- [second](memory/second.md) — ${mode} after`)
+  // A fresh runner = a respawn after container rebuild / config restart.
+  const second = await spawnPrompt(runner(sessionKey))
+  return [first, second]
 }
 
 test('real spawn, shadow (pre-OCV5-755 behavior): memory drift changes the prompt', async () => {
@@ -254,19 +249,15 @@ test('real spawn, enforce: the respawned process gets the byte-identical prompt'
 
 test('real spawn, enforce: an effort change is explicit and rebuilds the prompt', async () => {
   process.env.OC_PROMPT_FREEZE = 'enforce'
-  try {
-    const sessionKey = key()
-    writeMemoryIndex('- [x](memory/x.md) — effort before')
-    const r = runner(sessionKey)
-    const first = await spawnPrompt(r)
-    writeMemoryIndex('- [y](memory/y.md) — effort after')
-    r.setEffortLevel('max')
-    const second = await spawnPrompt(r)
-    assert.match(second, /effort after/)
-    assert.notEqual(second, first)
-  } finally {
-    delete process.env.OC_PROMPT_FREEZE
-  }
+  const sessionKey = key()
+  writeMemoryIndex('- [x](memory/x.md) — effort before')
+  const r = runner(sessionKey)
+  const first = await spawnPrompt(r)
+  writeMemoryIndex('- [y](memory/y.md) — effort after')
+  r.setEffortLevel('max')
+  const second = await spawnPrompt(r)
+  assert.match(second, /effort after/)
+  assert.notEqual(second, first)
 })
 
 test('real spawn, enforce: CCB gets the session snapshot path; shadow gets none', async () => {
@@ -278,9 +269,10 @@ test('real spawn, enforce: CCB gets the session snapshot path; shadow gets none'
   process.env.OC_PROMPT_FREEZE = 'shadow'
   await spawnPrompt(r)
   assert.equal((r as any)._ccbContextFreezeFile, '')
-  delete process.env.OC_PROMPT_FREEZE
   const src = readFileSync(new URL('../subprocessRunner.ts', import.meta.url), 'utf8')
-  assert.equal(src.split('OPENCLAUDE_CONTEXT_FREEZE_FILE: this._ccbContextFreezeFile,').length - 1, 1)
+  const builder = readFileSync(new URL('../engine/runner/spawnEnvBuilder.ts', import.meta.url), 'utf8')
+  assert.equal(src.split('ccbContextFreezeFile: this._ccbContextFreezeFile,').length - 1, 1)
+  assert.equal(builder.split('OPENCLAUDE_CONTEXT_FREEZE_FILE: input.ccbContextFreezeFile,').length - 1, 1)
 })
 
 test('slotHashes persisted and legacy cache without slotHashes falls back to legacy_untracked on fresh_inputs', async () => {
@@ -345,7 +337,6 @@ test('slotHashes persisted and legacy cache without slotHashes falls back to leg
     assert.equal(events[1]!.decision, 'prompt_freeze_reuse')
     assert.equal(events[1]!.reason, 'reuse')
   } finally {
-    delete process.env.OC_PROMPT_FREEZE
     _resetContextEvalBufferForTests()
   }
 })

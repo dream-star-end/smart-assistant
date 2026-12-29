@@ -43,6 +43,7 @@ const PURE_BROWSER_ENTRIES = [
   './swarmPlaybookCatalog',
   './swarmTypes',
   './systemActions',
+  './taskboardTypes',
   './teamCards',
   './timelineLifecycle',
   './turnErrorTaxonomy',

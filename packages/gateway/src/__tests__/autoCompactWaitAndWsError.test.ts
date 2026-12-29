@@ -1,3 +1,4 @@
+import './fixtures/isolatedGatewayHome.js'
 import * as assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
@@ -388,6 +389,36 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
     await new Promise<void>((resolve) => setImmediate(resolve))
     assert.equal(starts, 0)
   })
+
+  for (const lost of ['lease', 'session'] as const) {
+    it(`rechecks the ${lost} after the timeout's cancellation drain before taking the submit lock`, async () => {
+      const session = makeFakeSession()
+      const lease = new AbortController()
+      const originalLock = session.lock
+      let starts = 0
+      let cancellations = 0
+      const host = makeSubmitHost(session, async () => { starts++ })
+      markSessionCompacting(session.sessionKey, 'auto', () => {
+        cancellations++
+        // The first wait is over. Invalidate ownership during the drain,
+        // then release the native mutex so readiness alone would pass.
+        queueMicrotask(() => {
+          if (lost === 'lease') lease.abort()
+          else host.sessions.delete(session.sessionKey)
+          unmarkSessionCompacting(session.sessionKey)
+        })
+      })
+      await assert.rejects(submit.call(host, session, 'queued', () => {}, undefined, undefined, undefined, undefined, {
+        _autoCompactWaitTimeoutMs: 0,
+        queueLifecycle: { queueTurn: true, signal: lease.signal, onTurnReserved: async () => assert.fail() },
+      }), { code: lost === 'lease' ? 'DURABLE_DISPATCH_UNAVAILABLE' : 'SYSTEM_INTERRUPT' })
+      assert.equal(cancellations, 1)
+      assert.equal(starts, 0)
+      assert.equal(session.lock, originalLock)
+      assert.equal(session._idleWaiters?.size, 0)
+      assert.equal(host._promptQueueExecutionKeys.has(session.sessionKey), false)
+    })
+  }
 
   it('(b) submit() still throws SESSION_COMPACT_IN_PROGRESS when mode: auto compaction exceeds wait timeout', async () => {
     const session = makeFakeSession()

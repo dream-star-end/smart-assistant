@@ -37,6 +37,7 @@ const authority = (lease: string): TurnModelAuthority => ({
 /** A runner whose fake process only records stdin writes (no real CCB). */
 function harness(upstreamIsEgress: boolean) {
   const runner = new SubprocessRunner({
+    harness: 'ccb', // This fixture only implements CCB's hot-update stdin protocol.
     sessionKey: 'test',
     agentId: 'test',
     agentBaseDir: '/tmp',

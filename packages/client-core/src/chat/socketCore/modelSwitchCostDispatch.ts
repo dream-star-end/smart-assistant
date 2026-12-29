@@ -15,26 +15,21 @@ export interface QueueCostDeps {
   ) => void
   persist?: (sid: string) => unknown
   notify: () => void
+  /** Web's compatibility entry point accepts only errors produced by its API client. */
+  refusalCode?: (error: unknown) => string | undefined
   formatError?: (error: unknown, fallback: string) => string
 }
 
-type HttpStatusErrorLike = {
-  status: number
-  code?: string
-  message?: string
-}
-
-function isClientRefusalError(error: unknown): error is HttpStatusErrorLike & { code: string } {
-  if (typeof error !== 'object' || error === null) return false
+function clientRefusalCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
   const candidate = error as Record<string, unknown>
   return (
     typeof candidate.status === 'number' &&
     candidate.status >= 400 &&
     candidate.status < 500 &&
     typeof candidate.code === 'string' &&
-    candidate.code.length > 0 &&
-    candidate.code !== 'MODEL_SWITCH_UNAVAILABLE'
-  )
+    candidate.code.length > 0
+  ) ? candidate.code : undefined
 }
 
 function defaultFormatSwitchError(error: unknown, fallback: string): string {
@@ -81,6 +76,15 @@ function applyQueuedSwitchRefusal(
   deps.notify()
 }
 
+function restoreQueuedSwitch(item: OfflineItem, deps: QueueCostDeps): void {
+  if (!deps.queue.includes(item) || item.state !== 'persisting') return
+  item.state = 'queued'
+  const row = deps.sessions.get(item.sessId)?.messages.find(m => m.id === item.msgId && m.role === 'user')
+  if (row?.status === 'sending') row.status = 'queued'
+  if (deps.slots.get(item.sessId) === item.msgId) deps.slots.delete(item.sessId)
+  deps.notice(item.sessId, '费用信息暂不可用，消息已保留，恢复连接后重试')
+}
+
 /** Reconnection must never open a modal, lose the queued payload, or strand its slot. */
 export async function authorizeQueuedModelSwitch(
   item: OfflineItem,
@@ -109,23 +113,16 @@ export async function authorizeQueuedModelSwitch(
       { interactive: false, consent: p.modelSwitchConsent },
     )
   } catch (error) {
-    if (isClientRefusalError(error)) {
-      refusalCode = error.code
+    const code = (deps.refusalCode ?? clientRefusalCode)(error)
+    if (code && code !== 'MODEL_SWITCH_UNAVAILABLE') {
+      refusalCode = code
       const formatErr = deps.formatError ?? defaultFormatSwitchError
       refusalMessage =
-        error.code === 'MODEL_SWITCH_INSUFFICIENT_BALANCE'
+        code === 'MODEL_SWITCH_INSUFFICIENT_BALANCE'
           ? '可用余额不足以覆盖切换后的首轮预估，请充值后重试'
           : formatErr(error, '发送未获授权，消息已保留，请重试')
     } else {
-      if (deps.queue.includes(item) && item.state === 'persisting') {
-        item.state = 'queued'
-        const row = deps.sessions
-          .get(item.sessId)
-          ?.messages.find((m) => m.id === item.msgId && m.role === 'user')
-        if (row?.status === 'sending') row.status = 'queued'
-        if (deps.slots.get(item.sessId) === item.msgId) deps.slots.delete(item.sessId)
-        deps.notice(item.sessId, '费用信息暂不可用，消息已保留，恢复连接后重试')
-      }
+      restoreQueuedSwitch(item, deps)
       return false
     }
   }

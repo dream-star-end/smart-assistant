@@ -507,6 +507,19 @@ describe("check:v5:fast 不得削弱 CI", () => {
     }
   });
 
+  test("lease and governance implementations select the real ops regressions, not unrelated products", () => {
+    for (const source of [
+      "oc-lease.sh", "v5-lease-lib.sh", "v5-lease-worker.sh", "check-architecture.ts",
+      "check-architecture-zero.ts", "check-monotonic-baselines.ts", "check-incremental-hygiene.ts",
+      "check-script-test-orphan.ts", "script-test-orphan-allowlist.json",
+    ]) {
+      const gates = ids([`scripts/${source}`]);
+      assert.ok(gates.includes("test:v5:ops"), source);
+      assert.ok(!gates.includes("test:browser"), source);
+    }
+    assert.ok(!ids(["packages/web-react/src/App.tsx"]).includes("test:v5:ops"));
+  });
+
   test("test:v5:ops 收了选门与 huggingface 桩的单测,防止回归只在本地绿", () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as {
       scripts: Record<string, string>;

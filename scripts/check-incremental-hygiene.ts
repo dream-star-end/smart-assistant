@@ -22,6 +22,10 @@
  *   6. `INC-FILE-CYCLE`: Modified/added production files must not introduce file-level
  *      circular value imports (`R2-file-cycle`).
  *
+ * Rules 7–9 use the actual merge base, not old repository budgets. No full-tree scan:
+ *   compare over-limit dimensions of named functions and unhandled void errors per file;
+ *   compare normalized cross-file duplication within the changed production files.
+ *
  * Usage:
  *   npx tsx scripts/check-incremental-hygiene.ts [--root <repo>] [--base <ref>]
  *                                                [--head <ref>] [--enforce] [--json]
@@ -33,6 +37,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
+import { detectCrossFileClones } from './check-clones-ratchet.js'
+import { analyzeSourceComplexity, DEFAULT_LIMITS, exceedsLimits } from './check-complexity-ratchet.js'
+import { scanSourceForVoidErr } from './check-void-err-ratchet.js'
 import {
   CachedImportResolver,
   MODULES_PATH,
@@ -66,6 +73,9 @@ export type HygieneRuleId =
   | 'INC-BILLING-SQL'
   | 'INC-INTRAMODULE-BOUNDARY'
   | 'INC-FILE-CYCLE'
+  | 'INC-COMPLEXITY'
+  | 'INC-VOID-ERR'
+  | 'INC-CLONE'
 
 export interface HygieneViolation {
   rule: HygieneRuleId
@@ -289,6 +299,68 @@ function resolveMergeBase(root: string, baseRef: string, headRef: string): strin
 function readFileAtRef(root: string, ref: string, relPath: string): string | null {
   const r = runGit(root, ['show', `${ref}:${relPath}`])
   return r.status === 0 ? r.stdout : null
+}
+
+// Compare only excess over the normal limits. A legacy 300-line function is not a
+// reason to reject e.g. a complexity change from 3 to 4, or a rename of that file.
+function findDebtGrowth(
+  files: ReadonlySet<string>,
+  readBefore: (file: string) => string,
+  readAfter: (file: string) => string,
+): HygieneViolation[] {
+  const violations: HygieneViolation[] = []
+  const before = []
+  const after = []
+  for (const file of files) {
+    const base = readBefore(file)
+    const text = readAfter(file)
+    before.push({ file, text: base })
+    after.push({ file, text })
+    const over = analyzeSourceComplexity(file, text).filter(m => exceedsLimits(m))
+    if (over.length) {
+      const old = new Map(analyzeSourceComplexity(file, base).map(m => [m.key, m]))
+      for (const m of over) {
+        const previous = old.get(m.key)
+        const growth = []
+        for (const dim of ['lines', 'ccDirect', 'maxNesting'] as const) {
+          const allowed = Math.max(DEFAULT_LIMITS[dim], previous?.[dim] ?? 0)
+          if (m[dim] > allowed) growth.push(`${dim} ${m[dim]} > ${allowed}`)
+        }
+        if (growth.length) violations.push({
+          rule: 'INC-COMPLEXITY', file, line: m.startLine,
+          detail: `${m.fnName}: ${growth.join(', ')}`,
+          suggestion: 'Extract a cohesive step or simplify the decision; do not raise a baseline.',
+        })
+      }
+    }
+
+    if (/\bvoid\b/.test(text)) {
+      const now = scanSourceForVoidErr(file, text)
+      if (!now.count) continue
+      const prior = scanSourceForVoidErr(file, base).count
+      if (now.count > prior) violations.push({
+        rule: 'INC-VOID-ERR', file,
+        detail: `Unhandled void errors: ${prior} -> ${now.count}; inspect lines ${now.hits.map(h => h.line).join(', ')}`,
+        suggestion: 'Handle unexpected failures or explain the specific best-effort recovery path.',
+      })
+    }
+  }
+  if (after.length > 1) {
+    const current = detectCrossFileClones(after)
+    if (!current.totalInstances) return violations
+    const old = detectCrossFileClones(before)
+    if (current.totalInstances > old.totalInstances) {
+      const grown = [...current.clusters.values()].find(c => c.instances > (old.clusters.get(c.hash)?.instances ?? 0))!
+      const [first] = grown.occurrences
+      const locations = grown.occurrences.slice(0, 4).map(o => `${o.file}:${o.startLine}`).join(' / ')
+      violations.push({
+        rule: 'INC-CLONE', file: first!.file, line: first!.startLine,
+        detail: `Duplicate windows among changed files: ${old.totalInstances} -> ${current.totalInstances}; ${locations}`,
+        suggestion: 'Share the repeated implementation or contract.',
+      })
+    }
+  }
+  return violations
 }
 
 export function checkIncrementalHygiene(opts: {
@@ -560,6 +632,12 @@ export function checkIncrementalHygiene(opts: {
         'Break the cycle by extracting shared types/helpers into a leaf file, converting type-only imports to `import type`, or inverting dependency via DI.',
     })
   }
+
+  violations.push(...findDebtGrowth(
+    diffFiles,
+    file => addedFiles.has(file) ? '' : readBaseFile(file) ?? '',
+    file => readHeadFile(file) ?? '',
+  ))
 
   return {
     baseRef,

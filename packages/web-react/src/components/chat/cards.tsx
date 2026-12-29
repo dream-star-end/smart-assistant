@@ -31,7 +31,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { resolveTurnErrorCard } from "@openclaude/client-core/chat/turnErrorCardResolver";
+import { type ResolvedTurnErrorCard, resolveTurnErrorCard } from "@openclaude/client-core/chat/turnErrorCardResolver";
 import { createContext, memo, useContext, useEffect, useId, useRef, useState } from "react";
 import type { BlankProbeReport as TimelineBlankReport } from "../../lib/chat/timelineBlankProbe";
 import type { ChatMessage } from "../../lib/chat/model";
@@ -50,7 +50,6 @@ import {
 import { BRAND } from "../../lib/brand";
 import { STATUS } from "../../lib/ui/statusTone";
 import {
-  CONTINUE_PROMPT,
   defaultCollapsed,
   isLive,
   stripMarkdown,
@@ -1102,6 +1101,374 @@ export function ProgressiveMarkdown({
 /** OCV5-307: set by ProcessDisclosure around an error card the turn already continued past (history only). */
 export const RecoveredStepContext = createContext(false);
 
+
+type AssistantRow = {
+  msg: ChatMessage;
+  ctx: RenderCtx;
+  cb: CardCallbacks;
+  readOnly: boolean;
+  live: boolean;
+  recoveredStep: boolean;
+  isLastTurn: boolean;
+  isSyntheticEmptyNotice: boolean;
+  resolvedError: ResolvedTurnErrorCard;
+};
+
+function retryModelSwitch(
+  { msg, cb, resolvedError, isLastTurn, ctx }: AssistantRow,
+  resume: (() => void) | undefined,
+  sourceUser?: ChatMessage,
+) {
+  if (!isLastTurn || ctx.sending) return;
+  const { normalizedCode } = resolvedError;
+  const needsModelSwitchConfirm =
+    isModelSwitchConfirmationReason(msg._recoverySkippedReason) ||
+    isModelSwitchConfirmationReason(normalizedCode) ||
+    isModelSwitchConfirmationNotice({
+      text: msg._recoverySkippedNotice,
+      reason: msg._recoverySkippedReason,
+    });
+  if (!needsModelSwitchConfirm) return;
+  if (cb.onRetryModelSwitchConfirmation) {
+    return () => cb.onRetryModelSwitchConfirmation?.({
+      message: msg,
+      sourceClientMessageId: msg._clientMessageId,
+    });
+  }
+  if (resume) return resume;
+  if (sourceUser && cb.onRetrySend) return () => cb.onRetrySend?.(sourceUser);
+}
+
+function assistantRecovery(row: AssistantRow, creditsCopy: ReturnType<typeof insufficientCreditsCopy>) {
+  const { msg, ctx, cb, isLastTurn, resolvedError } = row;
+  const { presented: presentedError, isInsufficientCredits } = resolvedError;
+  // Only error actions need the exact failed source; avoid a history scan on every text delta.
+  const sourceUser = resolvedError.kind === "card" && msg._clientMessageId
+    ? cb.resolveRetryTarget?.(msg._clientMessageId) : undefined;
+  const canResume = isLastTurn && !ctx.sending && cb.resolveInterruptedContinuation?.(msg) &&
+    cb.onContinueInterrupted && presentedError?.code !== "attachment_total_exceeded";
+  const resume = canResume ? () => cb.onContinueInterrupted?.(msg) : undefined;
+  const retrySwitchConfirm = retryModelSwitch(row, resume, sourceUser);
+  const errorActions: Omit<ErrorNoticeActionsInput, "userError"> = {
+    msg,
+    cb,
+    isLastTurn,
+    waived: presentedError?.waived === true,
+    editTarget: sourceUser,
+    continueInterrupted: retrySwitchConfirm ?? resume,
+    retryLabel: retrySwitchConfirm ? MODEL_SWITCH_CONFIRMATION_CTA_LABEL : undefined,
+    topUp: isInsufficientCredits && cb.onTopUp
+      ? { label: creditsCopy.cta, intent: creditsCopy.intent }
+      : undefined,
+    contactAdmin: cb.onFeedback ? () => cb.onFeedback?.(buildFeedbackCtx(msg)) : undefined,
+  };
+  return { resume, errorActions };
+}
+
+function renderDevicePreviews(msg: ChatMessage, deviceReceipts: ReturnType<typeof extractDeviceReceipts>) {
+  if (!deviceReceipts.length) return null;
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-2" data-testid="device-preview-actions">
+      {deviceReceipts.map((receipt) => {
+        const label =
+          receipt.platform === "harmony"
+            ? "打开鸿蒙预览"
+            : receipt.platform === "android"
+              ? "打开安卓预览"
+              : "打开 iOS 预览";
+        const key = `${receipt.platform}:${receipt.projectDigest ?? "demo"}`;
+        return (
+          <Button
+            key={key}
+            type="button"
+            size="sm"
+            variant="secondary"
+            shape="pill"
+            title={
+              receipt.projectDigest
+                ? `${label}（构建 ${receipt.projectDigest.slice(0, 8)}）`
+                : label
+            }
+            className="oc-btn-tactile oc-btn-secondary-craft"
+            onClick={() =>
+              openAppDevicePreview({
+                id: msg.id,
+                platform: receipt.platform,
+                projectDigest: receipt.projectDigest,
+              })
+            }
+          >
+            <Smartphone size={14} strokeWidth={1.75} aria-hidden />
+            <span>{label}</span>
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+// Keep the same provider and child positions when a streamed answer becomes a partial reply.
+function renderAssistantBody(row: AssistantRow, markdownText: string) {
+  const { msg, ctx, resolvedError, live, readOnly, isSyntheticEmptyNotice } = row;
+  const { hasError, presented: presentedError, standaloneError } = resolvedError;
+  if (canRenderPrimaryAssistantMarkdown(msg, hasError, isSyntheticEmptyNotice, Boolean(standaloneError))) {
+    return (
+      <OptionsGroupProvider live={live}>
+        {/* 流式光标由 Markdown(caret)内联注入到最后一个文本块末尾,不再落在正文下一行。 */}
+        <ProgressiveMarkdown answerId={msg.id} text={markdownText} live={live} caret={live} readOnly={readOnly} />
+        <OptionsGroupFooter />
+      </OptionsGroupProvider>
+    );
+  }
+  // 用户主动停止 / 失败但有合法部分回答：只展示已剥离终止器/内部串的正文。
+  if (hasError && presentedError?.bodyText) {
+    return (
+      <OptionsGroupProvider>
+        <ProgressiveMarkdown text={presentedError.bodyText} readOnly={readOnly} />
+        <OptionsGroupFooter />
+      </OptionsGroupProvider>
+    );
+  }
+  if (!live || hasError || ctx.activityInFooter) return null;
+  return ctx.turnActivity ? <TurnActivity info={ctx.turnActivity} /> : <TypingDots />;
+}
+
+function renderEmptyTurn(
+  { live, isSyntheticEmptyNotice, msg, isLastTurn }: AssistantRow,
+  resume: (() => void) | undefined,
+) {
+  // 存量历史 _emptyTurnTimeout 若非末轮直接隐藏。
+  if (live || !(isSyntheticEmptyNotice || (msg._emptyTurn && (!msg._emptyTurnTimeout || isLastTurn)))) return null;
+  return (
+    <Alert
+      tone="info"
+      density="compact"
+      className="oc-callout mt-2.5"
+      icon={<Info size={16} strokeWidth={1.75} />}
+      data-testid="empty-turn-notice"
+    >
+      <div className="min-w-0">
+        <p className="text-body leading-5 text-fg/90">
+          {msg._emptyTurnTimeout
+            ? "本轮连接曾短暂中断，未收到新回复，可直接继续对话。"
+            : "模型本轮没有产生新内容，可直接继续对话。"}
+        </p>
+        {isSyntheticEmptyNotice && isLastTurn && resume && (
+          <div className="mt-2.5">
+            <Button
+              size="sm"
+              variant="secondary"
+              shape="pill"
+              className="oc-btn-tactile oc-btn-secondary-craft"
+              onClick={resume}
+            >
+              <RotateCcw size={14} strokeWidth={1.75} /> 继续
+            </Button>
+          </div>
+        )}
+      </div>
+    </Alert>
+  );
+}
+
+function renderTruncation({ msg, cb, live }: AssistantRow, showRegenerate: boolean) {
+  if (live || !msg._truncated) return null;
+  return (
+    <Alert tone="warning" className="oc-callout mt-2.5" icon={<AlertTriangle size={16} strokeWidth={1.75} />}>
+      <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
+        <span>
+          {msg._truncated === "pause_turn"
+            ? "模型暂停了本轮（通常因长任务超时），可让它继续。"
+            : "回复达到长度上限被截断，可让模型继续写。"}
+        </span>
+        {showRegenerate && cb.onContinue && (
+          <Button
+            size="sm"
+            variant="secondary"
+            shape="pill"
+            className="oc-btn-tactile oc-btn-secondary-craft"
+            onClick={cb.onContinue}
+          >
+            继续
+          </Button>
+        )}
+      </div>
+    </Alert>
+  );
+}
+
+function renderTerminalNotice(
+  { msg, resolvedError }: AssistantRow,
+  { resume, errorActions }: ReturnType<typeof assistantRecovery>,
+) {
+  if (resolvedError.kind === "stopped") {
+    return (
+      <output className="mt-2.5 block" aria-label="已停止生成">
+        <Notice tone="stopped" title={STATUS.stopped.label} />
+        {resume && (
+          <div className="mt-2">
+            <Button size="sm" variant="secondary" shape="pill" onClick={resume}>
+              继续
+            </Button>
+          </div>
+        )}
+      </output>
+    );
+  }
+  if (resolvedError.kind !== "card" || !resolvedError.card) return null;
+  const { card, frozenCard, presented: presentedError, standaloneError } = resolvedError;
+  const shownDetail = frozenCard ? frozenCard.detail : presentedError?.detail;
+  // 错误码、请求 ID、消息 ID 只进「技术详情」,默认收起。
+  const mergedCauseNote = standaloneError ? mergedFailureCauseNote(msg._mergedFailureCause) : undefined;
+  const technicalDetails = presentedError || standaloneError
+    ? {
+        code: standaloneError?.code ?? msg._errorCode,
+        requestId: msg.usage?.traceId ?? msg._mergedFailureCause?.requestId,
+        clientMessageId: msg._clientMessageId,
+        detail: mergedFailureTechnicalDetail(msg._mergedFailureCause, standaloneError?.code ?? msg._errorCode, msg._clientMessageId, shownDetail),
+      }
+    : undefined;
+  const { continueInterrupted, retryLabel } = errorActions;
+  return (
+    <ErrorNotice
+      role={card.role}
+      tone={card.tone}
+      className="mt-2.5 max-w-full [overflow-wrap:anywhere]"
+      title={card.title}
+      userError={card.userError}
+      code={card.code}
+      fixedBody={card.fixedBody}
+      note={
+        card.source === "standalone_user_error" ? (
+          mergedCauseNote ? (
+            <p data-testid="merged-failure-cause" className="mt-1.5 text-muted">
+              {mergedCauseNote}
+            </p>
+          ) : undefined
+        ) : card.recoverySkippedNote ? (
+          <p data-testid="recovery-skipped-notice" className="mt-1.5">
+            {userFacingError(card.recoverySkippedNote, "未能自动继续。")}
+          </p>
+        ) : undefined
+      }
+      actions={
+        card.source === "recovery_skipped_silent"
+          ? () => continueInterrupted ? [{ label: retryLabel ?? "继续", onClick: continueInterrupted }] : []
+          : errorActions
+      }
+      details={technicalDetails}
+    />
+  );
+}
+
+function canShowFullActions({ msg, ctx, isSyntheticEmptyNotice, resolvedError }: AssistantRow) {
+  return !resolvedError.hasError && !resolvedError.standaloneError && !!msg.text && !isSyntheticEmptyNotice &&
+    (ctx.turnFinalAssistant ?? ctx.isLast ?? true);
+}
+
+// An active turn may already have an intermediate deliverable, but no footer yet.
+// OCV5-390/1015/1101: process history and streaming text never own a second action bar.
+function renderAssistantFooter(row: AssistantRow, showRegenerate: boolean, hideOrphanSilentMeta: boolean) {
+  const { msg, cb, ctx, live, isLastTurn, readOnly, recoveredStep, resolvedError } = row;
+  const { hasError, presented, isUserCancelled, isEmptyNoReply } = resolvedError;
+  const settled = !live && !recoveredStep && !(ctx.sending && ctx.inActiveTurn);
+  const showActions = settled && canShowFullActions(row);
+  // The final text of a cancelled turn may live inside the process steps.
+  const minimalText = presented?.bodyText || (isUserCancelled ? msg._stopCopyText : undefined);
+  const showMinimalActions = settled && hasError && !!minimalText;
+  const showMeta = settled && !hideOrphanSilentMeta;
+  // Rating and project save require the explicit turn boundary, not the isLast fallback.
+  const showRating = !isEmptyNoReply && !!ctx.turnFinalAssistant;
+  const showProjectSave = !readOnly && !!ctx.turnFinalAssistant;
+  return (
+    <div
+      data-testid="assistant-footer"
+      className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
+    >
+      {showActions && (
+        <MessageActions
+          msg={msg}
+          cb={cb}
+          showRegen={showRegenerate}
+          readOnly={readOnly}
+          latest={showRegenerate}
+          meta={showMeta}
+          onSaveToProject={showProjectSave ? cb.onSaveToProject : undefined}
+          rating={
+            showRating ? (
+              <ResponseRatingCard messageId={msg.id} traceId={msg.usage?.traceId ?? null} />
+            ) : null
+          }
+          className="-ml-1.5"
+        />
+      )}
+      {/* 用户主动停止 / 失败但模型已产出合法部分回答:正文可见就必须可留存 —— 精简动作行
+          (复制;菜单里纯文本 / 引用),不出朗读、重新生成、反馈、存到项目(那些属于完整回答)。 */}
+      {showMinimalActions && (
+        <MessageActions
+          msg={msg}
+          cb={cb}
+          showRegen={false}
+          text={minimalText}
+          minimal
+          readOnly={readOnly}
+          latest={isLastTurn}
+          meta={showMeta}
+          className="-ml-1.5"
+        />
+      )}
+      {!showActions && !showMinimalActions && showMeta && <MetaRow msg={msg} />}
+    </div>
+  );
+}
+
+function renderAssistantRow(
+  row: AssistantRow,
+  recovery: ReturnType<typeof assistantRecovery>,
+  positiveCharge: boolean,
+) {
+  const { msg, ctx, readOnly, isLastTurn, resolvedError } = row;
+  const { hasError, presented: presentedError, suppressErrorAlert } = resolvedError;
+  const hasDisplayableBody = Boolean(hasError ? presentedError?.bodyText : msg.text);
+  // Finalized immutable tapes may contain a deferred runtime batch after the
+  // canonical assistant row. That transport row must still mount and decode,
+  // but it must not take the current turn's regenerate action away from the
+  // genuine final assistant. Direct/single-card callers retain the old
+  // `isLast` fallback when no turn-final annotation is available.
+  const showRegenerate = isLastTurn && (ctx.turnFinalAssistant ?? ctx.isLast);
+  // 空正文 + 静默错误卡（不画 Alert）+ 无正向扣费：底栏只剩时间/免单/trace，不挂。
+  const hideOrphanSilentMeta = suppressErrorAlert && !hasDisplayableBody && !positiveCharge;
+  const speakerId = (msg.agentId || msg._delegateAgentId || "").trim();
+  const speaker = speakerId && speakerId !== "main" ? agentDisplayName(speakerId) : "";
+  const deviceReceipts =
+    !readOnly && !hasError && msg.text ? extractDeviceReceipts(msg.text) : [];
+  const markdownText =
+    deviceReceipts.length > 0 ? stripDeviceReceiptLines(msg.text) : msg.text;
+
+  return (
+    <div className="group min-w-0 animate-in" data-testid="assistant-row">
+      <div className="min-w-0">
+        {speaker ? (
+          <p className="mb-1 text-xs text-muted" data-testid="assistant-speaker">{speaker}</p>
+        ) : null}
+        {msg.cronPush && (
+          <div className="mb-1.5">
+            <Badge tone="accent" className="max-w-full shrink whitespace-normal text-left [overflow-wrap:anywhere]">
+              <Info size={11} className="shrink-0" /> {msg.cronLabel || "定时推送"}
+            </Badge>
+          </div>
+        )}
+        {renderDevicePreviews(msg, deviceReceipts)}
+        {renderAssistantBody(row, markdownText)}
+        {renderEmptyTurn(row, recovery.resume)}
+        {renderTruncation(row, showRegenerate)}
+        {renderTerminalNotice(row, recovery)}
+        {renderAssistantFooter(row, showRegenerate, hideOrphanSilentMeta)}
+      </div>
+    </div>
+  );
+}
+
 export function AssistantCard({
   msg: rawMsg,
   ctx,
@@ -1128,33 +1495,14 @@ export function AssistantCard({
     live,
     recoveredStep,
   });
-  const {
-    errorCardHeld,
-    hasError,
-    presented: presentedError,
-    standaloneError,
-    normalizedCode,
-    isEmptyNoReply,
-    isUserCancelled,
-    suppressErrorAlert,
-    isInsufficientCredits: isInsufficient,
-    frozenCard,
-  } = resolvedError;
+  const { errorCardHeld, hasError, presented: presentedError,
+    isInsufficientCredits: isInsufficient } = resolvedError;
   if (errorCardHeld && !presentedError?.bodyText) return null;
   const isSyntheticEmptyNotice =
     !hasError && (msg.text ?? "").trim() === "本轮未能产出可见回复，已结束，可重试或继续";
-  const hasDisplayableBody = Boolean(hasError ? presentedError?.bodyText : msg.text);
-  const shownDetail = frozenCard ? frozenCard.detail : presentedError?.detail;
-  // Only error actions need the exact failed source; avoid a history scan on every text delta.
-  const sourceUser = resolvedError.kind === "card" && msg._clientMessageId
-    ? cb.resolveRetryTarget?.(msg._clientMessageId) : undefined;
   const isLastTurn = ctx.inActiveTurn === true && !recoveredStep;
-  const interruptedContinuationTarget =
-    isLastTurn && !ctx.sending ? cb.resolveInterruptedContinuation?.(msg) : undefined;
-  const showInterruptedContinuation =
-    !!interruptedContinuationTarget &&
-    !!cb.onContinueInterrupted &&
-    presentedError?.code !== "attachment_total_exceeded";
+  const row = { msg, ctx, cb, readOnly, live, recoveredStep, isLastTurn, isSyntheticEmptyNotice, resolvedError };
+  const recovery = assistantRecovery(row, creditsCopy);
   useEffect(() => {
     if (!isInsufficient) return;
     reportClientFrictionOnce(
@@ -1168,336 +1516,14 @@ export function AssistantCard({
       cb.getToken?.(),
     );
   }, [isInsufficient, msg.id, cb]);
-  const needsModelSwitchConfirm =
-    isModelSwitchConfirmationReason(msg._recoverySkippedReason) ||
-    isModelSwitchConfirmationReason(normalizedCode) ||
-    isModelSwitchConfirmationNotice({
-      text: msg._recoverySkippedNotice,
-      reason: msg._recoverySkippedReason,
-    });
-  const retrySwitchConfirm =
-    needsModelSwitchConfirm && isLastTurn && !ctx.sending
-      ? cb.onRetryModelSwitchConfirmation
-        ? () =>
-            cb.onRetryModelSwitchConfirmation?.({
-              message: msg,
-              sourceClientMessageId: msg._clientMessageId,
-            })
-        : showInterruptedContinuation
-          ? () => cb.onContinueInterrupted?.(msg)
-          : sourceUser && cb.onRetrySend
-            ? () => cb.onRetrySend?.(sourceUser)
-            : undefined
-      : undefined;
-  const errorActions: Omit<ErrorNoticeActionsInput, "userError"> = {
-      msg,
-      cb,
-      isLastTurn,
-      waived: presentedError?.waived === true,
-      editTarget: sourceUser,
-      continueInterrupted: retrySwitchConfirm
-        ? retrySwitchConfirm
-        : showInterruptedContinuation
-          ? () => cb.onContinueInterrupted?.(msg)
-          : undefined,
-      retryLabel: retrySwitchConfirm ? MODEL_SWITCH_CONFIRMATION_CTA_LABEL : undefined,
-      topUp: isInsufficient && cb.onTopUp
-        ? { label: creditsCopy.cta, intent: creditsCopy.intent }
-        : undefined,
-      contactAdmin: cb.onFeedback ? () => cb.onFeedback?.(buildFeedbackCtx(msg)) : undefined,
-    };
-  // 错误码、请求 ID、消息 ID 只进「技术详情」,默认收起。
-  const mergedCauseNote = standaloneError ? mergedFailureCauseNote(msg._mergedFailureCause) : undefined;
-  const technicalDetails = presentedError || standaloneError
-    ? {
-        code: standaloneError?.code ?? msg._errorCode,
-        requestId: msg.usage?.traceId ?? msg._mergedFailureCause?.requestId,
-        clientMessageId: msg._clientMessageId,
-        detail: mergedFailureTechnicalDetail(msg._mergedFailureCause, standaloneError?.code ?? msg._errorCode, msg._clientMessageId, shownDetail),
-      }
-    : undefined;
-  // Finalized immutable tapes may contain a deferred runtime batch after the
-  // canonical assistant row. That transport row must still mount and decode,
-  // but it must not take the current turn's regenerate action away from the
-  // genuine final assistant. Direct/single-card callers retain the old
-  // `isLast` fallback when no turn-final annotation is available.
-  const showRegenerate = isLastTurn && (ctx.turnFinalAssistant ?? ctx.isLast);
-  // MetaRow(时间 · 积分 · token · 请求ID)只在终态帧到达后出现(见 RenderCtx.inActiveTurn 注释)。
-  const metaVisible = !live && !(ctx.sending && ctx.inActiveTurn);
   const positiveCharge =
     msg.usage?.waived !== true &&
     !!msg.usage?.costCredits &&
     /^\d+$/.test(msg.usage.costCredits) &&
     msg.usage.costCredits !== "0";
-  const deferred = !positiveCharge && renderDeferredTurnStatus(msg, resolvedError, isLastTurn, errorActions.continueInterrupted);
+  const deferred = !positiveCharge && renderDeferredTurnStatus(msg, resolvedError, isLastTurn, recovery.errorActions.continueInterrupted);
   if (deferred) return deferred;
-  // 空正文 + 静默错误卡（不画 Alert）+ 无正向扣费：底栏只剩时间/免单/trace，不挂。
-  const hideOrphanSilentMeta = suppressErrorAlert && !hasDisplayableBody && !positiveCharge;
-  const speakerId = (msg.agentId || msg._delegateAgentId || "").trim();
-  const speaker = speakerId && speakerId !== "main" ? agentDisplayName(speakerId) : "";
-  const deviceReceipts =
-    !readOnly && !hasError && msg.text ? extractDeviceReceipts(msg.text) : [];
-  const markdownText =
-    deviceReceipts.length > 0 ? stripDeviceReceiptLines(msg.text) : msg.text;
-
-  return (
-    <div className="group min-w-0 animate-in" data-testid="assistant-row">
-      <div className="min-w-0">
-        {speaker ? (
-          <p className="mb-1 text-xs text-muted" data-testid="assistant-speaker">{speaker}</p>
-        ) : null}
-        {msg.cronPush && (
-          <div className="mb-1.5">
-            <Badge tone="accent" className="max-w-full shrink whitespace-normal text-left [overflow-wrap:anywhere]">
-              <Info size={11} className="shrink-0" /> {msg.cronLabel || "定时推送"}
-            </Badge>
-          </div>
-        )}
-        {deviceReceipts.length > 0 && (
-          <div className="mb-2 flex flex-wrap items-center gap-2" data-testid="device-preview-actions">
-            {deviceReceipts.map((receipt) => {
-              const label =
-                receipt.platform === "harmony"
-                  ? "打开鸿蒙预览"
-                  : receipt.platform === "android"
-                    ? "打开安卓预览"
-                    : "打开 iOS 预览";
-              const key = `${receipt.platform}:${receipt.projectDigest ?? "demo"}`;
-              return (
-                <Button
-                  key={key}
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  shape="pill"
-                  title={
-                    receipt.projectDigest
-                      ? `${label}（构建 ${receipt.projectDigest.slice(0, 8)}）`
-                      : label
-                  }
-                  className="oc-btn-tactile oc-btn-secondary-craft"
-                  onClick={() =>
-                    openAppDevicePreview({
-                      id: msg.id,
-                      platform: receipt.platform,
-                      projectDigest: receipt.projectDigest,
-                    })
-                  }
-                >
-                  <Smartphone size={14} strokeWidth={1.75} aria-hidden />
-                  <span>{label}</span>
-                </Button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* 正文：
-            - 正常回复(无 error)→ Markdown 渲染 msg.text;
-            - 失败轮但模型已产出**合法部分回答**(R6:errorPresentation.bodyText,已剥离尾部终止器/
-              内部串)→ 同样 Markdown 正常渲染,红卡在其下方(与 live 双卡形态一致);终止器/JSON
-              内部串类正文不进这里(bodyText 为空),只由下方红卡按码文案承载;
-            - 用户主动停止同样走 bodyText：已经产生的部分回答必须可见，不能因为
-              stopped/user_cancelled 就整段藏掉（费用和过程都是真实发生过的）。
-            - 流式已起但正文尚空 → 本轮活动指示取代裸三点。 */}
-        {canRenderPrimaryAssistantMarkdown(msg, hasError, isSyntheticEmptyNotice, Boolean(standaloneError)) ? (
-          <OptionsGroupProvider live={live}>
-            {/* 流式光标由 Markdown(caret)内联注入到最后一个文本块末尾,不再落在正文下一行。 */}
-            <ProgressiveMarkdown answerId={msg.id} text={markdownText} live={live} caret={live} readOnly={readOnly} />
-            <OptionsGroupFooter />
-          </OptionsGroupProvider>
-        ) : hasError && presentedError?.bodyText ? (
-          <OptionsGroupProvider>
-            <ProgressiveMarkdown text={presentedError.bodyText} readOnly={readOnly} />
-            <OptionsGroupFooter />
-          </OptionsGroupProvider>
-        ) : live && !hasError && !ctx.activityInFooter ? (
-          ctx.turnActivity ? <TurnActivity info={ctx.turnActivity} /> : <TypingDots />
-        ) : null}
-
-        {/* 合并空回复兜底卡；存量历史 _emptyTurnTimeout 若非末轮直接隐藏，不再提示过时的「刷新或同步后可见」。 */}
-        {!live && (isSyntheticEmptyNotice || (msg._emptyTurn && (!msg._emptyTurnTimeout || isLastTurn))) && (
-          <Alert
-            tone="info"
-            density="compact"
-            className="oc-callout mt-2.5"
-            icon={<Info size={16} strokeWidth={1.75} />}
-            data-testid="empty-turn-notice"
-          >
-            <div className="min-w-0">
-              <p className="text-body leading-5 text-fg/90">
-                {msg._emptyTurnTimeout
-                  ? "本轮连接曾短暂中断，未收到新回复，可直接继续对话。"
-                  : "模型本轮没有产生新内容，可直接继续对话。"}
-              </p>
-              {isSyntheticEmptyNotice && isLastTurn && showInterruptedContinuation && (
-                <div className="mt-2.5">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    shape="pill"
-                    className="oc-btn-tactile oc-btn-secondary-craft"
-                    onClick={() => cb.onContinueInterrupted?.(msg)}
-                  >
-                    <RotateCcw size={14} strokeWidth={1.75} /> 继续
-                  </Button>
-                </div>
-              )}
-            </div>
-          </Alert>
-        )}
-
-        {/* 截断续写 banner */}
-        {msg._truncated && !live && (
-          <Alert tone="warning" className="oc-callout mt-2.5" icon={<AlertTriangle size={16} strokeWidth={1.75} />}>
-            <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
-              <span>
-                {msg._truncated === "pause_turn"
-                  ? "模型暂停了本轮（通常因长任务超时），可让它继续。"
-                  : "回复达到长度上限被截断，可让模型继续写。"}
-              </span>
-              {isLastTurn && (ctx.turnFinalAssistant ?? ctx.isLast) && cb.onContinue && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  shape="pill"
-                  className="oc-btn-tactile oc-btn-secondary-craft"
-                  onClick={cb.onContinue}
-                >
-                  继续
-                </Button>
-              )}
-            </div>
-          </Alert>
-        )}
-
-        {/* 终态错误卡：统一消费 resolveTurnErrorCard，锁定冻结快照与单调色调。 */}
-        {resolvedError.kind === "stopped" ? (
-          // UI-3:已停止是本轮末尾的一条时间线提示(实心停止块)。当前未完成轮的「继续」留在同一条状态上。
-          <output className="mt-2.5 block" aria-label="已停止生成">
-            <Notice tone="stopped" title={STATUS.stopped.label} />
-            {showInterruptedContinuation && (
-              <div className="mt-2">
-                <Button size="sm" variant="secondary" shape="pill" onClick={() => cb.onContinueInterrupted?.(msg)}>
-                  继续
-                </Button>
-              </div>
-            )}
-          </output>
-        ) : resolvedError.kind === "card" && resolvedError.card ? (
-          <ErrorNotice
-            role={resolvedError.card.role}
-            tone={resolvedError.card.tone}
-            className="mt-2.5 max-w-full [overflow-wrap:anywhere]"
-            title={resolvedError.card.title}
-            userError={resolvedError.card.userError}
-            code={resolvedError.card.code}
-            fixedBody={resolvedError.card.fixedBody}
-            note={
-              resolvedError.card.source === "standalone_user_error" ? (
-                mergedCauseNote ? (
-                  <p data-testid="merged-failure-cause" className="mt-1.5 text-muted">
-                    {mergedCauseNote}
-                  </p>
-                ) : undefined
-              ) : resolvedError.card.recoverySkippedNote ? (
-                <p data-testid="recovery-skipped-notice" className="mt-1.5">
-                  {userFacingError(resolvedError.card.recoverySkippedNote, "未能自动继续。")}
-                </p>
-              ) : undefined
-            }
-            actions={
-              resolvedError.card.source === "recovery_skipped_silent"
-                ? () =>
-                    retrySwitchConfirm
-                      ? [{ label: MODEL_SWITCH_CONFIRMATION_CTA_LABEL, onClick: retrySwitchConfirm }]
-                      : showInterruptedContinuation
-                        ? [{ label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }]
-                        : []
-                : errorActions
-            }
-            details={technicalDetails}
-          />
-        ) : null}
-
-        {/* 动作条（流式中不显示，避免抖动）。OCV5-359:一条安静的图标行 —— 复制 · 👍 · 👎 · 更多;
-            存到项目、时间 · 积分 · 请求ID 都收进「更多」菜单(桌面 hover 时 meta 另在行尾淡显)。
-            没有动作条可挂的行(空正文的错误 / 静默卡)仍把 meta 常显在这里,否则积分无处可看。 */}
-        {(() => {
-          // OCV5-390: copy / more sit with the rating — once per turn, on its final answer. Text the
-          // model wrote before a tool, or before the error the turn ended on, carries no action row.
-          // OCV5-1101: an intermediate deliverable (e.g. htmlpreview) stays visible outside
-          // ProcessDisclosure while subsequent tools are still running (`live=false`,
-          // `turnFinalAssistant=true`). Keep the action row hidden until the active turn settles.
-          const showActions = !live && !hasError && !standaloneError && !!msg.text && !isSyntheticEmptyNotice &&
-            !recoveredStep && !(ctx.sending && ctx.inActiveTurn) &&
-            (ctx.turnFinalAssistant ?? ctx.isLast ?? true);
-          // OCV5-459: a user-stop row whose text went into the steps keeps copy / more like any
-          // finished message; copy takes the turn's last text (_stopCopyText, view-only).
-          // OCV5-1015: never show minimal actions on recovered steps inside ProcessDisclosure or
-          // while the active turn is still running (e.g. automatic/manual recovery in flight).
-          const minimalText = presentedError?.bodyText || (isUserCancelled ? msg._stopCopyText : undefined);
-          const showMinimalActions =
-            !live && hasError && !!minimalText && !recoveredStep && !(ctx.sending && ctx.inActiveTurn);
-          // 中断轮仍要露出 requestId / 积分：这是 server usage 上的持久字段，
-          // 刷新后跟 server-wins 回显，不能因为 stopped 就整行藏掉。
-          const showMeta = metaVisible && !hideOrphanSilentMeta && !recoveredStep;
-          // 逐条评价(👍👎):仅对有正文、非 error 的 assistant 回复出现,且**只挂在所在轮的末条
-          // assistant 正文上**(turnFinalAssistant,轮边界判定在 turnSegment.ts)—— 一轮里穿插的
-          // 中间文本回复不各自带评价(boss 07-11)。流式中 / 团队编排未终态时不出;历史各轮末条各自可评。
-          // 未登录/demo 由卡内 Context 兜底隐藏。
-          const showRating =
-            !live && !hasError && !standaloneError && !!msg.text && !isSyntheticEmptyNotice && !isEmptyNoReply &&
-            !!ctx.turnFinalAssistant && !(ctx.sending && ctx.inActiveTurn);
-          // P5b：完成态（非流式、本轮已收笔）、非只读、所在轮末条回答，且 App 给了入口才进菜单。
-          const showProjectSave =
-            showActions && !readOnly && !!cb.onSaveToProject && !!ctx.turnFinalAssistant &&
-            !(ctx.sending && ctx.inActiveTurn);
-          const hasActions = showActions || showMinimalActions;
-          return (
-            <div
-              data-testid="assistant-footer"
-              className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
-            >
-              {showActions && (
-                <MessageActions
-                  msg={msg}
-                  cb={cb}
-                  showRegen={showRegenerate && !hasError}
-                  readOnly={readOnly}
-                  latest={showRegenerate}
-                  meta={showMeta}
-                  onSaveToProject={showProjectSave ? cb.onSaveToProject : undefined}
-                  rating={
-                    showRating ? (
-                      <ResponseRatingCard messageId={msg.id} traceId={msg.usage?.traceId ?? null} />
-                    ) : null
-                  }
-                  className="-ml-1.5"
-                />
-              )}
-              {/* 用户主动停止 / 失败但模型已产出合法部分回答:正文可见就必须可留存 —— 精简动作行
-                  (复制;菜单里纯文本 / 引用),不出朗读、重新生成、反馈、存到项目(那些属于完整回答)。 */}
-              {showMinimalActions && (
-                <MessageActions
-                  msg={msg}
-                  cb={cb}
-                  showRegen={false}
-                  text={minimalText}
-                  minimal
-                  readOnly={readOnly}
-                  latest={isLastTurn}
-                  meta={showMeta}
-                  className="-ml-1.5"
-                />
-              )}
-              {!hasActions && showMeta && <MetaRow msg={msg} />}
-            </div>
-          );
-        })()}
-      </div>
-    </div>
-  );
+  return renderAssistantRow(row, recovery, positiveCharge);
 }
 
 function TypingDots() {

@@ -47,7 +47,9 @@ test('moved runtime leaves still select their business regressions, not every jo
 test('memory controls and governance regressions select the owner without claiming a production write', () => {
   for (const [prefix, names, id, key] of [
     ['packages/gateway/src/__tests__/', ['memoryOriginAndControls', 'memoryPausedRoutes', 'memoryPromptPolicy', 'memoryRoutes', 'promptGovernance'], 'J11', 'memory.ledger'],
-    ['scripts/__tests__/', ['ciSyncPerfGates', 'v5SelfhostGovernanceFastGates'], 'J16', 'impact.index'],
+    ['scripts/__tests__/', ['ciSyncPerfGates', 'v5SelfhostGovernanceFastGates', 'checkArchitecture',
+      'check-monotonic-baselines', 'check-incremental-hygiene'], 'J16', 'impact.index'],
+    ['scripts/__tests__/', ['v5LeaseFailureScoping', 'v5LeasePrPreregister'], 'J13', 'release.delivery'],
   ]) {
     for (const name of names) {
       const file = prefix + name + '.test.ts'

@@ -1300,19 +1300,23 @@ describe("AssistantCard options 多题聚合", () => {
         options: [{ label: "要点" }, { label: "全文" }],
       }),
     ].join("\n\n");
-    render(
+    const card = (ctx: RenderCtx) => (
       <ChatInteractionContext.Provider value={{ sendUserText }}>
         <AssistantCard
           msg={{ id: "a-opt-2", role: "assistant", text, ts: 1 } as ChatMessage}
-          ctx={idleCtx}
+          ctx={ctx}
           cb={{}}
         />
-      </ChatInteractionContext.Provider>,
+      </ChatInteractionContext.Provider>
     );
+    const { rerender } = render(card(idleCtx));
     fireEvent.click(await screen.findByText("正式"));
     expect(sendUserText).not.toHaveBeenCalled();
     const sendBtn = await screen.findByRole("button", { name: "发送选择" });
     expect(sendBtn).toBeEnabled();
+    // A late final-assistant marker updates the action bar without losing the first answer.
+    rerender(card({ ...idleCtx, turnFinalAssistant: true }));
+    expect(screen.getByRole("button", { name: "发送选择" })).toBe(sendBtn);
     fireEvent.click(screen.getByText("要点"));
     expect(sendBtn).toBeEnabled();
     fireEvent.click(sendBtn);

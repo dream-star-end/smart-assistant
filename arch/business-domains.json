@@ -1021,7 +1021,8 @@
         "packages/gateway/src/__tests__/userSkillWrite.test.ts",
         "packages/gateway/src/__tests__/skillEval.test.ts",
         "packages/gateway/src/__tests__/skillTrain.test.ts",
-        "packages/gateway/src/__tests__/skillRetrievalShadow.test.ts"
+        "packages/gateway/src/__tests__/skillRetrievalShadow.test.ts",
+        "packages/gateway/src/__tests__/skillUsageReporter.test.ts"
       ],
       "targets": [
         "Gateway 技能服务",

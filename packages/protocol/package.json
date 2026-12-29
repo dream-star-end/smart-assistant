@@ -288,6 +288,11 @@
       "openclaude-precompiled": "./dist/modelSwitchCost.js",
       "default": "./src/modelSwitchCost.ts"
     },
+    "./taskboardTypes": {
+      "types": "./src/taskboardTypes.ts",
+      "openclaude-precompiled": "./dist/taskboardTypes.js",
+      "default": "./src/taskboardTypes.ts"
+    },
     "./toolErrorEnvelope": {
       "types": "./src/toolErrorEnvelope.ts",
       "openclaude-precompiled": "./dist/toolErrorEnvelope.js",

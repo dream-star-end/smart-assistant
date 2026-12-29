@@ -93,7 +93,8 @@
         "packages/protocol/src/node/liveUnits.ts",
         "packages/gateway/src/eventBus.ts",
         "packages/gateway/src/gatewayBindings.ts",
-        "packages/commercial/src/__tests__/helpers/sqliteSessionsSource.ts"
+        "packages/commercial/src/__tests__/helpers/sqliteSessionsSource.ts",
+        "packages/commercial/src/ws/bridge/broadcastAndSessions.ts"
       ],
       "reads": [
         "turn.final"
@@ -133,7 +134,10 @@
         "packages/gateway/src/__tests__/methodMoveForwarders.test.ts",
         "packages/gateway/src/__tests__/rateLimit.test.ts",
         "packages/gateway/src/__tests__/sessionTimelineRoutes.test.ts",
-        "packages/commercial/src/__tests__/sourceAggregators.test.ts"
+        "packages/commercial/src/__tests__/sourceAggregators.test.ts",
+        "packages/client-core/src/__tests__/socketCore.test.ts",
+        "packages/commercial/src/__tests__/pgTimelinePerf.test.ts",
+        "packages/commercial/src/ws/__tests__/assistantInflightBroadcast.test.ts"
       ],
       "targets": [
         "web",
@@ -407,7 +411,9 @@
         "packages/gateway/src/modelAuthority.ts",
         "packages/gateway/src/subprocessSpawnConfig.ts",
         "packages/gateway/src/promptSlotAgentsAndSkills.ts",
-        "packages/gateway/src/engine/codexShared.ts"
+        "packages/gateway/src/engine/codexShared.ts",
+        "packages/gateway/src/__tests__/helpers/subprocessRunnerSpawnWiring.ts",
+        "packages/web-react/src/hooks/useComposerSend.ts"
       ],
       "reads": [],
       "writes": [
@@ -485,7 +491,14 @@
         "packages/gateway/src/__tests__/modelCatalogClient.test.ts",
         "packages/gateway/src/__tests__/modelAuthorityConsume.test.ts",
         "packages/gateway/src/__tests__/swarmCommand.test.ts",
-        "packages/gateway/src/__tests__/contextGuideLayer.test.ts"
+        "packages/gateway/src/__tests__/contextGuideLayer.test.ts",
+        "packages/gateway/src/__tests__/boxIdlePreExpiry.test.ts",
+        "packages/gateway/src/__tests__/ccbTraceHeader.test.ts",
+        "packages/gateway/src/__tests__/promptFreeze.test.ts",
+        "packages/gateway/src/__tests__/subprocessRunnerSpawnTraceEnv.test.ts",
+        "packages/gateway/src/__tests__/subprocessRunnerTranscriptRestore.test.ts",
+        "packages/gateway/src/__tests__/subprocessRunnerUsageAttributionEnv.test.ts",
+        "packages/web-react/src/hooks/useComposerSend.execution.test.tsx"
       ],
       "targets": [
         "candidate-image",
@@ -1362,7 +1375,8 @@
         "packages/gateway/src/__tests__/sessionTurnMemory.test.ts",
         "packages/gateway/src/__tests__/projectPromptLedger.test.ts",
         "packages/commercial/src/__tests__/openAiApiKeyPool.test.ts",
-        "packages/gateway/src/__tests__/contextGuideLayer.test.ts"
+        "packages/gateway/src/__tests__/contextGuideLayer.test.ts",
+        "packages/gateway/src/__tests__/autoDreamTurnBarrier.test.ts"
       ],
       "targets": [
         "project-context"
@@ -1541,7 +1555,9 @@
         "scripts/lib/v5-selfhost-turn-rollout.sh",
         "packages/commercial/src/logging/logger.ts",
         "packages/gateway/src/transport/runtimeSettingsReader.ts",
-        "packages/gateway/src/gatewayBindings.ts"
+        "packages/gateway/src/gatewayBindings.ts",
+        "scripts/oc-lease.sh",
+        "scripts/__tests__/fixtures/leaseWorker.ts"
       ],
       "reads": [],
       "writes": [
@@ -1576,7 +1592,9 @@
         "scripts/__tests__/gatewayLogBoundary.test.ts",
         "scripts/__tests__/gatewayComposition.test.ts",
         "packages/commercial/src/__tests__/commercialLoggerKernel.test.ts",
-        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts"
+        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts",
+        "scripts/__tests__/v5LeaseFailureScoping.test.ts",
+        "scripts/__tests__/v5LeasePrPreregister.test.ts"
       ],
       "targets": [
         "master",
@@ -1604,7 +1622,8 @@
         "packages/web-react/src/components/iui/",
         "packages/commercial/src/intelligentUi/",
         "packages/gateway/src/contracts/sessionChannels.ts",
-        "packages/web-react/src/lib/tableTsv.ts"
+        "packages/web-react/src/lib/tableTsv.ts",
+        "packages/web-react/src/components/chat/cards.tsx"
       ],
       "reads": [
         "chat.projection"
@@ -1620,7 +1639,8 @@
         "packages/web-react/src/lib/assistantVisibleContent.test.ts",
         "packages/commercial/src/__tests__/visibleFinalize.test.ts",
         "packages/gateway/src/__tests__/intelligentUi.test.ts",
-        "packages/web-react/src/components/iui/core.test.ts"
+        "packages/web-react/src/components/iui/core.test.ts",
+        "packages/web-react/src/components/chat/cards.test.tsx"
       ],
       "targets": [
         "web",
@@ -1711,7 +1731,17 @@
         "scripts/check-v5-session-unavailable-rootfix.ts",
         "scripts/check-v5-route-sync.ts",
         "scripts/lib/configRegistryScanHelpers.ts",
-        "scripts/__tests__/gatewayLogBoundary.test.ts"
+        "scripts/__tests__/gatewayLogBoundary.test.ts",
+        "scripts/check-monotonic-baselines.ts",
+        "scripts/check-incremental-hygiene.ts",
+        "scripts/check-config-registry.ts",
+        "scripts/check-changelog-guard.ts",
+        "scripts/check-no-silent-model-downgrade.ts",
+        "scripts/check-gate-couplings.ts",
+        "scripts/check-ui-hard-gates.ts",
+        "scripts/check-docs-links.ts",
+        "scripts/check-script-test-orphan.ts",
+        "scripts/script-test-orphan-allowlist.json"
       ],
       "reads": [],
       "writes": [
@@ -1731,7 +1761,17 @@
         "packages/commercial/src/configRegistry/__tests__/operationalInputs.unit.test.ts",
         "packages/gateway/src/__tests__/gatewayComposition.test.ts",
         "scripts/__tests__/gatewayLogBoundary.test.ts",
-        "scripts/__tests__/gatewayComposition.test.ts"
+        "scripts/__tests__/gatewayComposition.test.ts",
+        "scripts/__tests__/checkArchitecture.test.ts",
+        "scripts/__tests__/checkGateCouplings.test.ts",
+        "scripts/__tests__/check-ui-hard-gates.test.ts",
+        "scripts/__tests__/check-docs-links.test.ts",
+        "scripts/__tests__/check-monotonic-baselines.test.ts",
+        "scripts/__tests__/check-incremental-hygiene.test.ts",
+        "scripts/__tests__/checkConfigRegistry.test.ts",
+        "scripts/__tests__/check-changelog-guard.test.ts",
+        "scripts/__tests__/check-no-silent-model-downgrade.test.ts",
+        "scripts/__tests__/check-v5-route-sync.test.ts"
       ],
       "targets": [
         "path-replay",
@@ -2209,7 +2249,10 @@
         "packages/protocol/src/liveUnits.ts",
         "packages/commercial/src/registration.ts",
         "packages/commercial/package.json",
-        "packages/gateway/src/gatewayBindings.ts"
+        "packages/gateway/src/gatewayBindings.ts",
+        "packages/gateway/src/taskboard/domain.ts",
+        "packages/protocol/src/taskboardTypes.ts",
+        "packages/web-react/src/lib/taskboardModel.ts"
       ],
       "reads": [],
       "writes": [
@@ -2238,7 +2281,10 @@
         "packages/commercial/src/__tests__/persona.unit.test.ts",
         "packages/storage/src/__tests__/sessionRead.test.ts",
         "packages/protocol/src/__tests__/protocolHostBoundary.test.ts",
-        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts"
+        "packages/gateway/src/__tests__/gatewayHostLaunch.test.ts",
+        "packages/mcp-memory/src/__tests__/taskboardMcp.test.ts",
+        "scripts/__tests__/protocolBrowserEntry.test.ts",
+        "packages/web-react/src/components/taskboard/taskboard.test.tsx"
       ],
       "targets": [
         "protocol",
@@ -2304,7 +2350,12 @@
         "packages/gateway/src/files/mediaAccess.ts",
         "packages/gateway/src/files/pathAccess.ts",
         "packages/gateway/src/contracts/httpRange.ts",
-        "packages/web-react/src/lib/refreshCrossTabLock.ts"
+        "packages/web-react/src/lib/refreshCrossTabLock.ts",
+        "packages/web-react/src/components/chat/LiveBrowserStage.tsx",
+        "packages/web-react/src/components/chat/useBrowserHandoff.ts",
+        "packages/web-react/src/components/chat/useBrowserInput.ts",
+        "packages/web-react/src/components/chat/useBrowserTransport.ts",
+        "packages/web-react/src/components/chat/useLiveBrowserSession.ts"
       ],
       "reads": [
         "auth.projection"
@@ -2324,7 +2375,10 @@
         "packages/web-react/src/lib/api/browserTransport.test.ts",
         "packages/web-react/src/lib/adapters/webAdapters.test.ts",
         "packages/web-react/browser-tests/process-disclosure-app.node-test.mjs",
-        "packages/web-react/src/lib/refreshCrossTabLock.test.ts"
+        "packages/web-react/src/lib/refreshCrossTabLock.test.ts",
+        "packages/web-react/src/components/chat/LiveBrowserStage.test.tsx",
+        "packages/web-react/src/components/chat/LiveBrowserCollaboration.test.tsx",
+        "packages/web-react/src/components/chat/liveBrowserAutoResume.test.ts"
       ]
     },
     {

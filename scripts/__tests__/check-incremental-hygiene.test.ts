@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import assert from 'node:assert/strict'
+import { afterEach, describe, it } from 'node:test'
 import {
   checkIncrementalHygiene,
   findNewEmptyCatchesInSource,
@@ -151,8 +152,8 @@ describe('check-incremental-hygiene', () => {
     )
 
     const res = checkIncrementalHygiene({ root: dir, baseRef: 'base-ref' })
-    expect(res.violations).toEqual([])
-    expect(main(['--root', dir, '--base', 'base-ref'])).toBe(0)
+    assert.deepEqual(res.violations, [])
+    assert.equal(main(['--root', dir, '--base', 'base-ref']), 0)
   })
 
   it('blocks a newly added production file that is unmapped in arch/modules.json and suggests closest module', () => {
@@ -162,11 +163,11 @@ describe('check-incremental-hygiene', () => {
     writeFileSync(newFile, 'export const ok = true\n', 'utf8')
 
     const res = checkIncrementalHygiene({ root: dir, baseRef: 'base-ref' })
-    expect(res.violations).toHaveLength(1)
-    expect(res.violations[0]?.rule).toBe('INC-UNMAPPED-MODULE')
-    expect(res.violations[0]?.file).toBe('packages/commercial/src/new-feature/worker.ts')
-    expect(res.violations[0]?.suggestion).toContain('connectors')
-    expect(main(['--root', dir, '--base', 'base-ref', '--enforce'])).toBe(1)
+    assert.equal(res.violations.length, 1)
+    assert.equal(res.violations[0]?.rule, 'INC-UNMAPPED-MODULE')
+    assert.equal(res.violations[0]?.file, 'packages/commercial/src/new-feature/worker.ts')
+    assert.ok(res.violations[0]?.suggestion?.includes('connectors'))
+    assert.equal(main(['--root', dir, '--base', 'base-ref', '--enforce']), 1)
   })
 
   it('blocks newly added uncommented empty catch {} in modified and added files', () => {
@@ -206,14 +207,14 @@ describe('check-incremental-hygiene', () => {
 
     const res = checkIncrementalHygiene({ root: dir, baseRef: 'base-ref' })
     const catchViolations = res.violations.filter((v) => v.rule === 'INC-EMPTY-CATCH')
-    expect(catchViolations).toHaveLength(2)
-    expect(catchViolations.map((v) => v.file)).toEqual([
+    assert.equal(catchViolations.length, 2)
+    assert.deepEqual(catchViolations.map((v) => v.file), [
       'packages/commercial/src/connectors/existing.ts',
       'packages/gateway/src/newMapped.ts',
     ])
     // Line 4 (legacy empty catch) must NOT be flagged; line 9 (newly added) MUST be flagged!
-    expect(catchViolations[0]?.line).toBe(9)
-    expect(catchViolations[1]?.line).toBe(4)
+    assert.equal(catchViolations[0]?.line, 9)
+    assert.equal(catchViolations[1]?.line, 4)
   })
 
   it('allows explicitly commented empty catch blocks (/* ignore */, /* best-effort */, // intentional) and ignores test files', () => {
@@ -249,7 +250,7 @@ describe('check-incremental-hygiene', () => {
     writeFileSync(testFile, 'try { throw 1 } catch {}\n', 'utf8')
 
     const res = checkIncrementalHygiene({ root: dir, baseRef: 'base-ref' })
-    expect(res.violations).toEqual([])
+    assert.deepEqual(res.violations, [])
   })
 
   it('parses unified diff added lines accurately and ignores strings containing catch {}', () => {
@@ -263,7 +264,7 @@ describe('check-incremental-hygiene', () => {
       '+} catch {}',
     ].join('\n')
     const map = parseAddedLinesByFile(diff)
-    expect([...(map.get('packages/a/src/x.ts') ?? [])]).toEqual([11, 12, 13])
+    assert.deepEqual([...(map.get('packages/a/src/x.ts') ?? [])], [11, 12, 13])
 
     const hits = findNewEmptyCatchesInSource(
       'packages/a/src/x.ts',
@@ -271,8 +272,8 @@ describe('check-incremental-hygiene', () => {
       new Set([1, 2]),
     )
     // Empty comment `/* */` has no rationale text -> still flagged; string literal on line 1 -> ignored
-    expect(hits).toHaveLength(1)
-    expect(hits[0]?.line).toBe(2)
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0]?.line, 2)
   })
 
   it('resolveDefaultBaseRef prefers origin/feat/v5-aurora-rewrite then feat/v5-aurora-rewrite and skips self-comparison on clean trunk HEAD', () => {
@@ -282,7 +283,7 @@ describe('check-incremental-hygiene', () => {
     const baseSha = git('rev-parse', 'HEAD')
 
     // Single-commit clean trunk repo: feat/v5-aurora-rewrite === HEAD and no HEAD~1 -> falls back to HEAD
-    expect(resolveDefaultBaseRef(dir)).toBe('HEAD')
+    assert.equal(resolveDefaultBaseRef(dir), 'HEAD')
 
     // Second commit on trunk with origin/feat/v5-aurora-rewrite === HEAD and clean worktree -> skips self-comparison -> HEAD~1
     writeFileSync(path.join(dir, 'packages/commercial/src/connectors/existing.ts'), 'export const v = 2\n', 'utf8')
@@ -290,22 +291,22 @@ describe('check-incremental-hygiene', () => {
     git('commit', '-qm', 'chore: second trunk commit')
     const secondSha = git('rev-parse', 'HEAD')
     git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', secondSha)
-    expect(resolveDefaultBaseRef(dir)).toBe('HEAD~1')
+    assert.equal(resolveDefaultBaseRef(dir), 'HEAD~1')
 
     // Dirty worktree when HEAD === origin/feat/v5-aurora-rewrite -> keeps origin/feat/v5-aurora-rewrite
     writeFileSync(path.join(dir, 'packages/commercial/src/connectors/existing.ts'), 'export const v = 3\n', 'utf8')
-    expect(resolveDefaultBaseRef(dir)).toBe('origin/feat/v5-aurora-rewrite')
+    assert.equal(resolveDefaultBaseRef(dir), 'origin/feat/v5-aurora-rewrite')
     git('checkout', '--', 'packages/commercial/src/connectors/existing.ts')
 
     // Feature branch ahead of origin/feat/v5-aurora-rewrite -> selects origin/feat/v5-aurora-rewrite
     git('update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', baseSha)
-    expect(resolveDefaultBaseRef(dir)).toBe('origin/feat/v5-aurora-rewrite')
+    assert.equal(resolveDefaultBaseRef(dir), 'origin/feat/v5-aurora-rewrite')
 
     // Feature branch ahead of local feat/v5-aurora-rewrite (without origin ref) -> selects feat/v5-aurora-rewrite
     git('update-ref', '-d', 'refs/remotes/origin/feat/v5-aurora-rewrite')
     git('checkout', '-qb', 'feat/work-branch')
     git('branch', '-f', 'feat/v5-aurora-rewrite', baseSha)
-    expect(resolveDefaultBaseRef(dir)).toBe('feat/v5-aurora-rewrite')
+    assert.equal(resolveDefaultBaseRef(dir), 'feat/v5-aurora-rewrite')
   })
 
   it('INC-NEW-FILE-SIZE: blocks newly added production files > 800 lines in packages/ and apps/, allows <= 800 lines and legacy > 800 line edits', () => {
@@ -365,7 +366,7 @@ describe('check-incremental-hygiene', () => {
 
     const res = checkIncrementalHygiene({ root: dir, baseRef: 'base-size' })
     const sizeHits = res.violations.filter((v) => v.rule === 'INC-NEW-FILE-SIZE')
-    expect(sizeHits.map((v) => v.file)).toEqual([
+    assert.deepEqual(sizeHits.map((v) => v.file), [
       'apps/desktop/src/tooBig.mjs',
       'packages/gateway/src/tooBig.ts',
     ])
@@ -427,9 +428,9 @@ describe('check-incremental-hygiene', () => {
 
     const res = checkIncrementalHygiene({ root: dir, baseRef: 'base-sql' })
     const sqlHits = res.violations.filter((v) => v.rule === 'INC-BILLING-SQL')
-    expect(sqlHits).toHaveLength(1)
-    expect(sqlHits[0]?.file).toBe('packages/commercial/src/connectors/badWrite.ts')
-    expect(sqlHits[0]?.line).toBe(2)
+    assert.equal(sqlHits.length, 1)
+    assert.equal(sqlHits[0]?.file, 'packages/commercial/src/connectors/badWrite.ts')
+    assert.equal(sqlHits[0]?.line, 2)
   })
 
   it('INC-FILE-CYCLE: blocks newly introduced static and dynamic value-import cycles, allows import type cycles', () => {
@@ -453,9 +454,9 @@ describe('check-incremental-hygiene', () => {
 
     const res = checkIncrementalHygiene({ root: dir, baseRef: 'base-ref' })
     const cycleHits = res.violations.filter((v) => v.rule === 'INC-FILE-CYCLE')
-    expect(cycleHits).toHaveLength(1)
-    expect(cycleHits[0]?.detail).toContain('packages/gateway/src/cycleA.ts')
-    expect(cycleHits[0]?.detail).toContain('packages/gateway/src/cycleB.ts')
+    assert.equal(cycleHits.length, 1)
+    assert.ok(cycleHits[0]?.detail?.includes('packages/gateway/src/cycleA.ts'))
+    assert.ok(cycleHits[0]?.detail?.includes('packages/gateway/src/cycleB.ts'))
   })
 
   it('INC-INTRAMODULE-BOUNDARY: blocks lower-rank subdomain importing higher-rank subdomain, allows downward & import type', () => {
@@ -486,9 +487,9 @@ describe('check-incremental-hygiene', () => {
 
     const res = checkIncrementalHygiene({ root: dir, baseRef: 'base-ref' })
     const boundaryHits = res.violations.filter((v) => v.rule === 'INC-INTRAMODULE-BOUNDARY')
-    expect(boundaryHits).toHaveLength(1)
-    expect(boundaryHits[0]?.file).toBe('packages/commercial/src/db/coreBad.ts')
-    expect(boundaryHits[0]?.detail).toContain('platform-pg:db-core->db-live-tape')
+    assert.equal(boundaryHits.length, 1)
+    assert.equal(boundaryHits[0]?.file, 'packages/commercial/src/db/coreBad.ts')
+    assert.ok(boundaryHits[0]?.detail?.includes('platform-pg:db-core->db-live-tape'))
   })
 
   it('covers apps/*/src/**/*.{ts,tsx,mts,mjs} for INC-UNMAPPED-MODULE and INC-EMPTY-CATCH', () => {
@@ -509,11 +510,66 @@ describe('check-incremental-hygiene', () => {
     writeFileSync(unmappedApp, 'export const hi = 1\n', 'utf8')
 
     const res = checkIncrementalHygiene({ root: dir, baseRef: 'base-ref' })
-    expect(res.violations.filter((v) => v.rule === 'INC-UNMAPPED-MODULE').map((v) => v.file)).toEqual([
+    assert.deepEqual(res.violations.filter((v) => v.rule === 'INC-UNMAPPED-MODULE').map((v) => v.file), [
       'apps/unknown-client/src/entry.ts',
     ])
-    expect(res.violations.filter((v) => v.rule === 'INC-EMPTY-CATCH').map((v) => v.file)).toEqual([
+    assert.deepEqual(res.violations.filter((v) => v.rule === 'INC-EMPTY-CATCH').map((v) => v.file), [
       'apps/desktop/src/badCatch.mjs',
     ])
+  })
+})
+
+describe('incremental debt uses actual merge-base source, not frozen legacy budgets', () => {
+  const file = 'packages/gateway/src/example.ts'
+  const branches = (n: number) => [
+    'export function decide(n: number) {',
+    ...Array.from({ length: n }, (_, i) => `  if (n === ${i}) return ${i}`),
+    '  return -1',
+    '}',
+  ].join('\n')
+
+  it('only flags growth over the threshold, and preserves the old allowance on rename', () => {
+    const dir = makeTempGitRepo()
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args])
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+    writeFileSync(path.join(dir, file), branches(22))
+    git('add', file)
+    git('commit', '-qm', 'old function')
+    const renamed = 'packages/gateway/src/moved.ts'
+    git('mv', file, renamed)
+    const check = () => checkIncrementalHygiene({ root: dir, baseRef: 'HEAD' }).violations
+    assert.deepEqual(check(), [])
+    writeFileSync(path.join(dir, renamed), branches(23))
+    assert.deepEqual(check().map(v => v.rule), ['INC-COMPLEXITY'])
+    writeFileSync(path.join(dir, renamed), branches(19))
+    assert.deepEqual(check(), [])
+  })
+
+  it('catches new unhandled errors and new complex functions without treating documented races as errors', () => {
+    const dir = makeTempGitRepo()
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+    const code = [
+      branches(20),
+      'try { work() } catch (err) { void err }',
+      'try { close() } catch (e) { /* best-effort: transport already closed */ void e }',
+    ].join('\n')
+    writeFileSync(path.join(dir, file), code)
+    const result = checkIncrementalHygiene({ root: dir, baseRef: 'base-ref' })
+    assert.deepEqual(result.violations.map(v => v.rule).sort(), ['INC-COMPLEXITY', 'INC-VOID-ERR'])
+  })
+
+  it('rejects a new duplicate block across changed files, not a pre-existing pair or a single implementation', () => {
+    const dir = makeTempGitRepo()
+    const other = 'packages/gateway/src/other.ts'
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+    const check = () => checkIncrementalHygiene({ root: dir, baseRef: 'HEAD' }).violations
+    writeFileSync(path.join(dir, file), branches(13))
+    assert.deepEqual(check(), [])
+    writeFileSync(path.join(dir, other), branches(13))
+    assert.deepEqual(check().map(v => v.rule), ['INC-CLONE'])
+    execFileSync('git', ['-C', dir, 'add', file, other])
+    execFileSync('git', ['-C', dir, 'commit', '-qm', 'prior pair'])
+    for (const p of [file, other]) writeFileSync(path.join(dir, p), `// header\n${branches(13)}`)
+    assert.deepEqual(check(), [])
   })
 })

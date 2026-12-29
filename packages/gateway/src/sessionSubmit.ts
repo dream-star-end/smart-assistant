@@ -496,6 +496,323 @@ function shouldBeginIdleWait(session: AgentSession, opts: SubmitOpts | undefined
   return Boolean(boxIdleAdmission.currentIdleSource(paths.home, session.sessionKey))
 }
 
+function assertCompactWaitOwner(host: SessionSubmitHost, session: AgentSession, signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw Object.assign(new Error('DURABLE_DISPATCH_UNAVAILABLE'), { code: 'DURABLE_DISPATCH_UNAVAILABLE' })
+  }
+  if (session._plannedTeardown || session._replacing || host.sessions.get(session.sessionKey) !== session) {
+    throw Object.assign(new Error('SYSTEM_INTERRUPT'), { code: 'SYSTEM_INTERRUPT' })
+  }
+}
+
+// Keep this dispatch's Stop/lease subscription outside session.lock: native
+// /compact may need to acquire that same lock to submit its internal turn.
+async function waitForSubmitCompaction(
+  host: SessionSubmitHost, session: AgentSession, opts: SubmitOpts | undefined,
+  onEvent: (e: SessionStreamEvent) => void,
+) {
+  const signal = opts?.queueLifecycle?.signal
+  const dispatch = opts?.dispatchContext
+  const cmid = dispatch?.clientMessageId ?? opts?.replayLifecycle?.clientMessageId
+  const waiter = watchCompactStop(host, session.peerId, cmid, dispatch, signal)
+  let finishWait: (() => void) | undefined
+  try {
+    // Subscribe before the durable read so a racing queued CAS cannot be lost.
+    if (dispatch && await isDispatchCancelledBeforeStart(dispatch)) return null
+    if (!waiter.signal.aborted) finishWait = beginIdleWait(session, onEvent)
+    const waitMs = opts?._autoCompactWaitTimeoutMs ?? AUTO_COMPACT_WAIT_TIMEOUT_MS
+    const released = await waitForAutoCompaction(session.sessionKey, waitMs, waiter.signal)
+    if (await isDispatchCancelledBeforeStart(dispatch)) return null
+    if (!waiter.stoppedClient && isSessionAutoCompacting(session.sessionKey)) {
+      assertCompactWaitOwner(host, session, signal)
+      // A queued receipt has already acknowledged delivery. Drain that same
+      // dispatch without interrupting a successor generation or resubmitting.
+      const cancelled = !released && cancelInFlightAutoCompaction(session, waitMs)
+      if (dispatch || cancelled) {
+        const drainMs = dispatch
+          ? DURABLE_AUTO_COMPACT_DRAIN_MS
+          : Math.min(AUTO_COMPACT_CANCEL_GRACE_MS, Math.max(50, waitMs))
+        await waitForAutoCompaction(session.sessionKey, drainMs, waiter.signal)
+        if (await isDispatchCancelledBeforeStart(dispatch)) return null
+      }
+    }
+    return { stoppedClient: waiter.stoppedClient }
+  } finally {
+    waiter.dispose()
+    finishWait?.()
+  }
+}
+
+function validateQueueTurn(host: SessionSubmitHost, session: AgentSession, opts?: SubmitOpts) {
+  const queueTurn = opts?.queueLifecycle !== undefined
+  validateSubmitQueueAdmission({
+    session, queueTurn, queueExecutionFence: opts?.queueExecutionFence,
+    ownsDispatchFence: host._ownsPromptQueueExecutionFence(session.sessionKey, opts?.queueExecutionFence),
+    hasQueueExecutionSession: host._promptQueueExecutions.has(session),
+    hasQueueExecutionKey: host._promptQueueExecutionKeys.has(session.sessionKey),
+    hasDispatchFenceKey: host._promptQueueDispatchFences.has(session.sessionKey),
+  })
+  return queueTurn
+}
+
+function readInitialTurns(host: SessionSubmitHost, session: AgentSession) {
+  if (session.turns !== 0) return Promise.resolve(session.turns)
+  const legacyId = host._resumeMap.get(session.sessionKey)
+  return getMaxTurnIdx(legacyId && legacyId !== session.sessionKey ? [session.sessionKey, legacyId] : [session.sessionKey])
+}
+
+function shouldNarrowRecall(session: AgentSession): boolean {
+  return session.runner.supportsScopedMemoryHints === true && isEngineLocalTurnExempt() &&
+    session.runner.executionTarget?.kind === 'local' && session.channel === 'webchat' &&
+    !!session.userId && !session.parentSessionKey && !session.projectId && !session.turnChatProjectId &&
+    !isRegisteredAssistantOrchestrator(session.sessionKey)
+}
+
+// Owned by one submission, never by the mutable session. Record each resource
+// as soon as it exists so partial preparation follows the same cleanup path.
+interface SubmitResources {
+  closeIdleWait?: () => void
+  closeHelpLogical?: () => void
+  promptScope?: ReturnType<typeof beginMemoryPromptScope>
+  memoryTurnPolicyLease?: Awaited<ReturnType<typeof acquireMemoryTurnLease>>
+  contextTurn?: ContextTurnHandle
+  recall?: ReturnType<typeof bindSubmitRecall>
+  historyGuard?: PreInjectHistoryGuard
+  pendingCheckpoint: PersistedCheckpointRecord | null
+  checkpointAcked: boolean
+  replayLifecycleStarted: boolean
+  unhandledTurnError?: unknown
+  postTurnHistoricalMessages?: readonly unknown[]
+}
+
+type SwitchAdmission = ReturnType<typeof resolveModelSwitchAdmission>
+type SubmitInputs = ReturnType<SessionSubmitHost['_turnServices']['beginSubmitInputs']>
+
+function bindSubmitRecall(args: {
+  session: AgentSession
+  inputs: SubmitInputs
+  turnUserText: string
+  memoryTurnPolicy: MemoryTurnPolicyDecision
+  logicalTurnAbort: AbortController
+  promptScope: ReturnType<typeof beginMemoryPromptScope>
+  bindHints: boolean
+  continuity: boolean
+  narrow: boolean
+}) {
+  const { session, inputs, turnUserText, memoryTurnPolicy, logicalTurnAbort, promptScope, bindHints, continuity, narrow } = args
+  // Overlap authorized recall with normal payload preparation. The
+  // submit lock owns this scope, including overflow retries and aborts.
+  const authority = inputs.contextAuthorities.mintTurn()
+  const current = () => !!authority && !authority.revoked && !logicalTurnAbort.signal.aborted &&
+    authority.expiresAt > Date.now() && promptScope.current()
+  const stats = recallTrace()
+  let provided = 0
+  let turnRecall: Promise<(() => void) | undefined> | undefined
+  if (bindHints) {
+    const implicit = shouldEnableImplicitMemoryRecall({
+      continuity,
+      channel: session.channel,
+      userId: session.userId,
+      parentSessionKey: session.parentSessionKey,
+      sessionKey: session.sessionKey,
+      turnUserText,
+      memoryTurnPolicy,
+    })
+    const semantic = {
+      file: undefined, continuity, implicit, signal: logicalTurnAbort.signal,
+      observe: stats.bind(implicit),
+    }
+    turnRecall = session.runner.bindTurnRecall?.(
+      turnUserText, memoryTurnPolicy.allowed && current(), () => inputs.readRecall(semantic),
+      { current, onProvided: count => { provided = count }, narrow, semantic },
+    )
+    // Prevent premature unhandledRejection while prepareSubmitRunnerPayload awaits before `await turnRecall`.
+    turnRecall?.catch(() => undefined)
+  }
+  return { turnRecall, current, provided: () => provided, stats, completed: false }
+}
+
+async function prepareSubmitContext(turn: SerializedSubmit, args: {
+  logicalTurnAbort: AbortController
+  resources: SubmitResources
+  parentMemoryPolicy: MemoryTurnPolicyDecision | undefined
+  initialTurns: number
+  privacyRunner: AgentSession['runner']
+  assertSessionCurrent: () => void
+  admission: Awaited<ReturnType<typeof applyRuntimeIdentityAdmission>>
+}) {
+  const { host, session, opts, userTextOrBlocks, modelSwitch } = turn
+  const { logicalTurnAbort, resources, parentMemoryPolicy, initialTurns, privacyRunner, assertSessionCurrent, admission } = args
+  const { consumingModelSwitch, transition } = modelSwitch
+  session.turnChatProjectId = Object.prototype.hasOwnProperty.call(opts ?? {}, 'turnChatProjectId') ? opts?.turnChatProjectId : undefined
+  session.lastUsedAt = Date.now()
+  session.toolUseIdToName.clear()
+  const turnUserText = extractCurrentUserText(userTextOrBlocks)
+  if (!session._turnInternalCompact) session.currentUserText = turnUserText
+  const directPolicy = classifyMemoryTurnPolicy(turnUserText, session.channel)
+  const memoryTurnPolicy = session.parentSessionKey && directPolicy.allowed
+    ? inheritMemoryTurnPolicy(parentMemoryPolicy ?? null)
+    : directPolicy
+  const skipEfficiencyNote =
+    opts?.modelSwitchInternal !== undefined || isCcbSlashCommandPrompt(userTextOrBlocks)
+  const bindHints = !skipEfficiencyNote && !consumingModelSwitch && !session._turnInternalCompact && !session._turnReadOnly
+  const continuity = bindHints && wantsPersonalRecall(turnUserText, memoryTurnPolicy)
+  const narrow = continuity && shouldNarrowRecall(session)
+  const promptScope = beginMemoryPromptScope(session.sessionKey, session.agentId, memoryTurnPolicy.allowed, narrow)
+  resources.promptScope = promptScope
+  await promptScope.prepareRunner(session.runner, restartRunnerForConfigChange)
+  assertSessionCurrent()
+  const inputs = host._turnServices.beginSubmitInputs(host, session, turnUserText, memoryTurnPolicy.allowed, skipEfficiencyNote, (err) => {
+    log.debug('efficiency guard prepare failed', { sessionKey: session.sessionKey, err: String(err) })
+  })
+  resources.memoryTurnPolicyLease = await acquireMemoryTurnLease(memoryTurnPolicyRecords, {
+    sessionKey: session.sessionKey, decision: memoryTurnPolicy, logicalTurnAbort,
+    interrupt: () => session.runner.interrupt(),
+    onRefreshFailure: (err) => log.error('memory turn policy refresh failed; interrupting turn', { sessionKey: session.sessionKey, reason: memoryTurnPolicy.reason, err: String(err) }),
+  })
+  const { contextAuthorities } = inputs
+  const contextTurn = contextAuthorities.beginTurn({
+    memoryPolicy: memoryTurnPolicy, promptPrivacyFingerprint: (privacyRunner as PromptPrivacyRunner).promptPolicyFingerprint, identity: admission.context,
+  })
+  resources.contextTurn = contextTurn
+  logicalTurnAbort.signal.addEventListener('abort', () => contextTurn?.rotate(), { once: true })
+  if (!session._turnInternalCompact) session.currentAssistantBuf = ''
+  session.runner.lastActivityAt = Date.now()
+  if (session.turns === 0) session.turns = initialTurns
+  const contextPrepDeps = inputs.context({ buildModeTitle, withBuildModeWorkflow })
+  const recall = bindSubmitRecall({
+    session, inputs, turnUserText, memoryTurnPolicy, logicalTurnAbort, promptScope, bindHints, continuity, narrow,
+  })
+  resources.recall = recall
+  const prep = await prepareSubmitRunnerPayload({
+    session, userTextOrBlocks, opts, consumingModelSwitch, transition, deps: contextPrepDeps,
+    onHistoryGuard: (guard) => { resources.historyGuard = guard },
+  })
+  if (prep.effectiveMasterHistoricalMessages) resources.postTurnHistoricalMessages = prep.effectiveMasterHistoricalMessages
+  const assistantTail = skipEfficiencyNote || consumingModelSwitch ? undefined : await inputs.readTail()
+  if (recall.turnRecall) await recall.turnRecall
+  return { inputs, prep, assistantTail, recall }
+}
+
+type PreparedSubmit = Awaited<ReturnType<typeof prepareSubmitContext>>
+
+// Check authority synchronously at handoff, not before the last await. A
+// revocation must also strip the hint from every overflow retry payload.
+function finalizeSubmitTail(session: AgentSession, prepared: PreparedSubmit) {
+  const { recall } = prepared
+  let { assistantTail } = prepared
+  if (assistantTail?.withoutMemory !== undefined && !recall.current()) {
+    assistantTail = { ...assistantTail, text: assistantTail.withoutMemory ?? '', providedMemoryCount: 0 }
+  }
+  if (recall.turnRecall || assistantTail?.providedMemoryCount || assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
+  prepared.assistantTail = assistantTail
+}
+
+function acknowledgeSubmit(turn: SerializedSubmit, logicalTurnAbort: AbortController, prepared: PreparedSubmit) {
+  const { host, session, requestId, opts } = turn
+  const { assistantTail, recall, prep } = prepared
+  if (!logicalTurnAbort.signal.aborted && hasCompletedTurnReceipt(session)) {
+    recall.completed = true
+    assistantTail?.acknowledge?.()
+    const count = recall.provided() + (assistantTail?.providedMemoryCount ?? 0)
+    if (count && session._currentTurnIndex) host._trackPersistence(recordProvidedMemoryHints(
+      session.sessionKey, session.agentId, session._currentTurnIndex, count,
+    ))
+  }
+  return ackTurnCheckpointOnSuccess({
+    session, activeCkptGen: getTurnActiveCheckpointGeneration(session) ?? prep.pendingCheckpoint?.generation,
+    opts, requestId, authorityStateRuntime: host.authorityStateRuntime,
+  })
+}
+
+async function cleanupSubmitContext(
+  session: AgentSession, resources: SubmitResources, modelSwitch: SwitchAdmission, deps: SubmitCleanupDeps,
+) {
+  const { recall, contextTurn, memoryTurnPolicyLease, closeIdleWait, closeHelpLogical, pendingCheckpoint, checkpointAcked } = resources
+  if (recall?.turnRecall) {
+    try {
+      const disposeRecall = await recall.turnRecall
+      disposeRecall?.()
+      const detail = recall.stats.snapshot(recall.provided(), recall.completed)
+      if (detail) log.info('memory_recall_outcome', detail)
+    } catch (err) {
+      log.warn('turn recall cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
+    }
+  }
+  try {
+    await runSubmitPreBarrierCleanup({ session, closeIdleWait, closeHelpLogical, ...modelSwitch, checkpointAcked, pendingCheckpoint, deps })
+  } catch (err) {
+    log.warn('submit pre-barrier cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
+  }
+  try {
+    contextTurn?.end()
+  } catch (err) {
+    log.warn('context turn end failed', { sessionKey: session.sessionKey, err: String(err) })
+  }
+  try {
+    await memoryTurnPolicyLease?.stop()
+  } catch (err) {
+    log.warn('memory turn policy cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
+  }
+}
+
+function detachStuckSession(host: SessionSubmitHost, dirty: AgentSession) {
+  if (host.sessions?.get(dirty.sessionKey) === dirty) host.sessions.delete(dirty.sessionKey)
+  if (host._sessionIdToKey?.get(dirty.peerId) === dirty.sessionKey && !host.sessions?.has(dirty.sessionKey)) {
+    host._sessionIdToKey.delete(dirty.peerId)
+  }
+}
+
+function scheduleSubmitFollowUp(
+  turn: SerializedSubmit, idleFollowUp: boolean, logicalTurnAbort: AbortController, resources: SubmitResources,
+) {
+  const { host, session, opts, model } = turn
+  if (idleFollowUp) host.scheduleIdleDrain(session)
+  else if (
+    !resources.unhandledTurnError &&
+    !logicalTurnAbort.signal.aborted &&
+    !opts?._internalCompact &&
+    opts?.modelSwitchInternal === undefined
+  ) {
+    schedulePostTurnAutoCompact(
+      host as unknown as import('./sessionLifecycle.js').SessionLifecycleHost,
+      session,
+      {
+        model,
+        modelAuthority: opts?.modelAuthority,
+        historicalMessages: resources.postTurnHistoricalMessages,
+      },
+    )
+  }
+}
+
+// Resolve both reads at once. A durable cancellation takes precedence over a
+// failed identity read, and must never mutate or restart the existing runner.
+function readSubmitAdmission(session: AgentSession, opts: SubmitOpts | undefined) {
+  return Promise.all([
+    isDispatchCancelledBeforeStart(opts?.dispatchContext),
+    resolveRuntimeIdentityAdmissionCandidate(session).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+  ])
+}
+
+function finalizeSubmitState(
+  turn: SerializedSubmit, resources: SubmitResources, logicalTurnAbort: AbortController, deps: SubmitCleanupDeps,
+) {
+  const { session, opts, queueTurn } = turn
+  try {
+    return finalizeSubmitReplayAndState({
+      session, opts, replayLifecycleStarted: resources.replayLifecycleStarted,
+      unhandledTurnError: resources.unhandledTurnError, logicalTurnAbort, queueTurn, deps,
+    })
+  } catch (err) {
+    log.warn('submit replay/state finalize failed', { sessionKey: session.sessionKey, err: String(err) })
+    return false
+  }
+}
+
 export async function submit(
   this: SessionSubmitHost,
   session: AgentSession,
@@ -519,68 +836,17 @@ export async function submit(
   cancelScheduledPostTurnAutoCompact(session.sessionKey)
   let stoppedClient: string | undefined
   if (!opts?._internalCompact && isSessionAutoCompacting(session.sessionKey)) {
-    // Keep the original dispatch and its stop fence. Taking session.lock here would
-    // deadlock a native /compact that needs to submit its own internal turn.
-    let finishWait: (() => void) | undefined
-    const signal = opts?.queueLifecycle?.signal
-    const dispatch = opts?.dispatchContext
-    const cmid = dispatch?.clientMessageId ?? opts?.replayLifecycle?.clientMessageId
-    const waiter = watchCompactStop(this, session.peerId, cmid, dispatch, signal)
-    try {
-      // Subscribe before the durable read so a racing queued CAS cannot be lost.
-      if (dispatch && await isDispatchCancelledBeforeStart(dispatch)) return
-      if (!waiter.signal.aborted) finishWait = beginIdleWait(session, onEvent)
-      const released = await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs, waiter.signal)
-      if (await isDispatchCancelledBeforeStart(dispatch)) return
-      stoppedClient = waiter.stoppedClient
-      if (signal?.aborted) {
-        throw Object.assign(new Error('DURABLE_DISPATCH_UNAVAILABLE'), { code: 'DURABLE_DISPATCH_UNAVAILABLE' })
-      }
-      if (session._plannedTeardown || session._replacing || this.sessions.get(session.sessionKey) !== session) {
-        throw Object.assign(new Error('SYSTEM_INTERRUPT'), { code: 'SYSTEM_INTERRUPT' })
-      }
-      // The queued receipt has already acknowledged delivery. A non-cancellable
-      // native compact must not turn that same dispatch into a rejection at 30s.
-      // Wait outside session.lock with the original Stop/lease subscription; do
-      // not resubmit, mint a new ID or interrupt a successor compact generation.
-      if (!stoppedClient && isSessionAutoCompacting(session.sessionKey)) {
-        const waitMs = opts?._autoCompactWaitTimeoutMs ?? AUTO_COMPACT_WAIT_TIMEOUT_MS
-        const cancelled = !released && cancelInFlightAutoCompaction(session, waitMs)
-        if (dispatch || cancelled) {
-          const drainMs = dispatch
-            ? DURABLE_AUTO_COMPACT_DRAIN_MS
-            : Math.min(AUTO_COMPACT_CANCEL_GRACE_MS, Math.max(50, waitMs))
-          await waitForAutoCompaction(session.sessionKey, drainMs, waiter.signal)
-          if (await isDispatchCancelledBeforeStart(dispatch)) return
-          stoppedClient = waiter.stoppedClient
-          if (signal?.aborted) {
-            throw Object.assign(new Error('DURABLE_DISPATCH_UNAVAILABLE'), { code: 'DURABLE_DISPATCH_UNAVAILABLE' })
-          }
-          if (session._plannedTeardown || session._replacing || this.sessions.get(session.sessionKey) !== session) {
-            throw Object.assign(new Error('SYSTEM_INTERRUPT'), { code: 'SYSTEM_INTERRUPT' })
-          }
-        }
-      }
-      // assertSessionSubmitReady below checks the current mutex, not a stale
-      // timeout result if the owner released during the durable cancellation read.
-    } finally {
-      waiter.dispose()
-      finishWait?.()
-    }
+    const waited = await waitForSubmitCompaction(this, session, opts, onEvent)
+    if (!waited) return
+    assertCompactWaitOwner(this, session, opts?.queueLifecycle?.signal)
+    stoppedClient = waited.stoppedClient
   }
   if (!stoppedClient) assertSessionSubmitReady(this, session, opts)
   if (!checkSubmitCommercialAndBillingGuards({
     session, requestId, traceId, modelSwitchInternal: opts?.modelSwitchInternal, onEvent,
     isCommercialManagedRuntime, isEngineLocalTurnExempt,
   })) return
-  const queueTurn = opts?.queueLifecycle !== undefined
-  validateSubmitQueueAdmission({
-    session, queueTurn, queueExecutionFence: opts?.queueExecutionFence,
-    ownsDispatchFence: this._ownsPromptQueueExecutionFence(session.sessionKey, opts?.queueExecutionFence),
-    hasQueueExecutionSession: this._promptQueueExecutions.has(session),
-    hasQueueExecutionKey: this._promptQueueExecutionKeys.has(session.sessionKey),
-    hasDispatchFenceKey: this._promptQueueDispatchFences.has(session.sessionKey),
-  })
+  const queueTurn = validateQueueTurn(this, session, opts)
   if (stoppedClient) {
     // Reuse the zero-submit running CAS and terminal tape. The preceding native
     // /compact can still own session.lock and the live turn's mutable fields.
@@ -595,7 +861,7 @@ export async function submit(
       opts?.dispatchContext, opts?.queueLifecycle, AbortSignal.abort(new LogicalTurnInterruptError('user')),
     )
   }
-  const { transition, consumingModelSwitch } = resolveModelSwitchAdmission(session, model, opts)
+  const modelSwitch = resolveModelSwitchAdmission(session, model, opts)
   pipeline.once('precompact_start')
   const compact = await maybeAutoCompactBeforeTurn(
     this as unknown as import('./sessionLifecycle.js').SessionLifecycleHost, session, userTextOrBlocks, onEvent,
@@ -603,59 +869,83 @@ export async function submit(
   )
   pipeline.once(compact.compacted ? 'precompact_completed' :
     compact.reason === 'native_headroom' || compact.reason === 'deferred_post_turn' ? 'precompact_deferred' : 'precompact_exit')
+  return runSerializedSubmit({
+    host: this, session, userTextOrBlocks, onEvent, effortLevel, model, requestId, traceId,
+    opts, pipeline, queueTurn, modelSwitch,
+  })
+}
+
+interface SerializedSubmit {
+  host: SessionSubmitHost
+  session: AgentSession
+  userTextOrBlocks: TurnUserInput
+  onEvent: (event: SessionStreamEvent) => void
+  effortLevel?: string | null
+  model?: string
+  requestId?: string
+  traceId?: string
+  opts?: SubmitOpts
+  pipeline: PassiveStageTiming
+  queueTurn: boolean
+  modelSwitch: SwitchAdmission
+}
+
+function handleSubmitFailure(
+  err: unknown, turn: SerializedSubmit, resources: SubmitResources,
+  logicalTurnAbort: AbortController, logicalTurnRun: Promise<void> | null,
+) {
+  const { host, session, traceId, onEvent } = turn
+  if (!isTurnIdleTimeoutError(err)) {
+    resources.historyGuard?.restoreIfNotStarted(logicalTurnRun)
+    resources.unhandledTurnError = err
+    throw err
+  }
+  return handleTurnIdleTimeoutError({
+    err, session, traceId, logicalTurnAbort, logicalTurnRun, onEvent,
+    trackPersistence: (p) => host._trackPersistence(p),
+    onDetachedStuckSession: (dirty) => detachStuckSession(host, dirty),
+  })
+}
+
+async function runSerializedSubmit(turn: SerializedSubmit): Promise<void> {
+  const { host, session, userTextOrBlocks, onEvent, effortLevel, model, requestId, traceId,
+    opts, pipeline, queueTurn, modelSwitch } = turn
+  const { transition, consumingModelSwitch } = modelSwitch
   pipeline.once('submit_lock_wait')
   const prev = session.lock
   let release: () => void = () => {}
   let memoryTurnBarrier: KernelFileLock | undefined
   let acquireBarrierPromise: Promise<void> | undefined
-  let memoryTurnPolicy: MemoryTurnPolicyDecision | undefined
-  let memoryTurnPolicyLease: { stop: () => Promise<void> } | undefined
-  let contextTurn: ContextTurnHandle | undefined
-  let promptScope: ReturnType<typeof beginMemoryPromptScope> | undefined
-  let turnRecall: Promise<(() => void) | undefined> | undefined
-  const recallStats = recallTrace()
-  let provided = 0
-  let recallCompleted = false
-  let replayLifecycleStarted = false
-  let unhandledTurnError: unknown | undefined
-  let closeIdleWait: (() => void) | undefined
+  const resources: SubmitResources = {
+    pendingCheckpoint: null, checkpointAcked: false, replayLifecycleStarted: false,
+    postTurnHistoricalMessages: opts?.historicalMessages,
+  }
   const logicalTurnAbort = new AbortController()
-  let closeHelpLogical: (() => void) | undefined
-  let logicalTurnRun: Promise<void> | null = null; let historyGuard: PreInjectHistoryGuard | undefined
-  let pendingCheckpoint: PersistedCheckpointRecord | null = null
-  let checkpointAcked = false
-  let postTurnHistoricalMessages: readonly unknown[] | undefined = opts?.historicalMessages
-  if (queueTurn) { this._promptQueueExecutions.add(session); this._promptQueueExecutionKeys.add(session.sessionKey) }
+  let logicalTurnRun: Promise<void> | null = null
+  if (queueTurn) { host._promptQueueExecutions.add(session); host._promptQueueExecutionKeys.add(session.sessionKey) }
   session.lock = new Promise<void>((r) => (release = r))
   cancelIdlePreExpiry(session)
   session._activeTurnCount = (session._activeTurnCount ?? 0) + 1
   try {
-    if (shouldBeginIdleWait(session, opts, model)) closeIdleWait = beginIdleWait(session, onEvent)
+    if (shouldBeginIdleWait(session, opts, model)) resources.closeIdleWait = beginIdleWait(session, onEvent)
     await prev
     applySubmitTurnFlags(session, opts, onEvent)
     if (opts?.creditBudgetFen !== undefined) session._turnCreditBudgetFen = opts.creditBudgetFen
     pipeline.once('submit_lock_acquired')
-    await resolveIdleRecoveryUnderLock(this, session, opts, closeIdleWait, model)
-    // Run cancel-check and read-only identity resolution in parallel; cancel short-circuits
-    // immediately with zero mutation or runner-restart side effects.
-    const [cancelledBeforeStart, admissionSettled] = await Promise.all([
-      isDispatchCancelledBeforeStart(opts?.dispatchContext),
-      resolveRuntimeIdentityAdmissionCandidate(session).then(
-        (value) => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ),
-    ])
+    await resolveIdleRecoveryUnderLock(host, session, opts, resources.closeIdleWait, model)
+    const [cancelledBeforeStart, identity] = await readSubmitAdmission(session, opts)
     if (cancelledBeforeStart) return
-    if (!admissionSettled.ok) throw admissionSettled.error
-    const admission = await applyRuntimeIdentityAdmission(
-      session,
-      admissionSettled.value,
-      restartRunnerForConfigChange,
-    )
+    if (!identity.ok) throw identity.error
+    const candidate = identity.value
+    const admission = await applyRuntimeIdentityAdmission(session, candidate, restartRunnerForConfigChange)
     session._externalTurnAbort = logicalTurnAbort
-    replayLifecycleStarted = startReplayLifecycleSafely(session, opts?.replayLifecycle)
+    resources.replayLifecycleStarted = startReplayLifecycleSafely(session, opts?.replayLifecycle)
     const privacyRunner = session.runner
-    const assertSessionCurrent = () => { if (session._plannedTeardown || session._replacing || session.runner !== privacyRunner) throw new Error('SESSION_PRIVACY_OPERATION_CANCELLED') }
+    const assertSessionCurrent = () => {
+      if (session._plannedTeardown || session._replacing || session.runner !== privacyRunner) {
+        throw new Error('SESSION_PRIVACY_OPERATION_CANCELLED')
+      }
+    }
     acquireBarrierPromise = (async () => {
       if (isCommercialManagedRuntime() && session.channel !== 'auto-dream') {
         memoryTurnBarrier = await new MemoryDir(session.agentId).acquireSharedBarrier({
@@ -664,213 +954,57 @@ export async function submit(
       }
       pipeline.once('memory_barrier_acquired')
     })()
-    const parentMemoryPolicyPromise = session.parentSessionKey
-      ? readMemoryTurnPolicy(session.parentSessionKey)
-      : Promise.resolve(undefined)
-    const initialTurnsPromise =
-      session.turns === 0
-        ? (() => {
-            const legacyId = this._resumeMap.get(session.sessionKey)
-            return getMaxTurnIdx(
-              legacyId && legacyId !== session.sessionKey
-                ? [session.sessionKey, legacyId]
-                : [session.sessionKey],
-            )
-          })()
-        : Promise.resolve(session.turns)
+    const parentMemoryPolicyPromise = session.parentSessionKey ? readMemoryTurnPolicy(session.parentSessionKey) : undefined
+    const initialTurnsPromise = readInitialTurns(host, session)
     const [, , parentMemoryPolicy, initialTurns] = await Promise.all([
       acquireBarrierPromise,
-      syncRunnerConfigBeforeTurn({ host: this, session, traceId, effortLevel, model, opts, assertSessionCurrent, promptProof: admissionSettled.value.promptProof }),
+      syncRunnerConfigBeforeTurn({ host, session, traceId, effortLevel, model, opts, assertSessionCurrent, promptProof: candidate.promptProof }),
       parentMemoryPolicyPromise,
       initialTurnsPromise,
     ])
     pipeline.once('runner_config_ready')
-    session.turnChatProjectId = Object.prototype.hasOwnProperty.call(opts ?? {}, 'turnChatProjectId') ? opts?.turnChatProjectId : undefined
-    session.lastUsedAt = Date.now()
-    session.toolUseIdToName.clear()
-    const turnUserText = extractCurrentUserText(userTextOrBlocks)
-    if (!session._turnInternalCompact) session.currentUserText = turnUserText
-    const directPolicy = classifyMemoryTurnPolicy(turnUserText, session.channel)
-    memoryTurnPolicy = session.parentSessionKey && directPolicy.allowed
-      ? inheritMemoryTurnPolicy(parentMemoryPolicy ?? null)
-      : directPolicy
-    const skipEfficiencyNote =
-      opts?.modelSwitchInternal !== undefined || isCcbSlashCommandPrompt(userTextOrBlocks)
-    const bindHints = !skipEfficiencyNote && !consumingModelSwitch && !session._turnInternalCompact && !session._turnReadOnly
-    const continuity = bindHints && wantsPersonalRecall(turnUserText, memoryTurnPolicy)
-    const narrow = continuity &&
-      session.runner.supportsScopedMemoryHints === true && isEngineLocalTurnExempt() &&
-      session.runner.executionTarget?.kind === 'local' && session.channel === 'webchat' &&
-      !!session.userId && !session.parentSessionKey && !session.projectId && !session.turnChatProjectId &&
-      !isRegisteredAssistantOrchestrator(session.sessionKey)
-    promptScope = beginMemoryPromptScope(session.sessionKey, session.agentId, memoryTurnPolicy.allowed, narrow)
-    await promptScope.prepareRunner(session.runner, restartRunnerForConfigChange)
+    const prepared = await prepareSubmitContext(turn, {
+      logicalTurnAbort, resources, parentMemoryPolicy, initialTurns, privacyRunner, assertSessionCurrent, admission,
+    })
+    finalizeSubmitTail(session, prepared)
+    const { inputs, prep, assistantTail } = prepared
+    resources.pendingCheckpoint = prep.pendingCheckpoint
     assertSessionCurrent()
-    const inputs = this._turnServices.beginSubmitInputs(this, session, turnUserText, memoryTurnPolicy.allowed, skipEfficiencyNote, (err) => {
-      log.debug('efficiency guard prepare failed', { sessionKey: session.sessionKey, err: String(err) })
-    })
-    memoryTurnPolicyLease = await acquireMemoryTurnLease(memoryTurnPolicyRecords, {
-      sessionKey: session.sessionKey, decision: memoryTurnPolicy, logicalTurnAbort,
-      interrupt: () => session.runner.interrupt(),
-      onRefreshFailure: (err) => log.error('memory turn policy refresh failed; interrupting turn', { sessionKey: session.sessionKey, reason: memoryTurnPolicy?.reason, err: String(err) }),
-    })
-    const { contextAuthorities } = inputs
-    contextTurn = contextAuthorities.beginTurn({
-      memoryPolicy: memoryTurnPolicy, promptPrivacyFingerprint: (privacyRunner as PromptPrivacyRunner).promptPolicyFingerprint, identity: admission.context,
-    })
-    logicalTurnAbort.signal.addEventListener('abort', () => contextTurn?.rotate(), { once: true })
-    if (!session._turnInternalCompact) session.currentAssistantBuf = ''
-    session.runner.lastActivityAt = Date.now()
-    if (session.turns === 0) session.turns = initialTurns
-    const contextPrepDeps = inputs.context({ buildModeTitle, withBuildModeWorkflow })
-    // Overlap authorized recall with normal payload preparation. The
-    // submit lock owns this scope, including overflow retries and aborts.
-    const authority = contextAuthorities.mintTurn()
-    const current = () => !!authority && !authority.revoked && !logicalTurnAbort.signal.aborted &&
-      authority.expiresAt > Date.now() && !!promptScope?.current()
-    if (bindHints) {
-      const implicit = shouldEnableImplicitMemoryRecall({
-        continuity,
-        channel: session.channel,
-        userId: session.userId,
-        parentSessionKey: session.parentSessionKey,
-        sessionKey: session.sessionKey,
-        turnUserText,
-        memoryTurnPolicy,
-      })
-      const semantic = {
-        file: undefined, continuity, implicit, signal: logicalTurnAbort.signal,
-        observe: recallStats.bind(implicit),
-      }
-      turnRecall = session.runner.bindTurnRecall?.(
-        turnUserText, memoryTurnPolicy.allowed && current(), () => inputs.readRecall(semantic),
-        { current, onProvided: count => { provided = count }, narrow, semantic },
-      )
-      // Prevent premature unhandledRejection while prepareSubmitRunnerPayload awaits before `await turnRecall`.
-      turnRecall?.catch(() => undefined)
-    }
-    const prep = await prepareSubmitRunnerPayload({ session, userTextOrBlocks, opts, consumingModelSwitch, transition, deps: contextPrepDeps, onHistoryGuard: (g) => { historyGuard = g } })
-    if (prep.effectiveMasterHistoricalMessages) {
-      postTurnHistoricalMessages = prep.effectiveMasterHistoricalMessages
-    }
-    let assistantTail = skipEfficiencyNote || consumingModelSwitch
-      ? undefined
-      : await inputs.readTail()
-    if (turnRecall) await turnRecall
-    if (assistantTail?.withoutMemory !== undefined && !current())
-      assistantTail = { ...assistantTail, text: assistantTail.withoutMemory ?? '', providedMemoryCount: 0 }
-    if (turnRecall || assistantTail?.providedMemoryCount || assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
-    pendingCheckpoint = prep.pendingCheckpoint
-    assertSessionCurrent()
-    closeHelpLogical = getSystemHelpRelay(this)?.begin(session, opts?.systemHelpBootstrap)
+    resources.closeHelpLogical = getSystemHelpRelay(host)?.begin(session, opts?.systemHelpBootstrap)
     const watchdog = createTurnLivenessWatchdog({ session, logicalTurnAbort, pickIdleTimeoutMs })
     pipeline.once('context_ready')
-    beginTurnOverflowContext(session, userTextOrBlocks, pendingCheckpoint?.generation, prep.effectiveMasterHistoricalMessages ?? undefined)
+    beginTurnOverflowContext(session, userTextOrBlocks, resources.pendingCheckpoint?.generation, prep.effectiveMasterHistoricalMessages ?? undefined)
     const effectiveOnEvent = wrapOnEventForHeadlessPermissionAutoDeny({ session, onEvent })
-    logicalTurnRun = this.runOneTurnWithRetry(
+    logicalTurnRun = host.runOneTurnWithRetry(
       session, inputs.withAssistantTail(prep.runnerPayload, assistantTail), effectiveOnEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
       opts?.replayLifecycle?.clientMessageId, opts?.dispatchContext, opts?.queueLifecycle, logicalTurnAbort.signal,
       consumingModelSwitch ? [] : prep.contextOverflowRetryInputs.map(input => inputs.withAssistantTail(input, assistantTail)),
       opts?.automaticRetryState,
-      consumingModelSwitch ? transition : undefined, opts?.grokExecutionDescriptor, historyGuard?.restore,
+      consumingModelSwitch ? transition : undefined, opts?.grokExecutionDescriptor, resources.historyGuard?.restore,
     )
     try {
       await Promise.race([logicalTurnRun, watchdog.promise])
-      if (!logicalTurnAbort.signal.aborted && hasCompletedTurnReceipt(session)) {
-        recallCompleted = true
-        assistantTail?.acknowledge?.()
-        const count = provided + (assistantTail?.providedMemoryCount ?? 0)
-        if (count && session._currentTurnIndex) this._trackPersistence(recordProvidedMemoryHints(
-          session.sessionKey, session.agentId, session._currentTurnIndex, count,
-        ))
-      }
-      checkpointAcked = ackTurnCheckpointOnSuccess({
-        session, activeCkptGen: getTurnActiveCheckpointGeneration(session) ?? pendingCheckpoint?.generation,
-        opts, requestId, authorityStateRuntime: this.authorityStateRuntime,
-      })
+      resources.checkpointAcked = acknowledgeSubmit(turn, logicalTurnAbort, prepared)
     } finally { watchdog.stop() }
   } catch (err: unknown) {
-    if (isTurnIdleTimeoutError(err)) {
-      await handleTurnIdleTimeoutError({
-        err,
-        session,
-        traceId,
-        logicalTurnAbort,
-        logicalTurnRun,
-        onEvent,
-        trackPersistence: (p) => this._trackPersistence(p),
-        onDetachedStuckSession: (dirty) => {
-          if (this.sessions?.get(dirty.sessionKey) === dirty) {
-            this.sessions.delete(dirty.sessionKey)
-          }
-          if (
-            this._sessionIdToKey?.get(dirty.peerId) === dirty.sessionKey &&
-            !this.sessions?.has(dirty.sessionKey)
-          ) {
-            this._sessionIdToKey.delete(dirty.peerId)
-          }
-        },
-      })
-    } else { historyGuard?.restoreIfNotStarted(logicalTurnRun); unhandledTurnError = err; throw err }
+    await handleSubmitFailure(err, turn, resources, logicalTurnAbort, logicalTurnRun)
   } finally {
-    const cleanupDeps = buildCleanupDeps(this)
+    const cleanupDeps = buildCleanupDeps(host)
     let idleFollowUp = false
     try {
-      if (turnRecall) {
-        try {
-          const disposeRecall = await turnRecall
-          disposeRecall?.()
-          const detail = recallStats.snapshot(provided, recallCompleted)
-          if (detail) log.info('memory_recall_outcome', detail)
-        } catch (err) {
-          log.warn('turn recall cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
-        }
-      }
-      try {
-        await runSubmitPreBarrierCleanup({ session, closeIdleWait, closeHelpLogical, consumingModelSwitch, transition, checkpointAcked, pendingCheckpoint, deps: cleanupDeps })
-      } catch (err) {
-        log.warn('submit pre-barrier cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
-      }
-      try {
-        contextTurn?.end()
-      } catch (err) {
-        log.warn('context turn end failed', { sessionKey: session.sessionKey, err: String(err) })
-      }
-      try {
-        await memoryTurnPolicyLease?.stop()
-      } catch (err) {
-        log.warn('memory turn policy cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
-      }
+      await cleanupSubmitContext(session, resources, modelSwitch, cleanupDeps)
       await acquireBarrierPromise?.catch((err) => {
         log.debug('memory barrier await rejected during cleanup', { sessionKey: session.sessionKey, err: String(err) })
       })
-      await memoryTurnBarrier?.release().catch(() => {})
-      try {
-        idleFollowUp = finalizeSubmitReplayAndState({ session, opts, replayLifecycleStarted, unhandledTurnError, logicalTurnAbort, queueTurn, deps: cleanupDeps })
-      } catch (err) {
-        log.warn('submit replay/state finalize failed', { sessionKey: session.sessionKey, err: String(err) })
-      }
+      await memoryTurnBarrier?.release().catch((err) => {
+        log.warn('memory barrier release failed', { sessionKey: session.sessionKey, err: String(err) })
+      })
+      idleFollowUp = finalizeSubmitState(turn, resources, logicalTurnAbort, cleanupDeps)
     } finally {
-      promptScope?.end()
+      resources.promptScope?.end()
       release()
     }
-    if (idleFollowUp) this.scheduleIdleDrain(session)
-    else if (
-      !unhandledTurnError &&
-      !logicalTurnAbort.signal.aborted &&
-      !opts?._internalCompact &&
-      opts?.modelSwitchInternal === undefined
-    ) {
-      schedulePostTurnAutoCompact(
-        this as unknown as import('./sessionLifecycle.js').SessionLifecycleHost,
-        session,
-        {
-          model,
-          modelAuthority: opts?.modelAuthority,
-          historicalMessages: postTurnHistoricalMessages,
-        },
-      )
-    }
+    scheduleSubmitFollowUp(turn, idleFollowUp, logicalTurnAbort, resources)
   }
 }
 
@@ -1017,6 +1151,28 @@ async function executeExistingSessionReplacement(args: {
   return { existing, identityRefreshSession, contextRebuildNotice }
 }
 
+function replacementNoticeForBackend(
+  host: SessionSubmitHost, existing: AgentSession, opts: GetOrCreateOpts, desiredEngine: AgentSession['providerTag'],
+  executionBackend: ReturnType<typeof cc5SessionBackend>, diff: ReturnType<typeof needsSessionReplacement>,
+): AgentSession['_contextRebuildNotice'] {
+  const generationAdvancedOnly =
+    isRemoteExecutionGenerationAdvance(existing.runner.executionBackend, executionBackend) &&
+    existing.providerTag === desiredEngine &&
+    existing.agentId === opts.agent.id &&
+    !diff.cursorTransportChanged &&
+    !diff.workspaceModeChanged &&
+    !diff.workspaceCwdChanged &&
+    !diff.projectIdChanged
+  const resumingBoundRemoteOverEmptyPreheat =
+    !existing.turns &&
+    !existing.runner.nativeSessionId &&
+    !existing.runner.executionBackend &&
+    executionBackend !== undefined &&
+    normalizeEngineTag(host._resumeMapProvider.get(opts.sessionKey)) === desiredEngine
+  if (resumingBoundRemoteOverEmptyPreheat || generationAdvancedOnly) return undefined
+  return existing.providerTag !== desiredEngine ? 'engine-switch' : 'native-resume-loss'
+}
+
 async function resolveOrReplaceExistingSession(args: {
   host: SessionSubmitHost
   existing: AgentSession
@@ -1064,26 +1220,7 @@ async function resolveOrReplaceExistingSession(args: {
     workspaceCwdChanged: diff.workspaceCwdChanged,
     projectIdChanged: diff.projectIdChanged,
   })
-  const generationAdvancedOnly =
-    isRemoteExecutionGenerationAdvance(existing.runner.executionBackend, executionBackend) &&
-    existing.providerTag === desiredEngine &&
-    existing.agentId === opts.agent.id &&
-    !diff.cursorTransportChanged &&
-    !diff.workspaceModeChanged &&
-    !diff.workspaceCwdChanged &&
-    !diff.projectIdChanged
-  const resumingBoundRemoteOverEmptyPreheat =
-    !existing.turns &&
-    !existing.runner.nativeSessionId &&
-    !existing.runner.executionBackend &&
-    executionBackend !== undefined &&
-    normalizeEngineTag(host._resumeMapProvider.get(opts.sessionKey)) === desiredEngine
-  const replacementNotice: AgentSession['_contextRebuildNotice'] =
-    resumingBoundRemoteOverEmptyPreheat || generationAdvancedOnly
-      ? undefined
-      : existing.providerTag !== desiredEngine
-        ? 'engine-switch'
-        : 'native-resume-loss'
+  const replacementNotice = replacementNoticeForBackend(host, existing, opts, desiredEngine, executionBackend, diff)
   if (
     host._promptQueueExecutionKeys.has(opts.sessionKey) ||
     (host._promptQueueDispatchFences.has(opts.sessionKey) && !ownsDispatchFence)
@@ -1175,6 +1312,13 @@ function resolveEngineCreateSystemHelpContextFile(engineId: string): undefined {
   return undefined
 }
 
+function needsHistoricalResume(
+  opts: GetOrCreateOpts, runner: AgentSession['runner'], hadSameProviderResume: boolean, mappedResumeId?: string,
+): boolean {
+  if (opts.hermeticNoTools || !hadSameProviderResume) return false
+  return !mappedResumeId || Boolean(runner.isResumeIdCompatible && !runner.isResumeIdCompatible(mappedResumeId))
+}
+
 async function createAndRegisterSession(args: {
   host: SessionSubmitHost
   opts: GetOrCreateOpts
@@ -1238,9 +1382,7 @@ async function createAndRegisterSession(args: {
     skillEvalExclude: opts.skillEvalExclude, skillEvalDraft: opts.skillEvalDraft, usageAttribution: opts.usageAttribution,
     hermeticNoTools: opts.hermeticNoTools, advisorExecutionLock: opts.advisorExecutionLock, structuredOutputSchema: opts.structuredOutputSchema,
   })
-  const resumeTransportMismatch =
-    !opts.hermeticNoTools && hadSameProviderResume &&
-    (!mappedResumeId || Boolean(runner.isResumeIdCompatible && !runner.isResumeIdCompatible(mappedResumeId)))
+  const resumeTransportMismatch = needsHistoricalResume(opts, runner, hadSameProviderResume, mappedResumeId)
   const notice = resumeTransportMismatch ? 'native-resume-loss' : args.contextRebuildNotice
   const session = await buildInitialOrRefreshedSession({
     host, opts, existing, identityRefreshSession, identity, identityAgentFingerprint,
@@ -1264,24 +1406,15 @@ async function createAndRegisterSession(args: {
   return session
 }
 
-export async function _getOrCreateExclusive(
-  this: SessionSubmitHost,
-  opts: GetOrCreateOpts,
-): Promise<AgentSession> {
-  const ownsDispatchFence = this._ownsPromptQueueExecutionFence(opts.sessionKey, opts.promptQueueExecutionFence)
-  if ((opts.promptQueueExecutionFence && !ownsDispatchFence) || (this._promptQueueDispatchFences.has(opts.sessionKey) && !ownsDispatchFence)) {
-    throw new Error('PROMPT_QUEUE_EXECUTION_INVARIANT: queue preflight owns this logical session')
-  }
-  const { promptQueueExecutionFence: _fence, modelSwitchId: _switchId, preheatOnly: _preheatOnly, poolMigration: _poolMigration, ...identityCreationOpts } = opts
-  const identity = opts.hermeticNoTools ? { agent: opts.agent, context: {} } : await resolveCachedRuntimeExecutionAgent(opts.agent)
-  opts = { ...opts, agent: identity.agent }
-  const identityAgentFingerprint = identity.context.assets ? JSON.stringify(opts.agent) : undefined
+function resolveCreationEngine(
+  host: SessionSubmitHost, opts: GetOrCreateOpts, identity: Awaited<ReturnType<typeof resolveRuntimeExecutionAgent>>,
+) {
   const resolveExecModel =
-    this._resolveExecutionModel ??
+    host._resolveExecutionModel ??
     resolveGatewayPort<SessionSubmitHost['_resolveExecutionModel']>('resolveExecutionModel')
   const executionModel = resolveExecModel(
     opts.model ?? opts.agent.model,
-    this.config.defaults.model,
+    host.config.defaults.model,
     opts.executionAuthority,
     { explicit: typeof opts.model === 'string' && opts.model !== '' },
   )
@@ -1294,15 +1427,82 @@ export async function _getOrCreateExclusive(
       'COMPAT_PERMISSION_CONFLICT: selected engine cannot enforce the registered permission mode',
     )
   }
-  let existing = this.sessions.get(opts.sessionKey)
-  if (opts.preheatOnly && existing) return existing
-  const poolMigration = opts.poolMigration
-  const hasAuthorizedMigration = Boolean(
+  return { executionModel, engineId }
+}
+
+function isAuthorizedPoolTransition(poolMigration: GetOrCreateOpts['poolMigration']): boolean {
+  return Boolean(
     poolMigration?.allowBackendTransition &&
       poolMigration.migrationId.trim().length >= 8 &&
       Number.isSafeInteger(poolMigration.placementEpoch) &&
       poolMigration.placementEpoch >= 1,
   )
+}
+
+function resolveCreationBackend(args: {
+  host: SessionSubmitHost
+  opts: GetOrCreateOpts
+  engineId: string
+  executionModel: string
+  existing: AgentSession | undefined
+  poolMigration: GetOrCreateOpts['poolMigration']
+  hasAuthorizedMigration: boolean
+}) {
+  const { host, opts, engineId, executionModel, existing, poolMigration, hasAuthorizedMigration } = args
+  const executionBackend = cc5SessionBackend({
+    ...opts, engineId, executionModel, storedResumeId: host._resumeMap.get(opts.sessionKey), poolMigration,
+  })
+  const backendChanged = !sameRemoteExecutionBackend(existing?.runner.executionBackend, executionBackend)
+  const generationAdvanced = isRemoteExecutionGenerationAdvance(existing?.runner.executionBackend, executionBackend)
+  if (existing?.runner.executionBackend && backendChanged && !hasAuthorizedMigration && !generationAdvanced) {
+    throw new Error('CC5_BACKEND_SCOPE_CHANGED')
+  }
+  const assertFreshBackendTarget = (current: AgentSession | undefined) =>
+    assertFreshCc5Session({
+      current, storedResumeId: host._resumeMap.get(opts.sessionKey),
+      storedResumeProvider: normalizeEngineTag(host._resumeMapProvider.get(opts.sessionKey)),
+      executionBackend, poolMigration,
+      sessionIds: [opts.sessionKey, ...(opts.peerId ? [opts.peerId] : [])], hasPersistedTurnActivity,
+    })
+  const needsFreshTarget = Boolean(executionBackend && (!existing || backendChanged))
+  return { executionBackend, needsFreshTarget, assertFreshBackendTarget }
+}
+
+function initialSessionContext(
+  host: SessionSubmitHost, existing: AgentSession | undefined, opts: GetOrCreateOpts, engineId: string,
+) {
+  const previousEngine = existing?.providerTag ?? normalizeEngineTag(host._resumeMapProvider.get(opts.sessionKey))
+  const contextRebuildNotice: AgentSession['_contextRebuildNotice'] =
+    previousEngine && previousEngine !== engineId ? 'engine-switch' : undefined
+  const workspaceMode = opts.workspaceMode ?? existing?.workspaceMode ?? 'legacy'
+  return { contextRebuildNotice, workspaceMode }
+}
+
+function adoptReusedSessionEpoch(
+  host: SessionSubmitHost, session: AgentSession, key: string, placementEpoch: number,
+): void {
+  if (!session.ccbSessionId && !host._resumeMap.has(key)) {
+    host.authorityStateRuntime?.adoptAuthorizedMigrationEpoch?.(key, placementEpoch)
+  }
+}
+
+export async function _getOrCreateExclusive(
+  this: SessionSubmitHost,
+  opts: GetOrCreateOpts,
+): Promise<AgentSession> {
+  const ownsDispatchFence = this._ownsPromptQueueExecutionFence(opts.sessionKey, opts.promptQueueExecutionFence)
+  if (!ownsDispatchFence && (opts.promptQueueExecutionFence || this._promptQueueDispatchFences.has(opts.sessionKey))) {
+    throw new Error('PROMPT_QUEUE_EXECUTION_INVARIANT: queue preflight owns this logical session')
+  }
+  const { promptQueueExecutionFence: _fence, modelSwitchId: _switchId, preheatOnly: _preheatOnly, poolMigration: _poolMigration, ...identityCreationOpts } = opts
+  const identity = opts.hermeticNoTools ? { agent: opts.agent, context: {} } : await resolveCachedRuntimeExecutionAgent(opts.agent)
+  opts = { ...opts, agent: identity.agent }
+  const identityAgentFingerprint = identity.context.assets ? JSON.stringify(opts.agent) : undefined
+  const { executionModel, engineId } = resolveCreationEngine(this, opts, identity)
+  let existing = this.sessions.get(opts.sessionKey)
+  if (opts.preheatOnly && existing) return existing
+  const poolMigration = opts.poolMigration
+  const hasAuthorizedMigration = isAuthorizedPoolTransition(poolMigration)
   if (this.authorityStateRuntime && this.getResumeStore) {
     await prepareSessionAuthorityBeforeCreate({
       authorityRuntime: this.authorityStateRuntime, capsuleRuntime: this.capsuleRuntime,
@@ -1312,27 +1512,14 @@ export async function _getOrCreateExclusive(
       placementEpoch: hasAuthorizedMigration ? poolMigration?.placementEpoch : undefined, existingSession: existing,
     })
   }
-  const executionBackend = cc5SessionBackend({
-    ...opts, engineId, executionModel, storedResumeId: this._resumeMap.get(opts.sessionKey), poolMigration,
+  const { executionBackend, needsFreshTarget, assertFreshBackendTarget } = resolveCreationBackend({
+    host: this, opts, engineId, executionModel, existing, poolMigration, hasAuthorizedMigration,
   })
-  const backendChanged = !sameRemoteExecutionBackend(existing?.runner.executionBackend, executionBackend)
-  const generationAdvanced = isRemoteExecutionGenerationAdvance(existing?.runner.executionBackend, executionBackend)
-  if (existing?.runner.executionBackend && backendChanged && !hasAuthorizedMigration && !generationAdvanced) {
-    throw new Error('CC5_BACKEND_SCOPE_CHANGED')
-  }
-  const assertFreshBackendTarget = (current: AgentSession | undefined) =>
-    assertFreshCc5Session({
-      current, storedResumeId: this._resumeMap.get(opts.sessionKey),
-      storedResumeProvider: normalizeEngineTag(this._resumeMapProvider.get(opts.sessionKey)),
-      executionBackend, poolMigration,
-      sessionIds: [opts.sessionKey, ...(opts.peerId ? [opts.peerId] : [])], hasPersistedTurnActivity,
-    })
-  if (executionBackend && (!existing || backendChanged)) await assertFreshBackendTarget(existing)
+  if (needsFreshTarget) await assertFreshBackendTarget(existing)
   validateCreateModelSwitchGuard(existing, executionModel, opts.modelSwitchId)
-  const previousEngine = existing?.providerTag ?? normalizeEngineTag(this._resumeMapProvider.get(opts.sessionKey))
-  let contextRebuildNotice: AgentSession['_contextRebuildNotice'] =
-    previousEngine && previousEngine !== engineId ? 'engine-switch' : undefined
-  const workspaceMode = opts.workspaceMode ?? existing?.workspaceMode ?? 'legacy'
+  const context = initialSessionContext(this, existing, opts, engineId)
+  const { workspaceMode } = context
+  let contextRebuildNotice: AgentSession['_contextRebuildNotice'] = context.contextRebuildNotice
   let identityRefreshSession: AgentSession | undefined
   try {
     if (existing) {
@@ -1342,16 +1529,8 @@ export async function _getOrCreateExclusive(
         workspaceMode, assertFreshBackendTarget,
       })
       if (resolved.reused) {
-        if (
-          hasAuthorizedMigration &&
-          poolMigration &&
-          !resolved.reused.ccbSessionId &&
-          !this._resumeMap.has(opts.sessionKey)
-        ) {
-          this.authorityStateRuntime?.adoptAuthorizedMigrationEpoch?.(
-            opts.sessionKey,
-            poolMigration.placementEpoch,
-          )
+        if (hasAuthorizedMigration && poolMigration) {
+          adoptReusedSessionEpoch(this, resolved.reused, opts.sessionKey, poolMigration.placementEpoch)
         }
         return resolved.reused
       }

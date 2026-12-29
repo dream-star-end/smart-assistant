@@ -10,7 +10,7 @@
  *      side effect)mirroring the existing `setModel` / `setEffortLevel`
  *      contract.
  *   3. The real start path binds unique `spawnOpts` and directly spreads
- *      `_buildCcbSpawnTraceEnv(this.opts.traceId)` exactly once into that
+ *      `_buildCcbSpawnTraceEnv(opts.traceId)` exactly once into that
  *      env, consumed by default `backend.spawn(spawnOpts)`.
  *   4. A real default LocalBackend child observes the three trace cases
  *      (value / undefined→empty key present / explicit empty) and does not
@@ -30,6 +30,7 @@ import ts from 'typescript'
 import { SubprocessRunner, _buildCcbServiceTierEnv, _buildCcbSpawnTraceEnv } from '../subprocessRunner.js'
 import {
   assertCcbSpawnWiring,
+  builderSource,
   assertNotInheritedWrongValues,
   inspectCcbSpawnWiring,
   spawnAndReadChildEnv,
@@ -48,7 +49,9 @@ test('OCV5-434 buildCcbServiceTierEnv: fast → priority extra body; standard �
 
 test('OCV5-434 the real spawn env spreads _buildCcbServiceTierEnv(this._serviceTier) exactly once', () => {
   const src = readFileSync(new URL('../subprocessRunner.ts', import.meta.url), 'utf8')
-  assert.equal(src.split('..._buildCcbServiceTierEnv(this._serviceTier),').length - 1, 1)
+  assert.equal(src.split('serviceTier: this._serviceTier,').length - 1, 1)
+  assert.equal(builderSource.split('...runnerTurnPolicy(input),').length - 1, 1)
+  assert.equal(builderSource.split('..._buildCcbServiceTierEnv(input.serviceTier),').length - 1, 1)
 })
 
 // ── _buildCcbSpawnTraceEnv unit tests ──
@@ -134,24 +137,24 @@ test('setTraceId: no side effect — does not spawn / exit / emit any event', ()
 
 const src = readFileSync(new URL('../subprocessRunner.ts', import.meta.url), 'utf8')
 
-test('structural: start-path spawnOpts env spreads _buildCcbSpawnTraceEnv(this.opts.traceId) exactly once', () => {
+test('structural: start-path spawnOpts env spreads _buildCcbSpawnTraceEnv(opts.traceId) exactly once', () => {
   const wiring = assertCcbSpawnWiring(src)
   assert.equal(wiring.traceHelperSpreadCount, 1)
   assert.ok(wiring.traceHelperSpreadIndex >= 0)
 })
 
 test('oracle rejects deleting the trace helper spread', () => {
-  const mutated = variantDeleteTraceHelper(src)
-  const result = inspectCcbSpawnWiring(mutated)
+  const mutated = variantDeleteTraceHelper(builderSource)
+  const result = inspectCcbSpawnWiring(src, mutated)
   if (result.ok) assert.fail('expected oracle to reject deleted trace helper')
-  assert.match(result.reason, /_buildCcbSpawnTraceEnv\(this\.opts\.traceId\) exactly once/)
+  assert.match(result.reason, /_buildCcbSpawnTraceEnv\(opts\.traceId\) exactly once/)
 })
 
 test('oracle rejects duplicating the trace helper spread', () => {
-  const mutated = variantDuplicateTraceHelper(src)
-  const result = inspectCcbSpawnWiring(mutated)
+  const mutated = variantDuplicateTraceHelper(builderSource)
+  const result = inspectCcbSpawnWiring(src, mutated)
   if (result.ok) assert.fail('expected oracle to reject duplicated trace helper')
-  assert.match(result.reason, /_buildCcbSpawnTraceEnv\(this\.opts\.traceId\) exactly once/)
+  assert.match(result.reason, /_buildCcbSpawnTraceEnv\(opts\.traceId\) exactly once/)
 })
 
 const optsSrc = readFileSync(new URL('../subprocessSpawnConfig.ts', import.meta.url), 'utf-8')
