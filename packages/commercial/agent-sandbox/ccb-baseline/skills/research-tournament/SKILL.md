@@ -1,12 +1,12 @@
 ---
 name: research-tournament
-description: 用"锦标赛辩论"挑最优方案/假设/综述提纲:生成 N 个候选 → 两两评审(pairwise judge)→ 用 `oc-rank` 算确定性 Elo 排名 → 从胜者综合(融合亚军亮点)。解题空间大、要在多个方案里选最优时使用(对标 Google AI co-scientist)。
+description: 用"锦标赛辩论"挑最优方案/假设/综述提纲:生成 N 个候选 → 两两评审(pairwise judge)→ 用 `oc-rank` 算确定性 Elo 排名 → 从胜者综合(融合亚军亮点)。适用于少量实质不同且难以直接量化排序的候选;有明确可测目标时直接按指标选择。
 tags: [research, tournament, debate, ranking]
 ---
 
 # research-tournament 锦标赛辩论(CC 原生编排)
 
-当方案/假设/提纲空间大、一次产出不够好时,用锦标赛比"一次到位再改"更稳。编排走 CC 原生
+先按硬约束筛选。若目标可直接计算(如在预算内选实测耗时最短的方案),按指标比较,不生成额外候选或投票。只有合格候选存在难以量化的实质取舍时才用锦标赛。编排走 CC 原生
 (delegate/team),**排名走确定性 `oc-rank`**(不让模型心算 Elo,必错)。
 
 ## 流程
@@ -23,7 +23,7 @@ tags: [research, tournament, debate, ranking]
    oc-rank elo --matches matches.json
    ```
    输出 `{ ranked: [{id,rating,wins,losses,draws}] }`,`ranked[0]` 即胜者。
-4. **综合**:以胜者为主干,把亚军/季军的亮点择优 graft 进去,产出最终方案。
+4. **综合**:以胜者为主干,把亚军/季军的亮点择优 graft 进去,复核硬约束后产出最终方案。
 
 ## 规则
 

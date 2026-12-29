@@ -1,7 +1,7 @@
 ---
 name: skill-management
-description: "如何创建、查看、更新和删除 skills — 自我进化的核心机制"
-version: "1.0.0"
+description: "技能管理：创建、更新、删除技能（skill），核对平台基线同名遮蔽规则，或按明确要求训练技能、生成评测用例。不是复杂任务的默认收尾步骤。"
+version: "1.0.1"
 tags: [system, meta, learning]
 related_skills: [memory-management, platform-capabilities]
 priority: 4
@@ -9,17 +9,14 @@ priority: 4
 
 # Skill 管理指南
 
-Skills 是你的可复用知识库。当你完成一个复杂任务并总结出可复用的模式时,应该将其保存为 skill。
+Skill 用来保存可跨任务复用的方法，不是单次任务记录。
 
 ## 什么时候创建 skill
 
-- 完成了一个多步骤的复杂任务(超过 3 步)
-- 发现了一个经过验证有效的工作模式
-- 用户明确要求你记住某个流程
-- 踩了坑并找到了解决方案(防止再犯)
+- **主动沉淀**：同一通用方法在至少两个独立任务中验证有效，才考虑保存。步骤多、工具调用多或首次排坑都只是候选线索。
+- **用户明确要求建技能**：按指定范围处理；“记住”个人偏好或项目事实不等于要求创建技能。不要写入隐私、密钥、临时路径或一次性脚本。
 
-创建前先用 `skill_search(query="关键词")` 查重;已有合适 skill 时优先更新,
-不要造重复名称或内容高度重合的新 skill。
+写前先用 `skill_search(query="关键词")` 查重，`skill_view(name)` 核对候选正文与来源。已有合适的用户技能只在确需补充时同名更新；平台基线不可覆盖。没有合适条目才新建。
 
 ## 如何创建 skill
 
@@ -52,19 +49,19 @@ skill_save(
 ## 查看和使用 skill
 
 - `skill_search(query, limit=5)` — 按名称、描述、tags、related_skills 搜索相关 skills。只返回 metadata,适合先找候选。
-- `skill_list()` — 列出所有 skills(名称+描述)。每次会话开始时,所有 skill 的名称和描述已在你的 system prompt 中。
-- `skill_view(name)` — 加载完整内容。当你要执行一个与已有 skill 相关的任务时,先 view 获取完整指令。
+- `skill_list()` — 需要盘点时列出技能目录，不是每次会话的启动步骤。
+- `skill_view(name)` — 已知名称时直接读取完整内容，不凭摘要执行。
 
 ## 更新 skill
 
-再次调用 `skill_save()` 并传入相同的 name,会覆盖旧版本。在以下场景更新:
+对可写的用户技能，再次调用 `skill_save()` 并传入相同的 name 会覆盖旧版本。在以下场景更新:
 - 发现 skill 中的步骤过时了
 - 找到了更好的做法
 - 需要补充新的注意事项
 
 ## 删除 skill
 
-- `skill_delete(name)` — 当 skill 已过时或不再需要时删除
+- `skill_delete(name)` — 按删除请求核对目标及来源；同名残件的处理见下文。
 
 ## 命名规范
 
@@ -92,10 +89,7 @@ claudeai.chat 容器启动时,平台通过 kernel ro bind mount 把一批基线 
 - `manage-taskboard` — 任务面板认领/推进铁律(`oc-task` + MCP `task_*`)
 
 这批 skill 在 `skill_list` 输出里标 `source=platform`,在 `skill_view` 输出顶部
-也带 `[source: platform]` 标记。**只读**:`skill_save` 传相同 name 会被拒绝
-(错误文案里写 "reserved for platform baseline skill"),`skill_delete` 传基线
-名字也会被拒。同时 Claude Code(CCB)启动时还会从 `$CLAUDE_CONFIG_DIR/skills/`
-自动扫到这批 skill 进系统 prompt,所以你启动起来就能感知它们的存在。
+也带 `[source: platform]` 标记。**只读**：同名 `skill_save` 会被拒绝，`skill_delete` 不能删除基线本身；如有用户同名残件，见下文。
 
 ### 2. 用户自建 skill(可读写)
 

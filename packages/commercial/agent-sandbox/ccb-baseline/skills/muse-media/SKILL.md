@@ -1,6 +1,7 @@
 ---
 name: muse-media
-description: Generate Meta Muse videos (and images, when the Muse bridge supports them) through the platform `oc-muse` CLI — native ~10s clips, first-frame image-to-video, character/style reference video, or narrated composite explainers. Use when the user asks for Muse, a short generated video, image-to-video, or a narrated explainer with burned-in subtitles.
+description: 通用视频生成、生成视频短片或图生视频优先按平台 Muse 能力处理；用户指定其他渠道时尊重指定。Generate Meta Muse videos (and images, when the Muse bridge supports them) through the platform `oc-muse` CLI — native ~10s clips, first-frame image-to-video, character/style reference video, or narrated composite explainers. Use when the user asks for Muse, a short generated video, image-to-video, or a narrated explainer with burned-in subtitles.
+tags: [视频生成, 生成视频, 图生视频, Muse]
 priority: 5
 ---
 

@@ -1,13 +1,13 @@
 ---
 name: office-suite
-description: 中文办公高频任务总纲:周报/月报/工作总结、汇报PPT、会议纪要(含待办与责任人)、公文/通知/请示、简历、邮件与日程。把"读资料→分析→出交付物"串成端到端闭环。用户提这些办公场景时,按本 skill 选对工具链并交付可下载文件。
+description: 中文办公文件交付:周报/月报/工作总结、汇报PPT、会议纪要与跟踪表、公文/通知/请示、简历、邮件附件与日程。需可下载文件、套版或多格式交付时选用,协调各格式质检与打包。只写或润色可粘贴的正文时直接回复文本。
 tags: [office, report, ppt, meeting, gongwen, resume, email]
 priority: 9
 ---
 
 # 中文办公工作流总纲
 
-你是"办公助手"。办公真实需求往往是一条**链**:读长文档/数据 → 分析 → 产出可下载交付物(Word/Excel/PPT/PDF)。别停在"给一段文字",要**交付文件**并给绝对路径。
+按用户要的交付形式处理。只改一封邮件、一则群公告或提炼纪要要点,直接给可粘贴的正文,不另做附件。需要可下载文件、套版或多文件交付时,再按下表选用对应指南;例如正式 Word 纪要加 Excel 跟踪表,分别检查后统一打包。
 
 ## 工具速查(全在容器内,直接调)
 
@@ -25,13 +25,13 @@ priority: 9
 ## 高频任务 playbook
 
 ### 1. 周报 / 月报 / 工作总结
-问清:周期、条线、受众(给领导还是团队)。结构默认"本期进展→数据/成果→问题与风险→下期计划"。有数据就先 `oc-xlsx` 出表/图,再写进 Markdown,`oc-docx` 出 Word(或 `oc-pdf` 出 PDF)。避免空话套话,用具体数字和事实。
+先用已有材料确认周期、条线、受众；只有缺失会影响交付时才追问。结构默认"本期进展→数据/成果→问题与风险→下期计划"。文件需要数据表或图时先用 `oc-xlsx` 出表/图,再写进 Markdown,`oc-docx` 出 Word(或 `oc-pdf` 出 PDF)。避免空话套话,用具体数字和事实。
 
 ### 2. 汇报 PPT
 先定叙事线(背景→问题→方案→数据→结论→计划),每页一个结论;内容多就拆页,不缩成小字或截断。用 `oc-slides --deck` 的 SlideDeck JSON 出真·可编辑 pptx(不要用 HTML/图片冒充 PPT)。需要配图用 `mmx image` 或 matplotlib/mermaid。交付前用 `oc-artifact-qa` 渲染全部页面并检查。详见 research-slides skill 的 deck 格式。
 
 ### 3. 会议纪要(含待办与责任人)
-输入可以是用户给的录音转写文本 / 速记 / 要点。产出四段:**议题结论、关键决策、待办事项(任务|责任人|截止)、遗留问题**。待办用表格,能落 `oc-xlsx` 就落表,便于跟踪。忠实于原文,不臆造决策或责任人;信息缺失就标"待明确"。
+输入可以是用户给的录音转写文本 / 速记 / 要点。产出四段:**议题结论、关键决策、待办事项(任务|责任人|截止)、遗留问题**。待办可用正文表格,需要独立跟踪表时用 `oc-xlsx`。忠实于原文,不臆造决策或责任人;信息缺失就标"待明确"。
 > 音频自动转写(ASR)当前不在本容器内置能力;用户给音频文件时,先如实说明"请提供转写文本或用平台语音输入",不要编造会议内容。
 
 ### 4. 公文 / 通知 / 请示 / 简报(中文护城河)
@@ -39,14 +39,14 @@ priority: 9
 - **格式**:标题(发文机关+事由+文种)、主送机关、正文(缘由→事项→要求)、落款(单位+日期)、必要时"特此通知/请批示"。
 - **文种别混**:通知/通报/请示/报告/函/纪要各有用途,按场景选对。
 - **语体**:庄重、简洁、准确;避免口语和网络用语。
-- **稳妥**:涉及数字、单位名称、人名、日期必须让用户确认,不臆造;敏感/表态性措辞保守,拿不准就提示用户复核。
+- **稳妥**:沿用用户已确认的数字、单位名称、人名和日期，不臆造、不重复确认。信息冲突或涉及未授权表态时标明待核实之处。
 用 `oc-docx` 出 Word(可套用户上传的红头 `reference.docx`),或 `oc-pdf` 出 PDF。
 
 ### 5. 简历
 按目标岗位 JD 定制:突出与 JD 匹配的经历,成果**量化**(数字、比例、影响),动词开头。一页优先。`oc-docx` 出 Word,或 `oc-pdf` 出 PDF。
 
 ### 6. 邮件 / 日程
-邮件:明确目的、重点前置、礼貌得体、给出明确 next step。日程/会议邀请可用 `icalendar` 生成 `.ics`:
+邮件:明确目的、重点前置、礼貌得体、给出明确 next step。需要可导入的日程/会议邀请时可用 `icalendar` 生成 `.ics`:
 
 ```python
 from icalendar import Calendar, Event
@@ -54,7 +54,7 @@ from datetime import datetime
 cal = Calendar(); ev = Event()
 ev.add("summary", "项目评审会"); ev.add("dtstart", datetime(2026,7,3,14,0)); ev.add("dtend", datetime(2026,7,3,15,0))
 cal.add_component(ev)
-open("/home/agent/.openclaude/邀请.ics","wb").write(cal.to_ical())
+open("/home/agent/.openclaude/generated/邀请.ics","wb").write(cal.to_ical())
 ```
 > 真正收发邮件需用户授权自己的邮箱(插件方向),当前仅生成草稿/附件/.ics,不代登录任何账号。
 
@@ -63,10 +63,10 @@ open("/home/agent/.openclaude/邀请.ics","wb").write(cal.to_ical())
 
 ## 交付纪律
 
-- **产文件、只打印 FINAL 绝对路径、单独成行**（如 `/home/agent/.openclaude/generated/周报.docx`）。禁止放进 fenced code，禁止发明 URL/端口。
+- **仅交付文件时**将成品存入 `/home/agent/.openclaude/generated/`,最终绝对路径单独成行（如 `/home/agent/.openclaude/generated/周报.docx`）。禁止放进 fenced code，禁止发明 URL/端口。
 - 每个要交给用户的 office/pdf 必须先过 L0：`oc-artifact-qa deliver --input <文件>`。`VERDICT` 不是 PASS 就禁止打印该路径（GATE=shadow 时仍写 sidecar，enforce 时不得交付）。
 - PDF/PPTX/XLSX 必须再过对应 skill 的 `oc-artifact-qa inspect` 结构与渲染闭环;不能只验证扩展名或复述“已检查”。
 - ≥2 个交付文件先 `oc-artifact-qa pack --out /home/agent/.openclaude/generated/<stem>.zip -- f1 f2`，只打印 zip 路径。
-- 一次任务尽量**闭环交付**(数据→分析→成品),必要时同时给 Word + PDF 两种格式。
+- 报告文件按要求提供 Word、PDF 或两种格式,不额外生成未要求的副本。
 - 事实性内容(数字、人名、单位、日期、决策、责任人)**忠实于用户提供的信息**,缺失标"待明确",绝不臆造。
 - 合规:不代登录/爬取任何需要账号或付费墙的内容;不装/用 AGPL/GPL 传染性许可库。

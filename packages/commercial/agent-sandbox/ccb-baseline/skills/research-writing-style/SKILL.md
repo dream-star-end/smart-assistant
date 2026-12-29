@@ -1,16 +1,16 @@
 ---
 name: research-writing-style
-description: 个性化写作风格库:收集并持久化用户偏好的写作样本/术语/结构,写报告/综述/段落时 few-shot 对齐用户风格(在去 AI 味基础上更像"这个用户/这个课题组"写的)。用户说"按我的风格写""学我之前的写法""统一术语"时使用。
+description: 个性化科研写作风格库:用户明确要求长期维护或沿用已授权的写作风格时使用,按约定范围管理术语、句式、结构和禁用词。一次仿写、润色或统一术语只改本稿,不保存原稿或偏好。
 tags: [research, writing, personalization, style]
 ---
 
 # research-writing-style 个性化写作风格库
 
-在 scientific-writing(规范 + 去 AI 味)之上,再对齐**这个用户/课题组**的个人风格 —— 用户最在意"不像 AI 写的、像我写的"。靠持久化的少量真人样本做 few-shot,不靠玄学。
+在 scientific-writing(规范 + 去 AI 味)之上对齐用户或课题组的写法。只说“按这段风格写”或“本篇统一译法”时,用当前材料直接改稿,不读写长期风格库。
 
 ## 风格库位置(per-user 持久,跨会话保留)
 
-样本存容器内用户目录(per-user volume,跨会话保留):
+仅在用户明确要求长期保留并指定适用范围后写入;范围不清先确认范围,已明确则不重复询问。只在约定范围内读写,不默认跨项目复用。保存偏好不等于保存原稿。
 
 ```
 /home/agent/.openclaude/research/style/
@@ -20,18 +20,18 @@ tags: [research, writing, personalization, style]
 
 ## 流程
 
-1. **采样**:首次按风格写作前,请用户提供 2~5 段他/课题组**真实写过**的代表性文字(论文段落、报告、综述),存入 `samples/`。没有就先用 scientific-writing 通用规范,别编"个人风格"。
-2. **提炼 profile**(只做一次 / 用户要求更新时):读 samples,提炼成 `profile.md`:
+1. **采样**:可从用户提供的 2~5 段真实代表性文字中提炼偏好。只有用户明确同意长期保留样本时,才将获准的片段存入 `samples/`。没有样本时可直接使用用户明确指定的术语或禁用词,其余按 scientific-writing 通用规范。
+2. **提炼 profile**(获准建立或更新时):将适用范围及约定的偏好写入 `profile.md`,不复制原稿:
    - 术语表(用户惯用译名/缩写,如把 "embedding" 统一写"嵌入"还是"向量表示")
    - 句式偏好(长短句、主动/被动、是否用第一人称"我们")
    - 结构偏好(段落组织、是否爱用小标题/编号)
    - 禁忌(用户明确不喜欢的措辞)
-3. **few-shot 写作 + 确定性风格门禁闭环**:写作时把 `profile.md` + 1~2 段最贴的 sample 作为 few-shot 注入,产出对齐风格的文本;完成后把 `profile.md` 直接接入 `oc-stylecheck` 确定性风格门禁,让个人禁忌词与内置去 AI 味规则自动生效:
+3. **few-shot 写作 + 确定性风格门禁闭环**:在授权范围内使用 `profile.md`,有获准样本时再选最贴近的 1~2 段作示例,产出对齐风格的文本;交付 Markdown 或 Word 文件时把 `profile.md` 接入 `oc-stylecheck` 确定性风格门禁,让个人禁忌词与内置去 AI 味规则自动生效:
    ```bash
    oc-stylecheck <draft.md|report.docx> --style-file /home/agent/.openclaude/research/style/profile.md
    ```
    `profile.md` 中在「禁忌」段落或以 `禁用词:` / `避免:` 写明的个人禁忌词会被 `oc-stylecheck --style-file` 自动加载并精确标出行号。
-4. **更新**:用户给反馈("这里不像我"/新增禁用词)→ 更新 `profile.md`,下次 few-shot 与 `oc-stylecheck --style-file` 同步生效。
+4. **更新**:“这里不像我”等本稿反馈只改本稿。用户明确要求今后沿用的调整才在约定范围内更新 `profile.md`,供下次写作与 `oc-stylecheck --style-file` 使用。
 
 ## 规则
 

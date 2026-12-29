@@ -1,6 +1,6 @@
 ---
 name: scansci-pdf
-description: （已退役为重定向）文献检索/下载/引用请用 oc-lit / oc-cite / oc-ingest。当前镜像里的 `scansci-pdf` 仅 server 模式(只有 run/check)，没有 search/download/citation 等 CLI 子命令，别用它做这些。
+description: "仅兼容用户点名 scansci-pdf 或迁移旧流程；该入口已退役，按用途转至 oc-lit、oc-cite 或 oc-ingest。"
 tags: [research, papers, redirect, deprecated]
 priority: -10
 ---
