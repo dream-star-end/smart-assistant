@@ -99,10 +99,10 @@ export function installTurnHost() {
  * supplies the authorized request metadata and a per-request bounded reader. */
 export function bindManagedMemory() {
   return {
-    memoryEmbedLocal(input: Pick<MemoryManagedLocalRequest, 'method' | 'authorized' | 'remoteAddress'>, read: (limit: number) => Promise<string>) {
+    memoryEmbedLocal(input: Omit<MemoryManagedLocalRequest, 'readBody'>, read: (limit: number) => Promise<string>) {
       return handleMemoryEmbedLocal({ ...input, readBody: () => read(MEMORY_EMBED_LOCAL_MAX_BODY_BYTES) })
     },
-    memoryDecideLocal(input: Pick<MemoryManagedLocalRequest, 'method' | 'authorized' | 'remoteAddress'>, read: (limit: number) => Promise<string>) {
+    memoryDecideLocal(input: Omit<MemoryManagedLocalRequest, 'readBody'>, read: (limit: number) => Promise<string>) {
       return handleMemoryDecideLocal({ ...input, readBody: () => read(MEMORY_DECIDE_LOCAL_MAX_BODY_BYTES) })
     },
   }

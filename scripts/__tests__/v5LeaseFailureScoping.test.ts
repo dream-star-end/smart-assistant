@@ -650,18 +650,16 @@ describe('OCV5-1159: Lease failure callback scoping, same-session supersede, ded
       const result = await f.tick({ ...env, ...(hold ? { TEST_HOLD_DISPATCH: '1' } : {}) })
       assert.equal(result.status, 0, result.stderr + result.stdout)
     }
-    const mapFailure = async () => {
-      for (let i = 0; i < 100; i++) {
-        if (f.sqlVal('SELECT status FROM train ORDER BY seq DESC LIMIT 1;') === 'failed') break
-        await new Promise(resolve => setTimeout(resolve, 50))
-      }
+    const mapFailure = async (target: string) => {
+      await f.waitForWriter(target)
+      assert.equal(f.sqlVal('SELECT target_sha FROM train ORDER BY seq DESC LIMIT 1;'), target)
       assert.equal(f.sqlVal('SELECT status FROM train ORDER BY seq DESC LIMIT 1;'), 'failed')
       f.sqlVal(`UPDATE train SET evidence_json=json_set(evidence_json,'$.hostImportV1','packages/demo/src/bad.ts:1')
         WHERE seq=(SELECT max(seq) FROM train);`)
     }
     await tick()
-    await mapFailure()
-    await push('nextTip')
+    await mapFailure(tip)
+    const nextTip = await push('nextTip')
     f.g(f.repoWt, 'fetch', '-q', 'origin', 'feat/v5-selfhost')
     // A newer ride must not enter the old snapshot even if the PR's intent is older.
     f.sqlVal("UPDATE lease SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 minutes') WHERE owner='nextTip';")
@@ -685,8 +683,8 @@ describe('OCV5-1159: Lease failure callback scoping, same-session supersede, ded
     assert.equal(f.sqlVal("SELECT count(*) FROM event WHERE event='train-failed-notified';"), '1')
     // Same failing line on a second train: one repairer; no new casualty.
     await tick()
+    await mapFailure(nextTip)
     assert.equal(f.sqlVal('SELECT count(*) FROM train;'), '2')
-    await mapFailure()
     await tick()
     assert.equal(f.sqlVal("SELECT count(*) FROM event WHERE event='train-failed-notified';"), '2')
     assert.equal(f.sqlVal("SELECT count(*) FROM lease WHERE status='failed';"), '1')
@@ -701,9 +699,8 @@ describe('OCV5-1159: Lease failure callback scoping, same-session supersede, ded
     writeFileSync(f.fakeDeployMode, 'fail')
     const start = await f.tick()
     assert.equal(start.status, 0, start.stderr)
-    for (let i = 0; i < 100 && f.sqlVal('SELECT status FROM train;') !== 'failed'; i++) {
-      await new Promise(resolve => setTimeout(resolve, 50))
-    }
+    await f.waitForWriter(old)
+    assert.equal(f.sqlVal('SELECT status FROM train;'), 'failed')
     const next = f.mk('next')
     f.g(f.pushWt, 'push', '-q', 'origin', 'feat/v5-selfhost')
     await f.registerRide({ sha: next, sessionId: 'other', lane: 'fast' })

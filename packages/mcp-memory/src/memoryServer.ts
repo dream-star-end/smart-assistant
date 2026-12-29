@@ -67,7 +67,9 @@ async function callCoreMemorySearch(
   query: string,
   limit: number | undefined,
   args: Record<string, unknown> | undefined | null,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted()
   const offsetRes = parseOptionalBoundedInt(args?.offset, 'offset', 0, 10_000)
   if (!offsetRes.ok) return toolError(offsetRes.error)
   if (args?.deep !== undefined && typeof args.deep !== 'boolean') return toolError('deep must be a boolean')
@@ -75,11 +77,13 @@ async function callCoreMemorySearch(
     sessionEnv: s.ctx.env,
     agentId: s.ctx.agentId,
     interactive: true,
+    signal,
     query,
     deep: args?.deep === true,
     ...(limit !== undefined ? { limit } : {}),
     ...(offsetRes.value !== undefined ? { offset: offsetRes.value } : {}),
   })
+  signal?.throwIfAborted()
   return toMcpMemoryResult(res)
 }
 
@@ -88,7 +92,9 @@ async function callSessionMemorySearch(
   query: string,
   limit: number | undefined,
   args: Record<string, unknown> | undefined | null,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted()
   if (args?.agentId !== undefined && typeof args.agentId !== 'string') {
     return toolError('agentId must be a string')
   }
@@ -97,12 +103,13 @@ async function callSessionMemorySearch(
   }
   const agentId = typeof args?.agentId === 'string' && args.agentId.trim() ? args.agentId.trim() : undefined
   const memoryCtx = await createMemoryToolsContext(s.ctx.agentId, s.ctx.env)
-  const res = await handleSessionSearch({ ...memoryCtx, sessionEnv: s.ctx.env }, {
+  const res = await handleSessionSearch({ ...memoryCtx, sessionEnv: s.ctx.env, sessionSignal: signal }, {
     query,
     ...(limit !== undefined ? { limit } : {}),
     ...(agentId ? { agentId } : {}),
     ...(args?.summarize === true ? { summarize: true } : {}),
   })
+  signal?.throwIfAborted()
   return toMcpMemoryResult(res)
 }
 
@@ -110,6 +117,7 @@ async function handleAssistantReadOnlyMemoryTool(
   s: McpMemorySession,
   name: string,
   args: Record<string, unknown> | undefined | null,
+  signal?: AbortSignal,
 ) {
   const query = typeof args?.query === 'string' ? args.query.trim() : ''
   if (!query) return toolError(`${name} requires a non-empty query string`)
@@ -117,10 +125,10 @@ async function handleAssistantReadOnlyMemoryTool(
   if (!limitRes.ok) return toolError(limitRes.error)
 
   if (name === 'memory_core_search') {
-    return callCoreMemorySearch(s, query, limitRes.value, args)
+    return callCoreMemorySearch(s, query, limitRes.value, args, signal)
   }
   if (name === 'memory_session_search') {
-    return callSessionMemorySearch(s, query, limitRes.value, args)
+    return callSessionMemorySearch(s, query, limitRes.value, args, signal)
   }
   const memoryCtx = await createMemoryToolsContext(s.ctx.agentId, s.ctx.env)
   return toMcpMemoryResult(
@@ -261,11 +269,16 @@ async function handleListTools(s: McpMemorySession) {
   }
 }
 
+function blockedDuringEvaluation(name: string) {
+  return isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name) ||
+    isAssistantToolName(name) || ASSISTANT_READONLY_MEMORY_TOOL_SET.has(name)
+}
+
 // Tool handlers
 async function handleCallTool(
   s: McpMemorySession,
   req: McpCallToolRequest,
-  extra?: { readonly requestId?: string | number } | null,
+  extra?: { readonly requestId?: string | number; readonly signal?: AbortSignal } | null,
 ) {
   const { name, arguments: args } = req.params
   const toolCallIdentity = extractMcpToolCallIdentity(req.params, extra, s.ctx.env)
@@ -284,11 +297,11 @@ async function handleCallTool(
     // Discovery filtering is not an authorization boundary: an MCP client can
     // still call a hidden tool by name. Reject before any gateway request,
     // persistent write, or delegation starts.
-    if (s.ctx.skillEvalMode && (isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name) || isAssistantToolName(name) || ASSISTANT_READONLY_MEMORY_TOOL_SET.has(name))) {
+    if (s.ctx.skillEvalMode && blockedDuringEvaluation(name)) {
       return toolError(`tool "${name}" is disabled in eval sessions`)
     }
     if (ASSISTANT_READONLY_MEMORY_TOOL_SET.has(name)) {
-      return await handleAssistantReadOnlyMemoryTool(s, name, args)
+      return await handleAssistantReadOnlyMemoryTool(s, name, args, extra?.signal)
     }
     if (isAssistantToolName(name)) {
       return await dispatchAssistantToolCall(s, name, args)
@@ -396,12 +409,15 @@ async function handleCallTool(
       default:
         return { content: [{ type: 'text', text: `unknown tool: ${name}` }], isError: true }
     }
-  } catch (err: any) {
-    return {
-      content: [{ type: 'text', text: `error: ${err?.message ?? String(err)}` }],
-      isError: true,
-    }
+  } catch (err: unknown) {
+    return toolCallFailure(name, err, extra?.signal)
   }
+}
+
+function toolCallFailure(name: string, err: unknown, signal?: AbortSignal) {
+  if (name === 'memory_core_search' || name === 'memory_session_search') signal?.throwIfAborted()
+  const message = err && typeof err === 'object' && 'message' in err ? err.message ?? String(err) : String(err)
+  return { content: [{ type: 'text', text: `error: ${message}` }], isError: true }
 }
 
 

@@ -23,7 +23,7 @@ const limits = createLimitRegistry()
 const cloudTime = 'mcp_memory.session_search.gemini_ms'
 limits.register({
   id: cloudTime, domain: 'mcp_memory.session_search', tier: 'L2_budget', unit: 'ms',
-  owner: 'mcp-memory', tunable: true, onHit: 'backpressure', value: 3_000,
+  owner: 'mcp-memory', tunable: true, onHit: 'backpressure', value: 30_000,
   rationale: 'Reserve time for offline fallback within the existing interactive history search deadline',
 })
 
@@ -228,6 +228,11 @@ async function geminiSearch(
   return { ...finalize(live, scores, current, limit), gemini: true }
 }
 
+function historyBudget(ctx: MemoryToolsContext, personal: boolean) {
+  return personal ? SearchBudget.lookup(ctx.sessionBudgetMs, ctx.sessionSignal)
+    : new SearchBudget(ctx.sessionBudgetMs, undefined, ctx.sessionSignal)
+}
+
 async function scopedSearch(
   ctx: MemoryToolsContext, key: string, query: string, limit: number, scope: Scope, check: Check,
   bound: () => boolean, personal: boolean,
@@ -235,7 +240,7 @@ async function scopedSearch(
   const env = ctx.sessionEnv
   const readVisibleSessions = () => lexical(env, key, ctx.agentId, query, Math.max(limit, 8), scope)
   let base = await readVisibleSessions()
-  const budget = new SearchBudget(ctx.sessionBudgetMs)
+  const budget = historyBudget(ctx, personal)
   try {
     if (!scanMemoryContent(query).ok) return plain(base, limit, 'unsafe_query')
     // A reduced connection env can remove authority, never turn it into local trust.
@@ -247,6 +252,7 @@ async function scopedSearch(
         const found = await geminiSearch(ctx, key, query, limit, scope, budget, remote, allowed, readVisibleSessions)
         if (found) return found
       } catch {
+        ctx.sessionSignal?.throwIfAborted()
         if (!await allowed()) return plain([], limit)
         base = await readVisibleSessions()
       }
@@ -275,6 +281,7 @@ async function scopedSearch(
     if (!bound()) return plain([], limit)
     return finalize(live, scores, current, limit)
   } catch {
+    ctx.sessionSignal?.throwIfAborted()
     return plain(await readVisibleSessions(), limit, budget.signal.aborted ? 'semantic_timeout' : 'local_unavailable')
   }
 }

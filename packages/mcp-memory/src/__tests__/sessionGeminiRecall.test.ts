@@ -77,6 +77,25 @@ function fixture(t: TestContext, during?: (n: number, signal: AbortSignal) => Pr
   return { calls, offline, run, env, ctx }
 }
 
+test('the explicit history lookup keeps a slow verified Gemini answer; stopping never sends a second page', async t => {
+  await seed('travel', 'always choose the aisle')
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const ctl = new AbortController()
+  const f = fixture(t, async (n) => {
+    now += 3100
+    if (n === 3) ctl.abort()
+  })
+  const result = await f.run()
+  assert.equal(result.telemetry?.semanticBackend, 'gemini-embedding-2')
+  assert.equal(result.telemetry?.topMatchKey, key('travel'))
+  assert.match(result.content[0]!.text, /always choose the aisle/)
+  f.ctx.sessionSignal = ctl.signal
+  await assert.rejects(f.run('corridor location'), { name: 'AbortError' })
+  assert.equal(f.calls.length, 3)
+  assert.equal(f.offline.length, 0)
+})
+
 test('Gemini first: only verified user snippets leave; cache is reusable and no summary expands a semantic hit', async t => {
   await seed('travel', 'always choose the aisle')
   await seed('foreign', 'aisle foreign', 'c:813')

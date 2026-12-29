@@ -12,7 +12,7 @@
  *   - Reciprocal Rank Fusion (RRF) combining BM25 and cosine KNN with graceful FTS5-only
  *     degradation when no local ONNX model directory is present.
  */
-import { geminiMarkdown, type CloudMarkdownRead } from './geminiMarkdown.js'
+import { canIndexGeminiDocument, geminiChunkText, geminiMarkdown, type CloudMarkdownRead } from './geminiMarkdown.js'
 import { createHash } from 'node:crypto'
 import { mkdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -1140,6 +1140,56 @@ export class MarkdownHybridIndex {
     return new Map(rows.map(r => [r.path, new Map(JSON.parse(r.missing) as [string, string][])]))
   }
 
+  private vectorRetention(
+    scope: string,
+    existingByPath: Map<string, StoredFileRow>,
+    pendingFiles: readonly { doc: MarkdownSourceDocument; sameContent: boolean }[],
+  ) {
+    const existingChunks = this.db.prepare(
+      'SELECT chunk_id, chunk_sha256, embedded_model FROM md_chunks WHERE scope = ? AND path = ?',
+    )
+    // Chunk IDs are positional. Replacing a file cascades to Gemini's FK,
+    // even when a new heading only shifts the unchanged sections. Carry
+    // those vectors through this transaction, never across notes or scopes.
+    const cloud = pendingFiles.some(p => !p.sameContent && existingByPath.has(p.doc.path)) &&
+      this.tableExists('md_gemini_2_1536') ? {
+        read: this.db.prepare(`SELECT c.chunk_sha256, v.fingerprint, v.vec FROM md_chunks c
+          JOIN md_gemini_2_1536 v ON v.id=c.chunk_id
+          JOIN md_files f ON f.scope=c.scope AND f.path=c.path
+          WHERE c.scope=? AND c.path=? AND f.label=? AND f.content_sha256=?`),
+        put: this.db.prepare('INSERT INTO md_gemini_2_1536(id, fingerprint, vec) VALUES (?, ?, ?)'),
+      } : null
+    return (item: { doc: MarkdownSourceDocument; chunks: MarkdownChunk[] }) => {
+      const prior = existingByPath.get(item.doc.path)
+      const retained = new Map<string, { fingerprint: string; vec: Buffer }>()
+      if (cloud && prior?.label === item.doc.label && canIndexGeminiDocument(item.doc)) {
+        const saved = cloud.read.all(scope, prior.path, prior.label, prior.content_sha256) as
+          Array<{ chunk_sha256: string; fingerprint: string; vec: Buffer }>
+        for (const row of saved) retained.set(row.chunk_sha256, row)
+      }
+      const keep = new Map<string, string>()
+      if (this.isVectorTableReady() && prior?.label === item.doc.label) {
+        // chunk_sha256 covers both heading and text. Preserve even on a lexical-only edit.
+        const hashes = new Map(item.chunks.map(c => [c.chunkId, c.chunkSha256]))
+        const rows = existingChunks.all(scope, item.doc.path) as Array<{
+          chunk_id: string; chunk_sha256: string; embedded_model: string
+        }>
+        for (const row of rows) {
+          if (row.embedded_model && hashes.get(row.chunk_id) === row.chunk_sha256) {
+            keep.set(row.chunk_id, row.embedded_model)
+          }
+        }
+      }
+      const restoreCloud = (chunk: MarkdownChunk) => {
+        const saved = retained.get(chunk.chunkSha256)
+        if (saved && saved.fingerprint === computeContentSha256(geminiChunkText(item.doc, chunk))) {
+          cloud?.put.run(chunk.chunkId, saved.fingerprint, saved.vec)
+        }
+      }
+      return { keep, restoreCloud }
+    }
+  }
+
   /**
    * Incrementally synchronize a scope's Markdown documents into SQLite (FTS5 + optional vec0).
    * - Unchanged files (same `content_sha256` & vectors already present for active model) do 0 work.
@@ -1268,25 +1318,11 @@ export class MarkdownHybridIndex {
         `INSERT INTO md_chunks_fts(chunk_id, scope, path, heading_path, content)
          VALUES (?, ?, ?, ?, ?)`,
       )
-      const existingChunks = this.db.prepare(
-        'SELECT chunk_id, chunk_sha256, embedded_model FROM md_chunks WHERE scope = ? AND path = ?',
-      )
+      const retain = this.vectorRetention(scope, existingByPath, pendingFiles)
       for (const item of pendingFiles) {
         indexedFiles++
         if (item.sameContent) continue // Only missing embeddings; FTS and good vectors are current.
-        const keep = new Map<string, string>()
-        if (this.isVectorTableReady() && existingByPath.get(item.doc.path)?.label === item.doc.label) {
-          // chunk_sha256 covers both heading and text. Preserve even on a lexical-only edit.
-          const hashes = new Map(item.chunks.map(c => [c.chunkId, c.chunkSha256]))
-          const rows = existingChunks.all(scope, item.doc.path) as Array<{
-            chunk_id: string; chunk_sha256: string; embedded_model: string
-          }>
-          for (const row of rows) {
-            if (row.embedded_model && hashes.get(row.chunk_id) === row.chunk_sha256) {
-              keep.set(row.chunk_id, row.embedded_model)
-            }
-          }
-        }
+        const { keep, restoreCloud } = retain(item)
         this.deleteFileRows(scope, item.doc.path, keep)
         upsertFile.run(
           scope,
@@ -1313,6 +1349,7 @@ export class MarkdownHybridIndex {
             chunk.chunkSha256,
             previous,
           )
+          restoreCloud(chunk)
           insertFts.run(
             chunk.chunkId,
             scope,
@@ -1463,6 +1500,7 @@ export class MarkdownHybridIndex {
     embedder: MarkdownHybridEmbedder,
     fetchLimit: number,
     minVecScore: number,
+    covered?: ReadonlySet<string>,
   ): Promise<Array<{ chunkId: string; vecScore: number }> | null> {
     if (!this.vecExtensionLoaded || !this.tableExists('md_chunks_vec')) return null
     const hasVectors = this.db
@@ -1494,10 +1532,10 @@ export class MarkdownHybridIndex {
            ORDER BY distance`,
         )
         .all(embedder.modelId, queryVec, scope, fetchLimit) as Array<Neighbor & { eligible: number }>
-      let rows: Neighbor[] = pool.filter(row => row.eligible)
+      let rows: Neighbor[] = pool.filter(row => row.eligible && !covered?.has(row.chunk_id))
       if (pool.length === fetchLimit && rows.length < fetchLimit) {
-        // During partial backfill, stale rows can crowd out valid hits. Only
-        // then use vec0's primary-key IN filter, applied before the k cutoff.
+        // Exclude stale models and already cloud-ranked rows before vec0's
+        // cutoff when they could crowd a still-uncovered neighbour out.
         rows = this.db
           .prepare(
             `SELECT chunk_id, distance
@@ -1505,10 +1543,11 @@ export class MarkdownHybridIndex {
              WHERE embedding MATCH ? AND scope = ? AND k = ?
                AND chunk_id IN (
                  SELECT chunk_id FROM md_chunks WHERE scope = ? AND embedded_model = ?
+                    AND chunk_id NOT IN (SELECT value FROM json_each(?))
                )
              ORDER BY distance`,
           )
-          .all(queryVec, scope, fetchLimit, scope, embedder.modelId) as Neighbor[]
+          .all(queryVec, scope, fetchLimit, scope, embedder.modelId, JSON.stringify(covered ? [...covered] : [])) as Neighbor[]
       }
 
       const out: Array<{ chunkId: string; vecScore: number }> = []
@@ -1540,6 +1579,90 @@ export class MarkdownHybridIndex {
     return map
   }
 
+  private async backfillUncovered(
+    scope: string,
+    embedder: MarkdownHybridEmbedder,
+    snapshot: readonly MarkdownSourceDocument[],
+    covered?: ReadonlySet<string>,
+  ): Promise<boolean> {
+    const missingVecs = this.getPathsNeedingVectorBackfill(scope, embedder.modelId)
+    // The lexical snapshot is already synchronized. Do not run another
+    // file sync (or prune a newer writer's files) just to fill E5 gaps.
+    const gaps = []
+    for (const doc of snapshot) {
+      const needed = missingVecs.get(doc.path)
+      if (!needed) continue
+      for (const id of needed.keys()) if (covered?.has(id)) needed.delete(id)
+      if (!needed.size) continue
+      gaps.push({
+        doc, needed,
+        chunks: chunkMarkdownDocument({ path: doc.path, content: doc.content, scope }),
+        contentSha256: doc.contentSha256 ?? computeContentSha256(`${doc.label}\0${doc.content}`),
+      })
+    }
+    return gaps.length === 0 || !(await this.backfillVectors(scope, embedder, gaps)).failed
+  }
+
+  private async prepareLocalSearch(
+    scope: string, opts: MarkdownSearchOptions, wantVectors: boolean,
+    semantic: Awaited<ReturnType<typeof geminiMarkdown>>,
+  ) {
+    const cloud = wantVectors && opts.gemini
+    // Lazily load local E5 ONLY when cloud Gemini is absent, failed/timed out,
+    // or cold-start coverage is incomplete (avoiding both E5 dead code on
+    // outage and partial-page masking of unindexed chunks).
+    const needLocalEmbedder = !semantic || semantic.incomplete
+    let resolved: {
+      embedder: MarkdownHybridEmbedder | null
+      semanticBackend: QmdSemanticBackend
+      resolvedModelDir: string | null
+      fallbackReason: string | null
+    } = {
+      embedder: null,
+      semanticBackend: 'fts-only',
+      resolvedModelDir: null,
+      fallbackReason: null,
+    }
+    let vectorEnabled = false
+    let activeEmbedder: MarkdownHybridEmbedder | null = null
+    let localFallbackReason: string | null = null
+    let incomplete: 'document_embedding_failed' | 'vector_query_failed' | undefined
+    if (needLocalEmbedder) {
+      resolved = await this.resolveEmbedderWithDiagnostics(wantVectors)
+      const embedder = resolved.embedder
+      if (embedder && this.ensureVecTable(embedder.dimensions, embedder.modelId)) {
+        if (cloud && opts.sourceSnapshot?.length &&
+          !await this.backfillUncovered(scope, embedder, opts.sourceSnapshot, semantic?.coveredIds)) {
+          incomplete = 'document_embedding_failed'
+        }
+        const hasLocalVectors =
+          !cloud ||
+          !this.db.prepare('SELECT 1 FROM md_chunks WHERE scope = ? LIMIT 1').get(scope) ||
+          Boolean(
+            this.db
+              .prepare(
+                `SELECT 1 FROM md_chunks_vec v
+                 JOIN md_chunks c ON c.chunk_id = v.chunk_id
+                 WHERE c.scope = ?
+                 LIMIT 1`,
+              )
+              .get(scope),
+          )
+        if (hasLocalVectors) {
+          vectorEnabled = true
+          activeEmbedder = embedder
+        } else {
+          localFallbackReason = 'vector_backfill_empty'
+        }
+      }
+    }
+    const semanticBackend: QmdSemanticBackend = activeEmbedder ? resolved.semanticBackend : 'fts-only'
+    const fallbackReason = activeEmbedder
+      ? null
+      : (localFallbackReason ?? resolved.fallbackReason ?? 'vec_table_init_failed')
+    return { resolved, vectorEnabled, activeEmbedder, semanticBackend, fallbackReason, incomplete } as const
+  }
+
   /**
    * Search a scope using FTS5 BM25 + `sqlite-vec` cosine KNN fused via RRF.
    * Gracefully operates as FTS5 BM25-only when no vector embedder is available.
@@ -1551,7 +1674,7 @@ export class MarkdownHybridIndex {
   ): Promise<MarkdownSearchResult> {
     const trimmed = query.trim()
     const wantVectors = opts.enableVectors ?? true
-    const cloud = opts.gemini
+    const cloud = wantVectors ? opts.gemini : undefined
 
     if (!trimmed) {
       if (cloud) {
@@ -1603,61 +1726,9 @@ export class MarkdownHybridIndex {
     )
     const semantic = cloud ? await (budget ? budget.run(rank) : rank()).catch(() => undefined) : undefined
 
-    // Lazily load local E5 ONLY when cloud Gemini is absent, failed/timed out,
-    // or cold-start coverage is incomplete (avoiding both E5 dead code on
-    // outage and partial-page masking of unindexed chunks).
-    const needLocalEmbedder = !semantic || semantic.incomplete
-    let resolved: {
-      embedder: MarkdownHybridEmbedder | null
-      semanticBackend: QmdSemanticBackend
-      resolvedModelDir: string | null
-      fallbackReason: string | null
-    } = {
-      embedder: null,
-      semanticBackend: 'fts-only',
-      resolvedModelDir: null,
-      fallbackReason: null,
-    }
-    let vectorEnabled = false
-    let activeEmbedder: MarkdownHybridEmbedder | null = null
-    let localFallbackReason: string | null = null
-    if (needLocalEmbedder) {
-      resolved = await this.resolveEmbedderWithDiagnostics(wantVectors)
-      const embedder = resolved.embedder
-      if (embedder && this.ensureVecTable(embedder.dimensions, embedder.modelId)) {
-        if (cloud && opts.sourceSnapshot?.length) {
-          const missingVecs = this.getPathsNeedingVectorBackfill(scope, embedder.modelId)
-          if (missingVecs.size > 0) {
-            await this.syncDocuments(scope, opts.sourceSnapshot, { enableVectors: true })
-          }
-        }
-        const hasLocalVectors =
-          !cloud ||
-          !Boolean(
-            this.db.prepare('SELECT 1 FROM md_chunks WHERE scope = ? LIMIT 1').get(scope),
-          ) ||
-          Boolean(
-            this.db
-              .prepare(
-                `SELECT 1 FROM md_chunks_vec v
-                 JOIN md_chunks c ON c.chunk_id = v.chunk_id
-                 WHERE c.scope = ?
-                 LIMIT 1`,
-              )
-              .get(scope),
-          )
-        if (hasLocalVectors) {
-          vectorEnabled = true
-          activeEmbedder = embedder
-        } else {
-          localFallbackReason = 'vector_backfill_empty'
-        }
-      }
-    }
-    const semanticBackend: QmdSemanticBackend = activeEmbedder ? resolved.semanticBackend : 'fts-only'
-    const fallbackReason = activeEmbedder
-      ? null
-      : (localFallbackReason ?? resolved.fallbackReason ?? 'vec_table_init_failed')
+    const local = await this.prepareLocalSearch(scope, opts, wantVectors, semantic)
+    const { resolved, vectorEnabled, activeEmbedder, semanticBackend, fallbackReason } = local
+    let incomplete: MarkdownSearchResult['fallbackReason'] = local.incomplete ?? null
 
     type RankedVecRow = { chunkId: string; vecScore: number; vecModelId: string }
     let vectorResult: RankedVecRow[] | null
@@ -1670,13 +1741,12 @@ export class MarkdownHybridIndex {
         vecModelId: cloud!.provider.modelId,
       }))
       const rawLocal = activeEmbedder
-        ? await this.queryVec(scope, trimmed, activeEmbedder, fetchLimit, minVecScore)
+        ? await this.queryVec(scope, trimmed, activeEmbedder, fetchLimit, minVecScore, semantic.coveredIds)
         : null
+      if (rawLocal === null) incomplete = activeEmbedder ? 'vector_query_failed' : 'document_embedding_failed'
       const uncoveredLocal: RankedVecRow[] =
         rawLocal && activeEmbedder
-          ? rawLocal
-              .filter((r) => !semantic.coveredIds.has(r.chunkId))
-              .map((r) => ({ ...r, vecModelId: activeEmbedder.modelId }))
+          ? rawLocal.map((r) => ({ ...r, vecModelId: activeEmbedder.modelId }))
           : []
       if (uncoveredLocal.length > 0 && activeEmbedder) {
         fusedWithLocalSupplement = true
@@ -1810,7 +1880,7 @@ export class MarkdownHybridIndex {
       semanticBackend: semantic ? GEMINI_EMBEDDING_2_MODEL : semanticBackend,
       ...(semantic ? { cloudEmbedded: semantic.embedded } : {}),
       resolvedModelDir: resolved.resolvedModelDir,
-      fallbackReason: semantic ? null : vectorResult === null ? 'vector_query_failed' : fallbackReason,
+      fallbackReason: vectorResult === null ? 'vector_query_failed' : incomplete ?? (semantic ? null : fallbackReason),
     }
   }
 

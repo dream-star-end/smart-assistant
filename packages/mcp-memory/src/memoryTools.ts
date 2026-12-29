@@ -68,6 +68,7 @@ import {
   rankCoreMemorySemantically,
 } from './coreMemorySemantic.js'
 import { SearchBudget } from './searchBudget.js'
+import { explicitGeminiPages } from './geminiMarkdown.js'
 import { archiveEvidence } from './coreArchiveEvidence.js'
 import { coreSemanticPage } from './coreMemoryDecision.js'
 import {
@@ -122,6 +123,8 @@ export interface MemoryToolsContext {
   embeddingProvider: EmbeddingProvider | null
   /** The MCP daemon serves several conversations; never borrow the launching turn. */
   sessionEnv?: Readonly<NodeJS.ProcessEnv>
+  /** Live MCP cancellation; never serialized into the historical scope. */
+  sessionSignal?: AbortSignal
   /** Optional in-process test seams; not exposed to tool arguments. */
   sessionEmbedder?: MarkdownHybridEmbedder | null
   sessionBudgetMs?: number
@@ -454,14 +457,16 @@ async function runMarkdownHybridQuery(
       const ready = Date.now()
       const primary = await index.search(scope, query, {
         sourceSnapshot: documents, limit: opts.limit, groupByFile: true,
-        gemini: { provider, current },
+        gemini: { provider, current, maxPages: explicitGeminiPages },
       })
-      if (primary.vectorEnabled) return {
+      // search() already tried the local supplement. Re-entering sync here
+      // repeats the same failed inference and can spend the remaining clock.
+      return {
         ...primary,
+        fallbackReason: primary.vectorEnabled ? primary.fallbackReason : 'vector_query_failed',
         qmd: { syncMs: ready - started, searchMs: Date.now() - ready,
           embeddedChunks: primary.cloudEmbedded ?? 0, vecCount: primary.vecCount },
       }
-      if (opts.hybridIndexOptions?.searchBudget?.signal.aborted || !await current(new Set())) return primary
     }
     const sync = await index.syncDocuments(scope, documents, { enableVectors })
     const ready = Date.now()
@@ -514,6 +519,8 @@ function hybridDiagOf(
 }
 
 interface InteractiveSearch {
+  /** Cancellation belongs to the calling MCP request, including explicit deep reads. */
+  signal?: AbortSignal
   /** Frozen MCP connection identity. CLI reads its own assigned environment. */
   sessionEnv?: Readonly<NodeJS.ProcessEnv>
   /** CLI and MCP explicitly opt into a single foreground clock. Managed turns
@@ -533,15 +540,17 @@ async function guardedSearch(
   args: InteractiveSearch,
   search: (budget: SearchBudget | undefined) => Promise<MemoryToolResult>,
 ): Promise<MemoryToolResult> {
+  args.signal?.throwIfAborted()
   const denied = await memorySearchPolicyError('core', args.sessionEnv)
   if (denied) return denied
   const foreground = args.interactive || args.searchBudgetMs !== undefined || isManagedAgentRuntime()
-  const budget = args.deep ? undefined
-    : foreground ? new SearchBudget(args.searchBudgetMs) : SearchBudget.offline()
+  const budget = args.deep ? SearchBudget.lookup(Number.POSITIVE_INFINITY, args.signal)
+    : foreground || args.signal ? SearchBudget.lookup(args.searchBudgetMs, args.signal) : SearchBudget.offline()
   let result: MemoryToolResult
   try {
     result = await search(budget)
   } catch (err) {
+    args.signal?.throwIfAborted()
     if (!(err instanceof MemoryBarrierTimeoutError)) throw err
     return toolError('Memory is being updated; retry the search later.', {
       outcome: 'error', policyReason: `${scope}_barrier_timeout`,
@@ -552,9 +561,16 @@ async function guardedSearch(
   const includesArchive = telemetry?.policyReason === 'archived_fallback_hit' ||
     telemetry?.policyReason === 'weak_lexical_with_archived'
   const revoked = await memorySearchPolicyError(includesArchive ? 'deep' : 'core', args.sessionEnv)
+  args.signal?.throwIfAborted()
   if (revoked) return revoked
   if (result.isError || !telemetry) return result
-  const timedOut = budget?.signal.aborted
+  return reportSearchCompleteness(scope, result, telemetry, budget.signal.aborted, args.deep)
+}
+
+function reportSearchCompleteness(
+  scope: 'core' | 'project', result: MemoryToolResult, telemetry: NonNullable<MemoryToolResult['telemetry']>,
+  timedOut: boolean, deep?: boolean,
+) {
   const incomplete = timedOut || telemetry.fallbackReason === 'document_embedding_failed'
     || telemetry.fallbackReason === 'vector_query_failed'
   if (!incomplete) return result
@@ -567,9 +583,11 @@ async function guardedSearch(
     // An empty lexical page is not evidence that the semantic search missed.
     if (telemetry.outcome !== 'hit')
       return toolOk('Semantic search timed out; no lexical hits. Results are incomplete.', { ...diag, outcome: 'skipped' })
-    return toolOk(`Semantic search timed out; showing lexical results only.\n${result.content[0]!.text}`, diag)
+    const page = telemetry.retrievalMode === 'hybrid' || telemetry.retrievalMode === 'semantic'
+      ? 'showing partial results' : 'showing lexical results only'
+    return toolOk(`Semantic search timed out; ${page}.\n${result.content[0]!.text}`, diag)
   }
-  const retry = args.deep ? 'retry later.' : 'retry with --deep (MCP: deep=true) for full results.'
+  const retry = deep ? 'retry later.' : 'retry with --deep (MCP: deep=true) for full results.'
   const notice = `Semantic search was incomplete; ${retry}`
   if (telemetry.outcome !== 'hit') return toolError(notice, { ...diag, outcome: 'error' })
   return toolOk(`Partial results. ${notice}\n${result.content[0]!.text}`, diag)
@@ -1089,6 +1107,27 @@ function isStrongOrWeak(query: string, content: string): boolean {
 // (agents/<id>/memory/<slug>.md + MEMORY.md 索引)。此处不再有 handleMemory;
 // `oc-memory memory ...` 由 CLI 拦截打印迁移提示(见 ocMemoryCli.ts)。
 
+async function appendSessionSummaries(
+  lines: string[], hits: Awaited<ReturnType<typeof retrieveSessions>>['hits'], local: boolean, signal?: AbortSignal,
+) {
+  lines.push('---')
+  lines.push('Full summaries:')
+  lines.push('')
+  for (const h of hits.slice(0, 3)) {
+    // A new local vector match authorizes only the current verified passage.
+    if (local && h.bm25Rank === null) continue
+    signal?.throwIfAborted()
+    const turns = await loadSessionTurns(h.sessionId)
+    const text = turns
+      .map((t) => `[${t.role}] ${t.content}`)
+      .join('\n')
+      .slice(0, 4000)
+    lines.push(`### ${h.title}`)
+    lines.push(text)
+    lines.push('')
+  }
+}
+
 // ── session_search (Recall: hybrid BM25 + vector over past sessions) ──
 export async function handleSessionSearch(
   ctx: MemoryToolsContext,
@@ -1099,6 +1138,7 @@ export async function handleSessionSearch(
     summarize?: boolean
   },
 ): Promise<MemoryToolResult> {
+  ctx.sessionSignal?.throwIfAborted()
   const denied = await memorySearchPolicyError('deep', ctx.sessionEnv)
   if (denied) return denied
   // Default: search only THIS agent's sessions. Pass agentId to search another agent.
@@ -1106,6 +1146,7 @@ export async function handleSessionSearch(
   const limit = args.limit ?? 5
 
   const result = await retrieveSessions(ctx, args.query, searchAgentId, limit, () => memorySearchPolicyError('deep', ctx.sessionEnv))
+  ctx.sessionSignal?.throwIfAborted()
   const revoked = await memorySearchPolicyError('deep', ctx.sessionEnv)
   if (revoked) return revoked
   const { hits, vectors } = result
@@ -1120,6 +1161,11 @@ export async function handleSessionSearch(
 
   if (hits.length === 0) {
     const scope = args.agentId ? ` (agent: ${args.agentId})` : ''
+    if (result.reason === 'semantic_timeout') {
+      return toolOk('Semantic search timed out; no lexical hits. Results are incomplete.', {
+        outcome: 'skipped', retrievalMode, ...diagnostics, resultCount: 0,
+      })
+    }
     return toolOk(`No past sessions match "${args.query}"${scope}.`, {
       outcome: 'no_match',
       retrievalMode, ...diagnostics,
@@ -1132,6 +1178,7 @@ export async function handleSessionSearch(
     `Found ${hits.length} past sessions matching "${args.query}"${scope} (${mode}):`,
     '',
   ]
+  if (result.reason === 'semantic_timeout') lines.unshift('Semantic search timed out; showing lexical results only.')
   for (const h of hits) {
     const when = new Date(h.lastAt).toISOString().slice(0, 19).replace('T', ' ')
     lines.push(`• ${h.title} — ${when} [${h.channel}] (score ${h.score.toFixed(2)})`)
@@ -1139,25 +1186,8 @@ export async function handleSessionSearch(
     lines.push(`  ${cleanSnippet}`)
     lines.push('')
   }
-  // Second-pass summary: optional, per-hit, capped for token budget
   if (args.summarize) {
-    lines.push('---')
-    lines.push('Full summaries:')
-    lines.push('')
-    for (const h of hits.slice(0, 3)) {
-      // A new local vector match authorizes only the current verified passage.
-      if (result.local && h.bm25Rank === null) continue
-      const turns = await loadSessionTurns(h.sessionId)
-      const text = turns
-        .map((t) => `[${t.role}] ${t.content}`)
-        .join('\n')
-        .slice(0, 4000)
-      lines.push(`### ${h.title}`)
-      lines.push(text)
-      lines.push('')
-    }
-  }
-  if (args.summarize) {
+    await appendSessionSummaries(lines, hits, result.local, ctx.sessionSignal)
     const denied = await memorySearchPolicyError('deep', ctx.sessionEnv)
     if (denied) return denied
   }
