@@ -348,10 +348,18 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
           match: (req: { method?: string }, url: URL) =>
             url.pathname === '/api/codex-native' && (req.method === 'GET' || req.method === 'POST'),
         },
+        {
+          id: '/api/skills/lifecycle/settings',
+          line: 0,
+          calls: ['checkBridgeBypass', 'sendJson', 'handleSkillLearning'],
+          match: (req: { method?: string }, url: URL) =>
+            url.pathname === '/api/skills/lifecycle/settings' && (req.method === 'GET' || req.method === 'POST'),
+        },
         ...withWebhooks.slice(0, at), ...chunkRoutes, ...withWebhooks.slice(at),
       ],
       samples: [
         '/api/codex-native',
+        '/api/skills/lifecycle/settings',
         '/api/cron/remind-1/run',
         '/api/cron/remind-1/runs',
         '/api/webhooks/gh-push/test',

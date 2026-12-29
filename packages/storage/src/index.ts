@@ -138,7 +138,10 @@ export {
   type ApplyOversizedMemoryDistillInput,
   type ApplyOversizedMemoryDistillResult,
 } from './memoryDistill.js'
-export { SKILL_USAGE_LOCAL_DDL, classifySkillTier, ensureSkillUsageLocalTable } from './skillUsageLocal.js'
+export { skillRetirementDependencies } from './contextArchive/skillRetirement.js'
+export { watchSkillLearning, observeSkillSuggestion, observeSkillOutcome, skillLearningSettings, learnedSkillReference } from './skillLearning.js'
+export type { SkillLearningAction, SkillLearningSummary, SkillOutcome } from './skillLearning.js'
+export { SKILL_USAGE_LOCAL_DDL, classifySkillTier, ensureSkillUsageLocalTable, getLocalSkillViewCounts30d } from './skillUsageLocal.js'
 export type { ClassifySkillTierOptions, LocalSkillUsageRecord, SkillActivityTier, SkillUsageDbLike } from './skillUsageLocal.js'
 export { appendContextHygieneRun, buildContextHealthReport, listContextHygieneHistory, runContextJanitor } from './contextJanitor.js'
 export type { BuildContextHealthReportInput, ContextHealthReport, ContextHealthSlot, ContextHygieneRunRecord, ContextSlimCandidate, ContextSlimCandidateKind, RunContextJanitorInput } from './contextJanitor.js'

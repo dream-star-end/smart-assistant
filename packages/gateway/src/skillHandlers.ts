@@ -23,6 +23,7 @@ import {
   buildUserSkillStore,
   classifySkillTier,
   getLocalSkillUsageMap,
+  getLocalSkillViewCounts30d,
   syncMarketplaceHub,
   validateSkillAgentScope,
   paths,
@@ -101,9 +102,11 @@ export interface SkillHandlersHost {
 }
 
 async function enrichSkillsWithUsageMeta(list: SkillMetadata[]) {
-  const usageMap = await getLocalSkillUsageMap().catch(() => new Map())
+  const [usageMap, views] = await Promise.all([
+    getLocalSkillUsageMap().catch(() => new Map()),
+    getLocalSkillViewCounts30d().catch(() => new Map<string, number>()),
+  ])
   const nowMs = Date.now()
-  const thirtyDaysMs = 30 * 86_400_000
   return await Promise.all(
     list.map(async (s) => {
       let bytes = 0
@@ -117,8 +120,7 @@ async function enrichSkillsWithUsageMeta(list: SkillMetadata[]) {
       }
       const usage = usageMap.get(s.name.toLowerCase())
       const lastUsedAt = usage?.lastUsedAt ?? null
-      const useCount30d =
-        usage && lastUsedAt !== null && nowMs - lastUsedAt <= thirtyDaysMs ? usage.useCount : 0
+      const useCount30d = views.get(`${s.layer}:${s.name.toLowerCase()}`)
       const tier = classifySkillTier(usage, { priority: s.priority, nowMs, mtimeMs })
       return {
         ...s,
@@ -1340,9 +1342,11 @@ export async function _handleSkillTrainMerge(
   if (run.status !== 'diff_ready') {
     return this.sendError(res, 409, `run is not ready to merge (status: ${run.status})`)
   }
-  const body = await this.readJsonBody<{ name?: string }>(req).catch(
-    () => ({}) as { name?: string },
-  )
+  const body = await this.readJsonBody<{ name?: string }>(req).catch(() => null)
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      (body.name !== undefined && (typeof body.name !== 'string' || !body.name.trim()))) {
+    return this.sendError(res, 400, 'invalid merge request')
+  }
   const all = await this.skillDrafts.listDrafts(runId)
   const targets = body?.name ? all.filter((d) => d.name === body.name) : all
   if (targets.length === 0) return this.sendError(res, 404, 'no drafts to merge')
@@ -1356,29 +1360,13 @@ export async function _handleSkillTrainMerge(
   }
   const results: Array<{ name: string; ok: boolean; error?: string }> = []
   for (const t of targets) {
-    const draft = await this.skillDrafts.readDraft(runId, t.name)
-    if (!draft) {
-      results.push({ name: t.name, ok: false, error: 'draft vanished' })
-      continue
-    }
-    const r =
-      draft.record.op === 'delete'
-        ? await store.delete(t.name)
-        : await store.save(
-            { name: t.name, description: draft.meta.description, tags: draft.meta.tags },
-            draft.body,
-          )
-    // 草稿携带的评测用例随合并落库(evals/evals.json)—— 训练闭环的验收基准。
-    if (r.ok && draft.record.op !== 'delete' && draft.evalsJson) {
-      await store.saveAuxFile(t.name, 'evals/evals.json', draft.evalsJson).catch(() => {})
-    }
-    results.push({ name: t.name, ok: r.ok, error: r.error })
-    if (r.ok) await this.skillDrafts.deleteDraft(runId, t.name)
+    const result = await this.skillDrafts.mergeDraft(runId, t.name)
+    results.push({ name: t.name, ok: result.ok, error: result.error })
   }
 
   // All drafts consumed → close the run; otherwise leave it for a retry.
   const remaining = await this.skillDrafts.listDrafts(runId)
-  if (remaining.length === 0) {
+  if (remaining.length === 0 && results.every(r => r.ok)) {
     await this.skillTrainJobs.setStatus(runId, 'merged', Date.now())
     this.skillTrainJobs.forget(runId)
   }

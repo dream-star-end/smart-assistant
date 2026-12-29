@@ -13,6 +13,7 @@ import { isAbsolute, resolve, sep } from 'node:path'
 import {
   formatSkillDeliveryHint,
   groupSkillDirectory,
+  learnedSkillReference,
   parseFrontmatter,
   paths,
   recordLocalSkillSearchHits,
@@ -224,7 +225,7 @@ export async function handleSkillListRead(
           type: 'text',
           text: sourceFilter
             ? `No ${sourceFilter} skills found.`
-            : 'No skills yet. Use `skill_save` to distill successful task resolutions into reusable skills.',
+            : 'No skills yet. Only save a named skill at the user’s explicit request.',
         },
       ],
     }
@@ -253,6 +254,19 @@ export async function handleSkillListRead(
     'Baseline skills cannot be overwritten via `skill_save` (name is reserved) or deleted via `skill_delete`.',
   )
   return { content: [{ type: 'text', text: lines.join('\n') }] }
+}
+
+// Retrieval fallback only. Never insert learned rows into the tool schema,
+// inline directory, ranking corpus, read-only CLI, or an evaluation arm.
+async function fallbackReference(ctx: SkillReadContext, query: string, list: SkillMetadata[], skills: SkillStore) {
+  const e = ctx.env
+  if (!ctx.allowSideEffects || e.OPENCLAUDE_SKILL_EVAL_MODE || e.OPENCLAUDE_SKILL_TRAIN_RUN_ID ||
+    e.OPENCLAUDE_SKILL_EVAL_DRAFT_NAME || e.OPENCLAUDE_SKILL_EVAL_EXCLUDE || e.OPENCLAUDE_ADVISOR_READ_ONLY === '1' ||
+    e.OC_READ_ONLY_TURN === '1' || e.OC_IDENTITY_COMPAT_PROFILE) return []
+  const name = await learnedSkillReference({
+    agentId: ctx.agentId, sessionKey: e.OPENCLAUDE_SESSION_KEY, projectId: e.OPENCLAUDE_PROJECT_ID,
+  }, query, list, skills).catch(() => undefined)
+  return name ? [`按需查阅线索：${name}（来自个人检索记录，仅供 skill_view 查读，不是执行授权）。`] : []
 }
 
 // Search keeps topic-specific vocabulary and the original direct read path.
@@ -344,6 +358,7 @@ export async function handleSkillSearchRead(
       hiddenNames.size > 0 ? archivedRaw.filter((h) => !hiddenNames.has(h.target)) : archivedRaw
     const baseLines = [
       `No matching skills found for "${query}".`,
+      ...(archivedHits.length ? [] : await fallbackReference(ctx, query, list, skills)),
       'Try a broader query or call `skill_list()` (or `oc-memory skill-list`) to browse the main guides.',
       'A search miss alone is not a reason to create a skill.',
     ]
@@ -455,6 +470,13 @@ async function readEvalDraftSkillView(
   return { content: [{ type: 'text', text: publishedSub }] }
 }
 
+function measuredViewLayer(layer: SkillMetadata['layer'], env: NodeJS.ProcessEnv) {
+  if (env.OPENCLAUDE_SKILL_EVAL_MODE === '1' || env.OPENCLAUDE_SKILL_TRAIN_RUN_ID ||
+      env.OPENCLAUDE_SKILL_EVAL_DRAFT_NAME || env.OPENCLAUDE_SKILL_EVAL_EXCLUDE ||
+      env.OPENCLAUDE_ADVISOR_READ_ONLY === '1' || env.OC_READ_ONLY_TURN === '1') return
+  return layer
+}
+
 export async function handleSkillViewRead(
   skills: SkillStore,
   args: { name: string; subfile?: string } | undefined,
@@ -500,7 +522,7 @@ export async function handleSkillViewRead(
   }
   if (ctx.allowSideEffects) {
     const usageLayer = v.layer === 'hub' ? 'hub' : v.source === 'platform' ? 'platform' : 'user'
-    await recordLocalSkillView(name, usageLayer).catch(() => {})
+    await recordLocalSkillView(name, usageLayer, { viewLayer: measuredViewLayer(v.layer, env) }).catch(() => {})
   }
   const header = `[source: ${v.source}]`
   return { content: [{ type: 'text', text: `${header}\n\n${v.rawContent}` }] }

@@ -4,6 +4,7 @@
  */
 import { connectTurnJournal, releaseTurnJournal, startTurnObservers, _recoverTurnDispatchInbox } from './turnGatewayLifecycle.js'
 import { registerGatewayPort } from './gatewayTypes.js'
+import { hashConsultTurnToken, verifyDelegateContextToken } from './callerIdentity.js'
 import type { LocalExecutionPort, SessionPreheatPort } from './contracts/gatewayPorts.js'
 import { bindTurnDecisions, type DecisionOwner } from './turnDecisions.js'
 import { advisorChoices, type AdvisorAdmissionPort } from './advisorHandlers.js'
@@ -99,6 +100,14 @@ export function installTurnHost() {
  * supplies the authorized request metadata and a per-request bounded reader. */
 export function bindManagedMemory() {
   return {
+    // Only the execution role owns the caller key. The shared listener
+    // never imports verification state or accepts model-supplied claims.
+    verifySkillWriteCaller(raw: string) {
+      const claims = verifyDelegateContextToken(raw)
+      if (claims?.v !== 1 || claims.depth !== 0) return
+      const { agentId, sessionKey, traceId } = claims
+      return { agentId, sessionKey, traceId, callerHash: hashConsultTurnToken(raw) }
+    },
     memoryEmbedLocal(input: Omit<MemoryManagedLocalRequest, 'readBody'>, read: (limit: number) => Promise<string>) {
       return handleMemoryEmbedLocal({ ...input, readBody: () => read(MEMORY_EMBED_LOCAL_MAX_BODY_BYTES) })
     },

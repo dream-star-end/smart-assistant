@@ -119,6 +119,14 @@ describe('action-parity-inventory (PR-0 mechanical gate)', () => {
       byKey.get('http_commercial:POST:/api/creator/earnings/withdraw')?.authoritativePolicyId,
       'policy.forbidden.l3.payout',
     )
+    const learning = byKey.get('gateway_bridge:/api/skills/lifecycle/settings')
+    assert.ok(learning)
+    assert.equal(learning.authoritativePolicyId, 'policy.skills.learning.owner.manual_l3')
+    assert.equal(learning.businessHandler, 'bridgeAllowlist(proxy=true,methods=GET,POST)')
+    assert.equal(learning.coverageStatus, 'manual_l3')
+    assert.equal(learning.businessCapability, 'manual_only')
+    assert.equal(learning.criticalDomain, true)
+    assert.deepEqual(learning.operationIds, [])
     const orgPermEntry = byKey.get('system_operation:org.self.permissions')
     assert.ok(orgPermEntry, 'expected system_operation:org.self.permissions entry')
     assert.equal(orgPermEntry.coverageStatus, 'full')

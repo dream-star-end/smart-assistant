@@ -33,13 +33,14 @@ export function buildPreAuthRoutesIo(
   gw: Gateway,
   localHandlers: Pick<
     PreAuthRoutesIo,
-    'dispatchLocalRelay' | 'searchProject' | 'embedQuery' | 'memoryEmbedLocal' | 'memoryDecideLocal' | 'handleSystemHelp' | 'handleRemoteSwarmLocal' | 'handleToolBrokerLocal' | 'ultraOwner'
+    'dispatchLocalRelay' | 'searchProject' | 'embedQuery' | 'memoryEmbedLocal' | 'memoryDecideLocal' | 'verifySkillWriteCaller' | 'handleSystemHelp' | 'handleRemoteSwarmLocal' | 'handleToolBrokerLocal' | 'ultraOwner'
   >,
   jwtTtlSeconds: number,
 ): PreAuthRoutesIo {
   return {
     ...localHandlers,
     get verifiedSessionRoutes() { return gw.verifiedSessionRoutes },
+    skillSession: (key) => gw.sessions.getByKey(key),
     ultraSession(key, sid) {
       const doc = gw.advisorConfigStore().read()
       return { session: gw.sessions.getByKey(key), mode: doc.sessions[sid]?.mode ?? doc.defaultMode, rev: doc.rev }

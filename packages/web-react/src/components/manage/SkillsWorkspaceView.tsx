@@ -30,6 +30,7 @@ import { useWorkspaceSearchAndTabs } from "../ui/useWorkspaceSearchAndTabs";
 import { MySkillsView } from "./MySkillsView";
 import { buildSkillExamplePrompts, SkillAppIcon } from "./SkillDetailModal";
 import {
+  MySkillsManageMenu,
   type SkillEditorTarget,
   SkillReadyGuidanceBanner,
   SkillsManageMenu,
@@ -337,8 +338,8 @@ export function SkillsWorkspaceView({
               ariaLabel="搜索我的技能"
             />
             <div className="oc-skill-pill-bar">
-              <SkillsManageMenu
-                trigger="mine"
+              <MySkillsManageMenu
+                auth={auth}
                 hasAskInChat={Boolean(onAskInChat)}
                 onAiAssist={setAiAssistMode}
                 onOpenPublishNew={openPublishNew}

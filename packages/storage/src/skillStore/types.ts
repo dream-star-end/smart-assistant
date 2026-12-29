@@ -84,6 +84,9 @@ export interface SkillViewOptions {
 export type SkillScopeMode = 'runtime' | 'management'
 
 export interface SkillSaveOptions {
+  /** Compare the already authorized row again under the per-skill write lock.
+   * null pins creation, undefined preserves existing management behavior. */
+  expectedBase?: SkillContent | null
   agentIds?: string[]
 }
 

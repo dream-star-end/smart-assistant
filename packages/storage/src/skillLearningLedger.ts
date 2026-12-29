@@ -1,0 +1,153 @@
+/**
+ * Local, opt-in learning. A single bounded row in the user's own sessions DB.
+ * No transcripts, search text, skill names, file paths or raw session ids.
+ * Every mutation reloads the consent generation inside the transaction.
+ */
+import type Database from 'better-sqlite3'
+import { createHash, randomUUID } from 'node:crypto'
+import { createLimitRegistry } from '@openclaude/kernel'
+import { getSessionsDb } from './sessions/sqliteHandle.js'
+
+const limits = createLimitRegistry()
+function budget(key: string, value: number, rationale: string) {
+  const id = 'storage.skill_learning.' + key
+  limits.register({ id, domain: 'storage.skill_learning', tier: 'L2_budget',
+    owner: 'storage', unit: 'records', tunable: true, value, onHit: 'backpressure', rationale })
+  return limits.resolve(id)
+}
+const capacity = budget('entries', 128, 'Bound private workflow evidence; never evict a pause or user veto')
+const perEntry = budget('sessions', 24, 'Count distinct recent conversations, not retries or calls')
+export type LearningKind = 'suggestion' | 'review' | 'hint'
+export type LearningStatus = 'observed' | 'candidate' | 'active' | 'paused'
+type Result = 'observed' | 'issue' | 'recovered' | 'proposed'
+export interface LearningItem {
+  id: string
+  subject: string
+  version?: string
+  kind: LearningKind
+  status: LearningStatus | 'dismissed'
+  locked?: boolean
+  outcomes: { task: string; result: Result }[]
+}
+export interface LearningState {
+  enabled: boolean
+  revision: number
+  since: number
+  generation: string
+  items: LearningItem[]
+}
+
+export function fingerprint(...values: string[]): string {
+  return createHash('sha256').update(JSON.stringify(values)).digest('hex')
+}
+
+function initial(): LearningState {
+  return { enabled: false, revision: 0, since: 0, generation: '', items: [] }
+}
+function read(db: Database.Database): LearningState {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_learning_local'").get()) return initial()
+  const row = db.prepare('SELECT state FROM skill_learning_local WHERE id = 1').get() as { state: string } | undefined
+  if (!row) return initial()
+  const parsed: LearningState = JSON.parse(row.state)
+  if (typeof parsed.enabled !== 'boolean' || !Number.isSafeInteger(parsed.revision) ||
+    !Array.isArray(parsed.items) || typeof parsed.generation !== 'string') throw invalidLearning()
+  return parsed
+}
+
+export async function learningSnapshot(): Promise<LearningState> {
+  return read(await getSessionsDb())
+}
+
+export function invalidLearning(conflict = false): Error {
+  const code = conflict ? 'SKILL_LEARNING_CONFLICT' : 'SKILL_LEARNING_INVALID'
+  return Object.assign(new Error(code), { code })
+}
+
+// Do not hold a SQLite lock during filesystem reads, rendering, or tool work.
+export async function changeLearning(
+  edit: (state: LearningState) => boolean,
+  management = false,
+): Promise<LearningState | undefined> {
+  const db = await getSessionsDb()
+  if (management) db.exec('CREATE TABLE IF NOT EXISTS skill_learning_local (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL)')
+  return db.transaction(() => {
+    const state = read(db)
+    if (!edit(state)) return undefined
+    state.revision++
+    if (management) {
+      state.since = Date.now()
+      state.generation = randomUUID()
+    }
+    db.prepare('INSERT INTO skill_learning_local(id,state) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state')
+      .run(JSON.stringify(state))
+    return state
+  }).immediate()
+}
+
+/** A deleted method must not regain its previous hint if recreated under
+ * the same name. Drop its evidence, retaining only the minimal veto. */
+export async function forgetDeletedSkill(name: string) {
+  const subject = fingerprint('private', name)
+  await changeLearning(state => {
+    let changed = false
+    for (const row of state.items) {
+      if (row.subject !== subject || row.status === 'dismissed') continue
+      row.status = 'dismissed'
+      row.outcomes = []
+      delete row.version
+      changed = true
+    }
+    return changed
+  })
+}
+
+export function noteOutcome(
+  state: LearningState, input: Pick<LearningItem, 'id' | 'subject' | 'kind' | 'version'>,
+  task: string, result: Result,
+): boolean {
+  let item = state.items.find(row => row.id === input.id)
+  if (!item) {
+    if (state.items.length >= capacity) {
+      const evict = state.items.findIndex(row => row.status === 'observed')
+      if (evict < 0) return false
+      state.items.splice(evict, 1)
+    }
+    item = { ...input, status: 'observed', outcomes: [] }
+    state.items.push(item)
+  }
+  if (item.status === 'dismissed') return false
+  if (item.subject !== input.subject || item.version !== input.version) {
+    // A second plausible answer, a new edition or changed scope voids the evidence.
+    if (item.locked) return false
+    item.locked = true
+    item.status = 'paused'
+    return true
+  }
+  if (item.status === 'paused') return false
+  const existing = item.outcomes.find(row => row.task === task)
+  if (existing) {
+    if (result !== 'issue' || existing.result === 'issue') return false
+    existing.result = 'issue'
+  } else {
+    item.outcomes.push({ task, result })
+    if (item.outcomes.length > perEntry) item.outcomes.shift()
+  }
+  advance(item, result)
+  return true
+}
+
+function advance(item: LearningItem, result: Result) {
+  if (item.kind === 'hint') {
+    if (result === 'issue') {
+      item.status = 'paused'
+      item.locked = true
+    } else {
+      // One discovery, independent corroboration, then a held-out recovery.
+      // Never promote on frequency alone: each must pass the caller's replay.
+      if (item.outcomes.length > 1) item.status = 'candidate'
+      if (item.outcomes.length >= 3 && item.outcomes.every(row => row.result === 'recovered')) item.status = 'active'
+    }
+  } else if (result === 'issue' || (item.kind === 'suggestion' && item.outcomes.length > 1)) {
+    item.status = 'candidate'
+  }
+}

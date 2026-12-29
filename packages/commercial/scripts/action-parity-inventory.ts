@@ -1425,6 +1425,17 @@ export function buildSystemOperationEntries(
   })
 }
 
+// These controls belong to the signed-in selfhost owner, not to the
+// assistant's operation catalog. Only the exact GET/POST pair is covered.
+function manualOwnerControl(label: string) {
+  if (label === '/api/skills/lifecycle/settings') {
+    return { policy: 'policy.skills.learning.owner.manual_l3', owner: 'skill-management' }
+  }
+  if (label === '/api/codex-native') {
+    return { policy: 'policy.codex.native_plugins.owner.manual_l3', owner: 'plugin-platform' }
+  }
+}
+
 export function buildGatewayBridgeEntries(): ActionParityEntry[] {
   return BRIDGE_API_ALLOWLIST.map((rule): ActionParityEntry => {
     const methods = [...rule.methods].sort()
@@ -1453,9 +1464,8 @@ export function buildGatewayBridgeEntries(): ActionParityEntry[] {
       }
     }
 
-    // The owner dashboard reviews local Codex changes. Its installation and
-    // skill selectors are not the platform plugins.toggle system operation.
-    if (rule.label === '/api/codex-native' && methods.join(',') === 'GET,POST') {
+    const control = manualOwnerControl(rule.label)
+    if (control && methods.join(',') === 'GET,POST') {
       return {
         actionKey: `gateway_bridge:${rule.label}`,
         sourceSurface: 'gateway_bridge',
@@ -1464,11 +1474,11 @@ export function buildGatewayBridgeEntries(): ActionParityEntry[] {
         operationIds: [],
         subAction: null,
         businessHandler: `bridgeAllowlist(proxy=true,methods=${methods.join(',')})`,
-        authoritativePolicyId: 'policy.codex.native_plugins.owner.manual_l3',
+        authoritativePolicyId: control.policy,
         coverageStatus: 'manual_l3',
         businessCapability: 'manual_only',
         criticalDomain: true,
-        owner: 'plugin-platform',
+        owner: control.owner,
         targetMilestone: 'P3',
       }
     }

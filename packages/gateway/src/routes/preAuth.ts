@@ -36,6 +36,7 @@ import type { VerifiedSessionRoutes } from '../contracts/containerRoutes.js'
 import type { CronJobsWithMetaReader } from '../contracts/sessionBackground.js'
 import { SESSION_BACKGROUND_INTERNAL_ROUTES } from './containerBridgeRoutes.js'
 import { TOOL_BROKER_LOCAL_ROUTES } from './toolBrokerLocalRoute.js'
+import { handleSkillWriteIntent } from './skillWriteIntent.js'
 
 export interface PreAuthRoutesIo {
   readonly verifiedSessionRoutes: VerifiedSessionRoutes
@@ -52,6 +53,8 @@ export interface PreAuthRoutesIo {
   ensureDelegateInflightSurface?(): DelegateInflightSurfaceStore
   delegateCancelHost?(): DelegateCancelHost
   ultraSession?: import('../contracts/ultraConsentPort.js').UltraSessionLookup
+  verifySkillWriteCaller?: ReturnType<typeof bindManagedMemory>['verifySkillWriteCaller']
+  skillSession?: (sessionKey: string) => import('../sessionTypes.js').AgentSession | undefined
   ultraOwner?: () => string | undefined
   listCronJobsWithMeta?: CronJobsWithMetaReader
   _handleSkillEvalGenStart(
@@ -138,6 +141,9 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
       const p = decision.param
       const guarded = (pr: Promise<void>) => pr.catch((err) => io.sendInternalError(res, err))
       switch (decision.route) {
+        case 'write-intent':
+          guarded(handleSkillWriteIntent(io, req, res, p))
+          return true
         case 'train-start':
           guarded(io._handleSkillTrainStart(req, res, p))
           return true

@@ -17,6 +17,8 @@ for (const project of [false, true]) {
     await mkdir(skillDir, {recursive: true})
     await writeFile(join(skillDir, 'SKILL.md'), '---\nname: existing-evidence\ndescription: unique registered evidence\n---\nOriginal private evidence.\n')
     const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string,string] => typeof e[1] === 'string'))
+    // Standalone local client: never inherit the test runner's live engine session.
+    for (const key of ['OPENCLAUDE_SESSION_KEY','OC_SESSION_KEY','OPENCLAUDE_ENGINE','OPENCLAUDE_DELEGATE_CONTEXT_FILE','OPENCLAUDE_DELEGATION_DEPTH']) delete env[key]
     Object.assign(env, { HOME: home, OPENCLAUDE_HOME: home, OPENCLAUDE_AGENT_ID: 'personal-butler', OC_USER_ID: '3', OC_IDENTITY_COMPAT_PROFILE: JSON.stringify(profile), OPENCLAUDE_GATEWAY_PORT: '9' })
     for (const key of ['OPENCLAUDE_PROJECT_ID','OPENCLAUDE_BASELINE_SKILLS_DIR','OPENCLAUDE_SKILL_EVAL_MODE','OPENCLAUDE_SKILL_EVAL_EXCLUDE','OPENCLAUDE_SKILL_EVAL_DRAFT_NAME','OC_V3_MASTER_URL','OC_INTERNAL_TOKEN']) delete env[key]
     if (project) env.OPENCLAUDE_PROJECT_ID = '55555555-5555-4555-8555-555555555555'

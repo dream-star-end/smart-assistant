@@ -102,8 +102,8 @@ const DEFAULT_JOBS: CronJob[] = [
 2. Review the last 5-10 turns you find.
 3. Extract durable facts, user preferences, and patterns that should persist across sessions.
 4. Save anything worth keeping as Core memory the memdir way (see the \`# Memory\` section of your system prompt): use Write to create a \`memory/<slug>.md\` file with frontmatter (name / description / type = user|feedback|project|reference), then use Edit to append one index line \`- [标题](memory/<slug>.md) — 钩子\` to \`MEMORY.md\`. Prefer updating an existing file over creating a near-duplicate. Be selective — only things that will actually help next time.
-5. If you notice a pattern of tasks that could be reused, use \`skill_save\` to distill it into a reusable skill.
-6. IMPORTANT: 重点检查今天是否有超过 3 次工具调用的复杂任务。如果有且没有对应 skill,立即用 skill_save 创建。
+5. Look for reusable methods that improved outcomes across independent tasks, not tool counts.
+6. Skills are read-only here. Do not create, update or remove skills automatically.
 7. 如果某条 \`memory/<slug>.md\` 正文过于冗长,先用 \`oc-memory archival-add "..."\` 迁到归档记忆,再删掉该文件并同步移除 \`MEMORY.md\` 里对应那一行。
 8. Write a SHORT summary of what you learned today (max 200 words).
 9. If you learned nothing significant, reply with exactly "[SILENT]" and nothing else.`,
@@ -123,8 +123,8 @@ const DEFAULT_JOBS: CronJob[] = [
    - Duplicate or contradictory memory files → Edit one file to consolidate, delete the redundant \`memory/<slug>.md\`, and sync \`MEMORY.md\` (remove its index line).
    - Obsolete facts (outdated preferences, stale technical details) → delete the stale \`memory/<slug>.md\` and remove its \`MEMORY.md\` index line.
    - Index lines pointing at files that no longer exist, or files missing from the index → fix \`MEMORY.md\` so index and files agree.
-   - Skills that are too narrow/specific → consider deleting with \`skill_delete\`.
-   - Skills with updated_at 超过 30 天 → 检查是否需要刷新或删除。
+   - Check failures against actual user outcomes. Age or infrequent use alone is not evidence of a bad skill.
+   - Skills are read-only here. Do not create, update or remove skills automatically.
    - Archival 中过时的知识 → \`oc-memory archival-delete <id>\`。
 5. Write a SHORT summary of curation actions taken (max 200 words).
 6. If no curation was needed, reply with exactly "[SILENT]".`,
@@ -139,8 +139,8 @@ const DEFAULT_JOBS: CronJob[] = [
 
 1. \`oc-memory session-search "<query>"\` with today's date or recent keywords to find conversations from the last 6 hours.
 2. If no results, try broader search terms (e.g. common topics the user discusses).
-3. For any multi-step task found (3+ tool calls), check \`skill_list()\` for existing coverage.
-4. If a useful new skill pattern is found, \`skill_save\` immediately with concrete steps and commands.
+3. For repeated, independently verified outcomes, check \`skill_search\` for existing coverage.
+4. Skills are read-only here. Do not create, update or remove skills automatically.
 5. Also skim \`MEMORY.md\` and open any relevant \`memory/<slug>.md\` — if an entry is stale or incorrect, Edit the file (or delete it and remove its index line).
 6. If genuinely nothing new to extract or update, reply with exactly "[SILENT]".`,
   },
@@ -185,6 +185,7 @@ function cronSeedFingerprint(job: CronJob): string {
  * earlier), plus the two older heartbeat prompt revisions. Do not replace this
  * allowlist with fuzzy id/name matching. */
 const KNOWN_DEFAULT_CRON_SEED_FINGERPRINTS = new Set([
+  ...DEFAULT_JOBS.map(cronSeedFingerprint),
   // 147a14e8+
   '1080714f0958de174435357d007ecc2bff95cad6272f8415ff677b37f2b7e81c',
   '4290bc62d5dac58463c532212843042224d97f91dda84f54d563b3018e3711f7',
@@ -209,6 +210,18 @@ const KNOWN_DEFAULT_CRON_SEED_FINGERPRINTS = new Set([
  * edit changes the canonical fingerprint and preserves the user's job. */
 export function isUntouchedDefaultCronJob(job: CronJob): boolean {
   return KNOWN_DEFAULT_CRON_SEED_FINGERPRINTS.has(cronSeedFingerprint(job))
+}
+
+/** Resolve obsolete skill instructions at read time for exact personal seeds
+ * only. No schedule changes, no migration writes, and no user-edited jobs. */
+function currentSeedPrompts(file: CronFile): CronFile {
+  for (const job of file.jobs) {
+    const seed = DEFAULT_JOBS.find(row => row.id === job?.id)
+    if (seed && seed.id !== 'heartbeat' && seed.prompt !== job.prompt && isUntouchedDefaultCronJob(job)) {
+      job.prompt = seed.prompt
+    }
+  }
+  return file
 }
 
 /** Atomically write a YAML file by writing to a unique .tmp then renaming. */
@@ -249,7 +262,7 @@ export async function ensureCronFileUnlocked(): Promise<CronFile> {
         await atomicWriteYaml(path, file)
       }
     }
-    return file
+    return currentSeedPrompts(file)
   } catch {
     return { jobs: [] }
   }
@@ -267,7 +280,7 @@ export async function ensureCronFile(): Promise<CronFile> {
     ) {
       return withCronYamlLock(() => ensureCronFileUnlocked())
     }
-    return file
+    return currentSeedPrompts(file)
   } catch (err) {
     if (isEnoentError(err)) {
       return withCronYamlLock(() => ensureCronFileUnlocked())

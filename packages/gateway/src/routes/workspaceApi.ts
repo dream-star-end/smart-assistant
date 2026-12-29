@@ -23,6 +23,7 @@ import type { Logger } from '../logger.js'
 import type { TaskboardHttpContext } from '../taskboard/http.js'
 import type { bindWorkspaceBoard } from '../taskboard/hostBindings.js'
 import { type WebhookRouter, redactWebhookSecret } from '../webhooks.js'
+import { skillLearningRoute } from './skillLearning.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
 export interface WorkspaceApiRoutesIo {
@@ -76,6 +77,7 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
       return true
     },
   ),
+  skillLearningRoute,
   // ── Changelog / Release Notes ──
   predicateRoute(
     'GET /api/changelog',

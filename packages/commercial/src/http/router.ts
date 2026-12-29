@@ -52,6 +52,7 @@ import {
   handleStartMyQqBinding,
   handleUploadResearchLibraryDoc,
 } from './handlers.js'
+import { selfhostOwnerControl } from './containerApiProxy.js'
 import { SELFHEAL_REPAIRS_PREFIX } from './internal/selfhealRepairs.js'
 import { isLiveBrowserStreamTicketPath } from './liveBrowserTicket.js'
 import { redactApiKeyFromUrl } from './proxy/externalGateway/headerSanitizer.js'
@@ -148,6 +149,7 @@ const BLOCKED_FOR_USER_RULES: readonly BlockedForUserRule[] = [
   },
   // 用户级共享技能库与 Clarvy 技能归档箱(OCV5-859):host singleton 兜底
   { re: /^\/api\/skills(\/[A-Za-z0-9_\-]+)?$/, label: '/api/skills' },
+  { re: /^\/api\/skills\/lifecycle\/settings$/, label: '/api/skills/lifecycle/settings' },
   { re: /^\/api\/skills\/(archive\/restore|[^/]+\/archive)$/, label: '/api/skills/:name/archive' },
   // SkillOpt 训练与评测/用例生成家族:落 host singleton = RCE/越权面
   { re: /^\/api\/skills\/[A-Za-z0-9_\-]+\/train$/, label: '/api/skills/:name/train' },
@@ -401,7 +403,7 @@ export function createCommercialHandler(
     const isLiveBrowserTicketPath = isLiveBrowserStreamTicketPath(path)
     const isOursForMaintenance =
       prefixes.some((p) => path === p || path.startsWith(p)) ||
-      path === '/api/codex-native' ||
+      selfhostOwnerControl(path) !== undefined ||
       isSwarmCommandPath ||
       isSessionBgTasksPath ||
       isLiveBrowserTicketPath

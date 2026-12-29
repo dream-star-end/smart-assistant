@@ -375,7 +375,33 @@ const TbTicketSchema = Type.Object({ id: OptStr, identifier: OptStr, projectId: 
 const TbTicketEnvelope = Type.Object({ ok: OptBool, ticket: Type.Optional(TbTicketSchema) })
 const TbVersionReq = Type.Object({ expectedVersion: Type.Optional(NonNegInt) })
 
-// ─── Canonical Route Contract Registry (109 Routes Across 14 Domains) ────────
+// User-owned learning settings. No skill content, target principal or
+// evidence payload may cross this control surface.
+const LearningId = Type.String({ pattern: '^[a-f0-9]{64}$' })
+const LearningRevision = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
+const LearningAction = Type.Union([
+  Type.Object({
+    revision: LearningRevision,
+    action: Type.Union([Type.Literal('enable'), Type.Literal('disable'), Type.Literal('clear')]),
+  }, { additionalProperties: false }),
+  Type.Object({
+    revision: LearningRevision,
+    action: Type.Union([Type.Literal('pause'), Type.Literal('resume'), Type.Literal('revert')]),
+    id: LearningId,
+  }, { additionalProperties: false }),
+])
+const LearningSummary = Type.Object({
+  enabled: Bool,
+  revision: LearningRevision,
+  items: Type.Array(Type.Object({
+    id: LearningId, name: Str, reason: Str,
+    kind: Type.Union([Type.Literal('suggestion'), Type.Literal('review'), Type.Literal('hint')]),
+    status: Type.Union([Type.Literal('observed'), Type.Literal('candidate'), Type.Literal('active'), Type.Literal('paused')]),
+    locked: Type.Optional(Bool), views: NonNegInt, issues: NonNegInt, verified: NonNegInt, unknown: NonNegInt,
+  }, { additionalProperties: false })),
+}, { additionalProperties: false })
+
+// ─── Canonical Route Contract Registry ───────────────────────────────────────
 export interface HttpRouteContractDef {
   readonly domain: HttpRestContractDomain
   readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -479,7 +505,7 @@ export const HTTP_REST_CONTRACTS_MAP = {
   'POST /api/marketplace/my-publishes/:id/withdraw': { domain: 'marketplace', method: 'POST', path: '/api/marketplace/my-publishes/:id/withdraw', response: OkFlexResp },
   'GET /api/marketplace/my-agents': { domain: 'marketplace', method: 'GET', path: '/api/marketplace/my-agents', response: ItemsFlexResp },
   'GET /api/marketplace/:slug': { domain: 'marketplace', method: 'GET', path: '/api/marketplace/:slug', response: Type.Object({ item: OptOpenRec, slug: OptStr }) },
-  // ── 11. agents (11) ──
+  // ── 11. agents (13) ──
   'GET /api/agents': { domain: 'agents', method: 'GET', path: '/api/agents', response: Type.Object({ agents: OptOpenArr, items: OptOpenArr }) },
   'POST /api/agents': { domain: 'agents', method: 'POST', path: '/api/agents', request: Type.Object({ id: OptStr, name: OptStr, model: OptStr, description: OptStr }), response: Type.Object({ ok: OptBool, agent: OptOpenRec, id: OptStr }) },
   'GET /api/agents/:id': { domain: 'agents', method: 'GET', path: '/api/agents/:id', response: Type.Object({ agent: OptOpenRec, id: OptStr }) },
@@ -490,6 +516,8 @@ export const HTTP_REST_CONTRACTS_MAP = {
   'GET /api/agents/:id/context-health': { domain: 'agents', method: 'GET', path: '/api/agents/:id/context-health', response: Type.Object({ agentId: OptStr, files: OptOpenArr }) },
   'GET /api/agents/:id/memory/memory': { domain: 'agents', method: 'GET', path: '/api/agents/:id/memory/memory', response: Type.Object({ content: OptStr, entries: OptOpenArr }) },
   'GET /api/skills': { domain: 'agents', method: 'GET', path: '/api/skills', response: Type.Object({ skills: OptOpenArr, items: OptOpenArr }) },
+  'GET /api/skills/lifecycle/settings': { domain: 'agents', method: 'GET', path: '/api/skills/lifecycle/settings', response: LearningSummary },
+  'POST /api/skills/lifecycle/settings': { domain: 'agents', method: 'POST', path: '/api/skills/lifecycle/settings', request: LearningAction, response: LearningSummary },
   'GET /api/collaboration-config': { domain: 'agents', method: 'GET', path: '/api/collaboration-config', response: Type.Object({ enabled: OptBool, agents: OptOpenArr }) },
   // ── 12. apiKeys (5) ──
   'GET /api/me/api-keys': { domain: 'apiKeys', method: 'GET', path: '/api/me/api-keys', response: Type.Object({ keys: OptOpenArr, items: OptOpenArr }) },

@@ -22,6 +22,7 @@ import { PromptPrivacyUnavailableError } from '../promptPrivacyPolicy.js'
 import { notePrivacyRejection } from '../contracts/routeDispatchFrames.js'
 import { getSystemHelpBootstrap } from '../systemHelpFrames.js'
 import { admittedBuildMode } from './buildModeAdmission.js'
+import { bindSkillWriteIntent } from '../contracts/skillWriteIntent.js'
 import type {
   ExtendedInboundMessage,
   ExternalImageEditQueueState,
@@ -124,6 +125,7 @@ function buildReplayLifecycle(opts: {
     clientMessageId: opts.safeClientMessageId,
     onStart: () => {
       deferred = false
+      bindSkillWriteIntent(opts.failoverReplay?.getActiveSession?.() ?? opts.session, opts.frame, opts.safeClientMessageId)
       if (!ringOpen) {
         opts.host._outboundRing.beginActiveTurn(opts.sessionKey, opts.safeClientMessageId)
         ringOpen = true

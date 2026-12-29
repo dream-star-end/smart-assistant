@@ -23,13 +23,22 @@
 //       SKILL.md     — candidate frontmatter + body (absent for op='delete')
 //       draft.json   — SkillDraftRecord metadata (op, baseVersion, rationale, ...)
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { type Dirent, existsSync, realpathSync } from 'node:fs'
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { paths } from './paths.js'
+import { archiveUserSkill } from './contextArchive/skillArchive.js'
+import { withSkillSaveLock } from './skillAssetPreservation.js'
+import { reviewBase, writeReviewedSkill } from './skillReviewBundle.js'
 import {
+  type SkillContent,
   type SkillFrontmatter,
+  SkillStore,
+  buildUserSkillStore,
+  isPlatformReservedSkillName,
+  MAX_SKILL_HISTORY_VERSIONS,
+  pruneSkillHistoryDir,
   formatFrontmatter,
   parseFrontmatter,
   validateSkillName,
@@ -50,6 +59,9 @@ export interface SkillDraftRecord {
   op: SkillDraftOp
   /** Authoritative version this draft was derived from (diff "old" side); null for a brand-new skill. */
   baseVersion: string | null
+  /** Undefined on pre-lifecycle drafts; null explicitly pins absence. */
+  baseDigest?: string | null
+  candidateDigest?: string
   /** Why this change — training evidence, or a user's comment note. */
   rationale: string
   authoredBy: SkillDraftAuthor
@@ -95,6 +107,8 @@ export interface WriteSkillDraftInput {
    * a brand-new skill with no authoritative base.
    */
   baseVersion?: string | null
+  /** Already authorized row supplied by the proposal handler, never by tool arguments. */
+  baseSkill?: SkillContent | null
 }
 
 /**
@@ -110,6 +124,55 @@ function resolveDraftsRoot(): string {
     throw new Error(`skillDraftsDir must resolve within home (${paths.home})`)
   }
   return resolved
+}
+
+function candidateDigest(op: SkillDraftOp, raw: string, evals?: string) {
+  return createHash('sha256').update(JSON.stringify([op, raw, evals])).digest('hex')
+}
+
+function ownsSkillPath(row: SkillContent, name: string) {
+  return row.name === name && row.path === join(paths.sharedSkillsDir, name)
+}
+
+function conflict(): never {
+  throw new Error('技能内容、来源或权限已变化，原草稿仍保留。请核对当前版本后重新提议。')
+}
+
+async function checkedBase(draft: SkillDraftContent) {
+  const { name, op, baseVersion, baseDigest } = draft.record
+  if (baseDigest === undefined || !draft.record.candidateDigest) {
+    throw new Error('该草稿缺少原版快照，未覆盖现有技能。请按当前版本重新提议。')
+  }
+  if (draft.record.candidateDigest !== candidateDigest(op, draft.rawContent, draft.evalsJson)) conflict()
+  if (await isPlatformReservedSkillName(name)) conflict()
+  const row = await buildUserSkillStore().view(name)
+  if (typeof row === 'string' || (op === 'create') !== (row === null)) conflict()
+  if (row && !ownsSkillPath(row, name)) conflict()
+  if (op === 'create' && existsSync(join(paths.sharedSkillsDir, name))) conflict()
+  if ((row?.version ?? null) !== baseVersion || (await reviewBase(row)) !== baseDigest) conflict()
+  return row
+}
+
+async function applyReviewedDraft(draft: SkillDraftContent) {
+  const current = await checkedBase(draft)
+  const { name, op } = draft.record
+  if (op === 'delete') {
+    const result = await archiveUserSkill(paths.sharedSkillsDir, name, { reason: 'reviewed_skill_draft', actor: 'user' })
+    return result.entry ? { ok: true } : { ok: false, error: '归档失败，草稿已保留' }
+  }
+  const result = await writeReviewedSkill({
+    root: paths.sharedSkillsDir,
+    current,
+    meta: { name, description: draft.meta.description, tags: draft.meta.tags ?? current?.tags },
+    body: draft.body,
+    evals: draft.evalsJson,
+    stage: sharedDir => new SkillStore('main', { sharedDir }),
+    verify: async () => { await checkedBase(draft) },
+  })
+  if (current && result.ok) {
+    await pruneSkillHistoryDir(join(current.path, 'history'), paths.sharedSkillsDir, MAX_SKILL_HISTORY_VERSIONS)
+  }
+  return result
 }
 
 export class SkillDraftStore {
@@ -143,34 +206,47 @@ export class SkillDraftStore {
       }
     }
 
+    await mkdir(this.root, { recursive: true })
+    return withSkillSaveLock(this.root, input.runId + '.' + name, () => this.writeLocked(input, op, name))
+  }
+
+  private async writeLocked(input: WriteSkillDraftInput, op: SkillDraftOp, name: string) {
     const skillDir = join(this.runDir(input.runId), name)
     await mkdir(skillDir, { recursive: true })
     // Re-verify the staged dir stays within the drafts root (guards symlinked dirs).
     const realDir = await realpath(skillDir)
-    if (!realDir.startsWith(this.root + sep)) {
+    if (realDir !== skillDir || !realDir.startsWith(this.root + sep)) {
       return { ok: false, error: 'draft directory resolves outside drafts root' }
     }
 
     // Preserve original createdAt across re-writes.
     const now = new Date().toISOString()
     const existing = await this.readRecord(input.runId, name)
+    let baseDigest = existing?.baseDigest
+    if (input.baseSkill !== undefined) {
+      if (input.baseSkill && !ownsSkillPath(input.baseSkill, name)) {
+        return { ok: false, error: '非当前个人技能，不能提议修改' }
+      }
+      const digest = await reviewBase(input.baseSkill)
+      if (existing && digest !== existing.baseDigest) {
+        return { ok: false, error: '基线已变动，请重新发起提议' }
+      }
+      baseDigest = digest
+    }
     const record: SkillDraftRecord = {
       runId: input.runId,
       name,
       op,
-      baseVersion: existing?.baseVersion ?? null,
+      baseVersion: existing ? existing.baseVersion : input.baseSkill?.version ?? input.baseVersion ?? null,
+      baseDigest,
       rationale: input.rationale ?? existing?.rationale ?? '',
       authoredBy: input.authoredBy ?? 'ai',
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     }
-    // Caller may pin the authoritative base version on the first write; re-writes
-    // omit it and inherit the prior value (preserved via `existing` above).
-    if (typeof input.baseVersion !== 'undefined') {
-      record.baseVersion = input.baseVersion ?? null
-    }
 
     if (op === 'delete') {
+      record.candidateDigest = candidateDigest(op, '')
       // A delete proposal carries no SKILL.md; remove any prior candidate body.
       await this.atomicWrite(join(realDir, 'draft.json'), `${JSON.stringify(record, null, 2)}\n`)
       await rm(join(realDir, 'SKILL.md'), { force: true }).catch(() => {})
@@ -178,10 +254,11 @@ export class SkillDraftStore {
     }
 
     const content = `${formatFrontmatter(input.meta)}\n\n${input.body.trim()}\n`
+    const incoming = input.evalsJson?.trim() ? input.evalsJson : undefined
+    const evals = incoming ?? (await this.safeRead(join(realDir, 'evals.json')))
+    record.candidateDigest = candidateDigest(op, content, evals ?? undefined)
     await this.atomicWrite(join(realDir, 'SKILL.md'), content)
-    if (typeof input.evalsJson === 'string' && input.evalsJson.trim()) {
-      await this.atomicWrite(join(realDir, 'evals.json'), input.evalsJson)
-    }
+    if (incoming) await this.atomicWrite(join(realDir, 'evals.json'), incoming)
     await this.atomicWrite(join(realDir, 'draft.json'), `${JSON.stringify(record, null, 2)}\n`)
     return { ok: true }
   }
@@ -189,7 +266,7 @@ export class SkillDraftStore {
   /** Set the authoritative base version a draft is diffed against. */
   async setBaseVersion(runId: string, name: string, baseVersion: string | null): Promise<void> {
     const record = await this.readRecord(runId, name)
-    if (!record) return
+    if (!record || record.baseDigest !== undefined) return
     record.baseVersion = baseVersion
     record.updatedAt = new Date().toISOString()
     const realDir = await realpath(join(this.runDir(runId), name))
@@ -213,7 +290,7 @@ export class SkillDraftStore {
     const raw = await this.safeRead(join(this.runDir(runId), name, 'SKILL.md'))
     if (!raw) return null
     const { meta, body } = parseFrontmatter(raw)
-    if (!meta.name || !meta.description) return null
+    if (meta.name !== name || !meta.description) return null
     const evalsJson =
       (await this.safeRead(join(this.runDir(runId), name, 'evals.json'))) ?? undefined
     return {
@@ -262,6 +339,26 @@ export class SkillDraftStore {
     return out.sort((a, b) => a.name.localeCompare(b.name))
   }
 
+  /** Explicitly reviewed gateway operation. The first proposal's pin must
+   * match both when the target is locked and immediately before publication. */
+  async mergeDraft(runId: string, name: string): Promise<{ ok: boolean; error?: string }> {
+    if (!VALID_RUN_ID_RE.test(runId) || !validateSkillName(name).ok) return { ok: false, error: 'invalid draft' }
+    try {
+      return await withSkillSaveLock(this.root, runId + '.' + name, async () => {
+        const draft = await this.readDraft(runId, name)
+        if (!draft) return { ok: false, error: '草稿不可用，请刷新后重试' }
+        await mkdir(paths.sharedSkillsDir, { recursive: true })
+        if (await realpath(paths.sharedSkillsDir) !== join(await realpath(paths.home), 'skills')) conflict()
+        const result = await withSkillSaveLock(paths.sharedSkillsDir, name, () => applyReviewedDraft(draft))
+        if (!result.ok) return result
+        const removed = await this.deleteDraft(runId, name)
+        return removed.ok ? result : { ok: false, error: '已合并，但未能清理草稿，请刷新核对' }
+      })
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : '合并失败，草稿已保留' }
+    }
+  }
+
   /** Discard a single draft within a run. */
   async deleteDraft(runId: string, name: string): Promise<{ ok: boolean }> {
     if (!VALID_RUN_ID_RE.test(runId) || !validateSkillName(name).ok) return { ok: false }
@@ -289,7 +386,8 @@ export class SkillDraftStore {
     if (!raw) return null
     try {
       const parsed = JSON.parse(raw) as SkillDraftRecord
-      if (parsed && typeof parsed.name === 'string' && typeof parsed.op === 'string') return parsed
+      if (parsed && parsed.name === name && parsed.runId === runId &&
+          (parsed.op === 'create' || parsed.op === 'update' || parsed.op === 'delete')) return parsed
     } catch {}
     return null
   }

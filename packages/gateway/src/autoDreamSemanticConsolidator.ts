@@ -2,20 +2,22 @@
  * L2 Semantic Auto-Consolidation Engine (OCV5-841 Wave 2).
  *
  * Automatically merges duplicate/overlapping Core memories into concise evergreen notes
- * (via 100% reversible archive-first `applySemanticMemoryMerge`) and archives redundant
- * user skills using compact metadata only, enforcing:
- *  - B2: Shared-skill maintenance permission & agent visibility scope superset check.
+ * (via 100% reversible archive-first `applySemanticMemoryMerge`) and suggests duplicate
+ * user skills for review using compact metadata only, enforcing:
+ *  - B2: Shared-skill maintenance permission and matching agent visibility.
  *  - B6: Explicit strict L2 JSON schemas (`L2_MEMORY_MERGE_SCHEMA` / `L2_SKILL_DEDUP_SCHEMA`);
  *        schema mismatches are recorded in `errors[]` (never silently treated as 0 hits).
  *  - B7: Real abortable timeouts (`AbortSignal`), stop-loop on timeout/abort, per-call
  *        authorization re-check (`isStillAuthorized`), and hard call cap (`MAX_L2_CALLS_PER_RUN = 4`).
  *  - B8: Pre-LLM source `sha256` binding (`expectedSourceShas`) and fresh disk re-verification
- *        of both kept & candidate skills immediately before `archiveUserSkill`.
+ *        of suggested duplicate pairs (review only; no automatic write authority).
  *  - B10: Full-content `scanMemoryContent` BEFORE sending any memory or skill to the LLM.
  *  - W1: Exact UTF-8 byte budgets (`MAX_CLUSTER_BYTES = 12_288`, `MAX_SKILL_METADATA_BYTES = 16_384`).
  */
 import { autoSemanticConsolidation } from './settings/sessionPolicy.js'
-import { applySkillDedup, readFreshSkillDiskState } from './autoDreamSkillDedup.js'
+import {
+  reviewableSkills, reviewSkillDuplicates, type EligibleUserSkillMeta, type SkillReviewPair,
+} from './autoDreamSkillDedup.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
@@ -27,8 +29,6 @@ import {
   appendContextHygieneRun,
   applyOversizedMemoryDistill,
   applySemanticMemoryMerge,
-  classifySkillTier,
-  getLocalSkillUsageMap,
   isSkillScopeSuperset,
   isMemoryExpired,
   memoryCalendarDate,
@@ -55,6 +55,7 @@ import {
   openDeferredPriority,
   UndispatchedConsolidation,
 } from './autoDreamDeferred.js'
+export type { EligibleUserSkillMeta } from './autoDreamSkillDedup.js'
 export { applyAcePlaybookUpdates, type AcePlaybookDelta }
 
 export const MAX_CLUSTER_BYTES = 12_288
@@ -226,18 +227,6 @@ export interface CoreMemoryCluster {
   totalChars: number
 }
 
-export interface EligibleUserSkillMeta {
-  name: string
-  description: string
-  tags: string[]
-  bytes: number
-  useCount30d: number
-  tier: 'hot' | 'warm' | 'cold'
-  priority: number
-  layer: 'user'
-  agentsScope: readonly string[]
-}
-
 export interface SemanticModelInvocation {
   evidence?: unknown
   memoryJob?: 'organize' | 'synthesize' | 'resolve'
@@ -290,6 +279,8 @@ export interface SemanticConsolidationResult {
   aceMemoriesUpdated?: number
   distilledOversizedMemories: number
   duplicateSkillsArchived: number
+  /** Ephemeral suggestions. Never treated as a batch, action or authorization. */
+  skillReviewPairs?: readonly SkillReviewPair[]
   semanticSummary: string
   errors: string[]
 }
@@ -520,39 +511,13 @@ export function selectOversizedMemories(
     .map((item) => item.entry)
 }
 
-/** Scan eligible user skills (strictly `layer === 'user'`, `priority < 60`, and passes B10 full scan). */
+// Keep the existing API for callers supplying a DB. Views are not outcomes.
 export async function loadEligibleUserSkillsMetadata(
   skillsDir: string,
-  sessionsDb?: SkillUsageDbLike,
+  _sessionsDb?: SkillUsageDbLike,
+  agentId = 'main',
 ): Promise<EligibleUserSkillMeta[]> {
-  let entries: string[]
-  try {
-    entries = await readdir(skillsDir)
-  } catch {
-    return []
-  }
-  const usageMap = await getLocalSkillUsageMap(sessionsDb ? { db: sessionsDb } : undefined).catch(() => null)
-  const out: EligibleUserSkillMeta[] = []
-  for (const name of entries.sort()) {
-    if (name.startsWith('.') || name === 'skills-archive') continue
-    const fresh = await readFreshSkillDiskState(skillsDir, name)
-    if (!fresh || !fresh.exists || !fresh.safe || !fresh.isUserLayer || fresh.priority >= 60) continue
-    const usage = usageMap?.get(name.toLowerCase())
-    const useCount30d = usage?.useCount ?? 0
-    const tier = classifySkillTier(usage ?? null, { priority: fresh.priority })
-    out.push({
-      name,
-      description: fresh.description,
-      tags: fresh.tags,
-      bytes: fresh.bytes,
-      useCount30d,
-      tier,
-      priority: fresh.priority,
-      layer: 'user',
-      agentsScope: fresh.scope,
-    })
-  }
-  return out
+  return reviewableSkills(skillsDir, agentId)
 }
 
 export function shouldRunSemanticConsolidation(params: {
@@ -710,7 +675,9 @@ function buildMemoryClusterPrompt(cluster: CoreMemoryCluster): string {
   return buildAceClusterPromptText(cluster.files)
 }
 
-export function buildSkillDedupPrompt(skills: readonly EligibleUserSkillMeta[]): string {
+export function buildSkillDedupPrompt(
+  skills: readonly EligibleUserSkillMeta[], submitted?: EligibleUserSkillMeta[],
+): string {
   const payload: Array<Record<string, unknown>> = []
   let totalBytes = 2 // "[]"
   for (const s of skills) {
@@ -719,19 +686,18 @@ export function buildSkillDedupPrompt(skills: readonly EligibleUserSkillMeta[]):
       description: s.description,
       tags: s.tags,
       bytes: s.bytes,
-      useCount30d: s.useCount30d,
-      tier: s.tier,
       agents: [...s.agentsScope],
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(item), 'utf8')
     if (totalBytes + serializedBytes + 1 > MAX_SKILL_METADATA_BYTES) break
     payload.push(item)
+    submitted?.push(s)
     totalBytes += serializedBytes + 1
   }
   return [
-    'You are a careful skill library deduplicator.',
+    'You are reviewing potential duplicate skills.',
     'Below is metadata ONLY for user-created skills (never platform or pinned skills).',
-    'Identify ONLY high-confidence duplicate/redundant skills where an older or unused skill (`useCount30d: 0`) is clearly duplicated by a newer/more active skill whose `agents` scope covers all agents of the redundant skill.',
+    'Suggest ONLY high-confidence duplicate workflows with identical agent scope for review. No write or archive will be performed.',
     'If unsure, return `{"duplicate_skills":[]}`.',
     'Return STRICT JSON ONLY with schema:',
     '{"duplicate_skills":[{"archiveName":"redundant-skill","keptName":"canonical-skill","reason":"..."}]}',
@@ -739,6 +705,29 @@ export function buildSkillDedupPrompt(skills: readonly EligibleUserSkillMeta[]):
     'User skill metadata JSON:',
     JSON.stringify(payload),
   ].join('\n')
+}
+
+async function reviewUserSkills(
+  opts: SemanticConsolidationOptions,
+  submitted: EligibleUserSkillMeta[],
+  request: Omit<SemanticModelInvocation, 'signal'>,
+  timeoutMs: number,
+  checkAuthorized: () => Promise<boolean>,
+  errors: string[],
+): Promise<SkillReviewPair[]> {
+  const result = await callModelWithAbortableTimeout(opts.runModel, request, timeoutMs)
+  if (!result.ok) {
+    errors.push(`skills_${result.error}`)
+    return []
+  }
+  const parsed = parseModelJsonObject(result.output)
+  if (!parsed || !Array.isArray(parsed.duplicate_skills)) {
+    errors.push(parsed ? 'skills_schema_mismatch' : 'skills_invalid_json')
+    return []
+  }
+  return reviewSkillDuplicates(
+    opts.skillsDir, opts.agentId, submitted, parsed.duplicate_skills, checkAuthorized,
+  )
 }
 
 function validateMemoryClusterProposal(
@@ -1086,7 +1075,6 @@ function buildHumanSemanticSummary(counts: {
   mergedMemorySources: number
   supersededMemoriesArchived: number
   distilledOversizedMemories: number
-  duplicateSkillsArchived: number
 }): string {
   const parts: string[] = []
   if (counts.mergedMemoryGroups > 0) {
@@ -1099,9 +1087,6 @@ function buildHumanSemanticSummary(counts: {
   }
   if (counts.distilledOversizedMemories > 0) {
     parts.push(`精简蒸馏 ${counts.distilledOversizedMemories} 篇超长记忆`)
-  }
-  if (counts.duplicateSkillsArchived > 0) {
-    parts.push(`收纳 ${counts.duplicateSkillsArchived} 个重复或久未使用的技能`)
   }
   if (parts.length === 0) return ''
   return `${parts.join('，')}，随时可在已收纳记录恢复`
@@ -1145,7 +1130,7 @@ export async function runSemanticConsolidation(
     !isMemoryExpired(parseMemoryFrontmatter(entry.rawContent).fm.expires, today))
   const oversizedFiles = selectOversizedMemories(liveFiles)
   const eligibleSkills = allowSharedSkills
-    ? await loadEligibleUserSkillsMetadata(opts.skillsDir, opts.sessionsDb)
+    ? await loadEligibleUserSkillsMetadata(opts.skillsDir, opts.sessionsDb, opts.agentId)
     : []
 
   const gate = shouldRunSemanticConsolidation({
@@ -1190,13 +1175,12 @@ export async function runSemanticConsolidation(
   let mergedMemorySources = 0
   let supersededMemoriesArchived = reviewed?.archived ? 1 : 0
   let distilledOversizedMemories = 0
-  let duplicateSkillsArchived = 0
+  let skillReviewPairs: SkillReviewPair[] = []
   let bytesFreed = reviewed?.archived?.bytes ?? 0
   let callsUsed = 0
   let clustersEvaluated = 0
   let stoppedEarly = false
   const archivedMemoryFiles: string[] = reviewed?.archived ? [reviewed.archived.file] : []
-  const archivedSkillNames: string[] = []
   const phaseAConsumedSlugs = new Set<string>()
 
   const checkAuthorized = async (): Promise<boolean> => {
@@ -1425,37 +1409,16 @@ export async function runSemanticConsolidation(
     }
   }
 
-  // Phase B: Metadata-only user skill semantic dedup (<=16 KiB UTF-8, B2 + B6 + B7 + B8)
+  // Phase B shares the existing call budget; a review is not an archive.
   if (!stoppedEarly && allowSharedSkills && eligibleSkills.length >= 2 && callsUsed < maxCalls) {
-    if (await checkAuthorized()) {
+    const submitted: EligibleUserSkillMeta[] = []
+    const prompt = buildSkillDedupPrompt(eligibleSkills, submitted)
+    if (submitted.length >= 2 && await checkAuthorized()) {
       callsUsed += 1
-      const res = await callModelWithAbortableTimeout(
-        opts.runModel,
-        {
-          attemptId: randomUUID(),
-          agentId: opts.agentId,
-          userId,
-          model,
-          memoryJob: 'organize',
-          prompt: buildSkillDedupPrompt(eligibleSkills),
-          outputSchema: L2_SKILL_DEDUP_SCHEMA,
-        },
-        timeoutMs,
-      )
-      if (!res.ok) {
-        errors.push(`skills_${res.error}`)
-      } else {
-        const parsed = parseModelJsonObject(res.output)
-        if (!parsed) {
-          errors.push('skills_invalid_json')
-        } else if (!Array.isArray(parsed.duplicate_skills)) {
-          errors.push('skills_schema_mismatch')
-        } else {
-          await applySkillDedup(opts.skillsDir, batchId, eligibleSkills, parsed.duplicate_skills,
-            checkAuthorized, archivedSkillNames)
-          duplicateSkillsArchived = archivedSkillNames.length
-        }
-      }
+      skillReviewPairs = await reviewUserSkills(opts, submitted, {
+        attemptId: randomUUID(), agentId: opts.agentId, userId, model, memoryJob: 'organize',
+        prompt, outputSchema: L2_SKILL_DEDUP_SCHEMA,
+      }, timeoutMs, checkAuthorized, errors)
     }
   }
 
@@ -1464,7 +1427,6 @@ export async function runSemanticConsolidation(
     mergedMemorySources,
     supersededMemoriesArchived,
     distilledOversizedMemories,
-    duplicateSkillsArchived,
   })
   const hasChanges = Boolean(semanticSummary || aceRes.updated)
 
@@ -1476,18 +1438,19 @@ export async function runSemanticConsolidation(
     ...(hasChanges ? { lastBatchId: batchId, lastSummary: semanticSummary } : {}),
   }).catch(() => {})
 
-  if (hasChanges) {
+  if (hasChanges || skillReviewPairs.length) {
     const isoNow = new Date(nowMs).toISOString()
     await appendContextHygieneRun(opts.agentDir, {
       runId: randomUUID(),
-      batchId,
+      batchId: hasChanges ? batchId : null,
       agentId: opts.agentId,
       mode: 'auto',
       dryRun: false,
       startedAt: isoNow,
       finishedAt: new Date(Date.now()).toISOString(),
       expiredMemoriesArchived: supersededMemoriesArchived,
-      coldSkillsArchived: duplicateSkillsArchived,
+      coldSkillsArchived: 0,
+      duplicateSkillsSuggested: skillReviewPairs.length,
       skillHistoriesPruned: 0,
       archivalDecayed: 0,
       archivalCleaned: 0,
@@ -1496,7 +1459,7 @@ export async function runSemanticConsolidation(
       mergedMemorySources,
       semanticSummary,
       archivedMemoryFiles,
-      archivedSkillNames,
+      archivedSkillNames: [],
       errors,
     }).catch((err) => {
       errors.push(`append_hygiene_${err instanceof Error ? err.message : String(err)}`)
@@ -1512,7 +1475,8 @@ export async function runSemanticConsolidation(
     mergedMemorySources,
     supersededMemoriesArchived,
     distilledOversizedMemories,
-    duplicateSkillsArchived,
+    duplicateSkillsArchived: 0,
+    duplicateSkillsSuggested: skillReviewPairs.length,
     errorCount: errors.length,
   })
 
@@ -1525,7 +1489,8 @@ export async function runSemanticConsolidation(
     supersededMemoriesArchived,
     ...aceResultFields(aceRes),
     distilledOversizedMemories,
-    duplicateSkillsArchived,
+    duplicateSkillsArchived: 0,
+    skillReviewPairs,
     semanticSummary,
     errors,
   }
