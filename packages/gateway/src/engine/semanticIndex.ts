@@ -1,6 +1,10 @@
 import { digest } from '../contracts/engineRecallTopic.js'
 
-export interface Candidate { file: string; title: string; hook: string; rank: number }
+export interface Candidate {
+  file: string; title: string; hook: string; rank: number
+  /** Opaque version of this specific source; not part of the model projection. */
+  feedbackVersion?: string
+}
 export interface RecallProof {
   observe?: (event: 'query_request' | 'document_request' | 'document_join' | 'rate_limited' |
     'rate_wait' | 'rate_deferred' | 'decision_request' | 'decision_unavailable' | 'query_failed' |

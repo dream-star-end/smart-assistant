@@ -28,7 +28,8 @@ type Window = {
 // on rollout is harmless; only independently eligible candidates can use it.
 const windows = new Map<string, Window>()
 const log = createLogger({ module: 'taskRecallFeedback' })
-const fingerprint = ({ file, title, hook }: Candidate) => digest(JSON.stringify([file, title, hook]))
+export const feedbackNote = ({ file, title, hook, feedbackVersion }: Candidate) =>
+  digest(JSON.stringify([file, title, hook, feedbackVersion]))
 
 export function clearRecallFeedback(agentId?: string) {
   if (!agentId) return windows.clear()
@@ -81,7 +82,7 @@ function measure(rows: readonly Candidate[], answer: string, query: string): Mat
   for (const row of rows) {
     const kind = observableKind(row.hook, facts)
     if (kind && !cues[kind].test(query)) {
-      matches.push({ id: fingerprint(row), kind, lines: kind === 'lines' ? lines : undefined })
+      matches.push({ id: feedbackNote(row), kind, lines: kind === 'lines' ? lines : undefined })
     }
   }
   return matches
@@ -127,7 +128,7 @@ export function beginRecallFeedback(input: Start) {
   const key = digest(JSON.stringify([input.agentId, input.sessionKey]))
   if (!input.allowed || !input.sessionKey || !input.agentId) {
     windows.delete(key)
-    return { bias: (_row: Candidate) => 0, finish: (_result: Result) => {} }
+    return { bias: (_row: Candidate) => 0, finish: (_result: Result) => undefined }
   }
   const scope = digest(JSON.stringify([input.userId ?? null, input.projectId ?? null]))
   const { state, previous } = openWindow(key, digest(input.agentId), scope)
@@ -138,7 +139,7 @@ export function beginRecallFeedback(input: Start) {
   return {
     bias: (row: Candidate) => {
       if (settled || !live()) return 0
-      const id = fingerprint(row)
+      const id = feedbackNote(row)
       return signal?.id === id ? signal.weight : state.weights.get(id) ?? 0
     },
     finish: ({ rows, answer, completed, current }: Result) => {
@@ -149,7 +150,7 @@ export function beginRecallFeedback(input: Start) {
         return
       }
       if (signal) state.weights.set(signal.id, signal.weight)
-      const unique = [...new Map(rows.map(row => [fingerprint(row), row])).values()]
+      const unique = [...new Map(rows.map(row => [feedbackNote(row), row])).values()]
       state.preceding = measure(unique, answer, input.query)
       for (const match of state.preceding) {
         const old = state.weights.get(match.id) ?? 0
@@ -164,6 +165,7 @@ export function beginRecallFeedback(input: Start) {
         explicitApproval: signal?.weight === 0.5,
         reworkSignal: previous.length > 0 && /重做|返工|重写|重新来|又错|说过了/u.test(input.query.slice(0, 80)),
       })
+      return { matches: state.preceding, signal }
     },
   }
 }

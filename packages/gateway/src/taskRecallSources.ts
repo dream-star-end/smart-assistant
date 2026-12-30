@@ -1,10 +1,11 @@
 import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   canEmbedMemoryText, isMemoryExpired, memoryCalendarDate, MEMORY_FILE_RE,
   MemoryDir, parseMemoryAceMeta, parseMemoryFrontmatter, scanMemoryContent,
 } from '@openclaude/storage'
 import { readTurnContext } from './contextFacade.js'
-import { recallPointer } from './contracts/engineRecallTopic.js'
+import { digest, recallPointer } from './contracts/engineRecallTopic.js'
 import { memoryRanker } from './engine/astraMemoryRanking.js'
 import type { Candidate } from './engine/semanticIndex.js'
 import { memoryControls } from './contracts/featurePorts.js'
@@ -47,6 +48,8 @@ async function coreSources(session: AgentSession, query: string, live: () => boo
     const title = fm.name?.trim()
     const hook = fm.description?.trim()
     if (!title || !hook || !canEmbedMemoryText(title) || !canEmbedMemoryText(hook)) return
+    const meta = await stat(join(dir.dirPath(), file), { bigint: true })
+    const feedbackVersion = digest(`${note.version}:${meta.ino}:${meta.ctimeNs}`)
     const verify = async () => {
       if (!live() || isMemoryExpired(fm.expires, memoryCalendarDate())) return false
       const fresh = await dir.readReadonly(file)
@@ -56,7 +59,7 @@ async function coreSources(session: AgentSession, query: string, live: () => boo
       return live() && origin.sourceSessionVerified === true
     }
     return {
-      row: { file, title, hook, rank: rank(title, hook) },
+      row: { file, title, hook, rank: rank(title, hook), feedbackVersion },
       facet: fm.type === 'user' ? 'preference' : fm.type === 'feedback' ? 'correction' : 'reference',
       verify,
     }

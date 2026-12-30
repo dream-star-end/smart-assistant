@@ -5,6 +5,7 @@ import type { Goal } from './taskMemoryIntent.js'
 /** Evidence affects the order of plausible memories, never their eligibility. */
 export interface TaskRanking {
   stage: Goal['stage']
+  prior?: Promise<(row: Candidate) => number>
   bias(row: Candidate): number
   facet(row: Candidate): 'preference' | 'correction' | 'project' | 'lesson' | 'reference'
 }
@@ -16,10 +17,11 @@ function shortlist(ranked: Scored[], task: TaskRanking) {
   // nomination lane, *not* permission to skip the applicability decision.
   const floor = ranked.length > 1 ? 0.62 : 0.68
   const choices = ranked.flatMap(({ row, score }) => {
-    const bias = task.bias(row)
     if (score < floor && row.rank < 8) return []
-    const relevance = score + Math.min(0.065, row.rank * 0.003) + bias * 0.04
-    return [{ row, relevance, facet: task.facet(row) }]
+    const bias = task.bias(row)
+    const adjustment = Math.max(-1, Math.min(0.5, bias)) * 0.04
+    const relevance = score + Math.min(0.065, row.rank * 0.003) + adjustment
+    return [{ row, relevance, adjustment, facet: task.facet(row) }]
   }).sort((a, b) => b.relevance - a.relevance)
   const facets = new Set<string>()
   const first = choices.filter(({ facet }) => {
@@ -34,7 +36,19 @@ export async function selectTaskMemories(
   query: string, ranked: Scored[], task: TaskRanking, proof: RecallProof,
   decide: MemoryDecision, signal: AbortSignal, live: () => boolean,
 ): Promise<Candidate[]> {
-  const chosen = shortlist(ranked, task)
+  const learned = await task.prior
+  if (!live()) return []
+  const chosen = shortlist(ranked, {
+    ...task,
+    bias(row) {
+      const recent = task.bias(row)
+      const long = learned?.(row) ?? 0
+      // An explicit correction wins over old positive evidence. Never add a
+      // second vote for a reply already applied by the session window.
+      if (recent < 0 || recent >= 0.5) return recent
+      return long < 0 ? long : Math.max(recent, long)
+    },
+  })
   const verified = await Promise.all(chosen.map(({ row }) => proof.verify(row)))
   const candidates = chosen.filter((_, i) => verified[i])
   if (!candidates.length || !live()) return []
@@ -62,9 +76,11 @@ export async function selectTaskMemories(
   }
   const accepted = candidates.flatMap((item, i) => {
     const answer = result[items[i]!.id]
+    // Apply the original acceptance threshold to the raw answer. Rank only
+    // accepted alternatives; a close, not just identical, score can change.
     return answer?.type === 'noul' && answer.noul >= 0.8
-      ? [{ ...item, confidence: answer.noul }] : []
-  }).sort((a, b) => b.confidence - a.confidence || b.relevance - a.relevance)
+      ? [{ ...item, preference: answer.noul + item.adjustment }] : []
+  }).sort((a, b) => b.preference - a.preference || b.relevance - a.relevance)
   const checks = await Promise.all(accepted.map(({ row }) => live() && proof.verify(row)))
   const output: Candidate[] = []
   const seen = new Set<string>()

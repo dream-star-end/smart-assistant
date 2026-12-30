@@ -1,6 +1,7 @@
 import { masterRequestSettings } from './settings/containerRuntime.js'
 import { AUTO_DREAM_POLICY_PATH } from '@openclaude/protocol'
 import { type MasterRequest, readMasterStream } from './transport/masterRpc.js'
+import { registerGatewayPort } from './gatewayTypes.js'
 
 export { AUTO_DREAM_POLICY_PATH }
 const FETCH_TIMEOUT_MS = 5_000
@@ -184,3 +185,8 @@ export function parseAutoDreamPolicy(raw: unknown): AutoDreamPolicy {
     ...(auditContext ? { auditContext } : {}),
   }
 }
+
+// Share the authoritative, uncached policy read with the resident submitter.
+// Consumers have no access to the gateway credentials or model runner.
+const feedbackConsent = new AutoDreamPolicyClient()
+registerGatewayPort('taskLearningConsent', () => feedbackConsent.get({ fresh: true }))

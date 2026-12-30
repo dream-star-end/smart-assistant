@@ -2,6 +2,7 @@ import { isCanonicalSessionId } from '@openclaude/protocol'
 import * as storage from '@openclaude/storage'
 import type { GatewayContextAuthority, ProjectMemoryOfficialRow } from '@openclaude/storage'
 import { contextAuthorities } from './contextAuthority.js'
+import { digest } from './contracts/engineRecallTopic.js'
 import { bindProjectReader, projectPromptDb } from './context/projectResolution.js'
 import { memoryRanker } from './engine/astraMemoryRanking.js'
 import { mayProjectPersonalHints, memoryHintRevision } from './engine/memoryPromptPolicy.js'
@@ -147,7 +148,10 @@ export async function taskProjectCandidates(
         const note = page[n]!
         const { title, hook } = file
         rows.push({
-          row: { file: `project:${note.slug}`, title, hook, rank: rank(title, hook) },
+          row: {
+            file: `project:${note.slug}`, title, hook, rank: rank(title, hook),
+            feedbackVersion: digest(JSON.stringify([note.eventId, note.version, note.contentSha256])),
+          },
           verify: async () => !!(await read(note).catch(() => undefined)),
         })
       })
