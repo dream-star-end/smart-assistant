@@ -7,11 +7,14 @@ import {
   type ClusterNode,
 } from "@openclaude/protocol/browser";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UseChatSocket } from "../../hooks/useChatSocket";
 import * as clusterApi from "../../lib/assistantClusterApi";
+import * as assistantMode from "../../lib/assistantMode";
 import { emitAssistantInflightPush } from "../../lib/assistantPush";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import type { ChatMessage } from "../../lib/chat/model";
 import { AssistantClusterWorkspace } from "./AssistantClusterWorkspace";
 import {
   NODE_CARD_HEIGHT,
@@ -308,6 +311,76 @@ describe("clusterGeometry 纯几何数学", () => {
   });
 });
 
+function createMockClusterChat() {
+  const messagesBySess = new Map<string, ChatMessage[]>();
+  const sendingBySess = new Map<string, boolean>();
+  const listeners = new Set<() => void>();
+  let liveVer = 0;
+
+  const notify = () => {
+    liveVer += 1;
+    chat.version = liveVer;
+    for (const fn of listeners) fn();
+  };
+
+  const ensureSession = vi.fn((id: string) => {
+    if (!messagesBySess.has(id)) messagesBySess.set(id, []);
+  });
+  const send = vi.fn((p: { sessId: string; text: string; displayText?: string }) => {
+    const list = messagesBySess.get(p.sessId) ?? [];
+    messagesBySess.set(p.sessId, [
+      ...list,
+      { id: `u-${liveVer + 1}`, role: "user", text: p.displayText ?? p.text, ts: Date.now() },
+    ]);
+    sendingBySess.set(p.sessId, true);
+    notify();
+    return Promise.resolve(true);
+  });
+  const stop = vi.fn((sessId: string) => {
+    sendingBySess.set(sessId, false);
+    notify();
+  });
+
+  const chat = {
+    status: "connected",
+    provisioning: false,
+    browserOnline: true,
+    version: 0,
+    subscribeLive: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getLiveVersion: () => liveVer,
+    getMessages: (id?: string) => (id ? (messagesBySess.get(id) ?? []) : []),
+    getSession: () => undefined,
+    isSending: (id?: string) => Boolean(id && sendingBySess.get(id)),
+    getTransientNotice: () => null,
+    ensureSession,
+    send,
+    stop,
+    respondPermission: vi.fn(),
+    retryMessage: vi.fn(),
+  } as unknown as UseChatSocket;
+
+  return {
+    chat,
+    ensureSession,
+    send,
+    stop,
+    pushMessage(sessId: string, msg: ChatMessage, sending?: boolean) {
+      messagesBySess.set(sessId, [...(messagesBySess.get(sessId) ?? []), msg]);
+      if (sending !== undefined) sendingBySess.set(sessId, sending);
+      notify();
+    },
+    setSending(sessId: string, sending: boolean) {
+      sendingBySess.set(sessId, sending);
+      notify();
+    },
+  };
+}
+
 describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
   beforeEach(() => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -318,74 +391,202 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     vi.restoreAllMocks();
   });
 
-  it("仅含总控节点时展示推荐模板导入入口，点击后导入 5 节点集群", async () => {
+  it("空画布彻底移除原型冗余，展示 3 条示例芯片且点击仅填入输入框", async () => {
     const auth = createMemoryAuthSession(() => {}, "tok-1");
-    const seeded = makePopulatedSnapshot();
     const fetchMock = vi
       .spyOn(clusterApi, "fetchClusterSnapshot")
       .mockResolvedValue(makeHubOnlySnapshot());
-    const seedMock = vi.spyOn(clusterApi, "seedStarterCluster").mockResolvedValue({
-      ok: true,
-      snapshot: seeded,
-    });
+    const cmdMock = vi.spyOn(clusterApi, "sendClusterCommand");
 
     render(<AssistantClusterWorkspace auth={auth} />);
 
     expect(await screen.findByTestId("cluster-node-hub")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const seedBtn = screen.getByTestId("cluster-seed-starter-btn");
-    expect(seedBtn).toHaveTextContent("导入推荐 5 节点集群");
 
-    fireEvent.click(seedBtn);
+    // Prototype clutter completely removed.
+    expect(screen.queryByTestId("cluster-demo-flow-btn")).toBeNull();
+    expect(screen.queryByTestId("cluster-seed-starter-btn")).toBeNull();
+    expect(screen.queryByTestId("cluster-empty-guide")).toBeNull();
+    expect(screen.queryByText("演示流光")).toBeNull();
+    expect(screen.queryByText("招「论文雷达」连给研判员")).toBeNull();
 
-    await waitFor(() => {
-      expect(seedMock).toHaveBeenCalledTimes(1);
+    // 3 empty-canvas example chips click to fill input without auto-submitting.
+    const promptsBar = screen.getByTestId("cluster-empty-prompts");
+    const exampleBtn = within(promptsBar).getByRole("button", {
+      name: "帮我搭一个线上告警值守小组",
     });
-    expect(await screen.findByTestId("cluster-node-n-radar")).toBeInTheDocument();
-    expect(screen.getByTestId("cluster-node-n-steward")).toBeInTheDocument();
+    expect(
+      within(promptsBar).getByRole("button", { name: "每天早上汇总我关注领域的重点动态" }),
+    ).toBeInTheDocument();
+    expect(
+      within(promptsBar).getByRole("button", { name: "结合我的日常工作，规划一套常驻团队" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(exampleBtn);
+    expect(screen.getByTestId("cluster-command-input")).toHaveValue(
+      "帮我搭一个线上告警值守小组",
+    );
+    expect(cmdMock).not.toHaveBeenCalled();
   });
 
-  it("打开新建节点弹窗可一键招入模板或提交自定义节点，演示流光 0 网络请求", async () => {
+  it("新建节点弹窗与顶栏全员暂停/恢复一键切换正常工作", async () => {
     const auth = createMemoryAuthSession(() => {}, "tok-2");
     const populated = makePopulatedSnapshot();
-    const fetchMock = vi
-      .spyOn(clusterApi, "fetchClusterSnapshot")
-      .mockResolvedValue(populated);
+    const pausedSnapshot: AssistantClusterSnapshot = {
+      ...populated,
+      revision: populated.revision + 1,
+      nodes: populated.nodes.map((n) => (n.isHub ? n : { ...n, status: "paused" })),
+    };
+    const resumedSnapshot: AssistantClusterSnapshot = {
+      ...populated,
+      revision: populated.revision + 2,
+      nodes: populated.nodes.map((n) => (n.isHub ? n : { ...n, status: "sleep" })),
+    };
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue(populated);
+    const cmdMock = vi
+      .spyOn(clusterApi, "sendClusterCommand")
+      .mockResolvedValueOnce({ ok: true, reply: "已暂停 2 个常驻岗位", snapshot: pausedSnapshot })
+      .mockResolvedValueOnce({ ok: true, reply: "已恢复 2 个常驻岗位", snapshot: resumedSnapshot });
     const createdNode = makeNode({ id: "n-custom", name: "竞品哨兵", modelTier: "balanced" });
     const createMock = vi.spyOn(clusterApi, "createClusterNode").mockResolvedValue({
       ok: true,
       createdNodeId: "n-custom",
-      snapshot: {
-        ...populated,
-        nodes: [...populated.nodes, createdNode],
-      },
+      snapshot: { ...resumedSnapshot, revision: resumedSnapshot.revision + 1, nodes: [...resumedSnapshot.nodes, createdNode] },
     });
 
     render(<AssistantClusterWorkspace auth={auth} />);
     await screen.findByTestId("cluster-node-n-radar");
 
-    // Local 0-token demo animation triggers toast without extra API calls.
-    fireEvent.click(screen.getByTestId("cluster-demo-flow-btn"));
-    expect(await screen.findByTestId("cluster-toast")).toHaveTextContent("0 Token");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Top bar toggle pause-all -> resume-all.
+    const toggleBtn = screen.getByTestId("cluster-toggle-pause-all-btn");
+    expect(toggleBtn).toHaveTextContent("全员暂停");
+    fireEvent.click(toggleBtn);
+    await waitFor(() => {
+      expect(cmdMock).toHaveBeenCalledWith(auth, { text: "全员暂停" });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("cluster-toggle-pause-all-btn")).toHaveTextContent("全员恢复");
+    });
 
-    // Open create modal and verify 6 preset templates + custom form submission.
+    fireEvent.click(screen.getByTestId("cluster-toggle-pause-all-btn"));
+    await waitFor(() => {
+      expect(cmdMock).toHaveBeenCalledWith(auth, { text: "全员恢复" });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("cluster-toggle-pause-all-btn")).toHaveTextContent("全员暂停");
+    });
+
+    // Open create modal and submit custom node.
     fireEvent.click(screen.getByTestId("cluster-create-node-btn"));
     const modal = await screen.findByTestId("cluster-create-modal");
     expect(within(modal).getByText("代码守夜人")).toBeInTheDocument();
-
-    fireEvent.change(within(modal).getByLabelText("节点名称 *"), {
-      target: { value: "竞品哨兵" },
-    });
+    fireEvent.change(within(modal).getByLabelText("节点名称 *"), { target: { value: "竞品哨兵" } });
     fireEvent.click(within(modal).getByRole("button", { name: "创建节点" }));
-
     await waitFor(() => {
-      expect(createMock).toHaveBeenCalledWith(
-        auth,
-        expect.objectContaining({ name: "竞品哨兵" }),
-      );
+      expect(createMock).toHaveBeenCalledWith(auth, expect.objectContaining({ name: "竞品哨兵" }));
     });
     expect(await screen.findByTestId("cluster-node-n-custom")).toBeInTheDocument();
+  });
+
+  it("接入主聊天室 chat 后支持选中节点上下文 chip、流式发送/停止与折叠展开个人助理面板", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-copilot");
+    const populated = makePopulatedSnapshot();
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue(populated);
+    const primaryMock = vi
+      .spyOn(assistantMode, "ensureAssistantPrimarySession")
+      .mockResolvedValue({
+        ok: true,
+        sessionId: "web-assistant-42",
+        agentId: "main",
+        title: "个人助理",
+        mode: "assistant_orchestrator",
+        created: false,
+      });
+    const mockChat = createMockClusterChat();
+
+    render(
+      <AssistantClusterWorkspace
+        auth={auth}
+        chat={mockChat.chat}
+        modelId="claude-sonnet"
+      />,
+    );
+    const radarCard = await screen.findByTestId("cluster-node-n-radar");
+
+    // Assistant panel collapsed by default.
+    expect(screen.queryByTestId("cluster-assistant-panel")).toBeNull();
+
+    // Selecting a node shows selection context chip above input; clear button works.
+    fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
+    expect(await screen.findByTestId("cluster-selection-chip")).toHaveTextContent("已选中：论文雷达");
+    fireEvent.click(screen.getByTestId("cluster-selection-chip-clear"));
+    expect(screen.queryByTestId("cluster-selection-chip")).toBeNull();
+
+    // Re-select radar node and send a real message to personal assistant.
+    fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
+    expect(await screen.findByTestId("cluster-selection-chip")).toHaveTextContent("已选中：论文雷达");
+
+    fireEvent.change(screen.getByTestId("cluster-command-input"), {
+      target: { value: "把巡检周期改成每 6 小时" },
+    });
+    fireEvent.submit(screen.getByTestId("cluster-command-form"));
+
+    await waitFor(() => {
+      expect(primaryMock).toHaveBeenCalledWith(auth);
+      expect(mockChat.ensureSession).toHaveBeenCalledWith("web-assistant-42", "main", "个人助理");
+      expect(mockChat.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessId: "web-assistant-42",
+          agentId: "main",
+          text: "[常驻集群画布 · 当前选中节点「论文雷达」(id=n-radar)]\n把巡检周期改成每 6 小时",
+          displayText: "把巡检周期改成每 6 小时",
+          model: "claude-sonnet",
+        }),
+      );
+    });
+
+    // Panel auto-expanded and send button switched to stop button while streaming.
+    expect(await screen.findByTestId("cluster-assistant-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("cluster-command-stop-btn")).toBeInTheDocument();
+
+    // Emit active cluster tool message, collapse panel -> 1-line status pill appears with tool label.
+    act(() => {
+      mockChat.pushMessage(
+        "web-assistant-42",
+        {
+          id: "t-1",
+          role: "tool",
+          text: "",
+          toolName: "mcp__openclaude-memory__assistant_cluster_mutate",
+          inputJson: {},
+          _completed: false,
+          ts: Date.now(),
+        },
+        true,
+      );
+    });
+    fireEvent.click(screen.getByTestId("cluster-assistant-collapse-btn"));
+    expect(screen.queryByTestId("cluster-assistant-panel")).toBeNull();
+    expect(await screen.findByTestId("cluster-assistant-status-pill")).toHaveTextContent("调整集群编排");
+
+    // Click stop button -> calls chat.stop(sessionId).
+    fireEvent.click(screen.getByTestId("cluster-command-stop-btn"));
+    expect(mockChat.stop).toHaveBeenCalledWith("web-assistant-42");
+
+    // Assistant reply completes -> expand via status pill & toggle via top bar button.
+    act(() => {
+      mockChat.pushMessage(
+        "web-assistant-42",
+        { id: "a-1", role: "assistant", text: "已将论文雷达调整为每 6 小时巡检一次。", ts: Date.now() },
+        false,
+      );
+    });
+    fireEvent.click(screen.getByTestId("cluster-assistant-expand-btn"));
+    const panel = await screen.findByTestId("cluster-assistant-panel");
+    expect(panel).toHaveTextContent("已将论文雷达调整为每 6 小时巡检一次。");
+
+    fireEvent.click(screen.getByTestId("cluster-assistant-toggle-btn"));
+    expect(screen.queryByTestId("cluster-assistant-panel")).toBeNull();
   });
 
   it("点击节点打开检查器，支持改模型档位、Steer 纠偏、删节点与撤销重建，且总控不可删", async () => {

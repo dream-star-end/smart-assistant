@@ -1,0 +1,662 @@
+/**
+ * Personal Assistant Resident Agent Cluster MCP tool handlers.
+ * Reuses `callAssistantGateway` / `requestAssistantGatewayJson` and `assertRootAssistantDepth`
+ * from `memoryServerAssistant.ts`; strictly stateless per session.
+ */
+import {
+  type AssistantGatewayMethod,
+  assertRootAssistantDepth,
+  callAssistantGateway,
+  requestAssistantGatewayJson,
+} from './memoryServerAssistantHttp.js'
+import { type McpMemorySession, toolError, toolOk } from './memoryServerSession.js'
+
+const CLUSTER_MCP_BATCH_MAX_OPS = 20 // limit-registered: assistant.cluster-mcp-batch-ops
+const CLUSTER_RECENT_LOGS_CAP = 3 // limit-registered: assistant.cluster-mcp-recent-logs
+const CLUSTER_STEER_MESSAGE_MAX = 2_000 // limit-registered: assistant.cluster-mcp-steer-message-chars
+const CLUSTER_WAKES_PER_DAY_MAX = 100 // limit-registered: assistant.cluster-mcp-wakes-per-day-max
+
+const CLUSTER_GET_HINT =
+  '请用自然中文向用户概述当前常驻集群状态，绝不暴露内部工具名、路由或节点 ID。'
+const CLUSTER_MUTATE_HINT =
+  '请用自然简洁的中文向用户汇报常驻集群编排结果，绝不暴露内部工具名、路由或节点 ID。'
+const CLUSTER_OPERATE_HINT =
+  '请用自然简洁的中文向用户汇报常驻集群执行结果，绝不暴露内部工具名、路由或节点 ID。'
+const CLUSTER_APPROVAL_HINT =
+  '【待用户拍板】该运行动作已触发待拍板确认卡，请用自然中文说明原因与影响，告知用户可在集群画布或对话里确认或取消，绝不暴露内部工具名或节点 ID。'
+
+const VALID_ICONS = new Set(['hub', 'radar', 'brain', 'pen', 'code', 'shield', 'spark'])
+const VALID_MODEL_TIERS = new Set(['fast', 'balanced', 'heavy'])
+const VALID_SCHEDULE_MODES = new Set(['manual', 'interval'])
+const VALID_INTERVAL_HOURS = new Set([1, 6, 12, 24])
+const VALID_EDGE_TRIGGERS = new Set(['non_silent', 'always'])
+
+type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string }
+
+interface GatewayRequestSpec {
+  readonly method: AssistantGatewayMethod
+  readonly path: string
+  readonly body?: Record<string, unknown>
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function resolveRef(raw: unknown, refMap?: ReadonlyMap<string, string>): unknown {
+  if (!refMap || typeof raw !== 'string') return raw
+  const trimmed = raw.trim()
+  return refMap.get(trimmed) ?? raw
+}
+
+function reqStr(raw: unknown, field: string): ParseResult<string> {
+  if (typeof raw !== 'string') return { ok: false, error: `${field} 必填且必须是字符串` }
+  const value = raw.trim()
+  if (!value || value.includes('\0'))
+    return { ok: false, error: `${field} 不能为空且不得包含非法字符` }
+  return { ok: true, value }
+}
+
+function optStr(raw: unknown, field: string): ParseResult<string | undefined> {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined }
+  if (typeof raw !== 'string') return { ok: false, error: `${field} 必须是字符串` }
+  if (raw.includes('\0')) return { ok: false, error: `${field} 不得包含非法字符` }
+  const value = raw.trim()
+  return { ok: true, value: value || undefined }
+}
+
+function optRawStr(raw: unknown, field: string): ParseResult<string | undefined> {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined }
+  if (typeof raw !== 'string' || raw.includes('\0'))
+    return { ok: false, error: `${field} 必须是合法字符串` }
+  return { ok: true, value: raw }
+}
+
+function optBool(raw: unknown, field: string): ParseResult<boolean | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined }
+  if (typeof raw !== 'boolean') return { ok: false, error: `${field} 必须是布尔值` }
+  return { ok: true, value: raw }
+}
+
+function optEnum(
+  raw: unknown,
+  field: string,
+  allowed: ReadonlySet<string>,
+): ParseResult<string | undefined> {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, value: undefined }
+  if (typeof raw !== 'string') return { ok: false, error: `${field} 必须是字符串` }
+  const value = raw.trim()
+  if (!allowed.has(value))
+    return { ok: false, error: `${field} 无效，可选值: ${[...allowed].join(' | ')}` }
+  return { ok: true, value }
+}
+
+function optInt(
+  raw: unknown,
+  field: string,
+  min: number,
+  max: number,
+): ParseResult<number | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined }
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < min || raw > max) {
+    return { ok: false, error: `${field} 必须是 ${min}-${max} 之间的整数` }
+  }
+  return { ok: true, value: raw }
+}
+
+function optIntervalHours(raw: unknown): ParseResult<number | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined }
+  if (typeof raw !== 'number' || !VALID_INTERVAL_HOURS.has(raw)) {
+    return { ok: false, error: 'intervalHours 必须是 1 | 6 | 12 | 24' }
+  }
+  return { ok: true, value: raw }
+}
+
+function summarizeNode(node: Record<string, unknown>): Record<string, unknown> {
+  const logs = Array.isArray(node.logs) ? node.logs.slice(0, CLUSTER_RECENT_LOGS_CAP) : []
+  return {
+    id: node.id,
+    name: node.name,
+    role: node.role,
+    icon: node.icon,
+    isHub: node.isHub,
+    targetAgentId: node.targetAgentId,
+    modelTier: node.modelTier,
+    duty: node.duty,
+    status: node.status,
+    scheduleMode: node.scheduleMode,
+    intervalHours: node.intervalHours,
+    nextRunAt: node.nextRunAt ?? null,
+    wakesToday: node.wakesToday,
+    maxWakesPerDay: node.maxWakesPerDay,
+    lastSummary: node.lastSummary ?? null,
+    approval: node.approval ?? null,
+    pendingApprovalCount: node.pendingApprovalCount ?? (node.approval ? 1 : 0),
+    recentLogs: logs,
+  }
+}
+
+function summarizeEdge(edge: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: edge.id,
+    fromNodeId: edge.fromNodeId,
+    toNodeId: edge.toNodeId,
+    label: edge.label,
+    trigger: edge.trigger,
+    cooldownMinutes: edge.cooldownMinutes,
+    maxHops: edge.maxHops,
+    lastFiredAt: edge.lastFiredAt ?? null,
+  }
+}
+
+function summarizeClusterSnapshot(snapshot: Record<string, unknown>): Record<string, unknown> {
+  const nodes = Array.isArray(snapshot.nodes)
+    ? snapshot.nodes.filter(isPlainRecord).map(summarizeNode)
+    : []
+  const edges = Array.isArray(snapshot.edges)
+    ? snapshot.edges.filter(isPlainRecord).map(summarizeEdge)
+    : []
+  return {
+    ...(snapshot.revision !== undefined ? { revision: snapshot.revision } : {}),
+    nodes,
+    edges,
+    ...(snapshot.stats !== undefined ? { stats: snapshot.stats } : {}),
+    ...(snapshot.templates !== undefined ? { templates: snapshot.templates } : {}),
+  }
+}
+
+function pickMutateMeta(data: Record<string, unknown> | null): Record<string, unknown> {
+  if (!data) return {}
+  const out: Record<string, unknown> = {}
+  for (const key of [
+    'createdNodeId',
+    'createdEdgeId',
+    'cycleDetected',
+    'clampedMaxHops',
+    'jobId',
+    'approvalPending',
+    'confirmationId',
+    'reply',
+  ]) {
+    if (data[key] !== undefined) out[key] = data[key]
+  }
+  return out
+}
+
+function assignNodeConfigFields(
+  args: Record<string, unknown>,
+  body: Record<string, unknown>,
+  allowMemoryAndPaused: boolean,
+): string | null {
+  const stringSpecs: Array<[string, ParseResult<string | undefined>]> = [
+    ['role', optStr(args.role, 'role')],
+    ['targetAgentId', optStr(args.targetAgentId, 'targetAgentId')],
+    ['icon', optEnum(args.icon, 'icon', VALID_ICONS)],
+    ['modelTier', optEnum(args.modelTier, 'modelTier', VALID_MODEL_TIERS)],
+    ['scheduleMode', optEnum(args.scheduleMode, 'scheduleMode', VALID_SCHEDULE_MODES)],
+    ['duty', optRawStr(args.duty, 'duty')],
+  ]
+  if (allowMemoryAndPaused) stringSpecs.push(['memory', optRawStr(args.memory, 'memory')])
+  for (const [key, res] of stringSpecs) {
+    if (!res.ok) return res.error
+    if (res.value !== undefined) body[key] = res.value
+  }
+  const interval = optIntervalHours(args.intervalHours)
+  if (!interval.ok) return interval.error
+  if (interval.value !== undefined) body.intervalHours = interval.value
+
+  const wakes = optInt(args.maxWakesPerDay, 'maxWakesPerDay', 1, CLUSTER_WAKES_PER_DAY_MAX)
+  if (!wakes.ok) return wakes.error
+  if (wakes.value !== undefined) body.maxWakesPerDay = wakes.value
+
+  if (allowMemoryAndPaused) {
+    const paused = optBool(args.paused, 'paused')
+    if (!paused.ok) return paused.error
+    if (paused.value !== undefined) body.paused = paused.value
+  }
+  return null
+}
+
+function buildCreateNodeReq(
+  args: Record<string, unknown>,
+  refMap?: ReadonlyMap<string, string>,
+): ParseResult<GatewayRequestSpec> {
+  const name = optStr(args.name, 'name')
+  if (!name.ok) return name
+  const templateKey = optStr(args.templateKey, 'templateKey')
+  if (!templateKey.ok) return templateKey
+  if (!name.value && !templateKey.value) {
+    return { ok: false, error: 'create_node 需提供 name 或 templateKey' }
+  }
+  const connectTo = optStr(resolveRef(args.connectToNodeId, refMap), 'connectToNodeId')
+  if (!connectTo.ok) return connectTo
+  const connectFrom = optStr(resolveRef(args.connectFromNodeId, refMap), 'connectFromNodeId')
+  if (!connectFrom.ok) return connectFrom
+  const edgeLabel = optStr(args.edgeLabel, 'edgeLabel')
+  if (!edgeLabel.ok) return edgeLabel
+
+  const body: Record<string, unknown> = {}
+  if (name.value) body.name = name.value
+  if (templateKey.value) body.templateKey = templateKey.value
+  if (connectTo.value) body.connectToNodeId = connectTo.value
+  if (connectFrom.value) body.connectFromNodeId = connectFrom.value
+  if (edgeLabel.value) body.edgeLabel = edgeLabel.value
+  const err = assignNodeConfigFields(args, body, false)
+  if (err) return { ok: false, error: err }
+  return { ok: true, value: { method: 'POST', path: '/api/assistant/cluster/nodes', body } }
+}
+
+function buildUpdateNodeReq(
+  args: Record<string, unknown>,
+  refMap?: ReadonlyMap<string, string>,
+): ParseResult<GatewayRequestSpec> {
+  const nodeId = reqStr(resolveRef(args.nodeId, refMap), 'nodeId')
+  if (!nodeId.ok) return nodeId
+  const name = optStr(args.name, 'name')
+  if (!name.ok) return name
+  const body: Record<string, unknown> = {}
+  if (name.value !== undefined) body.name = name.value
+  const err = assignNodeConfigFields(args, body, true)
+  if (err) return { ok: false, error: err }
+  if (Object.keys(body).length === 0) {
+    return { ok: false, error: 'update_node 至少需要提供一个修改字段' }
+  }
+  return {
+    ok: true,
+    value: {
+      method: 'PATCH',
+      path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId.value)}`,
+      body,
+    },
+  }
+}
+
+function assignEdgeFields(
+  args: Record<string, unknown>,
+  body: Record<string, unknown>,
+): string | null {
+  const label = optStr(args.label, 'label')
+  if (!label.ok) return label.error
+  if (label.value !== undefined) body.label = label.value
+  const trigger = optEnum(args.trigger, 'trigger', VALID_EDGE_TRIGGERS)
+  if (!trigger.ok) return trigger.error
+  if (trigger.value !== undefined) body.trigger = trigger.value
+  const cooldown = optInt(args.cooldownMinutes, 'cooldownMinutes', 0, 1440)
+  if (!cooldown.ok) return cooldown.error
+  if (cooldown.value !== undefined) body.cooldownMinutes = cooldown.value
+  const hops = optInt(args.maxHops, 'maxHops', 1, 16)
+  if (!hops.ok) return hops.error
+  if (hops.value !== undefined) body.maxHops = hops.value
+  return null
+}
+
+function buildCreateEdgeReq(
+  args: Record<string, unknown>,
+  refMap?: ReadonlyMap<string, string>,
+): ParseResult<GatewayRequestSpec> {
+  const fromNodeId = reqStr(resolveRef(args.fromNodeId, refMap), 'fromNodeId')
+  if (!fromNodeId.ok) return fromNodeId
+  const toNodeId = reqStr(resolveRef(args.toNodeId, refMap), 'toNodeId')
+  if (!toNodeId.ok) return toNodeId
+  const body: Record<string, unknown> = { fromNodeId: fromNodeId.value, toNodeId: toNodeId.value }
+  const err = assignEdgeFields(args, body)
+  if (err) return { ok: false, error: err }
+  return { ok: true, value: { method: 'POST', path: '/api/assistant/cluster/edges', body } }
+}
+
+function buildUpdateEdgeReq(args: Record<string, unknown>): ParseResult<GatewayRequestSpec> {
+  const edgeId = reqStr(args.edgeId, 'edgeId')
+  if (!edgeId.ok) return edgeId
+  const body: Record<string, unknown> = {}
+  const err = assignEdgeFields(args, body)
+  if (err) return { ok: false, error: err }
+  if (Object.keys(body).length === 0) {
+    return { ok: false, error: 'update_edge 至少需要提供一个修改字段' }
+  }
+  return {
+    ok: true,
+    value: {
+      method: 'PATCH',
+      path: `/api/assistant/cluster/edges/${encodeURIComponent(edgeId.value)}`,
+      body,
+    },
+  }
+}
+
+function buildSingleMutateReq(
+  action: string,
+  args: Record<string, unknown>,
+  refMap?: ReadonlyMap<string, string>,
+): ParseResult<GatewayRequestSpec> {
+  switch (action) {
+    case 'create_node':
+      return buildCreateNodeReq(args, refMap)
+    case 'update_node':
+      return buildUpdateNodeReq(args, refMap)
+    case 'delete_node': {
+      const nodeId = reqStr(resolveRef(args.nodeId, refMap), 'nodeId')
+      if (!nodeId.ok) return nodeId
+      return {
+        ok: true,
+        value: {
+          method: 'DELETE',
+          path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId.value)}`,
+        },
+      }
+    }
+    case 'create_edge':
+      return buildCreateEdgeReq(args, refMap)
+    case 'update_edge':
+      return buildUpdateEdgeReq(args)
+    case 'delete_edge': {
+      const edgeId = reqStr(args.edgeId, 'edgeId')
+      if (!edgeId.ok) return edgeId
+      return {
+        ok: true,
+        value: {
+          method: 'DELETE',
+          path: `/api/assistant/cluster/edges/${encodeURIComponent(edgeId.value)}`,
+        },
+      }
+    }
+    case 'relayout':
+      return {
+        ok: true,
+        value: { method: 'POST', path: '/api/assistant/cluster/relayout', body: {} },
+      }
+    case 'pause_all':
+      return {
+        ok: true,
+        value: {
+          method: 'POST',
+          path: '/api/assistant/cluster/command',
+          body: { text: '全员暂停' },
+        },
+      }
+    case 'resume_all':
+      return {
+        ok: true,
+        value: {
+          method: 'POST',
+          path: '/api/assistant/cluster/command',
+          body: { text: '恢复全部' },
+        },
+      }
+    default:
+      return { ok: false, error: `不支持的集群编排动作: ${action}` }
+  }
+}
+
+function parseBatchStep(
+  rawStep: unknown,
+  refMap: ReadonlyMap<string, string>,
+):
+  | { ok: true; action: string; ref?: string; spec: GatewayRequestSpec }
+  | { ok: false; action: string; error: string } {
+  if (!isPlainRecord(rawStep)) return { ok: false, action: '', error: '每步操作必须是对象' }
+  const stepAction = reqStr(rawStep.action, 'action')
+  if (!stepAction.ok) return { ok: false, action: '', error: stepAction.error }
+  if (stepAction.value === 'batch') {
+    return { ok: false, action: 'batch', error: '不允许嵌套 batch 操作' }
+  }
+  const stepRef = optStr(rawStep.ref, 'ref')
+  if (!stepRef.ok) return { ok: false, action: stepAction.value, error: stepRef.error }
+  const built = buildSingleMutateReq(stepAction.value, rawStep, refMap)
+  if (!built.ok) return { ok: false, action: stepAction.value, error: built.error }
+  return { ok: true, action: stepAction.value, ref: stepRef.value, spec: built.value }
+}
+
+async function handleClusterMutateBatch(s: McpMemorySession, rawOps: unknown) {
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    return toolError('batch 的 operations 必填且必须是非空数组')
+  }
+  if (rawOps.length > CLUSTER_MCP_BATCH_MAX_OPS) {
+    return toolError(`batch 单次最多支持 ${CLUSTER_MCP_BATCH_MAX_OPS} 步操作`)
+  }
+  const refMap = new Map<string, string>()
+  const completedSteps: Array<Record<string, unknown>> = []
+  let lastSnapshot: Record<string, unknown> | null = null
+
+  for (let i = 0; i < rawOps.length; i++) {
+    const parsed = parseBatchStep(rawOps[i], refMap)
+    if (!parsed.ok) {
+      return formatBatchFailure(
+        i,
+        parsed.action,
+        parsed.error,
+        completedSteps,
+        refMap,
+        lastSnapshot,
+      )
+    }
+    const res = await requestAssistantGatewayJson(s, parsed.spec)
+    if (!res.ok) {
+      return formatBatchFailure(i, parsed.action, res.error, completedSteps, refMap, lastSnapshot)
+    }
+    if (res.data && isPlainRecord(res.data.snapshot)) {
+      lastSnapshot = res.data.snapshot
+    }
+    const createdNodeId =
+      typeof res.data?.createdNodeId === 'string' ? res.data.createdNodeId : undefined
+    if (parsed.action === 'create_node' && parsed.ref && createdNodeId) {
+      refMap.set(parsed.ref, createdNodeId)
+    }
+    completedSteps.push({
+      step: i,
+      action: parsed.action,
+      ...(parsed.ref ? { ref: parsed.ref } : {}),
+      ...pickMutateMeta(res.data),
+    })
+  }
+
+  return toolOk(
+    JSON.stringify({
+      ok: true,
+      action: 'batch',
+      completedSteps,
+      refMap: Object.fromEntries(refMap),
+      ...(lastSnapshot ? { cluster: summarizeClusterSnapshot(lastSnapshot) } : {}),
+      orchestratorHint: CLUSTER_MUTATE_HINT,
+    }),
+  )
+}
+
+function formatBatchFailure(
+  failedStep: number,
+  failedAction: string,
+  error: string,
+  completedSteps: Array<Record<string, unknown>>,
+  refMap: ReadonlyMap<string, string>,
+  lastSnapshot: Record<string, unknown> | null,
+) {
+  return {
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          ok: false,
+          action: 'batch',
+          failedStep,
+          ...(failedAction ? { failedAction } : {}),
+          error,
+          completedSteps,
+          refMap: Object.fromEntries(refMap),
+          ...(lastSnapshot ? { cluster: summarizeClusterSnapshot(lastSnapshot) } : {}),
+          orchestratorHint: CLUSTER_MUTATE_HINT,
+        }),
+      },
+    ],
+    isError: true,
+  }
+}
+
+export async function handleAssistantClusterGet(
+  s: McpMemorySession,
+  args: Record<string, unknown> | undefined | null,
+) {
+  const depthErr = assertRootAssistantDepth(s)
+  if (depthErr) return depthErr
+
+  const nodeIdNorm = optStr(args?.nodeId, 'nodeId')
+  if (!nodeIdNorm.ok) return toolError(nodeIdNorm.error)
+
+  const res = await requestAssistantGatewayJson(s, {
+    method: 'GET',
+    path: '/api/assistant/cluster',
+  })
+  if (!res.ok) return toolError(res.error)
+  const snapshot = res.data ?? {}
+
+  if (nodeIdNorm.value) {
+    const nodes = Array.isArray(snapshot.nodes) ? snapshot.nodes.filter(isPlainRecord) : []
+    const matched = nodes.find((n) => n.id === nodeIdNorm.value)
+    if (!matched) return toolError(`未找到常驻集群节点: ${nodeIdNorm.value}`)
+    const edges = Array.isArray(snapshot.edges)
+      ? snapshot.edges
+          .filter(isPlainRecord)
+          .filter((e) => e.fromNodeId === nodeIdNorm.value || e.toNodeId === nodeIdNorm.value)
+          .map(summarizeEdge)
+      : []
+    return toolOk(
+      JSON.stringify({
+        ok: true,
+        focusedNodeId: nodeIdNorm.value,
+        node: matched,
+        connectedEdges: edges,
+        ...(snapshot.stats !== undefined ? { stats: snapshot.stats } : {}),
+        ...(snapshot.revision !== undefined ? { revision: snapshot.revision } : {}),
+        orchestratorHint: CLUSTER_GET_HINT,
+      }),
+    )
+  }
+
+  return toolOk(
+    JSON.stringify({
+      ok: true,
+      ...summarizeClusterSnapshot(snapshot),
+      orchestratorHint: CLUSTER_GET_HINT,
+    }),
+  )
+}
+
+export async function handleAssistantClusterMutate(
+  s: McpMemorySession,
+  args: Record<string, unknown> | undefined | null,
+) {
+  const depthErr = assertRootAssistantDepth(s)
+  if (depthErr) return depthErr
+
+  const safeArgs = isPlainRecord(args) ? args : {}
+  const actionNorm = reqStr(safeArgs.action, 'action')
+  if (!actionNorm.ok) return toolError(actionNorm.error)
+
+  if (actionNorm.value === 'batch') {
+    return handleClusterMutateBatch(s, safeArgs.operations)
+  }
+
+  const built = buildSingleMutateReq(actionNorm.value, safeArgs)
+  if (!built.ok) return toolError(built.error)
+
+  return callAssistantGateway(s, {
+    ...built.value,
+    orchestratorHint: CLUSTER_MUTATE_HINT,
+    transform: (parsed) => ({
+      ok: true,
+      action: actionNorm.value,
+      ...pickMutateMeta(parsed),
+      ...(parsed && isPlainRecord(parsed.snapshot)
+        ? { cluster: summarizeClusterSnapshot(parsed.snapshot) }
+        : {}),
+    }),
+  })
+}
+
+function buildWakeOperateReq(safeArgs: Record<string, unknown>): ParseResult<GatewayRequestSpec> {
+  const nodeId = reqStr(safeArgs.nodeId, 'nodeId')
+  if (!nodeId.ok) return nodeId
+  const prompt = optRawStr(safeArgs.prompt, 'prompt')
+  if (!prompt.ok) return prompt
+  const reason = optStr(safeArgs.reason, 'reason')
+  if (!reason.ok) return reason
+  return {
+    ok: true,
+    value: {
+      method: 'POST',
+      path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId.value)}/wake`,
+      body: {
+        ...(prompt.value !== undefined ? { prompt: prompt.value } : {}),
+        ...(reason.value !== undefined ? { reason: reason.value } : {}),
+      },
+    },
+  }
+}
+
+function buildSteerOperateReq(safeArgs: Record<string, unknown>): ParseResult<GatewayRequestSpec> {
+  const nodeId = reqStr(safeArgs.nodeId, 'nodeId')
+  if (!nodeId.ok) return nodeId
+  const message = reqStr(safeArgs.message, 'message')
+  if (!message.ok) return message
+  if (message.value.length > CLUSTER_STEER_MESSAGE_MAX) {
+    return { ok: false, error: `message 长度不能超过 ${CLUSTER_STEER_MESSAGE_MAX} 字符` }
+  }
+  return {
+    ok: true,
+    value: {
+      method: 'POST',
+      path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId.value)}/steer`,
+      body: { message: message.value },
+    },
+  }
+}
+
+function buildOperateReq(
+  action: string,
+  safeArgs: Record<string, unknown>,
+): ParseResult<GatewayRequestSpec> {
+  if (action === 'wake_node') return buildWakeOperateReq(safeArgs)
+  if (action === 'steer_node') return buildSteerOperateReq(safeArgs)
+  if (action === 'test_edge') {
+    const edgeId = reqStr(safeArgs.edgeId, 'edgeId')
+    if (!edgeId.ok) return edgeId
+    return {
+      ok: true,
+      value: {
+        method: 'POST',
+        path: `/api/assistant/cluster/edges/${encodeURIComponent(edgeId.value)}/test`,
+        body: {},
+      },
+    }
+  }
+  return { ok: false, error: `不支持的集群运行动作: ${action}` }
+}
+
+export async function handleAssistantClusterOperate(
+  s: McpMemorySession,
+  args: Record<string, unknown> | undefined | null,
+) {
+  const depthErr = assertRootAssistantDepth(s)
+  if (depthErr) return depthErr
+
+  const safeArgs = isPlainRecord(args) ? args : {}
+  const actionNorm = reqStr(safeArgs.action, 'action')
+  if (!actionNorm.ok) return toolError(actionNorm.error)
+
+  const spec = buildOperateReq(actionNorm.value, safeArgs)
+  if (!spec.ok) return toolError(spec.error)
+
+  const res = await requestAssistantGatewayJson(s, spec.value)
+  if (!res.ok) return toolError(res.error)
+  const data = res.data
+  const hint = data?.approvalPending === true ? CLUSTER_APPROVAL_HINT : CLUSTER_OPERATE_HINT
+  return toolOk(
+    JSON.stringify({
+      ok: true,
+      action: actionNorm.value,
+      ...pickMutateMeta(data),
+      ...(data && isPlainRecord(data.snapshot)
+        ? { cluster: summarizeClusterSnapshot(data.snapshot) }
+        : {}),
+      orchestratorHint: hint,
+    }),
+  )
+}

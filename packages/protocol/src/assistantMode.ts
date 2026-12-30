@@ -17,6 +17,9 @@ export const ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES = [
   'assistant_session_create',
   'assistant_session_send_async',
   'assistant_session_archive',
+  'assistant_cluster_get',
+  'assistant_cluster_mutate',
+  'assistant_cluster_operate',
 ] as const
 
 export type AssistantOrchestratorMcpToolName =

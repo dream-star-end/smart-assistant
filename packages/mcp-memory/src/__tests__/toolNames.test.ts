@@ -95,6 +95,13 @@ describe('TOOLS ↔ toolNames.ts 锁步', () => {
     assert.match(archiveTool.description, /不物理删除/)
     assert.deepEqual(archiveTool.inputSchema.required, ['sessionId'])
     assert.equal((archiveTool.inputSchema.properties as Record<string, any>).archived?.type, 'boolean')
+
+    const clusterGet = ASSISTANT_MCP_TOOLS.find((t) => t.name === 'assistant_cluster_get')!
+    const clusterMutate = ASSISTANT_MCP_TOOLS.find((t) => t.name === 'assistant_cluster_mutate')!
+    const clusterOperate = ASSISTANT_MCP_TOOLS.find((t) => t.name === 'assistant_cluster_operate')!
+    assert.ok(clusterGet && clusterMutate && clusterOperate, 'cluster MCP tools must be registered')
+    assert.deepEqual(clusterMutate.inputSchema.required, ['action'])
+    assert.deepEqual(clusterOperate.inputSchema.required, ['action'])
   })
 
   it('每个工具定义结构完整(name 为字符串 + 带 inputSchema)', () => {

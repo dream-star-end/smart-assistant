@@ -80,6 +80,20 @@ export function postJsonToGateway(
   return requestGatewayJson('POST', url, opts)
 }
 
+export function patchJsonToGateway(
+  url: string,
+  opts: { headers: Record<string, string>; body: string; timeoutMs: number; signal?: AbortSignal; freshConnection?: true },
+): Promise<{ statusCode: number; body: string }> {
+  return requestGatewayJson('PATCH', url, { ...opts, freshConnection: true })
+}
+
+export function deleteJsonFromGateway(
+  url: string,
+  opts: { headers: Record<string, string>; body?: string; timeoutMs: number; signal?: AbortSignal; freshConnection?: true },
+): Promise<{ statusCode: number; body: string }> {
+  return requestGatewayJson('DELETE', url, { ...opts, freshConnection: true })
+}
+
 export function getJsonFromGateway(
   url: string,
   opts: { headers: Record<string, string>; timeoutMs: number },

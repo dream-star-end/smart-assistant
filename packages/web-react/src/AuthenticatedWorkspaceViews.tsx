@@ -499,6 +499,7 @@ export function renderAuthenticatedWorkspace(
           setBoardOpen={setBoardOpen} sitesOpen={sitesOpen} activeSiteSlug={activeSiteSlug}
           setActiveSiteSlug={setActiveSiteSlug} openSites={openSites} openLibrary={openLibrary}
           libraryOpen={libraryOpen} expertsOpen={expertsOpen}
+          chat={chat} agent={agent}
           currentAgent={agent} knownAgents={myAgents}
           onSummonExpert={handleSummonExpert}
           onAgentsChanged={() => {

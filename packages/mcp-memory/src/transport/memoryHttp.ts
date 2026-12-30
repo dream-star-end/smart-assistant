@@ -1,5 +1,7 @@
 import { request as httpRequest } from 'node:http'
 
+export type GatewayHttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE'
+
 type MemoryHttpOptions = {
   headers: Record<string, string | number>
   body?: string
@@ -9,21 +11,27 @@ type MemoryHttpOptions = {
 }
 
 /**
- * POST JSON to the in-container gateway over node:http. We deliberately avoid
+ * Send JSON HTTP requests to the in-container gateway over node:http. We deliberately avoid
  * global fetch / undici here: the only knob we need is "wait long enough for the
  * gateway to answer", and a socket-inactivity timeout gives exactly that without
  * pulling in undici's separate 5min headersTimeout (the original bug) or a new
  * runtime dependency for this spawned MCP subprocess.
  */
 function requestJson(
-  method: 'GET' | 'POST',
+  method: GatewayHttpMethod,
   url: string,
   opts: MemoryHttpOptions,
   purpose: 'gateway' | 'semantic',
 ): Promise<{ statusCode: number; body: string }> {
+  const headers: Record<string, string | number> =
+    opts.body !== undefined &&
+    opts.headers['Content-Length'] === undefined &&
+    opts.headers['content-length'] === undefined
+      ? { ...opts.headers, 'Content-Length': Buffer.byteLength(opts.body) }
+      : opts.headers
   return new Promise((resolve, reject) => {
     const req = httpRequest(url, {
-      method, headers: opts.headers, signal: opts.signal,
+      method, headers, signal: opts.signal,
       agent: opts.freshConnection ? false : undefined,
     }, (res) => {
       const chunks: Buffer[] = []
@@ -50,7 +58,7 @@ function requestJson(
 }
 
 export function requestGatewayJson(
-  method: 'GET' | 'POST',
+  method: GatewayHttpMethod,
   url: string,
   opts: MemoryHttpOptions & { headers: Record<string, string> },
 ) {

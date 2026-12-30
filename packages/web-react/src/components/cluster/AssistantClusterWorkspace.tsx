@@ -14,12 +14,15 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
-import type { AuthSession } from "../../lib/types";
+import type { UseChatSocket } from "../../hooks/useChatSocket";
+import type { Agent } from "../../lib/agents";
+import type { AuthSession, PublicModel, User } from "../../lib/types";
+import { ClusterAssistantPanel } from "./ClusterAssistantPanel";
 import {
   ClusterCommandDock,
-  ClusterEmptyGuide,
   ClusterToast,
   ClusterZoomControls,
+  type ClusterSelectionChip,
 } from "./ClusterCommandDock";
 import { ClusterCreateNodeModal } from "./ClusterCreateNodeModal";
 import { ClusterEdgeCanvas, type ClusterEdgeCanvasHandle, type DraftLinkPreview } from "./ClusterEdgeCanvas";
@@ -27,12 +30,18 @@ import { ClusterInspector } from "./ClusterInspector";
 import { ClusterNodeCard } from "./ClusterNodeCard";
 import { ClusterTopBar } from "./ClusterTopBar";
 import type { Point, ViewportTransform } from "./clusterGeometry";
+import { useClusterAssistantChat } from "./useClusterAssistantChat";
 import { useClusterCanvas } from "./useClusterCanvas";
 import { useClusterWorkspaceState } from "./useClusterWorkspaceState";
 
 export interface AssistantClusterWorkspaceProps {
   readonly auth: AuthSession | null;
   readonly onBack?: () => void;
+  readonly chat?: UseChatSocket;
+  readonly models?: PublicModel[];
+  readonly modelId?: string;
+  readonly user?: User | null;
+  readonly agent?: Agent;
 }
 
 const CLUSTER_KEYFRAMES_CSS = `
@@ -63,10 +72,12 @@ interface ClusterShortcutConfig {
   createModalOpen: boolean;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
+  assistantPanelOpen: boolean;
   nodesById: ReadonlyMap<string, ClusterNode>;
   onCancelDraftLink: () => void;
   onCloseCreateModal: () => void;
   onCloseInspector: () => void;
+  onCloseAssistantPanel: () => void;
   onDeleteEdge: (edgeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onFitView: () => void;
@@ -85,6 +96,9 @@ function handleEscapeKey(e: KeyboardEvent, p: ClusterShortcutConfig) {
   } else if (p.selectedNodeId || p.selectedEdgeId) {
     e.preventDefault();
     p.onCloseInspector();
+  } else if (p.assistantPanelOpen) {
+    e.preventDefault();
+    p.onCloseAssistantPanel();
   }
 }
 
@@ -269,9 +283,8 @@ function ClusterCanvasViewport(props: {
   edges: readonly ClusterEdge[];
   effectivePositions: Readonly<Record<string, Point>>;
   spacePanning: boolean;
-  hubOnly: boolean;
 }) {
-  const { ws, canvas, nodes, edges, effectivePositions, spacePanning, hubOnly } = props;
+  const { ws, canvas, nodes, edges, effectivePositions, spacePanning } = props;
   const { transform } = canvas;
   const dotGap = Math.max(12, Math.round(24 * transform.scale));
   const bgPosX = ((transform.x % dotGap) + dotGap) % dotGap;
@@ -334,18 +347,31 @@ function ClusterCanvasViewport(props: {
         hasSnapshot={Boolean(ws.snapshot)}
         onRetry={() => void ws.refreshSnapshot(true)}
       />
-      {hubOnly && !ws.loading && (
-        <ClusterEmptyGuide busy={ws.busyAction} onSeedStarter={() => void ws.handleSeedStarter()} />
-      )}
     </div>
   );
 }
 
+function buildSelectionChip(
+  selectedNode: ClusterNode | null,
+  selectedEdge: ClusterEdge | null,
+  nodesById: ReadonlyMap<string, ClusterNode>,
+): ClusterSelectionChip | null {
+  if (selectedNode) return { kind: "node", label: selectedNode.name };
+  if (selectedEdge) {
+    const fromName = nodesById.get(selectedEdge.fromNodeId)?.name ?? selectedEdge.fromNodeId;
+    const toName = nodesById.get(selectedEdge.toNodeId)?.name ?? selectedEdge.toNodeId;
+    return { kind: "edge", label: `${fromName} → ${toName}` };
+  }
+  return null;
+}
+
 function ClusterWorkspaceOverlays(props: {
   ws: ReturnType<typeof useClusterWorkspaceState>;
+  assistant: ReturnType<typeof useClusterAssistantChat>;
   nodes: readonly ClusterNode[];
-  edges: readonly ClusterEdge[];
   nodesById: ReadonlyMap<string, ClusterNode>;
+  selectedNode: ClusterNode | null;
+  selectedEdge: ClusterEdge | null;
   scale: number;
   hubOnly: boolean;
   onZoomIn: () => void;
@@ -353,14 +379,13 @@ function ClusterWorkspaceOverlays(props: {
   onFitView: () => void;
   onRelayout: () => void;
 }) {
-  const { ws, nodes, edges, nodesById, hubOnly } = props;
+  const { ws, assistant, nodes, nodesById, selectedNode, selectedEdge, hubOnly } = props;
   const templates = ws.snapshot?.templates?.length ? ws.snapshot.templates : CLUSTER_DEFAULT_TEMPLATES;
-  const selectedNode = ws.selectedNodeId ? nodesById.get(ws.selectedNodeId) ?? null : null;
-  const selectedEdge = ws.selectedEdgeId ? edges.find((e) => e.id === ws.selectedEdgeId) ?? null : null;
   const closeInspector = () => {
     ws.setSelectedNodeId(null);
     ws.setSelectedEdgeId(null);
   };
+  const selectionChip = buildSelectionChip(selectedNode, selectedEdge, nodesById);
 
   return (
     <>
@@ -388,10 +413,37 @@ function ClusterWorkspaceOverlays(props: {
         onDeleteEdge={ws.handleDeleteEdge}
       />
       <ClusterCommandDock
-        busy={ws.commandBusy}
-        onSubmitCommand={ws.submitCommand}
-        onPlayDemoFlow={ws.playDemoFlow}
-        onRefresh={() => void ws.refreshSnapshot(true)}
+        busy={assistant.preparing || (!assistant.liveEnabled && ws.commandBusy)}
+        streaming={assistant.liveEnabled && assistant.isStreaming}
+        hubOnly={hubOnly}
+        assistantPanelOpen={assistant.panelOpen}
+        selectionChip={selectionChip}
+        onClearSelection={closeInspector}
+        onSubmitCommand={assistant.send}
+        onStopAssistant={assistant.liveEnabled ? assistant.stop : undefined}
+        topSlot={
+          <ClusterAssistantPanel
+            open={assistant.panelOpen}
+            liveEnabled={assistant.liveEnabled}
+            sessionId={assistant.sessionId}
+            messages={assistant.messages}
+            messageRevision={assistant.messageRevision}
+            sending={assistant.isStreaming}
+            preparing={assistant.preparing}
+            activeToolLabel={assistant.activeToolLabel}
+            latestSummary={assistant.latestSummary}
+            showCollapsedPill={assistant.showCollapsedPill}
+            error={assistant.error}
+            liveTurnUsage={assistant.liveTurnUsage}
+            transientNotice={assistant.transientNotice}
+            cb={assistant.cardCallbacks}
+            onRespondPermission={assistant.onRespondPermission}
+            onSendText={assistant.send}
+            onExpand={assistant.openPanel}
+            onCollapse={assistant.closePanel}
+            onStop={assistant.stop}
+          />
+        }
       />
       <ClusterToast toast={ws.toast} onUndo={() => void ws.handleUndoDelete()} onDismiss={ws.dismissToast} />
       <ClusterCreateNodeModal
@@ -467,48 +519,72 @@ function useClusterController(
   return { ws, canvas, spacePanning, setSpacePanning };
 }
 
-export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWorkspaceProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<ClusterEdgeCanvasHandle | null>(null);
-  const { ws, canvas, spacePanning, setSpacePanning } = useClusterController(
-    auth,
-    containerRef,
-    canvasRef,
-  );
+function areAllNonHubNodesPaused(nodes: readonly ClusterNode[]): boolean {
+  let nonHubCount = 0;
+  for (const node of nodes) {
+    if (node.isHub) continue;
+    nonHubCount += 1;
+    if (node.status !== "paused") return false;
+  }
+  return nonHubCount > 0;
+}
 
+function useClusterDerivedState(
+  ws: ReturnType<typeof useClusterWorkspaceState>,
+  localPositions: Readonly<Record<string, Point>>,
+) {
   const nodes = useMemo(() => ws.snapshot?.nodes ?? [], [ws.snapshot]);
   const edges = useMemo(() => ws.snapshot?.edges ?? [], [ws.snapshot]);
   const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const selectedNode = ws.selectedNodeId ? nodesById.get(ws.selectedNodeId) ?? null : null;
+  const selectedEdge = ws.selectedEdgeId
+    ? edges.find((e) => e.id === ws.selectedEdgeId) ?? null
+    : null;
   const effectivePositions = useMemo(() => {
     const map: Record<string, Point> = {};
-    for (const n of nodes) map[n.id] = canvas.localPositions[n.id] ?? { x: n.x, y: n.y };
+    for (const n of nodes) map[n.id] = localPositions[n.id] ?? { x: n.x, y: n.y };
     return map;
-  }, [canvas.localPositions, nodes]);
+  }, [localPositions, nodes]);
+  return { nodes, edges, nodesById, selectedNode, selectedEdge, effectivePositions };
+}
+
+export function AssistantClusterWorkspace({
+  auth, onBack, chat, models, modelId, user, agent,
+}: AssistantClusterWorkspaceProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<ClusterEdgeCanvasHandle | null>(null);
+  const { ws, canvas, spacePanning, setSpacePanning } = useClusterController(auth, containerRef, canvasRef);
+  const { nodes, edges, nodesById, selectedNode, selectedEdge, effectivePositions } =
+    useClusterDerivedState(ws, canvas.localPositions);
+  const assistant = useClusterAssistantChat({
+    auth, chat, models, modelId, user, agent, selectedNode, selectedEdge, nodesById,
+    onFallbackSubmit: ws.submitCommand, fallbackBusy: ws.commandBusy, onShowToast: ws.showToast,
+  });
+
+  const closeInspector = () => {
+    ws.setSelectedNodeId(null);
+    ws.setSelectedEdgeId(null);
+  };
+  const zoomIn = () => canvas.zoomByCenter(1.18);
+  const zoomOut = () => canvas.zoomByCenter(1 / 1.18);
+  const fitView = () => canvas.fitNodesInView(nodes, effectivePositions);
 
   useClusterKeyboardShortcuts({
-    enabled: Boolean(auth),
-    hasDraftLink: Boolean(canvas.draftLink),
-    createModalOpen: ws.createModalOpen,
-    selectedNodeId: ws.selectedNodeId,
-    selectedEdgeId: ws.selectedEdgeId,
-    nodesById,
-    onCancelDraftLink: canvas.cancelDraftLink,
-    onCloseCreateModal: () => ws.setCreateModalOpen(false),
-    onCloseInspector: () => {
-      ws.setSelectedNodeId(null);
-      ws.setSelectedEdgeId(null);
-    },
+    enabled: Boolean(auth), hasDraftLink: Boolean(canvas.draftLink),
+    createModalOpen: ws.createModalOpen, selectedNodeId: ws.selectedNodeId,
+    selectedEdgeId: ws.selectedEdgeId, assistantPanelOpen: assistant.panelOpen, nodesById,
+    onCancelDraftLink: canvas.cancelDraftLink, onCloseCreateModal: () => ws.setCreateModalOpen(false),
+    onCloseInspector: closeInspector, onCloseAssistantPanel: assistant.closePanel,
     onDeleteEdge: (edgeId) => void ws.handleDeleteEdge(edgeId),
     onDeleteNode: (nodeId) => void ws.handleDeleteNode(nodeId),
-    onFitView: () => canvas.fitNodesInView(nodes, effectivePositions),
-    onZoomIn: () => canvas.zoomByCenter(1.18),
-    onZoomOut: () => canvas.zoomByCenter(1 / 1.18),
-    onSpacePanningChange: setSpacePanning,
+    onFitView: fitView, onZoomIn: zoomIn, onZoomOut: zoomOut, onSpacePanningChange: setSpacePanning,
   });
 
   if (!auth) return <UnauthenticatedState onBack={onBack} />;
 
   const hubOnly = Boolean(ws.snapshot && nodes.length <= 1);
+  const allPaused = areAllNonHubNodesPaused(nodes);
+
   return (
     <div
       data-testid="assistant-cluster-workspace"
@@ -518,12 +594,16 @@ export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWork
       <ClusterTopBar
         stats={ws.snapshot?.stats}
         hubOnly={hubOnly}
+        allPaused={allPaused}
         busyAction={ws.busyAction}
+        assistantOpen={assistant.panelOpen}
+        assistantStreaming={assistant.liveEnabled && assistant.isStreaming}
         onBack={onBack}
         onOpenCreateModal={() => ws.setCreateModalOpen(true)}
-        onPlayDemoFlow={ws.playDemoFlow}
-        onSeedStarter={() => void ws.handleSeedStarter()}
         onRelayout={() => void ws.handleRelayoutCluster()}
+        onTogglePauseAll={() => void ws.handleTogglePauseAll(allPaused)}
+        onRefresh={() => void ws.refreshSnapshot(true)}
+        onToggleAssistant={assistant.togglePanel}
       />
       <ClusterCanvasViewport
         containerRef={containerRef}
@@ -534,18 +614,19 @@ export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWork
         edges={edges}
         effectivePositions={effectivePositions}
         spacePanning={spacePanning}
-        hubOnly={hubOnly}
       />
       <ClusterWorkspaceOverlays
         ws={ws}
+        assistant={assistant}
         nodes={nodes}
-        edges={edges}
         nodesById={nodesById}
+        selectedNode={selectedNode}
+        selectedEdge={selectedEdge}
         scale={canvas.transform.scale}
         hubOnly={hubOnly}
-        onZoomIn={() => canvas.zoomByCenter(1.18)}
-        onZoomOut={() => canvas.zoomByCenter(1 / 1.18)}
-        onFitView={() => canvas.fitNodesInView(nodes, effectivePositions)}
+        onZoomIn={zoomIn}
+        onZoomOut={zoomOut}
+        onFitView={fitView}
         onRelayout={() => void ws.handleRelayoutCluster()}
       />
     </div>

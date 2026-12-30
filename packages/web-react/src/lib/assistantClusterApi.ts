@@ -28,14 +28,6 @@ export function fetchClusterSnapshot(auth: AuthSession): Promise<AssistantCluste
   });
 }
 
-export function seedStarterCluster(auth: AuthSession): Promise<AssistantClusterMutateResponse> {
-  return fetchAuthenticatedJson<AssistantClusterMutateResponse>(auth, "/api/assistant/cluster/seed", {
-    method: "POST",
-    body: JSON.stringify({}),
-    signal: timeoutSignal(),
-  });
-}
-
 export function createClusterNode(
   auth: AuthSession,
   req: CreateClusterNodeRequest,

@@ -1,18 +1,17 @@
 import type { CreateClusterNodeRequest } from "@openclaude/protocol/browser";
 import {
   LayoutGrid,
+  Link2,
   Maximize2,
-  PauseCircle,
-  Play,
-  RefreshCw,
   RotateCcw,
   Send,
   Sparkles,
+  Square,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 
 export interface ClusterToastState {
   readonly id: number;
@@ -20,6 +19,17 @@ export interface ClusterToastState {
   readonly message: string;
   readonly undoBlueprint?: CreateClusterNodeRequest;
 }
+
+export interface ClusterSelectionChip {
+  readonly kind: "node" | "edge";
+  readonly label: string;
+}
+
+const EMPTY_CANVAS_PROMPT_EXAMPLES: readonly string[] = [
+  "帮我搭一个线上告警值守小组",
+  "每天早上汇总我关注领域的重点动态",
+  "结合我的日常工作，规划一套常驻团队",
+];
 
 const TOAST_TONE_CLASSES: Record<ClusterToastState["tone"], string> = {
   error: "oc-callout oc-callout-danger bg-elevated text-danger",
@@ -98,23 +108,93 @@ export function ClusterZoomControls({
   );
 }
 
+function SelectionContextChipRow({
+  chip,
+  onClear,
+}: {
+  chip: ClusterSelectionChip;
+  onClear?: () => void;
+}) {
+  return (
+    <div className="pointer-events-auto flex w-[min(640px,calc(100vw-24px))] items-center">
+      <span
+        data-testid="cluster-selection-chip"
+        className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-accent/30 bg-surface/94 py-0.5 pl-2.5 pr-1 text-caption font-medium text-fg shadow-soft backdrop-blur-md"
+      >
+        <Link2 className="h-3 w-3 shrink-0 text-accent" />
+        <span className="truncate">已选中：{chip.label}</span>
+        {onClear && (
+          <button
+            type="button"
+            data-testid="cluster-selection-chip-clear"
+            aria-label="取消选中"
+            onClick={onClear}
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-faint transition-colors hover:bg-hover hover:text-fg"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </span>
+    </div>
+  );
+}
+
+function EmptyCanvasPromptChips({ onPick }: { onPick: (prompt: string) => void }) {
+  return (
+    <div
+      data-testid="cluster-empty-prompts"
+      className="pointer-events-auto flex max-w-[min(640px,calc(100vw-24px))] flex-wrap items-center justify-center gap-1.5"
+    >
+      {EMPTY_CANVAS_PROMPT_EXAMPLES.map((prompt) => (
+        <button
+          key={prompt}
+          type="button"
+          onClick={() => onPick(prompt)}
+          className="rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent"
+        >
+          {prompt}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export interface ClusterCommandDockProps {
+  readonly busy: boolean;
+  readonly streaming?: boolean;
+  readonly hubOnly: boolean;
+  readonly assistantPanelOpen: boolean;
+  readonly selectionChip?: ClusterSelectionChip | null;
+  readonly onClearSelection?: () => void;
+  readonly onSubmitCommand: (text: string) => Promise<boolean>;
+  readonly onStopAssistant?: () => void;
+  readonly topSlot?: ReactNode;
+}
+
 export function ClusterCommandDock({
   busy,
+  streaming = false,
+  hubOnly,
+  assistantPanelOpen,
+  selectionChip,
+  onClearSelection,
   onSubmitCommand,
-  onPlayDemoFlow,
-  onRefresh,
-}: {
-  busy: boolean;
-  onSubmitCommand: (text: string) => Promise<boolean>;
-  onPlayDemoFlow: () => void;
-  onRefresh: () => void;
-}) {
+  onStopAssistant,
+  topSlot,
+}: ClusterCommandDockProps) {
   const [value, setValue] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const handleFormSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (streaming || busy) return;
     const ok = await onSubmitCommand(value);
     if (ok) setValue("");
+  };
+
+  const handlePickExample = (prompt: string) => {
+    setValue(prompt);
+    inputRef.current?.focus();
   };
 
   return (
@@ -122,65 +202,52 @@ export function ClusterCommandDock({
       onPointerDown={(e) => e.stopPropagation()}
       className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col items-center gap-1.5"
     >
-      <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void onSubmitCommand("招一个「论文雷达」连给「深度研判员」")}
-          className="rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
-        >
-          招「论文雷达」连给研判员
-        </button>
-        <button
-          type="button"
-          onClick={onPlayDemoFlow}
-          className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent"
-        >
-          <Play className="h-2.5 w-2.5" />
-          <span>演示流光</span>
-        </button>
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent"
-        >
-          <RefreshCw className="h-2.5 w-2.5" />
-          <span>刷新状态</span>
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void onSubmitCommand("全部暂停")}
-          className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-warning/40 hover:text-warning disabled:opacity-50"
-        >
-          <PauseCircle className="h-2.5 w-2.5" />
-          <span>全员暂停</span>
-        </button>
-      </div>
+      {topSlot}
+      {selectionChip && (
+        <SelectionContextChipRow chip={selectionChip} onClear={onClearSelection} />
+      )}
+      {hubOnly && !assistantPanelOpen && (
+        <EmptyCanvasPromptChips onPick={handlePickExample} />
+      )}
 
       <form
         onSubmit={(e) => void handleFormSubmit(e)}
         data-testid="cluster-command-form"
-        className="pointer-events-auto flex w-full max-w-[560px] items-center gap-2 rounded-2xl border border-border-strong bg-surface/95 px-3 py-1.5 shadow-pop backdrop-blur-md focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15"
+        className="pointer-events-auto flex w-[min(640px,calc(100vw-24px))] items-center gap-2 rounded-2xl border border-border-strong bg-surface/95 px-3 py-1.5 shadow-pop backdrop-blur-md focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15"
       >
         <Sparkles className="h-4 w-4 shrink-0 text-accent" />
         <input
+          ref={inputRef}
           type="text"
           data-testid="cluster-command-input"
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          placeholder="对个人助理说一句，例如：招一个「论文雷达」连给「深度研判员」…"
+          placeholder="告诉个人助理你想怎么调整集群，例如：搭一个线上告警值守小组、改职责或查状态…"
           className="min-w-0 flex-1 bg-transparent py-1 text-body text-fg outline-none placeholder:text-faint"
         />
-        <button
-          type="submit"
-          disabled={!value.trim() || busy}
-          aria-label="发送集群指令"
-          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-accent px-3 text-meta font-medium text-accent-fg transition-colors hover:bg-accent-strong disabled:opacity-40"
-        >
-          <Send className="h-3.5 w-3.5" />
-          <span>{busy ? "执行中…" : "发送"}</span>
-        </button>
+        {streaming && onStopAssistant ? (
+          <button
+            type="button"
+            data-testid="cluster-command-stop-btn"
+            aria-label="停止个人助理"
+            onClick={onStopAssistant}
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-accent/40 bg-accent-soft px-3 text-meta font-medium text-accent transition-colors hover:bg-accent hover:text-accent-fg"
+          >
+            <Square className="h-3 w-3 fill-current" />
+            <span>停止</span>
+          </button>
+        ) : (
+          <button
+            type="submit"
+            data-testid="cluster-command-send-btn"
+            disabled={!value.trim() || busy}
+            aria-label="发送给个人助理"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-accent px-3 text-meta font-medium text-accent-fg transition-colors hover:bg-accent-strong disabled:opacity-40"
+          >
+            <Send className="h-3.5 w-3.5" />
+            <span>{busy ? "执行中…" : "发送"}</span>
+          </button>
+        )}
       </form>
     </div>
   );
@@ -223,34 +290,5 @@ export function ClusterToast({
         <X className="h-3.5 w-3.5" />
       </button>
     </output>
-  );
-}
-
-export function ClusterEmptyGuide({
-  busy,
-  onSeedStarter,
-}: {
-  busy: boolean;
-  onSeedStarter: () => void;
-}) {
-  return (
-    <div
-      data-testid="cluster-empty-guide"
-      onPointerDown={(e) => e.stopPropagation()}
-      className="absolute bottom-36 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-border-strong bg-surface/95 px-4 py-2.5 text-meta shadow-pop backdrop-blur-md sm:bottom-28"
-    >
-      <span className="text-muted">
-        个人助理已就位。导入推荐编队或自由招入常驻岗位，全部默认零消耗休眠：
-      </span>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={onSeedStarter}
-        className="inline-flex items-center gap-1 rounded-xl bg-accent px-3 py-1.5 text-meta font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-50"
-      >
-        <Sparkles className="h-3.5 w-3.5" />
-        <span>一键导入推荐 5 节点</span>
-      </button>
-    </div>
   );
 }
