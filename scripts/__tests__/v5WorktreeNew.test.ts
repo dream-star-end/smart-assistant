@@ -1780,3 +1780,57 @@ test('--heal refreshes a stale private node_modules/.bin/tsc wrapper and preserv
     donor.cleanup()
   }
 })
+
+test('container unit lane uses this checkout, not a linked donor, and refuses broad inputs', t => {
+  if (process.platform !== 'linux') return t.skip('Linux development container')
+  const dir = mkdtempSync(path.join(tmpdir(), 'v5-unit-lane-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const snapshot = process.env.OC_V5_LOCAL_TEST_RUNTIME ?? root
+  const run = (...files: string[]) =>
+    spawnSync('bash', [path.join(root, 'scripts/v5-local-test.sh'), ...files], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, OC_V5_LOCAL_TEST_RUNTIME: snapshot },
+      timeout: 30000,
+    })
+  const file = 'packages/protocol/check.test.ts'
+  mkdirSync(path.join(dir, 'packages/protocol'), { recursive: true })
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ workspaces: ['packages/protocol'] }))
+  writeFileSync(path.join(dir, 'package-lock.json'), readFileSync(path.join(snapshot, 'package-lock.json')))
+  writeFileSync(
+    path.join(dir, 'packages/protocol/package.json'),
+    JSON.stringify({ name: '@openclaude/protocol', type: 'module', exports: { './sessionKey': './index.ts' } }),
+  )
+  writeFileSync(path.join(dir, 'packages/protocol/index.ts'), 'export const mark: string = "local"')
+  symlinkSync(path.join(snapshot, 'node_modules'), path.join(dir, 'node_modules'))
+  writeFileSync(
+    path.join(dir, file),
+    `import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { mark } from '@openclaude/protocol/sessionKey'
+import { z } from 'zod'
+test('own tree', () => {
+  assert.equal(mark, 'local')
+  assert.equal(z.string().parse(mark), 'local')
+  assert.equal(createRequire(import.meta.url)('@openclaude/protocol/sessionKey').mark, 'local')
+})`,
+  )
+  assert.equal(run().status, 2)
+  assert.equal(run('packages').status, 2)
+  assert.equal(run(...Array(9).fill(file)).status, 2)
+  assert.equal(run(path.join(root, 'scripts/__tests__/v5WorktreeNew.test.ts')).status, 2)
+  writeFileSync(path.join(dir, 'package-lock.json'), '{}')
+  assert.equal(run(file).status, 2)
+  writeFileSync(path.join(dir, 'package-lock.json'), readFileSync(path.join(snapshot, 'package-lock.json')))
+  const [major, minor] = process.versions.node.split('.').map(Number)
+  if (major < 22 || (major === 22 && minor < 15)) return
+  const first = run(file)
+  assert.equal(first.status, 0, first.stdout + first.stderr)
+  assert.match(first.stdout, /own tree/)
+  writeFileSync(path.join(dir, 'packages/protocol/index.ts'), 'export const mark: string = "other"')
+  const changed = run(file)
+  assert.equal(changed.status, 1, changed.stdout + changed.stderr)
+  assert.match(changed.stdout, /other/)
+  assert.equal(readlinkSync(path.join(dir, 'node_modules')), path.join(snapshot, 'node_modules'))
+})

@@ -278,17 +278,13 @@ copy_lib_and_target() {
   fi
 }
 
-build_rootfs() {
-  require_cmd mksquashfs
-  require_cmd node
-  require_cmd npm
-  require_cmd git
-  require_cmd python3
-  require_cmd busybox
-  [[ -f "$PEER_SCRIPT" ]] || die "v5_pool_peer.py not found: $PEER_SCRIPT"
-
-  local stage="$TMP_ROOT/rootfs"
+stage_rootfs() (
+  local stage="$1"
+  # seed-refresh.service uses UMask=0077. Only the guest filesystem needs
+  # traversable tool/library paths; keep host outputs and other stages private.
+  umask 0022
   mkdir -p "$stage"/{usr/bin,usr/sbin,usr/lib/x86_64-linux-gnu,usr/lib64,usr/local/bin,usr/local/libexec,usr/share,etc,dev,proc,sys,run,tmp,root,work,mnt/deps,mnt/job,mnt/ovl}
+  chmod 0700 "$stage/root"
   ln -s usr/bin "$stage/bin"
   ln -s usr/sbin "$stage/sbin"
   ln -s usr/lib "$stage/lib"
@@ -748,6 +744,38 @@ PY
   # Ensure strict root:root non-group/world-writable dirs for v5_pool_peer.owned()
   chmod 0755 "$stage" "$stage/usr" "$stage/usr/local" "$stage/usr/local/libexec" "$stage/etc" "$stage/run" "$stage/work" "$stage/mnt"
   chmod 1777 "$stage/tmp"
+)
+
+build_rootfs() {
+  require_cmd mksquashfs
+  require_cmd node
+  require_cmd npm
+  require_cmd git
+  require_cmd python3
+  require_cmd busybox
+  [[ -f "$PEER_SCRIPT" ]] || die "v5_pool_peer.py not found: $PEER_SCRIPT"
+
+  local stage="$TMP_ROOT/rootfs"
+  stage_rootfs "$stage"
+
+  # Check the guest loader, libraries and tools as the actual unprivileged
+  # peer before packing. Never execute submitted source or seed helpers here.
+  # At boot /dev is devtmpfs. For the offline check Git opens /dev/null
+  # read-write even for --version. Use a private, empty file for this probe
+  # only: no host device bind and no device creation capability required.
+  install -m 0600 -o "$PEER_UID" -g "$PEER_GID" /dev/null "$stage/dev/null"
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp /usr/sbin/chroot \
+    --userspec="$PEER_UID:$PEER_GID" --groups="$PEER_GID" "$stage" /usr/bin/python3 -I -B - <<'PY'
+import os, subprocess
+if not os.geteuid() or not os.getegid() or 0 in os.getgroups():
+    raise SystemExit("rootfs probe did not drop privileges")
+for tool in ("/usr/bin/git", "/usr/bin/node"):
+    subprocess.run([tool, "--version"], check=True)
+for path in ("/usr/bin/npm", "/usr/local/libexec/v5_pool_peer.py"):
+    if not os.access(path, os.R_OK | os.X_OK):
+        raise SystemExit(f"guest peer cannot access {path}")
+PY
+  rm -- "$stage/dev/null"
 
   local dst="$OUT_DIR/guest-rootfs.sqfs"
   log "Packing rootfs -> $dst (zstd level $ZSTD_LEVEL)"
