@@ -113,6 +113,16 @@ python3 -B trial.py score personal cases.jsonl /private/pack verdicts.jsonl
 - 日志 `memory_task_recall.selected` 只是准备选择数；`memory_recall_outcome.hintProvided` 需要引擎接收提示，另看 `turnCompleted`。完成回执后 `memory_recall_feedback.constraintMatched` 仅校验能客观识别的格式、行数和单位。纠正与认可只短期微调排序，不写长期记忆；没有后续反馈不是成功。真实任务增益只看上面的同题三臂盲审。
 - 隔离回归：`node --import tsx --test packages/gateway/src/__tests__/{taskMemory,taskMemoryRuntime,taskProjectRecall,taskRecallFeedback}.test.ts`（仓库根，Bash）。模型端用合成回包；不能据此断言在线 Gemini 成功率。回退使用前一已验证的网关版本及匹配热代际，不需要回滚表结构或删除记忆。
 
+### 5.1 长期反馈：如何验证跨会话排序
+
+**学习开关**：仅在个人版已开启自动整理、召回有效、本人直接委托下使用。增强整理须有独立授权，才允许 Gemini Decision 2 在后台检查固定的证据标签。总开关或增强授权换代后不复用上一代分数。普通召回、执行中按需补查及原有 20 分钟短期窗口不是本次长期学习开关，不向用户增加提示。
+
+**数据与时效**：先有实际提交和完成回执，才做归因。会话侧 SQLite 表 `memory_task_feedback` 按主体、Agent、渠道、项目、授权代际、会话、交付、记忆版本和任务阶段隔离；只存摘要键、时间、阶段和证据枚举/优先级，不保存问答原文或原始 ID。每范围最多 2048 条，90 天后读时失效、写时清理。跨 Web 会话读取需重新确认来源仍归本人且项目一致；无法确认时跳过，确认删除或迁移时撤回旧记录。其他私聊频道不跨会话主体。变更版本不继承原记录；授权过期不表示已物理抹除所有旧行。
+
+**证据解释**：能核对的格式、金额、行数为弱证据；增强判断支持结论与理由顺序、风险与回滚、检查与发布顺序、来源题名和年份。只发固定命题，不发原文；无法提取、低置信或负例不奖励。采用迹象需至少两份独立会话相互印证；同一交付只计一次，下一轮可明确归因的认可、纠正或具体返工可以替换弱证据。单纯“谢谢”“重做”不计认可或归因负票。证据随时间衰减，优先用户明确表态；只微调已入围候选的排序，不能突破适用性判断或写入记忆正文。
+
+**回归**（仓库根、Bash）：`node --import tsx --test packages/gateway/src/__tests__/{taskFeedbackLedger,taskFeedbackLearning,taskFeedbackJudge,taskMemoryRuntime}.test.ts`。区分 `memory_feedback_evidence`（可归因信号）、`memory_feedback_rank`（非零排序权重）及引擎回执。使用隔离 SQLite、临时本机策略服务及模型替身，不能证明真实任务首交提升。切换线上版本后仍须验证运行入口、授权和聚合信号。回退到上一网关后旧版本不读取新增表，无需删除用户数据。
+
 ### 热态连发与跨任务改述
 `pointers.mjs --workflow` 加载冻结的工作流题（12 对，12 个负例，12 个关闭对照），不读用户目录。基线和候选用相同数据、相同机器，分别用 `--warm`、`--warm --paced`、`--background --paced`。热态仅预先计算索引而非测试问题；间隔设在请求外，保持投递时限。延迟和实际送达分开看：正例看前三条是否含目标，负例看 ids 是否为空，单列错投和空白。手工案例不是首次完成率。
 

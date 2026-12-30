@@ -9,6 +9,7 @@ import { createLogger } from './logger.js'
 import { PersonalRecall } from './personalRecall.js'
 import type { AgentSession } from './sessionTypes.js'
 import { containerBindingSettings } from './settings/containerRuntime.js'
+import { beginTaskLearning, type LearningServices } from './taskFeedbackLearning.js'
 import { beginRecallFeedback } from './taskRecallFeedback.js'
 import { taskIntent, type Goal, type TaskIntent } from './taskMemoryIntent.js'
 import { taskRecallSources, type TaskSource } from './taskRecallSources.js'
@@ -35,6 +36,7 @@ interface Turn {
 interface Dependencies {
   sources: typeof taskRecallSources
   engine: Pick<PersonalRecall, 'rank'>
+  learning?: LearningServices
 }
 
 type Brief = { scope: string; until: number; goal: Goal; turns: number }
@@ -74,16 +76,19 @@ function renderTask(intent: TaskIntent, sources: TaskSource[], board?: string | 
 export async function selectForTask(
   session: AgentSession, task: TaskIntent, scope: string, turn: Turn, bias: (row: Candidate) => number,
   deps: Dependencies = { sources: taskRecallSources, engine: ranker },
+  learning?: ReturnType<typeof beginTaskLearning>,
 ): Promise<TaskSource[]> {
   const live = () => !turn.signal.aborted && turn.current()
   if (!live()) return []
   const sources = await deps.sources(session, task.query, live)
   if (!live() || !sources.length) return []
   const byRow = new Map(sources.map(source => [source.row, source]))
-  const result = await deps.engine.rank(scope, task.query, sources.map(s => s.row), live, {
+  const rows = sources.map(s => s.row)
+  const prior = learning?.bias(rows, live)
+  const result = await deps.engine.rank(scope, task.query, rows, live, {
     sessionId: session.sessionKey, implicit: true, observe: turn.observe, signal: turn.signal,
     verify: async row => live() && !!await byRow.get(row)?.verify(),
-  }, { bias, stage: task.stage, facet: row => byRow.get(row)!.facet })
+  }, { bias, prior, stage: task.stage, facet: row => byRow.get(row)!.facet })
   if (!live()) return []
   turn.observe(result === null ? 'primary_unavailable' : result.file ? 'primary_match' : 'primary_abstained')
   return (result?.taskRows ?? []).flatMap(row => byRow.get(row) ?? [])
@@ -97,12 +102,12 @@ async function reviewed(sources: TaskSource[], current: () => boolean) {
 
 function startRead(
   session: AgentSession, intent: TaskIntent, scope: string, turn: Turn, bias: (row: Candidate) => number,
-  deps?: Dependencies,
+  deps?: Dependencies, learning?: ReturnType<typeof beginTaskLearning>,
 ) {
   const deadline = AbortSignal.timeout(budget)
   const signal = AbortSignal.any([turn.signal, deadline])
   const live = () => !signal.aborted && turn.current()
-  const read = selectForTask(session, intent, scope, { ...turn, signal }, bias, deps).catch(() => [])
+  const read = selectForTask(session, intent, scope, { ...turn, signal }, bias, deps, learning).catch(() => [])
   // Launch now; check the actual sources again only once runner prep finishes.
   return async () => {
     if (!live()) return { rows: [], expired: deadline.aborted }
@@ -135,11 +140,12 @@ export function beginTaskMemory(session: AgentSession, text: string, turn: Turn,
     sessionKey: session.sessionKey, agentId: session.agentId, userId: session.userId,
     projectId: scope, query: text, allowed,
   })
+  const intent = allowed ? taskIntent(text, turn.policy, previous && previous.scope === scope &&
+    previous.until > Date.now() && previous.turns === session.turns ? previous.goal : undefined) : undefined
+  const learning = beginTaskLearning(session, intent?.stage, allowed, deps?.learning)
   if (!allowed) return
-  const intent = taskIntent(text, turn.policy, previous && previous.scope === scope &&
-    previous.until > Date.now() && previous.turns === session.turns ? previous.goal : undefined)
   const start = Date.now()
-  const ready = intent ? startRead(session, intent, scope, { ...turn, current }, feedback.bias, deps) : undefined
+  const ready = intent ? startRead(session, intent, scope, { ...turn, current }, feedback.bias, deps, learning) : undefined
   let offered: Candidate[] | undefined
   let delivered: Candidate[] = []
   let finished = false
@@ -167,9 +173,12 @@ export function beginTaskMemory(session: AgentSession, text: string, turn: Turn,
         scope, turns: session.turns, until: Date.now() + 20 * 60_000,
         goal: { stage: intent.stage, topic: intent.topic },
       })
-      feedback.finish({ rows: delivered, answer: session.currentAssistantBuf ?? '', completed, current: valid })
+      const answer = (session.currentAssistantBuf ?? '').replace(/\x60{3}ui\s*\{\s*"type"\s*:\s*"next"\s*,\s*"text"\s*:\s*"[^"\r\n]*"\s*\}\s*\x60{3}\s*$/u, '')
+      const observation = feedback.finish({ rows: delivered, answer, completed, current: valid })
+      const pending = completed && valid ? learning?.finish(text, answer, delivered, observation) : undefined
       offered = undefined
       delivered = []
+      return pending
     },
   }
 }
