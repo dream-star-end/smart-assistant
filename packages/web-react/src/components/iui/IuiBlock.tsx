@@ -42,6 +42,7 @@ import {
 } from "./blocks";
 import { BlockBoundary } from "./BlockBoundary";
 export { BlockBoundary } from "./BlockBoundary";
+import { fallbackMarkdown } from "./fallbackMarkdown";
 import { parseUiBlock } from "./parse";
 import { type IuiSpec, type V2Spec, resolveType, validateSpec } from "./schema";
 import { BodyMarkdown, CopyButton, Skeleton } from "./shell";
@@ -328,8 +329,10 @@ export function IuiBlock({ code, live, readOnly }: IuiBlockProps) {
       return <Skeleton kind={outcome.type} />;
     case "raw":
       return <RawFallback code={code} message={outcome.message} />;
-    case "unknown":
-      return <UnknownFallback raw={outcome.raw} code={code} />;
+    case "unknown": {
+      const text = fallbackMarkdown(outcome.raw);
+      return text ? <BodyMarkdown text={text} /> : <RawFallback code={code} message="内容已转为文本展示" />;
+    }
     case "ok": {
       const md = safeMarkdown(outcome.spec);
       return (
@@ -350,90 +353,4 @@ function safeMarkdown(spec: IuiSpec): string {
   } catch {
     return "";
   }
-}
-
-function formatFallbackEntry(entry: unknown): string {
-  if (typeof entry === "string" || typeof entry === "number") return String(entry).trim();
-  if (Array.isArray(entry)) {
-    return entry
-      .map((cell) => (cell === null || cell === undefined ? "" : String(cell).trim()))
-      .filter(Boolean)
-      .join(" | ");
-  }
-  if (entry && typeof entry === "object") {
-    const obj = entry as Record<string, unknown>;
-    const parts = Object.values(obj)
-      .flatMap((v) => {
-        if (typeof v === "string" || typeof v === "number") return [String(v).trim()];
-        if (Array.isArray(v)) {
-          const joined = v
-            .filter((x) => typeof x === "string" || typeof x === "number")
-            .map((x) => String(x).trim())
-            .filter(Boolean)
-            .join("、");
-          return joined ? [joined] : [];
-        }
-        return [];
-      })
-      .filter(Boolean);
-    return parts.join(" —— ");
-  }
-  return "";
-}
-
-/** 未知类型 / 校验失败:兼容 items/rows/steps/cards/sections/options/body 等通用结构降级为干净 Markdown。 */
-function UnknownFallback({ raw, code }: { raw: Record<string, unknown>; code: string }) {
-  const title =
-    typeof raw.title === "string" && raw.title.trim()
-      ? raw.title.trim()
-      : typeof raw.heading === "string" && raw.heading.trim()
-        ? raw.heading.trim()
-        : typeof raw.question === "string" && raw.question.trim()
-          ? raw.question.trim()
-          : undefined;
-
-  const blocks: string[] = [];
-  if (title) blocks.push(`**${title}**`);
-
-  const textBody = [raw.body, raw.content, raw.summary, raw.description, raw.text, raw.message]
-    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-    .map((v) => v.trim());
-  if (textBody.length > 0) blocks.push(textBody.join("\n\n"));
-
-  const listKeys = ["items", "steps", "cards", "sections", "options", "rows", "fields"] as const;
-  for (const key of listKeys) {
-    const arr = raw[key];
-    if (!Array.isArray(arr) || arr.length === 0) continue;
-    if (key === "rows" && Array.isArray(raw.columns) && raw.columns.length > 0) {
-      const headers = raw.columns
-        .map((c) => (typeof c === "string" ? c : c && typeof c === "object" && typeof (c as Record<string, unknown>).label === "string" ? String((c as Record<string, unknown>).label) : ""))
-        .filter(Boolean);
-      if (headers.length > 0) {
-        const tableLines = [
-          `| ${headers.join(" | ")} |`,
-          `| ${headers.map(() => "---").join(" | ")} |`,
-          ...arr.map((row) =>
-            Array.isArray(row)
-              ? `| ${headers.map((_, i) => String(row[i] ?? "").replace(/\|/g, "\\|")).join(" | ")} |`
-              : `| ${formatFallbackEntry(row).replace(/\|/g, "\\|")} |`,
-          ),
-        ];
-        blocks.push(tableLines.join("\n"));
-        continue;
-      }
-    }
-    const lines = arr
-      .map((entry, idx) => {
-        const text = formatFallbackEntry(entry);
-        if (!text) return "";
-        return key === "steps" ? `${idx + 1}. ${text}` : `- ${text}`;
-      })
-      .filter(Boolean);
-    if (lines.length > 0) blocks.push(lines.join("\n"));
-  }
-
-  if (blocks.length > 0 && (blocks.length > (title ? 1 : 0))) {
-    return <BodyMarkdown text={blocks.join("\n\n")} />;
-  }
-  return <RawFallback code={code} message="内容已转为文本展示" />;
 }
