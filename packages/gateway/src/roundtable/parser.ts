@@ -319,6 +319,7 @@ export function parseJudgeVerdictJson(
     verdict,
     reason,
     whiteboard,
+    ...(!isRoundtableJudgeVerdict(rawVerdict) ? { parseFallback: true } : {}),
     ...(resolutionTitle ? { resolutionTitle } : {}),
     ...(resolutionSummary ? { resolutionSummary } : {}),
     ...(resolutionSections ? { resolutionSections } : {}),

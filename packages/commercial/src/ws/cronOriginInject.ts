@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { computeDispatchRequestHash, isClientMessageId } from "@openclaude/protocol";
+import { ROUNDTABLE_EXECUTION_PREFIX, ROUNDTABLE_REVIEW_PREFIX } from "@openclaude/protocol/roundtableTypes";
 import { ModelSwitchCostError, type ModelSwitchCostService } from "../billing/modelSwitchCost.js";
 import { readClientSessionModelId } from "../db/sessions/sqlHelpers.js";
 import {
@@ -190,6 +191,21 @@ export async function executeCronOriginInject(opts: {
       err,
     });
   }
+  // This is a continuation of an interactive task, not a model selection.
+  // Do not charge a different model or waive any required confirmation.
+  const continuation = input.roundtableContinuation;
+  const requestedMode = input.clientMessageId.startsWith(ROUNDTABLE_EXECUTION_PREFIX) ? "solo"
+    : input.clientMessageId.startsWith(ROUNDTABLE_REVIEW_PREFIX) ? "team" : undefined;
+  if (requestedMode !== continuation?.mode ||
+      (continuation && (!originModel || originModel !== continuation.expectedModel))) {
+    return { kind: "failed", reason: "model_route_rejected" };
+  }
+  const collaboration = continuation ? {
+    collabMode: continuation.mode,
+    teamMode: continuation.mode === "team",
+    swarmMode: false,
+    ...(continuation.effortLevel ? { effortLevel: continuation.effortLevel } : {}),
+  } : {};
   if (modelSwitchCost && originModel) {
     try {
       await modelSwitchCost.assertAuthorized(input.uid.toString(), {
@@ -198,10 +214,11 @@ export async function executeCronOriginInject(opts: {
         targetModel: originModel,
         agentId: input.agentId || "main",
         text: input.text,
+        ...collaboration,
       });
     } catch (error) {
       if (
-        error instanceof ModelSwitchCostError &&
+        !continuation && error instanceof ModelSwitchCostError &&
         error.code === "MODEL_SWITCH_CONFIRMATION_REQUIRED"
       ) {
         // Headless system callbacks (_systemCallback: true) reuse the origin session's
@@ -232,6 +249,7 @@ export async function executeCronOriginInject(opts: {
     _routing: {
       teamMode: false,
       effortLevel: null as string | null,
+      ...collaboration,
       ...(originModel ? { model: originModel } : {}),
     },
   };
@@ -305,6 +323,7 @@ export async function executeCronOriginInject(opts: {
     idempotencyKey: `cron-origin:${input.clientMessageId}`,
     content,
     ts: message.ts,
+    ...collaboration,
     ...(originModel ? { model: originModel } : {}),
   };
   const payload = {

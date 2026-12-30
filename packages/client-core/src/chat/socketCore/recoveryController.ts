@@ -1,4 +1,5 @@
 import { isClientMessageId } from '@openclaude/protocol/framesTypes'
+import { ROUNDTABLE_EXECUTION_PREFIX, ROUNDTABLE_REVIEW_PREFIX } from '@openclaude/protocol/roundtableTypes'
 import { formatMessageReplyPrompt } from '@openclaude/protocol/messageReplyTypes'
 import { normalizeServiceTierForModel } from '@openclaude/protocol/serviceTiers'
 import { automaticRetryStatus } from '@openclaude/protocol/automaticRetryStatus'
@@ -139,8 +140,15 @@ export function adoptCronOriginTurnInSocket(
     typeof cronOrigin.ts === 'number' && Number.isFinite(cronOrigin.ts) ? cronOrigin.ts : Date.now()
   const { modelSwitchId: _dropCronSwitchId, ...baseCronRouting } = sess._lastRouting ?? {}
   void _dropCronSwitchId
+  // Do not inherit the caller's council preset (which would re-open a
+  // panel on retry) or a past model-switch consent on the execution turn.
+  const review = clientMessageId.startsWith(ROUNDTABLE_REVIEW_PREFIX)
+  const continuation = review || clientMessageId.startsWith(ROUNDTABLE_EXECUTION_PREFIX)
   const routing: ChatRoutingSnapshot = {
-    ...baseCronRouting,
+    ...(continuation ? {
+      collabMode: review ? 'team' as const : 'solo' as const,
+      teamMode: review, swarmMode: false, effortLevel: baseCronRouting.effortLevel,
+    } : baseCronRouting),
     ...(cronOrigin.model ? { model: cronOrigin.model } : {}),
   }
   const existing = sess.messages.find(
@@ -157,6 +165,7 @@ export function adoptCronOriginTurnInSocket(
     })
   } else {
     existing._systemCallback = true
+    if (continuation) existing._routing = routing
     if (existing.status !== 'sent') existing.status = 'sent'
   }
   if (!sess._sendingInFlight || sess._activeClientMessageId !== clientMessageId) {

@@ -12,6 +12,7 @@ import {
   type SwarmSnapshot,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
+import { isSystemCallbackClientMessageId } from '@openclaude/protocol/idleRecoveryError'
 import { _buildTurnStatusFrame, _inheritOutboundRouting } from '../contracts/turnPresentation.js'
 import type { SwarmTurnContext } from '../inbound/turnPreamble.js'
 import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost } from '../inbound/types.js'
@@ -22,6 +23,7 @@ import { takeDurableEventOrdinal } from '../session/sessionUtils.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { createGatewayRoundtableExecutors } from './gatewayExecutors.js'
 import { RoundtableLeaderProgress } from './leaderProgress.js'
+import { consumeReviewRequest, startLeaderExecution } from './leaderExecution.js'
 import { collectPlannerCandidates, resolveRoundtablePlannerEffort } from './planner.js'
 import { buildRoundtableRoster } from './rosterBuilder.js'
 import {
@@ -87,6 +89,7 @@ export interface ExecuteRoundtableInboundTurnOpts {
   promptQueueLifecycle?: PromptQueueTurnLifecycle
   promptQueueExecutionFence?: PromptQueueExecutionFence
   manager?: RoundtableManager
+  injectContinuation?: Parameters<typeof startLeaderExecution>[3]
 }
 
 export async function executeRoundtableInboundTurn(
@@ -159,6 +162,9 @@ export async function executeRoundtableInboundTurn(
   let latestSnapshot: SwarmSnapshot | null = null
   let activeRtSession: RoundtableSession | null = null
   let leader: RoundtableLeaderProgress | undefined
+  let confirmedConclusion: RoundtableSession | undefined
+  let conclusionAcked = false
+  let delayedConclusion: (() => Promise<void>) | undefined
 
   // Planning (including a stop before opening) is a normal leader response.
   // A turn can finish or fail before a board has ever been shown.
@@ -216,6 +222,21 @@ export async function executeRoundtableInboundTurn(
     _userId: turnOpts.activeUserId,
   }
 
+  const handOff = async (rt: RoundtableSession, eligible: boolean) => {
+    if (wasAborted || manager.getBySessionKey(sessionKey) !== rt || promptQueueLifecycle?.signal.aborted) return
+    // A queued tape or an intervening user turn must never silently start work.
+    const started = eligible ? await startLeaderExecution(host, session, rt, opts.injectContinuation)
+      : rt.claimLeaderExecution() ? false : undefined
+    if (started === false && manager.getBySessionKey(sessionKey) === rt && !session._activeClientTurnCount) {
+      host.deliver({
+        ...baseSidebandOut, isFinal: true,
+        blocks: [
+          { kind: 'swarm_snapshot', blockId: `rt-${rt.roundtableId}`, snapshot: rt.buildSnapshot() },
+          { kind: 'text', text: '未能确认主模型已接手。请先查看对话进度，若尚未启动，可从圆桌决议手动转交。' },
+        ],
+      }, undefined)
+    }
+  }
   let turnError: unknown
   try {
     if (typeof frame._onSyntheticQueued === 'function') {
@@ -264,7 +285,13 @@ export async function executeRoundtableInboundTurn(
         )
       },
       async onControlConcluded(outcome: RoundtableTurnOutcome, snapshot: SwarmSnapshot) {
-        if (activeTurnOut) return
+        // A fast chair verdict can arrive while the paused turn is still
+        // persisting. Deliver it after the original terminal and lock release.
+        if (activeTurnOut) {
+          delayedConclusion = async () => { await callbacks.onControlConcluded?.(outcome, snapshot) }
+          return
+        }
+        const stillCurrent = session.turns === reservation?.turnIndex && !session._activeClientTurnCount
         const usageTotals = pickNonEmptyUsageTotals(
           outcome.usageTotals ?? activeRtSession?.getUsageTotals(),
         )
@@ -297,6 +324,7 @@ export async function executeRoundtableInboundTurn(
           },
           undefined,
         )
+        if (activeRtSession) await handOff(activeRtSession, stillCurrent && persisted.outcome === 'acked')
       },
     }
 
@@ -372,6 +400,10 @@ export async function executeRoundtableInboundTurn(
 
       const rtSession = new RoundtableSession({
         roundtableId,
+        userInstruction: safeClientMessageId && !isSystemCallbackClientMessageId(safeClientMessageId) &&
+          !frame.content.recovery && !turnOpts.safeRoundtableHandoff && !frame._onSyntheticQueued
+          ? frame.content.text : undefined,
+        reviewRequest: consumeReviewRequest(session, safeClientMessageId, frame.content.text ?? '', leaderModel),
         sessionKey,
         sessionId: frame.peer.id,
         topic: finalText,
@@ -418,7 +450,7 @@ export async function executeRoundtableInboundTurn(
     const usageTotals = pickNonEmptyUsageTotals(
       outcome.usageTotals ?? activeRtSession?.getUsageTotals(),
     )
-    await persistRoundtableTurn({
+    const persisted = await persistRoundtableTurn({
       host,
       session,
       sessionKey,
@@ -457,6 +489,10 @@ export async function executeRoundtableInboundTurn(
     )
     host.deliver({ ...out, blocks: [], isFinal: true }, undefined)
 
+    if (persistStatus === 'completed' && outcome.stage === 'concluded') {
+      confirmedConclusion = activeRtSession
+      conclusionAcked = persisted === 'acked'
+    }
     host._runLog.complete(currentRun, {
       status: 'completed',
       cost: outcome.totalCostUsd,
@@ -526,6 +562,12 @@ export async function executeRoundtableInboundTurn(
       } finally {
         promptQueueExecutionFence?.release()
       }
+    }
+    // Only after tape ACK, terminal frame, external lock and queue fence release.
+    if (!turnError && confirmedConclusion) {
+      await handOff(confirmedConclusion, conclusionAcked && session.turns === reservation?.turnIndex)
+    } else if (!turnError && delayedConclusion) {
+      await delayedConclusion()
     }
   }
 }

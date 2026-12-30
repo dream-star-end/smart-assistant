@@ -5452,6 +5452,9 @@
                                 }
                               ]
                             },
+                            "leaderExecutionRequested": {
+                              "type": "boolean"
+                            },
                             "maxCycles": {
                               "type": "number"
                             },

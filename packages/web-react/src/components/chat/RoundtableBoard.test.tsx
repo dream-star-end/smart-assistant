@@ -1217,6 +1217,18 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(groups[1]?.posts.map((p) => p.seq)).toEqual([2]);
   });
 
+  it("makes manual handoff secondary when the main model owns execution", () => {
+    const snapshot = makeRoundtableSnapshot({ phase: "completed" });
+    Object.assign(snapshot.roundtable!, {
+      stage: "concluded", leaderExecutionRequested: true, resolutionPath: "roundtable/resolution-demo.md",
+    });
+    render(<ToastProvider><SwarmInlineCard snapshot={snapshot} onRoundtableHandoff={vi.fn()} onOpenBoard={() => {}} /></ToastProvider>);
+    expect(screen.getByText("主模型负责执行，进度和结果见对话")).toBeInTheDocument();
+    expect(screen.queryByTestId("roundtable-handoff-solo-btn")).toBeNull();
+    fireEvent.click(screen.getByText("手动转交"));
+    expect(screen.getByTestId("roundtable-handoff-solo-btn")).toBeInTheDocument();
+  });
+
   it("keeps legacy planning details in the drawer but shows no board during the leader's work", () => {
     const planningSnap = makeRoundtableSnapshot({
       phase: "running",

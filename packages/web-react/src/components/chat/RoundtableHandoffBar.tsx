@@ -32,6 +32,8 @@ export function RoundtableHandoffBar({
   className,
 }: RoundtableHandoffBarProps) {
   const [savingTicket, setSavingTicket] = useState(false);
+  const [showAlternatives, setShowAlternatives] = useState(false);
+  const automatic = snapshot.roundtable?.leaderExecutionRequested === true;
 
   const handleHandoff = (targetMode: "swarm" | "solo") => {
     if (!onHandoff) return;
@@ -69,12 +71,17 @@ export function RoundtableHandoffBar({
           <Check size={11} strokeWidth={2.75} />
         </span>
         <span className="truncate font-semibold text-fg">
-          圆桌已决议，可将结论直接转为执行任务
+          {automatic ? "主模型负责执行，进度和结果见对话" : "圆桌已决议，可将结论直接转为执行任务"}
         </span>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {onHandoff && (
+        {onHandoff && automatic && !showAlternatives && (
+          <Button type="button" size="sm" variant="secondary" onClick={() => setShowAlternatives(true)}>
+            手动转交
+          </Button>
+        )}
+        {onHandoff && (!automatic || showAlternatives) && (
           <>
             <Button
               type="button"

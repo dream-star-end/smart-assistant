@@ -12701,6 +12701,37 @@ describe("OCV5-427 resume replay catch-up", () => {
     vi.unstubAllGlobals();
   });
 
+  test.each([["rt-exec-rt_1", "solo"], ["rt-review-rt_1", "team"]])("roundtable continuation %s owns the live leader stream without inheriting council routing", (id, mode) => {
+    FakeWS.instances = [];
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket();
+    try {
+      sock.ensureSession("s1", "main");
+      sock.setGateReady(true);
+      const ws = FakeWS.instances.at(-1)!;
+      ws.open();
+      const session = sock.sessions.get("s1")!;
+      session._lastRouting = { collabMode: "team", teamMode: true, modelSwitchConsent: "old", effortLevel: "medium" };
+      ws.onmessage?.({ data: JSON.stringify({
+        type: "outbound.ack", admitted: true, accepted: true, peer: { id: "s1", kind: "dm" },
+        clientMessageId: id,
+        cronOrigin: { text: "内部交接提示", ts: Date.now(), agentId: "main", model: "deepseek-v4-flash" },
+      }) });
+      expect(session._activeClientMessageId).toBe(id);
+      expect(session.messages.find((m) => m.id === id)?._routing).toEqual({
+        collabMode: mode, teamMode: mode === "team", swarmMode: false, model: "deepseek-v4-flash", effortLevel: "medium",
+      });
+      ws.onmessage?.({ data: JSON.stringify(msgFrame({
+        frameSeq: 1, clientMessageId: id,
+        blocks: [{ kind: "text", text: "正在核对修复范围", messageId: "srv-s1-main-t2-s0" }],
+      })) });
+      expect(session.messages.find((m) => m.role === "assistant" && m._clientMessageId === id)?.text).toBe("正在核对修复范围");
+    } finally {
+      sock.stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("server-injected callback turn (lsc-*) adopts in-flight state on outbound.ack and renders live stream", () => {
     FakeWS.instances = [];
     vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);

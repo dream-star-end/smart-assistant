@@ -432,6 +432,8 @@ export function summarizeSystemCallbackUserTurn(
 ): string {
   const id = typeof message?.id === "string" ? message.id : "";
   const text = typeof message?.text === "string" ? message.text.trim() : "";
+  if (id.startsWith("rt-exec-")) return "圆桌决议已交给主模型执行";
+  if (id.startsWith("rt-review-")) return "主模型发现关键分歧，提请圆桌复议";
   if (id.startsWith("lsc-") || text.includes("自进化租约列车结果")) {
     // Only read the worker's fixed header, never a quoted log or a PR URL.
     const failedCheck = /^(?:❌\s*)?\[PR CI 终态失败\] 预登记 PR #([1-9]\d{0,9})（锁定 SHA /.exec(text);

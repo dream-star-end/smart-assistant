@@ -71,6 +71,7 @@ export const RoundtableSnapshotMetaSchema = Type.Object({
   planningBriefing: Type.Optional(Type.String()),
   planningRationale: Type.Optional(Type.String()),
   planningFallback: Type.Optional(Type.Boolean()),
+  leaderExecutionRequested: Type.Optional(Type.Boolean()),
   judgeModel: Type.Optional(Type.String()),
   lastVerdict: Type.Optional(
     Type.Union([

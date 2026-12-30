@@ -40,6 +40,11 @@ const BodySchema = z
     text: z.string().min(1).max(32_000),
     clientMessageId: z.string().min(1).max(128),
     agentId: z.string().min(1).max(64).default("main"),
+    roundtableContinuation: z.object({
+      mode: z.enum(["solo", "team"]),
+      expectedModel: z.string().min(1).max(64),
+      effortLevel: z.string().min(1).max(32).optional(),
+    }).strict().optional(),
   })
   .strict();
 
@@ -111,6 +116,7 @@ export function makeCronOriginInjectHandler(
         text: body.text,
         clientMessageId: body.clientMessageId,
         agentId: body.agentId,
+        ...(body.roundtableContinuation ? { roundtableContinuation: body.roundtableContinuation } : {}),
       });
     } catch (err) {
       log.warn("cron-origin-inject failed", {

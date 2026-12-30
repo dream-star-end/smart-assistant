@@ -4,6 +4,7 @@
  * while preserving trace-stamping, routing-inheritance, and authority-stripping contracts (OCV5-928).
  */
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
+import { ROUNDTABLE_EXECUTION_PREFIX, ROUNDTABLE_REVIEW_PREFIX } from '@openclaude/protocol/roundtableTypes'
 import {
   formatMessageReplyPrompt,
   MAX_INLINE_TEXT_BYTES,
@@ -71,6 +72,7 @@ import {
   executeRoundtableInboundTurn,
   shouldInterceptRoundtableTurn,
 } from './roundtable/inboundBridge.js'
+import { requestLeaderReview } from './roundtable/leaderExecution.js'
 import { createRunContextDescriptor, webchatRunId } from './runContextPersist.js'
 import { isUploadMimeAllowed, uploadExtForMime } from './files/mediaAccess.js'
 import {
@@ -291,8 +293,12 @@ export async function dispatchInbound(
     const turnExecutionModel: string | undefined = localExecRes.localExec?.canonicalModel ?? turnOpts.safeModel
 
     const persistent = extFrame.effortLevel === 'persistent'
-    if (persistent && (turnExecutionModel !== extFrame.model || localExecRes.localExec?.failover)) {
-      const message = '持续模式不能自动切换模型，请确认本地 Astra 可用后重新发送。'
+    const reviewTurn = turnOpts.safeClientMessageId?.startsWith(ROUNDTABLE_REVIEW_PREFIX)
+    const executionTurn = turnOpts.safeClientMessageId?.startsWith(ROUNDTABLE_EXECUTION_PREFIX)
+    const pinModel = persistent || reviewTurn || executionTurn
+    if (pinModel && (turnExecutionModel !== extFrame.model || localExecRes.localExec?.failover)) {
+      const message = persistent ? '持续模式不能自动切换模型，请确认本地 Astra 可用后重新发送。'
+        : '圆桌交接不能自动切换主模型，请核对当前模型后再继续。'
       deliverEarlyReject({ sessionKey, userId: turnOpts.activeUserId, code: 'upstream_failed',
         message, legacyErrorText: `[error] ${message}` })
       return
@@ -466,13 +472,14 @@ export async function dispatchInbound(
         isAntigravityAuthority: admitsNativeSwarm(turnAuthority),
         inboundCollabMode: turnOpts.inboundCollabMode, swarmMode: turnOpts.swarmMode, rawUserText,
       })
-      if (
-        shouldInterceptRoundtableTurn({
-          swarmCtx,
-          safeExpertTeam: turnOpts.safeExpertTeam,
-          adapter,
-        })
-      ) {
+      const roundtable = shouldInterceptRoundtableTurn({ swarmCtx, safeExpertTeam: turnOpts.safeExpertTeam, adapter })
+      if ((reviewTurn && !roundtable) || (executionTurn && (roundtable || swarmCtx.effectiveCollabMode !== 'solo'))) {
+        const message = '圆桌交接模式已改变，本次未自动继续。'
+        deliverEarlyReject({ sessionKey, userId: turnOpts.activeUserId, code: 'upstream_failed',
+          message, legacyErrorText: `[error] ${message}` })
+        return
+      }
+      if (roundtable) {
         if (promptQueueLifecycle?.signal.aborted) {
           extFrame.__oc_prompt_queue_preflight_rejection = { disposition: 'retryable', reasonCode: 'LEASE_LOST' }
           return
@@ -609,7 +616,7 @@ export async function dispatchInbound(
               pre.leaderFinalCount === 0 &&
               !pre.autoDreamAssistantText
             return (
-              !persistent && !runtimeFailoverAttempted &&
+              !pinModel && !runtimeFailoverAttempted &&
               zeroOut &&
               Boolean(activeSubmitModel) &&
               isAntigravityFailoverEnabled() &&
@@ -662,7 +669,7 @@ export async function dispatchInbound(
               !preOutcome.autoDreamAssistantText
             const cls = isRecoverableFailoverError(submitErr)
             if (
-              !persistent && !runtimeFailoverAttempted &&
+              !pinModel && !runtimeFailoverAttempted &&
               zeroOutput &&
               cls.recoverable &&
               activeSubmitModel &&
@@ -775,6 +782,20 @@ export async function dispatchInbound(
 
       const outcome = stream.getTurnOutcome()
       finalizeStage.logTeamReviewTelemetry(this, session, sessionKey, outcome.turnErrored)
+      if (executionTurn && turnOpts.safeClientMessageId &&
+          !outcome.turnErrored && !clientTurnThrew && !outcome.autoDreamHasCanonicalApiError &&
+          outcome.leaderFinalCount > 0 && lookupRecentTerminalEntry(session, turnOpts.safeClientMessageId)?.outcome === 'completed') {
+        const review = await requestLeaderReview(this, session, turnOpts.safeClientMessageId, rawUserText, activeSubmitModel, outcome.autoDreamAssistantText)
+        if (review === false && !session._activeClientTurnCount) {
+          const notice: OutboundMessage & { _userId: string } = {
+            type: 'outbound.message', sessionKey, channel: frame.channel, peer: frame.peer,
+            blocks: [{ kind: 'text', text: '未能确认圆桌复议已启动，请核对对话进度后再决定是否继续。' }], isFinal: true,
+            traceId: turnTraceId,
+            _userId: turnOpts.activeUserId,
+          }
+          this.deliver(notice, adapter)
+        }
+      }
       await finalizeStage.schedulePostTurnAutoDream({
         host: this, channel: frame.channel, agentId: agent.id, activeUserId: turnOpts.activeUserId,
         sessionKey, session, text, signed: turnAuthority !== undefined, turnErrored: outcome.turnErrored,

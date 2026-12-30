@@ -15,7 +15,7 @@ export const SESSION_COMPACT_MESSAGE = '正在整理长对话，本条消息尚�
 
 /** Presentation only: never use the message ID prefix as authorization to replay. */
 export function isSystemCallbackClientMessageId(value: unknown): value is string {
-  return typeof value === 'string' && /^(?:lsc-|dlgcb-|cron-origin-)/.test(value)
+  return typeof value === 'string' && /^(?:lsc-|dlgcb-|cron-origin-|rt-exec-|rt-review-)/.test(value)
 }
 
 /** A background hand-off that did not start is not a failed user turn. An

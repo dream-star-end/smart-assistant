@@ -188,6 +188,7 @@ export type CronOriginExecutor = ((payload: {
 };
 
 export type CronOriginInjectInput = {
+  roundtableContinuation?: import("@openclaude/protocol/roundtableTypes").RoundtableContinuation;
   uid: bigint;
   sessionId: string;
   text: string;

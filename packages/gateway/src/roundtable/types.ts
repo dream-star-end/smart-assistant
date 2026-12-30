@@ -181,6 +181,7 @@ export interface RoundtablePlannerContext {
 }
 
 export interface ParsedRoundtablePlan {
+  executionQuote?: string
   briefing: string
   rationale: string
   recommendedRoundsPerCycle?: number
@@ -341,6 +342,9 @@ export interface RoundtableLogger {
 }
 
 export interface RoundtableSessionConfig {
+  /** Original current user text only, without quote, attachment or expert instructions. */
+  userInstruction?: string
+  reviewRequest?: import('./executionIntent.js').ExecutionRequest
   roundtableId: string
   sessionKey: string
   sessionId: string
