@@ -59,15 +59,6 @@ function checkedQuote(value: unknown, requestId: string): ModelSwitchCostQuote {
 }
 const number = (value: string | number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
-function formatApproxChineseChars(tokens: number): string {
-  const approxChars = Math.max(100, Math.round(tokens * 0.75));
-  if (approxChars >= 10_000) {
-    const wan = (approxChars / 10_000).toFixed(1).replace(/\.0$/, "");
-    return `约 ${wan} 万字`;
-  }
-  return `约 ${number(Math.round(approxChars / 100) * 100)} 字`;
-}
-
 function openRechargeSettings(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(
@@ -109,9 +100,7 @@ export function ModelSwitchCostSummary({ quote: q }: { quote: ModelSwitchCostQuo
       ) : q.targetCost ? (
         <>
           <p>
-            {developerMode
-              ? `目标模型：${q.targetName} · 当前上下文约 ${number(q.contextTokens ?? 0)} tokens`
-              : `目标模型：${q.targetName} · 当前对话${formatApproxChineseChars(q.contextTokens ?? 0)}`}
+            {`目标模型：${q.targetName} · 当前上下文约 ${number(q.contextTokens ?? 0)} tokens`}
           </p>
           <p className="font-medium text-fg">
             直接切换首轮约 {number(q.targetCost.expectedCredits)} 积分（

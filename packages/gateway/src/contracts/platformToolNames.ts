@@ -5,6 +5,7 @@ export const PLATFORM_MCP_TOOL_NAMES = [
   'skill_list',
   'skill_view',
   'skill_save',
+  'skill_learn',
   'skill_delete',
   'create_reminder',
   'list_reminders',

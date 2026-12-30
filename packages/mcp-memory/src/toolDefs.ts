@@ -11,6 +11,7 @@
 // 已彻底退役(memdir — Core 记忆改为直接文件编辑)。切勿在此回加。
 import { MAX_FANOUT_TASKS } from './delegateFanout.js'
 import { TASKBOARD_TICKET_PRIORITIES, TASKBOARD_TICKET_SEVERITIES, TASKBOARD_TICKET_STATUSES, TASKBOARD_TICKET_TYPES } from './taskboardEnums.js'
+import { skillLearnFields } from './skillLearnArgs.js'
 
 export const TOOLS = [
   {
@@ -62,6 +63,16 @@ export const TOOLS = [
         force: { type: 'boolean' },
       },
       required: ['name', 'description', 'body'],
+    },
+  },
+  {
+    name: 'skill_learn',
+    description: '仅本轮平台已开启自动维护时，查重后提议各类可复用流程。body 只写脱敏方法，verification 写实际核验结果。勿含凭据或原始数据；提议不等于保存或执行授权。',
+    inputSchema: {
+      type: 'object',
+      properties: skillLearnFields,
+      required: Object.keys(skillLearnFields),
+      additionalProperties: false,
     },
   },
   {
@@ -582,6 +593,7 @@ export const TOOLS = [
  * 审查/顾问/定时任务写操作与积压单批准均属主会话职责,静态按启动 env 过滤(零缓存抖动)。
  */
 export const SUBAGENT_HIDDEN_MCP_TOOLS: ReadonlySet<string> = new Set([
+  'skill_learn',
   'request_review',
   'consult_advisor',
   'create_reminder',
@@ -635,7 +647,7 @@ export function filterMemoryMcpTools<T extends { name: string }>(
   const hideTaskboardTools = opts.taskboardDisabled === true
   if (disabled.size === 0 && !hideSubagentTools && !hideTaskboardTools) return [...tools]
   return tools.filter((tool) => {
-    if (disabled.has(tool.name)) return false
+    if (disabled.has(tool.name) || (tool.name === 'skill_learn' && disabled.has('skill_save'))) return false
     if (hideTaskboardTools && TASKBOARD_MCP_TOOLS.has(tool.name)) return false
     if (hideSubagentTools && SUBAGENT_HIDDEN_MCP_TOOLS.has(tool.name)) return false
     return true

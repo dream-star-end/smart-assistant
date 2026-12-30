@@ -334,6 +334,8 @@ test('ModelSwitchCostSummary uses defined text-fg token instead of undefined tex
   const { container: estContainer } = render(<ModelSwitchCostSummary quote={estimateQuote} />)
   expect(estContainer.querySelector('.text-foreground')).toBeNull()
   expect(estContainer.querySelector('.text-fg')?.textContent).toContain('直接切换首轮约')
+  expect(estContainer.textContent).toMatch(/当前上下文约 [\d,]+ tokens/)
+  expect(estContainer.textContent).not.toContain('万字')
 
   const riskQuote = {
     ...estimateQuote,

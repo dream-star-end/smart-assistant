@@ -84,7 +84,7 @@ export function buildToolsSlot(
       '',
       '## 技能自生成',
       '',
-      '跨任务重复 ≥2 次只是候选信号。先 `skill_search(query)` 查重；仅本人单独指令「把这套流程保存为个人技能」（可代拟新名称）或「保存/更新/删除个人技能 名称」才用 `skill_save` 或 `skill_delete`，不得自动写删。隐私、token、临时路径和个案禁止建 Skill。',
+      '跨任务重复 ≥2 次是线索，不是门槛。先 `skill_search(query)` 查重。仅本轮平台提示已开启自动维护时用 `skill_learn` 提议已验证的可复用方法，不按业务类型区分。手动 `skill_save` / `skill_delete` 仅本人明确要求时使用。隐私、token、临时路径和个案禁止建 Skill。',
     )
   }
   if (resolvePromptSlotProfile(ctx.provider, ctx.capabilities) !== 'ccb') {

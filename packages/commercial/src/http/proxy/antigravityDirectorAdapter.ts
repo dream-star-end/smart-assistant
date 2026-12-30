@@ -67,6 +67,33 @@ export function canonicalUsageToGrokVisionUsage(usage: Partial<CanonicalUsage>):
   }
 }
 
+function buildAntigravityContent(input: AntigravityDirectorInput): CanonicalContentPart[] {
+  const content: CanonicalContentPart[] = []
+  if (input.media?.video) {
+    content.push({
+      type: 'media',
+      mediaType: input.media.video.mediaType,
+      data: input.media.video.data,
+    })
+  }
+  if (input.media?.audio) {
+    content.push({
+      type: 'media',
+      mediaType: input.media.audio.mediaType,
+      data: input.media.audio.data,
+    })
+  }
+  if (input.image) {
+    content.push({
+      type: 'image',
+      mediaType: input.image.mediaType,
+      data: input.image.data,
+    })
+  }
+  content.push({ type: 'text', text: input.prompt })
+  return content
+}
+
 export function createAntigravityDirectorAdapter(
   deps: AntigravityDirectorAdapterDeps,
 ): AntigravityDirectorAdapter {
@@ -101,18 +128,10 @@ export function createAntigravityDirectorAdapter(
   ): Promise<AntigravityDirectorResult> {
     input.signal?.throwIfAborted()
     if (pilot && (input.userId !== pilot.userId || input.canonicalModel !== PILOT_HELIUM_MODEL ||
-        input.upstreamModel !== antigravityCliModelId(PILOT_HELIUM_MODEL, 'low'))) {
+        input.upstreamModel !== antigravityCliModelId(PILOT_HELIUM_MODEL, 'low') || input.media)) {
       throw new GrokRunError(403, 'PILOT_FORBIDDEN', 'Pilot target mismatch')
     }
-    const content: CanonicalContentPart[] = []
-    if (input.image) {
-      content.push({
-        type: 'image',
-        mediaType: input.image.mediaType,
-        data: input.image.data,
-      })
-    }
-    content.push({ type: 'text', text: input.prompt })
+    const content = buildAntigravityContent(input)
 
     const canonicalRequest: CanonicalRequest = {
       model: input.canonicalModel,

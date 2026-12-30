@@ -31,24 +31,24 @@
       "sourceHash": "8872332428faeda41c6b1247498b651e722c6ff4d2ed0537a5d6807c271ee350"
     },
     "billing-usage": {
-      "contentHash": "6afc5019f3eb06f726f38a2d70a8683a4c3d7d1693ed0007b03fe6b7a82fce08",
-      "contentVersion": 10,
+      "contentHash": "7fe0bd563cf58fb5607cb41fbfe1e9761b46d7a8e028697730269117247221cd",
+      "contentVersion": 11,
       "entryIdentityHash": "c980f20358f369b9a125ba12124330850ee953948f8efde679b60a42868e77d0",
       "mediaHash": "3eb3bc92b68ea4bbe200cea90aed65e475fa9a46cad1d81bd095da468a9662e5",
       "mediaKey": "billing-usage",
       "mediaVersion": 3,
       "registryHash": "7df12d4762b37530312c1a0af52a058e29e2c362d9600d5deb8a741100037930",
-      "sourceHash": "6454af8d558ff33f537fc8185f227f7d07980986871f7ef0b3b083699c1be8e0"
+      "sourceHash": "59de290a7aee7a1afbf630f495a8b7a8ac1cb89d337df1478b571d1a3327cddf"
     },
     "chat-basics": {
-      "contentHash": "82c45dbea7fbc42bf39991086c73bbd668b6e4925ca48019ce3eeeedad642399",
-      "contentVersion": 24,
+      "contentHash": "e9e96a3e7440d16170d583c315a8a7f0713726ec96b7aed56b51428bd656e202",
+      "contentVersion": 25,
       "entryIdentityHash": "c2066b207f6edcf696a45bf5e0d37d90a469cf9e4cb78fba2535944ef4d7d5a8",
       "mediaHash": "c499b1db8bcebaffaec1ad215c73f62adfc4326ac5c135c6a49c657fcdfb059a",
       "mediaKey": "chat-basics",
       "mediaVersion": 5,
       "registryHash": "343b05739f30ffb4df16583570adcf768ad03a8f0df19d80097465aec77dc35f",
-      "sourceHash": "de7ed7186037150cdd93a802be35df6c72792e02c2cd24f54078a57e712c3e7f"
+      "sourceHash": "bde58b8e7394207ad206c3c67a760e9e731ad9d5d4337750cba07dde4f4fa871"
     },
     "connectors": {
       "contentHash": "1d959237aec4fa4411b16f90d7659e65cb632de892df4acb5bc96ddaad4b53a5",
@@ -151,14 +151,14 @@
       "sourceHash": "7498c329a9e0d1c03cad7bd04041c3ac13d7111867f63129b89d8777473aaa6f"
     },
     "models-reasoning": {
-      "contentHash": "50e16e1b26fc7bb9a0649c37c7fb1cc6a12d0d1695027cd51657c5e8456a6593",
-      "contentVersion": 12,
+      "contentHash": "a4f28d9f8ca82042a083adcd3251c5c4ead6dbb8ec11ce5a63b8dda1883278e4",
+      "contentVersion": 13,
       "entryIdentityHash": "bf4e7c11de90309d1f746f286a2e6ee0974fdb0a42b0692f616df448d899aaa6",
       "mediaHash": "593b0a345dc0c4b990344ad9692e9562dda0f71fa6fe4b300a3ddf15de0cf7a3",
       "mediaKey": "models-reasoning",
       "mediaVersion": 3,
       "registryHash": "05d9024636c1060f19b7670c735a8a5bc39bf7dfdacd83a719260e898df68ee2",
-      "sourceHash": "898bb2be78f31901c8935f51ce92278c25caf8d96f468935f088540832c03da2"
+      "sourceHash": "ab8b71c9237b0572db9a298969d64b69a3fcd1b55302a5c0c307bfb51d10659d"
     },
     "organization": {
       "contentHash": "26590400a2cf055a7c2db18c215408e1fa47a409174403c618f1d2c1ff15023c",
@@ -171,14 +171,14 @@
       "sourceHash": "b1d414d97e14ea076de271383f6f13d5d27d3ab1d8502965e2585b643b6d9207"
     },
     "preferences": {
-      "contentHash": "866f520de84b37ba21f37f7b58e6d1141f82e9295f03058536a13578f2438616",
-      "contentVersion": 16,
+      "contentHash": "cb8b1bd78f5c565b8f2bc9cb7078a6f17eb048f108bc65bb3d164cab1b9c8fa8",
+      "contentVersion": 17,
       "entryIdentityHash": "916481a0dc975083343b827383d29b5ecb629cc0d370516b092d772f7832b8fb",
       "mediaHash": "2a146a93cad99a147b91cfe03af5288725d5774443228da1ab5e7d908fda3631",
       "mediaKey": "preferences",
       "mediaVersion": 3,
       "registryHash": "9a662d9d6595c781fa875671bb70a66ae61ff227dc525572656b91e00f631bc2",
-      "sourceHash": "3db893d3f89e826eeaf43bcd52febf2608ddf74dbb488fc38512a097767a6352"
+      "sourceHash": "785b35624d9a5671a2e6dc433a9877ba1c497206005503ce646dd01b160c44a2"
     },
     "schedules-reminders": {
       "contentHash": "997865599f4208c5ae5d2928da458af7c5f0de4d746f0b00898021a3d15822fb",
@@ -191,14 +191,14 @@
       "sourceHash": "067e724b9a3c472daef763477ed99db54bb339bb5563835f280bb3f443259bf9"
     },
     "session-goal": {
-      "contentHash": "0e5af21cefec2f04069aa3f6f583c6228d3948517d074019fc0bcf6fbeeffc29",
-      "contentVersion": 4,
+      "contentHash": "9ab2ce641ca0e58a83e5f29ac0919c72d3544c7824d0406c68a4a6d44bbd1ae9",
+      "contentVersion": 5,
       "entryIdentityHash": "6161dae23e217121ad601c2eef482e64c70d14e22896428f2b6ad279007926cb",
       "mediaHash": "fc6225d5869710e09d87c11d9238320751f6f330a07fe5128712e94a9b6317d4",
       "mediaKey": "session-goal",
       "mediaVersion": 2,
       "registryHash": "8b23cda49354154525f848f3dc7da58327906fad388ecc62ad20f6801c572b86",
-      "sourceHash": "a440cdef6dd227906ad36d4bae30111cda448b934f34ffe50ce70114a5878e5c"
+      "sourceHash": "7730d237f01d4eb93125816797d1e106be1b25292a320b82fd804151a6b86c14"
     },
     "sessions-history": {
       "contentHash": "0ce00f8e42cdfaf9520284cc868f4a2e8ba33af99d29f91745566403612b7abc",
@@ -211,24 +211,24 @@
       "sourceHash": "5adc9b0e20f40ce41e7ef51ee954563638823f295615838fb282f1ca08122705"
     },
     "skills-training": {
-      "contentHash": "aaa71d9a5943baec3d4034e547cc3f0dcfd64f219a2fbe68329b014935761af0",
-      "contentVersion": 14,
+      "contentHash": "fefbe0719bd9b923136560393df419effbc347655ab0c34f30137cbe99d20118",
+      "contentVersion": 15,
       "entryIdentityHash": "73bee355a60693bc40063ac99d40752fd973ac03cb92f8af9a021708c8e9582c",
       "mediaHash": "23ec3fbfabc4788ec6dd430f0822e2a556bcbbcc0e361742e92d0b63bd7f2826",
       "mediaKey": "skills-training",
       "mediaVersion": 6,
       "registryHash": "8a53ced07b08480a052d6a3cd4e63e74341c8944a071aa1a47f49c8e2aa75772",
-      "sourceHash": "66f808d7b4e7f4522c8e3c24b5da2d07a2083d9813136a7b7bf4bb895567fb14"
+      "sourceHash": "ec56dd963a17f8defdff77a46b3817677ddf22b491a9016790ec8123f47eec3c"
     },
     "taskboard": {
-      "contentHash": "b057405c12185f225ea6d276a3d093e230b344dc3fa647f84e1ab5ccc7e0384e",
-      "contentVersion": 4,
+      "contentHash": "0884356601625e827f0d92b5ea1a1a759ab1eae561a0bcab8b23ab87c7d64168",
+      "contentVersion": 5,
       "entryIdentityHash": "49ff24ab880033f3a8bc4d75b04b87abdce42cdbd5cd689c47185e97de163e63",
       "mediaHash": "9b7548ec940437b1317fa451ebcd41ed8d1c1766018bb15a9de38ad515e5ac62",
       "mediaKey": "taskboard",
       "mediaVersion": 3,
       "registryHash": "5d2d680186397e8cc82ca801033bae7294a50df26075ac63c4f4e6416c0bad6d",
-      "sourceHash": "92168f76326a943028d4610b0056aad0392301369d47ec75319ac681b8d9c8b5"
+      "sourceHash": "d2d19ebf80d8eebf74f32859defb9ff8010a64bb61781d2fcd1d216f07944b71"
     },
     "team-mode": {
       "contentHash": "1bd9150d0db1f714c511470e5fbba2867df4a88e31e4cda48da1cc8afc9a3ee1",

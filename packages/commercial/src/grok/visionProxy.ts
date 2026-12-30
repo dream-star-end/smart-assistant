@@ -45,12 +45,14 @@ import {
 import { scopeFromAuthz } from "../types/userModelScope.js";
 import type { ModelCatalogSnapshot } from "../billing/modelCatalog.js";
 import {
-  MEDIA_TYPES, type VisionMediaType, type GrokVisionUsage, type GrokVisionCatalog,
+  MEDIA_TYPES, type VisionMediaType, type DirectorInlineMedia, type GrokVisionUsage, type GrokVisionCatalog,
   type GrokVisionHandlerDeps, type VisionRunServices, type GrokVisionHandler,
 } from "./visionPorts.js";
+export { DIRECTOR_VIDEO_MEDIA_TYPES, DIRECTOR_AUDIO_MEDIA_TYPES } from "./visionPorts.js";
 export type {
   GrokVisionUsage, GrokVisionCatalog, GrokVisionHandlerDeps, VisionRunServices,
   GrokVisionHandler, AntigravityDirectorInput, AntigravityDirectorResult,
+  DirectorVideoMediaType, DirectorAudioMediaType, DirectorInlineMedia,
 } from "./visionPorts.js";
 import { pickGrokAccountId, recordGrokAccountStatus } from "./accountFeedback.js";
 import { HttpError, readJsonBody } from "../transport/requestBody.js";
@@ -674,6 +676,7 @@ export interface GrokRunInput {
   prompt: string;
   system?: string;
   image?: { mediaType: VisionMediaType; data: string };
+  media?: DirectorInlineMedia;
   /**
    * Director model for plan, interpret, and visual QA. Absent means grok-build.
    * The HTTP vision route does not accept this field; that route stays on grok-build.
@@ -1253,7 +1256,7 @@ export function makeGrokRunner(
           upstreamModel,
           prompt: input.prompt,
           system: input.system,
-          image: input.image,
+          image: input.image, media: input.media,
           onDelta: input.onDelta,
           onThinking: input.onThinking,
           signal: input.signal,

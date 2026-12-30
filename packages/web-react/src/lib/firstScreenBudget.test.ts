@@ -1,8 +1,14 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import {
   collectFirstScreenClosure,
   describeFirstScreenBudget,
+  describeForbiddenFirstScreenModules,
+  findForbiddenFirstScreenModules,
   firstScreenBudgetReport,
+  FORBIDDEN_FIRST_SCREEN_MODULES,
   isFirstScreenEntryChunk,
   type FirstScreenChunkLike,
 } from "./firstScreenBudget";
@@ -127,5 +133,176 @@ describe("firstScreenBudgetReport", () => {
     const report = firstScreenBudgetReport(many, 1, fakeGzip);
     expect(report.top).toHaveLength(8);
     expect(report.closureChunkCount).toBe(13);
+  });
+});
+
+function stripCommentsPreserveStrings(source: string): string {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < source.length) {
+        const c = source[i]!;
+        out += c;
+        i += 1;
+        if (c === "\\" && i < source.length) {
+          out += source[i]!;
+          i += 1;
+        } else if (c === quote) {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 2;
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function isTypeOnlyBindingClause(clause: string): boolean {
+  const trimmed = clause.trim();
+  if (/^type\b/.test(trimmed)) return true;
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) return true;
+    const parts = inner.split(",").map((s) => s.trim()).filter(Boolean);
+    return parts.length > 0 && parts.every((p) => /^type\s+/.test(p));
+  }
+  return false;
+}
+
+function extractStaticRelativeSpecifiers(source: string): string[] {
+  const clean = stripCommentsPreserveStrings(source);
+  const specifiers: string[] = [];
+  const bareRe = /(?:^|[\n;])\s*import\s+["'](\.[^"']+)["']/g;
+  for (const m of clean.matchAll(bareRe)) {
+    if (m[1]) specifiers.push(m[1]);
+  }
+  const fromRe = /(?:^|[\n;])\s*(?:import|export)\s+([^;"']*?)\s+from\s+["'](\.[^"']+)["']/g;
+  for (const m of clean.matchAll(fromRe)) {
+    const clause = m[1] ?? "";
+    const spec = m[2];
+    if (!spec || isTypeOnlyBindingClause(clause)) continue;
+    specifiers.push(spec);
+  }
+  return specifiers;
+}
+
+function resolveLocalModule(fromFile: string, specifier: string): string | null {
+  const base = resolve(dirname(fromFile), specifier);
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.mts`,
+    `${base}.mjs`,
+    `${base}.js`,
+    resolve(base, "index.ts"),
+    resolve(base, "index.tsx"),
+  ];
+  for (const cand of candidates) {
+    if (existsSync(cand) && statSync(cand).isFile()) return cand;
+  }
+  return null;
+}
+
+function walkStaticEntryGraph(entryFile: string): Map<string, string[]> {
+  const parentOf = new Map<string, string[]>([[entryFile, [entryFile]]]);
+  const queue = [entryFile];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const src = readFileSync(cur, "utf8");
+    for (const spec of extractStaticRelativeSpecifiers(src)) {
+      const target = resolveLocalModule(cur, spec);
+      if (!target || parentOf.has(target)) continue;
+      parentOf.set(target, [...(parentOf.get(cur) ?? []), target]);
+      queue.push(target);
+    }
+  }
+  return parentOf;
+}
+
+describe("findForbiddenFirstScreenModules", () => {
+  test("拦截首屏静态闭包（含传递依赖）中的禁止模块，放行懒加载 chunk", () => {
+    const hits = findForbiddenFirstScreenModules([
+      chunk("assets/main-1.js", "e", {
+        isEntry: true,
+        facadeModuleId: "/repo/packages/web-react/index.html",
+        imports: ["./shared-1.js"],
+        moduleIds: [
+          "/repo/packages/web-react/src/main.tsx",
+          "/repo/packages/web-react/src/components/GlobalFileDropOverlay.tsx",
+        ],
+      }),
+      chunk("assets/shared-1.js", "s", {
+        moduleIds: [
+          "/repo/packages/web-react/src/lib/desktopClientEnv.ts",
+          "/repo/packages/web-react/src/components/ui/StatusPill.tsx",
+          "/repo/packages/web-react/src/lib/api/desktopLazyImpl.ts",
+        ],
+      }),
+      // 懒加载 chunk 允许包含全部这些模块，不应误报。
+      chunk("assets/AuthenticatedWorkspace-1.js", "w", {
+        moduleIds: [
+          "/repo/packages/web-react/src/lib/desktopClientEnv.ts",
+          "/repo/packages/web-react/src/components/ui/StatusPill.tsx",
+          "/repo/packages/web-react/src/components/GlobalFileDropOverlay.tsx",
+          "/repo/packages/web-react/src/lib/api/desktopLazyImpl.ts",
+        ],
+      }),
+    ]);
+
+    expect(hits.map((h) => h.ruleId).sort()).toEqual([
+      "GlobalFileDropOverlay",
+      "StatusPill",
+      "desktopClientEnv",
+      "lazyApiImpl",
+    ]);
+    const text = describeForbiddenFirstScreenModules(hits);
+    expect(text).toContain("desktopClientDetect");
+    expect(text).toContain("quietContext");
+    expect(text).toContain("GlobalFileDropOverlay");
+    expect(text).toContain("createLazyApiDomain");
+  });
+
+  test("真实源码防回流：从 src/main.tsx 出发的静态依赖闭包不得触达任何禁止回流模块", () => {
+    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const mainEntry = resolve(srcRoot, "main.tsx");
+    const graph = walkStaticEntryGraph(mainEntry);
+
+    // 自证遍历器确实走通了真实入口静态链，避免空跑假绿。
+    expect(graph.has(resolve(srcRoot, "AppShellGate.tsx"))).toBe(true);
+    expect(graph.has(resolve(srcRoot, "lib/desktopClientDetect.ts"))).toBe(true);
+    expect(graph.has(resolve(srcRoot, "components/ui/quietContext.tsx"))).toBe(true);
+    expect(graph.has(resolve(srcRoot, "lib/api/desktopApi.ts"))).toBe(true);
+
+    const leaked: string[] = [];
+    for (const [mod, chain] of graph.entries()) {
+      for (const rule of FORBIDDEN_FIRST_SCREEN_MODULES) {
+        if (rule.match.test(mod)) {
+          const shortChain = chain.map((p) => p.replace(`${srcRoot}/`, "")).join(" -> ");
+          leaked.push(`[${rule.id}] ${shortChain} (${rule.hint})`);
+        }
+      }
+    }
+    expect(leaked).toEqual([]);
   });
 });

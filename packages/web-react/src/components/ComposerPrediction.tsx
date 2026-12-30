@@ -23,7 +23,7 @@ function PredictionAccept({
     if (touchStyle) return null;
     return (
       <kbd className="oc-kbd ml-1.5 hidden align-baseline text-micro font-normal text-faint shadow-none md:inline-flex [@media(pointer:coarse)]:hidden">
-        Tab 采纳
+        Tab
       </kbd>
     );
   }
@@ -50,7 +50,7 @@ function PredictionAccept({
         "填入"
       ) : (
         <>
-          <span className="hidden md:inline [@media(pointer:coarse)]:hidden">Tab 采纳</span>
+          <span className="hidden md:inline [@media(pointer:coarse)]:hidden">Tab</span>
           <span className="inline md:hidden [@media(pointer:coarse)]:inline">填入</span>
         </>
       )}
@@ -62,7 +62,7 @@ function PredictionAccept({
  * 输入预测(OCV5-375)的浅色字浮层,由 Composer 按需加载(不进首屏包)。
  * 与 textarea 同字号、同行高、同内边距地叠在它上面:已输入部分透明占位,预测接在后面。
  * 为防误发与误扣费,空输入框不会直接把未填入的浅灰预测发出:
- * 桌面端按 Tab / → 或点击「Tab 采纳」填入后再由用户确认发送,按 Esc 收起;
+ * 桌面端按 Tab / → 或点击「Tab」填入后再由用户确认发送,按 Esc 收起;
  * 触屏/窄屏端彻底隐藏 Tab 键帽并展示可点「填入」胶囊。
  */
 export default function ComposerPrediction({

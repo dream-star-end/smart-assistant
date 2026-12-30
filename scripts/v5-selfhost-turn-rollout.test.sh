@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Self-contained publisher test. Override only the disposable Docker probe.
+# Self-contained publisher test. No Docker daemon or user mounts.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(mktemp -d)"
@@ -64,6 +64,85 @@ if [[ "$(id -u)" == 0 ]]; then
   selfhost_turn_publish "$root/env"
   jq -e .disabled "$dir/current.json" >/dev/null
 fi
+(
+  rm -f "$root/bad"
+  mkdir "$dist/session"
+  touch "$dist/session/turnPlanServer.js"
+  export OC_DOCKER_BIN="$root/docker"
+  # Permit ordinary test runners that cannot chown to the container uid.
+  chown() { [[ "$1" == 1000:1000 && "$2" == "$dir/"* ]]; }
+  cat >"$OC_DOCKER_BIN" <<'PY'
+#!/usr/bin/env python3
+import json, os, pathlib, re, socket, sys
+root = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+if args[0] == "run":
+    image, server, nonce, digest = args[-4:]
+    assert re.fullmatch("[a-f0-9]{24}", nonce)
+    name = "oc-v5-turn-plan-" + nonce
+    release = root / "releases/rel-123456789abc"
+    receipts = root / "platform/turn-generations"
+    ipc = receipts / nonce
+    assert ipc.stat().st_mode & 0o777 == 0o700
+    assert args[args.index("--name")+1] == name
+    assert args[args.index("--entrypoint")+1] == "/usr/local/bin/node"
+    assert args[args.index("--user")+1] == "1000:1000"
+    assert args[args.index("--cap-drop")+1] == "ALL"
+    assert args[args.index("--network")+1] == "none"
+    assert all(x in args for x in ("-d", "--rm", "--read-only", "--pull=never", "--memory", "--pids-limit", "--cpus", "no-new-privileges"))
+    assert not any(x.startswith(("--privileged", "--env", "--volume", "-v", "-e", "com.openclaude.v3.managed")) for x in args)
+    mounts = [(release, "/opt/openclaude", False), (receipts, "/receipts", False), (ipc, "/ipc", True)]
+    assert [args[i+1] for i, a in enumerate(args) if a == "--mount"] == [
+        f"type=bind,src={src},dst={dest}" + ("" if rw else ",readonly") for src, dest, rw in mounts]
+    if (root / "fail").exists():
+        sys.exit(1)
+    os.chdir(ipc)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind("turn.sock")
+    (ipc / "ready").write_text("wrong" if (root / "wrong").exists() else nonce)
+    (root / name).write_text(json.dumps([{
+        "Image": image, "Config": {"Cmd": [server,nonce,digest]}, "State": {"Running": True},
+        "Mounts": [{"Source": str(src), "Destination": dest, "RW": rw} for src, dest, rw in mounts],
+    }]))
+elif args[0] == "inspect":
+    state = root / args[1]
+    if not state.exists(): sys.exit(1)
+    print(state.read_text())
+elif args[0] == "ps":
+    if (root / "nolist").exists(): sys.exit(1)
+    for p in root.glob("oc-v5-turn-plan-*"): print(p.name)
+else:
+    raise AssertionError(args)
+PY
+  chmod +x "$OC_DOCKER_BIN"
+  planner() { jq -er '.planner | select(test("^[0-9a-f]{24}$"))' "$dir/current.json"; }
+  stage
+  first="$(planner)"
+  stage
+  [[ "$(planner)" == "$first" ]]
+  # Fixture intentionally leaves a stale socket and ready file after death.
+  rm "$root/oc-v5-turn-plan-$first"
+  stage
+  second="$(planner)"
+  [[ "$second" != "$first" ]]
+  # Keep an old, still-running worker even after many more releases.
+  touch -d '4 days ago' "$dir/$first" "$dir/$second"
+  echo 'export const test = 3' >"$dist/turn-core.mjs"
+  touch "$root/nolist" "$root/wrong"
+  stage
+  jq -e '.imageReady and (has("planner") | not)' "$dir/current.json" >/dev/null
+  [[ -d "$dir/$first" && -d "$dir/$second" ]]
+  rm "$root/nolist" "$root/wrong"
+  touch "$root/fail"
+  stage
+  jq -e '.imageReady and (has("planner") | not)' "$dir/current.json" >/dev/null
+  [[ ! -d "$dir/$first" && -d "$dir/$second" ]]
+  stage_hash="$(jq -er .sha256 "$dir/current.json")"
+  rm "$root/fail"
+  stage
+  [[ "$(planner)" != "$second" && "$(jq -er .sha256 "$dir/current.json")" == "$stage_hash" ]]
+  echo 'PASS: isolated planner mounts, reuse, stale socket, degraded receipt, recovery and conservative GC'
+)
 ln -sfn bundles/other "$root/platform/current"
 if stage; then exit 1; fi
 echo "PASS: atomic turn-publish + probe failure + negative path"

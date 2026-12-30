@@ -1,3 +1,7 @@
+import {
+  currentSkillMaintenanceGrant, offerSkillMaintenance, privateSkillTurn,
+  stageSkillMaintenance, type SkillMaintenanceGrant,
+} from './skillMaintenance.js'
 import type { McpCallerScope } from '../callerIdentity.js'
 import type { ExtendedInboundMessage } from '../inbound/types.js'
 import type { AgentSession } from '../sessionTypes.js'
@@ -9,6 +13,7 @@ type Intent = {
   operations: ReadonlySet<'create' | 'update' | 'delete'>
   clientMessageId: string
   frame: ExtendedInboundMessage
+  auto?: { grant: SkillMaintenanceGrant; startedAt: number; controller: AbortController }
   attempt?: { scope: McpCallerScope; current: () => boolean }
 }
 
@@ -83,7 +88,18 @@ export function bindSkillWriteIntent(session: AgentSession, frame: ExtendedInbou
   if (!turn || turn.signal.aborted || spent.has(frame) || session.peerId !== frame.peer.id ||
       !isTopLevelInteractiveSessionKey(session.sessionKey) || !isTopLevelCollabAgent(session.agentId)) return
   const intent = directCommand(frame, clientMessageId)
-  if (intent) intents.set(turn, intent)
+  if (intent) {
+    intents.set(turn, intent)
+    return
+  }
+  const grant = currentSkillMaintenanceGrant()
+  if (!grant || !privateSkillTurn(session) || frame.channel !== 'webchat') return
+  const text = directText(frame, clientMessageId)
+  if (!text || /(?:不要|不许|禁止|别|勿|不必|无需|先不)(?:自动)?(?:记录|保存|学习|沉淀|记住)|仅(?:此|本)次|do not (?:save|remember|learn)/iu.test(text)) return
+  intents.set(turn, {
+    name: null, operations: new Set(), clientMessageId, frame,
+    auto: { grant, controller: turn, startedAt: Date.now() },
+  })
 }
 
 function active(session: AgentSession) {
@@ -107,7 +123,18 @@ export function bindSkillWriteAttempt(
     traceId: session._currentTurnTraceId, callers: new Set<string>(),
   }
   intent.attempt = { scope, current }
+  if (intent.auto && privateSkillTurn(session)) offerSkillMaintenance(scope, { ...intent.auto })
   return scope
+}
+
+export function proposeSkillMaintenance(
+  session: AgentSession, callerHash: string, name: string, proposal: unknown,
+) {
+  const intent = active(session)
+  if (!intent?.auto || !intent.attempt || !privateSkillTurn(session) ||
+      !intent.attempt.scope.callers.has(callerHash) || !intent.attempt.current() ||
+      !session._persistActiveTurn || !session._currentTurnKey) return false
+  return stageSkillMaintenance(intent.attempt.scope, name, proposal)
 }
 
 export function checkSkillWriteIntent(

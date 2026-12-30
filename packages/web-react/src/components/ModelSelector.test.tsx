@@ -250,18 +250,18 @@ describe('ModelSelector Cursor 家族 + 思考档 + Fast', () => {
   })
 
   // C-07:思考档位是计费相关状态(同家族 medium/high 单价不同),此前只有点开菜单才知道。
-  it('触发器在 sm+ 追加当前思考档与快速(「· 高 · 快速」),团队模式下不显示', () => {
+  it('触发器在 sm+ 追加当前思考档与Fast(「· 高 · Fast」),团队模式下不显示', () => {
     const { rerender } = render(
       <ModelSelector models={CURSOR_MODELS} selectedId="cursor-grok-4.6-high-fast" onSelect={() => {}} />,
     )
     const tier = screen.getByTestId('model-trigger-tier')
-    expect(tier).toHaveTextContent(`· ${EFFORT_OPTIONS.find((o) => o.value === 'high')!.label} · 快速`)
+    expect(tier).toHaveTextContent(`· ${EFFORT_OPTIONS.find((o) => o.value === 'high')!.label} · Fast`)
     expect(tier).toHaveClass('hidden', 'sm:inline')
     rerender(<ModelSelector models={CURSOR_MODELS} selectedId="cursor-grok-4.6-low" onSelect={() => {}} />)
     expect(screen.getByTestId('model-trigger-tier')).toHaveTextContent(
       `· ${EFFORT_OPTIONS.find((o) => o.value === 'low')!.label}`,
     )
-    expect(screen.getByTestId('model-trigger-tier').textContent).not.toContain('快速')
+    expect(screen.getByTestId('model-trigger-tier').textContent).not.toContain('Fast')
     rerender(
       <ModelSelector models={CURSOR_MODELS} selectedId="cursor-grok-4.6-low" onSelect={() => {}} collabMode="team" />,
     )
@@ -327,7 +327,7 @@ describe('ModelSelector 官方 Grok 4.7 Fast 是速度开关', () => {
     const trigger = screen.getByRole('button', { name: '选择对话模型' })
     expect(trigger.textContent).toContain('Grok 4.7')
     expect(trigger.textContent).not.toContain('Grok 4.7 Fast')
-    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('快速')
+    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('Fast')
   })
 
   it('菜单只有一行 Grok 4.7，Fast 开关改写 catalog id', async () => {
@@ -606,7 +606,7 @@ describe('ModelSelector GPT/Kimi 上下文档', () => {
     expect(onSelect).not.toHaveBeenCalled()
 
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('超长上下文（约 75 万字）的基础单价是标准模式的 1.5 倍')
+    expect(dialog).toHaveTextContent('超长上下文（1M）的基础单价是标准模式的 1.5 倍')
     expect(dialog).toHaveTextContent('实际总费用不一定只增加 50%')
     expect(dialog).toHaveTextContent('重复读取费用会持续累计')
     fireEvent.click(screen.getByRole('button', { name: '仍要切换' }))
@@ -1193,6 +1193,8 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
     await screen.findAllByRole('menuitem')
     const fast = document.querySelector('[data-gpt-fast="true"]')
     const ultra = document.querySelector('[data-gpt-ultrafast="true"]')
+    expect(fast).toHaveTextContent('Fast')
+    expect(ultra).toHaveTextContent('Ultrafast')
     expect(fast?.textContent).toContain('按 2× 计费')
     expect(fast).toHaveAttribute('aria-pressed', 'true')
     expect(fast).toHaveAttribute('data-active', 'true')
@@ -1253,7 +1255,7 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
       />,
     )
     let trigger = screen.getByRole('button', { name: '选择对话模型' })
-    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('高 · 极速')
+    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('高 · Ultrafast')
     expect(trigger.textContent).toContain('x3.0')
 
     openMenu(trigger)
@@ -1274,7 +1276,7 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
         onSelectServiceTier={() => {}}
       />,
     )
-    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('高 · 快速')
+    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('高 · Fast')
     expect(trigger.textContent).toContain('x1.0')
 
     view.rerender(
@@ -1290,7 +1292,7 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
       />,
     )
     expect(screen.getByTestId('model-trigger-tier').textContent).toContain('高')
-    expect(screen.getByTestId('model-trigger-tier').textContent).not.toContain('快速')
+    expect(screen.getByTestId('model-trigger-tier').textContent).not.toContain('Fast')
     expect(trigger.textContent).toContain('x0.5')
 
     view.rerender(
@@ -1302,7 +1304,7 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
         onSelectServiceTier={() => {}}
       />,
     )
-    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('极速')
+    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('Ultrafast')
     expect(trigger.textContent).toContain('x4.8')
 
     view.rerender(
@@ -1328,7 +1330,7 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
       />,
     )
     trigger = screen.getByRole('button', { name: '选择对话模型', hidden: true })
-    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('极速')
+    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('Ultrafast')
     expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
 
     view.rerender(
@@ -1340,11 +1342,11 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
         onSelectServiceTier={() => {}}
       />,
     )
-    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('快速')
+    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('Fast')
     expect(trigger.textContent).not.toMatch(/x\d/)
   })
 
-  it('OCV5-817: 移动端非标准速度档(快速/极速)显式渲染紧凑徽标 model-trigger-speed-mobile', () => {
+  it('OCV5-817: 移动端非标准速度档(Fast/Ultrafast)显式渲染紧凑徽标 model-trigger-speed-mobile', () => {
     const view = render(
       <ModelSelector
         models={GPT_MODELS}
@@ -1354,7 +1356,7 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
         onSelectServiceTier={() => {}}
       />,
     )
-    expect(screen.getByTestId('model-trigger-speed-mobile')).toHaveTextContent('快速 2×')
+    expect(screen.getByTestId('model-trigger-speed-mobile')).toHaveTextContent('Fast 2×')
     view.rerender(
       <ModelSelector
         models={GPT_MODELS}
@@ -1364,7 +1366,7 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
         onSelectServiceTier={() => {}}
       />,
     )
-    expect(screen.getByTestId('model-trigger-speed-mobile')).toHaveTextContent('极速 6×')
+    expect(screen.getByTestId('model-trigger-speed-mobile')).toHaveTextContent('Ultrafast 6×')
     view.rerender(
       <ModelSelector
         models={GPT_MODELS}
@@ -1467,7 +1469,7 @@ describe('OCV5-504 自选档说明保持默认与目录价格权威', () => {
       effortSupported={['low', 'high']} effortActive={null} onSelectEffort={onSelectEffort} />)
     openMenu(screen.getByRole('button', { name: '选择对话模型' }))
     await screen.findAllByRole('menuitem')
-    expect(document.querySelector('[data-fast="true"]')?.textContent).toBe('快速')
+    expect(document.querySelector('[data-fast="true"]')?.textContent).toBe('Fast')
     expect(document.querySelector('[data-effort="medium"]')).toBeNull()
     expect(onSelectEffort).not.toHaveBeenCalled()
     expect(screen.getByText('较低档偏重响应速度，较高档偏重复杂任务。')).toBeInTheDocument()
@@ -1854,7 +1856,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
 
     const swarmSection = screen.getByTestId('model-picker-swarm-section')
     expect(swarmSection.textContent).toContain('协作方式')
-    expect(swarmSection.textContent).toContain('多助手并行拆解与协作讨论')
+    expect(swarmSection.textContent).toContain('多位助手并行分工')
 
     const swarmPill = document.querySelector('[data-swarm-mode="swarm"]') as HTMLButtonElement
     const soloPill = document.querySelector('[data-swarm-mode="solo"]') as HTMLButtonElement
@@ -2036,8 +2038,8 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
         swarmSupported={false}
       />,
     )
-    expect(screen.getByText(/多方独立提出观点并交叉辩论，综合形成决议/)).toBeInTheDocument()
-    expect(screen.getByText('约 2~4× 计费')).toBeInTheDocument()
+    expect(screen.getByText('多位成员交叉讨论，按各席位实际调用计费。')).toBeInTheDocument()
+    expect(screen.queryByText('约 2~4× 计费')).toBeNull()
     expect(document.body.textContent).not.toContain('Carbon 独立裁判')
     expect(document.body.textContent).not.toContain('跨家族')
     expect(screen.queryByText(/队长切换为 GPT-6\.2-Astra/)).toBeNull()
@@ -2059,6 +2061,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
       />,
     )
     expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('顾问')
+    expect(screen.queryByText('约 1.2~2× 计费')).toBeNull()
     expect(screen.getByText(/MiniMax-M3 当前不可用/)).toBeInTheDocument()
     const select = screen.getByRole('combobox', { name: '选择顾问型号' })
     expect(select).toHaveAttribute('data-value', '')
@@ -2341,7 +2344,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(toggle).not.toBeChecked()
     expect(toggle).toHaveAccessibleDescription('仅使用当前系列模型协同处理。新对话会记住上次选择。')
     const summary = screen.getByTestId('model-picker-swarm-tiering-hint')
-    expect(summary).toHaveTextContent('多位助手拆解任务并行处理，由主模型统筹汇总')
+    expect(summary).toHaveTextContent('多位助手并行分工，按各成员实际调用计费')
     expect(summary.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const info = screen.getByRole('button', { name: '多模型深度协作费用说明' })
     fireEvent.pointerOver(info, { pointerType: 'mouse' })
@@ -2449,8 +2452,8 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     const swarmBadge = screen.getByTestId('model-trigger-swarm-badge')
     expect(swarmBadge).toHaveClass('inline-flex', 'px-1', 'sm:px-1.5')
     const speedBadge = screen.getByTestId('model-trigger-speed-mobile')
-    expect(speedBadge).toHaveTextContent('极速 6×')
-    expect(speedBadge).toHaveClass('px-1', 'sm:hidden')
+    expect(speedBadge).toHaveTextContent('Ultrafast 6×')
+    expect(speedBadge).toHaveClass('px-1', 'sm:hidden', 'max-sm:col-span-2')
 
     rerender(
       <ModelSelector
@@ -2696,7 +2699,11 @@ describe('ModelSelector Pi 引擎支持', () => {
       <ModelSelector models={models} selectedId="pi-gemini-4-neon" onSelect={onSelect} />
     const { rerender } = render(view(PI_MODELS))
     openMenu(screen.getByRole('button', { name: '选择对话模型' }))
-    expect((await screen.findByTestId('model-capabilities')).textContent).toContain('支持看图 · 单次可处理约 37.5 万字')
+    expect((await screen.findByTestId('model-capabilities')).textContent).toContain('支持看图 · 上下文 500K tokens')
+    for (const [tokens, label] of [[400_000, '400K'], [1_000_000, '1M'], [1_048_576, '1M']] as const) {
+      rerender(view(PI_MODELS.map((m) => ({ ...m, context_window: tokens }))))
+      expect(screen.getByTestId('model-capabilities')).toHaveTextContent(`上下文 ${label} tokens`)
+    }
     rerender(view(PI_MODELS.map((m) => ({ ...m, supports_vision: false }))))
     expect((await screen.findByTestId('model-capabilities')).textContent).toContain('不支持看图')
     rerender(view(PI_MODELS.map((m) => ({ ...m, degraded: true }))))

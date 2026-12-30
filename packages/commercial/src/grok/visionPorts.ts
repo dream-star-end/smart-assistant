@@ -31,6 +31,15 @@ import type { ResponsesSource } from "./responsesStream.js";
 export const MEDIA_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export type VisionMediaType = (typeof MEDIA_TYPES)[number];
 
+export const DIRECTOR_VIDEO_MEDIA_TYPES = ["video/mp4", "video/webm"] as const;
+export type DirectorVideoMediaType = (typeof DIRECTOR_VIDEO_MEDIA_TYPES)[number];
+export const DIRECTOR_AUDIO_MEDIA_TYPES = ["audio/wav", "audio/mpeg"] as const;
+export type DirectorAudioMediaType = (typeof DIRECTOR_AUDIO_MEDIA_TYPES)[number];
+export interface DirectorInlineMedia {
+  video?: { mediaType: DirectorVideoMediaType; data: string };
+  audio?: { mediaType: DirectorAudioMediaType; data: string };
+}
+
 export interface GrokVisionUsage {
   input_tokens: number;
   output_tokens: number;
@@ -128,6 +137,7 @@ export interface AntigravityDirectorInput {
   prompt: string;
   system?: string;
   image?: { mediaType: VisionMediaType; data: string };
+  media?: DirectorInlineMedia;
   onDelta?: (delta: string) => Promise<void>;
   onThinking?: (delta: string) => Promise<void>;
   signal?: AbortSignal;

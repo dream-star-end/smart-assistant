@@ -44,7 +44,8 @@ import { reserveAudio } from '../orchestrator/googleAudio.js'
 import { LeaseLostError, withLease } from '../orchestrator/lease.js'
 import { selectProjectMedia } from '../orchestrator/mediaSelection.js'
 import { providerIssue } from '../orchestrator/providerFailure.js'
-import { CLIP_POINTS, contactSheet } from '../orchestrator/qa.js'
+import { contactSheet } from '../orchestrator/qa.js'
+import { buildVideoReviewGuidance, prepareVideoReviewMedia, type VideoReviewMode } from './videoReviewPrep.js'
 import { speechParts } from '../orchestrator/speech.js'
 import { workflowQaCharge, workflowQaChargeFor } from '../providers/charges.js'
 import { studioFlowChannel } from '../providers/flowCapabilities.js'
@@ -1445,6 +1446,84 @@ async function runCreativeNode(
   }
 }
 
+async function prepareQaInspectPayload(args: {
+  deps: ExecuteDeps
+  task: StudioTask
+  signal: AbortSignal
+  userId: bigint
+  modelId: string
+  image?: UpstreamMediaItem
+  video?: UpstreamMediaItem
+  refBuffers: Buffer[]
+  criteria: string
+}): Promise<{
+  image?: { mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; data: string }
+  media?: Awaited<ReturnType<typeof prepareVideoReviewMedia>>['media']
+  reviewMode?: VideoReviewMode
+  audioInspected?: boolean
+  prompt: string
+}> {
+  const { deps, task, signal, userId, modelId, image, video, refBuffers, criteria } = args
+  if (image) {
+    const f = await openBlobWithCatalogFallback(deps, userId, image.blobSha)
+    const rawBuf = await readFile(f.path)
+    const hasRefs = refBuffers.length > 0
+    const imageBuf = hasRefs ? (await contactSheet([rawBuf], refBuffers)).jpeg : rawBuf
+    const mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' =
+      hasRefs || !VISION_MEDIA_TYPES.has(f.mime)
+        ? 'image/jpeg'
+        : (f.mime as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp')
+    const anchorGuide = hasRefs
+      ? `图中左侧 F1 为待检画面，右侧 R1${refBuffers.length > 1 ? `–R${refBuffers.length}` : ''} 为跨镜一致性锚点参考图。请重点核验：人物身份/服装一致性、场景光影连贯性、衔接跳变。`
+      : ''
+    const prompt = [
+      '你是专业影视视觉质检员，请严格审查输入画面。',
+      anchorGuide,
+      criteria ? `重点检查标准：${criteria}` : '检查构图、主体一致性、光影自然度、手脚畸变和文字乱码。',
+      '请只输出一个 JSON 对象，不要附加 Markdown 或解释：',
+      '{"passed":true,"score":0.9,"issues":["若无问题留空数组"],"summary":"一句简短中文结论"}',
+    ]
+      .filter(Boolean)
+      .join('\n')
+    return { image: { mediaType, data: imageBuf.toString('base64') }, prompt }
+  }
+  const runner = deps.compose
+  if (!runner?.configured()) {
+    throw new MediaProviderError(
+      'STUDIO_PROVIDER_UNCONFIGURED',
+      false,
+      '视频抽帧沙箱未配置，暂无法对视频执行视觉质检',
+    )
+  }
+  const sec = Math.max(1, (video!.durationMs ?? 5000) / 1000)
+  const f = await openBlobWithCatalogFallback(deps, userId, video!.blobSha)
+  const prepared = await prepareVideoReviewMedia({
+    compose: runner,
+    videoPath: f.path,
+    durationSec: sec,
+    modelId,
+    refBuffers,
+    jobIdPrefix: `wfq-${task.id}-e${task.epoch}`,
+    signal,
+  })
+  const prompt = [
+    '你是专业影视音画质检员，请严格审查输入视频。',
+    buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, refBuffers.length),
+    criteria ? `重点检查标准：${criteria}` : '',
+    '请只输出一个 JSON 对象，不要附加 Markdown 或解释：',
+    '{"passed":true,"score":0.9,"issues":["若无问题留空数组"],"summary":"一句简短中文结论"}',
+  ]
+    .filter(Boolean)
+    .join('\n')
+  return {
+    image: prepared.image,
+    media: prepared.media,
+    reviewMode: prepared.mode,
+    audioInspected: prepared.hasAudio,
+    prompt,
+  }
+}
+
 async function runQaInspectNode(
   deps: ExecuteDeps,
   task: StudioTask,
@@ -1511,80 +1590,31 @@ async function runQaInspectNode(
     }),
   )
 
-  let imageBuf: Buffer
-  let mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' = 'image/jpeg'
-  if (image) {
-    const f = await openBlobWithCatalogFallback(deps, input.userId, image.blobSha)
-    const rawBuf = await readFile(f.path)
-    if (refBuffers.length > 0) {
-      const sheet = await contactSheet([rawBuf], refBuffers)
-      imageBuf = sheet.jpeg
-      mediaType = 'image/jpeg'
-    } else {
-      imageBuf = rawBuf
-      mediaType = VISION_MEDIA_TYPES.has(f.mime)
-        ? (f.mime as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp')
-        : 'image/jpeg'
-    }
-  } else {
-    const runner = deps.compose
-    if (!runner?.configured()) {
-      throw new MediaProviderError(
-        'STUDIO_PROVIDER_UNCONFIGURED',
-        false,
-        '视频抽帧沙箱未配置，暂无法对视频执行视觉质检',
-      )
-    }
-    const sec = Math.max(1, (video!.durationMs ?? 5000) / 1000)
-    const jobId = `wfq-${task.id}-e${task.epoch}`
-    try {
-      const { inDir } = await runner.prepare(jobId)
-      const f = await openBlobWithCatalogFallback(deps, input.userId, video!.blobSha)
-      await copyFile(f.path, join(inDir, 'clip.mp4'))
-      const times = CLIP_POINTS.map((p) => round2(p * sec))
-      const out = await runner.run(jobId, { op: 'frames', file: 'clip.mp4', times }, signal)
-      const frames = await Promise.all(
-        times.map(async (_t, i) => {
-          const item = out.outputs.find((o) => o.name === `frame-${i}.png`)
-          if (!item) throw new MediaProviderError('QA_FRAMES', true, '视频抽帧失败')
-          return readFile(item.path)
-        }),
-      )
-      const sheet = await contactSheet(frames, refBuffers)
-      imageBuf = sheet.jpeg
-      mediaType = 'image/jpeg'
-    } finally {
-      await runner.cleanup(jobId).catch(() => {
-        /* ignore cleanup error */
-      })
-    }
-  }
-
+  const modelId = directorModelOf(input.projectSettings)
   const criteria = [input.inputs.text, str(input.node.config.criteria)]
     .filter(Boolean)
     .join('；')
-  const anchorGuide =
-    refBuffers.length > 0
-      ? `图中左侧 F1${image ? '' : '–F4'} 为待检画面，右侧 R1${refBuffers.length > 1 ? `–R${refBuffers.length}` : ''} 为跨镜一致性锚点参考图。请重点核验：人物身份/服装一致性、场景光影连贯性、衔接跳变。`
-      : ''
-  const prompt = [
-    '你是专业影视视觉质检员，请严格审查输入画面。',
-    anchorGuide,
-    criteria ? `重点检查标准：${criteria}` : '检查构图、主体一致性、光影自然度、手脚畸变和文字乱码。',
-    '请只输出一个 JSON 对象，不要附加 Markdown 或解释：',
-    '{"passed":true,"score":0.9,"issues":["若无问题留空数组"],"summary":"一句简短中文结论"}',
-  ]
-    .filter(Boolean)
-    .join('\n')
+  const payload = await prepareQaInspectPayload({
+    deps,
+    task,
+    signal,
+    userId: input.userId,
+    modelId,
+    image,
+    video,
+    refBuffers,
+    criteria,
+  })
 
   const res = await deps.grok({
     userId: input.userId,
     containerId: null,
     requestId: task.execRequestId,
     attempt: Math.max(0, task.attempts - 1),
-    model: directorModelOf(input.projectSettings),
-    prompt,
-    image: { mediaType, data: imageBuf.toString('base64') },
+    model: modelId,
+    prompt: payload.prompt,
+    ...(payload.image ? { image: payload.image } : {}),
+    ...(payload.media ? { media: payload.media } : {}),
     billTo: 'user',
     signal,
   })
@@ -1603,6 +1633,7 @@ async function runQaInspectNode(
       mime: media.mime,
       takeId: media.takeId,
       ...(media.durationMs ? { durationMs: media.durationMs } : {}),
+      ...(payload.reviewMode ? { reviewMode: payload.reviewMode, audioInspected: payload.audioInspected } : {}),
       anchorCount: refBuffers.length,
       model: res.model,
       costCredits: charged.toString(),

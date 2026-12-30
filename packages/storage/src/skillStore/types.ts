@@ -88,6 +88,10 @@ export interface SkillSaveOptions {
    * null pins creation, undefined preserves existing management behavior. */
   expectedBase?: SkillContent | null
   agentIds?: string[]
+  /** Private, managed workflows only. The trusted owner checks consent and
+   * calls publish exactly once inside its synchronous ledger transaction.
+   * A veto must return false; never keep publish for a later attempt. */
+  commitManaged?: (rawContent: string, publish: () => void) => boolean
 }
 
 export interface SkillSearchResult extends SkillMetadata {

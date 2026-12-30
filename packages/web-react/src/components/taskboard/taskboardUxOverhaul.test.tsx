@@ -280,7 +280,7 @@ describe("P0-6: TicketDrawer 与 BoardSettingsPanel 防丢稿守卫及评论草�
     });
   }
 
-  test("TicketDrawer 有未发送评论草稿时关闭弹确认，暂存后重开自动恢复", async () => {
+  test("TicketDrawer 有未发送评论草稿时关闭不弹确认，重开自动恢复", async () => {
     const t = sampleTicket({ id: "t-draft", identifier: "OCV5-88" });
     mockDrawerApis(t);
     const onClose = vi.fn();
@@ -304,13 +304,11 @@ describe("P0-6: TicketDrawer 与 BoardSettingsPanel 防丢稿守卫及评论草�
     const textarea = (await screen.findByTestId("ticket-drawer-comment")) as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "这是尚未发出的拍板意见" } });
 
-    // 点关闭按钮 → 触发确认框
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
     fireEvent.click(screen.getByTestId("ticket-drawer-close"));
-    const confirmModal = await screen.findByRole("dialog", { name: "当前有未发送的评论草稿" });
-    expect(onClose).not.toHaveBeenCalled();
-
-    // 确认暂存并关闭
-    fireEvent.click(within(confirmModal).getByRole("button", { name: "暂存并关闭" }));
+    expect(screen.queryByRole("dialog", { name: "当前有未发送的评论草稿" })).toBeNull();
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
 
     // 关闭后再重开同一个工单 → 草稿自动恢复
@@ -355,6 +353,22 @@ describe("P0-6: TicketDrawer 与 BoardSettingsPanel 防丢稿守卫及评论草�
 
     const restored = (await screen.findByTestId("ticket-drawer-comment")) as HTMLTextAreaElement;
     expect(restored.value).toBe("这是尚未发出的拍板意见");
+  });
+
+  test("TicketDrawer 有未保存的任务编辑时，关闭仍需确认", async () => {
+    const t = sampleTicket({ id: "t-edit", identifier: "OCV5-89" });
+    mockDrawerApis(t);
+    const onClose = vi.fn();
+    wrap(<TicketDrawer auth={auth} ticket={t} ticketRef={t.identifier} open desktop agents={[]}
+      stages={[]} sessionIds={[]} onClose={onClose} onReconcile={() => {}} onTicketUpdated={() => {}} />);
+    fireEvent.click(await screen.findByTestId("ticket-drawer-edit"));
+    const title = screen.getByLabelText("任务名称");
+    fireEvent.change(title, { target: { value: "编辑尚未保存" } });
+    fireEvent.click(screen.getByTestId("ticket-drawer-close"));
+    const dialog = await screen.findByRole("dialog", { name: "放弃未保存的编辑？" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "继续编辑" }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(title).toHaveValue("编辑尚未保存");
   });
 
   test("BoardSettingsPanel 修改护栏设置未保存时关闭弹确认，取消保留抽屉", async () => {

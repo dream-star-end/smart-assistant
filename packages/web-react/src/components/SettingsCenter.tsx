@@ -29,7 +29,7 @@ import { cn } from "../lib/utils";
 import type { MemoryWorkspaceTab } from "./manage/MemoryWorkspaceView";
 import { SubscriptionDialog } from "./settings/SubscriptionDialog";
 import { type UsageView, UsageTab } from "./settings/UsageTab";
-import { IconButton, Modal, SectionNav, Button, Spinner, Switch, Tabs, useToast } from "./ui";
+import { IconButton, Modal, SectionNav, Button, Spinner, Switch, Tabs } from "./ui";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import {
   useSettingsCenter,
@@ -548,21 +548,6 @@ function DeveloperModeSection({
   canAccessDeveloperApi: boolean;
 }) {
   const [developerMode, setDeveloperMode] = useDeveloperMode();
-  const toast = useToast();
-
-  const toggleDeveloperMode = (next: boolean) => {
-    setDeveloperMode(next);
-    toast(
-      next
-        ? canAccessDeveloperApi
-          ? "已开启开发者模式，技术明细与 API 工作台已展开"
-          : "已开启开发者模式，将显示技术明细与调试选项"
-        : canAccessDeveloperApi
-          ? "已关闭开发者模式，API 工作台与技术明细已收起"
-          : "已关闭开发者模式，已隐藏技术明细",
-      next ? "success" : "info",
-    );
-  };
 
   return (
     <div className="flex flex-col">
@@ -575,49 +560,22 @@ function DeveloperModeSection({
           <div className="min-w-0">
             <div className="text-section font-semibold text-fg">开发者模式</div>
             <p className="mt-1 text-meta leading-relaxed text-muted">
-              开启后显示技术明细、API、MCP/OpenAPI、源码模式与斜杠调试指令
+              开启后显示技术明细、MCP/OpenAPI、源码模式与斜杠调试指令
             </p>
           </div>
           <Switch
             aria-label="开发者模式"
             data-testid="developer-mode-switch"
             checked={developerMode}
-            onCheckedChange={toggleDeveloperMode}
+            onCheckedChange={setDeveloperMode}
           />
         </div>
       </section>
 
       {canAccessDeveloperApi ? (
-        developerMode ? (
-          <div id="settings-developer-api" className="scroll-mt-4">
-            <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} canAccess={canAccessDeveloperApi} />
-          </div>
-        ) : (
-          <section
-            id="settings-developer-api"
-            data-testid="developer-api-collapsed-card"
-            className="scroll-mt-4 px-5 py-5 md:px-7"
-          >
-            <div className="oc-surface-recessed flex flex-wrap items-center justify-between gap-4 rounded-xl p-4">
-              <div className="min-w-0 flex-1">
-                <div className="text-section font-semibold text-fg">开发者 API 工作台已收起</div>
-                <p className="mt-1 text-meta leading-relaxed text-muted">
-                  当前账号已具备 API 接入权限（支持 OpenAI / Anthropic / Gemini 协议、密钥管理与在线调试）。开启上方「开发者模式」后即可展开工作台。
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="primary"
-                data-testid="developer-api-enable-btn"
-                onClick={() => toggleDeveloperMode(true)}
-                className="shrink-0 rounded-lg"
-              >
-                开启开发者模式
-              </Button>
-            </div>
-          </section>
-        )
+        <div id="settings-developer-api" className="scroll-mt-4">
+          <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} canAccess={canAccessDeveloperApi} />
+        </div>
       ) : (
         <div id="settings-developer-api" className="scroll-mt-4 px-5 py-5 md:px-7">
           <p className="text-caption text-faint">

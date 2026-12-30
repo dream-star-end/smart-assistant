@@ -16,25 +16,16 @@ import { Select, type SelectOption } from './ui/Select'
 import { SolarIcon } from './ui/SolarIcons'
 import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSlider'
 
-export const SOLO_MODE_TITLE = '主模型独立完成'
-export const SOLO_MODE_COST = '约 1× 计费'
-export const SOLO_MODE_SUMMARY = '适合日常问答、文档写作与单线代码修改，响应最快，仅按当前主模型单次计费。'
-
-export const TEAM_MODE_TITLE = '多模型圆桌辩论出方案'
-export const TEAM_MODE_COST = '约 2~4× 计费'
-export const TEAM_MODE_SUMMARY = '适合决策评审、方案对比与深度研究：多方独立提出观点并交叉辩论，综合形成决议，各席位按实际调用计费。'
+export const SOLO_MODE_SUMMARY = '由主模型独立完成。'
+export const TEAM_MODE_SUMMARY = '多位成员交叉讨论，按各席位实际调用计费。'
 export const TEAM_MODE_DETAIL =
   '开启后由多位模型或已安装专家展开圆桌讨论：先独立提出观点，再多模型交叉核验与辩论，最终提炼共识与分歧，结案后可一键转交执行。各席位按实际调用模型计费。'
 
-export const ADVISOR_MODE_TITLE = '主模型执行 + 关键节点请教顾问'
-export const ADVISOR_MODE_COST = '约 1.2~2× 计费'
-export const ADVISOR_MODE_SUMMARY = '顾问只出主意不改文件，主模型验证后交付，按实际顾问型号额外计费。'
+export const ADVISOR_MODE_SUMMARY = '主模型执行，按需咨询顾问，咨询另计费。'
 export const ADVISOR_MODE_DETAIL =
   '顾问只出主意，不能改文件、跑命令或再派人。主模型必须用证据验证建议后再交付。用户说不要改文件时，这一轮主模型也不会写。此时只用只读工具验证并在回复中交付。咨询按实际顾问型号计费，不承诺更省。'
 
-export const SWARM_MODE_TITLE = '多助手拆解分工并行干活'
-export const SWARM_MODE_COST = '按各成员累加计费'
-export const SWARM_MODE_SUMMARY = '多位助手拆解任务并行处理，由主模型统筹汇总（区别于圆桌辩论，适合大型任务分工执行）。'
+const SWARM_MODE_SUMMARY = '多位助手并行分工，按各成员实际调用计费。'
 
 type AdvisorModelPreset = {
   label: string
@@ -80,15 +71,11 @@ function buildAdvisorSelectOption(row: AdvisorModelOption): SelectOption {
 }
 
 export function CollabModeHint({
-  title,
-  costHint,
   summary,
   detail,
   detailLabel,
   testId,
 }: {
-  title?: string
-  costHint?: string
   summary: string
   detail?: string
   detailLabel?: string
@@ -97,32 +84,20 @@ export function CollabModeHint({
   return (
     <div
       data-testid={testId}
-      className="rounded-xl border border-border/60 bg-bg/50 px-2.5 py-2 text-caption leading-snug text-muted"
+      className="flex items-start gap-1.5 px-1 text-caption leading-snug text-muted"
     >
-      {(title || costHint) && (
-        <div className="mb-0.5 flex flex-wrap items-center justify-between gap-1.5">
-          {title && <span className="font-medium text-fg/90">{title}</span>}
-          {costHint && (
-            <span className="rounded-full bg-hover px-1.5 py-px text-micro font-medium text-muted">
-              {costHint}
-            </span>
-          )}
-        </div>
+      <span className="min-w-0 flex-1">{summary}</span>
+      {detail && detailLabel && (
+        <Tooltip content={detail} side="top">
+          <button
+            type="button"
+            aria-label={detailLabel}
+            className="inline-flex size-4 shrink-0 items-center justify-center rounded text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-8"
+          >
+            <Info size={13} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </Tooltip>
       )}
-      <div className="flex items-start gap-1.5">
-        <span className="min-w-0 flex-1">{summary}</span>
-        {detail && detailLabel && (
-          <Tooltip content={detail} side="top">
-            <button
-              type="button"
-              aria-label={detailLabel}
-              className="inline-flex size-4 shrink-0 items-center justify-center rounded text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-8"
-            >
-              <Info size={13} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          </Tooltip>
-        )}
-      </div>
     </div>
   )
 }
@@ -247,8 +222,6 @@ export function AdvisorModelPickerBlock({
         </span>
       )}
       <CollabModeHint
-        title={ADVISOR_MODE_TITLE}
-        costHint={ADVISOR_MODE_COST}
         summary={ADVISOR_MODE_SUMMARY}
         detail={ADVISOR_MODE_DETAIL}
         detailLabel="查看顾问模式详细说明"
@@ -260,18 +233,7 @@ export function AdvisorModelPickerBlock({
 export function SwarmOptions() {
   return (
     <div className="space-y-2.5">
-      <div
-        data-testid="model-picker-swarm-tiering-hint"
-        className="rounded-xl border border-border/60 bg-bg/50 px-2.5 py-2 text-caption leading-snug text-muted"
-      >
-        <div className="mb-0.5 flex flex-wrap items-center justify-between gap-1.5">
-          <span className="font-medium text-fg/90">{SWARM_MODE_TITLE}</span>
-          <span className="rounded-full bg-hover px-1.5 py-px text-micro font-medium text-muted">
-            {SWARM_MODE_COST}
-          </span>
-        </div>
-        <p>{SWARM_MODE_SUMMARY}</p>
-      </div>
+      <CollabModeHint testId="model-picker-swarm-tiering-hint" summary={SWARM_MODE_SUMMARY} />
       <div className="px-1">
         <SwarmFamilySetting />
       </div>
@@ -364,7 +326,7 @@ export function LegacySwarmExtrasSection({
         </span>
       ),
       summaryLabel: '蜂群',
-      title: '主控重推理统筹，侦察/校验自动分层轻量快模省配额',
+      title: SWARM_MODE_SUMMARY,
       dataAttrs: { 'data-swarm-mode': 'swarm' },
     },
   ]
@@ -378,7 +340,7 @@ export function LegacySwarmExtrasSection({
       />
       {!compact && !swarmMode && (
         <p data-testid="model-picker-swarm-tiering-hint" className="px-1 pb-2 text-caption leading-relaxed text-muted">
-          多助手并行拆解与协作讨论；主控深度统筹，辅助任务自动选用轻量快模省配额，按各成员档位实扣。
+          蜂群可让多位助手并行分工，按各成员实际调用计费。
         </p>
       )}
       <SteppedLevelSlider

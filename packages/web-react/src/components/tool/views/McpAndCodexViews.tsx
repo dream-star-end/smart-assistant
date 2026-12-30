@@ -427,6 +427,9 @@ function OcBashMemoryBody({ input, tool, developerMode }: BodyProps & { develope
 export function MemoryBody({ op, input, tool }: BodyProps & { op: string }) {
   const actions = useToolCardActions();
   const [developerMode] = useDeveloperMode();
+  if (op === 'skill_learn') {
+    return <StatusLine text={tool.error ? '流程学习未成功' : '学习流程'} tone={tool.error ? 'danger' : 'muted'} />
+  }
   if (op === 'skill_save' || op === 'skill_propose') {
     return (
       <>

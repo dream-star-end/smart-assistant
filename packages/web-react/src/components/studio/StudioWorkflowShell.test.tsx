@@ -1,7 +1,7 @@
 // OCV5-1378 Integration test for StudioWorkflowShell + StudioDirectorLive SSE + Studio IUI action bridge.
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createMemoryAuthSession } from "../../lib/authSession";
 
@@ -398,15 +398,16 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
 
     // Lands directly on the unified Workflow Canvas + Live Director
     expect(screen.getByTestId("studio-canvas")).toBeInTheDocument();
-    expect(screen.getByTestId("studio-director-live")).toBeInTheDocument();
+    const director = within(screen.getByTestId("studio-director-live"));
+    const modes = within(screen.getByRole("navigation", { name: "工作台视图模式" }));
     expect(screen.getByText("导演助手")).toBeInTheDocument();
     expect(screen.getByText("服务通道 3/4")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /服务通道/ })).toHaveAttribute("title", expect.stringContaining("可用媒体类别 3/4"));
+    expect(within(screen.getByText("服务通道 3/4").closest("header")!).getByRole("button", { name: /服务通道/ })).toHaveAttribute("title", expect.stringContaining("可用媒体类别 3/4"));
 
     // Send a prompt to the live director
     const textarea = screen.getByLabelText("导演指令");
     fireEvent.change(textarea, { target: { value: "帮我加一个图生视频节点" } });
-    fireEvent.click(screen.getByRole("button", { name: "发送给导演" }));
+    fireEvent.click(director.getByRole("button", { name: "发送给导演" }));
 
     // Verifies real-time tool process disclosure + interactive Studio IUI card rendered
     await waitFor(
@@ -425,7 +426,7 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     fireEvent.click(screen.getByTestId("process-toggle"));
 
     // Click "一键落画布" directly inside the Director's Intelligent UI card (after lazy IuiBlock mounts)
-    const applyBtn = await screen.findByRole("button", { name: /一键落画布/ }, { timeout: 10000 });
+    const applyBtn = await director.findByRole("button", { name: /一键落画布/ }, { timeout: 10000 });
     fireEvent.click(applyBtn);
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
@@ -433,17 +434,54 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     });
 
     // Switch to editable Timeline Cut mode cleanly
-    fireEvent.click(screen.getByRole("button", { name: /时间轴精剪/ }));
+    fireEvent.click(modes.getByRole("button", { name: /时间轴精剪/ }));
     expect(screen.getByText("保存剪辑")).toBeInTheDocument();
     expect(screen.getByText("合成导出成片")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "720p" }));
-    fireEvent.click(screen.getByRole("button", { name: /工作流画布/ }));
-    expect(screen.getByRole("dialog", { name: "放弃未保存的剪辑？" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(within(screen.getByTestId("studio-timeline-editor")).getByRole("button", { name: "720p" }));
+    fireEvent.click(modes.getByRole("button", { name: /工作流画布/ }));
+    const discard = () => screen.getByRole("dialog", { name: "放弃未保存的剪辑？" });
+    expect(discard()).toBeVisible();
+    fireEvent.click(within(discard()).getByRole("button", { name: "取消" }));
     expect(screen.getByTestId("studio-workspace")).toHaveAttribute("data-mode", "timeline");
-    fireEvent.click(screen.getByRole("button", { name: /工作流画布/ }));
-    fireEvent.click(screen.getByRole("button", { name: "放弃并返回" }));
+    fireEvent.click(modes.getByRole("button", { name: /工作流画布/ }));
+    fireEvent.click(within(discard()).getByRole("button", { name: "放弃并返回" }));
     await waitFor(() => expect(screen.getByTestId("studio-workspace")).toHaveAttribute("data-mode", "workflow"));
+  });
+
+  test.each([
+    ["proc_extract_frame", {}, false],
+    ["gen_sfx", { mode: "ambient" }, false],
+    ["gen_tts", { channel: "edge" }, false],
+    ["gen_image", {}, true],
+    ["gen_sfx", {}, true],
+    ["gen_tts", {}, true],
+    ["proc_upscale", {}, true],
+    ["qa_inspect", {}, true],
+  ] as const)("批量运行 %s %j：只对可能扣费的操作确认", async (kind, config, needsConfirm) => {
+    const view = makeWorkflowView();
+    const [source, node] = view.workflow!.nodes;
+    view.workflow!.nodes = [
+      { ...source, status: "idle" },
+      { ...node, kind, config },
+    ];
+    const runs: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/voices?")) return Response.json({ voices: [], total: 0 });
+      if (url.endsWith("/workflow/run")) runs.push(JSON.parse(String(init?.body)));
+      return Response.json({ runId: "batch", queuedNodeIds: [], immediateNodeIds: [] });
+    }));
+    render(<StudioWorkspace auth={auth} projectId={PROJ_ID} view={view} page="board" providers={PROVIDERS}
+      navigate={vi.fn()} onEdit={vi.fn()} onProject={vi.fn()} onCycleTheme={vi.fn()} dark={false}
+      reload={async () => {}} refresh={vi.fn()} />);
+    fireEvent.click(screen.getByTitle("按依赖顺序运行全部待更新或未生成的节点"));
+    if (needsConfirm) {
+      const confirm = await screen.findByRole("button", { name: "确认运行" });
+      expect(runs).toHaveLength(0);
+      fireEvent.click(confirm);
+    } else {
+      expect(screen.queryByRole("dialog", { name: /确认运行/ })).toBeNull();
+    }
+    await waitFor(() => expect(runs).toEqual([{ mode: "dirty", nodeIds: [NODE_P, NODE_IMG], restrictToNodeIds: true }]));
   });
 
   test("OCV5-1590: batch action stays disabled while distinguishing waiting nodes from running ones", () => {

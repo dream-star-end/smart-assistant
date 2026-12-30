@@ -19,7 +19,7 @@ test('selfhost daemons contain no slot resolver, native hooks or code-loading br
   })
   const code = result.outputFiles[0].text
   assert.match(code, /turn generations require the container gateway/)
-  assert.doesNotMatch(code, /registerHooks|sealedTurnSlot|import\s*\(/)
+  assert.doesNotMatch(code, /registerHooks|sealedTurnSlot|compileFunction|import\s*\(/)
 })
 
 // Native ESM in the runtime image (22.15+); the master and its Node 20 CI
@@ -157,3 +157,53 @@ test('receipt churn reuses a sealed core without reusing permission or relaxing 
     assert.equal(await lane.run('a', async core => core), first)
     assert.equal(lane.health().imports, 12)
   }))
+
+test('factory generations cross an image and boot change, drain independently and do not consume native slots', {
+  skip: typeof nodeModule.registerHooks !== 'function' && 'requires the Node 22 container loader',
+}, () => withLoader(async ({ source, TurnGenerations, disk }) => {
+  const base = { release: 'rel-000000000000', image: 'sha256:' + hash('old'), boot: 'a'.repeat(12), abi: hash('abi') }
+  const boot = Buffer.from('export const turnHostBindings=Object.freeze({owner:{tag: "resident"}})')
+  disk.set('/opt/openclaude/packages/gateway/dist/turn-core.mjs', boot)
+  let raw
+  const lane = new TurnGenerations(base, { ...source, pointer: async () => raw }, {})
+  async function publish(n, key = 'owner', bad = false, patch = {}) {
+    const factory = Buffer.from('const {tag}=require(' + JSON.stringify(key) + ');' +
+      'module.exports={submit:()=>tag+' + n + ',runOneTurnWithRetry(){},_runOneTurn(){},peekProjection:{select(){},project(){}}}')
+    // The native path is a negative control: it must never run across images.
+    const code = Buffer.from('throw Error("foreign ESM")\n// oc-factory-v1 ' +
+      hash(bad ? 'other' : factory) + ' ' + factory.toString('base64') + '\n')
+    const sha256 = hash(code)
+    disk.set('/run/oc/platform/turn-generations/' + sha256 + '.mjs', code)
+    raw = JSON.stringify({ ...base, version: 1, imageReady: true, bundle: '3'.repeat(12), sha256,
+      release: 'rel-' + String(n).padStart(12, '0'), image: 'sha256:' + hash('image-' + n), boot: 'f'.repeat(12), ...patch })
+    await lane.refresh()
+    return lane.health()
+  }
+  assert.equal((await publish(1)).state, 'portable')
+  await lane.run('A', async old => {
+    assert.equal(old.submit(), 'resident1')
+    for (let i = 2; i <= 24; i++) {
+      const health = await publish(i)
+      assert.equal(health.imports, 0)
+      assert.equal(health.liveFactories, 2)
+      assert.equal(health.portableDigest, JSON.parse(raw).sha256)
+      assert.equal(lane.serves(health.active), false)
+      await lane.run('B', async next => assert.equal(next.submit(), 'resident' + i))
+      await lane.run('A', async repeated => assert.equal(repeated, old))
+    }
+    await lane.run('C', async latest => {
+      await publish(1)
+      assert.equal(lane.pinned(), latest)
+      await lane.run('D', async restored => assert.equal(restored, old))
+    })
+    assert.equal(lane.health().liveFactories, 1)
+    assert.equal((await publish(25, 'missing')).state, 'incompatible')
+    assert.equal((await publish(26, 'owner', true)).state, 'rejected')
+    assert.equal((await publish(27, 'owner', false, { imageReady: false })).state, 'incompatible')
+    assert.equal(lane.pinned(), old)
+  })
+  assert.equal(lane.health().imports, 0)
+  assert.equal(lane.health().liveFactories, undefined)
+  assert.equal(lane.health().pinnedSessions, 0)
+  assert.equal(lane.health().oldCalls, 0)
+}))

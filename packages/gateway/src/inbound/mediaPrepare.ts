@@ -378,12 +378,40 @@ function appendParsedDocsToLines(
   }
 }
 
+function resolveVideoHintEngineId(opts: {
+  engineId?: string
+  turnAuthority?: { engine?: string }
+  runnerEngineId?: string
+}): string | undefined {
+  const raw = opts.engineId ?? opts.turnAuthority?.engine ?? opts.runnerEngineId
+  return typeof raw === 'string' && raw.trim() ? raw.trim().toLowerCase() : undefined
+}
+
+export function buildVideoAttachmentHint(opts: {
+  engineId?: string
+  assistant?: boolean
+}): string {
+  if (opts.assistant) {
+    return '当前没有视频理解工具。告知用户视频文件已保存,路径如上。'
+  }
+  if (opts.engineId === 'codex') {
+    return '如果当前工具列表中有视频理解工具（如 `video_understanding.get_metadata` 与 `video_understanding.video_view`），请先调用 `get_metadata` 获取 `source_ref`，再调用 `video_view` 分析视频画面与音频；若当前通道未提供该工具，请告知用户视频文件已保存，路径如上。'
+  }
+  if (opts.engineId === 'antigravity') {
+    return '如果当前工具列表支持直接读取视频（如 `read_file` 的 `VideoOptions`），请直接读取视频路径分析画面与音频；若当前通道不支持或读取失败，请告知用户视频文件已保存，路径如上。'
+  }
+  return '当前没有视频理解工具。告知用户视频文件已保存,路径如上。'
+}
+
 export async function formatSavedMediaPrompt(opts: {
   text: string
   assistantMedia?: AssistantMedia
   savedMedia: readonly SavedMedia[]
   sessionKey: string
   peerId: string
+  engineId?: string
+  turnAuthority?: { engine?: string }
+  runnerEngineId?: string
 }): Promise<string> {
   const { text, savedMedia, sessionKey, peerId } = opts
   if (savedMedia.length === 0) return text
@@ -421,7 +449,10 @@ export async function formatSavedMediaPrompt(opts: {
     for (const v of videos) {
       lines.push(`- \`${v.path}\` (${v.mimeType}, ${v.sizeHint}, 原名: ${v.name})`)
     }
-    lines.push('', '当前没有视频理解工具。告知用户视频文件已保存,路径如上。')
+    lines.push('', buildVideoAttachmentHint({
+      engineId: resolveVideoHintEngineId(opts),
+      assistant: Boolean(opts.assistantMedia),
+    }))
   }
   if (files.length > 0) {
     const assistant = Boolean(opts.assistantMedia)

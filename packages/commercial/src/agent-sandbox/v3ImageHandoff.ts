@@ -250,9 +250,14 @@ async function surfaceReady(
   if (busy && scope?.surface === "master") return true;
   const target = JSON.parse(raw);
   const base = current.labels?.[RUNTIME_RELEASE_LABEL_KEY] ?? "";
-  return current.imageId === target.image &&
-    current.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] === target.boot && RELEASE.test(base) &&
-    await serving(current, base, target.release, busy && scope?.surface === "turn");
+  if (!RELEASE.test(base)) return false;
+  const turnOnly = busy && scope?.surface === "turn";
+  if (current.imageId !== target.image || current.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] !== target.boot) {
+    // A separate image's planner alone never proves execution. Require a
+    // live factory bound to the exact core digest in the sealed receipt.
+    return turnOnly && await serving(current, base, target.release, true, target.sha256);
+  }
+  return serving(current, base, target.release, turnOnly);
 }
 
 export function makeImageHandoff(

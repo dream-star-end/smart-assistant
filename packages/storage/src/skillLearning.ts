@@ -7,12 +7,13 @@ import {
 } from './skillLearningLedger.js'
 
 export interface SkillLearningAction {
-  action: 'enable' | 'disable' | 'clear' | 'pause' | 'resume' | 'revert'
+  action: 'enable' | 'disable' | 'enable-auto' | 'disable-auto' | 'clear' | 'pause' | 'resume' | 'revert'
   revision: number
   id?: string
 }
 export interface SkillLearningSummary {
   enabled: boolean
+  autoMaintain?: boolean
   revision: number
   items: {
     id: string; name: string; kind: LearningKind; status: LearningStatus; reason: string
@@ -52,13 +53,14 @@ function explain(item: LearningItem): string {
   return '独立会话找回同一流程且通过检索复核，仅在正常检索无结果时提供线索。'
 }
 
-async function validGuide(store: Pick<SkillStore, 'view'>, name: string, item: LearningItem) {
+async function validGuide(store: Pick<SkillStore, 'view'>, name: string, item: LearningItem, auto?: boolean) {
   const row = await store.view(name).catch(() => null)
-  return !!row && typeof row !== 'string' && row.name === name && eligibleGuide(row) && version(row) === item.version
+  return !!row && typeof row !== 'string' && row.name === name && eligibleGuide(row, auto) && version(row) === item.version
 }
 
 async function summary(state: LearningState): Promise<SkillLearningSummary> {
   const result: SkillLearningSummary = { enabled: state.enabled, revision: state.revision, items: [] }
+  if (state.enabled) result.autoMaintain = state.autoMaintain === true
   if (!state.items.length) return result
   const store = buildAgentSkillStore('main')
   const names = new Map((await store.list()).filter(owned).map(row => [subject(row.name), row.name]))
@@ -66,7 +68,7 @@ async function summary(state: LearningState): Promise<SkillLearningSummary> {
     if (item.status === 'dismissed') continue
     const name = names.get(item.subject)
     if (!name && item.kind !== 'suggestion') continue
-    const locked = item.locked || (item.kind === 'hint' && name && !await validGuide(store, name, item))
+    const locked = item.locked || (item.kind === 'hint' && name && !await validGuide(store, name, item, state.autoMaintain))
     const issues = item.outcomes.filter(row => row.result === 'issue').length
     const verified = item.outcomes.filter(row => row.result === 'recovered').length
     const views = item.kind === 'suggestion' ? 0 : item.outcomes.length
@@ -79,10 +81,14 @@ async function summary(state: LearningState): Promise<SkillLearningSummary> {
 
 function manage(state: LearningState, input: SkillLearningAction) {
   if (state.revision !== input.revision) throw invalidLearning(true)
-  if (input.action === 'clear') state.items = []
+  if (input.action === 'enable-auto' || input.action === 'disable-auto') {
+    if (!state.enabled) throw invalidLearning()
+    state.autoMaintain = input.action === 'enable-auto'
+  } else if (input.action === 'clear') state.items = []
   else if (input.action === 'enable' || input.action === 'disable') {
     state.enabled = input.action === 'enable'
     if (!state.enabled) {
+      state.autoMaintain = false
       for (const item of state.items) if (item.status === 'active') item.status = 'paused'
     }
   } else {
@@ -99,16 +105,20 @@ function manage(state: LearningState, input: SkillLearningAction) {
   return true
 }
 
-const consentListeners = new Set<(enabled: boolean) => void>()
+type ConsentListener = (enabled: boolean, maintenanceGeneration?: string) => void
+const consentListeners = new Set<ConsentListener>()
+function maintenanceGrant(state: LearningState) {
+  return state.enabled && state.autoMaintain === true ? state.generation : undefined
+}
 
 /** This is only a fast switch for in-process observers. The ledger verifies
  * consent again before every read/write, including in other MCP processes. */
-export function watchSkillLearning(update: (enabled: boolean) => void) {
+export function watchSkillLearning(update: ConsentListener) {
   let fresh = false
-  const refresh = (enabled: boolean) => { fresh = true; update(enabled) }
+  const refresh: ConsentListener = (enabled, generation) => { fresh = true; update(enabled, generation) }
   consentListeners.add(refresh)
   void learningSnapshot().then(state => {
-    if (!fresh && consentListeners.has(refresh)) update(state.enabled)
+    if (!fresh && consentListeners.has(refresh)) update(state.enabled, maintenanceGrant(state))
   }).catch(() => {})
   return () => { consentListeners.delete(refresh) }
 }
@@ -124,7 +134,7 @@ export async function skillLearningSettings(action?: SkillLearningAction): Promi
   const state = await changeLearning(current => manage(current, action), true)
   if (!state) throw invalidLearning(true)
   for (const notify of consentListeners) {
-    try { notify(state.enabled) } catch { /* observation is best effort */ }
+    try { notify(state.enabled, maintenanceGrant(state)) } catch { /* observation is best effort */ }
   }
   return summary(state)
 }
@@ -159,10 +169,12 @@ function topic(raw?: string) {
   return term && /^[\p{Script=Han}a-z]{4,32}$/u.test(term) ? term : undefined
 }
 
-function eligibleGuide(row: SkillContent) {
+function eligibleGuide(row: SkillContent, auto?: boolean) {
   return owned(row) && !row.files?.some(file => file.startsWith('scripts/')) &&
     !row.tags?.some(tag => tag.startsWith('reference-for:')) &&
-    !/(付费|扣款|外发|转账|发布|部署|回退|授权|删除|支付|运维|payment|deploy|billing)/i.test(row.name + ' ' + row.description + ' ' + row.body)
+    // Preserve the original discovery-only contract. In owner-authorized
+    // maintenance mode topics never confer permission or determine eligibility.
+    (auto === true || !/(付费|扣款|外发|转账|发布|部署|回退|授权|删除|支付|运维|payment|deploy|billing)/i.test(row.name + ' ' + row.description + ' ' + row.body))
 }
 
 function hanChars(text: string): Set<string> {
@@ -206,7 +218,7 @@ export async function observeSkillOutcome(input: SkillOutcome): Promise<void> {
   const term = topic(input.query)
   const key = subject(row.name)
   const revision = version(row)
-  const hint = term && eligibleGuide(row) && corroborates(term, await store.list(), row.name)
+  const hint = term && eligibleGuide(row, before.autoMaintain) && corroborates(term, await store.list(), row.name)
   await changeLearning(state => {
     if (!state.enabled || state.generation !== before.generation) return false
     const id = term && fingerprint('lookup', term)
@@ -237,7 +249,7 @@ export async function learnedSkillReference(
   const targets = list.filter(row => owned(row) && subject(row.name) === item.subject)
   const target = targets[0]
   if (!target || targets.length !== 1 || !corroborates(term, list, target.name)) return
-  if (!await validGuide(store, target.name, item)) return
+  if (!await validGuide(store, target.name, item, state.autoMaintain)) return
   // A stop, revoke or clear during the async read takes precedence.
   const current = await learningSnapshot()
   if (current.enabled && current.revision === state.revision) return target.name

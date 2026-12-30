@@ -8,6 +8,7 @@ import { remoteCodexBaseId, type GrokExecutionDescriptor } from '@openclaude/pro
 import { withinMcpCallerScope } from './callerIdentity.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { getSystemHelpRelay } from './contracts/systemHelpBinding.js'
+import { withSkillMaintenance } from './contracts/skillMaintenance.js'
 import { bindSkillWriteAttempt } from './contracts/skillWriteIntent.js'
 import { refreshTurnModelAuthorityLease, RenewTurnLeaseError } from './masterTurnLease.js'
 import { consumeUnusedPreheat } from './engine/preheatReservations.js'
@@ -41,6 +42,7 @@ import {
 } from './sessionAutoCompact.js'
 import type { SessionLifecycleHost } from './sessionLifecycle.js'
 import { beginMemoryTurnTracking } from './session/turnMemory.js'
+import { taskHintInput } from './session/recallTrace.js'
 import {
   createTurnUsageRecorder,
   mapTurnTerminalStatus,
@@ -364,8 +366,9 @@ function submitEngineTurnAttempt(args: {
       throw new Error(isPersistentTurn(params.collabAgentPolicy)
         ? '持续模式仅支持已就绪的 Codex 主会话，本次未发送。' : 'Ultra 仅支持已就绪的 Codex 主会话，本次未发送。')
     }
+    const hint = taskHintInput(session, params.userTextOrBlocks)
     submittedTurn = withinMcpCallerScope(state.mcpCallerScope, () => session.runner.submitTurn({
-      input: params.userTextOrBlocks,
+      input: withSkillMaintenance(hint.input, state.mcpCallerScope),
       onEngineFailure: state.recordFailure,
       readOnly: session._turnReadOnly === true,
       ...(session._turnPermissionMode !== undefined
@@ -411,6 +414,7 @@ function submitEngineTurnAttempt(args: {
       sessionTotals: session,
       toolUseIdToName: session.toolUseIdToName,
     }))
+    if (hint.acknowledge) void submittedTurn.submitted.then(hint.acknowledge, () => {})
   } catch (error) {
     state.recordFailure?.({ stage: 'submit', error })
     state.detach()

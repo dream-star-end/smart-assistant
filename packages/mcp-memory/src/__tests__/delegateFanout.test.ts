@@ -33,11 +33,17 @@ describe('normalizeFanoutTasks — 入参校验', () => {
   })
 
   it('MCP schema and parser allow a five-task batch', () => {
-    const tool = TOOLS.find(t => t.name === 'delegate_tasks')!
+    const tool = TOOLS.find(t => t.name === 'delegate_tasks')
+    assert.ok(tool, 'delegate_tasks must be registered')
+    const { properties } = tool.inputSchema
+    assert.ok('tasks' in properties && properties.tasks, 'delegate_tasks must expose a tasks schema')
+    const { tasks } = properties
     assert.equal(MAX_FANOUT_TASKS, 5)
-    assert.equal(tool.inputSchema.properties.tasks?.maxItems, MAX_FANOUT_TASKS)
+    assert.equal(tasks.type, 'array')
+    assert.equal(tasks.minItems, 1)
+    assert.equal(tasks.maxItems, MAX_FANOUT_TASKS)
     assert.match(tool.description, /1-5 个/)
-    assert.match(tool.inputSchema.properties.tasks!.description, /1-5 个/)
+    assert.match(tasks.description, /1-5 个/)
     assert.ok(normalizeFanoutTasks(Array.from({ length: 5 }, () => ({ goal: 'ok' }))).ok)
   })
 

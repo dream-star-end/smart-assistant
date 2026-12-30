@@ -3,6 +3,7 @@
  * extracted from `runOneTurnWithRetry`.
  */
 import { nativeRuns } from '../engine/nativeRuns.js'
+import { planned } from '../transport/turnPlanClient.js'
 import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, hasMeaningfulAutomaticRecoveryProgress, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import {
   getTurnDispatchByDispatchId,
@@ -601,6 +602,12 @@ export async function executeTurnWithRetryLoop(args: {
   }
   try {
     for (;;) {
+      // Only numeric budgets cross the generation boundary. A plan can
+      // narrow recovery but cannot authorize a retry, dispatch or write.
+      const [transient, phantom] = await planned([2, Number.isSafeInteger(loop.retryState.attempt) ? Math.max(0, loop.retryState.attempt) : 0,
+        Number.isSafeInteger(loop.retryState.max) ? Math.max(0, Math.min(loop.retryState.max, AUTOMATIC_TURN_RETRY_LIMIT)) : AUTOMATIC_TURN_RETRY_LIMIT, Number(!canRetry()),
+        Number(masterOwnsM4Recovery(session)), Number(loop.phantomRetryUsed)])
+      // Check the durable Stop fence *after* all worker I/O.
       await abortRetryLoopIfCancelled(cancelCtx, {
         checkPreStartFence: loop.attemptOrdinal === 0,
         zeroSubmit: loop.attemptOrdinal === 0,
@@ -616,8 +623,8 @@ export async function executeTurnWithRetryLoop(args: {
           retryRuntimeEvents: loop.retryRuntimeEvents, retryAssistantSegments: loop.retryAssistantSegments,
           retryThinkingSegments: loop.retryThinkingSegments, retryTools: loop.retryTools,
           retryStructuredBlocks: loop.retryStructuredBlocks, queueTurn: args.queueLifecycle?.queueTurn === true,
-          retryPhantomErrors: !masterOwnsM4Recovery(session) && !loop.phantomRetryUsed && canRetry(),
-          retryTransientErrors: canRetry(),
+          retryPhantomErrors: phantom === 1 && !masterOwnsM4Recovery(session) && !loop.phantomRetryUsed && canRetry(),
+          retryTransientErrors: transient === 1 && canRetry(),
           attemptOrdinal: loop.attemptOrdinal, retryState: loop.retryState,
           modelSwitchTransition: args.modelSwitchTransition, grokExecutionDescriptor: args.grokExecutionDescriptor,
           attemptOutcome,

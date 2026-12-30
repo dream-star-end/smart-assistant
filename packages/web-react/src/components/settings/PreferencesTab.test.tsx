@@ -1,6 +1,5 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../../lib/api'
 import * as desktopClientEnv from '../../lib/desktopClientEnv'
@@ -101,39 +100,8 @@ describe('PreferencesTab · 已下线入口', () => {
   })
 })
 
-describe('PreferencesTab · 全面优化关闭出口', () => {
-  function Harness({ onPatch }: { onPatch: (p: Record<string, unknown>) => void }) {
-    const [prefs, setPrefs] = useState<PrefsView>({ auto_optimizer_enabled: true })
-    return (
-      <PreferencesTab
-        auth={auth}
-        prefs={prefs}
-        theme="system"
-        onSetTheme={() => {}}
-        onPatch={async (p) => {
-          onPatch(p)
-          setPrefs((prev) => ({ ...prev, ...(p as PrefsView) }))
-        }}
-      />
-    )
-  }
-
-  test('仍开启时只给一个「关闭」，点击写 auto_optimizer_enabled=false 后整行消失', async () => {
-    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
-    const onPatch = vi.fn()
-    render(<Harness onPatch={onPatch} />)
-    expect(screen.getByText('全面优化已下线')).toBeInTheDocument()
-    expect(screen.queryByRole('switch', { name: 'Auto-Dream' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ auto_optimizer_enabled: false }))
-    expect(onPatch).toHaveBeenCalledTimes(1)
-    // 关闭不弹同意框
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    await waitFor(() => expect(screen.queryByText('全面优化已下线')).not.toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: '关闭' })).not.toBeInTheDocument()
-  })
-
-  test.each([[{}], [{ auto_optimizer_enabled: false }]])('未开启（%o）时不渲染', (prefs) => {
+describe('PreferencesTab · 已退役优化功能', () => {
+  test.each([[{}], [{ auto_optimizer_enabled: false }], [{ auto_optimizer_enabled: true }]])('历史偏好（%o）不显示旧版开关或关闭提示', (prefs) => {
     vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
     render(
       <PreferencesTab
@@ -145,7 +113,20 @@ describe('PreferencesTab · 全面优化关闭出口', () => {
       />,
     )
     expect(screen.queryByText('全面优化已下线')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '停止后台优化' })).toBeNull()
     expect(screen.queryByRole('button', { name: '关闭' })).not.toBeInTheDocument()
+  })
+
+  test('后台优化仍实际生效时可以撤销，不改长期记忆开关', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const onPatch = vi.fn(async () => {})
+    render(<PreferencesTab auth={auth} prefs={{ auto_optimizer_enabled: true }} theme="system"
+      autoDreamFeature={{ enabled: true, optimizer_enabled: true, effective: true, eligible: true,
+        available: true, minimum_plan_code: 'pro', min_interval_hours: 1, min_new_sessions: 1 }}
+      onSetTheme={() => {}} onPatch={onPatch} />)
+    expect(onPatch).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '停止后台优化' }))
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ auto_optimizer_enabled: false }))
   })
 })
 
@@ -207,6 +188,20 @@ describe('PreferencesTab · 通知分区', () => {
 })
 
 describe('PreferencesTab · 输入分区', () => {
+  test('切换字号和发送键即时生效，不弹成功提示', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    render(<ToastProvider><PreferencesTab auth={auth} prefs={{}} theme="system" onSetTheme={() => {}} onPatch={async () => {}} /></ToastProvider>)
+    const large = await screen.findByRole('button', { name: '大' })
+    const modified = screen.getByRole('button', { name: 'Ctrl+Enter 发送' })
+    fireEvent.click(large)
+    fireEvent.click(modified)
+    expect(large).toHaveAttribute('aria-pressed', 'true')
+    expect(modified).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText(/已切换为大字号|已保存发送键/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '默认' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Enter 发送' }))
+  })
+
   test('偏好首屏渲染「输入」分区与本设备说明', async () => {
     vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
     render(

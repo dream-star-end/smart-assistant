@@ -8,6 +8,8 @@ import { createHash } from 'node:crypto'
 import type { CodexTurnProgram } from '../engine/codexTurnProgram.js'
 import { codexPortVerifier, type AttemptModule } from './turnCodexPort.js'
 import { executionLinkVerifier } from './turnExecutionLink.js'
+import { reclaimableTurnFactory } from './turnFactory.js'
+import { withTurnPlanner, type PlanTarget } from '../transport/turnPlanClient.js'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -24,9 +26,10 @@ export interface TurnCore {
   _runOneTurn: typeof import('../sessionTurnRunner.js')._runOneTurn
 }
 
-type Generation = { release: string; core?: TurnCore; program?: CodexTurnProgram }
-type Pin = { generation: Generation; refs: number }
-type Status = 'boot' | 'ready' | 'bridged' | 'program' | 'disabled' | 'incompatible' | 'rejected' | 'capacity'
+type Generation = { release: string; core?: TurnCore; program?: CodexTurnProgram; factory?: string }
+type Pin = { generation: Generation; refs: number; planner?: PlanTarget }
+type Status = 'boot' | 'ready' | 'bridged' | 'portable' | 'program' | 'disabled' | 'incompatible' | 'rejected' | 'capacity'
+type Candidate = TurnHost & { sha256: string; imageReady?: boolean; bundle?: string; planner?: unknown }
 const RELEASE = /^rel-[a-f0-9]{12}$/
 const SHA = /^[a-f0-9]{64}$/
 const MAX_GENERATIONS = 12 // Node cannot unload an ESM namespace. Bound imports, even failed imports.
@@ -60,7 +63,7 @@ async function readSealed(path: string, max: number): Promise<Buffer> {
 export interface TurnSource {
   pointer(): Promise<string>
   load(digest: string): Promise<unknown>
-  prepareCore?(digest: string): Promise<{ identity: string; load(): Promise<unknown> }>
+  prepareCore?(digest: string): Promise<{ identity: string; load(): Promise<unknown>; factory?: ReturnType<typeof reclaimableTurnFactory> }>
   attemptModule?(base: string, target: string, digest: string): Promise<AttemptModule | undefined>
   canBridge?(base: string, target: string, digest: string): Promise<boolean>
 }
@@ -114,6 +117,13 @@ function executableIdentity(bytes: Buffer, digest: string) {
 // Both ancestors are root-owned and mounted read-only by the local supervisor.
 // Nothing here accepts a URL, path or source string from a client or a turn.
 export function sealedTurnSource(): TurnSource {
+  let boot: Promise<unknown> | undefined
+  function bootBindings() {
+    // A single immutable namespace for the lifetime of this state owner.
+    // Never import a candidate's bindings, even on the matching ABI path.
+    const path = '/opt/openclaude/packages/gateway/dist/turn-core.mjs'
+    return boot ??= readSealed(path, 2 * 1024 * 1024).then(bytes => link(path, bytes))
+  }
   async function link(path: string, bytes: Buffer) {
     // Keep the single native ESM slot out of the master/egress builds.
     const loaded = (typeof __OC_SELFHOST_DAEMON__ === 'undefined' || !__OC_SELFHOST_DAEMON__)
@@ -128,7 +138,9 @@ export function sealedTurnSource(): TurnSource {
     // Never trust a supplied body hash. Keep the original authenticated
     // buffer for native linking, even when reusing a previous ESM identity.
     const identity = executableIdentity(bytes, digest)
-    return { identity, load: () => link(join(DIR, identity + '.core.mjs'), bytes) }
+    const factory = typeof __OC_SELFHOST_DAEMON__ !== 'undefined' && __OC_SELFHOST_DAEMON__
+      ? undefined : reclaimableTurnFactory(bytes, digest, bootBindings)
+    return { identity, factory, load: () => link(join(DIR, identity + '.core.mjs'), bytes) }
   }
   return {
     attemptModule: codexPortVerifier(readSealed, link),
@@ -144,7 +156,7 @@ export function sealedTurnSource(): TurnSource {
 }
 
 export class TurnGenerations {
-  private readonly scope = new AsyncLocalStorage<Generation>()
+  private readonly scope = new AsyncLocalStorage<{ generation?: Generation }>()
   private readonly pins = new Map<string, Pin>()
   private readonly loaded = new Set<string>()
   private current: Generation
@@ -153,6 +165,8 @@ export class TurnGenerations {
   private fullTarget?: string
   private pending?: Promise<void>
   private calls = 0
+  private planner?: PlanTarget
+  private readonly planStats = { remote: 0, localFallbacks: 0, open: 0 }
 
   constructor(
     private readonly host: TurnHost,
@@ -164,6 +178,7 @@ export class TurnGenerations {
 
   private reset(state: Status): void {
     this.current = { release: this.host.release }
+    this.planner = undefined
     this.state = state
     this.applied = undefined
     this.fullTarget = undefined
@@ -186,42 +201,99 @@ export class TurnGenerations {
     if (next?.version !== 1 || typeof next.release !== 'string' || !RELEASE.test(next.release)
       || typeof next.sha256 !== 'string' || !SHA.test(next.sha256)) return this.reset('rejected')
     if (!SHA.test(this.host.abi) || typeof next.abi !== 'string' || !SHA.test(next.abi)
-      || next.image !== this.host.image || typeof next.boot !== 'string' || !/^[0-9a-f]{12}$/.test(next.boot)) return this.reset('incompatible')
+      || typeof next.image !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(next.image)
+      || typeof next.boot !== 'string' || !/^[0-9a-f]{12}$/.test(next.boot)) return this.reset('incompatible')
+    const target = next as Candidate
+    if (target.release === this.host.release && target.abi !== this.host.abi) return this.reset('incompatible')
+    if (target.image !== this.host.image || target.boot !== this.host.boot) {
+      return this.portable(raw, target)
+    }
     const bridge = next.abi !== this.host.abi || next.boot !== this.host.boot
-    if (next.release === this.host.release) return this.reset(bridge ? 'incompatible' : 'boot')
+    if (next.release === this.host.release) {
+      this.reset(bridge ? 'incompatible' : 'boot')
+      if (!bridge) {
+        this.planner = this.planTarget(target)
+        this.applied = raw
+      }
+      return
+    }
     if (bridge) return this.bridge(raw, next)
     return this.activate(raw, next, false)
   }
 
-  private async bridge(raw: string, next: { release: string; abi: string; boot: string; sha256: string; imageReady?: boolean; bundle?: string }) {
+  private planTarget(next: Candidate): PlanTarget | undefined {
+    if (next.imageReady === true && typeof next.bundle === 'string' && /^[a-f0-9]{12}$/.test(next.bundle)
+      && typeof next.planner === 'string' && /^[a-f0-9]{24}$/.test(next.planner)) {
+      return { nonce: next.planner, digest: next.sha256, release: next.release }
+    }
+  }
+
+  private async portable(raw: string, next: Candidate) {
+    if (next.imageReady !== true || typeof next.bundle !== 'string' || !/^[a-f0-9]{12}$/.test(next.bundle)) {
+      return this.reset('incompatible')
+    }
+    // Only the compile-time closed function graph travels. Every dependency,
+    // including builtins and native addons, is supplied by the running host.
+    // A foreign image must never be linked through the native ESM fallback.
+    if (next.abi === this.host.abi || await this.source.canBridge?.(this.host.abi, next.abi, next.sha256)) {
+      return this.activate(raw, next, true, undefined, true)
+    }
+    if (next.image === this.host.image) return this.bridge(raw, next)
+    return this.planOnly(raw, next)
+  }
+
+  private async planOnly(raw: string, next: Candidate) {
+    if (await this.source.pointer() !== raw) return this.reset('boot')
+    this.reset('incompatible')
+    this.planner = this.planTarget(next)
+    if (this.planner) this.applied = raw
+  }
+
+  private async bridge(raw: string, next: Candidate) {
     if (next.imageReady !== true || typeof next.bundle !== 'string' || !/^[0-9a-f]{12}$/.test(next.bundle)) {
       return this.reset('incompatible')
     }
     const full = next.boot === this.host.boot && await this.source.canBridge?.(this.host.abi, next.abi, next.sha256)
     const program = full ? undefined : await this.source.attemptModule?.(this.host.abi, next.abi, next.sha256)
-    if (!full && !program) return this.reset('incompatible')
+    if (!full && !program) return this.planOnly(raw, next)
     if (await this.source.pointer() !== raw) return this.reset('boot')
     return this.activate(raw, next, true, program)
   }
 
-  private async activate(raw: string, next: { release: string; sha256: string }, bridge: boolean, attempt?: AttemptModule) {
+  private async activate(raw: string, next: Candidate, bridge: boolean, attempt?: AttemptModule, portable = false) {
     const prepared = attempt ? undefined : await this.source.prepareCore?.(next.sha256)
     const identity = attempt ? 'codex:' + attempt.digest : prepared?.identity ?? next.sha256
-    if (!this.loaded.has(identity) && this.loaded.size >= MAX_GENERATIONS) {
+    const generation: Generation = { release: next.release }
+    const factory = prepared?.factory
+    if (factory) {
+      if (await this.source.pointer() !== raw) return this.reset('boot')
+      // The current selection and live pins are the *only* strong roots.
+      // Retired factories fall out of scope without a process restart.
+      const found = this.current.factory === factory.identity ? this.current
+        : [...this.pins.values()].find(p => p.generation.factory === factory.identity)?.generation
+      const core = found?.core ?? await factory.instantiate()
+      if (core !== undefined) {
+        if (!isTurnCore(core)) return this.reset('rejected')
+        generation.core = core
+        generation.factory = factory.identity
+      }
+    }
+    if (portable && !generation.core) return this.planOnly(raw, next)
+    if (!generation.core && !this.loaded.has(identity) && this.loaded.size >= MAX_GENERATIONS) {
       // A full ESM cache cannot be evicted. Keep the last verified generation
       // for new work instead of silently rolling it back to boot. The master
       // will drain this exact target through the normal single-writer path.
       if (await this.source.pointer() !== raw) return this.reset('boot')
       this.applied = undefined
+      this.planner = this.planTarget(next)
       this.fullTarget = next.release
       this.state = 'capacity'
       return
     }
-    this.loaded.add(identity)
-    const generation: Generation = { release: next.release }
+    if (!generation.core) this.loaded.add(identity)
     if (attempt) {
       generation.program = await attempt.load()
-    } else {
+    } else if (!generation.core) {
       const core = await (prepared ? prepared.load() : this.source.load(next.sha256))
       if (!isTurnCore(core)) return this.reset('rejected')
       generation.core = core
@@ -229,38 +301,44 @@ export class TurnGenerations {
     // A rollback or superseding deployment may have won while import was pending.
     if (await this.source.pointer() !== raw) return this.reset('boot')
     this.current = generation
+    this.planner = this.planTarget(next)
     this.fullTarget = undefined
     // Neither partial mode certifies a complete writer or unlocks verification.
-    this.state = attempt ? 'program' : bridge ? 'bridged' : 'ready'
+    this.state = attempt ? 'program' : portable ? 'portable' : bridge ? 'bridged' : 'ready'
     this.applied = raw
   }
 
   // Synchronous pin before any await; the existing admission checks still own
   // ordering. Never replay an already-started call on failure.
   async run<T>(key: string, invoke: (core?: TurnCore) => Promise<T>): Promise<T> {
-    const pin = this.pins.get(key) ?? { generation: this.current, refs: 0 }
+    const pin = this.pins.get(key) ?? { generation: this.current, refs: 0, planner: this.planner }
     this.pins.set(key, pin)
     pin.refs++
     this.calls++
+    const scope: { generation?: Generation } = { generation: pin.generation }
     try {
-      return await this.scope.run(pin.generation, () => invoke(pin.generation.core))
+      return await this.scope.run(scope, () => withTurnPlanner(pin.planner, this.planStats, () => invoke(pin.generation.core)))
     } finally {
+      // A runner may create long-lived timers inside a turn. Those resources
+      // inherit the ALS cell, but must not root the entire executable forever.
+      scope.generation = undefined
       if (--pin.refs === 0) this.pins.delete(key)
     }
   }
 
   pinnedProgram(): CodexTurnProgram | undefined {
-    return this.scope.getStore()?.program
+    return this.scope.getStore()?.generation?.program
   }
 
   pinned(): TurnCore | undefined {
-    return this.scope.getStore()?.core
+    return this.scope.getStore()?.generation?.core
   }
 
   // Snapshot once per independent read, not once per await. A boot pin has
   // no core; do not accidentally advance such a pin to the current module.
   peekProjection(): PeekProjection {
-    return (this.scope.getStore() ?? this.current).core?.peekProjection ?? this.bootProjection
+    const scope = this.scope.getStore()
+    return (scope ? scope.generation : this.current)?.core?.peekProjection ?? this.bootProjection
   }
 
   serves(target: string): boolean {
@@ -269,13 +347,21 @@ export class TurnGenerations {
 
   health() {
     let oldCalls = 0
+    const factories = new Set<string>()
+    if (this.current.factory) factories.add(this.current.factory)
     for (const pin of this.pins.values()) {
+      if (pin.generation.factory) factories.add(pin.generation.factory)
       if (pin.generation.release !== this.current.release) oldCalls += pin.refs
     }
     return {
       base: this.host.release, active: this.current.program ? this.host.release : this.current.release, state: this.state,
       ...(this.current.program ? { codexProgram: this.current.release } : {}),
       ...(this.fullTarget ? { capacityTarget: this.fullTarget } : {}),
+      ...(this.state === 'portable' && this.current.factory && this.applied
+        ? { portableDigest: JSON.parse(this.applied).sha256 as string } : {}),
+      ...(factories.size ? { liveFactories: factories.size } : {}),
+      ...(this.planner || this.planStats.remote || this.planStats.localFallbacks
+        ? { planner: { target: this.planner?.release, ...this.planStats } } : {}),
       oldCalls, pinnedSessions: this.pins.size, calls: this.calls, imports: this.loaded.size,
     }
   }

@@ -449,7 +449,7 @@ export async function dispatchInbound(
       let finalText =
         mediaPrep.savedMedia.length === 0
           ? text
-          : await formatSavedMediaPrompt({ text, savedMedia: mediaPrep.savedMedia, sessionKey, peerId: frame.peer.id, assistantMedia })
+          : await formatSavedMediaPrompt({ text, savedMedia: mediaPrep.savedMedia, sessionKey, peerId: frame.peer.id, assistantMedia, turnAuthority, runnerEngineId: session.runner.engineId })
       const swarmCtx = preambleStage.resolveSwarmTurnContext({
         host: this, frame: extFrame, agent, session, sessionKey, safeModelForRouting, turnAuthority,
         isAntigravityAuthority: admitsNativeSwarm(turnAuthority),

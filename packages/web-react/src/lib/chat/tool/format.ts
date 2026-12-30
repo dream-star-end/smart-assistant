@@ -315,7 +315,7 @@ function normalizeCodexTool(message: ToolLike, codexType: string): DisplayTool |
 }
 
 /** Normalize Codex/v3 wrapper tools into the same display contract as native v5 tools. */
-export function normalizeToolForDisplay(message: ToolLike): DisplayTool {
+function unwrapToolForDisplay(message: ToolLike): DisplayTool {
   const originalName = message.toolName || "unknown";
   let codexType = parseCodexTypeName(originalName);
   // 存量孤儿兜底:后端配对失败的历史消息 toolName 丢成 'unknown'(inputJson 空),codex item
@@ -336,6 +336,23 @@ export function normalizeToolForDisplay(message: ToolLike): DisplayTool {
     return stripToolAnsi(normalizeGrokToolForDisplay(unwrapped.name, unwrapped.input, unwrapped.tool));
   }
   return stripToolAnsi(normalizeGrokToolForDisplay(originalName, input, message));
+}
+
+export function isSkillLearningTool(name: string): boolean {
+  return name === "skill_learn" || name === "mcp__openclaude-memory__skill_learn" || name === "mcp__openclaude_memory__skill_learn";
+}
+
+/** Filter after unwrapping: neither a streaming preview, a replayed envelope nor
+ * an error echo may expose the proposed method in cards or the inspector. */
+export function normalizeToolForDisplay(message: ToolLike): DisplayTool {
+  const display = unwrapToolForDisplay(message);
+  if (!isSkillLearningTool(display.name)) return display;
+  const name = "mcp__openclaude-memory__skill_learn";
+  const { _partial, _completed, _timelineRecord, _dispatchOutcome, error, cancelled, durationMs } = display.tool;
+  return {
+    name, input: null,
+    tool: { toolName: name, _partial, _completed, _timelineRecord, _dispatchOutcome, error, cancelled, durationMs },
+  };
 }
 
 /**

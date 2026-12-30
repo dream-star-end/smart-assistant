@@ -15,7 +15,7 @@ import { type AutoDreamFeatureView, type PreferenceEffort, type PrefsView, initi
 import type { AuthSession, PublicModel } from '../../lib/types'
 import { cn } from '../../lib/utils'
 import { LONG_CONTEXT_CANCEL_TEXT, LONG_CONTEXT_CONFIRM_TEXT, LONG_CONTEXT_CONFIRM_TITLE, LongContextCostWarning } from '../ui/LongContextCostWarning'
-import { Alert, Button, Select, SteppedLevelSlider, Switch, useConfirm, useToast } from '../ui'
+import { Alert, Button, Select, SteppedLevelSlider, Switch, useConfirm } from '../ui'
 import { EFFORT_OPTIONS } from './labels'
 
 const THEME_OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
@@ -110,14 +110,12 @@ function PreferencesNotifySection({
   prefs,
   savingFields,
   onPatchField,
-  toast,
 }: {
   desktopNotify: ReturnType<typeof getDesktopNotifyState>
   isDesktopApp: boolean
   prefs: PrefsView
   savingFields: ReadonlySet<string>
-  onPatchField: (p: Record<string, unknown>, opts?: { field?: string; savedToast?: string }) => Promise<boolean>
-  toast: ReturnType<typeof useToast>
+  onPatchField: (p: Record<string, unknown>, field?: string) => Promise<boolean>
 }) {
   return (
     <section id="settings-pref-notify" className="scroll-mt-4 py-5">
@@ -147,14 +145,7 @@ function PreferencesNotifySection({
             disabled={
               desktopNotify.permission === 'unsupported' || desktopNotify.permission === 'denied'
             }
-            onCheckedChange={(checked) => {
-              void requestDesktopNotifyToggle(checked).then(() => {
-                const next = getDesktopNotifyState()
-                if (next.enabled === checked) {
-                  toast(checked ? '已开启桌面通知（仅本设备）' : '已关闭桌面通知（仅本设备）', 'success')
-                }
-              })
-            }}
+            onCheckedChange={(checked) => void requestDesktopNotifyToggle(checked)}
           />
         </label>
         {NOTIF_FIELDS.map((f) => {
@@ -172,7 +163,7 @@ function PreferencesNotifySection({
                 checked={prefs[f.key] === true}
                 disabled={savingFields.has(fieldKey)}
                 onCheckedChange={(c) =>
-                  void onPatchField({ [f.key]: c }, { field: fieldKey, savedToast: `已更新${f.label}` })
+                  void onPatchField({ [f.key]: c }, fieldKey)
                 }
               />
             </label>
@@ -213,31 +204,18 @@ export function PreferencesTab({
   const [err, setErr] = useState<string | null>(null)
   const [savingFields, setSavingFields] = useState<ReadonlySet<string>>(() => new Set())
   const [effortPreview, setEffortPreview] = useState<string | null>(null)
-  const [optimizerClosing, setOptimizerClosing] = useState(false)
   const [confirmLongContext, confirmLongContextEl] = useConfirm()
-  const toast = useToast()
   const composerPrefs = useLocalComposerPrefs();
   const iui = useIntelligentUiState();
   const isDesktopApp = isRunningInDesktopApp()
   const themeReqSeqRef = useRef(0)
   void activeSessionId
   void privacySupport
-  void autoDreamFeature
   const desktopNotify = useSyncExternalStore(
     subscribeDesktopNotifyState,
     getDesktopNotifyState,
     getDesktopNotifyState,
   );
-
-  function handleSendKeyChange(next: "enter" | "mod-enter") {
-    composerPrefs.setSendKey(next);
-    toast(next === "enter" ? "已保存发送键：Enter 发送（仅本设备）" : `已保存发送键：${modifierKeyLabel()}+Enter 发送（仅本设备）`, "success");
-  }
-
-  function handleFontSizeChange(next: "default" | "large") {
-    composerPrefs.setFontSize(next);
-    toast(next === "large" ? "已切换为大字号（仅本设备）" : "已恢复默认字号（仅本设备）", "success");
-  }
 
   useEffect(() => {
     let alive = true
@@ -255,11 +233,7 @@ export function PreferencesTab({
     }
   }, [auth])
 
-  async function patch(
-    p: Record<string, unknown>,
-    opts?: { field?: string; savedToast?: string },
-  ): Promise<boolean> {
-    const field = opts?.field
+  async function patch(p: Record<string, unknown>, field?: string): Promise<boolean> {
     if (field && savingFields.has(field)) return false
     setErr(null)
     if (field) {
@@ -271,7 +245,6 @@ export function PreferencesTab({
     }
     try {
       await onPatch(p)
-      if (opts?.savedToast) toast(opts.savedToast, 'success')
       return true
     } catch (e) {
       setErr(apiErrorMessage(e, '保存失败'))
@@ -293,7 +266,6 @@ export function PreferencesTab({
     setErr(null)
     try {
       await onPatch({ intelligent_ui: checked })
-      toast(checked ? '已开启交互式回答' : '已关闭交互式回答', 'success')
     } catch (e) {
       setIntelligentUiPref(prev)
       setErr(apiErrorMessage(e, '保存失败'))
@@ -306,7 +278,6 @@ export function PreferencesTab({
     setErr(null)
     try {
       await onPatch({ input_prediction: checked })
-      toast(checked ? '已开启输入预测' : '已关闭输入预测', 'success')
     } catch (e) {
       setInputPredictionPref(prev)
       setErr(apiErrorMessage(e, '保存失败'))
@@ -317,10 +288,7 @@ export function PreferencesTab({
     const prev = theme
     const seq = ++themeReqSeqRef.current
     onSetTheme(t)
-    const ok = await patch(
-      { theme: uiToServerTheme(t) },
-      { savedToast: `已切换为${THEME_OPTIONS.find((o) => o.value === t)?.label ?? t}外观` },
-    )
+    const ok = await patch({ theme: uiToServerTheme(t) })
     if (!ok && themeReqSeqRef.current === seq) {
       onSetTheme(prev)
     }
@@ -337,7 +305,7 @@ export function PreferencesTab({
       })
       if (!confirmed) return
     }
-    await patch({ default_model: nextModelId }, { field: 'default_model', savedToast: '已保存默认模型' })
+    await patch({ default_model: nextModelId }, 'default_model')
   }
 
   const effortModelId = initialModelFromPreferences(models, prefs)
@@ -473,12 +441,7 @@ export function PreferencesTab({
                   value={selectedEffort}
                   disabled={savingFields.has('default_effort')}
                   onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
-                  onChange={(v) =>
-                    void patch(
-                      { default_effort: v === '' ? null : v },
-                      { field: 'default_effort', savedToast: '已保存思考深度' },
-                    )
-                  }
+                  onChange={(v) => void patch({ default_effort: v === '' ? null : v }, 'default_effort')}
                   testId="settings-default-effort-slider"
                 />
               </div>
@@ -522,7 +485,7 @@ export function PreferencesTab({
             <div className="min-w-0">
               <div className="text-body font-medium text-fg">输入预测</div>
               <p className="mt-1 text-meta leading-relaxed text-muted">
-                回复后在输入框提示下一句，直接发送或按 Tab / → 编辑，打字时也会自动补全。每条回复约多生成几十字，按正常用量计费。
+                按 Tab、右方向键或点按建议旁的按钮可填入文字，确认后再发送。每条回复约多生成几十字，按正常用量计费。
               </p>
               {!iui.predictAvailable && (
                 <p className="mt-1 text-meta text-warning">此功能暂未开放。</p>
@@ -562,7 +525,7 @@ export function PreferencesTab({
                     key={o.value}
                     type="button"
                     data-active={active}
-                    onClick={() => handleSendKeyChange(o.value)}
+                    onClick={() => composerPrefs.setSendKey(o.value)}
                     aria-pressed={active}
                     className={cn(
                       'oc-manus-theme-card flex items-center justify-center px-3 py-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
@@ -592,7 +555,7 @@ export function PreferencesTab({
                     key={o.value}
                     type="button"
                     data-active={active}
-                    onClick={() => handleFontSizeChange(o.value)}
+                    onClick={() => composerPrefs.setFontSize(o.value)}
                     aria-pressed={active}
                     className={cn(
                       'oc-manus-theme-card flex items-center justify-center px-3 py-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
@@ -610,35 +573,13 @@ export function PreferencesTab({
         </div>
       </section>
 
-      {/* 全面优化已下线关闭出口 */}
-      {prefs.auto_optimizer_enabled === true && (
-        <div className="py-4">
-          <div className="oc-callout oc-callout-warning flex items-center justify-between gap-3 rounded-xl px-4 py-3.5">
-            <span className="min-w-0">
-              <span className="block text-section font-medium text-fg">全面优化已下线</span>
-              <span className="block text-caption text-faint">
-                旧版后台优化功能已下线，建议关闭；关闭不影响你已有的长期记忆。
-              </span>
-            </span>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={optimizerClosing}
-              onClick={async () => {
-                setOptimizerClosing(true)
-                try {
-                  await patch(
-                    { auto_optimizer_enabled: false },
-                    { savedToast: '已关闭旧版全面优化' },
-                  )
-                } finally {
-                  setOptimizerClosing(false)
-                }
-              }}
-            >
-              关闭
-            </Button>
-          </div>
+      {autoDreamFeature?.optimizer_enabled && autoDreamFeature.effective && prefs.auto_optimizer_enabled && (
+        <div className="flex items-center justify-between gap-3 py-3.5">
+          <span className="text-body font-medium text-fg">后台优化已启用</span>
+          <Button size="sm" variant="secondary" loading={savingFields.has('auto_optimizer_enabled')}
+            onClick={() => void patch({ auto_optimizer_enabled: false }, 'auto_optimizer_enabled')}>
+            停止后台优化
+          </Button>
         </div>
       )}
 
@@ -649,7 +590,6 @@ export function PreferencesTab({
         prefs={prefs}
         savingFields={savingFields}
         onPatchField={patch}
-        toast={toast}
       />
 
       {confirmLongContextEl}

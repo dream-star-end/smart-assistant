@@ -393,7 +393,7 @@ describe('studio visual QA (OCV5-591 A2-1b-1)', () => {
     assert.deepEqual([qa?.next, qa?.reason], ['handoff', 'low_confidence'])
   })
 
-  test('a passing clip is adopted as the shot video, from four sandbox frames', async (t) => {
+  test('a passing clip is adopted as the shot video, from six start-to-end sandbox frames', async (t) => {
     if (skip(t)) return
     const s = await setup()
     await s.take('shot_frame', s.shot, { qa: { passed: true, next: 'adopt', score: 0.9 } })
@@ -408,7 +408,7 @@ describe('studio visual QA (OCV5-591 A2-1b-1)', () => {
       ComposeOp,
       { op: 'frames' }
     >
-    assert.deepEqual(frames.times, [0.8, 2.8, 4.8, 6.8])
+    assert.deepEqual(frames.times, [0.16, 1.6, 3.2, 4.8, 6.4, 7.84])
     assert.equal((await takeQa(v.id))?.passed, true)
     assert.deepEqual(await shotRow(s.shot), { status: 'ready', active: v.id })
   })

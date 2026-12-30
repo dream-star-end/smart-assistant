@@ -64,7 +64,11 @@ MiniMax H3 收费视频操作前必读 `skill_view("minimax-media")`；改价或
 - **Flow 视频硬校验**：`image`/`image_end` 与 `image_ref` **绝对互斥**；`veo-lite` 必改默认 `--duration 5` 为 `4`/`6`/`8`；`omni-1.2-flash` 带尾帧 `≤10s`；Flow 视频画幅仅 `16:9`/`9:16`；非循环镜头禁首尾同图（真循环顶层写 `"sameFrameLoop": true`，禁放 `config` 内）。
 - **OpenAI Sound 边界**：仅 `creative.sound` 就绪且用户点名时传 `--channel sound`（配音需 `voice: true`，DAG 写 `soundVoice` 禁 `voiceId`/`speed`，多段锁 `female`/`male` 禁 `auto`，禁仿声/克隆/歌词）；不可用如实告知、不替换、不重试。
 - **字幕与质检红线**：字幕唯一源为 `proc_stt.cues`，**严禁接 `qa_inspect.cues`**；质检后下游只接 `qa_inspect.video` 透传端口禁双接原片。
-- **真实性与声音授权**：未抽帧/转写/读元数据绝不声称看过听过或编造卡点；指定原曲缺音频先索取授权文件。声音复刻（`voice-create --mode clone`）必经本人确认合法声音授权并传 `--consent`。
+- **三档视频审片协议（成片/粗剪验收必走）**：
+  - **Codex 通道（含 `video_understanding`）**：下载成片或单镜 MP4 后，先调用 `video_understanding.get_metadata` 获取 `source_ref`，再调 `video_understanding.video_view(modalities=["frames","audio"])` 审看连续动作、首尾废帧与音画同步。
+  - **Antigravity / Gemini 通道**：直接用 `read_file`（传 `VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看画面与听音轨。
+  - **其他无原生视频工具通道**：使用 `oc-studio analyze` + 多点 `oc-studio extract-frame` 抽帧目视核查。
+- **真实性与声音授权**：未实际看片、抽帧、转写或分析绝不声称看过听过或编造卡点；指定原曲缺音频先索取授权文件。声音复刻（`voice-create --mode clone`）必经本人确认合法声音授权并传 `--consent`。
 - **调用边界**：只用 `oc-studio` CLI，严禁直调平台内部接口或上游媒体 API。
 
 ---
