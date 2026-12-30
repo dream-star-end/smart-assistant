@@ -36,6 +36,8 @@ export interface RunDelegateInput {
   parentTraceId?: string
   parentSessionKey?: string
   streamProgress?: boolean
+  /** Internal roundtable planner only. Never populated by the HTTP delegate API. */
+  onPlannerBlock?: (block: import('@openclaude/protocol').OutboundContentBlock) => void
   depth: number
   /** P2 批次4 — 子任务思考量级(low/medium/high),透传给 delegate session 的
    *  sessions.submit effortLevel(参照顶层会话 safeEffortLevel 传法)。缺省/非法 →

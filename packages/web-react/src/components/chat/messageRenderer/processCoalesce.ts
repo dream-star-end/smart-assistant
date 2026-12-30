@@ -7,7 +7,12 @@ import {
   messageKind,
 } from "../../../lib/chat/render";
 import { isSilentSystemMessage } from "../timelineProjection";
-import { processSwarmSnapshot } from "../../../lib/chat/swarmBoardEvidence";
+import {
+  extractSwarmSnapshotFromMessage,
+  isPreOpeningRoundtable,
+  isRoundtableDelegate,
+  processSwarmSnapshot,
+} from "../../../lib/chat/swarmBoardEvidence";
 import { coalesceTaskApprovalGroups } from "../../tool/taskApprovalCoalesce";
 import {
   artifactEvidenceKeys,
@@ -582,7 +587,15 @@ export function filterTimelineInputMessages(
   messagesFingerprint: string,
 ): ChatMessage[] {
   void messagesFingerprint;
-  let next = rawMessages.filter((message) => message.role !== "user" || message.status !== "queued");
+  let next = rawMessages.filter((message) => {
+    if (message.role === "user") return message.status !== "queued";
+    if (message.role === "agent-group" || message.role === "delegate-progress") {
+      return !isRoundtableDelegate(message._delegateRunId || message.runId);
+    }
+    // Filter before grouping/virtualization so a hidden board never splits the leader's process.
+    return message.role !== "tool" ||
+      !isPreOpeningRoundtable(message._swarmSnapshot ?? extractSwarmSnapshotFromMessage(message));
+  });
   const shadowedAskTools = promptShadowedToolIds(next);
   if (shadowedAskTools.size > 0) next = next.filter((message) => !shadowedAskTools.has(message.id));
   return next;

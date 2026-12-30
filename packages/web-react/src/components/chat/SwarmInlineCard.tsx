@@ -12,7 +12,7 @@ import { cn } from "../../lib/utils";
 import { useDeveloperMode } from "../../lib/developerMode";
 import { Spinner } from "../ui";
 import { StatusPill } from "../ui/StatusPill";
-import { InlineBoardHeader } from "../ui/InlineBoardParts";
+import { InlineBoardHeader, inlineBoard } from "../ui/InlineBoardParts";
 import "../ui/liveActivity.css";
 import { RoundtableInlineCard } from "./RoundtableInlineCard";
 import { isRoundtableSnapshot } from "./roundtableUtils";
@@ -293,7 +293,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
       data-swarm-id={snapshot.swarmId}
       data-active={active ? "true" : undefined}
       data-swarm-inline-active={active ? "true" : undefined}
-      className="@container oc-swarm-studio-card oc-inline-board oc-surface-card min-w-0 rounded-2xl px-3 py-1 sm:px-5"
+      className={inlineBoard}
     >
       <InlineBoardHeader
         mode="swarm"

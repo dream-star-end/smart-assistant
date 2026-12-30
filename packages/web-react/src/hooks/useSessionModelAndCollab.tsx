@@ -235,15 +235,17 @@ export function useSessionModelAndCollab({
     ((mode: CollabMode, opts?: { advisorModel?: string | null; asDefault?: boolean }) => Promise<void>) | null
   >(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setModelId, setModelSwitchPreparing, sockRef are App useState setter/useRef passed in, stable
-  const selectModel = useCallback(
-    async (id: string) => {
+  const trySelectModel = useCallback(
+    async (id: string, swarmHandoffCurrent?: () => boolean) => {
       if (id === modelId || modelSwitchPreparing) return;
       const sid = activeId;
       const selectionEpoch=++modelSelectionEpochRef.current;
+      const isCurrent = () => activeModelSwitchSessionRef.current === sid &&
+        modelSelectionEpochRef.current === selectionEpoch && (swarmHandoffCurrent?.() ?? true);
       const sourceRow = models.find((m) => m.id === modelId);
       const targetRow = models.find((m) => m.id === id);
       const commit = (modelSwitchId?: string) => {
-        if (activeModelSwitchSessionRef.current !== sid||modelSelectionEpochRef.current!==selectionEpoch) return;
+        if (!isCurrent()) return;
         if (!sid) draftExplicitModelRef.current = id;
         setModelId(id);
         const currentTier = latestServiceTierRef.current !== undefined ? latestServiceTierRef.current : readSessionServiceTier(sid);
@@ -292,16 +294,13 @@ export function useSessionModelAndCollab({
             ? `${baseToast}${FORCED_UNATTENDED_SWITCH_SUFFIX}`
             : baseToast;
         toast(toastText, "success");
-        if (demo) return;
-        if (!sid) return;
+        if (demo || !sid) return true;
         setSessions((c) => c.map((s) => (s.id === sid ? { ...s, modelId: id } : s)));
         sockRef.current?.setSessionModel(sid, id, modelSwitchId);
         queueModelPatch(sid, id);
+        return true;
       };
-      if (demo || !activeId) {
-        commit();
-        return;
-      }
+      if (demo || !activeId) return commit();
       const currentSession = sockRef.current?.getSession?.(activeId);
       const currentMessages = sockRef.current?.getMessages(activeId) ?? [];
       const activeMeta = sessions.find((session) => session.id === activeId);
@@ -325,7 +324,7 @@ export function useSessionModelAndCollab({
           confirmText: notice.confirmText,
           cancelText: notice.cancelText,
         });
-        if (go !== true||activeModelSwitchSessionRef.current!==sid||modelSelectionEpochRef.current!==selectionEpoch) return;
+        if (go !== true || !isCurrent()) return;
         nextSessionModelRef.current = id;
         handleNew();
         return;
@@ -342,7 +341,9 @@ export function useSessionModelAndCollab({
           <p>压缩并切换会用当前模型生成交接内容，原始记录不会删除。直接切换沿用原来的方式，不压缩，新模型可能看不到完整上下文。</p>
         </div>,confirmText:"压缩并切换",altText:"直接切换",
       }:undefined;
-      const options=getSwitchOptions?.();
+      const options = swarmHandoffCurrent
+        ? { ...getSwitchOptions?.(), collabMode: "swarm" as const, teamMode: false, advisorModel: undefined }
+        : getSwitchOptions?.();
       activeQuoteReleaseRef.current?.();
       const releaseQuoting = authorizeSwitch ? beginModelSwitchQuoting(activeId) : null;
       activeQuoteReleaseRef.current = releaseQuoting;
@@ -353,20 +354,20 @@ export function useSessionModelAndCollab({
           ...(options?.advisorModel?{advisorModel:options.advisorModel}:{}),
           ...(cursorModelSupportsContextTier(id)&&options?.contextTier?{contextTier:options.contextTier}:{}),
           ...(() => { const st = sessionServiceTierFor(targetRow, options?.serviceTier, executionEnv); return st ? { serviceTier: st } : {}; })()},
-          {notice,primeNextTurn:true,isCurrent:()=>activeModelSwitchSessionRef.current===sid&&modelSelectionEpochRef.current===selectionEpoch}):undefined;
+          {notice,primeNextTurn:true,isCurrent}):undefined;
       } finally {
         releaseQuoting?.();
         if (activeQuoteReleaseRef.current === releaseQuoting) activeQuoteReleaseRef.current = null;
       }
       const confirmed=authorizeSwitch?authorization?.choice??false:notice?await confirmDialog({...notice,body:<>{SWITCH_COST_WARNING}{notice.body}</>}):true;
-      if(confirmed===false||activeModelSwitchSessionRef.current!==sid||modelSelectionEpochRef.current!==selectionEpoch)return;
-      if(!reason||!modelId||confirmed==='alt'){commit();return;}
+      if (confirmed === false || !isCurrent()) return;
+      if (!reason || !modelId || confirmed === 'alt') return commit();
       setModelSwitchPreparing(true);
       modelSwitchSessionRef.current = activeId;
       try {
         const switchId = await sockRef.current?.prepareModelSwitch(activeId, modelId, id);
         if (!switchId) throw new Error("模型切换准备失败");
-        commit(switchId);
+        return commit(switchId);
       } catch (error) {
         const message = userFacingError(error, "未能完成切换，仍保留原模型");
         toast(message, message === MODEL_SWITCH_CANCELLED_MESSAGE ? "info" : "error");
@@ -377,6 +378,9 @@ export function useSessionModelAndCollab({
     },
     [authorizeSwitch,getSwitchOptions,agent.id,demo, executionEnv, activeId, modelId, modelSwitchPreparing, models, sessions, setSessions, queueModelPatch, confirmDialog, toast, handleNew],
   );
+  const selectModel = useCallback(async (id: string): Promise<void> => {
+    await trySelectModel(id);
+  }, [trySelectModel]);
   // 回填给 useAuth 的 chat 域收尾（onClearAuth/onLoginSuccess 经 sessionsResetRef 调用）。
   sessionsResetRef.current = resetSessionList;
 
@@ -422,7 +426,12 @@ export function useSessionModelAndCollab({
   }, [agent.id, auth, collabAsDefault, collabUi]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); sockRef is App useState setter/useRef passed in, stable
   const persistCollab = useCallback(
-    async (mode: CollabMode, opts?: { advisorModel?: string | null; asDefault?: boolean }) => {
+    async (mode: CollabMode, opts?: {
+      advisorModel?: string | null;
+      asDefault?: boolean;
+      swarmModelId?: string;
+      onApplied?: () => void;
+    }) => {
       // Hidden system roles never own user collaboration preferences; all user-visible
       // top-level experts follow OCV5-1053 4-state collabMode.
       if (!isTopLevelCollabAgent(agent.id)) return;
@@ -443,11 +452,12 @@ export function useSessionModelAndCollab({
         toast(msg, "error");
         return;
       }
+      const swarmModel = opts?.swarmModelId ?? modelId;
       if (
         mode === "swarm" &&
-        modelId &&
+        swarmModel &&
         models.length > 0 &&
-        !isAntigravityModelForUi(modelId, models)
+        !isAntigravityModelForUi(swarmModel, models)
       ) {
         setCollabSaveError(SWARM_UNSUPPORTED_REASON);
         toast(SWARM_UNSUPPORTED_REASON, "info");
@@ -462,7 +472,13 @@ export function useSessionModelAndCollab({
       const leavingElevated =
         (collabUi.mode === "team" && mode !== "team") ||
         (collabUi.mode === "swarm" && mode === "solo");
-      if (
+      if (mode === "swarm" && swarmModel && swarmModel !== modelId) {
+        // One switch and one quote for the real target. Cancellation must not prefill a team turn.
+        const identity = auth?.snapshot().epoch;
+        const current = () => epoch === collabEpochRef.current &&
+          auth?.snapshot().epoch === identity && latestAgentIdRef.current === agent.id;
+        if (!(await trySelectModel(swarmModel, current)) || !current()) return;
+      } else if (
         !demo &&
         auth &&
         activeId &&
@@ -498,6 +514,7 @@ export function useSessionModelAndCollab({
       // Optimistic mode only; configVersion stays empty until the server returns it.
       setCollabUi((cur) => ({ ...cur, mode, advisorModel, configVersion: "" }));
       setCollabSaveError(null);
+      opts?.onApplied?.();
       const clearLocalSwarmMirrors = () => {
         if (activeId) clearSessionSwarmMode(activeId);
         if (asDefault && latestUserIdRef.current) {
@@ -623,7 +640,7 @@ export function useSessionModelAndCollab({
         failSave(apiErrorMessage(err, "协作配置保存失败"));
       }
     },
-    [authorizeSwitch,getSwitchOptions,activeId, executionEnv, agent.id, applyCollabDoc, auth, collabUi, demo, modelId, models, sessions, toast],
+    [authorizeSwitch,getSwitchOptions,activeId, executionEnv, agent.id, applyCollabDoc, auth, collabUi, demo, modelId, models, trySelectModel, sessions, toast],
   );
   persistCollabRef.current = persistCollab;
   // Selecting first, then ticking "also use for new chats" must commit without a second click.

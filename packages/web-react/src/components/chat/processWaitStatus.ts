@@ -29,6 +29,9 @@ export function swarmGapStatus(
   const swarmStep = SWARM_STEP_RE.test(swarmToolName(last));
   const stepAt = current.narrative && last && !last._liveUnit ? last.ts : completedSince;
   const boardAtOrAfterStep = stepAt !== null && stepAt > 0 && swarm.updatedAt >= stepAt;
+  if (swarm.boardMode === "roundtable") {
+    return boardAtOrAfterStep ? { text: "圆桌讨论中", pending: true, kind: "swarm" } : null;
+  }
   const parked = boardAtOrAfterStep && swarm.members.some(
     (member) => member?.role === "coordinator" && member.status !== "killed" && member.waitingOnBoard === true,
   );

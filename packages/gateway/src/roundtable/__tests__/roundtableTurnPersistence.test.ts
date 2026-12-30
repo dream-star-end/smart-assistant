@@ -9,6 +9,7 @@ import { SWARM_BOARD_TOOL_NAME, type OutboundMessage, type SwarmSnapshot } from 
 import { type AgentDef, getTurnDispatchByDispatchId } from '@openclaude/storage'
 import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost } from '../../inbound/types.js'
 import { OutboundRingBuffer } from '../../outboundRing.js'
+import type { RunDelegateInput } from '../../delegatePolicy.js'
 import { beginExternalTurnFlow, type ExternalTurnDeps } from '../../session/externalTurn.js'
 import type { AgentSession } from '../../sessionTypes.js'
 import {
@@ -69,7 +70,7 @@ function makeSession(sessionKey: string, peerId: string, cwd: string): AgentSess
 function makeHarness(opts: {
   peerId: string
   workspaceDir: string
-  onDelegateTask: (input: { goal: string; delegationGuardOwnerKey?: string }) => Promise<unknown>
+  onDelegateTask: (input: RunDelegateInput) => Promise<unknown>
 }) {
   const sessionKey = `agent:main:webchat:dm:${opts.peerId}`
   const session = makeSession(sessionKey, opts.peerId, opts.workspaceDir)
@@ -140,7 +141,7 @@ function makeHarness(opts: {
     _promptQueueExecutionFenceByFrame: new WeakMap(),
     _updateWechatIdempotency: () => {},
     _getAgentsConfig: async () => ({ agents: [makeAgentDef(opts.workspaceDir)] }),
-    _runDelegateTask: (input: { goal: string; delegationGuardOwnerKey?: string }) =>
+    _runDelegateTask: (input: RunDelegateInput) =>
       opts.onDelegateTask(input),
     _delegateQueueWaiters: new Map(),
     _interruptDelegationsForParent: () => false,
@@ -208,11 +209,20 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
 
     const runTag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const peerId = `web-rt-durable-${runTag}`
+    let plannerBlocks: RunDelegateInput['onPlannerBlock']
     const h = makeHarness({
       peerId,
       workspaceDir,
       onDelegateTask: async (input) => {
         if (input.delegationGuardOwnerKey?.includes(':planner-')) {
+          plannerBlocks = input.onPlannerBlock
+          plannerBlocks?.({ kind: 'text', text: '进' })
+          plannerBlocks?.({ kind: 'text', text: '展：我先核对文档要求。\n' })
+          plannerBlocks?.({ kind: 'tool_use', blockId: 'read-1', toolName: 'Read', partial: true, messageId: 'child' })
+          plannerBlocks?.({ kind: 'tool_use', blockId: 'read-1', toolName: 'Read', inputJson: { path: 'doc.md' } })
+          plannerBlocks?.({ kind: 'tool_result', toolUseBlockId: 'read-1', toolName: 'Read', isError: false, output: '文档要求' })
+          plannerBlocks?.({ kind: 'text', text: '{"members":[' })
+          plannerBlocks?.({ kind: 'text', text: '"INTERNAL"]}' })
           return {
             kind: 'completed',
             ok: true,
@@ -229,6 +239,7 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
             }),
           }
         }
+        assert.equal(input.onPlannerBlock, undefined, 'blind votes and judge output must stay on the board')
         if (input.delegationGuardOwnerKey?.includes(':judge-')) {
           return {
             kind: 'completed',
@@ -336,8 +347,37 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
       assert.equal(persisted.dispatchId, dispatchId)
       assert.equal(persisted.attemptNo, 1)
       assert.match(persisted.text, /选型决议：首选飞书文档/)
-      assert.ok(Array.isArray(persisted.tools) && persisted.tools.length === 1)
-      const boardTool = persisted.tools[0]!
+      const blocks = h.delivered.flatMap((msg) => msg.blocks ?? [])
+      const firstBoard = blocks.findIndex((b) => b.kind === 'swarm_snapshot')
+      assert.deepEqual(blocks.slice(0, firstBoard).map((b) => b.kind), [
+        'text', 'tool_use', 'tool_use', 'tool_result', 'text',
+      ])
+      const first = blocks[firstBoard]!
+      assert.ok(first.kind === 'swarm_snapshot')
+      assert.equal(first.snapshot.roundtable?.stage, 'opening')
+      assert.ok(first.snapshot.members.length > 0)
+      const liveText = blocks.filter((b) => b.kind === 'text')
+      assert.match(liveText[0]!.text, /我先核对文档要求/)
+      assert.match(liveText[1]!.text, /简报：飞书 vs Outline/)
+      assert.match(liveText[1]!.text, /两席分工/)
+      assert.doesNotMatch(persisted.text, /INTERNAL|"members"|进展：/)
+      assert.equal(persisted.assistantSegments?.map((s) => s.text).join(''), persisted.text)
+      assert.deepEqual(liveText.map((b) => b.text), persisted.assistantSegments?.map((s) => s.text))
+      const base = `srv-${peerId}-main-t${persisted.turnIndex}`
+      assert.deepEqual(liveText.map((b) => b.messageId), [`${base}-s0`, `${base}-s1`, `${base}-s2`])
+      assert.ok(Array.isArray(persisted.tools) && persisted.tools.length === 2)
+      const [read, boardTool] = persisted.tools
+      assert.equal(read!.output, '文档要求')
+      assert.deepEqual(read!.inputJson, { path: 'doc.md' })
+      assert.ok(blocks[1]?.kind === 'tool_use' && blocks[1].messageId === `${base}-tool-${read!.blockId}`)
+      assert.ok(boardTool)
+      const [intro, findings, result] = persisted.assistantSegments!
+      assert.ok(intro!.eventOrdinal! < read!.eventOrdinal! && read!.eventOrdinal! < findings!.eventOrdinal!)
+      assert.ok(findings!.eventOrdinal! < boardTool.eventOrdinal! && boardTool.eventOrdinal! < result!.eventOrdinal!)
+      assert.ok(boardTool.arrivedAt >= findings!.ts)
+      const frameCount = h.delivered.length
+      plannerBlocks?.({ kind: 'tool_use', blockId: 'late', toolName: 'Read' })
+      assert.equal(h.delivered.length, frameCount)
       assert.equal(boardTool.toolName, SWARM_BOARD_TOOL_NAME)
       const toolInput = boardTool.inputJson as { snapshot?: SwarmSnapshot }
       assert.equal(toolInput.snapshot?.boardMode, 'roundtable')
@@ -429,6 +469,8 @@ describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', 
       assert.equal(outcome1.round, 0)
       assert.equal(persistedPayloads.length, 1)
       assert.equal(persistedPayloads[0]!.status, 'interrupted')
+      assert.equal(persistedPayloads[0]!.tools, undefined)
+      assert.ok(h.delivered.every((msg) => !msg.blocks?.some((b) => b.kind === 'swarm_snapshot')))
       assert.match(persistedPayloads[0]!.text, /\*\*圆桌讨论已暂停\*\*（会前摸排阶段）/)
 
       // Resume from paused Phase 0 — Round 1 runs as open cross-exam, so blindOpeningRevealed MUST be true!

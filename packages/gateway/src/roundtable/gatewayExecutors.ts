@@ -103,6 +103,7 @@ export function createGatewayRoundtableExecutors(opts: {
   roundtableId: string
   parentAgentId: string
   projectId?: string
+  onPlannerBlock?: RunDelegateInput['onPlannerBlock']
 }): {
   runPlannerTurn: (input: RoundtablePlannerCallInput) => Promise<RoundtablePlannerCallResult>
   runMemberTurn: (input: RoundtableMemberCallInput) => Promise<RoundtableMemberCallResult>
@@ -285,6 +286,7 @@ export function createGatewayRoundtableExecutors(opts: {
         ...(input.traceId ? { traceId: input.traceId } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
         streamProgress: false,
+        ...(kind === 'planner' && opts.onPlannerBlock ? { onPlannerBlock: opts.onPlannerBlock } : {}),
         resumable: false,
         readOnly: true,
         maxTurns:

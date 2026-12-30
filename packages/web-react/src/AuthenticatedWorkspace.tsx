@@ -524,33 +524,40 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
   });
   const handleRoundtableHandoff = useCallback(
     (handoff: RoundtableHandoffPayload, targetMode: "swarm" | "solo") => {
-      modelCollab.setCollabMode(targetMode);
-      swarmUi.setBoardOpen(false);
+      const epoch = auth?.snapshot().epoch;
+      const choice = modelCollab.collabEpochRef.current;
       void import("./components/chat/roundtableUtils").then(
-        ({ buildRoundtableHandoffDraftText, pickPreferredAntigravityModel, publicModelDisplayName }) => {
-          if (targetMode === "swarm" && !isAntigravityModelForUi(catalog.modelId, models)) {
-            const candidateModels =
-              effectiveExecutionEnv === "desktop"
-                ? filterModelsForExecutionEnv(models, "desktop")
-                : models;
-            const preferred = pickPreferredAntigravityModel(candidateModels);
-            if (preferred) {
-              modelCollab.selectModel(preferred.id);
-              toast(`已切换至 ${publicModelDisplayName(preferred)} 以支持蜂群并行执行`, "info");
-            } else {
+        ({ buildRoundtableHandoffDraftText, pickPreferredAntigravityModel }) => {
+          if (!activeId || pane.activeIdRef.current !== activeId || authRef.current !== auth ||
+              auth?.snapshot().epoch !== epoch || choice !== modelCollab.collabEpochRef.current) return;
+          let swarmModelId: string | undefined;
+          if (targetMode === "swarm" && !swarmSupported) {
+            const candidates = filterModelsForExecutionEnv(models, effectiveExecutionEnv).filter((m) => !m.degraded);
+            swarmModelId = pickPreferredAntigravityModel(candidates)?.id;
+            if (!swarmModelId) {
               toast("当前暂无支持蜂群协作的模型可用，请先在模型列表中切换支持多路协作的模型", "info");
+              return;
             }
           }
-          overlays.setComposerPrefill({
-            text: buildRoundtableHandoffDraftText(handoff),
-            nonce: Date.now(),
-            mode: "replace",
-            roundtableHandoff: handoff,
+          void modelCollab.persistCollab(targetMode, {
+            swarmModelId,
+            onApplied: () => {
+              // A pinned expert team overrides the selected mode on send. Keep its leader, not the roster.
+              setActiveExpertTeam(null);
+              swarmUi.setBoardOpen(false);
+              overlays.setComposerPrefill({
+                text: buildRoundtableHandoffDraftText(handoff),
+                nonce: Date.now(),
+                mode: "replace",
+                roundtableHandoff: handoff,
+              });
+            },
           });
         },
       );
     },
-    [modelCollab.setCollabMode, modelCollab.selectModel, catalog.modelId, models, effectiveExecutionEnv, swarmUi.setBoardOpen, overlays.setComposerPrefill, toast],
+    [activeId, pane.activeIdRef, authRef, auth, modelCollab.collabEpochRef, modelCollab.persistCollab,
+      swarmSupported, models, effectiveExecutionEnv, setActiveExpertTeam, swarmUi.setBoardOpen, overlays.setComposerPrefill, toast],
   );
   const handleSaveRoundtableTicket = useCallback(
     async (snapshot: SwarmSnapshot) => {

@@ -12,13 +12,16 @@ import {
   type SwarmSnapshot,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
+import { _buildTurnStatusFrame, _inheritOutboundRouting } from '../contracts/turnPresentation.js'
 import type { SwarmTurnContext } from '../inbound/turnPreamble.js'
 import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost } from '../inbound/types.js'
 import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
 import type { PromptQueueExecutionFence } from '../session/types.js'
+import { takeDurableEventOrdinal } from '../session/sessionUtils.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { createGatewayRoundtableExecutors } from './gatewayExecutors.js'
+import { RoundtableLeaderProgress } from './leaderProgress.js'
 import { collectPlannerCandidates, resolveRoundtablePlannerEffort } from './planner.js'
 import { buildRoundtableRoster } from './rosterBuilder.js'
 import {
@@ -155,11 +158,17 @@ export async function executeRoundtableInboundTurn(
   let reservation: RoundtableTurnReservation | null = null
   let latestSnapshot: SwarmSnapshot | null = null
   let activeRtSession: RoundtableSession | null = null
+  let leader: RoundtableLeaderProgress | undefined
+
+  // Planning (including a stop before opening) is a normal leader response.
+  // A turn can finish or fail before a board has ever been shown.
+  const visibleSnapshot = (rt?: RoundtableSession | null) =>
+    latestSnapshot ?? (rt && rt.getRound() > 0 ? rt.buildSnapshot() : null)
 
   const completeStoppedBeforeStart = async (
     paused?: RoundtableSession,
   ): Promise<RoundtableTurnOutcome> => {
-    const pausedSnapshot = latestSnapshot ?? paused?.buildSnapshot() ?? null
+    const pausedSnapshot = visibleSnapshot(paused)
     const pausedUsage = pickNonEmptyUsageTotals(paused?.getUsageTotals())
     if (reservation && !reservation.cancelledBeforeStart) {
       await persistRoundtableTurn({
@@ -232,6 +241,11 @@ export async function executeRoundtableInboundTurn(
 
     const callbacks: RoundtableCallbacks = {
       onSnapshot(snapshot: SwarmSnapshot) {
+        if (snapshot.roundtable?.stage === 'planning' || snapshot.roundtable?.round === 0) return
+        if (!latestSnapshot && activeTurnOut && leader) {
+          leader.openBoard(snapshot)
+          host.deliver(_buildTurnStatusFrame(_inheritOutboundRouting(activeTurnOut), { status: 'working' }), undefined)
+        }
         latestSnapshot = snapshot
         const targetOut = activeTurnOut ?? baseSidebandOut
         host.deliver(
@@ -298,6 +312,14 @@ export async function executeRoundtableInboundTurn(
       })
       outcome = await paused.resumeFromUserMessage(finalText, callbacks)
     } else {
+      leader = new RoundtableLeaderProgress(reservation.messageId, () => takeDurableEventOrdinal(session), (block) => {
+        if (activeTurnOut && !wasAborted) {
+          host.deliver({ ...activeTurnOut, blocks: [block], isFinal: false }, undefined)
+        }
+      })
+      host.deliver(_buildTurnStatusFrame(_inheritOutboundRouting(out), {
+        status: 'working', detail: '正在梳理议题，准备邀请专家',
+      }), undefined)
       const agentsConfig = await host._getAgentsConfig()
       const workspaceDir = session.workspaceCwd || agent.cwd || process.cwd()
       const leaderModel = persistModel
@@ -327,6 +349,9 @@ export async function executeRoundtableInboundTurn(
 
       const roundtableId = RoundtableManager.newRoundtableId()
       const executors = createGatewayRoundtableExecutors({
+        onPlannerBlock(block) {
+          if (activeTurnOut && !wasAborted && !latestSnapshot) leader?.accept(block)
+        },
         host: {
           _runDelegateTask: (input) => host._runDelegateTask(input),
           get _delegateQueueWaiters() {
@@ -388,7 +413,7 @@ export async function executeRoundtableInboundTurn(
       outcome = await rtSession.runInitial()
     }
 
-    const finalSnapshot = latestSnapshot ?? activeRtSession?.buildSnapshot() ?? null
+    const finalSnapshot = visibleSnapshot(activeRtSession)
     const persistStatus = wasAborted || outcome.pausedByUserStop ? 'interrupted' : 'completed'
     const usageTotals = pickNonEmptyUsageTotals(
       outcome.usageTotals ?? activeRtSession?.getUsageTotals(),
@@ -400,6 +425,7 @@ export async function executeRoundtableInboundTurn(
       reservation,
       userText: finalText,
       assistantText: outcome.summaryText,
+      leader,
       status: persistStatus,
       snapshot: finalSnapshot,
       turnStartedAt,
@@ -423,7 +449,7 @@ export async function executeRoundtableInboundTurn(
                 },
               ]
             : []),
-          { kind: 'text', text: outcome.summaryText, messageId: reservation.messageId },
+          { kind: 'text', text: outcome.summaryText, messageId: leader?.finalMessageId ?? reservation.messageId },
         ],
         isFinal: false,
       },
@@ -452,8 +478,9 @@ export async function executeRoundtableInboundTurn(
         reservation,
         userText: finalText,
         assistantText: errorText,
+        leader,
         status: 'crashed',
-        snapshot: latestSnapshot ?? activeRtSession?.buildSnapshot() ?? null,
+        snapshot: visibleSnapshot(activeRtSession),
         turnStartedAt,
         clientMessageId: safeClientMessageId,
         requestId: turnOpts.safeRequestId,
@@ -474,7 +501,7 @@ export async function executeRoundtableInboundTurn(
           {
             kind: 'text',
             text: errorText,
-            ...(reservation ? { messageId: reservation.messageId } : {}),
+            ...(reservation ? { messageId: leader?.finalMessageId ?? reservation.messageId } : {}),
           },
         ],
         isFinal: true,
@@ -485,6 +512,7 @@ export async function executeRoundtableInboundTurn(
   } finally {
     externalTurnGuard.signal.removeEventListener('abort', onExternalAbort)
     activeTurnOut = null
+    leader = undefined
     session._currentDispatch = undefined
     if (safeClientMessageId) {
       host._recordRingEvictions(host._outboundRing.endActiveTurn(sessionKey, safeClientMessageId))

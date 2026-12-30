@@ -319,6 +319,7 @@ function handleDelegateStreamEvent(
       : deps.makeDelegateBlockPassthrough(e, progressCtx.progressRunId, input.targetAgentId, progressCtx.progressRunId)
   if (progressBlock || e.kind === 'block' || e.kind === 'error') buffers.markChildActivity()
   if (state.timedOut) return
+  if (e.kind === 'block' && input.onPlannerBlock) input.onPlannerBlock(e.block)
   if (e.kind === 'block' && e.block.kind === 'text') state.output += e.block.text
   if (e.kind === 'error') {
     state.error = e.error

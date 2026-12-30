@@ -3,6 +3,8 @@
  */
 import { clampSwarmText } from './swarmText.js'
 
+/** Internal seat runs keep their usage records, but are presented by the roundtable, not as extra tasks. */
+export const ROUNDTABLE_DELEGATE_RUN_PREFIX = 'dlg-rt-'
 export const ROUNDTABLE_MAX_POST_CHARS = 64_000
 export const ROUNDTABLE_HANDOFF_ID_MAX_CHARS = 128
 export const ROUNDTABLE_HANDOFF_TITLE_MAX_CHARS = 240

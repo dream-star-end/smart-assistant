@@ -19,6 +19,7 @@ import type { TapePersistResult } from '../session/types.js'
 import { isMatchingRejectedDispatch } from '../contracts/routeTurnControl.js'
 import type { persistServerAuthoredTurnOutcome } from '../sessionTurnOutcome.js'
 import type { AgentSession } from '../sessionTypes.js'
+import type { RoundtableLeaderProgress } from './leaderProgress.js'
 import type { DispatchTurnContext } from '../turnDispatchInbox.js'
 import { getDispatchContext, notifyDispatchRunningReceipt } from '../contracts/routeDispatchFrames.js'
 import {
@@ -296,6 +297,7 @@ export async function persistRoundtableTurn(opts: {
   reservation: RoundtableTurnReservation
   userText: string
   assistantText: string
+  leader?: RoundtableLeaderProgress
   status: 'completed' | 'interrupted' | 'crashed'
   snapshot?: SwarmSnapshot | null
   turnStartedAt: number
@@ -332,16 +334,23 @@ export async function persistRoundtableTurn(opts: {
       ? host.sessions.drainPendingAgentGroups(session, turnKey)
       : []
 
-  const tools: TurnToolEntry[] = snapshot
-    ? [buildRoundtableSwarmToolEntry(snapshot, turnStartedAt, 1)]
-    : []
+  const tools = Array.from(opts.leader?.tools.values() ?? [])
+  if (snapshot) {
+    const board = opts.leader?.board
+    tools.push({
+      ...buildRoundtableSwarmToolEntry(snapshot, turnStartedAt, board?.eventOrdinal),
+      ...board,
+    })
+  }
 
-  const safeText =
+  const finalText =
     assistantText.trim().length > 0
       ? assistantText
       : status === 'interrupted'
         ? '**圆桌讨论已取消**'
         : ''
+  const assistantSegments = opts.leader?.withFinalText(finalText)
+  const safeText = assistantSegments?.map((s) => s.text).join('') ?? finalText
 
   if (
     !safeText &&
@@ -390,6 +399,7 @@ export async function persistRoundtableTurn(opts: {
           }
         : {}),
       text: safeText,
+      ...(assistantSegments ? { assistantSegments } : {}),
       status,
       ...(requestId ? { requestId } : {}),
       ...(tools.length > 0 ? { tools } : {}),

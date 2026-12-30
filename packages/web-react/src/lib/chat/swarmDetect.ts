@@ -1,7 +1,7 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { engineUiHints } from "../engineCapabilityHints";
 import type { ChatMessage } from "./model";
-import { extractSwarmSnapshotFromMessage } from "./swarmBoardEvidence";
+import { extractSwarmSnapshotFromMessage, isPreOpeningRoundtable } from "./swarmBoardEvidence";
 export { extractSwarmSnapshotFromMessage, isSwarmActive } from "./swarmBoardEvidence";
 
 export type SwarmOpenRequest = {
@@ -43,6 +43,8 @@ export function latestSwarmCard(messages: readonly ChatMessage[]): SwarmCardEntr
     const msg = messages[i];
     const snap = extractSwarmSnapshotFromMessage(msg);
     if (snap && msg) {
+      // Don't fall through to a previous turn's board while the leader is working.
+      if (isPreOpeningRoundtable(snap)) return null;
       return { messageId: msg.id, blockId: msg.blockId, snapshot: snap };
     }
   }
@@ -61,7 +63,7 @@ export function findSwarmCardByIdentity(
     if (!msg) continue;
     if ((cardId && msg.id === cardId) || (blockId && msg.blockId === blockId)) {
       const snap = extractSwarmSnapshotFromMessage(msg);
-      if (snap) return { messageId: msg.id, blockId: msg.blockId, snapshot: snap };
+      if (snap && !isPreOpeningRoundtable(snap)) return { messageId: msg.id, blockId: msg.blockId, snapshot: snap };
     }
   }
   return null;

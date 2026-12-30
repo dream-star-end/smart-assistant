@@ -1,3 +1,4 @@
+import { ROUNDTABLE_DELEGATE_RUN_PREFIX } from "@openclaude/protocol/roundtableTypes";
 import { SWARM_BOARD_TOOL_NAME, isSwarmSnapshot, type SwarmPhase, type SwarmSnapshot } from "@openclaude/protocol/swarmTypes";
 import type { ChatMessage } from "./model";
 
@@ -18,6 +19,19 @@ export function extractSwarmSnapshotFromMessage(msg: ChatMessage | null | undefi
 
 export function isSwarmActive(phase: SwarmPhase): boolean {
   return phase === "starting" || phase === "running";
+}
+
+/** Legacy gateways can publish the selected roster before the first round, even on Stop.
+ * Keep the row for revision merging, but don't present it as an open board. */
+export function isPreOpeningRoundtable(snapshot: SwarmSnapshot | null): boolean {
+  if (snapshot?.boardMode !== "roundtable") return false;
+  const meta = snapshot.roundtable;
+  return meta?.stage === "planning" || (meta?.stage === "paused_for_user" && meta.round === 0);
+}
+
+/** Billing and replay retain these internal runs; chat and the board present their public output. */
+export function isRoundtableDelegate(runId?: string): boolean {
+  return typeof runId === "string" && runId.startsWith(ROUNDTABLE_DELEGATE_RUN_PREFIX);
 }
 
 /** Current render segment only. A replayed board can sit outside the folded

@@ -204,7 +204,9 @@ export function buildRoundtableTurnOutcome(state: SnapshotStateView): Roundtable
     if (state.whiteboard.decisionsNeeded.length > 0) {
       lines.push('', '**待你拍板事项**：', ...state.whiteboard.decisionsNeeded.map((d, i) => `${i + 1}. ${d}`))
     }
-    lines.push('', '你可以直接回复指示继续下一周期，或在圆桌面板中插话追问、邀人、再辩一轮或拍板结案。')
+    lines.push('', state.round === 0
+      ? '你可以在圆桌模式下直接回复，继续讨论。'
+      : '你可以直接回复指示继续下一周期，或在圆桌面板中插话追问、邀人、再辩一轮或拍板结案。')
   }
 
   const failedMembers = state.members.filter(
