@@ -1,6 +1,7 @@
 /** One bounded, non-conversational app-server per native catalog operation. */
 import childProcess from 'node:child_process'
 import { CODEX_RELAY_PREFIX } from '@openclaude/protocol'
+import { studioConfigKey } from './codexNativeStudio.js'
 import { nativeCodexHome } from '../gatewayRuntimeSettings.js'
 import { buildCodexTelemetryHardeningArgs } from './codexShared.js'
 
@@ -140,7 +141,7 @@ export async function withCodexNativeRpc<T>(
       if (!methods.includes(method) || 'threadId' in params) throw new Error('CODEX_NATIVE_METHOD_DENIED')
       if (method === 'config/value/write') {
         const { keyPath, value } = params
-        if (typeof keyPath !== 'string' || !/^plugins\."[a-z0-9][a-z0-9_-]{0,99}@openai-curated"\.enabled$/.test(keyPath)
+        if (typeof keyPath !== 'string' || (!studioConfigKey(keyPath) && !/^plugins\."[a-z0-9][a-z0-9_-]{0,99}@openai-curated"\.enabled$/.test(keyPath))
           || typeof value !== 'boolean' || Object.keys(params).length !== 2) throw new Error('CODEX_NATIVE_METHOD_DENIED')
         return request(method, { keyPath, value, mergeStrategy: 'replace' })
       }

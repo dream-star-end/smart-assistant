@@ -1,0 +1,15 @@
+{
+  "name": "clarvy-svg-3d",
+  "version": "1.0.0",
+  "description": "制作可编辑 SVG、图标、交互式三维场景和模型预览。从简本地工作流，非 OpenAI 官方 SVG & 3D Design 插件。",
+  "skills": "./skills/",
+  "author": {
+    "name": "Clarvy"
+  },
+  "interface": {
+    "displayName": "矢量与三维设计",
+    "developerName": "Clarvy",
+    "category": "Creativity",
+    "shortDescription": "制作可编辑 SVG、图标、交互式三维场景和模型预览。从简本地工作流，非 OpenAI 官方 SVG & 3D Design 插件。"
+  }
+}
