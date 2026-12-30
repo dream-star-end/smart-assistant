@@ -494,25 +494,33 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
 
   it("keeps the error alert visible after background refresh when opening confirmation fails (e.g. 403 first-party origin)", async () => {
     const a = actions();
+    // A call count only proves the request started. Distinguish each rendered response.
+    let title = "更改通知";
+    a.getDetail = vi.fn(async () => ({ ...detail(), title }));
     a.getConfirmation = vi.fn(async () => {
       throw Object.assign(new Error("forbidden"), { code: "BROWSER_CONFIRMATION_REQUIRED" });
     });
 
     render(view(a));
-    await screen.findByText("更改通知");
+    await screen.findByText(title);
+    title = "更改通知（后台刷新）";
     fireEvent.click(screen.getByRole("button", { name: "查看并确认" }));
 
-    await waitFor(() => expect(a.getConfirmation).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(a.getDetail).toHaveBeenCalledTimes(2));
+    await screen.findByText(title);
+    expect(a.getConfirmation).toHaveBeenCalledTimes(1);
+    expect(a.getDetail).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("alert")).toHaveTextContent(
       "请在官方网页登录本人账号后重新确认（当前访问地址或登录状态未通过校验）。",
     );
     expect(screen.getByRole("button", { name: "刷新状态" })).toBeVisible();
 
     // Explicit user refresh clears the stale error alert.
+    title = "更改通知（手动刷新）";
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
-    await waitFor(() => expect(a.getDetail).toHaveBeenCalledTimes(3));
+    await screen.findByText(title);
+    expect(a.getDetail).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(a.confirm).not.toHaveBeenCalled();
   });
 
   it("keeps confirm failure alert while still prepared, but clears it when refreshed state transitions to succeeded", async () => {
