@@ -3,6 +3,9 @@
  * extracted from `runOneTurnWithRetry`.
  */
 import { nativeRuns } from '../engine/nativeRuns.js'
+import { engineDriver } from './turnUnits/engineDriver.js'
+import { runDriver } from './turnDriverPort.js'
+import { turnRuntime } from './turnGeneration.js'
 import { planned } from '../transport/turnPlanClient.js'
 import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, hasMeaningfulAutomaticRecoveryProgress, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import {
@@ -602,46 +605,50 @@ export async function executeTurnWithRetryLoop(args: {
     onZeroSubmitCancelled: args.onZeroSubmitCancelled,
   }
   try {
-    for (;;) {
-      // Only numeric budgets cross the generation boundary. A plan can
-      // narrow recovery but cannot authorize a retry, dispatch or write.
-      const [transient, phantom] = await planned([2, Number.isSafeInteger(loop.retryState.attempt) ? Math.max(0, loop.retryState.attempt) : 0,
-        Number.isSafeInteger(loop.retryState.max) ? Math.max(0, Math.min(loop.retryState.max, AUTOMATIC_TURN_RETRY_LIMIT)) : AUTOMATIC_TURN_RETRY_LIMIT, Number(!canRetry()),
-        Number(masterOwnsM4Recovery(session)), Number(loop.phantomRetryUsed)])
-      const media = checkTaskMedia(session, loop.retryInput, args.modelAuthority)
-      if (media) await media
-      // Check the durable Stop fence *after* all worker I/O.
-      await abortRetryLoopIfCancelled(cancelCtx, {
-        checkPreStartFence: loop.attemptOrdinal === 0,
-        zeroSubmit: loop.attemptOrdinal === 0,
-      })
-      const attemptOutcome: AttemptTerminalOutcome = { terminalPersisted: false }
-      try {
-        await deps.runOneTurn({
-          session, retryInput: loop.retryInput, requestId, traceId,
-          onEvent: session.runner.executionBackend ? forwardAttemptEvent : onEvent,
-          collabAgentPolicy: args.collabAgentPolicy, assistantMessageId: reserved.assistantMessageId,
-          thinkingMessageId: reserved.thinkingMessageId, toolMessageIdFactory: reserved.toolMessageIdFactory,
-          turnKey: reserved.turnKey, clientMessageId: args.clientMessageId, modelAuthority: args.modelAuthority,
-          retryRuntimeEvents: loop.retryRuntimeEvents, retryAssistantSegments: loop.retryAssistantSegments,
-          retryThinkingSegments: loop.retryThinkingSegments, retryTools: loop.retryTools,
-          retryStructuredBlocks: loop.retryStructuredBlocks, queueTurn: args.queueLifecycle?.queueTurn === true,
-          retryPhantomErrors: phantom === 1 && !masterOwnsM4Recovery(session) && !loop.phantomRetryUsed && canRetry(),
-          retryTransientErrors: transient === 1 && canRetry(),
-          attemptOrdinal: loop.attemptOrdinal, retryState: loop.retryState,
-          modelSwitchTransition: args.modelSwitchTransition, grokExecutionDescriptor: args.grokExecutionDescriptor,
-          attemptOutcome,
+    await runDriver(turnRuntime()?.pinnedDriver() ?? engineDriver, {
+      async plan() {
+        // Only numeric budgets cross the generation boundary. A plan can
+        // narrow recovery but cannot authorize a retry, dispatch or write.
+        const [transient, phantom] = await planned([2, Number.isSafeInteger(loop.retryState.attempt) ? Math.max(0, loop.retryState.attempt) : 0,
+          Number.isSafeInteger(loop.retryState.max) ? Math.max(0, Math.min(loop.retryState.max, AUTOMATIC_TURN_RETRY_LIMIT)) : AUTOMATIC_TURN_RETRY_LIMIT, Number(!canRetry()),
+          Number(masterOwnsM4Recovery(session)), Number(loop.phantomRetryUsed)])
+        return { transient: transient === 1, phantom: phantom === 1 }
+      },
+      async execute({ transient, phantom }) {
+        const media = checkTaskMedia(session, loop.retryInput, args.modelAuthority)
+        if (media) await media
+        // Check the durable Stop fence *after* all worker I/O.
+        await abortRetryLoopIfCancelled(cancelCtx, {
+          checkPreStartFence: loop.attemptOrdinal === 0,
+          zeroSubmit: loop.attemptOrdinal === 0,
         })
-        return
-      } catch (err: unknown) {
-        const action = await handleRetryLoopError({
-          err, loop, session, onEvent, traceId, cancelCtx, attemptOutcome,
-          contextOverflowRetryInputs: args.contextOverflowRetryInputs,
-          deps, canRetry, emitRetryStatus, clearRetryStatus,
-        })
-        if (action === 'return') return
-      }
-    }
+        const attemptOutcome: AttemptTerminalOutcome = { terminalPersisted: false }
+        try {
+          await deps.runOneTurn({
+            session, retryInput: loop.retryInput, requestId, traceId,
+            onEvent: session.runner.executionBackend ? forwardAttemptEvent : onEvent,
+            collabAgentPolicy: args.collabAgentPolicy, assistantMessageId: reserved.assistantMessageId,
+            thinkingMessageId: reserved.thinkingMessageId, toolMessageIdFactory: reserved.toolMessageIdFactory,
+            turnKey: reserved.turnKey, clientMessageId: args.clientMessageId, modelAuthority: args.modelAuthority,
+            retryRuntimeEvents: loop.retryRuntimeEvents, retryAssistantSegments: loop.retryAssistantSegments,
+            retryThinkingSegments: loop.retryThinkingSegments, retryTools: loop.retryTools,
+            retryStructuredBlocks: loop.retryStructuredBlocks, queueTurn: args.queueLifecycle?.queueTurn === true,
+            retryPhantomErrors: phantom && !masterOwnsM4Recovery(session) && !loop.phantomRetryUsed && canRetry(),
+            retryTransientErrors: transient && canRetry(),
+            attemptOrdinal: loop.attemptOrdinal, retryState: loop.retryState,
+            modelSwitchTransition: args.modelSwitchTransition, grokExecutionDescriptor: args.grokExecutionDescriptor,
+            attemptOutcome,
+          })
+          return 'return'
+        } catch (err: unknown) {
+          return handleRetryLoopError({
+            err, loop, session, onEvent, traceId, cancelCtx, attemptOutcome,
+            contextOverflowRetryInputs: args.contextOverflowRetryInputs,
+            deps, canRetry, emitRetryStatus, clearRetryStatus,
+          })
+        }
+      },
+    })
   } catch (err: unknown) {
     if (err instanceof LogicalTurnCancellationSettledError) return
     throw err

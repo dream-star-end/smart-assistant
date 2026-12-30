@@ -61,7 +61,9 @@ import {
 } from '@openclaude/protocol'
 import { summarizePromptSlotBreakdown } from './contracts/promptSlotBreakdown.js'
 import { peekProjection } from './contracts/peekProjection.js'
-import type { TurnCore } from './session/turnGeneration.js'
+import { turnRuntime, type TurnCore } from './session/turnGeneration.js'
+import { engineDriver } from './session/turnUnits/engineDriver.js'
+import { dispatchDriver } from './session/turnDriverPort.js'
 import { classifyRunError } from './execEnv/errorClassify.js'
 import { runnerFailure } from './session/runnerFailure.js'
 import type { GatewayEngineErrorEvent } from './ccbMessageParser.js'
@@ -333,8 +335,8 @@ function submitEngineTurnAttempt(args: {
   deps: TurnRunnerDeps
   events: TurnEventHandlers
   finalize: (result: TurnSummary | null, rejectedBeforeSubmit?: boolean) => Promise<void>
-}): void {
-  const { host, state, params, events, finalize } = args
+}): EngineTurnRun | undefined {
+  const { host, state, params, events } = args
   const { session } = params
   const onPostTerminalRuntimeEvent = (
     event: DurableRuntimeEvent,
@@ -430,41 +432,52 @@ function submitEngineTurnAttempt(args: {
     })
     host.interrupt(session.sessionKey, 'user')
   }
-  submittedTurn.submitted.catch((err) => {
-    state.closeHelpAttempt?.()
-    const planned = host.shouldClassifyExitAsServiceRestart(session, state.runnerExitInfo)
-    const reason = err instanceof Error ? err.message : String(err)
-    const failure = runnerFailure(err, planned)
-    if (!planned) state.recordFailure?.({ stage: 'submitted', error: err, code: failure.code })
-    const persistence = state.requestTerminalPersistence(
-      failure.status,
-      reason,
-      failure.code,
-      planned ? 'no_response' : undefined,
-    )
-    host._trackPersistence(persistence)
-  })
-  let receivedSummary = false
-  state.finalizationDone = submittedTurn.summary.then((summary) => {
-    receivedSummary = true
-    return finalize(summary)
-  }).catch(async (err) => {
-    state.recordFailure?.({ stage: receivedSummary ? 'finalize' : 'summary_rejected', error: err })
-    if (!receivedSummary) state.detach()
-    if (state.terminalPersistenceClaim === 'none') {
-      try {
-        await state.persistTerminalSnapshot('crashed', String(err), 'TURN_FINALIZE_ERROR', true)
-        state.resolveAttempt()
-        return
-      } catch (persistErr) {
-        log.warn('turn finalize fallback terminal snapshot failed', {
-          sessionKey: session.sessionKey,
-          err: String(persistErr),
-        })
+  return submittedTurn
+}
+
+function startEngineTurn(args: Parameters<typeof submitEngineTurnAttempt>[0]): void {
+  const { host, params, state, finalize } = args
+  const { session } = params
+  dispatchDriver(turnRuntime()?.pinnedDriver() ?? engineDriver, {
+    submit() {
+      const run = submitEngineTurnAttempt(args)
+      if (!run) return
+      return { submitted: run.submitted, summary: run.summary }
+    },
+    rejected(err) {
+      state.closeHelpAttempt?.()
+      const planned = host.shouldClassifyExitAsServiceRestart(session, state.runnerExitInfo)
+      const reason = err instanceof Error ? err.message : String(err)
+      const failure = runnerFailure(err, planned)
+      if (!planned) state.recordFailure?.({ stage: 'submitted', error: err, code: failure.code })
+      const persistence = state.requestTerminalPersistence(
+        failure.status,
+        reason,
+        failure.code,
+        planned ? 'no_response' : undefined,
+      )
+      host._trackPersistence(persistence)
+    },
+    finalize,
+    track(done) { state.finalizationDone = done },
+    async failed(err, receivedSummary) {
+      state.recordFailure?.({ stage: receivedSummary ? 'finalize' : 'summary_rejected', error: err })
+      if (!receivedSummary) state.detach()
+      if (state.terminalPersistenceClaim === 'none') {
+        try {
+          await state.persistTerminalSnapshot('crashed', String(err), 'TURN_FINALIZE_ERROR', true)
+          state.resolveAttempt()
+          return
+        } catch (persistErr) {
+          log.warn('turn finalize fallback terminal snapshot failed', {
+            sessionKey: session.sessionKey,
+            err: String(persistErr),
+          })
+        }
       }
-    }
-    params.onEvent({ kind: 'error', error: String(err) })
-    state.resolveAttempt()
+      params.onEvent({ kind: 'error', error: String(err) })
+      state.resolveAttempt()
+    },
   })
 }
 
@@ -483,7 +496,7 @@ function dispatchOrRenewEngineTurn(args: {
     void refreshTurnModelAuthorityLease(turnKey, modelAuthority, { signal: renewalSignal })
       .then(() => {
         if (state.settled || state.detached || renewalSignal?.aborted) return
-        submitEngineTurnAttempt(args)
+        startEngineTurn(args)
       })
       .catch(async (error: unknown) => {
         if (state.settled || state.detached) return
@@ -517,7 +530,7 @@ function dispatchOrRenewEngineTurn(args: {
         state.rejectAttempt(error)
       })
   } else {
-    submitEngineTurnAttempt(args)
+    startEngineTurn(args)
   }
 }
 

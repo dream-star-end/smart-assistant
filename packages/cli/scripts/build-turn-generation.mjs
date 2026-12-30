@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { executionLink } from './turn-execution-link.mjs'
+import { driverReceipt } from './turn-driver.mjs'
 import { turnFactory } from './turn-factory.mjs'
 
 const modules = [
@@ -149,7 +150,9 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
   const abi = hash.digest('hex')
   // Bound to the very bytes covered by the sealed publication receipt. Never
   // publish a second mutable pointer or reuse a previous release's host ABI.
-  const bytes = await turnFactory(esbuild, build, link.header(abi))
+  const header = link.header(abi)
+  const driver = header ? await driverReceipt(root, esbuild, build.metafile) : ''
+  const bytes = await turnFactory(esbuild, build, header, driver)
   writeFileSync(artifact, bytes)
   writeFileSync(abiFile, abi + '\n')
   return artifact

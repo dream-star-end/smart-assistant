@@ -42,6 +42,14 @@ class TestScope(unittest.TestCase):
 
     def test_narrow_scope_requires_all_paths_and_original_head(self):
         for paths, expected in [
+            (["apps/desktop/src/main.mjs", "packages/commercial/src/configRegistry/desktopReleaseSettings.ts",
+              MASTER, WEB], "master"),
+            (["packages/commercial/src/middleware/codexRelayTiming.ts",
+              "packages/commercial/src/middleware/codexUsageObservation.ts", MASTER], "master"),
+            (["apps/desktop/src/main.mjs", BOOT], "full"),
+            (["apps/desktop/src/main.mjs", "packages/gateway/src/sessionManager.ts"], "full"),
+            (["packages/commercial/src/middleware/other.ts"], "full"),
+            (["packages/commercial/src/configRegistry/other.ts"], "full"),
             ([WEB], "master"), ([MASTER], "master"), ([TURN], "turn"),
             ([TURN, "packages/gateway/src/__tests__/terminal.test.ts"], "turn"),
             (["docs/ops/guide.md"], "master"),

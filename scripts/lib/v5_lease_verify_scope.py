@@ -10,12 +10,15 @@ SHA = re.compile(r"[0-9a-f]{40}")
 # Host-only / non-container surfaces that never require a user container restart.
 # Never assume the rest of commercial/ (notably agent-sandbox/) is Master only.
 HOST = re.compile(
-    r"(?:docs/|scripts/|deploy/|evals/|\.github/|packages/web-react/|"
+    r"(?:docs/|scripts/|deploy/|evals/|apps/desktop/|\.github/|packages/web-react/|"
     r"packages/commercial/(?:scripts/|src/(?:http|ws)/))"
     r".+|(?:^|.*/)(?:SKILL\.md|[^/]+\.md)$|"
     # The same release receipt is rendered in the client, admitted by the
     # Master listener and read from PG. None are part of the container build.
     r"packages/client-core/src/chat/pure\.ts|"
+    # Only the server listeners consume these helpers. Do not include
+    # provisioning, dispatch or the rest of configRegistry/middleware.
+    r"packages/commercial/src/(?:configRegistry/desktopReleaseSettings|middleware/(?:codexRelayTiming|codexUsageObservation))\.ts|"
     r"packages/commercial/src/(?:bootstrap/proxy/controlAndDesktopListeners|db/sessions/releaseVerifyLoad)\.ts"
 )
 TEST = re.compile(

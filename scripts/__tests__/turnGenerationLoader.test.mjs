@@ -126,6 +126,12 @@ test('receipt churn reuses a sealed core without reusing permission or relaxing 
         if (typeof nodeModule.registerHooks !== 'function') prepared.load = async () => fake
         return prepared
       },
+      // The simulated read consumes the file; each independent verifier
+      // gets its own view of the same immutable, pre-driver release.
+      async scheduler(...args) {
+        disk.set('/opt/openclaude/packages/gateway/dist/turn-core.mjs', boot)
+        return source.scheduler(...args)
+      },
       attemptModule: undefined,
     }
     const fake = { submit() {}, runOneTurnWithRetry() {}, _runOneTurn() {}, peekProjection: {select() {}, project() {}} }
@@ -165,7 +171,14 @@ test('factory generations cross an image and boot change, drain independently an
   const boot = Buffer.from('export const turnHostBindings=Object.freeze({owner:{tag: "resident"}})')
   disk.set('/opt/openclaude/packages/gateway/dist/turn-core.mjs', boot)
   let raw
-  const lane = new TurnGenerations(base, { ...source, pointer: async () => raw }, {})
+  const lane = new TurnGenerations(base, {
+    ...source, pointer: async () => raw,
+    async scheduler(...args) {
+      // The factory has already consumed this fixture's one-shot boot file.
+      disk.set('/opt/openclaude/packages/gateway/dist/turn-core.mjs', boot)
+      return source.scheduler(...args)
+    },
+  }, {})
   async function publish(n, key = 'owner', bad = false, patch = {}) {
     const factory = Buffer.from('const {tag}=require(' + JSON.stringify(key) + ');' +
       'module.exports={submit:()=>tag+' + n + ',runOneTurnWithRetry(){},_runOneTurn(){},peekProjection:{select(){},project(){}}}')
