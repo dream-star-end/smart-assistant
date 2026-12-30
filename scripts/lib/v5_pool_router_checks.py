@@ -195,6 +195,39 @@ class RouterChecks(unittest.TestCase):
             self.assertLessEqual(call.call_args.kwargs['timeout'], 2)
             self.assertIn('1 hour ago', call.call_args.args[0])
 
+    def test_deploy_warm_local_never_waits_for_an_unproven_cold_guest(self):
+        spec = importlib.util.spec_from_file_location('web', Path(__file__).with_name('v5-selfhost-pool-web-ts.py'))
+        web = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(web)
+        fast = 'pool_dispatch_v1 profile=web-ts route=guest stage=run reason=completed elapsed_ms=80000 rc=0'
+        slow = fast.replace('80000', '474127')
+        lost = 'pool_dispatch_v1 profile=web-ts route=unavailable stage=run reason=unavailable elapsed_ms=164547 rc=-'
+        other = fast.replace('web-ts', 'protocol')
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'OC_V5_SELFHOST_POOL_WEB_TS': '1'}), \
+                patch.object(web.subprocess, 'run') as journal, \
+                patch.object(web, 'verify_web_ts_via_pool', return_value=(2, 11)) as verify:
+            seed = Path(folder) / 'packages/web-react/tsconfig.tsbuildinfo'
+            seed.parent.mkdir(parents=True)
+            seed.write_text('warm')
+            def run(*rows):
+                journal.return_value.stdout = '\n'.join(rows).encode()
+                return web.main(['repo', 'sha', folder])
+            for rows in ([], [other], [slow], [fast, lost, other], [fast.replace('rc=0', 'rc=124')],
+                         [fast + ' junk'], [fast.replace('80000', '80001')]):
+                self.assertEqual(run(*rows), 75)
+            verify.assert_not_called()
+            # A fast history entry is never typecheck credit: the actual error blocks the train.
+            self.assertEqual(run(slow, fast, other), 2)
+            os.environ['OC_V5_SELFHOST_POOL_WEB_TS'] = 'force'
+            self.assertEqual(run(slow), 2)
+            self.assertEqual(run(lost, lost, lost), 75)
+            del os.environ['OC_V5_SELFHOST_POOL_WEB_TS']
+            seed.write_bytes(b'')
+            self.assertEqual(run(slow), 2)
+            seed.unlink()
+            self.assertEqual(run(slow), 2)
+            self.assertEqual(verify.call_count, 4)
+
     def test_ambiguous_result_never_replayed_or_accepted(self):
         self.b.status.update(deps=[])
         for malformed in (TimeoutError('private'), b'', b'not-json\n', dict(REQ, nonce='9'*32, rc=0)):
