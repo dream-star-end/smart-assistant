@@ -202,14 +202,12 @@ describe("ComposerGoalCard 展开态", () => {
       /第一行目标\s+第二行补充说明/,
     );
     expect(screen.getByText("累计运行：1分 5秒")).toBeInTheDocument();
-    // 非开发者模式人话化展示，不直接裸露 Token 术语
-    expect(screen.getByText("容量消耗：80%")).toBeInTheDocument();
-    expect(screen.queryByText(/Token：/)).toBeNull();
+    expect(screen.getByText("Token：80 / 100")).toBeInTheDocument();
     expect(screen.getByText("积分：12 / 50")).toBeInTheDocument();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "80");
     expect(screen.getByText(/预算已接近或达到；这是软提醒/)).toBeInTheDocument();
 
-    // 开启开发者模式后显示精确 Token 用量
+    // 切换开发者模式不改变预算的单位。
     act(() => setDeveloperModeEnabled(true));
     rerender(
       <ComposerGoalCard
@@ -229,7 +227,7 @@ describe("ComposerGoalCard 展开态", () => {
     await waitFor(() => expect(onAction).toHaveBeenCalledWith("complete"));
   });
 
-  it("未设置预算时不渲染进度条，点击「预算」进入编辑态并自动展开预算输入区（普通模式仅显示积分预算）", () => {
+  it("未设置预算时不渲染进度条，点击「预算」进入编辑态并自动展开预算输入区（普通模式可设置 Token 和积分预算）", () => {
     render(<StatefulCard initialMode="expanded" goal={noBudgetGoal} />);
     expect(screen.queryByRole("progressbar")).toBeNull();
 
@@ -239,7 +237,8 @@ describe("ComposerGoalCard 展开态", () => {
       "aria-expanded",
       "true",
     );
-    expect(screen.getAllByPlaceholderText("可选")).toHaveLength(1);
+    expect(screen.getByLabelText("Token 预算")).toBeInTheDocument();
+    expect(screen.getByLabelText("积分预算")).toBeInTheDocument();
     expect(screen.getByText("仅更新目标，不重复发消息")).not.toHaveClass("hidden");
   });
 

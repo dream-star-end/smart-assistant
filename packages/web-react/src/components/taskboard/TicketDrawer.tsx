@@ -1,7 +1,7 @@
 import { drawerStatusTone, DrawerBar, TicketFourStepBar, TicketMarkdown } from './TicketDrawerParts'
 import { Bot, ChevronDown, ExternalLink, Pencil, Play, RotateCcw, Send, Square, UserCheck, Wrench } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard'
+import { useBeforeUnloadGuard, useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard'
 import { AuthEpochStaleError } from '../../lib/api'
 import { useDeveloperMode } from '../../lib/developerMode'
 import {
@@ -589,16 +589,14 @@ export function TicketDrawer({
       draftPriority !== current.priority ||
       draftAssignee !== (current.assignee ?? ''))
   const commentDirty = comment.trim().length > 0
-  const drawerDirty = open && (editDirty || commentDirty)
-
-  const guardClose = useUnsavedChangesGuard(drawerDirty, confirm, {
-    title: editDirty ? '放弃未保存的编辑？' : '当前有未发送的评论草稿',
-    body: editDirty && commentDirty
+  // 评论已按任务暂存，关抽屉不丢；真正刷新页面时仍需提示。
+  useBeforeUnloadGuard(open && commentDirty && !editDirty)
+  const guardClose = useUnsavedChangesGuard(open && editDirty, confirm, {
+    title: '放弃未保存的编辑？',
+    body: commentDirty
       ? '任务编辑修改尚未保存，关闭后编辑内容将丢失；评论草稿会为你自动暂存。'
-      : editDirty
-        ? '当前任务修改尚未保存，关闭后将丢失本次编辑。'
-        : '关闭后评论草稿会为你暂存，下次打开该任务时自动恢复。确定先关闭吗？',
-    confirmText: editDirty ? '放弃并关闭' : '暂存并关闭',
+      : '当前任务修改尚未保存，关闭后将丢失本次编辑。',
+    confirmText: '放弃并关闭',
     cancelText: '继续编辑',
   })
 

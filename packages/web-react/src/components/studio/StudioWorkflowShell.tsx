@@ -137,10 +137,30 @@ const NODE_KIND_BATCH_LABEL: Record<string, string> = {
   gen_sfx: "音效",
   proc_upscale: "画质增强",
   proc_extract_frame: "抽帧",
+  proc_stt: "字幕识别",
+  qa_inspect: "视觉质检",
   compose_cut: "成片合成",
 };
 
-const PAID_NODE_KINDS = new Set(["gen_image", "gen_video", "gen_tts", "gen_music", "gen_sfx"]);
+// 只跳过确定免费的节点。AI 超分、视觉质检和未识别的节点可能扣费。
+function mayCharge(node: StudioWorkflowNode): boolean {
+  switch (node.kind) {
+    case "source_prompt":
+    case "source_asset":
+    case "source_music":
+    case "compare_select":
+    case "proc_extract_frame":
+    case "proc_stt":
+    case "compose_cut":
+      return false;
+    case "gen_tts":
+      return node.config.channel !== "edge";
+    case "gen_sfx":
+      return node.config.mode !== "ambient";
+    default:
+      return true;
+  }
+}
 
 function providerStatusLabel(p: ProviderInfo, developerMode: boolean): string {
   if (p.state === "ready") return "在线";
@@ -616,8 +636,8 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
     : queuedCount ? `等待中 (${queuedCount})` : `运行中 (${runningCount})`;
   const runPending = async () => {
     if (startingBatch || activeCount || !dirtyCount || directing) return;
-    const paidCount = dirtyNodes.filter((n) => PAID_NODE_KINDS.has(n.kind)).length;
-    if (dirtyCount >= 2 || copies.size > 0 || paidCount > 0) {
+    const paidCount = dirtyNodes.filter(mayCharge).length;
+    if (paidCount > 0) {
       const counts = new Map<string, number>();
       for (const n of dirtyNodes) {
         const label = NODE_KIND_BATCH_LABEL[n.kind] ?? "处理";
@@ -628,7 +648,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
         title: copies.size
           ? `运行其他 ${dirtyCount} 个待更新节点？`
           : `确认运行 ${dirtyCount} 个待更新节点？`,
-        body: `本次将按顺序运行：${breakdown}。${paidCount > 0 ? `其中包含 ${paidCount} 个付费生成节点，将按实际生成消耗账户积分；` : ""}已完成节点不会重做${copies.size ? "，重复草稿也会跳过" : ""}。任务提交后离开页面仍会在后台继续。`,
+        body: `本次将按顺序运行：${breakdown}。其中 ${paidCount} 个节点可能消耗积分，按实际调用计费。已完成节点不会重做${copies.size ? "，重复草稿也会跳过" : ""}。`,
         confirmText: "确认运行",
         cancelText: "取消",
       });

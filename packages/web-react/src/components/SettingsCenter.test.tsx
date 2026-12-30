@@ -495,7 +495,7 @@ test("开发者分区对全体用户开放「开发者模式」总开关；普�
   );
 });
 
-test("当 featureDeveloperApiPublic=true 时，关闭开发者模式收起 API 工作台，开启后展开并支持关键词搜索", async () => {
+test("有 API 权限时工作台直接可用，开发者模式只切换技术信息，保留关键词搜索", async () => {
   stubMd(true);
   vi.spyOn(api, "getPublicConfig").mockResolvedValue({
     ...DEFAULT_PUBLIC_CONFIG,
@@ -504,19 +504,19 @@ test("当 featureDeveloperApiPublic=true 时，关闭开发者模式收起 API �
   render(<SettingsCenter {...base} initialSection="api-access" />);
 
   expect(await screen.findByRole("tab", { name: "开发者" })).toBeInTheDocument();
-  expect(await screen.findByTestId("developer-api-collapsed-card")).toBeInTheDocument();
-  expect(screen.queryByText("API 接入页")).not.toBeInTheDocument();
-
-  fireEvent.click(screen.getByTestId("developer-api-enable-btn"));
+  const devSwitch = screen.getByTestId("developer-mode-switch");
+  expect(devSwitch).toHaveAttribute("aria-checked", "false");
   expect(await screen.findByText("API 接入页")).toBeInTheDocument();
   expect(apiAccessProps).toHaveBeenLastCalledWith(
     expect.objectContaining({ isAdmin: false, canAccess: true }),
   );
 
-  // 关闭开发者模式后再次收起工作台
-  fireEvent.click(screen.getByTestId("developer-mode-switch"));
-  expect(screen.queryByText("API 接入页")).not.toBeInTheDocument();
-  expect(screen.getByTestId("developer-api-collapsed-card")).toBeInTheDocument();
+  fireEvent.click(devSwitch);
+  expect(devSwitch).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByText("API 接入页")).toBeInTheDocument();
+  fireEvent.click(devSwitch);
+  expect(devSwitch).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByText("API 接入页")).toBeInTheDocument();
 
   const search = screen.getByRole("searchbox", { name: "搜索" });
   fireEvent.change(search, { target: { value: "Playground" } });

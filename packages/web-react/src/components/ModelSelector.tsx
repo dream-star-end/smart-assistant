@@ -294,10 +294,10 @@ export function ModelSelector({
   const persistentLabel = persistent?.active ? (persistent.stale ? '持续已失效' : '∞ 持续') : null
   const mobileSpeedBadge = (() => {
     if (persistentLabel) return persistentLabel
-    if (selectedCursor?.fast) return '快速'
-    if (grokBuildFastSelected(effectiveSelectedId)) return '快速'
-    if (effectiveServiceTier === 'ultrafast') return `极速 ${ultraTierMult}×`
-    if (effectiveServiceTier === 'fast') return `快速 ${fastTierMult}×`
+    if (selectedCursor?.fast) return 'Fast'
+    if (grokBuildFastSelected(effectiveSelectedId)) return 'Fast'
+    if (effectiveServiceTier === 'ultrafast') return `Ultrafast ${ultraTierMult}×`
+    if (effectiveServiceTier === 'fast') return `Fast ${fastTierMult}×`
     return null
   })()
   const effortLabel = (() => {
@@ -314,12 +314,12 @@ export function ModelSelector({
     const parts: string[] = []
     if (selectedCursor) {
       if (effortLabel) parts.push(effortLabel)
-      if (selectedCursor.fast) parts.push('快速')
+      if (selectedCursor.fast) parts.push('Fast')
     } else {
       if (effortLabel) parts.push(effortLabel)
-      if (grokBuildFastSelected(effectiveSelectedId)) parts.push('快速')
-      else if (effectiveServiceTier === 'ultrafast') parts.push('极速')
-      else if (effectiveServiceTier === 'fast') parts.push('快速')
+      if (grokBuildFastSelected(effectiveSelectedId)) parts.push('Fast')
+      else if (effectiveServiceTier === 'ultrafast') parts.push('Ultrafast')
+      else if (effectiveServiceTier === 'fast') parts.push('Fast')
     }
     return parts.length > 0 ? parts.join(' · ') : null
   })()
@@ -468,49 +468,54 @@ export function ModelSelector({
           data-testid="model-trigger-degraded"
         />
       )}
-      {hasCompactLabel ? (
-        <>
-          <span
-            data-testid="model-trigger-label-mobile"
-            className="min-w-0 truncate font-medium sm:hidden"
-          >
-            {mobileLabel}
-          </span>
+      <span className={isComposer && mobileSpeedBadge
+        ? 'grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1 leading-tight sm:contents'
+        : 'contents'}
+      >
+        {hasCompactLabel ? (
+          <>
+            <span
+              data-testid="model-trigger-label-mobile"
+              className="min-w-0 truncate font-medium sm:hidden"
+            >
+              {mobileLabel}
+            </span>
+            <span
+              className={cn(
+                'hidden min-w-0 truncate font-medium sm:inline',
+                isComposer ? 'sm:max-w-[180px] lg:max-w-[230px]' : 'sm:max-w-[220px] lg:max-w-[260px]',
+              )}
+            >
+              {label}
+            </span>
+          </>
+        ) : (
           <span
             className={cn(
-              'hidden min-w-0 truncate font-medium sm:inline',
+              'min-w-0 truncate font-medium',
               isComposer ? 'sm:max-w-[180px] lg:max-w-[230px]' : 'sm:max-w-[220px] lg:max-w-[260px]',
             )}
           >
             {label}
           </span>
-        </>
-      ) : (
-        <span
-          className={cn(
-            'min-w-0 truncate font-medium',
-            isComposer ? 'sm:max-w-[180px] lg:max-w-[230px]' : 'sm:max-w-[220px] lg:max-w-[260px]',
-          )}
-        >
-          {label}
-        </span>
-      )}
-      <ModelTriggerStatusBadges
-        loading={Boolean(loading)}
-        hasSelected={Boolean(selected)}
-        isComposer={isComposer}
-        tierLabel={tierLabel}
-        swarmActive={swarmActive}
-        teamActive={teamActive}
-        advisorActive={advisorActive}
-        mobileSpeedBadge={mobileSpeedBadge}
-        effortLabel={effortLabel}
-      />
-      <CostMark
-        model={selected}
-        multiplier={triggerCostMultiplier}
-        className={cn(isComposer && !mobileCostElevated && 'hidden sm:inline')}
-      />
+        )}
+        <ModelTriggerStatusBadges
+          loading={Boolean(loading)}
+          hasSelected={Boolean(selected)}
+          isComposer={isComposer}
+          tierLabel={tierLabel}
+          swarmActive={swarmActive}
+          teamActive={teamActive}
+          advisorActive={advisorActive}
+          mobileSpeedBadge={mobileSpeedBadge}
+          effortLabel={effortLabel}
+        />
+        <CostMark
+          model={selected}
+          multiplier={triggerCostMultiplier}
+          className={cn(isComposer && !mobileCostElevated && 'hidden sm:inline')}
+        />
+      </span>
       <PromoBadge label={selectedPromo} className="hidden sm:inline-flex" />
       <ChevronDown
         size={14}
@@ -640,6 +645,7 @@ function ModelTriggerStatusBadges({
   const collabBadgeClass = cn(
     'oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-fg/[0.065] py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
     isComposer ? 'px-1 sm:px-1.5' : 'px-1.5',
+    isComposer && mobileSpeedBadge && 'max-sm:hidden',
   )
   return (
     <>
@@ -668,7 +674,7 @@ function ModelTriggerStatusBadges({
           data-testid="model-trigger-speed-mobile"
           className={cn(
             'oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent-soft py-0.5 text-micro font-semibold leading-none tabular-nums text-accent sm:hidden',
-            isComposer ? 'px-1' : 'px-1.5',
+            isComposer ? 'px-1 max-sm:order-last max-sm:col-span-2 max-sm:justify-self-center' : 'px-1.5',
           )}
         >
           {mobileSpeedBadge}

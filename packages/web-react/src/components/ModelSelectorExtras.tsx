@@ -48,15 +48,11 @@ import {
   AdvisorModelPickerBlock,
   CollabModeHint,
   LegacySwarmExtrasSection,
-  SOLO_MODE_COST,
   SOLO_MODE_SUMMARY,
-  SOLO_MODE_TITLE,
   SwarmOptions,
   SectionHeading,
-  TEAM_MODE_COST,
   TEAM_MODE_DETAIL,
   TEAM_MODE_SUMMARY,
-  TEAM_MODE_TITLE,
 } from './ModelSelectorCollabSection'
 import { ModelPickerDoneBar } from './ModelSelectorSearch'
 import { Checkbox } from './ui'
@@ -208,11 +204,11 @@ function computeExtrasSpeedSummary(opts: {
   fastTierMult: number
   ultraTierMult: number
 }): string | null {
-  if (opts.showCursorFast && opts.selectedCursor) return opts.selectedCursor.fast ? '快速' : '标准'
-  if (opts.showGrokFast) return grokBuildFastSelected(opts.selectedId) ? '快速' : '标准'
+  if (opts.showCursorFast && opts.selectedCursor) return opts.selectedCursor.fast ? 'Fast' : '标准'
+  if (opts.showGrokFast) return grokBuildFastSelected(opts.selectedId) ? 'Fast' : '标准'
   if (!opts.showServiceTiers) return null
-  if (opts.effectiveServiceTier === 'ultrafast') return `极速 (${opts.ultraTierMult}×)`
-  if (opts.effectiveServiceTier === 'fast') return `快速 (${opts.fastTierMult}×)`
+  if (opts.effectiveServiceTier === 'ultrafast') return `Ultrafast (${opts.ultraTierMult}×)`
+  if (opts.effectiveServiceTier === 'fast') return `Fast (${opts.fastTierMult}×)`
   return '标准'
 }
 
@@ -341,8 +337,8 @@ export function ModelSelectorExtras({
           },
           {
             value: 'fast',
-            label: '快速',
-            summaryLabel: '快速',
+            label: 'Fast',
+            summaryLabel: 'Fast',
             subLabel: modelCostLabel(cursorFastMember) || undefined,
             disabled: !cursorFamilyHasFast(cursorMembers, selectedCursor.effort),
             dataAttrs: { 'data-fast': 'true' },
@@ -362,8 +358,8 @@ export function ModelSelectorExtras({
         },
         {
           value: 'fast',
-          label: '快速',
-          summaryLabel: '快速',
+          label: 'Fast',
+          summaryLabel: 'Fast',
           subLabel:
             modelCostLabel(models.find((model) => model.id === GROK_BUILD_FAST_MODEL_ID)) ||
             undefined,
@@ -391,11 +387,11 @@ export function ModelSelectorExtras({
             },
             {
               value: 'fast',
-              label: '快速',
-              summaryLabel: `快速 (${fastTierMult}×)`,
+              label: 'Fast',
+              summaryLabel: `Fast (${fastTierMult}×)`,
               subLabel: fastCost ? `${fastTierMult}× · ${fastCost}` : `${fastTierMult}×`,
               srNote: `按 ${fastTierMult}× 计费`,
-              title: `快速（更快响应，按 ${fastTierMult}× 计费）`,
+              title: `Fast（更快响应，按 ${fastTierMult}× 计费）`,
               dataAttrs: {
                 'data-gpt-fast': 'true',
                 'data-service-tier': 'fast',
@@ -405,11 +401,11 @@ export function ModelSelectorExtras({
           if (availableServiceTiers.includes('ultrafast')) {
             items.push({
               value: 'ultrafast',
-              label: '极速',
-              summaryLabel: `极速 (${ultraTierMult}×)`,
+              label: 'Ultrafast',
+              summaryLabel: `Ultrafast (${ultraTierMult}×)`,
               subLabel: ultraCost ? `${ultraTierMult}× · ${ultraCost}` : `${ultraTierMult}×`,
               srNote: `按 ${ultraTierMult}× 计费`,
-              title: `极速（超快响应，按 ${ultraTierMult}× 计费）`,
+              title: `Ultrafast（超快响应，按 ${ultraTierMult}× 计费）`,
               dataAttrs: {
                 'data-gpt-ultrafast': 'true',
                 'data-service-tier': 'ultrafast',
@@ -427,14 +423,14 @@ export function ModelSelectorExtras({
             value: '300k',
             label: '300K',
             summaryLabel: '300K',
-            subLabel: '默认 · 约22万字',
+            subLabel: '默认',
             dataAttrs: { 'data-cursor-context': '300k' },
           },
           {
             value: '1m',
             label: '1M',
             summaryLabel: '1M',
-            subLabel: '超长 · 约75万字',
+            subLabel: '长上下文',
             title: '1M（更少压缩，单轮消耗更高）',
             dataAttrs: { 'data-cursor-context': '1m' },
           },
@@ -1053,8 +1049,6 @@ function CollaborationExtrasSection({
         {mode === 'solo' && !swarmFallbackToSolo && (
           <CollabModeHint
             testId="model-picker-collab-scenario"
-            title={SOLO_MODE_TITLE}
-            costHint={SOLO_MODE_COST}
             summary={SOLO_MODE_SUMMARY}
           />
         )}
@@ -1070,8 +1064,6 @@ function CollaborationExtrasSection({
 
         {mode === 'team' && (
           <CollabModeHint
-            title={TEAM_MODE_TITLE}
-            costHint={TEAM_MODE_COST}
             summary={TEAM_MODE_SUMMARY}
             detail={TEAM_MODE_DETAIL}
             detailLabel="查看圆桌模式详细说明"
