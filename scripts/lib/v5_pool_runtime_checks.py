@@ -1112,7 +1112,11 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
         hooks = self.root / 'fixture.bash'
         hooks.write_text(r'''
 busybox() { :; }
-install() { :; }
+install() {
+  if [[ "${!#}" == */dev/null ]]; then
+    : > "${!#}"
+  fi
+}
 cp() { :; }
 python3() { cat >/dev/null; }  # skip ldd inventory
 mksquashfs() { echo broken > "$2"; }
@@ -1120,6 +1124,7 @@ env() {
   printf '%s\n' "$@" > "$OUT_DIR/probe"
   umask > "$OUT_DIR/mask"
   cd "$TMP_ROOT/rootfs"
+  [[ -f dev/null && -w dev/null ]] || return 38
   stat -c '%n %a' . root tmp usr/bin usr/lib usr/lib64 usr/lib/x86_64-linux-gnu \
     usr/lib/node_modules usr/share/git-core etc/passwd > "$OUT_DIR/modes"
   return 37

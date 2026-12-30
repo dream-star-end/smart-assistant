@@ -760,6 +760,10 @@ build_rootfs() {
 
   # Check the guest loader, libraries and tools as the actual unprivileged
   # peer before packing. Never execute submitted source or seed helpers here.
+  # At boot /dev is devtmpfs. For the offline check Git opens /dev/null
+  # read-write even for --version. Use a private, empty file for this probe
+  # only: no host device bind and no device creation capability required.
+  install -m 0600 -o "$PEER_UID" -g "$PEER_GID" /dev/null "$stage/dev/null"
   env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp /usr/sbin/chroot \
     --userspec="$PEER_UID:$PEER_GID" --groups="$PEER_GID" "$stage" /usr/bin/python3 -I -B - <<'PY'
 import os, subprocess
@@ -771,6 +775,7 @@ for path in ("/usr/bin/npm", "/usr/local/libexec/v5_pool_peer.py"):
     if not os.access(path, os.R_OK | os.X_OK):
         raise SystemExit(f"guest peer cannot access {path}")
 PY
+  rm -- "$stage/dev/null"
 
   local dst="$OUT_DIR/guest-rootfs.sqfs"
   log "Packing rootfs -> $dst (zstd level $ZSTD_LEVEL)"
