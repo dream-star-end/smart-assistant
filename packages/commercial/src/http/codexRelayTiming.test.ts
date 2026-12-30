@@ -2,12 +2,72 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { codexRequestTiming, codexResponseTiming, type TimingFields } from './codexRelayTiming.js'
+import { codexSampleHint } from '../middleware/codexUsageObservation.js'
 
 async function through(chunks: Buffer[], stream: ReturnType<typeof codexRequestTiming>): Promise<Buffer> {
   const parts: Buffer[] = []
   for await (const part of Readable.from(chunks).pipe(stream)) parts.push(part as Buffer)
   return Buffer.concat(parts)
 }
+
+test('request hints are bounded labels only, never billing or entitlement evidence', () => {
+  const prediction = 'composer_predictions'
+  assert.equal(codexSampleHint(undefined), 'absent')
+  assert.equal(codexSampleHint('{"thread_source":"thread_sample"}'), 'sample')
+  assert.equal(codexSampleHint(JSON.stringify({ thread_source: prediction, turn_trigger: prediction })), 'prediction')
+  assert.equal(codexSampleHint(JSON.stringify({ thread_source: prediction })), 'partial')
+  assert.equal(codexSampleHint(JSON.stringify({ turn_trigger: prediction })), 'partial')
+  assert.equal(codexSampleHint('{"turn_trigger":"PRIVATE"}'), 'other')
+  for (const value of ['[]', 'null', '{', ['PRIVATE'], JSON.stringify({ note: 'x'.repeat(8192) })]) {
+    assert.equal(codexSampleHint(value), 'invalid')
+  }
+})
+
+test('usage observation distinguishes null, missing, invalid, zero and exact values without promoting evidence', async () => {
+  for (const [metadata, state, amount] of [
+    [undefined, 'missing'], [{}, 'missing'], [null, 'null'], [{ amount: null }, 'null'],
+    ['PRIVATE', 'invalid'], [{ amount: 'PRIVATE' }, 'invalid'], [{ amount: 0 }, 'invalid'],
+    [{ amount: '1e8' }, 'invalid'], [{ amount: '9'.repeat(128) }, 'invalid'],
+    [{ amount: '0', unit: 'credits' }, 'zero', '0'], [{ amount: '0.000' }, 'zero', '0.000'],
+    [{ amount: '-0.00000000000000000000004' }, 'value', '-0.00000000000000000000004'],
+  ] as const) {
+    const rows: TimingFields[] = []
+    const value = { type: 'response.completed', response: { id: 'INVALID_PRIVATE', usage_metadata: metadata,
+      usage: { codex_rollout_budget_units: 0, input_tokens: 5, private: 'PRIVATE' } } }
+    const source = Buffer.from('data: ' + JSON.stringify(value) + '\r\n\r\n')
+    const result = await through([...source].map(x => Buffer.from([x])),
+      codexResponseTiming(r => rows.push(r), undefined, undefined, undefined, false, undefined, true))
+    assert.deepEqual(result, source)
+    const usage = rows.find(r => r.stage === 'usage')!
+    assert.equal(usage.usageAmountState, state)
+    assert.equal(usage.usageAmount, amount)
+    if (amount === '0') assert.equal(usage.usageAmountUnit, 'credits')
+    assert.equal(usage.usageBudgetUnits, 0)
+    assert.equal(usage.usageResponseHash, null)
+    assert.equal(usage.nativeResponseKey, undefined)
+    assert.equal(usage.nativeResponseStatus, undefined)
+    assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/)
+  }
+})
+
+test('oversized or unterminated events never yield monetary metadata from a tail; tokens are unchanged', async () => {
+  for (const [limit, delimiter, state] of [
+    [150, '\n\n', 'unobserved_oversize'], [150, '', 'unobserved_oversize'], [4096, '', 'unobserved_partial'],
+  ] as const) {
+    const rows: TimingFields[] = []
+    const source = Buffer.from('data: ' + JSON.stringify({ type: 'response.completed', response: {
+      data: 'x'.repeat(1800), usage: { input_tokens: 5 }, usage_metadata: { amount: '12.345678' },
+    } }) + delimiter)
+    const result = await through([source.subarray(0, 700), source.subarray(700)],
+      codexResponseTiming(r => rows.push(r), undefined, undefined, limit, false, undefined, true))
+    assert.deepEqual(result, source)
+    const usage = rows.find(r => r.stage === 'usage')!
+    assert.equal(usage.inputTokens, 5)
+    assert.equal(usage.usageAmountState, state)
+    assert.equal(usage.usageAmount, undefined)
+    assert.doesNotMatch(JSON.stringify(rows), /12\.345678/)
+  }
+})
 
 test('native terminal needs an exact created/id/type/status match, never a close or an untrusted field', async () => {
   const frame = (type: string, id = 'resp_PRIVATE', status = type) =>

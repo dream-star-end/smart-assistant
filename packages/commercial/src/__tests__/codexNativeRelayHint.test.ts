@@ -61,11 +61,17 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
     const upstreamId = 'resp_' + randomUUID()
     const wire = ['created', status].map(type => 'data: ' + JSON.stringify({ type: 'response.' + type,
       response: { id: upstreamId, status: type === 'created' ? 'in_progress' : status,
-        usage: { input_tokens: 20, output_tokens: 1 } } }) + '\n\n').join('')
+        usage_metadata: { amount: '0.12345678901234567890', unit: 'DO_NOT_LOG', ignored: 'DO_NOT_LOG' },
+        usage: { input_tokens: 20, output_tokens: 1, codex_rollout_budget_units: 0.5 } } }) + '\n\n').join('')
+    const payload = JSON.stringify({ input: [], client_metadata: { 'x-codex-turn-metadata':
+      JSON.stringify({ thread_source: 'thread_sample', other: 'DO_NOT_LOG' }) } })
     let resolveStart!: () => void, resolveEnd!: () => void
     const start = new Promise<void>(r => { resolveStart = r })
     const end = new Promise<void>(r => { resolveEnd = r })
     const handler = makeCodexRelayHandler({
+      flavorIdentity: scenario === 'not selfhost'
+        ? { status: 'ok', flavor: 'commercial', deployEnv: 'prod' }
+        : { status: 'ok', flavor: 'selfhost', deployEnv: 'dogfood' },
       logger: createLogger({ out: line => events.push(JSON.parse(line)) }),
       identityRepo: { async findActiveByHostAndBoundIp() {
         return { id: 11, user_id: 42, bound_ip: ctx.boundIp, host_uuid: ctx.hostUuid, secret_hash: hashSecret(secret) }
@@ -79,7 +85,9 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
       fetchImpl: async (_url, init) => {
         sent++
         projected = new Headers(init?.headers)
-        for await (const _ of init!.body as unknown as AsyncIterable<Buffer>) { /* drain */ }
+        let forwarded = ''
+        for await (const chunk of init!.body as unknown as AsyncIterable<Buffer>) forwarded += chunk.toString()
+        assert.equal(forwarded, payload)
         resolveStart()
         if (scenario.includes('untyped')) return new Response(Buffer.from(wire),
           { status: scenario === 'untyped error' ? 400 : 200 })
@@ -111,7 +119,7 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
       } })
     req.on('error', () => { /* deliberate disconnect */ })
     const received = abort ? undefined : once(req, 'response')
-    req.end('{"input":[]}')
+    req.end(payload)
     await start
     if (!received) req.destroy()
     else {
@@ -129,6 +137,21 @@ for (const scenario of ['pre-header abort', 'normal', 'no trace', 'client id', '
     const dispatches = rows.filter(e => e.stage === 'upstream_dispatch')
     assert.equal(dispatches.length, 1)
     const row = dispatches[0]!
+    const personal = scenario !== 'not selfhost'
+    assert.equal(row.usageHeaderHint, personal ? 'other' : undefined)
+    assert.equal(rows.find(e => e.stage === 'request_context')?.usageBodyHint, personal ? 'sample' : undefined)
+    const observations = rows.filter(e => e.usageAmountState !== undefined)
+    if (!abort && personal && !['not SSE', 'untyped error', 'error HTTP'].includes(scenario)) {
+      assert.equal(observations.length, 1)
+      const observation = observations[0]!
+      assert.equal(observation.usageAmountState, 'value')
+      assert.equal(observation.usageAmount, '0.12345678901234567890')
+      assert.equal(observation.usageAmountUnit, 'unknown')
+      assert.equal(observation.usageBudgetUnits, 0.5)
+      assert.equal(observation.usageTerminal, status)
+      assert.equal(observation.usageResponseHash, createHash('sha256').update('codex-meter:' + upstreamId).digest('hex'))
+      assert.equal(observation.requestId, row.requestId)
+    } else assert.equal(observations.length, 0)
     const eligible = !isRoot && !['client id', 'no trace', 'untyped no trace', 'not selfhost'].includes(scenario)
     assert.equal(row.nativeRootHint, isRoot ? digest('root', parent, turn) : undefined)
     const proofs = rows.filter(e => e.nativeResponseStatus !== undefined)
