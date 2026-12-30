@@ -7,7 +7,7 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 
 # Media Studio 后期精剪与动态包装技能 (`media-studio-editing`)
 
-面向媒体工坊已有项目与多镜粗剪产物的**专职后期精剪技能**。通过 `oc-studio` 的波形静音/峰值分析（`analyze`）、结构化时间轴读写（`timeline get/set`）、Apache 2.0 可编程动态包装（`motion`）与多时间点抽帧（`extract-frame`），把粗剪镜头打磨为节奏紧凑、声画顺滑、字幕包装考究的交付成片。媒体工坊**不设项目积分预算与次数配额限制**，全程以**视听成片质感最优**为准绳。
+面向媒体工坊已有项目与多镜粗剪产物的**专职后期精剪技能**。通过 `oc-studio` 的波形静音/峰值分析（`analyze`）、原生视频看片听音审片（Codex `video_understanding` / Antigravity `read_file(VideoOptions)`）、结构化时间轴读写（`timeline get/set`）、Apache 2.0 可编程动态包装（`motion`）与多点抽帧精查（`extract-frame`），把粗剪镜头打磨为节奏紧凑、声画顺滑、字幕包装考究的交付成片。媒体工坊**不设项目积分预算与次数配额限制**，全程以**视听成片质感最优**为准绳。
 
 ## 一、职责分工与渐进式参考手册（按需加载）
 
@@ -32,11 +32,15 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 
 ## 二、标准后期精剪 5 步工作流
 
-### Step 1：探活与先审后剪分析（未审片禁下剪）
+### Step 1：探活与先审后剪分析（波形量化 + 原生视频审片双保险，未审片禁下剪）
 
 1. **环境与项目探活**：先运行 `oc-studio status --json` 确认服务就绪，再用 `oc-studio inspect <pid> --json` 与 `oc-studio workflow get <pid> --json` 摸清画布节点、`compose_cut` 节点 ID、各镜头 `activeTakeId`/`blobSha` 与当前 `timeline` 快照。
-2. **确定性声画分析**：对每个待剪视频镜头、口播音轨与配乐轨运行 `oc-studio analyze <pid> --node <nid> --json`（或 `--blob-sha <sha>`），获取真实 `durationSec`、分辨率、`hasAudio`、首尾静音区间（`leadingSilenceSec` / `trailingSilenceSec`）、人声活跃段（`speechSegments`）、局部能量峰值时间戳（`peakTimestampsSec`）与保守建议入出点（`suggestedTrim`）。
-3. **关键帧目视审片**：对疑似起幅冻结、尾帧崩坏或跨镜衔接跳变的片段，用 `oc-studio extract-frame <pid> --video-node <nid> --position first|last --offset-sec 0.08 --download` 抽帧查看。**未执行 `analyze` 或抽帧/转写前，严禁声称“已看过画面/听过音频”或凭空捏造卡点秒数。**
+2. **波形静音与峰值量化**：对每个待剪视频镜头、口播音轨与配乐轨运行 `oc-studio analyze <pid> --node <nid> --json`（或 `--blob-sha <sha>`），获取毫秒级 `durationSec`、分辨率、`hasAudio`、首尾静音区间（`leadingSilenceSec` / `trailingSilenceSec`）、人声活跃段（`speechSegments`）、局部能量峰值时间戳（`peakTimestampsSec`）与保守建议入出点（`suggestedTrim`）。
+3. **原生视频看片听音审片（首选）+ 抽帧兜底**：下载粗剪或单镜 MP4 后，结合 `analyze` 坐标直接看片听音：
+   - **Codex 通道**：先调 `video_understanding.get_metadata` 取 `source_ref`，再调 `video_understanding.video_view(modalities=["frames","audio"])` 审看起尾废帧、转场顿挫并**直接听音排查 J/L-cut 抢拍、口播吞字、截断爆音与 BGM 压人声**；
+   - **Antigravity / Gemini 通道**：直接用 `read_file`（传 `VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看画面与听音轨；
+   - **精查单帧细节 / 无原生视频工具兜底**：用 `oc-studio extract-frame <pid> --video-node <nid> --position first|last --offset-sec 0.08 --download` 抽帧目视核查。
+   - **未执行 `analyze` + 原生视频审片（或抽帧/转写）前，严禁声称“已看过画面/听过音频”或凭空捏造卡点秒数。**
 
 ### Step 2：结构化时间轴编辑（`oc-studio timeline get/set`）
 
@@ -69,13 +73,11 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 1. **原片环境声按需保留**：若上游镜头含高质量物理动作声/环境声（`analyze` 返回 `probe.hasAudio: true`），可在 `compose_cut` 开启 `keepVideoAudio: true` 并配置 `clipAudioGainDb`（有人声口播时设 `-22` 至 `-16 dB` 铺底不抢戏；无口播纯纪实镜设 `-12` 至 `-6 dB`）。合成引擎采用独立 `-vn` 音频解码流混音，彻底杜绝多镜 `xfade` 视频帧缓冲导致的内存峰值 OOM，并统一经 `loudnorm` 标准化至 `-16 LUFS`（`48kHz` 立体声）。
 2. **仅重跑 `compose_cut`**：时间轴或合成参数更新后，运行 `oc-studio workflow run <pid> --mode single --node <composeNodeId> --wait --download --json`，只重压最终成片，免重跑任何上游生图/生视频/TTS 节点。
 
-### Step 5：多点抽帧视觉自检与交付
+### Step 5：原生视听验收与抽帧精查交付
 
-成片落盘后、回复用户前，**必须用 `oc-studio extract-frame` 抽检至少 3–5 个关键时间点并直接读图核验**：
-- 片头起幅 / 标题卡峰值帧（无黑帧、无排版溢出、无中文方框乱码）；
-- 硬切 / 溶叠转场接缝后 `+0.15s`（无接力重复帧顿挫、跨镜 `grade` 影调统一）；
-- 动态包装卡与烧录字幕同屏处（底部安全区无遮挡重叠，单行短句字幕清晰易读）；
-- 片尾收束帧（无尾帧畸变或截断黑闪，音画总时长吻合）。
+成片落盘后、回复用户前，**必须完成「波形量化 + 原生视频看片听音」验收闭环**（Codex 通道用 `video_understanding.get_metadata` + `video_view(modalities=["frames","audio"])`；Antigravity/Gemini 通道用 `read_file(VideoOptions, ContentLayers: ["frames", "audio"])`），并用 `oc-studio extract-frame` 精查单帧细节（无原生视频工具通道则必抽 3–5 个关键时间点目视兜底）：
+- **画面连续性与包装安全区**：片头起幅/标题卡无黑帧与中文乱码、硬切/溶叠接缝无重复帧顿挫、跨镜 `grade` 影调统一、动态包装卡与烧录短句字幕无叠字遮挡、片尾收束无尾帧畸变；
+- **原生听音专项排查**：实听全片音轨，确认 **J/L-cut 声画衔接自然无抢拍、口播字头字尾清晰无吞字、音频入出点无截断爆音（click/pop）、BGM 闪避柔和不压人声**，且音画总时长吻合。
 
 核验无误后，将最终成片保存在 `/home/agent/.openclaude/generated/`，在回复正文给出**裸绝对路径**（严禁用 `/tmp` 或 `![]()` 语法），并附上填有真实 `projectId`、`blobSha`、`takeId` 的 `studio_project_card`。
 
@@ -99,7 +101,7 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 
 ## 四、剪辑硬红线（1 分钟核查）
 
-- **真实审片红线**：未跑 `oc-studio analyze`、`extract-frame` 或 `stt` 前，严禁假装看过画面或听过节拍。
+- **真实审片红线**：未跑 `oc-studio analyze` 并完成原生视频看片听音（或 `extract-frame` / `stt`）前，严禁假装看过画面或听过节拍。
 - **零重拍守界红线**：精剪阶段优先通过 `timeline set` 与 `compose_cut` 参数解决节奏、废帧、混音与包装问题，绝不无故 `replace: true` 清空画布重跑昂贵生成节点。
 - **开源许可红线**：动态包装只用 Apache 2.0 `HyperFrames`（`oc-studio motion`），**严禁安装或调用 AGPL-3.0 组件与 Remotion**。
 - **调用与交付红线**：只用 `oc-studio` CLI（禁直调内部 HTTP 接口）；耗时合成必加 `--wait` 拿终态并抽帧复核后再交付 `/home/agent/.openclaude/generated/` 裸绝对路径。

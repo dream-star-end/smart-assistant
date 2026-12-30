@@ -42,6 +42,9 @@ export function createStudioDirector(deps: CodexDriverDeps = {}): Required<
           thinking: { enabled: true, effort: 'xhigh' },
           messages: [{role: 'user', content: [
             ...(input.image ? [{ type: 'image' as const, ...input.image }] : []),
+            ...(input.media?.audio
+              ? [{ type: 'media' as const, mediaType: input.media.audio.mediaType, data: input.media.audio.data }]
+              : []),
             {type: 'text', text: input.prompt},
           ]}],
         },

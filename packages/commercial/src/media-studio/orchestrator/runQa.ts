@@ -3,22 +3,22 @@
 // to the user. Same lease rules as every executor: the answer is stored per request id before it is
 // used, so a re-claimed task never asks (or pays) twice; every final write proves the lease.
 
-import { copyFile, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile } from 'node:fs/promises'
 import type { PoolClient } from 'pg'
 
+import type { DirectorInlineMedia } from '../../grok/visionPorts.js'
 import { GrokRunError, type GrokVisionUsage } from '../../grok/visionProxy.js'
 import { grokCharged } from '../providers/charges.js'
 import { MediaProviderError } from '../providers/types.js'
 import { type StudioTask, finishStudioTask, retryStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
+import { buildVideoReviewGuidance, prepareVideoReviewMedia } from '../workflow/videoReviewPrep.js'
 import { bookTaskCharge, overBudget } from './budget.js'
 import { directorModelOf } from './directorModel.js'
 import type { ExecuteDeps } from './execute.js'
 import { withLease } from './lease.js'
 import type { BibleEntry, ShotSpecForPrompt } from './prompts.js'
 import {
-  CLIP_POINTS,
   MAX_QA_ATTEMPTS,
   QA_REASON_TEXT,
   QA_TARGET,
@@ -27,6 +27,7 @@ import {
   type QaOwnerKind,
   QaParseError,
   type QaReason,
+  type QaTarget,
   type QaVerdict,
   bibleShotConflict,
   buildQaPrompt,
@@ -143,16 +144,40 @@ async function readBlob(deps: ExecuteDeps, userId: bigint, sha: string): Promise
   return readFile(f.path)
 }
 
-/** The candidate image(s): the frame / bible image itself, or 4 frames taken from the clip. */
-async function candidates(
+interface PreparedQaRequest {
+  model: string
+  prompt: string
+  image?: { mediaType: 'image/jpeg'; data: string }
+  media?: DirectorInlineMedia
+}
+
+/** Build the model, prompt and visual/video/audio payloads for one QA call. */
+async function prepareQaRequest(
   deps: ExecuteDeps,
   task: StudioTask,
   t: QaTake,
   ctx: QaContext,
   userId: bigint,
-): Promise<Buffer[]> {
-  if (QA_TARGET[t.owner_kind as QaOwnerKind] !== 'clip')
-    return [await readBlob(deps, userId, t.blob_sha!)]
+  target: QaTarget,
+): Promise<PreparedQaRequest> {
+  const model = directorModelOf({ directorModel: t.director_model })
+  const refs = await Promise.all(ctx.refShas.map((sha) => readBlob(deps, userId, sha)))
+  if (target !== 'clip') {
+    const cands = [await readBlob(deps, userId, t.blob_sha!)]
+    const sheet = await contactSheet(cands, refs)
+    return {
+      model,
+      prompt: buildQaPrompt({
+        target,
+        ...(ctx.assetKind ? { assetKind: ctx.assetKind } : {}),
+        ...(ctx.shot ? { shot: ctx.shot } : {}),
+        bible: ctx.bible,
+        candidates: sheet.candidates,
+        references: sheet.references,
+      }),
+      image: { mediaType: 'image/jpeg', data: sheet.jpeg.toString('base64') },
+    }
+  }
   const runner = deps.compose
   if (!runner?.configured())
     throw new MediaProviderError(
@@ -160,23 +185,32 @@ async function candidates(
       false,
       'the sandbox that takes clip frames is not configured',
     )
+  const f = await deps.blobs.open(userId, t.blob_sha!)
+  if (!f) throw new MediaProviderError('INPUT_MISSING', false, 'the clip is not available')
   const sec =
     t.duration_ms && t.duration_ms > 0 ? t.duration_ms / 1000 : (ctx.shot?.durationSec ?? 5)
   // Per lease epoch, like compose: a holder that lost its lease never touches the new one's dirs.
-  const job = `v-${task.id}-e${task.epoch}`
-  try {
-    const { inDir } = await runner.prepare(job)
-    const f = await deps.blobs.open(userId, t.blob_sha!)
-    if (!f) throw new MediaProviderError('INPUT_MISSING', false, 'the clip is not available')
-    await copyFile(f.path, join(inDir, 'clip.mp4'))
-    const times = CLIP_POINTS.map((p) => Math.round(p * sec * 100) / 100)
-    const out = await runner.run(job, { op: 'frames', file: 'clip.mp4', times })
-    const frames = times.map((_t, i) => out.outputs.find((o) => o.name === `frame-${i}.png`))
-    if (frames.some((o) => !o))
-      throw new MediaProviderError('QA_FRAMES', true, 'the sandbox did not return every frame')
-    return Promise.all(frames.map((o) => readFile(o!.path)))
-  } finally {
-    await runner.cleanup(job).catch(() => {})
+  const prepared = await prepareVideoReviewMedia({
+    compose: runner,
+    videoPath: f.path,
+    durationSec: sec,
+    modelId: model,
+    refBuffers: refs,
+    jobIdPrefix: `v-${task.id}-e${task.epoch}`,
+  })
+  const basePrompt = buildQaPrompt({
+    target,
+    ...(ctx.shot ? { shot: ctx.shot } : {}),
+    bible: ctx.bible,
+    candidates: prepared.candidateLabels ?? ['视频流'],
+    references: prepared.referenceLabels ?? [],
+  })
+  const prompt = `${buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, refs.length)}\n${basePrompt}`
+  return {
+    model,
+    prompt,
+    ...(prepared.image ? { image: prepared.image } : {}),
+    ...(prepared.media ? { media: prepared.media } : {}),
   }
 }
 
@@ -386,27 +420,17 @@ export async function runQa(deps: ExecuteDeps, task: StudioTask): Promise<void> 
   if (answer === null) {
     if (!deps.grok)
       throw new MediaProviderError('QA_UNAVAILABLE', false, 'the QA judge is not configured')
-    const [cands, refs] = await Promise.all([
-      candidates(deps, task, t, ctx, userId),
-      Promise.all(ctx.refShas.map((sha) => readBlob(deps, userId, sha))),
-    ])
-    const sheet = await contactSheet(cands, refs)
+    const req = await prepareQaRequest(deps, task, t, ctx, userId, target)
     try {
       const res = await deps.grok({
         userId,
         containerId: null,
         requestId: task.execRequestId,
         attempt,
-        model: directorModelOf({ directorModel: t.director_model }),
-        prompt: buildQaPrompt({
-          target,
-          ...(ctx.assetKind ? { assetKind: ctx.assetKind } : {}),
-          ...(ctx.shot ? { shot: ctx.shot } : {}),
-          bible: ctx.bible,
-          candidates: sheet.candidates,
-          references: sheet.references,
-        }),
-        image: { mediaType: 'image/jpeg', data: sheet.jpeg.toString('base64') },
+        model: req.model,
+        prompt: req.prompt,
+        ...(req.image ? { image: req.image } : {}),
+        ...(req.media ? { media: req.media } : {}),
         // Visual QA is the user's (orchestrator plan §4), by tokens, like any agent work.
         billTo: 'user',
         onResult: async (r) => {

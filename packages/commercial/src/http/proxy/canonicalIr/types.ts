@@ -21,6 +21,7 @@ export type CanonicalContentPart =
   | { type: 'thinking'; text: string; signature?: string }
   | { type: 'image'; mediaType: string; data: string }
   | { type: 'image_url'; url: string }
+  | { type: 'media'; mediaType: string; data: string }
   | {
       type: 'tool_use'
       id: string

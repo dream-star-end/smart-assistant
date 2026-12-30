@@ -265,6 +265,11 @@ export function encodeToOpenAiResponsesRequest(
             type: 'input_image',
             image_url: part.url,
           })
+        } else if (part.type === 'media' && part.mediaType.startsWith('audio/')) {
+          userParts.push({
+            type: 'input_audio',
+            audio_url: toDataUri(part.mediaType, part.data),
+          })
         }
       }
       if (userParts.length > 0) {
@@ -514,6 +519,7 @@ export function encodeToGeminiRequest(
           // Foreign thought text is omitted from Gemini replay history.
           break
         case 'image':
+        case 'media':
           parts.push({
             inlineData: {
               mimeType: part.mediaType,
