@@ -1028,6 +1028,134 @@ test('root delta: type changes cross references, bad consumers never install, ex
   }
 })
 
+test('rejects stale donor missing non-optional lockfile packages while tolerating optional entries', () => {
+  const donor = fakeDonor()
+  const base = mkdtempSync(path.join(tmpdir(), 'v5-wt-stale-donor-'))
+  const cache = mkdtempSync(path.join(tmpdir(), 'v5-wt-cache-'))
+  try {
+    const lock = {
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'openclaude' },
+        'node_modules/@openuidev/lang-core': { version: '1.3.1' },
+        'node_modules/@esbuild/darwin-arm64': { version: '0.27.7', optional: true },
+        'node_modules/@openclaude/protocol': { resolved: 'packages/protocol', link: true },
+      },
+    }
+    writeFileSync(path.join(donor.dir, 'package-lock.json'), `${JSON.stringify(lock, null, 2)}\n`)
+    execFileSync('git', ['add', 'package-lock.json'], { cwd: donor.dir })
+    execFileSync('git', ['commit', '-m', 'add lockfile'], { cwd: donor.dir })
+
+    // Missing non-optional @openuidev/lang-core in donor/node_modules must fail fast before delivery.
+    const rejected = sh(['stale', 'HEAD'], {
+      OC_V5_CANONICAL: donor.dir,
+      OC_V5_WORKTREE_BASE_DIR: base,
+      OC_V5_WORKTREE_CACHE: cache,
+    })
+    assert.notEqual(rejected.status, 0, 'stale donor must be rejected')
+    assert.match(`${rejected.stderr}${rejected.stdout}`, /@openuidev\/lang-core/)
+
+    // Installing only the non-optional package (leaving optional darwin binary absent) succeeds.
+    mkdirSync(path.join(donor.dir, 'node_modules/@openuidev/lang-core'), { recursive: true })
+    writeFileSync(
+      path.join(donor.dir, 'node_modules/@openuidev/lang-core/package.json'),
+      '{"name":"@openuidev/lang-core","version":"1.3.1"}\n',
+    )
+    const ok = sh(['fresh-ok', 'HEAD'], {
+      OC_V5_CANONICAL: donor.dir,
+      OC_V5_WORKTREE_BASE_DIR: base,
+      OC_V5_WORKTREE_CACHE: cache,
+    })
+    assert.equal(ok.status, 0, `${ok.stderr}${ok.stdout}`)
+    assert.match(ok.stdout, /自检通过/)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+    rmSync(cache, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})
+
+test('--heal --donor rebinds stale donor symlinks and updates worktree stamp without manual rm', () => {
+  const oldDonor = fakeDonor()
+  const newDonor = fakeDonor()
+  const base = mkdtempSync(path.join(tmpdir(), 'v5-wt-rebind-donor-'))
+  const cache = mkdtempSync(path.join(tmpdir(), 'v5-wt-cache-'))
+  try {
+    mkdirSync(path.join(newDonor.dir, 'node_modules/@openuidev/lang-core'), { recursive: true })
+    writeFileSync(
+      path.join(newDonor.dir, 'node_modules/@openuidev/lang-core/package.json'),
+      '{"name":"@openuidev/lang-core","version":"1.3.1"}\n',
+    )
+    const created = sh(['rebind1', 'HEAD'], {
+      OC_V5_CANONICAL: oldDonor.dir,
+      OC_V5_WORKTREE_BASE_DIR: base,
+      OC_V5_WORKTREE_CACHE: cache,
+    })
+    assert.equal(created.status, 0, `${created.stderr}${created.stdout}`)
+    const wt = path.join(base, 'openclaude-v5-rebind1')
+    assert.ok(
+      realpathSync(path.join(wt, 'node_modules/typescript')).startsWith(`${realpathSync(oldDonor.dir)}${path.sep}`),
+    )
+
+    const healed = sh(['--donor', newDonor.dir, '--heal', wt], {
+      OC_V5_WORKTREE_CACHE: cache,
+    })
+    assert.equal(healed.status, 0, `${healed.stderr}${healed.stdout}`)
+    assert.ok(
+      realpathSync(path.join(wt, 'node_modules/typescript')).startsWith(`${realpathSync(newDonor.dir)}${path.sep}`),
+    )
+    assert.ok(
+      realpathSync(path.join(wt, 'node_modules/@openuidev/lang-core')).startsWith(
+        `${realpathSync(newDonor.dir)}${path.sep}`,
+      ),
+    )
+    const stamp = JSON.parse(readFileSync(path.join(wt, '.v5-worktree-cache.json'), 'utf8'))
+    assert.equal(stamp.donor, newDonor.dir)
+  } finally {
+    const wt = path.join(base, 'openclaude-v5-rebind1')
+    spawnSync('git', ['-C', oldDonor.dir, 'worktree', 'remove', '--force', wt], { encoding: 'utf8' })
+    rmSync(base, { recursive: true, force: true })
+    rmSync(cache, { recursive: true, force: true })
+    oldDonor.cleanup()
+    newDonor.cleanup()
+  }
+})
+
+test('default donor prefers selfhost canonical when present and falls back to aurora canonical otherwise', () => {
+  const selfhost = fakeDonor()
+  const aurora = fakeDonor()
+  const base = mkdtempSync(path.join(tmpdir(), 'v5-wt-default-donor-'))
+  try {
+    const patched = readFileSync(runner, 'utf8')
+      .replaceAll('/opt/openclaude/openclaude-v5-selfhost', selfhost.dir)
+      .replaceAll('/opt/openclaude/openclaude-v5-aurora', aurora.dir)
+    const fixture = path.join(base, 'v5-worktree-new.sh')
+    writeFileSync(fixture, patched)
+    const probe = () => {
+      const env = Object.fromEntries(
+        Object.entries(process.env).filter(([k]) => k !== 'OC_V5_CANONICAL'),
+      )
+      return spawnSync(
+        'bash',
+        ['-c', 'source <(sed \'/^FRESH=0/q\' "$1"); printf \'%s\' "$CANONICAL"', '_', fixture],
+        { encoding: 'utf8', env },
+      )
+    }
+    const withSelfhost = probe()
+    assert.equal(withSelfhost.status, 0, withSelfhost.stderr)
+    assert.equal(withSelfhost.stdout, selfhost.dir)
+
+    rmSync(path.join(selfhost.dir, 'node_modules'), { recursive: true, force: true })
+    const withoutSelfhost = probe()
+    assert.equal(withoutSelfhost.status, 0, withoutSelfhost.stderr)
+    assert.equal(withoutSelfhost.stdout, aurora.dir)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+    selfhost.cleanup()
+    aurora.cleanup()
+  }
+})
+
 test('v5-worktree-tsc.cjs injects 4608 MiB default heap when unset and preserves explicit heap limits', () => {
   const tree = mkdtempSync(path.join(tmpdir(), 'v5-tsc-heap-'))
   try {

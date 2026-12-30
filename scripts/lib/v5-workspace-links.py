@@ -173,6 +173,61 @@ def reconcile(root, pkgs, mode, stack):
         print(f"  + {rel} -> {target}")
 
 
+WEB_SUPPLEMENTED_SCOPES = {
+    "@openuidev/",
+    "@jitl/quickjs-singlefile-browser-release-sync",
+    "@jitl/quickjs-ffi-types",
+    "@types/three",
+    "@types/stats.js",
+    "@types/webxr",
+    "@dimforge/rapier3d-compat",
+    "@tweenjs/tween.js",
+    "quickjs-emscripten-core",
+    "three",
+    "fflate",
+    "meshoptimizer",
+}
+
+
+def is_web_supplemented(pkg_name):
+    return pkg_name in WEB_SUPPLEMENTED_SCOPES or any(
+        pkg_name.startswith(prefix) for prefix in WEB_SUPPLEMENTED_SCOPES if prefix.endswith("/")
+    )
+
+
+def verify_lock_installed(root, source, mode):
+    lock_file = root / "package-lock.json"
+    if not lock_file.is_file() or lock_file.is_symlink():
+        return
+    lock_packages = read_json(lock_file).get("packages")
+    if not isinstance(lock_packages, dict) or not lock_packages:
+        return
+    base = source if mode == "manifest" else root
+    allow_web_supplement = mode == "manifest" and source == Path("/opt/openclaude/openclaude-v5-selfhost")
+    missing = []
+    for key, meta in sorted(lock_packages.items()):
+        if not isinstance(key, str) or not key.startswith("node_modules/"):
+            continue
+        if "/node_modules/" in key:
+            continue
+        if not isinstance(meta, dict) or meta.get("optional") or meta.get("link"):
+            continue
+        pkg_name = key[len("node_modules/"):]
+        if allow_web_supplement and is_web_supplemented(pkg_name):
+            continue
+        if (base / key / "package.json").is_file():
+            continue
+        if mode == "check" and (root / "packages/web-react" / key / "package.json").is_file():
+            continue
+        missing.append(pkg_name)
+    if missing:
+        sample = ", ".join(missing[:5])
+        more = f" 等共 {len(missing)} 项" if len(missing) > 5 else ""
+        raise ValueError(
+            f"donor node_modules 缺少必装依赖({sample}{more})，与 package-lock.json 漂移，请改用最新 donor（如 --donor /opt/openclaude/openclaude-v5-selfhost）或 --fresh"
+        )
+
+
 def main(mode, path, donor=""):
     root = Path(path).resolve(strict=True)
     pkgs = packages(root)
@@ -184,6 +239,8 @@ def main(mode, path, donor=""):
         if os.path.lexists(a) or os.path.lexists(b):
             if a.is_symlink() or b.is_symlink() or not a.is_file() or not b.is_file() or a.read_bytes() != b.read_bytes():
                 raise ValueError("package-lock.json 与 donor 冲突，请使用 --fresh")
+            if mode in ("manifest", "check"):
+                verify_lock_installed(root, source, mode)
     if mode != "manifest":
         if mode not in {"bind", "plan", "ensure", "check"}:
             raise ValueError("未知操作")

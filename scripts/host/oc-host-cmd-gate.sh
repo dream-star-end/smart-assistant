@@ -242,9 +242,143 @@ if [[ "$_RAW_CMD" == *"_OC_B64_CMD="* ]]; then
   fi
 fi
 
-# ─── Pure-bash quote-aware shell tokenizer ────────────────────────────────────
+# ─── Pure-bash quote- & heredoc-aware shell tokenizer ─────────────────────────
 _TOK_SEP=$'\x1f'
 _TOKENS=()
+_HEREDOC_BODIES=()
+_HEREDOC_QUOTED=()
+_HEREDOC_IS_SHELL=()
+_HD_DELIM=""
+_HD_STRIP=0
+_HD_QUOTED=0
+_HD_NEXT_POS=0
+_HD_BODY=""
+
+_parse_heredoc_op() {
+  local src="$1" pos="$2"
+  local len=${#src}
+  [[ "${src:pos:2}" == "<<" ]] || return 1
+  if (( pos > 0 )) && [[ "${src:pos-1:1}" == "<" ]]; then
+    return 1
+  fi
+  if (( pos + 2 < len )) && [[ "${src:pos+2:1}" == "<" ]]; then
+    return 1
+  fi
+  local p=$(( pos + 2 )) strip=0 quoted=0 delim="" ch
+  if (( p < len )) && [[ "${src:p:1}" == "-" ]]; then
+    strip=1
+    (( p += 1 ))
+  fi
+  while (( p < len )) && [[ "${src:p:1}" == ' ' || "${src:p:1}" == $'\t' ]]; do
+    (( p += 1 ))
+  done
+  while (( p < len )); do
+    ch="${src:p:1}"
+    case "$ch" in
+      ' '|$'\t'|$'\r'|$'\n'|';'|'|'|'&'|'('|')'|'<'|'>'|'#')
+        break
+        ;;
+      "'")
+        quoted=1
+        (( p += 1 ))
+        while (( p < len )) && [[ "${src:p:1}" != "'" ]]; do
+          delim+="${src:p:1}"
+          (( p += 1 ))
+        done
+        (( p < len )) && (( p += 1 ))
+        ;;
+      '"')
+        quoted=1
+        (( p += 1 ))
+        while (( p < len )) && [[ "${src:p:1}" != '"' ]]; do
+          if [[ "${src:p:1}" == '\' && $(( p + 1 )) -lt len ]]; then
+            delim+="${src:p+1:1}"
+            (( p += 2 ))
+          else
+            delim+="${src:p:1}"
+            (( p += 1 ))
+          fi
+        done
+        (( p < len )) && (( p += 1 ))
+        ;;
+      '\')
+        quoted=1
+        if (( p + 1 < len )); then
+          delim+="${src:p+1:1}"
+          (( p += 2 ))
+        else
+          (( p += 1 ))
+        fi
+        ;;
+      *)
+        delim+="$ch"
+        (( p += 1 ))
+        ;;
+    esac
+  done
+  [[ -n "$delim" ]] || return 1
+  _HD_DELIM="$delim"
+  _HD_STRIP="$strip"
+  _HD_QUOTED="$quoted"
+  _HD_NEXT_POS="$p"
+  return 0
+}
+
+_consume_heredoc_body() {
+  local src="$1" pos="$2" delim="$3" strip_tabs="$4"
+  local len=${#src} rest line cmp_line body=""
+  while (( pos < len )); do
+    rest="${src:pos}"
+    if [[ "$rest" == *$'\n'* ]]; then
+      line="${rest%%$'\n'*}"
+      (( pos += ${#line} + 1 ))
+    else
+      line="$rest"
+      pos=$len
+    fi
+    cmp_line="$line"
+    if (( strip_tabs )); then
+      while [[ "$cmp_line" == $'\t'* ]]; do
+        cmp_line="${cmp_line#$'\t'}"
+      done
+    fi
+    if [[ "$cmp_line" == "$delim" ]]; then
+      _HD_BODY="$body"
+      _HD_NEXT_POS="$pos"
+      return 0
+    fi
+    body+="${line}"$'\n'
+  done
+  _HD_BODY="$body"
+  _HD_NEXT_POS="$pos"
+  return 0
+}
+
+_line_has_shell_cmd() {
+  local seg=() tok cmd_base
+  for tok in "$@"; do
+    if [[ "$tok" == "$_TOK_SEP" ]]; then
+      if (( ${#seg[@]} > 0 )); then
+        _skip_command_wrappers "${seg[@]}"
+        if (( _SKIP_POS < ${#seg[@]} )); then
+          cmd_base="${seg[_SKIP_POS]##*/}"
+          case "$cmd_base" in bash|sh|dash|zsh|source|'.') return 0 ;; esac
+        fi
+        seg=()
+      fi
+    else
+      seg+=("$tok")
+    fi
+  done
+  if (( ${#seg[@]} > 0 )); then
+    _skip_command_wrappers "${seg[@]}"
+    if (( _SKIP_POS < ${#seg[@]} )); then
+      cmd_base="${seg[_SKIP_POS]##*/}"
+      case "$cmd_base" in bash|sh|dash|zsh|source|'.') return 0 ;; esac
+    fi
+  fi
+  return 1
+}
 
 _tokenize_shell_cmd() {
   local src="$1"
@@ -252,7 +386,12 @@ _tokenize_shell_cmd() {
   local i=0 ch next
   local cur="" has_cur=0
   local in_sq=0 in_dq=0
+  local line_tok_start=0
+  local -a hd_delims=() hd_strips=() hd_quoteds=()
   _TOKENS=()
+  _HEREDOC_BODIES=()
+  _HEREDOC_QUOTED=()
+  _HEREDOC_IS_SHELL=()
 
   while (( i < len )); do
     ch="${src:i:1}"
@@ -315,7 +454,56 @@ _tokenize_shell_cmd() {
           cur+="$ch"
         fi
         ;;
-      ';'|$'\n'|'('|')')
+      '<')
+        if _parse_heredoc_op "$src" "$i"; then
+          local hd_op="<<"
+          if (( has_cur )); then
+            if [[ "$cur" =~ ^[0-9]+$ ]]; then
+              hd_op="${cur}<<"
+            else
+              _TOKENS+=("$cur")
+            fi
+            cur=""
+            has_cur=0
+          fi
+          _TOKENS+=("$hd_op" "$_HD_DELIM")
+          hd_delims+=("$_HD_DELIM")
+          hd_strips+=("$_HD_STRIP")
+          hd_quoteds+=("$_HD_QUOTED")
+          i="$_HD_NEXT_POS"
+          continue
+        fi
+        cur+="$ch"
+        has_cur=1
+        ;;
+      $'\n')
+        if (( has_cur )); then
+          _TOKENS+=("$cur")
+          cur=""
+          has_cur=0
+        fi
+        _TOKENS+=("$_TOK_SEP")
+        (( i += 1 ))
+        if (( ${#hd_delims[@]} > 0 )); then
+          local line_is_shell=0 hk
+          if (( ${#_TOKENS[@]} > line_tok_start )) && _line_has_shell_cmd "${_TOKENS[@]:line_tok_start}"; then
+            line_is_shell=1
+          fi
+          for (( hk = 0; hk < ${#hd_delims[@]}; hk += 1 )); do
+            _consume_heredoc_body "$src" "$i" "${hd_delims[hk]}" "${hd_strips[hk]}"
+            i="$_HD_NEXT_POS"
+            _HEREDOC_BODIES+=("$_HD_BODY")
+            _HEREDOC_QUOTED+=("${hd_quoteds[hk]}")
+            _HEREDOC_IS_SHELL+=("$line_is_shell")
+          done
+          hd_delims=()
+          hd_strips=()
+          hd_quoteds=()
+        fi
+        line_tok_start=${#_TOKENS[@]}
+        continue
+        ;;
+      ';'|'('|')')
         if (( has_cur )); then
           _TOKENS+=("$cur")
           cur=""
@@ -697,6 +885,9 @@ _skip_command_wrappers() {
       '>'*|'<'*|'1>'*|'2>'*|'&>'*)
         (( pos += 1 )); continue ;;
     esac
+    if [[ "$tok" == *'<<' && "${tok%'<<'}" =~ ^[0-9]+$ ]]; then
+      (( pos += 2 )); continue
+    fi
     if [[ "$tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
       (( pos += 1 )); continue
     fi
@@ -1248,56 +1439,85 @@ _classify_segment() {
 # hide heavy work inside arguments, while single-quoted `'$(npx tsc -b)'` stays light.
 _CMD_SUBSTS=()
 
-_extract_cmd_substs() {
+_extract_cmd_substs_scan() {
   local src="$1"
+  local heredoc_expand="${2:-0}"
   local len=${#src}
   local i=0 ch next
   local in_sq=0 in_dq=0
-  _CMD_SUBSTS=()
+  local -a e_delims=() e_strips=() e_quoteds=()
 
   while (( i < len )); do
     ch="${src:i:1}"
-    if (( in_sq )); then
-      if [[ "$ch" == "'" ]]; then
-        in_sq=0
-      fi
-      (( i += 1 ))
-      continue
-    fi
-
-    if (( in_dq )); then
+    if (( heredoc_expand )); then
       if [[ "$ch" == '\' && $(( i + 1 )) -lt len ]]; then
         (( i += 2 ))
-        continue
-      elif [[ "$ch" == '"' ]]; then
-        in_dq=0
-        (( i += 1 ))
         continue
       fi
     else
-      if [[ "$ch" == '\' && $(( i + 1 )) -lt len ]]; then
-        (( i += 2 ))
-        continue
-      elif [[ "$ch" == "'" ]]; then
-        in_sq=1
+      if (( in_sq )); then
+        if [[ "$ch" == "'" ]]; then
+          in_sq=0
+        fi
         (( i += 1 ))
         continue
-      elif [[ "$ch" == '"' ]]; then
-        in_dq=1
-        (( i += 1 ))
-        continue
-      elif [[ "$ch" == '#' ]] && { (( i == 0 )) || [[ "${src:i-1:1}" == ' ' || "${src:i-1:1}" == $'\t' || "${src:i-1:1}" == $'\n' || "${src:i-1:1}" == ';' ]]; }; then
-        while (( i < len )) && [[ "${src:i:1}" != $'\n' ]]; do
+      fi
+
+      if (( in_dq )); then
+        if [[ "$ch" == '\' && $(( i + 1 )) -lt len ]]; then
+          (( i += 2 ))
+          continue
+        elif [[ "$ch" == '"' ]]; then
+          in_dq=0
           (( i += 1 ))
-        done
-        continue
+          continue
+        fi
+      else
+        if [[ "$ch" == '\' && $(( i + 1 )) -lt len ]]; then
+          (( i += 2 ))
+          continue
+        elif [[ "$ch" == "'" ]]; then
+          in_sq=1
+          (( i += 1 ))
+          continue
+        elif [[ "$ch" == '"' ]]; then
+          in_dq=1
+          (( i += 1 ))
+          continue
+        elif [[ "$ch" == '#' ]] && { (( i == 0 )) || [[ "${src:i-1:1}" == ' ' || "${src:i-1:1}" == $'\t' || "${src:i-1:1}" == $'\n' || "${src:i-1:1}" == ';' ]]; }; then
+          while (( i < len )) && [[ "${src:i:1}" != $'\n' ]]; do
+            (( i += 1 ))
+          done
+          continue
+        elif [[ "$ch" == '<' ]] && _parse_heredoc_op "$src" "$i"; then
+          e_delims+=("$_HD_DELIM")
+          e_strips+=("$_HD_STRIP")
+          e_quoteds+=("$_HD_QUOTED")
+          i="$_HD_NEXT_POS"
+          continue
+        elif [[ "$ch" == $'\n' ]] && (( ${#e_delims[@]} > 0 )); then
+          (( i += 1 ))
+          local ek
+          for (( ek = 0; ek < ${#e_delims[@]}; ek += 1 )); do
+            _consume_heredoc_body "$src" "$i" "${e_delims[ek]}" "${e_strips[ek]}"
+            i="$_HD_NEXT_POS"
+            if (( e_quoteds[ek] == 0 )); then
+              _extract_cmd_substs_scan "$_HD_BODY" 1
+            fi
+          done
+          e_delims=()
+          e_strips=()
+          e_quoteds=()
+          continue
+        fi
       fi
     fi
 
-    # $(...) command substitution (active both unquoted and inside double quotes)
+    # $(...) command substitution (active unquoted, inside double quotes, and inside unquoted heredocs)
     if [[ "$ch" == '$' && $(( i + 1 )) -lt len && "${src:i+1:1}" == '(' ]]; then
       (( i += 2 ))
       local pdepth=1 sub="" s_sq=0 s_dq=0 sch
+      local -a sub_delims=() sub_strips=()
       while (( i < len && pdepth > 0 )); do
         sch="${src:i:1}"
         if (( s_sq )); then
@@ -1321,6 +1541,31 @@ _extract_cmd_substs() {
           elif [[ "$sch" == '"' ]]; then
             s_dq=1
             sub+="$sch"
+          elif [[ "$sch" == '#' ]] && { [[ -z "$sub" ]] || [[ "${sub: -1}" == ' ' || "${sub: -1}" == $'\t' || "${sub: -1}" == $'\n' || "${sub: -1}" == ';' ]]; }; then
+            while (( i < len )) && [[ "${src:i:1}" != $'\n' ]]; do
+              sub+="${src:i:1}"
+              (( i += 1 ))
+            done
+            continue
+          elif [[ "$sch" == '<' ]] && _parse_heredoc_op "$src" "$i"; then
+            sub+="${src:i:_HD_NEXT_POS-i}"
+            sub_delims+=("$_HD_DELIM")
+            sub_strips+=("$_HD_STRIP")
+            i="$_HD_NEXT_POS"
+            continue
+          elif [[ "$sch" == $'\n' ]] && (( ${#sub_delims[@]} > 0 )); then
+            sub+=$'\n'
+            (( i += 1 ))
+            local sk body_start
+            for (( sk = 0; sk < ${#sub_delims[@]}; sk += 1 )); do
+              body_start="$i"
+              _consume_heredoc_body "$src" "$i" "${sub_delims[sk]}" "${sub_strips[sk]}"
+              sub+="${src:body_start:_HD_NEXT_POS-body_start}"
+              i="$_HD_NEXT_POS"
+            done
+            sub_delims=()
+            sub_strips=()
+            continue
           elif [[ "$sch" == '(' ]]; then
             (( pdepth += 1 ))
             sub+="$sch"
@@ -1341,7 +1586,7 @@ _extract_cmd_substs() {
       continue
     fi
 
-    # `...` backtick command substitution (active both unquoted and inside double quotes)
+    # `...` backtick command substitution (active unquoted, inside double quotes, and inside unquoted heredocs)
     if [[ "$ch" == '`' ]]; then
       (( i += 1 ))
       local bsub="" bch
@@ -1373,6 +1618,11 @@ _extract_cmd_substs() {
   done
 }
 
+_extract_cmd_substs() {
+  _CMD_SUBSTS=()
+  _extract_cmd_substs_scan "$1" 0
+}
+
 # Classifies $1 across all segments and command substitutions.
 # Sets _CMD_TIER to max tier (0=light, 1=medium, 2=heavy) and _LAST_MATCH_KIND to
 # the sanitized kind of the highest-tier triggering segment (or first meaningful
@@ -1393,6 +1643,11 @@ _classify_cmd_tier() {
   if [[ "$cmd_str" == *tsc* || "$cmd_str" == *typecheck* || "$cmd_str" == *build* || "$cmd_str" == *bundle* ]]; then seek_ts=1; fi
 
   _tokenize_shell_cmd "$cmd_str"
+  local -a local_hd_bodies=() local_hd_is_shell=()
+  if (( ${#_HEREDOC_BODIES[@]} > 0 )); then
+    local_hd_bodies=("${_HEREDOC_BODIES[@]}")
+    local_hd_is_shell=("${_HEREDOC_IS_SHELL[@]}")
+  fi
   if (( ${#_TOKENS[@]} > 0 )); then
     local local_tokens=("${_TOKENS[@]}")
     local tok_count=${#local_tokens[@]}
@@ -1438,6 +1693,25 @@ _classify_cmd_tier() {
         first_light_kind="$_SEG_KIND"
       fi
     fi
+  fi
+
+  # Recursively classify heredoc bodies fed to shell interpreters (e.g. bash <<'EOF' / cat <<'EOF' | sh)
+  if (( depth < 4 && ${#local_hd_bodies[@]} > 0 )); then
+    local hidx
+    for (( hidx = 0; hidx < ${#local_hd_bodies[@]}; hidx += 1 )); do
+      if (( local_hd_is_shell[hidx] )); then
+        _classify_cmd_tier "${local_hd_bodies[hidx]}" $(( depth + 1 ))
+        if (( _CMD_TIER > max_tier )); then
+          max_tier="$_CMD_TIER"
+          match_kind="${_LAST_MATCH_KIND:-}"
+          if (( max_tier >= 2 && !seek_ts && (!seek_inventory || _IO_INVENTORY) )); then
+            _CMD_TIER=2
+            _LAST_MATCH_KIND="${match_kind:-heavy}"
+            return 0
+          fi
+        fi
+      fi
+    done
   fi
 
   # Also recursively classify any $(...) / `...` command substitutions outside single quotes

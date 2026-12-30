@@ -173,6 +173,23 @@ check_class light "echo '\$(npx tsc -b)'" 'cmd-subst(single-quoted literal $())'
 check_class light 'echo '\''`vitest run`'\''' 'cmd-subst(single-quoted literal backticks)'
 check_class light 'git commit -m "fix tsc"' 'plain double-quoted text'
 
+# Heredoc-aware classification: quoted heredocs fed to non-shell commands are literal data
+# (e.g. gh pr create --body "$(cat <<'PRBODY' ... `vite build` ... PRBODY)"), while unquoted
+# heredocs still expand $()/`` and shell interpreters (bash/sh) still classify their heredoc bodies.
+pr_body_cmd=$'gh pr create --title "perf" --body "$(cat <<\'PRBODY\'\n## 改动\n- don\'t break (a)\n- `vite build`: ok\n- `tsc -p packages/web-react/tsconfig.json`: ok\n$(npm run build)\nvite build\nPRBODY\n)"'
+check_class light "$pr_body_cmd" 'heredoc(quoted PR body with backticks, parens and apostrophe)'
+check_class light $'cat <<\'EOF\' > /tmp/note.md\nvite build\n`tsc -b`\n$(npm run build)\nEOF' 'heredoc(quoted literal body to cat)'
+check_class light $'cat <<-\'EOF\'\n\t`vite build`\n\tEOF' 'heredoc(quoted tab-stripped delim)'
+check_class light $'cat <<EOF\nvite build\nEOF' 'heredoc(unquoted plain text line without subst)'
+check_class heavy $'cat <<EOF\n$(npx tsc -b)\nEOF' 'heredoc(unquoted $() expansion stays heavy)'
+check_class heavy $'cat <<EOF\ndon\'t skip `vitest run`\nEOF' 'heredoc(unquoted apostrophe + backtick stays heavy)'
+check_class heavy $'bash <<\'EOF\'\nnpx tsc -b\nEOF' 'heredoc(quoted body fed to bash stays heavy)'
+check_class heavy $'cat <<\'EOF\' | sh\nnpm run build\nEOF' 'heredoc(quoted body piped to sh stays heavy)'
+check_class heavy $'<<\'EOF\' bash\ntsc -b\nEOF' 'heredoc(leading redir to bash stays heavy)'
+check_class heavy $'0<<\'EOF\' bash\ntsc -b\nEOF' 'heredoc(numeric fd redir to bash stays heavy)'
+check_class light "cat <<<'\$(npx tsc -b)'" 'here-string(single-quoted stays light)'
+check_class heavy 'cat <<< "$(npx tsc -b)"' 'here-string(double-quoted $() stays heavy)'
+
 check_class light "$(make_host_wrapper_cmd 'git status' 's-light')" 'wrapper(git status)'
 check_class light 'git commit -m "fix tsc and vitest"'
 check_class light 'gh pr create --title "fix tsc"'
