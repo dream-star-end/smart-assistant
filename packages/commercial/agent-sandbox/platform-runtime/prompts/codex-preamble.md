@@ -53,9 +53,9 @@ migrate it into a parallel platform store.
 
 The current exposed tool list is authoritative. CCB-style tool names in platform
 guides are conventions, not a guarantee that this Codex runtime provides them.
-For file delivery follow `Platform capabilities` below. Load UI protocols on
-demand via `skill_view("intelligent-ui")` or `skill_view("openui")` first (no
-Bash or `| head` truncation needed; each doc is <6KB); use
+For file delivery follow `Platform capabilities` below. Read UI guides in full
+on demand via `skill_view("intelligent-ui")` or `skill_view("openui")` first
+(no Bash or `| head` truncation needed). Use
 `/run/oc/platform/current/bin/oc-system skill ui`, `skill openui`, or
 `skill ui-preview` when `skill_view` is unavailable or for subtopics/previews.
 When structured comparisons or evaluation metrics are rendered in `ui` tables or

@@ -128,11 +128,11 @@ export const MCP_BATCH_RUNNER_LIMITS: readonly LimitDeclaration[] = Object.freez
     tier: 'L2_budget',
     unit: 'bytes',
     rationale:
-      'Cap each mcp.call return payload at 16 KiB UTF-8 so a single verbose MCP response cannot blow script or LLM context',
+      'Keep common JSON responses structured while bounding the UTF-8 payload of a single mcp.call',
     onHit: 'truncate_with_ref',
     owner: 'mcp-memory',
     tunable: true,
-    value: 16 * 1024,
+    value: 64 * 1024,
   }),
   Object.freeze({
     id: MCP_BATCH_RUNNER_LIMIT_IDS.maxTotalOutputBytes,
@@ -140,11 +140,11 @@ export const MCP_BATCH_RUNNER_LIMITS: readonly LimitDeclaration[] = Object.freez
     tier: 'L2_budget',
     unit: 'bytes',
     rationale:
-      'Cap total buffered print/console stdout returned from a batch run at 64 KiB UTF-8 to protect turn context budgets',
+      'Allow several full step results while bounding the UTF-8 size of the combined batch output',
     onHit: 'truncate_with_ref',
     owner: 'mcp-memory',
     tunable: true,
-    value: 64 * 1024,
+    value: 256 * 1024,
   }),
   Object.freeze({
     id: MCP_BATCH_RUNNER_LIMIT_IDS.maxToolDescriptionChars,
@@ -152,11 +152,11 @@ export const MCP_BATCH_RUNNER_LIMITS: readonly LimitDeclaration[] = Object.freez
     tier: 'L2_budget',
     unit: 'chars',
     rationale:
-      'Truncate slim MCP tool descriptions to 512 chars so --list-tools output stays compact for LLM consumption',
+      'Retain localized instructions and parameter guidance while bounding each MCP catalog description',
     onHit: 'truncate_with_ref',
     owner: 'mcp-memory',
     tunable: true,
-    value: 512,
+    value: 4_096,
   }),
   Object.freeze({
     id: MCP_BATCH_RUNNER_LIMIT_IDS.maxStderrTailBytes,

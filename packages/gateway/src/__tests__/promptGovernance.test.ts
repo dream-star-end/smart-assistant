@@ -89,14 +89,17 @@ const { installMemoryControlsPort } = await import('../memoryTurnObserver.js')
 installMemoryControlsPort()
 
 describe('OCV5-840 single-slot UTF-8 budgets & three-bucket skills', () => {
-  it('SOUL clips oversized CJK persona to <= 8192 UTF-8 bytes with source path hint', () => {
+  it('SOUL retains larger CJK personas, clipping oversized ones with a source hint', () => {
     const agentId = 'soul-cap-agent'
     const agentDir = join(TEST_HOME, 'agents', agentId)
     mkdirSync(agentDir, { recursive: true })
     const soulFile = join(agentDir, 'SOUL.md')
     const headMarker = 'HEAD_IDENTITY_RULE_START'
     const tailMarker = 'TAIL_FINAL_GUARD_END'
-    writeFileSync(soulFile, `${headMarker}\n${'中'.repeat(5000)}\n${tailMarker}`)
+    const extended = `${headMarker}\n${'中'.repeat(4_000)}\n${tailMarker}`
+    writeFileSync(soulFile, extended)
+    assert.ok(buildSoulSlot({ agentId })?.content.includes(extended))
+    writeFileSync(soulFile, `${headMarker}\n${'中'.repeat(8_000)}\n${tailMarker}`)
 
     const slot = buildSoulSlot({ agentId })
     assert.ok(slot)
@@ -132,7 +135,7 @@ describe('OCV5-840 single-slot UTF-8 budgets & three-bucket skills', () => {
     )
     assert.match(indexPart, /索引已截断/)
 
-    const projIndex = Array.from({ length: 80 }, (_, i) => `- [项目${i}](memory/p${i}.md) — ${'项'.repeat(60)}`).join('\n')
+    const projIndex = Array.from({ length: 160 }, (_, i) => `- [项目${i}](memory/p${i}.md) — ${'项'.repeat(60)}`).join('\n')
     const projSlot = await buildProjectMemorySlot({
       agentId,
       provider: 'ccb',
@@ -156,23 +159,25 @@ describe('OCV5-840 single-slot UTF-8 budgets & three-bucket skills', () => {
     })
     assert.ok(projSlot)
     const projIndexPart = projSlot.content.split('## 项目索引\n\n')[1] ?? ''
+    assert.ok(utf8(projIndexPart) > 16 * 1024)
+    assert.match(projIndexPart, /索引已截断/)
     assert.ok(
       utf8(projIndexPart) <= PROJECT_MEMORY_MAX_BYTES,
       `PROJECT_MEMORY index UTF-8 bytes ${utf8(projIndexPart)} exceeded ${PROJECT_MEMORY_MAX_BYTES}`,
     )
   })
 
-  it('three-bucket SKILLS prevents user skills from evicting platform skills, ranks user skills by Frecency, and caps at 3600B', async () => {
+  it('three-bucket SKILLS prevents user skills from evicting platform skills, ranks user skills by Frecency, and retains all three buckets with long CJK summaries', async () => {
     const agentId = 'bucket-skills-agent'
-    // Seed 8 platform skills (priorities 90..20)
-    for (let i = 0; i < 8; i++) {
-      writeSkill(BASELINE_SKILLS, `plat-core-${i}`, `Platform core capability ${i} ${'x'.repeat(220)}`, 90 - i * 10)
+    const long = `${'描'.repeat(318)}🦊${'说明'.repeat(20)}`
+    for (let i = 0; i < 12; i++) {
+      writeSkill(BASELINE_SKILLS, `plat-core-${i}`, long, 95 - i * 5)
     }
-    // Seed 25 user skills alphabetically a..y plus a hot 'zzz-hot-skill'
+    // Seed 20 user skills alphabetically a..t plus a hot 'zzz-hot-skill'
     const userSkillsDir = join(TEST_HOME, 'agents', agentId, 'skills')
     for (let i = 0; i < 20; i++) {
       const prefix = String.fromCharCode(97 + i)
-      writeSkill(userSkillsDir, `${prefix}-cold-user-${i}`, `Cold user skill ${i} ${'描'.repeat(100)}`)
+      writeSkill(userSkillsDir, `${prefix}-cold-user-${i}`, long)
     }
     writeSkill(userSkillsDir, 'zzz-hot-user', 'Frequently used hot skill that must beat alphabetical cold skills')
 
@@ -196,8 +201,8 @@ describe('OCV5-840 single-slot UTF-8 budgets & three-bucket skills', () => {
         instructions: null,
         projectMdSha256: null,
         skills: [
-          { name: 'proj-alpha', description: 'Bound project skill alpha', files: [], treeSha256: '0'.repeat(64), skillMd: '' },
-          { name: 'proj-beta', description: 'Bound project skill beta', files: [], treeSha256: '0'.repeat(64), skillMd: '' },
+          { name: 'proj-alpha', description: long, files: [], treeSha256: '0'.repeat(64), skillMd: '' },
+          { name: 'proj-beta', description: long, files: [], treeSha256: '0'.repeat(64), skillMd: '' },
         ],
         skillManifestSha256: '0'.repeat(64),
         officialMemory: [],
@@ -214,7 +219,11 @@ describe('OCV5-840 single-slot UTF-8 budgets & three-bucket skills', () => {
     assert.ok(slot.content.includes('**plat-core-1**'))
     // Hot user skill beats alphabetical cold user skills
     assert.ok(slot.content.includes('**zzz-hot-user**'))
-    // Each rendered description line obeys <= 160 chars description cap
+    assert.ok(utf8(slot.content) > 16 * 1024)
+    assert.equal(slot.content.match(/\[platform\]/g)?.length, 12)
+    assert.equal(slot.content.match(/\[user\]/g)?.length, 6)
+    assert.match(slot.content, /描{318}…/)
+    assert.equal(Buffer.from(slot.content).toString('utf8'), slot.content)
     for (const line of slot.content.split('\n').filter((l) => l.startsWith('- **'))) {
       const desc = line.split(' — ')[1] ?? ''
       assert.ok(desc.length <= SKILLS_DESCRIPTION_MAX_CHARS, `desc len=${desc.length}`)

@@ -36,6 +36,7 @@ import {
   isProjectContextEnabled,
   loadFrozenProjectContext,
   loadProjectContext,
+  PROJECT_INSTRUCTIONS_INJECT_MAX,
   parseProjectWorkspace,
   resolveProjectCwd,
   type FrozenProjectContext,
@@ -110,7 +111,7 @@ import { taskboardRunControls } from './runControl.js'
 
 const PRIORITY_RANK: Record<TicketPriority, number> = { P0: 0, P1: 1, P2: 2, P3: 3 }
 const TERMINAL = new Set(['done', 'canceled'])
-export const STAGE_PROJECT_CONTEXT_MAX_CHARS = 4000
+export const STAGE_PROJECT_CONTEXT_MAX_CHARS = PROJECT_INSTRUCTIONS_INJECT_MAX
 export const STAGE_PROJECT_CONTEXT_TRUNC = '…[截断]'
 
 function clipStageProjectContext(text: string, max = STAGE_PROJECT_CONTEXT_MAX_CHARS): string {
@@ -155,7 +156,8 @@ export function formatStageProjectContext(snap: {
     out = render(instructions, kept, omitted)
   }
   if (out.length <= STAGE_PROJECT_CONTEXT_MAX_CHARS) return out
-  return clipStageProjectContext(out)
+  // Even the omitted-skills notice would displace the end of a valid instruction.
+  return clipStageProjectContext(instructions)
 }
 
 /**

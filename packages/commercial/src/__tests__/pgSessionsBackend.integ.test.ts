@@ -860,13 +860,15 @@ describe("pgSessionsBackend contract", () => {
 
   maybe("chat_projects CRUD + 删项目只解绑会话 + list 派生 runState", async () => {
     await backend.upsertClientSession(mkSession({ id: "s-proj-1" }));
-    const created = await backend.createChatProject("u-1", { name: "  工作  ", color: "blue" });
+    const instructions = "规".repeat(12_000);
+    const created = await backend.createChatProject("u-1", { name: "  工作  ", color: "blue", instructions });
     assert.equal(created.ok, true);
     if (!created.ok) return;
     assert.equal(created.project.name, "工作");
     assert.equal(created.project.color, "blue");
     assert.equal(created.project.sessionCount, 0);
 
+    assert.equal(created.project.instructions, instructions);
     const other = await backend.updateChatProject("u-other", created.project.id, { name: "hack" });
     assert.equal(other.ok, false);
     if (!other.ok) assert.equal(other.error, "not_found");
@@ -876,6 +878,12 @@ describe("pgSessionsBackend contract", () => {
       pinned: true,
     });
     assert.equal(patched.ok, true);
+    assert.equal(await backend.getSessionProjectInstructions("s-proj-1"), instructions);
+    const edited = `${"新".repeat(11_998)}末尾`;
+    assert.ok((await backend.updateChatProject("u-1", created.project.id, { instructions: edited })).ok);
+    const rejected = await backend.updateChatProject("u-1", created.project.id, { instructions: `${edited}多` });
+    assert.deepEqual(rejected, { ok: false, error: "invalid_instructions" });
+    assert.equal(await backend.getSessionProjectInstructions("s-proj-1"), edited);
     const listed = await backend.listChatProjects("u-1");
     assert.equal(listed.find((p) => p.id === created.project.id)?.sessionCount, 1);
 

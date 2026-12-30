@@ -146,7 +146,9 @@ describe('formatStageProjectContext', () => {
     assert.match(fromSkills ?? '', /alpha/)
   })
 
-  it('最终注入串整体 ≤4k：说明优先，技能按需裁剪并留截断标记', () => {
+  it('完整保留 12,000 字符的项目说明；技能按剩余空间裁剪', () => {
+    const full = `${'规'.repeat(11_998)}末尾`
+    assert.equal(formatStageProjectContext({ instructions: full, skillOverlay: ['board-ops'] }), full)
     const longIns = '项'.repeat(STAGE_PROJECT_CONTEXT_MAX_CHARS + 1)
     const clipped = formatStageProjectContext({ instructions: longIns, skillOverlay: ['board-ops'] })
     assert.ok(clipped)
@@ -158,14 +160,14 @@ describe('formatStageProjectContext', () => {
     const exact = formatStageProjectContext({ instructions: '优'.repeat(STAGE_PROJECT_CONTEXT_MAX_CHARS) })
     assert.equal(exact?.length, STAGE_PROJECT_CONTEXT_MAX_CHARS)
 
-    const many = Array.from({ length: 1000 }, (_, i) => `skill-${String(i).padStart(4, '0')}`)
+    const many = Array.from({ length: 2000 }, (_, i) => `skill-${String(i).padStart(4, '0')}`)
     const listed = formatStageProjectContext({ instructions: '短说明', skillOverlay: many })
     assert.ok(listed)
     assert.ok(listed.length <= STAGE_PROJECT_CONTEXT_MAX_CHARS, `got ${listed.length}`)
     assert.match(listed, /短说明/)
     assert.match(listed, new RegExp(STAGE_PROJECT_CONTEXT_TRUNC.replace(/[[\]]/g, '\\$&')))
     assert.match(listed, /skill-0000/)
-    assert.doesNotMatch(listed, /skill-0999/)
+    assert.doesNotMatch(listed, /skill-1999/)
   })
 })
 

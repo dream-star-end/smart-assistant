@@ -45,8 +45,9 @@ describe('buildProjectSlot', () => {
     assert.equal(await buildProjectSlot({ agentId: 'main', projectInstructions: null }), null)
   })
 
-  it('截断控制字符与 4000 上限', async () => {
-    const dirty = `ok\u0000\u0007${'x'.repeat(5000)}`
+  it('去除控制字符后完整注入 12,000 字符，并裁掉超出部分', async () => {
+    const full = `${'规'.repeat(11_998)}结尾`
+    const dirty = `\u0000\u0007${full}超额`
     const slot = await buildProjectSlot({
       agentId: 'main',
       projectInstructions: dirty,
@@ -57,8 +58,8 @@ describe('buildProjectSlot', () => {
       slot.content.indexOf(PROJECT_INSTRUCTIONS_START),
       slot.content.indexOf(PROJECT_INSTRUCTIONS_END),
     )
-    assert.ok(body.length < 5200)
-    assert.ok(!body.includes('x'.repeat(4001)))
+    assert.ok(body.trimEnd().endsWith(full))
+    assert.doesNotMatch(body, /超额/)
   })
 
   it('剥掉用户伪造的围栏起止标记,只保留一层真实围栏', async () => {

@@ -189,16 +189,17 @@ describe("协议文案", () => {
     assert.equal(v.tabs[1]!.block.type, "table");
   });
 
-  test("防截断硬门：分拆后 4 份参考文档与 2 份 SkillStore 技能均 <= 6000 字节且无扫描风险", () => {
-    const docs: Array<[string, string, number]> = [
-      ["references/ui.md", CORE_UI_PROTOCOL, 6000],
-      ["references/openui.md", OPENUI_PROTOCOL, 6000],
-      ["references/openui-visual.md", OPENUI_VISUAL_PROTOCOL, 6000],
-      ["references/openui-science.md", OPENUI_SCIENCE_PROTOCOL, 4800],
-      ["skills/intelligent-ui/SKILL.md", SKILL_INTELLIGENT_UI, 6000],
-      ["skills/openui/SKILL.md", SKILL_OPENUI, 6000],
+  test("按需读取的 4 份 UI 参考文档与 2 份 SkillStore 技能共用单篇体积预算且无扫描风险", () => {
+    const maxBytes = 12 * 1024;
+    const docs: Array<[string, string]> = [
+      ["references/ui.md", CORE_UI_PROTOCOL],
+      ["references/openui.md", OPENUI_PROTOCOL],
+      ["references/openui-visual.md", OPENUI_VISUAL_PROTOCOL],
+      ["references/openui-science.md", OPENUI_SCIENCE_PROTOCOL],
+      ["skills/intelligent-ui/SKILL.md", SKILL_INTELLIGENT_UI],
+      ["skills/openui/SKILL.md", SKILL_OPENUI],
     ];
-    for (const [label, body, maxBytes] of docs) {
+    for (const [label, body] of docs) {
       const bytes = Buffer.byteLength(body, "utf8");
       assert.ok(bytes > 800 && bytes <= maxBytes, `${label} size=${bytes}B (limit ${maxBytes}B)`);
       assert.doesNotMatch(

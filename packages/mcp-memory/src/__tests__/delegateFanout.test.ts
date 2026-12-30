@@ -1,14 +1,15 @@
 /**
- * delegate_tasks(fan-out)纯逻辑测试:入参校验 + 结果聚合 + 单项失败隔离。
- *
- * 只测 delegateFanout.ts 的纯函数(index.ts 是带顶层 await + stdio server.connect 的
- * 入口模块,不适合直接 import);handleDelegateTasks 的编排(Promise.all 各自 POST
- * /delegate)在 gateway 侧经既有 delegate 路径 + 资源闸测试覆盖。
+ * delegate_tasks: 入参校验、结果聚合、单项失败隔离和本地 HTTP 端到端回执预算。
  *
  * Run: npx tsx --test packages/mcp-memory/src/__tests__/delegateFanout.test.ts
  */
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import { describe, it } from 'node:test'
+import { handleDelegateTasks } from '../memoryServerDelegate.js'
+import { createMcpMemorySession } from '../memoryServerSession.js'
+import { createMcpSessionContext } from '../sessionContext.js'
+import { runDelegateWaitLoop } from '../delegateWaitCli.js'
 
 import {
   type FanoutItemResult,
@@ -278,4 +279,43 @@ describe('delegateCursorFastPath — memberName / workspacePath / workspaceBranc
       text: '✅ 委派完成 (agent: main)\n\nok\n\nsessionKey=sk\n下次同一成员续跑请传 resumeSessionKey。',
     })
   })
+})
+
+it('MCP fan-out and CLI wait split the same body budget before adding member metadata', async t => {
+  const output = '首'.repeat(6_000) + '尾'.repeat(6_000)
+  const done = (jobId: string) => JSON.stringify({
+    status: 'done', httpStatus: 200, jobId, ok: true, output, sessionKey: `sk-${jobId}`,
+  })
+  const gateway = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (req.url === '/api/delegate/wait') res.end(done(body.jobId))
+    else if (req.url === '/api/agents/worker/delegate' && body.async) {
+      res.end(JSON.stringify({ status: 'running', jobId: body.goal }))
+    } else res.writeHead(400).end('unexpected request')
+  })
+  await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve))
+  t.after(() => { gateway.close() })
+  const address = gateway.address()
+  assert.ok(address && typeof address !== 'string')
+  const session = createMcpMemorySession(createMcpSessionContext({
+    OPENCLAUDE_AGENT_ID: 'main', OPENCLAUDE_GATEWAY_PORT: String(address.port),
+  }))
+  t.after(() => session.localCli.shutdown())
+  for (const [count, kept] of [[1, 12_000], [2, 12_000], [3, 8_000], [4, 6_000]] as const) {
+    const jobIds = Array.from({ length: count }, (_, i) => `task-${i}`)
+    const tasks = jobIds.map(goal => ({ goal, agentId: 'worker' }))
+    const result = await handleDelegateTasks(session, { tasks })
+    const cli = await runDelegateWaitLoop({
+      jobIds, pollWaitMs: 20, waitOnce: async jobId => ({ statusCode: 200, body: done(jobId) }),
+    })
+    assert.equal(cli.exitCode, 0)
+    for (const text of [result.content[0]!.text, cli.stdout]) {
+      assert.equal(text.match(/中间省略/g)?.length ?? 0, count > 2 ? count : 0)
+      assert.equal(text.match(/首/g)?.length, count * kept / 2)
+      assert.equal(text.match(/尾/g)?.length, count * kept / 2)
+      for (const jobId of jobIds) assert.ok(text.includes(`sessionKey=sk-${jobId}`))
+    }
+  }
 })

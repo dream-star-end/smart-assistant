@@ -9,6 +9,7 @@ import {
   type LimitRegistry,
   createLimitRegistry,
 } from '@openclaude/kernel'
+import { PROJECT_INSTRUCTIONS_MAX_CHARS } from '@openclaude/protocol/taskboardTypes'
 
 export const SESSIONS_DB_PROJECTS_LIMIT_IDS = {
   chatProjectNameMax: 'sessions_db_projects.chat_project.name_max_chars',
@@ -53,7 +54,7 @@ export const SESSIONS_DB_PROJECTS_LIMITS: readonly LimitDeclaration[] = Object.f
     onHit: 'fail_loud',
     owner: 'storage-projects',
     tunable: true,
-    value: 4_000,
+    value: PROJECT_INSTRUCTIONS_MAX_CHARS,
   }),
   Object.freeze({
     id: SESSIONS_DB_PROJECTS_LIMIT_IDS.chatProjectColorMax,
@@ -89,7 +90,7 @@ export const SESSIONS_DB_PROJECTS_LIMITS: readonly LimitDeclaration[] = Object.f
     onHit: 'truncate_with_ref',
     owner: 'storage-projects',
     tunable: true,
-    value: 4_000,
+    value: PROJECT_INSTRUCTIONS_MAX_CHARS,
   }),
   Object.freeze({
     id: SESSIONS_DB_PROJECTS_LIMIT_IDS.assetNameMax,

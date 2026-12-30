@@ -277,7 +277,7 @@ export function evaluateSlotLedgerRatchet(
   measured: Record<FixtureName, MeasuredFixture>,
   baseline: ContextEvalBaseline,
   nowMs: number,
-  hardMaxTotalBytes = 52_000,
+  hardMaxTotalBytes = 80 * 1024,
 ): LedgerRatchetResult {
   const issues: GuardIssue[] = []
   const waiversApplied: LedgerRatchetResult['waiversApplied'] = []

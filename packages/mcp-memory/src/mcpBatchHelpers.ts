@@ -19,9 +19,9 @@ export const MCP_BATCH_USAGE = [
   '',
   'sandbox API:',
   '  mcp.servers()                           -> string[]',
-  '  await mcp.tools(serverId)               -> Array<{ name, description, inputSchema }>',
-  '  await mcp.call(serverId, tool, args?)   -> parsed JSON or text (16 KiB cap/step)',
-  '  print(...) / console.log|warn|error(...) -> buffered output (64 KiB cap total)',
+  `  await mcp.tools(serverId)               -> Array<{ name, description, inputSchema }> (${MAX_TOOL_DESCRIPTION_CHARS} chars/description)`,
+  `  await mcp.call(serverId, tool, args?)   -> parsed JSON or text (${MAX_STEP_RESULT_BYTES / 1024} KiB cap/step)`,
+  `  print(...) / console.log|warn|error(...) -> buffered output (${MAX_TOTAL_OUTPUT_BYTES / 1024} KiB cap total)`,
   '  await sleep(ms)                         -> bounded delay',
 ].join('\n')
 
@@ -76,7 +76,11 @@ export function truncateDescription(desc: string | undefined): string {
   if (!desc) return ''
   const trimmed = desc.trim()
   if (trimmed.length <= MAX_TOOL_DESCRIPTION_CHARS) return trimmed
-  return `${trimmed.slice(0, MAX_TOOL_DESCRIPTION_CHARS - 3)}...`
+  // A UTF-16 character budget must not split the final surrogate pair.
+  let end = MAX_TOOL_DESCRIPTION_CHARS - 3
+  const last = trimmed.charCodeAt(end - 1)
+  if (last >= 0xd800 && last <= 0xdbff) end--
+  return `${trimmed.slice(0, end)}...`
 }
 
 export function formatTotalOutput(
@@ -86,7 +90,7 @@ export function formatTotalOutput(
   if (exactTotalBytes <= MAX_TOTAL_OUTPUT_BYTES) {
     return { output: body, truncated: false, totalBytes: exactTotalBytes }
   }
-  const suffix = `\n[truncated: total ${exactTotalBytes} bytes]`
+  const suffix = `\n[truncated: total ${exactTotalBytes} bytes]\n`
   const suffixBytes = Buffer.byteLength(suffix, 'utf8')
   const budget = Math.max(0, MAX_TOTAL_OUTPUT_BYTES - suffixBytes)
   const prefix = truncateUtf8Bytes(body, budget)

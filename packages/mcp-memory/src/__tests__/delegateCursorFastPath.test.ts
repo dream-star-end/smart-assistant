@@ -453,20 +453,23 @@ function listedArtifactPaths(out: string): string[] {
   return paths
 }
 
+const halfBody = DELEGATE_LEADER_RESULT_ITEM_MAX_CHARS / 2
+
 describe('truncateDelegateLeaderResult', () => {
-  it('leaves short text, including the exact 6000-char boundary, unchanged', () => {
+  it('leaves short text, including the exact single-result boundary, unchanged', () => {
     assert.equal(truncateDelegateLeaderResult('修复完成'), '修复完成')
     assert.equal(truncateDelegateLeaderResult(''), '')
     const exact = 'x'.repeat(DELEGATE_LEADER_RESULT_ITEM_MAX_CHARS)
     assert.equal(truncateDelegateLeaderResult(exact), exact)
+    assert.match(truncateDelegateLeaderResult(`${exact}字`), /中间省略 1 字/)
   })
 
   it('keeps the head and the tail and states how many characters were omitted', () => {
-    const text = `${'A'.repeat(3000)}MIDDLE${'B'.repeat(3000)}`
+    const text = `${'A'.repeat(halfBody)}MIDDLE${'B'.repeat(halfBody)}`
     const out = truncateDelegateLeaderResult(text)
-    assert.equal(text.length, 6006)
-    assert.ok(out.startsWith('A'.repeat(3000)))
-    assert.ok(out.endsWith('B'.repeat(3000)))
+    assert.equal(text.length, DELEGATE_LEADER_RESULT_ITEM_MAX_CHARS + 6)
+    assert.ok(out.startsWith('A'.repeat(halfBody)))
+    assert.ok(out.endsWith('B'.repeat(halfBody)))
     assert.equal(out.includes('MIDDLE'), false)
     assert.match(out, /中间省略 6 字/)
     assert.match(out, /完整结果仍在该成员会话与产物文件,未删除/)
@@ -474,7 +477,7 @@ describe('truncateDelegateLeaderResult', () => {
 
   it('lists an artifact path that sits only in the omitted middle', () => {
     const path = '/home/agent/.openclaude/generated/trip-plan.md'
-    const text = `${'A'.repeat(3000)}见 ${path} 全文${'B'.repeat(3000)}`
+    const text = `${'A'.repeat(halfBody)}见 ${path} 全文${'B'.repeat(halfBody)}`
     const out = truncateDelegateLeaderResult(text)
     assert.equal(out.includes('见 '), false)
     assert.match(out, /产物路径\(完整文件仍在,请用 Read 打开\)/)
@@ -483,7 +486,7 @@ describe('truncateDelegateLeaderResult', () => {
 
   it('lists a backtick-quoted path with a space from the omitted middle', () => {
     const path = '/home/agent/.openclaude/generated/trip plan.md'
-    const text = `${'H'.repeat(3500)}\n产物：\`${path}\`\n${'T'.repeat(3500)}`
+    const text = `${'H'.repeat(halfBody + 500)}\n产物：\`${path}\`\n${'T'.repeat(halfBody + 500)}`
     const out = truncateDelegateLeaderResult(text)
     assert.equal(out.includes(path), true)
     assert.deepEqual(listedArtifactPaths(out), [path])
@@ -491,7 +494,7 @@ describe('truncateDelegateLeaderResult', () => {
 
   it('lists a backtick-quoted path that contains parentheses', () => {
     const path = '/home/agent/.openclaude/generated/trip(1).md'
-    const text = `${'H'.repeat(3500)}\n产物：\`${path}\`\n${'T'.repeat(3500)}`
+    const text = `${'H'.repeat(halfBody + 500)}\n产物：\`${path}\`\n${'T'.repeat(halfBody + 500)}`
     const out = truncateDelegateLeaderResult(text)
     assert.equal(out.includes(path), true)
     assert.deepEqual(listedArtifactPaths(out), [path])
@@ -502,11 +505,11 @@ describe('truncateDelegateLeaderResult', () => {
     const angled = '/home/agent/.openclaude/generated/图表 (1).png'
     const cjk = '/home/agent/.openclaude/generated/行程 草案.md'
     const text = [
-      'H'.repeat(3500),
+      'H'.repeat(halfBody + 500),
       `双引号"${quoted}"`,
       `链接[下载](<${angled}>)`,
       `书名号「${cjk}」`,
-      'T'.repeat(3500),
+      'T'.repeat(halfBody + 500),
     ].join('\n')
     assert.deepEqual(listedArtifactPaths(truncateDelegateLeaderResult(text)), [quoted, angled, cjk])
   })
@@ -518,9 +521,9 @@ describe('truncateDelegateLeaderResult', () => {
     const report = '/home/agent/.openclaude/generated/report.md'
     const paren = '/home/agent/.openclaude/generated/report(v1.最终版).md'
     const text = [
-      'H'.repeat(3500),
+      'H'.repeat(halfBody + 500),
       `见 ${bare}。以及 ${gz}.下一句 ${report}. ${paren} "${csv}",结束`,
-      'T'.repeat(3500),
+      'T'.repeat(halfBody + 500),
     ].join('')
     assert.deepEqual(listedArtifactPaths(truncateDelegateLeaderResult(text)), [bare, gz, report, paren, csv])
   })
@@ -528,13 +531,13 @@ describe('truncateDelegateLeaderResult', () => {
   it('keeps a parenthesized filename and still stops at a markdown link closer', () => {
     const file = '/home/agent/.openclaude/generated/trip(1).md'
     const link = '/home/agent/.openclaude/generated/sales.csv'
-    const text = `${'H'.repeat(3500)}裸 ${file} 以及[下载](${link})。${'T'.repeat(3500)}`
+    const text = `${'H'.repeat(halfBody + 500)}裸 ${file} 以及[下载](${link})。${'T'.repeat(halfBody + 500)}`
     assert.deepEqual(listedArtifactPaths(truncateDelegateLeaderResult(text)), [file, link])
   })
 
   it('does not swallow the sentence after an unclosed parenthesis', () => {
-    const head = 'H'.repeat(3500)
-    const tail = 'T'.repeat(3500)
+    const head = 'H'.repeat(halfBody + 500)
+    const tail = 'T'.repeat(halfBody + 500)
     const text = `${head}见 /home/agent/.openclaude/generated/trip(draft 还没写完。${tail}`
     assert.deepEqual(listedArtifactPaths(truncateDelegateLeaderResult(text)), [
       '/home/agent/.openclaude/generated/trip',
@@ -545,31 +548,31 @@ describe('truncateDelegateLeaderResult', () => {
     const file = '/home/agent/.openclaude/generated/file.name with space.md'
     const report = '/home/agent/.openclaude/generated/report.md'
     const notes = '/home/agent/.openclaude/generated/notes.md'
-    const text = `${'H'.repeat(3500)}\`${file}\` 以及 \`${report}\` 和 \`${notes}\`${'T'.repeat(3500)}`
+    const text = `${'H'.repeat(halfBody + 500)}\`${file}\` 以及 \`${report}\` 和 \`${notes}\`${'T'.repeat(halfBody + 500)}`
     assert.deepEqual(listedArtifactPaths(truncateDelegateLeaderResult(text)), [file, report, notes])
   })
 
   it('keeps a quoted filename with a version and a Chinese suffix', () => {
     const path = '/home/agent/.openclaude/generated/report.v1 最终版.md'
-    const text = `${'H'.repeat(3500)}\n产物：\`${path}\`\n${'T'.repeat(3500)}`
+    const text = `${'H'.repeat(halfBody + 500)}\n产物：\`${path}\`\n${'T'.repeat(halfBody + 500)}`
     assert.deepEqual(listedArtifactPaths(truncateDelegateLeaderResult(text)), [path])
   })
 
   it('keeps an internal dot in a bare Chinese filename', () => {
     const path = '/home/agent/.openclaude/generated/report.最终版.md'
-    const text = `${'H'.repeat(3500)}\n产物：${path}\n${'T'.repeat(3500)}`
+    const text = `${'H'.repeat(halfBody + 500)}\n产物：${path}\n${'T'.repeat(halfBody + 500)}`
     assert.deepEqual(listedArtifactPaths(truncateDelegateLeaderResult(text)), [path])
   })
 
   it('leaves punctuation outside a corner-bracketed path', () => {
     const path = '/home/agent/.openclaude/generated/图表 (1).png'
-    const text = `${'H'.repeat(3500)}\n产物：「${path}」。请读取。\n${'T'.repeat(3500)}`
+    const text = `${'H'.repeat(halfBody + 500)}\n产物：「${path}」。请读取。\n${'T'.repeat(halfBody + 500)}`
     assert.deepEqual(listedArtifactPaths(truncateDelegateLeaderResult(text)), [path])
   })
 
   it('leaves a Chinese period after a bare path outside the Read target', () => {
     const path = '/home/agent/.openclaude/generated/report.md'
-    const text = `${'H'.repeat(3500)}\n产物：${path}。请读取。\n${'T'.repeat(3500)}`
+    const text = `${'H'.repeat(halfBody + 500)}\n产物：${path}。请读取。\n${'T'.repeat(halfBody + 500)}`
     assert.deepEqual(listedArtifactPaths(truncateDelegateLeaderResult(text)), [path])
   })
 
@@ -590,14 +593,15 @@ describe('truncateDelegateLeaderResult', () => {
     assert.match(out, /中间省略/)
   })
 
-  it('shares the review budget: 1..4 items stay at 6000, more items split 24000', () => {
-    assert.equal(delegateLeaderResultBudget(1), 6000)
-    assert.equal(delegateLeaderResultBudget(3), 6000)
+  it('allows 12,000 chars per result and shares 24,000 across a batch', () => {
+    assert.equal(delegateLeaderResultBudget(1), 12_000)
+    assert.equal(delegateLeaderResultBudget(2), 12_000)
+    assert.equal(delegateLeaderResultBudget(3), 8_000)
     assert.equal(delegateLeaderResultBudget(4), 6000)
     assert.equal(delegateLeaderResultBudget(5), 4800)
     assert.equal(delegateLeaderResultBudget(8), 3000)
     assert.equal(delegateLeaderResultBudget(100), 800)
-    assert.equal(delegateLeaderResultBudget(0), 6000)
+    assert.equal(delegateLeaderResultBudget(0), 12_000)
   })
 })
 
@@ -611,7 +615,7 @@ describe('formatDelegateSuccess leader cap', () => {
   })
 
   it('long member output is capped before the sessionKey footer', () => {
-    const text = `${'A'.repeat(3000)}MIDDLE${'B'.repeat(3000)}`
+    const text = `${'A'.repeat(halfBody)}MIDDLE${'B'.repeat(halfBody)}`
     const out = formatDelegateSuccess('coding-assistant', text, 'agent:coding:delegate:1')
     assert.match(out, /^✅ 委派完成 \(agent: coding-assistant\)/)
     assert.equal(out.includes('MIDDLE'), false)
@@ -626,12 +630,12 @@ describe('formatDelegateSuccess leader cap', () => {
     const paren = '/home/agent/.openclaude/generated/trip(1).md'
     const spacedOut = formatDelegateSuccess(
       'member',
-      `${'H'.repeat(3500)}\n产物：\`${spaced}\`\n${'T'.repeat(3500)}`,
+      `${'H'.repeat(halfBody + 500)}\n产物：\`${spaced}\`\n${'T'.repeat(halfBody + 500)}`,
       'child-session',
     )
     const parenOut = formatDelegateSuccess(
       'member',
-      `${'H'.repeat(3500)}\n产物：\`${paren}\`\n${'T'.repeat(3500)}`,
+      `${'H'.repeat(halfBody + 500)}\n产物：\`${paren}\`\n${'T'.repeat(halfBody + 500)}`,
       'child-session',
     )
     assert.equal(spacedOut.includes(spaced), true)
@@ -643,7 +647,7 @@ describe('formatDelegateSuccess leader cap', () => {
   })
 
   it('fast path finished inside the wait window returns the capped text', async () => {
-    const output = `${'H'.repeat(4000)}SECRET_MIDDLE${'T'.repeat(4000)}`
+    const output = `${'H'.repeat(halfBody + 1000)}SECRET_MIDDLE${'T'.repeat(halfBody + 1000)}`
     const r = await runCursorDelegateFastPath({
       fastWaitMs: 40,
       label: 'research-assistant',
@@ -676,12 +680,12 @@ describe('formatDelegateSuccess leader cap', () => {
   it('a long member error is capped, a short gateway error is not', () => {
     const short = formatDelegateHttpResult(500, { error: 'boom' }, 'main')
     assert.deepEqual(short, { kind: 'error', text: '委派失败: boom' })
-    const huge = `API Error: 500 ${'E'.repeat(7000)}`
+    const huge = `API Error: 500 ${'E'.repeat(DELEGATE_LEADER_RESULT_ITEM_MAX_CHARS + 1)}`
     const failed = formatDelegateHttpResult(200, { ok: true, output: huge }, 'main')
     assert.equal(failed.kind, 'error')
     if (failed.kind !== 'error') return
     assert.match(failed.text, /^子 agent 执行出错: /)
     assert.match(failed.text, /中间省略/)
-    assert.equal(failed.text.includes('E'.repeat(7000)), false)
+    assert.equal(failed.text.includes('E'.repeat(DELEGATE_LEADER_RESULT_ITEM_MAX_CHARS + 1)), false)
   })
 })

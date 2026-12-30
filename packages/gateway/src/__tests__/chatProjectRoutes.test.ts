@@ -5,7 +5,9 @@
  * Run: npx tsx --test packages/gateway/src/__tests__/chatProjectRoutes.test.ts
  */
 import * as assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -21,6 +23,45 @@ const routeSrc = readFileSync(join(here, '../routes/chatProjects.ts'), 'utf8')
 const allowlistSrc = readFileSync(join(here, '../bridgeApiAllowlist.ts'), 'utf8')
 
 describe('chat-projects 网关接线', () => {
+  it('POST/PATCH accept 12,000 Chinese characters as raw or escaped JSON and reject overflow', async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'oc-project-instructions-'))
+    process.env.OPENCLAUDE_HOME = home
+    process.env.OC_PROJECT_CONTEXT = '0'
+    const { handleChatProjectsHttp } = await import('../routes/chatProjects.js')
+    const { readBody } = await import('../gatewayHttp.js')
+    const { sendJson } = await import('@openclaude/kernel')
+    const { closeSessionsDb } = await import('@openclaude/storage')
+    const io = { readBody, sendJson, getUserId: () => 'test-project' }
+    const server = createServer((req, res) => {
+      handleChatProjectsHttp(io, req, res, new URL(req.url!, 'http://localhost'))
+    })
+    t.after(async () => {
+      await new Promise((resolve) => server.close(resolve))
+      await closeSessionsDb()
+      rmSync(home, { recursive: true, force: true })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const url = `http://127.0.0.1:${address.port}/api/chat-projects`
+    const instructions = '规'.repeat(12_000)
+    const result = await fetch(url, { method: 'POST', body: JSON.stringify({ name: '课题', instructions }) })
+    assert.equal(result.status, 200)
+    const { project } = await result.json() as { project: { id: string; instructions: string } }
+    assert.equal(project.instructions, instructions)
+    const item = `${url}/${project.id}`
+    const patch = JSON.stringify({ instructions: '新'.repeat(12_000) }).replaceAll('新', '\\u65b0')
+    const saved = await fetch(item, { method: 'PATCH', body: patch })
+    assert.equal(saved.status, 200)
+    assert.equal((await saved.json() as { project: { instructions: string } }).project.instructions, '新'.repeat(12_000))
+    for (const [method, endpoint] of [['POST', url], ['PATCH', item]] as const) {
+      const body = JSON.stringify({ name: '课题', instructions: `${instructions}多` })
+      const rejected = await fetch(endpoint, { method, body })
+      assert.equal(rejected.status, 400)
+      assert.match(await rejected.text(), /12000 chars/)
+    }
+  })
+
   it('集合路由用 url.pathname === 字面量,条目路由用 match 字面量', () => {
     assert.ok(
       routeSrc.includes("url.pathname === '/api/chat-projects'"),

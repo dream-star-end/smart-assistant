@@ -1,5 +1,6 @@
 import {
   type ProjectAsset,
+  PROJECT_INSTRUCTIONS_INJECT_MAX,
   getSessionProjectInstructions,
   isProjectSearchEnabled,
   listPinnedProjectAssetsForSession,
@@ -27,7 +28,7 @@ function sanitizeProjectInstructionText(raw: string): string {
     .join('')
     .split(PROJECT_INSTRUCTIONS_END)
     .join('')
-  return cleaned.length > 4000 ? cleaned.slice(0, 4000) : cleaned
+  return cleaned.slice(0, PROJECT_INSTRUCTIONS_INJECT_MAX)
 }
 
 async function lookupSessionProjectInstructions(sessionId: string): Promise<string | null> {

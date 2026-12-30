@@ -32,7 +32,7 @@ import {
   ProjectSkillLedger,
   type SkillTreeFile,
 } from './projectSkillLedger.js'
-import { BOARD_PROJECT_ID_RE, parseBoardProjectId } from './sessionProjectRules.js'
+import { BOARD_PROJECT_ID_RE, CHAT_PROJECT_INSTRUCTIONS_MAX, parseBoardProjectId } from './sessionProjectRules.js'
 
 export { BOARD_PROJECT_ID_RE, parseBoardProjectId, assetsRevision } from './sessionProjectRules.js'
 export {
@@ -43,7 +43,7 @@ export {
 } from './storageRuntimeSettings.js'
 export const PROJECT_ID_ENV = 'OPENCLAUDE_PROJECT_ID'
 export const PROJECT_CONTEXT_SCHEMA_VERSION = 1
-export const PROJECT_INSTRUCTIONS_MAX = 4000
+export const PROJECT_INSTRUCTIONS_MAX = CHAT_PROJECT_INSTRUCTIONS_MAX
 
 export { parseProjectWorkspace, type ProjectWorkspace } from './projectBoardSchema.js'
 

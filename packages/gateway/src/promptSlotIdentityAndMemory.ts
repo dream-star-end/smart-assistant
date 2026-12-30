@@ -23,7 +23,6 @@ import {
   MEMORY_INDEX_INJECT_MAX_LINES,
   MEMORY_INDEX_MAX_BYTES,
   PROJECT_MEMORY_MAX_BYTES,
-  PROJECT_MEMORY_MAX_LINES,
   PROJECT_SESSION_CORE_MEMORY_MAX_BYTES,
   PROJECT_WORLD_STATE_MAX_BYTES,
   type PromptSlot,
@@ -406,7 +405,7 @@ function formatProjectWorldStateBlock(
 
 /**
  * Read-only structured projection of active project WorldStateBlackboard entries and
- * DualTemporal facts known and effective now into a bounded <= 1,500B UTF-8 block.
+ * DualTemporal facts known and effective now into a bounded UTF-8 block.
  * Returns null when zero records exist (zero injection noise).
  */
 export function renderProjectWorldStateProjection(
@@ -512,8 +511,6 @@ export async function buildProjectMemorySlotWithLedger(
           expires: row.expires,
           deprecated: row.deprecated,
         })),
-        PROJECT_MEMORY_MAX_BYTES,
-        PROJECT_MEMORY_MAX_LINES,
       )
     } catch {
       return null

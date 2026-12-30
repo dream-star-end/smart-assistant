@@ -98,6 +98,39 @@ export interface RunMcpBatchResult {
   servers: string[]
 }
 
+// --list-tools is machine-readable: do not cut through JSON when a catalog is
+// oversized. Keep the tool names first, then restore complete definitions that fit.
+function formatToolCatalog(server: string, tools: SlimToolInfo[]) {
+  const full = { server, tools }
+  let totalBytes = 0
+  for (const indent of [2, 0]) {
+    const output = `${JSON.stringify(full, null, indent)}\n`
+    totalBytes = Buffer.byteLength(output)
+    if (totalBytes <= MAX_TOTAL_OUTPUT_BYTES) return { output, totalBytes, truncated: false }
+  }
+  const kept: SlimToolInfo[] = []
+  const page = {
+    server, tools: kept, truncated: true, totalBytes, totalTools: tools.length,
+    notice: 'Output limit reached; some details or tools omitted. Use mcp.tools(serverId) in a script to select entries.',
+  }
+  let room = MAX_TOTAL_OUTPUT_BYTES - Buffer.byteLength(JSON.stringify(page)) - 1
+  if (room < 0) throw new Error('--list-tools server identifier exceeds the output budget')
+  for (const { name } of tools) {
+    const entry = { name, description: '' }
+    const cost = Buffer.byteLength(JSON.stringify(entry)) + (kept.length ? 1 : 0)
+    if (cost > room) break
+    kept.push(entry)
+    room -= cost
+  }
+  for (let i = 0; i < kept.length; i++) {
+    const cost = Buffer.byteLength(JSON.stringify(tools[i])) - Buffer.byteLength(JSON.stringify(kept[i]))
+    if (cost > room) continue
+    kept[i] = tools[i]!
+    room -= cost
+  }
+  return { output: `${JSON.stringify(page)}\n`, totalBytes, truncated: true }
+}
+
 interface ManagedMcpClient {
   client: Client
   transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport
@@ -544,8 +577,7 @@ export async function runMcpBatch(options: RunMcpBatchOptions): Promise<RunMcpBa
       const targetId = options.listToolsServerId.trim()
       if (!targetId) throw new Error('--list-tools requires a <serverId>')
       const tools = await listToolsForServer(targetId)
-      const raw = `${JSON.stringify({ server: targetId, tools }, null, 2)}\n`
-      const formatted = formatTotalOutput(raw, Buffer.byteLength(raw, 'utf8'))
+      const formatted = formatToolCatalog(targetId, tools)
       return {
         output: formatted.output,
         truncated: formatted.truncated,

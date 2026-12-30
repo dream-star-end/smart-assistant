@@ -132,12 +132,16 @@ test('reserve never displaces a primary at adapter or UTF-8 suffix limits', asyn
   assert.match(bounded, /beta — /)
   assert.doesNotMatch(bounded, /delta — /)
   const large = catalog(topic, 3)
-  large.skills.push({ name: '长'.repeat(96), description: topic + '表'.repeat(46) })
+  // Two fresh primary descriptions and three memories fit, but their strong
+  // reserve cannot displace them, even when tags contain four-byte characters.
+  large.skills[0]!.description = large.skills[1]!.description = topic + '🧾'.repeat(250)
+  large.skills.push({ name: '长'.repeat(96), description: topic + '表'.repeat(270) })
   const read = async () => names.slice(0, 3).map(name =>
     `- [${topic}${'表'.repeat(48)}](memory/${name}.md) — ${'目'.repeat(54)}`).join('\n')
   await state.bind(again, true, read)
   const result = state.append('', large)
   assert.equal(result.match(/memory\//g)?.length, 3)
+  assert.equal(result.match(/skill_view/g)?.length, 2)
   assert.doesNotMatch(result, /长/)
-  assert.ok(Buffer.byteLength(result) <= 1500)
+  assert.ok(Buffer.byteLength(result) > 3_000 && Buffer.byteLength(result) <= 4_096)
 })

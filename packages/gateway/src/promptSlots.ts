@@ -136,7 +136,7 @@ import type { FrozenProjectContextDigests } from './runContextPersist.js'
  *   4. SKILLS            — Agent 自有 skill summaries (semi-static)
  *   5. SKILLS_LITERATURE — 平台供给文献检索能力 (personal: commercial 反向钩子;v3 容器: master GET fetch;两条路径互斥;none 时不出现)
  *   6. MEMORY            — Agent notes (MEMORY.md), changes frequently
- *   6b. PROJECT_MEMORY   — Bound project official index (8KB/80 lines; ledger-gated)
+ *   6b. PROJECT_MEMORY   — Bound project official index (ledger-gated, bounded by lines and UTF-8 bytes)
  *   7. TOOLS             — Tool usage hints, learning system instructions (static reference)
  *   8. MODEL_HINT        — per-model 行为补丁 (personal: commercial 反向钩子;v3 容器: master GET fetch;两条路径互斥;none 时不出现)
  *   9. RESEARCH          — 用户显式选中的科研模式守则 (effortLevel='max')
