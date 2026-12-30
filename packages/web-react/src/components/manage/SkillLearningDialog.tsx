@@ -135,6 +135,7 @@ export default function SkillLearningDialog({
   onClose: () => void;
 }) {
   const { settings, busy, error, unsupported, confirmation, update, reload } = useSkillLearning(auth, epoch);
+  const label = settings?.unified ? "技能学习" : "允许本地学习";
   return (
     <Modal open mobile="sheet" size="md" title="技能学习" onOpenChange={(open) => { if (!open) onClose(); }}>
       {confirmation}
@@ -154,21 +155,25 @@ export default function SkillLearningDialog({
         <div className="space-y-4" aria-busy={busy}>
           <section className="oc-surface-card space-y-2 rounded-xl p-4">
             <div className="flex items-center justify-between gap-3">
-              <h3 className="text-body font-medium text-fg">允许本地学习</h3>
+              <h3 className="text-body font-medium text-fg">{label}</h3>
               <Switch
-                aria-label="允许本地学习"
+                aria-label={label}
                 checked={settings.enabled}
                 disabled={busy}
                 onCheckedChange={(next) => update({ action: next ? "enable" : "disable" })}
               />
             </div>
             <p className="text-meta leading-relaxed text-muted">
-              仅在主助手的非项目私聊中记录个人技能的使用情况。搜索未命中时，最多补充一条查阅提示。
+              {settings.unified
+                ? "默认开启。在非项目私聊中，主助手会将验证过、可复用的方法脱敏后自动保存为个人技能，遇到改进时更新，不覆盖手写内容。"
+                : "仅在主助手的非项目私聊中记录个人技能的使用情况。搜索未命中时，最多补充一条查阅提示。"}
             </p>
             <p className="text-caption leading-relaxed text-muted">
-              关闭后停止记录、暂停提示并关闭自动维护。重新开启学习不会自动恢复提示或自动维护。
+              {settings.unified
+                ? "关闭后停止记录和自动维护，暂停查阅提示，已保存的技能仍可使用。重新开启后恢复自动维护，不恢复已暂停的提示。"
+                : "关闭后停止记录、暂停提示并关闭自动维护。重新开启学习不会自动恢复提示或自动维护。"}
             </p>
-            {settings.enabled && settings.autoMaintain !== undefined && (
+            {!settings.unified && settings.enabled && settings.autoMaintain !== undefined && (
               <div className="space-y-2 border-t border-border pt-3">
                 <div className="flex items-center justify-between gap-3">
                   <h3 className="text-body font-medium text-fg">自动创建和维护个人技能</h3>
