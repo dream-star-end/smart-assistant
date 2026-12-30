@@ -275,6 +275,7 @@ eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE phase='accepted'")" 1 "one
 tid="$(q "SELECT transport_id FROM outbox WHERE lease_id='$lid' AND kind='satisfied' AND status='delivered'")"
 resume="$(jq -rs --arg tid "$tid" '[.[] | select(.clientMessageId == $tid)] | last.text' "$T/requests")"
 [[ "$resume" == *"已满足"*"原任务"*"验收标准"*"原授权"*"复验"* &&
+   "$resume" == *"主服务已上线"*"/healthz"*"turnRuntime"*"待容器换新后验"*"不得判通过"*"不得关单"* &&
    "$resume" == *"禁止原样重发"*"轮询提醒"* && "$resume" != *"只读核验 → 收口"* ]] ||
   { echo "FAIL satisfied must resume the authorized task, not stop at deployment: $resume" >&2; exit 1; }
 # A real PR registration must opt in atomically; re-registering cannot change scope.

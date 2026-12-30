@@ -2004,8 +2004,29 @@ deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
       [[ "$scoped" == 1 ]] || return
       lease_sql "UPDATE outbox SET status='expired',last_error='superseded:action' WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session';" ;;
     200:injected)
-      lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now)', attempts=attempts+1 WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session'; COMMIT;
+      local followup="" want locked live
+      if [[ "$scoped" == 1 && "$id" == "lease:$lid:satisfied" ]] && jq -e '.runtimePending == true' <<<"$resp" >/dev/null; then
+        # Classify once outside the write lock, using the original PR head.
+        IFS='|' read -r want locked < <(lease_sql "SELECT l.want_sha,json_extract(p.result_json,'$.prAutoMerge.lockedHeadSha')
+          FROM lease l LEFT JOIN pr_lease p ON p.id=l.id AND p.owner_uid=l.owner_uid
+            AND p.promoted_sha=l.want_sha AND p.status IN ('promoted','satisfied')
+            AND json_type(p.result_json,'$.prAutoMerge.enabled')='true'
+            AND json_extract(p.result_json,'$.prAutoMerge.mergeMethod') IN ('squash','merge')
+            AND json_extract(p.result_json,'$.prAutoMerge.lockedHeadSha')=json_extract(l.result_json,'$.prAutoMerge.lockedHeadSha')
+          WHERE l.id='$(lease_q "$lid")'") || return 0
+        if [[ -z "$locked" ]] || ! live="$(lease_live_committed_sha)" ||
+           ! python3 -I -B "$SCRIPT_DIR/lib/v5_lease_verify_scope.py" "$LEASE_REPO_ROOT" "$live" "$want" "$locked"; then
+          followup="$(lease_outbox_deduped_sql "lease:$lid:runtime-verify" "$lid" satisfied session "$sk" \
+            "$(lease_body_runtime_verify "$lid" "$want")" "" after-update)"
+        fi
+      fi
+      lease_tx <<SQL || return 0
+.bail on
+BEGIN IMMEDIATE;
+UPDATE outbox SET status='delivered', delivered_at='$(lease_now)', attempts=attempts+1
+ WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session' AND target='$(lease_q "$sk")';
+$followup
+COMMIT;
 SQL
       _last_session_delivery_outcome="injected"
       wlog "outbox $id → session $sid injected" ;;
@@ -2340,18 +2361,6 @@ main() {
     fi
   else
     wlog "recovery pending: hold dispatch until reconciliation"
-  fi
-  # Only accelerate already-blocked verification. Never delay failure delivery
-  # or train dispatch to compute a scope. Missing evidence keeps the full gate.
-  # The early pass reschedules blocked rows for +15s. A refreshed count
-  # can be zero even when this tick just observed a writer barrier.
-  if [[ "$DRY" == 0 && "$AR_BLOCK_DISPATCH" == 0 ]] && (( (cnt_due_outbox > 0 || ${#early_ids[@]} > 0) && cnt_open_trains == 0 )) &&
-     [[ "$(lease_sql "SELECT 1 FROM outbox WHERE status='pending' AND kind='satisfied' AND target_kind='session' AND last_error='runtime_handoff' LIMIT 1;" 2>/dev/null || true)" == 1 ]]; then
-    local committed_sha
-    if committed_sha="$(lease_live_committed_sha 2>/dev/null)"; then
-      timeout -k 1 2 python3 -I -B "$SCRIPT_DIR/lib/v5_lease_verify_scope.py" "$LEASE_DB" "$LEASE_REPO_ROOT" \
-        "$committed_sha" "$(lease_live_rel_path)" || wlog "verify scope deferred; retaining full writer verification"
-    fi
   fi
   if (( cnt_due_outbox > 0 || cnt_alerts > 0 || cnt_pend_fail > 0 || pend_fail_ran || cnt_pr_alert > 0 || settled_once || cnt_unnotified_tr > 0 || pr_ran || cnt_granted > 0 || cnt_reg > 0 )); then
     deliver_outbox remaining "${early_ids[@]}"
