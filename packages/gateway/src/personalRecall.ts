@@ -5,6 +5,7 @@ import {
 import { RecallBurst, type ReadWindow } from './personalRecallBurst.js'
 import { digest } from './contracts/engineRecallTopic.js'
 import type { Candidate, RecallProof } from './engine/semanticIndex.js'
+import { selectTaskMemories, type TaskRanking } from './taskMemoryRanking.js'
 
 function unit(vector: Float32Array) {
   if (vector.length !== GEMINI_EMBEDDING_2_DIMENSIONS) throw Error('unexpected dimension')
@@ -16,7 +17,7 @@ function unit(vector: Float32Array) {
 }
 
 type Provider = Pick<EmbeddingProvider, 'embed'> & { maxBatchSize: number }
-type CloudHit = { file?: string }
+type CloudHit = { file?: string; taskRows?: Candidate[] }
 type Cached = { until: number; vector: Float32Array }
 
 // The user can ask for a plan without naming the constraints that shape it.
@@ -49,6 +50,7 @@ export class PersonalRecall {
 
   async rank(
     scope: string, query: string, rows: Candidate[], current: () => boolean, proof: RecallProof,
+    task?: TaskRanking,
   ): Promise<CloudHit | null> {
     // Only the bounded Core index supplied by contextSource is eligible.
     if (!rows.length || proof.signal?.aborted || !current() || !canEmbedMemoryText(query)) return null
@@ -89,7 +91,7 @@ export class PersonalRecall {
       const memo: Projection = this.projections.get(scope) ?? { documents: new Map(), queries: new Map(), burst: new RecallBurst() }
       put(this.projections, scope, memo, 4)
       return Promise.race([cancelled, this.search(provider, memo, query, rows, proof, signal, live, expires,
-        hit => { fallbackHit = hit })])
+        hit => { fallbackHit = hit }, task)])
     }).catch(() => (deadline.aborted && !proof.signal?.aborted && current() ? fallbackHit : null))
     lane.tail = work.then(() => {
       signal.removeEventListener('abort', stop)
@@ -102,6 +104,7 @@ export class PersonalRecall {
   private async search(
     provider: Provider, memo: Projection, query: string, rows: Candidate[], proof: RecallProof,
     signal: AbortSignal, live: () => boolean, deadline: number, onFallback: (hit: CloudHit | null) => void,
+    task?: TaskRanking,
   ): Promise<CloudHit | null> {
     const id = digest(JSON.stringify([proof.sessionId, query]))
     const entries = rows.map(row => {
@@ -167,6 +170,11 @@ export class PersonalRecall {
       }
     }
     ranked.sort((a, b) => b.score - a.score)
+    if (task) {
+      if (!this.decide) return null
+      const taskRows = await selectTaskMemories(query, ranked, task, proof, this.decide, signal, live)
+      return { file: taskRows[0]?.file, taskRows }
+    }
     const [first, next] = ranked
     if (!first || first.score < (next ? 0.62 : 0.68)) return {}
     const tied = Boolean(next && first.score === next.score)
