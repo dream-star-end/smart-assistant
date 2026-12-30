@@ -21,6 +21,8 @@ export const WORKFLOW_NODE_KINDS = [
 
 export type WorkflowNodeKind = (typeof WORKFLOW_NODE_KINDS)[number]
 
+export type ComposeEditMode = 'direct' | 'ai_first_cut' | 'ai_always'
+
 export type WorkflowNodeStatus = 'idle' | 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled'
 
 export interface WorkflowPortSpec {
@@ -218,6 +220,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
       transition: 'auto',
       transitionDurSec: 0.35,
       keepVideoAudio: false,
+      editMode: 'direct',
     },
   },
 }
@@ -287,6 +290,20 @@ export interface WorkflowTimeline {
   audioTracks: TimelineAudioTrack[]
   subtitles: 'burn' | 'srt' | 'none'
   resolution: '1080p' | '720p' | 'vertical'
+  editedBy?: 'user' | 'editor_agent'
+  editSummary?: string
+  editedAt?: string
+}
+
+export function isUserLockedTimeline(
+  timeline: Partial<WorkflowTimeline> | null | undefined,
+  composeNodeId?: string,
+): boolean {
+  if (!timeline || timeline.editedBy !== 'user') return false
+  if (composeNodeId && timeline.composeNodeId && timeline.composeNodeId !== composeNodeId) {
+    return false
+  }
+  return (timeline.clips?.length ?? 0) > 0 || (timeline.audioTracks?.length ?? 0) > 0
 }
 
 export interface WorkflowTemplateNode {

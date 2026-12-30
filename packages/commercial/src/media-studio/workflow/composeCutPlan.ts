@@ -468,6 +468,9 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
     srt = toSrt(cues)
   }
   const keepVideoAudio = config.keepVideoAudio === true
+  const rawEditMode = str(config.editMode)
+  const editMode = rawEditMode === 'ai_first_cut' || rawEditMode === 'ai_always' ? rawEditMode : undefined
+  const loudnormTwoPass = config.loudnormTwoPass === true ? true : undefined
   const spec: ComposeSpec = {
     width, height, fps: 24, clips, transitions,
     ...(grade !== 'none' ? { grade } : {}),
@@ -484,6 +487,8 @@ export function planCut(input: CutInput, cut: ReturnType<typeof prepareCut>, sha
     seamTrimSec,
     transition: transitionMode,
     keepVideoAudio,
+    ...(editMode ? { editMode } : {}),
+    ...(loudnormTwoPass ? { loudnormTwoPass } : {}),
   }
   return {
     spec, files, texts, srt, request,

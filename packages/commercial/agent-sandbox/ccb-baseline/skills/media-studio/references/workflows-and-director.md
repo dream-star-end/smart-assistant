@@ -25,7 +25,7 @@
 | `process` | `proc_extract_frame`<br>视频抽帧 | `video:video` | `image:image*` | `{ position: "last", offsetSec: 0.08, timeSec: 0 }` | 提取指定时间点画面帧（尾帧接力推荐 `offsetSec: 0.08`） |
 | `process` | `qa_inspect`<br>视觉质检打分 | `image:image`<br>`video:video`<br>`image_ref:image*`<br>`text:text` | `cues:cues*`（报告）<br>`image:image*`（透传）<br>`video:video*`（透传） | `{ criteria: "检查画面一致性、畸变与文字错误" }` | 多模态音画质检（Gemini 导演直传压缩原生 MP4；Codex 导演传全片 6 帧拼图含 2%/98% 首尾废帧区 + 原生 WAV 音轨；其余视觉模型回退 6 帧拼图），输出报告并透传原片 |
 | `branch` | `compare_select`<br>多模型分支对比 | `in_a:any`<br>`in_b:any`<br>`in_c:any`<br>`in_d:any` | `out:any*` | `{ selectedSlot: "in_a", mediaKind: "image" }` | 最多 4 路同类型候选槽择优透传 |
-| `compose` | `compose_cut`<br>多轨合成与导出 | `video:video*`<br>`audio:audio*`<br>`cues:cues*` | `video:video*` | `{ resolution: "1080p", subtitles: "burn", ducking: true, grade: "none", seamTrimSec: 0, transition: "auto", transitionDurSec: 0.35, keepVideoAudio: false }` | FFmpeg 沙箱多轨剪辑、分段配音/字幕自动对齐、智能转场、侧链闪避、影调统一与字幕压制 |
+| `compose` | `compose_cut`<br>多轨合成与导出 | `video:video*`<br>`audio:audio*`<br>`cues:cues*` | `video:video*` | `{ resolution: "1080p", subtitles: "burn", ducking: true, grade: "none", seamTrimSec: 0, transition: "auto", transitionDurSec: 0.35, keepVideoAudio: false, editMode: "direct" }` | FFmpeg 沙箱多轨剪辑、分段配音/字幕自动对齐、智能转场、侧链闪避、影调统一、字幕压制，可选 `editMode: "ai_first_cut"` 首次自动 AI 精剪与双遍响度精压 |
 
 ### 1.2 绝对禁连与校验铁律（违反即触发服务端拒绝或成片事故）
 
@@ -266,6 +266,8 @@
 | `keepVideoAudio` | `boolean` | `false` | 是否保留上游视频片段自带的原生音轨（如 `omni-1.2-flash` / `veo-lite` 生成的 48kHz 物理环境音与动作拟音）：开启后自动探测有音轨的片段，按其在成片时间轴的实际起止区间做 `0.05s` 微淡入淡出并以 `clipAudioGainDb` 混入总音轨（仍保持 `-16 LUFS` 标准化与声道锁定）。 |
 | `clipAudioGainDb` | `-30` .. `-6`（dB，数值） | `-18` | `keepVideoAudio: true` 时原片环境音轨的混音增益（默认 `-18 dB` 自然铺底不抢口播人声）。 |
 | `videoOrder` | `string[]`（上游节点 UUID 数组） | 自动生成 | 多镜头连入 `compose_cut.video` 时决定时间先后顺序。批量 Patch 建边时存储层按入边顺序自动写入 `videoOrder`；手工调整多镜顺序时可显式传入完整上游视频节点 ID 数组（注意：若接入了 `qa_inspect`，填 `qa_inspect` 的节点 ID）。 |
+| `editMode` | `"direct"` \| `"ai_first_cut"` \| `"ai_always"` | `"direct"` | 剪辑子 Agent 协同模式：<br>• `"direct"`（默认）：跳过 LLM，严格按既有时间轴或连线执行确定性 FFmpeg 合成；<br>• `"ai_first_cut"`（推荐多镜新建工作流）：首次成片且时间轴未被用户手动锁定（`editedBy !== "user"`）或 AI 写过时，自动调用内置剪辑子 Agent 分析波形/切镜/节拍并生成精剪 `workflowTimeline`，成片后做 1 轮原生音画终审（不通过时最多自动返修 1 轮）；用户在画布手调时间轴后自动锁定，后续重渲只走确定性 FFmpeg；<br>• `"ai_always"`：每次合成均重新调用剪辑子 Agent 精剪（异常自动降级确定性合成，绝不阻断导出）。 |
+| `loudnormTwoPass` | `boolean` | `false` | 开启后对初版成片执行 FFmpeg `loudnorm` 实测，若实测响度偏离 `-16 LUFS` 超 `1.5 LU` 或真峰值超 `-1.0 dBTP`，自动用实测参数线性双遍精压确保严格播音级响度（失败时安全保留首版）。 |
 
 ### 3.2 时间轴精剪限额与交付验收规范
 
@@ -284,8 +286,9 @@
 
 当多镜初剪素材已齐备，用户进一步提出**精细去首尾废帧、逐镜混排硬切与溶叠、J/L-cut 声画错位衔接、音乐鼓点精确对齐、或插入可编程动态标题卡/科普批注卡/数据卡片**时，遵循「导演管创意与生成、剪辑管节奏与包装」协同准则：
 
-1. **何时交接或加载 `media-studio-editing`**：
-   - 在多智能体或用户对话侧，可引导切换/交由专职「媒体剪辑专家」（`studio-editor`）接棒，或直接调用 `skill_view("media-studio-editing")`（及 `references/editing-craft.md`、`references/hyperframes-motion.md`、`references/timeline-and-qa.md`）进入精剪流水线，**复用既有节点与已完成 Take，绝不推倒重拍**。
+1. **画布内置剪辑子 Agent（`run_editor_agent`）与 `studio-editor` 分工**：
+   - **画布内嵌导演一键精剪**：在画布右侧导演面板中，可直接调用 9 号工具 `run_editor_agent`（或在新建多镜工作流时为 `compose_cut` 配置 `editMode: "ai_first_cut"`）触发 Master 内置剪辑子 Agent：自动执行黑场/静帧/场景切点检测、人声包络、配乐 BPM 拍点网格与原生音画审片，输出并持久化 `workflowTimeline`（含人工锁定保护），并可设 `includeOtio: true` 同步导出标准 OpenTimelineIO（`Timeline.1`）工程 JSON 供 DaVinci Resolve / Premiere / Kdenlive 延续精剪。
+   - **复杂动态包装与命令行批处理**：在多智能体或用户对话侧，需要制作 Apache 2.0 `HyperFrames` 可编程动态卡片（`oc-studio motion`）或命令行精细批处理时，交由专职「媒体剪辑专家」（`studio-editor`）接棒，或加载 `skill_view("media-studio-editing")`（及 `references/editing-craft.md`、`references/hyperframes-motion.md`、`references/timeline-and-qa.md`），**复用既有节点与已完成 Take，绝不推倒重拍**。
 2. **先声画探针再精编 `workflowTimeline`**：
    - 先跑 `oc-studio analyze <pid> --node <nid> --json` 测定镜头真实时长、首尾静音（`leadingSilenceSec`/`trailingSilenceSec`）、能量峰值（`peakTimestampsSec`）与 `suggestedTrim`。
    - 再用 `oc-studio timeline get <pid> --json` / `oc-studio timeline set <pid> --timeline-file timeline.json --json` 逐镜设 `clips[].inSec`/`outSec` 去废帧、逐接缝混排 `clips[i].transition`（`"cut"` 硬切 vs `"fade"`/`"dissolve"` 溶叠；混排时保持 `compose_cut.config.transition` 为默认 `"auto"`），并在 `audioTracks[]` 用 `startSec`、`inSec`/`outSec` 做 J-cut（声音先行 `0.15s–0.45s`）/ L-cut（尾音延留 `0.25s–0.60s`）及 `0.04s–0.08s` `fadeInSec`/`fadeOutSec` 防截断爆音。
@@ -302,7 +305,7 @@
 | 维度 | 画布内嵌实时导演（工坊右侧面板） | 对话侧 `studio-director` / 普通会话 Agent |
 |---|---|---|
 | **上下文获取** | 系统自动注入项目摘要、实时 `ready` 通道状态、画布节点短别名 `n1..nK`、连线拓扑与本轮附带图片/视频素材 `F1..Fn`（支持直接审看用户附带的视频素材）；需看完整未截断 `config`/`takes` 时调 `inspect_workspace` 钻取，审看节点成片或单镜视频时调 `inspect_video`。 | 无自动画布快照；动手前必跑 `oc-studio status --json` 查开通状态与就绪通道，已有项目必跑 `oc-studio inspect <pid> --json` 或 `oc-studio workflow get <pid> --json`。 |
-| **执行工具协议** | 输出 `<studio_tool>{"tool":"...","title":"...","args":{...}}</studio_tool>`，限 8 个专属工具：`inspect_workspace`、`inspect_video`（直接看片+听音审片）、`apply_workflow_patch`、`update_node_params`、`run_workflow_nodes`、`select_node_take`、`apply_template`、`search_voices`。 | 仅通过 Bash 调用 `oc-studio` CLI 子命令（选音色用 `oc-studio voices --query ...`），审片按「三档视频审片协议」优先用原生视频工具或回退 `analyze`+`extract-frame`；**严禁手写脚本或 HTTP 客户端直调平台内部接口或第三方媒体服务**。 |
+| **执行工具协议** | 输出 `<studio_tool>{"tool":"...","title":"...","args":{...}}</studio_tool>`，限 9 个专属工具：`inspect_workspace`、`inspect_video`（直接看片+听音审片）、`run_editor_agent`（调用内置剪辑子 Agent 分析波形/切镜/节拍并精修时间轴，支持 `includeOtio` 导出 OTIO 工程）、`apply_workflow_patch`、`update_node_params`、`run_workflow_nodes`、`select_node_take`、`apply_template`、`search_voices`。 | 仅通过 Bash 调用 `oc-studio` CLI 子命令（选音色用 `oc-studio voices --query ...`），审片按「三档视频审片协议」优先用原生视频工具或回退 `analyze`+`extract-frame`；**严禁手写脚本或 HTTP 客户端直调平台内部接口或第三方媒体服务**。 |
 | **ID 与别名规则** | `<studio_tool>` 参数均支持 `n1..nK` 短别名或完整 UUID（新节点在 `apply_workflow_patch` 内用 `refId`）；**但输出给前端的 ```` ```ui ```` 卡片必须填完整真实 UUID**。 | 所有命令与 ```` ```ui ```` 卡片一律使用 `oc-studio --json` 返回的真实 `projectId`、`nodeId`、`takeId`、`assetId`、`blobSha`，严禁猜测或编造。 |
 | **工具回合节奏** | 本轮若输出 `<studio_tool>`，正文只写一句简短步骤说明，等系统执行回调后再在下一轮输出总结与 UI 卡片；**已用工具改好画布后，严禁再发会重复建节点的 `studio_storyboard_pro` 或 `studio_workflow_patch` 卡**。 | 提交耗时生成后用 `--wait`（及 `--download`）或 `oc-studio wait <pid>` 拿到终态后再一次性交付路径与 `studio_project_card`。 |
 | **确认模式闸门** | 项目开启开拍前确认（`confirmBeforeRun`）时，**严禁调用 `run_workflow_nodes`**，改发 `studio_run_console` 卡片由用户点击开拍；未开启时直接按需运行。 | 媒体工坊不设项目积分预算审批门槛，需求明确后直接选最优模型构建并运行最短工作流；仅当用户明确要求“先看分镜/方案暂不开拍”时才只建静态节点或发预览卡等待确认。 |

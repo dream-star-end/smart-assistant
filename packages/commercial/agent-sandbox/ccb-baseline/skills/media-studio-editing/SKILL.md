@@ -15,8 +15,8 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 
 | 角色 | 核心职责 | 交接与守界原则 |
 |---|---|---|
-| **媒体导演 (`studio-director`)** | 创意策划、分镜设计、模型选型（`omni-1.2-flash` / `gpt-image-2` / `nano3` 等）、DAG 多模态素材生成与初剪合成 | 素材齐备后需精细卡点、声画错位或动态卡片包装时，交棒 `studio-editor` 或加载本技能深化 |
-| **媒体剪辑 (`studio-editor`)** | 声画审片、波形静音与峰值测定、`workflowTimeline` 逐帧裁剪与逐段转场、J/L-cut 混音、`HyperFrames` 动态包装入轨、多点抽帧视觉验收 | **复用既有画布节点与已完成 Take，绝不推倒重建重拍**；仅在确缺单镜衔接素材或重抽单镜 Take 时最小化增量补齐 |
+| **媒体导演 (`studio-director`)** | 创意策划、分镜设计、模型选型（`omni-1.2-flash` / `gpt-image-2` / `nano3` 等）、DAG 多模态素材生成与初剪合成 | 画布内现已支持画布导演直调内置剪辑子 Agent（`run_editor_agent`，涵盖波形+切镜+节拍+原生音画审片+时间轴写入与 OTIO 导出）以及 `compose_cut` `editMode: "ai_first_cut"` 首次自动 AI 精剪；需复杂动态包装或命令行深度精修时交棒 `studio-editor` |
+| **媒体剪辑 (`studio-editor`)** | 声画审片、波形静音与峰值测定、`workflowTimeline` 逐帧裁剪与逐段转场、J/L-cut 混音、复杂 `HyperFrames` 动态包装（`oc-studio motion`）与命令行批处理、多点抽帧视觉验收 | **复用既有画布节点与已完成 Take，绝不推倒重建重拍**；负责复杂 HTML/GSAP 动态包装卡与 CLI 深度精剪返修，手调时间轴后自动锁定防止被自动初剪覆盖 |
 
 ### 1.2 专题工艺手册导航
 

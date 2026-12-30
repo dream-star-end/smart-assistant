@@ -25,6 +25,7 @@ import type { ComposeRunnerLike } from '../orchestrator/compose.js'
 import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
 import { directorModelOf } from '../orchestrator/directorModel.js'
 import { runDirectorVideoInspect } from './directorVideoInspect.js'
+import { runStudioEditorAgent } from './editorAgent.js'
 import { grokCharged } from '../providers/charges.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 import {
@@ -95,6 +96,7 @@ export type DirectorToolName =
   | 'apply_template'
   | 'search_voices'
   | 'inspect_video'
+  | 'run_editor_agent'
 
 export interface DirectorToolCall {
   tool: DirectorToolName
@@ -168,6 +170,7 @@ const VALID_TOOLS: ReadonlySet<string> = new Set<DirectorToolName>([
   'apply_template',
   'search_voices',
   'inspect_video',
+  'run_editor_agent',
 ])
 
 const TOOL_DEFAULT_TITLES: Record<DirectorToolName, string> = {
@@ -179,6 +182,7 @@ const TOOL_DEFAULT_TITLES: Record<DirectorToolName, string> = {
   apply_template: '套用工作流模板',
   search_voices: '语义检索可用配音音色',
   inspect_video: '观看并听取视频画面与音频审片',
+  run_editor_agent: '调用专职剪辑 Agent 分析音画并精修时间轴',
 }
 
 function partialTagPrefixLen(text: string, tag: string): number {
@@ -710,7 +714,7 @@ export function buildDirectorSystemPrompt(): string {
     '  - `proc_extract_frame`（0 积分视频抽帧）：config 支持 `position: "last"|"first"|"middle"|"timestamp"`、`offsetSec`（默认 0.08s 避黑尾帧）、`timeSec`。',
     '  - `gen_video.image_ref`（角色/场景一致性锚点，可多连）：使用参考图模式（r2v），不要同时指定首帧。',
     '  - `qa_inspect.image_ref`（跨镜一致性锚点，最多附带 2 张对比）：显式核验人物身份/服装一致性、场景光影连贯性与衔接跳变。',
-    '  - `compose_cut`：config 支持 `grade: "none"|"warm"|"cool"|"film"` 全局影调统一、`transition: "auto"|"fade"|"cut"`（默认 `"auto"`：独立切镜平滑淡化、尾帧接力自动硬切并微裁 0.08s 防卡顿，亦可显式设 `seamTrimSec` 0..0.25s）、`transitionDurSec`（0.2..1.0s，默认 0.35s）、`keepVideoAudio`（保留原片环境声，可配 `clipAudioGainDb`）；多段 `gen_tts` 接入 `audio` 自动顺排或 1:1 对齐分镜起点，多路 `proc_stt` 接入 `cues` 自动按配音偏移合并时间轴并切分短句字幕。',
+    '  - `compose_cut`：config 支持 `grade: "none"|"warm"|"cool"|"film"` 全局影调统一、`transition: "auto"|"fade"|"cut"`（默认 `"auto"`：独立切镜平滑淡化、尾帧接力自动硬切并微裁 0.08s 防卡顿，亦可显式设 `seamTrimSec` 0..0.25s）、`transitionDurSec`（0.2..1.0s，默认 0.35s）、`keepVideoAudio`（保留原片环境声，可配 `clipAudioGainDb`）、`editMode: "direct"|"ai_first_cut"|"ai_always"`（新搭多镜视频工作流可配 `"ai_first_cut"` 实现首次成片自动 AI 精剪与 1 轮音画终审，用户手调时间轴后自动锁定确定性重渲）、`loudnormTwoPass: true`（可选双遍响度精压）；多段 `gen_tts` 接入 `audio` 自动顺排或 1:1 对齐分镜起点，多路 `proc_stt` 接入 `cues` 自动按配音偏移合并时间轴并切分短句字幕。',
     '  - `gen_sfx`：支持 `mode: "ambient"`（内置免费本地 PCM 环境音：`rain`/`wind`/`sea`/`chime`/`impact`，不依赖 ElevenLabs Key）与 `mode: "sfx"`。',
     '  - `proc_upscale`：支持 1080p/4K，原生 Flow 超分不可用时自动走 0 积分本地 FFmpeg 超分（支持任意视频或图片）。',
     '',
@@ -719,7 +723,7 @@ export function buildDirectorSystemPrompt(): string {
     '2. 尾帧接力 + 增量动作提示词（Prompt the Delta）：用 `proc_extract_frame(position:"last", offsetSec:0.08)` 接下段 `gen_video.image`，下段提示词只描述新发生的动作与运镜增量；',
     '3. 接力加转场时，上一镜抽取的原始尾帧接下一镜 `gen_video.image`，基于该帧编辑出的不同目标帧接 `gen_video.image_end`。',
     '4. 统一影调、智能转场与接力微裁：按题材设 `grade`（纪录/科普/电影常用 `"film"`，科幻 `"cool"`，生活 `"warm"`），多镜默认 `transition: "auto"`（独立切镜平滑淡化且不误裁首帧，尾帧接力自动硬切并微裁 0.08s 消除重复首帧卡顿；显式设 `seamTrimSec: 0.08` 时则裁剪第 2 段起全部片段）。',
-    '5. 后期精剪与动态包装交接：结构化时间轴 `workflowTimeline` 支持逐段 `inSec`/`outSec` 裁首尾废帧、逐段 `cut`/`fade` 混合转场，以及音轨 `startSec`/`inSec`/`outSec`/`fadeInSec`/`fadeOutSec` 的 J/L-cut 声画错位微调；用户需波形静音卡点、精细时间轴混音或可编程标题/数据动态包装卡时，可在完成分镜与素材生成后引导交由「媒体剪辑专家」（`studio-editor` / `oc-studio analyze|timeline|motion`）精修。',
+    '5. 后期精剪与动态包装交接：结构化时间轴 `workflowTimeline` 支持逐段 `inSec`/`outSec` 裁首尾废帧、逐段 `cut`/`fade` 混合转场，以及音轨 `startSec`/`inSec`/`outSec`/`fadeInSec`/`fadeOutSec` 的 J/L-cut 声画错位微调；新搭多镜视频工作流时可在 `compose_cut` 配 `editMode: "ai_first_cut"` 实现首次成片自动 AI 精剪（用户手调时间轴后自动锁定走确定性重渲）；用户需要精剪、去废帧、鼓点卡点、J/L-cut 混音、返修上一版成片或导出 OTIO 工程时，可直接调用 9 号工具 `run_editor_agent`；如需可编程 HyperFrames HTML/GSAP 动态包装卡（`oc-studio motion`）或命令行批处理，则在素材就绪后引导交由「媒体剪辑专家」（`studio-editor`）完成。',
     '',
     '## 二、工具调用协议（支持多步操作）',
     '当你需要查看最新画布、按需无损钻取节点配置、直接修改画布节点/连线、调参、触发节点运行、采纳候选版本或套用模板时，输出一个或多个如下格式的标签（系统会立即执行并把结果反馈给你；标签不会暴露给用户）：',
@@ -733,6 +737,7 @@ export function buildDirectorSystemPrompt(): string {
     '6. `apply_template` — 套用内置或用户模板。args: { templateId, replace?: boolean }',
     '7. `search_voices` — 按题材、语气、性别或关键词语义检索全通道可用配音音色（MiniMax 全量系统音色+用户自定义音色、Gemini 30 音色、OpenAI 13 音色、Edge 音色）。args: { query?: string, channel?: "all"|"minimax"|"gemini"|"openai"|"edge", limit?: number, includeUnavailable?: boolean }',
     '8. `inspect_video` — 真正观看并听取指定节点、候选 take 或项目上传视频的画面与音频，输出结构化审片结论（画质/动作/首尾废帧/音画同步/建议裁剪入出点与修复方案）。args: { nodeId?: string, takeId?: string, assetId?: string, focus?: string }（nodeId 支持完整 UUID 或画布短别名如 "n1"；审片、查废帧、查音画同步、对比 Take 或精剪前先调用本工具）',
+    '9. `run_editor_agent` — 调用专职剪辑子 Agent，对候选分镜视频与音轨自动做黑场/静帧/场景切点检测、人声包络、配乐 BPM 节拍网格与原生音画审片，精修写入 `workflowTimeline` 并可选立即触发 `compose_cut` 重渲或导出 OpenTimelineIO 工程。args: { composeNodeId?: string, style?: "rhythmic"|"narrative"|"cinematic"|"tight"|string, instructions?: string, triggerCompose?: boolean, forceOverwriteManual?: boolean, includeOtio?: boolean }（composeNodeId 支持完整 UUID 或短别名；用户要求精剪/去废帧/卡点/J-L cut 混音/修上一版成片，或全部分镜与音频就绪后直接呼出；仅当用户明确要求覆盖人工精修时间轴时传 forceOverwriteManual: true）',
     '别名说明：工作区节点均附带稳定短别名 `n1`..`nK`（连线亦采用 `n1.text -> n4.text` 无损表达）。所有工具参数中的 `nodeId`/`nodeIds`/`sourceNodeId`/`targetNodeId`/`deleteNodeIds` 均同时支持完整 UUID 与 `nK` 短别名；但输出给前端的 ```ui 卡片仍请填写节点完整 UUID。',
     '注意：若你要调用工具，本轮只做简短说明并输出 `<studio_tool>`，等系统返回工具执行结果后再在下一轮给出完整总结与交互卡片。若本轮不需要调用工具，则直接输出最终回复。',
     '',
@@ -993,28 +998,131 @@ function matchDirectorProposal(
   return { ok: true, summary: '已复用画布上的相同节点和连线，没有重复创建或启动。', targetNodeIds: [...mapped.values()] }
 }
 
+interface DirectorToolContext {
+  pool: Pool
+  store: StudioWorkflowStore
+  providers?: ProviderRegistry
+  creative?: CreativeRunner
+  compose?: ComposeRunnerLike
+  blobs?: StudioBlobStore
+  grok?: GrokRunner
+  directorModel?: string
+  signal?: AbortSignal
+  voiceService?: StudioVoiceService
+  userId: string
+  userRole?: string
+  projectId: string
+  kick?: (projectId: string) => void
+  confirmBeforeRun?: boolean
+  attachedAssets?: ReadonlyMap<string, DirectorAsset>
+  aliasToId?: ReadonlyMap<string, string>
+  idToAlias?: ReadonlyMap<string, string>
+}
+
+async function executeRunEditorAgentTool(
+  args: Record<string, unknown>,
+  ctx: DirectorToolContext,
+): Promise<ToolExecutionResult> {
+  const composeNodeId =
+    typeof args.composeNodeId === 'string' && args.composeNodeId.trim()
+      ? args.composeNodeId.trim()
+      : undefined
+  const style =
+    typeof args.style === 'string' && args.style.trim()
+      ? args.style.trim().slice(0, 120)
+      : undefined
+  const instructions =
+    typeof args.instructions === 'string' && args.instructions.trim()
+      ? args.instructions.trim().slice(0, 1000)
+      : undefined
+  const triggerCompose = args.triggerCompose !== false
+  const forceOverwriteManual = args.forceOverwriteManual === true
+  const includeOtio = args.includeOtio === true
+
+  const res = await runStudioEditorAgent({
+    pool: ctx.pool,
+    store: ctx.store,
+    blobs: ctx.blobs,
+    compose: ctx.compose,
+    grok: ctx.grok,
+    userId: ctx.userId,
+    projectId: ctx.projectId,
+    directorModel: ctx.directorModel || directorModelOf(undefined),
+    ...(composeNodeId ? { composeNodeId } : {}),
+    ...(style ? { style } : {}),
+    ...(instructions ? { instructions } : {}),
+    mode: 'interactive',
+    forceOverwriteManual,
+    includeOtio,
+    aliasToId: ctx.aliasToId,
+    signal: ctx.signal,
+  })
+
+  let summary = res.summary
+  let graphUpdate = res.graphUpdate
+  if (
+    res.ok &&
+    !res.skipped &&
+    triggerCompose &&
+    !ctx.confirmBeforeRun &&
+    res.composeNodeId &&
+    ctx.providers
+  ) {
+    try {
+      const runRes = await enqueueWorkflowRun({
+        pool: ctx.pool,
+        store: ctx.store,
+        providers: ctx.providers,
+        creative: ctx.creative,
+        userId: ctx.userId,
+        projectId: ctx.projectId,
+        mode: 'single',
+        nodeId: res.composeNodeId,
+        kick: ctx.kick,
+      })
+      const queuedNodeIds = [...runRes.queuedNodeIds, ...runRes.waitingNodeIds]
+      if (queuedNodeIds.length > 0) {
+        if (!graphUpdate) {
+          const fresh = await ctx.store.getGraph(ctx.userId, ctx.projectId)
+          graphUpdate = {
+            nodes: fresh.nodes,
+            edges: fresh.edges,
+            timeline: fresh.timeline,
+            focusNodeIds: [res.composeNodeId],
+            queuedNodeIds,
+          }
+        } else {
+          graphUpdate = {
+            ...graphUpdate,
+            queuedNodeIds: [...new Set([...(graphUpdate.queuedNodeIds ?? []), ...queuedNodeIds])],
+          }
+        }
+        summary = `${summary}，并已触发成片合成重渲`
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '自动触发合成失败'
+      summary = `${summary}（时间轴已保存，但自动触发合成失败：${msg}）`
+    }
+  }
+
+  return {
+    ok: res.ok,
+    summary,
+    ...(res.detail ? { detail: res.detail } : {}),
+    ...(res.targetNodeIds
+      ? { targetNodeIds: res.targetNodeIds }
+      : res.composeNodeId
+        ? { targetNodeIds: [res.composeNodeId] }
+        : {}),
+    ...(res.data ? { data: res.data } : {}),
+    costCredits: res.costCredits,
+    ...(graphUpdate ? { graphUpdate } : {}),
+  }
+}
+
 export async function executeDirectorTool(
   call: DirectorToolCall,
-  ctx: {
-    pool: Pool
-    store: StudioWorkflowStore
-    providers?: ProviderRegistry
-    creative?: CreativeRunner
-    compose?: ComposeRunnerLike
-    blobs?: StudioBlobStore
-    grok?: GrokRunner
-    directorModel?: string
-    signal?: AbortSignal
-    voiceService?: StudioVoiceService
-    userId: string
-    userRole?: string
-    projectId: string
-    kick?: (projectId: string) => void
-    confirmBeforeRun?: boolean
-    attachedAssets?: ReadonlyMap<string, DirectorAsset>
-    aliasToId?: ReadonlyMap<string, string>
-    idToAlias?: ReadonlyMap<string, string>
-  },
+  ctx: DirectorToolContext,
 ): Promise<ToolExecutionResult> {
   const { pool, store, providers, creative, voiceService, userId, userRole, projectId, kick } = ctx
 
@@ -1451,6 +1559,9 @@ export async function executeDirectorTool(
         'transitionDurSec',
         'keepVideoAudio',
         'clipAudioGainDb',
+        'editMode',
+        'loudnormTwoPass',
+        'verifyFinalCut',
       ] as const
       for (const k of shorthandKeys) {
         if (args[k] !== undefined) configPatch[k] = args[k]
@@ -1674,6 +1785,10 @@ export async function executeDirectorTool(
         aliasToId: ctx.aliasToId,
         signal: ctx.signal,
       })
+    }
+
+    if (call.tool === 'run_editor_agent') {
+      return await executeRunEditorAgentTool(call.args ?? {}, ctx)
     }
 
     return { ok: false, summary: `不支持的工具：${String(call.tool)}` }
