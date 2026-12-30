@@ -13,11 +13,11 @@ const prediction: InputPrediction = {
 
 const flushFrames = () => act(async () => new Promise((r) => requestAnimationFrame(() => r(undefined))));
 
-// OCV5-375:助手在回答末尾写的 next 预测显示在空输入框里。不打字直接点发送就发出这句;
+// OCV5-375:助手在回答末尾写的 next 预测显示在空输入框里。采纳只填入,确认后才发送;
 // 桌面端按 Tab / → 或点击行尾 Tab 填入后再改,触屏端点击行尾「填入」按钮填入后再改,Esc 收起。
 // 浅色字浮层是懒加载的(不进首屏包),出现要 findBy 等它加载。
 describe("Composer 输入预测", () => {
-  test("空输入框显示整句预测,占位符让位,发送按钮保持禁用防误发;行尾显示 Tab 采纳与 Esc 忽略提示", async () => {
+  test("空输入框显示整句预测,占位符让位,发送按钮保持禁用防误发;行尾只显示 Tab 采纳", async () => {
     render(<Composer onSend={() => {}} placeholder="和「全能助手」对话…" prediction={prediction} />);
     const ta = screen.getByLabelText("消息输入框");
     expect(await screen.findByTestId("composer-prediction")).toHaveTextContent(/^把木星的卫星也加上/);
@@ -27,13 +27,13 @@ describe("Composer 输入预测", () => {
     expect(acceptBtn).toHaveTextContent("Tab 采纳");
     expect(acceptBtn).toHaveAttribute("tabindex", "-1");
     expect(acceptBtn).toHaveAccessibleName("填入预测文字以修改");
-    const dismissBtn = screen.getByTestId("composer-prediction-dismiss");
-    expect(dismissBtn).toHaveTextContent("Esc 忽略");
+    expect(overlay.querySelectorAll("button")).toHaveLength(1);
+    expect(overlay).not.toHaveTextContent("Esc 忽略");
     expect([...overlay.querySelectorAll('[aria-hidden="true"]')].map((n) => n.textContent).join("")).toBe(
       "把木星的卫星也加上",
     );
     const hint = document.getElementById(ta.getAttribute("aria-describedby") ?? "");
-    expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。按 Tab 采纳填入后再确认发送，按 Esc 忽略。");
+    expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。按 Tab 采纳填入后再确认发送，按 Esc 收起。");
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 
@@ -74,7 +74,8 @@ describe("Composer 输入预测", () => {
       expect(acceptBtn).toHaveTextContent("填入");
       expect(acceptBtn.className).toContain("pointer-events-auto");
       const hint = document.getElementById(ta.getAttribute("aria-describedby") ?? "");
-      expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。点「填入」后可修改并发送，点「忽略」收起。");
+      expect(screen.getByTestId("composer-prediction").querySelectorAll("button")).toHaveLength(1);
+      expect(hint).toHaveTextContent("输入预测：把木星的卫星也加上。点「填入」后可修改并发送。");
 
       fireEvent.click(acceptBtn);
       expect(ta.value).toBe("把木星的卫星也加上");
@@ -115,16 +116,6 @@ describe("Composer 输入预测", () => {
     fireEvent.click(send);
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend).toHaveBeenCalledWith("把木星的卫星也加上", undefined, undefined);
-  });
-
-  test("点击行尾「Esc 忽略」按钮可收起预测且不触发发送", async () => {
-    const onSend = vi.fn();
-    render(<Composer onSend={onSend} prediction={prediction} />);
-    const dismissBtn = await screen.findByTestId("composer-prediction-dismiss");
-    fireEvent.click(dismissBtn);
-    expect(screen.queryByTestId("composer-prediction")).toBeNull();
-    expect(onSend).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 
   test("空输入框按 Enter 不发预测(防误发,要先 Tab 填入)", async () => {
@@ -197,10 +188,13 @@ describe("Composer 输入预测", () => {
   });
 
   test("Esc 收起本条预测;没有预测时 Tab 不拦截(焦点照常移动)", async () => {
-    render(<Composer onSend={() => {}} prediction={prediction} />);
+    const onSend = vi.fn();
+    render(<Composer onSend={onSend} prediction={prediction} />);
     const ta = screen.getByLabelText("消息输入框");
     await screen.findByTestId("composer-prediction");
     fireEvent.keyDown(ta, { key: "Escape" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
     expect(screen.queryByTestId("composer-prediction")).toBeNull();
     const ev = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
     ta.dispatchEvent(ev);

@@ -12,4 +12,4 @@ export const EFFORT_OPTIONS: {
   { value: "max", label: "最高" },
 ];
 
-export const SESSION_EFFORT_OPTIONS = [...EFFORT_OPTIONS, { value: "ultra", label: "极深" } as const];
+export const SESSION_EFFORT_OPTIONS = [...EFFORT_OPTIONS, { value: "ultra", label: "Ultra" } as const];

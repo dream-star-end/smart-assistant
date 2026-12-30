@@ -271,6 +271,24 @@ describe('ModelSelector Cursor 家族 + 思考档 + Fast', () => {
     expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
   })
 
+  it('GPT 档位在桌面、移动端和菜单均保留 Ultra 原名', async () => {
+    render(
+      <ModelSelector
+        open
+        models={[{ id: 'gpt-6.3-astra', engine: 'codex' }]}
+        selectedId="gpt-6.3-astra"
+        onSelect={() => {}}
+        effortSupported={['high', 'xhigh', 'max', 'ultra']}
+        effortActive="ultra"
+        onSelectEffort={() => {}}
+      />,
+    )
+    expect(screen.getByTestId('model-trigger-tier')).toHaveTextContent('· Ultra')
+    expect(screen.getByTestId('model-trigger-effort-mobile')).toHaveTextContent('Ultra')
+    const slider = await screen.findByTestId('model-picker-effort-slider')
+    expect(slider.querySelector('[data-effort="ultra"]')).toHaveTextContent('Ultra')
+  })
+
   it('非 Cursor 模型按会话思考偏好显示档位;无偏好不显示', () => {
     const { rerender } = render(
       <ModelSelector
