@@ -39,9 +39,14 @@ import {
   catalogEngineForRemoteEngine,
   computeRemoteCapabilityProfileFromProbe,
   createRemoteLaneCapacityExhaustedError,
+  defaultRemotePythonPath,
   HOST_KEY_FP_RE,
   isRemoteBrainEngine,
   isRemoteLaneCapacityExhaustedError,
+  isValidRemoteCliPath,
+  isValidRemotePythonPath,
+  isValidRemoteSshUser,
+  normalizeRemoteNodeOs,
   type PreheatRemotePoolSessionOptions,
   rankRemotePoolCandidates,
   REMOTE_BRAIN_ENGINES,
@@ -54,6 +59,7 @@ import {
   type RemoteLaneCapacityExhaustedError,
   type RemoteLanePlacementResult,
   type RemoteModelOfferView,
+  type RemoteNodeOs,
   type RemoteNodeProbePayload,
   type RemoteNodeStatus,
   type RemotePoolPreheatTransport,
@@ -61,6 +67,8 @@ import {
   type RemotePoolPreheatTransportResult,
   type RemoteProfileStatus,
   type RemoteQuotaWindow,
+  resolveRemoteHomeDir,
+  resolveRemoteTaskRootPrefix,
   SSH_HOST_RE,
   SSH_USER_RE,
   toRemotePoolModelId,
@@ -101,6 +109,13 @@ export {
   HOST_KEY_FP_RE,
   SSH_USER_RE,
   SSH_HOST_RE,
+  normalizeRemoteNodeOs,
+  isValidRemoteSshUser,
+  isValidRemotePythonPath,
+  isValidRemoteCliPath,
+  defaultRemotePythonPath,
+  resolveRemoteHomeDir,
+  resolveRemoteTaskRootPrefix,
   isRemoteBrainEngine,
   catalogEngineForRemoteEngine,
   toRemotePoolModelId,
@@ -128,6 +143,7 @@ export {
 
 export type {
   RemoteBrainEngine,
+  RemoteNodeOs,
   RemoteNodeStatus,
   RemoteProfileStatus,
   RemoteDiscoveredModel,
@@ -215,19 +231,30 @@ export function buildRemoteNodeInstallCommand(input: {
   sshUser: string
   keyId: string
   publicKey?: string
+  nodeOs?: RemoteNodeOs
+  homeDir?: string | null
+  pythonPath?: string | null
 }): string {
+  const nodeOs = normalizeRemoteNodeOs(input.nodeOs)
   const pubKey =
     input.publicKey?.trim() ||
     readExistingNodePublicKey(input.keyId) ||
     remotePoolPublicKeyOverride() ||
     `<REPLACE_WITH_DEDICATED_SSH_ED25519_PUBKEY_FOR_${input.keyId}>`
-  const homeDir = input.sshUser === 'root' ? '/root' : `/home/${input.sshUser}`
+  const homeDir = resolveRemoteHomeDir(input.sshUser, nodeOs, input.homeDir)
+  const pythonPath =
+    typeof input.pythonPath === 'string' && input.pythonPath.trim().length > 0
+      ? input.pythonPath.trim()
+      : defaultRemotePythonPath(nodeOs)
+  if (!isValidRemotePythonPath(pythonPath, nodeOs)) {
+    throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+  }
   const binPath = `${homeDir}/.openclaude/bin/oc-remote-hostd.py`
   const expectedSha = getRemoteHostdSha256()
-  const entry = `command="${binPath} --serve-mux",no-pty,no-agent-forwarding,no-X11-forwarding,no-user-rc ${pubKey}`
+  const entry = `command="${pythonPath} ${binPath} --serve-mux",no-pty,no-agent-forwarding,no-X11-forwarding,no-user-rc ${pubKey}`
   return [
     'mkdir -p ~/.openclaude/bin ~/.ssh && chmod 700 ~/.openclaude ~/.openclaude/bin ~/.ssh',
-    `test -f ${binPath} && echo "${expectedSha}  ${binPath}" | sha256sum -c -`,
+    `test -f ${binPath} && echo "${expectedSha}  ${binPath}" | (command -v sha256sum >/dev/null && sha256sum -c - || shasum -a 256 -c -)`,
     `chmod 700 ${binPath}`,
     `grep -qxF '${entry}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '${entry}' >> ~/.ssh/authorized_keys`,
     'chmod 600 ~/.ssh/authorized_keys',
@@ -293,6 +320,9 @@ export async function createRemoteAgentNode(
     mux_cap_slots?: number
     max_hot_slots?: number
     max_active_slots?: number
+    node_os?: RemoteNodeOs
+    home_dir?: string | null
+    python_path?: string | null
   },
   runner?: QueryRunner,
 ): Promise<RemoteAgentNodeView> {

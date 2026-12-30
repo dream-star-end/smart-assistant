@@ -3,13 +3,19 @@ import { getPool } from '../../db/index.js'
 import { query, type QueryRunner } from '../../db/queries.js'
 import { countEligibleEnabledRemoteOffers } from '../remoteBrainPoolAvailability.js'
 import {
+  defaultRemotePythonPath,
   HOST_KEY_FP_RE,
+  isValidRemoteCliPath,
+  isValidRemotePythonPath,
+  isValidRemoteSshUser,
+  normalizeRemoteNodeOs,
   remoteProfilePolicy,
+  resolveRemoteHomeDir,
   SSH_HOST_RE,
-  SSH_USER_RE,
   type RemoteAgentNodeView,
   type RemoteAgentProfileView,
   type RemoteBrainEngine,
+  type RemoteNodeOs,
   type RemoteNodeProbePayload,
 } from '../remoteBrainPoolModels.js'
 import { syncPoolBindingEnabledForCanonicalModel } from '../remotePool/logicalModelBindingsSync.js'
@@ -45,6 +51,9 @@ export async function createRemoteAgentNodeWithDeps(
     mux_cap_slots?: number
     max_hot_slots?: number
     max_active_slots?: number
+    node_os?: RemoteNodeOs | string
+    home_dir?: string | null
+    python_path?: string | null
   },
   runner?: QueryRunner,
 ): Promise<RemoteAgentNodeView> {
@@ -52,13 +61,33 @@ export async function createRemoteAgentNodeWithDeps(
   const sshHost = input.ssh_host.trim()
   const sshPort = input.ssh_port ?? 22
   const sshUser = input.ssh_user.trim()
+  const nodeOs = normalizeRemoteNodeOs(input.node_os)
   let hostKeyFp = (input.host_key_fp ?? '').trim()
   if (!label || label.length > 64) throw new Error('REMOTE_NODE_LABEL_INVALID')
   if (!SSH_HOST_RE.test(sshHost)) throw new Error('REMOTE_NODE_SSH_HOST_INVALID')
   if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
     throw new Error('REMOTE_NODE_SSH_PORT_INVALID')
   }
-  if (!SSH_USER_RE.test(sshUser)) throw new Error('REMOTE_NODE_SSH_USER_INVALID')
+  if (!isValidRemoteSshUser(sshUser, nodeOs, { allowRoot: nodeOs === 'linux' })) {
+    throw new Error('REMOTE_NODE_SSH_USER_INVALID')
+  }
+  let homeDir: string | null = null
+  if (input.home_dir !== undefined && input.home_dir !== null && input.home_dir !== '') {
+    if (typeof input.home_dir !== 'string') throw new Error('REMOTE_NODE_HOME_DIR_INVALID')
+    if (input.home_dir.trim() !== '') {
+      homeDir = resolveRemoteHomeDir(sshUser, nodeOs, input.home_dir)
+    }
+  }
+  let pythonPath = defaultRemotePythonPath(nodeOs)
+  if (input.python_path !== undefined && input.python_path !== null && input.python_path !== '') {
+    if (typeof input.python_path !== 'string') throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+    if (input.python_path.trim() !== '') {
+      if (!isValidRemotePythonPath(input.python_path, nodeOs)) {
+        throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+      }
+      pythonPath = input.python_path
+    }
+  }
   if (!hostKeyFp) {
     hostKeyFp = await autoScanHostKeyFingerprint(sshHost, sshPort)
   }
@@ -80,13 +109,16 @@ export async function createRemoteAgentNodeWithDeps(
       sshPassword,
       hostKeyFp,
       publicKey: keypair.publicKey,
+      nodeOs,
+      homeDir,
+      pythonPath,
     })
   }
   const res = await query(
     `INSERT INTO remote_agent_nodes
        (label, ssh_host, ssh_port, ssh_user, host_key_fp, key_id, controller_sha256,
-        mux_cap_slots, max_hot_slots, max_active_slots, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending_verify')
+        mux_cap_slots, max_hot_slots, max_active_slots, node_os, home_dir, python_path, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending_verify')
      RETURNING *`,
     [
       label,
@@ -99,6 +131,9 @@ export async function createRemoteAgentNodeWithDeps(
       input.mux_cap_slots ?? 8,
       input.max_hot_slots ?? 16,
       input.max_active_slots ?? 8,
+      nodeOs,
+      homeDir,
+      pythonPath,
     ],
     runner,
   )
@@ -148,6 +183,15 @@ export async function probeRemoteAgentNodeLiveWithDeps(
 
       const sshHost = String(nodeRow.ssh_host)
       const sshPort = Number(nodeRow.ssh_port ?? 22)
+      const nodeOs = normalizeRemoteNodeOs(nodeRow.node_os)
+      const nodeHomeDir =
+        typeof nodeRow.home_dir === 'string' && nodeRow.home_dir.trim().length > 0
+          ? nodeRow.home_dir.trim()
+          : null
+      const nodePythonPath =
+        typeof nodeRow.python_path === 'string' && nodeRow.python_path.trim().length > 0
+          ? nodeRow.python_path.trim()
+          : defaultRemotePythonPath(nodeOs)
       const transportRttPromise = measureNodeTransportRtt({ sshHost, sshPort }).catch(() => null)
       try {
         const line = await runSshMuxProbeOnce({
@@ -157,11 +201,17 @@ export async function probeRemoteAgentNodeLiveWithDeps(
           identityFile,
           knownHostsPath: pinnedKh.knownHostsPath,
           probeTimeoutMs: deps.probeTimeoutMs,
+          nodeOs,
+          homeDir: nodeHomeDir,
+          pythonPath: nodePythonPath,
         })
         const transportRtt = await transportRttPromise
         const parsed = JSON.parse(line) as {
           ok?: boolean
           controller_sha256?: string
+          node_os?: unknown
+          home_dir?: unknown
+          python_path?: unknown
           gate_g?: {
             ok?: boolean
             cc_print_mode_blocked?: boolean
@@ -203,6 +253,9 @@ export async function probeRemoteAgentNodeLiveWithDeps(
             ? { rttMsP50: transportRtt.rttMsP50, rttMsP95: transportRtt.rttMsP95 }
             : {}),
           controllerSha256: parsed.controller_sha256,
+          ...(typeof parsed.node_os === 'string' ? { nodeOs: parsed.node_os } : {}),
+          ...(typeof parsed.home_dir === 'string' ? { homeDir: parsed.home_dir } : {}),
+          ...(typeof parsed.python_path === 'string' ? { pythonPath: parsed.python_path } : {}),
           gateG: parsed.gate_g,
           profiles: loggedInProfiles,
         }
@@ -216,6 +269,9 @@ export async function probeRemoteAgentNodeLiveWithDeps(
             identityFile,
             knownHostsPath: pinnedKh.knownHostsPath,
             probeTimeoutMs: deps.probeTimeoutMs,
+            nodeOs,
+            homeDir: nodeHomeDir,
+            pythonPath: nodePythonPath,
           })
           const transportRtt = await transportRttPromise
           const modSha = getRemoteCcGatewayPort().loadBoxBridgeMod().sha256
@@ -344,6 +400,54 @@ export async function applyRemoteNodeProbeResultWithDeps(
       })
     }
   }
+  let validatedNodeOs: RemoteNodeOs | null = null
+  let validatedHomeDir: string | null = null
+  let validatedPythonPath: string | null = null
+  const hasProbedPlatformMeta =
+    payload.nodeOs !== undefined ||
+    payload.homeDir !== undefined ||
+    payload.pythonPath !== undefined
+  if (hasProbedPlatformMeta) {
+    const curRes = await query(
+      'SELECT ssh_user, node_os, home_dir, python_path FROM remote_agent_nodes WHERE id = $1',
+      [nodeId],
+      runner,
+    )
+    if (curRes.rows.length === 0) throw new Error('REMOTE_NODE_NOT_FOUND')
+    const cur = curRes.rows[0]!
+    const curUser = String(cur.ssh_user)
+    const curOs = normalizeRemoteNodeOs(cur.node_os)
+    if (typeof payload.nodeOs === 'string' && payload.nodeOs.trim().length > 0) {
+      try {
+        const candidateOs = normalizeRemoteNodeOs(payload.nodeOs)
+        if (isValidRemoteSshUser(curUser, candidateOs, { allowRoot: candidateOs === 'linux' })) {
+          validatedNodeOs = candidateOs
+        }
+      } catch {
+        /* Never trust an invalid node_os reported by a remote probe. */
+      }
+    }
+    const effectiveOs = validatedNodeOs ?? curOs
+    if (typeof payload.homeDir === 'string' && payload.homeDir.length > 0) {
+      try {
+        validatedHomeDir = resolveRemoteHomeDir(curUser, effectiveOs, payload.homeDir)
+      } catch {
+        /* Never trust an invalid home_dir reported by a remote probe. */
+      }
+    }
+    if (typeof payload.pythonPath === 'string' && payload.pythonPath.length > 0) {
+      if (isValidRemotePythonPath(payload.pythonPath, effectiveOs)) {
+        validatedPythonPath = payload.pythonPath
+      }
+    }
+    if (
+      validatedNodeOs &&
+      !validatedPythonPath &&
+      !isValidRemotePythonPath(String(cur.python_path || '/usr/bin/python3'), validatedNodeOs)
+    ) {
+      validatedPythonPath = defaultRemotePythonPath(validatedNodeOs)
+    }
+  }
   const nodeRes = await query(
     `UPDATE remote_agent_nodes
         SET status = 'active',
@@ -351,15 +455,38 @@ export async function applyRemoteNodeProbeResultWithDeps(
             rtt_ms_p50 = COALESCE($2, rtt_ms_p50),
             rtt_ms_p95 = COALESCE($3, rtt_ms_p95),
             controller_sha256 = COALESCE($4, controller_sha256),
+            node_os = COALESCE($5, node_os),
+            home_dir = COALESCE($6, home_dir),
+            python_path = COALESCE($7, python_path),
             last_probe_at = NOW(),
             last_error = NULL,
             updated_at = NOW()
       WHERE id = $1
       RETURNING *`,
-    [nodeId, payload.rttMsP50 ?? null, payload.rttMsP95 ?? null, payload.controllerSha256 ?? null],
+    [
+      nodeId,
+      payload.rttMsP50 ?? null,
+      payload.rttMsP95 ?? null,
+      payload.controllerSha256 ?? null,
+      validatedNodeOs,
+      validatedHomeDir,
+      validatedPythonPath,
+    ],
     runner,
   )
   if (nodeRes.rows.length === 0) throw new Error('REMOTE_NODE_NOT_FOUND')
+  const updatedNodeRow = nodeRes.rows[0]!
+  const resolvedNodeOs = normalizeRemoteNodeOs(updatedNodeRow.node_os)
+  let resolvedNodeHome: string | null = null
+  try {
+    resolvedNodeHome = resolveRemoteHomeDir(
+      String(updatedNodeRow.ssh_user),
+      resolvedNodeOs,
+      updatedNodeRow.home_dir,
+    )
+  } catch {
+    resolvedNodeHome = null
+  }
 
   const upserted: RemoteAgentProfileView[] = []
   const seenEngineFp = new Set<string>()
@@ -432,6 +559,11 @@ export async function applyRemoteNodeProbeResultWithDeps(
     if (res.rows.length === 0) {
       continue
     }
+    const validCliPath =
+      typeof p.cli_path === 'string' &&
+      isValidRemoteCliPath(p.cli_path, resolvedNodeOs, resolvedNodeHome)
+        ? p.cli_path
+        : null
     if (remoteProfilePolicy(p.engine)?.probe === 'snapshot') {
       const facts = {
         probe_schema_version: p.probe_schema_version,
@@ -445,6 +577,7 @@ export async function applyRemoteNodeProbeResultWithDeps(
         execution_snapshot: p.execution_snapshot ?? null,
         error_code: p.error_code ?? null,
         execution_snapshot_error: p.execution_snapshot_error ?? null,
+        ...(validCliPath ? { cli_path: validCliPath } : {}),
       }
       const updated = await query(
         `UPDATE remote_agent_profiles SET probe_snapshot=$2::jsonb,
@@ -466,6 +599,22 @@ export async function applyRemoteNodeProbeResultWithDeps(
         runner,
       )
       if (updated.rows[0]) upserted.push(mapProfileRow(updated.rows[0]!))
+    } else if (validCliPath) {
+      const updated = await query(
+        `UPDATE remote_agent_profiles
+            SET execution_manifest = jsonb_set(
+                  COALESCE(execution_manifest, '{}'::jsonb),
+                  '{driverContext}',
+                  COALESCE(execution_manifest->'driverContext', '{}'::jsonb) || jsonb_build_object('cliPath', $2::text),
+                  true
+                ),
+                updated_at = NOW()
+          WHERE id = $1 AND driver_id IS NULL
+          RETURNING *`,
+        [res.rows[0]!.id, validCliPath],
+        runner,
+      )
+      upserted.push(mapProfileRow(updated.rows[0] ?? res.rows[0]!))
     } else upserted.push(mapProfileRow(res.rows[0]!))
   }
 

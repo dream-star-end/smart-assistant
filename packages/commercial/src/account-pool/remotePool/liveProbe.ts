@@ -16,6 +16,14 @@ import { probePort } from './masterPorts.js'
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { remoteNodeExecKeyDir } from '../remoteBrainPool.js'
+import {
+  defaultRemotePythonPath,
+  isValidRemoteCliPath,
+  isValidRemotePythonPath,
+  normalizeRemoteNodeOs,
+  resolveRemoteHomeDir,
+  resolveRemoteTaskRootPrefix,
+} from '../remoteBrainPoolModels.js'
 import { computeProbeFingerprintTs } from './driftCoordinator.js'
 import {
   prepareNodeContext,
@@ -93,7 +101,8 @@ export async function executeLiveRemoteDriverProbe(
   need(UUID_RE.test(input.profileId), 'REMOTE_PROFILE_ID_INVALID')
 
   const res = await pool.query<Record<string, any>>(
-    `SELECT p.*, n.ssh_host, n.ssh_port, n.ssh_user, n.host_key_fp, n.key_id
+    `SELECT p.*, n.ssh_host, n.ssh_port, n.ssh_user, n.host_key_fp, n.key_id,
+            n.node_os, n.home_dir, n.python_path
        FROM remote_agent_profiles p
        JOIN remote_agent_nodes n ON n.id = p.node_id
       WHERE p.id = $1`,
@@ -116,8 +125,19 @@ export async function executeLiveRemoteDriverProbe(
   const keyId = String(row.key_id)
   const execDir = remoteNodeExecKeyDir(keyId, input.keyDir)
   const sshUser = String(row.ssh_user)
+  const nodeOs = normalizeRemoteNodeOs(row.node_os)
+  const explicitHomeDir =
+    typeof row.home_dir === 'string' && row.home_dir.trim().length > 0
+      ? row.home_dir.trim()
+      : undefined
+  const pythonPath =
+    typeof row.python_path === 'string' && row.python_path.trim().length > 0
+      ? row.python_path.trim()
+      : defaultRemotePythonPath(nodeOs)
+  need(isValidRemotePythonPath(pythonPath, nodeOs), 'REMOTE_NODE_PYTHON_PATH_INVALID')
   const safeDriverSlug = reg.driverId.replaceAll('_', '-')
-  const home = sshUser === 'root' ? '/root' : `/home/${sshUser}`
+  const home = resolveRemoteHomeDir(sshUser, nodeOs, explicitHomeDir)
+  const taskRootPrefix = resolveRemoteTaskRootPrefix(sshUser, nodeOs, explicitHomeDir)
   const probeRoot = `${home}/oc-remotedrv-probe-${safeDriverSlug.slice(0, 12)}-${randomUUID().replace(/-/g, '').slice(0, 16)}`
   const controllerPath = `/opt/openclaude/remote-driver/${reg.controllerSha256}/core/controller.py`
 
@@ -137,7 +157,7 @@ export async function executeLiveRemoteDriverProbe(
     keyPath: resolveRemoteDriverV4ExecKeyPath(keyId, reg.driverId, input.keyDir),
     knownHostsPath: join(execDir, 'known_hosts'),
     controllerSha256: reg.controllerSha256,
-    taskRootPrefix: `${home}/oc-remotedrv-`,
+    taskRootPrefix,
     upstreamModel:
       firstOfferModel ??
       (reg.driverId === 'codex'
@@ -145,6 +165,9 @@ export async function executeLiveRemoteDriverProbe(
         : reg.driverId === 'antigravity'
           ? 'gemini-4-carbon'
           : 'claude-sonnet-5'),
+    nodeOs,
+    ...(explicitHomeDir ? { homeDir: explicitHomeDir } : {}),
+    pythonPath,
   })
 
   const probeSpec: RemotePoolProbeSpec = Object.freeze({
@@ -165,12 +188,26 @@ export async function executeLiveRemoteDriverProbe(
       ? (execManifest.driverContext as Record<string, unknown>)
       : {}
   const profileName = String(row.profile_name)
+  const rawProbedCliPath =
+    typeof manifestDriverCtx.cliPath === 'string' && manifestDriverCtx.cliPath.trim().length > 0
+      ? manifestDriverCtx.cliPath.trim()
+      : typeof row.probe_snapshot?.cli_path === 'string' &&
+          row.probe_snapshot.cli_path.trim().length > 0
+        ? row.probe_snapshot.cli_path.trim()
+        : undefined
+  const validProbedCliPath =
+    rawProbedCliPath && isValidRemoteCliPath(rawProbedCliPath, nodeOs, home)
+      ? rawProbedCliPath
+      : undefined
   const buildContext = await prepareNodeContext({
     driverId: reg.driverId,
     sshUser,
     profileName,
     controllerSha256: reg.controllerSha256,
     includeBridgeFiles: true,
+    nodeOs,
+    homeDir: explicitHomeDir,
+    ...(validProbedCliPath ? { cliPath: validProbedCliPath } : {}),
   })
   const { bridgeFiles, ...defaultDriverProbeCtx } = buildContext()
   const mergedWithoutBridgeFiles: Record<string, unknown> = {
@@ -211,10 +248,14 @@ export async function executeLiveRemoteDriverProbe(
         typeof nonBlobDriverContext.cliPath === 'string'
           ? nonBlobDriverContext.cliPath
           : reg.driverId === 'codex'
-            ? '/usr/bin/codex'
+            ? nodeOs === 'darwin'
+              ? '/opt/homebrew/bin/codex'
+              : '/usr/bin/codex'
             : reg.driverId === 'antigravity'
-              ? '/home/box/.local/bin/agy'
-              : '/usr/bin/claude',
+              ? `${home}/.local/bin/agy`
+              : nodeOs === 'darwin'
+                ? `${home}/.local/bin/claude`
+                : '/usr/bin/claude',
       codexHome,
       systemCodexRoot,
       modelCatalog: {

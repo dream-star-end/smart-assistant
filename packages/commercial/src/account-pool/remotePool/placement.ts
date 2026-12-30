@@ -30,6 +30,14 @@ import {
 import { configRegistry } from '../../configRegistry/index.js'
 import { getPool } from '../../db/index.js'
 import { remoteNodeExecKeyDir } from '../remoteBrainPool.js'
+import {
+  defaultRemotePythonPath,
+  isValidRemoteCliPath,
+  isValidRemotePythonPath,
+  normalizeRemoteNodeOs,
+  resolveRemoteHomeDir,
+  resolveRemoteTaskRootPrefix,
+} from '../remoteBrainPoolModels.js'
 import type { RemoteReleaseDrainCoordinator } from './drainGate.js'
 import {
   DEFAULT_MAX_PROBE_AGE_MS,
@@ -386,6 +394,7 @@ export async function placeRemoteDriverLane(
             `SELECT p.*, p.id AS profile_id, p.node_id,
                   o.id AS offer_id, o.upstream_model_id, o.canonical_model_id,
                   n.label, n.ssh_host, n.ssh_port, n.ssh_user, n.host_key_fp, n.key_id,
+                  n.node_os, n.home_dir, n.python_path,
                   n.rtt_ms_p50, n.status AS node_status
              FROM remote_model_offers o
              JOIN remote_agent_profiles p ON p.id = o.profile_id
@@ -469,6 +478,7 @@ export async function placeRemoteDriverLane(
             `SELECT p.*, p.id AS profile_id, p.node_id,
                   o.id AS offer_id, o.upstream_model_id, o.canonical_model_id,
                   n.label, n.ssh_host, n.ssh_port, n.ssh_user, n.host_key_fp, n.key_id,
+                  n.node_os, n.home_dir, n.python_path,
                   n.rtt_ms_p50, n.status AS node_status
              FROM remote_model_offers o
              JOIN remote_agent_profiles p ON p.id = o.profile_id
@@ -572,6 +582,16 @@ export async function placeRemoteDriverLane(
       const runId = sticky?.run_id ?? randomUUID()
       const generation = sticky ? String(BigInt(sticky.generation) + 1n) : '1'
       const safeDriverSlug = reg.driverId.replaceAll('_', '-')
+      const nodeOs = normalizeRemoteNodeOs(selectedRow.node_os)
+      const explicitHomeDir =
+        typeof selectedRow.home_dir === 'string' && selectedRow.home_dir.trim().length > 0
+          ? selectedRow.home_dir.trim()
+          : undefined
+      const pythonPath =
+        typeof selectedRow.python_path === 'string' && selectedRow.python_path.trim().length > 0
+          ? selectedRow.python_path.trim()
+          : defaultRemotePythonPath(nodeOs)
+      need(isValidRemotePythonPath(pythonPath, nodeOs), 'REMOTE_NODE_PYTHON_PATH_INVALID')
       let taskRootPrefix: string
       let taskRoot: string
       let controllerPath: string
@@ -585,8 +605,11 @@ export async function placeRemoteDriverLane(
         taskRoot = `${taskRootPrefix}${safeDriverSlug.slice(0, 12)}-${operationId.replace(/-/g, '').slice(0, 20)}-g${generation}`
         controllerPath = reg.controllerPath
       } else {
-        const home = selectedRow.ssh_user === 'root' ? '/root' : `/home/${selectedRow.ssh_user}`
-        taskRootPrefix = `${home}/oc-remotedrv-`
+        taskRootPrefix = resolveRemoteTaskRootPrefix(
+          String(selectedRow.ssh_user),
+          nodeOs,
+          explicitHomeDir,
+        )
         taskRoot = `${taskRootPrefix}${safeDriverSlug.slice(0, 12)}-${operationId.replace(/-/g, '').slice(0, 24)}-g${generation}`
         controllerPath = `/opt/openclaude/remote-driver/${reg.controllerSha256}/core/controller.py`
       }
@@ -669,6 +692,9 @@ export async function placeRemoteDriverLane(
         controllerSha256: reg.controllerSha256,
         taskRootPrefix,
         upstreamModel,
+        nodeOs,
+        ...(explicitHomeDir ? { homeDir: explicitHomeDir } : {}),
+        pythonPath,
       })
 
       const execManifestObj =
@@ -691,6 +717,22 @@ export async function placeRemoteDriverLane(
           ...(input.driverContext ?? {}),
         }
       } else {
+        const resolvedHome = resolveRemoteHomeDir(
+          String(selectedRow.ssh_user),
+          nodeOs,
+          explicitHomeDir,
+        )
+        const rawProbedCliPath =
+          typeof manifestDriverCtx.cliPath === 'string' && manifestDriverCtx.cliPath.trim().length > 0
+            ? manifestDriverCtx.cliPath.trim()
+            : typeof selectedRow.probe_snapshot?.cli_path === 'string' &&
+                selectedRow.probe_snapshot.cli_path.trim().length > 0
+              ? selectedRow.probe_snapshot.cli_path.trim()
+              : undefined
+        const validProbedCliPath =
+          rawProbedCliPath && isValidRemoteCliPath(rawProbedCliPath, nodeOs, resolvedHome)
+            ? rawProbedCliPath
+            : undefined
         const defaultNodeCtx = await buildDefaultDriverContextForNode({
           driverId: reg.driverId,
           sshUser: String(selectedRow.ssh_user),
@@ -698,6 +740,9 @@ export async function placeRemoteDriverLane(
           controllerSha256: reg.controllerSha256,
           cliVersion: verifiedProbe.cliVersion,
           includeBridgeFiles: true,
+          nodeOs,
+          homeDir: explicitHomeDir,
+          ...(validProbedCliPath ? { cliPath: validProbedCliPath } : {}),
         })
         mergedDriverContext = {
           ...defaultNodeCtx,

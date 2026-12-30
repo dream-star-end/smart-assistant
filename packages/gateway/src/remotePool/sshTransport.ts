@@ -16,6 +16,14 @@ import { isAbsolute } from 'node:path'
 import { validateRemoteProbeSnapshot } from '@openclaude/protocol'
 import type { RemoteCcTarget } from '../cc5SshHost.js'
 import { type RemoteResourceCode, isRemoteResourceCode } from '../execEnv/remoteNodeMemory.js'
+import {
+  type RemoteNodeOs,
+  isValidRemotePythonPath,
+  isValidRemoteSshUser,
+  normalizeRemoteNodeOs,
+  resolveRemoteHomeDir,
+  resolveRemoteTaskRootPrefix,
+} from './nodePlatform.js'
 import type { RemotePoolSshMuxPort, SshMuxLease } from './sshMuxPool.js'
 import {
   type RemotePoolHostPort,
@@ -40,8 +48,19 @@ export function buildPinnedSshArgs(
   root: string,
   muxSocketPath?: string,
 ): string[] {
+  let nodeOs: RemoteNodeOs
+  try {
+    nodeOs = normalizeRemoteNodeOs(target.nodeOs)
+  } catch {
+    throw new Error('REMOTE_SSH_TARGET_OR_CONTROLLER_INVALID')
+  }
+  const pythonPath = target.pythonPath ?? '/usr/bin/python3'
+  remotePoolNeed(
+    isValidRemotePythonPath(pythonPath, nodeOs),
+    'REMOTE_SSH_TARGET_OR_CONTROLLER_INVALID',
+  )
   const quote = (val: string) => `'${val.replaceAll("'", "'\\''")}'`
-  const remoteCmd = ['/usr/bin/python3', '-I', '-B', controllerPath, role, root]
+  const remoteCmd = [pythonPath, '-I', '-B', controllerPath, role, root]
     .map(quote)
     .join(' ')
   return [
@@ -124,11 +143,13 @@ export class RemotePoolSshHost implements RemotePoolHostPort {
     muxPool?: RemotePoolSshMuxPort,
   ): RemotePoolSshHost {
     assertValidSshHostAndController(target, spec.controllerPath, spec.controllerSha256)
+    const nodeOs = normalizeRemoteNodeOs(target.nodeOs)
+    const expectedPrefix = resolveRemoteTaskRootPrefix(target.user, nodeOs, target.homeDir)
+    const suffix = spec.manifest.root.startsWith(expectedPrefix)
+      ? spec.manifest.root.slice(expectedPrefix.length)
+      : ''
     remotePoolNeed(
-      spec.manifest.root.startsWith(`/home/${target.user}/oc-remotedrv-`) &&
-        /^[a-z0-9-]{16,72}$/.test(
-          spec.manifest.root.split('/').at(-1)!.replace('oc-remotedrv-', ''),
-        ),
+      spec.manifest.root.startsWith(expectedPrefix) && /^[a-z0-9-]{16,72}$/.test(suffix),
       'REMOTE_SSH_TARGET_OR_CONTROLLER_INVALID',
     )
     assertPinnedSshFiles(target)
@@ -482,10 +503,20 @@ function assertValidSshHostAndController(
   controllerPath: string,
   controllerSha256: string,
 ): void {
+  let nodeOs: RemoteNodeOs
+  try {
+    nodeOs = normalizeRemoteNodeOs(target.nodeOs)
+    if (target.homeDir !== undefined) {
+      resolveRemoteHomeDir(target.user, nodeOs, target.homeDir)
+    }
+  } catch {
+    throw new Error('REMOTE_SSH_TARGET_OR_CONTROLLER_INVALID')
+  }
+  const pythonPath = target.pythonPath ?? '/usr/bin/python3'
   remotePoolNeed(
     /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(target.host) &&
-      /^[a-z_][a-z0-9_-]{0,31}$/.test(target.user) &&
-      target.user !== 'root' &&
+      isValidRemoteSshUser(target.user, nodeOs) &&
+      isValidRemotePythonPath(pythonPath, nodeOs) &&
       Number.isInteger(target.port) &&
       target.port > 0 &&
       target.port <= 65535 &&
@@ -564,10 +595,17 @@ function invokeControllerControlFrame(
 }
 
 export function validateProbeSpecForSshTarget(
-  target: Pick<RemoteCcTarget, 'user'>,
+  target: Pick<RemoteCcTarget, 'user' | 'nodeOs' | 'homeDir'>,
   spec: Pick<RemotePoolProbeSpec, 'probeRoot'>,
 ): void {
-  const expectedHome = `/home/${target.user}`
+  let nodeOs: RemoteNodeOs
+  let expectedHome: string
+  try {
+    nodeOs = normalizeRemoteNodeOs(target.nodeOs)
+    expectedHome = resolveRemoteHomeDir(target.user, nodeOs, target.homeDir)
+  } catch {
+    throw new Error('REMOTE_PROBE_ROOT_INVALID')
+  }
   const probePrefix = `${expectedHome}/oc-remotedrv-probe-`
   const suffix = spec.probeRoot.startsWith(probePrefix)
     ? spec.probeRoot.slice(probePrefix.length)

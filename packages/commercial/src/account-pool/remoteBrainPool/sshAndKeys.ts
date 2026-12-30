@@ -6,7 +6,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { HOST_KEY_FP_RE } from '../remoteBrainPoolModels.js'
+import {
+  defaultRemotePythonPath,
+  HOST_KEY_FP_RE,
+  isValidRemotePythonPath,
+  normalizeRemoteNodeOs,
+  type RemoteNodeOs,
+  resolveRemoteHomeDir,
+} from '../remoteBrainPoolModels.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -172,7 +179,19 @@ export async function bootstrapRemoteNodeWithPassword(input: {
   sshPassword: string
   hostKeyFp: string
   publicKey: string
+  nodeOs?: RemoteNodeOs
+  homeDir?: string | null
+  pythonPath?: string | null
 }): Promise<void> {
+  const nodeOs = normalizeRemoteNodeOs(input.nodeOs)
+  const homeDir = resolveRemoteHomeDir(input.sshUser, nodeOs, input.homeDir)
+  const pythonPath =
+    typeof input.pythonPath === 'string' && input.pythonPath.trim().length > 0
+      ? input.pythonPath.trim()
+      : defaultRemotePythonPath(nodeOs)
+  if (!isValidRemotePythonPath(pythonPath, nodeOs)) {
+    throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+  }
   const pinned = await verifyAndMaterializePinnedKnownHosts({
     sshHost: input.sshHost,
     sshPort: input.sshPort,
@@ -180,14 +199,13 @@ export async function bootstrapRemoteNodeWithPassword(input: {
   })
   try {
     const scriptB64 = readFileSync(getRemoteHostdScriptPath()).toString('base64')
-    const homeDir = input.sshUser === 'root' ? '/root' : `/home/${input.sshUser}`
     const binPath = `${homeDir}/.openclaude/bin/oc-remote-hostd.py`
-    const entry = `command="${binPath} --serve-mux",no-pty,no-agent-forwarding,no-X11-forwarding,no-user-rc ${input.publicKey.trim()}`
+    const entry = `command="${pythonPath} ${binPath} --serve-mux",no-pty,no-agent-forwarding,no-X11-forwarding,no-user-rc ${input.publicKey.trim()}`
     const remoteScript = [
       'set -eu',
       'mkdir -p ~/.openclaude/bin ~/.ssh',
       'chmod 700 ~/.openclaude ~/.openclaude/bin ~/.ssh',
-      `printf '%s' '${scriptB64}' | base64 -d > ~/.openclaude/bin/oc-remote-hostd.py`,
+      `printf '%s' '${scriptB64}' | (if base64 -d </dev/null >/dev/null 2>&1; then base64 -d; else base64 -D; fi) > ~/.openclaude/bin/oc-remote-hostd.py`,
       'chmod 700 ~/.openclaude/bin/oc-remote-hostd.py',
       'touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys',
       `grep -qxF '${entry}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '${entry}' >> ~/.ssh/authorized_keys`,
@@ -247,6 +265,29 @@ export async function buildProvisionPacket(input: {
   return stdout as Buffer
 }
 
+export function buildSshMuxProbeRemoteCommand(input: {
+  sshUser: string
+  nodeOs?: RemoteNodeOs
+  homeDir?: string | null
+  pythonPath?: string | null
+}): string {
+  const nodeOs = normalizeRemoteNodeOs(input.nodeOs)
+  const homeDir = resolveRemoteHomeDir(input.sshUser, nodeOs, input.homeDir)
+  const pythonPath =
+    typeof input.pythonPath === 'string' && input.pythonPath.trim().length > 0
+      ? input.pythonPath.trim()
+      : defaultRemotePythonPath(nodeOs)
+  if (!isValidRemotePythonPath(pythonPath, nodeOs)) {
+    throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+  }
+  const quote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`
+  const binPath = `${homeDir}/.openclaude/bin/oc-remote-hostd.py`
+  const execCmd = `${quote(pythonPath)} ${quote(binPath)} --serve-mux`
+  return nodeOs === 'darwin'
+    ? `PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" ${execCmd}`
+    : execCmd
+}
+
 export async function runSshMuxProbeOnce(input: {
   sshHost: string
   sshPort: number
@@ -254,7 +295,16 @@ export async function runSshMuxProbeOnce(input: {
   identityFile: string
   knownHostsPath: string
   probeTimeoutMs: number
+  nodeOs?: RemoteNodeOs
+  homeDir?: string | null
+  pythonPath?: string | null
 }): Promise<string> {
+  const remoteCmd = buildSshMuxProbeRemoteCommand({
+    sshUser: input.sshUser,
+    nodeOs: input.nodeOs,
+    homeDir: input.homeDir,
+    pythonPath: input.pythonPath,
+  })
   return new Promise<string>((resolveOut, rejectOut) => {
     const child = spawn(
       '/usr/bin/ssh',
@@ -289,7 +339,7 @@ export async function runSshMuxProbeOnce(input: {
         '-l',
         input.sshUser,
         input.sshHost,
-        'python3 ~/.openclaude/bin/oc-remote-hostd.py --serve-mux',
+        remoteCmd,
       ],
       { stdio: ['pipe', 'pipe', 'pipe'] },
     )
@@ -331,11 +381,26 @@ export async function runCc5LegacyReadonlyProbeOnce(input: {
   identityFile: string
   knownHostsPath: string
   probeTimeoutMs: number
+  nodeOs?: RemoteNodeOs
+  homeDir?: string | null
+  pythonPath?: string | null
 }): Promise<void> {
+  const nodeOs = normalizeRemoteNodeOs(input.nodeOs)
+  const pythonPath =
+    typeof input.pythonPath === 'string' && input.pythonPath.trim().length > 0
+      ? input.pythonPath.trim()
+      : defaultRemotePythonPath(nodeOs)
+  if (!isValidRemotePythonPath(pythonPath, nodeOs)) {
+    throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+  }
   const b64 = readFileSync(CC5_CONTROLLER_PATH).toString('base64')
-  let taskRoot = '/home/box/oc-agentremote-t1555u-20261103t0030z-uid3web'
+  const defaultHome =
+    nodeOs === 'darwin'
+      ? resolveRemoteHomeDir(input.sshUser, nodeOs, input.homeDir)
+      : '/home/box'
+  let taskRoot = `${defaultHome}/oc-agentremote-t1555u-20261103t0030z-uid3web`
   const deployPath = '/opt/openclaude/cc5-t1555u/deployment.json'
-  if (existsSync(deployPath)) {
+  if (nodeOs === 'linux' && existsSync(deployPath)) {
     try {
       const dep = JSON.parse(readFileSync(deployPath, 'utf8')) as { taskRoot?: string }
       if (typeof dep.taskRoot === 'string' && dep.taskRoot.startsWith('/home/')) {
@@ -347,7 +412,7 @@ export async function runCc5LegacyReadonlyProbeOnce(input: {
   }
   const quote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`
   const pyExec = `exec(compile(__import__('base64').b64decode('${b64}'),'cc5-task-controller','exec'))`
-  const remoteCmd = ['/usr/bin/python3', '-I', '-B', '-c', pyExec, 'prove-stopped', taskRoot]
+  const remoteCmd = [pythonPath, '-I', '-B', '-c', pyExec, 'prove-stopped', taskRoot]
     .map(quote)
     .join(' ')
   return new Promise<void>((resolveOut, rejectOut) => {

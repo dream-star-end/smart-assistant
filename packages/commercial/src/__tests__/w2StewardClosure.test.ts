@@ -729,7 +729,8 @@ const PLACEMENT_SERIALIZATION_DDL = `
   CREATE TABLE remote_agent_nodes (
     id UUID PRIMARY KEY, label TEXT NOT NULL, ssh_host TEXT NOT NULL, ssh_port INTEGER NOT NULL DEFAULT 22,
     ssh_user TEXT NOT NULL, host_key_fp TEXT NOT NULL, key_id TEXT NOT NULL, rtt_ms_p50 INTEGER,
-    status TEXT NOT NULL DEFAULT 'active', disabled_by TEXT
+    status TEXT NOT NULL DEFAULT 'active', disabled_by TEXT,
+    node_os TEXT NOT NULL DEFAULT 'linux', home_dir TEXT DEFAULT NULL, python_path TEXT NOT NULL DEFAULT '/usr/bin/python3'
   );
   CREATE TABLE remote_agent_profiles (
     id UUID PRIMARY KEY, node_id UUID NOT NULL REFERENCES remote_agent_nodes(id), profile_name TEXT NOT NULL,

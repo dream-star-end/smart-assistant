@@ -71,6 +71,17 @@ _VALID_ERROR_CLASSES = frozenset(
 )
 
 _DRIVER_CONTRACT_CACHE: Optional[Tuple[Path, Dict[str, Any]]] = None
+SANDBOX_PATH_PREFIXES = ("/tmp/oc-drvtest-", "/private/tmp/oc-drvtest-")
+
+
+def is_sandbox_path(value: Union[str, Path]) -> bool:
+    return str(value).startswith(SANDBOX_PATH_PREFIXES)
+
+
+def short_tmux_tmp_dir(root: Path) -> Path:
+    resolved = root.resolve()
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:10]
+    return Path(f"/tmp/octm-{os.getuid()}-{digest}")
 
 
 def need(condition: Any, code: str = "REMOTE_DRIVER_CONTRACT_INVALID") -> None:
@@ -377,7 +388,7 @@ def load_driver_contract(
     path = Path(contract_path).resolve()
     if default_path is None or path != default_path:
         need(
-            allow_sandbox_override and str(path).startswith("/tmp/oc-drvtest-"),
+            allow_sandbox_override and is_sandbox_path(path),
             "REMOTE_CONTRACT_OVERRIDE_FORBIDDEN",
         )
         raw_bytes = _read_regular_file(path, 524288, require_owner_uid=os.getuid())
@@ -495,7 +506,7 @@ def load_registry(
     path = Path(registry_path).resolve() if registry_path else default_path
     if path != default_path:
         need(
-            allow_sandbox_override and str(path).startswith("/tmp/oc-drvtest-"),
+            allow_sandbox_override and is_sandbox_path(path),
             "REMOTE_REGISTRY_OVERRIDE_FORBIDDEN",
         )
         raw_bytes = _read_regular_file(path, 262144, require_owner_uid=os.getuid())
@@ -647,7 +658,7 @@ def load_driver(
         root = agent_remote_root().resolve()
     mod_path = (root / meta["module"]).resolve()
     need(mod_path.parent == (root / "drivers").resolve(), "REMOTE_DRIVER_PATH_ESCAPED")
-    req_uid = os.getuid() if str(mod_path).startswith("/tmp/oc-drvtest-") else None
+    req_uid = os.getuid() if is_sandbox_path(mod_path) else None
     digest, source_bytes = compute_driver_digest(meta, root, require_owner_uid=req_uid)
     if expected_digest is not None:
         need(digest == expected_digest, "REMOTE_DRIVER_OR_CORE_DIGEST_MISMATCH")
@@ -735,7 +746,18 @@ def validate_launch_spec(raw: Any, root: Path) -> Dict[str, Any]:
         "REMOTE_LAUNCH_ENV_INVALID",
     )
     # Disallow dynamic loader injection variables.
-    for forbidden_env in ("LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "NODE_OPTIONS", "BASH_ENV"):
+    for forbidden_env in (
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FRAMEWORK_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "DYLD_FORCE_FLAT_NAMESPACE",
+        "PYTHONPATH",
+        "NODE_OPTIONS",
+        "BASH_ENV",
+    ):
         need(forbidden_env not in env, "REMOTE_LAUNCH_ENV_FORBIDDEN")
 
     resolved_root = root.resolve()
@@ -777,10 +799,19 @@ def validate_launch_spec(raw: Any, root: Path) -> Dict[str, Any]:
 
     if "stopChecks" in raw and raw["stopChecks"] is not None:
         sc = raw["stopChecks"]
+        short_dir = short_tmux_tmp_dir(resolved_root)
+        allowed_tmux_dirs = {
+            resolved_root / "tmux",
+            short_dir,
+            Path("/private" + str(short_dir)),
+        }
+        tmux_dir_raw = sc.get("tmuxTmpDir") if isinstance(sc, dict) else None
         need(
             isinstance(sc, dict)
             and set(sc.keys()) == {"tmuxTmpDir", "tmuxSocketLabel", "sessions"}
-            and Path(sc["tmuxTmpDir"]) == resolved_root / "tmux"
+            and isinstance(tmux_dir_raw, str)
+            and "\x00" not in tmux_dir_raw
+            and Path(tmux_dir_raw) in allowed_tmux_dirs
             and isinstance(sc["tmuxSocketLabel"], str)
             and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", sc["tmuxSocketLabel"])
             and isinstance(sc["sessions"], list)

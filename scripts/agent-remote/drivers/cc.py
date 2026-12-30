@@ -19,8 +19,10 @@ import base64
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import sys
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -30,8 +32,10 @@ from core.contract import (
     MAX_TOOLS_PER_CATALOG,
     TOOL_ALIAS_RE,
     get_driver_contract_entry,
+    is_sandbox_path,
     load_driver_contract,
     need,
+    short_tmux_tmp_dir,
 )
 
 _CONTRACT = load_driver_contract()
@@ -191,9 +195,47 @@ def usage_policy() -> Dict[str, Any]:
     return dict(_DRIVER_CONTRACT["usagePolicy"])
 
 
+def _is_darwin_runtime(root: Optional[Path] = None) -> bool:
+    if sys.platform == "darwin":
+        return True
+    if os.environ.get("OC_REMOTE_TEST_FAKE_DARWIN") == "1":
+        if root is not None and is_sandbox_path(root):
+            return True
+        if is_sandbox_path(os.environ.get("OC_REMOTE_RESOURCE_ROOT", "")):
+            return True
+    return False
+
+
+def _resolve_cc_cli_path(context: Dict[str, Any], home_dir: str, *, darwin: bool) -> str:
+    raw_cli = str(context.get("cliPath") or "").strip()
+    if raw_cli:
+        cand_path = Path(raw_cli)
+        if cand_path.is_file():
+            return str(cand_path.resolve())
+    if darwin:
+        home_claude = str(Path(home_dir) / ".local" / "bin" / "claude")
+        default_placeholders = {
+            "",
+            "/home/box/.local/bin/claude",
+            "/usr/local/bin/claude",
+            "/usr/bin/claude",
+            "/opt/homebrew/bin/claude",
+            home_claude,
+        }
+        if raw_cli in default_placeholders:
+            for cand in (raw_cli, home_claude, "/opt/homebrew/bin/claude", "/usr/local/bin/claude"):
+                if not cand:
+                    continue
+                p = Path(cand)
+                if p.is_file() and os.access(str(p), os.X_OK):
+                    return str(p.resolve())
+    return str(Path(context["cliPath"]).resolve())
+
+
 def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict[str, Any]:
     need(isinstance(context, dict) and isinstance(verified_probe, dict), "CC_LAUNCH_CONTEXT_INVALID")
     root = Path(context["root"]).resolve()
+    darwin = _is_darwin_runtime(root)
     model = context.get("model")
     probed_models = {
         m["upstreamModelId"]: m
@@ -202,7 +244,8 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     }
     need(isinstance(model, str) and model in probed_models, "CC_MODEL_NOT_OBSERVED")
 
-    cli_path = str(Path(context["cliPath"]).resolve())
+    home_dir = str(context.get("accountHome") or Path.home())
+    cli_path = _resolve_cc_cli_path(context, home_dir, darwin=darwin)
     mcp_client_path = str(Path(context["mcpClientPath"]).resolve())
     tools_obj = context.get("tools")
     need(
@@ -214,13 +257,12 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     allowed_tools_list = [f"{BRIDGE_TOOL_PREFIX}{t['name']}" for t in tools_obj["tools"]]
     # Optional test-only fault injection ONLY inside `/tmp/oc-drvtest-` for Conformance Group 2 red control.
     extra_native_tools: List[str] = []
-    if str(root).startswith("/tmp/oc-drvtest-") and isinstance(context.get("testFaultAllowNativeTools"), list):
+    if is_sandbox_path(root) and isinstance(context.get("testFaultAllowNativeTools"), list):
         extra_native_tools = [str(x) for x in context["testFaultAllowNativeTools"]]
 
     allowed_arg = ",".join([*allowed_tools_list, *extra_native_tools])
     tools_flag_val = ",".join(extra_native_tools) if extra_native_tools else ""
 
-    home_dir = str(context.get("accountHome") or Path.home())
     existing_session = context.get("nativeSessionId")
     if existing_session and existing_session != "new":
         need(isinstance(existing_session, str) and UUID_RE.fullmatch(existing_session), "CC_SESSION_ID_INVALID")
@@ -232,7 +274,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
             / f"{session_id}.jsonl"
         )
         use_resume = transcript_path.exists() or (
-            str(root).startswith("/tmp/oc-drvtest-") and bool(context.get("transcriptExists", False))
+            is_sandbox_path(root) and bool(context.get("transcriptExists", False))
         )
         session_flag = "--resume" if use_resume else "--session-id"
     else:
@@ -248,7 +290,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         "mcpServers": {
             "ocbridge": {
                 "type": "stdio",
-                "command": "/usr/bin/python3",
+                "command": sys.executable,
                 "args": ["-I", "-B", mcp_client_path, str(root)],
             }
         }
@@ -286,13 +328,21 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     ]
     need(not any(a in FORBIDDEN_LAUNCH_FLAGS for a in cli_args), "CC_PRINT_MODE_FORBIDDEN")
 
+    default_tmux_dir = str(root / "tmux")
+    tmux_sock_probe = f"{default_tmux_dir}/tmux-{os.getuid()}/oc-box"
+    tmux_tmp_dir = str(short_tmux_tmp_dir(root)) if len(tmux_sock_probe.encode("utf-8")) > 103 else default_tmux_dir
+
     profile_name = str(context.get("profileName") or "default")
     env: Dict[str, str] = {
         "HOME": home_dir,
-        "PATH": "/usr/bin:/bin:/usr/local/bin",
-        "LANG": "C.UTF-8",
+        "PATH": (
+            f"{home_dir}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+            if darwin
+            else "/usr/bin:/bin:/usr/local/bin"
+        ),
+        "LANG": "en_US.UTF-8" if darwin else "C.UTF-8",
         "TMPDIR": str(root / "tmp"),
-        "TMUX_TMPDIR": str(root / "tmux"),
+        "TMUX_TMPDIR": tmux_tmp_dir,
         "OC_BOX_READY_MS": "30000",
         "CLAUDE_CODE_DISABLE_REFUSAL_RETRY": "1",
         "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0",
@@ -301,6 +351,8 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         "MAX_MCP_OUTPUT_TOKENS": "4000000",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     }
+    if darwin:
+        env["LC_CTYPE"] = "UTF-8"
     if profile_name != "default":
         need(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", profile_name), "CC_PROFILE_NAME_INVALID")
         env["OC_BOX_CLAUDE_PROFILE"] = profile_name
@@ -309,7 +361,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     session_name = f"oc-ar-{str(context['operationId']).replace('-', '')[:24]}"
 
     # Sandbox stdio-fixture mode is strictly confined to `/tmp/oc-drvtest-` for fast unit/conformance harnesses.
-    if str(root).startswith("/tmp/oc-drvtest-") and context.get("bridgeMode") == "stdio-fixture":
+    if is_sandbox_path(root) and context.get("bridgeMode") == "stdio-fixture":
         argv = cli_args
         stop_checks = None
     else:
@@ -330,9 +382,9 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
             need(plugin_digest == verified_probe["bridgeSha256"], "CC_BRIDGE_DIGEST_MISMATCH")
         env["OC_BOX_MOD_FILES"] = json.dumps(mod_b64_map, separators=(",", ":"))
         env["OC_BOX_MOD_SHA256"] = plugin_digest
-        argv = ["/usr/bin/python3", "-I", "-B", str(root / "install/host.py"), str(root / "run"), session_name, *cli_args]
+        argv = [sys.executable, "-I", "-B", str(root / "install/host.py"), str(root / "run"), session_name, *cli_args]
         stop_checks = {
-            "tmuxTmpDir": str(root / "tmux"),
+            "tmuxTmpDir": tmux_tmp_dir,
             "tmuxSocketLabel": "oc-box",
             "sessions": [session_name, session_name + "-setup"],
         }
@@ -853,15 +905,21 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
 
 
 def probe(context: Dict[str, Any], previous_step_result: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    cli_path = str(Path(context["cliPath"]).resolve())
+    probe_root_str = str(context.get("probeRoot") or "")
+    darwin = _is_darwin_runtime(Path(probe_root_str) if probe_root_str else None)
     profile_name = str(context.get("profileName") or "default")
     home_dir = str(context.get("accountHome") or Path.home())
+    cli_path = _resolve_cc_cli_path(context, home_dir, darwin=darwin)
 
     if previous_step_result is None:
         env: Dict[str, str] = {
             "HOME": home_dir,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         }
+        if darwin:
+            env["PATH"] = f"{home_dir}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+            env["LANG"] = "en_US.UTF-8"
+            env["LC_CTYPE"] = "UTF-8"
         if profile_name != "default":
             env["CLAUDE_CONFIG_DIR"] = str(Path(home_dir) / f".claude-{profile_name}")
         hash_files: Dict[str, str] = {"cli": cli_path}
@@ -956,7 +1014,7 @@ def probe(context: Dict[str, Any], previous_step_result: Optional[Dict[str, Any]
     if isinstance(raw_cli_ver, str) and raw_cli_ver.strip():
         cli_version = raw_cli_ver.strip()
     elif (
-        probe_root.startswith("/tmp/oc-drvtest-")
+        is_sandbox_path(probe_root)
         and isinstance(context.get("testCliVersion"), str)
         and context["testCliVersion"].strip()
     ):

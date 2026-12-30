@@ -1,5 +1,13 @@
 /** Privileged, proof-only lane recovery. No provision/launch/input port is reachable here. */
-import { remoteProfilePolicy } from './remoteBrainPoolModels.js'
+import {
+  isValidRemotePythonPath,
+  isValidRemoteSshUser,
+  normalizeRemoteNodeOs,
+  type RemoteNodeOs,
+  remoteProfilePolicy,
+  resolveRemoteHomeDir,
+  resolveRemoteTaskRootPrefix,
+} from './remoteBrainPoolModels.js'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
@@ -76,9 +84,20 @@ export async function reconcileRemoteLane(pool: Pick<Pool, 'query'>, operationId
       && remoteCanonicalSha256(manifest) === row.manifest_sha256)
     // Same deterministic production root as placement. Use the frozen bundle/target, never
     // the current registry or profile: upgrades and auth drift must not prevent an old stop.
-    need(/^[a-z0-9][a-z0-9_-]{0,31}$/.test(manifest.driverId)
-      && /^[a-z_][a-z0-9_-]{0,31}$/.test(target.user) && target.user !== 'root')
-    const prefix = `/home/${target.user}/oc-remotedrv-`
+    // Historical Linux recovery_spec rows omit nodeOs/homeDir/pythonPath and default cleanly to Linux.
+    let nodeOs: RemoteNodeOs
+    let prefix: string
+    try {
+      nodeOs = normalizeRemoteNodeOs(target.nodeOs)
+      need(
+        /^[a-z0-9][a-z0-9_-]{0,31}$/.test(manifest.driverId) &&
+          isValidRemoteSshUser(target.user, nodeOs) &&
+          isValidRemotePythonPath(target.pythonPath ?? '/usr/bin/python3', nodeOs),
+      )
+      prefix = resolveRemoteTaskRootPrefix(target.user, nodeOs, target.homeDir)
+    } catch {
+      throw new Error('REMOTE_LANE_RECOVERY_UNPROVEN')
+    }
     const root = `${prefix}${manifest.driverId.replaceAll('_', '-').slice(0, 12)}-${operationId.replaceAll('-', '').slice(0, 24)}-g${generation}`
     need(target.taskRootPrefix === prefix && manifest.root === root && target.upstreamModel === manifest.model
       && /^[a-f0-9]{64}$/.test(spec.controllerSha256) && target.controllerSha256 === spec.controllerSha256
@@ -130,8 +149,10 @@ export async function reconcileRemoteLane(pool: Pick<Pool, 'query'>, operationId
       {profile_id:legacy.profile_id,canonical_model_id:row.canonical_model_id,
         upstream_model_id:row.canonical_model_id.replace(/-remote$/,'')} as RemoteModelOfferView,
       join(remoteNodeExecKeyDir(legacy.key_id),'known_hosts'))
+    const legacyNodeOs = normalizeRemoteNodeOs(legacy.node_os)
+    const legacyHome = resolveRemoteHomeDir(String(legacy.ssh_user), legacyNodeOs, legacy.home_dir)
     spec={version:1,target,operationId,runId:row.run_id,generation,
-      taskRoot:`/home/${legacy.ssh_user}/oc-agentremote-c${operationId.replaceAll('-','').slice(0,23)}`,
+      taskRoot:`${legacyHome}/oc-agentremote-c${operationId.replaceAll('-','').slice(0,23)}`,
       controllerPath:fileURLToPath(new URL('../../../../scripts/agent-remote/cc5-host-controller.py',import.meta.url))}
     const saved = await pool.query(`UPDATE remote_agent_bindings SET recovery_spec=$3::jsonb
       WHERE operation_id=$1 AND generation=$2 AND recovery_spec IS NULL`,[operationId,generation,JSON.stringify(spec)])

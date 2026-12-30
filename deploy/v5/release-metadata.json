@@ -276,7 +276,8 @@
     "20261222100000_cold_volume_files",
     "20261225014828_image_usage_three_inflight",
     "20261228091500_skill_usage_platform_layer",
-    "20261229095038_restore_ccb_provider_check"
+    "20261229095038_restore_ccb_provider_check",
+    "20261230125500_remote_node_macos_support"
   ],
   "capabilities": [
     "sessions-store-pg-v1",

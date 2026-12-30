@@ -1,6 +1,17 @@
 import { Activity, CheckCircle2, ChevronDown, Copy, Cpu, Plus, RefreshCw, Server, ShieldAlert, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
-import { Badge, Button, Checkbox, EmptyState, Field, Input, Modal, useConfirm, useToast } from "../../../components/ui";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  EmptyState,
+  Field,
+  Input,
+  Modal,
+  SegmentedControl,
+  useConfirm,
+  useToast,
+} from "../../../components/ui";
 import { cn } from "../../../lib/utils";
 import {
   type Column,
@@ -28,6 +39,8 @@ type RemoteQuotaWindow = {
   resetsAt: string | null;
 };
 
+type RemoteNodeOs = "linux" | "darwin";
+
 type RemoteAgentNode = {
   id: string;
   label: string;
@@ -47,6 +60,9 @@ type RemoteAgentNode = {
   last_probe_at: string | null;
   last_error: string | null;
   install_command: string;
+  node_os?: RemoteNodeOs;
+  home_dir?: string | null;
+  python_path?: string;
 };
 
 type RemoteAgentProfile = {
@@ -117,10 +133,17 @@ const ENGINE_LABELS: Record<string, string> = {
 
 const NODE_STATUS_LABELS: Record<string, string> = {
   active: "在线",
+  pending_verify: "待验证",
+  cooldown: "冷却中",
   degraded: "降级",
   offline: "离线",
   disabled: "已停用",
 };
+
+const NODE_OS_OPTIONS: readonly { value: RemoteNodeOs; label: string }[] = [
+  { value: "linux", label: "Linux" },
+  { value: "darwin", label: "macOS" },
+];
 
 const BINDING_STATE_LABELS: Record<string, string> = {
   active: "活跃",
@@ -156,12 +179,16 @@ export default function RemotePoolsPage() {
   const [confirm, confirmEl] = useConfirm();
 
   const [showAddModal, setShowAddModal] = useState(false);
+  const [nodeOs, setNodeOs] = useState<RemoteNodeOs>("linux");
   const [label, setLabel] = useState("");
   const [sshHost, setSshHost] = useState("");
   const [sshPort, setSshPort] = useState("22");
   const [sshUser, setSshUser] = useState("box");
+  const [sshUserTouched, setSshUserTouched] = useState(false);
   const [sshPassword, setSshPassword] = useState("");
   const [hostKeyFp, setHostKeyFp] = useState("");
+  const [pythonPath, setPythonPath] = useState("");
+  const [homeDir, setHomeDir] = useState("");
   const [creatingNode, setCreatingNode] = useState(false);
   const [probingNodeId, setProbingNodeId] = useState<string | null>(null);
 
@@ -185,12 +212,15 @@ export default function RemotePoolsPage() {
     () =>
       !kw
         ? nodes
-        : nodes.filter(
-            (n) =>
+        : nodes.filter((n) => {
+            const osTags = n.node_os === "darwin" ? ["darwin", "macos"] : ["linux"];
+            return (
               n.label.toLowerCase().includes(kw) ||
               n.ssh_host.toLowerCase().includes(kw) ||
-              n.ssh_user.toLowerCase().includes(kw),
-          ),
+              n.ssh_user.toLowerCase().includes(kw) ||
+              osTags.some((tag) => tag.includes(kw))
+            );
+          }),
     [nodes, kw],
   );
   const filteredProfiles = useMemo(
@@ -234,20 +264,53 @@ export default function RemotePoolsPage() {
     [bindings, kw],
   );
 
+  function resetAddNodeForm() {
+    setNodeOs("linux");
+    setLabel("");
+    setSshHost("");
+    setSshPort("22");
+    setSshUser("box");
+    setSshUserTouched(false);
+    setSshPassword("");
+    setHostKeyFp("");
+    setPythonPath("");
+    setHomeDir("");
+  }
+
+  function handleNodeOsChange(nextOs: RemoteNodeOs) {
+    setNodeOs(nextOs);
+    if (!sshUserTouched) {
+      if (nextOs === "darwin" && sshUser === "box") {
+        setSshUser("");
+      } else if (nextOs === "linux" && sshUser === "") {
+        setSshUser("box");
+      }
+    }
+  }
+
   async function handleCreateNode() {
     if (!label.trim() || !sshHost.trim()) {
       toast("请填写节点名称与 SSH 主机地址", "error");
       return;
     }
+    if (nodeOs === "darwin" && !sshUser.trim()) {
+      toast("请填写 Mac 节点的 SSH 用户名", "error");
+      return;
+    }
     setCreatingNode(true);
     try {
       const hadPwd = Boolean(sshPassword.trim());
+      const trimmedPythonPath = pythonPath.trim();
+      const trimmedHomeDir = homeDir.trim();
       await adminSend("POST", "/api/admin/remote-pool/nodes", {
         label: label.trim(),
         ssh_host: sshHost.trim(),
         ssh_port: Number(sshPort) || 22,
         ssh_user: sshUser.trim() || "box",
         host_key_fp: hostKeyFp.trim(),
+        node_os: nodeOs,
+        ...(trimmedPythonPath ? { python_path: trimmedPythonPath } : {}),
+        ...(trimmedHomeDir ? { home_dir: trimmedHomeDir } : {}),
         ...(hadPwd ? { ssh_password: sshPassword } : {}),
       });
       toast(
@@ -257,10 +320,7 @@ export default function RemotePoolsPage() {
         "success",
       );
       setShowAddModal(false);
-      setLabel("");
-      setSshHost("");
-      setSshPassword("");
-      setHostKeyFp("");
+      resetAddNodeForm();
       reload();
     } catch (e) {
       toast(apiErrorMessage(e, "添加远端节点失败"), "error");
@@ -273,7 +333,7 @@ export default function RemotePoolsPage() {
     setProbingNodeId(node.id);
     try {
       await adminSend("POST", `/api/admin/remote-pool/nodes/${node.id}/probe`, {});
-      toast(`已完成节点 ${node.label} 探测（CC 交互模式校验通过）`, "success");
+      toast(`已完成节点 ${node.label} 探测`, "success");
       reload();
     } catch (e) {
       toast(apiErrorMessage(e, "探测远端节点失败"), "error");
@@ -622,7 +682,7 @@ export default function RemotePoolsPage() {
               <CheckCircle2 size={14} strokeWidth={2} />
             </span>
             <span className="leading-relaxed">
-              所有远端 Claude 节点均以交互终端模式运行；勾选上架的模型会自动显示为<strong>「模型名 远端」</strong>。
+              支持接入 Linux 与 macOS（Darwin）远端节点，底座均以交互终端模式运行；勾选上架的模型会自动显示为<strong>「模型名 远端」</strong>。
             </span>
           </div>
           <Button
@@ -638,7 +698,7 @@ export default function RemotePoolsPage() {
         </div>
         {showTechDetail && (
           <p className="border-t border-border/60 pt-2 text-caption leading-relaxed text-muted">
-            远端 <code className={codeCls}>cc</code>（Claude Code）节点通过{" "}
+            已原生支持 Linux 与 macOS（Darwin）主机节点：远端 <code className={codeCls}>cc</code>（Claude Code）等底座通过{" "}
             <code className={codeCls}>tmux PTY + oc-bridge Hook</code> 交互式终端会话驱动，不会退化为单次{" "}
             <code className={codeCls}>claude -p</code> 打印模式；模型勾选后统一写入模型目录并随热驻留租约调度。
           </p>
@@ -674,7 +734,7 @@ export default function RemotePoolsPage() {
             <EmptyState
               icon={Server}
               title={kw ? "没有匹配的远端节点" : "暂无远端节点"}
-              hint={kw ? "可尝试更换搜索关键词或清空筛选" : "点击右上角「添加远端节点」接入海外开发机或云服务器。"}
+              hint={kw ? "可尝试更换搜索关键词或清空筛选" : "点击右上角「添加远端节点」接入 Linux 或 macOS 远端主机。"}
               action={
                 !kw ? (
                   <Button variant="primary" size="sm" onClick={() => setShowAddModal(true)}>
@@ -694,10 +754,23 @@ export default function RemotePoolsPage() {
                       <Server size={15} strokeWidth={1.9} />
                     </span>
                     <strong className="text-body font-semibold tracking-tight text-fg">{n.label}</strong>
+                    <Badge tone="neutral" size="sm">
+                      {n.node_os === "darwin" ? "macOS" : "Linux"}
+                    </Badge>
                     <code className={cn(codeCls, "break-all")}>
                       {n.ssh_user}@{n.ssh_host}:{n.ssh_port}
                     </code>
-                    <Badge tone={n.status === "active" ? "success" : "warning"}>
+                    <Badge
+                      tone={
+                        n.status === "active"
+                          ? "success"
+                          : n.status === "disabled"
+                            ? "neutral"
+                            : n.status === "offline"
+                              ? "danger"
+                              : "warning"
+                      }
+                    >
                       {NODE_STATUS_LABELS[n.status] ?? n.status}
                     </Badge>
                     {n.rtt_ms_p50 != null && (
@@ -720,6 +793,12 @@ export default function RemotePoolsPage() {
                     </Button>
                   </div>
                 </div>
+                {n.last_error ? (
+                  <div className="oc-callout oc-callout-warning flex items-start gap-2 rounded-lg px-3 py-2 text-caption leading-relaxed text-fg">
+                    <ShieldAlert size={14} className="mt-0.5 shrink-0 text-warning" />
+                    <span className="min-w-0 break-words">{n.last_error}</span>
+                  </div>
+                ) : null}
                 <div className="oc-code-shell flex flex-wrap items-center gap-2 px-3 py-2 text-caption text-muted">
                   <span className="min-w-0 max-w-full">
                     主机指纹：<code className="break-all font-mono text-fg">{n.host_key_fp}</code>
@@ -826,13 +905,24 @@ export default function RemotePoolsPage() {
       <Modal
         open={showAddModal}
         onOpenChange={(o) => {
-          if (!creatingNode) setShowAddModal(o);
+          if (!creatingNode) {
+            setShowAddModal(o);
+            if (!o) resetAddNodeForm();
+          }
         }}
         title="添加远端底座节点"
-        description="接入后可一键探测节点上已登录的底座与可用模型。"
+        description="支持 Linux 与 macOS（Darwin）主机；接入后可一键探测节点上已登录的底座与可用模型。"
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" size="sm" onClick={() => setShowAddModal(false)} disabled={creatingNode}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setShowAddModal(false);
+                resetAddNodeForm();
+              }}
+              disabled={creatingNode}
+            >
               取消
             </Button>
             <Button variant="primary" size="sm" onClick={handleCreateNode} disabled={creatingNode}>
@@ -842,8 +932,32 @@ export default function RemotePoolsPage() {
         }
       >
         <div className="grid gap-3">
+          <div className="flex flex-col gap-1.5">
+            <span className="text-meta font-medium text-fg/90">节点系统</span>
+            <div>
+              <SegmentedControl
+                aria-label="节点系统"
+                size="sm"
+                value={nodeOs}
+                onValueChange={handleNodeOsChange}
+                options={NODE_OS_OPTIONS}
+              />
+            </div>
+          </div>
+          {nodeOs === "darwin" && (
+            <div className="oc-surface-recessed rounded-xl border border-border/60 px-3.5 py-2.5 text-caption leading-relaxed text-muted">
+              Mac 接入准备：需在系统设置开启<strong className="font-medium text-fg">「远程登录」</strong>，并安装{" "}
+              <code className={codeCls}>tmux</code> 与 <code className={codeCls}>claude</code> CLI；内网 Mac 需通过
+              Tailscale / WireGuard 或同端口 SSH 反向隧道打通连接；SSH 环境下如遇 Keychain 锁定请先解锁或使用凭据文件。
+            </div>
+          )}
           <Field label="节点名称">
-            <Input className="oc-field-control" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="例如：cc5-us-gcp-1" />
+            <Input
+              className="oc-field-control"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder={nodeOs === "darwin" ? "例如：mac-studio-us-1" : "例如：cc5-us-gcp-1"}
+            />
           </Field>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-[2fr_1fr_1fr]">
             <Field label="SSH 主机 (IP / 域名)">
@@ -853,9 +967,40 @@ export default function RemotePoolsPage() {
               <Input className="oc-field-control font-mono tabular-nums" value={sshPort} onChange={(e) => setSshPort(e.target.value)} placeholder="22" />
             </Field>
             <Field label="SSH 用户名">
-              <Input className="oc-field-control font-mono" value={sshUser} onChange={(e) => setSshUser(e.target.value)} placeholder="box" />
+              <Input
+                className="oc-field-control font-mono"
+                value={sshUser}
+                onChange={(e) => {
+                  setSshUserTouched(true);
+                  setSshUser(e.target.value);
+                }}
+                placeholder={nodeOs === "darwin" ? "例如 alice" : "box"}
+              />
             </Field>
           </div>
+          {nodeOs === "darwin" && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field
+                label="Python 3 路径（选填）"
+                hint="Apple Silicon Homebrew 默认 /opt/homebrew/bin/python3；Intel/CLT 可填 /usr/local/bin/python3 或 /usr/bin/python3"
+              >
+                <Input
+                  className="oc-field-control font-mono"
+                  value={pythonPath}
+                  onChange={(e) => setPythonPath(e.target.value)}
+                  placeholder="/opt/homebrew/bin/python3"
+                />
+              </Field>
+              <Field label="用户目录（选填）" hint="默认按 /Users/<用户名> 自动推导">
+                <Input
+                  className="oc-field-control font-mono"
+                  value={homeDir}
+                  onChange={(e) => setHomeDir(e.target.value)}
+                  placeholder="/Users/<用户名>，留空自动推导"
+                />
+              </Field>
+            </div>
+          )}
           <Field label="SSH 登录密码（选填，推荐：一键自动部署受限密钥与守护脚本，密码用后即焚不落库）">
             <Input
               className="oc-field-control"

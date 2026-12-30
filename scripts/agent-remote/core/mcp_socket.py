@@ -9,6 +9,8 @@ Supports concurrent in-flight `/roundtrip` connections (bounded, with out-of-ord
 from __future__ import annotations
 
 import base64
+import calendar
+import ctypes
 import gc
 import hashlib
 from http.server import BaseHTTPRequestHandler
@@ -20,6 +22,7 @@ import select
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -35,7 +38,7 @@ from core.canonical import (  # noqa: E402
     remote_schema_filtered_sha256,
     strict_json,
 )
-from core.contract import IDENT_RE, TOOL_BRIDGE_SERVER, need  # noqa: E402
+from core.contract import IDENT_RE, TOOL_BRIDGE_SERVER, is_sandbox_path, need  # noqa: E402
 from core.mcp_client import (  # noqa: E402
     MAX_BODY,
     MAX_CANCEL_REASON_CHARS,
@@ -53,6 +56,90 @@ MAX_CONCURRENT_ROUNDTRIPS = MAX_CONCURRENT_TOOLS
 MAX_TOTAL_CONNECTIONS = MAX_CONCURRENT_ROUNDTRIPS * 2
 MAX_CANCEL_BODY = 16384
 MAX_EARLY_CANCELS = 256
+_SOL_LOCAL = 0
+_LOCAL_PEERPID = 0x002
+_LIBC: Any = None
+
+
+def _is_darwin_mode(root: Optional[Path] = None) -> bool:
+    if sys.platform == "darwin":
+        return True
+    if os.environ.get("OC_REMOTE_TEST_FAKE_DARWIN") == "1":
+        if root is not None and is_sandbox_path(root):
+            return True
+        if is_sandbox_path(os.environ.get("OC_REMOTE_RESOURCE_ROOT", "")):
+            return True
+    return False
+
+
+def max_unix_socket_path_bytes(*, darwin: Optional[bool] = None, root: Optional[Path] = None) -> int:
+    use_darwin = _is_darwin_mode(root) if darwin is None else darwin
+    return 103 if use_darwin else 104
+
+
+def parse_darwin_lstart_ticks(raw: str) -> Optional[str]:
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        parsed = time.strptime(text, "%a %b %d %H:%M:%S %Y")
+        epoch = int(calendar.timegm(parsed))
+        if epoch > 0:
+            return str(epoch * 100)
+    except (ValueError, OverflowError):
+        return None
+    return None
+
+
+def process_start_ticks(pid: Optional[int] = None, *, darwin: Optional[bool] = None, root: Optional[Path] = None) -> str:
+    use_darwin = _is_darwin_mode(root) if darwin is None else darwin
+    if not use_darwin:
+        fields = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+        return fields[19]
+    target_pid = os.getpid() if pid is None else pid
+    ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
+    try:
+        res = subprocess.run(
+            [ps_bin, "-o", "lstart=", "-p", str(target_pid)],
+            env={"PATH": "/bin:/usr/bin", "LC_ALL": "C", "LANG": "C"},
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0:
+            parsed = parse_darwin_lstart_ticks(res.stdout)
+            if parsed is not None:
+                return parsed
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return str(max(1, int(time.time() * 100)))
+
+
+def _load_libc() -> Any:
+    global _LIBC
+    if _LIBC is None:
+        _LIBC = ctypes.CDLL(None)
+    return _LIBC
+
+
+def verify_peer_uid(conn: Any, *, darwin: Optional[bool] = None, libc: Any = None) -> bool:
+    use_darwin = (sys.platform == "darwin") if darwin is None else darwin
+    expected_uid = os.getuid()
+    if not use_darwin:
+        _pid, uid, _gid = struct.unpack(
+            "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        )
+        return uid == expected_uid
+    raw_pid = conn.getsockopt(_SOL_LOCAL, _LOCAL_PEERPID, struct.calcsize("i"))
+    peer_pid = struct.unpack("i", raw_pid)[0]
+    if peer_pid <= 0:
+        return False
+    c_lib = _load_libc() if libc is None else libc
+    euid = ctypes.c_uint32(0xFFFFFFFF)
+    egid = ctypes.c_uint32(0xFFFFFFFF)
+    rc = c_lib.getpeereid(conn.fileno(), ctypes.byref(euid), ctypes.byref(egid))
+    return rc == 0 and euid.value == expected_uid
 
 
 class _InflightRequest:
@@ -142,9 +229,12 @@ def _sanitize_reason(raw: Any, default: str = "client_cancelled") -> str:
 
 def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
     config = read_config(root)
+    use_darwin = _is_darwin_mode(root)
     sock_path = root / "tool.sock"
     need(
-        len(os.fsencode(sock_path)) <= 104 and not sock_path.exists() and not sock_path.is_symlink(),
+        len(os.fsencode(sock_path)) <= max_unix_socket_path_bytes(darwin=use_darwin, root=root)
+        and not sock_path.exists()
+        and not sock_path.is_symlink(),
         "REMOTE_SOCKET_PATH_INVALID",
     )
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -482,7 +572,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 result_file = attempts / (call_key + ".result.json")
                 disable_wal = cur_cfg.get("testFaultDisableAttemptWal") is True
                 if disable_wal:
-                    need(str(root).startswith("/tmp/oc-drvtest-"), "REMOTE_FAULT_INJECTION_SANDBOX_ONLY")
+                    need(is_sandbox_path(root), "REMOTE_FAULT_INJECTION_SANDBOX_ONLY")
 
                 body_bytes = remote_canonical_bytes(body)
                 coalesced_target: Optional[_InflightRequest] = None
@@ -671,7 +761,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
         listener.listen(32)
         st = sock_path.lstat()
         socket_identity = (st.st_dev, st.st_ino)
-        fields = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+        start_ticks = process_start_ticks(os.getpid(), darwin=use_darwin, root=root)
         durable_record(
             root / "MCP-SOCKET.json",
             remote_canonical_bytes(
@@ -684,7 +774,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                     "operationId": config["operationId"],
                     "generation": config["generation"],
                     "pid": os.getpid(),
-                    "startTicks": fields[19],
+                    "startTicks": start_ticks,
                 }
             ),
         )
@@ -698,7 +788,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 "runId": config["runId"],
                 "operationId": config["operationId"],
                 "pid": os.getpid(),
-                "startTicks": fields[19],
+                "startTicks": start_ticks,
             }
         )
         reader_thread = threading.Thread(target=source_reader, daemon=True)
@@ -712,10 +802,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
             if listener in readable:
                 conn, _ = listener.accept()
                 try:
-                    _pid, uid, _gid = struct.unpack(
-                        "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-                    )
-                    if uid != os.getuid():
+                    if not verify_peer_uid(conn, darwin=(sys.platform == "darwin")):
                         conn.close()
                         fail_bridge("REMOTE_SOCKET_PEER_UID_MISMATCH")
                         break
