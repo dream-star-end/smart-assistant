@@ -1,6 +1,6 @@
 import { FolderOpen, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { DESKTOP_DRAG_INTENT_EVENT, isRunningInDesktopApp } from "../lib/desktopClientEnv";
+import { DESKTOP_DRAG_INTENT_EVENT, isRunningInDesktopApp } from "../lib/desktopClientDetect";
 import {
   dispatchComposerDropFiles,
   hasActiveComposerDropTarget,

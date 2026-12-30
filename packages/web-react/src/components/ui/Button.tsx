@@ -1,7 +1,7 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { type ButtonHTMLAttributes, forwardRef } from "react";
 import { cn } from "../../lib/utils";
-import { useQuiet } from "./Quiet";
+import { useQuiet } from "./quietContext";
 import { Spinner } from "./Spinner";
 
 /**

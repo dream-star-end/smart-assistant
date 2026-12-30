@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentType, useEffect, useMemo, useRef, useState } from "react";
 import type { AuthMode } from "./components/AuthGate";
 import { BootSplash } from "./components/BootSplash";
 import { LazyBoundary } from "./components/ChunkErrorBoundary";
-import { GlobalFileDropOverlay } from "./components/GlobalFileDropOverlay";
 import { createRetryableLazy } from "./components/ui/retryableLazy";
 import { useAuth, type UseAuth } from "./hooks/useAuth";
 import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
@@ -13,7 +12,7 @@ import { hasAuthHint } from "./lib/authHint";
 import { readNetworkInformation, shouldPrefetchCenters } from "./lib/prefetchPolicy";
 import { createSessionListHandoff, type SessionListHandoff } from "./lib/sessionListHandoff";
 import { parseSessionPath } from "./lib/sessionPath";
-import { isRunningInDesktopApp } from "./lib/desktopClientDetect";
+import { DESKTOP_DRAG_INTENT_EVENT, isRunningInDesktopApp } from "./lib/desktopClientDetect";
 import { isStudioPath } from "./lib/studio/path";
 import type { PublicConfig } from "./lib/types";
 import { workspaceImportSettled } from "./registerSW";
@@ -121,17 +120,71 @@ function saveLandingStarterPrompt(prompt: string | undefined) {
   }
 }
 
+/**
+ * 首屏轻量文件拖拽守门层：
+ * - 将 GlobalFileDropOverlay（含 composerDropBus 与 lucide 图标）移出首屏静态闭包；
+ * - 真正挂载前先在 window 上保底拦截 Files 拖拽的浏览器默认跳转（桌面端 drop 不抢占文件夹 will-navigate），
+ *   并在首次拖入文件 / 桌面拖拽意图事件 / 进入工作区（warm）时按需加载完整浮层；
+ * - 动态 import 失败时重置 pending，下次拖拽可自行恢复，不永久锁死。
+ */
+function DeferredGlobalFileDropOverlay({ warm }: { warm: boolean }) {
+  const [Overlay, setOverlay] = useState<ComponentType | null>(null);
+
+  useEffect(() => {
+    if (Overlay) return;
+    let active = true;
+    let pending = false;
+    const load = () => {
+      if (pending) return;
+      pending = true;
+      void import("./components/GlobalFileDropOverlay")
+        .then((m) => {
+          if (active) setOverlay(() => m.GlobalFileDropOverlay);
+        })
+        .catch(() => {
+          pending = false;
+        });
+    };
+    if (warm) load();
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    const onDrag = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      load();
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      if (!isRunningInDesktopApp()) e.preventDefault();
+      load();
+    };
+    window.addEventListener("dragenter", onDrag);
+    window.addEventListener("dragover", onDrag);
+    window.addEventListener("drop", onDrop);
+    window.addEventListener(DESKTOP_DRAG_INTENT_EVENT, load);
+    return () => {
+      active = false;
+      window.removeEventListener("dragenter", onDrag);
+      window.removeEventListener("dragover", onDrag);
+      window.removeEventListener("drop", onDrop);
+      window.removeEventListener(DESKTOP_DRAG_INTENT_EVENT, load);
+    };
+  }, [Overlay, warm]);
+
+  return Overlay ? <Overlay /> : null;
+}
+
 export function AppShellGate() {
   useVisualViewportVars();
+  const [warmDropOverlay, setWarmDropOverlay] = useState(false);
   return (
     <>
-      <GlobalFileDropOverlay />
-      <AppShellGateInner />
+      <DeferredGlobalFileDropOverlay warm={warmDropOverlay} />
+      <AppShellGateInner onWarmDropOverlay={() => setWarmDropOverlay(true)} />
     </>
   );
 }
 
-function AppShellGateInner() {
+function AppShellGateInner({ onWarmDropOverlay }: { onWarmDropOverlay: () => void }) {
   const desktopApp = isRunningInDesktopApp();
   const [pathname, setPathname] = useState(() => location.pathname);
   useEffect(() => {
@@ -247,6 +300,13 @@ function AppShellGateInner() {
     () => auth && identity && !demo ? createSessionListHandoff(auth, identity) : undefined,
     [auth, identity, demo],
   );
+
+  // 进入已登录工作区 / Studio / Demo 时并行预热全局拖拽浮层，确保用户第一次拖拽零延迟。
+  useEffect(() => {
+    if (demo || (auth && user)) {
+      onWarmDropOverlay();
+    }
+  }, [auth, demo, onWarmDropOverlay, user]);
 
   // A returning session deep link needs the workspace after refresh + /me.
   // Overlap static code loading only: the boot/account gates still own the mount.
