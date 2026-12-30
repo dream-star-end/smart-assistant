@@ -1020,6 +1020,10 @@ export class StudioWorkflowStore {
         staleNodeIds,
         message: '已采纳候选版本并同步标记下游待更新',
       })
+      await appendStudioEvent(c, projectId, 'workflow.node_take_selected', {
+        nodeId,
+        takeId,
+      })
       return { node: mapNode(updated.rows[0]), staleNodeIds }
     })
   }

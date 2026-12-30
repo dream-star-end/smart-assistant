@@ -8,7 +8,7 @@ import { type MouseEvent, useCallback, useEffect, useState } from "react";
 import { useStudioAvailability } from "../../hooks/useStudioProviders";
 import type { Theme } from "../../hooks/useTheme";
 import { type StudioRoute, parseStudioPath, studioHref } from "../../lib/studio/path";
-import type { AuthSession } from "../../lib/types";
+import type { AuthSession, User } from "../../lib/types";
 import { BrandMark } from "../BrandMark";
 import { useToast } from "../ui";
 import "./studio.css";
@@ -18,6 +18,10 @@ import { StudioHome } from "./StudioHome";
 
 export interface StudioAppProps {
   auth: AuthSession;
+  user?: User | null;
+  laneReady?: boolean;
+  onRefreshBalance?: () => void;
+  onOpenChatSession?: (sessionId: string) => void;
   theme: string;
   onCycleTheme: () => void;
   onSetTheme?: (theme: Theme) => void;
@@ -36,6 +40,10 @@ function resolveDark(theme: string): boolean {
 
 export function StudioApp({
   auth,
+  user,
+  laneReady,
+  onRefreshBalance,
+  onOpenChatSession,
   theme,
   onCycleTheme,
   onSetTheme,
@@ -185,6 +193,10 @@ export function StudioApp({
             onCycleTheme={handleToggleTheme}
             shot={route.shot}
             auth={auth}
+            user={user}
+            laneReady={laneReady}
+            onRefreshBalance={onRefreshBalance}
+            onOpenChatSession={onOpenChatSession}
             projectId={route.id}
             page={route.page}
             providers={availability.providers}

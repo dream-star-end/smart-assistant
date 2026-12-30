@@ -84,7 +84,7 @@ const CURSOR_RE =
 
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'studio project not found')
 
-const SETTING_KEYS = ['directorModel', ...MEDIA_SELECTION_KEYS] as const
+const SETTING_KEYS = ['directorModel', 'directorSessionId', ...MEDIA_SELECTION_KEYS] as const
 
 type MediaSelectionPatch = Partial<Record<(typeof MEDIA_SELECTION_KEYS)[number], string | null>>
 
@@ -98,6 +98,8 @@ export interface ProjectPatch extends MediaSelectionPatch {
   autonomy?: string
   /** null clears the choice; absent leaves it. Empty string is treated as clear. */
   directorModel?: string | null
+  /** null or "" clears the bound container session; absent leaves it. */
+  directorSessionId?: string | null
 }
 
 function validatePatch(input: Record<string, unknown>): ProjectPatch {
@@ -143,9 +145,12 @@ function validatePatch(input: Record<string, unknown>): ProjectPatch {
     if (value === undefined) continue
     if (value === null || value === '') out[key] = null
     else {
-      const pattern = key.endsWith('Provider')
-        ? /^[a-z0-9][a-z0-9-]{0,31}$/
-        : /^[A-Za-z0-9._:-]{1,64}$/
+      const pattern =
+        key === 'directorSessionId'
+          ? /^[A-Za-z0-9_-]{8,50}$/
+          : key.endsWith('Provider')
+            ? /^[a-z0-9][a-z0-9-]{0,31}$/
+            : /^[A-Za-z0-9._:-]{1,64}$/
       if (typeof value !== 'string' || !pattern.test(value)) throw bad(key)
       out[key] = value
     }

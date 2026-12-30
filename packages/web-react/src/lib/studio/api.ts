@@ -113,6 +113,7 @@ export interface ProjectDraft {
   autonomy?: 'max' | 'confirm'
   /** Director model for the plan, annotation interpret, and visual QA. Default grok-build. */
   directorModel?: string | null
+  directorSessionId?: string | null
   imageProvider?: string | null
   imageModel?: string | null
   videoProvider?: string | null

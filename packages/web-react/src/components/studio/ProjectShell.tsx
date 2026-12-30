@@ -5,12 +5,16 @@ import { studioErrorText } from '../../lib/studio/api'
 import type { StudioPage, StudioRoute } from '../../lib/studio/path'
 import { type StudioStage, followStage, workStage } from '../../lib/studio/stage'
 import type { ProvidersView } from '../../lib/studio/types'
-import type { AuthSession } from '../../lib/types'
+import type { AuthSession, User } from '../../lib/types'
 import { StateView } from './StateViews'
 import { StudioWorkspace } from './StudioWorkspace'
 
 export function ProjectShell(props: {
   auth: AuthSession
+  user?: User | null
+  laneReady?: boolean
+  onRefreshBalance?: () => void
+  onOpenChatSession?: (sessionId: string) => void
   dark: boolean
   onCycleTheme: () => void
   projectId: string
