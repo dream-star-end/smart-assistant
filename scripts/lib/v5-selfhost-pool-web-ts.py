@@ -31,6 +31,9 @@ VERSION_RE = re.compile(r'^v?[0-9]+\.[0-9]+\.[0-9]+$')
 UNAVAILABLE = b'UNAVAILABLE\n'
 DEFAULT_TIMEOUT_SEC = 900.0
 MAX_TIMEOUT_SEC = 1200.0
+# A warm train has about 80s of the five-minute target left after non-Web phases.
+# Scheduling hint only: never a deadline on an admitted request.
+WARM_WEB_BUDGET_MS = 80_000
 
 
 def _encode(obj):
@@ -175,7 +178,7 @@ def verify_web_ts_via_pool(
     return (2 if rc == 75 else rc), elapsed
 
 
-def recent_pool_outage():
+def local_preference(staging_dir):
     """Advisory *negative* signal only: never grant typecheck credit.
 
     A deploy must not be the recovery probe during a run of broken VMs.
@@ -192,18 +195,39 @@ def recent_pool_outage():
          '--since', '1 hour ago', '--lines=128', '-o', 'cat'],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         check=True, timeout=2)
+    # The guest has a root-ts seed but cold-compiles web-ts. A staging
+    # buildinfo is only a cost hint. Never read it as validation evidence.
+    seed = Path(staging_dir) / 'packages/web-react/tsconfig.tsbuildinfo'
+    try:
+        info = seed.lstat()
+        warm = stat.S_ISREG(info.st_mode) and info.st_size > 0
+    except FileNotFoundError:
+        warm = False
+    prefer_local = warm and os.environ.get('OC_V5_SELFHOST_POOL_WEB_TS') != 'force'
     failed = 0
+    check_streak = True
     for line in reversed(log.stdout.decode('ascii', errors='replace').splitlines()):
         record = DECISION.fullmatch(line)
         if not record or record[1] == 'unknown' or record[3] != 'run':
             continue
-        if record[2] == 'guest' and record[4] == 'completed' and record[5] != '-' and int(record[5]) <= 255:
-            return False
-        if record[2] == 'unavailable' and record[5] == '-':
+        completed = (record[2] == 'guest' and record[4] == 'completed'
+                     and record[5] != '-' and int(record[5]) <= 255)
+        if completed:
+            check_streak = False
+        elif check_streak and record[2] == 'unavailable' and record[5] == '-':
             failed += 1
             if failed >= THRESHOLD:
-                return True
-    return False
+                return 'recent guest failures'
+        # Only the most recent web-ts RUN can justify preferring the
+        # remote cold path. A healthy unrelated profile cannot do so.
+        if prefer_local and record[1] == 'web-ts':
+            elapsed = int(line.rsplit('elapsed_ms=', 1)[1].split()[0])
+            if not completed or record[5] != '0' or not 0 < elapsed <= WARM_WEB_BUDGET_MS:
+                return 'warm local seed, previous web-ts slow or unavailable'
+            return None
+        if not check_streak and not prefer_local:
+            return None
+    return 'warm local seed, no recent web-ts timing' if prefer_local else None
 
 
 def main(argv=None):
@@ -222,8 +246,9 @@ def main(argv=None):
         except ValueError:
             pass
     try:
-        if recent_pool_outage():
-            print('web-typecheck-pool: recent guest failures; use local typecheck', file=sys.stderr)
+        reason = local_preference(staging_dir)
+        if reason:
+            print(f'web-typecheck-pool: {reason}; use local typecheck', file=sys.stderr)
             return 75
         rc, elapsed = verify_web_ts_via_pool(
             repo_root,

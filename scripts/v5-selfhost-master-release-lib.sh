@@ -460,7 +460,7 @@ build_master_release() {
           _web_skip_local_tsc=1
           _web_pool_verified=1
         elif (( _pool_web_rc == 75 )); then
-          mlog "  web-react: 构建池不可用 (rc=75)，无缝回退本地 tsc -b"
+          mlog "  web-react: 未采用远端类型检查 (rc=75)，无缝回退本地 tsc -b"
         else
           mlog "  web-react: 构建池远端 typecheck 失败 (rc=$_pool_web_rc)，终止发布"
           master_web_join_vite || true
