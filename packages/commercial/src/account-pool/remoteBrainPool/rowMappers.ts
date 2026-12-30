@@ -2,12 +2,14 @@ import { query, type QueryRunner } from '../../db/queries.js'
 import { codexExecutionReady } from '../codexRemoteProfile.js'
 import { evaluateV4ProfileReadiness, safeLoadRemoteDriverRegistry } from '../remoteBrainPoolAvailability.js'
 import {
+  defaultRemotePythonPath,
   type RemoteAgentBindingView,
   type RemoteAgentNodeView,
   type RemoteAgentProfileView,
   type RemoteBrainEngine,
   type RemoteDiscoveredModel,
   type RemoteModelOfferView,
+  type RemoteNodeOs,
   type RemoteNodeStatus,
   type RemoteProfileStatus,
   type RemoteQuotaWindow,
@@ -20,6 +22,9 @@ export type BuildNodeInstallCommandFn = (input: {
   sshUser: string
   keyId: string
   publicKey?: string
+  nodeOs?: RemoteNodeOs
+  homeDir?: string | null
+  pythonPath?: string | null
 }) => string
 
 export type FormatRemoteDisplayNameFn = (
@@ -32,12 +37,22 @@ export function mapNodeRow(
   r: Record<string, any>,
   buildInstallCommand: BuildNodeInstallCommandFn,
 ): RemoteAgentNodeView {
+  const nodeOs: RemoteNodeOs = r.node_os === 'darwin' ? 'darwin' : 'linux'
+  const homeDir =
+    typeof r.home_dir === 'string' && r.home_dir.trim().length > 0 ? r.home_dir.trim() : null
+  const pythonPath =
+    typeof r.python_path === 'string' && r.python_path.trim().length > 0
+      ? r.python_path.trim()
+      : defaultRemotePythonPath(nodeOs)
   return {
     id: String(r.id),
     label: String(r.label),
     ssh_host: String(r.ssh_host),
     ssh_port: Number(r.ssh_port ?? 22),
     ssh_user: String(r.ssh_user),
+    node_os: nodeOs,
+    home_dir: homeDir,
+    python_path: pythonPath,
     host_key_fp: String(r.host_key_fp),
     key_id: String(r.key_id),
     controller_sha256: String(r.controller_sha256),
@@ -54,6 +69,9 @@ export function mapNodeRow(
     install_command: buildInstallCommand({
       sshUser: String(r.ssh_user),
       keyId: String(r.key_id),
+      nodeOs,
+      homeDir,
+      pythonPath,
     }),
     created_at: new Date(r.created_at ?? Date.now()).toISOString(),
     updated_at: new Date(r.updated_at ?? Date.now()).toISOString(),

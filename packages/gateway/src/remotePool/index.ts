@@ -62,6 +62,15 @@ export {
   RemotePoolSshMuxPool,
 } from './sshMuxPool.js'
 export {
+  type RemoteNodeOs,
+  normalizeRemoteNodeOs,
+  isValidRemoteSshUser,
+  isValidRemotePythonPath,
+  defaultRemotePythonPath,
+  resolveRemoteHomeDir,
+  resolveRemoteTaskRootPrefix,
+} from './nodePlatform.js'
+export {
   readJsonLines,
   buildPinnedSshArgs,
   validateProbeSpecForSshTarget,

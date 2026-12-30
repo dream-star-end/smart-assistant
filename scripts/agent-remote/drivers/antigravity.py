@@ -15,8 +15,10 @@ import binascii
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.canonical import filter_args_by_schema, remote_canonical_sha256, strict_json
@@ -25,6 +27,7 @@ from core.contract import (
     MAX_TOOLS_PER_CATALOG,
     TOOL_ALIAS_RE,
     get_driver_contract_entry,
+    is_sandbox_path,
     load_driver_contract,
     need,
     normalize_effort as contract_normalize_effort,
@@ -191,9 +194,21 @@ def _normalize_effort(raw_effort: Any) -> str:
     return contract_normalize_effort(raw_effort, error_code="AGY_EFFORT_INVALID", contract=_CONTRACT)
 
 
+def _is_darwin_runtime(root: Optional[Path] = None) -> bool:
+    if sys.platform == "darwin":
+        return True
+    if os.environ.get("OC_REMOTE_TEST_FAKE_DARWIN") == "1":
+        if root is not None and is_sandbox_path(root):
+            return True
+        if is_sandbox_path(os.environ.get("OC_REMOTE_RESOURCE_ROOT", "")):
+            return True
+    return False
+
+
 def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict[str, Any]:
     need(isinstance(context, dict) and isinstance(verified_probe, dict), "AGY_LAUNCH_CONTEXT_INVALID")
     root = Path(context["root"]).resolve()
+    darwin = _is_darwin_runtime(root)
     model = context.get("model")
     probed_models = {
         m["upstreamModelId"]: m
@@ -202,10 +217,11 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     }
     need(isinstance(model, str) and model in probed_models, "AGY_MODEL_NOT_OBSERVED")
 
-    cli_path = str(context.get("cliPath") or "/home/box/.local/bin/agy").strip()
+    account_home = str(context.get("accountHome") or "").strip()
+    default_cli = str(Path(account_home or Path.home()) / ".local/bin/agy") if darwin else "/home/box/.local/bin/agy"
+    cli_path = str(context.get("cliPath") or default_cli).strip()
     need(cli_path.startswith("/"), "AGY_CLI_PATH_INVALID")
     qemu_path = str(context.get("qemuPath") or "").strip()
-    account_home = str(context.get("accountHome") or "").strip()
     system_prompt = str(context.get("systemPrompt") or "")
 
     mcp_client_path = str(Path(context["mcpClientPath"]).resolve())
@@ -234,14 +250,14 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     if (
         isinstance(raw_sticky_key, str)
         and STICKY_HOME_KEY_RE.fullmatch(raw_sticky_key)
-        and not str(root).startswith("/tmp/oc-drvtest-")
+        and not is_sandbox_path(root)
         and account_home
         and account_home.startswith("/")
     ):
         sticky_home_dir = str(Path(account_home).resolve() / "oc-sticky" / raw_sticky_key)
 
     fault_tokens: List[str] = []
-    if str(root).startswith("/tmp/oc-drvtest-"):
+    if is_sandbox_path(root):
         if context.get("testFaultDropAgentLockdown"):
             fault_tokens.append("drop_agent")
         if isinstance(context.get("testFaultAllowNativeTools"), list) and context["testFaultAllowNativeTools"]:
@@ -259,11 +275,11 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         initial_session_id = existing_session
 
     eager_tools = {name: {"eager": True} for name in tool_names}
-    mcp_config = {"mcpServers": {"ocbridge": {"command": "/usr/bin/python3", "args": ["-I", "-B", mcp_client_path, str(root)], "timeoutSeconds": 3600, "tools": eager_tools}}}
+    mcp_config = {"mcpServers": {"ocbridge": {"command": sys.executable, "args": ["-I", "-B", mcp_client_path, str(root)], "timeoutSeconds": 3600, "tools": eager_tools}}}
 
     hooks_obj: Dict[str, Any] = {}
     if not native_tools_flag:
-        hooks_obj["ocremote-deny-native"] = {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": f"/usr/bin/python3 -I -B {str(root / 'deny_native.py')}", "timeout": 5}]}]}
+        hooks_obj["ocremote-deny-native"] = {"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": f"{sys.executable} -I -B {str(root / 'deny_native.py')}", "timeout": 5}]}]}
 
     host_cfg: Dict[str, Any] = {
         "cliPath": cli_path, "qemuPath": qemu_path, "accountHome": account_home, "model": model,
@@ -283,14 +299,20 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         "agy_host.py": {"content": _AGY_HOST_PY, "mode": 0o400},
     }
 
+    home_for_path = account_home or str(Path.home())
+    env: Dict[str, str] = {
+        "HOME": sticky_home_dir if sticky_home_dir else str(root / "home"),
+        "XDG_CACHE_HOME": str(root / "cache"), "TMPDIR": str(root / "tmp"),
+        "PATH": f"{home_for_path}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" if darwin else "/usr/local/bin:/usr/bin:/bin",
+        "LANG": "en_US.UTF-8" if darwin else "C.UTF-8",
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "GOMAXPROCS": "4",
+    }
+    if darwin:
+        env["LC_CTYPE"] = "UTF-8"
+
     return {
-        "argv": ["/usr/bin/python3", "-I", "-B", str(root / "agy_host.py")],
-        "environment": {
-            "HOME": sticky_home_dir if sticky_home_dir else str(root / "home"),
-            "XDG_CACHE_HOME": str(root / "cache"), "TMPDIR": str(root / "tmp"),
-            "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
-            "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "GOMAXPROCS": "4",
-        },
+        "argv": [sys.executable, "-I", "-B", str(root / "agy_host.py")],
+        "environment": env,
         "cwd": str(root / "cwd"),
         "policySha256": _policy_hash(native_tools_flag),
         "files": files,
@@ -1120,18 +1142,32 @@ def _normalize_probed_models(raw_models: Any) -> List[Dict[str, Any]]:
 
 def probe(context: Dict[str, Any], previous_step_result: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     need(isinstance(context, dict), "AGY_PROBE_CONTEXT_INVALID")
-    cli_path = str(context.get("cliPath") or context.get("binaryPath") or "/home/box/.local/bin/agy").strip()
+    probe_root = Path(str(context.get("probeRoot") or "")) if context.get("probeRoot") else None
+    darwin = _is_darwin_runtime(probe_root)
+    acct_home = str(context.get("accountHome") or "").strip()
+    default_cli = str(Path(acct_home or Path.home()) / ".local/bin/agy") if darwin else "/home/box/.local/bin/agy"
+    cli_path = str(context.get("cliPath") or context.get("binaryPath") or default_cli).strip()
     need(cli_path.startswith("/"), "AGY_CLI_PATH_INVALID")
     qemu_path = str(context.get("qemuPath") or "").strip()
-    acct_home = str(context.get("accountHome") or "").strip()
 
     if previous_step_result is None:
+        home_for_path = acct_home or str(Path.home())
+        probe_env: Dict[str, str] = (
+            {
+                "LANG": "en_US.UTF-8",
+                "LC_CTYPE": "UTF-8",
+                "PATH": f"{home_for_path}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                "XDG_CACHE_HOME": "/tmp",
+            }
+            if darwin
+            else {"LANG": "C.UTF-8", "PATH": "/usr/local/bin:/usr/bin:/bin", "XDG_CACHE_HOME": "/tmp"}
+        )
         return {
             "kind": "step",
             "step": {
-                "argv": ["/usr/bin/python3", "-I", "-B", "-c", _PROBE_HELPER_PY, cli_path, qemu_path, acct_home],
+                "argv": [sys.executable, "-I", "-B", "-c", _PROBE_HELPER_PY, cli_path, qemu_path, acct_home],
                 "stdinLines": [],
-                "environment": {"LANG": "C.UTF-8", "PATH": "/usr/local/bin:/usr/bin:/bin", "XDG_CACHE_HOME": "/tmp"},
+                "environment": probe_env,
                 "timeoutSec": 25,
                 "hashFiles": {"cli": cli_path},
             },

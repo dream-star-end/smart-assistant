@@ -3,6 +3,12 @@
  */
 import { readBoxBridgeMod, type BoxBridgeMod } from '@openclaude/gateway/box-bridge'
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
+import {
+  isValidRemoteCliPath,
+  normalizeRemoteNodeOs,
+  type RemoteNodeOs,
+  resolveRemoteHomeDir,
+} from '../remoteBrainPoolModels.js'
 
 export interface DefaultDriverContextForNodeInput {
   readonly driverId: string
@@ -11,6 +17,9 @@ export interface DefaultDriverContextForNodeInput {
   readonly controllerSha256: string
   readonly cliVersion?: string | null
   readonly includeBridgeFiles?: boolean
+  readonly nodeOs?: RemoteNodeOs
+  readonly homeDir?: string | null
+  readonly cliPath?: string | null
 }
 
 export function resolveProbedUpstreamModel(
@@ -98,18 +107,36 @@ function renderNodeContext(
   input: DefaultDriverContextForNodeInput,
   bundle: BoxBridgeMod | undefined,
 ): Record<string, unknown> {
-  const home = input.sshUser === 'root' ? '/root' : `/home/${input.sshUser}`
+  const nodeOs = normalizeRemoteNodeOs(input.nodeOs)
+  const home = resolveRemoteHomeDir(input.sshUser, nodeOs, input.homeDir)
   const mcpClientPath = `/opt/openclaude/remote-driver/${input.controllerSha256}/core/mcp_client.py`
+  const explicitCliPath =
+    typeof input.cliPath === 'string' && input.cliPath.trim().length > 0
+      ? input.cliPath.trim()
+      : undefined
+  if (explicitCliPath && !isValidRemoteCliPath(explicitCliPath, nodeOs, home)) {
+    throw new Error('REMOTE_NODE_CLI_PATH_INVALID')
+  }
   if (input.driverId === 'cc') {
+    if (!bundle) throw new Error('BOX_INTERACTIVE_MOD_MISSING')
+    const bridgeFiles = input.includeBridgeFiles ? bridgeFilesForBundle(bundle) : undefined
+    if (nodeOs === 'darwin') {
+      return {
+        mcpClientPath,
+        cliPath: explicitCliPath ?? `${home}/.local/bin/claude`,
+        accountHome: home,
+        profileName: input.profileName,
+        bridgeSha256: bundle.sha256,
+        ...(bridgeFiles ? { bridgeFiles } : {}),
+      }
+    }
     const cliVer =
       typeof input.cliVersion === 'string' && input.cliVersion.trim().length > 0
         ? input.cliVersion.trim()
         : '2.1.316'
-    if (!bundle) throw new Error('BOX_INTERACTIVE_MOD_MISSING')
-    const bridgeFiles = input.includeBridgeFiles ? bridgeFilesForBundle(bundle) : undefined
     return {
       mcpClientPath,
-      cliPath: `${home}/.oc-remote-cc/claude-${cliVer}`,
+      cliPath: explicitCliPath ?? `${home}/.oc-remote-cc/claude-${cliVer}`,
       accountHome: home,
       profileName: input.profileName,
       bridgeSha256: bundle.sha256,
@@ -117,18 +144,33 @@ function renderNodeContext(
     }
   }
   if (input.driverId === 'codex') {
+    if (nodeOs === 'darwin') {
+      return {
+        mcpClientPath,
+        cliPath: explicitCliPath ?? '/opt/homebrew/bin/codex',
+        codexHome: `${home}/.oc-remote-codex/profiles/${input.profileName}/codex-home`,
+      }
+    }
     return {
       mcpClientPath,
-      cliPath: '/usr/bin/codex',
+      cliPath: explicitCliPath ?? '/usr/bin/codex',
       nativePath:
         '/usr/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex',
       codexHome: `${home}/.oc-remote-codex/profiles/${input.profileName}/codex-home`,
     }
   }
   if (input.driverId === 'antigravity') {
+    if (nodeOs === 'darwin') {
+      return {
+        mcpClientPath,
+        cliPath: explicitCliPath ?? `${home}/.local/bin/agy`,
+        accountHome: home,
+        profileName: input.profileName,
+      }
+    }
     return {
       mcpClientPath,
-      cliPath: `${home}/.local/bin/agy`,
+      cliPath: explicitCliPath ?? `${home}/.local/bin/agy`,
       qemuPath: `${home}/.local/lib/antigravity-compat/usr/bin/qemu-x86_64-static`,
       accountHome: home,
       profileName: input.profileName,

@@ -15,8 +15,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
+import sys
 from typing import Any, Dict, List, Optional
 
 from core.canonical import remote_canonical_sha256, strict_json
@@ -24,6 +26,7 @@ from core.contract import (
     IDENT_RE,
     TOOL_ALIAS_RE,
     get_driver_contract_entry,
+    is_sandbox_path,
     load_driver_contract,
     need,
     normalize_effort as contract_normalize_effort,
@@ -177,9 +180,21 @@ def usage_policy() -> Dict[str, Any]:
     return dict(_DRIVER_CONTRACT["usagePolicy"])
 
 
+def _is_darwin_runtime(root: Optional[Path] = None) -> bool:
+    if sys.platform == "darwin":
+        return True
+    if os.environ.get("OC_REMOTE_TEST_FAKE_DARWIN") == "1":
+        if root is not None and is_sandbox_path(root):
+            return True
+        if is_sandbox_path(os.environ.get("OC_REMOTE_RESOURCE_ROOT", "")):
+            return True
+    return False
+
+
 def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict[str, Any]:
     need(isinstance(context, dict) and isinstance(verified_probe, dict), "CODEX_LAUNCH_CONTEXT_INVALID")
     root = Path(context["root"]).resolve()
+    darwin = _is_darwin_runtime(root)
     codex_home = Path(context["codexHome"]).resolve()
     need((codex_home / "auth.json").is_file() and not (codex_home / "auth.json").is_symlink(), "CODEX_AUTH_MISSING")
 
@@ -217,7 +232,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     # Test-only Group 2 red control strictly confined to `/tmp/oc-drvtest-`.
     skip_disable: List[str] = []
     catalog_policy = dict(POLICY)
-    if str(root).startswith("/tmp/oc-drvtest-") and isinstance(context.get("testFaultEnableFeatures"), list):
+    if is_sandbox_path(root) and isinstance(context.get("testFaultEnableFeatures"), list):
         skip_disable = [str(x) for x in context["testFaultEnableFeatures"]]
         if "shell_tool" in skip_disable:
             catalog_policy["experimental_supported_tools"] = ["shell"]
@@ -236,7 +251,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         "-c",
         "model_catalog_json=" + json.dumps(str(root / "models.json")),
         "-c",
-        'mcp_servers.ocbridge.command="/usr/bin/python3"',
+        "mcp_servers.ocbridge.command=" + json.dumps(sys.executable),
         "-c",
         "mcp_servers.ocbridge.args=" + json.dumps(["-I", "-B", mcp_client_path, str(root)]),
         "-c",
@@ -246,16 +261,23 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         "-c",
         "mcp_servers.ocbridge.tool_timeout_sec=3600",
     ]
-    env = {
+    home_for_path = str(context.get("accountHome") or Path.home())
+    env: Dict[str, str] = {
         "HOME": str(root / "home"),
         "CODEX_HOME": str(codex_home),
-        "PATH": "/usr/bin:/bin",
-        "LANG": "C.UTF-8",
+        "PATH": (
+            f"{home_for_path}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+            if darwin
+            else "/usr/bin:/bin"
+        ),
+        "LANG": "en_US.UTF-8" if darwin else "C.UTF-8",
         "TMPDIR": str(root / "tmp"),
         "XDG_CONFIG_HOME": str(root / "home/config"),
         "XDG_DATA_HOME": str(root / "home/data"),
         "XDG_CACHE_HOME": str(root / "home/cache"),
     }
+    if darwin:
+        env["LC_CTYPE"] = "UTF-8"
     dirs = ["home/config", "home/data", "home/cache"]
     raw_rollout_dir = context.get("sessionRolloutDir")
     if raw_rollout_dir is not None and raw_rollout_dir != "":
@@ -972,7 +994,7 @@ def probe(context: Dict[str, Any], previous_step_result: Optional[Dict[str, Any]
     probe_root = str(context.get("probeRoot") or "")
     if "/" in user_agent and user_agent.split("/", 1)[1].strip():
         cli_version = user_agent.split("/", 1)[1].strip().split()[0]
-    elif probe_root.startswith("/tmp/oc-drvtest-") and isinstance(context.get("testCliVersion"), str) and context["testCliVersion"].strip():
+    elif is_sandbox_path(probe_root) and isinstance(context.get("testCliVersion"), str) and context["testCliVersion"].strip():
         cli_version = context["testCliVersion"].strip()
     else:
         raise ValueError("CODEX_PROBE_VERSION_MISSING")

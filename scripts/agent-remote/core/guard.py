@@ -27,7 +27,7 @@ import re
 import shlex
 import stat
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 ROLES = frozenset(
     {
@@ -44,6 +44,16 @@ ROLES = frozenset(
     }
 )
 DRAIN_ROLES = frozenset({"stop", "fence-stop", "prove-stopped"})
+REQUIRED_CONFIG_KEYS = frozenset({"version", "user", "sourceIps", "sshPort", "rootPrefix", "controllers"})
+OPTIONAL_CONFIG_KEYS = frozenset({"os", "pythonPath"})
+ALLOWED_CONFIG_KEYS = REQUIRED_CONFIG_KEYS | OPTIONAL_CONFIG_KEYS
+DARWIN_PYTHON_PATH_RE = re.compile(
+    r"^/(?:usr/bin/python3"
+    r"|opt/homebrew/bin/python3(?:\.[0-9]{1,2})?"
+    r"|usr/local/bin/python3(?:\.[0-9]{1,2})?"
+    r"|Library/Frameworks/Python\.framework/Versions/3\.[0-9]{1,2}/bin/python3(?:\.[0-9]{1,2})?"
+    r"|opt/openclaude/remote-driver/bin/python3)\Z"
+)
 
 
 def require(value: Any) -> None:
@@ -55,14 +65,52 @@ def quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
+def allowed_python_path(config: Dict[str, Any]) -> Tuple[str, str]:
+    require(isinstance(config, dict))
+    node_os = config.get("os", "linux")
+    require(isinstance(node_os, str) and node_os in ("linux", "darwin"))
+    python_path = config.get("pythonPath", "/usr/bin/python3")
+    require(
+        isinstance(python_path, str)
+        and len(python_path) > 0
+        and not any(ch in python_path for ch in ("\x00", "\r", "\n"))
+    )
+    if node_os == "linux":
+        require(python_path == "/usr/bin/python3")
+    else:
+        require(DARWIN_PYTHON_PATH_RE.fullmatch(python_path))
+    return node_os, python_path
+
+
+def build_exec_env(user: Any, node_os: str) -> Dict[str, str]:
+    if node_os == "darwin":
+        return {
+            "HOME": user.pw_dir,
+            "USER": user.pw_name,
+            "LOGNAME": user.pw_name,
+            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            "LANG": "en_US.UTF-8",
+            "LC_CTYPE": "UTF-8",
+        }
+    return {
+        "HOME": user.pw_dir,
+        "USER": user.pw_name,
+        "LOGNAME": user.pw_name,
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "XDG_RUNTIME_DIR": "/run/user/" + str(os.getuid()),
+    }
+
+
 def verified_argv(original: Any, config: Dict[str, Any]) -> List[str]:
+    _, allowed_python = allowed_python_path(config)
     require(
         isinstance(original, str)
         and 0 < len(original) <= 4096
         and not any(ch in original for ch in ("\x00", "\r", "\n"))
     )
     args = shlex.split(original)
-    require(len(args) == 6 and args[:3] == ["/usr/bin/python3", "-I", "-B"] and args[4] in ROLES)
+    require(len(args) == 6 and args[:3] == [allowed_python, "-I", "-B"] and args[4] in ROLES)
     require(original == " ".join(quote(x) for x in args))
     require(re.fullmatch(re.escape(config["rootPrefix"]) + r"[a-z0-9-]{16,72}", args[5]))
 
@@ -121,9 +169,11 @@ def main() -> None:
         os.close(fd)
 
     require(
-        set(config.keys()) == {"version", "user", "sourceIps", "sshPort", "rootPrefix", "controllers"}
+        isinstance(config, dict)
+        and REQUIRED_CONFIG_KEYS <= set(config.keys()) <= ALLOWED_CONFIG_KEYS
         and config["version"] == 4
     )
+    node_os, _ = allowed_python_path(config)
     user = pwd.getpwuid(os.getuid())
     require(os.getuid() != 0 and os.geteuid() == os.getuid() and user.pw_name == config["user"])
     require(config["rootPrefix"] == user.pw_dir + "/oc-remotedrv-")
@@ -134,18 +184,7 @@ def main() -> None:
     conn = os.environ.get("SSH_CONNECTION", "").split()
     require(len(conn) == 4 and conn[0] in config["sourceIps"] and conn[3] == str(config["sshPort"]))
     args = verified_argv(os.environ.get("SSH_ORIGINAL_COMMAND"), config)
-    os.execve(
-        args[0],
-        args,
-        {
-            "HOME": user.pw_dir,
-            "USER": user.pw_name,
-            "LOGNAME": user.pw_name,
-            "PATH": "/usr/bin:/bin",
-            "LANG": "C.UTF-8",
-            "XDG_RUNTIME_DIR": "/run/user/" + str(os.getuid()),
-        },
-    )
+    os.execve(args[0], args, build_exec_env(user, node_os))
 
 
 if __name__ == "__main__":

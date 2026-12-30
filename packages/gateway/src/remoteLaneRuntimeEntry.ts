@@ -103,6 +103,15 @@ export {
   type SshMuxLease,
 } from './remotePool/sshMuxPool.js'
 export { cc5ControlRequest, type Cc5BridgeBinding } from './cc5BridgePort.js'
+export {
+  type RemoteNodeOs,
+  normalizeRemoteNodeOs,
+  isValidRemoteSshUser,
+  isValidRemotePythonPath,
+  defaultRemotePythonPath,
+  resolveRemoteHomeDir,
+  resolveRemoteTaskRootPrefix,
+} from './remotePool/nodePlatform.js'
 export { Cc5SshHost }
 export { defaultRemoteCcTarget } from './cc5SshHost.js'
 export { CodexSshHost, type CodexLaneSpec } from './codexCommissioning.js'

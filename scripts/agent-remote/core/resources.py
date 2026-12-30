@@ -12,28 +12,34 @@ Generalized from `remote-engine-resources.py`:
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, Iterator, List, Optional
+import time
+from typing import Any, Dict, Iterator, List, Optional, Set
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.contract import load_registry  # noqa: E402
+from core.contract import is_sandbox_path, load_registry  # noqa: E402
 
 MIB = 1024 * 1024
 MEMORY_ERROR = "REMOTE_NODE_MEMORY_EXHAUSTED"
 CAPACITY_ERROR = "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED"
 SLOT_GROUP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
+BOOT_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+DARWIN_UNIT_RE = re.compile(r"^oc-[a-z0-9_-]+\.(?:scope|slice)\Z")
+DARWIN_SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 DEFAULT_MAX_LANES_PER_SLOT_GROUP = 24
 
 
@@ -78,7 +84,13 @@ def option(name: str, default: Any) -> Any:
 
 def _sandbox_allowed() -> bool:
     raw_root = str(option("RESOURCE_ROOT", str(Path.home() / ".oc-remote-resources")))
-    return raw_root.startswith("/tmp/oc-drvtest-")
+    return is_sandbox_path(raw_root)
+
+
+def is_darwin() -> bool:
+    if sys.platform == "darwin":
+        return True
+    return os.environ.get("OC_REMOTE_TEST_FAKE_DARWIN") == "1" and _sandbox_allowed()
 
 
 def engine_meta(
@@ -132,6 +144,19 @@ def config(
     return values
 
 
+def _path_matches_resolved(p: Path) -> bool:
+    resolved = p.resolve()
+    abs_p = p.absolute()
+    if resolved == abs_p:
+        return True
+    return (
+        sys.platform == "darwin"
+        and is_sandbox_path(abs_p)
+        and str(abs_p).startswith("/tmp/")
+        and resolved == Path("/private" + str(abs_p))
+    )
+
+
 def directory() -> Path:
     p = Path(str(option("RESOURCE_ROOT", str(Path.home() / ".oc-remote-resources"))))
     p.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -140,7 +165,7 @@ def directory() -> Path:
         stat.S_ISDIR(st.st_mode)
         and st.st_uid == os.getuid()
         and not (st.st_mode & 0o077)
-        and p.resolve() == p.absolute()
+        and _path_matches_resolved(p)
     )
     return p
 
@@ -152,7 +177,8 @@ def _fake_systemd_dir() -> Optional[Path]:
     res_root = str(directory())
     # Strict safety boundary: fake systemd is ONLY honored inside isolated `/tmp/oc-drvtest-*` (or non-root `/tmp/`) test sandboxes.
     need(
-        res_root.startswith("/tmp/oc-drvtest-") or (os.getuid() != 0 and res_root.startswith("/tmp/")),
+        is_sandbox_path(res_root)
+        or (os.getuid() != 0 and res_root.startswith(("/tmp/", "/private/tmp/"))),
         "REMOTE_FAKE_SYSTEMD_FORBIDDEN",
     )
     d = Path(raw).resolve()
@@ -196,6 +222,218 @@ def systemctl(*args: str) -> subprocess.CompletedProcess[str]:
     return _run_host("/usr/bin/systemctl", "--user", *args)
 
 
+def _run_darwin_cmd(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args,
+        env={
+            "PATH": DARWIN_SYSTEM_PATH,
+            "HOME": str(Path.home()),
+            "LC_ALL": "C",
+            "LANG": "C",
+        },
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+def _darwin_sysctl(key: str) -> str:
+    sysctl_bin = "/usr/sbin/sysctl" if os.path.isfile("/usr/sbin/sysctl") else "sysctl"
+    res = _run_darwin_cmd(sysctl_bin, "-n", key)
+    need(res.returncode == 0 and bool(res.stdout.strip()), "REMOTE_RESOURCE_STATE_UNKNOWN")
+    return res.stdout.strip()
+
+
+def _darwin_scopes_dir() -> Path:
+    d = directory() / "darwin-scopes"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = d.lstat()
+    need(
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid == os.getuid()
+        and not (st.st_mode & 0o077)
+        and _path_matches_resolved(d)
+    )
+    return d
+
+
+def _darwin_slices_dir() -> Path:
+    d = directory() / "darwin-slices"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = d.lstat()
+    need(
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid == os.getuid()
+        and not (st.st_mode & 0o077)
+        and _path_matches_resolved(d)
+    )
+    return d
+
+
+def _read_private_json(path: Path) -> Dict[str, Any]:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        need(
+            stat.S_ISREG(st.st_mode)
+            and st.st_uid == os.getuid()
+            and st.st_nlink == 1
+            and not (st.st_mode & 0o077)
+            and 0 < st.st_size < 16384
+        )
+        data = json.loads(os.read(fd, 16384))
+    finally:
+        os.close(fd)
+    need(isinstance(data, dict))
+    return data
+
+
+def _fsync_dir(path: Path) -> None:
+    dfd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def darwin_pgid_alive(pgid: int) -> bool:
+    need(isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1)
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return False
+        if exc.errno == errno.EPERM:
+            return True
+        raise
+
+
+def darwin_pgid_rss_map() -> Dict[int, int]:
+    ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
+    res = _run_darwin_cmd(ps_bin, "-axo", "pgid=,rss=")
+    need(res.returncode == 0, "REMOTE_RESOURCE_STATE_UNKNOWN")
+    totals: Dict[int, int] = {}
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        if parts[0].isdigit() and parts[1].isdigit():
+            pg = int(parts[0])
+            rss_bytes = int(parts[1]) * 1024
+            totals[pg] = totals.get(pg, 0) + rss_bytes
+    return totals
+
+
+def darwin_pgid_has_processes(pgid: int) -> bool:
+    need(isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1)
+    ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
+    res = _run_darwin_cmd(ps_bin, "-axo", "pgid=")
+    need(res.returncode == 0, "REMOTE_RESOURCE_STATE_UNKNOWN")
+    target = str(pgid)
+    return any(line.strip() == target for line in res.stdout.splitlines())
+
+
+def darwin_pgid_has_live_processes(pgid: int) -> bool:
+    """True if any non-zombie process still belongs to `pgid` (EPERM fails closed as alive)."""
+    need(isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1)
+    try:
+        os.killpg(pgid, 0)
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return False
+        if exc.errno == errno.EPERM:
+            return True
+        raise
+    ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
+    res = _run_darwin_cmd(ps_bin, "-axo", "pgid=,stat=")
+    need(res.returncode == 0, "REMOTE_RESOURCE_STATE_UNKNOWN")
+    target = str(pgid)
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == target:
+            # A zombie ('Z...') has already exited and awaits parent waitpid().
+            if not parts[1].startswith("Z"):
+                return True
+    return False
+
+
+def register_darwin_scope(
+    unit: str,
+    slice_name: str,
+    memory_max: int,
+    pid: int,
+    *,
+    pgid: Optional[int] = None,
+    sentinel_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    need(
+        isinstance(unit, str)
+        and bool(re.fullmatch(r"oc-[a-z0-9_-]+\.scope\Z", unit))
+        and isinstance(slice_name, str)
+        and bool(re.fullmatch(r"oc-[a-z0-9_-]+\.slice\Z", slice_name))
+        and isinstance(pid, int)
+        and not isinstance(pid, bool)
+        and pid > 1
+        and isinstance(memory_max, int)
+        and not isinstance(memory_max, bool)
+        and memory_max > 0
+    )
+    resolved_pgid = pid if pgid is None else pgid
+    need(isinstance(resolved_pgid, int) and not isinstance(resolved_pgid, bool) and resolved_pgid > 1)
+    scopes_dir = _darwin_scopes_dir()
+    sentinel = sentinel_dir if sentinel_dir is not None else (scopes_dir / f"sentinel-{unit}")
+    sentinel.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = sentinel.lstat()
+    need(
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid == os.getuid()
+        and not (st.st_mode & 0o077)
+        and st.st_dev > 0
+        and st.st_ino > 0
+    )
+    cur_boot = boot_id()
+    entry: Dict[str, Any] = {
+        "unit": unit,
+        "slice": slice_name,
+        "bootId": cur_boot,
+        "pgid": resolved_pgid,
+        "pid": pid,
+        "memoryMax": memory_max,
+        "createdAt": int(time.time()),
+        "cgroup": f"/darwin.slice/{slice_name}/{unit}",
+        "sentinelDir": str(sentinel),
+        "dev": int(st.st_dev),
+        "inode": int(st.st_ino),
+    }
+    atomic(scopes_dir / (unit + ".json"), json.dumps(entry, sort_keys=True))
+    return entry
+
+
+def parse_darwin_vm_stat(text: str) -> int:
+    m = re.search(r"page size of (\d+) bytes", text)
+    need(m is not None, "REMOTE_RESOURCE_STATE_UNKNOWN")
+    assert m is not None
+    page_size = int(m.group(1))
+    need(page_size > 0, "REMOTE_RESOURCE_STATE_UNKNOWN")
+    counts: Dict[str, int] = {}
+    for line in text.splitlines():
+        if ":" not in line:
+            continue
+        label, raw_val = line.split(":", 1)
+        cleaned = raw_val.strip().rstrip(".")
+        if cleaned.isdigit():
+            counts[label.strip()] = int(cleaned)
+    need("Pages free" in counts, "REMOTE_RESOURCE_STATE_UNKNOWN")
+    reclaimable_pages = (
+        counts.get("Pages free", 0)
+        + counts.get("Pages inactive", 0)
+        + counts.get("Pages speculative", 0)
+        + counts.get("Pages purgeable", 0)
+    )
+    return reclaimable_pages * page_size
+
+
 def state(unit: str) -> Dict[str, str]:
     fake = _fake_systemd_dir()
     if fake is not None:
@@ -211,6 +449,72 @@ def state(unit: str) -> Dict[str, str]:
                 "TasksMax": "infinity",
             }
         return json.loads(unit_file.read_text())
+    if is_darwin():
+        need(isinstance(unit, str) and bool(DARWIN_UNIT_RE.fullmatch(unit)))
+        inactive = {
+            "LoadState": "not-found",
+            "ActiveState": "inactive",
+            "FragmentPath": "",
+            "ControlGroup": "",
+            "MemoryMax": "infinity",
+            "MemoryCurrent": "0",
+            "TasksMax": "infinity",
+        }
+        if unit.endswith(".slice"):
+            slice_file = _darwin_slices_dir() / (unit + ".json")
+            if not slice_file.exists():
+                return inactive
+            cur = _read_private_json(slice_file)
+            cur_boot = boot_id()
+            rss_map = darwin_pgid_rss_map()
+            seen_pgids: Set[int] = set()
+            total_rss = 0
+            for sf in _darwin_scopes_dir().glob("*.json"):
+                entry = _read_private_json(sf)
+                if entry.get("slice") != unit or entry.get("bootId") != cur_boot:
+                    continue
+                pgid = entry.get("pgid")
+                if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1 and pgid not in seen_pgids:
+                    if darwin_pgid_alive(pgid):
+                        seen_pgids.add(pgid)
+                        total_rss += rss_map.get(pgid, 0)
+            return {
+                "LoadState": "loaded",
+                "ActiveState": "active",
+                "FragmentPath": str(slice_file),
+                "ControlGroup": f"/darwin.slice/{unit}",
+                "MemoryMax": str(cur.get("MemoryMax", "infinity")),
+                "MemoryCurrent": str(total_rss),
+                "TasksMax": str(cur.get("TasksMax", "infinity")),
+            }
+        scope_file = _darwin_scopes_dir() / (unit + ".json")
+        if not scope_file.exists():
+            return inactive
+        entry = _read_private_json(scope_file)
+        if entry.get("bootId") != boot_id():
+            return {
+                **inactive,
+                "MemoryMax": str(entry.get("memoryMax", "0")),
+                "TasksMax": "128",
+            }
+        pgid = entry.get("pgid")
+        if not (isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1) or not darwin_pgid_alive(pgid):
+            return {
+                **inactive,
+                "MemoryMax": str(entry.get("memoryMax", "0")),
+                "TasksMax": "128",
+            }
+        rss_map = darwin_pgid_rss_map()
+        return {
+            "LoadState": "loaded",
+            "ActiveState": "active",
+            "SubState": "running",
+            "FragmentPath": str(scope_file),
+            "ControlGroup": f"/darwin.slice/{entry['slice']}/{unit}",
+            "MemoryMax": str(entry.get("memoryMax", "0")),
+            "MemoryCurrent": str(rss_map.get(pgid, 0)),
+            "TasksMax": "128",
+        }
     r = systemctl(
         "show",
         unit,
@@ -237,8 +541,30 @@ def locked() -> Iterator[None]:
         os.close(fd)
 
 
+def boot_id() -> str:
+    if not is_darwin():
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if sys.platform != "darwin" and _sandbox_allowed():
+        override = os.environ.get("OC_REMOTE_TEST_BOOT_ID")
+        if override:
+            norm = override.strip().lower()
+            need(bool(BOOT_UUID_RE.fullmatch(norm)), "REMOTE_RESOURCE_STATE_UNKNOWN")
+            return norm
+    try:
+        raw = _darwin_sysctl("kern.bootsessionuuid").strip().lower()
+        need(bool(BOOT_UUID_RE.fullmatch(raw)), "REMOTE_RESOURCE_STATE_UNKNOWN")
+        return raw
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        if sys.platform == "darwin":
+            raise RuntimeError("REMOTE_RESOURCE_STATE_UNKNOWN") from None
+    # Non-Darwin test host under OC_REMOTE_TEST_FAKE_DARWIN=1 sandbox fallback.
+    norm = Path("/proc/sys/kernel/random/boot_id").read_text().strip().lower()
+    need(bool(BOOT_UUID_RE.fullmatch(norm)), "REMOTE_RESOURCE_STATE_UNKNOWN")
+    return norm
+
+
 def boot() -> str:
-    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    return boot_id()
 
 
 def record_path(key: str) -> Path:
@@ -311,6 +637,41 @@ def ensure_slice(
             )
         return c
 
+    if is_darwin():
+        slice_file = _darwin_slices_dir() / (c["slice"] + ".json")
+        if slice_file.exists():
+            cur = _read_private_json(slice_file)
+            need(cur.get("managedBy") == "openclaude" and cur.get("engine") == engine)
+            if cur.get("MemoryMax") != str(c["max"]) or cur.get("TasksMax") != str(c["tasks"]):
+                atomic(
+                    slice_file,
+                    json.dumps(
+                        {
+                            "managedBy": "openclaude",
+                            "engine": engine,
+                            "slice": c["slice"],
+                            "MemoryMax": str(c["max"]),
+                            "TasksMax": str(c["tasks"]),
+                        },
+                        sort_keys=True,
+                    ),
+                )
+        else:
+            atomic(
+                slice_file,
+                json.dumps(
+                    {
+                        "managedBy": "openclaude",
+                        "engine": engine,
+                        "slice": c["slice"],
+                        "MemoryMax": str(c["max"]),
+                        "TasksMax": str(c["tasks"]),
+                    },
+                    sort_keys=True,
+                ),
+            )
+        return c
+
     slice_body = (
         "[Unit]\nDescription=OpenClaude remote "
         + engine
@@ -347,10 +708,43 @@ def ensure_slice(
     return c
 
 
+def total_memory() -> int:
+    if is_darwin():
+        if _sandbox_allowed() and os.environ.get("OC_REMOTE_TEST_MEM_TOTAL_BYTES"):
+            val = int(os.environ["OC_REMOTE_TEST_MEM_TOTAL_BYTES"])
+            need(val > 0, "REMOTE_RESOURCE_STATE_UNKNOWN")
+            return val
+        try:
+            raw = _darwin_sysctl("hw.memsize")
+            val = int(raw.strip())
+            need(val > 0, "REMOTE_RESOURCE_STATE_UNKNOWN")
+            return val
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            if sys.platform == "darwin":
+                raise RuntimeError("REMOTE_RESOURCE_STATE_UNKNOWN") from None
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) * 1024
+    raise RuntimeError("REMOTE_RESOURCE_STATE_UNKNOWN")
+
+
 def available() -> int:
     fake = _fake_systemd_dir()
     if fake is not None and os.environ.get("OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"):
         return int(os.environ["OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"])
+    if is_darwin():
+        if _sandbox_allowed() and os.environ.get("OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"):
+            val = int(os.environ["OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"])
+            need(val >= 0, "REMOTE_RESOURCE_STATE_UNKNOWN")
+            return val
+        vm_stat_bin = "/usr/bin/vm_stat" if os.path.isfile("/usr/bin/vm_stat") else "vm_stat"
+        try:
+            res = _run_darwin_cmd(vm_stat_bin)
+            need(res.returncode == 0, "REMOTE_RESOURCE_STATE_UNKNOWN")
+            return parse_darwin_vm_stat(res.stdout)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            if sys.platform == "darwin":
+                raise RuntimeError("REMOTE_RESOURCE_STATE_UNKNOWN") from None
     for line in Path("/proc/meminfo").read_text().splitlines():
         if line.startswith("MemAvailable:"):
             return int(line.split()[1]) * 1024
@@ -380,11 +774,7 @@ def snapshot(
         need(type(master_max_memory_bytes) is int and master_max_memory_bytes > 0)
         effective_slice_max = min(c["max"], master_max_memory_bytes)
     budget = sum(scopes.values())
-    total = next(
-        int(line.split()[1]) * 1024
-        for line in Path("/proc/meminfo").read_text().splitlines()
-        if line.startswith("MemTotal:")
-    )
+    total = total_memory()
     node_budget = min(int(option("NODE_MEMORY_BUDGET", max(0, total - 768 * MIB))), total)
     node_committed = sum(sum(r["scopes"].values()) for r in rows)
     engine_rows = [r for r in rows if r["engine"] == engine]
@@ -429,7 +819,7 @@ def admit(
 ) -> Dict[str, Any]:
     if test_fault_bypass_admit:
         need(
-            allow_sandbox_override is True and str(key).startswith("/tmp/oc-drvtest-"),
+            allow_sandbox_override is True and is_sandbox_path(key),
             "REMOTE_FAULT_INJECTION_SANDBOX_ONLY",
         )
     if slot_group_id is not None:
@@ -553,7 +943,7 @@ def release(key: str) -> None:
             os.close(fd)
 
 
-def stop_unit(unit: str) -> None:
+def stop_unit(unit: str, *, cleanup_sentinel: bool = False) -> None:
     fake = _fake_systemd_dir()
     if fake is not None:
         unit_file = fake / (unit + ".json")
@@ -588,11 +978,115 @@ def stop_unit(unit: str) -> None:
                 ),
             )
         return
+    if is_darwin():
+        need(isinstance(unit, str) and bool(DARWIN_UNIT_RE.fullmatch(unit)), "REMOTE_SCOPE_STOP_UNKNOWN")
+        scopes_dir = _darwin_scopes_dir()
+        scope_file = scopes_dir / (unit + ".json")
+        if not scope_file.exists():
+            return
+        entry = _read_private_json(scope_file)
+        if entry.get("bootId") == boot_id():
+            pgid = entry.get("pgid")
+            if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1:
+                try:
+                    os.killpg(pgid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    raise RuntimeError("REMOTE_SCOPE_STOP_UNKNOWN") from None
+                term_deadline = time.monotonic() + 0.3
+                while time.monotonic() < term_deadline and darwin_pgid_has_live_processes(pgid):
+                    time.sleep(0.02)
+                if darwin_pgid_has_live_processes(pgid):
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    except PermissionError:
+                        raise RuntimeError("REMOTE_SCOPE_STOP_UNKNOWN") from None
+                    kill_deadline = time.monotonic() + 2.0
+                    while time.monotonic() < kill_deadline and darwin_pgid_has_live_processes(pgid):
+                        time.sleep(0.02)
+                need(
+                    not darwin_pgid_has_live_processes(pgid),
+                    "REMOTE_SCOPE_STOP_UNKNOWN",
+                )
+        scope_file.unlink(missing_ok=True)
+        _fsync_dir(scopes_dir)
+        if cleanup_sentinel:
+            sdir = entry.get("sentinelDir")
+            if isinstance(sdir, str) and sdir:
+                sp = Path(sdir)
+                if sp.exists() and not sp.is_symlink() and sp.parent.resolve() == scopes_dir.resolve():
+                    try:
+                        sp.rmdir()
+                    except OSError:
+                        pass
+        return
     systemctl("kill", "--signal=KILL", "--kill-whom=all", unit)
     systemctl("stop", unit)
     st = state(unit)
     need(st.get("ActiveState") in ("inactive", "failed") and not st.get("ControlGroup"), "REMOTE_SCOPE_STOP_UNKNOWN")
     systemctl("reset-failed", unit)
+
+
+def reconcile() -> Dict[str, Any]:
+    """Reap stale cross-boot claims and dead Darwin scopes while retaining live claims."""
+    with locked():
+        cur_boot = boot_id()
+        removed_claims: List[str] = []
+        claimed_units: Set[str] = set()
+        res_dir = directory()
+        for p in list(res_dir.glob("*.json")):
+            r = _read_private_json(p)
+            need(r.get("version") in (1, 4) and isinstance(r.get("scopes"), dict))
+            if r.get("boot") != cur_boot:
+                p.unlink(missing_ok=True)
+                removed_claims.append(str(r.get("key") or p.name))
+            else:
+                claimed_units.update(r["scopes"].keys())
+        if removed_claims:
+            _fsync_dir(res_dir)
+
+        removed_scopes: List[str] = []
+        active_scopes: List[str] = []
+        if is_darwin():
+            scopes_dir = _darwin_scopes_dir()
+            for sf in list(scopes_dir.glob("*.json")):
+                entry = _read_private_json(sf)
+                unit = str(entry.get("unit") or sf.stem)
+                pgid = entry.get("pgid")
+                same_boot = entry.get("bootId") == cur_boot
+                alive = (
+                    same_boot
+                    and isinstance(pgid, int)
+                    and not isinstance(pgid, bool)
+                    and pgid > 1
+                    and darwin_pgid_alive(pgid)
+                )
+                if alive:
+                    active_scopes.append(unit)
+                    continue
+                sf.unlink(missing_ok=True)
+                removed_scopes.append(unit)
+                if (not same_boot) or (unit not in claimed_units):
+                    sdir = entry.get("sentinelDir")
+                    if isinstance(sdir, str) and sdir:
+                        sp = Path(sdir)
+                        if sp.exists() and not sp.is_symlink() and sp.parent.resolve() == scopes_dir.resolve():
+                            try:
+                                sp.rmdir()
+                            except OSError:
+                                pass
+            if removed_scopes:
+                _fsync_dir(scopes_dir)
+
+        return {
+            "bootId": cur_boot,
+            "removedClaims": removed_claims,
+            "removedScopes": removed_scopes,
+            "activeScopes": active_scopes,
+        }
 
 
 def register_fake_scope(unit: str, slice_name: str, memory_max: int, pid: int, cgroup_dir: Path) -> None:

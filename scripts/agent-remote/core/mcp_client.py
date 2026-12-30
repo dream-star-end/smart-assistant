@@ -33,7 +33,7 @@ from core.canonical import (  # noqa: E402
     remote_canonical_bytes,
     strict_json,
 )
-from core.contract import TOOL_BRIDGE_SERVER, load_driver, need, validate_decode_batch  # noqa: E402
+from core.contract import TOOL_BRIDGE_SERVER, is_sandbox_path, load_driver, need, validate_decode_batch  # noqa: E402
 
 MAX_FRAME = 16 * 1024 * 1024
 MAX_REPLY = 6 * 1024 * 1024
@@ -146,11 +146,19 @@ def read_private(parent: Path, name: str, limit: int) -> bytes:
 
 def private_dir(path: Path) -> None:
     info = path.lstat()
+    resolved = path.resolve()
+    abs_path = path.absolute()
+    path_ok = resolved == abs_path or (
+        sys.platform == "darwin"
+        and is_sandbox_path(abs_path)
+        and str(abs_path).startswith("/tmp/")
+        and resolved == Path("/private" + str(abs_path))
+    )
     need(
         stat.S_ISDIR(info.st_mode)
         and info.st_uid == os.getuid()
         and not (info.st_mode & 0o077)
-        and path.resolve() == path.absolute(),
+        and path_ok,
         "REMOTE_MCP_DIR_UNSAFE",
     )
 
@@ -373,7 +381,7 @@ def main() -> int:
         config["driverId"],
         registry_path=config.get("registryPath"),
         expected_digest=config["driverDigest"],
-        allow_sandbox_override=str(root).startswith("/tmp/oc-drvtest-"),
+        allow_sandbox_override=is_sandbox_path(root),
     )
 
     state_lock = threading.Lock()
