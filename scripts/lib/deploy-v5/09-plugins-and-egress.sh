@@ -32,15 +32,18 @@ knowledge_planet_plugin_advisory_gate() { # <pinned master release>
       .advisory == "knowledge-planet"
       and (.approvedForDeploy | type == "boolean")
       and (.handoffPresent | type == "boolean")
-      and (.artifactMatchesCurrentApproved | type == "boolean")' >/dev/null 2>&1 <<<"$line"; then
+      and (.artifactMatchesCurrentApproved | type == "boolean")
+      and (.pinAligned | type == "boolean")
+      and (.decision == "noop" or .decision == "promote" or .decision == "unverified")' >/dev/null 2>&1 <<<"$line"; then
     echo "✗ Knowledge Planet advisory status 输出不符合 JSON 契约:$(printf '%s' "$output" | head -c 200)" >&2
     return 1
   fi
-  local approved handoff matches
-  approved="$(jq -r '.approvedForDeploy' <<<"$line")"
-  handoff="$(jq -r '.handoffPresent' <<<"$line")"
+  local decision matches
+  decision="$(jq -r '.decision' <<<"$line")"
   matches="$(jq -r '.artifactMatchesCurrentApproved' <<<"$line")"
-  if [[ "$approved" == true || "$handoff" == true ]]; then
+  if [[ "$decision" == noop ]]; then
+    echo "  · Knowledge Planet: listing version/artifact/exec 与代码 pin 字节级一致且 active → 零写 no-op"
+  elif [[ "$decision" == promote ]]; then
     KP_PLUGIN_PROMOTE=1
     echo "  · Knowledge Planet:候选已审批/持有 handoff → 本次部署执行插件版本迁移段"
   elif [[ "$matches" == true ]]; then

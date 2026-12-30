@@ -1737,6 +1737,42 @@ describe('v5 release safety lanes', () => {
       advisoryStatus,
       /const approvedForDeploy =\s*artifactMatchesCurrentApproved &&\s*\(await findApprovedKnowledgePlanetPluginForDeploy/,
     )
+    assert.match(advisoryStatus, /classifyKnowledgePlanetDeployDecision/)
+    assert.match(advisoryStatus, /pinAligned:\s*decision === 'noop'/)
+    const advisoryHarness = [
+      'set -euo pipefail',
+      'export V5_DEPLOY_SOURCE_ONLY=1',
+      `source '${deploy}'`,
+      'DRY=0',
+      'KL_HOST=fake-host',
+      'V5_ENV=/dev/null',
+      'knowledge_planet_candidate_commit() { printf "%s\\n" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; }',
+      'ssh() { printf "%s\\n" "$FAKE_ADVISORY_JSON"; }',
+      'FAKE_ADVISORY_JSON=\'{"advisory":"knowledge-planet","approvedForDeploy":true,"handoffPresent":false,"artifactMatchesCurrentApproved":true,"pinAligned":true,"decision":"noop","listingState":"active"}\'',
+      'knowledge_planet_plugin_advisory_gate /fake/rel',
+      'printf "noop=%s\\n" "$KP_PLUGIN_PROMOTE"',
+      'FAKE_ADVISORY_JSON=\'{"advisory":"knowledge-planet","approvedForDeploy":true,"handoffPresent":false,"artifactMatchesCurrentApproved":true,"pinAligned":false,"decision":"promote","listingState":"unlisted"}\'',
+      'knowledge_planet_plugin_advisory_gate /fake/rel',
+      'printf "promote=%s\\n" "$KP_PLUGIN_PROMOTE"',
+      'FAKE_ADVISORY_JSON=\'{"advisory":"knowledge-planet","approvedForDeploy":false,"handoffPresent":false,"artifactMatchesCurrentApproved":false,"pinAligned":false,"decision":"unverified","listingState":"active"}\'',
+      'knowledge_planet_plugin_advisory_gate /fake/rel',
+      'printf "unverified=%s\\n" "$KP_PLUGIN_PROMOTE"',
+      'FAKE_ADVISORY_JSON=\'{"advisory":"knowledge-planet","approvedForDeploy":true,"handoffPresent":false,"artifactMatchesCurrentApproved":true}\'',
+      'set +e',
+      'knowledge_planet_plugin_advisory_gate /fake/rel >/dev/null 2>&1',
+      'printf "legacy_rc=%s\\n" "$?"',
+      'set -e',
+    ].join('\n')
+    const advisoryRes = spawnSync('bash', ['-c', advisoryHarness], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, ALLOW_ANY_BRANCH: '1' },
+    })
+    assert.equal(advisoryRes.status, 0, advisoryRes.stdout + advisoryRes.stderr)
+    assert.match(advisoryRes.stdout, /^noop=0$/m)
+    assert.match(advisoryRes.stdout, /^promote=1$/m)
+    assert.match(advisoryRes.stdout, /^unverified=0$/m)
+    assert.match(advisoryRes.stdout, /^legacy_rc=1$/m)
     assert.equal(
       body.match(/"\$egress_prev_release" "\$kp_had_previous_plugin"/g)?.length,
       2,

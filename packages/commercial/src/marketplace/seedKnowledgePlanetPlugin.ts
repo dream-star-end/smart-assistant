@@ -63,6 +63,34 @@ export interface SeedKnowledgePlanetPluginResult {
   retiredLegacyListing: boolean
 }
 
+export type KnowledgePlanetDeployDecision = 'noop' | 'promote' | 'unverified'
+
+/** Classify whether unattended deploy needs a Knowledge Planet Plugin transition.
+ *  Matches Weibo's zero-write no-op rule: when no encrypted handoff is present
+ *  and the active listing already matches the compiled version/artifact/exec pin
+ *  under verified deploy approval, deploy skips the plugin bracket so strict
+ *  dual-slot cutover is not forced into single-slot fallback. */
+export function classifyKnowledgePlanetDeployDecision(input: {
+  listingState: string | null
+  listingVersion: string | null
+  listingArtifactHash: string | null
+  listingExecHash: string | null
+  compiledVersion: string
+  compiledArtifactHash: string
+  compiledExecHash: string
+  approvedForDeploy: boolean
+  handoffPresent: boolean
+}): KnowledgePlanetDeployDecision {
+  if (input.handoffPresent) return 'promote'
+  const pinMatches =
+    input.listingVersion === input.compiledVersion &&
+    input.listingArtifactHash === input.compiledArtifactHash &&
+    input.listingExecHash === input.compiledExecHash
+  if (input.listingState === 'active' && pinMatches && input.approvedForDeploy) return 'noop'
+  if (input.approvedForDeploy) return 'promote'
+  return 'unverified'
+}
+
 async function resolveInitialOfficialOwner(): Promise<number> {
   const row = await query<{ id: string }>(
     "SELECT id::text FROM users WHERE role = 'admin' AND status = 'active' ORDER BY id ASC LIMIT 1",

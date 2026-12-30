@@ -12,6 +12,7 @@ import { canonicalSha256Hex } from '../src/connectors/spec/canonical.js'
 import { closePool, getPool } from '../src/db/index.js'
 import { query } from '../src/db/queries.js'
 import {
+  classifyKnowledgePlanetDeployDecision,
   findApprovedKnowledgePlanetPluginForDeploy,
   seedKnowledgePlanetPlugin,
 } from '../src/marketplace/seedKnowledgePlanetPlugin.js'
@@ -871,15 +872,22 @@ async function advisoryStatus(): Promise<void> {
   const imageId = imageIdFromEnv()
   await inspectExactImage(docker, imageId)
   const expected = verificationExpected(imageId)
-  const current = await query<{ artifact_hash: string }>(
-    `SELECT v.artifact_hash
+  const current = await query<{
+    listing_state: string
+    version: string
+    artifact_hash: string
+    exec_contract_hash: string
+  }>(
+    `SELECT l.state AS listing_state, v.version, v.artifact_hash,
+            encode(v.exec_contract_hash, 'hex') AS exec_contract_hash
        FROM marketplace_skill_listings l
        JOIN marketplace_skill_versions v ON v.id = l.current_approved_version_id
       WHERE l.slug = $1 AND l.kind = 'connector' AND l.plugin_type = 'managed-browser'
         AND v.status = 'approved' AND v.exec_revoked_at IS NULL`,
     [KNOWLEDGE_PLANET_PLUGIN_CONTRACT.id],
   )
-  const currentApprovedArtifactHash = current.rows[0]?.artifact_hash ?? null
+  const currentRow = current.rows[0] ?? null
+  const currentApprovedArtifactHash = currentRow?.artifact_hash ?? null
   const artifactMatchesCurrentApproved =
     currentApprovedArtifactHash !== null &&
     currentApprovedArtifactHash === COMPILED_KNOWLEDGE_PLANET_PLUGIN.artifactHash
@@ -890,12 +898,26 @@ async function advisoryStatus(): Promise<void> {
     artifactMatchesCurrentApproved &&
     (await findApprovedKnowledgePlanetPluginForDeploy(process.env)) !== null
   const handoff = await readHandoffIfPresent(expected)
+  const decision = classifyKnowledgePlanetDeployDecision({
+    listingState: currentRow?.listing_state ?? null,
+    listingVersion: currentRow?.version ?? null,
+    listingArtifactHash: currentRow?.artifact_hash ?? null,
+    listingExecHash: currentRow?.exec_contract_hash ?? null,
+    compiledVersion: KNOWLEDGE_PLANET_PLUGIN_CONTRACT.version,
+    compiledArtifactHash: COMPILED_KNOWLEDGE_PLANET_PLUGIN.artifactHash,
+    compiledExecHash: COMPILED_KNOWLEDGE_PLANET_PLUGIN.execContractHash,
+    approvedForDeploy,
+    handoffPresent: handoff !== null,
+  })
   process.stdout.write(
     `${JSON.stringify({
       advisory: 'knowledge-planet',
       approvedForDeploy,
       handoffPresent: handoff !== null,
       artifactMatchesCurrentApproved,
+      pinAligned: decision === 'noop',
+      decision,
+      listingState: currentRow?.listing_state ?? null,
     })}\n`,
   )
 }
