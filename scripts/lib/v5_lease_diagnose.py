@@ -73,6 +73,7 @@ def pr_latency(db, now):
         JOIN release_subscription_v1 s ON s.lease_id=l.id AND s.uid=l.owner_uid
            AND s.session_key=l.callback_session_key AND s.on_success='verify'
         LEFT JOIN outbox o ON o.lease_id=l.id AND o.kind='satisfied'
+           AND o.id<>'lease:'||l.id||':runtime-verify'
            AND o.target_kind='session' AND o.target=s.session_key
        WHERE p.resource='deploy:selfhost' AND l.resource=p.resource
          AND p.status='promoted' AND l.status='satisfied' AND p.promoted_sha=l.want_sha

@@ -1,32 +1,18 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import Sqlite from "better-sqlite3";
+import { releaseFixture as fixture } from "./helpers/releaseFixture.js";
 import { signalReleaseIdle } from "../db/sessions/releaseIdleHints.js";
 import { makeReleaseDelivery, readNoticePage, releasePage, validReleaseAction, waitForReleaseWrite } from "../http/releaseNotices.js";
 
 const startedReceipt = async () => true;
 const i = { uid: "3", agentId: "main", sessionId: "original" };
 const input = { ...i, uid: 3n, clientMessageId: "lsc-1", text: "verify" };
-function fixture(path = ":memory:") {
-  const db = new Sqlite(path);
-  const scripts = new URL("../../../../scripts/", import.meta.url);
-  const lib = readFileSync(new URL("v5-lease-lib.sh", scripts), "utf8");
-  db.exec(lib.slice(lib.indexOf("CREATE TABLE IF NOT EXISTS lease ("), lib.indexOf("\nSQL\n", lib.indexOf("CREATE TABLE IF NOT EXISTS lease ("))));
-  db.exec(readFileSync(new URL("lib/v5-lease-notices.sql", scripts), "utf8").replace(".bail on", ""));
-  db.exec(`INSERT INTO release_subscription_v1 VALUES('r','3','agent:main:webchat:dm:original','p','verify');
-    INSERT INTO lease(id,owner,owner_uid,resource,mode,status,created_at,updated_at,want_sha)
-    VALUES ('r','private','3','deploy:selfhost','ride','satisfied','x','x','abcd1234');
-    INSERT INTO event(subject_id,event,actor,detail,created_at) VALUES
-      ('r','registered','private','secret','12:01'),('r','satisfied','private','secret','12:00');
-    INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,created_at,deadline)
-    VALUES('lease:r:satisfied','lsc-1','r','satisfied','session','agent:main:webchat:dm:original','verify','pending','x','2099-01-01T00:00:00Z');`);
-  return db;
-}
 
 test("GET recovers from a real exclusive WAL lock with the same cursor and scope", async t => {
   const dir = mkdtempSync(join(tmpdir(), "release-busy-"));
@@ -114,9 +100,15 @@ test("typed waits stay in the original notice stream, never exposing internal re
   assert.equal(db.prepare("SELECT status FROM outbox").pluck().get(), "pending");
 });
 
-test("a verified start reconciles after a writer change without injecting; queued-only never passes", async t => {
+// Only the follow-up requires a fully activated writer, including after a long wait.
+function asFollowUp(db: Sqlite.Database) {
+  db.exec("UPDATE outbox SET id='lease:'||lease_id||':runtime-verify'");
+}
+
+test("a verified follow-up start reconciles after a writer change without injecting; queued-only never passes", async t => {
   const db = fixture();
   t.after(() => db.close());
+  asFollowUp(db);
   let running = false;
   let changed = false;
   let attempts = 0;
@@ -128,7 +120,7 @@ test("a verified start reconciles after a writer change without injecting; queue
     assert.equal(action.clientMessageId, input.clientMessageId);
     if (changed) db.exec("UPDATE outbox SET status='expired'");
     return running;
-  }, async () => "p", async read => read(db), async () => ++probes > 1, async () => []);
+  }, async () => "p", async read => read(db), async () => ++probes > 1 ? "pending" : "ready", async () => []);
   assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "awaiting_start" });
   db.exec("UPDATE outbox SET last_error='awaiting_start'");
   assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" });
@@ -141,9 +133,10 @@ test("a verified start reconciles after a writer change without injecting; queue
   assert.equal(probes, 2);
 });
 
-test("OCV5-1393: verification never ages into the old writer; failure delivery remains immediate", async t => {
+test("OCV5-1393: follow-up verification never ages into the old writer; failure delivery remains immediate", async t => {
   const db = fixture();
   t.after(() => db.close());
+  asFollowUp(db);
   db.exec("UPDATE outbox SET created_at=datetime('now')");
   const sent: string[] = [];
   let wait = true;
@@ -154,7 +147,7 @@ test("OCV5-1393: verification never ages into the old writer; failure delivery r
   }, startedReceipt, async () => "p", async read => read(db), async uid => {
     assert.equal(uid, input.uid);
     probes++;
-    return wait;
+    return wait ? "pending" : "ready";
   }, async () => []);
   assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" });
   assert.deepEqual(sent, []);
@@ -176,42 +169,58 @@ test("OCV5-1393: verification never ages into the old writer; failure delivery r
   assert.deepEqual(sent, ["lsc-1", "lsc-1"]);
 });
 
-test("OCV5-1751: host scope receipt accelerates when bound to the latest committed train", async t => {
+// The worker now decides whether a follow-up is needed, without scope receipts on Master.
+test("first delivery does not wait for a runtime pointer or a newer train; replay uses current readiness", async t => {
   const db = fixture();
   t.after(() => db.close());
-  const module = readFileSync(new URL("../../../../scripts/lib/v5_lease_verify_scope.py", import.meta.url), "utf8");
-  db.exec(module.split('SCHEMA = """')[1]!.split('"""')[0]!);
-  db.exec(`INSERT INTO train(id,resource,target_sha,status,owner,rel_path,finished_at,created_at,updated_at)
-      VALUES('tr','deploy:selfhost','live','committed','worker','/live','x','x','x');
-    INSERT INTO release_verify_scope_v1 VALUES('lsc-1','r','abcd1234','head','tr','live','master');`);
+  pendingTrain(db);
+  let ready = false;
   let sent = 0;
-  const delivery = makeReleaseDelivery(() => true, async () => {
+  const make = () => makeReleaseDelivery(() => true, async action => {
+    assert.deepEqual(action, input);
     sent++;
     return { kind: "injected" };
-  }, startedReceipt, async () => "p", async read => read(db), async (_, scope) => {
-    return scope?.release !== "/live" || scope.surface !== "master";
-  }, async () => []);
-  assert.equal((await delivery.dispatch(input)).kind, "injected");
-  for (const change of [
-    "UPDATE train SET status='failed'",
-    "UPDATE train SET finished_at=NULL",
-    "UPDATE train SET target_sha='new'",
-    "UPDATE lease SET want_sha='other'",
-    "UPDATE release_verify_scope_v1 SET surface='full'",
-    "UPDATE release_verify_scope_v1 SET transport_id='other'",
-    "INSERT INTO train(id,resource,target_sha,status,owner,created_at,updated_at) VALUES('new','deploy:selfhost','next','cutover','worker','x','x')",
-  ]) {
-    db.exec("BEGIN; " + change);
-    assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" }, change);
-    db.exec("ROLLBACK");
-  }
+  }, async () => sent > 0, async () => "p", async read => read(db),
+  async () => ready ? "ready" : "pending", async () => []);
+  const pending = { kind: "injected", runtimePending: true };
+  assert.deepEqual(await make().dispatch(input), pending);
   assert.equal(sent, 1);
-  const race = makeReleaseDelivery(() => true, async () => assert.fail("stale receipt"),
-    startedReceipt, async () => "p", async read => read(db), async () => {
-      db.exec("UPDATE train SET status='failed'");
-      return false;
-    }, async () => []);
-  assert.deepEqual(await race.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" });
+  db.exec("UPDATE outbox SET attempts=1, last_error='response lost'");
+  assert.deepEqual(await make().dispatch(input), pending);
+  ready = true;
+  assert.deepEqual(await make().dispatch(input), { kind: "injected" });
+  assert.equal(sent, 1);
+});
+
+test("only the first cold idle boundary yields one worker tick; follow-up waits for full readiness", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  const sent: string[] = [];
+  let ready = false;
+  const make = () => makeReleaseDelivery(() => true, async action => {
+    sent.push(action.clientMessageId);
+    return { kind: "injected" };
+  }, async action => sent.includes(action.clientMessageId), async () => "p", async read => read(db),
+  async () => ready ? "ready" : "coldIdle", async () => []);
+  const wait = { kind: "in_flight", reason: "runtime_handoff" };
+  assert.deepEqual(await make().dispatch(input), wait);
+  assert.deepEqual(sent, []);
+  db.exec("UPDATE outbox SET last_error='runtime_handoff'");
+  assert.deepEqual(await make().dispatch(input), { kind: "injected", runtimePending: true });
+  db.exec(`UPDATE outbox SET status='delivered';
+    INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,created_at,deadline,last_error)
+    SELECT 'lease:r:runtime-verify','lsc-2',lease_id,kind,target_kind,target,'resume','pending',created_at,deadline,'runtime_handoff'
+    FROM outbox WHERE id='lease:r:satisfied'`);
+  const follow = { ...input, clientMessageId: "lsc-2", text: "resume" };
+  assert.deepEqual(await make().dispatch(follow), wait);
+  assert.deepEqual(sent, ["lsc-1"]);
+  ready = true;
+  assert.deepEqual(await make().dispatch({ ...follow, text: "altered" }), { kind: "superseded" });
+  assert.deepEqual(await make().dispatch(follow), { kind: "injected" });
+  // A lost ACK can be reconciled by the next leader even after another rollout.
+  ready = false;
+  assert.deepEqual(await make().dispatch(follow), { kind: "injected" });
+  assert.deepEqual(sent, ["lsc-1", "lsc-2"]);
 });
 
 test("OCV5-1393: an expiring verification is left for worker fallback, never ACKed or superseded", async t => {
@@ -222,7 +231,7 @@ test("OCV5-1393: an expiring verification is left for worker fallback, never ACK
     startedReceipt, async () => "p", async read => read(db), async () => {
       probes++;
       db.exec("UPDATE outbox SET deadline='2000-01-01T00:00:00Z'");
-      return false;
+      return "ready";
     }, async () => []);
   assert.equal((await delivery.dispatch(input)).kind, "in_flight");
   assert.equal((await delivery.dispatch(input)).kind, "in_flight");
@@ -240,7 +249,7 @@ test("OCV5-1393: verify rechecks the original receipt after an asynchronous gene
   const delivery = makeReleaseDelivery(() => true, async () => assert.fail("stale dispatch"),
     startedReceipt, async () => "p", async read => read(db), async () => {
       db.exec("UPDATE outbox SET status='delivered'");
-      return false;
+      return "ready";
     }, async () => []);
   assert.equal((await delivery.dispatch(input)).kind, "superseded");
 });
@@ -255,7 +264,7 @@ test("busy callback is coalesced; idle retries original transport only while sti
   const delivery = makeReleaseDelivery(() => leader, async action => {
     calls.push(action.clientMessageId);
     return { kind: calls.length <= 90 ? "in_flight" : "injected" };
-  }, startedReceipt, async () => project, async read => read(db));
+  }, async () => calls.length > 90, async () => project, async read => read(db), async () => "pending", async () => []);
   for (let minute = 0; minute < 90; minute++) {
     await delivery.dispatch(input);
     now += 60_000;
@@ -273,6 +282,9 @@ test("busy callback is coalesced; idle retries original transport only while sti
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(calls.length, 91);
   assert.deepEqual([...new Set(calls)], ["lsc-1"]);
+  // An idle hint discards its result. The worker still needs the follow-up decision.
+  assert.deepEqual(await delivery.dispatch(input), { kind: "injected", runtimePending: true });
+  assert.equal(calls.length, 91);
   leader = false;
   assert.equal((await delivery.dispatch(input)).kind, "no_transport");
   leader = true;
@@ -408,7 +420,7 @@ test("verification backlog: six active across ticks and leaders, six queued, one
     calls.push(action.clientMessageId);
     active.push(actions.find(a => a.clientMessageId === action.clientMessageId)!);
     return { kind: "injected" };
-  }, startedReceipt, async () => "p", async read => read(db), async () => stale, async () => active.slice());
+  }, startedReceipt, async () => "p", async read => read(db), async () => stale ? "pending" : "ready", async () => active.slice());
   const pending = { kind: "in_flight", reason: "verify_capacity" };
   const first = make();
   for (const a of actions.slice(0, 4)) {
@@ -425,6 +437,8 @@ test("verification backlog: six active across ticks and leaders, six queued, one
   assert.equal(active.length, 6);
   assert.equal(db.prepare("SELECT count(*) FROM outbox WHERE transport_id LIKE 'lsc-wave-%' AND status='pending' AND attempts=0").pluck().get(), 6);
   const seventh = actions[6]!;
+  // Both stages share the six slots, but only follow-ups wait for activation.
+  db.exec("UPDATE outbox SET id='lease:wave-6:runtime-verify' WHERE lease_id='wave-6'");
   assert.deepEqual(db.prepare("SELECT status,attempts FROM outbox WHERE transport_id=?").get(seventh.clientMessageId),
     { status: "pending", attempts: 0 });
   active.shift();
@@ -451,7 +465,7 @@ test("only matching verification receipts count; retries keep durable deduplicat
   const delivery = makeReleaseDelivery(() => true, async action => {
     sent.push(action.clientMessageId);
     return { kind: "injected" };
-  }, startedReceipt, async () => "p", async read => read(db), async () => false, async () => {
+  }, startedReceipt, async () => "p", async read => read(db), async () => "ready", async () => {
     probes++;
     if (probes === 1) throw new Error("claim snapshot lost");
     return active;
@@ -481,7 +495,7 @@ test("idle hints cannot race a verify admission; membership and expiry are check
     started();
     await wait;
     return { kind: "injected" };
-  }, startedReceipt, async () => "p", async read => read(db), async () => false, async action => {
+  }, startedReceipt, async () => "p", async read => read(db), async () => "ready", async action => {
     if (action.clientMessageId === input.clientMessageId) {
       db.exec("UPDATE outbox SET deadline='2000-01-01T00:00:00Z' WHERE lease_id='r'");
     }
@@ -506,6 +520,7 @@ test("an intermediate writer stays free for the next train; the original wave re
   const db = fixture();
   t.after(() => db.close());
   const wave = verificationWave(db);
+  asFollowUp(db);
   pendingTrain(db);
   const active: typeof wave = [];
   let ready = true;
@@ -513,7 +528,7 @@ test("an intermediate writer stays free for the next train; the original wave re
     active.push(wave.find(w => w.clientMessageId === a.clientMessageId)!);
     return { kind: "injected" };
   }, async a => active.some(w => w.clientMessageId === a.clientMessageId),
-  async () => "p", async read => read(db), async () => !ready, async () => active.slice());
+  async () => "p", async read => read(db), async () => ready ? "ready" : "pending", async () => active.slice());
   const waiting = { kind: "in_flight", reason: "verify_transition:42" };
   const first = make();
   for (const a of wave) assert.deepEqual(await first.dispatch(a), waiting);
@@ -535,10 +550,11 @@ test("an intermediate writer stays free for the next train; the original wave re
 test("the final receipt check catches a racing train and never defers exact ACK reconciliation", async t => {
   const db = fixture();
   t.after(() => db.close());
+  asFollowUp(db);
   let sent = 0, seen = false;
   const delivery = makeReleaseDelivery(() => true, async () => {
     sent++; return { kind: "injected" };
-  }, async () => sent > 0, async () => "p", async read => read(db), async () => false, async () => {
+  }, async () => sent > 0, async () => "p", async read => read(db), async () => "ready", async () => {
     if (!seen) { seen = true; pendingTrain(db); return []; }
     return [input];
   });
@@ -551,10 +567,11 @@ test("the final receipt check catches a racing train and never defers exact ACK 
 test("only older, unattempted backlog may yield; no stale, rolling, deadline or incident hold", async t => {
   const db = fixture();
   t.after(() => db.close());
+  asFollowUp(db);
   pendingTrain(db);
   let running = false;
   const delivery = makeReleaseDelivery(() => true, async () => { running = true; return { kind: "injected" }; },
-    async () => running, async () => "p", async read => read(db), async () => false, async () => []);
+    async () => running, async () => "p", async read => read(db), async () => "ready", async () => []);
   for (const update of [
     "UPDATE train SET status='failed'",
     "UPDATE train SET status='recovery_required'",

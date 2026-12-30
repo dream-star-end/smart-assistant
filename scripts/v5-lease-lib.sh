@@ -1206,11 +1206,18 @@ EOF
 
 lease_body_satisfied() { # <lease_id> <want_sha> <rel> <live_sha>
   cat <<EOF
-🎫 lease $1(deploy:selfhost/ride)已满足 — 你的 ${2:0:7} 已在线
+🎫 lease $1(deploy:selfhost/ride)已满足 — 主服务已上线，包含 ${2:0:7}
 - live: $3
 - sourceCommit: ${4:0:12}(survivor committed,smoke 已过)
 EOF
   lease_success_next_steps
+  echo '先完成不依赖新容器的验收。请核对容器自身 /healthz 的 turnRuntime，只有 active 对应目标版本且 state 为 boot 或 ready 才算整包生效。若尚未生效或无法确认，依赖新运行包的项目只标“待容器换新后验”，不得判通过、不得关单。有待验项时列明后结束本回合，换新后系统会再通知补验，不要轮询。'
+}
+
+lease_body_runtime_verify() {
+  cat <<EOF
+🎫 lease $1 的 $2 上线后容器补验。先核对容器自身 /healthz 的 turnRuntime 是否已是包含该 SHA 的版本。确认后只继续上次标为“待容器换新后验”的项目，已完成或取消的不重做。版本不符或无法确认时不得判通过、不得关单，不要轮询。
+EOF
 }
 
 lease_body_train_failure() { # <lease_id> <train_id> <target> <routing note>

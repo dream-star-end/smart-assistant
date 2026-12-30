@@ -162,9 +162,19 @@ class DiagnoseTest(unittest.TestCase):
               FROM lease WHERE id=?
             """, ('delivered' if delivered else 'pending', f'+{delivered} seconds' if delivered else None, k))
         self.db.commit()
-        self.assertEqual(self.snapshot()['verifyRides24h'], dict(
+        timings = self.snapshot()['verifyRides24h']
+        self.assertEqual(timings, dict(
             total=3, timed=3, splitTimed=2, registerToMergeP50Sec=120, mergeToSatisfiedP50Sec=130,
             registerToSatisfiedP50Sec=280, deliveredTimed=2, registerToDeliveryP50Sec=300, within300Sec=1))
+        # Runtime follow-ups must neither hide nor replace the first delivery.
+        self.db.executescript("""
+          INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,created_at,delivered_at)
+          SELECT 'lease:'||lease_id||':runtime-verify','next-'||id,lease_id,kind,target_kind,target,body,
+                 CASE WHEN id='SECRET1' THEN 'pending' ELSE 'delivered' END,delivered_at,
+                 CASE WHEN id='SECRET2' THEN datetime('now') END
+            FROM outbox WHERE id IN ('SECRET1','SECRET2');
+        """)
+        self.assertEqual(self.snapshot()['verifyRides24h'], timings)
         self.db.executescript("""
           UPDATE outbox SET status='fallback_ticket' WHERE id='SECRET1';
           UPDATE outbox SET target='different' WHERE id='SECRET2';

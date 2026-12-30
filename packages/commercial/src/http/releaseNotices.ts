@@ -2,7 +2,7 @@ import { createLimitRegistry } from "@openclaude/kernel";
 import { watch } from "node:fs";
 import type { ServerResponse } from "node:http";
 import type { Database } from "better-sqlite3";
-import type { BeforeRuntimeVerify, VerifySurface } from "../agent-sandbox/v3supervisor/types.js";
+import type { BeforeRuntimeVerify } from "../agent-sandbox/v3supervisor/types.js";
 import { getPool } from "../db/index.js";
 import { readReleaseClaims, type ReleaseClaim } from "../db/sessions/releaseVerifyLoad.js";
 import { lookupReleaseProject } from "../db/pgSessionsBackend.js";
@@ -204,22 +204,6 @@ function atVerifyCapacity(db: Database, uid: string, claims: ReleaseClaim[]) {
   return false;
 }
 
-// Optional acceleration receipt written by the host lease worker into the
-// root-owned ledger. Verify only that it still points at the latest committed train.
-function verifyScope(db: Database, input: CronOriginInjectInput): VerifySurface | undefined {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_verify_scope_v1'").get()) return;
-  const row = db.prepare(`SELECT v.surface, t.rel_path AS release
-    FROM release_verify_scope_v1 v
-    JOIN outbox o ON o.transport_id=v.transport_id AND o.lease_id=v.lease_id
-    JOIN lease l ON l.id=v.lease_id AND l.want_sha=v.want
-    JOIN train t ON t.id=v.train_id AND t.resource='deploy:selfhost' AND t.target_sha=v.target
-    WHERE v.transport_id=? AND v.surface IN ('master','turn')
-      AND t.status='committed' AND t.finished_at IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM train WHERE resource='deploy:selfhost' AND status<>'failed' AND seq>t.seq)`)
-    .get(input.clientMessageId) as VerifySurface | undefined;
-  if (row?.release) return row;
-}
-
 type Inject = (input: CronOriginInjectInput) => Promise<CronOriginInjectResult>;
 export function makeReleaseDelivery(
   leader: () => boolean, inject: Inject,
@@ -233,23 +217,28 @@ export function makeReleaseDelivery(
   // between the PG snapshot and admission. Never hold a DB lock across inject.
   const admitting = new Set<bigint>();
   async function dispatch(input: CronOriginInjectInput): Promise<
-    CronOriginInjectResult | { kind: "superseded" } | { kind: "in_flight"; reason: "runtime_handoff" | "verify_capacity" | "awaiting_start" | Transition }
+    CronOriginInjectResult | { kind: "injected"; runtimePending: true } | { kind: "superseded" }
+    | { kind: "in_flight"; reason: "runtime_handoff" | "verify_capacity" | "awaiting_start" | Transition }
   > {
     const i = { uid: String(input.uid), sessionId: input.sessionId, agentId: input.agentId };
     const project = await projectFor(i);
     if (project === null) return { kind: "gone" };
-    let scope: ReturnType<typeof verifyScope>;
+    let followUp = false;
+    let yielded = false;
     let retry = false;
-    const authorize = (fresh = false) => read<"gone" | "in_flight" | "superseded" | "verify" | "current" | { wait: Transition | "runtime_handoff" }>(db => {
-      const subscription = db.prepare(`SELECT s.project,
+    const authorize = (fresh = false) => read<"gone" | "in_flight" | "superseded" | "verify" | "current" | { wait: Transition }>(db => {
+      const subscription = db.prepare(`SELECT s.project, o.last_error,
         (o.attempts>0 OR o.last_error IS NOT NULL) AS retry,
+        o.id='lease:'||o.lease_id||':runtime-verify' AS follow_up,
         (o.kind='satisfied' AND s.on_success='verify' AND
          EXISTS (SELECT 1 FROM lease WHERE id=s.lease_id AND resource='deploy:selfhost')) AS verify,
         (o.status='pending' AND o.target_kind='session' AND o.target=s.session_key AND
          o.deadline<=strftime('%Y-%m-%dT%H:%M:%SZ','now')) AS deadline_reached
         FROM release_subscription_v1 s JOIN outbox o
         ON o.lease_id=s.lease_id WHERE o.transport_id=? AND s.uid=? AND s.session_key=?`)
-        .get(input.clientMessageId, i.uid, key(i)) as { project: string; verify: number; retry: number; deadline_reached: number } | undefined;
+        .get(input.clientMessageId, i.uid, key(i)) as {
+          project: string; verify: number; follow_up: number; retry: number; last_error: string | null; deadline_reached: number;
+        } | undefined;
       if (!subscription || project !== subscription.project) return "gone";
       // If the deadline passed between the worker's read and this check,
       // leave the row pending for its normal ticket fallback. "superseded"
@@ -259,11 +248,9 @@ export function makeReleaseDelivery(
       if (action !== "current") return action;
       if (subscription.verify !== 1) return "current";
       retry = subscription.retry === 1;
-      if (scope) {
-        const latest = verifyScope(db, input);
-        if (latest?.release !== scope.release || latest.surface !== scope.surface) return { wait: "runtime_handoff" };
-      } else scope = verifyScope(db, input);
-      const wait = fresh && transitionFor(db, input);
+      followUp = subscription.follow_up === 1;
+      yielded = subscription.last_error === "runtime_handoff";
+      const wait = fresh && followUp && transitionFor(db, input);
       return wait ? { wait } : "verify";
     });
     const status = await authorize();
@@ -272,24 +259,24 @@ export function makeReleaseDelivery(
     if (status !== "verify" && status !== "current") return { kind: status };
     if (!leader()) return { kind: "no_transport" };
     if (status === "verify" && beforeRuntimeVerify) {
-      // A queued delivery or an idle hint may have started after the last
-      // reply. Reconcile that exact PG receipt before asking a newer writer
-      // to do anything. Never replay or infer execution from an inbox ACK.
-      if (retry && await started(input)) {
+      // Reconcile idle hints and lost replies without replaying the turn.
+      const confirmed = retry && await started(input);
+      const runtime = confirmed && followUp ? undefined : await beforeRuntimeVerify(input.uid);
+      const ack = !followUp && runtime !== "ready"
+        ? { kind: "injected", runtimePending: true } as const : { kind: "injected" } as const;
+      if (confirmed) {
         if (await projectFor(i) !== project) return { kind: "gone" };
         const checked = await authorize();
         if (checked === "gone" || checked === "superseded") return { kind: checked };
         if (checked !== "verify") return { kind: "in_flight" };
         if (!leader()) return { kind: "no_transport" };
         forgetBusyRelease(input.clientMessageId);
-        return { kind: "injected" };
+        return ack;
       }
-      // A wait budget is never proof of activation. While this action is
-      // deliverable, every attempt (including an idle hint) checks the writer.
-      // Only the original worker owns expiration and ticket fallback.
-      // Keep the original wire kind for an older worker during a rolling upgrade.
-      // A writer boundary is not evidence that the target session itself is busy.
-      if (await beforeRuntimeVerify(input.uid, scope)) return { kind: "in_flight", reason: "runtime_handoff" };
+      // Give an idle writer one tick to retire. Only the follow-up requires activation.
+      if (followUp ? runtime !== "ready" : runtime === "coldIdle" && !yielded) {
+        return { kind: "in_flight", reason: "runtime_handoff" };
+      }
       if (admitting.has(input.uid)) return { kind: "in_flight", reason: "verify_capacity" };
       admitting.add(input.uid);
       try {
@@ -308,7 +295,8 @@ export function makeReleaseDelivery(
           return { kind: "in_flight", reason: "verify_capacity" };
         }
         if (!leader()) return { kind: "no_transport" };
-        return await send(input, i);
+        const result = await send(input, i);
+        return result.kind === "injected" ? ack : result;
       } finally {
         admitting.delete(input.uid);
       }

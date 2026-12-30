@@ -74,6 +74,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { signAccess } from "../auth/jwt.js";
 import { resolveContainerLinkEndpoint } from "../ws/containerLinkEndpoint.js";
 import { BRIDGE_WS_PATH, CLOSE_BRIDGE, createUserChatBridge } from "../ws/userChatBridge.js";
+import { makeReleaseDelivery } from "../http/releaseNotices.js";
+import { releaseFixture } from "./helpers/releaseFixture.js";
 
 const TEST_IMAGE = "openclaude/openclaude-runtime:test";
 const TEST_HOST_UUID = "11111111-1111-1111-1111-111111111111";
@@ -107,6 +109,7 @@ interface FakeContainerRow {
 
 interface FakeTurnRow {
   agent_container_id: number;
+  session_id?: string;
   dispatch_id?: string;
   status: "admitted" | "accepted" | "rejecting" | "terminal";
   at: Date;
@@ -1209,6 +1212,58 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     }
   });
 
+  test("runtime follow-up waits for local retirement but can inject once the container is gone", async t => {
+    const db = releaseFixture();
+    t.after(() => db.close());
+    db.exec("UPDATE outbox SET id='lease:r:runtime-verify'");
+    const pool = new StaleRollFakePool();
+    const cid = makeDockerId(900001333);
+    const row = pool.seedContainer({ id: 900001333, userId: 3, dockerId: cid, hostUuid: TEST_HOST_UUID, updateRequired: true });
+    const { beforeVerify } = makeImageHandoff({
+      docker: makeMultiDocker({ [cid]: {} }).docker, pool: pool as unknown as Pool,
+      image: TEST_IMAGE, selfHostId: TEST_HOST_UUID, runtimeTuple: desiredTuple(),
+    }, "/live", async () => {});
+    const input = { uid: 3n, sessionId: "original", agentId: "main", clientMessageId: "lsc-1", text: "verify" };
+    let sent = 0;
+    const delivery = makeReleaseDelivery(() => true, async () => { sent++; return { kind: "injected" }; },
+      async () => sent > 0, async () => "p", async read => read(db), beforeVerify, async () => []);
+    assert.equal(await beforeVerify!(input.uid), "pending");
+    assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" });
+    row.state = "vanished";
+    assert.equal(await beforeVerify!(input.uid), "ready");
+    assert.deepEqual(await delivery.dispatch(input), { kind: "injected" });
+    assert.equal(sent, 1);
+  });
+
+  test("runtime handoff: inject into the original session while another session keeps the old writer busy", async t => {
+    const id = 900001332, uid = 91332, cid = makeDockerId(id), rev = "fe0022334455";
+    const db = releaseFixture(":memory:", String(uid));
+    t.after(() => { atImageBoundary(id); db.close(); });
+    const pool = new StaleRollFakePool();
+    pool.seedContainer({ id, userId: uid, hostUuid: TEST_HOST_UUID, dockerId: cid });
+    pool.seedTurn({ agent_container_id: id, session_id: "other", status: "accepted", at: minutesAgo(120) });
+    const rig = makeMultiDocker({ [cid]: {
+      imageId: "sha256:" + "2".repeat(64), labels: { "com.openclaude.v3.uid": String(uid) },
+    } });
+    const pointer = JSON.stringify({ version: 1, imageReady: true, image: DESIRED_IMAGE_ID, release: DESIRED_RELEASE_NAME,
+      boot: DESIRED_BOOT_HASH, bundle: rev, abi: "a".repeat(64), sha256: "b".repeat(64) });
+    const handoff = makeImageHandoff({
+      docker: rig.docker, pool: pool as unknown as Pool, image: TEST_IMAGE, selfHostId: TEST_HOST_UUID,
+      runtimeTuple: desiredTuple({ bundleResolvedPath: "/bundles/" + rev, bundleRev: rev, platformRoot: "/platform" }),
+    }, "/live", async () => {}, async () => pointer);
+    const sent: string[] = [];
+    const delivery = makeReleaseDelivery(() => true, async input => {
+      sent.push(input.sessionId);
+      return { kind: "injected" };
+    }, async () => sent.length > 0, async () => "p", async read => read(db), handoff.beforeVerify, async () => []);
+    const input = { uid: BigInt(uid), sessionId: "original", agentId: "main", clientMessageId: "lsc-1", text: "verify" };
+    assert.deepEqual(await delivery.dispatch(input), { kind: "injected", runtimePending: true });
+    assert.deepEqual(sent, ["original"]);
+    assert.equal(pool.turns[0]!.status, "accepted");
+    assert.ok(imageBoundaryEdge(id), "the handoff stays armed for the last turn");
+    assert.equal(rig.stopped.length, 0);
+  });
+
   for (const change of ["abi", "boot"] as const) {
     test("runtime handoff: same image / " + change + " uses one fenced writer, never the legacy drain", async () => {
       const root = mkdtempSync(join(tmpdir(), "runtime-switch-"));
@@ -1271,22 +1326,21 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         replace: () => { events.push("replace"); joined = ensure(BigInt(uid)); },
       });
       try {
-        // OCV5-1393 production order: success outbox at :47, dispatch at
-        // :50, sealed pointer published at :57. Do not admit into old code.
+        // OCV5-1393: only the runtime follow-up needs positive activation evidence.
         const verify = () => deps.imageHandoff!.beforeVerify!(BigInt(uid));
         for (pointer of ["", "{}", '{"disabled":true}', JSON.stringify({ ...receipt, release: OLD_RELEASE_NAME })]) {
-          assert.equal(await verify(), true);
+          assert.equal(await verify(), "pending");
         }
         assert.equal(probes, 0);
         pointer = JSON.stringify(receipt);
-        assert.equal(await verify(), true, "published but hot import still pending");
+        assert.equal(await verify(), "pending", "published but hot import still pending");
         serving = true;
-        assert.equal(await verify(), false, "exact hot generation serves verification");
+        assert.equal(await verify(), "ready", "exact hot generation serves verification");
         const hotProbes = probes;
-        assert.deepEqual(await Promise.all([verify(), verify()]), [false, false]);
+        assert.deepEqual(await Promise.all([verify(), verify()]), ["ready", "ready"]);
         assert.equal(probes, hotProbes + 2, "parallel allows must each prove their own readiness");
         rollBack = true;
-        assert.equal(await verify(), true, "pointer changed while probing");
+        assert.equal(await verify(), "pending", "pointer changed while probing");
         rollBack = false;
         serving = false;
         pointer = JSON.stringify(receipt);
@@ -1322,30 +1376,26 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         await deps.imageHandoff.discover(1);
         targetAbi = receipt.abi;
         assert.equal(wakes, 0);
+        assert.equal(await verify(), "coldIdle", "only an idle writer with a proven cold change gets a head start");
+        atImageBoundary(id);
         pool.seedTurn({ agent_container_id: id, status: "accepted", at: minutesAgo(1) });
         await deps.imageHandoff.discover(1);
         const coldReads = pool.boundaryReads;
         const burst = await Promise.all(Array.from({ length: 9 }, verify));
-        assert.ok(burst.every(blocked => blocked === true));
-        assert.equal(await verify(), true);
+        assert.ok(burst.every(state => state === "pending"));
+        assert.equal(await verify(), "pending");
         assert.equal(pool.boundaryReads, coldReads + 1, "nine concurrent and one adjacent callback share one busy denial");
         pointer = JSON.stringify({ ...receipt, sha256: "4".repeat(64) });
-        assert.equal(await verify(), true);
+        assert.equal(await verify(), "pending");
         assert.equal(pool.boundaryReads, coldReads + 2, "a new sealed generation cannot reuse the previous denial");
         pool.seedTurn({ agent_container_id: id, status: "accepted", at: minutesAgo(2) });
         noteImageTurnEnd(id);
         assert.ok(writerWaitMs(id) > 0);
-        assert.equal(await verify(), true);
+        assert.equal(await verify(), "pending");
         assert.equal(pool.boundaryReads, coldReads + 3, "terminal edge invalidates busy denial");
         assert.equal(writerWaitMs(id), 0, "an overlapping reader must not cost every tab eight seconds");
-        const scoped = (surface: "master" | "turn", release = "/live") =>
-          deps.imageHandoff!.beforeVerify!(BigInt(uid), { surface, release });
-        assert.equal(await scoped("master", "/reverted"), true);
-        assert.equal(await scoped("master"), false, "unrelated busy writer does not gate an exact host-only receipt");
-        assert.equal(await scoped("turn"), true, "the turn itself must actually be serving");
-        assert.equal(await verify(), true, "unscoped still needs the full writer");
         pointer = "{}";
-        assert.equal(await scoped("master"), true, "a missing or rolled back receipt cannot accelerate");
+        assert.equal(await verify(), "pending", "a missing or rolled back receipt cannot prove activation");
         pointer = JSON.stringify(receipt);
         atImageBoundary(id);
         await deps.imageHandoff.discover(1);
@@ -1369,16 +1419,16 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         atImageBoundary(id);
         await deps.imageHandoff.discover(1);
         noteImageTurnEnd(id);
-        assert.equal(await verify(), true);
+        assert.equal(await verify(), "pending");
         assert.ok(writerWaitMs(id) > 0, "one row may be the uncommitted final CAS; retain its edge");
         const last = "01234567-0123-4123-8123-0123456789ab";
         const finished = "01234567-0123-4123-8123-0123456789ac";
         pool.turns[0]!.dispatch_id = last;
         noteImageTurnEnd(id, "turn", last);
-        assert.equal(await verify(), true);
+        assert.equal(await verify(), "pending");
         assert.ok(writerWaitMs(id) > 0, "the still-visible ending dispatch keeps its bounded CAS window");
         noteImageTurnEnd(id, "turn", finished);
-        assert.equal(await verify(), true);
+        assert.equal(await verify(), "pending");
         assert.equal(writerWaitMs(id), 0, "the sole remaining reader belongs to a different long task");
         reserveImageBoundary(id, () => true);
         assert.deepEqual(events, [], "known busy peer must not hold new user input");
@@ -2873,28 +2923,14 @@ test("OCV5-1393: ESM capacity requires an exact response for this boot, target a
   assert.equal(await serves(), false, "wrong container");
   reply.containerId = "23";
   assert.equal(await serves(), true);
-  reply.turnRuntime.state = "incompatible";
-  assert.equal(await serves(), false);
-  const turnOnly = () => turnHostServing(status, OLD_RELEASE_NAME, DESIRED_RELEASE_NAME, true);
-  assert.equal(await turnOnly(), false);
-  reply.turnRuntime.state = "program";
-  assert.equal(await turnOnly(), false);
-  reply.turnRuntime.state = "bridged";
-  assert.equal(await serves(), false, "partial execution is never a complete writer");
-  assert.equal(await turnOnly(), true);
-  const proof = "a".repeat(64);
-  const portable = (digest = proof, scope = true) =>
-    turnHostServing(status, OLD_RELEASE_NAME, DESIRED_RELEASE_NAME, scope, digest);
-  assert.equal(await portable(), false, "bridged is not a portable factory");
-  Object.assign(reply.turnRuntime, { state: "portable", portableDigest: proof });
-  assert.equal(await portable(), true);
-  assert.equal(await portable("b".repeat(64)), false);
-  assert.equal(await portable(proof, false), false);
-  assert.equal(await serves(), false);
-  assert.equal(await turnOnly(), false, "must bind the digest for a portable generation");
-  reply.turnRuntime.state = "bridged";
+  // A follow-up always requires the full writer, even for a turn-only change.
+  for (const state of ["incompatible", "program", "bridged", "portable"]) {
+    reply.turnRuntime = { base: OLD_RELEASE_NAME, active: DESIRED_RELEASE_NAME, state, portableDigest: "a".repeat(64) };
+    assert.equal(await serves(), false, state);
+  }
+  reply.turnRuntime.state = "ready";
   reply.turnRuntime.active = OLD_RELEASE_NAME;
-  assert.equal(await turnOnly(), false);
+  assert.equal(await serves(), false);
   reply.turnRuntime = { base: DESIRED_RELEASE_NAME, active: DESIRED_RELEASE_NAME, state: "boot" };
   assert.equal(await serves(), false);
   assert.equal(await serves(DESIRED_RELEASE_NAME), true);
