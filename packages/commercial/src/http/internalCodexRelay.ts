@@ -10,6 +10,8 @@
  * back to master direct egress or process-global HTTP_PROXY.
  */
 
+import { isDogfoodEnv, type DeployEnvIdentityLike } from '../flavor/identityPolicy.js'
+import { readSvgPlugin, svgPluginRead } from './proxy/codexSvgPlugin.js'
 import { codexRelayAppsPluginsEnabled, legacyImage2Enabled } from '../configRegistry/experienceSettings.js'
 import {
   QUOTA_RESET_THRESHOLD_MS,
@@ -197,6 +199,7 @@ export interface CodexRelayDispatcherInfo {
 }
 
 export interface CodexRelayDeps {
+  flavorIdentity?: DeployEnvIdentityLike
   identityRepo: ContainerIdentityRepo
   db: CodexRelayDb
   /** Only the verified selfhost egress slot waits on this handler during retirement. */
@@ -1640,6 +1643,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
   const fetchImpl = deps.fetchImpl ?? fetch
   const image2Enabled = deps.image2Enabled ?? legacyImage2Enabled()
   const appsPluginsEnabled = deps.appsPluginsEnabled ?? codexRelayAppsPluginsEnabled()
+  const svgEnabled = appsPluginsEnabled && deps.flavorIdentity?.flavor === 'selfhost' && isDogfoodEnv(deps.flavorIdentity)
   const imageModelPolicy = deps.imageModelPolicy ?? parseImageModelPolicy(undefined, (msg) => log.warn(msg))
   const imageAttempts = new Map<string, number[]>()
   const modelsFallbackCache = new CodexModelsFallbackCache()
@@ -1667,7 +1671,8 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     }
     let mapped: ReturnType<typeof mapCodexRelayUrl> | null = null
     const auxStub = routeReq.route === false ? matchCodexBenignAuxStub(req.url ?? '/', method, { appsPluginsEnabled }) : null
-    if (routeReq.route === false && !auxStub) {
+    const svg = svgEnabled && !routeReq.route ? svgPluginRead(req, CODEX_OFFICIAL_RELAY_BASE_PATH) : undefined
+    if (routeReq.route === false && !auxStub && !svg) {
       mapped = mapCodexRelayUrlMulti(req.url ?? '/', method, upstreamBaseUrls, { appsPluginsEnabled })
       if ('error' in mapped) {
         logCodexRelayPathRejected(reqLog, req.url ?? '/', method, mapped.error.code)
@@ -1713,10 +1718,38 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       sendJsonError(res, 409, 'CONTAINER_BINDING_CHANGED', 'container is not active', requestId)
       return
     }
+    if (svg) {
+      const controller = new AbortController()
+      const abort = () => controller.abort()
+      const timeout = setTimeout(abort, 12_000)
+      req.once('aborted', abort)
+      res.once('close', abort)
+      try {
+        const answer = await readSvgPlugin(req, binding, svg.skill,
+          { resolveDispatcher, readBoundAccountAccessToken, fetchImpl }, controller.signal).catch(() => null)
+        if (!answer) {
+          sendJsonError(res, 403, 'PLUGIN_UNAVAILABLE', 'official plugin unavailable', requestId)
+          return
+        }
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/json; charset=utf-8')
+        res.setHeader('Cache-Control', 'no-store')
+        res.end(answer)
+      } finally {
+        clearTimeout(timeout)
+        req.off('aborted', abort)
+        res.off('close', abort)
+      }
+      return
+    }
     if (auxStub) {
       res.statusCode = auxStub.status
       if (auxStub.contentType) res.setHeader('Content-Type', auxStub.contentType)
-      res.end(auxStub.body)
+      // Codex 0.180 reads the global install list during plugin/read. Keep this stub
+      // empty and local, including the required pagination object (no list access).
+      const globalList = svgEnabled && identity.userId === 3 &&
+        req.url?.startsWith(CODEX_OFFICIAL_RELAY_BASE_PATH + '/ps/plugins/installed?scope=GLOBAL&')
+      res.end(globalList ? '{"plugins":[],"pagination":{"next_page_token":null}}' : auxStub.body)
       return
     }
 

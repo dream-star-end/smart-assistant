@@ -701,6 +701,7 @@ export async function startEgress(): Promise<void> {
   });
   const responseDrain = selfhostResponseDrain(flavorIdentity, listenPlan);
   const codexRelayHandler = buildCodexRelayHandler({
+    flavorIdentity,
     identityRepo,
     settleOnClientClose: !!responseDrain,
     preCheckRedis,

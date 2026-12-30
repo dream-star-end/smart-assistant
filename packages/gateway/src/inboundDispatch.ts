@@ -50,6 +50,8 @@ import * as finalizeStage from './inbound/finalizeInbound.js'
 import { runInboundImageEdit } from './inbound/imageEdit.js'
 import { createLeaderStreamController, createLiveWechatChannel } from './inbound/leaderStream.js'
 import { prepareAssistantMedia } from './inbound/assistantMedia.js'
+import { officialSvgContext } from './inbound/officialSvg.js'
+import { prepareCodexAudio } from './inbound/codexAudio.js'
 import { formatSavedMediaPrompt, prepareInboundMedia } from './inbound/mediaPrepare.js'
 import * as precheckStage from './inbound/precheck.js'
 import { resolveLocalExecutionForTurn, startInboundSession } from './inbound/sessionStart.js'
@@ -446,10 +448,19 @@ export async function dispatchInbound(
       }
 
       const assistantMedia = prepareAssistantMedia(sessionKey, mediaPrep.savedMedia, session.runner, turnAuthority)
+      const codexAudio = !adapter && !assistantMedia && mediaPrep.savedMedia.length
+        ? await prepareCodexAudio({
+            frame: extFrame, saved: mediaPrep.savedMedia, session, turnOpts,
+            authority: turnAuthority, model: turnExecutionModel,
+          })
+        : undefined
       let finalText =
         mediaPrep.savedMedia.length === 0
           ? text
-          : await formatSavedMediaPrompt({ text, savedMedia: mediaPrep.savedMedia, sessionKey, peerId: frame.peer.id, assistantMedia, turnAuthority, runnerEngineId: session.runner.engineId })
+          : await formatSavedMediaPrompt({
+              text, savedMedia: mediaPrep.savedMedia, sessionKey, peerId: frame.peer.id,
+              assistantMedia, turnAuthority, runnerEngineId: session.runner.engineId, audioHints: codexAudio?.hints,
+            })
       const swarmCtx = preambleStage.resolveSwarmTurnContext({
         host: this, frame: extFrame, agent, session, sessionKey, safeModelForRouting, turnAuthority,
         isAntigravityAuthority: admitsNativeSwarm(turnAuthority),
@@ -515,9 +526,19 @@ export async function dispatchInbound(
       })
       const swarmPayload = await preambleStage.prepareSwarmAndTurnPayload({
         host: this, frame: extFrame, agent, session, sessionKey, finalText, rawUserText,
-        safeEffortLevel: turnOpts.safeEffortLevel, savedMedia: mediaPrep.savedMedia, turnAuthority, swarmCtx, assistantImages: assistantMedia?.images,
+        safeEffortLevel: turnOpts.safeEffortLevel, savedMedia: mediaPrep.savedMedia, turnAuthority, swarmCtx,
+        assistantImages: assistantMedia?.images, codexAudio: codexAudio?.blocks,
         expertTeam: turnOpts.safeExpertTeam,
       })
+      // An explicitly tagged, read-only guide belongs to this request, not
+      // finalText, the transcript snapshot or the shared system prompt.
+      if (!adapter && !assistantMedia && !swarmPayload.remoteCoordinatorReadOnly && rawUserText.trimStart().startsWith('@')) {
+        const guide = await officialSvgContext({ frame: extFrame, session, turnOpts, authority: turnAuthority })
+        if (guide) {
+          const input = swarmPayload.payload
+          swarmPayload.payload = typeof input === 'string' ? input + '\n\n' + guide : [...input, { type: 'text', text: guide }]
+        }
+      }
       const taskType = preambleStage.stashSessionTurnState({
         host: this, session, sessionKey, agent, effectiveAgent: turnOpts.effectiveAgent, adapter,
         teamMode: swarmCtx.teamMode, inboundCollabMode: swarmCtx.effectiveCollabMode,

@@ -42,6 +42,7 @@ import {
   pickDeliberationPanel,
   type DeliberationPanelMember,
 } from '../teamMode.js'
+import type { CodexAudioBlock } from './codexAudio.js'
 import type { AssistantImage } from './assistantMedia.js'
 import { readFrameUserId } from './precheck.js'
 import type { ExtendedInboundMessage, InboundDispatchHost, SavedMedia } from './types.js'
@@ -476,6 +477,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
   safeEffortLevel: string | null | undefined
   savedMedia: readonly SavedMedia[]
   assistantImages?: readonly AssistantImage[]
+  codexAudio?: readonly CodexAudioBlock[]
   turnAuthority: TurnExecutionDescriptor | undefined
   swarmCtx: SwarmTurnContext
   expertTeam?: ExpertTeamPayload
@@ -542,8 +544,10 @@ export async function prepareSwarmAndTurnPayload(opts: {
       remote: swarmCtx.isRemoteAntigravity,
     })
   }
-  const payload = opts.assistantImages?.length
-    ? [{ type: 'text', text: finalText }, ...opts.assistantImages]
+  const codexAudio = remoteCoordinatorReadOnly || opts.turnAuthority?.executionBackend ? undefined : opts.codexAudio
+  const nativeMedia = opts.assistantImages?.length ? opts.assistantImages : codexAudio
+  const payload = nativeMedia?.length
+    ? [{ type: 'text', text: finalText }, ...nativeMedia]
     : buildRemoteInboundTurnPayload({
         finalText,
         savedMedia: opts.savedMedia,

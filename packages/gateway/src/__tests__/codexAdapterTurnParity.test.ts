@@ -2071,3 +2071,57 @@ test("OCV5-1645: a pinned turn keeps ownership of a second tool completion arriv
     for (const done of release) done();
   }
 });
+
+test("Astra on the personal official route sends only the current inline audio; never exposes it as a tool echo", async () => {
+  const old = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS;
+  const model = "gpt-6.3-astra";
+  const data = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==";
+  const route = _buildSafeCodexRouteOverride({
+    agent: { id: "main" }, model, authority: { canonicalModel: model, engine: "codex" },
+    rawRoute: { kind: "official_oauth" }, officialRelayPort: 18789,
+  })!;
+  try {
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = "1";
+    const h = makeHarness({ model });
+    h.adapter.setCodexRoute(route);
+    const audio = { type: "audio", source: { type: "base64", media_type: "audio/wav", data } };
+    const turn = beginTurn(h, { input: [
+      { type: "text", text: "count bursts" }, audio,
+      { type: "audio", source: { type: "url", url: "https://example.org/clip.wav" } },
+      { type: "localAudio", path: "/private/file.wav" },
+      { type: "audio", source: { ...audio.source, media_type: "image/png" } },
+      { type: "audio", source: { ...audio.source, data: "not-base64" } },
+    ] });
+    const req = await waitForRequest(h, "turn/start");
+    const wire = (req.params as { input: Array<{ type: string; text?: string; url?: string }> }).input;
+    assert.deepEqual(wire.map(b => b.type), ["text", "audio"]);
+    assert.equal(wire[0].text, "count bursts");
+    assert.deepEqual(wire[1], { type: "audio", url: "data:audio/wav;base64," + data });
+    assert.ok(!JSON.stringify(h.spawnCalls).includes(data));
+    h.proc().notify("item/completed", { item: { id: "input", type: "userMessage", content: wire } });
+    h.proc().notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+    assert.equal((await turn.summary)?.isError, false);
+    assert.ok(!JSON.stringify([h.events, h.billing]).includes(data));
+    const follow = beginTurn(h, { input: "A filename or previous upload is not current audio" });
+    await waitFor(() => h.proc().written.filter(v => v.method === "turn/start").length === 2);
+    const second = h.proc().written.filter(v => v.method === "turn/start")[1]!;
+    assert.ok(!JSON.stringify(second.params).includes("data:audio/"));
+    h.proc().notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+    await follow.summary;
+    await closePreheatHarness(h);
+    for (const control of ["no-route", "commercial", "other-model"]) {
+      process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = control === "commercial" ? "0" : "1";
+      const negative = makeHarness({ model: control === "other-model" ? "gpt-6-luna" : model });
+      if (control !== "no-route") negative.adapter.setCodexRoute(route);
+      const run = beginTurn(negative, { input: [{ type: "text", text: "text only" }, audio] });
+      const sent = await waitForRequest(negative, "turn/start");
+      assert.ok(!JSON.stringify(sent.params).includes(data), control);
+      negative.proc().notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+      await run.summary;
+      await closePreheatHarness(negative);
+    }
+  } finally {
+    if (old === undefined) delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS;
+    else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = old;
+  }
+});

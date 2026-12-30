@@ -5,7 +5,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, test } from 'node:test'
 import { takeCodexReplay } from '../engine/codexReplayReceipt.js'
@@ -142,4 +142,30 @@ describe('v3CodexRelay local gateway', () => {
       await close(server)
     }
   })
+})
+
+test('plugin reads are not normalized into allowlisted routes by the local gateway', async () => {
+  const forwarded: string[] = []
+  const server = createServer((req, res) => {
+    void handleV3CodexRelayLocal(req, res, { masterBaseUrl: 'http://master.internal', containerToken: 'test' }, {
+      fetchImpl: async target => { forwarded.push(target); return new Response('{}') },
+    })
+  })
+  const port = await listen(server)
+  const prefix = V3_CODEX_RELAY_PREFIX + '/backend-api/codex/ps/plugins/'
+  const plugin = 'Plugin_13c5903473e081919917a1070fad1dd1'
+  const send = (path: string) => new Promise<number | undefined>((resolve, reject) => {
+    request({ hostname: '127.0.0.1', port, path }, response => {
+      response.resume()
+      response.on('end', () => resolve(response.statusCode))
+    }).on('error', reject).end()
+  })
+  try {
+    for (const target of [prefix + 'a/../' + plugin, prefix + '%2e/' + plugin,
+      prefix + plugin + '#fragment', 'http://local' + prefix + plugin]) {
+      assert.equal(await send(target), 404)
+    }
+    assert.equal(await send(prefix + plugin), 200)
+    assert.deepEqual(forwarded, ['http://master.internal' + prefix + plugin])
+  } finally { await close(server) }
 })
