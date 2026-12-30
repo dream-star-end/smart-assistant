@@ -634,8 +634,10 @@ function wireAttemptCallers(
     state.turn?.finalized !== true
   try {
     const relay = getSystemHelpRelay(host)
-    if (relay && !session._turnReadOnly && !session._turnInternalCompact &&
-        !session.parentSessionKey && session.channel !== 'delegate' &&
+    const readOnlyHelpAttempt = Boolean(
+      session._turnReadOnly || session.parentSessionKey || session.channel === 'delegate',
+    )
+    if (relay && !session._turnInternalCompact &&
         !isRegisteredAssistantOrchestrator(session.sessionKey)) {
       state.mcpCallerScope = {
         sessionKey: session.sessionKey, agentId: session.agentId,
@@ -646,11 +648,11 @@ function wireAttemptCallers(
         session.sessionKey,
         attemptCurrent,
         state.mcpCallerScope,
+        readOnlyHelpAttempt ? { readOnly: true } : undefined,
       )
-      if (!relay.activeAttemptBinding(session.sessionKey)) state.mcpCallerScope = undefined
+      if (!relay.hasActiveMcpAttempt(session.sessionKey)) state.mcpCallerScope = undefined
     } else {
-      // A read-only or internal attempt must not inherit an eligible CLI
-      // broker binding either: it would carry the same signed prepare cap.
+      // An internal compact or assistant orchestrator attempt must not inherit a help binding.
       relay?.endAttempt(session)
     }
   } catch {

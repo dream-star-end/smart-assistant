@@ -143,12 +143,12 @@ test('1. all 23 writes have 8 low-tier ops and all enter the public policy gate 
   })
   const registry = new SystemOperationRegistry(ops)
   const metas = registry.listOperationSecurityMeta()
-  assert.equal(metas.length, 53)
+  assert.equal(metas.length, 62)
 
   const reads = ops.filter(op => op.effect === 'read')
   const writes = ops.filter(op => op.effect === 'write')
-  assert.equal(reads.length, 30)
-  assert.equal(writes.length, 23)
+  assert.equal(reads.length, 36)
+  assert.equal(writes.length, 26)
 
   const lowIds = writes.filter(op => op.riskTier === 'low').map(op => op.id).sort()
   assert.deepEqual(lowIds, [
@@ -167,12 +167,12 @@ test('1. all 23 writes have 8 low-tier ops and all enter the public policy gate 
     'preferences.update',
   ])
 
-  // Exact 20 legacy writes wrapped by legacyWriteAdapter
+  // Exact 23 legacy writes wrapped by legacyWriteAdapter
   const legacyGatedIds = writes
     .filter(op => isLegacyWriteGatedOperation(op))
     .map(op => op.id)
     .sort()
-  assert.equal(legacyGatedIds.length, 20)
+  assert.equal(legacyGatedIds.length, 23)
 
   // All 23 writes satisfy isProtectedWriteOperation and expose non-empty policyId
   for (const w of writes) {

@@ -468,7 +468,7 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
   const noPrice = { kind: 'none' as const, label: '该操作不产生支付或扣费' }
 
   const ackOp: SystemOperation = {
-    ...common, id: 'admin.alerts.ack', title: '确认（认领）正在触发的告警规则', effect: 'write', riskTier: 'medium',
+    ...common, id: 'admin.alerts.ack', title: '确认（认领）正在触发的告警规则', effect: 'write', riskTier: 'medium', uiRefresh: ['admin'],
     schema: ackInput, frozenSchema: ackFrozen, input: { ruleId: 'firing alert rule id from admin.ops.overview' },
     prepare: async (_actor, raw) => {
       const { ruleId } = ackInput.parse(raw)
@@ -518,7 +518,7 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
   }
 
   const resetOp: SystemOperation = {
-    ...common, id: 'admin.pools.reset-cooldown', title: '解除订阅账号冷却并恢复调度', effect: 'write', riskTier: 'medium',
+    ...common, id: 'admin.pools.reset-cooldown', title: '解除订阅账号冷却并恢复调度', effect: 'write', riskTier: 'medium', uiRefresh: ['admin'],
     schema: resetInput, frozenSchema: resetFrozen, input: { accountId: 'positive decimal account id from admin.pools.summary' },
     prepare: async (_actor, raw) => {
       const { accountId } = resetInput.parse(raw)
@@ -584,7 +584,7 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
   }
 
   const adjustOp: SystemOperation = {
-    ...common, id: 'admin.users.adjust-credits', title: '管理员调整用户积分余额（单次不超过 10 万元）', effect: 'write', riskTier: 'high',
+    ...common, id: 'admin.users.adjust-credits', title: '管理员调整用户积分余额（单次不超过 10 万元）', effect: 'write', riskTier: 'high', uiRefresh: ['admin'],
     schema: adjustInput, frozenSchema: adjustInput,
     input: { userId: 'positive decimal user id from admin.users.lookup', deltaCents: `non-zero integer cents, abs <= ${ADMIN_ADJUST_MAX_CENTS} (100 cents = 1 yuan); negative deducts`, memo: 'reason shown in audit log, 2..200 chars' },
     prepare: async (_actor, raw) => {
@@ -662,7 +662,7 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
   }
 
   const settingOp: SystemOperation = {
-    ...common, id: 'admin.settings.update', title: '修改系统设置项（仅限合法白名单、非密钥标量设置）', effect: 'write', riskTier: 'high',
+    ...common, id: 'admin.settings.update', title: '修改系统设置项（仅限合法白名单、非密钥标量设置）', effect: 'write', riskTier: 'high', uiRefresh: ['admin'],
     schema: settingUpdateInput, frozenSchema: settingUpdateFrozen,
     input: { key: 'setting key from admin.settings.list (editable_by_assistant=true)', value: 'boolean | number | string, validated by the setting schema' },
     prepare: async (_actor, raw) => {
@@ -725,7 +725,8 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
 
   const ops = [...readOps, ackOp, resetOp, adjustOp, settingOp]
   if (deps.remoteDriverV4) {
-    ops.push(antigravityReverify(runner, authorizeAdmin, deps.remoteDriverV4, deps.reverifyAudit))
+    const reverifyOp = antigravityReverify(runner, authorizeAdmin, deps.remoteDriverV4, deps.reverifyAudit)
+    ops.push({ ...reverifyOp, uiRefresh: ['admin'] })
   }
   if (!deps.flow) return ops
   const getFlow = deps.flow
@@ -766,7 +767,7 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
     },
   }, {
     ...common, visible, authorize, id: 'admin.pools.flow-enable', title: '验证并恢复已登记的 Google Flow 服务账号',
-    effect: 'write', riskTier: 'low', schema: request, frozenSchema: frozen,
+    effect: 'write', riskTier: 'low', uiRefresh: ['admin'], schema: request, frozenSchema: frozen,
     input: { slot: '1–4', music: '同时启用订阅配乐，不关闭已有配乐', recoverOnce: '临时占用后允许自动复核一次' },
     prepare: async (_actor, raw) => {
       const input = request.parse(raw)

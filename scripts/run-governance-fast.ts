@@ -44,6 +44,8 @@ const RAW_CORE_GATES: readonly RawGateSpec[] = [
   ['config-registry', 'scripts/check-config-registry.ts', ['--enforce']],
   ['hard-limits', 'scripts/check-hard-limits.ts', ['--enforce'], true],
   ['ocp-protocol', 'scripts/check-ocp-protocol.ts', ['--strict']],
+  ['route-sync', 'scripts/check-v5-route-sync.ts'],
+  ['system-capability-parity', 'scripts/check-system-capability-parity.ts'],
 ]
 
 // Legacy heavy/advisory governance gates (excluded from default fast gate; opt-in via `--legacy-all`).
@@ -51,7 +53,6 @@ const RAW_LEGACY_GATES: readonly RawGateSpec[] = [
   ['ddl-audit-premerge', 'scripts/check-ddl-audit-premerge.ts', [], true],
   ['docs-links', 'scripts/check-docs-links.ts'],
   ['ui-gates', 'scripts/check-ui-hard-gates.ts'],
-  ['route-sync', 'scripts/check-v5-route-sync.ts'],
   ['changelog-guard', 'scripts/check-changelog-guard.ts'],
   ['feature-flags-ttl', 'scripts/check-feature-flags-ttl.ts', ['--fail-on-expired']],
   ['rest-contract', 'scripts/check-rest-contract-compat.ts'],

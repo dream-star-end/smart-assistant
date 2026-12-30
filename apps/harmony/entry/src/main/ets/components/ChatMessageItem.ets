@@ -44,6 +44,7 @@ import {
   isApprovalHighRiskLevel,
   isApprovalStatusApproved,
   isApprovalStatusSettled,
+  isSystemActionUiCardType,
   isAudioAttachment,
   isAudioPathOrExt,
   isImageAttachment,
@@ -633,8 +634,17 @@ export struct ChatMessageItem {
     return isApprovalStatusApproved(this.getApprovalDecision(blockIdx), this.getUiCard(blockIdx).approvalStatus);
   }
 
+  private isSystemActionCard(blockIdx: number): boolean {
+    return isSystemActionUiCardType(this.getUiCard(blockIdx).rawType);
+  }
+
   private getApprovalStatusLabel(blockIdx: number): string {
-    return formatApprovalStatusLabel(this.getApprovalDecision(blockIdx), this.getUiCard(blockIdx).approvalStatus);
+    const card: ParsedUiCard = this.getUiCard(blockIdx);
+    if (isSystemActionUiCardType(card.rawType)) {
+      const serverLabel: string = formatApprovalStatusLabel('', card.approvalStatus);
+      return serverLabel.length > 0 ? serverLabel : '需网页确认';
+    }
+    return formatApprovalStatusLabel(this.getApprovalDecision(blockIdx), card.approvalStatus);
   }
 
   private getApprovalRiskLabel(riskRaw: string): string {
@@ -646,11 +656,15 @@ export struct ChatMessageItem {
   }
 
   private submitApprovalDecision(blockIdx: number, approved: boolean): void {
+    const card: ParsedUiCard = this.getUiCard(blockIdx);
+    // System actions require server-verified browser challenge+confirm; never fake local approval or send chat text.
+    if (isSystemActionUiCardType(card.rawType)) {
+      return;
+    }
     if (this.chatStreaming || this.isApprovalSettled(blockIdx)) {
       return;
     }
     triggerConfirmTap();
-    const card: ParsedUiCard = this.getUiCard(blockIdx);
     const entry: string = this.msgKey + '_ap_' + blockIdx.toString() + '|' + (approved ? 'approved' : 'rejected');
     const next: string[] = this.approvalDecisionEntries.slice();
     next.push(entry);
@@ -1907,7 +1921,56 @@ export struct ChatMessageItem {
             .width('100%')
         }
 
-        if (!this.isApprovalSettled(blockIdx)) {
+        if (this.isSystemActionCard(blockIdx)) {
+          if (!isApprovalStatusSettled('', this.getUiCard(blockIdx).approvalStatus)) {
+            Row({ space: 8 }) {
+              Text('刷新状态')
+                .layoutWeight(1)
+                .height(38)
+                .textAlign(TextAlign.Center)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.colors.fg)
+                .backgroundColor(this.colors.surface)
+                .borderRadius(9)
+                .border({ width: 1, color: this.colors.borderStrong })
+                .onClick(() => {
+                  triggerLightTap();
+                  promptAction.showToast({ message: '请下拉刷新会话以核对最新执行状态', duration: 2000 });
+                })
+
+              Text('前往网页端确认')
+                .layoutWeight(1)
+                .height(38)
+                .textAlign(TextAlign.Center)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.colors.primaryFg)
+                .backgroundColor(this.colors.primary)
+                .borderRadius(9)
+                .onClick(() => {
+                  triggerConfirmTap();
+                  const card: ParsedUiCard = this.getUiCard(blockIdx);
+                  const target: string = card.handoffUrl.length > 0
+                    ? card.handoffUrl
+                    : this.getInteractiveViewRoute();
+                  const title: string = card.title.length > 0 ? card.title : '系统操作确认';
+                  this.onOpenExploreRoute(target, title);
+                })
+            }
+            .width('100%')
+            .margin({ top: 2 })
+          } else {
+            Row({ space: 6 }) {
+              Text(this.getApprovalStatusLabel(blockIdx))
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.colors.faint)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+        } else if (!this.isApprovalSettled(blockIdx)) {
           Row({ space: 8 }) {
             Text(this.getUiCard(blockIdx).approvalRejectLabel)
               .layoutWeight(1)

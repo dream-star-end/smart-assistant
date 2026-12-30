@@ -130,6 +130,7 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
     {
       id: 'sessions.archive.update', version: 1, topic: 'sessions-goals', title: '归档或取消归档会话',
       executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
+      uiRefresh: ['session_list', 'session_metadata'],
       schema: archiveInput, frozenSchema: archiveFrozen,
       input: { sessionId: 'owned session ID', archived: 'boolean (true = archive, false = unarchive)' },
       authorize: deps.authorize,
@@ -183,6 +184,7 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
     {
       id: 'sessions.project.move', version: 1, topic: 'sessions-goals', title: '将会话移入或移出项目',
       executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
+      uiRefresh: ['session_list', 'session_metadata', 'projects'],
       schema: moveInput, frozenSchema: moveFrozen,
       input: { sessionId: 'owned session ID', projectId: 'owned project ID or null to ungroup' },
       authorize: deps.authorize,
@@ -245,6 +247,7 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
     {
       id: 'sessions.model.update', version: 1, topic: 'models', title: '切换指定会话的模型',
       executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
+      uiRefresh: ['session_list', 'session_metadata'],
       schema: modelInput, frozenSchema: modelFrozen,
       input: { sessionId: 'owned session ID', modelId: 'available model ID from models.available.list' },
       authorize: deps.authorize,
@@ -308,6 +311,7 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
     {
       id: 'sessions.delete', version: 1, topic: 'sessions-goals', title: '删除指定会话',
       executor: 'master', effect: 'write', riskTier: 'high', roles: ['user', 'admin'],
+      uiRefresh: ['session_list', 'projects'],
       schema: deleteInput, frozenSchema: deleteFrozen,
       input: { sessionId: 'owned session ID to permanently delete' },
       authorize: deps.authorize,

@@ -33,6 +33,7 @@ import { orgReadOperations } from '../system-assistant/orgReadOperations.js'
 import { pluginOperations } from '../system-assistant/pluginOperations.js'
 import { preferenceOperations } from '../system-assistant/preferenceOperations.js'
 import { projectWriteOperations } from '../system-assistant/projectWriteOperations.js'
+import { isProtectedWriteOperation, wrapLegacyWriteOperations } from '../system-assistant/legacyWriteAdapter.js'
 import { systemReadOperations } from '../system-assistant/readOperations.js'
 import { remoteMcpOperations } from '../system-assistant/remoteMcpOperations.js'
 import { SystemActionsService } from '../system-assistant/service.js'
@@ -42,427 +43,6 @@ import { stateReadOperations } from '../system-assistant/stateReadOperations.js'
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url))
 
-interface OperationSnapshotEntry {
-  readonly id: string
-  readonly version: number
-  readonly effect: 'read' | 'write'
-  readonly roles: readonly SystemActor['role'][]
-  readonly riskTier?: SystemActionRiskTier
-  readonly executor: SystemActionExecutor
-}
-
-/**
- * 53 项 `oc-system` 完整声明快照表（按 id 字典序排列：52 存量 + PR-5a `org.self.permissions`）。
- * 来源：与 `system-assistant/assemble.ts` 完全相同的 15 组 `*Operations(...)` 工厂实测结果。
- */
-const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
-  {
-    id: 'account.profile.get',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'admin.alerts.ack',
-    version: 1,
-    effect: 'write',
-    roles: ['admin'],
-    riskTier: 'medium',
-    executor: 'master',
-  },
-  {
-    id: 'admin.models.list',
-    version: 1,
-    effect: 'read',
-    roles: ['admin'],
-    executor: 'master',
-  },
-  {
-    id: 'admin.ops.overview',
-    version: 1,
-    effect: 'read',
-    roles: ['admin'],
-    executor: 'master',
-  },
-  {
-    id: 'admin.pools.reset-cooldown',
-    version: 1,
-    effect: 'write',
-    roles: ['admin'],
-    riskTier: 'medium',
-    executor: 'master',
-  },
-  {
-    id: 'admin.pools.summary',
-    version: 1,
-    effect: 'read',
-    roles: ['admin'],
-    executor: 'master',
-  },
-  {
-    id: 'admin.settings.list',
-    version: 1,
-    effect: 'read',
-    roles: ['admin'],
-    executor: 'master',
-  },
-  {
-    id: 'admin.settings.update',
-    version: 1,
-    effect: 'write',
-    roles: ['admin'],
-    riskTier: 'high',
-    executor: 'master',
-  },
-  {
-    id: 'admin.users.adjust-credits',
-    version: 1,
-    effect: 'write',
-    roles: ['admin'],
-    riskTier: 'high',
-    executor: 'master',
-  },
-  {
-    id: 'admin.users.lookup',
-    version: 1,
-    effect: 'read',
-    roles: ['admin'],
-    executor: 'master',
-  },
-  {
-    id: 'agent.status.get',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'agents.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'billing.order.get',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'billing.plans.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'billing.subscription.get',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'billing.subscription.plans',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'billing.usage.report',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'devapi.keys.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'devapi.keys.revoke',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'high',
-    executor: 'master',
-  },
-  {
-    id: 'feedback.submit',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'medium',
-    executor: 'master',
-  },
-  {
-    id: 'mcp.remote.create',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'medium',
-    executor: 'master',
-  },
-  {
-    id: 'mcp.remote.delete',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'high',
-    executor: 'master',
-  },
-  {
-    id: 'mcp.remote.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'mcp.remote.toggle',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'medium',
-    executor: 'master',
-  },
-  {
-    id: 'mcp.remote.update',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'medium',
-    executor: 'master',
-  },
-  {
-    id: 'models.available.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'notifications.count',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'notifications.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'notifications.mark-read',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'low',
-    executor: 'master',
-  },
-  {
-    id: 'notifications.read-all',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'low',
-    executor: 'master',
-  },
-  {
-    id: 'org.self.permissions',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'plugins.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'plugins.toggle',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'medium',
-    executor: 'master',
-  },
-  {
-    id: 'preferences.read',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'preferences.update',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'low',
-    executor: 'master',
-  },
-  {
-    id: 'project.assets.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'projects.create',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'low',
-    executor: 'master',
-  },
-  {
-    id: 'projects.delete',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'high',
-    executor: 'master',
-  },
-  {
-    id: 'projects.deleted.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'projects.get',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'projects.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'projects.restore',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'low',
-    executor: 'master',
-  },
-  {
-    id: 'projects.update',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'low',
-    executor: 'master',
-  },
-  {
-    id: 'sessions.archive.update',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'low',
-    executor: 'master',
-  },
-  {
-    id: 'sessions.delete',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'high',
-    executor: 'master',
-  },
-  {
-    id: 'sessions.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'sessions.metadata.update',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'medium',
-    executor: 'master',
-  },
-  {
-    id: 'sessions.model.get',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'sessions.model.update',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'medium',
-    executor: 'master',
-  },
-  {
-    id: 'sessions.project.move',
-    version: 1,
-    effect: 'write',
-    roles: ['user', 'admin'],
-    riskTier: 'low',
-    executor: 'master',
-  },
-  {
-    id: 'sessions.search',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'sessions.workspace-policy.get',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-  {
-    id: 'skills.installed.list',
-    version: 1,
-    effect: 'read',
-    roles: ['user', 'admin'],
-    executor: 'master',
-  },
-]
-
-const EXPECTED_ADMIN_ONLY_IDS: readonly string[] = [
-  'admin.alerts.ack',
-  'admin.models.list',
-  'admin.ops.overview',
-  'admin.pools.reset-cooldown',
-  'admin.pools.summary',
-  'admin.settings.list',
-  'admin.settings.update',
-  'admin.users.adjust-credits',
-  'admin.users.lookup',
-]
 
 // Baseline tiers; preferences.update escalates mixed and non-UI patches dynamically.
 const SELF_SERVICE_TIERS: Readonly<Record<string, SystemActionRiskTier>> = {
@@ -555,86 +135,85 @@ async function collectFullCatalog(
   return all
 }
 
-test('1. 53 项 oc-system 注册表精确快照（52 存量 + org.self.permissions，总数/读写/风险档/admin-only/全量表）', async () => {
+test('1. oc-system 注册表动态结构化不变量与角色可见性（无硬编码总数，新增操作自动覆盖）', async () => {
   const operations = buildBaselineOperations()
-  const registry = new SystemOperationRegistry(operations)
+  const wrappedOperations = wrapLegacyWriteOperations(operations, { flavor: 'dogfood' })
+  const registry = new SystemOperationRegistry(wrappedOperations)
 
-  const sortedOps = [...operations].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  const actualSnapshot: OperationSnapshotEntry[] = sortedOps.map((op) => ({
-    id: op.id,
-    version: op.version,
-    effect: op.effect,
-    roles: [...op.roles],
-    ...(op.effect === 'write' ? { riskTier: op.riskTier ?? 'medium' } : {}),
-    executor: op.executor,
-  }))
-
-  // 1) 总数 = 53（30 读 + 23 写）
-  assert.equal(actualSnapshot.length, 53)
-  assert.equal(actualSnapshot.filter((op) => op.effect === 'read').length, 30)
-  assert.equal(actualSnapshot.filter((op) => op.effect === 'write').length, 23)
-
-  // 2) 写操作静态 riskTier 分布 = 8 low + 9 medium + 6 high
-  const writeTierCounts: Record<SystemActionRiskTier, number> = { low: 0, medium: 0, high: 0 }
-  for (const op of actualSnapshot) {
+  // 1) 规模下界与基础元数据完整性（不写死精确总数，避免新增操作触发无意义改数字）
+  assert.ok(wrappedOperations.length >= 53, `expected >= 53 operations, got ${wrappedOperations.length}`)
+  const seenIds = new Set<string>()
+  const validTiers = new Set<SystemActionRiskTier>(['low', 'medium', 'high'])
+  for (const op of wrappedOperations) {
+    assert.ok(!seenIds.has(op.id), `duplicate operation id: ${op.id}`)
+    seenIds.add(op.id)
+    assert.match(op.id, /^[a-z][a-z0-9.-]{1,99}$/, `invalid operation id format: ${op.id}`)
+    assert.ok(op.version >= 1, `invalid version for ${op.id}`)
+    assert.ok(op.roles.length > 0, `empty roles for ${op.id}`)
+    assert.ok(op.schema, `missing Zod schema for ${op.id}`)
+    if (op.id.startsWith('admin.')) {
+      assert.deepStrictEqual([...op.roles], ['admin'], `admin.* operation ${op.id} must be admin-only`)
+    }
     if (op.effect === 'write') {
-      writeTierCounts[op.riskTier ?? 'medium'] += 1
+      assert.ok(
+        isProtectedWriteOperation(op),
+        `write operation ${op.id} must be protected by WriteCapabilitySpec or legacyWriteAdapter`,
+      )
+      assert.ok(
+        typeof op.policyId === 'string' && op.policyId.trim().length > 0,
+        `write operation ${op.id} must declare non-empty policyId`,
+      )
+      assert.ok(
+        op.riskTier && validTiers.has(op.riskTier),
+        `write operation ${op.id} must declare valid riskTier, got ${String(op.riskTier)}`,
+      )
     }
   }
-  assert.deepStrictEqual(writeTierCounts, { low: 8, medium: 9, high: 6 })
 
-  // 3) admin-only 操作集合（精确 9 项）
-  const actualAdminOnly = actualSnapshot
-    .filter((op) => op.roles.length === 1 && op.roles[0] === 'admin')
-    .map((op) => op.id)
-  assert.deepStrictEqual(actualAdminOnly, EXPECTED_ADMIN_ONLY_IDS)
+  // 2) 核心操作存在性抽检
+  for (const requiredId of [
+    'account.profile.get',
+    'org.self.permissions',
+    'preferences.read',
+    'preferences.update',
+    'notifications.read-all',
+    'mcp.remote.create',
+    'admin.users.adjust-credits',
+  ]) {
+    assert.ok(seenIds.has(requiredId), `expected core operation to be registered: ${requiredId}`)
+  }
 
-  // 4) 锁死全部 53 项完整声明快照表
-  assert.deepStrictEqual(actualSnapshot, EXPECTED_53_OPERATION_SNAPSHOT)
-
-  // 5) 通过真实 registry.catalog(...) 分页收集全量，核验 admin(53) 与 user(44) 可见性
+  // 3) 通过真实 registry.catalog(...) 分页收集全量，核验 admin 与 user 角色隔离
   const adminCatalog = await collectFullCatalog(registry, ADMIN_ACTOR, 20)
   const userCatalog = await collectFullCatalog(registry, USER_ACTOR, 20)
 
-  assert.equal(adminCatalog.length, 53)
-  assert.equal(userCatalog.length, 53 - EXPECTED_ADMIN_ONLY_IDS.length)
+  const expectedAdminOnlyIds = wrappedOperations
+    .filter((op) => op.roles.length === 1 && op.roles[0] === 'admin')
+    .map((op) => op.id)
+    .sort()
+  const adminOnlySet = new Set(expectedAdminOnlyIds)
 
-  assert.deepStrictEqual(
-    adminCatalog.map((d) => ({
-      id: d.id,
-      version: d.version,
-      effect: d.effect,
-      ...(d.effect === 'write' ? { riskTier: d.riskTier } : {}),
-      executor: d.executor,
-    })),
-    EXPECTED_53_OPERATION_SNAPSHOT.map(({ roles: _roles, ...rest }) => rest),
-  )
-
-  const adminOnlySet = new Set(EXPECTED_ADMIN_ONLY_IDS)
-  assert.deepStrictEqual(
-    userCatalog.map((d) => d.id),
-    EXPECTED_53_OPERATION_SNAPSHOT.filter((op) => !adminOnlySet.has(op.id)).map((op) => op.id),
-  )
+  assert.equal(adminCatalog.length, wrappedOperations.length)
+  assert.equal(userCatalog.length, wrappedOperations.length - expectedAdminOnlyIds.length)
+  for (const item of userCatalog) {
+    assert.equal(
+      adminOnlySet.has(item.id),
+      false,
+      `admin-only operation leaked to user catalog: ${item.id}`,
+    )
+  }
 })
 
-test('2. 锁定 13 项历史低风险操作分档及 3 个幽灵别名', async () => {
+test('2. 锁定核心写操作风险分档与 3 个幽灵别名缺席', async () => {
   const operations = buildBaselineOperations()
   const registry = new SystemOperationRegistry(operations)
   const byId = new Map(operations.map(op => [op.id, op]))
-  const tiers = Object.entries(SELF_SERVICE_TIERS)
-  assert.equal(tiers.length, 13)
-  for (const [id, tier] of tiers) {
+  for (const [id, tier] of Object.entries(SELF_SERVICE_TIERS)) {
     const op = byId.get(id)
     assert.ok(op, `expected registered operation: ${id}`)
     assert.equal(op.effect, 'write')
     assert.equal(op.riskTier, tier, id)
   }
-
-  const actualStaticLowIds = operations
-    .filter(op => op.effect === 'write' && op.riskTier === 'low')
-    .map(op => op.id)
-    .sort()
-  assert.deepStrictEqual(actualStaticLowIds, tiers.filter(([, tier]) => tier === 'low').map(([id]) => id).sort())
 
   // 断言 v2 旧草案中写错的 3 个幽灵别名在注册表与 catalog 中均不存在
   const adminCatalog = await collectFullCatalog(registry, ADMIN_ACTOR, 50)

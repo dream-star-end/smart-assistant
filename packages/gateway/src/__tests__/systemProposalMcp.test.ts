@@ -19,7 +19,7 @@ import { projectPiPlatform } from '../session/piPlatform.js'
 import { cleanupZcodePlatformArtifacts, createZcodePlatformArtifacts } from '../engine/zcodePlatform.js'
 import { writeDelegateContextTokenFile } from '../learningContextBuilder.js'
 import { handleSystemHelpLocal } from '../systemHelpHttp.js'
-import { SystemHelpRelay } from '../systemHelpRelay.js'
+import { SystemHelpRelay, SystemHelpRelayError } from '../systemHelpRelay.js'
 
 // Use the actual MCP dispatcher without adding a gateway production project reference.
 const memoryPath = '../../../mcp-memory/src/'
@@ -35,16 +35,50 @@ async function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'oc-proposal-test-'))
   const prev = process.env.OPENCLAUDE_HOME
   process.env.OPENCLAUDE_HOME = root
+  const calls: Record<string, unknown>[] = []
   const store = new SystemActionStore({ dbPath: join(root, 'test.sqlite'), key: randomBytes(32) })
   const relay = new SystemHelpRelay(async raw => {
     const request = raw as Record<string, unknown>
+    calls.push(request)
     if (request.kind === 'refresh') return { token: 'fixture-grant', expiresAt: Date.now() + 60_000 }
     assert.equal(request.grant, 'fixture-grant')
     if (request.kind === 'capabilities') return { protocolVersion: 2, capabilities: [SYSTEM_HELP_CAPABILITY_V2] }
-    if (request.kind === 'catalog') return { items: [{ id: prep.operationId }], next: null }
-    if (request.kind === 'read') return { status: 'review' }
+    if (request.kind === 'catalog') {
+      return {
+        items: [{ id: prep.operationId }],
+        next: 'next-id',
+        ...(request.clientProtocolVersion === 2 ? { nextCursor: 'fixture-cursor-v2' } : {}),
+        ...(request.topic ? { echoedTopic: request.topic } : {}),
+        ...(request.effect ? { echoedEffect: request.effect } : {}),
+        ...(request.query ? { echoedQuery: request.query } : {}),
+      }
+    }
+    if (request.kind === 'read') {
+      if (request.operationId === 'fixture.invalid') {
+        throw new SystemHelpRelayError('UPSTREAM_REJECTED', {
+          httpStatus: 400,
+          upstreamCode: 'INVALID_INPUT',
+          fields: [
+            { path: 'theme', hint: 'expected "light" | "dark"' },
+            { path: 'unsafe', hint: 'SELECT * FROM users WHERE id = 1' },
+          ],
+        })
+      }
+      return { status: 'review' }
+    }
     if (request.kind === 'result') return store.get('765', String(request.proposalId))
     if (request.kind === 'lookup-by-key') return store.lookupByIdempotencyKey('765', 'test', String(request.idempotencyKey))
+    if (request.kind === 'apply') {
+      assert.equal(request.clientProtocolVersion, 2)
+      const prepared = store.prepare({
+        userId: '765', agentId: 'main', sessionId: 'test', operationId: String(request.operationId),
+        operationTitle: '低风险更新', operationVersion: 1, executor: 'master', resourceKey: 'prefs:1',
+        idempotencyKey: String(request.idempotencyKey), args: request.args,
+        preview: { title: '低风险更新', scope: '个人偏好', description: '直接生效', before: [], after: [],
+          price: { kind: 'none', label: '无费用' }, destructive: false, consequences: [] },
+      })
+      return { ...prepared, state: 'succeeded', result: { summary: '已直接生效', completion: 'done' } }
+    }
     assert.equal(request.kind, 'prepare')
     assert.equal(request.clientProtocolVersion, 2)
     assert.equal(request.operationId, prep.operationId)
@@ -70,7 +104,7 @@ async function fixture(t: TestContext) {
     else process.env.OPENCLAUDE_HOME = prev
     rmSync(root, { recursive: true, force: true })
   })
-  return { root, store, relay, port }
+  return { root, store, relay, port, calls }
 }
 
 async function connection(t: TestContext, file: string, engine: string, port: number, extra = {}) {
@@ -91,6 +125,12 @@ async function connection(t: TestContext, file: string, engine: string, port: nu
       assert.equal(!!result.isError, blocked, text)
       assert.doesNotMatch(text, /fixture-grant|fixture-bootstrap|attempt-.*json/)
       return blocked ? null : JSON.parse(text)
+    },
+    async callRaw(input: Record<string, unknown>) {
+      const result = await client.callTool({ name: 'system_proposal', arguments: input })
+      const text = (result.content as Array<{ text: string }>)[0]!.text
+      assert.doesNotMatch(text, /fixture-grant|fixture-bootstrap|attempt-.*json/)
+      return { isError: !!result.isError, text }
     },
   }
 }
@@ -138,9 +178,18 @@ for (const engine of ['codex', 'ccb', 'pi', 'grok', 'zcode', 'antigravity']) {
     const file = await withinMcpCallerScope(owner, () => project(t, engine, owner, root, port))
     const mcp = await connection(t, file, engine, port)
     assert.ok(mcp.listed)
-    const { turnRef, catalog } = await mcp.call({ kind: 'catalog' })
+    const { turnRef, catalog } = await mcp.call({ kind: 'catalog', topic: 'admin', effect: 'write', query: 'flow' })
     assert.equal(catalog.items[0].id, prep.operationId)
+    assert.equal(catalog.nextCursor, 'fixture-cursor-v2')
+    assert.equal(catalog.echoedTopic, 'admin')
+    assert.equal(catalog.echoedEffect, 'write')
+    assert.equal(catalog.echoedQuery, 'flow')
     assert.equal((await mcp.call({ kind: 'read', operationId: 'admin.pools.flow-status', turnRef })).status, 'review')
+    const invalidErr = await mcp.callRaw({ kind: 'read', operationId: 'fixture.invalid', turnRef })
+    assert.equal(invalidErr.isError, true)
+    assert.match(invalidErr.text, /INVALID_INPUT/)
+    assert.match(invalidErr.text, /theme: expected "light" \| "dark"/)
+    assert.equal(invalidErr.text.includes('SELECT * FROM'), false)
     const request = { ...prep, turnRef, idempotencyKey: 'test-' + engine }
     const result = await mcp.call(request)
     const card = parseSystemActionReference(JSON.stringify(result.reference))
@@ -150,8 +199,17 @@ for (const engine of ['codex', 'ccb', 'pi', 'grok', 'zcode', 'antigravity']) {
     assert.deepEqual((await mcp.call(request)).reference, card)
     assert.equal((await mcp.call({ kind: 'lookup-by-key', turnRef, idempotencyKey: request.idempotencyKey })).proposalId, card.proposalId)
     assert.equal((await mcp.call({ kind: 'result', turnRef, proposalId: card.proposalId })).state, 'prepared')
+    const applied = await mcp.call({
+      kind: 'apply',
+      operationId: 'preferences.update',
+      args: { theme: 'dark' },
+      turnRef,
+      idempotencyKey: 'apply-' + engine,
+    })
+    assert.equal(applied.action.state, 'succeeded')
+    assert.ok(parseSystemActionReference(JSON.stringify(applied.reference)))
     const caller = readFileSync(file, 'utf8').trim()
-    for (const kind of ['apply', 'confirm', 'execute', 'deny', 'refresh']) {
+    for (const kind of ['confirm', 'execute', 'deny', 'refresh']) {
       await mcp.call({ ...request, kind }, true)
       await assert.rejects(relay.requestMcp(caller, { command: { ...prep, kind, idempotencyKey: 'other' }, turnRef }))
     }
@@ -181,9 +239,21 @@ test('warm connection: same-trace retries, late calls, unrelated callers and sta
   const input = { agentId: 'main', sessionKey: b.sessionKey, depth: 0, traceId: b.traceId }
   for (const caller of [previous, issueMcpCallerToken(input), withinMcpCallerScope(b, () => issueDelegateContextToken(input)),
     withinMcpCallerScope(a, () => issueMcpCallerToken(input)),
-    withinMcpCallerScope(b, () => issueMcpCallerToken({ ...input, sessionKey: 'session-b' })),
-    withinMcpCallerScope(b, () => issueMcpCallerToken({ ...input, depth: 1 }))]) {
+    withinMcpCallerScope(b, () => issueMcpCallerToken({ ...input, sessionKey: 'session-b' }))]) {
     await assert.rejects(relay.requestMcp(caller, { command: { kind: 'catalog' } }))
+  }
+  // Subagent caller (depth > 0) is allowed read-only kinds on its bound session, never prepare/apply.
+  const subCaller = withinMcpCallerScope(b, () => issueMcpCallerToken({ ...input, depth: 1 }))
+  const subCatalog = await relay.requestMcp(subCaller, { command: { kind: 'catalog' } }) as { turnRef: string }
+  assert.equal(subCatalog.turnRef, fresh.turnRef)
+  for (const writeKind of ['prepare', 'apply'] as const) {
+    await assert.rejects(
+      relay.requestMcp(subCaller, {
+        command: { ...prep, kind: writeKind, idempotencyKey: 'sub-' + writeKind },
+        turnRef: fresh.turnRef,
+      }),
+      (e: unknown) => e instanceof SystemHelpRelayError && e.details?.upstreamCode === 'FORBIDDEN',
+    )
   }
   assert.equal(store.lookupByIdempotencyKey('765', 'test', 'stale'), null)
   assert.equal((await mcp.call({ ...request, turnRef: fresh.turnRef })).proposal.state, 'prepared')
@@ -193,19 +263,42 @@ test('warm connection: same-trace retries, late calls, unrelated callers and sta
   await mcp.call({ kind: 'catalog' }, true)
 })
 
-test('read-only, eval, training and delegated callers cannot discover or invoke the tool', async t => {
+test('eval, training, assistant orchestrator and disabled callers cannot discover or invoke the tool', async t => {
   const { root, relay, port } = await fixture(t)
   const owner = scope('restricted')
   const session = {}
   t.after(relay.begin(session, 'fixture-bootstrap'))
   t.after(relay.openAttempt(session, owner.sessionKey, () => true, owner))
   const file = await withinMcpCallerScope(owner, () => project(t, 'ccb', owner, root, port))
-  for (const extra of [{ OPENCLAUDE_ADVISOR_READ_ONLY: '1' }, { OPENCLAUDE_DELEGATION_DEPTH: '1' },
-    { OPENCLAUDE_SKILL_EVAL_MODE: '1' }, { OPENCLAUDE_SKILL_TRAIN_RUN_ID: 'training' },
+  for (const extra of [{ OPENCLAUDE_SKILL_EVAL_MODE: '1' }, { OPENCLAUDE_SKILL_TRAIN_RUN_ID: 'training' },
     { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' },
     { OPENCLAUDE_MCP_MEMORY_DISABLE: 'system_proposal' }]) {
     const mcp = await connection(t, file, 'ccb', port, extra)
     assert.equal(mcp.listed, false)
     await mcp.call({ kind: 'catalog' }, true)
   }
+})
+
+test('advisor read-only and delegated callers allow read-only kinds and strictly block prepare/apply', async t => {
+  const { root, relay, port, calls } = await fixture(t)
+  const owner = scope('readonly-and-subagent')
+  const session = {}
+  t.after(relay.begin(session, 'fixture-bootstrap'))
+  t.after(relay.openAttempt(session, owner.sessionKey, () => true, owner, { readOnly: true }))
+  assert.equal(relay.activeAttemptContextFile(owner.sessionKey), undefined)
+  const file = await withinMcpCallerScope(owner, () => project(t, 'ccb', owner, root, port))
+  for (const extra of [{ OPENCLAUDE_ADVISOR_READ_ONLY: '1' }, { OPENCLAUDE_DELEGATION_DEPTH: '1' }]) {
+    const mcp = await connection(t, file, 'ccb', port, extra)
+    assert.equal(mcp.listed, true)
+    const { turnRef, catalog } = await mcp.call({ kind: 'catalog' })
+    assert.equal(catalog.items[0].id, prep.operationId)
+    assert.equal((await mcp.call({ kind: 'read', operationId: 'admin.pools.flow-status', turnRef })).status, 'review')
+    assert.equal(await mcp.call({ kind: 'lookup-by-key', turnRef, idempotencyKey: 'missing-key' }), null)
+    for (const writeKind of ['prepare', 'apply']) {
+      const blocked = await mcp.callRaw({ ...prep, kind: writeKind, turnRef, idempotencyKey: 'ro-blocked-' + writeKind })
+      assert.equal(blocked.isError, true)
+      assert.match(blocked.text, /FORBIDDEN/)
+    }
+  }
+  assert.equal(calls.some(c => c.kind === 'prepare' || c.kind === 'apply'), false)
 })

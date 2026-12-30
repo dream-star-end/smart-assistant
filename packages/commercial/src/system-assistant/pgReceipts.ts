@@ -2,10 +2,13 @@
 import { acquireDomainQuotaLock, hasControlChar } from '../db/domainQuotaLock.js'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import type {
-  SystemActionChange,
-  SystemActionPreview,
-  SystemActionResult,
+import {
+  isSystemActionRefreshCategory,
+  SYSTEM_ACTION_REFRESH_CATEGORIES,
+  type SystemActionChange,
+  type SystemActionPreview,
+  type SystemActionRefreshCategory,
+  type SystemActionResult,
 } from '@openclaude/protocol'
 import type { SystemActionExecution, SystemActionReceiptBinding } from '@openclaude/storage'
 import {
@@ -100,6 +103,25 @@ const changeSchema = z
   })
   .strict()
 
+const refreshCategoriesSchema = z
+  .array(z.enum(SYSTEM_ACTION_REFRESH_CATEGORIES))
+  .max(SYSTEM_ACTION_REFRESH_CATEGORIES.length)
+
+function normalizeRefreshCategories(
+  raw: readonly SystemActionRefreshCategory[] | undefined,
+): SystemActionRefreshCategory[] | undefined {
+  if (!raw || raw.length === 0) return undefined
+  const seen = new Set<SystemActionRefreshCategory>()
+  const out: SystemActionRefreshCategory[] = []
+  for (const item of raw) {
+    if (isSystemActionRefreshCategory(item) && !seen.has(item)) {
+      seen.add(item)
+      out.push(item)
+    }
+  }
+  return out.length > 0 ? out : undefined
+}
+
 const writeResultSchema = z
   .object({
     summary: bounded(MAX_SUMMARY_CHARS),
@@ -107,6 +129,7 @@ const writeResultSchema = z
     effectReference: bounded(512).optional(),
     code: bounded(200).optional(),
     changes: z.array(changeSchema).max(MAX_CHANGE_ITEMS).optional(),
+    refreshCategories: refreshCategoriesSchema.optional(),
   })
   .strict()
 
@@ -120,6 +143,7 @@ const compatEnvelopeSchema = z
     effectReference: bounded(512).optional(),
     code: bounded(200).optional(),
     changes: z.unknown().optional(),
+    refreshCategories: z.unknown().optional(),
   })
   .passthrough()
 
@@ -156,12 +180,14 @@ export function encodeBoundedPgReceiptResult(result: SystemActionResult): {
         )
       : undefined
 
+  const normalizedRefresh = normalizeRefreshCategories(data.refreshCategories)
   const normalized: SystemActionResult = {
     summary: data.summary,
     completion: data.completion,
     ...(data.effectReference !== undefined ? { effectReference: data.effectReference } : {}),
     ...(data.code !== undefined ? { code: data.code } : {}),
     ...(normalizedChanges !== undefined ? { changes: normalizedChanges } : {}),
+    ...(normalizedRefresh !== undefined ? { refreshCategories: normalizedRefresh } : {}),
   }
 
   const fullJson = JSON.stringify(normalized)
@@ -176,6 +202,7 @@ export function encodeBoundedPgReceiptResult(result: SystemActionResult): {
       completion: data.completion,
       ...(data.effectReference !== undefined ? { effectReference: data.effectReference } : {}),
       ...(data.code !== undefined ? { code: data.code } : {}),
+      ...(normalizedRefresh !== undefined ? { refreshCategories: normalizedRefresh } : {}),
     }
     const compactJson = JSON.stringify(withoutChanges)
     const compactBytes = Buffer.byteLength(compactJson, 'utf8')
@@ -196,7 +223,22 @@ export function parseCompatPgActionResult(raw: unknown): SystemActionResult | nu
   const envelope = compatEnvelopeSchema.safeParse(raw)
   if (!envelope.success) return null
 
-  const { summary: rawSummary, completion, effectReference, code, changes: rawChanges } = envelope.data
+  const {
+    summary: rawSummary,
+    completion,
+    effectReference,
+    code,
+    changes: rawChanges,
+    refreshCategories: rawRefreshCategories,
+  } = envelope.data
+
+  const parsedRefreshCategories = Array.isArray(rawRefreshCategories)
+    ? normalizeRefreshCategories(
+        rawRefreshCategories.filter((item): item is SystemActionRefreshCategory =>
+          isSystemActionRefreshCategory(item),
+        ),
+      )
+    : undefined
 
   let normalizedChanges: SystemActionChange[] | undefined
   if (rawChanges !== undefined) {
@@ -232,6 +274,7 @@ export function parseCompatPgActionResult(raw: unknown): SystemActionResult | nu
     completion,
     ...(effectReference !== undefined ? { effectReference } : {}),
     ...(code !== undefined ? { code } : {}),
+    ...(parsedRefreshCategories !== undefined ? { refreshCategories: parsedRefreshCategories } : {}),
   }
 
   const truncatedSummary = truncateSafeUnicode(rawSummary, MAX_SUMMARY_CHARS)
@@ -374,6 +417,7 @@ export function buildDeterministicActionResult(
   preview?: SystemActionPreview | null,
 ): SystemActionResult {
   const changes = rawResult.changes ?? extractReceiptChangesFromPreview(preview)
+  const refreshCategories = normalizeRefreshCategories(rawResult.refreshCategories)
   return {
     summary: rawResult.summary,
     completion: rawResult.completion,
@@ -382,6 +426,7 @@ export function buildDeterministicActionResult(
       : {}),
     ...(rawResult.code !== undefined ? { code: rawResult.code } : {}),
     ...(changes && changes.length > 0 ? { changes } : {}),
+    ...(refreshCategories !== undefined ? { refreshCategories } : {}),
   }
 }
 

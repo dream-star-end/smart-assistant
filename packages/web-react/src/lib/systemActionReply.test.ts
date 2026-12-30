@@ -1,7 +1,15 @@
 import type { SystemActionDetail } from "@openclaude/protocol/browser";
 import { describe, expect, it, vi } from "vitest";
 import type { SystemActionCardActions } from "./chat/tool/context";
-import { confirmationFollowup, isConfirmationReply, registerReplyCard, replyCard, sendSystemActionReply } from "./systemActionReply";
+import {
+  confirmationFollowup,
+  getReplyCardCount,
+  isConfirmationReply,
+  registerReplyCard,
+  replyCard,
+  sendSystemActionReply,
+  subscribeReplyCardCount,
+} from "./systemActionReply";
 
 const id = "1cd58fa7-bce2-4c0e-9f07-e61639389a41";
 const session = "web-test";
@@ -81,9 +89,27 @@ describe("user confirmation messages for the current agent's system actions", ()
     ]) expect(replyCard(actions, session, agent, [standalone])).toBeNull();
     const detach = registerReplyCard(actions, { ...card });
     expect(valid()).toBe(false);
+    expect(getReplyCardCount(actions)).toBe(2);
     detach();
+    expect(getReplyCardCount(actions)).toBe(1);
     remove();
+    expect(getReplyCardCount(actions)).toBe(0);
     expect(valid()).toBe(false);
+  });
+  it("notifies subscribers when mounted reply card count changes", () => {
+    const { actions, card, remove } = fixture();
+    const listener = vi.fn();
+    const unsubscribe = subscribeReplyCardCount(actions, listener);
+    expect(getReplyCardCount(actions)).toBe(1);
+    const detach = registerReplyCard(actions, { ...card });
+    expect(getReplyCardCount(actions)).toBe(2);
+    expect(listener).toHaveBeenCalledTimes(1);
+    detach();
+    expect(getReplyCardCount(actions)).toBe(1);
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
+    remove();
+    expect(listener).toHaveBeenCalledTimes(2);
   });
   it("does not allow unbound, inactive or incomplete previews", () => {
     for (const override of [

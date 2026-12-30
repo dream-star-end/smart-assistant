@@ -17,30 +17,12 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BRIDGE_API_ALLOWLIST } from '@openclaude/gateway'
-import type { QueryRunner } from '../src/db/queries.js'
 import { FLOW_BRIDGE_PREFIX } from '../src/flow/protocol.js'
 import { SELFHEAL_REPAIRS_PREFIX } from '../src/http/internal/selfhealRepairs.js'
 import { ORG_ROUTES } from '../src/http/org/routes.js'
 import { MUSE_BRIDGE_PREFIX } from '../src/muse/protocol.js'
-import { accountAndDevApiOperations } from '../src/system-assistant/accountAndDevApiOperations.js'
-import { adminOperations } from '../src/system-assistant/adminOperations.js'
-import { feedbackOperations } from '../src/system-assistant/feedbackOperations.js'
-import { marketplaceReadOperations } from '../src/system-assistant/marketplaceReadOperations.js'
-import { modelReadOperations } from '../src/system-assistant/modelReadOperations.js'
-import { notificationOperations } from '../src/system-assistant/notificationOperations.js'
-import {
-  type SystemOperation,
-  SystemOperationRegistry,
-} from '../src/system-assistant/operations.js'
-import { orgReadOperations } from '../src/system-assistant/orgReadOperations.js'
-import { pluginOperations } from '../src/system-assistant/pluginOperations.js'
-import { preferenceOperations } from '../src/system-assistant/preferenceOperations.js'
-import { projectWriteOperations } from '../src/system-assistant/projectWriteOperations.js'
-import { systemReadOperations } from '../src/system-assistant/readOperations.js'
-import { remoteMcpOperations } from '../src/system-assistant/remoteMcpOperations.js'
-import { sessionMetadataOperations } from '../src/system-assistant/sessionMetadataOperations.js'
-import { sessionWriteOperations } from '../src/system-assistant/sessionWriteOperations.js'
-import { stateReadOperations } from '../src/system-assistant/stateReadOperations.js'
+import { instantiateStaticSystemOperations } from '../src/system-assistant/assemble.js'
+import type { SystemOperation } from '../src/system-assistant/operations.js'
 import { ROUTER_TS, normalizeHandler, resolveRouterTableFiles } from './admin-route-inventory.js'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -50,6 +32,97 @@ export const ACTION_PARITY_BASELINE_JSON = path.resolve(
   __dirname,
   '../../../arch/action-parity-inventory.json',
 )
+
+export const PRE_ROUTE_DISPATCH_TS = path.resolve(
+  __dirname,
+  '../src/http/routes/preRouteDispatch.ts',
+)
+
+/**
+ * Explicit baseline allowlist for legacy `/api/assistant/*` gateway bridge routes.
+ * New `/api/assistant/*` routes MUST be explicitly classified or bound to `operationIds`
+ * instead of silently passing as `partial`.
+ */
+const LEGACY_ASSISTANT_BRIDGE_LABELS: ReadonlySet<string> = new Set([
+  '/api/assistant/artifacts',
+  '/api/assistant/artifacts/preview',
+  '/api/assistant/cluster',
+  '/api/assistant/cluster/command',
+  '/api/assistant/cluster/edges',
+  '/api/assistant/cluster/edges/:id',
+  '/api/assistant/cluster/edges/:id/test',
+  '/api/assistant/cluster/nodes',
+  '/api/assistant/cluster/nodes/:id',
+  '/api/assistant/cluster/nodes/:id/steer',
+  '/api/assistant/cluster/nodes/:id/wake',
+  '/api/assistant/cluster/relayout',
+  '/api/assistant/cluster/seed',
+  '/api/assistant/confirmations/:id/resolve',
+  '/api/assistant/dispatch',
+  '/api/assistant/inbox/mark-read',
+  '/api/assistant/inflight',
+  '/api/assistant/metrics',
+  '/api/assistant/office',
+  '/api/assistant/preferences',
+  '/api/assistant/preferences/reset-learning',
+  '/api/assistant/primary-session',
+  '/api/assistant/schedules',
+  '/api/assistant/schedules/:id',
+  '/api/assistant/sessions',
+  '/api/assistant/sessions/:id/actions',
+  '/api/assistant/sessions/:id/peek',
+  '/api/assistant/workers/:jobId/cancel',
+  '/api/assistant/workers/:jobId/retry',
+  '/api/assistant/workers/:jobId/steer',
+])
+
+/**
+ * Explicit baseline allowlist for legacy `http_org` routes without bound `operationIds`.
+ * Any newly added `ORG_ROUTES` entry MUST bind `operationIds` or be explicitly registered here
+ * instead of silently auto-classifying as `partial`.
+ */
+const LEGACY_ORG_ROUTE_KEYS: ReadonlySet<string> = new Set([
+  'DELETE:/api/org/invitations/:id',
+  'DELETE:/api/org/invite-links/:id',
+  'DELETE:/api/org/members/:uid',
+  'DELETE:/api/org/skills/:slug',
+  'DELETE:/api/org/teams/:teamId',
+  'GET:/api/org',
+  'GET:/api/org/audit',
+  'GET:/api/org/balance',
+  'GET:/api/org/directory',
+  'GET:/api/org/invitations',
+  'GET:/api/org/invitations/preview',
+  'GET:/api/org/invite-links',
+  'GET:/api/org/invoice-profile',
+  'GET:/api/org/invoices',
+  'GET:/api/org/ledger',
+  'GET:/api/org/members',
+  'GET:/api/org/orders',
+  'GET:/api/org/plans',
+  'GET:/api/org/skills',
+  'GET:/api/org/subscription',
+  'GET:/api/org/teams',
+  'GET:/api/org/usage',
+  'PATCH:/api/org/members/:uid',
+  'PATCH:/api/org/settings',
+  'PATCH:/api/org/teams/:teamId',
+  'POST:/api/org/invitations',
+  'POST:/api/org/invitations/accept',
+  'POST:/api/org/invitations/batch',
+  'POST:/api/org/invite-links',
+  'POST:/api/org/invoices',
+  'POST:/api/org/leave',
+  'POST:/api/org/provision',
+  'POST:/api/org/seats',
+  'POST:/api/org/skills/install',
+  'POST:/api/org/subscribe',
+  'POST:/api/org/teams',
+  'POST:/api/org/topup',
+  'POST:/api/org/transfer-owner',
+  'PUT:/api/org/invoice-profile',
+  'PUT:/api/org/teams/:teamId/members',
+])
 
 export type SourceSurface = 'http_commercial' | 'http_org' | 'system_operation' | 'gateway_bridge'
 
@@ -285,8 +358,121 @@ function parseCommercialRouteObject(objSrc: string, sourceFile: string): RawComm
   return { method, pathKind, pathValue, handler, sourceFile }
 }
 
-/** Extract all commercial HTTP routes across `router.ts` and all assembled route table files. */
-export function extractCommercialRoutes(routerFile = ROUTER_TS): RawCommercialRoute[] {
+interface PreRouteSpec {
+  readonly method: string
+  readonly pathKind: 'path' | 'pathPrefix'
+  readonly pathValue: string
+  readonly handler: string
+  readonly marker: RegExp
+}
+
+const PRE_ROUTE_DISPATCH_SPECS: readonly PreRouteSpec[] = [
+  {
+    method: 'POST',
+    pathKind: 'path',
+    pathValue: '/api/sessions/:id/swarm/command',
+    handler: 'handleCommercialSwarmCommand',
+    marker: /\/api\/sessions\/:id\/swarm\/command/,
+  },
+  {
+    method: 'ANY',
+    pathKind: 'path',
+    pathValue: '/api/sessions/:id/background-tasks',
+    handler: 'handleCommercialSessionBackgroundTasks',
+    marker: /\/api\/sessions\/:id\/background-tasks/,
+  },
+  {
+    method: 'ANY',
+    pathKind: 'path',
+    pathValue: '/api/sessions/:id/codex-ultra',
+    handler: 'handleCommercialSessionBackgroundTasks#codex-ultra',
+    marker: /\/api\/sessions\/:id\/codex-ultra/,
+  },
+  {
+    method: 'POST',
+    pathKind: 'path',
+    pathValue: '/api/agents/:id/browser/stream-ticket',
+    handler: 'handleCreateLiveBrowserStreamTicket',
+    marker: /\/api\/agents\/:id\/browser\/stream-ticket/,
+  },
+  {
+    method: 'ANY',
+    pathKind: 'pathPrefix',
+    pathValue: '/api/v1/',
+    handler: 'externalDeveloperApi#openai',
+    marker: /path\.startsWith\(['"]\/api\/v1\/['"]\)/,
+  },
+  {
+    method: 'ANY',
+    pathKind: 'pathPrefix',
+    pathValue: '/api/v1beta/',
+    handler: 'externalDeveloperApi#gemini_v1beta',
+    marker: /path\.startsWith\(['"]\/api\/v1beta\/['"]\)/,
+  },
+  {
+    method: 'ANY',
+    pathKind: 'pathPrefix',
+    pathValue: '/api/gemini/',
+    handler: 'externalDeveloperApi#gemini',
+    marker: /path\.startsWith\(['"]\/api\/gemini\/['"]\)/,
+  },
+  {
+    method: 'GET',
+    pathKind: 'path',
+    pathValue: '/api/anthropic/v1/models',
+    handler: 'externalApiKeyModels',
+    marker: /\/api\/anthropic\/v1\/models/,
+  },
+  {
+    method: 'GET',
+    pathKind: 'path',
+    pathValue: '/api/anthropic/v1/usage',
+    handler: 'externalApiKeyUsage',
+    marker: /\/api\/anthropic\/v1\/usage/,
+  },
+  {
+    method: 'POST',
+    pathKind: 'path',
+    pathValue: '/api/anthropic/v1/messages',
+    handler: 'externalApiKeyProxy#messages',
+    marker: /\/api\/anthropic\/v1\/messages['"]/,
+  },
+  {
+    method: 'POST',
+    pathKind: 'path',
+    pathValue: '/api/anthropic/v1/messages/count_tokens',
+    handler: 'externalApiKeyProxy#count_tokens',
+    marker: /\/api\/anthropic\/v1\/messages\/count_tokens/,
+  },
+]
+
+/** Extract user-facing pre-routes handled in `src/http/routes/preRouteDispatch.ts`. */
+export function extractPreRouteDispatchRoutes(
+  preRouteFile = PRE_ROUTE_DISPATCH_TS,
+): RawCommercialRoute[] {
+  if (!fs.existsSync(preRouteFile)) return []
+  const src = fs.readFileSync(preRouteFile, 'utf8')
+  const rel = path.basename(preRouteFile)
+  const out: RawCommercialRoute[] = []
+  for (const spec of PRE_ROUTE_DISPATCH_SPECS) {
+    if (spec.marker.test(src)) {
+      out.push({
+        method: spec.method,
+        pathKind: spec.pathKind,
+        pathValue: spec.pathValue,
+        handler: spec.handler,
+        sourceFile: rel,
+      })
+    }
+  }
+  return out
+}
+
+/** Extract all commercial HTTP routes across `router.ts`, assembled route tables, and `preRouteDispatch.ts`. */
+export function extractCommercialRoutes(
+  routerFile = ROUTER_TS,
+  preRouteFile = PRE_ROUTE_DISPATCH_TS,
+): RawCommercialRoute[] {
   const out: RawCommercialRoute[] = []
   for (const file of resolveRouterTableFiles(routerFile)) {
     const src = fs.readFileSync(file, 'utf8')
@@ -295,6 +481,7 @@ export function extractCommercialRoutes(routerFile = ROUTER_TS): RawCommercialRo
       out.push(parseCommercialRouteObject(objSrc, rel))
     }
   }
+  out.push(...extractPreRouteDispatchRoutes(preRouteFile))
   return out
 }
 
@@ -1074,6 +1261,40 @@ function classifyCommercialRoute(route: RawCommercialRoute): RouteClassification
     }
   }
 
+  if (method === 'GET' && pathValue === '/api/me/api-keys/usage') {
+    return {
+      operationIds: ['devapi.usage.get'],
+      authoritativePolicyId: 'policy.system.devapi.usage_read',
+      coverageStatus: 'full',
+      businessCapability: 'readable',
+      criticalDomain: false,
+      owner: 'dev-api',
+      targetMilestone: 'P1',
+    }
+  }
+  if (method === 'PATCH' && pathValue === '/api/me/api-keys/') {
+    return {
+      operationIds: ['devapi.keys.update'],
+      authoritativePolicyId: 'policy.system.devapi.keys_update',
+      coverageStatus: 'full',
+      businessCapability: 'confirm_required',
+      criticalDomain: false,
+      owner: 'dev-api',
+      targetMilestone: 'P1',
+    }
+  }
+  if (method === 'GET' && pathValue === '/api/marketplace/search') {
+    return {
+      operationIds: ['skills.catalog.search'],
+      authoritativePolicyId: 'policy.system.skills.catalog_search',
+      coverageStatus: 'full',
+      businessCapability: 'readable',
+      criticalDomain: false,
+      owner: 'marketplace',
+      targetMilestone: 'P1',
+    }
+  }
+
   // Interactive read-only MiniCheck verification in CitationSpanDrawer (tenant-isolated, no writes;
   // agents use `oc-cite check` over the research proxy rather than an oc-system operation).
   if (method === 'POST' && pathValue === '/api/me/research/verify-claim') {
@@ -1085,6 +1306,60 @@ function classifyCommercialRoute(route: RawCommercialRoute): RouteClassification
       criticalDomain: false,
       owner: 'workspace-core',
       targetMilestone: 'P1',
+    }
+  }
+
+  // ── 10b. User-facing pre-routes dispatched in `preRouteDispatch.ts` ──
+  if (pathValue === '/api/sessions/:id/swarm/command') {
+    return {
+      operationIds: [],
+      authoritativePolicyId: 'policy.session.swarm.command',
+      coverageStatus: 'partial',
+      businessCapability: 'direct_writable',
+      criticalDomain: false,
+      owner: 'workspace-core',
+      targetMilestone: 'P2-B',
+    }
+  }
+  if (
+    pathValue === '/api/sessions/:id/background-tasks' ||
+    pathValue === '/api/sessions/:id/codex-ultra'
+  ) {
+    return {
+      operationIds: [],
+      authoritativePolicyId: 'policy.session.background_tasks',
+      coverageStatus: 'partial',
+      businessCapability: 'readable',
+      criticalDomain: false,
+      owner: 'workspace-core',
+      targetMilestone: 'P2-B',
+    }
+  }
+  if (pathValue === '/api/agents/:id/browser/stream-ticket') {
+    return {
+      operationIds: [],
+      authoritativePolicyId: 'policy.agent.browser.stream_ticket',
+      coverageStatus: 'partial',
+      businessCapability: 'direct_writable',
+      criticalDomain: false,
+      owner: 'workspace-core',
+      targetMilestone: 'P2-B',
+    }
+  }
+  if (
+    pathValue === '/api/v1/' ||
+    pathValue === '/api/v1beta/' ||
+    pathValue === '/api/gemini/' ||
+    pathValue.startsWith('/api/anthropic/v1/')
+  ) {
+    return {
+      operationIds: [],
+      authoritativePolicyId: 'policy.devapi.external_gateway',
+      coverageStatus: 'partial',
+      businessCapability: isRead ? 'readable' : 'manual_only',
+      criticalDomain: false,
+      owner: 'dev-api',
+      targetMilestone: 'P2-C',
     }
   }
 
@@ -1290,10 +1565,41 @@ export function buildCommercialEntries(routerFile = ROUTER_TS): ActionParityEntr
   return entries
 }
 
-export function buildOrgEntries(): ActionParityEntry[] {
-  return ORG_ROUTES.map((route): ActionParityEntry => {
+const ORG_ROUTE_OPERATION_BINDINGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'GET:/api/org': ['org.summary.get'],
+  'GET:/api/org/members': ['org.members.list'],
+  'GET:/api/org/teams': ['org.teams.list'],
+  'GET:/api/org/invitations': ['org.invitations.list'],
+})
+
+export function buildOrgEntries(
+  routes: readonly (typeof ORG_ROUTES)[number][] = ORG_ROUTES,
+): ActionParityEntry[] {
+  return routes.map((route): ActionParityEntry => {
     const isRead = route.method === 'GET' || route.method === 'HEAD'
     const handlerName = route.handler.name || 'anonymousOrgHandler'
+    const routeKey = `${route.method}:${route.pattern}`
+    const boundOperationIds = ORG_ROUTE_OPERATION_BINDINGS[routeKey]
+
+    // Newly added org routes that are neither in the explicit legacy baseline nor bound to
+    // an operationId must fail closed as unresolved (blocking silent prefix auto-pass).
+    if (!LEGACY_ORG_ROUTE_KEYS.has(routeKey) && !boundOperationIds) {
+      return {
+        actionKey: `http_org:${routeKey}`,
+        sourceSurface: 'http_org',
+        method: route.method,
+        canonicalPath: route.pattern,
+        operationIds: [],
+        subAction: null,
+        businessHandler: `${handlerName}(minRole=${String(route.minRole)})`,
+        authoritativePolicyId: '',
+        coverageStatus: 'unresolved',
+        businessCapability: 'unverified',
+        criticalDomain: true,
+        owner: 'enterprise-org',
+        targetMilestone: 'P2-A',
+      }
+    }
 
     let authoritativePolicyId: string
     let coverageStatus: CoverageStatus
@@ -1318,28 +1624,28 @@ export function buildOrgEntries(): ActionParityEntry[] {
       targetMilestone = 'P3'
     } else if (route.minRole === 'admin') {
       authoritativePolicyId = isRead ? 'policy.org.admin.read' : 'policy.org.admin.write'
-      coverageStatus = 'partial'
+      coverageStatus = boundOperationIds ? 'full' : 'partial'
       businessCapability = isRead ? 'readable' : 'manual_only'
     } else if (route.minRole === 'member') {
       authoritativePolicyId = isRead ? 'policy.org.member.read' : 'policy.org.member.leave'
-      coverageStatus = 'partial'
+      coverageStatus = boundOperationIds ? 'full' : 'partial'
       businessCapability = isRead ? 'readable' : 'manual_only'
     } else {
       const isProvision = route.pattern === '/api/org/provision'
       authoritativePolicyId = isProvision
         ? 'policy.org.unaffiliated.provision_l3'
         : 'policy.org.unaffiliated.auth'
-      coverageStatus = isProvision ? 'manual_l3' : 'partial'
+      coverageStatus = isProvision ? 'manual_l3' : boundOperationIds ? 'full' : 'partial'
       businessCapability = isRead ? 'readable' : 'manual_only'
       targetMilestone = isProvision ? 'P3' : 'P2-A'
     }
 
     return {
-      actionKey: `http_org:${route.method}:${route.pattern}`,
+      actionKey: `http_org:${routeKey}`,
       sourceSurface: 'http_org',
       method: route.method,
       canonicalPath: route.pattern,
-      operationIds: [],
+      operationIds: boundOperationIds ? [...boundOperationIds] : [],
       subAction: null,
       businessHandler: `${handlerName}(minRole=${String(route.minRole)})`,
       authoritativePolicyId,
@@ -1352,33 +1658,12 @@ export function buildOrgEntries(): ActionParityEntry[] {
   })
 }
 
-/** Instantiate all 15 real `oc-system` operation groups without opening SQLite/PG. */
+/** Instantiate all real `oc-system` operation groups via the single-source factory in `assemble.ts`. */
 export function instantiateSystemOperations(): readonly SystemOperation[] {
-  const authorize = async () => {}
-  const runner: QueryRunner = {
-    query: async () => ({ rows: [], rowCount: 0, command: '', oid: 0, fields: [] }),
-  }
-  const ops: SystemOperation[] = [
-    ...preferenceOperations({ authorize, privacySupported: async () => true }),
-    ...systemReadOperations({ authorize }),
-    ...notificationOperations({ authorize }),
-    ...sessionMetadataOperations({ authorize, pgSessionsReady: true }),
-    ...sessionWriteOperations({ authorize, pgSessionsReady: true, runner }),
-    ...projectWriteOperations({ authorize, pgSessionsReady: true, runner }),
-    ...feedbackOperations({ authorize }),
-    ...pluginOperations({ authorize }),
-    ...remoteMcpOperations({ authorize, runner }),
-    ...accountAndDevApiOperations({ authorize, runner, isSelfhost: true }),
-    ...orgReadOperations({ authorize, runner }),
-    // Include conditional selfhost controls without creating a browser or live pool.
-    ...adminOperations({ authorize, runner, flow: () => undefined, remoteDriverV4: () => undefined }),
-    ...marketplaceReadOperations({ authorize }),
-    ...modelReadOperations({ authorize }),
-    ...stateReadOperations({ authorize }),
-  ]
-  // Validate via the real SystemOperationRegistry constructor (fail-closed on invalid/duplicate IDs).
-  new SystemOperationRegistry(ops)
-  return ops
+  return instantiateStaticSystemOperations({
+    includeSelfhostPoolControls: true,
+    wrapLegacyWrites: true,
+  })
 }
 
 export function getRegisteredSystemOperationIds(): ReadonlySet<string> {
@@ -1441,8 +1726,10 @@ function manualOwnerControl(label: string, methods: string) {
   }
 }
 
-export function buildGatewayBridgeEntries(): ActionParityEntry[] {
-  return BRIDGE_API_ALLOWLIST.map((rule): ActionParityEntry => {
+export function buildGatewayBridgeEntries(
+  rules: readonly (typeof BRIDGE_API_ALLOWLIST)[number][] = BRIDGE_API_ALLOWLIST,
+): ActionParityEntry[] {
+  return rules.map((rule): ActionParityEntry => {
     const methods = [...rule.methods].sort()
     const method = methods.length === 1 ? methods[0]! : 'ANY'
 
@@ -1488,7 +1775,7 @@ export function buildGatewayBridgeEntries(): ActionParityEntry[] {
       }
     }
 
-    if (rule.label.startsWith('/api/assistant/')) {
+    if (LEGACY_ASSISTANT_BRIDGE_LABELS.has(rule.label)) {
       const isRead = methods.every((m) => m === 'GET' || m === 'HEAD')
       return {
         actionKey: `gateway_bridge:${rule.label}`,
@@ -1782,25 +2069,55 @@ export function serializeActionParityInventory(inv: ActionParityInventoryFile): 
   return `${JSON.stringify(inv, null, 2)}\n`
 }
 
-export function writeActionParityBaseline(): ActionParityInventoryFile {
+const BASELINE_REFRESH_ALLOWED_DIFF_CODES: ReadonlySet<ValidationError['code']> = new Set([
+  'UNREGISTERED_ENTRY',
+  'MODIFIED_ENTRY',
+  'REMOVED_ENTRY',
+])
+
+export interface WriteActionParityBaselineOptions {
+  /** Skip comparison against existing baseline (only for initial bootstrap). */
+  bootstrap?: boolean
+  /** Optional override for existing baseline (for testing). */
+  existingBaseline?: ActionParityInventoryFile | null
+  /** Optional override for output path (for testing). */
+  outputPath?: string
+}
+
+export function writeActionParityBaseline(
+  options: WriteActionParityBaselineOptions = {},
+): ActionParityInventoryFile {
   const inv = buildCurrentActionParityInventory()
   const registeredOpIds = getRegisteredSystemOperationIds()
-  const selfErrors = validateActionParityInventory(inv, inv, registeredOpIds)
-  if (selfErrors.length > 0) {
+  const existingBaseline = options.bootstrap
+    ? null
+    : options.existingBaseline !== undefined
+      ? options.existingBaseline
+      : readActionParityBaseline()
+
+  const rawErrors = existingBaseline
+    ? validateActionParityInventory(inv, existingBaseline, registeredOpIds).filter(
+        (e) => !BASELINE_REFRESH_ALLOWED_DIFF_CODES.has(e.code),
+      )
+    : validateActionParityInventory(inv, inv, registeredOpIds)
+
+  if (rawErrors.length > 0) {
     throw new Error(
-      `action-parity-inventory self-validation failed (${selfErrors.length} errors):\n${selfErrors.map((e) => `  [${e.code}] ${e.actionKey}: ${e.message}`).join('\n')}`,
+      `action-parity-inventory ratchet/validation failed (${rawErrors.length} errors):\n${rawErrors.map((e) => `  [${e.code}] ${e.actionKey}: ${e.message}`).join('\n')}`,
     )
   }
-  fs.mkdirSync(path.dirname(ACTION_PARITY_BASELINE_JSON), { recursive: true })
-  fs.writeFileSync(ACTION_PARITY_BASELINE_JSON, serializeActionParityInventory(inv), 'utf8')
+  const targetPath = options.outputPath ?? ACTION_PARITY_BASELINE_JSON
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+  fs.writeFileSync(targetPath, serializeActionParityInventory(inv), 'utf8')
   return inv
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  const inv = writeActionParityBaseline()
+  const bootstrap = process.argv.includes('--bootstrap')
+  const inv = writeActionParityBaseline({ bootstrap })
   // eslint-disable-next-line no-console
   console.log(
-    `[action-parity-inventory] wrote ${inv.summary.totalEntries} entries to ${ACTION_PARITY_BASELINE_JSON}`,
+    `[action-parity-inventory] wrote ${inv.summary.totalEntries} entries to ${ACTION_PARITY_BASELINE_JSON}${bootstrap ? ' (--bootstrap)' : ''}`,
   )
   // eslint-disable-next-line no-console
   console.log(JSON.stringify(inv.summary, null, 2))

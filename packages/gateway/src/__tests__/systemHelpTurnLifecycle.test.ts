@@ -7,7 +7,7 @@ import { CcbAdapter } from '../engine/ccbAdapter.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import type { SubprocessRunner } from '../subprocessRunner.js'
 import { issueParentCallerToken } from '../delegateContext.js'
-import { SystemHelpRelay, setSystemHelpRelay } from '../systemHelpRelay.js'
+import { SystemHelpRelay, SystemHelpRelayError, setSystemHelpRelay } from '../systemHelpRelay.js'
 import { MinimalPrivacyRunner } from './fixtures/minimalPrivacyRunner.js'
 class IsolatedRunner extends MinimalPrivacyRunner {
   isRunning = true
@@ -49,6 +49,8 @@ function fixture(t: import('node:test').TestContext) {
     submitted()
   }
   const catalog = () => relay.requestMcp(signedCaller, { command: { kind: 'catalog' } })
+  const mcpCommand = (command: Record<string, unknown>, turnRef?: string) =>
+    relay.requestMcp(signedCaller, { command, ...(turnRef ? { turnRef } : {}) })
   const run = () => (manager as unknown as { _runOneTurn: (...args: unknown[]) => Promise<void> })._runOneTurn(session, 'synthetic request', () => {}, 'synthetic-request', 'a'.repeat(32), undefined, undefined, undefined, undefined, 'synthetic-turn')
   let lastContext: { nonce: string; context: string } | undefined
   const request = () => {
@@ -64,7 +66,7 @@ function fixture(t: import('node:test').TestContext) {
     return relay.request({ nonce: payload.nonce, context: payload.context, command: { kind: 'catalog' } })
   }
   t.after(async () => { end(); await manager.shutdownAll() })
-  return { manager, raw, runner, session, map, relay, run, started, request, catalog }
+  return { manager, raw, runner, session, map, relay, run, started, request, catalog, mcpCommand }
 }
 test('real turn orchestration exposes help only during its current runner attempt and revokes it before completion persistence', { timeout: 5000 }, async t => {
   const f = fixture(t); const running = f.run(); await Promise.race([f.started, running])
@@ -92,14 +94,30 @@ test('synchronous engine submission failure revokes help and detaches the turn l
   assert.equal(f.runner.listenerCount('activity'), 0)
 })
 
-test('read-only turn never enrolls a signed MCP caller', { timeout: 5000 }, async t => {
+test('read-only turn allows read-only MCP catalog/read while blocking prepare/apply and CLI attempt files', { timeout: 5000 }, async t => {
   const f = fixture(t)
   f.session._turnReadOnly = true
   const running = f.run()
-  await Promise.race([f.started, running])
+  try {
+    await Promise.race([f.started, running])
+    const cat = await f.catalog() as { turnRef: string }
+    assert.ok(cat.turnRef)
+    for (const writeKind of ['prepare', 'apply'] as const) {
+      await assert.rejects(
+        f.mcpCommand({
+          kind: writeKind,
+          operationId: 'preferences.update',
+          args: { theme: 'dark' },
+          idempotencyKey: `ro-lifecycle-${writeKind}`,
+        }, cat.turnRef),
+        (err: unknown) => err instanceof SystemHelpRelayError && err.details?.upstreamCode === 'FORBIDDEN',
+      )
+    }
+    assert.equal(f.relay.activeAttemptContextFile(f.session.sessionKey), undefined)
+    await assert.rejects(f.request())
+  } finally {
+    f.raw.finish()
+    await running
+  }
   await assert.rejects(f.catalog())
-  assert.equal(f.relay.activeAttemptContextFile(f.session.sessionKey), undefined)
-  await assert.rejects(f.request())
-  f.raw.finish()
-  await running
 })

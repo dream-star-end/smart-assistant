@@ -146,12 +146,13 @@ export function issueDelegateContextToken(input: {
   return `${payload}.${signPayload(payload)}`
 }
 
-/** Normal, top-level platform MCP only. Generic delegate tokens and consult
- * tokens are never registered. Fingerprints are local, not bearer tokens. */
+/** Platform MCP caller tokens (depth >= 0; delegated depth > 0 callers remain
+ * strictly read-only at systemHelpRelay/systemProposal). Generic delegate and
+ * consult tokens are never registered. Fingerprints are local, not bearer tokens. */
 export function issueMcpCallerToken(input: Parameters<typeof issueDelegateContextToken>[0]): string {
   const token = issueDelegateContextToken(input)
   const scope = mcpScope.getStore()
-  if (scope && input.depth === 0 && scope.sessionKey === input.sessionKey &&
+  if (scope && input.depth >= 0 && scope.sessionKey === input.sessionKey &&
       scope.agentId === input.agentId && scope.traceId === input.traceId) {
     scope.callers.add(hashConsultTurnToken(token))
   }

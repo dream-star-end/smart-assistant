@@ -198,12 +198,17 @@ export class ParsedUiCard {
   tableRows: string[][] = [];
 }
 
+export function isSystemActionUiCardType(rawType: string): boolean {
+  const lower: string = rawType.trim().toLowerCase();
+  return lower === 'system_action' || lower === 'system_proposal';
+}
+
 export function isApprovalUiCardType(rawType: string): boolean {
   const lower: string = rawType.trim().toLowerCase();
   return (
     lower === 'task_approval' ||
     lower === 'governance_approval' ||
-    lower === 'system_proposal'
+    isSystemActionUiCardType(lower)
   );
 }
 
@@ -433,34 +438,46 @@ export function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
 
     if (isApprovalUiCardType(resolvedType)) {
       card.kind = 'approval';
-      const fallbackTitle: string = resolvedType === 'system_proposal'
-        ? '系统设置变更确认'
-        : (resolvedType === 'governance_approval' ? '高风险操作审批' : '任务审批确认');
+      const isSysAction: boolean = isSystemActionUiCardType(resolvedType);
+      const fallbackTitle: string = resolvedType === 'system_action'
+        ? '系统操作确认'
+        : (resolvedType === 'system_proposal'
+          ? '系统设置变更确认'
+          : (resolvedType === 'governance_approval' ? '高风险操作审批' : '任务审批确认'));
       card.title = firstNonEmpty(
         safeStr(obj.title),
         safeStr(obj.heading),
         firstNonEmpty(safeStr(obj.name), fallbackTitle)
       );
-      card.approvalTicketId = firstNonEmpty(
-        safeStr(obj.ticketId),
-        safeStr(obj.ticket_id),
-        firstNonEmpty(
-          safeStr(obj.identifier),
-          safeStr(obj.reference),
-          firstNonEmpty(safeStr(obj.proposalId), safeStr(obj.proposal_id), safeStr(obj.id))
+      card.approvalTicketId = isSysAction
+        ? firstNonEmpty(
+          safeStr(obj.proposalId),
+          safeStr(obj.proposal_id),
+          firstNonEmpty(safeStr(obj.reference), safeStr(obj.id))
         )
-      );
+        : firstNonEmpty(
+          safeStr(obj.ticketId),
+          safeStr(obj.ticket_id),
+          firstNonEmpty(
+            safeStr(obj.identifier),
+            safeStr(obj.reference),
+            firstNonEmpty(safeStr(obj.proposalId), safeStr(obj.proposal_id), safeStr(obj.id))
+          )
+        );
       card.approvalAction = safeStr(obj.action);
       card.approvalRiskLevel = firstNonEmpty(safeStr(obj.riskLevel), safeStr(obj.risk_level));
       card.approvalStatus = safeStr(obj.status);
-      const defaultSubtitle: string = resolvedType === 'system_proposal'
-        ? '系统变更 · 确认后生效'
+      const defaultSubtitle: string = isSysAction
+        ? '系统操作 · 需网页端安全确认'
         : (resolvedType === 'governance_approval' ? '高风险审批 · 需本人确认' : '任务审批 · 确认后执行');
       card.subtitle = firstNonEmpty(
         safeStr(obj.subtitle),
         card.approvalAction,
         defaultSubtitle
       );
+      const defaultBody: string = isSysAction
+        ? '该系统操作需在网页端完成安全核验后才会生效，请前往网页端查看完整变更明细并确认。'
+        : '该操作需要你确认后才会执行。';
       card.body = firstNonEmpty(
         safeStr(obj.summary),
         safeStr(obj.impact),
@@ -470,7 +487,7 @@ export function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
           firstNonEmpty(
             safeStr(obj.body),
             safeStr(obj.message),
-            firstNonEmpty(safeStr(obj.text), '该操作需要你确认后才会执行。')
+            firstNonEmpty(safeStr(obj.text), defaultBody)
           )
         )
       );

@@ -74,6 +74,7 @@ describe('OCV5-980: MCP tool schema slimming & static filtering', () => {
     assert.equal(subNames.has('skill_search'), true)
     assert.equal(subNames.has('task_list'), true)
     assert.equal(subNames.has('list_reminders'), true)
+    assert.equal(subNames.has('system_proposal'), true)
 
     // Root session (depth=0) keeps all tools
     const rootList = filterMemoryMcpTools(TOOLS, { delegationDepth: 0 })

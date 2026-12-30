@@ -57,6 +57,8 @@ export interface AssembleSystemOperationsDeps {
   isSelfhost?: boolean
   onSessionsDeleted?: (owner: string, sessionIds: readonly string[]) => void
   privacySupported(userId: string): Promise<boolean>
+  /** Optional runtime gate for background writers; when omitted, explicit confirmation + Auto-Dream entitlement/availability apply. */
+  backgroundApprovalReady?: (userId: string) => Promise<boolean>
   pool?: Pick<Pool, 'connect' | 'query'>
   env?: NodeJS.ProcessEnv
   writeControls?: SystemActionWriteControls
@@ -64,10 +66,205 @@ export interface AssembleSystemOperationsDeps {
   onMultiActiveOrgsAlert?: (event: OrgMultiActiveAlertEvent) => void
 }
 
+export interface SystemOperationFactoryEntry {
+  readonly name: string
+  readonly build: () => SystemOperation[]
+}
+
+export interface StaticSystemOperationOptions {
+  /** Include conditional selfhost pool controls (`flow` & `remoteDriverV4`) without opening live pools. Defaults to `true`. */
+  readonly includeSelfhostPoolControls?: boolean
+  /** Route legacy writes through `wrapLegacyWriteOperations` so effective `riskTier` & `policyId` match runtime. Defaults to `true`. */
+  readonly wrapLegacyWrites?: boolean
+  readonly flavor?: SystemActionFlavor
+  readonly writeControls?: SystemActionWriteControls
+  readonly env?: NodeJS.ProcessEnv
+}
+
+interface InternalOperationFactoriesParams {
+  authorize: (actor: SystemActor) => Promise<void>
+  runner: QueryRunner
+  pgSessionsReady: boolean
+  privacySupported: (userId: string) => Promise<boolean>
+  backgroundApprovalReady?: (userId: string) => Promise<boolean>
+  checkAutoDreamFeature?: (
+    userId: string,
+    mode: { legacyEnabled: boolean; optimizerEnabled: boolean },
+  ) => Promise<{ eligible: boolean; available: boolean }>
+  modelReads?: SystemModelReadSources
+  stateReads?: SystemStateReadSources
+  pluginRuntime?: Pick<PluginRuntimeFacade, 'management'>
+  isSelfhost?: boolean
+  onSessionsDeleted?: (owner: string, sessionIds: readonly string[]) => void
+  pool?: Pick<Pool, 'connect' | 'query'>
+  onMultiActiveOrgsAlert?: (event: OrgMultiActiveAlertEvent) => void
+  adminFlow?: AdminOperationDeps['flow']
+  adminRemoteDriverV4?: AdminOperationDeps['remoteDriverV4']
+}
+
+function buildOperationFactoryEntries(
+  params: InternalOperationFactoriesParams,
+): readonly SystemOperationFactoryEntry[] {
+  return [
+    {
+      name: 'preferences',
+      build: () =>
+        preferenceOperations({
+          authorize: params.authorize,
+          runner: params.runner,
+          privacySupported: params.privacySupported,
+          ...(params.backgroundApprovalReady
+            ? { backgroundApprovalReady: params.backgroundApprovalReady }
+            : {}),
+          ...(params.checkAutoDreamFeature
+            ? { checkAutoDreamFeature: params.checkAutoDreamFeature }
+            : {}),
+        }),
+    },
+    {
+      name: 'systemRead',
+      build: () => systemReadOperations({ authorize: params.authorize, runner: params.runner }),
+    },
+    {
+      name: 'notifications',
+      build: () => notificationOperations({ authorize: params.authorize }),
+    },
+    {
+      name: 'sessionMetadata',
+      build: () =>
+        sessionMetadataOperations({
+          authorize: params.authorize,
+          pgSessionsReady: params.pgSessionsReady,
+        }),
+    },
+    {
+      name: 'sessionWrite',
+      build: () =>
+        sessionWriteOperations({
+          authorize: params.authorize,
+          pgSessionsReady: params.pgSessionsReady,
+          runner: params.runner,
+          modelReads: params.modelReads,
+          onSessionsDeleted: params.onSessionsDeleted,
+        }),
+    },
+    {
+      name: 'projectWrite',
+      build: () =>
+        projectWriteOperations({
+          authorize: params.authorize,
+          pgSessionsReady: params.pgSessionsReady,
+          runner: params.runner,
+        }),
+    },
+    {
+      name: 'feedback',
+      build: () => feedbackOperations({ authorize: params.authorize }),
+    },
+    {
+      name: 'plugins',
+      build: () =>
+        pluginOperations({ authorize: params.authorize, pluginRuntime: params.pluginRuntime }),
+    },
+    {
+      name: 'remoteMcp',
+      build: () => remoteMcpOperations({ authorize: params.authorize, runner: params.runner }),
+    },
+    {
+      name: 'accountAndDevApi',
+      build: () =>
+        accountAndDevApiOperations({
+          authorize: params.authorize,
+          runner: params.runner,
+          isSelfhost: params.isSelfhost,
+        }),
+    },
+    {
+      name: 'orgRead',
+      build: () =>
+        orgReadOperations({
+          authorize: params.authorize,
+          runner: params.runner,
+          pool: params.pool,
+          onMultiActiveOrgsAlert: params.onMultiActiveOrgsAlert,
+        }),
+    },
+    {
+      name: 'admin',
+      build: () =>
+        adminOperations({
+          authorize: params.authorize,
+          runner: params.runner,
+          ...(params.adminFlow ? { flow: params.adminFlow } : {}),
+          ...(params.adminRemoteDriverV4 ? { remoteDriverV4: params.adminRemoteDriverV4 } : {}),
+        }),
+    },
+    {
+      name: 'marketplaceRead',
+      build: () => marketplaceReadOperations({ authorize: params.authorize, runner: params.runner }),
+    },
+    {
+      name: 'modelRead',
+      build: () => modelReadOperations({ authorize: params.authorize, sources: params.modelReads }),
+    },
+    {
+      name: 'stateRead',
+      build: () => stateReadOperations({ authorize: params.authorize, sources: params.stateReads }),
+    },
+  ]
+}
+
 /**
- * Assemble the 53 common operations and optional personal pool controls behind the same P0 gate:
- * - 3 native `WriteCapabilitySpec` writes (`preferences.update`, `notifications.read-all`, `mcp.remote.create`)
- * - 20 common legacy writes and owner-only pool writes wrapped via `wrapLegacyWriteOperations` (`wrappedByLegacyWriteGate: true`, explicit self-service allowlist for direct apply).
+ * Single-source static operation factories (zero DB/SQLite/PG I/O) shared by
+ * `action-parity-inventory.ts` and `sync-system-capabilities.ts`.
+ */
+export function createStaticSystemOperationFactories(
+  options: StaticSystemOperationOptions = {},
+): readonly SystemOperationFactoryEntry[] {
+  const authorize = async () => {}
+  const runner: QueryRunner = {
+    query: async () => ({ rows: [], rowCount: 0, command: '', oid: 0, fields: [] }),
+  }
+  const includePoolControls = options.includeSelfhostPoolControls !== false
+  return buildOperationFactoryEntries({
+    authorize,
+    runner,
+    pgSessionsReady: true,
+    privacySupported: async () => true,
+    isSelfhost: true,
+    ...(includePoolControls
+      ? {
+          adminFlow: () => undefined,
+          adminRemoteDriverV4: () => undefined,
+        }
+      : {}),
+  })
+}
+
+/**
+ * Instantiate and registry-validate all static system operations without opening SQLite/PG.
+ * Single authoritative source for parity inventories, capability matrix sync, and governance checks.
+ */
+export function instantiateStaticSystemOperations(
+  options: StaticSystemOperationOptions = {},
+): readonly SystemOperation[] {
+  const rawOperations = createStaticSystemOperationFactories(options).flatMap(entry => entry.build())
+  const operations =
+    options.wrapLegacyWrites === false
+      ? rawOperations
+      : wrapLegacyWriteOperations(rawOperations, {
+          flavor: options.flavor ?? 'dogfood',
+          writeControls: options.writeControls ?? resolveSystemActionWriteControls(options.env),
+        })
+  // Validate via the real SystemOperationRegistry constructor (fail-closed on invalid/duplicate IDs).
+  new SystemOperationRegistry(operations)
+  return operations
+}
+
+/**
+ * Assemble all common operations and optional personal pool controls behind the same P0 gate:
+ * - Native `WriteCapabilitySpec` writes (`preferences.update`, `notifications.read-all`, `mcp.remote.create`)
+ * - Legacy writes and owner-only pool writes wrapped via `wrapLegacyWriteOperations` (`wrappedByLegacyWriteGate: true`, explicit self-service allowlist for direct apply).
  */
 export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): SystemOperation[] {
   const authorize = makeAuthorizeSystemActor(deps.runner)
@@ -81,32 +278,28 @@ export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): Sy
     deps.flavor ?? (deps.isSelfhost === false ? 'prod' : 'dogfood')
   const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env)
 
-  const rawOperations: SystemOperation[] = [
-    ...preferenceOperations({
-      authorize, runner: deps.runner, privacySupported: deps.privacySupported,
-      checkAutoDreamFeature: (id, mode) => getAutoDreamFeature(id, mode.legacyEnabled, mode.optimizerEnabled),
-    }),
-    ...systemReadOperations({ authorize, runner: deps.runner }),
-    ...notificationOperations({ authorize }),
-    ...sessionMetadataOperations({ authorize, pgSessionsReady }),
-    ...sessionWriteOperations({ authorize, pgSessionsReady, runner: deps.runner, modelReads: deps.modelReads, onSessionsDeleted: deps.onSessionsDeleted }),
-    ...projectWriteOperations({ authorize, pgSessionsReady, runner: deps.runner }),
-    ...feedbackOperations({ authorize }),
-    ...pluginOperations({ authorize, pluginRuntime: deps.pluginRuntime }),
-    ...remoteMcpOperations({ authorize, runner: deps.runner }),
-    ...accountAndDevApiOperations({ authorize, runner: deps.runner, isSelfhost: deps.isSelfhost }),
-    ...orgReadOperations({ authorize, runner: deps.runner, pool: effectivePool, onMultiActiveOrgsAlert: deps.onMultiActiveOrgsAlert }),
-    ...adminOperations({
-      authorize, runner: deps.runner,
-      ...(deps.isSelfhost === true && effectiveFlavor === 'dogfood' && deps.flowHub?.poolView()
-        ? { flow: () => deps.flowHub } : {}),
-      ...(deps.isSelfhost === true && effectiveFlavor === 'dogfood' && deps.remoteDriverV4
-        ? { remoteDriverV4: deps.remoteDriverV4 } : {}),
-    }),
-    ...marketplaceReadOperations({ authorize, runner: deps.runner }),
-    ...modelReadOperations({ authorize, sources: deps.modelReads }),
-    ...stateReadOperations({ authorize, sources: deps.stateReads }),
-  ]
+  const rawOperations: SystemOperation[] = buildOperationFactoryEntries({
+    authorize,
+    runner: deps.runner,
+    pgSessionsReady,
+    privacySupported: deps.privacySupported,
+    backgroundApprovalReady: deps.backgroundApprovalReady,
+    checkAutoDreamFeature: (id, mode) =>
+      getAutoDreamFeature(id, mode.legacyEnabled, mode.optimizerEnabled),
+    modelReads: deps.modelReads,
+    stateReads: deps.stateReads,
+    pluginRuntime: deps.pluginRuntime,
+    isSelfhost: deps.isSelfhost,
+    onSessionsDeleted: deps.onSessionsDeleted,
+    pool: effectivePool,
+    onMultiActiveOrgsAlert: deps.onMultiActiveOrgsAlert,
+    ...(deps.isSelfhost === true && effectiveFlavor === 'dogfood' && deps.flowHub?.poolView()
+      ? { adminFlow: () => deps.flowHub }
+      : {}),
+    ...(deps.isSelfhost === true && effectiveFlavor === 'dogfood' && deps.remoteDriverV4
+      ? { adminRemoteDriverV4: deps.remoteDriverV4 }
+      : {}),
+  }).flatMap(entry => entry.build())
 
   return wrapLegacyWriteOperations(rawOperations, {
     flavor: effectiveFlavor,

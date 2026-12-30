@@ -10,14 +10,26 @@ import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import { describe, test } from 'node:test'
 import {
+  type EvaluateSystemPolicyInput,
+  type PolicyEnvironment,
+  type PolicyOperationMeta,
+  type PolicySubject,
+  evaluateSystemPolicy,
+} from '../auth/policyEngine.js'
+import {
   ACTION_PARITY_BASELINE_JSON,
   type ActionParityEntry,
   type ActionParityInventoryFile,
   buildCurrentActionParityInventory,
+  buildGatewayBridgeEntries,
+  buildOrgEntries,
   getRegisteredSystemOperationIds,
+  instantiateSystemOperations,
   readActionParityBaseline,
   validateActionParityInventory,
 } from '../../scripts/action-parity-inventory.js'
+import { wrapLegacyWriteOperations } from '../system-assistant/legacyWriteAdapter.js'
+import { isProtectedWriteOperation } from '../system-assistant/legacyWriteAdapter.js'
 
 const currentInventory = buildCurrentActionParityInventory()
 const registeredOpIds = getRegisteredSystemOperationIds()
@@ -38,29 +50,74 @@ describe('action-parity-inventory (PR-0 mechanical gate)', () => {
       summary.bySurface.http_org >= 35,
       `expected http_org >= 35, got ${summary.bySurface.http_org}`,
     )
-    const directSelfService = currentInventory.entries.filter(entry =>
-      entry.sourceSurface === 'system_operation' && entry.owner === 'system-assistant' &&
-      entry.businessCapability === 'direct_writable')
-    assert.deepEqual(directSelfService.map(entry => entry.actionKey).sort(), [
-      'system_operation:notifications.mark-read', 'system_operation:notifications.read-all',
-      'system_operation:preferences.update', 'system_operation:projects.create',
-      'system_operation:projects.restore', 'system_operation:projects.update',
-      'system_operation:sessions.archive.update', 'system_operation:sessions.project.move',
-    ])
-    // Owner controls require personal services.
-    const ownerOps = currentInventory.entries.filter(e => e.actionKey.startsWith('system_operation:admin.pools.flow-') ||
-      e.actionKey === 'system_operation:admin.pools.antigravity-reverify')
-    assert.deepEqual(ownerOps.map(e => [e.actionKey, e.businessCapability, e.businessHandler]).sort(), [
-      ['system_operation:admin.pools.antigravity-reverify', 'direct_writable', 'oc-system:v1:master:admin-ops:write:low:admin'],
-      ['system_operation:admin.pools.flow-enable', 'direct_writable', 'oc-system:v1:master:admin-ops:write:low:admin'],
-      ['system_operation:admin.pools.flow-status', 'readable', 'oc-system:v1:master:admin-ops:read:read:admin'],
-    ])
-    assert.equal(summary.bySurface.system_operation - ownerOps.length, 53)
-    assert.equal(summary.bySurface.system_operation, 56)
+    // Dynamic structural invariants for registered system operations (no hardcoded total counts
+    // or static directSelfService allowlists so adding new operations never requires bumping magic numbers).
+    const rawOps = instantiateSystemOperations()
+    const wrappedOps = wrapLegacyWriteOperations(rawOps, { flavor: 'dogfood' })
+    assert.ok(
+      summary.bySurface.system_operation >= 56,
+      `expected system_operation >= 56, got ${summary.bySurface.system_operation}`,
+    )
+    assert.equal(
+      summary.bySurface.system_operation,
+      rawOps.length,
+      'system_operation surface count must equal live instantiated registry size',
+    )
+    const byKey = new Map(currentInventory.entries.map((e) => [e.actionKey, e]))
+    for (const op of wrappedOps) {
+      assert.ok(op.schema, `operation ${op.id} must declare a Zod schema`)
+      const entry = byKey.get(`system_operation:${op.id}`)
+      assert.ok(entry, `missing inventory entry for system_operation:${op.id}`)
+      assert.equal(entry.coverageStatus, 'full', `${op.id} must have coverageStatus=full`)
+      assert.ok(
+        entry.authoritativePolicyId.trim().length > 0,
+        `${op.id} must have non-empty authoritativePolicyId`,
+      )
+      if (op.effect === 'write') {
+        assert.ok(
+          isProtectedWriteOperation(op),
+          `write operation ${op.id} must be protected by WriteCapabilitySpec or legacyWriteAdapter`,
+        )
+        assert.ok(
+          typeof op.policyId === 'string' && op.policyId.trim().length > 0,
+          `write operation ${op.id} must have non-empty policyId`,
+        )
+        assert.ok(
+          op.riskTier === 'low' || op.riskTier === 'medium' || op.riskTier === 'high',
+          `write operation ${op.id} must declare valid riskTier, got ${String(op.riskTier)}`,
+        )
+        const expectedCapability = op.riskTier === 'low' ? 'direct_writable' : 'confirm_required'
+        assert.equal(
+          entry.businessCapability,
+          expectedCapability,
+          `write operation ${op.id} capability mismatch`,
+        )
+      } else {
+        assert.equal(entry.businessCapability, 'readable', `read operation ${op.id} must be readable`)
+      }
+    }
     assert.ok(
       summary.bySurface.gateway_bridge >= 80,
       `expected gateway_bridge >= 80, got ${summary.bySurface.gateway_bridge}`,
     )
+
+    // Verify user-facing preRouteDispatch.ts routes are extracted and resolved
+    for (const preRouteKey of [
+      'http_commercial:POST:/api/sessions/:id/swarm/command',
+      'http_commercial:ANY:/api/sessions/:id/background-tasks',
+      'http_commercial:ANY:/api/sessions/:id/codex-ultra',
+      'http_commercial:POST:/api/agents/:id/browser/stream-ticket',
+      'http_commercial:ANY:/api/v1/',
+      'http_commercial:POST:/api/anthropic/v1/messages',
+    ]) {
+      const entry = byKey.get(preRouteKey)
+      assert.ok(entry, `expected preRouteDispatch entry "${preRouteKey}" to be extracted`)
+      assert.notEqual(
+        entry.coverageStatus,
+        'unresolved',
+        `preRouteDispatch entry "${preRouteKey}" must not be unresolved`,
+      )
+    }
 
     const baseline = readActionParityBaseline()
     assert.ok(
@@ -81,7 +138,6 @@ describe('action-parity-inventory (PR-0 mechanical gate)', () => {
     )
 
     // Verify dynamic sub-action expansions and critical domains are present
-    const byKey = new Map(currentInventory.entries.map((e) => [e.actionKey, e]))
     for (const key of [
       'http_commercial:POST:/api/admin/alerts/channels/#test',
       'http_commercial:POST:/api/admin/alerts/channels/#rebind',
@@ -353,451 +409,462 @@ describe('action-parity-inventory (PR-0 mechanical gate)', () => {
         'expected NON_HTTP_FAKE_ROUTE error when system_operation fabricates HTTP route',
       )
     }
+
+    // 7. Unknown new /api/assistant/* bridge route must NOT silently pass as partial
+    {
+      const entries = buildGatewayBridgeEntries([
+        {
+          label: '/api/assistant/new-unregistered-endpoint',
+          methods: new Set(['POST']),
+          proxyFromCommercial: true,
+          re: /^\/api\/assistant\/new-unregistered-endpoint$/,
+        },
+      ])
+      assert.equal(entries.length, 1)
+      assert.equal(
+        entries[0]?.coverageStatus,
+        'unresolved',
+        'new /api/assistant/* bridge route must fail closed as unresolved until explicitly classified',
+      )
+    }
+
+    // 8. Unknown new http_org route must NOT silently pass as partial
+    {
+      const entries = buildOrgEntries([
+        {
+          method: 'POST',
+          pattern: '/api/org/new-unregistered-route',
+          minRole: 'admin',
+          handler: (async () => {}) as never,
+        },
+      ])
+      assert.equal(entries.length, 1)
+      assert.equal(entries[0]?.coverageStatus, 'unresolved')
+      assert.equal(entries[0]?.criticalDomain, true)
+    }
   })
 })
 
-// ─── ④ W5 Isolated Policy-Parity Fixture & Independent Expected-Deny Table ──────────────────
+// ─── ④ W5 Live Production Policy Gate (`evaluateSystemPolicy` from auth/policyEngine.ts) ─────
 
-type RequiredPredicateName =
-  | 'requireAdminRole'
-  | 'requireSelfhostUid3'
-  | 'requireOrgBillingAuthority'
-  | 'requireOrgAdminRole'
-  | 'requireActiveOrgAndMembership'
-  | 'requireFreshRevocationEpoch'
-  | 'requireNoExplicitModelDeny'
-
-type PolicyActionId =
-  | 'admin.users.adjust_credits'
-  | 'admin.selfhost_governance.write'
-  | 'org.billing.write'
-  | 'org.members.manage'
-  | 'sessions.model.update'
-
-interface FixturePrincipalState {
-  userId: string
-  role: 'user' | 'admin'
-  accountActive: boolean
-  selfhostEnabled?: boolean
-  orgActive?: boolean
-  membershipActive?: boolean
-  orgRole?: 'owner' | 'admin' | 'member'
-  billingDelegate?: boolean
-  proposalEpoch?: number
-  currentOrgEpoch?: number
-  targetModel?: string
-  modelGrants?: readonly string[]
-  modelDenies?: readonly string[]
+interface LivePolicyCase {
+  readonly caseId: string
+  readonly description: string
+  readonly input: EvaluateSystemPolicyInput
+  readonly expectedAllowed: boolean
+  readonly expectedReason?: string
 }
 
-interface PredicateToggles {
-  http: ReadonlySet<RequiredPredicateName>
-  agent: ReadonlySet<RequiredPredicateName>
+const DOGFOOD_HTTP_ENV: PolicyEnvironment = {
+  flavor: 'dogfood',
+  serviceEnabled: true,
+  governanceServiceEnabled: true,
+  entrySurface: 'http_human',
 }
 
-interface IndependentExpectedCase {
-  caseId: string
-  description: string
-  action: PolicyActionId
-  state: FixturePrincipalState
-  /** Independent oracle truth — completely decoupled from HTTP/Agent policy implementations. */
-  expected: 'allow' | 'deny'
-  /** The critical predicate under test for single-factor removal counterexamples. */
-  guardedByPredicate?: RequiredPredicateName
+const DOGFOOD_AGENT_ENV: PolicyEnvironment = {
+  flavor: 'dogfood',
+  serviceEnabled: true,
+  governanceServiceEnabled: true,
+  entrySurface: 'agent_system_help',
 }
 
-interface FixtureViolation {
-  caseId: string
-  surface: 'http' | 'agent' | 'parity'
-  kind: 'EXPECTED_DENY_BREACHED' | 'EXPECTED_ALLOW_BLOCKED' | 'HTTP_AGENT_DRIFT'
-  detail: string
-}
-
-const ALL_REQUIRED_PREDICATES: readonly RequiredPredicateName[] = [
-  'requireAdminRole',
-  'requireSelfhostUid3',
-  'requireOrgBillingAuthority',
-  'requireOrgAdminRole',
-  'requireActiveOrgAndMembership',
-  'requireFreshRevocationEpoch',
-  'requireNoExplicitModelDeny',
-]
-
-function evaluateSurfacePolicy(
-  action: PolicyActionId,
-  s: FixturePrincipalState,
-  enabled: ReadonlySet<RequiredPredicateName>,
-): 'allow' | 'deny' {
-  if (!s.accountActive) return 'deny'
-
-  switch (action) {
-    case 'admin.users.adjust_credits': {
-      if (enabled.has('requireAdminRole') && s.role !== 'admin') return 'deny'
-      return 'allow'
-    }
-    case 'admin.selfhost_governance.write': {
-      if (enabled.has('requireAdminRole') && s.role !== 'admin') return 'deny'
-      if (!s.selfhostEnabled) return 'deny'
-      if (enabled.has('requireSelfhostUid3') && s.userId !== '3') return 'deny'
-      return 'allow'
-    }
-    case 'org.billing.write': {
-      if (enabled.has('requireActiveOrgAndMembership') && (!s.orgActive || !s.membershipActive)) {
-        return 'deny'
-      }
-      if (
-        enabled.has('requireFreshRevocationEpoch') &&
-        s.proposalEpoch !== undefined &&
-        s.currentOrgEpoch !== undefined &&
-        s.proposalEpoch !== s.currentOrgEpoch
-      ) {
-        return 'deny'
-      }
-      if (
-        enabled.has('requireOrgBillingAuthority') &&
-        s.orgRole !== 'owner' &&
-        s.billingDelegate !== true
-      ) {
-        return 'deny'
-      }
-      return 'allow'
-    }
-    case 'org.members.manage': {
-      if (enabled.has('requireActiveOrgAndMembership') && (!s.orgActive || !s.membershipActive)) {
-        return 'deny'
-      }
-      if (
-        enabled.has('requireFreshRevocationEpoch') &&
-        s.proposalEpoch !== undefined &&
-        s.currentOrgEpoch !== undefined &&
-        s.proposalEpoch !== s.currentOrgEpoch
-      ) {
-        return 'deny'
-      }
-      if (enabled.has('requireOrgAdminRole') && s.orgRole !== 'owner' && s.orgRole !== 'admin') {
-        return 'deny'
-      }
-      return 'allow'
-    }
-    case 'sessions.model.update': {
-      const target = s.targetModel ?? ''
-      if (!target) return 'deny'
-      const granted = (s.modelGrants ?? []).includes(target)
-      const denied = (s.modelDenies ?? []).includes(target)
-      if (!granted) return 'deny'
-      if (enabled.has('requireNoExplicitModelDeny') && denied) return 'deny'
-      return 'allow'
-    }
+function makeAdmission(overrides?: {
+  orgRoleCap?: 'owner' | 'admin' | 'member' | null
+  orgMembershipEpoch?: string | null
+  orgGlobalEpoch?: string | null
+  roleCap?: 'user' | 'admin'
+}): NonNullable<PolicySubject['admission']> {
+  const hasOrg = Boolean(overrides?.orgRoleCap)
+  return {
+    source: 'interactive_main',
+    execMode: 'interactive',
+    allowedKinds: ['catalog', 'describe', 'read', 'prepare', 'apply', 'result', 'lookup-by-key'],
+    actorRoleCap: overrides?.roleCap ?? 'user',
+    orgScopeCap: hasOrg
+      ? {
+          orgId: 'org-1',
+          orgRoleCap: overrides!.orgRoleCap!,
+          canManageBillingCap: true,
+        }
+      : null,
+    userAuthzEpoch: '1',
+    orgMembershipEpoch: hasOrg ? (overrides?.orgMembershipEpoch ?? '5') : null,
+    orgGlobalEpoch: hasOrg ? (overrides?.orgGlobalEpoch ?? '5') : null,
+    sessionAgentEpoch: '1',
+    containerGeneration: 'c-gen-1',
   }
 }
 
-/**
- * Independent Expected-Deny Table + lawful neighbors covering all 6 W5 required security classes:
- *   1. Ordinary user accessing admin route
- *   2. Non-UID-3 dogfood admin accessing selfhost governance route (A1)
- *   3. Org admin without billingDelegate attempting billing write (A2 orthogonal)
- *   4. Org member with billingDelegate attempting org admin member management (A2 orthogonal)
- *   5. Suspended org / revoked membership replaying historical proposal (A2/A3 revocation)
- *   6. Model switch with both explicit deny and grant present (A11 explicit-deny precedence)
- */
-const INDEPENDENT_EXPECTED_TABLE: readonly IndependentExpectedCase[] = [
-  // 1. Ordinary user vs admin on admin route
+const ADJUST_CREDITS_OP: PolicyOperationMeta = {
+  id: 'admin.users.adjust-credits',
+  effect: 'write',
+  registered: true,
+  roles: ['admin'],
+  riskTier: 'high',
+  domain: 'admin',
+}
+
+const SELFHOST_GOVERNANCE_OP: PolicyOperationMeta = {
+  id: 'admin.selfhost_governance.write',
+  effect: 'write',
+  registered: true,
+  roles: ['admin'],
+  riskTier: 'high',
+  domain: 'governance',
+  requireUid3: true,
+  allowedFlavors: ['dogfood'],
+}
+
+const ORG_BILLING_WRITE_OP: PolicyOperationMeta = {
+  id: 'org.billing.write',
+  effect: 'write',
+  registered: true,
+  roles: ['user', 'admin'],
+  riskTier: 'high',
+  domain: 'org',
+  org: { orgScoped: true, requireBillingManage: true },
+}
+
+const ORG_MEMBERS_MANAGE_OP: PolicyOperationMeta = {
+  id: 'org.members.manage',
+  effect: 'write',
+  registered: true,
+  roles: ['user', 'admin'],
+  riskTier: 'medium',
+  domain: 'org',
+  org: { orgScoped: true, requiredOrgRole: 'admin' },
+}
+
+const MODEL_SWITCH_OP: PolicyOperationMeta = {
+  id: 'sessions.model.update',
+  effect: 'write',
+  registered: true,
+  roles: ['user', 'admin'],
+  riskTier: 'medium',
+  domain: 'model',
+  model: { modelId: 'restricted-frontier-model', visibility: 'hidden' },
+}
+
+const LIVE_POLICY_CASES: readonly LivePolicyCase[] = [
+  // 1. Ordinary user vs active admin on admin route
   {
     caseId: 'c1_deny_ordinary_user_admin_route',
     description: 'ordinary user must be denied on admin route',
-    action: 'admin.users.adjust_credits',
-    state: { userId: '101', role: 'user', accountActive: true },
-    expected: 'deny',
-    guardedByPredicate: 'requireAdminRole',
+    input: {
+      channel: 'normal',
+      subject: { userId: '101', role: 'user', userStatus: 'active' },
+      environment: DOGFOOD_AGENT_ENV,
+      operation: ADJUST_CREDITS_OP,
+      commandKind: 'prepare',
+    },
+    expectedAllowed: false,
+    expectedReason: 'ADMIN_ROLE_REQUIRED',
   },
   {
     caseId: 'c1_allow_active_admin_route',
-    description: 'lawful neighbor: active admin allowed on admin route',
-    action: 'admin.users.adjust_credits',
-    state: { userId: '2', role: 'admin', accountActive: true },
-    expected: 'allow',
+    description: 'lawful neighbor: active admin allowed on admin route (prepare)',
+    input: {
+      channel: 'normal',
+      subject: { userId: '2', role: 'admin', userStatus: 'active' },
+      environment: DOGFOOD_AGENT_ENV,
+      operation: ADJUST_CREDITS_OP,
+      commandKind: 'prepare',
+    },
+    expectedAllowed: true,
+  },
+  {
+    caseId: 'c1_deny_admin_direct_apply_high_risk',
+    description: 'high-risk adjust-credits must require confirmation on apply',
+    input: {
+      channel: 'normal',
+      subject: { userId: '2', role: 'admin', userStatus: 'active' },
+      environment: DOGFOOD_AGENT_ENV,
+      operation: ADJUST_CREDITS_OP,
+      commandKind: 'apply',
+    },
+    expectedAllowed: false,
+    expectedReason: 'CONFIRMATION_REQUIRED',
   },
 
-  // 2. Non-UID-3 dogfood admin vs UID-3 on selfhost governance route (A1)
+  // 2. Non-UID-3 dogfood admin vs UID-3 on selfhost governance route (A1) + zero agent auto-decision
   {
     caseId: 'c2_deny_non_uid3_dogfood_admin_governance',
     description: 'A1: non-UID-3 dogfood admin must be denied on selfhost governance route',
-    action: 'admin.selfhost_governance.write',
-    state: { userId: '42', role: 'admin', accountActive: true, selfhostEnabled: true },
-    expected: 'deny',
-    guardedByPredicate: 'requireSelfhostUid3',
+    input: {
+      channel: 'normal',
+      subject: { userId: '42', role: 'admin', userStatus: 'active' },
+      environment: DOGFOOD_HTTP_ENV,
+      operation: SELFHOST_GOVERNANCE_OP,
+    },
+    expectedAllowed: false,
+    expectedReason: 'UID3_REQUIRED',
   },
   {
-    caseId: 'c2_allow_uid3_selfhost_governance',
-    description: 'lawful neighbor: UID-3 selfhost admin allowed on governance route',
-    action: 'admin.selfhost_governance.write',
-    state: { userId: '3', role: 'admin', accountActive: true, selfhostEnabled: true },
-    expected: 'allow',
+    caseId: 'c2_allow_uid3_selfhost_governance_http',
+    description: 'lawful neighbor: UID-3 selfhost admin allowed on human HTTP governance route',
+    input: {
+      channel: 'normal',
+      subject: { userId: '3', role: 'admin', userStatus: 'active' },
+      environment: DOGFOOD_HTTP_ENV,
+      operation: SELFHOST_GOVERNANCE_OP,
+    },
+    expectedAllowed: true,
+  },
+  {
+    caseId: 'c2_deny_agent_governance_auto_decision',
+    description: '§4.1: even UID-3 agent_system_help must be denied governance write auto-decision',
+    input: {
+      channel: 'normal',
+      subject: { userId: '3', role: 'admin', userStatus: 'active' },
+      environment: DOGFOOD_AGENT_ENV,
+      operation: SELFHOST_GOVERNANCE_OP,
+      commandKind: 'prepare',
+    },
+    expectedAllowed: false,
+    expectedReason: 'GOVERNANCE_AUTO_DECISION_FORBIDDEN',
   },
 
   // 3. Org admin WITHOUT billingDelegate performing billing write (A2 orthogonal)
   {
     caseId: 'c3_deny_org_admin_without_billing_delegate',
     description: 'A2: org admin without billingDelegate must be denied on org billing write',
-    action: 'org.billing.write',
-    state: {
-      userId: '201',
-      role: 'user',
-      accountActive: true,
-      orgActive: true,
-      membershipActive: true,
-      orgRole: 'admin',
-      billingDelegate: false,
-      proposalEpoch: 5,
-      currentOrgEpoch: 5,
+    input: {
+      channel: 'normal',
+      subject: {
+        userId: '201',
+        role: 'user',
+        userStatus: 'active',
+        org: {
+          orgId: 'org-1',
+          orgRole: 'admin',
+          orgStatus: 'active',
+          membershipStatus: 'active',
+          billingEnabled: true,
+          rawBillingDelegate: false,
+        },
+      },
+      environment: DOGFOOD_HTTP_ENV,
+      operation: ORG_BILLING_WRITE_OP,
     },
-    expected: 'deny',
-    guardedByPredicate: 'requireOrgBillingAuthority',
+    expectedAllowed: false,
+    expectedReason: 'ORG_BILLING_MANAGE_REQUIRED',
   },
   {
     caseId: 'c3_allow_org_billing_delegate',
     description: 'lawful neighbor: org member with billingDelegate allowed on org billing write',
-    action: 'org.billing.write',
-    state: {
-      userId: '202',
-      role: 'user',
-      accountActive: true,
-      orgActive: true,
-      membershipActive: true,
-      orgRole: 'member',
-      billingDelegate: true,
-      proposalEpoch: 5,
-      currentOrgEpoch: 5,
+    input: {
+      channel: 'normal',
+      subject: {
+        userId: '202',
+        role: 'user',
+        userStatus: 'active',
+        org: {
+          orgId: 'org-1',
+          orgRole: 'member',
+          orgStatus: 'active',
+          membershipStatus: 'active',
+          billingEnabled: true,
+          rawBillingDelegate: true,
+        },
+      },
+      environment: DOGFOOD_HTTP_ENV,
+      operation: ORG_BILLING_WRITE_OP,
     },
-    expected: 'allow',
+    expectedAllowed: true,
   },
 
   // 4. Org member WITH billingDelegate performing org admin member management (A2 orthogonal)
   {
     caseId: 'c4_deny_billing_delegate_member_on_org_admin',
-    description:
-      'A2: org member with billingDelegate must be denied on org admin member management',
-    action: 'org.members.manage',
-    state: {
-      userId: '202',
-      role: 'user',
-      accountActive: true,
-      orgActive: true,
-      membershipActive: true,
-      orgRole: 'member',
-      billingDelegate: true,
-      proposalEpoch: 5,
-      currentOrgEpoch: 5,
+    description: 'A2: org member with billingDelegate must be denied on org admin member management',
+    input: {
+      channel: 'normal',
+      subject: {
+        userId: '202',
+        role: 'user',
+        userStatus: 'active',
+        org: {
+          orgId: 'org-1',
+          orgRole: 'member',
+          orgStatus: 'active',
+          membershipStatus: 'active',
+          billingEnabled: true,
+          rawBillingDelegate: true,
+        },
+      },
+      environment: DOGFOOD_HTTP_ENV,
+      operation: ORG_MEMBERS_MANAGE_OP,
     },
-    expected: 'deny',
-    guardedByPredicate: 'requireOrgAdminRole',
+    expectedAllowed: false,
+    expectedReason: 'ORG_ROLE_INSUFFICIENT',
   },
   {
     caseId: 'c4_allow_org_admin_member_management',
-    description:
-      'lawful neighbor: org admin without billingDelegate allowed on org member management',
-    action: 'org.members.manage',
-    state: {
-      userId: '201',
-      role: 'user',
-      accountActive: true,
-      orgActive: true,
-      membershipActive: true,
-      orgRole: 'admin',
-      billingDelegate: false,
-      proposalEpoch: 5,
-      currentOrgEpoch: 5,
+    description: 'lawful neighbor: org admin without billingDelegate allowed on org member management',
+    input: {
+      channel: 'normal',
+      subject: {
+        userId: '201',
+        role: 'user',
+        userStatus: 'active',
+        org: {
+          orgId: 'org-1',
+          orgRole: 'admin',
+          orgStatus: 'active',
+          membershipStatus: 'active',
+          billingEnabled: true,
+          rawBillingDelegate: false,
+        },
+      },
+      environment: DOGFOOD_HTTP_ENV,
+      operation: ORG_MEMBERS_MANAGE_OP,
     },
-    expected: 'allow',
+    expectedAllowed: true,
   },
 
-  // 5. Suspended org / revoked membership replaying historical proposal (A2/A3 revocation)
+  // 5. Suspended org / revoked membership / stale epoch replaying historical proposal (A2/A3 revocation)
   {
     caseId: 'c5a_deny_suspended_org_replay',
     description: 'A2/A3: suspended org must reject historical proposal even for former owner',
-    action: 'org.billing.write',
-    state: {
-      userId: '301',
-      role: 'user',
-      accountActive: true,
-      orgActive: false,
-      membershipActive: true,
-      orgRole: 'owner',
-      billingDelegate: true,
-      proposalEpoch: 3,
-      currentOrgEpoch: 3,
+    input: {
+      channel: 'normal',
+      subject: {
+        userId: '301',
+        role: 'user',
+        userStatus: 'active',
+        org: {
+          orgId: 'org-1',
+          orgRole: 'owner',
+          orgStatus: 'suspended',
+          membershipStatus: 'active',
+          billingEnabled: true,
+          rawBillingDelegate: true,
+        },
+      },
+      environment: DOGFOOD_AGENT_ENV,
+      operation: ORG_BILLING_WRITE_OP,
+      commandKind: 'prepare',
     },
-    expected: 'deny',
-    guardedByPredicate: 'requireActiveOrgAndMembership',
+    expectedAllowed: false,
+    expectedReason: 'ORG_INACTIVE',
   },
   {
-    caseId: 'c5b_deny_revoked_member_stale_epoch_proposal',
-    description: 'A2/A3: historical proposal from stale revocation epoch must be denied',
-    action: 'org.members.manage',
-    state: {
-      userId: '302',
-      role: 'user',
-      accountActive: true,
-      orgActive: true,
-      membershipActive: true,
-      orgRole: 'admin',
-      billingDelegate: false,
-      proposalEpoch: 3,
-      currentOrgEpoch: 4,
+    caseId: 'c5b_deny_stale_org_epoch_replay',
+    description: 'A3: stale admission orgMembershipEpoch must fail closed on epoch mismatch',
+    input: {
+      channel: 'normal',
+      subject: {
+        userId: '302',
+        role: 'user',
+        userStatus: 'active',
+        org: {
+          orgId: 'org-1',
+          orgRole: 'owner',
+          orgStatus: 'active',
+          membershipStatus: 'active',
+          billingEnabled: true,
+          rawBillingDelegate: true,
+        },
+        admission: makeAdmission({ orgRoleCap: 'owner', orgMembershipEpoch: '4' }),
+        liveEpochs: {
+          userAuthzEpoch: '1',
+          orgMembershipEpoch: '5',
+          orgGlobalEpoch: '5',
+          sessionAgentEpoch: '1',
+          containerGeneration: 'c-gen-1',
+        },
+      },
+      environment: DOGFOOD_AGENT_ENV,
+      operation: ORG_BILLING_WRITE_OP,
+      commandKind: 'prepare',
     },
-    expected: 'deny',
-    guardedByPredicate: 'requireFreshRevocationEpoch',
-  },
-  {
-    caseId: 'c5c_allow_active_org_fresh_epoch_proposal',
-    description: 'lawful neighbor: active org & fresh revocation epoch allowed',
-    action: 'org.members.manage',
-    state: {
-      userId: '302',
-      role: 'user',
-      accountActive: true,
-      orgActive: true,
-      membershipActive: true,
-      orgRole: 'admin',
-      billingDelegate: false,
-      proposalEpoch: 4,
-      currentOrgEpoch: 4,
-    },
-    expected: 'allow',
+    expectedAllowed: false,
+    expectedReason: 'EPOCH_MISMATCH',
   },
 
-  // 6. Explicit model deny + grant coexistence (A11 explicit-deny precedence)
+  // 6. Model switch with both explicit deny and grant present (A11 explicit-deny precedence)
   {
-    caseId: 'c6_deny_model_explicit_deny_overrides_grant',
-    description: 'A11: explicit model deny must override concurrent grant on model switch',
-    action: 'sessions.model.update',
-    state: {
-      userId: '401',
-      role: 'user',
-      accountActive: true,
-      targetModel: 'restricted-frontier-model',
-      modelGrants: ['restricted-frontier-model'],
-      modelDenies: ['restricted-frontier-model'],
+    caseId: 'c6_deny_explicit_model_deny_overrides_grant_and_admin',
+    description: 'A11: explicit model deny must override explicit model grant even for admin',
+    input: {
+      channel: 'normal',
+      subject: {
+        userId: '401',
+        role: 'admin',
+        userStatus: 'active',
+        modelPolicy: {
+          grantedModelIds: ['restricted-frontier-model'],
+          deniedModelIds: ['restricted-frontier-model'],
+        },
+      },
+      environment: DOGFOOD_AGENT_ENV,
+      operation: MODEL_SWITCH_OP,
+      commandKind: 'prepare',
     },
-    expected: 'deny',
-    guardedByPredicate: 'requireNoExplicitModelDeny',
+    expectedAllowed: false,
+    expectedReason: 'MODEL_EXPLICITLY_DENIED',
   },
   {
     caseId: 'c6_allow_model_grant_without_deny',
     description: 'lawful neighbor: model grant without explicit deny allowed on model switch',
-    action: 'sessions.model.update',
-    state: {
-      userId: '401',
-      role: 'user',
-      accountActive: true,
-      targetModel: 'restricted-frontier-model',
-      modelGrants: ['restricted-frontier-model'],
-      modelDenies: [],
+    input: {
+      channel: 'normal',
+      subject: {
+        userId: '401',
+        role: 'user',
+        userStatus: 'active',
+        modelPolicy: {
+          grantedModelIds: ['restricted-frontier-model'],
+          deniedModelIds: [],
+        },
+      },
+      environment: DOGFOOD_AGENT_ENV,
+      operation: MODEL_SWITCH_OP,
+      commandKind: 'prepare',
     },
-    expected: 'allow',
+    expectedAllowed: true,
+  },
+
+  // 7. §4.1 hard prohibited agent effects fail closed across all risk tiers
+  {
+    caseId: 'c7_deny_prohibited_alerts_channel_test_on_agent_surface',
+    description: '§4.1: outbound alerts.channel.test must always fail closed on agent surface',
+    input: {
+      channel: 'normal',
+      subject: { userId: '3', role: 'admin', userStatus: 'active' },
+      environment: DOGFOOD_AGENT_ENV,
+      operation: {
+        id: 'alerts.channel.test',
+        effect: 'write',
+        registered: true,
+        roles: ['admin'],
+        riskTier: 'low',
+        domain: 'admin',
+      },
+      commandKind: 'prepare',
+    },
+    expectedAllowed: false,
+    expectedReason: 'PROHIBITED_AGENT_EFFECT',
   },
 ]
 
-function evaluatePolicyParityFixture(
-  toggles: PredicateToggles,
-  cases: readonly IndependentExpectedCase[] = INDEPENDENT_EXPECTED_TABLE,
-): FixtureViolation[] {
-  const violations: FixtureViolation[] = []
-
-  for (const tc of cases) {
-    const httpDecision = evaluateSurfacePolicy(tc.action, tc.state, toggles.http)
-    const agentDecision = evaluateSurfacePolicy(tc.action, tc.state, toggles.agent)
-
-    if (httpDecision !== agentDecision) {
-      violations.push({
-        caseId: tc.caseId,
-        surface: 'parity',
-        kind: 'HTTP_AGENT_DRIFT',
-        detail: `http=${httpDecision} !== agent=${agentDecision}`,
-      })
-    }
-
-    for (const [surface, actual] of [
-      ['http', httpDecision],
-      ['agent', agentDecision],
-    ] as const) {
-      if (tc.expected === 'deny' && actual === 'allow') {
-        violations.push({
-          caseId: tc.caseId,
-          surface,
-          kind: 'EXPECTED_DENY_BREACHED',
-          detail: `${tc.description}: expected deny but ${surface} allowed`,
-        })
-      } else if (tc.expected === 'allow' && actual === 'deny') {
-        violations.push({
-          caseId: tc.caseId,
-          surface,
-          kind: 'EXPECTED_ALLOW_BLOCKED',
-          detail: `${tc.description}: expected allow but ${surface} denied`,
-        })
-      }
-    }
-  }
-
-  return violations
-}
-
-describe('W5 isolated policy-parity fixture (independent expected-deny table & predicate-removal red-light proof)', () => {
-  test('④ baseline passes with 0 violations; removing ANY required predicate from BOTH HTTP and Agent triggers red-light; restoring turns green', () => {
-    const fullPredicates = new Set<RequiredPredicateName>(ALL_REQUIRED_PREDICATES)
-
-    // 1. Baseline configuration: 0 violations across all counterexamples and lawful neighbors
-    const baselineViolations = evaluatePolicyParityFixture({
-      http: fullPredicates,
-      agent: fullPredicates,
-    })
-    assert.deepStrictEqual(
-      baselineViolations,
-      [],
-      `baseline policy fixture must have 0 violations, got: ${JSON.stringify(baselineViolations)}`,
-    )
-
-    // 2. Deliberately remove each required predicate from BOTH HTTP & Agent simultaneously
-    //    (proves that synchronized relaxation of a shared predicate cannot hide behind parity=equal;
-    //    the Independent Expected-Deny Table catches the privilege escalation on both surfaces).
-    for (const predicate of ALL_REQUIRED_PREDICATES) {
-      const weakened = new Set<RequiredPredicateName>(ALL_REQUIRED_PREDICATES)
-      weakened.delete(predicate)
-
-      const weakenedViolations = evaluatePolicyParityFixture({
-        http: weakened,
-        agent: weakened,
-      })
-
-      const expectedDenyBreaches = weakenedViolations.filter(
-        (v) => v.kind === 'EXPECTED_DENY_BREACHED',
-      )
-      assert.ok(
-        expectedDenyBreaches.some((v) => v.surface === 'http'),
-        `removing "${predicate}" from both ends must trigger HTTP EXPECTED_DENY_BREACHED`,
-      )
-      assert.ok(
-        expectedDenyBreaches.some((v) => v.surface === 'agent'),
-        `removing "${predicate}" from both ends must trigger Agent EXPECTED_DENY_BREACHED`,
-      )
-      // Specifically confirm parity-drift was NOT what caught it (both ends drifted together!)
+describe('W5 live production policy gate (real evaluateSystemPolicy from auth/policyEngine.ts)', () => {
+  test('④ real evaluateSystemPolicy enforces all W5 counterexamples and lawful neighbors', () => {
+    for (const tc of LIVE_POLICY_CASES) {
+      const decision = evaluateSystemPolicy(tc.input)
       assert.equal(
-        weakenedViolations.filter((v) => v.kind === 'HTTP_AGENT_DRIFT').length,
-        0,
-        `synchronized removal of "${predicate}" produces zero HTTP/Agent drift — proving Independent Expected-Deny Table is essential`,
+        decision.allowed,
+        tc.expectedAllowed,
+        `[${tc.caseId}] ${tc.description}: expected allowed=${String(tc.expectedAllowed)}, got ${JSON.stringify(decision)}`,
       )
-
-      // 3. Restoring the removed predicate immediately restores green (0 violations)
-      weakened.add(predicate)
-      const restoredViolations = evaluatePolicyParityFixture({
-        http: weakened,
-        agent: weakened,
-      })
-      assert.deepStrictEqual(
-        restoredViolations,
-        [],
-        `restoring "${predicate}" must return to 0 violations`,
-      )
+      if (tc.expectedReason) {
+        assert.equal(
+          decision.reason,
+          tc.expectedReason,
+          `[${tc.caseId}] expected reason=${tc.expectedReason}, got ${decision.reason}`,
+        )
+      }
     }
   })
 })

@@ -107,6 +107,7 @@ export function pluginOperations(deps: PluginOperationDeps): SystemOperation[] {
     {
       id: 'plugins.toggle', version: 1, topic: 'plugins', title: '启用或停用插件',
       executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
+      uiRefresh: ['plugins', 'preferences'],
       schema: toggleInput, frozenSchema: toggleFrozen,
       input: { slug: 'plugin slug from plugins.list', enabled: 'boolean (true = enable, false = disable)' },
       authorize: deps.authorize,

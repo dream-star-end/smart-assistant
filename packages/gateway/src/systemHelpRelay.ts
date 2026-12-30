@@ -12,10 +12,12 @@ import {
   SYSTEM_HELP_CAPABILITY_V2,
   SYSTEM_HELP_V2_FEATURES,
   type SystemHelpCapabilities,
+  type SystemHelpInvalidField,
   type SystemHelpSafeErrorCode,
   type SystemHelpV2Feature,
   getSystemHelpSafeErrorTemplate,
   isSystemHelpSafeErrorCode,
+  sanitizeSystemHelpInvalidFields,
 } from '@openclaude/protocol'
 import { z } from 'zod'
 import { type McpCallerScope, hashConsultTurnToken, verifyDelegateContextToken } from './callerIdentity.js'
@@ -65,6 +67,9 @@ export const systemHelpCommand = z.discriminatedUnion('kind', [
     after: z.string().max(100).optional(),
     limit: z.number().int().min(1).max(50).optional(),
     cursor: z.string().min(1).max(1024).optional(),
+    topic: z.string().min(1).max(100).optional(),
+    effect: z.enum(['read', 'write']).optional(),
+    query: z.string().min(1).max(200).optional(),
     clientProtocolVersion,
   }).strict(),
   z.object({ kind: z.literal('read'), operationId, args: z.unknown().optional(), clientProtocolVersion }).strict(),
@@ -106,6 +111,7 @@ export interface SystemHelpRelayErrorDetails {
   readonly httpStatus?: number
   readonly upstreamCode?: SystemHelpSafeErrorCode
   readonly safeMessage?: string
+  readonly fields?: readonly SystemHelpInvalidField[]
 }
 
 export class SystemHelpRelayError extends Error {
@@ -155,7 +161,11 @@ function normalizeCapabilitiesResponse(raw: unknown): SystemHelpCapabilities {
 async function readBoundedUpstreamError(
   response: Response,
   maxBytes = MAX_ERROR_BODY_BYTES,
-): Promise<{ upstreamCode?: SystemHelpSafeErrorCode; safeMessage?: string }> {
+): Promise<{
+  upstreamCode?: SystemHelpSafeErrorCode
+  safeMessage?: string
+  fields?: readonly SystemHelpInvalidField[]
+}> {
   if (!response.body) return {}
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -190,9 +200,14 @@ async function readBoundedUpstreamError(
   const rawCode = parsed.error.code
   if (!isSystemHelpSafeErrorCode(rawCode)) return {}
   // Never forward raw upstream message (may contain SQL/stack/URL/commands); map from controlled template only.
+  const fields =
+    rawCode === 'INVALID_INPUT'
+      ? sanitizeSystemHelpInvalidFields(parsed.error.fields)
+      : []
   return {
     upstreamCode: rawCode,
     safeMessage: getSystemHelpSafeErrorTemplate(rawCode).message,
+    ...(fields.length > 0 ? { fields } : {}),
   }
 }
 
@@ -209,7 +224,17 @@ const mcpRequestSchema = z.object({
   command: systemHelpCommand,
   turnRef: z.string().uuid().optional(),
 }).strict()
-interface Binding { mcp?: McpCallerScope; turnRef: string; logical: Logical; session: object; sessionKey: string; nonce: string; attemptFile: string; current(): boolean; closed: boolean }
+interface Binding { mcp?: McpCallerScope; readOnly: boolean; turnRef: string; logical: Logical; session: object; sessionKey: string; nonce: string; attemptFile?: string; current(): boolean; closed: boolean }
+export interface OpenSystemHelpAttemptOptions {
+  readonly readOnly?: boolean
+}
+const READ_ONLY_SYSTEM_HELP_KINDS: ReadonlySet<string> = new Set([
+  'capabilities',
+  'catalog',
+  'read',
+  'result',
+  'lookup-by-key',
+])
 export class SystemHelpRelay {
   readonly #logical = new WeakMap<object, Logical>()
   readonly #active = new Map<string, Binding>()
@@ -251,7 +276,13 @@ export class SystemHelpRelay {
       if (this.#logical.get(session) === logical) this.#logical.delete(session)
     }
   }
-  openAttempt(session: object, sessionKey: string, current: () => boolean, mcp?: McpCallerScope): () => void {
+  openAttempt(
+    session: object,
+    sessionKey: string,
+    current: () => boolean,
+    mcp?: McpCallerScope,
+    opts?: OpenSystemHelpAttemptOptions,
+  ): () => void {
     this.endAttempt(session)
     const previousForKey = this.#bySessionKey.get(sessionKey)
     if (previousForKey) this.#close(previousForKey)
@@ -261,10 +292,18 @@ export class SystemHelpRelay {
       try { this.#write(existingLegacyFile, { version: 1, available: false }) } catch (err) { failureLog.warn('legacy_system_help_invalidation_failed', { errorType: err instanceof Error ? err.name : typeof err }) }
     }
     if (!logical || logical.closed) return () => {}
-    const dir = this.#ensureDirectory()
+    const readOnly = opts?.readOnly === true
     const nonce = randomUUID()
+    if (readOnly) {
+      // Read-only / delegated attempts only bind MCP read-only RPC; never materialize a CLI credential file.
+      const binding: Binding = { mcp, readOnly: true, turnRef: randomUUID(), logical, session, sessionKey, nonce, current, closed: false }
+      this.#bySession.set(session, binding)
+      this.#bySessionKey.set(sessionKey, binding)
+      return () => this.#close(binding)
+    }
+    const dir = this.#ensureDirectory()
     const attemptFile = join(dir, `attempt-${nonce}.json`)
-    const binding: Binding = { mcp, turnRef: randomUUID(), logical, session, sessionKey, nonce, attemptFile, current, closed: false }
+    const binding: Binding = { mcp, readOnly: false, turnRef: randomUUID(), logical, session, sessionKey, nonce, attemptFile, current, closed: false }
     this.#active.set(binding.nonce, binding)
     this.#bySession.set(session, binding)
     this.#bySessionKey.set(sessionKey, binding)
@@ -277,7 +316,7 @@ export class SystemHelpRelay {
   #isBindingActive(binding: Binding): boolean {
     if (binding.closed || binding.logical.closed) return false
     if (
-      this.#active.get(binding.nonce) !== binding ||
+      (!binding.readOnly && this.#active.get(binding.nonce) !== binding) ||
       this.#bySession.get(binding.session) !== binding ||
       this.#bySessionKey.get(binding.sessionKey) !== binding
     ) {
@@ -289,12 +328,16 @@ export class SystemHelpRelay {
   }
   activeAttemptBinding(sessionKey: string): BoundSystemHelpAttempt | undefined {
     const binding = this.#bySessionKey.get(sessionKey)
-    if (!binding || !this.#isBindingActive(binding)) return undefined
+    if (!binding || binding.readOnly || !binding.attemptFile || !this.#isBindingActive(binding)) return undefined
     return Object.freeze({
       attemptFile: binding.attemptFile,
       nonce: binding.nonce,
       isActive: () => this.#isBindingActive(binding),
     })
+  }
+  hasActiveMcpAttempt(sessionKey: string): boolean {
+    const binding = this.#bySessionKey.get(sessionKey)
+    return Boolean(binding?.mcp && this.#isBindingActive(binding))
   }
   activeAttemptContextFile(sessionKey: string): string | undefined {
     return this.activeAttemptBinding(sessionKey)?.attemptFile
@@ -309,7 +352,9 @@ export class SystemHelpRelay {
     if (this.#active.get(binding.nonce) === binding) this.#active.delete(binding.nonce)
     if (this.#bySession.get(binding.session) === binding) this.#bySession.delete(binding.session)
     if (this.#bySessionKey.get(binding.sessionKey) === binding) this.#bySessionKey.delete(binding.sessionKey)
-    try { rmSync(binding.attemptFile, { force: true }) } catch { /* best-effort: the attempt was revoked in memory before unlinking */ }
+    if (binding.attemptFile) {
+      try { rmSync(binding.attemptFile, { force: true }) } catch { /* best-effort: the attempt was revoked in memory before unlinking */ }
+    }
   }
   #assertCurrent(binding: Binding): void {
     if (!this.#isBindingActive(binding)) throw new SystemHelpRelayError('INVALID_CONTEXT')
@@ -354,7 +399,14 @@ export class SystemHelpRelay {
     grantToken: string,
     caps: SystemHelpCapabilities | undefined,
   ): Record<string, unknown> {
-    if (cmd.kind === 'catalog' || cmd.kind === 'read' || cmd.kind === 'result') {
+    if (cmd.kind === 'catalog') {
+      const { clientProtocolVersion: reqVersion, ...rest } = cmd
+      if (caps?.protocolVersion === 2 && reqVersion !== undefined) {
+        return { ...rest, clientProtocolVersion: reqVersion, grant: grantToken }
+      }
+      return { ...rest, grant: grantToken }
+    }
+    if (cmd.kind === 'read' || cmd.kind === 'result') {
       const { clientProtocolVersion: _ignored, ...rest } = cmd
       return { ...rest, grant: grantToken }
     }
@@ -375,23 +427,31 @@ export class SystemHelpRelay {
     if (!binding) throw new SystemHelpRelayError('INVALID_CONTEXT')
     const supplied = Buffer.from(input.context); const expected = Buffer.from(binding.logical.bootstrap)
     if (supplied.length !== expected.length || !equalWireBytes(supplied, expected)) throw new SystemHelpRelayError('INVALID_CONTEXT')
+    if (binding.readOnly && !READ_ONLY_SYSTEM_HELP_KINDS.has(input.command.kind)) {
+      throw new SystemHelpRelayError('UPSTREAM_REJECTED', {
+        httpStatus: 403,
+        upstreamCode: 'FORBIDDEN',
+        safeMessage: getSystemHelpSafeErrorTemplate('FORBIDDEN').message,
+      })
+    }
     return this.#dispatch(binding, input.command)
   }
 
   // The existing signed caller authenticates the MCP connection, not the
   // operation. Its exact issuance must also belong to THIS submit attempt.
   // A cached MCP process that reads a newer caller file cannot carry an old
-  // prepare into the next attempt: require the public catalog correlation too.
+  // prepare/apply into the next attempt: require the public catalog correlation too.
   async requestMcp(caller: string, raw: unknown): Promise<unknown> {
     const parsed = mcpRequestSchema.safeParse(raw)
     if (!parsed.success) throw new SystemHelpRelayError('INVALID_INPUT')
     const { command, turnRef } = parsed.data
     if (command.kind !== 'catalog' && command.kind !== 'read' &&
-        command.kind !== 'prepare' && command.kind !== 'result' && command.kind !== 'lookup-by-key') {
+        command.kind !== 'prepare' && command.kind !== 'apply' &&
+        command.kind !== 'result' && command.kind !== 'lookup-by-key') {
       throw new SystemHelpRelayError('INVALID_INPUT')
     }
     const claims = verifyDelegateContextToken(caller)
-    if (claims?.v !== 1 || claims.depth !== 0) throw new SystemHelpRelayError('INVALID_CONTEXT')
+    if (claims?.v !== 1 || claims.depth < 0) throw new SystemHelpRelayError('INVALID_CONTEXT')
     const binding = this.#bySessionKey.get(claims.sessionKey)
     if (!binding?.mcp || binding.mcp.agentId !== claims.agentId ||
         binding.mcp.sessionKey !== claims.sessionKey || binding.mcp.traceId !== claims.traceId ||
@@ -399,13 +459,27 @@ export class SystemHelpRelay {
         (command.kind !== 'catalog' && turnRef !== binding.turnRef)) {
       throw new SystemHelpRelayError('INVALID_CONTEXT')
     }
+    if ((binding.readOnly || claims.depth !== 0) && !READ_ONLY_SYSTEM_HELP_KINDS.has(command.kind)) {
+      throw new SystemHelpRelayError('UPSTREAM_REJECTED', {
+        httpStatus: 403,
+        upstreamCode: 'FORBIDDEN',
+        safeMessage: getSystemHelpSafeErrorTemplate('FORBIDDEN').message,
+      })
+    }
     const result = await this.#dispatch(binding, command)
     this.#assertCurrent(binding)
     if (command.kind === 'catalog') return { turnRef: binding.turnRef, catalog: result }
-    if (command.kind !== 'prepare') return result
-    const proposal = z.object({ id: z.string().uuid() }).safeParse(result)
-    if (!proposal.success) throw new SystemHelpRelayError('UNAVAILABLE')
-    return { proposal: result, reference: { type: 'system_action', proposalId: proposal.data.id } }
+    if (command.kind === 'prepare') {
+      const proposal = z.object({ id: z.string().uuid() }).safeParse(result)
+      if (!proposal.success) throw new SystemHelpRelayError('UNAVAILABLE')
+      return { proposal: result, reference: { type: 'system_action', proposalId: proposal.data.id } }
+    }
+    if (command.kind === 'apply') {
+      const action = z.object({ id: z.string().uuid() }).safeParse(result)
+      if (!action.success) throw new SystemHelpRelayError('UNAVAILABLE')
+      return { action: result, reference: { type: 'system_action', proposalId: action.data.id } }
+    }
+    return result
   }
 
   async #dispatch(binding: Binding, cmd: z.infer<typeof systemHelpCommand>): Promise<unknown> {
@@ -415,7 +489,7 @@ export class SystemHelpRelay {
     const needsCapabilitiesProbe =
       cmd.kind === 'capabilities' ||
       cmd.kind === 'lookup-by-key' ||
-      (cmd.kind === 'catalog' && cmd.cursor !== undefined) ||
+      (cmd.kind === 'catalog' && (cmd.cursor !== undefined || cmd.clientProtocolVersion !== undefined)) ||
       ((cmd.kind === 'prepare' || cmd.kind === 'apply') && cmd.clientProtocolVersion !== undefined)
     let caps = binding.logical.capabilities
     if (needsCapabilitiesProbe && !caps) {
