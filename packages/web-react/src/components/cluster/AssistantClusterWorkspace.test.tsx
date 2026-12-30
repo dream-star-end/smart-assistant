@@ -557,7 +557,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
           id: "t-1",
           role: "tool",
           toolName: "mcp__openclaude-memory__assistant_cluster_mutate",
-          input: {},
+          inputJson: {},
           _completed: false,
           ts: Date.now(),
         },
