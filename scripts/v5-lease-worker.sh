@@ -564,9 +564,9 @@ SQL
             break
           fi
           if command -v timeout >/dev/null 2>&1; then
-            timeout "$rem" git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
+            timeout "$rem" git -c safe.directory='*' -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
           else
-            git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
+            git -c safe.directory='*' -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
           fi
           tip="$(lease_remote_tip 2>/dev/null || true)"
           fetched=1
@@ -986,7 +986,7 @@ SQL
 # HEAD 不是 tip 的祖先(分叉)/ ff 本身失败 → 不动工作树、不发车,定向向当事 ride 告警(每小时一次,按会话去重)。
 canonical_fast_forward() { # <head> <tip>
   local head="$1" tip="$2" branch why="" state
-  branch="$(git -C "$LEASE_REPO_ROOT" symbolic-ref -q --short HEAD || true)"
+  branch="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" symbolic-ref -q --short HEAD || true)"
   if v5_selfhost_cursor_managed "$LEASE_REPO_ROOT"; then
     v5_selfhost_cursor_check "$LEASE_REPO_ROOT" "$LEASE_BRANCH" "$head" || why="个人发布游标缺失、重复检出或已漂移"
   elif [[ "$branch" != "$LEASE_BRANCH" ]]; then
@@ -994,13 +994,13 @@ canonical_fast_forward() { # <head> <tip>
   fi
   if [[ -n "$why" ]]; then
     : # fall through to the same scoped, deduplicated refusal
-  elif ! state="$(git -C "$LEASE_REPO_ROOT" status --porcelain --untracked-files=no)" || [[ -n "$state" ]]; then
+  elif ! state="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" status --porcelain --untracked-files=no)" || [[ -n "$state" ]]; then
     why="工作树有未提交改动或无法核实"
   elif [[ "$head" == "$tip" ]]; then
     return 0
-  elif ! git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$head" "$tip"; then
+  elif ! git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$head" "$tip"; then
     why="HEAD ${head:0:12} 不是 origin tip ${tip:0:12} 的祖先(已分叉)"
-  elif ! git -C "$LEASE_REPO_ROOT" merge -q --ff-only --no-overwrite-ignore "$tip" >/dev/null 2>&1; then
+  elif ! git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge -q --ff-only --no-overwrite-ignore "$tip" >/dev/null 2>&1; then
     # --no-overwrite-ignore:被忽略的本地文件(如 .env)也不许被 tip 里的同名跟踪文件覆盖。
     why="git merge --ff-only 失败(本地未跟踪/被忽略文件会被覆盖等)"
   fi
@@ -1042,7 +1042,7 @@ worker_resolve_train_lane() { # <40-hex-tip>
     fi
   fi
   if [[ -z "$base_sha" ]]; then
-    base_sha="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify HEAD 2>/dev/null || true)"
+    base_sha="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse --verify HEAD 2>/dev/null || true)"
   fi
   TRAIN_BASE_SHA="$base_sha"
 
@@ -1109,7 +1109,7 @@ worker_pre_ci_blast_radius_gate() { # <40-hex-tip> [base-sha]
   # 否则依次回退至 live/.complete 合法祖先 -> tip^ -> 空串（由 v5_selfhost_check_blast_radius 走 diff-tree --root，绝不拼出 git diff ..tip）。
   if [[ -n "$base_sha" ]]; then
     if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ || "$base_sha" == "$tip" ]] \
-      || ! git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$base_sha" "$tip" 2>/dev/null; then
+      || ! git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$base_sha" "$tip" 2>/dev/null; then
       base_sha=""
     fi
   fi
@@ -1119,13 +1119,13 @@ worker_pre_ci_blast_radius_gate() { # <40-hex-tip> [base-sha]
     if [[ -n "$live_root" && -f "$live_root/.complete" ]]; then
       live_sha="$(jq -er '.sourceCommit | select(test("^[0-9a-f]{40}$"))' "$live_root/.complete" 2>/dev/null || true)"
       if [[ -n "$live_sha" && "$live_sha" != "$tip" ]] \
-        && git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$live_sha" "$tip" 2>/dev/null; then
+        && git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$live_sha" "$tip" 2>/dev/null; then
         base_sha="$live_sha"
       fi
     fi
   fi
   if [[ -z "$base_sha" ]]; then
-    base_sha="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify --quiet "${tip}^^{commit}" 2>/dev/null || true)"
+    base_sha="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse --verify --quiet "${tip}^^{commit}" 2>/dev/null || true)"
   fi
 
   # OCV5-1159: 同 tip 已拒绝且无新登记的当事 ride 时直接阻断，保护保留 registered 的非当事乘客免于 30s 死循环重跑审计。
@@ -1187,12 +1187,12 @@ SQL
 
 # Persist only transitions, not one event per 30s tick. No outbox/model wake.
 worker_capacity_hold() {
-  local now detail notice
+  local now detail notice dual_lock="${V5_DUAL_SLOT_RECOVERY_LOCK:-${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-/var/lib/openclaude-v5-selfhost/dual-slot-recovery-required.json}}"
   now="$(lease_now)" || return 1
   case "$1" in
-    75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;;
-    78) detail=build-disk ;; 80) detail=host-budget ;; 81) detail=strict-journal ;;
-    82) detail=strict-binding ;; 83) detail=master-inflight ;; *) detail=unverified ;;
+    75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;; 78) detail=build-disk ;;
+    79) detail=unverified; [[ -e "$dual_lock" || -L "$dual_lock" ]] && detail=recovery-lock ;;
+    80) detail=host-budget ;; 81) detail=strict-journal ;; 82) detail=strict-binding ;; 83) detail=master-inflight ;; *) detail=unverified ;;
   esac
   notice="$detail"
   [[ "$detail" != master-inflight ]] || notice=draining  # existing UI: 等待在途请求完成
@@ -1323,7 +1323,7 @@ worker_import_commit() {
   local sha="$1" loc="$2" path line blame
   [[ "$loc" =~ ^packages/([a-zA-Z0-9_-]+/)+[a-zA-Z0-9_.-]+\.[cm]?[jt]sx?:[1-9][0-9]{0,7}$ ]] || return 1
   path="${loc%:*}"; line="${loc##*:}"
-  blame="$(timeout 3 git -C "$LEASE_REPO_ROOT" blame --porcelain -L "$line,$line" "$sha" -- "$path" 2>/dev/null)" || return 1
+  blame="$(timeout 3 git -c safe.directory='*' -C "$LEASE_REPO_ROOT" blame --porcelain -L "$line,$line" "$sha" -- "$path" 2>/dev/null)" || return 1
   [[ "${blame##*$'\n'}" =~ import[[:space:]]*\( ]] || return 1
   lease_valid_sha "${blame%% *}" || return 1
   printf '%s' "${blame%% *}"
@@ -1454,7 +1454,7 @@ dispatch_train() {
     return 0
   fi
 
-  if ! git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null; then
+  if ! git -c safe.directory='*' -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null; then
     wlog "远端主干 fetch 失败，不使用旧跟踪引用发车"; return 0
   fi
   tip="$(lease_remote_tip)" || { wlog "读不到 origin tip"; return 0; }
@@ -1605,10 +1605,10 @@ dispatch_train() {
 
   # 宿主工作树 HEAD 必须等于 tip(deploy 脚本认工作树 HEAD;lease 列车只发已 push 的 tip)。
   # OCV5-439:落后时在 deploy.lock 内自动快进;不能快进就告警、不覆盖、不发车。
-  local head; head="$(git -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
+  local head; head="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
   if [[ "$head" != "$tip" ]] || v5_selfhost_cursor_managed "$LEASE_REPO_ROOT"; then
     canonical_fast_forward "$head" "$tip" || { exec 8>&-; return 0; }
-    head="$(git -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
+    head="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
   fi
   [[ "$head" == "$tip" ]] || { wlog "工作树 HEAD ${head:0:12} ≠ origin tip ${tip:0:12};不发车(等 ff-merge/push 对齐)"; exec 8>&-; return 0; }
 

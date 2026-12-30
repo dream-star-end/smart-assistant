@@ -294,6 +294,8 @@ export function startRecoveryDrainTimer(shared: BridgeSharedState): NodeJS.Timeo
   return timer;
 }
 
+const SLOW_BACKGROUND_DEACTIVATE_MS = 2_000;
+
 export async function setBackgroundRoleActive(
   shared: BridgeSharedState,
   active: boolean,
@@ -307,15 +309,53 @@ export async function setBackgroundRoleActive(
     ]);
     return;
   }
+  const startedAt = Date.now();
   shared.backgroundActive = false;
   shared.backgroundEpoch += 1;
   shared.links?.releaseInactiveLinks();
-  await Promise.allSettled([
-    shared.controls?.setActive(false),
-    shared.recovery?.setActive(false),
-    ...shared.recoveryDrainInFlight.values(),
-  ]);
-  while (shared.recoveryExecutionInFlight.size > 0) {
-    await Promise.allSettled([...shared.recoveryExecutionInFlight.values()]);
+
+  const phaseMs: Record<string, number> = {};
+  const timed = <T>(name: string, promise: Promise<T> | undefined): Promise<void> => {
+    if (!promise) return Promise.resolve();
+    const t0 = Date.now();
+    return promise.then(
+      () => {
+        phaseMs[name] = Date.now() - t0;
+      },
+      () => {
+        phaseMs[name] = Date.now() - t0;
+      },
+    );
+  };
+  const drainSnapshot = [...shared.recoveryDrainInFlight.values()];
+  const controlsWork = timed("controls", shared.controls?.setActive(false));
+  const recoveryWork = timed("recovery", shared.recovery?.setActive(false));
+  const drainWork =
+    drainSnapshot.length > 0
+      ? timed("recoveryDrainInFlight", Promise.allSettled(drainSnapshot))
+      : Promise.resolve();
+
+  await Promise.all([controlsWork, recoveryWork, drainWork]);
+
+  let executionRounds = 0;
+  let executionCount = 0;
+  if (shared.recoveryExecutionInFlight.size > 0) {
+    const execStart = Date.now();
+    while (shared.recoveryExecutionInFlight.size > 0) {
+      executionRounds += 1;
+      executionCount += shared.recoveryExecutionInFlight.size;
+      await Promise.allSettled([...shared.recoveryExecutionInFlight.values()]);
+    }
+    phaseMs.recoveryExecutionInFlight = Date.now() - execStart;
+  }
+  const elapsedMs = Date.now() - startedAt;
+  if (elapsedMs >= SLOW_BACKGROUND_DEACTIVATE_MS) {
+    shared.log?.warn("user-chat-bridge: slow background role deactivation", {
+      elapsedMs,
+      phaseMs,
+      drainInFlightCount: drainSnapshot.length,
+      executionRounds,
+      executionCount,
+    });
   }
 }

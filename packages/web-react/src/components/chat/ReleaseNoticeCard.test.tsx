@@ -117,3 +117,11 @@ test.each(["accepted", "retry-pending"])("a late CI alert %s cannot override a r
   await act(async () => { render(<ReleaseNoticeCard {...props} />); });
   expect(screen.getByText("已更新待合并版本", { selector: "summary span" })).toBeVisible();
 });
+
+test("dual-slot recovery lock displays an explicit pause reason instead of host-budget or unverified", async () => {
+  vi.mocked(readReleaseNotices).mockResolvedValueOnce([
+    { ...row, revision: 20, phase: "blocked:recovery-lock" },
+  ]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  expect(screen.getByText("发布队列因回滚保护锁暂停，待核验恢复", { selector: "summary span" })).toBeVisible();
+});

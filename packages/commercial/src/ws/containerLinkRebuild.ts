@@ -25,6 +25,26 @@ const TRANSIENT_CONNECT_CODES = new Set([
 
 export type RebuildReadinessProbe = (host: string, port: number, timeoutMs: number, signal: AbortSignal) => Promise<void>
 
+function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void work.catch(() => {})
+    return Promise.reject(new Error('container link recovery stopped'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => { signal.removeEventListener('abort', onAbort) }
+    const onAbort = () => {
+      cleanup()
+      void work.catch(() => {})
+      reject(new Error('container link recovery stopped'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(
+      (value) => { cleanup(); resolve(value) },
+      (error) => { cleanup(); reject(error) },
+    )
+  })
+}
+
 function isTransientConnectError(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code
   if (typeof code === 'string' && TRANSIENT_CONNECT_CODES.has(code)) return true
@@ -62,7 +82,10 @@ async function waitForDirectEndpointReady(input: {
       if (links.snapshots().some(link => link.uid === carrier.uid && link.containerId === carrier.containerId)) {
         return { status: 'ready', endpoint: currentEndpoint }
       }
-      const refreshed = await deps.resolveContainerLinkEndpoint!(uid, carrier.containerId)
+      const refreshed = await raceAbort(
+        deps.resolveContainerLinkEndpoint!(uid, carrier.containerId),
+        signal,
+      )
       if (signal.aborted || links.stopping) throw new Error('container link recovery stopped')
       if (refreshed === 'pending') return { status: 'pending' }
       if (!refreshed || refreshed.containerId !== carrier.containerId) return { status: 'vanished' }
@@ -139,7 +162,10 @@ export async function rebuildContainerLink(input: {
   const uid = BigInt(carrier.uid)
   if (signal.aborted || links.stopping) throw new Error('container link recovery stopped')
   if (input.keepAlive && input.rows.length === 0 && links.retainKeepAliveConsumer(uid, carrier.containerId)) return 'attached'
-  const initialEndpoint = await deps.resolveContainerLinkEndpoint!(uid, carrier.containerId)
+  const initialEndpoint = await raceAbort(
+    deps.resolveContainerLinkEndpoint!(uid, carrier.containerId),
+    signal,
+  )
   if (signal.aborted || links.stopping) throw new Error('container link recovery stopped')
   if (initialEndpoint === 'pending') return 'pending'
   if (!initialEndpoint || initialEndpoint.containerId !== carrier.containerId) return 'vanished'
@@ -196,7 +222,10 @@ export async function rebuildContainerLink(input: {
     for (const row of input.rows) handle.restoreDispatch(row)
     if (!handle.hasOpenDispatches && !handle.keepAlive) { socket.terminate(); return 'attached' }
     const user = new RecoverySubscriber()
-    await input.start(user as unknown as WebSocket, uid, endpoint, socket, abort, connId)
+    await raceAbort(
+      Promise.resolve(input.start(user as unknown as WebSocket, uid, endpoint, socket, abort, connId)),
+      signal,
+    )
     if (signal.aborted || links.stopping) throw new Error('container link recovery stopped')
     // Existing cleanup detaches timers/executors while retaining open streams.
     user.close()

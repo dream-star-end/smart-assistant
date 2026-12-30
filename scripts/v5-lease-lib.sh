@@ -531,7 +531,7 @@ lease_in_cutover_grace() {
 
 # want 是否已包含在 base 中(祖先或相等)。
 lease_sha_contained() { # <want> <base>
-  git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$1" "$2" 2>/dev/null
+  git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$1" "$2" 2>/dev/null
 }
 
 # Progress only; no effect on dispatch, acceptance, recovery or callback policy.
@@ -564,7 +564,7 @@ lease_notice_train_progress() {
 }
 
 lease_remote_tip() {
-  git -C "$LEASE_REPO_ROOT" rev-parse --verify -q "refs/remotes/origin/${LEASE_BRANCH}" 2>/dev/null
+  git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse --verify -q "refs/remotes/origin/${LEASE_BRANCH}" 2>/dev/null
 }
 
 # 探测 GitHub owner/repo slug（供 PR 预登记与 CI 查询复用）。
@@ -574,7 +574,7 @@ lease_detect_gh_repo() {
     return 0
   fi
   local url="" slug=""
-  url="$(git -C "$LEASE_REPO_ROOT" remote get-url origin 2>/dev/null || true)"
+  url="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" remote get-url origin 2>/dev/null || true)"
   if [[ "$url" =~ github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(\.git)?$ ]]; then
     slug="${BASH_REMATCH[1]}"
     slug="${slug%.git}"
@@ -701,7 +701,7 @@ lease_pr_can_rewrite_history() { # <normalized PR JSON>
   fi
   head="$(jq -er '.headSha' <<<"$1")" || return 1
   lease_valid_sha "$base" && lease_valid_sha "$head" || return 1
-  git -C "$LEASE_REPO_ROOT" diff --quiet --no-ext-diff "$base...$head" -- \
+  git -c safe.directory='*' -C "$LEASE_REPO_ROOT" diff --quiet --no-ext-diff "$base...$head" -- \
     e2e/session-display/incidents.json e2e/session-display/incident-waivers.json 2>/dev/null
 }
 

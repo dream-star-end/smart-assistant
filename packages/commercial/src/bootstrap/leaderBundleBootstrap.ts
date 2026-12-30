@@ -16,6 +16,7 @@ import { createLeaderBundle, type LeaderBundle } from "../deploy/leaderBundle.js
 import {
   createLeaderLeaseController,
   resolveLeaderEnvEligibility,
+  type FenceDrainOutcome,
   type LeaderLeaseController,
   type LeadershipStatus,
 } from "../deploy/leaderLease.js";
@@ -33,6 +34,86 @@ export { parseSchedulerIntervalMs } from "../configRegistry/workerRuntime.js";
 export interface SchedulerRegistryEntry {
   name: string;
   domain: MutatorDomain;
+}
+
+const DEFAULT_FENCE_DRAIN_MS = 30_000;
+
+/**
+ * 双槽让位（fence）统一有界排空：
+ * 1. 先同步触发 bridge 后台停排（立刻置位 backgroundActive=false / backgroundEpoch++ / abort），
+ *    再与 leaderBundle.stopAndDrain(drainMs) 在同一预算内并行收敛；
+ * 2. 禁止在 leaderBundle.stopAndDrain() 之前无界 await，防止单条慢 recovery/dial 拖死 60s+、
+ *    让 34 个后台调度器继续在 fenced 槽运行并击穿双槽切流/回滚超时；
+ * 3. 若 bridge 后台排空超时或抛错，记入 stuck 并返回 drained=false，走 leaderLease R1 fail-stop 交权。
+ */
+export async function drainLeaderOnFence(args: {
+  reason: string;
+  drainMs?: number;
+  cancelPresets?: () => void;
+  stopBridgeBackground?: () => Promise<void> | void;
+  stopLeaderBundle: (timeoutMs: number) => Promise<FenceDrainOutcome>;
+  logger?: { warn: (m: string, meta?: Record<string, unknown>) => void };
+}): Promise<FenceDrainOutcome> {
+  const drainMs = Math.max(0, args.drainMs ?? DEFAULT_FENCE_DRAIN_MS);
+  args.cancelPresets?.();
+  args.logger?.warn(`[leaderLease] fence → stopAndDrain bundle(${args.reason})`, {
+    subsys: "leaderLease",
+  });
+
+  const startedAt = Date.now();
+  let bridgeWork: Promise<void> | undefined;
+  let bridgeFailed: unknown;
+  if (args.stopBridgeBackground) {
+    try {
+      bridgeWork = Promise.resolve(args.stopBridgeBackground());
+    } catch (err) {
+      bridgeFailed = err;
+    }
+  }
+
+  let bridgeTimedOut = false;
+  const bridgeSettled = bridgeWork
+    ? new Promise<void>((resolve) => {
+        let done = false;
+        const finish = (timedOut: boolean, err?: unknown) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          if (timedOut) bridgeTimedOut = true;
+          if (err !== undefined) bridgeFailed = err;
+          resolve();
+        };
+        const timer = setTimeout(() => finish(true), drainMs);
+        bridgeWork.then(
+          () => finish(false),
+          (err) => finish(false, err),
+        );
+      })
+    : Promise.resolve();
+
+  const [bundleOutcome] = await Promise.all([
+    args.stopLeaderBundle(drainMs),
+    bridgeSettled,
+  ]);
+
+  const stuck = [...bundleOutcome.stuck];
+  if (bridgeTimedOut || bridgeFailed !== undefined) {
+    stuck.push("cronOriginBridgeBackground");
+    args.logger?.warn("[leaderLease] cronOriginBridge background drain incomplete on fence", {
+      subsys: "leaderLease",
+      reason: args.reason,
+      timedOut: bridgeTimedOut,
+      elapsedMs: Date.now() - startedAt,
+      drainMs,
+      ...(bridgeFailed !== undefined
+        ? { err: (bridgeFailed as Error)?.message ?? String(bridgeFailed) }
+        : {}),
+    });
+  }
+  return {
+    drained: bundleOutcome.drained && !bridgeTimedOut && bridgeFailed === undefined,
+    stuck,
+  };
 }
 
 export function createDualMasterLeadership(args: {
@@ -109,14 +190,14 @@ export function createDualMasterLeadership(args: {
         await args.getCronOriginBridge()?.setBackgroundRoleActive?.(true);
       },
       onLeader: presets?.onLeader,
-      onFence: async (reason) => {
-        presets?.cancel();
-        rootLogger.warn(`[leaderLease] fence → stopAndDrain bundle(${reason})`, {
-          subsys: "leaderLease",
-        });
-        await args.getCronOriginBridge()?.setBackgroundRoleActive?.(false);
-        return leaderBundle.stopAndDrain();
-      },
+      onFence: (reason) =>
+        drainLeaderOnFence({
+          reason,
+          cancelPresets: () => presets?.cancel(),
+          stopBridgeBackground: () => args.getCronOriginBridge()?.setBackgroundRoleActive?.(false),
+          stopLeaderBundle: (timeoutMs) => leaderBundle.stopAndDrain(timeoutMs),
+          logger: rootLogger,
+        }),
     },
     onFatal: (reason, detail) => {
       rootLogger.error(`[leaderLease] FAIL-STOP: ${reason}`, {
