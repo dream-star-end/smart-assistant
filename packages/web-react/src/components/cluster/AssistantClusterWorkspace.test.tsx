@@ -603,9 +603,14 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
         ),
       },
     });
-    const steerMock = vi.spyOn(clusterApi, "steerClusterNode").mockResolvedValue({
-      ok: true,
-      snapshot: populated,
+    // 请求已发出不等于检查器已经解除忙态。显式控制回执，覆盖两种按钮状态。
+    let finishSteer!: () => void;
+    const steerPending = new Promise<void>((resolve) => {
+      finishSteer = resolve;
+    });
+    const steerMock = vi.spyOn(clusterApi, "steerClusterNode").mockImplementation(async () => {
+      await steerPending;
+      return { ok: true as const, snapshot: populated };
     });
     const deleteMock = vi.spyOn(clusterApi, "deleteClusterNode").mockResolvedValue({
       ok: true,
@@ -636,6 +641,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     fireEvent.click(within(inspector).getByRole("button", { name: /强推理/ }));
     await waitFor(() => {
       expect(patchMock).toHaveBeenCalledWith(auth, "n-radar", { modelTier: "heavy" });
+      expect(within(inspector).getByRole("button", { name: /强推理/ })).toHaveAttribute("aria-pressed", "true");
     });
 
     fireEvent.change(within(inspector).getByLabelText("原地插话纠偏（Steer）"), {
@@ -646,13 +652,23 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
       expect(steerMock).toHaveBeenCalledWith(auth, "n-radar", { message: "只看评测类论文" });
     });
 
-    fireEvent.click(within(inspector).getByRole("button", { name: "删除节点" }));
+    const deleteButton = () => within(inspector).getByRole("button", { name: "删除节点" });
+    expect(deleteButton()).toBeDisabled();
+    fireEvent.click(deleteButton());
+    expect(deleteMock).not.toHaveBeenCalled();
+    await act(async () => {
+      finishSteer();
+    });
+    expect(within(inspector).getByLabelText("原地插话纠偏（Steer）")).toHaveValue("");
+    expect(deleteButton()).toBeEnabled();
+    fireEvent.click(deleteButton());
     await waitFor(() => {
       expect(deleteMock).toHaveBeenCalledWith(auth, "n-radar");
     });
 
-    const undoToast = await screen.findByTestId("cluster-toast");
-    fireEvent.click(within(undoToast).getByRole("button", { name: "撤销重建" }));
+    const undo = await screen.findByRole("button", { name: "撤销重建" });
+    expect(screen.getByTestId("cluster-toast")).toContainElement(undo);
+    fireEvent.click(undo);
     await waitFor(() => {
       expect(recreateMock).toHaveBeenCalledWith(
         auth,
