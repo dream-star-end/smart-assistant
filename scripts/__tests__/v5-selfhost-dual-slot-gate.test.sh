@@ -37,6 +37,15 @@ for f in \
   if bash -n "$ROOT/$f"; then pass "bash -n $f"; else fail "bash -n $f"; fi
 done
 
+(
+  source "$ROOT/scripts/v5-runtime-release-lib.sh"
+  unset env_file
+  printf 'OTHER=keep\nOC_RUNTIME_RELEASE=wrong\n' >"$TMP/restore.env"
+  printf 'OC_RUNTIME_RELEASE=right\n' >"$TMP/restore.snapshot"
+  oc_hotcfg_env_restore_tuple "$TMP/restore.env" "$TMP/restore.snapshot" &&
+    [[ "$(<"$TMP/restore.env")" == $'OTHER=keep\nOC_RUNTIME_RELEASE=right' ]]
+) && pass "standalone strict-mode rollback restores only tuple keys" || fail "standalone strict-mode rollback"
+
 # ── 2. B02: v5-selfhost-slot-exec.sh overrides shared OC_SLOT=A env ──────
 SYN_ENV="$TMP/shared.env"
 cat >"$SYN_ENV" <<'EOF'
@@ -376,7 +385,7 @@ mock_priv_b11_fail_leader() {
   fi
   if [[ "$path" == "/internal/v5/cutover-readiness" ]]; then
     if [[ "$slot" == "B" ]]; then
-      printf '200\n{"ok":true,"slot":"B","role":"standby","vipOwner":false,"fencing":false,"containerLinkEnabled":true,"nonSurvivableInFlight":0}\n'; return 0
+      printf '200\n{"ok":true,"slot":"B","role":"standby","vipOwner":false,"fencing":false,"containerLinkEnabled":true,"nonSurvivableInFlight":0,"activeBrowserWs":0}\n'; return 0
     fi
     local af; af="$(cat "$TMP/a-fencing")"
     printf '200\n{"ok":true,"slot":"A","role":"leader","vipOwner":true,"fencing":%s,"containerLinkEnabled":true,"nonSurvivableInFlight":0}\n' "$af"; return 0
@@ -397,6 +406,35 @@ grep -q 'SYSTEMCTL:stop openclaude-v5-selfhost@B.service' "$TMP/flip.trace" \
   && ! grep -q 'stop.*openclaude-v5-selfhost@A.service' "$TMP/flip.trace" \
   && pass "B11: stopped candidate @B ONLY after verified rollback + unfence of @A" \
   || fail "B11: rollback stop invariant violated"
+
+# B11: a slow rollback may have already restored the original VIP, but
+# still be starting background duties. Observe only that same generation.
+(
+  printf 'A\n' >"$TMP/fd-slot"
+  printf 'A|A|A|stable|25|%s|2|\n' "$TMP/rel-old" >"$TMP/ds-row"
+  : >"$TMP/flip.trace"
+  selfhost_wait_slot_leader_vip() {
+    [[ "$1" == A && "$2" != 15000 ]] || return 1
+    echo 'OBSERVED:LATE' >>"$TMP/flip.trace"
+    return 0
+  }
+  rc=0; selfhost_dual_slot_verified_rollback A B "$TMP/rel-old" 1 || rc=$?
+  [[ "$rc" == 1 && ! -e "$V5_DUAL_SLOT_RECOVERY_LOCK" ]] &&
+    grep -qx 'OBSERVED:LATE' "$TMP/flip.trace" &&
+    grep -q 'SYSTEMCTL:stop openclaude-v5-selfhost@B.service' "$TMP/flip.trace"
+) && pass "B11: verified late leader recovers without a second flip" || fail "B11: late leader not recovered"
+(
+  printf 'A\n' >"$TMP/fd-slot"
+  printf 'A|A|A|stable|27|%s|2|\n' "$TMP/rel-old" >"$TMP/ds-row"
+  : >"$TMP/flip.trace"
+  selfhost_wait_slot_leader_vip() {
+    [[ "$1" == A && "$2" != 15000 ]] || return 1
+    printf 'B\n' >"$TMP/fd-slot"
+  }
+  rc=0; selfhost_dual_slot_verified_rollback A B "$TMP/rel-old" 1 || rc=$?
+  [[ "$rc" == 79 && -f "$V5_DUAL_SLOT_RECOVERY_LOCK" ]] &&
+    ! grep -q 'SYSTEMCTL:stop' "$TMP/flip.trace"
+) && pass "B11: frontdoor drift during late leader check preserves both slots" || fail "B11: late leader drift"
 
 # B11 Case B: Rollback verification fails (18790 healthz red) -> keeps BOTH slots running, writes recovery lock, returns 79
 rm -f -- "$V5_DUAL_SLOT_RECOVERY_LOCK"

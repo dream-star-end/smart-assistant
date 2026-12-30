@@ -61,9 +61,11 @@ import { atImageBoundary, cancelImageReservation, claimImagePeers, holdImagePeer
 const JWT_SECRET = "x".repeat(32);
 
 async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  // Socket/PG observation deadlines always use elapsed real time, even in
+  // tests that step the carrier's heartbeat clock independently.
+  const deadline = performance.now() + timeoutMs;
   while (!cond()) {
-    if (Date.now() > deadline) throw new Error("waitFor timeout");
+    if (performance.now() > deadline) throw new Error("waitFor timeout");
     await new Promise<void>((r) => setTimeout(r, 25));
   }
 }
@@ -5441,6 +5443,7 @@ describe("RF-link singleton transport for open dispatch streams", () => {
 
   const SESSION = "sess-a1";
   const CMID = "cm-a1-headless";
+  const HEARTBEAT_MS = 50;
   const frame = (frameSeq: number, isFinal = false): string => JSON.stringify({
     type: "outbound.message",
     sessionKey: `agent:main:webchat:dm:${SESSION}`,
@@ -5459,7 +5462,7 @@ describe("RF-link singleton transport for open dispatch streams", () => {
     const rig = await startRig({
       resolve: async () => ({ host: "127.0.0.1", port: portRef.value, containerId: 77 }),
       persistOutboundFrame: async (input) => { persisted.push(input.frameSeq); },
-      containerLinkHeartbeatMs: 50,
+      containerLinkHeartbeatMs: HEARTBEAT_MS,
       ...helloTerminalBillingTrio({ row, linkRenewals: renewals, beforeSnapshotRead }),
     });
     portRef.value = rig.containerPort;
@@ -5555,7 +5558,12 @@ describe("RF-link singleton transport for open dispatch streams", () => {
     }
   });
 
-  test("重连 attach 原链路：慢 PG 快照不阻塞 hello、续租与单次落帧", async () => {
+  test("重连 attach 原链路：慢 PG 快照不阻塞 hello、续租与单次落帧", async (t) => {
+    // A delayed test process is not a dead socket: 3 × 50 ms can elapse
+    // just loading the first hello path under contention. Drive a real
+    // heartbeat while the snapshot is held, not before or after the gate.
+    // WS traffic, PG promises, setTimeout and waitFor remain on real I/O.
+    t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
     let releaseSnapshot!: () => void;
     const snapshotGate = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
     let snapshotReading = false;
@@ -5587,7 +5595,9 @@ describe("RF-link singleton transport for open dispatch streams", () => {
       await waitFor(() => snapshotReading);
       assert.equal(snapshots.length, 0, "hello 已转发，PG 尚未放行时不发快照");
       const renewalsBefore = renewals.length;
+      t.mock.timers.tick(HEARTBEAT_MS);
       await waitFor(() => renewals.length > renewalsBefore);
+      assert.deepEqual(renewals[renewalsBefore]!.slice(0, 3), ["d-hello-terminal", "1203", 77]);
       first.container.send(frame(2));
       await waitFor(() => persisted.includes(2));
       let received: { frameSeq?: number };

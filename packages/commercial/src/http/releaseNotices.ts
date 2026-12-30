@@ -27,7 +27,11 @@ async function snapshot<T>(read: (db: Database) => T, directory = ledgerRoot, ti
 
 export function releasePage(db: Database, i: Identity, project: string, after: number) {
   // A fresh mount gets the newest page. Reconnects drain forward without gaps.
-  const rows = db.prepare(`SELECT n.revision,n.lease_id AS id,n.phase,n.recorded,n.incident,
+  const rows = db.prepare(`SELECT n.revision,n.lease_id AS id,
+       CASE WHEN n.phase LIKE 'busy:%' THEN 'busy' ELSE n.phase END AS phase,
+       CASE WHEN n.phase IN ('busy:runtime_handoff','busy:verify_capacity','busy:verify_transition',
+         'busy:no_transport','busy:awaiting_start') THEN substr(n.phase,6) END AS wait,
+       n.recorded,n.incident,
        s.on_success AS policy, coalesce(l.ticket_ref,p.ticket_ref) AS ticket,
        n.sha,
        p.want_pr AS pr
@@ -207,7 +211,8 @@ function verifyScope(db: Database, input: CronOriginInjectInput): VerifySurface 
   const row = db.prepare(`SELECT v.surface, t.rel_path AS release
     FROM release_verify_scope_v1 v
     JOIN outbox o ON o.transport_id=v.transport_id AND o.lease_id=v.lease_id
-    JOIN train t ON t.id=v.train_id AND t.resource='deploy:selfhost'
+    JOIN lease l ON l.id=v.lease_id AND l.want_sha=v.want
+    JOIN train t ON t.id=v.train_id AND t.resource='deploy:selfhost' AND t.target_sha=v.target
     WHERE v.transport_id=? AND v.surface IN ('master','turn')
       AND t.status='committed' AND t.finished_at IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM train WHERE resource='deploy:selfhost' AND status<>'failed' AND seq>t.seq)`)
@@ -234,15 +239,17 @@ export function makeReleaseDelivery(
     const project = await projectFor(i);
     if (project === null) return { kind: "gone" };
     let scope: ReturnType<typeof verifyScope>;
+    let retry = false;
     const authorize = (fresh = false) => read<"gone" | "in_flight" | "superseded" | "verify" | "current" | { wait: Transition | "runtime_handoff" }>(db => {
       const subscription = db.prepare(`SELECT s.project,
+        (o.attempts>0 OR o.last_error IS NOT NULL) AS retry,
         (o.kind='satisfied' AND s.on_success='verify' AND
          EXISTS (SELECT 1 FROM lease WHERE id=s.lease_id AND resource='deploy:selfhost')) AS verify,
         (o.status='pending' AND o.target_kind='session' AND o.target=s.session_key AND
          o.deadline<=strftime('%Y-%m-%dT%H:%M:%SZ','now')) AS deadline_reached
         FROM release_subscription_v1 s JOIN outbox o
         ON o.lease_id=s.lease_id WHERE o.transport_id=? AND s.uid=? AND s.session_key=?`)
-        .get(input.clientMessageId, i.uid, key(i)) as { project: string; verify: number; deadline_reached: number } | undefined;
+        .get(input.clientMessageId, i.uid, key(i)) as { project: string; verify: number; retry: number; deadline_reached: number } | undefined;
       if (!subscription || project !== subscription.project) return "gone";
       // If the deadline passed between the worker's read and this check,
       // leave the row pending for its normal ticket fallback. "superseded"
@@ -251,7 +258,11 @@ export function makeReleaseDelivery(
       const action = releaseActionState(db, i, project, input);
       if (action !== "current") return action;
       if (subscription.verify !== 1) return "current";
-      if (!scope) scope = verifyScope(db, input);
+      retry = subscription.retry === 1;
+      if (scope) {
+        const latest = verifyScope(db, input);
+        if (latest?.release !== scope.release || latest.surface !== scope.surface) return { wait: "runtime_handoff" };
+      } else scope = verifyScope(db, input);
       const wait = fresh && transitionFor(db, input);
       return wait ? { wait } : "verify";
     });
@@ -261,6 +272,18 @@ export function makeReleaseDelivery(
     if (status !== "verify" && status !== "current") return { kind: status };
     if (!leader()) return { kind: "no_transport" };
     if (status === "verify" && beforeRuntimeVerify) {
+      // A queued delivery or an idle hint may have started after the last
+      // reply. Reconcile that exact PG receipt before asking a newer writer
+      // to do anything. Never replay or infer execution from an inbox ACK.
+      if (retry && await started(input)) {
+        if (await projectFor(i) !== project) return { kind: "gone" };
+        const checked = await authorize();
+        if (checked === "gone" || checked === "superseded") return { kind: checked };
+        if (checked !== "verify") return { kind: "in_flight" };
+        if (!leader()) return { kind: "no_transport" };
+        forgetBusyRelease(input.clientMessageId);
+        return { kind: "injected" };
+      }
       // A wait budget is never proof of activation. While this action is
       // deliverable, every attempt (including an idle hint) checks the writer.
       // Only the original worker owns expiration and ticket fallback.

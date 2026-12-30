@@ -1286,7 +1286,10 @@ oc_hotcfg_env_snapshot_tuple() {
 
 # 用快照复原 tuple 四键(<UNSET> → 删除该键行)。snapshot 经 stdin 或 $2 文件。
 oc_hotcfg_env_restore_tuple() {
-  local env_file="$1" snap_file="$2" tmp="$env_file.restore.$$" line k v
+  local env_file="$1" snap_file="$2" line k v
+  # Bash expands all RHS before installing locals: never derive a sibling
+  # temporary from an unset (or unrelated caller's) env_file.
+  local tmp="$env_file.restore.$$"
   cp -a "$env_file" "$tmp" || return 1
   while IFS= read -r line; do
     [ -n "$line" ] || continue

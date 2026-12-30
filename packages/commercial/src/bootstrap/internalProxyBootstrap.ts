@@ -315,30 +315,38 @@ export async function bootstrapInternalProxyAndListeners(
 
       const mcpSkillHandlers = assembleMcpAndSkillHandlers(deps, shared);
       if (deps.runtimeChannel === "v5") {
-        deps.setSeedPlatformAgentsForLeadership(async () => {
+        deps.setSeedPlatformAgentsForLeadership(async (signal) => {
           try {
             const rc = await getResearchConfigPublic();
+            if (signal?.aborted) return;
             if (rc.enabled) {
               const seeded = await seedPlatformResearchAgents({
+                signal,
                 listPublicModels: () => deps.pricing.listPublic(),
               });
               console.log("[commercial] platform research agents seed:", JSON.stringify(seeded));
             }
           } catch (err) {
+            if (signal?.aborted && err === signal.reason) return;
             console.error("[commercial] seedPlatformResearchAgents failed:", err);
           }
+          if (signal?.aborted) return;
           try {
             const seeded = await seedPlatformGeneralAgents({
+              signal,
               listPublicModels: () => deps.pricing.listPublic(),
             });
             console.log("[commercial] platform general agents seed:", JSON.stringify(seeded));
           } catch (err) {
+            if (signal?.aborted && err === signal.reason) return;
             console.error("[commercial] seedPlatformGeneralAgents failed:", err);
           }
+          if (signal?.aborted) return;
           try {
-            const seeded = await seedPlatformSkills();
+            const seeded = await seedPlatformSkills({ signal });
             console.log("[commercial] platform skills seed:", JSON.stringify(seeded));
           } catch (err) {
+            if (signal?.aborted && err === signal.reason) return;
             console.error("[commercial] seedPlatformSkills failed:", err);
           }
         });

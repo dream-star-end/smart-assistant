@@ -26,7 +26,9 @@ interface Writer {
   until: number;
   next: number;
   expires: number;
-  dirty: boolean;
+  followUpMs?: number;
+  ending?: string;
+  busyUntil?: number;
   checking: boolean;
   retries: number;
   reservation?: {
@@ -69,9 +71,15 @@ export function imageBoundaryEdge(id: number): symbol | undefined {
   return pending.get(id)?.edge;
 }
 
-export function withdrawImageYield(id: number, edge: symbol | undefined): void {
+export function withdrawImageYield(id: number, edge: symbol | undefined, reader?: string): void {
   const w = pending.get(id);
-  if (!w || w.edge !== edge || connections.get(id)?.held || !writerWaitMs(id)) return;
+  if (!w || w.edge !== edge) return;
+  // A single row can be the final itself, still visible before COMMIT.
+  // Only a positively identified *other* reader can waive the reservation.
+  // This is a hint for input latency, not authority to retire the writer.
+  if (reader !== undefined && (!w.ending || reader === w.ending)) return;
+  if (w.ending) w.busyUntil = Date.now() + RESERVE_MS;
+  if (connections.get(id)?.held || !writerWaitMs(id)) return;
   w.until = 0;
   w.next = Math.min(w.next, Date.now() + QUIET_MS);
   publish(id, 0);
@@ -153,7 +161,7 @@ export function atImageBoundary(id: number, resume?: Writer["resume"]): void {
   }
   if (pending.size >= 512) atImageBoundary(pending.keys().next().value!);
   pending.set(id, { resume, edge: Symbol(), until: 0, retryUntil: 0, next: 0, expires: Date.now() + INTENT_TTL_MS,
-    dirty: false, checking: false, retries: 0 });
+    checking: false, retries: 0 });
 }
 
 export function signalImageBoundary(id: number, delayMs = 100): void {
@@ -163,7 +171,10 @@ export function signalImageBoundary(id: number, delayMs = 100): void {
   // Never consume the only wake-up on a stale PG observation. In particular
   // terminal CAS may still be in its enclosing transaction when the stream
   // closes. Coalesce bursts, retaining a trailing edge during an async check.
-  if (w.checking) { w.dirty = true; return; }
+  if (w.checking) {
+    w.followUpMs = Math.min(w.followUpMs ?? delayMs, delayMs);
+    return;
+  }
   const due = Date.now() + delayMs;
   if (w.timer) {
     if (w.due !== undefined && w.due <= due) return;
@@ -179,9 +190,10 @@ export function signalImageBoundary(id: number, delayMs = 100): void {
     try { await w.resume(); }
     finally {
       w.checking = false;
-      if (pending.get(id) === w && w.dirty) {
-        w.dirty = false;
-        signalImageBoundary(id);
+      if (pending.get(id) === w && w.followUpMs !== undefined) {
+        const wait = w.followUpMs;
+        delete w.followUpMs;
+        signalImageBoundary(id, wait);
       } else if (pending.get(id) === w && w.retries < 3) {
         // Only follow an actual terminal edge, not every busy container.
         // The last PG commit or stream detach can land after the first check.
@@ -198,11 +210,14 @@ export function signalImageBoundary(id: number, delayMs = 100): void {
 
 // Synchronous to get ahead of the next prompt pump, never an authority
 // for retiring the container. A rolled-back CAS can only cost one short yield.
-export function noteImageTurnEnd(id: number, source: "turn" | "headless" = "turn"): void {
+export function noteImageTurnEnd(id: number, source: "turn" | "headless" = "turn", dispatchId?: string): void {
   const w = pending.get(id);
   if (!w) return;
   if (Date.now() >= w.expires) return atImageBoundary(id);
   w.edge = Symbol();
+  delete w.busyUntil;
+  w.ending = dispatchId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(dispatchId)
+    ? dispatchId.toLowerCase() : undefined;
   // PG may still see multiple unfinished transactions. A short browser
   // yield can be withdrawn without losing the last asynchronous CAS edge.
   w.retryUntil = Date.now() + YIELD_MS;
@@ -211,7 +226,7 @@ export function noteImageTurnEnd(id: number, source: "turn" | "headless" = "turn
   // Keep its recheck and invalidate stale observations without pausing
   // a parent that may still run for hours.
   if (source === "turn") yieldNextBatch(id, w);
-  signalImageBoundary(id);
+  signalImageBoundary(id, 0);
 }
 
 // A ready old tab (including legacy clients) can send between stream
@@ -220,7 +235,7 @@ export function noteImageTurnEnd(id: number, source: "turn" | "headless" = "turn
 // Only handoff can take it; after that the ordinary two-phase fence owns it.
 export function reserveImageBoundary(id: number, isBusinessTurn: () => boolean): void {
   const w = pending.get(id);
-  if (!w || w.reservation || w.expires <= Date.now() || !isBusinessTurn()) return;
+  if (!w || w.reservation || w.expires <= Date.now() || (w.busyUntil ?? 0) > Date.now() || !isBusinessTurn()) return;
   const gate = holdImagePeers(id);
   if (!gate) return;
   w.edge = Symbol();

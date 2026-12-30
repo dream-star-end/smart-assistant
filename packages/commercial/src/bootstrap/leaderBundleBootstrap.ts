@@ -22,6 +22,7 @@ import {
 import { rootLogger } from "../logging/logger.js";
 import { makeCommercialRuntimeStatus, type CommercialRuntimeStatus } from "../runtimeStatus.js";
 import type { UserChatBridgeHandler } from "../ws/userChatBridge.js";
+import { registerLeadershipSeed } from "./leadershipSeed.js";
 
 export type MutatorDomain = "shared" | "v5-owned" | "local";
 
@@ -38,7 +39,8 @@ export function createDualMasterLeadership(args: {
   env: NodeJS.ProcessEnv;
   runtimeChannel: string;
   unregisterMutator: (name: string) => void;
-  getSeedPlatformAgentsForLeadership: () => () => Promise<void>;
+  selfhost: boolean;
+  getSeedPlatformAgentsForLeadership: () => (signal?: AbortSignal) => Promise<void>;
   getCronOriginBridge: () => UserChatBridgeHandler | null;
   onFatalExit: () => void;
 }): {
@@ -86,6 +88,15 @@ export function createDualMasterLeadership(args: {
       }),
   });
   const eligibleEnv = resolveLeaderEnvEligibility(args.env);
+  const presets = args.selfhost
+    ? registerLeadershipSeed(
+        leaderBundle,
+        (signal) => args.getSeedPlatformAgentsForLeadership()(signal),
+        (err) => rootLogger.warn("[leaderBundle] platform preset seed failed", {
+          err: (err as Error)?.message ?? String(err),
+        }),
+      )
+    : undefined;
   const leaderLease = createLeaderLeaseController({
     pool: getPool(),
     slot: ocSlot,
@@ -94,10 +105,12 @@ export function createDualMasterLeadership(args: {
     callbacks: {
       onAcquire: async () => {
         await leaderBundle.start();
-        await args.getSeedPlatformAgentsForLeadership()();
+        if (!presets) await args.getSeedPlatformAgentsForLeadership()();
         await args.getCronOriginBridge()?.setBackgroundRoleActive?.(true);
       },
+      onLeader: presets?.onLeader,
       onFence: async (reason) => {
+        presets?.cancel();
         rootLogger.warn(`[leaderLease] fence → stopAndDrain bundle(${reason})`, {
           subsys: "leaderLease",
         });

@@ -51,6 +51,11 @@ class TestScope(unittest.TestCase):
             (["deploy/v5/config.json"], "master"),
             (["packages/web-react/index.html", "docs/notes.md"], "master"),
             (["packages/commercial/scripts/generated-cold-tier.ts"], "master"),
+            ([WEB, MASTER, "packages/client-core/src/chat/pure.ts",
+              "packages/commercial/src/bootstrap/proxy/controlAndDesktopListeners.ts",
+              "packages/commercial/src/db/sessions/releaseVerifyLoad.ts"], "master"),
+            ([WEB, "packages/commercial/src/bootstrap/proxy/other.ts"], "full"),
+            ([WEB, "packages/commercial/src/db/sessions/releaseVerifyLoad.ts", BOOT], "full"),
             (["packages/gateway/src/session/recallTrace.ts"], "full"),  # pre-1751 builder
             ([WEB, BOOT], "full"), ([TURN, WEB], "full"),
             (["packages/gateway/src/sessionSubmit.ts"], "full"),

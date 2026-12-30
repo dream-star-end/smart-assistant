@@ -107,6 +107,7 @@ interface FakeContainerRow {
 
 interface FakeTurnRow {
   agent_container_id: number;
+  dispatch_id?: string;
   status: "admitted" | "accepted" | "rejecting" | "terminal";
   at: Date;
 }
@@ -242,9 +243,10 @@ class StaleRollFakePool {
         if (params?.[1] !== "/live" || this.deployState?.phase !== "stable") return { rowCount: 0, rows: [] };
         this.boundaryReads++;
         const id = Number(params?.[0]);
-        const overlap = this.turns.filter(turn => turn.agent_container_id === id &&
-          ["admitted", "accepted", "rejecting"].includes(turn.status)).length > 1;
-        const snapshot = { version: this.deployState.lock_version, busy: this.hasInFlightTurn(id), overlap };
+        const visible = this.turns.filter(turn => turn.agent_container_id === id &&
+          ["admitted", "accepted", "rejecting"].includes(turn.status));
+        const snapshot = { version: this.deployState.lock_version, busy: this.hasInFlightTurn(id),
+          overlap: visible.length > 1, reader: visible[0]?.dispatch_id };
         this.afterBoundaryRead?.();
         return { rowCount: 1, rows: [snapshot] };
       }
@@ -1369,6 +1371,22 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         noteImageTurnEnd(id);
         assert.equal(await verify(), true);
         assert.ok(writerWaitMs(id) > 0, "one row may be the uncommitted final CAS; retain its edge");
+        const last = "01234567-0123-4123-8123-0123456789ab";
+        const finished = "01234567-0123-4123-8123-0123456789ac";
+        pool.turns[0]!.dispatch_id = last;
+        noteImageTurnEnd(id, "turn", last);
+        assert.equal(await verify(), true);
+        assert.ok(writerWaitMs(id) > 0, "the still-visible ending dispatch keeps its bounded CAS window");
+        noteImageTurnEnd(id, "turn", finished);
+        assert.equal(await verify(), true);
+        assert.equal(writerWaitMs(id), 0, "the sole remaining reader belongs to a different long task");
+        reserveImageBoundary(id, () => true);
+        assert.deepEqual(events, [], "known busy peer must not hold new user input");
+        noteImageTurnEnd(id, "turn", last);
+        reserveImageBoundary(id, () => true);
+        assert.deepEqual(events.splice(0), ["hold"], "the final edge invalidates the old busy observation");
+        cancelImageReservation(id);
+        assert.deepEqual(events.splice(0), ["release"]);
         atImageBoundary(id);
         await deps.imageHandoff.discover(1);
         assert.equal(wakes, 0, "background discovery must not run readiness/self-heal on an accepted turn");
@@ -1393,7 +1411,17 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
           pool.turns[0]!.status = "terminal";
           for (let i = 0; i < 100 && !joined; i++) await new Promise(r => setTimeout(r, 25));
         } else {
+          // Last turn commits during the first discovery read. There is no
+          // other poll, callback, open browser or scheduler tick to rescue it.
+          atImageBoundary(id);
+          pool.turns[0]!.status = "accepted";
+          pool.afterBoundaryRead = () => {
+            pool.afterBoundaryRead = undefined;
+            pool.turns[0]!.status = "terminal";
+            noteImageTurnEnd(id, "turn", last);
+          };
           await runIdleSweepTick(deps, { imageHandoffOnly: true, batchLimit: 1 });
+          for (let i = 0; i < 100 && !joined; i++) await new Promise(r => setTimeout(r, 25));
         }
         assert.equal(wakes, 1);
         assert.ok(joined);
@@ -2783,7 +2811,7 @@ test("OCV5-1541: stale overlap evidence cannot release a newer reservation or su
   }
 });
 
-test("OCV5-1393: coalesced headless terminal edges survive an in-progress check and cannot revive a canceled handoff", async (t) => {
+test("coalesced terminal edges wake immediately during an in-progress check and cannot revive a canceled handoff", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
   const id = 9139303;
   let release!: () => void;
@@ -2795,16 +2823,14 @@ test("OCV5-1393: coalesced headless terminal edges survive an in-progress check 
       else atImageBoundary(id);
     });
     noteImageTurnEnd(id);
-    t.mock.timers.tick(99);
-    assert.equal(n, 0);
     t.mock.timers.tick(1);
     assert.equal(n, 1);
     for (let i = 0; i < 100; i++) signalImageBoundary(id);
+    noteImageTurnEnd(id, "headless");
+    signalImageBoundary(id);
     assert.equal(n, 1);
     release();
     await new Promise<void>(resolve => setImmediate(resolve));
-    t.mock.timers.tick(99);
-    assert.equal(n, 1);
     t.mock.timers.tick(1);
     assert.equal(n, 2);
     assert.equal(writerWaitMs(id), 0);

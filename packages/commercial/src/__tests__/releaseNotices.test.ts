@@ -103,6 +103,44 @@ test("original scope only, monotonic cursor, SHA frozen, no log/body or actor in
   db.close();
 });
 
+test("typed waits stay in the original notice stream, never exposing internal reasons", t => {
+  const db = fixture();
+  t.after(() => db.close());
+  db.exec("INSERT INTO release_notice_v1(lease_id,phase) VALUES ('r','busy:runtime_handoff'),('r','busy:private')");
+  const page = releasePage(db, i, "p", 2) as { phase: string; wait: string | null }[];
+  assert.deepEqual(page.map(n => [n.phase, n.wait]), [["busy", "runtime_handoff"], ["busy", null]]);
+  assert.doesNotMatch(JSON.stringify(page), /private/);
+  assert.deepEqual(releasePage(db, { ...i, sessionId: "other" }, "p", 2), []);
+  assert.equal(db.prepare("SELECT status FROM outbox").pluck().get(), "pending");
+});
+
+test("a verified start reconciles after a writer change without injecting; queued-only never passes", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  let running = false;
+  let changed = false;
+  let attempts = 0;
+  let probes = 0;
+  const delivery = makeReleaseDelivery(() => true, async () => {
+    attempts++;
+    return { kind: "injected" };
+  }, async action => {
+    assert.equal(action.clientMessageId, input.clientMessageId);
+    if (changed) db.exec("UPDATE outbox SET status='expired'");
+    return running;
+  }, async () => "p", async read => read(db), async () => ++probes > 1, async () => []);
+  assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "awaiting_start" });
+  db.exec("UPDATE outbox SET last_error='awaiting_start'");
+  assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" });
+  db.exec("UPDATE outbox SET last_error='runtime_handoff'");
+  running = true;
+  assert.deepEqual(await delivery.dispatch(input), { kind: "injected" });
+  changed = true;
+  assert.deepEqual(await delivery.dispatch(input), { kind: "superseded" });
+  assert.equal(attempts, 1);
+  assert.equal(probes, 2);
+});
+
 test("OCV5-1393: verification never ages into the old writer; failure delivery remains immediate", async t => {
   const db = fixture();
   t.after(() => db.close());
@@ -157,6 +195,8 @@ test("OCV5-1751: host scope receipt accelerates when bound to the latest committ
   for (const change of [
     "UPDATE train SET status='failed'",
     "UPDATE train SET finished_at=NULL",
+    "UPDATE train SET target_sha='new'",
+    "UPDATE lease SET want_sha='other'",
     "UPDATE release_verify_scope_v1 SET surface='full'",
     "UPDATE release_verify_scope_v1 SET transport_id='other'",
     "INSERT INTO train(id,resource,target_sha,status,owner,created_at,updated_at) VALUES('new','deploy:selfhost','next','cutover','worker','x','x')",
@@ -166,6 +206,12 @@ test("OCV5-1751: host scope receipt accelerates when bound to the latest committ
     db.exec("ROLLBACK");
   }
   assert.equal(sent, 1);
+  const race = makeReleaseDelivery(() => true, async () => assert.fail("stale receipt"),
+    startedReceipt, async () => "p", async read => read(db), async () => {
+      db.exec("UPDATE train SET status='failed'");
+      return false;
+    }, async () => []);
+  assert.deepEqual(await race.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" });
 });
 
 test("OCV5-1393: an expiring verification is left for worker fallback, never ACKed or superseded", async t => {
@@ -466,7 +512,8 @@ test("an intermediate writer stays free for the next train; the original wave re
   const make = () => makeReleaseDelivery(() => true, async a => {
     active.push(wave.find(w => w.clientMessageId === a.clientMessageId)!);
     return { kind: "injected" };
-  }, startedReceipt, async () => "p", async read => read(db), async () => !ready, async () => active.slice());
+  }, async a => active.some(w => w.clientMessageId === a.clientMessageId),
+  async () => "p", async read => read(db), async () => !ready, async () => active.slice());
   const waiting = { kind: "in_flight", reason: "verify_transition:42" };
   const first = make();
   for (const a of wave) assert.deepEqual(await first.dispatch(a), waiting);
@@ -491,7 +538,7 @@ test("the final receipt check catches a racing train and never defers exact ACK 
   let sent = 0, seen = false;
   const delivery = makeReleaseDelivery(() => true, async () => {
     sent++; return { kind: "injected" };
-  }, startedReceipt, async () => "p", async read => read(db), async () => false, async () => {
+  }, async () => sent > 0, async () => "p", async read => read(db), async () => false, async () => {
     if (!seen) { seen = true; pendingTrain(db); return []; }
     return [input];
   });
@@ -505,8 +552,9 @@ test("only older, unattempted backlog may yield; no stale, rolling, deadline or 
   const db = fixture();
   t.after(() => db.close());
   pendingTrain(db);
-  const delivery = makeReleaseDelivery(() => true, async () => ({ kind: "injected" }),
-    startedReceipt, async () => "p", async read => read(db), async () => false, async () => []);
+  let running = false;
+  const delivery = makeReleaseDelivery(() => true, async () => { running = true; return { kind: "injected" }; },
+    async () => running, async () => "p", async read => read(db), async () => false, async () => []);
   for (const update of [
     "UPDATE train SET status='failed'",
     "UPDATE train SET status='recovery_required'",
@@ -520,9 +568,12 @@ test("only older, unattempted backlog may yield; no stale, rolling, deadline or 
     "UPDATE outbox SET kind='failed'; UPDATE lease SET status='failed'",
   ]) {
     db.exec("BEGIN; " + update);
+    running = false;
     assert.equal((await delivery.dispatch(input)).kind, "injected", update);
+    assert.equal(running, true, update);
     db.exec("ROLLBACK");
   }
+  running = false;
   db.exec("UPDATE outbox SET last_error='verify_capacity'; UPDATE train SET status='planned'");
   assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "verify_transition:42" });
 });

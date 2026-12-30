@@ -23,6 +23,21 @@ test("busy session receives a separate card; ordered reconnect cannot roll it ba
   expect(document.querySelectorAll("li")).toHaveLength(2);
 });
 
+test("runtime wait and queued verification keep the master receipt time, without claiming delivery", async () => {
+  vi.useFakeTimers();
+  const busy = { ...row, phase: "busy", revision: 20, recorded: "2026-12-13T07:45:00Z" };
+  vi.mocked(readReleaseNotices)
+    .mockResolvedValueOnce([row, { ...busy, wait: "runtime_handoff" }])
+    .mockResolvedValueOnce([{ ...busy, revision: 21, wait: "awaiting_start" }]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  const summary = document.querySelector("summary");
+  expect(summary).toHaveTextContent("主服务已切换 · 等待运行环境切换，现有任务继续执行");
+  expect(summary?.querySelector("time")).toHaveAttribute("datetime", row.recorded);
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  expect(summary).toHaveTextContent("回调已排队，等待确认启动");
+  expect(summary).not.toHaveTextContent(/已送达|验收完成/);
+});
+
 test("late response after account, project or session change never paints", async () => {
   const load = vi.mocked(readReleaseNotices);
   let late!: () => void;
