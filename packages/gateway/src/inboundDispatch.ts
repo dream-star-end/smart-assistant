@@ -790,6 +790,7 @@ export async function dispatchInbound(
           const notice: OutboundMessage & { _userId: string } = {
             type: 'outbound.message', sessionKey, channel: frame.channel, peer: frame.peer,
             blocks: [{ kind: 'text', text: '未能确认圆桌复议已启动，请核对对话进度后再决定是否继续。' }], isFinal: true,
+            traceId: turnTraceId,
             _userId: turnOpts.activeUserId,
           }
           this.deliver(notice, adapter)
