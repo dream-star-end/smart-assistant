@@ -106,6 +106,11 @@ export type AppRouterViews = {
   AssistantClusterWorkspace?: ComponentType<{
     auth: AuthSession | null;
     onBack?: () => void;
+    chat?: UseChatSocket;
+    models?: PublicModel[];
+    modelId?: string;
+    user?: User | null;
+    agent?: Agent;
   }>;
   ProjectHome: ComponentType<ComponentProps<typeof ProjectHome>>;
   InspectorPanel: ComponentType<ComponentProps<typeof InspectorPanel>>;
@@ -336,6 +341,8 @@ export type AppWorkspaceMainBranchProps = {
   openLibrary?: () => void;
   libraryOpen?: boolean;
   expertsOpen?: boolean;
+  chat?: UseChatSocket;
+  agent?: Agent;
   currentAgent?: Agent;
   knownAgents?: readonly Agent[];
   onSummonExpert?: (payload: SummonExpertPayload) => void;

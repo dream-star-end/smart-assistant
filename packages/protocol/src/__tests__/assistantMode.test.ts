@@ -18,11 +18,14 @@ import {
   normalizeAssistantCanonicalUid,
 } from '../assistantMode.js'
 
-test('ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS strictly excludes sync/exec tools and includes all 10 orchestrator tools plus audited task_approve', () => {
+test('ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS strictly excludes sync/exec tools and includes all 13 orchestrator tools plus audited task_approve', () => {
   const allowed = new Set<string>(ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS)
-  assert.equal(ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES.length, 10)
+  assert.equal(ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES.length, 13)
   assert.equal(allowed.has('assistant_worker_steer'), true)
   assert.equal(allowed.has('assistant_confirmation_resolve'), true)
+  assert.equal(allowed.has('assistant_cluster_get'), true)
+  assert.equal(allowed.has('assistant_cluster_mutate'), true)
+  assert.equal(allowed.has('assistant_cluster_operate'), true)
   assert.equal(allowed.has('task_approve'), true)
 
   for (const name of ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES) {

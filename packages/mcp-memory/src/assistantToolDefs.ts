@@ -2,6 +2,45 @@
 // 顺序必须与 toolNames.ts 的 MEMORY_MCP_ASSISTANT_TOOL_NAMES /
 // @openclaude/protocol 的 ASSISTANT_ORCHESTRATOR_MCP_TOOL_NAMES 100% 一致。
 
+const CLUSTER_MUTATE_SINGLE_ACTIONS = [
+  'create_node',
+  'update_node',
+  'delete_node',
+  'create_edge',
+  'update_edge',
+  'delete_edge',
+  'relayout',
+  'pause_all',
+  'resume_all',
+] as const
+
+const CLUSTER_MUTATE_FIELDS = {
+  nodeId: { type: 'string' },
+  name: { type: 'string' },
+  role: { type: 'string' },
+  icon: { type: 'string', enum: ['hub', 'radar', 'brain', 'pen', 'code', 'shield', 'spark'] },
+  targetAgentId: { type: 'string' },
+  modelTier: { type: 'string', enum: ['fast', 'balanced', 'heavy'] },
+  duty: { type: 'string' },
+  memory: { type: 'string' },
+  paused: { type: 'boolean' },
+  scheduleMode: { type: 'string', enum: ['manual', 'interval'] },
+  intervalHours: { type: 'number', enum: [1, 6, 12, 24] },
+  maxWakesPerDay: { type: 'number' },
+  connectToNodeId: { type: 'string' },
+  connectFromNodeId: { type: 'string' },
+  edgeLabel: { type: 'string' },
+  templateKey: { type: 'string' },
+  ref: { type: 'string' },
+  edgeId: { type: 'string' },
+  fromNodeId: { type: 'string' },
+  toNodeId: { type: 'string' },
+  label: { type: 'string' },
+  trigger: { type: 'string', enum: ['non_silent', 'always'] },
+  cooldownMinutes: { type: 'number' },
+  maxHops: { type: 'number' },
+} as const
+
 export const ASSISTANT_MCP_TOOLS = [
   {
     name: 'assistant_dispatch_async',
@@ -183,6 +222,68 @@ export const ASSISTANT_MCP_TOOLS = [
         },
       },
       required: ['sessionId'],
+    },
+  },
+  {
+    name: 'assistant_cluster_get',
+    description:
+      '查看常驻 Agent 集群当前拓扑、节点状态/职责/记忆/最近摘要与运行日志、连线与待拍板项。可选 nodeId 仅聚焦单节点完整日志。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string', description: '可选：聚焦查看单个节点的完整详情、记忆与日志。' },
+      },
+    },
+  },
+  {
+    name: 'assistant_cluster_mutate',
+    description:
+      '编排常驻 Agent 集群结构与配置：建/改/删节点、建/改/删连线、一键整理排版、全员暂停/恢复，或用 batch 一次完成多节点建队+连线+排版（支持节点 ref 别名互连）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [...CLUSTER_MUTATE_SINGLE_ACTIONS, 'batch'],
+          description: '编排动作类型；多步建队优先用 batch。',
+        },
+        ...CLUSTER_MUTATE_FIELDS,
+        operations: {
+          type: 'array',
+          maxItems: 20,
+          description: 'batch 顺序操作列表（最多 20 步）；create_node 可设 ref 供后续步骤引用。',
+          items: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: [...CLUSTER_MUTATE_SINGLE_ACTIONS] },
+              ...CLUSTER_MUTATE_FIELDS,
+            },
+            required: ['action'],
+          },
+        },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'assistant_cluster_operate',
+    description:
+      '执行常驻集群运行动作：唤醒节点（高风险自动触发待拍板确认卡）、原地插话纠偏（Steer）或测试连线交接。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['wake_node', 'steer_node', 'test_edge'],
+          description: 'wake_node=唤醒节点，steer_node=原地插话纠偏，test_edge=测试连线交接。',
+        },
+        nodeId: { type: 'string', description: '目标节点 ID（wake_node/steer_node 必填）。' },
+        prompt: { type: 'string', description: '可选（wake_node）：本次唤醒补充指令。' },
+        reason: { type: 'string', description: '可选（wake_node）：本次唤醒原因。' },
+        message: { type: 'string', description: '纠偏指令内容（steer_node 必填）。' },
+        edgeId: { type: 'string', description: '目标连线 ID（test_edge 必填）。' },
+      },
+      required: ['action'],
     },
   },
 ]

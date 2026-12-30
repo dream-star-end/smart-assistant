@@ -479,6 +479,11 @@ function renderClusterOrMemoryBranch(
           <ClusterView
             auth={auth}
             onBack={() => props.setBoardOpen(false)}
+            chat={props.chat}
+            models={props.models}
+            modelId={props.modelId}
+            user={props.user}
+            agent={props.agent ?? props.currentAgent}
           />
         </LazyBoundary>
       </div>,

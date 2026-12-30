@@ -14,6 +14,7 @@ import {
 } from "./meta";
 // 跨包取 openclaude-memory 工具名单一权威表(与 index.ts TOOLS 声明同源),做锁步断言。
 import {
+  MEMORY_MCP_ASSISTANT_TOOL_NAMES,
   MEMORY_MCP_REMOTE_SWARM_TOOL_NAMES,
   MEMORY_MCP_TOOL_NAMES,
   MEMORY_MCP_TRAIN_ONLY_TOOL_NAMES,
@@ -45,6 +46,7 @@ describe("MCP_OP_META 锁步 openclaude-memory 工具名单(漏登记 → 「记
     ...MEMORY_MCP_TOOL_NAMES,
     ...MEMORY_MCP_TRAIN_ONLY_TOOL_NAMES,
     ...MEMORY_MCP_REMOTE_SWARM_TOOL_NAMES,
+    ...MEMORY_MCP_ASSISTANT_TOOL_NAMES,
   ];
   test.each(names)("%s → 专属中文标签(非「记忆:」兜底)", (name) => {
     const label = resolveToolMeta(`mcp__openclaude-memory__${name}`).label;
@@ -59,6 +61,12 @@ describe("MCP_OP_META 锁步 openclaude-memory 工具名单(漏登记 → 「记
     expect(resolveToolMeta("mcp__openclaude-memory__oc_glob").label).toBe("查找文件");
     expect(resolveToolMeta("mcp__openclaude-memory__assistant_worker_steer").label).toBe("补充任务要求");
     expect(resolveToolMeta("assistant_worker_steer").label).toBe("补充任务要求");
+    expect(resolveToolMeta("mcp__openclaude-memory__assistant_cluster_get").label).toBe("查看集群拓扑");
+    expect(resolveToolMeta("assistant_cluster_get").label).toBe("查看集群拓扑");
+    expect(resolveToolMeta("mcp__openclaude-memory__assistant_cluster_mutate").label).toBe("调整集群编排");
+    expect(resolveToolMeta("assistant_cluster_mutate").label).toBe("调整集群编排");
+    expect(resolveToolMeta("mcp__openclaude-memory__assistant_cluster_operate").label).toBe("操作集群节点");
+    expect(resolveToolMeta("assistant_cluster_operate").label).toBe("操作集群节点");
     expect(
       toolSummary("mcp__openclaude-memory__assistant_worker_steer", {
         jobId: "job-1",
