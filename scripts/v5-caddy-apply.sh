@@ -350,6 +350,16 @@ CADDY
 		}
 	}
 
+	# Versioned desktop releases are independent of Web's 14-day asset GC.
+	# Serve attachment bytes directly (including Range), never a 302 or SPA.
+	handle /desktop-downloads/* {
+		root * /opt/openclaude/openclaude-v5-desktop
+		@installer path *.exe *.dmg
+		header @installer Content-Disposition "attachment"
+		header X-Content-Type-Options "nosniff"
+		file_server
+	}
+
 	# ── /assets/* → 共享 union 资产池直服(lane 无关;跨 lane/abort 懒加载 chunk 仍可得,RFC §2)──
 	#
 	# 安全:sourcemap 绝不出公网。2026-07-26 实测 /assets/main-*.js.map 公网 200、901KB、
@@ -469,6 +479,9 @@ self_check() {
   _deny "$tmp/seed"  '@v5canary'                'seed'   # seed 绝无 candidate 构造
   _deny "$tmp/seed"  'localhost:18795'          'seed'   # seed 绝不出现 B 端口
   _need "$tmp/seed"  'localhost:18790'          'seed'   # 默认 → active(A)
+  _need "$tmp/seed"  'handle /desktop-downloads/\*' 'seed'
+  _need "$tmp/seed"  'root \* /opt/openclaude/openclaude-v5-desktop' 'seed'
+  _need "$tmp/seed"  'header @installer Content-Disposition "attachment"' 'seed'
   _need "$tmp/seed"  'handle /assets/\*'        'seed'   # /assets 直服
   _need "$tmp/seed"  'root \* /opt/openclaude/openclaude-v5-assets' 'seed'
   _need "$tmp/seed"  'import /etc/caddy/openclaude-v5-upstream-errors.caddy' 'seed'

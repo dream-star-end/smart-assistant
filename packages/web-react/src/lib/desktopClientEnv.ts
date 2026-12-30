@@ -309,6 +309,33 @@ export interface DesktopUpdateCapability {
   releasePageUrl: string | null;
 }
 
+// Only use a directory explicitly advertised for this release. Older commercial
+// servers send a GitHub HTML page even when none of the installers exist.
+export function resolveDesktopDownloadPage(release: DesktopReleaseLatest | null): string | null {
+  if (!release || !matchesDownloadSite(release)) return null;
+  const page = release.releasePageUrl?.trim();
+  if (!isSafeHttpUrl(page)) return null;
+  if (release.edition === "personal") return page;
+  const version = release.version?.trim();
+  return version && parseSemver(version) && page === `${OFFICIAL_DESKTOP_UPDATE_ORIGIN}/desktop-downloads/${version}/`
+    ? page : null;
+}
+
+function installerHref(release: DesktopReleaseLatest, asset?: DesktopReleasePlatformAsset) {
+  if (!asset || !isSafeHttpUrl(asset.url)) return null;
+  const href = asset.url.trim();
+  if (release.edition === "personal") return href;
+  if (href === release.releasePageUrl?.trim()) return null;
+  // Keep real GitHub assets usable during the switchover, never release pages.
+  try {
+    const url = new URL(href);
+    if (url.hostname === "github.com" && !url.pathname.includes("/releases/download/")) return null;
+    return href;
+  } catch {
+    return null;
+  }
+}
+
 function resolvePlatformAsset(opts: {
   release: DesktopReleaseLatest;
   asset: DesktopReleasePlatformAsset | undefined;
@@ -321,15 +348,12 @@ function resolvePlatformAsset(opts: {
   const version = opts.release.version?.trim() || "0.5.0";
   const fileName = opts.asset?.fileName?.trim() || opts.defaultFileName;
   const allowDirect = opts.requireConfiguredFlag ? opts.release.configured : true;
-  const directUrl = allowDirect && isSafeHttpUrl(opts.asset?.url) ? opts.asset.url.trim() : null;
-  const fallbackUrl = opts.release.edition !== "personal" && isSafeHttpUrl(opts.release.releasePageUrl)
-    ? opts.release.releasePageUrl.trim()
-    : null;
+  const directUrl = allowDirect ? installerHref(opts.release, opts.asset) : null;
   return {
     platform: opts.platform,
     label: opts.label,
     archLabel: opts.archLabel,
-    href: directUrl ?? fallbackUrl,
+    href: directUrl,
     isDirect: Boolean(directUrl),
     fileName,
     version,
@@ -364,21 +388,7 @@ function matchesDownloadSite(release: DesktopReleaseLatest): boolean {
 export function resolveWindowsDownload(
   release: DesktopReleaseLatest | null,
 ): ResolvedWindowsDownload | null {
-  if (!release || !matchesDownloadSite(release)) return null;
-  const win = release.platforms?.["win32-x64"];
-  const version = release.version?.trim() || "0.5.0";
-  const fileName = win?.fileName?.trim() || `Clarvy-Setup-${version}-x64.exe`;
-  const directUrl = release.configured && isSafeHttpUrl(win?.url) ? win.url.trim() : null;
-  const fallbackUrl = release.edition !== "personal" && isSafeHttpUrl(release.releasePageUrl) ? release.releasePageUrl.trim() : null;
-  return {
-    href: directUrl ?? fallbackUrl,
-    isDirect: Boolean(directUrl),
-    fileName,
-    version,
-    sha256: typeof win?.sha256 === "string" && win.sha256.trim() ? win.sha256.trim() : null,
-    size: typeof win?.size === "number" && Number.isFinite(win.size) && win.size > 0 ? win.size : null,
-    signed: win?.signed === true,
-  };
+  return resolvePlatformDownloads(release)?.windows ?? null;
 }
 
 export function resolvePlatformDownloads(
@@ -386,9 +396,7 @@ export function resolvePlatformDownloads(
 ): ResolvedPlatformDownloads | null {
   if (!release || !matchesDownloadSite(release)) return null;
   const version = release.version?.trim() || "0.5.0";
-  const releasePageUrl = isSafeHttpUrl(release.releasePageUrl)
-    ? release.releasePageUrl.trim()
-    : null;
+  const releasePageUrl = resolveDesktopDownloadPage(release);
   const winAsset = release.platforms?.["win32-x64"];
   const macAsset = release.platforms?.["darwin-arm64"];
   const macX64Asset = release.platforms?.["darwin-x64"];
@@ -451,13 +459,13 @@ export function resolveVisitorDownloads(
   const arm64 = downloads.macos;
   const x64 = downloads.macosX64;
 
-  if (visitorOs === "darwin" && (arm64 || x64)) {
+  if (visitorOs === "darwin") {
     let primary: ResolvedPlatformDownload | null = null;
     let secondaryMac: ResolvedPlatformDownload | null = null;
-    if (macArch === "x64" && x64) {
+    if (macArch === "x64") {
       primary = x64;
       secondaryMac = arm64;
-    } else if (macArch === "arm64" && arm64) {
+    } else if (macArch === "arm64") {
       primary = arm64;
       secondaryMac = x64;
     } else if (arm64 && x64) {
@@ -525,7 +533,7 @@ function urlPathnameEndsWith(url: string, suffix: string): boolean {
 /**
  * 与桌面主进程 `updateChecker.mjs` 保持完全一致的应用内更新资格判定：
  * 自定义/非官方生产实例 (`externalOnly`) 或当前平台缺少带 SHA-256 校验的安装包时，
- * 不展示会报错的「应用内下载更新」，改为平滑引导至官方 Release 页面。
+ * 仅允许查看桌面壳提供的更新状态，不从网页打开外部安装页。
  */
 export function resolveDesktopUpdateCapability(opts: {
   env: Pick<ClientEnvironment, "desktopPlatform" | "desktopArch" | "desktopVersion">;

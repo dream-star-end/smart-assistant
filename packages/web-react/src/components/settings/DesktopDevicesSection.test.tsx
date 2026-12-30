@@ -243,12 +243,12 @@ describe("DesktopDevicesSection", () => {
     expect(secondaryCta).toHaveTextContent("下载 Windows 安装包");
   });
 
-  test("网页端未配置直链时回退到 releasePageUrl（绝无死链）", async () => {
+  test("网页端未配置直链时不前往 GitHub，缺包及断网后可在站内重试", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/136.0.0.0",
       configurable: true,
     });
-    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue({
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValueOnce({
       ...CONFIGURED_RELEASE,
       configured: false,
       platforms: {
@@ -260,7 +260,7 @@ describe("DesktopDevicesSection", () => {
           signed: false,
         },
       },
-    });
+    }).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(CONFIGURED_RELEASE);
     vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
       local_mode_available: false,
       kill_switch: false,
@@ -270,13 +270,14 @@ describe("DesktopDevicesSection", () => {
 
     render(<DesktopDevicesSection auth={auth} />);
 
-    const cta = await screen.findByTestId("desktop-download-cta");
-    expect(cta).toHaveAttribute(
-      "href",
-      "https://github.com/dream-star-end/openclaude/releases/latest",
-    );
-    expect(cta).toHaveAttribute("target", "_blank");
-    expect(screen.getByText(/前往官方发布页获取最新安装包/)).toBeInTheDocument();
+    expect(await screen.findByText("当前站点暂无匹配的安装包。")).toBeVisible();
+    const card = within(screen.getByTestId("desktop-download-card"));
+    expect(card.queryByRole("link")).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "重新获取版本" }));
+    expect(await card.findByText("无法获取安装包，请检查网络。")).toBeVisible();
+    expect(card.queryByRole("link")).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "重新获取版本" }));
+    expect(await card.findByTestId("desktop-download-cta")).toHaveAttribute("href", CONFIGURED_RELEASE.platforms["win32-x64"].url);
     expect(screen.queryByTestId("desktop-devices-card")).not.toBeInTheDocument();
   });
 
@@ -358,7 +359,7 @@ describe("DesktopDevicesSection", () => {
     expect(within(screen.getByTestId("desktop-device-dev-win-1")).getByText("暂停")).toBeInTheDocument();
   });
 
-  test("桌面端检测到远端有更高版本时按 externalOnly/canDownloadInApp 区分「前往下载新版」与「应用内下载更新」", async () => {
+  test("旧桌面壳无论是否能直接更新都交给原生更新入口，不打开外部下载页", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (darwin; arm64)",
       configurable: true,
@@ -382,15 +383,15 @@ describe("DesktopDevicesSection", () => {
 
     render(<DesktopDevicesSection auth={auth} />);
 
-    // 非官方 prod 域名默认 externalOnly -> 平滑切换为「前往下载新版」直开官方发布页，不报错
+    // 尚未收到原生壳的确认时，只查看更新。
     const updateBanner = await screen.findByTestId("desktop-update-available");
     expect(updateBanner).toHaveTextContent("发现新版本 v0.6.0");
-    const externalLink = screen.getByTestId("desktop-action-external-update");
-    expect(externalLink).toHaveTextContent("前往下载新版");
-    expect(externalLink).toHaveAttribute("href", CONFIGURED_RELEASE.releasePageUrl);
+    expect(within(updateBanner).queryByRole("link")).toBeNull();
+    fireEvent.click(within(updateBanner).getByRole("button", { name: "查看更新" }));
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/check-update", "_blank");
     expect(screen.queryByTestId("desktop-action-inapp-update")).toBeNull();
 
-    // 桌面主进程确认可应用内直下（官方 prod 校验通过）后切换为「应用内下载更新」
+    // 桌面主进程确认可更新后，仍只走原生壳。
     act(() => {
       window.dispatchEvent(
         new CustomEvent(DESKTOP_UPDATE_STATE_EVENT, {
@@ -399,7 +400,7 @@ describe("DesktopDevicesSection", () => {
       );
     });
     const updateBtn = await screen.findByTestId("desktop-action-inapp-update");
-    expect(updateBtn).toHaveTextContent("应用内下载更新");
+    expect(updateBtn).toHaveTextContent("应用内更新");
     fireEvent.click(updateBtn);
     expect(openSpy).toHaveBeenLastCalledWith("/__desktop/check-update", "_blank");
 
@@ -681,11 +682,11 @@ describe("桌面版统一设置", () => {
     ],
   };
 
-  function setupDesktop(killSwitch = false, version = "0.6.2") {
+  function setupDesktop(killSwitch = false, version = "0.6.2", release = CONFIGURED_RELEASE) {
     Object.defineProperty(navigator, "userAgent", {
       value: `Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/${version} (win32; x64)`, configurable: true,
     });
-    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(release);
     vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
       ...ACTIVE_DEVICES,
       kill_switch: killSwitch,
@@ -709,6 +710,15 @@ describe("桌面版统一设置", () => {
       return url.searchParams;
     };
   }
+
+  test("新版统一设置发现更新时打开原生更新面板，不要求手动下载", async () => {
+    const respond = setupDesktop(false, "0.7.0", { ...CONFIGURED_RELEASE, version: "0.7.1" });
+    respond("refresh");
+    expect(await screen.findByText("发现新版本 v0.7.1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "查看更新" }));
+    respond("update");
+    expect(within(screen.getByTestId("desktop-preferences")).queryByRole("link")).toBeNull();
+  });
 
   test("0.7 起未添加文件夹也可在主设置显式启用，收到本机回执后才切换状态", async () => {
     const respond = setupDesktop(false, "0.7.0");

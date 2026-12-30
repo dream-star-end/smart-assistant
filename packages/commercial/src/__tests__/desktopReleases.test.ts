@@ -9,6 +9,7 @@ import {
 } from "../http/desktopReleases.js";
 import type { CommercialHttpDeps, RequestContext } from "../http/handlers.js";
 import { HttpError } from "../http/util.js";
+import { commercialDesktopReleaseSettings, createDesktopReleaseSettings } from "../configRegistry/desktopReleaseSettings.js";
 import { rootLogger } from "../logging/logger.js";
 
 function makeCtx(): RequestContext {
@@ -165,6 +166,28 @@ describe("desktopReleases (OCV5-1274)", () => {
     );
   });
 
+  test("staged commercial installers and fallback stay on the official site for browser and legacy updaters", async () => {
+    const base = "https://claudeai.chat/desktop-downloads/0.7.0/";
+    const env = {
+      OC_DESKTOP_RELEASE_VERSION: "0.7.0",
+      OC_DESKTOP_WIN_DOWNLOAD_URL: `${base}Clarvy-Setup-0.7.0-x64.exe`,
+      OC_DESKTOP_WIN_SHA256: "a".repeat(64),
+      OC_DESKTOP_MAC_ARM64_URL: `${base}Clarvy-0.7.0-arm64.dmg`,
+      OC_DESKTOP_MAC_ARM64_SHA256: "b".repeat(64),
+      OC_DESKTOP_MAC_X64_URL: `${base}Clarvy-0.7.0-x64.dmg`,
+      OC_DESKTOP_MAC_X64_SHA256: "c".repeat(64),
+    };
+    const manifest = buildDesktopReleaseManifest(env);
+    assert.equal(manifest.releasePageUrl, base);
+    assert.doesNotMatch(JSON.stringify(manifest), /github/i);
+    assert.ok(renderElectronUpdaterLatestYml(manifest, env)?.includes(env.OC_DESKTOP_WIN_DOWNLOAD_URL));
+    for (const entry of Object.values(manifest.platforms)) {
+      assert.equal(entry.url, base + entry.fileName);
+      assert.equal(entry.sha256?.length, 64);
+    }
+    assert.equal(buildDesktopReleaseManifest(env, "personal.example.org").configured, false);
+  });
+
   test("explicit OC_DESKTOP_WIN_DOWNLOAD_URL configures manifest and renders latest.yml", async () => {
     const env: NodeJS.ProcessEnv = {
       OC_DESKTOP_RELEASE_VERSION: "0.6.1",
@@ -258,4 +281,38 @@ describe("desktopReleases (OCV5-1274)", () => {
     assert.equal(invalid.platforms["darwin-x64"].size, null);
     assert.equal(invalid.platforms["darwin-x64"].signed, false);
   });
+});
+
+test("promoted commercial metadata is complete, read as a single version and never mixed with legacy config", async () => {
+  const old = createDesktopReleaseSettings({ OC_DESKTOP_RELEASE_VERSION: "0.7.0" });
+  const base = "https://claudeai.chat/desktop-downloads/0.7.1/";
+  const valid = [
+    "OC_DESKTOP_RELEASE_VERSION=0.7.1",
+    "OC_DESKTOP_RELEASE_PUBLISHED_AT=2026-12-30T11:42:00Z",
+    "OC_DESKTOP_WIN_SIGNED=1",
+    "OC_DESKTOP_MAC_SIGNED=1",
+    `OC_DESKTOP_WIN_SHA512=${"a".repeat(86)}==`,
+    `OC_DESKTOP_WIN_DOWNLOAD_URL=${base}Clarvy-Setup-0.7.1-x64.exe`,
+    `OC_DESKTOP_MAC_ARM64_URL=${base}Clarvy-0.7.1-arm64.dmg`,
+    `OC_DESKTOP_MAC_X64_URL=${base}Clarvy-0.7.1-x64.dmg`,
+    ...["WIN", "MAC_ARM64", "MAC_X64"].flatMap(key => [
+      `OC_DESKTOP_${key}_SHA256=${"b".repeat(64)}`,
+      `OC_DESKTOP_${key}_SIZE=1024`,
+    ]),
+  ].join("\n");
+  const release = await commercialDesktopReleaseSettings(old, async () => valid);
+  assert.equal(release.readManifest().version, "0.7.1");
+  assert.equal(release.readManifest().winSigned, true);
+  assert.equal(release.readManifest().macX64.size, 1024);
+  assert.equal(release.readWinSha512(), `${"a".repeat(86)}==`);
+  assert.equal(await commercialDesktopReleaseSettings(old, async () => {
+    throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  }), old);
+  await assert.rejects(commercialDesktopReleaseSettings(old, async () => {
+    throw Object.assign(new Error("permission"), { code: "EACCES" });
+  }), /permission/);
+  for (const raw of [valid.slice(0, -4), valid.replace("0.7.1", "0.7.2"), valid.replace("claudeai.chat", "other.test"),
+    valid.replace("WIN_SIGNED=1", "WIN_SIGNED=0"), `${valid}\nOC_DESKTOP_WIN_SIGNED=0`, valid.replace("ARM64_SIZE", "X64_SIZE")]) {
+    await assert.rejects(commercialDesktopReleaseSettings(old, async () => raw), /Invalid commercial desktop release/);
+  }
 });

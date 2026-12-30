@@ -3,7 +3,7 @@ import { PROJECT_INSTRUCTIONS_MAX_CHARS as INSTRUCTIONS_MAX } from "@openclaude/
 import { useEffect, useId, useRef, useState } from "react";
 import { useClientEnv } from "../hooks/useClientEnv";
 import { useDesktopRelease } from "../hooks/useDesktopRelease";
-import { isRunningInDesktopApp, resolveVisitorDownloads, supportsFolderProjects } from "../lib/desktopClientEnv";
+import { isRunningInDesktopApp, resolveDesktopDownloadPage, resolveVisitorDownloads, supportsFolderProjects } from "../lib/desktopClientEnv";
 import { PROJECT_COLORS } from "../lib/projectColors";
 import { cn } from "../lib/utils";
 import { Button, Field, IconButton, Input, Modal, SegmentedControl, Textarea, useToast } from "./ui";
@@ -69,12 +69,14 @@ export function CreateProjectDialog({
   const folderFirst = supportsFolderProjects() && fromSessionTitle == null;
   const canUseLocalFolder = isRunningInDesktopApp() && fromSessionTitle == null && !folderFirst;
   const local = canUseLocalFolder && location === "local";
-  const { release } = useDesktopRelease({ enabled: open && webFolderDropHint && !canUseLocalFolder });
+  const { release, loading: releaseLoading, refresh } = useDesktopRelease({
+    enabled: open && webFolderDropHint && !canUseLocalFolder,
+  });
   const visitorDownloads = webFolderDropHint
     ? resolveVisitorDownloads(release, { visitorOs: env.visitorOs })
     : null;
-  const desktopDownloadHref =
-    visitorDownloads?.primary?.href ?? release?.releasePageUrl ?? "/?panel=settings&section=devices";
+  const installer = visitorDownloads?.primary;
+  const desktopDownloadHref = installer?.href ?? (env.visitorOs === "linux" ? resolveDesktopDownloadPage(release) : null);
 
   useEffect(() => {
     if (!open) return;
@@ -291,15 +293,24 @@ export function CreateProjectDialog({
                 className="oc-surface-recessed mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-caption text-muted"
               >
                 <span>网页版仅支持上传单个文件；安装从简桌面版可直接关联整个本地文件夹。</span>
-                <a
-                  href={desktopDownloadHref}
-                  target={desktopDownloadHref.startsWith("http") ? "_blank" : undefined}
-                  rel={desktopDownloadHref.startsWith("http") ? "noopener noreferrer" : undefined}
-                  className="inline-flex shrink-0 items-center gap-1 font-medium text-accent hover:underline"
-                >
-                  <Download size={12.5} aria-hidden />
-                  下载桌面版
-                </a>
+                {desktopDownloadHref ? (
+                  <a
+                    href={desktopDownloadHref}
+                    download={installer?.fileName}
+                    target={installer ? undefined : "_blank"}
+                    rel={installer ? undefined : "noopener noreferrer"}
+                    className="inline-flex shrink-0 items-center gap-1 font-medium text-accent hover:underline max-sm:min-h-11"
+                  >
+                    <Download size={12.5} aria-hidden />
+                    {installer ? "下载桌面版" : "查看 Windows / macOS 桌面版"}
+                  </a>
+                ) : releaseLoading ? (
+                  <output>正在获取安装包…</output>
+                ) : (
+                  <Button type="button" size="sm" variant="ghost" className="max-sm:min-h-11" onClick={() => void refresh()}>
+                    {release ? "暂无匹配的安装包" : "无法获取桌面版"}，重试
+                  </Button>
+                )}
               </div>
             )}
             {files.length > 0 && (

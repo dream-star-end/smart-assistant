@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { matchesPinnedDesktopOrigin } from "../transport/localEndpoints.js";
-import { createDesktopReleaseSettings, type DesktopReleaseSettings } from "../configRegistry/desktopReleaseSettings.js";
+import { commercialDesktopReleaseSettings, createDesktopReleaseSettings, type DesktopReleaseSettings } from "../configRegistry/desktopReleaseSettings.js";
 import { readDesktopPublicHost } from "../desktop/publicHost.js";
 import type { RateLimitConfig } from "../middleware/rateLimit.js";
 import { enforceRateLimit, type CommercialHttpDeps, type RequestContext } from "./handlers.js";
@@ -115,7 +115,16 @@ function buildManifest(settings: DesktopReleaseSettings, personalHost?: string):
   const macArm64Url = assetUrl(macArm64, `Clarvy-${version}-arm64.dmg`);
   const macX64Url = assetUrl(macX64, `Clarvy-${version}-x64.dmg`);
   const available = Boolean(winUrl || macArm64Url || macX64Url);
-  const releasePageUrl = personal ? (available ? `${base}/tag/${tag}` : "") : `${base}/latest`;
+  // The commercial job stages an index with the installers. Existing pages
+  // (including Linux visitors) and old shells use this URL as their fallback.
+  // Never derive it from Host or an arbitrary third-party installer URL.
+  const officialDir = `https://claudeai.chat/desktop-downloads/${encodeURIComponent(version)}/`;
+  const hasOfficialIndex = winUrl === officialDir + winDefaultFileName ||
+    macArm64Url === `${officialDir}Clarvy-${version}-arm64.dmg` ||
+    macX64Url === `${officialDir}Clarvy-${version}-x64.dmg`;
+  const releasePageUrl = personal
+    ? (available ? `${base}/tag/${tag}` : "")
+    : (hasOfficialIndex ? officialDir : `${base}/latest`);
 
   return {
     edition: personal ? "personal" : "commercial",
@@ -178,6 +187,16 @@ function renderLatestYml(manifest: DesktopReleaseManifest, settings: DesktopRele
   return `${lines.join("\n")}\n`;
 }
 
+async function currentSettings(deps: CommercialHttpDeps, env?: NodeJS.ProcessEnv) {
+  const settings = createDesktopReleaseSettings(env);
+  if (deps.isSelfhostV5 || env !== undefined) return settings;
+  try {
+    return await commercialDesktopReleaseSettings(settings);
+  } catch {
+    throw new HttpError(503, "RELEASE_UNAVAILABLE", "desktop release temporarily unavailable");
+  }
+}
+
 export async function handleDesktopReleasesLatest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -185,8 +204,8 @@ export async function handleDesktopReleasesLatest(
   deps: CommercialHttpDeps,
   env?: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const settings = createDesktopReleaseSettings(env);
   await enforceRateLimit(deps, DESKTOP_RELEASES_RATE_LIMIT, ctx.clientIp);
+  const settings = await currentSettings(deps, env);
   sendJson(res, 200, buildManifest(settings, deps.isSelfhostV5 ? req.headers.host ?? "" : undefined), {
     "Cache-Control": "public, max-age=120",
   });
@@ -199,8 +218,8 @@ export async function handleDesktopReleasesLatestYml(
   deps: CommercialHttpDeps,
   env?: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const settings = createDesktopReleaseSettings(env);
   await enforceRateLimit(deps, DESKTOP_RELEASES_RATE_LIMIT, ctx.clientIp);
+  const settings = await currentSettings(deps, env);
   const manifest = buildManifest(settings, deps.isSelfhostV5 ? req.headers.host ?? "" : undefined);
   const yml = renderLatestYml(manifest, settings);
   if (!yml) {

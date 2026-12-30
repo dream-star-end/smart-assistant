@@ -8,6 +8,7 @@ import test from 'node:test'
 
 import {
   computeFileSha256,
+  createElectronUpdateFetch,
   createUpdateDownloader,
   extractSemverFromFileName,
   isAllowedDownloadUrl,
@@ -145,6 +146,56 @@ test('blocks HTTP downgrade on initial URL and on 3xx redirects, and enforces ma
       },
     )
   })
+})
+
+test('Electron retries only cancelled manual redirects and returns to Chromium for the verified asset', async () => {
+  const payload = Buffer.from('installer')
+  const requests = []
+  const chromium = []
+  const fetchImpl = createElectronUpdateFetch({
+    async fetch(url, init) {
+      chromium.push(new URL(url).pathname)
+      const response = await fetch(url, init)
+      if (response.status !== 302) return response
+      await response.body.cancel()
+      throw new Error('Redirect was cancelled')
+    },
+  })
+  await withTempDir(async (updatesDir) => {
+    await withHttpServer((req, res) => {
+      requests.push(req.url)
+      if (req.url === '/asset') return res.end(payload)
+      res.writeHead(302, { location: req.url === '/start' ? '/asset' : 'http://insecure.example.com/asset' })
+      res.end()
+    }, async (baseUrl) => {
+      const downloader = createUpdateDownloader({ updatesDir, fetchImpl, allowLoopbackHttp: true })
+      const opts = { fileName: 'Clarvy-Setup-1.0.0-x64.exe', expectedSha256: sha256Hex(payload) }
+      const blocked = await downloader.startDownload({ ...opts, url: `${baseUrl}/downgrade` })
+      assert.equal(blocked.errorCode, 'HTTPS_REQUIRED')
+      const result = await downloader.startDownload({ ...opts, url: `${baseUrl}/start` })
+      assert.equal(result.ok, true)
+      assert.equal(result.state.verified, true)
+      assert.deepEqual(await readFile(result.state.filePath), payload)
+      assert.deepEqual(chromium, ['/downgrade', '/start', '/asset'])
+      assert.deepEqual(requests, ['/downgrade', '/downgrade', '/start', '/start', '/asset'])
+    })
+  })
+})
+
+test('Electron installer fetch never retries unrelated errors or aborted requests', async () => {
+  const controller = new AbortController()
+  let retries = 0
+  const fetchImpl = createElectronUpdateFetch({
+    async fetch() {
+      throw new Error(controller.signal.aborted ? 'Redirect was cancelled' : 'net::ERR_CERT_INVALID')
+    },
+  }, () => { retries++ })
+  const url = 'https://cdn.example.org/Clarvy-Setup-1.0.0-x64.exe'
+  const init = { method: 'GET', redirect: 'manual', signal: controller.signal }
+  await assert.rejects(fetchImpl(url, init), /ERR_CERT_INVALID/)
+  controller.abort()
+  await assert.rejects(fetchImpl(url, init), /Redirect was cancelled/)
+  assert.equal(retries, 0)
 })
 
 test('follows multi-hop redirects, streams progress and speed, verifies SHA-256, and atomically renames', async () => {
@@ -448,6 +499,31 @@ test('installUpdate detects TOCTOU tampering before launching installer and dele
         assert.equal(await fileExists(dl.state.filePath), false)
       },
     )
+  })
+})
+
+test('a last-minute busy owner cancels handoff, keeps the verified file and never quits', async () => {
+  await withTempDir(async (updatesDir) => {
+    const payload = Buffer.from('installer')
+    const events = []
+    const downloader = createUpdateDownloader({
+      updatesDir, platform: 'win32',
+      fetchImpl: async () => new Response(payload),
+      spawnImpl: () => events.push('spawn'),
+    })
+    const { state } = await downloader.startDownload({
+      url: 'https://example.org/Clarvy-Setup-0.6.0-x64.exe', expectedSha256: sha256Hex(payload),
+    })
+    const result = await downloader.installUpdate({
+      mayInstall: () => { events.push(downloader.getState().status); return false },
+      stopHost: () => events.push('stop'),
+      quitApp: () => events.push('quit'),
+    })
+    assert.equal(result.cancelled, true)
+    assert.equal(result.state.status, 'ready')
+    assert.equal(result.state.verified, true)
+    assert.deepEqual(await readFile(state.filePath), payload)
+    assert.deepEqual(events, ['installing'])
   })
 })
 

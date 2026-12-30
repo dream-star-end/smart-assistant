@@ -20,7 +20,7 @@
 // 触发 activate 清理旧 cache(便于强刷)。
 // ─────────────────────────────────────────────────────────────────────────────
 
-const SW_VERSION = 'congjian-sw-v2';
+const SW_VERSION = 'congjian-sw-v3';
 const CACHE = SW_VERSION;
 // 离线导航回落用的 app-shell 键。SPA 下所有导航路由都返回同一份 index，故统一存此键。
 const OFFLINE_SHELL = '/index.html';
@@ -86,6 +86,9 @@ self.addEventListener('fetch', (event) => {
 
   // 数据面 / 实时面永不拦截。
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
+
+  // 安装包和版本目录走原生下载，不能覆盖 /index.html 或在离线时返回应用外壳。
+  if (url.pathname.startsWith('/desktop-downloads/')) return;
 
   // 管理后台(第二 Vite 入口 /admin.html)一律放行走纯网络,SW 绝不介入。
   //   为什么:networkFirstNav 成功时会把响应写进统一 OFFLINE_SHELL('/index.html')键、

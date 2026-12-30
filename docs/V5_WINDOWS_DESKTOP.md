@@ -144,6 +144,22 @@ Windows 安装后，将首个脚本参数换成安装目录内 `resources/app.as
 仅标签在门禁通过后进入 Release；个人版使用站点专属预发布标签，不接管 Latest，详见[安装包与默认站点](../apps/desktop/README.md#安装包与默认站点)。
 纯桌面改动不部署服务端。共享网关或服务端也有变动时，须分别验证对应交付：服务端上线不会替换用户已安装的本机网关。
 
+### 5.1 商业版官网直下与旧版兼容
+
+应用内以 `GET https://claudeai.chat/api/desktop/releases/latest` JSON 为准，不依赖 GitHub Latest 或 macOS 的 YML。0.6.1、0.7.0 的 Electron 下载层遇手动重定向可能直接取消，**必须从第一跳就返回安装包**。单独修新版客户端无法让旧版自举。保留原文件名与校验值，禁止同版本覆盖文件。
+
+1. **备包**：仅商业稳定版 `desktop-v<version>` 构建 `clarvy-commercial-downloads-<sha>`。从对应成功的工作流下载该候选并解压至 `DIR`（根目录包含 `desktop-release.env` 和 `desktop-downloads/`）。不对安装包重新打包、改名或修改校验码。0.7.0 是唯一的迁移例外：固定最初的 run、commit 和索引，且三个包的哈希、大小与签名标记必须与当前官网清单一致。
+2. **一次性服务端准备**：经商业版受保护合入和官方蓝绿流程启用独立 `/desktop-downloads/*` 直下路径与新版清单读取逻辑。静态包不进有 14 天 GC 的 Web 资产池；首次切换前继续读取原始发行配置。后续纯桌面版发包不发布服务端。
+3. **预验与上架**：在有权的干净主干 checkout（Python 3.11+，Node 22，已获取对应 tag）执行以下命令。先核对稳定生产槽、授权范围、发布锁及变更窗口。第一条只读；第二条必须在已获准时才运行。切换时会在写租约内分阶段验证版本、CI 及哈希台账；从官网请求索引和三个安装包，首跳必须 200、attachment，实测字节数及 SHA-256 均匹配。任一失败不得启用新版本。
+
+```bash
+python3 -I -B scripts/v5-desktop-promote.py check "$NEW" --expect "$OLD" --run-id "$RUN" --dir "$DIR"
+scripts/with-production-mutation-lease.sh python3 -I -B scripts/v5-desktop-promote.py publish "$NEW" --expect "$OLD" --run-id "$RUN" --dir "$DIR"
+```
+
+4. **切换与退回**：上架脚本原子替换公开目录之外的 `/opt/openclaude/openclaude-v5-desktop/current.env`，不改系统配置、不重启。JSON 和 Windows YML 每次读取同一格式的完整版本快照，禁止混入旧版字段。若已切换但公网验证未完成，先查指针和公网清单，禁止盲重试。需要退回时，在相同授权与锁条件下用 `scripts/with-production-mutation-lease.sh python3 -I -B scripts/v5-desktop-promote.py rollback "$OLD" --expect "$NEW"`，仅允许已存档且可通过公网校验的版本，不降签，不强迫已安装用户降级。
+5. **验收**：核对公开 JSON 的版本、站内发布页和三个地址；从旧版 Windows 和两种 Mac 各跑一次启动 → 后台下载 → 校验 → 确认安装 → 重开验证版本。0.7.1 起短时网络失败按 30 秒、2 分钟、10 分钟、30 分钟退避，恢复网络和唤醒触发重试。取消后本次运行不再自动拉同版，主动检查可恢复。自动替换仅限受信同发布者、受支持安装路径、商业版同源较新签名包；旧版未签名应用首次切到签名版须确认后通过系统安装器。安装后由下次启动核对目标版本，不以成功拉起安装器判定更新完成。
+
 ## 6. 验收矩阵
 
 | 层级 | 必验项目 | 通过标准 |
@@ -162,7 +178,7 @@ Windows 安装后，将首个脚本参数换成安装目录内 `resources/app.as
 
 ## 7. 未签名包与 SmartScreen
 
-CI 当前生成的是未签名内测包。Windows 会显示“未知发布者”，SmartScreen 也可能拦截；这不是
+普通 PR 和未启用签名的商业构建生成未签名内测包。Windows 会显示“未知发布者”，SmartScreen 也可能拦截；这不是
 可通过改文件名或关闭系统保护解决的问题。禁止把未签名 artifact 伪装成正式版或指导普通用户
 永久关闭 SmartScreen。
 
@@ -188,5 +204,9 @@ Get-FileHash -LiteralPath '.\Clarvy-Setup-<version>-x64.exe' -Algorithm SHA256
 8. 真 Windows 10/11 干净机完成安装、升级、卸载与 SmartScreen 观察；签名能证明发布者身份，
    但新证书信誉仍可能需要时间积累。
 
-正式签名 lane 尚未接入当前 workflow。在证书与 secrets 准备完成前，当前任务的完成定义是
-“可重复生成并通过 Windows smoke 的 unsigned 内测 NSIS”，不是“可公开分发的正式安装包”。
+签名轨仅用于受保护的商业 tag。先在仓库建立 `desktop-signing` Environment，配置必需审核人和仅允许商业桌面 tag 的部署策略，限制创建发布 tag 的权限。在此环境安全设置以下 Secrets，不在聊天、日志或代码中放凭据：
+
+- Windows：`WIN_CSC_LINK`（受支持的 Base64 PFX）、`WIN_CSC_KEY_PASSWORD`、`WIN_SIGNER_SHA256`（叶证书 SHA-256）。
+- macOS：`MAC_CSC_LINK`（Base64 Developer ID Application P12）、`MAC_CSC_KEY_PASSWORD`、`APPLE_API_KEY_P8`（Base64 P8）、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER`、`APPLE_TEAM_ID`。
+
+启用仓库变量 `CLARVY_DESKTOP_SIGNING=required` 后，双平台验签、Windows 时间戳、Apple 公证与三个最终安装包摘要均须通过才能发布。切换后不得降回未签名。证书轮换须事先设计并验证发布者过渡，不应关闭身份检查。未配置时只有明确标记的内测包，不视为正式签名交付。

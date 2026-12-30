@@ -323,6 +323,26 @@ describe("desktopClientEnv", () => {
     expect(formatDesktopFileSize(92_500_000)).toBe("88.2 MB");
   });
 
+  test("legacy release pages never become installers; keep actual asset links until the mirror is published", () => {
+    const releasePageUrl = "https://github.com/dream-star-end/smart-assistant/releases/latest";
+    const fileName = "Clarvy-Setup-0.6.0-x64.exe";
+    const asset = { fileName, url: releasePageUrl, size: null, signed: false, sha256: null };
+    const release: DesktopReleaseLatest = {
+      version: "0.6.0", configured: true, releasePageUrl, publishedAt: null, notes: "",
+      platforms: { "win32-x64": asset },
+    };
+    expect(resolveWindowsDownload(release)?.href).toBeNull();
+    expect(resolvePlatformDownloads(release)?.releasePageUrl).toBeNull();
+    expect(resolveVisitorDownloads(release, { visitorOs: "win32" }).primary?.href).toBeNull();
+    asset.url = `https://github.com/dream-star-end/smart-assistant/releases/download/desktop-v0.6.0/${fileName}`;
+    expect(resolveWindowsDownload(release)?.href).toBe(asset.url);
+    expect(resolveVisitorDownloads(release, { visitorOs: "darwin" }).primary).toBeNull();
+    for (const page of [
+      "https://claudeai.chat/desktop-downloads/0.5.0/",
+      "https://claudeai.chat.example.org/desktop-downloads/0.6.0/",
+    ]) expect(resolvePlatformDownloads({ ...release, releasePageUrl: page })?.releasePageUrl).toBeNull();
+  });
+
   test("detectVisitorMacArch uses Client Hints without misclassifying frozen Intel UA", async () => {
     const frozenMacUa =
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Safari/537.36";

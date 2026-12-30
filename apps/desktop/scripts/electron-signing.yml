@@ -1,0 +1,11 @@
+# Only for the protected commercial jobs. The ordinary build stays explicitly unsigned.
+extends: file:./electron-builder.yml
+win:
+  forceCodeSigning: true
+  signtoolOptions:
+    signingHashAlgorithms: [sha256]
+mac:
+  forceCodeSigning: true
+  notarize: true
+dmg:
+  sign: true

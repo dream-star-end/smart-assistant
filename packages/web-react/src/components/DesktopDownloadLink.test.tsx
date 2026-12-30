@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetDesktopReleaseCacheForTest } from "../hooks/useDesktopRelease";
 import { api, type DesktopReleaseLatest } from "../lib/api";
@@ -108,11 +108,23 @@ describe("DesktopDownloadLink 与 Landing / AuthGate 入口", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  test("接口不可用时静默不渲染死链", async () => {
-    vi.spyOn(api, "getDesktopReleaseLatest").mockRejectedValue(new Error("offline"));
+  test("接口不可用和旧清单缺包时不打开 GitHub，站内重试可恢复官网直下", async () => {
+    Object.defineProperty(navigator, "userAgent", { value: "Windows NT 10.0; Win64; x64", configurable: true });
+    const win = RELEASE.platforms["win32-x64"];
+    const url = "https://claudeai.chat/desktop-downloads/0.5.0/Clarvy-Setup-0.5.0-x64.exe";
+    vi.spyOn(api, "getDesktopReleaseLatest")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ...RELEASE, configured: false, platforms: { "win32-x64": { ...win, url: null } } })
+      .mockResolvedValueOnce({ ...RELEASE, edition: "commercial", platforms: { "win32-x64": { ...win, url } } });
     render(<DesktopDownloadLink variant="landing-hero" />);
-    await Promise.resolve();
-    expect(screen.queryByTestId("landing-hero-desktop-download")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: /无法获取桌面版.*重试/ }));
+    const retry = await screen.findByRole("button", { name: /暂无匹配的安装包.*重试/ });
+    expect(screen.queryByRole("link")).toBeNull();
+    fireEvent.click(retry);
+    const link = await screen.findByRole("link", { name: "下载 Windows 桌面版" });
+    expect(link).toHaveAttribute("href", url);
+    expect(link).toHaveAttribute("download", win.fileName);
+    expect(link).not.toHaveAttribute("target");
   });
 
   test("macOS 访客在架构未知时并列展示 Apple Silicon 与 Intel .dmg 入口，不推送 .exe", async () => {
@@ -182,17 +194,24 @@ describe("DesktopDownloadLink 与 Landing / AuthGate 入口", () => {
     }
   });
 
-  test("Linux 访客不误推 Windows .exe，改为引导查看 Windows / macOS 桌面版", async () => {
+  test("Linux 访客仅查看本版本的官方安装包目录，不引导到 GitHub 或 Windows .exe", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36",
       configurable: true,
     });
-    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(RELEASE);
+    const releasePageUrl = "https://claudeai.chat/desktop-downloads/0.5.0/";
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValueOnce(RELEASE)
+      .mockResolvedValueOnce({ ...RELEASE, edition: "commercial", releasePageUrl });
 
+    const first = render(<DesktopDownloadLink variant="auth-gate" />);
+    await waitFor(() => expect(api.getDesktopReleaseLatest).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("link")).toBeNull();
+    first.unmount();
+    resetDesktopReleaseCacheForTest();
     render(<DesktopDownloadLink variant="auth-gate" />);
     const link = await screen.findByTestId("auth-desktop-download");
     expect(link).toHaveTextContent("查看 Windows / macOS 桌面版");
-    expect(link).toHaveAttribute("href", RELEASE.releasePageUrl);
+    expect(link).toHaveAttribute("href", releasePageUrl);
     expect(link.getAttribute("href")).not.toContain(".exe");
   });
 });
