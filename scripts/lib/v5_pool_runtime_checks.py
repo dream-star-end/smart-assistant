@@ -1105,6 +1105,46 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
         for token in ('all|kernel|initrd|rootfs|deps', '--out', '--repo', '--deps-source'):
             self.assertIn(token, out)
 
+    def test_rootfs_peer_paths_under_private_service_umask(self):
+        # Exercise the real staging mkdir/chmod and publish order without needing
+        # root, a host toolchain copy or a VM. Fail at the chroot boundary.
+        builder = Path(__file__).with_name('v5_pool_image_builder.sh')
+        hooks = self.root / 'fixture.bash'
+        hooks.write_text(r'''
+busybox() { :; }
+install() { :; }
+cp() { :; }
+python3() { cat >/dev/null; }  # skip ldd inventory
+mksquashfs() { echo broken > "$2"; }
+env() {
+  printf '%s\n' "$@" > "$OUT_DIR/probe"
+  umask > "$OUT_DIR/mask"
+  cd "$TMP_ROOT/rootfs"
+  stat -c '%n %a' . root tmp usr/bin usr/lib usr/lib64 usr/lib/x86_64-linux-gnu \
+    usr/lib/node_modules usr/share/git-core etc/passwd > "$OUT_DIR/modes"
+  return 37
+}
+''')
+        image = self.root / 'guest-rootfs.sqfs'
+        image.write_bytes(b'previous')
+        result = subprocess.run(
+            ['/bin/bash', str(builder), 'rootfs', '--out', str(self.root)],
+            umask=0o077, env={'PATH': os.environ['PATH'], 'BASH_ENV': str(hooks)},
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 37, result.stderr)
+        self.assertEqual(image.read_bytes(), b'previous')
+        self.assertEqual((self.root / 'mask').read_text().strip(), '0077')
+        probe = (self.root / 'probe').read_text().splitlines()
+        for arg in ('/usr/sbin/chroot', '--userspec=1000:1000', '--groups=1000', '/usr/bin/python3'):
+            self.assertIn(arg, probe)
+        modes = dict(line.split() for line in (self.root / 'modes').read_text().splitlines())
+        self.assertEqual(modes.pop('root'), '700')
+        self.assertEqual(modes.pop('tmp'), '1777')
+        self.assertEqual(modes.pop('etc/passwd'), '644')
+        for directory, mode in modes.items():
+            self.assertEqual(mode, '755', directory)
+
 
 if __name__ == '__main__':
     unittest.main()
