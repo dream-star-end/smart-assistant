@@ -192,7 +192,7 @@ selfhost_build_space() (
   # trusted artifact markers. The executor still rechecks actual image,
   # options and full digests; on a cache miss its original L0 remains mandatory.
   if [[ -f "$receipts/$tip.json" && ! -L "$receipts/$tip.json" ]] &&
-     tree="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify "$tip^{tree}")" &&
+     tree="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse --verify "$tip^{tree}")" &&
      python3 "$SCRIPT_DIR/lib/v5-selfhost-prepared.py" probe "$receipts" "$tip" \
        "$tree" "$master" "$runtime" "$platform/bundles"; then
     return 0
