@@ -5,6 +5,7 @@ import type { StudioContainerChatHandle } from '../../hooks/useStudioContainerCh
 import type { UseChatSocket } from '../../hooks/useChatSocket'
 import { type Agent, DEFAULT_AGENT } from '../../lib/agents'
 import { createMemoryAuthSession } from '../../lib/authSession'
+import type { MediaRef } from '../../lib/chat/frames'
 import {
   buildStudioCanvasContextPrefix,
   defaultStudioSessionId,
@@ -223,7 +224,7 @@ function makeFixture(overrides: {
     selectModel: vi.fn(),
     toggleSwarm: vi.fn(),
     startNewSession: vi.fn(() => mintStudioDirectorSessionId()),
-    uploadFile: vi.fn(async (file: File) => ({
+    uploadFile: vi.fn(async (file: File): Promise<MediaRef> => ({
       kind: file.type.startsWith('video/') ? 'video' : 'image',
       url: `/api/media/${file.name}`,
       mimeType: file.type || 'video/mp4',

@@ -305,7 +305,7 @@ export function StudioContainerDirector(props: StudioContainerDirectorProps) {
               title={legacyTurnCount ? `切换轻量画布导演（含 ${legacyTurnCount} 条历史记录）` : '切换轻量画布导演'} onClick={onSwitchToMaster}>
               <Layers size={15} />
               {legacyTurnCount && legacyTurnCount > 0 ? (
-                <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-accent text-accent-fg text-[10px] leading-[14px] text-center font-medium">
+                <span className="absolute -top-0.5 -right-0.5 min-w-3.5 h-3.5 px-1 inline-flex items-center justify-center rounded-full bg-accent text-accent-fg text-micro leading-none font-medium">
                   {legacyTurnCount > 99 ? '99+' : legacyTurnCount}
                 </span>
               ) : null}
@@ -418,7 +418,7 @@ export function StudioContainerDirector(props: StudioContainerDirectorProps) {
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {attachments.map((att) => (
-                <span key={att.key} className={cn('inline-flex items-center gap-1 max-w-full px-2 py-1 rounded-md border text-caption', att.error ? 'border-danger/50 bg-danger-soft text-danger' : 'border-border bg-surface text-fg')}>
+                <span key={att.key} className={cn('inline-flex items-center gap-1 max-w-full px-2 py-1 rounded-md border text-caption', att.error ? 'oc-callout-danger text-danger' : 'border-border bg-surface text-fg')}>
                   {att.uploading ? <Loader2 size={12} className="animate-spin text-accent shrink-0" />
                     : att.kind === 'image' && att.media?.localSrc ? <img src={att.media.localSrc} alt={att.filename} className="size-4 rounded object-cover shrink-0" />
                     : att.kind === 'video' ? <Film size={12} className="text-accent shrink-0" />
