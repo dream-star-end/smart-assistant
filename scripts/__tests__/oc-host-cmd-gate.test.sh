@@ -1190,6 +1190,105 @@ else
   diff -u "$EXPECTED_APPEND" "$AUTH_FILE_APPEND" >&2 || true
 fi
 
+# 9g: --gate-only when KEY.pub was cleaned up after key rotation:
+#     succeeds and syncs gate+wrapper when authorized_keys already binds GATE_CMD
+#     (including quoted commas before command=), and fails closed otherwise.
+AUTH_ROTATED="${T9}/ssh/authorized_keys_rotated"
+cat > "$AUTH_ROTATED" <<EOF
+${HUMAN_1}
+${HUMAN_2}
+from="172.16.0.0/12,127.0.0.1",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,command="/usr/local/bin/oc-host-cmd-gate" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotatedContainerKey111111111111111111111111 oc-v5-selfhost admin container -> host (20261229T030037Z)
+${HUMAN_5}
+EOF
+chmod 600 "$AUTH_ROTATED"
+cp "$AUTH_ROTATED" "${T9}/auth.rotated.orig"
+
+GATE_DST_ROT="${T9}/bin/oc-host-cmd-gate-rot"
+WRAPPER_DST_ROT="${T9}/local/bin/host-rot"
+
+rot_dry_rc=0
+rot_dry_out="$(OC_SETUP_KEY="${T9}/ssh/missing-rotated-key" \
+  OC_SETUP_AUTH="$AUTH_ROTATED" \
+  OC_SETUP_GATE_SRC="$GATE" \
+  OC_SETUP_GATE_DST="$GATE_DST_ROT" \
+  OC_SETUP_WRAPPER_DST="$WRAPPER_DST_ROT" \
+  bash "$SETUP" --gate-only --dry-run 2>&1)" || rot_dry_rc=$?
+assert_eq "9g: --gate-only --dry-run with rotated bound key exits 0" "0" "$rot_dry_rc"
+assert_contains "9g: --gate-only --dry-run skips missing KEY.pub when bound" "跳过缺失的" "$rot_dry_out"
+if cmp -s "${T9}/auth.rotated.orig" "$AUTH_ROTATED" && [[ ! -e "$GATE_DST_ROT" && ! -e "$WRAPPER_DST_ROT" ]]; then
+  pass "9g: --gate-only --dry-run with rotated key touches nothing"
+else
+  fail "9g: --gate-only --dry-run unexpectedly modified files"
+fi
+
+rot_apply_rc=0
+rot_apply_out="$(OC_SETUP_KEY="${T9}/ssh/missing-rotated-key" \
+  OC_SETUP_AUTH="$AUTH_ROTATED" \
+  OC_SETUP_GATE_SRC="$GATE" \
+  OC_SETUP_GATE_DST="$GATE_DST_ROT" \
+  OC_SETUP_WRAPPER_DST="$WRAPPER_DST_ROT" \
+  bash "$SETUP" --gate-only --apply 2>&1)" || rot_apply_rc=$?
+assert_eq "9g: --gate-only --apply with rotated bound key exits 0" "0" "$rot_apply_rc"
+if cmp -s "${T9}/auth.rotated.orig" "$AUTH_ROTATED" && cmp -s "$GATE" "$GATE_DST_ROT" && [[ -x "$WRAPPER_DST_ROT" ]]; then
+  pass "9g: --gate-only --apply refreshes gate+wrapper while preserving rotated authorized_keys"
+else
+  fail "9g: --gate-only --apply rotated key mismatch"
+fi
+
+# Negative 1: Missing KEY.pub with only other-tool command=, commented gate line, or comment-spoofed command= must fail closed
+AUTH_NO_BIND="${T9}/ssh/authorized_keys_nobind"
+cat > "$AUTH_NO_BIND" <<EOF
+${HUMAN_2}
+${HUMAN_5}
+# command="/usr/local/bin/oc-host-cmd-gate" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICommentedOut111111111111111111111111111111111 commented
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISpoofedComment11111111111111111111111111111 command="/usr/local/bin/oc-host-cmd-gate"
+command="/usr/local/bin/oc-host-cmd-gate-evil" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIWrongCmd111111111111111111111111111111111111 evil
+EOF
+chmod 600 "$AUTH_NO_BIND"
+
+nobind_rc=0
+nobind_out="$(OC_SETUP_KEY="${T9}/ssh/missing-rotated-key" \
+  OC_SETUP_AUTH="$AUTH_NO_BIND" \
+  OC_SETUP_GATE_SRC="$GATE" \
+  OC_SETUP_GATE_DST="$GATE_DST_ROT" \
+  bash "$SETUP" --gate-only --apply 2>&1)" || nobind_rc=$?
+assert_eq "9g: missing KEY.pub without valid gate binding fails closed (apply)" "1" "$nobind_rc"
+assert_contains "9g: failure hints --refresh-gate" "--refresh-gate" "$nobind_out"
+
+nobind_dry_rc=0
+OC_SETUP_KEY="${T9}/ssh/missing-rotated-key" \
+  OC_SETUP_AUTH="$AUTH_NO_BIND" \
+  OC_SETUP_GATE_SRC="$GATE" \
+  OC_SETUP_GATE_DST="$GATE_DST_ROT" \
+  bash "$SETUP" --gate-only --dry-run >/dev/null 2>&1 || nobind_dry_rc=$?
+assert_eq "9g: missing KEY.pub without valid gate binding fails closed (dry-run)" "1" "$nobind_dry_rc"
+
+# Negative 2: Bound gate entry + an unbound container key carrying KEY_TAG must fail closed
+AUTH_MIXED="${T9}/ssh/authorized_keys_mixed"
+cat > "$AUTH_MIXED" <<EOF
+from="172.16.0.0/12",command="/usr/local/bin/oc-host-cmd-gate" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotatedContainerKey111111111111111111111111 oc-v5-selfhost admin container -> host (new)
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldUnboundContainerKey111111111111111111111 oc-v5-selfhost admin container -> host (old)
+EOF
+chmod 600 "$AUTH_MIXED"
+
+mixed_rc=0
+mixed_out="$(OC_SETUP_KEY="${T9}/ssh/missing-rotated-key" \
+  OC_SETUP_AUTH="$AUTH_MIXED" \
+  OC_SETUP_GATE_SRC="$GATE" \
+  OC_SETUP_GATE_DST="$GATE_DST_ROT" \
+  bash "$SETUP" --gate-only --apply 2>&1)" || mixed_rc=$?
+assert_eq "9g: missing KEY.pub with an unbound container key fails closed" "1" "$mixed_rc"
+assert_contains "9g: mixed failure explains unbound container key" "未绑定" "$mixed_out"
+
+# Negative 3: Missing KEY.pub and missing authorized_keys file fails closed
+absent_auth_rc=0
+OC_SETUP_KEY="${T9}/ssh/missing-rotated-key" \
+  OC_SETUP_AUTH="${T9}/ssh/does-not-exist-auth" \
+  OC_SETUP_GATE_SRC="$GATE" \
+  OC_SETUP_GATE_DST="$GATE_DST_ROT" \
+  bash "$SETUP" --gate-only --apply >/dev/null 2>&1 || absent_auth_rc=$?
+assert_eq "9g: missing KEY.pub and missing authorized_keys fails closed" "1" "$absent_auth_rc"
+
 # 9f: R2 #5 — Real rendered host wrapper redacts secrets in syslog & routes end-to-end through gate
 sh -n "$WRAPPER_DST" && pass "rendered host wrapper passes POSIX sh -n" || fail "rendered host wrapper failed sh -n"
 
