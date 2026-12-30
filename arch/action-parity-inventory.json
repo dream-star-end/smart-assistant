@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 607,
+    "totalEntries": 608,
     "bySurface": {
       "http_commercial": 389,
       "http_org": 40,
       "system_operation": 56,
-      "gateway_bridge": 122
+      "gateway_bridge": 123
     },
     "byCoverageStatus": {
       "full": 89,
-      "partial": 94,
+      "partial": 95,
       "manual_l3": 77,
       "exempt_internal": 12,
       "unresolved": 335
     },
     "byBusinessCapability": {
       "readable": 88,
-      "direct_writable": 34,
+      "direct_writable": 35,
       "confirm_required": 28,
       "manual_only": 110,
       "exempt": 12,
@@ -420,11 +420,11 @@
     {
       "actionKey": "gateway_bridge:/api/assistant/cluster/edges/:id",
       "sourceSurface": "gateway_bridge",
-      "method": "DELETE",
+      "method": "ANY",
       "canonicalPath": "/api/assistant/cluster/edges/:id",
       "operationIds": [],
       "subAction": null,
-      "businessHandler": "bridgeAllowlist(proxy=true,methods=DELETE)",
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=DELETE,PATCH)",
       "authoritativePolicyId": "policy.assistant.orchestrator.write",
       "coverageStatus": "partial",
       "businessCapability": "direct_writable",
@@ -497,6 +497,21 @@
       "sourceSurface": "gateway_bridge",
       "method": "POST",
       "canonicalPath": "/api/assistant/cluster/nodes/:id/wake",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/cluster/relayout",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/cluster/relayout",
       "operationIds": [],
       "subAction": null,
       "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",

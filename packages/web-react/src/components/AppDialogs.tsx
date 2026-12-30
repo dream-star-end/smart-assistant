@@ -188,6 +188,7 @@ export type AppDialogsNavigationProps = {
   pluginsSkillsOpen?: boolean;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  clusterOpen?: boolean;
   orgOpen?: boolean;
   sites?: readonly PaletteSiteItem[];
   openManage: (tab: ManageTab) => void;
@@ -195,6 +196,7 @@ export type AppDialogsNavigationProps = {
   openLibrary?: () => void;
   openSites?: (slug?: string | null) => void;
   openExperts?: () => void;
+  openCluster?: () => void;
   openSettings?: (section?: SettingsDestinationSection) => void;
   openTutorial: (id?: ProductFeatureId) => void;
   openFeatureHelp: (id: ProductFeatureId) => void;
@@ -270,7 +272,7 @@ type DialogHostProps = AppDialogsProps & {
 function isInNonChatWorkspace(nav: AppDialogsNavigationProps): boolean {
   return Boolean(
     nav.boardOpen || nav.sitesOpen || nav.libraryOpen || nav.expertsOpen ||
-      nav.pluginsSkillsOpen || nav.automationsOpen || nav.memoryOpen || nav.orgOpen,
+      nav.pluginsSkillsOpen || nav.automationsOpen || nav.memoryOpen || nav.clusterOpen || nav.orgOpen,
   );
 }
 
@@ -525,6 +527,7 @@ function buildPaletteActionCallbacks(props: DialogHostProps) {
         ? () => navigation.openSites?.(null)
         : undefined,
     onOpenExperts: navigation.openExperts ? () => navigation.openExperts?.() : undefined,
+    onOpenCluster: navigation.openCluster ? () => navigation.openCluster?.() : undefined,
     sites: isSitesFeatureEnabled() ? navigation.sites : undefined,
     onOpenSite:
       navigation.openSites && isSitesFeatureEnabled()

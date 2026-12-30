@@ -18,6 +18,7 @@ import {
   NODE_CARD_WIDTH,
   chooseEdgeLabelCenter,
   computeEdgeCurve,
+  computeEdgeLabelLayouts,
   computeFitTransform,
   computeParticleCapsuleAlpha,
   evalCubic,
@@ -26,6 +27,7 @@ import {
   rectEdgePoint,
   rectsOverlap,
 } from "./clusterGeometry";
+import { findHitEdgeAtWorld } from "./useClusterCanvas";
 
 function makeNode(overrides: Partial<ClusterNode> & { id: string; name: string }): ClusterNode {
   const now = 1_750_000_000_000;
@@ -258,6 +260,52 @@ describe("clusterGeometry 纯几何数学", () => {
     expect(computeParticleCapsuleAlpha(0.73)).toBeGreaterThan(0);
     expect(computeParticleCapsuleAlpha(0.73)).toBeLessThan(1);
   });
+
+  it("computeEdgeLabelLayouts 与 findHitEdgeAtWorld 精准命中偏移后的边标签胶囊且避让卡片", () => {
+    const hub = makeNode({ id: CLUSTER_HUB_NODE_ID, name: "个人助理", isHub: true, x: 320, y: 200 });
+    const brief = makeNode({ id: "n-brief", name: "简报主笔", x: 600, y: 60 });
+    const watch = makeNode({ id: "n-watch", name: "代码守夜人", x: 600, y: 340 });
+    const eBrief = makeEdge({
+      id: "e-brief",
+      fromNodeId: CLUSTER_HUB_NODE_ID,
+      toNodeId: "n-brief",
+      label: "极简早报推送",
+    });
+    const eWatch = makeEdge({
+      id: "e-watch",
+      fromNodeId: "n-watch",
+      toNodeId: CLUSTER_HUB_NODE_ID,
+      label: "构建异常告警",
+    });
+    const snap: AssistantClusterSnapshot = {
+      ...makeHubOnlySnapshot(),
+      nodes: [hub, brief, watch],
+      edges: [eBrief, eWatch],
+    };
+    const obstacles = snap.nodes.map((n) => ({
+      x: n.x,
+      y: n.y,
+      width: NODE_CARD_WIDTH,
+      height: NODE_CARD_HEIGHT,
+    }));
+    const curves = new Map([
+      ["e-brief", computeEdgeCurve(obstacles[0], obstacles[1])],
+      ["e-watch", computeEdgeCurve(obstacles[2], obstacles[0])],
+    ]);
+    const layouts = computeEdgeLabelLayouts(snap.edges, curves, obstacles);
+    expect(layouts).toHaveLength(2);
+    for (const layout of layouts) {
+      for (const obs of obstacles) {
+        expect(rectsOverlap(layout.rect, obs, 2)).toBe(false);
+      }
+      // Clicking the label pill center (even if offset from curve) hits its edge.
+      expect(findHitEdgeAtWorld(snap, {}, layout.center, 1)).toBe(layout.edgeId);
+      // Clicking near the left edge of the label pill still hits the edge.
+      expect(
+        findHitEdgeAtWorld(snap, {}, { x: layout.rect.x + 3, y: layout.center.y }, 1),
+      ).toBe(layout.edgeId);
+    }
+  });
 });
 
 describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
@@ -455,7 +503,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
       "已招入「论文雷达」并连接到深度研判员",
     );
 
-    // WS cluster push refreshes snapshot automatically.
+    // WS cluster push refreshes snapshot automatically (debounced 180ms).
     emitAssistantInflightPush({
       type: "sys.assistant_inflight",
       reason: "cluster",
@@ -463,6 +511,244 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     });
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it("点击边标签/连线打开 Edge Inspector，支持编辑文案、触发条件与护栏参数", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-5");
+    const populated = makePopulatedSnapshot();
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue(populated);
+    const patchEdgeMock = vi.spyOn(clusterApi, "patchClusterEdge").mockImplementation(
+      async (_auth, edgeId, patch) => ({
+        ok: true,
+        snapshot: {
+          ...populated,
+          revision: populated.revision + 1,
+          edges: populated.edges.map((e) => (e.id === edgeId ? { ...e, ...patch } : e)),
+        },
+      }),
+    );
+
+    render(<AssistantClusterWorkspace auth={auth} />);
+    await screen.findByTestId("cluster-node-n-radar");
+
+    const viewport = screen.getByTestId("cluster-canvas-viewport");
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1200,
+      bottom: 760,
+      width: 1200,
+      height: 760,
+      toJSON: () => ({}),
+    });
+
+    // Trigger fit view with known rect so world->screen mapping is deterministic,
+    // then compute the screen point of edge e-1's label center and click it.
+    fireEvent.click(screen.getByTestId("cluster-fit-view-btn"));
+    const rects = populated.nodes.map((n) => ({
+      x: n.x,
+      y: n.y,
+      width: NODE_CARD_WIDTH,
+      height: n.approval ? NODE_CARD_HEIGHT + 62 : NODE_CARD_HEIGHT,
+    }));
+    const fit = computeFitTransform(rects, { width: 1200, height: 760 }, {
+      padding: 112,
+      minScale: 0.45,
+      maxScale: 1.05,
+    });
+    const curve = computeEdgeCurve(rects[1], rects[0]);
+    const [layout] = computeEdgeLabelLayouts(
+      populated.edges,
+      new Map([["e-1", curve]]),
+      rects,
+    );
+    const clickX = layout.center.x * fit.scale + fit.x;
+    const clickY = layout.center.y * fit.scale + fit.y;
+
+    fireEvent.pointerDown(viewport, { button: 0, clientX: clickX, clientY: clickY });
+    fireEvent.pointerUp(window, { button: 0, clientX: clickX, clientY: clickY });
+
+    const edgeInspector = await screen.findByTestId("cluster-inspector");
+    expect(edgeInspector).toHaveAttribute("aria-label", "连线检查器");
+
+    // Toggle trigger condition.
+    fireEvent.click(within(edgeInspector).getByRole("button", { name: /每次均触发/ }));
+    await waitFor(() => {
+      expect(patchEdgeMock).toHaveBeenCalledWith(auth, "e-1", { trigger: "always" });
+    });
+
+    // Edit label, cooldown, maxHops and save.
+    fireEvent.change(within(edgeInspector).getByLabelText("连线文案"), {
+      target: { value: "精筛论文摘要" },
+    });
+    fireEvent.click(within(edgeInspector).getByRole("button", { name: "增加最小冷却期" }));
+    fireEvent.click(within(edgeInspector).getByTestId("cluster-edge-save-btn"));
+    await waitFor(() => {
+      expect(patchEdgeMock).toHaveBeenCalledWith(auth, "e-1", {
+        label: "精筛论文摘要",
+        cooldownMinutes: 15,
+        maxHops: 4,
+      });
+    });
+    expect(await screen.findByTestId("cluster-toast")).toHaveTextContent("连线设置已保存");
+  });
+
+  it("Node Inspector 展示最近摘要、下次巡检、多项待拍板计数，并支持编辑名称/角色/记忆与唤醒待拍板反馈", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-6");
+    const base = makePopulatedSnapshot();
+    const enriched: AssistantClusterSnapshot = {
+      ...base,
+      nodes: base.nodes.map((n) =>
+        n.id === "n-steward"
+          ? {
+              ...n,
+              scheduleMode: "interval",
+              intervalHours: 6,
+              nextRunAt: 1_750_005_000_000,
+              lastRunAt: 1_750_000_500_000,
+              lastSummary: "已完成本周账单核对，发现 2 笔高额调用待确认。",
+              memory: "每周五下午汇总一次外部账单",
+              pendingApprovalCount: 3,
+            }
+          : n,
+      ),
+    };
+    const fetchMock = vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue(enriched);
+    const patchMock = vi.spyOn(clusterApi, "patchClusterNode").mockImplementation(
+      async (_auth, nodeId, patch) => ({
+        ok: true,
+        snapshot: {
+          ...enriched,
+          revision: enriched.revision + 1,
+          nodes: enriched.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
+        },
+      }),
+    );
+    const wakeMock = vi.spyOn(clusterApi, "wakeClusterNode").mockResolvedValue({
+      ok: true,
+      approvalPending: true,
+      confirmationId: "conf-wake-1",
+      snapshot: { ...enriched, revision: enriched.revision + 2 },
+    });
+
+    render(<AssistantClusterWorkspace auth={auth} />);
+    const stewardCard = await screen.findByTestId("cluster-node-n-steward");
+    fireEvent.click(within(stewardCard).getByRole("button", { name: "日程与账单管家" }));
+
+    const inspector = await screen.findByTestId("cluster-inspector");
+    expect(within(inspector).getByTestId("cluster-node-last-summary")).toHaveTextContent(
+      "已完成本周账单核对",
+    );
+    expect(within(inspector).getByTestId("cluster-node-next-run")).toHaveTextContent("下次巡检");
+    expect(within(inspector).getByTestId("cluster-pending-approval-count")).toHaveTextContent(
+      "还有 2 项待拍板",
+    );
+
+    // Inline edit name & role.
+    fireEvent.click(within(inspector).getByRole("button", { name: "编辑名称与角色" }));
+    fireEvent.change(within(inspector).getByLabelText("节点名称"), {
+      target: { value: "财务与合规管家" },
+    });
+    fireEvent.change(within(inspector).getByLabelText("角色副标题"), {
+      target: { value: "财务 · 预算与审批守门" },
+    });
+    fireEvent.click(within(inspector).getByRole("button", { name: "保存名称与角色" }));
+    await waitFor(() => {
+      expect(patchMock).toHaveBeenCalledWith(auth, "n-steward", {
+        name: "财务与合规管家",
+        role: "财务 · 预算与审批守门",
+      });
+    });
+
+    // Edit memory.
+    fireEvent.click(within(inspector).getByRole("button", { name: "编辑记忆" }));
+    fireEvent.change(within(inspector).getByLabelText("岗位记忆"), {
+      target: { value: "仅提醒超过 50 元的异常支出" },
+    });
+    fireEvent.click(within(inspector).getByRole("button", { name: "保存记忆" }));
+    await waitFor(() => {
+      expect(patchMock).toHaveBeenCalledWith(auth, "n-steward", {
+        memory: "仅提醒超过 50 元的异常支出",
+      });
+    });
+
+    // Wake returning approvalPending triggers warning toast + snapshot refresh.
+    fireEvent.click(within(inspector).getByRole("button", { name: "立即唤醒" }));
+    await waitFor(() => {
+      expect(wakeMock).toHaveBeenCalledWith(auth, "n-steward", { reason: "manual_wake" });
+    });
+    expect(await screen.findByTestId("cluster-toast")).toHaveTextContent("拍板");
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("快捷键 Esc / Delete、一键整理排版与 revision 单调守卫正常工作", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-7");
+    const rev10: AssistantClusterSnapshot = { ...makePopulatedSnapshot(), revision: 10 };
+    const staleRev6: AssistantClusterSnapshot = {
+      ...makeHubOnlySnapshot(),
+      revision: 6,
+    };
+    const fetchMock = vi
+      .spyOn(clusterApi, "fetchClusterSnapshot")
+      .mockResolvedValueOnce(rev10)
+      .mockResolvedValueOnce(staleRev6);
+    const relayoutMock = vi.spyOn(clusterApi, "relayoutCluster").mockResolvedValue({
+      ok: true,
+      snapshot: { ...rev10, revision: 11 },
+    });
+    const deleteMock = vi.spyOn(clusterApi, "deleteClusterNode").mockResolvedValue({
+      ok: true,
+      snapshot: {
+        ...rev10,
+        revision: 12,
+        nodes: rev10.nodes.filter((n) => n.id !== "n-radar"),
+      },
+    });
+
+    render(<AssistantClusterWorkspace auth={auth} />);
+    const radarCard = await screen.findByTestId("cluster-node-n-radar");
+
+    // Open modal -> Esc closes modal.
+    fireEvent.click(screen.getByTestId("cluster-create-node-btn"));
+    expect(await screen.findByTestId("cluster-create-modal")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("cluster-create-modal")).toBeNull();
+    });
+
+    // Open inspector -> Esc closes inspector.
+    fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
+    expect(await screen.findByTestId("cluster-inspector")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("cluster-inspector")).toBeNull();
+    });
+
+    // Relayout button calls relayoutCluster.
+    fireEvent.click(screen.getByTestId("cluster-relayout-btn"));
+    await waitFor(() => {
+      expect(relayoutMock).toHaveBeenCalledWith(auth);
+    });
+    expect(await screen.findByTestId("cluster-toast")).toHaveTextContent("整理推荐排版");
+
+    // Monotonic revision guard: stale revision=6 from refresh must NOT overwrite rev=11.
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByTestId("cluster-node-n-radar")).toBeInTheDocument();
+
+    // Select non-hub node and press Delete -> deletes node.
+    fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
+    await screen.findByTestId("cluster-inspector");
+    fireEvent.keyDown(window, { key: "Delete" });
+    await waitFor(() => {
+      expect(deleteMock).toHaveBeenCalledWith(auth, "n-radar");
     });
   });
 });

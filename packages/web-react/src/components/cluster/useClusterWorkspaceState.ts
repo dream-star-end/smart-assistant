@@ -6,6 +6,7 @@ import {
   type ClusterNode,
   type ClusterTemplate,
   type CreateClusterNodeRequest,
+  type PatchClusterEdgeRequest,
   type PatchClusterNodeRequest,
 } from "@openclaude/protocol/browser";
 import {
@@ -23,7 +24,9 @@ import {
   deleteClusterEdge,
   deleteClusterNode,
   fetchClusterSnapshot,
+  patchClusterEdge,
   patchClusterNode,
+  relayoutCluster,
   resolveClusterConfirmation,
   seedStarterCluster,
   sendClusterCommand,
@@ -36,6 +39,8 @@ import type { AuthSession } from "../../lib/types";
 import type { ClusterToastState } from "./ClusterCommandDock";
 import type { ClusterEdgeCanvasHandle } from "./ClusterEdgeCanvas";
 import type { Point } from "./clusterGeometry";
+
+const WS_REFRESH_DEBOUNCE_MS = 180;
 
 type ShowToastFn = (
   message: string,
@@ -137,82 +142,60 @@ function useClusterFeedback() {
   return { toast, toastRef, dismissToast, showToast, hubReplyBubble, flashHubBubble };
 }
 
-function useClusterSnapshotSync(params: {
-  auth: AuthSession | null;
-  canvasRef: RefObject<ClusterEdgeCanvasHandle | null>;
-  onSnapshotApplied: (snapshot: AssistantClusterSnapshot, refit: boolean) => void;
-  showToast: ShowToastFn;
-  flashHubBubble: (text: string) => void;
-}) {
-  const { auth, canvasRef, onSnapshotApplied, showToast, flashHubBubble } = params;
-  const [snapshot, setSnapshot] = useState<AssistantClusterSnapshot | null>(null);
-  const [loading, setLoading] = useState<boolean>(Boolean(auth));
-  const [error, setError] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState(false);
-
-  const snapshotRef = useRef(snapshot);
-  snapshotRef.current = snapshot;
-  const seenEventsRef = useRef<Set<string>>(new Set());
-  const eventsInitRef = useRef(false);
-  const initialFitRef = useRef(false);
-
-  const applySnapshot = useCallback(
-    (next: AssistantClusterSnapshot, opts?: { refit?: boolean }) => {
-      setSnapshot(next);
-      setError(null);
-      seenEventsRef.current = emitFreshEdgeFireParticles(
-        next.recentEvents,
-        seenEventsRef.current,
-        eventsInitRef.current,
-        canvasRef.current,
-      );
-      eventsInitRef.current = true;
-      const shouldFit = Boolean(opts?.refit || !initialFitRef.current);
-      initialFitRef.current = true;
-      onSnapshotApplied(next, shouldFit);
-    },
-    [canvasRef, onSnapshotApplied],
-  );
-
-  const refreshSnapshot = useCallback(
-    async (showNotice = false) => {
-      if (!auth) return;
-      try {
-        applySnapshot(await fetchClusterSnapshot(auth));
-        if (showNotice) showToast("集群状态已同步", "info");
-      } catch (err) {
-        const msg = extractErrorMessage(err, "加载常驻集群失败");
-        setError(msg);
-        if (showNotice) showToast(msg, "error");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [applySnapshot, auth, showToast],
-  );
-
-  useEffect(() => {
-    if (!auth) {
-      setSnapshot(null);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    eventsInitRef.current = false;
-    initialFitRef.current = false;
-    seenEventsRef.current.clear();
-    void refreshSnapshot(false);
-  }, [auth, refreshSnapshot]);
+function useClusterPushAndVisibility(
+  auth: AuthSession | null,
+  refreshSnapshot: (showNotice?: boolean) => Promise<void>,
+) {
+  const wsDebounceTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!auth) return;
-    return onAssistantInflightPush((detail) => {
-      const f = detail.frame;
-      if (f === null || f.reason === "cluster" || f.reason === "confirmation" || f.reason === "worker_terminal") {
+    const scheduleDebouncedRefresh = () => {
+      if (wsDebounceTimerRef.current !== null) window.clearTimeout(wsDebounceTimerRef.current);
+      wsDebounceTimerRef.current = window.setTimeout(() => {
+        wsDebounceTimerRef.current = null;
         void refreshSnapshot(false);
+      }, WS_REFRESH_DEBOUNCE_MS);
+    };
+
+    const unsubscribe = onAssistantInflightPush((detail) => {
+      const f = detail.frame;
+      if (
+        f === null ||
+        f.reason === "cluster" ||
+        f.reason === "confirmation" ||
+        f.reason === "worker_terminal"
+      ) {
+        scheduleDebouncedRefresh();
       }
     });
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void refreshSnapshot(false);
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      unsubscribe();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      if (wsDebounceTimerRef.current !== null) {
+        window.clearTimeout(wsDebounceTimerRef.current);
+        wsDebounceTimerRef.current = null;
+      }
+    };
   }, [auth, refreshSnapshot]);
+}
+
+function useClusterMutationRunner(
+  applySnapshot: (next: AssistantClusterSnapshot, opts?: { refit?: boolean }) => boolean,
+  flashHubBubble: (text: string) => void,
+  showToast: ShowToastFn,
+) {
+  const [busyAction, setBusyAction] = useState(false);
 
   const runMutation: RunMutationFn = useCallback(
     async (task, options) => {
@@ -233,14 +216,110 @@ function useClusterSnapshotSync(params: {
     [applySnapshot, flashHubBubble, showToast],
   );
 
+  return { busyAction, runMutation };
+}
+
+function useClusterSnapshotSync(params: {
+  auth: AuthSession | null;
+  canvasRef: RefObject<ClusterEdgeCanvasHandle | null>;
+  onSnapshotApplied: (snapshot: AssistantClusterSnapshot, refit: boolean) => void;
+  showToast: ShowToastFn;
+  flashHubBubble: (text: string) => void;
+}) {
+  const { auth, canvasRef, onSnapshotApplied, showToast, flashHubBubble } = params;
+  const [snapshot, setSnapshot] = useState<AssistantClusterSnapshot | null>(null);
+  const [loading, setLoading] = useState<boolean>(Boolean(auth));
+  const [error, setError] = useState<string | null>(null);
+
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const seenEventsRef = useRef<Set<string>>(new Set());
+  const eventsInitRef = useRef(false);
+  const initialFitRef = useRef(false);
+  const latestRevisionRef = useRef(-1);
+  const inFlightRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+
+  const applySnapshot = useCallback(
+    (next: AssistantClusterSnapshot, opts?: { refit?: boolean }): boolean => {
+      if (next.revision < latestRevisionRef.current) return false;
+      latestRevisionRef.current = next.revision;
+      setSnapshot(next);
+      setError(null);
+      seenEventsRef.current = emitFreshEdgeFireParticles(
+        next.recentEvents,
+        seenEventsRef.current,
+        eventsInitRef.current,
+        canvasRef.current,
+      );
+      eventsInitRef.current = true;
+      const shouldFit = Boolean(opts?.refit || !initialFitRef.current);
+      initialFitRef.current = true;
+      onSnapshotApplied(next, shouldFit);
+      return true;
+    },
+    [canvasRef, onSnapshotApplied],
+  );
+
+  const refreshSnapshot = useCallback(
+    async (showNotice = false) => {
+      if (!auth) return;
+      if (inFlightRef.current) {
+        pendingRefreshRef.current = true;
+        return;
+      }
+      inFlightRef.current = true;
+      try {
+        applySnapshot(await fetchClusterSnapshot(auth));
+        if (showNotice) showToast("集群状态已同步", "info");
+      } catch (err) {
+        const msg = extractErrorMessage(err, "加载常驻集群失败");
+        setError(msg);
+        if (showNotice) showToast(msg, "error");
+      } finally {
+        inFlightRef.current = false;
+        setLoading(false);
+        if (pendingRefreshRef.current) {
+          pendingRefreshRef.current = false;
+          void refreshSnapshot(false);
+        }
+      }
+    },
+    [applySnapshot, auth, showToast],
+  );
+
+  useEffect(() => {
+    latestRevisionRef.current = -1;
+    pendingRefreshRef.current = false;
+    if (!auth) {
+      setSnapshot(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    eventsInitRef.current = false;
+    initialFitRef.current = false;
+    seenEventsRef.current.clear();
+    void refreshSnapshot(false);
+  }, [auth, refreshSnapshot]);
+
+  useClusterPushAndVisibility(auth, refreshSnapshot);
+  const { busyAction, runMutation } = useClusterMutationRunner(
+    applySnapshot,
+    flashHubBubble,
+    showToast,
+  );
+
   return { snapshot, snapshotRef, loading, error, busyAction, applySnapshot, refreshSnapshot, runMutation };
 }
 
-function useNodeBasicOps(
-  auth: AuthSession | null,
-  applySnapshot: (next: AssistantClusterSnapshot, opts?: { refit?: boolean }) => void,
-  runMutation: RunMutationFn,
-) {
+function useNodePositionCommit(params: {
+  auth: AuthSession | null;
+  applySnapshot: (next: AssistantClusterSnapshot, opts?: { refit?: boolean }) => boolean;
+  showToast: ShowToastFn;
+  onPositionCommitResult?: (nodeId: string, ok: boolean) => void;
+}) {
+  const { auth, applySnapshot, showToast, onPositionCommitResult } = params;
   const posTimersRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
     const timers = posTimersRef.current;
@@ -249,7 +328,7 @@ function useNodeBasicOps(
     };
   }, []);
 
-  const commitNodePosition = useCallback(
+  return useCallback(
     (nodeId: string, pos: Point) => {
       if (!auth) return;
       const prev = posTimersRef.current.get(nodeId);
@@ -258,14 +337,37 @@ function useNodeBasicOps(
         posTimersRef.current.delete(nodeId);
         void patchClusterNode(auth, nodeId, { x: Math.round(pos.x), y: Math.round(pos.y) })
           .then((res) => {
+            onPositionCommitResult?.(nodeId, true);
             if (res?.snapshot) applySnapshot(res.snapshot);
           })
-          .catch(() => {});
+          .catch((err) => {
+            onPositionCommitResult?.(nodeId, false);
+            showToast(extractErrorMessage(err, "节点位置保存失败"), "error");
+          });
       }, 160);
       posTimersRef.current.set(nodeId, timer);
     },
-    [applySnapshot, auth],
+    [applySnapshot, auth, onPositionCommitResult, showToast],
   );
+}
+
+function useNodeBasicOps(params: {
+  auth: AuthSession | null;
+  applySnapshot: (next: AssistantClusterSnapshot, opts?: { refit?: boolean }) => boolean;
+  refreshSnapshot: (showNotice?: boolean) => Promise<void>;
+  runMutation: RunMutationFn;
+  showToast: ShowToastFn;
+  onPositionCommitResult?: (nodeId: string, ok: boolean) => void;
+  onBeforeRelayout?: () => void;
+}) {
+  const { auth, applySnapshot, refreshSnapshot, runMutation, showToast, onPositionCommitResult, onBeforeRelayout } =
+    params;
+  const commitNodePosition = useNodePositionCommit({
+    auth,
+    applySnapshot,
+    showToast,
+    onPositionCommitResult,
+  });
 
   const handleSeedStarter = useCallback(async () => {
     if (auth) {
@@ -276,22 +378,39 @@ function useNodeBasicOps(
     }
   }, [auth, runMutation]);
 
+  const handleRelayoutCluster = useCallback(async () => {
+    if (!auth) return;
+    onBeforeRelayout?.();
+    await runMutation(() => relayoutCluster(auth), {
+      refit: true,
+      successMessage: "已一键整理推荐排版",
+    });
+  }, [auth, onBeforeRelayout, runMutation]);
+
   const handlePatchNode = useCallback(
-    async (nodeId: string, patch: PatchClusterNodeRequest) => {
-      if (auth) await runMutation(() => patchClusterNode(auth, nodeId, patch));
+    async (nodeId: string, patch: PatchClusterNodeRequest, successMessage?: string) => {
+      if (auth) {
+        await runMutation(() => patchClusterNode(auth, nodeId, patch), {
+          successMessage: successMessage ?? "节点设置已保存",
+        });
+      }
     },
     [auth, runMutation],
   );
 
   const handleWakeNode = useCallback(
     async (nodeId: string) => {
-      if (auth) {
-        await runMutation(() => wakeClusterNode(auth, nodeId, { reason: "manual_wake" }), {
-          successMessage: "已发送唤醒指令",
-        });
+      if (!auth) return;
+      const res = await runMutation(() => wakeClusterNode(auth, nodeId, { reason: "manual_wake" }));
+      if (!res) return;
+      if (res.approvalPending) {
+        showToast("唤醒触发了高危/受限护栏，已挂起等待你拍板", "warning");
+        void refreshSnapshot(false);
+      } else {
+        showToast("已发送唤醒指令", "success");
       }
     },
-    [auth, runMutation],
+    [auth, refreshSnapshot, runMutation, showToast],
   );
 
   const handleSteerNode = useCallback(
@@ -305,7 +424,14 @@ function useNodeBasicOps(
     [auth, runMutation],
   );
 
-  return { commitNodePosition, handleSeedStarter, handlePatchNode, handleWakeNode, handleSteerNode };
+  return {
+    commitNodePosition,
+    handleSeedStarter,
+    handleRelayoutCluster,
+    handlePatchNode,
+    handleWakeNode,
+    handleSteerNode,
+  };
 }
 
 function useNodeDeleteAndApprovalOps(params: {
@@ -393,6 +519,16 @@ function useClusterEdgeOps(params: {
     [auth, runMutation, setSelectedEdgeId, setSelectedNodeId, showToast],
   );
 
+  const handlePatchEdge = useCallback(
+    async (edgeId: string, patch: PatchClusterEdgeRequest) => {
+      if (!auth) return;
+      await runMutation(() => patchClusterEdge(auth, edgeId, patch), {
+        successMessage: "连线设置已保存",
+      });
+    },
+    [auth, runMutation],
+  );
+
   const handleTestEdge = useCallback(
     async (edgeId: string) => {
       if (!auth) return;
@@ -422,7 +558,7 @@ function useClusterEdgeOps(params: {
     [auth, runMutation, setSelectedEdgeId],
   );
 
-  return { handleCreateEdge, handleTestEdge, handleDeleteEdge };
+  return { handleCreateEdge, handlePatchEdge, handleTestEdge, handleDeleteEdge };
 }
 
 function useClusterCreateNodeOps(params: {
@@ -489,12 +625,11 @@ function useClusterDemoAndCommandOps(params: {
   auth: AuthSession | null;
   snapshotRef: RefObject<AssistantClusterSnapshot | null>;
   canvasRef: RefObject<ClusterEdgeCanvasHandle | null>;
-  applySnapshot: (next: AssistantClusterSnapshot, opts?: { refit?: boolean }) => void;
+  applySnapshot: (next: AssistantClusterSnapshot, opts?: { refit?: boolean }) => boolean;
   showToast: ShowToastFn;
   flashHubBubble: (text: string) => void;
 }) {
   const { auth, snapshotRef, canvasRef, applySnapshot, showToast, flashHubBubble } = params;
-  const [commandInput, setCommandInput] = useState("");
   const [commandBusy, setCommandBusy] = useState(false);
   const demoTimersRef = useRef<number[]>([]);
 
@@ -533,9 +668,9 @@ function useClusterDemoAndCommandOps(params: {
   }, [canvasRef, flashHubBubble, showToast, snapshotRef]);
 
   const submitCommand = useCallback(
-    async (rawText: string) => {
+    async (rawText: string): Promise<boolean> => {
       const text = rawText.trim();
-      if (!auth || !text || commandBusy) return;
+      if (!auth || !text || commandBusy) return false;
       setCommandBusy(true);
       try {
         const res = await sendClusterCommand(auth, { text });
@@ -546,9 +681,10 @@ function useClusterDemoAndCommandOps(params: {
         } else {
           showToast("指令已执行", "success");
         }
-        setCommandInput("");
+        return true;
       } catch (err) {
         showToast(extractErrorMessage(err, "指令执行失败"), "error");
+        return false;
       } finally {
         setCommandBusy(false);
       }
@@ -556,19 +692,23 @@ function useClusterDemoAndCommandOps(params: {
     [applySnapshot, auth, commandBusy, flashHubBubble, showToast],
   );
 
-  return { commandInput, setCommandInput, commandBusy, playDemoFlow, submitCommand };
+  return { commandBusy, playDemoFlow, submitCommand };
 }
 
 export interface UseClusterWorkspaceStateParams {
   readonly auth: AuthSession | null;
   readonly canvasRef: RefObject<ClusterEdgeCanvasHandle | null>;
   readonly onSnapshotApplied: (snapshot: AssistantClusterSnapshot, refit: boolean) => void;
+  readonly onPositionCommitResult?: (nodeId: string, ok: boolean) => void;
+  readonly onBeforeRelayout?: () => void;
 }
 
 export function useClusterWorkspaceState({
   auth,
   canvasRef,
   onSnapshotApplied,
+  onPositionCommitResult,
+  onBeforeRelayout,
 }: UseClusterWorkspaceStateParams) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -582,7 +722,15 @@ export function useClusterWorkspaceState({
     showToast: feedback.showToast,
     flashHubBubble: feedback.flashHubBubble,
   });
-  const basicOps = useNodeBasicOps(auth, sync.applySnapshot, sync.runMutation);
+  const basicOps = useNodeBasicOps({
+    auth,
+    applySnapshot: sync.applySnapshot,
+    refreshSnapshot: sync.refreshSnapshot,
+    runMutation: sync.runMutation,
+    showToast: feedback.showToast,
+    onPositionCommitResult,
+    onBeforeRelayout,
+  });
   const delApproveOps = useNodeDeleteAndApprovalOps({
     auth,
     snapshotRef: sync.snapshotRef,

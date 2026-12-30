@@ -6,6 +6,7 @@ import type {
   ClusterCommandRequest,
   CreateClusterEdgeRequest,
   CreateClusterNodeRequest,
+  PatchClusterEdgeRequest,
   PatchClusterNodeRequest,
   SteerClusterNodeRequest,
   WakeClusterNodeRequest,
@@ -119,6 +120,22 @@ export function createClusterEdge(
   });
 }
 
+export function patchClusterEdge(
+  auth: AuthSession,
+  edgeId: string,
+  patch: PatchClusterEdgeRequest,
+): Promise<AssistantClusterMutateResponse> {
+  return fetchAuthenticatedJson<AssistantClusterMutateResponse>(
+    auth,
+    `/api/assistant/cluster/edges/${encodeURIComponent(edgeId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+      signal: timeoutSignal(),
+    },
+  );
+}
+
 export function deleteClusterEdge(
   auth: AuthSession,
   edgeId: string,
@@ -128,6 +145,18 @@ export function deleteClusterEdge(
     `/api/assistant/cluster/edges/${encodeURIComponent(edgeId)}`,
     {
       method: "DELETE",
+      signal: timeoutSignal(),
+    },
+  );
+}
+
+export function relayoutCluster(auth: AuthSession): Promise<AssistantClusterMutateResponse> {
+  return fetchAuthenticatedJson<AssistantClusterMutateResponse>(
+    auth,
+    "/api/assistant/cluster/relayout",
+    {
+      method: "POST",
+      body: JSON.stringify({}),
       signal: timeoutSignal(),
     },
   );

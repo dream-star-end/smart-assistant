@@ -16,17 +16,19 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { PointerEvent as ReactPointerEvent } from "react";
+import type { SemanticTone } from "../../lib/ui/statusTone";
+import { StatusPill } from "../ui/StatusPill";
 import { NODE_CARD_WIDTH } from "./clusterGeometry";
 
 const STATUS_META: Record<
   ClusterNodeStatus,
-  { label: string; dotClass: string; textClass: string }
+  { label: string; tone: SemanticTone; breathe?: boolean; textClass: string }
 > = {
-  running: { label: "运行中…", dotClass: "bg-accent oc-status-breathe", textClass: "text-accent" },
-  approval: { label: "待你拍板", dotClass: "bg-warning oc-status-breathe", textClass: "text-warning" },
-  paused: { label: "已暂停", dotClass: "bg-faint/60", textClass: "text-faint" },
-  error: { label: "异常", dotClass: "bg-danger", textClass: "text-danger" },
-  sleep: { label: "休眠 · 0 tok", dotClass: "bg-success/75", textClass: "text-faint" },
+  running: { label: "运行中…", tone: "running", breathe: true, textClass: "text-accent" },
+  approval: { label: "待你拍板", tone: "attention", breathe: true, textClass: "text-warning" },
+  paused: { label: "已暂停", tone: "idle", textClass: "text-faint" },
+  error: { label: "异常", tone: "failed", textClass: "text-danger" },
+  sleep: { label: "休眠 · 0 tok", tone: "done", textClass: "text-faint" },
 };
 
 const TIER_LABELS: Record<ClusterModelTier, string> = {
@@ -112,7 +114,10 @@ function ClusterNodeHeader({
         <div className="flex items-center justify-between gap-1.5">
           <button
             type="button"
-            onClick={() => onSelectNode(node.id)}
+            onClick={(e) => {
+              if (e.detail !== 0) return;
+              onSelectNode(node.id);
+            }}
             className="truncate text-left text-body font-semibold leading-tight text-fg outline-none focus-visible:underline"
           >
             {node.name}
@@ -138,7 +143,12 @@ function ClusterNodeFooter({ node }: { node: ClusterNode }) {
     <>
       <div className="mt-2.5 flex items-center justify-between gap-2 text-caption">
         <span className={`inline-flex items-center gap-1.5 font-medium ${statusInfo.textClass}`}>
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusInfo.dotClass}`} />
+          <StatusPill
+            tone={statusInfo.tone}
+            size="sm"
+            decorative
+            className={statusInfo.breathe ? "oc-status-breathe" : undefined}
+          />
           <span>{statusInfo.label}</span>
         </span>
         <span className="truncate text-micro text-faint">

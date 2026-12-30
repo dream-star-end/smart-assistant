@@ -20,6 +20,8 @@ export const CLUSTER_DEFAULT_COOLDOWN_MINUTES = 10
 export const CLUSTER_CYCLE_MIN_COOLDOWN_MINUTES = 15
 export const CLUSTER_DEFAULT_MAX_HOPS = 4
 export const CLUSTER_CYCLE_MAX_HOPS = 2
+export const CLUSTER_COORD_MIN = -50_000
+export const CLUSTER_COORD_MAX = 50_000 // limit-registered: assistant.cluster-coord-max
 
 export interface ClusterNodeLogEntry {
   readonly id: string
@@ -59,6 +61,7 @@ export interface ClusterNode {
   readonly lastSummary: string | null
   readonly lastRunAt: number | null
   readonly approval: ClusterNodeApproval | null
+  readonly pendingApprovalCount?: number
   readonly logs: readonly ClusterNodeLogEntry[]
   readonly createdAt: number
   readonly updatedAt: number
@@ -173,6 +176,13 @@ export interface CreateClusterEdgeRequest {
   readonly maxHops?: number
 }
 
+export interface PatchClusterEdgeRequest {
+  readonly label?: string
+  readonly trigger?: ClusterEdgeTrigger
+  readonly cooldownMinutes?: number
+  readonly maxHops?: number
+}
+
 export interface WakeClusterNodeRequest {
   readonly prompt?: string
   readonly reason?: string
@@ -194,6 +204,8 @@ export interface AssistantClusterMutateResponse {
   readonly cycleDetected?: boolean
   readonly clampedMaxHops?: number
   readonly jobId?: string
+  readonly approvalPending?: boolean
+  readonly confirmationId?: string
   readonly reply?: string
 }
 
@@ -318,4 +330,52 @@ export function wouldEdgeCreateCycle(
     }
   }
   return false
+}
+
+/**
+ * Find IDs of existing edges that lie on any simple directed path from `toNodeId` back to `fromNodeId`,
+ * i.e. existing edges that form a cycle together with `fromNodeId -> toNodeId`.
+ */
+export function findCycleEdgeIds(
+  edges: readonly Pick<ClusterEdge, 'id' | 'fromNodeId' | 'toNodeId'>[],
+  fromNodeId: string,
+  toNodeId: string,
+): string[] {
+  if (fromNodeId === toNodeId) return []
+  const forward = new Map<string, string[]>()
+  const reverse = new Map<string, string[]>()
+  for (const e of edges) {
+    let f = forward.get(e.fromNodeId)
+    if (!f) {
+      f = []
+      forward.set(e.fromNodeId, f)
+    }
+    f.push(e.toNodeId)
+    let r = reverse.get(e.toNodeId)
+    if (!r) {
+      r = []
+      reverse.set(e.toNodeId, r)
+    }
+    r.push(e.fromNodeId)
+  }
+  const collectReachable = (start: string, adj: Map<string, string[]>): Set<string> => {
+    const visited = new Set<string>([start])
+    const queue = [start]
+    while (queue.length > 0) {
+      const cur = queue.shift()!
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt)
+          queue.push(nxt)
+        }
+      }
+    }
+    return visited
+  }
+  const fromTo = collectReachable(toNodeId, forward)
+  if (!fromTo.has(fromNodeId)) return []
+  const canReachFrom = collectReachable(fromNodeId, reverse)
+  return edges
+    .filter((e) => fromTo.has(e.fromNodeId) && canReachFrom.has(e.toNodeId))
+    .map((e) => e.id)
 }

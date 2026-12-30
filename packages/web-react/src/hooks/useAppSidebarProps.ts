@@ -36,6 +36,7 @@ export type AppSidebarPropsInput = {
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
+  clusterOpen?: boolean;
   orgOpen?: boolean;
   theme: Theme;
   setTheme: (theme: Theme) => void;
@@ -118,6 +119,7 @@ export type AppSidebarPropsInput = {
   openLibrary?: () => void;
   openExperts?: () => void;
   openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
+  openCluster?: () => void;
   selectSession: (id: string) => void;
   handleNew: () => void;
   newSessionInProject: (projectId: string) => void;
@@ -213,6 +215,8 @@ function buildSidebarWorkspaceNav(
     isLibraryActive: Boolean(input.libraryOpen),
     onOpenBoard: buildSidebarBoardOpener(input),
     boardActive: taskboardEnabled && input.boardOpen,
+    onOpenCluster: demo || !input.openCluster ? undefined : closeMobileThen(input.openCluster),
+    isClusterActive: Boolean(input.clusterOpen),
     onOpenAutomations: demo ? undefined : closeMobileThen(() => navActions.openManage("cron")),
     isAutomationsActive: Boolean(input.automationsOpen),
     tasksBadgeCount: taskboardEnabled ? derivedPendingApprovalCount : 0,
@@ -327,6 +331,7 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput): SidebarProps 
       (input.pluginsSkillsOpen && (input.pluginsSkillsTab === "skills" || connectorsEnabled)) ||
       input.automationsOpen ||
       input.memoryOpen ||
+      input.clusterOpen ||
       (orgEnabled && input.orgOpen),
   );
   return {
@@ -418,6 +423,7 @@ export function useAppSidebarProps(
     pluginsSkillsTab,
     automationsOpen,
     memoryOpen,
+    clusterOpen,
     orgOpen,
     theme,
     setTheme,
@@ -441,6 +447,7 @@ export function useAppSidebarProps(
     openLibrary,
     openExperts,
     openPluginsSkills,
+    openCluster,
     mediumViewport,
     onCollapseDesktop,
     onCollapseMobile,
@@ -459,6 +466,7 @@ export function useAppSidebarProps(
       (pluginsSkillsOpen && (pluginsSkillsTab === "skills" || connectorsEnabled)) ||
       automationsOpen ||
       memoryOpen ||
+      clusterOpen ||
       (orgEnabled && orgOpen),
   );
   const effectiveActiveId = inNonChatWorkspace ? undefined : activeId;
@@ -651,6 +659,7 @@ export function useAppSidebarProps(
 
   const hasOpenExperts = Boolean(openExperts);
   const hasOpenLibrary = Boolean(openLibrary);
+  const hasOpenCluster = Boolean(openCluster);
 
   const workspaceNav = useMemo<SidebarProps["workspaceNav"]>(() => {
     const closeMobileAnd = (fn: (cur: AppSidebarPropsInput) => void) => () => {
@@ -698,6 +707,8 @@ export function useAppSidebarProps(
               cur.setBoardOpen(true);
             },
       boardActive: taskboardEnabled && boardOpen,
+      onOpenCluster: demo || !hasOpenCluster ? undefined : closeMobileAnd((cur) => cur.openCluster?.()),
+      isClusterActive: Boolean(clusterOpen),
       tasksBadgeCount: taskboardEnabled ? derivedPendingApprovalCount : 0,
       pluginsBadgeCount: demo || !connectorsEnabled ? 0 : (pluginsAlertCount ?? 0),
       onOpenSites:
@@ -713,6 +724,7 @@ export function useAppSidebarProps(
     demo,
     hasOpenExperts,
     hasOpenLibrary,
+    hasOpenCluster,
     expertsOpen,
     pluginsSkillsOpen,
     pluginsSkillsTab,
@@ -720,6 +732,7 @@ export function useAppSidebarProps(
     libraryOpen,
     taskboardEnabled,
     boardOpen,
+    clusterOpen,
     derivedPendingApprovalCount,
     pluginsAlertCount,
     sitesEnabled,

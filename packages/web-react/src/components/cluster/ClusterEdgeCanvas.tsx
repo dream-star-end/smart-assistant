@@ -1,8 +1,9 @@
 import type { ClusterEdge, ClusterNode } from "@openclaude/protocol/browser";
-import { forwardRef, useEffect, useImperativeHandle, useRef, type RefObject } from "react";
+import { forwardRef, memo, useEffect, useImperativeHandle, useRef, type RefObject } from "react";
 import {
   DEFAULT_PALETTE,
   buildEdgeCurves,
+  buildObstacleRects,
   getNodeRect,
   readCachedPalette,
   renderClusterCanvasFrame,
@@ -16,7 +17,7 @@ import {
 } from "./clusterCanvasDraw";
 import type { Point, ViewportTransform } from "./clusterGeometry";
 
-export { buildEdgeCurves, getNodeRect };
+export { buildEdgeCurves, buildObstacleRects, getNodeRect };
 export type { ClusterEdgeParticleInput, ClusterParticleTone, DraftLinkPreview };
 
 export interface ClusterEdgeCanvasHandle {
@@ -34,6 +35,7 @@ export interface ClusterEdgeCanvasProps {
   readonly selectedNodeId: string | null;
   readonly hoveredEdgeId: string | null;
   readonly draftLink: DraftLinkPreview | null;
+  readonly hubReplyBubble?: string | null;
 }
 
 function observeThemeClassReadOnly(onThemeChange: () => void): (() => void) | null {
@@ -76,10 +78,7 @@ function useCanvasRenderLoop(
       particlesRef.current = res.particles;
       ripplesRef.current = res.ripples;
 
-      const active =
-        particlesRef.current.length > 0 ||
-        ripplesRef.current.length > 0 ||
-        Boolean(propsRef.current.draftLink);
+      const active = particlesRef.current.length > 0 || ripplesRef.current.length > 0;
       if (active) rafIdRef.current = window.requestAnimationFrame(drawFrame);
     };
 
@@ -110,8 +109,8 @@ function useCanvasRenderLoop(
  * On-demand high-DPI canvas for cluster edges, animated message packets, and arrival ripples.
  * Stops requesting animation frames automatically when idle (0% idle CPU).
  */
-export const ClusterEdgeCanvas = forwardRef<ClusterEdgeCanvasHandle, ClusterEdgeCanvasProps>(
-  function ClusterEdgeCanvas(props, ref) {
+export const ClusterEdgeCanvas = memo(
+  forwardRef<ClusterEdgeCanvasHandle, ClusterEdgeCanvasProps>(function ClusterEdgeCanvas(props, ref) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const propsRef = useRef<ClusterEdgeCanvasProps>(props);
     propsRef.current = props;
@@ -150,9 +149,47 @@ export const ClusterEdgeCanvas = forwardRef<ClusterEdgeCanvasHandle, ClusterEdge
       [scheduleDrawRef],
     );
 
+    const {
+      nodes,
+      edges,
+      nodePositions,
+      transform,
+      width,
+      height,
+      selectedEdgeId,
+      selectedNodeId,
+      hoveredEdgeId,
+      draftLink,
+      hubReplyBubble,
+    } = props;
+
     useEffect(() => {
+      void nodes;
+      void edges;
+      void nodePositions;
+      void transform;
+      void width;
+      void height;
+      void selectedEdgeId;
+      void selectedNodeId;
+      void hoveredEdgeId;
+      void draftLink;
+      void hubReplyBubble;
       scheduleDrawRef.current();
-    });
+    }, [
+      nodes,
+      edges,
+      nodePositions,
+      transform,
+      width,
+      height,
+      selectedEdgeId,
+      selectedNodeId,
+      hoveredEdgeId,
+      draftLink,
+      hubReplyBubble,
+      scheduleDrawRef,
+    ]);
 
     return (
       <canvas
@@ -161,5 +198,5 @@ export const ClusterEdgeCanvas = forwardRef<ClusterEdgeCanvasHandle, ClusterEdge
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
     );
-  },
+  }),
 );

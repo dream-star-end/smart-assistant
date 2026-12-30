@@ -1,12 +1,19 @@
 import {
   CLUSTER_DEFAULT_TEMPLATES,
   CLUSTER_HUB_NODE_ID,
+  CLUSTER_MAX_WAKES_PER_DAY,
+  CLUSTER_MIN_WAKES_PER_DAY,
+  isClusterIntervalHours,
   type AssistantClusterMutateResponse,
   type AssistantClusterSnapshot,
+  type AssistantComplexityTier,
   type ClusterCommandRequest,
+  type ClusterModelTier,
   type ClusterNode,
+  type WakeClusterNodeRequest,
 } from '@openclaude/protocol'
 import { AssistantError } from '../contracts/assistantErrors.js'
+import type { ConfirmationRecord } from './callbackInbox.js'
 import type { AssistantClusterStore } from './clusterStore.js'
 
 export interface ClusterCommandDeps {
@@ -16,18 +23,181 @@ export interface ClusterCommandDeps {
     userId: string,
     nodeId: string,
     input?: { reason?: string },
-  ) => Promise<{ jobId: string; snapshot: AssistantClusterSnapshot }>
+  ) => Promise<{
+    jobId?: string
+    approvalPending?: boolean
+    confirmationId?: string
+    reply?: string
+    snapshot: AssistantClusterSnapshot
+  }>
+  readonly relayout: (userId: string) => AssistantClusterMutateResponse
   readonly emitPush?: (userId: string, jobId?: string) => void
 }
 
+export interface ClusterPromptWakeOptions extends WakeClusterNodeRequest {
+  readonly hopDepth?: number
+  readonly rootChainId?: string
+  readonly upstreamSummary?: string
+  readonly fromNodeName?: string
+  readonly edgeLabel?: string
+}
+
+export interface ClusterOutcomeInput {
+  readonly state: string
+  readonly summary?: string
+  readonly error?: string
+}
+
+export const TERMINAL_JOB_STATES = new Set([
+  'completed',
+  'done',
+  'succeeded',
+  'failed',
+  'error',
+  'cancelled',
+  'canceled',
+  'timed_out',
+  'timeout',
+  'aborted',
+  'interrupted',
+])
+
+export function mapModelTierToComplexity(tier: ClusterModelTier): AssistantComplexityTier {
+  if (tier === 'fast') return 'light'
+  if (tier === 'heavy') return 'heavy'
+  return 'standard'
+}
+
+export function buildResidentPrompt(
+  node: ClusterNode,
+  reason: string,
+  opts?: ClusterPromptWakeOptions,
+): { goal: string; context: string } {
+  const customPrompt = opts?.prompt?.trim()
+  const goal = customPrompt
+    ? `【常驻岗位·${node.name}】${customPrompt}`
+    : opts?.fromNodeName
+      ? `【常驻岗位·${node.name}】处理来自「${opts.fromNodeName}」的「${opts.edgeLabel ?? '信号交接'}」交接任务`
+      : `【常驻岗位·${node.name}】执行岗位巡检：${node.role}`
+
+  const sections: string[] = [
+    `[常驻岗位] ${node.name}（${node.role}）`,
+    `[岗位职责]\n${node.duty}`,
+  ]
+  if (node.memory.trim()) {
+    sections.push(`[岗位长期记忆与人工纠偏]\n${node.memory.trim()}`)
+  }
+  if (opts?.fromNodeName || opts?.upstreamSummary) {
+    const header = opts.fromNodeName
+      ? `来自「${opts.fromNodeName}」${opts.edgeLabel ? `（${opts.edgeLabel}）` : ''}`
+      : '来自上游节点'
+    sections.push(`[上游交接] ${header}\n${(opts.upstreamSummary ?? '').trim()}`)
+  }
+  if (customPrompt) sections.push(`[本次触发指令]\n${customPrompt}`)
+  sections.push(`[触发原因] ${reason}`)
+  sections.push(
+    [
+      '[安全与静默协议]',
+      '1. 若本次巡检无实质变化或无需打扰下游与用户，请仅回复 HEARTBEAT_OK，勿编造汇报。',
+      '2. 严禁未经用户明确拍板擅自执行外发消息/邮件、不可逆删除、生产发布或资金扣费；如遇高风险动作仅给建议并等待审批。',
+      '3. 请结论先行、精炼输出，便于下游常驻节点或个人助理直接消费。',
+    ].join('\n'),
+  )
+  return { goal, context: sections.join('\n\n') }
+}
+
+export function resolveApprovalTargetNodeId(
+  confirmation: ConfirmationRecord,
+  nodes: readonly ClusterNode[],
+): string {
+  const op = confirmation.operationId
+  if (op.startsWith('cluster:')) {
+    const candidateId = op.split(':')[1]
+    if (candidateId && nodes.some((n) => n.id === candidateId)) return candidateId
+  }
+  const activeMatches = nodes.filter(
+    (n) => !n.isHub && n.status === 'running' && n.targetAgentId === confirmation.routeDecision.targetAgentId,
+  )
+  return activeMatches.length === 1 ? activeMatches[0]!.id : CLUSTER_HUB_NODE_ID
+}
+
+export function classifyJobOutcome(outcome: ClusterOutcomeInput): {
+  succeeded: boolean
+  silent: boolean
+  summary: string
+} {
+  const succeeded =
+    outcome.state === 'completed' || outcome.state === 'done' || outcome.state === 'succeeded'
+  const rawSummary = (outcome.summary ?? '').trim()
+  const silent = succeeded && (rawSummary.length === 0 || /\bHEARTBEAT_OK\b/i.test(rawSummary))
+  if (succeeded) {
+    return { succeeded: true, silent, summary: silent ? 'HEARTBEAT_OK（无实质变化）' : rawSummary }
+  }
+  const errorText = (outcome.error ?? '').trim() || rawSummary || `任务终止（${outcome.state}）`
+  return { succeeded: false, silent: false, summary: errorText }
+}
+
+export function formatTerminalEventLabel(
+  nodeName: string,
+  succeeded: boolean,
+  silent: boolean,
+  summary: string,
+): string {
+  if (!succeeded) return `${nodeName} 执行异常：${summary.slice(0, 48)}`
+  return silent ? `${nodeName} 无新变化，静默休眠` : `${nodeName} 完成汇报`
+}
+
+export function checkDownstreamBlock(target: ClusterNode): string | undefined {
+  if (target.status === 'paused') return `下游节点「${target.name}」已暂停`
+  if (target.status === 'running' && target.activeJobId) return `下游节点「${target.name}」正在运行中`
+  if (target.wakesToday >= target.maxWakesPerDay) {
+    return `下游节点「${target.name}」今日唤醒已达上限 (${target.wakesToday}/${target.maxWakesPerDay})`
+  }
+  return undefined
+}
+
+export function formatSteerErrorHint(err: AssistantError): string {
+  if (err.code === 'STEER_CONFIRMATION_REQUIRED') {
+    return '纠偏已写入岗位记忆，但在线替换任务需要待拍板确认（STEER_CONFIRMATION_REQUIRED）。'
+  }
+  return `纠偏已写入岗位记忆，但实时下发给运行中任务失败（${err.code}），将于下次唤醒生效。`
+}
+
 const SEED_RE = /初始化|推荐模板|导入推荐|一键部署|默认集群|\bseed\b|\bstarter\b/i
+const RELAYOUT_RE = /(?:一键)?(?:整理|自动|重新)(?:排版|排列|布局)|整理画布|\brelayout\b/i
 const PAUSE_ALL_RE = /(?:全员|全部|所有).{0,4}(?:休眠|暂停|停机|停止)|暂停(?:全员|全部|所有)/
 const RESUME_ALL_RE = /(?:恢复|启用|解除暂停).{0,4}(?:全员|全部|所有)|(?:全员|全部|所有).{0,4}(?:恢复|启用)/
-const WAKE_RE = /^(?:请|帮我)?(?:立即)?(?:唤醒|启动|触发|跑一下|运行)\s*[「"『']?([^「」"'『』，,。]+?)[」"』']?$/
+
 const CREATE_CONNECT_RE =
-  /(?:招(?:一个|一位|个|入)?|新建|添加|创建)\s*[「"『']?([^「」"'『』，,。]+?)[」"』']?\s*(?:连给|连接到|连向|交给|对接|汇交给|→|->)\s*[「"『']?([^「」"'『』，,。]+?)[」"』']?$/
+  /(?:招(?:一个|一位|个|入)?|新建|添加|创建)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:连给|连接到|连向|交给|对接|汇交给|→|->)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?$/
 const CREATE_ONLY_RE =
-  /^(?:请|帮我)?(?:招(?:一个|一位|个|入)?|新建|添加|创建)\s*[「"『']?([^「」"'『』，,。]+?)[」"』']?$/
+  /^(?:请|帮我)?(?:招(?:一个|一位|个|入)?|新建|添加|创建)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?$/
+
+const CONNECT_ARROW_RE =
+  /^(?:请|帮我)?(?:把|将)?\s*(?:连接|连线)?\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:连给|连接到|连向|连到|对接到|对接|汇交给|→|->)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?$/
+const CONNECT_PAIR_RE =
+  /^(?:请|帮我)?(?:连接|连线)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:和|与|到|至)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?$/
+const DISCONNECT_RE =
+  /^(?:请|帮我)?(?:断开|断连|取消连接|删除连线|移除连线)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:和|与|到|至|→|->)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?(?:(?:之间)?(?:的)?连线)?$/
+const DISCONNECT_ALT_RE =
+  /^(?:请|帮我)?(?:删除|移除|取消)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:和|与|到|至|→|->)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?(?:之间)?的?连线$/
+
+const SCHEDULE_SET_RE =
+  /^(?:请|帮我)?(?:把|将|设置)?\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:设为|改为|设置成|调整为)?\s*每\s*(\d+)\s*(?:小时|h|H)\s*(?:定时)?(?:巡检|运行|唤醒|执行)?(?:一次)?$/
+const SCHEDULE_OFF_PREFIX_RE =
+  /^(?:请|帮我)?(?:关闭|取消|停用)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:的)?(?:定时巡检|定时任务|定时)$/
+const SCHEDULE_OFF_SUFFIX_RE =
+  /^(?:请|帮我)?(?:把|将)?\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:关闭定时|取消定时|改为手动|改成手动|设为手动)$/
+
+const MODEL_TIER_RE =
+  /^(?:请|帮我)?(?:把|将)?\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:改成|改为|调成|调整为|切换为|切到|设为|改用|用)\s*(轻量|快速|低耗|fast|均衡|标准|平衡|balanced|重型|强力|深度|旗舰|heavy)(?:模型|档位|档)?$/i
+const DAILY_LIMIT_RE =
+  /^(?:请|帮我)?(?:把|将)?\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:的)?(?:(?:每天|每日)(?:最多)?(?:唤醒)?(?:上限)?|日上限)\s*(?:设为|改为|改成|调整为|限制为|最多)?\s*(\d+)\s*次?$/
+
+const PAUSE_NODE_RE = /^(?:请|帮我)?(?:暂停|休眠|停用)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?$/
+const RESUME_NODE_RE = /^(?:请|帮我)?(?:恢复|启用|解除暂停)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?$/
+const DELETE_NODE_RE = /^(?:请|帮我)?(?:删除|移除|解雇|裁掉)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?$/
+const WAKE_RE = /^(?:请|帮我)?(?:立即)?(?:唤醒|启动|触发|跑一下|运行)\s*[「"『']?([^「」"'『』，,]+?)[」"』']?$/
 
 export function findNodeByNameOrId(nodes: readonly ClusterNode[], query: string): ClusterNode | undefined {
   const cleaned = query.trim().toLowerCase()
@@ -47,9 +217,23 @@ function finalizeReply(
   reply: string,
   extra?: Partial<AssistantClusterMutateResponse>,
 ): AssistantClusterMutateResponse {
-  deps.store.updateNodeLiveBubble(userId, CLUSTER_HUB_NODE_ID, reply.slice(0, 60))
+  const hub = deps.store.getNode(userId, CLUSTER_HUB_NODE_ID)
+  if (hub && hub.status !== 'running' && hub.liveBubble !== null) {
+    deps.store.updateNodeLiveBubble(userId, CLUSTER_HUB_NODE_ID, null)
+  }
   deps.emitPush?.(userId, extra?.jobId)
   return { ok: true, reply, ...extra, snapshot: deps.getSnapshot(userId) }
+}
+
+function parseModelTierKeyword(raw: string): { tier: ClusterModelTier; label: string } {
+  const lower = raw.toLowerCase()
+  if (lower === 'fast' || lower === '轻量' || lower === '快速' || lower === '低耗') {
+    return { tier: 'fast', label: '轻量档 (fast)' }
+  }
+  if (lower === 'heavy' || lower === '重型' || lower === '强力' || lower === '深度' || lower === '旗舰') {
+    return { tier: 'heavy', label: '重型档 (heavy)' }
+  }
+  return { tier: 'balanced', label: '均衡档 (balanced)' }
 }
 
 function handleSeedCommand(deps: ClusterCommandDeps, userId: string): AssistantClusterMutateResponse {
@@ -63,9 +247,7 @@ function handleSeedCommand(deps: ClusterCommandDeps, userId: string): AssistantC
 
 function handlePauseAllCommand(deps: ClusterCommandDeps, userId: string): AssistantClusterMutateResponse {
   const nodes = deps.store.listNodes(userId).filter((n) => !n.isHub && n.status !== 'paused')
-  for (const node of nodes) {
-    deps.store.patchNode(userId, node.id, { paused: true })
-  }
+  for (const node of nodes) deps.store.patchNode(userId, node.id, { paused: true })
   const reply =
     nodes.length > 0
       ? `已暂停 ${nodes.length} 个常驻岗位，当前零自动唤醒消耗。`
@@ -75,9 +257,7 @@ function handlePauseAllCommand(deps: ClusterCommandDeps, userId: string): Assist
 
 function handleResumeAllCommand(deps: ClusterCommandDeps, userId: string): AssistantClusterMutateResponse {
   const nodes = deps.store.listNodes(userId).filter((n) => !n.isHub && n.status === 'paused')
-  for (const node of nodes) {
-    deps.store.patchNode(userId, node.id, { paused: false })
-  }
+  for (const node of nodes) deps.store.patchNode(userId, node.id, { paused: false })
   const reply =
     nodes.length > 0 ? `已恢复 ${nodes.length} 个常驻岗位待命。` : '当前没有处于暂停状态的岗位。'
   return finalizeReply(deps, userId, reply)
@@ -93,7 +273,15 @@ async function handleWakeCommand(
     return finalizeReply(deps, userId, `未找到名为「${query}」的节点，请检查名称后再试。`)
   }
   const res = await deps.wakeNode(userId, matched.id, { reason: '自然语言指令唤醒' })
-  return finalizeReply(deps, userId, `已唤醒「${matched.name}」开始执行巡检。`, { jobId: res.jobId })
+  if (res.approvalPending) {
+    return finalizeReply(deps, userId, res.reply ?? `「${matched.name}」触发待拍板审批，请确认后继续。`, {
+      approvalPending: true,
+      ...(res.confirmationId ? { confirmationId: res.confirmationId } : {}),
+    })
+  }
+  return finalizeReply(deps, userId, `已唤醒「${matched.name}」开始执行巡检。`, {
+    ...(res.jobId ? { jobId: res.jobId } : {}),
+  })
 }
 
 function handleCreateCommand(
@@ -112,14 +300,9 @@ function handleCreateCommand(
     ...(targetNode ? { connectToNodeId: targetNode.id } : {}),
   })
   const parts = [`已新建常驻岗位「${created.node.name}」`]
-  if (targetNode && created.createdEdge) {
-    parts.push(`并连向「${targetNode.name}」`)
-  } else if (rawTarget && !targetNode) {
-    parts.push(`（未找到目标节点「${rawTarget}」，已先独立入驻）`)
-  }
-  if (created.cycleDetected) {
-    parts.push(`，检测到回路已自动启用 ${created.clampedMaxHops} 跳防死循环熔断`)
-  }
+  if (targetNode && created.createdEdge) parts.push(`并连向「${targetNode.name}」`)
+  else if (rawTarget && !targetNode) parts.push(`（未找到目标节点「${rawTarget}」，已先独立入驻）`)
+  if (created.cycleDetected) parts.push(`，检测到回路已自动启用 ${created.clampedMaxHops} 跳防死循环熔断`)
   return finalizeReply(deps, userId, `${parts.join('')}。`, {
     createdNodeId: created.node.id,
     ...(created.createdEdge ? { createdEdgeId: created.createdEdge.id } : {}),
@@ -128,35 +311,180 @@ function handleCreateCommand(
   })
 }
 
+function handleConnectCommand(
+  deps: ClusterCommandDeps,
+  userId: string,
+  rawFrom: string,
+  rawTo: string,
+): AssistantClusterMutateResponse {
+  const nodes = deps.store.listNodes(userId)
+  const fromNode = findNodeByNameOrId(nodes, rawFrom)
+  const toNode = findNodeByNameOrId(nodes, rawTo)
+  if (!fromNode || !toNode) {
+    return finalizeReply(deps, userId, `未找到名为「${!fromNode ? rawFrom : rawTo}」的节点，无法建立连线。`)
+  }
+  const res = deps.store.createEdge(userId, { fromNodeId: fromNode.id, toNodeId: toNode.id })
+  const suffix = res.cycleDetected ? `（检测到回路，已自动限制为 ${res.clampedMaxHops} 跳/冷却 ≥15 分钟）` : ''
+  return finalizeReply(deps, userId, `已建立连线：「${fromNode.name}」→「${toNode.name}」${suffix}。`, {
+    createdEdgeId: res.edge.id,
+    cycleDetected: res.cycleDetected,
+    ...(res.clampedMaxHops !== undefined ? { clampedMaxHops: res.clampedMaxHops } : {}),
+  })
+}
+
+function handleDisconnectCommand(
+  deps: ClusterCommandDeps,
+  userId: string,
+  rawA: string,
+  rawB: string,
+): AssistantClusterMutateResponse {
+  const nodes = deps.store.listNodes(userId)
+  const nodeA = findNodeByNameOrId(nodes, rawA)
+  const nodeB = findNodeByNameOrId(nodes, rawB)
+  if (!nodeA || !nodeB) {
+    return finalizeReply(deps, userId, `未找到名为「${!nodeA ? rawA : rawB}」的节点，无法断开连线。`)
+  }
+  const edges = deps.store.listEdges(userId)
+  const edge =
+    edges.find((e) => e.fromNodeId === nodeA.id && e.toNodeId === nodeB.id) ??
+    edges.find((e) => e.fromNodeId === nodeB.id && e.toNodeId === nodeA.id)
+  if (!edge) return finalizeReply(deps, userId, `「${nodeA.name}」与「${nodeB.name}」之间当前没有协作连线。`)
+  deps.store.deleteEdge(userId, edge.id)
+  return finalizeReply(deps, userId, `已断开「${nodeA.name}」与「${nodeB.name}」之间的协作连线。`)
+}
+
+function handleScheduleCommand(
+  deps: ClusterCommandDeps,
+  userId: string,
+  text: string,
+): AssistantClusterMutateResponse | undefined {
+  const schedSet = text.match(SCHEDULE_SET_RE)
+  if (schedSet) {
+    const matched = findNodeByNameOrId(deps.store.listNodes(userId), schedSet[1]!.trim())
+    if (!matched) return finalizeReply(deps, userId, `未找到名为「${schedSet[1]!.trim()}」的节点。`)
+    const hours = Number(schedSet[2])
+    if (!isClusterIntervalHours(hours)) {
+      return finalizeReply(deps, userId, '定时巡检间隔仅支持 1、6、12 或 24 小时。')
+    }
+    deps.store.patchNode(userId, matched.id, { scheduleMode: 'interval', intervalHours: hours })
+    return finalizeReply(deps, userId, `已将「${matched.name}」设为每 ${hours} 小时定时巡检。`)
+  }
+  const schedOff = text.match(SCHEDULE_OFF_PREFIX_RE) ?? text.match(SCHEDULE_OFF_SUFFIX_RE)
+  if (schedOff) {
+    const matched = findNodeByNameOrId(deps.store.listNodes(userId), schedOff[1]!.trim())
+    if (!matched) return finalizeReply(deps, userId, `未找到名为「${schedOff[1]!.trim()}」的节点。`)
+    deps.store.patchNode(userId, matched.id, { scheduleMode: 'manual' })
+    return finalizeReply(deps, userId, `已关闭「${matched.name}」的定时巡检，切回按需手动唤醒。`)
+  }
+  return undefined
+}
+
+function handleNodeConfigCommand(
+  deps: ClusterCommandDeps,
+  userId: string,
+  text: string,
+): AssistantClusterMutateResponse | undefined {
+  const schedResult = handleScheduleCommand(deps, userId, text)
+  if (schedResult) return schedResult
+  const tierMatch = text.match(MODEL_TIER_RE)
+  if (tierMatch) {
+    const matched = findNodeByNameOrId(deps.store.listNodes(userId), tierMatch[1]!.trim())
+    if (!matched) return finalizeReply(deps, userId, `未找到名为「${tierMatch[1]!.trim()}」的节点。`)
+    const { tier, label } = parseModelTierKeyword(tierMatch[2]!)
+    deps.store.patchNode(userId, matched.id, { modelTier: tier })
+    return finalizeReply(deps, userId, `已将「${matched.name}」模型档位调整为 ${label}。`)
+  }
+  const limitMatch = text.match(DAILY_LIMIT_RE)
+  if (limitMatch) {
+    const matched = findNodeByNameOrId(deps.store.listNodes(userId), limitMatch[1]!.trim())
+    if (!matched) return finalizeReply(deps, userId, `未找到名为「${limitMatch[1]!.trim()}」的节点。`)
+    const cap = Number(limitMatch[2])
+    if (!Number.isInteger(cap) || cap < CLUSTER_MIN_WAKES_PER_DAY || cap > CLUSTER_MAX_WAKES_PER_DAY) {
+      return finalizeReply(deps, userId, `每日唤醒上限须为 ${CLUSTER_MIN_WAKES_PER_DAY}–${CLUSTER_MAX_WAKES_PER_DAY} 的整数。`)
+    }
+    deps.store.patchNode(userId, matched.id, { maxWakesPerDay: cap })
+    return finalizeReply(deps, userId, `已将「${matched.name}」每日唤醒上限调整为 ${cap} 次。`)
+  }
+  return undefined
+}
+
+function handleTopologyCommand(
+  deps: ClusterCommandDeps,
+  userId: string,
+  text: string,
+): AssistantClusterMutateResponse | undefined {
+  const createConnect = text.match(CREATE_CONNECT_RE)
+  if (createConnect) return handleCreateCommand(deps, userId, createConnect[1]!.trim(), createConnect[2]!.trim())
+  const createOnly = text.match(CREATE_ONLY_RE)
+  if (createOnly) return handleCreateCommand(deps, userId, createOnly[1]!.trim())
+  const disconnectMatch = text.match(DISCONNECT_RE) ?? text.match(DISCONNECT_ALT_RE)
+  if (disconnectMatch) return handleDisconnectCommand(deps, userId, disconnectMatch[1]!.trim(), disconnectMatch[2]!.trim())
+  const connectMatch = text.match(CONNECT_ARROW_RE) ?? text.match(CONNECT_PAIR_RE)
+  if (connectMatch) return handleConnectCommand(deps, userId, connectMatch[1]!.trim(), connectMatch[2]!.trim())
+  return undefined
+}
+
+function handleNodeStateCommand(
+  deps: ClusterCommandDeps,
+  userId: string,
+  text: string,
+): AssistantClusterMutateResponse | undefined {
+  const pauseMatch = text.match(PAUSE_NODE_RE)
+  if (pauseMatch) {
+    const matched = findNodeByNameOrId(deps.store.listNodes(userId), pauseMatch[1]!.trim())
+    if (!matched) return finalizeReply(deps, userId, `未找到名为「${pauseMatch[1]!.trim()}」的节点。`)
+    if (matched.isHub) return finalizeReply(deps, userId, '总控「个人助理」不可暂停。')
+    deps.store.patchNode(userId, matched.id, { paused: true })
+    return finalizeReply(deps, userId, `已暂停常驻岗位「${matched.name}」。`)
+  }
+  const resumeMatch = text.match(RESUME_NODE_RE)
+  if (resumeMatch) {
+    const matched = findNodeByNameOrId(deps.store.listNodes(userId), resumeMatch[1]!.trim())
+    if (!matched) return finalizeReply(deps, userId, `未找到名为「${resumeMatch[1]!.trim()}」的节点。`)
+    deps.store.patchNode(userId, matched.id, { paused: false })
+    return finalizeReply(deps, userId, `已恢复常驻岗位「${matched.name}」待命。`)
+  }
+  const deleteMatch = text.match(DELETE_NODE_RE)
+  if (deleteMatch) {
+    const matched = findNodeByNameOrId(deps.store.listNodes(userId), deleteMatch[1]!.trim())
+    if (!matched) return finalizeReply(deps, userId, `未找到名为「${deleteMatch[1]!.trim()}」的节点。`)
+    if (matched.isHub) return finalizeReply(deps, userId, '总控「个人助理」不可删除。')
+    deps.store.deleteNode(userId, matched.id)
+    return finalizeReply(deps, userId, `已删除常驻岗位「${matched.name}」及其关联连线。`)
+  }
+  return undefined
+}
+
 export async function executeClusterCommand(
   deps: ClusterCommandDeps,
   userId: string,
   input: ClusterCommandRequest,
 ): Promise<AssistantClusterMutateResponse> {
-  const text = input.text?.trim()
-  if (!text || text.length > 1000 || text.includes('\0')) {
+  const rawText = input.text?.trim()
+  if (!rawText || rawText.length > 1000 || rawText.includes('\0')) {
     throw new AssistantError(400, 'INVALID_COMMAND_TEXT')
   }
+  const text = rawText.replace(/[。！!？?]+$/g, '').trim()
+  if (!text) throw new AssistantError(400, 'INVALID_COMMAND_TEXT')
+
   deps.store.ensureHub(userId)
   if (SEED_RE.test(text)) return handleSeedCommand(deps, userId)
+  if (RELAYOUT_RE.test(text)) return deps.relayout(userId)
   if (PAUSE_ALL_RE.test(text)) return handlePauseAllCommand(deps, userId)
   if (RESUME_ALL_RE.test(text)) return handleResumeAllCommand(deps, userId)
+
+  const matched =
+    handleTopologyCommand(deps, userId, text) ??
+    handleNodeConfigCommand(deps, userId, text) ??
+    handleNodeStateCommand(deps, userId, text)
+  if (matched) return matched
 
   const wakeMatch = text.match(WAKE_RE)
   if (wakeMatch) return handleWakeCommand(deps, userId, wakeMatch[1]!.trim())
 
-  const createConnect = text.match(CREATE_CONNECT_RE)
-  if (createConnect) {
-    return handleCreateCommand(deps, userId, createConnect[1]!.trim(), createConnect[2]!.trim())
-  }
-  const createOnly = text.match(CREATE_ONLY_RE)
-  if (createOnly) {
-    return handleCreateCommand(deps, userId, createOnly[1]!.trim())
-  }
-
   return finalizeReply(
     deps,
     userId,
-    '已收到指令。支持快捷操作：初始化推荐模板、招一个「论文雷达」连给「深度研判员」、唤醒 <节点名>、全员暂停、恢复全部。',
+    '已收到指令。支持：初始化推荐模板、整理排版、招一个「论文雷达」连给「深度研判员」、把 A 连给 B、断开 A 和 B、唤醒/暂停/恢复/删除 <节点>、设置每 6 小时巡检/关闭定时、改成重型/每日上限 10 次、全员暂停/恢复。',
   )
 }

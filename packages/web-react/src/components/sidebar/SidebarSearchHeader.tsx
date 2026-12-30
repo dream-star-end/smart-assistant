@@ -292,6 +292,8 @@ export function SidebarSearchHeader(props: SidebarSearchHeaderProps) {
           isLibraryActive={workspaceNav?.isLibraryActive}
           onOpenBoard={workspaceNav?.onOpenBoard ? () => workspaceNav.onOpenBoard?.() : undefined}
           boardActive={workspaceNav?.boardActive}
+          onOpenCluster={workspaceNav?.onOpenCluster}
+          isClusterActive={Boolean(workspaceNav?.isClusterActive)}
           onOpenAutomations={workspaceNav?.onOpenAutomations}
           isAutomationsActive={Boolean(workspaceNav?.isAutomationsActive)}
           tasksBadgeCount={workspaceNav?.tasksBadgeCount}

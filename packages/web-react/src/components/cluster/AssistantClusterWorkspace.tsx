@@ -7,8 +7,10 @@ import {
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
+  useState,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
@@ -47,6 +49,106 @@ const CLUSTER_KEYFRAMES_CSS = `
   .oc-cluster-node-approval { animation: oc-cluster-glow-approval 1.8s ease-in-out infinite; }
 }
 `;
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable || Boolean(target.closest('[contenteditable="true"]'));
+}
+
+interface ClusterShortcutConfig {
+  enabled: boolean;
+  hasDraftLink: boolean;
+  createModalOpen: boolean;
+  selectedNodeId: string | null;
+  selectedEdgeId: string | null;
+  nodesById: ReadonlyMap<string, ClusterNode>;
+  onCancelDraftLink: () => void;
+  onCloseCreateModal: () => void;
+  onCloseInspector: () => void;
+  onDeleteEdge: (edgeId: string) => void;
+  onDeleteNode: (nodeId: string) => void;
+  onFitView: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onSpacePanningChange: (active: boolean) => void;
+}
+
+function handleEscapeKey(e: KeyboardEvent, p: ClusterShortcutConfig) {
+  if (p.hasDraftLink) {
+    e.preventDefault();
+    p.onCancelDraftLink();
+  } else if (p.createModalOpen) {
+    e.preventDefault();
+    p.onCloseCreateModal();
+  } else if (p.selectedNodeId || p.selectedEdgeId) {
+    e.preventDefault();
+    p.onCloseInspector();
+  }
+}
+
+function handleDeleteKey(e: KeyboardEvent, p: ClusterShortcutConfig) {
+  if (p.selectedEdgeId) {
+    e.preventDefault();
+    p.onDeleteEdge(p.selectedEdgeId);
+    return;
+  }
+  if (!p.selectedNodeId) return;
+  const node = p.nodesById.get(p.selectedNodeId);
+  if (node && !node.isHub) {
+    e.preventDefault();
+    p.onDeleteNode(node.id);
+  }
+}
+
+function useClusterKeyboardShortcuts(params: ClusterShortcutConfig) {
+  const paramsRef = useRef(params);
+  paramsRef.current = params;
+
+  useEffect(() => {
+    if (!params.enabled) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const p = paramsRef.current;
+      if (e.key === "Escape") {
+        handleEscapeKey(e, p);
+        return;
+      }
+      if (isEditableKeyboardTarget(e.target) || p.createModalOpen) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        p.onSpacePanningChange(true);
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        handleDeleteKey(e, p);
+      } else if (e.key === "f" || e.key === "F" || e.key === "0") {
+        e.preventDefault();
+        p.onFitView();
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        p.onZoomIn();
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        p.onZoomOut();
+      }
+    };
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space" || e.key === " ") paramsRef.current.onSpacePanningChange(false);
+    };
+    const handleWindowBlur = () => paramsRef.current.onSpacePanningChange(false);
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleWindowBlur);
+    };
+  }, [params.enabled]);
+}
 
 function UnauthenticatedState({ onBack }: { onBack?: () => void }) {
   return (
@@ -166,18 +268,21 @@ function ClusterCanvasViewport(props: {
   nodes: readonly ClusterNode[];
   edges: readonly ClusterEdge[];
   effectivePositions: Readonly<Record<string, Point>>;
+  spacePanning: boolean;
   hubOnly: boolean;
 }) {
-  const { ws, canvas, nodes, edges, effectivePositions, hubOnly } = props;
+  const { ws, canvas, nodes, edges, effectivePositions, spacePanning, hubOnly } = props;
   const { transform } = canvas;
   const dotGap = Math.max(12, Math.round(24 * transform.scale));
   const bgPosX = ((transform.x % dotGap) + dotGap) % dotGap;
   const bgPosY = ((transform.y % dotGap) + dotGap) % dotGap;
   const cursorClass = canvas.isPanning
     ? "cursor-grabbing"
-    : canvas.hoveredEdgeId
-      ? "cursor-pointer"
-      : "cursor-grab";
+    : spacePanning
+      ? "cursor-grab"
+      : canvas.hoveredEdgeId
+        ? "cursor-pointer"
+        : "cursor-grab";
 
   return (
     <div
@@ -185,13 +290,12 @@ function ClusterCanvasViewport(props: {
       data-testid="cluster-canvas-viewport"
       onPointerDown={canvas.handleCanvasPointerDown}
       onPointerMove={canvas.handleCanvasPointerMove}
-      onWheel={canvas.handleWheel}
       style={{
         backgroundImage: "radial-gradient(circle, var(--border-strong) 1px, transparent 1px)",
         backgroundSize: `${dotGap}px ${dotGap}px`,
         backgroundPosition: `${bgPosX}px ${bgPosY}px`,
       }}
-      className={`relative flex-1 overflow-hidden ${cursorClass}`}
+      className={`relative flex-1 touch-none overflow-hidden ${cursorClass}`}
     >
       <ClusterEdgeCanvas
         ref={props.canvasRef}
@@ -205,6 +309,7 @@ function ClusterCanvasViewport(props: {
         selectedNodeId={ws.selectedNodeId}
         hoveredEdgeId={canvas.hoveredEdgeId}
         draftLink={canvas.draftLink}
+        hubReplyBubble={ws.hubReplyBubble}
       />
       <ClusterWorldNodes
         nodes={nodes}
@@ -242,11 +347,13 @@ function ClusterWorkspaceOverlays(props: {
   edges: readonly ClusterEdge[];
   nodesById: ReadonlyMap<string, ClusterNode>;
   scale: number;
+  hubOnly: boolean;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFitView: () => void;
+  onRelayout: () => void;
 }) {
-  const { ws, nodes, edges, nodesById } = props;
+  const { ws, nodes, edges, nodesById, hubOnly } = props;
   const templates = ws.snapshot?.templates?.length ? ws.snapshot.templates : CLUSTER_DEFAULT_TEMPLATES;
   const selectedNode = ws.selectedNodeId ? nodesById.get(ws.selectedNodeId) ?? null : null;
   const selectedEdge = ws.selectedEdgeId ? edges.find((e) => e.id === ws.selectedEdgeId) ?? null : null;
@@ -259,9 +366,11 @@ function ClusterWorkspaceOverlays(props: {
     <>
       <ClusterZoomControls
         scale={props.scale}
+        busyAction={ws.busyAction}
         onZoomIn={props.onZoomIn}
         onZoomOut={props.onZoomOut}
         onFitView={props.onFitView}
+        onRelayout={hubOnly ? undefined : props.onRelayout}
       />
       <ClusterInspector
         node={selectedNode}
@@ -274,14 +383,13 @@ function ClusterWorkspaceOverlays(props: {
         onSteerNode={ws.handleSteerNode}
         onDeleteNode={ws.handleDeleteNode}
         onResolveApproval={ws.handleResolveApproval}
+        onPatchEdge={ws.handlePatchEdge}
         onTestEdge={ws.handleTestEdge}
         onDeleteEdge={ws.handleDeleteEdge}
       />
       <ClusterCommandDock
-        value={ws.commandInput}
         busy={ws.commandBusy}
-        onChange={ws.setCommandInput}
-        onSubmitCommand={(text) => void ws.submitCommand(text)}
+        onSubmitCommand={ws.submitCommand}
         onPlayDemoFlow={ws.playDemoFlow}
         onRefresh={() => void ws.refreshSnapshot(true)}
       />
@@ -299,23 +407,44 @@ function ClusterWorkspaceOverlays(props: {
   );
 }
 
-export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWorkspaceProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<ClusterEdgeCanvasHandle | null>(null);
+function useClusterController(
+  auth: AuthSession | null,
+  containerRef: RefObject<HTMLDivElement | null>,
+  canvasRef: RefObject<ClusterEdgeCanvasHandle | null>,
+) {
+  const [spacePanning, setSpacePanning] = useState(false);
   const canvasSyncRef = useRef<{
     fitNodesInView: (nodes: readonly ClusterNode[]) => void;
     reconcilePositions: (nodes: readonly ClusterNode[]) => void;
+    resolvePendingPosition: (nodeId: string, ok: boolean) => void;
+    clearAllPendingPositions: () => void;
   } | null>(null);
 
   const onSnapshotApplied = useCallback((next: AssistantClusterSnapshot, refit: boolean) => {
     canvasSyncRef.current?.reconcilePositions(next.nodes);
     if (refit) canvasSyncRef.current?.fitNodesInView(next.nodes);
   }, []);
+  const onPositionCommitResult = useCallback((nodeId: string, ok: boolean) => {
+    canvasSyncRef.current?.resolvePendingPosition(nodeId, ok);
+  }, []);
+  const onBeforeRelayout = useCallback(() => {
+    canvasSyncRef.current?.clearAllPendingPositions();
+  }, []);
 
-  const ws = useClusterWorkspaceState({ auth, canvasRef, onSnapshotApplied });
+  const ws = useClusterWorkspaceState({
+    auth,
+    canvasRef,
+    onSnapshotApplied,
+    onPositionCommitResult,
+    onBeforeRelayout,
+  });
+
   const canvas = useClusterCanvas({
     containerRef,
     snapshotRef: ws.snapshotRef,
+    hubReplyBubble: ws.hubReplyBubble,
+    spacePanning,
+    enabled: Boolean(auth),
     onSelectNode: (id) => {
       ws.setSelectedNodeId(id);
       ws.setSelectedEdgeId(null);
@@ -327,10 +456,25 @@ export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWork
     onCommitNodePosition: ws.commitNodePosition,
     onCreateEdge: (fromId, toId) => void ws.handleCreateEdge(fromId, toId),
   });
+
   canvasSyncRef.current = {
     fitNodesInView: canvas.fitNodesInView,
     reconcilePositions: canvas.reconcilePositions,
+    resolvePendingPosition: canvas.resolvePendingPosition,
+    clearAllPendingPositions: canvas.clearAllPendingPositions,
   };
+
+  return { ws, canvas, spacePanning, setSpacePanning };
+}
+
+export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWorkspaceProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<ClusterEdgeCanvasHandle | null>(null);
+  const { ws, canvas, spacePanning, setSpacePanning } = useClusterController(
+    auth,
+    containerRef,
+    canvasRef,
+  );
 
   const nodes = useMemo(() => ws.snapshot?.nodes ?? [], [ws.snapshot]);
   const edges = useMemo(() => ws.snapshot?.edges ?? [], [ws.snapshot]);
@@ -340,6 +484,27 @@ export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWork
     for (const n of nodes) map[n.id] = canvas.localPositions[n.id] ?? { x: n.x, y: n.y };
     return map;
   }, [canvas.localPositions, nodes]);
+
+  useClusterKeyboardShortcuts({
+    enabled: Boolean(auth),
+    hasDraftLink: Boolean(canvas.draftLink),
+    createModalOpen: ws.createModalOpen,
+    selectedNodeId: ws.selectedNodeId,
+    selectedEdgeId: ws.selectedEdgeId,
+    nodesById,
+    onCancelDraftLink: canvas.cancelDraftLink,
+    onCloseCreateModal: () => ws.setCreateModalOpen(false),
+    onCloseInspector: () => {
+      ws.setSelectedNodeId(null);
+      ws.setSelectedEdgeId(null);
+    },
+    onDeleteEdge: (edgeId) => void ws.handleDeleteEdge(edgeId),
+    onDeleteNode: (nodeId) => void ws.handleDeleteNode(nodeId),
+    onFitView: () => canvas.fitNodesInView(nodes, effectivePositions),
+    onZoomIn: () => canvas.zoomByCenter(1.18),
+    onZoomOut: () => canvas.zoomByCenter(1 / 1.18),
+    onSpacePanningChange: setSpacePanning,
+  });
 
   if (!auth) return <UnauthenticatedState onBack={onBack} />;
 
@@ -358,6 +523,7 @@ export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWork
         onOpenCreateModal={() => ws.setCreateModalOpen(true)}
         onPlayDemoFlow={ws.playDemoFlow}
         onSeedStarter={() => void ws.handleSeedStarter()}
+        onRelayout={() => void ws.handleRelayoutCluster()}
       />
       <ClusterCanvasViewport
         containerRef={containerRef}
@@ -367,6 +533,7 @@ export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWork
         nodes={nodes}
         edges={edges}
         effectivePositions={effectivePositions}
+        spacePanning={spacePanning}
         hubOnly={hubOnly}
       />
       <ClusterWorkspaceOverlays
@@ -375,9 +542,11 @@ export function AssistantClusterWorkspace({ auth, onBack }: AssistantClusterWork
         edges={edges}
         nodesById={nodesById}
         scale={canvas.transform.scale}
+        hubOnly={hubOnly}
         onZoomIn={() => canvas.zoomByCenter(1.18)}
         onZoomOut={() => canvas.zoomByCenter(1 / 1.18)}
         onFitView={() => canvas.fitNodesInView(nodes, effectivePositions)}
+        onRelayout={() => void ws.handleRelayoutCluster()}
       />
     </div>
   );

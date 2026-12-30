@@ -477,7 +477,7 @@ function renderClusterOrMemoryBranch(
       <div className="flex h-full min-h-0 flex-1 flex-col">
         <LazyBoundary fallback={<views.SplashFallback />}>
           <ClusterView
-            auth={props.authRef.current}
+            auth={auth}
             onBack={() => props.setBoardOpen(false)}
           />
         </LazyBoundary>

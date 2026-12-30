@@ -34,7 +34,7 @@ export function buildBudgetConfirmationReason(decision: AssistantRouteDecision):
 }
 
 export function createPendingConfirmationOutcome(
-  io: AssistantRoutesIo,
+  io: Pick<AssistantRoutesIo, 'inbox' | 'emitInflightPush' | 'pushChatAppsNotification' | 'warn'>,
   userId: string,
   operationId: string,
   parentKey: string,
@@ -113,6 +113,70 @@ export type ConfirmationDispatchFn = (
   },
 ) => Promise<AssistantDispatchResponse>
 
+function parseClusterConfirmationNodeId(operationId: string): string | undefined {
+  if (!operationId.startsWith('cluster:')) return undefined
+  const nodeId = operationId.split(':')[1]
+  return nodeId || undefined
+}
+
+async function resolveClusterConfirmationApprove(
+  io: AssistantRoutesIo,
+  userId: string,
+  confirmationId: string,
+  action: 'confirm' | 'confirm_light',
+  record: {
+    readonly operationId: string
+    readonly request: AssistantDispatchRequest
+    readonly routeDecision: AssistantRouteDecision
+  },
+  nodeId: string,
+  verbalApproval?: { quote: string; sessionKey: string },
+): Promise<AssistantConfirmationResolveResponse> {
+  if (!io.cluster) {
+    io.inbox.revertConfirmationToPending(confirmationId, userId)
+    throw new AssistantError(503, 'CLUSTER_UNAVAILABLE')
+  }
+  try {
+    const woke = await io.cluster.wakeConfirmedNode(userId, nodeId, {
+      prompt: record.request.goal,
+      reason: verbalApproval ? `口头确认放行：${verbalApproval.quote.slice(0, 80)}` : '已拍板放行高风险唤醒',
+    })
+    io.inbox.recordMetric({ userId, event: 'confirmations_approved', jobId: woke.jobId || confirmationId })
+    if (verbalApproval) {
+      try {
+        io.inbox.autonomy.record(
+          userId,
+          `落实口头确认 · ${confirmationId.slice(0, 16)} · ${verbalApproval.quote.slice(0, 80)}`,
+          Date.now(),
+        )
+      } catch (error) {
+        io.warn(error)
+      }
+    }
+    io.emitInflightPush?.(userId, 'confirmation', confirmationId)
+    return {
+      ok: true,
+      confirmationId,
+      action,
+      ...(verbalApproval ? { resolvedVia: 'verbal_approval' as const } : {}),
+      dispatch: {
+        ok: true,
+        operationId: record.operationId,
+        reused: false,
+        jobId: woke.jobId,
+        agentId: record.routeDecision.targetAgentId,
+        status: 'running',
+        execMode: record.routeDecision.execMode,
+        routeDecision: record.routeDecision,
+        message: '已批准并唤醒常驻节点执行。',
+      },
+    }
+  } catch (error) {
+    io.inbox.revertConfirmationToPending(confirmationId, userId)
+    throw error
+  }
+}
+
 export async function resolvePendingConfirmation(
   io: AssistantRoutesIo,
   userId: string,
@@ -143,9 +207,18 @@ export async function resolvePendingConfirmation(
     }
   }
   if (action === 'cancel') {
+    const existing = io.inbox.getConfirmation(confirmationId)
     const cancelled = io.inbox.cancelConfirmation(confirmationId, userId)
     if (!cancelled.ok) throw new AssistantError(cancelled.status, cancelled.code)
     io.inbox.recordMetric({ userId, event: 'confirmations_cancelled', jobId: confirmationId })
+    const clusterNodeId = existing ? parseClusterConfirmationNodeId(existing.operationId) : undefined
+    if (clusterNodeId && io.cluster) {
+      try {
+        io.cluster.onConfirmationRejected(userId, clusterNodeId, verbalApproval?.quote ?? existing?.reason)
+      } catch (error) {
+        io.warn(error)
+      }
+    }
     if (verbalApproval) {
       try {
         io.inbox.autonomy.record(
@@ -180,6 +253,10 @@ export async function resolvePendingConfirmation(
   if (action === 'confirm_light' && record.confirmationKind !== 'budget') {
     io.inbox.revertConfirmationToPending(confirmationId, userId)
     throw new AssistantError(400, 'INVALID_action')
+  }
+  const clusterNodeId = parseClusterConfirmationNodeId(record.operationId)
+  if (clusterNodeId) {
+    return resolveClusterConfirmationApprove(io, userId, confirmationId, action, record, clusterNodeId, verbalApproval)
   }
   const origin = parseOriginWebchatSessionKey(record.parentSessionKey)
   if (!origin) {

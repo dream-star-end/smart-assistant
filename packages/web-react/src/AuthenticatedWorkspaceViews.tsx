@@ -219,14 +219,14 @@ export function renderAuthenticatedWorkspace(
   const sidebarProps = useAppSidebarProps({
     openChatApps,
     demo, user, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen,
-    pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
+    pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, clusterOpen, orgOpen: orgWorkspaceOpen,
     theme, setTheme, cycle, chat, inbox, pluginsAlertCount,
     mediaTasksAvailable: featureProbes.mediaTasksAvailable, studioAvailable: featureProbes.studioAvailable,
     serverFeatures: featureProbes.serverFeatures,
     changelog, liveTerminal, sessionNeedsYou, unreadSessions, swarmSessionIds, sidebarWidth,
     overlays, projectOverlays, navActions, sessionList, chatProjects,
     openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView,
-    openSites, openLibrary, openExperts, openPluginsSkills,
+    openSites, openLibrary, openExperts, openPluginsSkills, openCluster,
     selectSession, handleNew, newSessionInProject, logout, openPane: pane.openPane,
     mediumViewport: viewportClass === "medium",
     onCollapseDesktop: handleCollapseDesktopSidebar,
@@ -332,14 +332,14 @@ export function renderAuthenticatedWorkspace(
   );
   const appDialogsWorkspace = useMemo(
     () => ({
-      boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
-      openLibrary: demo ? undefined : openLibrary, openSettings: navActions.openSettings,
+      boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, clusterOpen, orgOpen: orgWorkspaceOpen,
+      openLibrary: demo ? undefined : openLibrary, openCluster: demo ? undefined : openCluster, openSettings: navActions.openSettings,
       onTogglePane: paneSync.paneAvailable && !demo ? paneSync.togglePane : undefined,
       onFindInSession,
     }),
     [
-      boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgWorkspaceOpen,
-      demo, openLibrary, navActions.openSettings, paneSync.paneAvailable, paneSync.togglePane, onFindInSession,
+      boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, clusterOpen, orgWorkspaceOpen,
+      demo, openLibrary, openCluster, navActions.openSettings, paneSync.paneAvailable, paneSync.togglePane, onFindInSession,
     ],
   );
   const appDialogsInbox = useMemo(() => ({ ...inbox, revision: inboxRevision }), [inbox, inboxRevision]);

@@ -71,6 +71,7 @@ export type PaletteActionId =
   | "open-board"
   | "open-sites"
   | "open-experts"
+  | "open-cluster"
   | "open-memory"
   | "open-skills"
   | "open-cron"
@@ -94,6 +95,7 @@ const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
   "open-board",
   "open-sites",
   "open-experts",
+  "open-cluster",
   "open-memory",
   "open-skills",
   "open-cron",
@@ -116,6 +118,7 @@ const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
 const UPGRADED_WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
   "open-library",
   "open-experts",
+  "open-cluster",
   "open-memory",
   "open-skills",
   "open-cron",
@@ -859,6 +862,7 @@ export function paletteActions(opts: {
   canOpenBoard: boolean;
   canOpenSites?: boolean;
   canOpenExperts?: boolean;
+  canOpenCluster?: boolean;
   canOpenManage?: boolean;
   canOpenQuickAsk?: boolean;
   canOpenSettings?: boolean;
@@ -923,6 +927,14 @@ export function paletteActions(opts: {
       label: "专家",
       keywords: "experts agents 专家 专家团 助手 智能体 发现 召唤",
       hint: "专家",
+    });
+  }
+  if (opts.canOpenCluster) {
+    out.push({
+      id: "open-cluster",
+      label: "打开常驻 Agent 集群",
+      keywords: "cluster resident agent 常驻集群 集群 画布 拓扑 多代理 巡检",
+      hint: "常驻集群",
     });
   }
   if (opts.canOpenManage) {
