@@ -18,6 +18,7 @@ import {
 } from '../sessionCheckpointStore.js'
 import { log } from '../sessionManagerLog.js'
 import { personalChatSuffix } from './personalChatContext.js'
+import { planned } from '../transport/turnPlanClient.js'
 import type { AgentSession } from '../sessionTypes.js'
 import {
   buildNativeModelHandoffPayload,
@@ -116,11 +117,11 @@ export function mergePendingExternalHistory(
   return merged
 }
 
-export function buildContextOverflowRetryInputs(
+export async function buildContextOverflowRetryInputs(
   effectiveMasterHistoricalMessages: unknown[] | null,
   userTextOrBlocks: TurnUserInput,
   buildPrompt: SubmitContextPrepDeps['buildHistoricalContextPrompt'],
-): string[] {
+): Promise<string[]> {
   if (!effectiveMasterHistoricalMessages || typeof userTextOrBlocks !== 'string') return []
   const totalChars = effectiveMasterHistoricalMessages.reduce<number>((total, raw) => {
     if (!raw || typeof raw !== 'object') return total
@@ -129,14 +130,9 @@ export function buildContextOverflowRetryInputs(
     return total + modelHistorySemanticText(msg).length
   }, 0)
   if (totalChars <= 0) return []
-  return [4, 16, 64]
-    .map((divisor) =>
-      buildPrompt(
-        effectiveMasterHistoricalMessages,
-        userTextOrBlocks,
-        Math.max(1, Math.ceil(totalChars / divisor)),
-      ),
-    )
+  const windows = await planned([1, totalChars])
+  return windows
+    .map(chars => buildPrompt(effectiveMasterHistoricalMessages, userTextOrBlocks, chars))
     .filter((prompt): prompt is string => prompt !== null)
 }
 
@@ -499,7 +495,7 @@ export async function prepareSubmitRunnerPayload(args: {
   const effectiveMasterHistoricalMessages = masterHistoricalMessages
     ? mergePendingExternalHistory(session, masterHistoricalMessages)
     : null
-  const contextOverflowRetryInputs = buildContextOverflowRetryInputs(
+  const contextOverflowRetryInputs = await buildContextOverflowRetryInputs(
     effectiveMasterHistoricalMessages,
     userTextOrBlocks,
     deps.buildHistoricalContextPrompt,

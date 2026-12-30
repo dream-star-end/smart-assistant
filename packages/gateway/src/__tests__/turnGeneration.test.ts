@@ -154,3 +154,56 @@ test('bound cached modules and permit rollback to a previously seen digest', asy
   assert.equal(lane.health().capacityTarget, undefined)
   assert.equal(lane.serves(green.release), true)
 })
+
+test('cross-image factory checks both execution domains and discards a superseded selection', async () => {
+  const next = { ...green, abi: '5'.repeat(64), image: 'sha256:' + '6'.repeat(64),
+    boot: '7'.repeat(12), bundle: '8'.repeat(12), imageReady: true }
+  let raw = JSON.stringify(next)
+  const loading = latch(), finish = latch()
+  let verified = false, linked = 0, native = 0
+  const lane = new TurnGenerations(host, {
+    pointer: async () => raw,
+    canBridge: async (base, target, digest) =>
+      verified && base === host.abi && target === next.abi && digest === next.sha256,
+    load: async () => { native++; return core },
+    prepareCore: async digest => ({
+      identity: digest, load: async () => { native++; return core },
+      factory: { identity: digest, async instantiate() {
+        linked++
+        loading.open()
+        await finish.hold
+        return core
+      } },
+    }),
+  }, peekProjection)
+  await lane.refresh()
+  assert.equal(lane.health().state, 'incompatible')
+  assert.equal(linked, 0)
+  verified = true
+  const pending = lane.refresh()
+  await loading.hold
+  raw = JSON.stringify({ disabled: true })
+  finish.open()
+  await pending
+  assert.equal(lane.health().active, host.release)
+  assert.equal(lane.health().portableDigest, undefined)
+  raw = JSON.stringify(next)
+  await lane.refresh()
+  assert.equal(lane.health().portableDigest, next.sha256)
+  assert.equal(lane.serves(next.release), false)
+  assert.equal(linked, 2)
+  assert.equal(native, 0)
+})
+
+test('a timer spawned by a long-lived runner does not retain a returned submit binding', async () => {
+  const { lane } = fixture()
+  await lane.refresh()
+  const late = latch()
+  let after!: Promise<TurnCore | undefined>
+  await lane.run('a', async () => {
+    assert.equal(lane.pinned(), core)
+    after = late.hold.then(() => lane.pinned())
+  })
+  late.open()
+  assert.equal(await after, undefined)
+})

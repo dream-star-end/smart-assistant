@@ -1,14 +1,57 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import { compileFunction } from 'node:vm'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import * as esbuild from 'esbuild'
 import { buildTurnGeneration, checkTurnImports } from '../../packages/cli/scripts/build-turn-generation.mjs'
+import { turnFactory } from '../../packages/cli/scripts/turn-factory.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
+
+function unpackFactory(code) {
+  const parts = /\n\/\/ oc-factory-v1 ([a-f0-9]{64}) ([A-Za-z0-9+/]+=*)\n$/.exec(code)
+  assert.ok(parts)
+  const bytes = Buffer.from(parts[2], 'base64')
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), parts[1])
+  return compileFunction(bytes.toString(), ['module', 'exports', 'require'])
+}
+
+test('factory and native entry agree, including lazy dependencies and live host bindings', async () => {
+  const build = await esbuild.build({
+    stdin: { contents: [
+      'import __ocBoot0 from "node:path";',
+      'import { readFile } from "node:fs";',
+      'export const submit = async () => [__ocBoot0.sep, readFile, (await import("node:util")).default.format];',
+    ].join('\n') },
+    bundle: true, format: 'esm', platform: 'node', write: false, metafile: true,
+  })
+  const bytes = await turnFactory(esbuild, build, '// test-header\n')
+  const native = await import('data:text/javascript;base64,' + bytes.toString('base64'))
+  const bindings = native.turnHostBindings
+  assert.ok(Object.isFrozen(bindings))
+  assert.deepEqual(Object.keys(bindings), ['node:fs', 'node:path', 'node:util'])
+  assert.equal(bindings['node:fs'], await import('node:fs'))
+  const factory = unpackFactory(bytes.toString())
+  function activate(lookup) {
+    const mod = { exports: {} }
+    factory(mod, mod.exports, lookup)
+    return mod.exports
+  }
+  assert.throws(() => activate(k => k === 'node:util' ? undefined : bindings[k]), /Unbound/)
+  const core = activate(k => bindings[k])
+  assert.deepEqual(await core.submit(), await native.submit())
+  const fs = { readFile: null }
+  const other = activate(k => k === 'node:fs' ? fs : bindings[k])
+  fs.readFile = function updated() {}
+  assert.equal((await other.submit())[1], fs.readFile)
+  assert.deepEqual(await core.submit(), await native.submit())
+  await assert.rejects(turnFactory(esbuild, build, ' '.repeat(2 * 1024 * 1024)), /exceeds/)
+})
 
 test('resident consumers cannot call a generation helper outside the dispatch points', () => {
   const edge = (from, to) => checkTurnImports(repo, {
@@ -88,6 +131,8 @@ test('hot edits change the artifact; session creation, admission and error ident
     return { abi: readFileSync(join(dist, 'turn-core.abi'), 'utf8'), code: readFileSync(file, 'utf8') }
   }
   let old = await compile()
+  assert.throws(() => unpackFactory(old.code)({ exports: {} }, {}, () => undefined),
+    /Unbound turn dependency: file:\/\/\/opt\/openclaude\/packages\/gateway\/dist\/engine\/turnStreamOwner.js/)
   assert.deepEqual(await compile(), old)
   const attempt = result => result.code.split('\n')[1].match(/^\/\/ oc-codex-attempt-v1 ([a-f0-9]{64}) ([a-f0-9]{64}) /)
   assert.ok(attempt(old))
@@ -161,6 +206,14 @@ test('hot edits change the artifact; session creation, admission and error ident
     assert.equal(attempt(next)[1] !== attempt(old)[1],
       ['engine/codexTurnExecution', 'engine/turnStreamOwner'].includes(name))
     old = next
+  }
+  for (const [body, reason] of [
+    ['v => import(v)', /not a string literal/],
+    ['() => import.meta.url', /import.meta/],
+    ['v => require.resolve(v)', /Unlinked turn require/],
+  ]) {
+    put('session/recallTrace', 'import "./turnUnits/detail.js"; export const recallTrace = ' + body)
+    await assert.rejects(compile(), reason)
   }
 })
 const deploy = readFileSync(join(repo, 'scripts/deploy-v5-selfhost.sh'), 'utf8')

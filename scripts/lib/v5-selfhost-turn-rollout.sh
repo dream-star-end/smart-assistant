@@ -37,6 +37,11 @@ selfhost_turn_probe() {
         const abi = (await readFile("./packages/gateway/dist/turn-core.abi", "utf8")).trim()
         const next = JSON.parse(raw)
         if (next.abi !== abi || next.sha256 !== createHash("sha256").update(code).digest("hex")) process.exit(5)
+        if (m.turnHostBindings) {
+          const {reclaimableTurnFactory} = await import("./packages/gateway/dist/session/turnFactory.js")
+          const factory = reclaimableTurnFactory(code, next.sha256, async () => m)
+          if (!factory || !isTurnCore(await factory.instantiate())) process.exit(8)
+        }
         const base = next.release === "rel-000000000000" ? "rel-111111111111" : "rel-000000000000"
         const other = (abi[0] === "0" ? "1" : "0") + abi.slice(1)
         let imports = 0
@@ -64,9 +69,73 @@ selfhost_turn_pointer() {
   return 1
 }
 
+# This is a pure planner, never a second user gateway. The release labels
+# protect the read-only code against oc_hotcfg_gc; no managed/user labels.
+selfhost_turn_plan_ready() {
+  local dir="$1" nonce="$2" image="$3" sha="$4" release="$5" ipc="$1/$2" info
+  [[ "$nonce" =~ ^[0-9a-f]{24}$ && -d "$ipc" && ! -L "$ipc" &&
+     -S "$ipc/turn.sock" && ! -L "$ipc/turn.sock" && -f "$ipc/ready" && ! -L "$ipc/ready" ]] || return 1
+  printf '%s' "$nonce" | timeout -k 1s 1s cmp -s - "$ipc/ready" || return 1
+  # A killed worker can leave both files behind. Bind liveness to this
+  # generation, not just an image tag, a reused name or the presence of a socket.
+  info="$(timeout -k 1s 2s "${OC_DOCKER_BIN:-docker}" inspect "oc-v5-turn-plan-$nonce" 2>/dev/null)" || return 1
+  [[ -n "$info" ]] && jq -e --arg i "$image" --arg r "$release" --arg s "$sha" --arg n "$nonce" --arg d "$dir" '
+    length == 1 and (.[0] |
+      .State.Running and (.State.Paused | not) and .Image == $i and
+      .Config.Cmd == ["/opt/openclaude/packages/gateway/dist/session/turnPlanServer.js", $n, $s] and
+      ([.Mounts[] | [.Source, .Destination, .RW]] | sort) ==
+        ([[$r, "/opt/openclaude", false], [$d, "/receipts", false], [$d + "/" + $n, "/ipc", true]] | sort))
+  ' <<<"$info" >/dev/null
+}
+
+selfhost_turn_plan_start() {
+  local dir="$1" image="$2" release="$3" sha="$4" nonce ipc i
+  local server=/opt/openclaude/packages/gateway/dist/session/turnPlanServer.js
+  [[ -f "$release${server#/opt/openclaude}" && "$(realpath -e "$release${server#/opt/openclaude}")" == "$release${server#/opt/openclaude}" &&
+     "$dir" != *,* && "$release" != *,* ]] || return 1
+  nonce="$(openssl rand -hex 12)" && [[ "$nonce" =~ ^[0-9a-f]{24}$ ]] || return 1
+  ipc="$dir/$nonce"
+  mkdir -m 0700 "$ipc" && chown 1000:1000 "$ipc" || return 1
+  # Worker watches the atomic receipt. Unpublished workers expire on their
+  # own, including ambiguous Docker timeouts or a failed pointer rename.
+  timeout -k 1s 6s "${OC_DOCKER_BIN:-docker}" run -d --rm --pull=never --network none --read-only \
+    --name "oc-v5-turn-plan-$nonce" --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+    --label com.openclaude.runtime_channel=v5 --label "com.openclaude.runtime.release=${release##*/}" \
+    --memory 128m --pids-limit 32 --cpus 0.5 \
+    --mount "type=bind,src=$release,dst=/opt/openclaude,readonly" \
+    --mount "type=bind,src=$dir,dst=/receipts,readonly" --mount "type=bind,src=$ipc,dst=/ipc" \
+    --entrypoint /usr/local/bin/node "$image" "$server" "$nonce" "$sha" >/dev/null || return 1
+  for ((i=0; i<60; i++)); do
+    if [[ -s "$ipc/ready" && -S "$ipc/turn.sock" ]]; then
+      selfhost_turn_plan_ready "$dir" "$nonce" "$image" "$sha" "$release" || return 1
+      printf '%s' "$nonce"
+      return 0
+    fi
+    sleep 0.05
+  done
+  return 1
+}
+
+selfhost_turn_plan_gc() {
+  local dir="$1" keep="$2" names d nonce
+  # --rm does not remove host bind paths. Never stop a worker or walk a
+  # worker-writable directory. Unknown names, contents or Docker state: keep.
+  while IFS= read -r -d '' d; do
+    nonce="${d##*/}"
+    [[ "$nonce" =~ ^[0-9a-f]{24}$ && "$nonce" != "$keep" && ! -L "$d" ]] || continue
+    if [[ ! -v names ]]; then
+      names="$(timeout -k 1s 2s "${OC_DOCKER_BIN:-docker}" ps -a --format '{{.Names}}' 2>/dev/null)" || return 0
+    fi
+    grep -Fxq "oc-v5-turn-plan-$nonce" <<<"$names" && continue
+    rm -f -- "$d/turn.sock" "$d/ready" 2>/dev/null || continue
+    rmdir -- "$d" 2>/dev/null || :
+  done < <(find "$dir" -mindepth 1 -maxdepth 1 -type d -mtime +2 -print0)
+}
+
 selfhost_turn_stage() {
   local dir="$1" release="$2" bundle="$3" image="$4"
   local name="${release##*/}" dist="$release/packages/gateway/dist" abi boot sha tmp json base_abi_file base_abi file
+  local current planner='' server="$release/packages/gateway/dist/session/turnPlanServer.js"
   [[ "$name" =~ ^rel-[0-9a-f]{12}$ && "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
   [[ "$release" == "$OC_HOTCFG_RELEASES_ROOT/$name" && "$(realpath -e "$release")" == "$release" ]] || return 1
   [[ "$bundle" == "$OC_HOTCFG_PLATFORM_ROOT"/bundles/* && "$(realpath -e "$bundle")" == "$bundle" ]] || return 1
@@ -96,8 +165,14 @@ selfhost_turn_stage() {
   [[ "${bundle##*/}" =~ ^[0-9a-f]{12}$ ]] || return 1
   json="$(printf '{"version":1,"release":"%s","image":"%s","boot":"%s","abi":"%s","sha256":"%s","imageReady":true,"bundle":"%s"}' \
     "$name" "$image" "$boot" "$abi" "$sha" "${bundle##*/}")"
-  if [[ -f "$dir/current.json" && "$(cat "$dir/current.json")" == "$json" && -f "$dir/$sha.mjs" ]] &&
-    [[ "$(sha256sum "$dir/$sha.mjs" | cut -d' ' -f1)" == "$sha" ]]; then return 0; fi
+  if [[ -f "$dir/current.json" && ! -L "$dir/current.json" && -f "$dir/$sha.mjs" && ! -L "$dir/$sha.mjs" ]] &&
+    [[ "$(sha256sum "$dir/$sha.mjs" | cut -d' ' -f1)" == "$sha" ]]; then
+    current="$(<"$dir/current.json")"
+    if [[ ! -f "$server" && "$current" == "$json" ]]; then return 0; fi
+    planner="$(jq -er '.planner // empty' <<<"$current" 2>/dev/null)" || planner=''
+    if [[ -f "$server" && "$planner" =~ ^[0-9a-f]{24}$ && "$(jq -c 'del(.planner)' <<<"$current")" == "$json" ]] &&
+      selfhost_turn_plan_ready "$dir" "$planner" "$image" "$sha" "$release"; then return 0; fi
+  fi
   selfhost_turn_probe "$image" "$release" "$json" || {
     printf '[turn-rollout] candidate probe failed for %s; no receipt published\n' "$name" >&2
     return 1
@@ -108,7 +183,15 @@ selfhost_turn_stage() {
      ! mv -Tf "$tmp" "$dir/$sha.mjs"; then
     rm -f -- "$tmp"; return 1
   fi
+  if [[ -f "$server" ]]; then
+    if planner="$(selfhost_turn_plan_start "$dir" "$image" "$release" "$sha")"; then
+      json="$(jq -c --arg n "$planner" '.planner=$n' <<<"$json")" || return 1
+    else
+      printf '[turn-rollout] planner unavailable for %s; keeping local planning\n' "$name" >&2
+    fi
+  fi
   selfhost_turn_pointer "$dir" "$json" || return 1
+  if [[ -f "$server" ]]; then selfhost_turn_plan_gc "$dir" "$planner"; fi
   # Imports are fully linked before activation; no late relative reads from here.
   find "$dir" -maxdepth 1 -type f -name '*.mjs' ! -name "$sha.mjs" -mtime +2 -delete || :
   printf '[turn-rollout] candidate=%s core=%s imageReady=true (activation per writer)\n' "$name" "${sha:0:12}"
