@@ -1426,8 +1426,13 @@ export function buildSystemOperationEntries(
 }
 
 // These controls belong to the signed-in selfhost owner, not to the
-// assistant's operation catalog. Only the exact GET/POST pair is covered.
-function manualOwnerControl(label: string) {
+// assistant's operation catalog. Match the exact method set per surface;
+// adding another verb must require a new policy review.
+function manualOwnerControl(label: string, methods: string) {
+  if (label === '/api/agents/main/memory/media' && methods === 'GET,PUT') {
+    return { policy: 'policy.memory.media.owner.manual_l3', owner: 'memory-management' }
+  }
+  if (methods !== 'GET,POST') return
   if (label === '/api/skills/lifecycle/settings') {
     return { policy: 'policy.skills.learning.owner.manual_l3', owner: 'skill-management' }
   }
@@ -1464,8 +1469,8 @@ export function buildGatewayBridgeEntries(): ActionParityEntry[] {
       }
     }
 
-    const control = manualOwnerControl(rule.label)
-    if (control && methods.join(',') === 'GET,POST') {
+    const control = manualOwnerControl(rule.label, methods.join(','))
+    if (control) {
       return {
         actionKey: `gateway_bridge:${rule.label}`,
         sourceSurface: 'gateway_bridge',
