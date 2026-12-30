@@ -101,7 +101,7 @@ describe("GET /internal/v3/runtime-config", () => {
     const handler = makeInternalRuntimeConfigHandler({
       registry,
       verify: async () => {
-        if (!authorized) throw new ContainerIdentityError("CONTAINER_ID_MISMATCH");
+        if (!authorized) throw new ContainerIdentityError("CONTAINER_ID_MISMATCH", "container identity mismatch");
         return { ...DEFAULT_CTX, userId: uid, containerId };
       },
       loadUserRole: async () => role,
