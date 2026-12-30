@@ -99,6 +99,7 @@ export const SERVER_AUTHORED_PATH = '/internal/v3/server-authored-message'
 export const CCB_TRANSCRIPT_RESTORE_PATH = '/internal/v3/ccb-transcript-restore'
 export const TURN_TAPE_STATE_PATH = '/internal/v3/turn-tape-state'
 export const MEMORY_USAGE_PATH = '/internal/v3/memory-usage'
+export const MEMORY_GEMINI_PATH = '/internal/v3/memory-gemini'
 export const TOOL_FAILURE_AUDIT_PATH = '/internal/v3/agent-audit/tool-failure'
 export const TOOL_CALL_ROLLUP_PATH = '/internal/v3/agent-audit/tool-rollup'
 export const TURN_OBSERVATION_PATH = '/internal/v3/turn-observation'
@@ -426,6 +427,13 @@ export const INTERNAL_ROUTES = [
     match: 'exact',
     plane: 'v3',
     sources: ['gateway/src/memoryUsageReporter.ts', 'commercial/src/http/internalMemoryUsage.ts'],
+  },
+  {
+    path: MEMORY_GEMINI_PATH,
+    match: 'exact',
+    plane: 'v3',
+    dogfoodOnly: true,
+    sources: ['storage/src/embeddingSettings.ts', 'commercial/src/http/internalMemoryGemini.ts'],
   },
   {
     path: TOOL_FAILURE_AUDIT_PATH,

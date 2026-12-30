@@ -267,6 +267,7 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
   readonly backendId: string
 
   private readonly bareModel: string
+  private readonly memoryPool: EmbeddingProviderConfig['memoryPool']
   private readonly apiKey: string
   private readonly baseUrl: string
   private readonly batchSize: number
@@ -284,7 +285,8 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
     this.timeoutMs = config.timeoutMs ?? 30_000
     this.dispatcher = config.dispatcher
 
-    if (!this.apiKey) {
+    this.memoryPool = config.memoryPool
+    if (!this.apiKey && !this.memoryPool) {
       throw new Error(
         'GeminiEmbeddingProvider: apiKey is required (set EMBEDDING_API_KEY or GEMINI_API_KEY)',
       )
@@ -373,17 +375,18 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
         ? this.buildRequest(batch[0], kind)
         : { requests: batch.map((input) => this.buildRequest(input, kind)) }
 
+      const relay = this.memoryPool?.()
       const init: RequestInit & { dispatcher?: unknown } = {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-goog-api-key': this.apiKey,
+          ...(relay ? { authorization: relay.authorization } : { 'x-goog-api-key': this.apiKey }),
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(relay ? { op: isSingle ? 'embed' : 'batch', payload } : payload),
         signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
         redirect: 'error',
       }
-      const resp = await sendEmbeddingRequest(url, init, this.dispatcher)
+      const resp = await sendEmbeddingRequest(relay?.url ?? url, init, relay ? undefined : this.dispatcher)
 
       if (isSingle) {
         const json = (await resp.json()) as GeminiEmbedContentResponse
@@ -475,7 +478,7 @@ export function isEmbeddingAvailable(): boolean {
   try {
     const cfg = configFromEnv()
     const providerType = cfg.provider ?? 'openai'
-    return embeddingBackends.has(providerType) && (cfg.apiKey ?? '').length > 0
+    return embeddingBackends.has(providerType) && (!!cfg.memoryPool || (cfg.apiKey ?? '').length > 0)
   } catch {
     return false
   }

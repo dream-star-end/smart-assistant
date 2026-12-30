@@ -13,6 +13,15 @@ export function requestMemoryDecision(
   return postMemory(`${baseUrl}/decisions`, { 'x-goog-api-key': apiKey }, payload, signal)
 }
 
+export function requestPooledMemory(
+  channel: { url: string; authorization: string },
+  op: 'decision' | 'evidence',
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+) {
+  return postMemory(channel.url, { authorization: channel.authorization }, { op, payload }, signal)
+}
+
 /** The loopback contract accepts only checked questions, not a model or a provider key. */
 export function requestManagedMemoryDecision(
   url: string,

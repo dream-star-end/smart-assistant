@@ -60,6 +60,10 @@ export interface MediaEmbeddingRecord {
 export interface MediaIndexResult {
   status: 'indexed' | 'deduped' | 'skipped'
   reason?: string
+  /** Numeric/closed diagnostics only. Never carry an upstream error or its body. */
+  embeddingStatus?: number
+  embeddingTransport?: 'network' | 'timeout'
+  retryAfterMs?: number
   filePath: string
   mimeType?: string
   sha256?: string
@@ -448,6 +452,27 @@ async function indexSnapshot(targetPath: string, lease: MediaWrite, opts?: Index
   })
 }
 
+function embeddingFailure(error: unknown) {
+  const failure = error as { status?: unknown; retryAfterMs?: unknown } | null
+  const status = failure?.status
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599) {
+    const delay = failure?.retryAfterMs
+    return status === 429 && typeof delay === 'number' && Number.isSafeInteger(delay) && delay > 0
+      ? { embeddingStatus: status, retryAfterMs: Math.min(delay, 300_000) }
+      : { embeddingStatus: status }
+  }
+  // Direct Gemini transport wraps network and deadline errors without an HTTP response.
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError' || error.message.startsWith('Embedding timeout error')) {
+      return { embeddingTransport: 'timeout' as const }
+    }
+    if (error instanceof TypeError || error.message.startsWith('Embedding network error')) {
+      return { embeddingTransport: 'network' as const }
+    }
+  }
+  return {}
+}
+
 async function embedPreparedMedia(
   db: Database.Database,
   provider: MultimodalEmbeddingProvider,
@@ -462,12 +487,12 @@ async function embedPreparedMedia(
     const vectors = await embedChunks(provider, chunks, lease, signal)
     if (!vectors) return skippedResult(targetPath, 'cancelled')
     rawVectors = vectors
-  } catch {
-    return skippedResult(targetPath, 'embedding_failed', {
-      mimeType,
-      sha256,
-      chunksTotal: chunks.length,
-    })
+  } catch (error) {
+    if (signal?.aborted) return skippedResult(targetPath, 'cancelled')
+    return {
+      ...skippedResult(targetPath, 'embedding_failed', { mimeType, sha256, chunksTotal: chunks.length }),
+      ...embeddingFailure(error),
+    }
   }
 
   if (

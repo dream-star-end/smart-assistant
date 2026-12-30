@@ -5,7 +5,7 @@
  *
  * OCV5-1729: Tool hosts, oc-memory CLI, and openclaude-memory MCP intentionally
  * do not receive plaintext `EMBEDDING_API_KEY`. The long-lived container gateway
- * holds the supervisor-assigned pooled Gemini key and proxies validated memory
+ * uses the supervisor-assigned Gemini channel and proxies validated memory
  * embed/decision calls over loopback + raw gateway bearer token, without ever
  * exposing plaintext keys to model subprocesses or shell environments.
  *

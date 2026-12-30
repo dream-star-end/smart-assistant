@@ -34,6 +34,7 @@ import {
   DELEGATE_GROK_ROUTE_RENEW_PATH,
   EGRESS_FORWARD_EXCEPTION_PATHS,
   INTERNAL_ROUTES,
+  MEMORY_GEMINI_PATH,
   type InternalRouteEntry,
   isDelegateAntigravityRoutePath,
   isDelegateGrokRoutePath,
@@ -333,6 +334,13 @@ describe('internalRouteRegistry — dispatchInternal 挂载', () => {
     )
     for (const entry of registryEntries) {
       if (entry.dogfoodOnly || entry.selfhostOnly) {
+        if (entry.path === MEMORY_GEMINI_PATH) {
+          const wiring = await readFile(new URL('../bootstrap/proxy/mcpAndSkillSeeds.ts', import.meta.url), 'utf8')
+          assert.match(wiring, /memoryGeminiHandler && path === MEMORY_GEMINI_PATH/)
+          assert.equal(entry.match, 'exact')
+          assert.equal(entry.plane, 'v3')
+          continue
+        }
         assert.ok(
           isDelegateRouteForwardException(entry.path) || isDelegateRemoteLaneInternalPath(entry.path),
           `${entry.path}:标记了 dogfoodOnly/selfhostOnly 但本测试不知道它的门控在哪 —— 请登记`,

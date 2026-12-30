@@ -196,7 +196,7 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
     },
   ),
   // Managed Gemini Embedding 2 loopback proxy (OCV5-1729): loopback-only + raw gateway token.
-  // Keeps plaintext EMBEDDING_API_KEY inside the container gateway, never in tool/MCP shells.
+  // Only the gateway uses the assigned memory channel; no platform key reaches tool/MCP shells.
   predicateRoute(
     'MEMORY_EMBED_LOCAL_PATH',
     (_req, url) => url.pathname === MEMORY_EMBED_LOCAL_PATH,

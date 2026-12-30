@@ -89,7 +89,8 @@ let loading: Promise<SecretRow[]> | null = null
 const requestSelection = {
   shouldQuery: apiKeyPoolShouldQuery,
   hasMembers: apiKeyPoolHasMembers,
-  selectKey: (service: string, sticky: string) => selectApiKey(service, sticky),
+  selectKey: (service: string, sticky: string, excludeMemberId?: string) =>
+    selectApiKey(service, sticky, undefined, { excludeMemberId }),
   reportOutcome: reportApiKeyOutcome,
 }
 
