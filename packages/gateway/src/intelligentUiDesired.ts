@@ -13,6 +13,7 @@
  * 输入预测(OCV5-375)和组件协议拼在同一段里,只关输入预测时这一段仍在,只比有无就不会重启,
  * 模型会照旧每轮写预测块(用户看不到,但照样计费)。
  */
+import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import {
   fetchPlatformSlotsFromMasterDetailed,
   type FetchPlatformSlotsDeps,
@@ -34,8 +35,9 @@ export async function getDesiredIntelligentUi(
   sessionKey: string | undefined,
   deps: FetchPlatformSlotsDeps & { now?: () => number } = {},
 ): Promise<IntelligentUiApplied | undefined> {
-  // Other channels do not render IUI. Each web surface has its own content fingerprint.
-  if (!isWebRenderedIuiSessionKey(sessionKey)) return false
+  // Other channels and assistant orchestrator sessions do not inject INTELLIGENT_UI.
+  // Each web surface has its own content fingerprint.
+  if (!isWebRenderedIuiSessionKey(sessionKey) || isRegisteredAssistantOrchestrator(sessionKey)) return false
   const surface = isWebchatSessionKey(sessionKey) ? 'webchat' : 'taskboard'
   const now = deps.now ?? Date.now
   if (fetchOverride) return fetchOverride()

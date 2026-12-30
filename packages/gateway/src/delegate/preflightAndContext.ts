@@ -366,13 +366,9 @@ function detectBackgroundOriginInject(
   input: RunDelegateInput,
   nestedProgress: boolean,
 ): boolean {
-  if (input.callbackOnComplete === 'origin-inject') return true
-  if (
-    input.backgroundJobId &&
-    host._delegateJobs?.snapshotOf(input.backgroundJobId)?.callback === 'origin-inject'
-  ) {
-    return true
-  }
+  if (input.callbackOnComplete === 'origin-inject' || input.callbackOnComplete === 'none') return true
+  const jobCb = input.backgroundJobId ? host._delegateJobs?.snapshotOf(input.backgroundJobId)?.callback : undefined
+  if (jobCb === 'origin-inject' || jobCb === 'none') return true
   if (!nestedProgress || !host._delegateJobs || typeof input.parentSessionKey !== 'string') {
     return false
   }

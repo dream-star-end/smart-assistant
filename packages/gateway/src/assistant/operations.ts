@@ -51,7 +51,7 @@ export type DelegateInput = {
   goal: string; context?: string; parentSessionKey: string; targetAgentId: string
   model?: string; modelExplicit?: boolean; effort: AssistantRouteDecision['recommendedEffort']
   execMode: AssistantRouteDecision['execMode']
-  async: true; callbackOnComplete: 'origin-inject'; idempotencyKey: string
+  async: true; callbackOnComplete: 'origin-inject' | 'none'; idempotencyKey: string
 }
 
 function response(operation: Operation, reused: boolean): AssistantDispatchResponse {

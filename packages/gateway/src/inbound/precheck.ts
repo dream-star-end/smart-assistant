@@ -33,6 +33,7 @@ import { supportsLocalPersistent, supportsLocalUltra, unavailableNativeEffort } 
 import { inferAgentForModel } from '../inferAgentForModel.js'
 import type { TurnExecutionDescriptor } from '../modelAuthority.js'
 import type { CodexProviderConfigOverride } from '../engine/codexShared.js'
+import { isRegisteredAssistantOrchestrator } from '../engine/assistantOrchestratorHook.js'
 import { capMarketplaceToolsets, mergeOnDemandToolsets } from '../toolsetIntent.js'
 import type {
   ExtendedInboundMessage,
@@ -347,7 +348,9 @@ export function extractTurnOptions(
     ...(authorityRef ? { authority: authorityRef } : {}),
   }
   const baseToolsets = agent.toolsets ?? host.deps.config.defaults.toolsets
-  let effectiveToolsets = mergeOnDemandToolsets(baseToolsets, host.deps.config, frame.content.text ?? '')
+  let effectiveToolsets = isRegisteredAssistantOrchestrator(sessionKey)
+    ? baseToolsets
+    : mergeOnDemandToolsets(baseToolsets, host.deps.config, frame.content.text ?? '')
   effectiveToolsets = capMarketplaceToolsets(agent.source, agent.toolsets, effectiveToolsets)
   const effectiveAgent =
     effectiveToolsets === undefined ? agent : { ...agent, toolsets: effectiveToolsets }

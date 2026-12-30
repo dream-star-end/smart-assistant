@@ -1098,4 +1098,117 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
       io.inbox.close()
     }
   })
+
+  it('cluster node dispatch uses callbackOnComplete=none and cascades edges without injecting non-hub callbacks into main chat', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-cluster-cb-isolation-'))
+    dirs.push(dir)
+    const primarySid = 'web-assistant-cluster-iso-1'
+    const primaryKey = `agent:main:webchat:dm:${primarySid}`
+    const postedPayloads: Array<{ path: string; body: Record<string, unknown> }> = []
+    let nextJobSeq = 0
+    const delegateServer = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+        postedPayloads.push({ path: req.url ?? '', body })
+        nextJobSeq += 1
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({
+          status: 'running',
+          jobId: `dlgjob-cluster-iso-${nextJobSeq}`,
+          agentId: (req.url ?? '').split('/').filter(Boolean)[2] ?? 'research-assistant',
+          sessionKey: `agent:research-assistant:delegate:main:${nextJobSeq}`,
+        }))
+      })
+    })
+    await new Promise<void>((resolve) => delegateServer.listen(0, '127.0.0.1', resolve))
+    const addr = delegateServer.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+    const sessions = new Map<string, any>([
+      [primaryKey, { sessionKey: primaryKey, userId: '2506', agentId: 'main', peerId: primarySid }],
+    ])
+    const gw = {
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+      sessions: {
+        getByKey: (key: string) => sessions.get(key),
+      },
+      _ensureDelegateJobStore: () => ({ listNonTerminal: () => [], snapshotOf: () => undefined }),
+      _ensureDelegateInflightSurface: () => ({ get: () => undefined }),
+      _delegateCancelHost: () => ({}),
+    } as any
+    const io = buildAssistantRoutesIo(gw, {
+      dbPath: join(dir, 'assistant-inbox.db'),
+      delegation: assistantDelegation,
+      snapshotPeekProjection: () => ({ list: [], messages: [] }) as any,
+      router: Promise.resolve(new DecisionRouter({ enabled: false })),
+      uid: '2506',
+      port: () => port,
+      replay: async () => ({ kind: 'injected' }),
+      sendLocal: async () => ({ kind: 'injected' }),
+      broadcastInflightPush: () => {},
+    })
+    try {
+      io.inbox.setPrimarySession({ userId: '2506', sessionId: primarySid, agentId: 'main', title: '个人助理' })
+      io.inbox.setMode('2506', primaryKey, true)
+      enableAssistantOrchestratorSession(primaryKey)
+
+      const { node: radar } = io.inbox.cluster.createNode('2506', {
+        name: '前沿雷达', role: '情报巡检', targetAgentId: 'research-assistant', modelTier: 'fast',
+      })
+      const { node: analyst } = io.inbox.cluster.createNode('2506', {
+        name: '研判员', role: '深度分析', targetAgentId: 'research-assistant', modelTier: 'balanced',
+      })
+      io.inbox.cluster.createEdge('2506', {
+        fromNodeId: radar.id, toNodeId: analyst.id, label: '高价值信号', trigger: 'non_silent',
+      })
+
+      const wake = await io.cluster!.handleHttp('clusterWakeNode', '2506', radar.id, { reason: 'manual_wake' }) as { ok: boolean; jobId?: string }
+      assert.equal(wake.ok, true)
+      assert.equal(postedPayloads.length, 1)
+      assert.equal(postedPayloads[0]?.body.callbackOnComplete, 'none')
+
+      io.onDelegateTerminal({
+        id: wake.jobId!,
+        agentId: 'research-assistant',
+        state: 'completed',
+        kind: 'delegate',
+        callback: 'none',
+        callbackState: 'skipped_silent',
+        callbackEpoch: 0,
+        fencingEpoch: 1,
+        attemptNo: 1,
+        generation: 0,
+        checkpointKind: 'none',
+        createdAt: Date.now(),
+        lastActivityAt: Date.now(),
+        expiresAt: null,
+        notifyRetryAt: null,
+        notifyAttempt: 0,
+        notifyClaimedUntil: null,
+        terminalCommittedAt: Date.now(),
+        result: { httpStatus: 200, body: { ok: true, output: '发现高价值竞品动态' } },
+      })
+
+      for (let i = 0; i < 40 && postedPayloads.length < 2; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      // Downstream node cascaded automatically with callbackOnComplete='none'
+      assert.equal(postedPayloads.length, 2)
+      assert.equal(postedPayloads[1]?.body.callbackOnComplete, 'none')
+      // Radar node returned to sleep with lastSummary persisted, and zero main-chat callback enqueued
+      const radarAfter = io.inbox.cluster.getNode('2506', radar.id)
+      assert.equal(radarAfter?.status, 'sleep')
+      assert.equal(radarAfter?.activeJobId, null)
+      assert.match(String(radarAfter?.lastSummary ?? ''), /发现高价值竞品动态/)
+      assert.equal(io.inbox.listRecentItems('2506').length, 0)
+      assert.equal(io.inbox.countUnread('2506'), 0)
+    } finally {
+      disableAssistantOrchestratorSession(primaryKey)
+      delegateServer.close()
+      io.stop()
+      io.inbox.close()
+    }
+  })
 })

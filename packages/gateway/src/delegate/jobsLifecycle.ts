@@ -173,7 +173,7 @@ export function completeJobOp(
     }
   }
   const draft = cloneJobEntry(job)
-  if (host.sm || (job.kind === 'delegate' && job.callback === 'origin-inject')) {
+  if (host.sm || job.callback === 'none' || job.callback === 'origin-inject') {
     if (!applyCompleteSmFields(draft, result, opts)) return false
   }
   draft.result = result
