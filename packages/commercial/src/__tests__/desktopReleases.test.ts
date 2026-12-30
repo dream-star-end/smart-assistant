@@ -9,7 +9,7 @@ import {
 } from "../http/desktopReleases.js";
 import type { CommercialHttpDeps, RequestContext } from "../http/handlers.js";
 import { HttpError } from "../http/util.js";
-import { commercialDesktopReleaseSettings, createDesktopReleaseSettings } from "../configRegistry/desktopReleaseSettings.js";
+import { commercialDesktopReleaseSettings, createDesktopReleaseSettings, personalDesktopReleaseSettings } from "../configRegistry/desktopReleaseSettings.js";
 import { rootLogger } from "../logging/logger.js";
 
 function makeCtx(): RequestContext {
@@ -305,6 +305,33 @@ test("promoted commercial metadata is complete, read as a single version and nev
   assert.equal(release.readManifest().winSigned, true);
   assert.equal(release.readManifest().macX64.size, 1024);
   assert.equal(release.readWinSha512(), `${"a".repeat(86)}==`);
+  const prefix = "https://github.com/dream-star-end/smart-assistant/releases/download/desktop-v";
+  const site = "d3556c72ba876a61";
+  const boot = createDesktopReleaseSettings({
+    OC_DESKTOP_RELEASE_VERSION: "0.6.12",
+    OC_DESKTOP_WIN_DOWNLOAD_URL: `${prefix}0.6.12-personal-${site}/Clarvy-Setup-0.6.12-x64.exe`,
+    OC_DESKTOP_PUBLIC_HOST: "192.0.2.12", COMMERCIAL_BASE_URL: "https://192.0.2.12",
+  });
+  const personal = valid.replaceAll(base, `${prefix}0.7.1-personal-${site}/`).replaceAll("SIGNED=1", "SIGNED=0");
+  const published = await personalDesktopReleaseSettings(boot, async () => personal);
+  const fields = published.readManifest();
+  assert.equal(fields.version, "0.7.1");
+  assert.equal(fields.macArm64.url, `${prefix}0.7.1-personal-${site}/Clarvy-0.7.1-arm64.dmg`);
+  assert.equal(fields.winSigned, false);
+  assert.equal(fields.publicHost, "192.0.2.12");
+  assert.equal(fields.baseUrl, "https://192.0.2.12");
+  assert.equal(published.readWinSha512(), release.readWinSha512());
+  assert.equal(await personalDesktopReleaseSettings(old, async () => personal), old);
+  assert.equal(await personalDesktopReleaseSettings(boot, async () => personal.replaceAll("0.7.1", "0.6.9")), boot);
+  assert.equal(await personalDesktopReleaseSettings(boot, async () => {
+    throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  }), boot);
+  await assert.rejects(commercialDesktopReleaseSettings(boot, async () => personal), /Invalid commercial/);
+  for (const bad of [valid, personal.replace(site, "abcdef0123456789"), personal.replace("dream-star-end", "fork"),
+    personal.replaceAll("SIGNED=0", "SIGNED=1"), personal.replace("WIN_SIZE=1024", "WIN_SIZE=0"),
+    `${personal}\nOC_DESKTOP_PUBLIC_HOST=other.example`]) {
+    await assert.rejects(personalDesktopReleaseSettings(boot, async () => bad), /Invalid personal/);
+  }
   assert.equal(await commercialDesktopReleaseSettings(old, async () => {
     throw Object.assign(new Error("missing"), { code: "ENOENT" });
   }), old);

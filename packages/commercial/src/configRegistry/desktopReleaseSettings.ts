@@ -112,10 +112,26 @@ export type DesktopReleaseSettings = ReturnType<typeof createDesktopReleaseSetti
 // all three versioned attachments have passed direct-GET and digest checks.
 // Do not merge fields from a previous release or load this file as process env.
 const COMMERCIAL_DESKTOP_RELEASE = "/opt/openclaude/openclaude-v5-desktop/current.env";
+const PERSONAL_DESKTOP_RELEASE = "/var/lib/openclaude-v5-selfhost/desktop-releases/current.env";
 
 export async function commercialDesktopReleaseSettings(
   fallback: DesktopReleaseSettings,
   read = () => readFile(COMMERCIAL_DESKTOP_RELEASE, "utf8"),
+): Promise<DesktopReleaseSettings> {
+  return snapshotSettings(fallback, read, "commercial");
+}
+
+export async function personalDesktopReleaseSettings(
+  fallback: DesktopReleaseSettings,
+  read = () => readFile(PERSONAL_DESKTOP_RELEASE, "utf8"),
+): Promise<DesktopReleaseSettings> {
+  return snapshotSettings(fallback, read, "personal");
+}
+
+async function snapshotSettings(
+  fallback: DesktopReleaseSettings,
+  read: () => Promise<string>,
+  edition: "personal" | "commercial",
 ): Promise<DesktopReleaseSettings> {
   let raw: string;
   try {
@@ -124,7 +140,7 @@ export async function commercialDesktopReleaseSettings(
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
     throw err;
   }
-  const invalid = () => new Error("Invalid commercial desktop release");
+  const invalid = () => new Error(`Invalid ${edition} desktop release`);
   if (raw.length > 4096) throw invalid();
   const env: NodeJS.ProcessEnv = Object.create(null);
   for (const line of raw.trimEnd().split(/\r?\n/)) {
@@ -137,7 +153,24 @@ export async function commercialDesktopReleaseSettings(
       Object.keys(env).length !== 14 || !parseIsoTimestamp(env.OC_DESKTOP_RELEASE_PUBLISHED_AT) ||
       !/^[01]$/.test(env.OC_DESKTOP_WIN_SIGNED ?? "") || env.OC_DESKTOP_MAC_SIGNED !== env.OC_DESKTOP_WIN_SIGNED ||
       !/^[A-Za-z0-9+/]{86}==$/.test(env.OC_DESKTOP_WIN_SHA512 ?? "")) throw invalid();
-  const base = `https://claudeai.chat/desktop-downloads/${v}/`;
+  let base = `https://claudeai.chat/desktop-downloads/${v}/`;
+  if (edition === "personal") {
+    // Only the boot-time installation can establish the site pin. A public
+    // snapshot may not rebind a tunnel, select another repo or claim signing.
+    const boot = fallback.readManifest();
+    const prefix = `https://github.com/${DEFAULT_GITHUB_REPO}/releases/download/desktop-v`;
+    const oldPrefix = `${prefix}${boot.version}-personal-`;
+    const pin = boot.win.url?.slice(oldPrefix.length, oldPrefix.length + 16);
+    if (boot.repo !== DEFAULT_GITHUB_REPO || !pin || !/^[a-f0-9]{16}$/.test(pin) ||
+        boot.win.url !== `${oldPrefix}${pin}/Clarvy-Setup-${boot.version}-x64.exe` ||
+        !/^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(boot.version) || boot.winSigned || boot.macSigned) return fallback;
+    const order = (version: string) => version.split(".").map(part => part.padStart(9, "0")).join("");
+    if (order(v) <= order(boot.version)) return fallback;
+    if (env.OC_DESKTOP_WIN_SIGNED !== "0") throw invalid();
+    base = `${prefix}${v}-personal-${pin}/`;
+    env.COMMERCIAL_BASE_URL = boot.baseUrl;
+    env.OC_DESKTOP_PUBLIC_HOST = boot.publicHost;
+  }
   const files = [
     ["WIN", "WIN_DOWNLOAD_URL", `Clarvy-Setup-${v}-x64.exe`],
     ["MAC_ARM64", "MAC_ARM64_URL", `Clarvy-${v}-arm64.dmg`],
@@ -147,7 +180,9 @@ export async function commercialDesktopReleaseSettings(
     if (env[`OC_DESKTOP_${url}`] !== base + name || !parseSha256(env[`OC_DESKTOP_${key}_SHA256`]) ||
         !parsePositiveInt(env[`OC_DESKTOP_${key}_SIZE`])) throw invalid();
   }
-  env.OC_DESKTOP_RELEASE_NOTES = env.OC_DESKTOP_WIN_SIGNED === "1"
+  env.OC_DESKTOP_RELEASE_NOTES = edition === "personal"
+    ? "个人版未签名内测包。旧版首次升级请确认安装，新版会自动下载本站后续更新。"
+    : env.OC_DESKTOP_WIN_SIGNED === "1"
     ? "已安装从简？打开桌面版即可自动获取更新。"
     : "未签名内测版。已安装从简？打开桌面版即可自动下载更新，安装前请核对校验码。";
   return createDesktopReleaseSettings(env);
