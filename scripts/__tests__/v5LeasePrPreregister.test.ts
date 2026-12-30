@@ -325,6 +325,7 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
   writeFileSync(secretFile, `OC_LEASE_CALLBACK_SECRET=${secret}\n`)
 
   const sessionDeliveries: Array<{ sessionId: string; text: string; clientMessageId: string }> = []
+  const callbackReplies: Array<{ kind: string; reason?: string }> = []
   const server = http.createServer((req, res) => {
     let raw = ''
     req.setEncoding('utf8')
@@ -343,7 +344,7 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
         text: body.text ?? '',
         clientMessageId: body.clientMessageId ?? '',
       })
-      res.end(JSON.stringify({ kind: 'injected' }))
+      res.end(JSON.stringify(callbackReplies.shift() ?? { kind: 'injected' }))
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -471,6 +472,7 @@ sqlite3 -cmd '.timeout 5000' ${q(db)} "UPDATE train SET status='committed', rel_
     pushCommit,
     sqlVal,
     sessionDeliveries,
+    callbackReplies,
   }
 }
 
@@ -1407,6 +1409,55 @@ describe('OCV5-1203: locked-head PR auto-merge in v5-lease-worker', () => {
     assert.equal(f.sqlVal('SELECT COUNT(*) FROM pr_lease WHERE want_pr=1353;'), '0')
     assert.equal((await register(1354, 'f'.repeat(40), 'unavailable diff')).status, 0)
     assert.equal(methodOf(1354), 'merge')
+  })
+
+  test('CI repair: a lost response reuses its ID; only a proven unexecuted dispatch gets a fresh ID', async (t) => {
+    const f = await createPrFixture(t, 'demo')
+    const head = f.localHead()
+    f.setPr(2348, {
+      number: 2348, state: 'open', merged: false, merged_at: null, draft: false,
+      mergeable: true, mergeable_state: 'blocked',
+      base: { ref: 'feat/v5-aurora-rewrite', sha: f.c0 }, head: { ref: 'topic', sha: head },
+    })
+    const reg = await f.runCli(['register', '--resource', 'deploy:selfhost', '--mode', 'ride',
+      '--pr', '2348', '--auto-merge'], { OC_SESSION_KEY: 'agent:main:webchat:dm:sess_ci' })
+    assert.equal(reg.status, 0, reg.stderr)
+    f.setCiStatus('failed\tv5-ci=failure')
+    f.callbackReplies.push(
+      { kind: 'failed', reason: 'delivery_unknown' },
+      { kind: 'failed', reason: 'previously_failed_unexecuted' },
+      { kind: 'in_flight' },
+      { kind: 'injected' },
+    )
+    const tick = async () => {
+      f.sqlVal("UPDATE outbox SET next_attempt_at=created_at WHERE status='pending'")
+      const result = await f.runWorker()
+      assert.equal(result.status, 0, result.stderr)
+    }
+    await tick()
+    const identity = () => f.sqlVal('SELECT id||target||body||deadline FROM outbox')
+    const initial = identity()
+    const first = f.sessionDeliveries[0]!
+    assert.match(first.text, /PR CI 终态失败/)
+    assert.equal(f.sqlVal('SELECT transport_id FROM outbox'), first.clientMessageId)
+    await tick()
+    assert.deepEqual(f.sessionDeliveries[1], first)
+    const next = f.sqlVal("SELECT transport_id FROM outbox WHERE status='pending'")
+    assert.match(next, /^lsc-[0-9a-f]{24}$/)
+    assert.notEqual(next, first.clientMessageId)
+    assert.equal(f.sqlVal("SELECT count(*) FROM release_notice_v1 WHERE phase='retry-pending'"), '1')
+    assert.equal(f.sqlVal("SELECT count(*) FROM release_notice_v1 WHERE phase='accepted'"), '0')
+    await tick()
+    assert.equal(f.sqlVal("SELECT transport_id FROM outbox WHERE status='pending'"), next)
+    await tick()
+    await tick()
+    const resumed = { ...first, clientMessageId: next }
+    assert.deepEqual(f.sessionDeliveries, [first, first, resumed, resumed])
+    assert.equal(identity(), initial)
+    assert.equal(f.sqlVal('SELECT status FROM outbox'), 'delivered')
+    assert.equal(f.sqlVal("SELECT count(*) FROM release_notice_v1 WHERE phase='accepted'"), '1')
+    assert.equal(f.sqlVal('SELECT status FROM pr_lease'), 'waiting')
+    assert.equal(f.mergeCalls().length, 0)
   })
 
   test('14. E2E: --pr --auto-merge locks headSha, alerts once on CI failure, auto-merges on clean, promotes & dispatches in same tick', async (t) => {

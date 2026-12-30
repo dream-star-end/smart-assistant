@@ -37,6 +37,9 @@ case "$mode" in
  404) printf '{"error":"not found"}\n404' ;;
  unavailable) printf '{"kind":"no_transport"}\n200' ;;
  prevfail) printf '{"kind":"failed","reason":"previously_failed"}\n200' ;;
+ unexecuted) printf '{"kind":"failed","reason":"previously_failed_unexecuted"}\n200' ;;
+ unconfirmed) printf '{"kind":"failed","reason":"previously_failed_unexecuted","unknown":true}\n200' ;;
+ queued) printf '{"kind":"in_flight","reason":"awaiting_start"}\n200' ;;
  modelswitchconfirm) printf '{"kind":"failed","reason":"MODEL_SWITCH_CONFIRMATION_REQUIRED"}\n200' ;;
  modelswitchbalance) printf '{"kind":"failed","reason":"MODEL_SWITCH_INSUFFICIENT_BALANCE"}\n200' ;;
  transientfail) printf '{"kind":"failed","reason":"delivery_unknown"}\n200' ;;
@@ -297,11 +300,14 @@ eq "$LEASE_SESSION_CALLBACK_MAX_PER_TICK" 4 "default session callback max per ti
 
 # 1) Single session injection with default 2s pace incurs no trailing sleep.
 reset; echo injected >"$T/mode"
-t0="$(_outbox_now_ms)"
-deliver_outbox
-t1="$(_outbox_now_ms)"
+# Observe even a 1 ms sleep directly. SQLite/fsync time on a loaded host
+# isn't pacing. The multi-session case below still checks real wall time.
+(
+  _outbox_pace_sleep() { echo "FAIL single session requested pacing: $1 ms" >&2; exit 1; }
+  sleep() { echo "FAIL single session requested sleep: $*" >&2; exit 1; }
+  deliver_outbox
+)
 eq "$(q "SELECT status FROM outbox;")" delivered "single session still delivers cleanly under default pace"
-[[ $(( t1 - t0 )) -lt 1500 ]] || { echo "FAIL single session slept unexpectedly: $(( t1 - t0 ))ms" >&2; exit 1; }
 pass=$((pass+1)); echo "ok $pass - single session injection incurs no trailing sleep"
 
 # 2) Batch burst: 7 session + 1 expired session + 2 ticket + 1 log.
@@ -353,6 +359,8 @@ for i in 1 2 3 4; do
 done
 printf 'busy\ntransientfail\ninjected\ninjected\n' >"$T/mode_queue"
 (
+  # Hold elapsed time at zero: only the two actual injections owe a gap.
+  _outbox_now_ms() { echo 1000; }
   _outbox_pace_sleep() { printf '%s\n' "$1" >>"$T/sleep_log"; }
   OC_V5_LEASE_SESSION_CALLBACK_MAX_PER_TICK=2 OC_V5_LEASE_SESSION_CALLBACK_PACE_SECONDS=2 deliver_outbox
 )
@@ -360,6 +368,7 @@ eq "$(q "SELECT status||':'||attempts||':'||last_error FROM outbox WHERE id='ob-
 eq "$(q "SELECT status||':'||attempts FROM outbox WHERE id='ob-mix-2';")" pending:1 "transientfail spends one retry attempt"
 eq "$(q "SELECT count(*) FROM outbox WHERE id IN ('ob-mix-3','ob-mix-4') AND status='delivered';")" 2 "non-injected outcomes do not burn max_per_tick cap"
 eq "$(wc -l <"$T/sleep_log" | tr -d ' ')" 1 "pacing sleep runs only between actual injected callbacks (1 gap for 2 injections)"
+eq "$(cat "$T/sleep_log")" 2000 "the full outstanding interval is paced"
 
 # 4) Full main() tick shares one per-tick session cap across ready-session + remaining phases,
 # while still delivering ticket outbox rows and respecting invalid-config fallback safely.
@@ -399,5 +408,33 @@ eq "$(q "SELECT status FROM outbox WHERE id='ob-m-ticket';")" delivered "main() 
   main
 )
 eq "$(q "SELECT count(*) FROM outbox WHERE id LIKE 'ob-m-%' AND target_kind='session' AND status='delivered';")" 6 "next main() tick drains remaining sessions and safely falls back on invalid config"
+
+# Only a fresh Master proof can replace a rejected transport. Keep this test
+# after the pacing fixtures so its notices cannot affect their counters.
+reset; echo unexecuted >"$T/mode"; deliver_outbox
+eq "$(q 'SELECT target_kind FROM outbox')" ticket "no unscoped replay"
+reset
+q "INSERT INTO release_subscription_v1 VALUES('ls-test','3','agent:main:webchat:dm:webtest','demo','verify');"
+first="$(q 'SELECT transport_id FROM outbox')"
+echo unconfirmed >"$T/mode"; deliver_outbox
+eq "$(q 'SELECT transport_id FROM outbox')" "$first" "ambiguous proof cannot replace the transport"
+reset; echo queued >"$T/mode"; deliver_outbox
+eq "$(q 'SELECT status||last_error||attempts FROM outbox')" pendingawaiting_start0 "queued is not execution"
+eq "$(q 'SELECT transport_id FROM outbox')" "$first" "queue ACK preserves ID"
+q "UPDATE outbox SET attempts=20"
+echo unexecuted >"$T/mode"
+for epoch in 1 2 3; do
+  due; deliver_outbox
+  next="$(lease_transport_id "test:unexecuted:$epoch")"
+  eq "$(q "SELECT transport_id FROM outbox WHERE status='pending'")" "$next" "durable retry $epoch independent of transport errors"
+  retry_unexecuted_session test "$first" agent:main:webchat:dm:webtest
+  eq "$(q "SELECT count(*) FROM event WHERE subject_id='ls-test' AND event='callback-requeued'")" "$epoch" "stale response does not advance epoch"
+done
+due; deliver_outbox
+eq "$(q 'SELECT target_kind FROM outbox')" ticket "bounded retry exhaustion falls back once"
+eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE lease_id='ls-test' AND phase='retry-pending'")" 3 "one notice per replacement"
+reset; q "UPDATE outbox SET status='expired',last_error='superseded:pr-head-relocked'"
+retry_unexecuted_session test "$first" agent:main:webchat:dm:webtest
+eq "$(q "SELECT transport_id FROM outbox WHERE status='expired'")" "$first" "relock during callback cannot revive an old instruction"
 
 echo "PASS: $pass assertions"

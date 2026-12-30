@@ -76,10 +76,28 @@ test("an unresolved remote binding keeps the release queued even after a late ca
   expect(screen.getByText("正在构建和检查，尚未切换", { selector: "summary span" })).toBeVisible();
 });
 
-test("a CI alert callback after relock is not an acceptance receipt", async () => {
+test.each([
+  ["accepted", "会话已收到回调"],
+  ["fallback", "会话未接单，转交工单中"],
+])("a pending retry preserves the CI failure, then yields to %s", async (phase, label) => {
+  vi.useFakeTimers();
+  vi.mocked(readReleaseNotices)
+    .mockResolvedValueOnce([{ ...row, phase: "ci-failed" }, { ...row, revision: 20, phase: "retry-pending" }])
+    .mockResolvedValueOnce([{ ...row, revision: 21, phase }]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  const summary = document.querySelector("summary");
+  expect(summary).toHaveTextContent("代码检查未通过 · 已安排重新通知会话");
+  expect(summary).not.toHaveTextContent(/已收到|已送达|已切换/);
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  expect(summary).toHaveTextContent("代码检查未通过 · " + label);
+  expect(summary).not.toHaveTextContent("已安排重新通知会话");
+  expect(screen.getByText("已安排重新通知会话", { selector: "li span" })).toBeInTheDocument();
+});
+
+test.each(["accepted", "retry-pending"])("a late CI alert %s cannot override a relock", async (phase) => {
   vi.mocked(readReleaseNotices).mockResolvedValueOnce([
     { ...row, phase: "ci-failed" }, { ...row, revision: 20, phase: "pr-automerge-relocked" },
-    { ...row, revision: 21, phase: "accepted" },
+    { ...row, revision: 21, phase },
   ]);
   await act(async () => { render(<ReleaseNoticeCard {...props} />); });
   expect(screen.getByText("已更新待合并版本", { selector: "summary span" })).toBeVisible();

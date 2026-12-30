@@ -19,6 +19,7 @@ import { makeDesktopIdentityStrategy } from "../../auth/desktopIdentity.js";
 import { stubMailer } from "../../auth/mail.js";
 import { authorityKeyringProvider, peekModelCatalogCache } from "../../billing/modelCatalogRuntime.js";
 import { getPool } from "../../db/index.js";
+import { readReleaseStarted } from "../../db/sessions/releaseVerifyLoad.js";
 import { makeReleaseDelivery } from "../../http/releaseNotices.js";
 import type { CronOriginInjectInput } from "../../ws/userChatBridge.js";
 import { lookupLeaseCallbackSession } from "../../db/pgSessionsBackend.js";
@@ -408,7 +409,7 @@ export async function startInternalControlAndProxyListener(args: {
     inject,
     delivery: deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok" && deps.flavorIdentity.flavor === "selfhost"
       ? makeReleaseDelivery(() => currentLeadership().state === "leader" && controlListener?.status().vipBound === true,
-          inject, undefined, undefined, deps.beforeRuntimeVerify)
+          inject, input => readReleaseStarted(getPool(), input), undefined, undefined, deps.beforeRuntimeVerify)
       : undefined,
   });
   const internalRequestHandler = (req: IncomingMessage, res: ServerResponse): void => {

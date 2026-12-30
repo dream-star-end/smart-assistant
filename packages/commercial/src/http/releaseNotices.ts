@@ -218,6 +218,7 @@ function verifyScope(db: Database, input: CronOriginInjectInput): VerifySurface 
 type Inject = (input: CronOriginInjectInput) => Promise<CronOriginInjectResult>;
 export function makeReleaseDelivery(
   leader: () => boolean, inject: Inject,
+  started: (input: CronOriginInjectInput) => Promise<boolean>,
   projectFor = releaseProject,
   read = snapshot,
   beforeRuntimeVerify?: BeforeRuntimeVerify,
@@ -227,7 +228,7 @@ export function makeReleaseDelivery(
   // between the PG snapshot and admission. Never hold a DB lock across inject.
   const admitting = new Set<bigint>();
   async function dispatch(input: CronOriginInjectInput): Promise<
-    CronOriginInjectResult | { kind: "superseded" } | { kind: "in_flight"; reason: "runtime_handoff" | "verify_capacity" | Transition }
+    CronOriginInjectResult | { kind: "superseded" } | { kind: "in_flight"; reason: "runtime_handoff" | "verify_capacity" | "awaiting_start" | Transition }
   > {
     const i = { uid: String(input.uid), sessionId: input.sessionId, agentId: input.agentId };
     const project = await projectFor(i);
@@ -298,6 +299,12 @@ export function makeReleaseDelivery(
       rememberBusyRelease(input.clientMessageId, `c:${i.uid}:${i.sessionId}`, async () => { await dispatch(input); });
     } else {
       forgetBusyRelease(input.clientMessageId);
+    }
+    // The generic bridge ACK also covers queued-only receipts. Leave this
+    // action in the worker's outbox until execution is confirmed. A later
+    // rejection must pass the normal dispatch + billing checks on this ID.
+    if (result.kind === "injected" && !await started(input)) {
+      return { kind: "in_flight", reason: "awaiting_start" } as const;
     }
     return result;
   }
