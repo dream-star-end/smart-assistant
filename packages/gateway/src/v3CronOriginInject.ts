@@ -2,6 +2,7 @@
 // 有 OPENCLAUDE_V3_MASTER_BASE_URL + container token 才启用；缺 env → 调用方走本地 sqlite 路径。
 
 import { CRON_ORIGIN_INJECT_PATH } from '@openclaude/protocol'
+import type { RoundtableContinuation } from '@openclaude/protocol/roundtableTypes'
 import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 import {
@@ -33,6 +34,7 @@ export function readV3CronOriginInjectConfig(
 }
 
 export type CronOriginInjectPayload = {
+  roundtableContinuation?: RoundtableContinuation
   sessionId: string
   text: string
   clientMessageId: string
@@ -102,6 +104,7 @@ export async function postCronOriginInject(
     text: payload.text,
     clientMessageId: payload.clientMessageId,
     agentId: payload.agentId,
+    ...(payload.roundtableContinuation ? { roundtableContinuation: payload.roundtableContinuation } : {}),
   })
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)

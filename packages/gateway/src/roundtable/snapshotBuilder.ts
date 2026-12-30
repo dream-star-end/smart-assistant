@@ -87,6 +87,7 @@ export interface SnapshotStateView {
   planningBriefing?: string
   planningRationale?: string
   planningFallback?: boolean
+  leaderExecutionRequested?: boolean
   judgeModel?: string
   lastVerdict?: RoundtableJudgeVerdict
   lastJudgeReason?: string
@@ -125,6 +126,7 @@ export function buildRoundtableSnapshot(state: SnapshotStateView): SwarmSnapshot
     ...(state.planningBriefing ? { planningBriefing: state.planningBriefing } : {}),
     ...(state.planningRationale ? { planningRationale: state.planningRationale } : {}),
     ...(state.planningFallback !== undefined ? { planningFallback: state.planningFallback } : {}),
+    ...(state.leaderExecutionRequested ? { leaderExecutionRequested: true } : {}),
     ...(state.judgeModel ? { judgeModel: state.judgeModel } : {}),
     ...(state.lastVerdict ? { lastVerdict: state.lastVerdict } : {}),
     ...(state.lastJudgeReason ? { lastJudgeReason: state.lastJudgeReason } : {}),
@@ -188,7 +190,9 @@ export function buildRoundtableTurnOutcome(state: SnapshotStateView): Roundtable
       lines.push('', '**核心共识**：', ...state.whiteboard.consensus.map((c) => `- ${c}`))
     }
     if (state.resolutionPath) {
-      lines.push('', `决议书已保存至 \`${state.resolutionPath}\`，可在圆桌面板一键转蜂群或单兵执行。`)
+      lines.push('', state.leaderExecutionRequested
+        ? '下一步由主模型按你的要求执行并验证，实际结果以主对话回报为准。'
+        : `决议书已保存至 \`${state.resolutionPath}\`，可在圆桌面板一键转蜂群或单兵执行。`)
     }
   } else {
     const stageLabel =

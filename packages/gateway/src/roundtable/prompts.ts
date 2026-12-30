@@ -284,6 +284,7 @@ export function buildJudgePrompt(opts: {
     '- `"CONTINUE_FOCUSED"`：仍有高价值技术/方案分歧可通过下一周期进一步辩论收敛；请锁定已达成共识，并在 `whiteboard.nextFocus` 给出 1~2 个聚焦问题。',
     '- `"NEED_USER_DECISION"`：存在价值取向、预算/范围、产品路线等必须由用户（主席）拍板的分歧；请在 `whiteboard.decisionsNeeded` 清晰列出待拍板选项。',
     '',
+    '收敛时明确写出白板中的 decisionsNeeded 与 conflicts（没有则填空数组）。结论仅供原主模型核实，不得替用户批准操作或扩大原任务范围。',
     '严格 JSON 格式如下：',
     '```json',
     '{',
@@ -358,6 +359,7 @@ export function buildConcludePrompt(opts: {
     '',
     '**最终收口效率要求**：当前已进入主席拍板后的最终决议整合阶段，请直接基于上述共享摸排简报、活体白板、各方讨论发言与主席拍板意见完成综合定稿；除非存在决定性事实缺口且单次核查即可确认，否则不要反复扫描工作区或循环调用工具，尽快产出完整、清晰、可落地的最终决议。',
     '',
+    '立即结案不等于批准执行，仍需主席决策的问题须保留在 whiteboard.decisionsNeeded，未解决的冲突保留 open 状态。',
     '请严格输出单个 JSON 对象（`"verdict": "CONVERGED"`，严禁尝试写入任何文件或 `generated/` 附件），包含更新后的 `whiteboard`、`resolutionTitle`、`resolutionSummary` 以及完整 4 段 `resolutionSections`（`conclusion`、`rationaleAndTradeoffs`、`actionPlan`、`risksAndVerification`）。',
   )
   return lines.join('\n')

@@ -5,6 +5,14 @@ import { clampSwarmText } from './swarmText.js'
 
 /** Internal seat runs keep their usage records, but are presented by the roundtable, not as extra tasks. */
 export const ROUNDTABLE_DELEGATE_RUN_PREFIX = 'dlg-rt-'
+/** Presentation and deduplication only. These IDs do not grant execution authority. */
+export const ROUNDTABLE_EXECUTION_PREFIX = 'rt-exec-'
+export const ROUNDTABLE_REVIEW_PREFIX = 'rt-review-'
+export interface RoundtableContinuation {
+  mode: 'solo' | 'team'
+  expectedModel: string
+  effortLevel?: string
+}
 export const ROUNDTABLE_MAX_POST_CHARS = 64_000
 export const ROUNDTABLE_HANDOFF_ID_MAX_CHARS = 128
 export const ROUNDTABLE_HANDOFF_TITLE_MAX_CHARS = 240
@@ -74,6 +82,7 @@ export interface RoundtableSnapshotMeta {
   planningBriefing?: string
   planningRationale?: string
   planningFallback?: boolean
+  leaderExecutionRequested?: boolean
   judgeModel?: string
   lastVerdict?: RoundtableJudgeVerdict
   lastJudgeReason?: string
@@ -115,6 +124,7 @@ export function isRoundtableSnapshotMeta(v: unknown): v is RoundtableSnapshotMet
   const rt = v as Record<string, unknown>
   if (typeof rt.roundtableId !== 'string' || rt.roundtableId.length === 0) return false
   if (!isRoundtableStage(rt.stage)) return false
+  if (rt.leaderExecutionRequested !== undefined && typeof rt.leaderExecutionRequested !== 'boolean') return false
   if (rt.round !== undefined && (typeof rt.round !== 'number' || !Number.isFinite(rt.round))) return false
   if (rt.cycle !== undefined && (typeof rt.cycle !== 'number' || !Number.isFinite(rt.cycle))) return false
   if (rt.lastVerdict !== undefined && !isRoundtableJudgeVerdict(rt.lastVerdict)) return false
@@ -286,6 +296,7 @@ export function compactRoundtableSnapshotMeta(
     roundsPerCycle: rt.roundsPerCycle,
     maxCycles: rt.maxCycles,
     blindOpeningRevealed: rt.blindOpeningRevealed,
+    ...(rt.leaderExecutionRequested ? { leaderExecutionRequested: true } : {}),
   }
   if (tier === 'bare') {
     return {

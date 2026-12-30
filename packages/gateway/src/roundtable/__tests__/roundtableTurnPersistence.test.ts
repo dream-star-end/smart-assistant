@@ -1,7 +1,7 @@
 import { persistServerAuthoredTurnOutcome } from '../../sessionTurnOutcome.js'
 import { failClosedOnRunningCasMiss } from '../../turnDispatchInbox.js'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -24,6 +24,8 @@ import {
   type V3MasterSinkPayload,
 } from '../../v3MasterSink.js'
 import { executeRoundtableInboundTurn } from '../inboundBridge.js'
+import { requestLeaderReview, startLeaderExecution } from '../leaderExecution.js'
+import type { CronOriginInjectPayload } from '../../v3CronOriginInject.js'
 import { RoundtableManager } from '../roundtableManager.js'
 import {
   buildRoundtableSwarmToolEntry,
@@ -107,6 +109,7 @@ function makeHarness(opts: {
   }
 
   const sessions = {
+    getByKey: (key: string) => key === sessionKey ? session : undefined,
     persistServerAuthoredTurnOutcome,
     beginExternalTurn: (
       s: AgentSession,
@@ -198,6 +201,137 @@ function makeFrameAndOut(sessionKey: string, peerId: string, cmid: string, text:
   }
   return { frame, out, turnOpts }
 }
+
+describe('Roundtable → origin leader', () => {
+  function scenario(opts: { queued?: boolean; pending?: boolean; decline?: boolean; pause?: boolean } = {}) {
+    const workspaceDir = makeTempDir('rt-origin-')
+    const peerId = 'web-rt-origin-' + Math.random().toString(36).slice(2)
+    const manager = new RoundtableManager()
+    const calls: RunDelegateInput[] = []
+    const receipts: CronOriginInjectPayload[] = []
+    const history: string[] = []
+    const h = makeHarness({
+      peerId, workspaceDir,
+      onDelegateTask: async (input) => {
+        calls.push(input)
+        const key = input.delegationGuardOwnerKey ?? ''
+        const output = key.includes(':planner-') ? JSON.stringify({
+          executionQuote: '帮我修复', briefing: '已核实复现条件', rationale: '交叉核查',
+          recommendedRoundsPerCycle: 1,
+          members: [
+            { name: 'arch', model: 'antigravity-gemini-4-neon', stance: '架构' },
+            { name: 'risk', model: 'gpt-6.2-astra', stance: '风险' },
+          ],
+        }) : key.includes(':judge-') ? JSON.stringify({
+          verdict: opts.pause ? 'NEED_USER_DECISION' : 'CONVERGED',
+          reason: '已完成核查', resolutionSummary: '把两次写入合并为一次',
+          whiteboard: { consensus: ['合并写入'], conflicts: [], decisionsNeeded: opts.pending ? ['保留哪一条'] : [] },
+        }) : '[tag: position] 建议合并写入。[已达成共识]'
+        return { kind: 'completed', ok: true, timedOut: false, runId: 'del-' + calls.length, output }
+      },
+    })
+    setV3MasterSinkSingleton({
+      persistOrQueue: async () => {
+        history.push('persist')
+        return { ok: !opts.queued, queued: !!opts.queued }
+      },
+    } as unknown as V3MasterSink)
+    const inject = async (payload: CronOriginInjectPayload) => {
+      receipts.push(payload)
+      history.push(h.delivered.at(-1)?.isFinal && !h.session._activeClientTurnCount &&
+        !h.session._activeTurnCount && !h.session._runningClientMessageId ? 'released' : 'busy')
+      return opts.decline ? { kind: 'in_flight' as const } : { kind: 'injected' as const }
+    }
+    const run = (text: string, id = 'user-msg') => executeRoundtableInboundTurn({
+      ...makeFrameAndOut(h.sessionKey, peerId, id, text),
+      host: h.inboundHost, agent: makeAgentDef(workspaceDir), session: h.session,
+      sessionKey: h.sessionKey, finalText: text, manager, injectContinuation: inject,
+    })
+    const review = (p: CronOriginInjectPayload, body = p.text) => requestLeaderReview(
+      h.inboundHost, h.session, p.clientMessageId, body, 'deepseek-v4-flash',
+      '发现问题。\n需圆桌复议：写入目标属于不同事务', inject,
+    )
+    return { ...h, calls, receipts, history, manager, run, inject, review }
+  }
+
+  const task = '帮我修复重复写入'
+  it('hands off only after ACK + terminal + unlock; one review and no review loop', async (t) => {
+    t.after(() => setV3MasterSinkSingleton(null))
+    const s = scenario()
+    const result = await s.run(task)
+    assert.equal(result.stage, 'concluded')
+    assert.ok(s.calls.length >= 4 && s.calls.every((call) => call.readOnly === true))
+    assert.deepEqual(s.history, ['persist', 'released'])
+    const rt = s.manager.getBySessionKey(s.sessionKey)!
+    const meta = rt.buildSnapshot().roundtable!
+    assert.equal(meta.leaderExecutionRequested, true)
+    const first = s.receipts[0]!
+    assert.equal(first.sessionId, s.session.peerId)
+    assert.equal(first.agentId, s.session.agentId)
+    assert.equal(first.clientMessageId, 'rt-exec-' + result.roundtableId)
+    assert.deepEqual(first.roundtableContinuation, { mode: 'solo', expectedModel: s.session.model, effortLevel: 'medium' })
+    assert.ok(first.text.includes(task) && first.text.includes(meta.resolutionPath!))
+    assert.match(readFileSync(meta.resolutionPath!, 'utf8'), /合并/)
+    await startLeaderExecution(s.inboundHost, s.session, rt, s.inject)
+    assert.equal(await s.review(first, 'forged'), undefined)
+    assert.equal(s.receipts.length, 1)
+    assert.equal(await s.review(first), true)
+    const second = s.receipts[1]!
+    assert.equal(second.roundtableContinuation?.mode, 'team')
+    assert.equal(await s.review(first), undefined)
+    await s.run(second.text, second.clientMessageId)
+    const last = s.receipts[2]!
+    assert.equal(last.roundtableContinuation?.mode, 'solo')
+    assert.match(last.text, /不再自动开会/)
+    assert.equal(await s.review(last), undefined)
+    assert.equal(s.receipts.length, 3)
+  })
+
+  it('does not hand off discussion, forged review, pending decisions, queued tapes or a stopped turn', async (t) => {
+    t.after(() => setV3MasterSinkSingleton(null))
+    for (const [text, options, id] of [
+      ['讨论一下修复方案', {}, 'user-ask'],
+      ['帮我修复，但先不要动手', {}, 'user-wait'],
+      [task, {}, 'rt-review-forged'],
+      [task, { pending: true }, 'user-pending'],
+      [task, { queued: true }, 'user-queued'],
+      [task, {}, 'user-stop'],
+    ] as const) {
+      const s = scenario(options)
+      if (id === 'user-stop') s.preStartStops.add(s.session.peerId + ':' + id)
+      await s.run(text, id)
+      assert.equal(s.receipts.length, 0, id)
+      if (id !== 'user-queued') continue
+      assert.ok(s.delivered.at(-1)?.blocks.some((b) => b.kind === 'text' && b.text.includes('手动转交')))
+    }
+  })
+
+  it('honors a later withdrawal and a stop even when the chair then concludes', async (t) => {
+    t.after(() => setV3MasterSinkSingleton(null))
+    for (const directive of ['先不要执行', 'stop', 'stale', '', '按方案一']) {
+      const options = { pause: true }
+      const s = scenario(options)
+      assert.equal((await s.run(task)).stage, 'paused_for_user')
+      assert.equal(s.receipts.length, 0)
+      const rt = s.manager.getBySessionKey(s.sessionKey)!
+      if (directive === 'stop') await rt.interrupt()
+      if (directive === 'stale') s.session.turns++
+      options.pause = false
+      await rt.conclude({ note: directive })
+      assert.equal(s.receipts.length, directive === '按方案一' ? 1 : 0, directive)
+      if (s.receipts.length) assert.match(s.receipts[0]!.text, /按方案一/)
+    }
+  })
+
+  it('keeps the decision available on an uncertain receipt and does not retry', async (t) => {
+    t.after(() => setV3MasterSinkSingleton(null))
+    const s = scenario({ decline: true })
+    await s.run(task)
+    assert.equal(s.receipts.length, 1)
+    assert.ok(s.delivered.at(-1)?.blocks.some((block) => block.kind === 'text' && block.text.includes('手动转交')))
+    assert.equal(await s.review(s.receipts[0]!), undefined)
+  })
+})
 
 describe('Roundtable durable turn dispatch and reload persistence (OCV5-1130)', () => {
   it('activates turnDispatchInbox to running, persists SwarmBoard + summary to v3MasterSink before isFinal, and avoids orphan inboxReject', async () => {

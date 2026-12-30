@@ -19,7 +19,7 @@ import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSl
 export const SOLO_MODE_SUMMARY = '由主模型独立完成。'
 export const TEAM_MODE_SUMMARY = '多位成员交叉讨论，按各席位实际调用计费。'
 export const TEAM_MODE_DETAIL =
-  '开启后由多位模型或已安装专家展开圆桌讨论：先独立提出观点，再多模型交叉核验与辩论，最终提炼共识与分歧，结案后可一键转交执行。各席位按实际调用模型计费。'
+  '主模型先摸排，再邀请多位模型或已安装专家只读讨论。只问意见就只给结论；明确要求整改时，达成决议后由主模型直接执行并验证。需要你拍板或授权时会暂停。各席位和主模型按实际调用计费。'
 
 export const ADVISOR_MODE_SUMMARY = '主模型执行，按需咨询顾问，咨询另计费。'
 export const ADVISOR_MODE_DETAIL =

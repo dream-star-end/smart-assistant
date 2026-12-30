@@ -158,6 +158,65 @@ describe("injectCronOriginTurn stamps admit + inbound.model", () => {
     return { run, admits, frames, owners };
   }
 
+  test("a roundtable handoff uses one normal main turn; review alone reopens the panel", async () => {
+    for (const mode of ["solo", "team"] as const) {
+      const clientMessageId = mode === "solo" ? "rt-exec-rt_001" : "rt-review-rt_001";
+      const frames: Record<string, unknown>[] = [];
+      const result = await executeCronOriginInject({
+        input: { ...input, clientMessageId, roundtableContinuation: {
+          expectedModel: "gpt-6.3-astra", mode, effortLevel: "high",
+        } },
+        lookupSessionModel: async () => "gpt-6.3-astra",
+        admitUserTurn: async (args) => {
+          assert.equal(args.exclusiveSession, true);
+          assert.equal(args.sessionId, input.sessionId);
+          return fakeAdmitted(args);
+        },
+        executor: ({ encoded }) => {
+          frames.push(JSON.parse(encoded.toString("utf8")));
+          return { kind: "claimed" };
+        },
+      });
+      assert.equal(result.kind, "injected");
+      assert.equal(frames.length, 1);
+      assert.equal(frames[0]!.collabMode, mode);
+      assert.equal(frames[0]!.teamMode, mode === "team");
+      assert.equal(frames[0]!.swarmMode, false);
+      assert.equal(frames[0]!.expertTeam, undefined);
+      assert.equal(frames[0]!.agentId, "main");
+      assert.equal(frames[0]!.model, "gpt-6.3-astra");
+      assert.equal(frames[0]!.effortLevel, "high");
+    }
+  });
+
+  test("reserved handoff IDs require a matching continuation mode", async () => {
+    for (const mode of [undefined, "team"] as const) {
+      const result = await executeCronOriginInject({
+        input: { ...input, clientMessageId: "rt-exec-rt_1",
+          ...(mode ? { roundtableContinuation: { expectedModel: "gpt-6.3-astra", mode } } : {}) },
+        lookupSessionModel: async () => "gpt-6.3-astra",
+        admitUserTurn: async () => { throw new Error("unexpected admission"); },
+      });
+      assert.deepEqual(result, { kind: "failed", reason: "model_route_rejected" });
+    }
+  });
+
+  test("roundtable never changes the selected model or waives interactive confirmation", async () => {
+    for (const model of [null, "other", "gpt-6.3-astra"]) {
+      const result = await executeCronOriginInject({
+        input: { ...input, clientMessageId: "rt-exec-rt_1",
+          roundtableContinuation: { expectedModel: "gpt-6.3-astra", mode: "solo" } },
+        lookupSessionModel: async () => model,
+        modelSwitchCost: { assertAuthorized: async () => {
+          throw new ModelSwitchCostError("MODEL_SWITCH_CONFIRMATION_REQUIRED", "confirm");
+        } } as unknown as ModelSwitchCostService,
+        admitUserTurn: async () => { throw new Error("unexpected admission"); },
+      });
+      assert.deepEqual(result, { kind: "failed", reason: model === "gpt-6.3-astra"
+        ? "MODEL_SWITCH_CONFIRMATION_REQUIRED" : "model_route_rejected" });
+    }
+  });
+
   test("grok-build session stamps admitUserTurn.model and inbound.message.model", async () => {
     const { run, admits, frames, owners } = setup({
       lookupSessionModel: async (sessionId, sessionUserId) => {

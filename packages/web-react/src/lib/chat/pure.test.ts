@@ -74,6 +74,8 @@ describe("pure friendly copy helpers (P1-5 / P0-1)", () => {
     expect(summarizeSystemCallbackUserTurn({ id: "lsc-3", text: "更新" })).toBe("发布状态已更新");
     expect(summarizeSystemCallbackUserTurn({ id: "dlgcb-1", text: "子任务已完成" })).toBe("后台任务已完成");
     expect(summarizeSystemCallbackUserTurn({ id: "cron-origin-1", text: "⏰" })).toBe("定时任务已触发");
+    expect(summarizeSystemCallbackUserTurn({ id: "rt-exec-rt_abc" })).toBe("圆桌决议已交给主模型执行");
+    expect(summarizeSystemCallbackUserTurn({ id: "rt-review-rt_abc" })).toBe("主模型发现关键分歧，提请圆桌复议");
     expect(summarizeSystemCallbackUserTurn({ id: "u-1", text: "[系统通知 · foo]" })).toBe("系统通知已送达");
   });
 

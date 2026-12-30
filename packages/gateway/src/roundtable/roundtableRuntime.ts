@@ -16,6 +16,7 @@ import {
 } from './controlOps.js'
 import { collectAbsentSeats, formatAbsentSeatsAlertBanner, runJudgeWithFailover } from './judgeRunner.js'
 import { executeRoundtableMemberTurn } from './memberRunner.js'
+import { type ExecutionRequest, readyForLeader, requestedExecution, withholdsExecution } from './executionIntent.js'
 import { createInitialWhiteboard } from './parser.js'
 import {
   DEFAULT_ROUNDTABLE_HIGH_EFFORT_MEMBER_TIMEOUT_MS,
@@ -96,6 +97,9 @@ export class RoundtableSession {
   private planningBriefing?: string
   private planningRationale?: string
   private planningFallback?: boolean
+  private executionRequest?: ExecutionRequest
+  private leaderExecutionRequested = false
+  private executionClaimed = false
   private plannedJudgeEffort?: string
   private judgeModel?: string
   private lastVerdict?: RoundtableJudgeVerdict
@@ -179,6 +183,11 @@ export class RoundtableSession {
   get parentSpanId(): string { return this.currentParentSpanId }
   getExecutionGeneration(): number { return this.executionGeneration }
   getStage(): RoundtableStage { return this.stage }
+  claimLeaderExecution(): ExecutionRequest | undefined {
+    if (this.stage !== 'concluded' || !this.leaderExecutionRequested || this.executionClaimed) return
+    this.executionClaimed = true
+    return this.executionRequest
+  }
   getRound(): number { return this.round }
   getCycle(): number { return this.cycle }
   isRunning(): boolean { return this.activeRunPromise !== null || this.concludePromise !== null }
@@ -270,6 +279,7 @@ export class RoundtableSession {
       planningBriefing: this.planningBriefing,
       planningRationale: this.planningRationale,
       planningFallback: this.planningFallback,
+      leaderExecutionRequested: this.leaderExecutionRequested,
       judgeModel: this.judgeModel,
       lastVerdict: this.lastVerdict,
       lastJudgeReason: this.lastJudgeReason,
@@ -313,6 +323,12 @@ export class RoundtableSession {
       time: formatIsoTime(this.now()),
       channel: 'roundtable',
       kind: 'post',
+    }
+    // Steering after the verdict can still withdraw consent while the tape
+    // is being acknowledged. Never execute a stale scope.
+    if (post.tag === 'user' && this.stage === 'concluded' && !this.executionClaimed) {
+      this.executionRequest = undefined
+      this.leaderExecutionRequested = false
     }
     this.posts.push(full)
     return full
@@ -636,6 +652,18 @@ export class RoundtableSession {
 
     this.resolutionPath = artifacts.resolutionPath
     this.transcriptPath = artifacts.transcriptPath
+    const directions = this.posts.filter((post) => post.tag === 'user').map((post) => post.text)
+    if (this.executionRequest && !this.pausedByUserStop && readyForLeader(verdict, this.members) &&
+        !directions.some(withholdsExecution)) {
+      if (directions.length) {
+        this.executionRequest = {
+          ...this.executionRequest,
+          instruction: [this.executionRequest.instruction, '用户后续补充与限制：', ...directions].join('\n'),
+        }
+      }
+      // Never truncate the user's scope to fit an origin-session handoff.
+      this.leaderExecutionRequested = this.executionRequest.instruction.length <= 30_000
+    }
     this.stage = 'concluded'
     this.slotYieldCoordinator.clearParentSpan(this.sessionKey)
     this.emitSnapshot()
@@ -714,6 +742,9 @@ export class RoundtableSession {
     }
 
     const { plan } = outcome
+    if (signal.aborted || this.pausedByUserStop) return 'aborted'
+    this.executionRequest = this.config.reviewRequest ??
+      requestedExecution(this.config.userInstruction ?? '', plan.executionQuote)
     this.members = plan.members
     if (plan.briefing) this.planningBriefing = plan.briefing
     this.planningRationale = plan.rationale
@@ -965,6 +996,9 @@ export class RoundtableSession {
   }
 
   async interrupt(reason = 'user_stop'): Promise<boolean> {
+    // A later "继续讨论" must not silently restore a cancelled write request.
+    this.executionRequest = undefined
+    this.leaderExecutionRequested = false
     const hadActive =
       this.activeAbortController !== null ||
       this.concludeAbortController !== null ||
@@ -1142,6 +1176,8 @@ export class RoundtableSession {
           })
           this.emitSnapshot()
         }
+        // Closing the panel without a decision is not an answer to an open question.
+        if (!note && this.lastVerdict === 'NEED_USER_DECISION') this.executionRequest = undefined
         const judgeRes = await this.runCycleJudge(ctrl.signal, {
           earlyStopTriggered: false,
           cycleStartSeq: Math.max(0, this.seqCounter - 24),
