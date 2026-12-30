@@ -93,6 +93,7 @@ import { IMAGE_MODEL_RE, parseImageModelPolicy, type ImageModelPolicy } from '..
 import { InsufficientCreditsError as LedgerInsufficientCreditsError } from '../billing/ledger.js'
 
 import { codexRequestTiming, codexResponseTiming, codexBodyTiming, codexNativeDispatchHint, codexThreadFields } from '../middleware/codexRelayTiming.js'
+import { codexSampleHint } from '../middleware/codexUsageObservation.js'
 import {
   CodexModelsFallbackCache,
   MAX_CODEX_MODELS_CACHE_BYTES,
@@ -1643,7 +1644,8 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
   const fetchImpl = deps.fetchImpl ?? fetch
   const image2Enabled = deps.image2Enabled ?? legacyImage2Enabled()
   const appsPluginsEnabled = deps.appsPluginsEnabled ?? codexRelayAppsPluginsEnabled()
-  const svgEnabled = appsPluginsEnabled && deps.flavorIdentity?.flavor === 'selfhost' && isDogfoodEnv(deps.flavorIdentity)
+  const personalDogfood = deps.flavorIdentity?.flavor === 'selfhost' && isDogfoodEnv(deps.flavorIdentity)
+  const svgEnabled = appsPluginsEnabled && personalDogfood
   const imageModelPolicy = deps.imageModelPolicy ?? parseImageModelPolicy(undefined, (msg) => log.warn(msg))
   const imageAttempts = new Map<string, number[]>()
   const modelsFallbackCache = new CodexModelsFallbackCache()
@@ -2281,6 +2283,9 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     const tapResponsesSse = observeResponses || trackStepBudget
     const observeModels = method === 'GET' && mappedSuffix === '/models'
     const observeRequest = observeResponses || observeModels
+    // Standalone samples can lack a gateway trace. Keep these diagnostics
+    // independent of the stricter native evidence and settlement conditions.
+    const observeUsage = observeResponses && personalDogfood
     // Personal route only, with bound account, trace and server-issued request id.
     const nativeHint = observeResponses && deps.settleOnClientClose === true && egress &&
       egressTraceFields(req).traceId && req.headers[REQUEST_ID_HEADER] === undefined
@@ -2351,6 +2356,8 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         relayLog.info('codex_relay_timing', {
           operation: observeModels ? 'models' : 'responses',
           ...(fields.stage === 'upstream_dispatch' ? nativeHint : {}),
+          ...(observeUsage && fields.stage === 'upstream_dispatch'
+            ? { usageHeaderHint: codexSampleHint(req.headers['x-codex-turn-metadata']) } : {}),
           timeOrigin: fields.stage === 'upstream_dispatch' || String(fields.stage).startsWith('request_')
             ? 'relay_received' : 'fetch_invoked',
           ...fields,
@@ -2372,7 +2379,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         method,
         headers,
         body: !shouldForwardCodexRequestBody(method, req.headers) ? undefined : imageRequestBody ?? responsesRequestBody ?? appsGuard.bufferedBody ?? (observeResponses
-          ? req.pipe(codexRequestTiming(observeTiming, () => performance.now(), relayReceivedAt, undefined, replayBody)) as unknown as BodyInit
+          ? req.pipe(codexRequestTiming(observeTiming, () => performance.now(), relayReceivedAt, undefined, replayBody, observeUsage)) as unknown as BodyInit
           : req as unknown as BodyInit),
         dispatcher: egress?.dispatcher,
         duplex: 'half',
@@ -2880,9 +2887,10 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           // streams. Require independent SSE framing in that case. Explicit
           // non-SSE media types remain ineligible. Never rewrite the headers.
           const contentType = upstream.headers.get('content-type')
+          const responseStream = upstream.status === 200 && (contentType === null ? 'framed' :
+            /^text\/event-stream(?:\s*;|$)/i.test(contentType))
           const nativeEvidence = observeResponses && !!(nativeHint?.nativeMemberHint || nativeHint?.nativeRootHint) &&
-            upstream.status === 200 && (contentType === null ? 'framed' :
-              /^text\/event-stream(?:\s*;|$)/i.test(contentType))
+            responseStream
           // Hold the terminal SSE chunk until Redis commits step cost so Codex CLI
           // cannot receive `response.completed` and dispatch step N+1 before Redis
           // reflects step N. Fail closed (abort stream) on Redis write/pricing error
@@ -2908,6 +2916,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
             undefined,
             nativeEvidence,
             beforeChunkForward,
+            observeUsage && !!responseStream,
           )
           tap.on('error', (err) => {
             body.destroy()

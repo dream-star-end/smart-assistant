@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { createLimitRegistry } from '@openclaude/kernel'
 import { estimateModelHistoryTokens } from '@openclaude/protocol'
 import { sha256HexUtf8 } from '../crypto/digest.js'
+import { codexObservedUsage, codexSampleHint } from './codexUsageObservation.js'
 
 export type TimingFields = Record<string, number | string | null>
 export type TimingObserver = (fields: TimingFields) => void
@@ -103,6 +104,7 @@ export function codexRequestTiming(
   startedAt = now(),
   limit = REQUEST_LIMIT,
   replay?: { capture(chunk: Buffer): void; finish(): void },
+  observeUsage = false,
 ): Transform {
   let chunks: Buffer[] = []
   let size = 0
@@ -124,6 +126,7 @@ export function codexRequestTiming(
           const input = Array.isArray(request.input) ? request.input : []
           const fields: TimingFields = {
             stage: 'request_context', elapsedMs: now() - startedAt,
+            ...(observeUsage ? { usageBodyHint: codexSampleHint(obj(request.client_metadata)['x-codex-turn-metadata']) } : {}),
             instructionsTokensEstimate: tokens(request.instructions),
             toolsTokensEstimate: tokens(request.tools),
             toolCount: Array.isArray(request.tools) ? request.tools.length : 0,
@@ -230,6 +233,7 @@ export function codexResponseTiming(
   limit = EVENT_LIMIT,
   nativeEvidence: boolean | 'framed' = false,
   beforeChunkForward?: (flushing: boolean) => Promise<void> | undefined,
+  observeUsage = false,
 ): Transform {
   const decoder = new StringDecoder('utf8')
   let buffer = ''
@@ -246,6 +250,7 @@ export function codexResponseTiming(
     emit(observe, { stage, elapsedMs: now() - startedAt })
   }
   const framed = nativeEvidence === 'framed'
+  const oversized: TimingFields = observeUsage ? { usageAmountState: 'unobserved_oversize' } : {}
   const event = (block: string, delimited = true): void => {
     try {
       const lines = block.split(/\r?\n/)
@@ -298,6 +303,9 @@ export function codexResponseTiming(
         const fields = obj(obj(usage.attribution).request_fields)
         emit(observe, {
           ...proof,
+          ...(observeUsage
+            ? delimited ? codexObservedUsage(value.type, value.response) : { usageAmountState: 'unobserved_partial' }
+            : {}),
           stage: cancelled ? 'native_terminal' : 'usage', elapsedMs: now() - startedAt,
           inputTokens: count(usage.input_tokens), outputTokens: count(usage.output_tokens),
           cachedInputTokens: count(input.cached_tokens), cacheWriteTokens: count(input.cache_write_tokens),
@@ -323,6 +331,7 @@ export function codexResponseTiming(
         const extracted = extractSkippedEventUsage(tail)
         if (extracted) {
           emit(observe, {
+            ...oversized,
             stage: 'usage',
             elapsedMs: now() - startedAt,
             inputTokens: extracted.inputTokens,
@@ -338,7 +347,7 @@ export function codexResponseTiming(
         } else {
           once('sse_observation_skipped')
           if (/(?:"type"\s*:\s*"response\.(?:completed|incomplete|cancelled)"|^event:\s*response\.(?:completed|incomplete|cancelled))/m.test(block.slice(0, 512))) {
-            emit(observe, { stage: 'usage_unobserved', elapsedMs: now() - startedAt })
+            emit(observe, { ...oversized, stage: 'usage_unobserved', elapsedMs: now() - startedAt })
           }
         }
       }
@@ -379,6 +388,7 @@ export function codexResponseTiming(
             const extracted = extractSkippedEventUsage(tail)
             if (extracted) {
               emit(observe, {
+                ...oversized,
                 stage: 'usage',
                 elapsedMs: now() - startedAt,
                 inputTokens: extracted.inputTokens,
