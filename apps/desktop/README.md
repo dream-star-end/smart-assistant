@@ -136,3 +136,15 @@ Windows 可能显示未知发布者/SmartScreen 警告，不能伪装成公开�
 
 本地 shell 使用的 Microsoft Fluent UI System Icons 第三方来源、固定版本、registry integrity 与
 MIT 许可见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+
+### 个人版的独立更新清单
+
+首次绑定仍由宿主启动配置决定。已绑定的自用实例后续上架不改系统环境、不重启。仅限未签名内测个人版，不能用于商业版。受保护主干的个人站点标签工作流成功后，核验站点和标签指向，在自用宿主的干净主干 checkout 下载三个原始安装包到空目录，再执行：
+
+```bash
+gh release download "$TAG" --repo dream-star-end/smart-assistant --dir "$DIR" --pattern '*.exe' --pattern '*.dmg'
+python3 -I -B scripts/v5-desktop-personal.py check "$NEW" --expect "$OLD" --run-id "$RUN" --dir "$DIR"
+python3 -I -B scripts/v5-desktop-personal.py publish "$NEW" --expect "$OLD" --run-id "$RUN" --dir "$DIR"
+```
+
+主服务每次请求读取一份私有快照，仍对浏览器 Host 做站点校验。切换后核对公网 JSON、Windows YML、三个包的实际字节与旧端升级体验。回读失败先核对实际指针和缓存，不盲重试。历史快照留在同一私有目录，回退不能覆盖原版本安装包或强制客户端降级。

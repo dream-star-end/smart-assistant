@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { matchesPinnedDesktopOrigin } from "../transport/localEndpoints.js";
-import { commercialDesktopReleaseSettings, createDesktopReleaseSettings, type DesktopReleaseSettings } from "../configRegistry/desktopReleaseSettings.js";
+import { commercialDesktopReleaseSettings, createDesktopReleaseSettings, personalDesktopReleaseSettings, type DesktopReleaseSettings } from "../configRegistry/desktopReleaseSettings.js";
 import { readDesktopPublicHost } from "../desktop/publicHost.js";
 import type { RateLimitConfig } from "../middleware/rateLimit.js";
 import { enforceRateLimit, type CommercialHttpDeps, type RequestContext } from "./handlers.js";
@@ -189,8 +189,9 @@ function renderLatestYml(manifest: DesktopReleaseManifest, settings: DesktopRele
 
 async function currentSettings(deps: CommercialHttpDeps, env?: NodeJS.ProcessEnv) {
   const settings = createDesktopReleaseSettings(env);
-  if (deps.isSelfhostV5 || env !== undefined) return settings;
+  if (env !== undefined) return settings;
   try {
+    if (deps.isSelfhostV5) return await personalDesktopReleaseSettings(settings);
     return await commercialDesktopReleaseSettings(settings);
   } catch {
     throw new HttpError(503, "RELEASE_UNAVAILABLE", "desktop release temporarily unavailable");
