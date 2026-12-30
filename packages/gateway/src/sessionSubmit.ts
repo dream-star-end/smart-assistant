@@ -57,7 +57,7 @@ import { wantsPersonalRecall } from './engine/semanticIndex.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { recordProvidedMemoryHints } from './session/turnMemory.js'
-import { recallTrace, shouldEnableImplicitMemoryRecall } from './session/recallTrace.js'
+import { bindSubmitRecall, clearTaskHint, pinTaskHint, shouldEnableImplicitMemoryRecall } from './session/recallTrace.js'
 
 export { shouldEnableImplicitMemoryRecall }
 import type { ContextTurnHandle } from './contextAuthority.js'
@@ -586,52 +586,6 @@ interface SubmitResources {
 }
 
 type SwitchAdmission = ReturnType<typeof resolveModelSwitchAdmission>
-type SubmitInputs = ReturnType<SessionSubmitHost['_turnServices']['beginSubmitInputs']>
-
-function bindSubmitRecall(args: {
-  session: AgentSession
-  inputs: SubmitInputs
-  turnUserText: string
-  memoryTurnPolicy: MemoryTurnPolicyDecision
-  logicalTurnAbort: AbortController
-  promptScope: ReturnType<typeof beginMemoryPromptScope>
-  bindHints: boolean
-  continuity: boolean
-  narrow: boolean
-}) {
-  const { session, inputs, turnUserText, memoryTurnPolicy, logicalTurnAbort, promptScope, bindHints, continuity, narrow } = args
-  // Overlap authorized recall with normal payload preparation. The
-  // submit lock owns this scope, including overflow retries and aborts.
-  const authority = inputs.contextAuthorities.mintTurn()
-  const current = () => !!authority && !authority.revoked && !logicalTurnAbort.signal.aborted &&
-    authority.expiresAt > Date.now() && promptScope.current()
-  const stats = recallTrace()
-  let provided = 0
-  let turnRecall: Promise<(() => void) | undefined> | undefined
-  if (bindHints) {
-    const implicit = shouldEnableImplicitMemoryRecall({
-      continuity,
-      channel: session.channel,
-      userId: session.userId,
-      parentSessionKey: session.parentSessionKey,
-      sessionKey: session.sessionKey,
-      turnUserText,
-      memoryTurnPolicy,
-    })
-    const semantic = {
-      file: undefined, continuity, implicit, signal: logicalTurnAbort.signal,
-      observe: stats.bind(implicit),
-    }
-    turnRecall = session.runner.bindTurnRecall?.(
-      turnUserText, memoryTurnPolicy.allowed && current(), () => inputs.readRecall(semantic),
-      { current, onProvided: count => { provided = count }, narrow, semantic },
-    )
-    // Prevent premature unhandledRejection while prepareSubmitRunnerPayload awaits before `await turnRecall`.
-    turnRecall?.catch(() => undefined)
-  }
-  return { turnRecall, current, provided: () => provided, stats, completed: false }
-}
-
 async function prepareSubmitContext(turn: SerializedSubmit, args: {
   logicalTurnAbort: AbortController
   resources: SubmitResources
@@ -691,7 +645,8 @@ async function prepareSubmitContext(turn: SerializedSubmit, args: {
   if (prep.effectiveMasterHistoricalMessages) resources.postTurnHistoricalMessages = prep.effectiveMasterHistoricalMessages
   const assistantTail = skipEfficiencyNote || consumingModelSwitch ? undefined : await inputs.readTail()
   if (recall.turnRecall) await recall.turnRecall
-  return { inputs, prep, assistantTail, recall }
+  const taskResult = await recall.task?.ready?.()
+  return { inputs, prep, assistantTail, recall, taskResult }
 }
 
 type PreparedSubmit = Awaited<ReturnType<typeof prepareSubmitContext>>
@@ -704,7 +659,7 @@ function finalizeSubmitTail(session: AgentSession, prepared: PreparedSubmit) {
   if (assistantTail?.withoutMemory !== undefined && !recall.current()) {
     assistantTail = { ...assistantTail, text: assistantTail.withoutMemory ?? '', providedMemoryCount: 0 }
   }
-  if (recall.turnRecall || assistantTail?.providedMemoryCount || assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
+  if (recall.turnRecall || recall.task || assistantTail?.providedMemoryCount || assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
   prepared.assistantTail = assistantTail
 }
 
@@ -729,11 +684,17 @@ async function cleanupSubmitContext(
   session: AgentSession, resources: SubmitResources, modelSwitch: SwitchAdmission, deps: SubmitCleanupDeps,
 ) {
   const { recall, contextTurn, memoryTurnPolicyLease, closeIdleWait, closeHelpLogical, pendingCheckpoint, checkpointAcked } = resources
-  if (recall?.turnRecall) {
+  if (recall?.turnRecall || recall?.task) {
+    const provided = recall.provided()
+    try {
+      recall.task?.finish(recall.completed)
+    } catch {
+      log.warn('task memory feedback unavailable')
+    }
     try {
       const disposeRecall = await recall.turnRecall
       disposeRecall?.()
-      const detail = recall.stats.snapshot(recall.provided(), recall.completed)
+      const detail = recall.stats.snapshot(provided, recall.completed)
       if (detail) log.info('memory_recall_outcome', detail)
     } catch (err) {
       log.warn('turn recall cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
@@ -975,10 +936,15 @@ async function runSerializedSubmit(turn: SerializedSubmit): Promise<void> {
     pipeline.once('context_ready')
     beginTurnOverflowContext(session, userTextOrBlocks, resources.pendingCheckpoint?.generation, prep.effectiveMasterHistoricalMessages ?? undefined)
     const effectiveOnEvent = wrapOnEventForHeadlessPermissionAutoDeny({ session, onEvent })
+    const initial = inputs.withAssistantTail(prep.runnerPayload, assistantTail)
+    const retries = consumingModelSwitch ? [] : prep.contextOverflowRetryInputs.map(input => inputs.withAssistantTail(input, assistantTail))
+    const task = prepared.recall.task
+    if (task?.ready) pinTaskHint(session, initial, retries, input =>
+      inputs.withAssistantTail(input, { text: task.handoff(prepared.taskResult) }), task.acknowledge)
     logicalTurnRun = host.runOneTurnWithRetry(
-      session, inputs.withAssistantTail(prep.runnerPayload, assistantTail), effectiveOnEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
+      session, initial, effectiveOnEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
       opts?.replayLifecycle?.clientMessageId, opts?.dispatchContext, opts?.queueLifecycle, logicalTurnAbort.signal,
-      consumingModelSwitch ? [] : prep.contextOverflowRetryInputs.map(input => inputs.withAssistantTail(input, assistantTail)),
+      retries,
       opts?.automaticRetryState,
       consumingModelSwitch ? transition : undefined, opts?.grokExecutionDescriptor, resources.historyGuard?.restore,
     )
@@ -992,6 +958,7 @@ async function runSerializedSubmit(turn: SerializedSubmit): Promise<void> {
     const cleanupDeps = buildCleanupDeps(host)
     let idleFollowUp = false
     try {
+      if (resources.recall?.task) clearTaskHint(session)
       await cleanupSubmitContext(session, resources, modelSwitch, cleanupDeps)
       await acquireBarrierPromise?.catch((err) => {
         log.debug('memory barrier await rejected during cleanup', { sessionKey: session.sessionKey, err: String(err) })

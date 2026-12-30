@@ -82,6 +82,17 @@ python3 -B trial.py score personal cases.jsonl /private/pack verdicts.jsonl
 - `delivery.comparisons` 只用三臂都可判定的 matched 个任务，按 off、old 分别报告新方案改善、变差、均通过、均失败和净变化比例；unpaired 单列，不能只看平均值。它衡量交付差异，不直接归因于模型是否采用某条记忆。
 - `delivery.burden` 按指标选三臂均有非空交付、次数可观测的同题任务，列明样本数、总次数、受影响任务数、重复发生（≥2 次）任务数。没有共同观察时返回 null。旧 `triples` 保留原盲审口径，不把它当作已证实零返工的首交可用率。
 
+### Memory 5.1：主动记忆是否让任务更好完成
+
+离线演练：在 `evals/memory` 下运行 `python3 -B gain51_demo.py` 和 `python3 -B -m unittest test_gain51`。冻结的 `gain51_cases.jsonl` 有 4 道需回忆、2 道本次指令与历史冲突、2 道无关题，包含旧约定被新规则替代的退化反例。标准工具默认表头为「编号,状态」。示例用最近一条、优先同名、无历史三种**模拟策略**生成 CSV，去掉历史重算产物是否改变，脚本用户逐题检查、每次不符请求一次重做。输出仅用于复验计分，不是实际版本成绩、盲测或达标结论。
+
+实际对比沿用上方 `trial.py prepare → blind → score`，新增以下约定：
+
+1. 在 condition 中增加 `"memoryRevisions":{"old":"5.0@基准提交","new":"5.1@候选提交","off":"候选提交@关闭"}`，替换为真实、非敏感版本标识。调度器按臂选择对应构建并校验实际版本，保留执行凭证；指纹绑定整个条件，但不代替部署证明。题库预先标记 `memoryTarget`：`required` 必须想起指定事实，`conflict` 当前指令优先，`unrelated` 相似但不适用。标签只入评分映射，不给模型；不标则仅进总体。
+2. 回执沿用原字段，`repeat` 指同一要求需用户重复说明，`misuse` 指错误采纳。仅在实际核对召回证据与目标一致后填 `relevantRecall:true`，不得用候选非空推断。只在执行证据能确认历史改变了操作或产物时填 `used:true`。盲审只据请求、判据、首交再标 `application`：`correct` 确实体现目标约束，`wrong` 用错约束，`none` 未体现，无法判断用 null。没有反馈不能把任一负担项填为 0/false。
+3. `score` 新增 `gain51`。每项分别列三臂共同可判定题数 n 和缺测 unpaired，pairedMean 为相同分母下的比例或每题返工次数。vs.old / vs.off = 新版减对应基准，二元指标用百分点，返工用次/题；relativePct 为相对增减百分数，基准为零时为 null。风险还需看每臂 **allTotal / observed**，不因别臂缺测漏报。trace 记录题库、计划、回执与裁决摘要，原始材料只在本地保留。
+4. `overall.firstUsable` 除原严格要求外还须明确没有重复说明和误用；`required.effectiveUse` 还须正确召回、送达、实用证据和盲审正确四项同时成立，分母不是只挑已送达题。`controls` 单列冲突和无关任务的首交与误用。观察目标：相对 5.0 首交 +10 个百分点、重复说明率与每题返工数各下降 30%、必需题正确召回 ≥95%、有效采用 ≥90%、误用 ≤2%。合成、缺测或只凭投递不能宣告达到目标。
+
 ## 第二批：答题评分与真实本地链路
 
 - `python3 -B evals/memory/persona_control.py "$D/ready-persona/blind.jsonl" "$D/old.hits" "$D/new.hits" > "$D/pred.jsonl"` 运行同一固定词面选择器。选择器看不到金标；对照每个候选方法必须沿用相同输入、主模型/选择器和预算。
@@ -92,6 +103,15 @@ python3 -B trial.py score personal cases.jsonl /private/pack verdicts.jsonl
 - `node --import tsx evals/memory/semanticProbe.mjs` 只用相同 18 条虚构材料跑无时限本地语义诊断，不借用正式会话。另有需要明确授权的 Gemini 对照：只允许 SHA 固定的 72 条合成短文本；绝不在 CI 自动运行，不可用它导入个人或商业数据。近邻、筛选、按时送达及任务答对是四个不同指标。
 
 - 本地向量首查：隔离开发树中运行 `OPENCLAUDE_QMD_MODEL_DIR=/path/to/qmd-e5 node --import tsx evals/memory/localReplay.mjs < "$D/ready-persona/blind.jsonl" > "$D/local.hits"`，再用上面的 retrieval、persona_control 和 answers 评分。也可使用 ready-lme。每个历史片段独立模拟为同一已授权用户的会话，以清空的索引与热模型走一次真实 retrieveSessions，包含分页、超时、回退以及末次有效性检查。stderr 输出计数，不是官方得分；语义参与不保证答对。选择器不看排序，因此需同时看证据保留与边界反例。
+
+### 5.1 网关验收（个人版）
+
+- 入口为真实私聊任务；显式记忆查询仍用原路径。内部压缩、只读、委派、群聊、远程执行、当前拒用及暂停不启用新路径。上一个完成任务仅保留本进程同会话、同用户及项目下的一轮主题词，20 分钟后失效；撤权或切换范围不能继承。
+- Core 只从当前授权索引取有效的个人偏好、纠正和参考摘要；项目仅取当前 Web 会话在 Master 仍有绑定、正式台账和文件版本相符的条目。自动来源须复核。只提交合规的任务、标题和摘要，不送正文，未确认不补猜。
+- Gemini Embedding 2 和强字面候选互补；由一次 Gemini Decision 2 对最多 6 项逐项判断，最多附 3 个不同维度的约束。整个异步读取与首轮准备并行，9 秒上限不改变显式搜索时限。遇到新问题的补查是给执行模型的一次性按需指引，使用既有只读命令；不是读取所有工具结果、伪造消息或自动启动第二个模型回合。
+- 提示在引擎提交前才叠加，重试只接受原输入或本轮缩短输入。验证时对照原始用户消息及回放，检查不出现提示、记忆卡片或开关。主服务版本、容器驻留服务和热代际、引擎送达、业务收益分别验收，不能只看主服务健康。
+- 日志 `memory_task_recall.selected` 只是准备选择数；`memory_recall_outcome.hintProvided` 需要引擎接收提示，另看 `turnCompleted`。完成回执后 `memory_recall_feedback.constraintMatched` 仅校验能客观识别的格式、行数和单位。纠正与认可只短期微调排序，不写长期记忆；没有后续反馈不是成功。真实任务增益只看上面的同题三臂盲审。
+- 隔离回归：`node --import tsx --test packages/gateway/src/__tests__/{taskMemory,taskMemoryRuntime,taskProjectRecall,taskRecallFeedback}.test.ts`（仓库根，Bash）。模型端用合成回包；不能据此断言在线 Gemini 成功率。回退使用前一已验证的网关版本及匹配热代际，不需要回滚表结构或删除记忆。
 
 ### 热态连发与跨任务改述
 `pointers.mjs --workflow` 加载冻结的工作流题（12 对，12 个负例，12 个关闭对照），不读用户目录。基线和候选用相同数据、相同机器，分别用 `--warm`、`--warm --paced`、`--background --paced`。热态仅预先计算索引而非测试问题；间隔设在请求外，保持投递时限。延迟和实际送达分开看：正例看前三条是否含目标，负例看 ids 是否为空，单列错投和空白。手工案例不是首次完成率。

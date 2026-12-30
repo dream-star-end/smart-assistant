@@ -24,6 +24,8 @@ def select(suite, cases, now):
         if type(case["at"]) is not int or not 0 < case["at"] <= now:
             raise ValueError("invalid request time")
         scenario = case["scenario"]
+        if case.get("memoryTarget") not in (None, "required", "conflict", "unrelated"):
+            raise ValueError("unknown memory target")
         if scenario not in capacity or not case["query"].strip() or not case["criteria"]:
             raise ValueError("unknown scenario or missing acceptance criteria")
         docs = []
@@ -44,9 +46,12 @@ def select(suite, cases, now):
         if capacity[scenario] < 0:
             raise ValueError("cohort is full")
         request = {"query": case["query"], "at": case["at"], "history": docs}
-        yield request, dict(id=case["id"], suite=suite, scenario=scenario, split=split, group=group,
-                            snapshot=digest([request, case["criteria"]]), expires=case["expires"],
-                            criteria=case["criteria"])
+        meta = dict(id=case["id"], suite=suite, scenario=scenario, split=split, group=group,
+                    snapshot=digest([request, case["criteria"]]), expires=case["expires"],
+                    criteria=case["criteria"])
+        if case.get("memoryTarget"):
+            meta["memoryTarget"] = case["memoryTarget"]
+        yield request, meta
 
 
 def pack(suite, records, out):

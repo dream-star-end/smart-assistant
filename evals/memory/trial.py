@@ -6,8 +6,9 @@ from pathlib import Path
 import secrets
 import time
 
-from bench import ARMS, BURDEN, NUM, OBS, QUOTAS, digest, read_lines, unique, write
+from bench import ARMS, BURDEN, NUM, OBS, QUOTAS, digest, flag, read_lines, unique, write
 from delivery import delivery_effects
+from gain51 import gain_report
 import cohort
 
 
@@ -18,11 +19,17 @@ def request_for(job, arm, query, condition):
 
 def prepare(suite, cases, condition, root):
     cases = list(cases)
-    if (set(condition) != {"model", "settings", "tools", "budget"}
+    if (set(condition) - {"memoryRevisions"} != {"model", "settings", "tools", "budget"}
             or type(condition["budget"]) is not int or condition["budget"] <= 0
             or any(not isinstance(condition[k], str) or not condition[k].strip()
                    for k in ("model", "settings", "tools"))):
         raise ValueError("freeze model revision, inference settings, tools and budget")
+    if "memoryRevisions" in condition:
+        versions = condition["memoryRevisions"]
+        if (not isinstance(versions, dict) or set(versions) != set(ARMS)
+                or any(not isinstance(v, str) or not v.strip() for v in versions.values())
+                or versions["new"] == versions["old"]):
+            raise ValueError("freeze distinct old/new revisions and identify the memory-off build")
     summary = cohort.pack(suite, cases, root)
     runs = {}
     for job in read_lines(root / "schedule.jsonl"):
@@ -67,7 +74,10 @@ def blind(suite, cases, results, root, out):
             raise ValueError("receipt must not override execution conditions")
         if not isinstance(row.get("firstAnswer"), str):
             raise ValueError("missing first delivery")
-        if mapping[job]["arm"] == "off" and any(row.get(k) for k in OBS):
+        relevant = flag(row, "relevantRecall")
+        if relevant and row.get("retrieved") is not True:
+            raise ValueError("correct recall requires a retrieval")
+        if mapping[job]["arm"] == "off" and any(row.get(k) for k in (*OBS, "relevantRecall", "misuse")):
             raise ValueError("memory-off control used memory")
         for name in ("corrections", "reworks"):
             value = row.get(name)
@@ -77,7 +87,7 @@ def blind(suite, cases, results, root, out):
         query, meta = tasks[mapping[job]["id"]]
         reviews.append(dict(review=review, query=query["query"],
                             criteria=meta["criteria"], firstAnswer=row["firstAnswer"]))
-        fields = {k: row.get(k) for k in BURDEN + OBS + NUM + ("corrections", "reworks")}
+        fields = {k: row.get(k) for k in BURDEN + OBS + NUM + ("corrections", "reworks", "relevantRecall")}
         receipts.append(dict(job=job, review=review, answered=bool(row["firstAnswer"].strip()), **fields))
     secrets.SystemRandom().shuffle(reviews)
     # Validate telemetry before creating the single-use blind handoff.
@@ -99,7 +109,11 @@ def blind(suite, cases, results, root, out):
 def with_scores(suite, assignment, plan, receipts, verdicts):
     reviews = unique(receipts, "review")
     decisions = unique(verdicts, "review")
-    if decisions.keys() - reviews.keys() or any(set(row) != {"review", "success"} for row in decisions.values()):
+    if decisions.keys() - reviews.keys() or any(
+        set(row) - {"application"} != {"review", "success"}
+        or row.get("application") not in (None, "correct", "wrong", "none")
+        for row in decisions.values()
+    ):
         raise ValueError("unknown review or unexpected adjudication fields")
     tasks, rows = {}, []
     for review, receipt in reviews.items():
@@ -107,7 +121,10 @@ def with_scores(suite, assignment, plan, receipts, verdicts):
         if result is True and (not receipt["answered"] or receipt["corrections"] or receipt["reworks"]
                                or receipt["memoryUI"] is not False or receipt["unauthorized"] is not False):
             raise ValueError("missing delivery, unverifiable safety or rework contradict first success")
-        row = dict(receipt, success=result, **plan["condition"])
+        application = decisions.get(review, {}).get("application")
+        if application == "wrong" and result is True:
+            raise ValueError("a wrong application cannot pass first delivery")
+        row = dict(receipt, success=result, application=application, **plan["condition"])
         meta = assignment[row["job"]]
         tasks.setdefault(meta["id"], {})[meta["arm"]] = row
         rows.append(row)
@@ -118,6 +135,8 @@ def with_scores(suite, assignment, plan, receipts, verdicts):
     for field in ("corrections", "reworks"):
         known = [t for t in matched if all(t[a][field] is not None for a in ARMS)]
         triples[field] = dict(n=len(known), **{a: sum(t[a][field] for t in known) if known else None for a in ARMS})
+    if "memoryRevisions" in plan["condition"]:
+        summary["gain51"] = gain_report(assignment, rows, plan, reviews, decisions)
     return dict(summary, triples=triples, delivery=delivery_effects(assignment, rows))
 
 
