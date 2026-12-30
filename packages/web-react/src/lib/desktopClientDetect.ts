@@ -19,6 +19,9 @@ const SURFACE_ROOT_CLASSES = [
   'oc-desktop-linux',
 ] as const
 
+/** 桌面壳在文件/文件夹拖入视口时派发的意图事件（轻量常量，避免首屏拖入 desktopClientEnv）。 */
+export const DESKTOP_DRAG_INTENT_EVENT = 'clarvy:desktop-drag-intent'
+
 export type ClientSurface = 'desktop' | 'web'
 export type DesktopPlatform = 'win32' | 'darwin' | 'linux'
 export type DesktopArch = 'x64' | 'arm64'

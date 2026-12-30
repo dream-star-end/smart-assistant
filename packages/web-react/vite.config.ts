@@ -8,7 +8,12 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { forbiddenTaskboardEntryImports } from "./src/lib/forbidTaskboardEntryImport";
-import { describeFirstScreenBudget, firstScreenBudgetReport } from "./src/lib/firstScreenBudget";
+import {
+  describeFirstScreenBudget,
+  describeForbiddenFirstScreenModules,
+  findForbiddenFirstScreenModules,
+  firstScreenBudgetReport,
+} from "./src/lib/firstScreenBudget";
 import { deferEntryStylesheets } from "./src/lib/nonBlockingCss";
 
 /** Publish only the standalone client. Never glob workspaces, profiles or credentials. */
@@ -243,9 +248,22 @@ function firstScreenBudget(): Plugin {
             isEntry: item.isEntry,
             facadeModuleId: item.facadeModuleId,
             imports: item.imports,
+            moduleIds: Object.keys(item.modules),
           },
         ];
       });
+      const forbidden = findForbiddenFirstScreenModules(chunks);
+      if (forbidden.length > 0) {
+        throw new Error(
+          [
+            "[GATE-ERROR] UI-FIRST-SCREEN-FORBIDDEN-MODULE at packages/web-react/src/lib/firstScreenBudget.ts",
+            `  Violation : ${describeForbiddenFirstScreenModules(forbidden)}`,
+            "  Why       : 已拆分出首屏的模块禁止静默回流进 index.html 静态闭包",
+            "  How to Fix: 改用对应轻量原语或动态 import，避免把大模块拽回首屏",
+            "  Re-verify : npm run build:web-react",
+          ].join("\n"),
+        );
+      }
       const report = firstScreenBudgetReport(chunks, FIRST_SCREEN_GZIP_BUDGET, (code) =>
         gzipSync(Buffer.from(code), { level: 9 }).length,
       );
