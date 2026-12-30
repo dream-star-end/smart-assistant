@@ -1,16 +1,10 @@
-import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PINNED_APP_ORIGIN, validateProfileOrigin } from '../src/security-policy.mjs'
+import { PINNED_APP_ORIGIN } from '../src/security-policy.mjs'
+import { personalReleaseTag } from '../src/updateSource.mjs'
 
-export function personalReleaseTag(version, origin) {
-  if (!origin?.startsWith('https://') || validateProfileOrigin(origin) !== origin ||
-      new URL(origin).hostname === new URL(PINNED_APP_ORIGIN).hostname) {
-    throw new Error('Expected a canonical HTTPS personal site origin')
-  }
-  return `desktop-v${version}-personal-${createHash('sha256').update(origin).digest('hex').slice(0, 16)}`
-}
+export { personalReleaseTag }
 
 export function targetForTag(tag, version, origin) {
   if (tag === `desktop-v${version}`) return { edition: 'commercial', origin: PINNED_APP_ORIGIN }

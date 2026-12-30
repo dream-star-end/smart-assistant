@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { PINNED_APP_ORIGIN } from './security-policy.mjs'
 import { compareSemver } from './updateChecker.mjs'
+import { matchesInstallSource } from './updateSource.mjs'
 
 const delays = [30_000, 120_000, 600_000, 1_800_000]
 const transient = new Set(['NETWORK_ERROR', 'STALL_TIMEOUT', 'HTTP_ERROR', 'ECONNRESET', 'EAI_AGAIN',
@@ -51,7 +52,7 @@ export function createUpdateRecovery(check, { schedule = setTimeout, clear = cle
 
 export function matchesDownloadedRelease(release, ready, origin) {
   return Boolean(release?.canDownloadInApp && release.newerRelease && release.origin === origin &&
-    origin === PINNED_APP_ORIGIN && ready?.status === 'ready' && ready.verified &&
+    matchesInstallSource(release) && ready?.status === 'ready' && ready.verified &&
     ready.targetVersion === release.latestVersion && ready.fileName === release.fileName &&
     ready.actualSha256 === release.sha256 && ready.expectedSha256 === release.sha256)
 }
@@ -60,7 +61,7 @@ export function matchesDownloadedRelease(release, ready, origin) {
 // native installer immediately before the handoff. A signed installation may
 // never be downgraded to an unsigned one (including via the manual path).
 export function installationMode(release, target, installed, currentVersion) {
-  if (!release?.canDownloadInApp || release.origin !== PINNED_APP_ORIGIN ||
+  if (!release?.canDownloadInApp || !matchesInstallSource(release) || target.origin !== release.origin ||
       release.currentVersion !== currentVersion || compareSemver(currentVersion, release.latestVersion) !== -1 ||
       !['trusted', 'unsupported', 'unsigned'].includes(installed) ||
       (installed === 'trusted' && !release.signed)) return 'blocked'

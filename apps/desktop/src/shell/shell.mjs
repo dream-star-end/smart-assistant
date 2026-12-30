@@ -180,7 +180,7 @@ export function computeUpdateUiModel({
   const upd = update && typeof update === 'object' ? update : null
   const newer = upd?.updateAvailable && upd.newerRelease !== false && Boolean(upd.latestVersion)
   const verTag = formatVersionTag(dl.targetVersion || (newer ? upd.latestVersion : null))
-  const hasBrowserUrl = Boolean(newer && !upd.commercialFeed && (upd.downloadUrl || upd.releasePageUrl))
+  const hasBrowserUrl = Boolean(newer && !upd.commercialFeed && !upd.personalFeed && (upd.downloadUrl || upd.releasePageUrl))
   const hasDirectDownloadUrl = Boolean(newer && (
     upd.canDownloadInApp === true ? upd.installerUrl :
     upd.canDownloadInApp == null && upd.downloadUrl && upd.downloadUrl !== upd.releasePageUrl &&
