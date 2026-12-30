@@ -265,6 +265,8 @@ for attempt in 1 2 3 4 5 6; do
 done
 eq "$(q "SELECT count(*) FROM event WHERE subject_id='$lid' AND event='callback-wait' AND detail='no_transport'")" 1 "one event per wait transition"
 eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE lease_id='$lid' AND phase='busy'")" 1 "one busy notice, no false delivery"
+eq "$(q "SELECT group_concat(phase,',') FROM (SELECT phase FROM release_notice_v1 WHERE lease_id='$lid' AND phase LIKE 'busy:%' ORDER BY revision)")" \
+  "busy:runtime_handoff,busy:verify_capacity,busy:verify_transition,busy:no_transport" "bounded public reasons follow real transitions; no train ID or tick spam"
 eq "$(q "SELECT transport_id||':'||deadline FROM outbox WHERE status='pending'")" "$original" "retry preserves transport and expiration"
 echo injected >"$T/mode"
 due; deliver_outbox; deliver_outbox

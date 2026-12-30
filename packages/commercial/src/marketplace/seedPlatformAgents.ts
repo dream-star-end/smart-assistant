@@ -709,6 +709,8 @@ export interface SeedPlatformAgentsResult {
 }
 
 export interface SeedPlatformAgentsDeps {
+  /** Stop between presets, never abandon an in-flight publish/approve. */
+  signal?: AbortSignal
   /** v5 公开模型集(用于 manifest.model 门控);与发布路由同源。缺省 → 跳过 seed。 */
   listPublicModels?: () => Array<{ id: string }>
   /** 平台 owner 用户 id;缺省自动取「最早的 active admin」。无 admin → 跳过。 */

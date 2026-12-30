@@ -6,6 +6,7 @@ export interface ReleaseNotice {
   revision: number;
   id: string;
   phase: string;
+  wait?: "runtime_handoff" | "verify_capacity" | "verify_transition" | "no_transport" | "awaiting_start" | null;
   recorded: string;
   policy: "notice" | "verify";
   incident?: string | null;

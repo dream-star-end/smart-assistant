@@ -23,6 +23,7 @@ AR_WATCH_BIN="${OC_V5_AUTORECOVER_WATCH_BIN:-/opt/openclaude/v5-selfhost-watch/w
 AR_ALERT_BIN="${OC_V5_AUTORECOVER_ALERT_BIN:-/opt/openclaude/v5-selfhost-watch/alert.sh}"
 AR_MANUAL_RECOVERY="${OC_V5_AUTORECOVER_MANUAL_RECOVERY:-/opt/openclaude/openclaude-v5-selfhost-releases/.manual-recovery-required}"
 AR_DISARM="${OC_V5_AUTORECOVER_DISARM:-/opt/openclaude/v5-selfhost-watch/watch-disarmed}"
+AR_DUAL_LOCK="${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-/var/lib/openclaude-v5-selfhost/dual-slot-recovery-required.json}"
 AR_ACTION_UNIT="${OC_V5_AUTORECOVER_ACTION_UNIT:-openclaude-v5-selfhost-autorecover-action}"
 AR_SURVIVOR_UNIT="${OC_V5_AUTORECOVER_SURVIVOR_UNIT:-openclaude-v5-selfhost-cutover-watch.service}"
 AR_SYSTEMD_RUN="${OC_V5_AUTORECOVER_SYSTEMD_RUN:-systemd-run}"
@@ -81,6 +82,7 @@ ar_incident_active() { # 输出原因列表;无事件则空
   t="$(ar_recovery_trains)" || return 1
   [[ -n "$t" ]] && why="$why train:$(tr '\n' ',' <<<"$t" | sed 's/,$//')"
   [[ -e "$AR_MANUAL_RECOVERY" || -L "$AR_MANUAL_RECOVERY" ]] && why="$why manual-recovery"
+  [[ -e "$AR_DUAL_LOCK" || -L "$AR_DUAL_LOCK" ]] && why="$why dual-slot-recovery"
   [[ -e "$AR_DISARM" || -L "$AR_DISARM" ]] && why="$why watch-disarmed"
   printf '%s' "${why# }"
 }
@@ -157,7 +159,7 @@ ar_sync() {
   existing="$(ar_get generation)"
   case "$why" in
     *train:*) signal=train ;;
-    *manual-recovery*) signal=manual-recovery ;;
+    *manual-recovery*|*dual-slot-recovery*) signal=manual-recovery ;;
     *watch-disarmed*) signal=watch-disarmed ;;
     '') [[ -n "$existing" ]] || signal=legacy ;;
   esac
@@ -471,6 +473,18 @@ autorecover_tick() {
     return 0
   fi
   if ar_unit_active "$AR_ACTION_UNIT.service"; then ar_log "上一个恢复动作仍在跑"; return 0; fi
+  # The watch proves availability, not the rollback tuple. Do not let a
+  # green watch close this incident or run a second restore over both slots.
+  # Only the verified rollback owner may archive this persistent lock.
+  if [[ "$why" == *dual-slot-recovery* || -e "$AR_DUAL_LOCK" || -L "$AR_DUAL_LOCK" ]]; then
+    if [[ -f "$AR_RESULT" ]]; then
+      ar_consume || return 1
+      ar_set last 0 || return 1
+    fi
+    ar_log "双槽回滚待核对，保留列车、在飞任务和两槽，禁止自动补偿"
+    ar_escalate "双槽回滚未核实；检查 frontdoor、PG、leader/VIP、在飞与版本指针，不能仅据健康绿解锁" || return 1
+    return 0
+  fi
   # 2 读上一个动作结果(先判结果再决定合并或结算 wait 区间,避免 wait 与 rc=75 重复计费或陈旧 last 截断 wait)
   if [[ -f "$AR_RESULT" ]]; then
     rc="$(sed -n 's/^rc=//p' "$AR_RESULT" | head -n1)"

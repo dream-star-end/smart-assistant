@@ -274,6 +274,73 @@ class SeedRefreshChecks(unittest.TestCase):
         self.assertTrue(d_lag.should_refresh)
         self.assertIn('node_stale=198.51.100.20', d_lag.reasons)
 
+    def test_guest_identity_and_partial_rollout_invalidate_even_same_seed(self):
+        from datetime import datetime, timezone
+        state = dict(seed_sha='a'*40, lock_sha='b'*64, rootfs_sha256='c'*64,
+                     updated_at=datetime.now(timezone.utc).isoformat())
+        entry = dict(state)
+        state['nodes'] = {'a': entry}
+        def plan(*files):
+            return self.mod.evaluate_refresh(state, 'a'*40, 'b'*64, files, expected_nodes=['a'])
+        self.assertFalse(plan().should_refresh)
+        for helper in ('v5_pool_image_builder.sh', 'v5_pool_peer.py'):
+            self.assertIn('seed_helper_changed', plan('scripts/lib/' + helper).reasons)
+        entry['rootfs_sha256'] = 'd'*64
+        self.assertIn('node_stale=a', plan().reasons)
+
+    def test_packed_image_requires_traversable_tool_directories_even_with_valid_digest(self):
+        from unittest.mock import patch
+        import hashlib
+        files = ('usr/bin/git', 'usr/bin/node', 'usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2',
+                 'usr/local/libexec/v5_pool_peer.py')
+        dirs = ('', '/usr', '/usr/bin', '/usr/lib', '/usr/lib/x86_64-linux-gnu',
+                '/usr/local', '/usr/local/libexec')
+        good = '\n'.join([f'drwxr-xr-x root/root 1 squashfs-root{d}' for d in dirs]
+                         + [f'-rwxr-xr-x root/root 1 squashfs-root/{name}' for name in files])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, 'run') as read:
+            image = Path(tmp) / 'image'
+            image.write_bytes(b'hsqs' + bytes(16))
+            read.return_value.stdout = good
+            digest, _ = self.mod.verify_rootfs_image(image)
+            self.assertEqual(digest, hashlib.sha256(image.read_bytes()).hexdigest())
+            for broken in (good.replace('drwxr-xr-x root/root 1 squashfs-root/usr/bin',
+                                        'drwx------ root/root 1 squashfs-root/usr/bin'),
+                           good.replace('drwxr-xr-x', 'drwxrwxrwx'), good.rsplit('\n', 1)[0]):
+                read.return_value.stdout = broken
+                with self.assertRaises(ValueError):
+                    self.mod.verify_rootfs_image(image)
+
+    def test_refresh_defers_locked_endpoints_and_rechecks_after_upload(self):
+        from unittest.mock import patch
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = self.mod.BrokerConfig(remote_host='198.51.100.10', skip_commercial_queue_check=True,
+                                        dispatch_lock_path=root/'broker.lock', disabled_flag=root/'off')
+            node = self.mod.discover_pool_nodes(cfg, {})[0]
+            tag = hashlib.sha256(node.host.encode()).hexdigest()
+            endpoint = root / ('broker.node-' + tag)
+            def refresh():
+                self.mod.sync_idle_node(node, root/'image', 'a'*64, cfg, root/'queue')
+            for path in (endpoint, cfg.dispatch_lock_path):
+                with self.mod._try_lock(path), patch.object(subprocess, 'run') as send:
+                    with self.assertRaisesRegex(self.mod.RefreshDeferred, 'dispatch_busy'):
+                        refresh()
+                    send.assert_not_called()
+            busy = dict(ok=True, busy=True, admissible=True, host_mode='standalone')
+            with patch.object(self.mod, 'probe_node_status', return_value=busy), \
+                    patch.object(subprocess, 'run') as send:
+                send.return_value.returncode = 75
+                with self.assertRaisesRegex(self.mod.RefreshDeferred, 'node_busy'):
+                    refresh()
+                self.assertEqual([c.args[0][0] for c in send.call_args_list], ['scp', 'ssh'])
+                script = send.call_args.args[0][-1]
+                self.assertIn('[ 0 = 1 ] || exit 75;', script)
+                for guard in ('ingress-run.lock', 'ingress-deps.lock', 'systemctl show', 'find /var/lib'):
+                    self.assertLess(script.index(guard), script.index('mv -f'))
+            # Parse the exact generated remote shell locally, without executing it.
+            subprocess.run(['/bin/sh', '-n', '-c', script], check=True)
+
     def test_commercial_node_skipped_during_release_or_not_admissible(self):
         from datetime import datetime, timezone
         import sqlite3

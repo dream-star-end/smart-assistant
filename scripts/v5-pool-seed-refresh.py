@@ -20,6 +20,7 @@ not in --dry-run mode:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import fcntl
@@ -50,6 +51,7 @@ from v5_pool_broker import (
     STATUS_LINE_LIMIT,
     SshIngressTransport,
     _load_env_file,
+    _try_lock,
     _validate_endpoint_ip,
     config_from_env as broker_config_from_env,
     encode as broker_encode,
@@ -68,6 +70,8 @@ SAFE_USER_RE = re.compile(r'^[a-z_][a-z0-9_-]{0,31}$')
 SEED_HELPER_PATHS = frozenset({
     'scripts/lib/build-v5-worktree-tsc-seed.mjs',
     'scripts/lib/v5_pool_seed.mjs',
+    'scripts/lib/v5_pool_image_builder.sh',
+    'scripts/lib/v5_pool_peer.py',
 })
 
 
@@ -191,7 +195,10 @@ def evaluate_refresh(
                 entry = nodes_map.get(host)
                 node_sha = entry.get('seed_sha') if isinstance(entry, dict) else None
                 node_lock = entry.get('lock_sha') if isinstance(entry, dict) else None
-                if node_sha != prev_seed_sha or node_lock != lock_sha:
+                rootfs = state.get('rootfs_sha256')
+                image_stale = rootfs is not None and (
+                    not isinstance(entry, dict) or entry.get('rootfs_sha256') != rootfs)
+                if node_sha != prev_seed_sha or node_lock != lock_sha or image_stale:
                     reasons.append(f'node_stale={host}')
 
     age_str = f'{age_days:.2f}' if age_days is not None else 'none'
@@ -456,17 +463,17 @@ def check_node_eligible(
     status = status_probe_fn(node)
     if not isinstance(status, dict) or status.get('ok') is not True:
         return False, 'status_unavailable'
-    if status.get('busy') is True:
+    if status.get('busy') is not False:
         return False, 'node_busy'
 
     host_mode = status.get('host_mode')
     if node.commercial:
-        if host_mode is not None and host_mode != 'commercial':
+        if host_mode != 'commercial':
             return False, 'host_mode_mismatch'
         if status.get('admissible') is not True:
             return False, 'commercial_not_admissible'
     else:
-        if host_mode is not None and host_mode not in ('standalone', 'site_db_shared'):
+        if host_mode not in ('standalone', 'site_db_shared'):
             return False, 'host_mode_mismatch'
         if status.get('admissible') is not True:
             return False, 'node_not_admissible'
@@ -523,6 +530,26 @@ def verify_rootfs_image(rootfs_path: Path) -> tuple[str, int]:
             if not chunk:
                 break
             h.update(chunk)
+    # Inspect *packed* metadata independently of the builder's unprivileged
+    # chroot probe. A stale builder under UMask=0077 used to ship 0700
+    # directories and a perfectly valid SHA, breaking both nodes at once.
+    tools = ('usr/bin/git', 'usr/bin/node', 'usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2',
+             'usr/local/libexec/v5_pool_peer.py')
+    listing = subprocess.run(
+        ['/usr/bin/unsquashfs', '-ll', str(rootfs_path), *tools],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        check=True, timeout=30, text=True, env={'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'})
+    required = {Path('squashfs-root') / tool for tool in tools}
+    required.update(parent for tool in tuple(required) for parent in tool.parents if parent != Path('.'))
+    for line in listing.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 2 or Path(fields[-1]) not in required:
+            continue
+        if not re.fullmatch(r'[-d]r[w-]xr-xr-x', fields[0]) or fields[1] != 'root/root':
+            raise ValueError('guest tools inaccessible or unsafe')
+        required.remove(Path(fields[-1]))
+    if required:
+        raise ValueError('guest tool metadata incomplete')
     return h.hexdigest(), st.st_size
 
 
@@ -710,7 +737,31 @@ def _ssh_base_opts(node: PoolNode) -> list[str]:
     return opts
 
 
-def sync_rootfs_to_node(node: PoolNode, rootfs_path: Path, rootfs_sha256: str) -> None:
+class RefreshDeferred(Exception):
+    """An occupied node must retain both its current image and its state."""
+
+
+def sync_idle_node(node, rootfs_path, rootfs_sha256, cfg, queue_db):
+    """Follow broker lock order; never block a running job, or reserve its peers."""
+    with ExitStack() as held:
+        fence = fcntl.LOCK_SH if cfg.skip_commercial_queue_check else fcntl.LOCK_EX
+        tag = hashlib.sha256(node.host.encode('utf-8')).hexdigest()
+        for path, mode in ((cfg.dispatch_lock_path, fence),
+                           (cfg.dispatch_lock_path.with_suffix('.node-' + tag), fcntl.LOCK_EX)):
+            lock = _try_lock(path, mode)
+            if lock is None:
+                raise RefreshDeferred('dispatch_busy')
+            held.enter_context(lock)
+        def eligible():
+            if os.path.lexists(cfg.disabled_flag):
+                return False, 'disabled'
+            return check_node_eligible(node, queue_db, lambda n: probe_node_status(n, cfg))
+        if os.path.lexists(cfg.disabled_flag):
+            raise RefreshDeferred('disabled')
+        sync_rootfs_to_node(node, rootfs_path, rootfs_sha256, recheck=eligible)
+
+
+def sync_rootfs_to_node(node: PoolNode, rootfs_path: Path, rootfs_sha256: str, *, recheck) -> None:
     """Copy guest-rootfs.sqfs to .tmp via scp, verify remote sha256, and atomic mv."""
     if not HEX64_RE.fullmatch(rootfs_sha256):
         raise ValueError('invalid rootfs sha256')
@@ -730,6 +781,10 @@ def sync_rootfs_to_node(node: PoolNode, rootfs_path: Path, rootfs_sha256: str) -
         timeout=300,
     )
 
+    # An upload can take minutes. Recheck production release intent, current
+    # permit and peer scope before promotion; the remote trap discards a
+    # staged image on refusal. Never stop a service or touch a job directory.
+    ok, reason = recheck()
     remote_script = (
         'set -eu; '
         f'tmp={shlex.quote(tmp_img)}; '
@@ -738,6 +793,7 @@ def sync_rootfs_to_node(node: PoolNode, rootfs_path: Path, rootfs_sha256: str) -
         f'dsha={shlex.quote(final_sha)}; '
         f'want={shlex.quote(rootfs_sha256)}; '
         'trap \'rm -f -- "$tmp" "$tsha"\' EXIT; '
+        f'[ {int(ok is True)} = 1 ] || exit 75; '
         'got=$(sha256sum -- "$tmp" | awk \'{print $1}\'); '
         '[ "$got" = "$want" ] || { echo "sha256 mismatch: $got != $want" >&2; exit 1; }; '
         'chmod 0444 -- "$tmp"; '
@@ -745,16 +801,27 @@ def sync_rootfs_to_node(node: PoolNode, rootfs_path: Path, rootfs_sha256: str) -
         'printf \'%s  guest-rootfs.sqfs\\n\' "$want" > "$tsha"; '
         'chmod 0444 -- "$tsha"; '
         'chown 0:0 -- "$tsha" 2>/dev/null || true; '
+        'umask 077; '
+        'exec 8>>/run/oc-v5-pool/ingress-run.lock; flock -n 8 || exit 75; '
+        'exec 9>>/run/oc-v5-pool/ingress-deps.lock; flock -n 9 || exit 75; '
+        'active=$(systemctl show -p ActiveState --value oc-v5-pool.service); '
+        '[ "$active" = inactive ] || exit 75; '
+        'jobs=$(find /var/lib/oc-v5-pool/jobs -mindepth 1 -maxdepth 1 -print -quit); '
+        '[ -z "$jobs" ] || exit 75; '
         'mv -f -- "$tmp" "$dst"; '
         'mv -f -- "$tsha" "$dsha"; '
         'trap - EXIT'
     )
-    subprocess.run(
+    result = subprocess.run(
         ['ssh', '-T', '-n', *opts, target, remote_script],
         stdin=subprocess.DEVNULL,
-        check=True,
+        check=False,
         timeout=60,
     )
+    if result.returncode == 75:
+        raise RefreshDeferred('ingress_busy' if ok else reason)
+    if result.returncode or not ok:
+        raise RuntimeError('guest image promotion not confirmed')
 
 
 def distribute_rootfs_to_nodes(
@@ -770,7 +837,7 @@ def distribute_rootfs_to_nodes(
     force: bool = False,
     status_probe_fn,
     release_queue_idle_fn=release_queue_idle,
-    sync_node_fn=sync_rootfs_to_node,
+    sync_node_fn,
 ) -> tuple[dict[str, dict], list[str], list[tuple[str, str]], list[tuple[str, str]]]:
     """Distribute rootfs to eligible nodes while protecting active commercial nodes.
 
@@ -813,6 +880,11 @@ def distribute_rootfs_to_nodes(
 
         try:
             sync_node_fn(node, rootfs_path, rootfs_sha256)
+        except RefreshDeferred as exc:
+            node_states[node.host] = dict(prev, commercial=node.commercial,
+                                          last_skip_reason=str(exc), last_skip_at=now_iso)
+            skipped.append((node.host, str(exc)))
+            continue
         except Exception as exc:
             preserved = dict(prev)
             preserved['commercial'] = node.commercial
@@ -1008,7 +1080,7 @@ def main(argv: list[str] | None = None) -> int:
                 force=args.force,
                 status_probe_fn=lambda n: probe_node_status(n, cfg),
                 release_queue_idle_fn=release_queue_idle,
-                sync_node_fn=sync_rootfs_to_node,
+                sync_node_fn=lambda n, p, digest: sync_idle_node(n, p, digest, cfg, release_queue_db),
             )
 
             next_state = dict(state) if isinstance(state, dict) else {}

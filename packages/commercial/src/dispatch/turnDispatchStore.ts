@@ -519,7 +519,7 @@ export async function casToTerminal(
   const row = res.rows.length === 0 ? null : mapRow(res.rows[0]!)
   // Default-off replay checkpoint. No listener means no log, metric, or alert.
   if (row) {
-    if (row.agentContainerId != null) noteImageTurnEnd(row.agentContainerId)
+    if (row.agentContainerId != null) noteImageTurnEnd(row.agentContainerId, 'turn', row.dispatchId)
     runG8ReplayCheckpoint(g8TurnEndCheckpointInput(row))
     await dispatchOcpLifecycle(q, row.dispatchId, () =>
       recordOcpDispatchTerminal(q, {

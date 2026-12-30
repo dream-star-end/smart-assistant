@@ -2073,6 +2073,7 @@ chmod +x "$WT14/node_modules/.bin/tsc"
 
 cat > "${BIN_14}/npm" <<EOF
 #!/usr/bin/env bash
+printf 'REENTRY_GUARD:%s\n' "\${OC_V5_WORKTREE_AUTO_POOL_ACTIVE:-}" >> "${LOCAL_LOG_14}"
 printf 'LOCAL_NPM:%s\n' "\$*" >> "${LOCAL_LOG_14}"
 printf 'local-npm:%s\n' "\$*"
 EOF
@@ -2238,6 +2239,7 @@ for fail_rc in 75 2; do
   assert_eq "14f: web-ts pool rc=${fail_rc} falls back to local heavy slot (rc=0)" "0" "$rc14_fb"
   assert_contains "14f: web-ts attempted pool first (rc=${fail_rc})" "--host-direct --remote-only --allow-dirty web-ts" "$(cat "$POOL_LOG_14")"
   assert_contains "14f: web-ts executed original local command (rc=${fail_rc})" "LOCAL_NPM:run typecheck --workspace packages/web-react" "$(cat "$LOCAL_LOG_14")"
+  assert_contains "14f: no second remote wait while holding the local slot (rc=${fail_rc})" "REENTRY_GUARD:1" "$(cat "$LOCAL_LOG_14")"
 
   : > "$POOL_LOG_14"; : > "$LOCAL_LOG_14"
   rc14_fbs=0

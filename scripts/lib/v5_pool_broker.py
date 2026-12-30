@@ -487,8 +487,12 @@ class _Node:
     host: str = ''
 
     def backoff(self):
-        self.failures = min(4, self.failures + 1)
-        self.retry_after = time.monotonic() + 15 * 2 ** (self.failures - 1)
+        # A quick STATUS does not prove the guest can boot or run. Keep
+        # failures until a real validated result; allow one half-open RUN
+        # under the existing node lock, never a second RUN for this request.
+        delays = (15, 120, 600, 900)
+        self.failures = min(len(delays), self.failures + 1)
+        self.retry_after = time.monotonic() + delays[self.failures - 1]
 
 
 def _validate_endpoint_ip(host, seen):
@@ -730,7 +734,7 @@ class BrokerServer:
             with ThreadPoolExecutor(max_workers=len(eligible)) as pool:
                 for node, answer in zip(eligible, pool.map(lambda n: self._probe(n, lock_sha), eligible)):
                     probes[node.index] = answer
-        ranked = [(state != 'warm', ms // 100, node.last_used, node.index)
+        ranked = [(node.failures, state != 'warm', ms // 100, node.last_used, node.index)
                   for node, (state, ms) in zip(self.nodes, probes) if state in ('warm', 'cold')]
         event.busy_nodes = {idx for idx, (state, _) in enumerate(probes) if state == 'busy'}
         selected = min(ranked)[-1] if ranked else None

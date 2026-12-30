@@ -12,7 +12,11 @@ SHA = re.compile(r"[0-9a-f]{40}")
 HOST = re.compile(
     r"(?:docs/|scripts/|deploy/|evals/|\.github/|packages/web-react/|"
     r"packages/commercial/(?:scripts/|src/(?:http|ws)/))"
-    r".+|(?:^|.*/)(?:SKILL\.md|[^/]+\.md)$"
+    r".+|(?:^|.*/)(?:SKILL\.md|[^/]+\.md)$|"
+    # The same release receipt is rendered in the client, admitted by the
+    # Master listener and read from PG. None are part of the container build.
+    r"packages/client-core/src/chat/pure\.ts|"
+    r"packages/commercial/src/(?:bootstrap/proxy/controlAndDesktopListeners|db/sessions/releaseVerifyLoad)\.ts"
 )
 TEST = re.compile(
     r"(?:packages/[\w./-]+/(?:__tests__|tests)/[\w./-]+\.(?:test|spec)\.[cm]?[jt]sx?|"

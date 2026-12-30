@@ -2026,6 +2026,9 @@ SQL
         wait_kind="$reason"
       fi
       _last_session_delivery_outcome="$wait_kind"
+      # A display-only receipt; never expose transport errors or train IDs.
+      # Reconcile an old generic busy receipt once, not on every worker tick.
+      local wait_phase="busy:${wait_kind%%:*}"
       lease_tx <<SQL || true
 BEGIN IMMEDIATE;
 INSERT INTO event(subject_id,event,actor,detail,created_at)
@@ -2034,12 +2037,15 @@ INSERT INTO event(subject_id,event,actor,detail,created_at)
    AND last_error IS NOT '$wait_kind';
 -- Original in_flight notices belong to the existing v1 receipt trigger.
 INSERT INTO release_notice_v1(lease_id,phase)
- SELECT o.lease_id,'busy' FROM outbox o JOIN release_subscription_v1 s
+ SELECT o.lease_id,CASE WHEN o.kind='satisfied' AND s.on_success='verify'
+   THEN '$wait_phase' ELSE 'busy' END FROM outbox o JOIN release_subscription_v1 s
  ON s.lease_id=o.lease_id AND s.session_key=o.target
  WHERE o.id='$(lease_q "$id")' AND o.transport_id='$(lease_q "$tid")' AND o.target_kind='session' AND o.status='pending'
    AND '$wait_kind'<>'in_flight'
-   AND coalesce(o.last_error,'') NOT GLOB 'verify_transition:[0-9]*'
-   AND coalesce(o.last_error,'') NOT IN ('in_flight','runtime_handoff','verify_capacity','no_transport','awaiting_start');
+   AND CASE WHEN o.kind='satisfied' AND s.on_success='verify' THEN
+     (SELECT phase FROM release_notice_v1 WHERE lease_id=o.lease_id ORDER BY revision DESC LIMIT 1) IS NOT '$wait_phase'
+   ELSE coalesce(o.last_error,'') NOT GLOB 'verify_transition:[0-9]*'
+     AND coalesce(o.last_error,'') NOT IN ('in_flight','runtime_handoff','verify_capacity','no_transport','awaiting_start') END;
 UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+15 seconds'),
  last_error='$wait_kind' WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session';
 COMMIT;
@@ -2265,7 +2271,8 @@ main() {
   fi
   # 未决恢复只挡同资源发车；结算、投递和 PR 查账照常。
   if (( cnt_open_trains > 0 || cnt_incidents > 0 )) ||
-     [[ -e "$AR_MANUAL_RECOVERY" || -L "$AR_MANUAL_RECOVERY" || -e "$AR_DISARM" || -L "$AR_DISARM" || -f "$AR_INCIDENT" ]]; then
+     [[ -e "$AR_MANUAL_RECOVERY" || -L "$AR_MANUAL_RECOVERY" || -e "$AR_DUAL_LOCK" || -L "$AR_DUAL_LOCK" ||
+        -e "$AR_DISARM" || -L "$AR_DISARM" || -f "$AR_INCIDENT" ]]; then
     autorecover_tick || wlog "autorecover tick 异常(下 tick 重试)"
     mutated_early=1
   else
@@ -2336,7 +2343,9 @@ main() {
   fi
   # Only accelerate already-blocked verification. Never delay failure delivery
   # or train dispatch to compute a scope. Missing evidence keeps the full gate.
-  if [[ "$DRY" == 0 && "$AR_BLOCK_DISPATCH" == 0 ]] && (( cnt_due_outbox > 0 && cnt_open_trains == 0 )) &&
+  # The early pass reschedules blocked rows for +15s. A refreshed count
+  # can be zero even when this tick just observed a writer barrier.
+  if [[ "$DRY" == 0 && "$AR_BLOCK_DISPATCH" == 0 ]] && (( (cnt_due_outbox > 0 || ${#early_ids[@]} > 0) && cnt_open_trains == 0 )) &&
      [[ "$(lease_sql "SELECT 1 FROM outbox WHERE status='pending' AND kind='satisfied' AND target_kind='session' AND last_error='runtime_handoff' LIMIT 1;" 2>/dev/null || true)" == 1 ]]; then
     local committed_sha
     if committed_sha="$(lease_live_committed_sha 2>/dev/null)"; then

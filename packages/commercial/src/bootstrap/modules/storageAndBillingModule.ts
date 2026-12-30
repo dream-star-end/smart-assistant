@@ -35,6 +35,7 @@ import { literatureSkillSlotProvider } from "../../literatureSkill.js";
 import { rootLogger } from "../../logging/logger.js";
 import { createPaymentGatewayFromConfig } from "../../payment/gateway.js";
 import { createDualMasterLeadership } from "../leaderBundleBootstrap.js";
+import { isSelfhostFlavor } from "../../flavor/commercialSchedulerPolicy.js";
 import type { CommercialBootstrapModule } from "../moduleRegistry.js";
 import { installMasterProviderOperations } from "../providerOperations.js";
 import { installPgSessionsRuntimeDeps } from "../pgSessionsRuntimeDeps.js";
@@ -188,6 +189,7 @@ export function createStorageAndBillingModule(): CommercialBootstrapModule<Comme
       const leadership = createDualMasterLeadership({
         env,
         runtimeChannel,
+        selfhost: isSelfhostFlavor(flavorIdentity),
         unregisterMutator: ctx.unregisterMutator,
         getSeedPlatformAgentsForLeadership: () => ctx.seedPlatformAgentsForLeadership,
         getCronOriginBridge: () => ctx.cronOriginBridgeRef,

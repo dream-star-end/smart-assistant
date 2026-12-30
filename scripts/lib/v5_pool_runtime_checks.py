@@ -297,6 +297,28 @@ class PermitDaemonTests(unittest.TestCase):
         released = json.loads(cfg.permit_path.read_text(encoding='ascii'))
         self.assertEqual(released['job'], '')
 
+    def test_shared_pg_latency_requires_stable_window_before_new_admission(self):
+        cfg = self._cfg()
+        cfg.host_mode = 'site_db_shared'
+        def sample(_cfg, starting=True):
+            return permit_mod.ProbeResult('boot', 22, True, True, True, False, True)
+        daemon = permit_mod.PermitDaemon(cfg, probe_fn=sample)
+        self.assertTrue(daemon.handle_ctl({'op': 'acquire', 'job': JOB_A})['ok'])
+        slow = sample(cfg)
+        slow.latency_ok = False
+        slow.reasons = ['site_db pg slow']
+        with patch.object(permit_mod.time, 'monotonic', return_value=10), \
+                patch.object(daemon, 'probe_fn', return_value=slow):
+            self.assertFalse(daemon.tick()[0].admissible)
+            self.assertIsNone(daemon.active_job)
+        # A lucky next SELECT must not advertise the unstable host or admit a direct claim.
+        with patch.object(permit_mod.time, 'monotonic', return_value=129):
+            self.assertFalse(daemon.handle_ctl({'op': 'status'})['admissible'])
+            self.assertFalse(daemon.handle_ctl({'op': 'acquire', 'job': JOB_B})['ok'])
+        with patch.object(permit_mod.time, 'monotonic', return_value=131):
+            self.assertTrue(daemon.handle_ctl({'op': 'status'})['admissible'])
+            self.assertTrue(daemon.handle_ctl({'op': 'acquire', 'job': JOB_B})['ok'])
+
     def test_standalone_and_site_db_shared_modes(self):
         # Missing all commercial files/probes must still pass in standalone and site_db_shared
         missing = self.root / 'does-not-exist'

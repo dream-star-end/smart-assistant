@@ -393,6 +393,26 @@ describe('seedPlatformSkills — bundle 收集与路径解析', () => {
 })
 
 describe('seedPlatformSkills — 幂等编排与隔离保护', () => {
+  test('换主时排净当前技能，不在原槽开始后续技能，也不返回整批成功', async () => {
+    const controller = new AbortController()
+    const events: string[] = []
+    const defs = PLATFORM_OFFICIAL_SKILL_DEFS.slice(0, 2)
+    await assert.rejects(
+      seedPlatformSkills({
+        ownerUserId: 1, defs, signal: controller.signal,
+        publishSkillVersion: async ({ slug }) => {
+          events.push('publish:' + slug)
+          controller.abort()
+          return { versionId: '1' }
+        },
+        approvePlatformVersion: async slug => { events.push('approve:' + slug) },
+        setListingFeaturedRank: async slug => { events.push('rank:' + slug) },
+      }),
+      { name: 'AbortError' },
+    )
+    assert.deepEqual(events, ['publish:', 'approve:', 'rank:'].map(s => s + defs[0]!.slug))
+  })
+
   test('首次运行全量 48 个 publish + approve(skill) + setListingFeaturedRank；二次重复运行干净 noop', async () => {
     const published = new Map<string, { artifactHash: string; ownerUserId: number }>()
     const approved: Array<{ slug: string; version: string; hash: string; kind?: string }> = []

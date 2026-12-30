@@ -151,6 +151,50 @@ class RouterChecks(unittest.TestCase):
         self.assertEqual(self.server.dispatch_request(dict(REQ, nonce='f'*32))['rc'], 0)
         self.assertEqual(self.server.nodes[0].failures, 0)
 
+    def test_bad_run_cannot_win_with_fast_status_and_backoff_is_bounded(self):
+        a, b = self.server.nodes
+        self.a.answer = broker.UNAVAILABLE
+        with patch.object(broker.time, 'monotonic', return_value=100):
+            self.assertIsNone(self.server.dispatch_request(REQ))
+            self.assertEqual(self.a.commands, ['STATUS', 'RUN'])
+            self.assertEqual(a.retry_after, 115)
+        with patch.object(self.server, '_probe', side_effect=lambda n, _: ('warm', 900 if n is b else 1)):
+            self.assertEqual(self.server.dispatch_request(REQ), dict(REQ, rc=0))
+        self.assertEqual(self.b.commands, ['STATUS', 'RUN'])
+        # Only a valid guest response (even rc!=0), not a fresh STATUS, closes the circuit.
+        self.b.status['admissible'] = False
+        for start, delay in ((200, 120), (400, 600), (1200, 900), (2200, 900)):
+            with patch.object(broker.time, 'monotonic', return_value=start):
+                self.assertIsNone(self.server.dispatch_request(REQ))
+                self.assertEqual(a.retry_after, start + delay)
+                count = len(self.a.commands)
+                self.assertIsNone(self.server.dispatch_request(REQ))
+                self.assertEqual(len(self.a.commands), count)
+        with patch.object(broker.time, 'monotonic', return_value=3200):
+            self.a.answer = 2
+            self.assertEqual(self.server.dispatch_request(REQ), dict(REQ, rc=2))
+            self.assertEqual((a.failures, a.retry_after), (0, 0))
+
+    def test_deploy_outage_guard_uses_only_recent_run_results_before_any_snapshot(self):
+        spec = importlib.util.spec_from_file_location('web', Path(__file__).with_name('v5-selfhost-pool-web-ts.py'))
+        web = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(web)
+        event = 'pool_dispatch_v1 profile=web-ts route='
+        bad = event + 'unavailable stage=run reason=unavailable elapsed_ms=30210 rc=-'
+        ok = event + 'guest stage=run reason=completed elapsed_ms=323121 rc=2'
+        busy = event + 'unavailable stage=admission reason=busy elapsed_ms=5 rc=-'
+        with patch.object(web.subprocess, 'run') as call, \
+                patch.object(web, 'verify_web_ts_via_pool', return_value=(0, 50)) as verify:
+            for lines in ([bad, bad, busy], [bad, bad, bad, ok], [bad, ok, bad], [bad, bad, ok + ' corrupt']):
+                call.return_value.stdout = '\n'.join(lines).encode()
+                self.assertEqual(web.main(['repo', 'sha', 'staging']), 0)
+            verify.reset_mock()
+            call.return_value.stdout = '\n'.join([bad, busy, bad, ok + ' junk', bad]).encode()
+            self.assertEqual(web.main(['repo', 'sha', 'staging']), 75)
+            verify.assert_not_called()
+            self.assertLessEqual(call.call_args.kwargs['timeout'], 2)
+            self.assertIn('1 hour ago', call.call_args.args[0])
+
     def test_ambiguous_result_never_replayed_or_accepted(self):
         self.b.status.update(deps=[])
         for malformed in (TimeoutError('private'), b'', b'not-json\n', dict(REQ, nonce='9'*32, rc=0)):

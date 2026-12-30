@@ -125,12 +125,14 @@ async function coldChange(
 
 async function inspectBoundary(deps: V3SupervisorDeps, s: V3ContainerStatus, release: string) {
   // A visible row might be a terminal CAS still awaiting commit. Count any
-  // such row as busy. Only two non-updating rows can relax the browser hint.
-  const r = await deps.pool.query<{version: string; busy: boolean; overlap: boolean}>(
-    `SELECT lock_version::text AS version, active.n > 0 AS busy, active.steady > 1 AS overlap
+  // such row as busy. Return one stable reader's identity solely to distinguish
+  // an unrelated long turn from the final CAS that woke this check.
+  const r = await deps.pool.query<{version: string; busy: boolean; overlap: boolean; reader: string | null}>(
+    `SELECT lock_version::text AS version, active.n > 0 AS busy, active.steady > 1 AS overlap, active.reader
       FROM deploy_state CROSS JOIN (
-        SELECT count(*) AS n, count(*) FILTER (WHERE steady) AS steady FROM (
-          SELECT xmax = 0 AS steady FROM turn_dispatches
+        SELECT count(*) AS n, count(*) FILTER (WHERE steady) AS steady,
+               min(dispatch_id::text) FILTER (WHERE steady) AS reader FROM (
+          SELECT dispatch_id, xmax = 0 AS steady FROM turn_dispatches
            WHERE agent_container_id=$1::bigint AND status IN ('admitted','accepted','rejecting')
            LIMIT 2
         ) AS visible
@@ -139,6 +141,11 @@ async function inspectBoundary(deps: V3SupervisorDeps, s: V3ContainerStatus, rel
     [String(s.containerId), release],
   );
   return r.rows[0];
+}
+
+function allowOtherTurns(id: number, edge: symbol | undefined, snapshot: { overlap: boolean; reader: string | null }) {
+  if (snapshot.overlap) withdrawImageYield(id, edge);
+  else if (snapshot.reader) withdrawImageYield(id, edge, snapshot.reader);
 }
 
 // Parallel read-only preflight, before any browser or gateway is parked.
@@ -158,13 +165,19 @@ async function handoff(
   readPointer: typeof sealedPointer, readAbi: typeof sealedBootAbi,
 ): Promise<"defer" | "removed"> {
   const id = status.containerId;
-  const edge = imageBoundaryEdge(id);
+  let edge = imageBoundaryEdge(id);
   const desired = resolveReadyDesiredRuntime(deps);
   if (!desired) { atImageBoundary(id); return "defer"; }
   const raw = await readPointer(deps);
   const change = await coldChange(deps, status, raw, readAbi);
   if (edge !== imageBoundaryEdge(id)) return "defer";
   if (!change) { atImageBoundary(id); return "defer"; }
+  // Arm before querying PG: the last terminal may commit between the
+  // snapshot and its delivery. Never wait another sweep for that edge.
+  if (!edge) {
+    atImageBoundary(id, retry);
+    edge = imageBoundaryEdge(id);
+  }
   const snapshot = await inspectBoundary(deps, status, release);
   if (edge !== imageBoundaryEdge(id)) return "defer";
   if (!snapshot?.version) { atImageBoundary(id); return "defer"; }
@@ -175,7 +188,10 @@ async function handoff(
     }
     return "defer" as const;
   };
-  if (snapshot.busy !== false) return defer();
+  if (snapshot.busy !== false) {
+    allowOtherTurns(id, edge, snapshot);
+    return defer();
+  }
 
   const ready = await checkHandoffTarget(deps, status, desired.imageId);
   if (edge !== imageBoundaryEdge(id)) return "defer";
@@ -270,10 +286,15 @@ export function makeImageHandoff(
     try {
       const current = await getV3ContainerStatus(deps, uid);
       if (current?.dockerContainerId !== expected) return;
-      const edge = imageBoundaryEdge(current.containerId);
+      let edge = imageBoundaryEdge(current.containerId);
       if (!await coldChange(deps, current, await readPointer(deps), readAbi)) {
         if (imageBoundaryEdge(current.containerId) === edge) atImageBoundary(current.containerId);
         return;
+      }
+      if (imageBoundaryEdge(current.containerId) !== edge) return;
+      if (!edge) {
+        atImageBoundary(current.containerId, () => resume(uid, expected));
+        edge = imageBoundaryEdge(current.containerId);
       }
       // Discovery must not turn a busy PG row into periodic foreground
       // readiness/self-heal attempts. The singleflight repeats this check.
@@ -282,7 +303,7 @@ export function makeImageHandoff(
       if (!snapshot?.version) { atImageBoundary(current.containerId); return; }
       if (snapshot.busy !== false) {
         atImageBoundary(current.containerId, () => resume(uid, expected));
-        if (snapshot.overlap) withdrawImageYield(current.containerId, edge);
+        allowOtherTurns(current.containerId, edge, snapshot);
         cancelImageReservation(current.containerId);
         return;
       }
@@ -316,7 +337,7 @@ export function makeImageHandoff(
     // Coalesce same-tick ready probes with the terminal path. A first arm
     // also covers a terminal that raced this initial observation.
     if (!snapshot.busy || !edge) signalImageBoundary(id, 0);
-    if (snapshot.overlap) withdrawImageYield(id, edge);
+    allowOtherTurns(id, edge, snapshot);
     const armed = imageBoundaryEdge(id);
     return snapshot.busy === true && armed ? { id, edge: armed, raw } : true;
   };
