@@ -11,6 +11,7 @@
 // 已彻底退役(memdir — Core 记忆改为直接文件编辑)。切勿在此回加。
 import { TASKBOARD_TICKET_PRIORITIES, TASKBOARD_TICKET_SEVERITIES, TASKBOARD_TICKET_STATUSES, TASKBOARD_TICKET_TYPES } from './taskboardEnums.js'
 import { skillLearnFields } from './skillLearnArgs.js'
+import { EXPERIENCE_DEFAULTS } from '@openclaude/protocol'
 
 export const TOOLS = [
   {
@@ -558,14 +559,14 @@ export const TOOLS = [
   },
   {
     name: 'oc_grep',
-    description: '用 rg 按内容搜索(默认 80 条,上限 200;无命中返回 no matches)。',
+    description: `用 rg 按内容搜索(默认 ${EXPERIENCE_DEFAULTS.grepDefault.value} 条,上限 ${EXPERIENCE_DEFAULTS.grepMax.value};无命中返回 no matches)。`,
     inputSchema: {
       type: 'object',
       properties: {
         pattern: { type: 'string', description: 'rg 正则' },
         path: { type: 'string', description: '目标路径(容器仓库为 /opt/openclaude)' },
         glob: { type: 'string', description: '如 *.ts' },
-        max_matches: { type: 'number', minimum: 1, maximum: 200 },
+        max_matches: { type: 'number', minimum: 1, maximum: EXPERIENCE_DEFAULTS.grepMax.value },
       },
       required: ['pattern'],
       additionalProperties: false,
@@ -573,13 +574,13 @@ export const TOOLS = [
   },
   {
     name: 'oc_glob',
-    description: '用 rg --files 按文件名查找(跳过 .git;默认 200,上限 500)。',
+    description: `用 rg --files 按文件名查找(跳过 .git;默认 ${EXPERIENCE_DEFAULTS.globDefault.value},上限 ${EXPERIENCE_DEFAULTS.globMax.value})。`,
     inputSchema: {
       type: 'object',
       properties: {
         pattern: { type: 'string', description: 'glob 如 **/*.ts' },
         path: { type: 'string', description: '目录(容器仓库为 /opt/openclaude)' },
-        max_results: { type: 'number', minimum: 1, maximum: 500 },
+        max_results: { type: 'number', minimum: 1, maximum: EXPERIENCE_DEFAULTS.globMax.value },
       },
       required: ['pattern'],
       additionalProperties: false,

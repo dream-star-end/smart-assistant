@@ -706,6 +706,14 @@ export type {
   AdminConfigCatalogItem, ConfigRollbackMode, ConfigRollbackRequest, ConfigPreviewResult,
   RuntimeConfigWirePayload,
 } from './configContracts.js'
+export type { ExperienceBudgetRow, ExperienceBudgetSnapshot } from './experienceBudgets.js'
+export { EXPERIENCE_RUNTIME_KEYS } from './experienceBudgets.js'
+export {
+  EXPERIENCE_BUDGET_WIRE, encodeExperienceBudgetReport, parseExperienceBudgetReport,
+  type ExperienceBudgetReport,
+} from './experienceBudgetWire.js'
+export { COMPOSER_DRAFT_BYTES, EXPERIENCE_DEFAULTS } from './experienceDefaults.js'
+export { EXPERIENCE_POLICY, resolveExperienceValue, type ExperiencePolicy } from './experiencePolicy.js'
 
 export { DEFAULT_DECISION_ROUTER_MODEL, GEMINI_DECISION_2_MODEL } from './engineModels.js'
 export {

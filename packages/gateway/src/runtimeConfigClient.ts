@@ -24,8 +24,10 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import {
+  EXPERIENCE_BUDGET_WIRE,
   RUNTIME_CONFIG_PATH,
   RUNTIME_CONFIG_SCHEMA_VERSION,
+  encodeExperienceBudgetReport,
   type RuntimeConfigWirePayload,
   type ServerFeatures,
 } from '@openclaude/protocol'
@@ -182,6 +184,7 @@ export function computeFeaturesEtag(features: ServerFeatures, epoch: string): st
 export class RuntimeConfigClient extends RuntimeSettingsReader {
   private snapshot: RuntimeConfigWirePayload | null = null
   private etag = ''
+  private reportBudget = false
   private lkgLoaded = false
   private started = false
   private pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -367,6 +370,16 @@ export class RuntimeConfigClient extends RuntimeSettingsReader {
     if (this.snapshot && this.etag) {
       headers['if-none-match'] = this.etag
     }
+    // Only a master which authenticated this admin can request diagnostics. No
+    // extra payload for ordinary users, older servers or a cold LKG bootstrap.
+    if (this.reportBudget && this.snapshot) {
+      try {
+        const report = encodeExperienceBudgetReport(this.snapshot)
+        if (report) headers[EXPERIENCE_BUDGET_WIRE.header] = report
+      } catch {
+        // Diagnostics must never block config refresh (including older LKG snapshots).
+      }
+    }
 
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -375,6 +388,9 @@ export class RuntimeConfigClient extends RuntimeSettingsReader {
     try {
       const res = await fetchRuntimeRead(url, headers, controller.signal, this.customFetcher)
 
+      this.reportBudget = (res.statusCode === 200 || res.statusCode === 304) &&
+        extractHeaderString(res.headers as Record<string, string | string[] | undefined>,
+          EXPERIENCE_BUDGET_WIRE.acceptHeader) === EXPERIENCE_BUDGET_WIRE.version
       if (res.statusCode === 304) {
         await drainBodyQuietly(res.body)
         const respEtag = extractHeaderString(
@@ -545,6 +561,7 @@ export class RuntimeConfigClient extends RuntimeSettingsReader {
     this.stop()
     this.snapshot = null
     this.etag = ''
+    this.reportBudget = false
     this.lkgLoaded = false
     this.inflightPull = null
     this.listeners.clear()

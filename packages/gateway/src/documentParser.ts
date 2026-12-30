@@ -4,8 +4,8 @@
 // 设计原则:
 //   - 解析失败 ≠ 上传失败。失败时返回 null,调用方就回退到原来的"路径告知 + Read"
 //     策略,用户体验不会变差。
-//   - 大文件硬截断在 200KB markdown 文本(再多 agent 也读不动),并在末尾标注。
-//   - 解析时间预算每文件 5s,超时也回退。
+//   - 大文件按解析后的 UTF-16 代码单元裁剪文本并在末尾标注。
+//   - PDF、DOCX 提取分别限制等待时间，超时也回退。
 //   - mammoth/pdf-parse 是 dynamic import,启动时不付加载成本,且任一缺失不会
 //     连累 gateway 启动。
 //
@@ -13,11 +13,12 @@
 // .docx/.pdf 上传成功,也能让 agent 真正"看到"内容,而不是被迫读路径。
 
 import { readFile } from 'node:fs/promises'
+import { EXPERIENCE_DEFAULTS } from '@openclaude/protocol'
 import { createLogger } from './logger.js'
 
 const log = createLogger({ module: 'documentParser' })
 
-const MAX_PARSED_CHARS = 200_000 // 截断阈值;200KB 文本 ~ 50K tokens 量级
+const MAX_PARSED_CHARS = EXPERIENCE_DEFAULTS.documentChars.value
 // 不同解析器有不同的"合理超时":
 //   - mammoth: extractRawText 是同步流式 unzip,普通 .docx 1s 内完成。但科研用户
 //     的几十 MB 技术报告(嵌大量图片 + 复杂样式)抽完要 10s+,5s 直接超时让 agent
@@ -27,11 +28,10 @@ const MAX_PARSED_CHARS = 200_000 // 截断阈值;200KB 文本 ~ 50K tokens 量�
 //     的 destroy() 只能 destroy 已 load 的 doc,不能真正 cancel loadingTask
 //     (worker 会自己跑完再 GC,不是我们能精确控制的)。我们用页数上限 + 超时
 //     限两道闸,worst case 是 worker 多挂 10s 直到自然退出,这是可接受的。
-const DOCX_TIMEOUT_MS = 30_000
-const PDF_TIMEOUT_MS = 30_000
+const DOCX_TIMEOUT_MS = EXPERIENCE_DEFAULTS.docxTimeoutMs.value
+const PDF_TIMEOUT_MS = EXPERIENCE_DEFAULTS.pdfTimeoutMs.value
 // 页数上限:常见科研论文 6~25 页,会议长文 30~50 页,书的章节 30~80 页。
-// 60 页足以覆盖 95% 的科研用例。超过的 PDF 用户通常会自己截章节而不是丢整本。
-const PDF_MAX_PAGES = 60
+const PDF_MAX_PAGES = EXPERIENCE_DEFAULTS.pdfPages.value
 
 export type ParseResult = {
   /** 解析出来的 markdown 文本(已截断到 MAX_PARSED_CHARS) */

@@ -4,7 +4,7 @@ import { compactSkillsHint, mapProjectIndex } from './contracts/promptBudgetSect
 import { promptAudience } from './gatewayRuntimeSettings.js'
 import { contextFeature } from './settings/contextGovernance.js'
 import { createHash } from 'node:crypto'
-import type { PromptPrivacyPolicy } from '@openclaude/protocol'
+import { EXPERIENCE_DEFAULTS, type PromptPrivacyPolicy } from '@openclaude/protocol'
 import {
   type FrozenProjectContext,
   type IdentityCompatAssets,
@@ -160,35 +160,35 @@ export interface PromptSlotContext {
 export type { PromptSlot } from './contracts/platformPrompt.js'
 
 // ── 记忆与槽位注入预算(OCV5-840:按 UTF-8 字节限流,消除中文 3 倍膨胀)──
-export const SOUL_INJECT_SOFT_BYTES = 8 * 1024
-export const SOUL_INJECT_MAX_BYTES = 16 * 1024
-export const MEMORY_INDEX_MAX_BYTES = 16 * 1024
+export const SOUL_INJECT_SOFT_BYTES = EXPERIENCE_DEFAULTS.soulSoftBytes.value
+export const SOUL_INJECT_MAX_BYTES = EXPERIENCE_DEFAULTS.soulBytes.value
+export const MEMORY_INDEX_MAX_BYTES = EXPERIENCE_DEFAULTS.coreMemoryBytes.value
 export const MEMORY_INDEX_INJECT_MAX_CHARS = MEMORY_INDEX_MAX_BYTES
-export const MEMORY_INDEX_INJECT_MAX_LINES = 150
-export const PROJECT_MEMORY_MAX_BYTES = 24 * 1024
+export const MEMORY_INDEX_INJECT_MAX_LINES = EXPERIENCE_DEFAULTS.coreMemoryLines.value
+export const PROJECT_MEMORY_MAX_BYTES = EXPERIENCE_DEFAULTS.projectMemoryBytes.value
 export const PROJECT_MEMORY_MAX_LINES = PROJECT_MEMORY_INDEX_MAX_LINES
 /** Workers still get shorter indexes; a project no longer halves the regular Core index. */
-export const SWARM_MEMORY_INDEX_MAX_BYTES = 8 * 1024
-export const SWARM_PROJECT_MEMORY_MAX_BYTES = 8 * 1024
+export const SWARM_MEMORY_INDEX_MAX_BYTES = EXPERIENCE_DEFAULTS.swarmCoreMemoryBytes.value
+export const SWARM_PROJECT_MEMORY_MAX_BYTES = EXPERIENCE_DEFAULTS.swarmProjectMemoryBytes.value
 export const PROJECT_SESSION_CORE_MEMORY_MAX_BYTES = MEMORY_INDEX_MAX_BYTES
-export const PROJECT_WORLD_STATE_MAX_BYTES = 4 * 1024
-export const SKILLS_DESCRIPTION_MAX_CHARS = 320
+export const PROJECT_WORLD_STATE_MAX_BYTES = EXPERIENCE_DEFAULTS.projectStateBytes.value
+export const SKILLS_DESCRIPTION_MAX_CHARS = EXPERIENCE_DEFAULTS.skillDescriptionChars.value
 // Room for the full 12/4/6 selection even with CJK descriptions and long names.
-export const SKILLS_SLOT_MAX_BYTES = 24 * 1024
+export const SKILLS_SLOT_MAX_BYTES = EXPERIENCE_DEFAULTS.skillsSlotBytes.value
 // Leave room below the 96 KiB argv transport for the current input or its reference.
-export const PROMPT_TOTAL_MAX_BYTES = 80 * 1024
+export const PROMPT_TOTAL_MAX_BYTES = EXPERIENCE_DEFAULTS.promptTotalBytes.value
 export { USER_PROFILE_INJECT_MAX_CHARS } from './contracts/platformPrompt.js'
 export const PROJECT_INSTRUCTIONS_START = '<!-- oc-project-instructions:start -->'
 export const PROJECT_INSTRUCTIONS_END = '<!-- oc-project-instructions:end -->'
 export const PROJECT_ASSETS_START = '<!-- oc-project-assets:start -->'
 export const PROJECT_ASSETS_END = '<!-- oc-project-assets:end -->'
-export const PROJECT_ASSETS_INJECT_MAX_CHARS = 2000
+export const PROJECT_ASSETS_INJECT_MAX_CHARS = EXPERIENCE_DEFAULTS.projectAssetsChars.value
 /**
  * P5a adaptive budget (OC_P5_PROJECT_SEARCH): pinned files carry their whole
  * stored excerpt (up to PROJECT_ASSET_EXCERPT_MAX) while the section stays
  * within this many chars; the rest fall back to the 200-char index form.
  */
-export const PROJECT_ASSETS_ADAPTIVE_MAX_CHARS = 8000
+export const PROJECT_ASSETS_ADAPTIVE_MAX_CHARS = EXPERIENCE_DEFAULTS.projectAssetsAdaptiveChars.value
 export const PROJECT_ASSETS_SEARCH_HINT =
   '这里只列出了常用(置顶)文件;要找本项目里其它文件或产出,调用 `project_search` 按关键词搜索(只搜本项目)。'
 

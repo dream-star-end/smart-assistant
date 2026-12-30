@@ -220,6 +220,10 @@ export type {
   ConfigPreviewResult,
   RuntimeConfigWirePayload,
 } from './configContracts.js'
+export type { ExperienceBudgetRow, ExperienceBudgetSnapshot } from './experienceBudgets.js'
+export { EXPERIENCE_RUNTIME_KEYS } from './experienceBudgets.js'
+export { COMPOSER_DRAFT_BYTES, EXPERIENCE_DEFAULTS } from './experienceDefaults.js'
+export { EXPERIENCE_POLICY, resolveExperienceValue, type ExperiencePolicy } from './experiencePolicy.js'
 export * from './assistantMode.js'
 
 export * from './assistantOffice.js'

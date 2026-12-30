@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { constants as fsConstants } from 'node:fs'
 import { access, lstat, readdir, readFile } from 'node:fs/promises'
 import { delimiter, join, relative, resolve as resolvePath } from 'node:path'
-import type { JobLifecycleClass } from '@openclaude/protocol'
+import { EXPERIENCE_DEFAULTS, type JobLifecycleClass } from '@openclaude/protocol'
 import {
   KILL_GRACE_MS,
   OC_BASH_MAX_OUTPUT_BYTES,
@@ -61,12 +61,12 @@ export const OC_BASH_DEFAULT_TIMEOUT_MS = 60_000
 export const OC_BASH_MIN_TIMEOUT_MS = 1_000
 /** Antigravity mcp_config.json sets timeoutSeconds=3600 (OCV5-779). Cap single oc_bash calls at 10m. */
 export const OC_BASH_MAX_TIMEOUT_MS = 600_000
-export const OC_GREP_DEFAULT_MAX_MATCHES = 80
-export const OC_GREP_MAX_MATCHES = 200
+export const OC_GREP_DEFAULT_MAX_MATCHES = EXPERIENCE_DEFAULTS.grepDefault.value
+export const OC_GREP_MAX_MATCHES = EXPERIENCE_DEFAULTS.grepMax.value
 /** Cap single-line matches so 1 hit cannot inject 200 KB. */
-export const OC_GREP_MAX_LINE_CHARS = 2_000
-export const OC_GLOB_DEFAULT_MAX_RESULTS = 200
-export const OC_GLOB_MAX_RESULTS = 500
+export const OC_GREP_MAX_LINE_CHARS = EXPERIENCE_DEFAULTS.grepLineChars.value
+export const OC_GLOB_DEFAULT_MAX_RESULTS = EXPERIENCE_DEFAULTS.globDefault.value
+export const OC_GLOB_MAX_RESULTS = EXPERIENCE_DEFAULTS.globMax.value
 
 export const LOCAL_CLI_TOOL_NAMES = ['oc_bash', 'oc_grep', 'oc_glob'] as const
 export type LocalCliToolName = (typeof LOCAL_CLI_TOOL_NAMES)[number]

@@ -16,6 +16,7 @@ import {
   type ConfigSyncBus,
 } from "../configSyncBus.js";
 import {
+  SystemSettingEpochConflictError,
   SystemSettingNotFoundError,
   SystemSettingRollbackNotFoundError,
   SystemSettingValidationError,
@@ -64,13 +65,18 @@ function makeQueryResult<Row extends QueryResultRow>(rows: Row[]): QueryResult<R
   };
 }
 
-function createInMemorySettingsDb(opts: { missing0367Tables?: boolean } = {}) {
+function createInMemorySettingsDb(opts: {
+  missing0367Tables?: boolean;
+  initialEpoch?: bigint;
+  priorEpochOnRead?: bigint;
+} = {}) {
   const settings = new Map<string, StoredSetting>();
   const history: StoredHistoryRow[] = [];
   const audits: StoredAuditRow[] = [];
   const notifies: Array<{ channel: string; payload: string }> = [];
   const executedSql: string[] = [];
-  let epoch = 0n;
+  let epoch = opts.initialEpoch ?? 0n;
+  let saved: { settings: Map<string, StoredSetting>; epoch: bigint } | undefined;
   let nextHistoryId = 1;
 
   const execSql = async <Row extends QueryResultRow = QueryResultRow>(
@@ -79,6 +85,22 @@ function createInMemorySettingsDb(opts: { missing0367Tables?: boolean } = {}) {
   ): Promise<QueryResult<Row>> => {
     const norm = sql.trim().replace(/\s+/g, " ");
     executedSql.push(norm);
+
+    if (norm === "BEGIN") saved = { settings: new Map(settings), epoch };
+    if (norm === "ROLLBACK" && saved) {
+      settings.clear();
+      for (const [key, row] of saved.settings) settings.set(key, row);
+      epoch = saved.epoch;
+    }
+    if (norm.startsWith("SELECT epoch::text AS epoch FROM config_sync_epoch")) {
+      if (opts.missing0367Tables) {
+        throw Object.assign(new Error("missing epoch table"), { code: "42P01" });
+      }
+      // An absent singleton is normal before the first write. A prior read can
+      // race a different key's commit between validation and the atomic bump.
+      const read = opts.priorEpochOnRead ?? epoch;
+      return makeQueryResult((read ? [{ epoch: String(read) }] : []) as unknown as Row[]);
+    }
 
     if (
       norm === "BEGIN" ||
@@ -226,6 +248,69 @@ describe("systemSettings — atomic set, preview, rollback & ConfigWriteGuard", 
   afterEach(() => {
     setConfigWriteGuard(null);
     setConfigSyncBus(null);
+  });
+
+  test("optional epoch fences previews, idempotent writes and both rollback modes", async () => {
+    const store = createInMemorySettingsDb();
+    const actor = { adminId: 3, db: store.db, expectedEpoch: "0" };
+    const key = "experience_guard_bash_count";
+    const preview = await previewSystemSetting(store.db, key, 120, "0");
+    assert.equal(preview.tier, "L2");
+    assert.ok(preview.affectedScopes.includes("container"));
+    assert.equal(store.getEpoch(), 0n);
+    await setSystemSetting(key, 120, actor);
+    await assert.rejects(previewSystemSetting(store.db, key, 121, "0"), SystemSettingEpochConflictError);
+    for (const value of [120, 121]) {
+      await assert.rejects(setSystemSetting(key, value, actor), SystemSettingEpochConflictError);
+    }
+    for (const mode of ["default", "previous"] as const) {
+      await assert.rejects(
+        rollbackSystemSetting(store.db, key, { mode }, actor),
+        SystemSettingEpochConflictError,
+      );
+    }
+    assert.equal(store.settings.get(key)?.value, 120);
+    assert.equal(store.getEpoch(), 1n);
+    assert.equal(store.history.length, 1);
+    assert.equal(store.audits.length, 1);
+    assert.equal(store.notifies.length, 1);
+    await rollbackSystemSetting(store.db, key, { mode: "previous" }, { ...actor, expectedEpoch: "1" });
+    assert.equal(store.settings.has(key), false);
+    assert.equal(store.getEpoch(), 2n);
+    assert.equal(store.audits.length, 2);
+  });
+
+  test("a racing commit between read and bump aborts the whole change before side effects", async () => {
+    for (const mode of ["put", "rollback"]) {
+      const store = createInMemorySettingsDb({ initialEpoch: 1n, priorEpochOnRead: 0n });
+      const key = "experience_guard_bash_count";
+      store.settings.set(key, { value: 120, description: null, updated_at: new Date(), updated_by: "3" });
+      const actor = { adminId: 3, db: store.db, expectedEpoch: "0" };
+      await assert.rejects(
+        mode === "put"
+          ? setSystemSetting(key, 200, actor)
+          : rollbackSystemSetting(store.db, key, { mode: "default" }, actor),
+        SystemSettingEpochConflictError,
+      );
+      assert.equal(store.executedSql.at(-1), "ROLLBACK");
+      assert.equal(store.settings.get(key)?.value, 120);
+      assert.equal(store.getEpoch(), 1n);
+      assert.equal(store.history.length + store.audits.length + store.notifies.length, 0);
+    }
+  });
+
+  test("epoch arithmetic is lossless above 2^53; versioned writes never downgrade to epoch zero", async () => {
+    const epoch = 9007199254740993n;
+    const store = createInMemorySettingsDb({ initialEpoch: epoch });
+    await setSystemSetting("feature_chips", true, { db: store.db, adminId: 3, expectedEpoch: String(epoch) });
+    assert.equal(store.history[0]?.version, String(epoch + 1n));
+    const legacy = createInMemorySettingsDb({ missing0367Tables: true });
+    await assert.rejects(
+      setSystemSetting("feature_chips", true, { db: legacy.db, adminId: 3, expectedEpoch: "0" }),
+      SystemSettingEpochConflictError,
+    );
+    assert.equal(legacy.executedSql.at(-1), "ROLLBACK");
+    assert.equal(legacy.settings.size, 0);
   });
 
   test("setSystemSetting performs atomic upsert + epoch bump + history + audit + pg_notify + syncNow()", async () => {

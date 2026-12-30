@@ -16,6 +16,7 @@ import {
   previewSystemSetting,
   isAllowedSettingKey,
   getSettingMeta,
+  SystemSettingEpochConflictError,
   SystemSettingNotFoundError,
   SystemSettingValidationError,
   SystemSettingWriteGuardError,
@@ -91,6 +92,9 @@ function readChangeTicketHeader(req: IncomingMessage): string | null {
 }
 
 function translateSettingError(err: unknown): never {
+  if (err instanceof SystemSettingEpochConflictError) {
+    throw new HttpError(409, "CONFIG_EPOCH_CONFLICT", err.message);
+  }
   if (err instanceof SystemSettingNotFoundError) {
     throw new HttpError(400, "VALIDATION", err.message, {
       issues: [{ path: "key", message: "not_in_allowlist" }],
@@ -178,7 +182,18 @@ async function readSettingCommand(
   if (typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "request body must be JSON object");
   }
-  return { admin, key, body: body as Record<string, unknown> };
+  const command = body as Record<string, unknown>;
+  const expectedEpoch = command.expectedEpoch;
+  if (expectedEpoch !== undefined && (
+    typeof expectedEpoch !== "string" ||
+    !/^(?:0|[1-9][0-9]{0,18})$/.test(expectedEpoch) ||
+    BigInt(expectedEpoch) > 9223372036854775807n
+  )) {
+    throw new HttpError(400, "VALIDATION", "expectedEpoch must be a non-negative bigint string", {
+      issues: [{ path: "expectedEpoch", message: "invalid_epoch" }],
+    });
+  }
+  return { admin, key, body: command, expectedEpoch };
 }
 
 // ─── PUT /api/admin/settings/:key ─────────────────────────────────
@@ -190,7 +205,7 @@ export async function handleAdminPutSetting(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const { admin, key, body: b } = await readSettingCommand(req, deps, "put");
+  const { admin, key, body: b, expectedEpoch } = await readSettingCommand(req, deps, "put");
   if (!("value" in b)) {
     throw new HttpError(400, "VALIDATION", "value is required", {
       issues: [{ path: "value", message: "missing" }],
@@ -209,6 +224,7 @@ export async function handleAdminPutSetting(
   try {
     const row = await setSystemSetting(key, b.value, {
       adminId: admin.id,
+      expectedEpoch,
       ip: ctx.clientIp,
       userAgent: ctx.userAgent,
       description,
@@ -232,7 +248,7 @@ export async function handleAdminRollbackSetting(
   deps: CommercialHttpDeps,
   explicitKey?: string,
 ): Promise<void> {
-  const { admin, key, body: b } = await readSettingCommand(req, deps, "rollback", explicitKey);
+  const { admin, key, body: b, expectedEpoch } = await readSettingCommand(req, deps, "rollback", explicitKey);
   const mode = b.mode;
   if (mode !== "previous" && mode !== "default") {
     throw new HttpError(400, "VALIDATION", "mode must be 'previous' or 'default'", {
@@ -265,6 +281,7 @@ export async function handleAdminRollbackSetting(
       { mode: mode as ConfigRollbackMode, targetVersion, reason },
       {
         adminId: admin.id,
+        expectedEpoch,
         ip: ctx.clientIp,
         userAgent: ctx.userAgent,
         changeTicket: readChangeTicketHeader(req),
@@ -290,7 +307,7 @@ export async function handleAdminPreviewSetting(
   deps: CommercialHttpDeps,
   explicitKey?: string,
 ): Promise<void> {
-  const { key, body: b } = await readSettingCommand(req, deps, "preview", explicitKey);
+  const { key, body: b, expectedEpoch } = await readSettingCommand(req, deps, "preview", explicitKey);
   if (!("value" in b)) {
     throw new HttpError(400, "VALIDATION", "value is required", {
       issues: [{ path: "value", message: "missing" }],
@@ -298,7 +315,7 @@ export async function handleAdminPreviewSetting(
   }
 
   try {
-    const preview = await previewSystemSetting(null, key, b.value);
+    const preview = await previewSystemSetting(null, key, b.value, expectedEpoch);
     sendJson(res, 200, { preview });
   } catch (err) {
     translateSettingError(err);

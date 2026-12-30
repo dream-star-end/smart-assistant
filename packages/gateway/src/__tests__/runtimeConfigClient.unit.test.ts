@@ -10,13 +10,16 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
 
 import {
+  EXPERIENCE_BUDGET_WIRE,
+  EXPERIENCE_DEFAULTS,
   RUNTIME_CONFIG_INVALIDATE_PATH,
   RUNTIME_CONFIG_PATH,
   RUNTIME_CONFIG_SCHEMA_VERSION,
+  parseExperienceBudgetReport,
   type RuntimeConfigWirePayload,
   type ToolCalledEvent,
 } from '@openclaude/protocol'
@@ -189,6 +192,7 @@ describe('Wave 3: RuntimeConfigClient core protocol, LKG, jitter, and debounce',
   test('200 OK pull + ETag / since_epoch 304 fast-return with zero JSON parsing', async () => {
     const lkgPath = makeTempLkgPath()
     const payload1 = makePayload('42', {
+      revision: 'abcdef0123456789',
       features: { chips: true, taskboard: true, filecardSniff: true },
     })
     const calls: Array<{ url: string; headers: Record<string, string> }> = []
@@ -199,7 +203,7 @@ describe('Wave 3: RuntimeConfigClient core protocol, LKG, jitter, and debounce',
       if (calls.length === 1) {
         return {
           statusCode: 200,
-          headers: { etag: '"rc-v1-42-abcd1234"' },
+          headers: { etag: '"rc-v1-42-abcd1234"', [EXPERIENCE_BUDGET_WIRE.acceptHeader]: EXPERIENCE_BUDGET_WIRE.version },
           body: {
             text: async () => JSON.stringify(payload1),
           },
@@ -239,6 +243,7 @@ describe('Wave 3: RuntimeConfigClient core protocol, LKG, jitter, and debounce',
     assert.equal(calls[0]!.url, `http://master.internal:18791${RUNTIME_CONFIG_PATH}`)
     assert.equal(calls[0]!.headers.authorization, 'Bearer tok-container-123')
     assert.equal(calls[0]!.headers['if-none-match'], undefined)
+    assert.equal(calls[0]!.headers[EXPERIENCE_BUDGET_WIRE.header], undefined)
     assert.equal(client.getEpoch(), '42')
     assert.equal(client.getEtag(), '"rc-v1-42-abcd1234"')
     assert.equal(client.getServerFeatures().chips, true)
@@ -260,6 +265,14 @@ describe('Wave 3: RuntimeConfigClient core protocol, LKG, jitter, and debounce',
       `http://master.internal:18791${RUNTIME_CONFIG_PATH}?since_epoch=42`,
     )
     assert.equal(calls[1]!.headers['if-none-match'], '"rc-v1-42-abcd1234"')
+    const report = parseExperienceBudgetReport(calls[1]!.headers[EXPERIENCE_BUDGET_WIRE.header])
+    assert.ok(report)
+    assert.equal(report.epoch, payload1.config_epoch)
+    assert.equal(report.revision, payload1.revision)
+    assert.equal(report.values.delegate_max_concurrent, 8)
+    assert.equal(report.values[EXPERIENCE_DEFAULTS.projectMemoryBytes.id], EXPERIENCE_DEFAULTS.projectMemoryBytes.value)
+    await client.pullOnce()
+    assert.equal(calls[2]!.headers[EXPERIENCE_BUDGET_WIRE.header], undefined, 'stop sending when the server stops asking')
     assert.equal(bodyTextCallsOn304, 0, '304 must skip JSON body parsing')
     assert.equal(changes.length, 1, '304 must not re-fire onChange')
   })
@@ -297,9 +310,11 @@ describe('Wave 3: RuntimeConfigClient core protocol, LKG, jitter, and debounce',
     assert.equal(clientWithLkg.getRuntimeNumber('OPENCLAUDE_DELEGATE_MAX_CONCURRENT', 6), 9)
 
     // Without LKG and unconfigured (standalone mode): falls back transparently to env
-    const missingLkg = join(tmpdir(), `nonexistent-rc-${Date.now()}.json`)
+    const missingLkg = makeTempLkgPath()
     const standalone = new RuntimeConfigClient({
       env: {
+        // Never borrow the running container's file-based identity for this offline fixture.
+        OPENCLAUDE_HOME: dirname(missingLkg),
         OC_P5_CHIPS: '1',
         OC_UPLOAD_RETENTION_ENABLED: '1',
         OPENCLAUDE_DELEGATE_MAX_CONCURRENT: '11',

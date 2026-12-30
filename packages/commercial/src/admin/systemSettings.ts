@@ -15,10 +15,7 @@
  *   - DEFAULTS 表里给每个 key 一个 sensible 默认。GET 命中空行 → 返默认。
  *   - 应用代码读这些 key 时也走 `getSystemSetting(key)` → 自动 fallback 到默认。
  *
- * 不做的:
- *   - 不做 NOTIFY/listener 自动 reload(MVP:改完 key 后由相关订阅者自己轮询;
- *     例如 idle-sweep 任务每次 tick 重新读)。
- *   - 不做 etag/版本(单 admin 改后立即生效,冲突几率低)。
+ * 版本:预算中心用配置快照的 expectedEpoch 防并发覆盖；旧调用保持原有写入语义。
  */
 
 import type { PoolClient, QueryResult, QueryResultRow } from "pg";
@@ -421,6 +418,13 @@ export class SystemSettingValidationError extends Error {
   }
 }
 
+export class SystemSettingEpochConflictError extends Error {
+  constructor() {
+    super("配置版本已变化或暂时无法核验，请刷新后重新预览。");
+    this.name = "SystemSettingEpochConflictError";
+  }
+}
+
 export class SystemSettingWriteGuardError extends Error {
   readonly code: string;
   constructor(message: string, code = "CONFIG_WRITE_GUARD_BLOCKED") {
@@ -531,7 +535,29 @@ async function runInTx<T>(
   return fn(db as unknown as PoolClient);
 }
 
-async function bumpConfigSyncEpochTx(client: PoolClient, key: string): Promise<string> {
+// Reject stale previews and no-ops early. This read is deliberately not the write
+// fence: acquiring the global lock before the setting upsert would invert lock order.
+async function checkExpectedEpoch(
+  db: Pick<SystemSettingsDb, "query"> | null | undefined,
+  expected: string,
+): Promise<void> {
+  const sql = "SELECT epoch::text AS epoch FROM config_sync_epoch WHERE id = 1";
+  try {
+    const res = db ? await db.query<{ epoch: string }>(sql) : await query<{ epoch: string }>(sql);
+    if ((res.rows.length ? res.rows[0].epoch : "0") !== expected) {
+      throw new SystemSettingEpochConflictError();
+    }
+  } catch (err) {
+    if (isUndefinedTableError(err)) throw new SystemSettingEpochConflictError();
+    throw err;
+  }
+}
+
+async function bumpConfigSyncEpochTx(
+  client: PoolClient,
+  key: string,
+  expected?: string,
+): Promise<string> {
   await client.query("SAVEPOINT sp_config_sync_epoch");
   try {
     const res = await client.query<{ epoch: string }>(
@@ -544,11 +570,18 @@ async function bumpConfigSyncEpochTx(client: PoolClient, key: string): Promise<s
        RETURNING epoch::text AS epoch`,
       [key],
     );
+    // INSERT ... ON CONFLICT serializes all writers at the existing epoch row,
+    // including concurrent first writes when id=1 does not exist. A mismatch
+    // aborts the enclosing transaction before history, audit, NOTIFY or alerts.
+    if (expected !== undefined && res.rows[0]?.epoch !== String(BigInt(expected) + 1n)) {
+      throw new SystemSettingEpochConflictError();
+    }
     await client.query("RELEASE SAVEPOINT sp_config_sync_epoch");
     return res.rows[0]?.epoch ?? "1";
   } catch (err) {
     await client.query("ROLLBACK TO SAVEPOINT sp_config_sync_epoch").catch(() => {});
     if (isUndefinedTableError(err)) {
+      if (expected !== undefined) throw new SystemSettingEpochConflictError();
       return "0";
     }
     throw err;
@@ -713,6 +746,8 @@ export async function getSystemSetting(key: string): Promise<SystemSettingRow<st
 
 export interface SetSystemSettingCtx {
   adminId: bigint | number | string;
+  /** Decimal text from the configuration snapshot; omitted by legacy clients. */
+  expectedEpoch?: string;
   ip?: string | null;
   userAgent?: string | null;
   /** 可选自由文本,记录改动原因(写入 description 列)。 */
@@ -785,6 +820,7 @@ export async function setSystemSetting(
     const beforeValue = before.rows.length === 0 ? null : before.rows[0].value;
     const beforeDesc = before.rows.length === 0 ? null : before.rows[0].description;
     const newDesc = ctx.description === undefined ? beforeDesc : ctx.description;
+    if (ctx.expectedEpoch !== undefined) await checkExpectedEpoch(client, ctx.expectedEpoch);
 
     // 幂等短路:value 与 description 均未变 → 不 bump epoch、不写历史、不审计、不 NOTIFY
     const isSameValue = JSON.stringify(beforeValue) === JSON.stringify(value);
@@ -838,7 +874,7 @@ export async function setSystemSetting(
     );
     const row = upsert.rows[0];
 
-    const newEpoch = await bumpConfigSyncEpochTx(client, key);
+    const newEpoch = await bumpConfigSyncEpochTx(client, key, ctx.expectedEpoch);
     await insertSettingHistoryTx(client, {
       key,
       version: newEpoch,
@@ -929,6 +965,7 @@ export async function rollbackSystemSetting(
     const beforeValue = before.rows.length === 0 ? null : before.rows[0].value;
     const beforeDesc = before.rows.length === 0 ? null : before.rows[0].description;
     const reason = req.reason ?? null;
+    if (actor.expectedEpoch !== undefined) await checkExpectedEpoch(client, actor.expectedEpoch);
 
     let targetDbValue: unknown = null;
     let shouldDeleteRow = false;
@@ -1055,7 +1092,7 @@ export async function rollbackSystemSetting(
       }
     }
 
-    const newEpoch = await bumpConfigSyncEpochTx(client, key);
+    const newEpoch = await bumpConfigSyncEpochTx(client, key, actor.expectedEpoch);
     await insertSettingHistoryTx(client, {
       key,
       version: newEpoch,
@@ -1114,6 +1151,7 @@ export async function previewSystemSetting(
   db: SystemSettingsDb | null | undefined,
   key: string,
   rawValue: unknown,
+  expectedEpoch?: string,
 ): Promise<ConfigPreviewResult> {
   const { spec, schema, defaultValue } = resolveWritableSpec(key);
   const parsed = schema.safeParse(rawValue);
@@ -1128,6 +1166,9 @@ export async function previewSystemSetting(
   let before: unknown = defaultValue;
   let provenanceBefore: ConfigSourceProvenance = "default";
 
+  if (expectedEpoch !== undefined && !db && configRegistry.getEpoch().toString() !== expectedEpoch) {
+    throw new SystemSettingEpochConflictError();
+  }
   if (spec) {
     const resolved = configRegistry.resolveBySettingKey(key);
     before = resolved.value;
@@ -1152,6 +1193,7 @@ export async function previewSystemSetting(
     }
   }
 
+  if (expectedEpoch !== undefined) await checkExpectedEpoch(db, expectedEpoch);
   const warnings: string[] = [];
   let after: unknown = candidateValue;
   let provenanceAfter: ConfigSourceProvenance = "db_override";

@@ -16,6 +16,8 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  EXPERIENCE_BUDGET_WIRE,
+  EXPERIENCE_DEFAULTS,
   RUNTIME_CONFIG_PATH,
   RUNTIME_CONFIG_SCHEMA_VERSION,
 } from "@openclaude/protocol";
@@ -30,6 +32,7 @@ import {
   type ConfigRegistry,
 } from "../../configRegistry/index.js";
 import { createLogger } from "../../logging/logger.js";
+import { readExperienceBudgetObservation } from "../../middleware/experienceBudgetObservation.js";
 import {
   CONFIG_EPOCH_HEADER,
   makeInternalRuntimeConfigHandler,
@@ -88,6 +91,75 @@ const DEFAULT_CTX: InternalRuntimeConfigCtx = {
 };
 
 describe("GET /internal/v3/runtime-config", () => {
+  test("only the authenticated admin's own recent loaded budget is available, including 304 polls", async () => {
+    const uid = 91001;
+    let time = Date.parse("2026-12-30T04:00:00Z");
+    let containerId = 90;
+    let role: "user" | "admin" = "user";
+    let authorized = true;
+    const registry = createDefaultConfigRegistry({ envProvider: () => ({}) });
+    const handler = makeInternalRuntimeConfigHandler({
+      registry,
+      verify: async () => {
+        if (!authorized) throw new ContainerIdentityError("CONTAINER_ID_MISMATCH");
+        return { ...DEFAULT_CTX, userId: uid, containerId };
+      },
+      loadUserRole: async () => role,
+      now: () => new Date(time),
+      logger: quietLogger,
+    });
+    const id = EXPERIENCE_DEFAULTS.projectMemoryBytes.id;
+    const sample = `v1;42;0123456789abcdef;${id}=8192`;
+    const pull = async (header?: string, etag?: string) => {
+      const out = makeMockRes();
+      await handler(makeMockReq({
+        url: `${RUNTIME_CONFIG_PATH}?uid=91002&role=admin`,
+        headers: { [EXPERIENCE_BUDGET_WIRE.header]: header, "if-none-match": etag, "x-user-id": "91002" },
+      }), out.res, DEFAULT_CTX);
+      return out;
+    };
+    const read = () => readExperienceBudgetObservation(BigInt(uid), time);
+    const ordinary = await pull(sample);
+    assert.equal(ordinary.getStatus(), 200);
+    assert.equal(ordinary.getHeader(EXPERIENCE_BUDGET_WIRE.acceptHeader), undefined);
+    assert.equal(read(), null, "a user cannot self-elevate with a role query");
+    role = "admin";
+    authorized = false;
+    assert.equal((await pull(sample)).getStatus(), 401);
+    assert.equal(read(), null);
+    authorized = true;
+    const first = await pull(sample);
+    assert.equal(first.getStatus(), 200);
+    assert.equal(first.getHeader(EXPERIENCE_BUDGET_WIRE.acceptHeader), EXPERIENCE_BUDGET_WIRE.version);
+    assert.deepEqual(read(), {
+      epoch: "42", revision: "0123456789abcdef", values: { [id]: 8192 }, observedAt: new Date(time).toISOString(),
+    });
+    assert.equal(readExperienceBudgetObservation(91002n, time), null);
+    assert.equal(first.getBodyText().includes(sample), false);
+    const tag = first.getHeader("etag");
+    assert.ok(tag);
+    time += 15_000;
+    const next = await pull(sample, tag);
+    assert.equal(next.getStatus(), 304);
+    assert.equal(next.getHeader(EXPERIENCE_BUDGET_WIRE.acceptHeader), EXPERIENCE_BUDGET_WIRE.version);
+    assert.equal(next.getBodyText(), "");
+    assert.equal(read()?.observedAt, new Date(time).toISOString());
+    assert.equal((await pull(`${sample};unapproved=2`, tag)).getStatus(), 304);
+    assert.equal(read(), null, "invalid reports cannot leave a stale good value");
+    await pull(sample, tag);
+    await pull(undefined, tag);
+    assert.equal(read(), null, "a client without the header is not mistaken for a reporter");
+    await pull(sample, tag);
+    containerId++;
+    time += 10_000;
+    await pull(sample.replace("=8192", "=24576"), tag);
+    assert.equal(read(), null, "two recent container identities are ambiguous");
+    time += EXPERIENCE_BUDGET_WIRE.freshnessMs - 10_000;
+    assert.equal(read()?.values[id], 24576);
+    time += 10_000;
+    assert.equal(read(), null, "the observation expires without any new network calls");
+  });
+
   test("returns 401 when container identity verification fails (missing or invalid token)", async () => {
     const reg = createDefaultConfigRegistry({ envProvider: () => ({}) });
     const handler = makeInternalRuntimeConfigHandler({

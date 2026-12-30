@@ -15,12 +15,14 @@ import { FilterBar, PageHeader, SearchInput, SectionCard } from "../../component
 import { apiErrorMessage } from "../../lib/adminApi";
 import { getAdminPage } from "../../routesMeta";
 import { ConfigRegistryTab } from "./ConfigRegistryTab";
+import { ExperienceBudgetsTab } from "./ExperienceBudgetsTab";
 import { SettingRow } from "./SettingRow";
 import { groupSettings } from "./grouping";
 import { useSettings } from "./useSettings";
 
 const SETTINGS_TABS = [
   { value: "settings", label: "系统设置" },
+  { value: "budgets", label: "体验与资源预算中心" },
   { value: "registry", label: "配置台账（Config Registry）" },
 ];
 
@@ -96,7 +98,9 @@ export default function SettingsPage() {
         aria-label="系统设置视图切换"
       />
 
-      {activeTab === "registry" ? (
+      {activeTab === "budgets" ? (
+        <ExperienceBudgetsTab onConfigMutated={reload} />
+      ) : activeTab === "registry" ? (
         <ConfigRegistryTab onConfigMutated={reload} />
       ) : (
         <>
