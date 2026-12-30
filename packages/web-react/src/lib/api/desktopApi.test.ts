@@ -193,6 +193,7 @@ describe("desktopApi", () => {
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
 
     const release = await api.getDesktopReleaseLatest();
+    expect(fetchMock).toHaveBeenCalledWith("/api/desktop/releases/latest", expect.objectContaining({ cache: "no-cache" }));
     expect(release.version).toBe("0.5.0");
     expect(release.platforms["win32-x64"].fileName).toBe("Clarvy-Setup-0.5.0-x64.exe");
 

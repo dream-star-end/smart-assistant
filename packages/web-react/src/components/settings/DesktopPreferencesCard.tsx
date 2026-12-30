@@ -224,7 +224,9 @@ export function DesktopPreferencesCard({
 
       <PreferenceRow label={`桌面版 v${env.desktopVersion}`}
         hint={update.hasNewVersion ? `发现新版本 v${update.latestVersion}` : undefined}>
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => run("update")}>检查更新</Button>
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => run("update")}>
+          {update.hasNewVersion ? "查看更新" : "检查更新"}
+        </Button>
       </PreferenceRow>
       <details className="group py-3">
         <summary className="flex cursor-pointer list-none items-center gap-1 text-meta font-medium text-muted hover:text-fg [&::-webkit-details-marker]:hidden">

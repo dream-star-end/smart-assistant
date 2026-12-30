@@ -6,11 +6,12 @@ import {
   type DesktopArch,
   detectMacArchSync,
   detectVisitorMacArch,
+  resolveDesktopDownloadPage,
   resolveVisitorDownloads,
   type ResolvedPlatformDownload,
 } from "../lib/desktopClientEnv";
 import { cn } from "../lib/utils";
-import { buttonVariants } from "./ui";
+import { Button, buttonVariants } from "./ui";
 
 export interface DesktopDownloadLinkProps {
   variant: "landing-hero" | "landing-footer" | "auth-gate";
@@ -18,24 +19,18 @@ export interface DesktopDownloadLinkProps {
 }
 
 function buildLinkProps(download: ResolvedPlatformDownload) {
-  return download.isDirect
-    ? { href: download.href ?? undefined, download: download.fileName }
-    : {
-        href: download.href ?? undefined,
-        target: "_blank" as const,
-        rel: "noopener noreferrer",
-      };
+  return { href: download.href ?? undefined, download: download.fileName };
 }
 
 /**
  * 克制的桌面版轻入口，共享 useDesktopRelease 缓存；
  * 按访客操作系统优先推荐 macOS / Windows 安装包，架构未知时为 macOS 并列提供 Apple Silicon 与 Intel 入口；
- * 若当前已在桌面端运行或服务端未提供有效下载链接，则静默不渲染，绝不出现死链。
+ * 桌面壳内隐藏。缺包或离线时允许在原页面重试，不将发布页伪装成安装包。
  */
 export function DesktopDownloadLink({ variant, className }: DesktopDownloadLinkProps) {
   const env = useClientEnv();
   const runningInDesktop = env.isDesktopApp;
-  const { release } = useDesktopRelease({ enabled: !runningInDesktop });
+  const { release, loading, refresh } = useDesktopRelease({ enabled: !runningInDesktop });
   const [macArch, setMacArch] = useState<DesktopArch | null>(() => detectMacArchSync());
 
   useEffect(() => {
@@ -63,7 +58,7 @@ export function DesktopDownloadLink({ variant, className }: DesktopDownloadLinkP
   });
 
   if (env.visitorOs === "linux" && !primary?.href) {
-    const releasePage = release?.releasePageUrl?.trim();
+    const releasePage = resolveDesktopDownloadPage(release);
     if (!releasePage) return null;
     if (variant === "landing-footer") {
       return (
@@ -117,7 +112,19 @@ export function DesktopDownloadLink({ variant, className }: DesktopDownloadLinkP
     );
   }
 
-  if (!primary?.href) return null;
+  if (!primary?.href) {
+    if (loading || variant === "landing-footer" || release?.edition === "personal" ||
+      (env.visitorOs !== "win32" && env.visitorOs !== "darwin")) return null;
+    return (
+      <Button
+        type="button" size="sm" variant="ghost"
+        onClick={() => void refresh()}
+        className={cn("text-caption text-muted max-sm:min-h-11", className)}
+      >
+        {release ? "暂无匹配的安装包" : "无法获取桌面版"}，重试
+      </Button>
+    );
+  }
 
   const showDualMac = Boolean(
     env.visitorOs === "darwin" &&

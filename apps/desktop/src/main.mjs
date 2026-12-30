@@ -189,8 +189,10 @@ import {
   shouldShowProduct,
   shouldShowShell,
 } from './shell-mode.mjs'
+import { inspectInstalledApp } from './installer.mjs'
+import { createUpdateRecovery, installationMode, installReceipt, matchesDownloadedRelease } from './updateFlow.mjs'
 import { checkForDesktopUpdate } from './updateChecker.mjs'
-import { createUpdateDownloader } from './updateDownloader.mjs'
+import { createElectronUpdateFetch, createUpdateDownloader } from './updateDownloader.mjs'
 import {
   SHELL_ORIGIN,
   SHELL_URL,
@@ -281,6 +283,9 @@ let confirmingInstall = false
 let startingServices = null
 let updateDownloader = null
 let lastNotifiedReadyFilePath = null
+const updateRecovery = createUpdateRecovery(() => {
+  if (!profileSwitching && !isQuitting && !startingServices) void checkUpdatesQuietly()
+})
 let shownTrayMinimizeNotice = false
 const explicitSaveAsUrls = new Map()
 const EXPLICIT_SAVE_AS_WINDOW_MS = 15_000
@@ -3442,18 +3447,23 @@ function resolveUpdatesDirectory() {
 function notifyUpdateReady(downloadState) {
   if (smokeTest || smokeLocalHost || typeof Notification !== 'function') return
   if (typeof Notification.isSupported === 'function' && !Notification.isSupported()) return
+  const release = latestUpdateState
   const rawVersion = downloadState?.targetVersion || latestUpdateState?.latestVersion || ''
   const versionTag = rawVersion ? `v${String(rawVersion).replace(/^v/i, '')}` : '新版本'
   let notification = null
   try {
     notification = new Notification({
       title: APP_DISPLAY_NAME,
-      body: `从简 ${versionTag} 已就绪，点击重启更新`,
+      body: `从简 ${versionTag} 已下载并校验，点击查看更新`,
     })
     if (typeof notification.on === 'function') {
       notification.on('click', () => {
         showMainWindow()
-        void installDownloadedUpdate()
+        if (release === latestUpdateState && matchesDownloadedRelease(release, updateDownloader?.getState(), activePublicOrigin())) {
+          void installDownloadedUpdate()
+        } else {
+          openSettingsPanel('update')
+        }
       })
     }
     retainNotification(notification, liveNotifications, {
@@ -3469,7 +3479,7 @@ function ensureUpdateDownloader() {
   if (updateDownloader) return updateDownloader
   updateDownloader = createUpdateDownloader({
     updatesDir: resolveUpdatesDirectory(),
-    fetchImpl: (url, init) => net.fetch(url, init),
+    fetchImpl: createElectronUpdateFetch(net),
     platform: process.platform,
     arch: process.arch,
     spawnImpl: spawn,
@@ -3479,11 +3489,16 @@ function ensureUpdateDownloader() {
       pushShellState()
       const statusChanged = nextState.status !== prevState?.status
       if (statusChanged) {
+        if (!profileSwitching && !isQuitting) {
+          if (nextState.status === 'error') updateRecovery.failed(nextState.errorCode)
+          if (nextState.status === 'ready') updateRecovery.reset()
+          notifyDesktopUpdateState()
+        }
         if (app.isReady?.()) installApplicationMenu()
         desktopTrayApi?.rebuild()
       }
       if (
-        nextState.status === 'ready' &&
+        !profileSwitching && !isQuitting && nextState.status === 'ready' &&
         prevState?.status !== 'ready' &&
         prevState?.status !== 'installing' &&
         nextState.filePath &&
@@ -3502,6 +3517,7 @@ function startInAppUpdateDownload() {
       latestUpdateState.origin !== activePublicOrigin()) {
     return { ok: false, error: 'no-download-url' }
   }
+  updateRecovery.checking()
   return ensureUpdateDownloader().startDownload({
     url: latestUpdateState.installerUrl,
     targetVersion: latestUpdateState?.latestVersion ?? null,
@@ -3514,48 +3530,73 @@ function startInAppUpdateDownload() {
 async function installDownloadedUpdate() {
   const downloader = ensureUpdateDownloader()
   const release = latestUpdateState
-  const ready = downloader.getState()
-  if (confirmingInstall || checkingUpdate || profileSwitching || ready.status !== 'ready' ||
-      !release?.canDownloadInApp || release.origin !== activePublicOrigin() ||
-      ready.targetVersion !== release.latestVersion || !ready.verified || ready.actualSha256 !== release.sha256) {
-    return { ok: false, error: '请重新检查更新。' }
-  }
-  if (process.platform === 'win32') {
-    confirmingInstall = true
-    try {
-      const choice = await dialog.showMessageBox({
-        type: 'question',
-        title: '更新从简',
-        message: `重启从简并更新至 ${ready.targetVersion}？`,
-        detail: '请先保存文件并等待本机任务完成。更新期间当前窗口将暂时关闭。',
-        buttons: ['稍后', '重启并更新'], cancelId: 0, defaultId: 1, noLink: true,
-      })
-      if (choice.response !== 1) return { ok: false, cancelled: true }
-    } catch {
-      return { ok: false, error: '无法打开安装确认窗口，请重试。' }
-    } finally {
-      confirmingInstall = false
+  const valid = () => !checkingUpdate && !profileSwitching && !isQuitting && latestUpdateState === release &&
+    matchesDownloadedRelease(release, downloader.getState(), activePublicOrigin())
+  if (confirmingInstall || !valid()) return { ok: false, error: '请重新检查更新。' }
+  const busy = () => computer?.active || localAction || pendingApprovals.size > 0
+  const receipt = installReceipt(resolveUpdatesDirectory())
+  confirmingInstall = true
+  let marked = false
+  try {
+    if (busy()) {
+      await dialog.showMessageBox({ type: 'info', title: '更新从简',
+        message: '本机还有操作或审批正在进行，请完成后再更新。', buttons: ['知道了'] })
+      return { ok: false, cancelled: true }
     }
-    if (latestUpdateState !== release || profileSwitching) return { ok: false, error: '请重新检查更新。' }
+    const currentVersion = app.getVersion()
+    const installed = await inspectInstalledApp({ isPackaged: app.isPackaged })
+    if (!valid()) return { ok: false, error: 'profile-changed' }
+    const mode = installationMode(release, installTarget, installed.status, currentVersion)
+    if (mode === 'blocked' || !app.isPackaged) {
+      await dialog.showMessageBox({ type: 'warning', title: '更新从简',
+        message: '无法确认应用的签名或发行身份，已停止安装。当前版本可继续使用。', buttons: ['知道了'] })
+      return { ok: false, cancelled: true }
+    }
+    const automatic = mode === 'automatic'
+    const action = automatic ? '重启并更新' : '打开安装包'
+    const detail = automatic ? '将校验发布者身份并在退出后更新。'
+      : (release.signed ? '' : '这是未签名内测包。') +
+        (process.platform === 'darwin' ? '请将从简拖入“应用程序”完成安装。' : '请按安装向导完成更新。')
+    const choice = await dialog.showMessageBox({
+      type: release.signed ? 'question' : 'warning', title: '更新从简',
+      message: `更新至从简 ${release.latestVersion}？`,
+      detail: `${detail}请先保存文件并等待本机任务完成。`,
+      buttons: ['稍后', action], cancelId: 0, defaultId: release.signed ? 1 : 0, noLink: true,
+    })
+    if (choice.response !== 1 || !valid() || busy()) return { ok: false, cancelled: true }
+    if (automatic) {
+      await receipt.mark(release.latestVersion)
+      marked = true
+      if (!valid() || busy()) return { ok: false, cancelled: true }
+    }
+    const result = await downloader.installUpdate({
+      ...(automatic ? { automatic: { isPackaged: app.isPackaged, currentVersion, release } } : { manualRelease: release }),
+      mayInstall: () => !busy() && !isQuitting && !profileSwitching && latestUpdateState === release,
+      stopHost: () => stopLocalAgentHost(),
+      quitApp: quitApplication,
+    })
+    if (result.ok) marked = false
+    if (!result.ok && !isQuitting) openSettingsPanel('update')
+    return result
+  } catch {
+    return { ok: false, error: '无法开始更新，请重试。' }
+  } finally {
+    if (marked) await receipt.clear().catch(() => {})
+    confirmingInstall = false
   }
-  return downloader.installUpdate({
-    stopHost: () => stopLocalAgentHost(),
-    quitApp: () => {
-      isQuitting = true
-      app.quit()
-    },
-  })
 }
 
-async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
+async function checkUpdatesQuietly({ openSettingsOnFinish = false, manual = openSettingsOnFinish } = {}) {
   if (openSettingsOnFinish) openSettingsPanel('update')
   const downloader = ensureUpdateDownloader()
-  if (profileSwitching || confirmingInstall || ['downloading', 'verifying', 'installing'].includes(downloader.getState().status)) {
+  if (checkingUpdate || isQuitting || profileSwitching || confirmingInstall || ['downloading', 'verifying', 'installing'].includes(downloader.getState().status)) {
     return { ok: false, error: '请等待当前操作完成。' }
   }
+  if (manual) updateRecovery.reset()
+  else updateRecovery.checking()
   const generation = ++updateCheckGeneration
   const instance = profileOriginRegistry.activeInstanceUid
-  const isCurrent = () => generation === updateCheckGeneration && instance === profileOriginRegistry.activeInstanceUid
+  const isCurrent = () => !isQuitting && generation === updateCheckGeneration && instance === profileOriginRegistry.activeInstanceUid
   checkingUpdate = true
   pushShellState()
   try {
@@ -3570,6 +3611,23 @@ async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
     })
     if (!isCurrent()) return { ok: false, error: 'profile-changed' }
     const previous = downloader.getState()
+    const unavailable = !result.ok || Boolean(result.releaseError)
+    if (unavailable) {
+      updateRecovery.failed('NETWORK_ERROR')
+      // A transient check failure must not discard a previously verified download.
+      if (matchesDownloadedRelease(latestUpdateState, previous, activePublicOrigin())) return result
+    } else if (!result.canDownloadInApp) {
+      if (result.newerRelease && !result.externalOnly) updateRecovery.failed('HTTP_ERROR')
+      else updateRecovery.reset()
+    }
+    if (result.canDownloadInApp) {
+      result.installMode = 'manual'
+      if (result.signed && result.commercialFeed) {
+        const installed = await inspectInstalledApp({ isPackaged: app.isPackaged })
+        if (!isCurrent()) return { ok: false, error: 'profile-changed' }
+        result.installMode = installationMode(result, installTarget, installed.status, app.getVersion())
+      }
+    }
     if (previous.status === 'error' || (previous.status === 'ready' &&
         (!result.canDownloadInApp || previous.actualSha256 !== result.sha256 ||
          previous.targetVersion !== result.latestVersion))) {
@@ -3582,7 +3640,7 @@ async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
       checkingUpdate = false
     }
     if (result.updateAvailable && result.newerRelease !== false && result.canDownloadInApp === true) {
-      if (!smokeTest && !smokeLocalHost && downloader.getState().status === 'idle') {
+      if (!smokeTest && !smokeLocalHost && updateRecovery.allows(result.latestVersion) && downloader.getState().status === 'idle') {
         void startInAppUpdateDownload()
       }
     } else {
@@ -3923,6 +3981,7 @@ async function switchProfile(profileId) {
   }
   profileSwitching = true
   ++updateCheckGeneration
+  updateRecovery.reset()
   checkingUpdate = false
   try {
     return await activateProfile(profileId)
@@ -4353,12 +4412,14 @@ ipcMain.handle(SHELL_INVOKE_CHANNELS.update, async (event, payload) => {
     return { ok: false, error: 'invalid-action' }
   }
   if (parsed.action === 'check') {
-    return checkUpdatesQuietly({ openSettingsOnFinish: false })
+    return checkUpdatesQuietly({ manual: true })
   }
   if (parsed.action === 'download') {
+    updateRecovery.reset()
     return startInAppUpdateDownload()
   }
   if (parsed.action === 'cancel-download') {
+    updateRecovery.pause(latestUpdateState?.latestVersion)
     return ensureUpdateDownloader().cancelDownload()
   }
   if (parsed.action === 'install') {
@@ -4562,8 +4623,14 @@ if (!hasSingleInstanceLock) {
       ensureLocalMode()
       powerBridge = createPowerEventBridge({
         onSuspend: () => hostSupervisor?.sendPower('suspend'),
-        onResume: () => hostSupervisor?.sendPower('resume'),
-        onNetworkChange: () => hostSupervisor?.sendPower('network_change'),
+        onResume: () => {
+          hostSupervisor?.sendPower('resume')
+          updateRecovery.reconnect()
+        },
+        onNetworkChange: () => {
+          hostSupervisor?.sendPower('network_change')
+          if (net.isOnline()) updateRecovery.reconnect()
+        },
       })
       powerBridge.attachElectron({ powerMonitor, net, startPolling: false })
       const launchDeepLink = findOpenClaudeUrlInArgv(process.argv)
@@ -4582,6 +4649,11 @@ if (!hasSingleInstanceLock) {
       startingServices = null
       if (isQuitting || profileSwitching) return
       const currentVersion = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
+      void installReceipt(resolveUpdatesDirectory()).consume(currentVersion).then(receipt => {
+        if (!receipt) return
+        ensureAppLogger().info('update_handoff_result', { ...receipt, currentVersion })
+        if (!receipt.updated && !isQuitting && !profileSwitching) openSettingsPanel('update')
+      }).catch(() => {})
       void ensureUpdateDownloader()
         .cleanupStaleInstallers({ currentVersion })
         .catch(() => {})
@@ -4804,6 +4876,7 @@ function installLocalAgentHost(prevalidatedRoots = null) {
 
 app.on('before-quit', (event) => {
   isQuitting = true
+  updateRecovery.reset()
   downloadProgressThrottle.cancel()
   flushPendingZoomPersist()
   if (periodicUpdateTimer) {

@@ -4,7 +4,6 @@ import {
   Plus,
   Copy,
   Download,
-  ExternalLink,
   FolderOpen,
   Laptop,
   Monitor,
@@ -164,51 +163,19 @@ function LegacyDesktopClientCard({
             <Badge tone="accent" size="sm" data-testid="desktop-new-version-badge">
               发现新版本 v{normalizedLatestVersion}
             </Badge>
-            <span className="text-fg">
-              {updateCap.canDownloadInApp
-                ? `当前为 ${versionLabel}，可直接下载并完成更新`
-                : `当前为 ${versionLabel}，请前往官方发布页下载新版`}
-            </span>
+            <span className="text-fg">当前为 {versionLabel}</span>
           </div>
-          {updateCap.canDownloadInApp ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="primary"
-              data-testid="desktop-action-inapp-update"
-              onClick={() => triggerDesktopShellAction("check-update")}
-              className="oc-btn-tactile shrink-0 gap-1.5 [@media(hover:none)]:min-h-11"
-            >
-              <Download size={13.5} strokeWidth={1.85} aria-hidden="true" />
-              应用内下载更新
-            </Button>
-          ) : updateCap.releasePageUrl ? (
-            <a
-              href={updateCap.releasePageUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="desktop-action-external-update"
-              className={cn(
-                buttonVariants({ variant: "primary", size: "sm" }),
-                "oc-btn-tactile shrink-0 gap-1.5 [@media(hover:none)]:min-h-11",
-              )}
-            >
-              <ExternalLink size={13.5} strokeWidth={1.85} aria-hidden="true" />
-              前往下载新版
-            </a>
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              data-testid="desktop-action-external-update"
-              onClick={() => triggerDesktopShellAction("check-update")}
-              className="oc-btn-tactile oc-btn-secondary-craft shrink-0 gap-1.5 [@media(hover:none)]:min-h-11"
-            >
-              <ExternalLink size={13.5} strokeWidth={1.85} aria-hidden="true" />
-              前往下载新版
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            variant={updateCap.canDownloadInApp ? "primary" : "secondary"}
+            data-testid={updateCap.canDownloadInApp ? "desktop-action-inapp-update" : "desktop-action-view-update"}
+            onClick={() => triggerDesktopShellAction("check-update")}
+            className="oc-btn-tactile shrink-0 gap-1.5 [@media(hover:none)]:min-h-11"
+          >
+            <RefreshCw size={13.5} strokeWidth={1.85} aria-hidden="true" />
+            {updateCap.canDownloadInApp ? "应用内更新" : "查看更新"}
+          </Button>
         </output>
       )}
 
@@ -439,14 +406,6 @@ function DesktopWebDownloadCard({
         </>
       ) : releaseLoading ? (
         <output className="inline-flex items-center gap-2 text-meta text-muted"><Spinner size={14} />正在获取安装包…</output>
-      ) : primary?.href ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-muted">
-          <span>请前往官方发布页获取最新安装包。</span>
-          <a href={primary.href} target="_blank" rel="noopener noreferrer" data-testid="desktop-download-cta"
-            className={cn(buttonVariants({ variant: "secondary", size: "sm" }), "gap-1.5 max-sm:min-h-11")}>
-            <ExternalLink size={14} aria-hidden="true" />前往发布页下载
-          </a>
-        </div>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-muted">
           <output>{release ? "当前站点暂无匹配的安装包。" : "无法获取安装包，请检查网络。"}</output>
@@ -472,7 +431,7 @@ export function DesktopDevicesSection({
 }) {
   const env = useClientEnv();
   const integrated = desktopVersionAtLeast("0.6.2", env);
-  const { release, loading: releaseLoading, refresh: refreshRelease } = useDesktopRelease({
+  const { release, loading: releaseLoading, error: releaseError, refresh: refreshRelease } = useDesktopRelease({
     enabled: !env.isDesktopApp || Boolean(env.desktopVersion),
   });
 
@@ -665,6 +624,13 @@ export function DesktopDevicesSection({
       )}
       {env.isDesktopApp && !integrated && (
         <LegacyDesktopClientCard env={env} latestRelease={release} onCloseSettings={onCloseSettings} />
+      )}
+      {env.isDesktopApp && Boolean(releaseError) && (
+        <Alert tone="warning" action={
+          <Button size="sm" variant="ghost" disabled={releaseLoading} onClick={() => void refreshRelease()}>重新获取版本</Button>
+        }>
+          无法获取桌面版更新，请检查网络。
+        </Alert>
       )}
       {!env.isDesktopApp && (
         <div id="devices-installer" className="min-w-0">
