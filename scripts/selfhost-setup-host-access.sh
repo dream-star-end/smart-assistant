@@ -255,14 +255,146 @@ _rewrite_matched_auth_line() {
   _LINE_CHANGED=1
 }
 
+_is_ssh_key_type() {
+  case "$1" in
+    ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-*|sk-ssh-*|sk-ecdsa-sha2-*)
+      return 0 ;;
+  esac
+  return 1
+}
+
+_auth_opts_have_exact_cmd() {
+  local opts="$1" cmd_opt="$2"
+  local cur="" in_q=0 i=0 len=${#opts} ch
+  while (( i < len )); do
+    ch="${opts:i:1}"
+    if (( in_q )); then
+      cur+="$ch"
+      if [[ "$ch" == '"' ]]; then
+        in_q=0
+      elif [[ "$ch" == '\' && $(( i + 1 )) -lt len ]]; then
+        (( i += 1 ))
+        cur+="${opts:i:1}"
+      fi
+    else
+      if [[ "$ch" == '"' ]]; then
+        in_q=1
+        cur+="$ch"
+      elif [[ "$ch" == ',' ]]; then
+        [[ "$cur" == "$cmd_opt" ]] && return 0
+        cur=""
+      else
+        cur+="$ch"
+      fi
+    fi
+    (( i += 1 ))
+  done
+  [[ "$cur" == "$cmd_opt" ]] && return 0
+  return 1
+}
+
+_AUTH_HAS_BOUND_GATE=0
+_AUTH_HAS_UNBOUND_CONTAINER_KEY=0
+
+# 严格按 OpenSSH authorized_keys 语法检查是否已存在绑定 command="$GATE_CMD" 的有效公钥行，
+# 且不存在仍带 $KEY_TAG 却未绑定该 command= 的容器公钥（用于轮换密钥后 --gate-only 热更新）。
+_auth_inspect_gate_binding() {
+  local auth_file="$1" cmd_opt="$2" key_tag="$3"
+  _AUTH_HAS_BOUND_GATE=0
+  _AUTH_HAS_UNBOUND_CONTAINER_KEY=0
+  [[ -f "$auth_file" ]] || return 0
+
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
+    local len=${#line} i=0 in_q=0 ch
+    local tok1="" tok2="" tok3="" tok_idx=0 cur="" has_cur=0
+    local tok2_end=0 tok3_end=0
+    while (( i < len )); do
+      ch="${line:i:1}"
+      if (( in_q )); then
+        cur+="$ch"
+        if [[ "$ch" == '"' ]]; then
+          in_q=0
+        elif [[ "$ch" == '\' && $(( i + 1 )) -lt len ]]; then
+          (( i += 1 ))
+          cur+="${line:i:1}"
+        fi
+      else
+        case "$ch" in
+          '"')
+            in_q=1
+            cur+="$ch"
+            has_cur=1
+            ;;
+          ' '|$'\t')
+            if (( has_cur )); then
+              tok_idx=$(( tok_idx + 1 ))
+              case "$tok_idx" in
+                1) tok1="$cur" ;;
+                2) tok2="$cur"; tok2_end=$i ;;
+                3) tok3="$cur"; tok3_end=$i; break ;;
+              esac
+              cur=""
+              has_cur=0
+            fi
+            ;;
+          *)
+            cur+="$ch"
+            has_cur=1
+            ;;
+        esac
+      fi
+      (( i += 1 ))
+    done
+    if (( has_cur && tok_idx < 3 )); then
+      tok_idx=$(( tok_idx + 1 ))
+      case "$tok_idx" in
+        1) tok1="$cur" ;;
+        2) tok2="$cur"; tok2_end=$len ;;
+        3) tok3="$cur"; tok3_end=$len ;;
+      esac
+    fi
+
+    local comment=""
+    if _is_ssh_key_type "$tok1" && [[ -n "$tok2" ]]; then
+      comment="${line:tok2_end}"
+      if [[ -n "$key_tag" && "$comment" == *"$key_tag"* ]]; then
+        _AUTH_HAS_UNBOUND_CONTAINER_KEY=1
+      fi
+    elif [[ -n "$tok1" ]] && _is_ssh_key_type "$tok2" && [[ -n "$tok3" ]]; then
+      comment="${line:tok3_end}"
+      if _auth_opts_have_exact_cmd "$tok1" "$cmd_opt"; then
+        _AUTH_HAS_BOUND_GATE=1
+      elif [[ -n "$key_tag" && "$comment" == *"$key_tag"* ]]; then
+        _AUTH_HAS_UNBOUND_CONTAINER_KEY=1
+      fi
+    fi
+  done < "$auth_file"
+}
+
 update_authorized_keys_with_gate() {
   say "=== authorized_keys (绑定 $GATE_CMD) ==="
+  local cmd_opt="command=\"${GATE_CMD}\""
   if [[ ! -f "${KEY}.pub" ]]; then
+    if [[ $GATE_ONLY -eq 1 ]]; then
+      _auth_inspect_gate_binding "$AUTH" "$cmd_opt" "$KEY_TAG"
+      if (( _AUTH_HAS_BOUND_GATE && ! _AUTH_HAS_UNBOUND_CONTAINER_KEY )); then
+        skip "authorized_keys 已存在 ${cmd_opt} 绑定(跳过缺失的 ${KEY}.pub)"
+        return 0
+      fi
+      if (( _AUTH_HAS_UNBOUND_CONTAINER_KEY )); then
+        echo "✗ 找不到公钥文件: ${KEY}.pub，且 $AUTH 中存在未绑定 ${cmd_opt} 的容器公钥；请提供 OC_SETUP_KEY 或先核对 $AUTH" >&2
+      else
+        echo "✗ 找不到公钥文件: ${KEY}.pub，且 $AUTH 中未检测到已绑定的 ${cmd_opt}；请指定 OC_SETUP_KEY、先运行完整通道初始化，或仅刷新二进制请用 --refresh-gate <sha256>" >&2
+      fi
+      exit 1
+    fi
     if [[ $APPLY == 1 ]]; then
       echo "✗ 找不到公钥文件: ${KEY}.pub" >&2
       exit 1
     else
-      todo "待生成 ${KEY}.pub 后,在 $AUTH 中绑定 command=\"${GATE_CMD}\""
+      todo "待生成 ${KEY}.pub 后,在 $AUTH 中绑定 ${cmd_opt}"
       return 0
     fi
   fi
@@ -281,7 +413,6 @@ update_authorized_keys_with_gate() {
     exit 1
   fi
 
-  local cmd_opt="command=\"${GATE_CMD}\""
   local found=0 needs_update=0
   local tmp_out="" lock_fd_open=0 orig_umask
   local auth_existed_before=0 auth_hash_before=""
