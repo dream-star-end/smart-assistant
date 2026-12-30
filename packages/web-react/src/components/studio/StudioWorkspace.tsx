@@ -7,7 +7,7 @@ import { createRetryableLazy } from "../ui/retryableLazy";
 import type { StudioPage, StudioRoute } from "../../lib/studio/path";
 import type { ProvidersView, StudioProject, StudioProjectView } from "../../lib/studio/types";
 import type { WorkflowGraphView } from "../../lib/studio/workflowTypes";
-import type { AuthSession } from "../../lib/types";
+import type { AuthSession, User } from "../../lib/types";
 import { StateView } from "./StateViews";
 import { StudioWorkflowShell } from "./StudioWorkflowShell";
 import "./StudioWorkspace.css";
@@ -18,6 +18,10 @@ const LegacyStudioWorkspace = createRetryableLazy(() =>
 
 export interface StudioWorkspaceProps {
   auth: AuthSession;
+  user?: User | null;
+  laneReady?: boolean;
+  onRefreshBalance?: () => void;
+  onOpenChatSession?: (sessionId: string) => void;
   projectId: string;
   view: StudioProjectView;
   page: StudioPage;
@@ -53,6 +57,10 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
       <StudioWorkflowShell
         key={props.projectId}
         auth={props.auth}
+        user={props.user}
+        laneReady={props.laneReady}
+        onRefreshBalance={props.onRefreshBalance}
+        onOpenChatSession={props.onOpenChatSession}
         projectId={props.projectId}
         view={props.view}
         page={props.page}

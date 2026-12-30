@@ -285,12 +285,14 @@ function AppShellGateInner({ onWarmDropOverlay }: { onWarmDropOverlay: () => voi
     retryBoot,
     dismissAuthRecovery,
     booting,
+    laneReady,
     login,
     register,
     verifyEmail,
     resendVerification,
     requestReset,
     confirmReset,
+    refreshMe,
   } = authState;
 
   // Only a committed workspace fallback can start the request. The static
@@ -514,6 +516,9 @@ function AppShellGateInner({ onWarmDropOverlay }: { onWarmDropOverlay: () => voi
       <LazyBoundary fallback={<SplashFallback />}>
         <StudioApp
           auth={auth}
+          user={user}
+          laneReady={laneReady}
+          onRefreshBalance={refreshMe}
           theme={theme}
           onCycleTheme={cycle}
           onSetTheme={themeState.setTheme}
@@ -525,6 +530,15 @@ function AppShellGateInner({ onWarmDropOverlay }: { onWarmDropOverlay: () => voi
               // fallback handled by pathname state
             }
             setPathname("/");
+          }}
+          onOpenChatSession={(sid) => {
+            const next = `/s/${encodeURIComponent(sid)}`;
+            try {
+              window.history.pushState(null, "", next);
+            } catch {
+              // fallback handled by pathname state
+            }
+            setPathname(next);
           }}
         />
       </LazyBoundary>

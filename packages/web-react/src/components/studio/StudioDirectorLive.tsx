@@ -1,6 +1,6 @@
 // The panel owns only Studio controls. Responses use the application MessageList.
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
-import { ArrowUp, AtSign, Crosshair, PanelRightClose, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, AtSign, Cpu, Crosshair, PanelRightClose, Paperclip, Square, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { MessageList } from "../../hooks/sharedRenderers";
 import { createStickToBottomController } from "../../lib/chat/stickToBottom";
@@ -45,6 +45,7 @@ export interface StudioDirectorLiveProps {
   onStop: () => void;
   onClose: () => void;
   onOpenSettings?: () => void;
+  onSwitchToContainer?: () => void;
   focusSeq: number;
   draftRef: { current: string; key: string | null; restored: boolean };
 }
@@ -72,6 +73,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
     onStop,
     onClose,
     onOpenSettings,
+    onSwitchToContainer,
     focusSeq,
     draftRef,
   } = props;
@@ -233,6 +235,17 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
         >
           {project.autonomy === "max" ? "自动执行" : "开拍前确认"}
         </span>
+        {onSwitchToContainer && (
+          <button
+            type="button"
+            className="inline-flex items-center justify-center size-7 rounded-md border-0 bg-transparent text-muted cursor-pointer hover:bg-hover hover:text-fg"
+            aria-label="切换容器引擎"
+            title="切回完整容器 Agent 对话引擎"
+            onClick={onSwitchToContainer}
+          >
+            <Cpu size={15} />
+          </button>
+        )}
         <button
           type="button"
           className="inline-flex items-center justify-center size-7 rounded-md border-0 bg-transparent text-muted cursor-pointer hover:bg-hover hover:text-fg"

@@ -1,0 +1,157 @@
+import type { AgentGatePhase } from '../../hooks/useAgentGate'
+import { type Agent, DEFAULT_AGENT } from '../agents'
+import { isModelDegraded } from '../cursorModelPicker'
+import type { PublicModel } from '../types'
+import type { StudioProject } from './types'
+import { WORKFLOW_NODE_SPECS, type WorkflowNode } from './workflowTypes'
+
+export type DirectorEnginePreference = 'auto' | 'container' | 'master'
+export type DirectorEngineMode = 'container' | 'master'
+
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,50}$/
+const MAX_CONTEXT_CHARS = 2200 // limit-registered: web.studio.container_context_max_chars
+const MAX_OVERVIEW_NODES = 24 // limit-registered: web.studio.container_context_max_nodes
+
+function clipText(raw: string | null | undefined, max: number): string {
+  const normalized = (raw ?? '').replace(/\s+/g, ' ').trim()
+  if (!normalized) return ''
+  return normalized.length <= max ? normalized : `${normalized.slice(0, Math.max(1, max - 1))}…`
+}
+
+export function defaultStudioSessionId(projectId: string): string {
+  const cleaned = projectId
+    .replace(/-/g, '')
+    .replace(/[^A-Za-z0-9_]/g, '')
+    .toLowerCase()
+  const body = (cleaned || 'default').slice(0, 43)
+  return `studio_${body}`
+}
+
+export function resolveStudioDirectorSessionId(project: StudioProject): string {
+  const raw = project.settings?.directorSessionId
+  const saved = typeof raw === 'string' ? raw.trim() : ''
+  return SESSION_ID_RE.test(saved) ? saved : defaultStudioSessionId(project.id)
+}
+
+export function mintStudioDirectorSessionId(): string {
+  const ts = Date.now().toString(36)
+  const rnd =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+      : `${Math.random().toString(36).slice(2, 8)}${Math.random().toString(36).slice(2, 8)}`
+  return `studio_${ts}_${rnd}`.slice(0, 40)
+}
+
+export function resolveDirectorEngineMode(args: {
+  preferredMode: DirectorEnginePreference
+  containerEnabled: boolean
+  gateKind: AgentGatePhase['kind']
+}): DirectorEngineMode {
+  if (!args.containerEnabled || args.preferredMode === 'master') return 'master'
+  switch (args.gateKind) {
+    case 'runtime-unavailable':
+    case 'unsubscribed':
+    case 'insufficient':
+    case 'error':
+    case 'idle':
+      return 'master'
+    default:
+      return 'container'
+  }
+}
+
+export function pickStudioContainerAgent(
+  agents: readonly Agent[],
+  preferredId?: string | null,
+): Agent {
+  const preferred = preferredId?.trim()
+  if (preferred) {
+    const matched = agents.find((a) => a.id === preferred)
+    if (matched) return matched
+  }
+  return (
+    agents.find((a) => a.id === 'studio-director') ??
+    agents.find((a) => a.id === 'main') ??
+    agents[0] ??
+    DEFAULT_AGENT
+  )
+}
+
+/**
+ * 强模型透明可控红线：绝不静默黑盒降级至弱模型。
+ * 优先采用健康的已保存模型 → 健康的专家默认模型 → 目录中首个健康模型。
+ */
+export function pickStudioContainerModel(
+  models: readonly PublicModel[],
+  savedModelId?: string | null,
+  agentModelId?: string | null,
+): string | undefined {
+  const healthy = models.filter((m) => !isModelDegraded(m))
+  const saved = savedModelId?.trim()
+  if (saved && healthy.some((m) => m.id === saved)) return saved
+  const agentModel = agentModelId?.trim()
+  if (agentModel && healthy.some((m) => m.id === agentModel)) return agentModel
+  return healthy[0]?.id ?? models[0]?.id
+}
+
+function formatNodeLine(node: WorkflowNode): string {
+  const kindLabel = WORKFLOW_NODE_SPECS[node.kind]?.shortLabel ?? node.kind
+  const label = clipText(node.label, 36) || kindLabel
+  const takePart = node.activeTakeId ? `, take=${node.activeTakeId}` : ''
+  const stalePart = node.stale ? ', stale' : ''
+  return `- ${node.id} [${node.kind}/${kindLabel}] "${label}" (${node.status}${takePart}${stalePart})`
+}
+
+export function buildStudioCanvasContextPrefix(args: {
+  project: StudioProject
+  nodes: readonly WorkflowNode[]
+  selectedNodes: readonly WorkflowNode[]
+  timelineClipCount?: number
+}): string {
+  const { project, nodes, selectedNodes, timelineClipCount } = args
+  const title = clipText(project.title, 60) || '未命名项目'
+  const autonomyText = project.autonomy === 'max' ? '自动执行(max)' : '开拍前确认(confirm)'
+  const clipTextPart =
+    typeof timelineClipCount === 'number' && Number.isFinite(timelineClipCount)
+      ? `, 时间线片段=${timelineClipCount}`
+      : ''
+
+  const headerLines = [
+    '[媒体工坊画布实时对话上下文]',
+    `项目: ${title} | projectId=${project.id} | 画幅=${project.aspect} | 模式=${autonomyText}${clipTextPart}`,
+  ]
+
+  const footer =
+    `同步指引: 请直接使用 oc-studio 操作 projectId=${project.id}，节点与素材变更会实时推送刷新左侧画布；查看用户上传的视频时请直接使用当前引擎原生视频理解能力（Codex 用 video_understanding，Antigravity 用 read_file 的 VideoOptions）。`
+
+  const bodySections: string[] = []
+  if (selectedNodes.length > 0) {
+    const selectedLines = selectedNodes.slice(0, MAX_OVERVIEW_NODES).map(formatNodeLine)
+    const overflow =
+      selectedNodes.length > MAX_OVERVIEW_NODES
+        ? `\n…另有 ${selectedNodes.length - MAX_OVERVIEW_NODES} 个选中节点`
+        : ''
+    bodySections.push(`当前选中节点(${selectedNodes.length}):\n${selectedLines.join('\n')}${overflow}`)
+  }
+
+  if (nodes.length > 0) {
+    const shown = nodes.slice(0, MAX_OVERVIEW_NODES).map(formatNodeLine)
+    const extra =
+      nodes.length > MAX_OVERVIEW_NODES
+        ? `\n…画布共 ${nodes.length} 个节点，已省略其余 ${nodes.length - MAX_OVERVIEW_NODES} 个`
+        : ''
+    bodySections.push(`画布节点概览(${nodes.length}):\n${shown.join('\n')}${extra}`)
+  } else {
+    bodySections.push('画布节点概览(0): 当前为空画布')
+  }
+
+  const head = `${headerLines.join('\n')}\n`
+  const tail = `\n${footer}`
+  const body = bodySections.join('\n')
+  const full = `${head}${body}${tail}`
+  if (full.length <= MAX_CONTEXT_CHARS) return full
+
+  const budget = MAX_CONTEXT_CHARS - head.length - tail.length
+  if (budget <= 16) return `${full.slice(0, MAX_CONTEXT_CHARS - 1)}…`
+  return `${head}${body.slice(0, budget - 1)}…${tail}`
+}

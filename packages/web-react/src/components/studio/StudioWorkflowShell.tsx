@@ -35,6 +35,7 @@ import {
   useState,
 } from "react";
 import { useViewportClass } from "../../hooks/useMdViewport";
+import { type StudioContainerChatHandle, useStudioContainerChat } from "../../hooks/useStudioContainerChat";
 import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import { useStudioWorkflow } from "../../hooks/useStudioWorkflow";
 import { useDeveloperMode } from "../../lib/developerMode";
@@ -45,6 +46,11 @@ import {
   UPLOAD_AUDIO_TYPES,
   UPLOAD_IMAGE_TYPES,
 } from "../../lib/studio/api";
+import {
+  type DirectorEngineMode,
+  type DirectorEnginePreference,
+  resolveDirectorEngineMode,
+} from "../../lib/studio/containerContext";
 import { directorInProgress } from "../../lib/studio/directorMessages";
 import { buildStoryboardWorkflowPatch, saveWorkflowProposal } from "../../lib/studio/storyboardExpand";
 import type {
@@ -64,12 +70,13 @@ import type {
 } from "../../lib/studio/types";
 import { isActiveNode, legacyStoryboardCopies, needsRun } from "../../lib/studio/workflowProposal";
 import type { WorkflowGraphView, WorkflowNode as StudioWorkflowNode } from "../../lib/studio/workflowTypes";
-import type { AuthSession } from "../../lib/types";
+import type { AuthSession, User } from "../../lib/types";
 import { domainViews, viewSlot } from "../../hooks/domainViews";
 import { StudioIuiContext } from "../../lib/studio/iuiContext";
 import { cacheDraft, readDraft } from "./directorDraft";
 import { resolveNodeTakes } from "../../lib/studio/workflowMedia";
 import { layoutKey } from "./StudioCanvasLayout";
+import { StudioContainerDirector } from "./StudioContainerDirector";
 import { useDirectorFiles } from "./StudioDirectorAttachments";
 import { StudioDirectorLive, type StudioDirectorLiveProps } from "./StudioDirectorLive";
 import { BriefPage } from "./pages/Brief";
@@ -93,6 +100,10 @@ const SWS_ICON_BTN =
 
 export interface StudioWorkflowShellProps {
   auth: AuthSession;
+  user?: User | null;
+  laneReady?: boolean;
+  onRefreshBalance?: () => void;
+  onOpenChatSession?: (sessionId: string) => void;
   projectId: string;
   view: StudioProjectView;
   page: StudioPage;
@@ -421,10 +432,36 @@ function ProjectTitleRenameRow({
 }
 
 export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
+  if (!props.user) {
+    return <StudioWorkflowShellBody {...props} containerChat={null} />;
+  }
+  return <StudioWorkflowShellWithContainer {...props} user={props.user} />;
+}
+
+function StudioWorkflowShellWithContainer(
+  props: StudioWorkflowShellProps & { user: User },
+) {
+  const containerChat = useStudioContainerChat({
+    auth: props.auth,
+    user: props.user,
+    laneReady: props.laneReady ?? true,
+    enabled: true,
+    project: props.view.project,
+    onProject: props.onProject,
+    onRefreshBalance: props.onRefreshBalance,
+  });
+  return <StudioWorkflowShellBody {...props} containerChat={containerChat} />;
+}
+
+function StudioWorkflowShellBody(
+  props: StudioWorkflowShellProps & { containerChat: StudioContainerChatHandle | null },
+) {
   const [confirm, confirmEl] = useConfirm();
   const [developerMode] = useDeveloperMode();
   const {
     auth,
+    containerChat,
+    onOpenChatSession,
     projectId,
     view,
     page,
@@ -449,6 +486,16 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
 
   const wf = useStudioWorkflow(auth, projectId, view, refresh, onWorkflowSync);
   const directorFiles = useDirectorFiles(auth, projectId, refresh);
+  const containerEnabled = Boolean(containerChat);
+  const [preferredDirectorMode, setPreferredDirectorMode] =
+    useState<DirectorEnginePreference>("auto");
+  const activeDirectorMode = containerChat
+    ? resolveDirectorEngineMode({
+        preferredMode: preferredDirectorMode,
+        containerEnabled: true,
+        gateKind: containerChat.gate.phase.kind,
+      })
+    : "master";
 
   const [mode, setMode] = useState<"workflow" | "timeline">(() =>
     page === "timeline" ? "timeline" : "workflow",
@@ -624,7 +671,10 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   const canvasEdges = useMemo(() => hideCopies
     ? wf.edges.filter(e => !copies.has(e.sourceNodeId) && !copies.has(e.targetNodeId)) : wf.edges,
     [copies, hideCopies, wf.edges]);
-  const directing = wf.streaming || directorInProgress(wf.directorTurns);
+  const directing =
+    activeDirectorMode === "container" && containerChat
+      ? containerChat.sending
+      : wf.streaming || directorInProgress(wf.directorTurns);
   const dirtyNodes = wf.nodes.filter(n => needsRun(n) && !copies.has(n.id));
   const dirtyIds = dirtyNodes.map(n => n.id);
   const dirtyCount = dirtyIds.length;
@@ -1323,6 +1373,16 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
             directorRef={directorRef}
             onAdjustWidth={(delta) => setDirectorWidth((w) => Math.min(560, Math.max(320, w + delta)))}
             onResizePointerMove={handleResizePointerMove}
+            activeDirectorMode={activeDirectorMode}
+            containerChat={containerChat}
+            onSwitchToMaster={() => setPreferredDirectorMode("master")}
+            onSwitchToContainer={
+              containerEnabled && containerChat?.gate.access
+                ? () => setPreferredDirectorMode("container")
+                : undefined
+            }
+            legacyTurnCount={wf.directorTurns.length}
+            onOpenChatSession={onOpenChatSession}
             view={view}
             providers={providers}
             nodes={canvasNodes}
@@ -1354,6 +1414,11 @@ type StudioDirectorDrawerProps = StudioDirectorLiveProps & {
   directorRef: React.RefObject<HTMLDivElement | null>;
   onAdjustWidth: (delta: number) => void;
   onResizePointerMove: React.PointerEventHandler<HTMLDivElement>;
+  activeDirectorMode: DirectorEngineMode;
+  containerChat: StudioContainerChatHandle | null;
+  onSwitchToMaster: () => void;
+  legacyTurnCount: number;
+  onOpenChatSession?: (sessionId: string) => void;
 };
 
 function StudioDirectorDrawer({
@@ -1362,6 +1427,12 @@ function StudioDirectorDrawer({
   directorRef,
   onAdjustWidth,
   onResizePointerMove,
+  activeDirectorMode,
+  containerChat,
+  onSwitchToMaster,
+  onSwitchToContainer,
+  legacyTurnCount,
+  onOpenChatSession,
   onClose,
   ...liveProps
 }: StudioDirectorDrawerProps) {
@@ -1395,7 +1466,28 @@ function StudioDirectorDrawer({
             onPointerMove={onResizePointerMove}
           />
         )}
-        <StudioDirectorLive {...liveProps} onClose={onClose} />
+        {activeDirectorMode === "container" && containerChat ? (
+          <StudioContainerDirector
+            view={liveProps.view}
+            nodes={liveProps.nodes}
+            selectedNodeIds={liveProps.selectedNodeIds}
+            containerChat={containerChat}
+            studioIui={liveProps.studioIui}
+            onSelectNodes={liveProps.onSelectNodes}
+            onFocusNode={liveProps.onFocusNode}
+            onClose={onClose}
+            onSwitchToMaster={onSwitchToMaster}
+            legacyTurnCount={legacyTurnCount}
+            onOpenChatSession={onOpenChatSession}
+            focusSeq={liveProps.focusSeq}
+          />
+        ) : (
+          <StudioDirectorLive
+            {...liveProps}
+            onClose={onClose}
+            onSwitchToContainer={onSwitchToContainer}
+          />
+        )}
       </div>
     </>
   );

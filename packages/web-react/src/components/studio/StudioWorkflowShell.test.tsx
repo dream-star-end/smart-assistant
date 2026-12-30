@@ -602,4 +602,121 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "项目设置" })).toBeNull();
   });
+
+  test("dual-engine director: renders StudioContainerDirector when user + container ready, switches to StudioDirectorLive and back", async () => {
+    const view = makeWorkflowView();
+    const user = { id: "u-studio-1", displayName: "导演测试", roles: ["user"] };
+    class StubWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      readyState = StubWebSocket.OPEN;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      send = vi.fn();
+      close = vi.fn(() => {
+        this.readyState = StubWebSocket.CLOSED;
+      });
+    }
+    vi.stubGlobal("WebSocket", StubWebSocket);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        const url = String(input);
+        if (url.includes("/api/agent/status")) {
+          return Response.json({ ondemand: true, runtime_ready: true });
+        }
+        if (url.includes("/api/sessions/")) {
+          return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+        }
+        if (url.includes("/models")) {
+          return Response.json({ models: [] });
+        }
+        if (url.includes("/agents")) {
+          return Response.json({ agents: [] });
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+
+    render(
+      <StudioWorkspace
+        auth={auth}
+        user={user}
+        laneReady
+        projectId={PROJ_ID}
+        view={view}
+        page="board"
+        providers={PROVIDERS}
+        navigate={() => {}}
+        onEdit={() => {}}
+        onProject={() => {}}
+        onCycleTheme={() => {}}
+        dark={false}
+        reload={async () => {}}
+        refresh={() => {}}
+      />,
+    );
+
+    expect(await screen.findByTestId("studio-container-director")).toBeInTheDocument();
+    expect(screen.queryByTestId("studio-director-live")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "切换轻量画布导演" }));
+    expect(await screen.findByTestId("studio-director-live")).toBeInTheDocument();
+    expect(screen.queryByTestId("studio-container-director")).toBeNull();
+
+    fireEvent.click(await screen.findByRole("button", { name: "切换容器引擎" }));
+    expect(await screen.findByTestId("studio-container-director")).toBeInTheDocument();
+    expect(screen.queryByTestId("studio-director-live")).toBeNull();
+  });
+
+  test("dual-engine director: silently degrades to StudioDirectorLive when runtime_ready is false", async () => {
+    const view = makeWorkflowView();
+    const user = { id: "u-studio-2", displayName: "降级测试", roles: ["user"] };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        const url = String(input);
+        if (url.includes("/api/agent/status")) {
+          return Response.json({ ondemand: true, runtime_ready: false });
+        }
+        if (url.includes("/api/sessions/")) {
+          return new Response(JSON.stringify({ error: { code: "NOT_FOUND" } }), { status: 404 });
+        }
+        if (url.includes("/models")) {
+          return Response.json({ models: [] });
+        }
+        if (url.includes("/agents")) {
+          return Response.json({ agents: [] });
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+
+    render(
+      <StudioWorkspace
+        auth={auth}
+        user={user}
+        laneReady
+        projectId={PROJ_ID}
+        view={view}
+        page="board"
+        providers={PROVIDERS}
+        navigate={() => {}}
+        onEdit={() => {}}
+        onProject={() => {}}
+        onCycleTheme={() => {}}
+        dark={false}
+        reload={async () => {}}
+        refresh={() => {}}
+      />,
+    );
+
+    expect(await screen.findByTestId("studio-director-live")).toBeInTheDocument();
+    expect(screen.queryByTestId("studio-container-director")).toBeNull();
+    expect(screen.queryByRole("button", { name: "切换容器引擎" })).toBeNull();
+  });
 });

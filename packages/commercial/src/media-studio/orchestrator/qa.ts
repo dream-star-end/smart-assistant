@@ -24,8 +24,6 @@ export const QA_MIN_CONFIDENCE = 0.6
 export const QA_THRESHOLDS = { character: 0.75, scene: 0.7, action: 0.7, artifacts: 0.8 } as const
 type Criterion = keyof typeof QA_THRESHOLDS
 
-/** Where in a clip the sheet's frames are taken (fractions of its length). */
-export const CLIP_POINTS = [0.1, 0.35, 0.6, 0.85]
 /** Grok vision takes one image of at most 6 MB (visionProxy). */
 const SHEET_MAX_BYTES = 6 * 1024 * 1024
 
