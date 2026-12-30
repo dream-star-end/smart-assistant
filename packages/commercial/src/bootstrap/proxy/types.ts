@@ -142,7 +142,7 @@ export interface InternalProxyBootstrapDeps {
   getSystemActions: () => ReturnType<typeof assembleSystemActions> | undefined;
   getRuntimeTuple?: () => V3RuntimeTuple | undefined;
   setDesktopTlsClose: (fn: () => Promise<void>) => void;
-  setSeedPlatformAgentsForLeadership: (fn: () => Promise<void>) => void;
+  setSeedPlatformAgentsForLeadership: (fn: (signal?: AbortSignal) => Promise<void>) => void;
   setStopStudioOrchestrator: (fn: (() => Promise<void>) | undefined) => void;
 }
 

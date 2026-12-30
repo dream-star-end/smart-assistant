@@ -54,6 +54,7 @@ async function seedAgentDefs(
   deprecatedSlugs: readonly string[],
   deps: SeedPlatformAgentsDeps,
 ): Promise<SeedPlatformAgentsResult> {
+  deps.signal?.throwIfAborted()
   assertFlavorIdentity()
   const out: SeedPlatformAgentsResult = {
     ownerUserId: null,
@@ -79,6 +80,7 @@ async function seedAgentDefs(
   const allowedModels = new Set(deps.listPublicModels().map((m) => m.id))
 
   for (const def of defs) {
+    deps.signal?.throwIfAborted()
     // A release policy pauses the preset identity as well as its fixed model.
     // Keep the approved artifact untouched so a later release can restore it.
     if (isPlatformPresetPaused(def.slug)) {
@@ -176,6 +178,7 @@ async function seedAgentDefs(
   // 仅平台 owner 持有这些 slug,不会误撤用户内容。单个失败只记录。
   const activeSlugs = new Set(defs.map((a) => a.slug))
   for (const slug of deprecatedSlugs) {
+    deps.signal?.throwIfAborted()
     if (activeSlugs.has(slug)) continue // 防御:废弃集与在用集若重叠则跳过
     try {
       await revokeListing(slug, 'deprecated platform agent')

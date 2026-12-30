@@ -248,6 +248,7 @@ cleanup_selfhost_deploy() {
   if declare -F user_contract_prewarm_cleanup >/dev/null 2>&1; then
     user_contract_prewarm_cleanup
   fi
+  if declare -F selfhost_turn_collect >/dev/null 2>&1; then selfhost_turn_collect || :; fi
   if [[ "${MODE:-}" == prewarm-artifacts ]]; then
     prewarm_cleanup_invocation "$exit_rc" || :
     return "$exit_rc"
@@ -1136,6 +1137,15 @@ cmd_cutover() {
   if declare -F v5_selfhost_enforce_forward_cutover_guards >/dev/null 2>&1; then v5_selfhost_enforce_forward_cutover_guards "$head"; fi
   # After immutable prechecks, before any split setup, migration or flip.
   selfhost_require_flip_capacity "$head" || return "$?"
+  # Run the read-only target-image probe during the existing cutover work.
+  # Never move the receipt switch, the planner, or a user mount before commit.
+  source "$SCRIPT_DIR/lib/v5-selfhost-turn-rollout.sh"
+  if [[ "$DRY" != 1 && "${CUTOVER_JOINT:-0}" == 1 && "${CUTOVER_ROLLBACK:-0}" != 1 &&
+        -n "${BUILT_RUNTIME_RELEASE:-}" && -n "${CUTOVER_TUPLE_BUNDLE:-}" && -n "${RUNTIME_IMAGE_ID:-}" &&
+        "$(oc_hotcfg_env_get "$V5_ENV" OC_SELFHOST_TURN_ROLLOUT)" != 0 ]]; then
+    selfhost_turn_warm "$BUILT_RUNTIME_RELEASE" "$CUTOVER_TUPLE_BUNDLE" "$RUNTIME_IMAGE_ID" \
+      || cutover_clog "  · 回合制品未提前预热，提交后按原路径复核"
+  fi
   if [[ "${SELFHOST_SPLIT_PREPARED:-0}" == 1 ]]; then
     # E1 has verified the sealed candidate before the first live setup write.
     ensure_selfhost_env_keys
@@ -1457,7 +1467,8 @@ cmd_cutover() {
     || cutover_clog "  ⚠ AppKit 技能快照刷新失败，请核对只读挂载与生效版本"
   # Publish only the committed tuple, including rollback. Missing or incompatible
   # turn code keeps the existing single-writer container on its boot version.
-  ( source "$SCRIPT_DIR/lib/v5-selfhost-turn-rollout.sh" && selfhost_turn_publish "$V5_ENV" ) \
+  selfhost_turn_collect
+  ( selfhost_turn_publish "$V5_ENV" ) \
     || cutover_clog "  ⚠ 回合代码预热未通过，继续走原有容器排空路径"
   local remote_v4_sync_cfg="${REMOTE_V4_SYNC_CONFIG:-/etc/openclaude/remote-v4-sync-nodes.json}"
   if [[ -f "$rel/scripts/agent-remote/sync-v4-nodes.py" && -f "$remote_v4_sync_cfg" ]]; then

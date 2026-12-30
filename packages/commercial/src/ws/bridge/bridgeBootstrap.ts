@@ -136,6 +136,7 @@ function buildContainerLinkRecovery(
               err,
             });
           }
+          if (connectAbort.signal.aborted) return;
           shared.startBridge({
             userWs, uid, endpoint, earlyMessages: [], containerId: endpoint.containerId,
             containerWs, connectAbort, modelCheckerHandle, agentModelResolverHandle,

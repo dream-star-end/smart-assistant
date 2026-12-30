@@ -19,6 +19,7 @@ from core.contract import (  # noqa: E402
     MAX_LINE_BYTES,
     compute_core_digest,
     compute_probe_fingerprint,
+    is_sandbox_path,
     load_driver,
     need,
     validate_decode_batch,
@@ -41,7 +42,7 @@ def _pinned_driver(driver_id: str, registry_path: Optional[str]):
         cached = load_driver(
             driver_id,
             registry_path=registry_path,
-            allow_sandbox_override=resolved_reg.startswith("/tmp/oc-drvtest-"),
+            allow_sandbox_override=is_sandbox_path(resolved_reg),
         )
         _DRIVER_CACHE[key] = cached
     return cached

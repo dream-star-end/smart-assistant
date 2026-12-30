@@ -22,11 +22,12 @@ import type {
   SocketListeningChecker,
 } from '../cc5LaneOwnership.js'
 import { CC5_MOUNT } from '../execEnv/remoteToolPrimitives.js'
+import type { RemoteNodeOs } from './nodePlatform.js'
 import type { RemotePoolRelay } from './relay.js'
 import type { RemotePoolSshMuxPort } from './sshMuxPool.js'
 import type { RemotePoolBinding, RemotePoolHostPort, RemotePoolLaneSpec } from './types.js'
 
-export type { LaneOwnerMetadata, ProcessAliveChecker, SocketListeningChecker }
+export type { LaneOwnerMetadata, ProcessAliveChecker, SocketListeningChecker, RemoteNodeOs }
 
 export interface RemoteCcTarget {
   host: string
@@ -41,6 +42,12 @@ export interface RemoteCcTarget {
   upstreamModel: string
   /** Remote account directory `~/.claude-<profileDir>`; absent means the default login. */
   profileDir?: string
+  /** Target node operating system (`'linux'` default, or `'darwin'` for macOS). */
+  nodeOs?: RemoteNodeOs
+  /** Optional validated remote home directory override (e.g. `/Users/<user>`). */
+  homeDir?: string
+  /** Validated remote Python 3 interpreter path (defaults to `/usr/bin/python3`). */
+  pythonPath?: string
 }
 
 export interface LaneOwnershipPort {

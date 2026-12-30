@@ -25,7 +25,7 @@ import { turnHostFull, turnHostServing } from "./turnHostCapacity.js";
 import { getV3ContainerStatus } from "./v3supervisor.js";
 import {
   V3_MANAGED_LABEL_KEY, V3_UID_LABEL_KEY, supervisorLog,
-  type V3ContainerStatus, type V3SupervisorDeps, type VerifySurface,
+  type RuntimeReadiness, type V3ContainerStatus, type V3SupervisorDeps,
 } from "./v3supervisor/types.js";
 
 const IMAGE = /^sha256:[0-9a-f]{64}$/;
@@ -125,12 +125,14 @@ async function coldChange(
 
 async function inspectBoundary(deps: V3SupervisorDeps, s: V3ContainerStatus, release: string) {
   // A visible row might be a terminal CAS still awaiting commit. Count any
-  // such row as busy. Only two non-updating rows can relax the browser hint.
-  const r = await deps.pool.query<{version: string; busy: boolean; overlap: boolean}>(
-    `SELECT lock_version::text AS version, active.n > 0 AS busy, active.steady > 1 AS overlap
+  // such row as busy. Return one stable reader's identity solely to distinguish
+  // an unrelated long turn from the final CAS that woke this check.
+  const r = await deps.pool.query<{version: string; busy: boolean; overlap: boolean; reader: string | null}>(
+    `SELECT lock_version::text AS version, active.n > 0 AS busy, active.steady > 1 AS overlap, active.reader
       FROM deploy_state CROSS JOIN (
-        SELECT count(*) AS n, count(*) FILTER (WHERE steady) AS steady FROM (
-          SELECT xmax = 0 AS steady FROM turn_dispatches
+        SELECT count(*) AS n, count(*) FILTER (WHERE steady) AS steady,
+               min(dispatch_id::text) FILTER (WHERE steady) AS reader FROM (
+          SELECT dispatch_id, xmax = 0 AS steady FROM turn_dispatches
            WHERE agent_container_id=$1::bigint AND status IN ('admitted','accepted','rejecting')
            LIMIT 2
         ) AS visible
@@ -139,6 +141,11 @@ async function inspectBoundary(deps: V3SupervisorDeps, s: V3ContainerStatus, rel
     [String(s.containerId), release],
   );
   return r.rows[0];
+}
+
+function allowOtherTurns(id: number, edge: symbol | undefined, snapshot: { overlap: boolean; reader: string | null }) {
+  if (snapshot.overlap) withdrawImageYield(id, edge);
+  else if (snapshot.reader) withdrawImageYield(id, edge, snapshot.reader);
 }
 
 // Parallel read-only preflight, before any browser or gateway is parked.
@@ -158,13 +165,19 @@ async function handoff(
   readPointer: typeof sealedPointer, readAbi: typeof sealedBootAbi,
 ): Promise<"defer" | "removed"> {
   const id = status.containerId;
-  const edge = imageBoundaryEdge(id);
+  let edge = imageBoundaryEdge(id);
   const desired = resolveReadyDesiredRuntime(deps);
   if (!desired) { atImageBoundary(id); return "defer"; }
   const raw = await readPointer(deps);
   const change = await coldChange(deps, status, raw, readAbi);
   if (edge !== imageBoundaryEdge(id)) return "defer";
   if (!change) { atImageBoundary(id); return "defer"; }
+  // Arm before querying PG: the last terminal may commit between the
+  // snapshot and its delivery. Never wait another sweep for that edge.
+  if (!edge) {
+    atImageBoundary(id, retry);
+    edge = imageBoundaryEdge(id);
+  }
   const snapshot = await inspectBoundary(deps, status, release);
   if (edge !== imageBoundaryEdge(id)) return "defer";
   if (!snapshot?.version) { atImageBoundary(id); return "defer"; }
@@ -175,7 +188,10 @@ async function handoff(
     }
     return "defer" as const;
   };
-  if (snapshot.busy !== false) return defer();
+  if (snapshot.busy !== false) {
+    allowOtherTurns(id, edge, snapshot);
+    return defer();
+  }
 
   const ready = await checkHandoffTarget(deps, status, desired.imageId);
   if (edge !== imageBoundaryEdge(id)) return "defer";
@@ -239,41 +255,25 @@ async function handoff(
   }
 }
 
-// Only called for the currently deployed, sealed receipt. Do not refill an
-// idle writer that is about to be replaced. An unrelated active turn, by
-// contrast, is not a dependency of a host-only PR. Session contention stays
-// under normal atomic origin admission.
-async function surfaceReady(
-  current: V3ContainerStatus, raw: string, busy: boolean,
-  scope: VerifySurface | undefined, serving: typeof turnHostServing,
-) {
-  if (busy && scope?.surface === "master") return true;
-  const target = JSON.parse(raw);
-  const base = current.labels?.[RUNTIME_RELEASE_LABEL_KEY] ?? "";
-  if (!RELEASE.test(base)) return false;
-  const turnOnly = busy && scope?.surface === "turn";
-  if (current.imageId !== target.image || current.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] !== target.boot) {
-    // A separate image's planner alone never proves execution. Require a
-    // live factory bound to the exact core digest in the sealed receipt.
-    return turnOnly && await serving(current, base, target.release, true, target.sha256);
-  }
-  return serving(current, base, target.release, turnOnly);
-}
-
 export function makeImageHandoff(
   deps: V3SupervisorDeps, release: string, wake: Wake,
   readPointer = sealedPointer, readAbi = sealedBootAbi, serving = turnHostServing,
 ): NonNullable<V3SupervisorDeps["imageHandoff"]> {
   type Denial = { id: number; edge: symbol; raw: string };
-  const checks = new Map<number, { until: number; result: Promise<boolean | Denial> }>();
+  const checks = new Map<number, { until: number; result: Promise<RuntimeReadiness | Denial> }>();
   const resume = async (uid: number, expected: string) => {
     try {
       const current = await getV3ContainerStatus(deps, uid);
       if (current?.dockerContainerId !== expected) return;
-      const edge = imageBoundaryEdge(current.containerId);
+      let edge = imageBoundaryEdge(current.containerId);
       if (!await coldChange(deps, current, await readPointer(deps), readAbi)) {
         if (imageBoundaryEdge(current.containerId) === edge) atImageBoundary(current.containerId);
         return;
+      }
+      if (imageBoundaryEdge(current.containerId) !== edge) return;
+      if (!edge) {
+        atImageBoundary(current.containerId, () => resume(uid, expected));
+        edge = imageBoundaryEdge(current.containerId);
       }
       // Discovery must not turn a busy PG row into periodic foreground
       // readiness/self-heal attempts. The singleflight repeats this check.
@@ -282,7 +282,7 @@ export function makeImageHandoff(
       if (!snapshot?.version) { atImageBoundary(current.containerId); return; }
       if (snapshot.busy !== false) {
         atImageBoundary(current.containerId, () => resume(uid, expected));
-        if (snapshot.overlap) withdrawImageYield(current.containerId, edge);
+        allowOtherTurns(current.containerId, edge, snapshot);
         cancelImageReservation(current.containerId);
         return;
       }
@@ -291,45 +291,39 @@ export function makeImageHandoff(
       supervisorLog.warn("image handoff: background ensure deferred", { uid });
     }
   };
-  const probe = async (uid: number, scope?: VerifySurface): Promise<boolean | Denial> => {
+  const probe = async (uid: number): Promise<RuntimeReadiness | Denial> => {
     const current = await getV3ContainerStatus(deps, uid);
-    if (!current || !deps.runtimeTuple?.releasePath) return false;
-    if (current.retiring && current.hostId === deps.selfHostId) return true;
-    if (!eligible(deps, current)) return false;
-
-    // The success outbox can be delivered after survivor commit but BEFORE
-    // the sealed pointer is published. Missing cold-change proof is NOT
-    // evidence of activation. Defer only the bounded verify callback; an
-    // old, absent or disabled pointer never grants permission to recycle.
+    if (!current || !deps.runtimeTuple?.releasePath) return "ready";
+    if (current.retiring && current.hostId === deps.selfHostId) return "pending";
+    if (!eligible(deps, current)) return "ready";
+    // The success outbox can precede publication of the sealed pointer.
     const raw = await readPointer(deps);
-    if (!matchesImageReceipt(deps, raw)) return true;
-    const edge = imageBoundaryEdge(current.containerId);
-    const snapshot = await inspectBoundary(deps, current, release);
-    if (!snapshot?.version) return true;
-    if (await surfaceReady(current, raw, snapshot.busy, scope, serving)) {
-      return await readPointer(deps) !== raw || imageBoundaryEdge(current.containerId) !== edge;
-    }
-    if (!await coldChange(deps, current, raw, readAbi)) return true;
+    if (!matchesImageReceipt(deps, raw)) return "pending";
     const id = current.containerId;
-    if (imageBoundaryEdge(id) !== edge) return true;
+    const edge = imageBoundaryEdge(id);
+    const snapshot = await inspectBoundary(deps, current, release);
+    if (!snapshot?.version) return "pending";
+    const target = JSON.parse(raw);
+    const base = current.labels?.[RUNTIME_RELEASE_LABEL_KEY] ?? "";
+    if (RELEASE.test(base) && current.imageId === target.image && current.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] === target.boot &&
+        await serving(current, base, target.release)) {
+      return await readPointer(deps) === raw && imageBoundaryEdge(id) === edge ? "ready" : "pending";
+    }
+    if (!await coldChange(deps, current, raw, readAbi) || imageBoundaryEdge(id) !== edge) return "pending";
     atImageBoundary(id, () => resume(uid, current.dockerContainerId));
     // Coalesce same-tick ready probes with the terminal path. A first arm
     // also covers a terminal that raced this initial observation.
     if (!snapshot.busy || !edge) signalImageBoundary(id, 0);
-    if (snapshot.overlap) withdrawImageYield(id, edge);
+    allowOtherTurns(id, edge, snapshot);
+    if (snapshot.busy === false) return "coldIdle";
     const armed = imageBoundaryEdge(id);
-    return snapshot.busy === true && armed ? { id, edge: armed, raw } : true;
+    return snapshot.busy === true && armed ? { id, edge: armed, raw } : "pending";
   };
   return {
     retire: s => handoff(deps, s, release, () => resume(s.userId, s.dockerContainerId), readPointer, readAbi),
-    async beforeVerify(userId, scope) {
-      // A verification turn must not become a new reader of the very old
-      // runtime it is supposed to verify. Do not provision a missing writer.
+    async beforeVerify(userId) {
       const uid = Number(userId);
-      if (!Number.isSafeInteger(uid) || uid <= 0 || !isV5Channel()) return false;
-      // A denial cached for the whole writer must not mask a narrow PR.
-      // Conversely, never cache an exception as a whole-writer decision.
-      if (scope) return scope.release !== release || await probe(uid, scope) !== false;
+      if (!Number.isSafeInteger(uid) || uid <= 0 || !isV5Channel()) return "ready";
       // Scope is this immutable supervisor generation and uid. Join only a
       // proven cold, busy denial. A positive, error, or unknown result must
       // never authorize another caller, including concurrent waiters.
@@ -342,7 +336,7 @@ export function makeImageHandoff(
         ]).catch(() => undefined).finally(() => controller.abort());
         if (typeof denial === "object" && await readPointer(deps) === denial.raw &&
             performance.now() < prior.until && checks.get(uid) === prior &&
-            imageBoundaryEdge(denial.id) === denial.edge) return true;
+            imageBoundaryEdge(denial.id) === denial.edge) return "pending";
       }
       const check = { until: performance.now() + IMAGE_VERIFY_BURST_MS, result: probe(uid) };
       if (checks.size >= 512) checks.delete(checks.keys().next().value!);
@@ -351,7 +345,7 @@ export function makeImageHandoff(
       try {
         const result = await check.result;
         retain = typeof result === "object";
-        return result !== false;
+        return typeof result === "object" ? "pending" : result;
       } finally {
         if (!retain && checks.get(uid) === check) checks.delete(uid);
       }

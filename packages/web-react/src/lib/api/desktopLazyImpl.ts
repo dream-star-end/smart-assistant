@@ -119,6 +119,9 @@ export const desktopLazyImpl = {
   getDesktopReleaseLatest: (): Promise<DesktopReleaseLatest> =>
     jsonOrThrow<DesktopReleaseLatest>(
       fetchWithExecutionGuard("/api/desktop/releases/latest", {
+        // useDesktopRelease already caches successful requests. A user retry
+        // must revalidate instead of replaying a cached, unconfigured manifest.
+        cache: "no-cache",
         headers: { Accept: "application/json" },
       }),
     ),

@@ -1,5 +1,7 @@
 /** Public desktop release metadata only. URL-to-site binding and tag checks
  * are request policy, not configuration, and stay in the HTTP handler. */
+import { readFile } from "node:fs/promises";
+
 const DEFAULT_RELEASE_VERSION = "0.5.0";
 const DEFAULT_GITHUB_REPO = "dream-star-end/smart-assistant";
 const SAFE_VERSION_RE = /^[0-9A-Za-z._+-]{1,64}$/;
@@ -105,3 +107,48 @@ export function createDesktopReleaseSettings(env: NodeJS.ProcessEnv = process.en
 }
 
 export type DesktopReleaseSettings = ReturnType<typeof createDesktopReleaseSettings>;
+
+// The desktop release lane atomically renames this non-public file only after
+// all three versioned attachments have passed direct-GET and digest checks.
+// Do not merge fields from a previous release or load this file as process env.
+const COMMERCIAL_DESKTOP_RELEASE = "/opt/openclaude/openclaude-v5-desktop/current.env";
+
+export async function commercialDesktopReleaseSettings(
+  fallback: DesktopReleaseSettings,
+  read = () => readFile(COMMERCIAL_DESKTOP_RELEASE, "utf8"),
+): Promise<DesktopReleaseSettings> {
+  let raw: string;
+  try {
+    raw = await read();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    throw err;
+  }
+  const invalid = () => new Error("Invalid commercial desktop release");
+  if (raw.length > 4096) throw invalid();
+  const env: NodeJS.ProcessEnv = Object.create(null);
+  for (const line of raw.trimEnd().split(/\r?\n/)) {
+    const pair = /^(OC_DESKTOP_[A-Z0-9_]+)=([!-~]+)$/.exec(line);
+    if (!pair || Object.hasOwn(env, pair[1])) throw invalid();
+    env[pair[1]] = pair[2];
+  }
+  const v = env.OC_DESKTOP_RELEASE_VERSION;
+  if (!v || !/^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/.test(v) ||
+      Object.keys(env).length !== 14 || !parseIsoTimestamp(env.OC_DESKTOP_RELEASE_PUBLISHED_AT) ||
+      !/^[01]$/.test(env.OC_DESKTOP_WIN_SIGNED ?? "") || env.OC_DESKTOP_MAC_SIGNED !== env.OC_DESKTOP_WIN_SIGNED ||
+      !/^[A-Za-z0-9+/]{86}==$/.test(env.OC_DESKTOP_WIN_SHA512 ?? "")) throw invalid();
+  const base = `https://claudeai.chat/desktop-downloads/${v}/`;
+  const files = [
+    ["WIN", "WIN_DOWNLOAD_URL", `Clarvy-Setup-${v}-x64.exe`],
+    ["MAC_ARM64", "MAC_ARM64_URL", `Clarvy-${v}-arm64.dmg`],
+    ["MAC_X64", "MAC_X64_URL", `Clarvy-${v}-x64.dmg`],
+  ] as const;
+  for (const [key, url, name] of files) {
+    if (env[`OC_DESKTOP_${url}`] !== base + name || !parseSha256(env[`OC_DESKTOP_${key}_SHA256`]) ||
+        !parsePositiveInt(env[`OC_DESKTOP_${key}_SIZE`])) throw invalid();
+  }
+  env.OC_DESKTOP_RELEASE_NOTES = env.OC_DESKTOP_WIN_SIGNED === "1"
+    ? "已安装从简？打开桌面版即可自动获取更新。"
+    : "未签名内测版。已安装从简？打开桌面版即可自动下载更新，安装前请核对校验码。";
+  return createDesktopReleaseSettings(env);
+}

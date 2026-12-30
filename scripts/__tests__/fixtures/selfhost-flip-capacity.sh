@@ -884,6 +884,17 @@ worker_capacity_hold 77
 worker_capacity_hold 77
 [[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE lease_id='ride' AND phase='blocked:test-mutex';")" == 2 ]]
 [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
-echo 'progress: exact riders only; repeated hold after defer; no delivery side effects'
+(
+  unset V5_DUAL_SLOT_RECOVERY_LOCK
+  export OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK="$t/dual-slot-recovery-required.json"
+  rm -f "$OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK"
+  worker_capacity_hold 79
+  [[ "$(lease_sql "SELECT phase FROM release_notice_v1 WHERE lease_id='ride' ORDER BY revision DESC LIMIT 1;")" == blocked:unverified ]]
+  printf '{"reason":"rollback_verification_failed"}\n' >"$OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK"
+  worker_capacity_hold 79
+  [[ "$(lease_sql "SELECT phase FROM release_notice_v1 WHERE lease_id='ride' ORDER BY revision DESC LIMIT 1;")" == blocked:recovery-lock ]]
+  rm -f "$OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK"
+)
+echo 'progress: exact riders only; repeated hold after defer; recovery-lock surfaced explicitly; no delivery side effects'
 echo 'sealed candidate deferred without setup or same-tip failure'
 bash "$SCRIPT_DIR/__tests__/fixtures/selfhost-relay-reboot.sh"

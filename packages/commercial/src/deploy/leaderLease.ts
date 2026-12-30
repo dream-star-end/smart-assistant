@@ -57,6 +57,9 @@ export interface LeaseCallbacks {
    * **抛错 = start-all-or-fail 回滚(BLOCKER 1)** → controller step-down + fail-stop(绝不带半启动 leader 运行)。
    */
   onAcquire: () => Promise<void> | void;
+  /** Synchronous notification after confirmation. Only wake work already owned
+   * and drained by the bundle; required startup belongs in onAcquire. */
+  onLeader?: () => void;
   /**
    * lease loss / graceful 让位:stopAndDrain LeaderBundle(有界)。reason 供诊断。
    * 返回 {drained, stuck}:drained=false(超时仍有 mutator 在跑)→ controller 拒绝交权、fail-stop
@@ -389,6 +392,13 @@ export function createLeaderLeaseController(opts: LeaderLeaseOptions): LeaderLea
         setState("leader");
         startHeartbeat();
         subscribeDesired();
+        // Never let a best-effort notification fall through to the acquisition
+        // catch (which releases the advisory lock).
+        try {
+          opts.callbacks.onLeader?.();
+        } catch (err) {
+          log.warn("[leaderLease] onLeader notification failed", err);
+        }
         return;
       }
       // abandoned / timeout:释放 advisory + 连接,不安装(绝不重叠)。

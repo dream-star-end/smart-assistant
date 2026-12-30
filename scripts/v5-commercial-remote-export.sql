@@ -13,8 +13,13 @@ BEGIN
 END $$;
 WITH source AS (
   SELECT id, label, ssh_host, ssh_port, ssh_user, host_key_fp, controller_sha256
-    FROM remote_agent_nodes
+    FROM remote_agent_nodes n
    WHERE label = 'cc5-us' AND ssh_user = 'box' AND ssh_port = 22
+     -- The commercial stage deliberately uses the default Linux layout. Support
+     -- pre-platform source schemas, but never reinterpret a Darwin/custom node.
+     AND coalesce(to_jsonb(n)->>'node_os','linux') = 'linux'
+     AND coalesce(to_jsonb(n)->>'home_dir','/home/box') = '/home/box'
+     AND coalesce(to_jsonb(n)->>'python_path','/usr/bin/python3') = '/usr/bin/python3'
      AND status = 'active' AND disabled_by IS NULL
      AND ssh_host ~ '^[0-9.]{7,15}$' AND host_key_fp ~ '^SHA256:[A-Za-z0-9+/]{43}=?$'
      AND controller_sha256 ~ '^[a-f0-9]{64}$'

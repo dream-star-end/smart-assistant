@@ -288,6 +288,13 @@ do_restore() {
 maybe_restore() {
   cc5_activation_recovery_safe || { log "CC5 receipt unresolved; hold"; return 75; }
   release_policy_context_absent || { log "release-policy hold: no automatic restore or success"; return 75; }
+  # The dual-slot controller deliberately left both units up. Reinstalling
+  # legacy units here would race the late leader and disconnect live streams.
+  local fence="${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-/var/lib/openclaude-v5-selfhost/dual-slot-recovery-required.json}"
+  if [[ -e "$fence" || -L "$fence" ]]; then
+    log "dual-slot recovery lock: do not restore legacy units or assume success"
+    return 75
+  fi
   local phase
   if [[ -f "$SURVIVOR_COMMITTED" ]]; then
     log "已 committed,不恢复"
@@ -457,12 +464,19 @@ selftest() {
   echo "SURVIVOR_SELFTEST_DIR=$base"
   export SURVIVOR_STATE="$base/state"
   export SURVIVOR_COMMITTED="$base/committed"
+  export OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK="$base/dual-slot-recovery-required.json"
   export SURVIVOR_POLL_SEC=1
   export SURVIVOR_MAX_LOOPS=30
   export SURVIVOR_HEALTH_CMD='false'
   export SURVIVOR_LIVE_WD_CMD='false'
   export SURVIVOR_RESTORE_CMD="printf RESTORED\\\\n >>'$base/restored'"
 
+  write_state 999999999 "$base/backup" symlink-flipped
+  printf '{}\n' >"$OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK"
+  rc=0; "$0" --recover >"$base/held.log" 2>&1 || rc=$?
+  [[ "$rc" == 75 && ! -f "$base/restored" && ! -f "$base/committed" ]] || return 1
+  rm -f -- "$OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK"
+  echo "PASS dual-slot fence preserves both slots even if old leader is not ready"
   echo "===== survivor 场景: 假 executor 被 kill 且健康未绿 → 必须恢复 ====="
   sleep 120 &
   pid=$!

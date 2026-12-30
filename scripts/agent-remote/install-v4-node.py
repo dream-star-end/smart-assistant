@@ -14,6 +14,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import stat
 import subprocess
@@ -35,6 +36,14 @@ from core.contract import (  # noqa: E402
 
 KEY_COMMENT = "oc-rpool-v4"
 PRODUCTION_DRIVERS = ("cc", "codex", "antigravity")
+DARWIN_PYTHON_PATH_RE = re.compile(
+    r"^/(?:usr/bin/python3"
+    r"|opt/homebrew/bin/python3(?:\.[0-9]{1,2})?"
+    r"|usr/local/bin/python3(?:\.[0-9]{1,2})?"
+    r"|Library/Frameworks/Python\.framework/Versions/3\.[0-9]{1,2}/bin/python3(?:\.[0-9]{1,2})?"
+    r"|opt/openclaude/remote-driver/bin/python3)\Z"
+)
+_MANAGED_V4_CMD_RE = re.compile(r'command="/[^"]+/python3(?:\.[0-9]{1,2})? -I -B /opt/openclaude/remote-driver/')
 ALLOWED_SSH_KEY_TYPES = frozenset({
     "ssh-ed25519",
     "ecdsa-sha2-nistp256",
@@ -44,6 +53,67 @@ ALLOWED_SSH_KEY_TYPES = frozenset({
     "sk-ssh-ed25519@openssh.com",
     "sk-ecdsa-sha2-nistp256@openssh.com",
 })
+
+
+def validate_python_path(node_os: str, python_path: str) -> str:
+    cleaned = python_path.strip()
+    if any(ch in cleaned for ch in ("\x00", "\r", "\n")) or not cleaned:
+        raise ValueError(f"Invalid pythonPath: {python_path!r}")
+    if node_os == "linux":
+        if cleaned != "/usr/bin/python3":
+            raise ValueError(f"Linux nodes only allow /usr/bin/python3 (got {cleaned!r})")
+        return cleaned
+    if node_os in ("darwin", "auto"):
+        if not DARWIN_PYTHON_PATH_RE.fullmatch(cleaned):
+            raise ValueError(f"Python path not in allowlist: {cleaned!r}")
+        return cleaned
+    raise ValueError(f"Unsupported node_os: {node_os!r}")
+
+
+def drop_privileges_for_user(uid: int, gid: int, *, os_mod: Any = os) -> None:
+    if hasattr(os_mod, "setgroups"):
+        try:
+            os_mod.setgroups([gid])
+        except OSError:
+            os_mod.setgroups([])
+    if hasattr(os_mod, "setresgid"):
+        os_mod.setresgid(gid, gid, gid)
+    else:
+        os_mod.setgid(gid)
+    if hasattr(os_mod, "setresuid"):
+        os_mod.setresuid(uid, uid, uid)
+    else:
+        os_mod.setuid(uid)
+
+
+def build_remote_bootstrap_command(
+    use_sudo: bool,
+    node_os: str,
+    python_path: str,
+    script: str,
+) -> str:
+    sudo_prefix = "sudo -n " if use_sudo else ""
+    quoted_script = shlex.quote(script)
+    if python_path:
+        validated = validate_python_path(node_os, python_path)
+        return f"{sudo_prefix}{shlex.quote(validated)} -I -B -c {quoted_script}"
+    if node_os == "linux":
+        return f"{sudo_prefix}/usr/bin/python3 -I -B -c {quoted_script}"
+    darwin_loop = (
+        "for p in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do "
+        'if [ -x "$p" ] && "$p" -I -B -c "import sys; sys.exit(0 if sys.version_info >= (3,9) else 1)" '
+        "</dev/null >/dev/null 2>&1; then "
+        f'exec {sudo_prefix}"$p" -I -B -c {quoted_script}; fi; done; '
+        'echo "NO_USABLE_DARWIN_PYTHON3" >&2; exit 127'
+    )
+    if node_os == "darwin":
+        return darwin_loop
+    # auto: Darwin probes Homebrew/usr-local/usr-bin; Linux runs /usr/bin/python3 directly.
+    return (
+        'if [ "$(uname -s)" = "Darwin" ]; then '
+        f"{darwin_loop}; "
+        f"else exec {sudo_prefix}/usr/bin/python3 -I -B -c {quoted_script}; fi"
+    )
 
 
 def normalize_managed_ssh_public_key(raw_pubkey: str) -> str:
@@ -92,14 +162,20 @@ def is_managed_v4_authorized_key_line(line: str) -> bool:
         return False
     if stripped.endswith(f" {KEY_COMMENT}"):
         return True
-    return 'command="/usr/bin/python3 -I -B /opt/openclaude/remote-driver/' in stripped
+    return bool(_MANAGED_V4_CMD_RE.search(stripped))
 
 
-def build_updated_authorized_keys(existing_lines: List[str], guard_py: str, raw_pubkey: str) -> tuple[List[str], int]:
+def build_updated_authorized_keys(
+    existing_lines: List[str],
+    guard_py: str,
+    raw_pubkey: str,
+    *,
+    python_path: str = "/usr/bin/python3",
+) -> tuple[List[str], int]:
     canonical_pub = normalize_managed_ssh_public_key(raw_pubkey)
     preserved = [ln for ln in existing_lines if not is_managed_v4_authorized_key_line(ln)]
     forced_line = (
-        f'command="/usr/bin/python3 -I -B {guard_py}",'
+        f'command="{python_path} -I -B {guard_py}",'
         f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc {canonical_pub}"
     )
     return [*preserved, forced_line], len(preserved)
@@ -111,6 +187,8 @@ def install_authorized_key_pinned(
     target_gid: int,
     guard_py: str,
     raw_pubkey: str,
+    *,
+    python_path: str = "/usr/bin/python3",
 ) -> int:
     canonical_pub = normalize_managed_ssh_public_key(raw_pubkey)
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -147,7 +225,9 @@ def install_authorized_key_pinned(
                     except OSError:
                         pass
                     raise
-            new_lines, preserved_count = build_updated_authorized_keys(existing_lines, guard_py, canonical_pub)
+            new_lines, preserved_count = build_updated_authorized_keys(
+                existing_lines, guard_py, canonical_pub, python_path=python_path
+            )
             tmp_name = f".authorized_keys.{os.getpid()}.{base64.urlsafe_b64encode(os.urandom(6)).decode('ascii')}.tmp"
             wflags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
             tfd = os.open(tmp_name, wflags, 0o600, dir_fd=ssh_fd)
@@ -190,7 +270,15 @@ def build_bundle_payload(
     ssh_port: int,
     *,
     agent_remote_dir: Optional[Path] = None,
+    node_os: str = "auto",
+    python_path: str = "",
 ) -> Dict[str, Any]:
+    norm_os = str(node_os or "auto").strip().lower()
+    if norm_os not in ("auto", "linux", "darwin"):
+        raise ValueError(f"Unsupported node_os: {node_os!r} (expected auto|linux|darwin)")
+    norm_py = str(python_path or "").strip()
+    if norm_py:
+        norm_py = validate_python_path(norm_os, norm_py)
     src_root = (agent_remote_dir or AGENT_REMOTE_DIR).resolve()
     core_dir = src_root / "core"
     drivers_dir = src_root / "drivers"
@@ -251,15 +339,19 @@ def build_bundle_payload(
         "mode": 0o644,
     }
 
-    return {
+    payload: Dict[str, Any] = {
         "controllerSha256": controller_sha,
         "coreDigest": core_digest,
         "driverDigests": driver_digests,
         "sshUser": ssh_user,
         "sourceIps": source_ips,
         "sshPort": ssh_port,
+        "nodeOs": norm_os,
         "files": files_b64,
     }
+    if norm_py:
+        payload["pythonPath"] = norm_py
+    return payload
 
 
 def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str, Any]:
@@ -286,14 +378,34 @@ def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str
     actual_ctrl_sha = file_sha256(bundle_root / "core" / "controller.py")
     if actual_ctrl_sha != ctrl_sha:
         raise RuntimeError(f"Controller sha mismatch: {actual_ctrl_sha} != {ctrl_sha}")
-    guard_cfg = {
-        "version": 4,
-        "user": payload["sshUser"],
-        "sourceIps": payload["sourceIps"],
-        "sshPort": int(payload["sshPort"]),
-        "rootPrefix": f"/home/{payload['sshUser']}/oc-remotedrv-",
-        "controllers": [{"path": str(bundle_root / "core" / "controller.py"), "sha256": ctrl_sha}],
-    }
+    target_os = str(payload.get("nodeOs") or "linux").strip().lower()
+    if target_os == "auto":
+        target_os = "darwin" if sys.platform == "darwin" else "linux"
+    if target_os == "darwin":
+        home_dir = f"/Users/{payload['sshUser']}"
+        py_path = str(payload.get("pythonPath") or "/opt/homebrew/bin/python3")
+        validate_python_path("darwin", py_path)
+        guard_cfg: Dict[str, Any] = {
+            "version": 4,
+            "user": payload["sshUser"],
+            "sourceIps": payload["sourceIps"],
+            "sshPort": int(payload["sshPort"]),
+            "rootPrefix": f"{home_dir}/oc-remotedrv-",
+            "controllers": [{"path": str(bundle_root / "core" / "controller.py"), "sha256": ctrl_sha}],
+            "os": "darwin",
+            "pythonPath": py_path,
+        }
+    else:
+        home_dir = f"/home/{payload['sshUser']}"
+        py_path = "/usr/bin/python3"
+        guard_cfg = {
+            "version": 4,
+            "user": payload["sshUser"],
+            "sourceIps": payload["sourceIps"],
+            "sshPort": int(payload["sshPort"]),
+            "rootPrefix": f"{home_dir}/oc-remotedrv-",
+            "controllers": [{"path": str(bundle_root / "core" / "controller.py"), "sha256": ctrl_sha}],
+        }
     guard_path = bundle_root / "core" / "guard.json"
     guard_path.write_text(json.dumps(guard_cfg, indent=2) + "\n", encoding="utf-8")
     os.chmod(guard_path, 0o644)
@@ -305,6 +417,9 @@ def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str
         "guardPath": str(bundle_root / "core" / "guard.py"),
         "coreDigest": compute_core_digest(bundle_root / "core"),
         "driverDigests": dict(payload["driverDigests"]),
+        "nodeOs": target_os,
+        "homeDir": home_dir,
+        "pythonPath": py_path,
     }
 
 
@@ -365,7 +480,7 @@ def ensure_host_exec_keydir(key_dir: Path, key_id: str) -> Dict[str, str]:
 
 
 REMOTE_INSTALL_SCRIPT = r"""
-import base64, hashlib, ipaddress, json, os, pathlib, pwd, stat, sys, tempfile
+import base64, hashlib, ipaddress, json, os, pathlib, platform, pwd, re, stat, subprocess, sys, tempfile
 
 req = json.loads(sys.stdin.read())
 ctrl_sha = req["controllerSha256"]
@@ -374,8 +489,71 @@ source_ips = req["sourceIps"]
 ssh_port = int(req["sshPort"])
 pubkey_line = req["publicKey"].strip()
 files = req["files"]
+requested_os = str(req.get("nodeOs") or "auto").strip().lower()
+requested_python = str(req.get("pythonPath") or "").strip()
 
 assert os.getuid() == 0, "Remote installer must run as root"
+detected_os = platform.system().lower()
+if detected_os not in ("linux", "darwin"):
+    raise RuntimeError(f"Unsupported remote OS: {detected_os}")
+if requested_os not in ("auto", "linux", "darwin"):
+    raise RuntimeError(f"Invalid requested nodeOs: {requested_os}")
+if requested_os != "auto" and requested_os != detected_os:
+    raise RuntimeError(f"Target OS mismatch: requested={requested_os} detected={detected_os}")
+node_os = detected_os
+
+DARWIN_PY_RE = re.compile(
+    r"^/(?:usr/bin/python3"
+    r"|opt/homebrew/bin/python3(?:\.[0-9]{1,2})?"
+    r"|usr/local/bin/python3(?:\.[0-9]{1,2})?"
+    r"|Library/Frameworks/Python\.framework/Versions/3\.[0-9]{1,2}/bin/python3(?:\.[0-9]{1,2})?"
+    r"|opt/openclaude/remote-driver/bin/python3)\Z"
+)
+MANAGED_V4_CMD_RE = re.compile(r'command="/[^"]+/python3(?:\.[0-9]{1,2})? -I -B /opt/openclaude/remote-driver/')
+
+def _verify_usable_python(cand):
+    if not cand or any(ch in cand for ch in ("\x00", "\r", "\n")):
+        return False
+    if not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
+        return False
+    try:
+        r = subprocess.run(
+            [cand, "-I", "-B", "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if r.returncode != 0:
+            return False
+        parts = r.stdout.strip().split(".")
+        return len(parts) >= 2 and (int(parts[0]), int(parts[1])) >= (3, 9)
+    except Exception:
+        return False
+
+if node_os == "linux":
+    if requested_python and requested_python != "/usr/bin/python3":
+        raise RuntimeError(f"Linux nodes require /usr/bin/python3 (got {requested_python})")
+    resolved_python = "/usr/bin/python3"
+    if not _verify_usable_python(resolved_python):
+        raise RuntimeError("Linux /usr/bin/python3 >= 3.9 is not usable")
+else:
+    if requested_python:
+        if not DARWIN_PY_RE.fullmatch(requested_python):
+            raise RuntimeError(f"Darwin pythonPath not allowed: {requested_python}")
+        if not _verify_usable_python(requested_python):
+            raise RuntimeError(f"Requested Darwin pythonPath is not usable (>= 3.9): {requested_python}")
+        resolved_python = requested_python
+    else:
+        resolved_python = ""
+        for cand in ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"):
+            if DARWIN_PY_RE.fullmatch(cand) and _verify_usable_python(cand):
+                resolved_python = cand
+                break
+        if not resolved_python:
+            raise RuntimeError("No usable non-stub Python >= 3.9 found on macOS node")
+
 pw = pwd.getpwnam(ssh_user)
 user_home = pathlib.Path(pw.pw_dir)
 
@@ -426,6 +604,9 @@ guard_cfg = {
     "rootPrefix": f"{user_home}/oc-remotedrv-",
     "controllers": controllers,
 }
+if node_os == "darwin":
+    guard_cfg["os"] = "darwin"
+    guard_cfg["pythonPath"] = resolved_python
 install_file(bundle_root / "core/guard.json", (json.dumps(guard_cfg, indent=2) + "\n").encode(), 0o644)
 
 for bdir in (bundle_root / "core", bundle_root / "drivers"):
@@ -454,7 +635,7 @@ def forced_line(key, guard, ips=None):
         raise RuntimeError("SSH public key material too short")
     origin = f'from="{",".join(ips)}",' if ips else ""
     return (
-        f'{origin}command="/usr/bin/python3 -I -B {guard}",'
+        f'{origin}command="{resolved_python} -I -B {guard}",'
         f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc "
         f"{parts[0]} {parts[1]} oc-rpool-v4"
     )
@@ -516,7 +697,7 @@ def _update_user_authorized_keys_unprivileged():
                 ln for ln in existing_lines
                 if not (
                     ln.strip().endswith(" oc-rpool-v4")
-                    or 'command="/usr/bin/python3 -I -B /opt/openclaude/remote-driver/' in ln.strip()
+                    or bool(MANAGED_V4_CMD_RE.search(ln.strip()))
                 )
             ]
             if any(seen_keys.intersection(ln.split()) for ln in preserved if not ln.lstrip().startswith("#")):
@@ -554,9 +735,19 @@ if pw.pw_uid != 0:
     if pid == 0:
         os.close(r_pipe)
         try:
-            os.setgroups([])
-            os.setresgid(pw.pw_gid, pw.pw_gid, pw.pw_gid)
-            os.setresuid(pw.pw_uid, pw.pw_uid, pw.pw_uid)
+            if hasattr(os, "setgroups"):
+                try:
+                    os.setgroups([pw.pw_gid])
+                except OSError:
+                    os.setgroups([])
+            if hasattr(os, "setresgid"):
+                os.setresgid(pw.pw_gid, pw.pw_gid, pw.pw_gid)
+            else:
+                os.setgid(pw.pw_gid)
+            if hasattr(os, "setresuid"):
+                os.setresuid(pw.pw_uid, pw.pw_uid, pw.pw_uid)
+            else:
+                os.setuid(pw.pw_uid)
             os.umask(0o077)
             cnt = _update_user_authorized_keys_unprivileged()
             os.write(w_pipe, json.dumps({"ok": True, "preserved": cnt}).encode("utf-8"))
@@ -593,6 +784,9 @@ print(json.dumps({
     "guardPath": guard_py,
     "preservedAuthorizedKeyLines": preserved_count,
     "hostEd25519Pub": " ".join(host_ed25519_pub.split()[:2]),
+    "nodeOs": node_os,
+    "homeDir": str(user_home),
+    "pythonPath": resolved_python,
 }))
 """
 
@@ -629,13 +823,21 @@ def main() -> int:
     parser.add_argument("--public-key", default="", help="Explicit SSH public key if not preparing host keys locally")
     parser.add_argument("--prepare-host-keys", action="store_true", help="Create/verify root-owned v4 SSH keys locally")
     parser.add_argument("--admin-ssh", default="", help="Shell command prefix for root python3 on target node")
-    parser.add_argument("--use-sudo", action="store_true", help="Run remote installer via sudo -n /usr/bin/python3 -I -B -")
+    parser.add_argument("--use-sudo", action="store_true", help="Run remote installer via sudo -n python3 -I -B -")
+    parser.add_argument("--node-os", choices=["auto", "linux", "darwin"], default="auto", help="Target node OS (auto|linux|darwin)")
+    parser.add_argument("--python-path", default="", help="Explicit remote Python 3 path (must match OS allowlist)")
     parser.add_argument("--verify-engine", default="", help="Optional engineId (cc|codex|antigravity) to preflight")
     parser.add_argument("--local-root", default="", help="Install content-addressed bundle into a local empty directory")
     args = parser.parse_args()
 
     source_ips = args.source_ip or ["38.55.252.217"]
-    payload = build_bundle_payload(args.ssh_user, source_ips, args.port)
+    payload = build_bundle_payload(
+        args.ssh_user,
+        source_ips,
+        args.port,
+        node_os=args.node_os,
+        python_path=args.python_path,
+    )
 
     if args.local_root:
         local_res = install_bundle_locally(payload, Path(args.local_root))
@@ -656,8 +858,8 @@ def main() -> int:
     payload["publicKey"] = pubkey
     payload["additionalMasters"] = normalize_additional_masters(args.additional_master, pubkey)
 
-    remote_py = "sudo -n /usr/bin/python3 -I -B -c" if args.use_sudo else "/usr/bin/python3 -I -B -c"
-    full_cmd = [*shlex.split(args.admin_ssh), f"{remote_py} {shlex.quote(REMOTE_INSTALL_SCRIPT)}"]
+    remote_cmd_str = build_remote_bootstrap_command(args.use_sudo, args.node_os, args.python_path, REMOTE_INSTALL_SCRIPT)
+    full_cmd = [*shlex.split(args.admin_ssh), remote_cmd_str]
     proc = subprocess.run(full_cmd, input=json.dumps(payload), text=True, capture_output=True, timeout=60, check=False)
     if proc.returncode != 0:
         sys.stderr.write(f"Remote install failed (rc={proc.returncode}):\n{proc.stderr}\n{proc.stdout}\n")
@@ -668,15 +870,22 @@ def main() -> int:
     if args.prepare_host_keys:
         host_fp = update_known_hosts(Path(key_info["knownHostsPath"]), args.host, args.port, remote_res["hostEd25519Pub"])
 
+    remote_node_os = str(remote_res.get("nodeOs") or ("darwin" if args.node_os == "darwin" else "linux"))
+    remote_home_dir = str(
+        remote_res.get("homeDir")
+        or (f"/Users/{args.ssh_user}" if remote_node_os == "darwin" else f"/home/{args.ssh_user}")
+    )
+    remote_python_path = str(remote_res.get("pythonPath") or args.python_path or "/usr/bin/python3")
+
     preflight_res = None
     if args.verify_engine and args.prepare_host_keys:
         drv = args.verify_engine
         key_path = Path(args.key_dir) / f"{args.key_id}-exec" / f"v4_{drv}_id_ed25519"
         kh_path = Path(key_info["knownHostsPath"])
         ctrl_path = remote_res["controllerPath"]
-        task_root = f"/home/{args.ssh_user}/oc-remotedrv-preflight-{drv}-installcheck0001"
+        task_root = f"{remote_home_dir.rstrip('/')}/oc-remotedrv-preflight-{drv}-installcheck0001"
         q = lambda s: "'" + s.replace("'", "'\\''") + "'"
-        remote_cmd = " ".join(q(x) for x in ["/usr/bin/python3", "-I", "-B", ctrl_path, "preflight", task_root])
+        remote_cmd = " ".join(q(x) for x in [remote_python_path, "-I", "-B", ctrl_path, "preflight", task_root])
         ssh_cmd = [
             "/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", f"UserKnownHostsFile={kh_path}", "-o", "ControlMaster=no", "-o", "ControlPath=none",
@@ -692,6 +901,9 @@ def main() -> int:
     print(json.dumps({
         "ok": True,
         "host": args.host,
+        "nodeOs": remote_node_os,
+        "homeDir": remote_home_dir,
+        "pythonPath": remote_python_path,
         "controllerSha256": payload["controllerSha256"],
         "coreDigest": payload["coreDigest"],
         "driverDigests": {k: compute_driver_digest(reg[k], AGENT_REMOTE_DIR)[0] for k in PRODUCTION_DRIVERS},

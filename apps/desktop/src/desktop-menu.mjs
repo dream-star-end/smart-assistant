@@ -82,8 +82,9 @@ export function resolveUpdateMenuPresentation({ update = null, updateDownload = 
   if (status === 'ready' && updateDownload.verified !== false) {
     const ver = formatVersionTag(updateDownload.targetVersion || update?.latestVersion)
     const suffix = ver ? ` (${ver})` : ''
+    if (update?.installMode === 'blocked') return { label: '无法验证更新…', mode: 'open-settings' }
     const label =
-      updateDownload.platformAction === 'install-and-relaunch'
+      update?.installMode === 'automatic' || (!update?.installMode && updateDownload.platformAction === 'install-and-relaunch')
         ? `重启并更新${suffix}`
         : `打开更新安装包${suffix}`
     return { label, mode: 'install' }

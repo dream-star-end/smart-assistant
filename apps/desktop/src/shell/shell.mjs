@@ -39,6 +39,8 @@ const UPDATE_ERROR_MESSAGES = {
   FILE_READ_ERROR: '无法读取本地安装包文件，请重新下载。',
   INSTALL_IN_PROGRESS: '正在启动更新程序，请稍候。',
   NOT_READY: '更新尚未准备就绪，请重新检查更新。',
+  UPDATE_TRUST_FAILED: '无法确认更新包的签名或发布者，已停止安装。当前版本可继续使用。',
+  UPDATE_PREPARE_FAILED: '无法准备更新。请检查应用安装目录权限及磁盘空间。',
   INSTALL_LAUNCH_FAILED: '系统未能启动安装程序。从简仍在运行，请检查系统提示后重试。',
   OPEN_INSTALLER_UNAVAILABLE: '当前环境无法直接打开安装包，请使用浏览器下载。',
   OPEN_INSTALLER_FAILED: '无法打开安装包，请检查系统提示后重试。',
@@ -178,7 +180,7 @@ export function computeUpdateUiModel({
   const upd = update && typeof update === 'object' ? update : null
   const newer = upd?.updateAvailable && upd.newerRelease !== false && Boolean(upd.latestVersion)
   const verTag = formatVersionTag(dl.targetVersion || (newer ? upd.latestVersion : null))
-  const hasBrowserUrl = Boolean(newer && (upd.downloadUrl || upd.releasePageUrl))
+  const hasBrowserUrl = Boolean(newer && !upd.commercialFeed && !upd.personalFeed && (upd.downloadUrl || upd.releasePageUrl))
   const hasDirectDownloadUrl = Boolean(newer && (
     upd.canDownloadInApp === true ? upd.installerUrl :
     upd.canDownloadInApp == null && upd.downloadUrl && upd.downloadUrl !== upd.releasePageUrl &&
@@ -305,7 +307,19 @@ export function computeUpdateUiModel({
       text: '重启并更新',
       action: 'install',
     }
-    if (dl.platformAction === 'open-installer') {
+    if (dl.verified && upd?.installMode === 'blocked') {
+      statusText = UPDATE_ERROR_MESSAGES.UPDATE_TRUST_FAILED
+      statusTone = 'error'
+      pill.label = '无法验证更新'
+      primary.visible = false
+    } else if (dl.verified && upd?.installMode === 'manual') {
+      const mac = dl.platformAction === 'open-installer'
+      pill.label = `${verTag || '新版本'} 已就绪 · 打开安装包`
+      statusText = '已下载并通过完整性校验，无需重新下载。'
+      primary.text = '打开安装包'
+      installHint = (upd.signed ? '' : '未签名内测版。') +
+        (mac ? '请将从简拖入「应用程序」完成更新。' : '请按安装向导完成更新。')
+    } else if (upd?.installMode !== 'automatic' && dl.platformAction === 'open-installer') {
       installHint = '打开后将 从简 拖入「应用程序」并重启即可完成升级'
     }
   } else if (dl.status === 'installing') {

@@ -619,8 +619,14 @@ test("OCV5-188 F4 find navigation (real MessageList, controller, production CSS)
         page.on("pageerror", (error) => errors.push(error.message));
         await page.goto(origin);
         await page.addScriptTag({ url: origin + "/app.js" });
-        await page.evaluate((s) => window.__findPage.setScene(s), scene);
+        // addScriptTag can resolve before React replaces the initial no-op setter.
+        // Wait for the harness to mount, then verify it committed the requested scene.
         await page.getByTestId("scene").waitFor();
+        await page.evaluate((s) => window.__findPage.setScene(s), scene);
+        await page.waitForFunction(
+          (expected) => document.querySelector("[data-testid=scene]")?.textContent === expected,
+          scene,
+        );
         await page.getByRole("textbox", { name: "在会话中查找" }).waitFor();
         await page.waitForTimeout(200);
         await page.evaluate(() => { window.__findPage.peakMounted = 0; });

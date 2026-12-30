@@ -138,6 +138,16 @@ def build_install_command(
     if bool(node.get("useSudo")):
         cmd.append("--use-sudo")
 
+    node_os = str(node.get("nodeOs") or "").strip().lower()
+    if node_os:
+        if node_os not in ("auto", "linux", "darwin"):
+            raise ValueError(f"Unsupported nodeOs {node_os!r} (expected auto|linux|darwin)")
+        cmd.extend(["--node-os", node_os])
+
+    python_path = str(node.get("pythonPath") or "").strip()
+    if python_path:
+        cmd.extend(["--python-path", python_path])
+
     verify_engine = str(node.get("verifyEngine") or "").strip()
     if verify_engine:
         cmd.extend(["--verify-engine", verify_engine])

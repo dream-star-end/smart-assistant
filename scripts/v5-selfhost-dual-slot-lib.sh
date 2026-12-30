@@ -1648,6 +1648,35 @@ selfhost_warm_standby_fast_rollback() {
   return "$rb_rc"
 }
 
+# A bounded *observation* after reverting, not a second switch. An outgoing
+# leader may still be draining its acquisition callback. A lost response,
+# stale generation, new request on the candidate, or wrong VIP stays fenced.
+selfhost_observe_late_rollback() {
+  local old="$1" new="$2" rel="$3" version="$4" row raw
+  [[ -n "$rel" && "$version" =~ ^[1-9][0-9]*$ ]] || return 1
+  row="$(selfhost_deploy_state_read)" || return 1
+  [[ "$row" == "$old|$old|$old|stable|$version|$rel|"* &&
+     "${row##*|}" == "" && "$row" != *$'\n'* ]] || return 1
+  [[ "$(selfhost_frontdoor_read_slot)" == "$old" ]] || return 1
+  raw="$(selfhost_priv_control_call "$old" GET /internal/v5/cutover-readiness)" || return 1
+  [[ "$raw" == 200$'\n'* ]] && jq -se --arg s "$old" '
+    length==1 and (.[0] | .ok==true and .slot==$s and .vipOwner==true and
+    .fencing==false and (.role=="acquiring" or .role=="leader"))' \
+    <<<"${raw#*$'\n'}" >/dev/null || return 1
+  selfhost_ds_log "  master-dual-slot: rollback VIP=$old; awaiting same-generation leadership, no new mutations"
+  selfhost_wait_slot_leader_vip "$old" 75000 || return 1
+  raw="$(selfhost_priv_control_call "$new" GET /internal/v5/cutover-readiness)" || return 1
+  [[ "$raw" == 200$'\n'* ]] && jq -se --arg s "$new" '
+    length==1 and (.[0] | .ok==true and .slot==$s and .role=="standby" and
+    .vipOwner==false and .nonSurvivableInFlight==0 and .activeBrowserWs==0)' \
+    <<<"${raw#*$'\n'}" >/dev/null || return 1
+  [[ "$(selfhost_deploy_state_read)" == "$row" && "$(selfhost_frontdoor_read_slot)" == "$old" ]] || return 1
+  raw="$(selfhost_priv_control_call "$old" GET /internal/v5/cutover-readiness)" || return 1
+  [[ "$raw" == 200$'\n'* ]] && jq -se --arg s "$old" '
+    length==1 and (.[0] | .ok==true and .slot==$s and .role=="leader" and
+    .vipOwner==true and .fencing==false)' <<<"${raw#*$'\n'}" >/dev/null
+}
+
 # B11: Verified rollback — ONLY stop candidate @NEW after proving frontdoor==OLD,
 # deploy_state==OLD/stable, pre-reopen hook (e.g. first-migration external relay teardown),
 # verified remote-v4 reopen, OLD fencing==false, OLD leader&VIP, and 18790/healthz green.
@@ -1687,7 +1716,12 @@ selfhost_dual_slot_verified_rollback() { # <old_slot> <new_slot> <old_rel> [remo
       fi
     fi
   fi
-  if selfhost_wait_slot_leader_vip "$old_slot" 15000; then lv_ok=1; fi
+  if selfhost_wait_slot_leader_vip "$old_slot" 15000; then
+    lv_ok=1
+  elif (( fd_ok && ds_ok && hook_ok && reopen_ok && unfence_ok )) &&
+       selfhost_observe_late_rollback "$old_slot" "$new_slot" "$old_rel" "$((cur_lv + 1))"; then
+    lv_ok=1
+  fi
   if selfhost_healthz_18790_ok; then hz_ok=1; fi
 
   if (( fd_ok == 1 && ds_ok == 1 && hook_ok == 1 && reopen_ok == 1 && unfence_ok == 1 && lv_ok == 1 && hz_ok == 1 )); then

@@ -41,6 +41,7 @@ setup() {
   export OC_V5_AUTORECOVER_DIR="$C/state" OC_V5_AUTORECOVER_WATCH_BIN="$C/watch/watch.sh"
   export OC_V5_AUTORECOVER_ALERT_BIN="$C/watch/alert.sh"
   export OC_V5_AUTORECOVER_MANUAL_RECOVERY="$C/rel/.manual-recovery-required" OC_V5_AUTORECOVER_DISARM="$C/watch/watch-disarmed"
+  export OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK="$C/dual-slot-recovery-required.json"
   export OC_V5_AUTORECOVER_SYSTEMD_RUN="$BASE/bin/systemd-run" OC_V5_AUTORECOVER_SYSTEMCTL="$BASE/bin/systemctl"
   # 看护桩:按 $C/watch.rc 返回,记录参数。
   cat >"$C/watch/watch.sh" <<EOS
@@ -444,6 +445,28 @@ if [[ "$(calls)" == 0 && "$(sql 'SELECT status FROM train;')" == recovery_requir
     && "$(grep -c '^ticket create' "$C/task.calls")" == 1 && "$(inc approved)" == 1 ]]; then
   ok "A34 missing executor receipt: one escalation, no second action, no false green"
 else bad "A34 calls=$(calls) out=$OUT"; fi
+
+# A healthy frontdoor isn't proof of a reconciled rollback. An old green
+# receipt can't resolve a train after a persistent dual-slot fence appeared.
+setup a35; add_train tr-a35 recovery_required "$T1"; tick 1000
+printf '{}\n' >"$OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK"
+tick 1010; tick 1020
+if [[ "$(sql 'SELECT status FROM train;')" == recovery_required && "$(calls)" == 1 &&
+      "$(grep -c '^ticket create' "$C/task.calls")" == 1 && "$(inc approved)" == 1 &&
+      "$(sql "SELECT count(*) FROM release_incident_v1 WHERE closed IS NULL;")" == 1 ]]; then
+  ok "A35 persistent dual-slot lock overrides healthy watch, escalates once, no restore"
+else bad "A35 calls=$(calls) out=$OUT"; fi
+mv "$OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK" "$C/manually-reconciled"
+tick 1040; tick 1050; tick 1060
+if [[ "$(calls)" == 2 && "$(sql 'SELECT status FROM train;')" == failed && ! -f "$C/state/incident.env" ]]; then
+  ok "A36 after reconciliation requires a new watch result, never marks committed"
+else bad "A36 calls=$(calls) out=$OUT"; fi
+setup a37; ln -s "$C/missing" "$OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK"
+tick 1000; tick 1010
+if [[ "$(calls)" == 0 && "$(inc approved)" == 1 &&
+      "$(sql "SELECT count(*) FROM release_incident_v1 WHERE closed IS NULL;")" == 1 ]]; then
+  ok "A37 orphaned / dangling lock is an incident even without an open train"
+else bad "A37 calls=$(calls) out=$OUT"; fi
 
 echo "autorecover: pass=$pass fail=$fail"
 [[ "$fail" == 0 ]]

@@ -802,6 +802,7 @@ describe('findUnsafeDynamicImports & seedDeclarationLoader plain-Node bundle con
     for (const source of [module, 'packages/gateway/src/session/turnExecutionLink.ts',
       'packages/gateway/src/session/turnCodexPort.ts', 'packages/gateway/src/session/turnFactory.ts',
       'packages/gateway/src/session/turnPlan.ts', 'packages/gateway/src/transport/turnPlanClient.ts',
+      'packages/gateway/src/session/turnDriverReceipt.ts',
       'packages/gateway/src/assistant/peekProjection.ts']) {
       mkdirSync(path.dirname(path.join(stage, source)), { recursive: true })
       writeFileSync(path.join(stage, source), readFileSync(path.join(root, source)))
@@ -815,6 +816,7 @@ describe('findUnsafeDynamicImports & seedDeclarationLoader plain-Node bundle con
     for (const entry of ['master', 'egress', 'remote-relay']) {
       const code = readFileSync(path.join(stage, 'dist', entry + '.mjs'), 'utf8')
       assert.match(code, /turn generations require the container gateway/)
+      assert.doesNotMatch(code, /oc-engine-driver-v1|oc-engine-driver-/)
       assert.deepEqual(findUnsafeDynamicImports(code), [])
     }
   })

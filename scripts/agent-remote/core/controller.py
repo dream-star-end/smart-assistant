@@ -58,8 +58,10 @@ from core.contract import (  # noqa: E402
     compute_core_digest,
     compute_probe_fingerprint,
     file_sha256,
+    is_sandbox_path,
     load_driver,
     need,
+    short_tmux_tmp_dir,
     validate_decode_batch,
     validate_encode_batch,
     validate_launch_spec,
@@ -69,7 +71,9 @@ from core.contract import (  # noqa: E402
 # Unified TS/Python single-source contract revision pinned into controller bundle SHA256.
 _CONTRACT_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
 # Bump when core/* sibling modules change so nodes install a side-by-side controller bundle dir.
-_CORE_BUNDLE_REV = 5
+_CORE_BUNDLE_REV = 6
+DARWIN_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+LINUX_PATH = "/usr/bin:/bin"
 
 
 def sha(data: bytes) -> str:
@@ -77,7 +81,68 @@ def sha(data: bytes) -> str:
 
 
 def boot_id() -> str:
-    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    return resources.boot_id()
+
+
+def _host_path() -> str:
+    return DARWIN_PATH if resources.is_darwin() else LINUX_PATH
+
+
+def _host_base_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    if resources.is_darwin():
+        env: Dict[str, str] = {
+            "HOME": str(Path.home()),
+            "PATH": DARWIN_PATH,
+            "LANG": "en_US.UTF-8",
+            "LC_CTYPE": "UTF-8",
+        }
+    else:
+        env = {
+            "HOME": str(Path.home()),
+            "PATH": LINUX_PATH,
+            "LANG": "C.UTF-8",
+        }
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _path_matches_resolved(path: Path) -> bool:
+    resolved = path.resolve()
+    abs_p = path.absolute()
+    if resolved == abs_p:
+        return True
+    return (
+        sys.platform == "darwin"
+        and is_sandbox_path(abs_p)
+        and str(abs_p).startswith("/tmp/")
+        and resolved == Path("/private" + str(abs_p))
+    )
+
+
+def _ensure_tmux_tmp_dir(root: Path, spec: Dict[str, Any]) -> None:
+    sc = spec.get("stopChecks")
+    if not isinstance(sc, dict):
+        return
+    tmux_dir_raw = sc.get("tmuxTmpDir")
+    if not isinstance(tmux_dir_raw, str) or not tmux_dir_raw:
+        return
+    tmux_dir = Path(tmux_dir_raw)
+    if tmux_dir == root.resolve() / "tmux":
+        return
+    short_dir = short_tmux_tmp_dir(root)
+    need(
+        tmux_dir in (short_dir, Path("/private" + str(short_dir))),
+        "REMOTE_LAUNCH_STOP_CHECKS_INVALID",
+    )
+    tmux_dir.mkdir(mode=0o700, parents=False, exist_ok=True)
+    st = tmux_dir.lstat()
+    need(
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid == os.getuid()
+        and not (st.st_mode & 0o077),
+        "REMOTE_DIR_UNSAFE",
+    )
 
 
 def sync_dir(path: Path) -> None:
@@ -149,7 +214,7 @@ def ensure_private_dir(path: Path, create: bool = False, mode: int = 0o700) -> N
         stat.S_ISDIR(st.st_mode)
         and st.st_uid == os.getuid()
         and not (st.st_mode & 0o077)
-        and path.resolve() == path.absolute(),
+        and _path_matches_resolved(path),
         "REMOTE_DIR_UNSAFE",
     )
 
@@ -159,7 +224,7 @@ def validate_task_root(value: str) -> Path:
     home = Path.home()
     normal = root.parent == home and re.fullmatch(r"oc-remotedrv-[a-z0-9-]{16,72}", root.name)
     sandbox = (
-        str(root).startswith("/tmp/oc-drvtest-")
+        is_sandbox_path(root)
         and len(root.parts) >= 4
         and re.fullmatch(r"run-[a-z0-9-]{4,64}", root.name)
     )
@@ -233,7 +298,7 @@ def read_manifest(root: Path) -> Dict[str, Any]:
         need(type(m["maxSliceMemoryBytes"]) is int and m["maxSliceMemoryBytes"] > 0, "REMOTE_MANIFEST_INVALID")
     if m.get("registryPath") is not None:
         need(
-            str(root).startswith("/tmp/oc-drvtest-") and isinstance(m["registryPath"], str),
+            is_sandbox_path(root) and isinstance(m["registryPath"], str),
             "REMOTE_REGISTRY_OVERRIDE_FORBIDDEN",
         )
     if m.get("stickyHomeKey") is not None:
@@ -305,7 +370,7 @@ def provision(root: Path) -> None:
         m = packet["manifest"]
         need(isinstance(m, dict) and m.get("root") == str(root), "REMOTE_MANIFEST_INVALID")
         reg_path = packet.get("registryPath")
-        sandbox = str(root).startswith("/tmp/oc-drvtest-")
+        sandbox = is_sandbox_path(root)
         if reg_path is not None:
             need(sandbox, "REMOTE_REGISTRY_OVERRIDE_FORBIDDEN")
             m = {**m, "registryPath": str(reg_path)}
@@ -353,6 +418,7 @@ def provision(root: Path) -> None:
             target_dir = root / rel_dir
             target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             ensure_private_dir(target_dir)
+        _ensure_tmux_tmp_dir(root, spec)
 
         for rel_file, fspec in spec["files"].items():
             target_file = root / rel_file
@@ -424,7 +490,7 @@ def verify_provisioned_spec(root: Path, m: Dict[str, Any]) -> Dict[str, Any]:
         "REMOTE_PROVISION_TAMPERED",
     )
     spec = strict_json(read_private(root / "LAUNCH.json"))
-    sandbox = str(root).startswith("/tmp/oc-drvtest-")
+    sandbox = is_sandbox_path(root)
     _, meta, actual_driver_digest = load_driver(
         m["driverId"],
         registry_path=m.get("registryPath"),
@@ -444,7 +510,7 @@ def verify_provisioned_spec(root: Path, m: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def lane_admission(root: Path, m: Dict[str, Any]) -> Dict[str, Any]:
-    sandbox = str(root).startswith("/tmp/oc-drvtest-")
+    sandbox = is_sandbox_path(root)
     bypass_admit = False
     if (root / "SANDBOX-FAULT.json").exists():
         need(sandbox, "REMOTE_FAULT_INJECTION_SANDBOX_ONLY")
@@ -481,9 +547,9 @@ def start_scope_process(
         need(not (root / "STOPPING.json").exists(), "REMOTE_FENCED")
         unit = scope_name(root, m, role)
         record_exclusive(root / f"{role.upper()}-STARTING.json", {"unit": unit, "bootId": boot_id(), **binding_fields(m)})
-        sandbox = str(root).startswith("/tmp/oc-drvtest-")
+        sandbox = is_sandbox_path(root)
         c = resources.config(m["engineId"], registry_path=m.get("registryPath"), allow_sandbox_override=sandbox)
-        worker_argv = ["/usr/bin/python3", "-I", "-B", str(Path(__file__).resolve()), "_worker", str(root), role]
+        worker_argv = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "_worker", str(root), role]
         fake_dir = resources._fake_systemd_dir()
 
         if fake_dir is not None:
@@ -512,6 +578,45 @@ def start_scope_process(
             )
             record_exclusive(root / f"{role.upper()}-ADMITTED.json", {"unit": unit, **binding_fields(m)})
             return proc
+
+        if resources.is_darwin():
+            extra_env = {k: v for k, v in os.environ.items() if k.startswith("OC_REMOTE_")} if sandbox else None
+            env = _host_base_env(extra_env)
+            proc = subprocess.Popen(worker_argv, cwd=root, env=env, start_new_session=True, **streams)
+            pgid = proc.pid
+            try:
+                entry = resources.register_darwin_scope(unit, c["slice"], c[role], proc.pid, pgid=pgid)
+                scope_doc = {
+                    "unit": unit,
+                    "bootId": entry["bootId"],
+                    **binding_fields(m),
+                    "cgroup": entry["cgroup"],
+                    "cgroupPath": entry["sentinelDir"],
+                    "pgid": pgid,
+                    "dev": entry["dev"],
+                    "inode": entry["inode"],
+                }
+                record_exclusive(root / f"{role.upper()}-SCOPE.json", scope_doc)
+                scopes_dir = root / "scopes"
+                scopes_dir.mkdir(mode=0o700, parents=False, exist_ok=True)
+                ensure_private_dir(scopes_dir)
+                atomic_write(scopes_dir / f"{role}.json", scope_doc, mode=0o600)
+                record_exclusive(root / f"{role.upper()}-ADMITTED.json", {"unit": unit, **binding_fields(m)})
+                return proc
+            except BaseException:
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    resources.stop_unit(unit, cleanup_sentinel=True)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    proc.wait(timeout=8)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
 
         cmd = [
             "/usr/bin/systemd-run",
@@ -587,23 +692,35 @@ def worker_entry(root: Path, role: str) -> int:
     saved = strict_json(read_private(root / f"{role.upper()}-SCOPE.json", 32768))
     need(saved["bootId"] == boot_id(), "REMOTE_BOOT_MISMATCH")
     if resources._fake_systemd_dir() is None:
-        actual_cg = Path("/proc/self/cgroup").read_text().strip()
-        need(actual_cg == "0::" + saved["cgroup"], "REMOTE_CGROUP_ESCAPE_DETECTED")
+        if resources.is_darwin():
+            saved_pgid = saved.get("pgid")
+            need(
+                isinstance(saved_pgid, int)
+                and not isinstance(saved_pgid, bool)
+                and saved_pgid > 1
+                and os.getpgrp() == saved_pgid,
+                "REMOTE_CGROUP_ESCAPE_DETECTED",
+            )
+        else:
+            actual_cg = Path("/proc/self/cgroup").read_text().strip()
+            need(actual_cg == "0::" + saved["cgroup"], "REMOTE_CGROUP_ESCAPE_DETECTED")
 
     spec = verify_provisioned_spec(root, m)
-    if role == "app" and spec.get("folderTrust"):
-        apply_folder_trust(spec["folderTrust"])
+    if role == "app":
+        _ensure_tmux_tmp_dir(root, spec)
+        if spec.get("folderTrust"):
+            apply_folder_trust(spec["folderTrust"])
     os.chdir(spec["cwd"])
     if role == "app":
         os.execve(spec["argv"][0], spec["argv"], spec["environment"])
     sock_script = str((Path(__file__).resolve().parent / "mcp_socket.py").resolve())
-    sock_env = {
-        "HOME": str(Path.home()),
-        "PATH": "/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "TMPDIR": str(root / "tmp"),
-    }
-    os.execve("/usr/bin/python3", ["/usr/bin/python3", "-I", "-B", sock_script, str(root)], sock_env)
+    sock_extra: Dict[str, str] = {"TMPDIR": str(root / "tmp")}
+    if is_sandbox_path(root) and resources.is_darwin():
+        for k, v in os.environ.items():
+            if k.startswith("OC_REMOTE_"):
+                sock_extra[k] = v
+    sock_env = _host_base_env(sock_extra)
+    os.execve(sys.executable, [sys.executable, "-I", "-B", sock_script, str(root)], sock_env)
     return 126
 
 
@@ -643,9 +760,11 @@ def _stop_tmux_checks(root: Path) -> None:
         spec = strict_json(read_private(root / "LAUNCH.json"))
         sc = spec.get("stopChecks")
         if isinstance(sc, dict) and Path(sc["tmuxTmpDir"]).exists():
+            tmux_path = _host_path()
+            tmux_bin = shutil.which("tmux", path=tmux_path) or "tmux"
             subprocess.run(
-                ["tmux", "-L", sc["tmuxSocketLabel"], "kill-server"],
-                env={"PATH": "/usr/bin:/bin", "TMUX_TMPDIR": sc["tmuxTmpDir"]},
+                [tmux_bin, "-L", sc["tmuxSocketLabel"], "kill-server"],
+                env={"PATH": tmux_path, "TMUX_TMPDIR": sc["tmuxTmpDir"]},
                 capture_output=True,
                 timeout=5,
             )
@@ -660,11 +779,29 @@ def _stop_role_scope(root: Path, role: str) -> None:
         if scope_file.exists():
             sdata = strict_json(read_private(scope_file))
             pgid = sdata.get("pgid")
-            if isinstance(pgid, int) and pgid > 1:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1:
+                if resources.is_darwin() and resources._fake_systemd_dir() is None:
+                    try:
+                        os.killpg(pgid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    except PermissionError:
+                        raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE") from None
+                    term_deadline = time.monotonic() + 0.3
+                    while time.monotonic() < term_deadline and resources.darwin_pgid_has_live_processes(pgid):
+                        time.sleep(0.02)
+                    if resources.darwin_pgid_has_live_processes(pgid):
+                        try:
+                            os.killpg(pgid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        except PermissionError:
+                            raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE") from None
+                else:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
         resources.stop_unit(data["unit"])
 
 
@@ -695,20 +832,46 @@ def _prove_role_stopped(root: Path, m: Dict[str, Any], role: str) -> Optional[Di
         data["bootId"] == boot_id() and all(data.get(k) == v for k, v in binding_fields(m).items()),
         "REMOTE_STOP_UNKNOWN",
     )
+    use_darwin = resources.is_darwin() and resources._fake_systemd_dir() is None
     pgid = data.get("pgid")
-    if isinstance(pgid, int) and pgid > 1:
+    if use_darwin:
+        need(isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1, "REMOTE_STOP_UNKNOWN")
+    if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1:
         try:
             os.killpg(pgid, 0)
             raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE")
         except ProcessLookupError:
             pass
+        except PermissionError:
+            raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE") from None
+        if use_darwin:
+            need(not resources.darwin_pgid_has_processes(pgid), "REMOTE_STOP_PROCESS_STILL_ALIVE")
     st_map = resources.state(data["unit"])
     need(
         st_map.get("ActiveState") in ("inactive", "failed") and not st_map.get("ControlGroup"),
         "REMOTE_STOP_UNKNOWN",
     )
     cg_path = Path(data["cgroupPath"])
-    if cg_path.exists():
+    if use_darwin:
+        need(
+            isinstance(data.get("dev"), int)
+            and data["dev"] > 0
+            and isinstance(data.get("inode"), int)
+            and data["inode"] > 0,
+            "REMOTE_STOP_UNKNOWN",
+        )
+        if cg_path.exists() or cg_path.is_symlink():
+            st = cg_path.lstat()
+            need(
+                stat.S_ISDIR(st.st_mode)
+                and st.st_uid == os.getuid()
+                and (st.st_dev, st.st_ino) == (data["dev"], data["inode"]),
+                "REMOTE_STOP_CGROUP_REPLACED",
+            )
+            cg_path.rmdir()
+            sync_dir(cg_path.parent)
+        need(not cg_path.exists() and not cg_path.is_symlink(), "REMOTE_STOP_UNKNOWN")
+    elif cg_path.exists():
         st = cg_path.stat()
         need((st.st_dev, st.st_ino) == (data["dev"], data["inode"]), "REMOTE_STOP_CGROUP_REPLACED")
         need(
@@ -726,10 +889,12 @@ def _prove_tmux_stopped(root: Path) -> None:
         spec = strict_json(read_private(root / "LAUNCH.json"))
         sc = spec.get("stopChecks")
         if isinstance(sc, dict) and Path(sc["tmuxTmpDir"]).exists():
+            tmux_path = _host_path()
+            tmux_bin = shutil.which("tmux", path=tmux_path) or "tmux"
             for sess in sc["sessions"]:
                 r = subprocess.run(
-                    ["tmux", "-L", sc["tmuxSocketLabel"], "has-session", "-t", "=" + sess],
-                    env={"PATH": "/usr/bin:/bin", "TMUX_TMPDIR": sc["tmuxTmpDir"]},
+                    [tmux_bin, "-L", sc["tmuxSocketLabel"], "has-session", "-t", "=" + sess],
+                    env={"PATH": tmux_path, "TMUX_TMPDIR": sc["tmuxTmpDir"]},
                     capture_output=True,
                     timeout=5,
                 )
@@ -838,6 +1003,7 @@ def recycle_app(root: Path, m: Dict[str, Any]) -> Dict[str, Any]:
             _clean_tree_rw(root / "run")
             for fname in ("APP-ADMITTED.json", "APP-SCOPE.json", "APP-STARTING.json", "APP-RECYCLING.json"):
                 (root / fname).unlink(missing_ok=True)
+            (root / "scopes" / "app.json").unlink(missing_ok=True)
             sync_dir(root)
         finally:
             os.close(wfd)
@@ -888,7 +1054,7 @@ def reprovision_app(root: Path, m: Dict[str, Any]) -> None:
                 "REMOTE_CATALOG_DRIFT_ON_LANE",
             )
             reg_path = packet.get("registryPath")
-            sandbox = str(root).startswith("/tmp/oc-drvtest-")
+            sandbox = is_sandbox_path(root)
             if reg_path is not None:
                 need(sandbox, "REMOTE_REGISTRY_OVERRIDE_FORBIDDEN")
             driver_mod, meta, actual_driver_digest = load_driver(
@@ -925,6 +1091,7 @@ def reprovision_app(root: Path, m: Dict[str, Any]) -> None:
                 target_dir = root / rel_dir
                 target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
                 ensure_private_dir(target_dir)
+            _ensure_tmux_tmp_dir(root, spec)
             for rel_file, fspec in spec["files"].items():
                 target_file = root / rel_file
                 target_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -993,7 +1160,7 @@ def launch_role(root: Path, m: Dict[str, Any]) -> None:
             not (root / "STOPPING.json").exists() and not (root / "APP-STARTING.json").exists(),
             "REMOTE_LAUNCH_ALREADY_USED",
         )
-        sandbox = str(root).startswith("/tmp/oc-drvtest-")
+        sandbox = is_sandbox_path(root)
         driver_mod, _, _ = load_driver(
             m["driverId"],
             registry_path=m.get("registryPath"),
@@ -1152,10 +1319,12 @@ def launch_role(root: Path, m: Dict[str, Any]) -> None:
                 stop_app_scope_only(root)
             else:
                 stop_scopes(root, m)
-            if proc is not None:
-                proc.wait(timeout=10)
         finally:
             if proc is not None:
+                try:
+                    proc.wait(timeout=10)
+                except Exception:  # noqa: BLE001
+                    pass
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
                     if stream is not None:
                         stream.close()
@@ -1170,18 +1339,42 @@ def _run_probe_step_cmd(
     stdin_lines: List[str],
     timeout_sec: float,
     interactive_jsonrpc: bool,
+    start_new_session: bool = False,
 ) -> tuple[int, bytes]:
     if not interactive_jsonrpc:
         stdin_payload = "".join(line_s + "\n" for line_s in stdin_lines).encode("utf-8")
-        completed = subprocess.run(
+        if not start_new_session:
+            completed = subprocess.run(
+                cmd,
+                cwd=cwd,
+                env=env,
+                input=stdin_payload,
+                capture_output=True,
+                timeout=timeout_sec,
+            )
+            return completed.returncode, completed.stdout
+        proc = subprocess.Popen(
             cmd,
             cwd=cwd,
             env=env,
-            input=stdin_payload,
-            capture_output=True,
-            timeout=timeout_sec,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
         )
-        return completed.returncode, completed.stdout
+        try:
+            stdout_b, _stderr_b = proc.communicate(input=stdin_payload, timeout=timeout_sec)
+            return proc.returncode or 0, stdout_b
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
 
     deadline = time.monotonic() + timeout_sec
     proc = subprocess.Popen(
@@ -1192,6 +1385,7 @@ def _run_probe_step_cmd(
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         bufsize=0,
+        start_new_session=start_new_session,
     )
     assert proc.stdin is not None and proc.stdout is not None
     sel = selectors.DefaultSelector()
@@ -1238,15 +1432,32 @@ def _run_probe_step_cmd(
                     break
                 out_bytes.extend(chunk)
         if proc.poll() is None:
-            proc.terminate()
+            if start_new_session:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            else:
+                proc.terminate()
             try:
                 proc.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                if start_new_session:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                else:
+                    proc.kill()
                 proc.wait(timeout=1.0)
         return proc.returncode or 0, bytes(out_bytes)
     finally:
         sel.close()
+        if start_new_session:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
         if proc.poll() is None:
             proc.kill()
             proc.wait()
@@ -1264,7 +1475,7 @@ def probe_role(root: Path) -> None:
         "REMOTE_PROBE_REQUEST_INVALID",
     )
     reg_path = req.get("registryPath")
-    sandbox = str(root).startswith("/tmp/oc-drvtest-")
+    sandbox = is_sandbox_path(root)
     driver_mod, meta, driver_digest = load_driver(
         req["driverId"],
         registry_path=reg_path,
@@ -1337,13 +1548,23 @@ def probe_role(root: Path) -> None:
             step = res["step"]
             argv = step["argv"]
             need(isinstance(argv, list) and len(argv) >= 1 and Path(argv[0]).is_absolute(), "REMOTE_PROBE_ARGV_INVALID")
-            env = {
-                "HOME": str(Path.home()),
-                "PATH": "/usr/bin:/bin:/usr/local/bin",
-                "LANG": "C.UTF-8",
-                "TMPDIR": str(probe_tmp),
-                **(step.get("environment") or {}),
-            }
+            if resources.is_darwin():
+                env = {
+                    "HOME": str(Path.home()),
+                    "PATH": DARWIN_PATH,
+                    "LANG": "en_US.UTF-8",
+                    "LC_CTYPE": "UTF-8",
+                    "TMPDIR": str(probe_tmp),
+                    **(step.get("environment") or {}),
+                }
+            else:
+                env = {
+                    "HOME": str(Path.home()),
+                    "PATH": "/usr/bin:/bin:/usr/local/bin",
+                    "LANG": "C.UTF-8",
+                    "TMPDIR": str(probe_tmp),
+                    **(step.get("environment") or {}),
+                }
             for env_k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
                 env_val = env.get(env_k)
                 if isinstance(env_val, str) and env_val.startswith(str(probe_tmp)):
@@ -1351,7 +1572,7 @@ def probe_role(root: Path) -> None:
             stdin_lines = [str(line_s) for line_s in (step.get("stdinLines") or [])]
             interactive_rpc = bool(step.get("interactiveJsonRpc"))
             timeout_sec = float(step.get("timeoutSec", 15))
-            if resources._fake_systemd_dir() is None:
+            if resources._fake_systemd_dir() is None and not resources.is_darwin():
                 cmd = [
                     "/usr/bin/systemd-run",
                     "--user",
@@ -1390,8 +1611,9 @@ def probe_role(root: Path) -> None:
                     stdin_lines=stdin_lines,
                     timeout_sec=timeout_sec,
                     interactive_jsonrpc=interactive_rpc,
+                    start_new_session=resources.is_darwin(),
                 )
-                resources.stop_unit(unit)
+                resources.stop_unit(unit, cleanup_sentinel=True)
 
             artifact_hashes: Dict[str, str] = {}
             for key_name, target_p in (step.get("hashFiles") or {}).items():
@@ -1404,7 +1626,7 @@ def probe_role(root: Path) -> None:
             }
         raise ValueError("REMOTE_PROBE_STEP_LIMIT_EXCEEDED")
     finally:
-        resources.stop_unit(unit)
+        resources.stop_unit(unit, cleanup_sentinel=True)
         resources.release(claim_key)
         if created_root and root.exists():
             try:
@@ -1670,7 +1892,7 @@ def main() -> int:
         line = sys.stdin.buffer.readline(4096)
         req = strict_json(line) if line else {}
         engine_id = req.get("engineId") or read_manifest(root)["engineId"]
-        sandbox = str(root).startswith("/tmp/oc-drvtest-")
+        sandbox = is_sandbox_path(root)
         bypass_admit = req.get("testFaultBypassAdmit") is True
         if bypass_admit:
             need(sandbox, "REMOTE_FAULT_INJECTION_SANDBOX_ONLY")

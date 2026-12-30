@@ -1737,6 +1737,42 @@ describe('v5 release safety lanes', () => {
       advisoryStatus,
       /const approvedForDeploy =\s*artifactMatchesCurrentApproved &&\s*\(await findApprovedKnowledgePlanetPluginForDeploy/,
     )
+    assert.match(advisoryStatus, /classifyKnowledgePlanetDeployDecision/)
+    assert.match(advisoryStatus, /pinAligned:\s*decision === 'noop'/)
+    const advisoryHarness = [
+      'set -euo pipefail',
+      'export V5_DEPLOY_SOURCE_ONLY=1',
+      `source '${deploy}'`,
+      'DRY=0',
+      'KL_HOST=fake-host',
+      'V5_ENV=/dev/null',
+      'knowledge_planet_candidate_commit() { printf "%s\\n" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; }',
+      'ssh() { printf "%s\\n" "$FAKE_ADVISORY_JSON"; }',
+      'FAKE_ADVISORY_JSON=\'{"advisory":"knowledge-planet","approvedForDeploy":true,"handoffPresent":false,"artifactMatchesCurrentApproved":true,"pinAligned":true,"decision":"noop","listingState":"active"}\'',
+      'knowledge_planet_plugin_advisory_gate /fake/rel',
+      'printf "noop=%s\\n" "$KP_PLUGIN_PROMOTE"',
+      'FAKE_ADVISORY_JSON=\'{"advisory":"knowledge-planet","approvedForDeploy":true,"handoffPresent":false,"artifactMatchesCurrentApproved":true,"pinAligned":false,"decision":"promote","listingState":"unlisted"}\'',
+      'knowledge_planet_plugin_advisory_gate /fake/rel',
+      'printf "promote=%s\\n" "$KP_PLUGIN_PROMOTE"',
+      'FAKE_ADVISORY_JSON=\'{"advisory":"knowledge-planet","approvedForDeploy":false,"handoffPresent":false,"artifactMatchesCurrentApproved":false,"pinAligned":false,"decision":"unverified","listingState":"active"}\'',
+      'knowledge_planet_plugin_advisory_gate /fake/rel',
+      'printf "unverified=%s\\n" "$KP_PLUGIN_PROMOTE"',
+      'FAKE_ADVISORY_JSON=\'{"advisory":"knowledge-planet","approvedForDeploy":true,"handoffPresent":false,"artifactMatchesCurrentApproved":true}\'',
+      'set +e',
+      'knowledge_planet_plugin_advisory_gate /fake/rel >/dev/null 2>&1',
+      'printf "legacy_rc=%s\\n" "$?"',
+      'set -e',
+    ].join('\n')
+    const advisoryRes = spawnSync('bash', ['-c', advisoryHarness], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, ALLOW_ANY_BRANCH: '1' },
+    })
+    assert.equal(advisoryRes.status, 0, advisoryRes.stdout + advisoryRes.stderr)
+    assert.match(advisoryRes.stdout, /^noop=0$/m)
+    assert.match(advisoryRes.stdout, /^promote=1$/m)
+    assert.match(advisoryRes.stdout, /^unverified=0$/m)
+    assert.match(advisoryRes.stdout, /^legacy_rc=1$/m)
     assert.equal(
       body.match(/"\$egress_prev_release" "\$kp_had_previous_plugin"/g)?.length,
       2,
@@ -6378,7 +6414,8 @@ persist_selfhost_model_authority_cutover /not-used`,
       // sourcemap 结构断言 —— 只更 hash 不看内容等于把门关了。
       // (首版曾用"独立 handle 排在 /assets 之前"的写法,文本断言绿但线上照样 200 ——
       //  adapter 按路径特异性重排,详见模板与下面那条测试的注释。)
-      'fd659d46d64c42d341a494275127e1420d16883be47ad2ff43bdfe7efac85929',
+      // 2026-12-30: 仅新增 /desktop-downloads/* 直服块；/assets 的 .map 封堵保持不变。
+      'a9f6e4539da057ca428745a94fefcf8bbd39fa8487ba97f383a070c6c4247f09',
     )
     assert.doesNotMatch(production.stdout, /\tbind /)
 
@@ -6394,6 +6431,28 @@ persist_selfhost_model_authority_cutover /not-used`,
       const invalid = run(caddyApply, ['--render', '--dry-run'], { CADDY_HTTP_PORT: port })
       assert.notEqual(invalid.status, 0, `port=${port} should fail`)
       assert.match(invalid.stderr, /CADDY_HTTP_PORT 必须是 1\.\.65535/)
+    }
+  })
+
+  test('P3 Caddy serves desktop installers directly in stable, staging and canary renders', () => {
+    for (const [label, env] of [
+      ['production', { CADDY_HTTP_PORT: undefined }],
+      ['staging', { CADDY_HTTP_PORT: '18081' }],
+      ['canary', { DS_DRY_PHASE: 'canary', DS_DRY_STEP: '10', DS_DRY_ACTIVE: 'A', DS_DRY_CAND: 'B' }],
+    ] as const) {
+      const rendered = run(caddyApply, ['--render', '--dry-run'], env)
+      assert.equal(rendered.status, 0, `${label}: ${rendered.stderr}`)
+      if (label === 'canary') assert.match(rendered.stdout, /handle @v5canary \{/)
+      // One dedicated file server, not a redirect, SPA fallback or the Web asset pool.
+      const blocks = [...rendered.stdout.matchAll(/^\thandle \/desktop-downloads\/\* \{\n([\s\S]*?)^\t\}$/gm)]
+      assert.equal(blocks.length, 1, label)
+      assert.deepEqual(blocks[0][1].trim().split('\n').map(line => line.trim()), [
+        'root * /opt/openclaude/openclaude-v5-desktop',
+        '@installer path *.exe *.dmg',
+        'header @installer Content-Disposition "attachment"',
+        'header X-Content-Type-Options "nosniff"',
+        'file_server',
+      ], label)
     }
   })
 

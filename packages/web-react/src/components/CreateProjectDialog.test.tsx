@@ -1,9 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
+import { resetDesktopReleaseCacheForTest } from "../hooks/useDesktopRelease";
+import { api } from "../lib/api";
 import { CreateProjectDialog, LOCAL_FOLDER_PLACEHOLDER_NAME } from "./CreateProjectDialog";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  resetDesktopReleaseCacheForTest();
+});
 
 describe("CreateProjectDialog", () => {
   it("collects name, instructions, colour and files in one step", async () => {
@@ -72,7 +78,6 @@ describe("CreateProjectDialog", () => {
 
   describe("local folder (desktop)", () => {
     const desktopUa = "Mozilla/5.0 (Macintosh) ClarvyDesktop/0.6.1 (darwin; arm64)";
-    afterEach(() => vi.restoreAllMocks());
     const asDesktop = () => vi.spyOn(navigator, "userAgent", "get").mockReturnValue(desktopUa);
 
     it("the web app offers no local folder option", () => {
@@ -142,8 +147,21 @@ describe("CreateProjectDialog", () => {
     expect(screen.getAllByRole("button", { name: /^移除 f/ })).toHaveLength(20);
   });
 
-  it("web: dropping a folder gently guides user to desktop app", () => {
+  it("web: dropping a folder preserves project input while retrying an unavailable desktop download", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0; Win64; x64");
+    const fileName = "Clarvy-Setup-0.7.0-x64.exe";
+    const url = `https://claudeai.chat/desktop-downloads/0.7.0/${fileName}`;
+    const win = { fileName, url, signed: true, sha256: "a".repeat(64), size: 3000 };
+    const release = {
+      version: "0.7.0", configured: true, publishedAt: null, notes: "",
+      releasePageUrl: "https://github.com/dream-star-end/smart-assistant/releases/latest",
+      platforms: { "win32-x64": win },
+    };
+    vi.spyOn(api, "getDesktopReleaseLatest")
+      .mockResolvedValueOnce({ ...release, configured: false })
+      .mockResolvedValueOnce(release);
     render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/名称/), { target: { value: "本地文档" } });
     const dropzone = screen.getByText("点击或拖拽文件到这里");
     fireEvent.drop(dropzone, {
       dataTransfer: {
@@ -153,6 +171,12 @@ describe("CreateProjectDialog", () => {
     });
     const hint = screen.getByTestId("create-project-folder-desktop-hint");
     expect(hint).toHaveTextContent("安装从简桌面版可直接关联整个本地文件夹");
-    expect(hint).toHaveTextContent("下载桌面版");
+    const retry = await screen.findByRole("button", { name: /暂无匹配的安装包.*重试/ });
+    expect(hint.querySelector("a")).toBeNull();
+    fireEvent.click(retry);
+    const link = await screen.findByRole("link", { name: "下载桌面版" });
+    expect(link).toHaveAttribute("href", url);
+    expect(link).toHaveAttribute("download", fileName);
+    expect(screen.getByLabelText(/名称/)).toHaveValue("本地文档");
   });
 });

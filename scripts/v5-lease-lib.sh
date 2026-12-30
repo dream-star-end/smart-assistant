@@ -531,7 +531,7 @@ lease_in_cutover_grace() {
 
 # want 是否已包含在 base 中(祖先或相等)。
 lease_sha_contained() { # <want> <base>
-  git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$1" "$2" 2>/dev/null
+  git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$1" "$2" 2>/dev/null
 }
 
 # Progress only; no effect on dispatch, acceptance, recovery or callback policy.
@@ -564,7 +564,7 @@ lease_notice_train_progress() {
 }
 
 lease_remote_tip() {
-  git -C "$LEASE_REPO_ROOT" rev-parse --verify -q "refs/remotes/origin/${LEASE_BRANCH}" 2>/dev/null
+  git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse --verify -q "refs/remotes/origin/${LEASE_BRANCH}" 2>/dev/null
 }
 
 # 探测 GitHub owner/repo slug（供 PR 预登记与 CI 查询复用）。
@@ -574,7 +574,7 @@ lease_detect_gh_repo() {
     return 0
   fi
   local url="" slug=""
-  url="$(git -C "$LEASE_REPO_ROOT" remote get-url origin 2>/dev/null || true)"
+  url="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" remote get-url origin 2>/dev/null || true)"
   if [[ "$url" =~ github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(\.git)?$ ]]; then
     slug="${BASH_REMATCH[1]}"
     slug="${slug%.git}"
@@ -701,7 +701,7 @@ lease_pr_can_rewrite_history() { # <normalized PR JSON>
   fi
   head="$(jq -er '.headSha' <<<"$1")" || return 1
   lease_valid_sha "$base" && lease_valid_sha "$head" || return 1
-  git -C "$LEASE_REPO_ROOT" diff --quiet --no-ext-diff "$base...$head" -- \
+  git -c safe.directory='*' -C "$LEASE_REPO_ROOT" diff --quiet --no-ext-diff "$base...$head" -- \
     e2e/session-display/incidents.json e2e/session-display/incident-waivers.json 2>/dev/null
 }
 
@@ -1206,11 +1206,18 @@ EOF
 
 lease_body_satisfied() { # <lease_id> <want_sha> <rel> <live_sha>
   cat <<EOF
-🎫 lease $1(deploy:selfhost/ride)已满足 — 你的 ${2:0:7} 已在线
+🎫 lease $1(deploy:selfhost/ride)已满足 — 主服务已上线，包含 ${2:0:7}
 - live: $3
 - sourceCommit: ${4:0:12}(survivor committed,smoke 已过)
 EOF
   lease_success_next_steps
+  echo '先完成不依赖新容器的验收。请核对容器自身 /healthz 的 turnRuntime，只有 active 对应目标版本且 state 为 boot 或 ready 才算整包生效。若尚未生效或无法确认，依赖新运行包的项目只标“待容器换新后验”，不得判通过、不得关单。有待验项时列明后结束本回合，换新后系统会再通知补验，不要轮询。'
+}
+
+lease_body_runtime_verify() {
+  cat <<EOF
+🎫 lease $1 的 $2 上线后容器补验。先核对容器自身 /healthz 的 turnRuntime 是否已是包含该 SHA 的版本。确认后只继续上次标为“待容器换新后验”的项目，已完成或取消的不重做。版本不符或无法确认时不得判通过、不得关单，不要轮询。
+EOF
 }
 
 lease_body_train_failure() { # <lease_id> <train_id> <target> <routing note>

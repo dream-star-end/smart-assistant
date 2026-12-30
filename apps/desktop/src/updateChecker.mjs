@@ -1,4 +1,6 @@
 import { PINNED_APP_ORIGIN, validateProfileOrigin } from './security-policy.mjs'
+import { installTarget } from './install-target.mjs'
+import { isPersonalAsset } from './updateSource.mjs'
 
 export const UPDATE_CHECK_TIMEOUT_MS = 10_000
 
@@ -193,6 +195,8 @@ export async function checkForDesktopUpdate({
   try {
     const response = await fetchImpl(`${canonical}/api/desktop/releases/latest`, {
       method: 'GET',
+      redirect: 'error',
+      cache: 'no-store',
       headers: {
         accept: 'application/json',
         'X-OpenClaude-Client-Kind': 'desktop',
@@ -263,7 +267,13 @@ export async function checkForDesktopUpdate({
   }[platformKey]
   // A user-added server can describe its required version but must not choose
   // an executable to launch on this computer, even when it also supplied a hash.
-  const externalOnly = canonical !== PINNED_APP_ORIGIN
+  const mismatched = (payload.edition != null && payload.edition !== 'commercial') ||
+    (payload.installOrigin != null && payload.installOrigin !== PINNED_APP_ORIGIN)
+  const personalFeed = payload.edition === 'personal' && payload.installOrigin === canonical &&
+    typeof payload.platforms?.[platformKey]?.signed === 'boolean' &&
+    isPersonalAsset(canonical, latestVersion, expectedFile, platformRelease?.url, platformRelease?.size)
+  const commercial = installTarget.edition === 'commercial' && canonical === PINNED_APP_ORIGIN && !mismatched
+  const externalOnly = !commercial && !personalFeed
   const installerUrl = !externalOnly && newerRelease && expectedFile && platformRelease?.fileName === expectedFile &&
     platformRelease.url && platformRelease.url !== releasePageUrl && platformRelease.sha256 &&
     new URL(platformRelease.url).pathname.endsWith('/' + expectedFile)
@@ -291,6 +301,8 @@ export async function checkForDesktopUpdate({
     downloadUrl,
     installerUrl,
     externalOnly,
+    personalFeed,
+    commercialFeed: commercial && payload.edition === 'commercial' && payload.installOrigin === PINNED_APP_ORIGIN,
     canDownloadInApp: installerUrl !== null,
     platformKey,
     newerRelease,

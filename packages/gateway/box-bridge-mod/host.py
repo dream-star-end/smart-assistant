@@ -20,7 +20,7 @@ env : OC_BOX_MOD_FILES  JSON {relpath: base64} of the mod, written into run_dir
                              (no CLAUDE_CONFIG_DIR, as before); `<name>` = $HOME/.claude-<name>,
                              only after profile_safe() (else NOT_READY profile_unsafe, never -p)
 """
-import base64, collections, hashlib, hmac, json, os, re, secrets, shutil, signal, socket, socketserver, stat, struct, subprocess, sys, threading, time
+import base64, collections, ctypes, hashlib, hmac, json, os, pwd, re, secrets, shutil, signal, socket, socketserver, stat, struct, subprocess, sys, threading, time
 
 TAP_SOURCE = r'''
 import socket, sys
@@ -87,6 +87,85 @@ def err(line):
 
 
 PROFILE_NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
+_SOL_LOCAL = 0
+_LOCAL_PEERPID = 0x002
+_LIBC = None
+
+
+def default_home():
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return '/home/box'
+
+
+def build_launch_env(home, run_dir, mode, config_dir=None, extra_env=None, *, darwin=None):
+    use_darwin = (sys.platform == 'darwin') if darwin is None else darwin
+    if use_darwin:
+        path_val = (
+            home + '/.local/bin:' + home + '/.npm-global/bin:'
+            '/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+        )
+        env = [
+            'HOME=' + home,
+            'PATH=' + path_val,
+            'LANG=en_US.UTF-8',
+            'LC_CTYPE=UTF-8',
+            'TERM=xterm-256color',
+            'DISABLE_AUTOUPDATER=1',
+            'OC_BRIDGE_DIR=' + run_dir,
+            'OC_BRIDGE_PERMISSION_MODE=' + mode,
+        ]
+    else:
+        path_val = PATH if home == '/home/box' else (
+            home + '/.local/bin:' + home + '/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+        )
+        env = [
+            'HOME=' + home,
+            'PATH=' + path_val,
+            'LANG=C.UTF-8',
+            'TERM=xterm-256color',
+            'DISABLE_AUTOUPDATER=1',
+            'OC_BRIDGE_DIR=' + run_dir,
+            'OC_BRIDGE_PERMISSION_MODE=' + mode,
+        ]
+    if config_dir:
+        env.append('CLAUDE_CONFIG_DIR=' + config_dir)
+    if extra_env:
+        env += list(extra_env)
+    return env
+
+
+def _load_libc():
+    global _LIBC
+    if _LIBC is None:
+        _LIBC = ctypes.CDLL(None)
+    return _LIBC
+
+
+def _parent_pid_darwin(pid):
+    ps_bin = '/bin/ps' if os.path.isfile('/bin/ps') else 'ps'
+    r = subprocess.run(
+        [ps_bin, '-o', 'ppid=', '-p', str(pid)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=2,
+    )
+    if r.returncode != 0:
+        return None
+    txt = (r.stdout or '').strip()
+    return int(txt) if txt.isdigit() else None
+
+
+def _tmux_bin():
+    found = shutil.which('tmux')
+    if found:
+        return found
+    for cand in ('/opt/homebrew/bin/tmux', '/usr/local/bin/tmux', '/usr/bin/tmux'):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return 'tmux'
 
 
 def profile_config_dir(name, home):
@@ -108,8 +187,14 @@ def profile_safe(config_dir, home):
         st = os.lstat(config_dir)
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
             return False
-        if os.readlink(os.path.join(config_dir, 'projects')) != home + '/.claude/projects':
+        projects_link = os.path.join(config_dir, 'projects')
+        if not os.path.islink(projects_link):
             return False
+        link_target = os.readlink(projects_link)
+        expected = home + '/.claude/projects'
+        if link_target != expected:
+            if not os.path.isabs(link_target) or os.path.realpath(projects_link) != os.path.realpath(expected):
+                return False
         cred = os.lstat(os.path.join(config_dir, '.credentials.json'))
         return stat.S_ISREG(cred.st_mode) and cred.st_uid == os.getuid()
     except (OSError, ValueError):
@@ -284,23 +369,45 @@ class Host:
         return json.dumps(msg).encode()
 
     # ---- socket ---------------------------------------------------------
-    def peer_pid(self, conn):
+    def peer_pid(self, conn, *, darwin=None, libc=None):
+        use_darwin = (sys.platform == 'darwin') if darwin is None else darwin
+        if not use_darwin:
+            try:
+                cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+                pid, uid, _ = struct.unpack('3i', cred)
+            except OSError:
+                return None
+            return pid if uid == os.getuid() else None
         try:
-            cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
-            pid, uid, _ = struct.unpack('3i', cred)
-        except OSError:
+            raw_pid = conn.getsockopt(_SOL_LOCAL, _LOCAL_PEERPID, struct.calcsize('i'))
+            pid = struct.unpack('i', raw_pid)[0]
+            if pid <= 0:
+                return None
+            c_lib = _load_libc() if libc is None else libc
+            euid = ctypes.c_uint32(0xFFFFFFFF)
+            egid = ctypes.c_uint32(0xFFFFFFFF)
+            rc = c_lib.getpeereid(conn.fileno(), ctypes.byref(euid), ctypes.byref(egid))
+            if rc != 0 or euid.value != os.getuid():
+                return None
+            return pid
+        except (OSError, AttributeError, struct.error, ValueError):
             return None
-        return pid if uid == os.getuid() else None
 
-    def descends_from_claude(self, pid):
+    def descends_from_claude(self, pid, *, darwin=None):
+        use_darwin = (sys.platform == 'darwin') if darwin is None else darwin
         p = pid
         for _ in range(8):
             if p == self.claude_pid:
                 return True
             try:
-                with open('/proc/%d/stat' % p) as f:
-                    p = int(f.read().rsplit(')', 1)[1].split()[1])
-            except (OSError, ValueError, IndexError):
+                if use_darwin:
+                    p = _parent_pid_darwin(p)
+                    if p is None:
+                        return False
+                else:
+                    with open('/proc/%d/stat' % p) as f:
+                        p = int(f.read().rsplit(')', 1)[1].split()[1])
+            except (OSError, ValueError, IndexError, subprocess.SubprocessError):
                 return False
             if p <= 1:
                 return False
@@ -448,7 +555,7 @@ class Host:
 
     # ---- claude under tmux ---------------------------------------------
     def tmux(self, *a, **kw):
-        return subprocess.run(['tmux', '-L', 'oc-box'] + list(a), stdin=subprocess.DEVNULL,
+        return subprocess.run([_tmux_bin(), '-L', 'oc-box'] + list(a), stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, **kw)
 
     def launch(self):
@@ -459,11 +566,8 @@ class Host:
         if '--permission-mode' in self.args:
             i = self.args.index('--permission-mode')
             mode = self.args[i + 1] if i + 1 < len(self.args) else mode
-        env = ['HOME=' + os.environ.get('HOME', '/home/box'), 'PATH=' + PATH, 'LANG=C.UTF-8', 'TERM=xterm-256color',
-               'DISABLE_AUTOUPDATER=1', 'OC_BRIDGE_DIR=' + self.run_dir, 'OC_BRIDGE_PERMISSION_MODE=' + mode]
-        if self.config_dir:
-            env.append('CLAUDE_CONFIG_DIR=' + self.config_dir)
-        env += self.extra_env
+        home = os.environ.get('HOME') or default_home()
+        env = build_launch_env(home, self.run_dir, mode, self.config_dir, self.extra_env)
         exit_file = os.path.join(self.run_dir, 'exit')
         pid_file = os.path.join(self.run_dir, 'claude.pid')
         script = 'echo $$ > "$OC_BRIDGE_DIR/claude.pid"; exec "$@"'
@@ -541,7 +645,7 @@ def main():
         return main_print()
     run_dir, session, claude = sys.argv[1], sys.argv[2], sys.argv[3]
     args = sys.argv[4:]
-    home = os.environ.get('HOME', '/home/box')
+    home = os.environ.get('HOME') or default_home()
     try:
         config_dir = profile_config_dir(os.environ.get('OC_BOX_CLAUDE_PROFILE'), home)
     except ValueError:
@@ -563,7 +667,7 @@ def main_print():
     if not os.path.isabs(claude):
         err('BOX_INTERACTIVE_ARGS_INVALID')
         return 126
-    home = os.environ.get('HOME', '/home/box')
+    home = os.environ.get('HOME') or default_home()
     # The route picks the login as for `-p` (CLAUDE_CONFIG_DIR); a non-default one is re-checked here.
     config_dir = os.environ.get('CLAUDE_CONFIG_DIR') or None
     if config_dir is not None:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on an isolated, precompiled selfhost worktree: <immutable image ID> <npm node_modules> [--bridge|--port|--workers].
+# Run on an isolated, precompiled selfhost worktree: <immutable image ID> <npm node_modules> [--bridge|--port|--workers|--driver].
 # Only dist, package metadata, dependency tree and a disposable platform fixture are mounted.
 set -euo pipefail
 image="${1:?pass a locally cached sha256 image id}"
@@ -16,7 +16,7 @@ cleanup() {
 trap cleanup EXIT
 mode="${3:-hot}"
 drill="$mode"
-if [[ "$drill" == --workers ]]; then mode=--port; fi
+if [[ "$drill" == --workers || "$drill" == --driver ]]; then mode=--port; fi
 [[ "$mode" == hot || "$mode" == --bridge || "$mode" == --port ]]
 fixture="$root/turn-generations"
 mkdir -m 0755 "$fixture"
@@ -24,13 +24,14 @@ chmod 0755 "$root"
 dist=packages/gateway/dist
 # Build a *different* candidate from a disposable copy, without changing
 # any boot files or trusting a manually assigned ABI. Never mount the copy.
-node --input-type=module - "$root/candidate" "$mode" <<'BUILD'
+node --input-type=module - "$root/candidate" "$mode" "$drill" <<'BUILD'
 import assert from 'node:assert/strict'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import * as esbuild from 'esbuild'
 import { buildTurnGeneration } from './packages/cli/scripts/build-turn-generation.mjs'
 const root = process.argv[2]
+const driver = process.argv[4] === '--driver'
 const port = process.argv[3] === '--port'
 const dist = 'packages/gateway/dist'
 const packages = ['gateway', 'protocol', 'storage', 'kernel', 'plugin-sdk', 'cli', 'mcp-memory']
@@ -45,6 +46,8 @@ const walk = dir => readdirSync(dir, { withFileTypes: true })
   .flatMap(e => e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)])
 const read = (base, name) => readFileSync(join(base, dist, name), 'utf8')
 for (const [module, from, to] of [
+  ...(driver ? [['session/turnUnits/engineDriver', 'const turn = port.submit();',
+    'const turn = port.submit(); if (!turn) throw new Error("missing candidate run");']] : []),
   ['contracts/peekProjection', 'slice(0, 240)', 'slice(0, 239)'],
   ['inbound/appDevelopmentMode', 'scope="current-turn"', 'scope="smoke-turn"'],
   ['inbound/appDevelopmentMode', 'http://localhost:', 'http://127.0.0.1:'],
@@ -88,6 +91,17 @@ if (process.argv[3] === '--bridge' || port) {
     const before = proof('.'), after = proof(root)
     assert.notEqual(before.legacy, after.legacy, 'the legacy bridge must not satisfy this drill')
     assert.equal(before.port, after.port, 'disjoint host edits must preserve the execution port')
+    if (driver) {
+      // Real adapter drift: the old host may never evaluate this graph.
+      const file = join(root, dist, 'engine/codexTurnExecution.js')
+      writeFileSync(file, readFileSync(file, 'utf8') + '\nthrow new Error("foreign adapter executed");\n')
+      await buildTurnGeneration({ root, esbuild, walk })
+      const changed = proof(root)
+      assert.notEqual(before.port, changed.port)
+      assert.notEqual(before.legacy, changed.legacy)
+      const identity = base => read(base, 'turn-core.mjs').match(/\n\/\/ oc-engine-driver-v1 \w+ (\w+) /)[1]
+      assert.notEqual(identity('.'), identity(root))
+    }
   }
 }
 BUILD
@@ -107,7 +121,7 @@ if [[ "$mode" == --port ]]; then
     "$image" "$(cat "$dist/turn-core.abi")" "$base_sha" >"$root/rollback.json"
   chmod 0444 "$root/rollback.json"
 fi
-if [[ "$drill" == --workers ]]; then
+if [[ "$drill" == --workers || "$drill" == --driver ]]; then
   # Two disposable planners, no user volume. Force a boot mismatch as
   # well as a different full ABI, with an identical execution contract.
   source scripts/lib/v5-selfhost-turn-rollout.sh
@@ -169,6 +183,7 @@ import { readFile } from 'node:fs/promises'
 setTimeout(() => process.exit(2), 30000).unref()
 const pointer = JSON.parse(await readFile('/run/oc/platform/turn-generations/current.json', 'utf8'))
 const sm = new SessionManager({version:1, agents:{}, channels:{}, gateway:{}, sessions:{}, auth:{mode:'subscription'}})
+const driver = process.env.SMOKE_MODE === "--driver"
 const calls = []
 const finish = new Map()
 const outputs = []
@@ -193,9 +208,10 @@ class Runner extends EventEmitter {
     const key = this.key
     const projection = sm.snapshotPeekProjection()
     const sample = [{role:'assistant', text:'x'.repeat(250)}]
-    assert.equal(projection.project(sample, 1, false)[0].text.length, key === 'B' ? 239 : 240)
-    assert.ok(JSON.stringify(input).includes(key === 'B' ? 'smoke-turn' : 'current-turn'))
-    calls.push([key, !!turnRuntime().pinned()])
+    const newCore = key === 'B' && !driver
+    assert.equal(projection.project(sample, 1, false)[0].text.length, newCore ? 239 : 240)
+    assert.ok(JSON.stringify(input).includes(newCore ? 'smoke-turn' : 'current-turn'))
+    calls.push([key, driver ? !!turnRuntime().pinnedDriver() : !!turnRuntime().pinned()])
     finish.set(key, () => {
       this.emit('message', {type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:key+'-output'}}})
       this.emit('message', {type:'result',total_cost_usd:0,usage:{},is_error:false})
@@ -223,18 +239,23 @@ const until = async key => {
 }
 const a = submit('A')
 await until('A')
-const workers = process.env.SMOKE_MODE === '--workers'
+const workers = driver || process.env.SMOKE_MODE === '--workers'
 const port = process.env.SMOKE_MODE === '--port' || workers
 const bridge = process.env.SMOKE_MODE === '--bridge' || port
-for (let i=0; i<200 && turnRuntime()?.health().active !== pointer.release; i++) await delay(50)
+const selected = () => driver ? turnRuntime()?.health().engineDriver?.target : turnRuntime()?.health().active
+for (let i=0; i<200 && selected() !== pointer.release; i++) await delay(50)
 const lane = turnRuntime()
 assert.equal(sm.getTurnRuntime(), lane)
-assert.equal(lane?.health().active, pointer.release, JSON.stringify(lane?.health()))
-assert.equal(lane.health().state, workers ? 'portable' : bridge ? 'bridged' : 'ready')
-assert.equal(lane.health().liveFactories, 1)
+assert.equal(selected(), pointer.release, JSON.stringify(lane?.health()))
+assert.equal(lane.health().state, driver ? 'incompatible' : workers ? 'portable' : bridge ? 'bridged' : 'ready')
+assert.equal(lane.health().liveFactories, driver ? undefined : 1)
+if (driver) {
+  assert.equal(lane.health().active, lane.health().base)
+  assert.equal(lane.health().engineDriver.starts, 0)
+}
 assert.equal(lane.health().imports, 0)
 assert.equal(lane.serves(pointer.release), !bridge)
-assert.ok(isTurnCore(await import('/run/oc/platform/turn-generations/'+pointer.sha256+'.mjs')))
+if (!driver) assert.ok(isTurnCore(await import('/run/oc/platform/turn-generations/'+pointer.sha256+'.mjs')))
 assert.equal(lane.health().oldCalls, 1)
 if (!bridge) {
   const route = PLATFORM_ROUTES.find(r => r.id === 'POST /internal/v3/runtime-recycle-drain')
@@ -248,14 +269,19 @@ if (!bridge) {
 const b = submit('B')
 await until('B')
 if (workers) {
-  assert.equal(lane.health().portableDigest, pointer.sha256)
+  if (driver) {
+    assert.equal(lane.health().engineDriver.digest, pointer.sha256)
+    assert.equal(lane.health().engineDriver.starts, 1)
+    assert.equal(lane.health().engineDriver.requests, 1)
+    console.log('driver at submit', lane.health().engineDriver)
+  } else assert.equal(lane.health().portableDigest, pointer.sha256)
   assert.ok(lane.health().planner.remote >= 1)
   assert.equal(lane.health().planner.open, 1)
 }
 if (port) {
   assert.equal(lane.health().pinnedSessions, 2)
   console.log('OC_SMOKE_ROLLBACK')
-  for (let i=0; i<200 && lane.health().active !== lane.health().base; i++) await delay(50)
+  for (let i=0; i<200 && lane.health().state !== 'boot'; i++) await delay(50)
   assert.equal(lane.health().state, 'boot')
   assert.equal(lane.health().active, 'rel-111111111111')
   assert.equal(lane.health().oldCalls, 1)
@@ -266,7 +292,7 @@ if (port) {
     assert.ok(lane.health().planner.remote >= 2)
     assert.equal(lane.health().planner.open, 2)
     assert.equal(lane.health().planner.localFallbacks, 0)
-    assert.equal(lane.health().liveFactories, 1)
+    assert.equal(lane.health().liveFactories, driver ? undefined : 1)
   }
   finish.get('C')()
   await c
@@ -279,7 +305,7 @@ finish.get('A')()
 await a
 await sm.awaitPendingPersistence()
 assert.deepEqual(calls,port ? [['A',false],['B',true],['C',false]] : [['A',false],['B',true]])
-assert.deepEqual(outputs,port ? ['C-output','candidate:B-output','A-output'] : ['B-output','A-output'])
+assert.deepEqual(outputs,port ? ['C-output',driver ? 'B-output' : 'candidate:B-output','A-output'] : ['B-output','A-output'])
 assert.deepEqual(finals,port ? ['C','B','A'] : ['B','A'])
 assert.equal(lane.health().pinnedSessions, 0)
 if (port) assert.equal(lane.health().liveFactories, undefined)

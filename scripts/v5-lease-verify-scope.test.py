@@ -1,5 +1,6 @@
-"""Exercise the optional worker receipts with real Git objects and a private ledger."""
+"""Exercise runtime follow-up decisions with real Git objects and a private ledger."""
 from pathlib import Path
+import hashlib
 import json
 import runpy
 import sqlite3
@@ -21,9 +22,6 @@ class TestScope(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name)
         self.git("init", "-q")
-        builder = self.repo / "packages/cli/scripts/build-turn-generation.mjs"
-        builder.parent.mkdir(parents=True)
-        builder.write_text("const modules = [\n  'session/turnTerminal',\n]\n")
         self.base = self.commit("base.txt")
 
     def git(self, *args):
@@ -42,8 +40,17 @@ class TestScope(unittest.TestCase):
 
     def test_narrow_scope_requires_all_paths_and_original_head(self):
         for paths, expected in [
-            ([WEB], "master"), ([MASTER], "master"), ([TURN], "turn"),
-            ([TURN, "packages/gateway/src/__tests__/terminal.test.ts"], "turn"),
+            (["apps/desktop/src/main.mjs", "packages/commercial/src/configRegistry/desktopReleaseSettings.ts",
+              MASTER, WEB], "master"),
+            (["packages/commercial/src/middleware/codexRelayTiming.ts",
+              "packages/commercial/src/middleware/codexUsageObservation.ts", MASTER], "master"),
+            (["apps/desktop/src/main.mjs", BOOT], "full"),
+            (["apps/desktop/src/main.mjs", "packages/gateway/src/sessionManager.ts"], "full"),
+            (["packages/commercial/src/middleware/other.ts"], "full"),
+            (["packages/commercial/src/configRegistry/other.ts"], "full"),
+            # A turn-only change also needs runtime verification.
+            ([WEB], "master"), ([MASTER], "master"), ([TURN], "full"),
+            ([TURN, "packages/gateway/src/__tests__/terminal.test.ts"], "full"),
             (["docs/ops/guide.md"], "master"),
             (["README.md"], "master"),
             (["skills/demo/SKILL.md"], "master"),
@@ -51,7 +58,12 @@ class TestScope(unittest.TestCase):
             (["deploy/v5/config.json"], "master"),
             (["packages/web-react/index.html", "docs/notes.md"], "master"),
             (["packages/commercial/scripts/generated-cold-tier.ts"], "master"),
-            (["packages/gateway/src/session/recallTrace.ts"], "full"),  # pre-1751 builder
+            ([WEB, MASTER, "packages/client-core/src/chat/pure.ts",
+              "packages/commercial/src/bootstrap/proxy/controlAndDesktopListeners.ts",
+              "packages/commercial/src/db/sessions/releaseVerifyLoad.ts"], "master"),
+            ([WEB, "packages/commercial/src/bootstrap/proxy/other.ts"], "full"),
+            ([WEB, "packages/commercial/src/db/sessions/releaseVerifyLoad.ts", BOOT], "full"),
+            (["packages/gateway/src/session/recallTrace.ts"], "full"),
             ([WEB, BOOT], "full"), ([TURN, WEB], "full"),
             (["packages/gateway/src/sessionSubmit.ts"], "full"),
             (["packages/commercial/src/agent-sandbox/v3ImageHandoff.ts"], "full"),
@@ -79,10 +91,9 @@ class TestScope(unittest.TestCase):
             want = self.commit()
             scope["classify"](self.repo, want, want, want)
 
-    def test_optional_receipt_and_later_revert(self):
-        want = self.commit(WEB)
-        live = self.commit(BOOT)
-        db = sqlite3.connect(":memory:")
+    def deliver(self, want, live, pending=True):
+        path = self.repo / "lease.db"
+        db = sqlite3.connect(path)
         self.addCleanup(db.close)
         script = (ROOT / "v5-lease-lib.sh").read_text()
         db.executescript(script[script.index("CREATE TABLE IF NOT EXISTS lease ("):].split("\nSQL\n")[0])
@@ -92,21 +103,58 @@ class TestScope(unittest.TestCase):
                       VALUES ('r','self','3','deploy:selfhost','ride','satisfied','x','x',?,?)""", (want, metadata))
         db.execute("""INSERT INTO pr_lease(id,owner,owner_uid,resource,mode,status,created_at,updated_at,want_pr,promoted_sha,result_json)
                       VALUES ('r','self','3','deploy:selfhost','ride','promoted','x','x',1,?,?)""", (want, metadata))
-        db.executescript("""INSERT INTO release_subscription_v1 VALUES('r','3','s','p','verify');
-            INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,created_at,deadline,last_error)
-             VALUES('o','lsc','r','satisfied','session','s','verify','pending','x','x','runtime_handoff');""")
+        db.executescript("""INSERT INTO release_subscription_v1 VALUES('r','3','agent:main:webchat:dm:s','p','verify');
+            INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,created_at,deadline)
+             VALUES('lease:r:satisfied','lsc-first','r','satisfied','session','agent:main:webchat:dm:s','verify',
+                    'pending','x',datetime('now','+5 minutes'));""")
+        # Scope now controls follow-up at ACK time, without pre-delivery receipts.
+        # Both callers enter delivery before either ACK is committed.
+        acks = subprocess.check_output(["bash", "-c", r"""
+            source "$1/v5-lease-worker.sh"
+            LEASE_DB="$2/lease.db"; LEASE_REPO_ROOT="$2"; LEASE_NOTIFY_DEADLINE_SECONDS=86400
+            fixture_live="$3"; response="$4"
+            lease_live_committed_sha() { echo "$fixture_live"; }
+            send() { deliver_session lease:r:satisfied lsc-first agent:main:webchat:dm:s verify 0; }
+            lease_callback_post() {
+              if [[ -z "${second:-}" ]]; then second=1 send >/dev/null; fi
+              echo ack >&3
+              printf '%s\n200' "$response"
+            }
+            send 3>&1 >/dev/null
+        """, "_", ROOT, self.repo, live, json.dumps({"kind": "injected", "runtimePending": pending})], text=True)
+        self.assertEqual(acks.splitlines(), ["ack", "ack"])
+        self.assertEqual(db.execute("SELECT status,attempts FROM outbox WHERE id='lease:r:satisfied'").fetchone(),
+                         ("delivered", 1))
+        return db
 
-        def train(name, sha):
-            db.execute("""INSERT INTO train(id,resource,target_sha,status,owner,rel_path,finished_at,created_at,updated_at)
-                          VALUES(?,'deploy:selfhost',?,'committed','worker','/live','x','x','x')""", (name, sha))
-            scope["refresh"](db, self.repo, sha, "/live")
-            return db.execute("SELECT train_id,surface FROM release_verify_scope_v1").fetchall()
-        self.assertEqual(train("a", live), [("a", "master")])
-        # A later PR touching the same frontend file keeps the earlier PR's master scope.
-        self.assertEqual(train("b", self.commit(WEB)), [("b", "master")])
-        # Rollback before want still reverts to full.
-        self.assertEqual(train("c", self.base), [("c", "full")])
-        self.assertEqual(db.execute("SELECT status,attempts FROM outbox").fetchone(), ("pending", 0))
+    def test_runtime_followup_survives_duplicate_ack(self):
+        want = self.commit(TURN)
+        db = self.deliver(want, want)
+        key = "lease:r:runtime-verify"
+        transport = "lsc-" + hashlib.sha256(key.encode()).hexdigest()[:24]
+        self.assertEqual(db.execute("""SELECT id,kind,target,status,attempts,transport_id,
+            unixepoch(deadline)-unixepoch(created_at) BETWEEN 86400 AND 86401
+            FROM outbox WHERE status='pending'""").fetchall(),
+            [(key, "satisfied", "agent:main:webchat:dm:s", "pending", 0, transport, 1)])
+        body, = db.execute("SELECT body FROM outbox WHERE status='pending'").fetchone()
+        for word in (want, "/healthz", "turnRuntime", "待容器换新后验"):
+            self.assertIn(word, body)
+
+    def test_ready_needs_no_followup(self):
+        want = self.commit(BOOT)
+        db = self.deliver(want, want, pending=False)
+        self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone(), (1,))
+
+    def test_master_needs_no_followup_even_after_a_later_release(self):
+        want = self.commit(WEB, MASTER)
+        self.assertEqual(scope["classify"](self.repo, self.commit(BOOT), want, want), "master")
+        db = self.deliver(want, self.commit(WEB))
+        self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone(), (1,))
+
+    def test_rollback_loses_master_exemption(self):
+        db = self.deliver(self.commit(WEB), self.base)
+        self.assertEqual(db.execute("SELECT id FROM outbox WHERE status='pending'").fetchall(),
+                         [("lease:r:runtime-verify",)])
 
 
 if __name__ == "__main__":

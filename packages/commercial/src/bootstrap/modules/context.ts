@@ -196,7 +196,7 @@ export interface CommercialBootstrapContext {
   systemSessionReadBackend?: SystemSessionReadBackend;
   dispatchAdmissionBackend?: DispatchAdmissionBackend;
   sessionsStoreGeneration: number;
-  seedPlatformAgentsForLeadership: () => Promise<void>;
+  seedPlatformAgentsForLeadership: (signal?: AbortSignal) => Promise<void>;
   cronOriginBridgeRef: UserChatBridgeHandler | null;
   ocSlot?: Slot;
   dualMasterEnabled: boolean;

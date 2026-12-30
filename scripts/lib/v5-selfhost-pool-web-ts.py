@@ -175,6 +175,37 @@ def verify_web_ts_via_pool(
     return (2 if rc == 75 else rc), elapsed
 
 
+def recent_pool_outage():
+    """Advisory *negative* signal only: never grant typecheck credit.
+
+    A deploy must not be the recovery probe during a run of broken VMs.
+    Ordinary preflights still probe after the per-node cooldown. No cancel
+    is ever sent to a guest that has already been dispatched.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from v5_pool_health import DECISION, THRESHOLD
+    finally:
+        sys.path.pop(0)
+    log = subprocess.run(
+        ['/usr/bin/journalctl', '-u', 'oc-v5-pool-broker.service', '--no-pager',
+         '--since', '1 hour ago', '--lines=128', '-o', 'cat'],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        check=True, timeout=2)
+    failed = 0
+    for line in reversed(log.stdout.decode('ascii', errors='replace').splitlines()):
+        record = DECISION.fullmatch(line)
+        if not record or record[1] == 'unknown' or record[3] != 'run':
+            continue
+        if record[2] == 'guest' and record[4] == 'completed' and record[5] != '-' and int(record[5]) <= 255:
+            return False
+        if record[2] == 'unavailable' and record[5] == '-':
+            failed += 1
+            if failed >= THRESHOLD:
+                return True
+    return False
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) != 3:
@@ -191,6 +222,9 @@ def main(argv=None):
         except ValueError:
             pass
     try:
+        if recent_pool_outage():
+            print('web-typecheck-pool: recent guest failures; use local typecheck', file=sys.stderr)
+            return 75
         rc, elapsed = verify_web_ts_via_pool(
             repo_root,
             full_sha,

@@ -501,8 +501,9 @@ class DriverContractDriftTests(unittest.TestCase):
             compile(script, "<installer>", "exec")
             access_writer = script[script.index('guard_py = str('):script.index('if pw.pw_uid != 0:')]
             harness = """
-import base64, hashlib, ipaddress, json, os, pathlib, pwd, stat, sys
+import base64, hashlib, ipaddress, json, os, pathlib, pwd, re, stat, sys
 req = json.load(sys.stdin)
+resolved_python = req["pythonPath"]
 user_home = pathlib.Path(req["userHome"])
 bundle_root = pathlib.Path(req["bundleRoot"])
 pubkey_line = req["publicKey"]
@@ -512,10 +513,11 @@ def install_file(dst, raw, mode):
     dst.write_bytes(raw)
     dst.chmod(mode)
 """
+            harness += next(line for line in script.splitlines() if line.startswith("MANAGED_V4_CMD_RE = ")) + "\n"
             def run(cmd):
                 masters = [json.loads(cmd[i + 1]) for i, opt in enumerate(cmd) if opt == "--additional-master"]
                 req = {"userHome": str(user_home), "bundleRoot": str(bundle), "publicKey": primary,
-                       "additionalMasters": masters}
+                       "additionalMasters": masters, "pythonPath": node.get("pythonPath", "/usr/bin/python3")}
                 subprocess.run([sys.executable, "-I", "-B", "-c",
                                 harness + access_writer + "\n_update_user_authorized_keys_unprivileged()"],
                                input=json.dumps(req), text=True, check=True, timeout=10)
@@ -570,6 +572,13 @@ def install_file(dst, raw, mode):
             self.assertEqual(apply("skipped_up_to_date"), added)
             master["sourceIps"] = ["192.0.2.6"]
             self.assertIn('from="192.0.2.6"', apply("synced")[2])
+            node.update(nodeOs="darwin", pythonPath="/opt/homebrew/bin/python3")
+            master["sourceIps"] = ["192.0.2.7"]
+            darwin = apply("synced")
+            self.assertEqual(len(darwin), 3)
+            for line in darwin[1:]:
+                self.assertIn('command="/opt/homebrew/bin/python3 -I -B ', line)
+            del node["nodeOs"], node["pythonPath"]
             del node["additionalMasters"]
             self.assertEqual(apply("synced"), baseline)
 

@@ -564,9 +564,9 @@ SQL
             break
           fi
           if command -v timeout >/dev/null 2>&1; then
-            timeout "$rem" git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
+            timeout "$rem" git -c safe.directory='*' -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
           else
-            git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
+            git -c safe.directory='*' -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
           fi
           tip="$(lease_remote_tip 2>/dev/null || true)"
           fetched=1
@@ -986,7 +986,7 @@ SQL
 # HEAD 不是 tip 的祖先(分叉)/ ff 本身失败 → 不动工作树、不发车,定向向当事 ride 告警(每小时一次,按会话去重)。
 canonical_fast_forward() { # <head> <tip>
   local head="$1" tip="$2" branch why="" state
-  branch="$(git -C "$LEASE_REPO_ROOT" symbolic-ref -q --short HEAD || true)"
+  branch="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" symbolic-ref -q --short HEAD || true)"
   if v5_selfhost_cursor_managed "$LEASE_REPO_ROOT"; then
     v5_selfhost_cursor_check "$LEASE_REPO_ROOT" "$LEASE_BRANCH" "$head" || why="个人发布游标缺失、重复检出或已漂移"
   elif [[ "$branch" != "$LEASE_BRANCH" ]]; then
@@ -994,13 +994,13 @@ canonical_fast_forward() { # <head> <tip>
   fi
   if [[ -n "$why" ]]; then
     : # fall through to the same scoped, deduplicated refusal
-  elif ! state="$(git -C "$LEASE_REPO_ROOT" status --porcelain --untracked-files=no)" || [[ -n "$state" ]]; then
+  elif ! state="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" status --porcelain --untracked-files=no)" || [[ -n "$state" ]]; then
     why="工作树有未提交改动或无法核实"
   elif [[ "$head" == "$tip" ]]; then
     return 0
-  elif ! git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$head" "$tip"; then
+  elif ! git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$head" "$tip"; then
     why="HEAD ${head:0:12} 不是 origin tip ${tip:0:12} 的祖先(已分叉)"
-  elif ! git -C "$LEASE_REPO_ROOT" merge -q --ff-only --no-overwrite-ignore "$tip" >/dev/null 2>&1; then
+  elif ! git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge -q --ff-only --no-overwrite-ignore "$tip" >/dev/null 2>&1; then
     # --no-overwrite-ignore:被忽略的本地文件(如 .env)也不许被 tip 里的同名跟踪文件覆盖。
     why="git merge --ff-only 失败(本地未跟踪/被忽略文件会被覆盖等)"
   fi
@@ -1042,7 +1042,7 @@ worker_resolve_train_lane() { # <40-hex-tip>
     fi
   fi
   if [[ -z "$base_sha" ]]; then
-    base_sha="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify HEAD 2>/dev/null || true)"
+    base_sha="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse --verify HEAD 2>/dev/null || true)"
   fi
   TRAIN_BASE_SHA="$base_sha"
 
@@ -1109,7 +1109,7 @@ worker_pre_ci_blast_radius_gate() { # <40-hex-tip> [base-sha]
   # 否则依次回退至 live/.complete 合法祖先 -> tip^ -> 空串（由 v5_selfhost_check_blast_radius 走 diff-tree --root，绝不拼出 git diff ..tip）。
   if [[ -n "$base_sha" ]]; then
     if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ || "$base_sha" == "$tip" ]] \
-      || ! git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$base_sha" "$tip" 2>/dev/null; then
+      || ! git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$base_sha" "$tip" 2>/dev/null; then
       base_sha=""
     fi
   fi
@@ -1119,13 +1119,13 @@ worker_pre_ci_blast_radius_gate() { # <40-hex-tip> [base-sha]
     if [[ -n "$live_root" && -f "$live_root/.complete" ]]; then
       live_sha="$(jq -er '.sourceCommit | select(test("^[0-9a-f]{40}$"))' "$live_root/.complete" 2>/dev/null || true)"
       if [[ -n "$live_sha" && "$live_sha" != "$tip" ]] \
-        && git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$live_sha" "$tip" 2>/dev/null; then
+        && git -c safe.directory='*' -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$live_sha" "$tip" 2>/dev/null; then
         base_sha="$live_sha"
       fi
     fi
   fi
   if [[ -z "$base_sha" ]]; then
-    base_sha="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify --quiet "${tip}^^{commit}" 2>/dev/null || true)"
+    base_sha="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse --verify --quiet "${tip}^^{commit}" 2>/dev/null || true)"
   fi
 
   # OCV5-1159: 同 tip 已拒绝且无新登记的当事 ride 时直接阻断，保护保留 registered 的非当事乘客免于 30s 死循环重跑审计。
@@ -1187,12 +1187,12 @@ SQL
 
 # Persist only transitions, not one event per 30s tick. No outbox/model wake.
 worker_capacity_hold() {
-  local now detail notice
+  local now detail notice dual_lock="${V5_DUAL_SLOT_RECOVERY_LOCK:-${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-/var/lib/openclaude-v5-selfhost/dual-slot-recovery-required.json}}"
   now="$(lease_now)" || return 1
   case "$1" in
-    75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;;
-    78) detail=build-disk ;; 80) detail=host-budget ;; 81) detail=strict-journal ;;
-    82) detail=strict-binding ;; 83) detail=master-inflight ;; *) detail=unverified ;;
+    75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;; 78) detail=build-disk ;;
+    79) detail=unverified; [[ -e "$dual_lock" || -L "$dual_lock" ]] && detail=recovery-lock ;;
+    80) detail=host-budget ;; 81) detail=strict-journal ;; 82) detail=strict-binding ;; 83) detail=master-inflight ;; *) detail=unverified ;;
   esac
   notice="$detail"
   [[ "$detail" != master-inflight ]] || notice=draining  # existing UI: 等待在途请求完成
@@ -1323,7 +1323,7 @@ worker_import_commit() {
   local sha="$1" loc="$2" path line blame
   [[ "$loc" =~ ^packages/([a-zA-Z0-9_-]+/)+[a-zA-Z0-9_.-]+\.[cm]?[jt]sx?:[1-9][0-9]{0,7}$ ]] || return 1
   path="${loc%:*}"; line="${loc##*:}"
-  blame="$(timeout 3 git -C "$LEASE_REPO_ROOT" blame --porcelain -L "$line,$line" "$sha" -- "$path" 2>/dev/null)" || return 1
+  blame="$(timeout 3 git -c safe.directory='*' -C "$LEASE_REPO_ROOT" blame --porcelain -L "$line,$line" "$sha" -- "$path" 2>/dev/null)" || return 1
   [[ "${blame##*$'\n'}" =~ import[[:space:]]*\( ]] || return 1
   lease_valid_sha "${blame%% *}" || return 1
   printf '%s' "${blame%% *}"
@@ -1454,7 +1454,7 @@ dispatch_train() {
     return 0
   fi
 
-  if ! git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null; then
+  if ! git -c safe.directory='*' -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null; then
     wlog "远端主干 fetch 失败，不使用旧跟踪引用发车"; return 0
   fi
   tip="$(lease_remote_tip)" || { wlog "读不到 origin tip"; return 0; }
@@ -1605,10 +1605,10 @@ dispatch_train() {
 
   # 宿主工作树 HEAD 必须等于 tip(deploy 脚本认工作树 HEAD;lease 列车只发已 push 的 tip)。
   # OCV5-439:落后时在 deploy.lock 内自动快进;不能快进就告警、不覆盖、不发车。
-  local head; head="$(git -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
+  local head; head="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
   if [[ "$head" != "$tip" ]] || v5_selfhost_cursor_managed "$LEASE_REPO_ROOT"; then
     canonical_fast_forward "$head" "$tip" || { exec 8>&-; return 0; }
-    head="$(git -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
+    head="$(git -c safe.directory='*' -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
   fi
   [[ "$head" == "$tip" ]] || { wlog "工作树 HEAD ${head:0:12} ≠ origin tip ${tip:0:12};不发车(等 ff-merge/push 对齐)"; exec 8>&-; return 0; }
 
@@ -2004,8 +2004,29 @@ deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
       [[ "$scoped" == 1 ]] || return
       lease_sql "UPDATE outbox SET status='expired',last_error='superseded:action' WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session';" ;;
     200:injected)
-      lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now)', attempts=attempts+1 WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session'; COMMIT;
+      local followup="" want locked live
+      if [[ "$scoped" == 1 && "$id" == "lease:$lid:satisfied" ]] && jq -e '.runtimePending == true' <<<"$resp" >/dev/null; then
+        # Classify once outside the write lock, using the original PR head.
+        IFS='|' read -r want locked < <(lease_sql "SELECT l.want_sha,json_extract(p.result_json,'$.prAutoMerge.lockedHeadSha')
+          FROM lease l LEFT JOIN pr_lease p ON p.id=l.id AND p.owner_uid=l.owner_uid
+            AND p.promoted_sha=l.want_sha AND p.status IN ('promoted','satisfied')
+            AND json_type(p.result_json,'$.prAutoMerge.enabled')='true'
+            AND json_extract(p.result_json,'$.prAutoMerge.mergeMethod') IN ('squash','merge')
+            AND json_extract(p.result_json,'$.prAutoMerge.lockedHeadSha')=json_extract(l.result_json,'$.prAutoMerge.lockedHeadSha')
+          WHERE l.id='$(lease_q "$lid")'") || return 0
+        if [[ -z "$locked" ]] || ! live="$(lease_live_committed_sha)" ||
+           ! python3 -I -B "$SCRIPT_DIR/lib/v5_lease_verify_scope.py" "$LEASE_REPO_ROOT" "$live" "$want" "$locked"; then
+          followup="$(lease_outbox_deduped_sql "lease:$lid:runtime-verify" "$lid" satisfied session "$sk" \
+            "$(lease_body_runtime_verify "$lid" "$want")" "" after-update)"
+        fi
+      fi
+      lease_tx <<SQL || return 0
+.bail on
+BEGIN IMMEDIATE;
+UPDATE outbox SET status='delivered', delivered_at='$(lease_now)', attempts=attempts+1
+ WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session' AND target='$(lease_q "$sk")';
+$followup
+COMMIT;
 SQL
       _last_session_delivery_outcome="injected"
       wlog "outbox $id → session $sid injected" ;;
@@ -2026,6 +2047,9 @@ SQL
         wait_kind="$reason"
       fi
       _last_session_delivery_outcome="$wait_kind"
+      # A display-only receipt; never expose transport errors or train IDs.
+      # Reconcile an old generic busy receipt once, not on every worker tick.
+      local wait_phase="busy:${wait_kind%%:*}"
       lease_tx <<SQL || true
 BEGIN IMMEDIATE;
 INSERT INTO event(subject_id,event,actor,detail,created_at)
@@ -2034,12 +2058,15 @@ INSERT INTO event(subject_id,event,actor,detail,created_at)
    AND last_error IS NOT '$wait_kind';
 -- Original in_flight notices belong to the existing v1 receipt trigger.
 INSERT INTO release_notice_v1(lease_id,phase)
- SELECT o.lease_id,'busy' FROM outbox o JOIN release_subscription_v1 s
+ SELECT o.lease_id,CASE WHEN o.kind='satisfied' AND s.on_success='verify'
+   THEN '$wait_phase' ELSE 'busy' END FROM outbox o JOIN release_subscription_v1 s
  ON s.lease_id=o.lease_id AND s.session_key=o.target
  WHERE o.id='$(lease_q "$id")' AND o.transport_id='$(lease_q "$tid")' AND o.target_kind='session' AND o.status='pending'
    AND '$wait_kind'<>'in_flight'
-   AND coalesce(o.last_error,'') NOT GLOB 'verify_transition:[0-9]*'
-   AND coalesce(o.last_error,'') NOT IN ('in_flight','runtime_handoff','verify_capacity','no_transport','awaiting_start');
+   AND CASE WHEN o.kind='satisfied' AND s.on_success='verify' THEN
+     (SELECT phase FROM release_notice_v1 WHERE lease_id=o.lease_id ORDER BY revision DESC LIMIT 1) IS NOT '$wait_phase'
+   ELSE coalesce(o.last_error,'') NOT GLOB 'verify_transition:[0-9]*'
+     AND coalesce(o.last_error,'') NOT IN ('in_flight','runtime_handoff','verify_capacity','no_transport','awaiting_start') END;
 UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+15 seconds'),
  last_error='$wait_kind' WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session';
 COMMIT;
@@ -2265,7 +2292,8 @@ main() {
   fi
   # 未决恢复只挡同资源发车；结算、投递和 PR 查账照常。
   if (( cnt_open_trains > 0 || cnt_incidents > 0 )) ||
-     [[ -e "$AR_MANUAL_RECOVERY" || -L "$AR_MANUAL_RECOVERY" || -e "$AR_DISARM" || -L "$AR_DISARM" || -f "$AR_INCIDENT" ]]; then
+     [[ -e "$AR_MANUAL_RECOVERY" || -L "$AR_MANUAL_RECOVERY" || -e "$AR_DUAL_LOCK" || -L "$AR_DUAL_LOCK" ||
+        -e "$AR_DISARM" || -L "$AR_DISARM" || -f "$AR_INCIDENT" ]]; then
     autorecover_tick || wlog "autorecover tick 异常(下 tick 重试)"
     mutated_early=1
   else
@@ -2333,16 +2361,6 @@ main() {
     fi
   else
     wlog "recovery pending: hold dispatch until reconciliation"
-  fi
-  # Only accelerate already-blocked verification. Never delay failure delivery
-  # or train dispatch to compute a scope. Missing evidence keeps the full gate.
-  if [[ "$DRY" == 0 && "$AR_BLOCK_DISPATCH" == 0 ]] && (( cnt_due_outbox > 0 && cnt_open_trains == 0 )) &&
-     [[ "$(lease_sql "SELECT 1 FROM outbox WHERE status='pending' AND kind='satisfied' AND target_kind='session' AND last_error='runtime_handoff' LIMIT 1;" 2>/dev/null || true)" == 1 ]]; then
-    local committed_sha
-    if committed_sha="$(lease_live_committed_sha 2>/dev/null)"; then
-      timeout -k 1 2 python3 -I -B "$SCRIPT_DIR/lib/v5_lease_verify_scope.py" "$LEASE_DB" "$LEASE_REPO_ROOT" \
-        "$committed_sha" "$(lease_live_rel_path)" || wlog "verify scope deferred; retaining full writer verification"
-    fi
   fi
   if (( cnt_due_outbox > 0 || cnt_alerts > 0 || cnt_pend_fail > 0 || pend_fail_ran || cnt_pr_alert > 0 || settled_once || cnt_unnotified_tr > 0 || pr_ran || cnt_granted > 0 || cnt_reg > 0 )); then
     deliver_outbox remaining "${early_ids[@]}"

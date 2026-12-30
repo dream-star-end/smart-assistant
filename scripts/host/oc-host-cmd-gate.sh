@@ -2118,6 +2118,10 @@ _try_pre_slot_pool_offload() {
     exit 0
   fi
 
+  # The worktree tsc wrapper is also pool-aware. A fallback must perform
+  # the actual local check, not spend another remote timeout *under* the
+  # heavy lock. This process serves one SSH command; no state crosses jobs.
+  export OC_V5_WORKTREE_AUTO_POOL_ACTIVE=1
   _log_syslog "action=pool_offload_fallback rc=${rc} class=heavy profile=${profile} job_id=${_JOB_ID} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
   return 0
 }

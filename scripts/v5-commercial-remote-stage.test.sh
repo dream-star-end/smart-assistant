@@ -56,6 +56,16 @@ SELECT model_id,model_id,999,999,3,8 FROM model_catalog WHERE state='staged';
 SQL
 doc=$(db -d openclaude_v5_selfhost -f scripts/v5-commercial-remote-export.sql)
 [[ $doc == *gpt-6-luna* && $doc != *never-export* && $doc != *execution_ready* ]]
+for database in openclaude_v5_selfhost openclaude_commercial; do
+  db -d "$database" -1 -f "$m/20261230125500_remote_node_macos_support.sql"
+done
+[[ $(db -d openclaude_v5_selfhost -f scripts/v5-commercial-remote-export.sql) == "$doc" ]]
+for assignment in "node_os='darwin'" "home_dir='/Users/box'" "python_path='/opt/homebrew/bin/python3'"; do
+  db -d openclaude_v5_selfhost -c "UPDATE remote_agent_nodes SET $assignment"
+  if db -d openclaude_v5_selfhost -f scripts/v5-commercial-remote-export.sql >"$root/log" 2>&1; then exit 1; fi
+  grep -q 'no rows returned' "$root/log"
+  db -d openclaude_v5_selfhost -c "UPDATE remote_agent_nodes SET node_os=DEFAULT, home_dir=DEFAULT, python_path=DEFAULT"
+done
 cluster=$(db -d postgres -c 'SELECT system_identifier FROM pg_control_system()')
 target() { db -d openclaude_commercial "$@"; }
 stage() {

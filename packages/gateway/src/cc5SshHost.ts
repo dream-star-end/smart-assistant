@@ -6,6 +6,7 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } fr
 import { postControlFrame } from './transport/relayHttp.js'
 import { dirname, isAbsolute } from 'node:path'
 import { PassThrough, type Readable, type Writable } from 'node:stream'
+import type { RemoteNodeOs } from './remotePool/nodePlatform.js'
 
 export interface Cc5InteractiveHostPort {
   /** Must launch the pinned original host once; only its original READY resolves ready. */
@@ -26,6 +27,9 @@ const FAILED = 'CC5_INTERACTIVE_SSH_FAILED_OR_UNKNOWN'
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const HOST = /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/
 const USER = /^[a-z_][a-z0-9_-]{0,31}$/
+const DARWIN_USER = /^[A-Za-z_][A-Za-z0-9._-]{0,31}$/
+const DARWIN_PYTHON =
+  /^\/(?:usr\/bin\/python3|opt\/homebrew\/bin\/python3(?:\.[0-9]{1,2})?|usr\/local\/bin\/python3(?:\.[0-9]{1,2})?|Library\/Frameworks\/Python\.framework\/Versions\/3\.[0-9]{1,2}\/bin\/python3(?:\.[0-9]{1,2})?|opt\/openclaude\/remote-driver\/bin\/python3)$/
 const MODEL = /^[a-z0-9][a-z0-9._-]{0,63}$/
 /** Same account-directory name `host.py` accepts for `OC_BOX_CLAUDE_PROFILE`. */
 const PROFILE_DIR = /^[a-z0-9][a-z0-9-]{0,31}$/
@@ -59,6 +63,12 @@ export interface RemoteCcTarget {
   upstreamModel: string
   /** Remote account directory `~/.claude-<profileDir>`; absent means the default login. */
   profileDir?: string
+  /** Target node operating system (`'linux'` default, or `'darwin'` for macOS). */
+  nodeOs?: RemoteNodeOs
+  /** Optional validated remote home directory override (e.g. `/Users/<user>`). */
+  homeDir?: string
+  /** Validated remote Python 3 interpreter path (defaults to `/usr/bin/python3`). */
+  pythonPath?: string
 }
 
 /**
@@ -74,7 +84,13 @@ export function defaultRemoteCcTarget(input: {
   controllerSha256?: string
   /** CLI model for the remote session; the default keeps the pre-pool Sonnet lane. */
   upstreamModel?: string
+  nodeOs?: RemoteNodeOs
+  homeDir?: string
+  pythonPath?: string
 }): RemoteCcTarget {
+  const home =
+    input.homeDir ??
+    (input.nodeOs === 'darwin' ? `/Users/${input.user}` : `/home/${input.user}`)
   return Object.freeze({
     host: DEFAULT_CC5_HOST,
     port: 22,
@@ -84,8 +100,11 @@ export function defaultRemoteCcTarget(input: {
     controllerSha256:
       input.controllerSha256 ??
       createHash('sha256').update(readFileSync(input.controllerPath)).digest('hex'),
-    taskRootPrefix: '/home/' + input.user + '/oc-agentremote-',
+    taskRootPrefix: `${home}/oc-agentremote-`,
     upstreamModel: input.upstreamModel ?? DEFAULT_CC5_UPSTREAM_MODEL,
+    ...(input.nodeOs !== undefined ? { nodeOs: input.nodeOs } : {}),
+    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
+    ...(input.pythonPath !== undefined ? { pythonPath: input.pythonPath } : {}),
   })
 }
 function quote(value: string): string {
@@ -156,14 +175,27 @@ export class Cc5SshHost implements Cc5InteractiveHostPort {
   ) {
     this.config = Object.freeze({ ...config })
     const target = config.target
+    const nodeOs = target?.nodeOs ?? 'linux'
+    const pythonPath = target?.pythonPath ?? '/usr/bin/python3'
+    const validOs = nodeOs === 'linux' || nodeOs === 'darwin'
+    const validUser =
+      nodeOs === 'darwin'
+        ? typeof target?.user === 'string' &&
+          DARWIN_USER.test(target.user) &&
+          !target.user.includes('..') &&
+          target.user.toLowerCase() !== 'root'
+        : typeof target?.user === 'string' && USER.test(target.user) && target.user !== 'root'
+    const validPython =
+      nodeOs === 'darwin' ? DARWIN_PYTHON.test(pythonPath) : pythonPath === '/usr/bin/python3'
     requireHost(
       target &&
+        validOs &&
         HOST.test(target.host) &&
         Number.isInteger(target.port) &&
         target.port > 0 &&
         target.port <= 65535 &&
-        USER.test(target.user) &&
-        target.user !== 'root' &&
+        validUser &&
+        validPython &&
         MODEL.test(target.upstreamModel) &&
         (target.profileDir === undefined || PROFILE_DIR.test(target.profileDir)) &&
         /^[0-9a-f]{64}$/.test(target.controllerSha256) &&
@@ -238,7 +270,8 @@ export class Cc5SshHost implements Cc5InteractiveHostPort {
   private argv(role: Cc5SshRole): string[] {
     const target = this.config.target
     const command = `exec(compile(__import__('base64').b64decode('${this.source}'),'cc5-task-controller','exec'))`
-    const remote = ['/usr/bin/python3', '-I', '-B', '-c', command, role, this.config.taskRoot]
+    const pythonPath = target.pythonPath ?? '/usr/bin/python3'
+    const remote = [pythonPath, '-I', '-B', '-c', command, role, this.config.taskRoot]
     if (role === 'launch') {
       remote.push('--model', target.upstreamModel)
       if (target.profileDir) remote.push('--profile', target.profileDir)

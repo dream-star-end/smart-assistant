@@ -229,6 +229,8 @@ export interface SeedPlatformSkillsResult {
 }
 
 export interface SeedPlatformSkillsDeps {
+  /** Stop between skills, not in the middle of publish/approve/rank. */
+  signal?: AbortSignal
   /** 平台 owner 用户 id；缺省自动取「最早的 active admin」。无 admin → 跳过。 */
   ownerUserId?: number
   /** 基线技能根目录；缺省为 DEFAULT_BASELINE_SKILLS_DIR。 */
@@ -260,6 +262,7 @@ async function defaultResolveOwner(): Promise<number | null> {
 export async function seedPlatformSkills(
   deps: SeedPlatformSkillsDeps = {},
 ): Promise<SeedPlatformSkillsResult> {
+  deps.signal?.throwIfAborted()
   assertFlavorIdentity()
   const out: SeedPlatformSkillsResult = {
     ownerUserId: null,
@@ -284,6 +287,7 @@ export async function seedPlatformSkills(
   const setRankFn = deps.setListingFeaturedRank ?? setListingFeaturedRank
 
   for (const def of defs) {
+    deps.signal?.throwIfAborted()
     try {
       const prepared = preparePlatformSkill(def, baselineSkillsDir, curatedSkillsDir)
       if (!prepared.ok) {

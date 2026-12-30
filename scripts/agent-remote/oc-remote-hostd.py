@@ -20,17 +20,22 @@ Hard rule for `cc` (Claude Code):
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import os
 import pathlib
+import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 from typing import Any, Dict, List, Optional
+
+_DARWIN_PROBE_PGIDS: Dict[str, int] = {}
 
 FORBIDDEN_CC_PRINT_FLAGS = {
     "-p",
@@ -59,10 +64,94 @@ SYNTHETIC_STUB_FALLBACK_MODELS: Dict[str, List[Dict[str, str]]] = {
 }
 
 
-def resolve_binary_path(binary: str) -> Optional[str]:
+def _is_darwin() -> bool:
+    return sys.platform == "darwin"
+
+
+def _binary_search_prefixes(home: Optional[pathlib.Path] = None) -> List[str]:
+    h = str(home or pathlib.Path.home())
+    raw = [
+        os.path.join(h, ".local", "bin"),
+        os.path.join(h, ".npm-global", "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/home/box/.local/bin",
+        "/home/box/.npm-global/bin",
+    ]
+    out: List[str] = []
+    for p in raw:
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _host_boot_id() -> str:
+    if not _is_darwin():
+        return pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    sysctl_bin = "/usr/sbin/sysctl" if os.path.isfile("/usr/sbin/sysctl") else "sysctl"
+    out = subprocess.check_output(
+        [sysctl_bin, "-n", "kern.bootsessionuuid"],
+        stderr=subprocess.DEVNULL,
+        timeout=5.0,
+        text=True,
+    )
+    return out.strip().lower()
+
+
+def _process_start_ticks() -> str:
+    if not _is_darwin():
+        return pathlib.Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+    ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
+    try:
+        out = subprocess.check_output(
+            [ps_bin, "-o", "lstart=", "-p", str(os.getpid())],
+            env={"PATH": "/bin:/usr/bin", "LC_ALL": "C", "LANG": "C"},
+            stderr=subprocess.DEVNULL,
+            timeout=5.0,
+            text=True,
+        ).strip()
+        if out:
+            parsed = time.strptime(out, "%a %b %d %H:%M:%S %Y")
+            epoch = int(calendar.timegm(parsed))
+            if epoch > 0:
+                return str(epoch * 100)
+    except Exception:
+        pass
+    return str(max(1, int(time.time() * 100)))
+
+
+def _has_macos_cc_keychain_credentials(
+    profile_name: str = "default",
+    cfg_dir: Optional[pathlib.Path] = None,
+) -> bool:
+    """Check Claude Code macOS Keychain existence without ever printing or reading secrets."""
+    services = ["Claude Code-credentials"]
+    if profile_name != "default" and cfg_dir is not None:
+        suffix = hashlib.sha256(str(cfg_dir).encode("utf-8")).hexdigest()[:8]
+        services = [f"Claude Code-credentials-{suffix}"]
+    security_bin = "/usr/bin/security" if os.path.isfile("/usr/bin/security") else "security"
+    for svc in services:
+        try:
+            res = subprocess.run(
+                [security_bin, "find-generic-password", "-s", svc],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                check=False,
+            )
+            if res.returncode == 0:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def resolve_binary_path(binary: str, home: Optional[pathlib.Path] = None) -> Optional[str]:
     exe = shutil.which(binary)
     if not exe:
-        for prefix in ("/home/box/.local/bin", "/home/box/.npm-global/bin", "/usr/local/bin", "/usr/bin"):
+        for prefix in _binary_search_prefixes(home=home):
             cand = os.path.join(prefix, binary)
             if os.path.isfile(cand) and os.access(cand, os.X_OK):
                 exe = cand
@@ -161,6 +250,8 @@ def engine_resources():
 
 
 def codex_scope_command(unit, argv, environment, role='app'):
+    if _is_darwin():
+        return ['/usr/bin/env', '-i', *[k + '=' + v for k, v in environment.items()], *argv]
     c = engine_resources().config('codex')
     return ['/usr/bin/systemd-run', '--user', '--scope', '--quiet', '--unit', unit,
             '-p', 'Slice=' + c['slice'], '-p', 'MemoryMax=' + str(c[role]),
@@ -175,6 +266,17 @@ def codex_systemctl(*args):
 
 
 def codex_scope_state(unit):
+    if _is_darwin():
+        pgid = _DARWIN_PROBE_PGIDS.get(unit)
+        if pgid:
+            try:
+                os.killpg(pgid, 0)
+                return {'ActiveState': 'active', 'ControlGroup': '/darwin.slice/oc-codex.slice/' + unit}
+            except ProcessLookupError:
+                _DARWIN_PROBE_PGIDS.pop(unit, None)
+            except PermissionError:
+                return {'ActiveState': 'active', 'ControlGroup': '/darwin.slice/oc-codex.slice/' + unit}
+        return {'ActiveState': 'inactive', 'ControlGroup': ''}
     result = codex_systemctl('show', unit, '--property=ActiveState,SubState,ControlGroup,LoadState')
     if result.returncode:
         raise ValueError('CODEX_STOP_UNKNOWN')
@@ -182,6 +284,31 @@ def codex_scope_state(unit):
 
 
 def codex_scope_stop(unit):
+    if _is_darwin():
+        pgid = _DARWIN_PROBE_PGIDS.pop(unit, None)
+        if pgid and pgid > 1:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                raise ValueError('CODEX_STOP_UNKNOWN') from None
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                try:
+                    os.killpg(pgid, 0)
+                except ProcessLookupError:
+                    return
+                except PermissionError:
+                    raise ValueError('CODEX_STOP_UNKNOWN') from None
+                time.sleep(0.02)
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                raise ValueError('CODEX_STOP_UNKNOWN') from None
+        return
     codex_systemctl('kill', '--signal=KILL', '--kill-whom=all', unit)
     result = codex_systemctl('stop', unit)
     state = codex_scope_state(unit)
@@ -219,7 +346,7 @@ def codex_reconcile_probe_locked(codex_home):
     unit=claim.get('unit'); pid=claim.get('ownerPid'); ticks=claim.get('ownerStartTicks')
     if (not isinstance(unit,str) or not re.fullmatch(r'oc-codex-probe-[0-9a-f]{32}\.scope',unit)
             or type(pid) is not int or pid<=0 or not isinstance(ticks,str) or not ticks.isdigit()
-            or claim.get('bootId')!=pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip()):
+            or claim.get('bootId')!=_host_boot_id()):
         raise ValueError('CODEX_STOP_UNKNOWN')
     # The probe claim lock, not the long-lived hostd PID, is the probe's authority: holding it
     # proves the previous probe returned or died, and the exec gate below still fences a queued
@@ -236,8 +363,9 @@ def codex_reconcile_probe_locked(codex_home):
     try:
         try: fcntl.flock(gate,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: raise ValueError('CODEX_STOP_UNKNOWN') from None
-        # Stop verified by systemd; gate and retained revocation prevent a delayed exec.
-        engine_resources().release('probe:' + unit)
+        # Stop verified by systemd/pgid; gate and retained revocation prevent a delayed exec.
+        if not _is_darwin():
+            engine_resources().release('probe:' + unit)
         active.unlink()
         dfd=os.open(codex_home,os.O_RDONLY|os.O_DIRECTORY)
         try: os.fsync(dfd)
@@ -330,8 +458,8 @@ def codex_profile_probe(codex_home, exe_path, timeout=20):
         if active.exists() or active.is_symlink(): codex_reconcile_probe_locked(codex_home)
         fd = os.open(active, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
         with os.fdopen(fd, 'wb') as out:
-            out.write(json.dumps({'kind':'probe','unit':unit,'bootId':pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
-                                  'ownerPid':os.getpid(),'ownerStartTicks':pathlib.Path('/proc/self/stat').read_text().rsplit(')',1)[1].split()[19]}).encode())
+            out.write(json.dumps({'kind':'probe','unit':unit,'bootId':_host_boot_id(),
+                                  'ownerPid':os.getpid(),'ownerStartTicks':_process_start_ticks()}).encode())
             out.flush(); os.fsync(out.fileno())
         directory_fd = os.open(codex_home, os.O_RDONLY | os.O_DIRECTORY)
         try: os.fsync(directory_fd)
@@ -343,17 +471,30 @@ def codex_profile_probe(codex_home, exe_path, timeout=20):
             cwd = root / 'empty'; cwd.mkdir(mode=0o500)
             home = root / 'home'; home.mkdir(mode=0o700)
             codex_check_config_sources(codex_home, cwd)
-            resources = engine_resources()
-            resources.admit('probe:' + unit, 'codex', str(codex_home),
-                            {unit: resources.config('codex')['app']}, kind='probe')
-            reserved = True
-            env = {'HOME': str(home), 'CODEX_HOME': str(codex_home), 'PATH': '/usr/bin:/bin',
-                   'LANG': 'C.UTF-8', 'XDG_CONFIG_HOME': str(home / 'config'),
-                   'XDG_DATA_HOME': str(home / 'data'), 'XDG_CACHE_HOME': str(home / 'cache')}
-            argv = codex_scope_command(unit, ['/usr/bin/python3','-I','-B','-c',CODEX_PROBE_WRAPPER,unit,exe_path,*codex_policy_args()], env)
+            if not _is_darwin():
+                resources = engine_resources()
+                resources.admit('probe:' + unit, 'codex', str(codex_home),
+                                {unit: resources.config('codex')['app']}, kind='probe')
+                reserved = True
+                env = {'HOME': str(home), 'CODEX_HOME': str(codex_home), 'PATH': '/usr/bin:/bin',
+                       'LANG': 'C.UTF-8', 'XDG_CONFIG_HOME': str(home / 'config'),
+                       'XDG_DATA_HOME': str(home / 'data'), 'XDG_CACHE_HOME': str(home / 'cache')}
+                proc_env = {'PATH': '/usr/bin:/bin', 'XDG_RUNTIME_DIR': '/run/user/' + str(os.getuid())}
+            else:
+                env = {'HOME': str(home), 'CODEX_HOME': str(codex_home),
+                       'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
+                       'LANG': 'en_US.UTF-8', 'LC_CTYPE': 'UTF-8',
+                       'XDG_CONFIG_HOME': str(home / 'config'),
+                       'XDG_DATA_HOME': str(home / 'data'), 'XDG_CACHE_HOME': str(home / 'cache')}
+                proc_env = {'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', 'LANG': 'en_US.UTF-8', 'LC_CTYPE': 'UTF-8'}
+            py_exe = sys.executable if _is_darwin() else '/usr/bin/python3'
+            argv = codex_scope_command(unit, [py_exe,'-I','-B','-c',CODEX_PROBE_WRAPPER,unit,exe_path,*codex_policy_args()], env)
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.DEVNULL, cwd=cwd, bufsize=0,
-                                       env={'PATH': '/usr/bin:/bin', 'XDG_RUNTIME_DIR': '/run/user/' + str(os.getuid())})
+                                       start_new_session=_is_darwin(),
+                                       env=proc_env)
+            if _is_darwin():
+                _DARWIN_PROBE_PGIDS[unit] = process.pid
             started = True
             deadline = time.monotonic() + timeout
             selector = selectors.DefaultSelector(); selector.register(process.stdout, selectors.EVENT_READ)
@@ -486,12 +627,15 @@ def probe_codex_profiles(home, exe_path, cli_ver):
         probe = codex_profile_probe(path, exe_path)
         account = probe.pop('account') or {}
         email = account.get('email')
-        profiles.append({**probe, 'engine':'codex', 'profile_name':name, 'cli_version':cli_ver,
-                         'runner_mode':'app-server', 'mod_digest':None,
-                         'logged_in':probe['account_observed'] and probe['models_observed'],
-                         'account_hint':mask_email(email) or 'codex:'+name,
-                         'account_fingerprint':account_fingerprint('codex', email or str(path)),
-                         'plan_type':account.get('planType'), 'quota_windows':[]})
+        item = {**probe, 'engine':'codex', 'profile_name':name, 'cli_version':cli_ver,
+                'runner_mode':'app-server', 'mod_digest':None,
+                'logged_in':probe['account_observed'] and probe['models_observed'],
+                'account_hint':mask_email(email) or 'codex:'+name,
+                'account_fingerprint':account_fingerprint('codex', email or str(path)),
+                'plan_type':account.get('planType'), 'quota_windows':[]}
+        if exe_path:
+            item['cli_path'] = exe_path
+        profiles.append(item)
     return profiles
 
 
@@ -539,6 +683,22 @@ def discover_grok_models_from_cli(home: pathlib.Path, exe_path: Optional[str]) -
 def _resolve_antigravity_runner(exe_path: str) -> List[str]:
     p = pathlib.Path(exe_path)
     if p.name == "agy-compat":
+        return [str(p)]
+    if _is_darwin():
+        if platform.machine().lower() in ("arm64", "aarch64"):
+            return [str(p)]
+        try:
+            sysctl_bin = "/usr/sbin/sysctl" if os.path.isfile("/usr/sbin/sysctl") else "sysctl"
+            features = subprocess.check_output(
+                [sysctl_bin, "-n", "machdep.cpu.features"],
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+                text=True,
+            ).lower()
+            if "pclmulqdq" in features:
+                return [str(p)]
+        except Exception:
+            return [str(p)]
         return [str(p)]
     try:
         cpuinfo = pathlib.Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore")
@@ -692,13 +852,7 @@ def assert_cc_interactive_args(argv: List[str], env: Dict[str, str]) -> None:
 
 
 def run_cmd_version(binary: str, args: List[str] = ["--version"], isolated_home: bool = False) -> Optional[str]:
-    exe = shutil.which(binary)
-    if not exe:
-        for prefix in ("/home/box/.local/bin", "/home/box/.npm-global/bin", "/usr/local/bin", "/usr/bin"):
-            cand = os.path.join(prefix, binary)
-            if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                exe = cand
-                break
+    exe = resolve_binary_path(binary)
     if not exe:
         return None
     # A bare `codex --version` initializes `$HOME/.codex` (tmp/arg0-linux) with the process
@@ -860,6 +1014,9 @@ def probe_cc_profiles(home: pathlib.Path) -> List[Dict[str, Any]]:
                                 discovered_models = verified
                 except Exception:
                     pass
+        if not has_valid_token and _is_darwin():
+            if _has_macos_cc_keychain_credentials(profile_name, cfg_dir):
+                has_valid_token = True
         if has_valid_token and not discovered_models:
             if cli_models is None:
                 cli_models = discover_cc_models_from_cli(cc_exe)
@@ -870,26 +1027,27 @@ def probe_cc_profiles(home: pathlib.Path) -> List[Dict[str, Any]]:
             (cfg_dir / "projects").is_symlink()
             and os.readlink(cfg_dir / "projects") == str(default_dir / "projects")
         )
-        profiles.append(
-            {
-                "engine": "cc",
-                "profile_name": profile_name,
-                "cli_version": cli_ver,
-                "tmux_version": tmux_ver,
-                "runner_mode": "interactive",
-                "mod_digest": mod_digest,
-                "logged_in": logged_in,
-                "account_hint": mask_email(email) or f"cc:{profile_name}",
-                "account_fingerprint": account_fingerprint("cc", raw_id),
-                "plan_type": str(plan_type) if (logged_in and plan_type) else None,
-                "discovered_models": discovered_models if logged_in else [],
-                "quota_windows": [
-                    {"label": "5h", "usedPct": used_5h, "resetsAt": None},
-                    {"label": "7d", "usedPct": used_7d, "resetsAt": None},
-                ],
-                "_shared_projects": shared_projects,
-            }
-        )
+        cc_entry: Dict[str, Any] = {
+            "engine": "cc",
+            "profile_name": profile_name,
+            "cli_version": cli_ver,
+            "tmux_version": tmux_ver,
+            "runner_mode": "interactive",
+            "mod_digest": mod_digest,
+            "logged_in": logged_in,
+            "account_hint": mask_email(email) or f"cc:{profile_name}",
+            "account_fingerprint": account_fingerprint("cc", raw_id),
+            "plan_type": str(plan_type) if (logged_in and plan_type) else None,
+            "discovered_models": discovered_models if logged_in else [],
+            "quota_windows": [
+                {"label": "5h", "usedPct": used_5h, "resetsAt": None},
+                {"label": "7d", "usedPct": used_7d, "resetsAt": None},
+            ],
+            "_shared_projects": shared_projects,
+        }
+        if cc_exe:
+            cc_entry["cli_path"] = cc_exe
+        profiles.append(cc_entry)
     deduped: List[Dict[str, Any]] = []
     fp_index: Dict[str, int] = {}
     for item in profiles:
@@ -1110,24 +1268,25 @@ def probe_other_engine(home: pathlib.Path, engine: str, binary: str, auth_files:
             continue
         if logged_in:
             seen_fps.add(fp)
-        results.append(
-            {
-                "engine": engine,
-                "profile_name": profile_name,
-                "cli_version": cli_ver,
-                "runner_mode": "interactive",
-                "mod_digest": None,
-                "logged_in": logged_in,
-                "account_hint": mask_email(email) or f"{engine}:{profile_name}",
-                "account_fingerprint": fp,
-                "plan_type": str(plan_type) if (logged_in and plan_type) else None,
-                "discovered_models": discovered_models if logged_in else [],
-                "quota_windows": [
-                    {"label": "5h", "usedPct": used_5h, "resetsAt": None},
-                    {"label": "7d", "usedPct": used_7d, "resetsAt": None},
-                ],
-            }
-        )
+        entry: Dict[str, Any] = {
+            "engine": engine,
+            "profile_name": profile_name,
+            "cli_version": cli_ver,
+            "runner_mode": "interactive",
+            "mod_digest": None,
+            "logged_in": logged_in,
+            "account_hint": mask_email(email) or f"{engine}:{profile_name}",
+            "account_fingerprint": fp,
+            "plan_type": str(plan_type) if (logged_in and plan_type) else None,
+            "discovered_models": discovered_models if logged_in else [],
+            "quota_windows": [
+                {"label": "5h", "usedPct": used_5h, "resetsAt": None},
+                {"label": "7d", "usedPct": used_7d, "resetsAt": None},
+            ],
+        }
+        if exe_path:
+            entry["cli_path"] = exe_path
+        results.append(entry)
     return results
 
 
@@ -1192,6 +1351,9 @@ def handle_probe() -> Dict[str, Any]:
         "protocol_version": 1,
         "controller_sha256": self_sha256(),
         "hostname": os.uname().nodename,
+        "node_os": "darwin" if _is_darwin() else "linux",
+        "home_dir": str(home),
+        "python_path": sys.executable,
         "probed_at": int(time.time() * 1000),
         "gate_g": gate_g,
         "profiles": profiles,

@@ -530,7 +530,7 @@ function enqueueDurableOutboundFrame(args: {
       // Send the bounded admission hint before a live final can release
       // the next queued prompt. Not for hello, snapshots or playback.
       if (ctx.containerId && durableStampedFrame.isFinal && dispatchId) {
-        noteImageTurnEnd(ctx.containerId);
+        noteImageTurnEnd(ctx.containerId, "turn", dispatchId);
       }
       ctx.linkHandle?.persisted(
         durableSessionId,

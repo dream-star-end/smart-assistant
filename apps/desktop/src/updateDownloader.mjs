@@ -2,9 +2,10 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import crypto from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 
+import { prepareNativeInstall } from './installer.mjs'
 import { compareSemver, parseSemver } from './updateChecker.mjs'
 
 export const ALLOWED_INSTALLER_EXTENSIONS = Object.freeze([
@@ -218,6 +219,20 @@ async function atomicReplaceFile(partPath, finalPath) {
       return
     }
     throw err
+  }
+}
+
+export function createElectronUpdateFetch(net, fallbackFetch = globalThis.fetch) {
+  return async (url, init) => {
+    try {
+      return await net.fetch(url, init)
+    } catch (error) {
+      // Electron 43 rejects manual redirects instead of exposing Location.
+      // Replay just this GET in Node, still manual; the next validated hop uses Chromium again.
+      if (error?.message !== 'Redirect was cancelled' || init.method !== 'GET' ||
+          init.redirect !== 'manual' || init.signal?.aborted || typeof fallbackFetch !== 'function') throw error
+      return fallbackFetch(url, init)
+    }
   }
 }
 
@@ -759,7 +774,7 @@ export function createUpdateDownloader({
     return { ok: true, state: getState() }
   }
 
-  async function installUpdate({ stopHost, quitApp } = {}) {
+  async function installUpdate({ stopHost, quitApp, automatic, manualRelease, mayInstall } = {}) {
     if (activeJob || state.status !== 'ready' || !state.filePath) {
       return {
         ok: false,
@@ -783,9 +798,10 @@ export function createUpdateDownloader({
       })
     }
 
+    let metadata
     try {
-      const metadata = await stat(filePath)
-      if (!metadata.isFile()) {
+      metadata = await lstat(filePath)
+      if (!metadata.isFile() || metadata.nlink !== 1) {
         return failWith('FILE_MISSING', '安装包文件不存在，请重新下载', {
           filePath: null,
           verified: false,
@@ -822,21 +838,48 @@ export function createUpdateDownloader({
       )
     }
 
-    if (platform === 'win32' && filePath.toLowerCase().endsWith('.exe')) {
-      if (typeof spawnImpl !== 'function') {
-        return failWith('INSTALL_LAUNCH_FAILED', '无法启动安装程序')
-      }
+    let native
+    if (automatic || manualRelease) {
       try {
-        const child = spawnImpl(filePath, [], {
+        native = await prepareNativeInstall({ automatic, manualRelease, state: getState() })
+        // Native signature checks and staging may take time. Do not hand off a
+        // path replaced while they were in progress.
+        const current = await lstat(filePath)
+        if (!current.isFile() || ['ino', 'dev', 'size', 'mtimeMs', 'ctimeMs', 'nlink'].some(k => current[k] !== metadata[k])) {
+          throw new Error('Installer changed')
+        }
+      } catch (err) {
+        await native?.cleanup?.().catch(() => {})
+        if (err.code === 'UPDATE_PREPARE_FAILED') {
+          return failWith('UPDATE_PREPARE_FAILED', '无法准备更新，请检查安装目录权限与可用空间。')
+        }
+        return failWith('UPDATE_TRUST_FAILED', '安装包身份或签名不符，已停止更新。')
+      }
+    }
+    // Recheck local work and shutdown after all asynchronous preparation.
+    if (mayInstall) {
+      let allowed = false
+      try { allowed = mayInstall() === true } catch { /* no handoff if the owner is gone */ }
+      if (!allowed) {
+        await native?.cleanup?.().catch(() => {})
+        setState({ status: 'ready' })
+        return { ok: false, cancelled: true, state: getState() }
+      }
+    }
+    if (native || (platform === 'win32' && filePath.toLowerCase().endsWith('.exe'))) {
+      try {
+        const child = spawnImpl(native?.file ?? filePath, native?.args ?? [], {
           detached: true,
           stdio: 'ignore',
           windowsHide: false,
+          ...native?.options,
         })
         // ChildProcess reports OS launch failures asynchronously (e.g. EACCES).
         // Do not stop the running app until the installer has actually spawned.
         if (typeof child?.once === 'function') await once(child, 'spawn')
         child?.unref?.()
       } catch (err) {
+        await native?.cleanup?.().catch(() => {})
         return failWith(
           'INSTALL_LAUNCH_FAILED',
           err instanceof Error ? `启动安装程序失败：${err.message}` : '启动安装程序失败',

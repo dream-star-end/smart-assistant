@@ -16,6 +16,7 @@ const phases: Record<string, string> = {
   "blocked:strict-journal": "等待账务记录核对完成",
   "blocked:strict-binding": "远端任务绑定待核实，发布仍在排队",
   "blocked:draining": "等待在途请求完成",
+  "blocked:recovery-lock": "发布队列因回滚保护锁暂停，待核验恢复",
   "blocked:unverified": "正在核实发布条件",
   "ci-failed": "代码检查未通过", blocked: "发布暂缓", cancelled: "已取消", "pr-cancelled": "已取消",
   "recovery-opened": "发布服务正在排查", "recovery-started": "发布服务正在恢复",
@@ -24,7 +25,16 @@ const phases: Record<string, string> = {
   fallback: "会话未接单，转交工单中", expired: "原指令已失效",
 };
 
+const waits = {
+  runtime_handoff: "等待运行环境切换，现有任务继续执行",
+  verify_capacity: "等待验收名额",
+  verify_transition: "等待下一批发布切换",
+  no_transport: "等待会话连接恢复",
+  awaiting_start: "回调已排队，等待确认启动",
+};
+
 function describe(n: ReleaseNotice) {
+  if (n.phase === "busy" && n.wait && Object.hasOwn(waits, n.wait)) return waits[n.wait];
   if (n.phase === "satisfied" && n.policy === "verify") return "主服务已切换，待确认运行版本和业务效果";
   return Object.hasOwn(phases, n.phase) ? phases[n.phase]! : "状态已更新";
 }
@@ -40,7 +50,8 @@ function headline(newest: ReleaseNotice[]) {
   let summary = describe(latest);
   if (progress && receiptPhases.has(latest.phase)) {
     if (progress.phase === "satisfied" && latest.policy === "verify" && latest.phase === "busy") {
-      summary = "主服务已切换 · 等待新版本生效或会话空闲";
+      summary = "主服务已切换 · " + (latest.wait ? describe(latest) : "等待新版本生效或会话空闲");
+      return { latest: progress, summary };
     } else if (progress.phase === "satisfied" && latest.policy === "verify" && latest.phase === "accepted") {
       summary = "主服务已切换 · 验收回调已送达";
     } else if (["satisfied", "failed", "ci-failed"].includes(progress.phase)) {

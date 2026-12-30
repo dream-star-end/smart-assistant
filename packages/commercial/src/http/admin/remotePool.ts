@@ -25,6 +25,7 @@ import {
   revokeRemoteAgentBinding,
   updateRemoteProfileAdminState,
   type RemoteBrainEngine,
+  type RemoteNodeOs,
   type RemotePoolPreheatTransport,
 } from '../../account-pool/remoteBrainPool.js'
 import {
@@ -82,6 +83,16 @@ export async function handleAdminRemotePoolNodeCreate(
     throw new HttpError(400, 'VALIDATION', 'invalid json body')
   }
   try {
+    if (body.home_dir !== undefined && body.home_dir !== null && typeof body.home_dir !== 'string') {
+      throw new Error('REMOTE_NODE_HOME_DIR_INVALID')
+    }
+    if (
+      body.python_path !== undefined &&
+      body.python_path !== null &&
+      typeof body.python_path !== 'string'
+    ) {
+      throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+    }
     const node = await createRemoteAgentNode({
       label: typeof body.label === 'string' ? body.label : '',
       ssh_host: typeof body.ssh_host === 'string' ? body.ssh_host : '',
@@ -92,13 +103,24 @@ export async function handleAdminRemotePoolNodeCreate(
       mux_cap_slots: typeof body.mux_cap_slots === 'number' ? body.mux_cap_slots : 8,
       max_hot_slots: typeof body.max_hot_slots === 'number' ? body.max_hot_slots : 16,
       max_active_slots: typeof body.max_active_slots === 'number' ? body.max_active_slots : 8,
+      ...(body.node_os !== undefined ? { node_os: body.node_os as RemoteNodeOs } : {}),
+      ...(typeof body.home_dir === 'string' ? { home_dir: body.home_dir } : {}),
+      ...(typeof body.python_path === 'string' ? { python_path: body.python_path } : {}),
     })
     await writeAdminAuditBestEffort(
       { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },
       'remote_pool.node.create',
       `remote_agent_node:${node.id}`,
       null,
-      { label: node.label, ssh_host: node.ssh_host, ssh_port: node.ssh_port, ssh_user: node.ssh_user },
+      {
+        label: node.label,
+        ssh_host: node.ssh_host,
+        ssh_port: node.ssh_port,
+        ssh_user: node.ssh_user,
+        node_os: node.node_os,
+        home_dir: node.home_dir,
+        python_path: node.python_path,
+      },
     )
     sendJson(res, 201, { node })
   } catch (err) {

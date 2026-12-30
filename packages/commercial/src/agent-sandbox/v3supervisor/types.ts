@@ -136,9 +136,8 @@ export interface ResolvedCcbBaselineMounts {
   skillsDirHostPath: string;
 }
 
-/** Derived from a local committed train + exact PR receipt, never a client hint. */
-export type VerifySurface = { release: string; surface: "master" | "turn" };
-export type BeforeRuntimeVerify = (uid: bigint, scope?: VerifySurface) => Promise<boolean>;
+export type RuntimeReadiness = "ready" | "coldIdle" | "pending";
+export type BeforeRuntimeVerify = (uid: bigint) => Promise<RuntimeReadiness>;
 
 export interface V3SupervisorDeps {
   /** Only the verified V5 selfhost bootstrap enables local admin memory.low. */

@@ -5,6 +5,8 @@ import { rankWRH, healthWeight } from './policy/select.js'
 export { REMOTE_BRAIN_ENGINES }
 export type RemoteBrainEngine = (typeof REMOTE_BRAIN_ENGINES)[number]
 
+export type RemoteNodeOs = 'linux' | 'darwin'
+
 export type RemoteNodeStatus = 'pending_verify' | 'active' | 'cooldown' | 'degraded' | 'disabled'
 export type RemoteProfileStatus = 'active' | 'cooldown' | 'degraded' | 'disabled' | 'needs_relogin'
 
@@ -32,6 +34,9 @@ export interface RemoteAgentNodeView {
   ssh_host: string
   ssh_port: number
   ssh_user: string
+  node_os: RemoteNodeOs
+  home_dir: string | null
+  python_path: string
   host_key_fp: string
   key_id: string
   controller_sha256: string
@@ -128,6 +133,117 @@ export const HOST_KEY_FP_RE = /^SHA256:[A-Za-z0-9+/=]{43,44}$/
 export const SSH_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/
 export const SSH_HOST_RE = /^[A-Za-z0-9._:-]{1,253}$/
 
+const DARWIN_SSH_USER_RE = /^[A-Za-z_][A-Za-z0-9._-]{0,31}$/
+const LINUX_HOME_DIR_RE = /^\/home\/[a-z_][a-z0-9_-]{0,31}$/
+const DARWIN_HOME_DIR_RE = /^\/Users\/[A-Za-z0-9._-]{1,64}$/
+const DARWIN_PYTHON_PATH_RE =
+  /^\/(?:usr\/bin\/python3|opt\/homebrew\/bin\/python3(?:\.[0-9]{1,2})?|usr\/local\/bin\/python3(?:\.[0-9]{1,2})?|Library\/Frameworks\/Python\.framework\/Versions\/3\.[0-9]{1,2}\/bin\/python3(?:\.[0-9]{1,2})?|opt\/openclaude\/remote-driver\/bin\/python3)$/
+const SAFE_REMOTE_CLI_PATH_RE = /^\/[A-Za-z0-9._+@/-]{1,255}$/
+
+export function normalizeRemoteNodeOs(raw?: unknown): RemoteNodeOs {
+  if (raw === undefined || raw === null) return 'linux'
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase()
+    if (normalized === '') return 'linux'
+    if (normalized === 'linux' || normalized === 'darwin') return normalized
+  }
+  throw new Error('REMOTE_NODE_OS_INVALID')
+}
+
+export function isValidRemoteSshUser(
+  user: string,
+  nodeOs: RemoteNodeOs = 'linux',
+  options?: { allowRoot?: boolean },
+): boolean {
+  if (typeof user !== 'string') return false
+  const allowRoot = options?.allowRoot === true
+  if (nodeOs === 'darwin') {
+    if (!allowRoot && user.toLowerCase() === 'root') return false
+    return DARWIN_SSH_USER_RE.test(user) && !user.includes('..')
+  }
+  if (nodeOs === 'linux') {
+    if (!allowRoot && user === 'root') return false
+    return SSH_USER_RE.test(user)
+  }
+  return false
+}
+
+export function isValidRemotePythonPath(
+  pythonPath: string,
+  nodeOs: RemoteNodeOs = 'linux',
+): boolean {
+  if (typeof pythonPath !== 'string') return false
+  if (nodeOs === 'linux') return pythonPath === '/usr/bin/python3'
+  if (nodeOs === 'darwin') return DARWIN_PYTHON_PATH_RE.test(pythonPath)
+  return false
+}
+
+export function defaultRemotePythonPath(nodeOs: RemoteNodeOs): string {
+  return nodeOs === 'darwin' ? '/opt/homebrew/bin/python3' : '/usr/bin/python3'
+}
+
+export function resolveRemoteHomeDir(
+  sshUser: string,
+  nodeOs: RemoteNodeOs = 'linux',
+  explicitHomeDir?: string | null,
+): string {
+  if (nodeOs !== 'linux' && nodeOs !== 'darwin') {
+    throw new Error('REMOTE_NODE_OS_INVALID')
+  }
+  if (!isValidRemoteSshUser(sshUser, nodeOs, { allowRoot: nodeOs === 'linux' })) {
+    throw new Error('REMOTE_NODE_SSH_USER_INVALID')
+  }
+  if (explicitHomeDir !== undefined && explicitHomeDir !== null && explicitHomeDir !== '') {
+    if (
+      typeof explicitHomeDir !== 'string' ||
+      explicitHomeDir.includes('..') ||
+      explicitHomeDir.endsWith('/') ||
+      explicitHomeDir.includes('\0')
+    ) {
+      throw new Error('REMOTE_NODE_HOME_DIR_INVALID')
+    }
+    if (nodeOs === 'linux') {
+      const ok =
+        LINUX_HOME_DIR_RE.test(explicitHomeDir) ||
+        (sshUser === 'root' && explicitHomeDir === '/root')
+      if (!ok) throw new Error('REMOTE_NODE_HOME_DIR_INVALID')
+      return explicitHomeDir
+    }
+    if (!DARWIN_HOME_DIR_RE.test(explicitHomeDir) || explicitHomeDir === '/Users/.') {
+      throw new Error('REMOTE_NODE_HOME_DIR_INVALID')
+    }
+    return explicitHomeDir
+  }
+  if (nodeOs === 'darwin') return `/Users/${sshUser}`
+  return sshUser === 'root' ? '/root' : `/home/${sshUser}`
+}
+
+export function resolveRemoteTaskRootPrefix(
+  sshUser: string,
+  nodeOs: RemoteNodeOs = 'linux',
+  explicitHomeDir?: string | null,
+): string {
+  return `${resolveRemoteHomeDir(sshUser, nodeOs, explicitHomeDir)}/oc-remotedrv-`
+}
+
+export function isValidRemoteCliPath(
+  cliPath: string,
+  nodeOs: RemoteNodeOs = 'linux',
+  homeDir?: string | null,
+): boolean {
+  if (typeof cliPath !== 'string' || !SAFE_REMOTE_CLI_PATH_RE.test(cliPath)) return false
+  if (cliPath.includes('..') || cliPath.endsWith('/') || cliPath.includes('//')) return false
+  const allowedPrefixes =
+    nodeOs === 'darwin'
+      ? ['/opt/homebrew/', '/usr/local/bin/', '/usr/bin/', '/opt/openclaude/', '/Applications/']
+      : ['/usr/bin/', '/usr/local/bin/', '/opt/openclaude/', '/usr/lib/node_modules/']
+  if (allowedPrefixes.some((prefix) => cliPath.startsWith(prefix))) return true
+  if (typeof homeDir === 'string' && homeDir.length > 1 && !homeDir.endsWith('/')) {
+    return cliPath.startsWith(`${homeDir}/`)
+  }
+  return false
+}
+
 export function isRemoteBrainEngine(v: unknown): v is RemoteBrainEngine {
   return typeof v === 'string' && (REMOTE_BRAIN_ENGINES as readonly string[]).includes(v)
 }
@@ -197,6 +313,9 @@ export interface RemoteNodeProbePayload {
   rttMsP50?: number
   rttMsP95?: number
   controllerSha256?: string
+  nodeOs?: RemoteNodeOs | string
+  homeDir?: string | null
+  pythonPath?: string | null
   gateG?: {
     ok?: boolean
     cc_print_mode_blocked?: boolean
@@ -209,6 +328,7 @@ export interface RemoteNodeProbePayload {
     account_hint?: string | null
     plan_type?: string | null
     cli_version?: string | null
+    cli_path?: string | null
     tmux_version?: string | null
     runner_mode?: string
     mod_digest?: string | null

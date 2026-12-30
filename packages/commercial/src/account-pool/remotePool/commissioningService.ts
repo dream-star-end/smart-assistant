@@ -184,8 +184,10 @@ export class RemoteDriverV4CommissioningService {
               p.verified_fingerprint,
               COALESCE(p.probe_snapshot->>'probeFingerprint', p.execution_manifest->>'latestFingerprint') AS target_fingerprint,
               p.auth_epoch, p.max_concurrent_lanes,
-              p.last_probe_ok_at, p.updated_at
+              p.last_probe_ok_at, p.updated_at,
+              n.node_os, n.home_dir, n.python_path
          FROM remote_agent_profiles p
+         LEFT JOIN remote_agent_nodes n ON n.id = p.node_id
         WHERE p.id = $1`,
       [profileId],
     )

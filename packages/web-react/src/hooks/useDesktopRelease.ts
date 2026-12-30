@@ -52,6 +52,7 @@ export function useDesktopRelease(options?: { enabled?: boolean }) {
       setRelease(data);
       return data;
     } catch (err) {
+      setRelease(null);
       setError(err);
       return null;
     } finally {

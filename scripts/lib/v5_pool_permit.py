@@ -16,7 +16,7 @@ restricted ingress daemon can acquire/release a single 32-hex job permit, and
 atomically rewrites /run/oc-v5-pool/permit.json every second. Any probe failure
 immediately revokes the permit so v5_pool_guard.py kills the VM within <=1s.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -782,12 +782,25 @@ class PermitDaemon:
         self.active_job = None
         self.job_deadline = 0.0
         self.last_probe = None
+        self._pg_slow_until = 0.0
         self._stop = threading.Event()
+
+    def _probe(self, starting):
+        # Probe on every tick, even during cooldown. A single lucky green
+        # sample after a slow reconnect is not enough to start prewarming.
+        # Running jobs retain the exact same instantaneous revocation rule.
+        res = self.probe_fn(self.cfg, starting=starting)
+        if self.cfg.host_mode == 'site_db_shared':
+            if not res.latency_ok:
+                self._pg_slow_until = time.monotonic() + 120
+            elif starting and res.admissible and time.monotonic() < self._pg_slow_until:
+                return replace(res, latency_ok=False, reasons=[*res.reasons, 'site_db pg recovering'])
+        return res
 
     def tick(self):
         with self._lock:
             starting = self.active_job is None
-            res = self.probe_fn(self.cfg, starting=starting)
+            res = self._probe(starting)
             self.last_probe = res
             if self.active_job is not None:
                 if not res.admissible or time.monotonic() >= self.job_deadline:
@@ -833,7 +846,7 @@ class PermitDaemon:
             with self._lock:
                 if self.active_job is not None:
                     return {'ok': False, 'reason': 'busy'}
-                res = self.probe_fn(self.cfg, starting=True)
+                res = self._probe(starting=True)
                 self.last_probe = res
                 if not res.admissible:
                     doc = build_permit_doc(res, job='')
