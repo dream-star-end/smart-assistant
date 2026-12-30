@@ -500,7 +500,13 @@ def main(argv=None):
 
     fields = []
     try:
-        if options.command in ('catalog', 'prepare', 'apply') and probe_v2_support(context, raw_port):
+        needs_v2_catalog = options.command == 'catalog' and (
+            options.cursor is not None
+            or options.topic is not None
+            or options.effect is not None
+            or options.query is not None
+        )
+        if (options.command in ('prepare', 'apply') or needs_v2_catalog) and probe_v2_support(context, raw_port):
             command_payload['clientProtocolVersion'] = 2
         value = send_help_request(context, raw_port, command_payload)
         req_id = getattr(options, 'request_id', None)

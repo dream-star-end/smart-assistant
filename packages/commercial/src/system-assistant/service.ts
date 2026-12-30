@@ -677,10 +677,7 @@ export class SystemActionsService {
           : null
       if (receipt) {
         try {
-          const enrichedReceipt = registered
-            ? this.attachOperationRefreshCategories(resolved.meta.operationId, receipt)
-            : receipt
-          const reconciled = await this.pgStore!.reconcileUnknownFromReceipt(binding, enrichedReceipt)
+          const reconciled = await this.pgStore!.reconcileUnknownFromReceipt(binding, receipt)
           return registered
             ? reconciled
             : { ...reconciled, result: redactRemovedOperationResult(reconciled.state, reconciled.result) }
@@ -732,10 +729,7 @@ export class SystemActionsService {
       return await this.result(userId, id, role)
     }
     try {
-      const enrichedReceipt = registered
-        ? this.attachOperationRefreshCategories(resolved.meta.operationId, receipt)
-        : receipt
-      const reconciled = this.ledger.reconcileUnknownFromReceipt(binding, enrichedReceipt)
+      const reconciled = this.ledger.reconcileUnknownFromReceipt(binding, receipt)
       return registered
         ? reconciled
         : { ...reconciled, result: redactRemovedOperationResult(reconciled.state, reconciled.result) }

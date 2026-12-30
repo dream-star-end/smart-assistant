@@ -872,11 +872,16 @@ test('non-PG read port doubles (agent.status.get, plugins.list, models.available
     'billing.subscription.plans': 'pg_read_only_tx',
     'billing.usage.report': 'pg_read_only_tx',
     'devapi.keys.list': 'pg_read_only_tx',
+    'devapi.usage.get': 'pg_read_only_tx',
     'mcp.remote.list': 'pg_read_only_tx',
     'models.available.list': 'port_double_no_write',
     'notifications.count': 'pg_read_only_tx',
     'notifications.list': 'pg_read_only_tx',
+    'org.invitations.list': 'pg_read_only_tx',
+    'org.members.list': 'pg_read_only_tx',
     'org.self.permissions': 'pg_read_only_tx',
+    'org.summary.get': 'pg_read_only_tx',
+    'org.teams.list': 'pg_read_only_tx',
     'plugins.list': 'port_double_no_write',
     'preferences.read': 'pg_read_only_tx',
     'project.assets.list': 'pg_read_only_tx',
@@ -887,9 +892,10 @@ test('non-PG read port doubles (agent.status.get, plugins.list, models.available
     'sessions.model.get': 'pg_read_only_tx',
     'sessions.search': 'pg_read_only_tx',
     'sessions.workspace-policy.get': 'pg_read_only_tx',
+    'skills.catalog.search': 'pg_read_only_tx',
     'skills.installed.list': 'pg_read_only_tx',
   }
 
-  assert.equal(readIds.length, 30, `expected 30 L0 read operations, got ${readIds.length}`)
+  assert.equal(readIds.length, 36, `expected 36 L0 read operations, got ${readIds.length}`)
   assert.deepStrictEqual(readIds, Object.keys(L0_EVIDENCE_BY_OP).sort())
 })
