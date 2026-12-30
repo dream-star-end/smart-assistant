@@ -22,6 +22,8 @@ export type LintCode =
 
 export interface LintHit {
   code: LintCode
+  /** Counter at observation time; absent for older observations and command lints. */
+  count?: number
   action: 'warn' | 'deny'
   message: string
 }
@@ -230,6 +232,10 @@ export function lintBashCommand(
         '禁止 `while true` + heartbeat/renew 手写空转。改用平台已有租约/超时,或后台任务 + 回看日志。',
     })
   }
+
+  // Codex exposes shell reads without a guaranteed native Read/Grep/Glob equivalent.
+  // Skip this style hint only; stall and heartbeat decisions above are unchanged.
+  if (runtimeEngine?.trim().toLowerCase() === 'codex') return hits
 
   const guidance =
     (runtimeEngine && SHELL_READ_GUIDANCE_BY_RUNTIME[runtimeEngine]) || DEFAULT_SHELL_READ_GUIDANCE

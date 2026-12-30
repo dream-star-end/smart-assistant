@@ -46,11 +46,11 @@ function buildUrl(path: string, params?: AdminParams): string {
 }
 
 /** GET → JSON。 */
-export function adminGet<T>(path: string, params?: AdminParams): Promise<T> {
+export function adminGet<T>(path: string, params?: AdminParams, signal?: AbortSignal): Promise<T> {
   const url = buildUrl(path, params);
   return jsonOrThrow<T>(
     callWithRefresh(adminSession, (t) =>
-      fetchWithExecutionGuard(url, { credentials: "include", headers: bearerHeaders(t) }),
+      fetchWithExecutionGuard(url, { credentials: "include", headers: bearerHeaders(t), ...(signal ? { signal } : {}) }),
     ),
   );
 }

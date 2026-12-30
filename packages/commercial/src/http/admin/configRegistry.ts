@@ -2,6 +2,7 @@
  * OCV5-1155 — Read-only Admin Config Registry Catalog endpoint.
  *
  * `GET /api/admin/config-registry` (`requireAdmin` + router-level `requireAdminVerifyDb`).
+ * ?view=budgets returns a numeric allowlist plus the requesting admin’s own recent observation.
  * Supports `?tier=L0|L1|L2&domain=...&q=...`.
  * All 66 L0 secret keys are always redacted (`effectiveValue: null`, `redacted: true`,
  * `configured: boolean`).
@@ -12,6 +13,8 @@ import type { ConfigTier } from "@openclaude/protocol";
 import { admitRequest } from "../../middleware/requestAdmission.js";
 import { configRegistry } from "../../configRegistry/index.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
+import { readExperienceBudgetObservation } from "../../middleware/experienceBudgetObservation.js";
+import { buildExperienceBudgetSnapshot } from "./experienceBudgets.js";
 import { HttpError, sendJson } from "../util.js";
 
 const VALID_TIERS = new Set<string>(["L0", "L1", "L2"]);
@@ -22,8 +25,14 @@ export async function handleAdminListConfigRegistry(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await admitRequest("admin-read", req, deps);
+  const admin = await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
+
+  if (url.searchParams.get("view") === "budgets") {
+    const sample = /^[1-9]\d{0,18}$/.test(admin.id) ? readExperienceBudgetObservation(BigInt(admin.id)) : null;
+    sendJson(res, 200, buildExperienceBudgetSnapshot(configRegistry, sample), { "Cache-Control": "private, no-store" });
+    return;
+  }
 
   const rawTier = url.searchParams.get("tier")?.trim();
   let tier: ConfigTier | undefined;

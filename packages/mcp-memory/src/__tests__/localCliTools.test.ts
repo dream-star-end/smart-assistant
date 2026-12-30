@@ -18,7 +18,11 @@ import {
   LOCAL_CLI_TOOL_NAMES,
   OC_BASH_MAX_TIMEOUT_MS,
   OC_BASH_MIN_TIMEOUT_MS,
+  OC_GLOB_DEFAULT_MAX_RESULTS,
+  OC_GLOB_MAX_RESULTS,
+  OC_GREP_DEFAULT_MAX_MATCHES,
   OC_GREP_MAX_LINE_CHARS,
+  OC_GREP_MAX_MATCHES,
   OcBashJobManager,
   ocGlobArgv,
   ocGrepArgv,
@@ -47,6 +51,20 @@ describe('clampInt', () => {
 })
 
 describe('rg argv', () => {
+  it('keeps the advertised defaults and schema ceilings in sync with local search', () => {
+    for (const [name, arg, fallback, ceiling] of [
+      ['oc_grep', 'max_matches', OC_GREP_DEFAULT_MAX_MATCHES, OC_GREP_MAX_MATCHES],
+      ['oc_glob', 'max_results', OC_GLOB_DEFAULT_MAX_RESULTS, OC_GLOB_MAX_RESULTS],
+    ] as const) {
+      const tool = TOOLS.find((entry) => entry.name === name)
+      assert.ok(tool)
+      const properties = tool.inputSchema.properties as Record<string, { maximum?: number }>
+      assert.equal(properties[arg]?.maximum, ceiling)
+      assert.ok(tool.description.includes(`默认 ${fallback}`))
+      assert.ok(tool.description.includes(`上限 ${ceiling}`))
+    }
+  })
+
   it('oc_grep puts the pattern after -- and never shells it', () => {
     assert.deepEqual(
       ocGrepArgv('/usr/bin/rg', { pattern: '-n', path: 'src', glob: '*.ts', maxMatches: 80 }),

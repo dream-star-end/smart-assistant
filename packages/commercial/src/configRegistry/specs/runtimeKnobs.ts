@@ -1,4 +1,4 @@
-import { MEMBER_DELEGATIONS_PER_TURN_DEFAULT } from '@openclaude/protocol'
+import { EXPERIENCE_POLICY, MEMBER_DELEGATIONS_PER_TURN_DEFAULT } from '@openclaude/protocol'
 import { z } from 'zod'
 import { PLATFORM_DEFAULT_MODEL } from '../../platformDefaults.js'
 import type { ConfigKeySpec } from '../types.js'
@@ -765,6 +765,18 @@ export const RUNTIME_KNOB_L1_SPECS: readonly ConfigKeySpec<any>[] = [
 // ─── Wave 3 L2 Cross-Process Keys (Projected to Containers & Browser) ─────────
 
 export const RUNTIME_KNOB_L2_SPECS: readonly ConfigKeySpec<any>[] = [
+  ...Object.values(EXPERIENCE_POLICY).map((policy) =>
+    l2RuntimeIntSpec({
+      id: policy.id,
+      envKey: policy.wireKey,
+      domain: 'Experience/Budgets',
+      owner: policy.owner,
+      description: policy.description,
+      min: policy.min,
+      max: policy.max,
+      defaultValue: policy.value,
+    }),
+  ),
   // 6 UI feature flags -> `features.*` (OCV5-1562: 4 OCV5-630 rollout env vars retired; DB/runtime settings retained for wire compatibility)
   l2FeatureSpec({
     id: 'feature_chips',

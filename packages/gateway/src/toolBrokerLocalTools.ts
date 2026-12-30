@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import { access, lstat, mkdir, readdir, readFile, readlink, realpath, rename, symlink, unlink } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import type { JobLifecycleClass } from '@openclaude/protocol'
+import { EXPERIENCE_DEFAULTS, type JobLifecycleClass } from '@openclaude/protocol'
 import { ToolBrokerPolicyError, readProcStartTimeTicksAsync, sendVerifiedGroupSignalAsync, type CowDiffManifest, type CowSandboxToolRunner, type ExecuteSandboxedToolCallResult, type RegisteredToolDefinition, type ToolBrokerOcpBoundedReceipt, type ToolExecutionContext } from './execEnv/index.js'
 import { killJobGroup, type BrokerBashJobManager, type BrokerBashResult } from './toolBrokerBashJobs.js'
 
@@ -593,7 +593,7 @@ function buildOcGrepTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
     handler: async (args, ctx) => {
       const pattern = typeof args.pattern === 'string' ? args.pattern : ''
       if (!pattern) throw new Error('oc_grep: pattern is required')
-      const maxMatches = clampBrokerInt(args.max_matches, 80, 1, 200)
+      const maxMatches = clampBrokerInt(args.max_matches, EXPERIENCE_DEFAULTS.grepDefault.value, 1, EXPERIENCE_DEFAULTS.grepMax.value)
       const argv = ['--line-number', '--no-heading', '--color', 'never', '--max-count', String(maxMatches)]
       if (typeof args.glob === 'string' && args.glob.trim()) argv.push('--glob', args.glob.trim())
       argv.push('--', pattern)
@@ -613,7 +613,7 @@ function buildOcGlobTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
     handler: async (args, ctx) => {
       const pattern = typeof args.pattern === 'string' ? args.pattern.trim() : ''
       if (!pattern) throw new Error('oc_glob: pattern is required')
-      const maxResults = clampBrokerInt(args.max_results, 200, 1, 500)
+      const maxResults = clampBrokerInt(args.max_results, EXPERIENCE_DEFAULTS.globDefault.value, 1, EXPERIENCE_DEFAULTS.globMax.value)
       const argv = ['--files', '--hidden', '--iglob', pattern, '--glob', '!.git/**', '--color', 'never']
       const resolved = resolveBrokerWorkspacePath(args.path, deps.resolveWorkspaceCwd(ctx))
       if (typeof args.path === 'string' && args.path.trim() && resolved) argv.push('--', resolved)

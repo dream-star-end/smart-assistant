@@ -64,6 +64,10 @@ export function isSecretCatalogItem(item: AdminConfigCatalogItem): boolean {
   return item.redacted || item.sensitivity === "secret";
 }
 
+export function isEpochConflict(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "CONFIG_EPOCH_CONFLICT";
+}
+
 export function normalizeCatalogResponse(
   data: ConfigRegistryResponse | AdminConfigCatalogItem[] | null | undefined,
 ): { items: AdminConfigCatalogItem[]; epoch: string | null } {

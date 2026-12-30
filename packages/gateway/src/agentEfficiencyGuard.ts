@@ -19,7 +19,9 @@ import { verificationGuardSettings } from './settings/sessionPolicy.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { EXPERIENCE_POLICY, resolveExperienceValue, type ExperiencePolicy } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
+import { runtimeConfigClient } from './runtimeConfigClient.js'
 import {
   EFFICIENCY_ESCAPE_TOKEN,
   actionOfGuardMode,
@@ -65,6 +67,7 @@ export interface TurnGuardState {
   consecutiveReadProbes: number
   delegatedThisTurn: boolean
   emitted: Set<LintCode>
+  readonly thresholds: { readonly readProbes: number; readonly bash: number; readonly tools: number }
 }
 
 export interface VerificationBudget {
@@ -89,12 +92,12 @@ export interface EfficiencySessionState {
 }
 
 export const DEFAULT_VERIFICATION_BUDGET_MS = 15 * 60_000
-export const DEFAULT_BASH_COUNT_WARN = 24
-export const DEFAULT_TOOL_COUNT_WARN = 80
-export const FANOUT_READ_PROBE_THRESHOLD = 15
+export const DEFAULT_BASH_COUNT_WARN = EXPERIENCE_POLICY.bashWarn.value
+export const DEFAULT_TOOL_COUNT_WARN = EXPERIENCE_POLICY.toolWarn.value
+export const FANOUT_READ_PROBE_THRESHOLD = EXPERIENCE_POLICY.readProbesWarn.value
 
 const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'ls'])
-const DELEGATE_TOOLS = new Set(['delegate_task', 'delegate_tasks', 'send_to_agent'])
+const DELEGATE_TOOLS = new Set(['delegate_task', 'delegate_tasks', 'send_to_agent', 'spawn_agent', 'collaboration.spawn_agent'])
 const BASH_TOOLS = new Set(['Bash', 'Shell', 'bash', 'shell'])
 
 const WAIVER_RE =
@@ -114,8 +117,16 @@ export function isSelfhostDogfoodEnabled(env: NodeJS.ProcessEnv = verificationGu
   return env.OC_SELFHOST_DOGFOOD === '1'
 }
 
+// Pin one projection per turn. A hot change cannot retroactively emit a warning.
 export function createTurnGuardState(): TurnGuardState {
+  const read = (policy: ExperiencePolicy) =>
+    resolveExperienceValue(policy, runtimeConfigClient.getRuntimeValue(policy.wireKey))
   return {
+    thresholds: {
+      readProbes: read(EXPERIENCE_POLICY.readProbesWarn),
+      bash: read(EXPERIENCE_POLICY.bashWarn),
+      tools: read(EXPERIENCE_POLICY.toolWarn),
+    },
     toolCount: 0,
     bashCount: 0,
     consecutiveReadProbes: 0,
@@ -195,33 +206,34 @@ export function observeToolUse(
 
   if (
     !state.delegatedThisTurn &&
-    state.consecutiveReadProbes >= FANOUT_READ_PROBE_THRESHOLD &&
+    state.consecutiveReadProbes >= state.thresholds.readProbes &&
     !state.emitted.has('fanout')
   ) {
     state.emitted.add('fanout')
     hits.push({
       code: 'fanout',
+      count: state.consecutiveReadProbes,
       action: 'warn',
       message:
         `本 turn 已连续 ${state.consecutiveReadProbes} 次彼此独立的只读探活。请用 delegate_tasks 一次并行委派,不要串行自己做完。`,
     })
   }
 
-  if (state.bashCount === DEFAULT_BASH_COUNT_WARN && !state.emitted.has('bash_count')) {
+  if (state.bashCount === state.thresholds.bash && !state.emitted.has('bash_count')) {
     state.emitted.add('bash_count')
     hits.push({
       code: 'bash_count',
       action: act,
-      message: `本 turn 已 ${state.bashCount} 次 Bash。请合并探活或拆分交付,不要继续碎命令。`,
+      message: `Bash 调用 ${state.bashCount} 次。可合并独立命令，减少等待。`,
     })
   }
 
-  if (state.toolCount >= DEFAULT_TOOL_COUNT_WARN && !state.emitted.has('tool_count')) {
+  if (state.toolCount >= state.thresholds.tools && !state.emitted.has('tool_count')) {
     state.emitted.add('tool_count')
     hits.push({
       code: 'tool_count',
       action: act,
-      message: `本 turn 已 ${state.toolCount} 次工具调用(阈值 ${DEFAULT_TOOL_COUNT_WARN})。请拆分交付后再继续。`,
+      message: `工具调用 ${state.toolCount} 次（提醒阈值 ${state.thresholds.tools}）。可简要汇报进展，继续完成任务。`,
     })
   }
 
@@ -297,7 +309,12 @@ export function formatGuardNote(
     if (seen.has(hit.code)) continue
     seen.add(hit.code)
     const prefix = hit.action === 'deny' ? '拒绝建议' : '纠正'
-    lines.push(`- ${prefix}: ${hit.message}`)
+    // A raw same-turn hint may describe other tools or a previous engine. Do
+    // not carry its imperative, inferred independence or fan-out limit forward.
+    const detail = hit.code === 'fanout'
+      ? `连续只读操作${hit.count === undefined ? '' : ` ${hit.count} 次`}。独立查询可合并；仅在允许且支持委派时考虑并行处理。`
+      : hit.message
+    lines.push(`- 上一轮${prefix}: ${detail}`)
   }
   if (opts.verifyOnly) {
     lines.push('- 用户说「验一下」:只验不修,要不要改由用户决定。')
@@ -308,7 +325,7 @@ export function formatGuardNote(
     )
   }
   if (lines.length === 0) return null
-  return `<oc-efficiency-guard>\n平台效率护栏(本轮提醒,不是用户原话):\n${lines.join('\n')}\n</oc-efficiency-guard>`
+  return `<oc-efficiency-guard>\n平台效率护栏（非用户原话，上一轮计数不计入本轮）：\n${lines.join('\n')}\n</oc-efficiency-guard>`
 }
 
 function budgetPath(sessionKey: string): string {
@@ -354,7 +371,10 @@ export function applyEfficiencyToolObservation(
   state.toolCount = toolCount
   const hits = observeToolUse(state, tool, mode, session.model, session.providerTag)
   if (hits.length) {
-    session._efficiencyPendingHits = [...(session._efficiencyPendingHits ?? []), ...hits]
+    const pending = (session._efficiencyPendingHits ??= [])
+    for (const hit of hits) {
+      if (!pending.some((prior) => prior.code === hit.code)) pending.push(hit)
+    }
   }
   return hits
 }
@@ -365,7 +385,14 @@ export async function prepareEfficiencyTurnNote(
   now = Date.now(),
 ): Promise<string | null> {
   const mode = resolveGuardMode()
-  if (mode === 'off') return null
+  // Consume only the previous turn's hints; reads arriving during async I/O belong to this turn.
+  const hits = session._efficiencyPendingHits ?? []
+  session._efficiencyPendingHits = []
+  if (mode === 'off') {
+    session._efficiencyTurn = undefined
+    return null
+  }
+  session._efficiencyTurn = createTurnGuardState()
   let stored: VerificationBudget | null = null
   try {
     stored = await readVerificationBudget(session.sessionKey)
@@ -374,15 +401,16 @@ export async function prepareEfficiencyTurnNote(
   }
   const budget = beginTurnBudget(session._efficiencyBudget ?? stored, userText, now)
   session._efficiencyBudget = budget
-  session._efficiencyTurn = createTurnGuardState()
   try {
     await writeVerificationBudget(session.sessionKey, budget)
   } catch {
     // persist is best-effort; turn must not fail closed on a reminder file
   }
-  const hits = session._efficiencyPendingHits ?? []
-  session._efficiencyPendingHits = []
-  return formatGuardNote(hits, {
+  // A previous engine may have recommended a tool surface that Codex does not expose.
+  const applicable = session.providerTag === 'codex'
+    ? hits.filter((hit) => hit.code !== 'local_file_via_shell')
+    : hits
+  return formatGuardNote(applicable, {
     budgetAlert: shouldAskVerificationUpgrade(budget, verificationBudgetMs()),
     verifyOnly: budget.verifyOnly,
     mode,

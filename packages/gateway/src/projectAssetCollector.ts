@@ -45,7 +45,7 @@ import {
   paths as storagePaths,
   PROJECT_ASSET_URL_RE,
 } from '@openclaude/storage'
-import { isCanonicalSessionId, PROJECT_ASSETS_REGISTER_PATH } from '@openclaude/protocol'
+import { EXPERIENCE_DEFAULTS, isCanonicalSessionId, PROJECT_ASSETS_REGISTER_PATH } from '@openclaude/protocol'
 import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 import { projectAssetIo } from './contracts/featurePorts.js'
 import { createLogger } from './logger.js'
@@ -59,7 +59,7 @@ export const { resolveUploadExcerptPath, tryExtractProjectAssetExcerpt } = bindP
 const log = createLogger({ module: 'projectAssets' })
 
 export const GENERATED_OUTPUT_PATH_RE = /\/home\/agent\/\.openclaude\/generated\/[^\s<"'\`>]+/g
-export const PROJECT_ASSET_TURN_COLLECT_MAX = 5
+export const PROJECT_ASSET_TURN_COLLECT_MAX = EXPERIENCE_DEFAULTS.projectAssetTurnItems.value
 /** Outputs above this are registered by source path only, without a version copy. */
 export const OUTPUT_VERSION_COPY_MAX_BYTES = 512 * 1024 * 1024
 /** Threshold above which CAS large-file quota is enforced before version copy (OCV5-725). */

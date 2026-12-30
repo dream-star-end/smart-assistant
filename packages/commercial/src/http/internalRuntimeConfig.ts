@@ -21,6 +21,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { errMsg } from "@openclaude/kernel";
 import {
+  EXPERIENCE_BUDGET_WIRE,
   RUNTIME_CONFIG_PATH,
   RUNTIME_CONFIG_SCHEMA_VERSION,
   SENSITIVE_KEY_RE,
@@ -39,6 +40,7 @@ import {
   type ProjectedL2Config,
 } from "../configRegistry/index.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
+import { recordExperienceBudgetObservation } from "../middleware/experienceBudgetObservation.js";
 import {
   REQUEST_ID_HEADER,
   ensureRequestId,
@@ -220,6 +222,16 @@ export function makeInternalRuntimeConfigHandler(
       return;
     }
 
+    // Capture the previous loaded snapshot even on a 304. Never trust uid, role,
+    // container identity or a timestamp supplied in query parameters or headers.
+    if (role === "admin") {
+      try {
+        recordExperienceBudgetObservation(identity, req.headers[EXPERIENCE_BUDGET_WIRE.header], now().getTime());
+      } catch {
+        // An unavailable diagnostic must not affect delivery of the configuration.
+      }
+    }
+
     const etag = `"rc-v1-${projected.epoch}-${projected.revision}"`;
     const currentEpoch = BigInt(projected.epoch);
     const url = new URL(req.url ?? RUNTIME_CONFIG_PATH, "http://internal.local");
@@ -229,6 +241,7 @@ export function makeInternalRuntimeConfigHandler(
       [REQUEST_ID_HEADER]: requestId,
       ETag: etag,
       [CONFIG_EPOCH_HEADER]: projected.epoch,
+      ...(role === "admin" ? { [EXPERIENCE_BUDGET_WIRE.acceptHeader]: EXPERIENCE_BUDGET_WIRE.version } : {}),
       "Cache-Control": "no-store",
     };
 
