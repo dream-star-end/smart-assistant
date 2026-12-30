@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
-# Run on an isolated, precompiled selfhost worktree: <immutable image ID> <npm node_modules> [--bridge|--port].
+# Run on an isolated, precompiled selfhost worktree: <immutable image ID> <npm node_modules> [--bridge|--port|--workers].
 # Only dist, package metadata, dependency tree and a disposable platform fixture are mounted.
 set -euo pipefail
 image="${1:?pass a locally cached sha256 image id}"
 deps="$(realpath -e "${2:?pass npm node_modules directory}")"
 [[ "$image" =~ ^sha256:[a-f0-9]{64}$ && -d "$deps" && "$deps" == */node_modules ]]
 root="$(mktemp -d)"
-trap 'find "$root" -depth -delete' EXIT
+workers=()
+cleanup() {
+  for nonce in "${workers[@]}"; do
+    timeout 6s docker stop -t 2 "oc-v5-turn-plan-$nonce" >/dev/null 2>&1 || :
+  done
+  find "$root" -depth -delete
+}
+trap cleanup EXIT
 mode="${3:-hot}"
+drill="$mode"
+if [[ "$drill" == --workers ]]; then mode=--port; fi
 [[ "$mode" == hot || "$mode" == --bridge || "$mode" == --port ]]
 fixture="$root/turn-generations"
 mkdir -m 0755 "$fixture"
@@ -98,6 +107,22 @@ if [[ "$mode" == --port ]]; then
     "$image" "$(cat "$dist/turn-core.abi")" "$base_sha" >"$root/rollback.json"
   chmod 0444 "$root/rollback.json"
 fi
+if [[ "$drill" == --workers ]]; then
+  # Two disposable planners, no user volume. Force a boot mismatch as
+  # well as a different full ABI, with an identical execution contract.
+  source scripts/lib/v5-selfhost-turn-rollout.sh
+  mkdir -p "$root/base/$dist"
+  cp -r "$dist"/{turn-core.mjs,session,transport} "$root/base/$dist/"
+  cp packages/gateway/package.json "$root/base/packages/gateway/"
+  new="$(selfhost_turn_plan_start "$fixture" "$image" "$root/candidate" "$sha")"
+  workers+=("$new")
+  old="$(selfhost_turn_plan_start "$fixture" "$image" "$root/base" "$base_sha")"
+  workers+=("$old")
+  selfhost_turn_pointer "$fixture" "$(jq -c --arg p "$new" '.planner=$p|.boot="abcdef123456"' "$fixture/current.json")"
+  jq -c --arg p "$old" '.planner=$p' "$root/rollback.json" >"$root/revert.json"
+  chmod 0444 "$root/revert.json"
+  mv -f "$root/revert.json" "$root/rollback.json"
+fi
 observe_rollout() {
   local line
   while IFS= read -r line; do
@@ -127,7 +152,7 @@ done
 timeout -k 3s 60s docker run --rm --pull=never --network none --read-only -i \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
   --memory 900m --cpus 1 --pids-limit 96 --tmpfs /tmp:rw,nosuid,nodev,size=64m \
-  -e HOME=/tmp -e OPENCLAUDE_HOME=/tmp/oc -e "SMOKE_MODE=$mode" \
+  -e HOME=/tmp -e OPENCLAUDE_HOME=/tmp/oc -e "SMOKE_MODE=$drill" \
   -e "OC_TURN_RUNTIME_BASE=rel-111111111111|$image|123456789abc" \
   "${mounts[@]}" --workdir /opt/openclaude --entrypoint /usr/local/bin/node \
   "$image" --conditions=openclaude-precompiled --input-type=module - <<'JS' | observe_rollout
@@ -198,13 +223,16 @@ const until = async key => {
 }
 const a = submit('A')
 await until('A')
-const port = process.env.SMOKE_MODE === '--port'
+const workers = process.env.SMOKE_MODE === '--workers'
+const port = process.env.SMOKE_MODE === '--port' || workers
 const bridge = process.env.SMOKE_MODE === '--bridge' || port
 for (let i=0; i<200 && turnRuntime()?.health().active !== pointer.release; i++) await delay(50)
 const lane = turnRuntime()
 assert.equal(sm.getTurnRuntime(), lane)
 assert.equal(lane?.health().active, pointer.release, JSON.stringify(lane?.health()))
-assert.equal(lane.health().state, bridge ? 'bridged' : 'ready')
+assert.equal(lane.health().state, workers ? 'portable' : bridge ? 'bridged' : 'ready')
+assert.equal(lane.health().liveFactories, 1)
+assert.equal(lane.health().imports, 0)
 assert.equal(lane.serves(pointer.release), !bridge)
 assert.ok(isTurnCore(await import('/run/oc/platform/turn-generations/'+pointer.sha256+'.mjs')))
 assert.equal(lane.health().oldCalls, 1)
@@ -219,6 +247,11 @@ if (!bridge) {
 }
 const b = submit('B')
 await until('B')
+if (workers) {
+  assert.equal(lane.health().portableDigest, pointer.sha256)
+  assert.ok(lane.health().planner.remote >= 1)
+  assert.equal(lane.health().planner.open, 1)
+}
 if (port) {
   assert.equal(lane.health().pinnedSessions, 2)
   console.log('OC_SMOKE_ROLLBACK')
@@ -229,6 +262,12 @@ if (port) {
   const c = submit('C')
   await until('C')
   assert.equal(lane.health().pinnedSessions, 3)
+  if (workers) {
+    assert.ok(lane.health().planner.remote >= 2)
+    assert.equal(lane.health().planner.open, 2)
+    assert.equal(lane.health().planner.localFallbacks, 0)
+    assert.equal(lane.health().liveFactories, 1)
+  }
   finish.get('C')()
   await c
   assert.equal(lane.health().oldCalls, 1)
@@ -243,6 +282,8 @@ assert.deepEqual(calls,port ? [['A',false],['B',true],['C',false]] : [['A',false
 assert.deepEqual(outputs,port ? ['C-output','candidate:B-output','A-output'] : ['B-output','A-output'])
 assert.deepEqual(finals,port ? ['C','B','A'] : ['B','A'])
 assert.equal(lane.health().pinnedSessions, 0)
+if (port) assert.equal(lane.health().liveFactories, undefined)
+if (workers) assert.equal(lane.health().planner.open, 0)
 console.log('PASS: SessionManager.submit A=boot, B=candidate' + (port ? ', C=rollback' : ''), calls, outputs, lane.health())
 process.exit(0)
 JS

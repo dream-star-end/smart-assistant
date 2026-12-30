@@ -2856,6 +2856,17 @@ test("OCV5-1393: ESM capacity requires an exact response for this boot, target a
   reply.turnRuntime.state = "bridged";
   assert.equal(await serves(), false, "partial execution is never a complete writer");
   assert.equal(await turnOnly(), true);
+  const proof = "a".repeat(64);
+  const portable = (digest = proof, scope = true) =>
+    turnHostServing(status, OLD_RELEASE_NAME, DESIRED_RELEASE_NAME, scope, digest);
+  assert.equal(await portable(), false, "bridged is not a portable factory");
+  Object.assign(reply.turnRuntime, { state: "portable", portableDigest: proof });
+  assert.equal(await portable(), true);
+  assert.equal(await portable("b".repeat(64)), false);
+  assert.equal(await portable(proof, false), false);
+  assert.equal(await serves(), false);
+  assert.equal(await turnOnly(), false, "must bind the digest for a portable generation");
+  reply.turnRuntime.state = "bridged";
   reply.turnRuntime.active = OLD_RELEASE_NAME;
   assert.equal(await turnOnly(), false);
   reply.turnRuntime = { base: DESIRED_RELEASE_NAME, active: DESIRED_RELEASE_NAME, state: "boot" };

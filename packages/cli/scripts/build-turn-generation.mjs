@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { executionLink } from './turn-execution-link.mjs'
+import { turnFactory } from './turn-factory.mjs'
 
 const modules = [
   'session/turnExecutorEntry', 'ccbMessageParser', 'engine/codexTurnProgram',
@@ -71,10 +72,20 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
     },
     absWorkingDir: root, bundle: true, write: false, platform: 'node',
     format: 'esm', target: 'node20', metafile: true, legalComments: 'none',
+    // A reclaimable generation has no loader beyond its statically linked
+    // boot bindings. Reject opaque edges before the bundler rewrites them.
+    supported: { 'import-meta': false },
+    logOverride: {
+      'empty-import-meta': 'error', 'unsupported-dynamic-import': 'error',
+      'unsupported-require-call': 'error', 'indirect-require': 'error',
+    },
     plugins: [{
       name: 'pin-state-to-boot',
       setup(builder) {
-        builder.onResolve({ filter: /.*/ }, ({ path, resolveDir }) => {
+        builder.onResolve({ filter: /.*/ }, ({ path, resolveDir, kind }) => {
+          if (kind !== 'import-statement' && kind !== 'dynamic-import') {
+            throw new Error('Unsupported turn import: ' + kind)
+          }
           if (path.startsWith('node:')) return { path, external: true }
           let target
           if (path === '@openclaude/protocol' || path === '@openclaude/storage') {
@@ -138,7 +149,8 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
   const abi = hash.digest('hex')
   // Bound to the very bytes covered by the sealed publication receipt. Never
   // publish a second mutable pointer or reuse a previous release's host ABI.
-  writeFileSync(artifact, Buffer.concat([Buffer.from(link.header(abi)), build.outputFiles[0].contents]))
+  const bytes = await turnFactory(esbuild, build, link.header(abi))
+  writeFileSync(artifact, bytes)
   writeFileSync(abiFile, abi + '\n')
   return artifact
 }
