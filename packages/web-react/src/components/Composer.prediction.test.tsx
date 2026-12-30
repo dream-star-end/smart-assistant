@@ -17,14 +17,15 @@ const flushFrames = () => act(async () => new Promise((r) => requestAnimationFra
 // 桌面端按 Tab / → 或点击行尾 Tab 填入后再改,触屏端点击行尾「填入」按钮填入后再改,Esc 收起。
 // 浅色字浮层是懒加载的(不进首屏包),出现要 findBy 等它加载。
 describe("Composer 输入预测", () => {
-  test("空输入框显示整句预测,占位符让位,发送按钮保持禁用防误发;行尾只显示 Tab 采纳", async () => {
+  test("空输入框显示整句预测,占位符让位,发送按钮保持禁用防误发;行尾只显示 Tab 键帽", async () => {
     render(<Composer onSend={() => {}} placeholder="和「全能助手」对话…" prediction={prediction} />);
     const ta = screen.getByLabelText("消息输入框");
     expect(await screen.findByTestId("composer-prediction")).toHaveTextContent(/^把木星的卫星也加上/);
     expect(ta).toHaveAttribute("placeholder", "");
     const overlay = screen.getByTestId("composer-prediction");
     const acceptBtn = screen.getByTestId("composer-prediction-accept");
-    expect(acceptBtn).toHaveTextContent("Tab 采纳");
+    expect(acceptBtn).toHaveTextContent("Tab");
+    expect(acceptBtn).not.toHaveTextContent("采纳");
     expect(acceptBtn).toHaveAttribute("tabindex", "-1");
     expect(acceptBtn).toHaveAccessibleName("填入预测文字以修改");
     expect(overlay.querySelectorAll("button")).toHaveLength(1);

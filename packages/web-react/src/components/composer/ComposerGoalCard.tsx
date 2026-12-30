@@ -84,7 +84,6 @@ function validateGoalFormInput(
   tokenBudget: string,
   creditBudget: string,
   expectedStateRevision: number,
-  developerMode: boolean,
 ): GoalSetInput {
   const trimmedObjective = objective.trim();
   const token = tokenBudget.trim();
@@ -94,7 +93,7 @@ function validateGoalFormInput(
     token &&
     (!/^\d+$/.test(token) || Number(token) <= 0 || !Number.isSafeInteger(Number(token)))
   ) {
-    throw new Error(developerMode ? "Token 预算必须是正整数" : "对话容量上限必须是正整数");
+    throw new Error("Token 预算必须是正整数");
   }
   if (credit && !/^[1-9]\d*$/.test(credit)) throw new Error("积分预算必须是正整数");
   return {
@@ -348,14 +347,10 @@ function ExpandedGoalMetrics({
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted tabular-nums">
         <span>累计运行：{elapsed(displayedTimeUsed)}</span>
-        {developerMode ? (
+        {developerMode || goal.tokenBudget != null ? (
           <span>
             Token：{groupDigits(String(goal.tokensUsed))}
             {goal.tokenBudget == null ? "" : ` / ${groupDigits(String(goal.tokenBudget))}`}
-          </span>
-        ) : goal.tokenBudget != null ? (
-          <span>
-            容量消耗：{Math.min(100, Math.round(ratioPct(String(goal.tokensUsed), String(goal.tokenBudget))))}%
           </span>
         ) : null}
         <span>
@@ -485,16 +480,11 @@ function EditGoalBudgetSection({
   fieldId,
   edit,
   disabled,
-  developerMode,
-  hasExistingTokenBudget,
 }: {
   fieldId: string;
   edit: GoalEditState;
   disabled: boolean;
-  developerMode: boolean;
-  hasExistingTokenBudget: boolean;
 }): JSX.Element {
-  const showTokenBudgetField = developerMode || hasExistingTokenBudget;
   return (
     <div className="flex flex-col gap-2">
       <button
@@ -508,13 +498,11 @@ function EditGoalBudgetSection({
         <span>预算上限（可选）</span>
       </button>
       {edit.budgetExpanded && (
-        <div className={cn("grid gap-2", showTokenBudgetField ? "grid-cols-2" : "grid-cols-1")}>
-          {showTokenBudgetField && (
-            <label htmlFor={`${fieldId}-token`} className="text-caption font-medium text-muted">
-              {developerMode ? "Token 预算" : "对话容量上限（高级）"}
-              <Input id={`${fieldId}-token`} inputSize="sm" inputMode="numeric" placeholder="可选" value={edit.tokenBudget} disabled={disabled} onChange={(e) => edit.setTokenBudget(e.target.value)} className="mt-1" />
-            </label>
-          )}
+        <div className="grid grid-cols-2 gap-2">
+          <label htmlFor={`${fieldId}-token`} className="text-caption font-medium text-muted">
+            Token 预算
+            <Input id={`${fieldId}-token`} inputSize="sm" inputMode="numeric" placeholder="可选" value={edit.tokenBudget} disabled={disabled} onChange={(e) => edit.setTokenBudget(e.target.value)} className="mt-1" />
+          </label>
           <label htmlFor={`${fieldId}-credit`} className="text-caption font-medium text-muted">
             积分预算
             <Input id={`${fieldId}-credit`} inputSize="sm" inputMode="numeric" placeholder="可选" value={edit.creditBudget} disabled={disabled} onChange={(e) => edit.setCreditBudget(e.target.value)} className="mt-1" />
@@ -531,8 +519,6 @@ function EditGoalView({
   edit,
   busy,
   disabled,
-  developerMode,
-  hasExistingTokenBudget,
   error,
   onReload,
   onCancel,
@@ -544,8 +530,6 @@ function EditGoalView({
   edit: GoalEditState;
   busy: boolean;
   disabled: boolean;
-  developerMode: boolean;
-  hasExistingTokenBudget: boolean;
   error: string;
   onReload: () => void;
   onCancel: () => void;
@@ -582,8 +566,6 @@ function EditGoalView({
         fieldId={fieldId}
         edit={edit}
         disabled={disabled || busy}
-        developerMode={developerMode}
-        hasExistingTokenBudget={hasExistingTokenBudget}
       />
       {error && <Alert tone="danger" density="compact" className="text-caption">{error}</Alert>}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -688,7 +670,6 @@ export function ComposerGoalCard({
         editState.tokenBudget,
         editState.creditBudget,
         goal.stateRevision,
-        developerMode,
       );
       await onSet(input);
       editState.markClean();
@@ -736,7 +717,7 @@ export function ComposerGoalCard({
         <ExpandedGoalView goal={goal} statusDotClass={statusDotClass} warning={warning} displayedTimeUsed={displayedTimeUsed} disabled={disabled || busy} developerMode={developerMode} error={error} onCollapse={() => onModeChange("collapsed")} onEdit={() => enterEdit(false)} onOpenBudget={() => enterEdit(true)} onDelete={() => enterDeleteConfirm("expanded")} onTriggerAction={(action, fallback) => void run(() => onAction(action), fallback)} />
       )}
       {mode === "edit" && (
-        <EditGoalView fieldId={fieldId} statusDotClass={statusDotClass} edit={editState} busy={busy} disabled={disabled} developerMode={developerMode} hasExistingTokenBudget={goal.tokenBudget != null} error={error} onReload={() => editState.loadForm(goal)} onCancel={() => onModeChange("collapsed")} onSave={() => void submitEdit()} onKeyDown={handleEditKeyDown} />
+        <EditGoalView fieldId={fieldId} statusDotClass={statusDotClass} edit={editState} busy={busy} disabled={disabled} error={error} onReload={() => editState.loadForm(goal)} onCancel={() => onModeChange("collapsed")} onSave={() => void submitEdit()} onKeyDown={handleEditKeyDown} />
       )}
       {mode === "confirm-delete" && (
         <ConfirmDeleteGoalView cancelBtnRef={deleteCancelBtnRef} busy={busy} disabled={disabled} error={error} onCancel={() => onModeChange(deleteReturnModeRef.current)} onConfirm={() => void run(() => onAction("clear"), "移除会话目标失败")} onKeyDown={handleDeleteKeyDown} />

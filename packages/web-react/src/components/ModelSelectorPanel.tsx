@@ -19,7 +19,6 @@ import {
   resolveCursorPickerSelection,
 } from '../lib/cursorModelPicker'
 import { type ExecutionEnv, filterModelsForExecutionEnv } from '../lib/modelExecutionEnv'
-import { useDeveloperMode } from '../lib/developerMode'
 import { type SessionEffort, sessionServiceTiersFor } from '../lib/modelPreferences'
 import { readRecentModels, writeRecentModel } from '../lib/recentModels'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
@@ -121,13 +120,12 @@ export type ModelSelectorPanelProps = {
   switchingExecutionEnv?: boolean
 }
 
-function formatContextWindowForUser(tokens: number): string {
-  const approxChars = Math.max(1_000, Math.round(tokens * 0.75))
-  if (approxChars >= 10_000) {
-    const wan = (approxChars / 10_000).toFixed(1).replace(/\.0$/, '')
-    return `单次可处理约 ${wan} 万字`
-  }
-  return `单次可处理约 ${approxChars.toLocaleString('zh-CN')} 字`
+function formatContextWindow(tokens: number): string {
+  if (tokens % 1_000_000 === 0) return `${tokens / 1_000_000}M`
+  if (tokens % 1_048_576 === 0) return `${tokens / 1_048_576}M`
+  if (tokens % 1_000 === 0) return `${tokens / 1_000}K`
+  if (tokens % 1_024 === 0) return `${tokens / 1_024}K`
+  return tokens.toLocaleString('zh-CN')
 }
 
 function PromoBadge({ label, className }: { label?: string; className?: string }) {
@@ -187,7 +185,6 @@ export function ModelSelectorPanel({
   switchingExecutionEnv = false,
 }: ModelSelectorPanelProps) {
   void teamEngineActive
-  const [developerMode] = useDeveloperMode()
   const isDesktopEnv = executionEnv === 'desktop'
   const models = isDesktopEnv ? filterModelsForExecutionEnv(rawModels, 'desktop') : rawModels
   const lockedModels = isDesktopEnv
@@ -668,9 +665,7 @@ export function ModelSelectorPanel({
   const hints = [
     selected?.supports_vision === true ? '支持看图' : selected?.supports_vision === false ? '不支持看图' : null,
     selected?.context_window && selected.context_window > 0
-      ? developerMode
-        ? `上下文 ${selected.context_window.toLocaleString('zh-CN')} tokens`
-        : formatContextWindowForUser(selected.context_window)
+      ? `上下文 ${formatContextWindow(selected.context_window)} tokens`
       : null,
   ].filter(Boolean)
   const notes = selectedDegraded ? (
