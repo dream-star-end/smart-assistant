@@ -7,6 +7,8 @@
  * 这里的上限是渲染护栏(防止超大块拖垮页面),不约束模型使用组件的意愿。
  */
 
+import { chartInput, comparisonInput, keyValueEntries, progressInput } from "./displayInputs";
+import { type Ctx, LIMITS, arr, cap, num, numList, optional, pickOne, str, strList } from "./schemaValues";
 import { needsSignedSrc } from "../../lib/chat/media";
 import { MARKET_ALIASES, MARKET_VALIDATORS, type MarketSpec } from "./marketSchema";
 import { BILI_ALIASES, BILI_VALIDATORS, type BiliSpec } from "./biliSchema";
@@ -20,6 +22,7 @@ import {
   type StudioWorkflowIuiSpec,
 } from "./studioWorkflowSchema";
 
+export { LIMITS } from "./schemaValues";
 export type { IntradaySpec, KlineSpec, MarketSpec, QuoteSpec, StockListSpec } from "./marketSchema";
 export type { FeishuDocSpec, FeishuEventsSpec, PluginSpec, WeiboHotSpec, WeiboPostsSpec, ZhihuAnswersSpec, ZhihuHotSpec } from "./pluginSchema";
 export type { BrowserHandoffSpec, CitationsSpec, DeliverablesSpec, FlashcardsSpec, GovernanceApprovalSpec, PromptTemplateSpec, RunbookSpec, StoryboardSpec, V2Spec } from "./v2Schema";
@@ -337,98 +340,6 @@ export type ValidateResult =
   | { ok: true; spec: IuiSpec; notes: string[] }
   | { ok: false; reason: string };
 
-export const LIMITS = {
-  text: 4000,
-  short: 300,
-  tableCols: 12,
-  tableRows: 200,
-  chartLabels: 60,
-  chartSeries: 6,
-  statsItems: 8,
-  listItems: 30,
-  compareItems: 6,
-  compareList: 12,
-  choiceOptions: 12,
-  calcInputs: 12,
-  calcOutputs: 12,
-  tabs: 8,
-  suggestions: 6,
-  cards: 12,
-  images: 12,
-  swatches: 12,
-  tiles: 16,
-  ingredients: 40,
-  quiz: 10,
-  quizOptions: 6,
-  progress: 12,
-  kv: 30,
-  formFields: 10,
-  stops: 12,
-  trend: 60,
-  sources: 12,
-  outlineDepth: 4,
-  outlineNodes: 80,
-  outlineChildren: 20,
-  draftVariants: 3,
-} as const;
-
-type Ctx = { notes: string[]; partial: boolean };
-
-function str(v: unknown, max: number = LIMITS.short): string | undefined {
-  if (typeof v === "number" && Number.isFinite(v)) return String(v);
-  if (typeof v !== "string") return undefined;
-  const t = v.trim();
-  if (!t) return undefined;
-  return t.length > max ? `${t.slice(0, max)}…` : t;
-}
-
-function num(v: unknown): number | undefined {
-  if (typeof v === "number" && Number.isFinite(v)) return v;
-  if (typeof v === "string") {
-    const cleaned = v.replace(/[,\s_]/g, "");
-    if (/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(cleaned)) {
-      const n = Number(cleaned);
-      if (Number.isFinite(n)) return n;
-    }
-  }
-  return undefined;
-}
-
-function arr(v: unknown): unknown[] {
-  return Array.isArray(v) ? v : [];
-}
-
-function cap<T>(items: T[], max: number, ctx: Ctx, what: string): T[] {
-  if (items.length <= max) return items;
-  ctx.notes.push(`${what}超过 ${max} 项,已省略其余`);
-  return items.slice(0, max);
-}
-
-function strList(v: unknown, max: number, ctx: Ctx, what: string, len: number = LIMITS.short): string[] {
-  const out: string[] = [];
-  for (const item of arr(v)) {
-    const s = str(item, len);
-    if (s) out.push(s);
-  }
-  return cap(out, max, ctx, what);
-}
-
-function pickOne<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
-  return typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
-}
-
-function optional<K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } {
-  return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
-}
-
-function numList(v: unknown, max: number): number[] | undefined {
-  const out = arr(v)
-    .map((x) => num(x))
-    .filter((x): x is number => x !== undefined)
-    .slice(0, max);
-  return out.length >= 2 ? out : undefined;
-}
-
 /** 图片只认 https 外链与容器内文件路径(走现有签名管线);http / data / 其它一律不加载。 */
 export function imageSrc(v: unknown): string | undefined {
   const s = str(v, 2000);
@@ -470,7 +381,7 @@ function calcChart(v: unknown, inputs: CalcInput[], outIds: Set<string>): CalcCh
 function table(raw: Record<string, unknown>, ctx: Ctx): TableSpec | null {
   const columns: TableSpec["columns"] = [];
   const colKeys: (string | undefined)[] = [];
-  for (const c of arr(raw.columns)) {
+  for (const c of arr(raw.columns ?? raw.headers)) {
     if (typeof c === "string" || typeof c === "number") {
       const label = str(c);
       if (label) {
@@ -489,7 +400,7 @@ function table(raw: Record<string, unknown>, ctx: Ctx): TableSpec | null {
   const cols = cap(columns, LIMITS.tableCols, ctx, "列");
   const keys = colKeys.slice(0, cols.length);
   const rows: Cell[][] = [];
-  for (const r of arr(raw.rows)) {
+  for (const r of arr(raw.rows ?? raw.data)) {
     let cells: unknown[];
     if (Array.isArray(r)) cells = r;
     else if (r && typeof r === "object") {
@@ -560,14 +471,10 @@ function table(raw: Record<string, unknown>, ctx: Ctx): TableSpec | null {
 function chart(raw: Record<string, unknown>, ctx: Ctx): ChartSpec | null {
   const kindRaw = raw.kind ?? raw.chart ?? raw.variant;
   const kind = pickOne<ChartKind>(kindRaw === "donut" || kindRaw === "doughnut" ? "pie" : kindRaw, ["bar", "line", "area", "pie"], "bar");
-  let labels = strList(raw.labels ?? raw.categories ?? raw.x, LIMITS.chartLabels, ctx, "数据点", 80);
+  const input = chartInput(raw);
+  let labels = strList(input.labels, LIMITS.chartLabels, ctx, "数据点", 80);
   const series: ChartSpec["series"] = [];
-  const rawSeries = Array.isArray(raw.series)
-    ? raw.series
-    : Array.isArray(raw.values) || Array.isArray(raw.data)
-      ? [{ name: str(raw.title) ?? "数值", values: raw.values ?? raw.data }]
-      : [];
-  for (const s of rawSeries) {
+  for (const s of input.series) {
     if (!s || typeof s !== "object") continue;
     const o = s as Record<string, unknown>;
     const values = arr(o.values ?? o.data).map((v) => num(v) ?? null);
@@ -612,10 +519,10 @@ function chart(raw: Record<string, unknown>, ctx: Ctx): ChartSpec | null {
 
 function stats(raw: Record<string, unknown>, ctx: Ctx): StatsSpec | null {
   const items: StatsSpec["items"] = [];
-  for (const it of arr(raw.items ?? raw.stats)) {
+  for (const it of arr(raw.items ?? raw.stats ?? raw.metrics)) {
     if (!it || typeof it !== "object") continue;
     const o = it as Record<string, unknown>;
-    const label = str(o.label ?? o.name);
+    const label = str(o.label ?? o.name ?? o.title);
     const value = typeof o.value === "number" && Number.isFinite(o.value) ? o.value : str(o.value, 60);
     if (!label || value === undefined) continue;
     items.push({
@@ -649,7 +556,7 @@ function steps(raw: Record<string, unknown>, ctx: Ctx): StepsSpec | null {
     const o = it as Record<string, unknown>;
     const title = str(o.title ?? o.label ?? o.text, 600);
     if (!title) continue;
-    items.push({ title, ...optional("detail", str(o.detail ?? o.description, 2000)), done: o.done === true });
+    items.push({ title, ...optional("detail", str(o.detail ?? o.description ?? o.body, 2000)), done: o.done === true });
   }
   if (items.length === 0 && !ctx.partial) return null;
   return {
@@ -662,7 +569,10 @@ function steps(raw: Record<string, unknown>, ctx: Ctx): StepsSpec | null {
 
 function compare(raw: Record<string, unknown>, ctx: Ctx): CompareSpec | null {
   const items: CompareSpec["items"] = [];
-  for (const it of arr(raw.items ?? raw.options)) {
+  const { entries, paired } = comparisonInput(raw);
+  const bullets = (v: unknown, name: string) =>
+    strList(typeof v === "string" ? [v] : v, LIMITS.compareList, ctx, name);
+  for (const it of entries) {
     if (!it || typeof it !== "object") continue;
     const o = it as Record<string, unknown>;
     const name = str(o.name ?? o.title ?? o.label);
@@ -672,14 +582,14 @@ function compare(raw: Record<string, unknown>, ctx: Ctx): CompareSpec | null {
       ...optional("tag", str(o.tag ?? o.badge, 40)),
       ...optional("price", str(o.price, 40)),
       ...optional("image", imageSrc(o.image)),
-      ...optional("summary", str(o.summary ?? o.description, 1000)),
-      points: strList(o.points ?? o.features, LIMITS.compareList, ctx, "要点"),
-      pros: strList(o.pros, LIMITS.compareList, ctx, "优点"),
-      cons: strList(o.cons, LIMITS.compareList, ctx, "缺点"),
+      ...optional("summary", str(o.summary ?? o.description ?? o.body ?? o.text, 1000)),
+      points: bullets(o.points ?? o.features ?? o.items, "要点"),
+      pros: bullets(o.pros, "优点"),
+      cons: bullets(o.cons, "缺点"),
       recommended: o.recommended === true,
     });
   }
-  if (items.length < (ctx.partial ? 0 : 1)) return null;
+  if (!ctx.partial && (!items.length || (paired && items.length !== entries.length))) return null;
   return {
     type: "compare",
     ...optional("title", str(raw.title)),
@@ -805,7 +715,7 @@ function tabs(raw: Record<string, unknown>, ctx: Ctx): TabsSpec | null {
   for (const it of arr(raw.tabs ?? raw.items)) {
     if (!it || typeof it !== "object") continue;
     const o = it as Record<string, unknown>;
-    const label = str(o.label ?? o.title, 40);
+    const label = str(o.label ?? o.title ?? (o.block == null && o.ui == null ? o.name : undefined), 40);
     if (!label) continue;
     let block: TabsSpec["tabs"][number]["block"];
     const b = o.block ?? o.ui;
@@ -817,7 +727,7 @@ function tabs(raw: Record<string, unknown>, ctx: Ctx): TabsSpec | null {
         if (spec && spec.type !== "tabs") block = withSubtitle(spec, b as Record<string, unknown>) as typeof block;
       }
     }
-    const body = str(o.body ?? o.content, LIMITS.text) ?? "";
+    const body = str(o.body ?? o.content ?? o.text, LIMITS.text) ?? "";
     if (!body && !block && !ctx.partial) continue;
     out.push({ label, body, ...optional("block", block) });
   }
@@ -830,7 +740,7 @@ function timeline(raw: Record<string, unknown>, ctx: Ctx): TimelineSpec | null {
   for (const it of arr(raw.items ?? raw.events)) {
     if (!it || typeof it !== "object") continue;
     const o = it as Record<string, unknown>;
-    const title = str(o.title ?? o.label ?? o.event, 600);
+    const title = str(o.title ?? o.label ?? o.event ?? o.text, 600);
     if (!title) continue;
     items.push({ time: str(o.time ?? o.date ?? o.when, 60) ?? "", title, ...optional("detail", str(o.detail ?? o.description, 2000)) });
   }
@@ -993,14 +903,13 @@ function progress(raw: Record<string, unknown>, ctx: Ctx): ProgressSpec | null {
     if (!it || typeof it !== "object") continue;
     const o = it as Record<string, unknown>;
     const label = str(o.label ?? o.name, 80);
-    const value = num(o.value);
+    const { value, max, unit } = progressInput(o);
     if (!label || value === undefined) continue;
-    const max = num(o.max ?? o.target ?? o.total);
     items.push({
       label,
       value,
-      max: max !== undefined && max > 0 ? max : 100,
-      ...optional("unit", str(o.unit, 16)),
+      max,
+      ...optional("unit", unit),
       tone: pickOne<ProgressTone>(o.tone, ["default", "good", "warn", "bad"], "default"),
       ...optional("note", str(o.note ?? o.detail, 200)),
     });
@@ -1015,23 +924,7 @@ function progress(raw: Record<string, unknown>, ctx: Ctx): ProgressSpec | null {
 }
 
 function kv(raw: Record<string, unknown>, ctx: Ctx): KvSpec | null {
-  const items: KvSpec["items"] = [];
-  const src = raw.items ?? raw.pairs;
-  if (Array.isArray(src)) {
-    for (const it of src) {
-      if (!it || typeof it !== "object") continue;
-      const o = it as Record<string, unknown>;
-      const label = str(o.label ?? o.key ?? o.name, 80);
-      const value = str(o.value, 600);
-      if (label && value) items.push({ label, value });
-    }
-  } else if (src && typeof src === "object") {
-    for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
-      const label = str(k, 80);
-      const value = str(v, 600);
-      if (label && value) items.push({ label, value });
-    }
-  }
+  const items = keyValueEntries(raw.items ?? raw.pairs);
   if (items.length === 0 && !ctx.partial) return null;
   return {
     type: "kv",
