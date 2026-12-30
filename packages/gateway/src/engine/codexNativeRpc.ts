@@ -5,11 +5,16 @@ import { nativeCodexHome } from '../gatewayRuntimeSettings.js'
 import { buildCodexTelemetryHardeningArgs } from './codexShared.js'
 
 const methods = [
+  'plugin/skill/read',
   'plugin/list', 'plugin/read', 'plugin/install', 'plugin/uninstall', 'plugin/installed',
   'skills/list', 'skills/config/write', 'app/list', 'app/installed', 'mcpServerStatus/list', 'config/value/write',
 ] as const
 type Method = typeof methods[number]
 export type CodexNativeRpc = (method: Method, params: Record<string, unknown>) => Promise<unknown>
+
+export const SVG_PLUGIN_ID = 'Plugin_13c5903473e081919917a1070fad1dd1'
+export const SVG_MARKET = 'openai-curated-remote'
+export const SAFE_SVG_SKILL = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/
 
 // The image mounts this per-user volume and pins the same loopback address in
 // /etc/codex/managed_config.toml. Never fall back to a host's HOME / OAuth.
@@ -143,6 +148,11 @@ export async function withCodexNativeRpc<T>(
         if (typeof keyPath !== 'string' || !/^plugins\."[a-z0-9][a-z0-9_-]{0,99}@openai-curated"\.enabled$/.test(keyPath)
           || typeof value !== 'boolean' || Object.keys(params).length !== 2) throw new Error('CODEX_NATIVE_METHOD_DENIED')
         return request(method, { keyPath, value, mergeStrategy: 'replace' })
+      }
+      if (method === 'plugin/skill/read') {
+        if (Object.keys(params).length !== 3 || params.remoteMarketplaceName !== SVG_MARKET ||
+            params.remotePluginId !== SVG_PLUGIN_ID || typeof params.skillName !== 'string' ||
+            !SAFE_SVG_SKILL.test(params.skillName)) throw new Error('CODEX_NATIVE_METHOD_DENIED')
       }
       if (method === 'plugin/list' || method === 'plugin/installed' || method === 'skills/list') {
         return request(method, { ...params, cwds: [cwd] })

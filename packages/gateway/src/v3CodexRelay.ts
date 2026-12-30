@@ -119,7 +119,11 @@ export async function handleV3CodexRelayLocal(
   }
   const rawUrl = req.url ?? '/'
   const parsed = new URL(rawUrl, 'http://local')
-  if (!parsed.pathname.startsWith(V3_CODEX_RELAY_PREFIX)) {
+  // Do not let URL normalization turn dot segments, a fragment, or an
+  // absolute request target into a canonical, authorized plugin read.
+  const pluginPath = V3_CODEX_RELAY_PREFIX + '/backend-api/codex/ps/plugins/'
+  if (!parsed.pathname.startsWith(V3_CODEX_RELAY_PREFIX) ||
+      (parsed.pathname.startsWith(pluginPath) && rawUrl !== parsed.pathname + parsed.search)) {
     sendJson(res, 404, { error: { code: 'NOT_FOUND', message: 'unknown codex relay path' } })
     return
   }

@@ -22,6 +22,7 @@
 import { readV3CodexContainerDir } from "../configRegistry/v3SupervisorEnv.js";
 import { tx } from "../db/queries.js";
 import { getPool } from "../db/index.js";
+import type { DeployEnvIdentityLike } from "../flavor/identityPolicy.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import type { ContainerIdentityRepo } from "../auth/containerIdentity.js";
 import type { AccountHealthTracker } from "../account-pool/health.js";
@@ -169,6 +170,7 @@ export function buildCodexTokenRefreshHandler(
 
 /** `/internal/v3/codex-relay` handler 装配(路由态全在 PG,master/egress 等价)。 */
 export function buildCodexRelayHandler(deps: {
+  flavorIdentity?: DeployEnvIdentityLike;
   identityRepo: ContainerIdentityRepo;
   settleOnClientClose?: boolean;
   preCheckRedis: PreCheckRedis;
@@ -180,6 +182,7 @@ export function buildCodexRelayHandler(deps: {
   onImageCharge?: (userId: bigint, payload: { costCredits: string; balanceAfter: string | null }) => void;
 }): CodexRelayHandler {
   return makeCodexRelayHandler({
+    flavorIdentity: getRuntimeChannel() === "v5" ? deps.flavorIdentity : undefined,
     identityRepo: deps.identityRepo,
     settleOnClientClose: deps.settleOnClientClose === true,
     db: makeDefaultCodexRelayDb(),

@@ -134,6 +134,7 @@ export interface CodexTurnExecutionHost {
   refreshDelegateContext: CodexAppServerRunner['refreshDelegateContext']
   settleAllPendingUserInputs: CodexAppServerRunner['settleAllPendingUserInputs']
   resetCallUsageAttribution: CodexAppServerRunner['resetCallUsageAttribution']
+  audioRouteReady: CodexAppServerRunner['audioRouteReady']
   routeOrCatalogChanged: CodexAppServerRunner['routeOrCatalogChanged']
   preheatSignature: CodexAppServerRunner['preheatSignature']
   _currentRepoSnapshot: CodexAppServerRunner['_currentRepoSnapshot']
@@ -362,6 +363,13 @@ function sendTurnStart(
     throw new Error('CODEX_PERSISTENT_TURN_STALE')
   }
   const params = host.buildTurnStartParams(prompt, turnServiceTier)
+  if (request.audioUrls.length) {
+    if (request.readOnly || !host.audioRouteReady() || !checkedProc || checkedProc !== host.proc ||
+        checkedProc.killed || checkedModel !== host.opts.model || !Array.isArray(params.input)) {
+      throw new Error('音频附件的模型或通道已变化，未发送音频。')
+    }
+    params.input = [...params.input, ...request.audioUrls.map(url => ({ type: 'audio', url }))]
+  }
   if (imageUrls.length && Array.isArray(params.input)) {
     params.input = [...params.input, ...program.images(imageUrls)]
   }
@@ -450,11 +458,12 @@ export async function runTurn(
   turnServiceTier: ServiceTier | null = this._serviceTier,
   imageUrls: readonly string[] = [],
   program: CodexTurnProgram = codexTurnProgram,
+  audioUrls: readonly string[] = [],
 ): Promise<void> {
   const timing = captureTurnTiming(this, traceId)
   if (this._preheatPromise) await this._preheatPromise.catch(() => {})
   const request = {
-    prompt, requestId, collabAgentPolicy, readOnly, turnServiceTier, imageUrls, program,
+    prompt, requestId, collabAgentPolicy, readOnly, turnServiceTier, imageUrls, audioUrls, program,
     ...timing,
   }
   const { turnTraceId, startedAt } = timing

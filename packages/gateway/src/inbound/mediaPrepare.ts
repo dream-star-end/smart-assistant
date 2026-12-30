@@ -412,6 +412,7 @@ export function buildVideoAttachmentHint(opts: {
 export async function formatSavedMediaPrompt(opts: {
   text: string
   assistantMedia?: AssistantMedia
+  audioHints?: ReadonlyMap<number, string>
   savedMedia: readonly SavedMedia[]
   sessionKey: string
   peerId: string
@@ -443,11 +444,14 @@ export async function formatSavedMediaPrompt(opts: {
   if (audios.length > 0) {
     lines.push('', '---', '用户附带了以下音频文件(已保存到服务器本地):')
     for (const a of audios) {
-      lines.push(`- \`${a.path}\` (${a.mimeType}, ${a.sizeHint}, 原名: ${a.name})`)
+      const hint = opts.audioHints?.get(a.mediaIndex)
+      lines.push(`- \`${a.path}\` (${a.mimeType}, ${a.sizeHint}, 原名: ${a.name})${hint ? '：' + hint : ''}`)
     }
     lines.push(
       '',
-      '如果有 STT (语音转文字) 工具可用,请帮用户转录音频内容;否则告知用户音频文件已保存。',
+      opts.audioHints
+        ? '请仅根据实际收到的原声回答。未附入的音频可按需使用可用的 STT 转写；不能听到时请说明，不要猜测。'
+        : '如果有 STT (语音转文字) 工具可用,请帮用户转录音频内容;否则告知用户音频文件已保存。',
     )
   }
   if (videos.length > 0) {

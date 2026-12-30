@@ -311,6 +311,7 @@ export interface TurnRequest extends ReturnType<typeof captureTurnTiming> {
   readOnly: boolean
   turnServiceTier: ServiceTier | null
   imageUrls: readonly string[]
+  audioUrls: readonly string[]
   program: CodexTurnProgram
 }
 

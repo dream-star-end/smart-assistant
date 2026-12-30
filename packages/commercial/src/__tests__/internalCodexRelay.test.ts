@@ -2386,3 +2386,140 @@ describe('OCV5-1485 pre-flight cooldown handoff, bounded wait & L1 diagnostics',
     }
   })
 })
+
+describe('personal SVG & 3D Design: fixed, public, read-only projections', () => {
+  const id = 'Plugin_13c5903473e081919917a1070fad1dd1'
+  const base = CODEX_RELAY_PREFIX + '/backend-api/codex/ps/plugins/'
+  const workspace = 'test-workspace'
+  const claim = { 'https://api.openai.com/auth': { chatgpt_account_id: workspace } }
+  const synthetic = ['test', Buffer.from(JSON.stringify(claim)).toString('base64url'), 'stub'].join('.')
+  const release = {
+    display_name: 'SVG & 3D Design', interface: { developer_name: 'OpenAI', website_url: 'private' },
+    description: 'Draw shapes', version: '1.0', download_url: 'private',
+    skills: [{ name: 'design', description: 'Build a graphic', creator: 'private' }],
+  }
+  const detail = {
+    id, name: 'svg-3d-design', status: 'ENABLED', scope: 'GLOBAL', authentication_policy: 'ON_USE',
+    installation_policy: 'AVAILABLE', creator_account_user_id: 'private', release,
+  }
+  const skill = { plugin_id: id, name: 'design', skill_md_contents: '# Draw a graphic', private: 'private' }
+
+  async function start(opts: { prod?: boolean; disabled?: boolean; user?: number; stale?: boolean } = {}) {
+    const user = opts.user ?? 3
+    const calls: string[] = []
+    const tokens: Buffer[] = []
+    const result = { detail: detail as unknown, skill: skill as unknown, status: 200 }
+    const handler = makeCodexRelayHandler({
+      identityRepo: { async findActiveByHostAndBoundIp(host, ip) {
+        const row = await makeRepo().findActiveByHostAndBoundIp(host, ip)
+        return row && { ...row, user_id: user }
+      } },
+      db: makeDb({ userId: BigInt(user), accountStatus: opts.stale ? 'cooldown' : 'active' }),
+      appsPluginsEnabled: !opts.disabled,
+      flavorIdentity: opts.prod ? { status: 'ok', flavor: 'commercial', deployEnv: 'prod' } :
+        { status: 'ok', flavor: 'selfhost', deployEnv: 'dogfood' },
+      resolveDispatcher: async accountId => ({ accountId, dispatcher: DISPATCHER, proxyId: 12n }),
+      readBoundAccountAccessToken: async () => {
+        const value = Buffer.from(synthetic)
+        tokens.push(value)
+        return value
+      },
+      fetchImpl: (async (url, init) => {
+        const headers = new Headers(init?.headers)
+        assert.equal(init?.method, 'GET')
+        assert.equal(init?.redirect, 'error')
+        assert.equal((init as { dispatcher: unknown }).dispatcher, DISPATCHER)
+        assert.equal(headers.get('chatgpt-account-id'), workspace)
+        assert.equal(headers.get('authorization'), 'Bearer ' + synthetic)
+        assert.equal(headers.get('openai-project'), null)
+        assert.equal(headers.get('cookie'), null)
+        assert.equal(init?.body, undefined)
+        calls.push(String(url))
+        return new Response(JSON.stringify(String(url).endsWith(id) ? result.detail : result.skill), {
+          status: result.status, headers: { 'content-type': 'application/json', 'set-cookie': 'private' },
+        })
+      }) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    const get = (path: string, headers: Record<string, string> = {}, method = 'GET') =>
+      fetch('http://127.0.0.1:' + port + base + path, { method, headers: {
+        authorization: 'Bearer ' + TOKEN, [CODEX_UPSTREAM_AUTH_HEADER]: 'Bearer ' + synthetic,
+        'openai-project': 'forged', cookie: 'private', ...headers,
+      } })
+    return { get, calls, tokens, result, close: () => close(server) }
+  }
+
+  test('detail and skill use only bound credentials, enforce approval again and do not enumerate installs', async t => {
+    const ctx = await start()
+    t.after(ctx.close)
+    const res = await ctx.get(id)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('set-cookie'), null)
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    const projected = await res.json() as typeof detail
+    assert.equal(projected.id, id)
+    assert.equal(projected.release.interface.developer_name, 'OpenAI')
+    assert.equal(projected.release.skills[0]?.name, 'design')
+    assert.ok(!JSON.stringify(projected).includes('private'))
+    const read = await ctx.get(id + '/skills/design')
+    assert.deepEqual(await read.json(), { plugin_id: id, name: 'design', skill_md_contents: '# Draw a graphic' })
+    const installed = await ctx.get('installed?scope=GLOBAL&limit=200')
+    assert.deepEqual(await installed.json(), { plugins: [], pagination: { next_page_token: null } })
+    assert.ok(ctx.tokens.length === 2 && ctx.tokens.every(b => b.every(v => v === 0)))
+    const target = 'https://chatgpt.com/backend-api/ps/plugins/' + id
+    assert.deepEqual(ctx.calls, [target, target, target + '/skills/design'])
+  })
+
+  test('reject cross-user, commercial, unbound, off, mistyped and mutating requests without an upstream call', async t => {
+    for (const options of [{ prod: true }, { user: 42 }, { stale: true }, { disabled: true }]) {
+      const ctx = await start(options)
+      t.after(ctx.close)
+      assert.ok((await ctx.get(id)).status >= 400)
+      assert.equal(ctx.calls.length + ctx.tokens.length, 0)
+    }
+    const ctx = await start()
+    t.after(ctx.close)
+    for (const path of [id + 'x', id + '?includeDownloadUrls=true', id + '/install', id + '/skills/a%2fb',
+      id + '/skills/%61', id + '/skills/other/extra', id + '/skills/file.txt', 'list', 'another/skills/a']) {
+      assert.equal((await ctx.get(path)).status, 404)
+    }
+    assert.equal((await ctx.get(id, {}, 'POST')).status, 404)
+    assert.equal((await ctx.get(id, { authorization: 'Bearer invalid' })).status, 401)
+    assert.equal((await ctx.get(id, { [CODEX_UPSTREAM_AUTH_HEADER]: 'Bearer mismatch' })).status, 403)
+    assert.equal((await ctx.get(id, { 'chatgpt-account-id': 'another' })).status, 403)
+    assert.equal(ctx.calls.length, 0)
+  })
+
+  test('disabled, private, interactive, dependency-bearing and mismatched releases fail closed; no raw errors', async t => {
+    const ctx = await start()
+    t.after(ctx.close)
+    for (const patch of [
+      { id: 'other' }, { status: 'DISABLED_BY_ADMIN' }, { disabled_reason: 'plan_not_eligible' },
+      { installation_policy: 'NOT_AVAILABLE' }, { authentication_policy: 'ON_INSTALL' },
+      { scope: 'USER' }, { must_show_installation_interstitial: true },
+      { release: { ...release, interface: { developer_name: 'other' } } },
+      { release: { ...release, app_ids: ['other'] } }, { release: { ...release, hooks: ['hook'] } },
+      { release: { ...release, mcp_servers: [{ key: 'other' }] } },
+    ]) {
+      ctx.result.detail = { ...detail, ...patch }
+      const res = await ctx.get(id + '/skills/design')
+      assert.equal(res.status, 403)
+      assert.ok(!(await res.text()).includes('private'))
+    }
+    ctx.result.detail = detail
+    assert.equal((await ctx.get(id + '/skills/undeclared')).status, 403)
+    assert.ok(ctx.calls.every(url => url.endsWith(id)))
+    for (const patch of [
+      { plugin_id: 'other' }, { name: 'other' }, { skill_md_contents: 'https://example.invalid/?signature=private' },
+      { skill_md_contents: 'x'.repeat(600_000) },
+    ]) {
+      ctx.result.skill = { ...skill, ...patch }
+      assert.equal((await ctx.get(id + '/skills/design')).status, 403)
+    }
+    ctx.result.status = 401
+    const res = await ctx.get(id)
+    assert.equal(res.status, 403)
+    assert.ok(!(await res.text()).includes('private'))
+  })
+})

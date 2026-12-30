@@ -103,6 +103,7 @@ export function assembleInternalRelayRoutes(
     triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
   });
   const codexRelayHandler: CodexRelayHandler = buildCodexRelayHandler({
+    flavorIdentity: deps.flavorIdentity,
     identityRepo,
     preCheckRedis: deps.preCheckRedis,
     pgPool: getPool(),
