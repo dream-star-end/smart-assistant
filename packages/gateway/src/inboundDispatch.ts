@@ -621,7 +621,10 @@ export async function dispatchInbound(
           try {
             const submitPromise = this.sessions.submit(
               activeSession, swarmPayload.payload, stream.onLeaderEvent, turnOpts.safeEffortLevel,
-              activeSubmitModel, turnOpts.safeRequestId, turnTraceId, leaderSubmitOpts,
+              activeSubmitModel, turnOpts.safeRequestId, turnTraceId, {
+                ...leaderSubmitOpts,
+                taskMediaInput: { text: rawUserText, files: mediaPrep.savedMedia.map(({ path, mimeType }) => ({ path, mime: mimeType })) },
+              },
             )
             try { if (typeof extFrame._onSyntheticQueued === 'function') extFrame._onSyntheticQueued() } catch (err) { void err }
             await submitPromise

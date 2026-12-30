@@ -13,6 +13,16 @@ it('keeps the master and delegate header parser identical without forwarding inv
 })
 
 describe('bridge API allowlist', () => {
+  it('exposes the media album manager only on its exact main GET/PUT path', () => {
+    const path = '/api/agents/main/memory/media'
+    for (const m of ['GET', 'PUT']) {
+      assert.equal(matchCommercialContainerApiProxy(path, m)?.label, path)
+      assert.equal(matchCommercialContainerApiProxy(path.replace('main', 'other'), m), null)
+      assert.equal(matchCommercialContainerApiProxy(`${path}/more`, m), null)
+    }
+    for (const m of ['POST', 'DELETE', 'PATCH']) assert.equal(matchCommercialContainerApiProxy(path, m), null)
+  })
+
   it('keeps legacy file/media bypass but excludes it from commercial API proxy', () => {
     assert.equal(matchBridgeApiAllowlist('/api/file', 'GET')?.label, '/api/file')
     assert.equal(matchBridgeApiAllowlist('/api/media/foo.png', 'HEAD')?.label, '/api/media/:file')

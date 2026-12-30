@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Images,
   Search,
   Brain,
   ChevronRight,
@@ -11,7 +12,7 @@ import {
   Settings2,
   Archive,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuthAccessGeneration } from "../../hooks/useAuthAccessGeneration";
 import { useUnsavedChangesGuard } from "../../hooks/useUnsavedChangesGuard";
 import "./memoryGarden.css";
@@ -33,6 +34,7 @@ import {
 } from "../ui";
 import { MemoryAboutMeTab } from "./MemoryAboutMeTab";
 import { MemoryAutomationModal, type MemorySettingsTab } from "./MemoryAutomationModal";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import { MemoryListTab } from "./MemoryListTab";
 import { MemoryPausedPanel } from "./MemoryPausedPanel";
 import { MemoryProjectTab } from "./MemoryProjectTab";
@@ -42,6 +44,8 @@ import {
   UNIFIED_MEMORY_AGENT_ID,
   memoryTitle,
 } from "./MemoryShared";
+
+const MemoryAlbum = lazy(() => import("./MemoryAlbum"));
 
 export type MemoryWorkspaceTab = "long-term" | "about-me" | "projects";
 
@@ -147,13 +151,15 @@ function useMemoryGarden(
   const [loadedFiles, setLoadedFiles] = useState<MemoryFileMetaExt[] | null>(null);
   const [pausedSupported, setPausedSupported] = useState(false);
   const [personalRecall, setPersonalRecall] = useState<boolean>();
-  const receiveIndex = useCallback((files: MemoryFileMetaExt[], paused: boolean, recall?: boolean) => {
+  const [albumSupported, setAlbumSupported] = useState(false);
+  const receiveIndex = useCallback((files: MemoryFileMetaExt[], paused: boolean, recall?: boolean, media?: boolean) => {
+    if (media != null) setAlbumSupported(media);
     setLoadedFiles(files);
     setPausedSupported(paused);
     setPersonalRecall(recall);
   }, []);
   const home = view === "home";
-  const activeTab = view === "projects" || view === "about-me" ? view : "long-term";
+  const activeTab = view === "album" || view === "projects" || view === "about-me" ? view : "long-term";
   const personalFiles = useMemo(() => {
     if (!loadedFiles) return [];
     return loadedFiles.filter((file) => !file.expired && !file.paused && file.type === "user");
@@ -184,7 +190,7 @@ function useMemoryGarden(
   }, []);
   const handleAutomationChanged = useCallback(() => setRefreshSignal((n) => n + 1), []);
   return {
-    view, setView, home, activeTab, settings, setSettings, counts, personalFiles, loadedFiles, receiveIndex, pausedSupported,
+    view, setView, home, activeTab, settings, setSettings, counts, personalFiles, loadedFiles, receiveIndex, pausedSupported, albumSupported,
     personalRecall, setPersonalRecall, createSignal, setCreateSignal, refreshSignal, searchSignal, setSearchSignal,
     openFileSignal, handleOpenMemoryFromReport, handleOpenMemoryInPlace, handleAutomationChanged,
   };
@@ -290,6 +296,16 @@ function GardenNavigation({
     { value: "about-me", label: "关于我" },
     { value: "projects", label: "项目约定" },
   ];
+  if (garden.albumSupported) {
+    tabs.push({ value: "album", label: home ? (
+      <span className="garden-tile garden-album oc-surface-card">
+        <Images size={28} strokeWidth={1.6} aria-hidden="true" />
+        <span className="text-section font-semibold text-fg">记忆相册</span>
+        <span aria-hidden="true" className="text-caption text-muted">素材与版本</span>
+        <ChevronRight size={15} strokeWidth={2} aria-hidden="true" />
+      </span>
+    ) : "相册" });
+  }
   return (
     <>
       <div className="garden-header">
@@ -301,7 +317,7 @@ function GardenNavigation({
         )}
         <h2 className="text-title font-semibold tracking-tight text-fg">
           {home ? "我的记忆" : view === "paused" ? "已暂停" : view === "habits" ? "做事习惯" : view === "personal" ? "个人偏好"
-            : view === "projects" ? "项目约定" : view === "about-me" ? "关于我" : "全部记忆"}
+            : view === "album" ? "记忆相册" : view === "projects" ? "项目约定" : view === "about-me" ? "关于我" : "全部记忆"}
         </h2>
         <GardenActions garden={garden} onOpenHelp={onOpenHelp} onNavigateView={onNavigateView} />
       </div>
@@ -330,7 +346,7 @@ function GardenNavigation({
         aria-label="记忆视图切换"
         value={activeTab}
         onValueChange={(next) =>
-          onNavigateView(next === "long-term" && home ? "habits" : (next as MemoryWorkspaceTab))
+          onNavigateView(next === "long-term" && home ? "habits" : (next as MemoryGardenView))
         }
         items={tabs}
         className={home ? "garden-collections" : undefined}
@@ -459,6 +475,11 @@ function MemoryWorkspaceBody({
             <MemoryProjectTab auth={auth} />
           </div>
         )}
+        {view === "album" && garden.albumSupported && (
+          <LazyBoundary fallback={<p className="py-4 text-muted">正在打开记忆相册…</p>}>
+            <MemoryAlbum auth={auth} />
+          </LazyBoundary>
+        )}
         {view === "paused" && (
           <MemoryPausedPanel auth={auth} agentId={UNIFIED_MEMORY_AGENT_ID}
             memorySession={memorySession} onChanged={handleAutomationChanged} />
@@ -570,7 +591,7 @@ function AuthenticatedMemoryWorkspace({
   );
 }
 
-export type MemoryGardenView = MemoryWorkspaceTab | "home" | "personal" | "habits" | "paused";
+export type MemoryGardenView = MemoryWorkspaceTab | "home" | "personal" | "habits" | "paused" | "album";
 
 function Collection({ name, picture, count }: {
   name: string; picture: "heart" | "notes" | "folder"; count?: number;

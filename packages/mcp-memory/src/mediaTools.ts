@@ -19,6 +19,7 @@ import {
   isManagedAgentRuntime,
   readMemoryTurnPolicy,
 } from '@openclaude/storage'
+import { explicitMediaScope } from './explicitMediaScope.js'
 import { policySessionKey, skillIdentitySettings } from './memoryRuntimeSettings.js'
 import {
   type ContainerHostPathOptions,
@@ -33,6 +34,8 @@ export interface MediaEmbeddingRecord {
   mimeType: string
   pageStart: number | null
   pageEnd: number | null
+  startSec?: number
+  endSec?: number
   sizeBytes: number
   mtimeMs: number
   createdAt: number
@@ -55,6 +58,8 @@ export interface MediaSearchHit {
   mimeType: string
   pageStart: number | null
   pageEnd: number | null
+  startSec?: number
+  endSec?: number
   sizeBytes: number
   mtimeMs: number
   sha256: string
@@ -307,8 +312,9 @@ export function formatMediaSearchResult(query: string, res: MediaSearchResult): 
   const lines = [`status=ok hits=${sorted.length}`]
   sorted.forEach((hit, idx) => {
     const pages = formatPageRange(hit.pageStart, hit.pageEnd)
-    // Audio/video embeddings currently represent the entire file, not a timed excerpt.
-    const location = /^(audio|video)\//.test(hit.mimeType) ? '00:00 起 · 整段' : pages
+    const location = /^(audio|video)\//.test(hit.mimeType)
+      ? hit.startSec != null && hit.endSec != null ? `${hit.startSec}s–${hit.endSec}s` : '00:00 起 · 整段'
+      : pages
     const meta = [hit.mimeType, location].filter(Boolean).join(', ')
     const sha = hit.sha256 ? ` sha256=${hit.sha256.slice(0, 12)}` : ''
     lines.push(`${idx + 1}. ${hit.filePath} (${meta}) score=${hit.score.toFixed(3)}${sha}`)
@@ -410,20 +416,23 @@ export async function handleMediaSearch(
     const stillAllowed = mediaSearchGuard(deps?.env)
     const denied = () => toolError('media_search: 当前会话不允许检索历史媒体')
     if (!(await stillAllowed())) return denied()
+    const scope = await explicitMediaScope(deps?.env, stillAllowed)
+    if (!scope || !(await stillAllowed())) return denied()
     const searchFn = deps?.searchFn ?? (await loadStorageMediaApi()).searchMediaByQuery
     const provider = resolveOptionalEmbeddingProvider(deps)
     const result = await searchFn(query, {
       topK,
       existingIndexOnly: true,
-      allowPath: allowMediaPath,
+      candidates: scope.candidates,
+      allowPath: path => allowMediaPath(path) && (scope.candidates?.has(path) ?? true),
       stillAllowed,
       mimePrefix,
       provider,
     })
     if (!(await stillAllowed())) return denied()
-    return toolOk(formatMediaSearchResult(query, {
-      ...result, hits: result.hits.filter(hit => allowMediaPath(hit.filePath)),
-    }))
+    const hits = await scope.verify(result.hits.filter(hit => allowMediaPath(hit.filePath)))
+    if (!hits || !(await stillAllowed())) return denied()
+    return toolOk(formatMediaSearchResult(query, { ...result, hits }))
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     logErr(`[mcp-memory] media_search failed: ${msg}`)

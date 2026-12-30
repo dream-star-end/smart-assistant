@@ -122,7 +122,7 @@ const BLOCKED_FOR_USER_RULES: readonly BlockedForUserRule[] = [
   },
   // 内存/技能与 Clarvy 上下文健康/清理/记忆归档箱(OCV5-859):host singleton 兜底拦截
   {
-    re: /^\/api\/agents\/[^/]+\/memory\/(memory|user|usage|context|files\/[^/]+|archive(\/restore)?)$/,
+    re: /^\/api\/agents\/[^/]+\/memory\/(memory|user|usage|context|media|files\/[^/]+|archive(\/restore)?)$/,
     label: '/api/agents/:id/memory/*',
   },
   {

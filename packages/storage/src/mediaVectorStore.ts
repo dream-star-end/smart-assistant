@@ -1,7 +1,7 @@
 /**
  * Multimodal Media Vector Store (OCV5-1225 Phase 1.2)
  *
- * Stores cross-modal embeddings (images, <=6-page PDF chunks, audio, <=120s short video)
+ * Stores cross-modal embeddings (images, <=6-page PDF chunks, Office, audio/video clips)
  * inside sessions.db using sqlite-vec (`media_vec`) + metadata table (`media_embeddings`).
  *
  * Shares the embedding index identity lifecycle with `vectorStore.ts`: switching
@@ -11,13 +11,12 @@
 
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open, readFile, realpath, stat } from 'node:fs/promises'
+import { open, realpath, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type Database from 'better-sqlite3'
 import * as sqliteVec from 'sqlite-vec'
 import {
   type EmbeddingProvider,
-  type MultimodalEmbeddingInput,
   type MultimodalEmbeddingProvider,
   currentEmbeddingProvider,
   getEmbeddingProvider,
@@ -26,20 +25,20 @@ import {
 } from './embedding.js'
 import {
   MEDIA_DEFAULT_MAX_FILE_BYTES,
-  MEDIA_PDF_MAX_PAGES_PER_CHUNK,
   MEDIA_VIDEO_MAX_DURATION_SEC,
   type MediaChunk,
+  OFFICE_MIME,
   type PdfChunkSplitter,
-  defaultPdfChunkSplitter,
   inferMediaMimeFromPath,
   isSupportedMediaMime,
-  isVideoMediaMime,
   normalizeMediaMime,
-  parseMp4DurationSeconds,
-  probeVideoDurationWithFfprobe,
 } from './mediaChunker.js'
+import { embedChunks, embedMediaQuery } from './mediaEmbed.js'
+import { mediaBytes, prepareMedia, snapshot } from './mediaEvidence.js'
+import { type MediaWrite, beginMediaWrite, cancelMediaWrites } from './mediaIndexLease.js'
+import { eraseContent, hasMediaSources, initMediaSources, registerSource, releaseSource } from './mediaSources.js'
 import { getSessionsDb } from './sessionsDb.js'
-import { closestMediaChunks, mediaScope } from './mediaVectorScope.js'
+import { type RankedChunk, closestMediaChunks, mediaScope, mediaTimes } from './mediaVectorScope.js'
 import { initVectorStore, notePersistentVectorMutation } from './vectorStore.js'
 
 // ── Public Types ─────────────────────────────────────────
@@ -51,6 +50,8 @@ export interface MediaEmbeddingRecord {
   mimeType: string
   pageStart: number | null
   pageEnd: number | null
+  startSec?: number
+  endSec?: number
   sizeBytes: number
   mtimeMs: number
   createdAt: number
@@ -73,6 +74,8 @@ export interface MediaSearchHit {
   mimeType: string
   pageStart: number | null
   pageEnd: number | null
+  startSec?: number
+  endSec?: number
   sizeBytes: number
   mtimeMs: number
   sha256: string
@@ -86,6 +89,9 @@ export interface MediaSearchResult {
 }
 
 export interface IndexMediaOptions {
+  signal?: AbortSignal
+  stillAllowed?: () => Promise<boolean>
+  expectedSha256?: string
   provider?: EmbeddingProvider | null
   mimeType?: string
   maxFileBytes?: number
@@ -95,6 +101,7 @@ export interface IndexMediaOptions {
 }
 
 export interface SearchMediaOptions {
+  queryImage?: { mimeType: string; data: Buffer }
   topK?: number
   mimePrefix?: string
   provider?: EmbeddingProvider | null
@@ -196,6 +203,7 @@ function cosineDistanceToScore(distance: number): number {
 function rowToRecord(row: MediaEmbeddingRow): MediaEmbeddingRecord {
   return {
     id: row.id,
+    ...mediaTimes(row.id),
     sha256: row.sha256,
     filePath: row.file_path,
     mimeType: row.mime_type,
@@ -282,6 +290,7 @@ export async function initMediaVectorStore(
   const db = await initVectorStore(dimensions, provider)
   _sqliteVecLoadedDbs.add(db)
   ensureMediaMetadataSchema(db)
+  initMediaSources(db)
 
   const exists = tableExists(db, 'media_vec')
   if (!exists) {
@@ -289,7 +298,7 @@ export async function initMediaVectorStore(
   } else if (_mediaVecDb !== db || _mediaVecDimensions !== dimensions) {
     if (!mediaVecMatchesDimensions(db, dimensions)) {
       db.transaction(() => {
-        db.exec('DROP TABLE IF EXISTS media_vec; DELETE FROM media_embeddings;')
+        db.exec('DROP TABLE IF EXISTS media_vec; DELETE FROM media_embeddings; DELETE FROM media_sources;')
         createMediaVecTable(db, dimensions)
       })()
     }
@@ -335,25 +344,7 @@ function tryReuseExistingMediaSha(
     return null
   }
 
-  db.transaction(() => {
-    const staleAtPath = db
-      .prepare('SELECT id FROM media_embeddings WHERE file_path = ? AND sha256 != ?')
-      .all(targetPath, sha256) as Array<{ id: string }>
-    if (staleAtPath.length > 0) {
-      const delVec = db.prepare('DELETE FROM media_vec WHERE id = ?')
-      const delMeta = db.prepare('DELETE FROM media_embeddings WHERE id = ?')
-      for (const row of staleAtPath) {
-        delVec.run(row.id)
-        delMeta.run(row.id)
-      }
-      notePersistentVectorMutation(db)
-    }
-    db.prepare('UPDATE media_embeddings SET file_path = ?, mtime_ms = ? WHERE sha256 = ?').run(
-      targetPath,
-      mtimeMs,
-      sha256,
-    )
-  })()
+  if (registerSource(db, targetPath, sha256, mtimeMs)) notePersistentVectorMutation(db)
 
   return existingRows.map((row) => ({
     ...rowToRecord(row),
@@ -362,51 +353,7 @@ function tryReuseExistingMediaSha(
   }))
 }
 
-async function prepareChunksForMedia(
-  targetPath: string,
-  mimeType: string,
-  buf: Buffer,
-  opts?: IndexMediaOptions,
-): Promise<{ ok: true; chunks: MediaChunk[] } | { ok: false; reason: string }> {
-  if (isVideoMediaMime(mimeType)) {
-    const maxSec = opts?.maxVideoDurationSec ?? MEDIA_VIDEO_MAX_DURATION_SEC
-    const durationSec = opts?.videoDurationProbe
-      ? await opts.videoDurationProbe(targetPath, mimeType)
-      : (parseMp4DurationSeconds(buf) ?? (await probeVideoDurationWithFfprobe(targetPath)))
-    if (durationSec !== null && durationSec > maxSec) {
-      return { ok: false, reason: 'video_duration_exceeded' }
-    }
-    return {
-      ok: true,
-      chunks: [{ mimeType, data: buf, pageStart: null, pageEnd: null }],
-    }
-  }
-
-  if (mimeType === 'application/pdf') {
-    const splitter = opts?.pdfSplitter ?? defaultPdfChunkSplitter
-    const split = await splitter(targetPath, MEDIA_PDF_MAX_PAGES_PER_CHUNK)
-    if (!split) {
-      return { ok: false, reason: 'pdf_split_unavailable' }
-    }
-    if (split.chunks.length === 0) {
-      return { ok: false, reason: 'empty_pdf' }
-    }
-    return { ok: true, chunks: split.chunks }
-  }
-
-  return {
-    ok: true,
-    chunks: [{ mimeType, data: buf, pageStart: null, pageEnd: null }],
-  }
-}
-
-// ── Indexing ─────────────────────────────────────────────
-
-/**
- * Index a local media file (image, PDF, audio, or short video) into `media_vec`.
- * Fail-soft: unsupported MIME types, oversized files, >120s videos, unavailable PDF splitters,
- * or non-multimodal providers return `{ status: 'skipped', reason }` without throwing.
- */
+/** Index a source snapshot, retaining separately revocable aliases for identical originals. */
 export async function indexMediaFile(
   filePath: string,
   opts?: IndexMediaOptions,
@@ -415,7 +362,15 @@ export async function indexMediaFile(
     return skippedResult(filePath, 'invalid_file_path')
   }
   const targetPath = resolve(filePath)
+  const lease = beginMediaWrite(targetPath, opts)
+  try {
+    return await indexSnapshot(targetPath, lease, opts)
+  } finally {
+    lease.done()
+  }
+}
 
+async function indexSnapshot(targetPath: string, lease: MediaWrite, opts?: IndexMediaOptions): Promise<MediaIndexResult> {
   const provider = resolveMultimodalProvider(opts?.provider)
   if (!provider) {
     return skippedResult(targetPath, 'multimodal_provider_unavailable')
@@ -427,7 +382,14 @@ export async function indexMediaFile(
     return skippedResult(targetPath, 'unsupported_mime', mimeType ? { mimeType } : undefined)
   }
 
-  const maxBytes = opts?.maxFileBytes ?? MEDIA_DEFAULT_MAX_FILE_BYTES
+  // Extending format discovery must not automatically transmit Office files
+  // or longer recordings through the legacy, non-scoped inbound index hook.
+  const managed = !!opts?.expectedSha256 && !!opts.stillAllowed
+  if (!managed && Object.values(OFFICE_MIME).includes(mimeType)) {
+    return skippedResult(targetPath, 'managed_source_required', { mimeType })
+  }
+  const maxBytes = opts?.maxFileBytes ?? (managed ? mediaBytes(mimeType) : MEDIA_DEFAULT_MAX_FILE_BYTES)
+  if (opts?.signal?.aborted) return skippedResult(targetPath, 'cancelled')
   let fileStat: Awaited<ReturnType<typeof stat>>
   try {
     fileStat = await stat(targetPath)
@@ -444,20 +406,11 @@ export async function indexMediaFile(
     return skippedResult(targetPath, 'file_too_large', { mimeType })
   }
 
-  let buf: Buffer
-  try {
-    buf = await readFile(targetPath)
-  } catch {
-    return skippedResult(targetPath, 'file_read_failed', { mimeType })
-  }
-  if (buf.byteLength === 0) {
-    return skippedResult(targetPath, 'empty_file', { mimeType })
-  }
-  if (buf.byteLength > maxBytes) {
-    return skippedResult(targetPath, 'file_too_large', { mimeType })
-  }
-
+  const buf = await snapshot(targetPath, maxBytes, opts?.signal).catch(() => null)
+  if (!buf) return skippedResult(targetPath, 'file_read_failed', { mimeType })
   const sha256 = createHash('sha256').update(buf).digest('hex')
+  if (!lease.match(sha256, fileStat)) return skippedResult(targetPath, 'digest_mismatch')
+  if (!await lease.allowed()) return skippedResult(targetPath, 'cancelled')
   const mtimeMs = Math.trunc(fileStat.mtimeMs)
   const sizeBytes = buf.byteLength
 
@@ -468,7 +421,9 @@ export async function indexMediaFile(
     return skippedResult(targetPath, 'vector_store_unavailable', { mimeType, sha256 })
   }
 
-  const deduped = tryReuseExistingMediaSha(db, sha256, targetPath, mtimeMs)
+  if (!await lease.allowed()) return skippedResult(targetPath, 'cancelled')
+  const deduped = db.transaction(() => indexMatches(db, provider)
+    ? tryReuseExistingMediaSha(db, sha256, targetPath, mtimeMs) : null).immediate()
   if (deduped) {
     return {
       status: 'deduped',
@@ -481,12 +436,14 @@ export async function indexMediaFile(
     }
   }
 
-  const prepared = await prepareChunksForMedia(targetPath, mimeType, buf, opts)
+  const prepared = await prepareMedia(targetPath, mimeType, buf, managed ? opts : {
+    ...opts, maxVideoDurationSec: opts?.maxVideoDurationSec ?? MEDIA_VIDEO_MAX_DURATION_SEC,
+  })
   if (!prepared.ok) {
     return skippedResult(targetPath, prepared.reason, { mimeType, sha256 })
   }
 
-  return embedPreparedMedia(db, provider, prepared.chunks, {
+  return embedPreparedMedia(db, provider, prepared.chunks, lease, opts?.signal, {
     filePath: targetPath, mimeType, sha256, mtimeMs, sizeBytes,
   })
 }
@@ -495,19 +452,16 @@ async function embedPreparedMedia(
   db: Database.Database,
   provider: MultimodalEmbeddingProvider,
   chunks: MediaChunk[],
+  lease: MediaWrite,
+  signal: AbortSignal | undefined,
   source: Pick<MediaEmbeddingRecord, 'filePath' | 'mimeType' | 'sha256' | 'mtimeMs' | 'sizeBytes'>,
 ): Promise<MediaIndexResult> {
   const { filePath: targetPath, mimeType, sha256, mtimeMs, sizeBytes } = source
-  const inputs: MultimodalEmbeddingInput[] = chunks.map((chunk) => ({
-    parts: [{ inlineData: {
-      mimeType: normalizeMediaMime(chunk.mimeType),
-      data: chunk.data.toString('base64'),
-    } }],
-  }))
-
   let rawVectors: Float32Array[]
   try {
-    rawVectors = await provider.embedMultimodal(inputs, 'document')
+    const vectors = await embedChunks(provider, chunks, lease, signal)
+    if (!vectors) return skippedResult(targetPath, 'cancelled')
+    rawVectors = vectors
   } catch {
     return skippedResult(targetPath, 'embedding_failed', {
       mimeType,
@@ -530,10 +484,13 @@ async function embedPreparedMedia(
   const normalizedVectors = rawVectors.map((vec) => l2Normalize(vec))
   const now = Date.now()
   const records: MediaEmbeddingRecord[] = chunks.map((chunk, i) => ({
-    id: buildMediaChunkId(sha256, chunk.pageStart, chunk.pageEnd, i, chunks.length),
+    id: chunk.startSec !== undefined && chunk.endSec !== undefined
+      ? `${sha256}:t${chunk.startSec}_${chunk.endSec}`
+      : buildMediaChunkId(sha256, chunk.pageStart, chunk.pageEnd, i, chunks.length),
     sha256,
     filePath: targetPath,
-    mimeType: normalizeMediaMime(chunk.mimeType),
+    mimeType,
+    ...(chunk.startSec !== undefined ? { startSec: chunk.startSec, endSec: chunk.endSec } : {}),
     pageStart: chunk.pageStart,
     pageEnd: chunk.pageEnd,
     sizeBytes,
@@ -541,16 +498,11 @@ async function embedPreparedMedia(
     createdAt: now,
   }))
 
-  db.transaction(() => {
-    const staleRows = db
-      .prepare('SELECT id FROM media_embeddings WHERE sha256 = ? OR file_path = ?')
-      .all(sha256, targetPath) as Array<{ id: string }>
-    const delVec = db.prepare('DELETE FROM media_vec WHERE id = ?')
-    const delMeta = db.prepare('DELETE FROM media_embeddings WHERE id = ?')
-    for (const row of staleRows) {
-      delVec.run(row.id)
-      delMeta.run(row.id)
-    }
+  if (!await lease.allowed()) return skippedResult(targetPath, 'cancelled')
+  const committed = db.transaction(() => {
+    if (!indexMatches(db, provider)) return false
+    registerSource(db, targetPath, sha256, mtimeMs)
+    eraseContent(db, sha256)
 
     const insVec = db.prepare('INSERT INTO media_vec (id, embedding) VALUES (?, ?)')
     const insMeta = db.prepare(`
@@ -574,7 +526,9 @@ async function embedPreparedMedia(
       )
     }
     notePersistentVectorMutation(db)
-  })()
+    return true
+  }).immediate()
+  if (!committed) return skippedResult(targetPath, 'provider_changed')
 
   return {
     status: 'indexed',
@@ -605,6 +559,32 @@ async function openSearchIndex(provider: EmbeddingProvider, existingOnly?: boole
     _sqliteVecLoadedDbs.add(db)
   }
   return db
+}
+
+// Coverage check for incremental backfill. No network access, file reads or
+// database upgrades; this is index presence only, never evidence of live ownership.
+export async function existingMediaPaths(
+  paths: ReadonlyMap<string, string>, provider: EmbeddingProvider,
+): Promise<Set<string>> {
+  const found = new Set<string>()
+  if (!paths.size) return found
+  try {
+    const db = await openSearchIndex(provider, true)
+    if (!db) return found
+    const sources = hasMediaSources(db)
+    const matches = db.prepare<[string, string, number], { n: number }>(`
+      SELECT COUNT(*) n FROM media_embeddings m
+      ${sources ? 'JOIN media_sources s USING(sha256)' : ''}
+      LEFT JOIN media_vec v ON v.id=m.id
+      WHERE ${sources ? 's' : 'm'}.file_path=? AND m.sha256=?
+      HAVING COUNT(*)=COUNT(v.id) AND MIN(length(v.embedding))=?`)
+    for (const [path, digest] of paths) {
+      if (matches.get(path, digest, provider.dimensions * 4)?.n) found.add(path)
+    }
+  } catch {
+    return new Set<string>()
+  }
+  return found
 }
 
 // Metadata alone cannot distinguish a same-size replacement. Hash only the ranked
@@ -645,7 +625,7 @@ export async function searchMediaByQuery(
   if (!provider) return { status: 'degraded', reason: 'multimodal_provider_unavailable', hits: [] }
 
   const trimmed = query.trim()
-  if (!trimmed) {
+  if (!trimmed && !opts?.queryImage) {
     return { status: 'ok', hits: [] }
   }
 
@@ -673,7 +653,7 @@ export async function searchMediaByQuery(
   let queryVec: Float32Array
   try {
     if (opts?.signal?.aborted) return { status: 'ok', hits: [] }
-    const [rawVec] = await provider.embed([trimmed], 'query', opts?.signal)
+    const [rawVec] = await embedMediaQuery(provider, trimmed, opts?.queryImage, opts?.signal)
     if (!rawVec || rawVec.length !== provider.dimensions) {
       return { status: 'degraded', reason: 'embedding_dimension_mismatch', hits: [] }
     }
@@ -684,8 +664,11 @@ export async function searchMediaByQuery(
 
   if (opts?.stillAllowed && !(await opts.stillAllowed())) return { status: 'ok', hits: [] }
   if (opts?.signal?.aborted || (existing && !indexMatches(db, provider))) return { status: 'ok', hits: [] }
-  const scope = files && closestMediaChunks(files, queryVec)
-  return verifiedHits(db, queryVec, topK, mimePrefix, opts?.allowPath, scope, opts?.signal)
+  const scope = files && closestMediaChunks(files, queryVec, trimmed)
+  const result = await verifiedHits(db, queryVec, topK, mimePrefix, opts?.allowPath, scope, opts?.signal)
+  if (opts?.stillAllowed && !(await opts.stillAllowed())) return { status: 'ok', hits: [] }
+  if (opts?.signal?.aborted || !indexMatches(db, provider)) return { status: 'ok', hits: [] }
+  return result
 }
 
 async function verifiedHits(
@@ -694,11 +677,11 @@ async function verifiedHits(
   topK: number,
   mimePrefix: string,
   allowPath?: SearchMediaOptions['allowPath'],
-  scopedRows?: Array<{ id: string; distance: number }>,
+  scopedRows?: RankedChunk[],
   signal?: AbortSignal,
 ): Promise<MediaSearchResult> {
   const fetchK = Math.min(200, Math.max(topK * 5, 50))
-  const vecRows = scopedRows ?? db
+  const vecRows: RankedChunk[] = scopedRows ?? db
     .prepare(
       `SELECT id, distance
        FROM media_vec
@@ -723,24 +706,37 @@ async function verifiedHits(
 
   const metaById = new Map(metaRows.map(row => [row.id, row]))
   const verified = new Map<string, boolean>()
+  const aliases = hasMediaSources(db)
+    ? db.prepare<[string], { file_path: string; mtime_ms: number }>(
+      'SELECT file_path, mtime_ms FROM media_sources WHERE sha256=? ORDER BY rowid DESC')
+    : null
   const hits: MediaSearchHit[] = []
   for (const vecRow of vecRows) {
     if (signal?.aborted) return { status: 'ok', hits: [] }
     const meta = metaById.get(vecRow.id)
-    if (!meta) continue
-    if (mimePrefix && !meta.mime_type.toLowerCase().startsWith(mimePrefix)) continue
-    const key = `${meta.sha256}:${meta.file_path}`
-    if (!verified.has(key)) verified.set(key, await fileMatches(meta, allowPath, signal))
-    if (!verified.get(key)) continue
-    const { createdAt: _, ...record } = rowToRecord(meta)
-    hits.push({ ...record, score: cosineDistanceToScore(vecRow.distance) })
+    if (!meta || (mimePrefix && !meta.mime_type.toLowerCase().startsWith(mimePrefix))) continue
+    // A scoped winner is a single authorised path. Only unscoped searches
+    // can fall back to another locator when a copy was removed from disk.
+    const paths = vecRow.file_path !== undefined
+      ? [{ file_path: vecRow.file_path, mtime_ms: vecRow.mtime_ms! }]
+      : aliases?.all(meta.sha256) ?? [{ file_path: meta.file_path, mtime_ms: meta.mtime_ms }]
+    for (const ref of paths) {
+      const row = { ...meta, ...ref }
+      const key = `${row.sha256}:${row.file_path}`
+      if (!verified.has(key)) verified.set(key, await fileMatches(row, allowPath, signal))
+      if (!verified.get(key)) continue
+      const { createdAt: _, ...record } = rowToRecord(row)
+      hits.push({ ...record, score: cosineDistanceToScore(vecRow.distance) })
+      break
+    }
     if (hits.length === topK) break
   }
-
-  const stillIndexed = db.prepare('SELECT 1 FROM media_embeddings WHERE id = ? AND file_path = ? AND sha256 = ?')
+  const stillIndexed = db.prepare(aliases
+    ? 'SELECT 1 FROM media_embeddings m JOIN media_sources s USING(sha256) WHERE m.id=? AND s.file_path=? AND m.sha256=?'
+    : 'SELECT 1 FROM media_embeddings WHERE id=? AND file_path=? AND sha256=?')
   return {
     status: 'ok',
-    hits: hits.filter(hit => stillIndexed.get(hit.id, hit.filePath, hit.sha256)),
+    hits: hits.filter(hit => (!allowPath || allowPath(hit.filePath)) && stillIndexed.get(hit.id, hit.filePath, hit.sha256)),
   }
 }
 
@@ -750,9 +746,10 @@ async function verifiedHits(
  * Delete all indexed media vectors and metadata rows associated with `filePath`.
  * Returns the number of deleted chunk records.
  */
-export async function deleteMediaVectorsByPath(filePath: string): Promise<number> {
+export async function deleteMediaVectorsByPath(filePath: string, expectedSha256?: string): Promise<number> {
   if (!filePath || !filePath.trim()) return 0
   const targetPath = resolve(filePath)
+  cancelMediaWrites(targetPath, expectedSha256)
   const db = await getSessionsDb()
   if (!tableExists(db, 'media_embeddings')) return 0
 
@@ -762,21 +759,10 @@ export async function deleteMediaVectorsByPath(filePath: string): Promise<number
     _sqliteVecLoadedDbs.add(db)
   }
 
-  const deleted = db.transaction((): number => {
-    const rows = db
-      .prepare('SELECT id FROM media_embeddings WHERE file_path = ? OR file_path = ?')
-      .all(targetPath, filePath) as Array<{ id: string }>
-    if (rows.length === 0) return 0
-
-    const delMeta = db.prepare('DELETE FROM media_embeddings WHERE id = ?')
-    const delVec = hasVecTable ? db.prepare('DELETE FROM media_vec WHERE id = ?') : null
-    for (const row of rows) {
-      delVec?.run(row.id)
-      delMeta.run(row.id)
-    }
-    notePersistentVectorMutation(db)
-    return rows.length
-  })()
-
-  return deleted
+  initMediaSources(db)
+  return db.transaction(() => {
+    const count = releaseSource(db, targetPath, expectedSha256, hasVecTable)
+    if (count) notePersistentVectorMutation(db)
+    return count
+  }).immediate()
 }

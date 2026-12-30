@@ -57,7 +57,7 @@ import { wantsPersonalRecall } from './engine/semanticIndex.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { recordProvidedMemoryHints } from './session/turnMemory.js'
-import { bindSubmitRecall, clearTaskHint, pinTaskHint, shouldEnableImplicitMemoryRecall } from './session/recallTrace.js'
+import { bindSubmitRecall, clearTaskHint, shouldEnableImplicitMemoryRecall } from './session/recallTrace.js'
 
 export { shouldEnableImplicitMemoryRecall }
 import type { ContextTurnHandle } from './contextAuthority.js'
@@ -636,6 +636,7 @@ async function prepareSubmitContext(turn: SerializedSubmit, args: {
   const contextPrepDeps = inputs.context({ buildModeTitle, withBuildModeWorkflow })
   const recall = bindSubmitRecall({
     session, inputs, turnUserText, memoryTurnPolicy, logicalTurnAbort, promptScope, bindHints, continuity, narrow,
+    mediaInput: opts?.taskMediaInput,
   })
   resources.recall = recall
   const prep = await prepareSubmitRunnerPayload({
@@ -645,8 +646,8 @@ async function prepareSubmitContext(turn: SerializedSubmit, args: {
   if (prep.effectiveMasterHistoricalMessages) resources.postTurnHistoricalMessages = prep.effectiveMasterHistoricalMessages
   const assistantTail = skipEfficiencyNote || consumingModelSwitch ? undefined : await inputs.readTail()
   if (recall.turnRecall) await recall.turnRecall
-  const taskResult = await recall.task?.ready?.()
-  return { inputs, prep, assistantTail, recall, taskResult }
+  const pinHints = await recall.ready()
+  return { inputs, prep, assistantTail, recall, pinHints }
 }
 
 type PreparedSubmit = Awaited<ReturnType<typeof prepareSubmitContext>>
@@ -659,7 +660,7 @@ function finalizeSubmitTail(session: AgentSession, prepared: PreparedSubmit) {
   if (assistantTail?.withoutMemory !== undefined && !recall.current()) {
     assistantTail = { ...assistantTail, text: assistantTail.withoutMemory ?? '', providedMemoryCount: 0 }
   }
-  if (recall.turnRecall || recall.task || assistantTail?.providedMemoryCount || assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
+  if (recall.turnRecall || recall.task || recall.media || assistantTail?.providedMemoryCount || assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
   prepared.assistantTail = assistantTail
 }
 
@@ -684,10 +685,11 @@ async function cleanupSubmitContext(
   session: AgentSession, resources: SubmitResources, modelSwitch: SwitchAdmission, deps: SubmitCleanupDeps,
 ) {
   const { recall, contextTurn, memoryTurnPolicyLease, closeIdleWait, closeHelpLogical, pendingCheckpoint, checkpointAcked } = resources
-  if (recall?.turnRecall || recall?.task) {
+  if (recall?.turnRecall || recall?.task || recall?.media) {
     const provided = recall.provided()
     try {
       recall.task?.finish(recall.completed)
+      recall.media?.finish(recall.completed)
     } catch {
       log.warn('task memory feedback unavailable')
     }
@@ -938,9 +940,7 @@ async function runSerializedSubmit(turn: SerializedSubmit): Promise<void> {
     const effectiveOnEvent = wrapOnEventForHeadlessPermissionAutoDeny({ session, onEvent })
     const initial = inputs.withAssistantTail(prep.runnerPayload, assistantTail)
     const retries = consumingModelSwitch ? [] : prep.contextOverflowRetryInputs.map(input => inputs.withAssistantTail(input, assistantTail))
-    const task = prepared.recall.task
-    if (task?.ready) pinTaskHint(session, initial, retries, input =>
-      inputs.withAssistantTail(input, { text: task.handoff(prepared.taskResult) }), task.acknowledge)
+    prepared.pinHints(initial, retries)
     logicalTurnRun = host.runOneTurnWithRetry(
       session, initial, effectiveOnEvent, requestId, traceId, opts?.collabAgentPolicy, opts?.modelAuthority,
       opts?.replayLifecycle?.clientMessageId, opts?.dispatchContext, opts?.queueLifecycle, logicalTurnAbort.signal,
@@ -958,7 +958,7 @@ async function runSerializedSubmit(turn: SerializedSubmit): Promise<void> {
     const cleanupDeps = buildCleanupDeps(host)
     let idleFollowUp = false
     try {
-      if (resources.recall?.task) clearTaskHint(session)
+      if (resources.recall) clearTaskHint(session)
       await cleanupSubmitContext(session, resources, modelSwitch, cleanupDeps)
       await acquireBarrierPromise?.catch((err) => {
         log.debug('memory barrier await rejected during cleanup', { sessionKey: session.sessionKey, err: String(err) })
