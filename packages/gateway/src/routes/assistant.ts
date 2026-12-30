@@ -30,7 +30,7 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
   executeAction: typeof import('../assistant/actions.js').executeAssistantAction
   snapshotPeekProjection(): PeekProjection
   office?: Pick<AssistantOffice, 'handle'>
-  cluster?: Pick<AssistantClusterRuntime, 'handleHttp'>
+  cluster?: Pick<AssistantClusterRuntime, 'handleHttp' | 'wakeConfirmedNode' | 'onConfirmationRejected'>
   coordination?: PersonalCoordination
   inbox: AssistantCallbackInbox
   operations: AssistantOperations
@@ -195,6 +195,11 @@ export const ASSISTANT_ROUTES = [
   ),
   route('POST /api/assistant/cluster/edges', 'clusterCreateEdge', url => url.pathname === '/api/assistant/cluster/edges'),
   route(
+    'PATCH /api/assistant/cluster/edges/:id',
+    'clusterPatchEdge',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/edges\/([a-zA-Z0-9_-]+)$/),
+  ),
+  route(
     'DELETE /api/assistant/cluster/edges/:id',
     'clusterDeleteEdge',
     url => url.pathname.match(/^\/api\/assistant\/cluster\/edges\/([a-zA-Z0-9_-]+)$/),
@@ -204,6 +209,7 @@ export const ASSISTANT_ROUTES = [
     'clusterTestEdge',
     url => url.pathname.match(/^\/api\/assistant\/cluster\/edges\/([a-zA-Z0-9_-]+)\/test$/),
   ),
+  route('POST /api/assistant/cluster/relayout', 'clusterRelayout', url => url.pathname === '/api/assistant/cluster/relayout'),
   route('POST /api/assistant/cluster/command', 'clusterCommand', url => url.pathname === '/api/assistant/cluster/command'),
   route('GET /api/assistant/preferences', 'getPreferences', url => url.pathname === '/api/assistant/preferences'),
   route('PUT /api/assistant/preferences', 'updatePreferences', url => url.pathname === '/api/assistant/preferences'),

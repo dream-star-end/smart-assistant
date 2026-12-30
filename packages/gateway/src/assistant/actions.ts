@@ -71,8 +71,10 @@ const CLUSTER_ACTIONS = new Set([
   'clusterWakeNode',
   'clusterSteerNode',
   'clusterCreateEdge',
+  'clusterPatchEdge',
   'clusterDeleteEdge',
   'clusterTestEdge',
+  'clusterRelayout',
   'clusterCommand',
 ])
 
@@ -89,9 +91,16 @@ function handleClusterAction(
   const steerActiveJob =
     action === 'clusterSteerNode' && (io.inspectWorker || io.tryNativeSteer)
       ? async (jobId: string, message: string) => {
-          await executeWorkerSteer(io, userId, jobId, { message }, parent, (parentKey, input, opts) =>
+          const result = await executeWorkerSteer(io, userId, jobId, { message }, parent, (parentKey, input, opts) =>
             executeAssistantDispatch(io, req, userId, parentKey, input, opts),
           )
+          if (result.mode === 'cancel_and_redispatch') {
+            return {
+              replacedJobId: result.replacedJobId ?? jobId,
+              newJobId: result.jobId,
+            }
+          }
+          return undefined
         }
       : undefined
   return io.cluster.handleHttp(action, userId, id, body, steerActiveJob ? { steerActiveJob } : undefined)

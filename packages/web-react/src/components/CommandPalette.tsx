@@ -13,6 +13,7 @@ import {
   Minimize2,
   Monitor,
   Moon,
+  Network,
   Plus,
   Search,
   Share2,
@@ -140,6 +141,7 @@ export type CommandPaletteProps = {
   onOpenBoard?: () => void;
   onOpenSites?: () => void;
   onOpenExperts?: () => void;
+  onOpenCluster?: () => void;
   /** 可选：活态会话状态（与 Sidebar LiveActivityStrip 同源）。 */
   isSending?: (id: string) => boolean;
   liveTerminal?: (
@@ -272,6 +274,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         canOpenBoard: !!props.onOpenBoard,
         canOpenSites: !!props.onOpenSites,
         canOpenExperts: !!props.onOpenExperts,
+        canOpenCluster: !!props.onOpenCluster,
         canOpenManage: !!props.onOpenManage,
         canOpenQuickAsk: !!props.onOpenQuickAsk,
         canOpenSettings: !!props.onOpenSettings,
@@ -337,6 +340,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     props.onOpenBoard,
     props.onOpenSites,
     props.onOpenExperts,
+    props.onOpenCluster,
     props.onOpenManage,
     props.onOpenQuickAsk,
     props.onOpenSettings,
@@ -749,6 +753,7 @@ function runSimplePaletteCallback(id: PaletteActionId, props: CommandPaletteProp
     case "open-board": props.onOpenBoard?.(); return true;
     case "open-sites": props.onOpenSites?.(); return true;
     case "open-experts": props.onOpenExperts?.(); return true;
+    case "open-cluster": props.onOpenCluster?.(); return true;
     case "open-quick-ask": props.onOpenQuickAsk?.(); return true;
     case "open-settings": props.onOpenSettings?.(); return true;
     case "toggle-theme": props.onToggleTheme?.(); return true;
@@ -793,6 +798,7 @@ function renderActionIcon(id: PaletteActionId): ReactNode {
     case "new-project": return <Plus size={14} strokeWidth={1.75} />;
     case "move-session": return <FolderInput size={14} strokeWidth={1.75} />;
     case "open-home": return <House size={14} strokeWidth={1.75} />;
+    case "open-cluster": return <Network size={14} strokeWidth={1.75} />;
     case "open-memory": return <AtelierLazyIcon name="memory" size={15} />;
     case "open-cron": return <AtelierLazyIcon name="cron" size={15} />;
     case "open-settings": return <AtelierLazyIcon name="settings" size={15} />;
@@ -820,6 +826,7 @@ function actionBadgeTone(id: PaletteActionId): string {
   switch (id) {
     case "open-quick-ask":
     case "open-experts":
+    case "open-cluster":
     case "toggle-swarm":
     case "open-swarm-board":
     case "new-session":

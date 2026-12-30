@@ -14,6 +14,7 @@ import {
   isAssistantPrimarySessionId,
   isDelegateTerminalState,
   type AssistantArtifactRef,
+  type AssistantDispatchRequest,
   type AssistantDispatchResponse,
   type AssistantInflightItem,
   type AssistantInflightPushReason,
@@ -38,7 +39,9 @@ import { AssistantOffice } from './office.js'
 import { AssistantClusterRuntime } from './clusterRuntime.js'
 import { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantCallbackDelivery, resolveEffectiveNotifyPolicy } from './callbackDelivery.js'
-import type { DecisionRouter } from './decisionRouter.js'
+import { classifyHeuristically, type DecisionRouter } from './decisionRouter.js'
+import { personalRisk } from './autonomyDispatch.js'
+import { createPendingConfirmationOutcome } from './confirmations.js'
 import { fromSurface, inferWorkerPhase } from './inflight.js'
 import {
   broadcastAssistantInflightToWsClients,
@@ -512,18 +515,24 @@ function createAssistantSendFn(
   }
 }
 
+type AssistantDelegateWithFallbackFn = (
+  req: IncomingMessage,
+  input: Parameters<AssistantRoutesIo['delegate']>[1],
+  fallbackUserId?: string,
+) => ReturnType<AssistantRoutesIo['delegate']>
+
 function createAssistantDelegateFn(
   gw: Gateway,
   ports: RuntimePorts,
-): AssistantRoutesIo['delegate'] {
-  return async (req, input) => {
+): AssistantDelegateWithFallbackFn {
+  return async (req, input, fallbackUserId) => {
     const origin = parseOriginWebchatSessionKey(input.parentSessionKey)
     const port = ports.port()
     if (!origin || !port) {
       throw new AssistantError(409, 'PARENT_NOT_LIVE')
     }
     if (!gw.sessions.getByKey(input.parentSessionKey)) {
-      const hydrated = await hydrateColdAssistantParent(gw, req, origin, ports.uid)
+      const hydrated = await hydrateColdAssistantParent(gw, req, origin, ports.uid, fallbackUserId)
       if (!hydrated) throw new AssistantError(409, 'PARENT_NOT_LIVE')
     }
     const context = ports.delegation.contextHeader(req.headers, origin)
@@ -646,57 +655,220 @@ function createAssistantSessionFn(): AssistantRoutesIo['create'] {
   }
 }
 
-function createAssistantClusterBundle(opts: {
-  inbox: AssistantCallbackInbox
-  delegate: AssistantRoutesIo['delegate']
-  createSession: AssistantRoutesIo['create']
-  resolveModelForTier: (tier: keyof typeof ASSISTANT_DEFAULT_MODEL_MAP) => string | undefined
-  emitInflightPush: (userId: string, reason: AssistantInflightPushReason, jobId?: string) => void
-  warn: (error: unknown) => void
-  now?: () => number
-}) {
-  const ensureParentKey = async (userId: string, requested?: string): Promise<string> => {
-    const trimmed = requested?.trim()
-    if (trimmed) {
-      const origin = parseOriginWebchatSessionKey(trimmed)
-      if (origin && isAssistantPrimarySessionId(origin.peerId)) enableAssistantOrchestratorSession(trimmed)
-      return trimmed
+function buildClusterRiskDecision(
+  node: { targetAgentId: string; modelTier: 'fast' | 'balanced' | 'heavy' },
+  persisted: AssistantDispatchRequest,
+): AssistantRouteDecision {
+  const rule = classifyHeuristically(persisted)
+  return {
+    source: 'heuristic_rules',
+    latencyMs: 0,
+    routeAction: 'delegate_async',
+    routeActionConfidence: 1,
+    specialistKey: rule.specialistKey,
+    specialistConfidence: rule.specialistConfidence,
+    targetAgentId: node.targetAgentId || 'main',
+    complexityTier: node.modelTier === 'fast' ? 'light' : node.modelTier === 'heavy' ? 'heavy' : 'standard',
+    complexityConfidence: 1,
+    execMode: 'single_worker',
+    execModeConfidence: 1,
+    recommendedModel: null,
+    recommendedEffort: 'medium',
+    notifyPolicy: 'immediate',
+    riskAlert: true,
+    riskProbability: Math.max(0.85, rule.riskProbability),
+    injectionRisk: rule.injectionProbability >= 0.6,
+    injectionProbability: rule.injectionProbability,
+    escalatedByConfidence: false,
+  }
+}
+
+function enqueueClusterMainChatNotification(
+  opts: {
+    inbox: AssistantCallbackInbox
+    delivery: Pick<AssistantCallbackDelivery, 'nudge'>
+    pushChatAppsNotification?: (userId: string, input: MasterChatAppsPushInput) => void
+    warn: (error: unknown) => void
+    now?: () => number
+  },
+  input: { userId: string; nodeId: string; nodeName: string; summary: string; isError?: boolean },
+): void {
+  const primary = opts.inbox.getPrimarySession(input.userId)
+  const originKey = primary
+    ? `agent:${primary.agentId}:webchat:dm:${primary.sessionId}`
+    : opts.inbox.modes().find(m => m.userId === input.userId)?.sessionKey
+  if (!originKey) return
+  const prefs = opts.inbox.getPreferences(input.userId)
+  const nowMs = opts.now ? opts.now() : Date.now()
+  const notifyPolicy = resolveEffectiveNotifyPolicy(
+    input.isError ? 'immediate' : prefs.defaultNotifyPolicy,
+    prefs,
+    { highRisk: Boolean(input.isError), nowMs },
+  )
+  const jobId = `cluster-notify-${input.nodeId}-${randomUUID().slice(0, 8)}`
+  const goal = input.isError ? `常驻集群异常：${input.nodeName}` : `常驻集群汇报：${input.nodeName}`
+  const { item, reused } = opts.inbox.enqueueCallback({
+    userId: input.userId,
+    originSessionKey: originKey,
+    jobId,
+    terminalVersion: 1,
+    notifyPolicy,
+    payload: {
+      jobId,
+      agentId: 'main',
+      goal,
+      ...(input.isError ? { error: input.summary } : { output: input.summary }),
+      _reconciled: true,
+    },
+  })
+  if (!reused && prefs.chatAppsSyncEnabled && item.notifyPolicy !== 'quiet_pill' && opts.pushChatAppsNotification) {
+    try {
+      opts.pushChatAppsNotification(input.userId, {
+        outboundId: `cb-${jobId}`,
+        kind: 'callback',
+        text: formatAssistantCallbackChatAppsText({
+          goal,
+          ...(input.isError ? { error: input.summary } : { output: input.summary }),
+        }),
+      })
+    } catch (err) {
+      opts.warn(err)
     }
-    const existing = opts.inbox.getPrimarySession(userId)
-    if (existing) {
-      const sk = `agent:${existing.agentId}:webchat:dm:${existing.sessionId}`
-      enableAssistantOrchestratorSession(sk)
-      return sk
-    }
-    const sessionId = `${ASSISTANT_PRIMARY_SESSION_PREFIX}${randomUUID()}`
-    const agentId = 'main'
-    const title = '个人助理'
-    await opts.createSession(userId, sessionId, title, agentId)
-    opts.inbox.setPrimarySession({ userId, sessionId, agentId, title })
-    const sk = `agent:${agentId}:webchat:dm:${sessionId}`
-    opts.inbox.setMode(userId, sk, true)
+  }
+  if (item.state === 'pending') {
+    opts.delivery.nudge(input.userId, originKey, item.notifyPolicy)
+  }
+}
+
+function lookupClusterDelegateJob(gw: Gateway, jobId: string) {
+  const snap =
+    typeof gw._ensureDelegateJobStore === 'function'
+      ? gw._ensureDelegateJobStore().snapshotOf(jobId)
+      : undefined
+  if (!snap) return undefined
+  const extracted = callbackPayloadFromDurableJob(snap)
+  const error = resolveReconcileError(snap, extracted.error)
+  return {
+    state: snap.state,
+    ...(extracted.output ? { summary: extracted.output } : {}),
+    ...(error ? { error } : {}),
+  }
+}
+
+async function checkClusterWakeRisk(
+  opts: {
+    inbox: AssistantCallbackInbox
+    emitInflightPush: (userId: string, reason: AssistantInflightPushReason, jobId?: string) => void
+    pushChatAppsNotification?: (userId: string, input: MasterChatAppsPushInput) => void
+    warn: (error: unknown) => void
+    now?: () => number
+  },
+  ensureParentKey: (userId: string, requested?: string) => Promise<string>,
+  input: {
+    userId: string
+    node: { id: string; name: string; targetAgentId: string; modelTier: 'fast' | 'balanced' | 'heavy' }
+    prompt: string
+  },
+) {
+  const prompt = input.prompt.trim()
+  if (!prompt || !personalRisk({ goal: prompt })) return undefined
+  const parentSessionKey = await ensureParentKey(input.userId)
+  const operationId = `cluster:${input.node.id}:${randomUUID()}`
+  const persisted: AssistantDispatchRequest = {
+    goal: prompt,
+    parentSessionKey,
+    targetAgentId: input.node.targetAgentId || 'main',
+    operationId,
+  }
+  const outcome = createPendingConfirmationOutcome(
+    opts,
+    input.userId,
+    operationId,
+    parentSessionKey,
+    persisted,
+    buildClusterRiskDecision(input.node, persisted),
+    'risk',
+  )
+  const confirmationId = outcome.shortCircuit.confirmationId
+  if (!confirmationId) return undefined
+  const record = opts.inbox.getConfirmation(confirmationId)
+  return {
+    confirmationId,
+    title: prompt.slice(0, 60) || `唤醒「${input.node.name}」高风险操作`,
+    reason: outcome.shortCircuit.confirmationReason ?? record?.reason ?? '高风险唤醒操作需要您确认后再执行。',
+    kind: 'risk' as const,
+    expiresAt: record?.expiresAt ?? (opts.now ? opts.now() : Date.now()) + 15 * 60_000,
+  }
+}
+
+async function ensureClusterParentKey(
+  opts: { inbox: AssistantCallbackInbox; createSession: AssistantRoutesIo['create'] },
+  userId: string,
+  requested?: string,
+): Promise<string> {
+  const trimmed = requested?.trim()
+  if (trimmed) {
+    const origin = parseOriginWebchatSessionKey(trimmed)
+    if (origin && isAssistantPrimarySessionId(origin.peerId)) enableAssistantOrchestratorSession(trimmed)
+    return trimmed
+  }
+  const existing = opts.inbox.getPrimarySession(userId)
+  if (existing) {
+    const sk = `agent:${existing.agentId}:webchat:dm:${existing.sessionId}`
     enableAssistantOrchestratorSession(sk)
     return sk
   }
+  const sessionId = `${ASSISTANT_PRIMARY_SESSION_PREFIX}${randomUUID()}`
+  const agentId = 'main'
+  const title = '个人助理'
+  await opts.createSession(userId, sessionId, title, agentId)
+  opts.inbox.setPrimarySession({ userId, sessionId, agentId, title })
+  const sk = `agent:${agentId}:webchat:dm:${sessionId}`
+  opts.inbox.setMode(userId, sk, true)
+  enableAssistantOrchestratorSession(sk)
+  return sk
+}
+
+function createAssistantClusterBundle(opts: {
+  gw: Gateway
+  inbox: AssistantCallbackInbox
+  delivery: Pick<AssistantCallbackDelivery, 'nudge'>
+  delegate: AssistantDelegateWithFallbackFn
+  createSession: AssistantRoutesIo['create']
+  resolveModelForTier: (tier: keyof typeof ASSISTANT_DEFAULT_MODEL_MAP) => string | undefined
+  emitInflightPush: (userId: string, reason: AssistantInflightPushReason, jobId?: string) => void
+  pushChatAppsNotification?: (userId: string, input: MasterChatAppsPushInput) => void
+  warn: (error: unknown) => void
+  now?: () => number
+}) {
+  const ensureParentKey = (userId: string, requested?: string) =>
+    ensureClusterParentKey(opts, userId, requested)
   const runtime = new AssistantClusterRuntime({
     store: opts.inbox.cluster,
     inbox: opts.inbox,
     resolveModelForTier: opts.resolveModelForTier,
+    lookupJob: jobId => lookupClusterDelegateJob(opts.gw, jobId),
+    checkWakeRisk: input => checkClusterWakeRisk(opts, ensureParentKey, input),
+    notifyMainChat: input => enqueueClusterMainChatNotification(opts, input),
     dispatchDelegate: async input => {
       const parentSessionKey = await ensureParentKey(input.userId, input.parentSessionKey)
-      const receipt = await opts.delegate({ headers: {} } as IncomingMessage, {
-        async: true,
-        goal: input.goal,
-        ...(input.context ? { context: input.context } : {}),
-        targetAgentId: input.targetAgentId || 'main',
-        parentSessionKey,
-        ...(input.model ? { model: input.model } : {}),
-        modelExplicit: false,
-        effort: 'medium',
-        execMode: 'single_worker',
-        callbackOnComplete: 'origin-inject',
-        idempotencyKey: input.operationId,
-      })
+      const receipt = await opts.delegate(
+        { headers: {} } as IncomingMessage,
+        {
+          async: true,
+          goal: input.goal,
+          ...(input.context ? { context: input.context } : {}),
+          targetAgentId: input.targetAgentId || 'main',
+          parentSessionKey,
+          ...(input.model ? { model: input.model } : {}),
+          modelExplicit: false,
+          effort: 'medium',
+          execMode: 'single_worker',
+          callbackOnComplete: 'origin-inject',
+          idempotencyKey: input.operationId,
+        },
+        input.userId,
+      )
       return { jobId: receipt.jobId }
     },
     emitPush: (uid, jobId) => opts.emitInflightPush(uid, 'cluster', jobId),
@@ -705,6 +877,14 @@ function createAssistantClusterBundle(opts: {
   })
   return {
     runtime,
+    isClusterJob(jobId: string): boolean {
+      try {
+        return runtime.isClusterJob(jobId)
+      } catch (err) {
+        opts.warn(err)
+        return false
+      }
+    },
     notifyMilestone(jobId: string, liveHint: string) {
       try {
         runtime.onMilestone(jobId, liveHint)
@@ -713,6 +893,7 @@ function createAssistantClusterBundle(opts: {
       }
     },
     notifyTerminal(job: DelegateJobSnapshot) {
+      if (mapTerminalState(job.state) === 'cancelled' && isSteeredReplacedJob(job.id)) return
       try {
         const extracted = callbackPayloadFromDurableJob(job)
         const error = resolveReconcileError(job, extracted.error)
@@ -839,7 +1020,16 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   const delegate = createAssistantDelegateFn(gw, ports)
   const createSession = createAssistantSessionFn()
   const clusterBundle = createAssistantClusterBundle({
-    inbox, delegate, createSession, resolveModelForTier, emitInflightPush, warn, now: ports.now,
+    gw,
+    inbox,
+    delivery,
+    delegate,
+    createSession,
+    resolveModelForTier,
+    emitInflightPush,
+    pushChatAppsNotification,
+    warn,
+    now: ports.now,
   })
 
   const resolveMilestoneUserId = createMilestoneUserIdResolver(gw, inbox)
@@ -852,6 +1042,12 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   })
 
   const onDelegateTerminal = (job: DelegateJobSnapshot) => {
+    if (clusterBundle.isClusterJob(job.id)) {
+      clearAssistantWorkerMilestone(job.id)
+      if (mapTerminalState(job.state) === 'cancelled' && isSteeredReplacedJob(job.id)) return
+      clusterBundle.notifyTerminal(job)
+      return
+    }
     reconcileDelegateTerminal(inbox, job, {
       goal: ports.resolveGoal?.(job.id),
       delivery,
@@ -861,7 +1057,6 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
       pushChatAppsNotification,
       now: ports.now,
     })
-    clusterBundle.notifyTerminal(job)
   }
   registerAssistantTerminalHook(gw, onDelegateTerminal)
   if (office && coordination) attachOffice(gw, {

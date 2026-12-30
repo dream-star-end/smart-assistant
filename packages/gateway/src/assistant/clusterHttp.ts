@@ -4,6 +4,7 @@ import type {
   ClusterCommandRequest,
   CreateClusterEdgeRequest,
   CreateClusterNodeRequest,
+  PatchClusterEdgeRequest,
   PatchClusterNodeRequest,
   SteerClusterNodeRequest,
   WakeClusterNodeRequest,
@@ -11,8 +12,16 @@ import type {
 import { AssistantError } from '../contracts/assistantErrors.js'
 import type { AssistantClusterStore } from './clusterStore.js'
 
+export interface ClusterSteerActiveJobResult {
+  readonly replacedJobId?: string
+  readonly newJobId?: string
+}
+
 export interface ClusterHttpHelpers {
-  readonly steerActiveJob?: (jobId: string, message: string) => Promise<void>
+  readonly steerActiveJob?: (
+    jobId: string,
+    message: string,
+  ) => Promise<ClusterSteerActiveJobResult | undefined>
 }
 
 export interface ClusterHttpDeps {
@@ -22,17 +31,35 @@ export interface ClusterHttpDeps {
     userId: string,
     nodeId: string,
     input?: WakeClusterNodeRequest,
-  ) => Promise<{ jobId: string; snapshot: AssistantClusterSnapshot }>
+  ) => Promise<{
+    jobId?: string
+    approvalPending?: boolean
+    confirmationId?: string
+    reply?: string
+    snapshot: AssistantClusterSnapshot
+  }>
   readonly steerNode: (
     userId: string,
     nodeId: string,
     input: SteerClusterNodeRequest,
-    steerActiveJob?: (jobId: string, message: string) => Promise<void>,
-  ) => Promise<{ snapshot: AssistantClusterSnapshot }>
+    steerActiveJob?: (jobId: string, message: string) => Promise<ClusterSteerActiveJobResult | undefined>,
+  ) => Promise<{ snapshot: AssistantClusterSnapshot; reply?: string }>
   readonly testEdge: (
     userId: string,
     edgeId: string,
-  ) => Promise<{ jobId: string; snapshot: AssistantClusterSnapshot }>
+  ) => Promise<{
+    jobId?: string
+    approvalPending?: boolean
+    confirmationId?: string
+    reply?: string
+    snapshot: AssistantClusterSnapshot
+  }>
+  readonly patchEdge: (
+    userId: string,
+    edgeId: string,
+    patch: PatchClusterEdgeRequest,
+  ) => AssistantClusterMutateResponse
+  readonly relayout: (userId: string) => AssistantClusterMutateResponse
   readonly handleCommand: (
     userId: string,
     input: ClusterCommandRequest,
@@ -135,6 +162,16 @@ function parseCreateEdgeBody(raw: unknown): CreateClusterEdgeRequest {
   }
 }
 
+function parsePatchEdgeBody(raw: unknown): PatchClusterEdgeRequest {
+  const body = requireBody(raw)
+  return {
+    label: optionalStringField(body, 'label', 64, 'INVALID_EDGE_LABEL'),
+    trigger: body.trigger as PatchClusterEdgeRequest['trigger'],
+    cooldownMinutes: body.cooldownMinutes as number | undefined,
+    maxHops: body.maxHops as number | undefined,
+  }
+}
+
 interface HttpContext {
   readonly deps: ClusterHttpDeps
   readonly userId: string
@@ -196,14 +233,25 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
       ...(prompt !== undefined ? { prompt } : {}),
       ...(reason !== undefined ? { reason } : {}),
     })
-    return { ok: true, jobId: res.jobId, snapshot: res.snapshot }
+    return {
+      ok: true,
+      ...(res.jobId !== undefined ? { jobId: res.jobId } : {}),
+      ...(res.approvalPending !== undefined ? { approvalPending: res.approvalPending } : {}),
+      ...(res.confirmationId !== undefined ? { confirmationId: res.confirmationId } : {}),
+      ...(res.reply !== undefined ? { reply: res.reply } : {}),
+      snapshot: res.snapshot,
+    }
   },
 
   clusterSteerNode: async ({ deps, userId, id, body, helpers }) => {
     if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
     const message = requiredStringField(requireBody(body), 'message', 2000, 'INVALID_STEER_MESSAGE')
     const res = await deps.steerNode(userId, id, { message }, helpers?.steerActiveJob)
-    return { ok: true, snapshot: res.snapshot }
+    return {
+      ok: true,
+      ...(res.reply !== undefined ? { reply: res.reply } : {}),
+      snapshot: res.snapshot,
+    }
   },
 
   clusterCreateEdge: async ({ deps, userId, body }) => {
@@ -218,6 +266,11 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     }
   },
 
+  clusterPatchEdge: async ({ deps, userId, id, body }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_EDGE_ID')
+    return deps.patchEdge(userId, id, parsePatchEdgeBody(body))
+  },
+
   clusterDeleteEdge: async ({ deps, userId, id }) => {
     if (!id) throw new AssistantError(400, 'INVALID_EDGE_ID')
     deps.store.deleteEdge(userId, id)
@@ -228,8 +281,17 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
   clusterTestEdge: async ({ deps, userId, id }) => {
     if (!id) throw new AssistantError(400, 'INVALID_EDGE_ID')
     const res = await deps.testEdge(userId, id)
-    return { ok: true, jobId: res.jobId, snapshot: res.snapshot }
+    return {
+      ok: true,
+      ...(res.jobId !== undefined ? { jobId: res.jobId } : {}),
+      ...(res.approvalPending !== undefined ? { approvalPending: res.approvalPending } : {}),
+      ...(res.confirmationId !== undefined ? { confirmationId: res.confirmationId } : {}),
+      ...(res.reply !== undefined ? { reply: res.reply } : {}),
+      snapshot: res.snapshot,
+    }
   },
+
+  clusterRelayout: async ({ deps, userId }) => deps.relayout(userId),
 
   clusterCommand: async ({ deps, userId, body }) => {
     const text = requiredStringField(requireBody(body), 'text', 1000, 'INVALID_COMMAND_TEXT')

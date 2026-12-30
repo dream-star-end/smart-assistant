@@ -106,12 +106,15 @@ export function AssistantDrawerHeader({
             type="button"
             data-product-control
             data-testid="assistant-cluster-open"
-            aria-label="集群"
-            title="集群"
+            aria-label="打开常驻集群"
+            title="打开常驻集群"
             onClick={onOpenCluster}
-            className={cn(controlBtn, 'px-0 text-muted hover:text-fg sm:min-w-8')}
+            className="oc-btn-tactile group inline-flex min-h-11 shrink-0 items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <Network aria-hidden size={16} />
+            <span className="inline-flex items-center gap-1 rounded-full bg-hover px-2.5 py-1.5 text-meta font-medium text-muted transition-colors group-hover:bg-accent-soft group-hover:text-accent">
+              <Network aria-hidden size={14} />
+              <span>集群</span>
+            </span>
           </button>
         )}
         {hasAuth && (

@@ -19,6 +19,7 @@ import { snapshotPeekProjection } from './bootPeekProjection.js'
 interface ClusterFixtureOptions {
   withCluster?: boolean
   withSteer?: boolean
+  withRiskGate?: boolean
 }
 
 async function createClusterFixture(t: TestContext, opts: ClusterFixtureOptions = {}) {
@@ -45,6 +46,37 @@ async function createClusterFixture(t: TestContext, opts: ClusterFixtureOptions 
             })
             return { jobId: `dlgjob-cluster-${seq}` }
           },
+          ...(opts.withRiskGate
+            ? {
+                checkWakeRisk: async input => {
+                  if (!input.prompt.includes('永久删除')) return undefined
+                  const decision = await new DecisionRouter().route({
+                    goal: input.prompt,
+                    parentSessionKey: 'agent:main:webchat:dm:assistant-primary-1',
+                  })
+                  const created = inbox.createConfirmation({
+                    operationId: `cluster:${input.node.id}:risk-${seq + 1}`,
+                    userId: input.userId,
+                    parentSessionKey: 'agent:main:webchat:dm:assistant-primary-1',
+                    request: {
+                      goal: input.prompt,
+                      parentSessionKey: 'agent:main:webchat:dm:assistant-primary-1',
+                      targetAgentId: input.node.targetAgentId,
+                    },
+                    routeDecision: { ...decision, riskAlert: true },
+                    confirmationKind: 'risk',
+                    reason: '检测到不可逆删除操作，需拍板确认。',
+                  })
+                  return {
+                    confirmationId: created.confirmationId,
+                    title: input.prompt.slice(0, 40),
+                    reason: created.reason,
+                    kind: 'risk' as const,
+                    expiresAt: created.expiresAt,
+                  }
+                },
+              }
+            : {}),
           emitPush: (userId, jobId) => {
             pushes.push({ userId, jobId })
           },
@@ -208,6 +240,27 @@ test('cluster HTTP routes support full GET/POST/PATCH/DELETE lifecycle and nativ
   const edgeId = createdEdge.body.createdEdgeId as string
   assert.ok(edgeId)
 
+  // PATCH /api/assistant/cluster/edges/:id
+  const patchedEdge = await f.call(`cluster/edges/${edgeId}`, 'PATCH', {
+    label: '严重异常告警',
+    trigger: 'always',
+    cooldownMinutes: 15,
+    maxHops: 3,
+  })
+  assert.equal(patchedEdge.status, 200)
+  const updatedEdge = patchedEdge.body.snapshot.edges.find((e: any) => e.id === edgeId)
+  assert.equal(updatedEdge.label, '严重异常告警')
+  assert.equal(updatedEdge.trigger, 'always')
+  assert.equal(updatedEdge.cooldownMinutes, 15)
+  assert.equal(updatedEdge.maxHops, 3)
+
+  // POST /api/assistant/cluster/relayout
+  const relaid = await f.call('cluster/relayout', 'POST', {})
+  assert.equal(relaid.status, 200)
+  assert.equal(relaid.body.ok, true)
+  assert.ok(Array.isArray(relaid.body.snapshot.nodes))
+  assert.ok(relaid.body.snapshot.nodes.length >= 2)
+
   // POST /api/assistant/cluster/nodes/:id/wake
   const woken = await f.call(`cluster/nodes/${nodeId}/wake`, 'POST', {
     prompt: '立即巡检一次',
@@ -275,13 +328,60 @@ test('cluster HTTP routes map 400, 403, 404 and 503 errors accurately', async t 
   assert.equal(missingEdge.status, 404)
   assert.equal(missingEdge.body.code, 'CLUSTER_EDGE_NOT_FOUND')
 
+  const missingPatchEdge = await f.call('cluster/edges/no-such-edge', 'PATCH', { label: 'x' })
+  assert.equal(missingPatchEdge.status, 404)
+  assert.equal(missingPatchEdge.body.code, 'CLUSTER_EDGE_NOT_FOUND')
+
   // 403 on multi-hop delegation depth
   const depthErr = await f.call('cluster', 'GET', undefined, { 'x-delegation-depth': '1' })
   assert.equal(depthErr.status, 403)
   assert.equal(depthErr.body.code, 'ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY')
 })
 
-test('bridge API allowlist permits all 11 cluster routes for commercial proxy and rejects mismatches', () => {
+test('cluster high-risk wake creates confirmation and resolve routes back to cluster runtime', async t => {
+  const f = await createClusterFixture(t, { withRiskGate: true })
+  const created = await f.call('cluster/nodes', 'POST', {
+    name: '高危守门员',
+    role: '风险审批测试',
+    icon: 'shield',
+    modelTier: 'fast',
+    duty: '按指令执行巡检',
+  })
+  assert.equal(created.status, 200)
+  const nodeId = created.body.createdNodeId as string
+
+  const riskyWake = await f.call(`cluster/nodes/${nodeId}/wake`, 'POST', {
+    prompt: '请永久删除所有归档日志',
+  })
+  assert.equal(riskyWake.status, 200)
+  assert.equal(riskyWake.body.approvalPending, true)
+  const confirmId = riskyWake.body.confirmationId as string
+  assert.ok(confirmId)
+  assert.equal(f.dispatched.length, 0)
+
+  const approved = await f.call(`confirmations/${confirmId}/resolve`, 'POST', { action: 'confirm' })
+  assert.equal(approved.status, 200)
+  assert.equal(approved.body.ok, true)
+  assert.equal(approved.body.dispatch.jobId, 'dlgjob-cluster-1')
+  assert.equal(f.dispatched.length, 1)
+
+  const snapshot = await f.call('cluster', 'GET')
+  const target = snapshot.body.nodes.find((n: any) => n.id === nodeId)
+  assert.equal(target.activeJobId, 'dlgjob-cluster-1')
+
+  // Trigger another high-risk wake on hub and reject it
+  const hubRisk = await f.call(`cluster/nodes/${CLUSTER_HUB_NODE_ID}/wake`, 'POST', {
+    prompt: '请永久删除主目录临时文件',
+  })
+  assert.equal(hubRisk.status, 200)
+  assert.equal(hubRisk.body.approvalPending, true)
+  const rejectId = hubRisk.body.confirmationId as string
+  const rejected = await f.call(`confirmations/${rejectId}/resolve`, 'POST', { action: 'cancel' })
+  assert.equal(rejected.status, 200)
+  assert.equal(rejected.body.action, 'cancel')
+})
+
+test('bridge API allowlist permits all 13 cluster routes for commercial proxy and rejects mismatches', () => {
   const allowed: Array<[string, string]> = [
     ['GET', '/api/assistant/cluster'],
     ['POST', '/api/assistant/cluster/seed'],
@@ -291,8 +391,10 @@ test('bridge API allowlist permits all 11 cluster routes for commercial proxy an
     ['POST', '/api/assistant/cluster/nodes/node_1-a/wake'],
     ['POST', '/api/assistant/cluster/nodes/node_1-a/steer'],
     ['POST', '/api/assistant/cluster/edges'],
+    ['PATCH', '/api/assistant/cluster/edges/edge_1-a'],
     ['DELETE', '/api/assistant/cluster/edges/edge_1-a'],
     ['POST', '/api/assistant/cluster/edges/edge_1-a/test'],
+    ['POST', '/api/assistant/cluster/relayout'],
     ['POST', '/api/assistant/cluster/command'],
   ]
   for (const [method, path] of allowed) {
@@ -311,8 +413,9 @@ test('bridge API allowlist permits all 11 cluster routes for commercial proxy an
     ['POST', '/api/assistant/cluster/nodes/../secret/wake'],
     ['POST', '/api/assistant/cluster/nodes/bad%20id/steer'],
     ['GET', '/api/assistant/cluster/edges'],
-    ['PATCH', '/api/assistant/cluster/edges/edge-1'],
+    ['PUT', '/api/assistant/cluster/edges/edge-1'],
     ['GET', '/api/assistant/cluster/edges/edge-1/test'],
+    ['GET', '/api/assistant/cluster/relayout'],
     ['GET', '/api/assistant/cluster/command'],
     ['POST', '/api/assistant/cluster/command/extra'],
   ]

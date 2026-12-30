@@ -155,12 +155,18 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
   {
     label: '/api/assistant/cluster/edges/:id',
     re: /^\/api\/assistant\/cluster\/edges\/[a-zA-Z0-9_-]+$/,
-    methods: M('DELETE'),
+    methods: M('PATCH', 'DELETE'),
     proxyFromCommercial: true,
   },
   {
     label: '/api/assistant/cluster/edges/:id/test',
     re: /^\/api\/assistant\/cluster\/edges\/[a-zA-Z0-9_-]+\/test$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/cluster/relayout',
+    re: /^\/api\/assistant\/cluster\/relayout$/,
     methods: M('POST'),
     proxyFromCommercial: true,
   },

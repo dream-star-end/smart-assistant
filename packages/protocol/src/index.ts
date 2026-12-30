@@ -738,6 +738,8 @@ export type {
   AssistantDuty, AssistantFocus, AssistantFollow, AssistantIdea, AssistantOfficeCommand, AssistantOfficeReport,
 } from './assistantOffice.js'
 export {
+  CLUSTER_COORD_MAX,
+  CLUSTER_COORD_MIN,
   CLUSTER_CYCLE_MAX_HOPS,
   CLUSTER_CYCLE_MIN_COOLDOWN_MINUTES,
   CLUSTER_DEFAULT_COOLDOWN_MINUTES,
@@ -749,6 +751,7 @@ export {
   CLUSTER_MAX_NODES,
   CLUSTER_MAX_WAKES_PER_DAY,
   CLUSTER_MIN_WAKES_PER_DAY,
+  findCycleEdgeIds,
   isClusterIntervalHours,
   isClusterModelTier,
   isClusterNodeIcon,
@@ -774,6 +777,7 @@ export type {
   ClusterTemplate,
   CreateClusterEdgeRequest,
   CreateClusterNodeRequest,
+  PatchClusterEdgeRequest,
   PatchClusterNodeRequest,
   SteerClusterNodeRequest,
   WakeClusterNodeRequest,

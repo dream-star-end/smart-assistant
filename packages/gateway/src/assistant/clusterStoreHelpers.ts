@@ -1,4 +1,8 @@
 import {
+  CLUSTER_COORD_MAX,
+  CLUSTER_COORD_MIN,
+  CLUSTER_CYCLE_MAX_HOPS,
+  CLUSTER_CYCLE_MIN_COOLDOWN_MINUTES,
   CLUSTER_DEFAULT_MAX_WAKES_PER_DAY,
   CLUSTER_DEFAULT_TEMPLATES,
   CLUSTER_HUB_NODE_ID,
@@ -7,6 +11,7 @@ import {
   isClusterIntervalHours,
   isClusterModelTier,
   isClusterNodeIcon,
+  type AssistantClusterStats,
   type ClusterEdge,
   type ClusterEdgeHistoryEntry,
   type ClusterEdgeTrigger,
@@ -20,6 +25,7 @@ import {
   type ClusterNodeStatus,
   type ClusterScheduleMode,
   type CreateClusterNodeRequest,
+  type PatchClusterEdgeRequest,
   type PatchClusterNodeRequest,
 } from '@openclaude/protocol'
 import { AssistantError } from '../contracts/assistantErrors.js'
@@ -29,6 +35,9 @@ export const HUB_DEFAULT_X = 282
 export const HUB_DEFAULT_Y = 170
 export const CLUSTER_NODE_CLEARANCE_X = 264
 export const CLUSTER_NODE_CLEARANCE_Y = 160
+export const RELAYOUT_STEP_X = 370
+export const RELAYOUT_STEP_Y = 250
+export const DEFAULT_TZ_OFFSET_MINUTES = 480
 export const MAX_NODE_LOGS = 30 // limit-registered: assistant.cluster-node-logs
 export const MAX_EDGE_HISTORY = 20 // limit-registered: assistant.cluster-edge-history
 export const MAX_STORED_EVENTS_PER_USER = 100 // limit-registered: assistant.cluster-stored-events
@@ -37,12 +46,12 @@ export const MAX_MEMORY_CHARS = 12_000 // limit-registered: assistant.cluster-me
 export const HOUR_MS = 3_600_000
 
 export const NODE_COLUMNS = `user_id AS userId, id, name, role, icon, is_hub AS isHub,
-  target_agent_id AS targetAgentId, model_tier AS modelTier, duty, memory, x, y,
-  status, schedule_mode AS scheduleMode, interval_hours AS intervalHours,
-  next_run_at AS nextRunAt, wakes_today AS wakesToday, wakes_day_key AS wakesDayKey,
-  max_wakes_per_day AS maxWakesPerDay, active_job_id AS activeJobId,
-  live_bubble AS liveBubble, last_summary AS lastSummary, last_run_at AS lastRunAt,
-  logs_json AS logsJson, created_at AS createdAt, updated_at AS updatedAt`
+  target_agent_id AS targetAgentId, model_tier AS modelTier, duty, memory, x, y, status,
+  schedule_mode AS scheduleMode, interval_hours AS intervalHours, next_run_at AS nextRunAt,
+  wakes_today AS wakesToday, wakes_day_key AS wakesDayKey, max_wakes_per_day AS maxWakesPerDay,
+  active_job_id AS activeJobId, active_hop_depth AS activeHopDepth, live_bubble AS liveBubble,
+  last_summary AS lastSummary, last_run_at AS lastRunAt, logs_json AS logsJson,
+  created_at AS createdAt, updated_at AS updatedAt`
 
 export const EDGE_COLUMNS = `user_id AS userId, id, from_node_id AS fromNodeId,
   to_node_id AS toNodeId, label, trigger, cooldown_minutes AS cooldownMinutes,
@@ -51,32 +60,16 @@ export const EDGE_COLUMNS = `user_id AS userId, id, from_node_id AS fromNodeId,
 
 export const CLUSTER_STORE_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS assistant_cluster_nodes (
-    user_id TEXT NOT NULL,
-    id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    role TEXT NOT NULL,
-    icon TEXT NOT NULL,
-    is_hub INTEGER NOT NULL DEFAULT 0,
-    target_agent_id TEXT NOT NULL,
-    model_tier TEXT NOT NULL,
-    duty TEXT NOT NULL,
-    memory TEXT NOT NULL DEFAULT '',
-    x REAL NOT NULL,
-    y REAL NOT NULL,
-    status TEXT NOT NULL DEFAULT 'sleep',
-    schedule_mode TEXT NOT NULL DEFAULT 'manual',
-    interval_hours INTEGER NOT NULL DEFAULT 24,
-    next_run_at INTEGER,
-    wakes_today INTEGER NOT NULL DEFAULT 0,
-    wakes_day_key TEXT NOT NULL DEFAULT '',
-    max_wakes_per_day INTEGER NOT NULL DEFAULT 20,
-    active_job_id TEXT,
-    live_bubble TEXT,
-    last_summary TEXT,
-    last_run_at INTEGER,
-    logs_json TEXT NOT NULL DEFAULT '[]',
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
+    user_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
+    icon TEXT NOT NULL, is_hub INTEGER NOT NULL DEFAULT 0, target_agent_id TEXT NOT NULL,
+    model_tier TEXT NOT NULL, duty TEXT NOT NULL, memory TEXT NOT NULL DEFAULT '',
+    x REAL NOT NULL, y REAL NOT NULL, status TEXT NOT NULL DEFAULT 'sleep',
+    schedule_mode TEXT NOT NULL DEFAULT 'manual', interval_hours INTEGER NOT NULL DEFAULT 24,
+    next_run_at INTEGER, wakes_today INTEGER NOT NULL DEFAULT 0,
+    wakes_day_key TEXT NOT NULL DEFAULT '', max_wakes_per_day INTEGER NOT NULL DEFAULT 20,
+    active_job_id TEXT, active_hop_depth INTEGER NOT NULL DEFAULT 0, live_bubble TEXT,
+    last_summary TEXT, last_run_at INTEGER, logs_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, id)
   );
   CREATE INDEX IF NOT EXISTS assistant_cluster_nodes_active_job
@@ -85,18 +78,11 @@ export const CLUSTER_STORE_SCHEMA_SQL = `
     ON assistant_cluster_nodes(status, schedule_mode, next_run_at);
 
   CREATE TABLE IF NOT EXISTS assistant_cluster_edges (
-    user_id TEXT NOT NULL,
-    id TEXT NOT NULL,
-    from_node_id TEXT NOT NULL,
-    to_node_id TEXT NOT NULL,
-    label TEXT NOT NULL,
-    trigger TEXT NOT NULL DEFAULT 'non_silent',
-    cooldown_minutes INTEGER NOT NULL DEFAULT 10,
-    max_hops INTEGER NOT NULL DEFAULT 4,
-    last_fired_at INTEGER,
-    history_json TEXT NOT NULL DEFAULT '[]',
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
+    user_id TEXT NOT NULL, id TEXT NOT NULL, from_node_id TEXT NOT NULL, to_node_id TEXT NOT NULL,
+    label TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT 'non_silent',
+    cooldown_minutes INTEGER NOT NULL DEFAULT 10, max_hops INTEGER NOT NULL DEFAULT 4,
+    last_fired_at INTEGER, history_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, id),
     UNIQUE (user_id, from_node_id, to_node_id)
   );
@@ -104,24 +90,15 @@ export const CLUSTER_STORE_SCHEMA_SQL = `
     ON assistant_cluster_edges(user_id, from_node_id);
 
   CREATE TABLE IF NOT EXISTS assistant_cluster_events (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    at INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    from_node_id TEXT,
-    to_node_id TEXT,
-    edge_id TEXT,
-    node_id TEXT,
-    label TEXT NOT NULL,
-    tone TEXT NOT NULL
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL,
+    from_node_id TEXT, to_node_id TEXT, edge_id TEXT, node_id TEXT,
+    label TEXT NOT NULL, tone TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS assistant_cluster_events_user_at
     ON assistant_cluster_events(user_id, at DESC);
 
   CREATE TABLE IF NOT EXISTS assistant_cluster_meta (
-    user_id TEXT PRIMARY KEY,
-    revision INTEGER NOT NULL DEFAULT 1,
-    updated_at INTEGER NOT NULL
+    user_id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
   );
 `
 
@@ -146,6 +123,7 @@ export interface RawNodeRow {
   wakesDayKey: string
   maxWakesPerDay: number
   activeJobId: string | null
+  activeHopDepth: number
   liveBubble: string | null
   lastSummary: string | null
   lastRunAt: number | null
@@ -181,18 +159,7 @@ export interface RawEventRow {
   tone: ClusterLiveEvent['tone']
 }
 
-export const STARTER_NODES: readonly {
-  readonly id: string
-  readonly name: string
-  readonly role: string
-  readonly icon: ClusterNodeIcon
-  readonly targetAgentId: string
-  readonly modelTier: ClusterModelTier
-  readonly intervalHours: ClusterIntervalHours
-  readonly duty: string
-  readonly offsetX: number
-  readonly offsetY: number
-}[] = [
+export const STARTER_NODES = [
   {
     id: 'scout',
     name: '情报哨兵',
@@ -255,37 +222,23 @@ export const STARTER_NODES: readonly {
   },
 ] as const
 
+export const STARTER_EDGES = [
+  { id: 'edge-scout-analyst', fromNodeId: 'scout', toNodeId: 'analyst', label: '高价值线索' },
+  { id: 'edge-analyst-brief', fromNodeId: 'analyst', toNodeId: 'brief', label: '研判结论交接' },
+  { id: 'edge-brief-hub', fromNodeId: 'brief', toNodeId: CLUSTER_HUB_NODE_ID, label: '极简早报推送' },
+  { id: 'edge-watchdog-analyst', fromNodeId: 'watchdog', toNodeId: 'analyst', label: '回归异常线索' },
+  { id: 'edge-watchdog-hub', fromNodeId: 'watchdog', toNodeId: CLUSTER_HUB_NODE_ID, label: '构建异常告警' },
+  { id: 'edge-steward-hub', fromNodeId: 'steward', toNodeId: CLUSTER_HUB_NODE_ID, label: '待拍板回传' },
+] as const
+
 const UPSTREAM_DIRS: ReadonlyArray<readonly [number, number]> = [
-  [-1, 0],
-  [0, -1],
-  [-1, -1],
-  [-1, 1],
-  [0, 1],
-  [1, -1],
-  [1, 0],
-  [1, 1],
+  [-1, 0], [0, -1], [-1, -1], [-1, 1], [0, 1], [1, -1], [1, 0], [1, 1],
 ]
-
 const DOWNSTREAM_DIRS: ReadonlyArray<readonly [number, number]> = [
-  [1, 0],
-  [0, 1],
-  [1, 1],
-  [1, -1],
-  [0, -1],
-  [-1, 1],
-  [-1, 0],
-  [-1, -1],
+  [1, 0], [0, 1], [1, 1], [1, -1], [0, -1], [-1, 1], [-1, 0], [-1, -1],
 ]
-
 const NEUTRAL_DIRS: ReadonlyArray<readonly [number, number]> = [
-  [1, 0],
-  [-1, 0],
-  [0, -1],
-  [0, 1],
-  [1, -1],
-  [-1, -1],
-  [1, 1],
-  [-1, 1],
+  [1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [-1, -1], [1, 1], [-1, 1],
 ]
 
 function overlapsAnyNode(
@@ -353,22 +306,94 @@ export function findFreeNodeCoords(
   return { x: roundCoord(anchor.x + stepX * 9), y: roundCoord(anchor.y) }
 }
 
-export const STARTER_EDGES: readonly {
-  readonly id: string
-  readonly fromNodeId: string
-  readonly toNodeId: string
-  readonly label: string
-}[] = [
-  { id: 'edge-scout-analyst', fromNodeId: 'scout', toNodeId: 'analyst', label: '高价值线索' },
-  { id: 'edge-analyst-brief', fromNodeId: 'analyst', toNodeId: 'brief', label: '研判结论交接' },
-  { id: 'edge-brief-hub', fromNodeId: 'brief', toNodeId: CLUSTER_HUB_NODE_ID, label: '极简早报推送' },
-  { id: 'edge-watchdog-analyst', fromNodeId: 'watchdog', toNodeId: 'analyst', label: '回归异常线索' },
-  { id: 'edge-watchdog-hub', fromNodeId: 'watchdog', toNodeId: CLUSTER_HUB_NODE_ID, label: '构建异常告警' },
-  { id: 'edge-steward-hub', fromNodeId: 'steward', toNodeId: CLUSTER_HUB_NODE_ID, label: '待拍板回传' },
-] as const
+function bfsAssignLayers(
+  start: string,
+  adj: Map<string, string[]>,
+  layers: Map<string, number>,
+  delta: number,
+): void {
+  const queue: string[] = [start]
+  while (queue.length > 0) {
+    const cur = queue.shift()!
+    const nextLayer = (layers.get(cur) ?? 0) + delta
+    for (const nxt of adj.get(cur) ?? []) {
+      if (!layers.has(nxt)) {
+        layers.set(nxt, nextLayer)
+        queue.push(nxt)
+      }
+    }
+  }
+}
 
-export function dayKey(nowMs: number): string {
-  return new Date(nowMs).toISOString().slice(0, 10)
+function assignNodeLayers(
+  nodes: readonly Pick<ClusterNode, 'id' | 'isHub'>[],
+  edges: readonly Pick<ClusterEdge, 'fromNodeId' | 'toNodeId'>[],
+): Map<string, number> {
+  const nodeIds = new Set(nodes.map((n) => n.id))
+  const incoming = new Map<string, string[]>()
+  const outgoing = new Map<string, string[]>()
+  for (const e of edges) {
+    if (!nodeIds.has(e.fromNodeId) || !nodeIds.has(e.toNodeId)) continue
+    incoming.set(e.toNodeId, [...(incoming.get(e.toNodeId) ?? []), e.fromNodeId])
+    outgoing.set(e.fromNodeId, [...(outgoing.get(e.fromNodeId) ?? []), e.toNodeId])
+  }
+  const hubId = nodes.find((n) => n.isHub)?.id ?? CLUSTER_HUB_NODE_ID
+  const layers = new Map<string, number>([[hubId, 0]])
+  bfsAssignLayers(hubId, incoming, layers, 1)
+  bfsAssignLayers(hubId, outgoing, layers, -1)
+  let maxLayer = 0
+  for (const l of layers.values()) maxLayer = Math.max(maxLayer, l)
+  for (const n of nodes) {
+    if (!layers.has(n.id)) layers.set(n.id, maxLayer + 1)
+  }
+  return layers
+}
+
+export function computeRelayoutCoords(
+  nodes: readonly Pick<ClusterNode, 'id' | 'isHub' | 'createdAt'>[],
+  edges: readonly Pick<ClusterEdge, 'fromNodeId' | 'toNodeId'>[],
+): Map<string, { x: number; y: number }> {
+  const starterById = new Map<string, (typeof STARTER_NODES)[number]>(
+    STARTER_NODES.map((n) => [n.id, n]),
+  )
+  const coords = new Map<string, { x: number; y: number }>()
+  if (nodes.every((n) => n.isHub || starterById.has(n.id))) {
+    for (const n of nodes) {
+      const s = starterById.get(n.id)
+      coords.set(
+        n.id,
+        s
+          ? { x: roundCoord(HUB_DEFAULT_X + s.offsetX), y: roundCoord(HUB_DEFAULT_Y + s.offsetY) }
+          : { x: HUB_DEFAULT_X, y: HUB_DEFAULT_Y },
+      )
+    }
+    return coords
+  }
+
+  const layers = assignNodeLayers(nodes, edges)
+  const byLayer = new Map<number, Array<Pick<ClusterNode, 'id' | 'isHub' | 'createdAt'>>>()
+  for (const n of nodes) {
+    const l = layers.get(n.id) ?? 1
+    byLayer.set(l, [...(byLayer.get(l) ?? []), n])
+  }
+  for (const [layer, group] of byLayer) {
+    group.sort(
+      (a, b) => Number(b.isHub) - Number(a.isHub) || a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+    )
+    const y = roundCoord(HUB_DEFAULT_Y - layer * RELAYOUT_STEP_Y)
+    for (const [idx, node] of group.entries()) {
+      coords.set(node.id, {
+        x: roundCoord(HUB_DEFAULT_X + (idx - (group.length - 1) / 2) * RELAYOUT_STEP_X),
+        y,
+      })
+    }
+  }
+  return coords
+}
+
+export function dayKey(nowMs: number, tzOffsetMinutes = DEFAULT_TZ_OFFSET_MINUTES): string {
+  const offset = Number.isFinite(tzOffsetMinutes) ? tzOffsetMinutes : DEFAULT_TZ_OFFSET_MINUTES
+  return new Date(nowMs + offset * 60_000).toISOString().slice(0, 10)
 }
 
 export function safeParseJsonArray<T>(raw: string): T[] {
@@ -380,19 +405,53 @@ export function safeParseJsonArray<T>(raw: string): T[] {
   }
 }
 
+export function prependNodeLog(logsJson: string, entry: ClusterNodeLogEntry): string {
+  const prev = safeParseJsonArray<ClusterNodeLogEntry>(logsJson)
+  return JSON.stringify([entry, ...prev].slice(0, MAX_NODE_LOGS))
+}
+
+export function computeClusterStats(
+  nodes: readonly ClusterNode[],
+  totalApprovalCount?: number,
+): AssistantClusterStats {
+  let activeCount = 0
+  let sleepingCount = 0
+  let pausedCount = 0
+  let approvalCount = 0
+  let wakesToday = 0
+  let dailyBudgetCap = 0
+  for (const node of nodes) {
+    if (node.status === 'running') activeCount++
+    else if (node.status === 'sleep') sleepingCount++
+    else if (node.status === 'paused') pausedCount++
+    else if (node.status === 'approval') approvalCount += node.pendingApprovalCount ?? 1
+    wakesToday += node.wakesToday
+    dailyBudgetCap += node.maxWakesPerDay
+  }
+  return {
+    activeCount,
+    sleepingCount,
+    pausedCount,
+    approvalCount: totalApprovalCount ?? approvalCount,
+    wakesToday,
+    dailyBudgetCap,
+  }
+}
+
 export function normalizeText(value: unknown, max: number, code: string, allowEmpty = false): string {
-  if (typeof value !== 'string' || value.includes('\0')) {
-    throw new AssistantError(400, code)
-  }
+  if (typeof value !== 'string' || value.includes('\0')) throw new AssistantError(400, code)
   const trimmed = value.trim()
-  if ((!allowEmpty && !trimmed) || trimmed.length > max) {
-    throw new AssistantError(400, code)
-  }
+  if ((!allowEmpty && !trimmed) || trimmed.length > max) throw new AssistantError(400, code)
   return trimmed
 }
 
 export function normalizeCoordinate(value: unknown, code: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < CLUSTER_COORD_MIN ||
+    value > CLUSTER_COORD_MAX
+  ) {
     throw new AssistantError(400, code)
   }
   return Math.round(value * 10) / 10
@@ -411,16 +470,12 @@ export function normalizeMaxWakesPerDay(value: unknown): number {
 }
 
 export function normalizeScheduleMode(value: unknown): ClusterScheduleMode {
-  if (value !== 'manual' && value !== 'interval') {
-    throw new AssistantError(400, 'INVALID_SCHEDULE_MODE')
-  }
+  if (value !== 'manual' && value !== 'interval') throw new AssistantError(400, 'INVALID_SCHEDULE_MODE')
   return value
 }
 
 export function normalizeEdgeTrigger(value: unknown): ClusterEdgeTrigger {
-  if (value !== 'non_silent' && value !== 'always') {
-    throw new AssistantError(400, 'INVALID_EDGE_TRIGGER')
-  }
+  if (value !== 'non_silent' && value !== 'always') throw new AssistantError(400, 'INVALID_EDGE_TRIGGER')
   return value
 }
 
@@ -436,6 +491,31 @@ export function normalizeMaxHops(value: unknown): number {
     throw new AssistantError(400, 'INVALID_MAX_HOPS')
   }
   return value
+}
+
+export function resolvePatchEdgeValues(
+  existing: ClusterEdge,
+  patch: PatchClusterEdgeRequest,
+  cycleDetected: boolean,
+): { label: string; trigger: ClusterEdgeTrigger; cooldownMinutes: number; maxHops: number } {
+  const label =
+    patch.label !== undefined
+      ? normalizeText(patch.label, 64, 'INVALID_EDGE_LABEL', true) || '信号交接'
+      : existing.label
+  const trigger = patch.trigger !== undefined ? normalizeEdgeTrigger(patch.trigger) : existing.trigger
+  const rawCooldown =
+    patch.cooldownMinutes !== undefined
+      ? normalizeCooldownMinutes(patch.cooldownMinutes)
+      : existing.cooldownMinutes
+  const rawMaxHops = patch.maxHops !== undefined ? normalizeMaxHops(patch.maxHops) : existing.maxHops
+  return {
+    label,
+    trigger,
+    cooldownMinutes: cycleDetected
+      ? Math.max(rawCooldown, CLUSTER_CYCLE_MIN_COOLDOWN_MINUTES)
+      : rawCooldown,
+    maxHops: cycleDetected ? Math.min(rawMaxHops, CLUSTER_CYCLE_MAX_HOPS) : rawMaxHops,
+  }
 }
 
 function normalizeIcon(value: unknown, fallback: ClusterNodeIcon): ClusterNodeIcon {
@@ -466,6 +546,7 @@ export function decodeNode(
   row: RawNodeRow,
   todayKey: string,
   approval?: ClusterNodeApproval | null,
+  pendingApprovalCount?: number,
 ): ClusterNode {
   const resolvedApproval = approval ?? null
   return {
@@ -491,6 +572,7 @@ export function decodeNode(
     lastSummary: row.lastSummary,
     lastRunAt: row.lastRunAt,
     approval: resolvedApproval,
+    ...(pendingApprovalCount && pendingApprovalCount > 0 ? { pendingApprovalCount } : {}),
     logs: safeParseJsonArray<ClusterNodeLogEntry>(row.logsJson),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -544,52 +626,27 @@ export interface NormalizedCreateNodeValues {
   readonly edgeLabel: string
 }
 
-function resolveOptionalText(
-  value: unknown,
-  max: number,
-  code: string,
-  fallback: string,
-): string {
+function resolveOptionalText(value: unknown, max: number, code: string, fallback: string): string {
   if (value === undefined) return fallback
   return normalizeText(value, max, code, true) || fallback
 }
 
-function resolveOptionalConnectId(value: unknown): string | undefined {
-  return value ? normalizeText(value, 64, 'INVALID_CONNECT_NODE') : undefined
-}
-
-function resolveTemplate(templateKey: unknown) {
-  if (templateKey === undefined || templateKey === '') return undefined
-  const template = CLUSTER_DEFAULT_TEMPLATES.find((t) => t.key === templateKey)
-  if (!template) throw new AssistantError(400, 'CLUSTER_TEMPLATE_NOT_FOUND')
-  return template
-}
-
 function resolveCreateNodeDefaults(templateKey: unknown) {
-  const tpl = resolveTemplate(templateKey)
-  if (tpl) {
-    return {
-      name: tpl.name as string | undefined,
-      role: tpl.role,
-      icon: tpl.icon,
-      targetAgentId: tpl.targetAgentId,
-      modelTier: tpl.modelTier,
-      duty: tpl.duty,
-      scheduleMode: tpl.scheduleMode,
-      intervalHours: tpl.intervalHours,
-      edgeLabel: tpl.defaultEdgeLabel,
-    }
+  let tpl: (typeof CLUSTER_DEFAULT_TEMPLATES)[number] | undefined
+  if (templateKey !== undefined && templateKey !== '') {
+    tpl = CLUSTER_DEFAULT_TEMPLATES.find((t) => t.key === templateKey)
+    if (!tpl) throw new AssistantError(400, 'CLUSTER_TEMPLATE_NOT_FOUND')
   }
   return {
-    name: undefined as string | undefined,
-    role: '常驻专员',
-    icon: 'spark' as ClusterNodeIcon,
-    targetAgentId: 'research-assistant',
-    modelTier: 'fast' as ClusterModelTier,
-    duty: '按岗位职责巡检并汇报实质变化；无实质变化仅回复 HEARTBEAT_OK。',
-    scheduleMode: 'manual' as ClusterScheduleMode,
-    intervalHours: 24 as ClusterIntervalHours,
-    edgeLabel: '信号交接',
+    name: tpl?.name as string | undefined,
+    role: tpl?.role ?? '常驻专员',
+    icon: (tpl?.icon ?? 'spark') as ClusterNodeIcon,
+    targetAgentId: tpl?.targetAgentId ?? 'research-assistant',
+    modelTier: (tpl?.modelTier ?? 'fast') as ClusterModelTier,
+    duty: tpl?.duty ?? '按岗位职责巡检并汇报实质变化；无实质变化仅回复 HEARTBEAT_OK。',
+    scheduleMode: (tpl?.scheduleMode ?? 'manual') as ClusterScheduleMode,
+    intervalHours: (tpl?.intervalHours ?? 24) as ClusterIntervalHours,
+    edgeLabel: tpl?.defaultEdgeLabel ?? '信号交接',
   }
 }
 
@@ -597,29 +654,30 @@ export function resolveCreateNodeValues(
   input: CreateClusterNodeRequest,
   defaultCoords: { x: number; y: number },
 ): NormalizedCreateNodeValues {
-  const defaults = resolveCreateNodeDefaults(input.templateKey)
-  const rawName = input.name || defaults.name
+  const d = resolveCreateNodeDefaults(input.templateKey)
   return {
-    name: normalizeText(rawName, 48, 'INVALID_NODE_NAME'),
-    role: resolveOptionalText(input.role, 120, 'INVALID_NODE_ROLE', defaults.role),
-    icon: normalizeIcon(input.icon, defaults.icon),
-    targetAgentId: normalizeAgent(input.targetAgentId, defaults.targetAgentId),
-    modelTier: normalizeTier(input.modelTier, defaults.modelTier),
-    duty: resolveOptionalText(input.duty, 4000, 'INVALID_NODE_DUTY', defaults.duty),
+    name: normalizeText(input.name || d.name, 48, 'INVALID_NODE_NAME'),
+    role: resolveOptionalText(input.role, 120, 'INVALID_NODE_ROLE', d.role),
+    icon: normalizeIcon(input.icon, d.icon),
+    targetAgentId: normalizeAgent(input.targetAgentId, d.targetAgentId),
+    modelTier: normalizeTier(input.modelTier, d.modelTier),
+    duty: resolveOptionalText(input.duty, 4000, 'INVALID_NODE_DUTY', d.duty),
     scheduleMode:
-      input.scheduleMode !== undefined
-        ? normalizeScheduleMode(input.scheduleMode)
-        : defaults.scheduleMode,
-    intervalHours: normalizeInterval(input.intervalHours, defaults.intervalHours),
+      input.scheduleMode !== undefined ? normalizeScheduleMode(input.scheduleMode) : d.scheduleMode,
+    intervalHours: normalizeInterval(input.intervalHours, d.intervalHours),
     maxWakesPerDay:
       input.maxWakesPerDay !== undefined
         ? normalizeMaxWakesPerDay(input.maxWakesPerDay)
         : CLUSTER_DEFAULT_MAX_WAKES_PER_DAY,
     x: input.x !== undefined ? normalizeCoordinate(input.x, 'INVALID_COORDINATE') : defaultCoords.x,
     y: input.y !== undefined ? normalizeCoordinate(input.y, 'INVALID_COORDINATE') : defaultCoords.y,
-    connectToNodeId: resolveOptionalConnectId(input.connectToNodeId),
-    connectFromNodeId: resolveOptionalConnectId(input.connectFromNodeId),
-    edgeLabel: resolveOptionalText(input.edgeLabel, 64, 'INVALID_EDGE_LABEL', defaults.edgeLabel),
+    connectToNodeId: input.connectToNodeId
+      ? normalizeText(input.connectToNodeId, 64, 'INVALID_CONNECT_NODE')
+      : undefined,
+    connectFromNodeId: input.connectFromNodeId
+      ? normalizeText(input.connectFromNodeId, 64, 'INVALID_CONNECT_NODE')
+      : undefined,
+    edgeLabel: resolveOptionalText(input.edgeLabel, 64, 'INVALID_EDGE_LABEL', d.edgeLabel),
   }
 }
 
@@ -647,20 +705,15 @@ function resolvePatchedScheduleAndStatus(
   intervalHours: ClusterIntervalHours,
   nowMs: number,
 ): { status: ClusterNodeStatus; nextRunAt: number | null } {
-  if (patch.paused === true) {
-    return { status: 'paused', nextRunAt: null }
-  }
+  if (patch.paused === true) return { status: 'paused', nextRunAt: null }
   if (patch.paused === false) {
     const status: ClusterNodeStatus =
       existing.status === 'paused' ? (existing.activeJobId ? 'running' : 'sleep') : existing.status
-    const nextRunAt = scheduleMode === 'interval' ? nowMs + intervalHours * HOUR_MS : null
-    return { status, nextRunAt }
+    return { status, nextRunAt: scheduleMode === 'interval' ? nowMs + intervalHours * HOUR_MS : null }
   }
-  if (existing.status === 'paused') {
-    return { status: 'paused', nextRunAt: null }
-  }
-  const scheduleChanged = patch.scheduleMode !== undefined || patch.intervalHours !== undefined
-  const nextRunAt = scheduleChanged
+  if (existing.status === 'paused') return { status: 'paused', nextRunAt: null }
+  const changed = patch.scheduleMode !== undefined || patch.intervalHours !== undefined
+  const nextRunAt = changed
     ? scheduleMode === 'interval'
       ? nowMs + intervalHours * HOUR_MS
       : null
@@ -692,9 +745,7 @@ export function resolvePatchNodeValues(
   return {
     name: patch.name !== undefined ? normalizeText(patch.name, 48, 'INVALID_NODE_NAME') : existing.name,
     role:
-      patch.role !== undefined
-        ? normalizeText(patch.role, 120, 'INVALID_NODE_ROLE', true)
-        : existing.role,
+      patch.role !== undefined ? normalizeText(patch.role, 120, 'INVALID_NODE_ROLE', true) : existing.role,
     icon: normalizeIcon(patch.icon, existing.icon),
     targetAgentId: normalizeAgent(patch.targetAgentId, existing.targetAgentId),
     modelTier: normalizeTier(patch.modelTier, existing.modelTier),

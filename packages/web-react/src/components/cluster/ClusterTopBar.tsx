@@ -1,5 +1,5 @@
 import type { AssistantClusterStats } from "@openclaude/protocol/browser";
-import { ArrowLeft, Play, Plus, Sparkles } from "lucide-react";
+import { ArrowLeft, LayoutGrid, Play, Plus, Sparkles } from "lucide-react";
 import { StatusPill } from "../ui/StatusPill";
 
 export interface ClusterTopBarProps {
@@ -10,6 +10,7 @@ export interface ClusterTopBarProps {
   readonly onOpenCreateModal: () => void;
   readonly onPlayDemoFlow: () => void;
   readonly onSeedStarter: () => void;
+  readonly onRelayout?: () => void;
 }
 
 function ClusterStatsPill({ stats }: { stats: AssistantClusterStats }) {
@@ -20,7 +21,7 @@ function ClusterStatsPill({ stats }: { stats: AssistantClusterStats }) {
   return (
     <div
       data-testid="cluster-stats-bar"
-      className="pointer-events-auto flex items-center gap-3 rounded-2xl border border-border-strong bg-surface/92 px-3.5 py-2 text-caption shadow-soft backdrop-blur-md tabular-nums"
+      className="pointer-events-auto flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-2xl border border-border-strong bg-surface/92 px-2.5 py-1.5 text-caption shadow-soft backdrop-blur-md tabular-nums sm:gap-3 sm:px-3.5 sm:py-2"
     >
       <span className="inline-flex items-center gap-1.5 text-muted">
         <StatusPill tone="running" size="sm" decorative />
@@ -53,12 +54,13 @@ export function ClusterTopBar({
   onOpenCreateModal,
   onPlayDemoFlow,
   onSeedStarter,
+  onRelayout,
 }: ClusterTopBarProps) {
   const activeHeaderTone = (stats?.activeCount ?? 0) > 0 ? "running" : "done";
 
   return (
-    <header className="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2">
-      <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-2xl border border-border-strong bg-surface/92 px-2 py-1.5 shadow-soft backdrop-blur-md">
+    <header className="pointer-events-none absolute inset-x-2 top-2 z-20 flex flex-wrap items-center justify-between gap-1.5 sm:inset-x-3 sm:top-3 sm:gap-2">
+      <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-2xl border border-border-strong bg-surface/92 px-1.5 py-1 shadow-soft backdrop-blur-md sm:gap-1.5 sm:px-2 sm:py-1.5">
         {onBack && (
           <button
             type="button"
@@ -71,12 +73,14 @@ export function ClusterTopBar({
           </button>
         )}
 
-        <div className="flex items-center gap-2 px-1.5">
+        <div className="flex items-center gap-1.5 px-1 sm:gap-2 sm:px-1.5">
           <StatusPill tone={activeHeaderTone} size="md" decorative />
-          <h1 className="text-section font-semibold tracking-tight text-fg">常驻 Agent 集群</h1>
+          <h1 className="text-body font-semibold tracking-tight text-fg sm:text-section">
+            常驻 Agent 集群
+          </h1>
         </div>
 
-        <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
+        <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px bg-border sm:inline-block" />
 
         <button
           type="button"
@@ -97,6 +101,19 @@ export function ClusterTopBar({
           <Play className="h-3 w-3 text-accent" />
           <span>演示流光</span>
         </button>
+
+        {!hubOnly && onRelayout && (
+          <button
+            type="button"
+            data-testid="cluster-relayout-btn"
+            disabled={busyAction}
+            onClick={onRelayout}
+            className="hidden h-8 items-center gap-1 rounded-xl border border-border bg-surface px-2.5 text-meta font-medium text-fg transition-colors hover:bg-hover disabled:opacity-50 sm:inline-flex"
+          >
+            <LayoutGrid className="h-3.5 w-3.5 text-muted" />
+            <span>整理排版</span>
+          </button>
+        )}
 
         {hubOnly && (
           <button

@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Network } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
@@ -9,7 +9,7 @@ export const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = "oc_v5_sidebar_more_tools
 export const SIDEBAR_MOBILE_WORKSPACE_COLLAPSED_STORAGE_KEY =
   "oc_v5_sidebar_more_tools_collapsed_mobile_v2";
 
-type WorkspaceItemId = "library" | "tasks" | "automations" | "studio" | "plugins" | "skills" | "sites" | "experts";
+type WorkspaceItemId = "library" | "tasks" | "cluster" | "automations" | "studio" | "plugins" | "skills" | "sites" | "experts";
 
 export type WorkspaceBadgeTone = "accent" | "warning" | "danger";
 
@@ -32,6 +32,8 @@ export type WorkspaceLauncherProps = {
   isLibraryActive?: boolean;
   onOpenBoard?: () => void;
   boardActive?: boolean;
+  onOpenCluster?: () => void;
+  isClusterActive?: boolean;
   onOpenAutomations?: () => void;
   isAutomationsActive?: boolean;
   tasksBadgeCount?: number;
@@ -81,7 +83,19 @@ export function writeWorkspaceCollapsed(isMobile: boolean, collapsed: boolean): 
   }
 }
 
-function renderWorkspaceIcon(id: WorkspaceItemId, size: number): ReactNode {
+function renderWorkspaceIcon(id: WorkspaceItemId, size: number, active: boolean): ReactNode {
+  if (id === "cluster") {
+    return (
+      <Network
+        size={16}
+        strokeWidth={1.75}
+        className={cn(
+          "shrink-0 transition-colors",
+          active ? "text-accent" : "text-muted group-hover:text-fg",
+        )}
+      />
+    );
+  }
   return <SidebarSolarIcon name={id} size={size} />;
 }
 
@@ -126,7 +140,7 @@ function WorkspaceNavRow({ item: it }: { item: WorkspaceLauncherItem }) {
         className="flex size-[18px] shrink-0 items-center justify-center"
         aria-hidden="true"
       >
-        {renderWorkspaceIcon(it.id, 18)}
+        {renderWorkspaceIcon(it.id, 18, it.active)}
       </span>
       <span className="min-w-0 flex-1 truncate">{it.fullName}</span>
       {badgeCount > 0 && (
@@ -158,6 +172,8 @@ export function WorkspaceLauncher({
   isLibraryActive,
   onOpenBoard,
   boardActive,
+  onOpenCluster,
+  isClusterActive,
   onOpenAutomations,
   isAutomationsActive,
   tasksBadgeCount,
@@ -223,6 +239,17 @@ export function WorkspaceLauncher({
   }
 
   const secondaryItems: WorkspaceLauncherItem[] = [];
+  if (onOpenCluster) {
+    secondaryItems.push({
+      id: "cluster",
+      testId: "cluster-nav",
+      fullName: "常驻集群",
+      productControl: true,
+      activeAria: "page",
+      onClick: onOpenCluster,
+      active: Boolean(isClusterActive),
+    });
+  }
   if (onOpenAutomations) {
     secondaryItems.push({
       id: "automations",

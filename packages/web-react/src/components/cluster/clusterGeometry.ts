@@ -307,20 +307,80 @@ export function rectsOverlap(a: NodeRect, b: NodeRect, pad = 0): boolean {
   );
 }
 
-const EDGE_LABEL_SAMPLE_TS = [0.5, 0.36, 0.64, 0.27, 0.73] as const;
+export function pointInRect(point: Point, rect: NodeRect, pad = 0): boolean {
+  return (
+    point.x >= rect.x - pad &&
+    point.x <= rect.x + rect.width + pad &&
+    point.y >= rect.y - pad &&
+    point.y <= rect.y + rect.height + pad
+  );
+}
+
+export function rectOverlapArea(a: NodeRect, b: NodeRect, pad = 0): number {
+  const ox = Math.min(a.x + a.width + pad, b.x + b.width) - Math.max(a.x - pad, b.x);
+  if (ox <= 0) return 0;
+  const oy = Math.min(a.y + a.height + pad, b.y + b.height) - Math.max(a.y - pad, b.y);
+  if (oy <= 0) return 0;
+  return ox * oy;
+}
+
+export function truncateEdgeLabel(text: string, maxChars = 14): string {
+  const clean = text.trim();
+  return clean.length <= maxChars ? clean : `${clean.slice(0, maxChars - 1)}…`;
+}
+
+export function estimateEdgeLabelWidth(labelText: string): number {
+  let width = 0;
+  for (const ch of labelText) {
+    width += ch.charCodeAt(0) > 0x7f ? 10.6 : 6.2;
+  }
+  return Math.max(24, width) + 14;
+}
+
+const EDGE_LABEL_SAMPLE_TS = [0.5, 0.36, 0.64, 0.26, 0.74] as const;
+const EDGE_LABEL_MID_NORMAL_OFFSETS = [-24, 24, -42, 42, -62, 62] as const;
+const EDGE_LABEL_SIDE_TS = [0.35, 0.65] as const;
+const EDGE_LABEL_SIDE_OFFSETS = [-26, 26, -46, 46] as const;
+const EDGE_LABEL_AXIS_SHIFTS: readonly Point[] = [
+  { x: 0, y: -30 },
+  { x: 0, y: 30 },
+  { x: 0, y: -52 },
+  { x: 0, y: 52 },
+  { x: -44, y: 0 },
+  { x: 44, y: 0 },
+];
 
 function buildEdgeLabelCandidates(curve: CubicCurve): Array<{ center: Point; penalty: number }> {
   const candidates: Array<{ center: Point; penalty: number }> = EDGE_LABEL_SAMPLE_TS.map((t) => ({
     center: evalCubic(curve, t),
-    penalty: Math.abs(t - 0.5) * 40,
+    penalty: Math.abs(t - 0.5) * 36,
   }));
   const nx = -Math.sin(curve.midAngle);
   const ny = Math.cos(curve.midAngle);
-  for (const offset of [-24, 24, -44, 44]) {
+  for (const offset of EDGE_LABEL_MID_NORMAL_OFFSETS) {
     candidates.push({
       center: { x: curve.mid.x + nx * offset, y: curve.mid.y + ny * offset },
-      penalty: 25 + Math.abs(offset),
+      penalty: 24 + Math.abs(offset),
     });
+  }
+  for (const shift of EDGE_LABEL_AXIS_SHIFTS) {
+    candidates.push({
+      center: { x: curve.mid.x + shift.x, y: curve.mid.y + shift.y },
+      penalty: 34 + Math.hypot(shift.x, shift.y),
+    });
+  }
+  for (const t of EDGE_LABEL_SIDE_TS) {
+    const pt = evalCubic(curve, t);
+    const tan = evalCubicTangent(curve, t);
+    const len = Math.hypot(tan.x, tan.y) || 1;
+    const snx = -tan.y / len;
+    const sny = tan.x / len;
+    for (const offset of EDGE_LABEL_SIDE_OFFSETS) {
+      candidates.push({
+        center: { x: pt.x + snx * offset, y: pt.y + sny * offset },
+        penalty: 44 + Math.abs(offset),
+      });
+    }
   }
   return candidates;
 }
@@ -354,10 +414,12 @@ export function chooseEdgeLabelCenter(
     };
     let score = cand.penalty;
     for (const placed of placedPillRects) {
-      if (rectsOverlap(rect, placed, 4)) score += 1000;
+      const area = rectOverlapArea(rect, placed, 5);
+      if (area > 0) score += 1200 + area * 0.25;
     }
     for (const obstacle of obstacleRects) {
-      if (rectsOverlap(rect, obstacle, 6)) score += 450;
+      const area = rectOverlapArea(rect, obstacle, 8);
+      if (area > 0) score += 1600 + area * 0.25;
     }
     if (score < bestScore) {
       bestScore = score;
@@ -367,6 +429,54 @@ export function chooseEdgeLabelCenter(
     }
   }
   return { center: bestCenter, rect: bestRect };
+}
+
+export interface EdgeLabelLayout {
+  readonly edgeId: string;
+  readonly labelText: string;
+  readonly center: Point;
+  readonly rect: NodeRect;
+}
+
+export const EDGE_LABEL_PILL_HEIGHT = 20;
+
+/**
+ * Compute deterministic non-overlapping label pill layouts for all labeled edges.
+ * Shared by canvas rendering and pointer hit-testing so clicking an offset pill selects its edge.
+ */
+export function computeEdgeLabelLayouts(
+  edges: readonly { readonly id: string; readonly label?: string | null }[],
+  curves: ReadonlyMap<string, CubicCurve>,
+  obstacleRects: readonly NodeRect[],
+  measurePillWidth?: (labelText: string) => number,
+): EdgeLabelLayout[] {
+  const placedRects: NodeRect[] = [];
+  const layouts: EdgeLabelLayout[] = [];
+  for (const edge of edges) {
+    const rawLabel = edge.label?.trim();
+    if (!rawLabel) continue;
+    const curve = curves.get(edge.id);
+    if (!curve) continue;
+    const labelText = truncateEdgeLabel(rawLabel, 14);
+    const pillWidth = measurePillWidth
+      ? measurePillWidth(labelText)
+      : estimateEdgeLabelWidth(labelText);
+    const placed = chooseEdgeLabelCenter(
+      curve,
+      pillWidth,
+      EDGE_LABEL_PILL_HEIGHT,
+      placedRects,
+      obstacleRects,
+    );
+    placedRects.push(placed.rect);
+    layouts.push({
+      edgeId: edge.id,
+      labelText,
+      center: placed.center,
+      rect: placed.rect,
+    });
+  }
+  return layouts;
 }
 
 /**

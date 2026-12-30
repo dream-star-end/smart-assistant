@@ -1,5 +1,6 @@
 import type { CreateClusterNodeRequest } from "@openclaude/protocol/browser";
 import {
+  LayoutGrid,
   Maximize2,
   PauseCircle,
   Play,
@@ -11,7 +12,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
 export interface ClusterToastState {
   readonly id: number;
@@ -29,44 +30,65 @@ const TOAST_TONE_CLASSES: Record<ClusterToastState["tone"], string> = {
 
 export function ClusterZoomControls({
   scale,
+  busyAction,
   onZoomIn,
   onZoomOut,
   onFitView,
+  onRelayout,
 }: {
   scale: number;
+  busyAction?: boolean;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFitView: () => void;
+  onRelayout?: () => void;
 }) {
   return (
     <div
+      data-testid="cluster-zoom-controls"
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute bottom-4 left-3 z-20 hidden items-center gap-0.5 rounded-xl border border-border-strong bg-surface/92 p-1 shadow-soft backdrop-blur-md sm:flex"
+      className="absolute bottom-36 right-3 z-20 flex items-center gap-0.5 rounded-xl border border-border-strong bg-surface/92 p-1 shadow-soft backdrop-blur-md sm:bottom-4 sm:left-3 sm:right-auto"
     >
+      <div className="hidden items-center gap-0.5 sm:flex">
+        <button
+          type="button"
+          aria-label="缩小画布"
+          onClick={onZoomOut}
+          className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg"
+        >
+          <ZoomOut className="h-3.5 w-3.5" />
+        </button>
+        <span className="min-w-[42px] text-center text-caption font-medium tabular-nums text-muted">
+          {Math.round(scale * 100)}%
+        </span>
+        <button
+          type="button"
+          aria-label="放大画布"
+          onClick={onZoomIn}
+          className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg"
+        >
+          <ZoomIn className="h-3.5 w-3.5" />
+        </button>
+        <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
+      </div>
+      {onRelayout && (
+        <button
+          type="button"
+          data-testid="cluster-zoom-relayout-btn"
+          disabled={busyAction}
+          aria-label="整理排版"
+          title="一键整理推荐排版"
+          onClick={onRelayout}
+          className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg disabled:opacity-45"
+        >
+          <LayoutGrid className="h-3.5 w-3.5" />
+        </button>
+      )}
       <button
         type="button"
-        aria-label="缩小画布"
-        onClick={onZoomOut}
-        className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg"
-      >
-        <ZoomOut className="h-3.5 w-3.5" />
-      </button>
-      <span className="min-w-[42px] text-center text-caption font-medium tabular-nums text-muted">
-        {Math.round(scale * 100)}%
-      </span>
-      <button
-        type="button"
-        aria-label="放大画布"
-        onClick={onZoomIn}
-        className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg"
-      >
-        <ZoomIn className="h-3.5 w-3.5" />
-      </button>
-      <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
-      <button
-        type="button"
+        data-testid="cluster-fit-view-btn"
         aria-label="居中适应画布"
-        title="居中适应所有节点"
+        title="居中适应所有节点 (F / 0)"
         onClick={onFitView}
         className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg"
       >
@@ -77,23 +99,22 @@ export function ClusterZoomControls({
 }
 
 export function ClusterCommandDock({
-  value,
   busy,
-  onChange,
   onSubmitCommand,
   onPlayDemoFlow,
   onRefresh,
 }: {
-  value: string;
   busy: boolean;
-  onChange: (next: string) => void;
-  onSubmitCommand: (text: string) => void;
+  onSubmitCommand: (text: string) => Promise<boolean>;
   onPlayDemoFlow: () => void;
   onRefresh: () => void;
 }) {
-  const handleFormSubmit = (e: FormEvent) => {
+  const [value, setValue] = useState("");
+
+  const handleFormSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    onSubmitCommand(value);
+    const ok = await onSubmitCommand(value);
+    if (ok) setValue("");
   };
 
   return (
@@ -105,7 +126,7 @@ export function ClusterCommandDock({
         <button
           type="button"
           disabled={busy}
-          onClick={() => onSubmitCommand("招一个「论文雷达」连给「深度研判员」")}
+          onClick={() => void onSubmitCommand("招一个「论文雷达」连给「深度研判员」")}
           className="rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
         >
           招「论文雷达」连给研判员
@@ -129,7 +150,7 @@ export function ClusterCommandDock({
         <button
           type="button"
           disabled={busy}
-          onClick={() => onSubmitCommand("全部暂停")}
+          onClick={() => void onSubmitCommand("全部暂停")}
           className="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/90 px-2.5 py-1 text-caption font-medium text-muted shadow-soft backdrop-blur-md transition-colors hover:border-warning/40 hover:text-warning disabled:opacity-50"
         >
           <PauseCircle className="h-2.5 w-2.5" />
@@ -138,7 +159,7 @@ export function ClusterCommandDock({
       </div>
 
       <form
-        onSubmit={handleFormSubmit}
+        onSubmit={(e) => void handleFormSubmit(e)}
         data-testid="cluster-command-form"
         className="pointer-events-auto flex w-full max-w-[560px] items-center gap-2 rounded-2xl border border-border-strong bg-surface/95 px-3 py-1.5 shadow-pop backdrop-blur-md focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15"
       >
@@ -147,7 +168,7 @@ export function ClusterCommandDock({
           type="text"
           data-testid="cluster-command-input"
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => setValue(e.target.value)}
           placeholder="对个人助理说一句，例如：招一个「论文雷达」连给「深度研判员」…"
           className="min-w-0 flex-1 bg-transparent py-1 text-body text-fg outline-none placeholder:text-faint"
         />
@@ -180,14 +201,14 @@ export function ClusterToast({
     <output
       data-testid="cluster-toast"
       onPointerDown={(e) => e.stopPropagation()}
-      className={`animate-pop absolute left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-xl border px-3.5 py-2 text-meta font-medium shadow-pop ${TOAST_TONE_CLASSES[toast.tone]}`}
+      className={`animate-pop absolute left-1/2 top-32 z-40 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-xl border px-3.5 py-2 text-meta font-medium shadow-pop sm:top-16 ${TOAST_TONE_CLASSES[toast.tone]}`}
     >
-      <span>{toast.message}</span>
+      <span className="min-w-0 break-words">{toast.message}</span>
       {toast.undoBlueprint && (
         <button
           type="button"
           onClick={onUndo}
-          className="inline-flex items-center gap-1 rounded-lg bg-accent px-2 py-0.5 text-caption font-medium text-accent-fg hover:bg-accent-strong"
+          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-accent px-2 py-0.5 text-caption font-medium text-accent-fg hover:bg-accent-strong"
         >
           <RotateCcw className="h-3 w-3" />
           <span>撤销重建</span>
@@ -197,7 +218,7 @@ export function ClusterToast({
         type="button"
         aria-label="关闭提示"
         onClick={onDismiss}
-        className="rounded p-0.5 text-faint hover:bg-hover hover:text-fg"
+        className="shrink-0 rounded p-0.5 text-faint hover:bg-hover hover:text-fg"
       >
         <X className="h-3.5 w-3.5" />
       </button>
@@ -216,7 +237,7 @@ export function ClusterEmptyGuide({
     <div
       data-testid="cluster-empty-guide"
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute bottom-28 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-border-strong bg-surface/95 px-4 py-2.5 text-meta shadow-pop backdrop-blur-md"
+      className="absolute bottom-36 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-border-strong bg-surface/95 px-4 py-2.5 text-meta shadow-pop backdrop-blur-md sm:bottom-28"
     >
       <span className="text-muted">
         个人助理已就位。导入推荐编队或自由招入常驻岗位，全部默认零消耗休眠：

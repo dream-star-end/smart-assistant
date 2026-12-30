@@ -5,7 +5,7 @@ import type {
   CreateClusterNodeRequest,
 } from "@openclaude/protocol/browser";
 import { X } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { ClusterIconGlyph, modelTierLabel } from "./ClusterNodeCard";
 
 const TIER_CHOICES: readonly ClusterModelTier[] = ["fast", "balanced", "heavy"];
@@ -53,11 +53,13 @@ function TemplateGrid({
 function CustomNodeIdentityFields({
   name,
   role,
+  nameInputRef,
   onNameChange,
   onRoleChange,
 }: {
   name: string;
   role: string;
+  nameInputRef: RefObject<HTMLInputElement | null>;
   onNameChange: (v: string) => void;
   onRoleChange: (v: string) => void;
 }) {
@@ -68,6 +70,7 @@ function CustomNodeIdentityFields({
           节点名称 *
         </label>
         <input
+          ref={nameInputRef}
           id="cluster-new-name"
           type="text"
           required
@@ -151,11 +154,13 @@ function CustomNodeTierAndLinkFields({
 function CustomNodeForm({
   nodes,
   busy,
+  nameInputRef,
   onClose,
   onCreate,
 }: {
   nodes: readonly ClusterNode[];
   busy: boolean;
+  nameInputRef: RefObject<HTMLInputElement | null>;
   onClose: () => void;
   onCreate: (req: CreateClusterNodeRequest) => Promise<boolean>;
 }) {
@@ -191,6 +196,7 @@ function CustomNodeForm({
         <CustomNodeIdentityFields
           name={name}
           role={role}
+          nameInputRef={nameInputRef}
           onNameChange={setName}
           onRoleChange={setRole}
         />
@@ -254,6 +260,21 @@ export function ClusterCreateNodeModal({
   onRecruitTemplate,
   onCreateCustom,
 }: ClusterCreateNodeModalProps) {
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    nameInputRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
@@ -264,7 +285,7 @@ export function ClusterCreateNodeModal({
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 m-0 flex h-full w-full max-w-none items-center justify-center border-0 bg-black/45 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 m-0 flex h-full w-full max-w-none items-center justify-center border-0 bg-black/25 p-4 backdrop-blur-md"
     >
       <div className="oc-dialog-in flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface shadow-float">
         <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
@@ -290,7 +311,13 @@ export function ClusterCreateNodeModal({
             busy={busy}
             onRecruit={(tpl) => void onRecruitTemplate(tpl)}
           />
-          <CustomNodeForm nodes={nodes} busy={busy} onClose={onClose} onCreate={onCreateCustom} />
+          <CustomNodeForm
+            nodes={nodes}
+            busy={busy}
+            nameInputRef={nameInputRef}
+            onClose={onClose}
+            onCreate={onCreateCustom}
+          />
         </div>
       </div>
     </dialog>

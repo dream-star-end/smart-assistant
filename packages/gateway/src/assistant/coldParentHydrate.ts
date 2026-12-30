@@ -18,6 +18,7 @@ export async function hydrateColdAssistantParent(
   req: IncomingMessage,
   origin: OriginWebchatSession,
   canonicalUid?: string,
+  fallbackUserId?: string,
 ): Promise<boolean> {
   if (gw.sessions.getByKey(origin.sessionKey)) return true
   if (!isAssistantOrchestratorSession(origin.sessionKey)) return false
@@ -32,10 +33,12 @@ export async function hydrateColdAssistantParent(
       gw.deps?.agentsConfig?.agents?.find(a => a.id === origin.agentId) ??
       ({ id: origin.agentId, name: origin.agentId } as AgentDef)
     const rawReqUid = typeof gw.getUserId === 'function' ? gw.getUserId(req) : undefined
+    const effectiveReqUid = rawReqUid && rawReqUid !== 'default' ? rawReqUid : fallbackUserId || rawReqUid
     const userId =
-      (canonicalUid && (!rawReqUid || rawReqUid === 'default' || sameAssistantUserId(rawReqUid, canonicalUid))
+      (canonicalUid &&
+      (!effectiveReqUid || effectiveReqUid === 'default' || sameAssistantUserId(effectiveReqUid, canonicalUid))
         ? canonicalUid
-        : rawReqUid) || 'default'
+        : effectiveReqUid) || 'default'
     const preExec = await resolveLocalExecutionIfEnforced({
       agent: agentDef,
       kind: 'prewarm',

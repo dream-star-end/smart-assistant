@@ -3,12 +3,13 @@ import {
   NODE_CARD_APPROVAL_EXTRA_HEIGHT,
   NODE_CARD_HEIGHT,
   NODE_CARD_WIDTH,
-  chooseEdgeLabelCenter,
   computeEdgeCurve,
+  computeEdgeLabelLayouts,
   computeParticleCapsuleAlpha,
   evalCubic,
   evalCubicTangent,
   rectsOverlap,
+  truncateEdgeLabel,
   type CubicCurve,
   type NodeRect,
   type Point,
@@ -145,9 +146,29 @@ export function buildEdgeCurves(
   return curves;
 }
 
+export function buildObstacleRects(
+  nodes: readonly ClusterNode[],
+  positions: Readonly<Record<string, Point>>,
+  hubReplyBubble?: string | null,
+): { rectById: Map<string, NodeRect>; obstacleRects: NodeRect[] } {
+  const rectById = new Map<string, NodeRect>();
+  const obstacleRects: NodeRect[] = [];
+  const hasHubReply = Boolean(hubReplyBubble?.trim());
+  for (const node of nodes) {
+    const rect = getNodeRect(node, positions);
+    rectById.set(node.id, rect);
+    const hasBubble = Boolean(node.liveBubble?.trim() || (node.isHub && hasHubReply));
+    obstacleRects.push(
+      hasBubble
+        ? { x: rect.x - 6, y: rect.y - 42, width: rect.width + 12, height: rect.height + 42 }
+        : rect,
+    );
+  }
+  return { rectById, obstacleRects };
+}
+
 export function truncateLabel(text: string, maxChars: number): string {
-  const clean = text.trim();
-  return clean.length <= maxChars ? clean : `${clean.slice(0, maxChars - 1)}…`;
+  return truncateEdgeLabel(text, maxChars);
 }
 
 function easeInOutCubic(t: number): number {
@@ -297,39 +318,42 @@ function drawEdgeLabelPill(
   ctx.restore();
 }
 
-interface PendingEdgePill {
-  readonly curve: CubicCurve;
-  readonly labelText: string;
+interface EdgePillStyle {
   readonly strokeColor: string;
   readonly emphasize: boolean;
   readonly isSelected: boolean;
 }
 
-function drawPendingEdgePills(
+function drawEdgeLabelPills(
   ctx: CanvasRenderingContext2D,
-  pendingPills: readonly PendingEdgePill[],
+  edges: readonly ClusterEdge[],
+  curves: ReadonlyMap<string, CubicCurve>,
+  pillStyleByEdgeId: ReadonlyMap<string, EdgePillStyle>,
   palette: CachedPalette,
   obstacleRects: readonly NodeRect[],
 ) {
-  if (pendingPills.length === 0) return;
+  if (pillStyleByEdgeId.size === 0) return;
   ctx.save();
   ctx.font = '500 10.5px "Inter Variable", system-ui, -apple-system, "PingFang SC", sans-serif';
-  const placedRects: NodeRect[] = [];
-  const pillH = 20;
-  for (const item of pendingPills) {
-    const pillW = ctx.measureText(item.labelText).width + 14;
-    const placed = chooseEdgeLabelCenter(item.curve, pillW, pillH, placedRects, obstacleRects);
-    placedRects.push(placed.rect);
+  const layouts = computeEdgeLabelLayouts(
+    edges,
+    curves,
+    obstacleRects,
+    (text) => ctx.measureText(text).width + 14,
+  );
+  for (const layout of layouts) {
+    const style = pillStyleByEdgeId.get(layout.edgeId);
+    if (!style) continue;
     drawEdgeLabelPill(
       ctx,
-      placed.center,
-      pillW,
-      pillH,
-      item.labelText,
+      layout.center,
+      layout.rect.width,
+      layout.rect.height,
+      layout.labelText,
       palette,
-      item.strokeColor,
-      item.emphasize,
-      item.isSelected,
+      style.strokeColor,
+      style.emphasize,
+      style.isSelected,
     );
   }
   ctx.restore();
@@ -349,7 +373,7 @@ export function drawPersistentEdges(
   },
   obstacleRects: readonly NodeRect[] = [],
 ) {
-  const pendingPills: PendingEdgePill[] = [];
+  const pillStyleByEdgeId = new Map<string, EdgePillStyle>();
 
   for (const edge of edges) {
     const curve = curves.get(edge.id);
@@ -379,9 +403,7 @@ export function drawPersistentEdges(
     drawArrowhead(ctx, curve.p3, Math.atan2(endTan.y, endTan.x), highlighted ? 9 : 7.5, strokeColor);
 
     if (edge.label && scale >= 0.45) {
-      pendingPills.push({
-        curve,
-        labelText: truncateLabel(edge.label, 14),
+      pillStyleByEdgeId.set(edge.id, {
         strokeColor,
         emphasize: isSelected || isHovered || Boolean(activeTone),
         isSelected,
@@ -389,7 +411,7 @@ export function drawPersistentEdges(
     }
   }
 
-  drawPendingEdgePills(ctx, pendingPills, palette, obstacleRects);
+  drawEdgeLabelPills(ctx, edges, curves, pillStyleByEdgeId, palette, obstacleRects);
 }
 
 export function drawDraftLink(
@@ -406,12 +428,21 @@ export function drawDraftLink(
     : undefined;
   const draftCurve = targetRect
     ? computeEdgeCurve(fromRect, targetRect)
-    : computeEdgeCurve(fromRect, {
-        x: draftLink.pointerWorld.x - 1,
-        y: draftLink.pointerWorld.y - 1,
-        width: 2,
-        height: 2,
-      });
+    : computeEdgeCurve(
+        {
+          x: fromRect.x + fromRect.width - 1,
+          y: fromRect.y + fromRect.height / 2 - 1,
+          width: 2,
+          height: 2,
+        },
+        {
+          x: draftLink.pointerWorld.x - 1,
+          y: draftLink.pointerWorld.y - 1,
+          width: 2,
+          height: 2,
+        },
+        { padding: 0 },
+      );
 
   ctx.save();
   ctx.beginPath();
@@ -569,6 +600,7 @@ export function renderClusterCanvasFrame(
     selectedNodeId: string | null;
     hoveredEdgeId: string | null;
     draftLink: DraftLinkPreview | null;
+    hubReplyBubble?: string | null;
   },
   palette: CachedPalette,
   particles: ActiveParticle[],
@@ -594,17 +626,11 @@ export function renderClusterCanvasFrame(
   ctx.scale(state.transform.scale, state.transform.scale);
 
   const curves = buildEdgeCurves(state.nodes, state.edges, state.nodePositions);
-  const rectById = new Map<string, NodeRect>();
-  const obstacleRects: NodeRect[] = [];
-  for (const node of state.nodes) {
-    const rect = getNodeRect(node, state.nodePositions);
-    rectById.set(node.id, rect);
-    obstacleRects.push(
-      node.liveBubble?.trim()
-        ? { x: rect.x, y: rect.y - 38, width: rect.width, height: rect.height + 38 }
-        : rect,
-    );
-  }
+  const { rectById, obstacleRects } = buildObstacleRects(
+    state.nodes,
+    state.nodePositions,
+    state.hubReplyBubble,
+  );
   const edgeLabelById = new Map<string, string>();
   for (const edge of state.edges) {
     if (edge.label) edgeLabelById.set(edge.id, truncateLabel(edge.label, 12));
