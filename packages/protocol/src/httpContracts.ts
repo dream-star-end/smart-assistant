@@ -382,7 +382,10 @@ const LearningRevision = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INT
 const LearningAction = Type.Union([
   Type.Object({
     revision: LearningRevision,
-    action: Type.Union([Type.Literal('enable'), Type.Literal('disable'), Type.Literal('clear')]),
+    action: Type.Union([
+      Type.Literal('enable'), Type.Literal('disable'), Type.Literal('clear'),
+      Type.Literal('enable-auto'), Type.Literal('disable-auto'),
+    ]),
   }, { additionalProperties: false }),
   Type.Object({
     revision: LearningRevision,
@@ -392,6 +395,7 @@ const LearningAction = Type.Union([
 ])
 const LearningSummary = Type.Object({
   enabled: Bool,
+  autoMaintain: Type.Optional(Bool),
   revision: LearningRevision,
   items: Type.Array(Type.Object({
     id: LearningId, name: Str, reason: Str,

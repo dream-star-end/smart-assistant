@@ -139,6 +139,7 @@ export {
   type ApplyOversizedMemoryDistillResult,
 } from './memoryDistill.js'
 export { skillRetirementDependencies } from './contextArchive/skillRetirement.js'
+export { maintainPersonalSkill, validMethod, type MethodProposal } from './managedSkill.js'
 export { watchSkillLearning, observeSkillSuggestion, observeSkillOutcome, skillLearningSettings, learnedSkillReference } from './skillLearning.js'
 export type { SkillLearningAction, SkillLearningSummary, SkillOutcome } from './skillLearning.js'
 export { SKILL_USAGE_LOCAL_DDL, classifySkillTier, ensureSkillUsageLocalTable, getLocalSkillViewCounts30d } from './skillUsageLocal.js'

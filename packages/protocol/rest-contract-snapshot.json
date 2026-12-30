@@ -3389,6 +3389,9 @@
       "response": {
         "additionalProperties": false,
         "properties": {
+          "autoMaintain": {
+            "type": "boolean"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -6574,6 +6577,9 @@
       "response": {
         "additionalProperties": false,
         "properties": {
+          "autoMaintain": {
+            "type": "boolean"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -6692,6 +6698,14 @@
                   },
                   {
                     "const": "clear",
+                    "type": "string"
+                  },
+                  {
+                    "const": "enable-auto",
+                    "type": "string"
+                  },
+                  {
+                    "const": "disable-auto",
                     "type": "string"
                   }
                 ]

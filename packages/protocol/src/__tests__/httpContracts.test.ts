@@ -388,7 +388,7 @@ describe('httpContracts: 5 core REST domain schemas', () => {
     const get = HTTP_REST_CONTRACTS['GET /api/skills/lifecycle/settings']!
     assert.equal(post.response, get.response)
     const id = 'a'.repeat(64)
-    for (const action of ['enable', 'disable', 'clear']) {
+    for (const action of ['enable', 'disable', 'clear', 'enable-auto', 'disable-auto']) {
       assert.ok(Value.Check(post.request!, { revision: 0, action }))
       assert.equal(Value.Check(post.request!, { revision: 0, action, id }), false)
     }
@@ -406,6 +406,10 @@ describe('httpContracts: 5 core REST domain schemas', () => {
       views: 3, issues: 0, verified: 3, unknown: 0 }
     const view = { revision: 8, enabled: true, items: [entry] }
     assert.ok(Value.Check(get.response, view))
+    assert.ok(Value.Check(get.response, { ...view, autoMaintain: true }))
+    assert.ok(Value.Check(get.response, { ...view, autoMaintain: false }))
+    assert.equal(Value.Check(get.response, { ...view, autoMaintain: 'false' }), false)
+    assert.equal(Value.Check(post.request!, { action: 'enable-auto', revision: 1, body: 'private' }), false)
     assert.equal(Value.Check(get.response, { ...view, items: [{ ...entry, sessionKey: 'private' }] }), false)
   })
 

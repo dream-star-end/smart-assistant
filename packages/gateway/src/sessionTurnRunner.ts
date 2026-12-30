@@ -8,6 +8,7 @@ import { remoteCodexBaseId, type GrokExecutionDescriptor } from '@openclaude/pro
 import { withinMcpCallerScope } from './callerIdentity.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { getSystemHelpRelay } from './contracts/systemHelpBinding.js'
+import { withSkillMaintenance } from './contracts/skillMaintenance.js'
 import { bindSkillWriteAttempt } from './contracts/skillWriteIntent.js'
 import { refreshTurnModelAuthorityLease, RenewTurnLeaseError } from './masterTurnLease.js'
 import { consumeUnusedPreheat } from './engine/preheatReservations.js'
@@ -367,7 +368,7 @@ function submitEngineTurnAttempt(args: {
     }
     const hint = taskHintInput(session, params.userTextOrBlocks)
     submittedTurn = withinMcpCallerScope(state.mcpCallerScope, () => session.runner.submitTurn({
-      input: hint.input,
+      input: withSkillMaintenance(hint.input, state.mcpCallerScope),
       onEngineFailure: state.recordFailure,
       readOnly: session._turnReadOnly === true,
       ...(session._turnPermissionMode !== undefined

@@ -2,6 +2,7 @@
  * Turn finalization pipeline (extracted from `finalizeTurn`).
  * Each stage receives explicit `state`, `params`, and `deps` with zero hidden closures.
  */
+import { finishSkillMaintenance } from '../contracts/skillMaintenance.js'
 import { nativeRuns } from '../engine/nativeRuns.js'
 import { assessTurnRecoveryTape, hasMeaningfulAutomaticRecoveryProgress } from '@openclaude/protocol'
 import type { GatewayTerminalErrorCode } from '../ccbMessageParser.js'
@@ -700,4 +701,9 @@ export async function finalizeTurnAttempt(
         terminalErrorCodeForClient: undefined,
       }
   deliverFinalClientOutcome({ state, params, deps, result, terminalOverride, ...persisted })
+  if (state.mcpCallerScope && persisted.persistenceAcknowledged && !persisted.terminalErrorForClient &&
+      !terminalOverride && !state.requestedTerminal && result && !result.isError && result.errorDetail === undefined &&
+      result.stopReason !== 'interrupted' && !result.tools.some(tool => tool.isError || tool.completed === false)) {
+    finishSkillMaintenance(state.mcpCallerScope, params.session)
+  }
 }

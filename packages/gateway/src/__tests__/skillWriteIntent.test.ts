@@ -32,7 +32,8 @@ function start(text: string, opts: {
   const bind = () => bindSkillWriteIntent(session, frame, String(frame.clientMessageId))
   bind()
   let current = true
-  const attempt = () => withinMcpCallerScope(bindSkillWriteAttempt(session, undefined, () => current),
+  let scope: ReturnType<typeof bindSkillWriteAttempt>
+  const attempt = () => withinMcpCallerScope(scope = bindSkillWriteAttempt(session, undefined, () => current),
     () => issueParentCallerToken({ ...identity, traceId, depth: 0 }))
   const caller = attempt()
   async function request(
@@ -53,7 +54,7 @@ function start(text: string, opts: {
     await handleSkillWriteIntent(io, req, {} as ServerResponse, name)
     return status
   }
-  return { request, session, bind, attempt, end: () => { current = false } }
+  return { request, session, bind, attempt, scope: () => scope, end: () => { current = false } }
 }
 
 test('only matching current user, name, operation, session and attempt consume a single-use grant', async () => {
@@ -161,4 +162,41 @@ test('untrusted text, job, queue callbacks, readonly, child and recovery are nev
   ]) {
     assert.equal(await start(command, opts as Parameters<typeof start>[1]).request('create'), 403)
   }
+})
+
+test('private proposals require active registration, current signed caller and persisted success; no manual grants', async () => {
+  const { setSkillMaintenanceGrant, finishSkillMaintenance, withSkillMaintenance } = await import('../contracts/skillMaintenance.js')
+  const { validMethod } = await import('@openclaude/storage')
+  const proposal = { description: '发布后检查交付', body: '核版本和服务，再查原始回执，异常不重复发布。', verification: '已核对当前部署版本和回执一致' }
+  const written: string[] = []
+  const turn = '核对本次发布'
+  const off = start(turn)
+  assert.equal(await off.request('learn', { proposal }), 403)
+  const grant = { generation: 'one', validate: validMethod, maintain: async (p: { name: string }) => { written.push(p.name) } }
+  setSkillMaintenanceGrant(grant)
+  try {
+    for (const sample of [off, start('不要保存本次流程'), start(turn, { admitted: false }),
+      start(turn, { session: { projectId: 'p' } }), start(turn, { session: { _advisorTurn: { advisorModel: 'fixture', configVersion: 'one' } } }),
+      start(turn, { session: { parentSessionKey: 'parent' } }), start(turn, { patch: { idempotencyKey: 'cron:automatic' } })]) {
+      assert.equal(await sample.request('learn', { proposal }), 403)
+    }
+    const task = start(turn)
+    assert.match(String(withSkillMaintenance(turn, task.scope())), /skill_learn/)
+    assert.equal(await task.request('delete'), 403)
+    assert.equal(await task.request('create'), 403)
+    assert.equal(await task.request('learn', { proposal: { ...proposal, name: 'other' } }), 403)
+    assert.equal(await task.request('learn', { proposal }), 200)
+    assert.equal(await task.request('learn', { proposal }), 403)
+    assert.deepEqual(written, [])
+    finishSkillMaintenance(task.scope(), task.session)
+    finishSkillMaintenance(task.scope(), task.session)
+    const revoked = start(turn)
+    assert.equal(await revoked.request('learn', { proposal }), 200)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.deepEqual(written, ['my-method'])
+    setSkillMaintenanceGrant(undefined)
+    finishSkillMaintenance(revoked.scope(), revoked.session)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.deepEqual(written, ['my-method'])
+  } finally { setSkillMaintenanceGrant(undefined) }
 })

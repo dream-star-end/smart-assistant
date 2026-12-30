@@ -6,6 +6,9 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import { SKILL_LIST_TEXT, SKILL_SEARCH_NO_MATCH_TEXT, SKILL_VIEW_TEXT } from "./__fixtures__/sessionToolTexts";
+import { ToolBody } from "./bodies";
+import { normalizeToolForDisplay } from "./format";
+import { humanStepTitle, resolveToolMeta, toolSummary } from "./meta";
 import { parseSkillList, renderSkillListCard, renderSkillSearchCard, renderSkillViewCard } from "./skillCards";
 
 afterEach(cleanup);
@@ -109,5 +112,34 @@ describe("renderSkillViewCard", () => {
   test("skill not found 之类错误文本 → null(回退 OutputBlock)", () => {
     expect(renderSkillViewCard("error: skill not found")).toBeNull();
     expect(renderSkillViewCard("")).toBeNull();
+  });
+});
+
+describe("学习流程卡", () => {
+  const name = "mcp__openclaude-memory__skill_learn";
+  const args = { name: "order-reconciliation", body: "私有步骤", toolSummary: "私有摘要" };
+  const echo = { output: "私有回执", outputJson: args, text: "私有正文", inputPreview: "私有预览" };
+
+  test("只显示动作，不泄露输入、错误或包装回执，也不推断已保存", () => {
+    const codex = { type: "mcpToolCall", server: "openclaude_memory", tool: "skill_learn", arguments: args };
+    for (const call of [
+      { toolName: name, inputJson: args },
+      { toolName: "skill_learn", partialJson: JSON.stringify(args) },
+      { toolName: "mcp__openclaude_memory__skill_learn", inputJson: args },
+      { toolName: "ExecuteExtraTool", inputJson: { tool_name: name, params: args } },
+      { toolName: "codex:mcpToolCall", inputJson: codex },
+    ]) {
+      const display = normalizeToolForDisplay({ ...echo, ...call, error: true, _completed: true });
+      expect(display.name).toBe(name);
+      expect(display.tool).toMatchObject({ error: true, _completed: true });
+      expect(display.input).toBeNull();
+      expect(JSON.stringify(display)).not.toMatch(/私有|order-reconciliation/);
+      expect(resolveToolMeta(display.name).label).toBe("学习流程");
+      expect(humanStepTitle(display.name, args)).toBe("学习流程");
+      expect(toolSummary(display.name, args)).toBe("");
+    }
+    render(<ToolBody name={name} input={args} tool={{ ...echo, _completed: true }} />);
+    expect(screen.getByText("学习流程")).toBeVisible();
+    expect(document.body.textContent).not.toMatch(/私有|已保存|order-reconciliation/);
   });
 });
