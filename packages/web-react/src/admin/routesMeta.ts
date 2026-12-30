@@ -444,7 +444,7 @@ export const ADMIN_PAGE_METAS: readonly AdminPageMeta[] = [
     simpleGroup: '系统与安全',
     hubId: 'config-hub',
     hubLabel: '常用系统设置',
-    keywords: ['设置', '开关', '配置', '参数'],
+    keywords: ['设置', '开关', '配置', '参数', '体验与资源预算中心', '预算', '限制', '并发', '超时'],
   },
   // ── 运行与事故 ──
   {

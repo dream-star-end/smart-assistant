@@ -7,9 +7,9 @@ import {
 } from '../delegateTimeout.js'
 
 describe('delegate timeout config and activity reset', () => {
-  it('defaults to a 300s idle timeout and clamps env overrides', () => {
+  it('defaults to a 15m idle timeout and clamps env overrides', () => {
     assert.deepEqual(resolveDelegateTimeoutConfig({}), {
-      idleTimeoutMs: 300_000,
+      idleTimeoutMs: 900_000,
       checkIntervalMs: 5_000,
     })
     assert.deepEqual(
@@ -46,31 +46,33 @@ describe('delegate timeout config and activity reset', () => {
     assert.equal(reason, null)
   })
 
-  it('ODF-11: relaxes idle timeout to 15m and honors heartbeats while tools or background jobs are active', () => {
-    const cfg = { idleTimeoutMs: 300_000, checkIntervalMs: 5_000 }
+  it('ODF-11: relaxes idle timeout to 30m and honors heartbeats while tools or background jobs are active', () => {
+    const cfg = resolveDelegateTimeoutConfig({})
+    assert.equal(ACTIVE_TOOL_IDLE_TIMEOUT_MS, 30 * 60_000)
     const startedAt = 1_000
 
-    // At 6 minutes: idle without active tools/jobs times out, but active tool or bg job stays alive
-    const at6m = startedAt + 6 * 60_000
-    assert.equal(getDelegateTimeoutReason(at6m, startedAt, cfg)?.kind, 'idle')
-    assert.equal(getDelegateTimeoutReason(at6m, startedAt, cfg, { pendingToolCalls: 1 }), null)
+    // At 16 minutes: idle without active tools/jobs times out, but active tool or bg job stays alive
+    const at16m = startedAt + 16 * 60_000
+    assert.equal(getDelegateTimeoutReason(at16m, startedAt, cfg)?.kind, 'idle')
+    assert.equal(getDelegateTimeoutReason(at16m, startedAt, cfg, { pendingToolCalls: 1 }), null)
     assert.equal(
-      getDelegateTimeoutReason(at6m, startedAt, cfg, { hasActiveBackgroundJobs: true }),
+      getDelegateTimeoutReason(at16m, startedAt, cfg, { hasActiveBackgroundJobs: true }),
       null,
     )
 
-    // Tool/job heartbeat refreshes the idle clock even past 15m from initial output
-    const at20m = startedAt + 20 * 60_000
+    // Tool/job heartbeat refreshes the idle clock even past 30m from initial output
+    const at35m = startedAt + 35 * 60_000
     assert.equal(
-      getDelegateTimeoutReason(at20m, startedAt, cfg, {
+      getDelegateTimeoutReason(at35m, startedAt, cfg, {
         hasActiveBackgroundJobs: true,
-        lastToolOrJobHeartbeatAt: at20m - 60_000,
+        lastToolOrJobHeartbeatAt: at35m - 60_000,
       }),
       null,
     )
 
-    // Still bounded: genuinely hung tool with no heartbeat past ACTIVE_TOOL_IDLE_TIMEOUT_MS (15m) times out
+    // Still bounded: genuinely hung tool with no heartbeat past ACTIVE_TOOL_IDLE_TIMEOUT_MS (30m) times out
     const pastActiveCap = startedAt + ACTIVE_TOOL_IDLE_TIMEOUT_MS + 1_000
+    assert.equal(getDelegateTimeoutReason(pastActiveCap, startedAt, cfg, { hasActiveBackgroundJobs: true })?.kind, 'idle')
     assert.equal(
       getDelegateTimeoutReason(pastActiveCap, startedAt, cfg, { pendingToolCalls: 1 })?.kind,
       'idle',

@@ -934,6 +934,70 @@ describe('TaskboardView 来源会话不把 key 当 id', () => {
 })
 
 describe('BoardSettingsPanel', () => {
+  const plan = {
+    projectId: 'p1', projectKey: 'OLD', projectName: '老项目', stageCount: 10,
+    upgradeGlobal: true, revision: 'a'.repeat(64),
+  }
+
+  test('长任务设置预览范围清晰，取消不写，确认后同步结果和全局值', async () => {
+    vi.spyOn(taskboardApi, 'getSettings').mockResolvedValue(sampleSettings())
+    const preview = vi.spyOn(taskboardApi, 'previewLongTaskSettings').mockResolvedValue(plan)
+    const apply = vi.spyOn(taskboardApi, 'applyLongTaskSettings').mockResolvedValue({
+      ...sampleSettings(), ok: true, maxConcurrentRuns: 3, maxRunsPerTick: 3, longTaskApplied: plan,
+    })
+    const changed = vi.fn()
+    render(
+      <ToastProvider><TooltipProvider>
+        <BoardSettingsPanel auth={auth} projectId="p1" open hideTrigger onChanged={changed} />
+      </TooltipProvider></ToastProvider>,
+    )
+    const button = await screen.findByRole('button', { name: '应用长任务设置' })
+    fireEvent.click(button)
+    const body = await screen.findByText(/老项目.*10 个.*8 分钟.*40 分钟/)
+    expect(body).toHaveTextContent(/所有项目.*2 调至 3/)
+    expect(preview).toHaveBeenCalledWith(auth, 'p1', expect.anything())
+    expect(apply).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(button).toBeEnabled())
+    expect(apply).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    fireEvent.click(await screen.findByRole('button', { name: '确认应用' }))
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
+    expect(apply).toHaveBeenCalledWith(auth, 'p1', plan.revision, expect.anything())
+    expect(screen.getByLabelText('同时执行上限')).toHaveValue(3)
+    expect(screen.getByLabelText('每轮自动调度最多启动')).toHaveValue(3)
+  })
+
+  test('长任务设置仅选定项目可用；草稿阻止覆盖，换项目丢弃迟到预览', async () => {
+    vi.spyOn(taskboardApi, 'getSettings').mockResolvedValue(sampleSettings())
+    let finish!: (p: typeof plan) => void
+    const preview = vi.spyOn(taskboardApi, 'previewLongTaskSettings')
+      .mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const apply = vi.spyOn(taskboardApi, 'applyLongTaskSettings')
+    const panel = (projectId?: string) => (
+      <ToastProvider><TooltipProvider>
+        <BoardSettingsPanel auth={auth} projectId={projectId} open hideTrigger />
+      </TooltipProvider></ToastProvider>
+    )
+    const { rerender } = render(panel())
+    await screen.findByTestId('board-settings-save')
+    expect(screen.queryByText('应用长任务设置')).toBeNull()
+    rerender(panel('p1'))
+    const button = await screen.findByRole('button', { name: '应用长任务设置' })
+    const input = screen.getByLabelText('同时执行上限')
+    fireEvent.change(input, { target: { value: '6' } })
+    expect(button).toBeDisabled()
+    expect(preview).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: '2' } })
+    fireEvent.click(button)
+    expect(preview).toHaveBeenCalledTimes(1)
+    rerender(panel('p2'))
+    await act(async () => { finish(plan) })
+    expect(screen.queryByText('确认应用')).toBeNull()
+    expect(apply).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '应用长任务设置' })).toBeEnabled()
+  })
+
   test('非 human 403 收口成中文', async () => {
     vi.spyOn(taskboardApi, 'getSettings').mockResolvedValue(sampleSettings())
     vi.spyOn(taskboardApi, 'patchSettings').mockRejectedValue(
@@ -1341,6 +1405,21 @@ describe('流水线 / 阶段配置', () => {
     expect(values).not.toContain('hidden-reviewer')
     expect(screen.queryByText('hidden-reviewer')).not.toBeInTheDocument()
     expect(taskboardApi.listAgents).toHaveBeenCalled()
+  })
+
+  test('重试次数不含首次，显式 0 可保存，空值不应误设为零', async () => {
+    const { stage } = mockStageApis({ maxRetries: 2, onFailure: 'retry' })
+    const patch = vi.spyOn(taskboardApi, 'patchStage').mockResolvedValue({ ok: true, stage })
+    await openStageEditor()
+    expect(screen.getByText(/重试次数不含首次执行/)).toBeInTheDocument()
+    const input = screen.getByLabelText('重试次数')
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.click(screen.getByTestId('stage-save-s1'))
+    expect(await screen.findByText('重试次数须为非负整数')).toBeInTheDocument()
+    expect(patch).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: '0' } })
+    await act(async () => { fireEvent.click(screen.getByTestId('stage-save-s1')) })
+    await waitFor(() => expect(patch.mock.calls[0]?.[2]).toMatchObject({ maxRetries: 0 }))
   })
 
   test('修改 stage 的 agentId / promptTemplate / patrolCron 会发出正确的 PATCH', async () => {

@@ -15,11 +15,23 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import {
   type ExecFileLike,
+  MAX_XLSX_COLS_PER_SHEET,
   MAX_XLSX_ROWS_PER_SHEET,
+  MAX_XLSX_SHEETS,
+  MAX_XLSX_TOTAL_CELLS,
+  XLSX_PREVIEW_PYTHON_SCRIPT,
   OfficePreviewError,
   previewOfficeFile,
   resolveSafeOfficeFile,
 } from "../officePreview.js";
+
+it("uses the same workbook bounds in the gateway and the Python extractor", () => {
+  const lines = XLSX_PREVIEW_PYTHON_SCRIPT.split("\n").map((line) => line.trim());
+  assert.ok(lines.includes(`MAX_COLS = ${MAX_XLSX_COLS_PER_SHEET}`));
+  assert.ok(lines.includes(`MAX_SHEETS = ${MAX_XLSX_SHEETS}`));
+  assert.ok(lines.includes(`MAX_TOTAL_CELLS = ${MAX_XLSX_TOTAL_CELLS}`));
+  assert.ok(lines.includes(`max_rows = min(${MAX_XLSX_ROWS_PER_SHEET}, max(1, int(sys.argv[2])))`));
+});
 
 function hasPythonOpenpyxl(): boolean {
   try {

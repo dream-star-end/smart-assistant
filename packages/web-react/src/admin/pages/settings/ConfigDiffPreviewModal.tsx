@@ -1,3 +1,4 @@
+import type { ExperienceBudgetRow } from "@openclaude/protocol/browser";
 import { AlertTriangle, ArrowRight, Eye, Save, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Alert, Badge, Button, Input, Modal, Switch, Textarea, useToast } from "../../../components/ui";
@@ -8,6 +9,7 @@ import {
   SCOPE_META,
   TIER_META,
   formatConfigValue,
+  isEpochConflict,
   normalizePreviewResponse,
 } from "./configRegistryMeta";
 import type {
@@ -148,6 +150,7 @@ export interface ConfigEditPreviewModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   item: AdminConfigCatalogItem | null;
+  budget?: Pick<ExperienceBudgetRow, "label" | "unit" | "min" | "max" | "recommended"> & { expectedEpoch: string };
   onSaved: () => Promise<void> | void;
 }
 
@@ -155,6 +158,7 @@ export function ConfigEditPreviewModal({
   open,
   onOpenChange,
   item,
+  budget,
   onSaved,
 }: ConfigEditPreviewModalProps) {
   const toast = useToast();
@@ -182,8 +186,17 @@ export function ConfigEditPreviewModal({
   const tierMeta = TIER_META[item.tier];
   const riskMeta = RISK_TIER_META[item.riskTier];
   const provMeta = PROVENANCE_META[item.provenance];
+  const editableNumber = parseDraft(draft, "number");
+  const validBudget = editableNumber.ok && typeof editableNumber.value === "number" &&
+    Number.isSafeInteger(editableNumber.value) &&
+    (budget?.min === undefined || editableNumber.value >= budget.min) &&
+    (budget?.max === undefined || editableNumber.value <= budget.max);
+  const canPreview = !budget || (validBudget && editableNumber.ok && editableNumber.value !== item.effectiveValue);
+  const canSave = !budget || (canPreview && editableNumber.ok && preview?.key === settingKey &&
+    preview.before === item.effectiveValue && preview.after === editableNumber.value);
 
   const handlePreview = async () => {
+    if (!canPreview || previewing || saving) return;
     const parsed = parseDraft(draft, kind);
     if (!parsed.ok) {
       setPreviewError(parsed.msg);
@@ -195,18 +208,29 @@ export function ConfigEditPreviewModal({
       const res = await adminSend<ConfigPreviewEnvelope>(
         "POST",
         `/settings/${encodeURIComponent(settingKey)}/preview`,
-        { value: parsed.value },
+        { value: parsed.value, ...(budget ? { expectedEpoch: budget.expectedEpoch } : {}) },
       );
-      setPreview(normalizePreviewResponse(res));
+      const diff = normalizePreviewResponse(res);
+      if (budget && (diff.key !== settingKey || diff.before !== item.effectiveValue ||
+        diff.after !== parsed.value || diff.provenanceAfter !== "db_override" ||
+        diff.tier !== item.tier || diff.riskTier !== item.riskTier)) {
+        setPreview(null);
+        setPreviewError("返回的变更与当前预算不一致，请关闭并刷新后重试。");
+        return;
+      }
+      setPreview(diff);
     } catch (err) {
       setPreview(null);
-      setPreviewError(apiErrorMessage(err, "预览配置变更失败"));
+      setPreviewError(budget && isEpochConflict(err)
+        ? "预算已被修改，请关闭并刷新后重新预览。"
+        : apiErrorMessage(err, "预览配置变更失败"));
     } finally {
       setPreviewing(false);
     }
   };
 
   const handleSave = async () => {
+    if (!canSave || previewing || saving) return;
     const parsed = parseDraft(draft, kind);
     if (!parsed.ok) {
       toast(parsed.msg, "error");
@@ -217,12 +241,15 @@ export function ConfigEditPreviewModal({
       await adminSend("PUT", `/settings/${encodeURIComponent(settingKey)}`, {
         value: parsed.value,
         description,
+        ...(budget ? { expectedEpoch: budget.expectedEpoch } : {}),
       });
-      toast(`${settingKey} 已保存并触发热同步`, "success");
+      toast(budget ? `${budget.label} 已保存，请刷新核对观测值` : `${settingKey} 已保存并触发热同步`, "success");
       onOpenChange(false);
       await onSaved();
     } catch (err) {
-      toast(apiErrorMessage(err, "保存配置失败"), "error");
+      if (budget) setPreview(null);
+      if (budget && isEpochConflict(err)) setPreviewError("预算已被修改，请关闭并刷新后重新预览。");
+      else toast(apiErrorMessage(err, "保存配置失败"), "error");
     } finally {
       setSaving(false);
     }
@@ -231,10 +258,10 @@ export function ConfigEditPreviewModal({
   return (
     <Modal
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={next => { if (!saving) onOpenChange(next); }}
       size="lg"
       title="编辑配置与 Diff 预览"
-      description="先调用后端校验并预览变更影响范围，确认无误后再提交生效。"
+      description={budget ? `${budget.label} · 先预览变更，再确认保存；保存不代表所有会话已更新。` : "先调用后端校验并预览变更影响范围，确认无误后再提交生效。"}
       footer={
         <>
           <Button
@@ -249,7 +276,7 @@ export function ConfigEditPreviewModal({
             variant="secondary"
             size="sm"
             onClick={() => void handlePreview()}
-            disabled={previewing || saving}
+            disabled={previewing || saving || !canPreview}
             className="gap-1.5"
           >
             <Eye size={13.5} />
@@ -259,7 +286,7 @@ export function ConfigEditPreviewModal({
             variant={item.riskTier === "T2" ? "danger" : "primary"}
             size="sm"
             onClick={() => void handleSave()}
-            disabled={saving || previewing}
+            disabled={saving || previewing || !canSave}
             className="gap-1.5"
           >
             <Save size={13.5} />
@@ -297,14 +324,23 @@ export function ConfigEditPreviewModal({
         </div>
 
         <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor={`edit-config-value-${settingKey}`}
               className="text-caption font-medium text-faint"
             >
-              目标配置值
+              目标配置值{budget && `（${budget.unit}）`}
             </label>
-            {kind !== "json" && (
+            {budget?.recommended !== undefined && (
+              <Button size="sm" variant="secondary" disabled={previewing || saving} onClick={() => {
+                setDraft(String(budget.recommended));
+                setPreview(null);
+                setPreviewError(null);
+              }}>
+                填入宽松建议 · {budget.recommended} {budget.unit}
+              </Button>
+            )}
+            {!budget && kind !== "json" && (
               <button
                 type="button"
                 onClick={() => {
@@ -340,10 +376,14 @@ export function ConfigEditPreviewModal({
             <Input
               id={`edit-config-value-${settingKey}`}
               type="number"
+              min={budget?.min}
+              max={budget?.max}
+              disabled={!!budget && (previewing || saving)}
               value={String(draft)}
               onChange={(e) => {
                 setDraft(e.target.value);
                 setPreview(null);
+                setPreviewError(null);
               }}
               className="w-56 font-mono tabular-nums"
             />
@@ -369,6 +409,14 @@ export function ConfigEditPreviewModal({
               className="font-mono text-meta"
               placeholder="请输入合法 JSON 值"
             />
+          )}
+          {budget && (
+            <p className="text-caption text-muted">
+              {budget.min !== undefined && budget.max !== undefined
+                ? `可调整范围：${budget.min} – ${budget.max} ${budget.unit}，仅限整数。`
+                : "请输入整数。"}
+              {editableNumber.ok && editableNumber.value === item.effectiveValue && " 与当前目标相同。"}
+            </p>
           )}
         </div>
 

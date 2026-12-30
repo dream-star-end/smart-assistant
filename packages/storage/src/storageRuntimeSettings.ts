@@ -18,6 +18,12 @@ export function managedRuntimeFlag(env: NodeJS.ProcessEnv = process.env): boolea
   return env.OC_MANAGED_AGENT_RUNTIME === '1'
 }
 
+// The supervisor reserves this existing deployment identity for selfhost
+// containers. Never accept a mode from a client request or a proposed skill.
+export function unifiedSkillLearning(): boolean {
+  return process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1'
+}
+
 export function pgSessionStoreRequested(): boolean {
   return process.env.OC_SESSIONS_STORE?.trim().toLowerCase() === 'pg'
 }

@@ -11,6 +11,8 @@ import type { PlanVoice, StudioPlan } from './plan.js'
 import type { StudioQaDeps } from './qa.js'
 
 export interface ExecuteDeps {
+  /** Per-claim watchdog: use the provider actually selected, not a stale enqueue-time affinity. */
+  onProviderStart?: (affinity: string | null) => void
   creative?: import('./creativeRunner.js').CreativeRunner
   /** Enable fixed-credit billing for Creative tasks (default true). */
   creativeBilling?: boolean

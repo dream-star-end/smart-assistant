@@ -16,6 +16,7 @@ export interface SkillLearningItem {
 
 export interface SkillLearningSettings {
   enabled: boolean;
+  unified?: boolean;
   autoMaintain?: boolean;
   revision: number;
   items: SkillLearningItem[];
@@ -48,6 +49,8 @@ export async function requestSkillLearning(
     }),
   );
   if (typeof settings?.enabled !== "boolean" || !Number.isSafeInteger(settings.revision) ||
+      (settings.unified !== undefined && typeof settings.unified !== "boolean") ||
+      (settings.unified && settings.autoMaintain !== settings.enabled) ||
       (settings.autoMaintain !== undefined && typeof settings.autoMaintain !== "boolean") ||
       (!settings.enabled && settings.autoMaintain) ||
       (change?.action === "enable-auto" && settings.autoMaintain !== true) ||

@@ -34,8 +34,8 @@ import {
 import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const PINNED: Record<string, string> = {
-  'studio-director@1.0.4': '4b80ebc16c5f8d522b4d5644ef1a41cd813e0f1e0acd9949f3e6100e74533b4b',
-  'studio-editor@1.0.0': '0c2df551d9017360ceb73db7891672a873d394f86688d07f2255666de7aff227',
+  'studio-director@1.0.5': 'f9c3defaac83f07e59f0df836b3525b66003814b69b5d04c9a6268edd63bb8e7',
+  'studio-editor@1.0.1': 'a762dddbd809b0d66e824cf8d82b1351ef747b9c20e7058e98cc0b6b27cc5e1a',
   'office-assistant@1.0.4': 'e27a8fd46b28cb6d4c368ab3340d86dc1384f8a668fa6392f17ef2a19a0759a6',
   'coding-assistant@1.0.7': '3e2a9f0f7a2ce83437f259c3ce2cc60960d2ff35cb19a4f7baa4d6fe9a196c77',
   'general-assistant@1.0.2': '0fd52ce670313fc6a05e830785d41a811385ad3740fc6713ad2a31efb697f32d',
@@ -198,10 +198,10 @@ test('platform-admin-ops@1.0.0 is role-isolated from general presets and passes 
 
 const STUDIO_PERSONA_MAX_CHARS = 2_048
 
-test('OCV5-1601/OCV5-1604: studio-director@1.0.4 stays within the studio persona budget, enforces Omni-primary quality-first workflow & audio/compose defaults, and passes static scanner with zero risk flags', () => {
+test('OCV5-1601/OCV5-1604: studio-director@1.0.5 stays within the studio persona budget, enforces Omni-primary quality-first workflow, audio/compose defaults & native video review, and passes static scanner with zero risk flags', () => {
   const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'studio-director')
   assert.ok(def, 'missing studio-director in PLATFORM_SEED_AGENT_DEFS')
-  assert.equal(def.body.version, '1.0.4')
+  assert.equal(def.body.version, '1.0.5')
 
   const validated = validateAgentManifest(def.body, {
     vettedToolsets: VETTED_AGENT_TOOLSETS,
@@ -245,13 +245,13 @@ test('OCV5-1601/OCV5-1604: studio-director@1.0.4 stays within the studio persona
   assert.deepEqual(scan.flags, [], 'studio-director must produce zero scanner risk flags')
 })
 
-test('OCV5-1606: studio-editor@1.0.0 stays within the studio persona budget, guides analyze/timeline/HyperFrames motion/frame-QA workflow, and passes static scanner with zero risk flags', () => {
+test('OCV5-1606: studio-editor@1.0.1 stays within the studio persona budget, guides analyze/timeline/HyperFrames motion/native video+frame QA workflow, and passes static scanner with zero risk flags', () => {
   assert.equal(PLATFORM_GENERAL_AGENT_SLUGS.includes('studio-editor'), true)
   const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'studio-editor')
   assert.ok(def, 'missing studio-editor in PLATFORM_SEED_AGENT_DEFS')
   assert.equal(def.category, 'daily-tools')
   assert.ok(isMarketplaceCategoryId(def.category))
-  assert.equal(def.body.version, '1.0.0')
+  assert.equal(def.body.version, '1.0.1')
   assert.equal(def.body.model, DEFAULT_CODEX_ENGINE_MODEL)
   assert.deepEqual(def.body.toolsets, ['core', 'web_context'])
   assert.deepEqual(def.body.capabilities, [])

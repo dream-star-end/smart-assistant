@@ -1,11 +1,12 @@
 /**
- * Local, opt-in learning. A single bounded row in the user's own sessions DB.
+ * Local, revocable learning. A single bounded row in the user's own sessions DB.
  * No transcripts, search text, skill names, file paths or raw session ids.
  * Every mutation reloads the consent generation inside the transaction.
  */
 import type Database from 'better-sqlite3'
 import { createHash, randomUUID } from 'node:crypto'
 import { createLimitRegistry } from '@openclaude/kernel'
+import { unifiedSkillLearning } from './storageRuntimeSettings.js'
 import { getSessionsDb } from './sessions/sqliteHandle.js'
 
 const limits = createLimitRegistry()
@@ -31,7 +32,7 @@ export interface LearningItem {
 }
 export interface LearningState {
   enabled: boolean
-  /** Separate owner grant. An existing hint-only consent never opts in. */
+  /** Independent opt-in outside selfhost. In personal mode, follows enabled. */
   autoMaintain?: boolean
   /** Subject hashes -> managed revision. Empty digest means manually removed. */
   managed?: Record<string, string>
@@ -48,13 +49,41 @@ export function fingerprint(...values: string[]): string {
 function initial(): LearningState {
   return { enabled: false, revision: 0, since: 0, generation: '', items: [] }
 }
+function ensureTable(db: Database.Database) {
+  db.exec('CREATE TABLE IF NOT EXISTS skill_learning_local (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL)')
+}
+
 function read(db: Database.Database): LearningState {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_learning_local'").get()) return initial()
-  const row = db.prepare('SELECT state FROM skill_learning_local WHERE id = 1').get() as { state: string } | undefined
+  const unified = unifiedSkillLearning()
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_learning_local'").get()) {
+    if (!unified) return initial()
+    ensureTable(db)
+  }
+  const select = db.prepare('SELECT state FROM skill_learning_local WHERE id = 1')
+  let row = select.get() as { state: string } | undefined
+  if (!row && unified) {
+    // A real generation shared by the gateway and MCP is needed even before
+    // the owner first opens settings. A racing initialization or veto wins.
+    const first: LearningState = { ...initial(), enabled: true, autoMaintain: true,
+      generation: randomUUID(), since: Date.now() }
+    db.prepare('INSERT INTO skill_learning_local(id,state) VALUES(1,?) ON CONFLICT(id) DO NOTHING')
+      .run(JSON.stringify(first))
+    row = select.get() as { state: string } | undefined
+  }
   if (!row) return initial()
   const parsed: LearningState = JSON.parse(row.state)
   if (typeof parsed.enabled !== 'boolean' || !Number.isSafeInteger(parsed.revision) ||
-    !Array.isArray(parsed.items) || typeof parsed.generation !== 'string') throw invalidLearning()
+    !Array.isArray(parsed.items) || typeof parsed.generation !== 'string' ||
+    (parsed.autoMaintain !== undefined && typeof parsed.autoMaintain !== 'boolean')) throw invalidLearning()
+  if (unified) {
+    // Missing means the old learning-only format. An explicit off on either
+    // switch is a veto; never turn a paused hint back on during an upgrade.
+    if (parsed.enabled && parsed.autoMaintain === false) {
+      parsed.enabled = false
+      for (const item of parsed.items) if (item.status === 'active') item.status = 'paused'
+    }
+    parsed.autoMaintain = parsed.enabled
+  }
   return parsed
 }
 
@@ -91,7 +120,7 @@ export async function changeLearning(
   management = false,
 ): Promise<LearningState | undefined> {
   const db = await getSessionsDb()
-  if (management) db.exec('CREATE TABLE IF NOT EXISTS skill_learning_local (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL)')
+  if (management) ensureTable(db)
   return db.transaction(() => {
     const state = read(db)
     if (!edit(state)) return undefined

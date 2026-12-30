@@ -5,6 +5,8 @@ import { CodexAppServerRunner } from '../engine/codexAppServerRunner.js'
 import type { EngineEvent } from '../engine/engineEvents.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import { pickIdleTimeoutMs } from '../engine/engineIdleTimeouts.js'
+import { readTurnWait } from '../session/turnWait.js'
+import { getDelegateTimeoutReason, resolveDelegateTimeoutConfig } from '../delegateTimeout.js'
 import { createTurnLivenessWatchdog, TurnIdleTimeoutError } from '../session/submitLifecycle.js'
 import { applyTurnIdleTimeoutTick } from '../session/sessionUtils.js'
 import type { AgentSession } from '../sessionTypes.js'
@@ -37,7 +39,15 @@ function harness(mode: 'persistent' | 'ultra' | 'default' = 'persistent') {
     })
   }
   const session = { runner: adapter, providerTag: 'codex', model: opts.model } as unknown as AgentSession
-  return { adapter, feed, submit, session, events, run: submit() }
+  const mcp = (phase: 'started' | 'completed', id: string, fields = {}, envelope = {}) => {
+    host.handleNotification(`item/${phase}`, {
+      threadId: 'thread', turnId: 'turn',
+      item: { type: 'mcpToolCall', id, server: 'openclaude_memory', tool: 'delegate_task', ...fields },
+      ...envelope,
+    })
+  }
+  host.spawnedMcpTimeoutsMs = new Map([['openclaude_memory', 60 * MIN], ['build', 120 * MIN]])
+  return { adapter, feed, mcp, submit, session, events, run: submit() }
 }
 
 test('native clock.sleep survives both silence clocks and early wake restores the normal idle limit', async t => {
@@ -129,7 +139,10 @@ test('a regular tool named clock.sleep cannot defer the watchdog', async t => {
     item: { type: 'dynamicToolCall', id: 'regular', tool: 'clock.sleep', durationMs: 50 * MIN, startedAtMs: START },
   })
   assert.equal(h.adapter.restingUntil, undefined)
+  assert.equal(h.adapter.toolWaitUntil, undefined)
   t.mock.timers.tick(16 * MIN)
+  assert.equal(abort.signal.aborted, false)
+  t.mock.timers.tick(15 * MIN)
   await assert.rejects(watchdog.promise, TurnIdleTimeoutError)
 })
 
@@ -144,4 +157,69 @@ test('missing item/completed cannot suspend liveness forever', async t => {
   assert.equal(abort.signal.aborted, false)
   t.mock.timers.tick(16 * MIN)
   await assert.rejects(watchdog.promise, TurnIdleTimeoutError)
+})
+
+test('a native MCP execution holds all watchdogs through its launch deadline plus one result tick', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: START })
+  const h = harness()
+  const abort = new AbortController()
+  const watchdog = createTurnLivenessWatchdog({ session: h.session, logicalTurnAbort: abort, pickIdleTimeoutMs })
+  t.after(() => { watchdog.stop(); h.run.end() })
+  const timeout = assert.rejects(watchdog.promise, TurnIdleTimeoutError)
+  const backstop = () => applyTurnIdleTimeoutTick({ ...readTurnWait(h.session), finalized: false, refresh() {} })
+  const delegate = () => getDelegateTimeoutReason(Date.now(), h.adapter.lastActivityAt,
+    resolveDelegateTimeoutConfig({}), { pendingToolCalls: h.adapter.pendingToolCalls, ...readTurnWait(h.session) })
+  h.mcp('started', 'bounded', { status: 'inProgress', arguments: { timeout: 86400 } })
+  assert.equal(h.adapter.toolWaitUntil, START + 60 * MIN)
+  t.mock.timers.tick(31 * MIN)
+  assert.equal(abort.signal.aborted, false)
+  h.mcp('started', 'bounded')
+  assert.equal(h.adapter.pendingToolCalls, 1)
+  assert.equal(h.adapter.toolWaitUntil, START + 60 * MIN)
+  assert.equal(h.adapter.lastActivityAt, START)
+  t.mock.timers.tick(29 * MIN)
+  assert.equal(backstop(), false)
+  assert.equal(delegate(), null)
+  assert.equal(abort.signal.aborted, false)
+  t.mock.timers.tick(15_000)
+  assert.equal(backstop(), true)
+  assert.equal(delegate()?.kind, 'idle')
+  assert.equal(abort.signal.aborted, true)
+  await timeout
+})
+
+test('native MCP deadlines are scoped by attempt and id, not by names, arguments or duplicate events', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: START })
+  const h = harness()
+  t.after(() => { h.run.end() })
+  h.mcp('started', 'stale', {}, { turnId: 'old' })
+  h.mcp('started', 'child', {}, { threadId: 'child' })
+  h.mcp('started', 'missing', {}, { threadId: undefined })
+  h.mcp('started', 'unknown', { server: 'unknown', arguments: { timeout: 86400 } })
+  h.mcp('started', 'bad-time', { startedAtMs: -1 })
+  h.mcp('started', 'done', { status: 'completed' })
+  assert.equal(h.adapter.toolWaitUntil, undefined)
+  h.mcp('started', 'one', { startedAtMs: START - MIN })
+  h.mcp('started', 'two', { server: 'build', startedAtMs: START + MIN })
+  assert.equal(h.adapter.toolWaitUntil, START + 120 * MIN)
+  h.mcp('completed', 'two', {}, { threadId: 'child' })
+  assert.equal(h.adapter.toolWaitUntil, START + 120 * MIN)
+  h.mcp('completed', 'two', { status: 'failed' })
+  h.mcp('started', 'two', { server: 'build' })
+  assert.equal(h.adapter.toolWaitUntil, START + 59 * MIN)
+  h.mcp('completed', 'one')
+  assert.equal(h.adapter.toolWaitUntil, undefined)
+})
+
+test('a native MCP deadline never prevents user stop or survives turn teardown', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: START })
+  const h = harness()
+  h.mcp('started', 'bound')
+  assert.equal(h.adapter.toolWaitUntil, START + 60 * MIN)
+  assert.equal(h.adapter.interrupt(), true)
+  assert.equal(h.adapter.toolWaitUntil, undefined)
+  h.run.end()
+  const next = h.submit()
+  assert.equal(h.adapter.toolWaitUntil, undefined)
+  next.end()
 })

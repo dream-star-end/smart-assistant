@@ -13,7 +13,10 @@ import { signJwt } from '../../auth.js'
 import { listActivities } from '../db/activity.js'
 import { listComments } from '../db/comments.js'
 import { type TaskboardDb, openTaskboardDb } from '../db/index.js'
-import { listPipelines, listStages } from '../db/pipelines.js'
+import { createStage, getStage, listPipelines, listStages, updateStage } from '../db/pipelines.js'
+import { archiveProject, createProject } from '../db/projects.js'
+import { getSettings, updateSettings } from '../db/settings.js'
+import { seedDefaultPipelines } from '../db/seed.js'
 import { updateTicket } from '../db/tickets.js'
 import {
   type TaskboardHttpContext,
@@ -863,13 +866,117 @@ describe('actor 判定', () => {
   })
 })
 
+describe('settings / 本人确认存量长任务升级', () => {
+  function fixture() {
+    const db = freshDb()
+    const p = createProject(db, { key: 'OLD', name: '老项目' })
+    const other = createProject(db, { key: 'OTH', name: '其他项目' })
+    const seed = (projectId: string) => {
+      seedDefaultPipelines(db, projectId, undefined, { executionAgentId: 'main' })
+      return listPipelines(db, projectId).flatMap(pipe => listStages(db, pipe.id))
+        .filter(stage => stage.kind === 'ai')
+    }
+    const [first, second, disabled, custom] = seed(p.id)
+    const foreign = seed(other.id)[0]
+    for (const s of [first, second, disabled, foreign]) updateStage(db, s.id, { timeoutSec: 480 })
+    updateStage(db, disabled.id, { patrolEnabled: false })
+    updateStage(db, custom.id, { timeoutSec: 900 })
+    const userStage = createStage(db, {
+      pipelineId: first.pipelineId, name: '自己新增', kind: 'ai', ordinal: 99,
+      patrolEnabled: true, timeoutSec: 480, agentId: 'main',
+    })
+    updateSettings(db, { maxConcurrentRuns: 2, maxRunsPerTick: 2, patrolPaused: true, maxRunsPerDay: 99 })
+    return { db, p, first, second, disabled, custom, foreign, userStage }
+  }
+  const path = '/api/board/settings'
+  async function preview(base: string, projectId: string) {
+    const r = await call(base, 'GET', `${path}?longTaskProjectId=${projectId}`)
+    assert.equal(r.status, 200, JSON.stringify(r.body))
+    return r.body.longTaskPreview as { revision: string; stageCount: number; upgradeGlobal: boolean }
+  }
+
+  it('预览无写入；仅本人可原子应用，精确限定项目/来源/启用状态/旧值且重复无副作用', async () => {
+    const { db, p, first, second, disabled, custom, foreign, userStage } = fixture()
+    await withServer(humanCtx(db), async base => {
+      const plan = await preview(base, p.id)
+      assert.equal(plan.stageCount, 2)
+      assert.equal(plan.upgradeGlobal, true)
+      const body = { applyLongTaskSettings: { projectId: p.id, revision: plan.revision } }
+      await withServer(agentCtx(db), async agent => {
+        assert.equal((await call(agent, 'PATCH', path, { ...body, actor: 'human' })).status, 403)
+      })
+      assert.equal((await call(base, 'PATCH', path, { ...body, patrolPaused: false })).status, 400)
+      assert.equal(getStage(db, first.id)?.timeoutSec, 480)
+      assert.equal(getSettings(db).maxConcurrentRuns, 2)
+      const result = await call(base, 'PATCH', path, body)
+      assert.equal(result.status, 200)
+      assert.deepEqual(result.body.longTaskApplied, plan)
+      assert.equal(result.body.maxConcurrentRuns, 3)
+      assert.equal(result.body.maxRunsPerTick, 3)
+      assert.equal(result.body.maxRunsPerDay, 99)
+      assert.equal(result.body.patrolPaused, true)
+      for (const s of [first, second]) assert.equal(getStage(db, s.id)?.timeoutSec, 2400)
+      for (const s of [disabled, foreign, userStage]) assert.equal(getStage(db, s.id)?.timeoutSec, 480)
+      assert.equal(getStage(db, custom.id)?.timeoutSec, 900)
+      const replay = await call(base, 'PATCH', path, body)
+      assert.equal(replay.status, 200)
+      assert.equal((replay.body.longTaskApplied as { stageCount: number }).stageCount, 0)
+      assert.equal((await preview(base, p.id)).upgradeGlobal, false)
+    })
+    db.close()
+  })
+
+  it('确认前发生改动整批拒绝；新预览保留自定义全局组合；归档项目拒绝', async () => {
+    const { db, p, first, second } = fixture()
+    await withServer(humanCtx(db), async base => {
+      const apply = (revision: string) => call(base, 'PATCH', path, {
+        applyLongTaskSettings: { projectId: p.id, revision },
+      })
+      const old = await preview(base, p.id)
+      updateStage(db, second.id, { timeoutSec: 1000 })
+      assert.equal((await apply(old.revision)).status, 409)
+      assert.equal(getStage(db, first.id)?.timeoutSec, 480)
+      assert.equal(getSettings(db).maxRunsPerTick, 2)
+      const newer = await preview(base, p.id)
+      updateSettings(db, { maxRunsPerTick: 5 })
+      assert.equal((await apply(newer.revision)).status, 409)
+      const fresh = await preview(base, p.id)
+      assert.equal(fresh.stageCount, 1)
+      assert.equal(fresh.upgradeGlobal, false)
+      assert.equal((await apply(fresh.revision)).status, 200)
+      assert.equal(getSettings(db).maxRunsPerTick, 5)
+      assert.equal(getSettings(db).maxConcurrentRuns, 2)
+      assert.equal(getStage(db, second.id)?.timeoutSec, 1000)
+      archiveProject(db, p.id)
+      assert.equal((await apply(fresh.revision)).status, 404)
+    })
+    db.close()
+  })
+
+  it('全局写入失败时一并回滚阶段修改', async () => {
+    const { db, p, first } = fixture()
+    await withServer(humanCtx(db), async base => {
+      const plan = await preview(base, p.id)
+      db.exec("CREATE TRIGGER stop_write BEFORE UPDATE ON tb_settings BEGIN SELECT RAISE(ABORT, 'test'); END")
+      const result = await call(base, 'PATCH', path, {
+        applyLongTaskSettings: { projectId: p.id, revision: plan.revision },
+      })
+      assert.equal(result.status, 500)
+      assert.equal(getStage(db, first.id)?.timeoutSec, 480)
+      assert.equal(getSettings(db).maxConcurrentRuns, 2)
+    })
+    db.close()
+  })
+})
+
 describe('settings / 超大 body', () => {
   it('GET settings 带 usage;agent PATCH 403', async () => {
     const db = freshDb()
     await withServer(humanCtx(db), async (base) => {
       const res = await call(base, 'GET', '/api/board/settings')
       assert.equal(res.status, 200)
-      assert.equal(res.body.maxConcurrentRuns, 2)
+      assert.equal(res.body.maxConcurrentRuns, 3)
+      assert.equal(res.body.maxRunsPerTick, 3)
       assert.ok(
         res.body.usage && typeof (res.body.usage as { runsToday: number }).runsToday === 'number',
       )

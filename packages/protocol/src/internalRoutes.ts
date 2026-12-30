@@ -126,6 +126,12 @@ export const DELEGATE_ENGINE_BILLING_ADMIT_PATH = '/internal/v3/delegate/engine-
 export const DELEGATE_ENGINE_BILLING_SETTLE_PATH = '/internal/v3/delegate/engine-billing/settle'
 export const DELEGATE_ENGINE_BILLING_ABANDON_PATH = '/internal/v3/delegate/engine-billing/abandon'
 export const DELEGATE_REMOTE_LANE_ENSURE_PATH = '/internal/v3/delegate/remote-lane/ensure'
+/** The worker must still be listening after a cold relay RPC, placement and signing. */
+export const delegateRemoteLaneWindow = Object.freeze({
+  relayMs: 120_000,
+  masterMs: 145_000,
+  workerMs: 150_000,
+})
 export const DELEGATE_REMOTE_LANE_RELEASE_PATH = '/internal/v3/delegate/remote-lane/release'
 
 export function isDelegateRemoteLaneInternalPath(path: string): boolean {

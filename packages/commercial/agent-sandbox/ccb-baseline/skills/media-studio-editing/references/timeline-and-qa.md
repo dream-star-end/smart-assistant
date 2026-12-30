@@ -1,6 +1,6 @@
-# 结构化时间轴契约（`WorkflowTimeline`）与多点抽帧视觉 QA 清单
+# 结构化时间轴契约（`WorkflowTimeline`）与原生音画/抽帧 QA 清单
 
-本手册提供媒体工坊 `workflowTimeline` 的精确 JSON 字段契约、`oc-studio analyze` 返回结构判读指南、完整后期精剪 CLI 闭环示例，以及成片交付前必跑的 5 采样点抽帧视觉 QA 清单。
+本手册提供媒体工坊 `workflowTimeline` 的精确 JSON 字段契约、`oc-studio analyze` 返回结构判读指南、完整后期精剪 CLI 闭环示例，以及成片交付前必跑的「波形量化 + 原生视频看片听音 + 5 点抽帧精查/兜底」QA 验收清单。
 
 ---
 
@@ -198,9 +198,23 @@ oc-studio workflow run <pid> --mode single --node <真实compose_cut节点UUID> 
 
 ---
 
-## 四、交付前多时间点抽帧视觉 QA 验收清单（必跑 5 点）
+## 四、交付前原生音画验收与 5 点抽帧精查清单
 
-合成成功后，**严禁不看画面直接盲交 MP4**。对 `compose_cut` 节点按以下时间坐标运行 `oc-studio extract-frame` 落盘并用图像读取工具逐张目视核查：
+合成成功后，**严禁不看片听音直接盲交 MP4**。首选「`oc-studio analyze`（波形量化）+ 原生视频审片（看画面+听音轨）」双保险闭环，再用 5 点 `oc-studio extract-frame` 精查单帧排版细节或作为无原生视频工具通道的兜底方案：
+
+### 4.1 首选：原生视频看片听音审片
+
+1. **Codex 通道（含 `video_understanding`）**：对落盘的 `/home/agent/.openclaude/generated/studio-<sha12>.mp4` 先调 `video_understanding.get_metadata` 获取 `source_ref`，再调 `video_understanding.video_view(modalities=["frames","audio"])` 连续审看画面与听音轨。
+2. **Antigravity / Gemini 通道**：直接调用 `read_file`（传 `VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看成片画面并听音轨。
+3. **原生听音必查四项（纯抽帧无法替代）**：
+   - **J/L-cut 抢拍**：下一句口播或先导音是否过早撞上上一句尾字，或画面切镜与气口错拍；
+   - **口播吞字**：`audioTracks[].inSec`/`outSec` 裁剪是否切掉字头声母或尾音韵母；
+   - **截断爆音（click/pop）**：入出点及切镜处有无波形突变咔哒声（补 `fadeInSec: 0.04–0.08`、`fadeOutSec: 0.05–0.10`）；
+   - **BGM 压人声**：配乐增益与侧链 `ducking` 是否自然，人声清晰度是否始终压过 BGM 与原片环境声。
+
+### 4.2 精查单帧细节 / 无原生视频工具兜底（5 点抽帧）
+
+对 `compose_cut` 节点按以下时间坐标运行 `oc-studio extract-frame` 落盘并用图像读取工具逐张目视核查：
 
 ```bash
 # 1) 片头起幅/标题卡稳定帧
@@ -215,10 +229,11 @@ oc-studio extract-frame <pid> --video-node <cutId> --position middle --download 
 oc-studio extract-frame <pid> --video-node <cutId> --position last --offset-sec 0.15 --download --json
 ```
 
-### 5 项一票否决质检项
+### 4.3 6 项一票否决质检项
 
 1. **零黑闪与零残影**：片头首帧与片尾末帧画面饱满清晰，无未裁净的黑屏帧或撕裂伪影。
 2. **零中文豆腐块与裁切溢出**：`HyperFrames` 包装卡片与烧录 ASS 字幕中英文、标点、数字显示完整，四周距画幅边缘保有 `>= 8%` 安全边距。
 3. **零包装与字幕叠字打架**：L-cut 口播延续进入 `data_card` / `callout_card` 期间，底部白色黑边字幕未遮挡卡片底部指标或副标题（若遮挡，调高卡片内边距或微调 `startSec` 错开）。
 4. **接缝顺滑与跨镜影调一致**：接力硬切点无重复帧跳顿，多镜色温反差经 `compose_cut.config.grade`（如 `"film"`）统一，无刺眼曝光断层。
-5. **时长与响度闭环**：`compose_cut` 输出 `durationMs` 与预期扣减溶叠后的总时长误差 `< 0.2s`，文件落盘 `/home/agent/.openclaude/generated/studio-<sha12>.mp4` 且校验非空后，再附裸绝对路径与真实 `studio_project_card` 交付。
+5. **原生音画同步与听感洁净**：无 J/L-cut 抢拍、口播吞字、入出点爆音或 BGM 压人声，多段口播气口顺畅。
+6. **时长与响度闭环**：`compose_cut` 输出 `durationMs` 与预期扣减溶叠后的总时长误差 `< 0.2s`，文件落盘 `/home/agent/.openclaude/generated/studio-<sha12>.mp4` 且校验非空后，再附裸绝对路径与真实 `studio_project_card` 交付。

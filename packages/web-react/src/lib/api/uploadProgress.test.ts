@@ -289,7 +289,7 @@ test.each([false, true])(
 )
 
 test('chunked uploads report progress inside each chunk, cumulative over the file', async () => {
-  const uploadId = 'u'.repeat(32)
+  const uploadId = 'a'.repeat(32)
   const C = 8 * 1024 * 1024 // smallest chunk size the protocol accepts
   const size = 2 * C + 1000
   const fetchMock = vi.fn(async (url: string) => {
@@ -299,16 +299,11 @@ test('chunked uploads report progress inside each chunk, cumulative over the fil
     throw new Error(`unexpected fetch ${u}`)
   })
   vi.stubGlobal('fetch', fetchMock)
-  const uploadOnce = async (_a: AuthSession, _o: unknown, run: (t: string) => Promise<Response>) => {
-    const res = await run('tok-chunk')
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    return res
-  }
   const r = recorder()
   const file = new File([new Uint8Array(size)], 'big-progress.bin')
-  const pending = uploadChunkedFile(session('tok-chunk'), file, { onProgress: r.onProgress }, uploadOnce)
+  const pending = uploadChunkedFile(session('tok-chunk'), file, { onProgress: r.onProgress })
 
-  await until(() => FakeXhr.all.length === 1)
+  await until(() => FakeXhr.all.length === 2)
   const c0 = FakeXhr.all[0]!
   expect(c0.method).toBe('PUT')
   expect(c0.url).toBe(`/api/uploads/${uploadId}/chunks/0`)
@@ -318,15 +313,16 @@ test('chunked uploads report progress inside each chunk, cumulative over the fil
   c0.progress(C)
   c0.respond({ status: 200, body: {} })
 
-  await until(() => FakeXhr.all.length === 2)
+  await until(() => FakeXhr.all.length === 3)
   const c1 = FakeXhr.all[1]!
+  expect(c1.url).toBe(`/api/uploads/${uploadId}/chunks/1`)
   vi.advanceTimersByTime(150)
   c1.progress(C / 4)
   c1.progress(C)
   c1.respond({ status: 200, body: {} })
 
-  await until(() => FakeXhr.all.length === 3)
   const c2 = FakeXhr.all[2]!
+  expect(c2.url).toBe(`/api/uploads/${uploadId}/chunks/2`)
   expect(c2.body?.size).toBe(1000)
   vi.advanceTimersByTime(150)
   c2.progress(500)
@@ -340,4 +336,33 @@ test('chunked uploads report progress inside each chunk, cumulative over the fil
   for (let i = 1; i < sent.length; i++) expect(sent[i]).toBeGreaterThanOrEqual(sent[i - 1]!)
   expect(sent.at(-1)).toBe(size)
   expect(r.seen.every(([, t]) => t === size)).toBe(true)
+})
+
+test('a partial XHR retry checks the server first and never double counts the bytes', async () => {
+  const uploadId = 'b'.repeat(32)
+  const file = audio()
+  const layout = { uploadId, size: file.size, chunkBytes: 8 * 1024 * 1024, chunkCount: 1, received: [] }
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.endsWith('/complete')) return ok({ url: '/api/media/rec.m4a' })
+    if (url.endsWith('/init') || url.endsWith(uploadId)) return ok(layout)
+    throw new Error('unexpected request')
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const r = recorder()
+  const pending = uploadChunkedFile(session('tok-chunk-retry'), file, { onProgress: r.onProgress })
+  await until(() => FakeXhr.all.length === 1)
+  vi.advanceTimersByTime(150)
+  FakeXhr.all[0]!.progress(600)
+  FakeXhr.all[0]!.fail()
+  await vi.advanceTimersByTimeAsync(1000)
+  await until(() => FakeXhr.all.length === 2)
+  expect(fetchMock.mock.calls[1]?.[0]).toBe(`/api/uploads/${uploadId}`)
+  expect(FakeXhr.all[1]!.body).toBe(FakeXhr.all[0]!.body)
+  vi.advanceTimersByTime(150)
+  FakeXhr.all[1]!.progress(300)
+  vi.advanceTimersByTime(150)
+  FakeXhr.all[1]!.progress(850)
+  FakeXhr.all[1]!.respond({ status: 204 })
+  await expect(pending).resolves.toMatchObject({ url: '/api/media/rec.m4a' })
+  expect(r.sent()).toEqual([0, 600, 850, 1000])
 })

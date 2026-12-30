@@ -24,10 +24,11 @@ import {
 } from '../guardrails.js'
 
 describe('1. 独立并发槽', () => {
-  it('默认上限 2,满员后 tryAcquire 失败,release 后恢复', () => {
+  it('默认上限 3,满员后 tryAcquire 失败,release 后恢复', () => {
     const slots = new PatrolSlotCounter(GUARDRAIL_DEFAULTS.maxConcurrentRuns)
-    assert.equal(slots.getLimit(), 2)
+    assert.equal(slots.getLimit(), 3)
     assert.equal(checkConcurrency(slots).ok, true)
+    assert.equal(slots.tryAcquire(), true)
     assert.equal(slots.tryAcquire(), true)
     assert.equal(slots.tryAcquire(), true)
     assert.equal(slots.tryAcquire(), false)

@@ -17,11 +17,43 @@ const deps = { jwtSecret } as CommercialHttpDeps
 const ctx = {} as RequestContext
 const res = {} as ServerResponse
 
-function request(method: string, url: string, token?: string): IncomingMessage {
-  return Object.assign(Readable.from([Buffer.from('{}')]), {
+function request(method: string, url: string, token?: string, body: unknown = {}): IncomingMessage {
+  return Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
     method, url, headers: token ? { authorization: 'Bearer ' + token } : {},
   }) as unknown as IncomingMessage
 }
+
+test('admin setting endpoints validate decimal epochs and reject stale preview, write and rollback', async t => {
+  const statements: string[] = []
+  const query = async (sql: string) => {
+    statements.push(sql)
+    if (sql.includes('SELECT role, status FROM users')) return { rows: [{ role: 'admin', status: 'active' }] }
+    if (sql.includes('FROM config_sync_epoch')) return { rows: [{ epoch: '2' }] }
+    return { rows: [] }
+  }
+  setPoolOverride({
+    query,
+    async connect() { return { query, release() {} } },
+    async end() {},
+  } as unknown as Pool)
+  t.after(resetPool)
+  const { token } = await signAccess({ sub: '77', role: 'admin' }, jwtSecret)
+  const path = '/api/admin/settings/experience_guard_bash_count'
+  for (const [run, method, suffix] of [
+    [handleAdminPreviewSetting, 'POST', '/preview'],
+    [handleAdminPutSetting, 'PUT', ''],
+    [handleAdminRollbackSetting, 'POST', '/rollback'],
+  ] as const) {
+    const invoke = (expectedEpoch: unknown) =>
+      run(request(method, path + suffix, token, { value: 120, mode: 'default', expectedEpoch }), res, ctx, deps)
+    for (const epoch of [null, 0, '01', ' 1', '-2', '2e1', '9223372036854775808']) {
+      await assert.rejects(invoke(epoch), { status: 400, code: 'VALIDATION' })
+    }
+    await assert.rejects(invoke('1'), { status: 409, code: 'CONFIG_EPOCH_CONFLICT' })
+  }
+  assert.equal(statements.filter(sql => sql === 'ROLLBACK').length, 2)
+  assert.equal(statements.some(sql => /^(?:INSERT|UPDATE|DELETE|COMMIT)\b/.test(sql.trim())), false)
+})
 
 test('connector routing precedes auth; every protected action verifies before body or business IO', async t => {
   setPoolOverride({ query: () => assert.fail('unexpected DB query'), async end() {} } as unknown as Pool)

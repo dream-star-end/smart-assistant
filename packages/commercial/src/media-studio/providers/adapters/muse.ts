@@ -4,6 +4,7 @@
 // attempt chain instead of replaying that failure (INC-20261026-STUDIO-MUSE-RETRY-REPLAY).
 
 import { createHash } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import type { MuseJobSpec } from '../../../muse/protocol.js'
 import { ledgerDebited } from '../charges.js'
@@ -76,10 +77,12 @@ function museImpl(kind: 'image' | 'video', deps: BuiltinAdapterDeps): AdapterImp
       // The first job of the chain that is not finished-without-a-result: a queued, running or
       // succeeded one is this run's own job (a re-lease resumes it, a success is never redone).
       let chosen: string | null = null
+      let resume = false
       for (const id of museChainJobIds(ctx.execRequestId)) {
         const prior = await muse.hub.view(uid, id, 0)
         if (!prior || (prior.status !== 'failed' && prior.status !== 'cancelled')) {
           chosen = id
+          resume = !!prior
           break
         }
       }
@@ -87,21 +90,31 @@ function museImpl(kind: 'image' | 'video', deps: BuiltinAdapterDeps): AdapterImp
         throw new MediaProviderError('MUSE_TOO_MANY_ATTEMPTS', false, 'every Muse attempt failed')
       }
       const jobId = chosen
-      try {
-        await muse.hub.submit(uid, null, spec, { jobId })
-      } catch (err) {
-        const e = err as { code?: string; retryable?: boolean; message?: string }
-        throw new MediaProviderError(
-          e.code ?? 'MUSE_SUBMIT_FAILED',
-          e.retryable === true,
-          e.message ?? 'submit failed',
-        )
+      if (!resume) {
+        if (ctx.signal.aborted) throw new MediaProviderError('ABORTED', false, 'aborted')
+        try {
+          await muse.hub.submit(uid, null, spec, { jobId })
+        } catch (err) {
+          const e = err as { code?: string; retryable?: boolean; message?: string }
+          throw new MediaProviderError(
+            e.code ?? 'MUSE_SUBMIT_FAILED',
+            e.retryable === true,
+            e.message ?? 'submit failed',
+          )
+        }
       }
       for (;;) {
         if (ctx.signal.aborted) throw new MediaProviderError('ABORTED', false, 'aborted')
+        const started = Date.now()
         const view = await muse.hub.view(uid, jobId, WAIT_SLICE_MS)
+        if (ctx.signal.aborted) throw new MediaProviderError('ABORTED', false, 'aborted')
         if (!view) throw new MediaProviderError('MUSE_JOB_LOST', false, 'muse job not found')
-        if (view.status === 'queued' || view.status === 'running') continue
+        if (view.status === 'queued' || view.status === 'running') {
+          // A job owned by the other slot has only a DB snapshot, not a live long poll.
+          const remaining = 1_000 - (Date.now() - started)
+          if (remaining > 0) await delay(remaining, undefined, { signal: ctx.signal })
+          continue
+        }
         if (view.status !== 'succeeded') {
           throw new MediaProviderError(
             view.error?.code ?? 'MUSE_FAILED',

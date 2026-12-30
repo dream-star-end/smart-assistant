@@ -138,13 +138,13 @@ async function ensureUploadContainer(host: HttpMiscHandlersHost, userId: string,
     const ready = await ensure(uid)
     if (!ready.ok) {
       res.setHeader('Retry-After', String(ready.retryAfterSec))
-      host.sendError(res, 503, `container not ready: ${ready.reason}`)
+      host.sendJson(res, 503, { error: `container not ready: ${ready.reason}`, code: 'upload_not_started' })
       return false
     }
   } catch (err) {
     host.log.warn('chunked upload: ensureContainerReady threw', { userId }, err)
     res.setHeader('Retry-After', '5')
-    host.sendError(res, 503, 'container not ready')
+    host.sendJson(res, 503, { error: 'container not ready', code: 'upload_not_started' })
     return false
   }
   return true
@@ -501,12 +501,16 @@ async function handleChunk(
     return
   }
   const dir = placedReq.placed.sessionDir
+  // An earlier PUT can arrive after a successful retry and /complete. The
+  // session may have been removed while we were reading the request body.
+  const current = loadOwned(host, res, placedReq.userId, dir, uploadId)
+  if (!current) return
   try {
-    const outcome = host.uploadFiles.writeLocalPart(dir, meta, index, body)
-    if (meta.remote && (outcome === 'stored' || !meta.received.includes(index))) {
-      await pushRemotePart(host, meta, index, body)
+    const outcome = host.uploadFiles.writeLocalPart(dir, current, index, body)
+    if (current.remote && (outcome === 'stored' || !current.received.includes(index))) {
+      await pushRemotePart(host, current, index, body)
     }
-    host.uploadFiles.markChunkReceived(dir, meta, index)
+    host.uploadFiles.markChunkReceived(dir, current, index)
   } catch (err) {
     host.log.error('chunked upload: part write failed', { uploadId, index }, err)
     if (!res.headersSent) host.sendError(res, 502, meta.remote ? 'remote storage push failed' : 'storage write failed')

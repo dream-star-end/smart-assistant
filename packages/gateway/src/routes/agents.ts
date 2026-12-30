@@ -14,6 +14,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 import * as storage from '@openclaude/storage'
+import { handleMediaAlbum } from './mediaAlbum.js'
 import { bindContextHealthApi } from '../context/controlPlane.js'
 
 const {
@@ -211,6 +212,14 @@ export const AGENT_ROUTES: readonly HttpRoute<AgentRoutesIo>[] = [
       io.handleMemoryContext(req, res, memoryContextMatch[1]).catch((err) =>
         io.sendInternalError(res, err),
       )
+      return true
+    },
+  ),
+  predicateRoute(
+    '/api/agents/main/memory/media',
+    (_req, url) => url.pathname === '/api/agents/main/memory/media',
+    (io, req, res, url) => {
+      handleMediaAlbum(req, res, url).catch((err) => io.sendInternalError(res, err))
       return true
     },
   ),

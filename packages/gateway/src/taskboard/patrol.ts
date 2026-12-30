@@ -26,7 +26,7 @@ import { hasPendingTaskboardExecution } from './executionState.js'
 // 坑:
 //   - 活跃 run 周期续 lease；续租/收尾都带 owner+未过期 fencing，旧 worker 不得回写。
 //   - 状态转移一律 assertTransition,actor 用 agent;熔断/循环/回收用 system。
-//   - 并发槽是本模块的 PatrolSlotCounter,与 delegate 全局 4 槽无关。
+//   - 并发槽是本模块的 PatrolSlotCounter,与 delegate 全局槽无关。
 //   - tick 里的 timer 由 server.ts 持有并 unref/clearInterval;本文件不自己
 //     setInterval,以便测试进程能退出。
 
@@ -70,7 +70,7 @@ import {
   hasSkippedRunToday,
   updateSettings,
 } from './db/settings.js'
-import { getTicket, listReadyStageIds, listTickets, updateTicket } from './db/tickets.js'
+import { getStageRetryCount, getTicket, listReadyStageIds, listTickets, updateTicket } from './db/tickets.js'
 import {
   type Actor,
   GUARDRAIL_DEFAULTS,
@@ -595,7 +595,7 @@ export class PatrolEngine {
           stageOnSuccess: stage?.onSuccess === 'wait_human' ? 'stay' : (stage?.onSuccess ?? 'stay'),
           autoClose: stage?.autoClose,
         })
-        updateTicket(db, ticket.id, ticket.version, { status: 'ready' })
+        updateTicket(db, ticket.id, ticket.version, { status: 'ready', retryAction: 'preserve' })
         recordActivity(
           db,
           ticket.id,
@@ -708,7 +708,7 @@ export class PatrolEngine {
         const agentId = run.agentId ?? stage.agentId ?? 'unidentified'
         const sessionKey = buildPatrolSessionKey(agentId, current.id, stage.id, run.id)
         const withKey = updateRun(db, run.id, { sessionKey })
-        updateTicket(db, current.id, current.version, { status: 'running' })
+        updateTicket(db, current.id, current.version, { status: 'running', retryAction: 'preserve' })
         recordActivity(
           db,
           current.id,
@@ -1121,12 +1121,22 @@ export class PatrolEngine {
       return
     }
     if (stage.onFailure === 'retry') {
+      // maxRetries 不含首次；成功 stay 也增加循环数，不能拿循环数代替失败重试数。
+      // 旧库可能含非法值，按禁止自动重试处理。阶段熔断仍先独立记录。
+      const maxRetries = Number.isSafeInteger(stage.maxRetries) && stage.maxRetries >= 0 ? stage.maxRetries : 0
+      if (getStageRetryCount(db, ticket.id) >= maxRetries) {
+        this.transition(db, ticket, 'blocked', 'agent', stage, {
+          blockedReason: `自动重试已达上限（${maxRetries} 次）：${error}`,
+        })
+        return
+      }
       const loops = nextStageLoopCount(ticket.stageLoopCount, true)
       if (!this.guardLoop(db, ticket, stage, settings, loops)) return
       this.transition(db, ticket, 'ready', 'agent', stage, {
         stageId: ticket.stageId,
         stageLoopCount: loops,
         stageOnSuccess: 'stay',
+        retryAction: 'increment',
       })
       return
     }
@@ -1258,6 +1268,7 @@ export class PatrolEngine {
     patch: {
       stageId?: string | null
       stageLoopCount?: number
+      retryAction?: 'increment'
       blockedReason?: string | null
       closedAt?: number | null
       /** 失败重试 / stay 必须显式传 stay,不能借用 stage.onSuccess=wait_human。 */

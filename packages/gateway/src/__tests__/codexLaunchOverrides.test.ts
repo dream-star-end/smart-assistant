@@ -521,6 +521,7 @@ describe('buildCodexLaunchOverrides', () => {
     )
     assert.ok(out.argvOverrides.includes('mcp_servers={}'))
     assert.ok(out.argvOverrides.includes('features.apps=false'))
+    assert.equal(out.mcpToolTimeoutsMs?.size, 0)
     assert.equal(out.tokenFile, null)
   })
 
@@ -564,11 +565,15 @@ describe('buildCodexLaunchOverrides', () => {
         sessionDir: dir,
         gatewayPort: 18789,
         gatewayToken: 'tok',
+        agentMcpServers: [
+          { id: 'build-host', command: 'node' },
+          { id: 'build-api', type: 'http', url: 'https://example.invalid' },
+        ],
       })
-      assert.ok(
-        out.argvOverrides.includes('mcp_servers.openclaude_memory.tool_timeout_sec=900'),
-        `argv must include tool_timeout_sec override; got ${out.argvOverrides.join(' ')}`,
-      )
+      for (const key of ['openclaude_memory', 'build_host', 'build_api']) {
+        assert.equal(out.mcpToolTimeoutsMs?.get(key), 900_000)
+        assert.ok(out.argvOverrides.includes(`mcp_servers.${key}.tool_timeout_sec=900`))
+      }
       const envOverride = out.argvOverrides.find((arg) => arg.startsWith('mcp_servers.openclaude_memory.env='))
       assert.ok(envOverride)
       assert.match(envOverride, /"OPENCLAUDE_DELEGATE_MCP_BUDGET_MS"="885000"/)

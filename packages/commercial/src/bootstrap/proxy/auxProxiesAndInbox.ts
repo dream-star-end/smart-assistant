@@ -32,6 +32,8 @@ import {
   type ConnectorsRpcHandler,
 } from "../../connectors/rpc.js";
 import { makeCcbTranscriptRestoreReader } from "../../db/ccbTranscriptRestoreReader.js";
+import { proofSources } from "../../http/mediaProofSource.js";
+import { makeMediaProofReader } from "../../db/sessions/pgMediaProof.js";
 import { makeSessionProofReader } from "../../db/sessions/pgMemoryProof.js";
 import { getPool } from "../../db/index.js";
 import { PgSessionAuthorityStateStore } from "../../db/threeLayerStateStore.js";
@@ -308,6 +310,7 @@ export function assembleAuxAndInboxHandlers(
     deps.flavorIdentity.flavor === "selfhost" ? getPool() : undefined;
   const assistantSessionsHandler = makeInternalAssistantSessionsHandler({
     coordinationDb: personalDb,
+    readMediaProof: personalDb ? makeMediaProofReader(personalDb, proofSources) : undefined,
     readMemoryProof: personalDb ? makeSessionProofReader(personalDb) : undefined,
     verify: containerRequestVerifier,
     getPendingDecisionsService: deps.getPendingDecisionsService,

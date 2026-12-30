@@ -1,6 +1,7 @@
 import type { DesktopReleaseLatest, DesktopReleasePlatformAsset } from "./api/desktopApi";
 import {
   applyClientEnvRootClasses,
+  DESKTOP_DRAG_INTENT_EVENT,
   getClientEnvironment,
   isRunningInDesktopApp,
   parseDesktopArchToken,
@@ -15,6 +16,7 @@ import {
 
 export {
   applyClientEnvRootClasses,
+  DESKTOP_DRAG_INTENT_EVENT,
   getClientEnvironment,
   isRunningInDesktopApp,
   type ClientCapabilities,
@@ -32,7 +34,6 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 export const OFFICIAL_DESKTOP_UPDATE_ORIGIN = "https://claudeai.chat";
 export const DESKTOP_UPDATE_STATE_EVENT = "clarvy:desktop-update-state";
-export const DESKTOP_DRAG_INTENT_EVENT = "clarvy:desktop-drag-intent";
 export const NATIVE_AUTH_FAILED_EVENT = "clarvy:native-auth-failed";
 
 export type DesktopShellAction =

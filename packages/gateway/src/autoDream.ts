@@ -196,6 +196,7 @@ export interface AutoDreamState {
 
 export interface AutoDreamTrigger {
   markerSeq?: number
+  mediaChat?: string
   agentId: string
   userId: string
   sessionKey: string
@@ -224,6 +225,7 @@ export interface AutoDreamModelRun {
 }
 
 export interface AutoDreamDeps {
+  indexMedia?: (trigger: AutoDreamTrigger) => void
   decideLearning?: MemoryDecision
   policyClient?: AutoDreamPolicyClient
   runModel: (input: AutoDreamModelRun) => Promise<string>
@@ -314,6 +316,7 @@ function learningScope({ agentId, userId, projectId }: AutoDreamTrigger, policy:
 /** V5-native, opt-in background memory consolidator. */
 export class AutoDreamService {
   private readonly decideLearning: AutoDreamDeps['decideLearning']
+  private readonly indexMedia?: AutoDreamDeps['indexMedia']
   private readonly policyClient: AutoDreamPolicyClient
   private readonly runModel: AutoDreamDeps['runModel']
   private readonly notifyResult: NonNullable<AutoDreamDeps['notifyResult']>
@@ -331,6 +334,7 @@ export class AutoDreamService {
   private runtimeGcInFlight = false
 
   constructor(deps: AutoDreamDeps) {
+    this.indexMedia = deps.indexMedia
     this.decideLearning = deps.decideLearning
     this.policyClient = deps.policyClient ?? new AutoDreamPolicyClient()
     this.runModel = withEnhancedConsolidation(deps.runModel)
@@ -383,6 +387,7 @@ export class AutoDreamService {
         })
       }
       if (!policy.enabled || policy.mode !== 'legacy_memory_v1') return
+      this.indexMedia?.(trigger)
       await this.maybeRun(trigger, policy)
     } catch (err) {
       this.log('auto_dream_skipped', {

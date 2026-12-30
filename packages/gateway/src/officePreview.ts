@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
+import { EXPERIENCE_DEFAULTS } from "@openclaude/protocol";
 import { matchesDeliveryVersion } from "./files/chatDelivery.js";
 import { isPathWithinRoot } from "./files/pathAccess.js";
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "gateway.office_preview", tier, unit, rationale, onHit, owner: "gateway-office", value }), _lim.resolve(id));
@@ -30,10 +31,10 @@ const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: stri
 const execFileAsync = promisify(execFileCb);
 
 export const MAX_OFFICE_PREVIEW_BYTES = reg("gateway.office_preview.max_bytes", 50 * 1024 * 1024, "bytes", "Cap source office file size before snapshot copy and rendering", "L0_physical"); // 50 MiB
-export const MAX_XLSX_ROWS_PER_SHEET = reg("gateway.office_preview.max_xlsx_rows_per_sheet", 500, "rows", "Cap parsed rows per worksheet to bound memory and render latency", "L2_budget", "truncate_with_ref");
-export const MAX_XLSX_COLS_PER_SHEET = reg("gateway.office_preview.max_xlsx_cols_per_sheet", 100, "cols", "Cap parsed columns per worksheet to bound table serialization", "L2_budget", "truncate_with_ref");
-export const MAX_XLSX_SHEETS = reg("gateway.office_preview.max_xlsx_sheets", 32, "sheets", "Cap worksheets parsed per workbook to bound preview generation", "L2_budget", "truncate_with_ref");
-export const MAX_XLSX_TOTAL_CELLS = reg("gateway.office_preview.max_xlsx_total_cells", 50_000, "cells", "Cap total cells rendered across all sheets to protect heap", "L0_physical", "truncate_with_ref");
+export const MAX_XLSX_ROWS_PER_SHEET = reg(EXPERIENCE_DEFAULTS.xlsxRows.id, EXPERIENCE_DEFAULTS.xlsxRows.value, "rows", "Cap parsed rows per worksheet to bound memory and render latency", "L2_budget", "truncate_with_ref");
+export const MAX_XLSX_COLS_PER_SHEET = reg(EXPERIENCE_DEFAULTS.xlsxCols.id, EXPERIENCE_DEFAULTS.xlsxCols.value, "cols", "Cap parsed columns per worksheet to bound table serialization", "L2_budget", "truncate_with_ref");
+export const MAX_XLSX_SHEETS = reg(EXPERIENCE_DEFAULTS.xlsxSheets.id, EXPERIENCE_DEFAULTS.xlsxSheets.value, "sheets", "Cap worksheets parsed per workbook to bound preview generation", "L2_budget", "truncate_with_ref");
+export const MAX_XLSX_TOTAL_CELLS = reg(EXPERIENCE_DEFAULTS.xlsxCells.id, EXPERIENCE_DEFAULTS.xlsxCells.value, "cells", "Cap total cells rendered across all sheets to protect heap", "L0_physical", "truncate_with_ref");
 export const DEFAULT_RENDER_TIMEOUT_MS = reg("gateway.office_preview.default_render_timeout_ms", 120_000, "ms", "Default timeout for office preview subprocess rendering");
 const DEFAULT_MEM_CACHE_MAX = reg("gateway.office_preview.default_mem_cache_max", 64, "entries", "Bound in-memory LRU cache entries for rendered office previews", "L0_physical", "backpressure");
 const DEFAULT_DISK_CACHE_MAX = reg("gateway.office_preview.default_disk_cache_max", 128, "entries", "Bound on-disk immutable office preview cache directories", "L0_physical", "backpressure");
@@ -164,7 +165,7 @@ export interface OfficePreviewOptions {
   allowedRoots: readonly string[];
   /** 服务私有磁盘缓存目录(默认 os.tmpdir()/oc-office-preview-cache,0700)。 */
   cacheDir?: string;
-  /** 单表最大行数(硬封顶 MAX_XLSX_ROWS_PER_SHEET = 500)。 */
+  /** 单表最大行数(硬封顶 MAX_XLSX_ROWS_PER_SHEET)。 */
   maxRowsPerSheet?: number;
   /** 最大允许源文件体积(默认 50 MiB)。 */
   maxFileBytes?: number;
@@ -503,9 +504,9 @@ import openpyxl
 from openpyxl.utils import get_column_letter
 
 ERROR_TOKENS = {"#DIV/0!", "#REF!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!"}
-MAX_COLS = 100
-MAX_SHEETS = 32
-MAX_TOTAL_CELLS = 50000
+MAX_COLS = ${MAX_XLSX_COLS_PER_SHEET}
+MAX_SHEETS = ${MAX_XLSX_SHEETS}
+MAX_TOTAL_CELLS = ${MAX_XLSX_TOTAL_CELLS}
 
 def normalize_val(v):
     if v is None or isinstance(v, (bool, int, float, str)):
@@ -514,7 +515,7 @@ def normalize_val(v):
 
 def main():
     path = sys.argv[1]
-    max_rows = min(500, max(1, int(sys.argv[2])))
+    max_rows = min(${MAX_XLSX_ROWS_PER_SHEET}, max(1, int(sys.argv[2])))
     wb_f = openpyxl.load_workbook(path, data_only=False, read_only=True)
     wb_v = openpyxl.load_workbook(path, data_only=True, read_only=True)
     sheets = []

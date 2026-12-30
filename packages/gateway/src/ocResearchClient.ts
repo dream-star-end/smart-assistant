@@ -116,11 +116,16 @@ export function parseFlags(args: string[]): { positional: string[]; flags: Recor
   return { positional, flags };
 }
 
+// lit/search may combine a 38s source budget, 18s fallback and 8s OA enrichment.
+export function researchRequestTimeoutMs(path: string): number {
+  return path === "lit/search" ? 120_000 : 60_000;
+}
+
 /** POST /v3/research/<path> 并返回 JSON;非 2xx → fail。 */
 export async function callResearch(tool: string, path: string, body: unknown): Promise<any> {
   const endpoint = resolveResearchEndpoint(tool);
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 60_000);
+  const timer = setTimeout(() => ctl.abort(), researchRequestTimeoutMs(path));
   try {
     const res = await postResearch(endpoint, { path, json: body }, ctl.signal);
     const text = await res.text();

@@ -15,28 +15,6 @@ import { sendUploadBody } from "./uploadTransport";
 type UploadResult = { url: string; digest?: string; size?: number; mimeType?: string };
 type UploadOpts = { maxRetries?: number; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void };
 
-async function uploadOnce(
-  a: AuthSession,
-  opts: UploadOpts | undefined,
-  run: (token: string) => Promise<Response>,
-): Promise<Response> {
-  const maxRetries = opts?.maxRetries ?? 5;
-  const startEpoch = a.snapshot().epoch;
-  for (let attempt = 0; ; attempt++) {
-    if (opts?.signal?.aborted) throw new DOMException("aborted", "AbortError");
-    if (a.snapshot().epoch !== startEpoch) throw new AuthEpochStaleError();
-    const res = await callWithRefresh(a, run);
-    assertAuthResponseCurrent(res);
-    if (res.ok) return res;
-    if (res.status === 503 && attempt < maxRetries) {
-      const retryAfterSec = Math.min(10, Math.max(1, parseRetryAfter(res) ?? 3));
-      await sleep(retryAfterSec * 1000, opts?.signal);
-      continue;
-    }
-    await throwApi(res);
-  }
-}
-
 export async function uploadFile(
   a: AuthSession,
   file: File,
@@ -46,7 +24,7 @@ export async function uploadFile(
   if (file.size > MAX_UPLOAD_SINGLE_BYTES) {
     const { uploadChunkedFile } = await import("./uploadChunkClient");
     if (a.snapshot().epoch !== startEpoch) throw new AuthEpochStaleError();
-    return uploadChunkedFile(a, file, opts, uploadOnce);
+    return uploadChunkedFile(a, file, opts);
   }
   const maxRetries = opts?.maxRetries ?? 5;
   // The file belongs to the identity that started the upload. callWithRefresh

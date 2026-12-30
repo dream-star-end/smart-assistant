@@ -2,6 +2,8 @@ import type { AgentSession } from '../sessionTypes.js'
 import type { SessionSubmitHost } from '../sessionSubmit.js'
 import type { beginMemoryPromptScope } from '../engine/memoryPromptPolicy.js'
 import type { TurnUserInput } from './types.js'
+import type { TurnModelAuthority } from '../contracts/turnAuthorityTypes.js'
+import type { MediaOverlay, TaskMediaInput } from '../taskMediaDelivery.js'
 import { memoryDecisionAvailable, type MemoryTurnPolicyDecision } from '@openclaude/storage'
 import { isRegisteredAssistantOrchestrator } from '../engine/assistantOrchestratorHook.js'
 import { implicitMemoryTask, type RecallProof } from '../engine/semanticIndex.js'
@@ -69,6 +71,7 @@ export function bindSubmitRecall(args: {
   inputs: SubmitInputs
   turnUserText: string
   memoryTurnPolicy: MemoryTurnPolicyDecision
+  mediaInput?: TaskMediaInput
   logicalTurnAbort: AbortController
   promptScope: ReturnType<typeof beginMemoryPromptScope>
   bindHints: boolean
@@ -82,13 +85,14 @@ export function bindSubmitRecall(args: {
   const current = () => !!authority && !authority.revoked && !logicalTurnAbort.signal.aborted &&
     authority.expiresAt > Date.now() && promptScope.current()
   const stats = recallTrace()
-  const task = inputs.taskMemory?.({
+  const scope = {
     policy: memoryTurnPolicy, signal: logicalTurnAbort.signal,
     enabled: bindHints && !isRegisteredAssistantOrchestrator(session.sessionKey),
     current: () => !!authority && !authority.revoked && promptScope.current() &&
       (authority.expiresAt > Date.now() || inputs.contextAuthorities.mintTurn()?.turnId === authority.turnId),
-    observe: stats.bind(true),
-  })
+  }
+  const task = inputs.taskMemory?.({ ...scope, observe: stats.bind(true) })
+  const media = args.mediaInput && inputs.taskMedia?.(args.mediaInput, scope)
   let provided = 0
   let turnRecall: Promise<(() => void) | undefined> | undefined
   if (bindHints) {
@@ -113,7 +117,18 @@ export function bindSubmitRecall(args: {
     // Prevent premature unhandledRejection while prepareSubmitRunnerPayload awaits before `await turnRecall`.
     turnRecall?.catch(() => undefined)
   }
-  return { turnRecall, task, current, provided: () => provided + (task?.count() ?? 0), stats, completed: false }
+  return {
+    turnRecall, task, media, current, stats, completed: false,
+    provided: () => provided + (task?.count() ?? 0) + (media?.count() ?? 0),
+    async ready() {
+      const [result] = await Promise.all([task?.ready?.(), media?.ready])
+      return (initial: TurnUserInput, retries: string[]) => {
+        if (task?.ready) pinTaskHint(session, initial, retries, input =>
+          inputs.withAssistantTail(input, { text: task.handoff(result) }), task.acknowledge)
+        if (media) mediaHints.set(session, { initial, retries, media })
+      }
+    },
+  }
 }
 
 // The pinned submit and attempt share this generation, not the resident runner.
@@ -133,10 +148,35 @@ export function pinTaskHint(
   })
 }
 
+type Pending = {
+  initial: TurnUserInput
+  retries: string[]
+  media: NonNullable<ReturnType<SubmitInputs['taskMedia']>>
+  overlay?: MediaOverlay
+  attempt?: TurnUserInput
+}
+const mediaHints = new WeakMap<AgentSession, Pending>()
+
+// Refresh source grants on every attempt, before the durable cancellation
+// fence. Only the submit-time closure may see or materialize image bytes.
+export function checkTaskMedia(session: AgentSession, input: TurnUserInput, authority?: TurnModelAuthority) {
+  const pin = mediaHints.get(session)
+  if (!pin) return
+  pin.overlay = undefined
+  pin.attempt = input
+  const eligible = input === pin.initial || (typeof input === 'string' && pin.retries.includes(input))
+  return pin.media.check(authority, eligible)?.then(overlay => { pin.overlay = overlay })
+}
+
 export function taskHintInput(session: AgentSession, input: TurnUserInput): Hint {
-  return hints.get(session)?.(input) ?? { input }
+  const hint = hints.get(session)?.(input) ?? { input }
+  const pin = mediaHints.get(session)
+  const media = pin?.attempt === input ? pin.overlay?.(hint.input) : undefined
+  if (!media) return hint
+  return { input: media.input, acknowledge() { hint.acknowledge?.(); media.acknowledge() } }
 }
 
 export function clearTaskHint(session: AgentSession) {
   hints.delete(session)
+  mediaHints.delete(session)
 }

@@ -9,8 +9,10 @@
 // NOTE: recall/archival 工具(session_search / archival_*)有意不在此表——它们已迁到
 // 一次性 `oc-memory` CLI(持久 stdio 传输脆弱,崩溃会挂死 codex);Core `memory` 工具
 // 已彻底退役(memdir — Core 记忆改为直接文件编辑)。切勿在此回加。
+import { MAX_FANOUT_TASKS } from './delegateFanout.js'
 import { TASKBOARD_TICKET_PRIORITIES, TASKBOARD_TICKET_SEVERITIES, TASKBOARD_TICKET_STATUSES, TASKBOARD_TICKET_TYPES } from './taskboardEnums.js'
 import { skillLearnFields } from './skillLearnArgs.js'
+import { EXPERIENCE_DEFAULTS } from '@openclaude/protocol'
 
 export const TOOLS = [
   {
@@ -197,7 +199,7 @@ export const TOOLS = [
   {
     name: 'delegate_tasks',
     description: [
-      '并行委派 1-4 个互相独立的子任务并短等(单项独立标 ✅/❌);有先后依赖改串行 `delegate_task`。',
+      `并行委派 1-${MAX_FANOUT_TASKS} 个互相独立的子任务并短等(单项独立标 ✅/❌);有先后依赖改串行 \`delegate_task\`。`,
       '在途任务返回 jobId 列表,用 `oc-memory delegate-wait ...` 取回(Antigravity `oc_bash` 传 `timeout_ms: 600000`)。产物纪律同 `delegate_task`。',
     ].join('\n'),
     inputSchema: {
@@ -206,8 +208,8 @@ export const TOOLS = [
         tasks: {
           type: 'array',
           minItems: 1,
-          maxItems: 4,
-          description: '1-4 个独立子任务(字段同 delegate_task)',
+          maxItems: MAX_FANOUT_TASKS,
+          description: `1-${MAX_FANOUT_TASKS} 个独立子任务(字段同 delegate_task)`,
           items: {
             type: 'object',
             properties: {
@@ -561,14 +563,14 @@ export const TOOLS = [
   },
   {
     name: 'oc_grep',
-    description: '用 rg 按内容搜索(默认 80 条,上限 200;无命中返回 no matches)。',
+    description: `用 rg 按内容搜索(默认 ${EXPERIENCE_DEFAULTS.grepDefault.value} 条,上限 ${EXPERIENCE_DEFAULTS.grepMax.value};无命中返回 no matches)。`,
     inputSchema: {
       type: 'object',
       properties: {
         pattern: { type: 'string', description: 'rg 正则' },
         path: { type: 'string', description: '目标路径(容器仓库为 /opt/openclaude)' },
         glob: { type: 'string', description: '如 *.ts' },
-        max_matches: { type: 'number', minimum: 1, maximum: 200 },
+        max_matches: { type: 'number', minimum: 1, maximum: EXPERIENCE_DEFAULTS.grepMax.value },
       },
       required: ['pattern'],
       additionalProperties: false,
@@ -576,13 +578,13 @@ export const TOOLS = [
   },
   {
     name: 'oc_glob',
-    description: '用 rg --files 按文件名查找(跳过 .git;默认 200,上限 500)。',
+    description: `用 rg --files 按文件名查找(跳过 .git;默认 ${EXPERIENCE_DEFAULTS.globDefault.value},上限 ${EXPERIENCE_DEFAULTS.globMax.value})。`,
     inputSchema: {
       type: 'object',
       properties: {
         pattern: { type: 'string', description: 'glob 如 **/*.ts' },
         path: { type: 'string', description: '目录(容器仓库为 /opt/openclaude)' },
-        max_results: { type: 'number', minimum: 1, maximum: 500 },
+        max_results: { type: 'number', minimum: 1, maximum: EXPERIENCE_DEFAULTS.globMax.value },
       },
       required: ['pattern'],
       additionalProperties: false,

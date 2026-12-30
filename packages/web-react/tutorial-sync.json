@@ -211,14 +211,14 @@
       "sourceHash": "5adc9b0e20f40ce41e7ef51ee954563638823f295615838fb282f1ca08122705"
     },
     "skills-training": {
-      "contentHash": "fefbe0719bd9b923136560393df419effbc347655ab0c34f30137cbe99d20118",
-      "contentVersion": 15,
+      "contentHash": "72d8cd54156a18f5305161633d51660f7e0c56ae19526e7a6e0a6cc5fc031e0b",
+      "contentVersion": 16,
       "entryIdentityHash": "73bee355a60693bc40063ac99d40752fd973ac03cb92f8af9a021708c8e9582c",
       "mediaHash": "23ec3fbfabc4788ec6dd430f0822e2a556bcbbcc0e361742e92d0b63bd7f2826",
       "mediaKey": "skills-training",
       "mediaVersion": 6,
       "registryHash": "8a53ced07b08480a052d6a3cd4e63e74341c8944a071aa1a47f49c8e2aa75772",
-      "sourceHash": "ec56dd963a17f8defdff77a46b3817677ddf22b491a9016790ec8123f47eec3c"
+      "sourceHash": "eb4afe5c2613d61788d3f0c83d9f305ee155b4223a5e66f6b76ce6ed5b2c9087"
     },
     "taskboard": {
       "contentHash": "0884356601625e827f0d92b5ea1a1a759ab1eae561a0bcab8b23ab87c7d64168",

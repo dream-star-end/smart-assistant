@@ -694,6 +694,8 @@ export function TaskboardView(props: TaskboardViewProps) {
       />
       <BoardSettingsPanel
         auth={auth}
+        projectId={board.projectId === activeBoardProjectId ? board.projectId : null}
+        onChanged={() => void board.reconcile()}
         open={boardSettingsOpen}
         onOpenChange={setBoardSettingsOpen}
         hideTrigger

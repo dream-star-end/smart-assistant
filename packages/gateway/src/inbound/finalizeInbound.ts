@@ -444,6 +444,7 @@ export async function schedulePostTurnAutoDream(opts: {
       userText,
       markerSeq,
       assistantText: opts.autoDreamAssistantText,
+      ...(opts.session.turnChatProjectId ? { mediaChat: opts.session.turnChatProjectId } : {}),
       projectId,
     })
     .catch((err) => host.log.warn('auto_dream_background_failed', { agentId }, err))

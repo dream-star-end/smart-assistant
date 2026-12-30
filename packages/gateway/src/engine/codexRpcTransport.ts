@@ -154,6 +154,7 @@ export interface CodexRpcTransportHost {
   sessionDir: CodexAppServerRunner['sessionDir']
   hermeticDir: CodexAppServerRunner['hermeticDir']
   cachedOverrides: CodexAppServerRunner['cachedOverrides']
+  spawnedMcpTimeoutsMs: CodexAppServerRunner['spawnedMcpTimeoutsMs']
   codexRouteConfig: CodexAppServerRunner['codexRouteConfig']
   spawnedProviderSignature: CodexAppServerRunner['spawnedProviderSignature']
   spawnedAuthFingerprint: CodexAppServerRunner['spawnedAuthFingerprint']
@@ -627,6 +628,7 @@ export async function ensureSpawnedInternal(
   this.relayDeniedTracker.reset()
   if (this.opts.remote) return this._ensureSpawnedRemote()
   let argvOverrides: string[] = []
+  let mcpTimeouts: CodexLaunchOverrides['mcpToolTimeoutsMs']
   try {
     if (this.opts.hermeticNoTools) {
       argvOverrides = [
@@ -662,7 +664,10 @@ export async function ensureSpawnedInternal(
         stage: 'launch_context_ready',
         durationMs: performance.now() - launchStartedAt,
       })
-      if (overrides) argvOverrides = overrides.argvOverrides
+      if (overrides) {
+        argvOverrides = overrides.argvOverrides
+        mcpTimeouts = overrides.mcpToolTimeoutsMs
+      }
     }
   } catch (err) {
     if (this.promptPolicy) throw err
@@ -744,6 +749,8 @@ export async function ensureSpawnedInternal(
     env,
   }) as ChildProcessWithoutNullStreams
   this.proc = proc
+  // A hot config update invalidates cachedOverrides, not the process already running.
+  this.spawnedMcpTimeoutsMs = mcpTimeouts
   this.recordSpawnedAuthFingerprint(authFingerprint)
   managed?.attach(proc)
   this.spawnedAdvisorReadOnly = this.advisorReadOnly

@@ -4,7 +4,7 @@
 import { resolve4, resolve6 } from 'node:dns/promises'
 import { parseIpLiteral } from './ipLiteral.js'
 import type { Agent, Dispatcher } from 'undici'
-import { makePinnedDispatcher, sendPinnedTransfer, TOTAL_TIMEOUT_MS, type PinnedAddress } from './pinnedTransfer.js'
+import { makePinnedDispatcher, sendPinnedTransfer, REMOTE_MCP_CALL_TIMEOUT_MS, TOTAL_TIMEOUT_MS, type PinnedAddress } from './pinnedTransfer.js'
 import { ConnectorError } from '../types/connectorErrors.js'
 
 // ─── IP 分类:global unicast 判定 ─────────────────────────────────────────
@@ -259,10 +259,10 @@ export async function resolvePinnedAddress(
 // ─── 钉死 IP 的 fetch dispatcher ─────────────────────────────────────────
 
 export { CONNECT_TIMEOUT_MS, makePinnedDispatcher, makePinnedLookup, type PinnedAddress } from './pinnedTransfer.js'
-export { TOTAL_TIMEOUT_MS }
+export { REMOTE_MCP_CALL_TIMEOUT_MS, TOTAL_TIMEOUT_MS }
 
 /**
- * 自由域 https fetch 收口:解析→全记录校验→钉死建连→禁 redirect→总超时 60s。
+ * 自由域 https fetch 收口:解析→全记录校验→钉死建连→禁 redirect→默认总超时 60s，远程 MCP 工具执行另有共享截止时间。
  * 用于 webdav 与只读 Plugin HTTPS broker
  * (imap/smtp 走 imapflow/nodemailer 的 host=IP+servername 路径)。
  *
@@ -271,6 +271,8 @@ export { TOTAL_TIMEOUT_MS }
 export interface PinnedFetchDeps {
   resolver?: DnsResolver
   fetchImpl?: (input: string, init: Record<string, unknown>) => Promise<Response>
+  /** Only the trusted MCP execution path uses the longer, fixed transport budget. */
+  operation?: 'remote-mcp-call'
   /** Optional caller lifecycle signal. When present it also cancels a cancelable resolver. */
   signal?: AbortSignal
 }
@@ -283,7 +285,9 @@ export async function pinnedHttpsFetch(
   if (url.protocol !== 'https:') {
     throw new ConnectorError('OUTBOUND_BLOCKED', 'pinned fetch requires https')
   }
-  const totalSignal = AbortSignal.timeout(TOTAL_TIMEOUT_MS)
+  const totalSignal = AbortSignal.timeout(
+    deps.operation === 'remote-mcp-call' ? REMOTE_MCP_CALL_TIMEOUT_MS : TOTAL_TIMEOUT_MS,
+  )
   const signal = deps.signal ? AbortSignal.any([deps.signal, totalSignal]) : totalSignal
   const cancelResolver = () => {
     try {

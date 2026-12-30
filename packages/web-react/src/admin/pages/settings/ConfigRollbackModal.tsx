@@ -7,6 +7,7 @@ import {
   RISK_TIER_META,
   TIER_META,
   formatConfigValue,
+  isEpochConflict,
 } from "./configRegistryMeta";
 import type {
   ConfigRiskTier,
@@ -23,6 +24,7 @@ export interface ConfigRollbackModalProps {
   riskTier?: ConfigRiskTier;
   currentValue: unknown;
   currentProvenance?: ConfigSourceProvenance;
+  expectedEpoch?: string;
   onRolledBack: () => Promise<void> | void;
 }
 
@@ -34,6 +36,7 @@ export function ConfigRollbackModal({
   riskTier = "T0",
   currentValue,
   currentProvenance,
+  expectedEpoch,
   onRolledBack,
 }: ConfigRollbackModalProps) {
   const toast = useToast();
@@ -50,6 +53,7 @@ export function ConfigRollbackModal({
     try {
       await adminSend("POST", `/settings/${encodeURIComponent(settingKey)}/rollback`, {
         mode,
+        ...(expectedEpoch !== undefined ? { expectedEpoch } : {}),
         ...(reason.trim() ? { reason: reason.trim() } : {}),
       });
       toast(
@@ -62,7 +66,9 @@ export function ConfigRollbackModal({
       onOpenChange(false);
       await onRolledBack();
     } catch (err) {
-      toast(apiErrorMessage(err, "回滚配置失败"), "error");
+      toast(expectedEpoch && isEpochConflict(err)
+        ? "预算已被修改，请关闭并刷新后重新核对。"
+        : apiErrorMessage(err, "回滚配置失败"), "error");
     } finally {
       setSubmitting(false);
     }
@@ -71,7 +77,7 @@ export function ConfigRollbackModal({
   return (
     <Modal
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={next => { if (!submitting) onOpenChange(next); }}
       size="md"
       title="一键回滚配置"
       description="选择回滚策略后立即写入事务、记录 admin_audit 并广播热同步。"
@@ -119,7 +125,7 @@ export function ConfigRollbackModal({
             )}
           </div>
           <div className="text-caption text-muted">
-            当前生效值：
+            {expectedEpoch !== undefined ? "当前配置目标：" : "当前生效值："}
             <code className="ml-1 break-all font-mono text-fg">
               {formatConfigValue(currentValue)}
             </code>

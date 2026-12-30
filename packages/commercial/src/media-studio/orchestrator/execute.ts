@@ -533,6 +533,7 @@ async function runGen(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal):
   )
   let result: MediaResult
   try {
+    deps.onProviderStart?.(provider.affinity())
     result = await provider.run(
       {
         userId,

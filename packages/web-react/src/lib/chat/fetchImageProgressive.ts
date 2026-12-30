@@ -4,7 +4,7 @@
  * useProgressiveImage(渲染)与 fetchImageBlobWithResign(编辑器取字节)都经此,
  * **不做第二套** fetch/缓存(boss 铁律「别做成第二套」)。
  */
-import { fetchResource } from '../api/resourceFetch'
+import { fetchMediaResponse } from '../api/resourceFetch'
 import { downloadPercent } from './download'
 import {
   appendThumbnailWidth,
@@ -16,25 +16,8 @@ import {
 } from './imageBytes'
 import { isImageDiskCacheAvailable } from './imageDiskCacheLoader'
 
-const MAX_RETRY = 3
-const RETRY_BASE_MS = 400
-
 function makeAbortError(): DOMException {
   return new DOMException('aborted', 'AbortError')
-}
-
-function delay(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(resolve, ms)
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(t)
-        reject(makeAbortError())
-      },
-      { once: true },
-    )
-  })
 }
 
 export type ProgressFn = (loaded: number, total: number | null) => void
@@ -53,49 +36,39 @@ export async function fetchImageProgressiveStream(opts: {
   onProgress?: ProgressFn
 }): Promise<Blob> {
   const { width = null, resolveSrc, signal, onProgress } = opts
-  let base = opts.url
+  const { response: res } = await fetchMediaResponse(
+    appendThumbnailWidth(opts.url, width),
+    { signal, credentials: 'include' },
+    {
+      resign: async () => {
+        const renewed = await resolveSrc?.({ forceResign: true })
+        return renewed ? appendThumbnailWidth(renewed, width) : null
+      },
+    },
+  )
+  if (!res.ok) throw new Error(`读取图片失败 (${res.status})`)
 
-  for (let attempt = 0; ; attempt++) {
-    let target = appendThumbnailWidth(base, width)
-    // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- retry/re-sign loop bounded by MAX_RETRY with exponential backoff
-    let res = await fetchResource(target, { signal, credentials: 'include' })
-    if ((res.status === 403 || res.status === 410) && resolveSrc) {
-      const resigned = await resolveSrc({ forceResign: true })
-      if (resigned) {
-        base = resigned
-        target = appendThumbnailWidth(base, width)
-        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- single re-fetch after 403/410 forced URL re-sign inside MAX_RETRY loop
-        res = await fetchResource(target, { signal, credentials: 'include' })
-      }
-    }
-    if ((res.status === 429 || res.status === 503) && attempt < MAX_RETRY) {
-      await delay(RETRY_BASE_MS * 2 ** attempt, signal)
-      continue
-    }
-    if (!res.ok) throw new Error(`读取图片失败 (${res.status})`)
-
-    const total = Number(res.headers.get('content-length')) || null
-    if (!res.body || typeof res.body.getReader !== 'function') {
-      const blob = await res.blob()
-      onProgress?.(blob.size, total ?? blob.size)
-      return blob
-    }
-    const reader = res.body.getReader()
-    const chunks: Uint8Array[] = []
-    let loaded = 0
-    onProgress?.(0, total)
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (value) {
-        chunks.push(value)
-        loaded += value.length
-        onProgress?.(loaded, total)
-      }
-    }
-    const type = res.headers.get('content-type') || 'application/octet-stream'
-    return new Blob(chunks as BlobPart[], { type })
+  const total = Number(res.headers.get('content-length')) || null
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const blob = await res.blob()
+    onProgress?.(blob.size, total ?? blob.size)
+    return blob
   }
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let loaded = 0
+  onProgress?.(0, total)
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (value) {
+      chunks.push(value)
+      loaded += value.length
+      onProgress?.(loaded, total)
+    }
+  }
+  const type = res.headers.get('content-type') || 'application/octet-stream'
+  return new Blob(chunks as BlobPart[], { type })
 }
 
 type Subscriber = {

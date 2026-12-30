@@ -913,6 +913,11 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
     return this._activeTurn?.parser.pendingToolCalls ?? 0
   }
 
+  get toolWaitUntil(): number | undefined {
+    if (this._interrupting || !this.pendingToolCalls || this._activeTurn?.parser.finalized) return undefined
+    return this.kernel.toolWaitUntil
+  }
+
   get restingUntil(): number | undefined {
     return this._interrupting ? undefined : this._activeTurn?.rest?.until
   }

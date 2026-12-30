@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { AppShellGate, PUBLIC_CONFIG_RETRY_DELAYS_MS } from "./AppShellGate";
+import { registerComposerDropTarget } from "./components/composer/composerDropBus";
 import { ApiError, api } from "./lib/api";
 import { clearAuthHint, setAuthHint } from "./lib/authHint";
 
@@ -216,5 +217,43 @@ describe("AppShellGate — 桌面端彻底去营销首页与系统浏览器授�
     expect(await screen.findByTestId("native-authorize-login-banner")).toHaveTextContent(
       "请先登录以授权从简桌面端",
     );
+  });
+});
+
+describe("AppShellGate — 延迟加载 GlobalFileDropOverlay", () => {
+  test("首次文件拖入即拦截浏览器默认跳转并按需挂载浮层", async () => {
+    vi.spyOn(api, "refresh").mockImplementation(async (session, epoch) => ({
+      kind: "invalid",
+      epoch: epoch ?? session.snapshot().epoch,
+    }));
+    const unregister = registerComposerDropTarget();
+    try {
+      render(<AppShellGate />);
+      const makeFileDrag = (type: string) => {
+        const evt = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(evt, "dataTransfer", {
+          value: { types: ["Files"], items: [], files: [], dropEffect: "none" },
+          configurable: true,
+        });
+        return evt;
+      };
+
+      const enter = makeFileDrag("dragenter");
+      await act(async () => {
+        window.dispatchEvent(enter);
+      });
+      expect(enter.defaultPrevented).toBe(true);
+
+      await waitFor(async () => {
+        const over = makeFileDrag("dragover");
+        await act(async () => {
+          window.dispatchEvent(over);
+        });
+        expect(over.defaultPrevented).toBe(true);
+        expect(screen.getByTestId("global-file-drop-overlay")).toBeInTheDocument();
+      });
+    } finally {
+      unregister();
+    }
   });
 });

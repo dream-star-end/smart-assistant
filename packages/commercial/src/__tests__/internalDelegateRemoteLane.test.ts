@@ -103,6 +103,7 @@ function makeHarness(overrides: {
   canonicalModel?: string
   engine?: 'ccb' | 'codex' | 'antigravity'
   failAdmit?: boolean
+  duringEnsure?: () => void
   failBind?: boolean
   releaseCas?: 'lost' | 'error'
   laneReleaseState?: 'released' | 'not_found' | 'mismatch' | 'unknown'
@@ -384,6 +385,7 @@ function makeHarness(overrides: {
         model: input.canonicalModel,
         ...(input.slotGroupSessionKey ? { slotGroupSessionKey: input.slotGroupSessionKey } : {}),
       })
+      overrides.duringEnsure?.()
       return { ...fakeBackend, sessionKey: input.sessionKey, operationId: currentOp }
     },
     async releaseSessionKey(
@@ -737,6 +739,21 @@ describe('internalDelegateRemoteLane (OCV5-835)', () => {
     } finally {
       h.restore()
     }
+  })
+
+  it('releases only the late lane when a worker disconnects during placement', async () => {
+    const r = makeRes()
+    const h = makeHarness({ duringEnsure: () => { Object.defineProperty(r.res, 'destroyed', { value: true }) } })
+    try {
+      await h.handler(
+        makeReq('POST', { sessionKey: VALID_DELEGATE_KEY, model: 'antigravity-gemini-4-neon-remote' }),
+        r.res, { hostUuid: 'host-1', boundIp: '172.18.0.5' }, DELEGATE_REMOTE_LANE_ENSURE_PATH,
+      )
+      assert.equal(h.ensuredCalls.length, 1)
+      assert.equal(h.releasedCalls.length, 1)
+      assert.equal(h.releasedCalls[0]?.opts?.operationId, OP_ID_GEN1)
+      assert.equal(h.releasedCalls[0]?.opts?.generation, '1')
+    } finally { h.restore() }
   })
 
   it('rolls back lane on admitDispatch throw, rolls back both dispatch & lane on bind throw, and returns 503 on unproven stop', async () => {

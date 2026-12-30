@@ -593,6 +593,21 @@ describe("LiveBrowserStreamClient", () => {
 });
 
 describe("sendLiveBrowserAction timeout guard", () => {
+  test("allows the server's 20s action budget but never replays an ambiguous submit", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      }),
+    );
+    const pending = sendLiveBrowserAction(MOCK_AUTH, "main", { action: "press", key: "Enter" });
+    const assertion = expect(pending).rejects.toMatchObject({ name: "BrowserActionTimeout" });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(fetchSpy.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await assertion;
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
   test("aborts hung action request after timeoutMs and rejects with clear error instead of deadlocking", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) => {
       return new Promise((_resolve, reject) => {
@@ -612,7 +627,7 @@ describe("sendLiveBrowserAction timeout guard", () => {
       { timeoutMs: 250 },
     );
     // Attach rejection handler before advancing timers so Vitest never flags unhandled rejection.
-    const assertion = expect(promise).rejects.toThrow("云端浏览器操作超时，请重试");
+    const assertion = expect(promise).rejects.toThrow("操作可能已执行，请先核对页面状态");
     await vi.advanceTimersByTimeAsync(300);
     await assertion;
     expect(fetchSpy).toHaveBeenCalledTimes(1);

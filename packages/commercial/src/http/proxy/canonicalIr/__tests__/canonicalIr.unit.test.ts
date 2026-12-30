@@ -645,6 +645,57 @@ describe('Canonical IR encoders', () => {
     assert.equal((env.request as Record<string, unknown>).sessionId, 'sess-456')
     assert.ok(Array.isArray((env.request as Record<string, unknown>).contents))
   })
+
+  it('encodes canonical media parts for Gemini inlineData and OpenAI Responses input_audio', () => {
+    const mediaReq: CanonicalRequest = {
+      model: 'public-model',
+      system: [],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'media', mediaType: 'video/mp4', data: 'AAAAIGZ0eXA=' },
+            { type: 'media', mediaType: 'audio/wav', data: 'UklGRgAAAABXQVZF' },
+            { type: 'text', text: 'Review video and audio' },
+          ],
+        },
+      ],
+      tools: [],
+      stream: false,
+    }
+
+    const gemini = encodeToGeminiRequest(mediaReq)
+    const geminiContents = gemini.contents as Array<{
+      role: string
+      parts: Array<Record<string, unknown>>
+    }>
+    assert.deepEqual(geminiContents[0]?.parts, [
+      { inlineData: { mimeType: 'video/mp4', data: 'AAAAIGZ0eXA=' } },
+      { inlineData: { mimeType: 'audio/wav', data: 'UklGRgAAAABXQVZF' } },
+      { text: 'Review video and audio' },
+    ])
+
+    const responses = encodeToOpenAiResponsesRequest(mediaReq, 'gpt-6.3-astra', {
+      codexBackend: true,
+    })
+    const inputItems = responses.input as Array<{
+      type: string
+      role: string
+      content: Array<Record<string, unknown>>
+    }>
+    assert.deepEqual(inputItems[0]?.content, [
+      { type: 'input_audio', audio_url: 'data:audio/wav;base64,UklGRgAAAABXQVZF' },
+      { type: 'input_text', text: 'Review video and audio' },
+    ])
+
+    // OpenAI Chat & Anthropic ignore media parts cleanly without throwing.
+    const chat = encodeToOpenAiChatRequest(mediaReq, 'gpt-4o', { stream: false })
+    assert.equal((chat.messages as Array<{ content: unknown }>)[0]?.content, 'Review video and audio')
+    const anth = encodeToAnthropicRequest(mediaReq, 'claude-sonnet-4-6', { stream: false })
+    assert.deepEqual((anth.messages as Array<{ content: unknown }>)[0]?.content, [
+      { type: 'text', text: 'Review video and audio' },
+    ])
+  })
 })
 
 describe('Stream & JSON parsers + UTF-8 chunk boundary safety', () => {

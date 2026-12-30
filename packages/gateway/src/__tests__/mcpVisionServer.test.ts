@@ -427,6 +427,31 @@ printf '%s\\n' 'session id: fake'
     }
   })
 
+  it('admits two images by default and waits briefly for a slot before dispatch', async () => {
+    await withEnv({ OPENCLAUDE_VISION_MAX_CONCURRENT: undefined }, async () => {
+      const first = await vision.acquireVisionLock(1_000)
+      const second = await vision.acquireVisionLock(1_000)
+      try {
+        await assert.rejects(vision.acquireVisionLock(5), /already running/)
+        const queued = vision.acquireVisionLock(2_000)
+        first()
+        const release = await queued
+        release()
+      } finally {
+        first()
+        second()
+      }
+    })
+    await withEnv({ OPENCLAUDE_VISION_MAX_CONCURRENT: '1' }, async () => {
+      const release = await vision.acquireVisionLock(1_000)
+      try {
+        await assert.rejects(vision.acquireVisionLock(5), /already running/)
+      } finally {
+        release()
+      }
+    })
+  })
+
   it('reaps stale malformed vision lock directories', () => {
     const lockDir = join(lockBase, 'openclaude-vision-codex.99.lock')
     rmSync(lockDir, { recursive: true, force: true })

@@ -59,6 +59,8 @@ export type ComposeOp =
   | { op: 'filmstrip'; file: string; durationSec: number; count: number; height: number }
   | { op: 'waveform_pcm'; file: string }
   | { op: 'upscale'; file: string; mediaKind: 'video' | 'image'; width: number; height: number }
+  | { op: 'review_proxy'; file: string; maxDurationSec?: number; fps?: number; height?: number }
+  | { op: 'review_audio'; file: string; maxDurationSec?: number }
   | { op: 'compose'; spec: ComposeSpec }
 
 export interface ComposeSpec {
@@ -215,6 +217,8 @@ export const OUTPUT_CAP = {
   final: 512 * 1024 * 1024,
   image: 20 * 1024 * 1024,
   pcm: 16 * 1024 * 1024,
+  reviewProxy: 4 * 1024 * 1024,
+  reviewAudio: 4 * 1024 * 1024,
 } as const
 
 export const LIMITS = {
@@ -333,43 +337,8 @@ function buildUnbounded(op: ComposeOp): BuiltCommand {
         outputs: [],
         stdoutJson: true,
       }
-    case 'frames': {
-      if (!Array.isArray(op.times) || op.times.length < 1 || op.times.length > LIMITS.maxFrames) {
-        throw new ComposeSpecError(`frames needs 1..${LIMITS.maxFrames} time points`)
-      }
-      const argv = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y']
-      const outputs: string[] = []
-      op.times.forEach((t, i) => {
-        const sec = inRange(t, 0, LIMITS.maxTotalSec, `times[${i}]`)
-        const name = `frame-${i}.png`
-        argv.push('-ss', num(sec), '-i', inPath(op.file))
-        outputs.push(name)
-      })
-      op.times.forEach((_t, i) => {
-        argv.push(
-          '-map',
-          `${i}:v:0`,
-          // PNG (image2) cannot be capped by -fs: bound the pixels instead. 1920x1920 rgb24 is at
-          // most ~11 MB uncompressed, well under OUTPUT_CAP.image (code r1 P1-5).
-          '-vf',
-          'scale=w=1920:h=1920:force_original_aspect_ratio=decrease',
-          '-pix_fmt',
-          'rgb24',
-          '-frames:v',
-          '1',
-          '-fs',
-          String(OUTPUT_CAP.image),
-          outPath(`frame-${i}.png`),
-        )
-      })
-      return {
-        argv,
-        timeoutMs: 60_000,
-        outputs,
-        maxOutputBytes: OUTPUT_CAP.image * op.times.length,
-        perFileCapBytes: OUTPUT_CAP.image,
-      }
-    }
+    case 'frames':
+      return buildFrames(op)
     case 'filmstrip': {
       const dur = inRange(op.durationSec, 0.5, LIMITS.maxTotalSec, 'durationSec')
       const count = Math.trunc(inRange(op.count, 2, LIMITS.maxFilmstrip, 'count'))
@@ -433,79 +402,211 @@ function buildUnbounded(op: ComposeOp): BuiltCommand {
         perFileCapBytes: OUTPUT_CAP.pcm,
         outputs: ['pcm.raw'],
       }
-    case 'upscale': {
-      if (op.mediaKind !== 'video' && op.mediaKind !== 'image') {
-        throw new ComposeSpecError('upscale mediaKind must be video or image')
-      }
-      const w = Math.trunc(inRange(op.width, 64, 3840, 'width'))
-      const h = Math.trunc(inRange(op.height, 64, 2160, 'height'))
-      if (op.mediaKind === 'video') {
-        const is4k = w > 1920 || h > 1080
-        const vf = `scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2,unsharp=5:5:0.75:5:5:0.0`
-        return {
-          argv: [
-            'ffmpeg',
-            '-hide_banner',
-            '-loglevel',
-            'error',
-            '-nostdin',
-            '-y',
-            '-t',
-            String(LIMITS.maxTotalSec),
-            '-i',
-            inPath(op.file),
-            '-vf',
-            vf,
-            '-c:v',
-            'libx264',
-            '-preset',
-            is4k ? 'superfast' : 'veryfast',
-            '-crf',
-            '19',
-            '-pix_fmt',
-            'yuv420p',
-            '-c:a',
-            'copy',
-            '-fs',
-            String(OUTPUT_CAP.final),
-            '-movflags',
-            '+faststart',
-            outPath('upscaled.mp4'),
-          ],
-          timeoutMs: is4k ? 600_000 : 300_000,
-          maxOutputBytes: OUTPUT_CAP.final,
-          perFileCapBytes: OUTPUT_CAP.final,
-          outputs: ['upscaled.mp4'],
-        }
-      }
-      const vf = `scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:flags=lanczos,unsharp=5:5:0.75:5:5:0.0`
-      const imgCap = OUTPUT_CAP.image * 2
-      return {
-        argv: [
-          'ffmpeg',
-          '-hide_banner',
-          '-loglevel',
-          'error',
-          '-nostdin',
-          '-y',
-          '-i',
-          inPath(op.file),
-          '-vf',
-          vf,
-          '-frames:v',
-          '1',
-          '-pix_fmt',
-          'rgb24',
-          outPath('upscaled.png'),
-        ],
-        timeoutMs: 60_000,
-        maxOutputBytes: imgCap,
-        perFileCapBytes: imgCap,
-        outputs: ['upscaled.png'],
-      }
-    }
+    case 'upscale':
+      return buildUpscale(op)
+    case 'review_proxy':
+      return buildReviewProxy(op)
+    case 'review_audio':
+      return buildReviewAudio(op)
     case 'compose':
       return buildCompose(op.spec)
+  }
+}
+
+function buildFrames(op: Extract<ComposeOp, { op: 'frames' }>): BuiltCommand {
+  if (!Array.isArray(op.times) || op.times.length < 1 || op.times.length > LIMITS.maxFrames) {
+    throw new ComposeSpecError(`frames needs 1..${LIMITS.maxFrames} time points`)
+  }
+  const argv = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y']
+  const outputs: string[] = []
+  op.times.forEach((t, i) => {
+    const sec = inRange(t, 0, LIMITS.maxTotalSec, `times[${i}]`)
+    const name = `frame-${i}.png`
+    argv.push('-ss', num(sec), '-i', inPath(op.file))
+    outputs.push(name)
+  })
+  op.times.forEach((_t, i) => {
+    argv.push(
+      '-map',
+      `${i}:v:0`,
+      // PNG (image2) cannot be capped by -fs: bound the pixels instead. 1920x1920 rgb24 is at
+      // most ~11 MB uncompressed, well under OUTPUT_CAP.image (code r1 P1-5).
+      '-vf',
+      'scale=w=1920:h=1920:force_original_aspect_ratio=decrease',
+      '-pix_fmt',
+      'rgb24',
+      '-frames:v',
+      '1',
+      '-fs',
+      String(OUTPUT_CAP.image),
+      outPath(`frame-${i}.png`),
+    )
+  })
+  return {
+    argv,
+    timeoutMs: 60_000,
+    outputs,
+    maxOutputBytes: OUTPUT_CAP.image * op.times.length,
+    perFileCapBytes: OUTPUT_CAP.image,
+  }
+}
+
+function buildUpscale(op: Extract<ComposeOp, { op: 'upscale' }>): BuiltCommand {
+  if (op.mediaKind !== 'video' && op.mediaKind !== 'image') {
+    throw new ComposeSpecError('upscale mediaKind must be video or image')
+  }
+  const w = Math.trunc(inRange(op.width, 64, 3840, 'width'))
+  const h = Math.trunc(inRange(op.height, 64, 2160, 'height'))
+  if (op.mediaKind === 'video') {
+    const is4k = w > 1920 || h > 1080
+    const vf = `scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2,unsharp=5:5:0.75:5:5:0.0`
+    return {
+      argv: [
+        'ffmpeg',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-nostdin',
+        '-y',
+        '-t',
+        String(LIMITS.maxTotalSec),
+        '-i',
+        inPath(op.file),
+        '-vf',
+        vf,
+        '-c:v',
+        'libx264',
+        '-preset',
+        is4k ? 'superfast' : 'veryfast',
+        '-crf',
+        '19',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'copy',
+        '-fs',
+        String(OUTPUT_CAP.final),
+        '-movflags',
+        '+faststart',
+        outPath('upscaled.mp4'),
+      ],
+      timeoutMs: is4k ? 600_000 : 300_000,
+      maxOutputBytes: OUTPUT_CAP.final,
+      perFileCapBytes: OUTPUT_CAP.final,
+      outputs: ['upscaled.mp4'],
+    }
+  }
+  const vf = `scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:flags=lanczos,unsharp=5:5:0.75:5:5:0.0`
+  const imgCap = OUTPUT_CAP.image * 2
+  return {
+    argv: [
+      'ffmpeg',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-nostdin',
+      '-y',
+      '-i',
+      inPath(op.file),
+      '-vf',
+      vf,
+      '-frames:v',
+      '1',
+      '-pix_fmt',
+      'rgb24',
+      outPath('upscaled.png'),
+    ],
+    timeoutMs: 60_000,
+    maxOutputBytes: imgCap,
+    perFileCapBytes: imgCap,
+    outputs: ['upscaled.png'],
+  }
+}
+
+function buildReviewProxy(op: Extract<ComposeOp, { op: 'review_proxy' }>): BuiltCommand {
+  const dur = inRange(op.maxDurationSec ?? 60, 1, 90, 'maxDurationSec')
+  const fps = inRange(op.fps ?? 2, 0.5, 4, 'fps')
+  const height = Math.trunc(inRange(op.height ?? 360, 180, 480, 'height'))
+  return {
+    argv: [
+      'ffmpeg',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-nostdin',
+      '-y',
+      '-t',
+      num(dur),
+      '-i',
+      inPath(op.file),
+      '-map',
+      '0:v:0',
+      '-map',
+      '0:a:0?',
+      '-vf',
+      `scale=w=-2:h=${height}:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2`,
+      '-r',
+      num(fps),
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-crf',
+      '30',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-ac',
+      '1',
+      '-ar',
+      '24000',
+      '-b:a',
+      '48k',
+      '-movflags',
+      '+faststart',
+      '-fs',
+      String(OUTPUT_CAP.reviewProxy),
+      outPath('review.mp4'),
+    ],
+    timeoutMs: 60_000,
+    maxOutputBytes: OUTPUT_CAP.reviewProxy,
+    perFileCapBytes: OUTPUT_CAP.reviewProxy,
+    outputs: ['review.mp4'],
+  }
+}
+
+function buildReviewAudio(op: Extract<ComposeOp, { op: 'review_audio' }>): BuiltCommand {
+  const dur = inRange(op.maxDurationSec ?? 60, 1, 60, 'maxDurationSec')
+  return {
+    argv: [
+      'ffmpeg',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-nostdin',
+      '-y',
+      '-t',
+      num(dur),
+      '-i',
+      inPath(op.file),
+      '-vn',
+      '-map',
+      '0:a:0',
+      '-ac',
+      '1',
+      '-ar',
+      '16000',
+      '-f',
+      'wav',
+      '-fs',
+      String(OUTPUT_CAP.reviewAudio),
+      outPath('audio.wav'),
+    ],
+    timeoutMs: 45_000,
+    maxOutputBytes: OUTPUT_CAP.reviewAudio,
+    perFileCapBytes: OUTPUT_CAP.reviewAudio,
+    outputs: ['audio.wav'],
   }
 }
 

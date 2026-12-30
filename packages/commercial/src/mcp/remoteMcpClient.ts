@@ -9,6 +9,7 @@
  * - Bounded response body reads prevent upstream OOM / amplification attacks.
  */
 
+import { REMOTE_MCP_CALL_TIMEOUT_MS } from '../connectors/outboundPolicy.js'
 import {
   applyAuthQueryParams,
   buildAuthHeaders,
@@ -558,11 +559,11 @@ export async function callRemoteMcpTool(
   if (!cleanName || cleanName.length > 256) {
     throw new RemoteMcpError('BAD_REQUEST', 'tool name must be a non-empty string')
   }
-  const timeoutMs = deps.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS
+  const timeoutMs = deps.timeoutMs ?? REMOTE_MCP_CALL_TIMEOUT_MS
   const maxBytes = deps.maxResponseBytes ?? MAX_MCP_CALL_RESPONSE_BYTES
   const signal = AbortSignal.timeout(timeoutMs)
 
-  const session = await openInitializedSession(target, deps, signal)
+  const session = await openInitializedSession(target, { ...deps, operation: 'remote-mcp-call' }, signal)
   try {
     const raw = (await session.transport.request(
       'tools/call',

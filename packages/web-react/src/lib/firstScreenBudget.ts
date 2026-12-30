@@ -18,7 +18,50 @@ export type FirstScreenChunkLike = {
   isEntry?: boolean;
   facadeModuleId?: string | null;
   imports?: string[];
+  /** chunk 包含的源模块绝对/相对路径（来自 Rollup/Rolldown OutputChunk.modules）。 */
+  moduleIds?: readonly string[];
 };
+
+export type ForbiddenFirstScreenModuleRule = {
+  id: string;
+  match: RegExp;
+  hint: string;
+};
+
+export type ForbiddenFirstScreenModuleHit = {
+  fileName: string;
+  moduleId: string;
+  ruleId: string;
+  hint: string;
+};
+
+/**
+ * 禁止静态回流进首屏闭包（index.html modulepreload 集合）的模块红线。
+ * 历史教训：2026-12-23 刚把 desktopClientEnv 拆出首屏，次日就被 GlobalFileDropOverlay
+ * 一行 import 拽回首屏闭包（+3.8KB gzip）。此处用构建门 + 静态图单测双保险锁死。
+ */
+export const FORBIDDEN_FIRST_SCREEN_MODULES: readonly ForbiddenFirstScreenModuleRule[] = [
+  {
+    id: "desktopClientEnv",
+    match: /[\\/]src[\\/]lib[\\/]desktopClientEnv\.[cm]?[jt]sx?$/,
+    hint: "首屏代码请从 src/lib/desktopClientDetect 导入探测原语或事件常量，勿引入完整下载与错误表",
+  },
+  {
+    id: "StatusPill",
+    match: /[\\/]src[\\/]components[\\/]ui[\\/]StatusPill\.[cm]?[jt]sx?$/,
+    hint: "首屏组件若仅需 useQuiet 请从 src/components/ui/quietContext 导入，勿经 Quiet.tsx 拖入 StatusPill",
+  },
+  {
+    id: "GlobalFileDropOverlay",
+    match: /[\\/]src[\\/]components[\\/]GlobalFileDropOverlay\.[cm]?[jt]sx?$/,
+    hint: "GlobalFileDropOverlay 须保持按需动态 import，勿静态接进首屏入口",
+  },
+  {
+    id: "lazyApiImpl",
+    match: /[\\/]src[\\/]lib[\\/]api[\\/][A-Za-z0-9_-]+LazyImpl\.[cm]?[jt]sx?$/,
+    hint: "懒加载 API 实现域须通过 createLazyApiDomain 动态 import，勿静态引入首屏闭包",
+  },
+];
 
 export type FirstScreenBudgetReport = {
   /** 首屏闭包(入口 + 递归静态依赖)的 gzip 总字节。 */
@@ -112,6 +155,42 @@ export function describeFirstScreenBudget(report: FirstScreenBudgetReport): stri
     ...report.top.map((item) => `  ${item.fileName}  ${kb(item.gzipBytes)}`),
   ];
   return lines.join("\n");
+}
+
+/**
+ * 扫描首屏静态闭包内的全部源模块，拦截不应静默回流进首屏的模块。
+ * 动态 import（不落入入口静态 imports 闭包）不会被命中。
+ */
+export function findForbiddenFirstScreenModules(
+  chunks: readonly FirstScreenChunkLike[],
+  rules: readonly ForbiddenFirstScreenModuleRule[] = FORBIDDEN_FIRST_SCREEN_MODULES,
+): ForbiddenFirstScreenModuleHit[] {
+  const closure = collectFirstScreenClosure(chunks);
+  const hits: ForbiddenFirstScreenModuleHit[] = [];
+  for (const chunk of closure) {
+    for (const moduleId of chunk.moduleIds ?? []) {
+      for (const rule of rules) {
+        if (rule.match.test(moduleId)) {
+          hits.push({
+            fileName: chunk.fileName,
+            moduleId,
+            ruleId: rule.id,
+            hint: rule.hint,
+          });
+        }
+      }
+    }
+  }
+  return hits;
+}
+
+export function describeForbiddenFirstScreenModules(
+  hits: readonly ForbiddenFirstScreenModuleHit[],
+): string {
+  return [
+    `首屏静态闭包混入 ${hits.length} 个禁止回流模块:`,
+    ...hits.map((h) => `  [${h.ruleId}] ${h.moduleId} (in ${h.fileName})\n    -> ${h.hint}`),
+  ].join("\n");
 }
 
 function basename(path: string): string {

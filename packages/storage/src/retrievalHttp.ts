@@ -10,7 +10,7 @@ export function requestMemoryDecision(
   payload: { model: string; input: string; questions: Record<string, unknown> },
   signal: AbortSignal,
 ): Promise<unknown> {
-  return postDecision(`${baseUrl}/decisions`, { 'x-goog-api-key': apiKey }, payload, signal)
+  return postMemory(`${baseUrl}/decisions`, { 'x-goog-api-key': apiKey }, payload, signal)
 }
 
 /** The loopback contract accepts only checked questions, not a model or a provider key. */
@@ -20,13 +20,29 @@ export function requestManagedMemoryDecision(
   payload: { input: string; questions: Record<string, unknown> },
   signal: AbortSignal,
 ): Promise<unknown> {
-  return postDecision(url, { authorization: `Bearer ${token}` }, payload, signal)
+  return postMemory(url, { authorization: `Bearer ${token}` }, payload, signal)
 }
 
-async function postDecision(
+/** The endpoint and payload are assembled only by the assigned memory provider. */
+export function postMediaEvidence(
+  baseUrl: string,
+  model: string,
+  apiKey: string,
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+) {
+  return postMemory(
+    `${baseUrl}/models/${model}:generateContent`,
+    { 'x-goog-api-key': apiKey },
+    payload,
+    signal,
+  )
+}
+
+async function postMemory(
   url: string,
   auth: Record<string, string>,
-  payload: { model?: string; input: string; questions: Record<string, unknown> },
+  payload: Record<string, unknown>,
   signal: AbortSignal,
 ): Promise<unknown> {
   const response = await fetch(url, {

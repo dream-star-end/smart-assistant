@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { z } from 'zod'
 import {
+  EXPERIENCE_POLICY,
   INTERNAL_ROUTES,
   RUNTIME_CONFIG_INVALIDATE_PATH,
   RUNTIME_CONFIG_PATH,
@@ -9,6 +10,7 @@ import {
   SENSITIVE_KEY_RE,
   isRegisteredInternalPath,
   parseServerFeatures,
+  resolveExperienceValue,
 } from '@openclaude/protocol'
 import {
   ALL_CONFIG_SPECS,
@@ -466,6 +468,40 @@ describe('ConfigRegistry — register() fail-closed invariants', () => {
 })
 
 describe('ConfigRegistry — precedence, l0GateEnvKey & invalid DB row fail-soft', () => {
+  test('experience budgets share a bounded L2 projection with the gateway and restore env after rollback', () => {
+    const policies = Object.values(EXPERIENCE_POLICY)
+    const env: Record<string, string> = {}
+    const reg = createDefaultConfigRegistry({ envProvider: () => env })
+    const project = () => reg.projectL2ForContainer({ uid: '3', role: 'admin' }).runtime
+    const defaults = project()
+    const overrides = new Map<string, ConfigOverrideEntry>()
+    for (const policy of policies) {
+      const spec = reg.getSpecBySettingKey(policy.id)
+      assert.ok(spec)
+      assert.equal(spec.tier, 'L2')
+      assert.equal(spec.settingKey, policy.id)
+      assert.equal(defaults[policy.wireKey], policy.value)
+      for (const raw of [policy.min, policy.max, policy.value, policy.recommended]) {
+        assert.equal(spec.schema.safeParse(raw).success, true)
+        assert.equal(resolveExperienceValue(policy, raw), raw)
+      }
+      for (const raw of [policy.min - 1, policy.max + 1, policy.min + 0.5, String(policy.min), null]) {
+        assert.equal(spec.schema.safeParse(raw).success, false)
+        assert.equal(resolveExperienceValue(policy, raw), policy.value)
+      }
+      env[policy.wireKey] = String(policy.min)
+      overrides.set(policy.id, { value: policy.recommended, updatedAt: '2026-12-30T00:00:00Z', updatedBy: '3' })
+    }
+    reg.applyDbSnapshot(overrides, 1n)
+    const applied = project()
+    reg.applyDbSnapshot(new Map(), 2n)
+    const restored = project()
+    for (const policy of policies) {
+      assert.equal(applied[policy.wireKey], policy.recommended)
+      assert.equal(restored[policy.wireKey], policy.min)
+    }
+  })
+
   test('projects 32 member delegations per turn by default and preserves explicit limits', () => {
     const env: Record<string, string | undefined> = {}
     const reg = createDefaultConfigRegistry({ envProvider: () => env })
@@ -482,6 +518,17 @@ describe('ConfigRegistry — precedence, l0GateEnvKey & invalid DB row fail-soft
       1n,
     )
     assert.equal(projectedLimit(), 4)
+  })
+
+  test('gateway idle and MCP defaults match the runtime while accepting explicit settings', () => {
+    const env: Record<string, string | undefined> = {}
+    const reg = createDefaultConfigRegistry({ envProvider: () => env })
+    assert.equal(reg.resolve<number>('openclaude_delegate_idle_timeout_ms').value, 900_000)
+    assert.equal(reg.resolve<number>('openclaude_codex_mcp_tool_timeout_sec').value, 3600)
+    env.OPENCLAUDE_DELEGATE_IDLE_TIMEOUT_MS = '300000'
+    env.OPENCLAUDE_CODEX_MCP_TOOL_TIMEOUT_SEC = '7200'
+    assert.equal(reg.resolve<number>('openclaude_delegate_idle_timeout_ms').value, 300_000)
+    assert.equal(reg.resolve<number>('openclaude_codex_mcp_tool_timeout_sec').value, 7200)
   })
 
   test('resolves DB override > env fallback > default and falls back on corrupt DB value', () => {

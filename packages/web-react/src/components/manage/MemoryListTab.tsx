@@ -71,7 +71,7 @@ export interface MemoryListTabProps {
   view?: MemoryGardenView;
   onShowAll?: () => void;
   searchSignal?: number;
-  onFilesLoaded?: (files: MemoryFileMetaExt[], pausedSupported: boolean, recall?: boolean) => void;
+  onFilesLoaded?: (files: MemoryFileMetaExt[], pausedSupported: boolean, recall?: boolean, media?: boolean) => void;
   onShowPaused?: () => void;
   memorySession?: MemorySessionNavigation;
   personalRecall?: boolean;
@@ -107,7 +107,7 @@ export function MemoryListTab({
   const [err, setErr] = useState<string | null>(null);
 
   const home = view === "home";
-  const showList = view !== "projects" && view !== "about-me" && view !== "paused";
+  const showList = view !== "projects" && view !== "about-me" && view !== "paused" && view !== "album";
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [filterKind, setFilterKind] = useState<MemoryFilterKind>("all");
@@ -151,7 +151,8 @@ export function MemoryListTab({
         const files = ((d.files ?? []) as MemoryFileMetaExt[]).filter((file) => !file.paused);
         setIndex({ ...d, files });
         onFilesLoaded?.(files, agentId === "main" && d.pausedSupported === true,
-          agentId === "main" && typeof d.personalRecallEnabled === "boolean" ? d.personalRecallEnabled : undefined);
+          agentId === "main" && typeof d.personalRecallEnabled === "boolean" ? d.personalRecallEnabled : undefined,
+          agentId === "main" && "mediaSupported" in d && d.mediaSupported === true);
       })
       .catch((e) => {
         if (alive) setErr(apiErrorMessage(e, "加载记忆失败"));
@@ -480,10 +481,9 @@ export function MemoryListTab({
             </button>
           )}
           {/* 分类筛选胶囊 */}
-          <div
-            role="group"
+          <fieldset
             aria-label="按分类筛选记忆"
-            className="flex flex-wrap items-center gap-1.5"
+            className="flex min-w-0 flex-wrap items-center gap-1.5"
           >
             {FILTER_OPTIONS.filter((opt) => {
               if (view === "habits") return opt.value !== "user";
@@ -520,7 +520,7 @@ export function MemoryListTab({
                 </button>
               );
             })}
-          </div>
+          </fieldset>
         </div>
       )}
 

@@ -8,6 +8,7 @@ export interface PinnedAddress {
 }
 
 export { CONNECT_TIMEOUT_MS, TOTAL_TIMEOUT_MS }
+export { REMOTE_MCP_CALL_TIMEOUT_MS } from './transferLimits.js'
 
 type LookupCallback = (
   err: NodeJS.ErrnoException | null,

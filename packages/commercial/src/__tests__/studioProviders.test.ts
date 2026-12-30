@@ -93,7 +93,8 @@ function fakeDeps(over: Partial<BuiltinAdapterDeps> = {}): BuiltinAdapterDeps & 
           calls.push({ spec, opts })
           return opts?.jobId ?? 'mj_x'
         },
-        async view(_u, jobId) {
+        async view(_u, jobId, waitMs) {
+          if (waitMs === 0) return null
           return {
             job_id: jobId,
             kind: 'video',
@@ -606,19 +607,38 @@ describe('adapters', () => {
     // A later run (a re-lease after the success) reuses the succeeded job: nothing new, no second charge.
     await p.run(ctx(), req)
     assert.equal(submitted.length, 3)
-    // A running job is resumed, not replaced.
+    // A running job is resumed by status, without even replaying submit.
     jobs.clear()
-    submitted.length = 0
-    jobs.set(museAttemptJobIdFor(exec, 0), 'running')
-    deps.muse!.hub.view = (async (_u: string, jobId: string) =>
-      jobs.has(jobId) ? { job_id: jobId, kind: 'video', status: jobs.get(jobId)! } : null) as never
-    let resumed = ''
-    deps.muse!.hub.submit = async (_u, _c, _s, opts) => {
-      resumed = opts!.jobId!
-      throw Object.assign(new Error('stop here'), { code: 'STOP' })
+    const first = museJobIdFor(exec)
+    const read = deps.muse!.hub.view
+    deps.muse!.hub.submit = async () => assert.fail('never resubmit a pending or completed job')
+    for (const status of ['queued', 'running', 'succeeded'] as const) {
+      jobs.set(first, status)
+      deps.muse!.hub.view = async (uid, jobId, waitMs) => {
+        assert.equal(jobId, first)
+        if (waitMs > 0) jobs.set(jobId, 'succeeded')
+        return read(uid, jobId, waitMs)
+      }
+      const resumed = await p.run(ctx(), req)
+      assert.equal(resumed.providerRef?.id, first)
     }
-    await assert.rejects(p.run(ctx(), req), { code: 'STOP' })
-    assert.equal(resumed, museAttemptJobIdFor(exec, 0))
+  })
+
+  it('muse: lost lease during lookup cannot submit or accept a late result', async () => {
+    for (const stage of ['lookup', 'result']) {
+      const deps = fakeDeps()
+      const ac = new AbortController()
+      const read = deps.muse!.hub.view
+      deps.muse!.hub.view = async (uid, jobId, waitMs) => {
+        if ((waitMs === 0) === (stage === 'lookup')) ac.abort()
+        return read(uid, jobId, waitMs)
+      }
+      const p = build(undefined, deps).registry.get('muse-video')!
+      await assert.rejects(p.run(ctx({ signal: ac.signal }), { op: 'video.from_text', prompt: 'x' }), {
+        code: 'ABORTED',
+      })
+      assert.equal(deps.calls.length, stage === 'lookup' ? 0 : 1)
+    }
   })
 
   it('muse: the chain is bounded and chargedFor sums every job of it', async () => {

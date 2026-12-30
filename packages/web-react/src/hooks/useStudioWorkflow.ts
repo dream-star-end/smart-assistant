@@ -171,6 +171,7 @@ export function useStudioWorkflow(
   const seq = useRef(0);
   const inFlight = useRef(0);
   const queuedRefresh = useRef(false);
+  const graphRequest = useRef<AbortController | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const streamingRef = useRef(false);
   const mutationSeqRef = useRef(0);
@@ -200,9 +201,12 @@ export function useStudioWorkflow(
 
   const loadGraph = useCallback(async () => {
     const mine = ++seq.current;
+    graphRequest.current?.abort();
+    const controller = new AbortController();
+    graphRequest.current = controller;
     inFlight.current += 1;
     try {
-      const data = await studioWorkflowApi.getWorkflow(auth, projectId);
+      const data = await studioWorkflowApi.getWorkflow(auth, projectId, controller.signal);
       if (mine !== seq.current) return;
       setNodes(data.nodes);
       setEdges(data.edges);
@@ -215,6 +219,7 @@ export function useStudioWorkflow(
       setError(err instanceof StudioApiError ? studioErrorText(err) : userFacingError(err, "加载工作流失败，请稍后刷新。"));
       setLoading(false);
     } finally {
+      if (graphRequest.current === controller) graphRequest.current = null;
       inFlight.current -= 1;
       if (inFlight.current === 0 && queuedRefresh.current) {
         queuedRefresh.current = false;
@@ -248,6 +253,8 @@ export function useStudioWorkflow(
     if (!initialTemplates) void loadTemplates();
     return () => {
       ++seq.current;
+      queuedRefresh.current = false;
+      graphRequest.current?.abort();
       abortRef.current?.abort();
       abortRef.current = null;
       streamingRef.current = false;
@@ -636,7 +643,9 @@ export function useStudioWorkflow(
       } catch (err) {
         if (receivedTurnDone || abortRef.current !== ac || auth.snapshot().epoch !== epoch) return;
         if (!ac.signal.aborted) {
-          const msg = err instanceof StudioApiError ? studioErrorText(err) : userFacingError(err, "导演连接中断，请核对画布后再试。");
+          const msg = err instanceof DOMException && err.name === "TimeoutError"
+            ? "导演连接长时间没有响应，正在核对画布状态。"
+            : err instanceof StudioApiError ? studioErrorText(err) : userFacingError(err, "导演连接中断，请核对画布后再试。");
           setStreamError(msg);
           updateAssistant((cur) => ({
             ...cur,
@@ -654,8 +663,8 @@ export function useStudioWorkflow(
           setDirectorPreview(null);
           setDirectorFocusNodeIds([]);
           abortRef.current = null;
-          if (managedByProject) {
-            if (!receivedTurnDone) onProjectRefresh?.();
+          if (managedByProject && onProjectRefresh) {
+            if (!receivedTurnDone) onProjectRefresh();
           } else {
             void loadGraph();
           }

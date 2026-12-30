@@ -29,6 +29,12 @@ limits.registerMany([
     rationale: 'Fail an unresponsive pinned socket without waiting for the entire connector operation budget',
   },
   {
+    id: 'commercial.pinned_transfer.remote_mcp_call_timeout_ms', value: 90_000,
+    domain: 'commercial.pinned_transfer', owner: 'commercial-connectors',
+    unit: 'ms', tier: 'L2_budget', onHit: 'fail_loud',
+    rationale: 'Bound a remote MCP tool invocation across initialization and dispatch, not its shorter discovery probe',
+  },
+  {
     id: 'commercial.pinned_transfer.total_timeout_ms', value: 60_000,
     domain: 'commercial.pinned_transfer', owner: 'commercial-connectors',
     unit: 'ms', tier: 'L2_budget', onHit: 'fail_loud',
@@ -40,4 +46,5 @@ export const CURSOR_USAGE_REQUEST_TIMEOUT_MS = limits.resolve('commercial.accoun
 export const REFRESH_FETCH_TIMEOUT_MS = limits.resolve('commercial.account_http.refresh_timeout_ms')
 export const GROK_USAGE_REQUEST_TIMEOUT_MS = limits.resolve('commercial.account_usage.grok_request_timeout_ms')
 export const CONNECT_TIMEOUT_MS = limits.resolve('commercial.pinned_transfer.connect_timeout_ms')
+export const REMOTE_MCP_CALL_TIMEOUT_MS = limits.resolve('commercial.pinned_transfer.remote_mcp_call_timeout_ms')
 export const TOTAL_TIMEOUT_MS = limits.resolve('commercial.pinned_transfer.total_timeout_ms')

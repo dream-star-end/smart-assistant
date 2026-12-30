@@ -205,6 +205,8 @@ export interface SubmitOpts extends EngineRouteOverrides {
   serviceTier?: ServiceTier | null
   platformGoal?: GoalStateSnapshot | null
   turnChatProjectId?: string | null
+  /** Ephemeral, supplied only by the trusted inbound attachment saver. */
+  taskMediaInput?: import('../taskMediaDelivery.js').TaskMediaInput
   toolsets?: string[]
   collabAgentPolicy?: CollabAgentPolicy
   readOnly?: boolean

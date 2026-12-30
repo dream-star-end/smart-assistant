@@ -102,7 +102,7 @@ function defaultStatusForCode(code: RemoteMcpErrorCode): number {
 }
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
-export const DEFAULT_MCP_TIMEOUT_MS = reg('commercial.remote_mcp.default_timeout_ms', 25_000, 'ms', 'Default request timeout for Remote MCP probe and tool calls')
+export const DEFAULT_MCP_TIMEOUT_MS = reg('commercial.remote_mcp.default_timeout_ms', 25_000, 'ms', 'Default request timeout for Remote MCP discovery probes')
 export const MAX_MCP_LIST_RESPONSE_BYTES = reg('commercial.remote_mcp.max_list_response_bytes', 1 * 1024 * 1024, 'bytes', 'Maximum buffered response size for initialize and tools/list calls', 'L0_physical')
 export const MAX_MCP_CALL_RESPONSE_BYTES = reg('commercial.remote_mcp.max_call_response_bytes', 2 * 1024 * 1024, 'bytes', 'Maximum buffered response size for tools/call and SSE stream', 'L0_physical')
 export const MAX_MCP_TOOLS = reg('commercial.remote_mcp.max_tools', 200, 'tools', 'Maximum tools collected from a single Remote MCP server', 'L2_budget', 'truncate_with_ref')
@@ -128,6 +128,8 @@ const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/
 const QUERY_PARAM_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/
 
 export interface RemoteMcpClientDeps {
+  /** Internal transport class; never derived from the tool arguments or remote endpoint. */
+  operation?: PinnedFetchDeps['operation']
   resolver?: DnsResolver
   fetchImpl?: (input: string, init: Record<string, unknown>) => Promise<Response>
   /** Explicit dev-only allowlist of hostnames permitted over plain http:// (default empty). */
@@ -375,6 +377,7 @@ export async function performGuardedFetch(
   }
 
   const fetchDeps: PinnedFetchDeps = {
+    operation: deps.operation,
     resolver: deps.resolver,
     fetchImpl: deps.fetchImpl,
     signal,

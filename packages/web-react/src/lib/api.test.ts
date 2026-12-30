@@ -1526,6 +1526,20 @@ test('getSession aborts stalled requests with TimeoutError and exposes transient
   expect(apiErrorMessage(err, '会话加载失败')).toBe('请求超时，请检查网络后重试')
 })
 
+test('transient reads respect Retry-After and stop if the total backoff budget is insufficient', async () => {
+  vi.useFakeTimers()
+  const limited = new ApiError({ status: 429, message: 'slow down', retryAfterSec: 2 })
+  const read = vi.fn().mockRejectedValueOnce(limited).mockResolvedValueOnce('ok')
+  const next = retryTransientRead(read, () => true)
+  await vi.advanceTimersByTimeAsync(1999)
+  expect(read).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(await next).toBe('ok')
+  const short = vi.fn().mockRejectedValue(limited)
+  await expect(retryTransientRead(short, () => true, [500, 1000])).rejects.toBe(limited)
+  expect(short).toHaveBeenCalledTimes(1)
+})
+
 test('retryTransientRead retries TimeoutError and recovers when next attempt succeeds', async () => {
   let attempts = 0
   const result = await retryTransientRead(

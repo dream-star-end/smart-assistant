@@ -20,6 +20,7 @@ test('recorded-cost provenance remains visible in totals, legacy responses and r
     import {TooltipProvider} from ${JSON.stringify(resolve(sourceRoot, 'packages/web-react/src/components/ui/Tooltip.tsx'))};
     import {ToastProvider} from ${JSON.stringify(resolve(sourceRoot, 'packages/web-react/src/components/ui/Toast.tsx'))};
     import {BoardSettingsPanel} from ${JSON.stringify(resolve(sourceRoot, 'packages/web-react/src/components/taskboard/BoardSettingsPanel.tsx'))};
+    import {createMemoryAuthSession} from ${JSON.stringify(resolve(sourceRoot, 'packages/web-react/src/lib/authSession.ts'))};
     import {taskboardApi} from ${JSON.stringify(resolve(sourceRoot, 'packages/web-react/src/lib/taskboard.ts'))};
     import {CostCoverageBlock} from ${JSON.stringify(resolve(sourceRoot, 'packages/web-react/src/components/taskboard/CostCoverageBlock.tsx'))};
     import {TicketTimeline} from ${JSON.stringify(resolve(sourceRoot, 'packages/web-react/src/components/taskboard/TicketTimeline.tsx'))};
@@ -29,7 +30,7 @@ test('recorded-cost provenance remains visible in totals, legacy responses and r
     const cases={mixed,legacy:{...mixed,amounts:undefined},unpriced:{...mixed,coverage:'unpriced_only',costUsd:0,priced:empty,unpriced:slice(0),amounts:{estimated:empty,unflagged:empty,unverified:empty}},unknown:{...mixed,coverage:'none',costUsd:0,priced:empty,unknownRunCount:3,amounts:undefined}};
     cases.legacy_unknown={...cases.unknown,coverage:'full'};
     taskboardApi.getSettings=async()=>({maxConcurrentRuns:2,maxRunsPerDay:200,maxCostPerDayUsd:null,quietHoursStart:23,quietHoursEnd:8,circuitBreakerThreshold:3,maxStageLoops:5,maxRunsPerTick:2,patrolPaused:false,usage:{runsToday:1,costTodayUsd:0,activeRuns:0,unpricedRunsToday:1}});
-    const auth={};
+    const auth=createMemoryAuthSession(()=>{}, 'cost-test');
     const items=[true,false,null].map((flag,i)=>({kind:'run',createdAt:Date.now(),run:{id:'r'+i,stageId:'s',status:'succeeded',trigger:'manual',createdAt:Date.now(),durationMs:100,tokensIn:100,tokensOut:10,costUsd:i+1,costImprecise:flag}}));
     function App(){const [mode,setMode]=useState('mixed');return <><nav data-current-mode={mode}>{Object.keys(cases).map(k=><button key={k} onClick={()=>setMode(k)}>{k}</button>)}</nav><CostCoverageBlock totals={cases[mode]}/><TicketTimeline items={items} loading={false} stageName='执行' stageById={new Map([['s','执行']])}/></>}
     createRoot(document.getElementById('root')).render(<ToastProvider><TooltipProvider><App/><BoardSettingsPanel auth={auth}/></TooltipProvider></ToastProvider>);

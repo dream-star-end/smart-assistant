@@ -13,9 +13,9 @@ import { withUserError } from '@openclaude/protocol'
  *        X-OpenClaude-Container-Id:<DB id>
  *        X-OpenClaude-Bridge-Nonce:HMAC(rootSecret, id)
  *      附带 Accept-Encoding: identity(禁 gzip 防 Range / Content-Length 对不上)
- *   5. 两段 timer:连接 3s → response 到达后 idle 120s
+ *   5. 两段 timer:连接 3s → response 到达后 idle 300s
  *   6. 响应头重写:Cache-Control:no-store + Vary + RFC 5987 Content-Disposition
- *   7. per-uid ≤ 4 并发,超限 429
+ *   7. per-uid 商业版 6 并发,个人版 16 并发 + 有界短排队
  *
  * **SSRF 深防**(多层布防):
  *   - JWT 校验(上层 router)→ sub ∈ DB users
@@ -57,6 +57,7 @@ import {
 import { dialTunnelSocket, hostRowToTarget } from "../compute-pool/nodeAgentClient.js";
 import type { ComputeHostRow } from "../compute-pool/types.js";
 import { pipeBodyByContentLength, pipeBodyChunked, readResponseHead } from "./tunnelHttpReader.js";
+import { acquireDownload, isAdmittedCapture, rejectDownloadsBusy } from "./downloadAdmission.js";
 
 const CONNECT_MS = 3_000;
 // body idle 超时(非 connect 超时):上游 socket 在**已建连、传输中**连续无字节的
@@ -73,6 +74,22 @@ const MAX_HEADER_BYTES = 64 * 1024;
 
 /** per-uid 并发计数。key = uid string。release() 幂等。 */
 const inflight = new Map<string, number>();
+
+function acquireCommercialDownload(uid: string, res: ServerResponse, requestId: string) {
+  if ((inflight.get(uid) ?? 0) >= PER_UID_MAX) {
+    rejectDownloadsBusy(res, requestId)
+    return null
+  }
+  inflight.set(uid, (inflight.get(uid) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const n = (inflight.get(uid) ?? 1) - 1
+    if (n <= 0) inflight.delete(uid)
+    else inflight.set(uid, n)
+  }
+}
 
 /** docker bridge 网段白名单(channel-aware)—— 容器必须在本 channel 自己的 bridge 上:
  *  v3=172.30.0.0/16,v5=172.31.0.0/16。各 channel 的 proxy 只能够到本 channel 网段容器,
@@ -150,6 +167,8 @@ const HOP_BY_HOP_HEADERS = new Set([
 export interface ContainerFileProxyDeps {
   v3: V3SupervisorDeps;
   bridgeSecret: string;
+  /** Verified deployment identity, never an HTTP parameter. */
+  isSelfhostV5?: boolean;
   /** 本机 host UUID。未注入 = 单机 monolith,所有容器走本地 fetch 分支 */
   selfHostId?: string;
   /** 远端 tunnel dial fn(测试可注入 mock);多 host 模式必须传 */
@@ -217,33 +236,18 @@ export async function containerFileProxy(
     return;
   }
   const uidStr = String(uid);
-  if ((inflight.get(uidStr) ?? 0) >= PER_UID_MAX) {
-    res.writeHead(429, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      "Retry-After": "2",
-    });
-    res.end(
-      JSON.stringify({
-        error: {
-          code: "TOO_MANY_DOWNLOADS",
-          message: "concurrent downloads per user limit reached",
-          request_id: ctx.requestId,
-        },
-      }),
-    );
-    return;
+  const prefetch = req.headers?.["sec-purpose"] === "prefetch" || req.headers?.purpose === "prefetch"
+  const slot = deps.isSelfhostV5 !== true
+    ? acquireCommercialDownload(uidStr, res, ctx.requestId)
+    : isAdmittedCapture(res, uidStr)
+      ? () => {} // The render owns the slot through capture and resize.
+      : acquireDownload(uidStr, prefetch ? "prefetch" : "download", res, ctx.requestId)
+  const release = slot instanceof Promise ? await slot : slot
+  if (!release) return
+  if (res.destroyed || res.writableEnded) {
+    release()
+    return
   }
-  inflight.set(uidStr, (inflight.get(uidStr) ?? 0) + 1)
-
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    const n = (inflight.get(uidStr) ?? 1) - 1;
-    if (n <= 0) inflight.delete(uidStr);
-    else inflight.set(uidStr, n);
-  };
 
   // R1 SHOULD-2 / R2 SHOULD 加固:res.close 监听必须 inflight 计数加 1 就挂上,
   // 不能延到 upstream `response` 事件里才挂 —— 客户端在 DB 查询 / SSRF 白名单 /

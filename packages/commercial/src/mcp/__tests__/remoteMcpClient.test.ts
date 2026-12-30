@@ -31,7 +31,8 @@ function jsonResponse(
 }
 
 describe('remoteMcpClient', () => {
-  test('Streamable HTTP: initialize -> notifications/initialized -> paginated tools/list with Mcp-Session-Id', async () => {
+  test('Streamable HTTP: initialize -> notifications/initialized -> paginated tools/list with Mcp-Session-Id', async (t) => {
+    const timers = t.mock.method(AbortSignal, 'timeout')
     const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = []
     const fetchImpl = async (input: string, init: Record<string, unknown>): Promise<Response> => {
       const headers = (init.headers ?? {}) as Record<string, string>
@@ -87,6 +88,8 @@ describe('remoteMcpClient', () => {
     )
 
     assert.equal(res.ok, true)
+    assert.equal(timers.mock.calls[0]?.arguments[0], 25_000, 'probe keeps its short overall deadline')
+    assert.equal(timers.mock.calls[1]?.arguments[0], 60_000, 'ordinary pinned transport is unchanged')
     assert.equal(res.serverInfo?.name, 'gnss-x')
     assert.equal(res.tools.length, 2)
     assert.deepEqual(
@@ -99,7 +102,8 @@ describe('remoteMcpClient', () => {
     assert.equal(calls[2]!.headers['Mcp-Session-Id'], 'sess-abc-123')
   })
 
-  test('Streamable HTTP parses text/event-stream responses for tools/call', async () => {
+  test('Streamable HTTP parses text/event-stream responses for tools/call', async (t) => {
+    const timers = t.mock.method(AbortSignal, 'timeout')
     const fetchImpl = async (_input: string, init: Record<string, unknown>): Promise<Response> => {
       const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
       if (body.method === 'initialize') {
@@ -143,6 +147,8 @@ describe('remoteMcpClient', () => {
     )
 
     assert.equal(result.isError, false)
+    // One shared timebox plus HTTPS pinning for initialize, notification and tools/call.
+    assert.deepEqual(timers.mock.calls.map(c => c.arguments[0]), [90_000, 90_000, 90_000, 90_000])
     assert.deepEqual(result.content, [{ type: 'text', text: 'UTC 2026-12-03T12:00:00Z' }])
   })
 

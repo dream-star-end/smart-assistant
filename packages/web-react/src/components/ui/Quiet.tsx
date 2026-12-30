@@ -2,27 +2,7 @@ import { createContext, type HTMLAttributes, type ReactNode, useContext } from "
 import type { SemanticTone } from "../../lib/ui/statusTone";
 import { cn } from "../../lib/utils";
 import { StatusPill } from "./StatusPill";
-
-/**
- * 「安静表面」:管理中心(OCV5-344 第 3 轮)的工作面语言 —— 层级靠字号、对齐与留白,
- * 不靠卡片、渐变、彩色药丸与图标方块。规格见仓外 DESIGN-SPEC-ADMIN.md 的摘要:
- * 一个分组 = 一个 10px 圆角容器 + 发丝分隔线;状态 = 6px 圆点 + 文字;强调色只给
- * 选中指示 / 焦点环 / 开关 / 文字链接。
- *
- * 为什么用 context 而不是 CSS 覆盖:Card / Badge / EmptyState / PanelHeader / Tabs
- * 被全站共用,管理中心外的界面必须零变化;context 让原语在**渲染层**选形态,
- * 测试能直接断言,也不会出现「工具类 vs 作用域选择器」的层叠拉锯。
- * 弹窗走 portal 但仍在 React 树内,所以管理中心里打开的工作台 / 确认框同一语言。
- */
-const QuietContext = createContext(false);
-
-export function QuietSurface({ children }: { children: ReactNode }) {
-  return <QuietContext.Provider value={true}>{children}</QuietContext.Provider>;
-}
-
-export function useQuiet() {
-  return useContext(QuietContext);
-}
+export { QuietSurface, useQuiet } from "./quietContext";
 
 /** 旧的色板式 tone(Badge / Alert 的色名)。新代码直接用 StatusPill 的语义色调。 */
 export type StatusTone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";

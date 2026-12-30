@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 628,
+    "totalEntries": 629,
     "bySurface": {
       "http_commercial": 400,
       "http_org": 40,
       "system_operation": 65,
-      "gateway_bridge": 123
+      "gateway_bridge": 124
     },
     "byCoverageStatus": {
       "full": 105,
       "partial": 102,
-      "manual_l3": 77,
+      "manual_l3": 78,
       "exempt_internal": 12,
       "unresolved": 332
     },
@@ -19,11 +19,11 @@
       "readable": 100,
       "direct_writable": 37,
       "confirm_required": 32,
-      "manual_only": 115,
+      "manual_only": 116,
       "exempt": 12,
       "unverified": 332
     },
-    "criticalDomainCount": 132,
+    "criticalDomainCount": 133,
     "linkedOperationCount": 107
   },
   "entries": [
@@ -341,6 +341,21 @@
       "criticalDomain": false,
       "owner": "container-bridge",
       "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/agents/main/memory/media",
+      "sourceSurface": "gateway_bridge",
+      "method": "ANY",
+      "canonicalPath": "/api/agents/main/memory/media",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET,PUT)",
+      "authoritativePolicyId": "policy.memory.media.owner.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "memory-management",
+      "targetMilestone": "P3"
     },
     {
       "actionKey": "gateway_bridge:/api/assistant/artifacts",

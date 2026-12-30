@@ -25,11 +25,14 @@ export interface MediaChunk {
   data: Buffer
   pageStart: number | null
   pageEnd: number | null
+  startSec?: number
+  endSec?: number
 }
 
 export type PdfChunkSplitter = (
   filePath: string,
   maxPagesPerChunk: number,
+  signal?: AbortSignal,
 ) => Promise<{ chunks: MediaChunk[]; totalPages: number } | null>
 
 const MIME_ALIASES: Record<string, string> = {
@@ -42,7 +45,14 @@ const MIME_ALIASES: Record<string, string> = {
   'video/x-quicktime': 'video/quicktime',
 }
 
+export const OFFICE_MIME = {
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+}
+
 const SUPPORTED_MEDIA_MIMES = new Set<string>([
+  ...Object.values(OFFICE_MIME),
   'image/png',
   'image/jpeg',
   'application/pdf',
@@ -55,6 +65,7 @@ const SUPPORTED_MEDIA_MIMES = new Set<string>([
 ])
 
 const EXT_TO_MIME: Record<string, string> = {
+  ...OFFICE_MIME,
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -169,20 +180,22 @@ export function parseMp4DurationSeconds(buf: Buffer): number | null {
   return null
 }
 
-export async function probeVideoDurationWithFfprobe(filePath: string): Promise<number | null> {
+export async function probeVideoDurationWithFfprobe(filePath: string, signal?: AbortSignal): Promise<number | null> {
   try {
     const { stdout } = await execFileAsync(
       'ffprobe',
       [
         '-v',
         'error',
+        '-protocol_whitelist', 'file',
+        '-format_whitelist', 'mov,mp3,wav,ogg',
         '-show_entries',
         'format=duration',
         '-of',
         'default=noprint_wrappers=1:nokey=1',
         filePath,
       ],
-      { timeout: 10_000, maxBuffer: 1024 * 1024 },
+      { env: { PATH: process.env.PATH }, signal, timeout: 10_000, maxBuffer: 1024 * 1024 },
     )
     const parsed = Number.parseFloat(stdout.trim())
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
@@ -230,12 +243,13 @@ async function splitPdfWithPyPdf(
   filePath: string,
   maxPagesPerChunk: number,
   outDir: string,
+  signal?: AbortSignal,
 ): Promise<{ chunks: MediaChunk[]; totalPages: number } | null> {
   try {
     const { stdout } = await execFileAsync(
       'python3',
       ['-c', PYPDF_SPLIT_SCRIPT, filePath, String(maxPagesPerChunk), outDir],
-      { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
+      { env: { PATH: process.env.PATH, HOME: process.env.HOME }, signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
     )
     const manifest = JSON.parse(stdout.trim()) as PyPdfSplitManifest
     if (!Number.isInteger(manifest.totalPages) || manifest.totalPages < 0) return null
@@ -259,7 +273,7 @@ async function splitPdfWithPyPdf(
     const entries = manifest.chunks ?? []
     const chunks: MediaChunk[] = []
     for (const entry of entries) {
-      const data = await readFile(entry.file)
+      const data = await readFile(entry.file, { signal })
       chunks.push({
         mimeType: 'application/pdf',
         data,
@@ -273,7 +287,7 @@ async function splitPdfWithPyPdf(
   }
 }
 
-async function countPdfPagesWithGs(filePath: string): Promise<number | null> {
+async function countPdfPagesWithGs(filePath: string, signal?: AbortSignal): Promise<number | null> {
   try {
     const { stdout } = await execFileAsync(
       'gs',
@@ -287,7 +301,7 @@ async function countPdfPagesWithGs(filePath: string): Promise<number | null> {
         '-c',
         'PDFNAME (r) file runpdfbegin pdfpagecount = quit',
       ],
-      { timeout: 15_000, maxBuffer: 1024 * 1024 },
+      { env: { PATH: process.env.PATH }, signal, timeout: 15_000, maxBuffer: 1024 * 1024 },
     )
     const lines = stdout
       .trim()
@@ -307,8 +321,9 @@ async function splitPdfWithGs(
   filePath: string,
   maxPagesPerChunk: number,
   outDir: string,
+  signal?: AbortSignal,
 ): Promise<{ chunks: MediaChunk[]; totalPages: number } | null> {
-  const totalPages = await countPdfPagesWithGs(filePath)
+  const totalPages = await countPdfPagesWithGs(filePath, signal)
   if (totalPages === null) return null
   if (totalPages === 0) return { chunks: [], totalPages: 0 }
   if (totalPages <= maxPagesPerChunk) {
@@ -343,7 +358,7 @@ async function splitPdfWithGs(
           `-sOutputFile=${outPath}`,
           filePath,
         ],
-        { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
+        { env: { PATH: process.env.PATH, HOME: process.env.HOME }, signal, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
       )
       const data = await readFile(outPath)
       chunks.push({
@@ -499,17 +514,20 @@ function splitSimplePdfInMemory(
 export const defaultPdfChunkSplitter: PdfChunkSplitter = async (
   filePath: string,
   maxPagesPerChunk = MEDIA_PDF_MAX_PAGES_PER_CHUNK,
+  signal?: AbortSignal,
 ) => {
-  if (!(await hasPdfHeaderSignature(filePath))) return null
+  if (signal?.aborted || !(await hasPdfHeaderSignature(filePath))) return null
   const safeMax =
     Number.isInteger(maxPagesPerChunk) && maxPagesPerChunk > 0
       ? maxPagesPerChunk
       : MEDIA_PDF_MAX_PAGES_PER_CHUNK
   const outDir = await mkdtemp(join(tmpdir(), 'oc-media-pdf-'))
   try {
-    const pyResult = await splitPdfWithPyPdf(filePath, safeMax, outDir)
+    const pyResult = await splitPdfWithPyPdf(filePath, safeMax, outDir, signal)
+    if (signal?.aborted) return null
     if (pyResult !== null) return pyResult
-    const gsResult = await splitPdfWithGs(filePath, safeMax, outDir)
+    const gsResult = await splitPdfWithGs(filePath, safeMax, outDir, signal)
+    if (signal?.aborted) return null
     if (gsResult !== null) return gsResult
     const rawBuf = await readFile(filePath)
     return splitSimplePdfInMemory(rawBuf, safeMax)

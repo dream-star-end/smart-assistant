@@ -1,5 +1,6 @@
 import { browserLockDir, webBrowserChildSettings, webBrowserConcurrency, webBrowserSettings } from './settings/toolProcesses.js'
 import { randomBytes } from 'node:crypto'
+import { MCP_WEB_CONTEXT_LIMIT_IDS, mcpWebContextLimits } from './mcpWebContextLimits.js'
 import {
   existsSync,
   linkSync,
@@ -548,7 +549,12 @@ export async function renderWebContextUrlWithBrowser(
   rawUrl: string,
   options: WebContextBrowserRenderOptions = {},
 ): Promise<WebContextBrowserRenderResult> {
-  const totalTimeoutMs = parseBoundedInt(String(options.timeoutMs ?? ''), 90_000, 1_000, 300_000)
+  const totalTimeoutMs = parseBoundedInt(
+    String(options.timeoutMs ?? ''),
+    mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.defaultTimeoutMs),
+    1_000,
+    mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.maxTimeoutMs),
+  )
   const deadlineMs =
     typeof options.deadlineMs === 'number' && Number.isFinite(options.deadlineMs)
       ? options.deadlineMs

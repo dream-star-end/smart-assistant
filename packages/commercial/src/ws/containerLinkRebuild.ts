@@ -9,9 +9,9 @@ import type { ResolveContainerEndpoint, UserChatBridgeDeps } from './bridge/publ
 import type { LinkCarrier, LinkDispatch } from './containerLinkRecoveryStore.js'
 
 /** Cold-start readiness budget covering typical container gateway boot (4.2-12.8s). */
-export const DEFAULT_REBUILD_READINESS_BUDGET_MS = 15_000
+export const DEFAULT_REBUILD_READINESS_BUDGET_MS = 30_000
 /** WS open timeout during rebuild when deps.containerConnectTimeoutMs is unset. */
-export const DEFAULT_REBUILD_OPEN_TIMEOUT_MS = 15_000
+export const DEFAULT_REBUILD_OPEN_TIMEOUT_MS = 30_000
 const DEFAULT_REBUILD_PROBE_TIMEOUT_MS = 1_000
 const DEFAULT_REBUILD_PROBE_BACKOFF_MS: readonly number[] = [200, 350, 500, 750, 1_000]
 const TRANSIENT_CONNECT_CODES = new Set([

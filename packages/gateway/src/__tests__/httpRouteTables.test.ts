@@ -216,6 +216,8 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       match: (_req: { method?: string }, url: URL) => /^\/api\/agents\/([a-zA-Z0-9_-]+)\/memory\/context$/.test(url.pathname) }
     // OCV5-840: Context governance control-plane routes right after memory/context.
     const agentContextGovRoutes = [
+      { id: '/api/agents/main/memory/media', line: 0, calls: ['handleMediaAlbum'],
+        match: (_req: { method?: string }, url: URL) => url.pathname === '/api/agents/main/memory/media' },
       { id: '/api/agents/:1/memory/archive/restore', line: 0, calls: ['handleAgentMemoryArchiveRestore'],
         match: (_req: { method?: string }, url: URL) => /^\/api\/agents\/([a-zA-Z0-9_-]+)\/memory\/archive\/restore$/.test(url.pathname) },
       { id: '/api/agents/:1/memory/archive', line: 0, calls: ['handleAgentMemoryArchive'],
@@ -261,6 +263,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         '/api/agents/aaa/browser/action',
         '/api/agents/a/memory/context',
         '/api/agents/aaa/memory/context',
+        '/api/agents/main/memory/media',
         '/api/agents/a/memory/archive/restore',
         '/api/agents/a/memory/archive',
         '/api/agents/a/memory/files/batch-delete',
