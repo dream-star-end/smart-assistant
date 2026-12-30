@@ -1,0 +1,597 @@
+// Master-resident Studio Editor Agent: signal-aware timeline planning, multimodal review,
+// deterministic signal fallback, OTIO export, and post-compose AV final-cut verification.
+
+import { randomUUID } from 'node:crypto'
+import type { Pool } from 'pg'
+
+import type { GrokRunner } from '../../grok/visionProxy.js'
+import type { StudioBlobStore } from '../blobs.js'
+import { type OtioTimelineDocument, exportWorkflowTimelineToOtio } from '../compose/otio.js'
+import type { ComposeRunnerLike } from '../orchestrator/compose.js'
+import { grokCharged } from '../providers/charges.js'
+import {
+  type EditorAudioCandidate, type EditorProjectAnalysis, type EditorVisualReview,
+  analyzeEditorInputs, collectComposeCandidates, prepareEditorVisualReview,
+} from './editorAnalyze.js'
+import { StudioWorkflowStore } from './store.js'
+import {
+  type ComposeEditMode, type TimelineAudioTrack, type TimelineClip,
+  type WorkflowEdge, type WorkflowGraphView, type WorkflowNode, type WorkflowTimeline,
+  isUserLockedTimeline,
+} from './types.js'
+import { type VideoReviewMode, buildVideoReviewGuidance, prepareVideoReviewMedia } from './videoReviewPrep.js'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MIN_CLIP_SEC = 0.5
+const BEAT_SNAP_WINDOW_SEC = 0.25
+const J_CUT_LEAD_SEC = 0.15
+const MICRO_FADE_SEC = 0.08
+
+export interface EditorComposeConfigPatch {
+  grade?: 'none' | 'warm' | 'cool' | 'film'
+  transition?: 'auto' | 'fade' | 'cut'
+  transitionDurSec?: number
+  keepVideoAudio?: boolean
+  ducking?: boolean
+  subtitles?: 'burn' | 'srt' | 'none'
+  resolution?: '1080p' | '720p' | 'vertical'
+  loudnormTwoPass?: boolean
+}
+
+export interface RunStudioEditorAgentArgs {
+  pool: Pool
+  store?: StudioWorkflowStore
+  blobs?: StudioBlobStore
+  compose?: ComposeRunnerLike
+  grok?: GrokRunner
+  userId: string | bigint
+  projectId: string
+  directorModel: string
+  composeNodeId?: string
+  style?: string
+  instructions?: string
+  mode?: 'interactive' | ComposeEditMode
+  forceOverwriteManual?: boolean
+  includeOtio?: boolean
+  aliasToId?: ReadonlyMap<string, string>
+  requestId?: string
+  signal?: AbortSignal
+  preloadedGraph?: Pick<WorkflowGraphView, 'nodes' | 'edges' | 'timeline'>
+  preloadedProject?: { title?: string; brief?: string; aspect?: string; settings?: Record<string, unknown> }
+}
+
+export interface RunStudioEditorAgentResult {
+  ok: boolean
+  skipped?: boolean
+  skipReason?: 'user_timeline_locked'
+  summary: string
+  detail?: string
+  composeNodeId?: string
+  targetNodeIds?: string[]
+  timeline?: WorkflowTimeline
+  composeConfigPatch?: EditorComposeConfigPatch
+  costCredits: bigint
+  data?: Record<string, unknown>
+  graphUpdate?: {
+    nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline: WorkflowTimeline
+    staleNodeIds?: string[]; focusNodeIds?: string[]; queuedNodeIds?: string[]
+  }
+}
+
+export interface FinalCutSuggestedClipTrim {
+  clipIndex?: number; nodeId?: string; inSec?: number; outSec?: number; reason?: string
+}
+
+export interface FinalCutAvReviewResult {
+  verdict: 'pass' | 'revise' | 'fail'
+  summary: string
+  reviewMode: VideoReviewMode
+  audioInspected: boolean
+  issues: string[]
+  suggestedClipTrims?: FinalCutSuggestedClipTrim[]
+  costCredits: bigint
+}
+
+interface SanitizedEditorDecision {
+  timeline: WorkflowTimeline
+  composeConfigPatch?: EditorComposeConfigPatch
+  editSummary: string
+  beatSyncApplied: boolean
+  jlCutNotes: string[]
+  issuesFound: string[]
+  usedFallback: boolean
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+const round2 = (n: number): number => Math.round(n * 100) / 100
+const clamp = (n: number, min: number, max: number): number => Math.max(min, Math.min(max, n))
+const isAbort = (err: unknown, signal?: AbortSignal): boolean =>
+  Boolean(signal?.aborted || (err instanceof Error && err.name === 'AbortError'))
+const stringList = (v: unknown, max = 8): string[] =>
+  Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean).slice(0, max) : []
+
+function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  try {
+    const parsed = JSON.parse(raw.slice(start, end + 1)) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
+  } catch { /* fall back deterministically */ }
+  return null
+}
+
+function resolveComposeNode(
+  nodes: readonly WorkflowNode[], rawComposeNodeId?: string, aliasToId?: ReadonlyMap<string, string>,
+): WorkflowNode | undefined {
+  if (!rawComposeNodeId) return nodes.filter((n) => n.kind === 'compose_cut').at(-1)
+  const aliases = aliasToId ?? new Map(nodes.map((n, i) => [`n${i + 1}`, n.id]))
+  const trimmed = rawComposeNodeId.trim()
+  const resolved = aliases.get(trimmed) ?? aliases.get(trimmed.toLowerCase()) ?? (UUID_RE.test(trimmed) ? trimmed.toLowerCase() : undefined)
+  const match = resolved ? nodes.find((n) => n.id === resolved) : undefined
+  return match?.kind === 'compose_cut' ? match : undefined
+}
+
+async function loadGraphAndProject(args: RunStudioEditorAgentArgs, userIdStr: string) {
+  const graph =
+    args.preloadedGraph ??
+    (args.store
+      ? await args.store.getGraph(userIdStr, args.projectId)
+      : await new StudioWorkflowStore(args.pool).getGraph(userIdStr, args.projectId))
+
+  let projectTitle = str(args.preloadedProject?.title)
+  let projectAspect = str(args.preloadedProject?.aspect) || '16:9'
+  let projectBrief = str(args.preloadedProject?.brief)
+  if (!args.preloadedProject) {
+    const r = await args.pool.query<{ title: string; brief: string; aspect: string }>(
+      'SELECT title, brief, aspect FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL',
+      [args.projectId, userIdStr],
+    )
+    const row = r.rows[0]
+    if (row) {
+      projectTitle = row.title || ''
+      projectBrief = row.brief || ''
+      projectAspect = row.aspect || projectAspect
+    }
+  }
+  return { graph, projectTitle: projectTitle || '未命名项目', projectAspect, projectBrief }
+}
+
+function buildDeterministicAudioTracks(
+  audioCandidates: readonly EditorAudioCandidate[],
+  clipStarts: readonly number[],
+): TimelineAudioTrack[] {
+  const tracks: TimelineAudioTrack[] = []
+  let voiceIdx = 0
+  let voiceCursor = 0
+  for (let i = 0; i < audioCandidates.length; i++) {
+    const cand = audioCandidates[i]!
+    const env = cand.envelope
+    const trimIn = env && env.suggestedTrimInSec > 0 && env.suggestedTrimOutSec - env.suggestedTrimInSec >= 0.2
+      ? round2(clamp(env.suggestedTrimInSec, 0, cand.durationSec)) : undefined
+    const trimOut = env && trimIn !== undefined && env.suggestedTrimOutSec < cand.durationSec - 0.05
+      ? round2(clamp(env.suggestedTrimOutSec, trimIn + 0.2, cand.durationSec)) : undefined
+    const effDur = (trimOut ?? cand.durationSec) - (trimIn ?? 0)
+    const common = {
+      id: `audio-${i + 1}`, nodeId: cand.nodeId, ...(cand.takeId ? { takeId: cand.takeId } : {}),
+      label: cand.label, durationSec: round2(Math.max(0.5, cand.durationSec)), muted: false,
+    }
+    if (cand.kind === 'music') {
+      tracks.push({ ...common, kind: 'music', startSec: 0, gain: 0.45, ducking: true, fadeInSec: 0.8, fadeOutSec: 1.5 })
+    } else if (cand.kind === 'voice') {
+      const target = clipStarts[voiceIdx]
+      const rawStart = target !== undefined
+        ? voiceIdx === 0 ? Math.max(0, target) : Math.max(voiceCursor + 0.1, Math.max(0, target - J_CUT_LEAD_SEC))
+        : voiceIdx === 0 ? 0 : voiceCursor + 0.15
+      const startSec = round2(clamp(rawStart, 0, 600))
+      tracks.push({
+        ...common, kind: 'voice', startSec, gain: 1, ducking: false, fadeInSec: MICRO_FADE_SEC, fadeOutSec: MICRO_FADE_SEC,
+        ...(trimIn !== undefined ? { inSec: trimIn } : {}), ...(trimOut !== undefined ? { outSec: trimOut } : {}),
+      })
+      voiceCursor = startSec + Math.max(0.5, effDur)
+      voiceIdx += 1
+    } else {
+      const sfxStart = round2(clamp(clipStarts[Math.min(i, Math.max(0, clipStarts.length - 1))] ?? 0, 0, 600))
+      tracks.push({
+        ...common, kind: 'sfx', startSec: sfxStart, gain: 0.75, ducking: false, fadeInSec: MICRO_FADE_SEC, fadeOutSec: MICRO_FADE_SEC,
+        ...(trimIn !== undefined ? { inSec: trimIn } : {}), ...(trimOut !== undefined ? { outSec: trimOut } : {}),
+      })
+    }
+  }
+  return tracks
+}
+
+function resolveTimelineOutputs(
+  patch: EditorComposeConfigPatch | undefined, composeConfig: Record<string, unknown>, baseTimeline: Partial<WorkflowTimeline>,
+): { subtitles: WorkflowTimeline['subtitles']; resolution: WorkflowTimeline['resolution'] } {
+  const rawSubs = patch?.subtitles ?? composeConfig.subtitles ?? baseTimeline.subtitles
+  const rawRes = patch?.resolution ?? composeConfig.resolution ?? baseTimeline.resolution
+  return {
+    subtitles: rawSubs === 'srt' || rawSubs === 'none' ? rawSubs : 'burn',
+    resolution: rawRes === '720p' || rawRes === 'vertical' ? rawRes : '1080p',
+  }
+}
+
+function buildDeterministicFallback(
+  analysis: EditorProjectAnalysis, baseTimeline: Partial<WorkflowTimeline>, composeConfig: Record<string, unknown>,
+): SanitizedEditorDecision {
+  const beats = analysis.audioTracks.find((a) => a.kind === 'music' && a.beats?.estimatedBpm)?.beats
+  const beatGrid = beats ? (beats.downbeatTimestampsSec.length >= 2 ? beats.downbeatTimestampsSec : beats.beatTimestampsSec) : []
+  const clips: TimelineClip[] = []
+  const clipStarts: number[] = []
+  let cursor = 0
+  let beatSnapped = false
+
+  for (let i = 0; i < analysis.clips.length; i++) {
+    const cand = analysis.clips[i]!
+    const va = cand.videoAnalysis
+    const maxDur = Math.max(MIN_CLIP_SEC, cand.durationSec)
+    let inSec = va ? clamp(va.suggestedTrimInSec, 0, Math.max(0, maxDur - MIN_CLIP_SEC)) : 0
+    let outSec = va ? clamp(va.suggestedTrimOutSec, inSec + MIN_CLIP_SEC, maxDur) : maxDur
+    if (outSec - inSec < MIN_CLIP_SEC) { inSec = 0; outSec = maxDur }
+    if (beatGrid.length > 0 && i < analysis.clips.length - 1) {
+      const targetEnd = cursor + (outSec - inSec)
+      let bestBeat: number | null = null
+      let bestDist = BEAT_SNAP_WINDOW_SEC
+      for (const b of beatGrid) {
+        const d = Math.abs(b - targetEnd)
+        if (d <= bestDist) { bestDist = d; bestBeat = b }
+      }
+      if (bestBeat !== null) {
+        const snappedOut = inSec + (bestBeat - cursor)
+        if (snappedOut - inSec >= MIN_CLIP_SEC && snappedOut <= maxDur) { outSec = snappedOut; beatSnapped = true }
+      }
+    }
+    inSec = round2(inSec)
+    outSec = round2(clamp(outSec, inSec + MIN_CLIP_SEC, maxDur))
+    clipStarts.push(round2(cursor))
+    cursor += outSec - inSec
+    clips.push({
+      id: `clip-${i + 1}`, nodeId: cand.nodeId, ...(cand.takeId ? { takeId: cand.takeId } : {}), blobSha: cand.blobSha,
+      label: cand.label, inSec, outSec, durationSec: round2(maxDur), transition: i === 0 ? 'cut' : 'fade', volume: 1,
+    })
+  }
+
+  const audioTracks = buildDeterministicAudioTracks(analysis.audioTracks, clipStarts)
+  const { subtitles, resolution } = resolveTimelineOutputs(undefined, composeConfig, baseTimeline)
+  const editSummary = `基于实测音画信号的确定性精剪兜底：已裁剪 ${clips.length} 段镜头首尾黑/静帧${beatSnapped ? '并对齐配乐拍点' : ''}，配音应用 0.15s J-cut 呼吸与 0.08s 微淡入淡出。`
+  return {
+    timeline: {
+      composeNodeId: analysis.composeNodeId, clips, audioTracks, subtitles, resolution,
+      editedBy: 'editor_agent', editSummary, editedAt: new Date().toISOString(),
+    },
+    editSummary,
+    beatSyncApplied: beatSnapped,
+    jlCutNotes: audioTracks.some((a) => a.kind === 'voice') ? ['配音按 0.15s J-cut 提前入声并加 0.08s 微淡入淡出'] : [],
+    issuesFound: analysis.warnings.slice(0, 6),
+    usedFallback: true,
+  }
+}
+
+function sanitizeComposeSettings(raw: unknown): EditorComposeConfigPatch | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const o = raw as Record<string, unknown>
+  const patch: EditorComposeConfigPatch = {}
+  if (o.grade === 'none' || o.grade === 'warm' || o.grade === 'cool' || o.grade === 'film') patch.grade = o.grade
+  if (o.transition === 'auto' || o.transition === 'fade' || o.transition === 'cut') patch.transition = o.transition
+  if (Number.isFinite(Number(o.transitionDurSec))) patch.transitionDurSec = round2(clamp(Number(o.transitionDurSec), 0.2, 1))
+  if (typeof o.keepVideoAudio === 'boolean') patch.keepVideoAudio = o.keepVideoAudio
+  if (typeof o.ducking === 'boolean') patch.ducking = o.ducking
+  if (o.subtitles === 'burn' || o.subtitles === 'srt' || o.subtitles === 'none') patch.subtitles = o.subtitles
+  if (o.resolution === '1080p' || o.resolution === '720p' || o.resolution === 'vertical') patch.resolution = o.resolution
+  if (typeof o.loudnormTwoPass === 'boolean') patch.loudnormTwoPass = o.loudnormTwoPass
+  return Object.keys(patch).length > 0 ? patch : undefined
+}
+
+export function sanitizeEditorDecision(
+  rawText: string, analysis: EditorProjectAnalysis,
+  baseTimeline: Partial<WorkflowTimeline>, composeConfig: Record<string, unknown>,
+): SanitizedEditorDecision {
+  const parsed = extractJsonObject(rawText)
+  if (!parsed) return buildDeterministicFallback(analysis, baseTimeline, composeConfig)
+
+  const clipByNode = new Map(analysis.clips.map((c) => [c.nodeId, c]))
+  const audioByNode = new Map(analysis.audioTracks.map((a) => [a.nodeId, a]))
+  const clips: TimelineClip[] = []
+  const clipStarts: number[] = []
+  let cursor = 0
+
+  for (const item of Array.isArray(parsed.clips) ? parsed.clips : []) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const cand = clipByNode.get(str(rec.nodeId))
+    if (!cand) continue
+    const maxDur = Math.max(MIN_CLIP_SEC, cand.durationSec)
+    const rawIn = Number(rec.inSec)
+    const rawOut = Number(rec.outSec)
+    let inSec = Number.isFinite(rawIn) ? clamp(rawIn, 0, Math.max(0, maxDur - MIN_CLIP_SEC)) : 0
+    let outSec = Number.isFinite(rawOut) ? clamp(rawOut, inSec + MIN_CLIP_SEC, maxDur) : maxDur
+    if (outSec - inSec < MIN_CLIP_SEC) { inSec = Math.max(0, maxDur - MIN_CLIP_SEC); outSec = maxDur }
+    inSec = round2(inSec)
+    outSec = round2(outSec)
+    const transition: TimelineClip['transition'] = rec.transition === 'fade' || rec.transition === 'dissolve' ? rec.transition : 'cut'
+    const rawVol = Number(rec.volume)
+    clipStarts.push(round2(cursor))
+    cursor += outSec - inSec
+    clips.push({
+      id: `clip-${clips.length + 1}`, nodeId: cand.nodeId, ...(cand.takeId ? { takeId: cand.takeId } : {}), blobSha: cand.blobSha,
+      label: cand.label, inSec, outSec, durationSec: round2(maxDur), transition, volume: Number.isFinite(rawVol) ? round2(clamp(rawVol, 0, 2)) : 1,
+    })
+  }
+  if (clips.length === 0) return buildDeterministicFallback(analysis, baseTimeline, composeConfig)
+
+  const audioTracks: TimelineAudioTrack[] = []
+  for (const item of Array.isArray(parsed.audioTracks) ? parsed.audioTracks : []) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const cand = audioByNode.get(str(rec.nodeId))
+    if (!cand) continue
+    const kind: TimelineAudioTrack['kind'] = rec.kind === 'voice' || rec.kind === 'music' || rec.kind === 'sfx' ? rec.kind : cand.kind
+    const maxDur = Math.max(0.5, cand.durationSec)
+    const inNum = Number(rec.inSec)
+    const inSec = Number.isFinite(inNum) && inNum >= 0 ? round2(clamp(inNum, 0, maxDur)) : undefined
+    const outNum = Number(rec.outSec)
+    const outSec = Number.isFinite(outNum) && outNum > (inSec ?? 0) + 0.05 ? round2(clamp(outNum, (inSec ?? 0) + 0.1, maxDur)) : undefined
+    const rawGain = Number(rec.gain)
+    audioTracks.push({
+      id: `audio-${audioTracks.length + 1}`, kind, nodeId: cand.nodeId, ...(cand.takeId ? { takeId: cand.takeId } : {}),
+      label: cand.label, startSec: round2(clamp(Number(rec.startSec) || 0, 0, 600)), durationSec: round2(maxDur),
+      ...(inSec !== undefined ? { inSec } : {}), ...(outSec !== undefined ? { outSec } : {}),
+      gain: Number.isFinite(rawGain) ? round2(clamp(rawGain, 0, 2)) : kind === 'music' ? 0.45 : 1,
+      ducking: typeof rec.ducking === 'boolean' ? rec.ducking : kind === 'music',
+      muted: Boolean(rec.muted),
+      fadeInSec: round2(clamp(Number(rec.fadeInSec) || 0, 0, 5)),
+      fadeOutSec: round2(clamp(Number(rec.fadeOutSec) || 0, 0, 5)),
+    })
+  }
+
+  const finalAudio = audioTracks.length > 0 || analysis.audioTracks.length === 0 ? audioTracks : buildDeterministicAudioTracks(analysis.audioTracks, clipStarts)
+  const composeConfigPatch = sanitizeComposeSettings(parsed.composeSettings)
+  const { subtitles, resolution } = resolveTimelineOutputs(composeConfigPatch, composeConfig, baseTimeline)
+  const editSummary = str(parsed.editSummary).slice(0, 500) || `已完成 ${clips.length} 段视频与 ${finalAudio.length} 条音轨的精剪编排。`
+  return {
+    timeline: {
+      composeNodeId: analysis.composeNodeId, clips, audioTracks: finalAudio, subtitles, resolution,
+      editedBy: 'editor_agent', editSummary, editedAt: new Date().toISOString(),
+    },
+    ...(composeConfigPatch ? { composeConfigPatch } : {}),
+    editSummary,
+    beatSyncApplied: Boolean(parsed.beatSyncApplied),
+    jlCutNotes: stringList(parsed.jlCutNotes),
+    issuesFound: stringList(parsed.issuesFound),
+    usedFallback: false,
+  }
+}
+
+function buildEditorSystemPrompt(): string {
+  return [
+    '你是从简（Clarvy）媒体工坊的资深专职剪辑师 Agent，精通影视节奏剪辑、去废帧、声画错位（J/L-cut）、配乐卡点与多轨混音。',
+    '1. 严禁虚构 nodeId：clips 与 audioTracks 中的每个 nodeId 必须严格来自输入候选列表。',
+    '2. 精准去废帧：参考每镜的 blackRanges/freezeRanges/sceneCuts 与 suggestedTrimInSec/OutSec 裁掉片头/片尾静止或黑帧，每镜有效时长 outSec - inSec >= 0.5s 且在 [0, durationSec] 内。',
+    '3. 声画错位与呼吸感：配音按 speechSegments 裁掉冗长静音，多段口播可用 0.12–0.2s J-cut 提前入声衔接下一镜，并加 0.05–0.1s 微淡入淡出防爆音。',
+    '4. 音乐卡点与闪避：若配乐提供 estimatedBpm 与 downbeatTimestampsSec/beatTimestampsSec，优先把主要切镜点微调到强拍或拍点，配乐 gain 推荐 0.35–0.55 且 ducking:true。',
+    '5. 只输出一个合法 JSON 对象，严禁输出 Markdown 代码块或任何额外解释文字：',
+    '{"editSummary":"一句中文精剪总结","beatSyncApplied":true,"jlCutNotes":["..."],"issuesFound":["..."],"clips":[{"nodeId":"...","inSec":0.1,"outSec":4.8,"transition":"cut|fade|dissolve","volume":1}],"audioTracks":[{"nodeId":"...","kind":"voice|music|sfx","startSec":0,"inSec":0,"outSec":4.5,"gain":1,"ducking":false,"fadeInSec":0.08,"fadeOutSec":0.08,"muted":false}],"composeSettings":{"grade":"none|warm|cool|film","transition":"auto|fade|cut","transitionDurSec":0.35,"keepVideoAudio":false,"ducking":true,"subtitles":"burn|srt|none","resolution":"1080p|720p|vertical","loudnormTwoPass":false}}',
+  ].join('\n')
+}
+
+function buildEditorUserPrompt(args: {
+  projectTitle: string; projectAspect: string; projectBrief: string; style?: string; instructions?: string
+  analysis: EditorProjectAnalysis; visualReview: EditorVisualReview | null; existingTimeline: Partial<WorkflowTimeline>
+}): string {
+  const clipsPayload = args.analysis.clips.map((c, index) => ({
+    index, nodeId: c.nodeId, label: c.label, durationSec: c.durationSec, hasAudio: Boolean(c.hasAudio),
+    ...(c.prompt ? { prompt: c.prompt } : {}),
+    ...(c.videoAnalysis
+      ? {
+          suggestedTrimInSec: c.videoAnalysis.suggestedTrimInSec, suggestedTrimOutSec: c.videoAnalysis.suggestedTrimOutSec,
+          blackRanges: c.videoAnalysis.blackRanges.slice(0, 6), freezeRanges: c.videoAnalysis.freezeRanges.slice(0, 6),
+          sceneCuts: c.videoAnalysis.sceneCuts.slice(0, 8),
+        }
+      : {}),
+    ...(c.audioEnvelope ? { clipAudioSpeech: c.audioEnvelope.speechSegments.slice(0, 6) } : {}),
+  }))
+  const audioPayload = args.analysis.audioTracks.map((a, index) => ({
+    index, nodeId: a.nodeId, kind: a.kind, label: a.label, durationSec: a.durationSec,
+    ...(a.text ? { text: a.text } : {}),
+    ...(a.envelope
+      ? {
+          leadingSilenceSec: a.envelope.leadingSilenceSec, trailingSilenceSec: a.envelope.trailingSilenceSec,
+          suggestedTrimInSec: a.envelope.suggestedTrimInSec, suggestedTrimOutSec: a.envelope.suggestedTrimOutSec,
+          speechSegments: a.envelope.speechSegments.slice(0, 8), peakTimestampsSec: a.envelope.peakTimestampsSec.slice(0, 12),
+        }
+      : {}),
+    ...(a.beats
+      ? {
+          estimatedBpm: a.beats.estimatedBpm, beatConfidence: a.beats.confidence,
+          downbeatTimestampsSec: a.beats.downbeatTimestampsSec.slice(0, 16), beatTimestampsSec: a.beats.beatTimestampsSec.slice(0, 32),
+        }
+      : {}),
+  }))
+  return [
+    `项目：「${args.projectTitle}」（画幅 ${args.projectAspect}）`,
+    args.projectBrief ? `项目简介：${args.projectBrief.slice(0, 300)}` : '',
+    args.style ? `目标剪辑风格：${args.style.slice(0, 120)}` : '',
+    args.instructions ? `用户剪辑指令：${args.instructions.slice(0, 1000)}` : '',
+    args.existingTimeline.editSummary ? `上一版剪辑摘要：${args.existingTimeline.editSummary}` : '',
+    args.visualReview
+      ? `附带音画审片载体（来源：${args.visualReview.source === 'existing_final_cut' ? '上一版成片' : '代表片段'}「${args.visualReview.label}」，约 ${args.visualReview.durationSec}s）：\n${args.visualReview.guidance}`
+      : '本次未附带视觉预览载体，请严格依据下方实测信号数据完成剪辑编排。',
+    `实测视频片段（共 ${clipsPayload.length} 段）：\n${JSON.stringify(clipsPayload)}`,
+    `实测音频轨（共 ${audioPayload.length} 条）：\n${JSON.stringify(audioPayload)}`,
+  ].filter(Boolean).join('\n\n')
+}
+
+const summarizeOtio = (doc: OtioTimelineDocument): Record<string, unknown> => ({
+  schema: doc.OTIO_SCHEMA,
+  name: doc.name,
+  trackCount: doc.tracks.children.length,
+  tracks: doc.tracks.children.map((t) => ({ name: t.name, kind: t.kind, itemCount: t.children.length })),
+})
+
+export async function runStudioEditorAgent(args: RunStudioEditorAgentArgs): Promise<RunStudioEditorAgentResult> {
+  const userIdStr = typeof args.userId === 'bigint' ? args.userId.toString() : args.userId
+  const uidBig = typeof args.userId === 'bigint' ? args.userId : BigInt(args.userId)
+  const mode = args.mode ?? 'interactive'
+
+  const { graph, projectTitle, projectAspect, projectBrief } = await loadGraphAndProject(args, userIdStr)
+  const composeNode = resolveComposeNode(graph.nodes, args.composeNodeId, args.aliasToId)
+  if (!composeNode) {
+    return { ok: false, summary: '未找到目标多轨合成节点（compose_cut），请先在画布中创建或指定合成节点。', costCredits: 0n }
+  }
+  if (mode !== 'ai_always' && !args.forceOverwriteManual && isUserLockedTimeline(graph.timeline, composeNode.id)) {
+    return {
+      ok: true, skipped: true, skipReason: 'user_timeline_locked',
+      summary: '时间轴已由用户手动精修，保留原时间轴直接合成。',
+      composeNodeId: composeNode.id, targetNodeIds: [composeNode.id], timeline: graph.timeline, costCredits: 0n,
+    }
+  }
+  if (!args.grok) {
+    return { ok: false, summary: '当前实例未配置导演视觉模型通道，暂无法运行剪辑子 Agent。', composeNodeId: composeNode.id, targetNodeIds: [composeNode.id], costCredits: 0n }
+  }
+  if (!args.blobs || !args.compose?.configured()) {
+    return { ok: false, summary: '剪辑分析沙箱（FFmpeg）或文件存储未配置，暂无法运行剪辑子 Agent。', composeNodeId: composeNode.id, targetNodeIds: [composeNode.id], costCredits: 0n }
+  }
+
+  const collected = await collectComposeCandidates({ pool: args.pool, projectId: args.projectId, userId: userIdStr, graph, composeNodeId: composeNode.id })
+  if (collected.clips.length === 0) {
+    return { ok: false, summary: '尚无已完成的视频片段可供剪辑，请先运行上游视频节点。', composeNodeId: composeNode.id, targetNodeIds: [composeNode.id], costCredits: 0n }
+  }
+
+  const analysis = await analyzeEditorInputs({
+    blobs: args.blobs, compose: args.compose, userId: uidBig, composeNodeId: composeNode.id,
+    clips: collected.clips, audioTracks: collected.audioTracks, existingFinalCut: collected.existingFinalCut,
+    warnings: collected.warnings, signal: args.signal,
+  })
+  const visualReview = await prepareEditorVisualReview({
+    blobs: args.blobs, compose: args.compose, userId: uidBig, modelId: args.directorModel,
+    clips: analysis.clips, existingFinalCut: analysis.existingFinalCut, signal: args.signal,
+  })
+
+  const requestId = args.requestId ?? `studio-editor:${args.projectId.slice(0, 8)}:${randomUUID().slice(0, 12)}`
+  const res = await args.grok({
+    userId: uidBig, containerId: null, requestId, model: args.directorModel,
+    system: buildEditorSystemPrompt(),
+    prompt: buildEditorUserPrompt({
+      projectTitle, projectAspect, projectBrief, style: args.style, instructions: args.instructions,
+      analysis, visualReview, existingTimeline: graph.timeline,
+    }),
+    ...(visualReview?.image ? { image: visualReview.image } : {}),
+    ...(visualReview?.media ? { media: visualReview.media } : {}),
+    billTo: 'user',
+    signal: args.signal,
+  })
+  const costCredits = await grokCharged(args.pool, uidBig, res.requestId).catch(() => 0n)
+
+  const decision = sanitizeEditorDecision(res.text, analysis, graph.timeline, composeNode.config)
+  let graphUpdate: RunStudioEditorAgentResult['graphUpdate']
+  if (args.store) {
+    const patched = await args.store.patchGraph(userIdStr, args.projectId, {
+      timeline: decision.timeline,
+      ...(decision.composeConfigPatch ? { upsertNodes: [{ id: composeNode.id, config: decision.composeConfigPatch as Record<string, unknown> }] } : {}),
+    })
+    graphUpdate = { nodes: patched.nodes, edges: patched.edges, timeline: patched.timeline, staleNodeIds: patched.staleNodeIds, focusNodeIds: [composeNode.id] }
+  } else {
+    await args.pool.query(
+      `UPDATE studio_projects SET settings = settings || jsonb_build_object('workflowTimeline', $2::jsonb), rev = rev + 1, updated_at = NOW()
+        WHERE id = $1 AND user_id = $3 AND deleted_at IS NULL`,
+      [args.projectId, JSON.stringify(decision.timeline), userIdStr],
+    )
+  }
+
+  const otioDoc = exportWorkflowTimelineToOtio({
+    projectTitle, fps: 24, timeline: decision.timeline,
+    clipSources: new Map(analysis.clips.map((c) => [c.nodeId, `clarvy://blob/${c.blobSha}`])),
+    audioSources: new Map(analysis.audioTracks.map((a) => [a.nodeId, `clarvy://blob/${a.blobSha}`])),
+  })
+  const totalSec = round2(decision.timeline.clips.reduce((s, c) => s + (c.outSec - c.inSec), 0))
+  const data: Record<string, unknown> = {
+    composeNodeId: composeNode.id, clipCount: decision.timeline.clips.length, audioTrackCount: decision.timeline.audioTracks.length,
+    totalDurationSec: totalSec, usedFallback: decision.usedFallback, beatSyncApplied: decision.beatSyncApplied,
+    jlCutNotes: decision.jlCutNotes, issuesFound: decision.issuesFound, warnings: analysis.warnings,
+    reviewMode: visualReview?.mode ?? 'none', reviewSource: visualReview?.source ?? 'none',
+    audioInspected: visualReview?.hasAudio ?? false, model: res.model, costCredits: costCredits.toString(),
+    otioSummary: summarizeOtio(otioDoc), ...(args.includeOtio ? { otio: otioDoc } : {}),
+  }
+  return {
+    ok: true,
+    summary: `剪辑 Agent 已完成精剪（${decision.timeline.clips.length} 镜 / ${decision.timeline.audioTracks.length} 音轨 / 约 ${totalSec}s${decision.usedFallback ? '，已启用实测信号兜底' : ''}）：${decision.editSummary}`,
+    detail: JSON.stringify(data), composeNodeId: composeNode.id, targetNodeIds: [composeNode.id],
+    timeline: decision.timeline, ...(decision.composeConfigPatch ? { composeConfigPatch: decision.composeConfigPatch } : {}),
+    costCredits, data, ...(graphUpdate ? { graphUpdate } : {}),
+  }
+}
+
+function parseSuggestedClipTrims(raw: unknown): FinalCutSuggestedClipTrim[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: FinalCutSuggestedClipTrim[] = []
+  for (const item of raw.slice(0, 8)) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const clipIndex = typeof rec.clipIndex === 'number' && Number.isInteger(rec.clipIndex) && rec.clipIndex >= 0 ? rec.clipIndex : undefined
+    const nodeId = str(rec.nodeId) || undefined
+    const inSec = Number.isFinite(Number(rec.inSec)) && Number(rec.inSec) >= 0 ? round2(Number(rec.inSec)) : undefined
+    const outSec = Number.isFinite(Number(rec.outSec)) && Number(rec.outSec) > 0 ? round2(Number(rec.outSec)) : undefined
+    const reason = str(rec.reason).slice(0, 160) || undefined
+    if ((clipIndex !== undefined || nodeId) && (inSec !== undefined || outSec !== undefined)) {
+      out.push({ ...(clipIndex !== undefined ? { clipIndex } : {}), ...(nodeId ? { nodeId } : {}), ...(inSec !== undefined ? { inSec } : {}), ...(outSec !== undefined ? { outSec } : {}), ...(reason ? { reason } : {}) })
+    }
+  }
+  return out.length > 0 ? out : undefined
+}
+
+export async function verifyComposedFinalCut(args: {
+  pool: Pool; compose: ComposeRunnerLike; grok: GrokRunner; userId: string | bigint; projectId: string
+  modelId: string; finalVideoPath: string; durationSec: number; editSummary?: string; signal?: AbortSignal
+}): Promise<FinalCutAvReviewResult> {
+  const uidBig = typeof args.userId === 'bigint' ? args.userId : BigInt(args.userId)
+  const durationSec = Number.isFinite(args.durationSec) && args.durationSec > 0 ? args.durationSec : 5
+  let prepared: Awaited<ReturnType<typeof prepareVideoReviewMedia>>
+  try {
+    prepared = await prepareVideoReviewMedia({
+      compose: args.compose, videoPath: args.finalVideoPath, durationSec, modelId: args.modelId,
+      jobIdPrefix: `edv-${randomUUID().replace(/-/g, '').slice(0, 10)}`, signal: args.signal,
+    })
+  } catch (err) {
+    if (isAbort(err, args.signal)) throw err
+    return { verdict: 'pass', summary: '终审预览载体准备降级，默认放行当前成片。', reviewMode: 'frames_only', audioInspected: false, issues: [], costCredits: 0n }
+  }
+
+  const prompt = [
+    `你是专业影视成片终审质检员，正在验收刚压制完成的成片（约 ${round2(durationSec)} 秒）。`,
+    args.editSummary ? `本版剪辑说明：${args.editSummary.slice(0, 300)}` : '',
+    buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, 0),
+    '请重点检查：动作连贯性、首尾废帧/黑帧、字幕清晰度与叠字、口播吞字/爆音/音画同步与 BGM 平衡。',
+    '只输出一个合法 JSON 对象（严禁 Markdown 代码块）：',
+    '{"verdict":"pass|revise|fail","summary":"一句中文终审结论","issues":[],"suggestedClipTrims":[{"clipIndex":0,"inSec":0.1,"outSec":4.8,"reason":"裁掉片头静止帧"}]}',
+  ].filter(Boolean).join('\n')
+
+  try {
+    const res = await args.grok({
+      userId: uidBig, containerId: null, requestId: `studio-final-qa:${args.projectId.slice(0, 8)}:${randomUUID().slice(0, 12)}`,
+      model: args.modelId, prompt, billTo: 'user', signal: args.signal,
+      ...(prepared.image ? { image: prepared.image } : {}), ...(prepared.media ? { media: prepared.media } : {}),
+    })
+    const costCredits = await grokCharged(args.pool, uidBig, res.requestId).catch(() => 0n)
+    const parsed = extractJsonObject(res.text)
+    if (!parsed) {
+      return {
+        verdict: 'pass', summary: res.text.trim().slice(0, 200) || '终审响应未返回标准 JSON，默认放行成片。',
+        reviewMode: prepared.mode, audioInspected: prepared.hasAudio, issues: [], costCredits,
+      }
+    }
+    const verdict: FinalCutAvReviewResult['verdict'] = parsed.verdict === 'fail' || parsed.verdict === 'revise' ? parsed.verdict : 'pass'
+    const suggestedClipTrims = parseSuggestedClipTrims(parsed.suggestedClipTrims)
+    return {
+      verdict, summary: str(parsed.summary).slice(0, 240) || (verdict === 'pass' ? '成片音画终审通过' : '成片发现待优化的音画瑕疵'),
+      reviewMode: prepared.mode, audioInspected: prepared.hasAudio, issues: stringList(parsed.issues),
+      ...(suggestedClipTrims ? { suggestedClipTrims } : {}), costCredits,
+    }
+  } catch (err) {
+    if (isAbort(err, args.signal)) throw err
+    return {
+      verdict: 'pass', summary: `终审模型调用降级，默认放行成片（${err instanceof Error ? err.message : String(err)}）。`,
+      reviewMode: prepared.mode, audioInspected: prepared.hasAudio, issues: [], costCredits: 0n,
+    }
+  }
+}

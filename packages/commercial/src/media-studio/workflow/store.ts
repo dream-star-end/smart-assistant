@@ -169,7 +169,7 @@ function mapTurn(r: TurnDbRow): DirectorTurnRecord {
   }
 }
 
-function normalizeTimeline(raw: unknown): WorkflowTimeline {
+export function normalizeTimeline(raw: unknown): WorkflowTimeline {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULT_TIMELINE }
   const obj = raw as Record<string, unknown>
   const clips = Array.isArray(obj.clips)
@@ -226,7 +226,26 @@ function normalizeTimeline(raw: unknown): WorkflowTimeline {
   const subtitles = obj.subtitles === 'srt' || obj.subtitles === 'none' ? obj.subtitles : 'burn'
   const resolution = obj.resolution === '720p' || obj.resolution === 'vertical' ? obj.resolution : '1080p'
   const composeNodeId = typeof obj.composeNodeId === 'string' && UUID_RE.test(obj.composeNodeId) ? obj.composeNodeId : undefined
-  return { clips, audioTracks, subtitles, resolution, ...(composeNodeId ? { composeNodeId } : {}) }
+  const editedBy =
+    obj.editedBy === 'user' || obj.editedBy === 'editor_agent' ? obj.editedBy : undefined
+  const editSummary =
+    typeof obj.editSummary === 'string' && obj.editSummary.trim()
+      ? obj.editSummary.trim().slice(0, 500)
+      : undefined
+  const editedAt =
+    typeof obj.editedAt === 'string' && obj.editedAt.trim()
+      ? obj.editedAt.trim().slice(0, 64)
+      : undefined
+  return {
+    clips,
+    audioTracks,
+    subtitles,
+    resolution,
+    ...(composeNodeId ? { composeNodeId } : {}),
+    ...(editedBy ? { editedBy } : {}),
+    ...(editSummary ? { editSummary } : {}),
+    ...(editedAt ? { editedAt } : {}),
+  }
 }
 
 export interface WorkflowNodeUpsert {
@@ -302,7 +321,7 @@ export class StudioWorkflowStore {
         [projectId],
       ),
       c.query<{ id: string; kind: string; name: string; blob_sha: string | null; meta: Record<string, unknown> }>(
-        `SELECT id::text AS id, kind, name, blob_sha, meta FROM studio_assets WHERE project_id = $1 ORDER BY created_at LIMIT 12`,
+        'SELECT id::text AS id, kind, name, blob_sha, meta FROM studio_assets WHERE project_id = $1 ORDER BY created_at LIMIT 12',
         [projectId],
       ),
       c.query<{ id: string; owner_kind: string; owner_id: string; status: string; blob_sha: string | null; model: string; provider: string }>(
@@ -840,6 +859,16 @@ export class StudioWorkflowStore {
         timeline = normalizeTimeline(patch.timeline)
         if (timeline.composeNodeId && nodeMap.get(timeline.composeNodeId)?.kind !== 'compose_cut') {
           throw badReq('合成节点已更改，请重新打开精剪时间轴。')
+        }
+        if (
+          timeline.editedBy !== 'editor_agent' &&
+          (timeline.clips.length > 0 || timeline.audioTracks.length > 0)
+        ) {
+          timeline = {
+            ...timeline,
+            editedBy: 'user',
+            editedAt: timeline.editedAt ?? new Date().toISOString(),
+          }
         }
         await c.query(
           `UPDATE studio_projects

@@ -11,8 +11,14 @@ import { join } from 'node:path'
 import type { Pool, PoolClient } from 'pg'
 
 import { HttpError } from '../../http/util.js'
+import { parseLoudnormMeasureStderr } from '../compose/analyze.js'
 import type { SubtitleCue } from '../compose/ass.js'
 import { planCut, prepareCut } from './composeCutPlan.js'
+import {
+  type FinalCutAvReviewResult,
+  runStudioEditorAgent,
+  verifyComposedFinalCut,
+} from './editorAgent.js'
 import {
   type CollectedInputs,
   type UpstreamMediaItem,
@@ -66,11 +72,16 @@ import { appendStudioEvent } from '../store.js'
 import type { StudioWorkflowStore } from './store.js'
 import { pickVisual, validateVisual } from './visualRequest.js'
 import {
+  type ComposeEditMode,
+  DEFAULT_TIMELINE,
+  type TimelineClip,
   type WorkflowEdge,
   type WorkflowNode,
   type WorkflowNodeKind,
   type WorkflowNodeStatus,
+  type WorkflowTimeline,
   collectDownstream,
+  isUserLockedTimeline,
   orderCompositionEdges,
   validateWorkflowDag,
 } from './types.js'
@@ -1688,6 +1699,7 @@ interface NodeContext {
   runId: string
   userId: bigint
   uid: string
+  projectTitle?: string
   projectAspect: '16:9' | '9:16' | '1:1'
   projectSettings: Record<string, unknown>
   nodes: readonly WorkflowNode[]
@@ -1735,7 +1747,17 @@ async function probeClipAudio(
 }
 
 function cutOutcome(
-  input: NodeContext, plan: CutPlan, takeId: string, blobSha: string, srtSha: string | null, qa: ReturnType<typeof finalQa>,
+  input: NodeContext,
+  plan: CutPlan,
+  takeId: string,
+  blobSha: string,
+  srtSha: string | null,
+  qa: ReturnType<typeof finalQa>,
+  extra?: {
+    costCredits?: bigint
+    editorReport?: Record<string, unknown>
+    finalAvReview?: Record<string, unknown>
+  },
 ): NodeExecutionOutcome {
   const { resolution, subtitles, grade, seamTrimSec, transition, keepVideoAudio } = plan.request
   const durationMs = Math.round(plan.expectedSec * 1000)
@@ -1744,7 +1766,7 @@ function cutOutcome(
     activeTakeId: takeId,
     takeId,
     blobSha,
-    costCredits: 0n,
+    costCredits: extra?.costCredits ?? 0n,
     model: 'ffmpeg',
     takeMeta: {
       workflowNodeId: input.node.id,
@@ -1769,12 +1791,418 @@ function cutOutcome(
       transition,
       keepVideoAudio,
       durationMs,
+      ...(extra?.editorReport ? { editorReport: extra.editorReport } : {}),
+      ...(extra?.finalAvReview ? { finalAvReview: extra.finalAvReview } : {}),
     },
   }
 }
 
+function isAbortOrLeaseError(err: unknown, signal: AbortSignal): boolean {
+  return (
+    signal.aborted ||
+    err instanceof LeaseLostError ||
+    (err instanceof Error && err.name === 'AbortError')
+  )
+}
+
+function parseComposeEditMode(raw: unknown): ComposeEditMode {
+  const s = str(raw)
+  return s === 'ai_first_cut' || s === 'ai_always' ? s : 'direct'
+}
+
+async function maybeRunAutoEditorForCut(
+  deps: ExecuteDeps,
+  task: StudioTask,
+  signal: AbortSignal,
+  input: NodeContext,
+  runner: NonNullable<ExecuteDeps['compose']>,
+  editMode: ComposeEditMode,
+): Promise<{ input: NodeContext; editorReport?: Record<string, unknown>; costCredits: bigint }> {
+  if (editMode === 'direct' || !deps.grok) {
+    return { input, costCredits: 0n }
+  }
+  const savedTimeline = input.projectSettings.workflowTimeline as Partial<WorkflowTimeline> | undefined
+  const sameBranch = !savedTimeline?.composeNodeId || savedTimeline.composeNodeId === input.node.id
+  if (
+    editMode === 'ai_first_cut' &&
+    (isUserLockedTimeline(savedTimeline, input.node.id) ||
+      (sameBranch && savedTimeline?.editedBy === 'editor_agent'))
+  ) {
+    return { input, costCredits: 0n }
+  }
+
+  await reportNodeProgress(
+    deps.pool,
+    task.projectId,
+    input.node.id,
+    input.runId,
+    15,
+    '剪辑 Agent 正在分析波形、切镜与音画节奏...',
+  )
+  try {
+    const currentTimeline: WorkflowTimeline = {
+      ...DEFAULT_TIMELINE,
+      ...(savedTimeline && typeof savedTimeline === 'object' ? savedTimeline : {}),
+      clips: Array.isArray(savedTimeline?.clips) ? savedTimeline.clips : [],
+      audioTracks: Array.isArray(savedTimeline?.audioTracks) ? savedTimeline.audioTracks : [],
+    }
+    const editorRes = await runStudioEditorAgent({
+      pool: deps.pool,
+      blobs: deps.blobs,
+      compose: runner,
+      grok: deps.grok,
+      userId: input.uid,
+      projectId: task.projectId,
+      directorModel: directorModelOf(input.projectSettings),
+      composeNodeId: input.node.id,
+      mode: editMode,
+      signal,
+      preloadedGraph: {
+        nodes: [...input.nodes],
+        edges: [...input.edges],
+        timeline: currentTimeline,
+      },
+      preloadedProject: {
+        title: input.projectTitle ?? '',
+        aspect: input.projectAspect,
+        settings: input.projectSettings,
+      },
+    })
+    if (!editorRes.ok) {
+      console.warn(
+        `[media-studio] compose_cut editor agent failed for node ${input.node.id}, degrading to direct compose: ${editorRes.summary}`,
+      )
+      return { input, costCredits: editorRes.costCredits }
+    }
+    if (editorRes.skipped || !editorRes.timeline) {
+      return { input, costCredits: editorRes.costCredits }
+    }
+    const nextSettings: Record<string, unknown> = {
+      ...input.projectSettings,
+      workflowTimeline: editorRes.timeline,
+    }
+    const nextConfig: Record<string, unknown> = editorRes.composeConfigPatch
+      ? { ...input.node.config, ...editorRes.composeConfigPatch, editMode }
+      : input.node.config
+    return {
+      input: {
+        ...input,
+        node: { ...input.node, config: nextConfig },
+        projectSettings: nextSettings,
+      },
+      editorReport: {
+        summary: editorRes.summary,
+        editedBy: editorRes.timeline.editedBy ?? 'editor_agent',
+        clipCount: editorRes.timeline.clips.length,
+        audioTrackCount: editorRes.timeline.audioTracks.length,
+        ...(editorRes.data ? { details: editorRes.data } : {}),
+      },
+      costCredits: editorRes.costCredits,
+    }
+  } catch (err) {
+    if (isAbortOrLeaseError(err, signal)) throw err
+    console.warn(
+      `[media-studio] compose_cut editor agent error for node ${input.node.id}, degrading to direct compose:`,
+      err instanceof Error ? err.message : String(err),
+    )
+    return { input, costCredits: 0n }
+  }
+}
+
+async function buildCutPlanForInput(
+  deps: ExecuteDeps,
+  projectId: string,
+  input: NodeContext,
+): Promise<CutPlan> {
+  const cut = prepareCut(input)
+  const timelineTakeIds = [
+    ...new Set(cut.takeIds.filter((id): id is string => typeof id === 'string' && UUID_RE.test(id))),
+  ]
+  const shaByTake = new Map<string, string>()
+  if (timelineTakeIds.length > 0) {
+    const r = await deps.pool.query<{ id: string; blob_sha: string | null }>(
+      'SELECT id::text AS id, blob_sha FROM studio_takes WHERE project_id = $1 AND id = ANY($2::uuid[])',
+      [projectId, timelineTakeIds],
+    )
+    for (const row of r.rows) if (row.blob_sha) shaByTake.set(row.id, row.blob_sha)
+  }
+  return planCut(input, cut, shaByTake)
+}
+
+async function renderAndProbeCut(
+  deps: ExecuteDeps,
+  runner: NonNullable<ExecuteDeps['compose']>,
+  jobId: string,
+  qaJob: string,
+  signal: AbortSignal,
+  userId: bigint,
+  plan: CutPlan,
+): Promise<{ filmPath: string; qa: ReturnType<typeof finalQa> }> {
+  const { inDir } = await runner.prepare(jobId)
+  for (const [name, sha] of Object.entries(plan.files)) {
+    const f = await openBlobWithCatalogFallback(deps, userId, sha)
+    await copyFile(f.path, join(inDir, name))
+  }
+  for (const [name, content] of Object.entries(plan.texts)) {
+    await writeFile(join(inDir, name), content)
+  }
+  if (plan.request.keepVideoAudio) await probeClipAudio(runner, jobId, signal, plan)
+  const out = await runner.run(jobId, { op: 'compose', spec: plan.spec }, signal)
+  let film = out.outputs.find((o) => o.name === 'final.mp4')
+  if (!film) {
+    throw new MediaProviderError('COMPOSE_OUTPUT', false, '合成沙箱未输出 final.mp4')
+  }
+  const probeDir = await runner.prepare(qaJob)
+  await copyFile(film.path, join(probeDir.inDir, 'final.mp4'))
+  const probe = await runner.run(qaJob, { op: 'probe', file: 'final.mp4' }, signal)
+  let qa = finalQa(probe.stdoutJson, plan.expectedSec)
+
+  if (plan.request.loudnormTwoPass === true && plan.spec.loudness && qa.hasAudio) {
+    try {
+      const targetLufs = plan.spec.loudness.targetLufs
+      const measureRes = await runner.run(
+        qaJob,
+        { op: 'loudnorm_measure', file: 'final.mp4', targetLufs },
+        signal,
+      )
+      const measured = parseLoudnormMeasureStderr(measureRes.stderrText ?? '')
+      if (
+        measured &&
+        (Math.abs(measured.inputI - targetLufs) > 1.5 || measured.inputTp > -1.0)
+      ) {
+        const secondOut = await runner.run(
+          jobId,
+          { op: 'compose', spec: { ...plan.spec, loudness: { targetLufs, measured } } },
+          signal,
+        )
+        const secondFilm = secondOut.outputs.find((o) => o.name === 'final.mp4')
+        if (secondFilm) {
+          film = secondFilm
+          await copyFile(film.path, join(probeDir.inDir, 'final.mp4'))
+          const secondProbe = await runner.run(qaJob, { op: 'probe', file: 'final.mp4' }, signal)
+          qa = finalQa(secondProbe.stdoutJson, plan.expectedSec)
+        }
+      }
+    } catch (err) {
+      if (isAbortOrLeaseError(err, signal)) throw err
+      console.warn(
+        '[media-studio] compose_cut two-pass loudnorm skipped, keeping first-pass output:',
+        err instanceof Error ? err.message : String(err),
+      )
+    }
+  }
+  return { filmPath: film.path, qa }
+}
+
+function resolveBaseTimelineForPolish(input: NodeContext): WorkflowTimeline | null {
+  const saved = input.projectSettings.workflowTimeline as Partial<WorkflowTimeline> | undefined
+  const sameBranch = !saved?.composeNodeId || saved.composeNodeId === input.node.id
+  if (sameBranch && saved && Array.isArray(saved.clips) && saved.clips.length > 0) {
+    return {
+      ...DEFAULT_TIMELINE,
+      ...saved,
+      clips: saved.clips,
+      audioTracks: Array.isArray(saved.audioTracks) ? saved.audioTracks : [],
+    }
+  }
+  if (!input.inputs.videos.length) return null
+  return {
+    ...DEFAULT_TIMELINE,
+    composeNodeId: input.node.id,
+    editedBy: 'editor_agent',
+    clips: input.inputs.videos.map((v, i) => {
+      const dur = Math.max(0.5, round2((v.durationMs ?? 5000) / 1000))
+      return {
+        id: `clip-${i + 1}`,
+        nodeId: v.nodeId,
+        ...(v.takeId ? { takeId: v.takeId } : {}),
+        blobSha: v.blobSha,
+        label: v.label || `片段 ${i + 1}`,
+        inSec: 0,
+        outSec: dur,
+        durationSec: dur,
+        transition: 'cut',
+      }
+    }),
+  }
+}
+
+function applySuggestedClipTrims(
+  timeline: WorkflowTimeline,
+  trims: NonNullable<FinalCutAvReviewResult['suggestedClipTrims']>,
+): { timeline: WorkflowTimeline; appliedCount: number } {
+  if (!trims.length || !timeline.clips.length) return { timeline, appliedCount: 0 }
+  const nextClips: TimelineClip[] = timeline.clips.map((c) => ({ ...c }))
+  let appliedCount = 0
+  for (const trim of trims) {
+    let idx = -1
+    if (
+      typeof trim.clipIndex === 'number' &&
+      Number.isInteger(trim.clipIndex) &&
+      trim.clipIndex >= 0 &&
+      trim.clipIndex < nextClips.length
+    ) {
+      idx = trim.clipIndex
+    } else if (typeof trim.nodeId === 'string' && trim.nodeId.trim()) {
+      const targetId = trim.nodeId.trim()
+      idx = nextClips.findIndex((c) => c.nodeId === targetId)
+    }
+    if (idx < 0) continue
+    const clip = nextClips[idx]!
+    const maxDur = Math.max(0.5, Number(clip.durationSec) || Number(clip.outSec) || 5)
+    const candIn =
+      typeof trim.inSec === 'number' && Number.isFinite(trim.inSec)
+        ? round2(Math.max(0, Math.min(maxDur - 0.5, trim.inSec)))
+        : clip.inSec
+    const candOut =
+      typeof trim.outSec === 'number' && Number.isFinite(trim.outSec)
+        ? round2(Math.max(candIn + 0.5, Math.min(maxDur, trim.outSec)))
+        : clip.outSec
+    if (candOut - candIn < 0.5) continue
+    if (Math.abs(candIn - clip.inSec) < 0.02 && Math.abs(candOut - clip.outSec) < 0.02) continue
+    clip.inSec = candIn
+    clip.outSec = candOut
+    appliedCount++
+  }
+  if (appliedCount === 0) return { timeline, appliedCount: 0 }
+  return {
+    timeline: { ...timeline, clips: nextClips, editedAt: new Date().toISOString() },
+    appliedCount,
+  }
+}
+
+async function maybeVerifyAndPolishCut(args: {
+  deps: ExecuteDeps
+  task: StudioTask
+  signal: AbortSignal
+  input: NodeContext
+  runner: NonNullable<ExecuteDeps['compose']>
+  editMode: ComposeEditMode
+  plan: CutPlan
+  filmPath: string
+  qa: ReturnType<typeof finalQa>
+  cleanupJobs: string[]
+}): Promise<{
+  plan: CutPlan
+  filmPath: string
+  qa: ReturnType<typeof finalQa>
+  finalAvReview?: Record<string, unknown>
+  costCredits: bigint
+}> {
+  const { deps, task, signal, input, runner, editMode, cleanupJobs } = args
+  let { plan, filmPath, qa } = args
+  if (editMode === 'direct' || !deps.grok || input.node.config.verifyFinalCut === false) {
+    return { plan, filmPath, qa, costCredits: 0n }
+  }
+  try {
+    await reportNodeProgress(
+      deps.pool,
+      task.projectId,
+      input.node.id,
+      input.runId,
+      82,
+      '正在对成片执行原生音画终审...',
+    )
+    const saved = input.projectSettings.workflowTimeline as Partial<WorkflowTimeline> | undefined
+    const review = await verifyComposedFinalCut({
+      pool: deps.pool,
+      compose: runner,
+      grok: deps.grok,
+      userId: input.uid,
+      projectId: task.projectId,
+      modelId: directorModelOf(input.projectSettings),
+      finalVideoPath: filmPath,
+      durationSec: qa.durationSec ?? plan.expectedSec,
+      editSummary: saved?.editSummary,
+      signal,
+    })
+    let autoPolished = false
+    if (
+      review.verdict === 'fail' &&
+      review.suggestedClipTrims &&
+      review.suggestedClipTrims.length > 0 &&
+      !isUserLockedTimeline(saved, input.node.id)
+    ) {
+      const baseTimeline = resolveBaseTimelineForPolish(input)
+      if (baseTimeline) {
+        const { timeline: polishedTimeline, appliedCount } = applySuggestedClipTrims(
+          baseTimeline,
+          review.suggestedClipTrims,
+        )
+        if (appliedCount > 0) {
+          await reportNodeProgress(
+            deps.pool,
+            task.projectId,
+            input.node.id,
+            input.runId,
+            90,
+            '音画终审发现瑕疵，正在自动返修重渲...',
+          )
+          const polishJobId = `wfp-${task.id}-e${task.epoch}`
+          const polishQaJob = `wfpq-${task.id}-e${task.epoch}`
+          cleanupJobs.push(polishJobId, polishQaJob)
+          const polishedInput: NodeContext = {
+            ...input,
+            projectSettings: { ...input.projectSettings, workflowTimeline: polishedTimeline },
+          }
+          const polishedPlan = await buildCutPlanForInput(deps, task.projectId, polishedInput)
+          const polishedRender = await renderAndProbeCut(
+            deps,
+            runner,
+            polishJobId,
+            polishQaJob,
+            signal,
+            input.userId,
+            polishedPlan,
+          )
+          plan = polishedPlan
+          filmPath = polishedRender.filmPath
+          qa = polishedRender.qa
+          autoPolished = true
+          await deps.pool
+            .query(
+              `UPDATE studio_projects
+                  SET settings = COALESCE(settings, '{}'::jsonb) || jsonb_build_object('workflowTimeline', $2::jsonb),
+                      rev = rev + 1,
+                      updated_at = NOW()
+                WHERE id = $1 AND user_id = $3 AND deleted_at IS NULL`,
+              [task.projectId, JSON.stringify(polishedTimeline), input.uid],
+            )
+            .catch(() => {
+              /* best-effort timeline persistence after polish */
+            })
+        }
+      }
+    }
+    return {
+      plan,
+      filmPath,
+      qa,
+      costCredits: review.costCredits,
+      finalAvReview: {
+        verdict: review.verdict,
+        summary: review.summary,
+        reviewMode: review.reviewMode,
+        audioInspected: review.audioInspected,
+        issues: review.issues,
+        autoPolished,
+      },
+    }
+  } catch (err) {
+    if (isAbortOrLeaseError(err, signal)) throw err
+    console.warn(
+      `[media-studio] compose_cut final AV review failed for node ${input.node.id}, keeping rendered cut:`,
+      err instanceof Error ? err.message : String(err),
+    )
+    return { plan, filmPath, qa, costCredits: 0n }
+  }
+}
+
 async function runComposeCutNode(
-  deps: ExecuteDeps, task: StudioTask, signal: AbortSignal, input: NodeContext,
+  deps: ExecuteDeps,
+  task: StudioTask,
+  signal: AbortSignal,
+  input: NodeContext,
 ): Promise<NodeExecutionOutcome> {
   const runner = deps.compose
   if (!runner?.configured()) {
@@ -1785,68 +2213,71 @@ async function runComposeCutNode(
     )
   }
 
-  const cut = prepareCut(input)
-  const timelineTakeIds = [...new Set(cut.takeIds.filter((id): id is string => typeof id === 'string' && UUID_RE.test(id)))]
-  const shaByTake = new Map<string, string>()
-  if (timelineTakeIds.length > 0) {
-    const r = await deps.pool.query<{ id: string; blob_sha: string | null }>(
-      'SELECT id::text AS id, blob_sha FROM studio_takes WHERE project_id = $1 AND id = ANY($2::uuid[])',
-      [task.projectId, timelineTakeIds],
-    )
-    for (const row of r.rows) if (row.blob_sha) shaByTake.set(row.id, row.blob_sha)
-  }
-  const plan = planCut(input, cut, shaByTake)
-  const { spec, files, texts, srt, request, expectedSec } = plan
+  const editMode = parseComposeEditMode(input.node.config.editMode)
+  const autoEditor = await maybeRunAutoEditorForCut(deps, task, signal, input, runner, editMode)
+  const activeInput = autoEditor.input
+  const initialPlan = await buildCutPlanForInput(deps, task.projectId, activeInput)
 
   const takeId = await createNodeTakeAndReserve(deps, task, {
     ownerKind: 'final',
-    nodeId: input.node.id,
-    runId: input.runId,
+    nodeId: activeInput.node.id,
+    runId: activeInput.runId,
     provider: 'compose',
     model: 'ffmpeg',
     op: 'compose',
-    request,
+    request: initialPlan.request,
     prompt: null,
     estCredits: 0n,
   })
 
-  await reportNodeProgress(deps.pool, task.projectId, input.node.id, input.runId, 50, '正在 FFmpeg 多轨合成成片...')
+  await reportNodeProgress(
+    deps.pool,
+    task.projectId,
+    activeInput.node.id,
+    activeInput.runId,
+    50,
+    '正在 FFmpeg 多轨合成成片...',
+  )
 
   const jobId = `wfc-${task.id}-e${task.epoch}`
   const qaJob = `wfq-${task.id}-e${task.epoch}`
+  const cleanupJobs = [jobId, qaJob]
   try {
-    const { inDir } = await runner.prepare(jobId)
-    for (const [name, sha] of Object.entries(files)) {
-      const f = await openBlobWithCatalogFallback(deps, input.userId, sha)
-      await copyFile(f.path, join(inDir, name))
-    }
-    for (const [name, content] of Object.entries(texts)) {
-      await writeFile(join(inDir, name), content)
-    }
-    if (request.keepVideoAudio) await probeClipAudio(runner, jobId, signal, plan)
-    const out = await runner.run(jobId, { op: 'compose', spec }, signal)
-    const film = out.outputs.find((o) => o.name === 'final.mp4')
-    if (!film) {
-      throw new MediaProviderError('COMPOSE_OUTPUT', false, '合成沙箱未输出 final.mp4')
-    }
-    const probeDir = await runner.prepare(qaJob)
-    await copyFile(film.path, join(probeDir.inDir, 'final.mp4'))
-    const probe = await runner.run(qaJob, { op: 'probe', file: 'final.mp4' }, signal)
-    const qa = finalQa(probe.stdoutJson, expectedSec)
-    const size = (await stat(film.path)).size
+    const firstPass = await renderAndProbeCut(
+      deps,
+      runner,
+      jobId,
+      qaJob,
+      signal,
+      activeInput.userId,
+      initialPlan,
+    )
+    const verified = await maybeVerifyAndPolishCut({
+      deps,
+      task,
+      signal,
+      input: activeInput,
+      runner,
+      editMode,
+      plan: initialPlan,
+      filmPath: firstPass.filmPath,
+      qa: firstPass.qa,
+      cleanupJobs,
+    })
+    const size = (await stat(verified.filmPath)).size
     const finalStored = await deps.blobs.put({
-      userId: input.userId,
+      userId: activeInput.userId,
       mime: 'video/mp4',
       maxBytes: size,
-      source: createReadStream(film.path),
+      source: createReadStream(verified.filmPath),
       ref: { kind: 'final', id: takeId },
     })
     let srtSha: string | null = null
-    if (srt) {
-      const buf = Buffer.from(srt, 'utf8')
+    if (verified.plan.srt) {
+      const buf = Buffer.from(verified.plan.srt, 'utf8')
       srtSha = (
         await deps.blobs.put({
-          userId: input.userId,
+          userId: activeInput.userId,
           mime: 'application/x-subrip',
           maxBytes: buf.length,
           source: buf,
@@ -1854,14 +2285,17 @@ async function runComposeCutNode(
         })
       ).sha
     }
-    return cutOutcome(input, plan, takeId, finalStored.sha, srtSha, qa)
+    return cutOutcome(activeInput, verified.plan, takeId, finalStored.sha, srtSha, verified.qa, {
+      costCredits: autoEditor.costCredits + verified.costCredits,
+      ...(autoEditor.editorReport ? { editorReport: autoEditor.editorReport } : {}),
+      ...(verified.finalAvReview ? { finalAvReview: verified.finalAvReview } : {}),
+    })
   } finally {
-    await runner.cleanup(jobId).catch(() => {
-      /* ignore cleanup error */
-    })
-    await runner.cleanup(qaJob).catch(() => {
-      /* ignore cleanup error */
-    })
+    for (const id of cleanupJobs) {
+      await runner.cleanup(id).catch(() => {
+        /* ignore cleanup error */
+      })
+    }
   }
 }
 
@@ -2597,6 +3031,7 @@ export async function executeWorkflowNodeTask(
     runId,
     userId: BigInt(project.user_id),
     uid: project.user_id,
+    projectTitle: project.title,
     projectAspect: project.aspect,
     projectSettings: project.settings ?? {},
     nodes,

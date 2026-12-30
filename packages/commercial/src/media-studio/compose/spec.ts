@@ -53,11 +53,28 @@ export function num(n: number, digits = 3): string {
 const inPath = (name: string) => `${SANDBOX_IN}/${assertBasename(name)}`
 const outPath = (name: string) => `${SANDBOX_OUT}/${assertBasename(name, 'output')}`
 
+export interface LoudnormMeasured {
+  inputI: number
+  inputTp: number
+  inputLra: number
+  inputThresh: number
+  targetOffset?: number
+}
+
 export type ComposeOp =
   | { op: 'probe'; file: string }
   | { op: 'frames'; file: string; times: number[] }
   | { op: 'filmstrip'; file: string; durationSec: number; count: number; height: number }
   | { op: 'waveform_pcm'; file: string }
+  | {
+      op: 'scene_detect'
+      file: string
+      maxDurationSec?: number
+      sceneThreshold?: number
+      blackDurationSec?: number
+      freezeDurationSec?: number
+    }
+  | { op: 'loudnorm_measure'; file: string; targetLufs?: number }
   | { op: 'upscale'; file: string; mediaKind: 'video' | 'image'; width: number; height: number }
   | { op: 'review_proxy'; file: string; maxDurationSec?: number; fps?: number; height?: number }
   | { op: 'review_audio'; file: string; maxDurationSec?: number }
@@ -93,7 +110,7 @@ export interface ComposeSpec {
     fadeOutSec?: number
   }>
   music?: { file: string } & MusicEdit
-  loudness?: { targetLufs: number }
+  loudness?: { targetLufs: number; measured?: LoudnormMeasured }
 }
 
 /**
@@ -211,6 +228,8 @@ export interface BuiltCommand {
   outputs: string[]
   /** ffprobe writes JSON to stdout instead of a file. */
   stdoutJson?: boolean
+  /** Return bounded stderr text in ComposeResult (e.g. scdet / blackdetect / loudnorm JSON). */
+  captureStderr?: boolean
 }
 
 export const OUTPUT_CAP = {
@@ -402,6 +421,10 @@ function buildUnbounded(op: ComposeOp): BuiltCommand {
         perFileCapBytes: OUTPUT_CAP.pcm,
         outputs: ['pcm.raw'],
       }
+    case 'scene_detect':
+      return buildSceneDetect(op)
+    case 'loudnorm_measure':
+      return buildLoudnormMeasure(op)
     case 'upscale':
       return buildUpscale(op)
     case 'review_proxy':
@@ -610,6 +633,88 @@ function buildReviewAudio(op: Extract<ComposeOp, { op: 'review_audio' }>): Built
   }
 }
 
+function buildSceneDetect(op: Extract<ComposeOp, { op: 'scene_detect' }>): BuiltCommand {
+  const maxDur = inRange(op.maxDurationSec ?? 120, 1, 600, 'maxDurationSec')
+  const thresh = inRange(op.sceneThreshold ?? 12, 2, 60, 'sceneThreshold')
+  const blackDur = inRange(op.blackDurationSec ?? 0.25, 0.05, 5, 'blackDurationSec')
+  const freezeDur = inRange(op.freezeDurationSec ?? 0.6, 0.2, 10, 'freezeDurationSec')
+  return {
+    argv: [
+      'ffmpeg',
+      '-hide_banner',
+      '-loglevel',
+      'info',
+      '-nostdin',
+      '-y',
+      '-t',
+      num(maxDur),
+      '-i',
+      inPath(op.file),
+      '-vf',
+      `scdet=t=${num(thresh)},blackdetect=d=${num(blackDur)}:pic_th=0.98,freezedetect=n=-60dB:d=${num(freezeDur)}`,
+      '-an',
+      '-f',
+      'null',
+      '-',
+    ],
+    timeoutMs: 90_000,
+    maxOutputBytes: 0,
+    perFileCapBytes: 0,
+    outputs: [],
+    captureStderr: true,
+  }
+}
+
+function buildLoudnormMeasure(op: Extract<ComposeOp, { op: 'loudnorm_measure' }>): BuiltCommand {
+  const lufs = inRange(op.targetLufs ?? -16, -24, -10, 'targetLufs')
+  return {
+    argv: [
+      'ffmpeg',
+      '-hide_banner',
+      '-loglevel',
+      'info',
+      '-nostdin',
+      '-y',
+      '-t',
+      String(LIMITS.maxTotalSec),
+      '-i',
+      inPath(op.file),
+      '-vn',
+      '-af',
+      `loudnorm=I=${num(lufs, 1)}:TP=-1.5:LRA=11:print_format=json`,
+      '-f',
+      'null',
+      '-',
+    ],
+    timeoutMs: 90_000,
+    maxOutputBytes: 0,
+    perFileCapBytes: 0,
+    outputs: [],
+    captureStderr: true,
+  }
+}
+
+function validateLoudnormMeasured(m: LoudnormMeasured): void {
+  inRange(m.inputI, -70, 0, 'loudness.measured.inputI')
+  inRange(m.inputTp, -50, 12, 'loudness.measured.inputTp')
+  inRange(m.inputLra, 0, 40, 'loudness.measured.inputLra')
+  inRange(m.inputThresh, -80, 0, 'loudness.measured.inputThresh')
+  if (m.targetOffset !== undefined)
+    inRange(m.targetOffset, -24, 24, 'loudness.measured.targetOffset')
+}
+
+function loudnormFilter(loudness?: ComposeSpec['loudness']): string {
+  const lufs = loudness?.targetLufs ?? -16
+  const base = `loudnorm=I=${num(lufs, 1)}:TP=-1.5:LRA=11`
+  const m = loudness?.measured
+  if (!m) return base
+  const offsetPart = m.targetOffset !== undefined ? `:offset=${num(m.targetOffset, 2)}` : ''
+  return (
+    `${base}:measured_I=${num(m.inputI, 2)}:measured_TP=${num(m.inputTp, 2)}` +
+    `:measured_LRA=${num(m.inputLra, 2)}:measured_thresh=${num(m.inputThresh, 2)}:linear=true${offsetPart}`
+  )
+}
+
 function validateSpec(spec: ComposeSpec): void {
   if (!isVideoCanvas(spec.width, spec.height)) {
     throw new ComposeSpecError('unsupported resolution: use an even-pixel standard canvas up to 4K')
@@ -669,7 +774,10 @@ function validateSpec(spec: ComposeSpec): void {
     assertBasename(spec.music.file, 'music.file')
     validateMusicEdit(spec.music)
   }
-  if (spec.loudness) inRange(spec.loudness.targetLufs, -30, -10, 'loudness.targetLufs')
+  if (spec.loudness) {
+    inRange(spec.loudness.targetLufs, -30, -10, 'loudness.targetLufs')
+    if (spec.loudness.measured !== undefined) validateLoudnormMeasured(spec.loudness.measured)
+  }
 }
 
 function buildCompose(spec: ComposeSpec): BuiltCommand {
@@ -863,13 +971,12 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
     }
   }
   if (audio) {
-    const lufs = spec.loudness?.targetLufs ?? -16
     // The output format is pinned: ffmpeg rebuilds the graph when a later input's first frame
     // arrives, and by then the AAC encoder is open with the first build's layout. Left to
     // negotiation, mono 32 kHz narration made that rebuild fail ("Cannot select channel layout
     // ... format_out", INC-20261027-STUDIO-COMPOSE-CHANNEL-LAYOUT).
     graph.push(
-      `[${audio}]atrim=end=${num(totalSec)},loudnorm=I=${num(lufs, 1)}:TP=-1.5:LRA=11,aresample=48000,` +
+      `[${audio}]atrim=end=${num(totalSec)},${loudnormFilter(spec.loudness)},aresample=48000,` +
         `aformat=${AUDIO_OUT_FORMAT}[aout]`,
     )
     audio = 'aout'

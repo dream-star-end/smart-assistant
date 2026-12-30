@@ -196,6 +196,7 @@ export interface ComposeRunnerOptions {
 export interface ComposeResult {
   outputs: Array<{ name: string; path: string; bytes: number }>
   stdoutJson?: unknown
+  stderrText?: string
 }
 
 const MAGIC: Record<string, (b: Buffer) => boolean> = {
@@ -595,12 +596,16 @@ export class ComposeRunner {
       const outputs = await this.collectOutputs(outDir, cmd.outputs, cmd.perFileCapBytes)
       if (cmd.stdoutJson) {
         try {
-          return { outputs, stdoutJson: JSON.parse(stdout.text()) }
+          return {
+            outputs,
+            stdoutJson: JSON.parse(stdout.text()),
+            ...(cmd.captureStderr ? { stderrText: stderr.text() } : {}),
+          }
         } catch {
           throw new ComposeRunnerError('COMPOSE_OUTPUT', 'ffprobe did not return JSON')
         }
       }
-      return { outputs }
+      return cmd.captureStderr ? { outputs, stderrText: stderr.text() } : { outputs }
     } finally {
       stream?.destroy()
       // The concurrency slot and the disk reservation are released only once the container is
