@@ -193,6 +193,7 @@ async function handleDirector(
       pool: studio.pool,
       store: studio.workflowStore,
       blobs: studio.blobs,
+      compose: studio.compose,
       providers: studio.providers,
       creative: studio.creative,
       voiceService: getStudioVoiceService(studio),
