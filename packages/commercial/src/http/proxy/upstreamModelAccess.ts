@@ -61,7 +61,7 @@ export function canUseModel(deps: CanUseModelDeps, input: CanUseModelInput): boo
   const pricing = deps.pricing.get(canonical)
   if (!pricing) return false
   if (!pricing.enabled) return false
-  if (!allowsRemoteModel(pricing.model_id, pricing.placement, input)) return false
+  if (!allowsRemoteModel(pricing.model_id ?? canonical, pricing.placement, input)) return false
   // Retired task model: cc5 now uses a signed backend of the existing Sonnet model.
   if (isCc5TestModel(pricing.model_id)) return false
   if (isBoxGptWebModel(pricing.model_id)) {

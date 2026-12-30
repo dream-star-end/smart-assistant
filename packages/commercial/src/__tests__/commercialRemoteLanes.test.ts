@@ -97,6 +97,10 @@ test('commercial lane rechecks model grant before reuse, preheat and delegate; c
     create: options => {
       const uid = Number(options.env.OC_SELFHOST_REMOTE_POOL_V4_UID)
       return {
+        async prepare() { return assert.fail('must not prepare during a warm turn') },
+        async activate() { assert.fail('must not activate during a warm turn') },
+        async bindCreated() { assert.fail('must not bind during a warm turn') },
+        async release() { assert.fail('must not release an entire container') },
         async ensureLane(request) {
           assert.equal(request.uid, uid)
           return {
@@ -107,7 +111,7 @@ test('commercial lane rechecks model grant before reuse, preheat and delegate; c
           }
         },
         async releaseChat(id) { released.push(id) },
-      } as RemoteLaneRuntimePort
+      } satisfies RemoteLaneRuntimePort
     },
   })!
   const select = (patch: Partial<typeof req>) => selectMasterCc5Backend(runtime, { ...req, ...patch }, false, env)
