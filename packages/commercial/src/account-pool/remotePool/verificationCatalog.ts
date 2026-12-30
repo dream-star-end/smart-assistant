@@ -8,7 +8,7 @@
  */
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool, PoolClient } from 'pg'
-import type { UserModelAuthzLoader } from '../../auth/userModelAuthz.js'
+import { scopeFromAuthz, type UserModelAuthzLoader } from '../../auth/userModelAuthz.js'
 import {
   type ModelCapabilityProfile,
   type ModelCatalogEntry,
@@ -26,6 +26,8 @@ import {
 } from '../remoteBrainPool.js'
 import { resolveProbedUpstreamModel } from './modelResolution.js'
 import { loadRemoteDriverRegistry } from './registry.js'
+import { isCommercialDeployment, isCommercialRemotePoolEnabled } from '../../configRegistry/modelAvailability.js'
+import { verificationSponsorUid } from './verificationBudget.js'
 import { syncPoolBindingEnabledForCanonicalModel } from './logicalModelBindingsSync.js'
 
 function need(condition: unknown, code = 'REMOTE_VERIFICATION_CATALOG_INVALID'): asserts condition {
@@ -34,6 +36,7 @@ function need(condition: unknown, code = 'REMOTE_VERIFICATION_CATALOG_INVALID'):
 
 export interface CreateDriverVerificationCatalogInput {
   readonly pool: Pool
+  readonly sponsorUid?: 1 | 3
   readonly source: CatalogSource
   readonly loadAuthz: UserModelAuthzLoader
   readonly driverId: string
@@ -97,9 +100,12 @@ export function createDriverVerificationCatalog(
     async assertFresh(): Promise<ModelCatalogSnapshot> {
       await input.fence()
       const live = await input.source.assertFresh()
-      const authz = await input.loadAuthz(3n, live.securityEpoch)
+      const uid = verificationSponsorUid()
+      need((input.sponsorUid ?? 3) === uid, 'REMOTE_VERIFICATION_SPONSOR_DENIED')
+      const authz = await input.loadAuthz(BigInt(uid), live.securityEpoch)
       need(
-        authz.role === 'admin' && !authz.deniedModelIds?.has(input.canonicalModel),
+        authz.role === 'admin' && !authz.deniedModelIds?.has(input.canonicalModel) &&
+          (uid !== 1 || String(authz.uid) === String(uid)),
         'REMOTE_VERIFICATION_MODEL_DENIED',
       )
 
@@ -199,13 +205,18 @@ export function createDriverVerificationCatalog(
         promoLabel: priceRow.promo_label ? String(priceRow.promo_label) : null,
       }
 
-      return new ModelCatalogSnapshot({
+      const snapshot = new ModelCatalogSnapshot({
         entries: [entry],
         aliases: new Map(),
         pricing: new Map([[input.canonicalModel, pricingEntry]]),
         securityEpoch: live.securityEpoch,
         loadedAt: live.loadedAt,
       })
+      if (uid === 1) {
+        need(snapshot.canUseModel(scopeFromAuthz(uid, authz), input.canonicalModel),
+          'REMOTE_VERIFICATION_MODEL_DENIED')
+      }
+      return snapshot
     },
   }
 }
@@ -216,6 +227,55 @@ interface PlannedCatalogOfferSync {
   readonly prevState: 'staged' | 'active' | 'disabled'
   readonly nextState: 'staged' | 'active' | 'disabled'
   readonly isPureRemoteAutoRecovery: boolean
+}
+
+/**
+ * Production's app role cannot lock or mutate model_catalog. Only a separately
+ * staged, admin-priced row may go live through the existing pricing trigger.
+ * Keep temporary loss of supply separate from an administrator's disable: the
+ * V4 placement fence blocks new work until reverified. No legacy fallback.
+ */
+async function syncCommercialOffer(
+  runner: Pool | PoolClient, canonical: string,
+): Promise<string | null> {
+  if (!canonical.endsWith('-remote')) throw new Error('REMOTE_VERIFICATION_PLACEMENT_INVALID')
+  const result = await runner.query<{
+    entry_id: string; state: string; visibility: string; enabled: boolean
+  }>(
+    `SELECT c.entry_id::text, c.state, m.visibility, m.enabled
+       FROM model_catalog c JOIN model_pricing m ON m.model_id = c.model_id
+      WHERE c.model_id = $1 AND c.placement = 'remote_pool'
+        AND c.state IN ('active','staged','disabled')
+      FOR UPDATE OF m`, [canonical],
+  )
+  if (!result.rows.length) return null
+  need(result.rows.length === 1, 'REMOTE_VERIFICATION_CATALOG_INVALID')
+  const row = result.rows[0]!
+  if (row.state === 'disabled') return 'disabled'
+  need(row.visibility === 'admin' || row.visibility === 'hidden', 'REMOTE_VERIFICATION_MODEL_DENIED')
+  const supplied = isCommercialRemotePoolEnabled() &&
+    await countEligibleEnabledRemoteOffers(canonical, runner) > 0
+  if (row.state === 'staged' && supplied) {
+    // fn_model_pricing_enabled_route locks the catalog and bumps the security epoch.
+    // Guard the exact staged version and re-read the result before committing.
+    const activated = await runner.query(
+      `UPDATE model_pricing m SET enabled = TRUE, updated_at = NOW()
+        WHERE m.model_id = $1 AND NOT m.enabled AND m.visibility = 'admin'
+          AND m.input_per_mtok > 0 AND m.output_per_mtok > 0
+          AND EXISTS (SELECT 1 FROM model_catalog c
+                       WHERE c.entry_id = $2 AND c.model_id = m.model_id
+                         AND c.state = 'staged' AND c.placement = 'remote_pool')
+        RETURNING enabled`, [canonical, row.entry_id],
+    )
+    need(activated.rows[0]?.enabled === true, 'REMOTE_VERIFICATION_ACTIVATION_DENIED')
+    const active = await runner.query(
+      "SELECT 1 FROM model_catalog WHERE entry_id = $1 AND state = 'active' AND placement = 'remote_pool'",
+      [row.entry_id],
+    )
+    need(active.rows.length === 1, 'REMOTE_VERIFICATION_ACTIVATION_DENIED')
+  }
+  await syncPoolBindingEnabledForCanonicalModel(runner, canonical, supplied)
+  return supplied ? 'active' : row.state
 }
 
 export async function syncProfileOffersCatalogState(
@@ -246,6 +306,12 @@ export async function syncProfileOffersCatalogState(
     const planned: PlannedCatalogOfferSync[] = []
     await inCatalogOrder(offers, async (row) => {
       const canonicalModelId = String(row.canonical_model_id)
+      if (isCommercialDeployment()) {
+        need(inTransaction, 'REMOTE_VERIFICATION_TRANSACTION_REQUIRED')
+        const catalogState = await syncCommercialOffer(runner, canonicalModelId)
+        if (catalogState) results.push({ canonicalModelId, catalogState })
+        return
+      }
       const nextActive = await countEligibleEnabledRemoteOffers(canonicalModelId, runner)
       const catRes = await runner.query<{
         entry_id: string

@@ -1,7 +1,14 @@
+import { isDeepStrictEqual } from 'node:util'
 import { configRegistry } from '../../configRegistry/index.js'
+import { isCommercialDeployment, isCommercialRemotePoolEnabled, isSelfhostDeployment } from '../../configRegistry/modelAvailability.js'
 import { getPool } from '../../db/index.js'
 import type { QueryRunner } from '../../db/queries.js'
-import { codexExecutionReady, projectCodexRemoteCapabilities } from '../codexRemoteProfile.js'
+import {
+  codexExecutionReady,
+  projectCodexRemoteCapabilities,
+  projectCodexV4OfferCapabilities,
+  verifiedCodexOfferProbe,
+} from '../codexRemoteProfile.js'
 import {
   computeAggregatedRemoteCatalogState,
   countEligibleEnabledRemoteOffers,
@@ -178,6 +185,10 @@ export async function publishRemoteModelOffersWithDeps(
   if (!Array.isArray(input.offers) || input.offers.length === 0) {
     throw new Error('REMOTE_OFFERS_EMPTY')
   }
+  const commercial = isCommercialDeployment()
+  if (!isSelfhostDeployment() && !isCommercialRemotePoolEnabled()) {
+    throw new Error('REMOTE_POOL_EXECUTION_DISABLED')
+  }
   const executionEnabled = Boolean(
     input.allowActivateExecution ?? configRegistry.get<boolean>('remote_pool_execution_enabled'),
   )
@@ -202,7 +213,10 @@ export async function publishRemoteModelOffersWithDeps(
     if (policy?.probe === 'tmux' && profile.runner_mode !== policy.runner) {
       throw new Error('REMOTE_CC_PRINT_MODE_FORBIDDEN')
     }
-    if (nativeCatalog && !codexExecutionReady(profile)) {
+    const codexV4Probe = commercial && nativeCatalog && profile.driver_id != null
+      ? verifiedCodexOfferProbe(profile)
+      : null
+    if (nativeCatalog && !codexV4Probe && !codexExecutionReady(profile)) {
       throw new Error('CODEX_EXECUTION_NOT_READY')
     }
     const catalogEngine = catalogEngineForRemoteEngine(engine)
@@ -226,6 +240,7 @@ export async function publishRemoteModelOffersWithDeps(
       if (nativeCatalog && canonicalModelId !== `${upstreamModelId}-remote`) {
         throw new Error('CODEX_CANONICAL_MODEL_MISMATCH')
       }
+      const codexCapabilities = codexV4Probe ? projectCodexV4OfferCapabilities(codexV4Probe, upstreamModelId) : null
       const enabled = item.enabled !== false
       const remoteDisplayName = deps.formatRemoteDisplayName(
         baseDisplayName,
@@ -239,13 +254,16 @@ export async function publishRemoteModelOffersWithDeps(
       )
       // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Offer aliases may share a canonical ID; read current state between ordered upserts.
       const existingCat = await client.query(
-        `SELECT entry_id, state, engine, provider_id, upstream_model_id, capability_profile, pool_auto_disabled, updated_by FROM model_catalog WHERE model_id = $1 AND state IN ('active', 'disabled', 'staged') ORDER BY entry_id DESC LIMIT 1`,
+        `SELECT entry_id, state, engine, provider_id, upstream_model_id, capability_profile, pool_auto_disabled, updated_by, placement FROM model_catalog WHERE model_id = $1 AND state IN ('active', 'disabled', 'staged') ORDER BY entry_id DESC LIMIT 1`,
         [canonicalModelId],
       )
       const existingState =
         existingCat.rows.length > 0
           ? (String(existingCat.rows[0]!.state) as 'staged' | 'active' | 'disabled')
           : null
+      if (commercial && (existingState !== 'active' || existingCat.rows[0]?.placement !== 'remote_pool')) {
+        throw new Error('REMOTE_CONTROLLED_STAGING_REQUIRED')
+      }
       const existingPoolAutoDisabled =
         existingCat.rows.length > 0
           ? Boolean(existingCat.rows[0]!.pool_auto_disabled) ||
@@ -292,12 +310,26 @@ export async function publishRemoteModelOffersWithDeps(
       const basePricing = await client.query(
         `SELECT input_per_mtok, output_per_mtok, cache_read_per_mtok, cache_write_per_mtok,
                 multiplier, visibility, sort_order, default_effort, min_plan_code, promo_label
-           FROM model_pricing
-          WHERE model_id IN ($1, $2)
-          ORDER BY CASE WHEN model_id = $1 THEN 0 ELSE 1 END
+           FROM model_pricing p
+          WHERE p.model_id IN ($1, $2)
+            AND (NOT $3::boolean OR (
+              p.model_id = $1 AND p.enabled AND p.input_per_mtok > 0 AND p.output_per_mtok > 0
+              AND p.multiplier > 0 AND EXISTS (
+                SELECT 1 FROM model_catalog c
+                 WHERE c.model_id = p.model_id AND c.state = 'active'
+                   AND c.engine = $4 AND c.placement = 'local'
+              ) AND EXISTS (
+                SELECT 1 FROM model_pricing rp
+                 WHERE rp.model_id = $5 AND rp.enabled AND rp.input_per_mtok > 0
+                   AND rp.output_per_mtok > 0 AND rp.multiplier > 0
+                   AND rp.min_plan_code IS NOT DISTINCT FROM p.min_plan_code
+              )
+            ))
+          ORDER BY CASE WHEN p.model_id = $1 THEN 0 ELSE 1 END
           LIMIT 1`,
-        [baseSlug, upstreamModelId],
+        [baseSlug, upstreamModelId, commercial, catalogEngine, canonicalModelId],
       )
+      if (commercial && !basePricing.rows[0]) throw new Error('REMOTE_ACTIVE_BASE_PRICE_REQUIRED')
       if (nativeCatalog && !basePricing.rows[0]) throw new Error('CODEX_REMOTE_PRICE_REQUIRED')
       const bp = basePricing.rows[0] ?? {
         input_per_mtok: '300',
@@ -319,13 +351,15 @@ export async function publishRemoteModelOffersWithDeps(
       }>(
         `SELECT context_window, capability_profile
            FROM model_catalog
-          WHERE model_id IN ($1, $2)
-             OR (engine = $3 AND upstream_model_id = $4)
+          WHERE (model_id IN ($1, $2)
+             OR (engine = $3 AND upstream_model_id = $4))
+            AND (NOT $5::boolean OR (model_id = $1 AND state = 'active' AND engine = $3 AND placement = 'local'))
           ORDER BY CASE WHEN model_id = $1 THEN 0 ELSE 1 END, entry_id DESC
           LIMIT 1`,
-        [baseSlug, upstreamModelId, catalogEngine, upstreamModelId],
+        [baseSlug, upstreamModelId, catalogEngine, upstreamModelId, commercial],
       )
       const baseCatRow = baseCatalog.rows[0]
+      if (commercial && !baseCatRow) throw new Error('REMOTE_ACTIVE_BASE_PRICE_REQUIRED')
       const probedSnapshotModels = Array.isArray(profile.probe_snapshot?.models)
         ? (profile.probe_snapshot.models as Array<Record<string, any>>)
         : []
@@ -336,48 +370,14 @@ export async function publishRemoteModelOffersWithDeps(
         Number(baseCatRow?.context_window ?? 0) > 0
           ? Number(baseCatRow!.context_window)
           : (policy?.defaultWindow ?? 200000)
-      const capabilityProfile =
-        nativeCatalog
+      const capabilityProfile = codexCapabilities ??
+        (nativeCatalog
           ? projectCodexRemoteCapabilities(profile, upstreamModelId)
           : computeRemoteCapabilityProfileFromProbe({
               catalogEngine,
               baseCapabilityProfile: baseCatRow?.capability_profile,
               probedModel,
-            })
-      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Enable the transaction-local trigger guard for this pricing upsert only.
-      await client.query(`SELECT set_config('openclaude.catalog_sync', '1', true)`)
-      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Price each offer under its own trigger guard after recomputing eligibility.
-      await client.query(
-        `INSERT INTO model_pricing
-           (model_id, display_name, input_per_mtok, output_per_mtok, cache_read_per_mtok,
-            cache_write_per_mtok, multiplier, enabled, visibility, sort_order,
-            default_effort, min_plan_code, promo_label)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-         ON CONFLICT (model_id) DO UPDATE
-            SET display_name = EXCLUDED.display_name,
-                enabled = EXCLUDED.enabled,
-                updated_at = NOW()`,
-        [
-          canonicalModelId,
-          remoteDisplayName,
-          bp.input_per_mtok,
-          bp.output_per_mtok,
-          bp.cache_read_per_mtok,
-          bp.cache_write_per_mtok,
-          bp.multiplier,
-          aggregated.pricingEnabled,
-          bp.visibility ?? 'public',
-          Number(bp.sort_order ?? 250),
-          nativeCatalog
-            ? capabilityProfile.reasoning.codex_model_default
-            : (bp.default_effort ?? null),
-          bp.min_plan_code ?? null,
-          bp.promo_label ?? null,
-        ],
-      )
-      // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Restore the trigger guard before the next offer mutates eligibility.
-      await client.query(`SELECT set_config('openclaude.catalog_sync', '0', true)`)
-
+            }))
       const prevRow = existingCat.rows[0]
       const curState = prevRow
         ? (String(prevRow.state) as 'staged' | 'active' | 'disabled')
@@ -388,7 +388,9 @@ export async function publishRemoteModelOffersWithDeps(
         (String(prevRow.engine ?? '') !== catalogEngine ||
           String(prevRow.provider_id ?? '') !== providerId ||
           String(prevRow.upstream_model_id ?? '') !== upstreamModelId ||
-          JSON.stringify(prevRow.capability_profile ?? {}) !== JSON.stringify(capabilityProfile))
+          (commercial
+            ? !isDeepStrictEqual(prevRow.capability_profile, capabilityProfile)
+            : JSON.stringify(prevRow.capability_profile ?? {}) !== JSON.stringify(capabilityProfile)))
       const needsFreshCatalogEntry = prevRow === undefined
       const willInsertFresh =
         (needsFreshCatalogEntry || executionDrift) &&
@@ -400,6 +402,46 @@ export async function publishRemoteModelOffersWithDeps(
         (curState !== null &&
           curState !== aggregated.catalogState &&
           aggregated.catalogState !== 'staged')
+      // Commercial application credentials have read-only catalog access. The controlled
+      // staging + verification path owns all execution, plan and pricing changes.
+      if (commercial && (hasCatalogWrite || aggregated.catalogState !== 'active')) {
+        throw new Error('REMOTE_CONTROLLED_STAGING_REQUIRED')
+      }
+      if (!commercial) {
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Enable the transaction-local trigger guard for this pricing upsert only.
+        await client.query(`SELECT set_config('openclaude.catalog_sync', '1', true)`)
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Price each offer under its own trigger guard after recomputing eligibility.
+        await client.query(
+          `INSERT INTO model_pricing
+             (model_id, display_name, input_per_mtok, output_per_mtok, cache_read_per_mtok,
+              cache_write_per_mtok, multiplier, enabled, visibility, sort_order,
+              default_effort, min_plan_code, promo_label)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+           ON CONFLICT (model_id) DO UPDATE
+              SET display_name = EXCLUDED.display_name,
+                  enabled = EXCLUDED.enabled,
+                  updated_at = NOW()`,
+          [
+            canonicalModelId,
+            remoteDisplayName,
+            bp.input_per_mtok,
+            bp.output_per_mtok,
+            bp.cache_read_per_mtok,
+            bp.cache_write_per_mtok,
+            bp.multiplier,
+            aggregated.pricingEnabled,
+            bp.visibility ?? 'public',
+            Number(bp.sort_order ?? 250),
+            nativeCatalog
+              ? capabilityProfile.reasoning.codex_model_default
+              : (bp.default_effort ?? null),
+            bp.min_plan_code ?? null,
+            bp.promo_label ?? null,
+          ],
+        )
+        // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- Restore the trigger guard before the next offer mutates eligibility.
+        await client.query(`SELECT set_config('openclaude.catalog_sync', '0', true)`)
+      }
       plannedCatalogMutations.push({
         canonicalModelId,
         catalogEngine,
@@ -444,7 +486,17 @@ export async function publishRemoteModelOffersWithDeps(
       })
     }
 
-    await applyPublishedOfferCatalogMutations(client, plannedCatalogMutations)
+    if (commercial) {
+      // Tighten existing public rows outside catalog_sync so the pricing trigger
+      // fences old snapshots. Never widen an explicitly hidden offer on republish.
+      await client.query(
+        `UPDATE model_pricing SET visibility = 'admin', updated_at = NOW(), lock_version = lock_version + 1
+          WHERE model_id = ANY($1::text[]) AND visibility = 'public'`,
+        [published.map((offer) => offer.canonical_model_id)],
+      )
+    } else {
+      await applyPublishedOfferCatalogMutations(client, plannedCatalogMutations)
+    }
 
     await client.query('COMMIT')
     return published

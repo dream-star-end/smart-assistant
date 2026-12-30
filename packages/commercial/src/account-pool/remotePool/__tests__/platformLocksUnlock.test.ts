@@ -7,6 +7,7 @@ import {
   type RemoteProbeSnapshot,
 } from '@openclaude/protocol'
 import { computeRemoteCapabilityProfileFromProbe } from '../../remoteBrainPool.js'
+import { configureModelAvailability } from '../../../billing/modelAvailability.js'
 import { computeProbeFingerprintTs } from '../driftCoordinator.js'
 import {
   computeRemoteSlotGroupId,
@@ -14,6 +15,7 @@ import {
   type PlaceRemoteDriverLaneOptions,
 } from '../placement.js'
 import { loadRemoteDriverRegistry } from '../registry.js'
+import { selectSelfhostRemoteDriverViaUnifiedRouter } from '../remoteDriverRouterSelection.js'
 
 function makeHealthyCandidateRow(args: {
   readonly profileId: string
@@ -565,4 +567,82 @@ describe('OCV5-890 Wave 3: platformLocksUnlock', () => {
       /REMOTE_LANE_CAPACITY_EXHAUSTED/,
     )
   })
+})
+
+// Boot identity is intentionally immutable: install it after the legacy placement controls.
+it('commercial shared nodes isolate sticky state and slot groups from selfhost and other users', async () => {
+  const nowMs = Date.parse('2026-11-25T12:00:00.000Z')
+  const sessionKey = 'a'.repeat(512)
+  const legacyGroup = computeRemoteSlotGroupId('42', sessionKey)
+  const legacyHome = computeStickyHomeKey(sessionKey)
+  const row = makeHealthyCandidateRow({
+    profileId: 'prof-shared',
+    nodeId: 'node-shared',
+    driverId: 'antigravity',
+    engine: 'antigravity',
+    profileName: 'agy-shared',
+    canonicalModel: 'antigravity-gemini-4-carbon-remote',
+    upstreamModel: 'gemini-4-carbon',
+    nowMs,
+  })
+  const place = (uid: string, key: string, override = false) =>
+    placeRemoteDriverLane(
+      {
+        uid,
+        containerDbId: '99',
+        dockerId: 'a'.repeat(64),
+        sessionKey: key,
+        slotGroupSessionKey: sessionKey,
+        canonicalModel: row.canonical_model_id,
+        driverId: row.driver_id,
+        ...(override ? { driverContext: { stickyHomeKey: legacyHome, accountHome: '/invalid' } } : {}),
+      },
+      { pool: makeMockPlacementPool({ candidates: [row] }), now: () => nowMs },
+    )
+
+  const legacy = await place('42', sessionKey)
+  assert.equal(legacy.spec.driverContext.stickyHomeKey, legacyHome)
+  assert.equal(legacy.spec.manifest.slotGroupId, legacyGroup)
+  configureModelAvailability({
+    status: 'ok', flavor: 'commercial', deployEnv: 'prod', manifestPath: '/test/flavor.manifest.json',
+    manifest: {
+      schema: 1, flavor: 'commercial', builder: 'deploy-v5.sh', sourceCommit: 'a'.repeat(40),
+      expectedHosts: [], expectedRoots: [], expectedDbNames: [], guardGeneration: 1,
+    },
+  })
+  row.key_id = 'oc-rpool-prod-shared'
+  const prod = await place('42', sessionKey)
+  assert.notEqual(prod.spec.manifest.root, legacy.spec.manifest.root)
+  assert.notEqual(prod.spec.manifest.slotGroupId, legacyGroup)
+  assert.notEqual(prod.spec.driverContext.stickyHomeKey, legacyHome)
+  assert.match(String(prod.spec.driverContext.stickyHomeKey), /^s-[a-f0-9]{16}$/)
+  assert.match(String(prod.spec.manifest.slotGroupId), /^sg-[a-f0-9]{16}$/)
+  const override = await place('42', sessionKey, true)
+  assert.equal(override.spec.driverContext.stickyHomeKey, prod.spec.driverContext.stickyHomeKey)
+  assert.equal(override.spec.driverContext.accountHome, '/home/openclaude')
+  assert.equal(override.spec.manifest.slotGroupId, prod.spec.manifest.slotGroupId)
+  const otherUid = await place('43', sessionKey)
+  assert.notEqual(otherUid.spec.driverContext.stickyHomeKey, prod.spec.driverContext.stickyHomeKey)
+  assert.notEqual(otherUid.spec.manifest.slotGroupId, prod.spec.manifest.slotGroupId)
+  const worker = await place('42', 'other-session')
+  assert.notEqual(worker.spec.driverContext.stickyHomeKey, prod.spec.driverContext.stickyHomeKey)
+  assert.equal(worker.spec.manifest.slotGroupId, prod.spec.manifest.slotGroupId)
+  let queriedGroup: unknown
+  const routerPool = {
+    async query(sql: string, params: unknown[]) {
+      if (sql.includes('remote_model_offers')) return { rows: [{ ...row, active_slots: row.max_concurrent_lanes }] }
+      if (sql.includes('SELECT DISTINCT profile_id')) {
+        queriedGroup = params[1]
+        return { rows: queriedGroup === prod.spec.manifest.slotGroupId ? [{ profile_id: row.profile_id }] : [] }
+      }
+      return { rows: [] }
+    },
+  } as unknown as Pool
+  const selected = await selectSelfhostRemoteDriverViaUnifiedRouter(routerPool, {
+    remotePoolV4: true, uid: '42', sessionKey: 'other-session', slotGroupSessionKey: sessionKey,
+    slotGroupId: legacyGroup, canonicalModel: row.canonical_model_id, engine: 'antigravity',
+  })
+  assert.equal(queriedGroup, worker.spec.manifest.slotGroupId)
+  assert.equal(selected.slotGroupId, worker.spec.manifest.slotGroupId)
+  assert.equal(selected.coLocatedWithParentSlot, true)
 })

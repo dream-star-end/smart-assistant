@@ -28,6 +28,7 @@ import { isCc5TestModel, isBoxGptWebModel } from '@openclaude/protocol'
 import { isBoxGptWebAllowedUser } from '../../cursor/access.js'
 import type { PricingCache } from '../../billing/pricing.js'
 import { canonicalizeModelId } from '../../configRegistry/pricingAliases.js'
+import { allowsRemoteModel } from '../../configRegistry/modelAvailability.js'
 import { meetsMinPlan } from '../../providers/modelAccess.js'
 
 export interface CanUseModelDeps {
@@ -60,6 +61,7 @@ export function canUseModel(deps: CanUseModelDeps, input: CanUseModelInput): boo
   const pricing = deps.pricing.get(canonical)
   if (!pricing) return false
   if (!pricing.enabled) return false
+  if (!allowsRemoteModel(pricing.model_id, pricing.placement, input)) return false
   // Retired task model: cc5 now uses a signed backend of the existing Sonnet model.
   if (isCc5TestModel(pricing.model_id)) return false
   if (isBoxGptWebModel(pricing.model_id)) {

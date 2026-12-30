@@ -1,3 +1,4 @@
+import '../../../__tests__/helpers/selfhostRemoteModels.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { defaultCutoverInFlightTracker as tracker } from '../../../logging/cutoverInFlight.js'

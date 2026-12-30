@@ -1,7 +1,7 @@
 /**
  * Generic `remote-driver-v4` lane placement and binding lifecycle (`AC-4`, `AC-5`, `AC-6`).
  */
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
@@ -28,6 +28,7 @@ import {
   REMOTE_NATIVE_BILLING_RECOVERY_VERSION,
 } from '../../types/remoteBillingContext.js'
 import { configRegistry } from '../../configRegistry/index.js'
+import { isCommercialDeployment } from '../../configRegistry/modelAvailability.js'
 import { getPool } from '../../db/index.js'
 import { remoteNodeExecKeyDir } from '../remoteBrainPool.js'
 import type { RemoteReleaseDrainCoordinator } from './drainGate.js'
@@ -50,7 +51,9 @@ import {
   legacyProfileEngineForAuthority,
   loadRemoteDriverRegistry,
 } from './registry.js'
+import { computeRemoteSlotGroupId } from './remoteDriverRouterSelection.js'
 import { syncRemoteProfileSlotCountsInTx } from './placementLifecycle.js'
+export { computeRemoteSlotGroupId }
 export {
   recordRemoteDriverLaneState,
   recordRemoteDriverStartAttempt,
@@ -62,22 +65,6 @@ const SHA256_RE = /^[a-f0-9]{64}$/
 const STICKY_HOME_DRIVERS = new Set(['antigravity'])
 export const SLOT_GROUP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 export const MAX_LANES_PER_SLOT_GROUP = 24
-
-/**
- * Deterministically derives the remote-pool concurrency slot group ID from `(uid, rootSessionKey)`.
- * A coordinator session and its verified swarm/delegate child lanes share one `slotGroupId` so the
- * entire swarm consumes a single profile concurrency slot while node memory/tasks remain per-lane.
- */
-export function computeRemoteSlotGroupId(
-  uid: number | string | bigint,
-  rootSessionKey: string,
-): string {
-  const digest = createHash('sha256')
-    .update(`remote-slot-group:v1:${String(uid)}:${rootSessionKey}`)
-    .digest('hex')
-    .slice(0, 16)
-  return `sg-${digest}`
-}
 
 function need(condition: unknown, code = 'REMOTE_DRIVER_PLACEMENT_INVALID'): asserts condition {
   if (!condition) throw new Error(code)
@@ -92,6 +79,11 @@ export function resolveRemoteDriverV4ExecKeyPath(
   need(/^[a-z0-9][a-z0-9_-]{0,31}$/.test(driverId), 'REMOTE_DRIVER_ID_INVALID')
   const fileName = `v4_${driverId}_id_ed25519`
   const perNodePath = join(remoteNodeExecKeyDir(keyId, baseKeyDir), fileName)
+  if (isCommercialDeployment()) {
+    need(/^oc-rpool-prod-[a-z0-9-]{1,32}$/.test(keyId), 'REMOTE_KEY_ID_INVALID')
+    // Never fall back to a shared or personal key on missing commercial credentials.
+    return perNodePath
+  }
   const sharedV4Path = join(remoteNodeExecKeyDir('rpoolv4', baseKeyDir), fileName)
   if (!existsSync(perNodePath) && existsSync(sharedV4Path)) {
     return sharedV4Path
@@ -702,14 +694,27 @@ export async function placeRemoteDriverLane(
         mergedDriverContext = {
           ...defaultNodeCtx,
           ...manifestDriverCtx,
-          ...(input.driverContext ?? {}),
+          // Commercial nodes must use the commissioned account and paths, never caller overrides.
+          ...(isCommercialDeployment() ? {} : input.driverContext),
         }
         if (reg.driverId === 'cc' && !mergedDriverContext.bridgeFiles) {
           mergedDriverContext.bridgeFiles = defaultNodeCtx.bridgeFiles
         }
       }
-      if (STICKY_HOME_DRIVERS.has(reg.driverId) && mergedDriverContext.stickyHomeKey === undefined) {
-        mergedDriverContext.stickyHomeKey = computeStickyHomeKey(effectiveSessionKey)
+      if (STICKY_HOME_DRIVERS.has(reg.driverId)) {
+        if (isCommercialDeployment()) {
+          // This directory carries per-session tool and hook configs. Never share it even for
+          // equal uids/session keys across deployments, or trust a profile-level home override.
+          const digest = remoteCanonicalSha256({
+            domain: 'oc-sticky-home-commercial-v1',
+            uid: uidStr,
+            // Keep the protocol's length and control-character checks.
+            home: computeStickyHomeKey(effectiveSessionKey),
+          })
+          mergedDriverContext.stickyHomeKey = `s-${digest.slice(0, 16)}`
+        } else if (mergedDriverContext.stickyHomeKey === undefined) {
+          mergedDriverContext.stickyHomeKey = computeStickyHomeKey(effectiveSessionKey)
+        }
       }
 
       const spec: RemotePoolLaneSpec = Object.freeze({

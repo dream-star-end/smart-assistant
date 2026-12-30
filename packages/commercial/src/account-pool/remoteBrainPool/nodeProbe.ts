@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isSelfhostDeployment } from '../../configRegistry/modelAvailability.js'
 import { getPool } from '../../db/index.js'
 import { query, type QueryRunner } from '../../db/queries.js'
 import { countEligibleEnabledRemoteOffers } from '../remoteBrainPoolAvailability.js'
@@ -143,7 +144,7 @@ export async function probeRemoteAgentNodeLiveWithDeps(
         sshHost: String(nodeRow.ssh_host),
         sshPort: Number(nodeRow.ssh_port ?? 22),
         expectedHostKeyFp: String(nodeRow.host_key_fp),
-        candidateKnownHostsFiles: [cc5Kh],
+        candidateKnownHostsFiles: isSelfhostDeployment() ? [cc5Kh] : [],
       })
 
       const sshHost = String(nodeRow.ssh_host)
@@ -208,7 +209,7 @@ export async function probeRemoteAgentNodeLiveWithDeps(
         }
       } catch (muxErr: any) {
         const muxMsg = String(muxErr?.message ?? '')
-        if (muxMsg.includes('CC5_SSH_COMMAND_REJECTED')) {
+        if (isSelfhostDeployment() && muxMsg.includes('CC5_SSH_COMMAND_REJECTED')) {
           await runCc5LegacyReadonlyProbeOnce({
             sshHost,
             sshPort,

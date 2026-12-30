@@ -1,5 +1,6 @@
 /** Dedicated TEST_DATABASE_URL only. Real PG migrations, locks, journals, usage/ledger and balances. */
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
 import { after, before, test } from 'node:test'
 import { existsSync,readFileSync,mkdtempSync,mkdirSync,writeFileSync,rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

@@ -1,6 +1,7 @@
 /** Real octest PG admission/CAS and settlement. No production DB or node is contacted. */
 import { installMasterRemotePoolPorts } from '../bootstrap/remotePoolBindings.js'
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
 import { before,after,test } from 'node:test'
 import { Pool } from 'pg'
 import { generateKeyPairSync,randomUUID,sign } from 'node:crypto'
@@ -34,7 +35,7 @@ let dockerRunning=true
 // state and optional image/labels for staleness; absent fields stay undefined.
 const docker={getContainer:(id:string)=>({inspect:async()=>({Id:id,State:{Running:dockerRunning},Config:{Image:'fixture'},
   Image:'sha256:fixture',Mounts:[],HostConfig:{}})})}
-const container=makeAdminCommissionContainerSource({pool,docker} as unknown as V3SupervisorDeps)
+const container=makeAdminCommissionContainerSource({pool,docker} as unknown as V3SupervisorDeps,3)
 const probe={probe_schema_version:2,source:'codex-app-server:model/list',freshness:'cli-observed',auth_present:true,account_observed:true,models_observed:true,
   snapshot_sha256:'c'.repeat(64),execution_snapshot:{version:1,controllerSha256:controllerSha(),cliSha256:'a'.repeat(64),nativeSha256:'b'.repeat(64),
     modelList:[{model:'gpt-6-luna',supportedReasoningEfforts:[{reasoningEffort:'low'}],defaultReasoningEffort:'low'}],modelCatalog:{models:[{slug:'gpt-6-luna'}]}}}

@@ -214,6 +214,7 @@ test('POST /api/sessions/preheat preheats remote_pool lane via attached transpor
         driverId: 'antigravity',
       }),
       remotePoolPreheatTransport: transport,
+      isSelfhostV5: true,
       preheatRemoteSession: (input, _runner, opts) =>
         preheatRemotePoolSession(input, fakeRunner as never, opts),
       preheatUserContainer: async (args) => {

@@ -1,6 +1,6 @@
 import type { Pool } from 'pg'
 import { DEFAULT_MAX_PROBE_AGE_MS } from './driftCoordinator.js'
-import type { RemoteDriverVerificationPolicy } from './verificationBudget.js'
+import { type RemoteDriverVerificationPolicy, verificationSponsorUid } from './verificationBudget.js'
 import { proveVerificationRuntime } from './verificationRuntimeProof.js'
 import type { DriverVerificationExecutorDeps } from './verificationTypes.js'
 
@@ -62,6 +62,7 @@ export async function queueRecoveredRuntimeVerification(
   const bound = policy.authorizedProfiles[target.profileId]
   if (!policy.autoVerifyEnabled || !bound || !policy.allowedCanonicalModels[bound.driverId] ||
       !target.observedAuthEpoch || target.observedAuthEpoch !== bound.authEpoch || closing()) return null
+  if ((deps.containerSource.sponsorUid ?? 3) !== policy.uid || policy.uid !== verificationSponsorUid()) return null
   const args = [
     target.profileId, target.fingerprint, target.readyGeneration, suiteDigest,
     bound.authEpoch, bound.driverId, bound.accountFingerprint, bound.policySha256, policy.maxRunsPerDay,

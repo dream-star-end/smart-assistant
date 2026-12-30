@@ -1,3 +1,4 @@
+import { isCommercialDeployment } from '../configRegistry/modelAvailability.js'
 import { type RemoteDriverRegistryEntry, loadRemoteDriverRegistry } from './remotePool/registry.js'
 import { verifyProfileReadyForV4, DEFAULT_MAX_PROBE_AGE_MS } from './remotePool/driftCoordinator.js'
 import { type QueryRunner, query } from '../db/queries.js'
@@ -45,7 +46,7 @@ export async function countEligibleEnabledRemoteOffers(
   canonicalModelId: string,
   runner?: QueryRunner,
 ): Promise<number> {
-  const legacyRes = await query<{ cnt: string }>(
+  const legacyRes = isCommercialDeployment() ? null : await query<{ cnt: string }>(
     `SELECT COUNT(*)::text AS cnt
        FROM remote_model_offers o
        JOIN remote_agent_profiles p ON p.id = o.profile_id
@@ -70,7 +71,7 @@ export async function countEligibleEnabledRemoteOffers(
     [canonicalModelId],
     runner,
   )
-  let total = Number(legacyRes.rows[0]?.cnt ?? 0)
+  let total = Number(legacyRes?.rows[0]?.cnt ?? 0)
 
   const v4Rows = (
     await query<Record<string, any>>(

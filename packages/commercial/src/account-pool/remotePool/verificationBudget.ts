@@ -16,6 +16,8 @@ import {
  */
 import type { Pool, PoolClient } from 'pg'
 import { remoteDriverVerificationPolicySchema } from '../../configRegistry/index.js'
+import { isSelfhostDeployment } from '../../configRegistry/modelAvailability.js'
+import { isCommercialRemotePoolEnabled } from './remotePoolV4Gate.js'
 
 export const REMOTE_DRIVER_VERIFICATION_POLICY_KEY = 'remote_driver_verification_policy'
 const ADVISORY_LOCK_KEY = 'remote-driver-verify-budget'
@@ -36,7 +38,7 @@ export interface AuthorizedVerificationProfileBinding {
 
 export interface RemoteDriverVerificationPolicy {
   readonly version: 1
-  readonly uid: 3
+  readonly uid: 1 | 3
   readonly autoVerifyEnabled: boolean
   readonly effort: 'low'
   readonly maxPaidTurnsPerRun: number
@@ -121,14 +123,28 @@ function validateBinding(raw: unknown): AuthorizedVerificationProfileBinding {
   }
 }
 
-export function normalizeVerificationPolicy(raw: unknown): RemoteDriverVerificationPolicy {
+// Only bootstrap chooses the owner. A caller-supplied UID, a model grant or another
+// administrator's role can never select the account paying for a verification.
+export function verificationSponsorUid(): 1 | 3 {
+  if (isSelfhostDeployment()) return 3
+  need(isCommercialRemotePoolEnabled(1), 'REMOTE_VERIFICATION_SPONSOR_DENIED')
+  return 1
+}
+
+export function normalizeVerificationPolicy(raw: unknown, uid: 1 | 3 = 3): RemoteDriverVerificationPolicy {
+  // Unlike the historical selfhost policy, production requires a complete,
+  // explicitly saved budget. Never fill missing models from the personal pool.
+  if (uid === 1) {
+    const parsed = remoteDriverVerificationPolicySchema.safeParse(raw)
+    need(parsed.success && parsed.data.uid === uid, 'REMOTE_VERIFICATION_POLICY_INVALID')
+  }
   if (raw === undefined || raw === null) {
     return DEFAULT_VERIFICATION_POLICY
   }
   need(typeof raw === 'object' && !Array.isArray(raw), 'REMOTE_VERIFICATION_POLICY_INVALID')
   const r = raw as Record<string, unknown>
   if (r.version !== undefined) need(r.version === 1, 'REMOTE_VERIFICATION_POLICY_INVALID')
-  if (r.uid !== undefined) need(r.uid === 3, 'REMOTE_VERIFICATION_POLICY_INVALID')
+  if (r.uid !== undefined) need(r.uid === uid, 'REMOTE_VERIFICATION_POLICY_INVALID')
   if (r.effort !== undefined) need(r.effort === 'low', 'REMOTE_VERIFICATION_POLICY_INVALID')
 
   const autoVerifyEnabled =
@@ -176,7 +192,7 @@ export function normalizeVerificationPolicy(raw: unknown): RemoteDriverVerificat
   )
 
   const allowedCanonicalModels: Record<string, string> = {
-    ...DEFAULT_VERIFICATION_POLICY.allowedCanonicalModels,
+    ...(uid === 3 ? DEFAULT_VERIFICATION_POLICY.allowedCanonicalModels : {}),
   }
   if (r.allowedCanonicalModels !== undefined) {
     need(
@@ -205,13 +221,14 @@ export function normalizeVerificationPolicy(raw: unknown): RemoteDriverVerificat
     for (const [k, v] of Object.entries(r.authorizedProfiles as Record<string, unknown>)) {
       const parsed = validateBinding(v)
       need(parsed.profileId === k, 'REMOTE_VERIFICATION_POLICY_INVALID')
+      if (uid === 1) need(parsed.authorizedByUid === uid, 'REMOTE_VERIFICATION_SPONSOR_DENIED')
       authorizedProfiles[k] = parsed
     }
   }
 
   return Object.freeze({
     version: 1,
-    uid: 3,
+    uid,
     autoVerifyEnabled,
     effort: 'low',
     maxPaidTurnsPerRun,
@@ -225,7 +242,20 @@ export function normalizeVerificationPolicy(raw: unknown): RemoteDriverVerificat
   })
 }
 
-export async function loadVerificationPolicy(pool: Pool): Promise<RemoteDriverVerificationPolicy> {
+async function loadCommercialVerificationPolicy(pool: Pool | PoolClient): Promise<RemoteDriverVerificationPolicy> {
+  const res = await pool.query<{ value: unknown }>(
+    `SELECT s.value FROM system_settings s
+       JOIN users u ON u.id = s.updated_by
+      WHERE s.key = $1 AND u.id = $2 AND u.role = 'admin'
+        AND u.status = 'active' AND u.deleted_at IS NULL`,
+    [REMOTE_DRIVER_VERIFICATION_POLICY_KEY, 1],
+  )
+  need(res.rows.length === 1, 'REMOTE_VERIFICATION_POLICY_NOT_AUTHORIZED')
+  return normalizeVerificationPolicy(res.rows[0]!.value, 1)
+}
+
+export async function loadVerificationPolicy(pool: Pool | PoolClient): Promise<RemoteDriverVerificationPolicy> {
+  if (verificationSponsorUid() === 1) return loadCommercialVerificationPolicy(pool)
   const res = await pool.query<{ value: unknown }>(
     'SELECT value FROM system_settings WHERE key = $1 LIMIT 1',
     [REMOTE_DRIVER_VERIFICATION_POLICY_KEY],
@@ -249,6 +279,8 @@ export async function upsertVerificationPolicy(
   updatedByUid = 3,
   checkLocked?: (client: PoolClient, current: RemoteDriverVerificationPolicy) => Promise<void>,
 ): Promise<RemoteDriverVerificationPolicy> {
+  const uid = verificationSponsorUid()
+  if (uid === 1) need(updatedByUid === uid, 'REMOTE_VERIFICATION_SPONSOR_DENIED')
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -258,10 +290,26 @@ export async function upsertVerificationPolicy(
       [REMOTE_DRIVER_VERIFICATION_POLICY_KEY],
     )
     const beforeValue = existingRes.rows.length > 0 ? existingRes.rows[0]!.value : null
-    const current =
-      existingRes.rows.length > 0
-        ? normalizeVerificationPolicy(beforeValue)
-        : DEFAULT_VERIFICATION_POLICY
+    let current: RemoteDriverVerificationPolicy
+    if (uid === 1) {
+      const owner = await client.query(
+        "SELECT 1 FROM users WHERE id = $1 AND role = 'admin' AND status = 'active' AND deleted_at IS NULL",
+        [uid],
+      )
+      need(owner.rows.length === 1, 'REMOTE_VERIFICATION_SPONSOR_DENIED')
+      if (existingRes.rows.length > 0) {
+        current = await loadCommercialVerificationPolicy(client)
+      } else {
+        // Cutover/auto-sync must never bootstrap a paid policy implicitly.
+        need(patch.maxCreditsPerRun !== undefined && patch.maxCreditsPerDay !== undefined &&
+          patch.maxPaidTurnsPerRun !== undefined && patch.authorizedProfiles === undefined &&
+          Object.keys(patch.allowedCanonicalModels ?? {}).length > 0,
+          'REMOTE_VERIFICATION_POLICY_REQUIRED')
+        current = { ...DEFAULT_VERIFICATION_POLICY, uid, autoVerifyEnabled: false, allowedCanonicalModels: {} }
+      }
+    } else {
+      current = normalizeVerificationPolicy(beforeValue)
+    }
     // A confirmed reverify may have spent seconds probing. Compare against the
     // actual locked policy, not the snapshot from before the probe.
     if (checkLocked) await checkLocked(client, current)
@@ -276,7 +324,7 @@ export async function upsertVerificationPolicy(
         ...current.authorizedProfiles,
         ...(patch.authorizedProfiles ?? {}),
       },
-    })
+    }, uid)
     remoteDriverVerificationPolicySchema.parse(merged)
     const description =
       'OCV5-749 R12 remote driver commissioning & drift verification budget/authorization policy'
@@ -411,7 +459,7 @@ export async function assertVerificationRunAuthorized(
     'REMOTE_VERIFICATION_MODEL_NOT_ALLOWED',
   )
 
-  const requireBoundProfile = !options?.allowManualUnbound
+  const requireBoundProfile = policy.uid === 1 || !options?.allowManualUnbound
   if (requireBoundProfile) {
     const profileId = String(row.profile_id)
     const bound = policy.authorizedProfiles[profileId]
@@ -447,6 +495,8 @@ export async function admitVerificationTurnBudget(
   input: {
     readonly runId: string
     readonly requestId: string
+    readonly runPolicy?: RemoteDriverVerificationPolicy
+    readonly profileId?: string
     readonly reserveCredits?: number
     readonly executionSpan?: Partial<ExecutionSpanDescriptor>
     readonly shutdownCtx?: unknown
@@ -468,16 +518,6 @@ export async function admitVerificationTurnBudget(
       (span.verificationRunId === undefined || span.verificationRunId === input.runId),
     'REMOTE_VERIFICATION_REQUEST_SCOPE_INVALID',
   )
-  const policy = await loadVerificationPolicy(pool)
-  const reserveCredits =
-    input.reserveCredits === undefined
-      ? policy.perTurnReservationCredits
-      : validatePositiveInt(
-          input.reserveCredits,
-          1,
-          policy.maxCreditsPerRun,
-          'REMOTE_VERIFICATION_POLICY_INVALID',
-        )
   need(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.runId),
     'REMOTE_VERIFICATION_RUN_ID_INVALID',
@@ -487,6 +527,32 @@ export async function admitVerificationTurnBudget(
   try {
     await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [ADVISORY_LOCK_KEY])
+    // Re-read after the writer lock on *every* paid turn. A policy deletion,
+    // sponsor suspension or revoked/rebound profile must stop a running suite.
+    const policy = await loadVerificationPolicy(client)
+    if (policy.uid === 1 || input.runPolicy?.uid === 1) {
+      const previous = input.runPolicy
+      const id = input.profileId
+      need(previous?.uid === 1 && policy.uid === previous.uid && id,
+        'REMOTE_VERIFICATION_SPONSOR_DENIED')
+      const before = previous.authorizedProfiles[id]
+      const current = policy.authorizedProfiles[id]
+      need(before && current && current.driverId === before.driverId &&
+        current.accountFingerprint === before.accountFingerprint &&
+        current.authEpoch === before.authEpoch && current.policySha256 === before.policySha256 &&
+        policy.allowedCanonicalModels[current.driverId] === previous.allowedCanonicalModels[current.driverId] &&
+        (!previous.autoVerifyEnabled || policy.autoVerifyEnabled),
+        'REMOTE_VERIFICATION_POLICY_BINDING_CHANGED')
+    }
+    const reserveCredits =
+      input.reserveCredits === undefined
+        ? policy.perTurnReservationCredits
+        : validatePositiveInt(
+            input.reserveCredits,
+            1,
+            policy.maxCreditsPerRun,
+            'REMOTE_VERIFICATION_POLICY_INVALID',
+          )
 
     // B5 Trust Boundary: count ONLY server-bound verification run turns (`remote_driver_verification_runs`
     // membership + verification `policy.uid` + non-delegate owner + server-minted `rdv-<runId>-%`

@@ -2,6 +2,8 @@
 /**
  * Operator CLI client for `remote-driver-v4` commissioning, cutover, policy management,
  * reverification, and rollback (`OCV5-749`, R12).
+ * policy-set accepts one --allowed-model <driver>:<canonical-remote> per driver.
+ * This sets the probe model only; profile authorization remains a server-side operation.
  *
  * Security:
  * - Only HTTPS or loopback HTTP (`127.0.0.1` / `localhost` / `[::1]`) allowed
@@ -11,6 +13,7 @@
 import { lstatSync, readFileSync } from 'node:fs'
 
 const UUID_RE = /^[a-f0-9-]{36}$/i
+const PROBE_MODEL = /^(codex:gpt-|cc:claude-|antigravity:antigravity-)[a-z0-9]+(?:[._-][a-z0-9]+)*-remote$/
 
 function fail(msg: string): never {
   process.stderr.write(`${msg}
@@ -89,6 +92,7 @@ function parseArgs(argv: string[]) {
   let maxCreditsPerDay: number | undefined
   let maxPaidTurnsPerRun: number | undefined
   let autoVerifyEnabled: boolean | undefined
+  const allowedCanonicalModels: Record<string, string> = {}
 
   const positional: string[] = []
   for (let i = 0; i < argv.length; i++) {
@@ -103,6 +107,15 @@ function parseArgs(argv: string[]) {
     else if (a === '--max-paid-turns-per-run' && argv[i + 1])
       maxPaidTurnsPerRun = Number(argv[++i]!)
     else if (a === '--auto-verify-enabled' && argv[i + 1]) autoVerifyEnabled = argv[++i]! === 'true'
+    else if (a === '--allowed-model') {
+      const value = argv[++i]
+      if (!value || !PROBE_MODEL.test(value) || value.endsWith('-remote-remote')) {
+        fail('--allowed-model requires a matching codex:gpt-…, cc:claude-… or antigravity:antigravity-… canonical ending in -remote')
+      }
+      const [driver, model] = value.split(':')
+      if (Object.hasOwn(allowedCanonicalModels, driver!)) fail('Duplicate --allowed-model driver')
+      allowedCanonicalModels[driver!] = model!
+    }
     else if (a === '--wait') wait = true
     else if (!a.startsWith('-')) positional.push(a)
     else fail(`Unknown flag: ${a}`)
@@ -112,6 +125,9 @@ function parseArgs(argv: string[]) {
   if (!subcommand)
     fail('Subcommand required: policy-get|policy-set|cutover|reverify|revert|profile-status')
   if (!urlStr || !tokenFile) fail('--url and --token-file are required')
+  if (Object.keys(allowedCanonicalModels).length && subcommand !== 'policy-set') {
+    fail('--allowed-model is only valid for policy-set')
+  }
 
   return {
     subcommand,
@@ -125,6 +141,7 @@ function parseArgs(argv: string[]) {
     maxCreditsPerDay,
     maxPaidTurnsPerRun,
     autoVerifyEnabled,
+    allowedCanonicalModels,
   }
 }
 
@@ -145,6 +162,7 @@ async function main() {
     if (args.maxCreditsPerDay !== undefined) patch.maxCreditsPerDay = args.maxCreditsPerDay
     if (args.maxPaidTurnsPerRun !== undefined) patch.maxPaidTurnsPerRun = args.maxPaidTurnsPerRun
     if (args.autoVerifyEnabled !== undefined) patch.autoVerifyEnabled = args.autoVerifyEnabled
+    if (Object.keys(args.allowedCanonicalModels).length) patch.allowedCanonicalModels = args.allowedCanonicalModels
     const { json } = await apiJson(args.url, args.token, 'POST', `${base}/policy`, patch)
     process.stdout.write(`${JSON.stringify(json, null, 2)}
 `)

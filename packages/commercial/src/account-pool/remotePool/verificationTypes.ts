@@ -86,7 +86,7 @@ export interface DriverVerificationExecutorDeps {
   readonly signer: AuthoritySigner
   readonly loadUserModelAuthz: UserModelAuthzLoader
   readonly log: Logger
-  readonly containerSource: CommissionContainerSource
+  readonly containerSource: CommissionContainerSource & { readonly sponsorUid?: 1 | 3 }
   readonly evidenceRoot?: string
   readonly registryPath?: string
   readonly fixtures?: DriverVerificationTestFixtures

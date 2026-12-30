@@ -2,6 +2,7 @@
  * Positive & negative controls closing Batch 2 R1 audit blockers B2-R1-01..04 (OCV5-928).
  */
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

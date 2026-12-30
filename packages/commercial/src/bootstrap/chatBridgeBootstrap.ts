@@ -105,7 +105,7 @@ import { resolveContainerLinkEndpoint } from "../ws/containerLinkEndpoint.js";
 import { createFrontendBuildProbe } from "../ws/frontendBuild.js";
 import { recoveryDecisionFrame } from "../ws/recoveryPresentation.js";
 import { readRemoteCodexOptions } from "../account-pool/codexRemoteProfile.js";
-import { resolveRemotePoolV4Gate } from "../account-pool/remotePool/remotePoolV4Gate.js";
+import { isCommercialRemotePoolEnabled, resolveRemotePoolV4Gate } from "../account-pool/remotePool/remotePoolV4Gate.js";
 import { createUnattestedContainerRecycler } from "../ws/recycleUnattestedContainer.js";
 import { createTunnelContainerSocket } from "../ws/tunnelContainerSocket.js";
 import type { TurnMilestoneRedisClient } from "../ws/turnPerformance.js";
@@ -562,8 +562,8 @@ export function createCommercialUserChatBridge(deps: {
     }),
     containerLinkEnabled: deps.containerLinkOn,
     codexPersistentEnabled: true,
-    remoteCodexOptions: isSelfhostV5 ? async (uid, model) => {
-      if (!resolveRemotePoolV4Gate(true, { uid })) return undefined;
+    remoteCodexOptions: isSelfhostV5 || isCommercialRemotePoolEnabled() ? async (uid, model) => {
+      if (!(isSelfhostV5 ? resolveRemotePoolV4Gate(true, { uid }) : isCommercialRemotePoolEnabled(uid))) return undefined;
       return (await readRemoteCodexOptions(getPool(), [model])).get(model);
     } : undefined,
     imageHandoffEnabled: isSelfhostV5 && !!deps.v3Deps?.imageHandoff,

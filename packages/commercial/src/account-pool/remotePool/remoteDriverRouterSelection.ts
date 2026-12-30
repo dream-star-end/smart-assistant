@@ -30,6 +30,7 @@ import {
 } from '@openclaude/protocol'
 import { normalizeSlotGroupId } from '@openclaude/protocol/collaboration'
 import { resolveProbedUpstreamModel } from './modelResolution.js'
+import { isCommercialDeployment } from '../../configRegistry/modelAvailability.js'
 import { PgLogicalModelBindingStore } from '../../db/threeLayerStateStore.js'
 import {
   legacyBindingEngineForAuthority,
@@ -515,18 +516,34 @@ async function filterStickyByConfiguredBindings(
   return stickyMatch
 }
 
+/**
+ * Deterministically derives a deployment-scoped group from `(uid, rootSessionKey)`.
+ * A coordinator session and its verified swarm/delegate child lanes share one `slotGroupId` so the
+ * entire swarm consumes a single profile concurrency slot while node memory/tasks remain per-lane.
+ */
+export function computeRemoteSlotGroupId(
+  uid: number | string | bigint,
+  rootSessionKey: string,
+): string {
+  // Keep existing selfhost groups stable. A/B slots share one commercial identity.
+  const domain = isCommercialDeployment() ? 'remote-slot-group:commercial:v1' : 'remote-slot-group:v1'
+  const digest = createHash('sha256')
+    .update(`${domain}:${String(uid)}:${rootSessionKey}`)
+    .digest('hex')
+    .slice(0, 16)
+  return `sg-${digest}`
+}
+
 function resolveEffectiveSlotGroupId(
   uid: number | string,
   explicitSlotGroupId?: string,
   slotGroupSessionKey?: string,
 ): string | undefined {
-  const explicit = normalizeSlotGroupId(explicitSlotGroupId)
+  // Commercial co-location must use exactly the verified key that placement will admit.
+  const explicit = isCommercialDeployment() ? undefined : normalizeSlotGroupId(explicitSlotGroupId)
   if (explicit) return explicit
   if (!slotGroupSessionKey || slotGroupSessionKey.trim().length === 0) return undefined
-  return `sg-${createHash('sha256')
-    .update(`remote-slot-group:v1:${String(uid)}:${slotGroupSessionKey}`)
-    .digest('hex')
-    .slice(0, 16)}`
+  return computeRemoteSlotGroupId(uid, slotGroupSessionKey)
 }
 
 async function queryActiveSlotGroupProfileIds(

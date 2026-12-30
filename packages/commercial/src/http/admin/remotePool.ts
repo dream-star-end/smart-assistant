@@ -32,6 +32,8 @@ import {
   createRemoteRelayClient,
 } from '../../agent-sandbox/remoteRelayClient.js'
 import { scopeFromAuthz } from '../../auth/userModelAuthz.js'
+import { checkCommercialAccountActiveDb } from '../../auth/activeCommercialUser.js'
+import { isCommercialDeployment, isCommercialRemotePoolEnabled } from '../../configRegistry/modelAvailability.js'
 import { peekModelCatalogCache } from '../../billing/modelCatalogRuntime.js'
 import type { LogicalModelBindingReader } from '../../account-pool/remotePool/unifiedPlacementRouter.js'
 import { getPool } from '../../db/index.js'
@@ -335,7 +337,7 @@ export async function resolveSessionPreheatTarget(
   const isLegacyRemote =
     catalogPlacement === 'remote_pool' ||
     trimmed.endsWith('-remote') ||
-    trimmed === 'box-claude-sonnet-5'
+    (trimmed === 'box-claude-sonnet-5' && !isCommercialDeployment())
 
   return isLegacyRemote
     ? { isRemote: true, canonicalModelId: trimmed }
@@ -616,13 +618,31 @@ export async function handleSessionPreheat(
     return
   }
 
+  // The remote preheater allocates a real lane before the container preheater
+  // runs. Fence the resolved physical model here, not just the requested alias.
+  let canonicalModelId = target.canonicalModelId
+  if (deps.isSelfhostV5 !== true) {
+    if (!isCommercialRemotePoolEnabled(user.id) || !deps.modelCatalog || !deps.loadUserModelAuthz ||
+        !await (deps.verifyActiveAccount ?? checkCommercialAccountActiveDb)(user.id)) {
+      throw new HttpError(403, 'FORBIDDEN', 'model unavailable')
+    }
+    const snapshot = await deps.modelCatalog.assertFresh()
+    const uid = BigInt(user.id)
+    const authz = await deps.loadUserModelAuthz(uid, snapshot.securityEpoch)
+    const descriptor = snapshot.resolve(canonicalModelId)
+    if (descriptor?.placement !== 'remote_pool' ||
+        !snapshot.canUseModel(scopeFromAuthz(uid, authz), descriptor.canonicalModel)) {
+      throw new HttpError(403, 'FORBIDDEN', 'model unavailable')
+    }
+    canonicalModelId = descriptor.canonicalModel
+  }
   const transport = resolveRemotePoolTransport(deps)
   const preheatRemote = deps.preheatRemoteSession ?? preheatRemotePoolSession
   const outcome = await preheatRemote(
     {
       uid: String(user.id),
       sessionKey: parsed.sessionKey,
-      canonicalModelId: target.canonicalModelId,
+      canonicalModelId,
     },
     undefined,
     transport ? { transport } : undefined,
@@ -634,7 +654,7 @@ export async function handleSessionPreheat(
       userId: `c:${user.id}`,
       sessionId: parsed.sessionId,
       agentId: parsed.agentId,
-      modelId: target.canonicalModelId,
+      modelId: canonicalModelId,
       ...(parsed.effortLevel !== undefined ? { effortLevel: parsed.effortLevel } : {}),
     }).catch(() => {})
   }
@@ -644,7 +664,7 @@ export async function handleSessionPreheat(
     sessionKey: parsed.sessionKey,
     sessionId: parsed.sessionId,
     model: parsed.model,
-    canonicalModelId: target.canonicalModelId,
+    canonicalModelId,
     placement: 'remote_pool' as const,
     preheated: outcome.preheated,
     reason: outcome.reason ?? null,

@@ -1,6 +1,6 @@
 /**
  * Master-side internal container endpoint for remote-pool delegate & remote swarm lanes (OCV5-835 / OCV5-1185).
- * Enforces selfhost v5 gate, container 2FA, ExecutionSpan child sessionKey & billingScope classification,
+ * Enforces verified v5 deployment gate, container 2FA, ExecutionSpan child sessionKey & billingScope classification,
  * parentTurnKey verification, slotGroup ownership, rolling lease TTL, and full rollback compensation.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -20,7 +20,7 @@ import {
   isRemoteDriverChildSessionKey,
   isRemoteDriverExecutionBackend,
 } from '@openclaude/protocol'
-import { isReservedVerificationSessionKey } from '../account-pool/remotePool/index.js'
+import { computeRemoteSlotGroupId, isReservedVerificationSessionKey } from '../account-pool/remotePool/index.js'
 import {
   selectMasterCc5Backend,
   type createMasterCc5Runtime,
@@ -49,6 +49,7 @@ import { noteImageTurnEnd } from '../dispatch/imageHandoffGate.js'
 import { dispatchOcpLifecycle, recordOcpDispatchTerminal } from '../dispatch/ocpProcessLifecycleHook.js'
 import { type Queryable, admitDispatchTx } from '../dispatch/turnDispatchStore.js'
 import type { assertFlavorIdentity } from '../flavor/assertFlavor.js'
+import { isCommercialDeployment, isCommercialRemotePoolEnabled } from '../configRegistry/modelAvailability.js'
 import { getRuntimeChannel } from '../runtimeChannel.js'
 import type { AuthoritySigner } from '../ws/authoritySigner.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
@@ -419,7 +420,9 @@ function buildDelegateChildExecutionSpan(args: {
   // container `body.executionSpan`, `body.rootTurnId`, or HTTP headers.
   const explicitSlotGroupId = normalizeSlotGroupId(args.body.slotGroupId)
   const resolvedSlotGroupId = args.verifiedSlotGroupSessionKey
-    ? (explicitSlotGroupId ?? deriveRemoteSlotGroupId(args.userId, args.verifiedSlotGroupSessionKey))
+    ? isCommercialDeployment()
+      ? computeRemoteSlotGroupId(args.userId, args.verifiedSlotGroupSessionKey)
+      : (explicitSlotGroupId ?? deriveRemoteSlotGroupId(args.userId, args.verifiedSlotGroupSessionKey))
     : undefined
   const authoritativeRootTurnId =
     args.verifiedParentRootTurnId ?? args.billingAttribution.parentTurnKey ?? args.turnKey
@@ -461,7 +464,10 @@ export function makeDelegateRemoteLaneHandler(
       getRuntimeChannel() === 'v5' &&
       deps.flavorIdentity.status === 'ok' &&
       deps.flavorIdentity.flavor === 'selfhost'
-    if (!isSelfhost) {
+    const commercialV4 =
+      getRuntimeChannel() === 'v5' && deps.flavorIdentity.status === 'ok' &&
+      deps.flavorIdentity.flavor === 'commercial' && isCommercialRemotePoolEnabled()
+    if (!isSelfhost && !commercialV4) {
       sendJsonResponse(res, 404, { error: { code: 'NOT_FOUND', message: 'endpoint unavailable' } }, requestId)
       return
     }
@@ -624,7 +630,7 @@ export function makeDelegateRemoteLaneHandler(
         throw new Error('DELEGATE_REMOTE_LANE_MODEL_FAMILY_NOT_ALLOWED')
       }
 
-      const authz = await deps.loadUserModelAuthz(BigInt(identity.userId))
+      const authz = await deps.loadUserModelAuthz(BigInt(identity.userId), snapshot.securityEpoch)
       const modelScope = { ...authz, uid: authz.uid ?? BigInt(identity.userId) }
       if (!snapshot.canUseModel(modelScope, entry.canonicalModel)) {
         throw new Error('DELEGATE_REMOTE_LANE_MODEL_FORBIDDEN')
@@ -662,7 +668,7 @@ export function makeDelegateRemoteLaneHandler(
           engine: entry.engine,
           placement: 'remote_pool',
         },
-        true,
+        isSelfhost,
         deps.env,
       )
       if (!executionBackend || !isRemoteDriverExecutionBackend(executionBackend)) {

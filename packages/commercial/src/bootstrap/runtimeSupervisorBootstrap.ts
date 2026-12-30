@@ -45,7 +45,9 @@ import {
 import { V3_CONTAINER_PORT } from "../agent-sandbox/v3supervisor.js";
 import { makeImageHandoff } from "../agent-sandbox/v3ImageHandoff.js";
 import { makeWorkspacePreparation } from "../agent-sandbox/workspacePreparation.js";
+import { checkCommercialAccountActiveDb } from "../auth/activeCommercialUser.js";
 import { scopeFromAuthz, type makeLoadUserModelAuthz } from "../auth/userModelAuthz.js";
+import { isCommercialRemotePoolEnabled } from "../configRegistry/modelAvailability.js";
 import { isModelAvailable } from "../billing/modelAvailability.js";
 import { PLATFORM_AUX_MODEL_IDS, type ModelCatalogCache } from "../billing/modelCatalog.js";
 import { peekModelCatalogCache } from "../billing/modelCatalogRuntime.js";
@@ -351,8 +353,31 @@ export function assembleV3SupervisorCore(deps: {
     defaultMode: isSelfhostV5 ? "auto" : "force_off",
     log: rootLogger,
   });
+  const commercialV4 =
+    getRuntimeChannel() === "v5" && deps.flavorIdentity.status === "ok" &&
+    deps.flavorIdentity.flavor === "commercial" &&
+    (deps.env.OC_SLOT === "A" || deps.env.OC_SLOT === "B") &&
+    isCommercialRemotePoolEnabled();
   const cc5Runtime = createMasterCc5Runtime({
     selfhost: isSelfhostV5,
+    commercialAccess: commercialV4 && deps.modelCatalogCache
+      ? async (uid, model) => {
+          if (!await checkCommercialAccountActiveDb(String(uid))) return false;
+          const snapshot = await deps.modelCatalogCache!.assertFresh();
+          const id = BigInt(uid);
+          const authz = await deps.loadUserModelAuthz(id, snapshot.securityEpoch);
+          const scope = scopeFromAuthz(id, authz);
+          // Creating a socket mount is not a model grant. Check the exact
+          // canonical again on each dispatch, including warm and preheat paths.
+          if (model === undefined) {
+            return scope.role === "admin" ||
+              snapshot.listForUser(scope).some(row => row.placement === "remote_pool");
+          }
+          const entry = snapshot.resolve(model);
+          return entry?.placement === "remote_pool" && entry.canonicalModel === model &&
+            snapshot.canUseModel(scope, model);
+        }
+      : undefined,
     authorityReady: Boolean(deps.modelAuthoritySigner) && deps.modelAuthorityProvisionRequired,
     env: deps.env,
     egressSecret: deps.cfg.OC_EGRESS_SECRET,

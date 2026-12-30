@@ -8,6 +8,7 @@ import { V3_CCB_BASELINE_SKILL_NAMES } from "../platformDefaults.js";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
 import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-runtime";
+import { isCommercialRemotePoolEnabled } from "../configRegistry/modelAvailability.js";
 import { canUseRemotePoolV4, serverFeatureContainerEnv } from "@openclaude/protocol";
 import { computeBridgeNonce, computeInboundNonce } from "../bridgeSecret.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
@@ -560,7 +561,7 @@ export async function provisionV3Container(
       uid,
       row.id,
       useRemote,
-      canUseRemotePoolV4(uid, procEnv),
+      canUseRemotePoolV4(uid, procEnv) || (!!deps.cc5 && isCommercialRemotePoolEnabled(uid)),
     );
     cc5Prepared = cc5Bind.cc5Prepared;
 

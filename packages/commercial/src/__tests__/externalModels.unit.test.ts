@@ -6,6 +6,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import "./helpers/selfhostRemoteModels.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {

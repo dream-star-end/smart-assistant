@@ -14,6 +14,7 @@
  *   503 `{ released: false, state: 'unknown' }` when lane stop is unproven
  */
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'

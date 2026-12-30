@@ -1,3 +1,4 @@
+import '../../../__tests__/helpers/selfhostRemoteModels.js'
 import { installMasterRemotePoolPorts } from '../../../bootstrap/remotePoolBindings.js'
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
@@ -12,6 +13,7 @@ import { commissionPort, probePort, recoveryPort, verificationPort } from '../ma
 import type { VerificationSubLaneHandle, VerificationTurnResult } from '../verificationCases.js'
 import { createSubLaneOperations, openVerificationWorkerSession, resolveVerificationTurnOutcome } from '../verificationLaneHost.js'
 import type { VerificationWorkerController } from '../verificationTypes.js'
+import { DEFAULT_VERIFICATION_POLICY } from '../verificationBudget.js'
 
 installMasterRemotePoolPorts()
 
@@ -190,6 +192,7 @@ function makeSubLaneCtx(pool: Pool, waitDoneResult: () => Promise<VerificationTu
   }
 
   const ops = createSubLaneOperations({
+    policy: DEFAULT_VERIFICATION_POLICY,
     deps: {
       pool,
       signer: {

@@ -80,6 +80,7 @@ async function executeDriverVerificationRunInner(
   const { policy, canonicalModel } = await assertVerificationRunAuthorized(deps.pool, run.id, {
     allowManualUnbound: options.allowManualUnbound,
   })
+  need((deps.containerSource.sponsorUid ?? 3) === policy.uid, 'REMOTE_VERIFICATION_SPONSOR_DENIED')
 
   const profRes = await deps.pool.query<Record<string, any>>(
     `SELECT p.*, n.ssh_host, n.ssh_user
@@ -159,6 +160,7 @@ async function executeDriverVerificationRunInner(
 
   const verifyCatalog = createDriverVerificationCatalog({
     pool: deps.pool,
+    sponsorUid: policy.uid,
     source: deps.catalog,
     loadAuthz: deps.loadUserModelAuthz,
     driverId: run.driverId,
@@ -175,6 +177,7 @@ async function executeDriverVerificationRunInner(
   const allTurnReqIds: string[] = []
   const laneOps = createSubLaneOperations({
     deps,
+    policy,
     run,
     reg,
     container,
@@ -244,6 +247,7 @@ async function executeDriverVerificationRunInner(
 
     const artifact: Record<string, unknown> = {
       schemaVersion: 1,
+      uid: policy.uid,
       runId: run.id,
       profileId: run.profileId,
       nodeId: run.nodeId,
@@ -285,7 +289,7 @@ async function executeDriverVerificationRunInner(
         targetFingerprint: run.targetFingerprint,
         readyGeneration: run.readyGeneration,
         suiteDigest: run.suiteDigest,
-        uid: 3,
+        uid: policy.uid,
         caseLanes: allCaseLanes,
         turnRequestIds: allTurnReqIds,
       },

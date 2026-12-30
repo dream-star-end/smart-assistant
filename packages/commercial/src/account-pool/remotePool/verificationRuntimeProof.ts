@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { evidenceHash } from '../codexCommissioningEvidence.js'
+import { verificationSponsorUid } from './verificationBudget.js'
 
 const exec = promisify(execFile)
 const CODE_ROOT = fileURLToPath(new URL('../../../../../', import.meta.url))
@@ -59,6 +60,8 @@ export async function proveVerificationRuntime(
   dockerId: string,
   deps: ProveVerificationRuntimeDeps = {},
 ): Promise<VerificationRuntimeProof> {
+  // Trusted master deployment + rollout, not an input UID or a Docker label.
+  const sponsorUid = verificationSponsorUid()
   const execDocker = deps.runDocker ?? runDocker
   const codeRoot = deps.codeRoot ?? CODE_ROOT
   const requireRootMountOwner = deps.requireRootMountOwner ?? true
@@ -66,7 +69,7 @@ export async function proveVerificationRuntime(
   const info = (JSON.parse(inspectRaw) as Array<Record<string, any>>)[0]
   need(
     info?.Id === dockerId &&
-      info.Name === '/oc-v5-u3' &&
+      info.Name === `/oc-v5-u${sponsorUid}` &&
       info.State?.Running === true &&
       Array.isArray(info.Mounts) &&
       info.Mounts.some(
