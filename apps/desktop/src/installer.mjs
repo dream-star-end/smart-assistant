@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 
 import { installTarget } from './install-target.mjs'
 import { inspectMacSigner, prepareMacReplacement } from './installerMac.mjs'
-import { PINNED_APP_ORIGIN } from './security-policy.mjs'
+import { matchesInstallSource } from './updateSource.mjs'
 import { installationMode } from './updateFlow.mjs'
 
 const execute = promisify(execFile)
@@ -97,7 +97,7 @@ export async function prepareNativeInstall({ automatic, manualRelease, state }, 
     'darwin-arm64': `Clarvy-${version}-arm64.dmg`,
     'darwin-x64': `Clarvy-${version}-x64.dmg`,
   }[key]
-  requireTrust(release?.origin === PINNED_APP_ORIGIN && release.platformKey === key &&
+  requireTrust(matchesInstallSource(release) && release.platformKey === key &&
     release.canDownloadInApp === true && release.newerRelease === true &&
     version === state.targetVersion && /^[0-9a-f]{64}$/.test(release.sha256) &&
     expected && path.basename(file) === expected && release.fileName === expected &&
