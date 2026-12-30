@@ -677,7 +677,10 @@ export class SystemActionsService {
           : null
       if (receipt) {
         try {
-          const reconciled = await this.pgStore!.reconcileUnknownFromReceipt(binding, receipt)
+          const enrichedReceipt = registered
+            ? this.attachOperationRefreshCategories(resolved.meta.operationId, receipt)
+            : receipt
+          const reconciled = await this.pgStore!.reconcileUnknownFromReceipt(binding, enrichedReceipt)
           return registered
             ? reconciled
             : { ...reconciled, result: redactRemovedOperationResult(reconciled.state, reconciled.result) }
@@ -729,7 +732,10 @@ export class SystemActionsService {
       return await this.result(userId, id, role)
     }
     try {
-      const reconciled = this.ledger.reconcileUnknownFromReceipt(binding, receipt)
+      const enrichedReceipt = registered
+        ? this.attachOperationRefreshCategories(resolved.meta.operationId, receipt)
+        : receipt
+      const reconciled = this.ledger.reconcileUnknownFromReceipt(binding, enrichedReceipt)
       return registered
         ? reconciled
         : { ...reconciled, result: redactRemovedOperationResult(reconciled.state, reconciled.result) }
@@ -844,6 +850,15 @@ export class SystemActionsService {
     }
     return this.ledger.finish(claim, state, result)
   }
+  private attachOperationRefreshCategories(
+    operationId: string,
+    rawResult: SystemActionResult,
+  ): SystemActionResult {
+    if (rawResult.refreshCategories !== undefined) return rawResult
+    const categories = this.registry.getOperationUiRefresh(operationId)
+    if (!categories || categories.length === 0) return rawResult
+    return { ...rawResult, refreshCategories: [...categories] }
+  }
   private async executeClaimForActor(
     actor: SystemActor,
     claim: SystemActionExecutionContext,
@@ -851,8 +866,9 @@ export class SystemActionsService {
     let result: SystemActionResult
     try {
       const rawResult = await this.registry.execute(actor, claim)
+      const withRefresh = this.attachOperationRefreshCategories(claim.operationId, rawResult)
       result = encodeBoundedPgReceiptResult(
-        buildDeterministicActionResult(rawResult, claim.preview),
+        buildDeterministicActionResult(withRefresh, claim.preview),
       ).result
     } catch (error) {
       if (error instanceof SystemOperationRejected) {

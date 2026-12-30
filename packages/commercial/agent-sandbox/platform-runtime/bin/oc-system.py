@@ -242,27 +242,101 @@ def arguments(options):
         if not 1 <= len(options.cursor) <= 1024:
             raise LocalInputError('INVALID_INPUT')
         value['cursor'] = options.cursor
+    if options.topic is not None:
+        topic = options.topic.strip()
+        if not 1 <= len(topic) <= 100:
+            raise LocalInputError('INVALID_INPUT')
+        value['topic'] = topic
+    if options.effect is not None:
+        value['effect'] = options.effect
+    if options.query is not None:
+        query = options.query.strip()
+        if not 1 <= len(query) <= 200:
+            raise LocalInputError('INVALID_INPUT')
+        value['query'] = query
     return value
 
 
-def extract_safe_http_error_code(error):
+SAFE_FIELD_PATH_RE = re.compile(r'^[A-Za-z0-9_.$*\[\]()-]+$')
+MAX_INVALID_FIELDS = 8
+MAX_INVALID_FIELD_PATH_LEN = 80
+MAX_INVALID_FIELD_HINT_LEN = 120
+UNSAFE_FIELD_HINT_PATTERNS = (
+    re.compile(r'[\x00-\x1f\x7f]'),
+    re.compile(r'\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb|file|ftp|ws|wss)://', re.IGNORECASE),
+    re.compile(r'\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|UNION|ALTER)\b.*\b(?:FROM|INTO|TABLE|WHERE|SET)\b', re.IGNORECASE),
+    re.compile(r'(?:^|\s)at\s+\S+:\d+'),
+    re.compile(r'(?:^|\s)(?:/(?:app|home|var|etc|usr|tmp|opt|root|proc|sys)/|[A-Za-z]:\\)'),
+    re.compile(r'\bBearer\s+\S+', re.IGNORECASE),
+    re.compile(r'\b(?:sk|pk|ghp|gho|ghu|ghs|glpat|xox[baprs])-[A-Za-z0-9_-]{8,}', re.IGNORECASE),
+    re.compile(r'-----BEGIN\s+[A-Z ]+-----'),
+    re.compile(r'\b(?:password_hash|private_key|api_key=|access_token=|secret=)', re.IGNORECASE),
+    re.compile(r'\b[0-9a-f]{32,}\b', re.IGNORECASE),
+    re.compile(r'[A-Za-z0-9+/_-]{48,}'),
+)
+
+
+def sanitize_invalid_fields(raw):
+    if not isinstance(raw, list):
+        return []
+    out = []
+    seen = set()
+    for item in raw:
+        if len(out) >= MAX_INVALID_FIELDS:
+            break
+        if not isinstance(item, dict):
+            continue
+        raw_path = item.get('path')
+        raw_hint = item.get('hint')
+        if not isinstance(raw_path, str) or not isinstance(raw_hint, str):
+            continue
+        trimmed_path = raw_path.strip()
+        path = '(root)' if not trimmed_path else trimmed_path
+        if len(path) > MAX_INVALID_FIELD_PATH_LEN or not SAFE_FIELD_PATH_RE.fullmatch(path):
+            continue
+        normalized_hint = re.sub(r'\s{2,}', ' ', re.sub(r'[\r\n\t]+', ' ', raw_hint)).strip()
+        if not normalized_hint:
+            continue
+        if any(p.search(normalized_hint) for p in UNSAFE_FIELD_HINT_PATTERNS):
+            continue
+        hint = (
+            normalized_hint[:MAX_INVALID_FIELD_HINT_LEN - 1] + '…'
+            if len(normalized_hint) > MAX_INVALID_FIELD_HINT_LEN
+            else normalized_hint
+        )
+        key = (path, hint)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({'path': path, 'hint': hint})
+    return out
+
+
+def extract_safe_http_error(error):
     try:
         raw = error.read(MAX_ERROR_BYTES + 1)
     except (OSError, HTTPException, ValueError):
-        return None
+        return None, []
     if not raw or len(raw) > MAX_ERROR_BYTES:
-        return None
+        return None, []
     try:
         payload = json.loads(raw)
     except (ValueError, TypeError):
-        return None
+        return None, []
     if not isinstance(payload, dict):
-        return None
+        return None, []
     err = payload.get('error')
     if not isinstance(err, dict):
-        return None
+        return None, []
     code = err.get('code')
-    return code if isinstance(code, str) and code in SAFE_ERROR_CODES else None
+    safe_code = code if isinstance(code, str) and code in SAFE_ERROR_CODES else None
+    fields = sanitize_invalid_fields(err.get('fields')) if safe_code == 'INVALID_INPUT' else []
+    return safe_code, fields
+
+
+def extract_safe_http_error_code(error):
+    code, _ = extract_safe_http_error(error)
+    return code
 
 
 def safe_code_or(raw_code, fallback):
@@ -331,25 +405,26 @@ def controlled_refusal_message(command, code):
 
 
 def classify_http_error(options, error):
-    safe_code = extract_safe_http_error_code(error)
+    safe_code, fields = extract_safe_http_error(error)
     http_status = error.code
     is_lookup_by_key = options.command == 'result' and options.request_id is not None
     is_write = options.command in ('prepare', 'apply')
 
     if is_lookup_by_key and http_status in (400, 501):
         code = safe_code or ('UPSTREAM_V2_UNSUPPORTED' if http_status == 501 else 'CONTEXT_OR_OPERATION_REJECTED')
-        return code, 'submission_uncertain', uncertain_submission_message(options.request_id)
+        return code, 'submission_uncertain', uncertain_submission_message(options.request_id), []
 
     if is_write and (http_status >= 500 or http_status == 408 or http_status < 400):
         code = safe_code or 'UNAVAILABLE'
-        return code, 'submission_uncertain', uncertain_submission_message(options.request_id)
+        return code, 'submission_uncertain', uncertain_submission_message(options.request_id), []
 
     if not is_write and (http_status == 408 or (http_status >= 500 and http_status != 501)):
         code = safe_code or 'UNAVAILABLE'
-        return code, 'read_timeout', '纯读请求暂不可用或超时（无写副作用），可安全重试读取。'
+        return code, 'read_timeout', '纯读请求暂不可用或超时（无写副作用），可安全重试读取。', []
 
     code = safe_code or ('UPSTREAM_V2_UNSUPPORTED' if http_status == 501 else 'CONTEXT_OR_OPERATION_REJECTED')
-    return code, 'known_refusal', controlled_refusal_message(options.command, code)
+    safe_fields = fields if code == 'INVALID_INPUT' else []
+    return code, 'known_refusal', controlled_refusal_message(options.command, code), safe_fields
 
 
 def main(argv=None):
@@ -364,6 +439,9 @@ def main(argv=None):
     catalog_cursor.add_argument('--after')
     catalog_cursor.add_argument('--cursor', help='V2 HMAC 分页游标')
     catalog.add_argument('--limit', type=int, choices=range(1, 51), default=20, metavar='1..50')
+    catalog.add_argument('--topic', default=None, help='按主题过滤（如 preferences / projects / devapi）')
+    catalog.add_argument('--effect', choices=('read', 'write'), default=None, help='按读写类型过滤（read 或 write）')
+    catalog.add_argument('--query', default=None, help='按关键词搜索操作')
     read = subparsers.add_parser("read", help='只读状态')
     prepare = subparsers.add_parser("prepare", help='冻结提议；不执行写操作')
     apply_cmd = subparsers.add_parser("apply", help='直接执行低风险写操作；中/高风险将拒绝并提示改用 prepare')
@@ -408,14 +486,21 @@ def main(argv=None):
         raw_port = gateway_port()
         command_payload = arguments(options)
     except LocalContextError as error:
-        print(json.dumps({'error': {'code': error.code, 'category': 'known_refusal', 'message': '当前回合系统帮助上下文或本地网关不可用，请求未发起。'}}, ensure_ascii=False), file=sys.stderr)
+        print(json.dumps({
+            'error': {
+                'code': error.code,
+                'category': 'known_refusal',
+                'message': '当前回合 CLI 系统帮助上下文或本地网关不可用，请求未发起；可改用 MCP system_proposal 工具完成查询或提议。',
+            }
+        }, ensure_ascii=False), file=sys.stderr)
         return 1
     except LocalInputError as error:
         print(json.dumps({'error': {'code': error.code, 'category': 'known_refusal', 'message': '命令参数或输入格式无效，请求未发起。'}}, ensure_ascii=False), file=sys.stderr)
         return 1
 
+    fields = []
     try:
-        if options.command in ('prepare', 'apply') and probe_v2_support(context, raw_port):
+        if options.command in ('catalog', 'prepare', 'apply') and probe_v2_support(context, raw_port):
             command_payload['clientProtocolVersion'] = 2
         value = send_help_request(context, raw_port, command_payload)
         req_id = getattr(options, 'request_id', None)
@@ -424,7 +509,7 @@ def main(argv=None):
         return 0
     except HTTPError as error:
         try:
-            code, category, msg = classify_http_error(options, error)
+            code, category, msg, fields = classify_http_error(options, error)
         finally:
             error.close()
     except (OSError, URLError, TimeoutError, HTTPException, ValueError, TypeError, KeyError):
@@ -437,7 +522,10 @@ def main(argv=None):
             code = 'READ_TIMEOUT'
             category = 'read_timeout'
             msg = '纯读请求网络波动或超时（无写副作用），可安全重试读取。'
-    print(json.dumps({'error': {'code': code, 'category': category, 'message': msg}}, ensure_ascii=False), file=sys.stderr)
+    err_body = {'code': code, 'category': category, 'message': msg}
+    if code == 'INVALID_INPUT' and fields:
+        err_body['fields'] = fields
+    print(json.dumps({'error': err_body}, ensure_ascii=False), file=sys.stderr)
     return 1
 
 

@@ -27,13 +27,41 @@ type Card = {
 // browser access generation. Nothing in Markdown, input predictions or the
 // message queue can install a callback or supply an approval proof.
 const mounted = new WeakMap<SystemActionCardActions, Set<Card>>();
+const listeners = new WeakMap<SystemActionCardActions, Set<() => void>>();
 const submitting = new WeakSet<Card>();
+
+function notifyReplyCardListeners(actions: SystemActionCardActions) {
+  const set = listeners.get(actions);
+  if (!set) return;
+  for (const listener of set) listener();
+}
+
+export function getReplyCardCount(actions: SystemActionCardActions | undefined): number {
+  return actions ? (mounted.get(actions)?.size ?? 0) : 0;
+}
+
+export function subscribeReplyCardCount(
+  actions: SystemActionCardActions | undefined,
+  listener: () => void,
+): () => void {
+  if (!actions) return () => {};
+  let set = listeners.get(actions);
+  if (!set) listeners.set(actions, (set = new Set()));
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+  };
+}
 
 export function registerReplyCard(actions: SystemActionCardActions, card: Card) {
   let cards = mounted.get(actions);
   if (!cards) mounted.set(actions, cards = new Set());
   cards.add(card);
-  return () => { cards.delete(card); };
+  notifyReplyCardListeners(actions);
+  return () => {
+    cards.delete(card);
+    notifyReplyCardListeners(actions);
+  };
 }
 
 export function replyCard(

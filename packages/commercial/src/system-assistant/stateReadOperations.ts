@@ -7,7 +7,8 @@ import { SystemOperationRejected, type SystemActor, type SystemOperation } from 
 import { boundOptionalUntrustedText, boundUntrustedText, READ_TEXT_BYTE_LIMITS } from './readBounds.js'
 export type SystemSessionReadBackend = Readonly<Pick<PgSessionsBackend,
   'getClientSessionCollabParent' | 'getClientSessionWorkspaceMode' | 'listClientSessions' | 'searchClientSessions'
-  | 'listChatProjects' | 'listDeletedChatProjects' | 'listProjectAssets'>>
+  | 'listChatProjects' | 'listDeletedChatProjects' | 'listProjectAssets'> & Partial<Pick<PgSessionsBackend,
+  'searchProjectAssets' | 'searchChatProjectAssets'>>>
 export interface SystemStateReadSources {
   sessions?: SystemSessionReadBackend
   readProject(owner: string, id: string): Promise<ChatProject | null>
@@ -20,7 +21,12 @@ const session = z.object({ sessionId }).strict()
 const listing = z.object({ limit: z.number().int().min(1).max(200).default(30), before: z.number().int().positive().safe().optional(), includeArchived: z.boolean().default(false) }).strict()
 const search = z.object({ q: z.string().min(1).max(200).refine(s => s.trim().length > 0), limit: z.number().int().min(1).max(50).default(20), includeArchived: z.boolean().default(false), projectId: projectId.nullable().optional(), includeSnippet: z.boolean().default(false) }).strict()
 const project = z.object({ projectId, includeInstructions: z.boolean().default(false) }).strict()
-const assets = z.object({ projectId: projectId.nullable(), limit: z.number().int().min(1).max(500).default(100) }).strict()
+const assets = z.object({
+  projectId: projectId.nullable().optional(),
+  q: z.string().min(1).max(200).refine(s => s.trim().length > 0).optional(),
+  source: z.enum(['upload', 'output']).optional(),
+  limit: z.number().int().min(1).max(500).default(100),
+}).strict()
 const owner = (actor: SystemActor) => `c:${actor.userId}`
 function required<T>(value: T | null | undefined): NonNullable<T> { if (value == null) throw new SystemOperationRejected('UNAVAILABLE'); return value }
 function found<T>(value: T | null): T { if (value === null) throw new SystemOperationRejected('NOT_FOUND'); return value }
@@ -101,10 +107,50 @@ export function stateReadOperations(deps: { authorize(actor: SystemActor): Promi
       const b = backend()
       return { sessionId: args.sessionId, workspaceMode: found(await required(b.getClientSessionWorkspaceMode).call(b, args.sessionId, owner(actor))) }
     }),
-    op('project.assets.list', '查看本人项目资产', 'projects-files', assets, { projectId: 'owned project ID or null', limit: 'integer1..500; default100' }, async (actor, args) => {
+    op('project.assets.list', '查看本人项目资产', 'projects-files', assets, {
+      projectId: 'optional owned project ID or null (ungrouped); omit to search across all projects',
+      q: 'optional search keyword (1..200 chars) to filter by asset name/excerpt',
+      source: "optional source filter: 'upload' | 'output'",
+      limit: 'integer1..500; default100',
+    }, async (actor, args) => {
       const b = backend()
+      const own = owner(actor)
+      const qTrim = args.q?.trim()
+      let rows: Awaited<ReturnType<NonNullable<SystemSessionReadBackend['listProjectAssets']>>>
+      if (qTrim) {
+        if (typeof args.projectId === 'string' && b.searchChatProjectAssets) {
+          rows = await b.searchChatProjectAssets(own, args.projectId, {
+            q: qTrim,
+            ...(args.source ? { source: args.source } : {}),
+            limit: Math.min(args.limit, 100),
+          })
+        } else if (args.projectId === undefined && b.searchProjectAssets) {
+          rows = await b.searchProjectAssets(own, {
+            q: qTrim,
+            ...(args.source ? { source: args.source } : {}),
+            limit: Math.min(args.limit, 100),
+          })
+        } else {
+          const allRows = await required(b.listProjectAssets).call(b, own, {
+            ...(args.projectId !== undefined ? { projectId: args.projectId } : {}),
+            ...(args.source ? { source: args.source } : {}),
+            limit: 500,
+          })
+          const ql = qTrim.toLowerCase()
+          rows = allRows
+            .filter(r => r.name.toLowerCase().includes(ql))
+            .slice(0, args.limit)
+        }
+      } else {
+        const listArgs: { projectId?: string | null; source?: 'upload' | 'output'; limit: number } = {
+          ...(args.projectId !== undefined ? { projectId: args.projectId } : {}),
+          ...(args.source !== undefined ? { source: args.source } : {}),
+          limit: args.limit,
+        }
+        rows = await required(b.listProjectAssets).call(b, own, listArgs)
+      }
       return {
-        assets: (await required(b.listProjectAssets).call(b, owner(actor), args)).map(row => ({
+        assets: rows.map(row => ({
           id: row.id,
           projectId: row.projectId,
           source: row.source,

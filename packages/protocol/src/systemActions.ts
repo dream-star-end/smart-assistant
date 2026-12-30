@@ -7,6 +7,24 @@ export type SystemActionState = (typeof SYSTEM_ACTION_STATES)[number]
 export type SystemActionExecutor = 'master' | 'control' | 'browser'
 export const SYSTEM_ACTION_RISK_TIERS = ['low', 'medium', 'high'] as const
 export type SystemActionRiskTier = (typeof SYSTEM_ACTION_RISK_TIERS)[number]
+export const SYSTEM_ACTION_REFRESH_CATEGORIES = [
+  'preferences',
+  'notifications',
+  'session_metadata',
+  'session_list',
+  'projects',
+  'project_assets',
+  'plugins',
+  'devapi',
+  'org',
+  'skills',
+  'admin',
+] as const
+export type SystemActionRefreshCategory = (typeof SYSTEM_ACTION_REFRESH_CATEGORIES)[number]
+const SYSTEM_ACTION_REFRESH_CATEGORY_SET: ReadonlySet<string> = new Set(SYSTEM_ACTION_REFRESH_CATEGORIES)
+export function isSystemActionRefreshCategory(value: unknown): value is SystemActionRefreshCategory {
+  return typeof value === 'string' && SYSTEM_ACTION_REFRESH_CATEGORY_SET.has(value)
+}
 export interface SystemActionField { label: string; value: string }
 export interface SystemActionPrice {
   kind: 'none' | 'fixed' | 'usage'
@@ -41,6 +59,8 @@ export interface SystemActionResult {
   code?: string
   /** Optional redacted before/after receipt diff derived from the server preview. */
   changes?: SystemActionChange[]
+  /** Optional frontend refresh domains emitted by the server on successful write completion. */
+  refreshCategories?: readonly SystemActionRefreshCategory[]
 }
 export interface SystemActionSummary {
   id: string

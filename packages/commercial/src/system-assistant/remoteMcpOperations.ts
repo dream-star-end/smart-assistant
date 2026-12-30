@@ -77,7 +77,10 @@ function hasDisallowedControlChar(value: string, allowWhitespace: boolean): bool
   return false
 }
 
-const listInput = z.object({ includeTools: z.boolean().default(false) }).strict()
+const listInput = z.object({
+  includeTools: z.boolean().default(false),
+  enabledOnly: z.boolean().default(false),
+}).strict()
 
 /**
  * P0 v2.1 §4.2 card #3 public input:
@@ -163,6 +166,7 @@ const updatePatchSchema = z.object({
   url: urlSchema.optional(),
   transport: transportSchema.optional(),
   enabled: z.boolean().optional(),
+  clearCredentials: z.boolean().optional(),
 }).strict().refine(v => Object.keys(v).length > 0, 'empty patch')
 
 const updateInput = z.object({ serverId: uuidSchema, patch: updatePatchSchema }).strict()
@@ -298,12 +302,7 @@ function validateCreateUrlOrReject(
 }
 
 function validateUrlOrReject(rawUrl: string, env?: NodeJS.ProcessEnv): string {
-  try {
-    return validateRemoteMcpUrl(rawUrl, { env }).url.toString()
-  } catch (err) {
-    if (err instanceof RemoteMcpError) throw new SystemOperationRejected('INVALID_INPUT')
-    throw err
-  }
+  return validateCreateUrlOrReject(rawUrl, env).normalizedUrl
 }
 
 async function defaultReadServer(userId: string, serverId: string, runner?: QueryRunner): Promise<RemoteMcpRowSnapshot | null> {
@@ -359,6 +358,7 @@ export function createRemoteMcpCreateSpec(
     executor: 'master',
     roles: ['user', 'admin'],
     policyId: 'mcp.remote.create',
+    uiRefresh: ['plugins'],
     input: {
       name: '1..120 chars',
       url: 'https:// remote MCP endpoint (SSRF-validated; no internal hosts or userinfo)',
@@ -509,11 +509,15 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
     {
       id: 'mcp.remote.list', version: 1, topic: 'plugins', title: '查看本人远程 MCP 服务',
       executor: 'master', effect: 'read', roles: ['user', 'admin'],
-      schema: listInput, input: { includeTools: 'boolean; default false; include tool names/descriptions' },
+      schema: listInput, input: {
+        includeTools: 'boolean; default false; include tool names/descriptions',
+        enabledOnly: 'boolean; default false; return only enabled servers',
+      },
       authorize: deps.authorize,
       read: async (actor, raw) => {
-        const { includeTools } = listInput.parse(raw)
-        const servers = await listServers(Number(actor.userId))
+        const { includeTools, enabledOnly } = listInput.parse(raw)
+        const allServers = await listServers(Number(actor.userId))
+        const servers = enabledOnly ? allServers.filter(s => Boolean(s.enabled)) : allServers
         return {
           servers: servers.map(s => ({
             id: s.id,
@@ -555,8 +559,18 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
     {
       id: 'mcp.remote.update', version: 1, topic: 'plugins', title: '修改远程 MCP 配置',
       executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
+      uiRefresh: ['plugins'],
       schema: updateInput, frozenSchema: updateFrozen,
-      input: { serverId: 'owned remote MCP UUID', patch: { name: 'optional string', url: 'optional https URL', transport: ['streamable-http', 'sse'], enabled: 'optional boolean' } },
+      input: {
+        serverId: 'owned remote MCP UUID',
+        patch: {
+          name: 'optional string (1..120 chars)',
+          url: 'optional https URL (SSRF-validated)',
+          transport: ['streamable-http', 'sse'],
+          enabled: 'optional boolean',
+          clearCredentials: 'optional boolean (true clears stored encrypted credentials and resets auth_type to none)',
+        },
+      },
       authorize: deps.authorize,
       prepare: async (actor, raw) => {
         const parsed = updateInput.parse(raw)
@@ -566,22 +580,28 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
         if (patch.url !== undefined) patch.url = validateUrlOrReject(patch.url, env)
         const originChanged =
           patch.url !== undefined && !isSameRemoteMcpOrigin(current.url, patch.url)
+        const clearCredentials = originChanged || patch.clearCredentials === true
         const before: { label: string; value: string }[] = []
         const after: { label: string; value: string }[] = []
         if (patch.name !== undefined) { before.push({ label: '名称', value: safeLabel(current.name, current.slug) }); after.push({ label: '名称', value: safeLabel(patch.name, current.slug) }) }
         if (patch.url !== undefined) { before.push({ label: '服务地址', value: current.url }); after.push({ label: '服务地址', value: patch.url }) }
         if (patch.transport !== undefined) { before.push({ label: '传输协议', value: current.transport }); after.push({ label: '传输协议', value: patch.transport }) }
         if (patch.enabled !== undefined) { before.push({ label: '启用状态', value: current.enabled ? '启用' : '停用' }); after.push({ label: '启用状态', value: patch.enabled ? '启用' : '停用' }) }
-        if (originChanged) {
-          before.push({ label: '鉴权凭证', value: '绑定于原服务源' })
-          after.push({ label: '鉴权凭证', value: '跨源修改将清空旧凭证并重置为无鉴权（需重新录入）' })
+        if (clearCredentials) {
+          before.push({ label: '鉴权凭证', value: originChanged ? '绑定于原服务源' : '已保存（加密）' })
+          after.push({
+            label: '鉴权凭证',
+            value: originChanged
+              ? '跨源修改将清空旧凭证并重置为无鉴权（需重新录入）'
+              : '清空已保存凭证并重置为无鉴权（需重新录入）',
+          })
         }
         return {
           args: {
             serverId: parsed.serverId,
             patch,
             version: current.version,
-            clearCredentials: originChanged,
+            clearCredentials,
           },
           expectedVersion: current.version,
           resourceKey: `remote-mcp:${actor.userId}:${parsed.serverId}`,
@@ -589,12 +609,16 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
             title: '修改远程 MCP 配置',
             description: originChanged
               ? `更新远程 MCP 服务「${safeLabel(current.name, current.slug)}」的基础配置（跨源更改服务地址将清空已保存的加密凭证，防止旧密钥转发到新目标）。`
-              : `更新远程 MCP 服务「${safeLabel(current.name, current.slug)}」的基础配置（同源修改，不改动已保存的加密凭证）。`,
+              : clearCredentials
+                ? `更新远程 MCP 服务「${safeLabel(current.name, current.slug)}」的配置并清空已保存的加密凭证。`
+                : `更新远程 MCP 服务「${safeLabel(current.name, current.slug)}」的基础配置（同源修改，不改动已保存的加密凭证）。`,
             scope: parsed.serverId,
             before, after,
-            consequences: originChanged
+            consequences: clearCredentials
               ? [
-                  '服务源（协议/主机/端口）发生变更，已保存的 Token、鉴权 Header 和秘密查询参数将被强制清空并重置为无鉴权，保存后请在设置页重新录入凭证。',
+                  originChanged
+                    ? '服务源（协议/主机/端口）发生变更，已保存的 Token、鉴权 Header 和秘密查询参数将被强制清空并重置为无鉴权，保存后请在设置页重新录入凭证。'
+                    : '已保存的 Token、鉴权 Header 和秘密查询参数将被清空并重置为无鉴权，如需认证请在设置页重新录入凭证。',
                   '旧的工具列表快照将被清空，需重新探测。',
                 ]
               : [
@@ -602,7 +626,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
                   '同源修改不会暴露或修改已加密存储的鉴权凭证。',
                 ],
             price: { kind: 'none', label: '修改远程 MCP 不收费' },
-            destructive: originChanged,
+            destructive: clearCredentials,
           },
         }
       },
@@ -624,7 +648,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
       },
       execute: async (actor, execution) => runEffect(actor, execution, async runner => {
         const args = updateFrozen.parse(execution.args)
-        const connChanged = args.patch.url !== undefined || args.patch.transport !== undefined
+        const connChanged = args.patch.url !== undefined || args.patch.transport !== undefined || args.clearCredentials === true
         const clearCredentials = args.clearCredentials === true
         const res = await query(
           `UPDATE user_remote_mcp_servers
@@ -676,6 +700,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
     {
       id: 'mcp.remote.toggle', version: 1, topic: 'plugins', title: '启用或停用远程 MCP 服务',
       executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
+      uiRefresh: ['plugins'],
       schema: toggleInput, frozenSchema: toggleFrozen,
       input: { serverId: 'owned remote MCP UUID', enabled: 'boolean' },
       authorize: deps.authorize,
@@ -729,6 +754,7 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
     {
       id: 'mcp.remote.delete', version: 1, topic: 'plugins', title: '删除远程 MCP 服务',
       executor: 'master', effect: 'write', riskTier: 'high', roles: ['user', 'admin'],
+      uiRefresh: ['plugins'],
       schema: deleteInput, frozenSchema: deleteFrozen,
       input: { serverId: 'owned remote MCP UUID to delete permanently' },
       authorize: deps.authorize,

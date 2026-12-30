@@ -18,8 +18,9 @@
 
 ## 运行时操作与确认流
 1. **只读**：`oc-system read preferences.read --args '{}'`（改设置前先读当前值）。
-2. **修改（`preferences.update`，参数 `{"patch": {...}}`）——P0 全量中风险需确认（`riskTier: "medium"`，仅 `oc-system prepare` + 确认卡，严禁调 `apply`）**：
-   - 所有跨端偏好字段（包括 `theme`、`intelligent_ui`、`input_prediction`、`system_assistant_recommendations`、`hotkeys`、`notify_email`、`notify_telegram`、`qq_proactive_push`、`wechat_show_tool_calls`、`wechat_proactive_push`、`default_model`、`default_effort`、`default_swarm_mode`、`running_send_behavior`、`auto_dream_enabled`、`auto_optimizer_enabled`、`enabled_plugins`、`disabled_plugins`、`system_assistant_profile`）均须走 `oc-system prepare` 生成确认卡：
-     - 示例：`oc-system prepare preferences.update --args '{"patch":{"theme":"dark"}}' --request-id <唯一ID>`，随后输出 `system_action` 确认卡由本人在浏览器确认。
+2. **修改（`preferences.update`，参数直接为扁平字段对象，严禁再套一层 `patch`）**：
+   - **低风险直通（`riskTier: "low"`，支持 `apply`）**：当且仅当全部修改键属于 `theme`、`hotkeys`、`intelligent_ui` 时，可直接 `oc-system apply preferences.update --args '{"theme":"dark"}' --request-id <唯一ID>`（或 MCP `system_proposal` `kind: "apply"`）生效。
+   - **中风险确认卡（`riskTier: "medium"`，仅 `prepare`）**：其余跨端偏好字段（`input_prediction`、`system_assistant_recommendations`、`notify_email`、`notify_telegram`、`qq_proactive_push`、`wechat_show_tool_calls`、`wechat_proactive_push`、`default_model`、`default_effort`、`default_swarm_mode`、`running_send_behavior`、`auto_dream_enabled`、`auto_optimizer_enabled`、`enabled_plugins`、`disabled_plugins`、`system_assistant_profile`）以及混合补丁均动态升档为 `medium`，须走 `prepare` 生成确认卡：
+     - 示例：`oc-system prepare preferences.update --args '{"default_model":"<slug>","notify_email":false}' --request-id <唯一ID>`，随后输出 `system_action` 确认卡由本人在浏览器确认。
      - 执行期消费冻结规范补丁与版本 CAS，期间偏好变化会触发 `CONFLICT` 需重新确认。
 - IUI、输入预测、推荐开关彼此独立，绝不捆绑开启。用户只问设置在哪时仅导航，不擅自修改。

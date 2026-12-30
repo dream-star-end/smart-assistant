@@ -1,30 +1,30 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 608,
+    "totalEntries": 628,
     "bySurface": {
-      "http_commercial": 389,
+      "http_commercial": 400,
       "http_org": 40,
-      "system_operation": 56,
+      "system_operation": 65,
       "gateway_bridge": 123
     },
     "byCoverageStatus": {
-      "full": 89,
-      "partial": 95,
+      "full": 105,
+      "partial": 102,
       "manual_l3": 77,
       "exempt_internal": 12,
-      "unresolved": 335
+      "unresolved": 332
     },
     "byBusinessCapability": {
-      "readable": 88,
-      "direct_writable": 35,
-      "confirm_required": 28,
-      "manual_only": 110,
+      "readable": 100,
+      "direct_writable": 37,
+      "confirm_required": 32,
+      "manual_only": 115,
       "exempt": 12,
-      "unverified": 335
+      "unverified": 332
     },
     "criticalDomainCount": 132,
-    "linkedOperationCount": 91
+    "linkedOperationCount": 107
   },
   "entries": [
     {
@@ -1949,6 +1949,21 @@
       }
     },
     {
+      "actionKey": "http_commercial:ANY:/api/gemini/",
+      "sourceSurface": "http_commercial",
+      "method": "ANY",
+      "canonicalPath": "/api/gemini/",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "externalDeveloperApi#gemini",
+      "authoritativePolicyId": "policy.devapi.external_gateway",
+      "coverageStatus": "partial",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "dev-api",
+      "targetMilestone": "P2-C"
+    },
+    {
       "actionKey": "http_commercial:ANY:/api/mcp/servers",
       "sourceSurface": "http_commercial",
       "method": "ANY",
@@ -2140,6 +2155,36 @@
       "targetMilestone": "P1"
     },
     {
+      "actionKey": "http_commercial:ANY:/api/sessions/:id/background-tasks",
+      "sourceSurface": "http_commercial",
+      "method": "ANY",
+      "canonicalPath": "/api/sessions/:id/background-tasks",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleCommercialSessionBackgroundTasks",
+      "authoritativePolicyId": "policy.session.background_tasks",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "workspace-core",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "http_commercial:ANY:/api/sessions/:id/codex-ultra",
+      "sourceSurface": "http_commercial",
+      "method": "ANY",
+      "canonicalPath": "/api/sessions/:id/codex-ultra",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleCommercialSessionBackgroundTasks#codex-ultra",
+      "authoritativePolicyId": "policy.session.background_tasks",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "workspace-core",
+      "targetMilestone": "P2-B"
+    },
+    {
       "actionKey": "http_commercial:ANY:/api/site-invites/#sites.invites",
       "sourceSurface": "http_commercial",
       "method": "ANY",
@@ -2227,6 +2272,36 @@
       "businessCapability": "unverified",
       "criticalDomain": false,
       "owner": "commercial-core",
+      "targetMilestone": "P2-C"
+    },
+    {
+      "actionKey": "http_commercial:ANY:/api/v1/",
+      "sourceSurface": "http_commercial",
+      "method": "ANY",
+      "canonicalPath": "/api/v1/",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "externalDeveloperApi#openai",
+      "authoritativePolicyId": "policy.devapi.external_gateway",
+      "coverageStatus": "partial",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "dev-api",
+      "targetMilestone": "P2-C"
+    },
+    {
+      "actionKey": "http_commercial:ANY:/api/v1beta/",
+      "sourceSurface": "http_commercial",
+      "method": "ANY",
+      "canonicalPath": "/api/v1beta/",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "externalDeveloperApi#gemini_v1beta",
+      "authoritativePolicyId": "policy.devapi.external_gateway",
+      "coverageStatus": "partial",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "dev-api",
       "targetMilestone": "P2-C"
     },
     {
@@ -4161,6 +4236,36 @@
       "targetMilestone": "P1"
     },
     {
+      "actionKey": "http_commercial:GET:/api/anthropic/v1/models",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/anthropic/v1/models",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "externalApiKeyModels",
+      "authoritativePolicyId": "policy.devapi.external_gateway",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "dev-api",
+      "targetMilestone": "P2-C"
+    },
+    {
+      "actionKey": "http_commercial:GET:/api/anthropic/v1/usage",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/anthropic/v1/usage",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "externalApiKeyUsage",
+      "authoritativePolicyId": "policy.devapi.external_gateway",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "dev-api",
+      "targetMilestone": "P2-C"
+    },
+    {
       "actionKey": "http_commercial:GET:/api/auth/check-verification",
       "sourceSurface": "http_commercial",
       "method": "GET",
@@ -4484,15 +4589,17 @@
       "sourceSurface": "http_commercial",
       "method": "GET",
       "canonicalPath": "/api/marketplace/search",
-      "operationIds": [],
+      "operationIds": [
+        "skills.catalog.search"
+      ],
       "subAction": null,
       "businessHandler": "handleMarketplaceSearch",
-      "authoritativePolicyId": "",
-      "coverageStatus": "unresolved",
-      "businessCapability": "unverified",
+      "authoritativePolicyId": "policy.system.skills.catalog_search",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
       "criticalDomain": false,
       "owner": "marketplace",
-      "targetMilestone": "P2-C"
+      "targetMilestone": "P1"
     },
     {
       "actionKey": "http_commercial:GET:/api/me",
@@ -4563,14 +4670,16 @@
       "sourceSurface": "http_commercial",
       "method": "GET",
       "canonicalPath": "/api/me/api-keys/usage",
-      "operationIds": [],
+      "operationIds": [
+        "devapi.usage.get"
+      ],
       "subAction": null,
       "businessHandler": "handleGetMyApiKeyUsage",
-      "authoritativePolicyId": "",
-      "coverageStatus": "unresolved",
-      "businessCapability": "unverified",
+      "authoritativePolicyId": "policy.system.devapi.usage_read",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
       "criticalDomain": false,
-      "owner": "workspace-core",
+      "owner": "dev-api",
       "targetMilestone": "P1"
     },
     {
@@ -5468,14 +5577,16 @@
       "sourceSurface": "http_commercial",
       "method": "PATCH",
       "canonicalPath": "/api/me/api-keys/",
-      "operationIds": [],
+      "operationIds": [
+        "devapi.keys.update"
+      ],
       "subAction": null,
       "businessHandler": "handleUpdateMyApiKey",
-      "authoritativePolicyId": "",
-      "coverageStatus": "unresolved",
-      "businessCapability": "unverified",
+      "authoritativePolicyId": "policy.system.devapi.keys_update",
+      "coverageStatus": "full",
+      "businessCapability": "confirm_required",
       "criticalDomain": false,
-      "owner": "workspace-core",
+      "owner": "dev-api",
       "targetMilestone": "P1"
     },
     {
@@ -6582,6 +6693,51 @@
       "targetMilestone": "P3"
     },
     {
+      "actionKey": "http_commercial:POST:/api/agents/:id/browser/stream-ticket",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/agents/:id/browser/stream-ticket",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleCreateLiveBrowserStreamTicket",
+      "authoritativePolicyId": "policy.agent.browser.stream_ticket",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "workspace-core",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/anthropic/v1/messages",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/anthropic/v1/messages",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "externalApiKeyProxy#messages",
+      "authoritativePolicyId": "policy.devapi.external_gateway",
+      "coverageStatus": "partial",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "dev-api",
+      "targetMilestone": "P2-C"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/anthropic/v1/messages/count_tokens",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/anthropic/v1/messages/count_tokens",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "externalApiKeyProxy#count_tokens",
+      "authoritativePolicyId": "policy.devapi.external_gateway",
+      "coverageStatus": "partial",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "dev-api",
+      "targetMilestone": "P2-C"
+    },
+    {
       "actionKey": "http_commercial:POST:/api/app-lab/android",
       "sourceSurface": "http_commercial",
       "method": "POST",
@@ -7549,6 +7705,21 @@
       "targetMilestone": "P1"
     },
     {
+      "actionKey": "http_commercial:POST:/api/sessions/:id/swarm/command",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/sessions/:id/swarm/command",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleCommercialSwarmCommand",
+      "authoritativePolicyId": "policy.session.swarm.command",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "workspace-core",
+      "targetMilestone": "P2-B"
+    },
+    {
       "actionKey": "http_commercial:POST:/api/sessions/preheat",
       "sourceSurface": "http_commercial",
       "method": "POST",
@@ -7915,11 +8086,13 @@
       "sourceSurface": "http_org",
       "method": "GET",
       "canonicalPath": "/api/org",
-      "operationIds": [],
+      "operationIds": [
+        "org.summary.get"
+      ],
       "subAction": null,
       "businessHandler": "handleOrgSummary(minRole=member)",
       "authoritativePolicyId": "policy.org.member.read",
-      "coverageStatus": "partial",
+      "coverageStatus": "full",
       "businessCapability": "readable",
       "criticalDomain": true,
       "owner": "enterprise-org",
@@ -7975,11 +8148,13 @@
       "sourceSurface": "http_org",
       "method": "GET",
       "canonicalPath": "/api/org/invitations",
-      "operationIds": [],
+      "operationIds": [
+        "org.invitations.list"
+      ],
       "subAction": null,
       "businessHandler": "handleListInvitations(minRole=admin)",
       "authoritativePolicyId": "policy.org.admin.read",
-      "coverageStatus": "partial",
+      "coverageStatus": "full",
       "businessCapability": "readable",
       "criticalDomain": true,
       "owner": "enterprise-org",
@@ -8065,11 +8240,13 @@
       "sourceSurface": "http_org",
       "method": "GET",
       "canonicalPath": "/api/org/members",
-      "operationIds": [],
+      "operationIds": [
+        "org.members.list"
+      ],
       "subAction": null,
       "businessHandler": "handleListMembers(minRole=admin)",
       "authoritativePolicyId": "policy.org.admin.read",
-      "coverageStatus": "partial",
+      "coverageStatus": "full",
       "businessCapability": "readable",
       "criticalDomain": true,
       "owner": "enterprise-org",
@@ -8140,11 +8317,13 @@
       "sourceSurface": "http_org",
       "method": "GET",
       "canonicalPath": "/api/org/teams",
-      "operationIds": [],
+      "operationIds": [
+        "org.teams.list"
+      ],
       "subAction": null,
       "businessHandler": "handleListTeams(minRole=member)",
       "authoritativePolicyId": "policy.org.member.read",
-      "coverageStatus": "partial",
+      "coverageStatus": "full",
       "businessCapability": "readable",
       "criticalDomain": true,
       "owner": "enterprise-org",
@@ -8810,6 +8989,40 @@
       "targetMilestone": "P1"
     },
     {
+      "actionKey": "system_operation:devapi.keys.update",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "devapi.keys.update"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:dev-api:write:medium:user,admin",
+      "authoritativePolicyId": "policy.system.op.devapi.keys.update",
+      "coverageStatus": "full",
+      "businessCapability": "confirm_required",
+      "criticalDomain": false,
+      "owner": "system-assistant",
+      "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "system_operation:devapi.usage.get",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "devapi.usage.get"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:dev-api:read:read:user,admin",
+      "authoritativePolicyId": "policy.system.op.devapi.usage.get",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "system-assistant",
+      "targetMilestone": "P1"
+    },
+    {
       "actionKey": "system_operation:feedback.submit",
       "sourceSurface": "system_operation",
       "method": null,
@@ -8997,6 +9210,40 @@
       "targetMilestone": "P0"
     },
     {
+      "actionKey": "system_operation:org.invitations.list",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "org.invitations.list"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:organization-admin:read:read:user,admin",
+      "authoritativePolicyId": "policy.system.op.org.invitations.list",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "system-assistant",
+      "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "system_operation:org.members.list",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "org.members.list"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:organization-admin:read:read:user,admin",
+      "authoritativePolicyId": "policy.system.op.org.members.list",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "system-assistant",
+      "targetMilestone": "P1"
+    },
+    {
       "actionKey": "system_operation:org.self.permissions",
       "sourceSurface": "system_operation",
       "method": null,
@@ -9012,6 +9259,40 @@
       "criticalDomain": true,
       "owner": "enterprise-org",
       "targetMilestone": "P0"
+    },
+    {
+      "actionKey": "system_operation:org.summary.get",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "org.summary.get"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:organization-admin:read:read:user,admin",
+      "authoritativePolicyId": "policy.system.op.org.summary.get",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "system-assistant",
+      "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "system_operation:org.teams.list",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "org.teams.list"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:organization-admin:read:read:user,admin",
+      "authoritativePolicyId": "policy.system.op.org.teams.list",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "system-assistant",
+      "targetMilestone": "P1"
     },
     {
       "actionKey": "system_operation:plugins.list",
@@ -9082,6 +9363,23 @@
       "targetMilestone": "P0"
     },
     {
+      "actionKey": "system_operation:project.assets.delete",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "project.assets.delete"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:projects-files:write:high:user,admin",
+      "authoritativePolicyId": "policy.system.op.project.assets.delete",
+      "coverageStatus": "full",
+      "businessCapability": "confirm_required",
+      "criticalDomain": false,
+      "owner": "system-assistant",
+      "targetMilestone": "P1"
+    },
+    {
       "actionKey": "system_operation:project.assets.list",
       "sourceSurface": "system_operation",
       "method": null,
@@ -9094,6 +9392,23 @@
       "authoritativePolicyId": "policy.system.op.project.assets.list",
       "coverageStatus": "full",
       "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "system-assistant",
+      "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "system_operation:project.assets.update",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "project.assets.update"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:projects-files:write:medium:user,admin",
+      "authoritativePolicyId": "policy.system.op.project.assets.update",
+      "coverageStatus": "full",
+      "businessCapability": "confirm_required",
       "criticalDomain": false,
       "owner": "system-assistant",
       "targetMilestone": "P1"
@@ -9364,6 +9679,23 @@
       "subAction": null,
       "businessHandler": "oc-system:v1:master:projects-files:read:read:user,admin",
       "authoritativePolicyId": "policy.system.op.sessions.workspace-policy.get",
+      "coverageStatus": "full",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "system-assistant",
+      "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "system_operation:skills.catalog.search",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "skills.catalog.search"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:skills-market:read:read:user,admin",
+      "authoritativePolicyId": "policy.system.op.skills.catalog.search",
       "coverageStatus": "full",
       "businessCapability": "readable",
       "criticalDomain": false,

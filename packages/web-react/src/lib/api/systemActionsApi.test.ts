@@ -277,4 +277,93 @@ describe("riskTier fail-closed decoding and extended receipt observer", () => {
       ),
     ).rejects.toThrow("无法核验");
   });
+
+  it("decodes valid result.refreshCategories and rejects unknown refreshCategories fail-closed", async () => {
+    const { client, fetcher } = setup();
+    const okReceipt = {
+      ...prepared(),
+      state: "succeeded",
+      preview: null,
+      result: {
+        summary: "已撤销密钥",
+        completion: "done",
+        refreshCategories: ["devapi", "admin"],
+      },
+    };
+    fetcher.mockResolvedValueOnce(reply(okReceipt));
+    const parsed = await client.getResult(id);
+    expect((parsed.result as { refreshCategories?: string[] } | null)?.refreshCategories).toEqual([
+      "devapi",
+      "admin",
+    ]);
+
+    fetcher.mockResolvedValueOnce(
+      reply({
+        ...okReceipt,
+        result: { summary: "bad", completion: "done", refreshCategories: ["unknown_domain"] },
+      }),
+    );
+    await expect(client.getResult(id)).rejects.toThrow("无法核验");
+  });
+
+  it("dispatches protocol refreshCategories directly without needing operationId allowlists", async () => {
+    const notifyDevApiChanged = vi.fn();
+    const notifyAdminChanged = vi.fn();
+    const notifyOrgChanged = vi.fn();
+    const notifySkillsChanged = vi.fn();
+    const devApiChanged = vi.fn();
+    const adminChanged = vi.fn();
+    const orgChanged = vi.fn();
+    const skillsChanged = vi.fn();
+    const observer = createSystemReceiptObserver({
+      getClient: async () => ({
+        getInboxUnreadCountSnapshot: async () => 0,
+        getPreferencesSnapshot: async () => ({ prefs: {} }),
+        getSessionMetadataSnapshot: async () => ({
+          id: "s1",
+          title: "t",
+          pinned: false,
+          updatedAt: 0,
+        }),
+      }),
+      currentUi: () => ({
+        applyPreferences: vi.fn(),
+        setTheme: vi.fn(),
+        notifyDevApiChanged,
+        notifyAdminChanged,
+        notifyOrgChanged,
+        notifySkillsChanged,
+      }),
+      preferencesChanged: vi.fn(),
+      inboxChanged: vi.fn(),
+      devApiChanged,
+      adminChanged,
+      orgChanged,
+      skillsChanged,
+    });
+
+    await observer(
+      {
+        ...prepared(),
+        id: "66666666-6666-4666-8666-666666666666",
+        operationId: "future.custom.operation",
+        state: "succeeded",
+        result: {
+          summary: "已完成新域操作",
+          completion: "done",
+          refreshCategories: ["devapi", "org", "skills", "admin"],
+        },
+      },
+      { assertCurrent: () => {} },
+    );
+
+    expect(notifyDevApiChanged).toHaveBeenCalledTimes(1);
+    expect(devApiChanged).toHaveBeenCalledTimes(1);
+    expect(notifyOrgChanged).toHaveBeenCalledTimes(1);
+    expect(orgChanged).toHaveBeenCalledTimes(1);
+    expect(notifySkillsChanged).toHaveBeenCalledTimes(1);
+    expect(skillsChanged).toHaveBeenCalledTimes(1);
+    expect(notifyAdminChanged).toHaveBeenCalledTimes(1);
+    expect(adminChanged).toHaveBeenCalledTimes(1);
+  });
 });

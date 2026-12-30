@@ -407,15 +407,18 @@ export const TOOLS = [
   },
   {
     name: 'system_proposal',
-    description: '系统确认卡。先 catalog，后带本轮 turnRef。prepare 仅提议，说明影响并将 reference 原样放入 ui 块。重试沿用 idempotencyKey。',
+    description: '系统操作与确认卡。先 catalog（可按 topic/effect/query 过滤），后带本轮 turnRef 调 read/apply/prepare/result。低风险写用 apply 直通，中高风险用 prepare 生成确认卡并说明影响、将 reference 原样放入 ui 块。断流重试沿用原 idempotencyKey 或 lookup-by-key 核对。',
     inputSchema: {
       type: 'object',
       properties: {
-        kind: { type: 'string', enum: ['catalog', 'read', 'prepare', 'result', 'lookup-by-key'] },
+        kind: { type: 'string', enum: ['catalog', 'read', 'prepare', 'apply', 'result', 'lookup-by-key'] },
         turnRef: { type: 'string' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         cursor: { type: 'string' },
         after: { type: 'string' },
+        topic: { type: 'string', description: 'catalog 过滤：按主题' },
+        effect: { type: 'string', enum: ['read', 'write'], description: 'catalog 过滤：read 或 write' },
+        query: { type: 'string', description: 'catalog 过滤：关键词' },
         operationId: { type: 'string' },
         args: { type: 'object', additionalProperties: true },
         idempotencyKey: { type: 'string' },
@@ -590,6 +593,8 @@ export const TOOLS = [
 /**
  * 子 agent(DELEGATION_DEPTH > 0)默认隐藏的平台工具:
  * 审查/顾问/定时任务写操作与积压单批准均属主会话职责,静态按启动 env 过滤(零缓存抖动)。
+ * 注: system_proposal 对子 agent 保留暴露以支持只读查询(catalog/read/result/lookup-by-key),
+ * 写 kind(prepare/apply)在 handleSystemProposal 与 SystemHelpRelay 双层严格拒绝。
  */
 export const SUBAGENT_HIDDEN_MCP_TOOLS: ReadonlySet<string> = new Set([
   'skill_learn',
@@ -599,7 +604,6 @@ export const SUBAGENT_HIDDEN_MCP_TOOLS: ReadonlySet<string> = new Set([
   'update_reminder',
   'delete_reminder',
   'task_approve',
-  'system_proposal',
 ])
 
 /** 商业版或显式设置 OC_TASKBOARD_ENABLED=0 时整体隐藏的任务看板工具族（静态按启动 env 过滤）。 */

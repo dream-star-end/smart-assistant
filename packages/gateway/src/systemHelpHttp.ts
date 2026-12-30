@@ -3,6 +3,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   getSystemHelpSafeErrorTemplate,
   isSystemHelpSafeErrorCode,
+  sanitizeSystemHelpInvalidFields,
+  type SystemHelpInvalidField,
   withUserError,
 } from '@openclaude/protocol'
 import { DELEGATE_CONTEXT_HEADER } from './contracts/launchNames.js'
@@ -16,14 +18,28 @@ function json(res: ServerResponse, code: number, body: unknown): void {
 }
 const DEFAULT_SAFE_ERROR_MESSAGE = '系统帮助未完成；可重新读取状态或重新生成提议。'
 
-function mapRelayErrorResponse(error: unknown): { status: number; code: string; message: string } {
+function mapRelayErrorResponse(error: unknown): {
+  status: number
+  code: string
+  message: string
+  fields?: readonly SystemHelpInvalidField[]
+} {
   if (!(error instanceof SystemHelpRelayError)) {
     return { status: 503, code: 'UNAVAILABLE', message: DEFAULT_SAFE_ERROR_MESSAGE }
   }
   const upstreamCode = error.details?.upstreamCode
   if (upstreamCode && isSystemHelpSafeErrorCode(upstreamCode)) {
     const template = getSystemHelpSafeErrorTemplate(upstreamCode)
-    return { status: template.httpStatus, code: upstreamCode, message: template.message }
+    const fields =
+      upstreamCode === 'INVALID_INPUT'
+        ? sanitizeSystemHelpInvalidFields(error.details?.fields)
+        : []
+    return {
+      status: template.httpStatus,
+      code: upstreamCode,
+      message: template.message,
+      ...(fields.length > 0 ? { fields } : {}),
+    }
   }
   if (error.code === 'UPSTREAM_V2_UNSUPPORTED') {
     const template = getSystemHelpSafeErrorTemplate('UPSTREAM_V2_UNSUPPORTED')
@@ -63,6 +79,12 @@ export async function handleSystemHelpLocal(req: IncomingMessage, res: ServerRes
     json(res, 200, result)
   } catch (e) {
     const mapped = mapRelayErrorResponse(e)
-    json(res, mapped.status, { error: { code: mapped.code, message: mapped.message } })
+    json(res, mapped.status, {
+      error: {
+        code: mapped.code,
+        message: mapped.message,
+        ...(mapped.fields && mapped.fields.length > 0 ? { fields: mapped.fields } : {}),
+      },
+    })
   } finally { if (timer) clearTimeout(timer) }
 }

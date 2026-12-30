@@ -1,8 +1,12 @@
 import { Preview, RISK_META, resolveRiskTier } from "./SystemActionPreview";
 import type { SystemActionChange, SystemActionDetail, SystemActionSummary } from "@openclaude/protocol/browser";
 import { AlertTriangle, ArrowRight, Ban, CheckCircle2, Clock, Info, ShieldAlert, ShieldCheck } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { registerReplyCard } from "../../lib/systemActionReply";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  getReplyCardCount,
+  registerReplyCard,
+  subscribeReplyCardCount,
+} from "../../lib/systemActionReply";
 import { useChatInteraction, useToolCardActions } from "../../lib/chat/tool/context";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/Badge";
@@ -275,7 +279,7 @@ function SystemActionConfirmModal({
 }
 
 function SystemActionFooterBar({
-  showReplyHint,
+  replyHintMode,
   hasActionButtons,
   viewLabel,
   detail,
@@ -292,7 +296,7 @@ function SystemActionFooterBar({
   onReinitiate,
   onRefresh,
 }: {
-  showReplyHint: boolean;
+  replyHintMode: "single" | "multiple" | null;
   hasActionButtons: boolean;
   viewLabel: string;
   detail: SystemActionDetail | null;
@@ -311,9 +315,13 @@ function SystemActionFooterBar({
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t border-border/50 pt-3">
-      {showReplyHint ? (
+      {replyHintMode === "single" ? (
         <p className="min-w-0 flex-1 text-caption leading-relaxed text-faint">
           可点「{viewLabel}」，也可在本会话输入「确认」或「帮我确认」
+        </p>
+      ) : replyHintMode === "multiple" ? (
+        <p className="min-w-0 flex-1 text-caption leading-relaxed text-faint">
+          当前有多项待确认操作，请点击卡片按钮逐项确认
         </p>
       ) : (
         <span />
@@ -389,6 +397,11 @@ export function SystemActionBlock({
   const expired = Boolean(active && detail.expiresAt <= Date.now()) || detail?.state === "expired";
   const replyAvailable = useRef(false);
   replyAvailable.current = !busy && !confirmation && !expired && !error;
+  const mountedReplyCardCount = useSyncExternalStore(
+    useCallback((onStoreChange) => subscribeReplyCardCount(actions, onStoreChange), [actions]),
+    useCallback(() => getReplyCardCount(actions), [actions]),
+    () => 0,
+  );
 
   const accept = useCallback(
     (d: SystemActionDetail, key: string) => {
@@ -669,16 +682,24 @@ export function SystemActionBlock({
     ) : (
       <ShieldCheck size={14} strokeWidth={2} />
     );
-  const showReplyHint = Boolean(
+  const canShowReplyHint = Boolean(
     allowed &&
       detail?.replySessionId &&
       detail.replyAgentId &&
       detail.state === "prepared" &&
+      detail.executor === "master" &&
       !expired &&
       !error &&
       !busy &&
       !confirmation,
   );
+  const replyHintMode: "single" | "multiple" | null = !canShowReplyHint
+    ? null
+    : mountedReplyCardCount > 1
+      ? "multiple"
+      : mountedReplyCardCount === 1
+        ? "single"
+        : null;
   const hasActionButtons = Boolean(
     allowed &&
       ((detail?.state === "unknown" && actions?.reconcile) ||
@@ -764,9 +785,9 @@ export function SystemActionBlock({
               {error}
             </p>
           )}
-          {(showReplyHint || hasActionButtons) && (
+          {(replyHintMode !== null || hasActionButtons) && (
             <SystemActionFooterBar
-              showReplyHint={showReplyHint}
+              replyHintMode={replyHintMode}
               hasActionButtons={hasActionButtons}
               viewLabel={viewLabel}
               detail={detail}

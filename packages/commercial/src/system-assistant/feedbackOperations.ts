@@ -57,6 +57,7 @@ export function feedbackOperations(deps: FeedbackOperationDeps): SystemOperation
   return [{
     id: 'feedback.submit', version: 1, topic: 'sharing-notices', title: '提交产品反馈',
     executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
+    uiRefresh: [],
     schema: feedbackInput, frozenSchema: feedbackFrozen,
     input: { description: 'feedback text (1..10000 chars)', category: 'optional category (default general, max 32 chars)', sessionId: 'optional related session ID' },
     authorize: deps.authorize,

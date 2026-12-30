@@ -199,7 +199,7 @@ async function handleListTools(s: McpMemorySession) {
     : [...TOOLS]
   if (!canOfferSkillLearn(s)) base = base.filter((tool) => tool.name !== 'skill_learn')
   const assistantOrchestrator = s.ctx.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR === '1'
-  if (assistantOrchestrator || s.ctx.skillTrainRunId || s.ctx.delegationDepth > 0) {
+  if (assistantOrchestrator || s.ctx.skillTrainRunId) {
     base = base.filter((tool) => tool.name !== 'system_proposal')
   }
   // ask_user 默认不暴露(Cursor 已改走正文 ```options 围栏)。仅当
@@ -246,10 +246,13 @@ async function handleListTools(s: McpMemorySession) {
   }
   // delegate_wait was only ever exposed for the retired Cursor MCP engine.
   const listed = base.filter((t) => t.name !== 'delegate_wait')
-  const policyFiltered = filterAdvisorReadOnlyMcpTools(
-    filterSkillEvalTools(listed, s.ctx.skillEvalMode),
-    s.ctx.advisorReadOnly,
-  )
+  const evalFiltered = filterSkillEvalTools(listed, s.ctx.skillEvalMode)
+  const advisorReadOnlyAllowed = s.ctx.advisorReadOnly
+    ? new Set(filterAdvisorReadOnlyMcpTools(evalFiltered, true).map((tool) => tool.name))
+    : undefined
+  const policyFiltered = advisorReadOnlyAllowed
+    ? evalFiltered.filter((tool) => advisorReadOnlyAllowed.has(tool.name) || tool.name === 'system_proposal')
+    : evalFiltered
   const tools = filterMemoryMcpTools(policyFiltered, {
     disabledNames: s.disabledTools,
     delegationDepth: s.ctx.delegationDepth,
@@ -291,7 +294,7 @@ async function handleCallTool(
   try {
     // Reject unknown names as well as known mutators before handler dispatch,
     // gateway admission, billing, or local persistence can occur.
-    if (s.ctx.advisorReadOnly && !isAdvisorReadOnlyMcpTool(name)) {
+    if (s.ctx.advisorReadOnly && !isAdvisorReadOnlyMcpTool(name) && name !== 'system_proposal') {
       return toolError(`advisor_read_only: tool "${name}" is unavailable this turn`)
     }
     if (s.ctx.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR === '1' && !isAssistantOrchestratorMcpTool(name)) {

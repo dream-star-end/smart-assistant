@@ -1,4 +1,11 @@
-import { SYSTEM_ACTION_RISK_TIERS, type SystemActionDetail, type SystemActionSummary } from "@openclaude/protocol/systemActions";
+import {
+  SYSTEM_ACTION_REFRESH_CATEGORIES,
+  SYSTEM_ACTION_RISK_TIERS,
+  isSystemActionRefreshCategory,
+  type SystemActionDetail,
+  type SystemActionRefreshCategory,
+  type SystemActionSummary,
+} from "@openclaude/protocol/systemActions";
 import type { Theme } from "../../hooks/useTheme";
 import { applyIntelligentUiSnapshot } from "../intelligentUi";
 import { extractPrefs, type PrefsView } from "../modelPreferences";
@@ -21,6 +28,7 @@ const STATES = new Set([
 ]);
 const EXECUTORS = new Set(["master", "control", "browser"]);
 const RISK_TIERS = new Set<string>(SYSTEM_ACTION_RISK_TIERS);
+export { SYSTEM_ACTION_REFRESH_CATEGORIES, type SystemActionRefreshCategory };
 const PREFERENCE_OPERATIONS = new Set(["preferences.update", "plugins.toggle"]);
 const NOTIFICATION_OPERATIONS = new Set(["notifications.mark-read", "notifications.read-all"]);
 const SESSION_METADATA_OPERATIONS = new Set(["sessions.metadata.update"]);
@@ -43,6 +51,12 @@ const PLUGIN_OPERATIONS = new Set([
   "mcp.remote.update",
   "mcp.remote.toggle",
   "mcp.remote.delete",
+]);
+const DEVAPI_OPERATIONS = new Set([
+  "devapi.keys.create",
+  "devapi.keys.revoke",
+  "devapi.keys.rotate",
+  "devapi.keys.update",
 ]);
 export type ReceiptObserver = (
   receipt: SystemActionSummary,
@@ -111,6 +125,14 @@ function receiptChanges(value: unknown): boolean {
       ))
   );
 }
+function receiptRefreshCategories(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length <= 16 &&
+      value.every((v) => isSystemActionRefreshCategory(v)))
+  );
+}
 function optionalRiskTier(value: unknown): boolean {
   return value === undefined || (typeof value === "string" && RISK_TIERS.has(value));
 }
@@ -145,7 +167,8 @@ function summary(value: unknown, id: string): SystemActionSummary {
       !["done", "accepted", "awaiting_user"].includes(String(result.completion)) ||
       (result.effectReference !== undefined && typeof result.effectReference !== "string") ||
       (result.code !== undefined && typeof result.code !== "string") ||
-      !receiptChanges(result.changes))
+      !receiptChanges(result.changes) ||
+      !receiptRefreshCategories(result.refreshCategories))
   )
     invalidResponse();
   return value as unknown as SystemActionSummary;
@@ -388,6 +411,11 @@ export interface SystemReceiptUiBindings {
   refreshSessions?: (event: SystemReceiptSessionEvent) => void | Promise<void>;
   refreshProjects?: (event: SystemReceiptProjectEvent) => void | Promise<void>;
   notifyPluginsChanged?: () => void;
+  notifyDevApiChanged?: () => void;
+  notifyAdminChanged?: () => void;
+  notifyOrgChanged?: () => void;
+  notifySkillsChanged?: () => void;
+  notifyProjectAssetsChanged?: (event: SystemReceiptProjectEvent) => void | Promise<void>;
 }
 export type SystemReceiptRefreshCategory =
   | "session_metadata"
@@ -395,7 +423,9 @@ export type SystemReceiptRefreshCategory =
   | "project"
   | "preferences"
   | "notifications"
-  | "plugin";
+  | "plugin"
+  | "devapi"
+  | "admin";
 
 export function classifySystemReceiptOperation(
   operationId: string,
@@ -406,7 +436,48 @@ export function classifySystemReceiptOperation(
   if (PREFERENCE_OPERATIONS.has(operationId)) return "preferences";
   if (NOTIFICATION_OPERATIONS.has(operationId)) return "notifications";
   if (PLUGIN_OPERATIONS.has(operationId)) return "plugin";
+  if (DEVAPI_OPERATIONS.has(operationId) || operationId.startsWith("devapi.keys.")) return "devapi";
+  if (operationId.startsWith("admin.")) return "admin";
   return null;
+}
+
+export function resolveSystemReceiptRefreshCategories(
+  receipt: Pick<SystemActionSummary, "operationId" | "result">,
+): SystemActionRefreshCategory[] {
+  const protocolCategories = receipt.result?.refreshCategories;
+  if (Array.isArray(protocolCategories)) {
+    const deduped: SystemActionRefreshCategory[] = [];
+    for (const cat of protocolCategories) {
+      if (isSystemActionRefreshCategory(cat) && !deduped.includes(cat)) {
+        deduped.push(cat);
+      }
+    }
+    return deduped;
+  }
+  const legacy = classifySystemReceiptOperation(receipt.operationId);
+  if (!legacy) return [];
+  switch (legacy) {
+    case "session_metadata":
+      return ["session_metadata"];
+    case "session_list":
+      return ["session_list"];
+    case "project":
+      return PROJECT_SESSION_SYNC_OPERATIONS.has(receipt.operationId)
+        ? ["projects", "session_list"]
+        : ["projects"];
+    case "preferences":
+      return PLUGIN_OPERATIONS.has(receipt.operationId)
+        ? ["preferences", "plugins"]
+        : ["preferences"];
+    case "notifications":
+      return ["notifications"];
+    case "plugin":
+      return ["plugins"];
+    case "devapi":
+      return ["devapi"];
+    case "admin":
+      return ["admin"];
+  }
 }
 
 /**
@@ -434,13 +505,18 @@ export function createSystemReceiptObserver(input: {
   sessionsChanged?: (update: (revision: number) => number) => void;
   projectsChanged?: (update: (revision: number) => number) => void;
   pluginsChanged?: (update: (revision: number) => number) => void;
+  devApiChanged?: (update: (revision: number) => number) => void;
+  adminChanged?: (update: (revision: number) => number) => void;
+  orgChanged?: (update: (revision: number) => number) => void;
+  skillsChanged?: (update: (revision: number) => number) => void;
+  projectAssetsChanged?: (update: (revision: number) => number) => void;
 }): ReceiptObserver {
   const completed = new Set<string>();
   const pending = new Map<string, Promise<void>>();
   let tail = Promise.resolve();
   return (receipt, context) => {
-    const category = classifySystemReceiptOperation(receipt.operationId);
-    if (!category || !isCompletedSystemActionReceipt(receipt)) return;
+    const categories = resolveSystemReceiptRefreshCategories(receipt);
+    if (!categories.length || !isCompletedSystemActionReceipt(receipt)) return;
     try {
       context.assertCurrent();
     } catch (error) {
@@ -452,83 +528,125 @@ export function createSystemReceiptObserver(input: {
     const work = tail.then(async () => {
       context.assertCurrent();
       if (completed.has(receipt.id)) return;
-      if (category === "session_metadata") {
-        const reference = receipt.result?.effectReference;
-        if (
-          typeof reference !== "string" ||
-          !reference.startsWith("session:") ||
-          !input.currentUi().applySessionMetadata
-        )
-          invalidResponse();
-        const metadata = await (await input.getClient()).getSessionMetadataSnapshot(
-          reference.slice(8),
-        );
-        context.assertCurrent();
-        const apply = input.currentUi().applySessionMetadata;
-        if (!apply) invalidResponse();
-        apply(metadata);
-        context.assertCurrent();
-        input.sessionsChanged?.((revision) => revision + 1);
-      } else if (category === "notifications") {
-        const count = await (await input.getClient()).getInboxUnreadCountSnapshot();
-        context.assertCurrent();
-        input.currentUi().applyInboxUnreadCount?.(count);
-        context.assertCurrent();
-        input.inboxChanged((revision) => revision + 1);
-      } else if (category === "preferences") {
-        if (receipt.operationId === "plugins.toggle") {
-          parsePrefixedReference(receipt.result?.effectReference, "plugin:");
-        }
-        const fetchedAtMs = Date.now();
-        const snap = await (await input.getClient()).getPreferencesSnapshot();
-        context.assertCurrent();
-        const prefs = extractPrefs(snap);
-        applyIntelligentUiSnapshot(snap);
-        context.assertCurrent();
-        input.currentUi().applyPreferences(prefs);
-        context.assertCurrent();
-        const ui = input.currentUi();
-        if (ui.syncThemeFromServer) {
-          ui.syncThemeFromServer(prefs.theme, fetchedAtMs);
-        } else if (prefs.theme !== undefined) {
-          ui.setTheme(prefs.theme === "auto" ? "system" : prefs.theme);
-        }
-        context.assertCurrent();
-        ui.notifyPluginsChanged?.();
-        context.assertCurrent();
-        input.preferencesChanged((revision) => revision + 1);
-        if (PLUGIN_OPERATIONS.has(receipt.operationId)) {
-          input.pluginsChanged?.((revision) => revision + 1);
-        }
-      } else if (category === "session_list") {
-        const sessionId = parsePrefixedReference(receipt.result?.effectReference, "session:");
-        await input.currentUi().refreshSessions?.({
-          operationId: receipt.operationId,
-          sessionId,
-        });
-        context.assertCurrent();
-        input.sessionsChanged?.((revision) => revision + 1);
-      } else if (category === "project") {
-        const projectId = parsePrefixedReference(receipt.result?.effectReference, "project:");
-        await input.currentUi().refreshProjects?.({
-          operationId: receipt.operationId,
-          projectId,
-        });
-        context.assertCurrent();
-        input.projectsChanged?.((revision) => revision + 1);
-        if (PROJECT_SESSION_SYNC_OPERATIONS.has(receipt.operationId)) {
+      const ran = new Set<SystemActionRefreshCategory>();
+      let notifiedPlugins = false;
+      for (const category of categories) {
+        if (ran.has(category)) continue;
+        ran.add(category);
+        if (category === "session_metadata") {
+          const reference = receipt.result?.effectReference;
+          if (
+            typeof reference !== "string" ||
+            !reference.startsWith("session:") ||
+            !input.currentUi().applySessionMetadata
+          )
+            invalidResponse();
+          const metadata = await (await input.getClient()).getSessionMetadataSnapshot(
+            reference.slice(8),
+          );
+          context.assertCurrent();
+          const apply = input.currentUi().applySessionMetadata;
+          if (!apply) invalidResponse();
+          apply(metadata);
+          context.assertCurrent();
+          input.sessionsChanged?.((revision) => revision + 1);
+        } else if (category === "notifications") {
+          const count = await (await input.getClient()).getInboxUnreadCountSnapshot();
+          context.assertCurrent();
+          input.currentUi().applyInboxUnreadCount?.(count);
+          context.assertCurrent();
+          input.inboxChanged((revision) => revision + 1);
+        } else if (category === "preferences") {
+          if (receipt.operationId === "plugins.toggle") {
+            parsePrefixedReference(receipt.result?.effectReference, "plugin:");
+          }
+          const fetchedAtMs = Date.now();
+          const snap = await (await input.getClient()).getPreferencesSnapshot();
+          context.assertCurrent();
+          const prefs = extractPrefs(snap);
+          applyIntelligentUiSnapshot(snap);
+          context.assertCurrent();
+          input.currentUi().applyPreferences(prefs);
+          context.assertCurrent();
+          const ui = input.currentUi();
+          if (ui.syncThemeFromServer) {
+            ui.syncThemeFromServer(prefs.theme, fetchedAtMs);
+          } else if (prefs.theme !== undefined) {
+            ui.setTheme(prefs.theme === "auto" ? "system" : prefs.theme);
+          }
+          context.assertCurrent();
+          ui.notifyPluginsChanged?.();
+          notifiedPlugins = true;
+          context.assertCurrent();
+          input.preferencesChanged((revision) => revision + 1);
+        } else if (category === "session_list") {
+          const ref = receipt.result?.effectReference;
+          const isProjectSync =
+            categories.includes("projects") ||
+            PROJECT_SESSION_SYNC_OPERATIONS.has(receipt.operationId);
+          const sessionId = isProjectSync
+            ? undefined
+            : parsePrefixedReference(ref, "session:");
+          const projectId = isProjectSync
+            ? parsePrefixedReference(ref, "project:")
+            : undefined;
           await input.currentUi().refreshSessions?.({
+            operationId: receipt.operationId,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+            ...(projectId !== undefined ? { projectId } : {}),
+          });
+          context.assertCurrent();
+          input.sessionsChanged?.((revision) => revision + 1);
+        } else if (category === "projects") {
+          const projectId = parsePrefixedReference(receipt.result?.effectReference, "project:");
+          await input.currentUi().refreshProjects?.({
             operationId: receipt.operationId,
             projectId,
           });
           context.assertCurrent();
-          input.sessionsChanged?.((revision) => revision + 1);
+          input.projectsChanged?.((revision) => revision + 1);
+        } else if (category === "project_assets") {
+          const ref = receipt.result?.effectReference;
+          const projectId =
+            typeof ref === "string" && ref.startsWith("project:")
+              ? parsePrefixedReference(ref, "project:")
+              : undefined;
+          await input.currentUi().notifyProjectAssetsChanged?.({
+            operationId: receipt.operationId,
+            projectId,
+          });
+          context.assertCurrent();
+          input.projectAssetsChanged?.((revision) => revision + 1);
+        } else if (category === "plugins") {
+          if (
+            receipt.operationId.startsWith("mcp.remote.") &&
+            receipt.result?.effectReference !== undefined
+          ) {
+            parsePrefixedReference(receipt.result.effectReference, "remote-mcp:");
+          }
+          if (!notifiedPlugins) {
+            input.currentUi().notifyPluginsChanged?.();
+            notifiedPlugins = true;
+            context.assertCurrent();
+          }
+          input.pluginsChanged?.((revision) => revision + 1);
+        } else if (category === "devapi") {
+          input.currentUi().notifyDevApiChanged?.();
+          context.assertCurrent();
+          input.devApiChanged?.((revision) => revision + 1);
+        } else if (category === "admin") {
+          input.currentUi().notifyAdminChanged?.();
+          context.assertCurrent();
+          input.adminChanged?.((revision) => revision + 1);
+        } else if (category === "org") {
+          input.currentUi().notifyOrgChanged?.();
+          context.assertCurrent();
+          input.orgChanged?.((revision) => revision + 1);
+        } else if (category === "skills") {
+          input.currentUi().notifySkillsChanged?.();
+          context.assertCurrent();
+          input.skillsChanged?.((revision) => revision + 1);
         }
-      } else if (category === "plugin") {
-        parsePrefixedReference(receipt.result?.effectReference, "remote-mcp:");
-        input.currentUi().notifyPluginsChanged?.();
-        context.assertCurrent();
-        input.pluginsChanged?.((revision) => revision + 1);
       }
       completed.add(receipt.id);
     });

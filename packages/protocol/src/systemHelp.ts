@@ -122,6 +122,71 @@ export function getSystemHelpSafeErrorTemplate(
   return SYSTEM_HELP_SAFE_ERROR_TEMPLATES[code]
 }
 
+export interface SystemHelpInvalidField {
+  readonly path: string
+  readonly hint: string
+}
+
+export const SYSTEM_HELP_MAX_INVALID_FIELDS = 8
+const SYSTEM_HELP_MAX_INVALID_FIELD_PATH_LEN = 80
+const SYSTEM_HELP_MAX_INVALID_FIELD_HINT_LEN = 120
+const SAFE_INVALID_FIELD_PATH_RE = /^[A-Za-z0-9_.$*\[\]()-]+$/
+const UNSAFE_INVALID_FIELD_HINT_PATTERNS: readonly RegExp[] = [
+  /[\x00-\x1f\x7f]/,
+  /\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb|file|ftp|ws|wss):\/\//i,
+  /\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|UNION|ALTER)\b[\s\S]*\b(?:FROM|INTO|TABLE|WHERE|SET)\b/i,
+  /(?:^|\s)at\s+\S+:\d+/,
+  /(?:^|\s)(?:\/(?:app|home|var|etc|usr|tmp|opt|root|proc|sys)\/|[A-Za-z]:\\)/,
+  /\bBearer\s+\S+/i,
+  /\b(?:sk|pk|ghp|gho|ghu|ghs|glpat|xox[baprs])-[A-Za-z0-9_-]{8,}/i,
+  /-----BEGIN\s+[A-Z ]+-----/,
+  /\b(?:password_hash|private_key|api_key=|access_token=|secret=)/i,
+  /\b[0-9a-f]{32,}\b/i,
+  /[A-Za-z0-9+/_-]{48,}/,
+]
+
+/**
+ * Sanitize structured 400 INVALID_INPUT field hints so neither user-supplied raw values
+ * nor internal SQL/stack/path/URL/secret strings can cross the system-help boundary.
+ */
+export function sanitizeSystemHelpInvalidFields(raw: unknown): SystemHelpInvalidField[] {
+  if (!Array.isArray(raw)) return []
+  const out: SystemHelpInvalidField[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (out.length >= SYSTEM_HELP_MAX_INVALID_FIELDS) break
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const record = item as { path?: unknown; hint?: unknown }
+    if (typeof record.path !== 'string' || typeof record.hint !== 'string') continue
+    const trimmedPath = record.path.trim()
+    const path = trimmedPath.length === 0 ? '(root)' : trimmedPath
+    if (path.length > SYSTEM_HELP_MAX_INVALID_FIELD_PATH_LEN || !SAFE_INVALID_FIELD_PATH_RE.test(path)) {
+      continue
+    }
+    const normalizedHint = record.hint.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim()
+    if (!normalizedHint) continue
+    if (UNSAFE_INVALID_FIELD_HINT_PATTERNS.some((pattern) => pattern.test(normalizedHint))) {
+      continue
+    }
+    const hint =
+      normalizedHint.length > SYSTEM_HELP_MAX_INVALID_FIELD_HINT_LEN
+        ? normalizedHint.slice(0, SYSTEM_HELP_MAX_INVALID_FIELD_HINT_LEN - 1) + '…'
+        : normalizedHint
+    const dedupeKey = `${path}\0${hint}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    out.push({ path, hint })
+  }
+  return out
+}
+
+export function formatSystemHelpInvalidFieldsHint(
+  fields: readonly SystemHelpInvalidField[],
+): string {
+  if (fields.length === 0) return ''
+  return fields.map((field) => `${field.path}: ${field.hint}`).join('; ')
+}
+
 export const SYSTEM_HELP_BOOTSTRAP_FIELD = '__oc_system_help_bootstrap'
 /** Always strip, including malformed/non-bridge frames. The return value is not verified identity. */
 export function takeSystemHelpBootstrap(frame: unknown): string | undefined {

@@ -15,5 +15,5 @@
   - `oc-system read sessions.model.get --args '{"sessionId":"<会话ID>"}'`：读取指定本人会话保存的模型选择（反映已保存配置，不代表本轮临时路由）。
 - **中风险写操作（`riskTier: "medium"`，仅 `oc-system prepare` + 确认卡，严禁调 `apply`）**：
   - **切换指定会话模型**：`oc-system prepare sessions.model.update --args '{"sessionId":"<会话ID>","modelId":"<可用模型slug>"}' --request-id <唯一ID>`（执行事务内会再次复核模型可用权限与定价，期间下线/改价/失权会拒绝执行）。
-  - **修改新会话默认模型/思考深度**：`oc-system prepare preferences.update --args '{"patch":{"default_model":"<slug>","default_effort":"<档位>"}}' --request-id <唯一ID>`
+  - **修改新会话默认模型/思考深度**：`oc-system prepare preferences.update --args '{"default_model":"<slug>","default_effort":"<档位>"}' --request-id <唯一ID>`
 - 审批确认前展示当前值 → 目标值、作用范围（本会话还是新会话默认）、下一条消息生效及费用说明；不中断正在生成的回答。

@@ -5013,7 +5013,8 @@ public final class ChatScreen extends FrameLayout {
         if ("browser_handoff".equals(type)) {
             return buildBrowserHandoffCard(obj);
         }
-        if ("task_approval".equals(type) || "system_proposal".equals(type) || "governance_approval".equals(type)) {
+        if ("task_approval".equals(type) || "system_action".equals(type)
+                || "system_proposal".equals(type) || "governance_approval".equals(type)) {
             return buildApprovalUiCard(type, obj, blockKey);
         }
         if ("callout".equals(type)) {
@@ -5314,9 +5315,26 @@ public final class ChatScreen extends FrameLayout {
         badgeTv.setBackground(ThemePalette.rounded(bg, 0, 0, ThemePalette.dp(getContext(), 999)));
     }
 
+    private static boolean isSystemActionApprovalType(String type) {
+        return "system_action".equals(type) || "system_proposal".equals(type);
+    }
+
+    private static String resolveApprovalFallbackTitle(String type) {
+        if ("system_action".equals(type)) {
+            return "系统操作确认";
+        }
+        if ("system_proposal".equals(type)) {
+            return "系统设置变更确认";
+        }
+        if ("governance_approval".equals(type)) {
+            return "高风险操作审批";
+        }
+        return "任务审批确认";
+    }
+
     /**
-     * Clean 1dp bordered .oc-iui-card approval block for task_approval / system_proposal / governance_approval.
-     * Uses .oc-icon-badge-warning + craft "拒绝 / 批准执行" buttons (strictly zero 3dp left thick bar).
+     * Clean 1dp bordered .oc-iui-card approval block for task_approval / system_action / system_proposal / governance_approval.
+     * System actions require server-verified web confirmation and never fake local approval or send plain chat text.
      */
     private View buildApprovalUiCard(String type, JSONObject obj, String blockKey) {
         Context ctx = getContext();
@@ -5324,37 +5342,50 @@ public final class ChatScreen extends FrameLayout {
         float r14 = ThemePalette.dp(ctx, 14);
         float r8 = ThemePalette.dp(ctx, 8);
 
-        String fallbackTitle = "system_proposal".equals(type)
-                ? "系统设置变更确认"
-                : ("governance_approval".equals(type) ? "高风险操作审批" : "任务审批确认");
+        final boolean isSystemAction = isSystemActionApprovalType(type);
+        String fallbackTitle = resolveApprovalFallbackTitle(type);
         final String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""),
                 obj.optString("name", ""), fallbackTitle);
+        String defaultSummary = isSystemAction
+                ? "该系统操作需在网页端完成安全核验后才会生效，请前往网页端查看完整变更明细并确认。"
+                : "该操作需要你确认后才会执行。";
         String summary = firstNonEmpty(obj.optString("summary", ""), obj.optString("impact", ""),
                 obj.optString("description", ""), obj.optString("reason", ""), obj.optString("message", ""),
-                "该操作需要你确认后才会执行。");
-        final String refId = firstNonEmpty(
-                obj.optString("ticketId", ""),
-                obj.optString("ticket_id", ""),
-                obj.optString("proposalId", ""),
-                obj.optString("proposal_id", ""),
-                obj.optString("identifier", ""),
-                obj.optString("reference", ""),
-                obj.optString("id", ""));
+                defaultSummary);
+        final String refId = isSystemAction
+                ? firstNonEmpty(
+                        obj.optString("proposalId", ""),
+                        obj.optString("proposal_id", ""),
+                        obj.optString("reference", ""),
+                        obj.optString("id", ""))
+                : firstNonEmpty(
+                        obj.optString("ticketId", ""),
+                        obj.optString("ticket_id", ""),
+                        obj.optString("proposalId", ""),
+                        obj.optString("proposal_id", ""),
+                        obj.optString("identifier", ""),
+                        obj.optString("reference", ""),
+                        obj.optString("id", ""));
         final String rawStatus = obj.optString("status", "").trim();
         final String approveLabel = firstNonEmpty(obj.optString("approveLabel", ""),
                 obj.optString("approve_label", ""), "批准执行");
         final String rejectLabel = firstNonEmpty(obj.optString("rejectLabel", ""),
                 obj.optString("reject_label", ""), "拒绝");
+        final String handoffUrl = firstNonEmpty(obj.optString("url", ""),
+                obj.optString("route", ""), obj.optString("path", ""));
 
         String sidPrefix = (activeSessionId != null ? activeSessionId : "") + "|ap|";
         final String refKey = refId.isEmpty() ? "" : (sidPrefix + "ref|" + refId);
         final String cardKey = (blockKey != null && !blockKey.isEmpty())
                 ? (sidPrefix + "blk|" + blockKey)
                 : (sidPrefix + "sig|" + type + "|" + title + "|" + summary.hashCode());
-        String localDecision = lookupApprovalDecision(cardKey, refKey);
+        String localDecision = isSystemAction ? "" : lookupApprovalDecision(cardKey, refKey);
         boolean settled = isApprovalStatusSettled(localDecision, rawStatus);
         boolean approved = isApprovalStatusApproved(localDecision, rawStatus);
         String statusLabel = formatApprovalStatusLabel(localDecision, rawStatus);
+        if (isSystemAction && !settled && statusLabel.isEmpty()) {
+            statusLabel = "需网页确认";
+        }
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -5419,6 +5450,18 @@ public final class ChatScreen extends FrameLayout {
         bLp.topMargin = ThemePalette.dp(ctx, 8);
         card.addView(bodyTv, bLp);
 
+        if (isSystemAction && !refId.isEmpty()) {
+            TextView refTv = new TextView(ctx);
+            refTv.setText("操作单号：" + refId);
+            refTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            refTv.setTypeface(Typeface.MONOSPACE);
+            refTv.setTextColor(palette.faint);
+            LinearLayout.LayoutParams refLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            refLp.topMargin = ThemePalette.dp(ctx, 6);
+            card.addView(refTv, refLp);
+        }
+
         final TextView statusTv = new TextView(ctx);
         statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         statusTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
@@ -5443,6 +5486,37 @@ public final class ChatScreen extends FrameLayout {
 
         statusTv.setVisibility(GONE);
         card.addView(statusTv, stLp);
+
+        if (isSystemAction) {
+            TextView refreshBtn = makeActionButton(ctx, "刷新状态", false);
+            refreshBtn.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ThemePalette.hapticLight(v);
+                    Toast.makeText(ctx, "请下拉刷新会话以核对最新执行状态", Toast.LENGTH_SHORT).show();
+                }
+            });
+            LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 38), 1f);
+            rfLp.rightMargin = ThemePalette.dp(ctx, 8);
+            btnRow.addView(refreshBtn, rfLp);
+
+            TextView webConfirmBtn = makeActionButton(ctx, "前往网页端确认", true);
+            webConfirmBtn.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ThemePalette.hapticConfirm(v);
+                    if (host == null) return;
+                    if (handoffUrl.startsWith("http://") || handoffUrl.startsWith("https://")) {
+                        host.onOpenBrowserHandoff(handoffUrl, title);
+                    } else {
+                        String targetPath = handoffUrl.startsWith("/") ? handoffUrl : resolveActiveSessionWebPath();
+                        host.onOpenInWorkbench(targetPath, title);
+                    }
+                }
+            });
+            btnRow.addView(webConfirmBtn, new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 38), 1f));
+            return card;
+        }
 
         TextView rejectBtn = makeActionButton(ctx, rejectLabel, false);
         rejectBtn.setOnClickListener(new OnClickListener() {

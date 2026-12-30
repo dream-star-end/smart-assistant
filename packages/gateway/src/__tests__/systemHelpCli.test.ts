@@ -7,8 +7,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { SYSTEM_HELP_CAPABILITY_V2 } from '@openclaude/protocol'
 import { handleSystemHelpLocal } from '../systemHelpHttp.js'
-import { SystemHelpRelay, SYSTEM_HELP_LOCAL_PATH } from '../systemHelpRelay.js'
+import { SystemHelpRelay, SystemHelpRelayError, SYSTEM_HELP_LOCAL_PATH } from '../systemHelpRelay.js'
 const cli = resolve(dirname(fileURLToPath(import.meta.url)), '../../../commercial/agent-sandbox/platform-runtime/bin/oc-system.py')
 async function fixture(t: import('node:test').TestContext) {
   const calls: Record<string, unknown>[] = []
@@ -16,10 +17,27 @@ async function fixture(t: import('node:test').TestContext) {
   const relay = new SystemHelpRelay(async raw => {
     const body = raw as Record<string, unknown>; calls.push(body)
     if (body.kind === 'refresh') return { token: 'synthetic-short-context', expiresAt: Date.now() + 60000 }
+    if (body.kind === 'capabilities') return { protocolVersion: 2, capabilities: [SYSTEM_HELP_CAPABILITY_V2] }
     if (body.kind === 'prepare') return { id: proposalId, state: 'prepared', executor: 'master', operationId: body.operationId }
     if (body.kind === 'apply') return { id: proposalId, state: 'succeeded', executor: 'master', operationId: body.operationId, result: { summary: '已直接生效', completion: 'done' } }
     if (body.kind === 'result') return { id: proposalId, state: 'prepared', result: null }
-    if (body.kind === 'catalog') return { items: [{ id: 'fixture.read', effect: 'read' }], next: null }
+    if (body.kind === 'catalog') {
+      return {
+        items: [{ id: 'fixture.read', effect: 'read' }],
+        next: 'fixture.read',
+        ...(body.clientProtocolVersion === 2 ? { nextCursor: 'cli-v2-cursor' } : {}),
+      }
+    }
+    if (body.kind === 'read' && body.operationId === 'fixture.invalid') {
+      throw new SystemHelpRelayError('UPSTREAM_REJECTED', {
+        httpStatus: 400,
+        upstreamCode: 'INVALID_INPUT',
+        fields: [
+          { path: 'theme', hint: 'expected "light" | "dark"' },
+          { path: 'leak', hint: 'SELECT * FROM users WHERE id = 1' },
+        ],
+      })
+    }
     return { prefs: { intelligent_ui: true } }
   })
   const session = {}; const end = relay.begin(session, 'synthetic-bootstrap-context')
@@ -108,4 +126,31 @@ test('warm attempts issue attempt-exclusive context paths (legacy shared file st
   const stopped = await f.run(['catalog'])
   assert.equal(stopped.status, 1); assert.equal(stopped.stdout, '')
   assert.equal(stopped.stderr.includes('synthetic-bootstrap-context'), false)
+  const stoppedJson = JSON.parse(stopped.stderr) as { error: { code: string; message: string } }
+  assert.equal(stoppedJson.error.code, 'CONTEXT_OR_OPERATION_UNAVAILABLE')
+  assert.match(stoppedJson.error.message, /system_proposal/)
+})
+
+test('CLI catalog supports --topic/--effect/--query with V2 nextCursor and outputs sanitized INVALID_INPUT fields', async t => {
+  const f = await fixture(t)
+  const filtered = await f.run(['catalog', '--topic', 'preferences', '--effect', 'write', '--query', 'theme'])
+  assert.equal(filtered.status, 0, filtered.stderr)
+  const catOut = JSON.parse(filtered.stdout) as { items: unknown[]; nextCursor?: string }
+  assert.equal(catOut.nextCursor, 'cli-v2-cursor')
+  const catCall = f.calls.find(x => x.kind === 'catalog')
+  assert.equal(catCall?.topic, 'preferences')
+  assert.equal(catCall?.effect, 'write')
+  assert.equal(catCall?.query, 'theme')
+  assert.equal(catCall?.clientProtocolVersion, 2)
+
+  const invalid = await f.run(['read', 'fixture.invalid', '--args', '{}'])
+  assert.equal(invalid.status, 1)
+  assert.equal(invalid.stdout, '')
+  const errOut = JSON.parse(invalid.stderr) as {
+    error: { code: string; category: string; fields?: Array<{ path: string; hint: string }> }
+  }
+  assert.equal(errOut.error.code, 'INVALID_INPUT')
+  assert.equal(errOut.error.category, 'known_refusal')
+  assert.deepEqual(errOut.error.fields, [{ path: 'theme', hint: 'expected "light" | "dark"' }])
+  assert.equal(invalid.stderr.includes('SELECT * FROM'), false)
 })

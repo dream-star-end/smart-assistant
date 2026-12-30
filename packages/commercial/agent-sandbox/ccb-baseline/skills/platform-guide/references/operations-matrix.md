@@ -1,24 +1,24 @@
 # `oc-system` 全量操作与风险分层速查
 
-> 运行时请以 `oc-system catalog` 返回的本人当前可用目录为准（**53 项全环境操作 + 3 项个人版专属管理员操作（Google Flow 2 项、远端反重力 1 项）= 56 项**）。`--request-id` 每次新提议使用唯一标识（如 UUID）；断流重试复用同一 `--request-id`，先用 `oc-system result <proposalId>` 或 `--request-id <key>` 查询状态。
+> 运行时请以 `oc-system catalog`（或 MCP `system_proposal` `{"kind":"catalog"}`）返回的本人当前可用目录为准。`--request-id` / `idempotencyKey` 每次新提议使用唯一标识（如 UUID）；断流重试复用同一请求号，先用 `result` / `lookup-by-key` 查询状态。
 
-## 1. CLI 命令模式
+## 1. 调用模式（优先 MCP `system_proposal`，容器 CLI `oc-system` 同语义）
 
 ```bash
-# 1) 查看本人可用操作目录（按页）
+# 1) 查看本人可用操作目录（支持分页与过滤）
 oc-system catalog --limit 50
 
 # 2) 只读查询
 oc-system read <operationId> --args '{"...":"..."}'
 
-# 3) 中/高风险提议（冻结快照，绝不直接执行；全环境 23 项写操作及个人版 Flow 均走此路径）
-oc-system prepare <operationId> --args '{"...":"..."}' --request-id <唯一ID>
-# 返回 {"proposal": {...}, "reference": {"type": "system_action", "proposalId": "<uuid>"}}
-# 回复中贴出 ```ui {"type":"system_action","proposalId":"<uuid>"} ``` 请用户点确认。
-
-# 4) 低风险直通执行（服务端标注 riskTier === 'low' 时放行，如个人版 admin.pools.antigravity-reverify）
+# 3) 低风险直通执行（catalog 标注 riskTier === "low" 时放行，无需确认卡）
 oc-system apply <operationId> --args '{"...":"..."}' --request-id <唯一ID>
 # 注意：对 medium / high 写操作调用 apply 会被服务端 fail-closed 拒绝（CONFIRMATION_REQUIRED），请改用 prepare。
+
+# 4) 中/高风险提议（冻结快照，绝不直接执行）
+oc-system prepare <operationId> --args '{"...":"..."}' --request-id <唯一ID>
+# 返回 {"proposal": {...}, "reference": {"type": "system_action", "proposalId": "<uuid>"}}
+# 回复中原样贴出 ```ui {"type":"system_action","proposalId":"<uuid>"} ``` 请用户确认。
 
 # 5) 查询本人提议/操作结果
 oc-system result <proposalId>
@@ -27,113 +27,102 @@ oc-system result --request-id <原request-id>
 
 ---
 
-## 2. 只读操作清单（`oc-system read`，共 30 项全环境 + 1 项个人版 Flow 专属）
+## 2. 权威操作矩阵（自动生成）
 
-### 2.1 普通用户与管理员通用只读（`user` / `admin`，共 25 项）
+<!-- AUTO-GENERATED:BEGIN operations-matrix -->
+> 自动生成自真实 `SystemOperationRegistry`（运行 `npm run sync:system-capabilities` 刷新，严禁手改本区块）。当前总计 **65** 项：只读 **37** 项、低风险直通（`low`）**10** 项、中风险确认卡（`medium`）**11** 项、高风险强确认（`high`）**7** 项。
 
-| 领域 | `operationId` | 常用参数 | 返回摘要（脱敏） |
-|---|---|---|---|
-| 账户与容器 | `account.profile.get` | `{}` | 邮箱、昵称、角色、注册时间、组织、OAuth/GitHub/微信/QQ 绑定状态（零密钥） |
-| 账户与容器 | `org.self.permissions` | `{}` | 本人在当前活跃组织中的最小权限边界（仅 `orgRole`/`canManageBilling`/`billingEnabled`） |
-| 账户与容器 | `agent.status.get` | `{}` | 当前容器观测状态与最后活跃时间（不启动容器、不暴露宿主机/镜像信息） |
-| 开发者 API | `devapi.keys.list` | `{}` | 本人 API Key 列表（`id`/`label`/`key_prefix`/配额/过期，零明文与哈希） |
-| 偏好设置 | `preferences.read` | `{}` | 本人服务端偏好快照（主题、默认模型、思考深度、交互开关、通知、Auto-Dream 等） |
-| 模型 | `models.available.list` | `{}` | 本人可用模型目录、单价、锁定项与降级标记 |
-| 模型 | `sessions.model.get` | `{"sessionId":"..."}` | 指定本人会话保存的模型选择 |
-| 会话 | `sessions.list` | `{"limit"?:20,"before"?:ms,"includeArchived"?:false}` | 本人会话列表 |
-| 会话 | `sessions.search` | `{"q":"...","limit"?:20,"projectId"?:null,"includeArchived"?:false,"includeSnippet"?:false}` | 本人会话检索（`includeSnippet` 仅需片段时开，属不可信数据） |
-| 项目与资产 | `projects.list` | `{}` | 本人项目列表 |
-| 项目与资产 | `projects.get` | `{"projectId":"...","includeInstructions"?:false}` | 项目详情（`includeInstructions` 仅需指令时开） |
-| 项目与资产 | `projects.deleted.list` | `{}` | 30 日内可恢复的已删项目 |
-| 项目与资产 | `project.assets.list` | `{"projectId":null,"limit"?:100}` | 项目/资料库资产元数据（不含直链与路径） |
-| 项目与资产 | `sessions.workspace-policy.get` | `{"sessionId":"..."}` | 会话工作区策略 |
-| 插件与 MCP | `plugins.list` | `{}` | 本机与运行时插件/连接器列表、启停态与已连账号数 |
-| 插件与 MCP | `mcp.remote.list` | `{}` | 本人远程 MCP 列表（仅 `hasCredentials`/`headerKeys`/`queryParamKeys`，零密文） |
-| 专家与技能 | `agents.list` | `{}` | 全能助手、平台预设与已安装专家及能力就绪态 |
-| 专家与技能 | `skills.installed.list` | `{"kind"?:"skill"|"agent"|"connector"}` | 本人已安装市场能力清单 |
-| 站内通知 | `notifications.count` | `{}` | 本人未读通知数 |
-| 站内通知 | `notifications.list` | `{"unreadOnly"?:false,"limit"?:20,"offset"?:0,"includeBody"?:false}` | 通知列表（正文不可信，仅需时传 `includeBody:true`） |
-| 用量与计费 | `billing.usage.report` | `{"window"?:"24h"|"7d"|"30d","project"?:"all"|"none"|"<uuid>","includeLedger"?:false}` | 聚合用量统计快照 |
-| 用量与计费 | `billing.plans.list` | `{}` | 当前可用充值/加量包方案（含首充资格） |
-| 用量与计费 | `billing.subscription.plans` | `{"scope":"user"|"org"}` | 个人/企业订阅档位 |
-| 用量与计费 | `billing.subscription.get` | `{}` | 本人订阅与双钱包（套餐期内 + 钱包）余额 |
-| 用量与计费 | `billing.order.get` | `{"orderNo":"..."}` | 本人订单状态与金额积分（不含支付凭据） |
+### 2.1 只读操作（`read`，共 37 项）
 
-### 2.2 平台管理员专属只读（仅实时 `admin` 角色，共 5 项全环境 + 1 项个人版 Flow 专属）
+| `operationId` | 专题 | 角色 | 风险 | 精确入参（Zod 派生） | 说明 |
+|---|---|---|---|---|---|
+| `account.profile.get` | account-privacy | `user, admin` | `read` | `{}` | 查看本人账号资料与绑定状态 |
+| `admin.models.list` | admin-ops | `admin` | `read` | `{ query?: string, onlyEnabled?: boolean }` | 模型上架开关、仅管理员可见与输入/输出价格 |
+| `admin.ops.overview` | admin-ops | `admin` | `read` | `{}` | 平台一键体检（活跃/营收/请求/告警/账号池/容器/待审） |
+| `admin.pools.flow-status` | admin-ops | `admin` | `read` | `{}` | 查看 Google Flow 共享接单和配乐状态 |
+| `admin.pools.summary` | admin-ops | `admin` | `read` | `{ onlyDegraded?: boolean }` | 订阅账号池状态统计与安全脱敏账号摘要 |
+| `admin.settings.list` | admin-ops | `admin` | `read` | `{ onlyOverridden?: boolean }` | 可配置系统设置项的当前值、是否默认与说明（不含任何密钥类设置） |
+| `admin.users.lookup` | admin-ops | `admin` | `read` | `{ query: string, limit?: integer }` | 按邮箱/ID/昵称查用户（余额与状态，零敏感字段） |
+| `agent.status.get` | account-privacy | `user, admin` | `read` | `{}` | 查看本人运行容器状态 |
+| `agents.list` | skills-market | `user, admin` | `read` | `{}` | 查看本人可用智能体 |
+| `billing.order.get` | usage-billing | `user, admin` | `read` | `{ orderNo: string }` | 查看本人订单状态 |
+| `billing.plans.list` | usage-billing | `user, admin` | `read` | `{}` | 查看本人可用充值方案 |
+| `billing.subscription.get` | usage-billing | `user, admin` | `read` | `{}` | 查看本人订阅与余额 |
+| `billing.subscription.plans` | usage-billing | `user, admin` | `read` | `{ scope?: "user"\|"org" }` | 查看订阅方案 |
+| `billing.usage.report` | usage-billing | `user, admin` | `read` | `{ window?: "24h"\|"7d"\|"30d", project?: "all"\|"none"\|string, includeLedger?: boolean }` | 查看本人用量 |
+| `devapi.keys.list` | dev-api | `user, admin` | `read` | `{}` | 查看本人开发者 API Key 列表 |
+| `devapi.usage.get` | dev-api | `user, admin` | `read` | `{ window?: "24h"\|"7d"\|"30d", keyId?: string }` | 查看本人开发者 API Key 用量汇总 |
+| `mcp.remote.list` | plugins | `user, admin` | `read` | `{ includeTools?: boolean, enabledOnly?: boolean }` | 查看本人远程 MCP 服务 |
+| `models.available.list` | models | `user, admin` | `read` | `{}` | 查看本人可用模型与价格 |
+| `notifications.count` | sharing-notices | `user, admin` | `read` | `{}` | 查看未读通知数 |
+| `notifications.list` | sharing-notices | `user, admin` | `read` | `{ unreadOnly?: boolean, limit?: integer, offset?: integer, includeBody?: boolean }` | 查看站内通知 |
+| `org.invitations.list` | organization-admin | `user, admin` | `read` | `{ status?: "pending"\|"all", limit?: integer }` | 查看当前活跃组织待处理邀请（仅管理员/所有者，不含令牌） |
+| `org.members.list` | organization-admin | `user, admin` | `read` | `{ limit?: integer, status?: "active"\|"suspended"\|"all" }` | 查看当前活跃组织成员列表（脱敏） |
+| `org.self.permissions` | account-privacy | `user, admin` | `read` | `{}` | 查看本人在当前活跃组织中的权限边界 |
+| `org.summary.get` | organization-admin | `user, admin` | `read` | `{}` | 查看当前活跃组织概要、席位统计与本人角色 |
+| `org.teams.list` | organization-admin | `user, admin` | `read` | `{ limit?: integer }` | 查看当前活跃组织团队列表 |
+| `plugins.list` | plugins | `user, admin` | `read` | `{}` | 查看插件与连接器状态 |
+| `preferences.read` | preferences | `user, admin` | `read` | `{ keys?: enum(20)[] }` | 查看偏好设置 |
+| `project.assets.list` | projects-files | `user, admin` | `read` | `{ projectId?: string\|null, q?: string, source?: "upload"\|"output", limit?: integer }` | 查看本人项目资产 |
+| `projects.deleted.list` | projects-files | `user, admin` | `read` | `{}` | 查看本人可恢复项目 |
+| `projects.get` | projects-files | `user, admin` | `read` | `{ projectId: string, includeInstructions?: boolean }` | 查看本人项目详情 |
+| `projects.list` | projects-files | `user, admin` | `read` | `{}` | 查看本人项目 |
+| `sessions.list` | sessions-goals | `user, admin` | `read` | `{ limit?: integer, before?: integer, includeArchived?: boolean }` | 查看本人会话 |
+| `sessions.model.get` | models | `user, admin` | `read` | `{ sessionId: string }` | 查看会话保存的模型 |
+| `sessions.search` | sessions-goals | `user, admin` | `read` | `{ q: string, limit?: integer, includeArchived?: boolean, projectId?: string\|null, includeSnippet?: boolean }` | 搜索本人会话 |
+| `sessions.workspace-policy.get` | projects-files | `user, admin` | `read` | `{ sessionId: string }` | 查看会话工作区策略 |
+| `skills.catalog.search` | skills-market | `user, admin` | `read` | `{ query?: string, kind?: "skill"\|"agent"\|"connector", limit?: integer }` | 搜索平台技能与专家市场公开条目 |
+| `skills.installed.list` | skills-market | `user, admin` | `read` | `{ kind?: "skill"\|"agent"\|"connector" }` | 查看本人已安装的技能与扩展 |
 
-| `operationId` | 常用参数 | 返回摘要（脱敏） |
-|---|---|---|
-| `admin.ops.overview` | `{}` | 平台一键体检（活跃/营收/请求/告警/账号池/容器/待审） |
-| `admin.users.lookup` | `{"query":"...","limit"?:5}` | 按邮箱/ID/昵称查用户余额与状态（零敏感字段） |
-| `admin.pools.summary` | `{"onlyDegraded"?:false}` | 订阅账号池统计与脱敏异常账号摘要 |
-| `admin.models.list` | `{"query"?:"...","onlyEnabled"?:true}` | 模型上架开关、仅管理员可见与输入/输出定价 |
-| `admin.settings.list` | `{"onlyOverridden"?:false}` | 白名单可配置系统设置项当前值与默认值（零密钥） |
-| `admin.pools.flow-status` *(个人版 Flow 专属)* | `{}` | 查看个人版 Google Flow 共享接单与配乐状态（限实例所有者 `main` 会话） |
+### 2.2 低风险直通写操作（`riskTier: "low"`，支持 `apply` 直通，共 10 项）
+
+> 注：`preferences.update` 仅在全部修改键属于 `theme` / `hotkeys` / `intelligent_ui` 时为 `low` 直通；包含其他偏好键或混合补丁时服务端动态升档为 `medium`（需走 `prepare` 确认卡）。
+
+| `operationId` | 专题 | 角色 | 风险 | 精确入参（Zod 派生） | 说明 |
+|---|---|---|---|---|---|
+| `admin.pools.antigravity-reverify` | admin-ops | `admin` | `low` | `{ profileId: string }` | 重新授权并复验远端反重力 |
+| `admin.pools.flow-enable` | admin-ops | `admin` | `low` | `{ slot: unknown, music: boolean, recoverOnce: boolean }` | 验证并恢复已登记的 Google Flow 服务账号 |
+| `notifications.mark-read` | sharing-notices | `user, admin` | `low` | `{ messageId: string }` | 将通知标为已读 |
+| `notifications.read-all` | sharing-notices | `user, admin` | `low` | `{}` | 将本次未读通知全部标为已读 |
+| `preferences.update` | preferences | `user, admin` | `low` | `{ theme?: "light"\|"dark"\|"auto"\|null, default_model?: string\|null, default_effort?: "low"\|"medium"\|"high"\|"xhigh"\|"max"\|null, default_swarm_mode?: boolean\|null, running_send_behavior?: "steer"\|"queue"\|"interrupt"\|null, notify_email?: boolean\|null, ... (+13 fields) }` | 更改偏好设置 |
+| `projects.create` | projects-files | `user, admin` | `low` | `{ name: string, color?: string\|null, instructions?: string\|null }` | 新建项目 |
+| `projects.restore` | projects-files | `user, admin` | `low` | `{ projectId: string }` | 恢复已删除项目 |
+| `projects.update` | projects-files | `user, admin` | `low` | `{ projectId: string, patch: { name?: string, color?: string\|null, instructions?: string\|null, pinned?: boolean, archived?: boolean, sortOrder?: integer, boardProjectId?: string } }` | 修改项目信息 |
+| `sessions.archive.update` | sessions-goals | `user, admin` | `low` | `{ sessionId: string, archived: boolean }` | 归档或取消归档会话 |
+| `sessions.project.move` | sessions-goals | `user, admin` | `low` | `{ sessionId: string, projectId: string\|null }` | 将会话移入或移出项目 |
+
+### 2.3 中风险确认卡写操作（`riskTier: "medium"`，仅 `prepare`，共 11 项）
+
+| `operationId` | 专题 | 角色 | 风险 | 精确入参（Zod 派生） | 说明 |
+|---|---|---|---|---|---|
+| `admin.alerts.ack` | admin-ops | `admin` | `medium` | `{ ruleId: string }` | 确认（认领）正在触发的告警规则 |
+| `admin.pools.reset-cooldown` | admin-ops | `admin` | `medium` | `{ accountId: string }` | 解除订阅账号冷却并恢复调度 |
+| `devapi.keys.update` | dev-api | `user, admin` | `medium` | `{ keyId: string, patch: { label?: string, disabled?: boolean, credit_limit?: string\|integer\|null, expires_at?: string\|null, allowed_models?: string[]\|null, rpm_limit?: integer\|null } }` | 修改开发者 API Key 配置与限额 |
+| `feedback.submit` | sharing-notices | `user, admin` | `medium` | `{ description: string, category?: string, sessionId?: string }` | 提交产品反馈 |
+| `mcp.remote.create` | plugins | `user, admin` | `medium` | `{ name: string, url: string, slug?: string, transport?: "streamable-http"\|"sse", enabled?: false, auth_type?: "none" }` | 新增远程 MCP 服务 |
+| `mcp.remote.toggle` | plugins | `user, admin` | `medium` | `{ serverId: string, enabled: boolean }` | 启用或停用远程 MCP 服务 |
+| `mcp.remote.update` | plugins | `user, admin` | `medium` | `{ serverId: string, patch: { name?: string, url?: string, transport?: "streamable-http"\|"sse", enabled?: boolean, clearCredentials?: boolean } }` | 修改远程 MCP 配置 |
+| `plugins.toggle` | plugins | `user, admin` | `medium` | `{ slug: string, enabled: boolean }` | 启用或停用插件 |
+| `project.assets.update` | projects-files | `user, admin` | `medium` | `{ assetId: string, patch: { name?: string, pinned?: boolean, projectId?: string\|null } }` | 修改项目资产名称、常用标记或归属项目 |
+| `sessions.metadata.update` | sessions-goals | `user, admin` | `medium` | `{ sessionId: string, patch: { title?: string, pinned?: boolean } }` | 更改会话名称或置顶 |
+| `sessions.model.update` | models | `user, admin` | `medium` | `{ sessionId: string, modelId: string }` | 切换指定会话的模型 |
+
+### 2.4 高风险强确认写操作（`riskTier: "high"`，仅 `prepare`，共 7 项）
+
+| `operationId` | 专题 | 角色 | 风险 | 精确入参（Zod 派生） | 说明 |
+|---|---|---|---|---|---|
+| `admin.settings.update` | admin-ops | `admin` | `high` | `{ key: string, value: boolean\|number\|string }` | 修改系统设置项（仅限合法白名单、非密钥标量设置） |
+| `admin.users.adjust-credits` | admin-ops | `admin` | `high` | `{ userId: string, deltaCents: integer, memo: string }` | 管理员调整用户积分余额（单次不超过 10 万元） |
+| `devapi.keys.revoke` | dev-api | `user, admin` | `high` | `{ keyId: string }` | 吊销开发者 API Key |
+| `mcp.remote.delete` | plugins | `user, admin` | `high` | `{ serverId: string }` | 删除远程 MCP 服务 |
+| `project.assets.delete` | projects-files | `user, admin` | `high` | `{ assetId: string }` | 删除指定项目资产 |
+| `projects.delete` | projects-files | `user, admin` | `high` | `{ projectId: string }` | 删除指定项目 |
+| `sessions.delete` | sessions-goals | `user, admin` | `high` | `{ sessionId: string }` | 删除指定会话 |
+<!-- AUTO-GENERATED:END operations-matrix -->
 
 ---
 
-## 3. 低风险直通写操作（`riskTier: "low"`，可直接 `oc-system apply`）
-
-- 全环境 23 项通用写操作仍由后端安全闸门约束为不低于 `medium`，对其调用 `oc-system apply` 会被服务端拒绝并返回 `CONFIRMATION_REQUIRED`。
-- 个人版专属低风险直通操作（共 1 项）：
-
-| `operationId` | 参数结构 | 说明 |
-|---|---|---|
-| `admin.pools.antigravity-reverify` *(个人版远端反重力专属)* | `{"profileId":"<UUID>"}` | 个人版自托管低风险操作，限实例所有者在 `main` 会话使用 `oc-system apply` 直接发起，无需打扰用户点确认卡。严格保留既有同账号、原预算与实时探针守卫；仅对已登记、活跃但未就绪的远端反重力配置生效，受理后仍须回查就绪状态，不能直接宣称已恢复。 |
-
----
-
-## 4. 中风险需确认写操作（`riskTier: "medium"`，仅 `prepare` + 确认卡）
-
-### 4.1 普通用户与管理员通用中风险（`user` / `admin`，共 15 项）
-
-| `operationId` | 参数结构 | 说明 |
-|---|---|---|
-| `preferences.update` | `{"patch":{...}}` | 修改本人跨端偏好（`theme`、`default_model`、`default_effort`、`default_swarm_mode`、`running_send_behavior`、`intelligent_ui`、`input_prediction`、`hotkeys`、`notify_email`、`notify_telegram`、`qq_proactive_push`、`wechat_show_tool_calls`、`wechat_proactive_push`、`auto_dream_enabled`、`auto_optimizer_enabled`、`enabled_plugins`、`disabled_plugins`、`system_assistant_profile`、`system_assistant_recommendations`），P0 全字段均为 `medium` |
-| `notifications.mark-read` | `{"messageId":"..."}` | 将单条站内通知标为已读 |
-| `notifications.read-all` | `{}` | 快照冻结当前未读通知并全部标为已读（无未读时返回 `CONFLICT`） |
-| `sessions.metadata.update` | `{"sessionId":"...","patch":{"title"?:"...","pinned"?:true}}` | 修改本人会话标题或置顶状态 |
-| `sessions.archive.update` | `{"sessionId":"...","archived":true|false}` | 归档或取消归档本人会话 |
-| `sessions.project.move` | `{"sessionId":"...","projectId":"..."|null}` | 将本人会话移入项目或移回未分类（`null`） |
-| `sessions.model.update` | `{"sessionId":"...","modelId":"..."}` | 切换本人指定会话的模型（不改全局默认模型） |
-| `projects.create` | `{"name":"...","color"?:"...","instructions"?:"..."}` | 新建项目 |
-| `projects.update` | `{"projectId":"...","patch":{"name"?:"...","color"?:"...","instructions"?:"...","pinned"?:true,"archived"?:false}}` | 修改项目名称、颜色、指令、置顶或归档状态 |
-| `projects.restore` | `{"projectId":"..."}` | 恢复 30 日内软删的项目 |
-| `feedback.submit` | `{"description":"...","category"?:"...","sessionId"?:"..."}` | 提交产品问题或功能建议 |
-| `plugins.toggle` | `{"slug":"...","enabled":true|false}` | 启用或停用插件 |
-| `mcp.remote.create` | `{"name":"...","url":"https://...","slug"?:"...","transport"?:"...","enabled"?:false}` | 新增**免鉴权**远程 MCP（服务端强制 `auth_type: "none"` 且 `enabled: false`；带密钥服务走浏览器页粘贴配置） |
-| `mcp.remote.update` | `{"serverId":"...","patch":{"name"?:"...","url"?:"...","transport"?:"...","enabled"?:true}}` | 编辑远程 MCP 基础信息（不含密钥字段） |
-| `mcp.remote.toggle` | `{"serverId":"...","enabled":true|false}` | 启用或停用远程 MCP |
-
-### 4.2 平台管理员专属中风险（仅实时 `admin` 角色，共 2 项）
-
-| `operationId` | 参数结构 | 说明 |
-|---|---|---|
-| `admin.alerts.ack` | `{"ruleId":"..."}` | 确认（认领）正在触发的告警规则（冻结触发代次，冲突报 `CONFLICT`） |
-| `admin.pools.reset-cooldown` | `{"accountId":"..."}` | 解除订阅账号冷却并恢复调度 |
-
----
-
-## 5. 高风险强确认写操作（`riskTier: "high"`, `destructive: true`，仅 `prepare` + 强确认卡）
-
-### 5.1 普通用户与管理员通用高风险（`user` / `admin`，共 4 项）
-
-| `operationId` | 参数结构 | 风险提示要点 |
-|---|---|---|
-| `sessions.delete` | `{"sessionId":"..."}` | 删除本人会话及其记录，确认前明确标题与影响范围 |
-| `projects.delete` | `{"projectId":"..."}` | 软删本人项目（30 日内可恢复，需告知关联会话影响） |
-| `mcp.remote.delete` | `{"serverId":"..."}` | 永久移除远程 MCP 服务器配置 |
-| `devapi.keys.revoke` | `{"keyId":"..."}` | 立即吊销该开发者 API Key，使用该 Key 的外部调用将立刻失效 |
-
-### 5.2 平台管理员专属高风险（仅实时 `admin` 角色，共 2 项全环境 + 1 项个人版 Flow 专属）
-
-| `operationId` | 参数结构 | 风险提示要点 |
-|---|---|---|
-| `admin.users.adjust-credits` | `{"userId":"...","deltaCents":1000,"memo":"..."}` | 调整用户积分余额（单次不超过 ±¥100,000，不可扣成负数，详见 `oc-system skill admin-ops`） |
-| `admin.settings.update` | `{"key":"...","value":...,"reason":"..."}` | 修改白名单非密钥标量系统设置，须明确全站影响范围 |
-| `admin.pools.flow-enable` *(个人版 Flow 专属)* | `{"slot":1,"music":true,"recoverOnce":false}` | 验证并恢复已登记的 Google Flow 服务专窗（限实例所有者 `main` 会话） |
-
-## 6. 安全刻意不代办项（仅指引浏览器亲自操作）
+## 3. 安全刻意不代办项（仅指引浏览器亲自操作）
 
 - **创建开发者 API Key**（明文仅创建瞬间展示一次，不可经 LLM 或回执账本存储）→ `设置 → 开发者 → 密钥与快速接入`
 - **含认证密钥/Token 的远程 MCP** → 整理带占位符的 `mcpServers` JSON，引导至 `更多工具 → 插件 → + 添加插件 → 粘贴 MCP 地址或配置`

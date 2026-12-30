@@ -38,6 +38,8 @@
     "baseline:admin-routes": "tsx packages/commercial/scripts/admin-route-inventory.ts",
     "baseline:action-parity": "tsx packages/commercial/scripts/action-parity-inventory.ts",
     "check:action-parity": "tsx --test packages/commercial/src/__tests__/action-parity-inventory.test.ts",
+    "sync:system-capabilities": "tsx scripts/sync-system-capabilities.ts",
+    "check:system-capability-parity": "tsx scripts/check-system-capability-parity.ts",
     "lint:scheduler-wiring": "tsx scripts/check-schedulers.ts",
     "lint:undefined-refs": "tsx scripts/check-undefined-refs.ts",
     "test:storage": "npx tsx --test $(find packages/storage/src -type f -name \"*.test.ts\")",

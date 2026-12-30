@@ -12,6 +12,7 @@ import {
   createSystemActionsApi,
   createSystemReceiptObserver,
   isCompletedSystemActionReceipt,
+  resolveSystemReceiptRefreshCategories,
 } from './systemActionsApi'
 
 const ACTION_ID_1 = '11111111-1111-4111-8111-111111111111'
@@ -180,8 +181,31 @@ describe('W4 §6.4.4 single-tab deterministic refresh contract', () => {
     expect(classifySystemReceiptOperation('mcp.remote.update')).toBe('plugin')
     expect(classifySystemReceiptOperation('mcp.remote.toggle')).toBe('plugin')
     expect(classifySystemReceiptOperation('mcp.remote.delete')).toBe('plugin')
+    expect(classifySystemReceiptOperation('devapi.keys.revoke')).toBe('devapi')
+    expect(classifySystemReceiptOperation('devapi.keys.create')).toBe('devapi')
+    expect(classifySystemReceiptOperation('admin.pools.flow-enable')).toBe('admin')
+    expect(classifySystemReceiptOperation('admin.pools.antigravity-reverify')).toBe('admin')
     expect(classifySystemReceiptOperation('feedback.submit')).toBeNull()
     expect(classifySystemReceiptOperation('unknown.operation')).toBeNull()
+
+    expect(
+      resolveSystemReceiptRefreshCategories({
+        operationId: 'brand.new.op',
+        result: { summary: 'ok', completion: 'done', refreshCategories: ['skills', 'org', 'skills'] },
+      }),
+    ).toEqual(['skills', 'org'])
+    expect(
+      resolveSystemReceiptRefreshCategories({
+        operationId: 'preferences.update',
+        result: { summary: 'ok', completion: 'done', refreshCategories: [] },
+      }),
+    ).toEqual([])
+    expect(
+      resolveSystemReceiptRefreshCategories({
+        operationId: 'devapi.keys.revoke',
+        result: { summary: 'ok', completion: 'done' },
+      }),
+    ).toEqual(['devapi'])
 
     expect(
       isCompletedSystemActionReceipt({

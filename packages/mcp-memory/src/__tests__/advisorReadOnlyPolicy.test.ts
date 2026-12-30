@@ -10,7 +10,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { TOOLS } from '../toolDefs.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
-const safe = ['skill_list', 'skill_search', 'skill_view', 'list_reminders', 'task_list', 'task_get', 'consult_advisor', 'media_search']
+// system_proposal is listed in advisor read-only mode strictly for read-only kinds
+// (catalog/read/result/lookup-by-key); write kinds (prepare/apply) are rejected before gateway I/O.
+const safe = ['skill_list', 'skill_search', 'skill_view', 'list_reminders', 'task_list', 'task_get', 'consult_advisor', 'media_search', 'system_proposal']
 
 test('advisor read-only MCP removes mutators and rejects direct calls before gateway or file writes', { timeout: 90_000 }, async () => {
   const home = await mkdtemp(join(tmpdir(), 'advisor-readonly-mcp-'))
@@ -37,6 +39,14 @@ test('advisor read-only MCP removes mutators and rejects direct calls before gat
         const read = await client.callTool({ name: 'oc_grep', arguments: { pattern: '.', path: readable } })
         assert.notEqual(read.isError, true, JSON.stringify(read))
         assert.match(JSON.stringify(read.content), /READ_ONLY_EVIDENCE/)
+        for (const writeKind of ['prepare', 'apply']) {
+          const blockedProposal = await client.callTool({
+            name: 'system_proposal',
+            arguments: { kind: writeKind, turnRef: '00000000-0000-4000-8000-000000000001', operationId: 'preferences.update', idempotencyKey: 'ro-block' },
+          })
+          assert.equal(blockedProposal.isError, true, `${engine} accepted system_proposal ${writeKind}`)
+          assert.match(JSON.stringify(blockedProposal.content), /FORBIDDEN/, `${engine} did not reject system_proposal ${writeKind} with FORBIDDEN`)
+        }
         const mutators = TOOLS.filter((tool) => !safe.includes(tool.name) && !['ask_user', 'present_options', 'present_task_approval', 'project_search', 'oc_grep', 'oc_glob'].includes(tool.name))
         for (const { name } of [...mutators, { name: 'future_write_tool' }]) {
           assert.equal(listed.includes(name), false, `${engine} listed ${name}`)

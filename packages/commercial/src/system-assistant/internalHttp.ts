@@ -4,7 +4,9 @@ import {
   SYSTEM_HELP_CAPABILITY,
   SYSTEM_HELP_CAPABILITY_V2,
   SYSTEM_HELP_V2_FEATURES,
+  sanitizeSystemHelpInvalidFields,
   type SystemHelpCapabilities,
+  type SystemHelpInvalidField,
 } from '@openclaude/protocol'
 /** Container authentication + dedicated scoped help grants. There is deliberately no execute/confirm command. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -18,7 +20,11 @@ import { HttpError, sendJson, setSecurityHeaders } from '../http/util.js'
 import { readSystemActionBody } from './httpLifetime.js'
 import { resolveCurrentSystemHelpActor } from './helpActor.js'
 import { isCommandKindAllowedByGrant, SystemHelpGrantError, type SystemHelpGrantSigner } from './helpGrant.js'
-import { SystemOperationRejected } from './operations.js'
+import {
+  getSystemOperationRejectedFields,
+  type SystemOperationCatalogFilter,
+  SystemOperationRejected,
+} from './operations.js'
 import type { SystemActionsService } from './service.js'
 
 export const INTERNAL_SYSTEM_ACTIONS_PATH = SYSTEM_ACTIONS_INTERNAL_PATH
@@ -38,6 +44,9 @@ const command = z.discriminatedUnion('kind', [
     after: z.string().max(100).optional(),
     limit: z.number().int().min(1).max(50).optional(),
     cursor: catalogCursor,
+    topic: z.string().min(1).max(100).optional(),
+    effect: z.enum(['read', 'write']).optional(),
+    query: z.string().min(1).max(200).optional(),
     clientProtocolVersion,
   }).strict(),
   z.object({ kind: z.literal('read'), grant: token, operationId, args: z.unknown().optional(), clientProtocolVersion }).strict(),
@@ -78,10 +87,22 @@ const SAFE_ERROR_TEMPLATES: Readonly<Record<string, { status: number; message: s
   UNAVAILABLE: { status: 503, message: '系统操作暂不可用。' },
 })
 
-function sendSafeError(res: ServerResponse, code: string, fallbackStatus?: number): void {
+function sendSafeError(
+  res: ServerResponse,
+  code: string,
+  fallbackStatus?: number,
+  fields?: readonly SystemHelpInvalidField[],
+): void {
   const entry = SAFE_ERROR_TEMPLATES[code]
   if (entry) {
-    sendJson(res, entry.status, { error: { code, message: entry.message } })
+    const safeFields = code === 'INVALID_INPUT' && fields ? sanitizeSystemHelpInvalidFields(fields) : []
+    sendJson(res, entry.status, {
+      error: {
+        code,
+        message: entry.message,
+        ...(safeFields.length > 0 ? { fields: safeFields } : {}),
+      },
+    })
     return
   }
   if (fallbackStatus !== undefined && fallbackStatus >= 400 && fallbackStatus < 500) {
@@ -136,8 +157,24 @@ export function makeInternalSystemActionsHandler(deps: {
             }
             const effectiveLimit = input.limit ?? 30
             const userAuthzEpoch = proof.admission?.userAuthzEpoch ?? proof.securityEpoch
+            const catalogFilter: SystemOperationCatalogFilter | undefined =
+              input.topic !== undefined || input.effect !== undefined || input.query !== undefined
+                ? {
+                    ...(input.topic !== undefined ? { topic: input.topic } : {}),
+                    ...(input.effect !== undefined ? { effect: input.effect } : {}),
+                    ...(input.query !== undefined ? { query: input.query } : {}),
+                  }
+                : undefined
             const filterHash = createHash('sha256')
-              .update(JSON.stringify({ limit: effectiveLimit, role: actor.role }))
+              .update(
+                JSON.stringify({
+                  limit: effectiveLimit,
+                  role: actor.role,
+                  ...(catalogFilter?.topic !== undefined ? { topic: catalogFilter.topic } : {}),
+                  ...(catalogFilter?.effect !== undefined ? { effect: catalogFilter.effect } : {}),
+                  ...(catalogFilter?.query !== undefined ? { query: catalogFilter.query } : {}),
+                }),
+              )
               .digest('hex')
             const catalogVersion = deps.service.registry.catalogVersion
             let after = input.after
@@ -152,7 +189,7 @@ export function makeInternalSystemActionsHandler(deps: {
               }
               after = verified.after
             }
-            const page = await deps.service.registry.catalog(actor, after, input.limit)
+            const page = await deps.service.registry.catalog(actor, after, input.limit, catalogFilter)
             const wantsV2Cursor = input.clientProtocolVersion === 2 || input.cursor !== undefined
             if (!wantsV2Cursor) {
               sendJson(res, 200, page)
@@ -246,7 +283,8 @@ export function makeInternalSystemActionsHandler(deps: {
       if (e instanceof ContainerIdentityError) { sendSafeError(res, 'UNAUTHORIZED'); return }
       if (e instanceof SystemHelpGrantError) { sendSafeError(res, e.code); return }
       if (e instanceof SystemOperationRejected || e instanceof SystemActionError) {
-        sendSafeError(res, e.code)
+        const fields = e instanceof SystemOperationRejected ? getSystemOperationRejectedFields(e) : undefined
+        sendSafeError(res, e.code, undefined, fields)
         return
       }
       if (e instanceof HttpError) {

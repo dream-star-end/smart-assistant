@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { SystemActionDetail, SystemActionSummary } from '@openclaude/protocol/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ToolCardActionsContext, type SystemActionCardActions } from '../tool/context'
+import { useSystemActionReply } from '../composer/useSystemActionReply'
 import { IuiBlock } from './IuiBlock'
 const id = 'b5be0795-e604-45ee-bd8b-a519324b5cf4'
 const code = JSON.stringify({ type: 'system_action', proposalId: id })
@@ -543,5 +544,133 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
     fireEvent.click(within(dialog2).getByRole("button", { name: "确认执行" }));
     await screen.findByText("已关闭邮件通知");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows single-card text reply hint when only one card is mounted, and switches to multi-card guidance when multiple cards coexist", async () => {
+    const id2 = "c5be0795-e604-45ee-bd8b-a519324b5cf5";
+    const code2 = JSON.stringify({ type: "system_action", proposalId: id2 });
+    const a = actions();
+    a.getDetail = vi.fn(async (pid: string): Promise<SystemActionDetail> => ({
+      ...detail(),
+      id: pid,
+      title: pid === id ? "操作一" : "操作二",
+      replySessionId: "web-test",
+      replyAgentId: "main",
+    }));
+
+    const r = render(
+      <ToolCardActionsContext.Provider value={{ systemActions: a }}>
+        <IuiBlock code={code} />
+      </ToolCardActionsContext.Provider>,
+    );
+    await screen.findByText("操作一");
+    expect(screen.getByText(/也可在本会话输入「确认」或「帮我确认」/)).toBeVisible();
+    expect(screen.queryByText(/当前有多项待确认操作/)).not.toBeInTheDocument();
+
+    r.rerender(
+      <ToolCardActionsContext.Provider value={{ systemActions: a }}>
+        <IuiBlock code={code} />
+        <IuiBlock code={code2} />
+      </ToolCardActionsContext.Provider>,
+    );
+    await screen.findByText("操作二");
+    expect(screen.queryByText(/也可在本会话输入「确认」或「帮我确认」/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("当前有多项待确认操作，请点击卡片按钮逐项确认")).toHaveLength(2);
+  });
+
+  it("shows change summary in composer reply banner and requires explicit modal re-confirmation for high-risk actions", async () => {
+    const a = actions();
+    const highDetail: SystemActionDetail = {
+      ...detail(),
+      operationId: "sessions.delete",
+      title: "删除会话",
+      replySessionId: "web-test",
+      replyAgentId: "main",
+      preview: {
+        ...detail().preview!,
+        title: "删除会话",
+        scope: "当前会话",
+        before: [
+          { label: "会话状态", value: "活跃" },
+          { label: "历史消息", value: "120 条" },
+        ],
+        after: [
+          { label: "会话状态", value: "永久删除" },
+          { label: "历史消息", value: "清空" },
+        ],
+        consequences: ["删除后无法恢复"],
+        destructive: true,
+        riskTier: "high",
+      },
+    };
+    a.getDetail = vi.fn(async () => highDetail);
+    a.getConfirmation = vi.fn(async () => ({
+      detail: highDetail,
+      nonce: "high-risk-nonce",
+    }));
+    a.confirm = vi.fn(async (): Promise<SystemActionSummary> => {
+      const { preview: _p, previewHash: _h, replySessionId: _s, replyAgentId: _a, ...summary } = highDetail;
+      return {
+        ...summary,
+        state: "succeeded",
+        result: { summary: "已删除会话", completion: "done" },
+      };
+    });
+
+    const rows = [
+      { role: "assistant", text: `请确认\n\`\`\`ui\n${code}\n\`\`\`` },
+    ];
+    let hook!: ReturnType<typeof useSystemActionReply>;
+    function ReplyHarness() {
+      hook = useSystemActionReply("web-test", "main", rows, "确认", true);
+      return <>{hook.banner}</>;
+    }
+
+    render(
+      <ToolCardActionsContext.Provider value={{ systemActions: a }}>
+        <IuiBlock code={code} />
+        <ReplyHarness />
+      </ToolCardActionsContext.Provider>,
+    );
+    await screen.findByRole("button", { name: "查看并确认" });
+
+    act(() => {
+      hook.onInput({ isTrusted: true } as InputEvent, "确认");
+    });
+    expect(hook.armed).toBe(true);
+    expect(hook.high).toBe(true);
+    const summaryList = screen.getByLabelText("关键变更摘要");
+    expect(within(summaryList).getByText("活跃")).toBeVisible();
+    expect(within(summaryList).getByText("永久删除")).toBeVisible();
+    expect(screen.getByText("破坏性操作")).toBeVisible();
+
+    const notify = vi.fn(() => true);
+    let firstPromise!: Promise<boolean>;
+    act(() => {
+      firstPromise = hook.send(true, notify, "确认");
+    });
+    // High-risk text reply must open confirmation modal instead of executing immediately.
+    const dialog = await screen.findByRole("dialog");
+    expect(a.confirm).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+
+    // Cancelling the high-risk modal aborts without execution.
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(await firstPromise).toBe(false);
+    expect(a.confirm).not.toHaveBeenCalled();
+
+    // Re-triggering and clicking the danger confirm button executes once and notifies agent.
+    let secondPromise!: Promise<boolean>;
+    act(() => {
+      secondPromise = hook.send(true, notify, "确认");
+    });
+    const dialog2 = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: "确认执行高风险操作" }));
+    expect(await secondPromise).toBe(true);
+    expect(a.confirm).toHaveBeenCalledExactlyOnceWith(id, {
+      nonce: "high-risk-nonce",
+      previewHash: highDetail.previewHash,
+    });
+    expect(notify).toHaveBeenCalledExactlyOnceWith(id, "web-test");
   });
 });

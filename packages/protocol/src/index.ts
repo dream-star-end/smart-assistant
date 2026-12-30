@@ -471,7 +471,8 @@ export {
 export type { PromptPrivacyPolicy, PromptPrivacySupport, TurnPromptProof } from './promptPrivacy.js'
 export {
   parseSystemActionReference, SYSTEM_ACTION_STATES, type SystemActionState, type SystemActionExecutor,
-  SYSTEM_ACTION_RISK_TIERS, type SystemActionRiskTier, type SystemActionField, type SystemActionPrice,
+  SYSTEM_ACTION_RISK_TIERS, type SystemActionRiskTier, SYSTEM_ACTION_REFRESH_CATEGORIES,
+  type SystemActionRefreshCategory, isSystemActionRefreshCategory, type SystemActionField, type SystemActionPrice,
   type SystemActionPreview, type SystemActionChange, type SystemActionResult, type SystemActionSummary,
   type SystemActionDetail, type SystemActionReference,
 } from './systemActions.js'
@@ -485,6 +486,8 @@ export {
   SYSTEM_HELP_CAPABILITY_V2, SYSTEM_HELP_V2_FEATURES, type SystemHelpV2Feature, type SystemHelpCapabilities,
   type SystemHelpLookupResult, SYSTEM_HELP_SAFE_ERROR_CODES, type SystemHelpSafeErrorCode,
   type SystemHelpSafeHttpStatus, type SystemHelpSafeErrorTemplate, SYSTEM_HELP_BOOTSTRAP_FIELD,
+  SYSTEM_HELP_MAX_INVALID_FIELDS, type SystemHelpInvalidField,
+  sanitizeSystemHelpInvalidFields, formatSystemHelpInvalidFieldsHint,
 } from './systemHelp.js'
 
 export { automaticRetryStatus } from './automaticRetryStatus.js'

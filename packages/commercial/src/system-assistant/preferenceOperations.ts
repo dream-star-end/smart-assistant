@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import type { SystemActionResult } from '@openclaude/protocol'
+import { SYSTEM_ACTION_REFRESH_CATEGORIES, type SystemActionResult } from '@openclaude/protocol'
 import type { QueryRunner } from '../db/queries.js'
 import { isPluginAvailable } from '../plugins/catalogPolicy.js'
 import { normalizeAutoDreamPreferencePatch, resolveAutoDreamFeature } from '../user/autoDreamPreferenceCodec.js'
@@ -141,6 +141,10 @@ export const preferencesUpdateReceiptSchema = z
       .refine(s => !hasDisallowedControlChar(s, false))
       .optional(),
     changes: z.array(receiptChangeSchema).max(16).optional(),
+    refreshCategories: z
+      .array(z.enum(SYSTEM_ACTION_REFRESH_CATEGORIES))
+      .max(SYSTEM_ACTION_REFRESH_CATEGORIES.length)
+      .optional(),
   })
   .strict()
   .refine(
@@ -284,7 +288,8 @@ export function createPreferencesUpdateSpec(
     const normalized = await translate(() => resolve(actor.userId, raw))
     if (
       (normalized.auto_dream_enabled === true || normalized.auto_optimizer_enabled === true) &&
-      !(await deps.backgroundApprovalReady?.(actor.userId))
+      deps.backgroundApprovalReady !== undefined &&
+      !(await deps.backgroundApprovalReady(actor.userId))
     ) {
       throw new SystemOperationRejected('UNAVAILABLE')
     }
@@ -309,12 +314,13 @@ export function createPreferencesUpdateSpec(
     executor: 'master',
     roles: ['user', 'admin'],
     policyId: 'preferences.update',
+    uiRefresh: ['preferences'],
     input: {
       type: 'object',
-      patch: Object.keys(PreferencesPatchSchema.shape),
-      null: '恢复默认值',
+      fields: Object.keys(PreferencesPatchSchema.shape),
+      nullSemantics: '将字段设为 null 可恢复系统默认值（顶层扁平对象，禁止包在 patch 键内）',
       lowRiskFields: [...LOW_RISK_PREFERENCE_KEYS],
-      note: '仅修改 lowRiskFields 中的界面偏好可直接应用，其他变更需确认',
+      note: '仅修改 lowRiskFields 中的界面偏好可直接 apply，其他变更需 prepare 确认',
     },
     publicInputSchema: preferencesUpdatePublicInputSchema,
     frozenArgsSchema: preferencesUpdateFrozenArgsSchema,
@@ -399,7 +405,10 @@ export function createPreferencesUpdateSpec(
       const legacyEnabled = patch.auto_dream_enabled === true
       const optimizerEnabled = patch.auto_optimizer_enabled === true
       if (legacyEnabled || optimizerEnabled) {
-        if (!(await deps.backgroundApprovalReady?.(actor.userId))) {
+        if (
+          deps.backgroundApprovalReady !== undefined &&
+          !(await deps.backgroundApprovalReady(actor.userId))
+        ) {
           throw new SystemOperationRejected('UNAVAILABLE')
         }
         const feature = await checkAutoDreamFeature(actor.userId, {
@@ -446,6 +455,7 @@ export function createPreferencesUpdateSpec(
           return {
             summary: summarizePatchResult(patchObj),
             completion: 'done',
+            refreshCategories: ['preferences'],
           }
         },
         txOptions,
