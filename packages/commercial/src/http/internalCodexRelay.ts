@@ -11,7 +11,7 @@
  */
 
 import { isDogfoodEnv, type DeployEnvIdentityLike } from '../flavor/identityPolicy.js'
-import { readSvgPlugin, svgPluginRead } from './proxy/codexSvgPlugin.js'
+import { readSvgPlugin, svgFailureFields, svgPluginRead } from './proxy/codexSvgPlugin.js'
 import { codexRelayAppsPluginsEnabled, legacyImage2Enabled } from '../configRegistry/experienceSettings.js'
 import {
   QUOTA_RESET_THRESHOLD_MS,
@@ -1727,9 +1727,12 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       req.once('aborted', abort)
       res.once('close', abort)
       try {
-        const answer = await readSvgPlugin(req, binding, svg.skill,
-          { resolveDispatcher, readBoundAccountAccessToken, fetchImpl }, controller.signal).catch(() => null)
-        if (!answer) {
+        let answer: string
+        try {
+          answer = await readSvgPlugin(req, binding, svg.skill,
+            { resolveDispatcher, readBoundAccountAccessToken, fetchImpl }, controller.signal)
+        } catch (err) {
+          userLog.warn('codex_svg_read_unavailable', svgFailureFields(err, controller.signal))
           sendJsonError(res, 403, 'PLUGIN_UNAVAILABLE', 'official plugin unavailable', requestId)
           return
         }

@@ -2408,8 +2408,13 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
     const user = opts.user ?? 3
     const calls: string[] = []
     const tokens: Buffer[] = []
-    const result = { detail: detail as unknown, skill: skill as unknown, status: 200 }
+    const result = { detail: detail as unknown, skill: skill as unknown, status: 200, networkError: false }
+    const events: Record<string, unknown>[] = []
+    const logger = (await import('../logging/logger.js')).createLogger({
+      level: 'warn', out: line => events.push(JSON.parse(line)),
+    })
     const handler = makeCodexRelayHandler({
+      logger,
       identityRepo: { async findActiveByHostAndBoundIp(host, ip) {
         const row = await makeRepo().findActiveByHostAndBoundIp(host, ip)
         return row && { ...row, user_id: user }
@@ -2435,6 +2440,7 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
         assert.equal(headers.get('cookie'), null)
         assert.equal(init?.body, undefined)
         calls.push(String(url))
+        if (result.networkError) throw new Error('private diagnostic ' + synthetic)
         return new Response(JSON.stringify(String(url).endsWith(id) ? result.detail : result.skill), {
           status: result.status, headers: { 'content-type': 'application/json', 'set-cookie': 'private' },
         })
@@ -2447,8 +2453,52 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
         authorization: 'Bearer ' + TOKEN, [CODEX_UPSTREAM_AUTH_HEADER]: 'Bearer ' + synthetic,
         'openai-project': 'forged', cookie: 'private', ...headers,
       } })
-    return { get, calls, tokens, result, close: () => close(server) }
+    return { get, calls, tokens, result, events, close: () => close(server) }
   }
+
+  test('official metadata accepts an absent release version, but never untrusted values', async t => {
+    const ctx = await start()
+    t.after(ctx.close)
+    for (const version of [undefined, null]) {
+      ctx.result.detail = { ...detail, release: { ...release, version } }
+      const response = await ctx.get(id)
+      assert.equal(response.status, 200)
+      assert.equal(Object.hasOwn((await response.json() as typeof detail).release, 'version'), false)
+      assert.deepEqual(await (await ctx.get(id + '/skills/design')).json(),
+        { plugin_id: id, name: 'design', skill_md_contents: '# Draw a graphic' })
+    }
+    for (const version of [1, 'https://example.invalid/?signature=private']) {
+      ctx.result.detail = { ...detail, release: { ...release, version } }
+      assert.equal((await ctx.get(id)).status, 403)
+    }
+  })
+
+  test('server-only SVG diagnostics distinguish the failing boundary, without escaping through response or logs', async t => {
+    const ctx = await start()
+    t.after(ctx.close)
+    async function denied(reason: string, status?: number) {
+      const response = await ctx.get(id)
+      assert.equal(response.status, 403)
+      const raw = await response.text()
+      assert.equal(JSON.parse(raw).error.code, 'PLUGIN_UNAVAILABLE')
+      assert.ok(!raw.includes(reason))
+      const last = ctx.events.at(-1)
+      assert.equal(last?.msg, 'codex_svg_read_unavailable')
+      assert.equal(last?.reason, reason)
+      assert.equal(last?.upstreamStatus, status)
+      for (const value of ['private', synthetic, workspace, 'https://', 'signature=']) {
+        assert.ok(!JSON.stringify([ctx.events, raw]).includes(value))
+      }
+    }
+    ctx.result.detail = { ...detail, authentication_policy: 'ON_INSTALL' }
+    await denied('auth_policy')
+    ctx.result.detail = { ...detail, release: { ...release, interface: { developer_name: 'private' } } }
+    await denied('publisher')
+    ctx.result.status = 401
+    await denied('metadata_http', 401)
+    ctx.result.networkError = true
+    await denied('transport')
+  })
 
   test('detail and skill use only bound credentials, enforce approval again and do not enumerate installs', async t => {
     const ctx = await start()
