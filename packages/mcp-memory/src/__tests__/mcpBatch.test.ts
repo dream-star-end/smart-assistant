@@ -12,6 +12,12 @@ import {
 } from '../mcpBatchConfig.js'
 import { truncateDescription, unwrapCallToolResult } from '../mcpBatchHelpers.js'
 import {
+  DEFAULT_MAX_CONCURRENCY,
+  DEFAULT_STEP_TIMEOUT_MS,
+  DEFAULT_TOTAL_TIMEOUT_MS,
+  HARD_MAX_CONCURRENCY,
+  HARD_MAX_STEP_TIMEOUT_MS,
+  HARD_MAX_TOTAL_TIMEOUT_MS,
   MAX_STEP_RESULT_BYTES,
   MAX_TOTAL_OUTPUT_BYTES,
   ReadOnlyTurnForbiddenError,
@@ -593,6 +599,11 @@ describe('OCV5-980 Step 2: oc-memory mcp-batch', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  test('multi-step defaults leave room for slow reads without raising the hard ceilings', () => {
+    assert.deepEqual([DEFAULT_MAX_CONCURRENCY, DEFAULT_STEP_TIMEOUT_MS, DEFAULT_TOTAL_TIMEOUT_MS], [4, 60_000, 180_000])
+    assert.deepEqual([HARD_MAX_CONCURRENCY, HARD_MAX_STEP_TIMEOUT_MS, HARD_MAX_TOTAL_TIMEOUT_MS], [5, 120_000, 300_000])
   })
 
   test('hard limits: maxCalls, maxConcurrency, step/total timeouts, step & total output truncation', async () => {

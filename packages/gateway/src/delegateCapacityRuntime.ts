@@ -92,7 +92,7 @@ export type WaitForDelegateCapacityArgs = {
  *
  * 边界:
  * - 等待封顶 OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS(默认 90s)→ 'timeout';
- * - 排队人数封顶 DELEGATE_QUEUE_MAX_WAITERS(8,防雪崩)→ 'queue_full'(不等待);
+ * - 排队人数封顶 DELEGATE_QUEUE_MAX_WAITERS(防雪崩)→ 'queue_full'(不等待);
  * - 用户 Stop 级联经 _delegateQueueWaiters 回调即时唤醒 → 'aborted';
  * - 无放行顺序保证(非 FIFO):等待者靠轮询抢占,依赖公平性的场景目前不存在。
  */

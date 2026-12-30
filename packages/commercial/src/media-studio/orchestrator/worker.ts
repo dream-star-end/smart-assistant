@@ -19,12 +19,36 @@ export const WORKER_IDLE_MS = 10_000
 export const MAX_RUNNING_PER_PROCESS = 8
 const RENEW_EVERY_MS = 30_000
 const SWEEP_EVERY_MS = 30_000
+const MUSE_TASK_CEILING_MS = 45 * 60_000 // limit-registered: studio.worker.muse_task_ceiling_ms
+const MUSE_SETTLE_GRACE_MS = 5 * 60_000 // limit-registered: studio.worker.muse_settle_grace_ms
+
+/** The claim has one absolute deadline, not a fresh allowance for each poll or retry.
+ * Only the active Muse adapter needs room for its bridge queue, retries and settlement.
+ * In particular, the Image 2 reservation sweeper must outlive its original 10-minute timer. */
+export function studioTaskWatchdog(ac: AbortController, museLifetimeMs?: number) {
+  const startedAt = Date.now()
+  const expire = () => ac.abort(new Error('studio task timed out'))
+  let hard = setTimeout(expire, STUDIO_TASK_HARD_TIMEOUT_MS)
+  return {
+    onProviderStart(affinity: string | null) {
+      if (ac.signal.aborted) return
+      const budget = affinity === 'muse'
+        ? Math.min(MUSE_TASK_CEILING_MS, Math.max(STUDIO_TASK_HARD_TIMEOUT_MS,
+            (museLifetimeMs ?? MUSE_TASK_CEILING_MS) + MUSE_SETTLE_GRACE_MS))
+        : STUDIO_TASK_HARD_TIMEOUT_MS
+      clearTimeout(hard)
+      hard = setTimeout(expire, Math.max(0, budget - (Date.now() - startedAt)))
+    },
+    dispose: () => clearTimeout(hard),
+  }
+}
 
 export interface WorkerDeps extends ExecuteDeps, AdvanceDeps {
   /** Both sides read the sandbox; the executor needs the full runner. */
   compose?: ComposeRunnerLike
   pool: Pool
   museOnline: () => boolean
+  museLifetimeMs?: number
   log: Logger
   slot: string
   pollMs?: number
@@ -140,10 +164,7 @@ export class StudioWorker {
 
   private async run(task: StudioTask): Promise<void> {
     const ac = new AbortController()
-    const hard = setTimeout(
-      () => ac.abort(new Error('studio task timed out')),
-      STUDIO_TASK_HARD_TIMEOUT_MS,
-    )
+    const deadline = studioTaskWatchdog(ac, this.deps.museLifetimeMs)
     const renew = setInterval(() => {
       void renewStudioTask(this.deps.pool, task)
         .then((ok) => {
@@ -152,7 +173,7 @@ export class StudioWorker {
         .catch(() => {})
     }, RENEW_EVERY_MS)
     try {
-      await executeTask(this.deps, task, ac.signal)
+      await executeTask({ ...this.deps, onProviderStart: deadline.onProviderStart }, task, ac.signal)
     } catch (err) {
       if (!(err instanceof LeaseLostError)) {
         this.deps.log.warn('studio_task_failed', {
@@ -162,7 +183,7 @@ export class StudioWorker {
         })
       }
     } finally {
-      clearTimeout(hard)
+      deadline.dispose()
       clearInterval(renew)
     }
     await this.advance(task.projectId)

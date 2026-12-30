@@ -29,6 +29,7 @@ import type {
   ListPage,
   TaskboardSettings,
   TaskboardSettingsSnapshot,
+  LongTaskSettingsPreview,
   TicketDetail,
   CostStatsQuery,
   CostStatsResult,
@@ -306,6 +307,16 @@ export const taskboardApi = {
   listTimeline,
 
   getSettings: (a: AuthSession) => boardGet<TaskboardSettingsSnapshot>(a, '/api/board/settings'),
+
+  previewLongTaskSettings: (a: AuthSession, projectId: string, guard: RequestExecutionGuard) =>
+    boardGet<{ longTaskPreview: LongTaskSettingsPreview }>(
+      a, `/api/board/settings${qs({ longTaskProjectId: projectId })}`, guard,
+    ).then(out => out.longTaskPreview),
+
+  applyLongTaskSettings: (a: AuthSession, projectId: string, revision: string, guard: RequestExecutionGuard) =>
+    boardSend<TaskboardSettingsSnapshot & { ok: boolean; longTaskApplied: LongTaskSettingsPreview }>(
+      a, '/api/board/settings', 'PATCH', { applyLongTaskSettings: { projectId, revision } }, guard,
+    ),
 
   patchSettings: (a: AuthSession, body: Partial<TaskboardSettings>) =>
     boardSend<TaskboardSettingsSnapshot & { ok: boolean }>(a, '/api/board/settings', 'PATCH', body),

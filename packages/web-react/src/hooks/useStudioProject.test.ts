@@ -30,6 +30,19 @@ afterEach(() => {
 })
 
 describe('useStudioProject polling (OCV5-593 code r1 P1)', () => {
+  test('cancels pending reads on project change and unmount', async () => {
+    project.mockImplementation(() => new Promise(() => {}))
+    const auth = {} as never
+    const { rerender, unmount } = renderHook((id: string) => useStudioProject(auth, id), { initialProps: 'p' })
+    const first = project.mock.calls[0]![2] as AbortSignal
+    rerender('q')
+    expect(first.aborted).toBe(true)
+    const second = project.mock.calls[1]![2] as AbortSignal
+    expect(second.aborted).toBe(false)
+    unmount()
+    expect(second.aborted).toBe(true)
+  })
+
   test('a response slower than the poll period still lands; no overlapping polls', async () => {
     project.mockResolvedValueOnce(view('running'))
     const auth = {} as never

@@ -67,6 +67,7 @@ export function startStudioOrchestrator(input: {
         description: v.description,
       })),
     museOnline: () => input.museHub?.bridgeOnline() ?? false,
+    museLifetimeMs: input.museHub?.maxJobLifetimeMs(),
     ...(studio.compose ? { compose: studio.compose } : {}),
     log,
     slot: studioSlot(),

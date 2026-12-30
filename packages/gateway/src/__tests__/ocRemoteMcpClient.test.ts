@@ -45,7 +45,8 @@ describe('ocRemoteMcpClient (container -> Master /v3/mcp/* proxy)', () => {
     assert.equal(servers[0]!.slug, 'gnss-x')
   })
 
-  test('callContainerRemoteMcpTool posts tool name and args to Master proxy', async () => {
+  test('callContainerRemoteMcpTool posts tool name and args to Master proxy', async (t) => {
+    const timers = t.mock.method(AbortSignal, 'timeout')
     let seenUrl = ''
     let seenBody: Record<string, unknown> = {}
     const fetchImpl: typeof fetch = async (input, init) => {
@@ -66,6 +67,7 @@ describe('ocRemoteMcpClient (container -> Master /v3/mcp/* proxy)', () => {
       { utc: '2026-12-03' },
       { env, fetchImpl },
     )
+    assert.equal(timers.mock.calls[0]?.arguments[0], 105_000)
     assert.equal(seenUrl, 'http://172.30.0.1:18791/v3/mcp/servers/gnss-x/call')
     assert.deepEqual(seenBody, { tool: 'time', arguments: { utc: '2026-12-03' } })
     assert.deepEqual(res.content, [{ type: 'text', text: 'ok-from-master' }])

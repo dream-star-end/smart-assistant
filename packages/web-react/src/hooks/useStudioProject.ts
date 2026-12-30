@@ -27,6 +27,7 @@ export function useStudioProject(auth: AuthSession, id: string) {
   const [consecutiveErrors, setConsecutiveErrors] = useState(0)
   const [pollError, setPollError] = useState<unknown>(null)
   const seq = useRef(0)
+  const pending = useRef<AbortController | null>(null)
   const inFlight = useRef(0)
   /** A push arrived while a request was out: its answer may predate the change, so go again. */
   const pushedDuring = useRef(false)
@@ -34,9 +35,12 @@ export function useStudioProject(auth: AuthSession, id: string) {
 
   const reload = useCallback(async () => {
     const mine = ++seq.current
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
     inFlight.current += 1
     try {
-      const view = await studioApi.project(auth, id)
+      const view = await studioApi.project(auth, id, controller.signal)
       if (mine === seq.current) {
         setState({ state: 'ready', view })
         setConsecutiveErrors(0)
@@ -60,6 +64,7 @@ export function useStudioProject(auth: AuthSession, id: string) {
         })
       }
     } finally {
+      if (pending.current === controller) pending.current = null
       inFlight.current -= 1
       if (inFlight.current === 0 && pushedDuring.current) {
         pushedDuring.current = false
@@ -81,6 +86,7 @@ export function useStudioProject(auth: AuthSession, id: string) {
     void reload()
     return () => {
       ++seq.current
+      pending.current?.abort()
       pushedDuring.current = false
     }
   }, [reload])

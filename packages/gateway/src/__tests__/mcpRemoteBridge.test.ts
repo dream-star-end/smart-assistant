@@ -25,6 +25,7 @@ import {
 } from '../mcpRemoteBridgeCore.js'
 import {
   OPENCLAUDE_REMOTE_MCP_CODEX_ID,
+  OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
   OPENCLAUDE_REMOTE_MCP_SERVER_ID,
   buildRemoteMcpBridgeEnv,
   hasRemoteMcpBridgeEndpoint,
@@ -149,6 +150,30 @@ describe('Remote MCP tool catalog compilation & namespacing', () => {
 })
 
 describe('Remote MCP bridge controller — degradation, circuit breaker & isolation', () => {
+  test('calls have return time inside the engine window, without lengthening list discovery', async () => {
+    assert.equal(OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC, 120)
+    for (const override of [undefined, '41000']) {
+      const deadlines: Array<number | undefined> = []
+      const bridge = createRemoteMcpBridge({
+        env: { OPENCLAUDE_REMOTE_MCP_CALL_TIMEOUT_MS: override },
+        listServers: async opts => {
+          deadlines.push(opts.timeoutMs)
+          return [{
+            name: 'Demo', slug: 'demo', transport: 'streamable-http', lastProbedAt: null,
+            tools: [{ name: 'echo', description: 'Echo' }],
+          }]
+        },
+        callTool: async (_slug, _tool, _args, opts) => {
+          deadlines.push(opts.timeoutMs)
+          return { content: [{ type: 'text', text: 'ok' }] }
+        },
+      })
+      await bridge.listTools()
+      await bridge.callTool('demo__echo', {})
+      assert.deepEqual(deadlines, [10_000, override ? 41_000 : 105_000])
+    }
+  })
+
   test('zero-config environment degrades silently to empty tools list with zero errors', async () => {
     const bridge = createRemoteMcpBridge({
       env: {},

@@ -22,7 +22,7 @@ import {
 
 // 全局上限/保留槽唯一定义: packages/gateway/src/delegateCapacity.ts
 // 非 review 全局上限 = MAX − reserved (5);review 全局上限 = MAX (6)。
-// per-parent 默认 DELEGATE_MAX_PER_PARENT_DEFAULT (4,OCV5-895 与 MAX_FANOUT_TASKS=4 对齐,env 可配)。
+// per-parent 默认 DELEGATE_MAX_PER_PARENT_DEFAULT (4,与单批上限解耦,env 可配)。
 const NONREVIEW_GLOBAL_CAP = delegateConcurrencyCap(false)
 const GLOBAL_CAP = DELEGATE_MAX_CONCURRENT_DELEGATIONS
 const PER_PARENT_CAP = DELEGATE_MAX_PER_PARENT_DEFAULT

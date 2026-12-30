@@ -13,6 +13,7 @@ import {
   type Cc5PolicyEnvironment,
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
   DELEGATE_REMOTE_LANE_RELEASE_PATH,
+  delegateRemoteLaneWindow,
   TURN_LEASE_TTL_MS,
   isAllowedDelegateModel,
   isDelegateRemoteLaneInternalPath,
@@ -114,6 +115,7 @@ async function readJsonObject(req: IncomingMessage): Promise<Record<string, unkn
 }
 
 function statusForError(code: string): number {
+  if (code === 'DELEGATE_REMOTE_LANE_DEADLINE') return 504
   if (
     code === 'DELEGATE_REMOTE_LANE_INVALID_JSON' ||
     code === 'DELEGATE_REMOTE_LANE_INVALID_BODY' ||
@@ -440,6 +442,12 @@ export function makeDelegateRemoteLaneHandler(
   deps: DelegateRemoteLaneDeps,
 ): DelegateRemoteLaneHandler {
   return async (req, res, ctx, path) => {
+    const deadline = performance.now() + delegateRemoteLaneWindow.masterMs
+    const checkReceiver = () => {
+      if (res.destroyed || res.writableEnded || performance.now() >= deadline) {
+        throw new Error('DELEGATE_REMOTE_LANE_DEADLINE')
+      }
+    }
     setSecurityHeaders(res)
     const requestId = ensureRequestId(req)
     res.setHeader(REQUEST_ID_HEADER, requestId)
@@ -640,6 +648,7 @@ export function makeDelegateRemoteLaneHandler(
           : {}),
       })
 
+      checkReceiver()
       const executionBackend = await selectMasterCc5Backend(
         cc5Runtime,
         {
@@ -684,6 +693,9 @@ export function makeDelegateRemoteLaneHandler(
       let admittedDispatch: { dispatchId: string; ownerId: string; leaseEpoch: number; attemptNo: number } | null = null
       const runtimeKind = deps.runtimeKind ?? 'docker'
       try {
+        // Do not race placement against a timer: its late result carries the
+        // exact operation/generation needed for the fenced compensation below.
+        checkReceiver()
         const admit = await admitDispatchTx(deps.pool, {
           dispatchId,
           userId: BigInt(identity.userId),
@@ -709,6 +721,7 @@ export function makeDelegateRemoteLaneHandler(
           attemptNo: admit.dispatch.attemptNo,
         }
 
+        checkReceiver()
         const signed = signer.signBundle(
           {
             uid: identity.userId,
@@ -752,6 +765,7 @@ export function makeDelegateRemoteLaneHandler(
           agentContainerId: identity.containerId,
           runtimeKind,
         })
+        checkReceiver()
         sendJsonResponse(res, 200, {
           canonicalModel: entry.canonicalModel,
           engine: entry.engine,
@@ -799,6 +813,7 @@ export function makeDelegateRemoteLaneHandler(
         throw postLaneErr
       }
     } catch (err) {
+      if (res.destroyed || res.writableEnded) return
       const code = err instanceof Error ? err.message : String(err)
       const status = statusForError(code)
       sendJsonResponse(

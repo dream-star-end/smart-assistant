@@ -44,7 +44,7 @@ export interface FanoutItemResult {
 }
 
 /** delegate_tasks 单次并行子任务数上限。 */
-export const MAX_FANOUT_TASKS = 4
+export const MAX_FANOUT_TASKS = 5
 const EFFORT_ALLOW = new Set(['low', 'medium', 'high', 'xhigh'])
 
 /**

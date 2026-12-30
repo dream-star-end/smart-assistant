@@ -65,6 +65,7 @@ test('native sleep and user approval also protect a delegated turn; release rest
   assert.equal(h.backstop(), false)
   assert.equal(h.abort.signal.aborted, false)
   h.runner.waitingForUserInput = false
+  h.runner.pendingToolCalls = 0
   h.runner.lastActivityAt = Date.now()
   t.mock.timers.tick(14 * MIN)
   assert.equal(h.abort.signal.aborted, false)
@@ -74,17 +75,32 @@ test('native sleep and user approval also protect a delegated turn; release rest
 })
 
 for (const engine of Object.keys(ENGINE_IDLE_TIMEOUT_MS)) {
-  test(`${engine}: a pending tool or an invalid deadline alone never grants extra time`, async t => {
+  test(`${engine}: pending tools with invalid deadlines are bounded to 30m`, async t => {
     t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: START })
     const h = probe(engine)
     t.after(h.watchdog.stop)
     h.runner.toolWaitUntil = Number.POSITIVE_INFINITY
     h.runner.restingUntil = Number.NaN
     t.mock.timers.tick(16 * MIN)
+    assert.equal(h.abort.signal.aborted, false)
+    assert.equal(h.delegate(), null)
+    t.mock.timers.tick(15 * MIN)
     assert.equal(h.abort.signal.aborted, true)
     assert.equal(h.delegate()?.kind, 'idle')
-    t.mock.timers.tick(15 * MIN)
+    t.mock.timers.tick(30 * MIN)
     assert.equal(h.backstop(), true)
     await h.timeout
   })
 }
+
+test('an engine-owned file stall keeps its bounded 15m clock despite process heartbeats', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: START })
+  const h = probe('antigravity')
+  t.after(h.watchdog.stop)
+  Object.assign(h.runner, { idleWatchdogActivityAt: START })
+  t.mock.timers.tick(14 * MIN)
+  h.runner.lastActivityAt = Date.now()
+  t.mock.timers.tick(2 * MIN)
+  assert.equal(h.abort.signal.aborted, true)
+  await h.timeout
+})

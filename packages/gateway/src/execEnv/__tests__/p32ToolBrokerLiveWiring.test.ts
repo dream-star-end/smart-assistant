@@ -31,6 +31,7 @@ import {
   isToolBrokerWireFrame,
 } from '@openclaude/protocol/exec-env'
 import { paths, type AgentsConfig, type OpenClaudeConfig } from '@openclaude/storage'
+import { EPHEMERAL_IDLE_TTL_MS } from '../../toolBrokerBashJobs.js'
 import {
   GatewayToolBrokerRuntime,
   scrubToolBrokerEnv,
@@ -2821,7 +2822,7 @@ test('Steward S6: Soft-timed-out ephemeral_turn oc_bash jobs are reaped on turn 
     ac.abort('caller_aborted_after_soft_timeout')
     assert.equal(runtime.bashJobs.activeRunningCount(), 0)
 
-    // (d) Orphaned unwaited ephemeral_turn job is reaped on EPHEMERAL_IDLE_TTL_MS (10m) even without token revocation
+    // (d) Without revocation, keep the job available for the entire pickup window.
     const tokOrphan = runtime.issueTurnMcpToken({ sessionKey: sess1, turnId: 'turn-s6-orphan' })
     const orphanRes = await postJson(
       `${srv.baseUrl}${TOOL_BROKER_LOCAL_PREFIX}/mcp-execute`,
@@ -2830,8 +2831,10 @@ test('Steward S6: Soft-timed-out ephemeral_turn oc_bash jobs are reaped on turn 
     )
     assert.equal((orphanRes.json.result as { output?: { kind?: string } })?.output?.kind, 'running')
     assert.equal(runtime.bashJobs.activeRunningCount(), 1)
-    nowMs += 10 * 60_000 + 1
-    assert.equal(runtime.bashJobs.activeRunningCount(), 0, 'Unwaited ephemeral_turn job must reap after idle TTL')
+    nowMs += EPHEMERAL_IDLE_TTL_MS - 1
+    assert.equal(runtime.bashJobs.activeRunningCount(), 1, 'Unwaited job must survive until its idle TTL')
+    nowMs += 1
+    assert.equal(runtime.bashJobs.activeRunningCount(), 0, 'Unwaited ephemeral_turn job must reap at its idle TTL')
   } finally {
     runtime.dispose()
     await srv.close()

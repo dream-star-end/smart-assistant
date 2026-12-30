@@ -133,6 +133,8 @@ export interface UpdateTicketPatch {
   assignee?: string | null
   blockedReason?: string | null
   stageLoopCount?: number
+  /** 巡检内部：自动领取/回收保留失败链，只有失败后决定自动重试时才累加。 */
+  retryAction?: 'preserve' | 'increment'
   dueDate?: number | null
   startDate?: number | null
   closedAt?: number | null
@@ -362,6 +364,15 @@ export function countTicketsByTypeForBoardDefault(
   return { inPipeline, backlog }
 }
 
+// 仅在结算事务内查询，不向客户端暴露可写的计数器。
+export function getStageRetryCount(db: TaskboardDb, ticketId: string): number {
+  const row = db.prepare('SELECT stage_retry_count FROM tb_ticket WHERE id = ?').get(ticketId) as
+    | { stage_retry_count: number }
+    | undefined
+  if (!row) throw new TaskboardNotFound('ticket', ticketId)
+  return row.stage_retry_count
+}
+
 /**
  * 带乐观锁的写。expectedVersion 必须等于当前 version,否则抛
  * TaskboardVersionConflict。成功后 version+1。
@@ -395,6 +406,11 @@ export function updateTicket(
          assignee = @assignee,
          blocked_reason = @blockedReason,
          stage_loop_count = @stageLoopCount,
+         stage_retry_count = CASE
+           WHEN stage_id IS NOT @stageId THEN 0
+           WHEN @retryAction = 'increment' THEN stage_retry_count + 1
+           WHEN @retryAction = 'preserve' OR status = @status THEN stage_retry_count
+           ELSE 0 END,
          due_date = @dueDate,
          start_date = @startDate,
          closed_at = @closedAt,
@@ -419,6 +435,7 @@ export function updateTicket(
       blockedReason:
         patch.blockedReason === undefined ? existing.blockedReason : patch.blockedReason,
       stageLoopCount: patch.stageLoopCount ?? existing.stageLoopCount,
+      retryAction: patch.retryAction ?? null,
       dueDate: patch.dueDate === undefined ? existing.dueDate : patch.dueDate,
       startDate: patch.startDate === undefined ? existing.startDate : patch.startDate,
       closedAt: patch.closedAt === undefined ? existing.closedAt : patch.closedAt,

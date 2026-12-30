@@ -29,13 +29,12 @@ import type {
   OrgPlan,
 } from "../types";
 import { normalizeOrgPlan } from "../orgBilling";
+import { fetchMediaResponse } from "./resourceFetch";
 import {
   AuthEpochStaleError,
   callWithRefresh,
   assertAuthResponseCurrent,
-  sleep,
   bearerHeaders,
-  parseRetryAfter,
   throwApi,
   jsonOrThrow,
   fetchWithExecutionGuard,
@@ -317,25 +316,19 @@ export const projectsLazyImpl = {
    * 按签名 URL 取媒体二进制（GET /api/media-signed，公开端点，无需鉴权头）。
    * 多数场景下 mediaSign 返回的 URL 直接挂到元素 src 即可；此 helper 仅用于需要
    * 程序化拿到 Blob 的场景（如下载 / 转存）。
-   * 冷启容器未就绪 → 503 + Retry-After：自动按 Retry-After 退避重试（上限 maxRetries）。
+   * 冷启或拥塞 503/429：共享签名媒体的有界退避和取消语义。
    */
   async fetchSignedMedia(
     signedUrl: string,
     opts?: { maxRetries?: number; signal?: AbortSignal },
   ): Promise<Blob> {
-    const maxRetries = opts?.maxRetries ?? 3;
-    for (let attempt = 0; ; attempt++) {
-      if (opts?.signal?.aborted) throw new DOMException("aborted", "AbortError");
-      const res = await fetchWithExecutionGuard(signedUrl, { headers: { Accept: "*/*" }, signal: opts?.signal });
-      if (res.ok) return res.blob();
-      // 容器冷启：503 + Retry-After（见 commercial handleMediaSigned ensureContainerReady）。
-      if (res.status === 503 && attempt < maxRetries) {
-        const retryAfterSec = parseRetryAfter(res) ?? 2;
-        await sleep(retryAfterSec * 1000, opts?.signal);
-        continue;
-      }
-      await throwApi(res);
-    }
+    const { response } = await fetchMediaResponse(
+      signedUrl,
+      { headers: { Accept: "*/*" }, signal: opts?.signal },
+      { maxRetries: opts?.maxRetries },
+    );
+    if (!response.ok) await throwApi(response);
+    return response.blob();
   },
 
   // ── 充值 / 计费（虎皮椒扫码，commercial REST） ────────────────────────────

@@ -9,7 +9,10 @@ import { type ModelAuthorityEngine, isBoxApiModel, isBoxGptWebModel } from '@ope
 import type { GatewayTurnPhase } from '../ccbMessageParser.js'
 import type { EngineAdapter } from './engineAdapter.js'
 
-export const IDLE_TIMEOUT_TOOL_MS = 15 * 60_000
+// Active tools get a longer quiet window; ordinary inference, compaction
+// and recovery after a native wake must still detect a stall promptly.
+const IDLE_TIMEOUT_INFERENCE_MS = 15 * 60_000
+export const IDLE_TIMEOUT_TOOL_MS = 30 * 60_000
 export const IDLE_TIMEOUT_DEFAULT_MS = 5 * 60_000
 export const IDLE_CHECK_INTERVAL_MS = 15_000
 export const BOX_ACTIVE_TURN_IDLE_MS = 4 * 60 * 60_000 + 5 * 60_000
@@ -33,20 +36,20 @@ export function isEngineWaitProtected(wait: EngineWait, now = Date.now()): boole
   const toolWaitUntil = validWaitDeadline(wait.toolWaitUntil)
   return (
     wait.waitingForUserInput === true ||
-    (restingUntil !== undefined && now - restingUntil < IDLE_TIMEOUT_TOOL_MS) ||
+    (restingUntil !== undefined && now - restingUntil < IDLE_TIMEOUT_INFERENCE_MS) ||
     (toolWaitUntil !== undefined && now - toolWaitUntil < IDLE_CHECK_INTERVAL_MS)
   )
 }
 
 /** Exhaustive per-engine idle timeout map covering every canonical engine id. */
 export const ENGINE_IDLE_TIMEOUT_MS: Readonly<Record<ModelAuthorityEngine, number>> = {
-  ccb: IDLE_TIMEOUT_TOOL_MS,
-  codex: IDLE_TIMEOUT_TOOL_MS,
-  grok: IDLE_TIMEOUT_TOOL_MS,
-  cursor: IDLE_TIMEOUT_TOOL_MS,
-  zcode: IDLE_TIMEOUT_TOOL_MS,
-  antigravity: IDLE_TIMEOUT_TOOL_MS,
-  pi: IDLE_TIMEOUT_TOOL_MS,
+  ccb: IDLE_TIMEOUT_INFERENCE_MS,
+  codex: IDLE_TIMEOUT_INFERENCE_MS,
+  grok: IDLE_TIMEOUT_INFERENCE_MS,
+  cursor: IDLE_TIMEOUT_INFERENCE_MS,
+  zcode: IDLE_TIMEOUT_INFERENCE_MS,
+  antigravity: IDLE_TIMEOUT_INFERENCE_MS,
+  pi: IDLE_TIMEOUT_INFERENCE_MS,
 }
 
 function isBoxActiveTurn(engineId?: string, modelId?: string): boolean {
@@ -62,7 +65,7 @@ function isBoxGptWebActiveTurn(engineId?: string, modelId?: string): boolean {
 
 export function pickTurnSilentBackstopMs(engineId?: string, modelId?: string): number {
   if (isBoxGptWebActiveTurn(engineId, modelId)) return BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS
-  return isBoxActiveTurn(engineId, modelId) ? BOX_ACTIVE_TURN_IDLE_MS : 30 * 60_000
+  return isBoxActiveTurn(engineId, modelId) ? BOX_ACTIVE_TURN_IDLE_MS : 60 * 60_000
 }
 
 export function pickIdleTimeoutMs(
@@ -76,9 +79,8 @@ export function pickIdleTimeoutMs(
   const inNonStreamingPhase =
     currentTurnStatus === 'compacting' ||
     (typeof currentTurnStatus === 'object' && currentTurnStatus !== null)
-  if (pendingToolCalls > 0 || inNonStreamingPhase) {
-    return IDLE_TIMEOUT_TOOL_MS
-  }
+  if (pendingToolCalls > 0) return IDLE_TIMEOUT_TOOL_MS
+  if (inNonStreamingPhase) return IDLE_TIMEOUT_INFERENCE_MS
   if (engineId && Object.prototype.hasOwnProperty.call(ENGINE_IDLE_TIMEOUT_MS, engineId)) {
     return ENGINE_IDLE_TIMEOUT_MS[engineId as ModelAuthorityEngine]
   }

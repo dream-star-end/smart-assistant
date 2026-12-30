@@ -1,5 +1,6 @@
 import { Activity, AlertOctagon, Gauge, Settings, ShieldAlert } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useAuthAccessGeneration } from '../../hooks/useAuthAccessGeneration'
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard'
 import { AuthEpochStaleError } from '../../lib/api'
 import {
@@ -32,14 +33,14 @@ const HOUR_OPTIONS = Array.from({ length: 24 }, (_, h) => ({
 
 function emptySettings(): TaskboardSettings {
   return {
-    maxConcurrentRuns: 2,
+    maxConcurrentRuns: 3,
     maxRunsPerDay: 200,
     maxCostPerDayUsd: null,
     quietHoursStart: 23,
     quietHoursEnd: 8,
     circuitBreakerThreshold: 3,
     maxStageLoops: 5,
-    maxRunsPerTick: 2,
+    maxRunsPerTick: 3,
     patrolPaused: false,
   }
 }
@@ -98,7 +99,7 @@ const NUMERIC_FIELDS: NumericField[] = [
   {
     key: 'circuitBreakerThreshold',
     label: '连续失败熔断',
-    hint: '同一阶段连续失败达到这个次数后暂停该阶段，等人处理。',
+    hint: '同一阶段连续失败达到这个次数后暂停调度，冷却后先试跑一个任务。',
     min: 1,
     error: '熔断阈值至少为 1',
   },
@@ -113,11 +114,15 @@ const NUMERIC_FIELDS: NumericField[] = [
 
 export function BoardSettingsPanel({
   auth,
+  projectId,
+  onChanged,
   open: openProp,
   onOpenChange,
   hideTrigger = false,
 }: {
   auth: AuthSession
+  projectId?: string | null
+  onChanged?: () => void
   /** 受控打开(TaskboardView 的移动端「配置」菜单)。不传则自管。 */
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -125,6 +130,12 @@ export function BoardSettingsPanel({
 }) {
   const toast = useToast()
   const [confirm, confirmEl] = useConfirm()
+  const [confirmUpgrade, upgradeDialog] = useConfirm()
+  useAuthAccessGeneration(auth)
+  const authEpoch = auth.snapshot().epoch
+  const upgradeRef = useRef<AbortController | null>(null)
+  const [upgradeStep, setUpgradeStep] = useState<'preview' | 'confirm' | 'apply' | null>(null)
+  const upgrading = upgradeStep !== null
   const [openState, setOpenState] = useState(false)
   const open = openProp ?? openState
   const setOpen = (next: boolean) => {
@@ -138,29 +149,40 @@ export function BoardSettingsPanel({
   const [draft, setDraft] = useState<TaskboardSettings>(emptySettings())
   const [numbers, setNumbers] = useState<NumericDraft>(() => draftFromSettings(emptySettings()))
 
+  useLayoutEffect(() => {
+    setUpgradeStep(null)
+    if (!open || !projectId || auth.snapshot().epoch !== authEpoch) return
+    return () => {
+      upgradeRef.current?.abort()
+      upgradeRef.current = null
+    }
+  }, [auth, authEpoch, projectId, open])
+
   useEffect(() => {
     if (!open) return
     let cancelled = false
+    const current = () => !cancelled && auth.snapshot().epoch === authEpoch
     setLoading(true)
+    setSnap(null)
     void taskboardApi
       .getSettings(auth)
       .then((fresh) => {
-        if (cancelled) return
+        if (!current()) return
         setSnap(fresh)
         setDraft(fresh)
         setNumbers(draftFromSettings(fresh))
       })
       .catch((e) => {
-        if (e instanceof AuthEpochStaleError || cancelled) return
+        if (e instanceof AuthEpochStaleError || !current()) return
         toast(taskboardErrorMessage(e, '加载护栏设置失败'), 'error')
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (current()) setLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [auth, open, toast])
+  }, [auth, authEpoch, open, toast])
 
   const applySnapshot = (fresh: TaskboardSettingsSnapshot) => {
     setSnap(fresh)
@@ -243,6 +265,62 @@ export function BoardSettingsPanel({
   const costLimitCnyApprox = computeCostLimitCnyApprox(costLimitRaw)
   const quietSame = draft.quietHoursStart === draft.quietHoursEnd
   const dirty = isBoardSettingsDirty(open, snap, draft, numbers)
+  const applyLongTasks = async () => {
+    if (!projectId || !open || !snap || loading || saving || pausing || dirty || upgradeRef.current) return
+    const controller = new AbortController()
+    upgradeRef.current = controller
+    const current = () => upgradeRef.current === controller && auth.snapshot().epoch === authEpoch
+    const guard = {
+      signal: controller.signal,
+      assertCurrent: () => { if (!current()) throw new AuthEpochStaleError() },
+    }
+    setUpgradeStep('preview')
+    try {
+      const plan = await taskboardApi.previewLongTaskSettings(auth, projectId, guard)
+      if (!current()) return
+      if (!plan || plan.projectId !== projectId || !plan.revision) {
+        toast('长任务设置暂不可用，请刷新后重试', 'error')
+        return
+      }
+      if (!plan.stageCount && !plan.upgradeGlobal) {
+        toast('没有符合条件的旧设置，无需修改', 'success')
+        return
+      }
+      const stages = plan.stageCount
+        ? `仅「${plan.projectName}（${plan.projectKey}）」中 ${plan.stageCount} 个已启用自动调度的内置 AI 阶段，无活动超时从 8 分钟调至 40 分钟。`
+        : '当前项目没有需要调整的阶段。'
+      const global = plan.upgradeGlobal
+        ? '所有项目共用的并发上限与每轮启动上限均从 2 调至 3。'
+        : '全局并发与每轮启动上限不变。'
+      setUpgradeStep('confirm')
+      const ok = await confirmUpgrade({
+        title: '应用长任务设置？',
+        body: `${stages}${global}其他设置不变。执行时间和用量可能增加。`,
+        confirmText: '确认应用', cancelText: '取消',
+      })
+      if (ok !== true || !current()) return
+      setUpgradeStep('apply')
+      const out = await taskboardApi.applyLongTaskSettings(auth, projectId, plan.revision, guard)
+      if (!current()) return
+      const result = out.longTaskApplied
+      if (!out.ok || !result || result.projectId !== projectId) {
+        toast('未收到应用结果，请刷新后核对', 'error')
+        return
+      }
+      applySnapshot(out)
+      toast(`已调整 ${result.stageCount} 个阶段${result.upgradeGlobal ? '，全局并发与每轮启动上限已调至 3' : '，全局设置未变'}`, 'success')
+      onChanged?.()
+    } catch (e) {
+      if (!current() || e instanceof AuthEpochStaleError) return
+      toast(taskboardErrorMessage(e, '应用长任务设置失败，请重新预览'), 'error')
+    } finally {
+      if (upgradeRef.current === controller) {
+        upgradeRef.current = null
+        setUpgradeStep(null)
+      }
+    }
+  }
+
   const guardClose = useUnsavedChangesGuard(dirty, confirm, {
     title: '放弃未保存的护栏设置？',
     body: '当前护栏修改尚未保存，关闭后将丢失本次调整。',
@@ -281,6 +359,7 @@ export function BoardSettingsPanel({
                 size="sm"
                 variant="primary"
                 loading={saving}
+                disabled={upgrading}
                 data-testid="board-settings-save"
                 onClick={() => void save()}
               >
@@ -313,24 +392,42 @@ export function BoardSettingsPanel({
                 全局自动调度已急停，恢复前不会自动启动新的执行。
               </p>
             )}
-            <BoardSettingsQuotaSection
-              numbers={numbers}
-              costLimitCnyApprox={costLimitCnyApprox}
-              onNumberChange={(key, value) => setNumbers((cur) => ({ ...cur, [key]: value }))}
-            />
-            <BoardSettingsPacingSection
-              numbers={numbers}
-              quietHoursStart={draft.quietHoursStart}
-              quietHoursEnd={draft.quietHoursEnd}
-              quietSame={quietSame}
-              onNumberChange={(key, value) => setNumbers((cur) => ({ ...cur, [key]: value }))}
-              onQuietHoursChange={(field, value) => setDraft((cur) => ({ ...cur, [field]: value }))}
-            />
-            <BoardSettingsEmergencySection
-              patrolPaused={draft.patrolPaused}
-              pausing={pausing}
-              onTogglePause={() => void togglePause()}
-            />
+            {projectId && snap && (
+              <div className="space-y-1">
+                <Button
+                  type="button" size="sm" variant="secondary"
+                  loading={upgrading}
+                  disabled={dirty || saving || pausing || loading}
+                  onClick={() => void applyLongTasks()}
+                >
+                  应用长任务设置
+                </Button>
+                <p className="text-caption text-muted">
+                  {dirty ? '请先保存当前修改，再预览长任务设置。' : '先预览当前项目的阶段超时和全局调度上限，确认后才会修改。'}
+                </p>
+              </div>
+            )}
+            {upgradeStep === 'confirm' && upgradeDialog}
+            <fieldset disabled={upgrading} className="contents">
+              <BoardSettingsQuotaSection
+                numbers={numbers}
+                costLimitCnyApprox={costLimitCnyApprox}
+                onNumberChange={(key, value) => setNumbers((cur) => ({ ...cur, [key]: value }))}
+              />
+              <BoardSettingsPacingSection
+                numbers={numbers}
+                quietHoursStart={draft.quietHoursStart}
+                quietHoursEnd={draft.quietHoursEnd}
+                quietSame={quietSame}
+                onNumberChange={(key, value) => setNumbers((cur) => ({ ...cur, [key]: value }))}
+                onQuietHoursChange={(field, value) => setDraft((cur) => ({ ...cur, [field]: value }))}
+              />
+              <BoardSettingsEmergencySection
+                patrolPaused={draft.patrolPaused}
+                pausing={pausing}
+                onTogglePause={() => void togglePause()}
+              />
+            </fieldset>
           </>
         )}
       </PanelSheet>

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { researchRequestTimeoutMs } from '../ocResearchClient.js'
 
 type Captured = {
   method: string
@@ -121,6 +122,13 @@ function assertBearer(): void {
 }
 
 describe('research oc-* CLI public operations against a loopback master', () => {
+  test('only literature search gets time for fallback and OA enrichment', () => {
+    assert.equal(researchRequestTimeoutMs('lit/search'), 120_000)
+    for (const path of ['lit/fetch', 'lit/snowball', 'library/import', 'lit/search-extra']) {
+      assert.equal(researchRequestTimeoutMs(path), 60_000)
+    }
+  })
+
   test('scrubbed Codex env uses the paired container-auth file without mixing a partial env', async () => {
     const work = mkdtempSync(join(tmpdir(), 'oc-research-auth-'))
     const openclaudeHome = join(work, '.openclaude')

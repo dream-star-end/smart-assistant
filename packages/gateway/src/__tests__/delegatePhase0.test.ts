@@ -30,7 +30,7 @@ import {
   resetDelegateContextKeyForTests,
 } from '../delegateContext.js'
 import { DELEGATE_MAX_CONCURRENT_DELEGATIONS } from '../delegateCapacity.js'
-import { Gateway, PerTurnDelegationGuard } from '../server.js'
+import { DELEGATE_QUEUE_MAX_WAITERS, Gateway, PerTurnDelegationGuard } from '../server.js'
 import { resolveDelegateJobsDbPath } from '../delegateDurable.js'
 import { resolveDelegateInflightSurfaceDbPath } from '../delegateInflightSurface.js'
 import { delegateJobsPersistDir } from '../delegateCompleter.js'
@@ -624,7 +624,7 @@ describe('auditor probes: queue_full does not leave a job row', () => {
       const gw = makeGateway(false)
       gw._delegateJobs = new DelegateJobStore({ sm: true, ttlMs: 60_000 })
       gw._delegateQueueWaiters = new Map()
-      for (let i = 0; i < 8; i++) gw._delegateQueueWaiters.set(`w${i}`, () => {})
+      for (let i = 0; i < DELEGATE_QUEUE_MAX_WAITERS; i++) gw._delegateQueueWaiters.set(`w${i}`, () => {})
       gw._activeDelegations = DELEGATE_MAX_CONCURRENT_DELEGATIONS
       const r = await call(gw, 'handleDelegateTask', {
         goal: 'no-row',

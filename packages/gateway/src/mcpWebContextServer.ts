@@ -292,8 +292,8 @@ function parserOpForKind(kind: WebContextKind): string {
   return 'parse_document_file'
 }
 
-async function withConcurrency<T>(fn: () => Promise<T>): Promise<T> {
-  const max = parseBoundedInt(webParserConcurrency(), 2, 1, 8)
+export async function withWebContextConcurrency<T>(fn: () => Promise<T>): Promise<T> {
+  const max = parseBoundedInt(webParserConcurrency(), 4, 1, 8)
   if (active >= max) throw new Error('web-context tool concurrency limit reached')
   active += 1
   try {
@@ -640,7 +640,7 @@ export async function startWebContextMcpServer(): Promise<void> {
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const { name, arguments: args } = req.params
     try {
-      const result = await withConcurrency(async () => {
+      const result = await withWebContextConcurrency(async () => {
         if (name === WEB_CONTEXT_EXTRACT_URL_TOOL)
           return await extractUrl((args ?? {}) as WebContextExtractUrlArgs)
         if (name === WEB_CONTEXT_PARSE_FILE_TOOL)

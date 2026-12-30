@@ -292,7 +292,7 @@ async function dispatch(
   }
 
   if (path === '/api/board/settings') {
-    if (method === 'GET') return handleGetSettings(res, db)
+    if (method === 'GET') return handleGetSettings(res, db, url.searchParams.get('longTaskProjectId'))
     if (method === 'PATCH') return handlePatchSettings(res, await readJsonBody(req), db, actor)
     return sendError(res, 405, 'method not allowed')
   }

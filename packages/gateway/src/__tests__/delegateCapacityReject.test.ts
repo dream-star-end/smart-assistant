@@ -149,12 +149,11 @@ describe('reject copy reports the effective cap', () => {
       perParentInUse: 4,
       perParentMax: 4,
       queueFull: true,
-      queueMaxWaiters: 8,
     })
     assert.match(msg, /max 6 review/)
     assert.match(msg, /in-use 6\/6/)
     assert.doesNotMatch(msg, /per-parent/)
-    assert.match(msg, /排队等待者已满\(8 个\)/)
+    assert.match(msg, /排队等待者已满\(16 个\)/)
   })
 })
 

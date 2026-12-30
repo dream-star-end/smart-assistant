@@ -198,7 +198,12 @@ export function remoteReservationRemainder(sessionDir: string, target: UploadRem
 }
 
 export function markChunkReceived(dir: string, meta: UploadSessionMeta, index: number): void {
-  const fresh = readMeta(dir, meta.uploadId) ?? meta
+  // Merge concurrent ACKs synchronously in the owning gateway. Do not revive
+  // a completed or expired upload if a remote push finishes late.
+  const fresh = readMeta(dir, meta.uploadId)
+  if (!fresh || fresh.userId !== meta.userId || fresh.createdAt !== meta.createdAt) {
+    throw new Error('upload session is no longer active')
+  }
   if (!fresh.received.includes(index)) fresh.received.push(index)
   fresh.received.sort((a, b) => a - b)
   writeMeta(dir, fresh)

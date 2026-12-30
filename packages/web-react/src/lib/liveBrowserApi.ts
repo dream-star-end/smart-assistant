@@ -89,7 +89,8 @@ export type LiveBrowserActionPayload =
   | { action: "tab_new"; url?: string }
   | { action: "tab_close"; index?: number };
 
-export const DEFAULT_ACTION_TIMEOUT_MS = 15_000;
+// The browser controller may need its full 20s RPC window plus a fresh frame.
+export const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
 export const DEFAULT_TICKET_TIMEOUT_MS = 10_000;
 
 function browserBaseUrl(agentId: string): string {
@@ -225,7 +226,9 @@ export async function sendLiveBrowserAction(
     );
   } catch (err) {
     if (timeout.didTimeout()) {
-      throw new Error("云端浏览器操作超时，请重试");
+      const error = new Error("云端浏览器操作超时，操作可能已执行，请先核对页面状态");
+      error.name = "BrowserActionTimeout";
+      throw error;
     }
     throw err;
   } finally {

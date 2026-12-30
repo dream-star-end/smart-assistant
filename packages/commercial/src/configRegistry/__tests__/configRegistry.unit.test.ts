@@ -484,6 +484,17 @@ describe('ConfigRegistry — precedence, l0GateEnvKey & invalid DB row fail-soft
     assert.equal(projectedLimit(), 4)
   })
 
+  test('gateway idle and MCP defaults match the runtime while accepting explicit settings', () => {
+    const env: Record<string, string | undefined> = {}
+    const reg = createDefaultConfigRegistry({ envProvider: () => env })
+    assert.equal(reg.resolve<number>('openclaude_delegate_idle_timeout_ms').value, 900_000)
+    assert.equal(reg.resolve<number>('openclaude_codex_mcp_tool_timeout_sec').value, 3600)
+    env.OPENCLAUDE_DELEGATE_IDLE_TIMEOUT_MS = '300000'
+    env.OPENCLAUDE_CODEX_MCP_TOOL_TIMEOUT_SEC = '7200'
+    assert.equal(reg.resolve<number>('openclaude_delegate_idle_timeout_ms').value, 300_000)
+    assert.equal(reg.resolve<number>('openclaude_codex_mcp_tool_timeout_sec').value, 7200)
+  })
+
   test('resolves DB override > env fallback > default and falls back on corrupt DB value', () => {
     const env: Record<string, string | undefined> = {}
     const reg = createDefaultConfigRegistry({ envProvider: () => env })

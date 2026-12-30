@@ -77,13 +77,16 @@ export function createTurnLivenessWatchdog(args: {
       // Silence during a bounded native wait is intentional. If wake-up is
       // lost, the normal watchdog still runs from the promised wake time.
       const { runner } = args.session
-      const activity = runner.idleWatchdogActivityAt ?? runner.lastActivityAt
+      const ownedClock = runner.idleWatchdogActivityAt
+      const activity = ownedClock ?? runner.lastActivityAt
       const now = Date.now()
       const wait = readTurnWait(args.session, now)
       const idleMs = now - Math.max(activity, wait.restingUntil ?? 0)
       const threshold = args.pickIdleTimeoutMs(
         args.session.currentTurnStatus,
-        args.session.runner.pendingToolCalls,
+        // A native sleep has its own wake grace, not another tool window.
+        // Likewise a bounded file stall clock must not take the relaxed tier.
+        ownedClock !== undefined || wait.restingUntil !== undefined ? 0 : runner.pendingToolCalls,
         args.session.providerTag,
         args.session.model,
       )

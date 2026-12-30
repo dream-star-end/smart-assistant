@@ -23,8 +23,8 @@ export type DelegateTimeoutReason = {
   message: string
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = 300_000
-/** Aligned with main engine `IDLE_TIMEOUT_TOOL_MS` (15m) so long builds/tests are not cut off at 5m. */
+const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
+/** Share the main session’s quiet window for long builds/tests. */
 export const ACTIVE_TOOL_IDLE_TIMEOUT_MS = IDLE_TIMEOUT_TOOL_MS
 const MAX_IDLE_TIMEOUT_MS = 45 * 60_000
 const DEFAULT_CHECK_INTERVAL_MS = 5_000

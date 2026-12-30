@@ -134,7 +134,7 @@ function taskBody(goal: string): Record<string, unknown> {
 }
 
 describe('fan-out 并行委派 — per-parent 分桶消化并发,超桶排队而非拒绝', () => {
-  it('同父 5 路并发:4 个占满桶(匹配 MAX_FANOUT_TASKS=4)、第 5 个排队,释放后全部 200(无 429)', async () => {
+  it('同父 5 路并发:4 个占满默认父桶、第 5 个排队,释放后全部 200(无 429)', async () => {
     process.env.OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS = '5000'
     const gw = makeGateway()
     // 一次并行派发 5 个独立子任务:前 4 个并发运行(不饿死 4 路扇出),第 5 个进排队。

@@ -15,7 +15,7 @@ import type {
   RemoteLaneRequest,
   RemoteLaneRuntimePort,
 } from '@openclaude/gateway/cc5-container-runtime'
-import type { RemoteExecutionBackend } from '@openclaude/protocol'
+import { delegateRemoteLaneWindow, type RemoteExecutionBackend } from '@openclaude/protocol'
 import {
   DEFAULT_REMOTE_RELAY_ACTIVE_SOCKET,
   REMOTE_RELAY_HOP_HEADER,
@@ -42,16 +42,16 @@ export {
 const _lim = createLimitRegistry()
 const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.remote_relay_client', tier, unit, rationale, onHit, owner: 'commercial-sandbox', value }); return _lim.resolve(id) }
 
-const DEFAULT_REQUEST_TIMEOUT_MS = reg('commercial.remote_relay_client.default_request_timeout_ms', 120_000, 'ms', 'Default AF_UNIX RPC timeout for remote-relay operations')
+const DEFAULT_REQUEST_TIMEOUT_MS = reg('commercial.remote_relay_client.default_request_timeout_ms', delegateRemoteLaneWindow.relayMs, 'ms', 'Default AF_UNIX RPC timeout for remote-relay operations')
 const DEFAULT_HEALTH_TIMEOUT_MS = reg('commercial.remote_relay_client.default_health_timeout_ms', 2_000, 'ms', 'Fast health probe timeout for remote-relay active socket')
 const DEFAULT_PEER_TIMEOUT_MS = reg('commercial.remote_relay_client.default_peer_timeout_ms', 3_000, 'ms', 'Single-hop peer forwarding timeout for remote-relay RPC')
 // Idle handover waits for remote stop proof, settlement and local teardown.
 // Keep ordinary single-hop peer forwarding on its shorter deadline.
 const DEFAULT_HANDOVER_TIMEOUT_MS = reg('commercial.remote_relay_client.default_handover_timeout_ms', 7_000, 'ms', 'Timeout for idle handover waiting for remote stop proof and settlement')
 const ADMISSION_BACKOFF_MS = [200, 500, 1_000, 1_800, 2_400] as const
-// Leave room for placement and signing inside the delegate's 25s HTTP window.
+// Keep explicit drain refusals on a short retry budget, independent of cold placement.
 const LAST_ADMISSION_START_MS = 8_000
-const RETRIED_ADMISSION_TIMEOUT_MS = reg('commercial.remote_relay_client.retried_admission_timeout_ms', 20_000, 'ms', 'Total admission retry budget inside delegate 25s HTTP window', 'L2_budget')
+const RETRIED_ADMISSION_TIMEOUT_MS = reg('commercial.remote_relay_client.retried_admission_timeout_ms', 20_000, 'ms', 'Drain-refusal retry budget inside the delegate HTTP window', 'L2_budget')
 const MAX_RESPONSE_BYTES = reg('commercial.remote_relay_client.max_response_bytes', 256 * 1024, 'bytes', 'Maximum AF_UNIX RPC response payload buffered from remote-relay', 'L0_physical')
 const CONNECT_RETRY_DELAYS_MS: readonly number[] = [50, 150]
 const RETRYABLE_CONNECT_ERRNOS: ReadonlySet<string> = new Set(['ENOENT', 'ECONNREFUSED'])

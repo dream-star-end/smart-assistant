@@ -42,5 +42,5 @@ export function workflowQaChargeFor(providerId: unknown) {
   return providerId === workflowQaCharge.providerId ? workflowQaCharge : undefined
 }
 
-/** The orchestrator aborts any single provider call after this long (image2Run has no own timeout). */
+/** Default task deadline, including Image 2. The worker only extends this for Muse. */
 export const STUDIO_TASK_HARD_TIMEOUT_MS = 10 * 60_000

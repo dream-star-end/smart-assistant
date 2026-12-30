@@ -9,6 +9,7 @@ import { describe, it } from 'node:test'
 import { handleDelegateTasks } from '../memoryServerDelegate.js'
 import { createMcpMemorySession } from '../memoryServerSession.js'
 import { createMcpSessionContext } from '../sessionContext.js'
+import { TOOLS } from '../toolDefs.js'
 import { runDelegateWaitLoop } from '../delegateWaitCli.js'
 
 import {
@@ -29,6 +30,21 @@ describe('normalizeFanoutTasks — 入参校验', () => {
     assert.equal(normalizeFanoutTasks(null).ok, false)
     assert.equal(normalizeFanoutTasks('x').ok, false)
     assert.equal(normalizeFanoutTasks([]).ok, false)
+  })
+
+  it('MCP schema and parser allow a five-task batch', () => {
+    const tool = TOOLS.find(t => t.name === 'delegate_tasks')
+    assert.ok(tool, 'delegate_tasks must be registered')
+    const { properties } = tool.inputSchema
+    assert.ok('tasks' in properties && properties.tasks, 'delegate_tasks must expose a tasks schema')
+    const { tasks } = properties
+    assert.equal(MAX_FANOUT_TASKS, 5)
+    assert.equal(tasks.type, 'array')
+    assert.equal(tasks.minItems, 1)
+    assert.equal(tasks.maxItems, MAX_FANOUT_TASKS)
+    assert.match(tool.description, /1-5 个/)
+    assert.match(tasks.description, /1-5 个/)
+    assert.ok(normalizeFanoutTasks(Array.from({ length: 5 }, () => ({ goal: 'ok' }))).ok)
   })
 
   it(`超过 ${MAX_FANOUT_TASKS} 项 → 拒绝并说明`, () => {
@@ -174,13 +190,14 @@ describe('normalizeFanoutTasks — allowSelf 透传(2026-09-06 MCP 自委派缺�
       { goal: 'c', allowSelf: '1' },
       { goal: 'd' },
       { goal: 'e', allowSelf: false },
-    ].slice(0, 4))
+    ])
     assert.equal(r.ok, true)
     if (!r.ok) return
     assert.equal(r.tasks[0].allowSelf, true)
     assert.equal(r.tasks[1].allowSelf, true)
     assert.equal(r.tasks[2].allowSelf, true)
     assert.equal('allowSelf' in r.tasks[3], false)
+    assert.equal('allowSelf' in r.tasks[4], false)
   })
 })
 
@@ -303,7 +320,7 @@ it('MCP fan-out and CLI wait split the same body budget before adding member met
     OPENCLAUDE_AGENT_ID: 'main', OPENCLAUDE_GATEWAY_PORT: String(address.port),
   }))
   t.after(() => session.localCli.shutdown())
-  for (const [count, kept] of [[1, 12_000], [2, 12_000], [3, 8_000], [4, 6_000]] as const) {
+  for (const [count, kept] of [[1, 12_000], [2, 12_000], [3, 10_000], [4, 7_500], [5, 6_000]] as const) {
     const jobIds = Array.from({ length: count }, (_, i) => `task-${i}`)
     const tasks = jobIds.map(goal => ({ goal, agentId: 'worker' }))
     const result = await handleDelegateTasks(session, { tasks })

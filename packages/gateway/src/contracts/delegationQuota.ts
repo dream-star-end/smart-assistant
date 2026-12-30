@@ -5,7 +5,7 @@ export const DELEGATE_GROK_FALLBACK_MODEL = ANTIGRAVITY_DEFAULT_STRONG_MODEL
 
 /** 同时排队者上限:内存高压期每个等待者都挂着一条 HTTP 请求,不设上限会把
  *  "排队"本身堆成第二波雪崩;超出直接按原闸形状立即拒。 */
-export const DELEGATE_QUEUE_MAX_WAITERS = 8
+export const DELEGATE_QUEUE_MAX_WAITERS = 16
 
 // ── hidden 系统 agent 串行委派熔断 ──────────────────────────────────────────
 /** 同一父 turn 内对 hidden 系统 agent(隐藏审查员)的委派次数硬上限。

@@ -85,6 +85,13 @@ export function sendWithUploadProgress(
     req.signal?.addEventListener("abort", onAbort, { once: true });
     // Every attempt starts from zero, so a 503 backoff or 401 replay visibly restarts.
     emit(0, true);
+    // A progress callback can abort synchronously. abort() on an XHR that
+    // hasn't been sent yet won't fire onabort or prevent a subsequent send.
+    if (req.signal?.aborted) {
+      settle();
+      reject(new DOMException("aborted", "AbortError"));
+      return;
+    }
     xhr.send(req.body);
   });
 }

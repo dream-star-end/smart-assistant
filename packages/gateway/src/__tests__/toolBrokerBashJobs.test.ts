@@ -12,7 +12,7 @@ import { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
-import { BrokerBashJobManager } from '../toolBrokerBashJobs.js'
+import { BrokerBashJobManager, EPHEMERAL_IDLE_TTL_MS, EPHEMERAL_MAX_LIFETIME_MS, FINISHED_JOB_TTL_MS } from '../toolBrokerBashJobs.js'
 import {
   DEFAULT_BROKER_TOOL_PATH,
   ensureBrokerHostPathDir,
@@ -20,6 +20,12 @@ import {
   registerDefaultBrokerLocalTools,
 } from '../toolBrokerLocalTools.js'
 import type { RegisteredToolDefinition, ToolExecutionContext } from '../execEnv/index.js'
+
+it('broker ephemeral jobs can run an hour with a 15-minute pickup window; finished retention is unchanged', () => {
+  assert.equal(EPHEMERAL_IDLE_TTL_MS, 15 * 60_000)
+  assert.equal(EPHEMERAL_MAX_LIFETIME_MS, 60 * 60_000)
+  assert.equal(FINISHED_JOB_TTL_MS, 10 * 60_000)
+})
 
 describe('BrokerBashJobManager output formatting (TEST-19)', () => {
   const managers: BrokerBashJobManager[] = []

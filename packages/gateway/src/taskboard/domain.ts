@@ -135,8 +135,8 @@ export interface Ticket extends TicketFields {
  * 这些数字的取值理由见 notes/CORRECTIONS.md §2。
  */
 export const GUARDRAIL_DEFAULTS = {
-  /** taskboard 独立并发槽。现网 delegate 全局 4 槽,必须自建计数器不与对话抢。 */
-  maxConcurrentRuns: 2,
+  /** taskboard 独立并发槽，不复用 delegate 全局计数器。 */
+  maxConcurrentRuns: 3,
   /** 全局每日 run 上限,触顶自动暂停并通知。 */
   maxRunsPerDay: 200,
   /** 全局每日成本上限(美元);null = 不限。 */
@@ -156,7 +156,7 @@ export const GUARDRAIL_DEFAULTS = {
   /** 同一卡在同一 stage 反复循环超过该值 → 强制 blocked。 */
   maxStageLoops: 5,
   /** 单轮 tick 最多启动的 run 数。 */
-  maxRunsPerTick: 2,
+  maxRunsPerTick: 3,
   /** tick 间隔(毫秒)。 */
   tickIntervalMs: 60_000,
   /** lease 时长(毫秒)。活跃 run 会在到期前续租；进程崩溃后自然回收。 */

@@ -467,6 +467,7 @@ export class CodexAppServerRunner extends EventEmitter {
     timer: NodeJS.Timeout
   } | null = null
   private currentTurnCompleter: {
+    mcpDeadlines?: Map<string, number>
     resolve: (turn: {
       status?: string
       durationMs?: number
@@ -615,6 +616,7 @@ export class CodexAppServerRunner extends EventEmitter {
   /** Cached overrides for the lifetime of the current proc. Cleared together
    *  with `sessionDir` so the next post-shutdown spawn lazy-rebuilds. */
   private cachedOverrides: CodexLaunchOverrides | null = null
+  private spawnedMcpTimeoutsMs: CodexLaunchOverrides['mcpToolTimeoutsMs']
   private codexRouteConfig: CodexProviderConfigOverride | null = null
   private spawnedProviderSignature: string | null = null
   private spawnedNativeGeneration = 0
@@ -645,6 +647,14 @@ export class CodexAppServerRunner extends EventEmitter {
     return this._promptIntelligentUi
   }
   private relayDeniedTracker: CodexRelayPathDeniedTracker
+
+  get toolWaitUntil(): number | undefined {
+    const waits = this.currentTurnCompleter?.mcpDeadlines
+    if (!waits?.size || this.turnInterrupted || this.shuttingDown) return undefined
+    let latest = 0
+    for (const until of waits.values()) latest = Math.max(latest, until)
+    return latest
+  }
 
   get isRunning(): boolean {
     return this.proc != null || this.processing

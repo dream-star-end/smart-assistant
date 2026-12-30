@@ -56,11 +56,11 @@ export const MCP_BATCH_RUNNER_LIMITS: readonly LimitDeclaration[] = Object.freez
     tier: 'L0_physical',
     unit: 'calls',
     rationale:
-      'Default in-flight mcp.call concurrency (3) to balance batch throughput against external MCP server load',
+      'Default in-flight mcp.call concurrency (4) to balance batch throughput against external MCP server load',
     onHit: 'backpressure',
     owner: 'mcp-memory',
     tunable: true,
-    value: 3,
+    value: 4,
   }),
   Object.freeze({
     id: MCP_BATCH_RUNNER_LIMIT_IDS.hardMaxConcurrency,
@@ -80,11 +80,11 @@ export const MCP_BATCH_RUNNER_LIMITS: readonly LimitDeclaration[] = Object.freez
     tier: 'L1_protocol',
     unit: 'ms',
     rationale:
-      'Default 30s timeout per mcp.call or mcp.tools step so hung upstream MCP calls fail predictably',
+      'Default 60s timeout per mcp.call or mcp.tools step so hung upstream MCP calls fail predictably',
     onHit: 'fail_loud',
     owner: 'mcp-memory',
     tunable: true,
-    value: 30_000,
+    value: 60_000,
   }),
   Object.freeze({
     id: MCP_BATCH_RUNNER_LIMIT_IDS.hardMaxStepTimeoutMs,
@@ -104,11 +104,11 @@ export const MCP_BATCH_RUNNER_LIMITS: readonly LimitDeclaration[] = Object.freez
     tier: 'L2_budget',
     unit: 'ms',
     rationale:
-      'Default 60s wall-clock budget for an entire mcp-batch VM script to keep agent tool latency responsive',
+      'Default 180s wall-clock budget for an entire mcp-batch VM script to keep agent tool latency responsive',
     onHit: 'fail_loud',
     owner: 'mcp-memory',
     tunable: true,
-    value: 60_000,
+    value: 180_000,
   }),
   Object.freeze({
     id: MCP_BATCH_RUNNER_LIMIT_IDS.hardMaxTotalTimeoutMs,

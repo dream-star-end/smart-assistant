@@ -278,6 +278,10 @@ export function migrate(db: TaskboardDb): void {
       // v11:补齐热路径索引（评论/租约回收/会话关联/反向关系/项目状态/来源会话）。
       db.exec(TASKBOARD_DDL_V11)
     }
+    if (current < 12) {
+      // v12:只计本票本站当前失败链已安排的自动重试。旧循环数含成功迭代，不能回填。
+      db.exec('ALTER TABLE tb_ticket ADD COLUMN stage_retry_count INTEGER NOT NULL DEFAULT 0')
+    }
     db.pragma(`user_version = ${TASKBOARD_SCHEMA_VERSION}`)
     ensureSettingsRow(db)
   })
