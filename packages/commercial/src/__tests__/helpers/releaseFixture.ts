@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import Sqlite from "better-sqlite3";
 
-export function releaseFixture(path = ":memory:", uid = "3") {
+export function releaseFixture(path = ":memory:", uid = "3"): Sqlite.Database {
   const db = new Sqlite(path);
   const scripts = new URL("../../../../../scripts/", import.meta.url);
   const lib = readFileSync(new URL("v5-lease-lib.sh", scripts), "utf8");
