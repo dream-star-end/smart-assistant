@@ -93,6 +93,13 @@ limits.register({
   rationale: 'Cap untrusted error text before parsing and reporting sanitized Master metadata',
   onHit: 'truncate_with_ref',
 })
+limits.register({
+  id: 'gateway.mcp_remote_bridge.default_call_timeout_ms', domain: 'gateway.mcp_remote_bridge',
+  tier: 'L1_protocol', unit: 'ms', value: 105_000, owner: 'gateway',
+  rationale: 'Allow a 90s Master tool operation plus return time inside the 120s engine window',
+  onHit: 'fail_loud',
+})
+export const DEFAULT_REMOTE_MCP_CALL_TIMEOUT_MS = limits.resolve('gateway.mcp_remote_bridge.default_call_timeout_ms')
 const DEFAULT_TIMEOUT_MS = limits.resolve('gateway.remote_mcp_rpc.timeout')
 const MAX_ERROR_BODY_CHARS = limits.resolve('gateway.remote_mcp_rpc.error_body')
 const REMOTE_CODE_RE = /^[A-Z0-9_]{2,64}$/
@@ -246,7 +253,7 @@ export async function callContainerRemoteMcpTool(
   }>(
     `/v3/mcp/servers/${encodeURIComponent(cleanSlug)}/call`,
     { method: 'POST', body: { tool, arguments: args } },
-    opts,
+    { ...opts, timeoutMs: opts.timeoutMs ?? DEFAULT_REMOTE_MCP_CALL_TIMEOUT_MS },
   )
   if (!data?.result) {
     throw new ConnectorError(CONNECTOR_BAD_RESPONSE, 'missing result')

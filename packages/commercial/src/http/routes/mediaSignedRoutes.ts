@@ -17,6 +17,7 @@ import { getBearerToken, getSessionCookieToken } from "../authHelpers.js";
 import type { CapturedResponse } from "../bufferingResponseSink.js";
 import { deliveryForwardPath } from "../chatDeliveryFiles.js";
 import { containerFileProxy } from "../containerFileProxy.js";
+import { withThumbnailCapacity } from "../downloadAdmission.js";
 import {
   buildOpaqueInboxAssetUrl,
   buildOpaqueMediaFileUrl,
@@ -430,6 +431,7 @@ function makeContainerMediaProxyRunner(
         ctx,
         {
           v3: v3Supervisor,
+          isSelfhostV5: deps.isSelfhostV5,
           bridgeSecret,
           selfHostId: selfHostIdForProxy,
           getHostById: computePoolGetHostById,
@@ -466,21 +468,30 @@ async function renderAndSendThumbnailMiss(
   },
 ): Promise<void> {
   const thumbnailCache = deps.thumbnailCache!;
-  const rendered = await thumbnailCache.singleflight<ThumbnailRenderResult>(args.cacheKey, async () => {
-    const cached = await thumbnailCache.get(args.cacheKey);
-    if (cached) {
-      return { kind: "bytes", contentType: "image/webp", body: cached.buffer };
-    }
-    const cap = await args.captureProxyToSink(
-      (sinkRes) => args.runProxy(sinkRes),
-      THUMBNAIL_MAX_SOURCE_BYTES,
-    );
-    return renderThumbnail(cap, {
-      cache: thumbnailCache,
-      cacheKey: args.cacheKey,
-      width: args.thumbWidth,
-    });
-  });
+  // Queue the real response, not the synthetic sink. A cancelled waiter stops
+  // immediately; an already shared render still completes for other callers.
+  const rendered = await withThumbnailCapacity(
+    deps.isSelfhostV5, args.sub, res, ctx.requestId,
+    (markSink) => thumbnailCache.singleflight<ThumbnailRenderResult>(args.cacheKey, async () => {
+      const cached = await thumbnailCache.get(args.cacheKey);
+      if (cached) {
+        return { kind: "bytes", contentType: "image/webp", body: cached.buffer };
+      }
+      const cap = await args.captureProxyToSink(
+        (sinkRes) => {
+          markSink(sinkRes);
+          return args.runProxy(sinkRes);
+        },
+        THUMBNAIL_MAX_SOURCE_BYTES,
+      );
+      return renderThumbnail(cap, {
+        cache: thumbnailCache,
+        cacheKey: args.cacheKey,
+        width: args.thumbWidth,
+      });
+    }),
+  );
+  if (!rendered || res.destroyed || res.writableEnded) return;
   switch (rendered.kind) {
     case "bytes":
       sendMediaBytes(res, rendered.body, rendered.contentType, computePrivateCacheControl(args.expMs));
@@ -540,13 +551,13 @@ export async function serveMediaSigned(
     await verifyAndAuthorizeSignedMedia(req, url, deps);
 
   if (mediaKind === "inbox") {
-    await serveInboxSignedMedia(res, ctx, deps, {
-      verified,
-      userId,
-      decodedPath,
-      expMs,
-      rawWidth: url.searchParams.get("w"),
-    });
+    const rawWidth = url.searchParams.get("w");
+    const serve = () => serveInboxSignedMedia(res, ctx, deps, { verified, userId, decodedPath, expMs, rawWidth });
+    if (deps.thumbnailCache && parseThumbnailWidth(rawWidth).kind === "width") {
+      await withThumbnailCapacity(deps.isSelfhostV5, sub, res, ctx.requestId, serve);
+    } else {
+      await serve();
+    }
     return;
   }
 

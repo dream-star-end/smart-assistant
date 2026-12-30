@@ -203,7 +203,7 @@ export function observeToolUse(
       code: 'fanout',
       action: 'warn',
       message:
-        `本 turn 已连续 ${state.consecutiveReadProbes} 次彼此独立的只读探活。请用 delegate_tasks 一次并行委派(最多 4 项),不要串行自己做完。`,
+        `本 turn 已连续 ${state.consecutiveReadProbes} 次彼此独立的只读探活。请用 delegate_tasks 一次并行委派,不要串行自己做完。`,
     })
   }
 

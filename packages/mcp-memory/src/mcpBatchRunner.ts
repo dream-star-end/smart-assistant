@@ -82,11 +82,11 @@ export interface RunMcpBatchOptions {
   agentId?: string
   /** Max `mcp.call` invocations (default 25, hard cap 50). */
   maxCalls?: number
-  /** Max concurrent in-flight `mcp.call` invocations (default 3, hard cap 5). */
+  /** Max concurrent in-flight `mcp.call` invocations (default 4, hard cap 5). */
   maxConcurrency?: number
-  /** Max duration per `mcp.call` / `mcp.tools` step (default 30000ms, hard cap 120000ms). */
+  /** Max duration per `mcp.call` / `mcp.tools` step (default 60000ms, hard cap 120000ms). */
   stepTimeoutMs?: number
-  /** Max overall batch execution duration (default 60000ms, hard cap 300000ms). */
+  /** Max overall batch execution duration (default 180000ms, hard cap 300000ms). */
   timeoutMs?: number
 }
 

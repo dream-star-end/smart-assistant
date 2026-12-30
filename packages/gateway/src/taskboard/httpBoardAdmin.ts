@@ -6,6 +6,7 @@
  */
 import type { ServerResponse } from 'node:http'
 import { filterUserVisibleAgentsForManagement } from '@openclaude/protocol'
+import { applyLongTaskSettings, previewLongTaskSettings } from './db/longTaskSettings.js'
 import { COST_GROUP_BY, queryCostStats, ymdRangeMs } from './db/costStats.js'
 import { type TaskboardDb, TaskboardNotFound, TaskboardValidationError } from './db/index.js'
 import {
@@ -60,7 +61,11 @@ export async function handleListAgents(
   sendJson(res, 200, { items })
 }
 
-export function handleGetSettings(res: ServerResponse, db: TaskboardDb): void {
+export function handleGetSettings(res: ServerResponse, db: TaskboardDb, projectId?: string | null): void {
+  if (projectId != null) {
+    sendJson(res, 200, { longTaskPreview: previewLongTaskSettings(db, projectId) })
+    return
+  }
   sendJson(res, 200, { ...getSettings(db), usage: getUsageWithReferenceCosts(db) })
 }
 
@@ -72,6 +77,24 @@ export function handlePatchSettings(
 ): void {
   if (actor !== 'human') {
     sendError(res, 403, 'forbidden', { code: 'forbidden' })
+    return
+  }
+  if (Object.hasOwn(body, 'applyLongTaskSettings')) {
+    const action = body.applyLongTaskSettings as Record<string, unknown> | null
+    const projectId = asString(action?.projectId)
+    const revision = asString(action?.revision)
+    if (!projectId || !revision || !/^[a-f0-9]{64}$/.test(revision) ||
+        Object.keys(body).length !== 1 || Object.keys(action ?? {}).length !== 2) {
+      throw new TaskboardValidationError('请先预览长任务设置')
+    }
+    const applied = applyLongTaskSettings(db, projectId, revision)
+    if (!applied) {
+      sendError(res, 409, '配置已变化，请重新预览', { code: 'long_task_settings_changed' })
+      return
+    }
+    sendJson(res, 200, {
+      ok: true, longTaskApplied: applied, ...getSettings(db), usage: getUsageWithReferenceCosts(db),
+    })
     return
   }
   const patch: Partial<TaskboardSettings> = {}

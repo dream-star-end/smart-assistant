@@ -90,10 +90,10 @@ describe('runDelegateWaitLoop', () => {
     assert.equal(remaining.size, 0)
   })
 
-  it('five long results use the shared 24000 budget, not five full bodies', async () => {
+  it('five long results use the shared 30000 budget, not five full bodies', async () => {
     const ids = ['j1', 'j2', 'j3', 'j4', 'j5']
     const sentinel = 'SHOULD_NOT_APPEAR'
-    const output = 'H'.repeat(2500) + sentinel + 'M'.repeat(4000) + 'T'.repeat(2500)
+    const output = 'H'.repeat(3500) + sentinel + 'M'.repeat(4000) + 'T'.repeat(3500)
     const r = await runDelegateWaitLoop({
       jobIds: ids,
       pollWaitMs: 20,
@@ -101,8 +101,8 @@ describe('runDelegateWaitLoop', () => {
     })
     assert.equal(r.exitCode, 0, r.stderr)
     assert.equal(r.stdout.includes(sentinel), false)
-    // floor(24000/5)=4800 kept. Body is 9017 chars (sentinel is 17), so 4217 are omitted.
-    assert.match(r.stdout, /中间省略 4217 字/)
+    // floor(30000/5)=6000 kept. Body is 11017 chars (sentinel is 17), so 5017 are omitted.
+    assert.match(r.stdout, /中间省略 5017 字/)
     assert.match(r.stdout, /委派等待 5 个作业: 5 成功 \/ 0 失败/)
   })
 

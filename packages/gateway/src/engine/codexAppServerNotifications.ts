@@ -17,6 +17,7 @@ import {
 import { paths } from '@openclaude/storage/paths'
 import { _sanitizeThreadId, copyImagePathsToPublicDir } from './codexShared.js'
 import { handleClockSleep } from './codexClockSleep.js'
+import { trackCodexMcpWait } from './codexMcpWait.js'
 import { requestMcpApproval } from './codexMcpElicitation.js'
 import { buildHermeticDenial, isHermeticExecutionMethod } from './codexHermeticPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
@@ -70,6 +71,7 @@ import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 
 export interface CodexNotificationHost {
   proc?: CodexAppServerRunner['proc']
+  spawnedMcpTimeoutsMs?: CodexAppServerRunner['spawnedMcpTimeoutsMs']
   advisorReadOnly: CodexAppServerRunner['advisorReadOnly']
   nativeContext: CodexAppServerRunner['nativeContext']
   _handleChatgptAuthTokensRefresh: CodexAppServerRunner['_handleChatgptAuthTokensRefresh']
@@ -734,6 +736,9 @@ export function handleNotification(
     const item = asRecord(p.item)
     if (this.nativeDelegation.handle(this, typeof item.id === 'string' ? item.id : '',
         _normaliseCodexItemType(item.type), item, method === 'item/completed')) return
+  }
+  if (method === 'item/started' || method === 'item/completed') {
+    if (trackCodexMcpWait(this, method, p) === 'ignore') return
   }
   if (method === 'item/started') {
     this.bindItemCallUsageEpochFromItem(p.item)

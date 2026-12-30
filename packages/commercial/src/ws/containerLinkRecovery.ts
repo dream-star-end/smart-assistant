@@ -17,7 +17,22 @@ function retryableScanError(error: unknown): boolean {
   return typeof code === 'string' && TRANSIENT_SCAN_CODES.has(code)
 }
 
-type Entry = { attempts: number; queued: boolean; again: boolean; exhausted: boolean; keepAlive: boolean }
+type Entry = {
+  attempts: number
+  work?: Promise<void>
+  again: boolean
+  exhausted: boolean
+  keepAlive: boolean
+  connectedAt?: number
+}
+
+// Successful, immediately flapping transports still consume the failure budget.
+// Reset lazily on loss, not on dial: no timers or permanent listeners per link.
+const stableWindowMs = 60_000
+export function carrierRetryDelayMs(baseMs: number, attempts: number, jitter = Math.random()): number {
+  const exponential = baseMs * 2 ** Math.min(attempts, 24)
+  return Math.round(Math.min(16_000, exponential) * (0.85 + 0.15 * jitter))
+}
 export interface ContainerLinkRecoveryOptions {
   pool: Queryable
   channel: string
@@ -27,14 +42,16 @@ export interface ContainerLinkRecoveryOptions {
   retryMs?: number
   spacingMs?: number
   maxAttempts?: number
+  now?: () => number
   paused?: boolean
 }
 
-/** One serial recovery queue; attempts are bounded across transport flapping and fenced per activation epoch. */
+/** Independent backoffs, serial dials. Work is fenced per activation epoch. */
 export class ContainerLinkRecovery {
   private readonly abort = new AbortController()
   private readonly entries = new Map<string, Entry>()
   private tail: Promise<void> = Promise.resolve()
+  private readonly pending = new Set<Promise<void>>()
   private scan: Promise<void> | null = null
   private scanned = false
   private active: boolean
@@ -90,7 +107,7 @@ export class ContainerLinkRecovery {
     })
     return this.scan
   }
-  /** An explicit refresh joins any current scan; only a role change resets dial budgets. */
+  /** A refresh joins any current scan and never resets dial budgets. */
   rescan(): Promise<void> {
     if (this.scan) return this.scan
     this.scanned = false
@@ -123,6 +140,14 @@ export class ContainerLinkRecovery {
   }
   lost(uid: bigint, containerId: number): void {
     if (!this.active || this.abort.signal.aborted) return
+    const entry = this.entries.get(`${uid}:${containerId}`)
+    if (entry?.connectedAt !== undefined) {
+      if ((this.options.now?.() ?? performance.now()) - entry.connectedAt >= stableWindowMs) {
+        entry.attempts = 0
+        entry.exhausted = false
+      }
+      entry.connectedAt = undefined
+    }
     void this.enqueue({ uid: String(uid), containerId }, true)
   }
   /** Durable work may need a carrier even when no dispatch is still open. */
@@ -141,26 +166,23 @@ export class ContainerLinkRecovery {
     const key = `${carrier.uid}:${carrier.containerId}`
     let entry = this.entries.get(key)
     if (!entry) {
-      entry = { attempts: 0, queued: false, again: false, exhausted: false, keepAlive: false }
+      entry = { attempts: 0, again: false, exhausted: false, keepAlive: false }
       this.entries.set(key, entry)
     }
     entry.keepAlive ||= keepAlive
     if (entry.exhausted) return Promise.resolve()
-    if (entry.queued) { entry.again ||= retry; return this.tail }
-    if (retry && entry.attempts >= (this.options.maxAttempts ?? 5)) {
+    if (entry.work) { entry.again ||= retry; return entry.work }
+    if (retry && entry.attempts >= (this.options.maxAttempts ?? 8)) {
       entry.exhausted = true
       this.report('exhausted', carrier, entry.attempts)
       return Promise.resolve()
     }
-    entry.queued = true
     const current = entry
     let counted = false
     const countAttempt = () => {
       if (retry && !counted) { counted = true; current.attempts++; this.report('attempt', carrier, current.attempts) }
     }
-    const work = this.tail.then(async () => {
-      if (!this.isCurrent(epoch, signal)) return
-      await delay(retry ? (this.options.retryMs ?? 1000) * 2 ** current.attempts : (this.options.spacingMs ?? 100), undefined, { signal })
+    const dial = async () => {
       if (!this.isCurrent(epoch, signal)) return
       await this.options.drain()
       if (!this.isCurrent(epoch, signal)) return
@@ -172,9 +194,21 @@ export class ContainerLinkRecovery {
       if (result === 'pending') { current.again = true; return }
       if (result === 'vanished') { current.again = false; this.report('vanished', carrier, current.attempts); return }
       countAttempt()
+      // A loss reported while attaching already ended this link. A wake
+      // reusing an existing connection must not move its stability window.
+      if (!current.again) current.connectedAt ??= this.options.now?.() ?? performance.now()
       if (result === 'rebuilt') containerLinkRebuilt.inc({})
       if (retry) this.report('success', carrier, current.attempts)
       this.options.log?.info?.('container-link: rebuilt', { ...carrier, result, container_link_rebuilt_total: result === 'rebuilt' ? 1 : 0 })
+    }
+    const wait = retry
+      ? carrierRetryDelayMs(this.options.retryMs ?? 1000, current.attempts)
+      : (this.options.spacingMs ?? 100)
+    const work = delay(wait, undefined, { signal }).then(() => {
+      if (!this.isCurrent(epoch, signal)) return
+      const attempt = this.tail.then(dial)
+      this.tail = attempt.catch(() => {})
+      return attempt
     }).catch(error => {
       if (!this.isCurrent(epoch, signal)) return
       countAttempt()
@@ -182,13 +216,15 @@ export class ContainerLinkRecovery {
       this.report('error', carrier, current.attempts)
       this.options.log?.warn?.('container-link: recovery failed', { ...carrier, error })
     }).finally(() => {
-      current.queued = false
+      current.work = undefined
+      this.pending.delete(work)
       if (current.again) {
         current.again = false
         if (this.isCurrent(epoch, signal)) void this.enqueue(carrier, true, false, epoch, signal)
       }
     })
-    this.tail = work
+    current.work = work
+    this.pending.add(work)
     return work
   }
   private report(outcome: string, carrier: LinkCarrier, attempt: number): void {
@@ -202,5 +238,5 @@ export class ContainerLinkRecovery {
     this.runAbort = null
     this.abort.abort()
   }
-  async drain(): Promise<void> { await Promise.allSettled([this.scan, this.tail]) }
+  async drain(): Promise<void> { await Promise.allSettled([this.scan, this.tail, ...this.pending]) }
 }

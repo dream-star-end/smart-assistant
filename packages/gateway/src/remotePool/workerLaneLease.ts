@@ -15,6 +15,7 @@ import { masterRequestSettings } from '../settings/containerRuntime.js'
 import {
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
   DELEGATE_REMOTE_LANE_RELEASE_PATH,
+  delegateRemoteLaneWindow,
   type ModelAuthorityBundle,
   type RemoteExecutionBackend,
   isRemoteDriverExecutionBackend,
@@ -25,7 +26,7 @@ import type { CcbExecutionDescriptor, TurnModelAuthority } from '../subprocessSp
 const limits = createLimitRegistry()
 limits.register({
   id: 'gateway.worker_lane.ensure_timeout_ms', domain: 'gateway.worker_lane',
-  tier: 'L2_budget', unit: 'ms', owner: 'gateway', value: 25_000,
+  tier: 'L2_budget', unit: 'ms', owner: 'gateway', value: delegateRemoteLaneWindow.workerMs,
   rationale: 'A worker waiting for the master lane reservation must not hold its local slot indefinitely.',
   onHit: 'fail_loud', tunable: false,
 })
@@ -110,6 +111,7 @@ async function postJson(
     utf8: true,
     body: JSON.stringify(body),
     inactivityMs: timeoutMs,
+    ...(timeoutMs === ENSURE_TIMEOUT_MS ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   }, fetcher)
   const chunks: Buffer[] = []
   let total = 0

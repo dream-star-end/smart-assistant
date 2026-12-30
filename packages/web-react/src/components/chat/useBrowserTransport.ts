@@ -566,7 +566,7 @@ function reportActionFailure(
   }
 }
 
-function useHttpAction(control: Control, agentId: string, applyState: ApplyState) {
+function useHttpAction(control: Control, agentId: string, applyState: ApplyState, pollOnce: () => Promise<boolean>) {
   const {
     io, setConnectionError, setBusinessError, clearError, reportHandoffPhase,
     clearPendingInputBuffers, revokeTakeoverOnLeaseLost,
@@ -580,6 +580,7 @@ function useHttpAction(control: Control, agentId: string, applyState: ApplyState
       clearError();
       const mySeq = ++io.reqSeqRef.current;
       let succeeded = false;
+      let reconcile = false;
       try {
         const enrichedPayload = withInputLease(io, payload);
         const next = await sendLiveBrowserAction(io.authRef.current, agentId, enrichedPayload);
@@ -591,6 +592,7 @@ function useHttpAction(control: Control, agentId: string, applyState: ApplyState
         // Pause/clear pending input queue on failure so errors never cascade-spam.
         clearPendingInputBuffers();
         if (!isAbortError(err) && io.mountedRef.current) {
+          reconcile = err instanceof Error && err.name === "BrowserActionTimeout";
           reportActionFailure({
             io, reportHandoffPhase, revokeTakeoverOnLeaseLost, setBusinessError, setConnectionError,
           }, err, post);
@@ -598,6 +600,8 @@ function useHttpAction(control: Control, agentId: string, applyState: ApplyState
       } finally {
         io.actionInFlightRef.current = false;
         if (io.mountedRef.current) io.setBusy(false);
+        // Never re-send a timed-out input. Read state only while we still own the request.
+        if (reconcile && io.mountedRef.current && io.reqSeqRef.current === mySeq) void pollOnce();
         // Drain next queued canvas input strictly FIFO ONLY when the previous action succeeded.
         if (succeeded && io.mountedRef.current && io.takeoverActiveRef.current) {
           const nextQueued = io.inputQueueRef.current.shift();
@@ -617,6 +621,7 @@ function useHttpAction(control: Control, agentId: string, applyState: ApplyState
       applyState,
       clearError,
       clearPendingInputBuffers,
+      pollOnce,
       reportHandoffPhase,
       revokeTakeoverOnLeaseLost,
       setBusinessError,
@@ -636,7 +641,7 @@ export function useBrowserTransport(
   useBrowserStream(control, agentId, applyState);
   const { pollOnce, handleRetryConnection } = useHttpFallback(control, agentId, applyState);
   useAdaptivePolling(control, hidden, pollOnce, currentPollEpoch, policy);
-  const runAction = useHttpAction(control, agentId, applyState);
+  const runAction = useHttpAction(control, agentId, applyState, pollOnce);
   return { runAction, handleRetryConnection };
 }
 

@@ -195,7 +195,7 @@ function buildStagePatch(draft: StageDraft): { patch: StagePatchInput; error: st
     return { patch: {}, error: '每日执行上限至少为 1' }
   }
   const maxRetries = Number(draft.maxRetries)
-  if (!Number.isInteger(maxRetries) || maxRetries < 0) {
+  if (!draft.maxRetries.trim() || !Number.isSafeInteger(maxRetries) || maxRetries < 0) {
     return { patch: {}, error: '重试次数须为非负整数' }
   }
   const circuitBreakerThreshold = Number(draft.circuitBreakerThreshold)
@@ -776,6 +776,11 @@ function StageEditor({
             />
           </Field>
         </div>
+        {ai && draft.onFailure === 'retry' && (
+          <p className="text-caption text-muted">
+            重试次数不含首次执行。填 0 则首次失败后暂停该任务，填 2 则最多再试 2 次。成功后重新计数。
+          </p>
+        )}
       </EditorSection>
       <EditorSection title="流转">
         <div className="grid grid-cols-2 gap-2">

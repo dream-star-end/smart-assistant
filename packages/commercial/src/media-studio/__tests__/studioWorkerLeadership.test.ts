@@ -8,7 +8,7 @@ import { createLeaderBundle } from '../../deploy/leaderBundle.js'
 import { createLogger } from '../../logging/logger.js'
 import type { StudioHttpDeps } from '../http.js'
 import { startStudioOrchestrator } from '../orchestrator/assemble.js'
-import { StudioWorker } from '../orchestrator/worker.js'
+import { StudioWorker, studioTaskWatchdog } from '../orchestrator/worker.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 
 function makeFakeClaimPool() {
@@ -40,6 +40,34 @@ function makeFakeClaimPool() {
 }
 
 describe('StudioWorker & leaderBundle blue-green cutover (OCV5-1711)', () => {
+  it('extends only a selected Muse provider, within one absolute claim deadline', (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+    const minute = 60_000
+    for (const [affinity, hubMs, minutes] of [
+      [null, 60 * minute, 10],
+      ['muse', 41 * minute + 20_000, 45],
+      ['muse', 90 * minute, 45],
+      ['muse', 15 * minute, 20],
+    ] as const) {
+      const ac = new AbortController()
+      const timer = studioTaskWatchdog(ac, hubMs)
+      t.mock.timers.tick(minute)
+      timer.onProviderStart(affinity)
+      t.mock.timers.tick((minutes - 1) * minute - 1)
+      assert.equal(ac.signal.aborted, false)
+      t.mock.timers.tick(1)
+      assert.match(ac.signal.reason.message, /timed out/)
+      timer.dispose()
+    }
+    const lost = new AbortController()
+    const deadline = studioTaskWatchdog(lost)
+    deadline.onProviderStart('muse')
+    lost.abort(new Error('lost lease'))
+    deadline.dispose()
+    t.mock.timers.tick(46 * minute)
+    assert.equal(lost.signal.reason.message, 'lost lease')
+  })
+
   it('StudioWorker start/stop is idempotent, stops claiming after stop(), and safely restarts', async () => {
     const { pool, getClaimCalls } = makeFakeClaimPool()
     const log = createLogger({ level: 'error' })

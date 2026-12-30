@@ -52,7 +52,7 @@ export function modelFamily(modelId: string): string {
   return resolveCanonicalModelFamily(modelId)
 }
 
-/** panel 默认规模(= Fusion 默认 3 模型 panel;delegate_tasks 单次上限 4,留 1 给余量)。 */
+/** panel 默认规模(= Fusion 默认 3 模型 panel;小于单批委派上限)。 */
 export const DELIBERATION_PANEL_SIZE_DEFAULT = 3
 /**
  * 审议 panel 的优先顺序(OCV5-897 / OCV5-1090: 反重力强档优先 + GPT-6.2 + MiniMax-M4 + DeepSeek,
@@ -337,7 +337,7 @@ export function buildTeamPreamble(args: TeamPreambleArgs): string {
     : 'MCP `delegate_task(goal, agentId, context, effort)`'
   const delegateFanout = args.cursorEngine
     ? '同一回合并发多条 `oc-memory delegate --allow-self --model <型号> --goal "..."`'
-    : '`delegate_tasks`（tasks 列表,单次最多 4 个;每项填 `model`,`agentId` 留空即派给 main）'
+    : '`delegate_tasks`（tasks 列表,单次上限见工具声明;每项填 `model`,`agentId` 留空即派给 main）'
   const reviewCmd = (mode: TeamReviewMode) =>
     args.cursorEngine
       ? `\`oc-memory request-review --mode ${mode} --draft "..."\``

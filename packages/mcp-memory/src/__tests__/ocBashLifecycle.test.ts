@@ -18,8 +18,13 @@ import {
   sendVerifiedGroupSignal,
   sendVerifiedGroupSignalAsync,
 } from '@openclaude/storage'
-import { handleOcBash } from '../localCliTools.js'
+import { OC_BASH_IDLE_JOB_TTL_MS, OC_BASH_MAX_JOB_LIFETIME_MS, handleOcBash } from '../localCliTools.js'
 import { OcBashJobManager, type OcBashJobSnapshot } from '../ocBashJobManager.js'
+
+it('local ephemeral Bash leaves a 15-minute pickup window without extending job lifetime', () => {
+  assert.equal(OC_BASH_IDLE_JOB_TTL_MS, 15 * 60_000)
+  assert.equal(OC_BASH_MAX_JOB_LIFETIME_MS, 2 * 60 * 60_000)
+})
 
 function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 1) return false

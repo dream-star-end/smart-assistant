@@ -353,6 +353,8 @@ export interface CodexLaunchOverrides {
    *  instructions file but no platform memory access. This is the same
    *  graceful degradation ccb's subprocessRunner does at L734. */
   argvOverrides: string[]
+  /** Per-server deadlines actually projected into this launch, never from a tool argument. */
+  mcpToolTimeoutsMs?: ReadonlyMap<string, number>
 }
 
 /** Native first-ingress limit; never reserialize tool results or edit history. */
@@ -503,6 +505,12 @@ export async function buildCodexLaunchOverrides(
   let tokenContent: string | null = null
   let delegateContextFile: string | null = null
   let delegateContextContent: string | null = null
+  const mcpToolTimeoutsMs = new Map<string, number>()
+  const timeoutSec = codexMcpToolTimeoutSec()
+  const timeoutArg = (server: string, seconds = timeoutSec): string => {
+    mcpToolTimeoutsMs.set(server, seconds * 1000)
+    return `mcp_servers.${server}.tool_timeout_sec=${seconds}`
+  }
   if (mcpLaunch) {
     // v3 hardening: the gateway token NEVER lands in argv. Instead, we point
     // mcp-memory at a 0600 file via OPENCLAUDE_GATEWAY_TOKEN_FILE; the caller
@@ -518,7 +526,7 @@ export async function buildCodexLaunchOverrides(
       depth: ctx.delegationDepth ?? 0,
     })}\n`
     const mcpEnv: Record<string, string> = {
-      ...configuredDelegateMcpBudgetEnvironment(codexMcpToolTimeoutSec() * 1000),
+      ...configuredDelegateMcpBudgetEnvironment(timeoutSec * 1000),
       OPENCLAUDE_AGENT_ID: ctx.agentId,
       OC_AGENT_ID: ctx.agentId,
       ...identityCompatEnvironment(ctx.identityCompat),
@@ -548,7 +556,7 @@ export async function buildCodexLaunchOverrides(
       '-c',
       `mcp_servers.openclaude_memory.default_tools_approval_mode=${tomlValue('approve')}`,
       '-c',
-      `mcp_servers.openclaude_memory.tool_timeout_sec=${codexMcpToolTimeoutSec()}`,
+      timeoutArg('openclaude_memory'),
     )
     if (ctx.readOnly) {
       argvOverrides.push(
@@ -588,7 +596,7 @@ export async function buildCodexLaunchOverrides(
           '-c',
           `mcp_servers.${OPENCLAUDE_REMOTE_MCP_CODEX_ID}.default_tools_approval_mode=${tomlValue('approve')}`,
           '-c',
-          `mcp_servers.${OPENCLAUDE_REMOTE_MCP_CODEX_ID}.tool_timeout_sec=${OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC}`,
+          timeoutArg(OPENCLAUDE_REMOTE_MCP_CODEX_ID, OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC),
         )
       }
     }
@@ -627,7 +635,7 @@ export async function buildCodexLaunchOverrides(
           '-c',
           `mcp_servers.${codexKey}.default_tools_approval_mode=${tomlValue('approve')}`,
           '-c',
-          `mcp_servers.${codexKey}.tool_timeout_sec=${codexMcpToolTimeoutSec()}`,
+          timeoutArg(codexKey),
         )
       } else {
         argvOverrides.push('-c', `mcp_servers.${codexKey}.url=${tomlValue(srv.url)}`)
@@ -641,7 +649,7 @@ export async function buildCodexLaunchOverrides(
           '-c',
           `mcp_servers.${codexKey}.default_tools_approval_mode=${tomlValue('approve')}`,
           '-c',
-          `mcp_servers.${codexKey}.tool_timeout_sec=${codexMcpToolTimeoutSec()}`,
+          timeoutArg(codexKey),
         )
       }
     }
@@ -659,6 +667,7 @@ export async function buildCodexLaunchOverrides(
     tokenContent,
     delegateContextFile,
     delegateContextContent,
+    mcpToolTimeoutsMs,
     argvOverrides,
   }
 }

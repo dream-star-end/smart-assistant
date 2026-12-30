@@ -108,10 +108,10 @@ describe('schema / migrate', () => {
     assert.equal(second.stderr.trim(), '')
   })
 
-  it('建表后 user_version=11,重复 migrate 不报错不改版本', () => {
+  it('建表后 user_version=12,重复 migrate 不报错不改版本', () => {
     const { db } = freshDb()
     assert.equal(getSchemaVersion(db), TASKBOARD_SCHEMA_VERSION)
-    assert.equal(TASKBOARD_SCHEMA_VERSION, 11)
+    assert.equal(TASKBOARD_SCHEMA_VERSION, 12)
     migrate(db)
     migrate(db)
     assert.equal(getSchemaVersion(db), TASKBOARD_SCHEMA_VERSION)
@@ -204,7 +204,7 @@ describe('schema / migrate', () => {
     assert.equal(getSchemaVersion(db), TASKBOARD_SCHEMA_VERSION)
     migrate(db)
     migrate(db)
-    assert.equal(getSchemaVersion(db), 11)
+    assert.equal(getSchemaVersion(db), TASKBOARD_SCHEMA_VERSION)
     assert.equal(
       (db.prepare(`SELECT finished_at AS f FROM tb_ticket_run WHERE id='skip-old'`).get() as { f: number }).f,
       111,
@@ -259,7 +259,7 @@ describe('schema / migrate', () => {
     const ticketCols = db.prepare(`PRAGMA table_info(tb_ticket)`).all() as Array<{ name: string }>
     assert.ok(ticketCols.some((c) => c.name === 'approved_by'))
     assert.ok(ticketCols.some((c) => c.name === 'approved_at'))
-    assert.equal(getSchemaVersion(db), 11)
+    assert.equal(getSchemaVersion(db), TASKBOARD_SCHEMA_VERSION)
     migrate(db)
     assert.equal(getSchemaVersion(db), TASKBOARD_SCHEMA_VERSION)
     db.close()
@@ -285,6 +285,33 @@ describe('schema / migrate', () => {
     db.close()
   })
 
+  it('v11 加内部失败重试计数：旧票、旧写入均从零开始，不改循环数、版本或用户配置', () => {
+    const raw = new Database(':memory:')
+    raw.exec(TASKBOARD_DDL_V1)
+    raw.exec('ALTER TABLE tb_ticket ADD COLUMN approved_by TEXT')
+    raw.exec('ALTER TABLE tb_ticket ADD COLUMN approved_at INTEGER')
+    raw.pragma('user_version = 11')
+    raw.exec(`INSERT INTO tb_project (id, key, name, created_at, updated_at)
+              VALUES ('p1', 'OLD', '旧项目', 1, 1);
+              INSERT INTO tb_settings (id,max_concurrent_runs,max_runs_per_day,quiet_hours_start,
+                quiet_hours_end,circuit_breaker_threshold,max_stage_loops,max_runs_per_tick,updated_at)
+              VALUES ('global',2,200,23,8,3,5,2,1)`)
+    const legacyInsert = raw.prepare(`INSERT INTO tb_ticket (
+      id, identifier, project_id, type, title, status, priority, reporter, source, version,
+      stage_loop_count, created_at, updated_at
+    ) VALUES (?, ?, 'p1', 'chore', '旧票', 'ready', 'P2', 'user:default', 'human', 7, 3, 1, 2)`)
+    legacyInsert.run('t1', 'OLD-1')
+    migrate(raw)
+    legacyInsert.run('t2', 'OLD-2')
+    migrate(raw)
+    assert.equal(getSchemaVersion(raw), TASKBOARD_SCHEMA_VERSION)
+    const rows = raw.prepare('SELECT version, updated_at, stage_loop_count, stage_retry_count FROM tb_ticket').all()
+    assert.deepEqual(rows, Array(2).fill({ version: 7, updated_at: 2, stage_loop_count: 3, stage_retry_count: 0 }))
+    assert.deepEqual(raw.prepare('SELECT max_concurrent_runs, max_runs_per_tick, updated_at FROM tb_settings').get(),
+      { max_concurrent_runs: 2, max_runs_per_tick: 2, updated_at: 1 })
+    raw.close()
+  })
+
   it('v10 存量库无痛升到 v11 补齐 6 个热路径索引且幂等', () => {
     const dir = mkdtempSync(join(tmpdir(), 'oc-tb-v10-'))
     dirs.push(dir)
@@ -303,7 +330,7 @@ describe('schema / migrate', () => {
     raw.close()
 
     const db = openTaskboardDb(path)
-    assert.equal(getSchemaVersion(db), 11)
+    assert.equal(getSchemaVersion(db), TASKBOARD_SCHEMA_VERSION)
     const idx = db
       .prepare(`SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_tb_%'`)
       .all() as { name: string }[]
@@ -319,7 +346,7 @@ describe('schema / migrate', () => {
       assert.ok(names.has(expected), `missing index after v10->v11 migration: ${expected}`)
     }
     migrate(db)
-    assert.equal(getSchemaVersion(db), 11)
+    assert.equal(getSchemaVersion(db), TASKBOARD_SCHEMA_VERSION)
     db.close()
   })
 

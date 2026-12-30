@@ -37,7 +37,47 @@ export class StudioApiError extends Error {
   }
 }
 
-async function call<T>(auth: AuthSession, path: string, init?: RequestInit): Promise<T> {
+const STUDIO_GET_MS = 30_000 // limit-registered: web.studio.get_timeout_ms
+
+/** A single read window includes headers and body. Only SSE renews it, on actual bytes.
+ * Race abort as well as passing the signal: refresh or a stalled reader may not observe it. */
+export async function withStudioReadDeadline<T>(
+  parent: AbortSignal | null | undefined,
+  ms: number,
+  run: (signal: AbortSignal, reset: () => void) => Promise<T>,
+): Promise<T> {
+  if (parent?.aborted) throw parent.reason ?? new DOMException('aborted', 'AbortError')
+  const ac = new AbortController()
+  const onAbort = () => ac.abort(parent?.reason)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const reset = () => {
+    if (ac.signal.aborted) return
+    clearTimeout(timer)
+    timer = setTimeout(() => ac.abort(new DOMException('工坊响应超时，请核对项目状态。', 'TimeoutError')), ms)
+  }
+  const interrupted = new Promise<never>((_, reject) => {
+    ac.signal.addEventListener('abort', () => reject(ac.signal.reason), { once: true })
+  })
+  parent?.addEventListener('abort', onAbort, { once: true })
+  reset()
+  try {
+    return await Promise.race([interrupted, run(ac.signal, reset)])
+  } finally {
+    clearTimeout(timer)
+    parent?.removeEventListener('abort', onAbort)
+  }
+}
+
+function call<T>(auth: AuthSession, path: string, init?: RequestInit): Promise<T> {
+  if (init?.method && init.method !== 'GET') return requestJson<T>(auth, path, init)
+  return withStudioReadDeadline(init?.signal, STUDIO_GET_MS, (signal) =>
+    requestJson<T>(auth, path, { ...init, signal }),
+  )
+}
+
+export { call as studioRequest }
+
+async function requestJson<T>(auth: AuthSession, path: string, init?: RequestInit): Promise<T> {
   const response = await callWithRefresh(auth, (token) =>
     fetchWithExecutionGuard(`${STUDIO_API}${path}`, {
       ...init,
@@ -46,7 +86,11 @@ async function call<T>(auth: AuthSession, path: string, init?: RequestInit): Pro
     }),
   )
   assertAuthResponseCurrent(response)
-  const value = (await response.json().catch(() => ({}))) as Record<string, unknown>
+  const value = (await response.json().catch((error) => {
+    // A broken GET body is not a valid empty project. Preserve existing write/error semantics.
+    if (response.ok && (!init?.method || init.method === 'GET')) throw error
+    return {}
+  })) as Record<string, unknown>
   assertAuthResponseCurrent(response)
   if (!response.ok) {
     const err = (value.error ?? {}) as { code?: string; message?: string }
@@ -156,8 +200,8 @@ export const studioApi = {
         body: JSON.stringify(draft),
       })
     ).project,
-  project: (auth: AuthSession, id: string) =>
-    call<StudioProjectView>(auth, `/projects/${encodeURIComponent(id)}`),
+  project: (auth: AuthSession, id: string, signal?: AbortSignal) =>
+    call<StudioProjectView>(auth, `/projects/${encodeURIComponent(id)}`, { signal }),
   updateProject: async (auth: AuthSession, id: string, expectedRev: number, patch: ProjectDraft) =>
     (
       await call<{ project: StudioProject }>(auth, `/projects/${encodeURIComponent(id)}`, {

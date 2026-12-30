@@ -725,6 +725,7 @@ export async function tryHandleContainerFileProxy(input: {
       ctx,
       {
         v3: deps.v3Supervisor!,
+        isSelfhostV5: deps.isSelfhostV5,
         bridgeSecret: deps.bridgeSecret!,
         selfHostId: selfHostIdForProxy,
         getHostById: computePoolGetHostById,

@@ -1142,6 +1142,7 @@ async function runProviderMediaNode(
 
   let result: MediaResult
   try {
+    deps.onProviderStart?.(input.provider.affinity())
     result = await input.provider.run(
       {
         userId: input.userId,

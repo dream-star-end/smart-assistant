@@ -310,7 +310,14 @@ export function updatePipeline(db: TaskboardDb, id: string, input: UpdatePipelin
   return write()
 }
 
+function validateRetryBudget(maxRetries: number | undefined): void {
+  if (maxRetries !== undefined && (!Number.isSafeInteger(maxRetries) || maxRetries < 0)) {
+    throw new TaskboardValidationError('maxRetries must be a non-negative integer')
+  }
+}
+
 export function createStage(db: TaskboardDb, input: CreateStageInput): PipelineStage {
+  validateRetryBudget(input.maxRetries)
   const now = nowMs()
   const id = input.id ?? newId()
   const isAi = input.kind === 'ai'
@@ -380,6 +387,7 @@ export function listStages(db: TaskboardDb, pipelineId: string): PipelineStage[]
 export function updateStage(db: TaskboardDb, id: string, input: UpdateStageInput): PipelineStage {
   const existing = getStage(db, id)
   if (!existing) throw new TaskboardNotFound('stage', id)
+  validateRetryBudget(input.maxRetries)
   const now = nowMs()
   const toolsets =
     input.toolsets === undefined

@@ -1,4 +1,5 @@
 import { equalWireBytes } from './transportIntegrity.js'
+import { MCP_WEB_CONTEXT_LIMIT_IDS, mcpWebContextLimits } from './mcpWebContextLimits.js'
 import { randomBytes } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import type { ClientRequest, IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http'
@@ -50,7 +51,8 @@ export interface SniffResult {
   reason: string
 }
 
-export const DEFAULT_WEB_CONTEXT_TIMEOUT_MS = 25_000
+export const DEFAULT_WEB_CONTEXT_TIMEOUT_MS = 60_000
+const DEFAULT_PROXY_SOCKET_TIMEOUT_MS = mcpWebContextLimits.resolve(MCP_WEB_CONTEXT_LIMIT_IDS.proxySocketTimeoutMs)
 export const DEFAULT_WEB_CONTEXT_MAX_REDIRECTS = 5
 export const DEFAULT_WEB_CONTEXT_MAX_ENCODED_BYTES = 12 * 1024 * 1024
 export const DEFAULT_WEB_CONTEXT_MAX_DECODED_BYTES = 25 * 1024 * 1024
@@ -761,7 +763,7 @@ export async function startWebContextSsrfProxy(
   )
   const socketTimeoutMs = parseBoundedInt(
     String(options.socketTimeoutMs ?? ''),
-    DEFAULT_WEB_CONTEXT_TIMEOUT_MS,
+    DEFAULT_PROXY_SOCKET_TIMEOUT_MS,
     1_000,
     120_000,
   )

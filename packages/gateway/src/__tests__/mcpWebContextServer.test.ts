@@ -7,8 +7,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, it } from 'node:test'
-import { DEFAULT_SAFE_ROOTS, extractUrl, resolveSafeParseFile } from '../mcpWebContextServer.js'
+import { DEFAULT_SAFE_ROOTS, extractUrl, resolveSafeParseFile, withWebContextConcurrency } from '../mcpWebContextServer.js'
 import { resolveWebContextBrowserExecutable } from '../webContextBrowser.js'
+import { DEFAULT_WEB_CONTEXT_TIMEOUT_MS } from '../webContextSafety.js'
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -84,8 +85,29 @@ describe('mcpWebContextServer safe parse file resolution', () => {
       () => {
         const out = resolveSafeParseFile({ file_path: file })
         assert.equal(out.filePath, file)
+        assert.equal(out.timeoutMs, 150_000)
+        assert.equal(DEFAULT_WEB_CONTEXT_TIMEOUT_MS, 60_000)
+        assert.equal(resolveSafeParseFile({ file_path: file, timeout_ms: 6_000 }).timeoutMs, 6_000)
+        assert.equal(resolveSafeParseFile({ file_path: file, timeout_ms: 900_000 }).timeoutMs, 300_000)
       },
     )
+  })
+
+  it('admits four concurrent MCP requests by default, observes overrides and releases permits', async () => {
+    for (const [setting, slots] of [[undefined, 4], ['1', 1], ['16', 8]] as const) {
+      await withEnv({ OPENCLAUDE_WEB_CONTEXT_MAX_CONCURRENT: setting }, async () => {
+        let release!: () => void
+        const gate = new Promise<void>(resolve => { release = resolve })
+        const admitted = Array.from({ length: slots }, () => withWebContextConcurrency(() => gate))
+        try {
+          await assert.rejects(withWebContextConcurrency(async () => {}), /concurrency limit/)
+        } finally {
+          release()
+          await Promise.all(admitted)
+        }
+        assert.equal(await withWebContextConcurrency(async () => 'ok'), 'ok')
+      })
+    }
   })
 
   it('rejects files outside the configured safe roots', async () => {

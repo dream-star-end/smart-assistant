@@ -437,9 +437,104 @@ describe('lease 互斥', () => {
 })
 
 describe('失败重试与熔断', () => {
+  it('maxRetries=0 首败即阻断，仍记录当前阶段熔断', async () => {
+    const db = freshDb()
+    const { ticket } = seedReadyAi(db, { maxRetries: 0, circuitBreakerThreshold: 1 })
+    const eng = engine(db, failDelegate('上游离线'))
+    assert.equal((await eng.tick(WORK)).started, 1)
+    const after = getTicket(db, ticket.id)!
+    assert.equal(after.status, 'blocked')
+    assert.match(after.blockedReason ?? '', /0 次.*上游离线/)
+    assert.ok(listActivities(db, ticket.id).some(a => a.action === 'circuit_opened'))
+    assert.equal((await eng.tick(WORK)).started, 0)
+    db.close()
+  })
+
+  it('maxRetries=2 指首次之外再试两次；超时计失败，跳过、改标题、重建巡检引擎不重置', async () => {
+    const db = freshDb()
+    const { ticket } = seedReadyAi(db, { maxRetries: 2, circuitBreakerThreshold: 10 })
+    const eng = engine(db, async () => ({ ok: false, timedOut: true, output: '' }))
+    await eng.tick(WORK)
+    const first = getTicket(db, ticket.id)!
+    assert.equal(first.status, 'ready')
+    updateTicket(db, ticket.id, first.version, { title: '改标题' })
+    const slots = new PatrolSlotCounter(3)
+    for (let i = 0; i < 3; i++) slots.tryAcquire()
+    const resumed = engine(db, failDelegate('仍失败'), { slots })
+    assert.equal((await resumed.tick(WORK)).skipped, 1)
+    slots.release()
+    await resumed.tick(WORK)
+    assert.equal(getTicket(db, ticket.id)?.status, 'ready')
+    await resumed.tick(WORK)
+    const after = getTicket(db, ticket.id)!
+    assert.equal(after.status, 'blocked')
+    assert.match(after.blockedReason ?? '', /2 次.*仍失败/)
+    assert.equal((await resumed.tick(WORK)).started, 0)
+    assert.equal(listRuns(db, { ticketId: ticket.id, status: 'failed' }).total, 2)
+    assert.equal(listRuns(db, { ticketId: ticket.id, status: 'timeout' }).total, 1)
+    db.close()
+  })
+
+  it('成功 stay 保留循环数但清空失败链，同阶段其他票独立计数', async () => {
+    const db = freshDb()
+    const { ticket, stage, projectId, pipelineId } = seedReadyAi(db, {
+      onSuccess: 'stay', maxRetries: 1, circuitBreakerThreshold: 10,
+    })
+    const fail = engine(db, failDelegate())
+    await fail.tick(WORK)
+    await engine(db, okDelegate()).tick(WORK)
+    await fail.tick(WORK)
+    const again = getTicket(db, ticket.id)!
+    assert.equal(again.status, 'ready')
+    assert.equal(again.stageLoopCount, 3)
+    const other = createTicket(db, {
+      projectId, pipelineId, stageId: stage.id, title: '另一票', type: 'feature',
+      reporter: 'user:default', status: 'ready',
+    })
+    await fail.tick(WORK)
+    assert.equal(getTicket(db, ticket.id)?.status, 'blocked')
+    assert.equal(getTicket(db, other.id)?.status, 'ready')
+    db.close()
+  })
+
+  it('人工重新领单开启新重试链，不继承待重试票的已用次数', async () => {
+    const db = freshDb()
+    const { ticket, stage } = seedReadyAi(db, { maxRetries: 1, circuitBreakerThreshold: 10 })
+    const eng = engine(db, failDelegate())
+    await eng.tick(WORK)
+    const ready = getTicket(db, ticket.id)!
+    const run = acquireLease(db, ticket.id, stage.id, 'manual', 60_000, {
+      trigger: 'manual', now: WORK.getTime(), agentId: stage.agentId,
+    })
+    updateTicket(db, ready.id, ready.version, { status: 'running' })
+    await eng.executeJob({
+      ticketId: ticket.id, stageId: stage.id, runId: run.id, agentId: stage.agentId,
+      sessionKey: run.sessionKey ?? 'manual',
+    })
+    assert.equal(getTicket(db, ticket.id)?.status, 'ready')
+    await eng.tick(WORK)
+    assert.equal(getTicket(db, ticket.id)?.status, 'blocked')
+    db.close()
+  })
+
+  it('非法重试数禁止写入；增大重试次数不能绕过循环护栏', async () => {
+    const db = freshDb()
+    const { ticket, stage } = seedReadyAi(db, { maxRetries: 20 })
+    for (const maxRetries of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.throws(() => updateStage(db, stage.id, { maxRetries }), /maxRetries/)
+    }
+    updateSettings(db, { maxStageLoops: 2 })
+    const eng = engine(db, failDelegate())
+    await eng.tick(WORK)
+    await eng.tick(WORK)
+    assert.equal(getTicket(db, ticket.id)?.status, 'blocked')
+    assert.match(getTicket(db, ticket.id)?.blockedReason ?? '', /循环/)
+    db.close()
+  })
+
   it('连续失败达阈值后熔断但保持 patrolEnabled,冷却后半开试探成功则恢复', async () => {
     const db = freshDb()
-    const { ticket, stage } = seedReadyAi(db, { circuitBreakerThreshold: 3, onFailure: 'retry' })
+    const { ticket, stage } = seedReadyAi(db, { circuitBreakerThreshold: 3, onFailure: 'retry', maxRetries: 4 })
     const alerts: string[] = []
     let now = WORK.getTime()
     let shouldFail = true
@@ -486,7 +581,7 @@ describe('失败重试与熔断', () => {
 
   it('半开试探失败则重新冷却,不会连打', async () => {
     const db = freshDb()
-    const { ticket, stage } = seedReadyAi(db, { circuitBreakerThreshold: 3, onFailure: 'retry' })
+    const { ticket, stage } = seedReadyAi(db, { circuitBreakerThreshold: 3, onFailure: 'retry', maxRetries: 4 })
     let now = WORK.getTime()
     const eng = engine(db, failDelegate('仍然挂'), {
       now: () => now,
@@ -553,9 +648,26 @@ describe('静默时段不跑', () => {
 })
 
 describe('并发槽满时跳过', () => {
+  it('默认同时 3 槽且每 tick 最多启动 3 票，剩余票下一轮启动', async () => {
+    const db = freshDb()
+    const { stage, projectId, pipelineId } = seedReadyAi(db)
+    const settings = getSettings(db)
+    assert.equal(settings.maxConcurrentRuns, 3)
+    assert.equal(settings.maxRunsPerTick, 3)
+    for (let i = 0; i < 3; i++) createTicket(db, {
+      projectId, pipelineId, stageId: stage.id, title: `并发-${i}`, type: 'feature',
+      reporter: 'user:default', status: 'ready',
+    })
+    const eng = engine(db, okDelegate())
+    assert.equal((await eng.tick(WORK)).started, 3)
+    assert.equal((await eng.tick(WORK)).started, 1)
+    db.close()
+  })
+
   it('槽位占满则写 concurrency_full skipped,不调 delegate', async () => {
     const db = freshDb()
     const { ticket } = seedReadyAi(db)
+    updateSettings(db, { maxConcurrentRuns: 2 })
     const slots = new PatrolSlotCounter(2)
     slots.tryAcquire()
     slots.tryAcquire()
@@ -850,6 +962,7 @@ function seedReadyAi(
   db: TaskboardDb,
   stageOver: {
     circuitBreakerThreshold?: number
+    maxRetries?: number
     onFailure?: 'retry' | 'block' | 'wait_human'
     onSuccess?: 'advance' | 'stay' | 'wait_human'
     patrolCron?: string
@@ -888,6 +1001,7 @@ function seedReadyAi(
     quietHoursEnd: stageOver.quietHoursEnd ?? 0,
     maxRunsPerDay: stageOver.maxRunsPerDay ?? 20,
     circuitBreakerThreshold: stageOver.circuitBreakerThreshold ?? 3,
+    maxRetries: stageOver.maxRetries,
     onSuccess: stageOver.onSuccess ?? 'wait_human',
     onFailure: stageOver.onFailure ?? 'retry',
     entryCondition: stageOver.entryCondition ?? null,

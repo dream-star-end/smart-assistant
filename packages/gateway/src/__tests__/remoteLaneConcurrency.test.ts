@@ -10,6 +10,7 @@ import { describe, it, type TestContext } from 'node:test'
 import {
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
   DELEGATE_REMOTE_LANE_RELEASE_PATH,
+  delegateRemoteLaneWindow,
 } from '@openclaude/protocol'
 import {
   acquireDelegateRoutesAndBilling,
@@ -122,8 +123,13 @@ function lane(
     statusCode,
     body: Readable.from([Buffer.from(JSON.stringify(data))]),
   })
-  const fetcher = (async (url: string, init: { body: string }) => {
+  const fetcher = (async (url: string, init: { body: string; headersTimeout: number; bodyTimeout: number; signal?: AbortSignal }) => {
     if (url === env.OPENCLAUDE_V3_MASTER_BASE_URL + DELEGATE_REMOTE_LANE_ENSURE_PATH) {
+      assert.ok(init.signal && !init.signal.aborted)
+      assert.ok(delegateRemoteLaneWindow.workerMs > delegateRemoteLaneWindow.masterMs)
+      assert.ok(delegateRemoteLaneWindow.masterMs > delegateRemoteLaneWindow.relayMs)
+      assert.equal(init.headersTimeout, delegateRemoteLaneWindow.workerMs)
+      assert.equal(init.bodyTimeout, delegateRemoteLaneWindow.workerMs)
       const request = JSON.parse(init.body)
       if (options.deny)
         return reply({ error: { code: 'BAD_SCOPE', message: 'invalid scope' } }, 400)

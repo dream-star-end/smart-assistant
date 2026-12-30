@@ -1,7 +1,7 @@
 /**
  * Per-turn idle watchdog 阈值选择策略测试。
  *
- * 锁住 `pickIdleTimeoutMs` 的真值表 —— 防止以后有人把"compacting → TOOL 档"
+ * 锁住 `pickIdleTimeoutMs` 的真值表 —— 防止以后有人把"compacting → 15min"
  * 这个 OR 分支无意识地"清理"掉,从而再次让 auto-compact 期间被 5min 看门狗
  * 误杀(参见 sessionManager.ts 顶部 IDLE_TIMEOUT_*_MS 注释里的 2026-05-25
  * 触发记录)。
@@ -69,51 +69,53 @@ describe("pickIdleTimeoutMs", () => {
       idleMs: BOX_ACTIVE_TURN_IDLE_MS + 1,
       thresholdMs: pickIdleTimeoutMs(null, 0, "ccb", box) }), true);
     assert.equal(pickIdleTimeoutMs(null, 0, "ccb", "claude-opus-5-5"),
-      IDLE_TIMEOUT_TOOL_MS);
-    assert.equal(pickIdleTimeoutMs(null, 0, "codex", box), IDLE_TIMEOUT_TOOL_MS);
-    assert.equal(pickTurnSilentBackstopMs("codex", box), 30 * 60_000);
-    assert.equal(pickTurnSilentBackstopMs("ccb", "claude-opus-5-5"), 30 * 60_000);
+      15 * 60_000);
+    assert.equal(pickIdleTimeoutMs(null, 0, "codex", box), 15 * 60_000);
+    assert.equal(pickTurnSilentBackstopMs("codex", box), 60 * 60_000);
+    assert.equal(pickTurnSilentBackstopMs("ccb", "claude-opus-5-5"), 60 * 60_000);
   });
   test("没有 pending tool 且非 compacting → DEFAULT 档(5min)", () => {
     assert.equal(pickIdleTimeoutMs(null, 0), IDLE_TIMEOUT_DEFAULT_MS);
     assert.equal(pickIdleTimeoutMs(undefined, 0), IDLE_TIMEOUT_DEFAULT_MS);
   });
 
-  test("pending tool > 0 → TOOL 档(15min)", () => {
+  test("pending tool > 0 → TOOL 档(30min)", () => {
     assert.equal(pickIdleTimeoutMs(null, 1), IDLE_TIMEOUT_TOOL_MS);
     assert.equal(pickIdleTimeoutMs(null, 5), IDLE_TIMEOUT_TOOL_MS);
     assert.equal(pickIdleTimeoutMs(undefined, 1), IDLE_TIMEOUT_TOOL_MS);
   });
 
-  test("compacting 且无 pending tool → TOOL 档(本次修复核心 case)", () => {
-    assert.equal(pickIdleTimeoutMs("compacting", 0), IDLE_TIMEOUT_TOOL_MS);
+  test("compacting 且无 pending tool → 15min(本次修复核心 case)", () => {
+    assert.equal(pickIdleTimeoutMs("compacting", 0), 15 * 60_000);
   });
 
   test("compacting 且有 pending tool → TOOL 档(两条件都命中)", () => {
     assert.equal(pickIdleTimeoutMs("compacting", 2), IDLE_TIMEOUT_TOOL_MS);
   });
 
-  test("已解析的 CCB/Codex engine 高推理静默 → TOOL 档(15min)", () => {
+  test("已解析的 CCB/Codex engine 高推理静默 → 15min", () => {
     // M1a:第三参从 providerTag('codex-native')泛化为 engine id('codex')。
-    assert.equal(pickIdleTimeoutMs(null, 0, "codex"), IDLE_TIMEOUT_TOOL_MS);
-    assert.equal(pickIdleTimeoutMs(undefined, 0, "codex"), IDLE_TIMEOUT_TOOL_MS);
+    assert.equal(pickIdleTimeoutMs(null, 0, "codex"), 15 * 60_000);
+    assert.equal(pickIdleTimeoutMs(undefined, 0, "codex"), 15 * 60_000);
     // 旧 provider 语义 tag 不再命中 codex 档(engine tag 是唯一入口)。
     assert.equal(pickIdleTimeoutMs(null, 0, "codex-native"), IDLE_TIMEOUT_DEFAULT_MS);
     // 真实科研/编码 turn 已证明 CCB 一次模型请求可合法静默超过 5min。
-    assert.equal(pickIdleTimeoutMs(null, 0, "ccb"), IDLE_TIMEOUT_TOOL_MS);
+    assert.equal(pickIdleTimeoutMs(null, 0, "ccb"), 15 * 60_000);
   });
 
   test("ODF-18: ENGINE_IDLE_TIMEOUT_MS 显式覆盖全部 7 个标准引擎，且不命中原型链键", () => {
     const engines = ["ccb", "codex", "grok", "cursor", "zcode", "antigravity", "pi"] as const;
     for (const engine of engines) {
-      assert.equal(ENGINE_IDLE_TIMEOUT_MS[engine], IDLE_TIMEOUT_TOOL_MS);
-      assert.equal(pickIdleTimeoutMs(null, 0, engine), IDLE_TIMEOUT_TOOL_MS);
+      assert.equal(ENGINE_IDLE_TIMEOUT_MS[engine], 15 * 60_000);
+      assert.equal(pickIdleTimeoutMs(null, 1, engine), 30 * 60_000);
+      assert.equal(pickTurnSilentBackstopMs(engine), 60 * 60_000);
+      assert.equal(pickIdleTimeoutMs(null, 0, engine), 15 * 60_000);
     }
     assert.equal(pickIdleTimeoutMs(null, 0, "toString"), IDLE_TIMEOUT_DEFAULT_MS);
   });
 
   test("两档常量值正确(防止有人随手调小 DEFAULT)", () => {
-    assert.equal(IDLE_TIMEOUT_TOOL_MS, 15 * 60_000);
+    assert.equal(IDLE_TIMEOUT_TOOL_MS, 30 * 60_000);
     assert.equal(IDLE_TIMEOUT_DEFAULT_MS, 5 * 60_000);
   });
 
@@ -132,7 +134,7 @@ describe("pickIdleTimeoutMs", () => {
 });
 
 describe("shouldFireTurnIdleTimeout / applyTurnIdleTimeoutTick", () => {
-  test("等待用户回答期间不触发 30min 硬背书，并重新武装定时器", () => {
+  test("等待用户回答期间不触发 60min 硬背书，并重新武装定时器", () => {
     assert.equal(shouldFireTurnIdleTimeout({
       waitingForUserInput: true,
       finalized: false,
@@ -147,7 +149,7 @@ describe("shouldFireTurnIdleTimeout / applyTurnIdleTimeoutTick", () => {
     });
     assert.equal(fire, false);
     assert.equal(refreshed, 1);
-    // Waiting can span many 30min windows; each tick re-arms.
+    // Waiting can span many 60min windows; each tick re-arms.
     const fireAgain = applyTurnIdleTimeoutTick({
       waitingForUserInput: true,
       finalized: false,

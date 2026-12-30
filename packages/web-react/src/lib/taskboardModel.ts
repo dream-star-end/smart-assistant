@@ -290,6 +290,15 @@ export interface TaskboardUsage {
   unpricedRunsToday?: number
 }
 
+export interface LongTaskSettingsPreview {
+  projectId: string
+  projectKey: string
+  projectName: string
+  stageCount: number
+  upgradeGlobal: boolean
+  revision: string
+}
+
 export type TaskboardSettingsSnapshot = TaskboardSettings & {
   usage: TaskboardUsage
 }

@@ -7,7 +7,7 @@
  * A transport or tool deadline is never the lifetime of a healthy child job.
  */
 import { delegateCursorWaitSetting, delegateMcpBudgetSetting } from './memoryRuntimeSettings.js'
-import type { FanoutItemResult } from './delegateFanout.js'
+import { MAX_FANOUT_TASKS, type FanoutItemResult } from './delegateFanout.js'
 
 export const DEFAULT_CURSOR_FAST_WAIT_MS = 45_000
 
@@ -64,7 +64,7 @@ export function resolveDelegateMcpBudgetMs(env?: NodeJS.ProcessEnv): number {
  * 成员会话、作业结果和产物文件里的原文不改、不删。
  */
 export const DELEGATE_LEADER_RESULT_ITEM_MAX_CHARS = 12_000
-export const DELEGATE_LEADER_RESULT_TOTAL_MAX_CHARS = 24_000
+export const DELEGATE_LEADER_RESULT_TOTAL_MAX_CHARS = MAX_FANOUT_TASKS * 6_000
 const DELEGATE_LEADER_RESULT_MIN_CHARS = 800
 
 /**

@@ -31,7 +31,7 @@ export {
   assertHostnameShape, normalizeHttpsOrigin,
   type DnsResolver, resolvePinnedAddress, CONNECT_TIMEOUT_MS,
   makePinnedDispatcher, makePinnedLookup, type PinnedAddress,
-  TOTAL_TIMEOUT_MS, type PinnedFetchDeps, pinnedHttpsFetch,
+  REMOTE_MCP_CALL_TIMEOUT_MS, TOTAL_TIMEOUT_MS, type PinnedFetchDeps, pinnedHttpsFetch,
 } from '../transport/validatedOrigin.js'
 
 // ─── 固定域静态白名单 ─────────────────────────────────────────────────────

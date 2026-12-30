@@ -307,12 +307,20 @@ export async function retryTransientRead<T>(
   stillWanted: () => boolean,
   delays: readonly number[] = [1000, 3000, 8000],
 ): Promise<T> {
+  let remaining = delays.reduce((sum, ms) => sum + ms, 0);
   for (let attempt = 0; ; attempt++) {
     try {
       return await run();
     } catch (err) {
       if (attempt >= delays.length || !isTransientReadError(err) || !stillWanted()) throw err;
-      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      // Honor the server's minimum without extending this read's total backoff.
+      const minimum = err instanceof ApiError ? (err.retryAfterSec ?? 0) * 1000 : 0;
+      const slot = delays[attempt]!;
+      if (minimum > remaining || (remaining <= 0 && slot > 0)) throw err;
+      const base = Math.max(minimum, slot * 0.85);
+      const wait = Math.min(remaining, Math.ceil(base + slot * Math.random() * 0.15));
+      remaining -= wait;
+      await new Promise((resolve) => setTimeout(resolve, wait));
       if (!stillWanted()) throw err;
     }
   }

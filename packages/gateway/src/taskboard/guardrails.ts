@@ -15,8 +15,8 @@
 //     7. 全局急停       checkPatrolPaused
 //
 // 坑:
-//   - 并发槽必须是**进程内计数器**,不能复用 delegate 全局 4 槽
-//     (CORRECTIONS §2.3)。taskboard 默认 2,避免把用户对话饿死。
+//   - 并发槽必须是**进程内计数器**,不能复用 delegate 全局槽
+//     (CORRECTIONS §2.3)。taskboard 默认 3,避免把用户对话饿死。
 //   - 槽在 run 开始时 +1、finally -1;崩溃靠 lease 回收,槽会漏计到进程重启,
 //     这是可接受的(进程都没了槽自然归零)。
 //   - 预算触顶 / 熔断只**发出通知意图**,不在这里推微信。T10 接 onGuardrailAlert。
@@ -79,7 +79,7 @@ function ymd(now: number): string {
 
 /**
  * taskboard 自建的进程内并发计数器。与 delegate 全局 4 槽无关。
- * 默认上限 2,可被 settings.maxConcurrentRuns 覆盖。
+ * 默认上限 3,可被 settings.maxConcurrentRuns 覆盖。
  */
 export class PatrolSlotCounter {
   private active = 0

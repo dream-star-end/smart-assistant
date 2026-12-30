@@ -42,6 +42,7 @@ const MIN_CONFIGURED_IMAGE_BYTES = 1024
 const STDERR_CAP_BYTES = 16 * 1024
 const STDOUT_CAP_BYTES = 32 * 1024
 const LOCK_STALE_EXTRA_MS = 60_000
+const LOCK_WAIT_MS = reg('gateway.mcp_vision.slot_wait_ms', 2_000, 'ms', 'Briefly queue before dispatch, never retry accepted vision requests', 'L2_budget', 'backpressure')
 const DEFAULT_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 const DEFAULT_REFRESH_TIMEOUT_MS = reg('gateway.mcp_vision.default_refresh_timeout_ms', 3_000, 'ms', 'Default timeout for refreshing local vision model catalog/token')
 const MIN_REFRESH_TIMEOUT_MS = reg('gateway.mcp_vision.min_refresh_timeout_ms', 500, 'ms', 'Lower floor for catalog refresh timeout to avoid premature aborts', 'L1_protocol')
@@ -500,13 +501,19 @@ export function tryAcquireVisionLockSlotForTest(
   return tryAcquireSlot(slot, staleMs)
 }
 
-function acquireVisionLock(timeoutMs: number): () => void {
-  const maxConcurrent = parseBoundedInt(visionConcurrency(), 1, 1, 4)
+export async function acquireVisionLock(timeoutMs: number): Promise<() => void> {
+  const maxConcurrent = parseBoundedInt(visionConcurrency(), 2, 1, 4)
   const staleMs = Math.max(timeoutMs + LOCK_STALE_EXTRA_MS, 60_000)
-  for (let i = 0; i < maxConcurrent; i++) {
-    const release = tryAcquireSlot(i, staleMs)
-    if (release) return release
-  }
+  const deadline = performance.now() + Math.min(LOCK_WAIT_MS, timeoutMs)
+  do {
+    for (let i = 0; i < maxConcurrent; i++) {
+      const release = tryAcquireSlot(i, staleMs)
+      if (release) return release
+    }
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) break
+    await new Promise(resolve => setTimeout(resolve, Math.min(100, remaining)))
+  } while (performance.now() < deadline)
   throw new Error(
     'another image understanding request is already running in this container; try again shortly',
   )
@@ -745,7 +752,7 @@ async function runMinimaxVision(
   input: ResolvedVisionInput,
   modelOverride?: string,
 ): Promise<string> {
-  const release = acquireVisionLock(input.timeoutMs)
+  const release = await acquireVisionLock(input.timeoutMs)
   try {
     let endpoint: { masterBaseUrl: string; containerToken: string }
     try {
@@ -870,7 +877,7 @@ async function pickFlagshipStaticVisionModel(): Promise<string> {
 // Grok vision backend:把图片 + 问题 POST 给 master 的 GROK_VISION_PATH,拿回识图文本。
 // 路由/authz/计费/Grok 订阅 token 全在 master。**不 spawn 子进程、不拿 relay route、不碰 Grok token。**
 async function runGrokVisionDetailed(input: ResolvedVisionInput): Promise<VisionRunResult> {
-  const release = acquireVisionLock(input.timeoutMs)
+  const release = await acquireVisionLock(input.timeoutMs)
   try {
     let endpoint: { masterBaseUrl: string; containerToken: string }
     try {
@@ -970,7 +977,7 @@ export async function runVision(input: ResolvedVisionInput): Promise<string> {
 }
 
 async function runCodexVision(input: ResolvedVisionInput): Promise<string> {
-  const release = acquireVisionLock(input.timeoutMs)
+  const release = await acquireVisionLock(input.timeoutMs)
 
   try {
     if (!codexAuthExists()) await refreshCommercialCodexAuthForVision()

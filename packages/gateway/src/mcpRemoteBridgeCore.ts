@@ -45,6 +45,7 @@ import {
   type ContainerRemoteMcpServer,
   type ContainerRemoteMcpTool,
   type RemoteMcpCallOptions,
+  DEFAULT_REMOTE_MCP_CALL_TIMEOUT_MS,
   RemoteMcpProxyError,
   callContainerRemoteMcpTool,
   listContainerRemoteMcpServers,
@@ -61,7 +62,6 @@ const MAX_DESCRIPTION_CHARS = reg('gateway.mcp_remote_bridge.max_description_cha
 const DEFAULT_LIST_TTL_MS = reg('gateway.mcp_remote_bridge.default_list_ttl_ms', 15_000, 'ms', 'Fresh cache TTL for Remote MCP tools/list discovery per container bridge', 'L2_budget')
 const DEFAULT_STALE_LKG_MAX_MS = 5 * 60_000
 const DEFAULT_LIST_TIMEOUT_MS = reg('gateway.mcp_remote_bridge.default_list_timeout_ms', 10_000, 'ms', 'RPC timeout for Master /v3/mcp/servers list discovery')
-const DEFAULT_CALL_TIMEOUT_MS = reg('gateway.mcp_remote_bridge.default_call_timeout_ms', 60_000, 'ms', 'RPC timeout for Master /v3/mcp/servers/:slug/call execution')
 const DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 3
 const DEFAULT_CIRCUIT_FAILURE_WINDOW_MS = 60_000
 const DEFAULT_CIRCUIT_COOLDOWN_MS = 30_000
@@ -478,7 +478,7 @@ export function createRemoteMcpBridge(deps: RemoteMcpBridgeDeps = {}): RemoteMcp
     parseBoundedInt(timing.listTimeout, DEFAULT_LIST_TIMEOUT_MS, 1_000, 30_000)
   const callTimeoutMs =
     deps.callTimeoutMs ??
-    parseBoundedInt(timing.callTimeout, DEFAULT_CALL_TIMEOUT_MS, 2_000, 180_000)
+    parseBoundedInt(timing.callTimeout, DEFAULT_REMOTE_MCP_CALL_TIMEOUT_MS, 2_000, 180_000)
   const failureThreshold = deps.circuitFailureThreshold ?? DEFAULT_CIRCUIT_FAILURE_THRESHOLD
   const failureWindowMs = deps.circuitFailureWindowMs ?? DEFAULT_CIRCUIT_FAILURE_WINDOW_MS
   const cooldownMs = deps.circuitCooldownMs ?? DEFAULT_CIRCUIT_COOLDOWN_MS

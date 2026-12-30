@@ -6,7 +6,7 @@
  * 双拒,队长收 503 后放弃委派自己兜底。P5(f7453f4d)曾为旧重团队轨实现过排队,
  * 07-02 双轨清理(1ca107a8)连带误删。本批次以进程内有界等待收口重建:
  *   命中任一闸 → 排队轮询复查(封顶 OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS,默认 90s;
- *   等待者上限 8)→ 放行 / 超时按原闸形状拒 / 用户 Stop 级联即时打断。
+ *   等待者上限 16)→ 放行 / 超时按原闸形状拒 / 用户 Stop 级联即时打断。
  *
  * 测试策略沿用 hiddenDelegateLimit.test.ts:`Object.create(Gateway.prototype)` +
  * 手工 stub,直接驱动真实 handleDelegateTask / _waitForDelegateCapacity /
@@ -241,6 +241,16 @@ describe('资源闸有界排队 — 等待封顶', () => {
 // ── 等待者数量上限:超出直接按现行为拒(防雪崩)─────────────────────────────
 
 describe('资源闸有界排队 — 等待者上限', () => {
+  it('16 个等待名额可用，第 17 个不能挤进队列', () => {
+    const gw = makeGateway()
+    gw._activeDelegations = DELEGATE_MAX_CONCURRENT_DELEGATIONS
+    for (let i = 0; i < 16; i++) {
+      assert.equal(gw._admitDelegateCreate(`queued-${i}`, {}), 'wait')
+    }
+    assert.equal(gw._admitDelegateCreate('overflow', {}), 'full')
+    assert.equal(gw._delegateQueueWaiters.size, 16)
+  })
+
   it(`内存闸命中且已有 ${DELEGATE_QUEUE_MAX_WAITERS} 个等待者 → 不排队,立即 503`, async () => {
     process.env.OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS = '5000'
     const gw = makeGateway()

@@ -22,9 +22,45 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("Director chat projection and stream fencing", () => {
+  it("keeps live pings beyond 90s, then cancels a stalled reader and refreshes without replaying the director POST", async () => {
+    vi.useFakeTimers();
+    let writer!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { writer = controller; }, cancel });
+    const request = vi.fn().mockResolvedValue(new Response(stream));
+    vi.stubGlobal("fetch", request);
+    const refresh = vi.fn();
+    const { result } = renderHook(() => useStudioWorkflow(auth, "p", view, refresh));
+    let settled!: Promise<unknown>;
+    await act(async () => {
+      settled = expect(result.current.sendDirectorStream({ text: "检查" })).rejects.toMatchObject({ name: "TimeoutError" });
+    });
+    for (let i = 0; i < 7; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+        writer.enqueue(new TextEncoder().encode(": ping\n\n"));
+      });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(89_999); });
+    expect(result.current.streaming).toBe(true);
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      await settled;
+    });
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.streamError).toContain("核对画布");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]![1].method).toBe("POST");
+    expect(request.mock.calls[0]![1].signal.aborted).toBe(true);
+  });
+
   it("hides synthesized director exceptions in both the stream and replay without erasing partial replies", () => {
     const failure: DirectorTurnRecord = {
       id: "a1", role: "assistant", projectId: "p", references: [], status: "failed",

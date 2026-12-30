@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, statSync, utimesSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, statSync, utimesSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -13,9 +13,12 @@ import {
 import {
   MAX_UPLOAD_CHUNK_COUNT,
   confirmedReceived,
+  deleteSessionFiles,
   freshUploadIds,
   isOrphanRemotePart,
+  markChunkReceived,
   partFileName,
+  readMeta,
   sumUploadReservationBytes,
   writeLocalPart,
   writeMeta,
@@ -109,6 +112,25 @@ describe('upload retention decisions', () => {
 })
 
 describe('remote part resume', () => {
+  it('merges acknowledgements from stale concurrent snapshots and never resurrects completed sessions', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'upload-ack-'))
+    t.after(() => rmSync(dir, { force: true, recursive: true }))
+    const first = meta(dir, {
+      size: UPLOAD_CHUNK_BYTES + 4,
+      chunkCount: 2,
+      remote: { hostUuid: 'h', remoteUploadsDir: '/uploads' },
+    })
+    const second = readMeta(dir, first.uploadId)!
+    markChunkReceived(dir, second, 1)
+    markChunkReceived(dir, first, 0)
+    markChunkReceived(dir, second, 1)
+    assert.deepEqual(readMeta(dir, first.uploadId)?.received, [0, 1])
+    assert.throws(() => markChunkReceived(dir, { ...first, userId: 'other' }, 0), /no longer active/)
+    deleteSessionFiles(dir, first.uploadId, first.chunkCount)
+    assert.throws(() => markChunkReceived(dir, second, 1), /no longer active/)
+    assert.equal(readMeta(dir, first.uploadId), null)
+  })
+
   it('does not report a received index whose part is gone', () => {
     const id = 'a'.repeat(32)
     const session = {

@@ -9,8 +9,51 @@ vi.mock('../api', () => ({
 
 import { StudioApiError, studioApi, studioErrorText, voiceFailureText } from './api'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
 const auth = {} as never
+
+describe('studio GET deadline', () => {
+  test.each(['headers', 'body'])('releases a stalled %s after 30s and permits the next read', async (phase) => {
+    vi.useFakeTimers()
+    const fetchSpy = vi.fn()
+      .mockImplementationOnce(() => phase === 'headers'
+        ? new Promise(() => {})
+        : Promise.resolve(new Response(new ReadableStream())))
+      .mockResolvedValueOnce(new Response('{"project":{"id":"p"}}'))
+    vi.stubGlobal('fetch', fetchSpy)
+    const result = expect(studioApi.project(auth, 'p')).rejects.toMatchObject({ name: 'TimeoutError' })
+    const signal = fetchSpy.mock.calls[0]![1].signal as AbortSignal
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await result
+    expect(signal.aborted).toBe(true)
+    await expect(studioApi.project(auth, 'p')).resolves.toEqual({ project: { id: 'p' } })
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('forwards cancellation but imposes no read timeout or replay on a generation POST', async () => {
+    vi.useFakeTimers()
+    const fetchSpy = vi.fn()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(new Response('{}')), 45_000)))
+    vi.stubGlobal('fetch', fetchSpy)
+    const ac = new AbortController()
+    const read = studioApi.project(auth, 'p', ac.signal)
+    ac.abort()
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchSpy.mock.calls[0]![1].signal.aborted).toBe(true)
+    const write = studioApi.start(auth, 'p')
+    await vi.advanceTimersByTimeAsync(45_000)
+    await expect(write).resolves.toEqual({})
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(fetchSpy.mock.calls[1]![1].method).toBe('POST')
+  })
+})
 
 describe('studioApi.uploadAsset (OCV5-593 FE-2c)', () => {
   test('refuses a non-image or an oversize file before any request', async () => {

@@ -4,7 +4,7 @@ import { fetchWithExecutionGuard } from '../api/browserTransport'
 import { assertAuthResponseCurrent, bearerHeaders, callWithRefresh } from "../api";
 import type { AuthSession } from "../types";
 import type { StudioTake } from "./types";
-import { STUDIO_API, StudioApiError } from "./api";
+import { STUDIO_API, StudioApiError, studioRequest as wfCall, withStudioReadDeadline } from "./api";
 import type {
   DirectorReference,
   DirectorSseEvent,
@@ -17,31 +17,12 @@ import type {
   WorkflowTimeline,
 } from "./workflowTypes";
 
-async function wfCall<T>(auth: AuthSession, path: string, init?: RequestInit): Promise<T> {
-  const response = await callWithRefresh(auth, (token) =>
-    fetchWithExecutionGuard(`${STUDIO_API}${path}`, {
-      ...init,
-      credentials: "include",
-      headers: { ...bearerHeaders(token, init?.body !== undefined), ...init?.headers },
-    }),
-  );
-  assertAuthResponseCurrent(response);
-  const value = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  assertAuthResponseCurrent(response);
-  if (!response.ok) {
-    const err = (value.error ?? {}) as { code?: string; message?: string };
-    throw new StudioApiError(
-      response.status,
-      typeof err.code === "string" ? err.code : `HTTP_${response.status}`,
-      typeof err.message === "string" ? err.message : `HTTP ${response.status}`,
-    );
-  }
-  return value as T;
-}
+// The server sends a comment every 15s. Failure means reconcile by GET, never replay the POST.
+const DIRECTOR_IDLE_MS = 90_000; // limit-registered: web.studio.director_idle_ms
 
 export const studioWorkflowApi = {
-  getWorkflow: (auth: AuthSession, projectId: string) =>
-    wfCall<WorkflowGraphView>(auth, `/projects/${encodeURIComponent(projectId)}/workflow`),
+  getWorkflow: (auth: AuthSession, projectId: string, signal?: AbortSignal) =>
+    wfCall<WorkflowGraphView>(auth, `/projects/${encodeURIComponent(projectId)}/workflow`, { signal }),
 
   patchWorkflow: (auth: AuthSession, projectId: string, patch: WorkflowGraphPatch) =>
     wfCall<{
@@ -132,65 +113,73 @@ export const studioWorkflowApi = {
     onEvent: (event: DirectorSseEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const response = await callWithRefresh(auth, (token) =>
-      fetchWithExecutionGuard(`${STUDIO_API}/projects/${encodeURIComponent(projectId)}/director/stream`, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          ...bearerHeaders(token, true),
-          Accept: "text/event-stream",
-        },
-        body: JSON.stringify(payload),
-        signal,
-      }),
-    );
-    assertAuthResponseCurrent(response);
-    if (!response.ok) {
-      const value = (await response.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
-      throw new StudioApiError(
-        response.status,
-        typeof value.error?.code === "string" ? value.error.code : `HTTP_${response.status}`,
-        typeof value.error?.message === "string" ? value.error.message : `HTTP ${response.status}`,
+    return withStudioReadDeadline(signal, DIRECTOR_IDLE_MS, async (streamSignal, reset) => {
+      const response = await callWithRefresh(auth, (token) =>
+        fetchWithExecutionGuard(`${STUDIO_API}/projects/${encodeURIComponent(projectId)}/director/stream`, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            ...bearerHeaders(token, true),
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify(payload),
+          signal: streamSignal,
+        }),
       );
-    }
-    if (!response.body) throw new Error("导演连接中断，请检查画布后再试。");
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const emitBlock = (raw: string) => {
-      let eventName = "";
-      const dataLines: string[] = [];
-      for (const line of raw.split(/\r?\n/)) {
-        if (line.startsWith("event:")) eventName = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      if (streamSignal.aborted) throw streamSignal.reason;
+      assertAuthResponseCurrent(response);
+      if (!response.ok) {
+        const value = (await response.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+        throw new StudioApiError(
+          response.status,
+          typeof value.error?.code === "string" ? value.error.code : `HTTP_${response.status}`,
+          typeof value.error?.message === "string" ? value.error.message : `HTTP ${response.status}`,
+        );
       }
-      if (dataLines.length === 0) return;
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
-      } catch {
-        return; // Ignore malformed heartbeat frames, not exceptions in application code.
-      }
-      const type = typeof parsed?.type === "string" ? parsed.type : eventName;
-      if (type) onEvent({ ...parsed, type } as DirectorSseEvent);
-    };
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        for (;;) {
-          const split = /\r?\n\r?\n/.exec(buffer);
-          if (!split) break;
-          const chunk = buffer.slice(0, split.index);
-          buffer = buffer.slice(split.index + split[0].length);
-          if (chunk.trim()) emitBlock(chunk);
+      if (!response.body) throw new Error("导演连接中断，请检查画布后再试。");
+      const reader = response.body.getReader();
+      const cancel = () => { void reader.cancel().catch(() => {}); };
+      streamSignal.addEventListener("abort", cancel, { once: true });
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const emitBlock = (raw: string) => {
+        let eventName = "";
+        const dataLines: string[] = [];
+        for (const line of raw.split(/\r?\n/)) {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
         }
+        if (dataLines.length === 0) return;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+        } catch {
+          return; // Ignore malformed heartbeat frames, not exceptions in application code.
+        }
+        const type = typeof parsed?.type === "string" ? parsed.type : eventName;
+        if (type) onEvent({ ...parsed, type } as DirectorSseEvent);
+      };
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (streamSignal.aborted) throw streamSignal.reason;
+          if (done) break;
+          if (value.byteLength) reset();
+          buffer += decoder.decode(value, { stream: true });
+          for (;;) {
+            const split = /\r?\n\r?\n/.exec(buffer);
+            if (!split) break;
+            const chunk = buffer.slice(0, split.index);
+            buffer = buffer.slice(split.index + split[0].length);
+            if (chunk.trim()) emitBlock(chunk);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) emitBlock(buffer);
+      } finally {
+        streamSignal.removeEventListener("abort", cancel);
+        reader.releaseLock();
       }
-      buffer += decoder.decode();
-      if (buffer.trim()) emitBlock(buffer);
-    } finally {
-      reader.releaseLock();
-    }
+    });
   },
 };

@@ -13,7 +13,7 @@
  * Non-integers (including 2.9) fall back; they are not floored.
  */
 
-import { MAX_HIDDEN_DELEGATIONS_PER_TURN } from './contracts/delegationQuota.js'
+import { DELEGATE_QUEUE_MAX_WAITERS, MAX_HIDDEN_DELEGATIONS_PER_TURN } from './contracts/delegationQuota.js'
 import { delegateCapacitySettings, delegatePerParentLimit, hiddenDelegationLimit } from './settings/sessionPolicy.js'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
 
@@ -62,7 +62,7 @@ export function getDelegateReviewReservedSlots(): number {
  * P2 债C/3.5 — 单父会话(队长)并行 fan-out 上限。非 review 委派按父分桶计数,
  * 超上限进排队;review 委派豁免此桶(有独立保留槽)。消"一个队长把全局槽占光"。
  * env OPENCLAUDE_DELEGATE_MAX_PER_PARENT 可配(下限 1,取整,否则 DELEGATE_MAX_PER_PARENT_DEFAULT=4,
- * 与 MAX_FANOUT_TASKS=4 对齐且严格小于非 review 全局上限 5,见 OCV5-895),调用时读取。
+ * 与单批大小解耦,超出父桶的任务排队等待),调用时读取。
  * 原 Gateway.MAX_CONCURRENT_DELEGATIONS_PER_PARENT 静态 getter,原样搬来(OCV5-533)。
  */
 export function getDelegateMaxPerParent(): number {
@@ -103,7 +103,7 @@ export function formatDelegateConcurrencyReject(args: {
   }
   let msg = `too many concurrent delegations (${parts.join('; ')})`
   if (args.queueFull) {
-    const n = args.queueMaxWaiters ?? 8
+    const n = args.queueMaxWaiters ?? DELEGATE_QUEUE_MAX_WAITERS
     msg += `; 排队等待者已满(${n} 个)`
   } else if (args.waitedS !== undefined) {
     msg += `; 已等待 ${args.waitedS}s 资源仍紧张,请稍后重试`

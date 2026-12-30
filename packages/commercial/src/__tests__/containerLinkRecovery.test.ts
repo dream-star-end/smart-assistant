@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ContainerLinkRecovery, type ContainerLinkRecoveryOptions } from '../ws/containerLinkRecovery.js'
+import { carrierRetryDelayMs, ContainerLinkRecovery, type ContainerLinkRecoveryOptions } from '../ws/containerLinkRecovery.js'
 import type { Queryable } from '../dispatch/turnDispatchStore.js'
 import { containerLinkReconnect, resetMetricsForTest } from '../admin/metrics.js'
 
@@ -147,7 +147,45 @@ test('control-only wake from a previous leader cannot keep an ended dispatch ali
   } finally { recovery.stop(); await recovery.drain() }
 })
 
-test('transport flapping has a lifetime retry cap, including successful TCP reconnects', async () => {
+test('a full minute of stability replenishes the per-carrier retry budget, not a short reconnect', async () => {
+  let now = 0
+  let calls = 0
+  const recovery = new ContainerLinkRecovery({
+    ...options(async () => { calls++; return 'rebuilt' }), maxAttempts: 1, now: () => now,
+  })
+  try {
+    for (let i = 0; i < 10; i++) {
+      recovery.lost(42n, 7)
+      await recovery.drain()
+      assert.equal(calls, i + 1)
+      now += 60_000
+    }
+    now--
+    recovery.lost(42n, 7)
+    await recovery.drain()
+    assert.equal(calls, 10)
+    now += 60_000
+    recovery.lost(42n, 7)
+    await recovery.drain()
+    assert.equal(calls, 10, 'being disconnected is not proof of stability')
+  } finally { recovery.stop(); await recovery.drain() }
+})
+
+test('one carrier in backoff does not block other wakes; backoff has a hard ceiling', async () => {
+  const seen: number[] = []
+  const recovery = new ContainerLinkRecovery({
+    ...options(async got => { seen.push(got.containerId); return 'rebuilt' }), retryMs: 10_000,
+  })
+  try {
+    recovery.lost(42n, 7)
+    await recovery.wake({ uid: '43', containerId: 8 })
+    assert.deepEqual(seen, [8])
+    assert.equal(carrierRetryDelayMs(1000, 7, 1), 16_000)
+    assert.equal(carrierRetryDelayMs(1000, 2, 0), 3_400)
+  } finally { recovery.stop(); await recovery.drain() }
+})
+
+test('transport flapping has a retry cap, including successful TCP reconnects', async () => {
   resetMetricsForTest()
   let attempts = 0
   const recovery = new ContainerLinkRecovery(options(async () => {

@@ -593,13 +593,13 @@ describe('truncateDelegateLeaderResult', () => {
     assert.match(out, /中间省略/)
   })
 
-  it('allows 12,000 chars per result and shares 24,000 across a batch', () => {
+  it('allows 12,000 chars per result and shares 30,000 across a batch', () => {
     assert.equal(delegateLeaderResultBudget(1), 12_000)
     assert.equal(delegateLeaderResultBudget(2), 12_000)
-    assert.equal(delegateLeaderResultBudget(3), 8_000)
-    assert.equal(delegateLeaderResultBudget(4), 6000)
-    assert.equal(delegateLeaderResultBudget(5), 4800)
-    assert.equal(delegateLeaderResultBudget(8), 3000)
+    assert.equal(delegateLeaderResultBudget(3), 10_000)
+    assert.equal(delegateLeaderResultBudget(4), 7_500)
+    assert.equal(delegateLeaderResultBudget(5), 6_000)
+    assert.equal(delegateLeaderResultBudget(8), 3_750)
     assert.equal(delegateLeaderResultBudget(100), 800)
     assert.equal(delegateLeaderResultBudget(0), 12_000)
   })
