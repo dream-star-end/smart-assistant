@@ -10,7 +10,24 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { Cc5ToolHost, type Cc5HostProfile } from './toolCatalog.js'
 import type { EngineTurnRun } from '../engine/engineAdapter.js'
 import type { RemoteEngineAdapter } from './remoteEngineAdapter.js'
-import { remotePoolNeed } from './types.js'
+import { containerBindingSettings } from '../settings/containerRuntime.js'
+import { type RemotePoolBinding, remotePoolNeed } from './types.js'
+
+/** The master already proved the sponsor's exact Docker ID and deployment.
+ * Refuse a cross-container binding before opening a socket or touching its lane. */
+export function verificationWorkerPeer(
+  binding: Pick<RemotePoolBinding, 'uid' | 'containerDbId'>,
+  settings = containerBindingSettings(),
+): string {
+  remotePoolNeed(
+    (binding.uid === '1' || binding.uid === '3') &&
+      binding.uid === settings.OC_USER_ID &&
+      /^[1-9][0-9]*$/.test(binding.containerDbId) &&
+      binding.containerDbId === settings.OC_CONTAINER_ID,
+    'VERIFICATION_WORKER_IDENTITY_MISMATCH',
+  )
+  return `verification-u${binding.uid}`
+}
 
 export interface PendingHttpCall {
   readonly resolve: (reply: { status: number; body: string }) => void

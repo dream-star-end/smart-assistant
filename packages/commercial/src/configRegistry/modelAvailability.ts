@@ -1,6 +1,8 @@
 import { REMOTE_BRAIN_ENGINE_GROK_BUILD } from "../platformDefaults.js";
 import { configRegistry, resolveConfigWithLegacy } from "./index.js";
 import type { FlavorIdentity } from "../flavor/assertFlavor.js";
+import type { UserModelAuthz } from "../types/userModelScope.js";
+import type { PerUidPolicy } from "./specs/helpers.js";
 
 /**
  * Local Anthropic Claude Code models retired on selfhost (OCV5-754).
@@ -11,8 +13,35 @@ export function isLocalAnthropicClaudeModelId(modelId: string): boolean {
   return modelId.startsWith("claude-") && !modelId.endsWith("-remote") && !modelId.endsWith("-go");
 }
 
-function isSelfhostDeployment(): boolean {
+export function isSelfhostDeployment(): boolean {
   return deploymentIdentity?.status === "ok" && deploymentIdentity.flavor === "selfhost";
+}
+
+export function isCommercialDeployment(): boolean {
+  return deploymentIdentity?.status === "ok" && deploymentIdentity.flavor === "commercial";
+}
+
+/** Rollout eligibility only. Without a uid this checks if the master can start the pool. */
+export function isCommercialRemotePoolEnabled(uid?: number | string | bigint): boolean {
+  if (!isCommercialDeployment() || !configRegistry.get<boolean>("remote_pool_execution_enabled")) return false;
+  const policy = configRegistry.get<PerUidPolicy>("remote_pool_v4_enabled");
+  if (!policy.enabled) return false;
+  if (uid === undefined) return true;
+  const key = String(uid);
+  return /^[1-9][0-9]{0,18}$/.test(key) && (!policy.allowedUids.length || policy.allowedUids.includes(key));
+}
+
+/** Additional ceiling, never a substitute for catalog, plan, visibility or deny checks.
+ * A local grant, an alias grant or a rollout UID is not a grant on the remote canonical. */
+export function allowsRemoteModel(
+  canonical: string,
+  placement: string | undefined,
+  scope?: UserModelAuthz,
+): boolean {
+  if (placement !== "remote_pool" && !canonical.endsWith("-remote")) return true;
+  if (isSelfhostDeployment()) return true;
+  return scope?.uid != null && (scope.role === "admin" || scope.grantedModelIds.has(canonical)) &&
+    isCommercialRemotePoolEnabled(scope.uid);
 }
 
 /**

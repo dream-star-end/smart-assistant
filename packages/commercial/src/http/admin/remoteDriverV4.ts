@@ -1,8 +1,9 @@
 /**
  * Admin HTTP endpoints for `remote-driver-v4` commissioning, cutover, budget policy,
- * reverification, and legacy rollback (`OCV5-749`, R12). Restricted strictly to `uid = 3`.
+ * reverification, and legacy rollback (`OCV5-749`, R12). Only the deployment's live owner.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isCommercialRemotePoolEnabled } from '../../account-pool/remotePool/remotePoolV4Gate.js'
 import { writeAdminAuditBestEffort } from '../../admin/audit.js'
 import { admitRequest } from '../../middleware/requestAdmission.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
@@ -82,11 +83,13 @@ export async function handleAdminRemoteDriverV4(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const admin = await admitRequest('admin-live', req, deps)
-  if (String(admin.id) !== '3') {
+  const selfhostOwner = deps.isSelfhostV5 === true && String(admin.id) === '3'
+  const commercialOwner = String(admin.id) === '1' && isCommercialRemotePoolEnabled(1)
+  if (!selfhostOwner && !commercialOwner) {
     throw new HttpError(
       403,
       'FORBIDDEN',
-      'remote-driver-v4 commissioning is restricted to selfhost admin uid3',
+      'remote-driver-v4 commissioning is restricted to the deployment owner',
     )
   }
   const service = deps.remoteDriverV4
@@ -94,7 +97,7 @@ export async function handleAdminRemoteDriverV4(
     throw new HttpError(
       503,
       'UNAVAILABLE',
-      'remote-driver-v4 commissioning requires the selfhost master with signed model authority',
+      'remote-driver-v4 commissioning requires a master with signed model authority',
     )
   }
 
@@ -105,6 +108,9 @@ export async function handleAdminRemoteDriverV4(
     throw new HttpError(404, 'NOT_FOUND', 'unknown remote-driver-v4 path')
   }
   const suffix = pathname.slice(base.length)
+  if (commercialOwner && (suffix === '/revert' || suffix.startsWith('/legacy-retirement'))) {
+    throw new HttpError(403, 'FORBIDDEN', 'commercial remote pools require driver-v4')
+  }
 
   try {
     let result: unknown

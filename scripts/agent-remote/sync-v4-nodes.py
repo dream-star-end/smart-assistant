@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Idempotent, allowlist-driven remote-driver-v4 bundle sync for non-prod nodes."""
+"""Idempotent, allowlist-driven remote-driver-v4 bundle sync for non-prod nodes.
+
+Optional per-node additionalMasters: [{"publicKey": "ssh-ed25519 ...", "sourceIps": ["192.0.2.1"]}].
+Each execution-only master has its own source-bound guard; never install from that master.
+"""
 from __future__ import annotations
 
 import argparse
@@ -124,6 +128,11 @@ def build_install_command(
         cmd.append("--prepare-host-keys")
     else:
         raise ValueError("Node entry requires 'keyId' (for --prepare-host-keys) or explicit 'publicKey'")
+
+    if "additionalMasters" in node:
+        masters = _load_installer_module().normalize_additional_masters(node["additionalMasters"], public_key)
+        for master in masters:
+            cmd.extend(["--additional-master", json.dumps(master, sort_keys=True)])
 
     cmd.extend(["--admin-ssh", admin_ssh])
     if bool(node.get("useSudo")):
@@ -263,8 +272,16 @@ def sync_nodes(
         prev_entry = state["nodes"].get(label) or {}
         if not isinstance(prev_entry, dict):
             prev_entry = {}
+        # Changes or removal of a shared master's key/IP must not wait for a bundle bump.
+        # Avoid re-installing existing, unshared nodes merely because they lack this stamp.
+        access_stamp = None
+        if node.get("additionalMasters", []) != []:
+            access_stamp = hashlib.sha256(json.dumps({
+                k: node.get(k) for k in ("sourceIps", "publicKey", "keyId", "additionalMasters")
+            }, sort_keys=True).encode()).hexdigest()
         is_up_to_date = (
             prev_entry.get("bundleStamp") == bundle_stamp
+            and prev_entry.get("accessStamp") == access_stamp
             and prev_entry.get("host") in (None, host)
             and prev_entry.get("port") in (None, port)
             and prev_entry.get("sshUser") in (None, ssh_user)
@@ -348,6 +365,7 @@ def sync_nodes(
             "port": port,
             "sshUser": ssh_user,
             "bundleStamp": bundle_stamp,
+            "accessStamp": access_stamp,
             "controllerSha256": stamp_info["controllerSha256"],
             "coreDigest": stamp_info["coreDigest"],
             "driverDigests": stamp_info["driverDigests"],

@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import pwd
 import subprocess
 import sys
 import tempfile
@@ -457,6 +458,129 @@ class DriverContractDriftTests(unittest.TestCase):
                 [r["status"] for r in cli_force_out["results"]],
                 ["blocked", "blocked", "blocked", "dry_run"],
             )
+
+
+    def test_08_shared_node_keeps_independent_forced_keys_and_syncs_revocations(self) -> None:
+        installer = _load_installer_module()
+        sync = _load_sync_module()
+        primary = "ssh-ed25519 " + base64.b64encode(b"A" * 32).decode()
+        extra = "ssh-ed25519 " + base64.b64encode(b"B" * 32).decode()
+        master = {"publicKey": extra, "sourceIps": ["192.0.2.4", "2001:db8::a"]}
+        for bad in ([], ["*"], ["192.0.2.0/24"], ["fe80::1%eth0"], ['192.0.2.4",pty'], [1234]):
+            with self.assertRaises(ValueError):
+                installer.normalize_additional_masters([{**master, "sourceIps": bad}], primary)
+        for bad_entries in ([master, master], [{**master, "publicKey": primary}], [{**master, "command": "sh"}]):
+            with self.assertRaises(ValueError):
+                installer.normalize_additional_masters(bad_entries, primary)
+        # The real guard requires every controller ancestor (including /run) to be root-owned
+        # and not group/world-writable. Non-root CI still exercises the real access writer.
+        guard_user = pwd.getpwnam("nobody") if os.getuid() == 0 else None
+        with tempfile.TemporaryDirectory(dir="/run" if guard_user else "/tmp", prefix="oc-drvtest-masters-") as td:
+            root = Path(td)
+            node = {
+                "label": "shared-node", "host": "192.0.2.5", "port": 22022, "adminSsh": "fixture",
+                "sourceIps": ["192.0.2.3"], "publicKey": primary,
+            }
+            cfg, state = root / "nodes.json", root / "state.json"
+            user_home = root / "box"
+            (user_home / ".ssh").mkdir(parents=True)
+            authorized = user_home / ".ssh" / "authorized_keys"
+            authorized.write_text("# keep unrelated keys\n")
+            payload = installer.build_bundle_payload("box", node["sourceIps"], node["port"])
+            bundle = Path(installer.install_bundle_locally(payload, root)["bundleRoot"])
+            if guard_user:
+                root.chmod(0o755)
+                cfg_path = bundle / "core/guard.json"
+                guard_cfg = json.loads(cfg_path.read_text())
+                guard_cfg.update(user=guard_user.pw_name, rootPrefix=guard_user.pw_dir + "/oc-remotedrv-")
+                cfg_path.write_text(json.dumps(guard_cfg))
+            original_guard = (bundle / "core/guard.json").read_text()
+
+            # Exercise the exact on-node access writer without SSH or privilege changes.
+            script = installer.REMOTE_INSTALL_SCRIPT
+            compile(script, "<installer>", "exec")
+            access_writer = script[script.index('guard_py = str('):script.index('if pw.pw_uid != 0:')]
+            harness = """
+import base64, hashlib, ipaddress, json, os, pathlib, pwd, re, stat, sys
+req = json.load(sys.stdin)
+resolved_python = req["pythonPath"]
+user_home = pathlib.Path(req["userHome"])
+bundle_root = pathlib.Path(req["bundleRoot"])
+pubkey_line = req["publicKey"]
+guard_cfg = json.loads((bundle_root / "core/guard.json").read_text())
+pw = pwd.getpwuid(os.getuid())
+def install_file(dst, raw, mode):
+    dst.write_bytes(raw)
+    dst.chmod(mode)
+"""
+            harness += next(line for line in script.splitlines() if line.startswith("MANAGED_V4_CMD_RE = ")) + "\n"
+            def run(cmd):
+                masters = [json.loads(cmd[i + 1]) for i, opt in enumerate(cmd) if opt == "--additional-master"]
+                req = {"userHome": str(user_home), "bundleRoot": str(bundle), "publicKey": primary,
+                       "additionalMasters": masters, "pythonPath": node.get("pythonPath", "/usr/bin/python3")}
+                subprocess.run([sys.executable, "-I", "-B", "-c",
+                                harness + access_writer + "\n_update_user_authorized_keys_unprivileged()"],
+                               input=json.dumps(req), text=True, check=True, timeout=10)
+                return 0, "{}", ""
+
+            def apply(expected_status):
+                cfg.write_text(json.dumps({"nodes": [node]}))
+                rc, result = sync.sync_nodes(cfg, state, installer_runner=run)
+                self.assertEqual(rc, 0, result)
+                self.assertEqual(result["results"][0]["status"], expected_status)
+                self.assertEqual((bundle / "core/guard.json").read_text(), original_guard)
+                self.assertEqual(contract.compute_core_digest(bundle / "core"), payload["coreDigest"])
+                return authorized.read_text().splitlines()
+
+            baseline = apply("synced")
+            self.assertEqual(baseline[0], "# keep unrelated keys")
+            self.assertEqual(len(baseline), 2)
+            node["additionalMasters"] = [master]
+            added = apply("synced")
+            self.assertEqual(added[:2], baseline)
+            self.assertEqual(len(added), 3)
+            self.assertTrue(added[2].startswith('from="192.0.2.4,2001:db8::a",command="/usr/bin/python3 -I -B '))
+            self.assertTrue(added[2].endswith(
+                f'no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc {extra} oc-rpool-v4'))
+            guard = next(bundle.glob("guard-*.py"))
+            self.assertIn(str(guard), added[2])
+            self.assertEqual(guard.read_bytes(), (bundle / "core/guard.py").read_bytes())
+            self.assertEqual(json.loads(guard.with_suffix(".json").read_text()),
+                             {**json.loads(original_guard), "sourceIps": master["sourceIps"]})
+            if guard_user:
+                def invoke(path, ip, port=22022):
+                    cmd = " ".join("'" + arg + "'" for arg in (
+                        "/usr/bin/python3", "-I", "-B", str(bundle / "core/controller.py"), "preflight",
+                        guard_user.pw_dir + "/oc-remotedrv-preflight-access-check",
+                    ))
+                    proc = subprocess.run(
+                        ["/usr/bin/python3", "-I", "-B", str(path)], cwd=root,
+                        env={"SSH_CONNECTION": f"{ip} 32123 192.0.2.5 {port}", "SSH_ORIGINAL_COMMAND": cmd},
+                        user=guard_user.pw_uid, group=guard_user.pw_gid, extra_groups=[],
+                        input="{\n", text=True, capture_output=True, timeout=10,
+                    )
+                    # Deliberately malformed preflight input stops inside the *real* controller
+                    # before touching any cgroup, systemd unit, CLI or user home.
+                    self.assertEqual(proc.returncode, 126, proc.stderr)
+                    return proc.stderr.strip()
+
+                self.assertEqual(invoke(guard, "192.0.2.4"), "REMOTE_NODE_REJECTED_OR_STOP_UNKNOWN")
+                self.assertEqual(invoke(guard, "192.0.2.3"), "REMOTE_SSH_COMMAND_REJECTED")
+                self.assertEqual(invoke(guard, "192.0.2.4", 22), "REMOTE_SSH_COMMAND_REJECTED")
+                self.assertEqual(invoke(bundle / "core/guard.py", "192.0.2.4"), "REMOTE_SSH_COMMAND_REJECTED")
+                self.assertEqual(invoke(bundle / "core/guard.py", "192.0.2.3"), "REMOTE_NODE_REJECTED_OR_STOP_UNKNOWN")
+            self.assertEqual(apply("skipped_up_to_date"), added)
+            master["sourceIps"] = ["192.0.2.6"]
+            self.assertIn('from="192.0.2.6"', apply("synced")[2])
+            node.update(nodeOs="darwin", pythonPath="/opt/homebrew/bin/python3")
+            master["sourceIps"] = ["192.0.2.7"]
+            darwin = apply("synced")
+            self.assertEqual(len(darwin), 3)
+            for line in darwin[1:]:
+                self.assertIn('command="/opt/homebrew/bin/python3 -I -B ', line)
+            del node["nodeOs"], node["pythonPath"]
+            del node["additionalMasters"]
+            self.assertEqual(apply("synced"), baseline)
 
 
 if __name__ == "__main__":

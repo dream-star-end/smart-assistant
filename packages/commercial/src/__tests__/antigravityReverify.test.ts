@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

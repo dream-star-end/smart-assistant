@@ -20,7 +20,7 @@ import {
   recordRemoteDriverStartAttempt,
 } from './placement.js'
 import type { RemoteDriverRegistryEntry } from './registry.js'
-import { admitVerificationTurnBudget } from './verificationBudget.js'
+import { admitVerificationTurnBudget, type RemoteDriverVerificationPolicy } from './verificationBudget.js'
 import type {
   VerificationLaneCloseResult,
   VerificationSubLaneHandle,
@@ -135,6 +135,7 @@ function beginUnobservedWriteCheck(
 
 interface VerificationLaneContext {
   readonly deps: DriverVerificationExecutorDeps
+  readonly policy: RemoteDriverVerificationPolicy
   readonly run: VerificationRunInput
   readonly reg: RemoteDriverRegistryEntry
   readonly container: { readonly containerDbId: string; readonly dockerId: string }
@@ -237,7 +238,7 @@ export function createSubLaneOperations(ctx: VerificationLaneContext) {
       : undefined
     const placed = await placeRemoteDriverLane(
       {
-        uid: 3,
+        uid: ctx.policy.uid,
         containerDbId: ctx.container.containerDbId,
         dockerId: ctx.container.dockerId,
         canonicalModel: ctx.canonicalModel,
@@ -383,7 +384,9 @@ export function createSubLaneOperations(ctx: VerificationLaneContext) {
   ) => {
     ctx.checkCancelled()
     const requestId = verificationTurnRequestId(ctx.run.id, lane.caseLane, turnIndex)
-    await admitVerificationTurnBudget(ctx.deps.pool, { runId: ctx.run.id, requestId })
+    await admitVerificationTurnBudget(ctx.deps.pool, {
+      runId: ctx.run.id, requestId, runPolicy: ctx.policy, profileId: ctx.run.profileId,
+    })
 
     const snapshot = await ctx.verifyCatalog.assertFresh()
     const d = snapshot.resolve(ctx.canonicalModel)
@@ -393,7 +396,7 @@ export function createSubLaneOperations(ctx: VerificationLaneContext) {
     const dispatchId = randomUUID()
     const admit = await admitDispatchTx(ctx.deps.pool, {
       dispatchId,
-      userId: 3n,
+      userId: BigInt(ctx.policy.uid),
       sessionId: lane.binding.sessionKey,
       clientMessageId: requestId,
       agentId: 'main',
@@ -423,7 +426,7 @@ export function createSubLaneOperations(ctx: VerificationLaneContext) {
 
     const signed = ctx.deps.signer.signBundle(
       {
-        uid: 3,
+        uid: ctx.policy.uid,
         containerId: Number(lane.binding.containerDbId),
         connectionChallenge: `v4-verify-${ctx.run.id}`,
         canonicalModel: ctx.canonicalModel,
@@ -450,7 +453,7 @@ export function createSubLaneOperations(ctx: VerificationLaneContext) {
     await bindAuthorityTurnDispatch(ctx.deps.pool, {
       authorityTurnId: signed.payload.authorityTurnId,
       dispatchId: admit.dispatch.dispatchId,
-      userId: 3n,
+      userId: BigInt(ctx.policy.uid),
       sessionId: lane.binding.sessionKey,
       dispatchModel: ctx.canonicalModel,
       canonicalModel: ctx.canonicalModel,

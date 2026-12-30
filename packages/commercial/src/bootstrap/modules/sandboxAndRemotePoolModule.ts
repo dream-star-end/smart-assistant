@@ -27,6 +27,7 @@ import { getBaselineServer, type BaselineServer } from "../../compute-pool/basel
 import { getImagePromoteScheduler } from "../../compute-pool/imagePromote.js";
 import { initComputePool } from "../../compute-pool/poolInit.js";
 import { createRemoteHostChunkHooks } from "../../compute-pool/remoteHostChunkHooks.js";
+import { isCommercialRemotePoolEnabled } from "../../configRegistry/modelAvailability.js";
 import { isSystemActionsEnabled } from "../../configRegistry/workerRuntime.js";
 import { getPool } from "../../db/index.js";
 import { readPgChatProject } from "../../db/pgSessionsBackend.js";
@@ -312,14 +313,13 @@ export function createSandboxAndRemotePoolModule(args: {
         });
       }
 
-      const selfhostAuthorityReady =
+      const authorityReady =
         runtimeChannel === "v5" &&
-        isDogfoodEnv(flavorIdentity) &&
         ctx.modelAuthoritySigner &&
         authority.modelAuthorityProvisionRequired &&
         ctx.modelCatalogCache &&
         ctx.v3Deps;
-      ctx.codexCommissioning = selfhostAuthorityReady
+      ctx.codexCommissioning = authorityReady && isDogfoodEnv(flavorIdentity)
         ? new CodexCommissioning({
             pool: getPool(),
             preCheckRedis: ctx.preCheckRedis!,
@@ -328,11 +328,12 @@ export function createSandboxAndRemotePoolModule(args: {
             signer: ctx.modelAuthoritySigner!,
             loadUserModelAuthz: ctx.loadUserModelAuthz!,
             log: rootLogger.child({ subsys: "codexCommissioning" }),
-            containerSource: makeAdminCommissionContainerSource(ctx.v3Deps!),
+            containerSource: makeAdminCommissionContainerSource(ctx.v3Deps!, 3),
             legacyRetirementGate: ctx.legacyRetirementGate,
           })
         : undefined;
-      const v4ExecutorDeps = selfhostAuthorityReady
+      const commercialV4 = isProdEnv(flavorIdentity) && !!ctx.cc5Runtime && isCommercialRemotePoolEnabled(1);
+      const v4ExecutorDeps = authorityReady && (isDogfoodEnv(flavorIdentity) || commercialV4)
         ? {
             pool: getPool(),
             preCheckRedis: ctx.preCheckRedis!,
@@ -341,7 +342,7 @@ export function createSandboxAndRemotePoolModule(args: {
             signer: ctx.modelAuthoritySigner!,
             loadUserModelAuthz: ctx.loadUserModelAuthz!,
             log: rootLogger.child({ subsys: "remoteDriverV4" }),
-            containerSource: makeAdminCommissionContainerSource(ctx.v3Deps!),
+            containerSource: makeAdminCommissionContainerSource(ctx.v3Deps!, commercialV4 ? 1 : 3),
           }
         : undefined;
       ctx.v4ExecutorDeps = v4ExecutorDeps;

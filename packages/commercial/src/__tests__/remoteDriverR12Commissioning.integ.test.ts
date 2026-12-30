@@ -5,6 +5,7 @@
  */
 import { installMasterRemotePoolPorts } from '../bootstrap/remotePoolBindings.js'
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'

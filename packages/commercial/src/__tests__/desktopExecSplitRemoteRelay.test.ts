@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
+import { configRegistry } from '../configRegistry/index.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import {
@@ -35,6 +37,11 @@ import {
 } from '../ws/containerTransportKind.js'
 import { createMemoryDesktopTunnelOwnerStore } from '../ws/desktopTunnelOwnerStore.js'
 import { resetDesktopTunnelRegistryForTest } from '../ws/desktopTunnelRegistry.js'
+
+// These transport fixtures intentionally offer both local and remote Claude.
+configRegistry.applyDbSnapshot(new Map([
+  ['local_cc_disabled', { value: false, updatedBy: null, updatedAt: new Date(0).toISOString() }],
+]), 1n)
 
 function makeEntry(
   over: Partial<ModelCatalogEntry> & Pick<ModelCatalogEntry, 'entryId' | 'modelId'>,

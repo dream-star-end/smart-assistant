@@ -8,6 +8,7 @@ import { migrationSourceVersion } from "./helpers/migrationSource.js";
  * - `RemoteReleaseDrainCoordinator` cutover drain & timeout safety (`AC-5`)
  */
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
 import { execFile } from 'node:child_process'
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'

@@ -22,6 +22,7 @@
  *    rotating `auth_epoch`.
  */
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { test } from 'node:test'
 import {

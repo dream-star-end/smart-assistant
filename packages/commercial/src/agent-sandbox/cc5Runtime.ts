@@ -1,4 +1,6 @@
 /** Master wiring of the remote-pool lane runtime. OFF performs no configuration I/O. */
+import { commercialRemoteLanes, type CommercialLaneAccess } from './commercialRemoteLanes.js'
+import { isCommercialRemotePoolEnabled } from '../configRegistry/modelAvailability.js'
 import { remotePoolLane } from '../providers/remoteLane.js'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -207,6 +209,7 @@ export function createMasterCc5Runtime(
   input: {
     selfhost: boolean
     authorityReady: boolean
+    commercialAccess?: CommercialLaneAccess
     env: Cc5PolicyEnvironment & {
       OC_REMOTE_V4_DRAIN_SOCKET?: string
       OC_REMOTE_RELAY_MODE?: string
@@ -227,8 +230,10 @@ export function createMasterCc5Runtime(
     evidenceRoot?: string
   } = {},
 ): RemoteLaneRuntimePort | undefined {
-  if (!input.selfhost || !input.authorityReady || !hasAuthorizedRemotePoolV4Env(input.env))
-    return undefined
+  if (!input.authorityReady) return undefined
+  const commercialAccess = !input.selfhost && isCommercialRemotePoolEnabled()
+    ? input.commercialAccess : undefined
+  if (!commercialAccess && (!input.selfhost || !hasAuthorizedRemotePoolV4Env(input.env))) return undefined
 
   const reportRejected = (error: unknown): undefined => {
     if (fixture.rejected) fixture.rejected(error)
@@ -245,6 +250,8 @@ export function createMasterCc5Runtime(
     input.env.OC_REMOTE_RELAY_STATE_FILE?.trim() || DEFAULT_REMOTE_RELAY_STATE_FILE
   const secret = (input.egressSecret ?? input.env.OC_EGRESS_SECRET ?? '').trim()
 
+  // The personal external relay is single-UID. Never forward commercial calls there.
+  if (commercialAccess && rawMode && rawMode !== 'in-process') return undefined
   if (rawMode === 'external') {
     if (!sockPath || !secret) {
       return reportRejected(
@@ -303,18 +310,27 @@ export function createMasterCc5Runtime(
   const activePool = fixture.pool ?? getPool
   try {
     const drainSockEnv = input.env.OC_REMOTE_V4_DRAIN_SOCKET
-    if (drainSockEnv !== 'none' && (!fixture.create || typeof drainSockEnv === 'string')) {
+    if (!commercialAccess && drainSockEnv !== 'none' && (!fixture.create || typeof drainSockEnv === 'string')) {
       startRemoteReleaseDrainSocketServer(drainGate, {
         pool: activePool,
         socketPath: drainSockEnv || DEFAULT_REMOTE_V4_DRAIN_SOCKET,
       })
     }
-    return (fixture.create ?? createRemoteLaneRuntime)({
-      selfhost: true,
-      env: input.env,
-      financeFactory: input.financeFactory,
+    const financeFactory = input.financeFactory
+    const create = (uid?: number) => (fixture.create ?? createRemoteLaneRuntime)({
+      selfhost: input.selfhost,
+      ...(uid !== undefined ? { remotePoolV4: true } : {}),
+      env: uid === undefined ? input.env : {
+        ...input.env,
+        OC_REMOTE_POOL_V4_ENABLED: '1',
+        OC_SELFHOST_REMOTE_POOL_V4_UID: String(uid),
+      },
+      financeFactory,
       configuration: () => ({
-        baseRoot: fixture.baseRoot ?? BASE_ROOT,
+        // Keep the longest AF_UNIX path under the 100-byte runtime limit.
+        baseRoot: uid === undefined ? fixture.baseRoot ?? BASE_ROOT
+          : resolve(fixture.baseRoot ?? '/run/oc-rp', uid.toString(36)),
+        ...(uid !== undefined ? { ownerSlot: input.env.OC_SLOT } : {}),
         controllerPath,
         evidenceRoot: fixture.evidenceRoot ?? '/var/lib/openclaude/remote-native',
       }),
@@ -348,6 +364,7 @@ export function createMasterCc5Runtime(
         registerDrainRelay: (id, relay) => drainGate.registerRelay(id, relay),
       },
     })
+    return commercialAccess ? commercialRemoteLanes(commercialAccess, create) : create()
   } catch (error) {
     return reportRejected(error)
   }
@@ -379,10 +396,9 @@ export async function selectMasterCc5Backend(
   if (input.placement !== 'remote_pool') return undefined
   const lane = remotePoolLane(input.engine)
   if (
-    !selfhost ||
     !runtime ||
     !lane ||
-    !canUseRemotePoolV4(String(input.uid), env)
+    !(selfhost ? canUseRemotePoolV4(String(input.uid), env) : isCommercialRemotePoolEnabled(input.uid))
   ) {
     throw new Error('REMOTE_LANE_UNAVAILABLE')
   }
@@ -430,6 +446,7 @@ export async function selectMasterCc5Backend(
     backend = await runtime.ensureLane(laneRequest)
   }
   if (
+    (!selfhost && backend.kind !== 'remote-driver-v4') ||
     !isRemoteBackendAuthority({
       engine: input.engine,
       canonicalModel: input.canonicalModel,

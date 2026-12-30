@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto'
 import {
   PLATFORM_REASONING_EFFORTS, isCodexLocalPersistentModel, isCodexLocalUltraModel,
   remoteCodexBaseId, remoteCodexNativeAvailable, turnLanePolicy, remoteCodexServiceTiers, validateRemoteProbeSnapshot,
-  type RemoteCodexOptions,
+  REMOTE_DRIVER_BACKEND, type RemoteCodexOptions, type RemoteProbeSnapshot,
 } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { rootLogger } from '../logging/logger.js'
 import { loadRemoteDriverRegistry } from './remotePool/registry.js'
+import { verifyProfileReadyForV4 } from './remotePool/driftCoordinator.js'
 
 const log = rootLogger.child({ subsys: 'codex-remote-profile' })
 
@@ -75,6 +76,40 @@ export function projectCodexRemoteCapabilities(profile: Record<string, any>, ups
 }
 export function codexManifestHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
+/** A V4 offer may use only the current verified snapshot. Pending additions
+ * from a newer probe are intentionally not part of this model set. */
+export function verifiedCodexOfferProbe(profile: Record<string, any>): RemoteProbeSnapshot {
+  const reg = loadRemoteDriverRegistry().get('codex')
+  const manifest = profile.execution_manifest
+  if (!reg || profile.engine !== 'codex' || profile.driver_id !== reg.driverId ||
+      profile.engine_id !== reg.engineId || manifest?.backendKind !== REMOTE_DRIVER_BACKEND ||
+      manifest.driverDigest !== reg.driverDigest || manifest.coreDigest !== reg.coreDigest) {
+    throw new Error('CODEX_EXECUTION_NOT_READY')
+  }
+  const check = verifyProfileReadyForV4(profile, reg.driverDigest, reg.coreDigest)
+  if (!check.ready || check.snapshot.driverId !== reg.driverId || check.snapshot.engineId !== reg.engineId ||
+      check.snapshot.driverVersion !== reg.driverVersion || check.snapshot.source !== REMOTE_PROFILE_POLICIES.codex.source) {
+    throw new Error('CODEX_EXECUTION_NOT_READY')
+  }
+  return check.snapshot
+}
+
+export function projectCodexV4OfferCapabilities(probe: RemoteProbeSnapshot, upstream: string) {
+  const model = probe.models.find(m => m.upstreamModelId === upstream)
+  if (!model) throw new Error('CODEX_MODEL_NOT_OBSERVED')
+  // Ultra/Persistent stay turn-only, advertised independently via remoteCodexOptionsForProbe.
+  const supported = model.supportedEfforts.filter(e => e !== 'ultra' && e !== 'persistent')
+  const def = model.defaultEffort
+  if (new Set(supported).size !== supported.length ||
+      supported.some(e => !PLATFORM_REASONING_EFFORTS.some(level => level === e)) ||
+      (def !== null && !supported.includes(def))) throw new Error('CODEX_REASONING_PROFILE_INVALID')
+  return {
+    supports_vision: model.supportsVision,
+    reasoning: { supported, codex_model_default: def },
+    ccb: { capability_zero: false, supports_thinking: false },
+  }
 }
 
 /** V4 operates independently of the legacy segment-1 capability profile above.

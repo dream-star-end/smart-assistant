@@ -23,6 +23,7 @@ import {
   createRelayProxyServer,
   createVerificationHostFactory,
   readStoppedProof,
+  verificationWorkerPeer,
 } from './verificationWorkerHost.js'
 
 const rawWrite = process.stdout.write.bind(process.stdout)
@@ -105,6 +106,7 @@ export async function runVerificationWorkerMain(): Promise<void> {
       const laneId = String(msg.laneId ?? '')
       remotePoolNeed(LANE_ID_RE.test(laneId) && !lanes.has(laneId), 'VERIFICATION_LANE_ID_INVALID')
       const binding = msg.binding as RemotePoolBinding
+      const peerId = verificationWorkerPeer(binding)
       const barrierMode = msg.barrierMode === 'hold_until_release' ? 'hold_until_release' : 'none'
 
       const laneDir = join(runRootDir, laneId)
@@ -152,7 +154,7 @@ export async function runVerificationWorkerMain(): Promise<void> {
 
       const adapter = new RemoteEngineAdapter(
         {
-          peerId: 'verification-u3',
+          peerId,
           sessionKey: binding.sessionKey,
           executionBackend: remotePoolBackendOf(binding),
           agentId: 'main',

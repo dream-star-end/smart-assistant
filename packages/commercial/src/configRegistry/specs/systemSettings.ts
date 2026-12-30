@@ -70,7 +70,8 @@ const authorizedVerificationProfileBindingSchema = z.object({
 export const remoteDriverVerificationPolicySchema = z
   .object({
     version: z.literal(1),
-    uid: z.literal(3),
+    // VerificationBudget binds this to the *current* deployment's live owner.
+    uid: z.union([z.literal(1), z.literal(3)]),
     autoVerifyEnabled: z.boolean(),
     effort: z.literal('low'),
     maxPaidTurnsPerRun: z.number().int().min(1).max(200),

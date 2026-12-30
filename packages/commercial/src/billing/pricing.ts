@@ -19,7 +19,7 @@
  */
 
 import { Client } from "pg";
-import { isModelAvailable } from "../configRegistry/modelAvailability.js";
+import { allowsRemoteModel, isModelAvailable } from "../configRegistry/modelAvailability.js";
 import { COST_INDEX_BASELINE_MODEL_ID, isCc5TestModel, costXVsBaseline, isBoxGptWebModel, modelReasoningPolicy } from "@openclaude/protocol";
 import { isBoxGptWebAllowedUser } from "../cursor/access.js";
 import {
@@ -39,6 +39,7 @@ export type ModelVisibility = "public" | "admin" | "hidden";
 
 export interface ModelPricing {
   model_id: string;
+  placement?: "local" | "remote_pool";
   display_name: string;
   /** 每 1M input token 的定价,单位:分(人民币)。 */
   input_per_mtok: bigint;
@@ -121,6 +122,7 @@ export interface PublicModel {
 
 type RawRow = {
   model_id: string;
+  placement: string | null;
   display_name: string;
   input_per_mtok: string;
   output_per_mtok: string;
@@ -142,6 +144,7 @@ function rowToPricing(r: RawRow): ModelPricing {
   const vis = r.visibility as ModelVisibility;
   return {
     model_id: r.model_id,
+    ...(r.placement === "remote_pool" ? { placement: "remote_pool" as const } : {}),
     display_name: r.display_name,
     input_per_mtok: BigInt(r.input_per_mtok),
     output_per_mtok: BigInt(r.output_per_mtok),
@@ -231,14 +234,13 @@ export class PricingCache {
               p.cache_read_per_mtok::text  AS cache_read_per_mtok,
               p.cache_write_per_mtok::text AS cache_write_per_mtok,
               p.multiplier::text           AS multiplier,
-              EXISTS (
-                SELECT 1 FROM model_catalog c
-                 WHERE c.model_id = p.model_id AND c.state = 'active'
-              ) AS enabled,
+              c.model_id IS NOT NULL AS enabled,
+              c.placement,
               p.sort_order, p.visibility, p.extra_system_prompt, p.default_effort, p.updated_at,
               p.min_plan_code,
               sp.tier AS min_plan_tier
          FROM model_pricing p
+         LEFT JOIN model_catalog c ON c.model_id = p.model_id AND c.state = 'active'
          LEFT JOIN subscription_plans sp ON sp.code = p.min_plan_code`,
     );
     const next = new Map<string, ModelPricing>();
@@ -396,7 +398,8 @@ export class PricingCache {
    */
   listPublic(): PublicModel[] {
     return [...this.map.values()]
-      .filter((p) => p.enabled && isModelAvailable(p.model_id) && p.visibility === "public" && !isBoxGptWebModel(p.model_id) && !isCc5TestModel(p.model_id))
+      .filter((p) => p.enabled && isModelAvailable(p.model_id) && p.visibility === "public" &&
+        allowsRemoteModel(p.model_id, p.placement) && !isBoxGptWebModel(p.model_id) && !isCc5TestModel(p.model_id))
       .sort((a, b) => a.sort_order - b.sort_order)
       .map(this.toPublicModel);
   }
@@ -428,6 +431,7 @@ export class PricingCache {
     return [...this.map.values()]
       .filter((p) => {
         if (!p.enabled || !isModelAvailable(p.model_id)) return false;
+        if (!allowsRemoteModel(p.model_id, p.placement, args)) return false;
         if (isCc5TestModel(p.model_id)) return false; // retired task model, independent of legacy flags
         if (isBoxGptWebModel(p.model_id)) {
           if (!isBoxGptWebAllowedUser(args.uid)) return false;

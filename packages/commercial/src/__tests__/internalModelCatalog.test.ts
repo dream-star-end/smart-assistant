@@ -15,6 +15,7 @@
  */
 
 import assert from "node:assert/strict";
+import "./helpers/selfhostRemoteModels.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { describe, test } from "node:test";

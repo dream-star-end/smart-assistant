@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -129,6 +130,30 @@ def normalize_managed_ssh_public_key(raw_pubkey: str) -> str:
     if len(decoded) < 16:
         raise ValueError("Decoded SSH public key blob is too short")
     return f"{key_type} {key_b64} {KEY_COMMENT}"
+
+
+def normalize_additional_masters(entries: Any, primary_key: str = "") -> List[Dict[str, Any]]:
+    """Only explicitly pinned, independent execution identities. Never adopt old node keys."""
+    if not isinstance(entries, list) or len(entries) > 8:
+        raise ValueError("Expected up to eight additionalMasters")
+    seen = {normalize_managed_ssh_public_key(primary_key)} if primary_key else set()
+    normalized = []
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"publicKey", "sourceIps"}:
+            raise ValueError("Expected additional master with publicKey and sourceIps")
+        if not isinstance(entry["publicKey"], str):
+            raise ValueError("Expected SSH public key")
+        public_key = normalize_managed_ssh_public_key(entry["publicKey"])
+        if public_key in seen:
+            raise ValueError("Repeated master SSH key")
+        seen.add(public_key)
+        ips = entry["sourceIps"]
+        if not isinstance(ips, list) or not 1 <= len(ips) <= 8:
+            raise ValueError("Expected 1-8 explicit master IPs")
+        if any(not isinstance(ip, str) or "%" in ip for ip in ips):
+            raise ValueError("Expected literal master IPs without scope IDs")
+        normalized.append({"publicKey": public_key, "sourceIps": sorted({str(ipaddress.ip_address(ip)) for ip in ips})})
+    return normalized
 
 
 def is_managed_v4_authorized_key_line(line: str) -> bool:
@@ -455,7 +480,7 @@ def ensure_host_exec_keydir(key_dir: Path, key_id: str) -> Dict[str, str]:
 
 
 REMOTE_INSTALL_SCRIPT = r"""
-import base64, hashlib, json, os, pathlib, platform, pwd, re, stat, subprocess, sys, tempfile
+import base64, hashlib, ipaddress, json, os, pathlib, platform, pwd, re, stat, subprocess, sys, tempfile
 
 req = json.loads(sys.stdin.read())
 ctrl_sha = req["controllerSha256"]
@@ -539,12 +564,10 @@ for p in (pathlib.Path("/opt"), pathlib.Path("/opt/openclaude"), base_root, bund
     os.chown(p, 0, 0)
     os.chmod(p, 0o755)
 
-for rel, spec in sorted(files.items()):
-    dst = bundle_root / rel
-    raw = base64.b64decode(spec["b64"], validate=True)
+def install_file(dst, raw, mode):
     fd, tmp_s = tempfile.mkstemp(prefix="." + dst.name + ".", dir=str(dst.parent))
     try:
-        os.fchmod(fd, int(spec["mode"]))
+        os.fchmod(fd, mode)
         os.fchown(fd, 0, 0)
         with os.fdopen(fd, "wb") as f:
             f.write(raw)
@@ -554,6 +577,9 @@ for rel, spec in sorted(files.items()):
     finally:
         if os.path.exists(tmp_s):
             os.unlink(tmp_s)
+
+for rel, spec in sorted(files.items()):
+    install_file(bundle_root / rel, base64.b64decode(spec["b64"], validate=True), int(spec["mode"]))
 
 actual_ctrl_sha = hashlib.sha256((bundle_root / "core/controller.py").read_bytes()).hexdigest()
 assert actual_ctrl_sha == ctrl_sha, f"Controller sha mismatch: {actual_ctrl_sha} != {ctrl_sha}"
@@ -581,19 +607,7 @@ guard_cfg = {
 if node_os == "darwin":
     guard_cfg["os"] = "darwin"
     guard_cfg["pythonPath"] = resolved_python
-guard_json_path = bundle_root / "core/guard.json"
-fd, tmp_g = tempfile.mkstemp(prefix=".guard.json.", dir=str(bundle_root / "core"))
-try:
-    os.fchmod(fd, 0o644)
-    os.fchown(fd, 0, 0)
-    with os.fdopen(fd, "wb") as f:
-        f.write((json.dumps(guard_cfg, indent=2) + "\n").encode("utf-8"))
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp_g, guard_json_path)
-finally:
-    if os.path.exists(tmp_g):
-        os.unlink(tmp_g)
+install_file(bundle_root / "core/guard.json", (json.dumps(guard_cfg, indent=2) + "\n").encode(), 0o644)
 
 for bdir in (bundle_root / "core", bundle_root / "drivers"):
     bst = bdir.lstat()
@@ -611,14 +625,38 @@ ALLOWED_KEY_TYPES = {
     "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
     "ssh-rsa", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
 }
-if "\n" in pubkey_line or "\r" in pubkey_line or "\x00" in pubkey_line:
-    raise RuntimeError("Invalid control character in publicKey")
-pub_parts = pubkey_line.strip().split()
-if len(pub_parts) < 2 or pub_parts[0] not in ALLOWED_KEY_TYPES:
-    raise RuntimeError("Unsupported or malformed SSH public key")
-if len(base64.b64decode(pub_parts[1], validate=True)) < 16:
-    raise RuntimeError("SSH public key material too short")
-canonical_pub = f"{pub_parts[0]} {pub_parts[1]} oc-rpool-v4"
+def forced_line(key, guard, ips=None):
+    if "\n" in key or "\r" in key or "\x00" in key:
+        raise RuntimeError("Invalid control character in publicKey")
+    parts = key.strip().split()
+    if len(parts) < 2 or parts[0] not in ALLOWED_KEY_TYPES:
+        raise RuntimeError("Unsupported or malformed SSH public key")
+    if len(base64.b64decode(parts[1], validate=True)) < 16:
+        raise RuntimeError("SSH public key material too short")
+    origin = f'from="{",".join(ips)}",' if ips else ""
+    return (
+        f'{origin}command="{resolved_python} -I -B {guard}",'
+        f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc "
+        f"{parts[0]} {parts[1]} oc-rpool-v4"
+    )
+
+forced_lines = [forced_line(pubkey_line, guard_py)]
+seen_keys = {pubkey_line.split()[1]}
+for master in req.get("additionalMasters", []):
+    key = master["publicKey"]
+    ips = master["sourceIps"]
+    if not ips or any("%" in ip or str(ipaddress.ip_address(ip)) != ip for ip in ips):
+        raise RuntimeError("Expected literal source IPs")
+    key_id = key.split()[1]
+    if key_id in seen_keys:
+        raise RuntimeError("Repeated master key")
+    seen_keys.add(key_id)
+    # Never widen the primary guard. Independent guard copies are outside the pinned core,
+    # point to the same controllers and can only be reached via the source-bound forced key.
+    guard = bundle_root / ("guard-" + hashlib.sha256(key_id.encode()).hexdigest() + ".py")
+    forced_lines.append(forced_line(key, guard, ips))
+    install_file(guard, pathlib.Path(guard_py).read_bytes(), 0o755)
+    install_file(guard.with_suffix(".json"), json.dumps({**guard_cfg, "sourceIps": ips}).encode(), 0o644)
 
 def _update_user_authorized_keys_unprivileged():
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -662,11 +700,9 @@ def _update_user_authorized_keys_unprivileged():
                     or bool(MANAGED_V4_CMD_RE.search(ln.strip()))
                 )
             ]
-            forced_line = (
-                f'command="{resolved_python} -I -B {guard_py}",'
-                f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc {canonical_pub}"
-            )
-            new_lines = [*preserved, forced_line]
+            if any(seen_keys.intersection(ln.split()) for ln in preserved if not ln.lstrip().startswith("#")):
+                raise RuntimeError("Managed master key also present in unmanaged authorized_keys")
+            new_lines = [*preserved, *forced_lines]
             tmp_name = f".authorized_keys.{os.getpid()}.{base64.urlsafe_b64encode(os.urandom(6)).decode('ascii')}.tmp"
             wflags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
             tfd = os.open(tmp_name, wflags, 0o600, dir_fd=ssh_fd)
@@ -780,6 +816,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=22)
     parser.add_argument("--ssh-user", default="box")
     parser.add_argument("--source-ip", action="append", default=[], help="Allowed master client IP(s)")
+    parser.add_argument("--additional-master", action="append", type=json.loads, default=[],
+                        help="Independent execution master JSON: publicKey and literal sourceIps")
     parser.add_argument("--key-dir", default="/etc/openclaude/remote-pool-keys")
     parser.add_argument("--key-id", default="rpoolv4")
     parser.add_argument("--public-key", default="", help="Explicit SSH public key if not preparing host keys locally")
@@ -818,6 +856,7 @@ def main() -> int:
             raise RuntimeError("Either --prepare-host-keys or --public-key is required")
         pubkey = normalize_managed_ssh_public_key(args.public_key)
     payload["publicKey"] = pubkey
+    payload["additionalMasters"] = normalize_additional_masters(args.additional_master, pubkey)
 
     remote_cmd_str = build_remote_bootstrap_command(args.use_sudo, args.node_os, args.python_path, REMOTE_INSTALL_SCRIPT)
     full_cmd = [*shlex.split(args.admin_ssh), remote_cmd_str]

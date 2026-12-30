@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { findRouteProviderForModel, turnLanePolicy } from "@openclaude/protocol";
 import { readRemoteCodexOptions } from "../../account-pool/codexRemoteProfile.js";
-import { resolveRemotePoolV4Gate } from "../../account-pool/remotePool/remotePoolV4Gate.js";
+import { isCommercialRemotePoolEnabled, resolveRemotePoolV4Gate } from "../../account-pool/remotePool/remotePoolV4Gate.js";
 import { getPool } from "../../db/index.js";
 import { projectLockedModels, projectPublicModels } from "../../billing/modelPublicProjection.js";
 import {
@@ -150,7 +150,9 @@ export async function serveListPublicModels(
       ? await loadPublicModelScope(deps, claims, snapshot.securityEpoch)
       : anonymousModelScope();
     const projectedModels = annotateUnconfiguredAntigravity(projectPublicModels(snapshot, effective, degraded));
-    if (claims && !desktopOnly && deps.isSelfhostV5 && resolveRemotePoolV4Gate(true, { uid: claims.sub })) {
+    if (claims && !desktopOnly && (deps.isSelfhostV5
+      ? resolveRemotePoolV4Gate(true, { uid: claims.sub })
+      : isCommercialRemotePoolEnabled(claims.sub))) {
       const twins = projectedModels.filter(m => turnLanePolicy(m.engine).remoteCodexOptions && m.placement === "remote_pool" && !m.degraded);
       if (twins.length) {
         try {

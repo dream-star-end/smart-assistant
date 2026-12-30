@@ -10,6 +10,7 @@ import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import type { RemotePoolProbeOutput, RemotePoolProbeSpec } from '@openclaude/gateway/remote-pool'
 import { type RemoteProbeSnapshot, validateRemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool } from 'pg'
+import { isCommercialDeployment, isCommercialRemotePoolEnabled } from '../../configRegistry/modelAvailability.js'
 import { configRegistry } from '../../configRegistry/index.js'
 import { defaultCutoverInFlightTracker as cutover } from '../../logging/cutoverInFlight.js'
 import {
@@ -332,6 +333,7 @@ export function startRemoteDriverDriftScheduler(
   )
   const lastNodeBundleSyncAt = new Map<string, number>()
   const allowDefaultBundleSyncer =
+    !isCommercialDeployment() &&
     deps.bundleSyncer === undefined &&
     deps.probeExecutor === undefined &&
     deps.probeHostFactory === undefined
@@ -355,6 +357,7 @@ export function startRemoteDriverDriftScheduler(
   const closing = () => stopped || cutover.isFencing()
   const tick = async (): Promise<void> => {
     if (stopped || configRegistry.get<boolean>('remote_driver_drift_disabled')) return
+    if (isCommercialDeployment() && !isCommercialRemotePoolEnabled(1)) return
     const suiteDigest = deps.suiteDigest ?? computeProductionConformanceSuiteDigest()
 
     await reapExpiredDriverVerificationRuns(deps.pool)
@@ -718,6 +721,8 @@ export function startRemoteDriverDriftScheduler(
         'REMOTE_VERIFICATION_PROFILE_NOT_AUTHORIZED',
         'REMOTE_VERIFICATION_MODEL_NOT_ALLOWED',
         'REMOTE_VERIFICATION_DAILY_RUN_CAP_EXCEEDED',
+        'REMOTE_VERIFICATION_POLICY_NOT_AUTHORIZED',
+        'REMOTE_VERIFICATION_SPONSOR_DENIED',
       ].includes(err.message)) {
         await completeProductionDriverVerificationRun(deps.pool, {
           runId: claimed.id,

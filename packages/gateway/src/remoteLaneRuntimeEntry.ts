@@ -47,6 +47,7 @@ const DEFAULT_LANE_OWNERSHIP: LaneOwnershipPort = Object.freeze({
 
 export function createRemoteLaneRuntime(input: {
   selfhost: boolean
+  remotePoolV4?: boolean
   env: Cc5PolicyEnvironment
   configuration: () => RuntimeOptions
   financeFactory: RemoteFinanceFactory
@@ -57,6 +58,7 @@ export function createRemoteLaneRuntime(input: {
 
 export function __createNonRootRemoteLaneRuntimeForTests(input: {
   selfhost: boolean
+  remotePoolV4?: boolean
   env: Cc5PolicyEnvironment
   configuration: () => RuntimeOptions
   financeFactory: RemoteFinanceFactory

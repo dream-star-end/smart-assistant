@@ -23,3 +23,5 @@ export function resolveRemotePoolV4Gate(
   if (opts?.uid === undefined || policy.allowedUids.length === 0) return true
   return policy.allowedUids.includes(String(opts.uid))
 }
+
+export { isCommercialRemotePoolEnabled } from '../../configRegistry/modelAvailability.js'

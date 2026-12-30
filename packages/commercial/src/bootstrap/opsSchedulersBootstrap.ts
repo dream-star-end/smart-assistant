@@ -35,6 +35,7 @@ import type { PreCheckRedis } from '../billing/preCheck.js'
 import { recoverRemoteNativeTurnBilling } from '../billing/remoteNativeTurnBilling.js'
 import { reclaimVanishedContainerOrphans } from '../billing/remoteOrphanReclaimer.js'
 import type { CommercialConfig } from '../config.js'
+import { isCommercialRemotePoolEnabled } from '../configRegistry/modelAvailability.js'
 import { shouldStartConfiguredScheduler } from '../configRegistry/schedulerGate.js'
 import { startConnectorSweeper } from '../connectors/sweeper.js'
 import { getPool } from '../db/index.js'
@@ -391,8 +392,9 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
   const { env, runtimeChannel, leaderBundle, trackScheduler, preCheckRedis, boxRemoteCleanup } =
     deps
   if (boxRemoteCleanup) {
-    const selfhostV5 = runtimeChannel === 'v5' &&
-      deps.flavorIdentity.status === 'ok' && deps.flavorIdentity.flavor === 'selfhost'
+    // Proof-based recovery must survive flag rollback: never mark a live
+    // v4 binding released solely because the local container disappeared.
+    const protectRemoteV4 = runtimeChannel === 'v5' && deps.flavorIdentity.status === 'ok'
     leaderBundle.add({
       name: 'finalizeReconciler',
       domain: 'shared',
@@ -418,7 +420,7 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
             intervalMs,
             thresholdMs,
             durableWaiverAgeMs,
-            protectFencedManual: selfhostV5,
+            protectFencedManual: protectRemoteV4,
             boxRecoveryFn: async () => {
               const results = await Promise.allSettled([
                 reconcileBoxBillingBatch(getPool(), 20, preCheckRedis),
@@ -432,7 +434,7 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
                   { limit: 20 },
                 ),
                 reclaimVanishedContainerOrphans({
-                  selfhostV5,
+                  selfhostV5: protectRemoteV4,
                   pool: getPool(),
                   log: rootLogger.child({ subsys: 'remoteOrphanReclaimer' }),
                 }),
@@ -780,7 +782,7 @@ function registerCronSelfhealAndDriftMembers(deps: CoreOpsLeaderMembersDeps): vo
   if (
     runtimeChannel === 'v5' &&
     flavorIdentity.status === 'ok' &&
-    flavorIdentity.flavor === 'selfhost' &&
+    (flavorIdentity.flavor === 'selfhost' || isCommercialRemotePoolEnabled(1)) &&
     deps.v4ExecutorDeps &&
     env.OC_REMOTE_DRIVER_DRIFT_DISABLED !== '1'
   ) {

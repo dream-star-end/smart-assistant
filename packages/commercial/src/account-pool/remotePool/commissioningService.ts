@@ -27,6 +27,7 @@ import {
   authorizeProfileInVerificationPolicy,
   loadVerificationPolicy,
   upsertVerificationPolicy,
+  verificationSponsorUid,
 } from './verificationBudget.js'
 import { syncProfileOffersCatalogState } from './verificationCatalog.js'
 import {
@@ -158,6 +159,10 @@ export class RemoteDriverV4CommissioningService {
     patch: Partial<Omit<RemoteDriverVerificationPolicy, 'version' | 'uid'>>,
     adminUid = 3,
   ): Promise<RemoteDriverVerificationPolicy> {
+    if (verificationSponsorUid() === 1) {
+      // Only a successful server probe can grant a profile a spending binding.
+      need(patch && patch.authorizedProfiles === undefined, 'REMOTE_VERIFICATION_POLICY_OVERRIDE_DENIED')
+    }
     return await upsertVerificationPolicy(this.deps.executorDeps.pool, patch, adminUid)
   }
 
@@ -340,6 +345,15 @@ export class RemoteDriverV4CommissioningService {
     guard?: ReverifyGuard,
   ): Promise<CutoverJobRecord> {
     need(UUID_RE.test(input.profileId), 'REMOTE_PROFILE_ID_INVALID')
+    const uid = verificationSponsorUid()
+    need((this.deps.executorDeps.containerSource.sponsorUid ?? 3) === uid && adminUid === uid,
+      'REMOTE_VERIFICATION_SPONSOR_DENIED')
+    if (uid === 1) {
+      // Require prior owner consent, also for manual commissioning. No per-job budget overrides.
+      need(input.maxCreditsPerRun === undefined && input.maxCreditsPerDay === undefined,
+        'REMOTE_VERIFICATION_POLICY_OVERRIDE_DENIED')
+      await this.getPolicy()
+    }
     if (guard) {
       need(input.action === 'reverify' && input.maxCreditsPerRun === undefined &&
         input.maxCreditsPerDay === undefined, 'REMOTE_VERIFICATION_POLICY_OVERRIDE_DENIED')
@@ -523,7 +537,7 @@ export class RemoteDriverV4CommissioningService {
       const container = await this.deps.executorDeps.containerSource()
       need(container !== null, 'REMOTE_VERIFICATION_CONTAINER_NOT_RUNNING')
       liveDockerId = container.dockerId
-      await reconcileStaleContainerLanes(pool, 3, container.dockerId, this.deps.recoveryFixtures)
+      await reconcileStaleContainerLanes(pool, adminUid, container.dockerId, this.deps.recoveryFixtures)
 
       const probed = await executeLiveRemoteDriverProbe(
         pool,

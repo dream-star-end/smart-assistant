@@ -8,6 +8,7 @@
  * 3. `remoteDriverReceiptV5.ts` + `remoteDriverTurnBilling.ts` optional `TurnReceiptV5`
  *    persistence/validation & Q1 pre-upgrade row backward compatibility.
  */
+import '../../../__tests__/helpers/selfhostRemoteModels.js'
 import { installMasterRemotePoolPorts } from '../../../bootstrap/remotePoolBindings.js'
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'

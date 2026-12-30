@@ -11,6 +11,7 @@
  * - Zero `process.env`, zero `syncIo`, zero `@openclaude/gateway/*` value imports,
  *   zero `emptyCatch`, zero `typeEscape`, zero `R3-special-case`.
  */
+import { isCommercialDeployment, isCommercialRemotePoolEnabled } from '../../configRegistry/modelAvailability.js'
 import { resolveRemotePoolV4Gate } from './remotePoolV4Gate.js'
 import type { Pool } from 'pg'
 import type { RemoteDriverAuthorityEngine, RequiredTurnCapabilities } from '@openclaude/protocol'
@@ -130,6 +131,9 @@ export async function placeSelfhostRemoteLaneOnce(
   if (deps.isShuttingDown?.()) {
     throw new Error('REMOTE_POOL_DRAINING_RETRY_LATER')
   }
+  if (isCommercialDeployment() && !isCommercialRemotePoolEnabled(request.uid)) {
+    throw new Error('REMOTE_LANE_UNAVAILABLE')
+  }
   deps.drainGate.assertAdmissionOpen()
 
   const pool = deps.getPool()
@@ -178,6 +182,7 @@ export async function placeSelfhostRemoteLaneOnce(
     }
   }
 
+  if (isCommercialDeployment()) throw new Error('REMOTE_LANE_UNAVAILABLE')
   const requestedEngine = request.engine
   if (requestedEngine !== undefined && !isLegacyRemoteEngine(requestedEngine)) {
     throw new Error('REMOTE_LANE_UNAVAILABLE')

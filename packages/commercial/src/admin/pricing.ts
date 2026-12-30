@@ -28,6 +28,7 @@ import { writeAdminAudit } from "./audit.js";
 import { safeEnqueueAlert } from "./alertOutbox.js";
 import { EVENTS } from "./alertEvents.js";
 import { EFFORT_ENUM, effortMetaForModel } from "./modelOps.js";
+import { isCommercialDeployment } from "../configRegistry/modelAvailability.js";
 
 export interface ModelPricingRowView {
   model_id: string;
@@ -294,6 +295,9 @@ export async function patchPricing(
     patch.display_name !== undefined ? normalizeDisplayName(patch.display_name) : undefined;
   const visibilityNorm =
     patch.visibility !== undefined ? normalizeVisibility(patch.visibility) : undefined;
+  // A public price would also remove the model from the per-user grants panel.
+  const publishingPublic = visibilityNorm === "public" && isCommercialDeployment();
+  if (publishingPublic && modelId.endsWith("-remote")) throw new RangeError("invalid_remote_model_visibility");
   const EFFORT_UNSET = Symbol("effort_unset");
   let effortNorm: string | null | typeof EFFORT_UNSET = EFFORT_UNSET;
   if (patch.default_effort !== undefined) {
@@ -330,6 +334,14 @@ export async function patchPricing(
       [modelId],
     );
     if (before.rows.length === 0) throw new PricingNotFoundError(modelId);
+    if (publishingPublic) {
+      const remote = await client.query(
+        `SELECT 1 FROM model_catalog
+          WHERE model_id = $1 AND placement = 'remote_pool' AND state <> 'retired' LIMIT 1`,
+        [modelId],
+      );
+      if (remote.rows.length) throw new RangeError("invalid_remote_model_visibility");
+    }
 
     // 0105 — 乐观并发:UI 带上读取时的 lock_version,中途被他人改过 → 409 防脏写(价格列
     // 即改即生效,脏写=直接改错线上计费,必须 fail-closed;整数比较无时间戳截断坑)。

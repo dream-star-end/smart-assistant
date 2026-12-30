@@ -10,6 +10,7 @@
  */
 
 import { remoteModelBase } from '../providers/engineRouting.js'
+import { isSelfhostDeployment } from '../configRegistry/modelAvailability.js'
 import {
   remotePoolKeyDirectory,
   remotePoolPublicKeyOverride,
@@ -278,6 +279,8 @@ export function remoteNodeExecKeyDir(keyId: string, baseKeyDir?: string): string
 export function resolveRemoteNodeIdentityFile(keyId: string): string {
   const byKeyId = remoteNodeKeyPath(keyId)
   if (existsSync(byKeyId)) return byKeyId
+  // The historic UID 3 workspace is not trusted on a multi-tenant master.
+  if (!isSelfhostDeployment()) throw new Error(`REMOTE_NODE_SSH_IDENTITY_MISSING:${keyId}`)
   const envIdentity = remotePoolIdentityPath()
   if (envIdentity && existsSync(envIdentity)) return envIdentity
   const cc5PinnedKey =

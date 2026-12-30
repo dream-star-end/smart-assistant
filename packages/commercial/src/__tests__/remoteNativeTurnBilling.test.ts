@@ -2,6 +2,7 @@
  * Run through scripts/test-mutex.sh commercial; no model, Redis or production DB calls.
  */
 import assert from 'node:assert/strict'
+import './helpers/selfhostRemoteModels.js'
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { test } from 'node:test'
 import { Pool } from 'pg'

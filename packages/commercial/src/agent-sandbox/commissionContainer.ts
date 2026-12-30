@@ -5,7 +5,8 @@ import { getV3ContainerStatus, type V3SupervisorDeps } from './v3supervisor.js'
  * a request-supplied container identity or the retired v2 columns. */
 export function makeAdminCommissionContainerSource(
   deps: V3SupervisorDeps,
-  uid = 3,
-): CommissionContainerSource {
-  return commissionContainerSource(() => getV3ContainerStatus(deps, uid))
+  uid: 1 | 3,
+): CommissionContainerSource & { readonly sponsorUid: 1 | 3 } {
+  const source = commissionContainerSource(() => getV3ContainerStatus(deps, uid))
+  return Object.assign(source, { sponsorUid: uid })
 }

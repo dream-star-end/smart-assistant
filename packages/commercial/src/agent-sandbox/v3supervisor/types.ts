@@ -156,7 +156,7 @@ export interface V3SupervisorDeps {
   };
   /** Dedicated Google Flow service-pool container uid; ONLY this uid receives `OC_FLOW_POOL_BROWSER_ENABLED=1`. */
   flowPoolUid?: number;
-  /** Personal test-only fresh container lane; omitted entirely while OFF. */
+  /** Optional remote pool; commercial bindings require a fresh per-user authorization. */
   cc5?: RemoteLaneRuntimePort;
   docker: Docker;
   pool: Pool;

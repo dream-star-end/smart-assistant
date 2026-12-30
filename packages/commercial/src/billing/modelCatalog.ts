@@ -37,7 +37,7 @@ import { cursorCredentialUids } from "../configRegistry/cursorSettings.js";
 import { modelUsageClass } from './modelCatalogUsage.js';
 import { createHash } from "node:crypto";
 import { configRegistry } from "../configRegistry/index.js";
-import { isModelAvailable, isSelfhostLocalCcDisabled } from "../configRegistry/modelAvailability.js";
+import { allowsRemoteModel, isModelAvailable, isSelfhostLocalCcDisabled } from "../configRegistry/modelAvailability.js";
 
 function isSelfhostRetiredLocalCcEntry(entry: ModelCatalogEntry): boolean {
   return isSelfhostLocalCcDisabled() && isLocalAnthropicEntry(entry);
@@ -545,7 +545,8 @@ export class ModelCatalogSnapshot {
         (membershipRequired &&
           scope.uid === 0 &&
           parseCursorCredentialUids(cursorCredentialUids()) === "all"));
-    const denied = scope.deniedModelIds?.has(canonical) === true;
+    const denied = scope.deniedModelIds?.has(canonical) === true ||
+      !allowsRemoteModel(canonical, entry?.placement, scope);
     const meetsPlan = pricing
       ? meetsMinPlan({
           minPlanCode: pricing.minPlanCode,
