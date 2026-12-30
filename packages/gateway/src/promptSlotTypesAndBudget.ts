@@ -160,21 +160,23 @@ export interface PromptSlotContext {
 export type { PromptSlot } from './contracts/platformPrompt.js'
 
 // ── 记忆与槽位注入预算(OCV5-840:按 UTF-8 字节限流,消除中文 3 倍膨胀)──
-export const SOUL_INJECT_SOFT_BYTES = 4 * 1024
-export const SOUL_INJECT_MAX_BYTES = 8 * 1024
+export const SOUL_INJECT_SOFT_BYTES = 8 * 1024
+export const SOUL_INJECT_MAX_BYTES = 16 * 1024
 export const MEMORY_INDEX_MAX_BYTES = 16 * 1024
 export const MEMORY_INDEX_INJECT_MAX_CHARS = MEMORY_INDEX_MAX_BYTES
 export const MEMORY_INDEX_INJECT_MAX_LINES = 150
-export const PROJECT_MEMORY_MAX_BYTES = 8 * 1024
+export const PROJECT_MEMORY_MAX_BYTES = 24 * 1024
 export const PROJECT_MEMORY_MAX_LINES = PROJECT_MEMORY_INDEX_MAX_LINES
-/** Tighter memory index budgets for swarm workers & project-bound sessions (expand on demand). */
-export const SWARM_MEMORY_INDEX_MAX_BYTES = 4 * 1024
-export const SWARM_PROJECT_MEMORY_MAX_BYTES = 2 * 1024
-export const PROJECT_SESSION_CORE_MEMORY_MAX_BYTES = 8 * 1024
-export const PROJECT_WORLD_STATE_MAX_BYTES = 1_500
-export const SKILLS_DESCRIPTION_MAX_CHARS = 160
-export const SKILLS_SLOT_MAX_BYTES = 3_600
-export const PROMPT_TOTAL_MAX_BYTES = 52_000
+/** Workers still get shorter indexes; a project no longer halves the regular Core index. */
+export const SWARM_MEMORY_INDEX_MAX_BYTES = 8 * 1024
+export const SWARM_PROJECT_MEMORY_MAX_BYTES = 8 * 1024
+export const PROJECT_SESSION_CORE_MEMORY_MAX_BYTES = MEMORY_INDEX_MAX_BYTES
+export const PROJECT_WORLD_STATE_MAX_BYTES = 4 * 1024
+export const SKILLS_DESCRIPTION_MAX_CHARS = 320
+// Room for the full 12/4/6 selection even with CJK descriptions and long names.
+export const SKILLS_SLOT_MAX_BYTES = 24 * 1024
+// Leave room below the 96 KiB argv transport for the current input or its reference.
+export const PROMPT_TOTAL_MAX_BYTES = 80 * 1024
 export { USER_PROFILE_INJECT_MAX_CHARS } from './contracts/platformPrompt.js'
 export const PROJECT_INSTRUCTIONS_START = '<!-- oc-project-instructions:start -->'
 export const PROJECT_INSTRUCTIONS_END = '<!-- oc-project-instructions:end -->'

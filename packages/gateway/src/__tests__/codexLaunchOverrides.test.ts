@@ -198,7 +198,7 @@ describe('CODEX_PREAMBLE', () => {
     assert.ok(cliUiIdx > skillViewUiIdx, 'skill_view("intelligent-ui") must precede oc-system skill ui')
     assert.ok(cliOpenUiIdx > skillViewOpenUiIdx, 'skill_view("openui") must precede oc-system skill openui')
     assert.match(CODEX_PREAMBLE, /no\s+Bash\s+or\s+`\|\s*head`\s+truncation/i)
-    assert.match(CODEX_PREAMBLE, /<6KB/)
+    assert.match(CODEX_PREAMBLE, /Read UI guides in full/i)
     assert.match(CODEX_PREAMBLE, /without duplicating[\s\S]*?Markdown table/i)
   })
 })
@@ -265,10 +265,19 @@ describe('buildCodexLaunchOverrides', () => {
       assert.doesNotMatch(a.instructionsContent, /## 当前索引|## 委派可用型号/)
       assert.equal(a.instructionsContent, b.instructionsContent)
       assert.equal(a.collaborationIndex?.file, join(dir, 'collaborators.md'))
-      assert.ok(a.argvOverrides.includes('tool_output_token_limit=8000'))
+      assert.deepEqual(
+        a.argvOverrides.filter(arg => arg.startsWith('tool_output_token_limit=')),
+        ['tool_output_token_limit=24000'],
+      )
       assert.ok(a.collaborationIndex?.content)
       assert.ok(!a.collaborationIndex.content.includes('private-token'))
-      for (const override of [{ assistantOrchestrator: true }, { localShell: false }, { readOnly: true }, { model: 'gpt-6.2-sol' }]) {
+      for (const override of [
+        { assistantOrchestrator: true },
+        { localShell: false },
+        { readOnly: true },
+        { model: 'gpt-6.2-sol' },
+        { agentId: 'stage-triage' }, // platform MCP omitted
+      ]) {
         const other = await buildCodexLaunchOverrides({ ...ctx, ...override })
         assert.equal(other.collaborationIndex, undefined)
         assert.ok(!other.argvOverrides.some(arg => arg.includes('tool_output_token_limit')))
@@ -277,6 +286,7 @@ describe('buildCodexLaunchOverrides', () => {
     })
     const standard = await withEnv({ OC_SELFHOST_ENGINE_LOCAL_TURNS: '0' }, () => buildCodexLaunchOverrides(ctx))
     assert.equal(standard.collaborationIndex, undefined)
+    assert.ok(!standard.argvOverrides.some(arg => arg.startsWith('tool_output_token_limit=')))
     assert.doesNotMatch(standard.instructionsContent, /OC_COLLABORATORS_FILE/)
   })
 

@@ -30,8 +30,8 @@ import { paths } from './paths.js'
 import type { ProjectFileLocations } from './authorityPaths.js'
 import { BOARD_PROJECT_ID_RE } from './projectContext.js'
 
-export const PROJECT_MEMORY_INDEX_MAX_CHARS = 8 * 1024
-export const PROJECT_MEMORY_INDEX_MAX_LINES = 80
+export const PROJECT_MEMORY_INDEX_MAX_CHARS = 24 * 1024
+export const PROJECT_MEMORY_INDEX_MAX_LINES = 200
 export const PROJECT_MEMORY_INDEX_MARKER = '<!-- oc-project-memdir-index v1 -->'
 export const PROJECT_CANDIDATES_INDEX_MARKER = '<!-- oc-project-candidates-index v1 -->'
 

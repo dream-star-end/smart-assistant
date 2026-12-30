@@ -1,4 +1,5 @@
 import { Download, FileText, FolderOpen, X } from "lucide-react";
+import { PROJECT_INSTRUCTIONS_MAX_CHARS as INSTRUCTIONS_MAX } from "@openclaude/protocol/taskboardTypes";
 import { useEffect, useId, useRef, useState } from "react";
 import { useClientEnv } from "../hooks/useClientEnv";
 import { useDesktopRelease } from "../hooks/useDesktopRelease";
@@ -8,7 +9,6 @@ import { cn } from "../lib/utils";
 import { Button, Field, IconButton, Input, Modal, SegmentedControl, Textarea, useToast } from "./ui";
 
 const NAME_MAX = 60;
-const INSTRUCTIONS_MAX = 4000;
 const FILES_MAX = 20;
 /** 本机文件夹项目名称留空时的占位名；选好文件夹后改成文件夹名。 */
 export const LOCAL_FOLDER_PLACEHOLDER_NAME = "本机项目";

@@ -61,8 +61,12 @@ describe("ProjectSettingsDialog", () => {
   test("字数超限禁用保存", () => {
     renderDialog();
     const textarea = screen.getByLabelText("项目指令");
-    fireEvent.change(textarea, { target: { value: "x".repeat(4001) } });
-    expect(screen.getByText("4001 / 4000")).toBeTruthy();
+    const instructions = "规".repeat(12_000);
+    fireEvent.change(textarea, { target: { value: instructions } });
+    expect(screen.getByText("12000 / 12000")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+    fireEvent.change(textarea, { target: { value: `${instructions}多` } });
+    expect(screen.getByText("12001 / 12000")).toBeTruthy();
     expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
   });
 
@@ -243,7 +247,7 @@ describe("ProjectSettingsDialog", () => {
 
   test("字数计数与标签同行，不再被 footer 遮住（PS-06）", () => {
     renderDialog();
-    const counter = screen.getByText("5 / 4000");
+    const counter = screen.getByText("5 / 12000");
     expect(counter.closest("label")).not.toBeNull();
   });
 

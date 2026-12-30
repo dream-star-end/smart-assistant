@@ -10,6 +10,7 @@ import {
   isReadOnlyTurnEnv,
   loadMcpBatchServers,
 } from '../mcpBatchConfig.js'
+import { truncateDescription, unwrapCallToolResult } from '../mcpBatchHelpers.js'
 import {
   MAX_STEP_RESULT_BYTES,
   MAX_TOTAL_OUTPUT_BYTES,
@@ -73,7 +74,7 @@ const TOOLS = [
   },
   {
     name: 'big_text',
-    description: 'Return a text blob of requested byte size',
+    description: '文'.repeat(4094) + '🚀',
     inputSchema: {
       type: 'object',
       properties: { bytes: { type: 'number' } },
@@ -85,6 +86,14 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {} },
   },
 ];
+
+for (let i = 0; i < Number(process.env.MOCK_EXTRA_TOOLS || 0); i++) {
+  TOOLS.push({
+    name: 'extra_' + i,
+    description: '长'.repeat(4096),
+    inputSchema: { type: 'object', properties: {} },
+  });
+}
 
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + '\\n');
@@ -257,7 +266,7 @@ function runSpawnedCli(
     })
     let stdout = ''
     let stderr = ''
-    child.stdout.on('data', (chunk) => (stdout += String(chunk)))
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk))
     child.stderr.on('data', (chunk) => (stderr += String(chunk)))
     child.once('error', reject)
     child.once('close', (code) => done({ code, stdout, stderr }))
@@ -545,7 +554,48 @@ describe('OCV5-980 Step 2: oc-memory mcp-batch', () => {
     }
   })
 
-  test('hard limits: maxCalls, maxConcurrency, step/total timeouts, 16KiB step & 64KiB total truncation', async () => {
+  test('localized descriptions and structured results survive up to their respective limits', () => {
+    assert.equal(truncateDescription(`${'文'.repeat(4092)}🚀abc`), `${'文'.repeat(4092)}...`)
+    const room = MAX_STEP_RESULT_BYTES - Buffer.byteLength(JSON.stringify({ text: '' }))
+    const payload = { text: '界'.repeat(Math.floor(room / 3)) + 'x'.repeat(room % 3) }
+    const json = JSON.stringify(payload)
+    assert.equal(Buffer.byteLength(json), 64 * 1024)
+    assert.deepEqual(unwrapCallToolResult('mock', 'data', { structuredContent: payload }), payload)
+    assert.deepEqual(unwrapCallToolResult('mock', 'data', { content: [{ type: 'text', text: json }] }), payload)
+    const over = unwrapCallToolResult('mock', 'data', { structuredContent: { text: `${payload.text}x` } })
+    assert.ok(typeof over === 'string' && Buffer.byteLength(over) <= MAX_STEP_RESULT_BYTES)
+    assert.ok(over.endsWith(`[truncated: step result ${MAX_STEP_RESULT_BYTES + 1} bytes]`))
+    assert.doesNotMatch(over, /\uFFFD/)
+  })
+
+  test('--list-tools keeps valid JSON and all names when full definitions exceed the output budget', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-mcp-batch-catalog-'))
+    try {
+      const script = writeMockServerScript(dir)
+      const result = await runMcpBatch({
+        listToolsServerId: 'mock',
+        serverConfigs: new Map([['mock', {
+          id: 'mock', enabled: true, transport: 'stdio' as const, command: process.execPath,
+          args: [script], env: { MOCK_EXTRA_TOOLS: '32' },
+        }]]),
+      })
+      assert.equal(result.truncated, true)
+      assert.ok(result.totalBytes > MAX_TOTAL_OUTPUT_BYTES)
+      assert.ok(Buffer.byteLength(result.output) <= MAX_TOTAL_OUTPUT_BYTES)
+      const page = JSON.parse(result.output)
+      assert.equal(page.truncated, true)
+      assert.equal(page.totalBytes, result.totalBytes)
+      assert.match(page.notice, /omitted/)
+      assert.equal(page.tools.length, page.totalTools)
+      assert.equal(page.tools[0].inputSchema.type, 'object')
+      assert.equal(page.tools.at(-1).name, 'extra_31')
+      assert.equal(page.tools.at(-1).inputSchema, undefined)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('hard limits: maxCalls, maxConcurrency, step/total timeouts, step & total output truncation', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'oc-mcp-batch-limits-'))
     try {
       const serverScript = writeMockServerScript(dir)
@@ -616,33 +666,33 @@ describe('OCV5-980 Step 2: oc-memory mcp-batch', () => {
       )
       assert.ok(Date.now() - totalStart < 2000, 'total timeout should abort promptly')
 
-      // 5) Single-step 16 KiB truncation
+      // 5) One byte over the step budget must be explicitly marked.
+      const stepBytes = MAX_STEP_RESULT_BYTES + 1
       const stepTruncRes = await runMcpBatch({
         mcpConfigPath: cfgFile,
         script: `
-          const big = await mcp.call('mock', 'big_text', { bytes: 32000 });
-          return { len: big.length, hasMarker: big.includes('[truncated: step result 32000 bytes]') };
+          const big = await mcp.call('mock', 'big_text', { bytes: ${stepBytes} });
+          return { len: big.length, hasMarker: big.includes('[truncated: step result ${stepBytes} bytes]') };
         `,
       })
       const stepInfo = JSON.parse(stepTruncRes.output) as { len: number; hasMarker: boolean }
       assert.equal(stepInfo.hasMarker, true)
-      assert.ok(stepInfo.len <= MAX_STEP_RESULT_BYTES, `step len ${stepInfo.len} exceeded 16 KiB`)
+      assert.equal(stepInfo.len, MAX_STEP_RESULT_BYTES)
 
-      // 6) Total stdout 64 KiB truncation
+      // 6) Count UTF-8 bytes including print's newline, not UTF-16 code units.
+      const charsPerLine = (MAX_TOTAL_OUTPUT_BYTES / 4 - 1) / Buffer.byteLength('界')
+      const full = `for (let i = 0; i < 4; i++) print('界'.repeat(${charsPerLine}));`
+      const exact = await runMcpBatch({ mcpConfigPath: cfgFile, script: full })
+      assert.equal(exact.truncated, false)
+      assert.equal(Buffer.byteLength(exact.output), 256 * 1024)
       const totalTruncRes = await runMcpBatch({
         mcpConfigPath: cfgFile,
-        script: `
-          for (let i = 0; i < 100; i++) {
-            print('LINE_' + i + '_' + 'A'.repeat(1000));
-          }
-        `,
+        script: `${full} return '';`,
       })
       assert.equal(totalTruncRes.truncated, true)
-      assert.ok(totalTruncRes.totalBytes > MAX_TOTAL_OUTPUT_BYTES)
-      assert.ok(
-        Buffer.byteLength(totalTruncRes.output, 'utf8') <= MAX_TOTAL_OUTPUT_BYTES + 1,
-        'total output must fit within 64 KiB cap',
-      )
+      assert.equal(totalTruncRes.totalBytes, MAX_TOTAL_OUTPUT_BYTES + 1)
+      assert.ok(Buffer.byteLength(totalTruncRes.output) <= MAX_TOTAL_OUTPUT_BYTES)
+      assert.doesNotMatch(totalTruncRes.output, /\uFFFD/)
       assert.match(totalTruncRes.output, /\[truncated: total \d+ bytes\]/)
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -845,6 +895,9 @@ describe('OCV5-980 Step 2: oc-memory mcp-batch', () => {
 
       assert.equal(helpRes.code, 0, helpRes.stderr)
       assert.match(helpRes.stdout, /oc-memory mcp-batch --list-servers/)
+      assert.match(helpRes.stdout, /4096 chars\/description/)
+      assert.match(helpRes.stdout, /64 KiB cap\/step/)
+      assert.match(helpRes.stdout, /256 KiB cap total/)
 
       assert.equal(listServersRes.code, 0, listServersRes.stderr)
       assert.deepEqual(JSON.parse(listServersRes.stdout), { servers: ['demo'] })
@@ -852,10 +905,11 @@ describe('OCV5-980 Step 2: oc-memory mcp-batch', () => {
       assert.equal(listToolsRes.code, 0, listToolsRes.stderr)
       const toolsPayload = JSON.parse(listToolsRes.stdout) as {
         server: string
-        tools: Array<{ name: string }>
+        tools: Array<{ name: string; description: string }>
       }
       assert.equal(toolsPayload.server, 'demo')
       assert.ok(toolsPayload.tools.some((t) => t.name === 'get_item'))
+      assert.equal(toolsPayload.tools.find(t => t.name === 'big_text')?.description, `${'文'.repeat(4094)}🚀`)
 
       assert.equal(fileScriptRes.code, 0, fileScriptRes.stderr)
       assert.deepEqual(JSON.parse(fileScriptRes.stdout), { score: 90 })

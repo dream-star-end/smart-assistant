@@ -50,6 +50,19 @@ describe('PROJECT.md CAS (B2 single authority)', () => {
     assert.equal(loaded.instructions, 'use tables')
   })
 
+  it('preserves 12,000 characters across chat seed, bound edits and the next verified read', async () => {
+    const id = '11500000-1111-4111-8111-111111111111'
+    const seed = '源'.repeat(12_000)
+    const seeded = await seedProjectInstructionsIfEmpty(id, seed)
+    assert.equal(seeded.instructions, seed)
+    const updated = `${'新'.repeat(11_998)}末尾`
+    // Bound PROJECT.md historically clips overflow; unlike chat-project PATCH it does not reject it.
+    const saved = await writeProjectInstructions(id, `${updated}多`, seeded.version)
+    assert.ok(saved.ok)
+    assert.equal(saved.snapshot.instructions, updated)
+    assert.equal((await loadProjectContext(id)).instructions, updated)
+  })
+
   it('tampered PROJECT.md is not loaded for the next run', async () => {
     const id = '33333333-3333-4333-8333-333333333333'
     const first = await writeProjectInstructions(id, 'canonical', 0)

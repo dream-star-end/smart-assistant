@@ -27,20 +27,22 @@ const project = (content: string) => ({ name: 'PROJECT_MEMORY', content })
 const pressure = (size: number) => [{ name: 'AGENTS', content: 'x'.repeat(size) }, project(memory)]
 const bytes = (slots: { content: string }[]) => Buffer.byteLength(slots.map(s => s.content).join(SEPARATOR))
 
-test('C03: 52,000 B is a degradation target: cut the index, not the rules or either state', () => {
-  assert.equal(PROMPT_TOTAL_MAX_BYTES, 52_000)
-  assert.equal(bytes(pressure(46_300)), 52_695)
+test('C03: 80 KiB is a degradation target: cut the index, not the rules or either state', () => {
+  assert.equal(PROMPT_TOTAL_MAX_BYTES, 80 * 1024)
+  const exact = PROMPT_TOTAL_MAX_BYTES - bytes(pressure(0))
+  assert.equal(bytes(pressure(exact)), PROMPT_TOTAL_MAX_BYTES)
+  assert.deepEqual(enforceGlobalPromptBudget(pressure(46_300), -1, PROMPT_TOTAL_MAX_BYTES).degradedSteps, [])
   for (const [size, steps] of [
-    [45_605, []],
-    [45_606, ['project_memory_half']],
-    [46_300, ['project_memory_half']],
-    [49_800, ['project_memory_half', 'project_memory_dropped']],
-    [52_700, ['project_memory_half', 'project_memory_dropped', 'protected_over_budget']],
+    [exact, []],
+    [exact + 1, ['project_memory_half']],
+    [exact + 695, ['project_memory_half']],
+    [PROMPT_TOTAL_MAX_BYTES - 2_200, ['project_memory_half', 'project_memory_dropped']],
+    [PROMPT_TOTAL_MAX_BYTES + 700, ['project_memory_half', 'project_memory_dropped', 'protected_over_budget']],
   ] as const) {
     const slots = pressure(size)
     const result = enforceGlobalPromptBudget(slots, -1, PROMPT_TOTAL_MAX_BYTES)
     assert.deepEqual(result.degradedSteps, steps)
-    assert.equal(bytes(result.slots) > PROMPT_TOTAL_MAX_BYTES, size === 52_700)
+    assert.equal(bytes(result.slots) > PROMPT_TOTAL_MAX_BYTES, size > PROMPT_TOTAL_MAX_BYTES)
     assert.deepEqual(result.slots[0], slots[0])
     const text = result.slots[1]!.content
     assert.ok(text.startsWith(header) && text.endsWith(state))
@@ -162,7 +164,7 @@ test('C03 + C04: rollback reproduces the original lossy trim and unconditional t
     else process.env.OC_CONTEXT_GOVERNANCE = previous
   })
   process.env.OC_CONTEXT_GOVERNANCE = 'projectState=off,toolClaims=off'
-  const old = enforceGlobalPromptBudget(pressure(46_300), -1, PROMPT_TOTAL_MAX_BYTES)
+  const old = enforceGlobalPromptBudget(pressure(46_300), -1, 52_000)
   assert.equal(bytes(old.slots), 49_477)
   assert.doesNotMatch(old.slots[1]!.content, /NEW-VALID|OLD-INVALID/)
   const hints = enforceGlobalPromptBudget([skills, assets], -1, 600, [])

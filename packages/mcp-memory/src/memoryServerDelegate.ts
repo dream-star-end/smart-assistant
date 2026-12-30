@@ -14,7 +14,14 @@ import {
   rewriteSelfDelegateErrorForMcp,
 } from './delegateArgs.js'
 import { delegateResumeIdempotencyKey } from './delegateStartCli.js'
-import { formatDelegateFanoutRunning, resolveCursorFastWaitMs, runCursorDelegateFastPath, type FanoutCursorItem, type FormattedDelegateResult } from './delegateCursorFastPath.js'
+import {
+  delegateLeaderResultBudget,
+  formatDelegateFanoutRunning,
+  resolveCursorFastWaitMs,
+  runCursorDelegateFastPath,
+  type FanoutCursorItem,
+  type FormattedDelegateResult,
+} from './delegateCursorFastPath.js'
 import { formatSendToAgentStart } from './sendToAgent.js'
 import { CONSULT_INVOCATION_HEADER, describeDelegateTransportError, gatewayDelegateHeaders, gatewayBaseUrl, postJsonToGateway } from './gatewayClient.js'
 import { resolveConsultInvocationId } from './consultInvocation.js'
@@ -203,6 +210,7 @@ export async function handleRequestReview(s: McpMemorySession, args: {
 }
 
 async function handleAsyncDelegateTasks(s: McpMemorySession, tasks: FanoutTask[], deadlineAtMs?: number) {
+  const resultMaxChars = delegateLeaderResultBudget(tasks.length)
   const items = await Promise.all(
     tasks.map(async (t): Promise<FanoutCursorItem> => {
       const targetAgent = t.agentId || 'main'
@@ -210,6 +218,7 @@ async function handleAsyncDelegateTasks(s: McpMemorySession, tasks: FanoutTask[]
       try {
         const r = await runAsyncDelegateToAgent(s, targetAgent, {
           goal: t.goal,
+          resultMaxChars,
           deadlineAtMs,
           context: t.context,
           effort: t.effort,
@@ -266,6 +275,7 @@ async function runAsyncDelegateToAgent(
   targetAgent: string,
   args: {
     goal: string
+    resultMaxChars?: number
     deadlineAtMs?: number
     context?: string
     effort?: string
@@ -312,6 +322,7 @@ async function runAsyncDelegateToAgent(
   const fastWaitMs = resolveCursorFastWaitMs(s.ctx.env)
   return runCursorDelegateFastPath({
     fastWaitMs,
+    resultMaxChars: args.resultMaxChars,
     deadlineAtMs: args.deadlineAtMs,
     label: args.label,
     goal: args.goal,

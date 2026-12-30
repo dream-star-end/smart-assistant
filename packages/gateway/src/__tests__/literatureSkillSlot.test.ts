@@ -364,7 +364,7 @@ describe('buildSkillsSlot baseline overlay', () => {
     await withEnv({ OPENCLAUDE_BASELINE_SKILLS_DIR: baselineRoot }, async () => {
       const slot = await buildSkillsSlot({ agentId: 'prio-slot-test-agent' })
       assert.ok(slot)
-      // 平台核心桶配额放宽至 12（仍受 3600B 硬上限兜底）：priority 排序让 zz-core 排第一，共 12 个上榜，余 4 个折叠。
+      // 平台核心桶配额放宽至 12（仍受目录字节预算约束）：priority 排序让 zz-core 排第一，共 12 个上榜，余 4 个折叠。
       assert.match(slot!.content, /\*\*zz-core\*\*/)
       const entries = slot!.content.split('\n').filter((l) => l.startsWith('- **'))
       assert.equal(entries.length, 12)

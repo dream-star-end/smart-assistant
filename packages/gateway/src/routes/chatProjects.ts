@@ -20,6 +20,9 @@ import {
 } from '@openclaude/storage'
 import type { GatewayHttpIo } from './httpIo.js'
 
+// A JSON escape can use six bytes per UTF-16 code unit. Reserve space for metadata too.
+const PROJECT_WRITE_BODY_BYTES = CHAT_PROJECT_INSTRUCTIONS_MAX * 6 + 2 * 1024
+
 /** Returns true when the request was handled (a response was or will be sent). */
 export function handleChatProjectsHttp(io: GatewayHttpIo, req: IncomingMessage, res: ServerResponse, url: URL): boolean {
   // 侧栏聊天项目(与 /api/board/projects 看板无关)。浏览器直打 gateway,与 /api/sessions/list 同平面。
@@ -41,7 +44,7 @@ export function handleChatProjectsHttp(io: GatewayHttpIo, req: IncomingMessage, 
       ;(async () => {
         let data: { name?: unknown; instructions?: unknown; color?: unknown }
         try {
-          data = JSON.parse(await io.readBody(req, 16 * 1024))
+          data = JSON.parse(await io.readBody(req, PROJECT_WRITE_BODY_BYTES))
         } catch {
           io.sendJson(res, 400, { error: 'invalid JSON' })
           return
@@ -52,7 +55,7 @@ export function handleChatProjectsHttp(io: GatewayHttpIo, req: IncomingMessage, 
         }
         const instructions = parseChatProjectOptionalText(data.instructions, CHAT_PROJECT_INSTRUCTIONS_MAX)
         if ('invalid' in instructions) {
-          io.sendJson(res, 400, { error: 'instructions invalid (max 4000 chars)' })
+          io.sendJson(res, 400, { error: `instructions invalid (max ${CHAT_PROJECT_INSTRUCTIONS_MAX} chars)` })
           return
         }
         const color = parseChatProjectOptionalText(data.color, CHAT_PROJECT_COLOR_MAX)
@@ -118,7 +121,7 @@ export function handleChatProjectsHttp(io: GatewayHttpIo, req: IncomingMessage, 
           pinned?: unknown
         }
         try {
-          data = JSON.parse(await io.readBody(req, 16 * 1024))
+          data = JSON.parse(await io.readBody(req, PROJECT_WRITE_BODY_BYTES))
         } catch {
           io.sendJson(res, 400, { error: 'invalid JSON' })
           return
@@ -142,7 +145,7 @@ export function handleChatProjectsHttp(io: GatewayHttpIo, req: IncomingMessage, 
         if (hasInstructions) {
           const instructions = parseChatProjectOptionalText(data.instructions, CHAT_PROJECT_INSTRUCTIONS_MAX)
           if ('invalid' in instructions) {
-            io.sendJson(res, 400, { error: 'instructions invalid (max 4000 chars)' })
+            io.sendJson(res, 400, { error: `instructions invalid (max ${CHAT_PROJECT_INSTRUCTIONS_MAX} chars)` })
             return
           }
         }

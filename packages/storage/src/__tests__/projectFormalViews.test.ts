@@ -88,6 +88,27 @@ test('readonly facade and frozen context use one explicit formal root without ex
   ledger.close(); ledger.close()
   assert.throws(() => ledger.snapshot(projectId))
 })
+test('frozen official index retains ledger-matched entries beyond the former 80 lines and 8K characters', async t => {
+  const a = await authority()
+  const { db } = await seed(a, 'index')
+  try {
+    const insert = db.prepare('INSERT INTO tb_project_memory_official(project_id,slug,content_sha256,file,event_id,updated_at) VALUES(?,?,?,?,?,?)')
+    for (let i = 0; i < 96; i++) {
+      const slug = `entry-${i}.md`
+      const body = `---\nname: guide-${i}\ndescription: ${'x'.repeat(72)}\n---\nbody`
+      await writeFile(a.projectMemoryFile(projectId, slug), body)
+      insert.run(projectId, slug, hash(body), slug, randomUUID(), i + 2)
+    }
+  } finally { db.close() }
+  const ledger = openProjectFormalReadonly(a)
+  t.after(() => ledger.close())
+  const result = await loadFrozenProjectContext({ boardProjectId: projectId, formal: { paths: a, ledger } })
+  const index = result.officialMemoryIndex ?? ''
+  assert.ok(index.length > 8 * 1024)
+  assert.equal(index.match(/memory\/entry-\d+\.md/g)?.length, 96)
+  assert.doesNotMatch(index, /已截断/)
+})
+
 test('hash drift remains untrusted without read-time repair, conflict backups or locks', async t => {
   const a = await authority(); const seeded = await seed(a, 'original'); seeded.db.close()
   await writeFile(a.projectInstructionsFile(projectId), 'Synthetic changed PROJECT')

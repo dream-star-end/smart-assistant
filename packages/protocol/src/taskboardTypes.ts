@@ -123,6 +123,9 @@ export type AuthorKind = (typeof AUTHOR_KINDS)[number]
 
 // ── 实体 ────────────────────────────────────────────────────────────────────
 
+/** Chat project instructions and their bound PROJECT.md copy use the same UTF-16 length. */
+export const PROJECT_INSTRUCTIONS_MAX_CHARS = 12_000
+
 export interface Project {
   id: string
   /** 大写前缀,如 OCV5。创建后冻结,identifier 用它。 */

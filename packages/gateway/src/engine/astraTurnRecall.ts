@@ -41,7 +41,7 @@ function best(items: Hit[], reserves?: Reserve[], personal = false) {
 }
 
 function skillLine({ name, description, deliveryHint }: RecallSkill) {
-  const detail = deliveryHint ? label(deliveryHint) : `${label(description, 52)}（用 skill_view 加载）`
+  const detail = deliveryHint ? label(deliveryHint) : `${label(description, 256)}（用 skill_view 加载）`
   return `${label(name)} — ${detail}`
 }
 
@@ -201,7 +201,7 @@ export class AstraTurnRecall {
           const reuse = delivery?.semantic?.continuity && pointers.has(line)
           if (ids.has(id) || (!reuse && this.seen.has(id))) continue
           const suffix = `${start + body}\n${line}${end}`
-          if (Buffer.byteLength(suffix) > 1500) continue
+          if (Buffer.byteLength(suffix) > 4 * 1024) continue
           if (body && i >= primaryCount && fits && !fits(suffix)) continue
           body += `\n${line}`
           ids.add(id)

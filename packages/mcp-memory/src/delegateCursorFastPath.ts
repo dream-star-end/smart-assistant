@@ -57,15 +57,14 @@ export function resolveDelegateMcpBudgetMs(env?: NodeJS.ProcessEnv): number {
 }
 
 /**
- * 成员回传进队长工具结果的上限。数字与 gateway `teamMode.ts` 的审查证据对齐
- * (`REVIEW_EVIDENCE_ITEM_MAX_CHARS` / `REVIEW_EVIDENCE_TOTAL_MAX_CHARS`):
- * 单条正文最多 6000 字,多条按条数分摊后合计不超过 24000。
- * fan-out 最多 4 条,因此每条预算仍是 6000,四条正文合计正好顶到 24000。
+ * 队长直接阅读的成员正文；独立于 gateway teamMode 的审查证据预算。
+ * MCP fan-out 与 CLI wait 都先按批次分摊正文目标，再按单条上限截断一次。
+ * 产物路径、成员标签与续跑指引不计入正文，CLI 大批量仍保留每项最低可读长度。
  * 超出只截队长看到的工具文本(留开头和结尾,标出省略字数);
  * 成员会话、作业结果和产物文件里的原文不改、不删。
  */
-export const DELEGATE_LEADER_RESULT_ITEM_MAX_CHARS = 6000
-export const DELEGATE_LEADER_RESULT_TOTAL_MAX_CHARS = 24000
+export const DELEGATE_LEADER_RESULT_ITEM_MAX_CHARS = 12_000
+export const DELEGATE_LEADER_RESULT_TOTAL_MAX_CHARS = 24_000
 const DELEGATE_LEADER_RESULT_MIN_CHARS = 800
 
 /**
@@ -556,6 +555,7 @@ export async function runCursorDelegateFastPath(
   opts: {
     transport: CursorDelegateTransport
     fastWaitMs: number
+    resultMaxChars?: number
     deadlineAtMs?: number
     now?: () => number
     sleep?: (ms: number) => Promise<void>
@@ -592,7 +592,7 @@ export async function runCursorDelegateFastPath(
           ...(start.workspaceBranch ? { workspaceBranch: start.workspaceBranch } : {}),
           ...view.body,
         }
-        return formatDelegateHttpResult(view.httpStatus, mergedBody, opts.label)
+        return formatDelegateHttpResult(view.httpStatus, mergedBody, opts.label, opts.resultMaxChars)
       }
       // A running/queued round is healthy. Keep the model out of the wait loop.
     } catch (err) {

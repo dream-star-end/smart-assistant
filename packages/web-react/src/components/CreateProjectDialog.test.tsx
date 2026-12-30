@@ -33,6 +33,20 @@ describe("CreateProjectDialog", () => {
     expect(screen.getByRole("button", { name: "创建并开始" })).toBeEnabled();
   });
 
+  it("accepts 12,000 characters of project instructions but blocks the next character", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    render(<CreateProjectDialog open onOpenChange={() => {}} initialName="课题" onSubmit={onSubmit} />);
+    const field = screen.getByLabelText("项目指令");
+    const submit = screen.getByRole("button", { name: "创建并开始" });
+    const instructions = "规".repeat(12_000);
+    fireEvent.change(field, { target: { value: `${instructions}多` } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(field, { target: { value: instructions } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ instructions })));
+  });
+
   it("an empty name cannot be submitted", () => {
     const onSubmit = vi.fn();
     render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={onSubmit} />);

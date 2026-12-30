@@ -345,7 +345,7 @@ function skillFrecencyScore(
 function truncateSkillDescription(raw: string): string {
   const clean = raw.replace(/\s+/g, ' ').trim()
   if (clean.length <= SKILLS_DESCRIPTION_MAX_CHARS) return clean
-  return `${clean.slice(0, SKILLS_DESCRIPTION_MAX_CHARS - 1).trimEnd()}…`
+  return `${trimTrailingHighSurrogate(clean.slice(0, SKILLS_DESCRIPTION_MAX_CHARS - 1)).trimEnd()}…`
 }
 
 async function readLocalSkillUsageMapBestEffort() {
@@ -464,7 +464,7 @@ export async function buildSkillsSlotWithBudget(
   if (skillList.length === 0) return null
 
   // OCV5-840 三桶热度配额(根治用户技能过多挤出平台核心技能的 bug):
-  //   1. 平台核心桶 (<=6): 按 priority 降序、字母序稳排
+  //   1. 平台核心桶 (<=12): 按 priority 降序、字母序稳排
   //   2. 当前绑定项目桶 (<=4): 按 priority + 本地热度 Frecency 降序
   //   3. 用户热技能桶 (<=6): 按 priority + 本地热度 Frecency 降序(skillEvalDraft 优先保留)
   const nowMs = Date.now()
@@ -519,7 +519,7 @@ export async function buildSkillsSlotWithBudget(
   const userBucket = [...userAll].sort(sortByPriorityAndHeat).slice(0, bucketLimits.user)
 
   // Emit project -> platform -> user so platform & project buckets are never evicted by user skills
-  // if the 3,600B UTF-8 total slot cap is reached.
+  // if the UTF-8 slot cap is reached.
   const selected = [...projectBucket, ...platformBucket, ...userBucket]
 
   const canSearchSkills = hasMcpTool(ctx, 'skill_search') && hasMcpTool(ctx, 'skill_view')

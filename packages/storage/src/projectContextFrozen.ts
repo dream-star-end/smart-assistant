@@ -170,8 +170,6 @@ export async function loadFrozenProjectContext(opts: {
           expires: row.expires,
           deprecated: row.deprecated,
         })),
-        8 * 1024,
-        80,
       )
     } catch (error) {
       if (formal) throw error

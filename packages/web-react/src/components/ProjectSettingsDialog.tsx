@@ -1,3 +1,4 @@
+import { PROJECT_INSTRUCTIONS_MAX_CHARS as INSTRUCTIONS_MAX } from "@openclaude/protocol/taskboardTypes";
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { apiErrorMessage } from "../lib/api";
 import { PROJECT_COLORS } from "../lib/projectColors";
@@ -15,7 +16,6 @@ import { Alert, Button, Field, Input, Modal, SegmentedControl, Select, Tabs, Tex
 export { PROJECT_COLORS } from "../lib/projectColors";
 
 const NAME_MAX = 60;
-const INSTRUCTIONS_MAX = 4000;
 
 const SETTINGS_TABS = [
   { value: "settings", label: "设置" },
