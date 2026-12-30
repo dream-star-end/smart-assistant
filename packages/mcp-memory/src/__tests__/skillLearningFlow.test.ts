@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 
 const home = mkdtempSync(join(tmpdir(), 'oc-learning-'))
+// Exercise the independent opt-in contract outside personal selfhost.
+delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
 process.env.OPENCLAUDE_HOME = home
 process.env.OPENCLAUDE_BASELINE_SKILLS_DIR = join(home, 'baseline')
 const {

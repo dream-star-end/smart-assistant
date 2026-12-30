@@ -396,6 +396,7 @@ const LearningAction = Type.Union([
 const LearningSummary = Type.Object({
   enabled: Bool,
   autoMaintain: Type.Optional(Bool),
+  unified: Type.Optional(Bool),
   revision: LearningRevision,
   items: Type.Array(Type.Object({
     id: LearningId, name: Str, reason: Str,

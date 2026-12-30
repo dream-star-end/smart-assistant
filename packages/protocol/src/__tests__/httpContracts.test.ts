@@ -407,6 +407,9 @@ describe('httpContracts: 5 core REST domain schemas', () => {
     const view = { revision: 8, enabled: true, items: [entry] }
     assert.ok(Value.Check(get.response, view))
     assert.ok(Value.Check(get.response, { ...view, autoMaintain: true }))
+    assert.ok(Value.Check(get.response, { ...view, unified: true, autoMaintain: true }))
+    assert.equal(Value.Check(get.response, { ...view, unified: 'true' }), false)
+    assert.equal(Value.Check(post.request!, { action: 'enable', revision: 1, unified: true }), false)
     assert.ok(Value.Check(get.response, { ...view, autoMaintain: false }))
     assert.equal(Value.Check(get.response, { ...view, autoMaintain: 'false' }), false)
     assert.equal(Value.Check(post.request!, { action: 'enable-auto', revision: 1, body: 'private' }), false)

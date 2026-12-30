@@ -1,4 +1,5 @@
-/** Private discovery only: never edit a skill, grant permission or execute it. */
+// Learning can maintain a reusable method, never grant permission to execute it.
+import { unifiedSkillLearning } from './storageRuntimeSettings.js'
 import { buildAgentSkillStore, searchSkillMetadata, validateSkillName } from './skillStore.js'
 import type { SkillContent, SkillMetadata, SkillStore } from './skillStore.js'
 import {
@@ -14,6 +15,7 @@ export interface SkillLearningAction {
 export interface SkillLearningSummary {
   enabled: boolean
   autoMaintain?: boolean
+  unified?: boolean
   revision: number
   items: {
     id: string; name: string; kind: LearningKind; status: LearningStatus; reason: string
@@ -60,7 +62,10 @@ async function validGuide(store: Pick<SkillStore, 'view'>, name: string, item: L
 
 async function summary(state: LearningState): Promise<SkillLearningSummary> {
   const result: SkillLearningSummary = { enabled: state.enabled, revision: state.revision, items: [] }
-  if (state.enabled) result.autoMaintain = state.autoMaintain === true
+  if (unifiedSkillLearning()) {
+    result.unified = true
+    result.autoMaintain = state.enabled
+  } else if (state.enabled) result.autoMaintain = state.autoMaintain === true
   if (!state.items.length) return result
   const store = buildAgentSkillStore('main')
   const names = new Map((await store.list()).filter(owned).map(row => [subject(row.name), row.name]))
@@ -81,14 +86,18 @@ async function summary(state: LearningState): Promise<SkillLearningSummary> {
 
 function manage(state: LearningState, input: SkillLearningAction) {
   if (state.revision !== input.revision) throw invalidLearning(true)
-  if (input.action === 'enable-auto' || input.action === 'disable-auto') {
-    if (!state.enabled) throw invalidLearning()
+  const unified = unifiedSkillLearning()
+  const legacy = input.action === 'enable-auto' || input.action === 'disable-auto'
+  if (legacy && !state.enabled) throw invalidLearning()
+  if (legacy && !unified) {
     state.autoMaintain = input.action === 'enable-auto'
   } else if (input.action === 'clear') state.items = []
-  else if (input.action === 'enable' || input.action === 'disable') {
-    state.enabled = input.action === 'enable'
+  else if (input.action === 'enable' || input.action === 'disable' || legacy) {
+    // A still-open older settings page can turn off auto maintenance. Apply
+    // the same veto as the single control and rotate the in-flight generation.
+    state.enabled = input.action === 'enable' || input.action === 'enable-auto'
+    if (unified || !state.enabled) state.autoMaintain = state.enabled
     if (!state.enabled) {
-      state.autoMaintain = false
       for (const item of state.items) if (item.status === 'active') item.status = 'paused'
     }
   } else {

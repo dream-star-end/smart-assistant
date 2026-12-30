@@ -9,6 +9,8 @@ import type { WorkspaceApiRoutesIo } from '../routes/workspaceApi.js'
 import { dispatchRoutes } from '../routes/routeTable.js'
 
 const home = mkdtempSync(join(tmpdir(), 'skill-learning-api-'))
+// Exercise the independent opt-in contract outside personal selfhost.
+delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
 process.env.OPENCLAUDE_HOME = home
 const { closeSessionsDb, paths, skillLearningSettings, observeSkillSuggestion } = await import('@openclaude/storage')
 assert.equal(paths.home, home)
