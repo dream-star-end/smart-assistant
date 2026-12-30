@@ -65,6 +65,12 @@ describe("pure friendly copy helpers (P1-5 / P0-1)", () => {
   test("summarizeSystemCallbackUserTurn uses concise human titles without 系统回调/发布列车/Agent", () => {
     expect(summarizeSystemCallbackUserTurn({ id: "lsc-1", text: "终态: committed" })).toBe("发布已上线");
     expect(summarizeSystemCallbackUserTurn({ id: "lsc-2", text: "终态: failed" })).toBe("发布未通过");
+    expect(summarizeSystemCallbackUserTurn({
+      id: "lsc-ci", text: "❌ [PR CI 终态失败] 预登记 PR #2348（锁定 SHA 4c5b0d173463）CI 未通过，暂无法自动代合\n- 失败明细: 已上线",
+    })).toBe("PR #2348 代码检查未通过");
+    expect(summarizeSystemCallbackUserTurn({
+      id: "lsc-fail", text: "终态: failed\n日志: [PR CI 终态失败] 预登记 PR #9（锁定 SHA ...）",
+    })).toBe("发布未通过");
     expect(summarizeSystemCallbackUserTurn({ id: "lsc-3", text: "更新" })).toBe("发布状态已更新");
     expect(summarizeSystemCallbackUserTurn({ id: "dlgcb-1", text: "子任务已完成" })).toBe("后台任务已完成");
     expect(summarizeSystemCallbackUserTurn({ id: "cron-origin-1", text: "⏰" })).toBe("定时任务已触发");

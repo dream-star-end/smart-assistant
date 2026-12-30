@@ -9,6 +9,7 @@ import Sqlite from "better-sqlite3";
 import { signalReleaseIdle } from "../db/sessions/releaseIdleHints.js";
 import { makeReleaseDelivery, readNoticePage, releasePage, validReleaseAction, waitForReleaseWrite } from "../http/releaseNotices.js";
 
+const startedReceipt = async () => true;
 const i = { uid: "3", agentId: "main", sessionId: "original" };
 const input = { ...i, uid: 3n, clientMessageId: "lsc-1", text: "verify" };
 function fixture(path = ":memory:") {
@@ -112,7 +113,7 @@ test("OCV5-1393: verification never ages into the old writer; failure delivery r
   const delivery = makeReleaseDelivery(() => true, async action => {
     sent.push(action.clientMessageId);
     return { kind: "injected" };
-  }, async () => "p", async read => read(db), async uid => {
+  }, startedReceipt, async () => "p", async read => read(db), async uid => {
     assert.equal(uid, input.uid);
     probes++;
     return wait;
@@ -149,7 +150,7 @@ test("OCV5-1751: host scope receipt accelerates when bound to the latest committ
   const delivery = makeReleaseDelivery(() => true, async () => {
     sent++;
     return { kind: "injected" };
-  }, async () => "p", async read => read(db), async (_, scope) => {
+  }, startedReceipt, async () => "p", async read => read(db), async (_, scope) => {
     return scope?.release !== "/live" || scope.surface !== "master";
   }, async () => []);
   assert.equal((await delivery.dispatch(input)).kind, "injected");
@@ -172,7 +173,7 @@ test("OCV5-1393: an expiring verification is left for worker fallback, never ACK
   t.after(() => db.close());
   let probes = 0;
   const delivery = makeReleaseDelivery(() => true, async () => assert.fail("expired dispatch"),
-    async () => "p", async read => read(db), async () => {
+    startedReceipt, async () => "p", async read => read(db), async () => {
       probes++;
       db.exec("UPDATE outbox SET deadline='2000-01-01T00:00:00Z'");
       return false;
@@ -191,7 +192,7 @@ test("OCV5-1393: verify rechecks the original receipt after an asynchronous gene
   t.after(() => db.close());
   db.exec("UPDATE outbox SET created_at=datetime('now')");
   const delivery = makeReleaseDelivery(() => true, async () => assert.fail("stale dispatch"),
-    async () => "p", async read => read(db), async () => {
+    startedReceipt, async () => "p", async read => read(db), async () => {
       db.exec("UPDATE outbox SET status='delivered'");
       return false;
     }, async () => []);
@@ -208,7 +209,7 @@ test("busy callback is coalesced; idle retries original transport only while sti
   const delivery = makeReleaseDelivery(() => leader, async action => {
     calls.push(action.clientMessageId);
     return { kind: calls.length <= 90 ? "in_flight" : "injected" };
-  }, async () => project, async read => read(db));
+  }, startedReceipt, async () => project, async read => read(db));
   for (let minute = 0; minute < 90; minute++) {
     await delivery.dispatch(input);
     now += 60_000;
@@ -271,6 +272,31 @@ test("new CI head, changed payload or receipt invalidates pending instructions",
   db.close();
 });
 
+test("queued is not started: reconcile the same PR action, never ACK an old transport or bypass the proof gate", async t => {
+  const db = prAlertFixture();
+  t.after(() => db.close());
+  const ids: string[] = [];
+  let running = false;
+  const delivery = makeReleaseDelivery(() => true, async action => {
+    ids.push(action.clientMessageId);
+    if (ids.length === 2) return { kind: "failed", reason: "previously_failed_unexecuted" };
+    return { kind: "injected" };
+  }, async action => {
+    assert.equal(action.clientMessageId, ids.at(-1));
+    return running;
+  }, async () => "p", async read => read(db));
+  const waiting = { kind: "in_flight", reason: "awaiting_start" };
+  assert.deepEqual(await delivery.dispatch(input), waiting);
+  assert.deepEqual(await delivery.dispatch(input), { kind: "failed", reason: "previously_failed_unexecuted" });
+  db.exec("UPDATE outbox SET transport_id='lsc-2'");
+  assert.notEqual((await delivery.dispatch(input)).kind, "injected");
+  const next = { ...input, clientMessageId: "lsc-2" };
+  assert.deepEqual(await delivery.dispatch(next), waiting);
+  running = true;
+  assert.deepEqual(await delivery.dispatch(next), { kind: "injected" });
+  assert.deepEqual(ids, ["lsc-1", "lsc-1", "lsc-2", "lsc-2"]);
+});
+
 test("busy PR failure survives unknown CI without dispatch until the same head fails again", async t => {
   const db = prAlertFixture();
   t.after(() => db.close());
@@ -278,7 +304,7 @@ test("busy PR failure survives unknown CI without dispatch until the same head f
   const delivery = makeReleaseDelivery(() => true, async action => {
     calls.push(action.clientMessageId);
     return calls.length === 1 ? { kind: "in_flight" } : { kind: "injected" };
-  }, async () => "p", async read => read(db));
+  }, startedReceipt, async () => "p", async read => read(db));
   assert.equal((await delivery.dispatch(input)).kind, "in_flight");
   db.exec("UPDATE outbox SET last_error='in_flight'; UPDATE pr_lease SET last_error='waiting-ci:unknown'");
   assert.equal(validReleaseAction(db, i, "p", input), false);
@@ -293,7 +319,7 @@ test("unknown CI never defers a replaced, consumed or altered action", async t =
   const db = prAlertFixture();
   t.after(() => db.close());
   const delivery = makeReleaseDelivery(() => true, async () => assert.fail("unexpected dispatch"),
-    async () => "p", async read => read(db));
+    startedReceipt, async () => "p", async read => read(db));
   db.exec("UPDATE pr_lease SET last_error='waiting-ci:unknown'");
   assert.equal((await delivery.dispatch({ ...input, text: "altered" })).kind, "superseded");
   for (const change of [
@@ -336,7 +362,7 @@ test("verification backlog: six active across ticks and leaders, six queued, one
     calls.push(action.clientMessageId);
     active.push(actions.find(a => a.clientMessageId === action.clientMessageId)!);
     return { kind: "injected" };
-  }, async () => "p", async read => read(db), async () => stale, async () => active.slice());
+  }, startedReceipt, async () => "p", async read => read(db), async () => stale, async () => active.slice());
   const pending = { kind: "in_flight", reason: "verify_capacity" };
   const first = make();
   for (const a of actions.slice(0, 4)) {
@@ -379,7 +405,7 @@ test("only matching verification receipts count; retries keep durable deduplicat
   const delivery = makeReleaseDelivery(() => true, async action => {
     sent.push(action.clientMessageId);
     return { kind: "injected" };
-  }, async () => "p", async read => read(db), async () => false, async () => {
+  }, startedReceipt, async () => "p", async read => read(db), async () => false, async () => {
     probes++;
     if (probes === 1) throw new Error("claim snapshot lost");
     return active;
@@ -409,7 +435,7 @@ test("idle hints cannot race a verify admission; membership and expiry are check
     started();
     await wait;
     return { kind: "injected" };
-  }, async () => "p", async read => read(db), async () => false, async action => {
+  }, startedReceipt, async () => "p", async read => read(db), async () => false, async action => {
     if (action.clientMessageId === input.clientMessageId) {
       db.exec("UPDATE outbox SET deadline='2000-01-01T00:00:00Z' WHERE lease_id='r'");
     }
@@ -440,7 +466,7 @@ test("an intermediate writer stays free for the next train; the original wave re
   const make = () => makeReleaseDelivery(() => true, async a => {
     active.push(wave.find(w => w.clientMessageId === a.clientMessageId)!);
     return { kind: "injected" };
-  }, async () => "p", async read => read(db), async () => !ready, async () => active.slice());
+  }, startedReceipt, async () => "p", async read => read(db), async () => !ready, async () => active.slice());
   const waiting = { kind: "in_flight", reason: "verify_transition:42" };
   const first = make();
   for (const a of wave) assert.deepEqual(await first.dispatch(a), waiting);
@@ -465,7 +491,7 @@ test("the final receipt check catches a racing train and never defers exact ACK 
   let sent = 0, seen = false;
   const delivery = makeReleaseDelivery(() => true, async () => {
     sent++; return { kind: "injected" };
-  }, async () => "p", async read => read(db), async () => false, async () => {
+  }, startedReceipt, async () => "p", async read => read(db), async () => false, async () => {
     if (!seen) { seen = true; pendingTrain(db); return []; }
     return [input];
   });
@@ -480,7 +506,7 @@ test("only older, unattempted backlog may yield; no stale, rolling, deadline or 
   t.after(() => db.close());
   pendingTrain(db);
   const delivery = makeReleaseDelivery(() => true, async () => ({ kind: "injected" }),
-    async () => "p", async read => read(db), async () => false, async () => []);
+    startedReceipt, async () => "p", async read => read(db), async () => false, async () => []);
   for (const update of [
     "UPDATE train SET status='failed'",
     "UPDATE train SET status='recovery_required'",

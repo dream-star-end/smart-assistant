@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { Pool } from "pg";
 import { lookupReleaseProject } from "../db/pgSessionsBackend.js";
+import { readReleaseStarted } from "../db/sessions/releaseVerifyLoad.js";
 
-test("release scope tracks the active admin, agent and current live project in one PG read", async t => {
+function isolatedPool(t: TestContext) {
   const target = new URL(process.env.TEST_DATABASE_URL ?? "postgres://test:test@127.0.0.1:55432/openclaude_test");
   if (!["127.0.0.1", "localhost"].includes(target.hostname) || !target.pathname.endsWith("_test")) {
     throw new Error("isolated local test database required");
   }
   const pool = new Pool({ connectionString: target.href, max: 1, options: "-c search_path=pg_temp" });
   t.after(() => pool.end());
+  return pool;
+}
+
+test("release scope tracks the active admin, agent and current live project in one PG read", async t => {
+  const pool = isolatedPool(t);
   // Only temporary metadata, deliberately no messages or tape columns.
   await pool.query(`
     CREATE TEMP TABLE users(id bigint PRIMARY KEY, status text, role text);
@@ -40,4 +46,27 @@ test("release scope tracks the active admin, agent and current live project in o
   assert.equal(await read(), "");
   await pool.query("UPDATE client_sessions SET deleted_at=1");
   assert.equal(await read(), null);
+});
+
+test("release execution needs a scoped running key or completed dispatch, not an accepted queue receipt", async t => {
+  const pool = isolatedPool(t);
+  await pool.query(`
+    CREATE TEMP TABLE turn_dispatches(user_id bigint, session_id text, client_message_id text,
+      agent_id text, owner_id text, status text, outcome text, turn_key text);
+    INSERT INTO turn_dispatches VALUES(3,'s','lsc-test','main','cron-origin:lsc-test','accepted',NULL,NULL)
+  `);
+  const action = { uid: 3n, sessionId: "s", clientMessageId: "lsc-test", agentId: "main" };
+  const started = () => readReleaseStarted(pool, action);
+  assert.equal(await started(), false);
+  await pool.query("UPDATE turn_dispatches SET turn_key='running'");
+  assert.equal(await started(), true);
+  for (const other of [{ uid: 4n }, { sessionId: "x" }, { agentId: "other" }, { clientMessageId: "lsc-2" }]) {
+    assert.equal(await readReleaseStarted(pool, { ...action, ...other }), false);
+  }
+  await pool.query("UPDATE turn_dispatches SET status='terminal', outcome='not_accepted', turn_key=NULL");
+  assert.equal(await started(), false);
+  await pool.query("UPDATE turn_dispatches SET outcome='completed'");
+  assert.equal(await started(), true);
+  await pool.query("UPDATE turn_dispatches SET owner_id='other'");
+  assert.equal(await started(), false);
 });

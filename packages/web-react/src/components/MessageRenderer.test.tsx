@@ -4522,12 +4522,14 @@ describe("OCV5-1697: unstarted system callbacks", () => {
   const cb = { onContinueInterrupted: vi.fn(), resolveInterruptedContinuation: () => mk("user"), onOpenModelPicker: vi.fn() };
 
   test.each([
-    ["lsc-release", compact],
-    ["dlgcb-delegate", "dispatch_not_accepted"],
-    ["cron-origin-daily", "DISPATCH_LOST"],
-    ["lsc-restart", "admission_restart_unexecuted"],
-    ["lsc-idle", "IDLE_RECOVERY_PENDING:7"],
-  ])("%s: one quiet status for the live card and its durable replacement", (id, code) => {
+    ["lsc-release", compact, "当时对话正在整理，本次发布跟进未启动"],
+    ["dlgcb-delegate", "dispatch_not_accepted", "后台跟进未完成"],
+    ["cron-origin-daily", "DISPATCH_LOST", "后台跟进未完成"],
+    ["lsc-restart", "admission_restart_unexecuted", "当时服务正在重启，本次发布跟进未启动"],
+    ["lsc-idle", "IDLE_RECOVERY_PENDING:7", "当时对话正在整理，本次发布跟进未启动"],
+    ["lsc-alert", "DISPATCH_NOT_ACCEPTED", "会话当时未能接手，本次发布跟进未启动"],
+    ["lsc-lost", "dispatch_lost", "本次发布跟进未启动"],
+  ])("%s: one quiet status for the live card and its durable replacement", (id, code, expected) => {
     const user = mk("user", { id, text: "已上线", status: "error", _systemCallback: true });
     const live = mk("assistant", {
       id: "live", _clientMessageId: id, _errorCode: code, usage: { traceId: "internal-trace" },
@@ -4543,10 +4545,10 @@ describe("OCV5-1697: unstarted system callbacks", () => {
     const view = render(list([live]));
     for (const rows of [[live], [live, status], [status], [status, mk("user", { id: "next", text: "下一条" })]]) {
       view.rerender(list(rows));
-      expect(screen.getAllByText("后台跟进未完成")).toHaveLength(1);
+      expect(screen.getAllByText(expected)).toHaveLength(1);
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("button", { name: /继续|重试|技术详情|切换模型/ })).toBeNull();
-      expect(document.body.textContent).not.toMatch(/internal-|旧提示|请稍后|未计费|发送失败/);
+      expect(document.body.textContent).not.toMatch(/internal-|旧提示|请稍后|未计费|发送失败|重试|DISPATCH_/);
     }
     expect(live._errorCardSnapshot).toMatchObject({ title: "旧提示" });
   });
@@ -4561,7 +4563,7 @@ describe("OCV5-1697: unstarted system callbacks", () => {
     expect(screen.getByRole("status")).toHaveTextContent("本条消息尚未处理");
     expect(screen.getAllByText(/正在整理长对话/)).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByText("后台跟进未完成")).toBeNull();
+    expect(screen.queryByText(/后台跟进未完成|本次发布跟进未启动/)).toBeNull();
     expect(screen.queryByText("技术详情")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "继续" }));
     expect(onContinueInterrupted).toHaveBeenCalledWith(msg);
@@ -4584,7 +4586,7 @@ describe("OCV5-1697: unstarted system callbacks", () => {
       _errorCardSnapshot: { disposition: "card", tone: "red", title: "原始错误", message: "操作未完成" },
     }), { cb });
     expect(screen.getByRole("alert")).toHaveTextContent("原始错误");
-    expect(screen.queryByText("后台跟进未完成")).toBeNull();
+    expect(screen.queryByText(/后台跟进未完成|本次发布跟进未启动/)).toBeNull();
     expect(screen.getByRole("button", { name: "继续" })).toBeInTheDocument();
   });
 });

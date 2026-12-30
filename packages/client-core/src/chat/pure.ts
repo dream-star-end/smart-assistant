@@ -433,6 +433,9 @@ export function summarizeSystemCallbackUserTurn(
   const id = typeof message?.id === "string" ? message.id : "";
   const text = typeof message?.text === "string" ? message.text.trim() : "";
   if (id.startsWith("lsc-") || text.includes("自进化租约列车结果")) {
+    // Only read the worker's fixed header, never a quoted log or a PR URL.
+    const failedCheck = /^(?:❌\s*)?\[PR CI 终态失败\] 预登记 PR #([1-9]\d{0,9})（锁定 SHA /.exec(text);
+    if (failedCheck) return `PR #${failedCheck[1]} 代码检查未通过`;
     if (
       /终态:\s*committed\b/.test(text) ||
       text.includes("已上线") ||

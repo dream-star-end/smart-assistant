@@ -44,7 +44,7 @@ test('OCV5-747 browser: compacting clears into reply; unsafe recovery has no imm
     assert.equal(await page.getByRole('button', { name: /^(继续|重试)$/ }).count(), 0)
     assert.equal(await page.getByTestId('continued').innerText(), '0')
     await page.getByRole('button', { name: 'previous callback' }).click()
-    await page.getByText('后台跟进未完成').waitFor()
+    await page.getByText('当时对话正在整理，本次发布跟进未启动').waitFor()
     assert.equal(await page.getByRole('alert').count(), 0)
     assert.doesNotMatch(await page.locator('body').innerText(), /技术详情|SESSION_COMPACT|lsc-test|继续|重试/)
     assert.deepEqual(errors, [])

@@ -1827,7 +1827,7 @@ SQL
       fi
       _last_session_delivery_outcome=""
       deliver_session "$id" "$tid" "$target" "$body" "$attempts"
-      if [[ "$_last_session_delivery_outcome" == injected ]]; then
+      if [[ "$_last_session_delivery_outcome" == injected || "$_last_session_delivery_outcome" == awaiting_start ]]; then
         _outbox_session_injected=$((_outbox_session_injected + 1))
         _outbox_last_session_injected_ms="$(_outbox_now_ms)"
       fi ;;
@@ -1934,6 +1934,48 @@ SQL
   fi
 }
 
+# Master has proved terminal/not_accepted, no execution and no charge. The
+# rejected inbox key is irreversible. Keep the action, scope and deadline;
+# only replace the transport, and only for a versioned, re-authorized delivery.
+# Derive the bounded epoch from the durable ID, not attempts (network errors).
+retry_unexecuted_session() { # <outbox id> <rejected transport> <target>
+  local id="$1" tid="$2" sk="$3" current next delay epoch=0 changed
+  current="$(lease_transport_id "$id")"
+  for delay in 15 60 180; do
+    epoch=$((epoch + 1))
+    next="$(lease_transport_id "$id:unexecuted:$epoch")"
+    if [[ "$tid" == "$current" ]]; then
+      changed="$(lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+UPDATE outbox SET transport_id='$next', attempts=attempts+1,
+       next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+$delay seconds'),
+       last_error='previously_failed_unexecuted'
+ WHERE id='$(lease_q "$id")' AND transport_id='$current' AND status='pending'
+   AND target_kind='session' AND target='$(lease_q "$sk")'
+   AND deadline>strftime('%Y-%m-%dT%H:%M:%SZ','now')
+   AND EXISTS (SELECT 1 FROM release_subscription_v1 s
+                WHERE s.lease_id=outbox.lease_id AND s.session_key=outbox.target);
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT lease_id,'callback-requeued','$(lease_q "$ACTOR")','$current->$next',strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ FROM outbox WHERE changes()=1 AND transport_id='$next';
+INSERT INTO release_notice_v1(lease_id,phase)
+ SELECT lease_id,'retry-pending' FROM outbox WHERE changes()=1 AND transport_id='$next';
+SELECT changes();
+COMMIT;
+SQL
+)" || return 1
+      if [[ "$changed" == 1 ]]; then
+        _last_session_delivery_outcome="retry"
+        wlog "outbox $id confirmed unexecuted; scheduled transport $epoch (+${delay}s)"
+      fi
+      return 0
+    fi
+    current="$next"
+  done
+  fallback_session "$id" "session callback unexecuted; retry limit reached" "$tid"
+}
+
 deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
   local id="$1" tid="$2" sk="$3" body="$4" attempts="$5" lid uid agent sid secret code resp
   _last_session_delivery_outcome="error"
@@ -1945,13 +1987,13 @@ deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
   # A replacement may have retired this row after the tick took its snapshot
   # (including during session pacing). Recheck even for legacy transports.
   scoped="$(lease_sql "SELECT EXISTS(SELECT 1 FROM release_subscription_v1 WHERE lease_id=o.lease_id)
-                       FROM outbox o WHERE o.id='$(lease_q "$id")' AND o.status='pending'
+                       FROM outbox o WHERE o.id='$(lease_q "$id")' AND o.status='pending' AND o.transport_id='$(lease_q "$tid")'
                          AND o.target_kind='session' AND o.target='$(lease_q "$sk")';")" || return
   if [[ -z "$scoped" ]]; then _last_session_delivery_outcome="superseded"; return 0; fi
   if [[ "$scoped" == 1 ]]; then
     payload="$(jq -c '.deliveryVersion=1' <<<"$payload")"
   fi
-  resp="$(lease_callback_post "" "$payload" 2>&1)" || { _last_session_delivery_outcome="retry"; retry_later "$id" "$attempts" "callback: ${resp:0:200}"; return; }
+  resp="$(lease_callback_post "" "$payload" 2>&1)" || { _last_session_delivery_outcome="retry"; retry_later "$id" "$attempts" "callback: ${resp:0:200}" "$tid"; return; }
   code="${resp##*$'\n'}"; resp="${resp%$'\n'*}"
   local kind reason
   kind="$(printf '%s' "$resp" | jq -r '.kind // empty' 2>/dev/null || true)"
@@ -1960,10 +2002,10 @@ deliver_session() { # <id> <tid> <session_key> <body> <attempts>   (P2)
     200:superseded)
       _last_session_delivery_outcome="superseded"
       [[ "$scoped" == 1 ]] || return
-      lease_sql "UPDATE outbox SET status='expired',last_error='superseded:action' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session';" ;;
+      lease_sql "UPDATE outbox SET status='expired',last_error='superseded:action' WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session';" ;;
     200:injected)
       lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now)', attempts=attempts+1 WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session'; COMMIT;
+BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now)', attempts=attempts+1 WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session'; COMMIT;
 SQL
       _last_session_delivery_outcome="injected"
       wlog "outbox $id → session $sid injected" ;;
@@ -1973,6 +2015,8 @@ SQL
       local wait_kind=in_flight
       if [[ "$kind" == no_transport ]]; then
         wait_kind=no_transport
+      elif [[ "$reason" == awaiting_start ]]; then
+        wait_kind=awaiting_start
       elif [[ "$reason" == runtime_handoff ]]; then
         wait_kind=runtime_handoff
       elif [[ "$reason" == verify_capacity ]]; then
@@ -1986,40 +2030,47 @@ SQL
 BEGIN IMMEDIATE;
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT lease_id,'callback-wait','$(lease_q "$ACTOR")','$wait_kind',strftime('%Y-%m-%dT%H:%M:%SZ','now')
- FROM outbox WHERE id='$(lease_q "$id")' AND target_kind='session' AND status='pending'
+ FROM outbox WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND target_kind='session' AND status='pending'
    AND last_error IS NOT '$wait_kind';
 -- Original in_flight notices belong to the existing v1 receipt trigger.
 INSERT INTO release_notice_v1(lease_id,phase)
  SELECT o.lease_id,'busy' FROM outbox o JOIN release_subscription_v1 s
  ON s.lease_id=o.lease_id AND s.session_key=o.target
- WHERE o.id='$(lease_q "$id")' AND o.target_kind='session' AND o.status='pending'
+ WHERE o.id='$(lease_q "$id")' AND o.transport_id='$(lease_q "$tid")' AND o.target_kind='session' AND o.status='pending'
    AND '$wait_kind'<>'in_flight'
    AND coalesce(o.last_error,'') NOT GLOB 'verify_transition:[0-9]*'
-   AND coalesce(o.last_error,'') NOT IN ('in_flight','runtime_handoff','verify_capacity','no_transport');
+   AND coalesce(o.last_error,'') NOT IN ('in_flight','runtime_handoff','verify_capacity','no_transport','awaiting_start');
 UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+15 seconds'),
- last_error='$wait_kind' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session';
+ last_error='$wait_kind' WHERE id='$(lease_q "$id")' AND transport_id='$(lease_q "$tid")' AND status='pending' AND target_kind='session';
 COMMIT;
 SQL
       ;;
     200:gone)
       _last_session_delivery_outcome="gone"
-      fallback_session "$id" "session gone → ticket" ;;
+      fallback_session "$id" "session gone → ticket" "$tid" ;;
     200:failed)
       _last_session_delivery_outcome="failed"
       case "$reason" in
+        previously_failed_unexecuted)
+          if [[ "$scoped" == 1 ]] && jq -es 'length==1 and .[0]=={"kind":"failed","reason":"previously_failed_unexecuted"}' <<<"$resp" >/dev/null 2>&1; then
+            retry_unexecuted_session "$id" "$tid" "$sk"
+          else
+            fallback_session "$id" "session callback unexecuted; no scoped retry proof" "$tid"
+          fi ;;
         previously_failed|manual_hold|immutable_conflict|invalid_payload|MODEL_SWITCH_*)
-          fallback_session "$id" "session callback terminal ($reason) → ticket" ;;
-        *) retry_later "$id" "$attempts" "http=$code kind=${kind:-?} ${resp:0:160}" ;;
+          fallback_session "$id" "session callback terminal ($reason) → ticket" "$tid" ;;
+        *) retry_later "$id" "$attempts" "http=$code kind=${kind:-?} ${resp:0:160}" "$tid" ;;
       esac ;;
     *)
       _last_session_delivery_outcome="retry"
-      retry_later "$id" "$attempts" "http=$code kind=${kind:-?} ${resp:0:160}" ;;
+      retry_later "$id" "$attempts" "http=$code kind=${kind:-?} ${resp:0:160}" "$tid" ;;
   esac
 }
 
 
-fallback_session() { # <outbox id> <reason> — retain transport id, never inject twice
-  local id="$1" reason="$2" lid tk body previous
+fallback_session() { # <outbox id> <reason> [expected transport] — retain transport id, never inject twice
+  local id="$1" reason="$2" lid tk body previous guard=""
+  if [[ -n "${3:-}" ]]; then guard="AND transport_id='$(lease_q "$3")'"; fi
   lid="$(lease_sql "SELECT lease_id FROM outbox WHERE id='$(lease_q "$id")';")"
   tk="$(lease_any_field "$lid" ticket_ref)"
   previous="$(lease_sql "SELECT last_error FROM outbox WHERE id='$(lease_q "$id")';")"
@@ -2032,26 +2083,27 @@ UPDATE outbox SET target_kind='ticket',target='$(lease_q "$tk")',body='$(lease_q
  last_error='$(lease_q "$reason${previous:+; $previous}")',attempts=0,
  next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),
  deadline=strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds')
- WHERE id='$(lease_q "$id")' AND status='pending';
+ WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session' $guard;
 COMMIT;
 SQL
     wlog "outbox $id 原会话未确认唤醒 → ticket $tk"
   else
     lease_tx <<SQL || return
 BEGIN IMMEDIATE;
-UPDATE outbox SET status='expired',last_error='$(lease_q "$reason; no ticket")' WHERE id='$(lease_q "$id")';
+UPDATE outbox SET status='expired',last_error='$(lease_q "$reason; no ticket")' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session' $guard;
 COMMIT;
 SQL
     wlog "outbox $id 原会话未确认唤醒且无 ticket"; printf '%s\n' "$body"
   fi
 }
 
-retry_later() { # <id> <attempts> <err>
-  local s; s="$(backoff_sql "$2")"
+retry_later() { # <id> <attempts> <err> [expected session transport]
+  local s guard=""; s="$(backoff_sql "$2")"
+  if [[ -n "${4:-}" ]]; then guard="AND transport_id='$(lease_q "$4")' AND target_kind='session'"; fi
   lease_tx <<SQL || true
 BEGIN IMMEDIATE;
 UPDATE outbox SET attempts=attempts+1, last_error='$(lease_q "$3")',
-       next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+$s seconds') WHERE id='$(lease_q "$1")';
+       next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+$s seconds') WHERE id='$(lease_q "$1")' AND status='pending' $guard;
 COMMIT;
 SQL
   wlog "outbox $1 投递失败(attempt $(( $2 + 1 )),+${s}s): $3"

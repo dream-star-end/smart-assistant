@@ -20,7 +20,8 @@ const phases: Record<string, string> = {
   "ci-failed": "代码检查未通过", blocked: "发布暂缓", cancelled: "已取消", "pr-cancelled": "已取消",
   "recovery-opened": "发布服务正在排查", "recovery-started": "发布服务正在恢复",
   "escalation-receipt": "已交由负责人处理", "recovery-closed": "发布服务已恢复",
-  busy: "等待回调条件就绪", accepted: "会话已收到回调", fallback: "会话未接单，转交工单中", expired: "原指令已失效",
+  busy: "等待回调条件就绪", "retry-pending": "已安排重新通知会话", accepted: "会话已收到回调",
+  fallback: "会话未接单，转交工单中", expired: "原指令已失效",
 };
 
 function describe(n: ReleaseNotice) {
@@ -28,7 +29,7 @@ function describe(n: ReleaseNotice) {
   return Object.hasOwn(phases, n.phase) ? phases[n.phase]! : "状态已更新";
 }
 
-const receiptPhases = new Set(["busy", "accepted", "fallback", "expired"]);
+const receiptPhases = new Set(["busy", "retry-pending", "accepted", "fallback", "expired"]);
 
 // A late callback for an older delivery belongs in history, not in the
 // headline of the latest release. A new registration or relock resets it.
