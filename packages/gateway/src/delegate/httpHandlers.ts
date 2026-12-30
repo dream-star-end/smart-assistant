@@ -228,7 +228,7 @@ function preflightResumeAndBuildInput(
 ): {
   runInput: RunDelegateInput
   resume: { sessionKey: string; minted: boolean }
-  callbackOnComplete?: 'origin-inject'
+  callbackOnComplete?: 'origin-inject' | 'none'
   callbackTarget?: { sessionKey: string; userId?: string }
   idempotencyKey?: string
 } | null {
@@ -269,8 +269,10 @@ function preflightResumeAndBuildInput(
   }
   const callbackOnComplete = deps.isSendToAgentCallbackComplete(parsed.callbackOnComplete)
     ? ('origin-inject' as const)
-    : undefined
-  const callbackTarget = callbackOnComplete
+    : parsed.callbackOnComplete === 'none'
+      ? ('none' as const)
+      : undefined
+  const callbackTarget = callbackOnComplete === 'origin-inject'
     ? host._resolveDelegateProgressTarget({
         parentSessionKey: auth.parentSessionKey,
         sourceAgent: auth.sourceAgentId,
@@ -402,7 +404,7 @@ async function dispatchAsyncDelegateTask(
     parentSessionKey?: string
     parentTraceId?: string
     requestUserId?: string
-    callbackOnComplete?: 'origin-inject'
+    callbackOnComplete?: 'origin-inject' | 'none'
     callbackTarget?: { sessionKey: string; userId?: string }
     idempotencyKey?: string
   },
@@ -433,13 +435,14 @@ async function dispatchAsyncDelegateTask(
     runInput.capacityReserved = admit === 'slot'
     runInput.capacitySlotOpts = slotOpts
   }
+  const isOriginInject = opts.callbackOnComplete === 'origin-inject'
   const created = store.create(targetAgentId, {
     sessionKey: resume.sessionKey,
     parentSessionKey,
     parentTraceId,
     queued: sm,
-    kind: opts.callbackOnComplete ? 'send_to_agent' : 'delegate',
-    callback: opts.callbackOnComplete ? 'origin-inject' : 'stdout-wait',
+    kind: isOriginInject ? 'send_to_agent' : 'delegate',
+    callback: isOriginInject ? 'origin-inject' : opts.callbackOnComplete === 'none' ? 'none' : 'stdout-wait',
     idempotencyKey: sm ? opts.idempotencyKey : undefined,
     parentEngine: deps.isDelegateNotifierEffective()
       ? host._resolveDelegateParentEngine(opts.callbackTarget?.sessionKey ?? parentSessionKey)
@@ -484,7 +487,7 @@ async function startAsyncDelegateJobExecution(
     goal: string
     parentSessionKey?: string
     requestUserId?: string
-    callbackOnComplete?: 'origin-inject'
+    callbackOnComplete?: 'origin-inject' | 'none'
     callbackTarget?: { sessionKey: string; userId?: string }
     idempotencyKey?: string
   },
@@ -500,7 +503,7 @@ async function startAsyncDelegateJobExecution(
     userId: callbackTarget?.userId ?? opts.requestUserId,
   })
   host._delegateResume!.bindJob(resume.sessionKey, opts.idempotencyKey, jobId)
-  if (callbackOnComplete && callbackTarget) {
+  if (callbackOnComplete === 'origin-inject' && callbackTarget) {
     const intent: SendToAgentIntent = {
       v: 1,
       jobId,

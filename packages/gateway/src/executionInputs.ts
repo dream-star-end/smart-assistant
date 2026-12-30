@@ -18,16 +18,21 @@ import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './contracts/remoteRes
 import { decideEngineCwd } from './engineCwd.js'
 import { getDesiredIntelligentUi, intelligentUiNeedsRestart, isIntelligentUiApplied } from './intelligentUiDesired.js'
 import { assertRunnerPromptPrivacyStopped, clearRunnerPromptPrivacy, prepareRunnerPromptPrivacy } from './engine/runnerPromptConsent.js'
+import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 
 // Query UI only for runners with a recorded fingerprint. A provided proof
 // supersedes live reads for this turn. Start the privacy check first.
 export function readRunnerPromptRevision(session: AgentSession, assertCurrent: () => void, proof?: TurnPromptProof) {
   const applied = (session.runner as { promptIntelligentUi?: unknown }).promptIntelligentUi
   const check = isIntelligentUiApplied(applied)
+  const orchestrator = isRegisteredAssistantOrchestrator(session.sessionKey)
   const pending = Promise.all([
     prepareRunnerPromptPrivacy(session.runner, session.peerId, { assertCurrent }, proof),
-    check && !proof ? getDesiredIntelligentUi(session.sessionKey).catch(() => undefined)
-      : Promise.resolve(proof?.intelligentUi ?? undefined),
+    orchestrator
+      ? Promise.resolve(false as const)
+      : check && !proof
+        ? getDesiredIntelligentUi(session.sessionKey).catch(() => undefined)
+        : Promise.resolve(proof?.intelligentUi ?? undefined),
   ])
   return {
     pending,

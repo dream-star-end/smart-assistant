@@ -117,7 +117,7 @@ export async function transcriptNeedsRecovery(file: SessionReadHandle): Promise<
           liveSegment = segment && typeof segment === 'object' && !Array.isArray(segment) ? segment as Obj : undefined
         }
       }
-      if (readBlock(entry) && entry.toolUseResult && typeof entry.toolUseResult === 'object') {
+      if (readBlock(entry) && entry.toolUseResult && typeof entry.toolUseResult === 'object' && !Array.isArray(entry.toolUseResult)) {
         const result = object(entry.toolUseResult)
         if (result.type === 'image') {
           const image = singleImageData(entry.message)

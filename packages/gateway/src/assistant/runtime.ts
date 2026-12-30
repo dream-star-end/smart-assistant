@@ -864,7 +864,7 @@ function createAssistantClusterBundle(opts: {
           modelExplicit: false,
           effort: 'medium',
           execMode: 'single_worker',
-          callbackOnComplete: 'origin-inject',
+          callbackOnComplete: 'none',
           idempotencyKey: input.operationId,
         },
         input.userId,

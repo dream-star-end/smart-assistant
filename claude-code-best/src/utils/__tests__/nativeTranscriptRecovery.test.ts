@@ -287,3 +287,61 @@ test('invalid UTF-8 inside otherwise valid JSON enters recovery instead of silen
   expect(await transcriptNeedsRecovery(handle(valid))).toBe(false)
   expect(await transcriptNeedsRecovery(handle(invalid))).toBe(true)
 })
+
+test('MCP array-shaped toolUseResult entries do not trigger false transcript corruption during resume', async () => {
+  const { transcriptNeedsRecovery } = await import('../nativeTranscriptRecovery.js')
+  const u1 = ordinary(110, null, 'user', '检查集群状态', 1)
+  const a1 = {
+    type: 'assistant',
+    uuid: uuid(111),
+    parentUuid: u1.uuid,
+    isSidechain: false,
+    sessionId: sid,
+    timestamp: '2026-12-30T18:55:31.000Z',
+    message: {
+      role: 'assistant',
+      id: 'msg_mcp_1',
+      content: [{ type: 'tool_use', id: 'toolu_mcp_1', name: 'mcp__openclaude-memory__assistant_cluster_get', input: {} }],
+    },
+  }
+  const r1 = {
+    type: 'user',
+    uuid: uuid(112),
+    parentUuid: a1.uuid,
+    isSidechain: false,
+    sessionId: sid,
+    timestamp: '2026-12-30T18:55:31.100Z',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_mcp_1', content: [{ type: 'text', text: '{"ok":true}' }] }],
+    },
+    toolUseResult: [{ type: 'text', text: '{"ok":true}' }],
+  }
+  const healthy = Buffer.from(`${[u1, a1, r1].map(row => JSON.stringify(row)).join('\n')}\n`)
+  const mismatchedImage = Buffer.from(`${[
+    u1,
+    a1,
+    {
+      ...r1,
+      message: {
+        role: 'user',
+        content: [{
+          type: 'tool_result',
+          tool_use_id: 'toolu_mcp_1',
+          content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }],
+        }],
+      },
+      toolUseResult: { type: 'image', file: { base64: 'BBBB' } },
+    },
+  ].map(row => JSON.stringify(row)).join('\n')}\n`)
+  const handle = (bytes: Buffer): any => ({
+    stat: async () => ({ size: bytes.length }),
+    read: async (target: Buffer, offset: number, length: number, position: number) => {
+      const count = Math.min(length, bytes.length - position)
+      bytes.copy(target, offset, position, position + count)
+      return { bytesRead: count, buffer: target }
+    },
+  })
+  expect(await transcriptNeedsRecovery(handle(healthy))).toBe(false)
+  expect(await transcriptNeedsRecovery(handle(mismatchedImage))).toBe(true)
+})

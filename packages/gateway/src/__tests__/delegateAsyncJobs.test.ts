@@ -703,6 +703,57 @@ describe('handleDelegateTask model override', () => {
     assert.match(String(injected[0]?.error), /boom/)
   })
 
+  it('callbackOnComplete=none transitions to completed and fires onTerminal under sm=false without origin-inject or adoption', async () => {
+    const prevSm = process.env.OC_DELEGATE_SM
+    Reflect.deleteProperty(process.env, 'OC_DELEGATE_SM')
+    try {
+      const gw = makeGateway(false)
+      const injected: unknown[] = []
+      const persistedIntents: unknown[] = []
+      const terminalSnaps: Array<{ id: string; state: string; callback: string; callbackState: string }> = []
+      gw._persistSendToAgentIntent = async (intent: unknown) => { persistedIntents.push(intent) }
+      gw.injectSendToAgentCallback = async (args: unknown) => {
+        injected.push(args)
+        return { kind: 'injected' }
+      }
+      gw._runDelegateTask = async () => ({ kind: 'completed', output: 'cluster node output', sessionKey: 'sk-child' })
+      const { registerAssistantTerminalHook } = await import('../assistant/runtimeHooks.js')
+      registerAssistantTerminalHook(gw, (job) => {
+        terminalSnaps.push({
+          id: job.id,
+          state: job.state,
+          callback: job.callback,
+          callbackState: job.callbackState,
+        })
+      })
+      const r = await call(gw, 'handleDelegateTask', {
+        goal: '【常驻岗位·前沿雷达】巡检',
+        sourceAgent: 'main',
+        parentSessionKey: PARENT_KEY,
+        async: true,
+        callbackOnComplete: 'none',
+      })
+      assert.equal(r.status, 200)
+      assert.equal(r.body.status, 'running')
+      const jobId = String(r.body.jobId)
+      for (let i = 0; i < 50 && terminalSnaps.length === 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.equal(terminalSnaps.length, 1)
+      assert.equal(terminalSnaps[0]?.id, jobId)
+      assert.equal(terminalSnaps[0]?.state, 'completed')
+      assert.equal(terminalSnaps[0]?.callback, 'none')
+      assert.equal(terminalSnaps[0]?.callbackState, 'skipped_silent')
+      assert.equal(persistedIntents.length, 0)
+      assert.equal(injected.length, 0)
+      const adopted = gw._delegateJobs.adoptOrphanedStdoutWait(PARENT_KEY, { parentEngine: 'ccb' })
+      assert.equal(adopted.length, 0)
+    } finally {
+      if (prevSm === undefined) Reflect.deleteProperty(process.env, 'OC_DELEGATE_SM')
+      else process.env.OC_DELEGATE_SM = prevSm
+    }
+  })
+
   it('nested send_to_agent captures the root webchat before its parent session retires', async () => {
     const gw = makeGateway(false)
     const nestedKey = 'agent:main:delegate:main:1:nested'

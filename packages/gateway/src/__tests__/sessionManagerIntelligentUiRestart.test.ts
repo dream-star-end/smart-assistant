@@ -122,3 +122,67 @@ test('non-webchat session: no lookup, no restart', { timeout: 15000 }, async (t)
   assert.equal(calls.includes('shutdown'), false)
   assert.equal(fetches, 0)
 })
+
+test('assistant orchestrator session: applied=false matches orchestrator prompt and never restarts for global IUI or URL/keyword toolsets', { timeout: 15000 }, async (t) => {
+  const { registerAssistantOrchestratorChecker } = await import('../engine/assistantOrchestratorHook.js')
+  const { extractTurnOptions } = await import('../inbound/precheck.js')
+  desired = ON
+  const id = ++serial
+  const dir = join(home, `fx-orch-${id}`)
+  await mkdir(dir, { recursive: true })
+  const sessionKey = `agent:main:webchat:dm:web-assistant-iui-${id}`
+  registerAssistantOrchestratorChecker((key) => key === sessionKey)
+  try {
+    const config = {
+      version: 1,
+      gateway: { bind: '127.0.0.1', port: 0, accessToken: '' },
+      auth: { mode: 'subscription', claudeCodePath: '' },
+      sessions: { dbPath: '' },
+      defaults: { model: 'glm-5.3-zai', toolsets: ['core'] },
+      toolsets: { core: [], browser: ['browser'], 'web-context': ['web-context'] },
+    } as unknown as OpenClaudeConfig
+    const sm = new SessionManager(config)
+    const session = await sm.getOrCreate({
+      sessionKey,
+      agent: { id: 'main', model: 'grok-build', cwd: dir },
+      model: 'grok-build',
+      executionAuthority: { engine: 'grok', canonicalModel: 'grok-build', source: 'local_catalog' },
+      workspaceCwd: dir,
+    })
+    Object.defineProperty(session.runner, 'promptIntelligentUi', { get: () => false, configurable: true })
+    const calls: string[] = []
+    t.mock.method(session.runner, 'shutdown', async () => { calls.push('shutdown') })
+    t.mock.method(session.runner, 'submitTurn', () => {
+      calls.push('submitTurn')
+      throw new Error('stop-after-submit')
+    })
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    await sm.submit(session, 'hi', () => {}, undefined, undefined, undefined, undefined, {
+      promptProof: { scope: 'session', privacy: false, intelligentUi: ON },
+    } as any).catch(() => {})
+    await session.lock
+    assert.equal(calls.includes('shutdown'), false)
+    assert.equal(fetches, 0)
+
+    const host = { deps: { config }, lastActiveChannel: new Map() } as any
+    const routeBuilders = {
+      buildCodex: () => null,
+      buildGrok: () => null,
+      buildZcode: () => null,
+      buildAntigravity: () => null,
+    }
+    const frame = {
+      channel: 'webchat',
+      peer: { id: `web-assistant-iui-${id}`, kind: 'dm' },
+      content: { text: '打开网页 https://example.com 用浏览器搜索一下' },
+    } as any
+    const orchOpts = extractTurnOptions(host, frame, { id: 'main', toolsets: ['core'] } as any, sessionKey, undefined, undefined, routeBuilders)
+    assert.deepEqual(orchOpts.effectiveToolsets, ['core'])
+
+    const normalKey = `agent:main:webchat:dm:webmy-normal-${id}`
+    const normalOpts = extractTurnOptions(host, frame, { id: 'main', toolsets: ['core'] } as any, normalKey, undefined, undefined, routeBuilders)
+    assert.deepEqual(normalOpts.effectiveToolsets, ['core', 'browser'])
+  } finally {
+    registerAssistantOrchestratorChecker(null)
+  }
+})

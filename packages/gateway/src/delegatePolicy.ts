@@ -83,8 +83,8 @@ export interface RunDelegateInput {
   resumable?: boolean
   /** 本次是否新 mint。早退时要 drop binding,避免占 cap。 */
   resumeMinted?: boolean
-  /** send_to_agent: child 完成后把结论注入父 webchat 并新开父 turn。 */
-  callbackOnComplete?: 'origin-inject'
+  /** send_to_agent: child 完成后把结论注入父 webchat 并新开父 turn；'none' 表示由调用方（如常驻集群）自管终态，不回注也不被 stdout-wait 接管。 */
+  callbackOnComplete?: 'origin-inject' | 'none'
   /** Captured while the delegate parent chain is still live; nested parents are ephemeral. */
   callbackOriginSessionKey?: string
   callbackOriginUserId?: string
