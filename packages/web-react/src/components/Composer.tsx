@@ -945,7 +945,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             if (predGhostRest) actionReply.armText(value + predGhostRest);
             acceptPred();
           }}
-          onDismissPred={() => setPredDismissed(predGhostRest)}
           onCancelEditing={cancelEditing}
         />
         {paste.tableAction}
@@ -1087,7 +1086,6 @@ type ComposerInputRowProps = {
   onKeyDown: React.KeyboardEventHandler<HTMLTextAreaElement>;
   onPredShown: (rest: string, px: number) => void;
   onAcceptPred: () => void;
-  onDismissPred: () => void;
   onCancelEditing: () => void;
 };
 
@@ -1095,7 +1093,7 @@ function ComposerInputRow({
   textareaRef, value, disabled, editingInfo, slashOpen, slashMenuId, slashActiveIndex,
   predGhostRest, predHintId, predScrollTop, coarsePointer, fontSize, effectivePlaceholder,
   onFocus, onChange, onScroll, onSelect, onCompositionStart, onCompositionEnd,
-  onPaste, onKeyDown, onPredShown, onAcceptPred, onDismissPred, onCancelEditing,
+  onPaste, onKeyDown, onPredShown, onAcceptPred, onCancelEditing,
 }: ComposerInputRowProps) {
   return (
     <div
@@ -1141,7 +1139,6 @@ function ComposerInputRow({
             coarsePointer={coarsePointer}
             onShown={onPredShown}
             onAccept={onAcceptPred}
-            onDismiss={onDismissPred}
           />
         </LazyBoundary>
       )}
