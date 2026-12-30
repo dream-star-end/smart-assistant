@@ -1936,10 +1936,10 @@ export function modelReasoningPolicy(modelId: string): ModelReasoningPolicy {
 export function isCodexEngineModel(modelId: string | null | undefined): boolean {
   return typeof modelId === 'string' && (CODEX_ENGINE_MODEL_IDS as readonly string[]).includes(modelId)
 }
-/** Default Google Gemini multimodal embedding model (Phase 1.1 unified vector base). */
+/** Native Google services for personal memory. Not chat/engine registrations. */
 export const GEMINI_EMBEDDING_2_MODEL = 'gemini-embedding-2'
-/** Dedicated Decisions endpoint, not a chat/engine registration. */
 export const GEMINI_DECISION_2_MODEL = 'gemini-decision-2'
+export const GEMINI_MEDIA_EVIDENCE_MODEL = 'gemini-helium'
 /** Default Google Decisions API classifier model for Assistant Mode fast routing (OCV5-1228). */
 export const DEFAULT_DECISION_ROUTER_MODEL = 'gemini-decision-1' as const
 /** Default model tier map for Assistant Mode DecisionRouter (OCV5-1233, allowlisted in engineModels.ts). */

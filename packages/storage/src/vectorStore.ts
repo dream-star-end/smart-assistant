@@ -276,6 +276,7 @@ function recreateVecTables(db: Database.Database, dimensions: number): void {
   createVecTables(db, dimensions, true)
   if (tableExists(db, 'media_embeddings')) {
     db.exec('DELETE FROM media_embeddings')
+    if (tableExists(db, 'media_sources')) db.exec('DELETE FROM media_sources')
   }
 }
 
@@ -497,7 +498,7 @@ export function decodeSessionVecId(vecId: string): { sessionId: string; turnIdx:
   const role = vecId.substring(lastSep + 1)
   const rest = vecId.substring(0, lastSep)
   const secondLastSep = rest.lastIndexOf(VEC_ID_SEP)
-  const turnIdx = parseInt(rest.substring(secondLastSep + 1), 10)
+  const turnIdx = Number.parseInt(rest.substring(secondLastSep + 1), 10)
   const sessionId = rest.substring(0, secondLastSep)
   return { sessionId, turnIdx, role }
 }

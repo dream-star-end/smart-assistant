@@ -14,6 +14,7 @@
  *     sessions are filtered from `list` and blocked from `archive`.
  */
 
+import type { ReadMediaProof } from "../db/sessions/pgMediaProof.js";
 import type { ReadSessionProof } from "../db/sessions/pgMemoryProof.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createLimitRegistry } from "@openclaude/kernel";
@@ -152,6 +153,17 @@ const DreamScopeActionSchema = z
 const RequestBodySchema = z.discriminatedUnion("action", [
   ListActionSchema,
   z.object({
+    action: z.literal("media_proof"),
+    agentId: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
+    originId: z.string().refine(isCanonicalSessionId).optional(),
+    project: z.string().max(128).optional(),
+    manage: z.literal(true).optional(),
+    cursor: z.string().min(1).max(1024).optional(),
+    ids: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(32).optional(),
+    peers: z.array(z.string().refine(isCanonicalSessionId)).max(32).optional(),
+    locators: z.array(z.string().min(1).max(320)).min(1).max(32).optional(),
+  }).strict(),
+  z.object({
     action: z.literal("memory_proof"),
     originId: z.string().refine(isCanonicalSessionId),
     peers: z.array(z.string().refine(isCanonicalSessionId)).max(96),
@@ -243,6 +255,7 @@ async function coordinationPeek(
 }
 
 export interface InternalAssistantSessionsDeps {
+  readonly readMediaProof?: ReadMediaProof;
   readonly readMemoryProof?: ReadSessionProof;
   readonly coordinationDb?: CoordinationReceiptDb;
   readonly identityRepo?: ContainerIdentityRepo;
@@ -363,6 +376,7 @@ async function dispatchAssistantSessionsAction(
     | "onSyncPrefs"
     | "sendAssistantPush"
     | "coordinationDb"
+    | "readMediaProof"
     | "readMemoryProof"
     | "getPendingDecisionsService"
     | "checkQuotaAnomaly"
@@ -370,6 +384,13 @@ async function dispatchAssistantSessionsAction(
   res: ServerResponse,
   requestId: string,
 ): Promise<void> {
+  if (body.action === "media_proof") {
+    const proof = await deps.readMediaProof?.(userId, body);
+    if (!proof) return sendError(res, 404, "NOT_FOUND", "media proof unavailable", requestId);
+    res.setHeader("Cache-Control", "no-store");
+    sendJson(res, 200, { ok: true, ...proof });
+    return;
+  }
   if (body.action === "memory_proof") {
     const proof = await deps.readMemoryProof?.(userId, body);
     if (!proof) return sendError(res, 404, "NOT_FOUND", "memory proof unavailable", requestId);

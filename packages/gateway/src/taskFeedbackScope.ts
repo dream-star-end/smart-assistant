@@ -28,13 +28,15 @@ export function feedbackSession(owner: string, peer: string) {
 
 /** Called only inside an admitted, personal DM. Keep the peer transient: on
  * disk an event has one non-reversible, owner-scoped revocation key. */
-export function feedbackScope(s: AgentSession): FeedbackScope | undefined {
+export function feedbackScope(s: AgentSession, purpose?: 'media'): FeedbackScope | undefined {
   const owner = managedPendingOwner()
   if (!owner || !isPersonalMemoryRuntime() || ![owner, `c:${owner}`, 'default'].includes(s.userId ?? '')) return
   const web = s.channel === 'webchat'
   if (web && !isCanonicalSessionId(s.peerId)) return
   if (!web && (s.projectId || s.turnChatProjectId)) return
-  if (!!s.projectId !== !!s.turnChatProjectId) return
+  // The media reader independently verifies chat ownership even without
+  // a linked task board. Text feedback still requires both bindings.
+  if (!!s.projectId !== !!s.turnChatProjectId && !(purpose === 'media' && web && !s.projectId)) return
   return {
     owner, agent: s.agentId, channel: s.channel, peer: s.peerId,
     board: s.projectId ?? null, chat: s.turnChatProjectId ?? null,

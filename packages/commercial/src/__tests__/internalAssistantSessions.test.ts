@@ -143,6 +143,35 @@ function sessionMeta(id: string, overrides: Partial<ClientSessionMeta> = {}): Cl
 }
 
 describe("POST /internal/v3/assistant-sessions", () => {
+  test("media proof: signed container owner only; disabled without selfhost reader", async () => {
+    const calls: string[] = [];
+    const deps = { identityRepo: repoFor(), storage: makeFakeStorage([]).storage };
+    const enabled = makeInternalAssistantSessionsHandler({
+      ...deps,
+      readMediaProof: async (owner, body) => {
+        calls.push(owner);
+        assert.equal(body.originId, "web-now");
+        return { owner, projectId: null, sources: [], next: null };
+      },
+    });
+    const request = { action: "media_proof", agentId: "main", originId: "web-now", project: "" };
+    async function invoke(handler: typeof enabled, body: unknown, auth?: string) {
+      const res = makeRes();
+      await handler(makeReq({ body, auth }), res, CTX);
+      return res;
+    }
+    const auth = `Bearer ${TOKEN_U42}`;
+    assert.equal((await invoke(enabled, request)).statusCode, 401);
+    assert.equal((await invoke(makeInternalAssistantSessionsHandler(deps), request, auth)).statusCode, 404);
+    for (const bad of [{userId: "c:4"}, {ids: ["x"]}, {peers: Array(33).fill("web-other")}]) {
+      assert.equal((await invoke(enabled, { ...request, ...bad }, auth)).statusCode, 400);
+    }
+    const res = await invoke(enabled, request, auth);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(calls, ["c:42"]);
+    assert.deepEqual(res.body, {ok: true, owner: "c:42", projectId: null, sources: [], next: null});
+  });
+
   test("rejects non-POST, invalid auth, forged body.userId, invalid JSON, oversized body, and invalid sessionId", async () => {
     const fake = makeFakeStorage([]);
     const h = makeInternalAssistantSessionsHandler({
@@ -777,9 +806,9 @@ describe("POST /internal/v3/assistant-sessions", () => {
 });
 
 test("coordination peek binds each delivery to the verified owner and exact admitted message", async () => {
-  const first = "sta-cb-as-" + "a".repeat(32);
-  const second = "sta-cb-as-" + "b".repeat(32);
-  const third = "sta-cb-as-" + "c".repeat(32);
+  const first = `sta-cb-as-${"a".repeat(32)}`;
+  const second = `sta-cb-as-${"b".repeat(32)}`;
+  const third = `sta-cb-as-${"c".repeat(32)}`;
   const fake = makeFakeStorage([{
     userId: "c:42", meta: sessionMeta("web-check"),
     messages: [
@@ -836,7 +865,7 @@ test("coordination peek binds each delivery to the verified owner and exact admi
 });
 
 test("coordination peek never substitutes a successful turn for an error, stale or missing proof", async () => {
-  const id = "sta-cb-as-" + "d".repeat(32);
+  const id = `sta-cb-as-${"d".repeat(32)}`;
   const fake = makeFakeStorage([{
     userId: "c:42", meta: sessionMeta("web-check"), messages: [{ id, role: "user", text: "hi" }],
   }]);

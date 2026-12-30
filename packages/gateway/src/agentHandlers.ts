@@ -17,6 +17,7 @@ import { AGENT_MODEL_AUTO, isHiddenSystemAgentId } from '@openclaude/protocol'
 import {
   type AgentDef,
   isPersonalMemoryRecallEnabled,
+  isPersonalMemoryRuntime,
   setPersonalMemoryRecallEnabled,
   isKernelFileLockBusyError,
   MemoryBarrierTimeoutError,
@@ -520,9 +521,13 @@ function requestedMemoryView(req: IncomingMessage): 'active' | 'paused' | 'inval
 function sendMemoryManagementError(host: AgentHandlersHost, res: ServerResponse, error: unknown): void {
   if (isKernelFileLockBusyError(error) || error instanceof MemoryBarrierTimeoutError) {
     // A transient lock is not a stale version: retain the editor's baseline.
-    return host.sendJson(res, 423, { code: 'memory_busy', retryable: true, error: '记忆正在使用中，请稍后重试。' })
+    host.sendJson(res, 423, { code: 'memory_busy', retryable: true, error: '记忆正在使用中，请稍后重试。' })
+    return
   }
-  if (error instanceof MemoryBoundaryError) return host.sendError(res, 400, 'unsafe memory directory')
+  if (error instanceof MemoryBoundaryError) {
+    host.sendError(res, 400, 'unsafe memory directory')
+    return
+  }
   throw error
 }
 
@@ -710,7 +715,7 @@ export async function handleMemory(
     )
     this.sendJson(res, 200, {
       kind: 'index',
-      ...(agentId === 'main' ? { pausedSupported: true, personalRecallEnabled: isPersonalMemoryRecallEnabled(agentId) } : {}),
+      ...(agentId === 'main' ? { pausedSupported: true, mediaSupported: isPersonalMemoryRuntime(), personalRecallEnabled: isPersonalMemoryRecallEnabled(agentId) } : {}),
       // text 保留兼容:UI 可直接展示索引原文(只读折叠预览)。
       text,
       files,

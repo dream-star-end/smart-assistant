@@ -282,6 +282,13 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     proxyFromCommercial: true,
   },
   {
+    // Container-only media manager. The handler also requires the self-hosted runtime.
+    label: '/api/agents/main/memory/media',
+    re: /^\/api\/agents\/main\/memory\/media$/,
+    methods: M('GET', 'PUT'),
+    proxyFromCommercial: true,
+  },
+  {
     // Privacy-minimized per-user usage dashboard. The container handler only
     // returns counters, latency percentiles and the caller's own session titles.
     label: '/api/agents/:id/memory/usage',

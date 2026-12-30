@@ -43,6 +43,7 @@ import {
   Upstream429RetryError,
 } from './turnState.js'
 import type { TurnQueueLifecycle, TurnUserInput } from './types.js'
+import { checkTaskMedia } from './recallTrace.js'
 
 export interface TurnRetryLoopDeps {
   cancelHost: RetryLoopCancelContext['host']
@@ -607,6 +608,8 @@ export async function executeTurnWithRetryLoop(args: {
       const [transient, phantom] = await planned([2, Number.isSafeInteger(loop.retryState.attempt) ? Math.max(0, loop.retryState.attempt) : 0,
         Number.isSafeInteger(loop.retryState.max) ? Math.max(0, Math.min(loop.retryState.max, AUTOMATIC_TURN_RETRY_LIMIT)) : AUTOMATIC_TURN_RETRY_LIMIT, Number(!canRetry()),
         Number(masterOwnsM4Recovery(session)), Number(loop.phantomRetryUsed)])
+      const media = checkTaskMedia(session, loop.retryInput, args.modelAuthority)
+      if (media) await media
       // Check the durable Stop fence *after* all worker I/O.
       await abortRetryLoopIfCancelled(cancelCtx, {
         checkPreStartFence: loop.attemptOrdinal === 0,

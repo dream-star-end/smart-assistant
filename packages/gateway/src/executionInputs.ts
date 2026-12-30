@@ -5,6 +5,8 @@
  */
 import { contextAuthorities, type ContextTurnInput, type ContextTurnHandle } from './contextAuthority.js'
 import { beginTaskMemory } from './taskMemory.js'
+import { beginTaskMedia } from './taskMediaRecall.js'
+import { beginTaskMediaDelivery, type MediaTurn, type TaskMediaInput } from './taskMediaDelivery.js'
 import type { SessionSubmitHost } from './sessionSubmit.js'
 import type { AgentSession } from './sessionTypes.js'
 import type { SubmitContextPrepDeps } from './session/submitContextPrep.js'
@@ -111,6 +113,7 @@ export function beginSubmitInputs(
       buildContextPrepDeps(host, generation, note),
     readRecall: (semantic: { file?: string }) => readTurnRecallIndex(session.sessionKey, query, semantic),
     taskMemory: (turn: Parameters<typeof beginTaskMemory>[2]) => beginTaskMemory(session, query, turn),
+    taskMedia: (input: TaskMediaInput, turn: Omit<MediaTurn, 'files'>) => beginTaskMediaDelivery(session, input, turn, beginTaskMedia),
     readTail: () => readAssistantTail(host, session, query, memoryAllowed),
     withAssistantTail,
   }
