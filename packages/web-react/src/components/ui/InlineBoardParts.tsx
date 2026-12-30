@@ -5,6 +5,7 @@ import { cn } from "../../lib/utils";
 import { SolarIcon } from "./SolarIcons";
 import "./swarmInlineStudio.css";
 
+export const inlineBoard = "@container oc-swarm-studio-card oc-inline-board oc-surface-card min-w-0 rounded-2xl px-3 py-1 sm:px-5";
 export const inlineSeat = "oc-inline-seat flex w-full min-w-0 items-start gap-3 border-t border-border py-3 text-left enabled:hover:bg-hover! focus-visible:ring-2 focus-visible:ring-ring";
 export const timelineRow = "relative grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-0.5 py-2 pl-5 before:absolute before:top-4 before:-bottom-4 before:left-1 before:border-l before:border-border-strong last:before:hidden @[520px]:grid-cols-[minmax(0,8rem)_minmax(0,1fr)_auto]";
 export const timelineMarker = "absolute left-0 top-3 size-2 rounded-full ring-2 ring-bg";

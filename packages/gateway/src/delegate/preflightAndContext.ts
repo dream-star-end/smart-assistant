@@ -3,6 +3,8 @@
  * progress emission, owner locator freezing, and capacity-reject mapping.
  */
 import { randomBytes } from 'node:crypto'
+import { ROUNDTABLE_DELEGATE_RUN_PREFIX } from '@openclaude/protocol/roundtableTypes'
+import { isRoundtableDelegateInput } from './settlementTapeBudget.js'
 import { canDelegateAtDepth } from '../contracts/delegateDepth.js'
 import { nativeRuns } from '../engine/nativeRuns.js'
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
@@ -504,7 +506,11 @@ export function buildDelegateProgressContext(
   const { targetAgentId } = input
   const progressTarget = progressRouting?.target ?? null
   const nestedProgress = progressRouting?.nested === true
-  const progressRunId = `dlg-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`
+  // Keep the settlement group and its billing evidence, not a second visible task on replay.
+  const prefix = input.streamProgress === false && isRoundtableDelegateInput(input)
+    ? ROUNDTABLE_DELEGATE_RUN_PREFIX
+    : 'dlg-'
+  const progressRunId = `${prefix}${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`
   const delegateOwnerLocator = freezeDelegateOwnerLocator(host, {
     progressRouting,
     nestedProgress,

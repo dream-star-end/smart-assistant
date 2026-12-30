@@ -23,6 +23,9 @@ import {
   roundtableStageMeta,
 } from "./roundtableUtils";
 import { latestSwarmSnapshot } from "../../lib/chat/swarmDetect";
+import { filterTimelineInputMessages } from "./messageRenderer/processCoalesce";
+import { swarmGapStatus } from "./processWaitStatus";
+import { timelineMessagesFingerprint } from "./timelineProjection";
 
 const wave4Mocks = vi.hoisted(() => ({
   sendSwarmSteer: vi.fn(),
@@ -1214,7 +1217,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(groups[1]?.posts.map((p) => p.seq)).toEqual([2]);
   });
 
-  it("renders Phase 0 planning state across drawer header, seat strip, feed, whiteboard, and inline card (OCV5-1128)", () => {
+  it("keeps legacy planning details in the drawer but shows no board during the leader's work", () => {
     const planningSnap = makeRoundtableSnapshot({
       phase: "running",
       members: [],
@@ -1276,16 +1279,54 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     render(
       <ToastProvider>
         <SwarmInlineCard snapshot={planningSnap} onOpenBoard={() => {}} />
+        <PinnedSwarmDock snapshot={planningSnap} onOpenBoard={() => {}} />
       </ToastProvider>,
     );
-    expect(screen.getByTestId("roundtable-inline-stage-badge")).toHaveTextContent("摸排组局");
-    expect(screen.getByTestId("roundtable-inline-cycle-round")).toHaveTextContent("会前摸排");
-    if (!screen.queryByTestId("roundtable-inline-planning")) {
-      fireEvent.click(screen.getByTestId("swarm-collapse-toggle"));
-    }
-    expect(screen.getByTestId("roundtable-inline-planning")).toHaveTextContent(
-      "主模型（Gemini 4 Neon）正在摸排议题背景，动态挑选专家席位、模型与思考强度…",
-    );
+    expect(screen.queryByTestId("swarm-inline-card")).toBeNull();
+    expect(screen.queryByTestId("pinned-swarm-dock")).toBeNull();
+  });
+
+  it("keeps ordinary leader steps and unrelated delegates while hiding internal roundtable runs", () => {
+    const messages: ChatMessage[] = [
+      { id: "start", role: "assistant", text: "先核查入口。", ts: 1 },
+      { id: "internal", role: "agent-group", text: "planner", ts: 2, _delegateRunId: "dlg-rt-1" },
+      { id: "live", role: "delegate-progress", text: "seat", ts: 3, runId: "dlg-rt-2" },
+      { id: "replay", role: "agent-group", text: "judge", ts: 4, runId: "dlg-rt-3", _source: "server" },
+      { id: "other", role: "agent-group", text: "other", ts: 5, runId: "dlg-4" },
+      { id: "work", role: "tool", toolName: "Read", text: "", ts: 6 },
+      { id: "answer", role: "assistant", text: "核查完成。", ts: 7 },
+    ];
+    expect(filterTimelineInputMessages(messages, "replay").map((m) => m.id))
+      .toEqual(["start", "other", "work", "answer"]);
+    expect(messages).toHaveLength(7);
+  });
+
+  it("waits for opening even with a preselected roster and keeps one board across replay", () => {
+    const sess = createSession({ id: "sess-rt-start", agentId: "main" });
+    sess._sendingInFlight = true;
+    sess._activeClientMessageId = "cmid-start";
+    const base = makeRoundtableSnapshot({ posts: [], totalPosts: 0 });
+    const planning = { ...base, roundtable: { ...base.roundtable!, stage: "planning" as const, round: 0 } };
+    const opening = { ...base, revision: 5, roundtable: { ...base.roundtable!, stage: "opening" as const, round: 1 } };
+    const publish = (snapshot: SwarmSnapshot, frameSeq: number) => applyOutboundMessage(sess, {
+      type: "outbound.message", sessionKey: "k-rt-start", channel: "webchat",
+      peer: { id: "sess-rt-start", kind: "dm" }, clientMessageId: "cmid-start", frameSeq, isFinal: false,
+      blocks: [{ kind: "swarm_snapshot", blockId: "rt-1", snapshot }],
+    });
+    const leader: ChatMessage = { id: "first", role: "assistant", text: "先检查入口。", ts: 1 };
+    sess.messages.push(leader);
+    publish(planning, 1);
+    const key = timelineMessagesFingerprint(sess.messages);
+    expect(latestSwarmSnapshot(sess.messages)).toBeNull();
+    expect(filterTimelineInputMessages(sess.messages, key)).toEqual([leader]);
+    publish(opening, 2);
+    publish(planning, 3); // stale frame after reconnect
+    expect(timelineMessagesFingerprint(sess.messages)).not.toBe(key);
+    const visible = filterTimelineInputMessages(sess.messages, "opened");
+    expect(visible.map((m) => m.role)).toEqual(["assistant", "tool"]);
+    const current = latestSwarmSnapshot(visible);
+    expect(current?.roundtable?.stage).toBe("opening");
+    expect(swarmGapStatus({ messages: [leader], narrative: true }, current, null)?.text).toBe("圆桌讨论中");
   });
 
   it("renders round 0 briefing post, seat effort & selectionReason, rationale, and collapsible whiteboard briefing (OCV5-1128)", () => {
@@ -1428,7 +1469,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
 
     cleanup();
 
-    // Inline card rationale, effort badges, selectionReason fallback & tooltip, and briefing recent post
+    // Only seats speak in this preview. The full briefing and rationale remain in the drawer.
     render(
       <ToastProvider>
         <SwarmInlineCard snapshot={phase0DoneSnap} onOpenBoard={() => {}} />
@@ -1437,9 +1478,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     if (!screen.queryByTestId("roundtable-inline-seat-grid")) {
       fireEvent.click(screen.getByTestId("swarm-collapse-toggle"));
     }
-    expect(screen.getByTestId("roundtable-inline-rationale")).toHaveTextContent(
-      "挑选架构、风控、落地三视角并按任务复杂度分层分配思考强度。",
-    );
+    expect(screen.queryByText(phase0DoneSnap.roundtable!.planningRationale!)).toBeNull();
     const archEffort = screen.getByTestId("roundtable-inline-seat-effort-architect");
     expect(archEffort).toHaveTextContent("极深");
     expect(archEffort).toHaveAttribute("title", "思考强度：极深");
@@ -1455,8 +1494,9 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(criticSubtitle).toHaveTextContent("专攻故障注入、双写脑裂与资金安全兜底");
 
     const inlineCard = screen.getByTestId("swarm-inline-card");
-    expect(inlineCard).toHaveTextContent("主模型组局");
-    expect(inlineCard).toHaveTextContent("摸排简报");
+    expect(inlineCard).not.toHaveTextContent("主模型组局");
+    expect(inlineCard).not.toHaveTextContent(phase0DoneSnap.posts[0]!.text);
+    expect(inlineCard).toHaveTextContent(phase0DoneSnap.posts[1]!.text);
   });
 
   it("supports sideband pause fallback when active roundtable has no onStopSwarm, prevents double-click, and preserves onStopSwarm / classic swarm behavior (OCV5-1130)", async () => {
@@ -1659,7 +1699,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(concludeBtn).toHaveTextContent("拍板结案");
   });
 
-  it("displays '会前摸排' instead of '第 0/9 轮' when paused during Phase 0 (round === 0) (OCV5-1130)", () => {
+  it("doesn't open a board for a stop before round one, including persisted Phase 0 snapshots", () => {
     const phase0PausedSnap = makeRoundtableSnapshot({
       phase: "interrupted",
       members: [],
@@ -1700,10 +1740,17 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
         <SwarmInlineCard snapshot={phase0PausedSnap} onOpenBoard={() => {}} />
       </ToastProvider>,
     );
-    expect(screen.getByTestId("roundtable-inline-stage-badge")).toHaveTextContent("待你拍板");
-    const inlineBadge = screen.getByTestId("roundtable-inline-cycle-round");
-    expect(inlineBadge).toHaveTextContent("会前摸排");
-    expect(inlineBadge).not.toHaveTextContent("第 0/9 轮");
+    expect(screen.queryByTestId("swarm-inline-card")).toBeNull();
+    const row: ChatMessage = {
+      id: "restored", role: "tool", toolName: SWARM_BOARD_TOOL_NAME, text: "", ts: 10,
+      inputJson: { snapshot: phase0PausedSnap }, _turnTapeComplete: true, _source: "server",
+    };
+    expect(latestSwarmSnapshot([row])).toBeNull();
+    expect(filterTimelineInputMessages([row], "restored")).toEqual([]);
+    const paused = { ...row, inputJson: { snapshot: {
+      ...phase0PausedSnap, roundtable: { ...phase0PausedSnap.roundtable!, round: 1 },
+    } } };
+    expect(filterTimelineInputMessages([paused], "paused")).toEqual([paused]);
   });
 
   it("distinguishes timed-out seats ('超时' + 0 发言) and concluded silent seats ('未发言') in seat strip and inline card", () => {
@@ -1990,6 +2037,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
 
     const inlineCard = screen.getByTestId("swarm-inline-card");
     expect(inlineCard.className).toContain("oc-swarm-studio-card");
+    expect(inlineCard).toHaveClass("oc-surface-card");
     expect(inlineCard.className).not.toContain("oc-border-breathe");
 
     const openBtn = screen.getByTestId("swarm-open-board-btn");

@@ -324,6 +324,7 @@ describe('OCV5-1130 roundtable inboundBridge + handleStop lifecycle', () => {
     })
 
     await plannerStarted
+    assert.equal(h.snapshots.length, 0, 'no roundtable card before the main model has picked seats')
     assert.equal(h.session._runningClientMessageId, cmid)
     assert.ok(h.session._externalTurnAbort, 'beginExternalTurn must attach _externalTurnAbort')
 
@@ -337,6 +338,8 @@ describe('OCV5-1130 roundtable inboundBridge + handleStop lifecycle', () => {
 
     const outcome = await turnPromise
     assert.equal(plannerInterrupted, true, 'Phase 0 planner delegate must be interrupted immediately')
+    assert.equal(h.snapshots.length, 0, 'stopping before opening must not create a paused card')
+    assert.doesNotMatch(outcome.summaryText, /圆桌面板/)
     assert.equal(outcome.stage, 'paused_for_user')
     assert.equal(outcome.round, 0)
     assert.equal(outcome.cycle, 1)
@@ -346,7 +349,7 @@ describe('OCV5-1130 roundtable inboundBridge + handleStop lifecycle', () => {
     assert.doesNotMatch(outcome.summaryText, /第 0 轮/)
 
     const textFrames = h.delivered.flatMap((m) =>
-      m.blocks.filter((b): b is Extract<typeof b, { kind: 'text' }> => b.kind === 'text').map((b) => b.text),
+      (m.blocks ?? []).filter((b): b is Extract<typeof b, { kind: 'text' }> => b.kind === 'text').map((b) => b.text),
     )
     assert.ok(textFrames.some((t) => t.includes('**圆桌讨论已暂停**（会前摸排阶段）')))
     assert.ok(textFrames.every((t) => !t.includes('[error]')), 'must never emit [error] on user stop')

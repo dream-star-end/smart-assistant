@@ -45,6 +45,14 @@ function item(over: Partial<InflightDelegateItem> = {}): InflightDelegateItem {
 
 const none = new Set<string>();
 
+test("the HUD skips roundtable internals but keeps ordinary background jobs", () => {
+  const ordinary = item();
+  expect(filterVisibleInflightItems(
+    [item({ runId: "dlg-rt-planner" }), item({ runId: "dlg-rt-member", state: "completed" }), ordinary],
+    { dismissed: none, seenLive: none, now: ordinary.updatedAt },
+  )).toEqual([ordinary]);
+});
+
 describe("inflight read failures", () => {
   const auth = createMemoryAuthSession(() => {}, "tok");
 

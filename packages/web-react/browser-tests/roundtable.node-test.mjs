@@ -42,15 +42,27 @@ test("roundtable: role debate → chair concludes → live resolution and handof
   try {
     await buildHarnessPage({ harness: "goal-start-harness.tsx", assetDir: dir });
     let publish;
+    const briefing = "我核对了离线缓存和冲突合并的边界，接下来请两位专家讨论。";
     preview = await startPreviewServer(dir, {
       async playTurn(send, store, sessionId, clientMessageId, text, nextSeq) {
-        publish = (board) => send({
+        const emit = (blocks, isFinal = false) => send({
           type: "outbound.message", channel: "webchat", sessionKey: `agent:main:webchat:dm:${sessionId}`,
           peer: { kind: "dm", id: sessionId }, clientMessageId, frameSeq: nextSeq(sessionId),
-          ts: Date.now(), isFinal: board.phase === "completed",
-          blocks: [{ kind: "swarm_snapshot", blockId: "roundtable-1", snapshot: board }],
+          ts: Date.now(), isFinal, blocks,
         });
-        publish(snapshot);
+        publish = (board) => emit([
+          { kind: "swarm_snapshot", blockId: "roundtable-1", snapshot: board },
+          ...(board.phase === "completed"
+            ? [{ kind: "text", text: board.roundtable.resolutionSummary, messageId: "resolution" }] : []),
+        ], board.phase === "completed");
+        emit([{ kind: "tool_use", blockId: "inspect", messageId: "inspect", toolName: "Read",
+          partial: false, inputJson: { file_path: "offline.md" } }]);
+        emit([{ kind: "tool_result", blockId: "read-result", toolUseBlockId: "inspect",
+          toolName: "Read", isError: false, output: "ok" }]);
+        // Rolling upgrade: an old gateway can still send a preselected roster during planning.
+        publish({ ...snapshot, revision: 1, posts: [], totalPosts: 0,
+          roundtable: { ...snapshot.roundtable, stage: "planning", round: 0, blindOpeningRevealed: false } });
+        emit([{ kind: "text", text: briefing, messageId: "briefing" }]);
       },
     });
     preview.store.board = [];
@@ -76,8 +88,17 @@ test("roundtable: role debate → chair concludes → live resolution and handof
     await page.getByLabel("消息输入框", { exact: true }).fill("圆桌讨论首期发布范围");
     await clickSend(page);
     const card = page.getByTestId("swarm-inline-card");
+    await page.getByTestId("process-disclosure").getByText(briefing).waitFor();
+    assert.equal(await card.count(), 0);
+    assert.equal(await page.getByTestId("pinned-swarm-dock").count(), 0);
+    assert.equal(await page.getByTestId("composer-tray-swarm-board-btn").count(), 0);
+    publish(snapshot);
     await card.getByTestId("roundtable-inline-stage-badge").filter({ hasText: "交锋辩论" }).waitFor();
     assert.equal(await card.getAttribute("data-board-mode"), "roundtable");
+    for (const width of [375, 1440]) {
+      await page.setViewportSize({ width, height: 960 });
+      assert.ok(await card.evaluate((el) => el.scrollWidth <= el.clientWidth), `card fits at ${width}px`);
+    }
     await card.getByTestId("swarm-open-board-btn").click();
     const drawer = page.getByTestId("swarm-board-drawer");
     const feed = drawer.getByTestId("roundtable-feed");
@@ -110,6 +131,11 @@ test("roundtable: role debate → chair concludes → live resolution and handof
     await drawer.getByTestId("roundtable-wb-summary").getByText(resolutionSummary).waitFor();
     await drawer.getByTestId("roundtable-handoff-bar").waitFor();
     assert.equal(await conclude.count(), 0);
+    await drawer.getByTestId("roundtable-handoff-solo-btn").click();
+    await page.getByTestId("composer-roundtable-handoff-chip").waitFor();
+    assert.match(await page.getByLabel("消息输入框", { exact: true }).inputValue(), /按单兵模式/);
+    assert.equal(preview.stats.inboundMessages.length, 1, "handoff prepares a draft; it never sends on its own");
+    await page.getByText(resolutionSummary, { exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

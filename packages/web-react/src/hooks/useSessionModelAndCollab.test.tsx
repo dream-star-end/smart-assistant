@@ -169,6 +169,44 @@ test('entering team still asks model-switch consent (OCV5-623)', async () => {
   expect(f.result.current.collabMode).toBe('solo')
 })
 
+test('roundtable handoff only applies the swarm draft after the actual model and mode are authorized', async () => {
+  const source = 'MiniMax-M4'
+  const target = 'antigravity-gemini-4-neon'
+  vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue(doc('team', 1))
+  const put = vi.spyOn(api, 'putCollaborationConfig').mockResolvedValue(doc('swarm', 2))
+  const authorizeSwitch = vi.fn<AuthorizeSwitch>()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ requestId: 'accepted', choice: true })
+  const f = setup()
+  f.rerender({
+    ...f.input,
+    modelId: source,
+    models: [
+      { id: source, display_name: source, engine: 'ccb' },
+      { id: target, display_name: target, engine: 'antigravity' },
+    ],
+    authorizeSwitch,
+    getSwitchOptions: () => ({ teamMode: true, collabMode: 'team' }),
+  })
+  await waitFor(() => expect(f.result.current.collabMode).toBe('team'))
+  const onApplied = vi.fn()
+  const handoff = () => f.result.current.persistCollab('swarm', { swarmModelId: target, onApplied })
+
+  await act(handoff)
+  expect(authorizeSwitch.mock.calls[0]?.[0]).toMatchObject({ targetModel: target, teamMode: false, collabMode: 'swarm' })
+  expect(put).not.toHaveBeenCalled()
+  expect(f.input.queueModelPatch).not.toHaveBeenCalled()
+  expect(onApplied).not.toHaveBeenCalled()
+  expect(f.result.current.collabMode).toBe('team')
+
+  await act(handoff)
+  expect(authorizeSwitch).toHaveBeenCalledTimes(2)
+  expect(f.input.queueModelPatch).toHaveBeenCalledWith('own', target)
+  expect(put.mock.calls[0]?.[1]).toMatchObject({ sessionId: 'own', mode: 'swarm' })
+  expect(onApplied).toHaveBeenCalledTimes(1)
+  expect(f.result.current.collabMode).toBe('swarm')
+})
+
 test('new session (activeId=undefined) defaults to the last actually used session model (U3)', async () => {
   vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue(doc('solo', 1))
   const setModelId = vi.fn()

@@ -6,6 +6,7 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { ArrowUpRight, MessageSquare } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { isPreOpeningRoundtable } from "../../lib/chat/swarmBoardEvidence";
 import { altKeyLabel } from "../../lib/ui/modifierKeys";
 import { Badge, StatusPill } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
@@ -41,14 +42,15 @@ export function PinnedSwarmDock({
 }) {
   const active = snapshot ? isSwarmActive(snapshot.phase) : false;
 
-  if (!snapshot || !active) return null;
+  if (!snapshot || !active || isPreOpeningRoundtable(snapshot)) return null;
 
   const isRoundtable = isRoundtableSnapshot(snapshot);
   const rtMeta = snapshot.roundtable;
   const rtStage = isRoundtable ? roundtableStageMeta(rtMeta?.stage) : null;
   const counts = summarizeSwarmCounts(snapshot.members);
   const phase = swarmPhaseMeta(snapshot.phase);
-  const latestPost = snapshot.posts[snapshot.posts.length - 1] ?? null;
+  const last = snapshot.posts.at(-1);
+  const latestPost = isRoundtable && last?.tag === "briefing" ? null : last;
   const crew = isRoundtable ? null : liveCrew(snapshot.members);
   const liveMembers = snapshot.members.filter((m) => m.status !== "killed").slice(0, 6);
   const latestPostBlind = Boolean(

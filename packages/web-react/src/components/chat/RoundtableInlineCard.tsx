@@ -12,10 +12,11 @@ import {
   Zap,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { isPreOpeningRoundtable } from "../../lib/chat/swarmBoardEvidence";
 import { useDeveloperMode } from "../../lib/developerMode";
 import { Badge } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
-import { InlineActivityWave, InlineBoardHeader, inlineSeat, timelineMarker, timelineRow } from "../ui/InlineBoardParts";
+import { InlineActivityWave, InlineBoardHeader, inlineBoard, inlineSeat, timelineMarker, timelineRow } from "../ui/InlineBoardParts";
 import { RoundtableHandoffBar } from "./RoundtableHandoffBar";
 import {
   formatRoundtableCostUsd,
@@ -115,11 +116,9 @@ export function RoundtableInlineCard({
   const active = isSwarmActive(snapshot.phase);
   const rtMeta = snapshot.roundtable;
   const [devMode] = useDeveloperMode();
+  if (isPreOpeningRoundtable(snapshot)) return null;
   const rtStage = roundtableStageMeta(rtMeta?.stage, devMode);
   const topTone = resolveTopTone(rtStage.isConcluded, rtStage.isPaused, snapshot.phase);
-  const isPlanning = rtMeta?.stage === "planning";
-  const plannerModelLabel = humanizeSwarmModel(rtMeta?.plannerModel);
-  const planningRationale = rtMeta?.planningRationale?.trim() || "";
   const liveMembers = snapshot.members.filter((m) => m.status !== "killed");
   const isSeatFailed = (m: (typeof liveMembers)[number]) =>
     m.status !== "killed" && Boolean(m.failed || m.lastError?.trim());
@@ -127,7 +126,8 @@ export function RoundtableInlineCard({
     isSeatFailed(m) && (m.activity === "本轮超时" || /超时|timeout/i.test(m.lastError ?? ""));
   const failedCount = liveMembers.filter((m) => isSeatFailed(m)).length;
   const memberByName = new Map(snapshot.members.map((m) => [m.name.toLowerCase(), m]));
-  const recentPosts = snapshot.posts.slice(-3);
+  // The leader's briefing belongs in chat and the full board, not the seat activity feed.
+  const recentPosts = snapshot.posts.slice(-3).filter((post) => post.tag !== "briefing");
   const wb = rtMeta?.whiteboard;
   const consensusCount = wb?.consensus?.length ?? 0;
   const conflictCount = wb?.conflicts?.length ?? 0;
@@ -142,7 +142,7 @@ export function RoundtableInlineCard({
       data-swarm-id={snapshot.swarmId}
       data-active={active ? "true" : undefined}
       data-swarm-inline-active={active ? "true" : undefined}
-      className="@container oc-swarm-studio-card oc-inline-board min-w-0 px-1"
+      className={inlineBoard}
     >
       <InlineBoardHeader
         mode="roundtable"
@@ -173,7 +173,7 @@ export function RoundtableInlineCard({
               data-testid="roundtable-inline-cycle-round"
               className="text-meta text-faint tabular-nums"
             >
-              {isPlanning || rtMeta.round === 0
+              {rtMeta.round === 0
                 ? "会前摸排"
                 : `周期 ${rtMeta.cycle} · 第 ${rtMeta.round}/${maxRounds} 轮`}
             </span>
@@ -229,31 +229,6 @@ export function RoundtableInlineCard({
       {!collapsed && (
         <div>
           <div className="space-y-3 pb-3.5">
-            {isPlanning && liveMembers.length === 0 && (
-              <div
-                data-testid="roundtable-inline-planning"
-                data-tone="accent"
-                className="flex items-center gap-3 border-t border-border py-3 text-body text-fg"
-              >
-                <InlineActivityWave label="摸排中" />
-                <span className="leading-relaxed">
-                  {plannerModelLabel
-                    ? `主模型（${plannerModelLabel}）正在摸排议题背景，动态挑选专家席位、模型与思考强度…`
-                    : "主模型正在摸排议题背景，动态挑选专家席位、模型与思考强度…"}
-                </span>
-              </div>
-            )}
-
-            {planningRationale && liveMembers.length > 0 && (
-              <div
-                data-testid="roundtable-inline-rationale"
-                className="flex items-start gap-2 border-t border-border pt-3 text-meta text-muted [overflow-wrap:anywhere]"
-              >
-                <span className="shrink-0 font-medium text-fg/85">组局说明</span>
-                <span className="min-w-0 flex-1 leading-relaxed">{planningRationale}</span>
-              </div>
-            )}
-
             {liveMembers.length > 0 && (
               <div
                 className="min-w-0"

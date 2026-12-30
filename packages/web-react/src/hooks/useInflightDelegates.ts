@@ -6,6 +6,7 @@ import {
   type InflightDelegateItem,
 } from "../lib/chat/inflightDelegates";
 import { cancelInflightDelegate } from "../lib/chat/sessionBackgroundTasks";
+import { isRoundtableDelegate } from "../lib/chat/swarmBoardEvidence";
 import type { ChatMessage } from "../lib/chat/model";
 import type { AuthSession } from "../lib/types";
 
@@ -25,6 +26,7 @@ export function filterVisibleInflightItems(
   opts: { dismissed: ReadonlySet<string>; seenLive: ReadonlySet<string>; now: number },
 ): InflightDelegateItem[] {
   return items.filter((item) => {
+    if (isRoundtableDelegate(item.runId)) return false;
     if (!isTerminalDelegateState(item.state)) return true;
     if (opts.dismissed.has(item.jobId)) return false;
     if (opts.seenLive.has(item.jobId)) return true;

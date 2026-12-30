@@ -139,7 +139,10 @@ function writeProjectionFields(m: ChatMessage, fields: ProjectionFields, compact
   fields[i++] = stamps ? stamps.summaryStamp : m.summary;
   fields[i++] = m.status;
   fields[i++] = m.toolUseId;
-  fields[i++] = m._completed ? 1 : 0;
+  // A live board can open in place without changing the row id, text or completion flag.
+  fields[i++] = compact && m._swarmSnapshot
+    ? `${m._completed ? 1 : 0}:${m._swarmSnapshot.revision}`
+    : m._completed ? 1 : 0;
   fields[i++] = m._errorCode;
   fields[i++] = m._userError?.code;
   fields[i++] = m._emptyTurn ? 1 : 0;
