@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import type { CodexTurnProgram } from '../engine/codexTurnProgram.js'
 import { codexPortVerifier, type AttemptModule } from './turnCodexPort.js'
 import { executionLinkVerifier } from './turnExecutionLink.js'
+import { driverVerifier, type VerifiedDriver } from './turnDriverReceipt.js'
 import { reclaimableTurnFactory } from './turnFactory.js'
 import { withTurnPlanner, type PlanTarget } from '../transport/turnPlanClient.js'
 import { lstat, readFile } from 'node:fs/promises'
@@ -26,7 +27,7 @@ export interface TurnCore {
   _runOneTurn: typeof import('../sessionTurnRunner.js')._runOneTurn
 }
 
-type Generation = { release: string; core?: TurnCore; program?: CodexTurnProgram; factory?: string }
+type Generation = { release: string; core?: TurnCore; program?: CodexTurnProgram; factory?: string; scheduler?: VerifiedDriver }
 type Pin = { generation: Generation; refs: number; planner?: PlanTarget }
 type Status = 'boot' | 'ready' | 'bridged' | 'portable' | 'program' | 'disabled' | 'incompatible' | 'rejected' | 'capacity'
 type Candidate = TurnHost & { sha256: string; imageReady?: boolean; bundle?: string; planner?: unknown }
@@ -65,6 +66,7 @@ export interface TurnSource {
   load(digest: string): Promise<unknown>
   prepareCore?(digest: string): Promise<{ identity: string; load(): Promise<unknown>; factory?: ReturnType<typeof reclaimableTurnFactory> }>
   attemptModule?(base: string, target: string, digest: string): Promise<AttemptModule | undefined>
+  scheduler?: ReturnType<typeof driverVerifier>
   canBridge?(base: string, target: string, digest: string): Promise<boolean>
 }
 
@@ -145,6 +147,8 @@ export function sealedTurnSource(): TurnSource {
   return {
     attemptModule: codexPortVerifier(readSealed, link),
     canBridge: executionLinkVerifier(readSealed),
+    scheduler: typeof __OC_SELFHOST_DAEMON__ !== 'undefined' && __OC_SELFHOST_DAEMON__
+      ? undefined : driverVerifier(readSealed),
     async pointer() {
       const dir = await lstat(DIR)
       if (!dir.isDirectory() || dir.uid !== 0 || (dir.mode & 0o022) !== 0) throw new Error('bad turn root')
@@ -239,14 +243,18 @@ export class TurnGenerations {
       return this.activate(raw, next, true, undefined, true)
     }
     if (next.image === this.host.image) return this.bridge(raw, next)
-    return this.planOnly(raw, next)
+    return this.partial(raw, next)
   }
 
-  private async planOnly(raw: string, next: Candidate) {
+  // Even a truly incompatible core can carry a self-contained all-engine
+  // driver. It does not satisfy core verification or the writer handoff.
+  private async partial(raw: string, next: Candidate) {
+    const scheduler = await this.source.scheduler?.(this.host.abi, next.abi, next.sha256)
     if (await this.source.pointer() !== raw) return this.reset('boot')
     this.reset('incompatible')
+    if (scheduler) this.current = { release: next.release, scheduler }
     this.planner = this.planTarget(next)
-    if (this.planner) this.applied = raw
+    if (this.planner || scheduler) this.applied = raw
   }
 
   private async bridge(raw: string, next: Candidate) {
@@ -255,7 +263,7 @@ export class TurnGenerations {
     }
     const full = next.boot === this.host.boot && await this.source.canBridge?.(this.host.abi, next.abi, next.sha256)
     const program = full ? undefined : await this.source.attemptModule?.(this.host.abi, next.abi, next.sha256)
-    if (!full && !program) return this.planOnly(raw, next)
+    if (!full && !program) return this.partial(raw, next)
     if (await this.source.pointer() !== raw) return this.reset('boot')
     return this.activate(raw, next, true, program)
   }
@@ -278,7 +286,7 @@ export class TurnGenerations {
         generation.factory = factory.identity
       }
     }
-    if (portable && !generation.core) return this.planOnly(raw, next)
+    if (portable && !generation.core) return this.partial(raw, next)
     if (!generation.core && !this.loaded.has(identity) && this.loaded.size >= MAX_GENERATIONS) {
       // A full ESM cache cannot be evicted. Keep the last verified generation
       // for new work instead of silently rolling it back to boot. The master
@@ -292,6 +300,7 @@ export class TurnGenerations {
     }
     if (!generation.core) this.loaded.add(identity)
     if (attempt) {
+      generation.scheduler = await this.source.scheduler?.(this.host.abi, next.abi, next.sha256)
       generation.program = await attempt.load()
     } else if (!generation.core) {
       const core = await (prepared ? prepared.load() : this.source.load(next.sha256))
@@ -326,6 +335,8 @@ export class TurnGenerations {
     }
   }
 
+  pinnedDriver() { return this.scope.getStore()?.generation?.scheduler?.driver }
+
   pinnedProgram(): CodexTurnProgram | undefined {
     return this.scope.getStore()?.generation?.program
   }
@@ -353,8 +364,11 @@ export class TurnGenerations {
       if (pin.generation.factory) factories.add(pin.generation.factory)
       if (pin.generation.release !== this.current.release) oldCalls += pin.refs
     }
+    const driver = this.current.scheduler
     return {
-      base: this.host.release, active: this.current.program ? this.host.release : this.current.release, state: this.state,
+      base: this.host.release, active: this.current.core ? this.current.release : this.host.release, state: this.state,
+      ...(driver ? { engineDriver: { target: this.current.release, digest: driver.digest, identity: driver.identity,
+        starts: driver.starts, requests: driver.requests } } : {}),
       ...(this.current.program ? { codexProgram: this.current.release } : {}),
       ...(this.fullTarget ? { capacityTarget: this.fullTarget } : {}),
       ...(this.state === 'portable' && this.current.factory && this.applied

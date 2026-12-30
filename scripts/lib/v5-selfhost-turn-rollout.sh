@@ -57,6 +57,28 @@ selfhost_turn_probe() {
           const factory = reclaimableTurnFactory(code, next.sha256, async () => m)
           if (!factory || !isTurnCore(await factory.instantiate())) process.exit(8)
         }
+        if (code.includes("\n// oc-engine-driver-v1 ")) {
+          phase = "engine-driver"
+          const {driverVerifier} = await import("./packages/gateway/dist/session/turnDriverReceipt.js")
+          const {runDriver, dispatchDriver} = await import("./packages/gateway/dist/session/turnDriverPort.js")
+          const receipt = await driverVerifier(async () => code)(abi, abi, next.sha256)
+          if (!receipt) process.exit(9)
+          let done, calls = 0, finalized = 0
+          const fail = () => { throw new Error("engine driver preflight failed") }
+          await runDriver(receipt.driver, {
+            plan: async () => ({ transient: false, phantom: false }),
+            execute: async () => {
+              dispatchDriver(receipt.driver, {
+                submit() { calls++; return { submitted: Promise.resolve(), summary: Promise.resolve(42) } },
+                rejected: fail, failed: fail, track: p => { done = p },
+                finalize: async value => { if (value !== 42) fail(); finalized++ },
+              })
+              await done
+              return "return"
+            },
+          })
+          if (calls !== 1 || finalized !== 1 || receipt.requests !== 1 || receipt.starts !== 1) process.exit(9)
+        }
         const base = next.release === "rel-000000000000" ? "rel-111111111111" : "rel-000000000000"
         const other = (abi[0] === "0" ? "1" : "0") + abi.slice(1)
         let imports = 0

@@ -18,7 +18,7 @@ function hostEdges(build, kinds) {
 // resident ESM graph supplies namespaces; no candidate-provided file is opened
 // by the factory. A new dependency not in the boot table fails at activation,
 // even if the first use would otherwise be halfway through a running turn.
-export async function turnFactory(esbuild, build, header) {
+export async function turnFactory(esbuild, build, header, driver = '') {
   const esm = build.outputFiles[0].text
   const paths = hostEdges(build, ['import-statement', 'dynamic-import'])
   // esbuild can emit a require.resolve shim without listing an import edge.
@@ -61,6 +61,7 @@ export async function turnFactory(esbuild, build, header) {
     ...imports,
     'const ' + prefix + 'Table = Object.freeze({' + table.join(',') + '});',
     'export { ' + prefix + 'Table as turnHostBindings };',
+    ...(driver ? [driver] : []),
     '// oc-factory-v1 ' + digest + ' ' + factory.toString('base64'),
     '',
   ].join('\n'))
