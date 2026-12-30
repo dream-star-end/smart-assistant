@@ -2,6 +2,7 @@
 // canonical tool is explicitly placed (advertised or not).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { projectCcbMcpAvailability } from '../ccbMcpAvailability.js'
 
 import { ANTIGRAVITY_MEMORY_MCP_TOOLS } from '../engine/antigravityPlatform.js'
 import { GROK_MEMORY_MCP_TOOLS } from '../engine/grokPlatform.js'
@@ -26,6 +27,18 @@ test('Grok, Antigravity and ZCode advertise the same list', () => {
 
 test('ZCode advertises present_task_approval (missed when e87e3723a added it)', () => {
   assert.ok((ZCODE_MEMORY_MCP_TOOLS as readonly string[]).includes('present_task_approval'))
+})
+
+test('skill_learn is a regular platform tool, never a training, eval, advisor or orchestrator capability', () => {
+  assert.ok(PLATFORM_MEMORY_MCP_TOOLS.includes('skill_learn'))
+  const base = { configuredTools: [], mcpLaunch: {} }
+  const visible = (overrides: Partial<Parameters<typeof projectCcbMcpAvailability>[0]>) =>
+    projectCcbMcpAvailability({ ...base, ...overrides }).includes('skill_learn')
+  assert.equal(visible({}), true)
+  for (const restricted of [
+    { mcpLaunch: null }, { skillTrainRunId: 'draft' }, { skillEvalMode: true },
+    { readOnly: true }, { assistantOrchestrator: true },
+  ]) assert.equal(visible(restricted), false)
 })
 
 test('every canonical memory-MCP tool is either advertised or explicitly not', () => {

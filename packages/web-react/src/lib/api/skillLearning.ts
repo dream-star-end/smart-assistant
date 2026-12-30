@@ -16,12 +16,13 @@ export interface SkillLearningItem {
 
 export interface SkillLearningSettings {
   enabled: boolean;
+  autoMaintain?: boolean;
   revision: number;
   items: SkillLearningItem[];
 }
 
 export type SkillLearningChange =
-  | { action: "enable" | "disable" | "clear" }
+  | { action: "enable" | "disable" | "clear" | "enable-auto" | "disable-auto" }
   | { action: "pause" | "resume" | "revert"; id: string };
 
 function isLearningItem(row: SkillLearningItem) {
@@ -47,6 +48,10 @@ export async function requestSkillLearning(
     }),
   );
   if (typeof settings?.enabled !== "boolean" || !Number.isSafeInteger(settings.revision) ||
+      (settings.autoMaintain !== undefined && typeof settings.autoMaintain !== "boolean") ||
+      (!settings.enabled && settings.autoMaintain) ||
+      (change?.action === "enable-auto" && settings.autoMaintain !== true) ||
+      (change?.action === "disable-auto" && settings.autoMaintain !== false) ||
       !Array.isArray(settings.items) || !settings.items.every(isLearningItem)) {
     throw new Error("Invalid skill learning settings");
   }

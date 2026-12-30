@@ -9,6 +9,7 @@ export const MEMORY_MCP_TOOL_NAMES = [
   'skill_search',
   'skill_view',
   'skill_save',
+  'skill_learn',
   'skill_delete',
   'create_reminder',
   'list_reminders',
@@ -38,7 +39,7 @@ export const MEMORY_MCP_TOOL_NAMES = [
   'oc_glob',
 ] as const
 
-/** 技能训练会话(OPENCLAUDE_SKILL_TRAIN_RUN_ID)条件注册,替换 skill_save/skill_delete。 */
+/** 技能训练会话(OPENCLAUDE_SKILL_TRAIN_RUN_ID)条件注册,替换 skill_save/skill_learn/skill_delete。 */
 export const MEMORY_MCP_TRAIN_ONLY_TOOL_NAMES = ['skill_propose'] as const
 
 /** 远端 Antigravity 蜂群模式(OPENCLAUDE_REMOTE_SWARM_ENABLED=1)条件注册。 */

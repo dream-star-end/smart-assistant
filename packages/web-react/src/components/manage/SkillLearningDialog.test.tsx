@@ -16,8 +16,8 @@ const item: SkillLearningItem = {
   verified: 1,
   unknown: 3,
 };
-const reply = (revision: number, enabled: boolean, items: SkillLearningItem[]) =>
-  Response.json({ revision, enabled, items });
+const reply = (revision: number, enabled: boolean, items: SkillLearningItem[], autoMaintain?: boolean) =>
+  Response.json({ revision, enabled, items, autoMaintain });
 
 function setup() {
   const auth = createMemoryAuthSession(() => {}, "session-a");
@@ -60,6 +60,7 @@ test("打开个人管理项才读取；关闭保持记录，重开不会自动�
   const toggle = await screen.findByRole("switch", { name: "允许本地学习" });
   expect(fetcher.mock.calls[0][0]).toBe("/api/skills/lifecycle/settings");
   expect(fetcher.mock.calls[0][1]?.headers).toMatchObject({ Authorization: "Bearer session-a" });
+  expect(screen.queryByRole("switch", { name: "自动创建和维护个人技能" })).not.toBeInTheDocument();
   expect(screen.getByText("查读会话 4")).toBeVisible();
   expect(screen.getByText("已核实找回 1")).toBeVisible();
   expect(screen.getByText("结果未确认 3")).toBeVisible();
@@ -152,4 +153,47 @@ test("旧网关未支持时不展示伪造状态或启用开关", async () => {
   expect(await screen.findByText(/当前版本暂不支持技能学习/)).toBeVisible();
   expect(screen.queryByRole("switch")).not.toBeInTheDocument();
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+test("自动维护只在本地学习开启时可选，关闭学习后重开也不恢复授权", async () => {
+  const { fetcher, open } = setup();
+  const name = "自动创建和维护个人技能";
+  fetcher.mockResolvedValueOnce(reply(1, false, []))
+    .mockResolvedValueOnce(reply(2, true, [], false))
+    .mockResolvedValueOnce(reply(3, true, [], true))
+    .mockResolvedValueOnce(reply(4, true, [], false))
+    .mockResolvedValueOnce(reply(5, true, [], true))
+    .mockResolvedValueOnce(reply(6, false, []))
+    .mockResolvedValueOnce(reply(7, true, [], false));
+  await open();
+  const learning = await screen.findByRole("switch", { name: "允许本地学习" });
+  expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument();
+  fireEvent.click(learning);
+  const auto = await screen.findByRole("switch", { name });
+  expect(auto).not.toBeChecked();
+  expect(screen.getByText(/不会覆盖你手写的内容/)).toBeVisible();
+  expect(screen.queryByText(/不改原文/)).not.toBeInTheDocument();
+  for (const checked of [true, false, true]) {
+    fireEvent.click(auto);
+    await waitFor(() => expect(auto).toHaveAttribute("aria-checked", String(checked)));
+    expect(learning).toBeChecked();
+  }
+  fireEvent.click(learning);
+  await waitFor(() => expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument());
+  fireEvent.click(learning);
+  expect(await screen.findByRole("switch", { name })).not.toBeChecked();
+  expect(fetcher.mock.calls.slice(1).map(([, opts]) => JSON.parse(String(opts?.body)))).toEqual([
+    { action: "enable", revision: 1 }, { action: "enable-auto", revision: 2 },
+    { action: "disable-auto", revision: 3 }, { action: "enable-auto", revision: 4 },
+    { action: "disable", revision: 5 }, { action: "enable", revision: 6 },
+  ]);
+});
+
+test("启用自动维护却收到旧版无授权字段回应时，不宣称已开启或重试", async () => {
+  const { fetcher, open } = setup();
+  fetcher.mockResolvedValueOnce(reply(4, true, [], false)).mockResolvedValueOnce(reply(5, true, []));
+  await open();
+  fireEvent.click(await screen.findByRole("switch", { name: "自动创建和维护个人技能" }));
+  expect(await screen.findByText(/暂时无法确认更改结果/)).toBeVisible();
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });

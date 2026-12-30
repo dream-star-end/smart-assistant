@@ -31,6 +31,10 @@ export interface LearningItem {
 }
 export interface LearningState {
   enabled: boolean
+  /** Separate owner grant. An existing hint-only consent never opts in. */
+  autoMaintain?: boolean
+  /** Subject hashes -> managed revision. Empty digest means manually removed. */
+  managed?: Record<string, string>
   revision: number
   since: number
   generation: string
@@ -64,6 +68,24 @@ export function invalidLearning(conflict = false): Error {
 }
 
 // Do not hold a SQLite lock during filesystem reads, rendering, or tool work.
+// Only the last filesystem publication runs inside the synchronous commit.
+// Neither proposals nor their verification text are retained in the ledger.
+export async function managedPublisher(generation: string, name: string, base: string | null) {
+  const db = await getSessionsDb()
+  const subject = fingerprint('private', name)
+  return (raw: string, publish: () => void): boolean => db.transaction(() => {
+    const state = read(db)
+    if (!state.enabled || state.autoMaintain !== true || state.generation !== generation ||
+      (state.managed?.[subject] ?? null) !== base) return false
+    state.managed ??= {}
+    state.managed[subject] = fingerprint(raw)
+    const written = db.prepare('UPDATE skill_learning_local SET state=? WHERE id=1').run(JSON.stringify(state))
+    if (!written.changes) throw invalidLearning(true)
+    publish()
+    return true
+  }).immediate()
+}
+
 export async function changeLearning(
   edit: (state: LearningState) => boolean,
   management = false,
@@ -90,6 +112,10 @@ export async function forgetDeletedSkill(name: string) {
   const subject = fingerprint('private', name)
   await changeLearning(state => {
     let changed = false
+    if (state.managed?.[subject]) {
+      state.managed[subject] = ''
+      changed = true
+    }
     for (const row of state.items) {
       if (row.subject !== subject || row.status === 'dismissed') continue
       row.status = 'dismissed'

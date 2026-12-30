@@ -6,6 +6,7 @@ import type { MemoryMcpToolName } from './toolNames.js'
  */
 export const SKILL_EVAL_BLOCKED_TOOL_NAMES = [
   'skill_save',
+  'skill_learn',
   'skill_delete',
   'create_reminder',
   'update_reminder',

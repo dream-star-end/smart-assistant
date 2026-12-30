@@ -41,7 +41,7 @@ import { agentDisplayName } from "../agentNames";
 import { searchExtraToolsQuery } from "../extraTool";
 import { mappedLiveActivityLabel } from "../liveActivityLabel";
 import { AtelierIcon } from "../../../components/ui/AtelierIcons";
-import { MCP_SERVER_NAMES, asArr, asStr, detectShellFileWrites, formatToolDuration, parseCodexTypeName, safeSubtaskDescription, shortPath, stripShellWrapperForDisplay } from "./format";
+import { MCP_SERVER_NAMES, isSkillLearningTool, asArr, asStr, detectShellFileWrites, formatToolDuration, parseCodexTypeName, safeSubtaskDescription, shortPath, stripShellWrapperForDisplay } from "./format";
 import { describeOcBashJobAction, extractCleanShellCommandLine, extractShellStepIntent, looksLikeRawShellNoise } from "./shellSummary";
 
 function makeAtelierToolIcon(name: "agent" | "terminal" | "shield"): LucideIcon {
@@ -226,6 +226,7 @@ const MCP_OP_META: Record<string, ToolMeta> = {
   "openclaude-memory:skill_list": { icon: Sparkles, label: "技能列表" },
   "openclaude-memory:skill_search": { icon: Sparkles, label: "技能检索" },
   "openclaude-memory:skill_view": { icon: Sparkles, label: "查看技能" },
+  "openclaude-memory:skill_learn": { icon: Sparkles, label: "学习流程" },
   "openclaude-memory:skill_save": { icon: Sparkles, label: "保存技能" },
   "openclaude-memory:skill_delete": { icon: Sparkles, label: "删除技能" },
   "openclaude-memory:skill_propose": { icon: Sparkles, label: "提议技能" },
@@ -419,6 +420,7 @@ export function resolveToolMeta(
   name: string,
   input?: Record<string, unknown> | null,
 ): ToolMeta {
+  if (isSkillLearningTool(name)) return MCP_OP_META["openclaude-memory:skill_learn"];
   if (isDesktopComputerTool(name)) return TOOL_META.Computer;
   if ((name === "TaskOutput" || name === "get_command_or_subagent_output" || name === "get_task_output") &&
     isAwaitingBackgroundOutput(input)) {
@@ -489,7 +491,7 @@ function delegateTasksSummary(input: Record<string, unknown>): string {
 
 /** 工具卡 header 行的紧凑摘要（文件路径 / 命令 / 查询等）。 */
 export function toolSummary(name: string, input: Record<string, unknown> | null): string {
-  if (!input) return "";
+  if (!input || isSkillLearningTool(name)) return "";
   switch (name) {
     case "Bash":
     case "Shell":

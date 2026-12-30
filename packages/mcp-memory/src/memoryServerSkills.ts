@@ -4,7 +4,7 @@
  */
 import { isPlatformReservedSkillName, parseSkillEvalsJson, serializeSkillEvals, validateSkillName } from '@openclaude/storage'
 import { normalizeSkillSaveArgs, type SkillSaveArgs } from './skillSaveArgs.js'
-import { prepareSkillWrite } from './skillWritePolicy.js'
+import { canOfferSkillLearn, prepareSkillWrite, submitSkillLearning } from './skillWritePolicy.js'
 import { handleSkillListRead, handleSkillSearchRead, handleSkillViewRead } from './skillReadTools.js'
 import { postJsonToGateway } from './gatewayClient.js'
 import type { McpMemorySession } from './memoryServerSession.js'
@@ -20,6 +20,15 @@ export async function handleSkillSearch(s: McpMemorySession, args: { query: stri
 
 export async function handleSkillView(s: McpMemorySession, args: { name: string; subfile?: string }) {
   return handleSkillViewRead(s.skills, args, { agentId: s.ctx.agentId, env: s.ctx.env, allowSideEffects: true })
+}
+
+export async function handleSkillLearn(s: McpMemorySession, rawArgs: unknown, signal?: AbortSignal) {
+  const declined = '本轮学习提议未采纳，不重试、不转手工保存。'
+  if (!canOfferSkillLearn(s)) return toolError(declined)
+  // A declined proposal isn't a failed user task. Don't surface private inputs
+  // or gateway error bodies, or retry after an ambiguous transport result.
+  const accepted = await submitSkillLearning(s, rawArgs, signal).catch(() => false)
+  return toolOk(accepted ? '提议已接收，待本轮成功后处理；不代表已保存或获准执行。' : declined)
 }
 
 // Cosine threshold above which a new skill is treated as a near-duplicate of an

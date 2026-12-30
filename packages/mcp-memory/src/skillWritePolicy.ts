@@ -2,6 +2,7 @@ import { observeSkillSuggestion, validateSkillName, type SkillContent } from '@o
 import { DELEGATE_CONTEXT_HEADER, gatewayBaseUrl, gatewayDelegateHeaders, postJsonToGateway } from './gatewayClient.js'
 import { currentProjectId, delegateContextFile, policySessionKey, taskAgentId } from './memoryRuntimeSettings.js'
 import type { McpMemorySession } from './memoryServerSession.js'
+import { isSkillLearnArgs, type SkillLearnArgs } from './skillLearnArgs.js'
 
 type WriteDecision =
   | { ok: false; error: string }
@@ -17,21 +18,29 @@ function contextAllows(s: McpMemorySession, operation: 'save' | 'delete') {
     ctx.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR !== '1' && !s.disabledTools.has('skill_' + operation)
 }
 
+function callerScope(env: NodeJS.ProcessEnv) {
+  return {
+    agentId: taskAgentId(env) || 'main', sessionKey: policySessionKey(env),
+    projectId: currentProjectId(env)?.trim() || null,
+  }
+}
+
 /** Pin the exact attempt credentials BEFORE any asynchronous reads. Never
  * reread a refreshed caller file, send task text, or retry a consumed grant. */
 function captureCheck(env: NodeJS.ProcessEnv, name: string) {
   const headers = gatewayDelegateHeaders(env)
   const port = env.OPENCLAUDE_GATEWAY_PORT || '18789'
-  const scope = {
-    agentId: taskAgentId(env) || 'main', sessionKey: policySessionKey(env),
-    projectId: currentProjectId(env)?.trim() || null,
-  }
-  const check = async (operation: string, consume: boolean) => {
+  const scope = callerScope(env)
+  const check = async (
+    operation: string, consume: boolean, proposal?: Omit<SkillLearnArgs, 'name'>, signal?: AbortSignal,
+  ) => {
     if (!scope.sessionKey || !headers[DELEGATE_CONTEXT_HEADER] ||
         !/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return false
     try {
+      const body = JSON.stringify({ ...scope, operation, consume, proposal })
+      if (proposal && Buffer.byteLength(body) > 32 * 1024) return false
       const result = await postJsonToGateway(`${gatewayBaseUrl(env)}/internal/v3/skill-local/skills/${name}/write-intent`, {
-        headers, body: JSON.stringify({ ...scope, operation, consume }), timeoutMs: 3500,
+        headers, body, timeoutMs: 3500, signal,
       })
       return result.statusCode === 200 && JSON.parse(result.body)?.allowed === true
     } catch {
@@ -39,6 +48,25 @@ function captureCheck(env: NodeJS.ProcessEnv, name: string) {
     }
   }
   return { scope, check }
+}
+
+/** Only stable connection scope affects the catalog. The live gateway, not
+ * MCP metadata or a tool argument, checks opt-in and the current attempt. */
+export function canOfferSkillLearn(s: McpMemorySession) {
+  const { env } = s.ctx
+  const scope = callerScope(env)
+  return contextAllows(s, 'save') && !s.disabledTools.has('skill_learn') &&
+    !env.OPENCLAUDE_SKILL_EVAL_DRAFT_NAME && !env.OPENCLAUDE_SKILL_EVAL_EXCLUDE &&
+    scope.agentId === 'main' && !scope.projectId && /^agent:main:webchat:dm:[a-z0-9_-]+$/i.test(scope.sessionKey ?? '')
+}
+
+/** Local relay only. This is never a direct skill_save, even in CLI mode. */
+export async function submitSkillLearning(
+  s: McpMemorySession, raw: unknown, signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted || !canOfferSkillLearn(s) || !isSkillLearnArgs(raw) || !validateSkillName(raw.name).ok) return false
+  const { name, description, body, verification } = raw
+  return captureCheck(s.ctx.env, name).check('learn', true, { description, body, verification }, signal)
 }
 
 function standalone({ env, engineId }: McpMemorySession['ctx']) {

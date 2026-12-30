@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { type Dirent, existsSync } from 'node:fs'
-import { lstat, mkdir, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { type Dirent, existsSync, lstatSync, renameSync } from 'node:fs'
+import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { IdentityAssetsError, isIdentityAssetsError } from '../identityCompatAssets.js'
 import { paths } from '../paths.js'
@@ -25,11 +25,73 @@ import {
   type SkillFrontmatter,
   type SkillSaveOptions,
   type SkillStoreCompatOptions,
+  type SkillStoreOptions,
   VALID_AGENT_ID_RE,
 } from './types.js'
 import { SkillStoreReader } from './skillStoreReader.js'
 
+type ManagedCommit = NonNullable<SkillSaveOptions['commitManaged']>
+type ManagedHistory = { staged: string; live: string; snapshot: string }
+
+// Pin the actual files through the last, synchronous rename. A hand edit
+// outside the store's cooperative lock must not be lost during preparation.
+function managedStamp(dir: string) {
+  const mark = (path: string) => {
+    const st = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+    return st && [st.dev, st.ino, st.ctimeNs, st.mtimeNs, st.size].join(':')
+  }
+  const root = mark(dir)
+  return root && [root, mark(join(dir, 'SKILL.md')), mark(join(dir, SKILL_AGENT_SCOPE_FILE)), mark(join(dir, 'history'))].join('|')
+}
+
+function publishManaged(
+  commit: ManagedCommit, raw: string, dir: string, staged: string,
+  stamp: string | undefined, backup?: ManagedHistory,
+) {
+  const target = backup ? join(dir, 'SKILL.md') : dir
+  const source = backup ? join(staged, 'SKILL.md') : staged
+  let open = true
+  let installed: string | undefined
+  let accepted = false
+  try {
+    const ok = commit(raw, () => {
+      if (!open || managedStamp(dir) !== stamp) throw new Error('技能内容或权限已变化')
+      open = false
+      if (backup) renameSync(backup.staged, backup.live)
+      try {
+        renameSync(source, target)
+      } catch (error) {
+        if (backup) renameSync(backup.live, backup.staged)
+        throw error
+      }
+      installed = managedStamp(dir)
+    })
+    accepted = ok === true && !!installed
+    return accepted
+  } finally {
+    open = false
+    // The ledger can still fail to commit after invoking publish. Only
+    // compensate our own, unchanged install, never a subsequent user edit.
+    if (!accepted && installed && managedStamp(dir) === installed) {
+      if (backup) {
+        renameSync(backup.live, backup.staged)
+        renameSync(backup.snapshot, target)
+      } else renameSync(target, source)
+    }
+  }
+}
+
 export class SkillStore extends SkillStoreReader {
+  private readonly managedStage?: (sharedDir: string) => SkillStore
+
+  constructor(agentId: string, opts: SkillStoreOptions = {}) {
+    super(agentId, opts)
+    if (agentId === 'main' && this.writesToShared && !opts.projectDir && !opts.compat) {
+      const { authorityPaths } = opts
+      this.managedStage = sharedDir => new SkillStore('main', { sharedDir, authorityPaths })
+    }
+  }
+
   private async agentSeedOwner(name: string): Promise<string | undefined> {
     if (!validateSkillName(name).ok) return undefined
     const agentsDir = this.storagePaths.agentsDir
@@ -151,6 +213,65 @@ export class SkillStore extends SkillStoreReader {
     return this.mutateSkill(name, () => this.writeAgentScope(this.writeRoot, name, scopeCheck.agentIds!))
   }
 
+  /** Under the same per-name lock as manual saves. Reuse the normal writer
+   * in a hidden staging root so a new guide and its scope appear together. */
+  private async saveManaged(
+    meta: SkillFrontmatter, body: string, options: SkillSaveOptions, commit: ManagedCommit,
+  ) {
+    const current = options.expectedBase
+    const onlyMain = (ids?: readonly string[]) => Array.isArray(ids) && ids.length === 1 && ids[0] === 'main'
+    if (!this.managedStage || current === undefined || !onlyMain(options.agentIds ?? current?.agentIds) ||
+        (current && (current.layer !== 'shared' || !onlyMain(current.agentIds))) || meta.version !== undefined) {
+      return { ok: false, error: '自动维护仅适用于已核对版本、主助手独占的个人技能' }
+    }
+    const dir = join(this.writeRoot, meta.name)
+    const temp = await mkdtemp(join(this.writeRoot, '.skill-managed-'))
+    const staged = join(temp, meta.name)
+    try {
+      if (current) {
+        await mkdir(staged)
+        await writeFile(join(staged, 'SKILL.md'), current.rawContent)
+      }
+      const result = await this.managedStage(temp).save(meta, body, { agentIds: ['main'] })
+      if (!result.ok) return result
+      const raw = await this.safeReadFile(join(staged, 'SKILL.md'), temp)
+      if (!raw) throw new Error('未能准备个人技能')
+      const stamp = managedStamp(dir)
+      const backup = current && await this.prepareManagedHistory(current, staged)
+      if (!await this.matchesExpected(meta.name, current) || (!current && stamp)) {
+        return { ok: false, error: '技能内容、来源或权限已变化' }
+      }
+      if (current) {
+        const scope = await this.safeReadFile(join(dir, SKILL_AGENT_SCOPE_FILE), dir)
+        if (!scope || !onlyMain(JSON.parse(scope).agentIds)) return { ok: false, error: '技能权限已变化' }
+      }
+      if (!publishManaged(commit, raw, dir, staged, stamp, backup ?? undefined)) {
+        return { ok: false, error: '自动维护未确认发布' }
+      }
+      if (backup) await pruneSkillHistoryDir(join(dir, 'history'), this.writeRoot).catch(() => undefined)
+      return result
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : '自动维护失败' }
+    } finally {
+      await rm(temp, { recursive: true, force: true })
+    }
+  }
+
+  private async prepareManagedHistory(current: SkillContent, staged: string) {
+    const history = join(current.path, 'history')
+    if (!current.version || !isValidVersion(current.version)) throw new Error('技能缺少有效版本')
+    const file = current.version + '.md'
+    const snapshot = join(staged, 'history', file)
+    const live = join(history, file)
+    if (!lstatSync(history, { throwIfNoEntry: false })) {
+      return { staged: dirname(snapshot), live: history, snapshot }
+    }
+    if (await realpath(history) !== history || lstatSync(live, { throwIfNoEntry: false })) {
+      throw new Error('技能历史目录或版本冲突')
+    }
+    return { staged: snapshot, live, snapshot }
+  }
+
   async save(
     meta: SkillFrontmatter,
     body: string,
@@ -197,6 +318,7 @@ export class SkillStore extends SkillStoreReader {
     }
 
     return this.mutateSkill(meta.name, async () => {
+      if (options.commitManaged !== undefined) return this.saveManaged(meta, body, options, options.commitManaged)
       const skillDir = join(this.writeRoot, meta.name)
       const skillMd = join(skillDir, 'SKILL.md')
       const now = new Date().toISOString()

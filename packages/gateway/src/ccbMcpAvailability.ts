@@ -32,6 +32,7 @@ export type CcbMcpAvailabilityInput = {
  */
 export const CCB_SKILL_EVAL_HIDDEN_PLATFORM_TOOLS = [
   'skill_save',
+  'skill_learn',
   'skill_delete',
   'create_reminder',
   'update_reminder',
@@ -60,7 +61,7 @@ export const CCB_SKILL_EVAL_HIDDEN_PLATFORM_TOOLS = [
   'oc_glob',
 ] as const
 
-const SKILL_TRAIN_HIDDEN_PLATFORM_TOOLS = ['skill_save', 'skill_delete'] as const
+const SKILL_TRAIN_HIDDEN_PLATFORM_TOOLS = ['skill_save', 'skill_learn', 'skill_delete'] as const
 
 export function projectCcbMcpAvailability(input: CcbMcpAvailabilityInput): string[] {
   if (input.assistantOrchestrator) {

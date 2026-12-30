@@ -163,11 +163,30 @@ export default function SkillLearningDialog({
               />
             </div>
             <p className="text-meta leading-relaxed text-muted">
-              仅在你的主助手非项目会话中，记录私有技能的使用情况。搜不到匹配技能时，最多补充一条查阅提示，不改原文、不自动执行或付费。
+              仅在主助手的非项目私聊中记录个人技能的使用情况。搜索未命中时，最多补充一条查阅提示。
             </p>
             <p className="text-caption leading-relaxed text-muted">
-              关闭后停止记录并暂停提示，已有记录保留。重新开启后，需手动恢复已暂停的提示。
+              关闭后停止记录、暂停提示并关闭自动维护。重新开启学习不会自动恢复提示或自动维护。
             </p>
+            {settings.enabled && settings.autoMaintain !== undefined && (
+              <div className="space-y-2 border-t border-border pt-3">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-body font-medium text-fg">自动创建和维护个人技能</h3>
+                  <Switch
+                    aria-label="自动创建和维护个人技能"
+                    checked={settings.autoMaintain}
+                    disabled={busy}
+                    onCheckedChange={(next) => update({ action: next ? "enable-auto" : "disable-auto" })}
+                  />
+                </div>
+                <p className="text-meta leading-relaxed text-muted">
+                  开启后，助手会把验证过、可复用的方法脱敏后保存为个人技能，并自动更新。不会覆盖你手写的内容、删除技能或替你授权执行。
+                </p>
+                <p className="text-caption leading-relaxed text-muted">
+                  关闭自动维护后，已保存的技能仍可使用和手动管理。
+                </p>
+              </div>
+            )}
           </section>
           <section className="space-y-2">
             <div className="flex items-center justify-between gap-2">

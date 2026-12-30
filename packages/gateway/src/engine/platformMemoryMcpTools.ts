@@ -13,6 +13,7 @@ export const PLATFORM_MEMORY_MCP_TOOLS = [
   'skill_list',
   'skill_view',
   'skill_save',
+  'skill_learn',
   'skill_delete',
   'create_reminder',
   'list_reminders',

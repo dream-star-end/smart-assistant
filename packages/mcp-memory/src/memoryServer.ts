@@ -26,7 +26,8 @@ import {
 import { handleSystemProposal } from './systemProposal.js'
 import { handlePresentTaskApproval, shouldListPresentTaskApproval } from './presentTaskApproval.js'
 import { createMcpMemorySession, toolError, toolOk, type McpCallToolRequest, type McpMemorySession } from './memoryServerSession.js'
-import { handleSkillDelete, handleSkillList, handleSkillPropose, handleSkillSave, handleSkillSearch, handleSkillView } from './memoryServerSkills.js'
+import { handleSkillDelete, handleSkillLearn, handleSkillList, handleSkillPropose, handleSkillSave, handleSkillSearch, handleSkillView } from './memoryServerSkills.js'
+import { canOfferSkillLearn } from './skillWritePolicy.js'
 import { handleConsultAdvisor, handleDelegateTask, handleDelegateTasks, handleDelegateWait, handleRequestReview, handleSendToAgent } from './memoryServerDelegate.js'
 import { handleCreateReminder, handleDeleteReminder, handleListReminders, handleUpdateReminder } from './memoryServerReminders.js'
 import { ASSISTANT_READONLY_MEMORY_TOOLS } from './assistantToolDefs.js'
@@ -196,6 +197,7 @@ async function handleListTools(s: McpMemorySession) {
         SKILL_PROPOSE_TOOL,
       ]
     : [...TOOLS]
+  if (!canOfferSkillLearn(s)) base = base.filter((tool) => tool.name !== 'skill_learn')
   const assistantOrchestrator = s.ctx.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR === '1'
   if (assistantOrchestrator || s.ctx.skillTrainRunId || s.ctx.delegationDepth > 0) {
     base = base.filter((tool) => tool.name !== 'system_proposal')
@@ -334,6 +336,8 @@ async function handleCallTool(
         return await handleSkillView(s, args as any)
       case 'skill_save':
         return await handleSkillSave(s, args as any)
+      case 'skill_learn':
+        return await handleSkillLearn(s, args, extra?.signal)
       case 'skill_delete':
         return await handleSkillDelete(s, args as any)
       case 'skill_propose':
