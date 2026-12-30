@@ -6,7 +6,13 @@
 # donor 源码,门绿但验的是别人的树。
 set -euo pipefail
 
-CANONICAL="${OC_V5_CANONICAL:-/opt/openclaude/openclaude-v5-aurora}"
+if [[ -n "${OC_V5_CANONICAL:-}" ]]; then
+  CANONICAL="$OC_V5_CANONICAL"
+elif [[ ( -d /opt/openclaude/openclaude-v5-selfhost/.git || -f /opt/openclaude/openclaude-v5-selfhost/.git ) && -d /opt/openclaude/openclaude-v5-selfhost/node_modules ]]; then
+  CANONICAL="/opt/openclaude/openclaude-v5-selfhost"
+else
+  CANONICAL="/opt/openclaude/openclaude-v5-aurora"
+fi
 BASE_DIR="${OC_V5_WORKTREE_BASE_DIR:-/opt/openclaude}"
 DEFAULT_BASE="${OC_V5_WORKTREE_BASE_BRANCH:-feat/v5-aurora-rewrite}"
 REGISTRY_FILE="${OC_V5_WORKTREE_REGISTRY:-}"
@@ -24,7 +30,7 @@ Usage:
   scripts/v5-worktree-new.sh --self-test-share
 
 Options:
-  --donor PATH          依赖/缓存来源(默认 /opt/openclaude/openclaude-v5-aurora)
+  --donor PATH          依赖/缓存来源(默认优先 /opt/openclaude/openclaude-v5-selfhost，否则 /opt/openclaude/openclaude-v5-aurora)
   --method symlink|hardlink   第三方依赖的共享方式;工作区包一律自指本树
   --base-dir PATH       worktree 父目录(默认 /opt/openclaude)
   --branch NAME         新分支名(默认 feat/v5-<name>)
@@ -107,22 +113,25 @@ link_third_party() {
 }
 
 share_third_party_entries() {
-  local src="$1" dst="$2" method="$3"
-  local entry name wrapper
+  local src="$1" dst="$2" method="$3" auto_wt="${4:-}" rebind_donor="${5:-0}"
+  local entry name wrapper cur_target
   shopt -s dotglob nullglob
   for entry in "$src"/*; do
     name="${entry##*/}"
     case "$name" in @openclaude|.cache|.vite|.vite-temp) continue ;; esac
     # A symlinked .bin pointing to donor belongs to the donor: split it for
     # managed personal/AUTO_ROOT worktrees, while preserving any custom .bin.
-    if [[ "$name" == .bin && -n "${4:-}" && "$method" == symlink &&
+    if [[ "$name" == .bin && -n "$auto_wt" && "$method" == symlink &&
           -d "$entry" && ! -L "$entry" && -x "$entry/tsc" &&
           "$entry/tsc" -ef "$src/typescript/bin/tsc" &&
-          -f "$4/scripts/lib/build-v5-worktree-tsc-seed.mjs" &&
-          -f "$4/scripts/lib/v5-worktree-tsc.cjs" ]]; then
+          -f "$auto_wt/scripts/lib/build-v5-worktree-tsc-seed.mjs" &&
+          -f "$auto_wt/scripts/lib/v5-worktree-tsc.cjs" ]]; then
       wrapper="$(dirname "${BASH_SOURCE[0]}")/lib/v5-worktree-tsc.cjs"
-      if [[ -L "$dst/.bin" && "$dst/.bin" -ef "$entry" ]]; then
-        rm -f "$dst/.bin"
+      if [[ -L "$dst/.bin" ]]; then
+        cur_target="$(readlink "$dst/.bin" 2>/dev/null || true)"
+        if [[ "$dst/.bin" -ef "$entry" ]] || [[ "$rebind_donor" == 1 && "$cur_target" == */node_modules/.bin ]]; then
+          rm -f "$dst/.bin"
+        fi
       fi
       if [[ ! -e "$dst/.bin" && ! -L "$dst/.bin" ]]; then
         mkdir "$dst/.bin"
@@ -133,6 +142,19 @@ share_third_party_entries() {
         install -m 0755 "$wrapper" "$dst/.bin/tsc"
         continue
       elif [[ -d "$dst/.bin" && ! -L "$dst/.bin" && -f "$dst/.bin/tsc" && ! -L "$dst/.bin/tsc" ]]; then
+        if [[ "$rebind_donor" == 1 ]]; then
+          local bin bname btarget
+          for bin in "$entry"/*; do
+            bname="${bin##*/}"
+            [[ "$bname" == tsc ]] && continue
+            if [[ -L "$dst/.bin/$bname" && ! "$dst/.bin/$bname" -ef "$bin" ]]; then
+              btarget="$(readlink "$dst/.bin/$bname" 2>/dev/null || true)"
+              [[ "$btarget" == */node_modules/.bin/* ]] && ln -sfn "$bin" "$dst/.bin/$bname"
+            elif [[ ! -e "$dst/.bin/$bname" && ! -L "$dst/.bin/$bname" ]]; then
+              ln -s "$bin" "$dst/.bin/$bname"
+            fi
+          done
+        fi
         if [[ ! -x "$dst/.bin/tsc" ]] || ! cmp -s "$wrapper" "$dst/.bin/tsc"; then
           install -m 0755 "$wrapper" "$dst/.bin/tsc"
           echo "  · 已刷新 .bin/tsc 包装器"
@@ -141,6 +163,12 @@ share_third_party_entries() {
       fi
     fi
     if [[ -e "$dst/$name" || -L "$dst/$name" ]]; then
+      if [[ "$rebind_donor" == 1 && "$method" == symlink && -L "$dst/$name" && ! "$dst/$name" -ef "$entry" ]]; then
+        cur_target="$(readlink "$dst/$name" 2>/dev/null || true)"
+        if [[ "$cur_target" == */node_modules/* ]]; then
+          ln -sfn "$entry" "$dst/$name"
+        fi
+      fi
       continue
     fi
     link_third_party "$entry" "$dst/$name" "$method"
@@ -150,7 +178,7 @@ share_third_party_entries() {
 
 # 拆开共享:第三方条目链到 donor, @openclaude/* 相对软链回本树 packages/。
 share_root_node_modules() {
-  local donor="$1" wt="$2" method="$3"
+  local donor="$1" wt="$2" method="$3" mode="${4:-}" rebind_donor="${5:-0}"
   local src="$donor/node_modules" dst="$wt/node_modules"
   if [[ -L "$dst" ]]; then
     echo "  · 拆除整棵 node_modules 软链(会把 @openclaude 解析进 donor)"
@@ -159,10 +187,10 @@ share_root_node_modules() {
   mkdir -p "$dst"
 
   local auto=""
-  if [[ "${3:-}" == symlink && ( "${4:-}" == create || "${4:-}" == heal ) &&
+  if [[ "$method" == symlink && ( "$mode" == create || "$mode" == heal ) &&
         ( "$donor" == /opt/openclaude/openclaude-v5-selfhost || "${OC_V5_WORKTREE_AUTO_ROOT:-}" == 1 ) &&
         "${OC_V5_WORKTREE_AUTO_ROOT:-}" != 0 ]]; then auto="$wt"; fi
-  share_third_party_entries "$src" "$dst" "$method" "$auto"
+  share_third_party_entries "$src" "$dst" "$method" "$auto" "$rebind_donor"
   rebind_workspace_packages "$wt"
   echo "  · 根 node_modules:第三方→$method donor, @openclaude/* → 本树 packages/"
 }
@@ -177,11 +205,19 @@ rebind_workspace_packages() {
 }
 
 share_package_node_modules() {
-  local src="$1" dst="$2" method="$3"
+  local src="$1" dst="$2" method="$3" rebind_donor="${4:-0}"
   [[ -d "$src" && ! -L "$src" ]] || return 0
   if [[ -L "$dst" ]]; then
     if [[ "$dst" -ef "$src" ]]; then
       rm -f "$dst"
+    elif [[ "$rebind_donor" == 1 ]]; then
+      local cur_target
+      cur_target="$(readlink "$dst" 2>/dev/null || true)"
+      if [[ "$cur_target" == */node_modules ]]; then
+        rm -f "$dst"
+      else
+        die "拒绝写入非 donor 包级 node_modules 软链:$dst"
+      fi
     else
       die "拒绝写入非 donor 包级 node_modules 软链:$dst"
     fi
@@ -190,18 +226,18 @@ share_package_node_modules() {
   fi
   # Whole directory links would import future donor installs and their caches.
   mkdir -p "$dst"
-  share_third_party_entries "$src" "$dst" "$method"
+  share_third_party_entries "$src" "$dst" "$method" "" "$rebind_donor"
 }
 
 share_all_node_modules() {
-  local donor="$1" wt="$2" method="$3" src rel
-  share_root_node_modules "$donor" "$wt" "$method" "${4:-}"
+  local donor="$1" wt="$2" method="$3" mode="${4:-}" rebind_donor="${5:-0}" src rel
+  share_root_node_modules "$donor" "$wt" "$method" "$mode" "$rebind_donor"
   while IFS= read -r src; do
     rel="${src#"$donor"/}"
     [[ "$rel" != */node_modules/* ]] || continue
     [[ -d "$wt/${rel%/*}" ]] || continue
     [[ "$(realpath "$wt/${rel%/*}")" == "$(realpath "$wt")/${rel%/*}" ]] || die "包级依赖父目录越出本树:$rel"
-    share_package_node_modules "$src" "$wt/$rel" "$method"
+    share_package_node_modules "$src" "$wt/$rel" "$method" "$rebind_donor"
   done < <(find "$donor/packages" -mindepth 2 -maxdepth 4 -type d -name node_modules 2>/dev/null || true)
   # A matching canonical lock says nothing about the installed layout.
   # Never write to the shared donor or leave links to a GC-able release.
@@ -443,7 +479,7 @@ heal_worktree() {
   echo "══ heal $wt ══"
   local donor method=symlink
   donor="$(infer_donor_from_tree "$wt" "$DONOR" "${DONOR_EXPLICIT:-0}")" || {
-    echo "✗ 无法推断 donor。请加 --donor /opt/openclaude/openclaude-v5-aurora" >&2
+    echo "✗ 无法推断 donor。请加 --donor /opt/openclaude/openclaude-v5-selfhost" >&2
     return 2
   }
   donor="$(resolve_donor "$donor")"
@@ -461,7 +497,11 @@ heal_worktree() {
   if [[ -L "$wt/node_modules" ]]; then
     echo "  · 整棵 node_modules 是软链 — 拆开重绑"
   fi
-  share_all_node_modules "$donor" "$wt" "$method" heal
+  local rebind_donor=0
+  if [[ "${DONOR_EXPLICIT:-0}" == 1 && "$method" == symlink ]]; then
+    rebind_donor=1
+  fi
+  share_all_node_modules "$donor" "$wt" "$method" heal "$rebind_donor"
   assert_workspace_self_point "$wt" "$donor" || die "heal 后自检仍失败"
 
   local stamp_head current base_ref stamp_fresh=0
@@ -469,6 +509,9 @@ heal_worktree() {
   if [[ -f "$wt/$STAMP_NAME" ]]; then
     stamp_head="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('head',''))" "$wt/$STAMP_NAME" 2>/dev/null || true)"
     stamp_fresh="$(python3 -c "import json,sys; print(int(bool(json.load(open(sys.argv[1])).get('fresh',0))))" "$wt/$STAMP_NAME" 2>/dev/null || echo 0)"
+    if [[ "$rebind_donor" == 1 && ! -L "$wt/$STAMP_NAME" ]]; then
+      python3 -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['donor']=sys.argv[2]; open(p,'w').write(json.dumps(d,indent=2)+'\n')" "$wt/$STAMP_NAME" "$donor" 2>/dev/null || true
+    fi
     if [[ -n "$stamp_head" && -n "$current" && "$stamp_head" != "$current" ]]; then
       echo "  · HEAD 已离开缓存桶($stamp_head → $current) — 丢弃本树 tsbuildinfo"
       find "$wt/packages" \( -name .tsbuildinfo -o -name tsconfig.tsbuildinfo \) \
