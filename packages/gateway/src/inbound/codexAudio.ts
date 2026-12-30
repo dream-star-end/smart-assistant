@@ -4,9 +4,9 @@ import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { createLimitRegistry } from '@openclaude/kernel'
-import { codexTransportModelId } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
 import { CODEX_AUDIO_MAX_BYTES, CODEX_AUDIO_MAX_FILES, type CodexAudioMime } from '../engine/codexAudioInput.js'
+import { isPersonalAstra } from '../engine/codexShared.js'
 import { allowsPersonalNative, type PersonalNativeTurn } from './personalNative.js'
 import type { SavedMedia } from './types.js'
 
@@ -138,8 +138,7 @@ export async function prepareCodexAudio(opts: PersonalNativeTurn & {
 }): Promise<{ blocks: CodexAudioBlock[]; hints: Map<number, string> } | undefined> {
   const { saved, authority, model } = opts
   if (!saved.some(m => m.kind === 'audio') || !allowsPersonalNative(opts) ||
-      codexTransportModelId(authority?.canonicalModel ?? model) !== 'gpt-6.3-astra' ||
-      (model && codexTransportModelId(model) !== 'gpt-6.3-astra')) return
+      !isPersonalAstra(authority?.canonicalModel ?? model) || (model && !isPersonalAstra(model))) return
 
   const blocks: CodexAudioBlock[] = []
   const hints = new Map<number, string>()
