@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
-# Post-commit only. SOURCE from the selfhost deployer with the deploy lock held.
+# SOURCE only with the selfhost deploy lock held. A speculative probe has no
+# publication rights. No reusable disk ticket, inherited environment proof or
+# asynchronous writer: only this shell can wait for its own child.
+TURN_WARM_PID=''
+TURN_WARM_INPUT=''
+TURN_WARM_OK=''
+TURN_WARM_FAILURE=''
+
 # No user home, network, credentials, shared state, or gateway listener in the probe.
 selfhost_turn_probe() {
   local image="$1" release="$2" receipt="${3:-}"
-  timeout -k 2s 15s "${OC_DOCKER_BIN:-docker}" run --rm --pull=never --network none --read-only \
+  timeout -k 2s 55s "${OC_DOCKER_BIN:-docker}" run --rm --pull=never --network none --read-only \
     --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
     --memory 768m --pids-limit 96 --cpus 1 --tmpfs /tmp:rw,nosuid,nodev,size=32m \
     -e HOME=/tmp -v "$release:/opt/openclaude:ro" --workdir /opt/openclaude \
     --entrypoint /usr/local/bin/node "$image" --conditions=openclaude-precompiled \
     --input-type=module -e '
-      const timeout = setTimeout(() => process.exit(3), 10000)
+      const started = performance.now()
+      let phase = "cli"
+      const timeout = setTimeout(() => {
+        console.error("[turn-rollout] candidate deadline", phase, Math.round(performance.now()-started))
+        process.exit(3)
+      }, 45000)
       await import("./packages/cli/dist/commands/gateway.js")
+      phase = "gateway"
       // The command now selects a role at runtime. Resolve the worker and
       // its application graph, without opening listeners or reading a user DB.
       const {prepareGateway} = await import("./packages/gateway/dist/launch.js")
@@ -18,12 +31,14 @@ selfhost_turn_probe() {
       if (typeof await prepareGateway(gatewayRuntime) !== "function") throw new Error("worker factory missing")
       // Importing the gateway does not load native bindings. Exercise the
       // actual image ABI on an isolated, ephemeral DB before retiring a writer.
+      phase = "sqlite"
       const {createRequire} = await import("node:module")
       const require = createRequire("/opt/openclaude/packages/gateway/package.json")
       const Database = require("better-sqlite3")
       const db = new Database(":memory:")
       if (db.prepare("select 42 as n").get().n !== 42) process.exit(4)
       db.close()
+      phase = "turn-core"
       const m = await import("./packages/gateway/dist/turn-core.mjs")
       const {isTurnCore, TurnGenerations} = await import("./packages/gateway/dist/session/turnGeneration.js")
       if (!isTurnCore(m)) process.exit(2)
@@ -55,6 +70,7 @@ selfhost_turn_probe() {
         if (imports !== 1 || !hot.serves(next.release)) process.exit(7)
       }
       clearTimeout(timeout)
+      console.log("[turn-rollout] probe ready ms=" + Math.round(performance.now()-started))
       process.exit(0)
     ' "$receipt"
 }
@@ -132,14 +148,13 @@ selfhost_turn_plan_gc() {
   done < <(find "$dir" -mindepth 1 -maxdepth 1 -type d -mtime +2 -print0)
 }
 
-selfhost_turn_stage() {
-  local dir="$1" release="$2" bundle="$3" image="$4"
-  local name="${release##*/}" dist="$release/packages/gateway/dist" abi boot sha tmp json base_abi_file base_abi file
-  local current planner='' server="$release/packages/gateway/dist/session/turnPlanServer.js"
+selfhost_turn_receipt() {
+  local release="$1" bundle="$2" image="$3"
+  local name="${release##*/}" dist="$release/packages/gateway/dist" abi boot sha base_abi_file base_abi file
   [[ "$name" =~ ^rel-[0-9a-f]{12}$ && "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
   [[ "$release" == "$OC_HOTCFG_RELEASES_ROOT/$name" && "$(realpath -e "$release")" == "$release" ]] || return 1
   [[ "$bundle" == "$OC_HOTCFG_PLATFORM_ROOT"/bundles/* && "$(realpath -e "$bundle")" == "$bundle" ]] || return 1
-  [[ "$(realpath -e "$OC_HOTCFG_PLATFORM_ROOT/current" 2>/dev/null)" == "$bundle" ]] || return 1
+  [[ -f "$bundle/MANIFEST.json" && ! -L "$bundle/MANIFEST.json" ]] || return 1
   for file in "$dist/turn-core.mjs" "$dist/turn-core.abi"; do
     [[ -f "$file" && ! -L "$file" && "$(realpath -e "$file")" == "$file" ]] || return 1
   done
@@ -163,8 +178,51 @@ selfhost_turn_stage() {
   sha="${sha%% *}"
   [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || return 1
   [[ "${bundle##*/}" =~ ^[0-9a-f]{12}$ ]] || return 1
-  json="$(printf '{"version":1,"release":"%s","image":"%s","boot":"%s","abi":"%s","sha256":"%s","imageReady":true,"bundle":"%s"}' \
-    "$name" "$image" "$boot" "$abi" "$sha" "${bundle##*/}")"
+  printf '{"version":1,"release":"%s","image":"%s","boot":"%s","abi":"%s","sha256":"%s","imageReady":true,"bundle":"%s"}' \
+    "$name" "$image" "$boot" "$abi" "$sha" "${bundle##*/}"
+}
+
+selfhost_turn_warm() {
+  local release="$1" bundle="$2" image="$3" json
+  local pointer="$OC_HOTCFG_PLATFORM_ROOT/turn-generations/current.json"
+  [[ -z "$TURN_WARM_PID" ]] || return 1
+  TURN_WARM_OK='' TURN_WARM_FAILURE=''
+  json="$(selfhost_turn_receipt "$release" "$bundle" "$image")" || return 1
+  # A Web-only train normally reuses the active tuple. This is just a hint
+  # to avoid speculative work. The committed path still checks the code
+  # digest, exact mounts and running planner before deciding to reuse it.
+  if [[ -f "$pointer" && ! -L "$pointer" &&
+        "$(jq -c 'del(.planner)' "$pointer" 2>/dev/null)" == "$json" ]]; then
+    return 0
+  fi
+  TURN_WARM_INPUT="$json"
+  ( trap - EXIT HUP INT TERM; selfhost_turn_probe "$image" "$release" "$json" ) </dev/null >&2 &
+  TURN_WARM_PID=$!
+}
+
+selfhost_turn_collect() {
+  local rc=0
+  [[ -n "$TURN_WARM_PID" ]] || return 0
+  wait "$TURN_WARM_PID" || rc=$?
+  TURN_WARM_PID=''
+  if [[ "$rc" == 0 ]]; then
+    TURN_WARM_OK="$TURN_WARM_INPUT"
+  else
+    TURN_WARM_FAILURE="$TURN_WARM_INPUT"
+    printf '[turn-rollout] preflight rejected rc=%s\n' "$rc" >&2
+  fi
+  TURN_WARM_INPUT=''
+}
+
+selfhost_turn_stage() {
+  local dir="$1" release="$2" bundle="$3" image="$4"
+  local name="${release##*/}" dist="$release/packages/gateway/dist" sha tmp json rc=0
+  local current planner='' server="$release/packages/gateway/dist/session/turnPlanServer.js"
+  # Recompute after the survivor commit. A superseding release or changed
+  # image, boot, bundle, ABI or code can NEVER spend a prior warmup result.
+  [[ "$(realpath -e "$OC_HOTCFG_PLATFORM_ROOT/current" 2>/dev/null)" == "$bundle" ]] || return 1
+  json="$(selfhost_turn_receipt "$release" "$bundle" "$image")" || return 1
+  sha="$(jq -er .sha256 <<<"$json")" || return 1
   if [[ -f "$dir/current.json" && ! -L "$dir/current.json" && -f "$dir/$sha.mjs" && ! -L "$dir/$sha.mjs" ]] &&
     [[ "$(sha256sum "$dir/$sha.mjs" | cut -d' ' -f1)" == "$sha" ]]; then
     current="$(<"$dir/current.json")"
@@ -173,10 +231,17 @@ selfhost_turn_stage() {
     if [[ -f "$server" && "$planner" =~ ^[0-9a-f]{24}$ && "$(jq -c 'del(.planner)' <<<"$current")" == "$json" ]] &&
       selfhost_turn_plan_ready "$dir" "$planner" "$image" "$sha" "$release"; then return 0; fi
   fi
-  selfhost_turn_probe "$image" "$release" "$json" || {
-    printf '[turn-rollout] candidate probe failed for %s; no receipt published\n' "$name" >&2
+  if [[ "$TURN_WARM_OK" == "$json" ]]; then
+    printf '[turn-rollout] verified preflight for %s\n' "$name"
+  elif [[ "$TURN_WARM_FAILURE" == "$json" ]]; then
     return 1
-  }
+  else
+    selfhost_turn_probe "$image" "$release" "$json" || rc=$?
+    if [[ "$rc" != 0 ]]; then
+      printf '[turn-rollout] candidate probe failed for %s rc=%s; no receipt published\n' "$name" "$rc" >&2
+      return 1
+    fi
+  fi
   tmp="$(mktemp "$dir/.code.XXXXXXXX")" || return 1
   if ! install -m 0444 "$dist/turn-core.mjs" "$tmp" ||
      [[ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$sha" ]] ||
@@ -190,6 +255,9 @@ selfhost_turn_stage() {
       printf '[turn-rollout] planner unavailable for %s; keeping local planning\n' "$name" >&2
     fi
   fi
+  # A rollback may have superseded us while starting the worker. An
+  # unadvertised worker will exit on its own; never point callers at it.
+  [[ "$(realpath -e "$OC_HOTCFG_PLATFORM_ROOT/current" 2>/dev/null)" == "$bundle" ]] || return 1
   selfhost_turn_pointer "$dir" "$json" || return 1
   if [[ -f "$server" ]]; then selfhost_turn_plan_gc "$dir" "$planner"; fi
   # Imports are fully linked before activation; no late relative reads from here.

@@ -29,6 +29,53 @@ selfhost_turn_probe() {
 # Exercise staging on any developer uid, including CI (the outer publish
 # wrapper independently rejects non-root-owned directories on the host).
 stage() { selfhost_turn_stage "$dir" "$release" "$bundle" "$(oc_hotcfg_env_get "$root/env" OC_RUNTIME_IMAGE_ID)"; }
+(
+  # The only transferable proof is a successful wait in this very shell.
+  image="$(oc_hotcfg_env_get "$root/env" OC_RUNTIME_IMAGE_ID)"
+  selfhost_turn_probe() {
+    printf 'probe\n' >>"$root/probes"
+    [[ ! -f "$root/fail-probe" ]] || return 3
+    jq -e --arg i "$1" --arg a "$(head -1 "$dist/turn-core.abi")" '.abi==$a and .image==$i' <<<"$3" >/dev/null
+  }
+  ln -sfn bundles/other "$root/platform/current"
+  selfhost_turn_warm "$release" "$bundle" "$image"
+  [[ -n "$TURN_WARM_PID" && -z "$TURN_WARM_OK" && ! -e "$dir/current.json" ]]
+  if selfhost_turn_warm "$release" "$bundle" "$image"; then exit 1; fi
+  selfhost_turn_collect
+  [[ -n "$TURN_WARM_OK" && -z "$TURN_WARM_PID" && ! -e "$dir/current.json" ]]
+  if stage; then exit 1; fi
+  ln -sfn bundles/abcdef123456 "$root/platform/current"
+  (stage)
+  [[ "$(wc -l <"$root/probes")" == 1 ]]
+  original="$(<"$dir/current.json")"
+  (
+    selfhost_turn_warm "$release" "$bundle" "$image"
+    [[ -z "$TURN_WARM_PID" && -z "$TURN_WARM_OK" ]]
+    stage
+  )
+  [[ -n "$TURN_WARM_OK" ]]
+  [[ "$(wc -l <"$root/probes")" == 1 ]]
+  touch "$root/fail-probe"
+  if selfhost_turn_stage "$dir" "$release" "$bundle" "sha256:$(printf '%064d' 2)"; then exit 1; fi
+  [[ "$(wc -l <"$root/probes")" == 2 ]]
+  cp "$dist/turn-core.mjs" "$root/initial"
+  echo "changed" >>"$dist/turn-core.mjs"
+  if stage; then exit 1; fi
+  [[ "$(wc -l <"$root/probes")" == 3 && "$(<"$dir/current.json")" == "$original" ]]
+  selfhost_turn_warm "$release" "$bundle" "$image"
+  selfhost_turn_collect
+  [[ -z "$TURN_WARM_OK" && -n "$TURN_WARM_FAILURE" ]]
+  rm -f "$root/fail-probe"
+  if stage; then exit 1; fi
+  [[ "$(wc -l <"$root/probes")" == 4 && "$(<"$dir/current.json")" == "$original" ]]
+  mv "$root/initial" "$dist/turn-core.mjs"
+  rm -f "$dir/current.json"
+  selfhost_turn_probe() { ln -sfn bundles/other "$root/platform/current"; }
+  if stage; then exit 1; fi
+  [[ ! -e "$dir/current.json" ]]
+  ln -sfn bundles/abcdef123456 "$root/platform/current"
+  echo 'PASS: speculative probe cannot publish, escape commit checks, or authorize changed inputs'
+)
 stage
 jq -e '.imageReady and .bundle == "abcdef123456" and .release == "rel-123456789abc"' "$dir/current.json" >/dev/null
 hash="$(jq -r .sha256 "$dir/current.json")"
