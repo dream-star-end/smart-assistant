@@ -3,6 +3,7 @@
  * The two namespaces never merge. In particular, pool overrides must be checked
  * before any read of that provider's fallback key (including null/blank overrides).
  */
+import { MEMORY_GEMINI_PATH } from '@openclaude/protocol/portable'
 import { GEMINI_EMBEDDING_2_MODEL } from '@openclaude/protocol/engineModels'
 
 export const OPENAI_EMBEDDING_BASE_URL = 'https://api.openai.com/v1'
@@ -14,7 +15,24 @@ export { GEMINI_EMBEDDING_2_MODEL }
 export const GEMINI_EMBEDDING_2_DIMENSIONS = 1536
 export const GEMINI_EMBEDDING_BATCH_SIZE = 100
 
+/** Never place a container bearer in a provider key field, a URL or a
+ * serializable config. The channel is fixed to the supervisor's master. */
+export type MemoryPoolChannel = () => { url: string; authorization: string }
+
+function memoryChannel(env: NodeJS.ProcessEnv): MemoryPoolChannel | undefined {
+  const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
+  const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
+  if (!base || !token || /[\r\n\0]/.test(token)) return
+  if (!URL.canParse(base)) return
+  const parsed = new URL(base)
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password ||
+    parsed.search || parsed.hash || parsed.pathname !== '/') return
+  const url = parsed.origin + MEMORY_GEMINI_PATH
+  return () => ({ url, authorization: `Bearer ${token}` })
+}
+
 export interface EmbeddingProviderConfig {
+  memoryPool?: MemoryPoolChannel
   provider?: string
   model?: string
   dimensions?: number
@@ -93,11 +111,18 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): EmbeddingPr
   // advertise such a provider: the original name remains in the config.
   const backend = embeddingBackends.get(provider) ?? openAiBackend
   const baseUrl = env.EMBEDDING_BASE_URL ?? backend.baseUrl
+  const pooled = provider === 'gemini' && env.OC_MEMORY_GEMINI_POOL === '1'
+  const memoryPool = pooled && isPersonalMemoryRuntime(env) && baseUrl === GEMINI_EMBEDDING_BASE_URL &&
+    env.OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC !== '0' &&
+    (env.EMBEDDING_MODEL ?? backend.model) === GEMINI_EMBEDDING_2_MODEL &&
+    parsePositiveInt(env.EMBEDDING_DIMENSIONS, backend.dimensions) === GEMINI_EMBEDDING_2_DIMENSIONS
+    ? memoryChannel(env) : undefined
   return {
+    ...(memoryPool ? { memoryPool } : {}),
     provider,
     model: env.EMBEDDING_MODEL ?? backend.model,
     dimensions: parsePositiveInt(env.EMBEDDING_DIMENSIONS, backend.dimensions),
-    apiKey: env.EMBEDDING_API_KEY ?? backend.apiKey(env) ?? '',
+    apiKey: pooled ? '' : env.EMBEDDING_API_KEY ?? backend.apiKey(env) ?? '',
     baseUrl,
     batchSize: parsePositiveInt(env.EMBEDDING_BATCH_SIZE, defaultEmbeddingBatchSize(baseUrl)),
     timeoutMs: parsePositiveInt(env.EMBEDDING_TIMEOUT_MS, 30_000),
@@ -189,8 +214,10 @@ export function personalMemoryEmbeddingConfig(
   env: Readonly<NodeJS.ProcessEnv> = process.env,
 ): EmbeddingProviderConfig | null {
   if (!isPersonalMemoryRuntime(env) || env.EMBEDDING_PROVIDER !== 'gemini' ||
-    !env.EMBEDDING_API_KEY?.trim() || env.OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC === '0') return null
+    env.OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC === '0') return null
+  if (env.OC_MEMORY_GEMINI_POOL !== '1' && !env.EMBEDDING_API_KEY?.trim()) return null
   const cfg = configFromEnv(env)
+  if (!cfg.memoryPool && !cfg.apiKey?.trim()) return null
   if (cfg.model !== GEMINI_EMBEDDING_2_MODEL || cfg.dimensions !== GEMINI_EMBEDDING_2_DIMENSIONS ||
     cfg.baseUrl !== GEMINI_EMBEDDING_BASE_URL) return null
   return { ...cfg, batchSize: Math.min(cfg.batchSize ?? GEMINI_EMBEDDING_BATCH_SIZE, GEMINI_EMBEDDING_BATCH_SIZE) }

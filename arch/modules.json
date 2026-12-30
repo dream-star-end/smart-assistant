@@ -359,6 +359,8 @@
    "layer": "L2",
    "match": [
     "packages/commercial/src/gemini/geminiPlatformKey.ts",
+    "packages/commercial/src/gemini/memoryPool.ts",
+    "packages/commercial/src/gemini/memoryRequest.ts",
     "packages/commercial/src/openai/openAiPlatformKey.ts",
     "packages/commercial/src/openai/platformSkillEmbedding.ts"
    ],
@@ -381,7 +383,14 @@
     "embedding": {
      "rank": 1,
      "match": [
-      "packages/commercial/src/openai/platformSkillEmbedding.ts"
+      "packages/commercial/src/openai/platformSkillEmbedding.ts",
+      "packages/commercial/src/gemini/memoryPool.ts"
+     ]
+    },
+    "personal-memory": {
+     "rank": 2,
+     "match": [
+      "packages/commercial/src/gemini/memoryRequest.ts"
      ]
     }
    }
@@ -2476,6 +2485,7 @@
     "packages/commercial/src/transport/accountUsage.ts",
     "packages/commercial/src/transport/providerGrant.ts",
     "packages/commercial/src/transport/directEgress.ts",
+    "packages/commercial/src/transport/memoryGemini.ts",
     "packages/commercial/src/transport/cursorUsage.ts",
     "packages/commercial/src/transport/remoteDrainSocket.ts",
     "packages/commercial/src/transport/computeClientAddresses.ts",

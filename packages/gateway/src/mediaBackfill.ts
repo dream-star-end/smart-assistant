@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises'
 import { createLimitRegistry } from '@openclaude/kernel'
 import { isCanonicalSessionId } from '@openclaude/protocol'
 import {
@@ -12,6 +13,7 @@ import { digest } from './contracts/engineRecallTopic.js'
 import { memoryHintRevision, memoryPromptMode } from './engine/memoryPromptPolicy.js'
 import { createLogger } from './logger.js'
 import { type MediaBinding, type MediaSource, mediaPage, sourceCurrent } from './mediaAuthority.js'
+import { type MediaAttempt, MediaBackfillPass } from './mediaBackfillPass.js'
 import { mediaNotes } from './mediaNotes.js'
 import { managedPendingOwner } from './ocDreamScopeClient.js'
 import {
@@ -38,16 +40,22 @@ limits.register({
     'Stop an unattended background batch; subsequent successful turns resume with missing originals',
 })
 
-export async function ensureMediaIndex(
+async function attemptMediaIndex(
   scope: MediaBinding,
   row: MediaSource,
   provider: MemoryGeminiProvider,
   signal: AbortSignal,
   allowed: () => Promise<boolean>,
-) {
+): Promise<MediaAttempt> {
   const verify = async () =>
     !signal.aborted && (await allowed()) && (await sourceCurrent(scope, row, signal))
-  if (!(await verify())) return false
+  if (signal.aborted || !(await allowed())) return { status: 'skipped', reason: 'consent_changed' }
+  if (!(await sourceCurrent(scope, row, signal))) {
+    // A vanished local file must not hold the page hostage. Failure to establish
+    // authority over a present file is different: keep the cursor and stop.
+    const local = await realpath(row.path).catch(() => undefined)
+    return { status: 'skipped', reason: local === row.path ? 'proof_unavailable' : 'file_not_found' }
+  }
   const result = await indexMediaFile(row.path, {
     provider,
     mimeType: row.mime,
@@ -55,7 +63,16 @@ export async function ensureMediaIndex(
     stillAllowed: verify,
     signal,
   })
-  return result.status !== 'skipped' && result.sha256 === row.digest
+  if (result.status !== 'skipped' && result.sha256 !== row.digest) {
+    return { status: 'skipped', reason: 'digest_mismatch' }
+  }
+  return result
+}
+
+// The foreground path retains its boolean contract and does not wait for
+// background retry windows. Every attempt checks its own current grant.
+export async function ensureMediaIndex(...args: Parameters<typeof attemptMediaIndex>) {
+  return (await attemptMediaIndex(...args)).status !== 'skipped'
 }
 
 // A rotating skip marker cannot confer access. A bad/corrupt file must not
@@ -63,6 +80,8 @@ export async function ensureMediaIndex(
 const after = new Map<string, string>()
 const quiet = new Map<string, number>()
 const recentlyTried = new Map<string, number>()
+// One personal gateway has one assigned embedding provider, shared by projects.
+let providerRetryAt = 0
 async function backfill(s: FeedbackScope, key: string, signal: AbortSignal) {
   const provider = memoryGeminiProvider()
   const live = () => !signal.aborted && stillPersonal(s)
@@ -71,14 +90,12 @@ async function backfill(s: FeedbackScope, key: string, signal: AbortSignal) {
   if (!grant || !live()) return
   const book = await mediaNotes(s.owner)
   let cursor = after.get(key)
-  let count = 0
-  let tried = 0
+  const pass = new MediaBackfillPass()
   const visited = new Set<string>()
-  for (let page = 0; page < 16 && live(); page++) {
-    const result = await mediaPage(s, signal, { cursor })
-    if (!result || !live()) break
+  const consent = async () => live() && (await authorizeFeedback(s))?.scope === grant.scope && live()
+  const scanPage = async (sources: MediaSource[]) => {
     const byPath = new Map<string, MediaSource>()
-    for (const source of result.sources) {
+    for (const source of sources) {
       if (!book.get(source).hidden && !visited.has(source.path)) byPath.set(source.path, source)
     }
     const done = await existingMediaPaths(
@@ -86,31 +103,48 @@ async function backfill(s: FeedbackScope, key: string, signal: AbortSignal) {
       provider,
     )
     for (const row of byPath.values()) {
+      if (!live() || providerRetryAt > Date.now()) {
+        pass.stopped = live() ? 'provider_backoff' : 'cancelled'
+        break
+      }
       const retry = digest(key + row.id)
-      if (done.has(row.path) || !live() || (recentlyTried.get(retry) ?? 0) > Date.now()) continue
+      if (done.has(row.path) || (recentlyTried.get(retry) ?? 0) > Date.now()) continue
       visited.add(row.path)
-      const allowed = async () =>
-        live() &&
-        !book.get(row).hidden &&
-        (await authorizeFeedback(s))?.scope === grant.scope &&
-        live()
-      if (await ensureMediaIndex(s, row, provider, signal, allowed).catch(() => false)) count++
-      else recentlyTried.set(retry, Date.now() + 3600000)
-      if (++tried >= 12) break
+      const allowed = async () => !book.get(row).hidden && (await consent()) && !book.get(row).hidden
+      const attempt = await attemptMediaIndex(s, row, provider, signal, allowed)
+        .catch((): MediaAttempt => ({ status: 'skipped', reason: 'index_unavailable' }))
+      const action = pass.record(live() ? attempt : { status: 'skipped', reason: 'cancelled' })
+      if (action === 'stop') {
+        if (pass.retryMs) providerRetryAt = Math.max(providerRetryAt, Date.now() + pass.retryMs)
+        break
+      }
+      if (action === 'coolFile') recentlyTried.set(retry, Date.now() + 3600000)
+      if (pass.tried >= 12) break
     }
-    // Revisit the same bounded page when the write quota was consumed.
-    // Existing vectors and temporarily failed originals are both skipped.
-    if (tried >= 12) break
-    if (result.next && result.next !== cursor) after.set(key, result.next)
-    else after.delete(key)
+  }
+  for (let page = 0; page < 16 && live(); page++) {
+    const result = await mediaPage(s, signal, { cursor })
+    if (!result) {
+      pass.stopped = live() ? 'proof_unavailable' : 'cancelled'
+      break
+    }
+    await scanPage(result.sources)
+    // Never consume the cursor on a partial page or an interrupted write.
+    if (pass.stopped || pass.tried >= 12) break
+    if (!(await consent())) {
+      pass.stopped = 'consent_changed'
+      break
+    }
     if (!result.next || result.next === cursor) {
+      after.delete(key)
       quiet.set(key, Date.now() + 15 * 60_000)
       break
     }
     cursor = result.next
+    after.set(key, cursor)
   }
-  if (tried)
-    log.info('memory_media_backfill', { tried, indexed: count, interrupted: signal.aborted })
+  if (pass.tried || pass.stopped)
+    log.info('memory_media_backfill', { ...pass, interrupted: signal.aborted })
 }
 
 export function scheduleMediaBackfill(trigger: AutoDreamTrigger) {
@@ -139,12 +173,12 @@ export function scheduleMediaBackfill(trigger: AutoDreamTrigger) {
     revision: memoryHintRevision(),
   }
   const key = digest(JSON.stringify([owner, agent, board, chat]))
-  if (jobs.has(key) || jobs.size >= 2 || (quiet.get(key) ?? 0) > Date.now()) return
+  if (jobs.has(key) || jobs.size >= 2 || Math.max(quiet.get(key) ?? 0, providerRetryAt) > Date.now()) return
   if (quiet.size > 128) quiet.clear()
   if (recentlyTried.size > 4096) recentlyTried.clear()
   if (after.size > 128) after.clear()
   jobs.add(key)
-  void backfill(s, key, AbortSignal.timeout(limits.resolve(budget)))
+  return backfill(s, key, AbortSignal.timeout(limits.resolve(budget)))
     .catch(() => log.warn('memory_media_backfill_unavailable'))
     .finally(() => jobs.delete(key))
 }

@@ -8,6 +8,15 @@ const optionalTrimmedStringSchema = z.string().trim().min(1).max(512).optional()
  * Legacy non-secret L1 gateway engine, compaction & memory env knobs (part 1).
  */
 export const LEGACY_GATEWAY_ENV_SPECS: readonly ConfigKeySpec<any>[] = [
+  l1BoolSpec({
+    id: 'oc_memory_gemini_pool',
+    envKey: 'OC_MEMORY_GEMINI_POOL',
+    domain: 'Container/Sandbox/RemotePool',
+    owner: 'app-container',
+    description: 'Supervisor-projected dedicated pool binding for personal Gemini memory',
+    defaultValue: false,
+    riskTier: 'T0',
+  }),
   l1IntSpec({
     id: 'mcp_tool_timeout',
     envKey: 'MCP_TOOL_TIMEOUT',

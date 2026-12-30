@@ -142,7 +142,7 @@ class GatewayManagedGeminiEmbeddingProvider implements MemoryGeminiProvider {
   }
 }
 
-/** Direct supervisor-assigned Gemini provider only (requires EMBEDDING_API_KEY; never loops back). */
+/** Supervisor-assigned personal Gemini provider (dedicated pool or legacy key; never loops back). */
 export function directMemoryGeminiProvider(env?: Readonly<NodeJS.ProcessEnv>): GeminiEmbeddingProvider | null {
   try {
     const cfg = personalMemoryEmbeddingConfig(env)

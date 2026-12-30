@@ -7,7 +7,7 @@ import {
   type PersonalMemoryManagedGatewayConfig,
 } from './embeddingSettings.js'
 import { canEmbedMemoryText } from './memoryGemini.js'
-import { requestManagedMemoryDecision, requestMemoryDecision } from './retrievalHttp.js'
+import { requestManagedMemoryDecision, requestMemoryDecision, requestPooledMemory } from './retrievalHttp.js'
 
 export type MemoryDecisionQuestion =
   | { type: 'noul'; instructions: string }
@@ -27,9 +27,11 @@ export type MemoryDecision = (
 
 const field = /^[A-Za-z0-9_-]{1,64}$/
 
-function assignedKey(env?: Readonly<NodeJS.ProcessEnv>): string | undefined {
+function assigned(env?: Readonly<NodeJS.ProcessEnv>) {
   try {
-    const key = personalMemoryEmbeddingConfig(env)?.apiKey
+    const config = personalMemoryEmbeddingConfig(env)
+    if (config?.memoryPool) return config.memoryPool()
+    const key = config?.apiKey
     return key && !/[\r\n\0]/.test(key) ? key.trim() : undefined
   } catch {
     return undefined
@@ -57,12 +59,12 @@ async function resolveGatewayToken(cfg: PersonalMemoryManagedGatewayConfig): Pro
 }
 
 export function memoryDecisionAvailable(): boolean {
-  return !!assignedKey() || !!managedGateway()
+  return !!assigned() || !!managedGateway()
 }
 
 // An MCP connection's environment is exclusive, including when it has neither a key nor a gateway token.
 export function memoryDecisionForEnv(env?: Readonly<NodeJS.ProcessEnv>): MemoryDecision | null {
-  return assignedKey(env) || managedGateway(env)
+  return assigned(env) || managedGateway(env)
     ? (input, questions, signal) => decide(input, questions, signal, env)
     : null
 }
@@ -100,6 +102,20 @@ function probability(value: unknown): value is number {
   return typeof value === 'number' && value >= 0 && value <= 1
 }
 
+export function memoryQuestions(questions: unknown): Record<string, MemoryDecisionQuestion> | null {
+  if (!object(questions)) return null
+  const entries = Object.entries(questions)
+  if (!entries.length || entries.length > 8) return null
+  const checked: Record<string, MemoryDecisionQuestion> = Object.create(null)
+  for (const [id, q] of entries) {
+    if (!field.test(id) || !object(q)) return null
+    const valid = question(q as MemoryDecisionQuestion)
+    if (!valid) return null
+    checked[id] = valid
+  }
+  return checked
+}
+
 function answer(q: MemoryDecisionQuestion, a: unknown): MemoryDecisionAnswer | null {
   if (!object(a) || a.type !== q.type) return null
   if (q.type === 'noul') return probability(a.noul) ? { type: 'noul', noul: a.noul } : null
@@ -131,9 +147,9 @@ function answer(q: MemoryDecisionQuestion, a: unknown): MemoryDecisionAnswer | n
 // An unavailable decision is not evidence for or against any candidate.
 export const decideMemory: MemoryDecision = (input, questions, signal) => decide(input, questions, signal)
 
-/** Direct supervisor-assigned decision client only (requires EMBEDDING_API_KEY; never loops back). */
+/** Direct supervisor-assigned decision client only (pool binding or direct key; never loops back). */
 export function directMemoryDecisionForEnv(env?: Readonly<NodeJS.ProcessEnv>): MemoryDecision | null {
-  return assignedKey(env) ? (input, questions, signal) => decide(input, questions, signal, env, true) : null
+  return assigned(env) ? (input, questions, signal) => decide(input, questions, signal, env, true) : null
 }
 
 async function decide(
@@ -145,17 +161,11 @@ async function decide(
 ): Promise<Record<string, MemoryDecisionAnswer> | null> {
   try {
     if (signal?.aborted || !cleanText(input, 4096)) return null
-    const key = assignedKey(env)
+    const key = assigned(env)
     const managed = !key && !directOnly ? managedGateway(env) : null
-    if ((!key && !managed) || !object(questions)) return null
-    const entries = Object.entries(questions)
-    if (!entries.length || entries.length > 8) return null
-    const checked: Record<string, MemoryDecisionQuestion> = Object.create(null)
-    for (const [id, q] of entries) {
-      const valid = field.test(id) && question(q)
-      if (!valid) return null
-      checked[id] = valid
-    }
+    if (!key && !managed) return null
+    const checked = memoryQuestions(questions)
+    if (!checked) return null
 
     const gatewayToken = managed ? await resolveGatewayToken(managed) : undefined
     if (managed && !gatewayToken) return null
@@ -172,6 +182,8 @@ async function decide(
           { input, questions: checked },
           active,
         )
+      } else if (typeof key === 'object') {
+        data = await requestPooledMemory(key, 'decision', { input, questions: checked }, active)
       } else {
         data = await requestMemoryDecision(
           GEMINI_EMBEDDING_BASE_URL,
@@ -181,7 +193,7 @@ async function decide(
         )
       }
       if (active.aborted || !object(data) || !object(data.answers) ||
-          Object.keys(data.answers).length !== entries.length) return null
+          Object.keys(data.answers).length !== Object.keys(checked).length) return null
       const result: [string, MemoryDecisionAnswer][] = []
       for (const [id, q] of Object.entries(checked)) {
         const value = answer(q, data.answers[id])

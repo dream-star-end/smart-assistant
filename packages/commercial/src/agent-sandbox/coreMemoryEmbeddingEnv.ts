@@ -49,6 +49,7 @@ function resolveBatchSize(sourceEnv: NodeJS.ProcessEnv, baseUrl: string): string
 }
 
 export interface CoreMemoryEmbeddingEnvOptions {
+  memoryPool?: boolean;
   geminiApiKey?: string | null;
   openAiApiKey?: string | null;
 }
@@ -57,17 +58,18 @@ export function buildCoreMemoryEmbeddingContainerEnv(
   sourceEnv: NodeJS.ProcessEnv = embeddingInputs(),
   opts: CoreMemoryEmbeddingEnvOptions = {},
 ): string[] {
-  const geminiKey = Object.prototype.hasOwnProperty.call(opts, "geminiApiKey")
+  const pooled = opts.memoryPool === true;
+  const geminiKey = pooled ? "" : Object.prototype.hasOwnProperty.call(opts, "geminiApiKey")
     ? cleanApiKey(opts.geminiApiKey)
     : cleanApiKey(sourceEnv.GEMINI_API_KEY);
-  if (geminiKey) {
+  if (pooled || geminiKey) {
     const batch = resolveBatchSize(sourceEnv, GEMINI_EMBEDDING_BASE_URL);
     return [
       "EMBEDDING_PROVIDER=gemini",
       `EMBEDDING_MODEL=${GEMINI_EMBEDDING_2_MODEL}`,
       `EMBEDDING_DIMENSIONS=${GEMINI_EMBEDDING_2_DIMENSIONS}`,
       `EMBEDDING_BASE_URL=${GEMINI_EMBEDDING_BASE_URL}`,
-      `EMBEDDING_API_KEY=${geminiKey}`,
+      pooled ? "OC_MEMORY_GEMINI_POOL=1" : `EMBEDDING_API_KEY=${geminiKey}`,
       `EMBEDDING_BATCH_SIZE=${batch}`,
       "OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC=1",
     ];

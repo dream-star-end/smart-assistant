@@ -2,7 +2,9 @@
  * Skills, memory, marketplace, prompt-queue, audit/telemetry, Auto-Dream internal
  * routes, and background default-connectors seeding.
  */
+import { MEMORY_GEMINI_PATH } from "@openclaude/protocol";
 import { seedDefaultConnectors } from "../../connectors/declarativeSeed.js";
+import { runMemoryRequest } from "../../gemini/memoryRequest.js";
 import { approveMarketplaceConnectorVersionWithRunner } from "../../marketplace/connectorReview.js";
 import { getPool } from "../../db/index.js";
 import {
@@ -30,6 +32,7 @@ import {
   type MarketplaceSyncHandler,
 } from "../../http/internalMarketplaceSync.js";
 import { MEMORY_USAGE_PATH, makeMemoryUsageHandler } from "../../http/internalMemoryUsage.js";
+import { makeMemoryGeminiHandler } from "../../http/internalMemoryGemini.js";
 import {
   PROMPT_QUEUE_CLAIM_PATH,
   PROMPT_QUEUE_DETAIL_PATH,
@@ -111,6 +114,13 @@ export function assembleMcpAndSkillHandlers(
   const coreMemoryRankHandler: CoreMemoryRankHandler = makeCoreMemoryRankHandler({
     identityRepo,
   });
+  const memoryGeminiHandler = makeMemoryGeminiHandler({
+    runtimeChannel: deps.runtimeChannel,
+    flavorIdentity: deps.flavorIdentity,
+    identityRepo,
+    rateLimitRedis: shared.rateLimitRedis,
+    run: runMemoryRequest,
+  });
   const marketplaceSyncHandler: MarketplaceSyncHandler = makeMarketplaceSyncHandler({
     identityRepo,
     flavorIdentity: deps.flavorIdentity,
@@ -168,6 +178,7 @@ export function assembleMcpAndSkillHandlers(
   const dispatchPreDelegate: InternalRouteDispatcher = (req, res, ctx, path) => {
     if (path === SKILL_EMBED_PREFIX) return skillEmbedHandler(req, res, ctx);
     if (path === CORE_MEMORY_RANK_PATH) return coreMemoryRankHandler(req, res, ctx);
+    if (memoryGeminiHandler && path === MEMORY_GEMINI_PATH) return memoryGeminiHandler(req, res, ctx);
     if (path === MARKETPLACE_SYNC_PATH) return marketplaceSyncHandler(req, res, ctx);
     if (path === TURN_WAIVE_PATH) return turnWaiveHandler(req, res, ctx);
     if (path === TURN_LEASE_RENEW_PATH) return turnLeaseRenewHandler(req, res, ctx);

@@ -2,7 +2,7 @@ import { createLimitRegistry } from '@openclaude/kernel'
 import { GEMINI_MEDIA_EVIDENCE_MODEL } from '@openclaude/protocol/engineModels'
 import { GEMINI_EMBEDDING_BASE_URL, personalMemoryEmbeddingConfig } from './embeddingSettings.js'
 import { MEDIA_DEFAULT_MAX_FILE_BYTES, type MediaChunk } from './mediaChunker.js'
-import { postMediaEvidence } from './retrievalHttp.js'
+import { postMediaEvidence, requestPooledMemory } from './retrievalHttp.js'
 
 const budget = createLimitRegistry()
 const tokens = 'storage.memory_media.evidence_output_tokens'
@@ -46,6 +46,28 @@ const instructions = [
   '最多 6 项，每项不超过 160 字，定位信息只填 offset。无法辨识时返回空数组。',
 ].join('')
 
+const evidenceMime = /^(?:image\/(?:png|jpeg)|application\/pdf|audio\/(?:mpeg|wav|ogg|mp4)|video\/(?:mp4|quicktime))$/
+
+export function mediaEvidenceRequest(kind: string, mimeType: string, data: string) {
+  if (!Object.hasOwn(focus, kind) || !evidenceMime.test(mimeType)) return
+  const where =
+    mimeType === 'application/pdf'
+      ? 'offset 填所给片段内从 1 起的页序，忽略印刷页码。'
+      : mimeType.startsWith('image/')
+        ? 'offset 一律填 0。'
+        : 'offset 填相对所给片段开头的秒数，从 0 起。'
+  const part = { inlineData: { mimeType, data } }
+  return {
+    systemInstruction: { parts: [{ text: instructions }] },
+    contents: [{ role: 'user', parts: [part, { text: focus[kind as keyof typeof focus] + where }] }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+      maxOutputTokens: budget.resolve(tokens),
+    },
+  }
+}
+
 /**
  * Gateway-only inference: do not export a generation endpoint to tools.
  * The supervisor's personal multimodal pool binding is the only authority.
@@ -59,40 +81,27 @@ export async function requestMediaEvidence(
 ): Promise<string | undefined> {
   try {
     if (signal.aborted || !Object.hasOwn(focus, kind)) return
-    const key = personalMemoryEmbeddingConfig(env)?.apiKey?.trim()
-    if (!key || /[\r\n\0]/.test(key)) return
+    const config = personalMemoryEmbeddingConfig(env)
+    const key = config?.apiKey?.trim()
+    if (!config?.memoryPool && (!key || /[\r\n\0]/.test(key))) return
     const { mimeType, data } = chunk
     if (
-      !/^(?:image\/(?:png|jpeg)|application\/pdf|audio\/(?:mpeg|wav|ogg|mp4)|video\/(?:mp4|quicktime))$/.test(
-        mimeType,
-      ) ||
+      !evidenceMime.test(mimeType) ||
       !Buffer.isBuffer(data) ||
       !data.length ||
       data.length > MEDIA_DEFAULT_MAX_FILE_BYTES
     )
       return
-    const where =
-      mimeType === 'application/pdf'
-        ? 'offset 填所给片段内从 1 起的页序，忽略印刷页码。'
-        : mimeType.startsWith('image/')
-          ? 'offset 一律填 0。'
-          : 'offset 填相对所给片段开头的秒数，从 0 起。'
-    const part = { inlineData: { mimeType, data: data.toString('base64') } }
-    const result = (await postMediaEvidence(
-      GEMINI_EMBEDDING_BASE_URL,
-      GEMINI_MEDIA_EVIDENCE_MODEL,
-      key,
-      {
-        systemInstruction: { parts: [{ text: instructions }] },
-        contents: [{ role: 'user', parts: [part, { text: focus[kind] + where }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseSchema: schema,
-          maxOutputTokens: budget.resolve(tokens),
-        },
-      },
-      signal,
-    )) as {
+    const encoded = data.toString('base64')
+    const result = (await (config?.memoryPool
+      ? requestPooledMemory(config.memoryPool(), 'evidence', { kind, mimeType, data: encoded }, signal)
+      : postMediaEvidence(
+          GEMINI_EMBEDDING_BASE_URL,
+          GEMINI_MEDIA_EVIDENCE_MODEL,
+          key!,
+          mediaEvidenceRequest(kind, mimeType, encoded)!,
+          signal,
+        ))) as {
       candidates?: {
         finishReason?: string
         content?: { parts?: { text?: unknown; thought?: boolean }[] }

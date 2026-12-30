@@ -38,7 +38,8 @@ import {
   readCodexUpstreamBaseUrl,
   skillShadowContainerEnv,
 } from "./containerRuntimeEnvHelpers.js";
-import { selectGeminiPlatformKey } from "../gemini/geminiPlatformKey.js";
+import { currentApiKeySelection } from "../types/platformApiKeys.js";
+import { GEMINI_PLATFORM_POOL_SERVICE, selectGeminiPlatformKey } from "../gemini/geminiPlatformKey.js";
 import { selectOpenAiPlatformKey } from "../openai/openAiPlatformKey.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import { capsuleRuntimeContainerEnv } from "./artifactCasEnv.js";
@@ -354,12 +355,6 @@ async function assembleMasterContainerEnv(opts: {
     }
   }
   env.push(...buildCodexRelayContainerEnv(procEnv));
-  const embedSticky = `core-memory-embed:u:${opts.uid.toString()}:${Math.floor(Date.now() / (5 * 60_000))}`;
-  const [geminiApiKey, openAiApiKey] = await Promise.all([
-    selectGeminiPlatformKey(embedSticky),
-    selectOpenAiPlatformKey(embedSticky),
-  ]);
-  appendCoreMemoryEmbeddingEnv(env, { geminiApiKey, openAiApiKey });
   appendMasterFeatureAndObservabilityEnv(env);
 
   if (opts.deps.bridgeSecret) {
@@ -380,6 +375,19 @@ async function assembleMasterContainerEnv(opts: {
       selfhostEngineLocalTurns: modelAuthorityEnv.selfhostEngineLocalTurns,
       advisorOpenEnginesRaw: modelAuthorityEnv.advisorOpenEnginesRaw,
     });
+  }
+  // The dedicated personal pool owns this binding even when every member is
+  // cooling. No per-boot Google credential or cross-provider index migration.
+  if (runtimeChannel === "v5" && !opts.useRemote && env.includes("OC_SELFHOST_ENGINE_LOCAL_TURNS=1") &&
+    currentApiKeySelection()?.hasMembers(GEMINI_PLATFORM_POOL_SERVICE)) {
+    appendCoreMemoryEmbeddingEnv(env, { memoryPool: true });
+  } else {
+    const embedSticky = `core-memory-embed:u:${opts.uid.toString()}:${Math.floor(Date.now() / (5 * 60_000))}`;
+    const [geminiApiKey, openAiApiKey] = await Promise.all([
+      selectGeminiPlatformKey(embedSticky),
+      selectOpenAiPlatformKey(embedSticky),
+    ]);
+    appendCoreMemoryEmbeddingEnv(env, { geminiApiKey, openAiApiKey });
   }
   return stripHotContainerEnv(env, procEnv);
 }

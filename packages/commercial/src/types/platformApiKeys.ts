@@ -9,7 +9,7 @@ export interface SelectedApiKey {
 interface Selection {
   shouldQuery(service: string): boolean
   hasMembers(service: string): boolean
-  selectKey(service: string, sticky: string): Promise<SelectedApiKey | null>
+  selectKey(service: string, sticky: string, excludeMemberId?: string): Promise<SelectedApiKey | null>
   reportOutcome(memberId: string, outcome: PoolOutcome): Promise<void>
 }
 
