@@ -213,6 +213,8 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
   const spawns: string[][] = []
   const methods: string[] = []
   const inputs: PassThrough[] = []
+  let deferClose = false
+  let releaseClose: (() => void) | undefined
   const runner = new CodexAppServerRunner({
     sessionKey: `agent:main:webchat:dm:${randomUUID()}`,
     agentId: 'main',
@@ -236,7 +238,9 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
         if (proc.exitCode !== null || proc.signalCode !== null) return true
         proc.killed = true
         proc.signalCode = signal ?? 'SIGTERM'
-        queueMicrotask(() => proc.emit('close', null, proc.signalCode))
+        const emitClose = () => { proc.emit('close', null, proc.signalCode) }
+        if (deferClose) releaseClose = emitClose
+        else queueMicrotask(emitClose)
         return true
       },
     })
@@ -321,6 +325,64 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
     assert.ok(spawns[2]!.includes('features.multi_agent=false'))
     assert.ok(spawns[2]!.includes('features.multi_agent_v2=false'))
     assert.ok(!spawns[2]!.includes('agents.enabled=true'))
+
+    // Warm ordinary worker: only an incompatible, idle parent can retire.
+    // Timing is controlled by close, never by sleeps or by receipt of TERM.
+    const ultra = { effort: 'ultra', team: false } as const
+    const state = runner as unknown as Record<string, unknown>
+    Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+    assert.equal(runner.retireIdleForTurn(ultra), undefined)
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
+    assert.equal(runner.retireIdleForTurn('team-mode-prefer-delegate'), undefined)
+    for (const [key, busy] of Object.entries({
+      processing: true, currentTurnCompleter: {}, activeTurnId: 'busy', activeTurnTotal: {},
+      pending: new Map([[1, {}]]), pendingUserInputs: new Map([['rpc', {}]]),
+      pendingNativeCompaction: {}, compactPrivacyPreparing: true, pendingStartInterrupt: true,
+      inflightItemHandlers: new Set([Promise.resolve()]), _preheatedSignature: 'preheat',
+      queue: [{}], _unannouncedPreheatThread: true, pendingRetryAbort: new AbortController(),
+      nativeDelegation: { children: { hasUnsettledChildren: true } },
+      spawnedAdvisorReadOnly: true, spawnedNativeMultiAgent: true,
+    })) {
+      const saved = state[key]
+      state[key] = busy
+      try { assert.equal(runner.retireIdleForTurn(ultra), undefined, key) }
+      finally { state[key] = saved }
+    }
+    assert.equal(inputs[2]!.writableEnded, false)
+    deferClose = true
+    const before = methods.length
+    const retired = runner.retireIdleForTurn(ultra)
+    assert.ok(retired)
+    assert.equal(inputs[2]!.writableEnded, true)
+    assert.equal(runner.retireIdleForTurn(ultra), undefined)
+    const submit = runner.submit('authorized ultra', randomUUID(), ultra)
+    await runner.preheat()
+    assert.equal(methods.length, before)
+    assert.equal(spawns.length, 3)
+    assert.ok(releaseClose)
+    deferClose = false
+    releaseClose()
+    await retired
+    await submit
+    assert.deepEqual(methods.slice(before), ['initialize', 'thread/resume', 'turn/start'])
+    assert.equal(spawns.length, 4)
+    assert.ok(spawns[3]!.includes('agents.enabled=true'))
+    assert.equal(runner.retireIdleForTurn(ultra), undefined)
+    await runner.submit('ordinary again', randomUUID())
+    assert.ok(spawns[4]!.includes('agents.enabled=false'))
+    deferClose = true
+    const second = runner.retireIdleForTurn(ultra)
+    assert.ok(second)
+    const blocked = assert.rejects(runner.submit('must not run', randomUUID(), ultra), /shutdown/)
+    const teardown = runner.shutdown()
+    assert.equal(teardown, second)
+    deferClose = false
+    releaseClose()
+    await Promise.all([second, teardown, blocked])
+    assert.equal(spawns.length, 5)
+    // A hint grants nothing; actual next attempt still picks its own policy.
+    await runner.submit('ordinary after teardown', randomUUID())
+    assert.ok(spawns[5]!.includes('agents.enabled=false'))
   } finally {
     await runner.shutdown()
   }

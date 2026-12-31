@@ -29,6 +29,7 @@ import {
   extractMemoryObservationText,
   isMatchingRejectedDispatch,
   LogicalTurnCancellationSettledError,
+  LogicalTurnInterruptError,
   type RetryLoopCancelContext,
   settleAttemptCatchOrCancel,
   type TurnCancellationDeps,
@@ -180,6 +181,46 @@ async function activateTurnDispatchInbox(args: {
   session._currentDispatch = dispatchContext
   if (runningRow) deps.notifyDispatchRunningReceipt(dispatchContext, runningRow)
   return true
+}
+
+// The session lock owns both operations. The adapter may only discard an
+// incompatible idle process; it can never launch or grant a capability here.
+// Reservation (including running CAS) keeps its usual Stop semantics.
+function reserveWithIdleDrain<T>(
+  session: AgentSession, policy: CollabAgentPolicy | undefined,
+  signal: AbortSignal | undefined, traceId: string | undefined, reserve: () => Promise<T>,
+): Promise<T> {
+  const runner = session.runner
+  const owner = session._externalTurnAbort
+  if (!policy || !runner.retireIdleForTurn || !owner || signal !== owner.signal || signal.aborted ||
+      session._activeTurnCount !== 1 || session.channel !== 'webchat' || session.agentId !== 'main' ||
+      session.parentSessionKey || session._turnReadOnly || session._advisorTurn || session._turnInternalCompact ||
+      session._plannedTeardown || session._replacing || runner.executionBackend ||
+      runner.executionTarget?.kind !== 'local') return reserve()
+
+  const start = performance.now()
+  const drain = runner.retireIdleForTurn(policy)
+  if (!drain) return reserve()
+
+  // Let libuv flush the old process's input EOF before synchronous SQLite
+  // work. A microtask alone serializes the shutdown behind the scan.
+  const closed = drain.then(() => performance.now() - start)
+  const reserved = new Promise<void>(resolve => setImmediate(resolve))
+    .then(reserve).then(value => ({ value, reserveMs: performance.now() - start }))
+  return Promise.allSettled([reserved, closed] as const).then(([result, exit]) => {
+    if (result.status === 'rejected') throw result.reason
+    if (exit.status === 'rejected' || session.runner !== runner || session._externalTurnAbort !== owner ||
+        session._plannedTeardown || session._replacing) {
+      // Once CAS succeeds, a raw rejection could strand the inbox. Use
+      // the existing zero-submit terminal and preserve an earlier Stop.
+      if (!signal.aborted) owner.abort(new LogicalTurnInterruptError('system'))
+    }
+    log.info('turn_idle_retirement', {
+      traceId, engine: runner.engineId, reserveMs: result.value.reserveMs, elapsedMs: performance.now() - start,
+      drainMs: exit.status === 'fulfilled' ? exit.value : null, cancelled: signal.aborted,
+    })
+    return result.value.value
+  })
 }
 
 async function reserveLogicalTurn(args: {
@@ -568,12 +609,16 @@ export async function executeTurnWithRetryLoop(args: {
       ? 'NATIVE_DELEGATION_UNCONFIRMED: 本次请求已发起原生子任务，结果待确认，未重复执行。'
       : 'NATIVE_DELEGATION_REPLAY: 本次请求已有原生子任务记录，请查看原回合。')
   }
-  const reserved = await reserveLogicalTurn({
-    session, userTextOrBlocks: args.userTextOrBlocks, requestId, traceId,
-    dispatchContext: args.dispatchContext, queueLifecycle: args.queueLifecycle, deps,
-    alreadyCancelled: logicalTurnSignal?.aborted === true,
-    onZeroSubmitCancelled: args.onZeroSubmitCancelled,
-  })
+  const policy = args.dispatchContext && !args.modelSwitchTransition && !args.queueLifecycle?.queueTurn &&
+    !args.automaticRetryState?.attempt ? args.collabAgentPolicy : undefined
+  const reserved = await reserveWithIdleDrain(session, policy, logicalTurnSignal, traceId, () =>
+    reserveLogicalTurn({
+      session, userTextOrBlocks: args.userTextOrBlocks, requestId, traceId,
+      dispatchContext: args.dispatchContext, queueLifecycle: args.queueLifecycle, deps,
+      alreadyCancelled: logicalTurnSignal?.aborted === true,
+      onZeroSubmitCancelled: args.onZeroSubmitCancelled,
+    }),
+  )
   if (!reserved) return
   const loop = createRetryLoopState(session, args.userTextOrBlocks, args.clientMessageId, args.automaticRetryState)
   const isCc5NativeBackend = session.runner.executionBackend?.kind === 'cc5-interactive-v1'

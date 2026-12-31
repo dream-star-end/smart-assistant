@@ -66,6 +66,8 @@ for (const engine of ['codex', 'antigravity'] as const) {
         }
       },
     })
+    // Remote lane lifetime belongs to its binding, never local turn hints.
+    assert.equal('retireIdleForTurn' in adapter, false)
     const { lane } = adapter as unknown as { lane: RemoteContainerLane }
     assert.ok(lane instanceof RemoteContainerLane)
     t.after(async () => {

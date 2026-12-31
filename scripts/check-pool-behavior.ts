@@ -35,7 +35,7 @@ export const behaviorCases = [
   }],
   [`${tests}poolBehaviorTools.test.ts`, {
     EngineCapabilities: 'permissionModel emitsToolInputDeltas supportsDisconnectedAskUserDetach',
-    EngineAdapter: 'toolsets executionTarget permissionModeDegradation pendingToolCalls waitingForUserInput preheat setToolsets setExecutionTarget sendPermissionResponse updateConfig',
+    EngineAdapter: 'toolsets executionTarget permissionModeDegradation pendingToolCalls waitingForUserInput preheat retireIdleForTurn setToolsets setExecutionTarget sendPermissionResponse updateConfig',
     TurnParams: 'permissionMode toolUseIdToName toolMessageIdFactory',
   }],
   [`${tests}poolBehaviorAdvisor.test.ts`, {
