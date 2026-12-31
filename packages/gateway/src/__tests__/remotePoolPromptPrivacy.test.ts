@@ -472,6 +472,7 @@ interface ProductionPrivacyHarness {
   readonly canonicalModel: string
   readonly relay: InstanceType<typeof RemotePoolRelay>
   readonly controlCalls: Array<{ path: string; body: Record<string, unknown> }>
+  readonly toolCatalogLoads: number
   readonly executedTools: Array<{ name: string; token: string }>
   readonly settledReceipts: RemoteReceiptV4[]
   readonly ccLaunchesFile?: string
@@ -487,6 +488,7 @@ interface ProductionPrivacyHarness {
 async function createProductionPrivacyHarness(
   t: TestContext,
   driverId: 'cc' | 'codex',
+  matchedPreheat = false,
 ): Promise<ProductionPrivacyHarness> {
   const sandbox = mkdtempSync(`/tmp/oc-drvtest-priv-${driverId}-`)
   const resRoot = join(sandbox, 'resources')
@@ -680,18 +682,22 @@ async function createProductionPrivacyHarness(
   let failRecycle = false
 
   const executedTools: Array<{ name: string; token: string }> = []
+  let toolCatalogLoads = 0
   const hostFactory = (): LaneToolHost => ({
-    tools: async () => [
-      {
-        name: 'ContainerSentinelWrite',
-        description: 'Writes sentinel token on container disk',
-        inputSchema: {
-          type: 'object',
-          properties: { token: { type: 'string' } },
-          required: ['token'],
+    tools: async () => {
+      toolCatalogLoads++
+      return [
+        {
+          name: 'ContainerSentinelWrite',
+          description: 'Writes sentinel token on container disk',
+          inputSchema: {
+            type: 'object',
+            properties: { token: { type: 'string' } },
+            required: ['token'],
+          },
         },
-      },
-    ],
+      ]
+    },
     execute: async (name, rawArgs) => {
       const token = String((rawArgs as Record<string, unknown>).token ?? '')
       executedTools.push({ name, token })
@@ -778,8 +784,10 @@ async function createProductionPrivacyHarness(
     userId: '3',
     agent: { id: 'main', model: canonicalModel, cwd: workspaceDir },
     model: canonicalModel,
+    ...(matchedPreheat ? { effortLevel: 'medium' } : {}),
     executionAuthority: {
       source: 'bridge_signed',
+      ...(matchedPreheat ? { supportsVision: true } : {}),
       engine: authorityEngine,
       canonicalModel,
       executionBackend: remotePoolBackendOf(binding),
@@ -872,7 +880,7 @@ async function createProductionPrivacyHarness(
       'medium',
       canonicalModel,
       requestId,
-      `trace-priv-${turnSeq}`,
+      matchedPreheat ? requestId : `trace-priv-${turnSeq}`,
       undefined,
       {
         modelAuthority: {
@@ -926,6 +934,7 @@ async function createProductionPrivacyHarness(
     relay,
     controlCalls,
     executedTools,
+    get toolCatalogLoads() { return toolCatalogLoads },
     settledReceipts,
     ccLaunchesFile,
     codexRpcsFile,
@@ -945,6 +954,25 @@ async function createProductionPrivacyHarness(
 }
 
 for (const driverId of ['cc', 'codex'] as const) {
+  test(`[${driverId}] matching preheat keeps one catalog but rechecks consent before the first dispatch`, { timeout: 60_000 }, async t => {
+    const h = await createProductionPrivacyHarness(t, driverId, true)
+    const policy = { schemaVersion: 1 as const, profile: { nickname: 'SYNTH_NICK_WARM', sessionId: h.peerId } }
+    h.setMasterPolicy(policy)
+    assert.equal(await h.sm.preheatRunner(h.session), 'started')
+    assert.equal(h.toolCatalogLoads, 1)
+    assert.equal(h.controlCalls.filter(c => c.path === '/admit').length, 0)
+    assert.equal(h.settledReceipts.length, 0)
+    let reads = 0
+    h.setOnPrivacyFetch(() => { reads++ })
+    await h.submitUserTurn('MSG_TURN_1')
+    assert.ok(reads > 0, 'cannot replace a fresh consent check with the preheat')
+    assert.equal(h.toolCatalogLoads, 1)
+    assert.equal(h.controlCalls.filter(c => c.path === '/admit').length, 1)
+    assert.ok(String(h.controlCalls.find(c => c.path === '/admit')?.body.instructions).includes('SYNTH_NICK_WARM'))
+    assert.equal(h.executedTools.length, 1)
+    assert.equal(h.settledReceipts.length, 1)
+  })
+
   test(
     `[${driverId}] SessionManager.submit enforces 4-turn consent grant -> revoke -> modify -> unchanged reuse on warm v4 lane`,
     { timeout: 60_000 },

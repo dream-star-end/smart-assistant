@@ -72,6 +72,9 @@ export class RemoteContainerLane {
   private refreshBrokerHook?: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>
   private revokeBrokerHook?: () => void
   private toolsInitFromPreheat = false
+  // Comparison only, never a grant or evidence that the remote app is live.
+  private preheatRevision = 0
+  private preparedPrompt?: { privacy: string; ui?: IntelligentUiApplied }
   private resolvedPlatformPrompt = ''
   private resolvedPromptCwd?: string
   private catalog?: Cc5ToolCatalog
@@ -145,10 +148,10 @@ export class RemoteContainerLane {
     return this.boundNativeSessionId
   }
   get promptPolicyFingerprint(): string | undefined {
-    return this.appliedPromptPolicyFingerprint
+    return this.appliedPromptPolicyFingerprint ?? (this.toolCatalogWarm ? this.preparedPrompt?.privacy : undefined)
   }
   get promptIntelligentUi(): IntelligentUiApplied | undefined {
-    return this.appliedPromptIntelligentUi
+    return this.appliedPromptIntelligentUi ?? (this.toolCatalogWarm ? this.preparedPrompt?.ui : undefined)
   }
   get toolCatalogWarm(): boolean {
     return this.catalog !== undefined && this.host !== undefined && !this.host.closed && !this.toolsReset &&
@@ -179,9 +182,15 @@ export class RemoteContainerLane {
    * without tearing down the lane or touching any active turn.
    */
   async preheatTools(opts?: { readonly supportsVision?: boolean }): Promise<boolean> {
+    const epoch = this.configEpoch
+    const policy = this.stagedPromptPrivacy
+    const revision = this.preheatRevision
+    const isCurrent = () => epoch === this.configEpoch && revision === this.preheatRevision &&
+      policy === this.stagedPromptPrivacy
     if (!this.isBindingLoaded) await this.ensureBindingLoaded()
+    if (!isCurrent()) return false
     const desiredFp = this.computeCurrentToolCatalogFingerprint(opts?.supportsVision)
-    return await preheatLaneToolCatalog({
+    const warmed = await preheatLaneToolCatalog({
       isStopped: () => this.retiring,
       isFenced: () => this.failure !== undefined,
       hasActiveTurn: () => this.activeTurn !== undefined,
@@ -191,14 +200,30 @@ export class RemoteContainerLane {
           if (this.remoteAdmissionAttempted && !this.remoteAppStoppedProven) this.promptRefreshRequired = true
           await this.resetToolsInternal()
         }
+        if (!isCurrent() || this.activeTurn || this.pendingTurns.size) return undefined
+        // Only the owner of a complete, current build can offer its catalog
+        // to the next turn. Never promote a timed-out or joined preheat.
         if (!this.toolsInit) this.toolsInitFromPreheat = true
-        const compiled = await this.ensureTools(opts?.supportsVision, this.stagedPromptPrivacy)
+        let built: PlatformToolContext | undefined
+        const compiled = await this.ensureTools(opts?.supportsVision, policy, context => { built = context })
         // Preheat runs outside any turn (no active systemHelpAttempt); release the
         // idle hook token immediately so Turn 1 always mints a fresh turn-bound token.
         if (!this.activeTurn) this.revokeBrokerHook?.()
+        if (
+          built?.promptPolicyFingerprint && policy && isCurrent() && !this.remoteAdmissionAttempted &&
+          !this.activeTurn && !this.pendingTurns.size && this.toolCatalogWarm && this.catalog === compiled &&
+          this.appliedToolCatalogFingerprint === desiredFp &&
+          built.promptPolicyFingerprint === promptPrivacyFingerprint(policy, this.opts.sessionId)
+        ) {
+          this.preparedPrompt = { privacy: built.promptPolicyFingerprint, ui: built.promptIntelligentUi }
+          // Rebuild this turn's prompt even on a match. Only the ToolHost
+          // survives; caller identity and broker hooks rotate at submission.
+          this.promptRefreshRequired = true
+        }
         return compiled
       },
     })
+    return warmed && isCurrent() && this.toolCatalogWarm && this.appliedToolCatalogFingerprint === desiredFp
   }
 
   get toolsets(): string[] | undefined {
@@ -208,6 +233,8 @@ export class RemoteContainerLane {
   setToolsets(toolsets: string[] | undefined): void {
     if (laneToolsetsKey(this.opts.agentToolsets) !== laneToolsetsKey(toolsets)) {
       this.opts.agentToolsets = toolsets ? [...toolsets] : undefined
+      this.preparedPrompt = undefined
+      this.preheatRevision += 1
       if (this.promptInitialized) this.promptRefreshRequired = true
     }
   }
@@ -222,6 +249,7 @@ export class RemoteContainerLane {
     if (this.promptInitialized && nextFp !== this.appliedPromptPolicyFingerprint) {
       this.promptRefreshRequired = true
     }
+    if (this.preparedPrompt?.privacy !== nextFp) this.preparedPrompt = undefined
     this.stagedPromptPrivacy = cloned
   }
 
@@ -244,6 +272,7 @@ export class RemoteContainerLane {
 
   private resetAppliedPromptState(): void {
     this.remoteAppStoppedProven = true
+    this.preparedPrompt = undefined
     this.appliedPromptPolicyFingerprint = undefined
     this.appliedPromptIntelligentUi = undefined
   }
@@ -275,6 +304,8 @@ export class RemoteContainerLane {
   setEffortLevel(level: string | undefined): void {
     if (this.opts.effortLevel !== level) {
       this.opts.effortLevel = level
+      this.preparedPrompt = undefined
+      this.preheatRevision += 1
       if (this.promptInitialized) this.promptRefreshRequired = true
     }
   }
@@ -282,6 +313,8 @@ export class RemoteContainerLane {
   updateConfig(config: OpenClaudeConfig): void {
     if (this.opts.config !== config) {
       this.opts.config = config
+      this.preparedPrompt = undefined
+      this.preheatRevision += 1
       if (this.promptInitialized) this.promptRefreshRequired = true
     }
   }
@@ -385,6 +418,7 @@ export class RemoteContainerLane {
   }
 
   private async releaseTools(): Promise<void> {
+    this.preparedPrompt = undefined
     await this.toolsInit?.catch(() => { /* best-effort: initialization reports its own failure */ })
     // Do not reuse the old catalog, or forget its host before proof arrives.
     this.appliedToolCatalogFingerprint = undefined
@@ -412,6 +446,7 @@ export class RemoteContainerLane {
   private async ensureTools(
     supportsVision?: boolean,
     frozenPolicy?: PromptPrivacyPolicy,
+    onBuilt?: (context: PlatformToolContext) => void,
   ): Promise<Cc5ToolCatalog> {
     if (this.toolsReset) await this.toolsReset
     remotePoolNeed(!this.retiring && !this.failure, 'REMOTE_LANE_CLOSED')
@@ -466,6 +501,7 @@ export class RemoteContainerLane {
         this.toolInputSchemas.clear()
         for (const [name, schema] of schemas) this.toolInputSchemas.set(name, schema)
         this.appliedToolCatalogFingerprint = fingerprintAtBuild
+        onBuilt?.(init.context)
         return init.compiled
       } catch (err) {
         this.appliedToolCatalogFingerprint = undefined
@@ -535,6 +571,7 @@ export class RemoteContainerLane {
       if (turn.cancelRequested || turn.abort.signal.aborted) {
         return { kind: 'abandoned', nativeSessionId: this.boundNativeSessionId ?? 'unassigned' }
       }
+      this.preparedPrompt = undefined
       this.activeTurn = turn
       return await executePreparedRemoteTurn({
         turn,

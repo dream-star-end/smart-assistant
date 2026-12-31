@@ -37,6 +37,8 @@ import {
   type RemoteSecurityEvent,
   type TurnLease,
 } from '@openclaude/protocol'
+import { prepareRunnerPromptPrivacy } from '../../engine/runnerPromptConsent.js'
+import { promptPrivacyFingerprint } from '../../contracts/enginePromptPrivacy.js'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { EngineCreateOpts } from '../../engine/registry.js'
 import {
@@ -930,6 +932,118 @@ test('404 / non-SSE server triggers RemoteStreamUnsupportedError and gracefully 
   assert.equal(streamRejectedCalls, 1, 'should attempt /stream once then permanently degrade for lane')
   assert.deepEqual(deltas, ['via-poll-fallback'])
   assert.ok((h.httpPathCounts.get('/poll') ?? 0) >= 1, 'must seamlessly degrade to /poll')
+})
+
+test('a completed local preheat survives fresh matching consent, without claiming a warm remote session', async t => {
+  const h = await createLiveRelayHarness(t)
+  const opts = makeFakeLaneOpts(h, h.dir)
+  const stages: string[] = []
+  let hosts = 0
+  const lane = new RemoteContainerLane(opts, {
+    binding: h.binding, socketPath: h.socketPath, keyring: h.keys,
+    executionRoot: join(h.dir, 'preheat'), standbyPool: false,
+    toolContextFactory: async args => {
+      stages.push(args?.promptOnly ? 'refresh' : 'catalog')
+      return {
+        profile: { cwd: h.dir, mcpServers: {} } as never, env: {},
+        platformPrompt: args?.promptOnly ? 'fresh-turn-prompt' : 'idle-prompt',
+        promptPolicyFingerprint: promptPrivacyFingerprint(args?.promptPolicy, opts.sessionId),
+        promptIntelligentUi: false,
+        refreshBrokerHook: async o => { if (o?.force) stages.push('rotate') },
+        revokeBrokerHook: () => { stages.push('revoke') },
+        cleanup: () => {},
+      }
+    },
+    hostFactory: () => { hosts++; return makeStubToolHost() },
+  })
+  const runner = {
+    get promptPolicyFingerprint() { return lane.promptPolicyFingerprint },
+    setPromptPrivacy: lane.setPromptPrivacy.bind(lane),
+    shutdown: () => lane.recycleForConfigChange(),
+  }
+  const fresh = () => prepareRunnerPromptPrivacy(runner, opts.sessionId, undefined, {
+    scope: 'test', privacy: false, intelligentUi: false,
+  })
+  assert.equal(await fresh(), true)
+  await runner.shutdown()
+  assert.equal(await lane.preheatTools({ supportsVision: true }), true)
+  lane.clearPromptPrivacy()
+  assert.equal(lane.hasWarmRemoteSession, false)
+  assert.equal(h.encodedCommands.length, 0)
+  const restart = await fresh()
+  if (restart) await runner.shutdown()
+  const result = await lane.executeTurn({ ...h.signTurn(1), prompt: 'first' }, {
+    onNativeSession() {}, onSecurityEvent() {}, onPresentationItem() {},
+    onSubmitted: () => {
+      setImmediate(() => h.emitAppNativeFrame(1, {
+        securityEvents: [
+          { kind: 'textDelta', channel: 'answer', delta: 'ok' },
+          { kind: 'usage', sampleId: 'first', scopeId: 'turn', semanticsId: 'antigravity_per_turn_v1',
+            rawCounters: { input_tokens: 10, output_tokens: 1 } },
+          { kind: 'turnTerminal', terminalId: 'first', status: 'success' },
+        ],
+      }))
+    },
+  })
+  assert.equal(result.kind, 'settled')
+  assert.equal(hosts, 1, 'same-policy first turn must not launch a second ToolHost')
+  assert.deepEqual(stages, ['catalog', 'revoke', 'rotate', 'refresh', 'revoke'])
+  const sent = h.encodedCommands.find(c => c.kind === 'newTurn')
+  assert.ok(sent?.kind === 'newTurn' && sent.instructions?.includes('fresh-turn-prompt'))
+  assert.equal(lane.lastTurnReusedWarmSession, false)
+  await lane.stopLane()
+})
+
+test('unfinished, invalidated and unproven preheats cannot attest to the next turn', async t => {
+  const h = await createLiveRelayHarness(t)
+  const opts = makeFakeLaneOpts(h, h.dir)
+  assert.equal(await preheatLaneToolCatalog({
+    isStopped: () => false, isFenced: () => false, hasActiveTurn: () => false,
+    isCatalogWarm: () => false, ensureTools: async () => undefined,
+  }), false)
+  for (const mode of ['late', 'changed', 'missing', 'mismatch', 'dead', 'tools', 'effort', 'config'] as const) {
+    let closed = false
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    let entered!: () => void
+    const building = new Promise<void>(resolve => { entered = resolve })
+    const lane = new RemoteContainerLane({ ...opts }, {
+      binding: h.binding, socketPath: h.socketPath, keyring: h.keys, standbyPool: false,
+      executionRoot: join(h.dir, `prep-${mode}`),
+      toolContextFactory: async args => ({
+        profile: { cwd: h.dir, mcpServers: {} } as never, env: {}, platformPrompt: 'test',
+        promptPolicyFingerprint: mode === 'missing' ? undefined : mode === 'mismatch'
+          ? 'stale' : promptPrivacyFingerprint(args?.promptPolicy, opts.sessionId),
+        promptIntelligentUi: false, cleanup: () => {},
+      }),
+      hostFactory: () => {
+        const host = makeStubToolHost()
+        return { ...host, get closed() { return closed }, async tools() { entered(); await hold; return host.tools() } }
+      },
+    })
+    lane.setPromptPrivacy({ schemaVersion: 1, profile: null })
+    const heating = lane.preheatTools({ supportsVision: true })
+    await building
+    assert.equal(lane.promptPolicyFingerprint, undefined)
+    if (mode === 'late') lane.clearPromptPrivacy()
+    release()
+    await heating
+    if (mode === 'dead') closed = true
+    if (mode === 'effort') lane.setEffortLevel('high')
+    if (mode === 'config') lane.updateConfig({ ...opts.config } as OpenClaudeConfig)
+    if (mode === 'tools') lane.setToolsets(['different'])
+    if (mode === 'changed') {
+      assert.equal(lane.promptIntelligentUi, false)
+      const changed = { schemaVersion: 1 as const, profile: { sessionId: opts.sessionId!, nickname: 'changed' } }
+      assert.notEqual(lane.promptPolicyFingerprint, promptPrivacyFingerprint(changed, opts.sessionId))
+      lane.setPromptPrivacy(changed)
+      await lane.recycleForConfigChange()
+    }
+    assert.equal(lane.promptPolicyFingerprint, undefined, mode)
+    assert.equal(lane.hasWarmRemoteSession, false)
+    await lane.recycleForConfigChange()
+  }
+  assert.equal(h.encodedCommands.length, 0)
 })
 
 test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatTools; invalidates on toolset change', async (t) => {
