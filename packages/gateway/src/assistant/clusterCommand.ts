@@ -8,8 +8,10 @@ import {
   type AssistantClusterSnapshot,
   type AssistantComplexityTier,
   type ClusterCommandRequest,
+  type ClusterEdge,
   type ClusterModelTier,
   type ClusterNode,
+  type ClusterRunTriggerKind,
   type WakeClusterNodeRequest,
 } from '@openclaude/protocol'
 import { AssistantError } from '../contracts/assistantErrors.js'
@@ -40,6 +42,7 @@ export interface ClusterPromptWakeOptions extends WakeClusterNodeRequest {
   readonly upstreamSummary?: string
   readonly fromNodeName?: string
   readonly edgeLabel?: string
+  readonly triggerKind?: ClusterRunTriggerKind
 }
 
 export interface ClusterOutcomeInput {
@@ -163,6 +166,116 @@ export function formatSteerErrorHint(err: AssistantError): string {
   return `纠偏已写入岗位记忆，但实时下发给运行中任务失败（${err.code}），将于下次唤醒生效。`
 }
 
+export interface ClusterEdgeCascadeDeps {
+  readonly store: AssistantClusterStore
+  readonly wakeNode: (userId: string, nodeId: string, input: ClusterPromptWakeOptions) => Promise<unknown>
+  readonly emitPush?: (userId: string, jobId?: string) => void
+  readonly warn?: (error: unknown) => void
+}
+
+function recordEdgeBlock(
+  deps: ClusterEdgeCascadeDeps,
+  userId: string,
+  edge: ClusterEdge,
+  historyText: string,
+  blockedReason: string,
+  eventLabel: string,
+  nowMs: number,
+  nodeId?: string,
+  runId?: string,
+): void {
+  deps.store.recordEdgeFired(userId, edge.id, { text: historyText, blockedReason, nowMs })
+  if (runId) {
+    deps.store.appendRunStep(
+      userId, runId,
+      { kind: 'edge_out', at: nowMs, label: `下游「${edge.label}」被护栏拦截`, status: 'error', text: blockedReason },
+      nowMs,
+    )
+  }
+  deps.store.appendLiveEvent(userId, {
+    kind: 'guardrail_block', fromNodeId: edge.fromNodeId, toNodeId: edge.toNodeId,
+    edgeId: edge.id, ...(nodeId ? { nodeId } : {}), label: eventLabel, tone: 'amber', at: nowMs,
+  })
+  deps.emitPush?.(userId)
+}
+
+function checkEdgeGuardrails(
+  deps: ClusterEdgeCascadeDeps,
+  userId: string,
+  edge: ClusterEdge,
+  nodeName: string,
+  hopDepth: number,
+  nowMs: number,
+  runId?: string,
+): ClusterNode | undefined {
+  if (edge.lastFiredAt !== null && edge.cooldownMinutes > 0 && nowMs - edge.lastFiredAt < edge.cooldownMinutes * 60_000) {
+    const remainMin = Math.max(1, Math.ceil((edge.cooldownMinutes * 60_000 - (nowMs - edge.lastFiredAt)) / 60_000))
+    const reason = `冷却期未满（剩余约 ${remainMin} 分钟）`
+    recordEdgeBlock(deps, userId, edge, `${nodeName} 触发「${edge.label}」被冷却护栏拦截`, reason, `冷却护栏拦截：${edge.label}（${reason}）`, nowMs, undefined, runId)
+    return undefined
+  }
+  if (hopDepth + 1 > edge.maxHops) {
+    const reason = `接力跳数超限（${hopDepth + 1} > ${edge.maxHops}）`
+    recordEdgeBlock(deps, userId, edge, `${nodeName} 触发「${edge.label}」被最大跳数护栏阻断`, reason, `防死循环熔断：${edge.label}（${reason}）`, nowMs, undefined, runId)
+    return undefined
+  }
+  const target = deps.store.getNode(userId, edge.toNodeId)
+  if (!target) return undefined
+  const blockReason = checkDownstreamBlock(target)
+  if (blockReason) {
+    recordEdgeBlock(deps, userId, edge, `${nodeName} → ${target.name} 被拦截`, blockReason, blockReason, nowMs, target.id, runId)
+    return undefined
+  }
+  return target
+}
+
+export async function cascadeClusterOutgoingEdges(
+  deps: ClusterEdgeCascadeDeps,
+  input: {
+    userId: string; nodeId: string; nodeName: string; silent: boolean
+    summary: string; hopDepth: number; rootChainId: string; nowMs: number; runId?: string
+  },
+): Promise<void> {
+  const { userId, nodeId, nodeName, silent, summary, hopDepth, rootChainId, nowMs, runId } = input
+  for (const edge of deps.store.listOutgoingEdges(userId, nodeId)) {
+    if (edge.trigger === 'non_silent' && silent) continue
+    const target = checkEdgeGuardrails(deps, userId, edge, nodeName, hopDepth, nowMs, runId)
+    if (!target) continue
+    try {
+      await deps.wakeNode(userId, edge.toNodeId, {
+        reason: `来自「${nodeName}」的「${edge.label}」接力（第 ${hopDepth + 1} 跳）`,
+        hopDepth: hopDepth + 1,
+        rootChainId,
+        upstreamSummary: summary.slice(0, 4000),
+        fromNodeName: nodeName,
+        edgeLabel: edge.label,
+        triggerKind: 'edge',
+      })
+    } catch (err) {
+      if (runId) {
+        deps.store.appendRunStep(userId, runId, {
+          kind: 'edge_out', at: nowMs, label: `触发下游「${target.name}」失败`, status: 'error',
+          text: err instanceof Error ? err.message : String(err),
+        }, nowMs)
+      }
+      deps.warn?.(err)
+      continue
+    }
+    if (runId) {
+      deps.store.appendRunStep(userId, runId, {
+        kind: 'edge_out', at: nowMs, label: `触发下游「${target.name}」`, status: 'done',
+        text: `${edge.label}：${nodeName} → ${target.name}`,
+      }, nowMs)
+    }
+    deps.store.recordEdgeFired(userId, edge.id, { text: `${nodeName} → ${target.name}：${summary.slice(0, 120)}`, nowMs })
+    deps.store.appendLiveEvent(userId, {
+      kind: 'edge_fire', fromNodeId: edge.fromNodeId, toNodeId: edge.toNodeId, edgeId: edge.id,
+      label: `${edge.label}：${nodeName} → ${target.name}`, tone: 'accent', at: nowMs,
+    })
+    deps.emitPush?.(userId)
+  }
+}
+
 const SEED_RE = /初始化|推荐模板|导入推荐|一键部署|默认集群|\bseed\b|\bstarter\b/i
 const RELAYOUT_RE = /(?:一键)?(?:整理|自动|重新)(?:排版|排列|布局)|整理画布|\brelayout\b/i
 const PAUSE_ALL_RE = /(?:全员|全部|所有).{0,4}(?:休眠|暂停|停机|停止)|暂停(?:全员|全部|所有)/
@@ -191,6 +304,10 @@ const SCHEDULE_OFF_SUFFIX_RE =
 
 const MODEL_TIER_RE =
   /^(?:请|帮我)?(?:把|将)?\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:改成|改为|调成|调整为|切换为|切到|设为|改用|用)\s*(轻量|快速|低耗|fast|均衡|标准|平衡|balanced|重型|强力|深度|旗舰|heavy)(?:模型|档位|档)?$/i
+const RESET_MODEL_RE =
+  /^(?:请|帮我)?(?:把|将)?\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:恢复|切回|改回|重置为?)\s*(?:自动模型|默认模型|按档位自动(?:映射)?)$/i
+const EXPLICIT_MODEL_RE =
+  /^(?:请|帮我)?(?:把|将)?\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:改成|改为|调成|调整为|切换为|切到|设为|设置成|指定|改用)\s*(?:指定)?模型\s*[「"『']?([a-zA-Z0-9._:/-]+)[」"』']?$/i
 const DAILY_LIMIT_RE =
   /^(?:请|帮我)?(?:把|将)?\s*[「"『']?([^「」"'『』，,]+?)[」"』']?\s*(?:的)?(?:(?:每天|每日)(?:最多)?(?:唤醒)?(?:上限)?|日上限)\s*(?:设为|改为|改成|调整为|限制为|最多)?\s*(\d+)\s*次?$/
 
@@ -393,6 +510,21 @@ function handleNodeConfigCommand(
     const { tier, label } = parseModelTierKeyword(tierMatch[2]!)
     deps.store.patchNode(userId, matched.id, { modelTier: tier })
     return finalizeReply(deps, userId, `已将「${matched.name}」模型档位调整为 ${label}。`)
+  }
+  const resetModelMatch = text.match(RESET_MODEL_RE)
+  if (resetModelMatch) {
+    const matched = findNodeByNameOrId(deps.store.listNodes(userId), resetModelMatch[1]!.trim())
+    if (!matched) return finalizeReply(deps, userId, `未找到名为「${resetModelMatch[1]!.trim()}」的节点。`)
+    deps.store.patchNode(userId, matched.id, { model: null })
+    return finalizeReply(deps, userId, `已将「${matched.name}」恢复按档位自动映射模型。`)
+  }
+  const explicitModelMatch = text.match(EXPLICIT_MODEL_RE)
+  if (explicitModelMatch) {
+    const matched = findNodeByNameOrId(deps.store.listNodes(userId), explicitModelMatch[1]!.trim())
+    if (!matched) return finalizeReply(deps, userId, `未找到名为「${explicitModelMatch[1]!.trim()}」的节点。`)
+    const slug = explicitModelMatch[2]!.trim()
+    deps.store.patchNode(userId, matched.id, { model: slug })
+    return finalizeReply(deps, userId, `已将「${matched.name}」指定模型设为 ${slug}。`)
   }
   const limitMatch = text.match(DAILY_LIMIT_RE)
   if (limitMatch) {

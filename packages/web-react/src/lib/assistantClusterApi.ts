@@ -4,11 +4,16 @@ import type {
   AssistantConfirmationResolveRequest,
   AssistantConfirmationResolveResponse,
   ClusterCommandRequest,
+  ClusterNodeRunDetailResponse,
+  ClusterNodeRunsListResponse,
+  ClusterNodeWebhookResponse,
+  ConfigureClusterNodeWebhookRequest,
   CreateClusterEdgeRequest,
   CreateClusterNodeRequest,
   PatchClusterEdgeRequest,
   PatchClusterNodeRequest,
   SteerClusterNodeRequest,
+  TestClusterNodeWebhookRequest,
   WakeClusterNodeRequest,
 } from "@openclaude/protocol/browser";
 import { fetchAuthenticatedJson } from "./api";
@@ -195,6 +200,80 @@ export function resolveClusterConfirmation(
     {
       method: "POST",
       body: JSON.stringify({ action }),
+      signal: timeoutSignal(),
+    },
+  );
+}
+
+export function configureClusterNodeWebhook(
+  auth: AuthSession,
+  nodeId: string,
+  req: ConfigureClusterNodeWebhookRequest,
+): Promise<ClusterNodeWebhookResponse> {
+  return fetchAuthenticatedJson<ClusterNodeWebhookResponse>(
+    auth,
+    `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId)}/webhook`,
+    {
+      method: "POST",
+      body: JSON.stringify(req),
+      signal: timeoutSignal(),
+    },
+  );
+}
+
+export function deleteClusterNodeWebhook(
+  auth: AuthSession,
+  nodeId: string,
+): Promise<AssistantClusterMutateResponse> {
+  return fetchAuthenticatedJson<AssistantClusterMutateResponse>(
+    auth,
+    `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId)}/webhook`,
+    {
+      method: "DELETE",
+      signal: timeoutSignal(),
+    },
+  );
+}
+
+export function testClusterNodeWebhook(
+  auth: AuthSession,
+  nodeId: string,
+  req: TestClusterNodeWebhookRequest = {},
+): Promise<AssistantClusterMutateResponse> {
+  return fetchAuthenticatedJson<AssistantClusterMutateResponse>(
+    auth,
+    `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId)}/webhook/test`,
+    {
+      method: "POST",
+      body: JSON.stringify(req),
+      signal: timeoutSignal(),
+    },
+  );
+}
+
+export function fetchClusterNodeRuns(
+  auth: AuthSession,
+  nodeId: string,
+  limit = 10,
+): Promise<ClusterNodeRunsListResponse> {
+  return fetchAuthenticatedJson<ClusterNodeRunsListResponse>(
+    auth,
+    `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId)}/runs?limit=${encodeURIComponent(String(limit))}`,
+    {
+      signal: timeoutSignal(),
+    },
+  );
+}
+
+export function fetchClusterNodeRunDetail(
+  auth: AuthSession,
+  nodeId: string,
+  runId: string,
+): Promise<ClusterNodeRunDetailResponse> {
+  return fetchAuthenticatedJson<ClusterNodeRunDetailResponse>(
+    auth,
+    `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId)}/runs/${encodeURIComponent(runId)}`,
+    {
       signal: timeoutSignal(),
     },
   );

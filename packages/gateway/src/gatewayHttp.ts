@@ -191,6 +191,10 @@ function normalizePath(p: string): string {
     .replace(/\/api\/tasks\/[a-zA-Z0-9_-]+/, '/api/tasks/:id')
     .replace(/\/api\/webhooks\/[a-zA-Z0-9_-]+\/test$/, '/api/webhooks/:id/test')
     .replace(/\/api\/webhooks\/[a-zA-Z0-9_-]+$/, '/api/webhooks/:id')
+    .replace(/\/api\/assistant\/cluster\/webhooks\/[a-zA-Z0-9_-]+$/, '/api/assistant/cluster/webhooks/:hookId')
+    .replace(/\/api\/assistant\/cluster\/nodes\/[a-zA-Z0-9_-]+\/runs\/[a-zA-Z0-9_-]+$/, '/api/assistant/cluster/nodes/:id/runs/:runId')
+    .replace(/\/api\/assistant\/cluster\/nodes\/[a-zA-Z0-9_-]+\/(runs|wake|steer|webhook(?:\/test)?)$/, '/api/assistant/cluster/nodes/:id/$1')
+    .replace(/\/api\/assistant\/cluster\/(nodes|edges)\/[a-zA-Z0-9_-]+(\/test)?$/, '/api/assistant/cluster/$1/:id$2')
     .replace(/\/api\/media\/.+/, '/api/media/:file')
   if (normalized !== p) return normalized
   // OpenAI compat

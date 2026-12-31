@@ -7,11 +7,13 @@ import {
   CLUSTER_CYCLE_MIN_COOLDOWN_MINUTES,
   CLUSTER_HUB_NODE_ID,
   CLUSTER_MAX_NODES,
+  CLUSTER_WEBHOOK_ID_PREFIX,
   type AssistantClusterMutateResponse,
   type AssistantComplexityTier,
   type AssistantRouteDecision,
 } from '@openclaude/protocol'
 import { AssistantError } from '../../contracts/assistantErrors.js'
+import { webhookMacHex } from '../../transportIntegrity.js'
 import { AssistantCallbackInbox } from '../callbackInbox.js'
 import {
   AssistantClusterRuntime,
@@ -20,6 +22,7 @@ import {
   type ClusterWakeRiskResult,
 } from '../clusterRuntime.js'
 import { AssistantClusterStore } from '../clusterStore.js'
+import { emitClusterStreamEventForJob } from '../clusterTrace.js'
 
 const UID = 'user-cluster-1'
 
@@ -30,8 +33,10 @@ interface DispatchCall {
   context?: string
   targetAgentId?: string
   model?: string
+  modelExplicit?: boolean
   operationId: string
   jobId: string
+  sessionKey?: string
 }
 
 interface HarnessOpts {
@@ -42,7 +47,7 @@ interface HarnessOpts {
   dispatchImpl?: (
     input: Parameters<AssistantClusterPorts['dispatchDelegate']>[0],
     seq: number,
-  ) => Promise<{ jobId: string }>
+  ) => Promise<{ jobId: string; sessionKey?: string }>
 }
 
 function createHarness(opts: HarnessOpts = {}) {
@@ -98,8 +103,9 @@ function createHarness(opts: HarnessOpts = {}) {
         return res
       }
       const jobId = `job-cluster-${seq}`
-      dispatches.push({ ...input, jobId })
-      return { jobId }
+      const sessionKey = `agent:${input.targetAgentId ?? 'main'}:webchat:dm:child-${seq}`
+      dispatches.push({ ...input, jobId, sessionKey })
+      return { jobId, sessionKey }
     },
     emitPush: (userId, jobId) => {
       pushes.push({ userId, jobId })
@@ -658,4 +664,370 @@ test('clusterRuntime: P1-3 natural language commands, punctuation stripping, no 
     () => h.runtime.handleHttp('unknownAction', UID, '', {}),
     (err: unknown) => err instanceof AssistantError && err.status === 400 && err.code === 'UNKNOWN_CLUSTER_ACTION',
   )
+})
+
+test('clusterRuntime: explicit concrete model override, validation, clear to auto tier, and NL commands', async (t) => {
+  const h = createHarness()
+  t.after(h.cleanup)
+
+  // Invalid model formats rejected with 400 INVALID_NODE_MODEL
+  for (const badModel of ['model with spaces', 'bad\0model', 'x'.repeat(129), 'bad$model']) {
+    assert.throws(
+      () => h.store.createNode(UID, { name: '非法模型节点', model: badModel }),
+      (err: unknown) => err instanceof AssistantError && err.status === 400 && err.code === 'INVALID_NODE_MODEL',
+    )
+  }
+
+  // Create with explicit concrete model
+  const created = h.store.createNode(UID, {
+    name: '研判专家',
+    modelTier: 'fast',
+    model: 'claude-sonnet-4-5',
+  }).node
+  assert.equal(created.model, 'claude-sonnet-4-5')
+
+  const w1 = await h.runtime.wakeNode(UID, created.id)
+  assert.equal(h.dispatches[0]!.model, 'claude-sonnet-4-5')
+  assert.equal(h.dispatches[0]!.modelExplicit, true)
+  assert.equal(h.tierLookups.length, 0, 'explicit model must skip tier resolution')
+  assert.equal(h.store.getNode(UID, created.id)?.lastModel, 'claude-sonnet-4-5')
+  await h.runtime.onJobTerminal(w1.jobId!, { state: 'completed', summary: '完成' })
+
+  // Empty string clears explicit model back to null (auto tier)
+  const cleared = h.store.patchNode(UID, created.id, { model: '' })
+  assert.equal(cleared.model, null)
+  const w2 = await h.runtime.wakeNode(UID, created.id)
+  assert.equal(h.dispatches[1]!.model, 'fast-model-v1')
+  assert.equal(h.dispatches[1]!.modelExplicit, false)
+  assert.deepEqual(h.tierLookups, ['light'])
+  await h.runtime.onJobTerminal(w2.jobId!, { state: 'completed', summary: '完成2' })
+
+  // Natural language commands for explicit model & auto reset
+  const nlSet = await h.runtime.handleCommand(UID, { text: '把研判专家改成指定模型 gpt-5.2-codex。' })
+  assert.equal(nlSet.snapshot.nodes.find((n) => n.id === created.id)?.model, 'gpt-5.2-codex')
+  assert.match(nlSet.reply ?? '', /gpt-5\.2-codex/)
+
+  const nlReset = await h.runtime.handleCommand(UID, { text: '研判专家恢复自动模型！' })
+  assert.equal(nlReset.snapshot.nodes.find((n) => n.id === created.id)?.model, null)
+  assert.match(nlReset.reply ?? '', /恢复按档位自动/)
+})
+
+test('clusterRuntime: webhook CRUD, auth/bridge security invariants, redaction, template safety, dedupe, cooldown, test & cascade', async (t) => {
+  const h = createHarness()
+  t.after(h.cleanup)
+
+  const src = h.store.createNode(UID, { name: '告警哨兵' }).node
+  const dst = h.store.createNode(UID, { name: '响应专员' }).node
+  h.store.createEdge(UID, { fromNodeId: src.id, toNodeId: dst.id, label: '告警升级' })
+
+  // First configure returns one-time secret and masked preview; snapshot never leaks secret
+  const cfg = h.runtime.configureNodeWebhook(UID, src.id, {
+    enabled: true,
+    requireSignature: false,
+    promptTemplate: '仓库 {{repo.name}} 告警({{alerts.length}}): {{alert.msg}} {{__proto__.polluted}} {{constructor.prototype}} secret={{apiKey}}',
+    cooldownSeconds: 30,
+  })
+  assert.equal(cfg.ok, true)
+  assert.ok(cfg.webhook.hookId.startsWith(CLUSTER_WEBHOOK_ID_PREFIX))
+  assert.equal(cfg.webhook.endpoint, `/api/assistant/cluster/webhooks/${cfg.webhook.hookId}`)
+  assert.equal(cfg.webhook.hasSecret, true)
+  assert.ok(cfg.secret?.startsWith('whsec_'))
+  assert.ok(cfg.webhook.secretPreview && !cfg.webhook.secretPreview.includes(cfg.secret!))
+  assert.equal('secret' in cfg.webhook, false)
+  const snapWebhook = h.runtime.getSnapshot(UID).nodes.find((n) => n.id === src.id)?.webhook
+  assert.equal(snapWebhook?.hookId, cfg.webhook.hookId)
+  assert.equal((snapWebhook as unknown as Record<string, unknown>)?.secret, undefined)
+
+  // Updating without rotateSecret does NOT return plaintext secret
+  const updatedCfg = h.runtime.configureNodeWebhook(UID, src.id, { cooldownSeconds: 45 })
+  assert.equal(updatedCfg.secret, undefined)
+  assert.equal(updatedCfg.webhook.cooldownSeconds, 45)
+
+  // Anti-enumeration: unauthenticated unknown hookId returns 403 INVALID_WEBHOOK_SECRET
+  await assert.rejects(
+    () =>
+      h.runtime.handleWebhookIngress({
+        hookId: 'cwh_doesnotexist',
+        rawBody: '{}',
+        headers: {},
+        bridgeVerified: false,
+      }),
+    (err: unknown) => err instanceof AssistantError && err.status === 403 && err.code === 'INVALID_WEBHOOK_SECRET',
+  )
+
+  // Direct selfhost (!bridgeVerified) MUST verify secret even when requireSignature === false
+  await assert.rejects(
+    () =>
+      h.runtime.handleWebhookIngress({
+        hookId: cfg.webhook.hookId,
+        rawBody: '{"event":"alert"}',
+        headers: {},
+        bridgeVerified: false,
+      }),
+    (err: unknown) => err instanceof AssistantError && err.status === 403 && err.code === 'INVALID_WEBHOOK_SECRET',
+  )
+
+  // Valid HMAC-SHA256 signature succeeds, redacts secrets, blocks prototype pollution, and triggers wake
+  const rawPayload = JSON.stringify({
+    dedupeKey: 'evt-100',
+    repo: { name: 'openclaude/v5' },
+    alerts: [{ id: 1 }, { id: 2 }],
+    alert: { msg: 'CPU > 95%' },
+    apiKey: 'super-secret-api-key-999',
+    token: 'tok-sensitive-123',
+  })
+  const hmacSig = `sha256=${webhookMacHex(cfg.secret!, rawPayload)}`
+  const r1 = await h.runtime.handleWebhookIngress({
+    hookId: cfg.webhook.hookId,
+    rawBody: rawPayload,
+    headers: { signature: hmacSig },
+    bridgeVerified: false,
+  })
+  assert.equal(r1.ok, true)
+  assert.equal(r1.nodeId, src.id)
+  assert.ok(r1.jobId)
+  assert.ok(r1.runId)
+  assert.equal(h.dispatches.length, 1)
+  assert.match(h.dispatches[0]!.goal, /openclaude\/v5/)
+  assert.match(h.dispatches[0]!.goal, /告警\(2\): CPU > 95%/)
+  assert.doesNotMatch(h.dispatches[0]!.goal, /super-secret-api-key-999/)
+  assert.doesNotMatch(h.dispatches[0]!.goal, /tok-sensitive-123/)
+  assert.match(h.dispatches[0]!.goal, /secret=\[REDACTED\]/)
+
+  // Duplicate dedupeKey within 5m returns 200 deduplicated: true without re-waking or hitting cooldown
+  const dup = await h.runtime.handleWebhookIngress({
+    hookId: cfg.webhook.hookId,
+    rawBody: rawPayload,
+    headers: { secretHeader: cfg.secret! },
+    bridgeVerified: false,
+  })
+  assert.deepEqual(dup, { ok: true, deduplicated: true, nodeId: src.id })
+  assert.equal(h.dispatches.length, 1)
+
+  // Complete first wake -> cascades outgoing edge to dst!
+  await h.runtime.onJobTerminal(r1.jobId!, { state: 'completed', summary: '确认高负载异常' })
+  assert.equal(h.dispatches.length, 2, 'webhook wake terminal must cascade along outgoing edge')
+  await h.runtime.onJobTerminal(h.dispatches[1]!.jobId, { state: 'completed', summary: '已处理' })
+
+  // Cooldown guardrail blocks distinct event within 45s -> 429 CLUSTER_WEBHOOK_COOLDOWN
+  h.advanceMs(10_000)
+  await assert.rejects(
+    () =>
+      h.runtime.handleWebhookIngress({
+        hookId: cfg.webhook.hookId,
+        rawBody: JSON.stringify({ dedupeKey: 'evt-101', repo: { name: 'x' } }),
+        headers: { authorization: `Bearer ${cfg.secret!}` },
+        bridgeVerified: false,
+      }),
+    (err: unknown) => err instanceof AssistantError && err.status === 429 && err.code === 'CLUSTER_WEBHOOK_COOLDOWN',
+  )
+  const blockedNode = h.store.getNode(UID, src.id)!
+  assert.equal(blockedNode.webhook?.lastStatus, 'blocked')
+  assert.equal(h.runtime.getSnapshot(UID).recentEvents[0]?.kind, 'guardrail_block')
+
+  // Commercial bridge (bridgeVerified: true) bypasses secret when requireSignature === false
+  h.advanceMs(40_000)
+  const rBridge = await h.runtime.handleWebhookIngress({
+    hookId: cfg.webhook.hookId,
+    rawBody: JSON.stringify({ dedupeKey: 'evt-102', repo: { name: 'bridge-ok' } }),
+    headers: {},
+    bridgeVerified: true,
+  })
+  assert.equal(rBridge.ok, true)
+  assert.ok(rBridge.jobId)
+  await h.runtime.onJobTerminal(rBridge.jobId!, { state: 'completed', summary: 'HEARTBEAT_OK' })
+
+  // Commercial bridge MUST still verify when requireSignature === true
+  const rotated = h.runtime.configureNodeWebhook(UID, src.id, {
+    requireSignature: true,
+    rotateSecret: true,
+  })
+  assert.ok(rotated.secret && rotated.secret !== cfg.secret)
+  h.advanceMs(50_000)
+  await assert.rejects(
+    () =>
+      h.runtime.handleWebhookIngress({
+        hookId: cfg.webhook.hookId,
+        rawBody: '{"event":"signed-only"}',
+        headers: {},
+        bridgeVerified: true,
+      }),
+    (err: unknown) => err instanceof AssistantError && err.status === 403 && err.code === 'INVALID_WEBHOOK_SECRET',
+  )
+  // Old secret rejected, new rotated secret accepted
+  await assert.rejects(
+    () =>
+      h.runtime.handleWebhookIngress({
+        hookId: cfg.webhook.hookId,
+        rawBody: '{"event":"signed-only"}',
+        headers: { secretHeader: cfg.secret! },
+        bridgeVerified: true,
+      }),
+    (err: unknown) => err instanceof AssistantError && err.status === 403 && err.code === 'INVALID_WEBHOOK_SECRET',
+  )
+  const rSignedBridge = await h.runtime.handleWebhookIngress({
+    hookId: cfg.webhook.hookId,
+    rawBody: '{"event":"signed-only"}',
+    headers: { secretHeader: rotated.secret! },
+    bridgeVerified: true,
+  })
+  assert.equal(rSignedBridge.ok, true)
+  await h.runtime.onJobTerminal(rSignedBridge.jobId!, { state: 'completed', summary: 'HEARTBEAT_OK' })
+
+  // testNodeWebhook bypasses cooldown & signature check
+  const tested = await h.runtime.testNodeWebhook(UID, src.id, { repo: { name: 'test-repo' }, alert: { msg: 'ping' } })
+  assert.equal(tested.ok, true)
+  assert.ok(tested.jobId)
+  assert.ok(tested.runId)
+  assert.equal(tested.snapshot.nodes.find((n) => n.id === src.id)?.logs[0]?.kind, 'webhook')
+  await h.runtime.onJobTerminal(tested.jobId!, { state: 'completed', summary: 'HEARTBEAT_OK' })
+
+  // deleteNodeWebhook clears webhook completely
+  const deleted = h.runtime.deleteNodeWebhook(UID, src.id)
+  assert.equal(deleted.snapshot.nodes.find((n) => n.id === src.id)?.webhook, null)
+})
+
+test('clusterRuntime: execution trace stream capture, live overlay, steer/edge_out steps, retention cap, and cascade delete', async (t) => {
+  const h = createHarness()
+  t.after(h.cleanup)
+
+  const src = h.store.createNode(UID, { name: '追踪节点' }).node
+  const dst = h.store.createNode(UID, { name: '下游节点' }).node
+  h.store.createEdge(UID, { fromNodeId: src.id, toNodeId: dst.id, label: '交接线索' })
+
+  // Non-tracked job emits are zero-overhead no-ops
+  emitClusterStreamEventForJob('unrelated-job', { kind: 'block', block: { kind: 'text', text: 'ignored' } })
+
+  const woke = await h.runtime.wakeNode(UID, src.id, { prompt: '排查构建失败原因 token=secret_xyz123' })
+  assert.ok(woke.runId?.startsWith('crun_'))
+  const nodeRunning = h.store.getNode(UID, src.id)!
+  assert.equal(nodeRunning.activeRunId, woke.runId)
+  assert.equal(nodeRunning.lastRunId, woke.runId)
+
+  // Emit real-time stream events (unflushed until throttle window elapses)
+  emitClusterStreamEventForJob(
+    woke.jobId!,
+    { kind: 'block', block: { kind: 'thinking', text: '先查看' } },
+    { model: 'claude-sonnet-4-5', nowMs: h.now() + 100 },
+  )
+  emitClusterStreamEventForJob(
+    woke.jobId!,
+    { kind: 'block', block: { kind: 'thinking', text: '测试日志' } },
+    { nowMs: h.now() + 150 },
+  )
+  emitClusterStreamEventForJob(
+    woke.jobId!,
+    {
+      kind: 'block',
+      block: {
+        kind: 'plan',
+        explanation: '定位回归',
+        steps: [{ step: '读日志', status: 'inProgress' }],
+      },
+    },
+    { nowMs: h.now() + 200 },
+  )
+  emitClusterStreamEventForJob(
+    woke.jobId!,
+    {
+      kind: 'block',
+      block: {
+        kind: 'tool_use',
+        blockId: 'tc-1',
+        toolName: 'read_file',
+        inputPreview: 'path=/app/log Bearer abcdef123456',
+      },
+    },
+    { nowMs: h.now() + 250 },
+  )
+  emitClusterStreamEventForJob(
+    woke.jobId!,
+    {
+      kind: 'block',
+      block: {
+        kind: 'tool_result',
+        toolUseBlockId: 'tc-1',
+        toolName: 'read_file',
+        isError: false,
+        output: `FAIL test.ts ${'x'.repeat(1000)}`,
+      },
+    },
+    { nowMs: h.now() + 350 },
+  )
+  emitClusterStreamEventForJob(
+    woke.jobId!,
+    { kind: 'block', block: { kind: 'text', text: '定位到根因：缺少索引。' } },
+    { nowMs: h.now() + 400 },
+  )
+  emitClusterStreamEventForJob(
+    woke.jobId!,
+    { kind: 'usage', usage: { totalTokens: 320, inputTokens: 200, outputTokens: 120 } },
+    { nowMs: h.now() + 450 },
+  )
+
+  // Live overlay returns unflushed steps via 'latest'
+  const liveDetail = h.runtime.getNodeRunDetail(UID, src.id, 'latest')
+  assert.equal(liveDetail.run.runId, woke.runId)
+  assert.equal(liveDetail.run.status, 'running')
+  assert.equal(liveDetail.run.model, 'claude-sonnet-4-5')
+  assert.equal(liveDetail.run.inputTokens, 200)
+  assert.equal(liveDetail.run.outputTokens, 120)
+  assert.equal(liveDetail.run.toolCount, 1)
+  assert.doesNotMatch(liveDetail.run.promptPreview ?? '', /secret_xyz123/)
+  const thinkingStep = liveDetail.run.steps.find((s) => s.kind === 'thinking')
+  assert.equal(thinkingStep?.text, '先查看测试日志')
+  const toolStep = liveDetail.run.steps.find((s) => s.kind === 'tool')
+  assert.equal(toolStep?.status, 'done')
+  assert.ok(toolStep?.finishedAt)
+  assert.doesNotMatch(toolStep?.inputSummary ?? '', /abcdef123456/)
+  assert.ok((toolStep?.outputPreview?.length ?? 0) <= 800)
+
+  // Milestone & Steer append steps cleanly (and steer job rebind keeps trace attached)
+  h.advanceMs(1200)
+  h.runtime.onMilestone(woke.jobId!, '正在核对修复建议')
+  await h.runtime.steerNode(
+    UID,
+    src.id,
+    { message: '补充检查数据库迁移' },
+    async (oldJobId) => ({ replacedJobId: oldJobId, newJobId: 'job-steered-trace-2' }),
+  )
+  emitClusterStreamEventForJob(
+    'job-steered-trace-2',
+    { kind: 'block', block: { kind: 'text', text: '已补充检查迁移脚本。' } },
+    { nowMs: h.now() + 100 },
+  )
+
+  // Terminal flushes final steps/tokens/outputText and cascades edge_out step
+  h.advanceMs(2000)
+  await h.runtime.onJobTerminal('job-steered-trace-2', { state: 'completed', summary: '根因已定位并交接' })
+
+  const finalDetail = h.runtime.getNodeRunDetail(UID, src.id, woke.runId!)
+  assert.equal(finalDetail.run.status, 'completed')
+  assert.ok(finalDetail.run.finishedAt !== null)
+  assert.ok((finalDetail.run.durationMs ?? 0) >= 3200)
+  assert.equal(finalDetail.run.steps.some((s) => s.kind === 'system' && s.label === '正在核对修复建议'), true)
+  assert.equal(finalDetail.run.steps.some((s) => s.kind === 'steer' && s.text === '补充检查数据库迁移'), true)
+  assert.equal(finalDetail.run.steps.some((s) => s.kind === 'edge_out' && s.status === 'done'), true)
+  assert.match(finalDetail.run.outputText ?? '', /已补充检查迁移脚本/)
+  assert.equal(h.store.getNode(UID, src.id)?.activeRunId, null)
+  assert.equal(h.store.getNode(UID, src.id)?.lastModel, 'claude-sonnet-4-5')
+
+  // Retention cap (MAX_NODE_RUNS = 20) and cascade delete when node removed
+  for (let i = 0; i < 22; i++) {
+    h.store.createNodeRun(UID, {
+      nodeId: src.id,
+      jobId: `job-ret-${i}`,
+      triggerKind: 'manual',
+      triggerReason: `run ${i}`,
+      startedAt: h.now() + i * 1000,
+    })
+  }
+  const listed = h.runtime.listNodeRuns(UID, src.id, 20)
+  assert.equal(listed.runs.length, 20)
+
+  h.store.deleteNode(UID, src.id)
+  const remainingRuns = h.db
+    .prepare<[string, string], { n: number }>('SELECT count(*) AS n FROM assistant_cluster_runs WHERE user_id=? AND node_id=?')
+    .get(UID, src.id)!.n
+  assert.equal(remainingRuns, 0)
 })

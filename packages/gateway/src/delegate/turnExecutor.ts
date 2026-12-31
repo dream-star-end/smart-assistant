@@ -14,6 +14,7 @@ import {
   recordAssistantWorkerMilestone,
   translateToolEventToMilestone,
 } from '../assistant/liveMilestone.js'
+import { emitClusterStreamEventForJob } from '../assistant/clusterTrace.js'
 import { classifyDelegateOutputError } from '../errorClassify.js'
 import { triggerLocalCatalogRefreshOnConfigChanged } from '../modelCatalogClient.js'
 import { bindDelegateWait, readTurnWait } from '../engine/turnWait.js'
@@ -308,6 +309,9 @@ function handleDelegateStreamEvent(
   recordStreamEventToTranscript(host, deps, opts, e)
   reportProjectedDelegateStreamEvent(input, opts.session, progressCtx.progressRunId, e)
   recordAssistantMilestoneFromStreamEvent(host, input, e)
+  emitClusterStreamEventForJob(input.backgroundJobId, e, {
+    model: opts.session.runner?.model || opts.session.model || undefined,
+  })
   const progressBlock =
     e.kind === 'usage'
       ? deps.makeDelegateUsageProgressBlock({

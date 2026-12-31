@@ -84,6 +84,23 @@ function makeMockSnapshot() {
         isHub: false,
         targetAgentId: 'platform-admin-ops',
         modelTier: 'fast',
+        model: 'claude-sonnet-4-5',
+        lastModel: 'claude-sonnet-4-5',
+        lastRunId: 'crun_12345678',
+        webhook: {
+          enabled: true,
+          hookId: 'cwh_aabbccddeeff',
+          endpoint: '/api/assistant/cluster/webhooks/cwh_aabbccddeeff',
+          requireSignature: false,
+          promptTemplate: '',
+          cooldownSeconds: 30,
+          hasSecret: true,
+          secretPreview: 'whsec_abcd••••',
+          secret: 'whsec_must_never_leak',
+          fireCount: 2,
+          lastFiredAt: 1700000100000,
+          lastStatus: 'ok',
+        },
         duty: '每小时巡检线上告警',
         memory: '上次误报来自队列抖动',
         x: 320,
@@ -233,9 +250,31 @@ describe('assistant_cluster_* MCP tools', () => {
     }
   }
 
-  it('assistant_cluster_get returns compact overview without nodeId and full node logs/memory with nodeId', async () => {
+  it('assistant_cluster_get returns compact overview without nodeId and full node logs/memory/recentRuns with nodeId', async () => {
     recorded.length = 0
-    nextResponse = () => ({ status: 200, body: makeMockSnapshot() })
+    nextResponse = (req) => {
+      if (req.url === '/api/assistant/cluster/nodes/node-radar/runs?limit=5') {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            nodeId: 'node-radar',
+            runs: [
+              {
+                runId: 'crun_12345678',
+                nodeId: 'node-radar',
+                triggerKind: 'webhook',
+                status: 'completed',
+                model: 'claude-sonnet-4-5',
+                stepCount: 3,
+                toolCount: 1,
+              },
+            ],
+          },
+        }
+      }
+      return { status: 200, body: makeMockSnapshot() }
+    }
 
     await withInMemoryClient({}, async (client) => {
       const overviewRes = await client.callTool({ name: 'assistant_cluster_get', arguments: {} })
@@ -251,6 +290,12 @@ describe('assistant_cluster_* MCP tools', () => {
       )
       assert.equal(nodes[1]!.memory, undefined, 'overview omits full memory text')
       assert.equal(nodes[1]!.pendingApprovalCount, 1)
+      assert.equal(nodes[1]!.model, 'claude-sonnet-4-5')
+      assert.equal(nodes[1]!.lastModel, 'claude-sonnet-4-5')
+      assert.equal(nodes[1]!.lastRunId, 'crun_12345678')
+      const overviewWh = nodes[1]!.webhook as Record<string, unknown>
+      assert.equal(overviewWh.hookId, 'cwh_aabbccddeeff')
+      assert.equal(overviewWh.secret, undefined, 'overview webhook must never leak plaintext secret')
       assert.equal((overview.edges as unknown[]).length, 1)
       assert.ok(overview.stats)
       assert.ok(overview.templates)
@@ -266,7 +311,10 @@ describe('assistant_cluster_* MCP tools', () => {
       assert.equal(node.memory, '上次误报来自队列抖动')
       assert.equal((node.logs as unknown[]).length, 5, 'focused view returns full logs')
       assert.equal((node.approval as Record<string, unknown>).confirmationId, 'cfm-cluster-1')
+      assert.equal((node.webhook as Record<string, unknown>).secret, undefined)
       assert.equal((focused.connectedEdges as unknown[]).length, 1)
+      assert.equal((focused.recentRuns as Array<Record<string, unknown>>).length, 1)
+      assert.equal((focused.recentRuns as Array<Record<string, unknown>>)[0]!.runId, 'crun_12345678')
 
       const missingRes = await client.callTool({
         name: 'assistant_cluster_get',
@@ -276,9 +324,24 @@ describe('assistant_cluster_* MCP tools', () => {
       assert.match(JSON.stringify(missingRes.content), /未找到常驻集群节点/)
     })
 
-    assert.equal(recorded.length, 3)
+    assert.equal(recorded.length, 4)
     assert.equal(recorded[0]!.method, 'GET')
     assert.equal(recorded[0]!.url, '/api/assistant/cluster')
+    assert.equal(recorded[2]!.url, '/api/assistant/cluster/nodes/node-radar/runs?limit=5')
+  })
+
+  it('assistant_cluster_get stays fault-tolerant when recentRuns endpoint fails', async () => {
+    recorded.length = 0
+    nextResponse = (req) => {
+      if (req.url.includes('/runs')) return { status: 500, body: { ok: false, error: 'db busy' } }
+      return { status: 200, body: makeMockSnapshot() }
+    }
+    const s = makeSession()
+    const res = await handleAssistantClusterGet(s, { nodeId: 'node-radar' })
+    assert.notEqual('isError' in res && res.isError, true)
+    const json = parseTextJson(res)
+    assert.equal(json.focusedNodeId, 'node-radar')
+    assert.equal(json.recentRuns, undefined)
   })
 
   it('assistant_cluster_mutate routes all single actions over POST/PATCH/DELETE with Content-Length', async () => {
@@ -385,6 +448,90 @@ describe('assistant_cluster_* MCP tools', () => {
     assert.equal(recorded[8]!.method, 'POST')
     assert.equal(recorded[8]!.url, '/api/assistant/cluster/command')
     assert.deepEqual(recorded[8]!.body, { text: '恢复全部' })
+  })
+
+  it('assistant_cluster_mutate supports model override/clear, configure_webhook, delete_webhook, and test_webhook operate', async () => {
+    recorded.length = 0
+    const snap = makeMockSnapshot()
+    nextResponse = (req) => {
+      if (req.method === 'POST' && req.url.endsWith('/webhook')) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            webhook: { enabled: true, hookId: 'cwh_001122334455', hasSecret: true },
+            secret: 'whsec_created_once',
+            snapshot: snap,
+          },
+        }
+      }
+      if (req.method === 'POST' && req.url.endsWith('/webhook/test')) {
+        return {
+          status: 200,
+          body: { ok: true, jobId: 'job-wh-1', runId: 'crun_wh1234', snapshot: snap },
+        }
+      }
+      return { status: 200, body: { ok: true, snapshot: snap } }
+    }
+
+    const s = makeSession()
+    const createWithModel = await handleAssistantClusterMutate(s, {
+      action: 'create_node',
+      name: '指定模型节点',
+      model: 'claude-opus-4-6',
+    })
+    assert.notEqual('isError' in createWithModel && createWithModel.isError, true)
+
+    const clearModel = await handleAssistantClusterMutate(s, {
+      action: 'update_node',
+      nodeId: 'node-radar',
+      model: '',
+    })
+    assert.notEqual('isError' in clearModel && clearModel.isError, true)
+
+    const cfgWh = await handleAssistantClusterMutate(s, {
+      action: 'configure_webhook',
+      nodeId: 'node-radar',
+      webhookEnabled: true,
+      requireSignature: true,
+      promptTemplate: '事件 {{type}}',
+      cooldownSeconds: 60,
+      rotateSecret: true,
+    })
+    assert.notEqual('isError' in cfgWh && cfgWh.isError, true)
+    const cfgJson = parseTextJson(cfgWh)
+    assert.equal(cfgJson.secret, 'whsec_created_once')
+    assert.equal((cfgJson.webhook as Record<string, unknown>).hookId, 'cwh_001122334455')
+
+    const testWh = await handleAssistantClusterOperate(s, {
+      action: 'test_webhook',
+      nodeId: 'node-radar',
+      payload: { type: 'smoke' },
+    })
+    assert.notEqual('isError' in testWh && testWh.isError, true)
+    assert.equal(parseTextJson(testWh).runId, 'crun_wh1234')
+
+    const delWh = await handleAssistantClusterMutate(s, {
+      action: 'delete_webhook',
+      nodeId: 'node-radar',
+    })
+    assert.notEqual('isError' in delWh && delWh.isError, true)
+
+    assert.equal(recorded.length, 5)
+    assert.equal(recorded[0]!.body?.model, 'claude-opus-4-6')
+    assert.deepEqual(recorded[1]!.body, { model: null })
+    assert.equal(recorded[2]!.url, '/api/assistant/cluster/nodes/node-radar/webhook')
+    assert.deepEqual(recorded[2]!.body, {
+      enabled: true,
+      requireSignature: true,
+      promptTemplate: '事件 {{type}}',
+      cooldownSeconds: 60,
+      rotateSecret: true,
+    })
+    assert.equal(recorded[3]!.url, '/api/assistant/cluster/nodes/node-radar/webhook/test')
+    assert.deepEqual(recorded[3]!.body, { payload: { type: 'smoke' } })
+    assert.equal(recorded[4]!.method, 'DELETE')
+    assert.equal(recorded[4]!.url, '/api/assistant/cluster/nodes/node-radar/webhook')
   })
 
   it('assistant_cluster_mutate batch resolves ref aliases across nodes, edges, and updates', async () => {

@@ -365,7 +365,9 @@ function buildSelectionChip(
   return null;
 }
 
-function ClusterWorkspaceOverlays(props: {
+interface ClusterWorkspaceOverlaysProps {
+  auth: AuthSession;
+  models?: readonly PublicModel[];
   ws: ReturnType<typeof useClusterWorkspaceState>;
   assistant: ReturnType<typeof useClusterAssistantChat>;
   nodes: readonly ClusterNode[];
@@ -378,8 +380,10 @@ function ClusterWorkspaceOverlays(props: {
   onZoomOut: () => void;
   onFitView: () => void;
   onRelayout: () => void;
-}) {
-  const { ws, assistant, nodes, nodesById, selectedNode, selectedEdge, hubOnly } = props;
+}
+
+function ClusterWorkspaceOverlays(props: ClusterWorkspaceOverlaysProps) {
+  const { auth, models, ws, assistant, nodes, nodesById, selectedNode, selectedEdge, hubOnly } = props;
   const templates = ws.snapshot?.templates?.length ? ws.snapshot.templates : CLUSTER_DEFAULT_TEMPLATES;
   const closeInspector = () => {
     ws.setSelectedNodeId(null);
@@ -398,9 +402,12 @@ function ClusterWorkspaceOverlays(props: {
         onRelayout={hubOnly ? undefined : props.onRelayout}
       />
       <ClusterInspector
+        auth={auth}
         node={selectedNode}
         edge={selectedEdge}
         nodesById={nodesById}
+        models={models}
+        snapshotRevision={ws.snapshot?.revision ?? 0}
         busy={ws.busyAction}
         onClose={closeInspector}
         onPatchNode={ws.handlePatchNode}
@@ -411,6 +418,8 @@ function ClusterWorkspaceOverlays(props: {
         onPatchEdge={ws.handlePatchEdge}
         onTestEdge={ws.handleTestEdge}
         onDeleteEdge={ws.handleDeleteEdge}
+        onApplySnapshot={ws.applySnapshot}
+        onShowToast={ws.showToast}
       />
       <ClusterCommandDock
         busy={assistant.preparing || (!assistant.liveEnabled && ws.commandBusy)}
@@ -450,6 +459,7 @@ function ClusterWorkspaceOverlays(props: {
         open={ws.createModalOpen}
         templates={templates}
         nodes={nodes}
+        models={models}
         busy={ws.busyAction}
         onClose={() => ws.setCreateModalOpen(false)}
         onRecruitTemplate={ws.handleRecruitTemplate}
@@ -616,6 +626,8 @@ export function AssistantClusterWorkspace({
         spacePanning={spacePanning}
       />
       <ClusterWorkspaceOverlays
+        auth={auth}
+        models={models}
         ws={ws}
         assistant={assistant}
         nodes={nodes}

@@ -147,6 +147,36 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     proxyFromCommercial: true,
   },
   {
+    label: '/api/assistant/cluster/nodes/:id/webhook',
+    re: /^\/api\/assistant\/cluster\/nodes\/[a-zA-Z0-9_-]+\/webhook$/,
+    methods: M('POST', 'DELETE'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/cluster/nodes/:id/webhook/test',
+    re: /^\/api\/assistant\/cluster\/nodes\/[a-zA-Z0-9_-]+\/webhook\/test$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/cluster/nodes/:id/runs',
+    re: /^\/api\/assistant\/cluster\/nodes\/[a-zA-Z0-9_-]+\/runs$/,
+    methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/cluster/nodes/:id/runs/:runId',
+    re: /^\/api\/assistant\/cluster\/nodes\/[a-zA-Z0-9_-]+\/runs\/[a-zA-Z0-9_-]+$/,
+    methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/assistant/cluster/webhooks/:hookId',
+    re: /^\/api\/assistant\/cluster\/webhooks\/[a-zA-Z0-9_-]+$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
     label: '/api/assistant/cluster/edges',
     re: /^\/api\/assistant\/cluster\/edges$/,
     methods: M('POST'),

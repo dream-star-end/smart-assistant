@@ -19,6 +19,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import type { SemanticTone } from "../../lib/ui/statusTone";
 import { StatusPill } from "../ui/StatusPill";
 import { NODE_CARD_WIDTH } from "./clusterGeometry";
+import { formatCompactModelBadge } from "./clusterModelFormat";
 
 const STATUS_META: Record<
   ClusterNodeStatus,
@@ -101,9 +102,15 @@ function ClusterNodeHeader({
   onSelectNode: (nodeId: string) => void;
 }) {
   const tileClass = node.isHub ? "bg-accent-soft text-accent" : ICON_TILE_BY_STATUS[node.status];
+  const explicitModel = !node.isHub ? node.model?.trim() || "" : "";
   const badgeClass = node.isHub
     ? "bg-accent-soft text-accent font-semibold"
-    : TIER_BADGE_CLASSES[node.modelTier];
+    : explicitModel
+      ? "max-w-[112px] truncate bg-accent-soft text-accent font-medium"
+      : TIER_BADGE_CLASSES[node.modelTier];
+  const badgeText = explicitModel
+    ? formatCompactModelBadge(explicitModel)
+    : modelTierLabel(node.modelTier, node.isHub);
 
   return (
     <div className="flex items-center gap-2">
@@ -122,8 +129,12 @@ function ClusterNodeHeader({
           >
             {node.name}
           </button>
-          <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-micro leading-none ${badgeClass}`}>
-            {modelTierLabel(node.modelTier, node.isHub)}
+          <span
+            data-testid={`cluster-node-model-badge-${node.id}`}
+            title={explicitModel || undefined}
+            className={`shrink-0 rounded-full px-1.5 py-0.5 text-micro leading-none ${badgeClass}`}
+          >
+            {badgeText}
           </span>
         </div>
         <p className="mt-0.5 truncate text-caption leading-tight text-faint">{node.role}</p>
@@ -132,12 +143,21 @@ function ClusterNodeHeader({
   );
 }
 
+function formatNodeTriggerLabel(node: ClusterNode): string {
+  const hasWebhook = Boolean(node.webhook?.enabled);
+  const schedule = node.scheduleMode === "interval" ? `每 ${node.intervalHours}h` : null;
+  if (hasWebhook && schedule) return `${schedule} · Webhook`;
+  if (hasWebhook) return "Webhook";
+  return schedule ?? "按需唤醒";
+}
+
 function ClusterNodeFooter({ node }: { node: ClusterNode }) {
   const statusInfo = nodeStatusMeta(node.status);
   const maxWakes = Math.max(1, node.maxWakesPerDay);
   const quotaPct = Math.min(100, Math.round((node.wakesToday / maxWakes) * 100));
   const quotaBarClass =
     quotaPct >= 100 ? "bg-danger" : quotaPct >= 80 ? "bg-warning" : "bg-accent/75";
+  const triggerLabel = formatNodeTriggerLabel(node);
 
   return (
     <>
@@ -151,8 +171,12 @@ function ClusterNodeFooter({ node }: { node: ClusterNode }) {
           />
           <span>{statusInfo.label}</span>
         </span>
-        <span className="truncate text-micro text-faint">
-          {node.scheduleMode === "interval" ? `每 ${node.intervalHours}h` : "按需唤醒"}
+        <span
+          data-testid={`cluster-node-trigger-${node.id}`}
+          title={triggerLabel}
+          className="truncate text-micro text-faint"
+        >
+          {triggerLabel}
         </span>
       </div>
       <div className="mt-2 flex items-center gap-2">

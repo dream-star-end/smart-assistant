@@ -122,6 +122,13 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         ...sessionBgInternalRoutes,
         toolBrokerLocalRoute,
         ...base.routes.slice(afterProjectSearch),
+        {
+          id: 'POST /api/assistant/cluster/webhooks/:hookId',
+          line: 0,
+          calls: ['rateLimiter', 'checkBridgeBypass', 'handleClusterWebhookIngress', 'sendJson', 'sendInternalError'],
+          match: (req: { method?: string }, url: URL) =>
+            req.method === 'POST' && /^\/api\/assistant\/cluster\/webhooks\/([a-zA-Z0-9_-]+)$/.test(url.pathname),
+        },
       ],
       samples: [
         '/api/internal/system-help',
@@ -138,6 +145,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         '/internal/v3/tool-broker/hook-evaluate',
         '/internal/v3/tool-broker/mcp-execute',
         '/internal/v3/tool-broker/spill-read',
+        '/api/assistant/cluster/webhooks/cwh_abc123def456',
         ...base.samples,
       ],
     }
@@ -394,6 +402,11 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       'DELETE /api/assistant/cluster/nodes/:id',
       'POST /api/assistant/cluster/nodes/:id/wake',
       'POST /api/assistant/cluster/nodes/:id/steer',
+      'POST /api/assistant/cluster/nodes/:id/webhook',
+      'DELETE /api/assistant/cluster/nodes/:id/webhook',
+      'POST /api/assistant/cluster/nodes/:id/webhook/test',
+      'GET /api/assistant/cluster/nodes/:id/runs',
+      'GET /api/assistant/cluster/nodes/:id/runs/:runId',
       'POST /api/assistant/cluster/edges',
       'PATCH /api/assistant/cluster/edges/:id',
       'DELETE /api/assistant/cluster/edges/:id',
@@ -415,11 +428,13 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       lines: 'OCV5-1228',
       routes: ids.map(id => {
         const [method, path] = id.split(' ')
-        const pattern = new RegExp(`^${path.replace(/:(id|jobId)/, '[a-zA-Z0-9_-]+')}$`)
+        const pattern = new RegExp(`^${path.replace(/:(id|jobId|runId)/g, '[a-zA-Z0-9_-]+')}$`)
         return { id, line: 0, calls: [], match: (req: { method?: string }, url: URL) =>
           req.method === method && pattern.test(url.pathname) }
       }),
-      samples: ids.map(id => id.split(' ')[1].replace(':id','web-test-1').replace(':jobId','dlgjob-abc')),
+      samples: ids.map(id =>
+        id.split(' ')[1].replace(':id', 'web-test-1').replace(':jobId', 'dlgjob-abc').replace(':runId', 'latest'),
+      ),
     }
   })(),
 }

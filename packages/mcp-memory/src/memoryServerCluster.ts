@@ -15,6 +15,8 @@ const CLUSTER_MCP_BATCH_MAX_OPS = 20 // limit-registered: assistant.cluster-mcp-
 const CLUSTER_RECENT_LOGS_CAP = 3 // limit-registered: assistant.cluster-mcp-recent-logs
 const CLUSTER_STEER_MESSAGE_MAX = 2_000 // limit-registered: assistant.cluster-mcp-steer-message-chars
 const CLUSTER_WAKES_PER_DAY_MAX = 100 // limit-registered: assistant.cluster-mcp-wakes-per-day-max
+const CLUSTER_WEBHOOK_COOLDOWN_MAX = 3_600 // limit-registered: assistant.cluster-mcp-webhook-cooldown-max
+const CLUSTER_RECENT_RUNS_LIMIT = 5 // limit-registered: assistant.cluster-mcp-recent-runs-limit
 
 const CLUSTER_GET_HINT =
   '请用自然中文向用户概述当前常驻集群状态，绝不暴露内部工具名、路由或节点 ID。'
@@ -112,6 +114,25 @@ function optIntervalHours(raw: unknown): ParseResult<number | undefined> {
   return { ok: true, value: raw }
 }
 
+function sanitizeWebhookSummary(raw: unknown): Record<string, unknown> | null {
+  if (!isPlainRecord(raw)) return null
+  return {
+    enabled: raw.enabled === true,
+    hookId: raw.hookId,
+    endpoint: raw.endpoint,
+    ...(typeof raw.ingressPath === 'string' ? { ingressPath: raw.ingressPath } : {}),
+    requireSignature: raw.requireSignature === true,
+    promptTemplate: typeof raw.promptTemplate === 'string' ? raw.promptTemplate : '',
+    cooldownSeconds: raw.cooldownSeconds,
+    hasSecret: raw.hasSecret === true,
+    ...(typeof raw.secretPreview === 'string' ? { secretPreview: raw.secretPreview } : {}),
+    fireCount: raw.fireCount ?? 0,
+    lastFiredAt: raw.lastFiredAt ?? null,
+    ...(typeof raw.lastStatus === 'string' ? { lastStatus: raw.lastStatus } : {}),
+    ...(typeof raw.lastError === 'string' ? { lastError: raw.lastError } : {}),
+  }
+}
+
 function summarizeNode(node: Record<string, unknown>): Record<string, unknown> {
   const logs = Array.isArray(node.logs) ? node.logs.slice(0, CLUSTER_RECENT_LOGS_CAP) : []
   return {
@@ -122,6 +143,10 @@ function summarizeNode(node: Record<string, unknown>): Record<string, unknown> {
     isHub: node.isHub,
     targetAgentId: node.targetAgentId,
     modelTier: node.modelTier,
+    model: node.model ?? null,
+    lastModel: node.lastModel ?? null,
+    lastRunId: node.lastRunId ?? null,
+    webhook: sanitizeWebhookSummary(node.webhook),
     duty: node.duty,
     status: node.status,
     scheduleMode: node.scheduleMode,
@@ -174,8 +199,11 @@ function pickMutateMeta(data: Record<string, unknown> | null): Record<string, un
     'cycleDetected',
     'clampedMaxHops',
     'jobId',
+    'runId',
     'approvalPending',
     'confirmationId',
+    'webhook',
+    'secret',
     'reply',
   ]) {
     if (data[key] !== undefined) out[key] = data[key]
@@ -200,6 +228,16 @@ function assignNodeConfigFields(
   for (const [key, res] of stringSpecs) {
     if (!res.ok) return res.error
     if (res.value !== undefined) body[key] = res.value
+  }
+  if (Object.prototype.hasOwnProperty.call(args, 'model') && args.model !== undefined) {
+    if (args.model === null) {
+      body.model = null
+    } else if (typeof args.model !== 'string' || args.model.includes('\0')) {
+      return 'model 必须是合法字符串'
+    } else {
+      const trimmed = args.model.trim()
+      body.model = trimmed || null
+    }
   }
   const interval = optIntervalHours(args.intervalHours)
   if (!interval.ok) return interval.error
@@ -323,6 +361,38 @@ function buildUpdateEdgeReq(args: Record<string, unknown>): ParseResult<GatewayR
   }
 }
 
+function buildConfigureWebhookReq(
+  args: Record<string, unknown>,
+  refMap?: ReadonlyMap<string, string>,
+): ParseResult<GatewayRequestSpec> {
+  const nodeId = reqStr(resolveRef(args.nodeId, refMap), 'nodeId')
+  if (!nodeId.ok) return nodeId
+  const enabled = optBool(args.webhookEnabled, 'webhookEnabled')
+  if (!enabled.ok) return enabled
+  const requireSignature = optBool(args.requireSignature, 'requireSignature')
+  if (!requireSignature.ok) return requireSignature
+  const promptTemplate = optRawStr(args.promptTemplate, 'promptTemplate')
+  if (!promptTemplate.ok) return promptTemplate
+  const cooldownSeconds = optInt(args.cooldownSeconds, 'cooldownSeconds', 0, CLUSTER_WEBHOOK_COOLDOWN_MAX)
+  if (!cooldownSeconds.ok) return cooldownSeconds
+  const rotateSecret = optBool(args.rotateSecret, 'rotateSecret')
+  if (!rotateSecret.ok) return rotateSecret
+  const body: Record<string, unknown> = {}
+  if (enabled.value !== undefined) body.enabled = enabled.value
+  if (requireSignature.value !== undefined) body.requireSignature = requireSignature.value
+  if (promptTemplate.value !== undefined) body.promptTemplate = promptTemplate.value
+  if (cooldownSeconds.value !== undefined) body.cooldownSeconds = cooldownSeconds.value
+  if (rotateSecret.value !== undefined) body.rotateSecret = rotateSecret.value
+  return {
+    ok: true,
+    value: {
+      method: 'POST',
+      path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId.value)}/webhook`,
+      body,
+    },
+  }
+}
+
 function buildSingleMutateReq(
   action: string,
   args: Record<string, unknown>,
@@ -341,6 +411,19 @@ function buildSingleMutateReq(
         value: {
           method: 'DELETE',
           path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId.value)}`,
+        },
+      }
+    }
+    case 'configure_webhook':
+      return buildConfigureWebhookReq(args, refMap)
+    case 'delete_webhook': {
+      const nodeId = reqStr(resolveRef(args.nodeId, refMap), 'nodeId')
+      if (!nodeId.ok) return nodeId
+      return {
+        ok: true,
+        value: {
+          method: 'DELETE',
+          path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId.value)}/webhook`,
         },
       }
     }
@@ -517,12 +600,29 @@ export async function handleAssistantClusterGet(
           .filter((e) => e.fromNodeId === nodeIdNorm.value || e.toNodeId === nodeIdNorm.value)
           .map(summarizeEdge)
       : []
+    const safeNode: Record<string, unknown> = {
+      ...matched,
+      ...(matched.webhook !== undefined ? { webhook: sanitizeWebhookSummary(matched.webhook) } : {}),
+    }
+    let recentRuns: unknown[] | undefined
+    try {
+      const runsRes = await requestAssistantGatewayJson(s, {
+        method: 'GET',
+        path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeIdNorm.value)}/runs?limit=${CLUSTER_RECENT_RUNS_LIMIT}`,
+      })
+      if (runsRes.ok && Array.isArray(runsRes.data?.runs)) {
+        recentRuns = runsRes.data.runs
+      }
+    } catch {
+      // Fault-tolerant: runs query failure must not block cluster node detail retrieval.
+    }
     return toolOk(
       JSON.stringify({
         ok: true,
         focusedNodeId: nodeIdNorm.value,
-        node: matched,
+        node: safeNode,
         connectedEdges: edges,
+        ...(recentRuns !== undefined ? { recentRuns } : {}),
         ...(snapshot.stats !== undefined ? { stats: snapshot.stats } : {}),
         ...(snapshot.revision !== undefined ? { revision: snapshot.revision } : {}),
         orchestratorHint: CLUSTER_GET_HINT,
@@ -624,6 +724,18 @@ function buildOperateReq(
         method: 'POST',
         path: `/api/assistant/cluster/edges/${encodeURIComponent(edgeId.value)}/test`,
         body: {},
+      },
+    }
+  }
+  if (action === 'test_webhook') {
+    const nodeId = reqStr(safeArgs.nodeId, 'nodeId')
+    if (!nodeId.ok) return nodeId
+    return {
+      ok: true,
+      value: {
+        method: 'POST',
+        path: `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId.value)}/webhook/test`,
+        body: safeArgs.payload !== undefined ? { payload: safeArgs.payload } : {},
       },
     }
   }
