@@ -35,6 +35,7 @@ it('studio routes real Codex wire format, xhigh and vision; no API key or duplic
   const deltas: string[] = []
   const result = await director.runCodexDirector({
     canonicalModel:model,upstreamModel:model,userId:1n,requestId:'test',
+    media: { audio: { mediaType: 'audio/wav', data: 'UklGRg==' } },
     prompt:'检查画面', image:{mediaType:'image/png', data:PNG_BASE64},
     onDelta: async (t) => { deltas.push(t) },
   })
@@ -43,6 +44,7 @@ it('studio routes real Codex wire format, xhigh and vision; no API key or duplic
   assert.equal(body.model,model)
   assert.deepEqual(body.reasoning,{ effort:'xhigh' })
   assert.match(JSON.stringify(body.input),/input_image/)
+  assert.match(JSON.stringify(body.input),/"type":"input_audio","audio_url":"data:audio\/wav;base64,UklGRg=="/)
   assert.match(String(body.instructions),/导演专家/)
   assert.deepEqual(deltas,['镜头'])
   assert.equal(result.usage.output_tokens,7)

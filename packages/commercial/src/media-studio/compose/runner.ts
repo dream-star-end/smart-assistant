@@ -31,7 +31,7 @@ import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaud
 import type Docker from 'dockerode'
 import type { Pool } from 'pg'
 
-import { BASENAME_RE, type ComposeOp, SANDBOX_IN, SANDBOX_OUT, buildCommand } from './spec.js'
+import { BASENAME_RE, type ComposeOp, SANDBOX_IN, SANDBOX_OUT, buildCommand, isSpeechTrackHeader } from './spec.js'
 
 const _lim = createLimitRegistry()
 const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L0_physical', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.media_studio_compose', tier, unit, rationale, onHit, owner: 'commercial-media-studio', value }); return _lim.resolve(id) }
@@ -204,6 +204,7 @@ const MAGIC: Record<string, (b: Buffer) => boolean> = {
     b.length >= 8 &&
     b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
   '.mp4': (b) => b.length >= 12 && b.subarray(4, 8).toString('latin1') === 'ftyp',
+  '.mp3': isSpeechTrackHeader,
   '.wav': (b) =>
     b.length >= 12 &&
     b.subarray(0, 4).toString('ascii') === 'RIFF' &&

@@ -963,6 +963,35 @@ describe('P0 Studio Editor Agent wiring', () => {
     }
   })
 
+  it('retains a rendered cut without claiming a pass or rerendering on an invalid final review', async () => {
+    const h = await createWiringHarness({ cutConfig: { editMode: 'ai_first_cut' }, grokCreditsPerCall: 3n })
+    try {
+      let calls = 0
+      const grok: GrokRunner = async req => ({
+        text: ++calls === 1
+          ? JSON.stringify({ clips: [{ nodeId: VID1_ID, inSec: 0, outSec: 5 }] })
+          : JSON.stringify({ verdict: 'fail', suggestedClipTrims: [{ clipIndex: 0, inSec: 1 }] }),
+        model: req.model ?? 'antigravity-gemini-4-neon',
+        requestId: req.requestId,
+        usage: TEST_USAGE,
+      })
+      await executeWorkflowNodeTask(
+        { pool: h.pool, blobs: h.blobs, providers: h.providers, compose: h.compose, grok, systemVoices: async () => [] },
+        h.task, new AbortController().signal,
+      )
+      assert.equal(calls, 2)
+      assert.equal(h.composeSpecs.length, 1)
+      assert.equal(h.nodes.get(CUT_ID)?.status, 'succeeded')
+      const out = h.nodes.get(CUT_ID)?.output_data as Record<string, unknown>
+      const review = out.finalAvReview as Record<string, unknown>
+      assert.equal(review.verdict, 'unverified')
+      assert.equal(review.autoPolished, false)
+      assert.equal(review.audioInspected, false)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
   it('compose_cut runs post-render AV review with at most 1 auto-polish rerun and supports two-pass loudnorm', async () => {
     const h = await createWiringHarness({
       cutConfig: { editMode: 'ai_first_cut', loudnormTwoPass: true },

@@ -314,7 +314,39 @@ describe('containerContext pure functions', () => {
     expect(prefix).toContain('node_1')
     expect(prefix).toContain('take=take_node_1')
     expect(prefix).toContain('oc-studio')
+    expect(prefix).toContain('oc-studio review-input')
+    expect(prefix).toContain('video_understanding.get_metadata')
+    expect(prefix).toContain('video_view')
     expect(prefix.length).toBeLessThanOrEqual(2200)
+  })
+
+  test('director context carries only a current caption proof status, not notes or transcript data', () => {
+    const project = makeProject()
+    const proof = { status: 'checked', listening: 'private audio', highlights: [{ index: 0, note: 'private note' }] }
+    const captions = makeNode('captions', {
+      kind: 'proc_stt',
+      outputData: { text: 'private text', captionProof: proof },
+    })
+    const context = (node: WorkflowNode) =>
+      buildStudioCanvasContextPrefix({ project, nodes: [node], selectedNodes: [node] })
+    const prefix = context(captions)
+    expect(prefix).toContain(`oc-studio workflow get ${project.id} --json`)
+    expect(prefix).toContain('captionProof=checked')
+    expect(prefix).not.toContain('private')
+    for (const status of ['skipped', 'unavailable']) {
+      expect(context({ ...captions, outputData: { captionProof: { status } } })).toContain(`captionProof=${status}`)
+    }
+    for (const node of [
+      { ...captions, stale: true },
+      { ...captions, status: 'running' as const },
+      { ...captions, kind: 'qa_inspect' as const },
+      { ...captions, outputData: null },
+      { ...captions, outputData: { captionProof: { status: 'private' } } },
+    ]) {
+      const unverified = context(node)
+      expect(unverified).not.toContain('captionProof=')
+      expect(unverified).not.toContain('private')
+    }
   })
 })
 

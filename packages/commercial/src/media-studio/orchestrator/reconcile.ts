@@ -51,7 +51,8 @@ async function reconcileBatch(
               t.exec_request_id AS exec, t.payload->>'providerId' AS provider, t.payload->>'takeId' AS take_id,
               COALESCE(t.payload->>'booked', '0') AS booked, t.kind
          FROM studio_tasks t JOIN studio_projects p ON p.id = t.project_id
-        WHERE t.kind IN ('gen', 'qa', 'plan', 'interpret', 'workflow_node') AND t.status IN ('done', 'failed', 'canceled')
+        WHERE (t.kind IN ('gen', 'qa', 'plan', 'interpret', 'workflow_node')
+                OR (t.kind='creative' AND t.payload->>'captionProofStarted'='true')) AND t.status IN ('done', 'failed', 'canceled')
           AND t.updated_at > NOW() - make_interval(days => $1) AND p.deleted_at IS NULL
           AND t.id > $2::uuid
         ORDER BY t.id
@@ -81,7 +82,7 @@ async function reconcileBatch(
         release: false,
       })
       const costStr = charged.toString()
-      if ((r.kind === 'gen' || r.kind === 'workflow_node') && r.take_id) {
+      if ((r.kind === 'gen' || r.kind === 'workflow_node' || r.kind === 'creative') && r.take_id) {
         genUpdates.push({ id: r.take_id, cost: costStr })
       } else if (r.kind === 'qa') {
         qaUpdates.push({ id: r.take_id, cost: costStr })

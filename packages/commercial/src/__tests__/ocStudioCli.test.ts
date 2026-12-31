@@ -24,6 +24,14 @@ const PNG_SHA = createHash('sha256').update(PNG_BYTES).digest('hex')
 const MP4_SHA = createHash('sha256').update(MP4_BYTES).digest('hex')
 const REAL_MP4_SHA = createHash('sha256').update(REAL_MP4_BYTES).digest('hex')
 const PROJECT_ID = '11111111-1111-4111-8111-111111111111'
+const REVIEW_PROJECT = '12121212-1212-4212-8212-121212121212'
+const REVIEW_NODE = '23232323-2323-4323-8323-232323232323'
+const REVIEW_TAKE = '34343434-3434-4434-8434-343434343434'
+const REVIEW_ASSET = '45454545-4545-4545-8545-454545454545'
+const WAV_BYTES = Buffer.from('RIFF0000WAVEfmt ')
+const WEBM_BYTES = Buffer.from('1a45dfa39f4286810142f781014282847765626d', 'hex')
+const WAV_SHA = createHash('sha256').update(WAV_BYTES).digest('hex')
+const WEBM_SHA = createHash('sha256').update(WEBM_BYTES).digest('hex')
 
 interface RunOut {
   code: number | null
@@ -59,6 +67,14 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
   let srv: Server
   let baseUrl: string
   let lastPatchedNodeId = ''
+  let reviewView: Record<string, unknown>
+  const reviewFiles = new Map<string, [string, Buffer]>([
+    [REAL_MP4_SHA, ['video/mp4', REAL_MP4_BYTES]],
+    [WEBM_SHA, ['video/webm', WEBM_BYTES]],
+    [WAV_SHA, ['audio/wav', WAV_BYTES]],
+    [MP4_SHA, ['video/mp4', MP4_BYTES]], // metadata matches, bytes do not
+    ['b'.repeat(64), ['video/mp4', REAL_MP4_BYTES]], // wrong digest
+  ])
   let currentTimeline: Record<string, unknown> = {
     clips: [{ id: 'clip-1', label: 'Intro', inSec: 0, outSec: 4, durationSec: 4 }],
     audioTracks: [{ id: 'aud-1', kind: 'music', label: 'BGM', startSec: 0, durationSec: 4, gain: 0.8 }],
@@ -95,6 +111,20 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
       if (req.headers.authorization !== 'Bearer test-token') {
         send(401, { error: { code: 'UNAUTHORIZED', message: 'bad auth' } })
         return
+      }
+      if (method === 'GET' && url === `/internal/v3/studio/projects/${REVIEW_PROJECT}`) {
+        send(200, reviewView)
+        return
+      }
+      if (method === 'GET' && url.startsWith('/internal/v3/studio/blobs/')) {
+        const sha = url.split('/').at(-1)!
+        const file = reviewFiles.get(sha)
+        if (file) {
+          res.setHeader('Content-Type', file[0])
+          res.setHeader('X-Content-SHA256', sha)
+          res.end(file[1])
+          return
+        }
       }
       if (method === 'GET' && url === '/internal/v3/studio/status') {
         send(200, {
@@ -278,6 +308,107 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
   after(async () => {
     await new Promise<void>((r) => srv.close(() => r()))
     await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  const reviewNode = {
+    id: REVIEW_NODE, projectId: REVIEW_PROJECT, kind: 'compose_cut', status: 'succeeded', stale: false,
+    activeTakeId: REVIEW_TAKE, outputData: { mediaKind: 'video', mime: 'video/mp4', blobSha: REAL_MP4_SHA,
+      takeId: REVIEW_TAKE, deliveryReceipt: { takeId: REVIEW_TAKE, blobSha: REAL_MP4_SHA } },
+  }
+  const reviewAsset = { id: REVIEW_ASSET, kind: 'upload', blobSha: WAV_SHA, meta: { mime: 'audio/wav' } }
+  const currentReview = {
+    project: { id: REVIEW_PROJECT }, workflow: { nodes: [reviewNode] },
+    takes: [{ id: REVIEW_TAKE, ownerId: REVIEW_NODE, status: 'succeeded', blobSha: REAL_MP4_SHA }],
+    assets: [reviewAsset],
+  }
+  const review = (view: Record<string, unknown>, ...args: string[]) => {
+    recorded.length = 0
+    reviewView = view
+    return runCli(['review-input', REVIEW_PROJECT, ...args, '--json'], {
+      OPENCLAUDE_V3_MASTER_BASE_URL: baseUrl, OPENCLAUDE_V3_CONTAINER_TOKEN: 'test-token',
+      OC_STUDIO_OUT_DIR: join(tmpDir, 'review-input'),
+    })
+  }
+
+  test('review-input prepares only the selected version; metadata is a next step, not a review receipt', async () => {
+    for (const [args, view, sha, bytes, mime] of [
+      [['--node', REVIEW_NODE], currentReview, REAL_MP4_SHA, REAL_MP4_BYTES, 'video/mp4'],
+      [['--asset', REVIEW_ASSET], { ...currentReview, assets: [{ ...reviewAsset,
+        blobSha: WEBM_SHA, meta: { mime: 'video/webm' } }] }, WEBM_SHA, WEBM_BYTES, 'video/webm'],
+      [['--asset', REVIEW_ASSET], currentReview, WAV_SHA, WAV_BYTES, 'audio/wav'],
+      [['--node', REVIEW_NODE], { ...currentReview, workflow: { nodes: [{ ...reviewNode,
+        kind: 'source_asset', activeTakeId: null, outputData: null, config: { assetId: REVIEW_ASSET },
+      }] } }, WAV_SHA, WAV_BYTES, 'audio/wav'],
+    ] as const) {
+      const result = await review(view, ...args)
+      assert.equal(result.code, 0, result.stderr)
+      const info = JSON.parse(result.stdout)
+      assert.deepEqual(await readFile(info.path), bytes)
+      assert.equal(info.mime, mime)
+      assert.equal(info.sha, sha)
+      assert.equal(info.mediaKind, mime.split('/')[0])
+      assert.equal(info.reviewed, false)
+      assert.equal(info.studioFinalSha256, undefined)
+      assert.equal(info.hasAudio, undefined)
+      assert.equal(info.source_ref, undefined)
+      assert.deepEqual(recorded.map(r => `${r.method} ${r.url}`), [
+        `GET /internal/v3/studio/projects/${REVIEW_PROJECT}`, `GET /internal/v3/studio/blobs/${sha}`,
+      ])
+      if (mime.startsWith('video/')) {
+        assert.deepEqual(info.nextTool, { name: 'video_understanding.get_metadata', arguments: { path: info.path } })
+        assert.match(info.guidance, /video_understanding\.video_view.*has_audio.*next_cursor/)
+      } else {
+        assert.equal(info.nextTool, undefined)
+        assert.match(info.guidance, /未听音.*proc_stt.*captionProof/)
+      }
+    }
+  })
+
+  test('review-input fails closed before fetching a blob on ambiguous, stale, unbound or non-media selections', async () => {
+    for (const args of [[], ['--node', REVIEW_NODE, '--asset', REVIEW_ASSET],
+      ['--node', REVIEW_NODE, '--node', REVIEW_NODE], ['--asset', 'https://invalid.example/clip.mp4']]) {
+      assert.notEqual((await review(currentReview, ...args)).code, 0)
+      assert.deepEqual(recorded, [])
+    }
+    for (const patch of [
+      { project: { id: PROJECT_ID } },
+      { takes: [] }, { takes: [{ ...currentReview.takes[0], blobSha: WEBM_SHA }] },
+      { workflow: { nodes: [reviewNode, reviewNode] } },
+      ...[
+        { stale: true }, { status: 'running' }, { kind: 'proc_stt' }, { projectId: PROJECT_ID },
+        { activeTakeId: REVIEW_ASSET }, { outputData: { ...reviewNode.outputData, deliveryReceipt: {} } },
+        { kind: 'source_asset', activeTakeId: null, outputData: { blobSha: REAL_MP4_SHA },
+          config: { blobSha: REAL_MP4_SHA } },
+        { kind: 'source_asset', activeTakeId: null, outputData: null,
+          config: { assetId: REVIEW_ASSET, blobSha: REAL_MP4_SHA } },
+      ].map(overrides => ({ workflow: { nodes: [{ ...reviewNode, ...overrides }] } })),
+    ]) {
+      const result = await review({ ...currentReview, ...patch }, '--node', REVIEW_NODE)
+      assert.equal(result.code, 1, result.stdout)
+      assert.match(JSON.parse(result.stderr).code, /^STUDIO_(RESULT_UNCONFIRMED|UNSUPPORTED_MEDIA)$/)
+      assert.deepEqual(recorded.map(r => r.url), [`/internal/v3/studio/projects/${REVIEW_PROJECT}`])
+    }
+    for (const assets of [[], [reviewAsset, reviewAsset], [{ ...reviewAsset, meta: { mime: 'image/png' } }],
+      [{ ...reviewAsset, meta: { mime: 'audio/wav', status: 'failed' } }]]) {
+      assert.equal((await review({ ...currentReview, assets }, '--asset', REVIEW_ASSET)).code, 1)
+      assert.equal(recorded.length, 1)
+    }
+  })
+
+  test('review-input rejects changed MIME, malformed media and checksum failures before publishing local paths', async () => {
+    const dir = join(tmpDir, 'review-input')
+    await mkdir(dir, { recursive: true })
+    const before = await readdir(dir)
+    for (const sha of [PNG_SHA, MP4_SHA, 'b'.repeat(64)]) {
+      const result = await review({ ...currentReview, assets: [
+        { ...reviewAsset, blobSha: sha, meta: { mime: 'video/mp4' } },
+      ] }, '--asset', REVIEW_ASSET)
+      assert.equal(result.code, 1)
+      assert.equal(result.stdout, '')
+      assert.equal(JSON.parse(result.stderr).code, sha === 'b'.repeat(64)
+        ? 'STUDIO_CHECKSUM_MISMATCH' : 'STUDIO_UNSUPPORTED_MEDIA')
+    }
+    assert.deepEqual(await readdir(dir), before)
   })
 
   test('review-copy enforces byte, duration and audio invariants offline and never replaces the original', async () => {

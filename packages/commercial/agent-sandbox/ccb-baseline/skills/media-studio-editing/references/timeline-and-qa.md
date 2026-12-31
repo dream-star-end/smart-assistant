@@ -204,7 +204,11 @@ oc-studio workflow run <pid> --mode single --node <真实compose_cut节点UUID> 
 
 ### 4.1 首选：原生视频看片听音审片
 
-1. **Codex 通道（含 `video_understanding`）**：对落盘的 `/home/agent/.openclaude/generated/studio-<sha12>.mp4` 先调 `video_understanding.get_metadata` 获取 `source_ref`，再调 `video_understanding.video_view(modalities=["frames","audio"])` 连续审看画面与听音轨。
+1. **Codex 通道（含 `video_understanding`）**：
+   - 只用当前附件或当前项目的目标版本。已下载的本版成片不重复取；否则调 `oc-studio review-input <pid> --node <nid> --json` 或 `oc-studio review-input <pid> --asset <aid> --json`。核对目标与 `sha`，`reviewed:false` 仅表示文件就绪。对本地 MP4/WebM，按 `nextTool.arguments.path` 调用一次 `video_understanding.get_metadata`，读取 `duration_seconds`、`has_audio`、`source_ref`；已有本轮上传的 `sediment://file_…` 指针则按工具约定直接用该指针。
+   - 调用 `video_understanding.video_view`，原样复用同一版本的 `source_ref`。有音轨且当前模型能接收音频时请求 `modalities=["frames","audio"]`，否则只请求 `["frames"]`。无音轨与有轨但未听是两种情况；不能用字幕替代听感判断。
+   - 长片用秒数 `start`（含）、`end`（不含）分窗，每窗不超过实测片长；分页时把 `next_cursor` 作为 `cursor`，同页组的源、时窗、采样率和模态保持不变。先稀疏看全局，转场、口型或疑似断音处另开跨接缝窗口，适当提高 `fps` 复核。只报告实际覆盖范围和成功返回的模态，缺页或仅抽样不算整片通过。
+   - 访谈高光按 `proc_stt` 原句时间码结合实听与 `analyze` 切点定位，保留上下文和句首句尾；成片重新取当前版本的引用，复看接缝和字幕位置。审片失败不重渲、不擅自转入其他付费通道。
 2. **Antigravity / Gemini 通道**：先跑 `oc-studio review-copy <原片路径> --json`，仅对返回的 `reviewPath` 使用 `read_file`（`VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看画面与听音轨。不要把多段视频或大原片塞入同一会话；副本生成失败或上下文很长时改用 `oc-studio analyze` + 多点抽帧。若复核中断，交付本轮合成成功的原片并说明未完成的检查，禁止重生成或声称已验收。
 3. **原生听音必查四项（纯抽帧无法替代）**：
    - **J/L-cut 抢拍**：下一句口播或先导音是否过早撞上上一句尾字，或画面切镜与气口错拍；

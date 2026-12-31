@@ -242,7 +242,8 @@ def resolve_out_dir(override: str | None = None) -> Path:
     return out
 
 
-def download_blob(sha: str, out_dir: Path, filename: str | None = None) -> dict:
+def download_blob(sha: str, out_dir: Path, filename: str | None = None, *,
+                  review_mimes: set[str] | None = None) -> dict:
     clean_sha = sha.strip().lower()
     if not SHA_RE.match(clean_sha):
         raise StudioFailure("STUDIO_INVALID_INPUT", f"invalid blob sha256: {sha}")
@@ -251,6 +252,8 @@ def download_blob(sha: str, out_dir: Path, filename: str | None = None) -> dict:
         with call("GET", f"/blobs/{clean_sha}", timeout=300, raw_response=True) as resp:
             mime = str(resp.headers.get("Content-Type", "application/octet-stream")).split(";", 1)[0].strip().lower()
             hdr_sha = str(resp.headers.get("X-Content-SHA256", "")).strip().lower()
+            if review_mimes is not None and mime not in review_mimes:
+                raise StudioFailure("STUDIO_UNSUPPORTED_MEDIA", "文件类型与选定的音视频素材不一致")
             ext = MIME_EXT.get(mime, "bin")
             if filename:
                 safe = SAFE_NAME_RE.sub("_", Path(filename).name).strip("._")[:160] or f"studio-{clean_sha[:12]}.{ext}"
@@ -273,6 +276,13 @@ def download_blob(sha: str, out_dir: Path, filename: str | None = None) -> dict:
             digest = hasher.hexdigest()
             if digest != clean_sha or (hdr_sha and hdr_sha != digest):
                 raise StudioFailure("STUDIO_CHECKSUM_MISMATCH", f"blob checksum mismatch for {clean_sha}")
+            if review_mimes is not None:
+                # The staging path ends in .part: never accept a MIME inferred from a filename.
+                with tmp.open("rb") as fh:
+                    head = fh.read(128)
+                sniffed = {b"OggS": "audio/ogg", b"fLaC": "audio/flac"}.get(head[:4])
+                if (sniffed or detect_upload_mime(tmp, head)) != mime:
+                    raise StudioFailure("STUDIO_UNSUPPORTED_MEDIA", "素材文件头与声明类型不符")
             os.replace(tmp, target)
             tmp = None
             return {"path": str(target.resolve()), "sha": clean_sha, "mime": mime, "bytes": size}
@@ -687,6 +697,8 @@ def _run_creative_shortcut(
         result["blobSha"] = asset.get("blobSha")
         if meta.get("cues"):
             result["cues"] = meta["cues"]
+            if isinstance(meta.get("captionProof"), dict):
+                result["captionProof"] = meta["captionProof"]
         if meta.get("error"):
             result["error"] = meta["error"]
         if result["status"] == "failed":
@@ -1511,6 +1523,108 @@ def cmd_download(ns: argparse.Namespace) -> None:
     emit(info, info["path"], ns.json)
 
 
+def _review_row(rows: object, key: str, project_id: str) -> dict:
+    matches = [r for r in rows if isinstance(r, dict) and r.get("id") == key] if isinstance(rows, list) else []
+    if len(matches) != 1 or matches[0].get("projectId", project_id) != project_id:
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "找不到本项目的唯一选中版本，请刷新后核实")
+    return matches[0]
+
+
+def _review_source(view: dict, project_id: str, node_id: str | None, asset_id: str | None) -> tuple[str, set[str]]:
+    invalid = StudioFailure("STUDIO_RESULT_UNCONFIRMED", "素材未就绪、已过期或版本不符，请核对当前项目")
+    project = view.get("project") if isinstance(view, dict) else None
+    if not isinstance(project, dict) or project.get("id") != project_id:
+        raise invalid
+    allowed = {m for m in MIME_EXT if m.startswith(("video/", "audio/"))}
+    out: dict = {}
+    configured_sha = None
+    take_id = None
+    if node_id:
+        wf = view.get("workflow")
+        node = _review_row(wf.get("nodes") if isinstance(wf, dict) else None, node_id, project_id)
+        if node.get("status") != "succeeded" or node.get("stale") is not False:
+            raise invalid
+        out = node["outputData"] if node.get("outputData") is not None else {}
+        if not isinstance(out, dict):
+            raise invalid
+        check_node_result(node, None)
+        take_id = node.get("activeTakeId")
+        if out.get("activeTakeId", take_id) != take_id:
+            raise invalid
+        kind = node.get("kind")
+        if kind == "source_asset":
+            config = node.get("config")
+            if not isinstance(config, dict):
+                raise invalid
+            asset_id = config.get("assetId") or None
+            configured_sha = config.get("blobSha") or None
+            if out.get("assetId", asset_id) != asset_id:
+                raise invalid
+        elif kind == "compare_select":
+            asset_id = out.get("assetId")
+        elif kind not in ("gen_video", "compose_cut", "gen_tts", "gen_music", "gen_sfx", "qa_inspect", "proc_upscale"):
+            raise StudioFailure("STUDIO_UNSUPPORTED_MEDIA", "请选择音频或视频，不要选择字幕或图片")
+        if kind in ("gen_video", "compose_cut", "qa_inspect", "proc_upscale"):
+            allowed = {m for m in allowed if m.startswith("video/")}
+        elif kind in ("gen_tts", "gen_music", "gen_sfx"):
+            allowed = {m for m in allowed if m.startswith("audio/")}
+        if "mediaKind" in out:
+            allowed = {m for m in allowed if m.split("/")[0] == out["mediaKind"]}
+        if "mime" in out:
+            allowed = {m for m in allowed if m == out["mime"]}
+    # Project assets and takes, never a caller-supplied URL, config SHA or arbitrary blob.
+    if bool(take_id) == bool(asset_id):
+        raise invalid
+    if take_id:
+        source = _review_row(view.get("takes"), take_id, project_id)
+        if source.get("status") != "succeeded":
+            raise invalid
+    else:
+        source = _review_row(view.get("assets"), asset_id, project_id)
+        meta = source.get("meta")
+        if not isinstance(meta, dict) or meta.get("status", "succeeded") != "succeeded":
+            raise invalid
+        flow = meta.get("flow")
+        if isinstance(flow, dict) and flow.get("status", "succeeded") != "succeeded":
+            raise invalid
+        allowed = {m for m in allowed if m == meta.get("mime")}
+    sha = source.get("blobSha")
+    if (not isinstance(sha, str) or not SHA_RE.fullmatch(sha)
+            or out.get("blobSha", sha) != sha or configured_sha not in (None, sha)):
+        raise invalid
+    if not allowed:
+        raise StudioFailure("STUDIO_UNSUPPORTED_MEDIA", "仅支持音频或 MP4、WebM 视频")
+    return sha, allowed
+
+
+def cmd_review_input(ns: argparse.Namespace) -> None:
+    selected = (ns.node or []) + (ns.asset or [])
+    if len(selected) != 1:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "只选择一个节点或素材")
+    pid, key = ns.project_id, selected[0]
+    try:
+        if any(str(uuid.UUID(s)) != s for s in (pid, key)):
+            raise ValueError
+    except ValueError:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "请使用项目、节点或素材的完整小写 UUID") from None
+    view = call("GET", f"/projects/{pid}")
+    sha, allowed = _review_source(view, pid, key if ns.node else None, key if ns.asset else None)
+    info = download_blob(sha, resolve_out_dir(), f"studio-review-{sha}", review_mimes=allowed)
+    kind = info["mime"].split("/")[0]
+    result = {"projectId": pid, ("nodeId" if ns.node else "assetId"): key, **info,
+              "mediaKind": kind, "reviewed": False}
+    if kind == "video":
+        result["nextTool"] = {"name": "video_understanding.get_metadata", "arguments": {"path": info["path"]}}
+        guidance = ("Codex 有视频工具时先用此路径调用 video_understanding.get_metadata，再用返回的 source_ref "
+                    '调用 video_understanding.video_view。has_audio 为真且支持音频时传 modalities=["frames","audio"]，否则只传 ["frames"]。'
+                    "按 start/end 分窗；有 next_cursor 时其余参数不变，用 cursor 续页。")
+    else:
+        guidance = ("文件路径不会给模型附入原声。听音只用本轮实际附入的音频；字幕按授权使用 proc_stt 并核对 "
+                    "captionProof；oc-studio analyze 仅提供波形等信号，不是试听。")
+    result["guidance"] = "仅下载并校验 SHA-256，未审片、未听音。" + guidance
+    emit(result, f"{info['path']} ({info['mime']}, sha={sha})\n{result['guidance']}", ns.json)
+
+
 # Leave room for history and tools: 6 MiB becomes 8 MiB base64 on the wire.
 REVIEW_BYTES = 6 * 1024 * 1024
 
@@ -2123,7 +2237,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=180)
     p.set_defaults(func=cmd_voice_create)
 
-    p = subparsers.add_parser("stt", parents=[common], help="Extract timestamped subtitle cues (Gemini STT)")
+    p = subparsers.add_parser("stt", parents=[common], help="Extract timed subtitles from audio or video; check captionProof for optional Codex review")
     p.add_argument("--project")
     p.add_argument("--source-id")
     p.add_argument("--file")
@@ -2161,6 +2275,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.add_argument("--name")
     p.set_defaults(func=cmd_upload)
+
+    p = subparsers.add_parser("review-input", parents=[common], help="Prepare one verified project file for review (no inference)")
+    p.add_argument("project_id")
+    selection = p.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--node", action="append", metavar="ID", help="A current workflow node")
+    selection.add_argument("--asset", action="append", metavar="ID", help="A project asset")
+    p.set_defaults(func=cmd_review_input)
 
     p = subparsers.add_parser("review-copy", parents=[common], help="Prepare a byte-bounded local review video (no provider calls)")
     p.add_argument("file", help="MP4, MOV or WebM source; keep the original for delivery")

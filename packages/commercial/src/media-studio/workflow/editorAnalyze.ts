@@ -420,7 +420,7 @@ export async function prepareEditorVisualReview(args: {
         source: t.source, label: t.label, ...(t.nodeId ? { nodeId: t.nodeId } : {}), durationSec: t.durationSec,
         mode: prepared.mode, hasAudio: prepared.hasAudio, sampledPoints: prepared.sampledPoints,
         ...(prepared.image ? { image: prepared.image } : {}), ...(prepared.media ? { media: prepared.media } : {}),
-        guidance: buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, 0),
+        guidance: buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, 0, prepared),
       }
     } catch (err) {
       if (isAbort(err, args.signal)) throw err
