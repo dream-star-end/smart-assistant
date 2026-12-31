@@ -136,12 +136,22 @@ describe("SiteDbHostsPage", () => {
   test("支持实时探活、排空/备份二次确认与排空空节点移除确认", async () => {
     renderPage();
     await screen.findByText("hk-db-01");
+    // POST 被调用并不代表请求已结束；同节点的操作按钮要等 busyId 清除才能点击。
+    let finishProbe!: () => void;
+    adminSend.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishProbe = resolve;
+    }));
     fireEvent.click(screen.getAllByRole("button", { name: "探活" })[0]);
     await waitFor(() =>
       expect(adminSend).toHaveBeenCalledWith("POST", "/v3/site-db-hosts/db-1/probe", {}),
     );
+    expect(screen.getByRole("button", { name: "排空" }).hasAttribute("disabled")).toBe(true);
+    finishProbe();
 
     // 排空二次确认
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "排空" }).hasAttribute("disabled")).toBe(false),
+    );
     fireEvent.click(screen.getByRole("button", { name: "排空" }));
     const drainDialog = await screen.findByRole("dialog");
     expect(within(drainDialog).getByText("排空数据库节点 hk-db-01？")).toBeTruthy();
@@ -151,6 +161,10 @@ describe("SiteDbHostsPage", () => {
     );
 
     // 立即备份二次确认
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getAllByRole("button", { name: "立即备份" })[0].hasAttribute("disabled")).toBe(false);
+    });
     fireEvent.click(screen.getAllByRole("button", { name: "立即备份" })[0]);
     const backupDialog = await screen.findByRole("dialog");
     expect(within(backupDialog).getByText("立即备份数据库节点 hk-db-01？")).toBeTruthy();
@@ -159,6 +173,7 @@ describe("SiteDbHostsPage", () => {
       expect(adminSend).toHaveBeenCalledWith("POST", "/v3/site-db-hosts/db-1/backup", {}),
     );
 
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "移除" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("移除数据库节点 sg-db-02？")).toBeTruthy();
