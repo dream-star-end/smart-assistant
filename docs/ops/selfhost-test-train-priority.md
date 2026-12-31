@@ -2,7 +2,11 @@
 
 `npm test` 在第一组测试前检查列车状态；`test:gateway`、web-react workspace 的
 `test`（含根目录 `test:web-react`）和已有 commercial wrappers 都经 `test-mutex.sh`。
-测试命令、断言、发布门列表保持原样。新增回归由 selfhost-gates CI 执行。
+单主干的 `v5-ops` 第一片通过 `v5HostAdmission.test.ts` 调用显式大项目预约回归，
+校验低内存拒绝、小包对照、堆上限和并发配对。子进程失败、用例缺失或跳过都不能通过。
+已退役的 `selfhost-gates` 不再提供覆盖；这条用例不代表整套准入测试已执行。
+修改预约、交接或调度逻辑时，另在 Linux 运行
+`python3 -I -B scripts/__tests__/testMutexTrainPriority.test.py -v`，核对完整结果。
 
 权威信号是个人版 `/var/lib/openclaude-v5-selfhost/lease.db` 和
 `/run/openclaude-v5-selfhost/deploy.lock`，沿用 `OC_V5_LEASE_DB` /
