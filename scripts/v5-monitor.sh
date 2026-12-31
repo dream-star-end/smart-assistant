@@ -773,15 +773,43 @@ fanout_alert() { # <event_type> <severity> <dedupe_key> <title> <body> <payload_
   fi
 }
 
+# OCV5-1761: an active listener alone does not prove that the next boot can start
+# it. Inspect the effective unit (includes drop-ins), not just the shipped file.
+check_egress_service() {
+  local slot unit other after count=0 serving=""
+  if [ "$(systemctl is-active openclaude-v5-egress 2>/dev/null)" = active ]; then
+    record svc_egress ok "legacy egress active"; return
+  fi
+  for slot in A B; do
+    unit="openclaude-v5-egress@$slot"
+    if [ "$(systemctl is-active "$unit.socket" 2>/dev/null)" = active ]; then
+      serving="$slot"; count=$((count + 1))
+    fi
+  done
+  if [ "$count" != 1 ]; then
+    record svc_egress bad "egress 活动监听槽数=$count，期望 1"; return
+  fi
+  unit="openclaude-v5-egress@$serving"
+  other=openclaude-v5-egress@A
+  [ "$serving" = A ] && other=openclaude-v5-egress@B
+  if [ "$(systemctl is-active "$unit.service" 2>/dev/null)" != active ]; then
+    record svc_egress bad "$unit.service 未运行"; return
+  fi
+  for slot in socket service; do
+    if [ "$(systemctl is-enabled "$unit.$slot" 2>/dev/null)" != enabled ] ||
+       [ "$(systemctl is-enabled "$other.$slot" 2>/dev/null)" != disabled ]; then
+      record svc_egress bad "egress 开机槽与承流槽 $serving 不一致 ($slot)"; return
+    fi
+  done
+  if ! after="$(systemctl show "$unit.socket" -p After --value 2>/dev/null)" ||
+     [[ -z "$after" || " $after " =~ [[:space:]](docker\.service|containerd\.service|network(-online)?\.target|basic\.target)[[:space:]] ]]; then
+    record svc_egress bad "$unit.socket 启动顺序异常或不可读，检查 sockets.target 依赖环"; return
+  fi
+  record svc_egress ok "egress $serving 服务与监听正常，开机槽一致"
+}
+
 check_serving_masters
-# OCV5-391: egress runs as the legacy unit or as one of the blue-green slots.
-egress_state="$(systemctl is-active openclaude-v5-egress 2>&1)"
-for _slot in A B; do
-  [ "$egress_state" = active ] && break
-  [ "$(systemctl is-active "openclaude-v5-egress@$_slot" 2>/dev/null)" = active ] && egress_state=active
-done
-if [ "$egress_state" = active ]; then record svc_egress ok "openclaude-v5-egress active(legacy 或 @A/@B 槽)"
-else record svc_egress bad "openclaude-v5-egress 及 @A/@B 均未 active(legacy 状态=$egress_state)"; fi
+check_egress_service
 check_http http_egress "$EGRESS_HEALTH_URL" '.ok == true and .role == "egress"'  "egress health"
 check_public_route
 check_disk disk_root "$DISK_ROOT_MOUNT"

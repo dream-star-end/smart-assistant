@@ -110,6 +110,19 @@ describe('v5-egress-slots.sh (OCV5-391)', () => {
     assert.match(r.stdout, /serving from slot B, slot A draining/)
   })
 
+  test('each rotation persists only the new slot for the next boot', async () => {
+    for (const [old, next] of [['A', 'B'], ['B', 'A']]) {
+      const oldUnit = `openclaude-v5-egress@${old}`
+      const nextUnit = `openclaude-v5-egress@${next}`
+      const r = await run({ active: [`${oldUnit}.service`, `${oldUnit}.socket`] }, 'flip')
+      assert.equal(r.status, 0, r.stderr)
+      assert.deepEqual(r.calls.filter((c) => /^systemctl (enable|disable) /.test(c)), [
+        `systemctl disable ${oldUnit}.socket ${oldUnit}.service`,
+        `systemctl enable ${nextUnit}.socket ${nextUnit}.service`,
+      ])
+    }
+  })
+
   test('first flip from the legacy unit waits for its in-flight streams, then migrates to slot A', async () => {
     const r = await run({ active: ['openclaude-v5-egress.service'], inflight: [2, 1, 0] }, 'flip', '600')
     assert.equal(r.status, 0, r.stderr)
