@@ -49,11 +49,11 @@ export const OWNED_TRACKS = `(
     )
 ) AS owned_tracks`
 
+// Fixed at module initialization; only the owner and track UUID are bound per request.
+const OWNED_TRACK_BY_ID = `SELECT * FROM ${OWNED_TRACKS} WHERE id=$2::uuid`
+
 /** Reject ambiguous UUID collisions across uploads and takes, not just missing rows. */
 export async function getOwnedTrack(db: Pool | PoolClient, userId: string, id: string) {
-  const result = await db.query<OwnedTrack>(`SELECT * FROM ${OWNED_TRACKS} WHERE id=$2::uuid`, [
-    userId,
-    id,
-  ])
+  const result = await db.query<OwnedTrack>(OWNED_TRACK_BY_ID, [userId, id])
   return result.rows.length === 1 ? result.rows[0] : undefined
 }
