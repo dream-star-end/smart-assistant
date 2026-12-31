@@ -117,6 +117,12 @@ Web 构建（包括 `npm run bundle` / `npm run-script bundle`）、`tsc -b` / `
 - 所有字面形式共用一次解析，堆和配对使用同一结果。多个项目、未知路径、额外参数、
   复合命令不自动提额或配对；不重写调用者命令或显式堆上限。
 
+显式单项目检查（OCV5-1242）：在已识别的 tsc 命令中，`-p` 或 `--project` 后
+单独指定 `packages/commercial` 或 `packages/cli`（含路径前缀、尾斜杠或
+`/tsconfig.json`）也预约大编译名额。只增加预算记账，不自动提堆、不新增配对资格；
+其他包、同名前缀和非项目参数不因此占用名额。例如
+`tsc -p packages/commercial/tsconfig.json --incremental --pretty false` 仍沿用原堆。
+
 宿主明确限制在 2048 MiB 以内的直接 CLI 仍属普通重任务；npm 脚本能自己重新指定
 堆大小，不适用这一例外。无法透视任意自定义脚本内部的编译或一个进程自行启动的并发。
 

@@ -498,6 +498,42 @@ exit 91
         (self.base / f"wt-{key}/finish").touch()
         self.assertEqual(proc.wait(timeout=6), 0, (self.root / (key + ".log")).read_text())
 
+    def test_explicit_large_project_reserves_without_heap_or_pair_promotion(self):
+        self.pair_fixture()
+        cli = "node_modules/.bin/tsc"
+        commercial = f"{cli} -p packages/commercial/tsconfig.json --incremental --pretty false"
+        large = (commercial, f"./{cli} --project ./packages/cli/",
+                 f"{cli} --pretty false --project packages/commercial",
+                 f"{cli} -p {self.base}/wt-a/packages/cli/tsconfig.json")
+        for command in large:
+            with self.subTest(command=command):
+                denied = self.pair_job("a", command, available=5500)
+                self.assertEqual(denied.returncode, 75, denied.stderr)
+                self.assertIn("reason=low_memory", denied.stderr)
+                self.assertIn("threshold: 6144 MiB", denied.stderr)
+        self.assertFalse((self.base / "wt-a/started").exists())
+        for arg in ("-p packages/protocol", "--project packages/cli-tools",
+                    "--outDir packages/commercial", "--project packages/commercial/tests"):
+            small = self.pair_job("c", f"{cli} {arg}", available=5500)
+            self.assertEqual(small.returncode, 0, small.stderr)
+        cap = "--max-old-space-size=2048"
+        bounded = self.pair_job("b", commercial, available=5500, NODE_OPTIONS=cap)
+        self.assertEqual(bounded.returncode, 0, bounded.stderr)
+        self.assertEqual((self.base / "wt-b/started").read_text().splitlines(), [cap])
+        first = self.pair_job("a", commercial, hold=True)
+        try:
+            started = self.base / "wt-a/started"
+            self.until(started.exists, "missing explicit compiler")
+            self.assertEqual(started.read_text().splitlines(), ["--max-old-space-size=3072"])
+            meta = (self.slots / "heavy-1.meta").read_text()
+            self.assertIn("root_tsc_budget=1", meta)
+            self.assertNotIn("compiler_heap_mb=3072", meta)
+            blocked = self.pair_job("b", large[1])
+            self.assertEqual(blocked.returncode, 75, blocked.stderr)
+            self.assertIn("reason=root_tsc_budget", blocked.stderr)
+        finally:
+            self.release_pair(first, "a")
+
     def test_dynamic_compiler_pair_and_contraction(self):
         first = self.pair_holder()
         # Unwhitelisted commands, chained commands, same worktree, and symlink alias are still denied.
