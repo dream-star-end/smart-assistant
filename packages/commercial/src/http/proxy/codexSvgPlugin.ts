@@ -11,6 +11,9 @@ import { CODEX_OFFICIAL_UPSTREAM_BASE_URL, readBoundedResponseBody } from './ups
 const PLUGIN_ID = 'Plugin_13c5903473e081919917a1070fad1dd1'
 const SUFFIX = '/ps/plugins/' + PLUGIN_ID
 const OFFICIAL_URL = new URL('/backend-api' + SUFFIX, CODEX_OFFICIAL_UPSTREAM_BASE_URL).href
+// Fixed server-side lookup only. Never forward a client inventory query or a cursor.
+const INSTALLED_URL = new URL('/backend-api/ps/plugins/installed?scope=GLOBAL&limit=200&includeDisplayAssets=false',
+  CODEX_OFFICIAL_UPSTREAM_BASE_URL).href
 const SKILL = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/
 
 export function svgPluginRead(req: IncomingMessage, base: string) {
@@ -31,6 +34,7 @@ type Failure =
   | 'binding' | 'auth_missing' | 'dispatcher' | 'bound_token' | 'auth_mismatch' | 'workspace'
   | 'metadata_http' | 'skill_http' | 'content_type' | 'body' | 'schema' | 'unsafe_text'
   | 'identity' | 'availability' | 'install_policy' | 'auth_policy' | 'interstitial' | 'visibility'
+  | 'inventory_http' | 'inventory_incomplete' | 'install_disabled' | 'skill_disabled' | 'skill_size'
   | 'display_name' | 'publisher' | 'plugin_name' | 'dependencies' | 'skill_list'
   | 'skill_name' | 'skill_unlisted' | 'skill_identity' | 'skill_empty' | 'sensitive'
 class SvgReadIssue extends Error {
@@ -58,19 +62,34 @@ function safeText(value: unknown, size: number) {
   return value
 }
 
-function projectDetail(raw: unknown) {
-  const item = record(raw)
-  const release = record(item.release)
-  const info = record(release.interface)
+function checkPolicy(item: Record<string, unknown>) {
   if (item.id !== PLUGIN_ID || item.scope !== 'GLOBAL') throw new SvgReadIssue('identity')
   if ((item.status !== 'ENABLED' && item.status !== 'AVAILABLE') || item.disabled_reason != null ||
       (item.enabled ?? true) !== true) throw new SvgReadIssue('availability')
   if (item.installation_policy !== 'AVAILABLE' && item.installation_policy !== 'INSTALLED_BY_DEFAULT') {
     throw new SvgReadIssue('install_policy')
   }
-  if (item.authentication_policy !== 'ON_USE') throw new SvgReadIssue('auth_policy')
+  // Codex 0.180 plugin/read and plugin/skill/read are catalog reads, not
+  // plugin/install or connector use. Preserve the declared timing verbatim.
+  if (item.authentication_policy !== 'ON_USE' && item.authentication_policy !== 'ON_INSTALL') {
+    throw new SvgReadIssue('auth_policy')
+  }
   if ((item.must_show_installation_interstitial ?? false) !== false) throw new SvgReadIssue('interstitial')
-  if (item.discoverability != null) throw new SvgReadIssue('visibility')
+  if (item.discoverability != null && item.discoverability !== 'LISTED') throw new SvgReadIssue('visibility')
+}
+
+function requireReadableSkill(skill: Record<string, unknown>) {
+  if ((skill.enabled ?? true) !== true || skill.disabled_reason != null ||
+      (skill.status != null && skill.status !== 'ENABLED' && skill.status !== 'AVAILABLE')) {
+    throw new SvgReadIssue('skill_disabled')
+  }
+}
+
+function projectDetail(raw: unknown) {
+  const item = record(raw)
+  checkPolicy(item)
+  const release = record(item.release)
+  const info = record(release.interface)
   if (release.display_name !== 'SVG & 3D Design') throw new SvgReadIssue('display_name')
   if (info.developer_name !== 'OpenAI') throw new SvgReadIssue('publisher')
   if (typeof item.name !== 'string' || !SKILL.test(item.name)) throw new SvgReadIssue('plugin_name')
@@ -84,8 +103,8 @@ function projectDetail(raw: unknown) {
   const names = new Set<string>()
   const skills = release.skills.map((value: unknown) => {
     const skill = record(value)
-    if (typeof skill.name !== 'string' || !SKILL.test(skill.name) || names.has(skill.name) ||
-        (skill.enabled ?? true) !== true) throw new SvgReadIssue('skill_name')
+    requireReadableSkill(skill)
+    if (typeof skill.name !== 'string' || !SKILL.test(skill.name) || names.has(skill.name)) throw new SvgReadIssue('skill_name')
     names.add(skill.name)
     return { name: skill.name, description: safeText(skill.description, 4096) }
   })
@@ -99,6 +118,33 @@ function projectDetail(raw: unknown) {
       description: safeText(release.description, 8192), skills,
       interface: { developer_name: info.developer_name, capabilities: [] },
     },
+  }
+}
+
+// The generic /installed stub deliberately exposes no account data. It is NOT
+// evidence of an uninstalled plugin. Check opt-outs under the same binding on
+// both reads and disclose only the remaining public skill descriptors.
+function respectOptOuts(detail: ReturnType<typeof projectDetail>, raw: unknown) {
+  const page = record(raw)
+  const pagination = record(page.pagination)
+  if (!Array.isArray(page.plugins) || page.plugins.length > 200 || pagination.next_page_token !== null) {
+    throw new SvgReadIssue('inventory_incomplete')
+  }
+  let matched = false
+  for (const entry of page.plugins) {
+    const item = record(entry)
+    if (typeof item.id !== 'string' || !item.id) throw new SvgReadIssue('inventory_incomplete')
+    if (item.id !== PLUGIN_ID) continue
+    if (matched || item.name !== detail.name) throw new SvgReadIssue('inventory_incomplete')
+    matched = true
+    if (item.enabled !== true) throw new SvgReadIssue('install_disabled')
+    checkPolicy(item)
+    const disabled = item.disabled_skill_names === undefined ? [] : item.disabled_skill_names
+    if (!Array.isArray(disabled) || disabled.some(v => typeof v !== 'string' || !SKILL.test(v))) {
+      throw new SvgReadIssue('inventory_incomplete')
+    }
+    detail.release.skills = detail.release.skills.filter(s => !disabled.includes(s.name))
+    if (!detail.release.skills.length) throw new SvgReadIssue('skill_disabled')
   }
 }
 
@@ -139,7 +185,8 @@ export async function readSvgPlugin(req: IncomingMessage, binding: CodexRelayBin
         !/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) {
       await response.body?.cancel()
       if (response.status === 200 && !response.redirected) throw new SvgReadIssue('content_type')
-      throw new SvgReadIssue(url === OFFICIAL_URL ? 'metadata_http' : 'skill_http', response.status)
+      const reason = url === INSTALLED_URL ? 'inventory_http' : url === OFFICIAL_URL ? 'metadata_http' : 'skill_http'
+      throw new SvgReadIssue(reason, response.status)
     }
     try {
       const body = await readBoundedResponseBody(response, 512 * 1024)
@@ -149,16 +196,20 @@ export async function readSvgPlugin(req: IncomingMessage, binding: CodexRelayBin
     }
   }
   const detail = projectDetail(await read(OFFICIAL_URL))
+  if (skill !== null && !detail.release.skills.some(s => s.name === skill)) throw new SvgReadIssue('skill_unlisted')
+  respectOptOuts(detail, await read(INSTALLED_URL))
   let output: string
   if (skill === null) {
     output = JSON.stringify(detail)
   } else {
     // No cached permissions: verify the live manifest under the same account for each skill.
-    if (!detail.release.skills.some(s => s.name === skill)) throw new SvgReadIssue('skill_unlisted')
+    if (!detail.release.skills.some(s => s.name === skill)) throw new SvgReadIssue('skill_disabled')
     const data = record(await read(OFFICIAL_URL + '/skills/' + skill))
     if (data.plugin_id !== PLUGIN_ID || data.name !== skill) throw new SvgReadIssue('skill_identity')
+    requireReadableSkill(data)
     const contents = safeText(data.skill_md_contents, 256 * 1024)
     if (!contents.trim()) throw new SvgReadIssue('skill_empty')
+    if (Buffer.byteLength(contents) > 64 * 1024) throw new SvgReadIssue('skill_size')
     output = JSON.stringify({ plugin_id: data.plugin_id, name: data.name, skill_md_contents: contents })
   }
   if (output.includes(auth.slice(7)) || (workspace && workspace.length >= 8 && output.includes(workspace))) throw new SvgReadIssue('sensitive')

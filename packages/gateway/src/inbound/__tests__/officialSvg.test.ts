@@ -36,10 +36,27 @@ test('explicit guide read selects only declared skills and never installs the pl
   assert.deepEqual(calls, ['plugin/read', 'plugin/skill/read', 'plugin/read', 'plugin/skill/read', 'plugin/read'])
 })
 
+test('ON_INSTALL allows only a requested guide read, not installation, activation or a policy bypass', async () => {
+  const { calls, plugin, rpc } = fixture()
+  Object.assign(plugin.summary, { authPolicy: 'ON_INSTALL', enabled: false })
+  Object.assign(plugin, { scheduledTasks: [] })
+  assert.match(await readSvgGuide(rpc, 'scene'), /不安装、不启动插件.*\n.*Example guide: scene/)
+  assert.deepEqual(calls, ['plugin/read', 'plugin/skill/read'])
+  for (const patch of [{ scheduledTasks: [{}] }, { mcpServers: ['example'] }, { apps: [{}] }]) {
+    const check = fixture()
+    check.plugin.summary.authPolicy = 'ON_INSTALL'
+    Object.assign(check.plugin, patch)
+    assert.match(await readSvgGuide(check.rpc), /未取得/)
+    assert.deepEqual(check.calls, ['plugin/read'])
+  }
+})
+
 test('no source substitution, connector activation, disabled skill, or interstitial bypass', async () => {
   for (const patch of [
     { remotePluginId: 'wrong' }, { availability: 'DISABLED_BY_ADMIN' }, { mustShowInstallationInterstitial: true },
-    { disabledReason: 'unknown' }, { installed: true, enabled: false }, { authPolicy: 'ON_INSTALL' },
+    { disabledReason: 'unknown' }, { installed: true, enabled: false }, { authPolicy: 'UNKNOWN' },
+    { authPolicy: undefined }, { authPolicy: 'ON_INSTALL', mustShowInstallationInterstitial: true },
+    { authPolicy: 'ON_INSTALL', installed: true, enabled: false },
     { interface: { developerName: 'someone else', displayName: 'SVG & 3D Design' } },
   ]) {
     const { calls, plugin, rpc } = fixture()
