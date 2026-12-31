@@ -78,6 +78,7 @@ export type ComposeOp =
   | { op: 'upscale'; file: string; mediaKind: 'video' | 'image'; width: number; height: number }
   | { op: 'review_proxy'; file: string; maxDurationSec?: number; fps?: number; height?: number }
   | { op: 'review_audio'; file: string; maxDurationSec?: number }
+  | { op: 'speech_track'; file: string }
   | { op: 'compose'; spec: ComposeSpec }
 
 export interface ComposeSpec {
@@ -238,6 +239,7 @@ export const OUTPUT_CAP = {
   pcm: 16 * 1024 * 1024,
   reviewProxy: 4 * 1024 * 1024,
   reviewAudio: 4 * 1024 * 1024,
+  speechTrack: 6 * 1024 * 1024,
 } as const
 
 export const LIMITS = {
@@ -248,6 +250,12 @@ export const LIMITS = {
   maxClipSec: 60,
   maxTotalSec: 600,
 } as const
+
+/** speech_track produces tag-free MPEG-2 Layer III, 32 kb/s at 16 kHz, mono. */
+export function isSpeechTrackHeader(b: Buffer): boolean {
+  return b.length >= 4 && b[0] === 0xff && b[1] === 0xf3 &&
+    (b[2]! & 0xfc) === 0x48 && (b[3]! & 0xc0) === 0xc0
+}
 
 const GRADES: Record<NonNullable<ComposeSpec['grade']>, string | null> = {
   none: null,
@@ -431,6 +439,25 @@ function buildUnbounded(op: ComposeOp): BuiltCommand {
       return buildReviewProxy(op)
     case 'review_audio':
       return buildReviewAudio(op)
+    case 'speech_track':
+      // Unlike review_audio this is a full transcription source. Never use -t,
+      // optional mapping or metadata from the original. A cap hit fails collection.
+      return {
+        argv: [
+          'ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-xerror',
+          '-protocol_whitelist', 'file',
+          '-format_whitelist', 'mov,mp3,ogg,matroska,webm,wav,aac,flac',
+          '-i', inPath(op.file), '-vn', '-map', '0:a:0',
+          '-map_metadata', '-1', '-map_chapters', '-1',
+          '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '32k',
+          '-write_xing', '0', '-id3v2_version', '0',
+          '-fs', String(OUTPUT_CAP.speechTrack), outPath('speech.mp3'),
+        ],
+        timeoutMs: 120_000,
+        maxOutputBytes: OUTPUT_CAP.speechTrack,
+        perFileCapBytes: OUTPUT_CAP.speechTrack,
+        outputs: ['speech.mp3'],
+      }
     case 'compose':
       return buildCompose(op.spec)
   }

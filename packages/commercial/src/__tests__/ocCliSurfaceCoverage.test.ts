@@ -388,6 +388,10 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     export: scriptProbe('oc-studio.py', ['export', '--help'], { code: 0, stdout: /--resolution/ }),
     download: scriptProbe('oc-studio.py', ['download', '--help'], { code: 0, stdout: /--filename/ }),
     'review-copy': scriptProbe('oc-studio.py', ['review-copy', '--help'], { code: 0, stdout: /usage: oc-studio review-copy/ }),
+    'review-input': scriptProbe('oc-studio.py', ['review-input', '--help'], {
+      code: 0,
+      stdout: /usage: oc-studio review-input[\s\S]*\(--node ID \| --asset ID\)\s+project_id/,
+    }),
     analyze: scriptProbe('oc-studio.py', ['analyze', '--help'], { code: 0, stdout: /--buckets/ }),
     timeline: scriptProbe('oc-studio.py', ['timeline', '--help'], { code: 0, stdout: /get,set/ }),
     motion: scriptProbe('oc-studio.py', ['motion', '--help'], { code: 0, stdout: /preflight,scaffold,check,render/ }),

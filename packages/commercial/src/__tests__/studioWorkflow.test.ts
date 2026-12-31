@@ -1,3 +1,4 @@
+import { pcmWave } from '../media-studio/orchestrator/creativeRunner.js'
 import { makeGrokRunner } from '../grok/application.js'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -2304,6 +2305,10 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.deepEqual(sttRunDup.taskIds, sttRun.taskIds, 'duplicate run on active node must reuse existing task')
 
     const sttTask = db.leaseTask(sttRun.taskIds[0]!)
+    const speechDir = await mkdtemp(join(tmpdir(), 'studio-speech-'))
+    const speechPath = join(speechDir, 'input.wav')
+    const recording = pcmWave(48000)
+    await writeFile(speechPath, recording)
     const execDeps: ExecuteDeps = {
       pool: db.pool,
       providers,
@@ -2311,11 +2316,15 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
       blobs: {
         ...db.blobStore,
         open: async (_u: bigint, sha: string) =>
-          db.blobs.has(sha) ? { path: '/dev/null', bytes: 8, mime: 'audio/mpeg', sha } : null,
+          db.blobs.has(sha) ? { path: speechPath, bytes: recording.length, mime: 'audio/wav', sha } : null,
       } as unknown as StudioBlobStore,
       systemVoices: async () => [],
     }
-    await executeWorkflowNodeTask(execDeps, sttTask, new AbortController().signal)
+    try {
+      await executeWorkflowNodeTask(execDeps, sttTask, new AbortController().signal)
+    } finally {
+      await rm(speechDir, { recursive: true, force: true })
+    }
     assert.equal(sttSharedArg, false, 'proc_stt must pass sharedAudio:false to creative.run')
     assert.equal(db.nodes.get(sttId)?.status, 'succeeded')
 

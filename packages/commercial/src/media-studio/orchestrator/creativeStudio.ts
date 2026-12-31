@@ -4,11 +4,10 @@ import { getOrgSpendableForUser, resolveOrgBillingContext } from '../../org/orgB
 import { speechParts } from './speech.js'
 import { reserveAudio } from './googleAudio.js'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { captionSource, proofStudioCaptions } from '../workflow/captionListening.js'
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../../http/util.js'
 import { addStudioBlobRef } from '../blobs.js'
-import { audioDurationMs } from '../music/audioLength.js'
 import { type StudioTask, enqueueStudioTask, finishStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import type { AdvanceDeps } from './advance.js'
@@ -321,7 +320,7 @@ async function sourceFor(db: PoolClient | Pool, project: string, uid: string, j:
   if (
     !r ||
     (j.kind === 'captions'
-      ? !audio(r)
+      ? !audio(r) && !['video/mp4', 'video/webm'].includes(r.mime)
       : !r.job || (!r.mime.startsWith('video/') && !r.mime.startsWith('image/')))
   )
     throw gone()
@@ -435,10 +434,7 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
   if (src && job.kind === 'captions') {
     const f = await deps.blobs.open(BigInt(uid), src.sha)
     if (!f) throw gone()
-    source.bytes = await readFile(f.path)
-    source.mime = src.mime
-    source.durationMs = audioDurationMs(src.mime, source.bytes) ?? 0
-    if (!source.durationMs) throw invalid()
+    Object.assign(source, await captionSource(f, deps, signal))
   } else if (src?.job) {
     source.flowJob = src.job
     source.durationMs = src.duration ?? undefined
@@ -456,6 +452,9 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
       })
     : null
   if (!blob && !out.cues?.length) throw invalid()
+  const checked = job.kind === 'captions' && out.cues?.length
+    ? await proofStudioCaptions(deps, task, uid, source, out.cues, signal)
+    : undefined
   const billingEnabled = deps.creativeBilling !== false
   const price = billingEnabled ? creativeJobCreditPrice(job) : 0n
   await withLease(deps.pool, task, async (c) => {
@@ -465,12 +464,15 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
       [project, uid],
     )
     if (!current.rowCount) throw gone()
-    const info = JSON.stringify({ mime: out.mime, durationMs: out.durationMs, cues: out.cues })
+    const info = JSON.stringify({
+      mime: out.mime, durationMs: out.durationMs, cues: checked?.cues ?? out.cues,
+      ...(checked ? { captionProof: checked.captionProof } : {}),
+    })
     const updatedTake = await c.query<{ id: string }>(
       `UPDATE studio_takes SET status='succeeded',blob_sha=$2,cost_credits=$3,meta=meta||$4::jsonb,finished_at=NOW()
         WHERE id=$1 AND project_id=$5 AND status='running'
         RETURNING id::text AS id`,
-      [takeId, blob?.sha ?? null, price.toString(), info, project],
+      [takeId, blob?.sha ?? null, (checked?.costCredits ?? price).toString(), info, project],
     )
     if (updatedTake.rowCount !== 1) {
       if (task.reservedCredits > 0n) {
@@ -484,7 +486,7 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
       'UPDATE studio_assets SET blob_sha=$2,meta=meta||$3::jsonb WHERE id=$1 AND project_id=$4',
       [assetId, blob?.sha ?? null, info, project],
     )
-    let chargedCredits = 0n
+    let chargedCredits = checked?.costCredits ?? 0n
     if (price > 0n) {
       chargedCredits = await settleCreativeChargeInTx(c, {
         uid,

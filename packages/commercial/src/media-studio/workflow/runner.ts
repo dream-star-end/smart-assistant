@@ -1,3 +1,4 @@
+import { captionSource, proofStudioCaptions } from './captionListening.js'
 import { soundNodeJob, usesSound, validateAudioNode } from './audioNodes.js'
 import { musicCommit } from '../../flow/music.js'
 // OCV5-1378 Media Studio DAG workflow execution engine: wave-based scheduler,
@@ -33,7 +34,6 @@ import { bookTaskCharge, reserveBudget } from '../orchestrator/budget.js'
 import { finalQa, variantKey } from '../orchestrator/composeJob.js'
 import {
   type CreativeJob,
-  type Cue,
   isSoundJob,
   providerFor,
 } from '../orchestrator/creativeContract.js'
@@ -51,7 +51,7 @@ import { LeaseLostError, withLease } from '../orchestrator/lease.js'
 import { selectProjectMedia } from '../orchestrator/mediaSelection.js'
 import { providerIssue } from '../orchestrator/providerFailure.js'
 import { contactSheet } from '../orchestrator/qa.js'
-import { buildVideoReviewGuidance, prepareVideoReviewMedia, type VideoReviewMode } from './videoReviewPrep.js'
+import { buildVideoReviewGuidance, prepareVideoReviewMedia, probeVideoDurationSec, type VideoReviewMode } from './videoReviewPrep.js'
 import { speechParts } from '../orchestrator/speech.js'
 import { workflowQaCharge, workflowQaChargeFor } from '../providers/charges.js'
 import { studioFlowChannel } from '../providers/flowCapabilities.js'
@@ -1375,13 +1375,20 @@ async function runCreativeNode(
   signal.throwIfAborted()
 
   if (input.mediaKind === 'cues') {
-    const cues: Cue[] = out.cues ?? []
+    if (!out.cues?.length || !input.source) {
+      throw new MediaProviderError('NO_OUTPUT', false, '未识别到有效的字幕时间轴')
+    }
+    const { cues, captionProof, costCredits } = await proofStudioCaptions(
+      deps, task, input.uid, input.source, out.cues, signal,
+    )
     const transcript = cues.map((c) => c.text).join('\n')
     return {
       activeTakeId: input.passthroughTakeId ?? null,
-      costCredits: 0n,
+      costCredits,
       outputData: {
         mediaKind: 'cues',
+        captionProof,
+        costCredits: costCredits.toString(),
         cues,
         text: transcript,
         cueCount: cues.length,
@@ -1506,8 +1513,10 @@ async function prepareQaInspectPayload(args: {
       '视频抽帧沙箱未配置，暂无法对视频执行视觉质检',
     )
   }
-  const sec = Math.max(1, (video!.durationMs ?? 5000) / 1000)
   const f = await openBlobWithCatalogFallback(deps, userId, video!.blobSha)
+  const sec = video?.durationMs && video.durationMs > 0 ? video.durationMs / 1000
+    : await probeVideoDurationSec(runner, f.path, 'wfq-' + task.id, 0, signal)
+  if (!(sec > 0)) throw new MediaProviderError('INVALID_INPUT', false, '无法确认素材时长，未执行审片')
   const prepared = await prepareVideoReviewMedia({
     compose: runner,
     videoPath: f.path,
@@ -1519,7 +1528,7 @@ async function prepareQaInspectPayload(args: {
   })
   const prompt = [
     '你是专业影视音画质检员，请严格审查输入视频。',
-    buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, refBuffers.length),
+    buildVideoReviewGuidance(prepared.mode, prepared.hasAudio, refBuffers.length, prepared),
     criteria ? `重点检查标准：${criteria}` : '',
     '请只输出一个 JSON 对象，不要附加 Markdown 或解释：',
     '{"passed":true,"score":0.9,"issues":["若无问题留空数组"],"summary":"一句简短中文结论"}',
@@ -1635,6 +1644,7 @@ async function runQaInspectNode(
     activeTakeId: media.takeId,
     costCredits: charged,
     outputData: {
+      verified: parsed.verified,
       passed: parsed.passed,
       score: parsed.score,
       issues: parsed.issues,
@@ -1644,7 +1654,7 @@ async function runQaInspectNode(
       mime: media.mime,
       takeId: media.takeId,
       ...(media.durationMs ? { durationMs: media.durationMs } : {}),
-      ...(payload.reviewMode ? { reviewMode: payload.reviewMode, audioInspected: payload.audioInspected } : {}),
+      ...(payload.reviewMode ? { reviewMode: payload.reviewMode, audioInspected: parsed.verified && payload.audioInspected } : {}),
       anchorCount: refBuffers.length,
       model: res.model,
       costCredits: charged.toString(),
@@ -1653,6 +1663,7 @@ async function runQaInspectNode(
 }
 
 function parseQaInspectJson(raw: string): {
+  verified: boolean
   passed: boolean
   score: number
   issues: string[]
@@ -1663,11 +1674,11 @@ function parseQaInspectJson(raw: string): {
   if (start >= 0 && end > start) {
     try {
       const obj = JSON.parse(raw.slice(start, end + 1)) as Record<string, unknown>
-      const scoreRaw = Number(obj.score)
-      const score = Number.isFinite(scoreRaw)
-        ? round2(scoreRaw > 1 ? Math.min(1, scoreRaw / 100) : Math.max(0, scoreRaw))
-        : 0.75
-      const passed = typeof obj.passed === 'boolean' ? obj.passed : score >= 0.75
+      if (typeof obj.passed !== 'boolean' || typeof obj.score !== 'number' ||
+          !Number.isFinite(obj.score) || obj.score < 0 || obj.score > 100) throw new Error('invalid QA verdict')
+      const scoreRaw = obj.score
+      const score = round2(scoreRaw > 1 ? scoreRaw / 100 : scoreRaw)
+      const passed = obj.passed
       const issues = Array.isArray(obj.issues)
         ? obj.issues
             .map((item) =>
@@ -1681,16 +1692,17 @@ function parseQaInspectJson(raw: string): {
             .slice(0, 8)
         : []
       const summary = str(obj.summary) || (passed ? '画面质量通过质检' : '画面存在待优化问题')
-      return { passed, score, issues, summary }
+      return { verified: true, passed, score, issues, summary }
     } catch {
       /* fall through to plain summary */
     }
   }
   return {
-    passed: true,
-    score: 0.75,
-    issues: [],
-    summary: raw.trim().slice(0, 200) || '视觉质检已完成',
+    verified: false,
+    passed: false,
+    score: 0,
+    issues: ['未收到有效的结构化质检结论'],
+    summary: '质检结果无法核实，未判定通过。',
   }
 }
 
@@ -2094,6 +2106,7 @@ async function maybeVerifyAndPolishCut(args: {
   if (editMode === 'direct' || !deps.grok || input.node.config.verifyFinalCut === false) {
     return { plan, filmPath, qa, costCredits: 0n }
   }
+  let review: FinalCutAvReviewResult | undefined
   try {
     await reportNodeProgress(
       deps.pool,
@@ -2104,7 +2117,7 @@ async function maybeVerifyAndPolishCut(args: {
       '正在对成片执行原生音画终审...',
     )
     const saved = input.projectSettings.workflowTimeline as Partial<WorkflowTimeline> | undefined
-    const review = await verifyComposedFinalCut({
+    review = await verifyComposedFinalCut({
       pool: deps.pool,
       compose: runner,
       grok: deps.grok,
@@ -2194,7 +2207,14 @@ async function maybeVerifyAndPolishCut(args: {
       `[media-studio] compose_cut final AV review failed for node ${input.node.id}, keeping rendered cut:`,
       err instanceof Error ? err.message : String(err),
     )
-    return { plan, filmPath, qa, costCredits: 0n }
+    return {
+      plan, filmPath, qa, costCredits: review?.costCredits ?? 0n,
+      finalAvReview: review
+        ? { verdict: review.verdict, summary: review.summary, issues: review.issues,
+            reviewMode: review.reviewMode, audioInspected: review.audioInspected, autoPolished: false }
+        : { verdict: 'unverified', summary: '未能完成终审，保留原片。', reviewMode: 'none',
+            audioInspected: false, autoPolished: false, issues: [] },
+    }
   }
 }
 
@@ -2853,15 +2873,14 @@ async function runCaptionsNode(
     )
   }
   const f = await openBlobWithCatalogFallback(deps, userId, media.blobSha)
-  const bytes = await readFile(f.path)
-  const durationMs = media.durationMs ?? audioDurationMs(f.mime, bytes) ?? 5000
+  const source = await captionSource(f, deps, signal)
   return runCreativeNode(deps, task, signal, {
     node,
     runId,
     userId,
     uid,
     job: { kind: 'captions', sourceId: media.takeId ?? media.nodeId },
-    source: { bytes, mime: f.mime, durationMs },
+    source,
     sharedAudio: false,
     op: 'audio.stt',
     mediaKind: 'cues',

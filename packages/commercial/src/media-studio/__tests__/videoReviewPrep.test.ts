@@ -12,6 +12,7 @@ import type { StudioBlobStore } from '../blobs.js'
 import type { ComposeResult } from '../compose/runner.js'
 import type { ComposeOp } from '../compose/spec.js'
 import type { ComposeRunnerLike } from '../orchestrator/compose.js'
+import { pcmWave } from '../orchestrator/creativeRunner.js'
 import { describeAttachments, prepareDirectorReferences } from '../workflow/directorAttachments.js'
 import type { StudioWorkflowStore } from '../workflow/store.js'
 import type { WorkflowGraphView } from '../workflow/types.js'
@@ -30,7 +31,7 @@ const makePng = (r: number, g = 90, b = 140) =>
     .toBuffer()
 
 const FAKE_MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(32)])
-const FAKE_WAV = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(32)])
+const FAKE_WAV = pcmWave(24000)
 
 class FakeComposeRunner implements ComposeRunnerLike {
   readonly ran: ComposeOp[] = []
@@ -41,6 +42,7 @@ class FakeComposeRunner implements ComposeRunnerLike {
   audioBytes: Buffer | null = FAKE_WAV
   audioError: Error | null = null
   probeDurationSec: number | null = 10
+  proxyHasAudio = true
 
   constructor(private readonly root: string) {}
 
@@ -65,7 +67,13 @@ class FakeComposeRunner implements ComposeRunnerLike {
         outputs: [],
         stdoutJson:
           this.probeDurationSec !== null
-            ? { format: { duration: String(this.probeDurationSec) }, streams: [{ codec_type: 'video', duration: String(this.probeDurationSec) }] }
+            ? {
+                format: { duration: String(this.probeDurationSec) },
+                streams: [
+                  { codec_type: 'video', duration: String(this.probeDurationSec) },
+                  ...(op.file === 'review.mp4' && this.proxyHasAudio ? [{ codec_type: 'audio', duration: '7.5' }] : []),
+                ],
+              }
             : {},
       }
     }
@@ -136,7 +144,10 @@ describe('videoReviewPrep', () => {
       assert.equal(Buffer.from(prepared.media!.video!.data, 'base64').equals(FAKE_MP4), true)
       assert.equal(prepared.image?.mediaType, 'image/jpeg')
       assert.deepEqual(prepared.referenceLabels, ['R1'])
-      assert.equal(compose.ran.length, 1)
+      assert.equal(prepared.videoDurationSec, 10)
+      assert.equal(prepared.audioDurationSec, 7.5)
+      assert.equal(compose.ran.length, 2)
+      assert.deepEqual(compose.ran[1], { op: 'probe', file: 'review.mp4' })
       assert.deepEqual(compose.ran[0], {
         op: 'review_proxy',
         file: 'clip.mp4',
@@ -144,6 +155,18 @@ describe('videoReviewPrep', () => {
         fps: 2,
         height: 360,
       })
+      assert.deepEqual(compose.cleaned, compose.prepared)
+      compose.proxyHasAudio = false
+      const silent = await prepareVideoReviewMedia({
+        compose, videoPath, durationSec: 120, modelId: 'antigravity-gemini-4-neon', jobIdPrefix: 'qa-gem-2',
+      })
+      assert.equal(silent.mode, 'native_video')
+      assert.equal(silent.hasAudio, false)
+      assert.equal(silent.audioDurationSec, undefined)
+      const guidance = buildVideoReviewGuidance(silent.mode, silent.hasAudio, 0, silent)
+      assert.match(guidance, /未确认附带音轨/)
+      assert.match(guidance, /约 10 秒/)
+      assert.doesNotMatch(guidance, /BGM 闪避|含连续画面与原生音轨/)
       assert.deepEqual(compose.cleaned, compose.prepared)
     } finally {
       await rm(tmp, { recursive: true, force: true })
@@ -218,6 +241,7 @@ describe('videoReviewPrep', () => {
       })
       assert.equal(res.mode, 'frames_and_audio')
       assert.equal(res.hasAudio, true)
+      assert.equal(res.audioDurationSec, 1)
       assert.equal(res.sampledPoints, 6)
       assert.equal(res.image?.mediaType, 'image/jpeg')
       assert.equal(res.media?.audio?.mediaType, 'audio/wav')
@@ -249,6 +273,16 @@ describe('videoReviewPrep', () => {
       assert.equal(silentRes.sampledPoints, 6)
       assert.ok(silentRes.image?.data)
       assert.deepEqual(composeSilent.cleaned, composeSilent.prepared)
+
+      // A WAV header without PCM samples is not evidence of audio.
+      composeSilent.audioError = null
+      composeSilent.audioBytes = pcmWave(0)
+      const emptyWav = await prepareVideoReviewMedia({
+        compose: composeSilent, videoPath, durationSec: 10, modelId: STUDIO_CODEX_DIRECTOR, jobIdPrefix: 'qa-no-pcm',
+      })
+      assert.equal(emptyWav.mode, 'frames_only')
+      assert.equal(emptyWav.media, undefined)
+      assert.equal(emptyWav.hasAudio, false)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
@@ -266,6 +300,8 @@ describe('videoReviewPrep', () => {
     assert.match(gCodex, /6 帧拼图/)
     assert.match(gCodex, /原生 WAV 音轨/)
     assert.match(gCodex, /R1–R2/)
+    assert.match(gCodex, /最多覆盖前 60 秒/)
+    assert.match(gCodex, /抽样不能证明/)
 
     const gFrames = buildVideoReviewGuidance('frames_only', false, 0)
     assert.match(gFrames, /未附带音轨/)
@@ -308,7 +344,7 @@ describe('videoReviewPrep', () => {
             return { rows: [] }
           }
           if (sql.includes('FROM usage_records') || sql.includes('FROM credit_ledger')) {
-            return { rows: [{ total: '15' }] }
+            return { rows: [{ debited: '15' }] }
           }
           return { rows: [] }
         },
@@ -448,6 +484,7 @@ describe('videoReviewPrep', () => {
       assert.deepEqual(byNode.targetNodeIds, [nodeId])
       assert.equal(byNode.data?.reviewMode, 'native_video')
       assert.equal(byNode.data?.audioInspected, true)
+      assert.equal(byNode.costCredits, 15n)
       assert.equal(byNode.data?.verdict, 'needs_trim')
       assert.equal(grokCalls.length, 1)
       assert.equal(grokCalls[0]?.billTo, 'user')
@@ -472,6 +509,32 @@ describe('videoReviewPrep', () => {
       assert.equal(grokCalls.length, 2)
       assert.equal(grokCalls[1]?.image?.mediaType, 'image/jpeg')
       assert.equal(grokCalls[1]?.media?.audio?.mediaType, 'audio/wav')
+      assert.equal(byAsset.data?.audioDurationSec, 1)
+
+      // A silent proxy may be reviewed visually, but a model's invented audio issues are not evidence.
+      compose.proxyHasAudio = false
+      const inspect = {
+        pool, store, blobs, compose, userId, projectId, directorModel: 'antigravity-gemini-4-neon', nodeId: 'n1',
+      }
+      const silent = await runDirectorVideoInspect({ ...inspect, grok })
+      assert.equal(silent.ok, true)
+      assert.equal(silent.data?.audioInspected, false)
+      assert.deepEqual(silent.data?.audioIssues, [])
+      assert.doesNotMatch(silent.summary, /原生视频\+音频/)
+
+      // Neither prose nor a high score with a missing verdict can certify review.
+      compose.proxyHasAudio = true
+      for (const text of ['通过审片', '{"summary":"OK","score":1}', '{"verdict":"pass","summary":"OK"}']) {
+        const invalid = await runDirectorVideoInspect({
+          ...inspect, grok: async input => ({ ...await grok(input), text }),
+        })
+        assert.equal(invalid.ok, false)
+        assert.equal(invalid.data?.verdict, 'unverified')
+        assert.equal(invalid.data?.score, undefined)
+        assert.equal(invalid.data?.suggestedTrim, undefined)
+        assert.equal(invalid.data?.audioInspected, false)
+        assert.equal(invalid.costCredits, 15n)
+      }
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }

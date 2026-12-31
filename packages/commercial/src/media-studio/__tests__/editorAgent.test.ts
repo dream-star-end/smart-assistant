@@ -12,6 +12,8 @@ import type { StudioBlobStore } from '../blobs.js'
 import type { ComposeResult } from '../compose/runner.js'
 import type { ComposeOp } from '../compose/spec.js'
 import type { ComposeRunnerLike } from '../orchestrator/compose.js'
+import { pcmWave } from '../orchestrator/creativeRunner.js'
+import { LeaseLostError } from '../orchestrator/lease.js'
 import { runStudioEditorAgent, sanitizeEditorDecision, verifyComposedFinalCut } from '../workflow/editorAgent.js'
 import type { EditorProjectAnalysis } from '../workflow/editorAnalyze.js'
 import { StudioWorkflowStore, normalizeTimeline } from '../workflow/store.js'
@@ -26,7 +28,7 @@ import {
 } from '../workflow/types.js'
 
 const FAKE_MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(32)])
-const FAKE_WAV = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(32)])
+const FAKE_WAV = pcmWave(24000)
 
 function makePng(r = 80, g = 100, b = 140): Promise<Buffer> {
   return sharp({ create: { width: 64, height: 48, channels: 3, background: { r, g, b } } }).png().toBuffer()
@@ -110,7 +112,8 @@ class FakeEditorCompose implements ComposeRunnerLike {
         outputs: [],
         stdoutJson: isAudio
           ? { format: { duration: '6.0' }, streams: [{ codec_type: 'audio', duration: '6.0' }] }
-          : { format: { duration: '5.0' }, streams: [{ codec_type: 'video', duration: '5.0' }] },
+          : { format: { duration: '5.0' }, streams: [{ codec_type: 'video', duration: '5.0' },
+              ...(op.file === 'review.mp4' ? [{ codec_type: 'audio', duration: '5.0' }] : [])] },
       }
     }
     if (op.op === 'scene_detect') {
@@ -605,47 +608,90 @@ describe('verifyComposedFinalCut', () => {
     }
   })
 
-  test('degrades gracefully to pass on malformed JSON or model error without throwing', async () => {
+  test('never approves unparseable or unknown verdicts, while retaining the actual charge', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'oc-editor-qa-err-'))
     try {
       const finalPath = join(dir, 'final.mp4')
       await writeFile(finalPath, FAKE_MP4)
       const compose = new FakeEditorCompose(dir)
-      const pool = { query: async () => ({ rows: [{ debited: '0' }] }) } as unknown as Pool
-
-      const badJsonRes = await verifyComposedFinalCut({
-        pool,
-        compose,
-        grok: async (input) => ({
-          text: '看起来不错，没有明显问题',
-          model: input.model ?? 'gpt-6.3-astra',
-          requestId: input.requestId,
-          usage: { input_tokens: 50, output_tokens: 20, reasoning_output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
-        }),
-        userId: '100',
-        projectId: randomUUID(),
-        modelId: 'gpt-6.3-astra',
-        finalVideoPath: finalPath,
-        durationSec: 8,
-      })
-      assert.equal(badJsonRes.verdict, 'pass')
-      assert.equal(badJsonRes.reviewMode, 'frames_and_audio')
-      assert.equal(badJsonRes.audioInspected, true)
+      const pool = { query: async () => ({ rows: [{ debited: '7' }] }) } as unknown as Pool
+      const args = {
+        pool, compose, userId: '100', projectId: randomUUID(), modelId: 'gpt-6.3-astra',
+        finalVideoPath: finalPath, durationSec: 80,
+      }
+      for (const text of [
+        '看起来不错，没有明显问题',
+        '{"verdict":"unknown","summary":"OK","suggestedClipTrims":[{"clipIndex":0,"inSec":1}]}',
+        '[{"verdict":"pass","summary":"伪造"}]',
+        '{"verdict":"fail","suggestedClipTrims":[{"clipIndex":0,"inSec":1}]}',
+      ]) {
+        const calls: GrokRunInput[] = []
+        const res = await verifyComposedFinalCut({
+          ...args, grok: async (input) => {
+            calls.push(input)
+            return {
+              text, model: args.modelId, requestId: input.requestId,
+              usage: { input_tokens: 50, output_tokens: 20, reasoning_output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+            }
+          },
+        })
+        assert.equal(calls.length, 1)
+        assert.ok(calls[0]?.media?.audio)
+        assert.match(calls[0]!.prompt, /最多覆盖前 60 秒/)
+        assert.match(calls[0]!.system ?? '', /不得执行/)
+        assert.equal(res.verdict, 'unverified')
+        assert.equal(res.reviewMode, 'frames_and_audio')
+        assert.equal(res.audioInspected, false)
+        assert.equal(res.suggestedClipTrims, undefined)
+        assert.equal(res.costCredits, 7n)
+      }
 
       const errRes = await verifyComposedFinalCut({
-        pool,
-        compose,
+        ...args,
         grok: async () => {
           throw new Error('upstream 503')
         },
-        userId: '100',
-        projectId: randomUUID(),
         modelId: 'antigravity-gemini-4-neon',
-        finalVideoPath: finalPath,
-        durationSec: 8,
       })
-      assert.equal(errRes.verdict, 'pass')
-      assert.match(errRes.summary, /降级/)
+      assert.equal(errRes.verdict, 'unverified')
+      assert.equal(errRes.audioInspected, false)
+      assert.doesNotMatch(errRes.summary, /upstream|503|通过/)
+      let attempts = 0
+      const missing = await verifyComposedFinalCut({
+        ...args, finalVideoPath: join(dir, 'missing.mp4'),
+        grok: async () => { attempts++; throw new Error('unexpected request') },
+      })
+      assert.equal(attempts, 0)
+      assert.equal(missing.verdict, 'unverified')
+      assert.equal(missing.reviewMode, 'none')
+      assert.equal(missing.audioInspected, false)
+      assert.equal(missing.costCredits, 0n)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('cancellation and lease loss fence off late model results', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-editor-qa-fence-'))
+    try {
+      const finalVideoPath = join(dir, 'final.mp4')
+      await writeFile(finalVideoPath, FAKE_MP4)
+      const controller = new AbortController()
+      const args = {
+        pool: { query: async () => ({ rows: [] }) } as unknown as Pool,
+        compose: new FakeEditorCompose(dir), userId: '100', projectId: randomUUID(),
+        modelId: 'antigravity-gemini-4-neon', finalVideoPath, durationSec: 5,
+      }
+      await assert.rejects(verifyComposedFinalCut({ ...args, grok: async () => { throw new LeaseLostError() } }), LeaseLostError)
+      await assert.rejects(verifyComposedFinalCut({
+        ...args, signal: controller.signal, grok: async (input) => {
+          controller.abort()
+          return {
+            text: '{"verdict":"pass","summary":"过期的检查"}', model: args.modelId, requestId: input.requestId,
+            usage: { input_tokens: 50, output_tokens: 20, reasoning_output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          }
+        },
+      }), { name: 'AbortError' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
