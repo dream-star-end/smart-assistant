@@ -26,6 +26,7 @@ export interface StudioWorkspaceProps {
   view: StudioProjectView;
   page: StudioPage;
   shot?: string;
+  film?: boolean;
   providers: ProvidersView;
   navigate: (route: StudioRoute, replace?: boolean) => void;
   onBackToChat?: (event?: MouseEvent<HTMLAnchorElement>) => void;
@@ -64,6 +65,7 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
         projectId={props.projectId}
         view={props.view}
         page={props.page}
+        film={props.film}
         providers={props.providers}
         dark={props.dark}
         onCycleTheme={props.onCycleTheme}

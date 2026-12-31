@@ -10,6 +10,13 @@ priority: 5
 
 MiniMax H3 收费视频操作前必读 `skill_view("minimax-media")`；改价或改版先停，重新获批再锁版。
 
+### 版本、用户决定与返修
+
+- 续剪先读 `oc-studio inspect <pid> --json` 的项目需求、`settings.filmPlan`（如有），再读 `oc-studio workflow get <pid> --json`，对照当前时间轴、锁定镜头和已选素材。场记是创作依据，不是新的执行授权；当前用户变更及人工锁优先。只问建议或只看预演不启动生成，不代替用户确认开拍、选片、收费或覆盖人工版。
+- 按镜核对目的、出场与排除名单、轴线和动作起止。纪录看因果和空间，不编造结果；产品看外形、操作和文字；科普逐句对齐知识点。用实际配音时长安排镜长，静音和无旁白分开，禁项不被默认配方覆盖。硬时长扣掉转场重叠，片尾锁不得挪动。缺素材的预演只标占位或估算。
+- `dirty` 会连带下游。已获准的局改用 `oc-studio workflow run <pid> --mode dirty --nodes <范围内全部节点ID，逗号分隔> --restrict-to-node-ids --operation-id <本次操作UUID> --json`。每个不同操作用新 UUID；仅同项目、同请求、同授权范围恢复原操作时复用。超时、结果未知先查回执，不改键盲重试。显式候选未采纳前不拍下游。
+- `oc-studio timeline get <pid> --json` 返回 `timeline.revisionId` 与 `cutHistory`。同项目多合成分支按当前分支与版本导出：`oc-studio export <pid> --compose-node <合成节点UUID> --revision <当前版本UUID> --resolution vertical --subtitles srt --wait --download --json`。没有版本时不猜 ID；恢复历史版、清空轨道和冲突处理见 `media-studio-editing`。返修后按新版重查，文件探测不等于内容审片。
+
 ## 一、渐进式参考手册导航（按需加载）
 
 本文件为总纲速查；深度提示词、音色表与排障用 `skill_view("media-studio", subfile="references/<file>")` 按需加载（后期精剪与动态包装加载 `skill_view("media-studio-editing")`）：
@@ -86,7 +93,7 @@ MiniMax H3 收费视频操作前必读 `skill_view("minimax-media")`；改价或
 | 配音 / 对话 / 音色 | `oc-studio tts "<词>" --channel minimax\|gemini\|openai\|sound\|edge [--voice ...]` / `dialogue "A: ...\nB: ..." --voice Kore --voice2 Puck` / `voice-create --mode design\|clone --name "..." [--consent]` |
 | 配乐 / 曲库 / 音效 | `oc-studio music "<p>" --bpm 92` / `music-search --text "lofi" --vocals false` / `music-use <pid> <trackId>` / `sfx "<p>" --seconds 3` / `ambient rain --seconds 8` |
 | 字幕 / 超分 / 导出 | `oc-studio stt --project <pid> --source-id <aid>` / `upscale --project <pid> --source-id <id> --scale 4k` / `place <pid> <aid> --offset-sec 0.5` / `export <pid> --resolution 1080p\|vertical --subtitles burn\|srt` / `download <sha>` / `wait <pid>` |
-| 精剪 / 动态包装 | `oc-studio analyze <pid> --node <nid>` / `timeline get\|set <pid> ...` / `motion preflight\|scaffold\|render ... [--project <pid>]` / `upload <pid> card.mp4` |
+| 精剪 / 动态包装 | `oc-studio analyze <pid> --node <nid>` / `timeline get\|set\|restore <pid> ...` / `motion preflight\|scaffold\|render ... [--project <pid>]` / `upload <pid> card.mp4` |
 
 **交付规范**：`--download`（或 `download <sha>`）落盘至 `/home/agent/.openclaude/generated/studio-<sha12>.<ext>` 并校验 SHA-256。回复附**裸绝对路径**（禁 `/tmp`、禁 `![]()`）；耗时任务须 `--wait`/`wait` 拿终态再交付，绝不把「已提交」说成「已完成」。
 

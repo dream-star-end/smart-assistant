@@ -49,6 +49,22 @@ export function soundNodeJob(
   return parsed.data
 }
 
+// A pinned service must not fall through to a different billing source.
+// "lyria" was the original canvas value; "api" is the explicit pooled route.
+export function workflowMusicRoute(raw: unknown, cap?: ReturnType<CreativeRunner['capabilities']> | null) {
+  if (!cap) return null
+  const requested = str(raw)
+  if (!requested || requested === 'flow-music') {
+    if (cap.subscriptionMusic && cap.sharedAudio) return { channel: 'flow-music' as const }
+    if (requested) return null
+  }
+  if (!requested || requested === 'api' || requested === 'lyria') {
+    if (cap.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)) return { channel: 'api' as const }
+    if (requested !== 'api' && !cap.sharedAudio && cap.engine) return { channel: undefined }
+  }
+  return null
+}
+
 export function validateAudioNode(
   node: WorkflowNode, hasTextEdge: boolean, creative: CreativeRunner | undefined, userId: string,
 ) {
@@ -89,21 +105,7 @@ export function validateAudioNode(
     }
     if (creative) {
       const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
-      const rawChannel = str(node.config.channel)
-      const channel =
-        rawChannel === 'flow-music' || rawChannel === 'api'
-          ? rawChannel
-          : cap?.subscriptionMusic && cap.sharedAudio
-            ? 'flow-music'
-            : cap?.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)
-              ? 'api'
-              : undefined
-      const ready =
-        cap &&
-        ((channel === 'flow-music' && cap.subscriptionMusic && cap.sharedAudio) ||
-          (channel === 'api' && cap.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)) ||
-          (!channel && cap.engine))
-      if (!ready) {
+      if (!workflowMusicRoute(node.config.channel, cap)) {
         throw new HttpError(
           409,
           'STUDIO_PROVIDER_UNCONFIGURED',

@@ -53,7 +53,7 @@ const FLOW_DEFAULT_CREDITS = 600
 const UUID_SEG = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const PROJECT_RE = new RegExp(`^/projects/(${UUID_SEG})(?:/(start|approve|pause|resume|cancel|uploads|voices|export|annotations|flow|flow-apply|creative|creative-place|analyze))?$`)
 const PROJECT_MUSIC_RE = new RegExp(`^/projects/(${UUID_SEG})/music(/edit)?$`)
-const WORKFLOW_RE = new RegExp(`^/projects/(${UUID_SEG})/workflow(?:/(run|apply-template))?$`)
+const WORKFLOW_RE = new RegExp(`^/projects/(${UUID_SEG})/workflow(?:/(run|receipt|apply-template))?$`)
 const WORKFLOW_SELECT_RE = new RegExp(`^/projects/(${UUID_SEG})/workflow/nodes/(${UUID_SEG})/select-take$`)
 const TEMPLATE_RE = new RegExp(`^/templates(?:/(${UUID_SEG}))?$`)
 const TAKE_SELECT_RE = new RegExp(`^/takes/(${UUID_SEG})/select$`)
@@ -359,17 +359,23 @@ async function handleTemplatesAndWorkflow(c: RouteCtx): Promise<boolean> {
   else if (act === 'apply-template' && method === 'POST') {
     const body = bodyRecord(await readJsonBody(req))
     sendJson(res, 200, await studio.workflowStore.applyTemplate(uid, pid!, typeof body.templateId === 'string' ? body.templateId : '', body.replace !== false))
-  } else if (act === 'run' && method === 'POST') {
+  } else if ((act === 'run' || act === 'receipt') && method === 'POST') {
     if (!studio.pool || !studio.providers) throw new HttpError(503, 'STUDIO_ORCHESTRATOR_OFF', 'workflow runner is not configured')
     const body = bodyRecord(await readJsonBody(req))
+    const receiptOnly = act === 'receipt' || body.receiptOnly === true
     const mode = body.mode === 'single' || body.mode === 'downstream' || body.mode === 'dirty' ? body.mode : 'dirty'
     const nodeIds = Array.isArray(body.nodeIds) ? body.nodeIds.filter((x): x is string => typeof x === 'string') : undefined
     const result = await enqueueWorkflowRun({
       pool: studio.pool, store: studio.workflowStore, providers: studio.providers, creative: studio.creative, userId: uid, projectId: pid!, mode,
       nodeId: typeof body.nodeId === 'string' ? body.nodeId : undefined, nodeIds,
+      restrictToNodeIds: body.restrictToNodeIds === true,
+      ...(body.expectedRevisionId !== undefined ? { expectedRevisionId: body.expectedRevisionId === null
+        ? null : typeof body.expectedRevisionId === 'string' ? body.expectedRevisionId : '' } : {}),
+      receiptOnly,
+      ...(body.operationId !== undefined ? {operationId: typeof body.operationId === 'string' ? body.operationId : ''} : {}),
     })
-    studio.orchestrator?.kick(pid!)
-    sendJson(res, 202, result)
+    if (!receiptOnly) studio.orchestrator?.kick(pid!)
+    sendJson(res, receiptOnly ? 200 : 202, result)
   } else return false
   return true
 }

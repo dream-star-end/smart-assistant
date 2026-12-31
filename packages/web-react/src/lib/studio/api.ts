@@ -371,7 +371,7 @@ export const studioApi = {
    * OCV5-593 FE-6: the film in another export format. The same format and inputs hand back that
    * film (`reused`); otherwise the director re-composes it, free (`queued`; watch the project).
    */
-  requestExport: (auth: AuthSession, projectId: string, variant: ExportVariant) =>
+  requestExport: (auth: AuthSession, projectId: string, variant: ExportVariant & { composeNodeId?: string; revisionId?: string }) =>
     call<{ reused: true; takeId: string } | { queued: true }>(
       auth,
       `/projects/${encodeURIComponent(projectId)}/export`,

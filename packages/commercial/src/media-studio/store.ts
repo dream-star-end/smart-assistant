@@ -32,7 +32,22 @@ const ASPECTS = new Set(['16:9', '9:16', '1:1'])
 /** OCV5-591 A2-1 plan §5.1: 40 shots × 10 s must always cover target × 1.3. */
 export const STUDIO_MAX_TARGET_SEC = 300
 
+/** Read-only projection on list results; an older film survives a new attempt. */
+export interface StudioProjectSummary {
+  shotCount: number
+  readyCount: number
+  running: number
+  failed: number
+  stale: boolean
+  filmTakeId: string | null
+  version: number | null
+  durationMs: number | null
+  coverSha: string | null
+  coverUrl?: string
+}
+
 export interface ProjectRow {
+  summary?: StudioProjectSummary
   id: string
   title: string
   brief: string
@@ -60,13 +75,58 @@ const PROJECT_SQL = {
    VALUES ($1, $2, $3, $4, COALESCE($5, '16:9'), COALESCE($6, 30), COALESCE($7, 2000), COALESCE($8, 'max'),
            $9::jsonb)
    RETURNING ${PROJECT_COLUMNS}`,
-  list: `SELECT ${PROJECT_COLUMNS},
+  // Page before joining: one bounded, owner-scoped read; never materialize a workflow here.
+  list: `WITH page AS (
+   SELECT ${PROJECT_COLUMNS},
           to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') || '_' || id::text
             AS cursor
    FROM studio_projects
    WHERE user_id=$1 AND deleted_at IS NULL
      AND ($2::timestamptz IS NULL OR (updated_at, id) < ($2::timestamptz, $3::uuid))
-   ORDER BY updated_at DESC, id DESC LIMIT $4`,
+   ORDER BY updated_at DESC, id DESC LIMIT $4
+  )
+  SELECT page.*, jsonb_build_object(
+    'shotCount', COALESCE(NULLIF(shots.total, 0), nodes.total),
+    'readyCount', CASE WHEN shots.total > 0 THEN shots.ready ELSE nodes.ready END,
+    'running', nodes.running, 'failed', nodes.failed, 'stale', nodes.stale,
+    'filmTakeId', film.id, 'version', film.version, 'durationMs', film.duration_ms,
+    'coverSha', cover.blob_sha
+  ) AS summary
+  FROM page
+  CROSS JOIN LATERAL (
+    SELECT count(*) AS total, count(*) FILTER (WHERE status='ready') AS ready
+    FROM studio_shots WHERE project_id=page.id::uuid
+  ) shots
+  CROSS JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE kind='gen_video') AS total,
+      count(*) FILTER (WHERE kind='gen_video' AND status='succeeded' AND NOT stale) AS ready,
+      count(*) FILTER (WHERE status IN ('queued','running')) AS running,
+      count(*) FILTER (WHERE status='failed') AS failed,
+      COALESCE(bool_or(stale AND kind='compose_cut'), false) AS stale
+    FROM studio_workflow_nodes WHERE project_id=page.id::uuid
+  ) nodes
+  LEFT JOIN LATERAL (
+    SELECT t.id, t.version,
+      CASE WHEN jsonb_typeof(t.meta->'qa'->'durationSec')='number'
+               THEN to_jsonb((t.meta->'qa'->>'durationSec')::numeric * 1000)
+           WHEN jsonb_typeof(t.meta->'durationMs')='number' THEN t.meta->'durationMs' END AS duration_ms
+    FROM studio_takes t JOIN studio_blobs b ON b.sha256=t.blob_sha AND b.mime LIKE 'video/%'
+    LEFT JOIN studio_workflow_nodes n ON n.id=t.owner_id AND n.project_id=t.project_id AND n.kind='compose_cut'
+    WHERE t.project_id=page.id::uuid AND t.owner_kind='final' AND t.status='succeeded'
+      AND (t.meta->>'detached') IS DISTINCT FROM 'true'
+      AND (n.active_take_id IS NULL OR n.active_take_id=t.id)
+      AND EXISTS (SELECT 1 FROM studio_blob_refs r WHERE r.user_id=$1 AND r.sha256=t.blob_sha)
+    ORDER BY t.created_at DESC, t.id DESC LIMIT 1
+  ) film ON true
+  LEFT JOIN LATERAL (
+    SELECT t.blob_sha
+    FROM studio_takes t JOIN studio_blobs b ON b.sha256=t.blob_sha AND b.mime LIKE 'image/%'
+    WHERE t.project_id=page.id::uuid AND t.status='succeeded'
+      AND (t.owner_kind='shot_frame' OR t.op IN ('image.generate','image.edit','image.upscale'))
+      AND EXISTS (SELECT 1 FROM studio_blob_refs r WHERE r.user_id=$1 AND r.sha256=t.blob_sha)
+    ORDER BY (t.owner_kind='shot_frame') DESC, t.created_at DESC, t.id DESC LIMIT 1
+  ) cover ON true
+  ORDER BY page."updatedAt" DESC, page.id DESC`,
   get: `SELECT ${PROJECT_COLUMNS} FROM studio_projects WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`,
   update: `UPDATE studio_projects SET
      title=COALESCE($3, title), brief=COALESCE($4, brief), aspect=COALESCE($5, aspect),
@@ -338,7 +398,9 @@ export class StudioStore {
                      THEN jsonb_build_object('variant', COALESCE(meta->'variant', inputs->'variant'),
                                              'variantKey', meta->'variantKey',
                                              'exportId',inputs->'exportId',
-                                             'finish',meta->'finish','credits', meta->'credits', 'srtSha', meta->'srtSha') END AS final
+                                             'finish',meta->'finish','credits', meta->'credits', 'srtSha', meta->'srtSha',
+                                             'finalAvReview', meta->'finalAvReview', 'qa', meta->'qa',
+                                             'detached', meta->'detached', 'revisionId', meta->'revisionId') END AS final
          FROM studio_takes WHERE project_id=$1 ORDER BY created_at DESC LIMIT 500`,
         [id],
       ),

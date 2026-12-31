@@ -849,6 +849,16 @@ def cmd_templates(ns: argparse.Namespace) -> None:
         emit(data, f"已删除模板 {ns.template_id}", ns.json)
 
 
+def _studio_uuid(value: str, flag: str) -> str:
+    try:
+        parsed = str(uuid.UUID(value))
+        if value.lower() == parsed:
+            return parsed
+    except (AttributeError, TypeError, ValueError):
+        pass
+    raise StudioFailure("STUDIO_INVALID_INPUT", f"{flag} requires a UUID")
+
+
 def cmd_workflow(ns: argparse.Namespace) -> None:
     if ns.wf_action == "get":
         data = call("GET", f"/projects/{ns.project_id}/workflow")
@@ -891,7 +901,21 @@ def cmd_workflow(ns: argparse.Namespace) -> None:
             body["nodeId"] = ns.node
         if ns.nodes:
             body["nodeIds"] = [x.strip() for x in ns.nodes.split(",") if x.strip()]
-        run_res = call("POST", f"/projects/{ns.project_id}/workflow/run", body)
+        if ns.receipt_only and not ns.operation_id:
+            raise StudioFailure("STUDIO_INVALID_INPUT", "--receipt-only requires the original --operation-id")
+        if ns.expected_revision is not None:
+            if ns.mode != "single" or not ns.node or ns.nodes:
+                raise StudioFailure("STUDIO_INVALID_INPUT", "--expected-revision requires --mode single --node <compose-id>")
+            body["expectedRevisionId"] = _studio_uuid(ns.expected_revision, "--expected-revision")
+        if ns.operation_id is not None:
+            body["operationId"] = _studio_uuid(ns.operation_id, "--operation-id")
+        if ns.restrict_to_node_ids:
+            if ns.mode != "dirty" or not (str(body.get("nodeId", "")).strip() or body.get("nodeIds")):
+                raise StudioFailure("STUDIO_INVALID_INPUT", "--restrict-to-node-ids requires dirty mode and explicit --node or --nodes")
+            body["restrictToNodeIds"] = True
+        # Older servers must fail closed rather than treating lookup as a fresh run.
+        endpoint = "receipt" if ns.receipt_only else "run"
+        run_res = call("POST", f"/projects/{ns.project_id}/workflow/{endpoint}", body)
         out: dict = {"projectId": ns.project_id, "run": run_res}
         if ns.wait or ns.download:
             target_ids = workflow_targets(run_res)
@@ -1487,11 +1511,15 @@ def cmd_wait(ns: argparse.Namespace) -> None:
 
 
 def cmd_export(ns: argparse.Namespace) -> None:
-    res = call(
-        "POST",
-        f"/projects/{ns.project_id}/export",
-        {"resolution": ns.resolution, "subtitles": ns.subtitles, "deliveryReceiptVersion": 1},
-    )
+    body = {"resolution": ns.resolution, "subtitles": ns.subtitles, "deliveryReceiptVersion": 1}
+    if ns.compose_node is not None:
+        body["composeNodeId"] = _studio_uuid(ns.compose_node, "--compose-node")
+    if ns.revision is not None:
+        body["revisionId"] = _studio_uuid(ns.revision, "--revision")
+    res = call("POST", f"/projects/{ns.project_id}/export", body)
+    if ((res.get("nodeId") and ns.compose_node and res["nodeId"] != body["composeNodeId"])
+            or (res.get("revisionId") and ns.revision and res["revisionId"] != body["revisionId"])):
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "export receipt does not match requested cut")
     out: dict = {"projectId": ns.project_id, "export": res}
     if ns.wait or ns.download:
         if res.get("nodeId") and res.get("runId"):
@@ -1504,6 +1532,13 @@ def cmd_export(ns: argparse.Namespace) -> None:
         else:
             view = wait_project(ns.project_id, export_result=res, timeout_sec=ns.timeout)
             result = export_take(view, res) or {}
+        if ns.revision or ns.compose_node:
+            final = result.get("final") or {}
+            revision = result.get("revisionId") or final.get("revisionId") or res.get("revisionId")
+            node_id = res.get("nodeId") or final.get("composeNodeId") or res.get("composeNodeId")
+            if ((ns.revision and revision != body["revisionId"]) or
+                    (ns.compose_node and node_id != body["composeNodeId"])):
+                raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "cannot verify requested cut; inspect the project before retrying")
         out["view"] = view
         sha = result.get("blobSha")
         if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
@@ -1726,7 +1761,24 @@ def cmd_timeline(ns: argparse.Namespace) -> None:
         for idx, t in enumerate(tracks):
             if isinstance(t, dict):
                 lines.append(f"- audio[{idx}] {t.get('id', '')} ({t.get('kind', '')}) {t.get('label', '')}: start={t.get('startSec', 0)}s dur={t.get('durationSec', 0)}s")
-        emit({"projectId": ns.project_id, "timeline": tl}, "\n".join(lines), ns.json)
+        history = data.get("cutHistory") if isinstance(data, dict) and isinstance(data.get("cutHistory"), list) else []
+        if tl.get("revisionId"):
+            lines.append(f"当前版本: {tl['revisionId']}")
+        for rev in history:
+            if isinstance(rev, dict):
+                lines.append(f"- 版本 {rev.get('revisionId', '')} {rev.get('createdAt', '')} {rev.get('label', '')} {rev.get('composeNodeId', '')}")
+        emit({"projectId": ns.project_id, "timeline": tl, "cutHistory": history}, "\n".join(lines), ns.json)
+        return
+    if ns.tl_action == "restore":
+        patch = {
+            "restoreRevisionId": _studio_uuid(ns.revision, "--revision"),
+            "expectedRevisionId": _studio_uuid(ns.expected_revision, "--expected-revision"),
+        }
+        data = call("PATCH", f"/projects/{ns.project_id}/workflow", patch)
+        saved = data.get("timeline") if isinstance(data, dict) else None
+        if not isinstance(saved, dict) or not saved.get("revisionId"):
+            raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "restore not confirmed; inspect timeline before retrying")
+        emit({"projectId": ns.project_id, "timeline": saved}, f"已恢复剪辑，当前版本: {saved['revisionId']}", ns.json)
         return
     if ns.tl_action == "set":
         if bool(ns.timeline_json) == bool(ns.timeline_file):
@@ -1735,8 +1787,25 @@ def cmd_timeline(ns: argparse.Namespace) -> None:
         parsed = json.loads(raw_text)
         if not isinstance(parsed, dict):
             raise StudioFailure("STUDIO_INVALID_INPUT", "timeline must be a JSON object")
-        data = call("PATCH", f"/projects/{ns.project_id}/workflow", {"timeline": parsed})
-        saved = data.get("timeline") if isinstance(data, dict) and isinstance(data.get("timeline"), dict) else parsed
+        patch = {"timeline": parsed}
+        if parsed.get("revisionId") is not None:
+            parsed["revisionId"] = _studio_uuid(parsed["revisionId"], "timeline.revisionId")
+        if ns.expected_revision is not None:
+            expected = _studio_uuid(ns.expected_revision, "--expected-revision")
+            if parsed.get("revisionId") and parsed["revisionId"] != expected:
+                raise StudioFailure("STUDIO_INVALID_INPUT", "timeline.revisionId conflicts with --expected-revision")
+            patch["expectedRevisionId"] = expected
+        for field in ("clipMode", "audioMode"):
+            if field in parsed and parsed[field] not in ("manual", "auto"):
+                raise StudioFailure("STUDIO_INVALID_INPUT", f"{field} must be manual or auto")
+        if "exportMode" in parsed and parsed["exportMode"] != "timeline":
+            raise StudioFailure("STUDIO_INVALID_INPUT", "exportMode must be timeline when present")
+        if "keepVideoAudio" in parsed and not isinstance(parsed["keepVideoAudio"], bool):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "keepVideoAudio must be a boolean")
+        data = call("PATCH", f"/projects/{ns.project_id}/workflow", patch)
+        saved = data.get("timeline") if isinstance(data, dict) else None
+        if not isinstance(saved, dict):
+            raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "timeline write not confirmed; inspect timeline before retrying")
         clips = saved.get("clips") if isinstance(saved.get("clips"), list) else []
         tracks = saved.get("audioTracks") if isinstance(saved.get("audioTracks"), list) else []
         emit({"projectId": ns.project_id, "timeline": saved}, f"已更新项目 {ns.project_id} 时间轴: {len(clips)} 视频片段, {len(tracks)} 音轨", ns.json)
@@ -2102,6 +2171,10 @@ def build_parser() -> argparse.ArgumentParser:
     pw.add_argument("--mode", choices=("dirty", "single", "downstream"), default="dirty")
     pw.add_argument("--node", help="Target node ID")
     pw.add_argument("--nodes", help="Comma-separated node IDs")
+    pw.add_argument("--receipt-only", action="store_true", help="Look up the original request; never submit a run")
+    pw.add_argument("--expected-revision", help="Require this saved cut revision for one compose node")
+    pw.add_argument("--operation-id", help="Idempotency UUID for this exact run; not a user confirmation")
+    pw.add_argument("--restrict-to-node-ids", action="store_true", help="Dirty mode: refuse to expand beyond explicit node IDs")
     pw.set_defaults(func=cmd_workflow)
     pw = wf_sub.add_parser("select-take", parents=[common], help="Adopt a take on a workflow node")
     pw.add_argument("project_id")
@@ -2303,6 +2376,12 @@ def build_parser() -> argparse.ArgumentParser:
     ptl.add_argument("project_id")
     ptl.add_argument("--timeline-json", help="Timeline JSON object string")
     ptl.add_argument("--timeline-file", help="Path to timeline JSON file")
+    ptl.add_argument("--expected-revision", help="Only update this current revision UUID")
+    ptl.set_defaults(func=cmd_timeline)
+    ptl = tl_sub.add_parser("restore", parents=[common], help="Restore a chosen cut against the current revision; does not render")
+    ptl.add_argument("project_id")
+    ptl.add_argument("--revision", required=True, help="Revision UUID to restore")
+    ptl.add_argument("--expected-revision", required=True, help="Current revision UUID from timeline get")
     ptl.set_defaults(func=cmd_timeline)
 
     p_mo = subparsers.add_parser("motion", parents=[common], help="Apache-2.0 HyperFrames motion graphics workflow (preflight/scaffold/check/render)")
@@ -2346,10 +2425,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-dir")
     p.set_defaults(func=cmd_wait)
 
-    p = subparsers.add_parser("export", parents=[common, wait_opts], help="Request a free film export re-compose")
+    p = subparsers.add_parser("export", parents=[common, wait_opts], help="Export an existing edit in the chosen format")
     p.add_argument("project_id")
     p.add_argument("--resolution", default="1080p", choices=("1080p", "720p", "vertical"))
     p.add_argument("--subtitles", default="burn", choices=("burn", "srt", "none"))
+    p.add_argument("--compose-node", help="Target compose_cut node UUID")
+    p.add_argument("--revision", help="Require this timeline revision UUID")
     p.set_defaults(func=cmd_export)
 
     p = subparsers.add_parser("download", parents=[common], help="Download a Media Studio blob by sha256 to generated/")

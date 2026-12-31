@@ -14,7 +14,22 @@ export type StudioStatus =
 
 export type StudioAspect = '16:9' | '9:16' | '1:1'
 
+/** Read-only projection on list results; an older film survives a new attempt. */
+export interface StudioProjectSummary {
+  shotCount: number
+  readyCount: number
+  running: number
+  failed: number
+  stale: boolean
+  filmTakeId: string | null
+  version: number | null
+  durationMs: number | null
+  coverSha: string | null
+  coverUrl?: string
+}
+
 export interface StudioProject {
+  summary?: StudioProjectSummary
   id: string
   title: string
   brief: string
@@ -88,6 +103,10 @@ export interface StudioTake {
   durationMs?: number | null
   /** Final takes only (OCV5-591 A2-1c-2): export format, CC BY credits, the .srt beside the film. */
   final?: {
+    detached?: boolean | null
+    revisionId?: string | null
+    finalAvReview?: Record<string, unknown> | null
+    qa?: Record<string, unknown> | null
     finish?: { intro: boolean; score: boolean; adjusted: number } | null
     variant: ExportVariant | null
     variantKey: string | null

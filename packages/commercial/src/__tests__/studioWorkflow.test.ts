@@ -45,6 +45,7 @@ import {
   executeWorkflowNodeTask,
   failWorkflowNodeTask,
 } from '../media-studio/workflow/runner.js'
+import { cutIdentity, renderOptions, resolveExportNode } from '../media-studio/workflow/cutIdentity.js'
 import { StudioWorkflowStore } from '../media-studio/workflow/store.js'
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../media-studio/workflow/templates.js'
 import {
@@ -154,6 +155,7 @@ function createMemoryWorkflowDb(initial?: {
   grokDebited?: bigint
   userCredits?: bigint
   budgetCredits?: bigint
+  legacyLines?: Array<{id:string; shot_id:string;ordinal:number;text:string;active_take_id:string}>
   legacyShots?: Array<{ id: string; ordinal: number; spec: Record<string, unknown>; status: string; active_take_id: string | null }>
 }) {
   const project = {
@@ -182,6 +184,8 @@ function createMemoryWorkflowDb(initial?: {
   const turns = new Map<string, MemTurnRow>()
   const events: MemEventRow[] = []
   const sqlLog: string[] = []
+  const runReceipts = new Map<string,{request_key:string;receipt:unknown}>()
+  const versions = new Map<string, {timeline:Record<string,unknown>;id:string;compose_node_id:unknown;created_at:Date;label:string}>()
   const audioUsage = {
     mine: initial?.audioUsage?.mine ?? 0,
     total: initial?.audioUsage?.total ?? 0,
@@ -247,6 +251,23 @@ function createMemoryWorkflowDb(initial?: {
       return { rows: [], rowCount: count }
     }
 
+    if (sql.startsWith('INSERT INTO studio_run_receipts')) {
+      runReceipts.set(String(params[1]),{request_key:String(params[2]),receipt:JSON.parse(String(params[3]))})
+      return { rows:[],rowCount:1 }
+    }
+    if (sql.includes('FROM studio_run_receipts')) {
+      const r = runReceipts.get(String(params[1]))
+      return {rows:r?[r]:[],rowCount:r?1:0}
+    }
+    if (sql.startsWith('INSERT INTO studio_cut_revisions')) {
+      const id = String(params[0])
+      versions.set(id,{id,timeline:JSON.parse(String(params[5])), compose_node_id:params[2], created_at:new Date(),label:'手动剪辑'})
+      return {rows:[],rowCount:1}
+    }
+    if (sql.includes('FROM studio_cut_revisions')) {
+      const rows = [...versions.values()].reverse().filter(v=> !params[1] || v.id===params[1] || v.compose_node_id===params[1])
+      return {rows,rowCount:rows.length}
+    }
     // studio_projects
     if (sql.includes('FROM studio_projects') && sql.includes('spent_credits + reserved_credits > budget_credits')) {
       return {
@@ -277,6 +298,10 @@ function createMemoryWorkflowDb(initial?: {
       }
       project.reserved_credits += est
       return { rows: [{ id: project.id }], rowCount: 1 }
+    }
+    if (sql.startsWith('UPDATE studio_projects SET rev=rev+1') && sql.includes('workflowMaterialized')) {
+      project.settings = { ...project.settings, workflowMaterialized: true }
+      return { rows: [], rowCount: 1 }
     }
     if (sql.startsWith('UPDATE studio_projects SET settings =')) {
       project.settings = {
@@ -718,6 +743,10 @@ function createMemoryWorkflowDb(initial?: {
     // grokCharged / legacy materialization fallbacks
     if (sql.includes('FROM usage_records')) {
       return { rows: [{ debited: grokDebited.toString() }], rowCount: 1 }
+    }
+    if (sql.includes('FROM studio_lines')) {
+      const rows = initial?.legacyLines ?? []
+      return {rows, rowCount:rows.length}
     }
     if (sql.includes('FROM studio_shots')) {
       const rows = initial?.legacyShots ?? []
@@ -2382,6 +2411,8 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     const first = await store.getGraph(USER_ID, PROJECT_ID)
     const vidNode = first.nodes.find((n) => n.kind === 'gen_video')
     assert.ok(vidNode)
+    assert.equal(db.nodes.size, 0, 'read-only preview must not persist any node')
+    assert.equal(db.edges.size, 0)
     assert.equal(vidNode.status, 'idle', 'unfinished legacy generating shot must materialize as idle, not running')
 
     // Second getGraph MUST NOT take a FOR UPDATE lock!
@@ -2393,6 +2424,9 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
       'getGraph must be lockless once workflow nodes exist',
     )
 
+    assert.equal((await store.getGraph(USER_ID, PROJECT_ID)).nodes.find(n => n.kind === 'gen_video')?.id,vidNode.id)
+    await store.patchGraph(USER_ID, PROJECT_ID,{expectedNodeIds: first.nodes.map(n=>n.id)})
+    assert.equal(db.nodes.size,first.nodes.length,'explicit edit materializes exactly once')
     // selectNodeTake rejects take belonging to another node and refreshes output_data for matching owner
     const goodTakeId = 'cccccccc-0001-4000-8000-000000000001'
     const foreignTakeId = 'cccccccc-0002-4000-8000-000000000002'
@@ -2432,6 +2466,14 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.equal(selected.node.outputData?.mime, 'video/mp4')
     assert.equal(selected.node.outputData?.durationMs, 4000)
     assert.equal(selected.node.outputData?.takeId, goodTakeId)
+    const same = await store.selectNodeTake(USER_ID, PROJECT_ID, vidNode.id, goodTakeId)
+    assert.deepEqual(same.staleNodeIds, [])
+    db.nodes.get(vidNode.id)!.status = 'running'
+    const nextId = 'cccccccc-0003-4000-8000-000000000003'
+    db.takes.set(nextId, { ...db.takes.get(goodTakeId)!, id: nextId })
+    await assert.rejects(store.selectNodeTake(USER_ID, PROJECT_ID, vidNode.id, nextId),
+      { code: 'STUDIO_WORKFLOW_ACTIVE' })
+    assert.equal(db.nodes.get(vidNode.id)!.active_take_id, goodTakeId)
   })
 
   it('OCV5-1530: proc_extract_frame extracts last frame with 0 credits and fails with STUDIO_COMPOSE_OFF without sandbox', async () => {
@@ -2687,7 +2729,7 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     }
   })
 
-  it('OCV5-1530: gen_video supports independent image_ref port (ref-only r2v and maxSources clamp)', async () => {
+  it('OCV5-1530: Flow refuses mixed frames before dispatch; independent references and provider source limits are retained', async () => {
     const captured: MediaRequest[] = []
     const videoProvider = {
       id: 'flow-video',
@@ -2721,7 +2763,8 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
         }
       },
     } as unknown as MediaProvider
-    const providers = makeFakeRegistry([videoProvider])
+    const flow = makeFakeRegistry([videoProvider])
+    const providers = makeFakeRegistry([{ ...videoProvider, id: 'multi-video', adapter: 'multi-video' }])
     const db = createMemoryWorkflowDb()
     const store = new StudioWorkflowStore(db.pool)
     const r1 = '11111111-0001-4000-8000-000000000001'
@@ -2748,6 +2791,11 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
         { sourceNodeId: r2, sourcePort: 'image', targetNodeId: vidClamped, targetPort: 'image_ref' },
       ],
     })
+    await assert.rejects(enqueueWorkflowRun({
+      pool: db.pool, store, providers: flow, userId: USER_ID, projectId: PROJECT_ID, mode: 'dirty',
+    }), /不能混接/)
+    assert.equal(db.tasks.size, 0)
+    assert.equal(captured.length, 0)
     const runRes = await enqueueWorkflowRun({
       pool: db.pool,
       store,
@@ -2966,6 +3014,39 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     }
   })
 
+  it('binds a generated personal track by owner and id, not cached bytes; no music remains an explicit choice', async () => {
+    const node = makeNodeRow(P1_ID, 'source_music', '可选音乐', {
+      providerId: 'music-mine', trackId: IMGA_ID, blobSha: 'b'.repeat(64), optional: true,
+    })
+    const db = createMemoryWorkflowDb({ nodes: [node] })
+    const client = await db.pool.connect()
+    let available = true
+    const pool = {
+      ...db.pool,
+      connect: async () => ({
+        ...client,
+        query: async (sql: string, params: unknown[] = []) => {
+          if (!sql.includes('AS owned_tracks')) return client.query(sql, params)
+          assert.deepEqual(params, [USER_ID, IMGA_ID])
+          return { rows: available
+            ? [{ title: '已生成曲目', blob_sha: 'a'.repeat(64), mime: 'audio/mpeg', duration_ms: 2700 }]
+            : [] }
+        },
+      }),
+    } as unknown as Pool
+    const store = new StudioWorkflowStore(pool)
+    const run = () => enqueueWorkflowRun({ pool, store, userId: USER_ID, projectId: PROJECT_ID, mode: 'single', nodeId: P1_ID })
+    assert.deepEqual((await run()).immediateNodeIds, [P1_ID])
+    assert.equal(db.nodes.get(P1_ID)?.output_data?.blobSha, 'a'.repeat(64))
+    available = false
+    await assert.rejects(run(), { code: 'TRACK_UNAVAILABLE' })
+    await store.patchGraph(USER_ID, PROJECT_ID, { upsertNodes: [{ id: P1_ID,
+      config: { optional: true, trackId: '', blobSha: '', title: '' } }] })
+    await run()
+    assert.equal(db.nodes.get(P1_ID)?.output_data?.blobSha, null)
+    assert.equal(db.tasks.size, 0)
+  })
+
   it('OCV5-1530: builtin-continuity-series template is a valid DAG with extract-frame, image_ref anchors, and film/seamTrim compose', () => {
     const tpl = BUILTIN_WORKFLOW_TEMPLATES.find((t) => t.id === 'builtin-continuity-series')
     assert.ok(tpl, 'builtin-continuity-series must exist')
@@ -2979,7 +3060,11 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     const check = validateWorkflowDag(nodes, edges)
     assert.equal(check.ok, true)
     assert.ok(tpl.graph.nodes.some((n) => n.kind === 'proc_extract_frame'))
-    assert.ok(tpl.graph.edges.some((e) => e.targetPort === 'image_ref' && e.targetRef === 'vid2'))
+    for (const target of ['vid1', 'vid2']) {
+      assert.equal(tpl.graph.edges.some(e => e.targetPort === 'image_ref' && e.targetRef === target), false)
+    }
+    assert.ok(tpl.graph.edges.some(e => e.targetRef === 'vid2' && e.targetPort === 'image' && e.sourceRef === 'ext1'))
+    assert.ok(tpl.graph.edges.some(e => e.sourceRef === 'img_char' && e.targetRef === 'img_shot1'))
     assert.ok(tpl.graph.edges.some((e) => e.targetPort === 'image_ref' && e.targetRef === 'qa1'))
     const cut = tpl.graph.nodes.find((n) => n.kind === 'compose_cut')
     assert.equal(cut?.config.grade, 'film')
@@ -4745,6 +4830,7 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
       const shaA2 = '5'.repeat(64)
 
       const runTimelineCase = async (
+        measuredDuration:string,
         timelineClips: Array<Record<string, unknown>>,
         timelineAudio: Array<Record<string, unknown>>,
       ) => {
@@ -4826,7 +4912,7 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
             }
             return {
               outputs: [],
-              stdoutJson: { format: { duration: '14.65' }, streams: [{ codec_type: 'video', width: 1920, height: 1080 }] },
+              stdoutJson: { format: { duration: measuredDuration }, streams: [{ codec_type: 'video', width: 1920, height: 1080 }] },
             }
           },
           cleanup: async () => {},
@@ -4866,7 +4952,7 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
       // Case 1: Mixed per-clip seams (clip1=cut, clip2=dissolve -> fade) + J-cut (starts early at 4.2s before visual cut at 5s)
       // and L-cut (starts at 2.5s and trails past visual cut at 5s using matched durationMs fallback)
       const mixed = await runTimelineCase(
-        [
+        '14.65', [
           { id: 'c1', nodeId: '99999999-0001-4000-8000-000000000001', label: '镜1', inSec: 0, outSec: 5, durationSec: 5, transition: 'cut' },
           { id: 'c2', nodeId: '99999999-0002-4000-8000-000000000002', label: '镜2', inSec: 0, outSec: 5, durationSec: 5, transition: 'cut' },
           { id: 'c3', nodeId: '99999999-0003-4000-8000-000000000003', label: '镜3', inSec: 0, outSec: 5, durationSec: 5, transition: 'dissolve' },
@@ -4935,7 +5021,7 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
 
       // Case 2: Legacy fallback — clip 0 sets fade while clips 1..2 leave transition undefined
       const legacy = await runTimelineCase(
-        [
+        '14.30', [
           { id: 'c1', nodeId: '99999999-0001-4000-8000-000000000001', label: '镜1', inSec: 0, outSec: 5, durationSec: 5, transition: 'fade' },
           { id: 'c2', nodeId: '99999999-0002-4000-8000-000000000002', label: '镜2', inSec: 0, outSec: 5, durationSec: 5 },
           { id: 'c3', nodeId: '99999999-0003-4000-8000-000000000003', label: '镜3', inSec: 0, outSec: 5, durationSec: 5 },
@@ -5149,5 +5235,200 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
+  })
+})
+
+describe('Studio film editing and execution boundaries', () => {
+  it('T09 projects all 17 shots and three separate voice takes without a write, then materializes once', async () => {
+    const legacyShots = Array.from({length:17},(_,i)=>({id:'shot-'+i, ordinal:i, spec:{},status:'ready',active_take_id:null}))
+    const legacyLines = [1,3,8].map((i)=>({id:'line-'+i,shot_id:'shot-'+i,ordinal:i,text:'句'+i,active_take_id:'voice-'+i}))
+    const db=createMemoryWorkflowDb({legacyShots,legacyLines})
+    const store=new StudioWorkflowStore(db.pool)
+    const graph=await store.getGraph(USER_ID,PROJECT_ID)
+    assert.equal(db.sqlLog.some(sql=>/^(INSERT|UPDATE|DELETE)/.test(sql)),false)
+    assert.equal(graph.nodes.filter(n=>n.kind==='gen_video').length,17)
+    assert.deepEqual(graph.nodes.filter(n=>n.kind==='gen_tts').map(n=>n.activeTakeId),legacyLines.map(l=>l.active_take_id))
+    const ids=graph.nodes.map(n=>n.id)
+    assert.equal(new Set(ids).size,ids.length)
+    for(let i=0;i<2;i++) {
+      const result=await store.patchGraph(USER_ID,PROJECT_ID,{expectedNodeIds:ids})
+      assert.deepEqual(new Set(result.nodes.map(n=>n.id)),new Set(ids))
+    }
+  })
+  it('T09 dragging one projected node keeps the full film, clearing all nodes does not recreate it', async () => {
+    const db = createMemoryWorkflowDb({
+      legacyShots: [{ id: 's1', ordinal: 0, spec: {}, status: 'ready', active_take_id: null }],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const preview = await store.getGraph(USER_ID, PROJECT_ID)
+    const { id, kind } = preview.nodes.find(n => n.kind === 'gen_video')!
+    const edited = await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [{ id, kind, position: { x: 11, y: 22 } }],
+    })
+    assert.deepEqual(new Set(edited.nodes.map(n=>n.id)), new Set(preview.nodes.map(n=>n.id)))
+    assert.equal(edited.nodes.find(n=>n.id === id)?.position.x, 11)
+    assert.equal(edited.edges.length, preview.edges.length)
+    await store.patchGraph(USER_ID, PROJECT_ID, { deleteNodeIds: edited.nodes.map(n=>n.id) })
+    assert.equal((await store.getGraph(USER_ID, PROJECT_ID)).nodes.length, 0)
+  })
+  it('T11 restores a saved explicit empty timeline as a new revision and refuses stale writes',async()=>{
+    const db=createMemoryWorkflowDb()
+    const store=new StudioWorkflowStore(db.pool)
+    await store.patchGraph(USER_ID,PROJECT_ID,{upsertNodes:[{id:CMP_ID,kind:'compose_cut'}]})
+    const initial=await store.patchGraph(USER_ID,PROJECT_ID,{expectedRevisionId:null,timeline:{
+      composeNodeId:CMP_ID,clips:[],audioTracks:[],clipMode:'manual',audioMode:'manual',
+      keepVideoAudio:false,clipAudioGainDb:-12,exportMode:'timeline',resolution:'vertical',subtitles:'srt'}})
+    assert.ok(initial.timeline.revisionId)
+    assert.equal(initial.timeline.editedBy,'user')
+    const second=await store.patchGraph(USER_ID,PROJECT_ID,{timeline:{...initial.timeline,resolution:'720p'}})
+    assert.notEqual(initial.timeline.revisionId,second.timeline.revisionId)
+    await assert.rejects(store.patchGraph(USER_ID,PROJECT_ID,{timeline:initial.timeline}),{code:'STUDIO_REVISION_CHANGED'})
+    const restored=await store.patchGraph(USER_ID,PROJECT_ID,{
+      expectedRevisionId:second.timeline.revisionId,restoreRevisionId:initial.timeline.revisionId})
+    assert.equal(restored.timeline.resolution,'vertical')
+    assert.equal(restored.timeline.keepVideoAudio,false)
+    assert.equal(restored.timeline.audioMode,'manual')
+    assert.equal(restored.timeline.clipAudioGainDb,-12)
+    assert.equal(restored.cutHistory?.length,3)
+    await assert.rejects(enqueueWorkflowRun({pool:db.pool,store,userId:USER_ID,projectId:PROJECT_ID,
+      mode:'single',nodeId:CMP_ID,expectedRevisionId:second.timeline.revisionId}),{code:'STUDIO_REVISION_CHANGED'})
+    assert.equal(db.tasks.size,0)
+    assert.notEqual(initial.timeline.revisionId,restored.timeline.revisionId)
+    assert.notEqual(second.timeline.revisionId,restored.timeline.revisionId)
+    await assert.rejects(store.patchGraph(USER_ID,PROJECT_ID,{expectedRevisionId:restored.timeline.revisionId,
+      restoreRevisionId:IMGA_ID}),{code:'NOT_FOUND'})
+    await assert.rejects(store.patchGraph(USER_ID,PROJECT_ID,{timeline:{...restored.timeline,clips:Array(41).fill({})}}),
+      {code:'STUDIO_CUT_CAPACITY'})
+  })
+  it('T15 recognizes an operation replay and rejects an enlarged request with the same key',async()=>{
+    const db=createMemoryWorkflowDb()
+    const store=new StudioWorkflowStore(db.pool)
+    await store.patchGraph(USER_ID,PROJECT_ID,{upsertNodes:[{id:P1_ID,kind:'source_prompt',config:{text:'test'}}]})
+    const request={pool:db.pool,store,userId:USER_ID,projectId:PROJECT_ID,mode:'single' as const,nodeId:P1_ID,operationId:IMGA_ID}
+    await assert.rejects(enqueueWorkflowRun({...request,receiptOnly:true}),{code:'STUDIO_RECEIPT_MISSING'})
+    assert.equal(db.sqlLog.some(q=>q.startsWith('INSERT INTO studio_run_receipts')), false)
+    const receipt=await enqueueWorkflowRun(request)
+    assert.deepEqual(await enqueueWorkflowRun({...request,receiptOnly:true}),receipt)
+    assert.deepEqual(await enqueueWorkflowRun(request),receipt)
+    await assert.rejects(enqueueWorkflowRun({...request,mode:'downstream'}),{code:'STUDIO_OPERATION_CHANGED'})
+    assert.equal(db.sqlLog.filter(q=>q.startsWith('INSERT INTO studio_run_receipts')).length,1)
+  })
+  it('T21 runs candidates but does not implicitly choose A or allow charging downstream', async()=>{
+    const db=createMemoryWorkflowDb()
+    const store=new StudioWorkflowStore(db.pool)
+    await store.patchGraph(USER_ID,PROJECT_ID,{upsertNodes:[
+      {id:IMGA_ID,kind:'source_prompt',config:{text:'a'}},{id:IMGB_ID,kind:'source_prompt',config:{text:'b'}},
+      {id:CMP_ID,kind:'compare_select',config:{selectedSlot:''}},{id:VID1_ID,kind:'gen_video',config:{mode:'t2v'}}],
+      upsertEdges:[{sourceNodeId:IMGA_ID,sourcePort:'text',targetNodeId:CMP_ID,targetPort:'in_a'},
+        {sourceNodeId:IMGB_ID,sourcePort:'text',targetNodeId:CMP_ID,targetPort:'in_b'},
+        {sourceNodeId:CMP_ID,sourcePort:'out',targetNodeId:VID1_ID,targetPort:'text'}]})
+    const input={pool:db.pool,store,userId:USER_ID,projectId:PROJECT_ID}
+    const receipt=await enqueueWorkflowRun({...input,mode:'dirty'})
+    assert.deepEqual(new Set(receipt.immediateNodeIds),new Set([IMGA_ID,IMGB_ID]))
+    assert.equal(db.tasks.size,0)
+    await assert.rejects(enqueueWorkflowRun({...input,mode:'single',nodeId:VID1_ID}),{code:'STUDIO_SELECTION_REQUIRED'})
+    await store.patchGraph(USER_ID,PROJECT_ID,{upsertNodes:[{id:CMP_ID,config:{selectedSlot:'in_b'}}]})
+    await enqueueWorkflowRun({...input,mode:'single',nodeId:CMP_ID})
+    assert.equal(db.nodes.get(CMP_ID)?.output_data?.sourceNodeId,IMGB_ID)
+  })
+  it('T05 fingerprints the selected branch and active take, not queue progress or unrelated layout',async()=>{
+    const db=createMemoryWorkflowDb()
+    const store=new StudioWorkflowStore(db.pool)
+    const {nodes,edges}=await store.patchGraph(USER_ID,PROJECT_ID,{upsertNodes:[
+      {id:IMGA_ID,kind:'compose_cut'},{id:IMGB_ID,kind:'compose_cut'},{id:VID1_ID,kind:'gen_video'}],
+      upsertEdges:[{sourceNodeId:VID1_ID,sourcePort:'video',targetNodeId:IMGB_ID,targetPort:'video'}]})
+    assert.throws(()=>resolveExportNode(nodes,undefined),{code:'STUDIO_CUT_REQUIRED'})
+    const cut=resolveExportNode(nodes,IMGB_ID)
+    const key=()=>cutIdentity(cut,nodes,edges,{},'16:9')
+    const before=key()
+    nodes.find(n=>n.id===IMGA_ID)!.activeTakeId=P1_ID
+    cut.position.x+=150
+    cut.progress=76
+    assert.equal(key(),before)
+    nodes.find(n=>n.id===VID1_ID)!.activeTakeId=P1_ID
+    assert.notEqual(key(),before)
+    const settings={workflowTimeline:{exportMode:'timeline',resolution:'720p'}}
+    const render=renderOptions(cut,settings,{resolution:'vertical',subtitles:'srt'})
+    assert.equal((render.settings.workflowTimeline as {resolution:string}).resolution,'vertical')
+    assert.equal(settings.workflowTimeline.resolution,'720p')
+    assert.equal(render.node.config.editMode,'direct')
+  })
+})
+
+describe('T21 comparison receipts for downstream runs and export', () => {
+  function comparisonFixture() {
+    const db = createMemoryWorkflowDb({
+      nodes: [
+        { ...makeNodeRow(IMGA_ID, 'gen_video', 'A', {}, 'succeeded'),
+          active_take_id: IMGA_ID, output_data: { blobSha: 'a' } },
+        { ...makeNodeRow(IMGB_ID, 'gen_video', 'B', {}, 'succeeded'),
+          active_take_id: IMGB_ID, output_data: { blobSha: 'b' } },
+        makeNodeRow(CMP_ID, 'compare_select', '对比', {}),
+        makeNodeRow(VID1_ID, 'compose_cut', '成片', {}),
+      ],
+      edges: [
+        makeEdgeRow('e1', IMGA_ID, 'video', CMP_ID, 'in_a'),
+        makeEdgeRow('e2', IMGB_ID, 'video', CMP_ID, 'in_b'),
+        makeEdgeRow('e3', CMP_ID, 'out', VID1_ID, 'video'),
+      ],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const run = (nodeId: string) => enqueueWorkflowRun({
+      pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, mode: 'single', nodeId,
+    })
+    async function exportKey() {
+      const { nodes, edges } = await store.getGraph(USER_ID, PROJECT_ID)
+      return cutIdentity(resolveExportNode(nodes, VID1_ID), nodes, edges, {}, '16:9')
+    }
+    const blocked = async () => {
+      await assert.rejects(run(VID1_ID), { code: 'STUDIO_SELECTION_REQUIRED' })
+      await assert.rejects(exportKey(), { code: 'STUDIO_SELECTION_REQUIRED' })
+      assert.equal(db.tasks.size, 0)
+    }
+    return { db, run, exportKey, blocked, cmp: db.nodes.get(CMP_ID)! }
+  }
+
+  it('requires application after a switch and only reuses a proven legacy A', async () => {
+    const { db, run, exportKey, blocked, cmp } = comparisonFixture()
+    await assert.rejects(run(CMP_ID), { code: 'STUDIO_SELECTION_REQUIRED' })
+    cmp.config = { selectedSlot: 'in_a' }
+    await run(CMP_ID)
+    cmp.config = {}
+    delete cmp.output_data!.sourcePort // legacy output
+    const original = await exportKey()
+    db.nodes.get(IMGB_ID)!.output_data = { blobSha: 'new-b' }
+    assert.equal(await exportKey(), original)
+    cmp.config = { selectedSlot: '' }
+    await blocked()
+    cmp.config = { selectedSlot: 'in_b' }
+    await blocked()
+    await run(CMP_ID)
+    assert.equal(cmp.output_data?.blobSha, 'new-b')
+    assert.notEqual(await exportKey(), original)
+  })
+
+  it('rejects a rewire, replaced take or media, stale result and failed generation retaining an output', async () => {
+    const { db, run, blocked, cmp } = comparisonFixture()
+    cmp.config = { selectedSlot: 'in_a' }
+    await run(CMP_ID)
+    const source = db.nodes.get(IMGA_ID)!
+    source.active_take_id = P1_ID
+    await blocked()
+    source.active_take_id = IMGA_ID
+    source.output_data = { blobSha: 'another' }
+    await blocked()
+    source.output_data = { blobSha: 'a' }
+    source.stale = true
+    await blocked()
+    await assert.rejects(run(CMP_ID), { code: 'STUDIO_SELECTION_REQUIRED' })
+    source.stale = false
+    source.status = 'failed'
+    await blocked()
+    await assert.rejects(run(CMP_ID), { code: 'STUDIO_SELECTION_REQUIRED' })
+    source.status = 'succeeded'
+    Object.assign(db.nodes.get(IMGB_ID)!, { active_take_id: IMGA_ID, output_data: { blobSha: 'a' } })
+    db.edges.get('e1')!.source_node_id = IMGB_ID
+    db.edges.get('e2')!.source_node_id = IMGA_ID
+    await blocked()
   })
 })

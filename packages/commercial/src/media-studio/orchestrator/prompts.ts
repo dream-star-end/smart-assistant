@@ -1,5 +1,5 @@
-// OCV5-591 A2-1a — provider prompts are assembled by code (no LLM call): the shot spec plus every
-// locked bible descriptor, verbatim, so each shot carries the same character / scene description.
+// OCV5-591 A2-1a — provider prompts are assembled by code (no LLM call): the shot spec plus
+// its selected locked descriptors. Legacy shots without a cast list retain the whole bible.
 
 export interface BibleEntry {
   kind: 'character' | 'scene' | 'style'
@@ -11,6 +11,37 @@ export interface ShotSpecForPrompt {
   title?: string
   framing?: string
   action?: string
+  anchors?: string[]
+  exclude?: string[]
+  axis?: string
+  entry?: string
+  exit?: string
+  link?: string
+  avoid?: string[]
+  noText?: boolean
+  selection?: string
+}
+
+export function shotBible<T extends Pick<BibleEntry, 'name' | 'kind'>>(shot: ShotSpecForPrompt, bible: T[]): T[] {
+  const active = Array.isArray(shot.anchors) ? new Set(shot.anchors) : null
+  const excluded = new Set(Array.isArray(shot.exclude) ? shot.exclude : [])
+  const order = { character: 0, scene: 1, style: 2 }
+  return bible.filter(a => !excluded.has(a.name) && (!active || active.has(a.name)))
+    .sort((a, b) => order[a.kind] - order[b.kind] ||
+      (active ? shot.anchors!.indexOf(a.name) - shot.anchors!.indexOf(b.name) : 0))
+}
+
+/** The same blocking and end-pose instructions travel with the take into QA. */
+export function staging(shot: ShotSpecForPrompt, motion: boolean): string {
+  return [
+    shot.axis && `轴线与光源：${shot.axis}`,
+    shot.entry && `起始：${shot.entry}`,
+    motion && shot.exit && `收势：${shot.exit}`,
+    shot.link === 'relay' && '承接前镜动作方向与姿态',
+    shot.exclude?.length && `不可入画：${shot.exclude.join('、')}`,
+    shot.avoid?.length && `避免：${shot.avoid.join('、')}`,
+    shot.noText ? '画面不要文字' : shot.selection && '不绘制标题或字幕，交给后期',
+  ].filter(Boolean).join('；')
 }
 
 const ASPECT_WORDS: Record<string, string> = {
@@ -52,11 +83,12 @@ export function framePrompt(shot: ShotSpecForPrompt, bible: BibleEntry[], aspect
   const head = [
     shot.framing && `景别：${clip(shot.framing, 12)}`,
     shot.action && `画面：${clip(shot.action, 120)}`,
+    staging(shot, false),
   ]
     .filter(Boolean)
     .join('；')
   return clip(
-    `${head}。${ASPECT_WORDS[aspect] ?? ''}，电影感，真实光影。\n${bibleBlock(bible)}`,
+    `${head}。${ASPECT_WORDS[aspect] ?? ''}，电影感，真实光影。\n${bibleBlock(shotBible(shot, bible))}`,
     MAX_PROMPT,
   )
 }
@@ -74,6 +106,7 @@ export function videoPrompt(shot: ShotSpecForPrompt): string {
     [
       shot.action && `动作：${clip(shot.action, 120)}`,
       shot.framing && `镜头：${clip(shot.framing, 12)}`,
+      staging(shot, true),
       '运动自然连贯，保持角色外观不变',
     ]
       .filter(Boolean)

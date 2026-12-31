@@ -12,6 +12,9 @@ import { getOwnedTrack } from '../music/ownerTracks.js'
 import { voiceCustomOn } from '../providers/adapters/minimaxSpeech.js'
 import { studioFlowChannel } from '../providers/flowCapabilities.js'
 import type { MediaRequest } from '../providers/types.js'
+import { cutIdentity, resolveExportNode } from '../workflow/cutIdentity.js'
+import { forCut } from '../workflow/cutRevisions.js'
+import { StudioWorkflowStore } from '../workflow/store.js'
 import { enqueueStudioTask } from '../queue.js'
 import { STUDIO_MAX_TARGET_SEC, appendStudioEvent } from '../store.js'
 import { type AdvanceDeps, dispatchRequest } from './advance.js'
@@ -320,8 +323,8 @@ export function makeOrchestratorApi(
       const variant = parseVariant(body)
       if (!variant) throw new HttpError(400, 'BAD_REQUEST', 'resolution and subtitles are required')
       return inTx(pool, async (c) => {
-        const r = await c.query<{ status: string }>(
-          'SELECT status FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE',
+        const r = await c.query<{ status: string; aspect: string; settings: Record<string, unknown> }>(
+          'SELECT status, aspect, settings FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE',
           [projectId, userId],
         )
         const p = r.rows[0]
@@ -330,53 +333,49 @@ export function makeOrchestratorApi(
         if (!inputs) throw notFound()
         const vKey = variantKey(variant)
         // P0-4: support DAG compose_cut projects (0 legacy shots) as well as legacy storyboard films.
-        if (inputs.shots.length === 0) {
-          const dagFinal = await c.query<{
-            id: string
-            res: string | null
-            subs: string | null
-            vk: string | null
-          }>(
-            `SELECT id::text AS id, meta->>'resolution' AS res, meta->>'subtitles' AS subs, meta->>'variantKey' AS vk
-               FROM studio_takes
-              WHERE project_id = $1 AND owner_kind = 'final' AND status = 'succeeded'
-              ORDER BY created_at DESC LIMIT 1`,
-            [projectId],
-          )
-          const latest = dagFinal.rows[0]
-          if (!latest && p.status !== 'done') {
-            throw new HttpError(409, 'STUDIO_NOT_DONE', 'the film is not composed yet')
+        if (inputs.shots.length === 0 || body.composeNodeId !== undefined || body.revisionId !== undefined) {
+          const graph = await new StudioWorkflowStore(pool).loadTopology(c, projectId)
+          const cut = resolveExportNode(graph.nodes, body.composeNodeId)
+          const nodeId = cut.id
+          const settings = await forCut(c, projectId, p.settings, nodeId)
+          const revisionId = (settings.workflowTimeline as { revisionId?: string } | undefined)?.revisionId
+          if (body.revisionId !== undefined && revisionId !== body.revisionId) {
+            throw new HttpError(409, 'STUDIO_REVISION_CHANGED', '时间轴已变化，请重新确认导出。')
           }
-          if (
-            latest &&
-            (latest.vk === vKey ||
-              (latest.res === variant.resolution && latest.subs === variant.subtitles))
-          ) {
-            return { reused: true as const, takeId: latest.id }
+          const inputsKey = cutIdentity(cut, graph.nodes, graph.edges, settings, p.aspect, variant)
+          const exact = await c.query<{id:string}>(
+            `SELECT t.id::text AS id FROM studio_takes t
+             WHERE t.project_id=$1 AND t.owner_kind='final' AND t.owner_id=$2 AND t.status='succeeded'
+             AND t.meta->>'inputsKey'=$3 AND t.meta->>'variantKey'=$4
+             AND EXISTS (SELECT 1 FROM studio_blob_refs b WHERE b.user_id=$5 AND b.ref_kind='final'
+                 AND b.ref_id=t.id AND b.sha256=t.blob_sha)
+             AND (t.meta->>'srtSha' IS NULL OR EXISTS (SELECT 1 FROM studio_blob_refs s WHERE s.user_id=$5
+                 AND s.ref_kind='final' AND s.ref_id=t.id AND s.sha256=t.meta->>'srtSha'))
+             ORDER BY t.version DESC LIMIT 1`, [projectId,nodeId,inputsKey,vKey,userId])
+          const identity = body.deliveryReceiptVersion === 1 ? {nodeId, ...(revisionId ? {revisionId} : {})} : {}
+          if (exact.rows[0]) return {reused:true as const,takeId:exact.rows[0].id, ...identity}
+          if (cut.status === 'queued' || cut.status === 'running') {
+            const pending = await c.query<{rid:string}>(
+              `SELECT payload->>'runId' AS rid FROM studio_tasks WHERE project_id=$1
+                AND kind='workflow_node' AND status IN ('queued','leased') AND payload->>'nodeId'=$2
+                AND payload->>'inputsKey'=$3 LIMIT 1`, [projectId,nodeId,inputsKey])
+            const rid = pending.rows[0]?.rid
+            if (rid) return {queued:true as const,runId:rid,...identity}
+            throw new HttpError(409,'STUDIO_WORKFLOW_ACTIVE','此分支正在合成，请保留当前任务。')
           }
-          const cutNode = await c.query<{ id: string }>(
-            `SELECT id::text AS id FROM studio_workflow_nodes
-              WHERE project_id = $1 AND kind = 'compose_cut'
-              ORDER BY updated_at DESC LIMIT 1`,
-            [projectId],
-          )
-          if (!cutNode.rows[0]) {
-            throw new HttpError(409, 'STUDIO_NOT_DONE', 'the film is not composed yet')
+          if (!cut.activeTakeId && cut.status !== 'succeeded') {
+            throw new HttpError(409, 'STUDIO_NOT_DONE', '请先完成这个分支的首次合成。')
           }
-          const nodeId = cutNode.rows[0].id
           const runId = randomUUID()
           await c.query(
-            `UPDATE studio_workflow_nodes
-                SET config = config || $3::jsonb, status = 'queued', stale = FALSE,
-                    progress = 0, progress_label = '已入队等待导出', last_error = NULL, updated_at = NOW()
+            `UPDATE studio_workflow_nodes SET status = 'queued', progress = 0,
+              progress_label = '已入队等待导出', last_error = NULL, updated_at = NOW()
               WHERE id = $1 AND project_id = $2`,
-            [nodeId, projectId, JSON.stringify({ resolution: variant.resolution, subtitles: variant.subtitles })],
+            [nodeId,projectId],
           )
           await enqueueStudioTask(c, {
-            projectId,
-            kind: 'workflow_node',
-            idempotencyKey: `wf:${runId}:${nodeId}`,
-            payload: { nodeId, runId, cascadeIds: [nodeId] },
+            projectId, kind:'workflow_node', idempotencyKey:`wf:${runId}:${nodeId}`,
+            payload:{nodeId,runId,cascadeIds:[nodeId],inputsKey,exportVariant:variant},
           })
           await appendStudioEvent(c, projectId, 'compose.export_requested', {
             variantKey: vKey,
@@ -385,7 +384,7 @@ export function makeOrchestratorApi(
           })
           kick(projectId)
           return body.deliveryReceiptVersion === 1
-            ? { queued: true as const, nodeId, runId }
+            ? { queued: true as const, runId, ...identity }
             : { queued: true as const }
         }
         if (p.status !== 'done')

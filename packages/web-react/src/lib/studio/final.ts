@@ -36,7 +36,7 @@ export function filmKey(t: StudioTake): string {
 /** Composed films, newest first. */
 export function finalFilms(view: StudioProjectView): StudioTake[] {
   return view.takes
-    .filter((t) => t.ownerKind === 'final' && t.status === 'succeeded' && t.blobSha)
+    .filter((t) => t.ownerKind === 'final' && t.status === 'succeeded' && t.blobSha && !t.final?.detached)
     .sort((a, b) => b.version - a.version)
 }
 

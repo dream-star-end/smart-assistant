@@ -3,7 +3,7 @@
 // the CC BY credits (d14) and the project cost breakdown.
 
 import { Check, CircleAlert, Clapperboard, Download, RefreshCw } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useBlobUrl } from '../../../hooks/useBlobUrl'
 import { STUDIO_POLL_MS } from '../../../hooks/useStudioProject'
@@ -15,6 +15,7 @@ import {
   creditsText,
   failedFilm,
   filmFor,
+  filmKey,
   finalFilms,
   variantKey,
   variantOf,
@@ -28,7 +29,7 @@ import type {
   StudioProjectView,
   StudioTake,
 } from '../../../lib/studio/types'
-import type { WorkflowNode } from '../../../lib/studio/workflowTypes'
+import type { WorkflowNode, WorkflowTimeline } from '../../../lib/studio/workflowTypes'
 import type { AuthSession } from '../../../lib/types'
 import { useToast } from '../../ui'
 import { MediaThumb } from '../MediaThumb'
@@ -160,44 +161,207 @@ export const QA_ITEMS: Array<[string, string, (v: unknown) => string, (v: unknow
   ],
 ]
 
-export function FinalPage(props: {
+function asObject(raw: unknown): Record<string, unknown> | null {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null
+}
+
+function matchingReview(shown: StudioTake | null, raw: unknown) {
+  const review = asObject(raw)
+  if (!shown?.blobSha || !review || review.takeId !== shown.id || review.blobSha !== shown.blobSha) return null
+  if (shown.final?.revisionId && shown.final.revisionId !== review.revisionId) return null
+  if (!['pass', 'revise', 'fail', 'unverified'].includes(String(review.verdict))) return null
+  if (typeof review.summary !== 'string' || !review.summary.trim()) return null
+  return review
+}
+
+function ReviewCoverage({ review, qa, onSeek, onAsk }: {
+  review: Record<string, unknown> | null
+  qa: Record<string, unknown> | null
+  onSeek?: (sec: number) => void
+  onAsk?: (focus: string) => void
+}) {
+  const coverage = asObject(review?.coverage)
+  const points = Array.isArray(coverage?.sampleTimesSec)
+    ? coverage.sampleTimesSec.filter(p => typeof p === 'number' && Number.isFinite(p) && p >= 0)
+    : []
+  const videoSec = coverage?.videoDurationSec
+  const audioSec = coverage?.audioDurationSec
+  const proxy = review?.reviewMode === 'native_video'
+  const visual = proxy && typeof videoSec === 'number' && videoSec > 0
+    ? `视频抽样 · 前 ${videoSec.toFixed(1)} 秒`
+    : points.length > 0 ? `抽查 ${points.length} 帧（${points.join('、')} 秒）` : '画面范围未核实'
+  const heard = review?.audioInspected === true && (proxy || review.reviewMode === 'frames_and_audio')
+  const audio = qa?.hasAudio === false ? '文件无音轨' : heard
+    ? typeof audioSec === 'number' && audioSec > 0 ? `实听前 ${audioSec.toFixed(1)} 秒` : '已听音，范围未核实'
+    : '未核实声音'
+  const reviewed = review && review.verdict !== 'unverified' && (proxy || points.length > 0)
+  const status = !reviewed ? review?.autoPolished ? '返修待复核' : '尚未完成音画审片'
+    : review.verdict === 'pass' ? '抽查范围内通过' : '审片发现问题'
+  const issues = Array.isArray(review?.issues) ? review.issues.filter(v => typeof v === 'string') : []
+  const spans = Array.isArray(review?.recheckSpans) ? review.recheckSpans.flatMap(item => {
+    const span = asObject(item)
+    const n = span?.number
+    const start = span?.startSec
+    const end = span?.endSec
+    if (typeof n !== 'number' || !Number.isInteger(n) || n <= 0 ||
+      typeof start !== 'number' || !Number.isFinite(start) || start < 0 ||
+      typeof end !== 'number' || !Number.isFinite(end) || end <= start) return []
+    return [{ start, label: `第 ${n} 镜 · ${start}–${end} 秒` }]
+  }) : []
+  return (
+    <div className="space-y-1 text-meta break-words" data-testid="final-av-review">
+      <div className="font-medium">{status}</div>
+      <div className="st-cap">{reviewed ? `${visual} · ` : ''}{audio}</div>
+      {qa?.hasAudio === false && qa.audioExpected === true && (
+        <div className="text-warning-fg">需要声音但未检测到音轨，请检查配音或混音。</div>
+      )}
+      {review && (
+        <details open={review.verdict !== 'pass'}>
+          <summary className="cursor-pointer text-muted">查看审片说明</summary>
+          <p>{String(review.summary)}</p>
+          {issues.map((issue, i) => <p key={i}>{issue}</p>)}
+        </details>
+      )}
+      {(onSeek || onAsk) && (
+        <div className="flex flex-wrap gap-1">
+          {onSeek && spans.map(({ start, label }) => (
+            <button key={label} type="button" className="st-btn st-btn-sm max-md:min-h-11" onClick={() => onSeek(start)}>
+              定位{label}
+            </button>
+          ))}
+          {onAsk && (
+            <button
+              type="button"
+              className="st-btn st-btn-sm max-md:min-h-11"
+              title="只填写导演对话草稿，确认发送后才开始"
+              onClick={() => onAsk(spans.map(s => s.label).join('；'))}
+            >
+              请导演{review ? '复核' : '审片'}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+interface FinalPageProps {
   auth: AuthSession
   view: StudioProjectView
+  preferredComposeId?: string
+  onComposeChange?: (id: string) => void
+  onAskReview?: (nodeId: string, prompt: string) => void
   onOpenBoard: () => void
   /** A reload that does not overlap one in flight (useStudioProject.refresh). */
   onReload?: () => void
-  /** Workflow projects keep status='draft' even after compose_cut succeeds; re-compose via workflow. */
+  /** Run the first compose only. Later variants go through the same scoped export API. */
   onRecomposeWorkflow?: (spec: {
     resolution: ExportResolution
     subtitles: ExportSubtitles
+    composeNodeId?: string
+    revisionId?: string
   }) => Promise<void> | void
-}) {
-  const { auth, view } = props
+}
+
+/** Pin the branch when the user chooses it. Never let another branch's newer
+ * take stand in for this branch's preview, download or pending export. */
+export function FinalPage(props: FinalPageProps) {
+  const { view } = props
+  const [pick, setPick] = useState<{ projectId: string; id: string }>()
+  const cuts = view.workflow?.nodes.filter(n => n.kind === 'compose_cut' &&
+    (!view.shots.length || view.project.settings?.workflowMaterialized === true ||
+      view.takes.some(t => t.ownerKind === 'final' && t.ownerId === n.id && !t.final?.detached))) ?? []
+  const chosenId = pick?.projectId === view.project.id ? pick.id
+    : props.preferredComposeId ?? view.workflow?.timeline?.composeNodeId
+  const selected = cuts.find(n => n.id === chosenId) ?? (cuts.length === 1 && !chosenId ? cuts[0] : undefined)
+  const chooser = cuts.length && (cuts.length > 1 || !selected) ? (
+    <label className="flex min-w-0 items-center gap-2 text-meta">
+      成片分支
+      <select
+        aria-label="成片分支"
+        className="min-w-0 max-w-full flex-1 rounded-lg border border-border-control bg-surface px-2 py-1.5 text-fg max-md:min-h-11 max-md:text-base"
+        value={selected?.id ?? ''}
+        onChange={e => {
+          const id = e.currentTarget.value
+          setPick({ id, projectId: view.project.id })
+          props.onComposeChange?.(id)
+        }}
+      >
+        {!selected && <option value="" disabled>选择要查看或导出的分支</option>}
+        {cuts.map((node, i) => <option key={node.id} value={node.id}>{i + 1} · {node.label}</option>)}
+      </select>
+    </label>
+  ) : null
+  if (chooser && !selected) return <div className="p-3">{chooser}</div>
+  // Export checks the selected cut's revision, not the project-wide last save.
+  // A save on another branch must not reset this branch's picker or pending job.
+  const head = view.workflow?.timeline
+  const timeline = selected && head?.composeNodeId !== selected.id
+    ? view.workflow?.branchTimelines?.[selected.id] : head
+  return <BranchFinalPage
+    {...props}
+    key={`${props.auth.snapshot().epoch}:${view.project.id}:${selected?.id ?? 'legacy'}:${timeline?.revisionId ?? ''}`}
+    branch={selected}
+    timeline={timeline}
+    chooser={chooser}
+  />
+}
+
+function BranchFinalPage(props: FinalPageProps & { branch?: WorkflowNode; timeline?: WorkflowTimeline; chooser: React.ReactNode }) {
+  const { auth, view, timeline } = props
+  const { branch } = props
+  const branchView = useMemo(() => branch ? {
+    ...view,
+    takes: view.takes.filter(t => t.ownerKind !== 'final' || t.ownerId === branch.id || t.id === branch.activeTakeId),
+  } : view, [view, branch])
+  const live = useRef(false)
+  const player = useRef<HTMLVideoElement>(null)
+  useEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
+  const current = (epoch: number) => live.current && auth.snapshot().epoch === epoch
+  const scope: { composeNodeId?: string; revisionId?: string } = branch ? {
+    composeNodeId: branch.id,
+    ...(timeline?.revisionId ? { revisionId: timeline.revisionId } : {}),
+  } : {}
   const isWorkflowProject = Boolean(view.workflow && view.shots.length === 0)
   const hasWorkflowCompose = Boolean(
     view.workflow?.nodes.some((n) => n.kind === 'compose_cut'),
   )
   const films = useMemo(() => {
-    const base = finalFilms(view)
+    const base = finalFilms(branchView)
+    if (branch) {
+      const active = base.find(t => t.id === branch.activeTakeId)
+      return active ? [active, ...base.filter(t => t !== active)] : base
+    }
     if (base.length > 0 || !view.workflow) return base
     const composeNodes = view.workflow.nodes.filter((n) => n.kind === 'compose_cut')
     const out: StudioTake[] = []
     for (const node of composeNodes) {
       const byActive = node.activeTakeId
-        ? view.takes.find((t) => t.id === node.activeTakeId && t.status === 'succeeded' && t.blobSha)
+        ? view.takes.find((t) => t.id === node.activeTakeId && t.status === 'succeeded' && t.blobSha && !t.final?.detached)
         : undefined
       if (byActive) {
         out.push(byActive)
         continue
       }
       const latestNodeTake = view.takes
-        .filter((t) => t.ownerId === node.id && t.status === 'succeeded' && t.blobSha)
+        .filter((t) => t.ownerId === node.id && t.status === 'succeeded' && t.blobSha && !t.final?.detached)
         .sort((a, b) => b.version - a.version)[0]
       if (latestNodeTake) out.push(latestNodeTake)
     }
     return out.sort((a, b) => b.version - a.version)
-  }, [view])
+  }, [branchView, branch, view])
   const latest = films[0] ?? null
+  const readyForFirst = Boolean(!latest && branch && props.onRecomposeWorkflow &&
+    (!branch.config.editMode || branch.config.editMode === 'direct') &&
+    view.project.status !== 'paused' && view.project.status !== 'canceled' &&
+    view.project.status !== 'awaiting_user' && view.project.status !== 'planning' &&
+    view.workflow?.edges.some(e => e.targetNodeId === branch.id && e.targetPort === 'video') &&
+    view.workflow.edges.filter(e => e.targetNodeId === branch.id).every(e =>
+      view.workflow?.nodes.some(n => n.id === e.sourceNodeId && n.status === 'succeeded' && !n.stale)))
+  const branchRunning = branch?.status === 'running' || branch?.status === 'queued'
   const cards = useMemo(
     () => [...view.shots].sort((a, b) => a.ordinal - b.ordinal).map((s) => shotCard(view, s)),
     [view],
@@ -207,8 +371,18 @@ export function FinalPage(props: {
     [view.takes, view.workflow?.nodes],
   )
   // The picker starts on the newest film's own format (FE-6).
-  const [res, setRes] = useState<ExportResolution>(() => variantOf(latest).resolution)
-  const [subs, setSubs] = useState<ExportSubtitles>(() => variantOf(latest).subtitles)
+  const [res, setRes] = useState<ExportResolution>(() => {
+    if (latest) return variantOf(latest).resolution
+    if (branch && timeline?.composeNodeId === branch.id && timeline.exportMode === 'timeline') return timeline.resolution
+    const value = branch?.config?.resolution
+    return value === 'vertical' || value === '720p' ? value : '1080p'
+  })
+  const [subs, setSubs] = useState<ExportSubtitles>(() => {
+    if (latest) return variantOf(latest).subtitles
+    if (branch && timeline?.composeNodeId === branch.id && timeline.exportMode === 'timeline') return timeline.subtitles
+    const value = branch?.config?.subtitles
+    return value === 'srt' || value === 'none' ? value : 'burn'
+  })
   const key = variantKey({ resolution: res, subtitles: subs })
   /** Format → film the server said is current for it (an export answered `reused`). */
   const [reused, setReused] = useState<Record<string, ReusedFilm>>({})
@@ -227,15 +401,17 @@ export function FinalPage(props: {
     view.project.settings?.awaitingReason === 'compose_failed'
   const [retrying, setRetrying] = useState(false)
   const retryCompose = async () => {
+    const epoch = auth.snapshot().epoch
     setRetrying(true)
     try {
       await studioApi.approve(auth, view.project.id)
+      if (!current(epoch)) return
       toast('已让导演助手重新合成成片，免费', 'success')
       props.onReload?.()
     } catch (err) {
-      toast(studioErrorText(err), 'error')
+      if (current(epoch)) toast(studioErrorText(err), 'error')
     } finally {
-      setRetrying(false)
+      if (current(epoch)) setRetrying(false)
     }
   }
   // Once the film goes back to the director (e.g. new music), earlier answers are stale.
@@ -247,10 +423,17 @@ export function FinalPage(props: {
   }, [canRecompose])
 
   const film = filmFor(films, key, reused[key], asked[key])
-  const composing = composingFilm(view, key)
+  const composing = composingFilm(branchView, key)
+  // A completed render invalidated by a concurrent edit isn't a failed job,
+  // but it must end the wait instead of polling for a take we'll never adopt.
+  const after = asked[key]
+  const archived = !composing && after !== undefined && branchView.takes.some(t =>
+    t.ownerKind === 'final' && t.version > after && t.final?.detached && filmKey(t) === key &&
+    (!film || t.version > film.version))
   // A re-compose that failed (the project stays done) ends the wait and can be asked again (r1 P1).
-  const failed = composing ? null : failedFilm(view, key, asked[key])
-  const waiting = !film && (composing !== null || (asked[key] !== undefined && !failed))
+  const failed = composing ? null : failedFilm(branchView, key, asked[key]) ??
+    (asked[key] !== undefined && (branch?.status === 'failed' || branch?.status === 'canceled'))
+  const waiting = !film && (composing !== null || (after !== undefined && !failed && !archived))
   // A done project with nothing in flight is not polled; while a re-compose is only queued (its
   // take not created yet) keep the view fresh here, in case no push arrives (r1 P1).
   const { onReload } = props
@@ -264,11 +447,26 @@ export function FinalPage(props: {
   const shown = film ?? latest
   const url = useBlobUrl(auth, shown?.blobSha)
   const srtUrl = useBlobUrl(auth, film && subs === 'srt' ? film.final?.srtSha : null)
-  const qa = (shown?.qa ?? null) as Record<string, unknown> | null
+  const output = branch?.outputData
+  const selectedOutput = output && shown?.blobSha && output.takeId === shown.id && output.blobSha === shown.blobSha
+    ? output : null
+  const shownRevision = shown?.final?.revisionId ?? selectedOutput?.revisionId
+  const changed = branch?.stale || Boolean(scope.revisionId && shown && shownRevision !== scope.revisionId)
+  const qa = shown?.qa ?? shown?.final?.qa ?? asObject(selectedOutput?.qa)
+  const review = matchingReview(shown, shown?.final?.finalAvReview ?? selectedOutput?.finalAvReview)
+  const askReview = props.onAskReview
+  const available = QA_ITEMS.filter(([k]) => {
+    const value = qa?.[k]
+    if (k === 'moderation') return typeof value === 'boolean' || ['pass', 'review', 'fail'].includes(String(value))
+    return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number.isFinite(Number(value))
+  })
+  const unchecked = QA_ITEMS.filter(row => !available.includes(row)).map(([, label]) => label)
   const totalSec = useMemo(() => {
-    if (cards.length > 0) return cards.reduce((s, c) => s + c.seconds, 0)
+    if (typeof qa?.durationSec === 'number' && qa.durationSec > 0) return qa.durationSec
     if (shown?.durationMs && shown.durationMs > 0) return shown.durationMs / 1000
-    const tlClips = view.workflow?.timeline?.clips ?? []
+    if (cards.length > 0) return cards.reduce((s, c) => s + c.seconds, 0)
+    if (branch && timeline?.composeNodeId !== branch.id) return 0
+    const tlClips = timeline?.clips ?? []
     if (tlClips.length > 0) {
       return tlClips.reduce((sum, c) => {
         const span = c.outSec > c.inSec ? c.outSec - c.inSec : c.durationSec
@@ -290,7 +488,7 @@ export function FinalPage(props: {
       if (mediaSec > 0) return mediaSec
     }
     return 0
-  }, [cards, shown, view.workflow, view.takes])
+  }, [cards, shown, view.workflow, view.takes, branch, timeline, qa])
   const credits = shown?.final?.credits ?? []
   const creditsUrl = useMemo(() => {
     if (!credits.length || typeof URL.createObjectURL !== 'function') return null
@@ -308,30 +506,33 @@ export function FinalPage(props: {
 
   const exportFormat = async () => {
     if (busy) return
+    const epoch = auth.snapshot().epoch
     setBusy(true)
-    // Workflow projects compose via compose_cut rather than legacy /export when not status='done'.
-    if (hasWorkflowCompose && !done && props.onRecomposeWorkflow) {
+    if (readyForFirst && props.onRecomposeWorkflow) {
       try {
-        await props.onRecomposeWorkflow({ resolution: res, subtitles: subs })
-        toast('已按这个规格提交重新合成（免费），离开页面仍会在后台继续', 'success')
+        await props.onRecomposeWorkflow({ resolution: res, subtitles: subs, ...scope })
+        if (!current(epoch)) return
+        toast('已提交合成，离开页面仍会在后台继续', 'success')
         props.onReload?.()
       } catch (err) {
-        toast(studioErrorText(err), 'error')
+        if (current(epoch)) toast(studioErrorText(err), 'error')
       } finally {
-        setBusy(false)
+        if (current(epoch)) setBusy(false)
       }
       return
     }
     // After every attempt so far, failed ones included (code r2 P1): only a newer attempt can
     // end this wait, never the failure of an earlier one.
-    const at = view.takes
+    const at = branchView.takes
       .filter((t) => t.ownerKind === 'final')
       .reduce((m, t) => Math.max(m, t.version), 0)
     try {
       const out = await studioApi.requestExport(auth, view.project.id, {
         resolution: res,
         subtitles: subs,
+        ...scope,
       })
+      if (!current(epoch)) return
       if ('reused' in out)
         setReused((m) => ({ ...m, [key]: { takeId: out.takeId, latestId: latest?.id ?? null } }))
       else {
@@ -340,9 +541,9 @@ export function FinalPage(props: {
       }
       props.onReload?.()
     } catch (err) {
-      toast(studioErrorText(err), 'error')
+      if (current(epoch)) toast(studioErrorText(err), 'error')
     } finally {
-      setBusy(false)
+      if (current(epoch)) setBusy(false)
     }
   }
 
@@ -374,18 +575,22 @@ export function FinalPage(props: {
         <div className="st-row" style={{ gap: 10, flexWrap: 'wrap' }}>
           <b className="st-review-title">成片{shown ? ` v${shown.version}` : ''}</b>
           <span className="st-chip st-chip-dark tnum">
-            {view.project.aspect} · {view.project.fps}fps · {totalSec.toFixed(1)}s
+            {variantOf(shown).resolution === 'vertical' ? '9:16' : view.project.aspect} · {view.project.fps}fps · {totalSec.toFixed(1)}s
           </span>
           {qa && qa.passed === true ? (
             <span className="st-chip st-chip-dark st-chip-ok">
               <Check />
-              质量评估全部通过
+              文件检查通过
             </span>
+          ) : qa?.passed === false ? (
+            <span className="st-chip st-chip-dark st-chip-warn">文件检查发现异常</span>
           ) : null}
+          {shown && changed && <span className="st-chip st-chip-dark">有修改未导出</span>}
         </div>
         <div className="st-final-stage">
           {shown && url ? (
             <video
+              ref={player}
               className="st-final-video"
               src={url}
               controls
@@ -437,13 +642,29 @@ export function FinalPage(props: {
 
       <aside className="st-panel st-final-side" aria-label="成片信息">
         <div className="st-final-side-body">
+          {props.chooser}
           <div>
             <div className="st-label" style={{ marginBottom: 8 }}>
-              成片质量评估
+              成片检查
             </div>
-            {qa ? (
+            {shown ? (
+              <ReviewCoverage
+                review={review}
+                qa={qa}
+                onSeek={url ? sec => {
+                  if (!player.current) return
+                  player.current.currentTime = sec
+                  player.current.focus()
+                } : undefined}
+                onAsk={askReview && branch && selectedOutput ? focus => askReview(
+                  branch.id,
+                  `请只审查当前合成节点 ${branch.id} 的成片版本 ${shown.id}。版本如已变化，请先提醒我。${focus ? `重点复核修改和邻接切点：${focus}。` : ''}请报告实际看到和听到的范围、问题时间码和修改建议，不修改画布、不重拍。`,
+                ) : undefined}
+              />
+            ) : <div className="st-cap">成片合成后显示。</div>}
+            {qa && available.length > 0 && (
               <ul className="st-final-qa">
-                {QA_ITEMS.filter(([k]) => qa[k] !== undefined).map(([k, label, fmt, passes]) => (
+                {available.map(([k, label, fmt, passes]) => (
                   <li key={k} className={`st-row${passes(qa[k]) ? '' : ' st-qa-fail'}`}>
                     <span
                       className={`st-chip ${passes(qa[k]) ? 'st-chip-ok' : 'st-chip-warn'} st-qa-tick`}
@@ -457,8 +678,12 @@ export function FinalPage(props: {
                   </li>
                 ))}
               </ul>
-            ) : (
-              <div className="st-cap">成片合成后显示。</div>
+            )}
+            {shown && unchecked.length > 0 && (
+              <details className="st-cap mt-1">
+                <summary className="cursor-pointer">未检查项目（{unchecked.length}）</summary>
+                <div>{unchecked.join('、')}</div>
+              </details>
             )}
           </div>
           <div>
@@ -472,7 +697,7 @@ export function FinalPage(props: {
                   type="button"
                   aria-pressed={res === v}
                   onClick={() => setRes(v)}
-                  disabled={!latest}
+                  disabled={!latest && !readyForFirst}
                 >
                   {l}
                 </button>
@@ -485,7 +710,7 @@ export function FinalPage(props: {
                   type="button"
                   aria-pressed={subs === v}
                   onClick={() => setSubs(v)}
-                  disabled={!latest}
+                  disabled={!latest && !readyForFirst}
                 >
                   {l}
                 </button>
@@ -501,16 +726,16 @@ export function FinalPage(props: {
                 <Download />
                 下载 mp4
               </a>
-            ) : latest && canRecompose && !film && !waiting ? (
+            ) : (latest || readyForFirst) && canRecompose && !film && !waiting ? (
               <button
                 type="button"
                 className="st-btn st-btn-primary st-btn-lg st-final-dl"
                 onClick={() => void exportFormat()}
-                disabled={busy}
+                disabled={busy || branchRunning}
                 data-testid="final-export"
               >
                 <RefreshCw />
-                {busy ? '正在提交…' : '按这个规格合成（免费）'}
+                {busy ? '正在提交…' : branchRunning ? '正在合成…' : '按这个规格合成（免费）'}
               </button>
             ) : (
               <button
@@ -520,6 +745,17 @@ export function FinalPage(props: {
               >
                 {waiting ? <RefreshCw className="st-spin" /> : <Download />}
                 {waiting ? '正在按这个规格合成…' : '下载 mp4'}
+              </button>
+            )}
+            {film && changed && canRecompose && (
+              <button
+                type="button"
+                className="st-btn st-btn-lg st-final-dl"
+                disabled={busy || branchRunning}
+                onClick={() => void exportFormat()}
+              >
+                <RefreshCw />
+                {branchRunning ? '正在合成…' : '按当前剪辑重新合成'}
               </button>
             )}
             {film && subs === 'srt' && film.final?.srtSha ? (
@@ -541,7 +777,9 @@ export function FinalPage(props: {
               切换规格（分辨率、竖屏、字幕方式）会重新合成一次，免费，不收任何费用。
             </div>
             <div className="st-cap" style={{ marginTop: 4 }} data-testid="export-format-note">
-              {film
+              {archived
+                ? '合成期间剪辑有更新，已保留原版本。可按当前剪辑重新合成。'
+                : film
                 ? '下载已合成的版本。'
                 : failed && canRecompose
                   ? '上次按这个规格合成没有成功，可以再试一次（免费）。'

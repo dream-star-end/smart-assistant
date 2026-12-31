@@ -168,6 +168,22 @@ describe('final page export (OCV5-593 FE-6)', () => {
     )
   })
 
+  test('a late detached export stops waiting but never replaces the current film', async () => {
+    requestExport.mockResolvedValue({ queued: true })
+    const first = film({ id: 'current' })
+    const archived = film({ id: 'archived', key: '720p-burn', version: 2 })
+    archived.final!.detached = true
+    const { rerender } = render(<FinalPage auth={auth} view={view([first])} onOpenBoard={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: '720p' }))
+    await act(async () => { fireEvent.click(screen.getByTestId('final-export')) })
+    expect(screen.queryByTestId('final-export')).toBeNull()
+    rerender(<FinalPage auth={auth} view={view([first, archived])} onOpenBoard={() => {}} />)
+    expect(screen.getByTestId('export-format-note')).toHaveTextContent('已保留原版本')
+    expect(screen.getByText('成片 v1')).toBeInTheDocument()
+    expect(screen.queryByTestId('final-download')).toBeNull()
+    expect(screen.getByTestId('final-export')).toBeEnabled()
+  })
+
   test('a film being composed for the format shows as in progress', () => {
     const running = film({ id: 'r', key: 'vertical-burn', version: 2, status: 'running' })
     if (running.final) running.final = { ...running.final, variantKey: null }
@@ -192,6 +208,7 @@ describe('final page export (OCV5-593 FE-6)', () => {
 
   test('P0-5: workflow projects with a compose_cut node unlock format switching even when status is draft', async () => {
     const onRecomposeWorkflow = vi.fn(async () => {})
+    requestExport.mockResolvedValue({ queued: true })
     const wfView = view([film({ id: 'f-wf', ownerId: 'n-compose', key: '1080p-burn', version: 1 })], 'draft')
     wfView.workflow = {
       nodes: [
@@ -224,7 +241,109 @@ describe('final page export (OCV5-593 FE-6)', () => {
     await act(async () => {
       fireEvent.click(btn)
     })
-    expect(onRecomposeWorkflow).toHaveBeenCalledWith({ resolution: '720p', subtitles: 'burn' })
+    expect(requestExport).toHaveBeenCalledWith(auth, 'p', { resolution: '720p', subtitles: 'burn', composeNodeId: 'n-compose' })
+    expect(onRecomposeWorkflow).not.toHaveBeenCalled()
+  })
+
+  test('a new direct cut with all media ready uses the first-compose action without asking for a prior film', async () => {
+    const v = view([], 'draft')
+    v.workflow = {
+      nodes: [{ id: 'cut', kind: 'compose_cut', status: 'idle', config: {} }, { id: 'shot', kind: 'gen_video', status: 'succeeded' }],
+      edges: [{ sourceNodeId: 'shot', targetNodeId: 'cut', targetPort: 'video' }], timeline: {},
+    } as never
+    const onRecomposeWorkflow = vi.fn()
+    render(<FinalPage auth={auth} view={v} onRecomposeWorkflow={onRecomposeWorkflow} onOpenBoard={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: '竖屏 9:16' }))
+    await act(async () => { fireEvent.click(screen.getByTestId('final-export')) })
+    expect(onRecomposeWorkflow).toHaveBeenCalledWith({ resolution: 'vertical', subtitles: 'burn', composeNodeId: 'cut' })
+    expect(requestExport).not.toHaveBeenCalled()
+  })
+
+  test('branch selection pins the visible film, its review and its exported revision', async () => {
+    const a = film({ id: 'fa', ownerId: 'a', version: 9 })
+    a.final!.revisionId = 'a-saved'
+    const b = film({ id: 'fb', ownerId: 'b', version: 2 })
+    const v = view([a, b])
+    const review = {
+      verdict: 'pass', summary: '第 2 镜接缝正常', takeId: 'fb', blobSha: b.blobSha,
+      reviewMode: 'frames_and_audio', audioInspected: true, coverage: { sampleTimesSec: [0.1, 3.5], audioDurationSec: 3.5 },
+    }
+    v.workflow = {
+      nodes: [a, b].map(t => ({
+        id: t.ownerId, kind: 'compose_cut', activeTakeId: t.id, label: t.id,
+        outputData: { takeId: t.id, blobSha: t.blobSha, finalAvReview: review },
+      })),
+      edges: [], timeline: { composeNodeId: 'b', revisionId: 'r1' },
+      branchTimelines: { a: { composeNodeId: 'a', revisionId: 'a-saved' } },
+    } as never
+    const onComposeChange = vi.fn()
+    requestExport.mockResolvedValue({ queued: true })
+    render(<FinalPage auth={auth} view={v} onComposeChange={onComposeChange} onOpenBoard={() => {}} />)
+    expect(screen.getByText('成片 v2')).toBeInTheDocument()
+    expect(screen.getByText('有修改未导出')).toBeInTheDocument()
+    expect(screen.getByTestId('final-av-review')).toHaveTextContent('抽查 2 帧')
+    expect(screen.getByTestId('final-av-review')).toHaveTextContent('实听前 3.5 秒')
+    fireEvent.click(screen.getByRole('button', { name: '720p' }))
+    await act(async () => { fireEvent.click(screen.getByTestId('final-export')) })
+    expect(requestExport).toHaveBeenCalledWith(auth, 'p', { composeNodeId: 'b', revisionId: 'r1', resolution: '720p', subtitles: 'burn' })
+    fireEvent.change(screen.getByRole('combobox', { name: '成片分支' }), { target: { value: 'a' } })
+    expect(onComposeChange).toHaveBeenCalledWith('a')
+    expect(screen.getByText('成片 v9')).toBeInTheDocument()
+    expect(screen.queryByText('有修改未导出')).toBeNull()
+    expect(screen.queryByText('第 2 镜接缝正常')).toBeNull()
+    expect(screen.getByTestId('final-av-review')).toHaveTextContent('尚未完成音画审片')
+    fireEvent.click(screen.getByRole('button', { name: '720p' }))
+    await act(async () => { fireEvent.click(screen.getByTestId('final-export')) })
+    expect(requestExport).toHaveBeenLastCalledWith(auth, 'p', {
+      composeNodeId: 'a', revisionId: 'a-saved', resolution: '720p', subtitles: 'burn',
+    })
+  })
+
+  test('without an explicit target, multiple cuts never silently export the newest one', () => {
+    const v = view([film({ id: 'fa', ownerId: 'a' }), film({ id: 'fb', ownerId: 'b', version: 3 })])
+    v.workflow = { nodes: ['a', 'b'].map(id => ({ id, label: id, kind: 'compose_cut' })), edges: [], timeline: {} } as never
+    render(<FinalPage auth={auth} view={v} onOpenBoard={() => {}} />)
+    expect(screen.getByRole('combobox', { name: '成片分支' })).toHaveValue('')
+    expect(screen.queryByTestId('final-download')).toBeNull()
+    expect(screen.queryByTestId('final-export')).toBeNull()
+  })
+
+  test('probe-only success is not a creative pass; a stale report cannot authorize the visible film', () => {
+    const t = film({ id: 'new', qa: { hasVideo: true, passed: true, hasAudio: false, audioExpected: true } })
+    t.final!.finalAvReview = { blobSha: 'wrong', takeId: 'new', verdict: 'pass', summary: '过期证据' }
+    const { rerender } = render(<FinalPage auth={auth} view={view([t])} onOpenBoard={() => {}} />)
+    expect(screen.getByText('文件检查通过')).toBeInTheDocument()
+    expect(screen.queryByText('质量评估全部通过')).toBeNull()
+    expect(screen.queryByText('过期证据')).toBeNull()
+    expect(screen.getByTestId('final-av-review')).toHaveTextContent('需要声音但未检测到音轨')
+    t.final!.finalAvReview = { blobSha: t.blobSha, takeId: t.id, verdict: 'unverified', autoPolished: true, summary: '返修第 2 镜' }
+    rerender(<FinalPage auth={auth} view={view([t])} onOpenBoard={() => {}} />)
+    expect(screen.getByTestId('final-av-review')).toHaveTextContent('返修待复核')
+  })
+
+  test('post-polish review is opt-in, scoped to this take and does not queue another export', async () => {
+    const t = film({ id: 'film', ownerId: 'cut' })
+    const late = film({ id: 'late', ownerId: 'cut', version: 10 })
+    late.final!.detached = true
+    t.final!.revisionId = 'rev'
+    t.final!.finalAvReview = {
+      verdict: 'unverified', autoPolished: true, takeId: t.id, blobSha: t.blobSha, revisionId: 'rev',
+      summary: '返修第 2 镜', recheckSpans: [{ number: 2, startSec: 3.5, endSec: 10 }],
+    }
+    const v = view([t, late])
+    v.workflow = {
+      nodes: [{ id: 'cut', kind: 'compose_cut', outputData: { takeId: t.id, blobSha: t.blobSha } }],
+      edges: [], timeline: { composeNodeId: 'cut', revisionId: 'rev' },
+    } as never
+    const onAskReview = vi.fn()
+    render(<FinalPage auth={auth} view={v} onAskReview={onAskReview} onOpenBoard={() => {}} />)
+    expect(screen.getByText('成片 v1')).toBeInTheDocument()
+    expect(onAskReview).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: /定位第 2 镜/ }))
+    expect(screen.getByLabelText('成片')).toHaveProperty('currentTime', 3.5)
+    fireEvent.click(screen.getByRole('button', { name: '请导演复核' }))
+    expect(onAskReview).toHaveBeenCalledWith('cut', expect.stringMatching(/film.*第 2 镜.*3.5–10 秒.*不重拍/))
+    expect(requestExport).not.toHaveBeenCalled()
   })
 
   test('a failed export request is reported and can be retried', async () => {

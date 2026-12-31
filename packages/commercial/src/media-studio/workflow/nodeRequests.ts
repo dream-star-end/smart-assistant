@@ -7,6 +7,7 @@ import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
 import { gptImageAdapter } from '../providers/adapters/gptImage.js'
 import { studioFlowChannel } from '../providers/flowCapabilities.js'
 import { type MediaInput, type MediaOp, type MediaProvider, MediaProviderError, type MediaRequest } from '../providers/types.js'
+import { workflowMusicRoute } from './audioNodes.js'
 import { clipDuration } from './visualRequest.js'
 import type { WorkflowNode, WorkflowNodeKind } from './types.js'
 import {
@@ -171,6 +172,11 @@ export function videoRequest({ node, inputs, projectAspect }: VisualInputs, sele
     .find((m) => (picked.model ? m.id === picked.model : m.isDefault))
   const maxSources = modelSpec?.maxSources ?? (modelSpec?.pricing?.mode === 'quote' ? 3 : 6)
 
+  // A queued graph can outlive the model selection that passed admission.
+  // Recheck the actual request, before the provider sees a forced r2v job.
+  if (inputs.firstFrame && inputs.refImages.length && studioFlowChannel(picked.provider.adapter)?.kind === 'video') {
+    throw new MediaProviderError('INVALID_INPUT', false, 'Flow 的首尾帧与参考图不能混接，请只保留首尾帧或只使用参考图。')
+  }
   const mediaInputs = videoSources(inputs, op, maxSources)
   const durationSec = clipDuration(node.config.durationSec, modelSpec, !!inputs.lastFrame)
 
@@ -256,33 +262,16 @@ export function speechRequest(
   }
 }
 
-function musicChannel(node: WorkflowNode, cap: Capabilities) {
-  const rawChannel = str(node.config.channel)
-  const channel: 'flow-music' | 'api' | undefined =
-    rawChannel === 'flow-music' || rawChannel === 'api'
-      ? rawChannel
-      : cap?.subscriptionMusic && cap.sharedAudio
-        ? 'flow-music'
-        : cap?.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)
-          ? 'api'
-          : undefined
-  return channel
-}
-
 export function musicRequest(node: WorkflowNode, prompt: string, cap: Capabilities): CreativeRequest {
-  const channel = musicChannel(node, cap)
-  const ready =
-    cap &&
-    ((channel === 'flow-music' && cap.subscriptionMusic && cap.sharedAudio) ||
-      (channel === 'api' && cap.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)) ||
-      (!channel && cap.engine))
-  if (!ready) {
+  const route = workflowMusicRoute(node.config.channel, cap)
+  if (!route) {
     throw new MediaProviderError(
       'STUDIO_PROVIDER_UNCONFIGURED',
       false,
       'AI 原创配乐通道未配置，可改用「曲库 / 原曲素材」节点选取背景音乐',
     )
   }
+  const { channel } = route
   const bpmNum = Number(node.config.bpm)
   const bpm = Number.isFinite(bpmNum) ? Math.max(40, Math.min(220, Math.round(bpmNum))) : undefined
   const instrumental = node.config.instrumental !== false
@@ -296,7 +285,7 @@ export function musicRequest(node: WorkflowNode, prompt: string, cap: Capabiliti
       ...(bpm ? { bpm } : {}),
       ...(lyrics ? { lyrics } : {}),
     },
-    sharedAudio: Boolean(cap.sharedAudio),
+    sharedAudio: channel !== undefined,
     progressLabel: '正在生成 AI 原创配乐...',
   }
 }

@@ -3,11 +3,11 @@
 // one-image Grok vision call sees, the prompt, strict parsing and the verdict. runQa (execute.ts)
 // does the IO.
 
-import { studioQaAttemptsOverride, type QaConfig } from '../../configRegistry/studioSettings.js'
 import sharp, { type OverlayOptions } from 'sharp'
 import { z } from 'zod'
+import { type QaConfig, studioQaAttemptsOverride } from '../../configRegistry/studioSettings.js'
 
-import type { BibleEntry, ShotSpecForPrompt } from './prompts.js'
+import { type BibleEntry, type ShotSpecForPrompt, staging } from './prompts.js'
 
 export type QaTarget = 'frame' | 'clip' | 'bible'
 export type QaOwnerKind = 'shot_frame' | 'shot_video' | 'bible'
@@ -262,6 +262,8 @@ export function buildQaPrompt(input: QaPromptInput): string {
     ? [
         input.shot.framing && `景别：${input.shot.framing}`,
         input.shot.action && `画面：${input.shot.action}`,
+        staging(input.shot, input.target === 'clip'),
+        input.shot.selection && `选片标准：${input.shot.selection}`,
       ]
         .filter(Boolean)
         .join('；')

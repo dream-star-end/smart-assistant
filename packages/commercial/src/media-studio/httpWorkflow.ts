@@ -19,7 +19,7 @@ import {
 } from './workflow/store.js'
 import type { DirectorReference } from './workflow/types.js'
 
-const WORKFLOW_RE = new RegExp(`^/projects/(${UUID})/workflow(?:/(run|apply-template))?$`)
+const WORKFLOW_RE = new RegExp(`^/projects/(${UUID})/workflow(?:/(run|receipt|apply-template))?$`)
 const WORKFLOW_NODE_TAKES_RE = new RegExp(`^/projects/(${UUID})/workflow/nodes/(${UUID})/takes$`)
 const WORKFLOW_NODE_SELECT_RE = new RegExp(
   `^/projects/(${UUID})/workflow/nodes/(${UUID})/select-take$`,
@@ -95,6 +95,7 @@ async function runWorkflow(
   { req, res, studio, user }: StudioRequest,
   store: StudioWorkflowStore,
   projectId: string,
+  lookup: boolean,
 ): Promise<void> {
   if (!studio.pool || !studio.providers)
     throw new HttpError(503, 'STUDIO_ORCHESTRATOR_OFF', 'workflow runner is not configured')
@@ -103,6 +104,7 @@ async function runWorkflow(
     body.mode === 'single' || body.mode === 'downstream' || body.mode === 'dirty'
       ? body.mode
       : 'dirty'
+  const receiptOnly = lookup || body.receiptOnly === true
   const nodeId = typeof body.nodeId === 'string' ? body.nodeId : undefined
   const nodeIds = Array.isArray(body.nodeIds)
     ? body.nodeIds.filter((x): x is string => typeof x === 'string')
@@ -118,9 +120,13 @@ async function runWorkflow(
     nodeId,
     nodeIds,
     restrictToNodeIds: body.restrictToNodeIds === true,
+    ...(body.expectedRevisionId !== undefined ? { expectedRevisionId: body.expectedRevisionId === null
+      ? null : typeof body.expectedRevisionId === 'string' ? body.expectedRevisionId : '' } : {}),
+    receiptOnly,
+    ...(body.operationId !== undefined ? {operationId: typeof body.operationId === 'string' ? body.operationId : ''} : {}),
   })
-  studio.orchestrator?.kick(projectId)
-  sendJson(res, 202, result)
+  if (!receiptOnly) studio.orchestrator?.kick(projectId)
+  sendJson(res, receiptOnly ? 200 : 202, result)
 }
 
 async function handleGraph(ctx: StudioRequest, projectId: string, action?: string): Promise<void> {
@@ -149,7 +155,9 @@ async function handleGraph(ctx: StudioRequest, projectId: string, action?: strin
     sendJson(res, 200, await store.applyTemplate(uid, projectId, templateId, replace))
     return
   }
-  if (action === 'run' && method === 'POST') return runWorkflow(ctx, store, projectId)
+  if ((action === 'run' || action === 'receipt') && method === 'POST') {
+    return runWorkflow(ctx, store, projectId, action === 'receipt')
+  }
   throw notFound()
 }
 

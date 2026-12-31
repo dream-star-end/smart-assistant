@@ -39,6 +39,7 @@ import {
   retryStudioTask,
 } from '../media-studio/queue.js'
 import { StudioStore } from '../media-studio/store.js'
+import { enqueueWorkflowRun } from '../media-studio/workflow/runner.js'
 import { StudioWorkflowStore } from '../media-studio/workflow/store.js'
 import { prepareDirectorReferences } from '../media-studio/workflow/directorAttachments.js'
 import { resetTestSchemaForTest } from './helpers/db.js'
@@ -317,6 +318,182 @@ describe('media studio store (0324)', () => {
     )
     assert.match(def.rows[0]!.d, /'media_studio'/)
     assert.match(def.rows[0]!.d, /'muse_media'/)
+  })
+
+  test('film list: a previous export remains playable during work; covers and duration require owned media', async (t) => {
+    if (skip(t)) return
+    const store = new StudioStore(getPool())
+    const uid = await user()
+    const other = await user()
+    const project = await store.createProject(uid, { targetSec: 30 })
+    const video = randomUUID()
+    const image = randomUUID()
+    const root = await mkdtemp(path.join(tmpdir(), 'oc-studio-film-list-'))
+    try {
+      const blobs = blobStore(root)
+      const poster = await blobs.put({
+        userId: BigInt(uid), mime: 'image/png', source: Buffer.from('poster'), maxBytes: 80,
+        ref: { kind: 'take', id: image },
+      })
+      const film = await blobs.put({
+        userId: BigInt(uid), mime: 'video/mp4', source: Buffer.from('film'), maxBytes: 80,
+        ref: { kind: 'final', id: video },
+      })
+      await query(
+        `INSERT INTO studio_workflow_nodes(id, project_id, kind, status, stale) VALUES
+          (gen_random_uuid(),$1,'gen_video','succeeded',FALSE),
+          (gen_random_uuid(),$1,'gen_video','running',FALSE),
+          (gen_random_uuid(),$1,'gen_video','failed',FALSE),
+          (gen_random_uuid(),$1,'compose_cut','succeeded',TRUE)`,
+        [project.id],
+      )
+      await query(
+        `INSERT INTO studio_takes(id,project_id,owner_kind,owner_id,version,provider,op,status,blob_sha,meta,created_at)
+         VALUES
+          ($2,$1,'bible',gen_random_uuid(),1,'test','image.generate','succeeded',$3,'{}',now()),
+          ($4,$1,'final',$1,1,'test','compose','succeeded',$5,'{"durationMs":30000,"qa":{"durationSec":12.25}}',now()),
+          (gen_random_uuid(),$1,'final',$1,2,'test','compose','succeeded',$5,'{"detached":true}',now()+interval '1 second')`,
+        [project.id, image, poster.sha, video, film.sha],
+      )
+      const page = await store.listProjects(uid)
+      assert.equal(page.projects[0]?.status, 'draft')
+      assert.deepEqual(page.projects[0]?.summary, {
+        shotCount: 3, readyCount: 1, running: 1, failed: 1, stale: true,
+        filmTakeId: video, version: 1, durationMs: 12250, coverSha: poster.sha,
+      })
+      assert.deepEqual((await store.listProjects(other)).projects, [])
+      // Stale take metadata is not authority: the files still exist but are no longer ours.
+      await query('UPDATE studio_blob_refs SET user_id=$2 WHERE user_id=$1', [uid, other])
+      const revoked = (await store.listProjects(uid)).projects[0]!.summary!
+      assert.equal(revoked.coverSha, null)
+      assert.equal(revoked.filmTakeId, null)
+      assert.equal(revoked.durationMs, null)
+      assert.deepEqual((await store.listProjects(other)).projects, [])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test('legacy films: read-only projection, first edit, concurrent CAS and immutable restore', async (t) => {
+    if (skip(t)) return
+    const store = new StudioStore(getPool())
+    const workflow = new StudioWorkflowStore(getPool())
+    const uid = await user()
+    const p = await store.createProject(uid, { brief: '17 shots, 3 lines' })
+    const take = randomUUID()
+    await query(
+      `INSERT INTO studio_shots(id, project_id, ordinal, status, active_take_id)
+       SELECT gen_random_uuid(), $1, n, CASE WHEN n=16 THEN 'ready' ELSE 'planned' END,
+              CASE WHEN n=16 THEN $2::uuid END FROM generate_series(0,16) n`,
+      [p.id, take],
+    )
+    await query(
+      `INSERT INTO studio_lines(id,project_id,shot_id,ordinal,text)
+       SELECT gen_random_uuid(), project_id, id, ordinal, 'line ' || ordinal FROM studio_shots
+       WHERE project_id=$1 AND ordinal IN (0,8,16)`, [p.id],
+    )
+    await query(
+      `INSERT INTO studio_takes(id,project_id,owner_kind,owner_id,version,provider,op,status,blob_sha)
+       SELECT $2,project_id,'shot_video',id,1,'test','video.from_image','succeeded',repeat('a',64)
+       FROM studio_shots WHERE project_id=$1 AND ordinal=16`, [p.id, take],
+    )
+    const persisted = async () => (await query<{ nodes: number; edges: number; revisions: number }>(
+      `SELECT (SELECT count(*)::int FROM studio_workflow_nodes WHERE project_id=$1) AS nodes,
+              (SELECT count(*)::int FROM studio_workflow_edges WHERE project_id=$1) AS edges,
+              (SELECT count(*)::int FROM studio_cut_revisions WHERE project_id=$1) AS revisions`, [p.id],
+    )).rows[0]!
+    const a = await workflow.getGraph(uid, p.id)
+    const b = await workflow.getGraph(uid, p.id)
+    const summary = (await store.listProjects(uid)).projects[0]!.summary!
+    assert.equal(summary.shotCount, 17)
+    assert.equal(summary.readyCount, 1)
+    assert.deepEqual(b.nodes.map(n => n.id), a.nodes.map(n => n.id))
+    assert.equal(a.nodes.filter(n => n.kind === 'gen_video').length, 17)
+    assert.equal(new Set(a.nodes.filter(n => n.kind === 'gen_tts').map(n => n.config.lineId)).size, 3)
+    assert.deepEqual(await persisted(), { nodes: 0, edges: 0, revisions: 0 })
+    const clip = a.nodes.find(n => n.kind === 'gen_video' && n.activeTakeId === take)!
+    const cut = a.nodes.find(n => n.kind === 'compose_cut')!
+    assert.ok(clip && cut)
+    const first = await workflow.patchGraph(uid, p.id, {
+      expectedRevisionId: null,
+      timeline: {
+        composeNodeId: cut.id, exportMode: 'timeline', resolution: 'vertical', subtitles: 'none',
+        clips: [{ id: 'last', label: 'Shot 17', nodeId: clip.id, takeId: take, inSec: 0, outSec: 5, durationSec: 5 }],
+        audioMode: 'manual', audioTracks: [], clipMode: 'manual',
+      },
+    })
+    const original = first.timeline.revisionId
+    assert.ok(original)
+    assert.deepEqual(await persisted(), { nodes: a.nodes.length, edges: a.edges.length, revisions: 1 })
+    const competing = await Promise.allSettled([2, 3].map(outSec => workflow.patchGraph(uid, p.id, {
+      expectedRevisionId: original,
+      timeline: { ...first.timeline, clips: [{ ...first.timeline.clips[0]!, outSec }] },
+    })))
+    assert.equal(competing.filter(r => r.status === 'fulfilled').length, 1)
+    const rejected = competing.find(r => r.status === 'rejected')
+    assert.ok(rejected && rejected.status === 'rejected')
+    assert.equal(rejected.reason.code, 'STUDIO_REVISION_CHANGED')
+    assert.equal(rejected.reason.status, 409)
+    const updated = (await workflow.getGraph(uid, p.id)).timeline
+    assert.ok(updated.revisionId && updated.revisionId !== original)
+    assert.ok([2, 3].includes(updated.clips[0]!.outSec))
+    const restore = { restoreRevisionId: original, expectedRevisionId: updated.revisionId }
+    const restored = await workflow.patchGraph(uid, p.id, restore)
+    assert.notEqual(restored.timeline.revisionId, updated.revisionId)
+    assert.notEqual(restored.timeline.revisionId, original)
+    assert.deepEqual(restored.timeline.clips, first.timeline.clips)
+    assert.equal(restored.timeline.audioMode, 'manual')
+    assert.deepEqual(restored.timeline.audioTracks, [])
+    assert.equal(restored.timeline.resolution, 'vertical')
+    await assert.rejects(workflow.patchGraph(uid, p.id, restore), { code: 'STUDIO_REVISION_CHANGED', status: 409 })
+    assert.deepEqual(await persisted(), { nodes: a.nodes.length, edges: a.edges.length, revisions: 3 })
+    const head = await workflow.getGraph(uid, p.id)
+    assert.equal(head.timeline.revisionId, restored.timeline.revisionId)
+    assert.equal(head.cutHistory?.length, 3)
+    const record = await query(
+      'SELECT parent_id,restored_from,take_ids FROM studio_cut_revisions WHERE id=$1 AND project_id=$2',
+      [head.timeline.revisionId, p.id],
+    )
+    assert.deepEqual(record.rows[0], { parent_id: updated.revisionId, restored_from: original, take_ids: [take] })
+    const unrelated = await store.createProject(uid, {})
+    await assert.rejects(workflow.patchGraph(uid, unrelated.id, {
+      expectedRevisionId: null, restoreRevisionId: original,
+    }), { status: 404 })
+  })
+
+  test('workflow receipts: racing submits share one result and lookup cannot submit or cross projects', async (t) => {
+    if (skip(t)) return
+    const pool = getPool()
+    const store = new StudioWorkflowStore(pool)
+    const projects = new StudioStore(pool)
+    const uid = await user()
+    const other = await user()
+    const p = await projects.createProject(uid, {})
+    const foreign = await projects.createProject(other, {})
+    const nodeId = randomUUID()
+    await store.patchGraph(uid, p.id, {
+      upsertNodes: [{ id: nodeId, kind: 'source_prompt', config: { text: 'first' } }],
+    })
+    await assert.rejects(store.patchGraph(other, foreign.id, {
+      upsertNodes: [{ id: nodeId, kind: 'source_prompt', config: { text: 'other' } }],
+    }), { status: 400 })
+    assert.equal((await store.getGraph(uid, p.id)).nodes[0]?.config.text, 'first')
+    const request = {
+      pool, store, userId: uid, projectId: p.id, mode: 'single' as const, nodeId,
+      operationId: randomUUID(),
+    }
+    const lookup = { ...request, receiptOnly: true }
+    await assert.rejects(enqueueWorkflowRun(lookup), { code: 'STUDIO_RECEIPT_MISSING' })
+    const [first, second] = await Promise.all([enqueueWorkflowRun(request), enqueueWorkflowRun(request)])
+    assert.deepEqual(second, first)
+    assert.deepEqual(await enqueueWorkflowRun(lookup), first)
+    await assert.rejects(enqueueWorkflowRun({ ...lookup, userId: other }), { status: 404 })
+    await assert.rejects(enqueueWorkflowRun({ ...lookup, userId: other, projectId: foreign.id }),
+      { code: 'STUDIO_RECEIPT_MISSING' })
+    await assert.rejects(enqueueWorkflowRun({ ...request, mode: 'downstream' }),
+      { code: 'STUDIO_OPERATION_CHANGED' })
+    const receipts = await query('SELECT operation_id FROM studio_run_receipts WHERE project_id=$1', [p.id])
+    assert.deepEqual(receipts.rows, [{ operation_id: request.operationId }])
   })
 
   test('project pages never skip rows that share a millisecond or a timestamp', async (t) => {

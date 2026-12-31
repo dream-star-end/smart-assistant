@@ -517,6 +517,7 @@ describe("WorkflowCanvas", () => {
     const edges = [
       makeEdge("e1", "n-prompt", "text", "n-img", "text"),
       makeEdge("e2", "n-img", "image", "n-cmp", "in_a"),
+      makeEdge("e3", "n-alt", "image", "n-cmp", "in_b"),
     ];
 
     render(
@@ -524,7 +525,7 @@ describe("WorkflowCanvas", () => {
         auth={makeAuth()}
         view={makeView()}
         providers={SAMPLE_PROVIDERS}
-        nodes={[p, img, cmp]}
+        nodes={[p, img, cmp, makeNode("n-alt", "source_asset", { config: { mediaKind: "image", blobSha: "a".repeat(64) } })]}
         edges={edges}
         selectedNodeIds={["n-img"]}
         directorFocusNodeIds={["n-img"]}
@@ -937,7 +938,7 @@ describe("WorkflowCanvas", () => {
     expect(onUploadAsset).toHaveBeenCalledWith(pngFile);
   });
 
-  test("unlocks free ambient gen_sfx & local FFmpeg proc_upscale, renders proc_extract_frame & compose_cut continuity controls, and runs one-click last-frame continuation with image_ref inheritance", async () => {
+  test("unlocks free ambient gen_sfx & local FFmpeg proc_upscale, renders proc_extract_frame & compose_cut continuity controls, and runs Flow last-frame continuation without mixing in image_ref", async () => {
     const onPatchGraph = vi.fn();
     const onRunNodes = vi.fn();
     const onSelectNodes = vi.fn();
@@ -1140,7 +1141,7 @@ describe("WorkflowCanvas", () => {
       }),
     );
 
-    // 6. One-click "尾帧续拍" creates proc_extract_frame + gen_video, wires video->extract->nextVideo, inherits image_ref, and supports single-step Ctrl+Z undo
+    // 6. One-click "尾帧续拍" creates proc_extract_frame + gen_video, wires video->extract->nextVideo, keeps references on the parent, and supports single-step Ctrl+Z undo
     onPatchGraph.mockClear();
     onSelectNodes.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "尾帧续拍" }));
@@ -1178,14 +1179,10 @@ describe("WorkflowCanvas", () => {
           targetNodeId: createdNextVid.id,
           targetPort: "image",
         }),
-        expect.objectContaining({
-          sourceNodeId: "n-anchor",
-          sourcePort: "image",
-          targetNodeId: createdNextVid.id,
-          targetPort: "image_ref",
-        }),
       ]),
     );
+    expect(patch.upsertEdges).toHaveLength(2);
+    expect(patch.upsertEdges).not.toContainEqual(expect.objectContaining({ targetPort: "image_ref" }));
     expect(onSelectNodes).toHaveBeenCalledWith([createdNextVid.id]);
 
     // Ctrl+Z undoes the entire continuation chain in one step
@@ -1797,3 +1794,69 @@ describe("OCV5-1711 gen_tts voice catalog, semantic search, and legacy voice war
   });
 });
 
+
+
+test("A/B starts unselected, rejects empty ports, and marks an explicit adoption", () => {
+  const onPatchGraph = vi.fn();
+  const graph = {
+    auth: makeAuth(), view: makeView(), providers: SAMPLE_PROVIDERS,
+    nodes: [
+      makeNode("cmp", "compare_select", { config: { selectedSlot: "" } }),
+      makeNode("img", "source_asset", { config: { mediaKind: "image", blobSha: "b".repeat(64) } }),
+    ],
+    edges: [makeEdge("cmp-ref", "img", "image", "cmp", "in_b")],
+    selectedNodeIds: [], onSelectNodes: vi.fn(), onPatchGraph, onRunNodes: vi.fn(),
+  };
+  render(<WorkflowCanvas {...graph} />);
+  expect(screen.getByText(/先看候选/)).toBeInTheDocument();
+  const a = screen.getByRole("button", { name: /采纳方案 A/ });
+  expect(a).toBeDisabled();
+  expect(a).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(screen.getByRole("button", { name: /采纳方案 B/ }));
+  expect(onPatchGraph).toHaveBeenCalledWith(expect.objectContaining({
+    upsertNodes: [expect.objectContaining({ id: "cmp", config: { selectedSlot: "in_b" } })],
+  }));
+});
+
+test("Flow source conflicts are explained before running an old graph", () => {
+  const onRunNodes = vi.fn();
+  render(<WorkflowCanvas
+    auth={makeAuth()} view={makeView()} providers={SAMPLE_PROVIDERS}
+    nodes={[makeNode("v", "gen_video"), makeNode("head", "source_asset"), makeNode("ref", "source_asset")]}
+    edges={[makeEdge("e1", "head", "image", "v", "image"), makeEdge("e2", "ref", "image", "v", "image_ref")]}
+    selectedNodeIds={[]} onSelectNodes={vi.fn()} onPatchGraph={vi.fn()} onRunNodes={onRunNodes}
+  />);
+  expect(screen.getByText(/Flow 不能同时使用/)).toBeInTheDocument();
+  expect(document.querySelector('[data-node-id="v"] button[title="仅运行此节点"]')).toBeDisabled();
+  expect(onRunNodes).not.toHaveBeenCalled();
+});
+
+test("optional background music is not fetched on mount; an owned choice binds to just this node", async () => {
+  const onPatchGraph = vi.fn();
+  const onRunNodes = vi.fn();
+  const search = vi.spyOn(studioApi, "musicSearch").mockResolvedValue({
+    tracks: [{
+      id: "track-1", title: "我的曲目", origin: "user-generated", artist: "", genres: [], moods: [],
+      license: "AI-GENERATED", durationMs: 5000, previewSha: "a".repeat(64), licenseUrl: null, bpm: null,
+      vocals: false, attributionRequired: false, attributionText: "", landingUrl: null,
+      metadata: { bpm: "unknown", moods: "unknown" },
+    }],
+    next: null,
+  });
+  render(<WorkflowCanvas auth={makeAuth()} view={makeView()} providers={{ kinds: [{
+    kind: "music", state: "ready", providers: [{ id: "music-mine", label: "我的音乐", state: "ready", models: [] }],
+  }] }}
+    nodes={[makeNode("bgm", "source_music", { config: { optional: true } })]} edges={[]}
+    selectedNodeIds={[]} onSelectNodes={vi.fn()} onPatchGraph={onPatchGraph} onRunNodes={onRunNodes}
+  />);
+  expect(screen.getByText("当前无配乐")).toBeInTheDocument();
+  expect(search).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "选择音乐" }));
+  fireEvent.click(await screen.findByRole("button", { name: "选择 我的曲目" }));
+  expect(onPatchGraph).toHaveBeenCalledWith(expect.objectContaining({
+    upsertNodes: [expect.objectContaining({ id: "bgm", config: expect.objectContaining({
+      providerId: "music-mine", trackId: "track-1", title: "我的曲目", blobSha: "",
+    }) })],
+  }));
+  expect(onRunNodes).not.toHaveBeenCalled();
+});

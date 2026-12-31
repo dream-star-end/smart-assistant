@@ -29,6 +29,7 @@ import {
   videoRequest,
 } from './nodeRequests.js'
 export type { CollectedInputs, UpstreamMediaItem } from './nodeRequests.js'
+import { getOwnedTrack } from '../music/ownerTracks.js'
 import { audioDurationMs } from '../music/audioLength.js'
 import { bookTaskCharge, reserveBudget } from '../orchestrator/budget.js'
 import { finalQa, variantKey } from '../orchestrator/composeJob.js'
@@ -69,7 +70,10 @@ import {
 } from '../providers/types.js'
 import { type StudioTask, enqueueStudioTask, finishStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
-import type { StudioWorkflowStore } from './store.js'
+import { StudioWorkflowStore } from './store.js'
+import { comparisonChoice, cutIdentity, renderOptions } from './cutIdentity.js'
+import { forCut, settingsForWave } from './cutRevisions.js'
+import type { ExportVariant } from '../orchestrator/composeJob.js'
 import { pickVisual, validateVisual } from './visualRequest.js'
 import {
   type ComposeEditMode,
@@ -132,6 +136,8 @@ export interface WorkflowNodeTaskPayload {
   providerId?: string
   booked?: string
   audioReserved?: boolean
+  inputsKey?: string
+  exportVariant?: ExportVariant
   qaReserved?: boolean
   sharedAudio?: boolean
 }
@@ -144,6 +150,9 @@ export interface EnqueueWorkflowRunInput {
   userId: string
   projectId: string
   mode: WorkflowRunMode
+  operationId?: string
+  receiptOnly?: boolean
+  expectedRevisionId?: string | null
   /** A card only confirms work in the displayed group. */
   restrictToNodeIds?: boolean
   nodeId?: string
@@ -446,45 +455,32 @@ async function resolveImmediatePayload(
     let blobSha = str(node.config.blobSha)
     let mime: string | null = null
     let durationMs: number | null = null
-    if (!blobSha && UUID_RE.test(trackId)) {
-      if (studioMusicSource(providerId)?.scope === 'owner') {
-        const r = await db.query<{
-          blob_sha: string
-          title: string
-          mime: string
-          duration_ms: number | null
-        }>(
-          'SELECT blob_sha, title, mime, duration_ms FROM studio_user_tracks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL',
-          [trackId, userId],
-        )
-        const row = r.rows[0]
-        if (row) {
-          blobSha = row.blob_sha
-          title = row.title
-          mime = row.mime
-          durationMs = row.duration_ms
-        }
-      } else {
-        const r = await db.query<{
-          blob_sha: string
-          title: string
-          mime: string
-          duration_ms: number | null
-        }>(
-          'SELECT blob_sha, title, mime, duration_ms FROM studio_music_catalog WHERE id = $1 AND active',
-          [trackId],
-        )
-        const row = r.rows[0]
-        if (row) {
-          blobSha = row.blob_sha
-          title = row.title
-          mime = row.mime
-          durationMs = row.duration_ms
-        }
+    if (trackId) {
+      const source = studioMusicSource(providerId)
+      if (!source || !UUID_RE.test(trackId)) {
+        throw new HttpError(400, 'INVALID_INPUT', '请选择可用的曲库音乐或清空配乐')
       }
+      // Search and playback must use the same user-owned projection, including
+      // prior generations. Never trust a cached blob when a track was removed.
+      const row = source.scope === 'owner'
+        ? await getOwnedTrack(db, userId, trackId)
+        : (await db.query<{
+            blob_sha: string
+            title: string
+            mime: string
+            duration_ms: number | null
+          }>(
+            'SELECT blob_sha, title, mime, duration_ms FROM studio_music_catalog WHERE id = $1 AND active',
+            [trackId],
+          )).rows[0]
+      if (!row?.blob_sha) throw new HttpError(409, 'TRACK_UNAVAILABLE', '原曲已不可用，请重新选曲或清空配乐')
+      blobSha = row.blob_sha
+      title = row.title
+      mime = row.mime
+      durationMs = row.duration_ms
     }
     return {
-      activeTakeId: node.activeTakeId,
+      activeTakeId: trackId || node.config.optional === true ? null : node.activeTakeId,
       outputData: {
         mediaKind: 'audio',
         providerId,
@@ -497,17 +493,19 @@ async function resolveImmediatePayload(
     }
   }
   // compare_select: pass through the selected upstream slot with zero cost
-  const selectedSlot = str(node.config.selectedSlot) || 'in_a'
-  const incoming = edges.filter((e) => e.targetNodeId === node.id)
-  const chosenEdge = incoming.find((e) => e.targetPort === selectedSlot) ?? incoming[0]
-  const src = chosenEdge ? stateById.get(chosenEdge.sourceNodeId) : undefined
+  const choice = comparisonChoice(node, stateById, edges)
+  if (!choice?.ready) {
+    throw new HttpError(409, 'STUDIO_SELECTION_REQUIRED', '请先选择已生成且可用的候选版本。')
+  }
+  const { edge, source } = choice
   return {
-    activeTakeId: src?.activeTakeId ?? null,
+    activeTakeId: source.activeTakeId,
     outputData: {
-      ...(src?.outputData ?? {}),
-      selectedSlot: chosenEdge?.targetPort ?? selectedSlot,
-      sourceNodeId: src?.id ?? null,
-      activeTakeId: src?.activeTakeId ?? null,
+      ...source.outputData,
+      selectedSlot: edge.targetPort,
+      sourceNodeId: source.id,
+      sourcePort: edge.sourcePort,
+      activeTakeId: source.activeTakeId,
     },
   }
 }
@@ -618,6 +616,31 @@ function planRun(
     for (const ds of collectDownstream(dirtySeeds, graph.edges)) targetSet.add(ds)
   }
 
+  // A choice is a boundary, not an implicit vote for the first branch. Single
+  // runs downstream also have to respect it, even if an earlier take exists.
+  const choices = new Map(graph.nodes
+    .filter((n) => n.kind === 'compare_select')
+    .map((n) => [n.id, comparisonChoice(n, nodeById, graph.edges)] as const))
+  const open: string[] = []
+  for (const [id, choice] of choices) {
+    // An explicit comparison in this wave may apply a newly generated result.
+    // Skipping the comparison requires its existing receipt to remain valid.
+    if (!choice || (targetSet.has(id)
+      ? !choice.ready && !targetSet.has(choice.source.id)
+      : !choice.applied || targetSet.has(choice.source.id))) {
+      open.push(id)
+    }
+  }
+  if (open.length) {
+    const dependencies = graph.edges.filter((e) =>
+      !choices.has(e.targetNodeId) || choices.get(e.targetNodeId)?.edge === e)
+    const paused = new Set([...open, ...collectDownstream(open, dependencies)])
+    const blocked = [...targetSet].some(id => paused.has(id))
+    if (blocked && (mode === 'single' || [...targetSet].every(id => paused.has(id)))) {
+      throw new HttpError(409, 'STUDIO_SELECTION_REQUIRED', '请先在对比节点采纳已连接的候选版本，再继续生成。')
+    }
+    for (const id of paused) targetSet.delete(id)
+  }
   return { nodeById, orderedNodeIds: dag.order.filter((id) => targetSet.has(id)) }
 }
 
@@ -631,15 +654,29 @@ export async function enqueueWorkflowRun(
   input: EnqueueWorkflowRunInput,
 ): Promise<EnqueueWorkflowRunResult> {
   const { pool, store, providers, userId, projectId, mode } = input
-  await input.creative?.prepareSound?.(userId)
+  if (!input.receiptOnly) await input.creative?.prepareSound?.(userId)
   const runId = randomUUID()
   let orderedNodeIds: string[] = []
   const immediateNodeIds: string[] = []
   const queuedNodeIds: string[] = []
   const waitingNodeIds: string[] = []
   const taskIds: string[] = []
+  const operationId = input.operationId
+  if (operationId !== undefined && (typeof operationId !== 'string' || !UUID_RE.test(operationId))) {
+    throw new HttpError(400, 'INVALID_INPUT', '无效的操作标识')
+  }
+  if (input.receiptOnly && !operationId) throw new HttpError(400, 'INVALID_INPUT', '查询回执需要操作标识')
+  const expected = input.expectedRevisionId
+  if (expected != null && (typeof expected !== 'string' || !UUID_RE.test(expected))) {
+    throw new HttpError(400, 'INVALID_INPUT', '无效的剪辑版本')
+  }
+  const requestKey = JSON.stringify([mode, input.nodeId, input.nodeIds, Boolean(input.restrictToNodeIds),
+    ...(expected === undefined ? [] : [expected])])
+  const receipt = (): EnqueueWorkflowRunResult => ({
+    deliveryReceiptVersion: 1, runId, orderedNodeIds, immediateNodeIds, queuedNodeIds, waitingNodeIds, taskIds,
+  })
 
-  await inTx(pool, async (c) => {
+  const prior = await inTx(pool, async (c) => {
     const projRes = await c.query<{
       id: string; status: string; settings: Record<string, unknown>; brief: string; aspect: string
     }>(
@@ -648,6 +685,25 @@ export async function enqueueWorkflowRun(
     )
     const project = projRes.rows[0]
     if (!project) throw new HttpError(404, 'NOT_FOUND', 'studio project not found')
+    if (operationId) {
+      const r = await c.query<{request_key:string;receipt:EnqueueWorkflowRunResult}>(
+        'SELECT request_key, receipt FROM studio_run_receipts WHERE project_id=$1 AND operation_id=$2',
+        [projectId,operationId])
+      if (r.rows[0]) {
+        if (r.rows[0].request_key !== requestKey) {
+          throw new HttpError(409,'STUDIO_OPERATION_CHANGED','同一操作标识不能重复用于不同范围。')
+        }
+        return r.rows[0].receipt
+      }
+    }
+    if (input.receiptOnly) {
+      throw new HttpError(404, 'STUDIO_RECEIPT_MISSING', '暂未查到操作回执，未重新提交。')
+    }
+    const remember = async () => {
+      if (operationId) await c.query(
+        'INSERT INTO studio_run_receipts(project_id, operation_id, request_key, receipt) VALUES ($1,$2,$3,$4::jsonb)',
+        [projectId,operationId,requestKey,JSON.stringify(receipt())])
+    }
     if (project.status === 'canceled' || project.status === 'paused') {
       throw new HttpError(
         409,
@@ -662,7 +718,21 @@ export async function enqueueWorkflowRun(
     const plan = planRun(graph, input)
     const nodeById = plan.nodeById
     orderedNodeIds = plan.orderedNodeIds
-    if (orderedNodeIds.length === 0) return
+    if (expected !== undefined) {
+      const target = orderedNodeIds.length === 1 ? nodeById.get(orderedNodeIds[0]!) : undefined
+      if (mode !== 'single' || target?.kind !== 'compose_cut') {
+        throw new HttpError(400, 'INVALID_INPUT', '指定版本仅可合成一个分支')
+      }
+      const scoped = await forCut(c, projectId, project.settings, target.id)
+      const timeline = scoped.workflowTimeline as WorkflowTimeline | undefined
+      if ((timeline?.revisionId ?? null) !== expected) {
+        throw new HttpError(409, 'STUDIO_REVISION_CHANGED', '刚保存的剪辑已变化，请先核对再导出。')
+      }
+      if (target.status === 'queued' || target.status === 'running') {
+        throw new HttpError(409, 'STUDIO_WORKFLOW_ACTIVE', '这个分支仍在合成，当前剪辑已保存。')
+      }
+    }
+    if (orderedNodeIds.length === 0) return remember()
     // An ambiguous provider acknowledgement is not a retry signal. Only
     // a deliberate single-node rerun after checking the result may proceed.
     if (mode !== 'single' && orderedNodeIds.some(id =>
@@ -768,12 +838,18 @@ export async function enqueueWorkflowRun(
     }
 
     const cascadeIds = orderedNodeIds.filter((id) => pendingAsyncSet.has(id))
+    const resolveSettings = await settingsForWave(c, projectId, project.settings,
+      readyEntries.filter(entry => entry.kind === 'compose_cut'))
     for (const entry of readyEntries) {
       const affinity = resolveNodeAffinity(providers, userId, entry, project.settings ?? {})
       const payload: WorkflowNodeTaskPayload = {
         nodeId: entry.id,
         runId,
         cascadeIds,
+      }
+      if (entry.kind === 'compose_cut') {
+        const settings = resolveSettings(entry.id)
+        payload.inputsKey = cutIdentity(entry,[...stateById.values()],graph.edges,settings,project.aspect)
       }
       const enq = await enqueueStudioTask(c, {
         projectId,
@@ -785,19 +861,11 @@ export async function enqueueWorkflowRun(
       queuedNodeIds.push(entry.id)
       taskIds.push(enq.id)
     }
+    await remember()
   })
-
+  if (prior) return prior
   if (taskIds.length > 0) input.kick?.(projectId)
-
-  return {
-    deliveryReceiptVersion: 1,
-    runId,
-    orderedNodeIds,
-    immediateNodeIds,
-    queuedNodeIds,
-    waitingNodeIds,
-    taskIds,
-  }
+  return receipt()
 }
 
 function parseCues(raw: unknown): SubtitleCue[] {
@@ -1712,8 +1780,11 @@ interface NodeContext {
   userId: bigint
   uid: string
   projectTitle?: string
+  projectBrief?: string
+  projectTargetSec?: number
   projectAspect: '16:9' | '9:16' | '1:1'
   projectSettings: Record<string, unknown>
+  headRevisionId?: string | null
   nodes: readonly WorkflowNode[]
   edges: readonly WorkflowEdge[]
   inputs: CollectedInputs
@@ -1772,7 +1843,7 @@ function cutOutcome(
   },
 ): NodeExecutionOutcome {
   const { resolution, subtitles, grade, seamTrimSec, transition, keepVideoAudio } = plan.request
-  const durationMs = Math.round(plan.expectedSec * 1000)
+  const durationMs = Math.round((qa.durationSec ?? plan.expectedSec) * 1000)
   const variant = { resolution, subtitles }
   return {
     activeTakeId: takeId,
@@ -1785,6 +1856,7 @@ function cutOutcome(
       runId: input.runId,
       variant,
       variantKey: variantKey(variant),
+      clipMap: plan.clipMap,
       ...variant,
       srtSha,
       qa,
@@ -1801,6 +1873,7 @@ function cutOutcome(
       grade,
       seamTrimSec,
       transition,
+      clipMap: plan.clipMap,
       keepVideoAudio,
       durationMs,
       ...(extra?.editorReport ? { editorReport: extra.editorReport } : {}),
@@ -1835,11 +1908,8 @@ async function maybeRunAutoEditorForCut(
   }
   const savedTimeline = input.projectSettings.workflowTimeline as Partial<WorkflowTimeline> | undefined
   const sameBranch = !savedTimeline?.composeNodeId || savedTimeline.composeNodeId === input.node.id
-  if (
-    editMode === 'ai_first_cut' &&
-    (isUserLockedTimeline(savedTimeline, input.node.id) ||
-      (sameBranch && savedTimeline?.editedBy === 'editor_agent'))
-  ) {
+  if (!sameBranch || isUserLockedTimeline(savedTimeline, input.node.id) ||
+      (editMode === 'ai_first_cut' && savedTimeline?.editedBy === 'editor_agent')) {
     return { input, costCredits: 0n }
   }
 
@@ -1873,9 +1943,12 @@ async function maybeRunAutoEditorForCut(
         nodes: [...input.nodes],
         edges: [...input.edges],
         timeline: currentTimeline,
+        headRevisionId: input.headRevisionId,
       },
       preloadedProject: {
         title: input.projectTitle ?? '',
+        brief: input.projectBrief,
+        targetSec: input.projectTargetSec,
         aspect: input.projectAspect,
         settings: input.projectSettings,
       },
@@ -1901,6 +1974,7 @@ async function maybeRunAutoEditorForCut(
         ...input,
         node: { ...input.node, config: nextConfig },
         projectSettings: nextSettings,
+        headRevisionId: editorRes.timeline.revisionId ?? input.headRevisionId,
       },
       editorReport: {
         summary: editorRes.summary,
@@ -2099,10 +2173,11 @@ async function maybeVerifyAndPolishCut(args: {
   filmPath: string
   qa: ReturnType<typeof finalQa>
   finalAvReview?: Record<string, unknown>
+  polishedRevisionId?: string
   costCredits: bigint
 }> {
   const { deps, task, signal, input, runner, editMode, cleanupJobs } = args
-  let { plan, filmPath, qa } = args
+  const { plan, filmPath, qa } = args
   if (editMode === 'direct' || !deps.grok || input.node.config.verifyFinalCut === false) {
     return { plan, filmPath, qa, costCredits: 0n }
   }
@@ -2117,6 +2192,7 @@ async function maybeVerifyAndPolishCut(args: {
       '正在对成片执行原生音画终审...',
     )
     const saved = input.projectSettings.workflowTimeline as Partial<WorkflowTimeline> | undefined
+    const sameBranch = !saved?.composeNodeId || saved.composeNodeId === input.node.id
     review = await verifyComposedFinalCut({
       pool: deps.pool,
       compose: runner,
@@ -2126,18 +2202,22 @@ async function maybeVerifyAndPolishCut(args: {
       modelId: directorModelOf(input.projectSettings),
       finalVideoPath: filmPath,
       durationSec: qa.durationSec ?? plan.expectedSec,
-      editSummary: saved?.editSummary,
+      editSummary: sameBranch ? saved?.editSummary : undefined,
+      brief: input.projectBrief,
+      targetSec: input.projectTargetSec,
+      settings: input.projectSettings,
+      clipMap: plan.clipMap,
       signal,
     })
-    let autoPolished = false
     if (
       review.verdict === 'fail' &&
       review.suggestedClipTrims &&
       review.suggestedClipTrims.length > 0 &&
+      sameBranch &&
       !isUserLockedTimeline(saved, input.node.id)
     ) {
       const baseTimeline = resolveBaseTimelineForPolish(input)
-      if (baseTimeline) {
+      if (baseTimeline && baseTimeline.clips.length === plan.clipMap.length) {
         const { timeline: polishedTimeline, appliedCount } = applySuggestedClipTrims(
           baseTimeline,
           review.suggestedClipTrims,
@@ -2168,22 +2248,42 @@ async function maybeVerifyAndPolishCut(args: {
             input.userId,
             polishedPlan,
           )
-          plan = polishedPlan
-          filmPath = polishedRender.filmPath
-          qa = polishedRender.qa
-          autoPolished = true
-          await deps.pool
-            .query(
-              `UPDATE studio_projects
-                  SET settings = COALESCE(settings, '{}'::jsonb) || jsonb_build_object('workflowTimeline', $2::jsonb),
-                      rev = rev + 1,
-                      updated_at = NOW()
-                WHERE id = $1 AND user_id = $3 AND deleted_at IS NULL`,
-              [task.projectId, JSON.stringify(polishedTimeline), input.uid],
-            )
-            .catch(() => {
-              /* best-effort timeline persistence after polish */
+          // Keep the reviewed render if the replacement fails the technical
+          // probe, or an intervening user edit invalidates the proposed cut.
+          if (polishedRender.qa.passed && (!qa.hasAudio || polishedRender.qa.hasAudio)) {
+            signal.throwIfAborted()
+            const changedClips = polishedTimeline.clips.flatMap((clip, i) => {
+              const before = baseTimeline.clips[i]!
+              return before.inSec === clip.inSec && before.outSec === clip.outSec ? [] : [i + 1]
             })
+            const persisted = await new StudioWorkflowStore(deps.pool).patchGraph(input.uid, task.projectId, {
+              expectedRevisionId: input.headRevisionId === undefined ? saved?.revisionId ?? null : input.headRevisionId,
+              expectedNodeIds: input.nodes.map(node => node.id),
+              timeline: { ...polishedTimeline, editedBy: 'editor_agent' },
+            })
+            return {
+              plan: polishedPlan,
+              filmPath: polishedRender.filmPath,
+              qa: polishedRender.qa,
+              polishedRevisionId: persisted.timeline.revisionId,
+              costCredits: review.costCredits,
+              // The initial verdict concerns different bytes. Never advertise
+              // it for this take or start another billable model call here.
+              finalAvReview: {
+                verdict: 'unverified', autoPolished: true, changedClips,
+                recheckSpans: changedClips.map(number => {
+                  const span = polishedPlan.clipMap[number - 1]!
+                  return {
+                    number,
+                    startSec: round2(Math.max(0, span.startSec - 0.5)),
+                    endSec: round2(Math.min(polishedPlan.expectedSec, span.endSec + 0.5)),
+                  }
+                }),
+                summary: `已调整第 ${changedClips.join('、')} 镜，改动和相邻接缝待复核。`,
+                reviewMode: 'none', audioInspected: false, issues: [],
+              },
+            }
+          }
         }
       }
     }
@@ -2198,7 +2298,8 @@ async function maybeVerifyAndPolishCut(args: {
         reviewMode: review.reviewMode,
         audioInspected: review.audioInspected,
         issues: review.issues,
-        autoPolished,
+        coverage: review.coverage,
+        autoPolished: false,
       },
     }
   } catch (err) {
@@ -2211,7 +2312,7 @@ async function maybeVerifyAndPolishCut(args: {
       plan, filmPath, qa, costCredits: review?.costCredits ?? 0n,
       finalAvReview: review
         ? { verdict: review.verdict, summary: review.summary, issues: review.issues,
-            reviewMode: review.reviewMode, audioInspected: review.audioInspected, autoPolished: false }
+            reviewMode: review.reviewMode, coverage: review.coverage, audioInspected: review.audioInspected, autoPolished: false }
         : { verdict: 'unverified', summary: '未能完成终审，保留原片。', reviewMode: 'none',
             audioInspected: false, autoPolished: false, issues: [] },
     }
@@ -2305,11 +2406,28 @@ async function runComposeCutNode(
         })
       ).sha
     }
-    return cutOutcome(activeInput, verified.plan, takeId, finalStored.sha, srtSha, verified.qa, {
+    const saved = activeInput.projectSettings.workflowTimeline as Partial<WorkflowTimeline> | undefined
+    const revisionId = verified.polishedRevisionId ?? (saved?.composeNodeId === activeInput.node.id ? saved?.revisionId : undefined)
+    const finalAvReview = verified.finalAvReview
+      ? { ...verified.finalAvReview, takeId, blobSha: finalStored.sha, ...(revisionId ? { revisionId } : {}) }
+      : undefined
+    const qa = {
+      ...verified.qa,
+      audioExpected: Boolean(verified.plan.spec.voice?.length || verified.plan.spec.music ||
+        verified.plan.spec.clips.some(c => c.hasAudio && verified.plan.request.keepVideoAudio)),
+    }
+    const outcome = cutOutcome(activeInput, verified.plan, takeId, finalStored.sha, srtSha, qa, {
       costCredits: autoEditor.costCredits + verified.costCredits,
       ...(autoEditor.editorReport ? { editorReport: autoEditor.editorReport } : {}),
-      ...(verified.finalAvReview ? { finalAvReview: verified.finalAvReview } : {}),
+      ...(finalAvReview ? { finalAvReview } : {}),
     })
+    if (revisionId) outcome.outputData.revisionId = revisionId
+    outcome.takeMeta = {
+      ...outcome.takeMeta,
+      ...(revisionId ? { revisionId } : {}),
+      ...(finalAvReview ? { finalAvReview } : {}),
+    }
+    return outcome
   } finally {
     for (const id of cleanupJobs) {
       await runner.cleanup(id).catch(() => {
@@ -2660,6 +2778,8 @@ async function runSpeechNode(
     ...(picked.model ? { model: picked.model } : {}),
     text,
     voiceId,
+    ...(typeof node.config.speed === 'number' ? { speed: node.config.speed } : {}),
+    ...(str(node.config.emotion) || str(node.config.style) ? { emotion: str(node.config.emotion) || str(node.config.style) } : {}),
   }
   return runProviderMediaNode(deps, task, signal, {
     node,
@@ -2947,18 +3067,22 @@ async function triggerNextWave(
   projectId: string,
   userId: string,
   projectSettings: Record<string, unknown>,
+  aspect: string,
   runId: string,
   cascadeIds: readonly string[],
 ): Promise<string[]> {
   if (cascadeIds.length === 0) return []
   const [nodesRes, edgesRes] = await Promise.all([
     c.query<NodeDbRow>('SELECT * FROM studio_workflow_nodes WHERE project_id = $1', [projectId]),
-    c.query<EdgeDbRow>('SELECT * FROM studio_workflow_edges WHERE project_id = $1', [projectId]),
+    c.query<EdgeDbRow>('SELECT * FROM studio_workflow_edges WHERE project_id = $1 ORDER BY created_at, id', [projectId]),
   ])
   const nodeById = new Map(nodesRes.rows.map((r) => [r.id, mapNodeRow(r)]))
   const edges = edgesRes.rows.map(mapEdgeRow)
   const cascadeSet = new Set(cascadeIds)
   const triggered: string[] = []
+  const blockedCuts: string[] = []
+  const resolveSettings = await settingsForWave(c, projectId, projectSettings,
+    [...nodeById.values()].filter(n => n.status === 'queued' && cascadeSet.has(n.id) && n.kind === 'compose_cut'))
 
   for (const candId of cascadeIds) {
     const cand = nodeById.get(candId)
@@ -2975,6 +3099,18 @@ async function triggerNextWave(
       nodeId: candId,
       runId,
       cascadeIds: [...cascadeIds],
+    }
+    if (cand.kind === 'compose_cut') {
+      const scoped = resolveSettings(cand.id)
+      try {
+        payload.inputsKey = cutIdentity(cand,[...nodeById.values()],edges,scoped,aspect)
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error
+        // A manual rewire while the last upstream was rendering must not undo
+        // that successfully completed take or enqueue an unintended branch.
+        blockedCuts.push(cand.id)
+        continue
+      }
     }
     const enq = await enqueueStudioTask(c, {
       projectId,
@@ -2993,6 +3129,13 @@ async function triggerNextWave(
         runId,
       })
     }
+  }
+  if (blockedCuts.length) {
+    await c.query(
+      `UPDATE studio_workflow_nodes SET status='idle', stale=TRUE, progress_label='请重新选择候选版本'
+       WHERE project_id=$1 AND id=ANY($2::uuid[]) AND status='queued'`,
+      [projectId, blockedCuts],
+    )
   }
   return triggered
 }
@@ -3042,24 +3185,62 @@ export async function executeWorkflowNodeTask(
     return
   }
 
+  const compose = node.kind === 'compose_cut'
+  const settings = compose ? await forCut(deps.pool, task.projectId, project.settings, nodeId) : project.settings
+  const inputKey = compose ? cutIdentity(node,nodes,edges,settings,project.aspect,pl.exportVariant) : undefined
+  if (pl.inputsKey && pl.inputsKey !== inputKey) {
+    throw new MediaProviderError('STUDIO_REVISION_CHANGED', false, '合成输入已变化，未将新素材代入旧任务。请核对后重新合成。')
+  }
+  const render = renderOptions(node,settings,pl.exportVariant)
   await reportNodeProgress(deps.pool, task.projectId, nodeId, runId, 15, '正在调用模型...')
   const inputs = await collectUpstreamInputs(deps.pool, task.projectId, nodeId, nodes, edges)
 
   const outcome = await dispatchWorkflowNode(deps, task, signal, {
-    node,
+    node: render.node,
     runId,
     userId: BigInt(project.user_id),
     uid: project.user_id,
     projectTitle: project.title,
+    projectBrief: project.brief,
+    projectTargetSec: project.target_sec,
     projectAspect: project.aspect,
-    projectSettings: project.settings ?? {},
+    projectSettings: render.settings,
+    headRevisionId: (project.settings.workflowTimeline as WorkflowTimeline | undefined)?.revisionId ?? null,
     nodes,
     edges,
     inputs,
   })
 
   await withLease(deps.pool, task, async (c) => {
-    await c.query('SELECT 1 FROM studio_projects WHERE id = $1 FOR UPDATE', [task.projectId])
+    const locked = await c.query<{settings:Record<string,unknown>; aspect:string}>(
+      'SELECT settings, aspect FROM studio_projects WHERE id = $1 FOR UPDATE', [task.projectId])
+    let detached = false
+    if (compose && locked.rows[0]) {
+      const live = await new StudioWorkflowStore(deps.pool).loadTopology(c,task.projectId)
+      const target = live.nodes.find(n => n.id === nodeId)
+      const current = await forCut(c,task.projectId,locked.rows[0].settings,nodeId)
+      const currentTL = current.workflowTimeline as WorkflowTimeline | undefined
+      const originalTL = settings.workflowTimeline as WorkflowTimeline | undefined
+      const updatedByThisTask = outcome.outputData.revisionId && outcome.outputData.revisionId === currentTL?.revisionId
+      // Auto-polish can itself publish a new revision. Compare all other
+      // inputs against the frozen take set before adopting this result.
+      const compare = updatedByThisTask ? {...current,workflowTimeline:originalTL} : current
+      detached = !target || target.activeTakeId !== node.activeTakeId
+      if (target && !detached) {
+        try {
+          detached = inputKey !== cutIdentity(target,live.nodes,live.edges,compare,locked.rows[0].aspect,pl.exportVariant)
+        } catch (error) {
+          if (!(error instanceof HttpError)) throw error
+          detached = true
+        }
+      }
+      if (outcome.takeMeta) {
+        if (detached) outcome.takeMeta.detached = true
+        else if (!updatedByThisTask || currentTL?.revisionId === originalTL?.revisionId) {
+          outcome.takeMeta.inputsKey = inputKey
+        }
+      }
+    }
 
     let finalCostCredits = outcome.costCredits
     if (outcome.creativeCharge && outcome.creativeCharge.price > 0n && outcome.takeId) {
@@ -3096,6 +3277,17 @@ export async function executeWorkflowNodeTask(
       await bookTaskCharge(c, task, finalCostCredits, { release: true })
     }
 
+    if (detached) {
+      // The media remains a playable historical take. It cannot mark the new
+      // graph done or silently replace a user's restored selection.
+      await c.query(
+        `UPDATE studio_workflow_nodes SET status=CASE WHEN active_take_id IS NULL THEN 'idle' ELSE 'succeeded' END,
+          stale=TRUE,progress_label='原版本已生成，当前剪辑有更新',updated_at=NOW()
+          WHERE project_id=$1 AND id=$2 AND status IN ('queued','running')`,[task.projectId,nodeId])
+      await appendStudioEvent(c,task.projectId,'workflow.cut_archived',{nodeId,runId,takeId:outcome.takeId})
+      await finishStudioTask(c,task,{status:'done'})
+      return
+    }
     const doneLabel = outcome.progressLabel ?? '已完成'
     await c.query(
       `UPDATE studio_workflow_nodes
@@ -3132,7 +3324,8 @@ export async function executeWorkflowNodeTask(
       deps,
       task.projectId,
       project.user_id,
-      project.settings ?? {},
+      locked.rows[0]?.settings ?? project.settings ?? {},
+      locked.rows[0]?.aspect ?? project.aspect,
       runId,
       cascadeIds,
     )

@@ -20,6 +20,7 @@ export function ProjectShell(props: {
   projectId: string
   page: StudioPage
   shot?: string
+  film?: boolean
   providers: ProvidersView
   navigate: (r: StudioRoute, replace?: boolean) => void
   onBackToChat?: (event?: MouseEvent<HTMLAnchorElement>) => void

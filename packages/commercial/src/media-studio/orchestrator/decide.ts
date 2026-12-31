@@ -44,6 +44,7 @@ export interface DQa {
 }
 
 export interface DShot {
+  references?: string[]
   id: string
   ordinal: number
   status: 'planned' | 'generating' | 'qa' | 'needs_user' | 'ready' | 'failed'
@@ -55,6 +56,8 @@ export interface DShot {
 }
 
 export interface DLine {
+  shotId?: string | null
+  voiceId?: string
   id: string
   status: 'planned' | 'generating' | 'needs_user' | 'ready' | 'failed'
   activeTakeId: string | null
@@ -410,7 +413,7 @@ export function decide(s: DState): Action[] {
           ownerId: shot.id,
           op: 'image.generate',
           exclude: failedProviders(frames),
-          inputs: refs,
+          inputs: shot.references?.map(blobSha => ({ role: 'reference' as const, blobSha })) ?? refs,
           ...avoidOf(frames),
         })
       ) {
@@ -429,6 +432,9 @@ export function decide(s: DState): Action[] {
       adopted.add(shot.id)
       continue
     }
+    // Only wait for this shot's measured speech. Establishing shots and
+    // image generation can continue independently.
+    if (s.lines.some(l => l.shotId === shot.id && !(l.status === 'ready' && l.activeTakeId))) continue
     if (!s.canDispatch.video) {
       blocked = true
       continue
@@ -452,13 +458,21 @@ export function decide(s: DState): Action[] {
     }
   }
 
-  // 3) lines: text-to-speech with the plan's system voice.
+  // 3) A new voice is tried on one real line, never a paid throwaway sample.
+  // Dispatch the rest only after the first usable result, or the user can
+  // change the voice once without a burst of identical access errors.
+  const firstByVoice = new Map<string, DLine>()
+  for (const line of s.lines) {
+    if (line.voiceId && !firstByVoice.has(line.voiceId)) firstByVoice.set(line.voiceId, line)
+  }
   for (const line of s.lines) {
     if (line.status === 'ready' && line.activeTakeId) continue
     if (line.status === 'failed' || line.status === 'needs_user') {
       blocked = true
       continue
     }
+    const first = line.voiceId ? firstByVoice.get(line.voiceId) : undefined
+    if (first && line !== first && !(first.status === 'ready' && first.activeTakeId)) continue
     const ts = ownerTakes(s, 'line', line.id)
     if (ts.some(live)) continue
     if (!s.canDispatch.voice || !s.narrationVoiceId) {

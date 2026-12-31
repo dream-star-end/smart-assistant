@@ -73,7 +73,7 @@ export function startStudioOrchestrator(input: {
     slot: studioSlot(),
   })
   studio.pool = studio.pool ?? input.pool
-  studio.workflowStore = studio.workflowStore ?? new StudioWorkflowStore(input.pool)
+  studio.workflowStore = studio.workflowStore ?? new StudioWorkflowStore(input.pool, studio.creative ?? null)
   if (input.grok) studio.grok = input.grok
   studio.orchestrator = makeOrchestratorApi(
     input.pool,

@@ -9,6 +9,8 @@ import { voiceCustomOn } from '../../../configRegistry/studioSettings.js'
 import { HttpError } from '../../../http/util.js'
 import { miniMaxDebitedCredits } from '../../../minimax/mediaBilling.js'
 import {
+  SPEECH_EMOTIONS,
+  type SpeechEmotion,
   type SpeechModel,
   cloneVoice,
   designVoice,
@@ -37,6 +39,22 @@ import type { BuiltinAdapterDeps } from './deps.js'
  */
 export function speechCharBound(text: string): number {
   return 2 * [...text].length + 16
+}
+
+const emotionLabels: ReadonlyMap<string, SpeechEmotion> = new Map([
+  ['沉稳', 'calm'], ['沉静', 'calm'], ['平静', 'calm'], ['温柔', 'calm'], ['温和', 'calm'],
+  ['开心', 'happy'], ['欢快', 'happy'], ['轻快', 'happy'], ['喜悦', 'happy'],
+  ['伤心', 'sad'], ['悲伤', 'sad'], ['愤怒', 'angry'], ['害怕', 'fearful'],
+  ['厌恶', 'disgusted'], ['惊讶', 'surprised'], ['流畅', 'fluent'], ['耳语', 'whisper'],
+])
+
+export function narrationSetting(req: Pick<MediaRequest, 'speed' | 'emotion'>) {
+  const raw = req.emotion?.trim().toLowerCase()
+  const emotion = raw && (emotionLabels.get(raw) ?? SPEECH_EMOTIONS.find(e => e === raw))
+  return {
+    ...(typeof req.speed === 'number' && req.speed >= 0.5 && req.speed <= 2 ? { speed: req.speed } : {}),
+    ...(emotion ? { emotion } : {}),
+  }
 }
 
 const MODELS: ModelInfo[] = [
@@ -277,6 +295,7 @@ export const minimaxSpeechAdapter: AdapterFactory<BuiltinAdapterDeps> = {
               model: model.id as SpeechModel,
               text: req.text,
               voiceId: req.voiceId,
+              voiceSetting: narrationSetting(req),
               format: 'mp3',
               // The reservation is a hard cap: settle never exceeds it (A2-0 plan r2 P1).
               costCap: ctx.maxCostCredits,
@@ -301,7 +320,11 @@ export const minimaxSpeechAdapter: AdapterFactory<BuiltinAdapterDeps> = {
               table: 'minimax_media_usage_records',
               id: `voice:tts:${ctx.execRequestId}`,
             },
-            meta: { usageCharacters: out.usageCharacters },
+            meta: {
+              usageCharacters: out.usageCharacters,
+              voiceSetting: narrationSetting(req),
+              ...(req.emotion && !narrationSetting(req).emotion ? { unsupportedEmotion: true } : {}),
+            },
           }
         } catch (err) {
           if (err instanceof HttpError) {

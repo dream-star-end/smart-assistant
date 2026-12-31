@@ -4,6 +4,7 @@ import { fetchWithExecutionGuard } from '../api/browserTransport'
 import { assertAuthResponseCurrent, bearerHeaders, callWithRefresh } from "../api";
 import type { AuthSession } from "../types";
 import type { StudioTake } from "./types";
+import { createWorkflowNodeId } from "./storyboardExpand";
 import { STUDIO_API, StudioApiError, studioRequest as wfCall, withStudioReadDeadline } from "./api";
 import type {
   DirectorReference,
@@ -20,6 +21,14 @@ import type {
 // The server sends a comment every 15s. Failure means reconcile by GET, never replay the POST.
 const DIRECTOR_IDLE_MS = 90_000; // limit-registered: web.studio.director_idle_ms
 
+export type WorkflowRunRequest = {
+  mode: "single" | "downstream" | "dirty";
+  nodeId?: string;
+  nodeIds?: string[];
+  restrictToNodeIds?: boolean;
+  expectedRevisionId?: string | null;
+} & ({ operationId?: string; receiptOnly?: false } | { operationId: string; receiptOnly: true });
+
 export const studioWorkflowApi = {
   getWorkflow: (auth: AuthSession, projectId: string, signal?: AbortSignal) =>
     wfCall<WorkflowGraphView>(auth, `/projects/${encodeURIComponent(projectId)}/workflow`, { signal }),
@@ -29,6 +38,8 @@ export const studioWorkflowApi = {
       nodes: WorkflowNode[];
       edges: WorkflowEdge[];
       timeline: WorkflowTimeline;
+      branchTimelines?: WorkflowGraphView['branchTimelines'];
+      cutHistory?: WorkflowGraphView['cutHistory'];
       staleNodeIds: string[];
     }>(auth, `/projects/${encodeURIComponent(projectId)}/workflow`, {
       method: "PATCH",
@@ -38,14 +49,15 @@ export const studioWorkflowApi = {
   runWorkflow: (
     auth: AuthSession,
     projectId: string,
-    input: { mode: "single" | "downstream" | "dirty"; nodeId?: string; nodeIds?: string[]; restrictToNodeIds?: boolean },
+    input: WorkflowRunRequest,
   ) =>
     wfCall<{ runId: string; queuedNodeIds: string[]; waitingNodeIds?: string[]; immediateNodeIds: string[] }>(
       auth,
-      `/projects/${encodeURIComponent(projectId)}/workflow/run`,
+      // A rollback server must reject lookup, never treat it as a new run.
+      `/projects/${encodeURIComponent(projectId)}/workflow/${input.receiptOnly ? "receipt" : "run"}`,
       {
         method: "POST",
-        body: JSON.stringify(input),
+        body: JSON.stringify({ ...input, operationId: input.operationId ?? createWorkflowNodeId() }),
       },
     ),
 

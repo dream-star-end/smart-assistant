@@ -19,6 +19,7 @@ import {
   UPLOAD_IMAGE_TYPES,
   studioErrorText,
 } from "../../../lib/studio/api";
+import { isFlowVideo, selectedVideo } from "../../../lib/studio/videoOptions";
 import type { ProvidersView, StudioProjectView } from "../../../lib/studio/types";
 import {
   WORKFLOW_NODE_SPECS,
@@ -46,7 +47,14 @@ import { WorkflowTakeViewer } from "./WorkflowTakeViewer";
 import { WorkflowDraft, directorCamera, layoutDraft } from "./WorkflowDraft";
 import { WorkflowEdges, type DraftEdgePreview } from "./WorkflowEdges";
 import { WorkflowMiniMap } from "./WorkflowMiniMap";
-import { WorkflowNode, type ConnectingWireState, type WorkflowNodeProps } from "./WorkflowNode";
+import {
+  buildMusicChannelOptions,
+  buildTtsChannelOptions,
+  getNodeKindAvailability,
+  WorkflowNode,
+  type ConnectingWireState,
+  type WorkflowNodeProps,
+} from "./WorkflowNode";
 import { WorkflowPaletteSidebar, WorkflowPortDropMenu } from "./WorkflowQuickAdd";
 import "./WorkflowCanvas.css";
 
@@ -169,7 +177,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     providers,
     nodes,
     edges,
-    templates = [],
+    templates: rawTemplates = [],
     selectedNodeIds,
     directorFocusNodeIds = [],
     directorPreview,
@@ -188,6 +196,31 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     onOpenCompare,
     onError,
   } = props;
+
+  // Hints apply to the same palette and empty-canvas tiles. Keep editing
+  // possible even if the selected channel cannot be dispatched right now.
+  const templates = useMemo(() => {
+    if (!providers || !rawTemplates.length) return rawTemplates;
+    const speech = buildTtsChannelOptions(providers).stateByValue;
+    const music = buildMusicChannelOptions(providers).stateByValue;
+    return rawTemplates.map(template => {
+      const notices = new Set<string>();
+      for (const { kind, config } of template.graph.nodes) {
+        if (kind === "gen_tts" && speech.get(String(config.channel || "minimax")) !== "ready") {
+          notices.add("需重选配音");
+        } else if (kind === "gen_music" && !config.trackId &&
+          music.get(config.channel === "api" ? "lyria" : String(config.channel || "flow-music")) !== "ready") {
+          notices.add("需重选配乐");
+        } else if (kind === "proc_stt" && providers.creative &&
+            (!providers.creative.engine || providers.creative.audioOnly)) {
+          notices.add("字幕识别暂不可用");
+        } else if (!getNodeKindAvailability(kind, providers).available) {
+          notices.add(WORKFLOW_NODE_SPECS[kind].shortLabel + "暂不可用");
+        }
+      }
+      return notices.size ? { ...template, description: [...notices, template.description].join(" · ") } : template;
+    });
+  }, [rawTemplates, providers]);
 
   const [developerMode] = useDeveloperMode();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -826,6 +859,12 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     [handleAddNode],
   );
 
+  const usesFlow = useCallback((node: WorkflowNodeModel) => {
+    const provider = typeof node.config.provider === "string" ? node.config.provider : "";
+    const model = typeof node.config.model === "string" ? node.config.model : "";
+    return isFlowVideo(selectedVideo(providers, view.project.settings, provider, model), provider);
+  }, [providers, view.project.settings]);
+
   const completeConnect = useCallback(
     (targetNodeId: string, targetPortId: string) => {
       const active = wireStartRef.current;
@@ -847,6 +886,16 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       if (!check.ok) {
         showToast(check.reason);
         return;
+      }
+
+      const target = nodesRef.current.find(node => node.id === targetNodeId);
+      if (target?.kind === "gen_video" && usesFlow(target)) {
+        const framePorts = ["image", "image_end"];
+        const conflicts = targetPortId === "image_ref" ? framePorts : framePorts.includes(targetPortId) ? ["image_ref"] : [];
+        if (edgesRef.current.some(edge => edge.targetNodeId === targetNodeId && conflicts.includes(edge.targetPort))) {
+          showToast("Flow 的首尾帧与参考图不能混接。先用角色图制作首帧，再连接首帧。");
+          return;
+        }
       }
 
       const newEdgeId = nextUuid();
@@ -884,7 +933,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       pushHistory({ undo, redo });
       void safePatchGraph(redo);
     },
-    [pushHistory, safePatchGraph, showToast],
+    [pushHistory, safePatchGraph, showToast, usesFlow],
   );
 
   const handleStartConnect = useCallback(
@@ -1226,7 +1275,8 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         }
       }
 
-      const inheritedRefEdges = edgesRef.current.filter(
+      // Flow treats any image_ref as r2v and would ignore the relay frame.
+      const inheritedRefEdges = usesFlow(videoNode) ? [] : edgesRef.current.filter(
         (e) => e.targetNodeId === videoNode.id && e.targetPort === "image_ref",
       );
 
@@ -1297,7 +1347,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
           : "已创建尾帧续拍链路",
       );
     },
-    [onSelectNodes, pushHistory, safePatchGraph, showToast, triggerAnimatedCamera, viewport],
+    [onSelectNodes, pushHistory, safePatchGraph, showToast, triggerAnimatedCamera, usesFlow, viewport],
   );
 
   const handleAutoLayout = useCallback(() => {

@@ -227,7 +227,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
       { id: "in_d", label: "方案 D", type: "any" },
     ],
     outputs: [{ id: "out", label: "采纳结果", type: "any", multiple: true }],
-    defaultConfig: { selectedSlot: "in_a", mediaKind: "image" },
+    defaultConfig: { selectedSlot: "", mediaKind: "image" },
   },
   compose_cut: {
     kind: "compose_cut",
@@ -288,6 +288,8 @@ export interface TimelineClip {
 }
 
 export interface TimelineAudioTrack {
+  clipId?: string;
+  clipOffsetSec?: number;
   id: string;
   kind: "voice" | "music" | "sfx";
   nodeId?: string;
@@ -295,6 +297,8 @@ export interface TimelineAudioTrack {
   label: string;
   startSec: number;
   durationSec: number;
+  inSec?: number;
+  outSec?: number;
   gain: number;
   ducking?: boolean;
   muted?: boolean;
@@ -303,6 +307,13 @@ export interface TimelineAudioTrack {
 }
 
 export interface WorkflowTimeline {
+  revisionId?: string;
+  /** Absent on legacy projects; manual empty tracks are intentional deletions. */
+  audioMode?: "auto" | "manual";
+  clipMode?: "auto" | "manual";
+  keepVideoAudio?: boolean;
+  clipAudioGainDb?: number;
+  exportMode?: "timeline";
   composeNodeId?: string;
   clips: TimelineClip[];
   audioTracks: TimelineAudioTrack[];
@@ -378,6 +389,8 @@ export interface DirectorTurnRecord {
 }
 
 export interface WorkflowGraphView {
+  branchTimelines?: Record<string, WorkflowTimeline>;
+  cutHistory?: { revisionId: string; composeNodeId?: string; createdAt: string; label: string }[];
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   timeline: WorkflowTimeline;
@@ -403,6 +416,8 @@ export interface WorkflowEdgeUpsert {
 }
 
 export interface WorkflowGraphPatch {
+  restoreRevisionId?: string;
+  expectedRevisionId?: string | null;
   upsertNodes?: WorkflowNodeUpsert[];
   deleteNodeIds?: string[];
   upsertEdges?: WorkflowEdgeUpsert[];

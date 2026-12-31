@@ -78,7 +78,7 @@ export function toAss(
   cues: SubtitleCue[],
   width: number,
   height: number,
-  polish?: { title?: string; duration: number },
+  polish?: { title?: string; duration: number; startSec?: number },
 ): string {
   const list = validate(cues)
   const fontSize = Math.round(
@@ -122,8 +122,9 @@ export function toAss(
       ),
     )
     const y = Math.round(height * 0.114)
+    const start = polish.startSec ?? 0
     events.unshift(
-      `Dialogue: 1,0:00:00.00,${assTime(polish.duration)},Default,,0,0,0,,{\\an8\\fs${size}\\fad(200,280)\\move(${width / 2},${y + 16},${width / 2},${y})}${escapeAssText(label)}`,
+      `Dialogue: 1,${assTime(start)},${assTime(start + polish.duration)},Default,,0,0,0,,{\\an8\\fs${size}\\fad(200,280)\\move(${width / 2},${y + 16},${width / 2},${y})}${escapeAssText(label)}`,
     )
   }
   return `${[...head, ...events].join('\n')}\n`

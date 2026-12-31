@@ -1,12 +1,13 @@
 // OCV5-1378 Media Studio DAG workflow store: CRUD, legacy project auto-materialization,
 // stale propagation, reusable templates, and live director turns persistence.
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../../http/util.js'
 import { appendStudioEvent } from '../store.js'
-import { BUILTIN_WORKFLOW_TEMPLATES } from './templates.js'
+import { readCut, readCutHistory, saveCut, validateCutShape, verifyHead } from './cutRevisions.js'
+import { builtinTemplatesFor } from './templates.js'
 import {
   DEFAULT_TIMELINE,
   type DirectorReference,
@@ -36,6 +37,8 @@ const ALLOWED_PATCH_KEYS = new Set([
   'timeline',
   'autoStale',
   'expectedNodeIds',
+  'expectedRevisionId',
+  'restoreRevisionId',
 ])
 
 export function validateWorkflowPatchKeys(raw: unknown): WorkflowGraphPatch {
@@ -50,6 +53,13 @@ export function validateWorkflowPatchKeys(raw: unknown): WorkflowGraphPatch {
   if (expected !== undefined && (!Array.isArray(expected) || expected.length > WORKFLOW_BOUNDS.nodes ||
     expected.some(id => typeof id !== 'string' || !UUID_RE.test(id)) || new Set(expected).size !== expected.length)) {
     throw new HttpError(400, 'INVALID_PATCH', '画布快照无效，请刷新后再试')
+  }
+  const { restoreRevisionId, expectedRevisionId } = raw as WorkflowGraphPatch
+  if ((restoreRevisionId !== undefined && (typeof restoreRevisionId !== 'string' ||
+       !UUID_RE.test(restoreRevisionId) || expectedRevisionId === undefined ||
+       Object.keys(raw).some(k => !['restoreRevisionId','expectedRevisionId'].includes(k)))) ||
+      (expectedRevisionId != null && (typeof expectedRevisionId !== 'string' || !UUID_RE.test(expectedRevisionId)))) {
+    throw new HttpError(400, 'INVALID_PATCH', '剪辑版本参数无效')
   }
   return raw as WorkflowGraphPatch
 }
@@ -197,7 +207,7 @@ export function normalizeTimeline(raw: unknown): WorkflowTimeline {
   const audioTracks = Array.isArray(obj.audioTracks)
     ? obj.audioTracks
         .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
-        .slice(0, 32)
+        .slice(0, 60)
         .map((a, idx) => {
           const durationSec = Math.max(0.5, Number(a.durationSec) || 5)
           const rawIn = typeof a.inSec === 'number' && Number.isFinite(a.inSec) && a.inSec >= 0 ? Math.round(a.inSec * 100) / 100 : undefined
@@ -211,6 +221,8 @@ export function normalizeTimeline(raw: unknown): WorkflowTimeline {
             ...(typeof a.nodeId === 'string' ? { nodeId: a.nodeId } : {}),
             ...(typeof a.takeId === 'string' ? { takeId: a.takeId } : {}),
             label: typeof a.label === 'string' && a.label.trim() ? a.label.trim().slice(0, 80) : `音轨 ${idx + 1}`,
+            ...(typeof a.clipId === 'string' && a.clipId ? { clipId:a.clipId.slice(0,64) } : {}),
+            ...(typeof a.clipOffsetSec === 'number' && Number.isFinite(a.clipOffsetSec) ? { clipOffsetSec:a.clipOffsetSec } : {}),
             startSec: Math.max(0, Number(a.startSec) || 0),
             durationSec,
             ...(rawIn !== undefined ? { inSec: rawIn } : {}),
@@ -242,6 +254,13 @@ export function normalizeTimeline(raw: unknown): WorkflowTimeline {
     subtitles,
     resolution,
     ...(composeNodeId ? { composeNodeId } : {}),
+    ...(typeof obj.revisionId === 'string' && UUID_RE.test(obj.revisionId) ? { revisionId: obj.revisionId } : {}),
+    ...(obj.audioMode === 'manual' || obj.audioMode === 'auto' ? { audioMode: obj.audioMode } : {}),
+    ...(obj.clipMode === 'manual' || obj.clipMode === 'auto' ? { clipMode: obj.clipMode } : {}),
+    ...(obj.exportMode === 'timeline' ? { exportMode: obj.exportMode } : {}),
+    ...(typeof obj.clipAudioGainDb === 'number' && Number.isFinite(obj.clipAudioGainDb) ?
+      {clipAudioGainDb: Math.max(-30,Math.min(0,obj.clipAudioGainDb))} : {}),
+    ...(typeof obj.keepVideoAudio === 'boolean' ? { keepVideoAudio: obj.keepVideoAudio } : {}),
     ...(editedBy ? { editedBy } : {}),
     ...(editSummary ? { editSummary } : {}),
     ...(editedAt ? { editedAt } : {}),
@@ -275,10 +294,15 @@ export interface WorkflowGraphPatch {
   autoStale?: boolean
   /** Card snapshot: compare under the project lock before any graph mutation. */
   expectedNodeIds?: string[]
+  expectedRevisionId?: string | null
+  restoreRevisionId?: string
 }
 
 export class StudioWorkflowStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly templateCreative?: Parameters<typeof builtinTemplatesFor>[1],
+  ) {}
 
   private async ensureOwned(db: Pool | PoolClient, userId: string, projectId: string) {
     const r = await db.query<{
@@ -286,9 +310,10 @@ export class StudioWorkflowStore {
       title: string
       brief: string
       aspect: string
+      status: string
       settings: Record<string, unknown>
     }>(
-      `SELECT id::text AS id, title, brief, aspect, settings
+      `SELECT id::text AS id, title, brief, aspect, settings, status
        FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
       [projectId, userId],
     )
@@ -301,10 +326,13 @@ export class StudioWorkflowStore {
    * nodes yet. Idempotent and safe under concurrent calls via project FOR UPDATE lock.
    */
   private async materializeLegacyIfNeeded(
-    c: PoolClient,
+    c: PoolClient | Pool,
     projectId: string,
-    project: { brief: string; aspect: string; settings: Record<string, unknown> },
+    project: { brief: string; aspect: string; status?: string; settings: Record<string, unknown> },
+    projection?: Pick<WorkflowGraphView, 'nodes' | 'edges'>,
+    newNodeIds?: ReadonlySet<string | undefined>,
   ): Promise<void> {
+    if (project.settings.workflowMaterialized === true || project.status === 'planning') return
     const existing = await c.query<{ n: number }>(
       'SELECT COUNT(*)::int AS n FROM studio_workflow_nodes WHERE project_id = $1',
       [projectId],
@@ -333,8 +361,15 @@ export class StudioWorkflowStore {
 
     // Nothing in legacy tables either: seed a clean 3-node starter chain if brief exists, else stay ready for template pick
     // Uploading a reference in an empty director conversation is not a request for a starter DAG.
-    if (shots.rows.length === 0 && assets.rows.every(a => a.kind === 'upload') && !project.brief.trim()) return
+    if (shots.rows.length === 0 && (project.status === 'running' || project.status === 'awaiting_user' ||
+        (assets.rows.every(a => a.kind === 'upload') && !project.brief.trim()))) return
 
+    // Use the same stable IDs on GET and on the first explicit edit/run.
+    // Legacy source rows remain authoritative until that first transaction.
+    const stableId = (key: string) => {
+      const h = createHash('sha256').update(projectId + ':' + key).digest('hex')
+      return [h.slice(0, 8), h.slice(8, 12), '4' + h.slice(13, 16), '8' + h.slice(17, 20), h.slice(20,32)].join('-')
+    }
     const insertNode = async (n: {
       id?: string
       kind: WorkflowNodeKind
@@ -345,7 +380,17 @@ export class StudioWorkflowStore {
       status?: WorkflowNodeStatus
       activeTakeId?: string | null
     }) => {
-      const id = n.id ?? randomUUID()
+      const source = n.config.lineId ?? n.config.shotId ?? n.config.assetId ?? 'base'
+      const id = n.id ?? stableId(n.kind + ':' + String(source))
+      if (projection) {
+        projection.nodes.push({
+          id, projectId, kind: n.kind, label: n.label.slice(0, 120), position: { x: n.x, y: n.y },
+          config: n.config, status: n.status ?? 'idle', stale: false,
+          activeTakeId: n.activeTakeId ?? null, outputData: null, lastError: null, progress: 0,
+          progressLabel: '', groupId: null, createdAt: '', updatedAt: '',
+        })
+        return id
+      }
       await c.query(
         `INSERT INTO studio_workflow_nodes(id, project_id, kind, label, pos_x, pos_y, config, status, active_take_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
@@ -354,16 +399,28 @@ export class StudioWorkflowStore {
       return id
     }
     const insertEdge = async (sourceNodeId: string, sourcePort: string, targetNodeId: string, targetPort: string) => {
+      const id = stableId([sourceNodeId, sourcePort, targetNodeId, targetPort].join(':'))
+      if (projection) {
+        projection.edges.push({ id, projectId, sourceNodeId, sourcePort, targetNodeId, targetPort })
+        return
+      }
       await c.query(
-        `INSERT INTO studio_workflow_edges(id, project_id, source_node_id, source_port, target_node_id, target_port)
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
-        [randomUUID(), projectId, sourceNodeId, sourcePort, targetNodeId, targetPort],
+        `INSERT INTO studio_workflow_edges(id, project_id, source_node_id, source_port, target_node_id, target_port, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp()) ON CONFLICT DO NOTHING`,
+        [id, projectId, sourceNodeId, sourcePort, targetNodeId, targetPort],
       )
     }
 
     const aspect = project.aspect === '9:16' || project.aspect === '1:1' ? project.aspect : '16:9'
 
     if (shots.rows.length === 0) {
+      // A complete patch may be the first edit to a projected starter, or an
+      // unrelated import into a fresh project. Only seed a referenced starter.
+      if (newNodeIds) {
+        const keys = ['source_prompt:base', 'gen_image:base', 'gen_video:base', 'compose_cut:base',
+          ...assets.rows.map(a => 'source_asset:' + a.id)]
+        if (!keys.some(key => newNodeIds.has(stableId(key)))) return
+      }
       const pId = await insertNode({
         kind: 'source_prompt',
         label: '创意提示词',
@@ -430,17 +487,27 @@ export class StudioWorkflowStore {
 
     // Legacy project with shots: build Prompt -> Frame -> Video -> Compose per shot
     const finalTake = takes.rows.find((t) => t.owner_kind === 'final' && t.status === 'succeeded')
+    const musicTake = takes.rows.find((t) => t.owner_kind === 'music' && t.status === 'succeeded' &&
+      (!project.settings.musicTakeId || t.id === project.settings.musicTakeId))
+    const extras = lines.rows.length + (musicTake ? 2 : 1)
+    const compact = shots.rows.length * 3 + extras > WORKFLOW_BOUNDS.nodes
+    const asFrames = shots.rows.length * 2 + extras <= WORKFLOW_BOUNDS.nodes
+    // A dense old film may not fit the node editor. Never silently persist a partial film.
+    if (!projection && shots.rows.length + extras > WORKFLOW_BOUNDS.nodes) {
+      throw badReq('分镜与配音超过单张画布容量，请分段编辑。原分镜和成片已保留。')
+    }
     const composeId = await insertNode({
       kind: 'compose_cut',
       label: '多轨成片合成',
       x: 1160,
       y: Math.max(80, ((shots.rows.length - 1) * 260) / 2),
-      config: { resolution: '1080p', subtitles: 'burn', ducking: true },
+      config: { resolution: '1080p', subtitles: 'burn', ducking: true,
+        videoOrder: shots.rows.map(s => stableId('gen_video:' + s.id)) },
       status: finalTake ? 'succeeded' : 'idle',
       activeTakeId: finalTake?.id ?? null,
     })
 
-    for (let i = 0; i < Math.min(shots.rows.length, 16); i++) {
+    for (let i = 0; i < shots.rows.length; i++) {
       const s = shots.rows[i]!
       const y = 40 + i * 260
       const spec = s.spec ?? {}
@@ -459,7 +526,7 @@ export class StudioWorkflowStore {
         takes.rows.find((t) => t.owner_kind === 'shot_video' && t.owner_id === s.id && t.status === 'succeeded') ??
         null
 
-      const pId = await insertNode({
+      const pId = compact ? null : await insertNode({
         kind: 'source_prompt',
         label: `${title} · 描述`,
         x: 40,
@@ -467,7 +534,7 @@ export class StudioWorkflowStore {
         config: { text: promptText, shotId: s.id },
         status: 'succeeded',
       })
-      const imgId = await insertNode({
+      const imgId = !asFrames ? null : await insertNode({
         kind: 'gen_image',
         label: `${title} · 首帧`,
         x: 390,
@@ -481,39 +548,34 @@ export class StudioWorkflowStore {
         label: `${title} · 视频`,
         x: 760,
         y,
-        config: { prompt: action || title, aspect, durationSec, mode: 'i2v', shotId: s.id },
+        config: { prompt: action || title, aspect, durationSec, mode: 'i2v', shotId: s.id,
+          ...(!asFrames ? { frameTakeId } : {}) },
         status: videoTake ? 'succeeded' : 'idle',
         activeTakeId: videoTake?.id ?? null,
       })
-      await insertEdge(pId, 'text', imgId, 'text')
-      await insertEdge(imgId, 'image', vidId, 'image')
+      if (pId && imgId) await insertEdge(pId, 'text', imgId, 'text')
+      if (imgId) await insertEdge(imgId, 'image', vidId, 'image')
       await insertEdge(vidId, 'video', composeId, 'video')
     }
 
-    // Add narration line node if present
-    if (lines.rows.length > 0) {
-      const voiceText = lines.rows.map((l) => l.text).join('\n')
-      const lineTake = lines.rows.find((l) => l.active_take_id)?.active_take_id ?? null
+    for (const [idx,line] of lines.rows.entries()) {
       const ttsId = await insertNode({
         kind: 'gen_tts',
-        label: '口播配音',
+        label: '旁白 ' + String(idx + 1).padStart(2, '0'),
         x: 760,
-        y: 40 + Math.min(shots.rows.length, 16) * 260,
-        config: { text: voiceText, channel: 'minimax', speed: 1 },
-        status: lineTake ? 'succeeded' : 'idle',
-        activeTakeId: lineTake,
+        y: 40 + (shots.rows.length + idx) * 260,
+        config: { text: line.text, channel: 'minimax', speed: 1, lineId: line.id, shotId: line.shot_id },
+        status: line.active_take_id ? 'succeeded' : 'idle',
+        activeTakeId: line.active_take_id,
       })
       await insertEdge(ttsId, 'audio', composeId, 'audio')
     }
-
-    // Add music node if a music take exists
-    const musicTake = takes.rows.find((t) => t.owner_kind === 'music' && t.status === 'succeeded')
     if (musicTake) {
       const mId = await insertNode({
         kind: 'source_music',
         label: '项目配乐',
         x: 760,
-        y: 40 + (Math.min(shots.rows.length, 16) + 1) * 260,
+        y: 40 + (shots.rows.length + lines.rows.length) * 260,
         config: { providerId: musicTake.provider, title: '当前配乐' },
         status: 'succeeded',
         activeTakeId: musicTake.id,
@@ -528,16 +590,11 @@ export class StudioWorkflowStore {
     if (fast.nodes.length > 0 || project.settings?.workflowMaterialized === true) {
       return fast
     }
-    return inTx(this.pool, async (c) => {
-      const locked = await this.ensureOwned(c, userId, projectId)
-      // Serialize first-time materialization per project
-      await c.query('SELECT id FROM studio_projects WHERE id = $1 FOR UPDATE', [projectId])
-      await this.materializeLegacyIfNeeded(c, projectId, locked)
-      return this.loadGraphTx(c, projectId, locked.settings)
-    })
+    await this.materializeLegacyIfNeeded(this.pool, projectId, project, fast)
+    return fast
   }
 
-  private async loadTopology(db: Pool | PoolClient, projectId: string) {
+  async loadTopology(db: Pool | PoolClient, projectId: string) {
     const [nodes, edges] = await Promise.all([
       db.query<NodeDbRow>(
         'SELECT * FROM studio_workflow_nodes WHERE project_id = $1 ORDER BY created_at, id',
@@ -556,7 +613,7 @@ export class StudioWorkflowStore {
    * only the current graph, not the timeline or up to 80 director messages. */
   async loadRunGraphTx(
     db: PoolClient,
-    project: { id: string; brief: string; aspect: string; settings: Record<string, unknown> },
+    project: { id: string; brief: string; aspect: string; status?: string; settings: Record<string, unknown> },
   ) {
     const graph = await this.loadTopology(db, project.id)
     if (graph.nodes.length || project.settings.workflowMaterialized === true) return graph
@@ -583,9 +640,22 @@ export class StudioWorkflowStore {
           ),
     ])
     const settings = projRes.rows[0]?.settings ?? {}
+    const timeline = normalizeTimeline(settings.workflowTimeline)
+    const cuts = graph.nodes.filter(n=>n.kind === 'compose_cut')
+    let branchTimelines: Record<string,WorkflowTimeline> | undefined
+    if (timeline.revisionId && (cuts.length > 1 ||
+      (cuts.length === 1 && timeline.composeNodeId && timeline.composeNodeId !== cuts[0]!.id))) {
+      const latest = await db.query<{compose_node_id:string;timeline:WorkflowTimeline}>(
+        `SELECT DISTINCT ON (compose_node_id) compose_node_id, timeline FROM studio_cut_revisions
+         WHERE project_id=$1 AND compose_node_id=ANY($2::uuid[])
+         ORDER BY compose_node_id, created_at DESC, id DESC`, [projectId,cuts.map(n=>n.id)])
+      branchTimelines = Object.fromEntries(latest.rows.map(row=>[row.compose_node_id,normalizeTimeline(row.timeline)]))
+    }
     return {
+      ...(branchTimelines ? {branchTimelines} : {}),
       ...graph,
-      timeline: normalizeTimeline(settings.workflowTimeline),
+      timeline,
+      ...(timeline.revisionId ? { cutHistory: await readCutHistory(db, projectId) } : {}),
       directorTurns: turnsRes.rows.map(mapTurn).reverse(),
     }
   }
@@ -595,11 +665,25 @@ export class StudioWorkflowStore {
     projectId: string,
     patch: WorkflowGraphPatch,
     validateChanged?: (node: WorkflowNode, edges: WorkflowEdge[], settings: Record<string, unknown>) => void,
-  ): Promise<{ nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline: WorkflowTimeline; staleNodeIds: string[] }> {
+  ): Promise<{ nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline: WorkflowTimeline; cutHistory?: WorkflowGraphView['cutHistory']; branchTimelines?: WorkflowGraphView['branchTimelines']; staleNodeIds: string[] }> {
     validateWorkflowPatchKeys(patch)
     return inTx(this.pool, async (c) => {
+      await c.query('SELECT id FROM studio_projects WHERE id = $1 AND user_id = $2 FOR UPDATE', [projectId, userId])
       const project = await this.ensureOwned(c, userId, projectId)
-      await c.query('SELECT id FROM studio_projects WHERE id = $1 FOR UPDATE', [projectId])
+      const previous = normalizeTimeline(project.settings.workflowTimeline)
+      verifyHead(previous, patch.expectedRevisionId !== undefined ? patch.expectedRevisionId : patch.timeline?.revisionId)
+      if (patch.timeline) validateCutShape(patch.timeline)
+      if (patch.expectedNodeIds?.length || patch.timeline?.composeNodeId || patch.deleteNodeIds?.length ||
+          patch.deleteEdgeIds?.length || patch.upsertEdges?.length || patch.upsertNodes?.length) {
+        const ids = new Set((patch.upsertNodes ?? []).map(n => n.id))
+        const fromExisting = patch.expectedNodeIds?.length || patch.deleteNodeIds?.length ||
+          patch.deleteEdgeIds?.length || patch.upsertNodes?.some(n => n.id && !n.kind) ||
+          patch.upsertEdges?.some(e => !ids.has(e.sourceNodeId) || !ids.has(e.targetNodeId)) ||
+          (patch.timeline?.composeNodeId && !ids.has(patch.timeline.composeNodeId))
+        // A first drag can send the complete {id, kind, position}; committing it
+        // as a new graph would otherwise hide all other legacy shots and lines.
+        await this.materializeLegacyIfNeeded(c, projectId, project, undefined, fromExisting ? undefined : ids)
+      }
 
       const currentNodesRes = await c.query<NodeDbRow>(
         'SELECT * FROM studio_workflow_nodes WHERE project_id = $1',
@@ -681,6 +765,9 @@ export class StudioWorkflowStore {
           const configChanged = !isDeepStrictEqual(config, prev.config)
           const takeChanged =
             item.activeTakeId !== undefined && item.activeTakeId !== prev.activeTakeId
+          if (takeChanged && (prev.status === 'queued' || prev.status === 'running')) {
+            throw new HttpError(409, 'STUDIO_WORKFLOW_ACTIVE', '该镜头正在生成，完成后可切换版本。')
+          }
           const updated: WorkflowNode = {
             ...prev,
             kind: item.kind && isWorkflowNodeKind(item.kind) ? item.kind : prev.kind,
@@ -784,6 +871,11 @@ export class StudioWorkflowStore {
       const keepNodeIds = [...nodeMap.keys()]
       if (keepNodeIds.length === 0) {
         await c.query('DELETE FROM studio_workflow_nodes WHERE project_id = $1', [projectId])
+        if (currentNodesRes.rows.length && patch.deleteNodeIds?.length) {
+          // An intentionally cleared canvas is not an unconverted legacy project.
+          await c.query(`UPDATE studio_projects SET rev=rev+1,
+            settings=settings || '{"workflowMaterialized":true}'::jsonb,updated_at=NOW() WHERE id=$1`,[projectId])
+        }
       } else {
         await c.query(
           'DELETE FROM studio_workflow_nodes WHERE project_id = $1 AND NOT (id = ANY($2::uuid[]))',
@@ -791,8 +883,8 @@ export class StudioWorkflowStore {
         )
       }
       await Promise.all(
-        upsertedNodes.map((n) =>
-          c.query(
+        upsertedNodes.map(async (n) => {
+          const written = await c.query(
             `INSERT INTO studio_workflow_nodes(
                id, project_id, kind, label, pos_x, pos_y, config, status, stale, active_take_id, group_id, updated_at
              ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,NOW())
@@ -805,7 +897,8 @@ export class StudioWorkflowStore {
                stale = EXCLUDED.stale,
                active_take_id = EXCLUDED.active_take_id,
                group_id = EXCLUDED.group_id,
-               updated_at = NOW()`,
+               updated_at = NOW()
+             WHERE studio_workflow_nodes.project_id = EXCLUDED.project_id`,
             [
               n.id,
               projectId,
@@ -819,8 +912,9 @@ export class StudioWorkflowStore {
               n.activeTakeId,
               n.groupId,
             ],
-          ),
-        ),
+          )
+          if (written.rowCount !== 1) throw badReq('节点标识不可用，请刷新后重试。')
+        }),
       )
       if (staleNodeIds.length > 0) {
         await c.query(
@@ -854,21 +948,40 @@ export class StudioWorkflowStore {
       )
 
       // Optional timeline persistence
-      let timeline = normalizeTimeline(project.settings.workflowTimeline)
-      if (patch.timeline) {
-        timeline = normalizeTimeline(patch.timeline)
+      let timeline = previous
+      if (patch.timeline || patch.restoreRevisionId) {
+        const restored = patch.restoreRevisionId ? await readCut(c, projectId, patch.restoreRevisionId) : undefined
+        timeline = normalizeTimeline(restored ?? patch.timeline)
+        if (restored) {
+          timeline.editedBy = 'user'
+          timeline.editSummary = '恢复历史剪辑'
+          timeline.editedAt = new Date().toISOString()
+        }
+        if (previous.revisionId && patch.expectedRevisionId === undefined && !patch.timeline?.revisionId &&
+            previous.editedBy === 'user') {
+          throw new HttpError(409, 'STUDIO_REVISION_CHANGED', '已有手工剪辑，请先读取最新时间轴后再提交。')
+        }
         if (timeline.composeNodeId && nodeMap.get(timeline.composeNodeId)?.kind !== 'compose_cut') {
           throw badReq('合成节点已更改，请重新打开精剪时间轴。')
         }
         if (
           timeline.editedBy !== 'editor_agent' &&
-          (timeline.clips.length > 0 || timeline.audioTracks.length > 0)
+          (timeline.clips.length > 0 || timeline.audioTracks.length > 0 ||
+            timeline.audioMode === 'manual' || timeline.clipMode === 'manual')
         ) {
           timeline = {
             ...timeline,
             editedBy: 'user',
             editedAt: timeline.editedAt ?? new Date().toISOString(),
           }
+        }
+        timeline = await saveCut(c, projectId, previous, timeline, nodeMap, patch.restoreRevisionId)
+        if (timeline.revisionId !== previous.revisionId && timeline.composeNodeId) {
+          await c.query(
+            `UPDATE studio_workflow_nodes SET stale = TRUE, updated_at = NOW()
+              WHERE project_id = $1 AND id = ANY($2::uuid[]) AND status = 'succeeded'`,
+            [projectId, [timeline.composeNodeId]])
+          if (!staleNodeIds.includes(timeline.composeNodeId)) staleNodeIds.push(timeline.composeNodeId)
         }
         await c.query(
           `UPDATE studio_projects
@@ -893,6 +1006,8 @@ export class StudioWorkflowStore {
         nodes: fresh.nodes,
         edges: fresh.edges,
         timeline: fresh.timeline,
+        ...(fresh.branchTimelines ? {branchTimelines:fresh.branchTimelines} : {}),
+        ...(fresh.cutHistory ? { cutHistory: fresh.cutHistory } : {}),
         staleNodeIds,
       }
     })
@@ -915,6 +1030,7 @@ export class StudioWorkflowStore {
          JOIN studio_takes t ON t.project_id = p.id
         WHERE p.user_id = $1 AND p.id = $2 AND p.deleted_at IS NULL AND n.id = $3
           AND (t.owner_id = n.id OR
+            (n.kind='gen_tts' AND t.owner_kind='line' AND t.owner_id::text = n.config->>'lineId') OR
             (t.owner_id::text = n.config->>'shotId' AND
               ((n.kind = 'gen_image' AND t.owner_kind = 'shot_frame') OR
                (n.kind = 'gen_video' AND t.owner_kind = 'shot_video'))))
@@ -937,7 +1053,9 @@ export class StudioWorkflowStore {
   ): Promise<{ node: WorkflowNode; staleNodeIds: string[] }> {
     if (!UUID_RE.test(nodeId) || !UUID_RE.test(takeId)) throw badReq('无效的节点或版本 ID')
     return inTx(this.pool, async (c) => {
-      await this.ensureOwned(c, userId, projectId)
+      await c.query('SELECT id FROM studio_projects WHERE id = $1 AND user_id = $2 FOR UPDATE', [projectId, userId])
+      const project = await this.ensureOwned(c, userId, projectId)
+      await this.materializeLegacyIfNeeded(c, projectId, project)
       const nodeRes = await c.query<NodeDbRow>(
         'SELECT * FROM studio_workflow_nodes WHERE id = $1 AND project_id = $2 FOR UPDATE',
         [nodeId, projectId],
@@ -973,8 +1091,16 @@ export class StudioWorkflowStore {
         (existingNode.kind === 'gen_image' && take.owner_kind === 'shot_frame') ||
         (existingNode.kind === 'gen_video' && take.owner_kind === 'shot_video')
       )
-      if (take.owner_id !== nodeId && !legacyMatch) {
+      const legacyLine = existingNode.kind === 'gen_tts' && take.owner_kind === 'line' &&
+        take.owner_id === existingNode.config.lineId
+      if (take.owner_id !== nodeId && !legacyMatch && !legacyLine) {
         throw badReq('目标候选版本不属于当前节点')
+      }
+      if (existingNode.status === 'queued' || existingNode.status === 'running') {
+        throw new HttpError(409, 'STUDIO_WORKFLOW_ACTIVE', '该镜头正在生成，完成后可切换版本。')
+      }
+      if (existingNode.active_take_id === take.id && existingNode.status === 'succeeded' && !existingNode.stale) {
+        return { node: mapNode(existingNode), staleNodeIds: [] }
       }
       const durationMs =
         typeof take.meta?.durationMs === 'number' && Number.isFinite(take.meta.durationMs)
@@ -992,7 +1118,14 @@ export class StudioWorkflowStore {
         model: take.model,
       }
       // A manually selected historical take is not the output of the latest run.
-      if (existingNode.active_take_id !== take.id) nextOutputData.deliveryReceipt = undefined
+      if (existingNode.active_take_id !== take.id) {
+        nextOutputData.deliveryReceipt = undefined
+        // Never display a later cut's review or time map on an older version.
+        for (const key of ['clipMap', 'finalAvReview', 'editorReport', 'qa', 'srtSha', 'revisionId', 'resolution', 'subtitles', 'inputsKey', 'hasAudio', 'cues']) {
+          delete nextOutputData[key]
+          if (take.meta?.[key] !== undefined) nextOutputData[key] = take.meta[key]
+        }
+      }
       const updated = await c.query<NodeDbRow>(
         `UPDATE studio_workflow_nodes
          SET active_take_id = $3, output_data = $4::jsonb, status = 'succeeded', stale = FALSE, last_error = NULL, progress = 100, updated_at = NOW()
@@ -1042,7 +1175,7 @@ export class StudioWorkflowStore {
       [userId, WORKFLOW_BOUNDS.templates],
     )
     return {
-      builtins: [...BUILTIN_WORKFLOW_TEMPLATES],
+      builtins: [...builtinTemplatesFor(userId, this.templateCreative)],
       mine: r.rows.map((row) => ({
         id: row.id,
         name: row.name,
@@ -1136,7 +1269,7 @@ export class StudioWorkflowStore {
   /** Let the director check for an already applied template before writing.
    * A concurrent edit invalidates this plan under the normal patch lock. */
   async prepareTemplate(userId: string, projectId: string, templateId: string, replace: boolean) {
-    const builtin = BUILTIN_WORKFLOW_TEMPLATES.find((t) => t.id === templateId)
+    const builtin = builtinTemplatesFor(userId, this.templateCreative).find((t) => t.id === templateId)
     let tpl: WorkflowTemplate | undefined = builtin
     if (!tpl && UUID_RE.test(templateId)) {
       const r = await this.pool.query<{

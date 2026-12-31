@@ -25,7 +25,7 @@ import type { ComposeRunnerLike } from '../orchestrator/compose.js'
 import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
 import { directorModelOf } from '../orchestrator/directorModel.js'
 import { runDirectorVideoInspect } from './directorVideoInspect.js'
-import { runStudioEditorAgent } from './editorAgent.js'
+import { editorTimelineForCut, runStudioEditorAgent } from './editorAgent.js'
 import { grokCharged } from '../providers/charges.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 import {
@@ -36,9 +36,10 @@ import {
 import { enqueueWorkflowRun, type WorkflowRunMode } from './runner.js'
 import type { StudioWorkflowStore, WorkflowEdgeUpsert, WorkflowNodeUpsert } from './store.js'
 import { DIRECTOR_VISUAL_GUIDE, modelGuide, planDirectorEdges } from './directorGuidance.js'
+import { filmPlanSummary } from '../orchestrator/filmPlan.js'
 import { validateVisual } from './visualRequest.js'
 import { DirectorPatchPreview, patchBaseY, patchPosition } from './directorPreview.js'
-import { BUILTIN_WORKFLOW_TEMPLATES } from './templates.js'
+import { builtinTemplatesFor, findBuiltinTemplate } from './templates.js'
 import {
   type DirectorReference,
   type DirectorStep,
@@ -48,6 +49,7 @@ import {
   type WorkflowGraphView,
   type WorkflowNode,
   type WorkflowTimeline,
+  isUserLockedTimeline,
   isWorkflowNodeKind,
 } from './types.js'
 
@@ -394,13 +396,14 @@ async function loadProjectSummary(pool: Pool, projectId: string, userId: string)
     title: string
     brief: string
     aspect: string
+    target_sec: number
     autonomy: 'max' | 'confirm'
     budget_credits: string
     spent_credits: string
     reserved_credits: string
     settings: Record<string, unknown>
   }>(
-    `SELECT id::text AS id, title, brief, aspect, autonomy,
+    `SELECT id::text AS id, title, brief, aspect, autonomy, target_sec,
             budget_credits::text AS budget_credits,
             spent_credits::text AS spent_credits,
             reserved_credits::text AS reserved_credits,
@@ -480,6 +483,7 @@ export interface DirectorWorkspaceSnapshot {
     brief: string
     aspect: string
     autonomy?: 'max' | 'confirm'
+    target_sec?: number
     settings?: Record<string, unknown>
     budget_credits: string
     spent_credits: string
@@ -619,7 +623,7 @@ function renderWorkspace(
         })
       : ['（无显式选中节点）']
 
-  const templatesLine = BUILTIN_WORKFLOW_TEMPLATES.map((t) => `${t.id}(${t.name})`).join('、')
+  const templatesLine = builtinTemplatesFor(userId, creative).map(t => `${t.id}(${t.name}：${t.description})`).join('、')
 
   const rawBrief = project.brief ? sanitizeInlineDataString(project.brief) : ''
   const briefLine = rawBrief
@@ -637,6 +641,9 @@ function renderWorkspace(
     `项目：「${project.title || '未命名项目'}」 | 画幅=${project.aspect} | 已用 ${project.spent_credits} 积分（无项目预算上限）`,
     project.autonomy === 'max' ? '全自动模式：仅按用户要求启动生成。' : '开拍前确认模式：允许调整画布，但禁止直接启动生成、删除或覆盖原画布。由用户点击确认运行。',
     briefLine,
+    project.target_sec ? `目标时长：${project.target_sec} 秒（以用户明确要求优先）` : '',
+    sanitizeInlineDataString(filmPlanSummary(project.settings ?? {})),
+    '局部修改先确认分支、当前成片和时间码对应的源镜头。优先调整剪辑，核对锁定内容，不能将建议视为开拍授权。没有明确选片结果时不要代选 A。',
     `内置模板：${templatesLine}`,
     `当前画布节点（共 ${graph.nodes.length} 个）：`,
     foldBanner,
@@ -738,7 +745,7 @@ export function buildDirectorSystemPrompt(): string {
     '6. `apply_template` — 套用内置或用户模板。args: { templateId, replace?: boolean }',
     '7. `search_voices` — 按题材、语气、性别或关键词语义检索全通道可用配音音色（MiniMax 全量系统音色+用户自定义音色、Gemini 30 音色、OpenAI 13 音色、Edge 音色）。args: { query?: string, channel?: "all"|"minimax"|"gemini"|"openai"|"edge", limit?: number, includeUnavailable?: boolean }',
     '8. `inspect_video` — 真正观看并听取指定节点、候选 take 或项目上传视频的画面与音频，输出结构化审片结论（画质/动作/首尾废帧/音画同步/建议裁剪入出点与修复方案）。args: { nodeId?: string, takeId?: string, assetId?: string, focus?: string }（nodeId 支持完整 UUID 或画布短别名如 "n1"；审片、查废帧、查音画同步、对比 Take 或精剪前先调用本工具）',
-    '9. `run_editor_agent` — 调用专职剪辑子 Agent，对候选分镜视频与音轨自动做黑场/静帧/场景切点检测、人声包络、配乐 BPM 节拍网格与原生音画审片，精修写入 `workflowTimeline` 并可选立即触发 `compose_cut` 重渲或导出 OpenTimelineIO 工程。args: { composeNodeId?: string, style?: "rhythmic"|"narrative"|"cinematic"|"tight"|string, instructions?: string, triggerCompose?: boolean, forceOverwriteManual?: boolean, includeOtio?: boolean }（composeNodeId 支持完整 UUID 或短别名；用户要求精剪/去废帧/卡点/J-L cut 混音/修上一版成片，或全部分镜与音频就绪后直接呼出；仅当用户明确要求覆盖人工精修时间轴时传 forceOverwriteManual: true）',
+    '9. `run_editor_agent` — 调用专职剪辑子 Agent，对候选分镜视频与音轨自动做黑场/静帧/场景切点检测、人声包络、配乐 BPM 节拍网格与原生音画审片，精修写入 `workflowTimeline` 并可选立即触发 `compose_cut` 重渲或导出 OpenTimelineIO 工程。args: { composeNodeId?: string, style?: "rhythmic"|"narrative"|"cinematic"|"tight"|string, instructions?: string, triggerCompose?: boolean, includeOtio?: boolean }（composeNodeId 支持完整 UUID 或短别名；用户要求精剪/去废帧/卡点/J-L cut 混音/修上一版成片，或全部分镜与音频就绪后直接呼出；已手动精修的分支不可覆盖，请提示用户在时间轴调整或另建分支）',
     '别名说明：工作区节点均附带稳定短别名 `n1`..`nK`（连线亦采用 `n1.text -> n4.text` 无损表达）。所有工具参数中的 `nodeId`/`nodeIds`/`sourceNodeId`/`targetNodeId`/`deleteNodeIds` 均同时支持完整 UUID 与 `nK` 短别名；但输出给前端的 ```ui 卡片仍请填写节点完整 UUID。',
     '注意：若你要调用工具，本轮只做简短说明并输出 `<studio_tool>`，等系统返回工具执行结果后再在下一轮给出完整总结与交互卡片。若本轮不需要调用工具，则直接输出最终回复。',
     '',
@@ -1038,7 +1045,6 @@ async function executeRunEditorAgentTool(
       ? args.instructions.trim().slice(0, 1000)
       : undefined
   const triggerCompose = args.triggerCompose !== false
-  const forceOverwriteManual = args.forceOverwriteManual === true
   const includeOtio = args.includeOtio === true
 
   const res = await runStudioEditorAgent({
@@ -1054,7 +1060,6 @@ async function executeRunEditorAgentTool(
     ...(style ? { style } : {}),
     ...(instructions ? { instructions } : {}),
     mode: 'interactive',
-    forceOverwriteManual,
     includeOtio,
     aliasToId: ctx.aliasToId,
     signal: ctx.signal,
@@ -1080,6 +1085,7 @@ async function executeRunEditorAgentTool(
         projectId: ctx.projectId,
         mode: 'single',
         nodeId: res.composeNodeId,
+        expectedRevisionId: res.timeline?.revisionId,
         kick: ctx.kick,
       })
       const queuedNodeIds = [...runRes.queuedNodeIds, ...runRes.waitingNodeIds]
@@ -1465,15 +1471,31 @@ export async function executeDirectorTool(
         }
         if (replay) return replay
       }
+      // A model-supplied timeline must not bypass the editor's per-cut manual lock.
+      let timeline: WorkflowTimeline | undefined
+      if (args.timeline && typeof args.timeline === 'object') {
+        const proposed = args.timeline as WorkflowTimeline
+        const cuts = current.nodes.filter(n => n.kind === 'compose_cut')
+        const target = proposed.composeNodeId === undefined
+          ? (cuts.length === 1 ? cuts[0]!.id : undefined)
+          : resolveAliasOrUuid(proposed.composeNodeId, aliasToId, idByRef)
+        if (!target) return { ok: false, summary: '请先指定要修改的合成分支。' }
+        const selected = editorTimelineForCut(current, target)
+        if (isUserLockedTimeline(selected, target)) {
+          return { ok: false, summary: '此分支已由用户手动精修，未覆盖。请在时间轴中调整，或另建分支。' }
+        }
+        if (proposed.revisionId !== undefined && proposed.revisionId !== selected?.revisionId) {
+          return { ok: false, summary: '剪辑版本已变化，请先核对对应分支。' }
+        }
+        timeline = { ...proposed, composeNodeId: target, editedBy: 'editor_agent' }
+      }
       const patched = await store.patchGraph(userId, projectId, {
         expectedNodeIds: [...existingIds],
         upsertNodes,
         upsertEdges,
         deleteNodeIds,
         deleteEdgeIds,
-        ...(args.timeline && typeof args.timeline === 'object'
-          ? { timeline: args.timeline as WorkflowTimeline }
-          : {}),
+        ...(timeline ? { timeline, expectedRevisionId: current.timeline.revisionId ?? null } : {}),
       }, validateChoice)
 
       let queuedNodeIds: string[] = []
@@ -1683,7 +1705,7 @@ export async function executeDirectorTool(
     if (call.tool === 'apply_template') {
       const rawId = typeof call.args.templateId === 'string' ? call.args.templateId.trim() : ''
       const replace = call.args.replace !== false
-      const byName = BUILTIN_WORKFLOW_TEMPLATES.find((t) => t.id === rawId || t.name === rawId)
+      const byName = findBuiltinTemplate(builtinTemplatesFor(userId, creative), rawId)
       const templateId = byName ? byName.id : rawId
       if (!templateId) return { ok: false, summary: '请提供要套用的 templateId' }
       const { current, patch } = await store.prepareTemplate(userId, projectId, templateId, replace)

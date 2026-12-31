@@ -101,7 +101,10 @@ describe('dispatchStudioRoute', () => {
   const store = {
     listProjects: async (uid: string) => {
       calls.push(`list:${uid}`)
-      return { projects: [], next: null }
+      return { projects: uid === '247' ? [
+        { id: PROJECT, summary: { coverSha: SHA } },
+        { id: 'other', summary: { coverSha: null } },
+      ] : [], next: null }
     },
     createProject: async (uid: string, body: Record<string, unknown>) => {
       calls.push(`create:${uid}:${body.title}`)
@@ -199,6 +202,17 @@ describe('dispatchStudioRoute', () => {
         .status,
       200,
     )
+  })
+
+  it('includes short-lived tickets only for authorized list covers, not on empty rows', async () => {
+    const response = await fetch(`${base}/projects`, { headers: { authorization: await bearer('247') } })
+    const { projects } = await response.json() as { projects: { summary: { coverUrl?: string } }[] }
+    const cover = new URL(projects[0]!.summary.coverUrl!, base)
+    assert.equal(cover.pathname, `/api/studio/blobs/${SHA}`)
+    assert.equal(verifyBlobTicket(SECRET, cover.searchParams.get('ticket')!, SHA), '247')
+    assert.equal(projects[1]!.summary.coverUrl, undefined)
+    const admin = await fetch(`${base}/projects`, { headers: { authorization: await bearer('9', 'admin') } })
+    assert.deepEqual(await admin.json(), { projects: [], next: null })
   })
 
   it('GET /providers: same gate; without a registry every kind reads as not configured (A2-0)', async () => {
