@@ -27,6 +27,7 @@ import { mediaNotes } from '../mediaNotes.js'
 import { mediaIntent } from '../mediaSelection.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { type FeedbackScope, feedbackSession, makeFeedbackGrant } from '../taskFeedbackScope.js'
+import { beginTaskMedia } from '../taskMediaRecall.js'
 import { mediaServices, searchTaskMedia } from '../taskMediaSearch.js'
 
 const policy = classifyMemoryTurnPolicy('请修改截图')
@@ -166,6 +167,10 @@ test('real scope RPC, SQLite vector query, per-version feedback and management w
   assert.ok(address && typeof address !== 'string')
   Object.assign(process.env, {
     OC_USER_ID: '307',
+    OPENCLAUDE_GATEWAY_TOKEN: 'fixture',
+    EMBEDDING_PROVIDER: 'gemini',
+    EMBEDDING_MODEL: 'gemini-embedding-2',
+    EMBEDDING_DIMENSIONS: '1536',
     OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
     OPENCLAUDE_V3_MASTER_BASE_URL: `http://127.0.0.1:${address.port}`,
     OPENCLAUDE_V3_CONTAINER_TOKEN: 'fixture',
@@ -247,6 +252,40 @@ test('real scope RPC, SQLite vector query, per-version feedback and management w
     [],
   )
   const db = await getSessionsDb()
+  // A fresh attachment can be the referent of “this”, and a recording
+  // cannot be the preceding image. Neither may train that image.
+  const observed = []
+  for (const [index, text, files, hasCurrentAttachments] of [
+    [0, '就用这张参考图', [], false],
+    [1, '就用这张参考图', [{ path: join(paths.uploadsDir, 'new.png'), mime: 'image/png' }], true],
+    [2, '录音找对了', [], false],
+    [3, '这段视频不对', [], false],
+    [4, '就用这张参考图', [], true], // A current file not eligible for search.
+    [5, '文档找对了', [], false],
+    [6, '用这个版本', [], false],
+  ] as const) {
+    const prior = `previous-${index}`
+    const peer = {
+      _currentTurnIndex: 1, _currentTurnKey: prior, userId: '307', agentId: scope.agent,
+      sessionKey: `agent:main:webchat:dm:${scope.peer}`, channel: 'webchat', peerId: scope.peer,
+    } as AgentSession
+    completeMedia(peer, scope, task.stage, task.query, undefined, [{ ...prepared.material, native: true }], grant)
+    peer._currentTurnIndex = 2
+    peer._currentTurnKey = `reply-${index}`
+    const policy = classifyMemoryTurnPolicy(text, 'webchat')
+    assert.equal(mediaIntent(text, policy, files.length > 0), undefined)
+    const next = beginTaskMedia(peer, text, {
+      ...turn, policy, files, hasCurrentAttachments,
+    })
+    await next?.finish(true)
+    assert.equal(takeMediaReceipt(peer), undefined)
+    const event = db.prepare('SELECT signal FROM memory_task_feedback WHERE turn = ?').get(digest(prior)) as
+      | { signal: string }
+      | undefined
+    observed.push(event?.signal)
+  }
+  assert.deepEqual(observed, ['approve', undefined, undefined, undefined, undefined, undefined, 'approve'])
+
   const weights = await learnedMedia(scope, grant, [prepared.material], task.stage, () => true)
   assert.equal(weights?.result.get(row.id)?.preferred, true)
   assert.deepEqual(weights?.learned, [])

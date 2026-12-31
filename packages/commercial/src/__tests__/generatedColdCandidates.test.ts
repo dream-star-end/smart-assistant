@@ -213,3 +213,13 @@ test('pressure stop is resumable and invalid cursors or budgets never expand the
     await assert.rejects(scanGeneratedCandidates({ ...args, maxFiles: n }))
   }
 })
+
+test('unused policy measures both reads and writes, including the exact 30-day boundary', async t => {
+  const { args, add } = await fixture(t)
+  await add('recent-read.pdf', minimum, 90, 3)
+  await add('recent-write.pdf', minimum, 2, 80)
+  await add('untouched.pdf', minimum, 30, 30)
+  const scan = { ...args, minAgeDays: 30, requireUnused: true }
+  assert.deepEqual((await scanGeneratedCandidates(scan)).candidates.map(f => f.relPath),
+    ['generated/untouched.pdf'])
+})

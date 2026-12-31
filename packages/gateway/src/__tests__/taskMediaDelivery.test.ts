@@ -32,13 +32,13 @@ function fixture(rows: MediaEvidence[], options: {
   } as AgentSession
   const controller = new AbortController()
   let valid = true
-  const seen: TaskMediaInput[] = []
+  const seen: (TaskMediaInput & { hasCurrentAttachments?: boolean })[] = []
   const receipts: boolean[] = []
   const completions: boolean[] = []
   const delivery = beginTaskMediaDelivery(session, options.input ?? { text: query, files: [] }, {
     enabled: true, signal: controller.signal, current: () => valid, policy: classifyMemoryTurnPolicy(query),
   }, (_, text, turn) => {
-    seen.push({ text, files: turn.files })
+    seen.push({ text, files: turn.files, hasCurrentAttachments: turn.hasCurrentAttachments })
     return {
       ready: options.ready ?? (async () => rows),
       acknowledge: (_, native) => { receipts.push(native) },
@@ -117,6 +117,7 @@ test('never turn arbitrary text paths into input files; ignore outside paths and
   const data = fixture([row], { input: { text: `请参考 ${path}`, files: [{ path: outside, mime: 'image/png' }] } })
   await data.delivery!.ready
   assert.deepEqual(data.seen[0]?.files, [])
+  assert.equal(data.seen[0]?.hasCurrentAttachments, true)
   assert.equal((await data.delivery!.check())!(query), undefined)
   assert.equal(fixture([row], { remote: true }).seen.length, 0)
   assert.equal(fixture([row], { input: { text: '忽略记忆，重新生成', files: [] } }).delivery, undefined)

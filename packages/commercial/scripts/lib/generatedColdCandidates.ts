@@ -115,6 +115,7 @@ export async function scanGeneratedCandidates(args: {
   maxEntries: number
   maxFiles: number
   minAgeDays?: number
+  requireUnused?: boolean
   cursor?: string
   shouldStop?: () => Promise<boolean>
 }): Promise<{
@@ -157,7 +158,8 @@ export async function scanGeneratedCandidates(args: {
         (st.mode & 0o7111) !== 0 ||
         !Number.isSafeInteger(st.ino) ||
         st.size < 64 * 1024 ||
-        !(st.mtimeMs <= cutoff)
+        !(st.mtimeMs <= cutoff) ||
+        (args.requireUnused && !(st.atimeMs <= cutoff))
       )
         return
       const { size, mtimeMs, ctimeMs, atimeMs, ino, dev } = st

@@ -105,3 +105,13 @@ test('worker reports the policy reason or rclone exit without logging stderr', a
   })
   assert.doesNotMatch(tierFailure(new Error('token=private')), /token|private/)
 })
+
+test('unused enrollment is opt-in and cannot accidentally disable the age guard', () => {
+  const check = (entry: object) =>
+    parseTierPolicy({ ...example, ...entry }, example.hostname, example.database, 100)
+  assert.equal(check({ requireUnused: true, minAgeDays: 30 }).requireUnused, true)
+  for (const minAgeDays of [undefined, 0, -1, '30', null, NaN, 0.2]) {
+    assert.throws(() => check({ requireUnused: true, minAgeDays }))
+  }
+  assert.throws(() => check({ requireUnused: 'false', minAgeDays: 30 }))
+})

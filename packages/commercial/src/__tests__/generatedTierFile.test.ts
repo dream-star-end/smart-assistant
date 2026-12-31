@@ -494,3 +494,83 @@ test('transient transport failures retain the archive, scrub logs and permit ret
   f.store.verifyTargetPhysicalObject = read
   assert.equal((await f.restore()).status, 'rehydrated')
 })
+
+test('unused policy keeps a file read between scan and either copy or release', async t => {
+  for (const mode of ['copy', 'release'] as const) {
+    const f = await fixture(t)
+    const job = mode === 'copy' ? f.job : (await f.copy()).release
+    await readFile(f.src)
+    const afterRead = await lstat(f.src)
+    assert.ok(afterRead.atimeMs > job.file.atimeMs)
+    assert.equal(afterRead.mtimeMs, job.file.mtimeMs)
+    assert.equal(afterRead.ctimeMs, job.file.ctimeMs)
+    assert.equal(await tierOneGenerated({ ...job, requireUnused: true, minAgeMs: 30 * 86400000 }), 'skipped')
+    assert.equal(f.counts.promotes, 0)
+    assert.equal(f.counts.writes, mode === 'copy' ? 0 : 1)
+    assert.deepEqual(await readFile(f.src), f.bytes)
+  }
+})
+
+test('unused policy rechecks access at detach and skips recent reads without a copied receipt loss', async t => {
+  const f = await fixture(t)
+  const { release } = await f.copy()
+  const promote = release.promote
+  release.promote = async (row, detach) => {
+    await readFile(f.src)
+    return promote(row, detach)
+  }
+  await assert.rejects(tierOneGenerated({ ...release, requireUnused: true, minAgeMs: 30 * 86400000 }),
+    /File or permissions changed/)
+  assert.equal(f.ledger.state, 'backed_up')
+  assert.deepEqual(await readFile(f.src), f.bytes)
+})
+
+test('unused policy allows a genuine idle owner to recall exact bytes', async t => {
+  const f = await fixture(t)
+  const policy = { requireUnused: true, minAgeMs: 30 * 86400000 }
+  assert.equal(await tierOneGenerated({ ...f.job, ...policy }), 'verified')
+  assert.equal(await tierOneGenerated({ ...f.job, ...policy, mode: 'release' }), 'released')
+  assert.equal((await f.restore()).status, 'rehydrated')
+  assert.deepEqual(await readFile(f.src), f.bytes)
+})
+
+test('unused policy rechecks a read during copy, before writing the ledger', async t => {
+  const f = await fixture(t)
+  const verify = f.store.verifyTargetPhysicalObject!
+  f.store.verifyTargetPhysicalObject = async sha => {
+    const sealed = await verify(sha)
+    await readFile(f.src)
+    return sealed
+  }
+  const job = { ...f.job, requireUnused: true, minAgeMs: 30 * 86400000 }
+  assert.equal(await tierOneGenerated(job), 'skipped')
+  assert.equal(f.counts.writes, 1)
+  assert.equal(f.counts.verifies, 1)
+  assert.equal(f.ledger.row, null)
+  assert.equal(f.counts.promotes, 0)
+  assert.deepEqual(await readFile(f.src), f.bytes)
+})
+
+test('unused policy protects concurrent workers sharing a staged receipt after a new read', async t => {
+  const f = await fixture(t)
+  const verify = f.store.verifyTargetPhysicalObject!
+  let entered = 0
+  let second: string | undefined
+  const job = { ...f.job, requireUnused: true, minAgeMs: 30 * 86400000 }
+  f.store.verifyTargetPhysicalObject = async sha => {
+    const sealed = await verify(sha)
+    // Interleave the second worker deterministically after the first upload.
+    // The second worker verifies the staged ciphertext, then a user reads.
+    if (++entered === 1) second = await tierOneGenerated({ ...job })
+    else await readFile(f.src)
+    return sealed
+  }
+  const first = await tierOneGenerated(job)
+  assert.equal(entered, 2)
+  assert.equal(f.counts.writes, 1)
+  assert.equal(f.counts.verifies, 2)
+  assert.deepEqual([first, second], ['skipped', 'skipped'])
+  assert.equal(f.ledger.row, null)
+  assert.equal(f.counts.promotes, 0)
+  assert.deepEqual(await readFile(f.src), f.bytes)
+})

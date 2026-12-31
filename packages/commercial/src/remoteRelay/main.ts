@@ -578,19 +578,21 @@ export async function executeGracefulShutdownDrain(args: {
   let drained = false
   let lastOwnUnsettled = 0
 
+  // A rollback may reopen this slot while an asynchronous drain step is
+  // waiting. An obsolete drain must not tear down the new owner's socket.
+  const cancelled = (): GracefulShutdownDrainOutcome => ({
+    drained: false,
+    keptAlive: true,
+    cancelled: true,
+    exitCode: 0,
+    elapsedMs: Date.now() - startedAt,
+    activeRelayCount: args.drainGate.activeRelayCount,
+    inFlightRpcCount: args.rpcServer.getInFlightRpcCount(),
+    ownUnsettled: lastOwnUnsettled,
+  })
+
   while (true) {
-    if (args.isCancelled?.()) {
-      return {
-        drained: false,
-        keptAlive: true,
-        cancelled: true,
-        exitCode: 0,
-        elapsedMs: Date.now() - startedAt,
-        activeRelayCount: args.drainGate.activeRelayCount,
-        inFlightRpcCount: args.rpcServer.getInFlightRpcCount(),
-        ownUnsettled: lastOwnUnsettled,
-      }
-    }
+    if (args.isCancelled?.()) return cancelled()
     const inFlight = args.rpcServer.getInFlightRpcCount()
     const activeRelays = args.drainGate.activeRelayCount
     if (inFlight === 0 && activeRelays === 0) {
@@ -602,6 +604,7 @@ export async function executeGracefulShutdownDrain(args: {
         })
         lastOwnUnsettled = 1
       }
+      if (args.isCancelled?.()) return cancelled()
       if (
         lastOwnUnsettled === 0 &&
         args.rpcServer.getInFlightRpcCount() === 0 &&
@@ -630,6 +633,7 @@ export async function executeGracefulShutdownDrain(args: {
         lastOwnUnsettled = -1
       }
     }
+    if (args.isCancelled?.()) return cancelled()
     const marker = {
       slot: args.slot,
       instanceId: args.instanceId,
@@ -698,6 +702,7 @@ export async function executeGracefulShutdownDrain(args: {
     })
   }
 
+  if (args.isCancelled?.()) return cancelled()
   // B3: Final settlement re-check right before process exit.
   let finalUnsettled = 0
   try {
@@ -705,6 +710,7 @@ export async function executeGracefulShutdownDrain(args: {
   } catch {
     finalUnsettled = 1
   }
+  if (args.isCancelled?.()) return cancelled()
   if (
     finalUnsettled > 0 ||
     args.drainGate.activeRelayCount > 0 ||

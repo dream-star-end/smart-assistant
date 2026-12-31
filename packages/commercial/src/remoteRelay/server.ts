@@ -246,11 +246,12 @@ export async function createRemoteRelayRpcServer(
     deps.runtimeState ?? (deps.runtime ? 'ready' : 'error')
   const peerSocketPath = deps.peerSocketPath ?? deps.peerClient?.socketPath
 
+  let closed = false
   let manualDraining = false
   let inFlightRpcCount = 0
 
   const isDraining = (): boolean =>
-    manualDraining || deps.drainGate.isDraining || (deps.isDrainingForShutdown?.() ?? false)
+    closed || manualDraining || deps.drainGate.isDraining || (deps.isDrainingForShutdown?.() ?? false)
 
   const getInFlightRpcCount = (): number => inFlightRpcCount
 
@@ -261,6 +262,7 @@ export async function createRemoteRelayRpcServer(
   }
 
   const reopen = (): void => {
+    if (closed) return
     manualDraining = false
     deps.drainGate.reopen()
     deps.onReopen?.()
@@ -348,6 +350,12 @@ export async function createRemoteRelayRpcServer(
 
       if (path === REMOTE_RELAY_PATHS.reopen && method === 'POST') {
         await readJsonObject(req, true)
+        // A request may already be reading its body when close() commits.
+        // Do not acknowledge a rollback to a socket which cannot reopen.
+        if (closed) {
+          sendJson(res, 409, { ok: false, draining: true, accepting: false })
+          return
+        }
         reopen()
         const draining = isDraining()
         const remoteRuntimeReady = effectiveRuntimeState === 'ready' && Boolean(deps.runtime)
@@ -732,7 +740,6 @@ export async function createRemoteRelayRpcServer(
     })
   })
 
-  let closed = false
   return {
     socketPath,
     server,
