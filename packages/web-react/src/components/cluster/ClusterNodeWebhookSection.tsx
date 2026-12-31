@@ -15,6 +15,7 @@ import {
 } from "../../lib/assistantClusterApi";
 import type { AuthSession } from "../../lib/types";
 import { StatusPill } from "../ui/StatusPill";
+import { useConfirm } from "../ui/ConfirmDialog";
 import { formatClusterTime } from "./ClusterInspectorChrome";
 
 const COPY_FEEDBACK_DURATION_MS = 1800;
@@ -515,7 +516,8 @@ function useWebhookActions(params: {
     try {
       const res = await testClusterNodeWebhook(auth, nodeId, {});
       if (res.snapshot) onApplySnapshot(res.snapshot);
-      onShowToast("已发送 Webhook 测试事件并唤醒节点", "success");
+      if (res.approvalPending) onShowToast("Webhook 测试事件等待审批，尚未派发", "warning");
+      else onShowToast("已发送 Webhook 测试事件并唤醒节点", "success");
     } catch (err) {
       onShowToast(extractWebhookError(err, "发送 Webhook 测试失败"), "error");
     } finally {
@@ -563,6 +565,7 @@ export function ClusterNodeWebhookSection({
   onApplySnapshot,
   onShowToast,
 }: ClusterNodeWebhookSectionProps) {
+  const [confirm, confirmElement] = useConfirm();
   const { copiedField, copyField } = useWebhookCopyFeedback(node.id);
   const actions = useWebhookActions({ auth, nodeId: node.id, onApplySnapshot, onShowToast });
   const disabled = busy || actions.localBusy || !auth;
@@ -578,7 +581,7 @@ export function ClusterNodeWebhookSection({
   }
 
   return (
-    <WebhookEnabledCard
+    <>{confirmElement}<WebhookEnabledCard
       webhook={webhook}
       oneTimeSecret={actions.oneTimeSecret}
       copiedField={copiedField}
@@ -591,7 +594,10 @@ export function ClusterNodeWebhookSection({
           requireSignature ? "已开启 Webhook 签名校验" : "已关闭 Webhook 签名校验",
         )
       }
-      onTest={() => void actions.runTest()}
+      onTest={async () => {
+        if (await confirm({ title: "试跑 Webhook？", confirmText: "确认试跑",
+          body: "将实际唤醒当前岗位并计入今日次数。不更改正式事件的触发次数和冷却时间。" })) await actions.runTest();
+      }}
       onRotateSecret={() =>
         void actions.runConfigure({ rotateSecret: true }, "已重置 Webhook 签名密钥")
       }
@@ -599,6 +605,6 @@ export function ClusterNodeWebhookSection({
       onSaveConfig={(promptTemplate, cooldownSeconds) =>
         actions.runConfigure({ promptTemplate, cooldownSeconds }, "Webhook 触发配置已保存")
       }
-    />
+    /></>
   );
 }

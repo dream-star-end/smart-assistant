@@ -1,7 +1,6 @@
 import type {
   ClusterModelTier,
   ClusterNode,
-  ClusterNodeApproval,
   ClusterNodeIcon,
   ClusterNodeStatus,
 } from "@openclaude/protocol/browser";
@@ -29,7 +28,7 @@ const STATUS_META: Record<
   approval: { label: "待你拍板", tone: "attention", breathe: true, textClass: "text-warning" },
   paused: { label: "已暂停", tone: "idle", textClass: "text-faint" },
   error: { label: "异常", tone: "failed", textClass: "text-danger" },
-  sleep: { label: "休眠 · 0 tok", tone: "done", textClass: "text-faint" },
+  sleep: { label: "待命", tone: "done", textClass: "text-faint" },
 };
 
 const TIER_LABELS: Record<ClusterModelTier, string> = {
@@ -169,7 +168,7 @@ function ClusterNodeFooter({ node }: { node: ClusterNode }) {
             decorative
             className={statusInfo.breathe ? "oc-status-breathe" : undefined}
           />
-          <span>{statusInfo.label}</span>
+          <span>{node.status === "sleep" && node.wakesToday >= maxWakes ? "今日已达限" : node.status === "paused" && node.activeJobId ? "暂停 · 收尾中" : statusInfo.label}</span>
         </span>
         <span
           data-testid={`cluster-node-trigger-${node.id}`}
@@ -197,54 +196,6 @@ function ClusterNodeFooter({ node }: { node: ClusterNode }) {
   );
 }
 
-function ClusterNodeApprovalBar({
-  nodeId,
-  approval,
-  busy,
-  onResolveApproval,
-}: {
-  nodeId: string;
-  approval: ClusterNodeApproval;
-  busy: boolean;
-  onResolveApproval: (confirmationId: string, action: "confirm" | "cancel") => void;
-}) {
-  return (
-    <div
-      data-testid={`cluster-node-approval-${nodeId}`}
-      onPointerDown={(e) => e.stopPropagation()}
-      className="mt-2.5 rounded-lg border border-warning/30 bg-warning-soft px-2 py-1.5"
-    >
-      <p className="truncate text-caption font-medium text-warning" title={approval.title}>
-        {approval.title}
-      </p>
-      <div className="mt-1.5 flex items-center gap-1.5">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={(e) => {
-            e.stopPropagation();
-            onResolveApproval(approval.confirmationId, "confirm");
-          }}
-          className="flex-1 rounded-md bg-warning px-2 py-1 text-caption font-medium text-warning-fg transition-opacity hover:opacity-90 disabled:opacity-50"
-        >
-          {busy ? "处理中…" : "批准放行"}
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={(e) => {
-            e.stopPropagation();
-            onResolveApproval(approval.confirmationId, "cancel");
-          }}
-          className="rounded-md border border-border bg-surface px-2 py-1 text-caption font-medium text-muted transition-colors hover:bg-hover disabled:opacity-50"
-        >
-          驳回
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export interface ClusterNodeCardProps {
   readonly node: ClusterNode;
   readonly x: number;
@@ -254,11 +205,9 @@ export interface ClusterNodeCardProps {
   readonly isDragging: boolean;
   readonly isLinkTarget: boolean;
   readonly isLinkingFromHere: boolean;
-  readonly busyApprovalId: string | null;
   readonly onPointerDownNode: (nodeId: string, e: ReactPointerEvent<HTMLElement>) => void;
   readonly onPointerDownLinkHandle: (nodeId: string, e: ReactPointerEvent<HTMLButtonElement>) => void;
   readonly onSelectNode: (nodeId: string) => void;
-  readonly onResolveApproval: (confirmationId: string, action: "confirm" | "cancel") => void;
 }
 
 export function ClusterNodeCard({
@@ -270,11 +219,9 @@ export function ClusterNodeCard({
   isDragging,
   isLinkTarget,
   isLinkingFromHere,
-  busyApprovalId,
   onPointerDownNode,
   onPointerDownLinkHandle,
   onSelectNode,
-  onResolveApproval,
 }: ClusterNodeCardProps) {
   const bubbleText = liveBubbleOverride?.trim() || node.liveBubble?.trim() || "";
   const statusInfo = nodeStatusMeta(node.status);
@@ -314,12 +261,12 @@ export function ClusterNodeCard({
       <ClusterNodeFooter node={node} />
 
       {node.approval && (
-        <ClusterNodeApprovalBar
-          nodeId={node.id}
-          approval={node.approval}
-          busy={busyApprovalId === node.approval.confirmationId}
-          onResolveApproval={onResolveApproval}
-        />
+        <button type="button" data-testid={`cluster-node-approval-${node.id}`}
+          onPointerDown={e => e.stopPropagation()}
+          onClick={() => onSelectNode(node.id)}
+          className="mt-2 w-full rounded-lg bg-warning-soft px-2 py-2 text-caption font-medium text-warning">
+          查看请求{(node.pendingApprovalCount ?? 0) > 1 ? ` · ${node.pendingApprovalCount} 项` : ""}
+        </button>
       )}
 
       <button

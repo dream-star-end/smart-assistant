@@ -246,8 +246,10 @@ export function NodeQuotaAndDutySection({
 
   useEffect(() => {
     setDutyDraft(node.duty);
+  }, [node.duty]);
+  useEffect(() => {
     setMaxWakesDraft(node.maxWakesPerDay);
-  }, [node.duty, node.maxWakesPerDay]);
+  }, [node.maxWakesPerDay]);
 
   const commitMaxWakes = () => {
     if (maxWakesDraft !== node.maxWakesPerDay) {
@@ -286,7 +288,7 @@ export function NodeQuotaAndDutySection({
       <section className="space-y-1.5">
         <div className="flex items-center justify-between text-meta">
           <label htmlFor="cluster-max-wakes-slider" className="font-medium text-muted">
-            单日唤醒熔断上限
+            每日唤醒上限
           </label>
           <span className="font-semibold tabular-nums text-fg">{maxWakesDraft} 次/日</span>
         </div>
@@ -305,7 +307,7 @@ export function NodeQuotaAndDutySection({
         />
         <div className="flex justify-between text-micro text-faint">
           <span>{CLUSTER_MIN_WAKES_PER_DAY} 次</span>
-          <span>超限自动熔断止损</span>
+          <span>用尽后跳过当天后续唤醒</span>
           <span>{CLUSTER_MAX_WAKES_PER_DAY} 次</span>
         </div>
       </section>

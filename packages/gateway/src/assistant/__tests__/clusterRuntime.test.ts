@@ -220,7 +220,7 @@ test('clusterStore: hub invariant, starter seed idempotency, CRUD, coordinate bo
   h.advanceMs(60_000)
   const resumed = h.store.patchNode(UID, created.node.id, { paused: false })
   assert.equal(resumed.status, 'sleep')
-  assert.equal(resumed.nextRunAt, h.now() + 6 * 3_600_000)
+  assert.equal(resumed.nextRunAt, patched.nextRunAt, 'resume preserves the original slot')
 
   h.store.deleteNode(UID, created.node.id)
   assert.equal(h.store.getNode(UID, created.node.id), undefined)
@@ -641,7 +641,8 @@ test('clusterRuntime: P1-3 natural language commands, punctuation stripping, no 
   const cmdRecruit = await h.runtime.handleCommand(UID, { text: '招一个「测试验尸官」连给「深度研判员」。' })
   assert.ok(cmdRecruit.createdNodeId)
   await h.runtime.handleCommand(UID, { text: '删除测试验尸官。' })
-  assert.equal(h.store.getNode(UID, cmdRecruit.createdNodeId!), undefined)
+  assert.equal(h.store.getNode(UID, cmdRecruit.createdNodeId!)?.pauseSource, 'archive')
+  assert.equal(h.runtime.getSnapshot(UID).nodes.some(n => n.id === cmdRecruit.createdNodeId), false)
 
   // Relayout command & handleHttp clusterPatchEdge / clusterRelayout
   h.store.patchNode(UID, 'scout', { x: 0, y: 0 })
@@ -875,10 +876,12 @@ test('clusterRuntime: webhook CRUD, auth/bridge security invariants, redaction, 
   await h.runtime.onJobTerminal(rSignedBridge.jobId!, { state: 'completed', summary: 'HEARTBEAT_OK' })
 
   // testNodeWebhook bypasses cooldown & signature check
+  const priorIngress = h.store.getNode(UID, src.id)?.webhook
   const tested = await h.runtime.testNodeWebhook(UID, src.id, { repo: { name: 'test-repo' }, alert: { msg: 'ping' } })
   assert.equal(tested.ok, true)
   assert.ok(tested.jobId)
   assert.ok(tested.runId)
+  assert.deepEqual(h.store.getNode(UID, src.id)?.webhook, priorIngress)
   assert.equal(tested.snapshot.nodes.find((n) => n.id === src.id)?.logs[0]?.kind, 'webhook')
   await h.runtime.onJobTerminal(tested.jobId!, { state: 'completed', summary: 'HEARTBEAT_OK' })
 
@@ -1012,8 +1015,8 @@ test('clusterRuntime: execution trace stream capture, live overlay, steer/edge_o
   assert.equal(h.store.getNode(UID, src.id)?.activeRunId, null)
   assert.equal(h.store.getNode(UID, src.id)?.lastModel, 'claude-sonnet-4-5')
 
-  // Retention cap (MAX_NODE_RUNS = 20) and cascade delete when node removed
-  for (let i = 0; i < 22; i++) {
+  // Retention cap (MAX_NODE_RUNS = 30) and cascade delete when node removed
+  for (let i = 0; i < 32; i++) {
     h.store.createNodeRun(UID, {
       nodeId: src.id,
       jobId: `job-ret-${i}`,
@@ -1022,12 +1025,123 @@ test('clusterRuntime: execution trace stream capture, live overlay, steer/edge_o
       startedAt: h.now() + i * 1000,
     })
   }
-  const listed = h.runtime.listNodeRuns(UID, src.id, 20)
-  assert.equal(listed.runs.length, 20)
+  const listed = h.runtime.listNodeRuns(UID, src.id, 30)
+  assert.equal(listed.runs.length, 30)
 
   h.store.deleteNode(UID, src.id)
   const remainingRuns = h.db
     .prepare<[string, string], { n: number }>('SELECT count(*) AS n FROM assistant_cluster_runs WHERE user_id=? AND node_id=?')
     .get(UID, src.id)!.n
   assert.equal(remainingRuns, 0)
+})
+
+test('fixed cadence: manual run, slow completions, 24 slots, visible quota misses and weekly drift avoidance', async t => {
+  const h = createHarness({ initialNow: Date.parse('2026-05-01T23:00:00+08:00') })
+  t.after(h.cleanup)
+  const hour = 3_600_000
+  const start = h.now()
+  const { node } = h.store.createNode(UID, { name: 'hourly', scheduleMode: 'interval', intervalHours: 1, maxWakesPerDay: 24 })
+  const manual = await h.runtime.wakeNode(UID, node.id)
+  h.advanceMs(58 * 60_000)
+  await h.runtime.onJobTerminal(manual.jobId!, { state: 'done', summary: 'HEARTBEAT_OK' })
+  assert.equal(h.store.getNode(UID, node.id)?.nextRunAt, start + hour)
+  for (let i = 1; i <= 24; i++) {
+    h.advanceMs(start + i * hour - h.now())
+    await h.runtime.tick()
+    const current = h.store.getNode(UID, node.id)!
+    assert.ok(current.activeJobId)
+    h.advanceMs(300_000)
+    await h.runtime.onJobTerminal(current.activeJobId, { state: 'done', summary: 'HEARTBEAT_OK' })
+    assert.equal(h.store.getNode(UID, node.id)?.nextRunAt, start + (i + 1) * hour)
+  }
+  assert.equal(h.dispatches.length, 25)
+  h.store.patchNode(UID, node.id, { maxWakesPerDay: 1 })
+  h.advanceMs(55 * 60_000)
+  await h.runtime.tick()
+  const midnight = h.store.getNode(UID, node.id)!
+  assert.ok(midnight.activeJobId)
+  await h.runtime.onJobTerminal(midnight.activeJobId, {state:'done',summary:'HEARTBEAT_OK'})
+  h.advanceMs(hour)
+  await h.runtime.tick()
+  assert.equal(h.store.getNode(UID, node.id)?.wakesToday, 1)
+  assert.match(h.runtime.getSnapshot(UID).recentEvents[0]!.label, /跳过定时/)
+  assert.equal(h.mainChatNotices.length, 1)
+  assert.equal(h.warnings.length, 0)
+})
+
+test('pending approval consumes one slot, not one per minute; archived identity restores paused, no bulk surprise', async t => {
+  let checks = 0
+  const h = createHarness({ checkWakeRisk: () => ({
+    confirmationId: String(++checks), reason: '确认', title: '确认', kind: 'risk', expiresAt: h.now() + 900_000,
+  }) })
+  t.after(h.cleanup)
+  const n = h.store.createNode(UID, { name: '日报', scheduleMode: 'interval', intervalHours: 1, connectToNodeId: 'hub' }).node
+  h.advanceMs(3_600_000)
+  for (let i = 0; i < 5; i++) { await h.runtime.tick(); h.advanceMs(60_000) }
+  assert.equal(checks, 1)
+  assert.equal(h.dispatches.length, 0)
+  const b = h.store.createNode(UID, {name:'手动暂停'}).node
+  h.store.patchNode(UID, b.id, {paused:true})
+  await h.runtime.handleCommand(UID, {text:'全员暂停'})
+  await h.runtime.handleCommand(UID, {text:'全员恢复'})
+  assert.equal(h.store.getNode(UID, b.id)?.status, 'paused')
+  assert.equal(h.store.getNode(UID, n.id)?.status, 'sleep')
+  h.store.patchNode(UID, n.id, {memory:'班次记录'})
+  h.store.patchNode(UID, n.id, {archived:true})
+  assert.equal(h.runtime.getSnapshot(UID).edges.length, 0)
+  assert.throws(() => h.store.patchNode(UID, n.id, {paused:false}), /ARCHIVED/)
+  const restored = h.store.patchNode(UID, n.id, {archived:false})
+  assert.equal(restored.memory, '班次记录')
+  assert.equal(restored.status, 'paused')
+  assert.equal(restored.nextRunAt, null)
+  assert.equal(h.runtime.getSnapshot(UID).edges.length, 1)
+})
+
+test('edge trial does not consume cooldown; busy and cooling hub get inbox fallback and preserve mixed signals', async t => {
+  const h = createHarness()
+  t.after(h.cleanup)
+  const { node, createdEdge } = h.store.createNode(UID, { name:'值守', connectToNodeId:'hub', scheduleMode:'interval', intervalHours:1 })
+  const finish = async (id: string, summary: string) => h.runtime.onJobTerminal(id, {state:'done',summary})
+  const trial = await h.runtime.testEdge(UID, createdEdge!.id)
+  await finish(trial.jobId!, '试跑成功')
+  assert.equal(h.store.getEdge(UID, createdEdge!.id)?.lastFiredAt, null)
+  assert.equal(h.mainChatNotices.length, 0)
+  const alert = async () => finish((await h.runtime.wakeNode(UID, node.id)).jobId!, '上次 HEARTBEAT_OK，本轮有故障')
+  h.advanceMs(120_000)
+  await alert()
+  const hub = h.store.getNode(UID, 'hub')!
+  assert.ok(hub.activeJobId)
+  await alert()
+  assert.match(h.mainChatNotices[0]!.summary, /本轮有故障/)
+  await finish(hub.activeJobId, 'HEARTBEAT_OK')
+  h.advanceMs(11 * 60_000)
+  const busy = await h.runtime.wakeNode(UID,'hub')
+  await alert()
+  assert.match(h.mainChatNotices[1]!.summary, /正在运行/)
+  await finish(busy.jobId!, 'HEARTBEAT_OK')
+  await h.runtime.onJobTerminal((await h.runtime.wakeNode(UID,node.id)).jobId!, {state:'failed',error:'源不可用'})
+  assert.match(h.mainChatNotices[2]!.summary, /结果未知/)
+  h.store.patchNode(UID,node.id,{archived:true})
+  h.store.patchNode(UID,node.id,{archived:false})
+  assert.equal(h.store.getNode(UID,node.id)?.wakesToday,4)
+  assert.equal(h.runtime.listNodeRuns(UID,node.id).runs.length,4)
+})
+
+test('notification receipts use actual inbox states, scoped by owner and restricted to cluster messages', t => {
+  const h = createHarness()
+  t.after(h.cleanup)
+  const ins = (jobId: string, userId = UID) => h.inbox.enqueueCallback({
+    userId, jobId, originSessionKey: 'agent:main:webchat:dm:web-assistant-primary', terminalVersion: 1,
+    notifyPolicy: 'immediate', payload: { jobId, goal:'private', agentId:'main' },
+  }).item
+  ins('regular')
+  ins('cluster-notify-other-aabbccdd', 'other')
+  const item = ins('cluster-notify-node-demo-aabbccdd')
+  const receipts = () => h.runtime.getSnapshot(UID).receipts!
+  assert.equal(receipts().length, 1)
+  assert.equal(receipts()[0]!.nodeId, 'node-demo')
+  assert.equal(receipts()[0]!.state, 'pending')
+  assert.equal('payload' in receipts()[0]!, false)
+  h.inbox.markDelivered(item.id)
+  assert.equal(receipts()[0]!.state, 'delivered')
 })

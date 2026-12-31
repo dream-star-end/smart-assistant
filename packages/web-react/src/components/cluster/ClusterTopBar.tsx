@@ -33,7 +33,7 @@ function ClusterStatsPill({ stats }: { stats: AssistantClusterStats }) {
   return (
     <div
       data-testid="cluster-stats-bar"
-      className="pointer-events-auto flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-2xl border border-border-strong bg-surface/92 px-2.5 py-1.5 text-caption shadow-soft backdrop-blur-md tabular-nums sm:gap-3 sm:px-3.5 sm:py-2"
+      className="hidden items-center gap-3 text-caption tabular-nums xl:flex"
     >
       <span className="inline-flex items-center gap-1.5 text-muted">
         <StatusPill tone="running" size="sm" decorative />
@@ -41,7 +41,7 @@ function ClusterStatsPill({ stats }: { stats: AssistantClusterStats }) {
       </span>
       <span className="inline-flex items-center gap-1.5 text-muted">
         <StatusPill tone="done" size="sm" decorative />
-        休眠 <strong className="font-semibold text-fg">{stats.sleepingCount}</strong>
+        待命 <strong className="font-semibold text-fg">{stats.sleepingCount}</strong>
       </span>
       <span className={`inline-flex items-center gap-1.5 ${approvalTone}`}>
         <StatusPill tone="attention" size="sm" decorative />
@@ -51,7 +51,7 @@ function ClusterStatsPill({ stats }: { stats: AssistantClusterStats }) {
       <span className="text-faint">
         今日唤醒{" "}
         <strong className="font-semibold text-fg">
-          {stats.wakesToday}/{stats.dailyBudgetCap}
+          {stats.wakesToday} 次
         </strong>
       </span>
     </div>
@@ -71,12 +71,13 @@ function TopBarPauseAllButton({
     <button
       type="button"
       data-testid="cluster-toggle-pause-all-btn"
+      title={allPaused ? "只恢复批量暂停的岗位，保留单独暂停项" : "不影响个人助理和在途任务"}
       disabled={busyAction}
       onClick={onToggle}
       className={
         allPaused
-          ? "inline-flex h-8 items-center gap-1 rounded-xl border border-accent/35 bg-accent-soft px-2.5 text-meta font-medium text-accent transition-colors hover:bg-accent hover:text-accent-fg disabled:opacity-50"
-          : "inline-flex h-8 items-center gap-1 rounded-xl border border-border bg-surface px-2.5 text-meta font-medium text-fg transition-colors hover:border-warning/40 hover:text-warning disabled:opacity-50"
+          ? "inline-flex min-h-11 sm:min-h-8 items-center gap-1 rounded-xl border border-accent/35 bg-accent-soft px-2.5 text-meta font-medium text-accent transition-colors hover:bg-accent hover:text-accent-fg disabled:opacity-50"
+          : "inline-flex min-h-11 sm:min-h-8 items-center gap-1 rounded-xl border border-border bg-surface px-2.5 text-meta font-medium text-fg transition-colors hover:border-warning/40 hover:text-warning disabled:opacity-50"
       }
     >
       {allPaused ? (
@@ -84,7 +85,7 @@ function TopBarPauseAllButton({
       ) : (
         <PauseCircle className="h-3.5 w-3.5 text-muted" />
       )}
-      <span>{allPaused ? "全员恢复" : "全员暂停"}</span>
+      <span>{allPaused ? "恢复批量暂停" : "暂停后续唤醒"}</span>
     </button>
   );
 }
@@ -102,21 +103,21 @@ function TopBarLeftControls(props: {
 }) {
   const { activeHeaderTone, hubOnly, allPaused, busyAction } = props;
   return (
-    <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-2xl border border-border-strong bg-surface/92 px-1.5 py-1 shadow-soft backdrop-blur-md sm:gap-1.5 sm:px-2 sm:py-1.5">
+    <div className="flex flex-wrap items-center gap-1 sm:gap-2">
       {props.onBack && (
         <button
           type="button"
           onClick={props.onBack}
           aria-label="返回对话"
-          className="inline-flex h-8 items-center gap-1 rounded-xl px-2 text-meta font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
+          className="inline-flex min-h-11 sm:min-h-8 items-center gap-1 rounded-xl px-2 text-meta font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
         >
           <ArrowLeft className="h-4 w-4" />
           <span className="hidden sm:inline">返回</span>
         </button>
       )}
-      <div className="flex items-center gap-1.5 px-1 sm:gap-2 sm:px-1.5">
+      <div className="hidden items-center gap-1.5 px-1 sm:flex sm:gap-2 sm:px-1.5">
         <StatusPill tone={activeHeaderTone} size="md" decorative />
-        <h1 className="text-body font-semibold tracking-tight text-fg sm:text-section">
+        <h1 className="hidden text-body font-semibold tracking-tight text-fg sm:block sm:text-section">
           常驻 Agent 集群
         </h1>
       </div>
@@ -125,10 +126,10 @@ function TopBarLeftControls(props: {
         type="button"
         data-testid="cluster-create-node-btn"
         onClick={props.onOpenCreateModal}
-        className="inline-flex h-8 items-center gap-1 rounded-xl bg-accent px-2.5 text-meta font-medium text-accent-fg transition-colors hover:bg-accent-strong"
+        className="inline-flex min-h-11 sm:min-h-8 items-center gap-1 rounded-xl bg-accent px-2.5 text-meta font-medium text-accent-fg transition-colors hover:bg-accent-strong"
       >
         <Plus className="h-3.5 w-3.5" />
-        <span>新建节点</span>
+        <span>添加岗位</span>
       </button>
       {!hubOnly && props.onRelayout && (
         <button
@@ -157,7 +158,7 @@ function TopBarLeftControls(props: {
           aria-label="刷新状态"
           title="刷新集群状态"
           onClick={props.onRefresh}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-xl text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
+          className="inline-flex min-h-11 sm:min-h-8 w-11 sm:w-8 items-center justify-center rounded-xl text-muted transition-colors hover:bg-hover hover:text-fg disabled:opacity-50"
         >
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
@@ -184,13 +185,13 @@ function TopBarAssistantToggle({
       onClick={onToggle}
       className={
         open || streaming
-          ? "inline-flex h-9 items-center gap-1.5 rounded-2xl border border-accent/40 bg-accent-soft/92 px-3 text-caption font-semibold text-accent shadow-soft backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-fg"
-          : "inline-flex h-9 items-center gap-1.5 rounded-2xl border border-border-strong bg-surface/92 px-3 text-caption font-medium text-fg shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent"
+          ? "inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-2xl border border-accent/40 bg-accent-soft/92 px-3 text-caption font-semibold text-accent shadow-soft backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-fg"
+          : "inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-2xl border border-border-strong bg-surface/92 px-3 text-caption font-medium text-fg shadow-soft backdrop-blur-md transition-colors hover:border-accent/40 hover:text-accent"
       }
     >
       <StatusPill status={streaming ? "running" : "done"} size="sm" decorative />
       <MessageSquare className="h-3.5 w-3.5" />
-      <span>个人助理</span>
+      <span className="hidden sm:inline">个人助理</span>
     </button>
   );
 }
@@ -212,7 +213,7 @@ export function ClusterTopBar({
   const activeHeaderTone = (stats?.activeCount ?? 0) > 0 ? "running" : "done";
 
   return (
-    <header className="pointer-events-none absolute inset-x-2 top-2 z-20 flex flex-wrap items-center justify-between gap-1.5 sm:inset-x-3 sm:top-3 sm:gap-2">
+    <header className="flex shrink-0 flex-wrap items-center justify-between gap-1 bg-surface px-2 pt-2 sm:px-4 sm:pt-3">
       <TopBarLeftControls
         activeHeaderTone={activeHeaderTone}
         hubOnly={hubOnly}
@@ -225,7 +226,7 @@ export function ClusterTopBar({
         onRefresh={onRefresh}
       />
 
-      <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 sm:gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         {stats && <ClusterStatsPill stats={stats} />}
         <TopBarAssistantToggle
           open={assistantOpen}

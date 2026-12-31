@@ -66,7 +66,7 @@ export function deleteClusterNode(
 ): Promise<AssistantClusterMutateResponse> {
   return fetchAuthenticatedJson<AssistantClusterMutateResponse>(
     auth,
-    `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId)}`,
+    `/api/assistant/cluster/nodes/${encodeURIComponent(nodeId)}?purgeArchived=1`,
     {
       method: "DELETE",
       signal: timeoutSignal(),

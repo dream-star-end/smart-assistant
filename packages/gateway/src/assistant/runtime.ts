@@ -691,13 +691,13 @@ function enqueueClusterMainChatNotification(
     warn: (error: unknown) => void
     now?: () => number
   },
-  input: { userId: string; nodeId: string; nodeName: string; summary: string; isError?: boolean },
-): void {
+  input: { userId: string; nodeId: string; nodeName: string; summary: string; isError?: boolean; internalOnly?: boolean },
+): boolean {
   const primary = opts.inbox.getPrimarySession(input.userId)
   const originKey = primary
     ? `agent:${primary.agentId}:webchat:dm:${primary.sessionId}`
     : opts.inbox.modes().find(m => m.userId === input.userId)?.sessionKey
-  if (!originKey) return
+  if (!originKey) return false
   const prefs = opts.inbox.getPreferences(input.userId)
   const nowMs = opts.now ? opts.now() : Date.now()
   const notifyPolicy = resolveEffectiveNotifyPolicy(
@@ -721,7 +721,7 @@ function enqueueClusterMainChatNotification(
       _reconciled: true,
     },
   })
-  if (!reused && prefs.chatAppsSyncEnabled && item.notifyPolicy !== 'quiet_pill' && opts.pushChatAppsNotification) {
+  if (!input.internalOnly && !reused && prefs.chatAppsSyncEnabled && item.notifyPolicy !== 'quiet_pill' && opts.pushChatAppsNotification) {
     try {
       opts.pushChatAppsNotification(input.userId, {
         outboundId: `cb-${jobId}`,
@@ -738,6 +738,7 @@ function enqueueClusterMainChatNotification(
   if (item.state === 'pending') {
     opts.delivery.nudge(input.userId, originKey, item.notifyPolicy)
   }
+  return true
 }
 
 function lookupClusterDelegateJob(gw: Gateway, jobId: string) {
@@ -768,12 +769,13 @@ async function checkClusterWakeRisk(
     userId: string
     node: { id: string; name: string; targetAgentId: string; modelTier: 'fast' | 'balanced' | 'heavy' }
     prompt: string
+    trial?: boolean
   },
 ) {
   const prompt = input.prompt.trim()
   if (!prompt || !personalRisk({ goal: prompt })) return undefined
   const parentSessionKey = await ensureParentKey(input.userId)
-  const operationId = `cluster:${input.node.id}:${randomUUID()}`
+  const operationId = `cluster:${input.node.id}:${input.trial ? 'trial:' : ''}${randomUUID()}`
   const persisted: AssistantDispatchRequest = {
     goal: prompt,
     parentSessionKey,

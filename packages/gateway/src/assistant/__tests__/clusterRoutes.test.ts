@@ -337,10 +337,25 @@ test('cluster HTTP routes support full GET/POST/PATCH/DELETE lifecycle and nativ
   assert.equal(delEdge.status, 200)
   assert.equal(delEdge.body.snapshot.edges.some((e: any) => e.id === edgeId), false)
 
+  // A paused in-flight job still owns the node until it settles.
+  const busyDelete = await f.call(`cluster/nodes/${nodeId}`, 'DELETE')
+  assert.equal(busyDelete.status, 409)
+  await f.cluster!.onJobTerminal(woken.body.jobId, { state: 'completed', summary: 'HEARTBEAT_OK' })
+  const archived = await f.call(`cluster/nodes/${nodeId}`, 'PATCH', { archived: true })
+  assert.equal(archived.body.snapshot.archivedNodes[0].id, nodeId)
+  const restored = await f.call(`cluster/nodes/${nodeId}`, 'PATCH', { archived: false })
+  assert.equal(restored.body.snapshot.nodes.find((n: any) => n.id === nodeId).status, 'paused')
   // DELETE /api/assistant/cluster/nodes/:id
+  const stalePurge = await f.call(`cluster/nodes/${nodeId}?purgeArchived=1`, 'DELETE')
+  assert.equal(stalePurge.status, 409)
   const delNode = await f.call(`cluster/nodes/${nodeId}`, 'DELETE')
   assert.equal(delNode.status, 200)
   assert.equal(delNode.body.snapshot.nodes.some((n: any) => n.id === nodeId), false)
+  const duplicate = await f.call(`cluster/nodes/${nodeId}`, 'DELETE')
+  assert.equal(duplicate.body.snapshot.archivedNodes[0].id, nodeId)
+  const purge = await f.call(`cluster/nodes/${nodeId}?purgeArchived=1`, 'DELETE')
+  assert.equal(purge.status, 200)
+  assert.equal(purge.body.snapshot.archivedNodes.length, 0)
 })
 
 test('cluster HTTP routes map 400, 403, 404 and 503 errors accurately', async t => {

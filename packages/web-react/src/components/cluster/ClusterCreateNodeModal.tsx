@@ -210,7 +210,8 @@ function CustomNodeForm({
   const [tier, setTier] = useState<ClusterModelTier>("fast");
   const [selectedModel, setSelectedModel] = useState("");
   const [duty, setDuty] = useState("");
-  const [connectTo, setConnectTo] = useState("");
+  const [connectTo, setConnectTo] = useState(nodes.find(n => n.isHub)?.id ?? "");
+  const [executor, setExecutor] = useState("research-assistant");
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -218,6 +219,7 @@ function CustomNodeForm({
     if (!trimmed) return;
     const ok = await onCreate({
       name: trimmed,
+      targetAgentId: executor,
       role: role.trim() || "常驻协作者",
       modelTier: tier,
       model: selectedModel || undefined,
@@ -237,6 +239,16 @@ function CustomNodeForm({
     <section className="space-y-3 border-t border-border pt-4">
       <div className="text-meta font-semibold text-muted">自定义常驻节点</div>
       <form onSubmit={handleSubmit} className="space-y-3">
+        <label className="block text-meta text-muted">执行成员
+          <select className="oc-field-control mt-1 h-11 w-full rounded-xl px-2 text-body text-fg sm:h-9"
+            value={executor} disabled={busy} onChange={e => setExecutor(e.target.value)}>
+            <option value="research-assistant">研究助手</option>
+            <option value="coding-assistant">编程助手</option>
+            <option value="personal-butler">个人管家</option>
+            <option value="deep-writer-knowledge">写作助手</option>
+            <option value="qa-automation-engineer">测试工程师</option>
+          </select>
+        </label>
         <CustomNodeIdentityFields
           name={name}
           role={role}
@@ -313,10 +325,18 @@ export function ClusterCreateNodeModal({
   onCreateCustom,
 }: ClusterCreateNodeModalProps) {
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!open || !el) return;
+    if (el.showModal) el.showModal();
+    else el.setAttribute("open", "");
+    return () => el.close?.();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    nameInputRef.current?.focus();
+    // Do not open the mobile keyboard over the template picker.
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -331,20 +351,20 @@ export function ClusterCreateNodeModal({
 
   return (
     <dialog
-      open
+      ref={dialogRef}
       aria-label="新建常驻节点"
       data-testid="cluster-create-modal"
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 m-0 flex h-full w-full max-w-none items-center justify-center border-0 bg-black/25 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 m-0 flex h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-black/25 p-4 backdrop-blur-md"
     >
       <div className="oc-dialog-in flex max-h-[88vh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface shadow-float">
         <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
           <div>
             <h2 className="text-title font-semibold text-fg">招入常驻节点</h2>
             <p className="mt-0.5 text-meta text-faint">
-              选择现成岗位一键入驻，或按需自定义名称与模型档位（默认零消耗休眠）
+              模板默认汇报给个人助理。创建后按需唤醒，不会自动巡检。
             </p>
           </div>
           <button

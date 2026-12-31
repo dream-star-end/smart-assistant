@@ -10,7 +10,7 @@ import type {
 import { AssistantError } from '../contracts/assistantErrors.js'
 
 export const MAX_RUN_STEPS = 80 // limit-registered: assistant.cluster-run-max-steps
-export const MAX_NODE_RUNS = 20 // limit-registered: assistant.cluster-node-max-runs
+export const MAX_NODE_RUNS = 30 // limit-registered: assistant.cluster-node-max-runs
 export const MAX_RUN_INPUT_SUMMARY_CHARS = 500 // limit-registered: assistant.cluster-run-input-summary-chars
 export const MAX_RUN_OUTPUT_PREVIEW_CHARS = 800 // limit-registered: assistant.cluster-run-output-preview-chars
 export const MAX_RUN_STEP_TEXT_CHARS = 2_000 // limit-registered: assistant.cluster-run-step-text-chars

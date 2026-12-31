@@ -115,9 +115,11 @@ function handleClusterAction(
       : undefined
   const rawLimit = action === 'clusterListNodeRuns' ? url.searchParams.get('limit') : null
   const limitVal = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : undefined
+  const purgeArchived = action === 'clusterDeleteNode' && url.searchParams.get('purgeArchived') === '1'
   const helpers =
-    steerActiveJob || runId !== undefined || limitVal !== undefined
+    purgeArchived || steerActiveJob || runId !== undefined || limitVal !== undefined
       ? {
+          ...(purgeArchived ? { purgeArchived } : {}),
           ...(steerActiveJob ? { steerActiveJob } : {}),
           ...(runId !== undefined ? { runId } : {}),
           ...(limitVal !== undefined ? { limit: limitVal } : {}),

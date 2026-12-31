@@ -23,7 +23,7 @@ import {
 import { formatClusterTime } from "./ClusterInspectorChrome";
 import { formatCompactModelBadge } from "./clusterModelFormat";
 
-const RUNS_LIST_LIMIT = 8; // limit-registered: web.cluster-runs-list-limit
+const RUNS_LIST_LIMIT = 30; // limit-registered: web.cluster-runs-list-limit
 const INLINE_STEPS_MAX = 4; // limit-registered: web.cluster-inline-steps-max
 const RUNNING_SYNC_THROTTLE_MS = 1200;
 

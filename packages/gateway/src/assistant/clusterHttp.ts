@@ -30,6 +30,7 @@ export interface ClusterSteerActiveJobResult {
 }
 
 export interface ClusterHttpHelpers {
+  readonly purgeArchived?: boolean
   readonly steerActiveJob?: (
     jobId: string,
     message: string,
@@ -188,6 +189,8 @@ function parsePatchNodeBody(raw: unknown): PatchClusterNodeRequest {
     x: body.x as number | undefined,
     y: body.y as number | undefined,
     paused: body.paused as boolean | undefined,
+    archived: body.archived as boolean | undefined,
+    scheduleAnchor: body.scheduleAnchor as number | null | undefined,
     scheduleMode: body.scheduleMode as PatchClusterNodeRequest['scheduleMode'],
     intervalHours: body.intervalHours as PatchClusterNodeRequest['intervalHours'],
     maxWakesPerDay: body.maxWakesPerDay as number | undefined,
@@ -270,9 +273,17 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     return { ok: true, snapshot: deps.getSnapshot(userId) }
   },
 
-  clusterDeleteNode: async ({ deps, userId, id }) => {
+  clusterDeleteNode: async ({ deps, userId, id, helpers }) => {
     if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
-    deps.store.deleteNode(userId, id)
+    const node = deps.store.getNode(userId, id)
+    if (!node) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
+    if (node.isHub) throw new AssistantError(400, 'CLUSTER_HUB_IMMUTABLE')
+    if (helpers?.purgeArchived) {
+      if (node.pauseSource !== 'archive') throw new AssistantError(409, 'CLUSTER_NOT_ARCHIVED')
+      deps.store.deleteNode(userId, id)
+    } else if (node.pauseSource !== 'archive') {
+      deps.store.patchNode(userId, id, { archived: true })
+    }
     deps.emitPush?.(userId)
     return { ok: true, snapshot: deps.getSnapshot(userId) }
   },

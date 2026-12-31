@@ -1,0 +1,207 @@
+import type { AssistantClusterSnapshot, ClusterNode, ClusterEdge } from "@openclaude/protocol/browser";
+import { Activity, ArrowRight, ChevronRight, Plus, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { ClusterIconGlyph, nodeStatusMeta } from "./ClusterNodeCard";
+import { formatClusterTime } from "./ClusterInspectorChrome";
+
+export type DutyView = "overview" | "canvas" | "activity" | "approval" | "archive";
+
+interface Props {
+  snapshot: AssistantClusterSnapshot;
+  view: DutyView;
+  syncedAt: number | null;
+  error: string | null;
+  busy: boolean;
+  onView: (view: DutyView) => void;
+  onNode: (id: string) => void;
+  onEdge: (id: string) => void;
+  onCreate: () => void;
+  onRefresh: () => void;
+  onRestore: (id: string) => void;
+  onPurge: (id: string) => void;
+}
+
+export function DutyNav({ snapshot, view, error, syncedAt, onView, onRefresh }: Props) {
+  const tabs: [DutyView, string][] = [
+    ["overview", "值守概览"], ["canvas", "协作画布"], ["activity", "运行记录"],
+    ["approval", snapshot.stats.approvalCount ? `待拍板 ${snapshot.stats.approvalCount}` : "待拍板"],
+  ];
+  if (view === "archive" || snapshot.archivedNodes?.length) tabs.push(["archive", "回收站"]);
+  return (
+    <div className="shrink-0 border-b border-border bg-surface">
+      {syncedAt && !error && <div className="flex items-center justify-between gap-3 px-4 pt-2 text-caption text-muted sm:hidden">
+        <h1 className="font-semibold text-fg">常驻集群</h1><span>同步于 {formatClusterTime(syncedAt)}</span>
+      </div>}
+      <nav aria-label="常驻集群视图" className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 sm:px-6">
+        <div className="flex min-w-0 items-center gap-3 overflow-x-auto sm:gap-6">
+          {tabs.map(([id, title]) => (
+            <button type="button" key={id} aria-current={view === id ? "page" : undefined}
+              data-testid={`cluster-view-${id}`} onClick={() => onView(id)}
+              className={`min-h-11 shrink-0 border-b-2 px-1 text-meta font-medium transition-colors ${view === id ? "border-accent text-accent" : "border-transparent text-muted hover:text-fg"}`}>
+              {title}
+            </button>
+          ))}
+        </div>
+        {syncedAt && !error && <span className="hidden text-caption tabular-nums text-faint sm:inline">同步于 {formatClusterTime(syncedAt)}</span>}
+      </nav>
+      {error && (
+        <div role="alert" className="flex items-center justify-center gap-3 bg-warning-soft px-4 py-2 text-meta text-warning">
+          <span>同步失败，当前为 {formatClusterTime(syncedAt)} 的快照。请刷新后再操作。</span>
+          <button type="button" className="inline-flex min-h-11 shrink-0 items-center gap-1 font-medium" onClick={onRefresh}>
+            <RefreshCw className="h-4 w-4" />重试
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function issueFor(node: ClusterNode, edges: readonly ClusterEdge[]) {
+  if (node.approval) return "等待拍板";
+  if (node.status === "paused") return null;
+  if (node.status === "error") return "执行失败";
+  if (node.wakesToday >= node.maxWakesPerDay) return "今日已达限";
+  const recent = node.logs.find(l => l.kind === "error" || l.kind === "done" || l.kind === "silent" || l.text.includes("跳过定时巡检"));
+  if (recent?.kind === "error") return "执行异常";
+  if (recent?.kind === "system") return "有漏检";
+  if (edges.some(e => e.history[0]?.blockedReason)) return "交接受阻";
+  if (node.scheduleMode === "interval" && node.maxWakesPerDay < 24 / node.intervalHours) return "次数不足";
+  return null;
+}
+
+function scheduleText(node: ClusterNode) {
+  if (node.status === "paused") return node.activeJobId ? "在途任务收尾中" : "不再自动唤醒";
+  if (node.scheduleMode === "interval") return `每 ${node.intervalHours} 小时 · 下次 ${formatClusterTime(node.nextRunAt)}`;
+  return node.webhook?.enabled ? "外部事件唤醒" : "按需唤醒 · 未开定时";
+}
+
+function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
+  const [onlyIssues, setOnlyIssues] = useState(false);
+  const nodes = snapshot.nodes.map(node => {
+    const edges = snapshot.edges.filter(e => e.fromNodeId === node.id);
+    return {node, edges, issue: issueFor(node, edges)};
+  }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue));
+  const attention = nodes.filter(item => item.issue);
+  const pending = view === "approval";
+  const visible = pending ? nodes.filter(item => item.node.approval) : onlyIssues ? attention : nodes;
+  const first = !pending && nodes.length === 1;
+  const scheduled = nodes.filter(({node}) => node.scheduleMode === "interval" && node.status !== "paused");
+  return (
+    <>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-title font-semibold text-fg">{pending ? "等待你的决定" : first ? "想让谁替你值守？" : "岗位近况"}</h2>
+          <p className="mt-1 text-meta text-muted">
+            {pending ? "打开请求查看完整内容与有效期，逐项处理。" : first ?
+              "先添加一个岗位，再指定检查对象、频率和汇报去向。" :
+              `${scheduled.length} 个岗位定时巡检 · ${snapshot.stats.pausedCount} 个暂停 · 今日共唤醒 ${snapshot.stats.wakesToday} 次`}
+          </p>
+        </div>
+        {first ? <button type="button" onClick={onCreate} disabled={busy} className="inline-flex min-h-11 items-center gap-1 rounded-xl bg-accent px-4 text-meta font-medium text-accent-fg">
+          <Plus className="h-4 w-4" />添加首个岗位</button> :
+          !pending && <button type="button" aria-pressed={onlyIssues} onClick={() => setOnlyIssues(v => !v)}
+            className="min-h-11 rounded-xl border border-border-strong bg-surface px-3 text-meta text-muted aria-pressed:border-accent aria-pressed:text-accent">
+            {onlyIssues ? "显示全部" : `只看需关注 · ${attention.length}`}
+          </button>}
+      </div>
+      {!visible.length && <p className="py-12 text-center text-body text-muted">{pending ? "暂无待拍板请求" : "没有需要关注的岗位"}</p>}
+      <div className="overflow-hidden rounded-2xl border border-border bg-surface shadow-soft">
+        {visible.map(({node, edges, issue}) => {
+          const state = nodeStatusMeta(node.status);
+          const receipt = snapshot.receipts?.find(r => r.nodeId === node.id);
+          const summary = node.approval?.title || node.liveBubble || node.lastSummary?.replace(/^HEARTBEAT_OK(?:（无实质变化）)?$/, "本次检查无新变化") ||
+            (node.isHub ? "接收岗位汇报和待拍板请求" : "尚无执行记录");
+          return (
+            <div key={node.id} className="border-b border-border last:border-0">
+              <button type="button" onClick={() => onNode(node.id)} data-testid={`cluster-duty-${node.id}`}
+                className="flex w-full items-start gap-3 p-4 text-left hover:bg-hover sm:items-center sm:p-5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                  <ClusterIconGlyph icon={node.icon} className="h-5 w-5" />
+                </span>
+                <span className="grid min-w-0 flex-1 gap-2 md:grid-cols-[1fr_1fr] md:gap-6">
+                  <span className="min-w-0">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <strong className="break-words text-body font-semibold text-fg">{node.name}</strong>
+                      <span className={`text-caption font-medium ${issue ? "text-warning" : state.textClass}`}>{issue ?? state.label}</span>
+                    </span>
+                    <span className="mt-1 line-clamp-2 text-meta text-muted [overflow-wrap:anywhere]">{summary}</span>
+                  </span>
+                  <span className="flex min-w-0 flex-col gap-1 text-caption tabular-nums text-muted">
+                    <span>{scheduleText(node)}</span>
+                    {receipt && <span>最近通知 · {receipt.state === "delivered" ? "已投递主会话" : receipt.state === "read" ? "主会话已读" : receipt.quiet ? "静默待查看" : "已入队"}</span>}
+                    <span>{node.lastRunAt ? `上次结束 ${formatClusterTime(node.lastRunAt)} · ` : ""}今日 {node.wakesToday}/{node.maxWakesPerDay} 次</span>
+                  </span>
+                </span>
+                <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-faint" />
+              </button>
+              {!pending && !node.isHub && (
+                <div className="flex flex-wrap items-center gap-x-3 px-4 pb-2 text-caption text-muted sm:pl-16">
+                  {!edges.length && <span className="pb-2">未设置下游汇报对象</span>}
+                  {edges.map(edge => {
+                    const last = edge.history[0];
+                    return <button type="button" key={edge.id} className="inline-flex min-h-11 items-center gap-1 text-left hover:text-accent sm:min-h-8"
+                      onClick={() => onEdge(edge.id)}>
+                      <ArrowRight className="h-3 w-3 shrink-0" />
+                      {snapshot.nodes.find(n => n.id === edge.toNodeId)?.name}
+                      {last?.blockedReason && <span className="text-warning">· {last.blockedReason}</span>}
+                    </button>;
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function Events({snapshot,onNode,onEdge}: Props) {
+  const [problems, setProblems] = useState(false);
+  const events = snapshot.recentEvents.filter(e => !problems || e.tone === "red" || e.tone === "amber");
+  return <>
+    <div className="mb-4 flex items-center justify-between">
+      <h2 className="text-title font-semibold">近期动态</h2>
+      <button type="button" className="min-h-11 text-meta text-accent" aria-pressed={problems} onClick={() => setProblems(v => !v)}>{problems ? "全部动态" : "只看异常与待处理"}</button>
+    </div>
+    {!!snapshot.receipts?.length && !problems && <details className="mb-4 rounded-xl border border-border bg-surface p-3">
+      <summary className="cursor-pointer text-meta font-medium">主会话通知 · {snapshot.receipts.filter(r => r.state === "pending").length} 条待处理</summary>
+      <p className="my-2 text-caption text-muted">最近 30 条收件箱记录，不代表外部渠道已收到。</p>
+      {snapshot.receipts.map(r => <div key={r.id} className="flex flex-wrap justify-between gap-2 py-1.5 text-meta">
+        <span>{snapshot.nodes.find(n => n.id === r.nodeId)?.name ?? "历史岗位"} · {r.state === "read" ? "已读" : r.state === "delivered" ? "已投递" : r.quiet ? "静默待查看" : "已入队"}</span>
+        <span className="text-caption tabular-nums text-muted">{formatClusterTime(r.readAt ?? r.deliveredAt ?? r.createdAt)}</span>
+      </div>)}
+    </details>}
+    {!events.length && <p className="py-8 text-center text-muted">暂无相关记录</p>}
+    {events.map(e => {
+      const edge = snapshot.edges.find(item => item.id === e.edgeId);
+      const node = snapshot.nodes.find(n => n.id === (e.nodeId ?? e.fromNodeId));
+      return <button type="button" key={e.id} disabled={!edge && !node}
+        onClick={() => edge ? onEdge(edge.id) : node && onNode(node.id)}
+        className="flex w-full items-start gap-3 border-b border-border py-3 text-left text-meta enabled:hover:text-accent">
+        <Activity className={`mt-1 h-4 w-4 shrink-0 ${e.tone === "red" ? "text-danger" : e.tone === "amber" ? "text-warning" : "text-muted"}`} />
+        <span className="min-w-0 flex-1 break-words">{e.label}</span>
+        <span className="text-caption tabular-nums text-muted">{formatClusterTime(e.at)}</span>
+      </button>;
+    })}
+  </>;
+}
+
+export function ClusterOverview(props: Props) {
+  return (
+    <section className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-6" aria-label="值守工作区">
+      <div className={`mx-auto max-w-5xl pt-5 sm:pt-8 ${props.snapshot.nodes.length <= 1 ? "pb-64" : "pb-32"}`}>
+        {props.view === "activity" ? <Events {...props} /> : props.view === "archive" ? <>
+          <h2 className="text-title font-semibold">回收站</h2>
+          <p className="my-3 text-meta text-muted">移入后停止唤醒，仍占用岗位和连线名额。恢复保留记忆与历史，需手动恢复运行。</p>
+          {!props.snapshot.archivedNodes?.length && <p>回收站为空</p>}
+          {props.snapshot.archivedNodes?.map(n => <div key={n.id} className="flex items-center gap-3 border-b border-border py-3">
+            <strong className="min-w-0 flex-1 break-words text-body">{n.name}</strong>
+            <button type="button" className="min-h-11 text-meta text-accent" disabled={props.busy} onClick={() => props.onRestore(n.id)}>恢复岗位</button>
+            <button type="button" className="min-h-11 text-meta text-danger" disabled={props.busy} onClick={() => props.onPurge(n.id)}>永久删除</button>
+          </div>)}
+        </> : <NodeList {...props} />}
+      </div>
+    </section>
+  );
+}
