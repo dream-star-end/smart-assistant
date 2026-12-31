@@ -60,9 +60,16 @@ type RemoteAgentNode = {
   last_probe_at: string | null;
   last_error: string | null;
   install_command: string;
+  v4_install_command?: string;
   node_os?: RemoteNodeOs;
   home_dir?: string | null;
   python_path?: string;
+};
+
+type CreateRemoteNodeResponse = {
+  node?: RemoteAgentNode;
+  initial_probe_status?: "ok" | "failed" | "skipped";
+  initial_probe_error?: string | null;
 };
 
 type RemoteAgentProfile = {
@@ -122,7 +129,20 @@ type RemotePoolResponse = {
   offers: RemoteModelOffer[];
   bindings: RemoteAgentBinding[];
   controller_sha256: string;
+  verification_probe_models?: Record<string, string>;
 };
+
+function isVerificationProbeModel(m: RemoteDiscoveredModel, target: string | undefined): boolean {
+  if (!target) return false;
+  const remoteSlug = m.recommended_remote_slug ?? `${m.upstream_model_id}-remote`;
+  return m.recommended_remote_slug === target || m.upstream_model_id === target || remoteSlug === target;
+}
+
+function summarizeProbeError(err: string | null | undefined): string {
+  const normalized = (err ?? "").replace(/\s+/g, " ").trim();
+  if (!normalized) return "远端连接或环境校验未就绪";
+  return normalized.length > 160 ? `${normalized.slice(0, 160)}…` : normalized;
+}
 
 const ENGINE_LABELS: Record<string, string> = {
   cc: "Claude Code（交互终端）",
@@ -218,6 +238,7 @@ export default function RemotePoolsPage() {
               n.label.toLowerCase().includes(kw) ||
               n.ssh_host.toLowerCase().includes(kw) ||
               n.ssh_user.toLowerCase().includes(kw) ||
+              n.key_id.toLowerCase().includes(kw) ||
               osTags.some((tag) => tag.includes(kw))
             );
           }),
@@ -229,6 +250,7 @@ export default function RemotePoolsPage() {
         ? profiles
         : profiles.filter(
             (p) =>
+              p.id.toLowerCase().includes(kw) ||
               (p.node_label ?? "").toLowerCase().includes(kw) ||
               p.profile_name.toLowerCase().includes(kw) ||
               p.engine.toLowerCase().includes(kw) ||
@@ -288,6 +310,11 @@ export default function RemotePoolsPage() {
     }
   }
 
+  function copyText(value: string, successMessage: string) {
+    void navigator.clipboard?.writeText(value);
+    toast(successMessage, "success");
+  }
+
   async function handleCreateNode() {
     if (!label.trim() || !sshHost.trim()) {
       toast("请填写节点名称与 SSH 主机地址", "error");
@@ -302,7 +329,7 @@ export default function RemotePoolsPage() {
       const hadPwd = Boolean(sshPassword.trim());
       const trimmedPythonPath = pythonPath.trim();
       const trimmedHomeDir = homeDir.trim();
-      await adminSend("POST", "/api/admin/remote-pool/nodes", {
+      const res = await adminSend<CreateRemoteNodeResponse>("POST", "/api/admin/remote-pool/nodes", {
         label: label.trim(),
         ssh_host: sshHost.trim(),
         ssh_port: Number(sshPort) || 22,
@@ -313,12 +340,15 @@ export default function RemotePoolsPage() {
         ...(trimmedHomeDir ? { home_dir: trimmedHomeDir } : {}),
         ...(hadPwd ? { ssh_password: sshPassword } : {}),
       });
-      toast(
-        hadPwd
-          ? "远端节点已通过 SSH 密码自动下发受限密钥与守护脚本，并完成首次探测（密码已销毁不落库）"
-          : "远端节点已添加，已自动扫描锁定 HostKey 指纹，请复制受限公钥指令或执行一键探测",
-        "success",
-      );
+      const probeStatus = res?.initial_probe_status ?? (hadPwd ? "ok" : "skipped");
+      if (probeStatus === "failed") {
+        const errSummary = summarizeProbeError(res?.initial_probe_error);
+        toast(`节点已添加，但首次探测未通过：${errSummary}，请检查下方节点报错后点击重试探测`, "info");
+      } else if (probeStatus === "ok") {
+        toast("远端节点已通过 SSH 密码自动下发受限密钥与守护脚本，并完成首次探测（密码已销毁不落库）", "success");
+      } else {
+        toast("远端节点已添加，已自动扫描锁定 HostKey 指纹，请复制下方安装命令完成部署或执行探测", "info");
+      }
       setShowAddModal(false);
       resetAddNodeForm();
       reload();
@@ -442,14 +472,32 @@ export default function RemotePoolsPage() {
     {
       key: "node",
       title: "节点 / 底座",
-      render: (p) => (
-        <div className="min-w-[10rem]">
-          <div className="font-semibold text-fg">{p.node_label ?? p.node_id.slice(0, 8)}</div>
-          <div className="text-caption text-muted">
-            {ENGINE_LABELS[p.engine] ?? p.engine} · <code className="font-mono">{p.profile_name}</code>
+      render: (p) => {
+        const shortProfileId = p.id.length > 12 ? `${p.id.slice(0, 8)}…` : p.id;
+        return (
+          <div className="min-w-[10rem]">
+            <div className="font-semibold text-fg">{p.node_label ?? p.node_id.slice(0, 8)}</div>
+            <div className="text-caption text-muted">
+              {ENGINE_LABELS[p.engine] ?? p.engine} · <code className="font-mono">{p.profile_name}</code>
+            </div>
+            <div className="mt-1">
+              <button
+                type="button"
+                onClick={() => copyText(p.id, `已复制底座 Profile ID：${p.id}`)}
+                aria-label={`复制底座 ID ${p.id}`}
+                title={`点击复制完整 Profile ID (${p.id})，用于 cutover --profile-id`}
+                className={cn(
+                  codeCls,
+                  "inline-flex cursor-pointer items-center gap-1 transition-colors hover:bg-hover",
+                )}
+              >
+                <span>ID: {shortProfileId}</span>
+                <Copy size={11} className="text-muted" />
+              </button>
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: "account",
@@ -616,6 +664,12 @@ export default function RemotePoolsPage() {
       })
     : allModels;
   const checkedCount = allModels.filter((m) => checkedModels[m.upstream_model_id]).length;
+  const requiredProbeModelId = selectedProfile
+    ? data?.verification_probe_models?.[selectedProfile.engine]
+    : undefined;
+  const matchedProbeModel = allModels.find((m) => isVerificationProbeModel(m, requiredProbeModelId));
+  const isProbeModelUnchecked =
+    matchedProbeModel != null && !checkedModels[matchedProbeModel.upstream_model_id];
 
   function setManyChecked(models: RemoteDiscoveredModel[], value: boolean) {
     setCheckedModels((prev) => {
@@ -760,6 +814,19 @@ export default function RemotePoolsPage() {
                     <code className={cn(codeCls, "break-all")}>
                       {n.ssh_user}@{n.ssh_host}:{n.ssh_port}
                     </code>
+                    <button
+                      type="button"
+                      onClick={() => copyText(n.key_id, `已复制 Key ID：${n.key_id}`)}
+                      aria-label={`复制 Key ID ${n.key_id}`}
+                      title="点击复制 Key ID"
+                      className={cn(
+                        codeCls,
+                        "inline-flex cursor-pointer items-center gap-1 transition-colors hover:bg-hover",
+                      )}
+                    >
+                      <span>Key ID: {n.key_id}</span>
+                      <Copy size={11} className="text-muted" />
+                    </button>
                     <Badge
                       tone={
                         n.status === "active"
@@ -799,12 +866,43 @@ export default function RemotePoolsPage() {
                     <span className="min-w-0 break-words">{n.last_error}</span>
                   </div>
                 ) : null}
+                {n.v4_install_command ? (
+                  <div
+                    className={cn(
+                      "oc-code-shell flex flex-col gap-1.5 px-3 py-2.5 text-caption",
+                      n.node_os === "darwin" && "border border-accent/30 bg-accent-soft/20",
+                    )}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      {n.node_os === "darwin" && (
+                        <Badge tone="accent" size="sm">
+                          macOS 推荐
+                        </Badge>
+                      )}
+                      <span className="font-medium text-fg">v4 一键安装命令（含探测与执行组件）：</span>
+                      <code className="min-w-0 max-w-full flex-1 truncate font-mono text-caption text-fg">
+                        {n.v4_install_command}
+                      </code>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="ml-auto"
+                        onClick={() => copyText(n.v4_install_command!, "已复制 v4 一键安装命令")}
+                      >
+                        <Copy size={12} /> 复制 v4 安装命令
+                      </Button>
+                    </div>
+                    <div className="text-caption text-muted">
+                      异端口 SSH 反向隧道支持追加 <code className="font-mono text-fg">--guard-ssh-port 22</code>，无需在 Mac 另起 sshd。
+                    </div>
+                  </div>
+                ) : null}
                 <div className="oc-code-shell flex flex-wrap items-center gap-2 px-3 py-2 text-caption text-muted">
                   <span className="min-w-0 max-w-full">
                     主机指纹：<code className="break-all font-mono text-fg">{n.host_key_fp}</code>
                   </span>
                   <span className="text-faint">·</span>
-                  <span>公钥部署命令：</span>
+                  <span>{n.v4_install_command ? "手动公钥部署命令：" : "公钥部署命令："}</span>
                   <code className="min-w-0 max-w-full truncate font-mono text-caption text-fg sm:max-w-[520px]">
                     {n.install_command}
                   </code>
@@ -812,12 +910,9 @@ export default function RemotePoolsPage() {
                     variant="ghost"
                     size="sm"
                     className="ml-auto"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(n.install_command);
-                      toast("已复制公钥安装命令", "success");
-                    }}
+                    onClick={() => copyText(n.install_command, "已复制公钥安装命令")}
                   >
-                    <Copy size={12} /> 复制命令
+                    <Copy size={12} /> {n.v4_install_command ? "复制公钥命令" : "复制命令"}
                   </Button>
                 </div>
               </div>
@@ -947,8 +1042,8 @@ export default function RemotePoolsPage() {
           {nodeOs === "darwin" && (
             <div className="oc-surface-recessed rounded-xl border border-border/60 px-3.5 py-2.5 text-caption leading-relaxed text-muted">
               Mac 接入准备：需在系统设置开启<strong className="font-medium text-fg">「远程登录」</strong>，并安装{" "}
-              <code className={codeCls}>tmux</code> 与 <code className={codeCls}>claude</code> CLI；内网 Mac 需通过
-              Tailscale / WireGuard 或同端口 SSH 反向隧道打通连接；SSH 环境下如遇 Keychain 锁定请先解锁或使用凭据文件。
+              <code className={codeCls}>tmux</code> 与 <code className={codeCls}>claude</code> CLI；内网 Mac 可通过
+              Tailscale / WireGuard 或 SSH 反向隧道打通连接（异端口反向隧道支持 <code className={codeCls}>--guard-ssh-port 22</code>，无需在 Mac 另起 sshd）；SSH 环境下如遇 Keychain 锁定请先解锁或使用凭据文件。
             </div>
           )}
           <Field label="节点名称">
@@ -1036,42 +1131,70 @@ export default function RemotePoolsPage() {
         }
         description="勾选后将同步上架至模型目录，并在前端模型选择器中自动附加「远端」标识。"
         toolbar={
-          <div className="oc-surface-recessed mx-1 mb-3 flex flex-col gap-2.5 rounded-xl p-3">
-            <Input
-              className="oc-field-control"
-              value={modelQuery}
-              onChange={(e) => setModelQuery(e.target.value)}
-              placeholder="搜索模型名 / 上游 ID / 目录 ID"
-              aria-label="搜索模型"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm text-muted tabular-nums">
-                已选 <strong className="text-fg">{checkedCount}</strong> / 共 {allModels.length} 个模型
-                {q && <> · 筛选出 {filteredModels.length} 个</>}
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                <Button variant="secondary" size="sm" onClick={() => setManyChecked(filteredModels, true)}>
-                  全选当前
-                </Button>
-                <Button variant="secondary" size="sm" onClick={() => setManyChecked(allModels, false)}>
-                  全不选
-                </Button>
+          <>
+            <div className="oc-surface-recessed mx-1 mb-3 flex flex-col gap-2.5 rounded-xl p-3">
+              <Input
+                className="oc-field-control"
+                value={modelQuery}
+                onChange={(e) => setModelQuery(e.target.value)}
+                placeholder="搜索模型名 / 上游 ID / 目录 ID"
+                aria-label="搜索模型"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm text-muted tabular-nums">
+                  已选 <strong className="text-fg">{checkedCount}</strong> / 共 {allModels.length} 个模型
+                  {q && <> · 筛选出 {filteredModels.length} 个</>}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button variant="secondary" size="sm" onClick={() => setManyChecked(filteredModels, true)}>
+                    全选当前
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => setManyChecked(allModels, false)}>
+                    全不选
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      setCheckedModels(
+                        Object.fromEntries(
+                          allModels.map((m) => [m.upstream_model_id, existingEnabledByUpstream.get(m.upstream_model_id) === true]),
+                        ),
+                      )
+                    }
+                  >
+                    仅选已上架
+                  </Button>
+                </div>
+              </div>
+            </div>
+            {isProbeModelUnchecked && matchedProbeModel && (
+              <div
+                role="alert"
+                className="oc-callout oc-callout-warning mx-1 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-caption leading-relaxed text-fg"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <ShieldAlert size={14} className="mt-0.5 shrink-0 text-warning" />
+                  <span className="min-w-0 break-words">
+                    未勾选验收模型 <code className="font-mono font-medium">{requiredProbeModelId}</code>：
+                    <code className="mx-1 font-mono">cutover</code> 切换验收默认校验该模型，若仅勾选其它模型将导致验收被拒。
+                  </span>
+                </div>
                 <Button
                   variant="secondary"
                   size="sm"
                   onClick={() =>
-                    setCheckedModels(
-                      Object.fromEntries(
-                        allModels.map((m) => [m.upstream_model_id, existingEnabledByUpstream.get(m.upstream_model_id) === true]),
-                      ),
-                    )
+                    setCheckedModels((prev) => ({
+                      ...prev,
+                      [matchedProbeModel.upstream_model_id]: true,
+                    }))
                   }
                 >
-                  仅选已上架
+                  立即勾选
                 </Button>
               </div>
-            </div>
-          </div>
+            )}
+          </>
         }
         footer={
           <div className="flex justify-end gap-2">
@@ -1097,6 +1220,7 @@ export default function RemotePoolsPage() {
             const previewName = m.display_name.endsWith(" 远端") ? m.display_name : `${m.display_name} 远端`;
             const checked = Boolean(checkedModels[m.upstream_model_id]);
             const wasEnabled = existingEnabledByUpstream.get(m.upstream_model_id) === true;
+            const isProbeRequired = isVerificationProbeModel(m, requiredProbeModelId);
             return (
               <label
                 key={m.upstream_model_id}
@@ -1114,7 +1238,14 @@ export default function RemotePoolsPage() {
                     }
                   />
                   <div className="min-w-0">
-                    <div className="truncate font-medium text-fg">{previewName}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate font-medium text-fg">{previewName}</span>
+                      {isProbeRequired && (
+                        <Badge tone="warning" size="sm">
+                          验收必选
+                        </Badge>
+                      )}
+                    </div>
                     <div className="truncate font-mono text-xs text-muted">
                       {m.upstream_model_id} → {remoteSlug}
                     </div>

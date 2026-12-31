@@ -42,6 +42,9 @@ export function remoteCcTargetFromPoolWithDeps(
     (offer.node_id !== undefined && offer.node_id !== node.id)
   )
     throw new Error('REMOTE_POOL_TARGET_MISMATCH')
+  if (node.node_os === 'darwin') {
+    throw new Error('REMOTE_LEGACY_DARWIN_UNSUPPORTED')
+  }
   const cc = REMOTE_PROFILE_POLICIES.cc
   if (profile.engine !== cc.id || profile.runner_mode !== cc.runner)
     throw new Error('REMOTE_POOL_TARGET_ENGINE_UNSUPPORTED')
@@ -135,6 +138,7 @@ export async function placeRemoteLaneWithDeps(
           AND p.runner_mode=$3 AND p.status IN ('active','degraded')
           AND (p.disabled_by IS NULL OR p.disabled_by<>'admin')
           AND n.status IN ('active','degraded') AND (n.disabled_by IS NULL OR n.disabled_by<>'admin')
+          AND n.node_os = 'linux'
         ORDER BY n.id,p.id FOR UPDATE OF p`,
         [input.canonicalModel, engine, policy.runner],
       )
@@ -148,7 +152,11 @@ export async function placeRemoteLaneWithDeps(
     ).rows[0]
     const eligible: typeof candidates = []
     const full = new Set<string>()
-    const ready = candidates.filter((row) => policy.probe !== 'snapshot' || codexExecutionReady(row))
+    const ready = candidates.filter(
+      (row) =>
+        (!row.node_os || row.node_os === 'linux') &&
+        (policy.probe !== 'snapshot' || codexExecutionReady(row)),
+    )
     const usage = await readRemoteProfileUsage(
       client,
       ready.map((row) => String(row.profile_id)),

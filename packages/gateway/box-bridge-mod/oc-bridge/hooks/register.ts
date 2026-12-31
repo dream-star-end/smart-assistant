@@ -97,7 +97,14 @@ export const register: Register = (on) => {
     const started = await next(e)
     const dir = await $.env.get('OC_BRIDGE_DIR')
     if (!dir) return started
-    sock = `${dir}/bridge.sock`
+    const explicitSock =
+      (await $.env.get('OC_BRIDGE_SOCK')) ||
+      (typeof process !== 'undefined' ? process.env?.OC_BRIDGE_SOCK : undefined)
+    sock = explicitSock?.trim() || `${dir}/bridge.sock`
+    const envPython =
+      (await $.env.get('OC_BOX_PYTHON')) ||
+      (typeof process !== 'undefined' ? process.env?.OC_BOX_PYTHON : undefined)
+    const pythonBin = envPython?.trim() || 'python3'
     // Read once; the host deletes the file at our first request, before any
     // tool can run, and accepts requests only from this process.
     const token = (await $.fs.read(`${dir}/token`)).trim()
@@ -156,39 +163,66 @@ export const register: Register = (on) => {
     // Tap: the host streams gateway lines to this child's stdout.
     void (async () => {
       let buf = ''
-      for await (const piece of $.process.spawn({ argv: ['python3', `${dir}/tap.py`, sock], input: `${token}\n` })) {
-        if (piece.stream !== 'stdout') continue
-        buf += piece.text
-        for (let nl = buf.indexOf('\n'); nl >= 0; nl = buf.indexOf('\n')) {
-          const line = buf.slice(0, nl)
-          buf = buf.slice(nl + 1)
-          if (!line.trim()) continue
-          let msg: any
-          try {
-            msg = JSON.parse(line)
-          } catch {
+      let stderrBuf = ''
+      let exitCode: number | null = null
+      let sawMessage = false
+      let sawShutdown = false
+      try {
+        for await (const piece of $.process.spawn({ argv: [pythonBin, `${dir}/tap.py`, sock], input: `${token}\n` })) {
+          const meta = piece as any
+          if (typeof meta?.code === 'number') exitCode = meta.code
+          else if (typeof meta?.exitCode === 'number') exitCode = meta.exitCode
+          if (piece.stream === 'stderr') {
+            if (stderrBuf.length < 512 && typeof piece.text === 'string') {
+              stderrBuf += piece.text.slice(0, 512 - stderrBuf.length)
+            }
             continue
           }
-          if (msg?.type === 'user') {
-            const raw = textOfUserContent(msg.message?.content)
-            if (!raw.trim()) continue
-            // The engine refuses a plugin prompt that opens with `/` (it would
-            // run a command as the user); the text goes to the model instead.
-            const text = raw.startsWith('/') ? ` ${raw}` : raw
-            // Queued by the engine; its own turn once idle (never folded in).
-            $.prompt.submit({ text, asUser: true }).catch((err: unknown) => {
-              send([sj.result({ reason: 'error', answer: `oc-bridge: prompt refused: ${String(err)}`, durationMs: 0 }, null)])
-            })
-          } else if (msg?.type === 'control_request') {
-            const subtype = msg.request?.subtype
-            if (subtype === 'interrupt') {
-              if (running) aborts.push(running)
-              send([sj.controlSuccess(String(msg.request_id))])
-            } else {
-              send([sj.controlError(String(msg.request_id), `unsupported control_request: ${String(subtype)}`)])
+          if (piece.stream !== 'stdout') continue
+          buf += piece.text
+          for (let nl = buf.indexOf('\n'); nl >= 0; nl = buf.indexOf('\n')) {
+            const line = buf.slice(0, nl)
+            buf = buf.slice(nl + 1)
+            if (!line.trim()) continue
+            let msg: any
+            try {
+              msg = JSON.parse(line)
+            } catch {
+              continue
+            }
+            sawMessage = true
+            if (msg?.type === 'shutdown' || (msg?.type === 'control_request' && msg.request?.subtype === 'shutdown')) {
+              sawShutdown = true
+              continue
+            }
+            if (msg?.type === 'user') {
+              const raw = textOfUserContent(msg.message?.content)
+              if (!raw.trim()) continue
+              // The engine refuses a plugin prompt that opens with `/` (it would
+              // run a command as the user); the text goes to the model instead.
+              const text = raw.startsWith('/') ? ` ${raw}` : raw
+              // Queued by the engine; its own turn once idle (never folded in).
+              $.prompt.submit({ text, asUser: true }).catch((err: unknown) => {
+                send([sj.result({ reason: 'error', answer: `oc-bridge: prompt refused: ${String(err)}`, durationMs: 0 }, null)])
+              })
+            } else if (msg?.type === 'control_request') {
+              const subtype = msg.request?.subtype
+              if (subtype === 'interrupt') {
+                if (running) aborts.push(running)
+                send([sj.controlSuccess(String(msg.request_id))])
+              } else {
+                send([sj.controlError(String(msg.request_id), `unsupported control_request: ${String(subtype)}`)])
+              }
             }
           }
         }
+      } catch (err: unknown) {
+        send([sj.result({ reason: 'error', answer: `oc-bridge: tap spawn failed (${pythonBin}): ${String(err)}`, durationMs: 0 }, null)])
+        return
+      }
+      if (!sawShutdown && ((exitCode !== null && exitCode !== 0) || stderrBuf.trim().length > 0 || (!sawMessage && !print))) {
+        const detail = stderrBuf.trim() || (exitCode !== null ? `exit=${exitCode}` : 'eof before first message')
+        send([sj.result({ reason: 'error', answer: `oc-bridge: tap exited unexpectedly (${pythonBin}): ${detail}`, durationMs: 0 }, null)])
       }
     })()
 

@@ -2,6 +2,7 @@ import { query, type QueryRunner } from '../../db/queries.js'
 import { codexExecutionReady } from '../codexRemoteProfile.js'
 import { evaluateV4ProfileReadiness, safeLoadRemoteDriverRegistry } from '../remoteBrainPoolAvailability.js'
 import {
+  buildRemoteNodeV4InstallCommand,
   defaultRemotePythonPath,
   type RemoteAgentBindingView,
   type RemoteAgentNodeView,
@@ -27,6 +28,8 @@ export type BuildNodeInstallCommandFn = (input: {
   pythonPath?: string | null
 }) => string
 
+export type BuildNodeV4InstallCommandFn = typeof buildRemoteNodeV4InstallCommand
+
 export type FormatRemoteDisplayNameFn = (
   baseDisplayName: string,
   placement: 'remote_pool',
@@ -36,6 +39,7 @@ export type FormatRemoteDisplayNameFn = (
 export function mapNodeRow(
   r: Record<string, any>,
   buildInstallCommand: BuildNodeInstallCommandFn,
+  buildV4InstallCommand: BuildNodeV4InstallCommandFn = buildRemoteNodeV4InstallCommand,
 ): RemoteAgentNodeView {
   const nodeOs: RemoteNodeOs = r.node_os === 'darwin' ? 'darwin' : 'linux'
   const homeDir =
@@ -44,17 +48,34 @@ export function mapNodeRow(
     typeof r.python_path === 'string' && r.python_path.trim().length > 0
       ? r.python_path.trim()
       : defaultRemotePythonPath(nodeOs)
+  const sshHost = String(r.ssh_host)
+  const sshPort = Number(r.ssh_port ?? 22)
+  const sshUser = String(r.ssh_user)
+  const keyId = String(r.key_id)
+  let v4InstallCommand: string | undefined
+  try {
+    v4InstallCommand = buildV4InstallCommand({
+      sshHost,
+      sshPort,
+      sshUser,
+      keyId,
+      nodeOs,
+      pythonPath,
+    })
+  } catch {
+    v4InstallCommand = undefined
+  }
   return {
     id: String(r.id),
     label: String(r.label),
-    ssh_host: String(r.ssh_host),
-    ssh_port: Number(r.ssh_port ?? 22),
-    ssh_user: String(r.ssh_user),
+    ssh_host: sshHost,
+    ssh_port: sshPort,
+    ssh_user: sshUser,
     node_os: nodeOs,
     home_dir: homeDir,
     python_path: pythonPath,
     host_key_fp: String(r.host_key_fp),
-    key_id: String(r.key_id),
+    key_id: keyId,
     controller_sha256: String(r.controller_sha256),
     mux_cap_slots: Number(r.mux_cap_slots ?? 8),
     max_hot_slots: Number(r.max_hot_slots ?? 16),
@@ -67,12 +88,13 @@ export function mapNodeRow(
     last_probe_at: r.last_probe_at ? new Date(r.last_probe_at).toISOString() : null,
     last_error: r.last_error ?? null,
     install_command: buildInstallCommand({
-      sshUser: String(r.ssh_user),
-      keyId: String(r.key_id),
+      sshUser,
+      keyId,
       nodeOs,
       homeDir,
       pythonPath,
     }),
+    ...(v4InstallCommand ? { v4_install_command: v4InstallCommand } : {}),
     created_at: new Date(r.created_at ?? Date.now()).toISOString(),
     updated_at: new Date(r.updated_at ?? Date.now()).toISOString(),
   }
@@ -140,6 +162,7 @@ export function mapProfileRow(
 export async function listRemotePoolOverviewWithDeps(
   deps: {
     buildInstallCommand: BuildNodeInstallCommandFn
+    buildV4InstallCommand?: BuildNodeV4InstallCommandFn
     formatRemoteDisplayName: FormatRemoteDisplayNameFn
   },
   runner?: QueryRunner,
@@ -189,7 +212,9 @@ export async function listRemotePoolOverviewWithDeps(
   )
   const regMap = hasV4Profiles ? safeLoadRemoteDriverRegistry() : null
   return {
-    nodes: nodesRes.rows.map((r: any) => mapNodeRow(r, deps.buildInstallCommand)),
+    nodes: nodesRes.rows.map((r: any) =>
+      mapNodeRow(r, deps.buildInstallCommand, deps.buildV4InstallCommand),
+    ),
     profiles: profilesRes.rows.map((r: any) => mapProfileRow(r, regMap)),
     offers: offersRes.rows.map((r: any) => ({
       id: String(r.id),

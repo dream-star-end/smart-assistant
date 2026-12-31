@@ -15,12 +15,13 @@ import type { RemotePoolProbeOutput, RemotePoolProbeSpec } from '@openclaude/gat
 import { probePort } from './masterPorts.js'
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool } from 'pg'
-import { remoteNodeExecKeyDir } from '../remoteBrainPool.js'
+import { isCommercialDeployment } from '../../configRegistry/modelAvailability.js'
 import {
   defaultRemotePythonPath,
   isValidRemoteCliPath,
   isValidRemotePythonPath,
   normalizeRemoteNodeOs,
+  type RemoteNodeOs,
   resolveRemoteHomeDir,
   resolveRemoteTaskRootPrefix,
 } from '../remoteBrainPoolModels.js'
@@ -28,10 +29,35 @@ import { computeProbeFingerprintTs } from './driftCoordinator.js'
 import {
   prepareNodeContext,
 } from './modelResolution.js'
-import { resolveRemoteDriverV4ExecKeyPath } from './placement.js'
+import { resolveRemoteV4ExecKeyAndKnownHosts } from './placement.js'
 import { loadRemoteDriverRegistry } from './registry.js'
 
 const UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+const HERMETIC_SANDBOX_CLI_PATH_RE = /^\/tmp\/oc-drvtest-[A-Za-z0-9._-]+\/[A-Za-z0-9._+@/-]{1,200}$/
+
+function isValidHermeticSandboxCliPath(cliPath: string): boolean {
+  return (
+    HERMETIC_SANDBOX_CLI_PATH_RE.test(cliPath) &&
+    !cliPath.includes('..') &&
+    !cliPath.endsWith('/') &&
+    !cliPath.includes('//')
+  )
+}
+
+function assertValidFinalCliPath(
+  ctx: Record<string, unknown>,
+  nodeOs: RemoteNodeOs,
+  home: string,
+  allowHermeticSandbox: boolean,
+): void {
+  if (ctx.cliPath === undefined) return
+  if (typeof ctx.cliPath !== 'string') {
+    throw new Error('REMOTE_NODE_CLI_PATH_INVALID')
+  }
+  if (isValidRemoteCliPath(ctx.cliPath, nodeOs, home)) return
+  if (allowHermeticSandbox && isValidHermeticSandboxCliPath(ctx.cliPath)) return
+  throw new Error('REMOTE_NODE_CLI_PATH_INVALID')
+}
 
 function need(condition: unknown, code = 'REMOTE_LIVE_PROBE_INVALID'): asserts condition {
   if (!condition) throw new Error(code)
@@ -123,7 +149,6 @@ export async function executeLiveRemoteDriverProbe(
   need(reg !== undefined, 'REMOTE_DRIVER_NOT_REGISTERED')
 
   const keyId = String(row.key_id)
-  const execDir = remoteNodeExecKeyDir(keyId, input.keyDir)
   const sshUser = String(row.ssh_user)
   const nodeOs = normalizeRemoteNodeOs(row.node_os)
   const explicitHomeDir =
@@ -150,12 +175,17 @@ export async function executeLiveRemoteDriverProbe(
     )
   ).rows[0]?.upstream_model_id
 
+  const { keyPath, knownHostsPath } = resolveRemoteV4ExecKeyAndKnownHosts(
+    keyId,
+    reg.driverId,
+    input.keyDir,
+  )
   const sshTarget: RemoteCcTarget = Object.freeze({
     host: String(row.ssh_host),
     port: Number(row.ssh_port ?? 22),
     user: sshUser,
-    keyPath: resolveRemoteDriverV4ExecKeyPath(keyId, reg.driverId, input.keyDir),
-    knownHostsPath: join(execDir, 'known_hosts'),
+    keyPath,
+    knownHostsPath,
     controllerSha256: reg.controllerSha256,
     taskRootPrefix,
     upstreamModel:
@@ -209,6 +239,7 @@ export async function executeLiveRemoteDriverProbe(
     homeDir: explicitHomeDir,
     ...(validProbedCliPath ? { cliPath: validProbedCliPath } : {}),
   })
+  const allowHermeticSandbox = options.probeHostFactory !== undefined && !isCommercialDeployment()
   const { bridgeFiles, ...defaultDriverProbeCtx } = buildContext()
   const mergedWithoutBridgeFiles: Record<string, unknown> = {
     ...defaultDriverProbeCtx,
@@ -216,6 +247,7 @@ export async function executeLiveRemoteDriverProbe(
     ...(input.driverContext ?? {}),
   }
   const { bridgeFiles: _strippedBridgeFiles, ...probeContext } = mergedWithoutBridgeFiles
+  assertValidFinalCliPath(probeContext, nodeOs, home, allowHermeticSandbox)
 
   const probeHost = options.probeHostFactory
     ? options.probeHostFactory(sshTarget, probeSpec)
@@ -232,6 +264,7 @@ export async function executeLiveRemoteDriverProbe(
     ...manifestDriverCtx,
     ...(input.driverContext ?? {}),
   }
+  assertValidFinalCliPath(nonBlobDriverContext, nodeOs, home, allowHermeticSandbox)
 
   const { DriverWorkerClient } = probePort.get()
   const policyTempDir = mkdtempSync(join(tmpdir(), 'oc-r11-probe-policy-'))

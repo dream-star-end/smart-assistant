@@ -10,7 +10,10 @@
  */
 
 import { remoteModelBase } from '../providers/engineRouting.js'
-import { isSelfhostDeployment } from '../configRegistry/modelAvailability.js'
+import {
+  isCommercialDeployment,
+  isSelfhostDeployment,
+} from '../configRegistry/modelAvailability.js'
 import {
   remotePoolKeyDirectory,
   remotePoolPublicKeyOverride,
@@ -37,11 +40,14 @@ import {
   revokeRemoteAgentBinding,
 } from './remoteBrainPoolBindings.js'
 import {
+  buildRemoteNodeV4InstallCommand,
   catalogEngineForRemoteEngine,
   computeRemoteCapabilityProfileFromProbe,
   createRemoteLaneCapacityExhaustedError,
+  type CreateRemoteAgentNodeResult,
   defaultRemotePythonPath,
   HOST_KEY_FP_RE,
+  type InitialNodeProbeStatus,
   isRemoteBrainEngine,
   isRemoteLaneCapacityExhaustedError,
   isValidRemoteCliPath,
@@ -117,6 +123,7 @@ export {
   defaultRemotePythonPath,
   resolveRemoteHomeDir,
   resolveRemoteTaskRootPrefix,
+  buildRemoteNodeV4InstallCommand,
   isRemoteBrainEngine,
   catalogEngineForRemoteEngine,
   toRemotePoolModelId,
@@ -150,6 +157,8 @@ export type {
   RemoteDiscoveredModel,
   RemoteQuotaWindow,
   RemoteAgentNodeView,
+  InitialNodeProbeStatus,
+  CreateRemoteAgentNodeResult,
   RemoteAgentProfileView,
   RemoteModelOfferView,
   RemoteAgentBindingView,
@@ -252,7 +261,7 @@ export function buildRemoteNodeInstallCommand(input: {
   }
   const binPath = `${homeDir}/.openclaude/bin/oc-remote-hostd.py`
   const expectedSha = getRemoteHostdSha256()
-  const entry = `command="${pythonPath} ${binPath} --serve-mux",no-pty,no-agent-forwarding,no-X11-forwarding,no-user-rc ${pubKey}`
+  const entry = `command="${pythonPath} ${binPath} --serve-mux",no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc ${pubKey}`
   return [
     'mkdir -p ~/.openclaude/bin ~/.ssh && chmod 700 ~/.openclaude ~/.openclaude/bin ~/.ssh',
     `test -f ${binPath} && echo "${expectedSha}  ${binPath}" | (command -v sha256sum >/dev/null && sha256sum -c - || shasum -a 256 -c -)`,
@@ -276,6 +285,48 @@ export function remoteNodeExecKeyDir(keyId: string, baseKeyDir?: string): string
   return join(keyDir, `${keyId}-exec`)
 }
 
+export interface ResolvedRemoteV4ExecKeyPair {
+  readonly execDir: string
+  readonly keyPath: string
+  readonly knownHostsPath: string
+}
+
+export function resolveRemoteV4ExecKeyAndKnownHosts(
+  keyId: string,
+  driverId: string,
+  baseKeyDir?: string,
+): ResolvedRemoteV4ExecKeyPair {
+  if (typeof keyId !== 'string' || keyId.trim().length === 0) {
+    throw new Error('REMOTE_KEY_ID_INVALID')
+  }
+  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(driverId)) {
+    throw new Error('REMOTE_DRIVER_ID_INVALID')
+  }
+  const fileName = `v4_${driverId}_id_ed25519`
+  const perNodeDir = remoteNodeExecKeyDir(keyId, baseKeyDir)
+  const perNodeKeyPath = join(perNodeDir, fileName)
+  const perNodeKnownHostsPath = join(perNodeDir, 'known_hosts')
+  if (isCommercialDeployment()) {
+    if (!/^oc-rpool-prod-[a-z0-9-]{1,32}$/.test(keyId)) {
+      throw new Error('REMOTE_KEY_ID_INVALID')
+    }
+    return { execDir: perNodeDir, keyPath: perNodeKeyPath, knownHostsPath: perNodeKnownHostsPath }
+  }
+  if (existsSync(perNodeKeyPath)) {
+    return { execDir: perNodeDir, keyPath: perNodeKeyPath, knownHostsPath: perNodeKnownHostsPath }
+  }
+  const sharedDir = remoteNodeExecKeyDir('rpoolv4', baseKeyDir)
+  const sharedKeyPath = join(sharedDir, fileName)
+  const sharedKnownHostsPath = join(sharedDir, 'known_hosts')
+  if (existsSync(sharedKeyPath)) {
+    if (!existsSync(sharedKnownHostsPath)) {
+      throw new Error('REMOTE_NODE_KNOWN_HOSTS_MISSING')
+    }
+    return { execDir: sharedDir, keyPath: sharedKeyPath, knownHostsPath: sharedKnownHostsPath }
+  }
+  return { execDir: perNodeDir, keyPath: perNodeKeyPath, knownHostsPath: perNodeKnownHostsPath }
+}
+
 export function resolveRemoteNodeIdentityFile(keyId: string): string {
   const byKeyId = remoteNodeKeyPath(keyId)
   if (existsSync(byKeyId)) return byKeyId
@@ -291,6 +342,7 @@ export function resolveRemoteNodeIdentityFile(keyId: string): string {
 
 const nodeProbeDeps: NodeProbeDeps = {
   buildInstallCommand: buildRemoteNodeInstallCommand,
+  buildV4InstallCommand: buildRemoteNodeV4InstallCommand,
   ensureNodeKeypair: ensureRemoteNodeKeypair,
   resolveIdentityFile: resolveRemoteNodeIdentityFile,
   probeTimeoutMs: REMOTE_SSH_PROBE_TIMEOUT_MS,
@@ -306,6 +358,7 @@ export async function listRemotePoolOverview(runner?: QueryRunner): Promise<{
   return listRemotePoolOverviewWithDeps(
     {
       buildInstallCommand: buildRemoteNodeInstallCommand,
+      buildV4InstallCommand: buildRemoteNodeV4InstallCommand,
       formatRemoteDisplayName: formatRemoteModelDisplayName,
     },
     runner,
@@ -328,7 +381,7 @@ export async function createRemoteAgentNode(
     python_path?: string | null
   },
   runner?: QueryRunner,
-): Promise<RemoteAgentNodeView> {
+): Promise<CreateRemoteAgentNodeResult> {
   return createRemoteAgentNodeWithDeps(nodeProbeDeps, input, runner)
 }
 

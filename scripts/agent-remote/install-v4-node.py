@@ -35,7 +35,14 @@ from core.contract import (  # noqa: E402
 )
 
 KEY_COMMENT = "oc-rpool-v4"
+PROBE_KEY_COMMENT = "oc-rpool-probe"
 PRODUCTION_DRIVERS = ("cc", "codex", "antigravity")
+OC_BRIDGE_PLUGIN_FILES = (
+    ".claude-plugin/plugin.json",
+    "hooks/hooks.json",
+    "hooks/register.ts",
+    "hooks/frames.ts",
+)
 DARWIN_PYTHON_PATH_RE = re.compile(
     r"^/(?:usr/bin/python3"
     r"|opt/homebrew/bin/python3(?:\.[0-9]{1,2})?"
@@ -53,6 +60,36 @@ ALLOWED_SSH_KEY_TYPES = frozenset({
     "sk-ssh-ed25519@openssh.com",
     "sk-ecdsa-sha2-nistp256@openssh.com",
 })
+
+
+def validate_port(port: Any, label: str = "port") -> int:
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise ValueError(f"Invalid {label}: {port!r} (expected integer 1..65535)")
+    return port
+
+
+def compute_oc_bridge_digest(files_bytes: Dict[str, bytes]) -> str:
+    h = hashlib.sha256()
+    for rel in sorted(files_bytes.keys()):
+        data = files_bytes[rel]
+        h.update(f"{rel}\0{len(data)}\0".encode("utf-8"))
+        h.update(data)
+    return h.hexdigest()
+
+
+def read_and_validate_host_ed25519_pub(path: Path = Path("/etc/ssh/ssh_host_ed25519_key.pub")) -> str:
+    if not path.is_file() or path.is_symlink():
+        raise RuntimeError(f"Missing or unsafe SSH host key: {path}")
+    raw = path.read_text(encoding="utf-8").strip()
+    if any(ch in raw for ch in ("\x00", "\r", "\n")):
+        raise RuntimeError(f"Invalid control character in SSH host key: {path}")
+    parts = raw.split()
+    if len(parts) < 2 or parts[0] != "ssh-ed25519":
+        raise RuntimeError(f"Malformed SSH host ed25519 public key: {path}")
+    decoded = base64.b64decode(parts[1], validate=True)
+    if len(decoded) < 16:
+        raise RuntimeError(f"SSH host ed25519 public key material too short: {path}")
+    return f"{parts[0]} {parts[1]}"
 
 
 def validate_python_path(node_os: str, python_path: str) -> str:
@@ -94,29 +131,75 @@ def build_remote_bootstrap_command(
 ) -> str:
     sudo_prefix = "sudo -n " if use_sudo else ""
     quoted_script = shlex.quote(script)
-    if python_path:
-        validated = validate_python_path(node_os, python_path)
-        return f"{sudo_prefix}{shlex.quote(validated)} -I -B -c {quoted_script}"
+    validated = validate_python_path(node_os, python_path) if python_path else ""
     if node_os == "linux":
-        return f"{sudo_prefix}/usr/bin/python3 -I -B -c {quoted_script}"
+        py = validated or "/usr/bin/python3"
+        return f"{sudo_prefix}{shlex.quote(py)} -I -B -c {quoted_script}"
+
+    # Verify root-owned, non-stub /usr/bin/python3 (>= 3.9, not group/world writable).
+    root_darwin_py_check = (
+        '[ -x /usr/bin/python3 ] && '
+        '(! command -v xcode-select >/dev/null 2>&1 || xcode-select -p >/dev/null 2>&1) && '
+        '/usr/bin/python3 -I -B -c '
+        '"import os,stat,sys; '
+        "s0=os.stat('/usr/bin/python3'); "
+        "s1=os.stat(os.path.realpath(sys.executable)); "
+        'sys.exit(0 if sys.version_info>=(3,9) and s0.st_uid==0 and not (s0.st_mode&0o022) '
+        'and s1.st_uid==0 and not (s1.st_mode&0o022) else 1)" '
+        "</dev/null >/dev/null 2>&1"
+    )
+
+    if use_sudo:
+        # Privileged install on Darwin MUST prefer root-owned /usr/bin/python3 (CLT)
+        # so user-writable Homebrew Python is never silently executed as root.
+        if validated and validated != "/usr/bin/python3":
+            warn_msg = (
+                "WARNING: root-owned /usr/bin/python3 (>=3.9 CLT) unavailable on Darwin; "
+                f"falling back to explicit --python-path {validated} under sudo"
+            )
+            darwin_sudo_cmd = (
+                f"if {root_darwin_py_check}; then "
+                f"exec sudo -n /usr/bin/python3 -I -B -c {quoted_script}; "
+                f"else echo {shlex.quote(warn_msg)} >&2; "
+                f"exec sudo -n {shlex.quote(validated)} -I -B -c {quoted_script}; fi"
+            )
+        else:
+            darwin_sudo_cmd = (
+                f"if {root_darwin_py_check}; then "
+                f"exec sudo -n /usr/bin/python3 -I -B -c {quoted_script}; "
+                'else echo "NO_ROOT_OWNED_DARWIN_PYTHON3: install Xcode Command Line Tools '
+                'or pass explicit --python-path" >&2; exit 127; fi'
+            )
+        if node_os == "darwin":
+            return darwin_sudo_cmd
+        linux_py = validated if (validated == "/usr/bin/python3") else "/usr/bin/python3"
+        return (
+            'if [ "$(uname -s)" = "Darwin" ]; then '
+            f"{darwin_sudo_cmd}; "
+            f"else exec sudo -n {shlex.quote(linux_py)} -I -B -c {quoted_script}; fi"
+        )
+
+    if validated:
+        return f"{shlex.quote(validated)} -I -B -c {quoted_script}"
     darwin_loop = (
+        f"if {root_darwin_py_check}; then exec /usr/bin/python3 -I -B -c {quoted_script}; fi; "
         "for p in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do "
         'if [ -x "$p" ] && "$p" -I -B -c "import sys; sys.exit(0 if sys.version_info >= (3,9) else 1)" '
         "</dev/null >/dev/null 2>&1; then "
-        f'exec {sudo_prefix}"$p" -I -B -c {quoted_script}; fi; done; '
+        f'exec "$p" -I -B -c {quoted_script}; fi; done; '
         'echo "NO_USABLE_DARWIN_PYTHON3" >&2; exit 127'
     )
     if node_os == "darwin":
         return darwin_loop
-    # auto: Darwin probes Homebrew/usr-local/usr-bin; Linux runs /usr/bin/python3 directly.
+    # auto: Darwin probes root-owned /usr/bin/python3 then Homebrew/usr-local; Linux runs /usr/bin/python3 directly.
     return (
         'if [ "$(uname -s)" = "Darwin" ]; then '
         f"{darwin_loop}; "
-        f"else exec {sudo_prefix}/usr/bin/python3 -I -B -c {quoted_script}; fi"
+        f"else exec /usr/bin/python3 -I -B -c {quoted_script}; fi"
     )
 
 
-def normalize_managed_ssh_public_key(raw_pubkey: str) -> str:
+def normalize_ssh_public_key(raw_pubkey: str, *, comment: str = KEY_COMMENT) -> str:
     trimmed = raw_pubkey.rstrip("\r\n")
     if "\n" in trimmed or "\r" in trimmed or "\x00" in trimmed:
         raise ValueError("Invalid control character in SSH public key")
@@ -129,7 +212,11 @@ def normalize_managed_ssh_public_key(raw_pubkey: str) -> str:
     decoded = base64.b64decode(key_b64, validate=True)
     if len(decoded) < 16:
         raise ValueError("Decoded SSH public key blob is too short")
-    return f"{key_type} {key_b64} {KEY_COMMENT}"
+    return f"{key_type} {key_b64} {comment}"
+
+
+def normalize_managed_ssh_public_key(raw_pubkey: str) -> str:
+    return normalize_ssh_public_key(raw_pubkey, comment=KEY_COMMENT)
 
 
 def normalize_additional_masters(entries: Any, primary_key: str = "") -> List[Dict[str, Any]]:
@@ -165,20 +252,55 @@ def is_managed_v4_authorized_key_line(line: str) -> bool:
     return bool(_MANAGED_V4_CMD_RE.search(stripped))
 
 
+def is_managed_probe_authorized_key_line(line: str, probe_key_b64: str = "") -> bool:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return False
+    if stripped.endswith(f" {PROBE_KEY_COMMENT}"):
+        return True
+    if probe_key_b64 and "oc-remote-hostd.py --serve-mux" in stripped and probe_key_b64 in stripped.split():
+        return True
+    return False
+
+
 def build_updated_authorized_keys(
     existing_lines: List[str],
     guard_py: str,
     raw_pubkey: str,
     *,
     python_path: str = "/usr/bin/python3",
+    probe_pubkey: str = "",
+    hostd_path: str = "",
 ) -> tuple[List[str], int]:
     canonical_pub = normalize_managed_ssh_public_key(raw_pubkey)
-    preserved = [ln for ln in existing_lines if not is_managed_v4_authorized_key_line(ln)]
+    v4_key_b64 = canonical_pub.split()[1]
+    probe_line = ""
+    probe_key_b64 = ""
+    if probe_pubkey:
+        canonical_probe = normalize_ssh_public_key(probe_pubkey, comment=PROBE_KEY_COMMENT)
+        probe_parts = canonical_probe.split()
+        probe_key_b64 = probe_parts[1]
+        if probe_key_b64 == v4_key_b64:
+            raise ValueError("Probe SSH public key must be distinct from v4 execution public key")
+        resolved_hostd = hostd_path or "/home/box/.openclaude/bin/oc-remote-hostd.py"
+        probe_line = (
+            f'command="{python_path} {resolved_hostd} --serve-mux",'
+            f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc "
+            f"{probe_parts[0]} {probe_parts[1]} {PROBE_KEY_COMMENT}"
+        )
+    preserved = [
+        ln for ln in existing_lines
+        if not is_managed_v4_authorized_key_line(ln)
+        and not (probe_line and is_managed_probe_authorized_key_line(ln, probe_key_b64))
+    ]
     forced_line = (
         f'command="{python_path} -I -B {guard_py}",'
         f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc {canonical_pub}"
     )
-    return [*preserved, forced_line], len(preserved)
+    out = [*preserved, forced_line]
+    if probe_line:
+        out.append(probe_line)
+    return out, len(preserved)
 
 
 def install_authorized_key_pinned(
@@ -264,6 +386,20 @@ def _read_regular_bundle_file(path: Path, expected_parent: Path, label: str) -> 
     return resolved.read_bytes()
 
 
+def _resolve_oc_bridge_dir(src_root: Path, *, agent_remote_dir: Optional[Path], explicit_dir: Optional[Path]) -> Optional[Path]:
+    if explicit_dir is not None:
+        return explicit_dir.resolve()
+    candidates: List[Path] = []
+    if len(src_root.parents) >= 2:
+        candidates.append(src_root.parents[1] / "packages" / "gateway" / "box-bridge-mod" / "oc-bridge")
+    if agent_remote_dir is None and len(AGENT_REMOTE_DIR.parents) >= 2:
+        candidates.append(AGENT_REMOTE_DIR.parents[1] / "packages" / "gateway" / "box-bridge-mod" / "oc-bridge")
+    for cand in candidates:
+        if cand.is_dir() and all((cand / rel).is_file() and not (cand / rel).is_symlink() for rel in OC_BRIDGE_PLUGIN_FILES):
+            return cand.resolve()
+    return None
+
+
 def build_bundle_payload(
     ssh_user: str,
     source_ips: List[str],
@@ -272,7 +408,13 @@ def build_bundle_payload(
     agent_remote_dir: Optional[Path] = None,
     node_os: str = "auto",
     python_path: str = "",
+    guard_ssh_port: Optional[int] = None,
+    install_hostd: bool = True,
+    probe_public_key: str = "",
+    box_bridge_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    ssh_port = validate_port(ssh_port, "ssh_port")
+    effective_guard_port = ssh_port if guard_ssh_port is None else validate_port(guard_ssh_port, "guard_ssh_port")
     norm_os = str(node_os or "auto").strip().lower()
     if norm_os not in ("auto", "linux", "darwin"):
         raise ValueError(f"Unsupported node_os: {node_os!r} (expected auto|linux|darwin)")
@@ -346,11 +488,36 @@ def build_bundle_payload(
         "sshUser": ssh_user,
         "sourceIps": source_ips,
         "sshPort": ssh_port,
+        "guardSshPort": effective_guard_port,
         "nodeOs": norm_os,
         "files": files_b64,
     }
     if norm_py:
         payload["pythonPath"] = norm_py
+    if install_hostd:
+        hostd_path = src_root / "oc-remote-hostd.py"
+        if hostd_path.is_file() and not hostd_path.is_symlink():
+            hostd_bytes = hostd_path.read_bytes()
+            payload["hostdScriptB64"] = base64.b64encode(hostd_bytes).decode("ascii")
+            payload["hostdSha256"] = hashlib.sha256(hostd_bytes).hexdigest()
+        if probe_public_key:
+            payload["probePublicKey"] = normalize_ssh_public_key(probe_public_key, comment=PROBE_KEY_COMMENT)
+    oc_bridge_root = _resolve_oc_bridge_dir(src_root, agent_remote_dir=agent_remote_dir, explicit_dir=box_bridge_dir)
+    if oc_bridge_root is not None:
+        bridge_files: Dict[str, Dict[str, Any]] = {}
+        bridge_raw: Dict[str, bytes] = {}
+        for rel in OC_BRIDGE_PLUGIN_FILES:
+            fp = oc_bridge_root / rel
+            if fp.is_symlink() or not fp.is_file():
+                raise RuntimeError(f"Missing or unsafe oc-bridge file: {fp}")
+            raw_b = fp.read_bytes()
+            bridge_raw[rel] = raw_b
+            bridge_files[rel] = {
+                "b64": base64.b64encode(raw_b).decode("ascii"),
+                "mode": 0o644,
+            }
+        payload["ocBridgeFiles"] = bridge_files
+        payload["ocBridgeDigest"] = compute_oc_bridge_digest(bridge_raw)
     return payload
 
 
@@ -381,6 +548,7 @@ def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str
     target_os = str(payload.get("nodeOs") or "linux").strip().lower()
     if target_os == "auto":
         target_os = "darwin" if sys.platform == "darwin" else "linux"
+    guard_port = validate_port(int(payload.get("guardSshPort") or payload["sshPort"]), "guardSshPort")
     if target_os == "darwin":
         home_dir = f"/Users/{payload['sshUser']}"
         py_path = str(payload.get("pythonPath") or "/opt/homebrew/bin/python3")
@@ -389,7 +557,7 @@ def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str
             "version": 4,
             "user": payload["sshUser"],
             "sourceIps": payload["sourceIps"],
-            "sshPort": int(payload["sshPort"]),
+            "sshPort": guard_port,
             "rootPrefix": f"{home_dir}/oc-remotedrv-",
             "controllers": [{"path": str(bundle_root / "core" / "controller.py"), "sha256": ctrl_sha}],
             "os": "darwin",
@@ -402,7 +570,7 @@ def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str
             "version": 4,
             "user": payload["sshUser"],
             "sourceIps": payload["sourceIps"],
-            "sshPort": int(payload["sshPort"]),
+            "sshPort": guard_port,
             "rootPrefix": f"{home_dir}/oc-remotedrv-",
             "controllers": [{"path": str(bundle_root / "core" / "controller.py"), "sha256": ctrl_sha}],
         }
@@ -420,6 +588,7 @@ def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str
         "nodeOs": target_os,
         "homeDir": home_dir,
         "pythonPath": py_path,
+        "guardSshPort": guard_port,
     }
 
 
@@ -480,13 +649,16 @@ def ensure_host_exec_keydir(key_dir: Path, key_id: str) -> Dict[str, str]:
 
 
 REMOTE_INSTALL_SCRIPT = r"""
-import base64, hashlib, ipaddress, json, os, pathlib, platform, pwd, re, stat, subprocess, sys, tempfile
+import base64, hashlib, ipaddress, json, os, pathlib, platform, pwd, re, shutil, stat, subprocess, sys, tempfile
 
 req = json.loads(sys.stdin.read())
 ctrl_sha = req["controllerSha256"]
 ssh_user = req["sshUser"]
 source_ips = req["sourceIps"]
 ssh_port = int(req["sshPort"])
+guard_ssh_port = int(req.get("guardSshPort") or ssh_port)
+if not (1 <= ssh_port <= 65535) or not (1 <= guard_ssh_port <= 65535):
+    raise RuntimeError(f"Invalid SSH port configuration: sshPort={ssh_port} guardSshPort={guard_ssh_port}")
 pubkey_line = req["publicKey"].strip()
 files = req["files"]
 requested_os = str(req.get("nodeOs") or "auto").strip().lower()
@@ -502,6 +674,18 @@ if requested_os != "auto" and requested_os != detected_os:
     raise RuntimeError(f"Target OS mismatch: requested={requested_os} detected={detected_os}")
 node_os = detected_os
 
+# Fail fast BEFORE modifying /opt/openclaude or ~/.ssh/authorized_keys if host ed25519 key is missing/invalid.
+host_key_path = pathlib.Path("/etc/ssh/ssh_host_ed25519_key.pub")
+if not host_key_path.is_file() or host_key_path.is_symlink():
+    raise RuntimeError(f"Missing or unsafe SSH host key: {host_key_path}")
+host_ed25519_pub = host_key_path.read_text(encoding="utf-8").strip()
+if any(ch in host_ed25519_pub for ch in ("\x00", "\r", "\n")):
+    raise RuntimeError(f"Invalid control character in SSH host key: {host_key_path}")
+host_key_parts = host_ed25519_pub.split()
+if len(host_key_parts) < 2 or host_key_parts[0] != "ssh-ed25519" or len(base64.b64decode(host_key_parts[1], validate=True)) < 16:
+    raise RuntimeError(f"Malformed SSH host ed25519 public key: {host_key_path}")
+host_ed25519_pair = f"{host_key_parts[0]} {host_key_parts[1]}"
+
 DARWIN_PY_RE = re.compile(
     r"^/(?:usr/bin/python3"
     r"|opt/homebrew/bin/python3(?:\.[0-9]{1,2})?"
@@ -511,19 +695,32 @@ DARWIN_PY_RE = re.compile(
 )
 MANAGED_V4_CMD_RE = re.compile(r'command="/[^"]+/python3(?:\.[0-9]{1,2})? -I -B /opt/openclaude/remote-driver/')
 
+pw = pwd.getpwnam(ssh_user)
+user_home = pathlib.Path(pw.pw_dir)
+
 def _verify_usable_python(cand):
     if not cand or any(ch in cand for ch in ("\x00", "\r", "\n")):
         return False
     if not (os.path.isfile(cand) and os.access(cand, os.X_OK)):
         return False
     try:
+        real_cand = os.path.realpath(cand)
+        st = os.stat(real_cand)
+        run_kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "capture_output": True,
+            "text": True,
+            "timeout": 10,
+            "check": False,
+        }
+        # Never execute a non-root-owned Python (e.g. Homebrew) as root even for version probing.
+        if os.getuid() == 0 and pw.pw_uid != 0 and (st.st_uid != 0 or bool(st.st_mode & 0o022)):
+            run_kwargs["user"] = pw.pw_uid
+            run_kwargs["group"] = pw.pw_gid
+            run_kwargs["extra_groups"] = [pw.pw_gid]
         r = subprocess.run(
             [cand, "-I", "-B", "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
+            **run_kwargs,
         )
         if r.returncode != 0:
             return False
@@ -553,9 +750,6 @@ else:
                 break
         if not resolved_python:
             raise RuntimeError("No usable non-stub Python >= 3.9 found on macOS node")
-
-pw = pwd.getpwnam(ssh_user)
-user_home = pathlib.Path(pw.pw_dir)
 
 base_root = pathlib.Path("/opt/openclaude/remote-driver")
 bundle_root = base_root / ctrl_sha
@@ -600,7 +794,7 @@ guard_cfg = {
     "version": 4,
     "user": ssh_user,
     "sourceIps": source_ips,
-    "sshPort": ssh_port,
+    "sshPort": guard_ssh_port,
     "rootPrefix": f"{user_home}/oc-remotedrv-",
     "controllers": controllers,
 }
@@ -614,11 +808,49 @@ for bdir in (bundle_root / "core", bundle_root / "drivers"):
     assert stat.S_ISDIR(bst.st_mode) and bst.st_uid == 0 and not (bst.st_mode & 0o022)
     for child in list(bdir.iterdir()):
         if child.name == "__pycache__":
-            import shutil as _sh
-            _sh.rmtree(child)
+            shutil.rmtree(child)
             continue
         cst = child.lstat()
         assert stat.S_ISREG(cst.st_mode) and cst.st_uid == 0 and cst.st_nlink == 1 and not (cst.st_mode & 0o022), f"Unsafe child {child}"
+
+OC_BRIDGE_ALLOWED = {
+    ".claude-plugin/plugin.json",
+    "hooks/hooks.json",
+    "hooks/register.ts",
+    "hooks/frames.ts",
+}
+oc_bridge_installed = False
+oc_bridge_digest = None
+oc_bridge_files = req.get("ocBridgeFiles")
+if isinstance(oc_bridge_files, dict) and oc_bridge_files:
+    if set(oc_bridge_files.keys()) != OC_BRIDGE_ALLOWED:
+        raise RuntimeError(f"Unexpected ocBridgeFiles set: {sorted(oc_bridge_files.keys())}")
+    bridge_base = pathlib.Path("/opt/openclaude/box-bridge-mod")
+    bridge_root = bridge_base / "oc-bridge"
+    for bp in (bridge_base, bridge_root, bridge_root / ".claude-plugin", bridge_root / "hooks"):
+        bp.mkdir(mode=0o755, parents=True, exist_ok=True)
+        os.chown(bp, 0, 0)
+        os.chmod(bp, 0o755)
+    h_mod = hashlib.sha256()
+    for rel in sorted(OC_BRIDGE_ALLOWED):
+        spec = oc_bridge_files[rel]
+        raw_b = base64.b64decode(spec["b64"], validate=True)
+        install_file(bridge_root / rel, raw_b, 0o644)
+        h_mod.update(f"{rel}\0{len(raw_b)}\0".encode("utf-8"))
+        h_mod.update(raw_b)
+    # Remove any unexpected stale entries under /opt/openclaude/box-bridge-mod/oc-bridge so mod_digest stays exact.
+    for p in list(bridge_root.rglob("*")):
+        rel_p = p.relative_to(bridge_root).as_posix()
+        if p.is_file() or p.is_symlink():
+            if rel_p not in OC_BRIDGE_ALLOWED:
+                p.unlink(missing_ok=True)
+        elif p.is_dir() and rel_p not in (".claude-plugin", "hooks"):
+            shutil.rmtree(p, ignore_errors=True)
+    oc_bridge_digest = h_mod.hexdigest()
+    expected_bridge_digest = req.get("ocBridgeDigest")
+    if isinstance(expected_bridge_digest, str) and expected_bridge_digest and oc_bridge_digest != expected_bridge_digest:
+        raise RuntimeError(f"oc-bridge digest mismatch: {oc_bridge_digest} != {expected_bridge_digest}")
+    oc_bridge_installed = True
 
 guard_py = str(bundle_root / "core/guard.py")
 ALLOWED_KEY_TYPES = {
@@ -658,6 +890,30 @@ for master in req.get("additionalMasters", []):
     install_file(guard, pathlib.Path(guard_py).read_bytes(), 0o755)
     install_file(guard.with_suffix(".json"), json.dumps({**guard_cfg, "sourceIps": ips}).encode(), 0o644)
 
+probe_line = ""
+probe_key_b64 = ""
+raw_probe_pub = str(req.get("probePublicKey") or "").strip()
+if raw_probe_pub:
+    if "\n" in raw_probe_pub or "\r" in raw_probe_pub or "\x00" in raw_probe_pub:
+        raise RuntimeError("Invalid control character in probePublicKey")
+    p_parts = raw_probe_pub.split()
+    if len(p_parts) < 2 or p_parts[0] not in ALLOWED_KEY_TYPES:
+        raise RuntimeError("Unsupported or malformed probe SSH public key")
+    if len(base64.b64decode(p_parts[1], validate=True)) < 16:
+        raise RuntimeError("Probe SSH public key material too short")
+    probe_key_b64 = p_parts[1]
+    if probe_key_b64 in seen_keys:
+        raise RuntimeError("Probe SSH public key must be distinct from v4 execution public key")
+    hostd_bin = f"{user_home}/.openclaude/bin/oc-remote-hostd.py"
+    probe_line = (
+        f'command="{resolved_python} {hostd_bin} --serve-mux",'
+        f"no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc "
+        f"{p_parts[0]} {p_parts[1]} oc-rpool-probe"
+    )
+
+hostd_script_b64 = req.get("hostdScriptB64")
+hostd_raw_bytes = base64.b64decode(hostd_script_b64, validate=True) if isinstance(hostd_script_b64, str) and hostd_script_b64 else None
+
 def _update_user_authorized_keys_unprivileged():
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     home_fd = os.open(str(user_home), dir_flags)
@@ -665,6 +921,52 @@ def _update_user_authorized_keys_unprivileged():
         hst = os.fstat(home_fd)
         if not stat.S_ISDIR(hst.st_mode) or hst.st_uid not in (pw.pw_uid, 0):
             raise RuntimeError("Untrusted user_home owner or mode")
+        if hostd_raw_bytes is not None:
+            try:
+                os.mkdir(".openclaude", 0o700, dir_fd=home_fd)
+            except FileExistsError:
+                pass
+            oc_fd = os.open(".openclaude", dir_flags, dir_fd=home_fd)
+            try:
+                ost = os.fstat(oc_fd)
+                if not stat.S_ISDIR(ost.st_mode) or ost.st_uid != pw.pw_uid:
+                    raise RuntimeError("Refusing foreign or non-directory .openclaude")
+                os.fchmod(oc_fd, 0o700)
+                try:
+                    os.mkdir("bin", 0o700, dir_fd=oc_fd)
+                except FileExistsError:
+                    pass
+                bin_fd = os.open("bin", dir_flags, dir_fd=oc_fd)
+                try:
+                    bst = os.fstat(bin_fd)
+                    if not stat.S_ISDIR(bst.st_mode) or bst.st_uid != pw.pw_uid:
+                        raise RuntimeError("Refusing foreign or non-directory .openclaude/bin")
+                    os.fchmod(bin_fd, 0o700)
+                    htmp = f".oc-remote-hostd.{os.getpid()}.{base64.urlsafe_b64encode(os.urandom(6)).decode('ascii')}.tmp"
+                    hwflags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+                    hfd = os.open(htmp, hwflags, 0o700, dir_fd=bin_fd)
+                    try:
+                        os.fchmod(hfd, 0o700)
+                        with os.fdopen(hfd, "wb") as hf:
+                            hf.write(hostd_raw_bytes)
+                            hf.flush()
+                            os.fsync(hf.fileno())
+                        os.replace(htmp, "oc-remote-hostd.py", src_dir_fd=bin_fd, dst_dir_fd=bin_fd)
+                        try:
+                            os.fsync(bin_fd)
+                        except OSError:
+                            pass
+                    except Exception:
+                        try:
+                            os.unlink(htmp, dir_fd=bin_fd)
+                        except OSError:
+                            pass
+                        raise
+                finally:
+                    os.close(bin_fd)
+            finally:
+                os.close(oc_fd)
+
         try:
             os.mkdir(".ssh", 0o700, dir_fd=home_fd)
         except FileExistsError:
@@ -693,16 +995,24 @@ def _update_user_authorized_keys_unprivileged():
                     except OSError:
                         pass
                     raise
+            def _is_v4_line(ln):
+                s = ln.strip()
+                return bool(s) and not s.startswith("#") and (s.endswith(" oc-rpool-v4") or bool(MANAGED_V4_CMD_RE.search(s)))
+            def _is_probe_line(ln):
+                s = ln.strip()
+                if not s or s.startswith("#"):
+                    return False
+                if s.endswith(" oc-rpool-probe"):
+                    return True
+                return bool(probe_key_b64 and "oc-remote-hostd.py --serve-mux" in s and probe_key_b64 in s.split())
             preserved = [
                 ln for ln in existing_lines
-                if not (
-                    ln.strip().endswith(" oc-rpool-v4")
-                    or bool(MANAGED_V4_CMD_RE.search(ln.strip()))
-                )
+                if not _is_v4_line(ln) and not (probe_line and _is_probe_line(ln))
             ]
-            if any(seen_keys.intersection(ln.split()) for ln in preserved if not ln.lstrip().startswith("#")):
+            all_managed_keys = set(seen_keys) | ({probe_key_b64} if probe_key_b64 else set())
+            if any(all_managed_keys.intersection(ln.split()) for ln in preserved if not ln.lstrip().startswith("#")):
                 raise RuntimeError("Managed master key also present in unmanaged authorized_keys")
-            new_lines = [*preserved, *forced_lines]
+            new_lines = [*preserved, *forced_lines, *([probe_line] if probe_line else [])]
             tmp_name = f".authorized_keys.{os.getpid()}.{base64.urlsafe_b64encode(os.urandom(6)).decode('ascii')}.tmp"
             wflags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
             tfd = os.open(tmp_name, wflags, 0o600, dir_fd=ssh_fd)
@@ -776,17 +1086,21 @@ if pw.pw_uid != 0:
 else:
     preserved_count = _update_user_authorized_keys_unprivileged()
 
-host_ed25519_pub = pathlib.Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text(encoding="utf-8").strip()
 print(json.dumps({
     "ok": True,
     "bundleRoot": str(bundle_root),
     "controllerPath": str(bundle_root / "core/controller.py"),
     "guardPath": guard_py,
     "preservedAuthorizedKeyLines": preserved_count,
-    "hostEd25519Pub": " ".join(host_ed25519_pub.split()[:2]),
+    "hostEd25519Pub": host_ed25519_pair,
     "nodeOs": node_os,
     "homeDir": str(user_home),
     "pythonPath": resolved_python,
+    "guardSshPort": guard_ssh_port,
+    "hostdInstalled": hostd_raw_bytes is not None,
+    "probeKeyInstalled": bool(probe_line),
+    "ocBridgeInstalled": oc_bridge_installed,
+    "ocBridgeDigest": oc_bridge_digest,
 }))
 """
 
@@ -814,6 +1128,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Install pure remote-driver-v4 bundle onto a remote node or local dir.")
     parser.add_argument("--host", default="", help="Target node SSH host/IP (required unless --local-root)")
     parser.add_argument("--port", type=int, default=22)
+    parser.add_argument(
+        "--guard-ssh-port",
+        type=int,
+        default=None,
+        help="Remote sshd port written to guard.json (defaults to --port; use 22 for reverse SSH tunnels)",
+    )
     parser.add_argument("--ssh-user", default="box")
     parser.add_argument("--source-ip", action="append", default=[], help="Allowed master client IP(s)")
     parser.add_argument("--additional-master", action="append", type=json.loads, default=[],
@@ -821,6 +1141,8 @@ def main() -> int:
     parser.add_argument("--key-dir", default="/etc/openclaude/remote-pool-keys")
     parser.add_argument("--key-id", default="rpoolv4")
     parser.add_argument("--public-key", default="", help="Explicit SSH public key if not preparing host keys locally")
+    parser.add_argument("--probe-public-key", default="", help="Optional SSH public key for oc-remote-hostd.py --serve-mux probe line")
+    parser.add_argument("--no-install-hostd", action="store_true", help="Do not install oc-remote-hostd.py or probe authorized_keys line")
     parser.add_argument("--prepare-host-keys", action="store_true", help="Create/verify root-owned v4 SSH keys locally")
     parser.add_argument("--admin-ssh", default="", help="Shell command prefix for root python3 on target node")
     parser.add_argument("--use-sudo", action="store_true", help="Run remote installer via sudo -n python3 -I -B -")
@@ -830,6 +1152,18 @@ def main() -> int:
     parser.add_argument("--local-root", default="", help="Install content-addressed bundle into a local empty directory")
     args = parser.parse_args()
 
+    probe_pubkey = ""
+    if not args.no_install_hostd:
+        if args.probe_public_key:
+            probe_pubkey = normalize_ssh_public_key(args.probe_public_key, comment=PROBE_KEY_COMMENT)
+        elif args.key_id:
+            auto_probe_pub = Path(args.key_dir) / args.key_id / "id_ed25519.pub"
+            if auto_probe_pub.is_file() and not auto_probe_pub.is_symlink():
+                probe_pubkey = normalize_ssh_public_key(
+                    auto_probe_pub.read_text(encoding="utf-8").strip(),
+                    comment=PROBE_KEY_COMMENT,
+                )
+
     source_ips = args.source_ip or ["38.55.252.217"]
     payload = build_bundle_payload(
         args.ssh_user,
@@ -837,6 +1171,9 @@ def main() -> int:
         args.port,
         node_os=args.node_os,
         python_path=args.python_path,
+        guard_ssh_port=args.guard_ssh_port,
+        install_hostd=not args.no_install_hostd,
+        probe_public_key=probe_pubkey,
     )
 
     if args.local_root:
@@ -856,7 +1193,12 @@ def main() -> int:
             raise RuntimeError("Either --prepare-host-keys or --public-key is required")
         pubkey = normalize_managed_ssh_public_key(args.public_key)
     payload["publicKey"] = pubkey
-    payload["additionalMasters"] = normalize_additional_masters(args.additional_master, pubkey)
+    additional_masters = normalize_additional_masters(args.additional_master, pubkey)
+    payload["additionalMasters"] = additional_masters
+    if probe_pubkey:
+        v4_blobs = {pubkey.split()[1]} | {m["publicKey"].split()[1] for m in additional_masters}
+        if probe_pubkey.split()[1] in v4_blobs:
+            raise ValueError("Probe SSH public key must be distinct from v4 execution public key")
 
     remote_cmd_str = build_remote_bootstrap_command(args.use_sudo, args.node_os, args.python_path, REMOTE_INSTALL_SCRIPT)
     full_cmd = [*shlex.split(args.admin_ssh), remote_cmd_str]
@@ -864,6 +1206,8 @@ def main() -> int:
     if proc.returncode != 0:
         sys.stderr.write(f"Remote install failed (rc={proc.returncode}):\n{proc.stderr}\n{proc.stdout}\n")
         return proc.returncode
+    if proc.stderr.strip():
+        sys.stderr.write(proc.stderr if proc.stderr.endswith("\n") else proc.stderr + "\n")
 
     remote_res = json.loads(proc.stdout.strip().splitlines()[-1])
     host_fp = ""
@@ -901,6 +1245,8 @@ def main() -> int:
     print(json.dumps({
         "ok": True,
         "host": args.host,
+        "port": args.port,
+        "guardSshPort": payload["guardSshPort"],
         "nodeOs": remote_node_os,
         "homeDir": remote_home_dir,
         "pythonPath": remote_python_path,

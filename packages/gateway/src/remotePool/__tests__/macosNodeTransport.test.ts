@@ -411,3 +411,33 @@ test('defaultRemoteCcTarget preserves Linux default and supports Darwin optional
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Intel Mac /usr/local/bin/python3 over loopback reverse SSH tunnel (127.0.0.1:22022) builds pinned args cleanly', () => {
+  const intelTunnelTarget: RemoteCcTarget = {
+    host: '127.0.0.1',
+    port: 22022,
+    user: 'Intel.User',
+    keyPath: '/etc/openclaude/remote-pool-keys/oc-rpool-mac1-exec/v4_cc_id_ed25519',
+    knownHostsPath: '/etc/openclaude/remote-pool-keys/oc-rpool-mac1-exec/known_hosts',
+    controllerSha256: CONTROLLER_SHA,
+    taskRootPrefix: '/Users/Intel.User/oc-remotedrv-',
+    upstreamModel: 'claude-sonnet-5',
+    nodeOs: 'darwin',
+    pythonPath: '/usr/local/bin/python3',
+  }
+  const args = buildPinnedSshArgs(
+    intelTunnelTarget,
+    CONTROLLER_PATH,
+    'preflight',
+    '/Users/Intel.User/oc-remotedrv-cc-1234567890123456-g1',
+  )
+  const portIdx = args.indexOf('-p')
+  assert.ok(portIdx >= 0)
+  assert.equal(args[portIdx + 1], '22022')
+  assert.equal(args.at(-2), 'Intel.User@127.0.0.1')
+  assert.ok(args.at(-1)!.startsWith("'/usr/local/bin/python3' '-I' '-B' "))
+
+  validateProbeSpecForSshTarget(intelTunnelTarget, {
+    probeRoot: '/Users/Intel.User/oc-remotedrv-probe-cc-1234567890',
+  })
+})

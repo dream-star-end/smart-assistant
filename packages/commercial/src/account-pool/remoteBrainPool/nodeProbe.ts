@@ -4,6 +4,7 @@ import { getPool } from '../../db/index.js'
 import { query, type QueryRunner } from '../../db/queries.js'
 import { countEligibleEnabledRemoteOffers } from '../remoteBrainPoolAvailability.js'
 import {
+  type CreateRemoteAgentNodeResult,
   defaultRemotePythonPath,
   HOST_KEY_FP_RE,
   isValidRemoteCliPath,
@@ -12,6 +13,7 @@ import {
   normalizeRemoteNodeOs,
   remoteProfilePolicy,
   resolveRemoteHomeDir,
+  resolveRemoteNodeProbePlatformPatch,
   SSH_HOST_RE,
   type RemoteAgentNodeView,
   type RemoteAgentProfileView,
@@ -22,7 +24,12 @@ import {
 import { syncPoolBindingEnabledForCanonicalModel } from '../remotePool/logicalModelBindingsSync.js'
 import { measureNodeTransportRtt } from '../remotePool/nodeRttProbe.js'
 import { getRemoteCcGatewayPort } from './gatewayPort.js'
-import { type BuildNodeInstallCommandFn, mapNodeRow, mapProfileRow } from './rowMappers.js'
+import {
+  type BuildNodeInstallCommandFn,
+  type BuildNodeV4InstallCommandFn,
+  mapNodeRow,
+  mapProfileRow,
+} from './rowMappers.js'
 import {
   autoScanHostKeyFingerprint,
   bootstrapRemoteNodeWithPassword,
@@ -34,8 +41,14 @@ import {
 
 export interface NodeProbeDeps {
   readonly buildInstallCommand: BuildNodeInstallCommandFn
+  readonly buildV4InstallCommand?: BuildNodeV4InstallCommandFn
   readonly ensureNodeKeypair: (keyId: string) => { privateKeyPath: string; publicKey: string } | null
   readonly resolveIdentityFile: (keyId: string) => string
+  readonly bootstrapWithPassword?: typeof bootstrapRemoteNodeWithPassword
+  readonly probeNodeLive?: (
+    nodeId: string,
+    runner?: QueryRunner,
+  ) => Promise<{ node: RemoteAgentNodeView; profiles: RemoteAgentProfileView[] }>
   readonly probeTimeoutMs: number
   readonly legacyCcCliVersionFallback: string
 }
@@ -57,7 +70,7 @@ export async function createRemoteAgentNodeWithDeps(
     python_path?: string | null
   },
   runner?: QueryRunner,
-): Promise<RemoteAgentNodeView> {
+): Promise<CreateRemoteAgentNodeResult> {
   const label = input.label.trim()
   const sshHost = input.ssh_host.trim()
   const sshPort = input.ssh_port ?? 22
@@ -79,16 +92,18 @@ export async function createRemoteAgentNodeWithDeps(
       homeDir = resolveRemoteHomeDir(sshUser, nodeOs, input.home_dir)
     }
   }
-  let pythonPath = defaultRemotePythonPath(nodeOs)
+  let explicitPythonPath: string | null = null
   if (input.python_path !== undefined && input.python_path !== null && input.python_path !== '') {
     if (typeof input.python_path !== 'string') throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
-    if (input.python_path.trim() !== '') {
-      if (!isValidRemotePythonPath(input.python_path, nodeOs)) {
+    const trimmedPython = input.python_path.trim()
+    if (trimmedPython !== '') {
+      if (!isValidRemotePythonPath(trimmedPython, nodeOs)) {
         throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
       }
-      pythonPath = input.python_path
+      explicitPythonPath = trimmedPython
     }
   }
+  let pythonPath = explicitPythonPath ?? defaultRemotePythonPath(nodeOs)
   if (!hostKeyFp) {
     hostKeyFp = await autoScanHostKeyFingerprint(sshHost, sshPort)
   }
@@ -103,7 +118,8 @@ export async function createRemoteAgentNodeWithDeps(
     if (!keypair?.publicKey) {
       throw new Error('REMOTE_NODE_KEYGEN_FAILED: 无法生成节点受限 SSH 密钥对')
     }
-    await bootstrapRemoteNodeWithPassword({
+    const bootstrapFn = deps.bootstrapWithPassword ?? bootstrapRemoteNodeWithPassword
+    const bootstrapRes = await bootstrapFn({
       sshHost,
       sshPort,
       sshUser,
@@ -112,8 +128,14 @@ export async function createRemoteAgentNodeWithDeps(
       publicKey: keypair.publicKey,
       nodeOs,
       homeDir,
-      pythonPath,
+      pythonPath: explicitPythonPath,
     })
+    if (!explicitPythonPath && bootstrapRes?.pythonPath) {
+      if (!isValidRemotePythonPath(bootstrapRes.pythonPath, nodeOs)) {
+        throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+      }
+      pythonPath = bootstrapRes.pythonPath
+    }
   }
   const res = await query(
     `INSERT INTO remote_agent_nodes
@@ -138,16 +160,65 @@ export async function createRemoteAgentNodeWithDeps(
     ],
     runner,
   )
-  const created = mapNodeRow(res.rows[0]!, deps.buildInstallCommand)
+  const created = mapNodeRow(res.rows[0]!, deps.buildInstallCommand, deps.buildV4InstallCommand)
   if (sshPassword) {
     try {
-      const probed = await probeRemoteAgentNodeLiveWithDeps(deps, created.id, undefined, runner)
-      return probed.node
-    } catch {
-      return created
+      const probed = deps.probeNodeLive
+        ? await deps.probeNodeLive(created.id, runner)
+        : await probeRemoteAgentNodeLiveWithDeps(deps, created.id, undefined, runner)
+      return {
+        node: probed.node,
+        initial_probe_status: 'ok',
+        initial_probe_error: null,
+      }
+    } catch (probeErr: any) {
+      const errMsg = String(probeErr?.message ?? 'REMOTE_SSH_PROBE_FAILED').slice(0, 500)
+      const updatedRes = await query(
+        `UPDATE remote_agent_nodes
+            SET last_error = $2,
+                last_probe_at = COALESCE(last_probe_at, NOW()),
+                updated_at = NOW()
+          WHERE id = $1
+          RETURNING *`,
+        [created.id, errMsg],
+        runner,
+      ).catch(() => null)
+      const failedNode =
+        updatedRes && updatedRes.rows.length > 0
+          ? mapNodeRow(updatedRes.rows[0]!, deps.buildInstallCommand, deps.buildV4InstallCommand)
+          : { ...created, last_error: errMsg }
+      return {
+        node: failedNode,
+        initial_probe_status: 'failed',
+        initial_probe_error: errMsg,
+      }
     }
   }
-  return created
+  return {
+    node: created,
+    initial_probe_status: 'skipped',
+    initial_probe_error: null,
+  }
+}
+
+async function recordRemoteNodeProbeError(
+  nodeId: string,
+  err: unknown,
+  runner?: QueryRunner,
+): Promise<void> {
+  const errMsg = String((err as { message?: unknown })?.message ?? 'REMOTE_SSH_PROBE_FAILED').slice(0, 500)
+  await query(
+    `UPDATE remote_agent_nodes
+        SET status = CASE WHEN status = 'pending_verify' THEN 'pending_verify' ELSE 'degraded' END,
+            last_probe_at = NOW(),
+            last_error = $2,
+            updated_at = NOW()
+      WHERE id = $1`,
+    [nodeId, errMsg],
+    runner,
+  ).catch(() => {
+    /* keep the primary probe error */
+  })
 }
 
 /**
@@ -321,22 +392,16 @@ export async function probeRemoteAgentNodeLiveWithDeps(
         }
       }
     } catch (probeErr: any) {
-      const errMsg = String(probeErr?.message ?? 'REMOTE_SSH_PROBE_FAILED').slice(0, 500)
-      await query(
-        `UPDATE remote_agent_nodes
-            SET status = CASE WHEN status = 'pending_verify' THEN 'pending_verify' ELSE 'degraded' END,
-                last_probe_at = NOW(),
-                last_error = $2,
-                updated_at = NOW()
-          WHERE id = $1`,
-        [nodeId, errMsg],
-        runner,
-      ).catch(() => {
-        /* keep the primary probe error */
-      })
+      await recordRemoteNodeProbeError(nodeId, probeErr, runner)
       throw probeErr
     } finally {
       pinnedKh?.cleanup()
+    }
+    try {
+      return await applyRemoteNodeProbeResultWithDeps(deps, nodeId, probePayload, runner)
+    } catch (applyErr: any) {
+      await recordRemoteNodeProbeError(nodeId, applyErr, runner)
+      throw applyErr
     }
   }
 
@@ -352,7 +417,7 @@ export async function probeRemoteAgentNodeLiveWithDeps(
  * - Global `(engine, account_fingerprint)` uniqueness across nodes.
  */
 export async function applyRemoteNodeProbeResultWithDeps(
-  deps: Pick<NodeProbeDeps, 'buildInstallCommand'>,
+  deps: Pick<NodeProbeDeps, 'buildInstallCommand' | 'buildV4InstallCommand'>,
   nodeId: string,
   payload: RemoteNodeProbePayload,
   runner?: QueryRunner,
@@ -410,44 +475,23 @@ export async function applyRemoteNodeProbeResultWithDeps(
     payload.pythonPath !== undefined
   if (hasProbedPlatformMeta) {
     const curRes = await query(
-      'SELECT ssh_user, node_os, home_dir, python_path FROM remote_agent_nodes WHERE id = $1',
+      'SELECT ssh_user, node_os, home_dir, python_path, status FROM remote_agent_nodes WHERE id = $1',
       [nodeId],
       runner,
     )
     if (curRes.rows.length === 0) throw new Error('REMOTE_NODE_NOT_FOUND')
     const cur = curRes.rows[0]!
-    const curUser = String(cur.ssh_user)
-    const curOs = normalizeRemoteNodeOs(cur.node_os)
-    if (typeof payload.nodeOs === 'string' && payload.nodeOs.trim().length > 0) {
-      try {
-        const candidateOs = normalizeRemoteNodeOs(payload.nodeOs)
-        if (isValidRemoteSshUser(curUser, candidateOs, { allowRoot: candidateOs === 'linux' })) {
-          validatedNodeOs = candidateOs
-        }
-      } catch {
-        /* Never trust an invalid node_os reported by a remote probe. */
-      }
-    }
-    const effectiveOs = validatedNodeOs ?? curOs
-    if (typeof payload.homeDir === 'string' && payload.homeDir.length > 0) {
-      try {
-        validatedHomeDir = resolveRemoteHomeDir(curUser, effectiveOs, payload.homeDir)
-      } catch {
-        /* Never trust an invalid home_dir reported by a remote probe. */
-      }
-    }
-    if (typeof payload.pythonPath === 'string' && payload.pythonPath.length > 0) {
-      if (isValidRemotePythonPath(payload.pythonPath, effectiveOs)) {
-        validatedPythonPath = payload.pythonPath
-      }
-    }
-    if (
-      validatedNodeOs &&
-      !validatedPythonPath &&
-      !isValidRemotePythonPath(String(cur.python_path || '/usr/bin/python3'), validatedNodeOs)
-    ) {
-      validatedPythonPath = defaultRemotePythonPath(validatedNodeOs)
-    }
+    ;({ validatedNodeOs, validatedHomeDir, validatedPythonPath } =
+      resolveRemoteNodeProbePlatformPatch(
+        {
+          sshUser: String(cur.ssh_user),
+          nodeOs: cur.node_os,
+          homeDir: cur.home_dir,
+          pythonPath: cur.python_path,
+          status: cur.status,
+        },
+        payload,
+      ))
   }
   const nodeRes = await query(
     `UPDATE remote_agent_nodes
@@ -699,7 +743,10 @@ export async function applyRemoteNodeProbeResultWithDeps(
     }
   }
 
-  return { node: mapNodeRow(nodeRes.rows[0]!, deps.buildInstallCommand), profiles: upserted }
+  return {
+    node: mapNodeRow(nodeRes.rows[0]!, deps.buildInstallCommand, deps.buildV4InstallCommand),
+    profiles: upserted,
+  }
 }
 
 export async function updateRemoteProfileAdminState(

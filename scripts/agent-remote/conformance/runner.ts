@@ -15,6 +15,7 @@
  *
  * Zero driver-specific (`cc`/`codex`) conditionals exist in this file (`AC-2`, `AC-6`).
  */
+import '../../../packages/commercial/src/__tests__/helpers/selfhostRemoteModels.js'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'

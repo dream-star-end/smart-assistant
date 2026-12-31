@@ -91,6 +91,31 @@ def parse_darwin_lstart_ticks(raw: str) -> Optional[str]:
     return None
 
 
+def parse_darwin_etime_seconds(raw: str) -> Optional[int]:
+    """Parse BSD/POSIX `ps -o etime=` (`[[dd-]hh:]mm:ss`) into elapsed seconds."""
+    text = raw.strip()
+    if not text:
+        return None
+    days = 0
+    if "-" in text:
+        day_part, rest = text.split("-", 1)
+        if not day_part.isdigit():
+            return None
+        days = int(day_part)
+    else:
+        rest = text
+    parts = rest.split(":")
+    if len(parts) not in (2, 3) or not all(p.isdigit() for p in parts):
+        return None
+    if len(parts) == 2:
+        hours, mins, secs = 0, int(parts[0]), int(parts[1])
+    else:
+        hours, mins, secs = int(parts[0]), int(parts[1]), int(parts[2])
+    if mins >= 60 or secs >= 60:
+        return None
+    return ((days * 24 + hours) * 60 + mins) * 60 + secs
+
+
 def process_start_ticks(pid: Optional[int] = None, *, darwin: Optional[bool] = None, root: Optional[Path] = None) -> str:
     use_darwin = _is_darwin_mode(root) if darwin is None else darwin
     if not use_darwin:
@@ -98,10 +123,11 @@ def process_start_ticks(pid: Optional[int] = None, *, darwin: Optional[bool] = N
         return fields[19]
     target_pid = os.getpid() if pid is None else pid
     ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
+    ps_env = {"PATH": "/bin:/usr/bin", "LC_ALL": "C", "TZ": "UTC"}
     try:
         res = subprocess.run(
             [ps_bin, "-o", "lstart=", "-p", str(target_pid)],
-            env={"PATH": "/bin:/usr/bin", "LC_ALL": "C", "LANG": "C"},
+            env=ps_env,
             capture_output=True,
             text=True,
             timeout=5,
@@ -111,6 +137,22 @@ def process_start_ticks(pid: Optional[int] = None, *, darwin: Optional[bool] = N
             parsed = parse_darwin_lstart_ticks(res.stdout)
             if parsed is not None:
                 return parsed
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        res = subprocess.run(
+            [ps_bin, "-o", "etime=", "-p", str(target_pid)],
+            env=ps_env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0:
+            elapsed = parse_darwin_etime_seconds(res.stdout)
+            if elapsed is not None:
+                start_epoch = max(1, int(time.time()) - elapsed)
+                return str(start_epoch * 100)
     except (OSError, subprocess.SubprocessError):
         pass
     return str(max(1, int(time.time() * 100)))

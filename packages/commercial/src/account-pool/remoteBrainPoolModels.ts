@@ -52,8 +52,17 @@ export interface RemoteAgentNodeView {
   last_probe_at: string | null
   last_error: string | null
   install_command: string
+  v4_install_command?: string
   created_at: string
   updated_at: string
+}
+
+export type InitialNodeProbeStatus = 'ok' | 'failed' | 'skipped'
+
+export interface CreateRemoteAgentNodeResult {
+  readonly node: RemoteAgentNodeView
+  readonly initial_probe_status: InitialNodeProbeStatus
+  readonly initial_probe_error: string | null
 }
 
 export interface RemoteAgentProfileView {
@@ -139,6 +148,7 @@ const DARWIN_HOME_DIR_RE = /^\/Users\/[A-Za-z0-9._-]{1,64}$/
 const DARWIN_PYTHON_PATH_RE =
   /^\/(?:usr\/bin\/python3|opt\/homebrew\/bin\/python3(?:\.[0-9]{1,2})?|usr\/local\/bin\/python3(?:\.[0-9]{1,2})?|Library\/Frameworks\/Python\.framework\/Versions\/3\.[0-9]{1,2}\/bin\/python3(?:\.[0-9]{1,2})?|opt\/openclaude\/remote-driver\/bin\/python3)$/
 const SAFE_REMOTE_CLI_PATH_RE = /^\/[A-Za-z0-9._+@/-]{1,255}$/
+const SAFE_REMOTE_KEY_ID_RE = /^[A-Za-z0-9._-]{1,64}$/
 
 export function normalizeRemoteNodeOs(raw?: unknown): RemoteNodeOs {
   if (raw === undefined || raw === null) return 'linux'
@@ -242,6 +252,136 @@ export function isValidRemoteCliPath(
     return cliPath.startsWith(`${homeDir}/`)
   }
   return false
+}
+
+export function buildRemoteNodeV4InstallCommand(input: {
+  sshHost: string
+  sshPort?: number
+  sshUser: string
+  keyId: string
+  nodeOs?: RemoteNodeOs
+  pythonPath?: string | null
+}): string {
+  const nodeOs = normalizeRemoteNodeOs(input.nodeOs)
+  const sshHost = input.sshHost.trim()
+  const sshPort = input.sshPort ?? 22
+  const sshUser = input.sshUser.trim()
+  const keyId = input.keyId.trim()
+  if (!SSH_HOST_RE.test(sshHost)) throw new Error('REMOTE_NODE_SSH_HOST_INVALID')
+  if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
+    throw new Error('REMOTE_NODE_SSH_PORT_INVALID')
+  }
+  if (!isValidRemoteSshUser(sshUser, nodeOs, { allowRoot: nodeOs === 'linux' })) {
+    throw new Error('REMOTE_NODE_SSH_USER_INVALID')
+  }
+  if (!SAFE_REMOTE_KEY_ID_RE.test(keyId)) {
+    throw new Error('REMOTE_KEY_ID_INVALID')
+  }
+  const pythonPath =
+    typeof input.pythonPath === 'string' && input.pythonPath.trim().length > 0
+      ? input.pythonPath.trim()
+      : defaultRemotePythonPath(nodeOs)
+  if (!isValidRemotePythonPath(pythonPath, nodeOs)) {
+    throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+  }
+  const adminSsh =
+    sshPort === 22
+      ? `ssh ${sshUser}@${sshHost}`
+      : `ssh -p ${sshPort} ${sshUser}@${sshHost}`
+  const parts = [
+    'sudo python3 scripts/agent-remote/install-v4-node.py',
+    `--host ${sshHost}`,
+    `--port ${sshPort}`,
+    `--ssh-user ${sshUser}`,
+    `--key-id ${keyId}`,
+    `--node-os ${nodeOs}`,
+    `--python-path ${pythonPath}`,
+    '--prepare-host-keys',
+    '--use-sudo',
+  ]
+  if (nodeOs === 'darwin' && sshHost === '127.0.0.1' && sshPort !== 22) {
+    parts.push('--guard-ssh-port 22', '--source-ip 127.0.0.1')
+  }
+  parts.push(`--admin-ssh '${adminSsh}'`)
+  return parts.join(' ')
+}
+
+export function resolveRemoteNodeProbePlatformPatch(
+  cur: {
+    sshUser: string
+    nodeOs: unknown
+    homeDir?: unknown
+    pythonPath?: unknown
+    status?: unknown
+  },
+  observed: {
+    nodeOs?: unknown
+    homeDir?: unknown
+    pythonPath?: unknown
+  },
+): {
+  readonly validatedNodeOs: RemoteNodeOs | null
+  readonly validatedHomeDir: string | null
+  readonly validatedPythonPath: string | null
+} {
+  let validatedNodeOs: RemoteNodeOs | null = null
+  let validatedHomeDir: string | null = null
+  let validatedPythonPath: string | null = null
+  const curOs = normalizeRemoteNodeOs(cur.nodeOs)
+  const curStatus =
+    typeof cur.status === 'string' && cur.status.trim().length > 0
+      ? cur.status.trim()
+      : 'pending_verify'
+  const isPendingVerify = curStatus === 'pending_verify'
+  const curHomeDir =
+    typeof cur.homeDir === 'string' && cur.homeDir.trim().length > 0 ? cur.homeDir.trim() : null
+
+  if (isPendingVerify && typeof observed.nodeOs === 'string' && observed.nodeOs.trim().length > 0) {
+    try {
+      const candidateOs = normalizeRemoteNodeOs(observed.nodeOs)
+      if (isValidRemoteSshUser(cur.sshUser, candidateOs, { allowRoot: candidateOs === 'linux' })) {
+        validatedNodeOs = candidateOs
+      }
+    } catch {
+      /* Never trust an invalid node_os reported by a remote probe. */
+    }
+  }
+  const effectiveOs = validatedNodeOs ?? curOs
+  let curHomeValidForEffectiveOs = false
+  if (curHomeDir !== null) {
+    try {
+      resolveRemoteHomeDir(cur.sshUser, effectiveOs, curHomeDir)
+      curHomeValidForEffectiveOs = true
+    } catch {
+      curHomeValidForEffectiveOs = false
+    }
+  }
+  if (
+    (curHomeDir === null || (isPendingVerify && !curHomeValidForEffectiveOs)) &&
+    typeof observed.homeDir === 'string' &&
+    observed.homeDir.length > 0
+  ) {
+    try {
+      validatedHomeDir = resolveRemoteHomeDir(cur.sshUser, effectiveOs, observed.homeDir)
+    } catch {
+      /* Never trust an invalid home_dir reported by a remote probe. */
+    }
+  }
+  if (isPendingVerify) {
+    if (typeof observed.pythonPath === 'string' && observed.pythonPath.length > 0) {
+      if (isValidRemotePythonPath(observed.pythonPath, effectiveOs)) {
+        validatedPythonPath = observed.pythonPath
+      }
+    }
+    if (
+      validatedNodeOs &&
+      !validatedPythonPath &&
+      !isValidRemotePythonPath(String(cur.pythonPath || '/usr/bin/python3'), validatedNodeOs)
+    ) {
+      validatedPythonPath = defaultRemotePythonPath(validatedNodeOs)
+    }
+  }
+  return { validatedNodeOs, validatedHomeDir, validatedPythonPath }
 }
 
 export function isRemoteBrainEngine(v: unknown): v is RemoteBrainEngine {

@@ -20,7 +20,7 @@ env : OC_BOX_MOD_FILES  JSON {relpath: base64} of the mod, written into run_dir
                              (no CLAUDE_CONFIG_DIR, as before); `<name>` = $HOME/.claude-<name>,
                              only after profile_safe() (else NOT_READY profile_unsafe, never -p)
 """
-import base64, collections, ctypes, hashlib, hmac, json, os, pwd, re, secrets, shutil, signal, socket, socketserver, stat, struct, subprocess, sys, threading, time
+import base64, collections, ctypes, hashlib, hmac, json, os, pwd, re, secrets, shutil, signal, socket, socketserver, stat, struct, subprocess, sys, threading, time, unicodedata
 
 TAP_SOURCE = r'''
 import socket, sys
@@ -99,8 +99,17 @@ def default_home():
         return '/home/box'
 
 
-def build_launch_env(home, run_dir, mode, config_dir=None, extra_env=None, *, darwin=None):
+def _resolved_python_executable(python_path=None):
+    if isinstance(python_path, str) and python_path and os.path.isabs(python_path) and not any(ch in python_path for ch in ('\x00', '\r', '\n')):
+        return python_path
+    if sys.executable and os.path.isabs(sys.executable):
+        return sys.executable
+    return shutil.which('python3') or '/usr/bin/python3'
+
+
+def build_launch_env(home, run_dir, mode, config_dir=None, extra_env=None, *, darwin=None, sock_path=None, python_path=None):
     use_darwin = (sys.platform == 'darwin') if darwin is None else darwin
+    py_bin = _resolved_python_executable(python_path)
     if use_darwin:
         path_val = (
             home + '/.local/bin:' + home + '/.npm-global/bin:'
@@ -115,6 +124,7 @@ def build_launch_env(home, run_dir, mode, config_dir=None, extra_env=None, *, da
             'DISABLE_AUTOUPDATER=1',
             'OC_BRIDGE_DIR=' + run_dir,
             'OC_BRIDGE_PERMISSION_MODE=' + mode,
+            'OC_BOX_PYTHON=' + py_bin,
         ]
     else:
         path_val = PATH if home == '/home/box' else (
@@ -128,7 +138,10 @@ def build_launch_env(home, run_dir, mode, config_dir=None, extra_env=None, *, da
             'DISABLE_AUTOUPDATER=1',
             'OC_BRIDGE_DIR=' + run_dir,
             'OC_BRIDGE_PERMISSION_MODE=' + mode,
+            'OC_BOX_PYTHON=' + py_bin,
         ]
+    if sock_path and sock_path != os.path.join(run_dir, 'bridge.sock'):
+        env.append('OC_BRIDGE_SOCK=' + sock_path)
     if config_dir:
         env.append('CLAUDE_CONFIG_DIR=' + config_dir)
     if extra_env:
@@ -179,10 +192,39 @@ def profile_config_dir(name, home):
     return home + '/.claude-' + name
 
 
-def profile_safe(config_dir, home):
+def macos_cc_keychain_service(config_dir=None):
+    """Exact Claude Code macOS Keychain service name (mirrors macOsKeychainHelpers.ts)."""
+    if not config_dir:
+        return 'Claude Code-credentials'
+    norm = unicodedata.normalize('NFC', str(config_dir))
+    suffix = hashlib.sha256(norm.encode('utf-8')).hexdigest()[:8]
+    return 'Claude Code-credentials-' + suffix
+
+
+def has_macos_cc_keychain_credentials(config_dir=None):
+    """Check Claude Code macOS Keychain credential existence without reading plaintext (-w never used)."""
+    svc = macos_cc_keychain_service(config_dir)
+    security_bin = '/usr/bin/security' if os.path.isfile('/usr/bin/security') else 'security'
+    try:
+        res = subprocess.run(
+            [security_bin, 'find-generic-password', '-s', svc],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def profile_safe(config_dir, home, *, darwin=None):
     """Same checks as the master's Box GUARD (boxProfileDiscovery.ts), on the Box at launch time:
-    the dir is ours and real, it is logged in (credential file present; never read), and its
-    projects is the literal symlink to the shared dir, so history, resume and cleanup see one tree."""
+    the dir is ours and real, it is logged in (credential file or macOS Keychain entry present;
+    never read), and its projects is the literal symlink to the shared dir, so history, resume
+    and cleanup see one tree."""
+    use_darwin = (sys.platform == 'darwin') if darwin is None else darwin
     try:
         st = os.lstat(config_dir)
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
@@ -195,10 +237,54 @@ def profile_safe(config_dir, home):
         if link_target != expected:
             if not os.path.isabs(link_target) or os.path.realpath(projects_link) != os.path.realpath(expected):
                 return False
-        cred = os.lstat(os.path.join(config_dir, '.credentials.json'))
-        return stat.S_ISREG(cred.st_mode) and cred.st_uid == os.getuid()
+        try:
+            cred = os.lstat(os.path.join(config_dir, '.credentials.json'))
+            if stat.S_ISREG(cred.st_mode) and cred.st_uid == os.getuid():
+                return True
+        except OSError:
+            pass
+        if use_darwin:
+            return has_macos_cc_keychain_credentials(config_dir)
+        return False
     except (OSError, ValueError):
         return False
+
+
+_SHORT_BRIDGE_DIR_RE_TEMPLATE = r'^/(?:private/)?tmp/ocbr-%d-[0-9a-f]{10}\Z'
+_BRIDGE_SOCK_NAME_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}\Z')
+
+
+def resolve_bridge_sock_path(run_dir, raw_override=None):
+    """Validate optional OC_BOX_BRIDGE_SOCK override inside uid-owned 0700 run_dir or short ocbr dir."""
+    if not raw_override:
+        return os.path.join(run_dir, 'bridge.sock')
+    if not isinstance(raw_override, str) or any(ch in raw_override for ch in ('\x00', '\r', '\n')):
+        raise ValueError('BOX_INTERACTIVE_SOCK_PATH_INVALID')
+    raw = raw_override.strip()
+    if not raw or not os.path.isabs(raw) or len(raw.encode('utf-8')) > 100:
+        raise ValueError('BOX_INTERACTIVE_SOCK_PATH_INVALID')
+    if '..' in raw.split('/'):
+        raise ValueError('BOX_INTERACTIVE_SOCK_PATH_INVALID')
+    sock_dir, sock_name = os.path.split(raw)
+    if not sock_dir or sock_name in ('', '.', '..') or not _BRIDGE_SOCK_NAME_RE.fullmatch(sock_name):
+        raise ValueError('BOX_INTERACTIVE_SOCK_PATH_INVALID')
+    uid = os.getuid()
+    short_re = re.compile(_SHORT_BRIDGE_DIR_RE_TEMPLATE % uid)
+    try:
+        st = os.lstat(sock_dir)
+    except OSError:
+        raise ValueError('BOX_INTERACTIVE_SOCK_PATH_INVALID') from None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or stat.S_IMODE(st.st_mode) != 0o700:
+        raise ValueError('BOX_INTERACTIVE_SOCK_PATH_INVALID')
+    real_sock_dir = os.path.realpath(sock_dir)
+    real_run_dir = os.path.realpath(run_dir)
+    in_run_dir = real_sock_dir == real_run_dir
+    in_short_dir = bool(short_re.fullmatch(sock_dir) and short_re.fullmatch(real_sock_dir))
+    if not (in_run_dir or in_short_dir):
+        raise ValueError('BOX_INTERACTIVE_SOCK_PATH_INVALID')
+    if os.path.lexists(raw) and os.path.islink(raw):
+        raise ValueError('BOX_INTERACTIVE_SOCK_PATH_INVALID')
+    return raw
 
 
 def print_args(argv):
@@ -241,7 +327,7 @@ def only_text(msg):
 
 
 class Host:
-    def __init__(self, run_dir, session, claude, args, config_dir=None, extra_env=None, print_mode=False):
+    def __init__(self, run_dir, session, claude, args, config_dir=None, extra_env=None, print_mode=False, sock_path=None):
         self.run_dir = run_dir
         self.extra_env = extra_env or []
         self.print_mode = print_mode
@@ -251,7 +337,8 @@ class Host:
         self.session = session
         self.claude = claude
         self.args = args
-        self.sock_path = os.path.join(run_dir, 'bridge.sock')
+        override = sock_path if sock_path is not None else os.environ.get('OC_BOX_BRIDGE_SOCK')
+        self.sock_path = resolve_bridge_sock_path(run_dir, override)
         self.out_lock = threading.Lock()
         self.cv = threading.Condition()
         self.inbound = collections.deque()  # lines not yet handed to the tap
@@ -567,7 +654,7 @@ class Host:
             i = self.args.index('--permission-mode')
             mode = self.args[i + 1] if i + 1 < len(self.args) else mode
         home = os.environ.get('HOME') or default_home()
-        env = build_launch_env(home, self.run_dir, mode, self.config_dir, self.extra_env)
+        env = build_launch_env(home, self.run_dir, mode, self.config_dir, self.extra_env, sock_path=self.sock_path)
         exit_file = os.path.join(self.run_dir, 'exit')
         pid_file = os.path.join(self.run_dir, 'claude.pid')
         script = 'echo $$ > "$OC_BRIDGE_DIR/claude.pid"; exec "$@"'
@@ -657,7 +744,11 @@ def main():
     mod_root = stage_mod(run_dir)
     if mod_root is None:
         return 1
-    host = Host(run_dir, session, claude, args + ['--plugin-dir', mod_root], config_dir)
+    try:
+        host = Host(run_dir, session, claude, args + ['--plugin-dir', mod_root], config_dir)
+    except ValueError:
+        err('BOX_INTERACTIVE_SOCK_PATH_INVALID')
+        return 1
     return serve_host(host)
 
 
@@ -722,6 +813,13 @@ def serve_host(host):
         # Whatever ends the host ends its claude: one session, one process.
         host.kill()
         srv.shutdown()
+        try:
+            if os.path.lexists(host.sock_path) and not os.path.islink(host.sock_path):
+                st = os.lstat(host.sock_path)
+                if stat.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid():
+                    os.unlink(host.sock_path)
+        except OSError:
+            pass
         # The CLI transcript lives under ~/.claude/projects (as with -p);
         # the run dir holds only the mod copy, socket and attachments.
         shutil.rmtree(host.run_dir, ignore_errors=True)

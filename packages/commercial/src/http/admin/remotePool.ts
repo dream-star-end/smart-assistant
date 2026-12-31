@@ -36,6 +36,11 @@ import { scopeFromAuthz } from '../../auth/userModelAuthz.js'
 import { checkCommercialAccountActiveDb } from '../../auth/activeCommercialUser.js'
 import { isCommercialDeployment, isCommercialRemotePoolEnabled } from '../../configRegistry/modelAvailability.js'
 import { peekModelCatalogCache } from '../../billing/modelCatalogRuntime.js'
+import {
+  DEFAULT_VERIFICATION_POLICY,
+  loadVerificationPolicy,
+  REMOTE_DRIVER_VERIFICATION_POLICY_KEY,
+} from '../../account-pool/remotePool/verificationBudget.js'
 import type { LogicalModelBindingReader } from '../../account-pool/remotePool/unifiedPlacementRouter.js'
 import { getPool } from '../../db/index.js'
 import { query } from '../../db/queries.js'
@@ -51,6 +56,40 @@ import { makeNodeHttpContainerTransport } from '../../wechat/nodeHttpContainerTr
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../util.js'
 
+export async function resolveVerificationProbeModels(
+  runner: Pick<ReturnType<typeof getPool>, 'query'> = getPool(),
+): Promise<Record<string, string>> {
+  const defaults: Record<string, string> = {
+    ...DEFAULT_VERIFICATION_POLICY.allowedCanonicalModels,
+  }
+  try {
+    const policy = await loadVerificationPolicy(runner as ReturnType<typeof getPool>)
+    return { ...policy.allowedCanonicalModels }
+  } catch {
+    try {
+      const res = await runner.query<{ value: unknown }>(
+        'SELECT value FROM system_settings WHERE key = $1 LIMIT 1',
+        [REMOTE_DRIVER_VERIFICATION_POLICY_KEY],
+      )
+      const raw = res.rows[0]?.value
+      const rawModels =
+        raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>).allowedCanonicalModels
+          : undefined
+      if (rawModels && typeof rawModels === 'object' && !Array.isArray(rawModels)) {
+        for (const [k, v] of Object.entries(rawModels as Record<string, unknown>)) {
+          if (typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim()) {
+            defaults[k.trim()] = v.trim()
+          }
+        }
+      }
+    } catch {
+      /* Fallback to built-in verification probe model defaults for admin UI hints. */
+    }
+    return defaults
+  }
+}
+
 export async function handleAdminRemotePoolGet(
   req: IncomingMessage,
   res: ServerResponse,
@@ -58,10 +97,14 @@ export async function handleAdminRemotePoolGet(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   await admitRequest('admin-read', req, deps)
-  const overview = await listRemotePoolOverview()
+  const [overview, verificationProbeModels] = await Promise.all([
+    listRemotePoolOverview(),
+    resolveVerificationProbeModels(),
+  ])
   sendJson(res, 200, {
     ...overview,
     controller_sha256: getRemoteHostdSha256(),
+    verification_probe_models: verificationProbeModels,
     supported_engines: [
       { id: 'cc', label: 'Claude Code (强制交互式 PTY + oc-bridge)', runner_mode: 'interactive' },
       { id: 'codex', label: 'OpenAI Codex (app-server JSON-RPC)', runner_mode: 'interactive' },
@@ -93,7 +136,7 @@ export async function handleAdminRemotePoolNodeCreate(
     ) {
       throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
     }
-    const node = await createRemoteAgentNode({
+    const { node, initial_probe_status, initial_probe_error } = await createRemoteAgentNode({
       label: typeof body.label === 'string' ? body.label : '',
       ssh_host: typeof body.ssh_host === 'string' ? body.ssh_host : '',
       ssh_port: typeof body.ssh_port === 'number' ? body.ssh_port : 22,
@@ -120,9 +163,15 @@ export async function handleAdminRemotePoolNodeCreate(
         node_os: node.node_os,
         home_dir: node.home_dir,
         python_path: node.python_path,
+        initial_probe_status,
+        ...(initial_probe_error ? { initial_probe_error } : {}),
       },
     )
-    sendJson(res, 201, { node })
+    sendJson(res, 201, {
+      node,
+      initial_probe_status,
+      initial_probe_error,
+    })
   } catch (err) {
     throw new HttpError(400, 'BAD_REQUEST', (err as Error)?.message ?? 'failed to create remote node')
   }

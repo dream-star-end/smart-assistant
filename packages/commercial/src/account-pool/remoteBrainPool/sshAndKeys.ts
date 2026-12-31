@@ -14,6 +14,7 @@ import {
   type RemoteNodeOs,
   resolveRemoteHomeDir,
 } from '../remoteBrainPoolModels.js'
+import { getRemoteCcGatewayPort } from './gatewayPort.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -172,47 +173,175 @@ export async function verifyAndMaterializePinnedKnownHosts(input: {
   }
 }
 
-export async function bootstrapRemoteNodeWithPassword(input: {
-  sshHost: string
-  sshPort: number
+const SAFE_BRIDGE_REL_PATH_RE = /^[A-Za-z0-9._/-]{1,128}$/
+const SAFE_BASE64_RE = /^[A-Za-z0-9+/=]*$/
+const DARWIN_AUTO_PYTHON_CANDIDATES = [
+  '/opt/homebrew/bin/python3',
+  '/usr/local/bin/python3',
+  '/usr/bin/python3',
+] as const
+
+export function buildRemoteNodePasswordBootstrapScript(input: {
   sshUser: string
-  sshPassword: string
-  hostKeyFp: string
   publicKey: string
   nodeOs?: RemoteNodeOs
   homeDir?: string | null
   pythonPath?: string | null
-}): Promise<void> {
+  hostdScriptB64?: string
+  bridgeFiles?: Record<string, string>
+}): {
+  readonly script: string
+  readonly explicitPythonPath: string | null
+} {
   const nodeOs = normalizeRemoteNodeOs(input.nodeOs)
   const homeDir = resolveRemoteHomeDir(input.sshUser, nodeOs, input.homeDir)
-  const pythonPath =
-    typeof input.pythonPath === 'string' && input.pythonPath.trim().length > 0
-      ? input.pythonPath.trim()
-      : defaultRemotePythonPath(nodeOs)
-  if (!isValidRemotePythonPath(pythonPath, nodeOs)) {
-    throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+  const pubKey = input.publicKey.trim()
+  if (!pubKey || /[\r\n\0']/.test(pubKey)) {
+    throw new Error('REMOTE_NODE_PUBLIC_KEY_INVALID')
   }
-  const pinned = await verifyAndMaterializePinnedKnownHosts({
+  let explicitPythonPath: string | null = null
+  if (typeof input.pythonPath === 'string' && input.pythonPath.trim().length > 0) {
+    const trimmed = input.pythonPath.trim()
+    if (!isValidRemotePythonPath(trimmed, nodeOs)) {
+      throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+    }
+    explicitPythonPath = trimmed
+  } else if (nodeOs === 'linux') {
+    explicitPythonPath = '/usr/bin/python3'
+  }
+
+  const scriptB64 =
+    input.hostdScriptB64 ?? readFileSync(getRemoteHostdScriptPath()).toString('base64')
+  if (!SAFE_BASE64_RE.test(scriptB64)) {
+    throw new Error('REMOTE_NODE_HOSTD_PAYLOAD_INVALID')
+  }
+
+  const bridgeFiles = input.bridgeFiles ?? getRemoteCcGatewayPort().loadBoxBridgeMod().files
+  if (!bridgeFiles || typeof bridgeFiles !== 'object' || Object.keys(bridgeFiles).length === 0) {
+    throw new Error('REMOTE_CC_BRIDGE_MOD_REQUIRED')
+  }
+  const bridgeEntries = Object.entries(bridgeFiles).sort(([a], [b]) => a.localeCompare(b))
+  const bridgeDirs = new Set<string>()
+  for (const [rel, b64] of bridgeEntries) {
+    if (
+      !SAFE_BRIDGE_REL_PATH_RE.test(rel) ||
+      rel.startsWith('/') ||
+      rel.endsWith('/') ||
+      rel.includes('..') ||
+      rel.includes('//')
+    ) {
+      throw new Error('REMOTE_CC_BRIDGE_MOD_INVALID')
+    }
+    if (typeof b64 !== 'string' || !SAFE_BASE64_RE.test(b64)) {
+      throw new Error('REMOTE_CC_BRIDGE_MOD_INVALID')
+    }
+    const slashIdx = rel.lastIndexOf('/')
+    if (slashIdx > 0) {
+      const parts = rel.slice(0, slashIdx).split('/')
+      let acc = ''
+      for (const seg of parts) {
+        acc = acc ? `${acc}/${seg}` : seg
+        bridgeDirs.add(acc)
+      }
+    }
+  }
+
+  const binPath = `${homeDir}/.openclaude/bin/oc-remote-hostd.py`
+  const lines: string[] = [
+    'set -eu',
+    'oc_b64_decode() {',
+    '  if base64 -d </dev/null >/dev/null 2>&1; then',
+    '    base64 -d',
+    '  else',
+    '    base64 -D',
+    '  fi',
+    '}',
+    'mkdir -p ~/.openclaude/bin ~/.openclaude/box-bridge-mod ~/.ssh',
+    'chmod 700 ~/.openclaude ~/.openclaude/bin ~/.openclaude/box-bridge-mod ~/.ssh',
+    `printf '%s' '${scriptB64}' | oc_b64_decode > ~/.openclaude/bin/oc-remote-hostd.py`,
+    'chmod 700 ~/.openclaude/bin/oc-remote-hostd.py',
+    'rm -rf ~/.openclaude/box-bridge-mod/oc-bridge',
+    'mkdir -p ~/.openclaude/box-bridge-mod/oc-bridge',
+    'chmod 700 ~/.openclaude/box-bridge-mod/oc-bridge',
+  ]
+
+  for (const dir of [...bridgeDirs].sort()) {
+    lines.push(`mkdir -p ~/.openclaude/box-bridge-mod/oc-bridge/${dir}`)
+    lines.push(`chmod 700 ~/.openclaude/box-bridge-mod/oc-bridge/${dir}`)
+  }
+  for (const [rel, b64] of bridgeEntries) {
+    lines.push(
+      `printf '%s' '${b64}' | oc_b64_decode > ~/.openclaude/box-bridge-mod/oc-bridge/${rel}`,
+    )
+    lines.push(`chmod 600 ~/.openclaude/box-bridge-mod/oc-bridge/${rel}`)
+  }
+
+  if (explicitPythonPath) {
+    lines.push(`OC_PYTHON='${explicitPythonPath}'`)
+  } else {
+    lines.push(
+      'OC_PYTHON=""',
+      `for cand in ${DARWIN_AUTO_PYTHON_CANDIDATES.join(' ')}; do`,
+      `  if [ -x "$cand" ] && "$cand" -I -B -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then`,
+      '    OC_PYTHON="$cand"',
+      '    break',
+      '  fi',
+      'done',
+      'if [ -z "$OC_PYTHON" ]; then',
+      '  echo "REMOTE_NODE_PYTHON_NOT_FOUND" >&2',
+      '  exit 12',
+      'fi',
+    )
+  }
+
+  lines.push(
+    'touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys',
+    `ENTRY='command="'"$OC_PYTHON"' ${binPath} --serve-mux",no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc ${pubKey}'`,
+    `grep -qxF "$ENTRY" ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' "$ENTRY" >> ~/.ssh/authorized_keys`,
+    `printf 'OC_BOOTSTRAP_PYTHON=%s\\n' "$OC_PYTHON"`,
+  )
+
+  return { script: lines.join('\n'), explicitPythonPath }
+}
+
+export async function bootstrapRemoteNodeWithPassword(
+  input: {
+    sshHost: string
+    sshPort: number
+    sshUser: string
+    sshPassword: string
+    hostKeyFp: string
+    publicKey: string
+    nodeOs?: RemoteNodeOs
+    homeDir?: string | null
+    pythonPath?: string | null
+  },
+  testDeps?: {
+    verifyKnownHosts?: typeof verifyAndMaterializePinnedKnownHosts
+    spawnBootstrap?: typeof spawnPinnedHostBootstrap
+    bridgeFiles?: Record<string, string>
+  },
+): Promise<{ readonly pythonPath: string }> {
+  const nodeOs = normalizeRemoteNodeOs(input.nodeOs)
+  const { script: remoteScript, explicitPythonPath } = buildRemoteNodePasswordBootstrapScript({
+    sshUser: input.sshUser,
+    publicKey: input.publicKey,
+    nodeOs,
+    homeDir: input.homeDir,
+    pythonPath: input.pythonPath,
+    ...(testDeps?.bridgeFiles ? { bridgeFiles: testDeps.bridgeFiles } : {}),
+  })
+  const verifyKh = testDeps?.verifyKnownHosts ?? verifyAndMaterializePinnedKnownHosts
+  const spawnBootstrap = testDeps?.spawnBootstrap ?? spawnPinnedHostBootstrap
+  const pinned = await verifyKh({
     sshHost: input.sshHost,
     sshPort: input.sshPort,
     expectedHostKeyFp: input.hostKeyFp,
   })
   try {
-    const scriptB64 = readFileSync(getRemoteHostdScriptPath()).toString('base64')
-    const binPath = `${homeDir}/.openclaude/bin/oc-remote-hostd.py`
-    const entry = `command="${pythonPath} ${binPath} --serve-mux",no-pty,no-agent-forwarding,no-X11-forwarding,no-user-rc ${input.publicKey.trim()}`
-    const remoteScript = [
-      'set -eu',
-      'mkdir -p ~/.openclaude/bin ~/.ssh',
-      'chmod 700 ~/.openclaude ~/.openclaude/bin ~/.ssh',
-      `printf '%s' '${scriptB64}' | (if base64 -d </dev/null >/dev/null 2>&1; then base64 -d; else base64 -D; fi) > ~/.openclaude/bin/oc-remote-hostd.py`,
-      'chmod 700 ~/.openclaude/bin/oc-remote-hostd.py',
-      'touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys',
-      `grep -qxF '${entry}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '${entry}' >> ~/.ssh/authorized_keys`,
-    ].join('\n')
-
-    await new Promise<void>((resolveOk, rejectErr) => {
-      const child = spawnPinnedHostBootstrap(input, pinned.knownHostsPath)
+    const stdout = await new Promise<string>((resolveOk, rejectErr) => {
+      const child = spawnBootstrap(input, pinned.knownHostsPath)
+      let out = ''
       let stderr = ''
       const timer = setTimeout(() => {
         try {
@@ -222,7 +351,10 @@ export async function bootstrapRemoteNodeWithPassword(input: {
         }
         rejectErr(new Error('REMOTE_SSH_PASSWORD_BOOTSTRAP_TIMEOUT'))
       }, 15_000)
-      child.stderr.on('data', (chunk) => {
+      child.stdout?.on('data', (chunk) => {
+        out += chunk.toString('utf8')
+      })
+      child.stderr?.on('data', (chunk) => {
         stderr += chunk.toString('utf8')
       })
       child.on('error', (err) => {
@@ -232,7 +364,7 @@ export async function bootstrapRemoteNodeWithPassword(input: {
       child.on('close', (code) => {
         clearTimeout(timer)
         if (code === 0) {
-          resolveOk()
+          resolveOk(out)
         } else {
           rejectErr(
             new Error(
@@ -244,6 +376,24 @@ export async function bootstrapRemoteNodeWithPassword(input: {
       child.stdin.write(`${remoteScript}\n`)
       child.stdin.end()
     })
+
+    if (explicitPythonPath) {
+      return { pythonPath: explicitPythonPath }
+    }
+    let detectedPython: string | null = null
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const match = /^OC_BOOTSTRAP_PYTHON=(.+)$/.exec(rawLine.trim())
+      if (match?.[1]) {
+        detectedPython = match[1].trim()
+      }
+    }
+    if (detectedPython !== null) {
+      if (!isValidRemotePythonPath(detectedPython, nodeOs)) {
+        throw new Error('REMOTE_NODE_PYTHON_PATH_INVALID')
+      }
+      return { pythonPath: detectedPython }
+    }
+    return { pythonPath: defaultRemotePythonPath(nodeOs) }
   } finally {
     pinned.cleanup()
   }

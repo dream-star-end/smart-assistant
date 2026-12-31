@@ -35,6 +35,7 @@ from core.contract import (
     is_sandbox_path,
     load_driver_contract,
     need,
+    short_bridge_sock_dir,
     short_tmux_tmp_dir,
 )
 
@@ -382,12 +383,20 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
             need(plugin_digest == verified_probe["bridgeSha256"], "CC_BRIDGE_DIGEST_MISMATCH")
         env["OC_BOX_MOD_FILES"] = json.dumps(mod_b64_map, separators=(",", ":"))
         env["OC_BOX_MOD_SHA256"] = plugin_digest
+        default_bridge_sock = f"{root}/run/bridge.sock"
+        bridge_sock_limit = 96 if darwin else 100
+        bridge_sock_dir: Optional[str] = None
+        if len(default_bridge_sock.encode("utf-8")) > bridge_sock_limit:
+            bridge_sock_dir = str(short_bridge_sock_dir(root))
+            env["OC_BOX_BRIDGE_SOCK"] = f"{bridge_sock_dir}/b.sock"
         argv = [sys.executable, "-I", "-B", str(root / "install/host.py"), str(root / "run"), session_name, *cli_args]
         stop_checks = {
             "tmuxTmpDir": tmux_tmp_dir,
             "tmuxSocketLabel": "oc-box",
             "sessions": [session_name, session_name + "-setup"],
         }
+        if bridge_sock_dir is not None:
+            stop_checks["bridgeSockDir"] = bridge_sock_dir
 
     claude_base = Path(home_dir) / (f".claude-{profile_name}" if profile_name != "default" else "")
     claude_json_path = str((claude_base / ".claude.json") if profile_name != "default" else (Path(home_dir) / ".claude.json"))

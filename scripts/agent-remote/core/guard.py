@@ -181,6 +181,11 @@ def main() -> None:
     for item in config["controllers"]:
         require(set(item.keys()) == {"path", "sha256"} and re.fullmatch(r"[0-9a-f]{64}", item["sha256"]))
     require(not any(os.environ.get(x) for x in ("SSH_TTY", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "DISPLAY")))
+    require(
+        isinstance(config["sshPort"], int)
+        and not isinstance(config["sshPort"], bool)
+        and 1 <= config["sshPort"] <= 65535
+    )
     conn = os.environ.get("SSH_CONNECTION", "").split()
     require(len(conn) == 4 and conn[0] in config["sourceIps"] and conn[3] == str(config["sshPort"]))
     args = verified_argv(os.environ.get("SSH_ORIGINAL_COMMAND"), config)
