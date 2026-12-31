@@ -141,3 +141,19 @@ test('a pending POST excludes only another POST, not a connections GET', async t
     await pending
   }
 })
+
+test('studio toggles are restricted to four exact adapter keys, never an arbitrary local marketplace', async t => {
+  const { writes } = peer(t, ({ id }, out) => {
+    out.write(JSON.stringify({ id, result: { status: 'ok' } }) + '\n')
+  })
+  await withCodexNativeRpc(cwd, async rpc => {
+    const set = (id: string) => rpc('config/value/write', { keyPath: 'plugins."' + id + '".enabled', value: true })
+    for (const name of ['product-design', 'data-analytics', 'creative-production', 'clarvy-svg-3d']) {
+      await set(name + '@clarvy-studio')
+    }
+    for (const id of ['other@clarvy-studio', 'data-analytics@other', 'product-design@clarvy-studio/extra']) {
+      await assert.rejects(set(id), /METHOD_DENIED/)
+    }
+  })
+  assert.equal(writes.filter(r => r.method === 'config/value/write').length, 4)
+})

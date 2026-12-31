@@ -34,6 +34,7 @@ import type {
 } from "../ComposerPlusMenu";
 import { ExecutionChoices, ExecutionMenuItem } from "../ExecutionEnvSwitch";
 import { formatPluginKindLabel } from "./pluginLabel";
+import { studioLabel, useComposerStudioPlugins } from "./useComposerStudioPlugins";
 import { GithubMark } from "../github/GithubMark";
 import {
   DropdownMenuContent,
@@ -169,6 +170,7 @@ export function ComposerPlusMenuContent({
   appDraftKey,
   onAppDraft,
   activePlugins,
+  studioEligible,
   knownAgents,
   currentAgentId,
   activeExpertName,
@@ -271,6 +273,14 @@ export function ComposerPlusMenuContent({
   }, [recentSessions, query]);
 
   const pluginSearchQuery = query.trim().toLowerCase();
+  const studio = useComposerStudioPlugins(
+    auth, open && panel === "plugins" && !!studioEligible && !!onSelectPlugin,
+  );
+  const pluginOptions = useMemo(() => {
+    const existing = activePlugins ?? [];
+    if (!studio.plugins.length) return existing;
+    return [...existing, ...studio.plugins.filter((p) => !existing.some((item) => item.id === p.id))];
+  }, [activePlugins, studio.plugins]);
   const showRepoOption = useMemo(() => {
     if (!onOpenRepo) return false;
     if (!pluginSearchQuery) return true;
@@ -281,15 +291,16 @@ export function ComposerPlusMenuContent({
   }, [onOpenRepo, pluginSearchQuery, repoSelection]);
 
   const filteredPlugins = useMemo(() => {
-    const list = activePlugins ?? [];
-    if (!pluginSearchQuery) return list;
-    return list.filter(
+    if (!pluginSearchQuery) return pluginOptions;
+    return pluginOptions.filter(
       (plugin) =>
         plugin.name.toLowerCase().includes(pluginSearchQuery) ||
         plugin.id.toLowerCase().includes(pluginSearchQuery) ||
+        studioLabel(plugin.id)?.tags.some((tag) => tag.toLowerCase().includes(pluginSearchQuery)) ||
+        studioLabel(plugin.id)?.description.toLowerCase().includes(pluginSearchQuery) ||
         formatPluginKindLabel(plugin.kind).toLowerCase().includes(pluginSearchQuery),
     );
-  }, [activePlugins, pluginSearchQuery]);
+  }, [pluginOptions, pluginSearchQuery]);
 
   const handoffToOverlay = useCallback(
     (action: () => void, opts?: { close?: boolean }) => {
@@ -309,7 +320,7 @@ export function ComposerPlusMenuContent({
   const closeMenu = useCallback(() => onOpenChange(false), [onOpenChange]);
 
   const renderSubPanelHeader = useCallback(
-    (title: string, searchPlaceholder: string) => (
+    (title: string, searchPlaceholder: string, hint?: string) => (
       <div className="mb-1.5 flex flex-col gap-1.5 border-b border-border/60 pb-1.5">
         <div className="flex items-center gap-1 px-1">
           <button
@@ -325,6 +336,7 @@ export function ComposerPlusMenuContent({
             <ArrowLeft size={14} strokeWidth={1.75} />
           </button>
           <span className="text-body font-semibold text-fg">{title}</span>
+          {hint && <span className="ml-auto text-caption text-faint">{hint}</span>}
         </div>
         <div className="flex min-h-8 items-center gap-1.5 rounded-lg border border-border/70 bg-bg/70 px-2 text-meta focus-within:border-border-strong focus-within:bg-surface max-sm:min-h-10">
           <Search size={13} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
@@ -629,6 +641,7 @@ export function ComposerPlusMenuContent({
             {renderSubPanelHeader(
               "使用插件",
               developerMode ? "搜索已启用插件、MCP 或 GitHub…" : "搜索已启用插件…",
+              studio.plugins.length ? "默认自动匹配，可手动指定" : undefined,
             )}
             <div ref={subListRef} className="max-h-60 overflow-y-auto">
               {showRepoOption && onOpenRepo && (
@@ -671,8 +684,8 @@ export function ComposerPlusMenuContent({
                   <div className="my-1 border-t border-border/60" />
                   <div className="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-micro font-medium tracking-wide text-faint">
                     <span>{developerMode ? "已启用插件 / MCP" : "已启用插件"}</span>
-                    {(activePlugins?.length ?? 0) > 0 && (
-                      <span className="tabular-nums">{activePlugins?.length}</span>
+                    {pluginOptions.length > 0 && (
+                      <span className="tabular-nums">{pluginOptions.length}</span>
                     )}
                   </div>
                 </>
@@ -682,6 +695,7 @@ export function ComposerPlusMenuContent({
                 <div data-testid="composer-menu-active-plugins" className="space-y-0.5">
                   {filteredPlugins.map((plugin) => {
                     const active = selectedPluginIds?.has(plugin.id) ?? false;
+                    const studioCopy = studioLabel(plugin.id);
                     const kindLabel = formatPluginKindLabel(plugin.kind);
                     const statusLabel = pluginStatusTitle(plugin.status);
                     return (
@@ -710,8 +724,11 @@ export function ComposerPlusMenuContent({
                           aria-label={statusLabel}
                           className={cn("size-2 shrink-0 rounded-full", pluginStatusDotClass(plugin.status))}
                         />
-                        <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
-                          {plugin.name}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-body font-medium text-fg">{plugin.name}</span>
+                          {studioCopy && (
+                            <span className="mt-0.5 block truncate text-caption text-faint">{studioCopy.description}</span>
+                          )}
                         </span>
                         {developerMode && (
                           <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro text-muted">
@@ -730,9 +747,11 @@ export function ComposerPlusMenuContent({
                     );
                   })}
                 </div>
+              ) : studio.loading ? (
+                <div className="px-2.5 py-3 text-center text-caption text-faint">正在加载…</div>
               ) : !showRepoOption ? (
                 <div className="py-6 text-center text-caption text-faint">
-                  {(activePlugins?.length ?? 0) === 0
+                  {pluginOptions.length === 0
                     ? developerMode
                       ? "暂无已启用插件 / MCP"
                       : "暂无已启用插件"

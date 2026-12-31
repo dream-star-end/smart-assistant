@@ -227,6 +227,7 @@ export type ComposerProps = {
   onClickExpertPill?: () => void;
   onClearExpert?: () => void;
   activePlugins?: readonly ComposerActivePluginSummary[];
+  studioEligible?: boolean;
   onOpenPluginsManage?: () => void;
   knownAgents?: readonly Agent[];
   currentAgentId?: string;
@@ -268,8 +269,13 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const [mountedSkills, setMountedSkills] = useState<ComposerSkillRef[]>(
     () => initialCachedCtx.current?.mountedSkills ?? [],
   );
-  const [mountedPlugins, setMountedPlugins] = useState<ComposerActivePluginSummary[]>(
+  const [pluginDraft, setMountedPlugins] = useState<ComposerActivePluginSummary[]>(
     () => initialCachedCtx.current?.mountedPlugins ?? [],
+  );
+  // Do not send native selections to an incompatible model after a route change.
+  const mountedPlugins = useMemo(
+    () => props.studioEligible ? pluginDraft : pluginDraft.filter((p) => !p.id.startsWith("native:")),
+    [props.studioEligible, pluginDraft],
   );
   const [mountedTasks, setMountedTasks] = useState<ComposerRecentSession[]>(
     () => initialCachedCtx.current?.mountedTasks ?? [],
@@ -831,6 +837,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       appDraftKey={props.buildModeKey ?? draftKey}
       onAppDraft={appendAppDraft}
       activePlugins={activePlugins}
+      studioEligible={props.studioEligible}
       knownAgents={knownAgents}
       currentAgentId={currentAgentId ?? activeExpert?.slug}
       activeExpertName={activeExpert?.name ?? null}

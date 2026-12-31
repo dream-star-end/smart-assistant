@@ -1,0 +1,15 @@
+{
+  "name": "creative-production",
+  "version": "1.0.0",
+  "description": "商品图、海报、广告创意与多版视觉方案。用 Creative Production 本地画板组织素材，不自动发布。",
+  "skills": "./skills/",
+  "author": {
+    "name": "Clarvy"
+  },
+  "interface": {
+    "displayName": "创意画板",
+    "developerName": "Clarvy",
+    "category": "Creativity",
+    "shortDescription": "商品图、海报、广告创意与多版视觉方案。用 Creative Production 本地画板组织素材，不自动发布。"
+  }
+}

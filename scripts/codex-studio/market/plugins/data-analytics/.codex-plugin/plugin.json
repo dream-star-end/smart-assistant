@@ -1,0 +1,15 @@
+{
+  "name": "data-analytics",
+  "version": "1.0.0",
+  "description": "用 Data Analytics 分析表格、解释指标变化、校验数据并制作报告和看板，不主动连接外部账户。",
+  "skills": "./skills/",
+  "author": {
+    "name": "Clarvy"
+  },
+  "interface": {
+    "displayName": "数据分析",
+    "developerName": "Clarvy",
+    "category": "Productivity",
+    "shortDescription": "用 Data Analytics 分析表格、解释指标变化、校验数据并制作报告和看板，不主动连接外部账户。"
+  }
+}

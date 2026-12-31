@@ -1,0 +1,15 @@
+{
+  "name": "product-design",
+  "version": "1.0.0",
+  "description": "产品设计、截图转交互原型、网页改版、UX 走查和设计验收。按需阅读 Product Design，普通编码不触发。",
+  "skills": "./skills/",
+  "author": {
+    "name": "Clarvy"
+  },
+  "interface": {
+    "displayName": "产品设计",
+    "developerName": "Clarvy",
+    "category": "Creativity",
+    "shortDescription": "产品设计、截图转交互原型、网页改版、UX 走查和设计验收。按需阅读 Product Design，普通编码不触发。"
+  }
+}

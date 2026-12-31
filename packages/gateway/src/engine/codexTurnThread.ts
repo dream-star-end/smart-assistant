@@ -312,6 +312,7 @@ export interface TurnRequest extends ReturnType<typeof captureTurnTiming> {
   turnServiceTier: ServiceTier | null
   imageUrls: readonly string[]
   audioUrls: readonly string[]
+  studio?: import('./codexStudioInput.js').StudioPin
   program: CodexTurnProgram
 }
 

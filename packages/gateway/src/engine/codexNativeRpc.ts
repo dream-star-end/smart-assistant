@@ -1,6 +1,7 @@
 /** One bounded, non-conversational app-server per native catalog operation. */
 import childProcess from 'node:child_process'
 import { CODEX_RELAY_PREFIX } from '@openclaude/protocol'
+import { studioConfigKey } from './codexNativeStudio.js'
 import { nativeCodexHome } from '../gatewayRuntimeSettings.js'
 import { buildCodexTelemetryHardeningArgs } from './codexShared.js'
 
@@ -51,6 +52,7 @@ type Waiter = { resolve: (result: unknown) => void; reject: (error: Error) => vo
 export async function withCodexNativeRpc<T>(
   cwd: string,
   run: (rpc: CodexNativeRpc) => Promise<T>,
+  timeoutMs = 20_000,
 ): Promise<T> {
   if (nativeCodexHome() !== home || cwd !== workspace) throw new Error('CODEX_NATIVE_UNAVAILABLE')
   if (active >= maxConcurrent) throw new Error('CODEX_NATIVE_BUSY')
@@ -82,7 +84,9 @@ export async function withCodexNativeRpc<T>(
       else reap = setTimeout(kill, 750).unref()
     }
   }
-  const deadline = setTimeout(() => stop('CODEX_NATIVE_TIMEOUT'), 20_000)
+  // Optional readers may shorten the deadline, never extend it. Expiry also
+  // reaps the subprocess rather than leaving an outstanding catalog request.
+  const deadline = setTimeout(() => stop('CODEX_NATIVE_TIMEOUT'), Math.min(timeoutMs, 20_000))
   child.once('close', () => {
     closed = true
     active--
@@ -145,7 +149,7 @@ export async function withCodexNativeRpc<T>(
       if (!methods.includes(method) || 'threadId' in params) throw new Error('CODEX_NATIVE_METHOD_DENIED')
       if (method === 'config/value/write') {
         const { keyPath, value } = params
-        if (typeof keyPath !== 'string' || !/^plugins\."[a-z0-9][a-z0-9_-]{0,99}@openai-curated"\.enabled$/.test(keyPath)
+        if (typeof keyPath !== 'string' || (!studioConfigKey(keyPath) && !/^plugins\."[a-z0-9][a-z0-9_-]{0,99}@openai-curated"\.enabled$/.test(keyPath))
           || typeof value !== 'boolean' || Object.keys(params).length !== 2) throw new Error('CODEX_NATIVE_METHOD_DENIED')
         return request(method, { keyPath, value, mergeStrategy: 'replace' })
       }
