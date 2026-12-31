@@ -17,7 +17,7 @@ import { startLogTimingReporter } from '../logging/logTimingReporter.js';
  *      (costEventSink.ts → master http/internalCostEvent.ts)。
  *
  * 部署语义:deploy-v5.sh 默认只重启 master;egress 只在其相关代码变更时显式重启
- * (--egress),重启前 SIGTERM 走 drain(停接新连接,在飞流最多等 EGRESS_DRAIN_MS)。
+ * (--egress),重启前 SIGTERM 走 drain(停接新连接,个人版双槽等待在飞流及收尾完成)。
  * selfhost(deploy-v5-selfhost.sh)自 2026-09-05 起走蓝绿双槽:egress@A/egress@B 两个
  * systemd 模板 unit 共享同一个 SO_REUSEPORT socket(见 listenPlan.ts),发布 = 起空闲槽 →
  * 私有健康口就绪 → stop 旧槽(旧槽只 drain 自己的在飞流,共享口始终有人 accept)。
@@ -155,7 +155,7 @@ export function resolveCostOutboxDir(home: string, slot: string | null | undefin
 
 const log = rootLogger.child({ subsys: "egressMain" });
 
-/** SIGTERM 后给在飞流的 drain 上限(systemd TimeoutStopSec 须 ≥ 此值+缓冲)。 */
+/** 个人版双槽为排空告警周期；商业版和旧单槽仍用作退出期限。 */
 const EGRESS_DRAIN_MS = egressDrainMs();
 
 export async function startEgress(): Promise<void> {
@@ -785,10 +785,9 @@ export async function startEgress(): Promise<void> {
       });
       return;
     }
-    // These control RPCs finish their work (including exec-target disposal)
-    // before replying. The HTTP listener already drains their responses.
+    // A client can disconnect before the exec target has been disposed.
     if (isBoxInteractiveMasterPath(path)) {
-      Promise.resolve(boxLoginHandler(req, res, {
+      trackRequest(boxLoginHandler(req, res, {
         hostUuid: selfHostUuid, boundIp: peerIp,
       })).catch((err) => {
         log.error("box_login_handler_threw", { err: (err as Error).message });
@@ -984,7 +983,7 @@ export async function startEgress(): Promise<void> {
     };
     slotHealthServer = createEgressHealthListener(() => ({
       ...body, inflight: snapshotInflight().total_current,
-      ...(responseDrain ? { responseDrain: "selfhost-v1" } : {}),
+      ...(responseDrain ? { responseDrain: "selfhost-v1", naturalDrain: true } : {}),
     }));
     const shs = slotHealthServer;
     await new Promise<void>((resolve, reject) => {
@@ -1100,52 +1099,55 @@ export async function startEgress(): Promise<void> {
     clearInterval(boxStopCleanupTimer);
     const desktopClosing = desktopTlsClose().catch(() => {});
     let phase = "http";
-    let tlsStarting = true, tlsClosing = true;
+    let tlsStarting = true;
+    let tlsClosing = true;
     if (responseDrain) {
       void desktopStarting.then(() => { tlsStarting = false; });
       void desktopClosing.then(() => { tlsClosing = false; });
     }
     // eslint-disable-next-line no-console
     console.log(
-      `[egress] SIGTERM — draining in-flight streams (max ${EGRESS_DRAIN_MS}ms)${slot ? ` slot ${slot}` : ""}…`,
+      `[egress] SIGTERM — draining in-flight streams (${responseDrain ? "warn" : "max"} ${EGRESS_DRAIN_MS}ms)${slot ? ` slot ${slot}` : ""}…`,
     );
     // 私有健康口立刻关:部署脚本/watch 把「私有口不可连」当成本槽已退出接管。
     try { slotHealthServer?.close(); } catch { /* */ }
-    // close() 停接新连接,已建立连接(在飞流)自然完结;到 drain 上限强制退出。
-    // 双槽下 close() 只把本进程摘出 reuseport 组(tcp_migrate_req=1 时 accept 队列
-    // 里的半开连接迁到另一槽),另一槽继续接新连接 —— 这就是零停机的全部机制。
-    server.close(() => {
-      void (async () => {
-        if (responseDrain) {
+    const finish = async () => {
+      if (responseDrain) log.info("egress_slot_handlers_drained", { slot, processStartId });
+      phase = "flush";
+      try { await costSink.flush(); } finally {
+        phase = "catalog";
+        try { await shutdownModelCatalogRuntime(); } catch { /* best-effort */ }
+        phase = "metrics";
+        try { await shutdownDurableMetricRollups(); } catch { /* best-effort */ }
+        process.exit(0);
+      }
+    };
+    if (responseDrain) {
+      // The successor owns new connections. Only a completed drain, never
+      // the age of this process, permits the old slot to exit.
+      void responseDrain.retire(server, {
+        warnAfterMs: EGRESS_DRAIN_MS, tlsClosing: desktopClosing, tlsStarting: desktopStarting,
+        onHttpDrained: () => {
           phase = "handlers";
           log.info("egress_slot_http_drained", {
             slot, processStartId, pendingHandlers: responseDrain.pendingHandlers(), tlsStarting, tlsClosing,
           });
-          await responseDrain.wait(desktopClosing, desktopStarting);
-          log.info("egress_slot_handlers_drained", { slot, processStartId });
-        }
-        phase = "flush";
-        try { await costSink.flush(); } finally {
-          phase = "catalog";
-          try { await shutdownModelCatalogRuntime(); } catch { /* best-effort */ }
-          phase = "metrics";
-          try { await shutdownDurableMetricRollups(); } catch { /* best-effort */ }
-          process.exit(0);
-        }
-      })();
-    });
+        },
+        onOverdue: elapsedMs => log.warn("egress_slot_drain_overdue", {
+          slot, processStartId, phase, elapsedMs, pendingHandlers: responseDrain.pendingHandlers(),
+          tlsStarting, tlsClosing, continuing: true,
+        }),
+        finish,
+      });
+      return;
+    }
+    server.close(() => { void finish(); });
     const deadline = setTimeout(() => {
-      if (responseDrain) {
-        log.warn("egress_slot_drain_timeout", {
-          slot, processStartId, phase, pendingHandlers: responseDrain.pendingHandlers(), tlsStarting, tlsClosing,
-        });
-      }
       // eslint-disable-next-line no-console
       console.log("[egress] drain timeout — force exit");
       process.exit(0);
     }, EGRESS_DRAIN_MS);
-    // An outstanding finalizer alone is not a Node event-loop reference.
-    if (!responseDrain) deadline.unref();
+    deadline.unref();
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);

@@ -104,8 +104,9 @@ test('OCV5-1620: bridge binds per-turn options without changing the canonical ro
       assert.equal(run({ effortLevel, ...patch })?.descriptor, descriptor)
     }
   }
-  assert.equal(run({ effortLevel: 'persistent' }, { ...options, persistent: false })?.descriptor, descriptor)
-  assert.equal(run({ effortLevel: 'ultra' }, { ...options, ultra: false })?.descriptor, descriptor)
+  // A lost capability on an otherwise eligible turn is not a stale cross-mode preference.
+  assert.equal(run({ effortLevel: 'persistent' }, { ...options, persistent: false }), null)
+  assert.equal(run({ effortLevel: 'ultra' }, { ...options, ultra: false }), null)
   assert.equal(run({ serviceTier: 'fast' })?.descriptor.capabilityProfile.codexServiceTier, 'fast')
   assert.equal(run({ serviceTier: 'ultrafast' }), null)
   assert.equal(descriptor.capabilityProfile.codexServiceTier, undefined)

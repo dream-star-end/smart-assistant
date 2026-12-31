@@ -11,6 +11,7 @@ import { containerApiProxy, matchContainerApiProxyRoute } from '../http/containe
 import { createCommercialHandler } from '../http/router.js'
 import {
   computeWebhookIngressToken,
+  decorateClusterWebhookProxyJson,
   decorateWebhookProxyJson,
   verifyWebhookIngressToken,
   webhookIngressPath,
@@ -219,6 +220,51 @@ describe('webhooksProxy helpers', () => {
     const unrelated = Buffer.from('{"ok":true}', 'utf8')
     assert.equal(decorateWebhookProxyJson(unrelated, BRIDGE_SECRET, 42), unrelated)
   })
+
+  it('decorates cluster webhook responses (top-level webhook, nodes[], snapshot.nodes[]) via decorateClusterWebhookProxyJson', () => {
+    const snapJson = JSON.stringify({
+      ok: true,
+      nodes: [
+        { id: 'hub', webhook: null },
+        { id: 'scout', webhook: { enabled: true, hookId: 'cwh_aabbccddeeff', endpoint: '/api/assistant/cluster/webhooks/cwh_aabbccddeeff' } },
+      ],
+    })
+    const decoratedSnap = JSON.parse(decorateClusterWebhookProxyJson(snapJson, BRIDGE_SECRET, 42))
+    assert.equal(decoratedSnap.nodes[0].webhook, null)
+    assert.equal(
+      decoratedSnap.nodes[1].webhook.ingressPath,
+      webhookIngressPath(BRIDGE_SECRET, 42, 'cwh_aabbccddeeff'),
+    )
+
+    const mutateBuf = Buffer.from(
+      JSON.stringify({
+        ok: true,
+        webhook: { enabled: true, hookId: 'cwh_112233445566', hasSecret: true },
+        secret: 'whsec_onetime',
+        snapshot: {
+          nodes: [
+            { id: 'scout', webhook: { enabled: true, hookId: 'cwh_112233445566', hasSecret: true } },
+          ],
+        },
+      }),
+      'utf8',
+    )
+    const decoratedMutateBuf = decorateClusterWebhookProxyJson(mutateBuf, BRIDGE_SECRET, 42n)
+    assert.ok(Buffer.isBuffer(decoratedMutateBuf))
+    const parsedMutate = JSON.parse(decoratedMutateBuf.toString('utf8'))
+    assert.equal(parsedMutate.secret, 'whsec_onetime')
+    assert.equal(
+      parsedMutate.webhook.ingressPath,
+      webhookIngressPath(BRIDGE_SECRET, 42, 'cwh_112233445566'),
+    )
+    assert.equal(
+      parsedMutate.snapshot.nodes[0].webhook.ingressPath,
+      webhookIngressPath(BRIDGE_SECRET, 42, 'cwh_112233445566'),
+    )
+
+    const noHook = Buffer.from(JSON.stringify({ ok: true, nodes: [{ id: 'hub', webhook: null }] }), 'utf8')
+    assert.equal(decorateClusterWebhookProxyJson(noHook, BRIDGE_SECRET, 42), noHook)
+  })
 })
 
 describe('containerApiProxy webhook decoration (local & tunnel)', () => {
@@ -279,6 +325,60 @@ describe('containerApiProxy webhook decoration (local & tunnel)', () => {
     assert.equal(
       parsed.webhooks[0].ingressPath,
       webhookIngressPath(BRIDGE_SECRET, 42, 'gh-push'),
+    )
+  })
+
+  it('decorates local /api/assistant/cluster JSON 2xx response with cluster webhook ingressPath', async () => {
+    const rawUpstream = JSON.stringify({
+      ok: true,
+      nodes: [
+        {
+          id: 'scout',
+          webhook: { enabled: true, hookId: 'cwh_998877665544', hasSecret: true },
+        },
+      ],
+    })
+    const httpRequestImpl = () => {
+      const req = new EventEmitter() as EventEmitter & {
+        write: () => void
+        end: () => void
+        destroy: () => void
+      }
+      req.write = () => {}
+      req.destroy = () => {}
+      req.end = () => {
+        const upstream = Readable.from([Buffer.from(rawUpstream, 'utf8')]) as Readable & {
+          statusCode: number
+          headers: Record<string, string>
+          socket: { setTimeout: () => void }
+        }
+        upstream.statusCode = 200
+        upstream.headers = { 'content-type': 'application/json; charset=utf-8' }
+        upstream.socket = { setTimeout() {} }
+        queueMicrotask(() => req.emit('response', upstream))
+      }
+      return req as any
+    }
+
+    const res = makeRes()
+    await containerApiProxy(
+      makeReq({ method: 'GET', url: '/api/assistant/cluster' }) as any,
+      res as any,
+      makeCtx() as any,
+      {
+        v3: {} as any,
+        bridgeSecret: BRIDGE_SECRET,
+        getStatus: async () => makeStatus(),
+        httpRequestImpl: httpRequestImpl as any,
+      },
+      42n,
+    )
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.headers['Content-Length'], String(res.body.length))
+    const parsed = JSON.parse(res.body.toString('utf8'))
+    assert.equal(
+      parsed.nodes[0].webhook.ingressPath,
+      webhookIngressPath(BRIDGE_SECRET, 42, 'cwh_998877665544'),
     )
   })
 
@@ -606,6 +706,72 @@ describe('Public webhook ingress pre-route via createCommercialHandler', () => {
     // Non-allowlisted headers stripped
     assert.equal(captured.options.headers['cookie'], undefined)
     assert.equal(captured.options.headers['x-evil-header'], undefined)
+  })
+
+  it('routes cwh_-prefixed public webhook ingress to /api/assistant/cluster/webhooks/:id', async () => {
+    const pool = makeStubPool({ userActive: true })
+    setPoolOverride(pool)
+
+    const captured: { options?: any; body?: Buffer } = {}
+    const httpRequestImpl = (options: any) => {
+      const req = new EventEmitter() as EventEmitter & {
+        write: (c: Buffer) => void
+        end: () => void
+        destroy: (err?: Error) => void
+      }
+      const chunks: Buffer[] = []
+      req.write = (c) => chunks.push(Buffer.from(c))
+      req.destroy = (err) => {
+        if (err) req.emit('error', err)
+      }
+      req.end = () => {
+        captured.options = options
+        captured.body = Buffer.concat(chunks)
+        const upstream = Readable.from([Buffer.from('{"ok":true,"nodeId":"scout"}')]) as Readable & {
+          statusCode: number
+          headers: Record<string, string>
+          socket: { setTimeout: () => void }
+        }
+        upstream.statusCode = 200
+        upstream.headers = { 'content-type': 'application/json' }
+        upstream.socket = { setTimeout() {} }
+        queueMicrotask(() => req.emit('response', upstream))
+      }
+      return req as any
+    }
+
+    const handler = createCommercialHandler(
+      {
+        jwtSecret: JWT_SECRET,
+        mailer: { async send() {} },
+        redis: { async incr() { return 1 }, async expire() { return 1 } },
+        v3Supervisor: { pool } as any,
+        bridgeSecret: BRIDGE_SECRET,
+        webhookIngressRouteDeps: {
+          containerClientOverrides: {
+            getStatus: async () => makeStatus(),
+            httpRequestImpl: httpRequestImpl as any,
+          },
+        },
+      },
+      { logger: makeCtx().log as any },
+    )
+
+    const hookId = 'cwh_a1b2c3d4e5f6'
+    const res = makeRes()
+    const handled = await handler(
+      makeReq({
+        method: 'POST',
+        url: webhookIngressPath(BRIDGE_SECRET, 42, hookId),
+        headers: { host: 'claudeai.chat', 'content-type': 'application/json' },
+        body: JSON.stringify({ event: 'ci_failed' }),
+      }) as any,
+      res as any,
+    )
+    assert.equal(handled, true)
+    assert.equal(res.statusCode, 200)
+    assert.equal(captured.options.path, `/api/assistant/cluster/webhooks/${hookId}`)
+    assert.equal(JSON.parse(res.body.toString('utf8')).nodeId, 'scout')
   })
 
   it('keeps BLOCKED_FOR_USER_RULES fallback for /api/webhooks* when host fallback is reached', async () => {

@@ -79,7 +79,7 @@ export type LaneToolHost = Pick<Cc5ToolHost, 'tools' | 'execute' | 'close'> &
 export interface PlatformToolContext {
   profile: Cc5HostProfile
   env: NodeJS.ProcessEnv
-  refreshMcpCaller?: (traceId?: string) => void
+  refreshMcpCaller?: import('../callerIdentity.js').RemoteMcpCallerRefresh
   refreshBrokerHook?: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>
   revokeBrokerHook?: () => void
   platformPrompt?: string
@@ -176,6 +176,7 @@ export type RemoteContainerTurnOutcome =
     }
 
 export interface ActiveLaneTurn {
+  readonly consult?: import('../callerIdentity.js').RemoteConsultBinding
   readonly turnKey: string
   readonly authority: string
   readonly authorityTurnId: string
@@ -677,6 +678,7 @@ export interface InitializedLaneToolsResult {
 }
 
 export async function initializeLaneToolHostAndCatalog(input: {
+  readonly advisorParent?: boolean
   readonly computerPort?: DesktopComputerPort
   readonly opts: EngineCreateOpts
   readonly laneOptions: RemoteContainerLaneOptions
@@ -726,7 +728,7 @@ export async function initializeLaneToolHostAndCatalog(input: {
       driverId: input.binding.driverId,
       laneOptions: input.laneOptions,
       standbyPool,
-      profile: context.profile,
+      profile: input.advisorParent ? { ...context.profile, advisorParent: true } : context.profile,
       env: context.env,
       baseEnv: input.baseEnv,
       onPermission: input.onPermission,
@@ -744,6 +746,12 @@ export async function initializeLaneToolHostAndCatalog(input: {
       getPermissionHandler: input.getPermissionHandler,
     })
     const compiled = compileCc5ToolCatalog(await host.tools())
+    if (input.advisorParent) {
+      remotePoolNeed(
+        Object.values(compiled.clientNameByRemoteName).includes('mcp__openclaude-memory__consult_advisor'),
+        'REMOTE_CONSULT_TOOL_UNAVAILABLE',
+      )
+    }
     return {
       context,
       host,

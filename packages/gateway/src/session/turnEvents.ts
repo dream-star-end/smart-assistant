@@ -214,6 +214,7 @@ function handleCallUsageEvent(
   state: TurnAttemptState,
   params: TurnAttemptParams,
   rawCall: CallTokenUsageSnapshot,
+  preserveContextWatermark: boolean,
 ): void {
   const call: CallTokenUsageSnapshot = {
     ...structuredClone(rawCall),
@@ -237,7 +238,7 @@ function handleCallUsageEvent(
       usageAfterMs: Math.max(0, Date.now() - params.turnStartTime),
     })
   }
-  if (callCtxTokens > 0) state.lastCallContextTokens = callCtxTokens
+  if (callCtxTokens > 0 && !preserveContextWatermark) state.lastCallContextTokens = callCtxTokens
   for (const targetId of call.targetIds) {
     state.callUsageByTarget.set(targetId, call)
   }
@@ -316,7 +317,7 @@ function dispatchEngineEvent(
     })
   }
   if (e.kind === 'call_usage') {
-    handleCallUsageEvent(state, params, e.call)
+    handleCallUsageEvent(state, params, e.call, e.preserveContextWatermark === true)
     return
   }
   if (e.kind === 'block') handleBlockTracking(state, params, e.block)

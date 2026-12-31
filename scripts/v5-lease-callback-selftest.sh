@@ -440,4 +440,76 @@ reset; q "UPDATE outbox SET status='expired',last_error='superseded:pr-head-relo
 retry_unexecuted_session test "$first" agent:main:webchat:dm:webtest
 eq "$(q "SELECT transport_id FROM outbox WHERE status='expired'")" "$first" "relock during callback cannot revive an old instruction"
 
+# A slow image change must outlive a callback window, not a revoked scope.
+verify_id=lease:ls-test:runtime-verify
+verify_tid="$(lease_transport_id "$verify_id")"
+verify_sk=agent:main:webchat:dm:webtest
+verify_reset() {
+  reset
+  q "DELETE FROM outbox; DELETE FROM release_notice_v1 WHERE lease_id='ls-test';
+    DELETE FROM event WHERE subject_id='ls-test';
+    UPDATE lease SET status='satisfied',ticket_ref=NULL;
+    UPDATE release_subscription_v1 SET on_success='verify',uid='3' WHERE lease_id='ls-test';
+    $(lease_outbox_sql lease:ls-test:satisfied ls-test satisfied session "$verify_sk" primary)
+    UPDATE outbox SET status='delivered',delivered_at=datetime('now','-25 hours');
+    $(lease_outbox_sql "$verify_id" ls-test satisfied session "$verify_sk" followup)
+    UPDATE outbox SET created_at=datetime('now','-25 hours'),deadline='2000-01-01T00:00:00Z',
+      last_error='runtime_handoff' WHERE id='$verify_id';"
+  : >"$T/requests"
+}
+verify_reset
+ar_enabled() { return 0; }
+ar_alert() { printf '%s\n' "$2" >>"$T/local-alerts"; }
+q "INSERT INTO release_notice_v1(lease_id,phase) VALUES('ls-test','busy:runtime_handoff'),('ls-test','busy:no_transport');"
+echo handoff >"$T/mode"; deliver_outbox
+eq "$(q "SELECT count(*) FROM outbox WHERE id='$verify_id' AND status='pending' AND attempts=0
+  AND transport_id='$verify_tid' AND unixepoch(deadline)>unixepoch('now') AND body='followup'")" 1 "waiting follow-up retains exact receipt after deadline"
+due; deliver_outbox
+eq "$(q "SELECT status FROM outbox WHERE id='$verify_id:waiting' AND target_kind='log'")" delivered "no-ticket wait has a durable warning"
+mark_delivered_log "$verify_id:waiting" stale
+eq "$(grep -c '^runtime_verify_wait$' "$T/local-alerts")" 1 "watch alert only on the durable warning transition"
+q "UPDATE outbox SET deadline='2000-01-01T00:00:00Z',last_error='verify_capacity' WHERE id='$verify_id'"
+echo nexttrain >"$T/mode"; due; deliver_outbox
+q "UPDATE outbox SET deadline='2000-01-01T00:00:00Z' WHERE id='$verify_id'"
+echo injected >"$T/mode"; due; deliver_outbox; due; deliver_outbox
+eq "$(q "SELECT count(*) FROM event WHERE subject_id='ls-test' AND event='runtime-verify-renewed'")" 3 "handoff, capacity and transition can span successive windows"
+eq "$(q "SELECT count(*) FROM event WHERE subject_id='ls-test' AND event='runtime-verify-overdue'")" 1 "aged wait warns once across windows"
+eq "$(q "SELECT status||':'||attempts FROM outbox WHERE id='$verify_id'")" delivered:1 "eventual activation delivers exactly once"
+eq "$(jq -rs --arg tid "$verify_tid" 'all(.[]; .clientMessageId==$tid and .text=="followup")' "$T/requests")" true "no replay of initial acceptance or alternate transport"
+verify_reset
+q "INSERT INTO release_notice_v1(lease_id,phase) VALUES('ls-test','busy:runtime_handoff');
+  UPDATE outbox SET deadline='2099-01-01T00:00:00Z' WHERE id='$verify_id';"
+echo unavailable >"$T/mode"; deliver_outbox
+q "UPDATE outbox SET deadline='2000-01-01T00:00:00Z' WHERE id='$verify_id';"
+echo injected >"$T/mode"; due; deliver_outbox
+eq "$(q "SELECT status||':'||attempts FROM outbox WHERE id='$verify_id' AND transport_id='$verify_tid'")" delivered:1 "explicitly unclaimed handoff gap across deadline retains transport"
+verify_reset
+q "UPDATE lease SET ticket_ref='OCV5-133'; UPDATE outbox SET deadline='2099-01-01T00:00:00Z' WHERE id='$verify_id'"
+echo handoff >"$T/mode"; deliver_outbox; due; deliver_outbox; due; deliver_outbox
+eq "$(grep -c '等待超过 1 小时' "$T/comments")" 1 "one ticket warning before deadline"
+eq "$(q "SELECT deadline FROM outbox WHERE id='$verify_id' AND status='pending'")" 2099-01-01T00:00:00Z "warning leaves the delivery and its original deadline untouched"
+q "UPDATE outbox SET deadline=strftime('%Y-%m-%dT%H:%M:%SZ','now','+10 seconds') WHERE id='$verify_id'"
+due; deliver_outbox
+fallback_session "$verify_id" 'stale snapshot' "$verify_tid" expired
+eq "$(q "SELECT count(*) FROM outbox WHERE id='$verify_id' AND target_kind='session' AND status='pending'
+  AND unixepoch(deadline)-unixepoch('now')>60")" 1 "renew before a cross-deadline RPC; stale fallback cannot consume it"
+for guard in "UPDATE outbox SET attempts=1" "UPDATE outbox SET last_error='in_flight'" \
+  "UPDATE outbox SET last_error='no_transport'" \
+  "INSERT INTO release_notice_v1(lease_id,phase) VALUES('ls-test','busy:awaiting_start'),('ls-test','busy:no_transport')" \
+  "UPDATE outbox SET last_error='awaiting_start'" "UPDATE outbox SET last_error='verify_transition:1x'" \
+  "UPDATE release_subscription_v1 SET uid='4'" "UPDATE lease SET status='cancelled'" \
+  "UPDATE release_subscription_v1 SET on_success='notice'" "DELETE FROM outbox WHERE body='primary'" \
+  "UPDATE outbox SET transport_id='other' WHERE body='followup'" \
+  "UPDATE outbox SET status='expired',last_error='superseded:action'" \
+  "INSERT INTO release_notice_v1(lease_id,phase) VALUES('ls-test','busy:awaiting_start')" \
+  "INSERT INTO release_notice_v1(lease_id,phase) VALUES('ls-test','busy')"; do
+  verify_reset; q "$guard"; deliver_outbox
+  eq "$(q "SELECT count(*) FROM outbox WHERE id='$verify_id' AND status='expired'")" 1 "no renewal: $guard"
+  [[ ! -s "$T/requests" ]] || { echo "FAIL duplicate transport after $guard"; exit 1; }
+done
+
+before="$(wc -l <"$T/local-alerts")"
+fallback_session "$verify_id" 'stale' "$verify_tid" expired
+eq "$(wc -l <"$T/local-alerts")" "$before" "stale fallback cannot emit another alert"
+grep -q '^runtime_verify_unconfirmed$' "$T/local-alerts"
 echo "PASS: $pass assertions"

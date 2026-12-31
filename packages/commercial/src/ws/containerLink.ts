@@ -6,6 +6,7 @@ import { ContainerLinkBrokerTap, attachContainerLinkExecEnvHandle, createContain
 import { EventEmitter } from "node:events";
 import { WebSocket, type RawData } from "ws";
 import { getDispatchByLogicalKey, type Queryable } from "../dispatch/turnDispatchStore.js";
+import { signalIdleImagePeer } from "../dispatch/imageHandoffGate.js";
 import { CONTAINER_ATTEST_FRAME_TYPE } from "./userChatBridgeTypes.js";
 import { renewContainerLinkLease } from "./containerLinkStore.js";
 import { extractContainerLinkFrameSession as extractFrameSessionScope, notifyDetachedContainerLinkPeers, registerContainerLinkHelloSessions, serializePreparedHelloFrame } from "./containerLinkBrowserPresence.js";
@@ -555,6 +556,7 @@ class ContainerLink implements ContainerLinkBrokerLinkLike {
         if (!pending || pending.wireId !== frame.id) continue;
         handle.pendingPing = null;
         handle.emit("message", Buffer.from(JSON.stringify({ ...frame, id: pending.originalId })), false);
+        signalIdleImagePeer(this.containerId);
         return;
       }
       return;

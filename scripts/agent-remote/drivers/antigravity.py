@@ -1193,10 +1193,7 @@ def _normalize_probed_models(raw_models: Any) -> List[Dict[str, Any]]:
             raw_effs = item.get("efforts")
             family = _strip_effort_suffix(vid)
             sibling_effs = observed_family_efforts.get(family, set())
-            if vid in ("gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"):
-                # These fixed CLI models do not switch effort by suffix.
-                efforts = []
-            elif not spec and family == "gemini-helium":
+            if not spec and family == "gemini-helium":
                 # resolve_cli_model only selects an observed suffix, not a
                 # level advertised on a bare ID without the corresponding model.
                 efforts = [e for e in VALID_EFFORTS if e in sibling_effs]

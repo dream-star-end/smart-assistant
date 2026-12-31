@@ -1,4 +1,5 @@
 import type {
+  AssistantClusterSnapshot,
   ClusterEdge,
   ClusterIntervalHours,
   ClusterModelTier,
@@ -11,23 +12,27 @@ import {
   AlertTriangle,
   Check,
   Clock,
-  FileText,
   Pause,
   Pencil,
   Play,
+  RotateCcw,
   Trash2,
   X,
   Zap,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import type { AuthSession, PublicModel } from "../../lib/types";
 import { StatusPill } from "../ui/StatusPill";
 import { ClusterEdgeInspector } from "./ClusterEdgeInspector";
 import { InspectorHeader, InspectorShell, formatClusterTime } from "./ClusterInspectorChrome";
 import { ClusterIconGlyph, nodeStatusMeta } from "./ClusterNodeCard";
+import { ClusterNodeExecutionSection } from "./ClusterNodeExecutionSection";
 import {
   NodeQuotaAndDutySection,
   NodeSteerAndLogsSection,
 } from "./ClusterNodeInspectorSections";
+import { ClusterNodeWebhookSection } from "./ClusterNodeWebhookSection";
+import { formatModelOptionLabel, resolveSelectedModelLabel } from "./clusterModelFormat";
 
 const MODEL_TIERS: readonly { value: ClusterModelTier; label: string; hint: string }[] = [
   { value: "fast", label: "快模", hint: "低消耗巡检" },
@@ -215,46 +220,24 @@ function NodeApprovalBanner({
   );
 }
 
-function NodeLastSummaryCard({ node }: { node: ClusterNode }) {
-  const summary = node.lastSummary?.trim();
-  if (!summary && !node.lastRunAt) return null;
-
-  return (
-    <section
-      data-testid="cluster-node-last-summary"
-      className="space-y-1.5 rounded-xl border border-border bg-bg/60 px-3 py-2.5"
-    >
-      <div className="flex items-center justify-between gap-2 text-caption">
-        <span className="inline-flex items-center gap-1 font-medium text-muted">
-          <FileText className="h-3.5 w-3.5 text-faint" />
-          <span>最近产出摘要</span>
-        </span>
-        {node.lastRunAt && (
-          <span className="text-micro tabular-nums text-faint">
-            {formatClusterTime(node.lastRunAt)}
-          </span>
-        )}
-      </div>
-      {summary && (
-        <p className="whitespace-pre-wrap text-caption leading-relaxed text-fg [overflow-wrap:anywhere]">
-          {summary}
-        </p>
-      )}
-    </section>
-  );
-}
-
-function NodeTierSection({
+function NodeModelSection({
   node,
+  models,
   busy,
   onPatchNode,
 }: {
   node: ClusterNode;
+  models?: readonly PublicModel[];
   busy: boolean;
   onPatchNode: (nodeId: string, patch: PatchClusterNodeRequest) => Promise<void>;
 }) {
+  const currentModel = node.model?.trim() || "";
+  const catalog = models ?? [];
+  const hasCurrentInCatalog = Boolean(currentModel && catalog.some((m) => m.id === currentModel));
+  const pinnedLabel = currentModel ? resolveSelectedModelLabel(currentModel, catalog) : "";
+
   return (
-    <section className="space-y-1.5">
+    <section className="space-y-2">
       <div className="text-meta font-medium text-muted">模型快慢分层</div>
       <div className="grid grid-cols-3 gap-1 rounded-xl border border-border bg-bg/70 p-1">
         {MODEL_TIERS.map((tier) => {
@@ -279,6 +262,54 @@ function NodeTierSection({
             </button>
           );
         })}
+      </div>
+
+      <div className="space-y-1">
+        <label htmlFor="cluster-node-model-select" className="text-caption font-medium text-muted">
+          指定具体模型
+        </label>
+        <select
+          id="cluster-node-model-select"
+          aria-label="指定具体模型"
+          data-testid="cluster-node-model-select"
+          value={currentModel}
+          disabled={busy}
+          onChange={(e) => {
+            const next = e.target.value.trim();
+            void onPatchNode(node.id, { model: next || null });
+          }}
+          className="oc-field-control h-[34px] w-full rounded-xl px-2.5 text-meta text-fg outline-none disabled:opacity-50"
+        >
+          <option value="">自动按档位映射（推荐）</option>
+          {currentModel && !hasCurrentInCatalog && (
+            <option value={currentModel}>{currentModel}（当前已指定）</option>
+          )}
+          {catalog.map((m) => (
+            <option key={m.id} value={m.id} disabled={Boolean(m.degraded)}>
+              {formatModelOptionLabel(m)}
+            </option>
+          ))}
+        </select>
+        {currentModel && (
+          <div
+            data-testid="cluster-node-model-pinned"
+            className="flex items-center justify-between gap-2 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption"
+          >
+            <span className="min-w-0 truncate text-muted" title={currentModel}>
+              已固定模型：<span className="font-medium text-fg">{pinnedLabel}</span>
+            </span>
+            <button
+              type="button"
+              data-testid="cluster-node-model-reset-btn"
+              disabled={busy}
+              onClick={() => void onPatchNode(node.id, { model: null })}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-micro font-medium text-accent transition-colors hover:bg-accent-soft disabled:opacity-45"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>恢复自动</span>
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );
@@ -408,8 +439,31 @@ function NodeActionFooter({
   );
 }
 
+function NodeStatusSummaryBar({ node }: { node: ClusterNode }) {
+  const statusInfo = nodeStatusMeta(node.status);
+  return (
+    <div className="flex items-center justify-between rounded-xl border border-border bg-bg/60 px-3 py-2 text-meta">
+      <span className={`inline-flex items-center gap-1.5 font-medium ${statusInfo.textClass}`}>
+        <StatusPill
+          tone={statusInfo.tone}
+          size="sm"
+          decorative
+          className={statusInfo.breathe ? "oc-status-breathe" : undefined}
+        />
+        {statusInfo.label}
+      </span>
+      <span className="text-caption tabular-nums text-faint">
+        今日 {node.wakesToday}/{node.maxWakesPerDay} 次
+      </span>
+    </div>
+  );
+}
+
 function ClusterNodeInspector(props: {
+  auth: AuthSession | null;
   node: ClusterNode;
+  models?: readonly PublicModel[];
+  snapshotRevision: number;
   busy: boolean;
   onClose: () => void;
   onPatchNode: (nodeId: string, patch: PatchClusterNodeRequest) => Promise<void>;
@@ -417,9 +471,13 @@ function ClusterNodeInspector(props: {
   onSteerNode: (nodeId: string, message: string) => Promise<void>;
   onDeleteNode: (nodeId: string) => Promise<void>;
   onResolveApproval: (confirmationId: string, action: "confirm" | "cancel") => Promise<void>;
+  onApplySnapshot: (snapshot: AssistantClusterSnapshot) => void;
+  onShowToast: (
+    message: string,
+    tone?: "info" | "success" | "warning" | "error",
+  ) => void;
 }) {
   const { node, busy } = props;
-  const statusInfo = nodeStatusMeta(node.status);
 
   return (
     <InspectorShell ariaLabel="节点检查器" onClose={props.onClose}>
@@ -432,23 +490,12 @@ function ClusterNodeInspector(props: {
       />
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 [scrollbar-width:thin]">
-        <div className="flex items-center justify-between rounded-xl border border-border bg-bg/60 px-3 py-2 text-meta">
-          <span className={`inline-flex items-center gap-1.5 font-medium ${statusInfo.textClass}`}>
-            <StatusPill
-              tone={statusInfo.tone}
-              size="sm"
-              decorative
-              className={statusInfo.breathe ? "oc-status-breathe" : undefined}
-            />
-            {statusInfo.label}
-          </span>
-          <span className="text-caption tabular-nums text-faint">
-            今日 {node.wakesToday}/{node.maxWakesPerDay} 次
-          </span>
-        </div>
-
-        <NodeLastSummaryCard node={node} />
-
+        <NodeStatusSummaryBar node={node} />
+        <ClusterNodeExecutionSection
+          auth={props.auth}
+          node={node}
+          snapshotRevision={props.snapshotRevision}
+        />
         {node.approval && (
           <NodeApprovalBanner
             approval={node.approval}
@@ -457,15 +504,27 @@ function ClusterNodeInspector(props: {
             onResolveApproval={props.onResolveApproval}
           />
         )}
-
         <NodeQuotaAndDutySection
           key={`quota-${node.id}`}
           node={node}
           busy={busy}
           onPatchNode={props.onPatchNode}
         />
-        <NodeTierSection node={node} busy={busy} onPatchNode={props.onPatchNode} />
+        <NodeModelSection
+          node={node}
+          models={props.models}
+          busy={busy}
+          onPatchNode={props.onPatchNode}
+        />
         <NodeScheduleSection node={node} busy={busy} onPatchNode={props.onPatchNode} />
+        <ClusterNodeWebhookSection
+          key={`webhook-${node.id}`}
+          auth={props.auth}
+          node={node}
+          busy={busy}
+          onApplySnapshot={props.onApplySnapshot}
+          onShowToast={props.onShowToast}
+        />
         <NodeSteerAndLogsSection
           key={`steer-${node.id}`}
           node={node}
@@ -487,9 +546,12 @@ function ClusterNodeInspector(props: {
 }
 
 export interface ClusterInspectorProps {
+  readonly auth: AuthSession | null;
   readonly node: ClusterNode | null;
   readonly edge: ClusterEdge | null;
   readonly nodesById: ReadonlyMap<string, ClusterNode>;
+  readonly models?: readonly PublicModel[];
+  readonly snapshotRevision: number;
   readonly busy: boolean;
   readonly onClose: () => void;
   readonly onPatchNode: (nodeId: string, patch: PatchClusterNodeRequest) => Promise<void>;
@@ -500,13 +562,21 @@ export interface ClusterInspectorProps {
   readonly onPatchEdge: (edgeId: string, patch: PatchClusterEdgeRequest) => Promise<void>;
   readonly onTestEdge: (edgeId: string) => Promise<void>;
   readonly onDeleteEdge: (edgeId: string) => Promise<void>;
+  readonly onApplySnapshot: (snapshot: AssistantClusterSnapshot) => void;
+  readonly onShowToast: (
+    message: string,
+    tone?: "info" | "success" | "warning" | "error",
+  ) => void;
 }
 
 export function ClusterInspector(props: ClusterInspectorProps) {
   if (props.node) {
     return (
       <ClusterNodeInspector
+        auth={props.auth}
         node={props.node}
+        models={props.models}
+        snapshotRevision={props.snapshotRevision}
         busy={props.busy}
         onClose={props.onClose}
         onPatchNode={props.onPatchNode}
@@ -514,6 +584,8 @@ export function ClusterInspector(props: ClusterInspectorProps) {
         onSteerNode={props.onSteerNode}
         onDeleteNode={props.onDeleteNode}
         onResolveApproval={props.onResolveApproval}
+        onApplySnapshot={props.onApplySnapshot}
+        onShowToast={props.onShowToast}
       />
     );
   }

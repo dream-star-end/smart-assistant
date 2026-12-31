@@ -175,14 +175,11 @@ egress_slot_flip() {
   if [[ "$(sysctl -n net.ipv4.tcp_migrate_req 2>/dev/null || echo 0)" != 1 ]]; then
     sysctl -w net.ipv4.tcp_migrate_req=1 >/dev/null || { echo "  ✗ sysctl tcp_migrate_req=1 失败" >&2; return 1; }
   fi
-  # 两槽都 active(上次翻转半途被杀):阻塞停掉更老的那个,回到单槽态再翻。
+  # Age cannot prove which of two live slots is healthy. Never block on a
+  # natural drain or evict a serving slot after a failed/interrupted start.
   if egress_slot_is_active A && egress_slot_is_active B; then
-    local ta tb older
-    ta="$(systemctl show -p ActiveEnterTimestampMonotonic --value "$(egress_slot_unit A service)")"
-    tb="$(systemctl show -p ActiveEnterTimestampMonotonic --value "$(egress_slot_unit B service)")"
-    if (( ${ta:-0} <= ${tb:-0} )); then older=A; else older=B; fi
-    echo "  egress: A/B 同时 active,先阻塞停掉更老的槽 $older(会等其 drain)" >&2
-    systemctl stop "$(egress_slot_unit "$older" socket)" "$(egress_slot_unit "$older" service)" || return 1
+    echo "  egress: A/B 同时 active，归属不明，不按启动时间停槽" >&2
+    return 79
   fi
   if egress_slot_is_active A; then cur=A; target=B
   elif egress_slot_is_active B; then cur=B; target=A
@@ -206,20 +203,28 @@ egress_slot_flip() {
     timeout 1900 bash -c "while [[ \"\$(systemctl is-active '$new_svc' 2>/dev/null)\" == deactivating ]]; do sleep 2; done" || return 1
   fi
   echo "  egress: 起槽 $target ($new_sock + $new_svc)${cur:+,当前槽 $cur}" >&2
+  local launch_stamp=""
+  if [[ "$st" == inactive ]] && declare -F v5_relay_env_stamp >/dev/null; then
+    launch_stamp="$(v5_relay_env_stamp "$new_svc" 2>/dev/null)" || launch_stamp=""
+  fi
   systemctl start "$new_sock" || return 1
   if ! systemctl start "$new_svc"; then
     journalctl -u "$new_svc" -n 20 --no-pager >&2 || true
     tail -n 40 /var/log/openclaude-v5-selfhost-egress.log >&2 || true
-    systemctl stop "$new_sock" "$new_svc" 2>/dev/null || true
+    egress_withdraw_candidate "$new_sock" "$new_svc" || return 79
     return 1
   fi
   if ! egress_wait_slot_ready "$target"; then
     tail -n 40 /var/log/openclaude-v5-selfhost-egress.log >&2 || true
     # 新槽没起来:旧槽(若有)仍在服务,撤回新槽,保持现网不动。
-    systemctl stop "$new_sock" "$new_svc" 2>/dev/null || true
+    egress_withdraw_candidate "$new_sock" "$new_svc" || return 79
     return 1
   fi
   egress_wait_shared_port || return 1
+  if [[ "$launch_stamp" == *" v2" ]]; then
+    v5_relay_env_proof record "$new_svc" "$launch_stamp" ||
+      echo '  · egress: launch proof unavailable; next release must recheck capacity' >&2
+  fi
   # 新槽已接管共享口 → 摘旧槽。socket 与 service 都要停:只停 service 会留下一个
   # 没人 accept 的 listener(systemd 会按需再拉起),连接会卡在它的 backlog 里。
   #
@@ -245,6 +250,13 @@ egress_slot_flip() {
   # 只由 systemd 持有(无 service 进程 accept)的孤儿 listener —— 那正是上面的黑洞形态。
   egress_wait_shared_port || return 1
   egress_assert_no_orphan_listener
+}
+
+# A candidate can already have accepted requests even if its private probe
+# failed. Apply the same listener-first ordering used on a successful flip.
+egress_withdraw_candidate() {
+  systemctl stop --job-mode=ignore-dependencies "$1" || return 1
+  systemctl stop --no-block "$2" || return 1
 }
 
 # reuseport 组里「只有 systemd(pid 1)持有、没有任何 service 进程 accept」的 listener =

@@ -435,7 +435,7 @@ test('OCV5-1022: stopLaneAsync releases unprovisioned idle lane via direct host.
   }
 })
 
-test('OCV5-1022: conservative split-brain guard preserves owner.json, lane.view, and drain when provisioned remote host.stop fails', async () => {
+test('OCV5-1022: preserve an unproven stop and automatically recover only the revoked generation', async (t) => {
   const tmp = mkdtempSync('/tmp/l3-')
   const baseRoot = join(tmp, 'r')
   const { publicKeyring } = makeKeyring()
@@ -565,6 +565,8 @@ test('OCV5-1022: conservative split-brain guard preserves owner.json, lane.view,
       }),
     })!
 
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const stop = t.mock.method(blueLane.relay, 'stop')
     // Because remote was provisioned and host.stop() failed, handover MUST fail closed.
     await assert.rejects(
       green.ensureLane({
@@ -583,12 +585,85 @@ test('OCV5-1022: conservative split-brain guard preserves owner.json, lane.view,
       'unknown',
     )
 
-    // Once host.stop() recovers, force drain cleans up cleanly.
-    allowHostStop = true
-    await blue.drainOwnIdleAndOwnedLanes?.({ force: true })
-    assert.equal(existsSync(blueView), false)
-    assert.equal(drainRelays.size, 0)
-    await blue.release('103')
+    try {
+      const owner = (blue as unknown as { chats: Map<string, ChatOwner> }).chats.get(sessionKey)!
+      const drain = drainRelays.get(`${blueBackend.operationId}:1`)!
+      assert.equal(drain.idle, false)
+      assert.equal(stop.mock.callCount(), 1)
+      const readyQueue = owner.tail
+      t.mock.timers.tick(999)
+      assert.equal(stop.mock.callCount(), 1)
+      t.mock.timers.tick(1)
+      assert.equal(stop.mock.callCount(), 2)
+      await assert.rejects(stop.mock.calls[1]!.result!, /REMOTE_STOP_UNKNOWN/)
+      assert.equal(owner.tail, readyQueue, 'proof retries must not hold the chat queue')
+      t.mock.timers.tick(1_999)
+      assert.equal(stop.mock.callCount(), 2)
+      t.mock.timers.tick(1)
+      assert.equal(stop.mock.callCount(), 3)
+      await assert.rejects(stop.mock.calls[2]!.result!, /REMOTE_STOP_UNKNOWN/)
+      assert.equal(drain.idle, false)
+      assert.equal(existsSync(blueOwnerEvidence), true)
+      assert.equal(existsSync(blueView), true)
+
+      const otherKey = 'agent:main:webchat:dm:busy_elsewhere'
+      await blue.ensureLane({
+        uid: 912,
+        containerDbId: '103',
+        sessionKey: otherKey,
+        canonicalModel: MODEL,
+      })
+      const other = getInternalLane(blue, otherKey)
+      other.activeControlRequests = 1
+      const otherStop = t.mock.method(other.relay, 'stop')
+      // Even if ownership turns over before a retry, neither generation may be touched.
+      owner.lane = other
+      t.mock.timers.tick(4_000)
+      owner.lane = blueLane
+      assert.equal(stop.mock.callCount(), 3)
+      assert.equal(otherStop.mock.callCount(), 0)
+
+      // Multiple stop callers join one attempt. A busy control endpoint or an admission
+      // reservation still defers retry, but no further requests are needed to recover.
+      await Promise.all([
+        assert.rejects(blueLane.relay.stop(), /REMOTE_STOP_UNKNOWN/),
+        assert.rejects(blueLane.relay.stop(), /REMOTE_STOP_UNKNOWN/),
+      ])
+      const before = stop.mock.callCount()
+      blueLane.activeControlRequests = 1
+      t.mock.timers.tick(60_000)
+      blueLane.activeControlRequests = 0
+      blueLane.admitReservationUntil = Number.MAX_SAFE_INTEGER
+      t.mock.timers.tick(60_000)
+      assert.equal(stop.mock.callCount(), before)
+      blueLane.admitReservationUntil = 0
+      allowHostStop = true
+      t.mock.timers.tick(60_000)
+      assert.equal(stop.mock.callCount(), before + 1)
+      await stop.mock.calls[before]!.result
+      t.mock.timers.tick(250)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      await owner.tail
+      assert.equal(owner.lane, undefined)
+      assert.equal(existsSync(blueView), false)
+      assert.equal(existsSync(blueOwnerEvidence), false)
+      assert.equal(drainRelays.size, 1)
+      assert.deepEqual(
+        states.filter((s) => s.op === blueBackend.operationId).map((s) => s.state),
+        ['running', 'unknown', 'released'],
+      )
+      t.mock.timers.tick(120_000)
+      assert.equal(stop.mock.callCount(), before + 1, 'successful proof cancels retries')
+      assert.equal(otherStop.mock.callCount(), 0)
+      assert.equal(getInternalLane(blue, otherKey), other)
+      assert.equal(other.relay.stopped, false)
+      other.activeControlRequests = 0
+    } finally {
+      t.mock.timers.reset()
+      allowHostStop = true
+      await blue.drainOwnIdleAndOwnedLanes?.({ force: true })
+      await blue.release('103')
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

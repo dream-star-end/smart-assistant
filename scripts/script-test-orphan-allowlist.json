@@ -2,7 +2,6 @@
   "ccbSharedInputs.node-test.mjs": "存量：诊断与运行时工具专项，未纳入统一测试入口",
   "contextReplayEval.test.ts": "存量：架构与治理规则回归，未纳入统一测试入口",
   "deploySshControlMaster.test.ts": "存量：构建与发布专项，未纳入统一测试入口",
-  "dualPoolParityAndR8R11.test.ts": "存量：诊断与运行时工具专项，未纳入统一测试入口",
   "githubMergedPrEquivalence.test.ts": "存量：开发工具与 CI 调度专项，未纳入统一测试入口",
   "oc-host-cmd-gate.test.sh": "存量：开发工具与 CI 调度专项，未纳入统一测试入口",
   "ocDevWt.test.ts": "存量：开发工具与 CI 调度专项，未纳入统一测试入口",

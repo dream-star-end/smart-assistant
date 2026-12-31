@@ -375,6 +375,7 @@ export async function publishRemoteModelOffersWithDeps(
           ? projectCodexRemoteCapabilities(profile, upstreamModelId)
           : computeRemoteCapabilityProfileFromProbe({
               catalogEngine,
+              upstreamModelId,
               baseCapabilityProfile: baseCatRow?.capability_profile,
               probedModel,
             }))

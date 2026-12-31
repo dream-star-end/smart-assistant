@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -271,6 +272,85 @@ class DriverContractDriftTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "Invalid control character in SSH public key"):
                 installer.normalize_managed_ssh_public_key(bad)
+
+    def test_guard_preserves_outgoing_and_live_before_history(self) -> None:
+        installer = _load_installer_module()
+        payload = installer.build_bundle_payload("box", ["127.0.0.1"], 22)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Put the two smallest hashes outside the old lexical top seven.
+            sources = {hashlib.sha256(bytes([i])).hexdigest(): bytes([i]) for i in range(12)}
+            outgoing, live, newest, *rest = sorted(sources)
+            for i, digest in enumerate([outgoing, live, *rest, newest]):
+                path = root / digest / "core/controller.py"
+                path.parent.mkdir(parents=True)
+                path.write_bytes(sources[digest])
+                os.utime(path, (100 + i, 100 + i))
+
+            payload["drainControllers"] = [outgoing, live, outgoing, payload["controllerSha256"]]
+            installed = installer.install_bundle_locally(payload, root)
+            guard = Path(installed["bundleRoot"]) / "core/guard.json"
+            before = guard.read_bytes()
+            controllers = json.loads(before)["controllers"]
+            digests = [c["sha256"] for c in controllers]
+            self.assertEqual(digests[:4], [payload["controllerSha256"], outgoing, live, newest])
+            self.assertEqual(len(set(digests)), 8)
+            self.assertEqual(len(controllers), 8)
+            # The same selector ships to the real node (no repo or master-only imports).
+            ns = {}
+            script = installer.REMOTE_INSTALL_SCRIPT
+            exec(script[:script.index("req = json.loads(sys.stdin.read())")], ns)
+            self.assertEqual(ns["select_guard_controllers"](root, digests[0], [outgoing, live]), controllers)
+
+            for pins in [list(sources)[:8], ["0" * 64], ["../escape"]]:
+                with self.assertRaises((RuntimeError, ValueError)):
+                    installer.install_bundle_locally({**payload, "drainControllers": pins}, root)
+                self.assertEqual(guard.read_bytes(), before)
+            path = root / live / "core/controller.py"
+            path.write_bytes(b"corrupt")
+            with self.assertRaisesRegex(RuntimeError, "Unverified live"):
+                installer.install_bundle_locally(payload, root)
+            self.assertEqual(guard.read_bytes(), before)
+            path.unlink()
+            path.symlink_to(root / outgoing / "core/controller.py")
+            with self.assertRaisesRegex(RuntimeError, "Unverified live"):
+                installer.install_bundle_locally(payload, root)
+            self.assertEqual(guard.read_bytes(), before)
+
+    def test_sync_pins_previous_and_unreleased_generations_or_keeps_old_guard(self) -> None:
+        sync = _load_sync_module()
+        node = {"label": "dev", "host": "192.0.2.8", "port": 22022, "sshUser": "box",
+                "keyId": "dev", "adminSsh": "ssh dev"}
+        previous, live = "1" * 64, "2" * 64
+        calls = []
+
+        def read_pins(host, port, user):
+            self.assertEqual((host, port, user), ("192.0.2.8", 22022, "box"))
+            return [previous, live]
+
+        def failed_probe(*args):
+            raise RuntimeError("database unavailable")
+
+        def run(cmd):
+            calls.append(cmd)
+            return 0, "{}", ""
+
+        with tempfile.TemporaryDirectory() as td:
+            config, state = Path(td) / "nodes", Path(td) / "state"
+            config.write_text(json.dumps({"nodes": [node]}))
+            state.write_text(json.dumps({"nodes": {"dev": {**node, "controllerSha256": previous}}}))
+            before = state.read_bytes()
+            rc, _ = sync.sync_nodes(config, state, installer_runner=run, drain_pin_reader=failed_probe)
+            self.assertEqual(rc, 1)
+            self.assertFalse(calls)
+            self.assertEqual(state.read_bytes(), before)
+            rc, _ = sync.sync_nodes(config, state, installer_runner=run, drain_pin_reader=read_pins)
+            self.assertEqual(rc, 0)
+            self.assertEqual(calls[0][-4:], ["--drain-controller-sha256", previous,
+                                             "--drain-controller-sha256", live])
+            rc, _ = sync.sync_nodes(config, state, installer_runner=run, drain_pin_reader=failed_probe)
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 1)
 
     def test_07_sync_v4_nodes_idempotency_flags_and_prod_guard(self) -> None:
         sync_mod = _load_sync_module()

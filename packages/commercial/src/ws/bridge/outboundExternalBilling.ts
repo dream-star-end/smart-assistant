@@ -14,6 +14,7 @@ import {
   closeZcodeAuditWithRetry,
 } from "../../billing/zcodeExternalAudit.js";
 import { isPlainRecord } from "../bridgeInputGuards.js";
+import { signalIdleImagePeer } from "../../dispatch/imageHandoffGate.js";
 import { classifyExternalBillingEngine } from "./enginePolicy.js";
 import type { BridgeConnectionCtx, PendingRelayMeta } from "./types.js";
 
@@ -87,6 +88,9 @@ async function finalizeZcodeAuditOutcome(
   const pool = deps.pgPool!;
   const pricing = deps.pricing;
   applyZcodeFinalizeOutcome(ctx.pendingZcodeRequestIds, requestId, outcome);
+  if ((outcome === "closed" || outcome === "already_terminal") && !ctx.pendingZcodeRequestIds.size) {
+    signalIdleImagePeer(ctx.containerId);
+  }
   if (outcome === "failed") {
     ctx.bridgeLog?.warn("user-chat-bridge: ZCode audit close fail-closed", {
       requestId,

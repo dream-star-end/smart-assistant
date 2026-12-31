@@ -81,6 +81,8 @@ export interface PromptSlotContext {
   userRole?: 'user' | 'admin'
   persona?: string // path to CLAUDE.md / SOUL.md
   provider?: string
+  /** Policy for the model when the tool host uses a different provider's vocabulary. */
+  toolPolicyProfile?: PromptSlotProfile
   /** Resolved engine capabilities (optional; falls back to capability registry by provider). */
   capabilities?: Partial<EngineCapabilities>
   model?: string

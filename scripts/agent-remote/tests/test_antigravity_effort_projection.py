@@ -58,10 +58,14 @@ class EffortProjection(unittest.TestCase):
         self.assertEqual(models[HELIUM]["supportedEfforts"], ["xhigh"])
         self.assertEqual(models[HELIUM]["defaultEffort"], "xhigh")
 
-    def test_fixed_orchestrators_never_offer_reasoning_switches(self):
-        rows = [{"id": "gemini-pro-orchestrator"}, {"id": "gemini-pro-orchestrator-neon", "efforts": LEVELS}]
-        for model in probe(rows).values():
-            self.assert_fixed(model)
+    def test_fixed_product_policy_does_not_change_node_evidence(self):
+        # The product catalog suppresses these levels. Altering the raw
+        # observation would invalidate every in-flight lease during rollout.
+        for key in ("gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"):
+            raw = probe([{"id": key}])[key]
+            self.assertEqual(raw["supportedEfforts"], ["low", "medium", "high"])
+            self.assertEqual(raw["defaultEffort"], "medium")
+            self.assertEqual(probe([{"id": key, "efforts": LEVELS}])[key]["supportedEfforts"], LEVELS)
 
 
 if __name__ == "__main__":

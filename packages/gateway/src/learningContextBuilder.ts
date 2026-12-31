@@ -100,7 +100,15 @@ export function touchSessionPromptIfDue(sessionKey: string, previous: number, no
   return now
 }
 
-// The selection must match the provider in the freeze key.
+// The container host still owns the tool names and AskUserQuestion. A remote
+// Antigravity brain does not get CCB's baked-in search and recovery instructions.
+function toolPolicyProfile(opts: SubprocessRunnerOpts) {
+  const backend = opts.executionBackend
+  return backend?.kind === 'remote-driver-v4' && backend.authorityEngine === 'antigravity'
+    ? backend.authorityEngine
+    : undefined
+}
+
 function promptProvider(effectiveProvider: string | undefined) {
   return effectiveProvider === 'claude-subscription' ? 'claude-subscription' : 'ccb'
 }
@@ -122,6 +130,7 @@ export function buildPromptContext(input: {
     persona: opts.persona,
     identityCompat: opts.identityCompat?.assets,
     provider: promptProvider(effectiveProvider),
+    toolPolicyProfile: toolPolicyProfile(opts),
     model: opts.model,
     modelSupportsVision,
     availableMcpTools,
@@ -444,7 +453,8 @@ export async function finalizeExtraPromptArtifact(input: {
       agentId: opts.agentId,
       model: opts.model,
       effortLevel: opts.effortLevel,
-      provider: promptProvider(input.effectiveProvider),
+      // Do not reuse a previously frozen host-only prompt on the new model path.
+      provider: toolPolicyProfile(opts) ?? promptProvider(input.effectiveProvider),
       cacheLayout: usesStaticFirstPromptLayout(input.harness, opts.boxResidentCc)
         ? 'static-first'
         : 'legacy',

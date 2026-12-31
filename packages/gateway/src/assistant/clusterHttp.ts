@@ -2,6 +2,10 @@ import type {
   AssistantClusterMutateResponse,
   AssistantClusterSnapshot,
   ClusterCommandRequest,
+  ClusterNodeRunDetailResponse,
+  ClusterNodeRunsListResponse,
+  ClusterNodeWebhookResponse,
+  ConfigureClusterNodeWebhookRequest,
   CreateClusterEdgeRequest,
   CreateClusterNodeRequest,
   PatchClusterEdgeRequest,
@@ -11,6 +15,14 @@ import type {
 } from '@openclaude/protocol'
 import { AssistantError } from '../contracts/assistantErrors.js'
 import type { AssistantClusterStore } from './clusterStore.js'
+import { MAX_NODE_RUNS } from './clusterTrace.js'
+
+export type ClusterHttpResult =
+  | AssistantClusterSnapshot
+  | AssistantClusterMutateResponse
+  | ClusterNodeWebhookResponse
+  | ClusterNodeRunsListResponse
+  | ClusterNodeRunDetailResponse
 
 export interface ClusterSteerActiveJobResult {
   readonly replacedJobId?: string
@@ -22,6 +34,8 @@ export interface ClusterHttpHelpers {
     jobId: string,
     message: string,
   ) => Promise<ClusterSteerActiveJobResult | undefined>
+  readonly runId?: string
+  readonly limit?: number
 }
 
 export interface ClusterHttpDeps {
@@ -33,6 +47,7 @@ export interface ClusterHttpDeps {
     input?: WakeClusterNodeRequest,
   ) => Promise<{
     jobId?: string
+    runId?: string
     approvalPending?: boolean
     confirmationId?: string
     reply?: string
@@ -49,6 +64,7 @@ export interface ClusterHttpDeps {
     edgeId: string,
   ) => Promise<{
     jobId?: string
+    runId?: string
     approvalPending?: boolean
     confirmationId?: string
     reply?: string
@@ -64,6 +80,23 @@ export interface ClusterHttpDeps {
     userId: string,
     input: ClusterCommandRequest,
   ) => Promise<AssistantClusterMutateResponse>
+  readonly configureNodeWebhook: (
+    userId: string,
+    nodeId: string,
+    input: ConfigureClusterNodeWebhookRequest,
+  ) => ClusterNodeWebhookResponse
+  readonly deleteNodeWebhook: (userId: string, nodeId: string) => AssistantClusterMutateResponse
+  readonly testNodeWebhook: (
+    userId: string,
+    nodeId: string,
+    payload?: unknown,
+  ) => Promise<AssistantClusterMutateResponse>
+  readonly listNodeRuns: (userId: string, nodeId: string, limit?: number) => ClusterNodeRunsListResponse
+  readonly getNodeRunDetail: (
+    userId: string,
+    nodeId: string,
+    runId: string,
+  ) => ClusterNodeRunDetailResponse
   readonly emitPush?: (userId: string, jobId?: string) => void
 }
 
@@ -103,6 +136,15 @@ function requireBody(body: unknown): Record<string, unknown> {
   return body
 }
 
+function optionalModelField(body: Record<string, unknown>): string | null | undefined {
+  if (!Object.prototype.hasOwnProperty.call(body, 'model') || body.model === undefined) return undefined
+  if (body.model === null) return null
+  if (typeof body.model !== 'string' || body.model.includes('\0')) {
+    throw new AssistantError(400, 'INVALID_NODE_MODEL')
+  }
+  return body.model
+}
+
 function parseCreateNodeBody(raw: unknown): CreateClusterNodeRequest {
   const body = requireBody(raw)
   const templateKey = optionalStringField(body, 'templateKey', 64, 'INVALID_TEMPLATE_KEY')
@@ -119,6 +161,7 @@ function parseCreateNodeBody(raw: unknown): CreateClusterNodeRequest {
     icon: body.icon as CreateClusterNodeRequest['icon'],
     targetAgentId: optionalStringField(body, 'targetAgentId', 64, 'INVALID_TARGET_AGENT'),
     modelTier: body.modelTier as CreateClusterNodeRequest['modelTier'],
+    model: optionalModelField(body),
     duty: optionalStringField(body, 'duty', 4000, 'INVALID_NODE_DUTY'),
     x: body.x as number | undefined,
     y: body.y as number | undefined,
@@ -139,6 +182,7 @@ function parsePatchNodeBody(raw: unknown): PatchClusterNodeRequest {
     icon: body.icon as PatchClusterNodeRequest['icon'],
     targetAgentId: body.targetAgentId as string | undefined,
     modelTier: body.modelTier as PatchClusterNodeRequest['modelTier'],
+    model: optionalModelField(body),
     duty: body.duty as string | undefined,
     memory: body.memory as string | undefined,
     x: body.x as number | undefined,
@@ -147,6 +191,17 @@ function parsePatchNodeBody(raw: unknown): PatchClusterNodeRequest {
     scheduleMode: body.scheduleMode as PatchClusterNodeRequest['scheduleMode'],
     intervalHours: body.intervalHours as PatchClusterNodeRequest['intervalHours'],
     maxWakesPerDay: body.maxWakesPerDay as number | undefined,
+  }
+}
+
+function parseConfigureWebhookBody(raw: unknown): ConfigureClusterNodeWebhookRequest {
+  const body = isPlainObject(raw) ? raw : {}
+  return {
+    enabled: body.enabled as boolean | undefined,
+    requireSignature: body.requireSignature as boolean | undefined,
+    promptTemplate: body.promptTemplate as string | undefined,
+    cooldownSeconds: body.cooldownSeconds as number | undefined,
+    rotateSecret: body.rotateSecret as boolean | undefined,
   }
 }
 
@@ -180,9 +235,7 @@ interface HttpContext {
   readonly helpers?: ClusterHttpHelpers
 }
 
-type ActionHandler = (
-  ctx: HttpContext,
-) => Promise<AssistantClusterSnapshot | AssistantClusterMutateResponse>
+type ActionHandler = (ctx: HttpContext) => Promise<ClusterHttpResult>
 
 const ACTION_HANDLERS: Record<string, ActionHandler> = {
   clusterGet: async ({ deps, userId }) => deps.getSnapshot(userId),
@@ -236,6 +289,7 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     return {
       ok: true,
       ...(res.jobId !== undefined ? { jobId: res.jobId } : {}),
+      ...(res.runId !== undefined ? { runId: res.runId } : {}),
       ...(res.approvalPending !== undefined ? { approvalPending: res.approvalPending } : {}),
       ...(res.confirmationId !== undefined ? { confirmationId: res.confirmationId } : {}),
       ...(res.reply !== undefined ? { reply: res.reply } : {}),
@@ -284,11 +338,56 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     return {
       ok: true,
       ...(res.jobId !== undefined ? { jobId: res.jobId } : {}),
+      ...(res.runId !== undefined ? { runId: res.runId } : {}),
       ...(res.approvalPending !== undefined ? { approvalPending: res.approvalPending } : {}),
       ...(res.confirmationId !== undefined ? { confirmationId: res.confirmationId } : {}),
       ...(res.reply !== undefined ? { reply: res.reply } : {}),
       snapshot: res.snapshot,
     }
+  },
+
+  clusterConfigureNodeWebhook: async ({ deps, userId, id, body }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
+    return deps.configureNodeWebhook(userId, id, parseConfigureWebhookBody(body))
+  },
+
+  clusterDeleteNodeWebhook: async ({ deps, userId, id }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
+    return deps.deleteNodeWebhook(userId, id)
+  },
+
+  clusterTestNodeWebhook: async ({ deps, userId, id, body }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
+    const payload =
+      isPlainObject(body) && Object.prototype.hasOwnProperty.call(body, 'payload')
+        ? body.payload
+        : isPlainObject(body) && Object.keys(body).length > 0
+          ? body
+          : undefined
+    return deps.testNodeWebhook(userId, id, payload)
+  },
+
+  clusterListNodeRuns: async ({ deps, userId, id, body, helpers }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
+    const rawLimit = helpers?.limit ?? (isPlainObject(body) ? body.limit : undefined)
+    let limit = 10
+    if (rawLimit !== undefined && rawLimit !== null && rawLimit !== '') {
+      const parsed = Number(rawLimit)
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_NODE_RUNS) {
+        throw new AssistantError(400, 'INVALID_RUNS_LIMIT')
+      }
+      limit = parsed
+    }
+    return deps.listNodeRuns(userId, id, limit)
+  },
+
+  clusterGetNodeRun: async ({ deps, userId, id, body, helpers }) => {
+    if (!id) throw new AssistantError(400, 'INVALID_NODE_ID')
+    const rawRunId = helpers?.runId ?? (isPlainObject(body) ? body.runId : undefined)
+    if (typeof rawRunId !== 'string' || !rawRunId.trim() || rawRunId.includes('\0') || rawRunId.length > 64) {
+      throw new AssistantError(400, 'INVALID_RUN_ID')
+    }
+    return deps.getNodeRunDetail(userId, id, rawRunId.trim())
   },
 
   clusterRelayout: async ({ deps, userId }) => deps.relayout(userId),
@@ -306,7 +405,7 @@ export async function dispatchClusterHttp(
   id: string,
   body: Record<string, unknown>,
   helpers?: ClusterHttpHelpers,
-): Promise<AssistantClusterSnapshot | AssistantClusterMutateResponse> {
+): Promise<ClusterHttpResult> {
   const handler = ACTION_HANDLERS[action]
   if (!handler) throw new AssistantError(400, 'UNKNOWN_CLUSTER_ACTION')
   return handler({ deps, userId, id, body, helpers })

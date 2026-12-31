@@ -17,6 +17,7 @@ type NativeLaunch = {
   model: string | undefined
   availableMcpTools: string[]
   repoSnapshot?: PromptSlotContext['repoSnapshot']
+  promptPolicy?: PromptSlotContext['promptPolicy']
   engine: 'grok' | 'zcode' | 'antigravity'
 }
 
@@ -47,13 +48,14 @@ export interface LaunchPrompts {
  * supplies the actual prompt builder, snapshot writer and memory invalidation
  * source. Only the selected projection may be persisted or hashed for reuse. */
 export function createLaunchPrompts(runtime: PromptRuntime): LaunchPrompts {
-  function native({ opts, model, availableMcpTools, repoSnapshot, engine }: NativeLaunch) {
+  function native({ opts, model, availableMcpTools, repoSnapshot, engine, promptPolicy }: NativeLaunch) {
     return runtime.select({
       agentId: opts.agentId,
       sessionKey: opts.sessionKey,
       persona: opts.persona,
       identityCompat: opts.identityCompat?.assets,
       provider: engine,
+      ...(engine === 'antigravity' && promptPolicy ? { promptPolicy } : {}),
       model,
       ...(engine === 'zcode' ? {} : { repoSnapshot: repoSnapshot ?? undefined }),
       availableMcpTools,

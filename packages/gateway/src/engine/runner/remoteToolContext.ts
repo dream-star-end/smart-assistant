@@ -61,7 +61,7 @@ export function buildRemoteToolLaneEnv(input: {
 }
 
 interface ToolContextLifecycle {
-  refreshMcpCaller: (traceId?: string) => void
+  refreshMcpCaller: import('../../callerIdentity.js').RemoteMcpCallerRefresh
   refreshBrokerHook?: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>
   revokeBrokerHook?: () => void
   cleanup: () => void

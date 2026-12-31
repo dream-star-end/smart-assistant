@@ -106,6 +106,17 @@ export function withinMcpCallerScope<T>(scope: McpCallerScope | undefined, run: 
   return mcpScope.run(scope, run)
 }
 
+// Consult callers belong to a single parent turn, not the ordinary scoped
+// proposal-token set. Only a receipt, never the bearer, leaves the file writer.
+export interface RemoteConsultBinding {
+  readonly turnKey: string
+  readonly turnIndex: number
+  readonly configVersion: string
+  readonly traceId?: string
+  receipt?: string
+}
+export type RemoteMcpCallerRefresh = (traceId?: string, consult?: Readonly<RemoteConsultBinding>) => unknown
+
 /** A missing/failed refresh disables the proposal RPC for that attempt; it
  * must not prevent an otherwise ordinary turn from starting. */
 export function refreshScopedMcpCaller(refresh?: (traceId?: string) => void): void {

@@ -57,7 +57,7 @@ export interface EngineRemotePreparedContext {
     disallowedTools: string[]
   }
   readonly env: NodeJS.ProcessEnv
-  readonly refreshMcpCaller?: (traceId?: string) => void
+  readonly refreshMcpCaller?: import('../callerIdentity.js').RemoteMcpCallerRefresh
   readonly refreshBrokerHook?: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>
   readonly revokeBrokerHook?: () => void
   readonly platformPrompt: string

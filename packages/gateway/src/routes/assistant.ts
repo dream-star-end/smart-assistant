@@ -30,7 +30,10 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
   executeAction: typeof import('../assistant/actions.js').executeAssistantAction
   snapshotPeekProjection(): PeekProjection
   office?: Pick<AssistantOffice, 'handle'>
-  cluster?: Pick<AssistantClusterRuntime, 'handleHttp' | 'wakeConfirmedNode' | 'onConfirmationRejected'>
+  cluster?: Pick<
+    AssistantClusterRuntime,
+    'handleHttp' | 'wakeConfirmedNode' | 'onConfirmationRejected' | 'handleWebhookIngress'
+  >
   coordination?: PersonalCoordination
   inbox: AssistantCallbackInbox
   operations: AssistantOperations
@@ -192,6 +195,31 @@ export const ASSISTANT_ROUTES = [
     'POST /api/assistant/cluster/nodes/:id/steer',
     'clusterSteerNode',
     url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)\/steer$/),
+  ),
+  route(
+    'POST /api/assistant/cluster/nodes/:id/webhook',
+    'clusterConfigureNodeWebhook',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)\/webhook$/),
+  ),
+  route(
+    'DELETE /api/assistant/cluster/nodes/:id/webhook',
+    'clusterDeleteNodeWebhook',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)\/webhook$/),
+  ),
+  route(
+    'POST /api/assistant/cluster/nodes/:id/webhook/test',
+    'clusterTestNodeWebhook',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)\/webhook\/test$/),
+  ),
+  route(
+    'GET /api/assistant/cluster/nodes/:id/runs',
+    'clusterListNodeRuns',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)\/runs$/),
+  ),
+  route(
+    'GET /api/assistant/cluster/nodes/:id/runs/:runId',
+    'clusterGetNodeRun',
+    url => url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/([a-zA-Z0-9_-]+)\/runs\/([a-zA-Z0-9_-]+)$/),
   ),
   route('POST /api/assistant/cluster/edges', 'clusterCreateEdge', url => url.pathname === '/api/assistant/cluster/edges'),
   route(

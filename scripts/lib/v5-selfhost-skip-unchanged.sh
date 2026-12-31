@@ -3,14 +3,15 @@
 #
 # Safety contract (fail-closed — returns 1 on ANY ambiguity, error, or unmet guard):
 # A slot flip for egress or remote-relay may be skipped ONLY when ALL 4 hold:
-#   1. Steady-state dual-slot single-active (exactly one of A/B is active, the other
-#      is inactive/failed, legacy unit is not active, target release has slot templates),
+#   1. Exactly one accepting slot. A retiring peer requires a separate admission
+#      proof (closed listener or non-accepting relay) and the v2 launch receipt.
+#      Legacy unit is not active, target release has slot templates,
 #      AND real-time health probe of the running slot passes.
 #   2. Running slot's release hash (`/proc/$active_pid/cwd/.{egress,remote-relay}-hash`)
 #      and target release's hash both exist, are valid 64-char hex sha256, and match.
 #   3. `/etc/openclaude/commercial-v5-selfhost.env` mtime is strictly older than the
-#      running slot unit's `ActiveEnterTimestamp`, or relay-only launch proof below.
-#      A relay excluding the platform mount ALWAYS requires a v2 launch proof.
+#      running slot unit's `ActiveEnterTimestamp`, or launch proof below.
+#      A service excluding the platform mount ALWAYS requires a v2 launch proof.
 #   4. Force-restart env (`OC_V5_FORCE_RESTART_EGRESS=1` / `OC_V5_FORCE_RESTART_RELAY=1`)
 #      is not set, and we are not inside a saga rollback (`HOTCFG_SAGA_ROLLING_BACK=1`).
 
@@ -98,7 +99,7 @@ v5_skip_env_mtime_older_than_unit() { # <unit> [env_file]
 }
 
 # A joint saga atomically rewrites the environment on *every* release. The
-# app-container runtime mount isn't a relay input. The platform mount can
+# app-container runtime mount isn't a relay or egress input. The platform mount can
 # also be omitted ONLY when explicitly removed by systemd (v2). Leave image,
 # credentials and all other bytes intact; reject ambiguous physical lines.
 # Never export or log env contents. The stat suffix detects edits during start.
@@ -175,6 +176,10 @@ v5_relay_env_proof() {
   local mode="$1" unit="$2" before="${3:-}" id stamp proof file tmp version
   [[ -n "${V5_REMOTE_RELAY_STATE_FILE:-}" ]] || return 1
   file="$V5_REMOTE_RELAY_STATE_FILE.env-proof"
+  if [[ "$unit" == openclaude-v5-selfhost-egress@[AB].service ]]; then
+    # Never overwrite the relay's running-generation proof.
+    file="$V5_REMOTE_RELAY_STATE_FILE.egress-env-proof"
+  fi
   id="$(systemctl show -p InvocationID --value "$unit" 2>/dev/null)" || return 1
   [[ "$id" =~ ^[a-f0-9]{32}$ && "$id" != 00000000000000000000000000000000 ]] || return 1
   stamp="$(v5_relay_env_stamp "$unit" 2>/dev/null)" || return 1
@@ -217,14 +222,18 @@ v5_skip_probe_egress_health() { # <active_slot:A|B>
   bind="${V5_EGRESS_BIND:-172.31.0.1}"
   port="${V5_EGRESS_PORT:-18892}"
   body="$(curl -fsS --max-time 3 "http://${bind}:${port}/internal/v5/egress-health" 2>/dev/null || true)"
-  printf '%s\n' "$body" | jq -e '.ok == true and .role == "egress"' >/dev/null 2>&1 || return 1
+  printf '%s\n' "$body" | jq -e --arg s "$slot" \
+    '.ok == true and .role == "egress" and .slot==$s and .listenMode=="sd_activation"' >/dev/null 2>&1 || return 1
 }
 
 v5_selfhost_should_skip_egress_flip() {
   if [[ "${OC_V5_FORCE_RESTART_EGRESS:-0}" == "1" ]]; then
     return 1
   fi
-  if [[ "${HOTCFG_SAGA_ROLLING_BACK:-0}" == "1" ]]; then
+  # A rollback can retain an egress only when this same saga never flipped
+  # it. Re-prove against the restored live release and restored env, not the
+  # forward candidate. Never wait for or restart a still-draining peer.
+  if [[ "${HOTCFG_SAGA_ROLLING_BACK:-0}" == "1" && "${SELFHOST_SHARE_DRAIN_EGRESS:-0}" != 1 ]]; then
     return 1
   fi
 
@@ -236,11 +245,9 @@ v5_selfhost_should_skip_egress_flip() {
 
   legacy_unit="${V5_EGRESS_UNIT:-openclaude-v5-selfhost-egress.service}"
   legacy_st="$(systemctl is-active "$legacy_unit" 2>/dev/null || true)"
-  if [[ "$legacy_st" == "active" || "$legacy_st" == "activating" || "$legacy_st" == "deactivating" ]]; then
-    return 1
-  fi
+  [[ "$legacy_st" == inactive || "$legacy_st" == failed ]] || return 1
 
-  local unit_a unit_b st_a st_b active_slot="" active_unit="" active_sock=""
+  local unit_a unit_b st_a st_b active_slot="" active_unit="" active_sock="" peer=""
   unit_a="${svc_tpl/@./@A.}"
   unit_b="${svc_tpl/@./@B.}"
   st_a="$(systemctl is-active "$unit_a" 2>/dev/null || true)"
@@ -254,10 +261,19 @@ v5_selfhost_should_skip_egress_flip() {
     active_slot="B"
     active_unit="$unit_b"
     active_sock="${sock_tpl/@./@B.}"
+  elif [[ "${SELFHOST_SHARE_DRAIN_EGRESS:-0}" == 1 && "$st_a:$st_b" == active:deactivating ]]; then
+    active_slot=A; active_unit="$unit_a"; active_sock="${sock_tpl/@./@A.}"
+    peer="${sock_tpl/@./@B.}"
+  elif [[ "${SELFHOST_SHARE_DRAIN_EGRESS:-0}" == 1 && "$st_a:$st_b" == deactivating:active ]]; then
+    active_slot=B; active_unit="$unit_b"; active_sock="${sock_tpl/@./@B.}"
+    peer="${sock_tpl/@./@A.}"
   else
     return 1
   fi
 
+  if [[ -n "$peer" ]]; then
+    [[ "$(selfhost_capacity_state "$peer")" == inactive ]] || return 1
+  fi
   [[ "$(systemctl is-active "$active_sock" 2>/dev/null || true)" == "active" ]] || return 1
 
   v5_skip_probe_egress_health "$active_slot" || return 1
@@ -269,7 +285,15 @@ v5_selfhost_should_skip_egress_flip() {
   target_hash="$(v5_skip_read_hash_file "$target_rel" ".egress-hash")" || return 1
   [[ "$running_hash" == "$target_hash" ]] || return 1
 
-  v5_skip_env_mtime_older_than_unit "$active_unit" "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}" || return 1
+  local policy_rc=0
+  grep -Fxq 'UnsetEnvironment=OC_PLATFORM_BUNDLE' "$target_rel/deploy/v5-selfhost/$svc_tpl" || policy_rc=$?
+  if [[ "$policy_rc" == 0 ]]; then
+    v5_relay_env_proof verify "$active_unit" v2 || return 1
+  else
+    [[ "$policy_rc" == 1 && -z "$peer" ]] || return 1
+    v5_skip_env_mtime_older_than_unit "$active_unit" "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}" || return 1
+  fi
+  [[ "$(v5_skip_read_unit_main_pid "$active_unit")" == "$active_pid" ]] || return 1
 
   v5_skip_log "  · egress: skip-unchanged reason=hash_match active_slot=${active_slot} hash=${running_hash:0:12} running_rel=$(basename -- "$running_rel") target_rel=$(basename -- "$target_rel")"
   return 0
@@ -288,7 +312,7 @@ v5_selfhost_should_skip_remote_relay_flip() {
   svc_tpl="${V5_REMOTE_RELAY_SLOT_TPL:-openclaude-v5-selfhost-remote-relay@.service}"
   [[ -f "${target_rel}/deploy/v5-selfhost/${svc_tpl}" ]] || return 1
 
-  local unit_a unit_b st_a st_b active_slot="" active_unit=""
+  local unit_a unit_b st_a st_b active_slot="" active_unit="" sharing=0
   unit_a="${svc_tpl/@./@A.}"
   unit_b="${svc_tpl/@./@B.}"
   st_a="$(systemctl is-active "$unit_a" 2>/dev/null || true)"
@@ -300,6 +324,15 @@ v5_selfhost_should_skip_remote_relay_flip() {
   elif [[ "$st_b" == "active" && ( "$st_a" == "inactive" || "$st_a" == "failed" ) ]]; then
     active_slot="B"
     active_unit="$unit_b"
+  elif [[ "${SELFHOST_SHARE_DRAIN_RELAY:-0}" == 1 && "$st_a:$st_b" == active:active ]]; then
+    # Both processes may be live; only the symlink owner can accept. Never
+    # choose by age. Recheck state.json, both health sockets and instance IDs.
+    local rc=0
+    selfhost_capacity_relay || rc=$?
+    [[ "$rc" == 75 ]] || return 1
+    active_slot="$(remote_relay_active_symlink_slot)" || return 1
+    active_unit="$(remote_relay_slot_unit "$active_slot")" || return 1
+    sharing=1
   else
     return 1
   fi
@@ -328,7 +361,7 @@ v5_selfhost_should_skip_remote_relay_flip() {
   grep -Fxq 'UnsetEnvironment=OC_PLATFORM_BUNDLE' "${target_rel}/deploy/v5-selfhost/${svc_tpl}" || policy_rc=$?
   if [[ "$policy_rc" == 0 ]]; then
     v5_relay_env_proof verify "$active_unit" v2 || return 1
-  elif [[ "$policy_rc" != 1 ]]; then
+  elif [[ "$policy_rc" != 1 || "$sharing" == 1 ]]; then
     return 1
   elif ! v5_skip_env_mtime_older_than_unit "$active_unit" "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}"; then
     v5_relay_env_proof verify "$active_unit" v1 || return 1

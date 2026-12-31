@@ -13,6 +13,7 @@
  *      (including webhook signature/secret headers) is forwarded via bridge HMAC.
  */
 
+import { CLUSTER_WEBHOOK_ID_PREFIX } from '@openclaude/protocol'
 import { timingSafeBufEqual, hmacSha256BufUtf8, hmacSha256HexUtf8 } from '../crypto/digest.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ContainerUnreadyError } from '../types/containerErrors.js'
@@ -157,6 +158,105 @@ export function decorateWebhookProxyJson(
   return Buffer.isBuffer(rawBody) ? Buffer.from(serialized, 'utf8') : serialized
 }
 
+function attachClusterWebhookIngressPath(
+  webhookObj: unknown,
+  bridgeSecret: string,
+  uid: string | number | bigint,
+): { value: unknown; changed: boolean } {
+  if (!webhookObj || typeof webhookObj !== 'object' || Array.isArray(webhookObj)) {
+    return { value: webhookObj, changed: false }
+  }
+  const rec = webhookObj as Record<string, unknown>
+  if (typeof rec.hookId !== 'string' || !WEBHOOK_ID_SEGMENT_RE.test(rec.hookId)) {
+    return { value: webhookObj, changed: false }
+  }
+  return {
+    value: { ...rec, ingressPath: webhookIngressPath(bridgeSecret, uid, rec.hookId) },
+    changed: true,
+  }
+}
+
+function decorateClusterNodes(
+  nodes: unknown[],
+  bridgeSecret: string,
+  uid: string | number | bigint,
+): { value: unknown[]; changed: boolean } {
+  let changed = false
+  const next = nodes.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+    const node = item as Record<string, unknown>
+    const decorated = attachClusterWebhookIngressPath(node.webhook, bridgeSecret, uid)
+    if (!decorated.changed) return item
+    changed = true
+    return { ...node, webhook: decorated.value }
+  })
+  return { value: changed ? next : nodes, changed }
+}
+
+/**
+ * Statelessly inject `ingressPath` into container `/api/assistant/cluster*` JSON responses
+ * for top-level `webhook`, `nodes[].webhook`, and `snapshot.nodes[].webhook` without mutating
+ * unrelated fields. Returns `rawBody` untouched when no cluster webhook hookId is present.
+ */
+export function decorateClusterWebhookProxyJson(
+  rawBody: Buffer,
+  bridgeSecret: string,
+  uid: string | number | bigint,
+): Buffer
+export function decorateClusterWebhookProxyJson(
+  rawBody: string,
+  bridgeSecret: string,
+  uid: string | number | bigint,
+): string
+export function decorateClusterWebhookProxyJson(
+  rawBody: Buffer | string,
+  bridgeSecret: string,
+  uid: string | number | bigint,
+): Buffer | string {
+  if (!bridgeSecret) return rawBody
+  const text = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : rawBody
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return rawBody
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return rawBody
+
+  const obj = parsed as Record<string, unknown>
+  let changed = false
+  const out: Record<string, unknown> = { ...obj }
+
+  if (obj.webhook !== undefined) {
+    const decorated = attachClusterWebhookIngressPath(obj.webhook, bridgeSecret, uid)
+    if (decorated.changed) {
+      out.webhook = decorated.value
+      changed = true
+    }
+  }
+  if (Array.isArray(obj.nodes)) {
+    const decorated = decorateClusterNodes(obj.nodes, bridgeSecret, uid)
+    if (decorated.changed) {
+      out.nodes = decorated.value
+      changed = true
+    }
+  }
+  if (obj.snapshot && typeof obj.snapshot === 'object' && !Array.isArray(obj.snapshot)) {
+    const snap = obj.snapshot as Record<string, unknown>
+    if (Array.isArray(snap.nodes)) {
+      const decorated = decorateClusterNodes(snap.nodes, bridgeSecret, uid)
+      if (decorated.changed) {
+        out.snapshot = { ...snap, nodes: decorated.value }
+        changed = true
+      }
+    }
+  }
+
+  if (!changed) return rawBody
+  const serialized = JSON.stringify(out)
+  return Buffer.isBuffer(rawBody) ? Buffer.from(serialized, 'utf8') : serialized
+}
+
 async function readRawBodyCapped(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   const chunks: Buffer[] = []
   let total = 0
@@ -289,7 +389,10 @@ export async function handlePublicWebhookIngress(
     }
   }
 
-  // Step 5: Forward to user's container POST /api/webhooks/:id with bridge HMAC + allowlisted headers.
+  // Step 5: Forward to user's container webhook endpoint with bridge HMAC + allowlisted headers.
+  const targetPath = webhookId.startsWith(CLUSTER_WEBHOOK_ID_PREFIX)
+    ? `/api/assistant/cluster/webhooks/${webhookId}`
+    : `/api/webhooks/${webhookId}`
   const clientDeps: ContainerInternalClientDeps = {
     v3: deps.v3Supervisor,
     bridgeSecret: deps.bridgeSecret,
@@ -302,7 +405,7 @@ export async function handlePublicWebhookIngress(
     const resp = await requestUserContainerInternal(clientDeps, {
       uid,
       method: 'POST',
-      pathAndQuery: `/api/webhooks/${webhookId}`,
+      pathAndQuery: targetPath,
       headers: forwardHeaders,
       body: rawBody,
       maxResponseBytes: 2 * 1024 * 1024,

@@ -6,6 +6,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KEEP=0; [[ "${1:-}" == --keep ]] && KEEP=1
+bash "$SCRIPT_DIR/__tests__/fixtures/lease-executor-identity.sh"
 python3 -B "$SCRIPT_DIR/v5-lease-evidence.test.py"
 python3 -B "$SCRIPT_DIR/v5-lease-incident.test.py"
 python3 -B "$SCRIPT_DIR/v5-lease-diagnose.test.py"
@@ -32,6 +33,7 @@ export OC_V5_LEASE_DB="$T/lib/lease.db"
 export OC_V5_LEASE_LOCK="$T/run/lease-db.lock"
 export OC_V5_LEASE_WORKER_LOCK="$T/run/lease-worker.lock"
 export OC_V5_SELFHOST_DEPLOY_LOCK="$T/run/deploy.lock"
+export OC_V5_SELFHOST_PREPARE_LOCK="$T/run/prepare.lock"
 export OC_V5_LEASE_LIVE_LINK="$T/live"
 export OC_V5_LEASE_SURVIVOR_STATE="$T/run/cutover-survivor.state"
 export OC_V5_LEASE_SURVIVOR_COMMITTED="$T/run/cutover-survivor.committed"
@@ -164,7 +166,10 @@ reset_db; set_live "$C0" committed; echo hang >"$T/fake-deploy.mode"
 "$LEASE" register --resource deploy:selfhost --mode ride --sha "$C2" --ticket OCV5-904 --owner s1 >/dev/null
 "$WORKER" >/dev/null 2>&1; assert_eq "$(starts)" 1 "发车"
 "$WORKER" >/dev/null 2>&1; "$WORKER" >/dev/null 2>&1; assert_eq "$(starts)" 1 "执行器在跑,后续 tick 不重发"
-pid="$(q "SELECT executor_pid FROM train WHERE status='building';")"; kill "$pid" 2>/dev/null || true; sleep 0.5
+pid="$(q "SELECT executor_pid FROM train WHERE status='building';")"
+birth="$(q "SELECT json_extract(evidence_json,'$.executorV1') FROM train WHERE status='building';")"
+assert_eq "$birth" "$pid:$(cat /proc/sys/kernel/random/boot_id):$(awk '{print $22}' "/proc/$pid/stat")" "记录真实执行器的代次"
+kill "$pid" 2>/dev/null || true; sleep 0.5
 # c) 执行器死、live 未变(未 committed 到 target)→ failed(live committed 但 ≠ target),不 satisfied
 "$WORKER" >/dev/null 2>&1
 assert_eq "$(q "SELECT status FROM train WHERE executor_pid=$pid;")" failed "执行器死且 live≠target → 该班 failed"

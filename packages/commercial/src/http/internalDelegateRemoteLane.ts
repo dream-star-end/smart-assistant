@@ -11,6 +11,7 @@ import { isRecord, readBoundedJson, sendJson } from '@openclaude/kernel'
 import {
   type AuthorityBillingAttribution,
   type Cc5PolicyEnvironment,
+  type RemoteExecutionBackend,
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
   DELEGATE_REMOTE_LANE_RELEASE_PATH,
   delegateRemoteLaneWindow,
@@ -20,6 +21,7 @@ import {
   isRemoteDriverChildSessionKey,
   isRemoteDriverExecutionBackend,
 } from '@openclaude/protocol'
+import { hasSelectedCodexVision, isLegacyCodexVisionTwin } from '../account-pool/codexRemoteProfile.js'
 import { computeRemoteSlotGroupId, isReservedVerificationSessionKey } from '../account-pool/remotePool/index.js'
 import {
   selectMasterCc5Backend,
@@ -655,6 +657,7 @@ export function makeDelegateRemoteLaneHandler(
       })
 
       checkReceiver()
+      let verifiedVision: RemoteExecutionBackend | undefined
       const executionBackend = await selectMasterCc5Backend(
         cc5Runtime,
         {
@@ -667,6 +670,9 @@ export function makeDelegateRemoteLaneHandler(
           canonicalModel: entry.canonicalModel,
           engine: entry.engine,
           placement: 'remote_pool',
+          ...(isLegacyCodexVisionTwin(entry)
+            ? { onVerifiedVision: (backend: RemoteExecutionBackend) => { verifiedVision = backend } }
+            : {}),
         },
         isSelfhost,
         deps.env,
@@ -728,6 +734,8 @@ export function makeDelegateRemoteLaneHandler(
         }
 
         checkReceiver()
+        const supportsVision = Boolean(entry.capabilityProfile.supportsVision) ||
+          hasSelectedCodexVision(executionBackend, verifiedVision)
         const signed = signer.signBundle(
           {
             uid: identity.userId,
@@ -742,14 +750,14 @@ export function makeDelegateRemoteLaneHandler(
             billingAttribution,
             executionBackend,
             executionDescriptor: {
-              capabilityProfile: entry.capabilityProfile as never,
+              capabilityProfile: { ...entry.capabilityProfile, supportsVision } as never,
               capabilitySchemaVersion: entry.capabilitySchemaVersion,
               contextWindow: entry.contextWindow,
               supportedEfforts: [...entry.capabilityProfile.reasoning.supported],
               ...(entry.capabilityProfile.reasoning.codexModelDefault === null
                 ? {}
                 : { codexDefaultEffort: entry.capabilityProfile.reasoning.codexModelDefault }),
-              supportsVision: Boolean(entry.capabilityProfile.supportsVision),
+              supportsVision,
             },
           },
           { leaseTtlMs: TURN_LEASE_TTL_MS },
@@ -782,7 +790,7 @@ export function makeDelegateRemoteLaneHandler(
             contextWindow: entry.contextWindow,
             capabilityZero: Boolean(entry.capabilityProfile.ccb.capabilityZero),
             supportsThinking: Boolean(entry.capabilityProfile.ccb.supportsThinking),
-            supportsVision: Boolean(entry.capabilityProfile.supportsVision),
+            supportsVision,
             supportedEfforts: [...entry.capabilityProfile.reasoning.supported],
             ...(entry.capabilityProfile.ccb.contextOwner === 'box-native-v1'
               ? { contextOwner: 'box-native-v1' }

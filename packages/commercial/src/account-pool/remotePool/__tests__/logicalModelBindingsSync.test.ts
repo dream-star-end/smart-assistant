@@ -343,12 +343,15 @@ describe('deriveLogicalModelBindingsFromCatalog', () => {
     assert.equal(remoteAstra.capabilities.contextWindow, 256_000)
     assert.equal(remoteAstra.capabilities.supportsVision, true)
     assert.equal(remoteAstra.capabilities.supportsReadOnly, true)
+    assert.equal(remoteAstra.capabilities.supportsConsultTurn, true)
+    assert.equal(remoteAstra.capabilities.supportsHermeticNoTools, false)
     assert.equal(remoteAstra.capabilities.supportsSwarm, false)
 
     const localAstra = byKey.get('gpt-6.2-astra|local_pool|local-codex')
     assert.ok(localAstra)
     assert.equal(localAstra.canonicalModelId, 'gpt-6.2-astra')
     assert.equal(localAstra.priority, DEFAULT_LOCAL_POOL_PRIORITY)
+    assert.equal(localAstra.capabilities.supportsHermeticNoTools, true)
     assert.equal(localAstra.enabled, true)
 
     const remoteCc = byKey.get('claude-sonnet-5|remote_pool|cc')

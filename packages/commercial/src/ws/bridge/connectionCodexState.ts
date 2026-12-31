@@ -1,4 +1,5 @@
 import { WebSocket } from "ws";
+import { signalIdleImagePeer } from "../../dispatch/imageHandoffGate.js";
 import { buildAutoRebindFrames } from "../sessionRepoBindBridge.js";
 import { dropAdmittedDispatch } from "./connectionDispatch.js";
 import { isGrokEngineKind } from "./enginePolicy.js";
@@ -48,6 +49,7 @@ export function retryPendingGrokLeaseRelease(
     .then(() => {
       if (ctx.pendingGrokLeaseReleases.get(requestId) === pending) {
         ctx.pendingGrokLeaseReleases.delete(requestId);
+        if (!ctx.pendingGrokLeaseReleases.size) signalIdleImagePeer(ctx.containerId);
       }
     })
     .catch((err) => {

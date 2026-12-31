@@ -130,7 +130,7 @@ def main():
         sha, tree, seal, pin = drain_peer(root, sha, repo, db)
         receipt = root / (sha + '.json')
         args = [tree, master_root, runtime_root, bundle_root]
-    if action in ('probe', 'drain-peer'):
+    if action in ('probe', 'probe-aux', 'drain-peer'):
         # Read-only scheduling hint, never a substitute for 'read'. Bind to
         # the requested tree and check the same trusted markers below.
         tree, master_root, runtime_root, bundle_root = args
@@ -147,7 +147,7 @@ def main():
     if action == 'write':
         master, runtime, bundle = paths
     else:
-        if action not in ('probe', 'drain-peer'):
+        if action not in ('probe', 'probe-aux', 'drain-peer'):
             doc = json.loads(trusted(receipt).read_text())
         if any(doc.get(k) != v for k, v in identity.items()):
             raise ValueError('prepared identity/options differ')
@@ -178,10 +178,10 @@ def main():
             if os.path.exists(name):
                 os.unlink(name)
         print(seal_id(receipt))
-    elif action in ('read', 'probe', 'drain-peer'):
+    elif action in ('read', 'probe', 'probe-aux', 'drain-peer'):
         if doc != identity:
             raise ValueError('prepared artifact marker changed')
-        if action == 'read':
+        if action in ('read', 'probe-aux'):
             print(json.dumps(identity))
         elif action == 'drain-peer':
             if seal_id(receipt) != seal or list(root.iterdir()) != [receipt]:

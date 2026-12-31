@@ -60,6 +60,8 @@ class Prepared(unittest.TestCase):
             'echo "full avg10=0.00 avg60=0.00 avg300=0.00 total=0" >"$T/psi/io"',
             'cp "$T/psi/io" "$T/psi/memory"',
             'SELFHOST_DEPLOY_LOCK_DIR="$T/run"; SELFHOST_DEPLOY_LOCK="$T/run/deploy.lock"',
+            'MASTER_GATE_LOADAVG="$T/loadavg"; echo "1.00 0 0 1/1 1" >"$MASTER_GATE_LOADAVG"',
+            'MASTER_GATE_PROC_ROOT="$T/proc"; mkdir -p "$MASTER_GATE_PROC_ROOT"',
             'SELFHOST_DEPLOY_LOCK_WAIT=5; SELFHOST_DEPLOY_LOCK_POLL=1',
             'SELFHOST_DEPLOY_LOCK_HOLDER=""; SELFHOST_DEPLOY_LOCK_HOLDER_OWNED=0',
             'MASTER_RELEASES_ROOT="$T/master"; OC_HOTCFG_RELEASES_ROOT="$T/runtime"; OC_HOTCFG_PLATFORM_ROOT="$T/platform"',
@@ -309,6 +311,30 @@ selfhost_build_space "$SHA"
         self.assertEqual(self.bash(probe, ok=False).returncode, 78)
         self.assertEqual(before, self.receipt.read_bytes())
         self.assert_artifact_lock()
+
+    def test_drain_hint_requires_pinned_seal_and_exact_candidate_image(self):
+        self.prepare()
+        before = self.receipt.read_bytes()
+        hint = """
+source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh"
+LEASE_REPO_ROOT="$REPO_ROOT"
+V5_ENV="$T/env"
+printf 'OC_RUNTIME_IMAGE=test:image\\nOC_RUNTIME_IMAGE_ID=%s\\n' "${PIN:-$(docker)}" > "$V5_ENV"
+u="$T/master/rel-test/deploy/v5-selfhost"
+mkdir -p "$u"; echo UnsetEnvironment=OC_PLATFORM_BUNDLE >"$u/openclaude-v5-selfhost-egress@.service"
+lease_sql() { echo "${POLICY:-0}"; }
+v5_selfhost_should_skip_egress_flip() { [[ "$CAND_REL" == "$T/master/rel-test" ]]; }
+selfhost_share_unchanged 75 0 "$SHA"
+[[ "$SELFHOST_SHARE_DRAIN_EGRESS" == 1 ]]
+"""
+        self.bash(hint)
+        self.bash('POLICY=1\n' + hint, ok=False)
+        self.bash('PIN=mismatched\n' + hint, ok=False)
+        marker = self.t / 'master/rel-test/.complete'
+        marker.write_text(marker.read_text() + ' ')
+        self.bash(hint, ok=False)
+        self.assertEqual(before, self.receipt.read_bytes())
+        self.assertEqual(self.build_count(), 1)
 
     def test_stale_request_preserves_current_tip_receipt_bytes(self):
         self.prepare()

@@ -1,13 +1,15 @@
 import { REMOTE_PROFILE_POLICIES, remoteProfilePolicy } from './remoteBrainPoolModels.js'
 import { createHash } from 'node:crypto'
+import { isRecord } from '@openclaude/kernel'
 import {
   PLATFORM_REASONING_EFFORTS, isCodexLocalPersistentModel, isCodexLocalUltraModel,
   remoteCodexBaseId, remoteCodexNativeAvailable, turnLanePolicy, remoteCodexServiceTiers, validateRemoteProbeSnapshot,
-  REMOTE_DRIVER_BACKEND, type RemoteCodexOptions, type RemoteProbeSnapshot,
+  REMOTE_DRIVER_BACKEND, type RemoteCodexOptions, type RemoteExecutionBackend, type RemoteProbeSnapshot,
 } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { rootLogger } from '../logging/logger.js'
-import { loadRemoteDriverRegistry } from './remotePool/registry.js'
+import { loadRemoteDriverRegistry, type RemoteDriverRegistryEntry } from './remotePool/registry.js'
+import type { ModelExecutionDescriptor } from '../billing/modelCatalog.js'
 import { verifyProfileReadyForV4 } from './remotePool/driftCoordinator.js'
 
 const log = rootLogger.child({ subsys: 'codex-remote-profile' })
@@ -81,17 +83,22 @@ export function codexManifestHash(value: unknown): string {
 /** A V4 offer may use only the current verified snapshot. Pending additions
  * from a newer probe are intentionally not part of this model set. */
 export function verifiedCodexOfferProbe(profile: Record<string, any>): RemoteProbeSnapshot {
-  const reg = loadRemoteDriverRegistry().get('codex')
+  const probe = checkedCodexProbe(profile, loadRemoteDriverRegistry().get('codex'))
+  if (!probe) throw new Error('CODEX_EXECUTION_NOT_READY')
+  return probe
+}
+
+function checkedCodexProbe(profile: Record<string, unknown>, reg: RemoteDriverRegistryEntry | undefined): RemoteProbeSnapshot | undefined {
   const manifest = profile.execution_manifest
   if (!reg || profile.engine !== 'codex' || profile.driver_id !== reg.driverId ||
-      profile.engine_id !== reg.engineId || manifest?.backendKind !== REMOTE_DRIVER_BACKEND ||
+      profile.engine_id !== reg.engineId || !isRecord(manifest) || manifest.backendKind !== REMOTE_DRIVER_BACKEND ||
       manifest.driverDigest !== reg.driverDigest || manifest.coreDigest !== reg.coreDigest) {
-    throw new Error('CODEX_EXECUTION_NOT_READY')
+    return undefined
   }
   const check = verifyProfileReadyForV4(profile, reg.driverDigest, reg.coreDigest)
   if (!check.ready || check.snapshot.driverId !== reg.driverId || check.snapshot.engineId !== reg.engineId ||
       check.snapshot.driverVersion !== reg.driverVersion || check.snapshot.source !== REMOTE_PROFILE_POLICIES.codex.source) {
-    throw new Error('CODEX_EXECUTION_NOT_READY')
+    return undefined
   }
   return check.snapshot
 }
@@ -129,7 +136,28 @@ export function remoteCodexOptionsForProbe(id: string, raw: unknown): RemoteCode
   }
 }
 
-let codexDriverDigest: string | undefined
+// Legacy app-server offers separated what the CLI observed from what its text-only
+// controller could carry. Only exact twins on a verified V4 transport may lift that
+// old transport ceiling. A plain catalog false with no observation is not eligible.
+export function isLegacyCodexVisionTwin(d: ModelExecutionDescriptor | null): boolean {
+  if (!d || d.placement !== 'remote_pool' || !turnLanePolicy(d.engine).remoteCodexOptions ||
+      d.capabilityProfile.supportsVision || d.capabilityProfile.remote?.observed_vision !== true) return false
+  const base = remoteCodexBaseId(d.canonicalModel)
+  return !!base && base === d.upstreamModelId
+}
+
+/** The receipt is request-scoped and must belong to this exact admitted object.
+ * Neither a cached picker hint nor another generation can authorize an image. */
+export function hasSelectedCodexVision(
+  backend: RemoteExecutionBackend | undefined,
+  verified: RemoteExecutionBackend | undefined,
+): boolean {
+  return !!backend && backend === verified && backend.kind === REMOTE_DRIVER_BACKEND &&
+    backend.driverId === 'codex' && backend.engineId === backend.driverId &&
+    backend.authorityEngine === backend.engineId
+}
+
+let codexDriver: RemoteDriverRegistryEntry | undefined
 
 function intersectRemoteCodexOptions(
   prev: RemoteCodexOptions | undefined,
@@ -146,18 +174,22 @@ function intersectRemoteCodexOptions(
 /** One read for all visible twins. Prefer the intersection of healthy active
  * current-driver profiles so a single degraded, rolling-upgrade, or malformed
  * probe row cannot wipe out the healthy pool's advertised capabilities. */
-export async function readRemoteCodexOptions(pool: Pool, ids: readonly string[]) {
+export async function readRemoteCodexOptions(pool: Pool, ids: readonly string[], onVerifiedVision?: (id: string) => void) {
   const options = new Map<string, RemoteCodexOptions>()
   const twins = ids.filter(id => remoteCodexBaseId(id))
   if (!twins.length) return options
-  codexDriverDigest ??= loadRemoteDriverRegistry().get('codex')?.driverDigest
-  if (!codexDriverDigest) return options
+  codexDriver ??= loadRemoteDriverRegistry().get('codex')
+  if (!codexDriver) return options
   const { rows } = await pool.query<{
     id: string; upstream: string; current_driver: boolean; healthy_active: boolean; probe: unknown
   }>(`SELECT o.canonical_model_id AS id, o.upstream_model_id AS upstream,
             p.execution_manifest->>'driverDigest' = $2 AS current_driver,
             (p.status = 'active' AND n.status = 'active') AS healthy_active,
-            p.probe_snapshot AS probe
+            p.probe_snapshot AS probe, p.engine, p.engine_id, p.driver_id, p.execution_ready,
+            p.verified_fingerprint, p.last_probe_ok_at,
+            jsonb_build_object('backendKind',p.execution_manifest->>'backendKind',
+              'coreDigest',p.execution_manifest->>'coreDigest', 'driverDigest',p.execution_manifest->>'driverDigest',
+              'policySha256',p.execution_manifest->>'policySha256') AS execution_manifest
        FROM remote_model_offers o
        JOIN remote_agent_profiles p ON p.id=o.profile_id
        JOIN remote_agent_nodes n ON n.id=p.node_id
@@ -165,7 +197,7 @@ export async function readRemoteCodexOptions(pool: Pool, ids: readonly string[])
         AND p.engine='codex' AND p.driver_id='codex' AND p.execution_ready
         AND p.execution_manifest->>'backendKind'='remote-driver-v4' AND p.verified_fingerprint IS NOT NULL
         AND p.status IN ('active','degraded') AND p.disabled_by IS DISTINCT FROM 'admin'
-        AND n.status IN ('active','degraded') AND n.disabled_by IS DISTINCT FROM 'admin'`, [twins, codexDriverDigest])
+        AND n.status IN ('active','degraded') AND n.disabled_by IS DISTINCT FROM 'admin'`, [twins, codexDriver.driverDigest])
   const healthyOptions = new Map<string, RemoteCodexOptions>()
   const degradedOptions = new Map<string, RemoteCodexOptions>()
   for (const row of rows) {
@@ -182,6 +214,12 @@ export async function readRemoteCodexOptions(pool: Pool, ids: readonly string[])
       continue
     }
     if (!next) continue
+    if (onVerifiedVision) {
+      // Unlike saved picker defaults, images are a required capability. A single
+      // eligible offer is sufficient; the actual selected lane is rechecked at sign.
+      const probe = checkedCodexProbe({ ...row, probe_snapshot: row.probe }, codexDriver)
+      if (probe?.models.some(m => m.upstreamModelId === row.upstream && m.supportsVision)) onVerifiedVision(row.id)
+    }
     const bucket = row.healthy_active ? healthyOptions : degradedOptions
     bucket.set(row.id, intersectRemoteCodexOptions(bucket.get(row.id), next))
   }

@@ -17,6 +17,7 @@ const LOG_TONE_BY_KIND: Record<ClusterNode["logs"][number]["kind"], SemanticTone
   wake: "running",
   edge: "running",
   steer: "running",
+  webhook: "running",
   silent: "idle",
   system: "idle",
 };
