@@ -488,6 +488,11 @@ export async function shutdown(
   opts?: { keepQueuedTurns?: boolean },
 ): Promise<void> {
   const preserveNativeUsage = this.nativeContext.running
+  // Snapshot before shutdown clears pending RPCs. A queued turn can be
+  // preparing its own replacement, but the old app-server must be idle.
+  const endIdleInput = this.initialized && !this.shuttingDown && !preserveNativeUsage &&
+    !this.pendingNativeCompaction && !this.pendingRetryAbort && !this.currentTurnCompleter &&
+    !this.activeTurnId && !this.pending.size && !this.pendingUserInputs.size
   this.shuttingDown = true
   this.nativeContext.abort(new Error('Native context compaction interrupted'))
   this._preheatGeneration++
@@ -536,6 +541,11 @@ export async function shutdown(
           proc.kill()
         } else {
           killCodexProcessGroup(proc, 'SIGTERM')
+          // Local stdio Codex may wait for EOF after TERM. Half-close only
+          // its input; child close, output drain and escalation stay authoritative.
+          if (endIdleInput && proc.stdin?.writable) {
+            try { proc.stdin.end() } catch { /* keep waiting for close */ }
+          }
         }
       }
       closed = await waitForCloseWithin(

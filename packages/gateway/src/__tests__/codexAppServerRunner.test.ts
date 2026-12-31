@@ -1895,6 +1895,31 @@ describe('runTurn re-attach after respawn (Codex review #019dde20 BLOCKER 1)', (
     await h.cleanup()
   })
 
+  it('ends local idle stdin after TERM but still waits for close, never on a busy or remote process', async () => {
+    for (const mode of ['idle', 'active', 'pending', 'remote', 'throws']) {
+      const h = await makeHarness({ withFakeProc: true })
+      try {
+        const runner = h.runner as any
+        const events: string[] = []
+        if (mode === 'active') runner.activeTurnId = 'ongoing'
+        if (mode === 'pending') runner.pending.set(1, { reject: () => {} })
+        if (mode === 'remote') runner.opts.remote = { stop: async () => {} }
+        Object.assign(runner.proc.stdin, { writable: true, end: () => {
+          events.push(`${h.killSignals.join(',')}:eof`)
+          if (mode === 'throws') throw new Error('pipe already closed')
+        } })
+        const stopping = h.runner.shutdown().then(() => events.push('closed'))
+        await Promise.resolve()
+        assert.deepEqual(events, mode === 'idle' || mode === 'throws' ? ['SIGTERM:eof'] : [])
+        await stopping
+        assert.equal(events.at(-1), 'closed')
+        assert.deepEqual(h.killSignals, ['SIGTERM'])
+      } finally {
+        await h.cleanup()
+      }
+    }
+  })
+
   it('shutdown also clears stdoutBuf (Codex review #019dde20 BLOCKER round 3 — partial-line residue)', async () => {
     // Without this, a proc dying mid-line would leave a fragment like
     // '{"jsonrpc":"2.0",' in the runner-level stdoutBuf. The next proc's

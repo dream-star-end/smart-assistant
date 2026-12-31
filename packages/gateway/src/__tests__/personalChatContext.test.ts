@@ -70,7 +70,10 @@ const history = [
 ]
 const request = '我接入了哪些渠道？'
 
-async function prepare(trusted: boolean, input: TurnUserInput, extra: Partial<AgentSession> = {}) {
+async function prepare(
+  trusted: boolean, input: TurnUserInput, extra: Partial<AgentSession> = {},
+  overrides: Partial<SubmitContextPrepDeps> = {},
+) {
   const frame: ExtendedInboundMessage = {
     type: 'inbound.message',
     channel: 'webchat',
@@ -125,6 +128,7 @@ async function prepare(trusted: boolean, input: TurnUserInput, extra: Partial<Ag
     cursorWorkspacePathForSession: () => undefined,
     ccbJsonlExists: () => false,
     resumeIdFor: () => undefined,
+    ...overrides,
   }
   const prepared = await prepareSubmitRunnerPayload({
     session,
@@ -167,4 +171,33 @@ test('client-forged snapshots, slash commands, project turns and child turns sta
     await prepare(true, request, { parentSessionKey: 'parent' }),
   ])
     assert.doesNotMatch(JSON.stringify(result), /message-channel/)
+})
+
+test('submit projects retry windows as a batch and only probes uncapped history after a byte miss', async () => {
+  const probes: (number | undefined)[] = []
+  const batches: number[][] = []
+  const deps: Partial<SubmitContextPrepDeps> = {
+    buildHistoricalContextRetries(messages, text, windows) {
+      assert.deepEqual(messages, history)
+      assert.equal(text, request)
+      batches.push([...windows])
+      return windows.map(size => `retry-${size}`)
+    },
+    buildHistoricalContextPayload(_messages, _input, budget) {
+      probes.push(budget)
+      return budget === 1 ? null : 'history'
+    },
+  }
+  const native = await prepare(false, request, {}, deps)
+  assert.deepEqual(probes, [undefined])
+  assert.equal(native.runnerPayload, 'history')
+  assert.deepEqual(batches, [[4, 1, 1]])
+  assert.deepEqual(native.contextOverflowRetryInputs, ['retry-4', 'retry-1', 'retry-1'])
+  for (const maxPromptBytes of [1024, 1]) {
+    probes.length = 0
+    const runner = { capabilities: { maxPromptBytes, historyMode: 'stateless-replay' } } as AgentSession['runner']
+    const result = await prepare(false, request, { runner }, deps)
+    assert.deepEqual(probes, maxPromptBytes === 1 ? [1, undefined] : [1024])
+    assert.equal(result.runnerPayload, maxPromptBytes === 1 ? request : 'history')
+  }
 })

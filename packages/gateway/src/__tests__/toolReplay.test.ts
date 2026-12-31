@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
-import { buildHistoricalContextPayload, buildHistoricalContextPrompt } from '../historicalContextPayload.js'
+import { buildHistoricalContextPayload, buildHistoricalContextPrompt, buildHistoricalContextRetries } from '../historicalContextPayload.js'
 import { buildHistoricalContextPrompt as unconfiguredReplay } from '../contracts/replayHistory.js'
 
 const originalGate = process.env.OC_CONTEXT_GOVERNANCE
@@ -125,4 +125,24 @@ test('large batches retain all unique outputs, collapse repeated results and kee
   assert.equal(repeated.split('Repeated output').length - 1, 2 * unique.length)
   assert.ok(repeated.length < baseline.length * 1.25)
   assert.equal(buildHistoricalContextPrompt(unique, current), baseline)
+})
+
+test('one retry projection preserves each planned suffix, including ties, decay and an optimistic tail', () => {
+  const history = [
+    tool(), { role: 'user', text: 'first' }, { role: 'assistant', text: 'prior' },
+    { role: 'user', text: 'second' }, ...duplicates, { role: 'assistant', text: '中🙂!' },
+    { role: 'user', text: current, status: 'sending' },
+  ]
+  const windows = [1_000_000, 5000, 3, 2, 2, 1]
+  for (const flag of ['on', 'off']) {
+    process.env.OC_CONTEXT_GOVERNANCE = `toolReplay=${flag}`
+    const expected = windows.map(size => buildHistoricalContextPrompt(history, current, size))
+    assert.deepEqual(buildHistoricalContextRetries(history, current, windows), expected)
+    assert.deepEqual(buildHistoricalContextRetries(history.slice(-1), current, windows), [])
+    assert.deepEqual(buildHistoricalContextRetries(history, current, []), [])
+    const changed = structuredClone(history)
+    changed[changed.length - 2] = { role: 'assistant', text: 'new' }
+    assert.deepEqual(buildHistoricalContextRetries(changed, current, windows),
+      windows.map(size => buildHistoricalContextPrompt(changed, current, size)))
+  }
 })

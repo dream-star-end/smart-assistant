@@ -12,7 +12,10 @@ import type { AgentSession } from './sessionTypes.js'
 import type { SubmitContextPrepDeps } from './session/submitContextPrep.js'
 import type { TurnPromptProof } from '@openclaude/protocol'
 import { readAssistantTail, readTurnRecallIndex, withAssistantTail } from './assistant/contextPort.js'
-import { attachHistoricalContextImages, buildHistoricalContextPayload, buildHistoricalContextPrompt } from './historicalContextPayload.js'
+import {
+  attachHistoricalContextImages, buildHistoricalContextPayload,
+  buildHistoricalContextPrompt, buildHistoricalContextRetries,
+} from './historicalContextPayload.js'
 import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEfficiencyGuard.js'
 import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { decideEngineCwd } from './engineCwd.js'
@@ -54,6 +57,7 @@ function buildContextPrepDeps(
     isRemoteV4ResumeId,
     parseRemoteV4ResumeId,
     buildHistoricalContextPrompt,
+    buildHistoricalContextRetries,
     buildHistoricalContextPayload,
     prepareEfficiencyTurnNote: note ? () => note : prepareEfficiencyTurnNote,
     getResumeMapId: (key) => host._resumeMap.get(key),

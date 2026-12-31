@@ -208,7 +208,7 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
 
   const spawns: string[][] = []
   const methods: string[] = []
-  let fakePid = 50_000
+  const inputs: PassThrough[] = []
   const runner = new CodexAppServerRunner({
     sessionKey: `agent:main:webchat:dm:${randomUUID()}`,
     agentId: 'main',
@@ -222,7 +222,6 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
   r.getSpawnFn = () => (_bin: string, args: string[]) => {
     spawns.push([...args])
     const proc = Object.assign(new EventEmitter(), {
-      pid: ++fakePid,
       killed: false,
       exitCode: null as number | null,
       signalCode: null as NodeJS.Signals | null,
@@ -237,6 +236,8 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
         return true
       },
     })
+    // No fake numeric pid: process-group signaling must only reach the test double.
+    inputs.push(proc.stdin)
     let buf = ''
     let activeThread = 'thr-1'
     let turnSeq = 0
@@ -294,13 +295,18 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
     assert.ok(!spawns[1]!.includes('agents.enabled=false'))
     assert.ok(methods.includes('thread/resume'))
 
+    assert.deepEqual(inputs.map(s => s.writableEnded), [true, false])
+
     // Turn 3: consecutive Ultra -> reuses warm multi-agent process without respawn
     await runner.submit('second ultra', randomUUID(), { effort: 'ultra', team: true })
     assert.equal(spawns.length, 2)
 
+    assert.deepEqual(inputs.map(s => s.writableEnded), [true, false])
+
     // Turn 4: back to max -> respawns with native multi-agent switches disabled
     await runner.submit('back to max', randomUUID())
     assert.equal(spawns.length, 3)
+    assert.deepEqual(inputs.map(s => s.writableEnded), [true, true, false])
     assert.ok(spawns[2]!.includes('agents.enabled=false'))
     assert.ok(spawns[2]!.includes('features.multi_agent=false'))
     assert.ok(spawns[2]!.includes('features.multi_agent_v2=false'))

@@ -28,6 +28,33 @@ function fitRowsToPromptByteBudget(
       })),
       promptUserText,
     )
+  // Only the built-in JSON renderer guarantees that adding a row increases
+  // the byte count. Custom renderers retain the exact legacy call sequence.
+  if (renderJsonPrompt === renderHistoricalContextJsonPrompt) {
+    // A JSON string needs at least one UTF-8 byte per input UTF-16 unit.
+    // Exclude impossible rows before probing (an older tool may be huge).
+    let first = rows.length
+    let remaining = maxPromptBytes - promptUserText.length
+    while (first > 0 && rows[first - 1]!.text.length <= remaining) {
+      remaining -= rows[--first]!.text.length
+    }
+    let lo = first
+    let hi = rows.length
+    let best: string | null = null
+    // Probe the entire possible suffix first: usually all of it fits.
+    let start = lo
+    while (lo < hi) {
+      const candidate = render(rows.slice(start))
+      if (Buffer.byteLength(candidate, 'utf8') <= maxPromptBytes) {
+        best = candidate
+        hi = start
+      } else {
+        lo = start + 1
+      }
+      start = Math.floor((lo + hi) / 2)
+    }
+    return best
+  }
   let selected: Array<{ role: ModelHistorySemanticRole; text: string }> = []
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const candidate = [rows[index]!, ...selected]
@@ -52,30 +79,19 @@ function truncateHistoryBody(body: string, maxHistoryChars: number | undefined):
   return `[Earlier history remains stored and can be retrieved when needed.]\n${body.slice(start)}`
 }
 
-export function buildHistoricalContextPromptWithRenderer(
-  messages: unknown[],
-  currentUserText: string,
-  renderJsonPrompt: HistoricalJsonPromptRenderer,
-  maxHistoryChars?: number,
-  maxPromptBytes?: number,
-  includeCurrentUserText = true,
-  options?: ReplayOptions,
-): string | null {
-  const promptUserText = includeCurrentUserText ? currentUserText : ''
+function replayRows(messages: unknown[], currentUserText: string, options?: ReplayOptions) {
   const trimmed = trimTrailingCurrentUserMessages(messages, currentUserText)
   const projected = projectModelHistoryForReplay(trimmed, { recentFullTurns: 2 })
-  const rows = options?.foldRepeatedToolOutputs ? foldRepeatedToolOutputs(projected) : projected
-  if (rows.length === 0) return null
-  if (
-    typeof maxPromptBytes === 'number' &&
-    Number.isSafeInteger(maxPromptBytes) &&
-    maxPromptBytes > 0
-  ) {
-    return fitRowsToPromptByteBudget(rows, maxPromptBytes, promptUserText, renderJsonPrompt)
-  }
-  const rawBody = rows
+  return options?.foldRepeatedToolOutputs ? foldRepeatedToolOutputs(projected) : projected
+}
+
+function replayBody(rows: ReturnType<typeof replayRows>) {
+  return rows
     .map((message) => `${modelHistoryRoleLabel(message.role)}: ${message.text}`)
     .join('\n\n')
+}
+
+function renderTextReplay(rawBody: string, promptUserText: string, maxHistoryChars?: number) {
   const body = truncateHistoryBody(rawBody, maxHistoryChars)
   return [
     '<openclaude_previous_context>',
@@ -87,6 +103,40 @@ export function buildHistoricalContextPromptWithRenderer(
     promptUserText,
     '</current_user_message>',
   ].join('\n')
+}
+
+// The planner varies only the final suffix length. Never cache history
+// across submissions, or allow a retry window to change the hot-turn cutoff.
+export function buildHistoricalContextRetries(
+  messages: unknown[], currentUserText: string, windows: readonly number[], options?: ReplayOptions,
+): string[] {
+  if (!windows.length) return []
+  const rows = replayRows(messages, currentUserText, options)
+  if (!rows.length) return []
+  const body = replayBody(rows)
+  return windows.map(chars => renderTextReplay(body, currentUserText, chars))
+}
+
+export function buildHistoricalContextPromptWithRenderer(
+  messages: unknown[],
+  currentUserText: string,
+  renderJsonPrompt: HistoricalJsonPromptRenderer,
+  maxHistoryChars?: number,
+  maxPromptBytes?: number,
+  includeCurrentUserText = true,
+  options?: ReplayOptions,
+): string | null {
+  const promptUserText = includeCurrentUserText ? currentUserText : ''
+  const rows = replayRows(messages, currentUserText, options)
+  if (rows.length === 0) return null
+  if (
+    typeof maxPromptBytes === 'number' &&
+    Number.isSafeInteger(maxPromptBytes) &&
+    maxPromptBytes > 0
+  ) {
+    return fitRowsToPromptByteBudget(rows, maxPromptBytes, promptUserText, renderJsonPrompt)
+  }
+  return renderTextReplay(replayBody(rows), promptUserText, maxHistoryChars)
 }
 
 export function buildHistoricalContextPrompt(
