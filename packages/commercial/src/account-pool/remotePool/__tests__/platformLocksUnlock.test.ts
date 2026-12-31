@@ -166,6 +166,29 @@ function makeMockPlacementPool(args: {
 }
 
 describe('OCV5-890 Wave 3: platformLocksUnlock', () => {
+  it('keeps fixed AGY products unselectable even without a base catalog, without rewriting the probe', () => {
+    for (const upstreamModelId of ['gemini-pro-orchestrator', 'gemini-pro-orchestrator-neon']) {
+      const probedModel = Object.freeze({
+        upstreamModelId, supportedEfforts: Object.freeze(['low', 'medium', 'high']),
+        defaultEffort: 'medium', supportsVision: true,
+      })
+      for (const baseCapabilityProfile of [null, { reasoning: { supported: [] } }, { reasoning: { supported: ['high'] } }]) {
+        const profile = computeRemoteCapabilityProfileFromProbe({ catalogEngine: 'antigravity', baseCapabilityProfile, probedModel })
+        assert.deepEqual(profile.reasoning.supported, [])
+        assert.equal(profile.reasoning.codex_model_default, null)
+        assert.equal(profile.supports_vision, true)
+      }
+      assert.deepEqual(probedModel.supportedEfforts, ['low', 'medium', 'high'])
+      assert.deepEqual(computeRemoteCapabilityProfileFromProbe({
+        catalogEngine: 'antigravity', upstreamModelId,
+      }).reasoning.supported, [])
+    }
+    const selectable = computeRemoteCapabilityProfileFromProbe({
+      catalogEngine: 'antigravity', probedModel: { upstreamModelId: 'gemini-helium-high', supportedEfforts: ['high', 'xhigh'] },
+    })
+    assert.deepEqual(selectable.reasoning.supported, ['high', 'xhigh'])
+  })
+
   it('preserves real probed vision, efforts, and adaptive thinking for remote ccb and antigravity', () => {
     const ccbRich = computeRemoteCapabilityProfileFromProbe({
       catalogEngine: 'ccb',

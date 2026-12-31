@@ -1,4 +1,5 @@
 import type { RemoteCcTarget, CodexLaneSpec } from '@openclaude/gateway/cc5-container-runtime'
+import { antigravityCanonicalModelForUpstream, modelReasoningPolicy } from '@openclaude/protocol'
 import { REMOTE_BRAIN_ENGINES, REMOTE_BRAIN_ENGINE_GROK_BUILD } from '../platformDefaults.js'
 import { rankWRH, healthWeight } from './policy/select.js'
 
@@ -616,12 +617,18 @@ export interface PreheatRemotePoolSessionOptions {
 const NO_DEFAULT_VISION_CATALOG_ENGINES = new Set(['grok', 'ccb', 'antigravity'])
 const NO_DEFAULT_THINKING_CATALOG_ENGINES = new Set(['ccb', 'antigravity'])
 export function computeRemoteCapabilityProfileFromProbe(input: {
+  readonly upstreamModelId?: string
   readonly catalogEngine: string; readonly baseCapabilityProfile?: Record<string, any> | null; readonly probedModel?: Record<string, any> | null
 }) {
   const { catalogEngine, baseCapabilityProfile, probedModel } = input
+  // A fixed product has no effort selector, even before a local catalog row
+  // exists. Do not rewrite raw observations or the verified node fingerprint.
+  const canonical = catalogEngine === 'antigravity'
+    ? antigravityCanonicalModelForUpstream(input.upstreamModelId ?? probedModel?.upstreamModelId) : null
+  const fixed = canonical !== null && modelReasoningPolicy(canonical).supported.length === 0
   const baseEfforts = Array.isArray(baseCapabilityProfile?.reasoning?.supported) ? (baseCapabilityProfile!.reasoning.supported as string[]) : null
   const probedEfforts = Array.isArray(probedModel?.supportedEfforts) ? (probedModel!.supportedEfforts as string[]) : null
-  const resolvedEfforts = baseEfforts && probedEfforts ? baseEfforts.filter((e) => probedEfforts.includes(e)) : (baseEfforts ?? probedEfforts)
+  const resolvedEfforts = fixed ? [] : baseEfforts && probedEfforts ? baseEfforts.filter((e) => probedEfforts.includes(e)) : (baseEfforts ?? probedEfforts)
   const isCcb = catalogEngine === 'ccb'
   const isCodex = catalogEngine === 'codex'
   const supportsVision = probedModel?.supportsVision === true ? baseCapabilityProfile?.supports_vision !== false : !NO_DEFAULT_VISION_CATALOG_ENGINES.has(catalogEngine)

@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.canonical import filter_args_by_schema, remote_canonical_sha256, strict_json
 from core.contract import (
     IDENT_RE,
+    MAX_LINE_BYTES,
     MAX_TOOLS_PER_CATALOG,
     TOOL_ALIAS_RE,
     get_driver_contract_entry,
@@ -336,6 +337,50 @@ def _reset_turn_counters(state: Dict[str, Any], turn_seq: int, cmd_id: str) -> N
     state["trailingError"] = None
     state["terminalEmittedForSeq"] = None
     state["emittedThinkingByStep"] = {}
+    state["answerPrefix"] = _answer_prefix("")
+
+
+# A recovered suffix travels twice in one worker line (security + presentation).
+# Even worst-case JSON escapes must leave space for native state and the envelope.
+_MAX_RECOVERY_CHARS = MAX_LINE_BYTES // 16
+_ANSWER_BLOCK_CHARS = 64
+
+
+def _answer_prefix(text: str, previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    # nativeState round-trips through JSON on each worker call. Keep only a
+    # fixed-block fingerprint and the incomplete block (<64 chars) in flight.
+    # The blocks are independent of how the CLI split the stream into deltas.
+    chars = (previous["chars"] if previous else 0) + len(text)
+    digest = bytes.fromhex(previous["digest"]) if previous else b""
+    pending = previous["tail"] + text if previous else text
+    end = len(pending) - len(pending) % _ANSWER_BLOCK_CHARS
+    for i in range(0, end, _ANSWER_BLOCK_CHARS):
+        block = pending[i:i + _ANSWER_BLOCK_CHARS]
+        digest = hashlib.sha256(digest + block.encode("utf-8")).digest()
+    return {"chars": chars, "digest": digest.hex(), "tail": pending[end:]}
+
+
+def _result_suffix(state: Dict[str, Any], frame: Dict[str, Any], result: Dict[str, Any]) -> str:
+    prefix = state.get("answerPrefix")
+    response = result.get("response")
+    if not (
+        prefix and state.get("activeTurn") and not state.get("pendingInterruptCommandId")
+        and type(frame.get("turnSeq")) is int and frame["turnSeq"] == state.get("activeTurnSeq")
+        and result.get("conversation_id") == state.get("sessionId")
+        and state.get("firstOwnStepIndex") is not None and not result.get("error")
+        and isinstance(response, str) and prefix["chars"] < len(response) <= _MAX_RECOVERY_CHARS
+        and response.strip()
+    ):
+        return ""
+    offset = prefix["chars"]
+    if _answer_prefix(response[:offset]) != prefix:
+        return ""
+    return response[offset:]
+
+
+def _emit_answer(text: str, events: List[Dict[str, Any]], presentation: List[Dict[str, Any]]) -> None:
+    events.append({"kind": "textDelta", "channel": "answer", "delta": text})
+    presentation.append({"kind": "text_delta", "text": text})
 
 
 def _normalize_turn_content(raw_content: Any) -> Tuple[List[str], List[Dict[str, Any]]]:
@@ -639,6 +684,8 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
         )
 
     elif kind == "interrupt":
+        # The acknowledgement can precede a late SUCCESS frame.
+        state.pop("answerPrefix", None)
         state["pendingInterruptCommandId"] = cmd_id
         lines.append(json.dumps({"op": "interrupt", "commandId": cmd_id}, separators=(",", ":")))
 
@@ -781,6 +828,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
         if state.get("terminalEmittedForSeq") != tseq and state.get("activeTurn"):
             sess_id = state.get("sessionId") or "unknown"
             term_id = _turn_terminal_id(state, str(sess_id), tseq)
+            state.pop("answerPrefix", None)
             state["activeTurn"] = False
             state["terminalEmittedForSeq"] = tseq
             status = "interrupted" if ev == "host_turn_interrupted" else "error"
@@ -884,6 +932,16 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
         if first_own is not None and type(sidx) is int and sidx < first_own:
             return {"securityEvents": security_events, "presentation": presentation, "controlReplies": control_replies, "nextNativeState": state}
 
+        # Do not infer a new answer from replayed history, even if it has usage.
+        # Keep the existing stream and accounting untouched if ownership is unclear.
+        if stype in ("user_input", "agent_response") and not (
+            type(frame.get("turnSeq")) is int and frame["turnSeq"] == state.get("activeTurnSeq")
+            and scid and scid == state.get("sessionId")
+            and type(sidx) is int and first_own is not None and first_own >= 0
+            and (sidx == first_own if stype == "user_input" else sidx > first_own)
+        ):
+            state.pop("answerPrefix", None)
+
         if stype == "agent_response":
             emitted_map = dict(state.get("emittedThinkingByStep") or {})
             step_key = str(sidx) if type(sidx) is int else "_step"
@@ -915,8 +973,14 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
             txt_out = step.get("text_delta")
             if isinstance(txt_out, str) and txt_out:
                 state["trailingError"] = None
-                security_events.append({"kind": "textDelta", "channel": "answer", "delta": txt_out})
-                presentation.append({"kind": "text_delta", "text": txt_out})
+                prefix = state.get("answerPrefix")
+                if prefix:
+                    size = prefix["chars"] + len(txt_out)
+                    if size <= _MAX_RECOVERY_CHARS:
+                        state["answerPrefix"] = _answer_prefix(txt_out, prefix)
+                    else:
+                        state.pop("answerPrefix", None)
+                _emit_answer(txt_out, security_events, presentation)
             usage = step.get("usage")
             seen_steps = list(state.get("seenUsageSteps") or [])
             if sstate == "DONE" and isinstance(usage, dict) and sidx not in seen_steps:
@@ -935,8 +999,13 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                 tseq_cur = int(frame.get("turnSeq") or state.get("activeTurnSeq") or 1)
                 sess_cur = str(state.get("sessionId") or scid or "unknown")
                 term_scope = _turn_terminal_id(state, sess_cur, tseq_cur)
-                step_tag = str(sidx) if type(sidx) is int and sidx >= 0 else str(len(seen_steps))
-                sample_id = f"{term_scope}-s{step_tag}"[:128]
+                # Legacy -sN can be an arrival count, not a real CLI step. Only
+                # -step-N is an ordering signal. Never truncate into another
+                # sample (or the terminal id) when the scope fills the ID budget.
+                tag = f"step-{sidx}" if type(sidx) is int and sidx >= 0 else f"s{len(seen_steps)}"
+                sample_id = f"{term_scope}-{tag}"
+                if len(sample_id) > 128:
+                    sample_id = "agy-" + remote_canonical_sha256(sample_id)
                 security_events.append(
                     {
                         "kind": "usage",
@@ -1054,10 +1123,14 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
         else:
             status = "error"
 
-        state["activeTurn"] = False
-        state["terminalEmittedForSeq"] = tseq
         if status == "success":
             need(bool(state.get("turnSawUsage")), "AGY_USAGE_MISSING")
+            suffix = _result_suffix(state, frame, res)
+            if suffix:
+                _emit_answer(suffix, security_events, presentation)
+        state.pop("answerPrefix", None)
+        state["activeTurn"] = False
+        state["terminalEmittedForSeq"] = tseq
         counters = {
             "input_tokens": int(state.get("turnInput") or 0),
             "output_tokens": int(state.get("turnOutput") or 0),
@@ -1118,21 +1191,29 @@ def _normalize_probed_models(raw_models: Any) -> List[Dict[str, Any]]:
             seen.add(vid)
             spec = MODEL_SPECS.get(vid, {})
             raw_effs = item.get("efforts")
-            if isinstance(raw_effs, list) and len(raw_effs) > 0:
+            family = _strip_effort_suffix(vid)
+            sibling_effs = observed_family_efforts.get(family, set())
+            if not spec and family == "gemini-helium":
+                # resolve_cli_model only selects an observed suffix, not a
+                # level advertised on a bare ID without the corresponding model.
+                efforts = [e for e in VALID_EFFORTS if e in sibling_effs]
+                if isinstance(raw_effs, list) and raw_effs:
+                    efforts = [e for e in efforts if e in raw_effs]
+            elif isinstance(raw_effs, list) and len(raw_effs) > 0:
                 efforts = [str(e) for e in raw_effs]
             else:
                 base_effs = list(spec.get("efforts") or ["low", "medium", "high"])
-                sibling_effs = observed_family_efforts.get(_strip_effort_suffix(vid), set())
                 merged = set(base_effs) | sibling_effs
                 efforts = [e for e in VALID_EFFORTS if e in merged] or ["low", "medium", "high"]
             inferred_default = _extract_effort_suffix(vid)
-            default_eff = str(spec.get("default") or inferred_default or ("medium" if "medium" in efforts else efforts[0]))
+            fallback = "high" if family == "gemini-helium" and "high" in efforts else "medium"
+            default_eff = spec.get("default") or inferred_default or fallback
             models.append(
                 {
                     "upstreamModelId": vid,
                     "displayName": str(item.get("displayName") or spec.get("display") or vid),
                     "supportedEfforts": efforts,
-                    "defaultEffort": default_eff if default_eff in efforts else efforts[0],
+                    "defaultEffort": default_eff if default_eff in efforts else next(iter(efforts), None),
                     "supportsAdaptiveThinking": True,
                     "supportsVision": not vid.startswith("gpt-oss"),
                 }
