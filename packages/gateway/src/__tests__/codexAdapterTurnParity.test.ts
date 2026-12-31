@@ -200,6 +200,51 @@ function blockKinds(events: EngineEvent[]): string[] {
 // ── tests ─────────────────────────────────────────────────────────────────
 
 describe("CodexAdapter — 握手 / thread lifecycle", () => {
+  test("only a settled local parent retires for Ultra; no extra billing, same thread on the next turn", async () => {
+    const prior = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS;
+    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = "1";
+    const ultra = { effort: "ultra", team: false } as const;
+    const h = makeHarness({ model: "gpt-6.3-astra-400k", effortLevel: "xhigh" });
+    try {
+      const first = beginTurn(h, { requestId: "regular" });
+      await waitForRequest(h, "turn/start");
+      const old = h.proc();
+      const signals = closeOnSignal(old);
+      assert.equal(h.adapter.retireIdleForTurn(ultra), undefined);
+      assert.deepEqual(signals, []);
+      old.notify("turn/completed", { threadId: "thr-new-1", turn: { id: "turn-1", status: "completed" } });
+      await first.submitted;
+      assert.equal((await first.summary)?.isError, false);
+      const before = h.billing.length;
+      assert.equal(h.adapter.retireIdleForTurn("team-mode-prefer-delegate"), undefined);
+      const closing = h.adapter.retireIdleForTurn(ultra);
+      assert.ok(closing);
+      await closing;
+      assert.deepEqual(signals, ["SIGTERM"]);
+      assert.equal(h.billing.length, before);
+      assert.deepEqual(h.exits, []);
+      assert.equal(h.adapter.nativeSessionId, "thr-new-1");
+      assert.equal(h.spawnCalls.length, 1);
+      const next = beginTurn(h, { requestId: "ultra", collabAgentPolicy: ultra });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const resume = await waitForRequest(h, "thread/resume");
+      assert.equal((resume.params as Record<string, unknown>).threadId, "thr-new-1");
+      const start = await waitForRequest(h, "turn/start");
+      assert.equal((start.params as Record<string, unknown>).effort, "ultra");
+      assert.equal(h.spawnCalls.length, 2);
+      assert.ok(h.spawnCalls[1].args.includes("agents.enabled=true"));
+      closeOnSignal(h.proc());
+      h.proc().notify("turn/completed", { threadId: "thr-new-1", turn: { id: "turn-1", status: "completed" } });
+      await next.submitted;
+      assert.equal((await next.summary)?.isError, false);
+      assert.equal(h.adapter.retireIdleForTurn(ultra), undefined);
+    } finally {
+      if (prior === undefined) Reflect.deleteProperty(process.env, "OC_SELFHOST_ENGINE_LOCAL_TURNS");
+      else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = prior;
+      await h.adapter.shutdown();
+    }
+  });
+
   test("首 turn:spawn argv + initialize 握手 + thread/start → session_id 上报", async () => {
     const h = makeHarness();
     const turn = beginTurn(h, { requestId: "req-hs" });

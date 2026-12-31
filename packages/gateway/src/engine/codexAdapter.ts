@@ -610,6 +610,12 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
     return this.kernel.preheat()
   }
 
+  retireIdleForTurn(policy: NonNullable<TurnParams['collabAgentPolicy']>): Promise<void> | undefined {
+    if (this._executionTarget.kind !== 'local' || this._activeTurn || this._interrupting ||
+        (this._routeTurn && !this._routeTurn.parser.finalized)) return
+    return this.kernel.retireIdleForTurn?.(policy)
+  }
+
   private createTurnContext(params: TurnParams) {
     const ctx: CodexTurnContext = {
       ...(params.requestId ? { requestId: params.requestId } : {}),

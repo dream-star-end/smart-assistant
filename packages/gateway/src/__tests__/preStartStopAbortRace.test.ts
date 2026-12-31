@@ -30,6 +30,7 @@ Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_MASTER_BASE_URL')
 Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN')
 
 const {
+  getSessionsDb,
   insertQueuedTurnDispatch,
   cancelQueuedTurnDispatchExact,
   getTurnDispatchByDispatchId,
@@ -173,6 +174,72 @@ async function createQueuedDispatch(peerId: string, cmid: string) {
 }
 
 describe('OCV5-934: pre-start & retry-backoff Stop durable convergence', () => {
+  for (const outcome of ['continue', 'stop', 'queued-cancel', 'retirement-error', 'replacing'] as const) {
+    test(`idle retirement overlaps SQLite reservation without delaying the inbox CAS: ${outcome}`, async () => {
+      const captured = makeAckingSink()
+      setV3MasterSinkSingleton(captured.sink)
+      const peerId = `wsess-idle-retire-${outcome}`
+      const cmid = `m-idle-retire-${outcome}`
+      const ctx = await createQueuedDispatch(peerId, cmid)
+      const sm = new SessionManager(makeConfig())
+      const db = await getSessionsDb()
+      let drained = false
+      const runner = new FakeRunner(r => {
+        assert.equal(drained, true, 'no engine dispatch before closing the old process')
+        r.text('ok')
+        r.result()
+      })
+      const session = makeSession(runner, peerId)
+      ;(sm as unknown as { sessions: Map<string, AgentSession> }).sessions.set(session.sessionKey, session)
+      const counter = () => db.prepare('SELECT last_reserved_turn FROM session_turn_counters WHERE session_id = ?').get(session.sessionKey)
+      let before: unknown
+      let during: unknown
+      let inbox: string | undefined
+      let calls = 0
+      const adapter = session.runner
+      Object.defineProperty(adapter, 'executionTarget', { value: { kind: 'local' } })
+      Object.assign(adapter, {
+        async retireIdleForTurn() {
+          calls++
+          before = counter()
+          if (outcome === 'queued-cancel') await cancelQueuedTurnDispatchExact(ctx)
+          // The first immediate permits EOF to flush, the second observes
+          // committed reservation while the close barrier is still held.
+          await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)))
+          during = counter()
+          inbox = (await getTurnDispatchByDispatchId(ctx.dispatchId, 1))?.state
+          if (outcome === 'stop') sm.interruptClientTurn(session.sessionKey, cmid)
+          if (outcome === 'replacing') session._replacing = true
+          if (outcome === 'retirement-error') throw new Error('simulated drain failure')
+          drained = true
+        },
+      })
+      try {
+        await sm.submit(session, 'go', () => {}, undefined, undefined, 'a'.repeat(32), 'b'.repeat(32), undefined, {
+          // This CCB-backed fixture exercises the generic reservation hook;
+          // real Codex Ultra transition and grant checks live in the adapter suite.
+          dispatchContext: ctx, collabAgentPolicy: 'team-mode-prefer-delegate',
+          replayLifecycle: { clientMessageId: cmid, onStart() {}, onBeforeRelease() {}, onEnd() {} },
+        })
+        await sm.awaitPendingPersistence()
+        assert.equal(calls, 1)
+        assert.equal(before, undefined)
+        assert.deepEqual(during, { last_reserved_turn: 1 })
+        assert.equal(inbox, outcome === 'queued-cancel' ? 'rejected' : 'running')
+        assert.equal(runner.submittedInputs.length, outcome === 'continue' ? 1 : 0)
+        const row = await getTurnDispatchByDispatchId(ctx.dispatchId, 1)
+        assert.equal(row?.state, outcome === 'queued-cancel' ? 'rejected' : 'terminal')
+        assert.equal(captured.payloads.length, outcome === 'queued-cancel' ? 0 : 1)
+        if (outcome === 'continue') assert.equal(captured.payloads[0]!.text, 'ok')
+        else if (outcome !== 'queued-cancel') {
+          assert.equal(captured.payloads[0]!.errorCode, outcome === 'stop' ? 'USER_CANCELLED' : 'SYSTEM_INTERRUPT')
+        }
+      } finally {
+        setV3MasterSinkSingleton(null)
+      }
+    })
+  }
+
   test('Phase 2 Stop during submit pre-start prep persists USER_CANCELLED tape, closes inbox terminal, and never calls engine', async () => {
     const captured = makeAckingSink('acked')
     setV3MasterSinkSingleton(captured.sink)

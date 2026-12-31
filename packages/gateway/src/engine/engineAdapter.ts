@@ -226,6 +226,10 @@ export interface EngineAdapter extends EventEmitter, EngineRouteSetters {
     model?: string
     effort?: string
   }): Promise<void> | Promise<string | undefined>
+  /** Optional early disposal of an incompatible, idle local process. Never
+   * starts an engine, changes a grant or replaces submit-time validation.
+   * Undefined means no work. The caller owns the drain until completion. */
+  retireIdleForTurn?(policy: CollabAgentPolicy): Promise<void> | undefined
   submitTurn(params: TurnParams): EngineTurnRun
   /** Only the explicit browser Stop may use reason='user'; automatic timeout,
    * quota and recovery interrupts default to system. */

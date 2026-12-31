@@ -1,5 +1,6 @@
 import { codexTransportSettings } from '../settings/toolProcesses.js'
-import { supportsLocalUltra } from './nativeAdmission.js'
+import { allowsLocalUltraNativeMultiAgent, supportsLocalUltra } from './nativeAdmission.js'
+import { managedProcessFor } from './codexManagedTurn.js'
 import {
   readLatestCodexNativeHandoff,
   abortableDelay,
@@ -60,6 +61,7 @@ import { type ClassifiedErrorCode, classifyCodexTurnError, classifyRunError } fr
 import { withCodexTurnTrace } from '../telemetry/relayBindings.js'
 import {
   isPersistentTurn,
+  isUltraTurn,
   type AutomaticRetryState,
   type CollabAgentPolicy,
   type NativeModelHandoffArtifact,
@@ -799,7 +801,7 @@ export class CodexAppServerRunner extends EventEmitter {
   async setGoalState(goal: GoalStateSnapshot | null): Promise<void> {
     this.platformGoalInitialized = true
     this.platformGoal = goal ? structuredClone(goal) : null
-    if (this.proc && this.attached && this.threadId && this.activeTurnId === null) {
+    if (!this.idleRetirement && this.proc && this.attached && this.threadId && this.activeTurnId === null) {
       await this.syncPlatformGoal()
     }
   }
@@ -937,6 +939,7 @@ export class CodexAppServerRunner extends EventEmitter {
   async compactForHandoff(): Promise<NativeModelHandoffArtifact> {
     // A remote thread's rollout lives on the node; there is no local artifact to export.
     if (this.opts.remote) throw new Error('CODEX_REMOTE_COMPACTION_UNSUPPORTED')
+    if (this.idleRetirement) throw new Error('CODEX_NATIVE_COMPACTION_BUSY')
     if (this.processing || this.currentTurnCompleter || this.pendingNativeCompaction || this.compactPrivacyPreparing) throw new Error('CODEX_NATIVE_COMPACTION_BUSY')
     if (this._preheatPromise) {
       await this._preheatPromise.catch(() => {})
@@ -1162,7 +1165,47 @@ export class CodexAppServerRunner extends EventEmitter {
     })
   }
 
+  private idleRetirement?: Promise<void>
+
+  /** Only the ordinary → Ultra mismatch on a settled personal parent. No
+   * speculative start, no policy promotion. prepareTurn still decides again
+   * from the actual queued turn after the reserve and Stop fences. */
+  retireIdleForTurn(policy: CollabAgentPolicy): Promise<void> | undefined {
+    if (!isEngineLocalTurnExempt() || this.opts.agentId !== 'main' || !isUltraTurn(policy) ||
+        this.opts.remote || this.opts.hermeticNoTools || managedProcessFor(this) ||
+        this.spawnedNativeMultiAgent !== false || this.spawnedAdvisorReadOnly !== false ||
+        this.advisorReadOnly || this.consultTurnBinding || this.pendingConsultRespawn ||
+        !allowsLocalUltraNativeMultiAgent({
+          model: this.opts.model, ultra: true, delegationDepth: this.opts.delegationDepth,
+          assistantOrchestrator: isRegisteredAssistantOrchestrator(this.opts.sessionKey),
+        })) return
+    if (!this.proc || this.proc.killed || this.proc.exitCode !== null || this.proc.signalCode !== null ||
+        !this.initialized || !this.attached || !this.threadId || this._unannouncedPreheatThread ||
+        this._preheatedSignature !== null || this._preheatPromise || this._spawnPromise ||
+        this.processing || this.queue.length || this.idleRetirement || this.shuttingDown ||
+        this.staleProcGeneration || this.recycleInflight || this.currentTurnCompleter ||
+        this.activeTurnId || this.activeTurnTotal || this.pending.size || this.pendingUserInputs.size ||
+        this.inflightItemHandlers.size || this.pendingStartInterrupt || this.pendingRetryAbort ||
+        this.pendingNativeCompaction || this.compactPrivacyPreparing || this.nativeContext.running ||
+        this.nativeDelegation?.children.hasUnsettledChildren) return
+
+    const drain = this.shutdown({ keepQueuedTurns: true }).finally(() => {
+      this.idleRetirement = undefined
+      void this.drain()
+    })
+    this.idleRetirement = drain
+    return drain
+  }
+
   shutdown(opts?: { keepQueuedTurns?: boolean }): Promise<void> {
+    if (this.idleRetirement) {
+      // Teardown joins the same close barrier, but still owns cancellation
+      // of any work queued after the idle snapshot.
+      if (!opts?.keepQueuedTurns) {
+        for (const turn of this.queue.splice(0)) turn.reject(new Error('CodexAppServerRunner shutdown'))
+      }
+      return this.idleRetirement
+    }
     return shutdownImpl.call(this as unknown as CodexRpcTransportHost, opts)
   }
 
@@ -1174,7 +1217,7 @@ export class CodexAppServerRunner extends EventEmitter {
   // ─── internals ────────────────────────────────
 
   private async drain(): Promise<void> {
-    if (this.processing || this.shuttingDown) return
+    if (this.processing || this.shuttingDown || this.idleRetirement) return
     const turn = this.queue.shift()
     if (!turn) return
     this.processing = true
@@ -1340,6 +1383,7 @@ export class CodexAppServerRunner extends EventEmitter {
   /** Prepare only process + fresh thread. Never resume/compact/turn/start.
    * A speculative thread remains volatile until a real turn claims it. */
   async preheat(): Promise<void> {
+    if (this.idleRetirement) return
     if (this._preheatPromise) return this._preheatPromise
     if (this.processing || this.queue.length || this._preheatedSignature !== null) return
     const generation = this._preheatGeneration
