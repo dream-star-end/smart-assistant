@@ -61,17 +61,16 @@ function rankSkills(catalog: RecallCatalog, query: string) {
   const applies = skillApplicability(query)
   const skills: Hit[] = []
   const deadline = performance.now() + 5
-  // Stop fuzzy scoring on budget exhaustion, not exact lookups. A named
-  // authorized topic must not disappear just because it follows the roots.
+  // The deadline only gates fuzzy nominations. A cold first block must not
+  // hide a named or positively scoped skill later in the bounded catalog.
   let fuzzy = true
   for (const [i, row] of skillCandidates(catalog).entries()) {
     if (fuzzy && i && i % 32 === 0 && performance.now() >= deadline) fuzzy = false
     const { name, description } = row
     if (!/^[\p{L}\d_-]{2,96}$/u.test(name)) continue
     const explicit = words.has(name.toLowerCase()) || (/\p{Script=Han}/u.test(name) && subject.includes(name.toLowerCase()))
-    if (!explicit && !fuzzy) continue
     const scope = explicit ? undefined : applies(description, row.learned)
-    if (scope === false) continue
+    if (scope === false || (!explicit && !fuzzy && scope !== true)) continue
     const rank = explicit ? 1000 : (scope ? 8 : 0) + score(`${name} ${description.slice(0, 220)}`)
     if (rank >= 6) skills.push({ score: rank, line: skillLine(row) })
   }
