@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import inspect
 import ipaddress
 import json
 import os
@@ -521,6 +522,51 @@ def build_bundle_payload(
     return payload
 
 
+def select_guard_controllers(base_root, primary, required):
+    """Also embedded in the node installer. Only entry zero can admit new work."""
+    if not isinstance(required, list) or not all(
+        isinstance(d, str) and re.fullmatch(r"[0-9a-f]{64}", d) for d in [primary, *required]
+    ):
+        raise ValueError("Invalid drain controller digest")
+    # The outgoing primary covers admissions racing the master's binding snapshot.
+    pins = list(dict.fromkeys([primary, *required]))
+    if len(pins) > 8:
+        raise RuntimeError("Too many live drain controllers; refusing guard rotation")
+
+    def entry(digest):
+        return {"path": str(base_root / digest / "core/controller.py"), "sha256": digest}
+
+    def verified_mtime(digest):
+        directory = base_root / digest
+        controller = directory / "core/controller.py"
+        for path in (directory, directory / "core", controller):
+            st = path.lstat()
+            kind = stat.S_ISREG if path == controller else stat.S_ISDIR
+            if not kind(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+                raise ValueError("Unsafe drain controller")
+        if (st.st_nlink != 1 or st.st_size > 262144
+                or hashlib.sha256(controller.read_bytes()).hexdigest() != digest):
+            raise ValueError("Invalid drain controller file")
+        return st.st_mtime_ns
+
+    for digest in pins[1:]:
+        try:
+            verified_mtime(digest)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"Unverified live drain controller {digest[:12]}; refusing guard rotation") from exc
+    # Legacy installs and rollbacks: use installation time, not the hash's lexical rank.
+    recent = []
+    for sibling in base_root.iterdir():
+        if sibling.name in pins or not re.fullmatch(r"[0-9a-f]{64}", sibling.name):
+            continue
+        try:
+            recent.append((verified_mtime(sibling.name), sibling.name))
+        except (OSError, ValueError):
+            continue
+    pins.extend(digest for _, digest in sorted(recent, reverse=True)[:8 - len(pins)])
+    return [entry(digest) for digest in pins]
+
+
 def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str, Any]:
     """Install a content-addressed v4 bundle into an isolated local directory (empty-dir verification)."""
     ctrl_sha = str(payload["controllerSha256"])
@@ -528,6 +574,7 @@ def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str
     for p in (base_root.resolve(), bundle_root, bundle_root / "core", bundle_root / "drivers"):
         p.mkdir(mode=0o755, parents=True, exist_ok=True)
         os.chmod(p, 0o755)
+    controllers = select_guard_controllers(base_root.resolve(), ctrl_sha, payload.get("drainControllers", []))
     for rel, spec in sorted(payload["files"].items()):
         dst = bundle_root / rel
         raw = base64.b64decode(spec["b64"], validate=True)
@@ -559,7 +606,7 @@ def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str
             "sourceIps": payload["sourceIps"],
             "sshPort": guard_port,
             "rootPrefix": f"{home_dir}/oc-remotedrv-",
-            "controllers": [{"path": str(bundle_root / "core" / "controller.py"), "sha256": ctrl_sha}],
+            "controllers": controllers,
             "os": "darwin",
             "pythonPath": py_path,
         }
@@ -572,7 +619,7 @@ def install_bundle_locally(payload: Dict[str, Any], base_root: Path) -> Dict[str
             "sourceIps": payload["sourceIps"],
             "sshPort": guard_port,
             "rootPrefix": f"{home_dir}/oc-remotedrv-",
-            "controllers": [{"path": str(bundle_root / "core" / "controller.py"), "sha256": ctrl_sha}],
+            "controllers": controllers,
         }
     guard_path = bundle_root / "core" / "guard.json"
     guard_path.write_text(json.dumps(guard_cfg, indent=2) + "\n", encoding="utf-8")
@@ -648,7 +695,7 @@ def ensure_host_exec_keydir(key_dir: Path, key_id: str) -> Dict[str, str]:
     }
 
 
-REMOTE_INSTALL_SCRIPT = r"""
+REMOTE_INSTALL_SCRIPT = inspect.getsource(select_guard_controllers) + r"""
 import base64, hashlib, ipaddress, json, os, pathlib, platform, pwd, re, shutil, stat, subprocess, sys, tempfile
 
 req = json.loads(sys.stdin.read())
@@ -753,6 +800,8 @@ else:
 
 base_root = pathlib.Path("/opt/openclaude/remote-driver")
 bundle_root = base_root / ctrl_sha
+base_root.mkdir(mode=0o755, parents=True, exist_ok=True)
+controllers = select_guard_controllers(base_root, ctrl_sha, req.get("drainControllers", []))
 for p in (pathlib.Path("/opt"), pathlib.Path("/opt/openclaude"), base_root, bundle_root, bundle_root / "core", bundle_root / "drivers"):
     p.mkdir(mode=0o755, parents=True, exist_ok=True)
     os.chown(p, 0, 0)
@@ -777,18 +826,6 @@ for rel, spec in sorted(files.items()):
 
 actual_ctrl_sha = hashlib.sha256((bundle_root / "core/controller.py").read_bytes()).hexdigest()
 assert actual_ctrl_sha == ctrl_sha, f"Controller sha mismatch: {actual_ctrl_sha} != {ctrl_sha}"
-
-controllers = [{"path": str(bundle_root / "core/controller.py"), "sha256": ctrl_sha}]
-for sibling in sorted(base_root.iterdir(), reverse=True):
-    if sibling.name == ctrl_sha or not sibling.is_dir() or len(sibling.name) != 64:
-        continue
-    old_ctrl = sibling / "core/controller.py"
-    if old_ctrl.is_file() and not old_ctrl.is_symlink():
-        old_sha = hashlib.sha256(old_ctrl.read_bytes()).hexdigest()
-        if old_sha == sibling.name:
-            controllers.append({"path": str(old_ctrl), "sha256": old_sha})
-    if len(controllers) >= 8:
-        break
 
 guard_cfg = {
     "version": 4,
@@ -1136,6 +1173,8 @@ def main() -> int:
     )
     parser.add_argument("--ssh-user", default="box")
     parser.add_argument("--source-ip", action="append", default=[], help="Allowed master client IP(s)")
+    parser.add_argument("--drain-controller-sha256", action="append", default=[],
+                        help="Required outgoing/live v4 controller for stop proofs only")
     parser.add_argument("--additional-master", action="append", type=json.loads, default=[],
                         help="Independent execution master JSON: publicKey and literal sourceIps")
     parser.add_argument("--key-dir", default="/etc/openclaude/remote-pool-keys")
@@ -1176,6 +1215,7 @@ def main() -> int:
         probe_public_key=probe_pubkey,
     )
 
+    payload["drainControllers"] = args.drain_controller_sha256
     if args.local_root:
         local_res = install_bundle_locally(payload, Path(args.local_root))
         print(json.dumps(local_res, indent=2))

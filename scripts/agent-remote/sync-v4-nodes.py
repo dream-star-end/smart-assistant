@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -88,6 +89,7 @@ def compute_node_config_stamp(node: Dict[str, Any]) -> str:
     port = int(node.get("port") or 22)
     guard_port = _resolve_guard_ssh_port(node, port)
     material = {
+        "drainPinPolicy": 1,
         "host": str(node.get("host") or "").strip(),
         "port": port,
         "guardSshPort": guard_port,
@@ -234,6 +236,32 @@ def _default_installer_runner(cmd: List[str]) -> Tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def selfhost_drain_pins(host: str, port: int, user: str) -> List[str]:
+    """Pin the immutable target of every unreleased v4 binding, including unknown.
+
+    Do not use the node's current controller column: a reconnect or node change
+    must not redirect an older generation's stop proof. No credentials leave PG.
+    """
+    query = """
+        SELECT DISTINCT b.recovery_spec#>>'{spec,controllerSha256}'
+        FROM remote_agent_bindings b
+        JOIN remote_agent_nodes n ON n.id=b.node_id
+        WHERE b.remote_protocol_version=4 AND b.state<>'released'
+          AND COALESCE(b.recovery_spec#>>'{sshTarget,host}', n.ssh_host)=:'host'
+          AND COALESCE(b.recovery_spec#>>'{sshTarget,port}', n.ssh_port::text)=:'port'
+          AND COALESCE(b.recovery_spec#>>'{sshTarget,user}', n.ssh_user)=:'user'
+        ORDER BY 1;
+    """
+    cmd = ["/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql",
+           "-XAtqw", "-v", "ON_ERROR_STOP=1", "-d", "openclaude_v5_selfhost",
+           "-v", f"host={host}", "-v", f"port={port}", "-v", f"user={user}"]
+    result = subprocess.run(cmd, input=query, text=True, capture_output=True, timeout=10, check=True)
+    pins = result.stdout.splitlines()
+    if not all(re.fullmatch(r"[0-9a-f]{64}", item) for item in pins):
+        raise RuntimeError("Missing or invalid live v4 controller digest")
+    return pins
+
+
 def sync_nodes(
     config_path: Path,
     state_path: Path,
@@ -244,6 +272,7 @@ def sync_nodes(
     installer_runner: Optional[InstallerRunner] = None,
     agent_remote_dir: Optional[Path] = None,
     installer_path: Path = INSTALL_V4_NODE_PATH,
+    drain_pin_reader: Optional[Callable[[str, int, str], List[str]]] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     if not config_path.is_file():
         return 0, {"ok": True, "skipped": "config_not_found", "results": []}
@@ -358,6 +387,18 @@ def sync_nodes(
 
         try:
             cmd = build_install_command(node, installer_path=installer_path)
+            # Keep the prior primary even if another lane starts after the snapshot.
+            pins = []
+            if (prev_entry.get("host") == host and prev_entry.get("port") == port
+                    and prev_entry.get("sshUser") == ssh_user and prev_entry.get("controllerSha256")):
+                pins.append(prev_entry["controllerSha256"])
+            if drain_pin_reader:
+                pins.extend(drain_pin_reader(host, port, ssh_user))
+            if not all(isinstance(d, str) and re.fullmatch(r"[0-9a-f]{64}", d) for d in pins):
+                raise ValueError("Invalid prior controller digest")
+            for digest in dict.fromkeys(pins):
+                if digest != stamp_info["controllerSha256"]:
+                    cmd.extend(["--drain-controller-sha256", digest])
         except ValueError as exc:
             has_failures = True
             results.append({
@@ -366,6 +407,13 @@ def sync_nodes(
                 "status": "failed",
                 "ok": False,
                 "error": str(exc),
+            })
+            continue
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            has_failures = True
+            results.append({
+                "label": label, "host": host, "status": "failed", "ok": False,
+                "error": "Live drain controllers unverified; previous guard retained",
             })
             continue
 
@@ -478,6 +526,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         node_filter=args.node.strip() or None,
         force=bool(args.force),
         dry_run=bool(args.dry_run),
+        drain_pin_reader=selfhost_drain_pins if Path("/var/lib/openclaude-v5-selfhost").is_dir() else None,
     )
 
     if summary.get("skipped") == "config_not_found":
