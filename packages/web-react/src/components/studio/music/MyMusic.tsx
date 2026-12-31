@@ -2,7 +2,7 @@
 // dialog. An upload needs the uploader's statement that they own the music or are licensed to use
 // it; the statement (and an optional note, e.g. a contract number) is stored with the track.
 
-import { Upload, X } from 'lucide-react'
+import { LockKeyhole, Upload, X } from 'lucide-react'
 import { useState } from 'react'
 
 import {
@@ -19,7 +19,11 @@ import { TrackRow } from './TrackRow'
 import { usePagedSearch } from './usePagedSearch'
 import type { Preview } from './usePreview'
 
-const NO_QUERY: MusicQuery = {}
+const FILTERS = [
+  [undefined, '全部'],
+  ['user-upload', '我上传的'],
+  ['user-generated', '我生成的'],
+] as const
 
 function UploadDialog(props: { auth: AuthSession; onClose: () => void; onDone: () => void }) {
   const toast = useToast()
@@ -110,6 +114,27 @@ function UploadDialog(props: { auth: AuthSession; onClose: () => void; onDone: (
   )
 }
 
+export function UploadMusic(props: { auth: AuthSession; onDone: () => void }) {
+  const [uploading, setUploading] = useState(false)
+  return (
+    <>
+      <button type="button" className="st-btn st-mine-upload" onClick={() => setUploading(true)}>
+        <Upload /> 上传音乐
+      </button>
+      {uploading && (
+        <UploadDialog
+          auth={props.auth}
+          onClose={() => setUploading(false)}
+          onDone={() => {
+            setUploading(false)
+            props.onDone()
+          }}
+        />
+      )}
+    </>
+  )
+}
+
 export function MyMusic(props: {
   auth: AuthSession
   providerId: string
@@ -118,66 +143,79 @@ export function MyMusic(props: {
   preview: Preview
   onUse: (track: MusicTrack) => void
   onFocus: (track: MusicTrack) => void
+  onReset: () => void
   onError: (err: unknown) => void
 }) {
-  const [uploading, setUploading] = useState(false)
-  const search = usePagedSearch(props.auth, props.providerId, NO_QUERY, props.onError)
+  const [origin, setOrigin] = useState<MusicQuery['origin']>()
+  return (
+    <div className="st-lib st-mine">
+      <div className="st-row st-lib-count">
+        <fieldset className="st-mine-filters min-w-0" aria-label="曲目来源">
+          {FILTERS.map(([value, label]) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={origin === value}
+              onClick={() => setOrigin(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </fieldset>
+        <span className="st-cap st-mine-private ml-auto inline-flex items-center gap-1.5">
+          <LockKeyhole size={13} /> 仅自己可见
+        </span>
+      </div>
+      <MyTracks {...props} key={origin ?? 'all'} origin={origin} />
+    </div>
+  )
+}
+
+function MyTracks(
+  props: Parameters<typeof MyMusic>[0] & {
+    origin: MusicQuery['origin']
+  },
+) {
+  const query: MusicQuery = props.origin ? { origin: props.origin } : {}
+  const search = usePagedSearch(props.auth, props.providerId, query, props.onError, props.onReset)
   const tracks = search.tracks
   return (
-    <div className="st-lib">
-      <div className="st-row st-lib-count">
-        <span className="st-cap">
-          你上传过的音乐在所有项目里都能用。只上传你拥有或已获授权的音乐。
-        </span>
-        <span style={{ flex: 1 }} />
+    <div className="st-col st-lib-list" aria-busy={search.loading}>
+      {search.failed ? (
+        <button type="button" className="st-btn st-lib-next" onClick={search.reload}>
+          重新加载
+        </button>
+      ) : tracks?.length === 0 ? (
+        <div className="st-card st-lib-empty st-cap">
+          {props.origin === 'user-generated'
+            ? '还没有生成过音乐。完成后，可以在这里跨项目使用。'
+            : props.origin === 'user-upload'
+              ? '还没有上传过音乐。只上传你拥有或已获授权的音乐。'
+              : '你上传和生成的音乐会出现在这里，在所有项目中都能使用。'}
+        </div>
+      ) : null}
+      {(tracks ?? []).map((t) => (
+        <TrackRow
+          key={t.id}
+          track={t}
+          playing={props.preview.playing === t.previewSha}
+          loading={props.preview.loading === t.previewSha}
+          inUse={props.inUseSha === t.previewSha}
+          busy={props.busy}
+          onPlay={() => props.preview.toggle(t.previewSha)}
+          onUse={() => props.onUse(t)}
+          onFocus={() => props.onFocus(t)}
+        />
+      ))}
+      {search.next ? (
         <button
           type="button"
-          className="st-btn st-btn-primary st-btn-sm"
-          onClick={() => setUploading(true)}
+          className="st-btn st-lib-next"
+          disabled={search.loadingMore}
+          onClick={search.more}
         >
-          <Upload />
-          上传音乐
+          {search.loadingMore ? '加载中…' : '再看 20 首'}
         </button>
-      </div>
-      <div className="st-col st-lib-list" aria-busy={tracks === null}>
-        {tracks?.length === 0 ? (
-          <div className="st-card st-lib-empty st-cap">
-            还没有上传过音乐。上传后可以在任何项目里用作配乐。
-          </div>
-        ) : null}
-        {(tracks ?? []).map((t) => (
-          <TrackRow
-            key={t.id}
-            track={t}
-            playing={props.preview.playing === t.previewSha}
-            loading={props.preview.loading === t.previewSha}
-            inUse={props.inUseSha === t.previewSha}
-            busy={props.busy}
-            onPlay={() => props.preview.toggle(t.previewSha)}
-            onUse={() => props.onUse(t)}
-            onFocus={() => props.onFocus(t)}
-          />
-        ))}
-        {search.next ? (
-          <button
-            type="button"
-            className="st-btn st-lib-next"
-            disabled={search.loadingMore}
-            onClick={search.more}
-          >
-            {search.loadingMore ? '加载中…' : '再看 20 首'}
-          </button>
-        ) : null}
-      </div>
-      {uploading ? (
-        <UploadDialog
-          auth={props.auth}
-          onClose={() => setUploading(false)}
-          onDone={() => {
-            setUploading(false)
-            search.reload()
-          }}
-        />
       ) : null}
     </div>
   )

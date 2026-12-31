@@ -207,6 +207,8 @@ export type AppChatViewportProps = {
   gatePhase: ComponentProps<typeof AgentGate>["phase"];
   onGateOpen: () => void;
   onGateCheck: () => void;
+  awaitingOwner?: boolean;
+  coldHistory?: boolean;
   loadingHistory: boolean;
   historySurface: "skeleton" | "error" | "empty" | "messages";
   slowHistory: boolean;

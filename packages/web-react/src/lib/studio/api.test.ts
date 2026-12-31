@@ -113,3 +113,14 @@ describe('studioApi.uploadAsset (OCV5-593 FE-2c)', () => {
     expect(studioErrorText(new Error('net'))).toBe('网络异常，请稍后再试')
   })
 })
+
+test('my music forwards a source filter on each result page, not on the combined list', async () => {
+  const fetchSpy = vi.fn(async (_url: string) => Response.json({ tracks: [], next: null }))
+  vi.stubGlobal('fetch', fetchSpy)
+  await studioApi.musicSearch(auth, 'music-mine', { origin: 'user-generated', cursor: 'next page' })
+  await studioApi.musicSearch(auth, 'music-mine', {})
+  const urls = fetchSpy.mock.calls.map(([url]) => new URL(url, 'https://example.invalid'))
+  expect(urls[0]?.searchParams.get('origin')).toBe('user-generated')
+  expect(urls[0]?.searchParams.get('cursor')).toBe('next page')
+  expect(urls[1]?.searchParams.has('origin')).toBe(false)
+})

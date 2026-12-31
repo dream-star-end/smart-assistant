@@ -18,7 +18,8 @@ import { type AudioEnvelopeAnalysis, analyzeAudioEnvelope } from './compose/anal
 import { STUDIO_UPLOAD_MAX_BYTES, type StudioHttpDeps, enrichCreativeCapabilities } from './studioCapabilities.js'
 import { getStudioVoiceService, parseVoiceSearchQuery } from './voices/index.js'
 import { audioDurationMs } from './music/audioLength.js'
-import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
+import { parseMusicQuery } from './httpContext.js'
+import { MEDIA_KINDS, MEDIA_SELECTION_KEYS } from './providers/types.js'
 import { enqueueWorkflowRun } from './workflow/runner.js'
 import {
   type StudioWorkflowStore,
@@ -158,33 +159,6 @@ async function readSniffedUpload(req: IncomingMessage, allowedMimes?: ReadonlySe
   const data = Buffer.concat(chunks)
   if (!sniff(data)) throw new HttpError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'content does not match its type')
   return { mime, data }
-}
-
-function parseMusicQuery(params: URLSearchParams): MusicQuery {
-  const num = (k: string, lo: number, hi: number) => {
-    const v = params.get(k)
-    if (v === null || v === '') return undefined
-    const x = Number(v)
-    if (!Number.isFinite(x) || x < lo || x > hi) throw new HttpError(400, 'BAD_REQUEST', `${k} must be ${lo}..${hi}`)
-    return x
-  }
-  const list = (k: string) => {
-    const v = params.get(k)
-    return v ? v.split(',').map((s) => s.trim()).filter((s) => s && s.length <= 20).slice(0, 12) : undefined
-  }
-  const vocals = params.get('vocals')
-  return {
-    ...(params.get('text') ? { text: params.get('text')!.slice(0, 100) } : {}),
-    ...(list('moods') ? { moods: list('moods') } : {}),
-    ...(list('genres') ? { genres: list('genres') } : {}),
-    ...(num('bpmMin', 20, 300) !== undefined ? { bpmMin: num('bpmMin', 20, 300) } : {}),
-    ...(num('bpmMax', 20, 300) !== undefined ? { bpmMax: num('bpmMax', 20, 300) } : {}),
-    ...(num('minSec', 0, 1800) !== undefined ? { minSec: num('minSec', 0, 1800) } : {}),
-    ...(num('maxSec', 0, 1800) !== undefined ? { maxSec: num('maxSec', 0, 1800) } : {}),
-    ...(vocals === 'true' || vocals === 'false' ? { vocals: vocals === 'true' } : {}),
-    ...(num('limit', 1, 50) !== undefined ? { limit: num('limit', 1, 50) } : {}),
-    ...(params.get('cursor') ? { cursor: params.get('cursor')!.slice(0, 32) } : {}),
-  }
 }
 
 async function loadProjectView(studio: StudioHttpDeps, uid: string, projectId: string): Promise<Record<string, unknown> | null> {
@@ -741,7 +715,7 @@ export function makeStudioInternalHandler(deps: StudioInternalDeps): StudioInter
     const tracker = deps.tracker ?? deps.studio?.tracker ?? defaultCutoverInFlightTracker
 
     try {
-      let identity
+      let identity: Awaited<ReturnType<typeof verifyRequest>>
       try {
         identity = await verifyRequest(req, ctx)
       } catch (err) {

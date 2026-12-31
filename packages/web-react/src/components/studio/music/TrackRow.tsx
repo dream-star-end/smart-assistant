@@ -1,7 +1,7 @@
 // OCV5-593 FE-5 one track in a music list (d10 / m06): play / pause, a waveform, length and BPM,
 // the licence badge, moods, and "用在这支片". BPM and moods that are guesses say so.
 
-import { Check, Loader2, Pause, Play, Quote, ShieldCheck } from 'lucide-react'
+import { Check, Loader2, Pause, Play, Quote, ShieldCheck, Sparkles, Upload } from 'lucide-react'
 
 import { type MusicTrack, licenseLabel, mmss } from '../../../lib/studio/music'
 import { Waveform } from '../Waveform'
@@ -28,9 +28,13 @@ export function TrackRow(props: {
 }) {
   const t = props.track
   const guessed = t.metadata.moods === 'guessed'
+  const generated = t.origin === 'user-generated'
+  const mine = generated || t.origin === 'user-upload'
+  const Source = generated ? Sparkles : Upload
+  const project = t.sourceProjectTitle?.trim()
   return (
     <div
-      className={`st-card st-track${props.inUse ? ' in-use' : ''}`}
+      className={`st-card st-track${mine ? (generated ? ' st-generated' : ' st-upload') : ''}${props.inUse ? ' in-use' : ''}`}
       data-testid="music-track"
       onMouseEnter={props.onFocus}
       onFocus={props.onFocus}
@@ -47,8 +51,11 @@ export function TrackRow(props: {
       <div className="st-track-name">
         <b>{t.title}</b>
         <span className="st-cap">
-          {t.artist ? `${t.artist} · ` : ''}
-          {t.origin === 'user-upload' ? '我的音乐' : `精选 · ${originLabel(t.origin)}`}
+          {mine
+            ? project
+              ? `来自「${project}」`
+              : '我的音乐'
+            : `${t.artist ? `${t.artist} · ` : ''}精选 · ${originLabel(t.origin)}`}
         </span>
       </div>
       <div className={`st-track-wave${props.playing ? ' on' : ''}`} aria-hidden="true">
@@ -57,28 +64,37 @@ export function TrackRow(props: {
       </div>
       <div className="st-track-meta st-cap">
         <b className="tnum">{mmss(t.durationMs === null ? null : t.durationMs / 1000)}</b>
-        <span className="tnum">{t.bpm === null ? 'BPM 未知' : `${Math.round(t.bpm)} BPM`}</span>
+        {(!mine || t.bpm !== null) && (
+          <span className="tnum">{t.bpm === null ? 'BPM 未知' : `${Math.round(t.bpm)} BPM`}</span>
+        )}
       </div>
-      <div className="st-track-tags">
-        <LicenseBadge license={t.license} />
-        {t.moods.slice(0, 3).map((m) => (
-          <span key={m} className="st-chip">
-            {m}
-          </span>
-        ))}
-        {guessed ? (
-          <span
-            className="st-chip st-chip-warn"
-            title="这批曲目没有试听过，情绪是按曲名和配器推测的"
-          >
-            情绪为推测
-          </span>
-        ) : null}
-      </div>
+      {mine ? (
+        <span className="st-track-tags st-cap st-track-origin items-center">
+          <Source size={15} />
+          {generated ? '我生成的' : '我上传的'}
+        </span>
+      ) : (
+        <div className="st-track-tags">
+          <LicenseBadge license={t.license} />
+          {t.moods.slice(0, 3).map((m) => (
+            <span key={m} className="st-chip">
+              {m}
+            </span>
+          ))}
+          {guessed ? (
+            <span
+              className="st-chip st-chip-warn"
+              title="这批曲目没有试听过，情绪是按曲名和配器推测的"
+            >
+              情绪为推测
+            </span>
+          ) : null}
+        </div>
+      )}
       {props.inUse ? (
         <span className="st-chip st-chip-agent st-track-use">
           <Check />
-          已用在这支片
+          {mine ? '已用于本片' : '已用在这支片'}
         </span>
       ) : (
         <button

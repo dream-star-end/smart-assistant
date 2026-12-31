@@ -1837,6 +1837,41 @@ async function preloadLazyPanels() {
 }
 
 describe('Aurora v5 — P7 最小路由', () => {
+  test('同步历史期间仅可编辑：不误发、保留光标和草稿，完成后手动发送', async () => {
+    window.history.replaceState({}, '', '/s/webhist01')
+    let finish!: (value: ReturnType<typeof okJson>) => void
+    const pending = new Promise<ReturnType<typeof okJson>>((resolve) => { finish = resolve })
+    const base = routedFetchTwoSessions()
+    fetchMock = vi.fn(async (url: string, init?: RequestInit) =>
+      /\/api\/sessions\/webhist01(?:\?|$)/.test(String(url))
+        ? pending
+        : (base as unknown as (url: string, init?: RequestInit) => Promise<unknown>)(url, init),
+    ) as unknown as FetchMock
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+    render(<App />)
+    await screen.findByLabelText('正在加载会话历史')
+    const ta = screen.getByLabelText('消息输入框') as HTMLTextAreaElement
+    expect(ta).toBeEnabled()
+    ta.focus()
+    fireEvent.change(ta, { target: { value: '周报草稿' } })
+    ta.setSelectionRange(2, 2)
+    const send = () => screen.getByRole('button', { name: '发送' })
+    expect(send()).toBeDisabled()
+    expect(screen.getByTestId('history-sync-status').textContent).toBe('正在同步历史消息')
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    fireEvent.click(send())
+    expect(ta).toHaveValue('周报草稿')
+    await act(async () => { finish(okJson(HIST_DETAIL)); await pending })
+    await screen.findByText('历史答复正文')
+    expect(screen.queryByTestId('history-sync-status')).toBeNull()
+    expect(screen.getByLabelText('消息输入框')).toBe(ta)
+    expect(ta).toHaveFocus()
+    expect(ta.selectionStart).toBe(2)
+    expect(ta).toHaveValue('周报草稿')
+    expect(send()).toBeEnabled()
+    expect(screen.queryByText('周报草稿', { selector: ':not(textarea)' })).toBeNull()
+  })
+
   test('boot 深链列表迟到前点新建：保持空白草稿，不被目标会话抢回', async () => {
     window.history.replaceState({}, '', '/s/webhist01')
     let resolveList!: (value: ReturnType<typeof okJson>) => void

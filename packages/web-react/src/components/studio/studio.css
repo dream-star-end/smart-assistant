@@ -427,8 +427,9 @@ output.st-chip{height:auto;min-height:22px;padding-block:3px;white-space:normal;
 @keyframes st-spin{to{transform:rotate(360deg)}}
 .st-spin{animation:st-spin .9s linear infinite}
 @media (prefers-reduced-motion:reduce){.st-spin{animation:none}}
-.st-music-head{flex-wrap:wrap;gap:12px}
-.st-music-tabs button{display:inline-flex;align-items:center;gap:6px}
+.st-board-music .st-board-scroll{container:music / inline-size}
+.st-board-head.st-music-head{display:flex;gap:12px}
+.st-music-tabs button{border-radius:9px}
 .st-music-tabs svg{width:14px;height:14px}
 .st-tab-off{height:18px;font-size:10.5px}
 .st-lib{display:flex;flex-direction:column;gap:12px}
@@ -501,27 +502,29 @@ output.st-chip{height:auto;min-height:22px;padding-block:3px;white-space:normal;
 @media (max-width:1100px){
 .st-board-music{flex-direction:column;overflow-y:auto}
 .st-board-music .st-music-side{width:auto;border-left:0;border-top:1px solid var(--border)}
+}
+@container music (width < 760px){
 .st-lib-more{grid-template-columns:1fr 1fr}
 .st-lib-ranges{grid-column:1 / -1}
 .st-track{grid-template-columns:34px minmax(0,1fr) 84px auto}
 .st-track-wave{display:none}
 .st-track-tags{grid-column:2 / 4}
 }
-@media (max-width:767px){
+@container music (width < 550px){
 .st-show-sm{display:inline-flex}
 .st-music-tabs{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
-.st-music-tabs button{justify-content:center;padding-inline:6px;gap:4px}
+.st-music-tabs button{justify-content:center;padding-inline:3px;gap:4px}
+.st-board-music :is(.st-btn,.st-music-tabs button,.st-mine-filters button,.st-music-link){min-height:44px}
 .st-music-tabs svg{display:none}
 .st-music-tabs .st-tab-off{padding:0 5px;font-size:10px;height:16px}
-.st-board-head.st-music-head{display:flex}
 .st-music-head .st-title{display:none}
 .st-search{min-width:0;flex-basis:100%}
 .st-lib-more{display:none;grid-template-columns:1fr}
 .st-lib-more.open{display:grid}
-.st-track{grid-template-columns:30px minmax(0,1fr) auto;gap:8px 10px;padding:10px 12px}
-.st-track-play{width:30px;height:30px}
+.st-track{grid-template-columns:44px minmax(0,1fr) auto;gap:6px 10px;padding:10px}
+.st-track-play{width:44px;height:44px}
 .st-track-meta{grid-column:2;grid-row:2;flex-direction:row;gap:8px}
-.st-track-wave{display:block;grid-column:1 / -1;grid-row:3;height:20px}
+.st-track-wave{display:block;grid-column:1/-1;grid-row:3}
 .st-track-tags{grid-column:1 / 3;grid-row:4}
 .st-track-use{grid-column:3;grid-row:4;justify-self:end}
 .st-edit-grid{grid-template-columns:1fr}
@@ -533,4 +536,27 @@ output.st-chip{height:auto;min-height:22px;padding-block:3px;white-space:normal;
 .st-edit-stage .st-track-play{background:var(--st-agent);color:var(--accent-fg)}
 .st-tempo{text-align:left}
 @media (max-width:1100px){.st-board-music .st-board-main,.st-board-music .st-board-scroll{flex:none;overflow:visible}}
-@media (max-width:480px){.st-music-tabs .st-tab-off{width:6px;height:6px;padding:0;font-size:0;overflow:hidden;background:var(--faint)}}
+@container music (width < 400px){.st-music-tabs .st-tab-off{width:6px;height:6px;padding:0;font-size:0;overflow:hidden;background:var(--faint)}}
+.st-mine-filters button,.st-music-link{padding:6px 9px;border-radius:8px;color:var(--accent)}
+.st-mine-filters button[aria-pressed=false]{color:var(--muted)}
+.st-mine-filters button[aria-pressed=true]{background:var(--accent-soft)}
+.st-mine .st-track{padding:14px 0;background:none;border:0;border-top:1px solid var(--border);border-radius:0;box-shadow:none}
+.st-mine .st-track-play{width:44px;height:44px;border-radius:10px;background:linear-gradient(145deg,var(--accent-soft),var(--accent));color:var(--fg)}
+.st-mine .st-upload .st-track-play{background:linear-gradient(30deg,var(--warning),var(--warning-soft))}
+.st-mine .st-track-play svg{width:30px;height:30px;border-radius:50%;padding:8px;background:var(--surface)}
+.st-mine .st-track-use{min-height:34px;border-radius:10px}
+.st-music-draft textarea{resize:vertical;background:none;outline:none}
+.st-music-actions .st-btn:disabled{background:var(--hover);color:var(--muted);opacity:1}
+@container music (width >= 560px){
+.st-mine .st-track{grid-template-columns:44px minmax(0,1.3fr) minmax(0,1fr) auto auto auto}
+.st-mine .st-track-wave{display:block}
+.st-mine .st-track-tags{grid-column:auto}
+}
+@container music (width < 560px){
+.st-mine .st-track{grid-template-columns:44px minmax(0,1fr) auto;gap:4px 8px}
+.st-mine .st-track-meta{grid-area:1/3;justify-self:end}
+.st-mine .st-track-tags{grid-area:2/2}
+.st-mine .st-track-use{grid-area:2/3;min-height:44px}
+.st-music-draft textarea{font-size:16px}
+.st-music-actions .st-cap{width:100%}
+}

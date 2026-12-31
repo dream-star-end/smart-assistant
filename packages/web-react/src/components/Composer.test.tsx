@@ -395,6 +395,40 @@ describe("Composer Stop ownership", () => {
   });
 });
 
+describe("会话草稿与历史同步", () => {
+  test("准备期间只放开正文，不响应 Enter 或自动重放；就绪后只接收一次手动提交", () => {
+    const send = vi.fn((_text: string) => true);
+    const { rerender } = render(<Composer draftKey="cold-check" disabled draftOnly onSend={send} />);
+    const ta = screen.getByLabelText("消息输入框");
+    expect(ta).toBeEnabled();
+    fireEvent.change(ta, { target: { value: "只留在本会话" } });
+    fireEvent.keyDown(ta, { key: "Enter" });
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    rerender(<Composer draftKey="cold-check" draftOnly onSend={send} />);
+    fireEvent.keyDown(ta, { key: "Enter" });
+    expect(send).not.toHaveBeenCalled();
+    rerender(<Composer draftKey="cold-check" onSend={send} />);
+    expect(send).not.toHaveBeenCalled();
+    expect(ta).toHaveValue("只留在本会话");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toBe("只留在本会话");
+  });
+
+  test("切换会话不串草稿，不会把同步时按下的发送加入队列", () => {
+    const send = vi.fn();
+    const { rerender } = render(<Composer draftKey="cold-one" busy draftOnly onSend={send} />);
+    const ta = screen.getByLabelText("消息输入框");
+    fireEvent.change(ta, { target: { value: "会话一的草稿" } });
+    fireEvent.keyDown(ta, { key: "Enter" });
+    rerender(<Composer draftKey="cold-two" onSend={send} />);
+    expect(ta).toHaveValue("");
+    rerender(<Composer draftKey="cold-one" onSend={send} />);
+    expect(ta).toHaveValue("会话一的草稿");
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
 describe("Composer 输入无障碍", () => {
   test("textarea 可用消息输入框标签取到", () => {
     render(<Composer onSend={() => {}} />);

@@ -331,7 +331,7 @@ export function LegacyStudioWorkspace(props: StudioWorkspaceProps & { onSwitchWo
       case 'music':
         return (
           <MusicPage
-            onGenerate={providers.creative ? () => openFlow({ tools: { kind: 'music', prompt: '' } }) : undefined}
+            onGenerate={providers.creative ? (prompt) => openFlow({ tools: { kind: 'music', prompt } }) : undefined}
             auth={auth}
             view={view}
             providers={providers}

@@ -1,9 +1,9 @@
 // OCV5-593 FE-5 配乐 (mockups d10–d13 / m06; user 2026-10-23 20:52: build it to these). Music comes
 // from sources under the shared provider interface (OCV5-591 M1): 我的音乐 (the user's own tracks),
-// 免版权曲库 (the hand-verified catalog) and AI 生成 (only a slot, not configured). Choosing a track
+// 免版权曲库 (the hand-verified catalog) and AI 生成 (draft, then confirm in creative tools). Choosing a track
 // makes it the project's soundtrack (a free music take); the editor then cuts it into the film.
 
-import { FolderHeart, Library, Loader2, Scissors, Sparkles } from 'lucide-react'
+import { FolderHeart, Info, Library, Loader2, Scissors, Sparkles } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 
 import { kindView } from '../../../hooks/useStudioProviders'
@@ -25,23 +25,57 @@ import { Timeline } from '../Timeline'
 import { LibrarySearch } from '../music/LibrarySearch'
 import { LicenseCard } from '../music/LicenseCard'
 import { MusicEditor } from '../music/MusicEditor'
-import { MyMusic } from '../music/MyMusic'
+import { MyMusic, UploadMusic } from '../music/MyMusic'
+import { cacheDraft, readDraft } from '../directorDraft'
+import { layoutKey } from '../StudioCanvasLayout'
+import { projectBlockReason } from '../StudioFlowFields'
 import { usePreview } from '../music/usePreview'
 
 type Tab = 'mine' | 'catalog' | 'ai'
 
-export function MusicPage(props: {
+interface MusicPageProps {
   auth: AuthSession
   view: StudioProjectView
   providers: ProvidersView
-  onGenerate?: () => void
+  onGenerate?: (prompt: string) => void
   onOpenShot: (shotId: string) => void
   onReload?: () => Promise<void> | void
-}) {
-  const { auth, view } = props
+}
+
+export function MusicPage(props: MusicPageProps) {
+  const { epoch, token } = props.auth.snapshot()
+  const scope = layoutKey(token, props.view.project.id)
+  return (
+    <ProjectMusic
+      key={`${epoch}:${scope ?? props.view.project.id}`}
+      {...props}
+      draftKey={scope ? `${scope}:music-prompt` : null}
+    />
+  )
+}
+
+function ProjectMusic(props: MusicPageProps & { draftKey: string | null }) {
+  const { auth, view, draftKey } = props
+  const [prompt, setPrompt] = useState(() => readDraft(draftKey))
+  const [storedPrompt, setStoredPrompt] = useState(!!prompt)
+  const [uploaded, setUploaded] = useState(0)
   const toast = useToast()
   const sources = musicSources(props.providers)
   const music = kindView(props.providers, 'music')
+  const catalog = music.providers.find((p) => p.id === 'music-catalog')
+  const cap = props.providers.creative
+  // Match the initial selection in StudioCreative. Never fall back from a disabled
+  // subscription to a separately billed service just because it is also listed.
+  const canMakeMusic =
+    cap?.subscriptionMusic !== undefined
+      ? cap.subscriptionMusic
+      : cap?.sharedAudio
+        ? (cap.apiMusicReady ?? cap.audioReady)
+        : cap?.engine
+  const blockedProject = projectBlockReason(view.project)
+  const unavailable =
+    blockedProject ?? (!props.onGenerate || !canMakeMusic ? '当前服务暂不支持配乐' : null)
+  const hasAlternative = cap?.sound || (cap?.sharedAudio && (cap.apiMusicReady ?? cap.audioReady))
   const tl = useMemo(() => timeline(view), [view])
   const cards = useMemo(
     () => [...view.shots].sort((a, b) => a.ordinal - b.ordinal).map((s) => shotCard(view, s)),
@@ -54,13 +88,23 @@ export function MusicPage(props: {
   const stored = useMemo(() => storedEdit(view), [view])
   const tempo = useMemo(() => tempoForShots(tl.clips.map((c) => c.end - c.start)), [tl])
   const needsTrack = /原曲|歌曲|音乐|卡点|MV\b/i.test(view.project.brief)
-  const [tab, setTab] = useState<Tab>(needsTrack && sources.mine?.state === 'ready'
-    ? 'mine' : sources.catalog?.state === 'ready' ? 'catalog' : 'mine')
+  const [tab, setTab] = useState<Tab>(
+    needsTrack && sources.mine?.state === 'ready'
+      ? 'mine'
+      : sources.catalog?.state === 'ready'
+        ? 'catalog'
+        : 'mine',
+  )
   const [editing, setEditing] = useState(true)
   const [focus, setFocus] = useState<MusicTrack | null>(null)
   const [choosing, setChoosing] = useState(false)
   const onError = useCallback((err: unknown) => toast(studioErrorText(err), 'error'), [toast])
   const preview = usePreview(auth, onError)
+  const { stop } = preview
+  const clearPreview = useCallback(() => {
+    stop()
+    setFocus(null)
+  }, [stop])
 
   const use = async (providerId: string, t: MusicTrack) => {
     setChoosing(true)
@@ -106,22 +150,24 @@ export function MusicPage(props: {
                     title={unconfigured ? `${label}（未配置）` : label}
                     className={`min-w-0 overflow-hidden${!showEditor && tab === id ? ' on' : ''}`}
                     onClick={() => {
-                      if (id === 'ai' && props.onGenerate) {
-                        props.onGenerate()
-                        return
-                      }
+                      if (showEditor || id !== tab) clearPreview()
                       setTab(id)
                       setEditing(false)
                     }}
                   >
                     <Icon aria-hidden="true" className="shrink-0" />
                     <span className="st-music-tab-label min-w-0 truncate">{label}</span>
-                    {unconfigured ? <span className="st-chip st-tab-off shrink-0">未配置</span> : null}
+                    {unconfigured ? (
+                      <span className="st-chip st-tab-off shrink-0">未配置</span>
+                    ) : null}
                   </button>
                 )
               })}
             </div>
             <span style={{ flex: 1 }} />
+            {!showEditor && tab === 'mine' && source?.state === 'ready' && (
+              <UploadMusic auth={auth} onDone={() => setUploaded((n) => n + 1)} />
+            )}
             {pending ? (
               <span className="st-chip st-chip-agent">
                 <Loader2 className="st-spin" />
@@ -151,29 +197,66 @@ export function MusicPage(props: {
               tl={tl}
               preview={preview}
               onSaved={() => props.onReload?.()}
-              onChange={() => setEditing(false)}
+              onChange={() => {
+                clearPreview()
+                setEditing(false)
+              }}
             />
           ) : tab === 'ai' ? (
-            <div className="st-card st-music-ai">
-              <span className="st-agent-av" aria-hidden="true">
-                <Sparkles size={18} />
-              </span>
-              <div className="st-h3">AI 生成音乐还没有配置</div>
-              <div className="st-cap">
-                管理员接入音乐生成服务后，这里可以按分镜情绪生成原创配乐。现在可以先用免版权曲库或你自己的音乐。
-              </div>
-              <div className="st-row" style={{ gap: 8, justifyContent: 'center' }}>
+            <div className="st-card st-music-draft grid gap-4 p-4">
+              {!props.onGenerate && <div className="st-h3">AI 生成音乐还没有配置</div>}
+              <label className="flex items-center gap-2 rounded-xl border border-border p-3 focus-within:border-accent">
+                <textarea
+                  className="min-w-0 flex-1"
+                  aria-label="配乐描述"
+                  placeholder="描述想要的曲风、乐器和情绪"
+                  value={prompt}
+                  rows={2}
+                  maxLength={2000}
+                  onChange={(event) => {
+                    setPrompt(event.target.value)
+                    cacheDraft(draftKey, event.target.value)
+                    setStoredPrompt(!!draftKey && readDraft(draftKey) === event.target.value)
+                  }}
+                />
+                {storedPrompt && prompt.trim() && <span className="st-cap">草稿已保留</span>}
+              </label>
+              <div className="st-row st-music-actions flex-wrap gap-2">
+                {unavailable ? (
+                  <span
+                    className="st-cap st-music-warning inline-flex items-center gap-1.5"
+                    style={{ color: 'var(--warning)' }}
+                  >
+                    <Info size={15} />
+                    {unavailable}
+                  </span>
+                ) : (
+                  <span className="st-cap">下一步确认生成设置和费用</span>
+                )}
+                <span style={{ flex: 1 }} />
+                {props.onGenerate && !canMakeMusic && hasAlternative && !blockedProject && (
+                  <button
+                    type="button"
+                    className="st-music-link"
+                    onClick={() => props.onGenerate?.(prompt.trim())}
+                  >
+                    查看其他服务
+                  </button>
+                )}
+                {sources.mine?.state === 'ready' && (
+                  <button type="button" className="st-music-link" onClick={() => setTab('mine')}>
+                    选用已有音乐
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="st-btn st-btn-primary st-btn-sm"
-                  onClick={() => setTab('catalog')}
+                  className="st-btn st-btn-primary"
+                  disabled={!!unavailable || !prompt.trim()}
+                  onClick={() => {
+                    if (!unavailable && prompt.trim()) props.onGenerate?.(prompt.trim())
+                  }}
                 >
-                  <Library />
-                  去免版权曲库
-                </button>
-                <button type="button" className="st-btn st-btn-sm" onClick={() => setTab('mine')}>
-                  <FolderHeart />
-                  我的音乐
+                  继续
                 </button>
               </div>
             </div>
@@ -187,6 +270,8 @@ export function MusicPage(props: {
           ) : tab === 'catalog' ? (
             <LibrarySearch
               auth={auth}
+              catalogEmpty={catalog?.empty ?? catalog?.trackCount === 0}
+              onMine={sources.mine?.state === 'ready' ? () => setTab('mine') : undefined}
               providerId={source.id}
               tempo={tempo}
               inUseSha={inUseSha}
@@ -194,10 +279,12 @@ export function MusicPage(props: {
               preview={preview}
               onUse={(t) => use(source.id, t)}
               onFocus={setFocus}
+              onReset={clearPreview}
               onError={onError}
             />
           ) : (
             <MyMusic
+              key={uploaded}
               auth={auth}
               providerId={source.id}
               inUseSha={inUseSha}
@@ -205,6 +292,7 @@ export function MusicPage(props: {
               preview={preview}
               onUse={(t) => use(source.id, t)}
               onFocus={setFocus}
+              onReset={clearPreview}
               onError={onError}
             />
           )}

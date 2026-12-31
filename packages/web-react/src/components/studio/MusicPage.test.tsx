@@ -439,3 +439,151 @@ describe('MusicPage (OCV5-593 FE-5)', () => {
     expect(aiTab.querySelector('.st-tab-off')).toHaveTextContent('未配置')
   })
 })
+
+describe('music reuse and draft handoff', () => {
+  test('a catalog with no active tracks links to my music, unlike an empty filter', async () => {
+    musicSearch.mockResolvedValue({ tracks: [], next: null, catalogEmpty: true })
+    render(<MusicPage auth={auth} view={view()} providers={music(true)} onOpenShot={() => {}} />)
+    expect(await screen.findByText('曲库暂无曲目')).toBeInTheDocument()
+    expect(screen.queryByText(/放宽一点/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '去我的音乐' }))
+    expect(screen.getByRole('tab', { name: '我的音乐' })).toHaveAttribute('aria-selected', 'true')
+    musicSearch.mockResolvedValue({ tracks: [], next: null, catalogEmpty: false })
+    fireEvent.click(screen.getByRole('tab', { name: '免版权曲库' }))
+    expect(await screen.findByText(/放宽一点/)).toBeInTheDocument()
+    expect(screen.queryByText('曲库暂无曲目')).toBeNull()
+  })
+
+  test('generated tracks keep provenance, duration and id when chosen from another project', async () => {
+    const item = track('g', {
+      origin: 'user-generated',
+      license: 'AI-GENERATED',
+      sourceProjectTitle: '海边的一天',
+      durationMs: 86_000,
+      attributionRequired: false,
+      attributionText: '',
+      artist: '',
+      landingUrl: null,
+    })
+    musicSearch.mockImplementation((_a: unknown, _p: unknown, q: { origin?: string }) =>
+      Promise.resolve({ tracks: q.origin === 'user-generated' ? [item] : [], next: null }),
+    )
+    selectMusic.mockResolvedValue({ queued: true })
+    render(<MusicPage auth={auth} view={view()} providers={music(true)} onOpenShot={() => {}} />)
+    fireEvent.click(screen.getByRole('tab', { name: '我的音乐' }))
+    const filters = within(screen.getByRole('group', { name: '曲目来源' }))
+    fireEvent.click(filters.getByRole('button', { name: '我上传的' }))
+    await waitFor(() =>
+      expect(musicSearch).toHaveBeenCalledWith(auth, 'music-mine', { origin: 'user-upload' }),
+    )
+    fireEvent.click(filters.getByRole('button', { name: '我生成的' }))
+    const row = await screen.findByTestId('music-track')
+    expect(within(row).getByText('来自「海边的一天」')).toBeInTheDocument()
+    expect(within(row).getByText('1:26')).toBeInTheDocument()
+    fireEvent.mouseEnter(row)
+    expect(screen.getByText('请遵循生成服务的授权条款')).toBeInTheDocument()
+    expect(screen.queryByText(/精选曲库 · user-generated/)).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: '试听 Track g' }))
+    await waitFor(() => expect(played.at(-1)).toContain(`/blob/${item.previewSha}`))
+    fireEvent.click(within(row).getByRole('button', { name: '用在这支片' }))
+    await waitFor(() => expect(selectMusic).toHaveBeenCalledWith(auth, 'p', 'music-mine', 'g'))
+  })
+
+  test('changing source clears the licence and player, and a hidden tab cannot start a late preview', async () => {
+    musicSearch.mockImplementation((_a: unknown, _p: unknown, q: { origin?: string }) =>
+      Promise.resolve({ tracks: [track(q.origin ? 'u' : 'q')], next: null }),
+    )
+    render(<MusicPage auth={auth} view={view()} providers={music(true)} onOpenShot={() => {}} />)
+    fireEvent.click(screen.getByRole('tab', { name: '我的音乐' }))
+    const row = await screen.findByTestId('music-track')
+    fireEvent.mouseEnter(row)
+    expect(screen.getByText('这首的授权')).toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: '试听 Track q' }))
+    const pause = await screen.findByRole('button', { name: '暂停 Track q' })
+    expect(pause).toBeEnabled()
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear()
+    fireEvent.click(screen.getByRole('button', { name: '我上传的' }))
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled()
+    expect(screen.queryByText('这首的授权')).toBeNull()
+
+    let release: (v: { url: string; expiresInSeconds: number }) => void = () => {}
+    vi.mocked(studioApi.blobTicket).mockImplementationOnce(() => new Promise((r) => (release = r)))
+    fireEvent.click(await screen.findByRole('button', { name: '试听 Track u' }))
+    expect(studioApi.blobTicket).toHaveBeenLastCalledWith(auth, 'u'.repeat(64))
+    fireEvent.click(screen.getByRole('tab', { name: /AI 生成/ }))
+    await act(async () => release({ url: '/blob/hidden', expiresInSeconds: 900 }))
+    expect(played).toHaveLength(1)
+  })
+
+  test('a lost subscription leaves the draft editable without taking the paid API route', async () => {
+    musicSearch.mockResolvedValue({ tracks: [], next: null })
+    const onGenerate = vi.fn()
+    const cap = {
+      subscriptionMusic: false,
+      apiMusicReady: true,
+      sharedAudio: true,
+      sfx: false,
+      engine: false,
+      edge: true,
+      upscale: false,
+    }
+    const props = {
+      auth,
+      view: view(),
+      providers: { ...music(true), creative: cap },
+      onGenerate,
+      onOpenShot: vi.fn(),
+    }
+    const { rerender } = render(<MusicPage {...props} />)
+    const open = () => fireEvent.click(screen.getByRole('tab', { name: 'AI 生成' }))
+    open()
+    fireEvent.change(screen.getByLabelText('配乐描述'), { target: { value: '轻柔的琴声' } })
+    const button = () => screen.getByRole('button', { name: '继续' })
+    expect(button()).toBeDisabled()
+    expect(screen.queryByText('草稿已保留')).toBeNull()
+    expect(screen.getByText('当前服务暂不支持配乐')).toBeInTheDocument()
+    fireEvent.click(button())
+    fireEvent.click(screen.getByRole('button', { name: '选用已有音乐' }))
+    open()
+    expect(screen.getByLabelText('配乐描述')).toHaveValue('轻柔的琴声')
+    rerender(
+      <MusicPage
+        {...props}
+        providers={{ ...music(true), creative: { ...cap, subscriptionMusic: true } }}
+      />,
+    )
+    expect(button()).toBeEnabled()
+    expect(onGenerate).not.toHaveBeenCalled()
+    fireEvent.click(button())
+    expect(onGenerate).toHaveBeenCalledExactlyOnceWith('轻柔的琴声')
+    expect(selectMusic).not.toHaveBeenCalled()
+  })
+
+  test('draft follows the project and user, not another project or login', () => {
+    const props = (user: number, id: string) => ({
+      auth: {
+        snapshot: () => ({
+          epoch: user,
+          token: `h.${btoa(JSON.stringify({ sub: String(user) }))}.s`,
+        }),
+      } as never,
+      view: view({ project: { ...view().project, id } }),
+      providers: music(true),
+      onOpenShot: vi.fn(),
+    })
+    const { rerender } = render(<MusicPage {...props(3, 'p')} />)
+    const field = () => {
+      fireEvent.click(screen.getByRole('tab', { name: /AI 生成/ }))
+      return screen.getByLabelText('配乐描述')
+    }
+    fireEvent.change(field(), { target: { value: '保留草稿' } })
+    expect(screen.getByText('草稿已保留')).toBeInTheDocument()
+    rerender(<MusicPage {...props(3, 'q')} />)
+    expect(field()).toHaveValue('')
+    rerender(<MusicPage {...props(4, 'p')} />)
+    expect(field()).toHaveValue('')
+    rerender(<MusicPage {...props(3, 'p')} />)
+    expect(field()).toHaveValue('保留草稿')
+    sessionStorage.removeItem('studio:canvas:v1:3:p:music-prompt')
+  })
+})
