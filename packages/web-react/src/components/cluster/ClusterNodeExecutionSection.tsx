@@ -21,6 +21,7 @@ import {
   formatTokenUsage,
 } from "./ClusterExecutionDetailModal";
 import { formatClusterTime } from "./ClusterInspectorChrome";
+import { readableSummary, recentCoverageGap } from "./clusterCoverage";
 import { formatCompactModelBadge } from "./clusterModelFormat";
 
 const RUNS_LIST_LIMIT = 30; // limit-registered: web.cluster-runs-list-limit
@@ -311,6 +312,7 @@ export function ClusterNodeExecutionSection({
   snapshotRevision,
 }: ClusterNodeExecutionSectionProps) {
   const [modalOpen, setModalOpen] = useState(false);
+  const gap = recentCoverageGap(node);
   const trace = useNodeExecutionTrace(auth, node, snapshotRevision);
 
   useEffect(() => {
@@ -341,12 +343,16 @@ export function ClusterNodeExecutionSection({
           )}
         </div>
 
+        {gap && <div className="rounded-lg bg-warning-soft p-2 text-caption leading-relaxed text-warning">
+          <p className="font-medium">{gap.message}</p>
+          <p>跳过记录：{gap.times}。可在最近运行日志中筛选漏检记录。</p>
+        </div>}
         {activeSummary && <InlineRunMetaBar summary={activeSummary} fallbackModel={node.lastModel} />}
         <InlineStepsPreview steps={trace.detail?.steps ?? []} />
 
         {displaySummary ? (
           <p className="whitespace-pre-wrap text-caption leading-relaxed text-fg [overflow-wrap:anywhere]">
-            {displaySummary}
+            {readableSummary(displaySummary)}
           </p>
         ) : !activeSummary && node.status !== "running" ? (
           <p className="text-caption text-faint">
@@ -359,7 +365,7 @@ export function ClusterNodeExecutionSection({
             type="button"
             data-testid="cluster-node-open-execution-btn"
             onClick={() => setModalOpen(true)}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-surface px-2.5 py-1.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft"
+            className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-surface px-2.5 py-1.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft sm:min-h-8"
           >
             <Maximize2 className="h-3.5 w-3.5" />
             <span>查看完整执行过程</span>

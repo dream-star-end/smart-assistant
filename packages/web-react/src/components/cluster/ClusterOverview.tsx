@@ -1,6 +1,7 @@
 import type { AssistantClusterSnapshot, ClusterNode, ClusterEdge } from "@openclaude/protocol/browser";
 import { Activity, ArrowRight, ChevronRight, Plus, RefreshCw } from "lucide-react";
 import { useState } from "react";
+import { readableSummary, recentCoverageGap, skippedCheck } from "./clusterCoverage";
 import { ClusterIconGlyph, nodeStatusMeta } from "./ClusterNodeCard";
 import { formatClusterTime } from "./ClusterInspectorChrome";
 
@@ -61,7 +62,7 @@ function issueFor(node: ClusterNode, edges: readonly ClusterEdge[]) {
   if (node.status === "paused") return null;
   if (node.status === "error") return "执行失败";
   if (node.wakesToday >= node.maxWakesPerDay) return "今日已达限";
-  const recent = node.logs.find(l => l.kind === "error" || l.kind === "done" || l.kind === "silent" || l.text.includes("跳过定时巡检"));
+  const recent = node.logs.find(l => l.kind === "error" || l.kind === "done" || l.kind === "silent" || skippedCheck(l));
   if (recent?.kind === "error") return "执行异常";
   if (recent?.kind === "system") return "有漏检";
   if (edges.some(e => e.history[0]?.blockedReason)) return "交接受阻";
@@ -75,11 +76,24 @@ function scheduleText(node: ClusterNode) {
   return node.webhook?.enabled ? "外部事件唤醒" : "按需唤醒 · 未开定时";
 }
 
+type Receipt = NonNullable<AssistantClusterSnapshot["receipts"]>[number];
+
+function receiptLabel(receipt: Receipt) {
+  if (receipt.deliveryFailed) {
+    return receipt.state === "read" ? "投递失败 · 收件箱已读" : "投递失败 · 请查看收件箱";
+  }
+  if (receipt.state === "read") return receipt.deliveredAt ? "已投递 · 已读" : "收件箱已读";
+  if (receipt.state === "delivered") return "已投递主会话";
+  return receipt.quiet ? "静默待查看" : "已入队";
+}
+
 function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
   const [onlyIssues, setOnlyIssues] = useState(false);
   const nodes = snapshot.nodes.map(node => {
     const edges = snapshot.edges.filter(e => e.fromNodeId === node.id);
-    return {node, edges, issue: issueFor(node, edges)};
+    const receipts = snapshot.receipts?.filter(r => r.nodeId === node.id) ?? [];
+    const failed = receipts.filter(r => r.deliveryFailed && r.state === "pending").length;
+    return {node, edges, issue: issueFor(node, edges) ?? (failed ? "通知未送达" : null), failed, receipt: receipts[0]};
   }).sort((a,b) => Number(!!b.issue) - Number(!!a.issue));
   const attention = nodes.filter(item => item.issue);
   const pending = view === "approval";
@@ -106,10 +120,10 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
       </div>
       {!visible.length && <p className="py-12 text-center text-body text-muted">{pending ? "暂无待拍板请求" : "没有需要关注的岗位"}</p>}
       <div className="overflow-hidden rounded-2xl border border-border bg-surface shadow-soft">
-        {visible.map(({node, edges, issue}) => {
+        {visible.map(({node, edges, issue, receipt, failed}) => {
           const state = nodeStatusMeta(node.status);
-          const receipt = snapshot.receipts?.find(r => r.nodeId === node.id);
-          const summary = node.approval?.title || node.liveBubble || node.lastSummary?.replace(/^HEARTBEAT_OK(?:（无实质变化）)?$/, "本次检查无新变化") ||
+          const gap = recentCoverageGap(node);
+          const summary = node.approval?.title || node.liveBubble || readableSummary(node.lastSummary ?? "") ||
             (node.isHub ? "接收岗位汇报和待拍板请求" : "尚无执行记录");
           return (
             <div key={node.id} className="border-b border-border last:border-0">
@@ -124,11 +138,17 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
                       <strong className="break-words text-body font-semibold text-fg">{node.name}</strong>
                       <span className={`text-caption font-medium ${issue ? "text-warning" : state.textClass}`}>{issue ?? state.label}</span>
                     </span>
+                    {gap && <span className="mt-1 block text-meta font-medium text-warning">
+                      {gap.message}
+                      <span className="mt-1 block text-caption tabular-nums text-muted">跳过记录：{gap.times}</span>
+                    </span>}
                     <span className="mt-1 line-clamp-2 text-meta text-muted [overflow-wrap:anywhere]">{summary}</span>
                   </span>
                   <span className="flex min-w-0 flex-col gap-1 text-caption tabular-nums text-muted">
                     <span>{scheduleText(node)}</span>
-                    {receipt && <span>最近通知 · {receipt.state === "delivered" ? "已投递主会话" : receipt.state === "read" ? "主会话已读" : receipt.quiet ? "静默待查看" : "已入队"}</span>}
+                    {receipt && <span className={receipt.deliveryFailed ? "text-warning" : undefined}>最近通知 · {receiptLabel(receipt)}</span>}
+                    {failed > 0 && !(receipt?.deliveryFailed && receipt.state === "pending" && failed === 1) &&
+                      <span className="text-warning">{failed} 条投递失败，待查看收件箱</span>}
                     <span>{node.lastRunAt ? `上次结束 ${formatClusterTime(node.lastRunAt)} · ` : ""}今日 {node.wakesToday}/{node.maxWakesPerDay} 次</span>
                   </span>
                 </span>
@@ -158,21 +178,25 @@ function NodeList({ snapshot, view, onNode, onEdge, onCreate, busy }: Props) {
 
 function Events({snapshot,onNode,onEdge}: Props) {
   const [problems, setProblems] = useState(false);
+  const receipts = snapshot.receipts?.filter(r => !problems || r.deliveryFailed || r.state === "pending") ?? [];
+  const failed = receipts.filter(r => r.deliveryFailed).length;
   const events = snapshot.recentEvents.filter(e => !problems || e.tone === "red" || e.tone === "amber");
   return <>
     <div className="mb-4 flex items-center justify-between">
       <h2 className="text-title font-semibold">近期动态</h2>
       <button type="button" className="min-h-11 text-meta text-accent" aria-pressed={problems} onClick={() => setProblems(v => !v)}>{problems ? "全部动态" : "只看异常与待处理"}</button>
     </div>
-    {!!snapshot.receipts?.length && !problems && <details className="mb-4 rounded-xl border border-border bg-surface p-3">
-      <summary className="cursor-pointer text-meta font-medium">主会话通知 · {snapshot.receipts.filter(r => r.state === "pending").length} 条待处理</summary>
+    {!!receipts.length && <details className="mb-4 rounded-xl border border-border bg-surface p-3">
+      <summary className="cursor-pointer text-meta font-medium">主会话通知 · {receipts.filter(r => r.state === "pending").length} 条待处理
+        {failed > 0 && <span className="text-warning"> · {failed} 条投递失败</span>}
+      </summary>
       <p className="my-2 text-caption text-muted">最近 30 条收件箱记录，不代表外部渠道已收到。</p>
-      {snapshot.receipts.map(r => <div key={r.id} className="flex flex-wrap justify-between gap-2 py-1.5 text-meta">
-        <span>{snapshot.nodes.find(n => n.id === r.nodeId)?.name ?? "历史岗位"} · {r.state === "read" ? "已读" : r.state === "delivered" ? "已投递" : r.quiet ? "静默待查看" : "已入队"}</span>
+      {receipts.map(r => <div key={r.id} className="flex flex-wrap justify-between gap-2 py-1.5 text-meta">
+        <span className={r.deliveryFailed ? "text-warning" : undefined}>{snapshot.nodes.find(n => n.id === r.nodeId)?.name ?? "历史岗位"} · {receiptLabel(r)}</span>
         <span className="text-caption tabular-nums text-muted">{formatClusterTime(r.readAt ?? r.deliveredAt ?? r.createdAt)}</span>
       </div>)}
     </details>}
-    {!events.length && <p className="py-8 text-center text-muted">暂无相关记录</p>}
+    {!events.length && !receipts.length && <p className="py-8 text-center text-muted">暂无相关记录</p>}
     {events.map(e => {
       const edge = snapshot.edges.find(item => item.id === e.edgeId);
       const node = snapshot.nodes.find(n => n.id === (e.nodeId ?? e.fromNodeId));

@@ -8,6 +8,7 @@ import { Send } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import type { SemanticTone } from "../../lib/ui/statusTone";
 import { StatusPill } from "../ui/StatusPill";
+import { skippedCheck } from "./clusterCoverage";
 import { formatClusterTime } from "./ClusterInspectorChrome";
 
 const LOG_TONE_BY_KIND: Record<ClusterNode["logs"][number]["kind"], SemanticTone> = {
@@ -152,12 +153,14 @@ export function NodeSteerAndLogsSection({
   onPatchNode: (nodeId: string, patch: PatchClusterNodeRequest) => Promise<void>;
 }) {
   const [steerInput, setSteerInput] = useState("");
+  const [problemsOnly, setProblemsOnly] = useState(false);
+  const logs = problemsOnly ? node.logs.filter(entry => entry.kind === "error" || skippedCheck(entry)) : node.logs;
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = steerInput.trim();
-    if (!trimmed || submitting) return;
+    if (busy || !trimmed || submitting) return;
     setSubmitting(true);
     try {
       await onSteerNode(node.id, trimmed);
@@ -184,7 +187,7 @@ export function NodeSteerAndLogsSection({
           />
           <button
             type="submit"
-            disabled={!steerInput.trim() || submitting}
+            disabled={busy || !steerInput.trim() || submitting}
             aria-label="发送纠偏"
             className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-accent px-2.5 py-1.5 text-meta font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-45"
           >
@@ -198,20 +201,27 @@ export function NodeSteerAndLogsSection({
         <NodeMemoryBlock node={node} busy={busy} onPatchNode={onPatchNode} />
 
         <div className="space-y-1.5">
-          <div className="text-meta font-medium text-muted">最近运行日志</div>
+          <div className="flex items-center justify-between gap-2 text-meta font-medium text-muted">
+            最近运行日志
+            {!!node.logs.length && <button type="button" aria-pressed={problemsOnly}
+              className="min-h-11 text-accent sm:min-h-8" onClick={() => setProblemsOnly(v => !v)}>
+              {problemsOnly ? "全部日志" : "只看失败与漏检"}
+            </button>}
+          </div>
           {node.logs.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border px-3 py-2.5 text-caption text-faint">
               暂无运行记录，节点当前处于零消耗静默待命。
             </p>
           ) : (
-            <ul className="space-y-1.5">
-              {node.logs.slice(0, 8).map((entry) => (
+            <ul className="max-h-80 space-y-1.5 overflow-y-auto">
+              {!logs.length && <li className="text-caption text-muted">最近日志中没有失败或漏检记录</li>}
+              {logs.map((entry) => (
                 <li
                   key={entry.id}
                   className="flex items-start gap-2 rounded-lg border border-border/70 bg-bg/40 px-2.5 py-1.5 text-caption"
                 >
                   <StatusPill
-                    tone={LOG_TONE_BY_KIND[entry.kind]}
+                    tone={skippedCheck(entry) ? "attention" : LOG_TONE_BY_KIND[entry.kind]}
                     size="sm"
                     decorative
                     className="mt-1.5"

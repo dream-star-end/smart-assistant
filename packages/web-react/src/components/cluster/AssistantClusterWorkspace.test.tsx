@@ -34,6 +34,7 @@ import {
   rectEdgePoint,
   rectsOverlap,
 } from "./clusterGeometry";
+import { readableSummary, recentCoverageGap } from "./clusterCoverage";
 import { findHitEdgeAtWorld } from "./useClusterCanvas";
 
 function makeNode(overrides: Partial<ClusterNode> & { id: string; name: string }): ClusterNode {
@@ -420,6 +421,78 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     fireEvent.click(screen.getByTestId("cluster-view-approval"));
     expect(screen.getByTestId("cluster-duty-n-steward")).toBeInTheDocument();
     expect(screen.queryByTestId("cluster-duty-n-radar")).toBeNull();
+  });
+
+  it("上次静默不代表此后有覆盖：概览与岗位都标注跳过时间，日志可筛出第 8 条以后的漏检", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-gap");
+    const snapshot = makePopulatedSnapshot();
+    const last = new Date(2026, 11, 31, 19, 5).getTime();
+    const skipped = [23, 22, 21, 20].map(hour => ({
+      kind: "system" as const, id: String(hour), at: new Date(2026, 11, 31, hour).getTime(),
+      text: "论文雷达：今日唤醒已达上限 (20/20)，跳过定时巡检",
+    }));
+    const node = makeNode({
+      id: "n-radar", name: "论文雷达", lastRunAt: last, lastSummary: "HEARTBEAT_OK（无实质变化）",
+      scheduleMode: "interval", intervalHours: 1, wakesToday: 20,
+      logs: [
+        ...Array.from({ length: 8 }, (_, i) => ({
+          id: "log-" + i, at: last + 15_000_000 - i, kind: "system" as const, text: "其他记录",
+        })),
+        ...skipped, { id: "last", kind: "silent", at: last, text: "HEARTBEAT_OK" },
+      ],
+    });
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue({
+      ...snapshot, nodes: snapshot.nodes.map(n => n.id === node.id ? node : n),
+    });
+    render(<AssistantClusterWorkspace auth={auth} />);
+    const row = await screen.findByTestId("cluster-duty-n-radar");
+    expect(row).toHaveTextContent("次数用尽，记录到 4 轮漏检，结果未知");
+    expect(row).toHaveTextContent(/20:00 至 .*23:00/);
+    expect(row).toHaveTextContent("上次执行无新变化");
+    expect(row).not.toHaveTextContent("本次检查无新变化");
+    fireEvent.click(row);
+    const inspector = within(await screen.findByTestId("cluster-inspector"));
+    expect(inspector.getByTestId("cluster-node-last-summary")).toHaveTextContent("4 轮漏检");
+    fireEvent.click(inspector.getByRole("button", { name: "只看失败与漏检" }));
+    expect(inspector.getAllByText(/跳过定时巡检/)).toHaveLength(4);
+    expect(inspector.queryByText("其他记录")).toBeNull();
+  });
+
+  it("只计算本轮之后的调度记录，不靠次数推断；聚合漏检不重复计数，不吞混合告警", () => {
+    const grouped = "值守：此前 3 轮错过计划时间，跳过定时巡检";
+    const node = makeNode({ id: "n", name: "值守", lastRunAt: 1000, logs: [
+      { id: "new", kind: "system", at: 2000, text: grouped },
+      { id: "old", kind: "system", at: 500, text: grouped },
+      { id: "quoted", kind: "done", at: 1500, text: grouped },
+    ] });
+    expect(recentCoverageGap(node)?.message).toContain("3 轮漏检");
+    expect(recentCoverageGap({ ...node, lastRunAt: 3000, wakesToday: 20 })).toBeNull();
+    const mixed = "上次 HEARTBEAT_OK，本次接口超时";
+    expect(readableSummary(mixed)).toBe(mixed);
+  });
+
+  it("失败后留在收件箱不等于主动静默；后来成功不能覆盖未读失败", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-failed");
+    const receipt = { nodeId: "n-radar", createdAt: 10, readAt: null, deliveredAt: null, quiet: true };
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue({
+      ...makePopulatedSnapshot(), receipts: [
+        { ...receipt, id: 4, state: "delivered", quiet: false, deliveredAt: 20 },
+        { ...receipt, id: 3, state: "pending", deliveryFailed: true },
+        { ...receipt, id: 2, state: "read", readAt: 18, deliveryFailed: true },
+        { ...receipt, id: 1, state: "pending" },
+      ],
+    });
+    render(<AssistantClusterWorkspace auth={auth} />);
+    const row = await screen.findByTestId("cluster-duty-n-radar");
+    expect(row).toHaveTextContent("最近通知 · 已投递主会话");
+    expect(row).toHaveTextContent("1 条投递失败，待查看收件箱");
+    fireEvent.click(screen.getByTestId("cluster-view-activity"));
+    fireEvent.click(screen.getByRole("button", { name: "只看异常与待处理" }));
+    fireEvent.click(screen.getByText(/主会话通知/));
+    expect(screen.getByText(/投递失败 · 请查看收件箱/)).toBeVisible();
+    expect(screen.getByText(/投递失败 · 收件箱已读/)).toBeVisible();
+    expect(screen.getAllByText(/静默待查看/)).toHaveLength(1);
+    expect(screen.queryByText(/已投递主会话/)).toBeNull();
   });
 
   it("从概览设置固定时刻，先提示次数缺口，不自动增加上限；通知只显示收件箱回执", async () => {
@@ -1477,7 +1550,9 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     expect(inlineToolStep).toHaveTextContent("命中 12 篇候选");
 
     // Open full execution detail modal.
-    fireEvent.click(within(execSection).getByTestId("cluster-node-open-execution-btn"));
+    const openTrace = within(execSection).getByTestId("cluster-node-open-execution-btn");
+    openTrace.focus();
+    fireEvent.click(openTrace);
     const modal = await screen.findByTestId("cluster-execution-detail-modal");
     expect(modal).toHaveTextContent("论文雷达 · 执行过程");
     expect(modal).toHaveTextContent("Webhook 事件触发：arXiv daily digest");
@@ -1505,10 +1580,12 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     });
 
     // Escape closes execution modal while keeping Node Inspector open.
+    within(modal).getByRole("button", { name: "关闭执行详情" }).focus();
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByTestId("cluster-execution-detail-modal")).toBeNull();
     });
+    expect(openTrace).toHaveFocus();
     expect(screen.getByTestId("cluster-inspector")).toBeInTheDocument();
   });
 });
