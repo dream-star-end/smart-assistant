@@ -70,6 +70,11 @@ const CLUSTER_ACTIONS = new Set([
   'clusterDeleteNode',
   'clusterWakeNode',
   'clusterSteerNode',
+  'clusterConfigureNodeWebhook',
+  'clusterDeleteNodeWebhook',
+  'clusterTestNodeWebhook',
+  'clusterListNodeRuns',
+  'clusterGetNodeRun',
   'clusterCreateEdge',
   'clusterPatchEdge',
   'clusterDeleteEdge',
@@ -82,6 +87,7 @@ function handleClusterAction(
   action: string,
   io: AssistantRoutesIo,
   req: IncomingMessage,
+  url: URL,
   userId: string,
   id: string,
   body: Body,
@@ -103,7 +109,21 @@ function handleClusterAction(
           return undefined
         }
       : undefined
-  return io.cluster.handleHttp(action, userId, id, body, steerActiveJob ? { steerActiveJob } : undefined)
+  const runId =
+    action === 'clusterGetNodeRun'
+      ? url.pathname.match(/^\/api\/assistant\/cluster\/nodes\/[a-zA-Z0-9_-]+\/runs\/([a-zA-Z0-9_-]+)$/)?.[1]
+      : undefined
+  const rawLimit = action === 'clusterListNodeRuns' ? url.searchParams.get('limit') : null
+  const limitVal = rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : undefined
+  const helpers =
+    steerActiveJob || runId !== undefined || limitVal !== undefined
+      ? {
+          ...(steerActiveJob ? { steerActiveJob } : {}),
+          ...(runId !== undefined ? { runId } : {}),
+          ...(limitVal !== undefined ? { limit: limitVal } : {}),
+        }
+      : undefined
+  return io.cluster.handleHttp(action, userId, id, body, helpers)
 }
 
 const primarySessionInFlight = new WeakMap<AssistantRoutesIo, Map<string, Promise<AssistantPrimarySessionResponse>>>()
@@ -682,7 +702,7 @@ export async function executeAssistantAction(
     return { ...result, sessionCoordination: true }
   }
   const parent = await authorizeAndResolveParent(action, io, signed, userId, body, id)
-  if (CLUSTER_ACTIONS.has(action)) return handleClusterAction(action, io, req, userId, id, body, parent)
+  if (CLUSTER_ACTIONS.has(action)) return handleClusterAction(action, io, req, url, userId, id, body, parent)
 
   const simpleResult = await handleSimpleAction(action, io, req, userId, url, id, body, parent, signed)
   if (simpleResult !== undefined) return simpleResult

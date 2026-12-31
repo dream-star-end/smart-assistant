@@ -66,6 +66,7 @@ function buildNodeUndoBlueprint(target: ClusterNode): CreateClusterNodeRequest {
     icon: target.icon,
     targetAgentId: target.targetAgentId,
     modelTier: target.modelTier,
+    model: target.model ?? undefined,
     duty: target.duty,
     x: target.x,
     y: target.y,

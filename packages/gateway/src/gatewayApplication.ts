@@ -6,6 +6,7 @@ import type { DelegateRuntimeHost, DelegateTaskResult } from './delegateRuntime.
 import type { EngineCapsuleRuntime } from './inboundDispatch.js'
 import type { ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
 import { handleToolBrokerLocalHttp } from './routes/toolBrokerLocalRoute.js'
+import { AssistantError } from './contracts/assistantErrors.js'
 import type { GatewayFilePolicyPort, LocalExecutionPort, SessionPreheatPort } from './contracts/gatewayPorts.js'
 import type { GatewayHttpIo } from './routes/httpIo.js'
 import type { PreAuthRoutesIo } from './routes/preAuth.js'
@@ -319,6 +320,11 @@ export class Gateway extends TurnSessionRuntime {
           sendJson: (r, c, b) => this.sendJson(r, c, b),
           runtime: rt,
         })
+      },
+      handleClusterWebhookIngress: (input) => {
+        const cluster = this.assistantRoutesIo.cluster
+        if (!cluster) return Promise.reject(new AssistantError(503, 'CLUSTER_UNAVAILABLE'))
+        return cluster.handleWebhookIngress(input)
       },
     },
     JWT_TTL_SECONDS,

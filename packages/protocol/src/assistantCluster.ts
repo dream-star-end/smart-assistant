@@ -22,12 +22,84 @@ export const CLUSTER_DEFAULT_MAX_HOPS = 4
 export const CLUSTER_CYCLE_MAX_HOPS = 2
 export const CLUSTER_COORD_MIN = -50_000
 export const CLUSTER_COORD_MAX = 50_000 // limit-registered: assistant.cluster-coord-max
+export const CLUSTER_WEBHOOK_ID_PREFIX = 'cwh_'
+export const CLUSTER_WEBHOOK_DEFAULT_COOLDOWN_SECONDS = 30
+export const CLUSTER_WEBHOOK_MAX_COOLDOWN_SECONDS = 3600 // limit-registered: assistant.cluster-webhook-max-cooldown-sec
+export const CLUSTER_NODE_MODEL_MAX_CHARS = 128 // limit-registered: assistant.cluster-node-model-max-chars
+
+export type ClusterRunTriggerKind = 'manual' | 'interval' | 'edge' | 'webhook' | 'approval'
+export type ClusterRunStatus = 'running' | 'completed' | 'silent' | 'error' | 'approval'
+export type ClusterRunStepKind =
+  | 'thinking'
+  | 'tool'
+  | 'plan'
+  | 'text'
+  | 'steer'
+  | 'edge_out'
+  | 'error'
+  | 'system'
 
 export interface ClusterNodeLogEntry {
   readonly id: string
   readonly at: number
-  readonly kind: 'wake' | 'done' | 'silent' | 'steer' | 'approval' | 'error' | 'edge' | 'system'
+  readonly kind: 'wake' | 'done' | 'silent' | 'steer' | 'approval' | 'error' | 'edge' | 'system' | 'webhook'
   readonly text: string
+}
+
+export interface ClusterNodeWebhookInfo {
+  readonly enabled: boolean
+  readonly hookId: string
+  readonly endpoint: string
+  readonly ingressPath?: string
+  readonly requireSignature: boolean
+  readonly promptTemplate: string
+  readonly cooldownSeconds: number
+  readonly hasSecret: boolean
+  readonly secretPreview?: string
+  readonly fireCount: number
+  readonly lastFiredAt: number | null
+  readonly lastStatus?: 'ok' | 'error' | 'blocked'
+  readonly lastError?: string
+}
+
+export interface ClusterRunStep {
+  readonly id: string
+  readonly kind: ClusterRunStepKind
+  readonly at: number
+  readonly finishedAt?: number
+  readonly label: string
+  readonly status?: 'running' | 'done' | 'error'
+  readonly toolCallId?: string
+  readonly toolName?: string
+  readonly inputSummary?: string
+  readonly outputPreview?: string
+  readonly text?: string
+}
+
+export interface ClusterNodeRunSummary {
+  readonly runId: string
+  readonly nodeId: string
+  readonly jobId: string | null
+  readonly sessionKey: string | null
+  readonly triggerKind: ClusterRunTriggerKind
+  readonly triggerReason: string
+  readonly model: string | null
+  readonly status: ClusterRunStatus
+  readonly startedAt: number
+  readonly finishedAt: number | null
+  readonly durationMs: number | null
+  readonly stepCount: number
+  readonly toolCount: number
+  readonly summary: string | null
+  readonly error: string | null
+  readonly inputTokens?: number
+  readonly outputTokens?: number
+}
+
+export interface ClusterNodeRunDetail extends ClusterNodeRunSummary {
+  readonly promptPreview: string | null
+  readonly outputText: string | null
+  readonly steps: readonly ClusterRunStep[]
 }
 
 export interface ClusterNodeApproval {
@@ -46,6 +118,8 @@ export interface ClusterNode {
   readonly isHub: boolean
   readonly targetAgentId: string
   readonly modelTier: ClusterModelTier
+  /** Optional explicit concrete catalog model slug; null/undefined uses `modelTier` auto-mapping. */
+  readonly model?: string | null
   readonly duty: string
   readonly memory: string
   readonly x: number
@@ -57,9 +131,13 @@ export interface ClusterNode {
   readonly wakesToday: number
   readonly maxWakesPerDay: number
   readonly activeJobId: string | null
+  readonly activeRunId?: string | null
   readonly liveBubble: string | null
   readonly lastSummary: string | null
   readonly lastRunAt: number | null
+  readonly lastRunId?: string | null
+  readonly lastModel?: string | null
+  readonly webhook?: ClusterNodeWebhookInfo | null
   readonly approval: ClusterNodeApproval | null
   readonly pendingApprovalCount?: number
   readonly logs: readonly ClusterNodeLogEntry[]
@@ -139,6 +217,7 @@ export interface CreateClusterNodeRequest {
   readonly icon?: ClusterNodeIcon
   readonly targetAgentId?: string
   readonly modelTier?: ClusterModelTier
+  readonly model?: string | null
   readonly duty?: string
   readonly x?: number
   readonly y?: number
@@ -157,6 +236,7 @@ export interface PatchClusterNodeRequest {
   readonly icon?: ClusterNodeIcon
   readonly targetAgentId?: string
   readonly modelTier?: ClusterModelTier
+  readonly model?: string | null
   readonly duty?: string
   readonly memory?: string
   readonly x?: number
@@ -165,6 +245,18 @@ export interface PatchClusterNodeRequest {
   readonly scheduleMode?: ClusterScheduleMode
   readonly intervalHours?: ClusterIntervalHours
   readonly maxWakesPerDay?: number
+}
+
+export interface ConfigureClusterNodeWebhookRequest {
+  readonly enabled?: boolean
+  readonly requireSignature?: boolean
+  readonly promptTemplate?: string
+  readonly cooldownSeconds?: number
+  readonly rotateSecret?: boolean
+}
+
+export interface TestClusterNodeWebhookRequest {
+  readonly payload?: unknown
 }
 
 export interface CreateClusterEdgeRequest {
@@ -204,9 +296,31 @@ export interface AssistantClusterMutateResponse {
   readonly cycleDetected?: boolean
   readonly clampedMaxHops?: number
   readonly jobId?: string
+  readonly runId?: string
   readonly approvalPending?: boolean
   readonly confirmationId?: string
+  readonly webhook?: ClusterNodeWebhookInfo | null
+  readonly secret?: string
   readonly reply?: string
+}
+
+export interface ClusterNodeWebhookResponse {
+  readonly ok: true
+  readonly webhook: ClusterNodeWebhookInfo
+  readonly secret?: string
+  readonly snapshot: AssistantClusterSnapshot
+}
+
+export interface ClusterNodeRunsListResponse {
+  readonly ok: true
+  readonly nodeId: string
+  readonly runs: readonly ClusterNodeRunSummary[]
+}
+
+export interface ClusterNodeRunDetailResponse {
+  readonly ok: true
+  readonly nodeId: string
+  readonly run: ClusterNodeRunDetail
 }
 
 export const CLUSTER_DEFAULT_TEMPLATES: readonly ClusterTemplate[] = [

@@ -8,6 +8,8 @@ import {
   CLUSTER_HUB_NODE_ID,
   CLUSTER_MAX_WAKES_PER_DAY,
   CLUSTER_MIN_WAKES_PER_DAY,
+  CLUSTER_NODE_MODEL_MAX_CHARS,
+  CLUSTER_WEBHOOK_DEFAULT_COOLDOWN_SECONDS,
   isClusterIntervalHours,
   isClusterModelTier,
   isClusterNodeIcon,
@@ -30,6 +32,13 @@ import {
 } from '@openclaude/protocol'
 import { AssistantError } from '../contracts/assistantErrors.js'
 import { isPlatformAgentId } from '../contracts/delegateTarget.js'
+import { CLUSTER_RUNS_SCHEMA_SQL } from './clusterTrace.js'
+import {
+  CLUSTER_WEBHOOK_NODE_MIGRATIONS,
+  CLUSTER_WEBHOOK_SELECT_COLUMNS,
+  decodeNodeWebhook,
+  type ClusterNodeWebhookRawRow,
+} from './clusterWebhook.js'
 
 export const HUB_DEFAULT_X = 282
 export const HUB_DEFAULT_Y = 170
@@ -45,13 +54,25 @@ export const SNAPSHOT_RECENT_EVENTS_LIMIT = 25 // limit-registered: assistant.cl
 export const MAX_MEMORY_CHARS = 12_000 // limit-registered: assistant.cluster-memory-chars
 export const HOUR_MS = 3_600_000
 
+const NODE_MODEL_RE = /^[a-zA-Z0-9._:/-]+$/
+
+export const CLUSTER_NODE_MIGRATIONS: ReadonlyArray<readonly [string, string]> = [
+  ['active_hop_depth', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN active_hop_depth INTEGER NOT NULL DEFAULT 0'],
+  ['model', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN model TEXT'],
+  ['active_run_id', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN active_run_id TEXT'],
+  ['last_run_id', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN last_run_id TEXT'],
+  ['last_model', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN last_model TEXT'],
+  ...CLUSTER_WEBHOOK_NODE_MIGRATIONS,
+]
+
 export const NODE_COLUMNS = `user_id AS userId, id, name, role, icon, is_hub AS isHub,
-  target_agent_id AS targetAgentId, model_tier AS modelTier, duty, memory, x, y, status,
+  target_agent_id AS targetAgentId, model_tier AS modelTier, model, duty, memory, x, y, status,
   schedule_mode AS scheduleMode, interval_hours AS intervalHours, next_run_at AS nextRunAt,
   wakes_today AS wakesToday, wakes_day_key AS wakesDayKey, max_wakes_per_day AS maxWakesPerDay,
-  active_job_id AS activeJobId, active_hop_depth AS activeHopDepth, live_bubble AS liveBubble,
-  last_summary AS lastSummary, last_run_at AS lastRunAt, logs_json AS logsJson,
-  created_at AS createdAt, updated_at AS updatedAt`
+  active_job_id AS activeJobId, active_run_id AS activeRunId, active_hop_depth AS activeHopDepth,
+  live_bubble AS liveBubble, last_summary AS lastSummary, last_run_at AS lastRunAt,
+  last_run_id AS lastRunId, last_model AS lastModel, logs_json AS logsJson,
+  ${CLUSTER_WEBHOOK_SELECT_COLUMNS}, created_at AS createdAt, updated_at AS updatedAt`
 
 export const EDGE_COLUMNS = `user_id AS userId, id, from_node_id AS fromNodeId,
   to_node_id AS toNodeId, label, trigger, cooldown_minutes AS cooldownMinutes,
@@ -62,13 +83,19 @@ export const CLUSTER_STORE_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS assistant_cluster_nodes (
     user_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
     icon TEXT NOT NULL, is_hub INTEGER NOT NULL DEFAULT 0, target_agent_id TEXT NOT NULL,
-    model_tier TEXT NOT NULL, duty TEXT NOT NULL, memory TEXT NOT NULL DEFAULT '',
+    model_tier TEXT NOT NULL, model TEXT, duty TEXT NOT NULL, memory TEXT NOT NULL DEFAULT '',
     x REAL NOT NULL, y REAL NOT NULL, status TEXT NOT NULL DEFAULT 'sleep',
     schedule_mode TEXT NOT NULL DEFAULT 'manual', interval_hours INTEGER NOT NULL DEFAULT 24,
     next_run_at INTEGER, wakes_today INTEGER NOT NULL DEFAULT 0,
     wakes_day_key TEXT NOT NULL DEFAULT '', max_wakes_per_day INTEGER NOT NULL DEFAULT 20,
-    active_job_id TEXT, active_hop_depth INTEGER NOT NULL DEFAULT 0, live_bubble TEXT,
-    last_summary TEXT, last_run_at INTEGER, logs_json TEXT NOT NULL DEFAULT '[]',
+    active_job_id TEXT, active_run_id TEXT, active_hop_depth INTEGER NOT NULL DEFAULT 0,
+    live_bubble TEXT, last_summary TEXT, last_run_at INTEGER, last_run_id TEXT, last_model TEXT,
+    logs_json TEXT NOT NULL DEFAULT '[]',
+    webhook_enabled INTEGER NOT NULL DEFAULT 0, webhook_id TEXT, webhook_secret TEXT,
+    webhook_require_signature INTEGER NOT NULL DEFAULT 0, webhook_prompt_template TEXT NOT NULL DEFAULT '',
+    webhook_cooldown_sec INTEGER NOT NULL DEFAULT ${CLUSTER_WEBHOOK_DEFAULT_COOLDOWN_SECONDS},
+    webhook_fire_count INTEGER NOT NULL DEFAULT 0, webhook_last_fired_at INTEGER,
+    webhook_last_status TEXT, webhook_last_error TEXT,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, id)
   );
@@ -100,9 +127,10 @@ export const CLUSTER_STORE_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS assistant_cluster_meta (
     user_id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
   );
+  ${CLUSTER_RUNS_SCHEMA_SQL}
 `
 
-export interface RawNodeRow {
+export interface RawNodeRow extends ClusterNodeWebhookRawRow {
   userId: string
   id: string
   name: string
@@ -111,6 +139,7 @@ export interface RawNodeRow {
   isHub: number
   targetAgentId: string
   modelTier: ClusterModelTier
+  model: string | null
   duty: string
   memory: string
   x: number
@@ -123,10 +152,13 @@ export interface RawNodeRow {
   wakesDayKey: string
   maxWakesPerDay: number
   activeJobId: string | null
+  activeRunId: string | null
   activeHopDepth: number
   liveBubble: string | null
   lastSummary: string | null
   lastRunAt: number | null
+  lastRunId: string | null
+  lastModel: string | null
   logsJson: string
   createdAt: number
   updatedAt: number
@@ -161,64 +193,29 @@ export interface RawEventRow {
 
 export const STARTER_NODES = [
   {
-    id: 'scout',
-    name: '情报哨兵',
-    role: '巡检 · 外部动态与线索雷达',
-    icon: 'radar',
-    targetAgentId: 'research-assistant',
-    modelTier: 'fast',
-    intervalHours: 24,
+    id: 'scout', name: '情报哨兵', role: '巡检 · 外部动态与线索雷达', icon: 'radar',
+    targetAgentId: 'research-assistant', modelTier: 'fast', intervalHours: 24, offsetX: -370, offsetY: -250,
     duty: '定期巡检关注领域与关键项目变化，提炼高价值异动线索；无实质变化仅回复 HEARTBEAT_OK。',
-    offsetX: -370,
-    offsetY: -250,
   },
   {
-    id: 'analyst',
-    name: '深度研判员',
-    role: '研究 · 被动唤醒深度拆解',
-    icon: 'brain',
-    targetAgentId: 'research-assistant',
-    modelTier: 'heavy',
-    intervalHours: 24,
+    id: 'analyst', name: '深度研判员', role: '研究 · 被动唤醒深度拆解', icon: 'brain',
+    targetAgentId: 'research-assistant', modelTier: 'heavy', intervalHours: 24, offsetX: 0, offsetY: -250,
     duty: '平时保持休眠节省额度；接收上游高价值线索后进行深入核验、影响评估与行动建议。',
-    offsetX: 0,
-    offsetY: -250,
   },
   {
-    id: 'brief',
-    name: '简报主笔',
-    role: '写作 · 极简早报与汇总',
-    icon: 'pen',
-    targetAgentId: 'deep-writer-knowledge',
-    modelTier: 'balanced',
-    intervalHours: 24,
+    id: 'brief', name: '简报主笔', role: '写作 · 极简早报与汇总', icon: 'pen',
+    targetAgentId: 'deep-writer-knowledge', modelTier: 'balanced', intervalHours: 24, offsetX: 370, offsetY: -250,
     duty: '将多源研判结果压缩为 3–5 条结论先行的高可读速览，剔除重复信息后汇交个人助理。',
-    offsetX: 370,
-    offsetY: -250,
   },
   {
-    id: 'watchdog',
-    name: '代码守夜人',
-    role: '工程 · 构建回归与质量巡检',
-    icon: 'code',
-    targetAgentId: 'coding-assistant',
-    modelTier: 'fast',
-    intervalHours: 6,
+    id: 'watchdog', name: '代码守夜人', role: '工程 · 构建回归与质量巡检', icon: 'code',
+    targetAgentId: 'coding-assistant', modelTier: 'fast', intervalHours: 6, offsetX: -370, offsetY: 0,
     duty: '巡检关键仓库状态、单测回归与未决告警；一切正常仅回复 HEARTBEAT_OK，异常才定位根因并上报。',
-    offsetX: -370,
-    offsetY: 0,
   },
   {
-    id: 'steward',
-    name: '日程与账单管家',
-    role: '事务 · 待办与高危审批守门',
-    icon: 'shield',
-    targetAgentId: 'personal-butler',
-    modelTier: 'fast',
-    intervalHours: 24,
+    id: 'steward', name: '日程与账单管家', role: '事务 · 待办与高危审批守门', icon: 'shield',
+    targetAgentId: 'personal-butler', modelTier: 'fast', intervalHours: 24, offsetX: 370, offsetY: 0,
     duty: '跟踪到期提醒、重要日程与资源额度异动；凡涉外发、删除或扣费一律准备建议并挂起等你拍板。',
-    offsetX: 370,
-    offsetY: 0,
   },
 ] as const
 
@@ -438,6 +435,18 @@ export function computeClusterStats(
   }
 }
 
+export function normalizeOptionalModel(value: unknown, fallback: string | null = null): string | null {
+  if (value === undefined) return fallback
+  if (value === null) return null
+  if (typeof value !== 'string' || value.includes('\0')) throw new AssistantError(400, 'INVALID_NODE_MODEL')
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (trimmed.length > CLUSTER_NODE_MODEL_MAX_CHARS || !NODE_MODEL_RE.test(trimmed)) {
+    throw new AssistantError(400, 'INVALID_NODE_MODEL')
+  }
+  return trimmed
+}
+
 export function normalizeText(value: unknown, max: number, code: string, allowEmpty = false): string {
   if (typeof value !== 'string' || value.includes('\0')) throw new AssistantError(400, code)
   const trimmed = value.trim()
@@ -557,6 +566,7 @@ export function decodeNode(
     isHub: row.isHub === 1,
     targetAgentId: row.targetAgentId,
     modelTier: row.modelTier,
+    model: row.model ?? null,
     duty: row.duty,
     memory: row.memory,
     x: row.x,
@@ -568,9 +578,13 @@ export function decodeNode(
     wakesToday: row.wakesDayKey === todayKey ? row.wakesToday : 0,
     maxWakesPerDay: row.maxWakesPerDay,
     activeJobId: row.activeJobId,
+    activeRunId: row.activeRunId ?? null,
     liveBubble: row.liveBubble,
     lastSummary: row.lastSummary,
     lastRunAt: row.lastRunAt,
+    lastRunId: row.lastRunId ?? null,
+    lastModel: row.lastModel ?? null,
+    webhook: decodeNodeWebhook(row),
     approval: resolvedApproval,
     ...(pendingApprovalCount && pendingApprovalCount > 0 ? { pendingApprovalCount } : {}),
     logs: safeParseJsonArray<ClusterNodeLogEntry>(row.logsJson),
@@ -615,6 +629,7 @@ export interface NormalizedCreateNodeValues {
   readonly icon: ClusterNodeIcon
   readonly targetAgentId: string
   readonly modelTier: ClusterModelTier
+  readonly model: string | null
   readonly duty: string
   readonly scheduleMode: ClusterScheduleMode
   readonly intervalHours: ClusterIntervalHours
@@ -661,6 +676,7 @@ export function resolveCreateNodeValues(
     icon: normalizeIcon(input.icon, d.icon),
     targetAgentId: normalizeAgent(input.targetAgentId, d.targetAgentId),
     modelTier: normalizeTier(input.modelTier, d.modelTier),
+    model: normalizeOptionalModel(input.model, null),
     duty: resolveOptionalText(input.duty, 4000, 'INVALID_NODE_DUTY', d.duty),
     scheduleMode:
       input.scheduleMode !== undefined ? normalizeScheduleMode(input.scheduleMode) : d.scheduleMode,
@@ -687,6 +703,7 @@ export interface NormalizedPatchNodeValues {
   readonly icon: ClusterNodeIcon
   readonly targetAgentId: string
   readonly modelTier: ClusterModelTier
+  readonly model: string | null
   readonly duty: string
   readonly memory: string
   readonly x: number
@@ -749,6 +766,7 @@ export function resolvePatchNodeValues(
     icon: normalizeIcon(patch.icon, existing.icon),
     targetAgentId: normalizeAgent(patch.targetAgentId, existing.targetAgentId),
     modelTier: normalizeTier(patch.modelTier, existing.modelTier),
+    model: normalizeOptionalModel(patch.model, existing.model ?? null),
     duty:
       patch.duty !== undefined
         ? normalizeText(patch.duty, 4000, 'INVALID_NODE_DUTY', true)

@@ -1,73 +1,42 @@
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import {
-  CLUSTER_CYCLE_MAX_HOPS,
-  CLUSTER_CYCLE_MIN_COOLDOWN_MINUTES,
-  CLUSTER_DEFAULT_COOLDOWN_MINUTES,
-  CLUSTER_DEFAULT_MAX_HOPS,
-  CLUSTER_DEFAULT_MAX_WAKES_PER_DAY,
-  CLUSTER_DEFAULT_TEMPLATES,
-  CLUSTER_HUB_NODE_ID,
-  CLUSTER_MAX_EDGES,
-  CLUSTER_MAX_NODES,
-  findCycleEdgeIds,
-  wouldEdgeCreateCycle,
-  type AssistantClusterSnapshot,
-  type ClusterEdge,
-  type ClusterEdgeHistoryEntry,
-  type ClusterEdgeTrigger,
-  type ClusterLiveEvent,
-  type ClusterNode,
-  type ClusterNodeApproval,
-  type ClusterNodeLogEntry,
-  type ClusterNodeStatus,
-  type CreateClusterEdgeRequest,
-  type CreateClusterNodeRequest,
-  type PatchClusterEdgeRequest,
-  type PatchClusterNodeRequest,
+  CLUSTER_CYCLE_MAX_HOPS, CLUSTER_CYCLE_MIN_COOLDOWN_MINUTES, CLUSTER_DEFAULT_COOLDOWN_MINUTES,
+  CLUSTER_DEFAULT_MAX_HOPS, CLUSTER_DEFAULT_MAX_WAKES_PER_DAY, CLUSTER_DEFAULT_TEMPLATES,
+  CLUSTER_HUB_NODE_ID, CLUSTER_MAX_EDGES, CLUSTER_MAX_NODES, findCycleEdgeIds, wouldEdgeCreateCycle,
+  type AssistantClusterSnapshot, type ClusterEdge, type ClusterEdgeHistoryEntry,
+  type ClusterEdgeTrigger, type ClusterLiveEvent, type ClusterNode, type ClusterNodeApproval,
+  type ClusterNodeLogEntry, type ClusterNodeRunDetail, type ClusterNodeRunSummary,
+  type ClusterNodeStatus, type ClusterNodeWebhookInfo, type ClusterRunStep,
+  type ConfigureClusterNodeWebhookRequest, type CreateClusterEdgeRequest,
+  type CreateClusterNodeRequest, type PatchClusterEdgeRequest, type PatchClusterNodeRequest,
 } from '@openclaude/protocol'
 import { AssistantError } from '../contracts/assistantErrors.js'
 import {
-  CLUSTER_STORE_SCHEMA_SQL,
-  DEFAULT_TZ_OFFSET_MINUTES,
-  EDGE_COLUMNS,
-  HOUR_MS,
-  HUB_DEFAULT_X,
-  HUB_DEFAULT_Y,
-  MAX_EDGE_HISTORY,
-  MAX_MEMORY_CHARS,
-  MAX_STORED_EVENTS_PER_USER,
-  NODE_COLUMNS,
-  SNAPSHOT_RECENT_EVENTS_LIMIT,
-  STARTER_EDGES,
-  STARTER_NODES,
-  computeClusterStats,
-  computeRelayoutCoords,
-  dayKey,
-  decodeEdge,
-  decodeEvent,
-  decodeNode,
-  findFreeNodeCoords,
-  normalizeCooldownMinutes,
-  normalizeEdgeTrigger,
-  normalizeMaxHops,
-  normalizeText,
-  prependNodeLog,
-  resolveCreateNodeValues,
-  resolvePatchEdgeValues,
-  resolvePatchNodeValues,
-  safeParseJsonArray,
-  type RawEdgeRow,
-  type RawEventRow,
-  type RawNodeRow,
+  CLUSTER_NODE_MIGRATIONS, CLUSTER_STORE_SCHEMA_SQL, DEFAULT_TZ_OFFSET_MINUTES, EDGE_COLUMNS,
+  HOUR_MS, HUB_DEFAULT_X, HUB_DEFAULT_Y, MAX_EDGE_HISTORY, MAX_MEMORY_CHARS,
+  MAX_STORED_EVENTS_PER_USER, NODE_COLUMNS, SNAPSHOT_RECENT_EVENTS_LIMIT, STARTER_EDGES,
+  STARTER_NODES, computeClusterStats, computeRelayoutCoords, dayKey, decodeEdge, decodeEvent,
+  decodeNode, findFreeNodeCoords, normalizeCooldownMinutes, normalizeEdgeTrigger, normalizeMaxHops,
+  normalizeText, prependNodeLog, resolveCreateNodeValues, resolvePatchEdgeValues,
+  resolvePatchNodeValues, safeParseJsonArray, type RawEdgeRow, type RawEventRow, type RawNodeRow,
 } from './clusterStoreHelpers.js'
+import {
+  appendRunStepRow, completeNodeRunRow, createNodeRunRow, deleteNodeRunRows, getNodeRunDetailRow,
+  listNodeRunRows, rebindNodeRunJobRow, updateNodeRunProgressRow,
+  type CompleteNodeRunInput, type CreateNodeRunInput, type UpdateNodeRunProgressInput,
+} from './clusterRunsStore.js'
+import {
+  CLUSTER_WEBHOOK_INDEX_SQL, configureNodeWebhookRow, deleteNodeWebhookRow,
+  recordNodeWebhookOutcomeRow, type RecordNodeWebhookOutcomeInput,
+} from './clusterWebhook.js'
 
 const INSERT_NODE_SQL = `INSERT INTO assistant_cluster_nodes (
-  user_id, id, name, role, icon, is_hub, target_agent_id, model_tier, duty, memory, x, y,
+  user_id, id, name, role, icon, is_hub, target_agent_id, model_tier, model, duty, memory, x, y,
   status, schedule_mode, interval_hours, next_run_at, wakes_today, wakes_day_key,
-  max_wakes_per_day, active_job_id, active_hop_depth, live_bubble, last_summary,
-  last_run_at, logs_json, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 'sleep', ?, ?, ?, 0, ?, ?, NULL, 0, NULL, NULL, NULL, '[]', ?, ?)`
+  max_wakes_per_day, active_job_id, active_run_id, active_hop_depth, live_bubble, last_summary,
+  last_run_at, last_run_id, last_model, logs_json, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 'sleep', ?, ?, ?, 0, ?, ?, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, '[]', ?, ?)`
 
 const INSERT_EDGE_SQL = `INSERT INTO assistant_cluster_edges (
   user_id, id, from_node_id, to_node_id, label, trigger,
@@ -75,49 +44,28 @@ const INSERT_EDGE_SQL = `INSERT INTO assistant_cluster_edges (
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '[]', ?, ?)`
 
 export interface CreateClusterNodeResult {
-  readonly node: ClusterNode
-  readonly createdEdge?: ClusterEdge
-  readonly cycleDetected?: boolean
-  readonly clampedMaxHops?: number
+  readonly node: ClusterNode; readonly createdEdge?: ClusterEdge
+  readonly cycleDetected?: boolean; readonly clampedMaxHops?: number
 }
-
 export interface CreateClusterEdgeResult {
-  readonly edge: ClusterEdge
-  readonly cycleDetected: boolean
-  readonly clampedMaxHops?: number
+  readonly edge: ClusterEdge; readonly cycleDetected: boolean; readonly clampedMaxHops?: number
 }
-
 export interface PatchClusterEdgeResult {
-  readonly edge: ClusterEdge
-  readonly cycleDetected: boolean
-  readonly clampedMaxHops?: number
+  readonly edge: ClusterEdge; readonly cycleDetected: boolean; readonly clampedMaxHops?: number
 }
-
 export interface RecordNodeWakeInput {
-  readonly jobId: string
-  readonly reason: string
-  readonly bubble?: string | null
-  readonly hopDepth?: number
-  readonly nowMs?: number
+  readonly jobId: string; readonly runId?: string | null; readonly model?: string | null
+  readonly reason: string; readonly bubble?: string | null; readonly hopDepth?: number; readonly nowMs?: number
 }
-
 export interface RecordNodeTerminalInput {
-  readonly jobId?: string
-  readonly status: 'sleep' | 'error'
-  readonly silent?: boolean
-  readonly summary: string
-  readonly nowMs?: number
+  readonly jobId?: string; readonly model?: string | null; readonly status: 'sleep' | 'error'
+  readonly silent?: boolean; readonly summary: string; readonly nowMs?: number
 }
-
 export interface RecordEdgeFiredInput {
-  readonly text: string
-  readonly blockedReason?: string
-  readonly nowMs?: number
+  readonly text: string; readonly blockedReason?: string; readonly nowMs?: number
 }
-
 export type AppendClusterLiveEventInput = Omit<ClusterLiveEvent, 'id' | 'at'> & {
-  readonly id?: string
-  readonly at?: number
+  readonly id?: string; readonly at?: number
 }
 
 export class AssistantClusterStore {
@@ -129,10 +77,13 @@ export class AssistantClusterStore {
   ) {
     this.now = opts?.now ?? Date.now
     this.db.exec(CLUSTER_STORE_SCHEMA_SQL)
-    const cols = this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_cluster_nodes)').all()
-    if (!cols.some((c) => c.name === 'active_hop_depth')) {
-      this.db.exec('ALTER TABLE assistant_cluster_nodes ADD COLUMN active_hop_depth INTEGER NOT NULL DEFAULT 0')
+    const colNames = new Set(
+      this.db.prepare<[], { name: string }>('PRAGMA table_info(assistant_cluster_nodes)').all().map((c) => c.name),
+    )
+    for (const [col, sql] of CLUSTER_NODE_MIGRATIONS) {
+      if (!colNames.has(col)) this.db.exec(sql)
     }
+    this.db.exec(CLUSTER_WEBHOOK_INDEX_SQL)
   }
 
   private getUserTimezoneOffset(userId: string): number {
@@ -201,7 +152,7 @@ export class AssistantClusterStore {
       .prepare(INSERT_NODE_SQL.replace('INSERT INTO', 'INSERT OR IGNORE INTO'))
       .run(
         userId, CLUSTER_HUB_NODE_ID, '个人助理', '总控 · 接收汇报与拍板分发', 'hub', 1,
-        'main', 'balanced',
+        'main', 'balanced', null,
         '作为常驻 Agent 集群总控，接收各常驻岗位的异常告警与精炼汇报，统筹决策并在高风险动作前挂起等待用户拍板。',
         HUB_DEFAULT_X, HUB_DEFAULT_Y, 'manual', 24, null, today, CLUSTER_DEFAULT_MAX_WAKES_PER_DAY, nowMs, nowMs,
       )
@@ -302,7 +253,7 @@ export class AssistantClusterStore {
     this.db
       .prepare(
         `UPDATE assistant_cluster_nodes
-         SET status='sleep', active_job_id=NULL, active_hop_depth=0, live_bubble=NULL, next_run_at=?, logs_json=?, updated_at=?
+         SET status='sleep', active_job_id=NULL, active_run_id=NULL, active_hop_depth=0, live_bubble=NULL, next_run_at=?, logs_json=?, updated_at=?
          WHERE user_id=? AND id=?`,
       )
       .run(nextRunAt, logsJson, nowMs, userId, nodeId)
@@ -311,6 +262,7 @@ export class AssistantClusterStore {
   }
 
   rebindNodeActiveJob(userId: string, nodeId: string, newJobId: string, nowMs = this.now()): ClusterNode | undefined {
+    const existing = this.getRawNode(userId, nodeId)
     const res = this.db
       .prepare(
         `UPDATE assistant_cluster_nodes
@@ -319,6 +271,7 @@ export class AssistantClusterStore {
       )
       .run(newJobId, nowMs, userId, nodeId)
     if (res.changes === 0) return undefined
+    if (existing?.activeRunId) rebindNodeRunJobRow(this.db, userId, existing.activeRunId, newJobId, nowMs)
     this.bumpRevision(userId, nowMs)
     return this.getNode(userId, nodeId)
   }
@@ -397,7 +350,7 @@ export class AssistantClusterStore {
     this.db.transaction(() => {
       for (const [idx, n] of STARTER_NODES.entries()) {
         insertNode.run(
-          userId, n.id, n.name, n.role, n.icon, 0, n.targetAgentId, n.modelTier, n.duty,
+          userId, n.id, n.name, n.role, n.icon, 0, n.targetAgentId, n.modelTier, null, n.duty,
           hub.x + n.offsetX, hub.y + n.offsetY, 'manual', n.intervalHours, null, today,
           CLUSTER_DEFAULT_MAX_WAKES_PER_DAY, nowMs + idx, nowMs + idx,
         )
@@ -434,8 +387,8 @@ export class AssistantClusterStore {
         .prepare(INSERT_NODE_SQL)
         .run(
           userId, nodeId, vals.name, vals.role, vals.icon, 0, vals.targetAgentId, vals.modelTier,
-          vals.duty, vals.x, vals.y, vals.scheduleMode, vals.intervalHours, nextRunAt, today,
-          vals.maxWakesPerDay, nowMs, nowMs,
+          vals.model, vals.duty, vals.x, vals.y, vals.scheduleMode, vals.intervalHours, nextRunAt,
+          today, vals.maxWakesPerDay, nowMs, nowMs,
         )
       const edgeMeta = this.attachInitialEdges(userId, nodeId, vals)
       this.bumpRevision(userId, nowMs)
@@ -479,14 +432,14 @@ export class AssistantClusterStore {
     this.db
       .prepare(
         `UPDATE assistant_cluster_nodes
-         SET name=?, role=?, icon=?, target_agent_id=?, model_tier=?, duty=?, memory=?,
+         SET name=?, role=?, icon=?, target_agent_id=?, model_tier=?, model=?, duty=?, memory=?,
              x=?, y=?, status=?, schedule_mode=?, interval_hours=?, next_run_at=?,
              max_wakes_per_day=?, updated_at=?
          WHERE user_id=? AND id=?`,
       )
       .run(
-        next.name, next.role, next.icon, next.targetAgentId, next.modelTier, next.duty, next.memory,
-        next.x, next.y, next.status, next.scheduleMode, next.intervalHours, next.nextRunAt,
+        next.name, next.role, next.icon, next.targetAgentId, next.modelTier, next.model, next.duty,
+        next.memory, next.x, next.y, next.status, next.scheduleMode, next.intervalHours, next.nextRunAt,
         next.maxWakesPerDay, nowMs, userId, nodeId,
       )
     this.bumpRevision(userId, nowMs)
@@ -502,6 +455,7 @@ export class AssistantClusterStore {
     const nowMs = this.now()
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM assistant_cluster_edges WHERE user_id=? AND (from_node_id=? OR to_node_id=?)').run(userId, nodeId, nodeId)
+      deleteNodeRunRows(this.db, userId, nodeId)
       this.db.prepare('DELETE FROM assistant_cluster_nodes WHERE user_id=? AND id=?').run(userId, nodeId)
       this.bumpRevision(userId, nowMs)
     })()
@@ -611,11 +565,15 @@ export class AssistantClusterStore {
     this.db
       .prepare(
         `UPDATE assistant_cluster_nodes
-         SET status='running', active_job_id=?, active_hop_depth=?, live_bubble=?,
+         SET status='running', active_job_id=?, active_run_id=?, last_run_id=COALESCE(?, last_run_id),
+             last_model=COALESCE(?, last_model), active_hop_depth=?, live_bubble=?,
              wakes_today=?, wakes_day_key=?, next_run_at=?, logs_json=?, updated_at=?
          WHERE user_id=? AND id=?`,
       )
-      .run(input.jobId, hopDepth, bubble, nextWakesToday, today, nextRunAt, logsJson, nowMs, userId, nodeId)
+      .run(
+        input.jobId, input.runId ?? null, input.runId ?? null, input.model ?? null,
+        hopDepth, bubble, nextWakesToday, today, nextRunAt, logsJson, nowMs, userId, nodeId,
+      )
     this.bumpRevision(userId, nowMs)
     return this.getNode(userId, nodeId)!
   }
@@ -647,13 +605,14 @@ export class AssistantClusterStore {
     this.db
       .prepare(
         `UPDATE assistant_cluster_nodes
-         SET status=?, active_job_id=?, active_hop_depth=?, live_bubble=?, last_summary=?,
-             last_run_at=?, next_run_at=?, logs_json=?, updated_at=?
+         SET status=?, active_job_id=?, active_run_id=?, active_hop_depth=?, live_bubble=?, last_summary=?,
+             last_run_at=?, last_model=COALESCE(?, last_model), next_run_at=?, logs_json=?, updated_at=?
          WHERE user_id=? AND id=?`,
       )
       .run(
-        nextStatus, nextActiveJobId, stale ? row.activeHopDepth : 0, stale ? row.liveBubble : null,
-        summary, nowMs, nextRunAt, logsJson, nowMs, userId, nodeId,
+        nextStatus, nextActiveJobId, stale ? row.activeRunId : null, stale ? row.activeHopDepth : 0,
+        stale ? row.liveBubble : null, summary, nowMs, input.model ?? null, nextRunAt, logsJson, nowMs,
+        userId, nodeId,
       )
     this.bumpRevision(userId, nowMs)
     return this.getNode(userId, nodeId)
@@ -739,5 +698,81 @@ export class AssistantClusterStore {
       label,
       tone: event.tone,
     }
+  }
+
+  getNodeWithWebhookSecret(userId: string, nodeId: string): { node: ClusterNode; secret: string | null } | undefined {
+    const row = this.getRawNode(userId, nodeId)
+    if (!row) return undefined
+    return { node: decodeNode(row, this.userDayKey(userId)), secret: row.webhookSecret }
+  }
+
+  findNodeByWebhookId(hookId: string): { userId: string; node: ClusterNode; secret: string | null } | undefined {
+    if (!hookId) return undefined
+    const row = this.db
+      .prepare<[string], RawNodeRow>(`SELECT ${NODE_COLUMNS} FROM assistant_cluster_nodes WHERE webhook_id=? LIMIT 1`)
+      .get(hookId)
+    if (!row) return undefined
+    return { userId: row.userId, node: decodeNode(row, this.userDayKey(row.userId)), secret: row.webhookSecret }
+  }
+
+  configureNodeWebhook(
+    userId: string, nodeId: string, input: ConfigureClusterNodeWebhookRequest,
+  ): { webhook: ClusterNodeWebhookInfo; secret?: string } {
+    this.ensureHub(userId)
+    const row = this.getRawNode(userId, nodeId)
+    if (!row) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
+    const nowMs = this.now()
+    const { secret } = configureNodeWebhookRow(this.db, userId, nodeId, row, input, nowMs)
+    this.bumpRevision(userId, nowMs)
+    const updated = this.getNode(userId, nodeId)!
+    return { webhook: updated.webhook!, ...(secret ? { secret } : {}) }
+  }
+
+  deleteNodeWebhook(userId: string, nodeId: string): void {
+    this.ensureHub(userId)
+    if (!this.getRawNode(userId, nodeId)) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
+    const nowMs = this.now()
+    deleteNodeWebhookRow(this.db, userId, nodeId, nowMs)
+    this.bumpRevision(userId, nowMs)
+  }
+
+  recordNodeWebhookOutcome(
+    userId: string, nodeId: string, input: Omit<RecordNodeWebhookOutcomeInput, 'nowMs'> & { nowMs?: number },
+  ): void {
+    const nowMs = input.nowMs ?? this.now()
+    recordNodeWebhookOutcomeRow(this.db, userId, nodeId, { ...input, nowMs })
+    this.bumpRevision(userId, nowMs)
+  }
+
+  createNodeRun(userId: string, input: Omit<CreateNodeRunInput, 'startedAt'> & { startedAt?: number }): ClusterNodeRunDetail {
+    return createNodeRunRow(this.db, userId, { ...input, startedAt: input.startedAt ?? this.now() })
+  }
+
+  updateNodeRunProgress(userId: string, runId: string, input: Omit<UpdateNodeRunProgressInput, 'nowMs'> & { nowMs?: number }): void {
+    const nowMs = input.nowMs ?? this.now()
+    updateNodeRunProgressRow(this.db, userId, runId, { ...input, nowMs })
+    if (input.model) {
+      this.db.prepare('UPDATE assistant_cluster_nodes SET last_model=? WHERE user_id=? AND active_run_id=?').run(input.model, userId, runId)
+    }
+  }
+
+  appendRunStep(userId: string, runId: string, step: Omit<ClusterRunStep, 'id'> & { readonly id?: string }, nowMs = this.now()): ClusterRunStep | undefined {
+    return appendRunStepRow(this.db, userId, runId, step, nowMs)
+  }
+
+  completeNodeRun(userId: string, runId: string, input: Omit<CompleteNodeRunInput, 'finishedAt'> & { finishedAt?: number }): ClusterNodeRunDetail | undefined {
+    return completeNodeRunRow(this.db, userId, runId, { ...input, finishedAt: input.finishedAt ?? this.now() })
+  }
+
+  listNodeRuns(userId: string, nodeId: string, limit = 10): ClusterNodeRunSummary[] {
+    this.ensureHub(userId)
+    if (!this.getRawNode(userId, nodeId)) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
+    return listNodeRunRows(this.db, userId, nodeId, limit)
+  }
+
+  getNodeRunDetail(userId: string, nodeId: string, runId: string): ClusterNodeRunDetail {
+    this.ensureHub(userId)
+    if (!this.getRawNode(userId, nodeId)) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
+    return getNodeRunDetailRow(this.db, userId, nodeId, runId)
   }
 }

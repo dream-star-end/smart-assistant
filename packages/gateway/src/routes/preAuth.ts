@@ -13,6 +13,13 @@ import { SYSTEM_HELP_LOCAL_PATH } from '../contracts/systemHelpBinding.js'
  * exposed as getters). Equivalence with the original chain: __tests__/httpRouteTables.test.ts.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { AssistantError } from '../contracts/assistantErrors.js'
+import {
+  CLUSTER_WEBHOOK_MAX_BODY_BYTES,
+  extractClusterWebhookAuthHeaders,
+  type ClusterWebhookIngressInput,
+  type ClusterWebhookIngressResult,
+} from '../assistant/clusterWebhook.js'
 import { checkToken, verifyPassword, signJwt } from '../auth.js'
 import { LOCAL_RELAY_ROUTES } from '../contracts/localRelayRoutes.js'
 import { decideSkillLocalRelay, SKILL_LOCAL_RELAY_PREFIX } from '../contracts/skillLocalRelay.js'
@@ -49,6 +56,8 @@ export interface PreAuthRoutesIo {
   handleSystemHelp?(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleRemoteSwarmLocal?(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
   handleToolBrokerLocal?(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
+  checkBridgeBypass?(req: IncomingMessage, url: URL): boolean
+  handleClusterWebhookIngress?(input: ClusterWebhookIngressInput): Promise<ClusterWebhookIngressResult>
   delegateJobs?(): DelegateJobStore | undefined
   ensureDelegateInflightSurface?(): DelegateInflightSurfaceStore
   delegateCancelHost?(): DelegateCancelHost
@@ -299,6 +308,51 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
           io.sendJson(res, 200, { token, userId: user.id, name: user.name })
         })
         .catch(() => io.sendJson(res, 400, { error: 'invalid body' }))
+      return true
+    },
+  ),
+  // ── Assistant cluster inbound webhook trigger (pre-auth; secret/HMAC or bridge verified) ──
+  regexRoute(
+    'POST /api/assistant/cluster/webhooks/:hookId',
+    (req, url) =>
+      req.method === 'POST'
+        ? url.pathname.match(/^\/api\/assistant\/cluster\/webhooks\/([a-zA-Z0-9_-]+)$/)
+        : null,
+    (io, req, res, url, m) => {
+      const clientIp = req.socket?.remoteAddress || 'unknown'
+      if (!io.rateLimiter.check(clientIp, 'webhook')) {
+        io.sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: 'RATE_LIMITED' })
+        return true
+      }
+      if (!io.handleClusterWebhookIngress) {
+        io.sendJson(res, 503, { ok: false, code: 'CLUSTER_UNAVAILABLE', error: 'CLUSTER_UNAVAILABLE' })
+        return true
+      }
+      const hookId = m[1]!
+      const bridgeVerified = io.checkBridgeBypass?.(req, url) === true
+      const headers = extractClusterWebhookAuthHeaders(req.headers)
+      void io
+        .readBody(req, CLUSTER_WEBHOOK_MAX_BODY_BYTES)
+        .then(
+          (rawBody) => io.handleClusterWebhookIngress!({ hookId, rawBody, headers, bridgeVerified }),
+          (err: unknown) => {
+            const msg = err instanceof Error ? err.message : ''
+            if (msg.toLowerCase().includes('too large')) {
+              throw new AssistantError(413, 'PAYLOAD_TOO_LARGE')
+            }
+            throw new AssistantError(400, 'INVALID_BODY')
+          },
+        )
+        .then(
+          (result) => io.sendJson(res, 200, result),
+          (err: unknown) => {
+            if (err instanceof AssistantError) {
+              io.sendJson(res, err.status, { ok: false, code: err.code, error: err.code })
+              return
+            }
+            io.sendInternalError(res, err)
+          },
+        )
       return true
     },
   ),

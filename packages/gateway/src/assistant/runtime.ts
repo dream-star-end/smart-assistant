@@ -861,7 +861,7 @@ function createAssistantClusterBundle(opts: {
           targetAgentId: input.targetAgentId || 'main',
           parentSessionKey,
           ...(input.model ? { model: input.model } : {}),
-          modelExplicit: false,
+          modelExplicit: input.modelExplicit === true,
           effort: 'medium',
           execMode: 'single_worker',
           callbackOnComplete: 'none',
@@ -869,7 +869,10 @@ function createAssistantClusterBundle(opts: {
         },
         input.userId,
       )
-      return { jobId: receipt.jobId }
+      return {
+        jobId: receipt.jobId,
+        ...(receipt.sessionKey ? { sessionKey: receipt.sessionKey } : {}),
+      }
     },
     emitPush: (uid, jobId) => opts.emitInflightPush(uid, 'cluster', jobId),
     warn: opts.warn,

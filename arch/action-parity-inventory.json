@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 629,
+    "totalEntries": 634,
     "bySurface": {
       "http_commercial": 400,
       "http_org": 40,
       "system_operation": 65,
-      "gateway_bridge": 124
+      "gateway_bridge": 129
     },
     "byCoverageStatus": {
       "full": 105,
-      "partial": 102,
+      "partial": 107,
       "manual_l3": 78,
       "exempt_internal": 12,
       "unresolved": 332
     },
     "byBusinessCapability": {
-      "readable": 100,
-      "direct_writable": 37,
+      "readable": 102,
+      "direct_writable": 40,
       "confirm_required": 32,
       "manual_only": 116,
       "exempt": 12,
@@ -493,6 +493,36 @@
       "targetMilestone": "P2-B"
     },
     {
+      "actionKey": "gateway_bridge:/api/assistant/cluster/nodes/:id/runs",
+      "sourceSurface": "gateway_bridge",
+      "method": "GET",
+      "canonicalPath": "/api/assistant/cluster/nodes/:id/runs",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/cluster/nodes/:id/runs/:runId",
+      "sourceSurface": "gateway_bridge",
+      "method": "GET",
+      "canonicalPath": "/api/assistant/cluster/nodes/:id/runs/:runId",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
       "actionKey": "gateway_bridge:/api/assistant/cluster/nodes/:id/steer",
       "sourceSurface": "gateway_bridge",
       "method": "POST",
@@ -523,6 +553,36 @@
       "targetMilestone": "P2-B"
     },
     {
+      "actionKey": "gateway_bridge:/api/assistant/cluster/nodes/:id/webhook",
+      "sourceSurface": "gateway_bridge",
+      "method": "ANY",
+      "canonicalPath": "/api/assistant/cluster/nodes/:id/webhook",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=DELETE,POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/cluster/nodes/:id/webhook/test",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/cluster/nodes/:id/webhook/test",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
       "actionKey": "gateway_bridge:/api/assistant/cluster/relayout",
       "sourceSurface": "gateway_bridge",
       "method": "POST",
@@ -542,6 +602,21 @@
       "sourceSurface": "gateway_bridge",
       "method": "POST",
       "canonicalPath": "/api/assistant/cluster/seed",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",
+      "authoritativePolicyId": "policy.assistant.orchestrator.write",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": false,
+      "owner": "personal-assistant",
+      "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/assistant/cluster/webhooks/:hookId",
+      "sourceSurface": "gateway_bridge",
+      "method": "POST",
+      "canonicalPath": "/api/assistant/cluster/webhooks/:hookId",
       "operationIds": [],
       "subAction": null,
       "businessHandler": "bridgeAllowlist(proxy=true,methods=POST)",

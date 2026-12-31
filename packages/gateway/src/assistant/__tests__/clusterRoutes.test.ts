@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test, type TestContext } from 'node:test'
-import { CLUSTER_HUB_NODE_ID } from '@openclaude/protocol'
+import { CLUSTER_HUB_NODE_ID, CLUSTER_WEBHOOK_ID_PREFIX } from '@openclaude/protocol'
 import {
   matchBridgeApiAllowlist,
   matchCommercialContainerApiProxy,
 } from '../../bridgeApiAllowlist.js'
 import { assistantDelegation } from '../../delegateAssistantBridge.js'
+import { RateLimiter } from '../../rateLimit.js'
 import { ASSISTANT_ROUTES, type AssistantRoutesIo } from '../../routes/assistant.js'
+import { PRE_AUTH_ROUTES, type PreAuthRoutesIo } from '../../routes/preAuth.js'
 import { dispatchRoutes } from '../../routes/routeTable.js'
+import { webhookMacHex } from '../../transportIntegrity.js'
 import { executeAssistantAction } from '../actions.js'
 import { AssistantCallbackInbox } from '../callbackInbox.js'
 import { AssistantClusterRuntime } from '../clusterRuntime.js'
+import { emitClusterStreamEventForJob } from '../clusterTrace.js'
 import { DecisionRouter } from '../decisionRouter.js'
 import { AssistantOperations } from '../operations.js'
 import { snapshotPeekProjection } from './bootPeekProjection.js'
@@ -24,7 +28,13 @@ interface ClusterFixtureOptions {
 
 async function createClusterFixture(t: TestContext, opts: ClusterFixtureOptions = {}) {
   const inbox = new AssistantCallbackInbox(':memory:')
-  const dispatched: Array<{ goal: string; targetAgentId?: string; model?: string; operationId: string }> = []
+  const dispatched: Array<{
+    goal: string
+    targetAgentId?: string
+    model?: string
+    modelExplicit?: boolean
+    operationId: string
+  }> = []
   const steered: Array<{ jobId: string; message: string }> = []
   const pushes: Array<{ userId: string; jobId?: string }> = []
   let seq = 0
@@ -42,9 +52,10 @@ async function createClusterFixture(t: TestContext, opts: ClusterFixtureOptions 
               goal: input.goal,
               targetAgentId: input.targetAgentId,
               model: input.model,
+              modelExplicit: input.modelExplicit,
               operationId: input.operationId,
             })
-            return { jobId: `dlgjob-cluster-${seq}` }
+            return { jobId: `dlgjob-cluster-${seq}`, sessionKey: `agent:main:webchat:dm:c-${seq}` }
           },
           ...(opts.withRiskGate
             ? {
@@ -148,8 +159,40 @@ async function createClusterFixture(t: TestContext, opts: ClusterFixtureOptions 
       : {}),
   }
 
+  const rateLimiter = new RateLimiter({ maxRequests: 50, windowMs: 60_000 })
+  const preAuthIo = {
+    rateLimiter,
+    checkBridgeBypass: (req: { headers: Record<string, unknown> }) => req.headers['x-test-bridge'] === '1',
+    handleClusterWebhookIngress: cluster ? (input: any) => cluster.handleWebhookIngress(input) : undefined,
+    async readBody(req: any, maxBytes = 256 * 1024) {
+      const chunks: Buffer[] = []
+      let total = 0
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        total += buf.length
+        if (total > maxBytes) throw new Error('body too large')
+        chunks.push(buf)
+      }
+      return Buffer.concat(chunks, total).toString('utf8')
+    },
+    sendJson(res: any, status: number, data: unknown) {
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(data))
+    },
+    sendInternalError(res: any) {
+      res.writeHead(500, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, error: 'internal' }))
+    },
+  } as unknown as PreAuthRoutesIo
+
   const server = createServer((req, res) => {
     const url = new URL(req.url!, 'http://localhost')
+    if (
+      url.pathname.startsWith('/api/assistant/cluster/webhooks/') &&
+      dispatchRoutes(PRE_AUTH_ROUTES, preAuthIo, req, res, url)
+    ) {
+      return
+    }
     if (
       !matchBridgeApiAllowlist(url.pathname, req.method!)?.proxyFromCommercial ||
       !dispatchRoutes(ASSISTANT_ROUTES, io, req, res, url)
@@ -186,7 +229,7 @@ async function createClusterFixture(t: TestContext, opts: ClusterFixtureOptions 
     return { status: response.status, body: (await response.json()) as Record<string, any> }
   }
 
-  return { call, dispatched, steered, pushes, inbox }
+  return { call, dispatched, steered, pushes, inbox, cluster }
 }
 
 test('cluster HTTP routes support full GET/POST/PATCH/DELETE lifecycle and native steer', async t => {
@@ -381,7 +424,115 @@ test('cluster high-risk wake creates confirmation and resolve routes back to clu
   assert.equal(rejected.body.action, 'cancel')
 })
 
-test('bridge API allowlist permits all 13 cluster routes for commercial proxy and rejects mismatches', () => {
+test('cluster HTTP routes support model override, webhook CRUD/test/preAuth ingress, and execution runs API', async t => {
+  const f = await createClusterFixture(t)
+
+  // Create node with explicit model
+  const created = await f.call('cluster/nodes', 'POST', {
+    name: '接口巡检员',
+    modelTier: 'fast',
+    model: 'claude-opus-4-6',
+  })
+  assert.equal(created.status, 200)
+  const nodeId = created.body.createdNodeId as string
+  assert.equal(created.body.snapshot.nodes.find((n: any) => n.id === nodeId).model, 'claude-opus-4-6')
+
+  // Invalid model returns 400
+  const badModel = await f.call(`cluster/nodes/${nodeId}`, 'PATCH', { model: 'bad model with spaces' })
+  assert.equal(badModel.status, 400)
+  assert.equal(badModel.body.code, 'INVALID_NODE_MODEL')
+
+  // Configure webhook -> returns one-time secret
+  const whCfg = await f.call(`cluster/nodes/${nodeId}/webhook`, 'POST', {
+    enabled: true,
+    requireSignature: false,
+    promptTemplate: '收到部署事件 {{env}}',
+    cooldownSeconds: 0,
+  })
+  assert.equal(whCfg.status, 200)
+  assert.equal(whCfg.body.ok, true)
+  const hookId = whCfg.body.webhook.hookId as string
+  const secret = whCfg.body.secret as string
+  assert.ok(hookId.startsWith(CLUSTER_WEBHOOK_ID_PREFIX))
+  assert.ok(secret.startsWith('whsec_'))
+
+  // Pre-auth inbound webhook: missing secret without bridge -> 403
+  const unauthIngress = await f.call(`cluster/webhooks/${hookId}`, 'POST', { env: 'prod' })
+  assert.equal(unauthIngress.status, 403)
+  assert.equal(unauthIngress.body.code, 'INVALID_WEBHOOK_SECRET')
+
+  // Pre-auth inbound webhook: body > 64KiB -> 413
+  const bigIngress = await f.call(`cluster/webhooks/${hookId}`, 'POST', 'x'.repeat(65 * 1024), {
+    'x-webhook-secret': secret,
+  })
+  assert.equal(bigIngress.status, 413)
+  assert.equal(bigIngress.body.code, 'PAYLOAD_TOO_LARGE')
+
+  // Pre-auth inbound webhook: valid HMAC signature -> 200 + creates run
+  const rawBody = JSON.stringify({ env: 'staging' })
+  const sig = `sha256=${webhookMacHex(secret, rawBody)}`
+  const okIngress = await f.call(`cluster/webhooks/${hookId}`, 'POST', rawBody, {
+    'x-hub-signature-256': sig,
+  })
+  assert.equal(okIngress.status, 200)
+  assert.equal(okIngress.body.ok, true)
+  assert.equal(okIngress.body.nodeId, nodeId)
+  assert.ok(okIngress.body.runId)
+  assert.equal(f.dispatched[0]!.model, 'claude-opus-4-6')
+  assert.equal(f.dispatched[0]!.modelExplicit, true)
+
+  // Emit stream event and query GET /runs and GET /runs/latest
+  emitClusterStreamEventForJob(okIngress.body.jobId, {
+    kind: 'block',
+    block: { kind: 'tool_use', blockId: 'b1', toolName: 'check_health', inputPreview: 'staging' },
+  })
+  const runsList = await f.call(`cluster/nodes/${nodeId}/runs?limit=5`, 'GET')
+  assert.equal(runsList.status, 200)
+  assert.equal(runsList.body.nodeId, nodeId)
+  assert.equal(runsList.body.runs.length, 1)
+  assert.equal(runsList.body.runs[0].triggerKind, 'webhook')
+  assert.equal(runsList.body.runs[0].toolCount, 1)
+
+  const latestRun = await f.call(`cluster/nodes/${nodeId}/runs/latest`, 'GET')
+  assert.equal(latestRun.status, 200)
+  assert.equal(latestRun.body.run.runId, okIngress.body.runId)
+  assert.equal(latestRun.body.run.steps.length, 1)
+
+  const badLimit = await f.call(`cluster/nodes/${nodeId}/runs?limit=99`, 'GET')
+  assert.equal(badLimit.status, 400)
+  assert.equal(badLimit.body.code, 'INVALID_RUNS_LIMIT')
+
+  const missingRun = await f.call(`cluster/nodes/${nodeId}/runs/crun_missing`, 'GET')
+  assert.equal(missingRun.status, 404)
+  assert.equal(missingRun.body.code, 'CLUSTER_RUN_NOT_FOUND')
+
+  // Complete first job, then clear explicit model & test webhook endpoint
+  await f.cluster!.onJobTerminal(okIngress.body.jobId, { state: 'completed', summary: '部署正常' })
+  const clearModel = await f.call(`cluster/nodes/${nodeId}`, 'PATCH', { model: null })
+  assert.equal(clearModel.status, 200)
+  assert.equal(clearModel.body.snapshot.nodes.find((n: any) => n.id === nodeId).model, null)
+
+  const testWh = await f.call(`cluster/nodes/${nodeId}/webhook/test`, 'POST', { payload: { env: 'qa' } })
+  assert.equal(testWh.status, 200)
+  assert.equal(testWh.body.ok, true)
+  assert.ok(testWh.body.runId)
+  assert.equal(f.dispatched[1]!.modelExplicit, false)
+
+  // Complete second job and verify bridgeVerified bypass when requireSignature === false
+  await f.cluster!.onJobTerminal(testWh.body.jobId, { state: 'completed', summary: 'HEARTBEAT_OK' })
+  const bridgeIngress = await f.call(`cluster/webhooks/${hookId}`, 'POST', { env: 'bridge' }, {
+    'x-test-bridge': '1',
+  })
+  assert.equal(bridgeIngress.status, 200)
+  assert.equal(bridgeIngress.body.ok, true)
+
+  // DELETE /nodes/:id/webhook
+  const delWh = await f.call(`cluster/nodes/${nodeId}/webhook`, 'DELETE')
+  assert.equal(delWh.status, 200)
+  assert.equal(delWh.body.snapshot.nodes.find((n: any) => n.id === nodeId).webhook, null)
+})
+
+test('bridge API allowlist permits all 18 cluster routes for commercial proxy and rejects mismatches', () => {
   const allowed: Array<[string, string]> = [
     ['GET', '/api/assistant/cluster'],
     ['POST', '/api/assistant/cluster/seed'],
@@ -390,6 +541,13 @@ test('bridge API allowlist permits all 13 cluster routes for commercial proxy an
     ['DELETE', '/api/assistant/cluster/nodes/node_1-a'],
     ['POST', '/api/assistant/cluster/nodes/node_1-a/wake'],
     ['POST', '/api/assistant/cluster/nodes/node_1-a/steer'],
+    ['POST', '/api/assistant/cluster/nodes/node_1-a/webhook'],
+    ['DELETE', '/api/assistant/cluster/nodes/node_1-a/webhook'],
+    ['POST', '/api/assistant/cluster/nodes/node_1-a/webhook/test'],
+    ['GET', '/api/assistant/cluster/nodes/node_1-a/runs'],
+    ['GET', '/api/assistant/cluster/nodes/node_1-a/runs/latest'],
+    ['GET', '/api/assistant/cluster/nodes/node_1-a/runs/crun_deadbeef'],
+    ['POST', '/api/assistant/cluster/webhooks/cwh_abc123def456'],
     ['POST', '/api/assistant/cluster/edges'],
     ['PATCH', '/api/assistant/cluster/edges/edge_1-a'],
     ['DELETE', '/api/assistant/cluster/edges/edge_1-a'],
@@ -410,6 +568,11 @@ test('bridge API allowlist permits all 13 cluster routes for commercial proxy an
     ['GET', '/api/assistant/cluster/nodes'],
     ['PUT', '/api/assistant/cluster/nodes/node-1'],
     ['GET', '/api/assistant/cluster/nodes/node-1/wake'],
+    ['GET', '/api/assistant/cluster/nodes/node-1/webhook'],
+    ['GET', '/api/assistant/cluster/nodes/node-1/webhook/test'],
+    ['POST', '/api/assistant/cluster/nodes/node-1/runs'],
+    ['DELETE', '/api/assistant/cluster/nodes/node-1/runs/latest'],
+    ['GET', '/api/assistant/cluster/webhooks/cwh_abc123'],
     ['POST', '/api/assistant/cluster/nodes/../secret/wake'],
     ['POST', '/api/assistant/cluster/nodes/bad%20id/steer'],
     ['GET', '/api/assistant/cluster/edges'],

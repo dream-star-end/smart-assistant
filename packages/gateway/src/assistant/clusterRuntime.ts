@@ -1,35 +1,28 @@
 import { randomUUID } from 'node:crypto'
 import {
   CLUSTER_HUB_NODE_ID,
-  type AssistantClusterMutateResponse,
-  type AssistantClusterSnapshot,
-  type AssistantComplexityTier,
-  type ClusterCommandRequest,
-  type ClusterEdge,
-  type ClusterNode,
-  type ClusterNodeApproval,
-  type PatchClusterEdgeRequest,
-  type SteerClusterNodeRequest,
+  type AssistantClusterMutateResponse, type AssistantClusterSnapshot, type AssistantComplexityTier,
+  type ClusterCommandRequest, type ClusterNode, type ClusterNodeApproval,
+  type ClusterNodeRunDetailResponse, type ClusterNodeRunsListResponse, type ClusterNodeWebhookResponse,
+  type ClusterRunStatus, type ClusterRunTriggerKind, type ConfigureClusterNodeWebhookRequest,
+  type PatchClusterEdgeRequest, type SteerClusterNodeRequest,
 } from '@openclaude/protocol'
 import { AssistantError } from '../contracts/assistantErrors.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import {
-  TERMINAL_JOB_STATES,
-  buildResidentPrompt,
-  checkDownstreamBlock,
-  classifyJobOutcome,
-  executeClusterCommand,
-  formatSteerErrorHint,
-  formatTerminalEventLabel,
-  mapModelTierToComplexity,
-  resolveApprovalTargetNodeId,
-  type ClusterOutcomeInput,
-  type ClusterPromptWakeOptions,
+  TERMINAL_JOB_STATES, buildResidentPrompt, cascadeClusterOutgoingEdges, classifyJobOutcome,
+  executeClusterCommand, formatSteerErrorHint, formatTerminalEventLabel, mapModelTierToComplexity,
+  resolveApprovalTargetNodeId, type ClusterOutcomeInput, type ClusterPromptWakeOptions,
 } from './clusterCommand.js'
-import { dispatchClusterHttp, type ClusterHttpHelpers } from './clusterHttp.js'
+import { dispatchClusterHttp, type ClusterHttpHelpers, type ClusterHttpResult } from './clusterHttp.js'
 import type { AssistantClusterStore } from './clusterStore.js'
+import { ClusterTraceManager, generateClusterRunId } from './clusterTrace.js'
+import {
+  ClusterWebhookDedupeCache, runClusterWebhookIngress, runClusterWebhookTest,
+  type ClusterWebhookFlowDeps, type ClusterWebhookIngressInput, type ClusterWebhookIngressResult,
+} from './clusterWebhook.js'
 
-export type { ClusterHttpHelpers }
+export type { ClusterHttpHelpers, ClusterHttpResult, ClusterWebhookIngressInput, ClusterWebhookIngressResult }
 export type ClusterJobTerminalOutcome = ClusterOutcomeInput
 export type ClusterWakeOptions = ClusterPromptWakeOptions
 
@@ -66,6 +59,7 @@ export interface ClusterWakeRiskResult {
 export interface ClusterWakeResult {
   readonly ok: true
   readonly jobId?: string
+  readonly runId?: string
   readonly approvalPending?: boolean
   readonly confirmationId?: string
   readonly reply?: string
@@ -83,8 +77,9 @@ export interface AssistantClusterPorts {
     context?: string
     targetAgentId?: string
     model?: string
+    modelExplicit?: boolean
     operationId: string
-  }) => Promise<{ jobId: string }>
+  }) => Promise<{ jobId: string; sessionKey?: string }>
   readonly lookupJob?: (jobId: string) => ClusterJobLookupResult | undefined
   readonly steerActiveJob?: ClusterSteerActiveJobFn
   readonly checkWakeRisk?: (input: {
@@ -110,12 +105,15 @@ interface JobMeta {
   readonly nodeId: string
   readonly hopDepth: number
   readonly rootChainId: string
+  readonly runId: string
 }
 
 export class AssistantClusterRuntime {
   private readonly now: () => number
   private readonly intervalMs: number
   private readonly jobMeta = new Map<string, JobMeta>()
+  private readonly trace: ClusterTraceManager
+  private readonly webhookDedupe = new ClusterWebhookDedupeCache()
   private readonly wakingNodes = new Set<string>()
   private readonly milestonePushAt = new Map<string, number>()
   private timer?: ReturnType<typeof setInterval>
@@ -125,6 +123,7 @@ export class AssistantClusterRuntime {
   constructor(private readonly ports: AssistantClusterPorts) {
     this.now = ports.now ?? Date.now
     this.intervalMs = Math.max(1000, ports.intervalMs ?? DEFAULT_TICK_INTERVAL_MS)
+    this.trace = new ClusterTraceManager(ports.store, this.now, ports.emitPush)
   }
 
   start(): void {
@@ -142,6 +141,8 @@ export class AssistantClusterRuntime {
       clearInterval(this.timer)
       this.timer = undefined
     }
+    this.trace.stop()
+    this.webhookDedupe.clear()
   }
 
   isClusterJob(jobId: string): boolean {
@@ -178,10 +179,15 @@ export class AssistantClusterRuntime {
     }
     if (isStartup || nowMs - node.updatedAt >= STALE_RUNNING_TIMEOUT_MS) {
       this.jobMeta.delete(node.activeJobId)
+      const staleMsg = '服务重启或后台任务失联，已自动复位'
+      this.trace.completeJob({
+        userId, jobId: node.activeJobId, fallbackRunId: node.activeRunId,
+        status: 'error', summary: staleMsg, succeeded: false, nowMs,
+      })
       this.ports.store.recordNodeTerminal(userId, node.id, {
         jobId: node.activeJobId,
         status: 'error',
-        summary: '服务重启或后台任务失联，已自动复位',
+        summary: staleMsg,
         nowMs,
       })
       this.ports.store.appendLiveEvent(userId, {
@@ -229,7 +235,10 @@ export class AssistantClusterRuntime {
       return
     }
     try {
-      await this.wakeNode(userId, node.id, { reason: `定时常驻巡检（每 ${node.intervalHours}h）` })
+      await this.wakeNode(userId, node.id, {
+        reason: `定时常驻巡检（每 ${node.intervalHours}h）`,
+        triggerKind: 'interval',
+      })
     } catch (err) {
       this.ports.store.deferNodeNextRun(userId, node.id, nowMs + DUE_WAKE_BACKOFF_MS, nowMs)
       this.ports.warn?.(err)
@@ -346,28 +355,35 @@ export class AssistantClusterRuntime {
         if (risk) return this.recordApprovalPending(userId, node, risk)
       }
 
-      const model = this.ports.resolveModelForTier?.(mapModelTierToComplexity(node.modelTier))
+      const explicitModel = node.model?.trim() || undefined
+      const model = explicitModel ?? this.ports.resolveModelForTier?.(mapModelTierToComplexity(node.modelTier))
+      const modelExplicit = Boolean(explicitModel)
       const parentSessionKey = this.resolveParentSessionKey(userId)
-      const { jobId } = await this.ports.dispatchDelegate({
+      const { jobId, sessionKey } = await this.ports.dispatchDelegate({
         userId,
         ...(parentSessionKey ? { parentSessionKey } : {}),
         goal,
         context,
         targetAgentId: node.targetAgentId,
         ...(model ? { model } : {}),
+        modelExplicit,
         operationId: `cluster:${node.id}:${randomUUID()}`,
       })
 
-      const hopDepth = input?.hopDepth ?? 0
-      this.jobMeta.set(jobId, { userId, nodeId: node.id, hopDepth, rootChainId: input?.rootChainId ?? jobId })
-
       const nowMs = this.now()
+      const hopDepth = input?.hopDepth ?? 0
+      const triggerKind: ClusterRunTriggerKind = input?.triggerKind ?? (input?.fromNodeName ? 'edge' : 'manual')
+      const runId = this.trace.startRun({
+        userId, nodeId: node.id, jobId, sessionKey: sessionKey ?? null,
+        triggerKind, triggerReason: reason, promptPreview: input?.prompt?.trim() || goal,
+        model: model ?? null, nowMs,
+      })
+      this.jobMeta.set(jobId, { userId, nodeId: node.id, hopDepth, rootChainId: input?.rootChainId ?? jobId, runId })
+
       this.ports.store.recordNodeWake(userId, node.id, {
-        jobId,
-        reason,
+        jobId, runId, model: model ?? null, reason,
         bubble: input?.fromNodeName ? `接收「${input.fromNodeName}」交接…` : '巡检执行中…',
-        hopDepth,
-        nowMs,
+        hopDepth, nowMs,
       })
       this.ports.store.appendLiveEvent(userId, {
         kind: 'node_wake',
@@ -377,7 +393,7 @@ export class AssistantClusterRuntime {
         at: nowMs,
       })
       this.ports.emitPush?.(userId, jobId)
-      return { ok: true, jobId, snapshot: this.getSnapshot(userId) }
+      return { ok: true, jobId, runId, snapshot: this.getSnapshot(userId) }
     } finally {
       this.wakingNodes.delete(lockKey)
     }
@@ -391,17 +407,18 @@ export class AssistantClusterRuntime {
     userId: string,
     nodeId: string,
     input?: { prompt?: string; reason?: string },
-  ): Promise<{ jobId: string; snapshot: AssistantClusterSnapshot }> {
+  ): Promise<{ jobId: string; runId?: string; snapshot: AssistantClusterSnapshot }> {
     const res = await this.executeWakeNode(
       userId,
       nodeId,
       {
         ...(input?.prompt !== undefined ? { prompt: input.prompt } : {}),
         reason: input?.reason?.trim() || '待拍板审批已放行',
+        triggerKind: 'approval',
       },
       true,
     )
-    return { jobId: res.jobId!, snapshot: res.snapshot }
+    return { jobId: res.jobId!, ...(res.runId ? { runId: res.runId } : {}), snapshot: res.snapshot }
   }
 
   onConfirmationRejected(userId: string, nodeId: string, reason?: string): void {
@@ -419,6 +436,7 @@ export class AssistantClusterRuntime {
     const nodeId = meta?.nodeId ?? found?.node.id
     if (!userId || !nodeId) return
     const nowMs = this.now()
+    this.trace.onMilestone(userId, jobId, found?.node.activeRunId, cleaned, nowMs)
     this.ports.store.updateNodeLiveBubble(userId, nodeId, cleaned.slice(0, 100), nowMs)
     const throttleKey = `${userId}:${nodeId}`
     if (nowMs - (this.milestonePushAt.get(throttleKey) ?? 0) >= MILESTONE_PUSH_THROTTLE_MS) {
@@ -462,12 +480,14 @@ export class AssistantClusterRuntime {
 
     const nowMs = this.now()
     const { succeeded, silent, summary } = classifyJobOutcome(outcome)
+    const fallbackRunId =
+      meta?.runId ?? found?.node.activeRunId ?? this.ports.store.getNode(userId, nodeId)?.activeRunId
+    const finalStatus: Exclude<ClusterRunStatus, 'running'> = !succeeded ? 'error' : silent ? 'silent' : 'completed'
+    const { runId, finalModel } = this.trace.completeJob({
+      userId, jobId, fallbackRunId, status: finalStatus, summary, succeeded, nowMs,
+    })
     const node = this.ports.store.recordNodeTerminal(userId, nodeId, {
-      jobId,
-      status: succeeded ? 'sleep' : 'error',
-      silent,
-      summary,
-      nowMs,
+      jobId, model: finalModel, status: succeeded ? 'sleep' : 'error', silent, summary, nowMs,
     })
     const nodeName = node?.name ?? nodeId
     this.ports.store.appendLiveEvent(userId, {
@@ -481,120 +501,16 @@ export class AssistantClusterRuntime {
     this.maybeNotifyMainChat(userId, nodeId, node, nodeName, succeeded, silent, summary)
 
     if (!succeeded || node?.status === 'paused') return true
-    await this.cascadeOutgoingEdges(userId, nodeId, nodeName, silent, summary, hopDepth, rootChainId, nowMs)
+    await cascadeClusterOutgoingEdges(
+      {
+        store: this.ports.store,
+        wakeNode: (uid, nid, opts) => this.wakeNode(uid, nid, opts),
+        emitPush: this.ports.emitPush,
+        warn: this.ports.warn,
+      },
+      { userId, nodeId, nodeName, silent, summary, hopDepth, rootChainId, nowMs, runId },
+    )
     return true
-  }
-
-  private async cascadeOutgoingEdges(
-    userId: string,
-    nodeId: string,
-    nodeName: string,
-    silent: boolean,
-    summary: string,
-    hopDepth: number,
-    rootChainId: string,
-    nowMs: number,
-  ): Promise<void> {
-    for (const edge of this.ports.store.listOutgoingEdges(userId, nodeId)) {
-      if (edge.trigger === 'non_silent' && silent) continue
-      const target = this.checkEdgeGuardrails(userId, edge, nodeName, hopDepth, nowMs)
-      if (!target) continue
-      await this.fireOutgoingEdge(userId, edge, nodeName, target, summary, hopDepth, rootChainId, nowMs)
-    }
-  }
-
-  private recordEdgeBlock(
-    userId: string,
-    edge: ClusterEdge,
-    historyText: string,
-    blockedReason: string,
-    eventLabel: string,
-    nowMs: number,
-    nodeId?: string,
-  ): void {
-    this.ports.store.recordEdgeFired(userId, edge.id, { text: historyText, blockedReason, nowMs })
-    this.ports.store.appendLiveEvent(userId, {
-      kind: 'guardrail_block',
-      fromNodeId: edge.fromNodeId,
-      toNodeId: edge.toNodeId,
-      edgeId: edge.id,
-      ...(nodeId ? { nodeId } : {}),
-      label: eventLabel,
-      tone: 'amber',
-      at: nowMs,
-    })
-    this.ports.emitPush?.(userId)
-  }
-
-  private checkEdgeGuardrails(
-    userId: string,
-    edge: ClusterEdge,
-    nodeName: string,
-    hopDepth: number,
-    nowMs: number,
-  ): ClusterNode | undefined {
-    if (
-      edge.lastFiredAt !== null &&
-      edge.cooldownMinutes > 0 &&
-      nowMs - edge.lastFiredAt < edge.cooldownMinutes * 60_000
-    ) {
-      const remainMin = Math.max(1, Math.ceil((edge.cooldownMinutes * 60_000 - (nowMs - edge.lastFiredAt)) / 60_000))
-      const reason = `冷却期未满（剩余约 ${remainMin} 分钟）`
-      this.recordEdgeBlock(userId, edge, `${nodeName} 触发「${edge.label}」被冷却护栏拦截`, reason, `冷却护栏拦截：${edge.label}（${reason}）`, nowMs)
-      return undefined
-    }
-    if (hopDepth + 1 > edge.maxHops) {
-      const reason = `接力跳数超限（${hopDepth + 1} > ${edge.maxHops}）`
-      this.recordEdgeBlock(userId, edge, `${nodeName} 触发「${edge.label}」被最大跳数护栏阻断`, reason, `防死循环熔断：${edge.label}（${reason}）`, nowMs)
-      return undefined
-    }
-    const target = this.ports.store.getNode(userId, edge.toNodeId)
-    if (!target) return undefined
-    const blockReason = checkDownstreamBlock(target)
-    if (blockReason) {
-      this.recordEdgeBlock(userId, edge, `${nodeName} → ${target.name} 被拦截`, blockReason, blockReason, nowMs, target.id)
-      return undefined
-    }
-    return target
-  }
-
-  private async fireOutgoingEdge(
-    userId: string,
-    edge: ClusterEdge,
-    nodeName: string,
-    target: ClusterNode,
-    summary: string,
-    hopDepth: number,
-    rootChainId: string,
-    nowMs: number,
-  ): Promise<void> {
-    try {
-      await this.wakeNode(userId, edge.toNodeId, {
-        reason: `来自「${nodeName}」的「${edge.label}」接力（第 ${hopDepth + 1} 跳）`,
-        hopDepth: hopDepth + 1,
-        rootChainId,
-        upstreamSummary: summary.slice(0, 4000),
-        fromNodeName: nodeName,
-        edgeLabel: edge.label,
-      })
-    } catch (err) {
-      this.ports.warn?.(err)
-      return
-    }
-    this.ports.store.recordEdgeFired(userId, edge.id, {
-      text: `${nodeName} → ${target.name}：${summary.slice(0, 120)}`,
-      nowMs,
-    })
-    this.ports.store.appendLiveEvent(userId, {
-      kind: 'edge_fire',
-      fromNodeId: edge.fromNodeId,
-      toNodeId: edge.toNodeId,
-      edgeId: edge.id,
-      label: `${edge.label}：${nodeName} → ${target.name}`,
-      tone: 'accent',
-      at: nowMs,
-    })
-    this.ports.emitPush?.(userId)
   }
 
   async steerNode(
@@ -607,7 +523,9 @@ export class AssistantClusterRuntime {
     if (!message || message.length > 2000 || message.includes('\0')) {
       throw new AssistantError(400, 'INVALID_STEER_MESSAGE')
     }
-    const updated = this.ports.store.recordNodeSteer(userId, nodeId, message, this.now())
+    const nowMs = this.now()
+    const updated = this.ports.store.recordNodeSteer(userId, nodeId, message, nowMs)
+    this.trace.onSteer(userId, updated.activeRunId, message, nowMs)
     const steerFn = steerActiveJob ?? this.ports.steerActiveJob
     let activeJobId = updated.activeJobId ?? undefined
     let reply: string | undefined
@@ -619,8 +537,10 @@ export class AssistantClusterRuntime {
         if (res?.newJobId && res.newJobId !== oldJobId) {
           const prevMeta = this.jobMeta.get(oldJobId)
           const hopDepth = prevMeta?.hopDepth ?? this.ports.store.getNodeActiveHopDepth(userId, nodeId)
+          const runId = prevMeta?.runId ?? updated.activeRunId ?? generateClusterRunId()
           this.jobMeta.delete(oldJobId)
-          this.jobMeta.set(res.newJobId, { userId, nodeId, hopDepth, rootChainId: prevMeta?.rootChainId ?? oldJobId })
+          this.jobMeta.set(res.newJobId, { userId, nodeId, hopDepth, rootChainId: prevMeta?.rootChainId ?? oldJobId, runId })
+          this.trace.rebindJob(oldJobId, res.newJobId)
           this.ports.store.rebindNodeActiveJob(userId, nodeId, res.newJobId, this.now())
           activeJobId = res.newJobId
         }
@@ -674,6 +594,7 @@ export class AssistantClusterRuntime {
       edgeLabel: edge.label,
       upstreamSummary: `[测试交接信号] 来自「${fromNode.name}」的链路测试，请确认已接收并简短返回当前状态。`,
       hopDepth: 1,
+      triggerKind: 'edge',
     })
     if (wakeResult.approvalPending) return wakeResult
     this.ports.store.recordEdgeFired(userId, edge.id, {
@@ -690,7 +611,68 @@ export class AssistantClusterRuntime {
       at: nowMs,
     })
     this.ports.emitPush?.(userId, wakeResult.jobId)
-    return { ok: true, jobId: wakeResult.jobId, snapshot: this.getSnapshot(userId) }
+    return {
+      ok: true,
+      jobId: wakeResult.jobId,
+      ...(wakeResult.runId ? { runId: wakeResult.runId } : {}),
+      snapshot: this.getSnapshot(userId),
+    }
+  }
+
+  private webhookFlowDeps(): ClusterWebhookFlowDeps {
+    return {
+      findNodeByWebhookId: (hookId) => this.ports.store.findNodeByWebhookId(hookId),
+      getNodeWithSecret: (uid, nid) => this.ports.store.getNodeWithWebhookSecret(uid, nid),
+      recordNodeWebhookOutcome: (uid, nid, inp) => this.ports.store.recordNodeWebhookOutcome(uid, nid, inp),
+      appendNodeLog: (uid, nid, kind, text, at) => { this.ports.store.appendNodeLog(uid, nid, kind, text, at) },
+      appendGuardrailEvent: (uid, nid, label, at) => {
+        this.ports.store.appendLiveEvent(uid, { kind: 'guardrail_block', nodeId: nid, label, tone: 'amber', at })
+      },
+      wakeNode: (uid, nid, inp) => this.wakeNode(uid, nid, inp),
+      getSnapshot: (uid) => this.getSnapshot(uid),
+      emitPush: this.ports.emitPush,
+      dedupeCache: this.webhookDedupe,
+      now: this.now,
+    }
+  }
+
+  configureNodeWebhook(
+    userId: string,
+    nodeId: string,
+    input: ConfigureClusterNodeWebhookRequest,
+  ): ClusterNodeWebhookResponse {
+    const res = this.ports.store.configureNodeWebhook(userId, nodeId, input)
+    this.ports.emitPush?.(userId)
+    return {
+      ok: true,
+      webhook: res.webhook,
+      ...(res.secret ? { secret: res.secret } : {}),
+      snapshot: this.getSnapshot(userId),
+    }
+  }
+
+  deleteNodeWebhook(userId: string, nodeId: string): AssistantClusterMutateResponse {
+    this.ports.store.deleteNodeWebhook(userId, nodeId)
+    this.ports.emitPush?.(userId)
+    return { ok: true, snapshot: this.getSnapshot(userId) }
+  }
+
+  testNodeWebhook(userId: string, nodeId: string, payload?: unknown): Promise<AssistantClusterMutateResponse> {
+    return runClusterWebhookTest(this.webhookFlowDeps(), userId, nodeId, payload)
+  }
+
+  handleWebhookIngress(input: ClusterWebhookIngressInput): Promise<ClusterWebhookIngressResult> {
+    return runClusterWebhookIngress(this.webhookFlowDeps(), input)
+  }
+
+  listNodeRuns(userId: string, nodeId: string, limit = 10): ClusterNodeRunsListResponse {
+    const runs = this.ports.store.listNodeRuns(userId, nodeId, limit).map((run) => this.trace.overlaySummary(run))
+    return { ok: true, nodeId, runs }
+  }
+
+  getNodeRunDetail(userId: string, nodeId: string, runId: string): ClusterNodeRunDetailResponse {
+    const detail = this.ports.store.getNodeRunDetail(userId, nodeId, runId)
+    return { ok: true, nodeId, run: this.trace.overlayDetail(detail) }
   }
 
   async handleCommand(
@@ -716,7 +698,7 @@ export class AssistantClusterRuntime {
     id: string,
     body: Record<string, unknown>,
     helpers?: ClusterHttpHelpers,
-  ): Promise<AssistantClusterSnapshot | AssistantClusterMutateResponse> {
+  ): Promise<ClusterHttpResult> {
     return dispatchClusterHttp(
       {
         store: this.ports.store,
@@ -727,6 +709,11 @@ export class AssistantClusterRuntime {
         relayout: (uid) => this.relayout(uid),
         testEdge: (uid, eid) => this.testEdge(uid, eid),
         handleCommand: (uid, inp) => this.handleCommand(uid, inp),
+        configureNodeWebhook: (uid, nid, inp) => this.configureNodeWebhook(uid, nid, inp),
+        deleteNodeWebhook: (uid, nid) => this.deleteNodeWebhook(uid, nid),
+        testNodeWebhook: (uid, nid, payload) => this.testNodeWebhook(uid, nid, payload),
+        listNodeRuns: (uid, nid, limit) => this.listNodeRuns(uid, nid, limit),
+        getNodeRunDetail: (uid, nid, runId) => this.getNodeRunDetail(uid, nid, runId),
         emitPush: this.ports.emitPush,
       },
       action,

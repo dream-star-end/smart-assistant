@@ -5,6 +5,9 @@ import {
   type AssistantClusterSnapshot,
   type ClusterEdge,
   type ClusterNode,
+  type ClusterNodeRunDetail,
+  type ClusterNodeRunSummary,
+  type ClusterNodeWebhookInfo,
 } from "@openclaude/protocol/browser";
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -15,6 +18,7 @@ import * as assistantMode from "../../lib/assistantMode";
 import { emitAssistantInflightPush } from "../../lib/assistantPush";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { ChatMessage } from "../../lib/chat/model";
+import type { PublicModel } from "../../lib/types";
 import { AssistantClusterWorkspace } from "./AssistantClusterWorkspace";
 import {
   NODE_CARD_HEIGHT,
@@ -384,6 +388,11 @@ function createMockClusterChat() {
 describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
   beforeEach(() => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.spyOn(clusterApi, "fetchClusterNodeRuns").mockResolvedValue({
+      ok: true,
+      nodeId: "",
+      runs: [],
+    });
   });
 
   afterEach(() => {
@@ -988,5 +997,445 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     await waitFor(() => {
       expect(deleteMock).toHaveBeenCalledWith(auth, "n-radar");
     });
+  });
+
+  it("节点检查器与新建弹窗支持指定具体模型、恢复自动映射，且卡片徽标展示紧凑短名", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-model");
+    const models: PublicModel[] = [
+      { id: "claude-opus-4-6", display_name: "Claude Opus 4.6", cost_x: 3.5 },
+      { id: "antigravity-gemini-4-neon", display_name: "Gemini 4 Neon", cost_x: 1.0 },
+      { id: "broken-pro", display_name: "Broken Pro", degraded: true },
+    ];
+    let current = makePopulatedSnapshot();
+    current = {
+      ...current,
+      nodes: current.nodes.map((n) =>
+        n.id === "n-steward" ? { ...n, model: "custom-unlisted-model" } : n,
+      ),
+    };
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockImplementation(async () => current);
+    const patchMock = vi.spyOn(clusterApi, "patchClusterNode").mockImplementation(
+      async (_auth, nodeId, patch) => {
+        current = {
+          ...current,
+          revision: current.revision + 1,
+          nodes: current.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
+        };
+        return { ok: true as const, snapshot: current };
+      },
+    );
+    const createMock = vi.spyOn(clusterApi, "createClusterNode").mockImplementation(
+      async (_auth, req) => {
+        const added = makeNode({
+          id: "n-pinned",
+          name: req.name,
+          modelTier: req.modelTier ?? "fast",
+          model: req.model ?? null,
+        });
+        current = {
+          ...current,
+          revision: current.revision + 1,
+          nodes: [...current.nodes, added],
+        };
+        return { ok: true as const, createdNodeId: added.id, snapshot: current };
+      },
+    );
+
+    render(<AssistantClusterWorkspace auth={auth} models={models} />);
+    const radarCard = await screen.findByTestId("cluster-node-n-radar");
+    expect(screen.getByTestId("cluster-node-model-badge-n-radar")).toHaveTextContent("快模");
+
+    // Unlisted node.model is still preserved as selected option in inspector.
+    const stewardCard = screen.getByTestId("cluster-node-n-steward");
+    fireEvent.click(within(stewardCard).getByRole("button", { name: "日程与账单管家" }));
+    const stewardInspector = await screen.findByTestId("cluster-inspector");
+    const stewardSelect = within(stewardInspector).getByLabelText("指定具体模型") as HTMLSelectElement;
+    expect(stewardSelect.value).toBe("custom-unlisted-model");
+
+    // Open inspector -> degraded model option disabled; select concrete model -> updates badge.
+    fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
+    const inspector = await screen.findByTestId("cluster-inspector");
+    const select = within(inspector).getByLabelText("指定具体模型") as HTMLSelectElement;
+    const degradedOpt = Array.from(select.options).find((o) => o.value === "broken-pro");
+    expect(degradedOpt).toBeDisabled();
+    expect(degradedOpt?.textContent).toContain("(暂不可用)");
+
+    fireEvent.change(select, { target: { value: "antigravity-gemini-4-neon" } });
+    await waitFor(() => {
+      expect(patchMock).toHaveBeenCalledWith(auth, "n-radar", {
+        model: "antigravity-gemini-4-neon",
+      });
+    });
+
+    // Card badge strips antigravity- prefix and keeps full id in title; pinned banner + reset button shown.
+    await waitFor(() => {
+      const badge = screen.getByTestId("cluster-node-model-badge-n-radar");
+      expect(badge).toHaveTextContent("gemini-4-neon");
+      expect(badge).toHaveAttribute("title", "antigravity-gemini-4-neon");
+    });
+    expect(within(inspector).getByTestId("cluster-node-model-pinned")).toHaveTextContent(
+      "Gemini 4 Neon",
+    );
+
+    // Click reset to auto -> patches { model: null } and restores tier badge.
+    fireEvent.click(within(inspector).getByTestId("cluster-node-model-reset-btn"));
+    await waitFor(() => {
+      expect(patchMock).toHaveBeenCalledWith(auth, "n-radar", { model: null });
+      expect(screen.getByTestId("cluster-node-model-badge-n-radar")).toHaveTextContent("快模");
+    });
+
+    // Create modal -> pick concrete model and submit.
+    fireEvent.click(screen.getByTestId("cluster-create-node-btn"));
+    const modal = await screen.findByTestId("cluster-create-modal");
+    fireEvent.change(within(modal).getByLabelText("节点名称 *"), { target: { value: "架构审查官" } });
+    fireEvent.change(within(modal).getByLabelText("指定具体模型"), {
+      target: { value: "claude-opus-4-6" },
+    });
+    fireEvent.click(within(modal).getByRole("button", { name: "创建节点" }));
+    await waitFor(() => {
+      expect(createMock).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({ name: "架构审查官", model: "claude-opus-4-6" }),
+      );
+    });
+    expect(await screen.findByTestId("cluster-node-model-badge-n-pinned")).toHaveTextContent(
+      "claude-opus-4-6",
+    );
+  });
+
+  it("Webhook 面板支持开启展示 URL 与一次性密钥、复制、测试触发、轮换密钥、直连模式提示与关闭删除", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-webhook");
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    let current = makePopulatedSnapshot();
+    const enabledWebhook: ClusterNodeWebhookInfo = {
+      enabled: true,
+      hookId: "cwh_demo01",
+      endpoint: "/api/assistant/cluster/webhooks/cwh_demo01",
+      ingressPath: "/webhooks/cluster/cwh_demo01",
+      requireSignature: true,
+      promptTemplate: "收到 {{event}}：{{summary}}",
+      cooldownSeconds: 30,
+      hasSecret: true,
+      secretPreview: "whsec_...9f2a",
+      fireCount: 0,
+      lastFiredAt: null,
+    };
+
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockImplementation(async () => current);
+    const configMock = vi.spyOn(clusterApi, "configureClusterNodeWebhook").mockImplementation(
+      async (_auth, nodeId, req) => {
+        const existing = current.nodes.find((n) => n.id === nodeId)?.webhook ?? enabledWebhook;
+        const nextHook: ClusterNodeWebhookInfo = {
+          ...existing,
+          enabled: req.enabled ?? true,
+          requireSignature: req.requireSignature ?? existing.requireSignature,
+          promptTemplate: req.promptTemplate ?? existing.promptTemplate,
+          cooldownSeconds: req.cooldownSeconds ?? existing.cooldownSeconds,
+        };
+        current = {
+          ...current,
+          revision: current.revision + 1,
+          nodes: current.nodes.map((n) =>
+            n.id === nodeId ? { ...n, scheduleMode: "interval", intervalHours: 6, webhook: nextHook } : n,
+          ),
+        };
+        return {
+          ok: true as const,
+          webhook: nextHook,
+          secret: req.rotateSecret ? "whsec_rotated_secret_99" : req.enabled ? "whsec_initial_secret_01" : undefined,
+          snapshot: current,
+        };
+      },
+    );
+    const testMock = vi.spyOn(clusterApi, "testClusterNodeWebhook").mockImplementation(
+      async (_auth, nodeId) => {
+        current = {
+          ...current,
+          revision: current.revision + 1,
+          nodes: current.nodes.map((n) =>
+            n.id === nodeId && n.webhook
+              ? { ...n, webhook: { ...n.webhook, fireCount: n.webhook.fireCount + 1, lastStatus: "ok" } }
+              : n,
+          ),
+        };
+        return { ok: true as const, snapshot: current };
+      },
+    );
+    const deleteMock = vi.spyOn(clusterApi, "deleteClusterNodeWebhook").mockImplementation(
+      async (_auth, nodeId) => {
+        current = {
+          ...current,
+          revision: current.revision + 1,
+          nodes: current.nodes.map((n) => (n.id === nodeId ? { ...n, webhook: null } : n)),
+        };
+        return { ok: true as const, snapshot: current };
+      },
+    );
+
+    render(<AssistantClusterWorkspace auth={auth} />);
+    const radarCard = await screen.findByTestId("cluster-node-n-radar");
+    fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
+    const inspector = await screen.findByTestId("cluster-inspector");
+
+    // Enable webhook -> shows full URL, one-time secret, and card trigger badge.
+    fireEvent.click(within(inspector).getByTestId("cluster-webhook-enable-btn"));
+    await waitFor(() => {
+      expect(configMock).toHaveBeenCalledWith(auth, "n-radar", { enabled: true });
+    });
+
+    const expectedUrl = `${window.location.origin}/webhooks/cluster/cwh_demo01`;
+    expect(await within(inspector).findByTestId("cluster-webhook-url")).toHaveTextContent(expectedUrl);
+    expect(within(inspector).getByTestId("cluster-webhook-secret-banner")).toHaveTextContent(
+      "仅此一次显示签名密钥",
+    );
+    expect(within(inspector).getByTestId("cluster-webhook-secret-value")).toHaveTextContent(
+      "whsec_initial_secret_01",
+    );
+    expect(screen.getByTestId("cluster-node-trigger-n-radar")).toHaveTextContent("每 6h · Webhook");
+
+    // Copy URL and secret.
+    fireEvent.click(within(inspector).getByTestId("cluster-webhook-copy-url-btn"));
+    expect(writeTextMock).toHaveBeenCalledWith(expectedUrl);
+    expect(within(inspector).getByTestId("cluster-webhook-copy-url-btn")).toHaveTextContent("已复制");
+
+    fireEvent.click(within(inspector).getByTestId("cluster-webhook-copy-secret-btn"));
+    expect(writeTextMock).toHaveBeenCalledWith("whsec_initial_secret_01");
+    expect(within(inspector).getByTestId("cluster-webhook-copy-secret-btn")).toHaveTextContent("已复制");
+
+    // Test webhook trigger.
+    fireEvent.click(within(inspector).getByTestId("cluster-webhook-test-btn"));
+    await waitFor(() => {
+      expect(testMock).toHaveBeenCalledWith(auth, "n-radar", {});
+      expect(within(inspector).getByTestId("cluster-node-webhook-section")).toHaveTextContent("已触发 1 次");
+    });
+    expect(screen.getByTestId("cluster-toast")).toHaveTextContent("Webhook 测试事件");
+
+    // Rotate secret -> shows new secret.
+    fireEvent.click(within(inspector).getByTestId("cluster-webhook-rotate-btn"));
+    await waitFor(() => {
+      expect(configMock).toHaveBeenCalledWith(auth, "n-radar", { rotateSecret: true });
+      expect(within(inspector).getByTestId("cluster-webhook-secret-value")).toHaveTextContent(
+        "whsec_rotated_secret_99",
+      );
+    });
+
+    // cURL example contains X-Webhook-Secret header.
+    expect(within(inspector).getByTestId("cluster-webhook-curl-example")).toHaveTextContent(
+      "X-Webhook-Secret",
+    );
+
+    // Delete webhook -> reverts to disabled card.
+    fireEvent.click(within(inspector).getByTestId("cluster-webhook-delete-btn"));
+    await waitFor(() => {
+      expect(deleteMock).toHaveBeenCalledWith(auth, "n-radar");
+      expect(within(inspector).getByTestId("cluster-webhook-enable-btn")).toBeInTheDocument();
+    });
+
+    // Selfhost direct mode (no ingressPath): signature checkbox is checked + disabled with hint.
+    current = {
+      ...current,
+      revision: current.revision + 1,
+      nodes: current.nodes.map((n) =>
+        n.id === "n-steward"
+          ? {
+              ...n,
+              webhook: {
+                ...enabledWebhook,
+                ingressPath: undefined,
+                requireSignature: true,
+              },
+            }
+          : n,
+      ),
+    };
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    const stewardCard = await screen.findByTestId("cluster-node-n-steward");
+    fireEvent.click(within(stewardCard).getByRole("button", { name: "日程与账单管家" }));
+    const stewardInspector = await screen.findByTestId("cluster-inspector");
+    await waitFor(() => {
+      const sigCheckbox = within(stewardInspector).getByLabelText("签名校验") as HTMLInputElement;
+      expect(sigCheckbox).toBeChecked();
+      expect(sigCheckbox).toBeDisabled();
+      expect(stewardInspector).toHaveTextContent("直连模式始终校验密钥");
+    });
+  });
+
+  it("点击节点展示执行过程步骤，支持展开工具详情、打开完整执行弹窗并切换历史记录", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-trace");
+    const base = makePopulatedSnapshot();
+    const populated: AssistantClusterSnapshot = {
+      ...base,
+      nodes: base.nodes.map((n) =>
+        n.id === "n-radar"
+          ? {
+              ...n,
+              status: "sleep",
+              lastRunId: "run-2",
+              lastRunAt: 1_750_002_000_000,
+              lastModel: "claude-opus-4-6",
+              lastSummary: "筛选出 2 篇高价值多模态评测论文并已交接给总控。",
+            }
+          : n,
+      ),
+    };
+
+    const run2Summary: ClusterNodeRunSummary = {
+      runId: "run-2",
+      nodeId: "n-radar",
+      jobId: "job-2",
+      sessionKey: "sess-2",
+      triggerKind: "webhook",
+      triggerReason: "Webhook 事件触发：arXiv daily digest",
+      model: "claude-opus-4-6",
+      status: "completed",
+      startedAt: 1_750_002_000_000,
+      finishedAt: 1_750_002_004_200,
+      durationMs: 4200,
+      stepCount: 3,
+      toolCount: 1,
+      summary: "筛选出 2 篇高价值多模态评测论文并已交接给总控。",
+      error: null,
+      inputTokens: 1200,
+      outputTokens: 340,
+    };
+    const run1Summary: ClusterNodeRunSummary = {
+      runId: "run-1",
+      nodeId: "n-radar",
+      jobId: "job-1",
+      sessionKey: "sess-1",
+      triggerKind: "manual",
+      triggerReason: "手动唤醒测试",
+      model: "glm-5.3",
+      status: "error",
+      startedAt: 1_750_001_000_000,
+      finishedAt: 1_750_001_001_500,
+      durationMs: 1500,
+      stepCount: 1,
+      toolCount: 0,
+      summary: null,
+      error: "上游数据源暂时超时",
+    };
+
+    const run2Detail: ClusterNodeRunDetail = {
+      ...run2Summary,
+      promptPreview: "扫描今日 arXiv cs.CV 最新多模态评测论文，输出高价值线索。",
+      outputText: "1. MMBench-Next：提出动态防污染评测框架。\n2. VisionEval-Pro：覆盖长视频推理。",
+      steps: [
+        {
+          id: "st-1",
+          kind: "thinking",
+          at: 1_750_002_000_200,
+          label: "确定检索关键词与筛选标准",
+          status: "done",
+          text: "重点关注 benchmark、multimodal evaluation，过滤纯营销通稿。",
+        },
+        {
+          id: "st-2",
+          kind: "tool",
+          at: 1_750_002_001_000,
+          finishedAt: 1_750_002_002_800,
+          label: "检索 arXiv 最新论文",
+          toolName: "WebSearch",
+          status: "done",
+          inputSummary: '{"query":"arXiv multimodal benchmark 2026"}',
+          outputPreview: "命中 12 篇候选，筛选出 2 篇高相关论文。",
+        },
+        {
+          id: "st-3",
+          kind: "edge_out",
+          at: 1_750_002_004_000,
+          label: "已交接给「个人助理」",
+          status: "done",
+        },
+      ],
+    };
+    const run1Detail: ClusterNodeRunDetail = {
+      ...run1Summary,
+      promptPreview: "执行一次手动巡检。",
+      outputText: null,
+      steps: [
+        {
+          id: "st-old-1",
+          kind: "error",
+          at: 1_750_001_001_200,
+          label: "请求 arXiv API 失败",
+          status: "error",
+        },
+      ],
+    };
+
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue(populated);
+    const runsMock = vi.spyOn(clusterApi, "fetchClusterNodeRuns").mockResolvedValue({
+      ok: true,
+      nodeId: "n-radar",
+      runs: [run2Summary, run1Summary],
+    });
+    const detailMock = vi
+      .spyOn(clusterApi, "fetchClusterNodeRunDetail")
+      .mockImplementation(async (_auth, _nodeId, runId) => ({
+        ok: true as const,
+        nodeId: "n-radar",
+        run: runId === "run-1" ? run1Detail : run2Detail,
+      }));
+
+    render(<AssistantClusterWorkspace auth={auth} />);
+    const radarCard = await screen.findByTestId("cluster-node-n-radar");
+    fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
+
+    const inspector = await screen.findByTestId("cluster-inspector");
+    const execSection = within(inspector).getByTestId("cluster-node-last-summary");
+
+    await waitFor(() => {
+      expect(runsMock).toHaveBeenCalledWith(auth, "n-radar", 8);
+      expect(detailMock).toHaveBeenCalledWith(auth, "n-radar", "run-2");
+      expect(execSection).toHaveTextContent("网页搜索");
+    });
+
+    // Inline meta + steps + summary displayed.
+    expect(execSection).toHaveTextContent("Webhook");
+    expect(execSection).toHaveTextContent("claude-opus-4-6");
+    expect(execSection).toHaveTextContent("4.2s");
+    expect(execSection).toHaveTextContent("筛选出 2 篇高价值多模态评测论文");
+
+    // Expand inline tool step to inspect input & output preview.
+    const inlineToolStep = within(execSection).getByTestId("cluster-run-step-st-2");
+    fireEvent.click(within(inlineToolStep).getByRole("button"));
+    expect(inlineToolStep).toHaveTextContent('{"query":"arXiv multimodal benchmark 2026"}');
+    expect(inlineToolStep).toHaveTextContent("命中 12 篇候选");
+
+    // Open full execution detail modal.
+    fireEvent.click(within(execSection).getByTestId("cluster-node-open-execution-btn"));
+    const modal = await screen.findByTestId("cluster-execution-detail-modal");
+    expect(modal).toHaveTextContent("论文雷达 · 执行过程");
+    expect(modal).toHaveTextContent("Webhook 事件触发：arXiv daily digest");
+    expect(within(modal).getByTestId("cluster-execution-output-text")).toHaveTextContent(
+      "MMBench-Next",
+    );
+
+    // Expand tool step inside modal.
+    const modalToolStep = within(modal).getByTestId("cluster-run-step-st-2");
+    fireEvent.click(within(modalToolStep).getByRole("button"));
+    expect(modalToolStep).toHaveTextContent("输入参数");
+    expect(modalToolStep).toHaveTextContent("返回结果");
+
+    // Switch to historical run-1 via run switcher.
+    fireEvent.click(within(modal).getByTestId("cluster-run-tab-run-1"));
+    await waitFor(() => {
+      expect(detailMock).toHaveBeenCalledWith(auth, "n-radar", "run-1");
+      expect(modal).toHaveTextContent("上游数据源暂时超时");
+      expect(modal).toHaveTextContent("请求 arXiv API 失败");
+    });
+
+    // Escape closes execution modal while keeping Node Inspector open.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("cluster-execution-detail-modal")).toBeNull();
+    });
+    expect(screen.getByTestId("cluster-inspector")).toBeInTheDocument();
   });
 });

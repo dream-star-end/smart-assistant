@@ -6,7 +6,9 @@ import type {
 } from "@openclaude/protocol/browser";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import type { PublicModel } from "../../lib/types";
 import { ClusterIconGlyph, modelTierLabel } from "./ClusterNodeCard";
+import { formatModelOptionLabel } from "./clusterModelFormat";
 
 const TIER_CHOICES: readonly ClusterModelTier[] = ["fast", "balanced", "heavy"];
 
@@ -151,22 +153,62 @@ function CustomNodeTierAndLinkFields({
   );
 }
 
-function CustomNodeForm({
-  nodes,
+function CustomNodeModelField({
+  selectedModel,
+  models,
   busy,
-  nameInputRef,
-  onClose,
-  onCreate,
+  onChange,
 }: {
+  selectedModel: string;
+  models?: readonly PublicModel[];
+  busy: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <label htmlFor="cluster-new-model" className="text-caption font-medium text-muted">
+        指定具体模型（可选）
+      </label>
+      <select
+        id="cluster-new-model"
+        aria-label="指定具体模型"
+        value={selectedModel}
+        disabled={busy}
+        onChange={(e) => onChange(e.target.value)}
+        className="oc-field-control h-[34px] w-full rounded-xl px-2.5 text-meta text-fg outline-none disabled:opacity-50"
+      >
+        <option value="">自动按档位映射（推荐）</option>
+        {(models ?? []).map((m) => (
+          <option key={m.id} value={m.id} disabled={Boolean(m.degraded)}>
+            {formatModelOptionLabel(m)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+interface CustomNodeFormProps {
   nodes: readonly ClusterNode[];
+  models?: readonly PublicModel[];
   busy: boolean;
   nameInputRef: RefObject<HTMLInputElement | null>;
   onClose: () => void;
   onCreate: (req: CreateClusterNodeRequest) => Promise<boolean>;
-}) {
+}
+
+function CustomNodeForm({
+  nodes,
+  models,
+  busy,
+  nameInputRef,
+  onClose,
+  onCreate,
+}: CustomNodeFormProps) {
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
   const [tier, setTier] = useState<ClusterModelTier>("fast");
+  const [selectedModel, setSelectedModel] = useState("");
   const [duty, setDuty] = useState("");
   const [connectTo, setConnectTo] = useState("");
 
@@ -178,12 +220,14 @@ function CustomNodeForm({
       name: trimmed,
       role: role.trim() || "常驻协作者",
       modelTier: tier,
+      model: selectedModel || undefined,
       duty: duty.trim() || "按需响应上游交接或手动唤醒，无实质进展回复 HEARTBEAT_OK。",
       connectToNodeId: connectTo || undefined,
     });
     if (ok) {
       setName("");
       setRole("");
+      setSelectedModel("");
       setDuty("");
       setConnectTo("");
     }
@@ -206,6 +250,12 @@ function CustomNodeForm({
           nodes={nodes}
           onTierChange={setTier}
           onConnectChange={setConnectTo}
+        />
+        <CustomNodeModelField
+          selectedModel={selectedModel}
+          models={models}
+          busy={busy}
+          onChange={setSelectedModel}
         />
         <div className="space-y-1">
           <label htmlFor="cluster-new-duty" className="text-caption font-medium text-muted">
@@ -245,6 +295,7 @@ export interface ClusterCreateNodeModalProps {
   readonly open: boolean;
   readonly templates: readonly ClusterTemplate[];
   readonly nodes: readonly ClusterNode[];
+  readonly models?: readonly PublicModel[];
   readonly busy: boolean;
   readonly onClose: () => void;
   readonly onRecruitTemplate: (tpl: ClusterTemplate) => Promise<void>;
@@ -255,6 +306,7 @@ export function ClusterCreateNodeModal({
   open,
   templates,
   nodes,
+  models,
   busy,
   onClose,
   onRecruitTemplate,
@@ -313,6 +365,7 @@ export function ClusterCreateNodeModal({
           />
           <CustomNodeForm
             nodes={nodes}
+            models={models}
             busy={busy}
             nameInputRef={nameInputRef}
             onClose={onClose}

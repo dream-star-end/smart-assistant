@@ -33,7 +33,7 @@ import {
   readBodyChunked,
   readResponseHead,
 } from './tunnelHttpReader.js'
-import { decorateWebhookProxyJson } from './webhooksProxy.js'
+import { decorateClusterWebhookProxyJson, decorateWebhookProxyJson } from './webhooksProxy.js'
 
 const CONNECT_MS = 3_000
 const IDLE_MS = 60_000
@@ -235,7 +235,10 @@ function maybeDecorateWebhookResponse(
   uid: bigint,
 ): Buffer {
   if (statusCode < 200 || statusCode >= 300) return rawBody
-  if (pathname !== '/api/webhooks' && !pathname.startsWith('/api/webhooks/')) return rawBody
+  const isStandardWebhook = pathname === '/api/webhooks' || pathname.startsWith('/api/webhooks/')
+  const isClusterApi =
+    pathname === '/api/assistant/cluster' || pathname.startsWith('/api/assistant/cluster/')
+  if (!isStandardWebhook && !isClusterApi) return rawBody
   let contentType = ''
   for (const [k, v] of Object.entries(upstreamHeaders)) {
     if (k.toLowerCase() === 'content-type') {
@@ -244,7 +247,9 @@ function maybeDecorateWebhookResponse(
     }
   }
   if (!contentType.toLowerCase().includes('application/json')) return rawBody
-  return decorateWebhookProxyJson(rawBody, bridgeSecret, uid)
+  return isClusterApi
+    ? decorateClusterWebhookProxyJson(rawBody, bridgeSecret, uid)
+    : decorateWebhookProxyJson(rawBody, bridgeSecret, uid)
 }
 
 async function maybeEnsureAssistantPrimarySession(
