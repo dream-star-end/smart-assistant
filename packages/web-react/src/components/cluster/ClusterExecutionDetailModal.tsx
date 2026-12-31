@@ -278,7 +278,7 @@ function ModalHeader({
           aria-label="刷新执行过程"
           title="刷新执行过程"
           onClick={onRefresh}
-          className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-caption font-medium text-muted hover:bg-hover hover:text-fg"
+          className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-caption font-medium text-muted hover:bg-hover hover:text-fg sm:min-h-8"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
           <span>刷新</span>
@@ -287,7 +287,7 @@ function ModalHeader({
           type="button"
           aria-label="关闭执行详情"
           onClick={onClose}
-          className="rounded-lg p-1.5 text-faint hover:bg-hover hover:text-fg"
+          className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg sm:h-8 sm:w-8"
         >
           <X className="h-4 w-4" />
         </button>
@@ -309,7 +309,7 @@ function RunSwitcherBar({
   return (
     <div
       data-testid="cluster-execution-run-switcher"
-      className="flex items-center gap-1.5 overflow-x-auto border-b border-border bg-bg/50 px-5 py-2 [scrollbar-width:thin]"
+      className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-bg/50 px-5 py-2 [scrollbar-width:thin]"
     >
       {runs.map((run) => {
         const active = run.runId === selectedRunId;
@@ -321,7 +321,7 @@ function RunSwitcherBar({
             data-testid={`cluster-run-tab-${run.runId}`}
             aria-pressed={active}
             onClick={() => onSelectRun(run.runId)}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-caption transition-colors ${
+            className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-caption transition-colors sm:min-h-8 ${
               active
                 ? "border-accent/50 bg-accent-soft font-medium text-accent"
                 : "border-border bg-surface text-muted hover:bg-hover hover:text-fg"
@@ -529,9 +529,16 @@ export function ClusterExecutionDetailModal({
   useEffect(() => {
     const element = dialogRef.current;
     if (!open || !element) return;
+    const opener = document.activeElement;
     if (element.showModal) element.showModal();
     else element.setAttribute("open", "");
-    return () => element.close?.();
+    return () => {
+      element.close?.();
+      // React may already have removed the dialog. Don't steal focus from another view.
+      if (document.activeElement === document.body && opener instanceof HTMLElement && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+      }
+    };
   }, [open]);
   useEffect(() => {
     if (!open) return;

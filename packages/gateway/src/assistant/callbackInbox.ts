@@ -703,11 +703,14 @@ export class AssistantCallbackInbox {
   clusterReceipts(userId: string) {
     return this.db.prepare<[string], {
       id: number; jobId: string; state: 'pending' | 'delivered' | 'read'
-      createdAt: number; readAt: number | null; deliveredAt: number | null; quiet: number
+      createdAt: number; readAt: number | null; deliveredAt: number | null; quiet: number; failed: number | null
     }>(`SELECT id, job_id AS jobId, state, created_at AS createdAt, read_at AS readAt,
-             delivered_at AS deliveredAt, notify_policy='quiet_pill' AS quiet
+             delivered_at AS deliveredAt, notify_policy='quiet_pill' AS quiet,
+             CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.deliveryFailed')=1 END AS failed
         FROM assistant_callback_inbox WHERE user_id=? AND job_id GLOB 'cluster-notify-*'
-        ORDER BY id DESC LIMIT 30`).all(userId).map(({jobId, quiet, ...row}) => ({
+        ORDER BY id DESC LIMIT 30`).all(userId).map(({jobId, quiet, failed, ...row}) => ({
+      // Exhausted delivery also uses quiet_pill to stop retries, but was not intentional silence.
+      ...(failed ? { deliveryFailed: true } : {}),
       ...row, nodeId: jobId.slice('cluster-notify-'.length, jobId.lastIndexOf('-')), quiet: !!quiet,
     }))
   }

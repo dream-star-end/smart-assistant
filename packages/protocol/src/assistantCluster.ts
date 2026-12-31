@@ -213,6 +213,8 @@ export interface AssistantClusterSnapshot {
     readonly deliveredAt: number | null
     readonly readAt: number | null
     readonly quiet: boolean
+    /** Delivery to the main session failed; the item remains in the inbox. */
+    readonly deliveryFailed?: boolean
   }[]
   readonly archivedNodes?: readonly Pick<ClusterNode, 'id' | 'name'>[]
   readonly nodes: readonly ClusterNode[]
