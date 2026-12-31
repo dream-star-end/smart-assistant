@@ -94,8 +94,8 @@ build_master_release() {
   # OCV5-583 资源准入前移:主机忙(负载、被持有的 test-mutex、别的会话在跑全量测试)时,以前先建候选
   # (archive + 依赖)再在 Box 门前等最多 900s;现在先在这里等,超时就在建任何东西之前放弃。
   # Box 门前那次等待保留(构建期间可能又忙起来),通常立即通过。
-  master_gate_wait_host_idle admission \
-    || die "发车准入:主机持续繁忙超过 ${MASTER_GATE_IDLE_TIMEOUT_S}s,未建候选(live 未改)"
+  master_gate_wait_host_idle admission "$full_sha" \
+    || die "发车准入:主机空闲未能确认，未建候选(live 未改)"
   # P2(OCV5-648):后台 runtime 构建在准入之后才起。先起的话它把 load1 推到 20+,准入等的就是本列车自己。
   if [[ "${MASTER_RUNTIME_BG_AFTER_ADMISSION:-0}" == 1 ]]; then
     start_runtime_release_bg "$full_sha"
@@ -629,7 +629,7 @@ build_master_release() {
   local box_idle_checked=0 gate_db_created=0
   master_ensure_box_host_idle() {
     if [[ "$box_idle_checked" == 1 ]]; then return 0; fi
-    if ! master_gate_wait_host_idle box-gates; then
+    if ! master_gate_wait_host_idle box-gates "$full_sha"; then
       cleanup_master_staging
       die "Box 门发车前主机持续繁忙超过 ${MASTER_GATE_IDLE_TIMEOUT_S}s(负载 >= ${MASTER_BOX_GATE_LOAD_MAX} 或别的会话在跑全量测试,原因见上;live 未改)"
     fi

@@ -63,68 +63,177 @@ train_evidence_json() { # <train_id>
     '{live:$live,survivor_phase:$phase,committed_marker:$committed,log:$log}'
 }
 
+# Linux starttime alone is not unique across boots. The command name in /proc
+# can contain spaces or ')' so split only after the final closing parenthesis.
+worker_executor_identity() {
+  local pid="$1" boot raw
+  local -a fields
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  read -r boot </proc/sys/kernel/random/boot_id || return 1
+  raw="$(<"/proc/$pid/stat")" || return 1
+  read -ra fields <<<"${raw##*) }"
+  [[ "$boot" =~ ^[a-f0-9-]{36}$ && "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
+  [[ "${fields[0]}" != Z && "${fields[0]}" != X ]] || return 2
+  printf '%s:%s:%s' "$pid" "$boot" "${fields[19]}"
+}
+
+# A mismatched generation only permits a second, fenced check. Never signal
+# a process on this evidence. Legacy/missing metadata cannot disown a live PID.
+worker_executor_may_own() {
+  local pid="$1" stamp="$2" actual
+  [[ -n "$pid" && "$pid" != 0 ]] || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
+  actual="$(worker_executor_identity "$pid" 2>/dev/null)" || {
+    [[ $? != 2 ]] || return 1  # zombie
+    # A transient read failure / inaccessible procfs is not proof of absence.
+    [[ -d "/proc/$pid" ]] || kill -0 "$pid" 2>/dev/null
+    return
+  }
+  [[ "$stamp" =~ ^$pid:[a-f0-9-]{36}:[0-9]+$ ]] || return 0
+  [[ "$stamp" == "$actual" ]]
+}
+
+# A quiet build is not a failed build. Notify once per train, to the watch
+# channel and the original rides' progress cards, never take over a live job.
+worker_train_quiet_notice() {
+  local id="$1" st="$2" now="$3" log="$WORKER_LOG_DIR/$1.log" mtime added key body
+  lease_valid_train_id "$id" || return 0
+  if [[ -f "$log" && ! -L "$log" ]]; then
+    mtime="$(stat -c %Y -- "$log" 2>/dev/null)" || return 0
+    (( now - mtime >= 900 )) || return 0
+  fi
+  key="train:$id:no-progress"
+  body="发布 $id（$st）至少 15 分钟未观察到阶段或日志进展。请核对构建、排空及执行器状态；仍保留在途任务和发布锁，不强退或重复发车。"
+  added="$(lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+INSERT OR IGNORE INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,attempts,next_attempt_at,deadline,created_at)
+ SELECT '$key','$(lease_transport_id "$key")',t.id,'train_alert',
+ CASE WHEN l.ticket_ref IS NULL THEN 'log' ELSE 'ticket' END,coalesce(l.ticket_ref,'-'),
+ '$(lease_q "$body")','pending',0,
+ strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds'),
+ strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ FROM train t LEFT JOIN lease l ON l.id IN (
+   SELECT value FROM json_each(CASE WHEN json_valid(t.evidence_json) THEN t.evidence_json END,'$.failureRidesV1'))
+   AND l.status='registered' AND l.ticket_ref IS NOT NULL
+ WHERE t.id='$id' AND t.status='$st' AND unixepoch('now')-unixepoch(t.updated_at)>=900 ORDER BY l.seq LIMIT 1;
+SELECT changes();
+INSERT INTO release_notice_v1(lease_id,phase)
+ SELECT s.lease_id,'blocked' FROM release_subscription_v1 s JOIN lease l ON l.id=s.lease_id
+ WHERE changes()=1 AND l.status='registered' AND l.id IN (
+   SELECT value FROM train t,json_each(CASE WHEN json_valid(t.evidence_json) THEN t.evidence_json END,
+     '$.failureRidesV1') WHERE t.id='$id');
+COMMIT;
+SQL
+)" || return 1
+  [[ "$added" == 1 ]] || return 0
+  wlog "$body"
+  if ar_enabled; then ar_alert warning train_no_progress "$body"; fi
+}
+
+# systemd-run launches an independent unit. A missing PID is not proof that
+# the unit is gone (startup gap, main exited but cgroup still draining).
+worker_train_unit_vacant() {
+  local id="$1" data
+  if [[ -z "${INVOCATION_ID:-}" && "$LEASE_DB" != /var/lib/openclaude-v5-selfhost/lease.db ]]; then return 0; fi
+  lease_valid_train_id "$id" || return 1
+  data="$(timeout 2 "$AR_SYSTEMCTL" show "oc-v5-lease-train-${id#tr-}.service" \
+    -p LoadState -p ActiveState -p MainPID -p Job 2>/dev/null)" || return 1
+  grep -Eq '^LoadState=(loaded|not-found)$' <<<"$data" &&
+    grep -Eq '^ActiveState=(inactive|failed)$' <<<"$data" &&
+    grep -qx 'MainPID=0' <<<"$data" && ! grep -q '^Job=.' <<<"$data"
+}
+
+worker_reconcile_orphan() (
+  local id="$1" st="$2" pid="$3" target="$4" stamp="$5" ev live_sha
+  local prepare="${OC_V5_SELFHOST_PREPARE_LOCK:-/run/openclaude-v5-selfhost/prepare.lock}"
+  worker_train_unit_vacant "$id" || return 1
+  lease_deploy_process_running && return 1
+  # Only probe existing locks. Never wait on any deploy or artifact writer.
+  if [[ -e "$LEASE_DEPLOY_LOCK" || -L "$LEASE_DEPLOY_LOCK" ]]; then
+    [[ -f "$LEASE_DEPLOY_LOCK" && ! -L "$LEASE_DEPLOY_LOCK" ]] || return 1
+    exec 7<"$LEASE_DEPLOY_LOCK" && flock -n 7 || return 1
+  fi
+  if [[ -e "$prepare" || -L "$prepare" ]]; then
+    [[ -f "$prepare" && ! -L "$prepare" ]] || return 1
+    exec 6<"$prepare" && flock -n 6 || return 1
+  fi
+  worker_executor_may_own "$pid" "$stamp" && return 1
+  ev="$(train_evidence_json "$id")" || return 1
+  if [[ "$st" == planned && -z "$pid" ]]; then
+    finish_train "$id" failed "planned 超 ${LEASE_TRAIN_PLANNED_STALE_SECONDS}s 无执行器(spawn 前崩溃)" "$ev" "$st" "$pid" "$target"
+    return
+  fi
+  # Typed hold is authoritative even when the old survivor looks green.
+  if lease_release_policy_held; then
+    finish_train "$id" failed "unresolved release-policy operation; candidate retained; no automatic rerun" "$ev" "$st" "$pid" "$target"
+    return
+  fi
+  local policy_kind policy_doc
+  policy_doc="$(train_field "$id" evidence_json)" || return 1
+  [[ -n "$policy_doc" ]] || policy_doc='{}'
+  policy_kind="$(jq -er '
+    if type!="object" then "invalid"
+    elif has("releasePolicy") or has("releasePolicyAcceptance") or has("releasePolicyOwner")
+    then "policy" else "legacy" end' <<<"$policy_doc")" || policy_kind=invalid
+  if [[ "$policy_kind" != legacy ]]; then
+    wlog "policy train $id lacks owner terminal acceptance; no live-SHA inference"
+    return 1
+  fi
+  # 执行器已死,看权威证据
+  if live_sha="$(lease_live_committed_sha)" && lease_sha_contained "$target" "$live_sha" && [[ "$live_sha" == "$target" ]]; then
+    finish_train "$id" committed "执行器退出;live committed sourceCommit=$live_sha 等于 target(对账结算)" "$ev" "$st" "$pid" "$target" || return 1
+  elif live_sha="$(lease_live_committed_sha)"; then
+    finish_train "$id" failed "执行器退出;live committed 但 sourceCommit=${live_sha:0:12} ≠ target ${target:0:12}(本班未上线)" "$ev" "$st" "$pid" "$target" || return 1
+  else
+    # survivor 处于未提交 mutation,或 live 不可读 → recovery_required,由 autorecover 接管
+    finish_train "$id" recovery_required "执行器退出且 survivor 非 committed(uncommitted mutation / 宿主重启丢证据)。暂停发车,autorecover 确认现场稳定绿后自动结束并重跑。" "$ev" "$st" "$pid" "$target" || return 1
+    enqueue_train_alert "$id" recovery_required "执行器 pid=${pid:-?} 已退;survivor 证据 $ev"
+  fi
+)
+
 reconcile_trains() {
-  local rows id st pid created target
-  rows="$(lease_sql "SELECT id||'|'||status||'|'||COALESCE(executor_pid,'')||'|'||created_at||'|'||target_sha
-                       FROM train WHERE resource='$RESOURCE' AND status NOT IN ('committed','failed','recovery_required');")"
+  local rows id st pid target now stale quiet stamp
+  rows="$(lease_sql "SELECT id||'|'||status||'|'||COALESCE(executor_pid,'')||'|'||target_sha||'|'||unixepoch('now')
+      ||'|'||(created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-${LEASE_TRAIN_PLANNED_STALE_SECONDS} seconds'))
+      ||'|'||coalesce(unixepoch('now')-unixepoch(updated_at)>=900
+        AND NOT EXISTS(SELECT 1 FROM outbox o WHERE o.id='train:'||t.id||':no-progress'),0)
+      ||'|'||coalesce(CASE WHEN json_valid(evidence_json) THEN json_extract(evidence_json,'$.executorV1') END,'')
+    FROM train t WHERE resource='$RESOURCE' AND status NOT IN ('committed','failed','recovery_required');")"
   [[ -n "$rows" ]] || return 0
-  while IFS='|' read -r id st pid created target; do
+  while IFS='|' read -r id st pid target now stale quiet stamp; do
     [[ -n "$id" ]] || continue
-    if lease_pid_alive "$pid"; then
-      continue   # 执行器活着,不动
-    fi
-    local live_sha ev
-    ev="$(train_evidence_json "$id")"
-    if [[ "$st" == planned && -z "$pid" ]]; then
-      # spawn 前崩溃:planned 超时 → failed(不重发,下 tick 重新规划新 train)
-      local stale
-      stale="$(lease_sql "SELECT CASE WHEN '$created' < strftime('%Y-%m-%dT%H:%M:%SZ','now','-${LEASE_TRAIN_PLANNED_STALE_SECONDS} seconds') THEN 1 ELSE 0 END;")"
-      [[ "$stale" == 1 ]] || continue
-      finish_train "$id" failed "planned 超 ${LEASE_TRAIN_PLANNED_STALE_SECONDS}s 无执行器(spawn 前崩溃)" "$ev"
+    if [[ "$st" == planned && -z "$pid" && "$stale" != 1 ]]; then continue; fi
+    if ! worker_executor_may_own "$pid" "$stamp" &&
+        worker_reconcile_orphan "$id" "$st" "$pid" "$target" "$stamp"; then
       continue
     fi
-    # Typed hold is authoritative even when the old survivor looks green.
-    if lease_release_policy_held; then
-      finish_train "$id" failed "unresolved release-policy operation; candidate retained; no automatic rerun" "$ev"
-      continue
-    fi
-    local policy_kind policy_doc
-    policy_doc="$(train_field "$id" evidence_json)" || continue
-    [[ -n "$policy_doc" ]] || policy_doc='{}'
-    policy_kind="$(jq -er '
-      if type!="object" then "invalid"
-      elif has("releasePolicy") or has("releasePolicyAcceptance") or has("releasePolicyOwner")
-      then "policy" else "legacy" end' <<<"$policy_doc")" || policy_kind=invalid
-    if [[ "$policy_kind" != legacy ]]; then
-      wlog "policy train $id lacks owner terminal acceptance; no live-SHA inference"
-      continue
-    fi
-    # 执行器已死,看权威证据
-    if live_sha="$(lease_live_committed_sha)" && lease_sha_contained "$target" "$live_sha" && [[ "$live_sha" == "$target" ]]; then
-      finish_train "$id" committed "执行器退出;live committed sourceCommit=$live_sha 等于 target(对账结算)" "$ev"
-    elif live_sha="$(lease_live_committed_sha)"; then
-      finish_train "$id" failed "执行器退出;live committed 但 sourceCommit=${live_sha:0:12} ≠ target ${target:0:12}(本班未上线)" "$ev"
-    else
-      # survivor 处于未提交 mutation,或 live 不可读 → recovery_required,由 autorecover 接管
-      finish_train "$id" recovery_required "执行器退出且 survivor 非 committed(uncommitted mutation / 宿主重启丢证据)。暂停发车,autorecover 确认现场稳定绿后自动结束并重跑。" "$ev"
-      enqueue_train_alert "$id" recovery_required "执行器 pid=${pid:-?} 已退;survivor 证据 $ev"
+    if [[ "$quiet" == 1 ]]; then
+      worker_train_quiet_notice "$id" "$st" "$now" || wlog "train $id 进度告警稍后重试"
     fi
   done <<<"$rows"
 }
 
-finish_train() { # <id> <status> <reason> <evidence_json>
-  local now evidence_merge; now="$(lease_now)"
+finish_train() { # <id> <status> <reason> <evidence_json> [snapshot status, pid, target]
+  local now evidence_merge guard="AND status='planned' AND executor_pid IS NULL" changed; now="$(lease_now)"
+  if (( $# == 7 )); then
+    guard="AND status='$(lease_q "$5")' AND coalesce(CAST(executor_pid AS TEXT),'')='$(lease_q "$6")' AND target_sha='$(lease_q "$7")'"
+  fi
   evidence_merge="$(lease_json_object_merge_sql evidence_json "$4")" || return 1
-  lease_tx <<SQL || { wlog "finish_train $1 写失败,放弃"; return 1; }
+  changed="$(lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;
 UPDATE train SET status='$2', reason='$(lease_q "$3")', evidence_json=$evidence_merge,
        rel_path=$( [[ "$2" == committed ]] && printf "'%s'" "$(lease_q "$(lease_live_rel_path)")" || printf 'rel_path' ),
        finished_at='$now', updated_at='$now'
- WHERE id='$1' AND status NOT IN ('committed','failed');
-$(lease_event_sql "$1" "train-$2" "$ACTOR" "$3")
+ WHERE id='$1' AND status NOT IN ('committed','failed') $guard;
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT '$1','train-$2','$ACTOR','$(lease_q "$3")','$now' WHERE changes()=1;
+SELECT changes();
 COMMIT;
 SQL
+)" || { wlog "finish_train $1 写失败,放弃"; return 1; }
+  [[ "$changed" == 1 ]] || return 1
   wlog "train $1 → $2: $3"
 }
 
@@ -1576,10 +1685,10 @@ dispatch_train() {
       MASTER_LIVE_LINK="$LEASE_LIVE_LINK"
       # Reconcile a prior-boot identity only while holding the worker and deploy
       # flocks. Admission stays read-only and must independently pass afterwards.
-      selfhost_flip_capacity check-journal || {
+      selfhost_flip_capacity check-journal "$tip" || {
         rc=$?
         [[ "$rc" == 79 ]] && selfhost_capacity_egress && remote_relay_reconcile_boot_identity || exit "$rc"
-        selfhost_flip_capacity check-journal || exit "$?"
+        selfhost_flip_capacity check-journal "$tip" || exit "$?"
       }
       # Receipt existence can only trigger an additional read-only hold.
       # A cold build may overlap requests; a sealed retry should not start
@@ -1710,9 +1819,16 @@ SQL
     pid=$!
     exec 8>&-   # executor owns its later flip lock
   fi
+  local stamp=""
+  if [[ "$pid" != 0 ]]; then stamp="$(worker_executor_identity "$pid" 2>/dev/null || true)"; fi
   lease_tx <<SQL || wlog "写 executor_pid 失败(对账将按 planned 超时处理)"
 BEGIN IMMEDIATE;
 UPDATE train SET executor_pid=$pid, status='building', started_at='$(lease_now)', updated_at='$(lease_now)' WHERE id='$id' AND status='planned';
+-- The executor may have won the planned → building race. Never replace a
+-- different claimant or refresh a terminal row's status, timestamps or proof.
+UPDATE train SET evidence_json=json_set(coalesce(evidence_json,'{}'),'$.executorV1','$stamp')
+ WHERE id='$id' AND status IN ('building','cutover') AND executor_pid=$pid AND '$stamp'<>''
+   AND json_type(coalesce(evidence_json,'{}'),'$.executorV1') IS NULL;
 $(lease_event_sql "$id" train-spawned "$ACTOR" "pid=$pid log=$logf")
 COMMIT;
 SQL
@@ -1787,18 +1903,88 @@ _outbox_pace_sleep() { # <wait_ms>
   sleep "$wait_s"
 }
 
+# A follow-up waiting *before* admission is not a failed delivery. Review
+# only aged rows, by primary key. Keep the very same action, text and transport;
+# the Master still checks live session/project, activation and PG before sending.
+# A later wait can mask a previous queue ACK in last_error, so check the
+# scoped receipt history too. Never reopen a terminal or ambiguous transport.
+review_runtime_wait() { # <id> <tid> <session> -> renewed (0/1)
+  local id="$1" tid="$2" target="$3" alert="$1:waiting"
+  [[ "$tid" == "$(lease_transport_id "$id")" ]] || { echo 0; return; }
+  lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE _waiting AS
+ SELECT o.id,o.lease_id,o.created_at,o.last_error,NULLIF(l.ticket_ref,'') AS ticket
+ FROM outbox o JOIN lease l ON l.id=o.lease_id
+ JOIN release_subscription_v1 s ON s.lease_id=l.id AND s.uid=l.owner_uid
+ JOIN outbox first ON first.id='lease:'||l.id||':satisfied' AND first.lease_id=l.id
+ WHERE o.id='$(lease_q "$id")' AND o.id='lease:'||l.id||':runtime-verify'
+   AND o.transport_id='$(lease_q "$tid")' AND o.target='$(lease_q "$target")'
+   AND o.kind='satisfied' AND o.status='pending' AND o.target_kind='session'
+   AND o.attempts=0 AND o.delivered_at IS NULL AND s.on_success='verify'
+   AND s.session_key=o.target AND l.callback_session_key=o.target
+   AND l.resource='deploy:selfhost' AND l.mode='ride' AND l.status='satisfied'
+   AND first.kind='satisfied' AND first.status='delivered'
+   AND first.target_kind='session' AND first.target=o.target AND first.delivered_at IS NOT NULL
+   AND (o.last_error IN ('runtime_handoff','verify_capacity')
+     -- A 200:no_transport is explicitly unclaimed, not delivery_unknown.
+     -- Only bridge such a gap for a proven pre-admission wait on this action.
+     OR (o.last_error='no_transport' AND EXISTS (SELECT 1 FROM release_notice_v1 n
+       WHERE n.lease_id=o.lease_id AND unixepoch(n.recorded)>=unixepoch(o.created_at)
+         AND n.phase IN ('busy:runtime_handoff','busy:verify_capacity','busy:verify_transition')))
+     OR (o.last_error GLOB 'verify_transition:[1-9]*' AND length(o.last_error)<=37
+       AND substr(o.last_error,19) NOT GLOB '*[^0-9]*'))
+   AND NOT EXISTS (SELECT 1 FROM release_notice_v1 n
+       WHERE n.lease_id=o.lease_id AND unixepoch(n.recorded)>=unixepoch(o.created_at)
+         AND n.phase IN ('busy','busy:awaiting_start','retry-pending','expired','fallback'));
+-- A single durable warning, never a second wakeup or a replacement receipt.
+INSERT OR IGNORE INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,attempts,next_attempt_at,deadline,created_at)
+ SELECT '$(lease_q "$alert")','$(lease_transport_id "$alert")',lease_id,'train_alert',
+        CASE WHEN ticket IS NULL THEN 'log' ELSE 'ticket' END,coalesce(ticket,'-'),
+        '⚠ 发布已上线，容器补验曾等待超过 1 小时（'||lease_id||'）。此提醒不代表已验收，以原会话进展为准，无需重复发车。',
+        'pending',0,strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+        strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds'),
+        strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ FROM _waiting WHERE unixepoch(created_at)<=unixepoch('now')-3600;
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT lease_id,'runtime-verify-overdue','$(lease_q "$ACTOR")',last_error,strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ FROM _waiting WHERE changes()=1;
+-- Leave room for the 20s RPC and pacing: a deadline crossed inside
+-- dispatch otherwise turns a known denial into a generic in_flight response.
+UPDATE outbox SET deadline=strftime('%Y-%m-%dT%H:%M:%SZ','now','+${LEASE_NOTIFY_DEADLINE_SECONDS} seconds')
+ WHERE id=(SELECT id FROM _waiting) AND unixepoch(deadline)<=unixepoch('now')+30;
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT lease_id,'runtime-verify-renewed','$(lease_q "$ACTOR")',last_error,strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ FROM _waiting WHERE changes()=1;
+SELECT changes();
+COMMIT;
+SQL
+}
+
 _deliver_outbox_row() { # <id> <phase> <pace_ms> <max_sessions>
   local id="$1" phase="$2" pace_ms="$3" max_sessions="$4"
-  local tid kind tkind target body attempts
+  local tid kind tkind target body attempts window renewed=0
   IFS=$'\t' read -r tid kind tkind target attempts < <(lease_sql -separator $'\t' "SELECT transport_id,kind,target_kind,target,attempts FROM outbox WHERE id='$(lease_q "$id")';")
   body="$(lease_sql "SELECT body FROM outbox WHERE id='$(lease_q "$id")';")"
+  window="$(lease_sql "SELECT CASE WHEN deadline<=strftime('%Y-%m-%dT%H:%M:%SZ','now') THEN 'expired'
+    WHEN id='lease:'||lease_id||':runtime-verify' AND attempts=0
+      AND (last_error IN ('runtime_handoff','verify_capacity','no_transport') OR last_error GLOB 'verify_transition:[1-9]*')
+      AND (unixepoch(deadline)<=unixepoch('now')+30 OR (unixepoch(created_at)<=unixepoch('now')-3600
+        AND NOT EXISTS (SELECT 1 FROM outbox WHERE id='$(lease_q "$id"):waiting'))) THEN 'review'
+    ELSE 'open' END FROM outbox WHERE id='$(lease_q "$id")' AND status='pending';")" || return 0
+  [[ -n "$window" ]] || return 0
+  if [[ "$window" != open && "$tkind" == session && "$kind" == satisfied && "$id" == lease:*:runtime-verify && "$attempts" == 0 ]]; then
+    renewed="$(review_runtime_wait "$id" "$tid" "$target")" || { wlog "outbox $id 补验核对失败，保留待核"; return 0; }
+    if [[ "$renewed" == 1 ]]; then wlog "outbox $id 补验尚未准入，保留原投递凭据"; fi
+  fi
   # 会话投递截止：显式降级面板，给面板独立投递窗口；不能直接无声 expired。
-  if [[ "$(lease_sql "SELECT CASE WHEN deadline < strftime('%Y-%m-%dT%H:%M:%SZ','now') THEN 1 ELSE 0 END FROM outbox WHERE id='$(lease_q "$id")';")" == 1 ]]; then
+  if [[ "$window" == expired && "$renewed" != 1 ]]; then
     if [[ "$phase" == ready-session ]]; then
       early_ids+=("$id")
     fi
     if [[ "$tkind" == session ]]; then
-      fallback_session "$id" "session callback deadline → ticket"; return 0
+      fallback_session "$id" "session callback deadline → ticket" "$tid" expired; return 0
     fi
     lease_tx <<SQL || true
 BEGIN IMMEDIATE; UPDATE outbox SET status='expired', last_error='deadline' WHERE id='$(lease_q "$id")'; COMMIT;
@@ -1895,9 +2081,19 @@ deliver_outbox() {
 
 mark_delivered_log() {
   wlog "outbox $1 (log) ↓"; printf '%s\n' "$2" | sed 's/^/    /'
-  lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now)' WHERE id='$(lease_q "$1")'; COMMIT;
+  local marked
+  marked="$(lease_tx <<SQL
+.bail on
+BEGIN IMMEDIATE;
+UPDATE outbox SET status='delivered', delivered_at='$(lease_now)'
+ WHERE id='$(lease_q "$1")' AND target_kind='log' AND status='pending';
+SELECT changes();
+COMMIT;
 SQL
+)" || return 0
+  if [[ "$marked" == 1 && "$1" == lease:*:runtime-verify:waiting ]] && ar_enabled; then
+    ar_alert warning runtime_verify_wait "发布已上线，补验等待超过 1 小时；保留原投递凭据，未重复发车。"
+  fi
 }
 
 backoff_sql() { # <attempts> → seconds(30·2^n,上限 600)
@@ -2095,9 +2291,10 @@ SQL
 }
 
 
-fallback_session() { # <outbox id> <reason> [expected transport] — retain transport id, never inject twice
+fallback_session() { # <outbox id> <reason> [expected transport] [expired] — retain transport id, never inject twice
   local id="$1" reason="$2" lid tk body previous guard=""
   if [[ -n "${3:-}" ]]; then guard="AND transport_id='$(lease_q "$3")'"; fi
+  if [[ "${4:-}" == expired ]]; then guard+=" AND deadline<=strftime('%Y-%m-%dT%H:%M:%SZ','now')"; fi
   lid="$(lease_sql "SELECT lease_id FROM outbox WHERE id='$(lease_q "$id")';")"
   tk="$(lease_any_field "$lid" ticket_ref)"
   previous="$(lease_sql "SELECT last_error FROM outbox WHERE id='$(lease_q "$id")';")"
@@ -2115,11 +2312,19 @@ COMMIT;
 SQL
     wlog "outbox $id 原会话未确认唤醒 → ticket $tk"
   else
-    lease_tx <<SQL || return
+    local expired
+    expired="$(lease_tx <<SQL
+.bail on
 BEGIN IMMEDIATE;
 UPDATE outbox SET status='expired',last_error='$(lease_q "$reason; no ticket")' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session' $guard;
+SELECT changes();
 COMMIT;
 SQL
+)" || return
+    [[ "$expired" == 1 ]] || return 0
+    if [[ "$id" == lease:*:runtime-verify ]] && ar_enabled; then
+      ar_alert warning runtime_verify_unconfirmed "发布已上线，原会话未确认补验且无关联工单。请核对回执，不要重复投递。"
+    fi
     wlog "outbox $id 原会话未确认唤醒且无 ticket"; printf '%s\n' "$body"
   fi
 }

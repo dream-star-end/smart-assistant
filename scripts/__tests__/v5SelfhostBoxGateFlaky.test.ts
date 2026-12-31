@@ -68,6 +68,14 @@ const TID = "tr-20261021T000000Z-0123456789ab";
 const summary = (fx: Fx) => JSON.parse(readFileSync(path.join(fx.trains, `${TID}.summary.json`), "utf8")) as
   { notes: Record<string, string> };
 
+test("worker admission confines busy deferrals to the owned, unmutated train", () => {
+  const result = spawnSync("bash", ["scripts/__tests__/fixtures/selfhost-resource-contention.sh"], {
+    cwd: root, encoding: "utf8", timeout: 30_000,
+  });
+  assert.equal(result.status, 0, [result.error, result.stderr, result.stdout].join("\n"));
+  assert.match(result.stdout, /owned race retained rides, actual failures stay fenced/);
+});
+
 describe("load scale (OCV5-557 item 5)", () => {
   test("clamp(load1/8, 1, 3) with two decimals; unreadable load reads as 1", (t) => {
     const fx = fixture(t);

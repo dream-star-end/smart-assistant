@@ -18,6 +18,7 @@ import {
   type BillingAuthorityStamp,
 } from "../../billing/proxyBilling.js";
 import { parseVerificationSponsorshipSnapshot } from "../../billing/verificationSponsorship.js";
+import { signalIdleImagePeer } from "../../dispatch/imageHandoffGate.js";
 import type { Logger } from "../../logging/logger.js";
 import { getRuntimeChannel } from "../../runtimeChannel.js";
 import { boundedSetAdd } from "../outboundFrameDecode.js";
@@ -714,6 +715,7 @@ function handleCrossBridgeCodexBilling(
       recordBillingRecovery(ctx, requestId, "failed", undefined, 2);
     } finally {
       ctx.pendingJournalSettles.delete(requestId);
+      if (!ctx.pendingJournalSettles.size) signalIdleImagePeer(ctx.containerId);
     }
   })();
 }

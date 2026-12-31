@@ -552,6 +552,14 @@ selfhost_flip_egress_relay_and_master
 }
 
 describe('v5-selfhost-skip-unchanged.sh + selfhost_flip_egress_relay_and_master matrix', () => {
+  test('retains both retiring peers only with sealed input and live generation proofs', () => {
+    const result = spawnSync('bash', ['scripts/__tests__/fixtures/selfhost-drain-reuse.sh'], {
+      cwd: root, encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /PASS: unchanged master-only cutover/)
+  })
+
   test('skips both egress and remote-relay when all 4 guards pass (even after live symlink flipped) and still flips master', () => {
     const r = runSkipOrchestration({})
     assert.equal(r.status, 0, r.stderr)
