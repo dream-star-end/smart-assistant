@@ -40,6 +40,24 @@ export function validate(map) {
       if (!Array.isArray(row[f]) || !row[f].every((x) => typeof x === 'string' && x.trim()))
         throw Error(`invalid ${row.id}.${f}`)
     }
+    // Exact consumer leaves may opt into a journey, never downgrade a writer.
+    if (row.readerPaths !== undefined) {
+      const r = row.readerPaths
+      if (
+        row.inputs ||
+        !Array.isArray(r) ||
+        new Set(r).size !== r.length ||
+        r.some((file) =>
+          typeof file !== 'string' ||
+          !file.trim() ||
+          /[*\\\0]/.test(file) ||
+          file.split('/').some((p) => !p || p === '.' || p === '..') ||
+          row.tests.includes(file) ||
+          isTest(file) ||
+          row.paths.some((p) => matches(file, p)),
+        )
+      ) throw Error(`invalid ${row.id}.readerPaths`)
+    }
     if (row.inputs) {
       if (!row.inputs.length || !row.output) throw Error('missing artifact input/output')
     } else if (
@@ -79,8 +97,9 @@ export function analyze(map, input, { intent = '', previous, dependents = [] } =
     let known = false
     for (const version of versions)
       for (const f of version.flows) {
-        const test = f.tests.includes(file) || isTest(file)
-        if (!f.tests.includes(file) && !f.paths.some((p) => matches(file, p))) continue
+        const reader = f.readerPaths?.includes(file)
+        if (!reader && !f.tests.includes(file) && !f.paths.some((p) => matches(file, p))) continue
+        const readOnly = reader || f.tests.includes(file) || isTest(file)
         if (version === map) known = true
         const next = lookup.get(f.id)
         if (!next) removed.add(f.id)
@@ -89,14 +108,18 @@ export function analyze(map, input, { intent = '', previous, dependents = [] } =
             if (!next.targets.includes(target)) removed.add(`${f.id}:${target}`)
         add(f.id, file)
         for (const key of f.reads) reads.add(key)
-        for (const key of f.writes) (test ? reads : writes).add(key)
+        for (const key of f.writes) (readOnly ? reads : writes).add(key)
       }
     if (!known && !doc(file)) unknown.push(file)
   }
   for (const f of map.flows) {
     for (const read of f.reads) if (writes.has(read)) add(f.id, `consumer:${read}`)
     for (const link of dependents)
-      if (f.paths.some((p) => matches(link, p)) || f.tests.includes(link))
+      if (
+        f.paths.some((p) => matches(link, p)) ||
+        f.tests.includes(link) ||
+        f.readerPaths?.includes(link)
+      )
         add(f.id, `import:${link}`)
     if (
       intent &&

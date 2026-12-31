@@ -55,6 +55,7 @@ type Policy = {
   mode: 'copy' | 'release'
   restoreDrill: boolean
   minAgeDays?: number
+  requireUnused?: boolean
   proofs?: ColdProof[]
 }
 type Position = { next?: number; cursors: Record<string, string> }
@@ -80,6 +81,8 @@ async function privateJson<T>(filename: string): Promise<T> {
 export function parseTierPolicy(p: Policy, host: string, db: string, now: number) {
   if (
     !p ||
+    (p.requireUnused !== undefined && typeof p.requireUnused !== 'boolean') ||
+    (p.requireUnused && (!Number.isSafeInteger(p.minAgeDays) || (p.minAgeDays ?? 0) <= 0)) ||
     !['selfhost', 'commercial'].includes(p.profile) ||
     !['copy', 'release'].includes(p.mode) ||
     p.hostname !== host ||
@@ -313,6 +316,7 @@ async function run(mode: string, context: TierContext) {
         maxEntries: BATCH_MAX_ENTRIES,
         maxFiles: BATCH_MAX_FILES,
         minAgeDays: p.minAgeDays,
+        requireUnused: p.requireUnused,
         cursor: pos.cursors[uid],
         shouldStop: async () => !(await check()),
       })
@@ -351,6 +355,7 @@ async function run(mode: string, context: TierContext) {
           store: store!,
           mode: p.mode === 'release' && known ? 'release' : 'copy',
           minAgeMs,
+          requireUnused: p.requireUnused,
           stagingRoot: stateDir,
           allowed,
           find: async () => known,

@@ -964,6 +964,90 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     })
   })
 
+  for (const at of ['precheck', 'idle', 'final'] as const) {
+    test(`online drain preserves a reopened slot during ${at}`, async (t) => {
+      const { dir, servers } = relayFixture(t)
+      const socketPath = join(dir, 'resume.sock')
+      const drainGate = new RemoteReleaseDrainCoordinator()
+      let cancelled = false
+      let resourcesClosed = false
+      let checks = 0
+      let cleanups = 0
+      async function reopen() {
+        const r = await rawUnixRequest({
+          socketPath, method: 'POST', path: REMOTE_RELAY_PATHS.reopen,
+          headers: { [REMOTE_RELAY_SECRET_HEADER]: TEST_SECRET },
+        })
+        assert.equal(r.statusCode, 200)
+        assert.equal((r.json as { accepting: boolean }).accepting, true)
+      }
+      const { runtime } = createFakeRuntime({
+        async drainOwnIdleAndOwnedLanes() {
+          cleanups++
+          if (at === 'idle') await reopen()
+        },
+      })
+      const srv = await createRemoteRelayRpcServer({
+        socketPath, secret: TEST_SECRET, slot: 'A', instanceId: 'reopen',
+        runtime, drainGate, pool: () => makeFakePool(),
+        onReopen() { cancelled = true },
+      })
+      servers.push(srv)
+      const outcome = await executeGracefulShutdownDrain({
+        slot: 'A', instanceId: 'reopen', drainMs: 500, keepAliveOnTimeout: true,
+        drainTimeoutFilePath: join(dir, 'timeout.json'), rpcServer: srv, drainGate, runtime,
+        isCancelled: () => cancelled,
+        countOwnUnsettled: async () => {
+          checks++
+          if ((checks === 1 && at === 'precheck') || (checks === 2 && at === 'final')) await reopen()
+          return 0
+        },
+        closeResources: async () => { resourcesClosed = true },
+      })
+      assert.equal(cancelled, true)
+      assert.equal(outcome.cancelled, true)
+      assert.equal(outcome.drained, false)
+      assert.equal(outcome.keptAlive, true)
+      assert.equal(resourcesClosed, false)
+      assert.equal(cleanups, at === 'precheck' ? 0 : 1)
+      assert.equal(checks, at === 'final' ? 2 : 1)
+      const health = await rawUnixRequest({
+        socketPath, method: 'GET', path: REMOTE_RELAY_PATHS.healthz,
+        headers: { [REMOTE_RELAY_SECRET_HEADER]: TEST_SECRET },
+      })
+      assert.equal((health.json as { accepting: boolean }).accepting, true)
+    })
+  }
+
+  test('online drain does not acknowledge a late reopen once close starts', async (t) => {
+    const { dir, servers } = relayFixture(t)
+    const socketPath = join(dir, 'closing.sock')
+    let reopens = 0
+    const srv = await createRemoteRelayRpcServer({
+      socketPath, secret: TEST_SECRET, slot: 'A', instanceId: 'closing',
+      runtime: createFakeRuntime().runtime, drainGate: new RemoteReleaseDrainCoordinator(),
+      pool: () => makeFakePool(), onReopen() { reopens++ },
+    })
+    servers.push(srv)
+    srv.beginDrain()
+    const arrived = new Promise<void>(resolve => srv.server.once('request', () => resolve()))
+    const req = httpRequest({
+      socketPath, method: 'POST', path: REMOTE_RELAY_PATHS.reopen, agent: false,
+      headers: { [REMOTE_RELAY_SECRET_HEADER]: TEST_SECRET, 'content-length': 2 },
+    })
+    const status = new Promise<number | undefined>((resolve, reject) => {
+      req.once('response', res => { res.resume(); resolve(res.statusCode) })
+      req.once('error', reject)
+    })
+    req.write('{')
+    await arrived
+    const closing = srv.close()
+    req.end('}')
+    assert.equal(await status, 409)
+    await closing
+    assert.equal(reopens, 0)
+  })
+
   test('B3: graceful drain timeout preserves live child stream, writes timeout marker, and exits 79 without calling drainOwnIdleAndOwnedLanes', async (t) => {
     const { dir, servers, extraClosers } = relayFixture(t)
     const sock = join(dir, 'relay-timeout.sock')

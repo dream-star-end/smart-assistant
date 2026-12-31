@@ -68,7 +68,10 @@ export function beginTaskMedia(
     turn.policy,
     turn.files.some((f) => f.mime.startsWith('image/')),
   )
-  if (!task && (!prior || !canEmbedMemoryText(text))) return
+  // A new upload makes “this one” ambiguous on both sides of this turn.
+  // Consume the prior receipt but keep retrieval and submission independent.
+  const mixed = turn.hasCurrentAttachments || turn.files.length > 0
+  if (!task && (mixed || !prior || !canEmbedMemoryText(text))) return
   const s = feedbackScope(session, 'media')
   if (!s) return
   const key = `agent:${s.agent}:webchat:dm:${s.peer}`
@@ -113,7 +116,7 @@ export function beginTaskMedia(
       if (selected.has(evidence)) sent.set(evidence, native)
     },
     finish(completed) {
-      if (!completed || !current()) return
+      if (!completed || !current() || mixed) return
       const delivered = [...sent].map(([item, native]) => ({
         ...selected.get(item)!.material,
         native,

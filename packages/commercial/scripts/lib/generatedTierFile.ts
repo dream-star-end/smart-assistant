@@ -50,6 +50,7 @@ export type ColdJob = {
   stagingRoot: string
   mode: 'copy' | 'release'
   minAgeMs?: number
+  requireUnused?: boolean
   proof?: ColdProof
   allowed: () => Promise<boolean>
   find: () => Promise<ColdReceipt | null>
@@ -83,7 +84,8 @@ async function openParent(root: string, f: GeneratedCandidate): Promise<FileHand
   }
 }
 
-function matches(s: Stats, f: GeneratedCandidate, moved = false) {
+function matches(s: Stats, job: ColdJob, moved = false) {
+  const f = job.file
   return (
     s.isFile() &&
     s.nlink === 1 &&
@@ -92,6 +94,7 @@ function matches(s: Stats, f: GeneratedCandidate, moved = false) {
     s.ino === f.ino &&
     s.size === f.size &&
     s.mtimeMs === f.mtimeMs &&
+    (!job.requireUnused || s.atimeMs <= Date.now() - (job.minAgeMs ?? DEFAULT_MIN_AGE_MS)) &&
     (moved || s.ctimeMs === f.ctimeMs)
   )
 }
@@ -127,13 +130,13 @@ async function detachVerified(job: ColdJob, row: ColdReceipt, dir: FileHandle, s
       if (
         !(await job.allowed()) ||
         (await realpath(pinned(dir))) !== join(job.volumeDataDir, dirname(file.relPath)) ||
-        !matches(await lstat(src), file)
+        !matches(await lstat(src), job)
       )
         throw new Error('File or permissions changed')
       // Move into a private holding directory, never unlink a freshly resolved user path.
       await rename(src, retained)
       moved = true
-      if (!matches(await lstat(retained), file, true)) throw new Error('File changed during move')
+      if (!matches(await lstat(retained), job, true)) throw new Error('File changed during move')
       await dir.sync()
       await syncDir(pending)
     })
@@ -144,7 +147,7 @@ async function detachVerified(job: ColdJob, row: ColdReceipt, dir: FileHandle, s
     try {
       const before = await held.stat()
       if (
-        !matches(before, file, true) ||
+        !matches(before, job, true) ||
         sha(await held.readFile()) !== row.sha256 ||
         (await held.stat()).ctimeMs !== before.ctimeMs
       )
@@ -273,6 +276,7 @@ export async function tierOneGenerated(job: ColdJob): Promise<'skipped' | 'verif
     file.size < 65536 ||
     file.size > SEALED_MAX_BYTES ||
     !(file.mtimeMs <= Date.now() - minAgeMs) ||
+    (job.requireUnused && !(file.atimeMs <= Date.now() - minAgeMs)) ||
     !(await job.allowed())
   )
     return 'skipped'
@@ -281,14 +285,14 @@ export async function tierOneGenerated(job: ColdJob): Promise<'skipped' | 'verif
   const dir = await openParent(volumeDataDir, file)
   try {
     const src = pinned(dir) + '/' + file.relPath.split('/').at(-1)!
-    if (!matches(await lstat(src), file)) return 'skipped'
+    if (!matches(await lstat(src), job)) return 'skipped'
     const fh = await open(src, C.O_RDONLY | C.O_NOFOLLOW | C.O_NOATIME | C.O_NONBLOCK)
     let bytes: Buffer
     try {
-      if (!matches(await fh.stat(), file)) return 'skipped'
+      if (!matches(await fh.stat(), job)) return 'skipped'
       bytes = Buffer.alloc(file.size)
       const { bytesRead } = await fh.read(bytes, 0, file.size, 0)
-      if (bytesRead !== file.size || !matches(await fh.stat(), file)) return 'skipped'
+      if (bytesRead !== file.size || !matches(await fh.stat(), job)) return 'skipped'
     } finally {
       await fh.close()
     }
@@ -342,7 +346,7 @@ export async function tierOneGenerated(job: ColdJob): Promise<'skipped' | 'verif
     }
     if (
       !(await job.allowed()) ||
-      !matches(await lstat(src), file) ||
+      !matches(await lstat(src), job) ||
       (await realpath(pinned(dir))) !== join(volumeDataDir, dirname(file.relPath))
     )
       return 'skipped'

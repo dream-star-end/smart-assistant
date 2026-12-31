@@ -179,6 +179,13 @@ export function completeMedia(
     return
   const reply = attributedMediaReply(text)
   if (!reply) return
+  // A unique delivered source is not evidence for a different medium.
+  // Generic references such as “这个版本” still work for any supported type.
+  const mime = prior.evidence.row.mime
+  if (/录音|音频/u.test(text) && !mime.startsWith('audio/')) return
+  if (/视频/u.test(text) && !mime.startsWith('video/')) return
+  if (/参考图|截图|原图|图片/u.test(text) && !mime.startsWith('image/')) return
+  if (/文档|论文/u.test(text) && !mime.startsWith('application/')) return
   return (async () => {
     if (
       (await authorizeFeedback(scope))?.scope !== prior.grant.scope ||

@@ -62,6 +62,56 @@ test('memory controls and governance regressions select the owner without claimi
     assert.deepEqual(plan(unrelated).unknown, [unrelated])
   }
 })
+test('precise reader ownership recalls its regression without inventing production writes', () => {
+  const cases = [
+    ['packages/commercial/src/admin/ledger.ts', 'J07', 'turn.final'],
+    ['packages/commercial/src/http/admin/ledger.ts', 'J07', 'turn.final'],
+    ['packages/web-react/src/admin/pages/ledger/ledgerView.ts', 'J07', 'turn.final'],
+    ['packages/gateway/src/engine/codexTurnProgram.ts', 'J13', 'release.delivery'],
+    ['packages/commercial/agent-sandbox/platform-runtime/prompts/codex-preamble.md', 'J08', 'action.receipt'],
+    ['packages/gateway/src/cronJobRunner.ts', 'J03', 'model.catalog'],
+    ['packages/web-react/src/components/embedDoc.ts', 'J14', 'ui.visibility'],
+  ]
+  for (const [file, id, key] of cases) {
+    const p = plan(file)
+    assert.ok(existsSync(file), file)
+    assert.ok(p.flows.some((f) => f.id === id), file + ' -> ' + id)
+    assert.ok(p.reads.includes(key), file)
+    assert.ok(!p.writes.includes(key), file)
+    assert.equal(project(p, null).overall, 'unverified')
+  }
+  const program = plan('packages/gateway/src/engine/codexTurnProgram.ts')
+  assert.ok(program.flows.some((f) => f.id === 'J07'))
+  assert.ok(program.writes.includes('turn.final'))
+  const first = plan(cases[0][0])
+  assert.equal(compare(first, plan(cases[1][0])).action, 'independent')
+  assert.equal(compare(first, program).action, 'joint-replay')
+  assert.ok(!plan('packages/commercial/src/admin/ledgerUnrelated.ts').flows.some((f) => f.id === 'J07'))
+  const linked = analyze(map, ['new.ts'], { dependents: [cases[0][0]] })
+  assert.ok(linked.flows.some((f) => f.id === 'J07'))
+  assert.deepEqual(linked.writes, [])
+})
+
+test('read declarations must not hide writers, old obligations, or unregistered files', () => {
+  const row = map.flows.find((f) => f.id === 'J07')
+  const reader = 'packages/commercial/src/admin/ledger.ts'
+  const replace = (changes) => ({
+    ...map,
+    flows: map.flows.map((f) => (f.id === row.id ? { ...f, ...changes } : f)),
+  })
+  for (const readerPaths of [null, 'x', ['a/'], ['a*'], ['../x'], [''], [reader, reader],
+    [row.tests[0]], ['packages/commercial/src/billing/remoteNew.ts']]) {
+    assert.throws(() => validate(replace({ readerPaths })), /invalid J07.readerPaths/)
+  }
+  const prior = validate(replace({ readerPaths: [], paths: [...row.paths, reader] }))
+  assert.ok(analyze(map, [reader], { previous: prior }).writes.includes('turn.final'))
+  const missing = validate(replace({ readerPaths: [] }))
+  assert.deepEqual(analyze(missing, [reader], { previous: map }).unknown, [reader])
+  for (const flow of map.flows) {
+    for (const file of flow.readerPaths ?? []) assert.ok(existsSync(file), file)
+  }
+})
+
 test('business recall from user intent without requiring code vocabulary', () => {
   assert.deepEqual(
     analyze(map, [], { intent: '确认容器重建后继续' }).flows.map((x) => x.id),
@@ -388,4 +438,47 @@ test('debt deltas retain the table and count, reject dirty versions and expose c
   assert.deepEqual(delta(prior, now).checkChanges, [keys[2], 'smaller-scope'])
   assert.throws(() => delta(prior, { ...now, tree: null }))
   assert.throws(() => delta(prior, { ...now, pending: [...now.pending, ...now.pending] }))
+})
+
+test('handoff, approval and archive owners require real endpoint checks without broad sibling matches', () => {
+  for (const [file, id, key, check] of [
+    ['packages/commercial/src/agent-sandbox/v3retireCleanup.ts', 'J13', 'release.delivery', 'v3StaleRuntimeRoll.test.ts'],
+    ['packages/commercial/src/remoteRelay/server.ts', 'J13', 'release.delivery', 'remoteRelayRpc.test.ts'],
+    ['apps/desktop/src/host/approvalBridge.mjs', 'J08', 'action.receipt', 'approval-bridge.test.mjs'],
+    ['packages/commercial/src/agent-sandbox/coldVolumeFiles.ts', 'J12', 'asset.version', 'coldVolumeFilesRehydrate.test.ts'],
+    ['packages/commercial/scripts/lib/generatedTierFile.ts', 'J12', 'asset.version', 'generatedTierFile.test.ts'],
+    ['packages/gateway/src/mediaLearning.ts', 'J11', 'memory.ledger', 'taskMediaDelivery.test.ts'],
+  ]) {
+    const p = plan(file)
+    const flow = p.flows.find((f) => f.id === id)
+    const fixture = flow?.tests.find((t) => t.endsWith('/' + check))
+    assert.ok(fixture, file + ' -> ' + check)
+    assert.ok(p.writes.includes(key), file)
+    assert.ok(plan(fixture).reads.includes(key))
+    assert.ok(!plan(fixture).writes.includes(key))
+    assert.ok(!plan(file + '.unrelated').flows.some((f) => f.id === id))
+    assert.equal(project(p, null).overall, 'unverified')
+  }
+})
+
+test('consumer changes recall the correct handoff and verification without claiming another writer', () => {
+  for (const [file, id, key] of [
+    ['packages/web-react/src/components/chat/messageRenderer/answerHandoff.ts', 'J01', 'chat.projection'],
+    ['packages/web-react/src/components/studio/StudioCreative.tsx', 'J05', 'studio.constraints'],
+    ['packages/gateway/src/assistant/projectMediaReference.ts', 'J12', 'asset.version'],
+    ['scripts/host/oc-host-cmd-gate.sh', 'J16', 'impact.index'],
+    ['packages/web-react/src/components/CommandPalette.tsx', 'J24', 'browser.lazy-entry'],
+  ]) {
+    const p = plan(file)
+    assert.ok(p.flows.some((f) => f.id === id), file)
+    assert.ok(p.reads.includes(key), file)
+    assert.ok(!p.writes.includes(key), file)
+  }
+  const recall = plan('packages/commercial/agent-sandbox/platform-runtime/bin/oc-archive.py')
+  assert.ok(recall.writes.includes('tool.execution'))
+  const scan = plan('packages/commercial/scripts/lib/generatedColdCandidates.ts')
+  const move = plan('packages/commercial/scripts/lib/generatedTierFile.ts')
+  assert.equal(compare(scan, move).action, 'joint-replay')
+  assert.deepEqual(scan.writes, [])
+  assert.ok(plan('packages/web-react/src/components/MarkdownImpl.tsx').writes.includes('ui.visibility'))
 })

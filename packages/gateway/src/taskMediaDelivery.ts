@@ -21,6 +21,7 @@ export type MediaTurn = {
   signal: AbortSignal
   current(): boolean
   files: readonly MediaFile[]
+  hasCurrentAttachments?: boolean
 }
 export type MediaEvidence = {
   text: string
@@ -157,7 +158,10 @@ export function beginTaskMediaDelivery(
   const files = currentFiles(input.files)
   let media: MediaRecall | undefined
   try {
-    media = start(session, input.text, { ...turn, policy, current: valid, files: files.filter(f => isSupportedMediaMime(f.mime)) })
+    media = start(session, input.text, {
+      ...turn, policy, current: valid, files: files.filter(f => isSupportedMediaMime(f.mime)),
+      hasCurrentAttachments: input.files.length > 0,
+    })
   } catch {
     return
   }
