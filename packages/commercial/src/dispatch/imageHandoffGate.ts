@@ -27,6 +27,7 @@ interface Writer {
   next: number;
   expires: number;
   followUpMs?: number;
+  waitingForPeer?: symbol;
   ending?: string;
   busyUntil?: number;
   checking: boolean;
@@ -194,11 +195,13 @@ export function signalImageBoundary(id: number, delayMs = 100): void {
         const wait = w.followUpMs;
         delete w.followUpMs;
         signalImageBoundary(id, wait);
-      } else if (pending.get(id) === w && w.retries < 3) {
+      } else if (pending.get(id) === w && w.retries < 4) {
         // Only follow an actual terminal edge, not every busy container.
-        // The last PG commit or stream detach can land after the first check.
+        // The last PG commit can land after 0.4 + 0.8 + 1.6 s. Use a final
+        // check at 6 s only inside the existing yield, never extend it.
         const retry = 400 * 2 ** w.retries;
-        if (Date.now() + retry < w.retryUntil) {
+        const end = w.retries === 3 ? Math.min(w.retryUntil, w.until) : w.retryUntil;
+        if (Date.now() + retry < end) {
           w.retries++;
           signalImageBoundary(id, retry);
         }
@@ -260,9 +263,29 @@ export function cancelImageReservation(id: number) {
 
 export function claimImagePeers(id: number) {
   const gate = takeReservation(id) ?? holdImagePeers(id);
-  if (!gate || gate.idle()) return gate;
-  gate.finish(false);
+  const w = pending.get(id);
+  if (gate?.idle()) {
+    if (w) w.waitingForPeer = undefined;
+    return gate;
+  }
+  // PG was idle, but an asynchronous bridge cleanup may outlast the
+  // terminal checks. Remember just this edge, not a transferable permit.
+  if (w && (gate || !connections.get(id)?.held)) w.waitingForPeer = w.edge;
+  gate?.finish(false);
   return null;
+}
+
+// A late lease, settlement or pong can be the last blocker without emitting
+// another final. Only wake the existing writer; all admission checks rerun.
+export function signalIdleImagePeer(id: number | undefined): void {
+  if (!id) return;
+  const w = pending.get(id);
+  if (!w || w.waitingForPeer !== w.edge) return;
+  const entry = connections.get(id);
+  if (!entry || entry.held) return;
+  for (const peer of entry.peers) if (!peer.idle()) return;
+  w.waitingForPeer = undefined;
+  signalImageBoundary(id, 0);
 }
 
 export function holdImagePeers(id: number) {

@@ -13,6 +13,7 @@ import {
   heartbeatLease,
 } from "../../dispatch/turnDispatchStore.js";
 import { isContainerCrashFenced } from "../../dispatch/containerStopFence.js";
+import { signalIdleImagePeer } from "../../dispatch/imageHandoffGate.js";
 import {
   CRASH_FENCE_RECOVERY_WAIT_MAX_MS,
   pauseRecoveryPreReceipt,
@@ -75,6 +76,7 @@ export function settleCronOriginClaim(
   ctx.cronOriginClaimWaiters.delete(dispatchId);
   clearTimeout(waiter.timer);
   waiter.resolve(result);
+  if (!ctx.cronOriginClaimWaiters.size) signalIdleImagePeer(ctx.containerId);
 }
 
 export function beginCronOriginClaim(

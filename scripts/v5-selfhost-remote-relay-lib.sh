@@ -802,9 +802,15 @@ remote_relay_old_master_reports_external() {
 #   2) First migration (no active relay & old Master not external): fence+drain old in-process Master FIRST, start relay, THEN flip Master.
 #   3) Steady-state blue-green: egress_slot_flip -> remote_relay_slot_flip -> selfhost_master_restart_or_flip.
 selfhost_flip_egress_relay_and_master() {
+  # From this point on, attest the activated (or restored) symlink, never
+  # the early scheduling hint. A stale env override cannot choose the target.
+  local CAND_REL=""
   if declare -F v5_selfhost_should_skip_egress_flip >/dev/null 2>&1 \
      && v5_selfhost_should_skip_egress_flip; then
     :
+  elif [[ "${SELFHOST_SHARE_DRAIN_EGRESS:-0}" == 1 ]]; then
+    remote_relay_log "egress reuse proof changed after admission; refusing to disturb either slot"
+    return 79
   else
     egress_slot_flip || return $?
   fi
@@ -991,6 +997,9 @@ selfhost_flip_egress_relay_and_master() {
   if declare -F v5_selfhost_should_skip_remote_relay_flip >/dev/null 2>&1 \
      && v5_selfhost_should_skip_remote_relay_flip; then
     :
+  elif [[ "${SELFHOST_SHARE_DRAIN_RELAY:-0}" == 1 && "${HOTCFG_SAGA_ROLLING_BACK:-0}" != 1 ]]; then
+    remote_relay_log "relay reuse proof changed after admission; refusing to disturb either slot"
+    return 79
   else
     remote_relay_slot_flip || return $?
   fi

@@ -79,7 +79,11 @@ test("OCV5-380 the egress routes exactly the three interactive paths through the
   assert.equal(isBoxInteractiveMasterPath("/internal/box/exec-target/"), false);
   const source = readFileSync(new URL("../../egress/main.ts", import.meta.url), "utf8");
   assert.match(source, /const boxLoginHandler = boxInteractiveMasterRoute\(boxInteractiveMasterSettings\(\), \(\) => makeBoxLoginHandler\(/);
-  assert.match(source, /if \(isBoxInteractiveMasterPath\(path\)\) \{\n\s+Promise\.resolve\(boxLoginHandler\(req, res,/);
+  // The gated handler can outlive a disconnected client. Require the tracked
+  // call, and reject any second call site that could bypass this branch.
+  assert.match(source, /const trackRequest = responseDrain\?\.track \?\?/);
+  assert.match(source, /if \(isBoxInteractiveMasterPath\(path\)\) \{\s*trackRequest\(\s*boxLoginHandler\(req, res,/);
+  assert.equal(source.match(/\bboxLoginHandler\s*\(/g)?.length, 1, "only the gated branch invokes the handler");
   assert.equal(source.match(/makeBoxLoginHandler\(/g)?.length, 1, "the handler is built in one place, behind the gate");
   assert.doesNotMatch(source, /isCursorCredentialEntitled/, "exec-target uses the wildcard-refusing entitlement");
 });

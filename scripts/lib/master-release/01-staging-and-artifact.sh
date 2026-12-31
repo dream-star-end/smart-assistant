@@ -213,7 +213,7 @@ master_gate_busy_reason() {
   for f in "$MASTER_GATE_TEST_LOCK_DIR"/oc-test-*.lock; do
     [[ -f "$f" && ! -L "$f" ]] || continue
     rc=0
-    flock -n -E 75 "$f" true 2>/dev/null || rc=$?
+    { flock -n -E 75 7 7<"$f"; } 2>/dev/null || rc=$?
     [[ "$rc" == 75 ]] || continue
     name="${f##*/oc-test-}"
     reasons+=("test-mutex:${name%.lock}")
@@ -244,16 +244,29 @@ master_gate_busy_reason() {
   return 0
 }
 
-master_gate_wait_host_idle() { # <why> → rc 1 when still busy after MASTER_GATE_IDLE_TIMEOUT_S
+master_gate_wait_host_idle() { # <why> [pinned SHA only at a clean admission boundary]
   local why="$1" t0 now reason="" MASTER_GATE_ADMISSION_BUDGET=1
+  local limit="$MASTER_GATE_IDLE_TIMEOUT_S"
+  # A worker has already sampled the host. Yield a lost cold-admission race
+  # quickly instead of reserving the machine for 15 minutes. Never shorten
+  # the post-build wait (discarding work) or a rerun after a failed gate.
+  if [[ "$why" == admission && "${2:-}" == "${LEASE_TARGET_SHA:-}" && -n "${2:-}" &&
+        "${LEASE_CAPACITY_OWNER:-}" == worker:* && "${MODE:-}" == deploy &&
+        "${PLATFORM_FROM_HEAD:-0}" == 1 && "$limit" -gt 30 ]]; then limit=30; fi
   t0="$(date +%s)"
   while :; do
-    reason="$(master_gate_busy_reason)"
+    reason="$(master_gate_busy_reason)" || return 1
     [[ -n "$reason" ]] || break
     now="$(date +%s)"
-    if (( now - t0 >= MASTER_GATE_IDLE_TIMEOUT_S )); then
+    if (( now - t0 >= limit )); then
       tsum_note "hostIdle.$why.timeout" "$reason" 2>/dev/null || :
-      mlog "✗ 主机持续繁忙 $((now - t0))s(上限 ${MASTER_GATE_IDLE_TIMEOUT_S}s),$why 不发车:$reason"
+      if [[ -n "${2:-}" && ( "$why" == admission || "$why" == box-gates ) &&
+            "$reason" =~ ^(load1=[0-9]+([.][0-9]+)?\>=[0-9]+|test-mutex:.+|pid[0-9]+:) ]] &&
+         selfhost_capacity_defer "$2" host-idle; then
+        mlog "  宿主仍忙，$why 已保票延期:$reason"
+        exit 75
+      fi
+      mlog "✗ 主机持续繁忙 $((now - t0))s(上限 ${limit}s),$why 不发车:$reason"
       return 1
     fi
     mlog "  ⏳ 主机繁忙,$why 暂不发车(已等 $((now - t0))s):$reason"

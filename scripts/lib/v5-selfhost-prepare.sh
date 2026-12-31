@@ -13,7 +13,15 @@ selfhost_prepare_lock() {
   [[ "$SELFHOST_PREPARE_HELD" == 1 ]] && return 0
   selfhost_lock_py prepare "$SELFHOST_PREPARE_LOCK" "$SELFHOST_DEPLOY_LOCK_DIR"
   exec 9<>"$SELFHOST_PREPARE_LOCK"
-  flock 9 || die "cannot acquire selfhost artifact lock"
+  if [[ "${MODE:-}" == deploy && "${LEASE_TRAIN_ACTIVE:-0}" == 1 &&
+        "${PLATFORM_FROM_HEAD:-0}" == 1 && "${LEASE_CAPACITY_OWNER:-}" == worker:* ]]; then
+    local conflict=0
+    flock -w 30 -E 75 9 || conflict=$?
+    if [[ "$conflict" == 75 ]] && selfhost_capacity_defer "$LEASE_TARGET_SHA" prepare-lock "$conflict"; then exit 75; fi
+    [[ "$conflict" == 0 ]] || die "cannot acquire selfhost artifact lock"
+  else
+    flock 9 || die "cannot acquire selfhost artifact lock"
+  fi
   SELFHOST_PREPARE_HELD=1
 }
 
@@ -269,7 +277,11 @@ selfhost_prepared_enter_flip() { # <sha>; no build/resource wait while deploy.lo
   # Never hold deploy.lock waiting behind a long preparation: fail and retry later.
   selfhost_lock_py prepare "$SELFHOST_PREPARE_LOCK" "$SELFHOST_DEPLOY_LOCK_DIR"
   exec 9<>"$SELFHOST_PREPARE_LOCK"
-  flock -n 9 || die "another prepare owns artifacts; retry flip after it finishes"
+  local conflict=0
+  flock -n -E 75 9 || conflict=$?
+  if [[ "$conflict" == 75 && "${LEASE_TRAIN_ACTIVE:-0}" == 1 ]] &&
+      selfhost_capacity_defer "$sha" flip-lock "$conflict"; then exit 75; fi
+  [[ "$conflict" == 0 ]] || die "cannot verify exclusive artifact ownership; flip refused"
   SELFHOST_PREPARE_HELD=1
   selfhost_prepare_identity "$sha"
   verify_start="$EPOCHREALTIME"

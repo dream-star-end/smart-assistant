@@ -19,6 +19,14 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const LEASE_WORKER = join(REPO_ROOT, 'scripts/v5-lease-worker.sh')
 const LEASE_CLI = join(REPO_ROOT, 'scripts/oc-lease.sh')
 
+test('stale executor identities cannot supersede a live owner or silently hold a train', () => {
+  const out = execFileSync('bash', ['scripts/__tests__/fixtures/lease-executor-identity.sh'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  })
+  assert.match(out, /PASS: generation, lock and stale-progress guards/)
+})
+
 const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
 async function createScopingFixture(t: { after: (fn: () => void) => void }) {

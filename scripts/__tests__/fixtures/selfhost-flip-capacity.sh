@@ -119,6 +119,11 @@ git() { :; }
 prewarm_quiesce() { echo entered >>"$t/prewarm"; return 1; }
 MASTER_GATE_TEST_LOCK_DIR="$t/mutex"
 mkdir "$MASTER_GATE_TEST_LOCK_DIR"
+MASTER_GATE_PROC_ROOT="$t/fixture-proc"
+MASTER_GATE_LOADAVG="$t/fixture-load"
+OC_V5_SELFHOST_PREPARE_LOCK="$t/prepare.lock"
+mkdir "$MASTER_GATE_PROC_ROOT"
+echo '1.00 0 0 1/1 1' >"$MASTER_GATE_LOADAVG"
 export OC_HOST_GATE_SLOTS_DIR="$t/slots"
 mkdir -m 700 "$OC_HOST_GATE_SLOTS_DIR"
 : > "$OC_HOST_GATE_SLOTS_DIR/joint.admission"
