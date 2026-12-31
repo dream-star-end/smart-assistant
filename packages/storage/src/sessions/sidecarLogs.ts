@@ -1,3 +1,4 @@
+import { SESSIONS_FTS_CJK_DDL } from '../ftsCjkMigrate.js'
 import { cjkFtsColumn, literalFtsQuery, sessionFallbackFtsQuery } from '../ftsQuery.js'
 import { pruneOrphanedSessionsFtsRows } from '../sessionsDbIndexes.js'
 import { getSessionsDb } from './sqliteHandle.js'
@@ -66,14 +67,37 @@ export async function indexTurn(
   }
 }
 
+// The two UNINDEXED FTS5 fields have no lookup index. Walking the virtual
+// table materializes documents even for a miss, including under the writer
+// reservation. Read only the first two columns of the documented %_content
+// layout, never write it. Check both DDLs in the same snapshot as the query:
+// a migrated, external-content or reordered table must use the public API.
+function indexedTurnMax(
+  db: Awaited<ReturnType<typeof getSessionsDb>>,
+  ids: string[],
+  asInteger: boolean,
+): number {
+  const read = () => {
+    const marks = ids.map(() => '?').join(',')
+    const standard = db.prepare(`
+      SELECT 1 FROM main.sqlite_schema AS f, main.sqlite_schema AS c
+      WHERE f.name = 'sessions_fts' AND f.type = 'table' AND f.sql = ?
+        AND c.name = 'sessions_fts_content' AND c.type = 'table' AND c.sql = ?
+    `).get(SESSIONS_FTS_CJK_DDL, "CREATE TABLE 'sessions_fts_content'(id INTEGER PRIMARY KEY, c0, c1, c2, c3, c4)")
+    const source = standard ? 'main.sessions_fts_content' : 'main.sessions_fts'
+    const session = standard ? 'c0' : 'session_id'
+    const turn = standard ? 'c1' : 'turn_idx'
+    const value = asInteger ? `CAST(${turn} AS INTEGER)` : turn
+    const row = db.prepare(`SELECT MAX(${value}) AS m FROM ${source} WHERE ${session} IN (${marks})`)
+      .get(...ids) as { m: number | null }
+    return row.m == null ? 0 : Math.floor(row.m)
+  }
+  return db.inTransaction ? read() : db.transaction(read)()
+}
+
 export async function getMaxTurnIdx(sessionIds: string[]): Promise<number> {
   if (sessionIds.length === 0) return 0
-  const db = await getSessionsDb()
-  const placeholders = sessionIds.map(() => '?').join(',')
-  const row = db
-    .prepare(`SELECT MAX(turn_idx) AS m FROM sessions_fts WHERE session_id IN (${placeholders})`)
-    .get(...sessionIds) as { m: number | null } | undefined
-  return row?.m == null ? 0 : Math.floor(row.m)
+  return indexedTurnMax(await getSessionsDb(), sessionIds, false)
 }
 
 const ZERO_EXEC_FAILED_START_STATUSES = new Set(['crashed', 'error'])
@@ -150,8 +174,8 @@ export async function hasPersistedTurnActivity(sessionIds: string[]): Promise<bo
   const db = await getSessionsDb()
   const placeholders = sessionIds.map(() => '?').join(',')
   const maxOf = (
-    table: 'session_turn_counters' | 'sessions_fts' | 'sessions_meta',
-    column: 'last_reserved_turn' | 'turn_idx' | 'turn_count',
+    table: 'session_turn_counters' | 'sessions_meta',
+    column: 'last_reserved_turn' | 'turn_count',
     idColumn: 'session_id' | 'id',
   ): number => {
     const row = db
@@ -164,8 +188,8 @@ export async function hasPersistedTurnActivity(sessionIds: string[]): Promise<bo
     return row?.m == null ? 0 : Math.floor(row.m)
   }
   if (
-    maxOf('sessions_fts', 'turn_idx', 'session_id') > 0 ||
-    maxOf('sessions_meta', 'turn_count', 'id') > 0
+    maxOf('sessions_meta', 'turn_count', 'id') > 0 ||
+    indexedTurnMax(db, sessionIds, true) > 0
   ) {
     return true
   }
@@ -191,13 +215,7 @@ export async function reserveTurnIndex(
           WHERE session_id IN (${placeholders})`,
       )
       .get(...ids) as { m: number | null } | undefined
-    const fts = db
-      .prepare(
-        `SELECT MAX(CAST(turn_idx AS INTEGER)) AS m
-           FROM sessions_fts
-          WHERE session_id IN (${placeholders})`,
-      )
-      .get(...ids) as { m: number | null } | undefined
+    const fts = indexedTurnMax(db, ids, true)
     const meta = db
       .prepare(
         `SELECT MAX(turn_count) AS m
@@ -212,7 +230,7 @@ export async function reserveTurnIndex(
     const last = Math.max(
       minimum,
       counter?.m == null ? 0 : Math.floor(counter.m),
-      fts?.m == null ? 0 : Math.floor(fts.m),
+      fts,
       meta?.m == null ? 0 : Math.floor(meta.m),
     )
     const next = last + 1

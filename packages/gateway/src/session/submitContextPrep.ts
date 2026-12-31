@@ -47,6 +47,8 @@ export interface SubmitContextPrepDeps {
     currentUserText: string,
     maxHistoryChars?: number,
   ) => string | null
+  // Older resident gateways provide only the one-window builder.
+  buildHistoricalContextRetries?: (messages: unknown[], currentUserText: string, windows: readonly number[]) => string[]
   buildHistoricalContextPayload: (
     messages: unknown[],
     userTextOrBlocks: TurnUserInput,
@@ -121,6 +123,7 @@ export async function buildContextOverflowRetryInputs(
   effectiveMasterHistoricalMessages: unknown[] | null,
   userTextOrBlocks: TurnUserInput,
   buildPrompt: SubmitContextPrepDeps['buildHistoricalContextPrompt'],
+  buildRetries?: SubmitContextPrepDeps['buildHistoricalContextRetries'],
 ): Promise<string[]> {
   if (!effectiveMasterHistoricalMessages || typeof userTextOrBlocks !== 'string') return []
   const totalChars = effectiveMasterHistoricalMessages.reduce<number>((total, raw) => {
@@ -131,6 +134,7 @@ export async function buildContextOverflowRetryInputs(
   }, 0)
   if (totalChars <= 0) return []
   const windows = await planned([1, totalChars])
+  if (buildRetries) return buildRetries(effectiveMasterHistoricalMessages, userTextOrBlocks, windows)
   return windows
     .map(chars => buildPrompt(effectiveMasterHistoricalMessages, userTextOrBlocks, chars))
     .filter((prompt): prompt is string => prompt !== null)
@@ -352,18 +356,15 @@ async function tryInjectFallbackHistoricalContext(args: {
       providerGapDelta ??
       args.effectiveMasterHistoricalMessages ??
       (await loadLocalEngineContextMessages(session, opts))
-    const hasHistoricalContextRows = historyMessages
-      ? deps.buildHistoricalContextPayload(historyMessages, userTextOrBlocks) !== null
-      : false
+    const budget = session.runner.capabilities.maxPromptBytes
     const historicalPrompt = historyMessages
-      ? deps.buildHistoricalContextPayload(
-          historyMessages,
-          userTextOrBlocks,
-          session.runner.capabilities.maxPromptBytes,
-        )
+      ? deps.buildHistoricalContextPayload(historyMessages, userTextOrBlocks, budget)
       : null
     if (!historicalPrompt) {
-      if (!hasHistoricalContextRows) {
+      // Only a capped miss can mean meaningful rows were too large to fit.
+      const hasHistory = historyMessages && budget !== undefined &&
+        deps.buildHistoricalContextPayload(historyMessages, userTextOrBlocks) !== null
+      if (!hasHistory) {
         session._contextRebuildNotice = undefined
         session._forceHistoricalContextOnFirstTurn = false
       }
@@ -499,6 +500,7 @@ export async function prepareSubmitRunnerPayload(args: {
     effectiveMasterHistoricalMessages,
     userTextOrBlocks,
     deps.buildHistoricalContextPrompt,
+    deps.buildHistoricalContextRetries,
   )
   const { providerResumeId, injectionKey, providerGapDelta } = await resolveProviderResumeAndGap({
     session, opts, effectiveMasterHistoricalMessages, deps,

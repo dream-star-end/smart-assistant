@@ -1,5 +1,8 @@
 import { attachHistoricalRemoteImagesToPayload } from './remotePool/remoteInboundMultimodal.js'
-import { buildHistoricalContextPrompt as renderHistory } from './contracts/replayHistory.js'
+import {
+  buildHistoricalContextPrompt as renderHistory,
+  buildHistoricalContextRetries as renderRetries,
+} from './contracts/replayHistory.js'
 import { contextFeature } from './settings/contextGovernance.js'
 
 /** Only synthetic replay and its overflow retries opt in; native threads and
@@ -12,6 +15,14 @@ export function buildHistoricalContextPrompt(
   includeCurrentUserText = true,
 ): string | null {
   return renderHistory(messages, currentUserText, maxHistoryChars, maxPromptBytes, includeCurrentUserText, {
+    foldRepeatedToolOutputs: contextFeature('toolReplay'),
+  })
+}
+
+export function buildHistoricalContextRetries(
+  messages: unknown[], currentUserText: string, windows: readonly number[],
+): string[] {
+  return renderRetries(messages, currentUserText, windows, {
     foldRepeatedToolOutputs: contextFeature('toolReplay'),
   })
 }
