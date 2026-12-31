@@ -4,6 +4,7 @@
 
 import { test, expect } from '../fixtures';
 import { config, mintSessionId } from '../lib/env';
+import { readReconcileDispatch } from '../lib/pg';
 import { pollUntil } from '../lib/poll';
 import {
   loginViaUi,
@@ -17,6 +18,7 @@ import {
 
 test('@smoke 回复中途刷新:终态正确收敛,spinner 不永挂', async ({ page, api, token, track }) => {
   const cfg = config();
+  const userId = await api.currentUserId(token);
   const sid = mintSessionId('reconc');
   const uniq = Date.now().toString(36);
   track(sid);
@@ -30,14 +32,17 @@ test('@smoke 回复中途刷新:终态正确收敛,spinner 不永挂', async ({ 
   const baseline = await sendMessage(page, `e2e-reconcile-${uniq} 请简短回复一句话`);
   await expect(SEL.userRows(page).filter({ hasText: `e2e-reconcile-${uniq}` })).toHaveCount(1);
 
-  // 等进入"回复中"(typing 出现)或已很快出正文;随后中途刷新。
-  await pollUntil(
-    async () =>
-      (await SEL.typing(page).count()) > 0 ||
-      (await SEL.assistantRows(page).locator('.prose').filter({ hasText: /\S/ }).count()) > 0 ||
-      null,
-    { timeoutMs: 30_000, intervalMs: 300, label: 'turn started (typing or partial reply)' },
+  // 本地出队前也会显示「生成中」。必须在有 UI 反馈且这一轮已由服务端准入、尚未终结时刷新。
+  const started = await pollUntil(
+    async () => {
+      const visible = (await SEL.typing(page).count()) > 0 ||
+        (await SEL.assistantRows(page).locator('.prose').filter({ hasText: /\S/ }).count()) > 0;
+      return visible ? readReconcileDispatch(userId, sid) : null;
+    },
+    { timeoutMs: 30_000, intervalMs: 300, label: 'visible turn with durable dispatch' },
   );
+  expect(started.model).toBe(cfg.model);
+  expect(['admitted', 'accepted']).toContain(started.status);
 
   // 回复中途硬刷新页面(丢前端态,靠重连 + reconcile 收敛)。
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -49,11 +54,20 @@ test('@smoke 回复中途刷新:终态正确收敛,spinner 不永挂', async ({ 
   const outcome = await waitForTurnSettled(page, { baseline, timeoutMs: Math.max(90_000, cfg.turnTimeoutMs) });
   expect(outcome, '仅刷新页面(未断网)时,终态必须收敛为真实回复').toBe('reply');
 
-  // typing 指示最终必须消失(收敛证据)。
+  // 流式首字也能让 typing 消失，不能此时抢读历史、随后由 fixture 删掉仍在落库的会话。
+  // 强制核对刷新前同一 dispatch、同一 attempt 的真实成功终态和已提交的 tape。
+  await expect.poll(() => readReconcileDispatch(userId, sid), {
+    timeout: 30_000, message: 'original dispatch must complete and finalize its tape after reload',
+  }).toMatchObject({
+    id: started.id, attempt: started.attempt, model: cfg.model,
+    status: 'terminal', outcome: 'completed', finalized: true,
+  });
   await expect(SEL.typing(page)).toHaveCount(0, { timeout: 10_000 });
+  await expect(SEL.stopBtn(page)).toHaveCount(0, { timeout: 10_000 });
+  await expect(SEL.sendBtn(page)).toBeVisible();
 
   // API 佐证:必须真有 assistant 终态正文,而不是"服务端至少有 user 行"——
-  // 第 30 行刚通过 UI 发过消息,`messages.length >= 1` 近似恒真,证明不了任何收敛。
+  // 刚通过 UI 发过消息,`messages.length >= 1` 近似恒真,证明不了任何收敛。
   const detail = await api.getSession(token, sid);
   const userRows = detail.messages.filter((m: any) => m.role === 'user');
   expect(userRows.length, '服务端应有本轮 user 行').toBeGreaterThanOrEqual(1);
