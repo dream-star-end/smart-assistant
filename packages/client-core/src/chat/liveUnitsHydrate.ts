@@ -90,6 +90,7 @@ export function liveUnitToMessage(
     text,
     ts: Date.now(),
     _liveUnit: true,
+    ...(unit.kind === "text" ? { _liveTextSpan: { first: unit.seqFirst, last: unit.seqLast } } : {}),
     _lifecycle: lifecycle,
     _lifecycleEpoch: packEpoch(EPOCH_BAND.LIVE, streamGeneration, unit.seqLast, 0),
     _timelineProcessKey: processKey,
@@ -147,7 +148,7 @@ export function resolveLiveUnitsSnapshotStream(
   if (!streamKey) return null;
   const sessionKey = typeof resume?.sessionKey === "string" ? resume.sessionKey : "";
   const match = /^agent:([^:]+):/.exec(sessionKey);
-  const agentId = (match?.[1] && match[1].trim()) || fallbackAgentId || "main";
+  const agentId = match?.[1]?.trim() || fallbackAgentId || "main";
   return { streamKey, agentId };
 }
 
