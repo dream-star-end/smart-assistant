@@ -269,6 +269,51 @@ function attachControlServerTracker(
   })
 }
 
+// A revoked relay cannot become idle again. If the remote stop proof was unavailable,
+// waiting for the ordinary idle drain to retry it would deadlock the old slot.
+function revokedStopRetry(
+  ctx: LaneLifecycleContext,
+  sessionKey: string,
+  relay: RemotePoolRelay,
+  getLane: () => ActiveLane | undefined,
+  tracked: TrackedLaneStopState,
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let delayMs = 1_000
+  let closed = false
+  const schedule = (): void => {
+    if (closed || timer || !relay.stopped || tracked.remoteStoppedProven) return
+    timer = setTimeout(() => {
+      timer = undefined
+      const lane = getLane()
+      if (closed || !relay.stopped || tracked.remoteStoppedProven) return
+      if (!lane || lane.relay !== relay || ctx.chats.get(sessionKey)?.lane !== lane) return
+      if (
+        lane.stopping ||
+        !tracked.stopAttemptSettled ||
+        lane.activeControlRequests > 0 ||
+        Date.now() < lane.admitReservationUntil
+      ) {
+        schedule()
+        return
+      }
+      delayMs = Math.min(60_000, delayMs * 2)
+      // Rejoin the same generation's idempotent stop, never hold the chat queue
+      // across SSH. Its normal proof handler serializes cleanup or rearms us.
+      void relay.stop().catch(schedule)
+    }, delayMs)
+    timer.unref()
+  }
+  return {
+    schedule,
+    close() {
+      closed = true
+      clearTimeout(timer)
+      timer = undefined
+    },
+  }
+}
+
 export function bindRelayDrainAndAutoStop(
   ctx: LaneLifecycleContext,
   sessionKey: string,
@@ -328,7 +373,9 @@ export function bindRelayDrainAndAutoStop(
     },
   })
   const tracked = trackedRelayStates.get(relay)
+  const retry = tracked && revokedStopRetry(ctx, sessionKey, relay, getLane, tracked)
   const markStopProven = (): void => {
+    retry?.close()
     stopProven = true
     if (activeStopHttp === 0) {
       if (stopRequestedByClient) {
@@ -340,8 +387,9 @@ export function bindRelayDrainAndAutoStop(
     }
   }
   const rawStop = relay.stop.bind(relay)
-  ;(relay as { stop: RemotePoolRelay['stop'] }).stop = () =>
-    rawStop().then(
+  ;(relay as { stop: RemotePoolRelay['stop'] }).stop = () => {
+    if (tracked) tracked.stopAttemptSettled = false
+    return rawStop().then(
       async (res) => {
         if (tracked) tracked.stopAttemptSettled = true
         if (res.remoteStopped === true) {
@@ -355,10 +403,13 @@ export function bindRelayDrainAndAutoStop(
         if (tracked?.remoteStoppedProven === true) {
           await closeTrackedWorkerQuietly(tracked.worker)
           markStopProven()
+        } else {
+          retry?.schedule()
         }
         throw err
       },
     )
+  }
   const rawUnregister = ctx.hooks.registerDrainRelay?.(drainId, {
     get idle(): boolean {
       if (stopProven) return true
@@ -372,6 +423,7 @@ export function bindRelayDrainAndAutoStop(
     },
   })
   return () => {
+    retry?.close()
     clearGraceTimer()
     rawUnregister?.()
   }
