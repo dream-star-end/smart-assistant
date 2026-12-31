@@ -400,6 +400,53 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     vi.restoreAllMocks();
   });
 
+  it("概览默认展示限额与受阻交接，重试失败保留旧数据并明确提示", async () => {
+    const s = makePopulatedSnapshot();
+    const auth = createMemoryAuthSession(() => {}, "tok-home");
+    vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValueOnce({
+      ...s, nodes:s.nodes.map(n=>n.id === "n-radar" ? {...n,status:"sleep",scheduleMode:"interval",intervalHours:1, wakesToday:20} : n),
+      edges:s.edges.map(e=>({...e,history:[{id:"blocked",at:1,text:"交接",blockedReason:"个人助理正忙"}]})),
+    }).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(s);
+    render(<AssistantClusterWorkspace auth={auth} />);
+    const row = await screen.findByTestId("cluster-duty-n-radar");
+    expect(row).toHaveTextContent("今日已达限");
+    expect(screen.getAllByText(/个人助理正忙/).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("cluster-canvas-viewport")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"刷新状态"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("同步失败");
+    expect(row).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"重试"}));
+    await waitFor(()=>expect(screen.queryByRole("alert")).toBeNull());
+    fireEvent.click(screen.getByTestId("cluster-view-approval"));
+    expect(screen.getByTestId("cluster-duty-n-steward")).toBeInTheDocument();
+    expect(screen.queryByTestId("cluster-duty-n-radar")).toBeNull();
+  });
+
+  it("从概览设置固定时刻，先提示次数缺口，不自动增加上限；通知只显示收件箱回执", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok-schedule");
+    const sample = makePopulatedSnapshot();
+    const s: AssistantClusterSnapshot = {
+      ...sample, receipts:[{id:1, nodeId:"n-radar", state:"delivered", createdAt:100, deliveredAt:200, readAt:null, quiet:false}],
+      nodes: sample.nodes.map(n => n.id === "n-radar" ? {...n,status:"sleep",liveBubble:null} : n),
+    };
+    vi.spyOn(clusterApi,"fetchClusterSnapshot").mockResolvedValue(s);
+    const patch = vi.spyOn(clusterApi,"patchClusterNode").mockResolvedValue({ok:true,snapshot:s});
+    render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-duty-n-radar"));
+    const inspector = await screen.findByTestId("cluster-inspector");
+    fireEvent.click(within(inspector).getByRole("button",{name:"每 1h"}));
+    expect(inspector).toHaveTextContent("至少差 4 次");
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.change(within(inspector).getByLabelText(/开始时间/),{target:{value:"08:00"}});
+    fireEvent.click(within(inspector).getByRole("button",{name:"启用定时巡检"}));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(auth, "n-radar", {
+      scheduleMode:"interval",intervalHours:1,scheduleAnchor:expect.any(Number),
+    }));
+    fireEvent.click(screen.getByTestId("cluster-view-activity"));
+    expect(screen.getByText(/主会话通知/)).toBeInTheDocument();
+    expect(screen.getByText(/论文雷达 · 已投递/)).toBeInTheDocument();
+  });
+
   it("空画布彻底移除原型冗余，展示 3 条示例芯片且点击仅填入输入框", async () => {
     const auth = createMemoryAuthSession(() => {}, "tok-1");
     const fetchMock = vi
@@ -408,6 +455,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     const cmdMock = vi.spyOn(clusterApi, "sendClusterCommand");
 
     render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
 
     expect(await screen.findByTestId("cluster-node-hub")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -444,7 +492,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     const pausedSnapshot: AssistantClusterSnapshot = {
       ...populated,
       revision: populated.revision + 1,
-      nodes: populated.nodes.map((n) => (n.isHub ? n : { ...n, status: "paused" })),
+      nodes: populated.nodes.map((n) => (n.isHub ? n : { ...n, status: "paused", pauseSource: "group" })),
     };
     const resumedSnapshot: AssistantClusterSnapshot = {
       ...populated,
@@ -464,17 +512,18 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     });
 
     render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     await screen.findByTestId("cluster-node-n-radar");
 
     // Top bar toggle pause-all -> resume-all.
     const toggleBtn = screen.getByTestId("cluster-toggle-pause-all-btn");
-    expect(toggleBtn).toHaveTextContent("全员暂停");
+    expect(toggleBtn).toHaveTextContent("暂停后续唤醒");
     fireEvent.click(toggleBtn);
     await waitFor(() => {
       expect(cmdMock).toHaveBeenCalledWith(auth, { text: "全员暂停" });
     });
     await waitFor(() => {
-      expect(screen.getByTestId("cluster-toggle-pause-all-btn")).toHaveTextContent("全员恢复");
+      expect(screen.getByTestId("cluster-toggle-pause-all-btn")).toHaveTextContent("恢复批量暂停");
     });
 
     fireEvent.click(screen.getByTestId("cluster-toggle-pause-all-btn"));
@@ -482,7 +531,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
       expect(cmdMock).toHaveBeenCalledWith(auth, { text: "全员恢复" });
     });
     await waitFor(() => {
-      expect(screen.getByTestId("cluster-toggle-pause-all-btn")).toHaveTextContent("全员暂停");
+      expect(screen.getByTestId("cluster-toggle-pause-all-btn")).toHaveTextContent("暂停后续唤醒");
     });
 
     // Open create modal and submit custom node.
@@ -520,6 +569,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
         modelId="claude-sonnet"
       />,
     );
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     const radarCard = await screen.findByTestId("cluster-node-n-radar");
 
     // Assistant panel collapsed by default.
@@ -598,9 +648,10 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     expect(screen.queryByTestId("cluster-assistant-panel")).toBeNull();
   });
 
-  it("点击节点打开检查器，支持改模型档位、Steer 纠偏、删节点与撤销重建，且总控不可删", async () => {
+  it("点击节点打开检查器，支持改模型档位、Steer 纠偏、移入回收站与原位恢复，且总控不可删", async () => {
     const auth = createMemoryAuthSession(() => {}, "tok-3");
-    const populated = makePopulatedSnapshot();
+    const base = makePopulatedSnapshot();
+    const populated: AssistantClusterSnapshot = { ...base, nodes: base.nodes.map(n => n.id === "n-radar" ? {...n, status:"sleep"} : n) };
     vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue(populated);
 
     const patchMock = vi.spyOn(clusterApi, "patchClusterNode").mockResolvedValue({
@@ -635,13 +686,14 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     });
 
     render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     const radarCard = await screen.findByTestId("cluster-node-n-radar");
 
     // Select hub first -> must not show delete button.
     const hubCard = screen.getByTestId("cluster-node-hub");
     fireEvent.click(within(hubCard).getByRole("button", { name: "个人助理" }));
     const hubInspector = await screen.findByTestId("cluster-inspector");
-    expect(within(hubInspector).queryByRole("button", { name: "删除节点" })).toBeNull();
+    expect(within(hubInspector).queryByRole("button", { name: "移入回收站" })).toBeNull();
 
     // Select radar node -> change tier, steer, delete, then undo.
     fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
@@ -661,7 +713,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
       expect(steerMock).toHaveBeenCalledWith(auth, "n-radar", { message: "只看评测类论文" });
     });
 
-    const deleteButton = () => within(inspector).getByRole("button", { name: "删除节点" });
+    const deleteButton = () => within(inspector).getByRole("button", { name: "移入回收站" });
     expect(deleteButton()).toBeDisabled();
     fireEvent.click(deleteButton());
     expect(deleteMock).not.toHaveBeenCalled();
@@ -670,20 +722,20 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     });
     expect(within(inspector).getByLabelText("原地插话纠偏（Steer）")).toHaveValue("");
     expect(deleteButton()).toBeEnabled();
+    patchMock.mockResolvedValueOnce({ok:true,snapshot:{
+      ...populated, nodes:populated.nodes.filter(n=>n.id !== "n-radar"),
+      archivedNodes:[{id:"n-radar", name:"论文雷达"}],
+    }});
     fireEvent.click(deleteButton());
-    await waitFor(() => {
-      expect(deleteMock).toHaveBeenCalledWith(auth, "n-radar");
-    });
-
-    const undo = await screen.findByRole("button", { name: "撤销重建" });
-    expect(screen.getByTestId("cluster-toast")).toContainElement(undo);
+    expect(deleteMock).not.toHaveBeenCalled();
+    const confirm = await screen.findByRole("dialog");
+    fireEvent.click(within(confirm).getByRole("button",{name:"移入回收站"}));
+    const undo = await screen.findByRole("button", {name:"撤销移除"});
+    expect(patchMock).toHaveBeenCalledWith(auth,"n-radar",{archived:true});
     fireEvent.click(undo);
-    await waitFor(() => {
-      expect(recreateMock).toHaveBeenCalledWith(
-        auth,
-        expect.objectContaining({ name: "论文雷达" }),
-      );
-    });
+    await waitFor(() => expect(patchMock).toHaveBeenCalledWith(auth,"n-radar",{archived:false}));
+    expect(recreateMock).not.toHaveBeenCalled();
+    expect(deleteMock).not.toHaveBeenCalled();
   });
 
   it("内联待拍板审批放行、自然语言指挥栏与 WS cluster 推送联动", async () => {
@@ -704,10 +756,15 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     });
 
     render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     const approvalBar = await screen.findByTestId("cluster-node-approval-n-steward");
 
-    // Inline approve button calls resolveClusterConfirmation with 'confirm'.
-    fireEvent.click(within(approvalBar).getByRole("button", { name: "批准放行" }));
+    expect(within(approvalBar).queryByRole("button", { name: "批准放行" })).toBeNull();
+    fireEvent.click(approvalBar);
+    expect(resolveMock).not.toHaveBeenCalled();
+    const details = await screen.findByTestId("cluster-inspector");
+    expect(details).toHaveTextContent("外发周报邮件给外部客户");
+    fireEvent.click(within(details).getByRole("button", { name: "批准放行" }));
     await waitFor(() => {
       expect(resolveMock).toHaveBeenCalledWith(auth, "conf-99", "confirm");
     });
@@ -756,6 +813,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     );
 
     render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     await screen.findByTestId("cluster-node-n-radar");
 
     const viewport = screen.getByTestId("cluster-canvas-viewport");
@@ -867,6 +925,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     }));
 
     render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     const stewardCard = await screen.findByTestId("cluster-node-n-steward");
     fireEvent.click(within(stewardCard).getByRole("button", { name: "日程与账单管家" }));
 
@@ -922,14 +981,17 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
       finishPatch();
     });
     expect(within(inspector).getByText("仅提醒超过 50 元的异常支出")).toBeInTheDocument();
-    expect(wake()).toBeEnabled();
-
-    // Wait for the approval feedback, not the preceding save toast.
+    expect(wake()).toBeDisabled();
+    expect(wakeMock).not.toHaveBeenCalled();
+    saved = { ...saved, revision: saved.revision+1, nodes: saved.nodes.map(n => n.id === "n-steward" ?
+      {...n, status:"sleep", approval:null, pendingApprovalCount:0} : n) };
+    fireEvent.click(screen.getByRole("button", {name:"刷新状态"}));
+    await waitFor(() => expect(wake()).toBeEnabled());
     fireEvent.click(wake());
     await waitFor(() => {
       expect(wakeMock).toHaveBeenCalledWith(auth, "n-steward", { reason: "manual_wake" });
       expect(screen.getByTestId("cluster-toast")).toHaveTextContent("拍板");
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -958,6 +1020,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     });
 
     render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     const radarCard = await screen.findByTestId("cluster-node-n-radar");
 
     // Open modal -> Esc closes modal.
@@ -990,13 +1053,13 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     });
     expect(screen.getByTestId("cluster-node-n-radar")).toBeInTheDocument();
 
-    // Select non-hub node and press Delete -> deletes node.
+    // Selection alone never grants a global destructive shortcut.
     fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
     await screen.findByTestId("cluster-inspector");
     fireEvent.keyDown(window, { key: "Delete" });
-    await waitFor(() => {
-      expect(deleteMock).toHaveBeenCalledWith(auth, "n-radar");
-    });
+    fireEvent.keyDown(window, { key: "Backspace" });
+    expect(deleteMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId("cluster-inspector")).toBeInTheDocument();
   });
 
   it("节点检查器与新建弹窗支持指定具体模型、恢复自动映射，且卡片徽标展示紧凑短名", async () => {
@@ -1042,6 +1105,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     );
 
     render(<AssistantClusterWorkspace auth={auth} models={models} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     const radarCard = await screen.findByTestId("cluster-node-n-radar");
     expect(screen.getByTestId("cluster-node-model-badge-n-radar")).toHaveTextContent("快模");
 
@@ -1178,6 +1242,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     );
 
     render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     const radarCard = await screen.findByTestId("cluster-node-n-radar");
     fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
     const inspector = await screen.findByTestId("cluster-inspector");
@@ -1209,6 +1274,8 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
 
     // Test webhook trigger.
     fireEvent.click(within(inspector).getByTestId("cluster-webhook-test-btn"));
+    expect(testMock).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button",{name:"确认试跑"}));
     await waitFor(() => {
       expect(testMock).toHaveBeenCalledWith(auth, "n-radar", {});
       expect(within(inspector).getByTestId("cluster-node-webhook-section")).toHaveTextContent("已触发 1 次");
@@ -1384,6 +1451,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
       }));
 
     render(<AssistantClusterWorkspace auth={auth} />);
+    fireEvent.click(await screen.findByTestId("cluster-view-canvas"));
     const radarCard = await screen.findByTestId("cluster-node-n-radar");
     fireEvent.click(within(radarCard).getByRole("button", { name: "论文雷达" }));
 
@@ -1391,7 +1459,7 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
     const execSection = within(inspector).getByTestId("cluster-node-last-summary");
 
     await waitFor(() => {
-      expect(runsMock).toHaveBeenCalledWith(auth, "n-radar", 8);
+      expect(runsMock).toHaveBeenCalledWith(auth, "n-radar", 30);
       expect(detailMock).toHaveBeenCalledWith(auth, "n-radar", "run-2");
       expect(execSection).toHaveTextContent("网页搜索");
     });
@@ -1417,6 +1485,11 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
       "MMBench-Next",
     );
 
+    const deleteSpy = vi.spyOn(clusterApi, "deleteClusterNode");
+    fireEvent.keyDown(modal, { key: "Backspace" });
+    fireEvent.keyDown(window, { key:"Delete" });
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(screen.queryByText(/将.*移入回收站/)).toBeNull();
     // Expand tool step inside modal.
     const modalToolStep = within(modal).getByTestId("cluster-run-step-st-2");
     fireEvent.click(within(modalToolStep).getByRole("button"));

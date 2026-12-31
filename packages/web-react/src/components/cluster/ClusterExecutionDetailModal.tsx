@@ -24,7 +24,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { resolveToolMeta } from "../../lib/chat/tool/meta";
 import type { SemanticTone } from "../../lib/ui/statusTone";
 import { StatusPill } from "../ui/StatusPill";
@@ -525,6 +525,14 @@ export function ClusterExecutionDetailModal({
   onRefresh,
   onClose,
 }: ClusterExecutionDetailModalProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialogRef.current;
+    if (!open || !element) return;
+    if (element.showModal) element.showModal();
+    else element.setAttribute("open", "");
+    return () => element.close?.();
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -546,14 +554,14 @@ export function ClusterExecutionDetailModal({
 
   return (
     <dialog
-      open
+      ref={dialogRef}
       aria-label="完整执行过程"
       data-testid="cluster-execution-detail-modal"
       onPointerDown={(e) => {
         e.stopPropagation();
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 m-0 flex h-full w-full max-w-none items-center justify-center border-0 bg-black/25 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 m-0 flex h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-black/25 p-4 backdrop-blur-md"
     >
       <div className="oc-dialog-in flex max-h-[84vh] w-full max-w-[780px] flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface shadow-float">
         <ModalHeader

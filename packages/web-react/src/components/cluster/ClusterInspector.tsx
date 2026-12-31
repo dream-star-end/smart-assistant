@@ -186,7 +186,7 @@ function NodeApprovalBanner({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-meta font-semibold text-warning">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">待你拍板：{approval.title}</span>
+          <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">待你拍板：{approval.title}</span>
         </div>
         {extraCount > 0 && (
           <span
@@ -198,7 +198,8 @@ function NodeApprovalBanner({
         )}
       </div>
       <p className="mt-1 text-caption leading-relaxed text-muted">{approval.reason}</p>
-      <div className="mt-2.5 flex gap-2">
+      <p className="mt-1 text-caption text-muted">有效至 {formatClusterTime(approval.expiresAt)}</p>
+      <div className="mt-2.5 flex gap-2 [&_button]:min-h-11 [&_button]:min-w-11">
         <button
           type="button"
           disabled={busy}
@@ -324,65 +325,60 @@ function NodeScheduleSection({
   busy: boolean;
   onPatchNode: (nodeId: string, patch: PatchClusterNodeRequest) => Promise<void>;
 }) {
+  const active = node.scheduleMode === "interval";
+  const [hours, setHours] = useState(node.intervalHours);
+  const [start, setStart] = useState("");
+  const daily = 24 / hours;
+  const shortfall = Math.max(0, daily - node.maxWakesPerDay);
+  const apply = () => {
+    const anchor = new Date();
+    if (start) {
+      const [hour, minute] = start.split(":").map(Number);
+      anchor.setHours(hour!, minute!, 0, 0);
+      if (anchor.getTime() <= Date.now()) anchor.setDate(anchor.getDate() + 1);
+    }
+    void onPatchNode(node.id, { scheduleMode: "interval", intervalHours: hours,
+      ...(start ? { scheduleAnchor: anchor.getTime() } : {}) });
+  };
   return (
-    <section className="space-y-2">
-      <div className="flex items-center justify-between gap-2 text-meta font-medium text-muted">
+    <section className="space-y-2 rounded-xl border border-border bg-bg/60 p-3">
+      <div className="flex items-center justify-between gap-2 text-meta font-medium">
         <span className="inline-flex items-center gap-1.5">
           <Clock className="h-3.5 w-3.5 text-faint" />
-          <span>触发方式</span>
+          {active ? `每 ${node.intervalHours} 小时` : "按需唤醒"}
         </span>
-        {node.scheduleMode === "interval" && node.nextRunAt && (
-          <span data-testid="cluster-node-next-run" className="text-micro tabular-nums text-faint">
+        {active && node.nextRunAt && (
+          <span data-testid="cluster-node-next-run" className="text-caption tabular-nums text-muted">
             下次巡检：{formatClusterTime(node.nextRunAt)}
           </span>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-1.5">
-        {(["manual", "interval"] as const).map((mode) => {
-          const active = node.scheduleMode === mode;
-          const patch: PatchClusterNodeRequest =
-            mode === "interval"
-              ? { scheduleMode: "interval", intervalHours: node.intervalHours }
-              : { scheduleMode: "manual" };
-          return (
-            <button
-              key={mode}
-              type="button"
-              disabled={busy}
-              aria-pressed={active}
-              onClick={() => void onPatchNode(node.id, patch)}
-              className={`rounded-lg border px-2.5 py-1.5 text-meta font-medium transition-colors ${
-                active
-                  ? "border-accent/50 bg-accent-soft text-accent"
-                  : "border-border bg-surface text-muted hover:bg-hover"
-              }`}
-            >
-              {mode === "manual" ? "手动 / 上游唤醒" : "定时常驻巡检"}
-            </button>
-          );
-        })}
+      <div className="flex items-center gap-1">
+        {INTERVAL_OPTIONS.map(h => (
+          <button type="button" key={h} disabled={busy} aria-pressed={hours === h} onClick={() => setHours(h)}
+            className="min-h-11 flex-1 rounded-lg border border-border bg-surface text-caption font-medium aria-pressed:border-accent aria-pressed:text-accent sm:min-h-8">
+            每 {h}h
+          </button>
+        ))}
       </div>
-      {node.scheduleMode === "interval" && (
-        <div className="flex items-center gap-1">
-          {INTERVAL_OPTIONS.map((h) => (
-            <button
-              key={h}
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void onPatchNode(node.id, { scheduleMode: "interval", intervalHours: h })
-              }
-              className={`flex-1 rounded-lg border py-1 text-caption font-medium transition-colors ${
-                node.intervalHours === h
-                  ? "border-accent bg-accent-soft text-accent"
-                  : "border-border bg-surface text-muted hover:bg-hover"
-              }`}
-            >
-              每 {h}h
-            </button>
-          ))}
-        </div>
-      )}
+      <label className="flex items-center justify-between gap-2 text-caption text-muted">
+        开始时间（本地，可选）
+        <input type="time" value={start} disabled={busy} onChange={e => setStart(e.target.value)}
+          className="oc-field-control h-11 min-w-0 rounded-lg px-2 text-meta text-fg sm:h-8" />
+      </label>
+      <p className="text-caption text-muted">
+        {start ? `从下一次 ${start} 起` : active && hours === node.intervalHours ? "保持原计划" : `首次在 ${hours} 小时后`}，每天计划 {daily} 次。手动和事件唤醒共用上限。
+      </p>
+      {shortfall > 0 && <p className="text-caption font-medium text-warning">每天上限 {node.maxWakesPerDay} 次，至少差 {shortfall} 次。可调整频率或在下方修改上限。</p>}
+      {node.status === "paused" && <p className="text-caption text-warning">当前已暂停，保存后仍需手动恢复。</p>}
+      <div className="flex flex-wrap gap-2">
+        {(!active || hours !== node.intervalHours || start) && <button type="button" disabled={busy} onClick={apply}
+          className="min-h-11 flex-1 rounded-lg bg-accent px-3 text-meta font-medium text-accent-fg sm:min-h-8">
+          {active || node.status === "paused" ? "保存计划" : "启用定时巡检"}
+        </button>}
+        {active && <button type="button" disabled={busy} onClick={() => void onPatchNode(node.id, {scheduleMode:"manual"})}
+          className="min-h-11 rounded-lg border border-border bg-surface px-3 text-meta sm:min-h-8">关闭定时</button>}
+      </div>
     </section>
   );
 }
@@ -402,10 +398,10 @@ function NodeActionFooter({
 }) {
   const paused = node.status === "paused";
   return (
-    <div className="flex items-center gap-2 border-t border-border bg-surface px-4 py-2.5">
+    <div className="flex items-center gap-2 border-t border-border bg-surface px-4 py-2.5 [&_button]:min-h-11">
       <button
         type="button"
-        disabled={busy || paused || node.status === "running"}
+        disabled={busy || paused || !!node.approval || node.wakesToday >= node.maxWakesPerDay || node.status === "running"}
         onClick={() => void onWakeNode(node.id)}
         className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-meta font-medium text-accent-fg transition-colors hover:bg-accent-strong disabled:opacity-45"
       >
@@ -420,15 +416,15 @@ function NodeActionFooter({
           className="inline-flex items-center gap-1 rounded-xl border border-border-strong bg-surface px-3 py-2 text-meta font-medium text-fg transition-colors hover:bg-hover disabled:opacity-45"
         >
           {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-          <span>{paused ? "恢复" : "暂停"}</span>
+          <span>{paused ? "恢复" : "暂停后续"}</span>
         </button>
       )}
       {!node.isHub && (
         <button
           type="button"
-          disabled={busy}
-          aria-label="删除节点"
-          title="删除节点"
+          disabled={busy || !!node.activeJobId || !!node.approval || node.status === "running"}
+          aria-label="移入回收站"
+          title="移入回收站"
           onClick={() => void onDeleteNode(node.id)}
           className="inline-flex items-center justify-center rounded-xl border border-border bg-surface px-2.5 py-2 text-danger transition-colors hover:bg-danger hover:text-danger-fg disabled:opacity-45"
         >
@@ -450,7 +446,7 @@ function NodeStatusSummaryBar({ node }: { node: ClusterNode }) {
           decorative
           className={statusInfo.breathe ? "oc-status-breathe" : undefined}
         />
-        {statusInfo.label}
+        {node.activeJobId && node.status === "paused" ? "已暂停 · 在途任务收尾中" : node.wakesToday >= node.maxWakesPerDay && node.status === "sleep" ? "今日已达限" : statusInfo.label}
       </span>
       <span className="text-caption tabular-nums text-faint">
         今日 {node.wakesToday}/{node.maxWakesPerDay} 次
@@ -460,6 +456,9 @@ function NodeStatusSummaryBar({ node }: { node: ClusterNode }) {
 }
 
 function ClusterNodeInspector(props: {
+  nodesById: ReadonlyMap<string, ClusterNode>;
+  edges: readonly ClusterEdge[];
+  onLink: (from: string, to: string) => void;
   auth: AuthSession | null;
   node: ClusterNode;
   models?: readonly PublicModel[];
@@ -491,11 +490,6 @@ function ClusterNodeInspector(props: {
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 [scrollbar-width:thin]">
         <NodeStatusSummaryBar node={node} />
-        <ClusterNodeExecutionSection
-          auth={props.auth}
-          node={node}
-          snapshotRevision={props.snapshotRevision}
-        />
         {node.approval && (
           <NodeApprovalBanner
             approval={node.approval}
@@ -504,6 +498,28 @@ function ClusterNodeInspector(props: {
             onResolveApproval={props.onResolveApproval}
           />
         )}
+        <ClusterNodeExecutionSection
+          auth={props.auth}
+          node={node}
+          snapshotRevision={props.snapshotRevision}
+        />
+        <section className="space-y-1 text-meta text-muted">
+          <p>执行成员：{node.targetAgentId}</p>
+          {!node.isHub && <>
+            <p>汇报给：{props.edges.filter(e => e.fromNodeId === node.id).map(e => props.nodesById.get(e.toNodeId)?.name).join("、") || "未设置"}</p>
+            <select aria-label="新增汇报对象" className="oc-field-control h-11 w-full rounded-lg px-2 sm:h-9" value="" disabled={busy}
+              onChange={e => { if (e.target.value) props.onLink(node.id, e.target.value); }}>
+              <option value="">添加汇报对象…</option>
+              {[...props.nodesById.values()].filter(n => n.id !== node.id && !props.edges.some(e => e.fromNodeId === node.id && e.toNodeId === n.id))
+                .map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
+            </select>
+          </>}
+          {node.status === "running" && <p>暂停只阻止后续唤醒，不中断本次执行。</p>}
+        </section>
+        {!node.lastRunAt && node.scheduleMode === "manual" && !node.isHub &&
+          <p className="rounded-lg bg-accent-soft p-2 text-caption text-accent">还没开启定时。请先核对下方岗位职责、检查对象及汇报去向。</p>}
+        <NodeScheduleSection key={`${node.id}-${node.scheduleMode}-${node.intervalHours}-${node.scheduleAnchor}`}
+          node={node} busy={busy} onPatchNode={props.onPatchNode} />
         <NodeQuotaAndDutySection
           key={`quota-${node.id}`}
           node={node}
@@ -516,7 +532,7 @@ function ClusterNodeInspector(props: {
           busy={busy}
           onPatchNode={props.onPatchNode}
         />
-        <NodeScheduleSection node={node} busy={busy} onPatchNode={props.onPatchNode} />
+
         <ClusterNodeWebhookSection
           key={`webhook-${node.id}`}
           auth={props.auth}
@@ -549,6 +565,8 @@ export interface ClusterInspectorProps {
   readonly auth: AuthSession | null;
   readonly node: ClusterNode | null;
   readonly edge: ClusterEdge | null;
+  readonly edges: readonly ClusterEdge[];
+  readonly onLink: (from: string, to: string) => void;
   readonly nodesById: ReadonlyMap<string, ClusterNode>;
   readonly models?: readonly PublicModel[];
   readonly snapshotRevision: number;
@@ -574,7 +592,11 @@ export function ClusterInspector(props: ClusterInspectorProps) {
     return (
       <ClusterNodeInspector
         auth={props.auth}
+        key={props.node.id}
         node={props.node}
+        nodesById={props.nodesById}
+        edges={props.edges}
+        onLink={props.onLink}
         models={props.models}
         snapshotRevision={props.snapshotRevision}
         busy={props.busy}

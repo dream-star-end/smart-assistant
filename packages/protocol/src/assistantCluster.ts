@@ -116,6 +116,8 @@ export interface ClusterNode {
   readonly role: string
   readonly icon: ClusterNodeIcon
   readonly isHub: boolean
+  readonly pauseSource?: 'group' | 'archive' | null
+  readonly scheduleAnchor?: number | null
   readonly targetAgentId: string
   readonly modelTier: ClusterModelTier
   /** Optional explicit concrete catalog model slug; null/undefined uses `modelTier` auto-mapping. */
@@ -203,6 +205,16 @@ export interface AssistantClusterStats {
 export interface AssistantClusterSnapshot {
   readonly ok: true
   readonly revision: number
+  readonly receipts?: readonly {
+    readonly id: number
+    readonly nodeId: string
+    readonly state: 'pending' | 'delivered' | 'read'
+    readonly createdAt: number
+    readonly deliveredAt: number | null
+    readonly readAt: number | null
+    readonly quiet: boolean
+  }[]
+  readonly archivedNodes?: readonly Pick<ClusterNode, 'id' | 'name'>[]
   readonly nodes: readonly ClusterNode[]
   readonly edges: readonly ClusterEdge[]
   readonly recentEvents: readonly ClusterLiveEvent[]
@@ -242,6 +254,8 @@ export interface PatchClusterNodeRequest {
   readonly x?: number
   readonly y?: number
   readonly paused?: boolean
+  readonly archived?: boolean
+  readonly scheduleAnchor?: number | null
   readonly scheduleMode?: ClusterScheduleMode
   readonly intervalHours?: ClusterIntervalHours
   readonly maxWakesPerDay?: number
@@ -324,6 +338,18 @@ export interface ClusterNodeRunDetailResponse {
 }
 
 export const CLUSTER_DEFAULT_TEMPLATES: readonly ClusterTemplate[] = [
+  {
+    key: 'alert-watch',
+    name: '平台告警值守',
+    role: '监控 · 告警分级与跟进',
+    icon: 'shield',
+    targetAgentId: 'coding-assistant',
+    modelTier: 'balanced',
+    scheduleMode: 'manual',
+    intervalHours: 1,
+    duty: '只读检查用户指定的告警源并去重分级。无法访问时明确报告未检查；严重异常、影响扩大或恢复时报告证据与建议，否则只回复 HEARTBEAT_OK。不重启、不改配置，线上变更必须另行批准。',
+    defaultEdgeLabel: '告警与恢复',
+  },
   {
     key: 'paper-radar',
     name: '论文雷达',

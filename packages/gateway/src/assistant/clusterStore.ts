@@ -1,3 +1,4 @@
+import { resolveDutyPatch } from './clusterDuty.js'
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import {
@@ -19,7 +20,7 @@ import {
   STARTER_NODES, computeClusterStats, computeRelayoutCoords, dayKey, decodeEdge, decodeEvent,
   decodeNode, findFreeNodeCoords, normalizeCooldownMinutes, normalizeEdgeTrigger, normalizeMaxHops,
   normalizeText, prependNodeLog, resolveCreateNodeValues, resolvePatchEdgeValues,
-  resolvePatchNodeValues, safeParseJsonArray, type RawEdgeRow, type RawEventRow, type RawNodeRow,
+  safeParseJsonArray, type RawEdgeRow, type RawEventRow, type RawNodeRow,
 } from './clusterStoreHelpers.js'
 import {
   appendRunStepRow, completeNodeRunRow, createNodeRunRow, deleteNodeRunRows, getNodeRunDetailRow,
@@ -62,7 +63,7 @@ export interface RecordNodeTerminalInput {
   readonly silent?: boolean; readonly summary: string; readonly nowMs?: number
 }
 export interface RecordEdgeFiredInput {
-  readonly text: string; readonly blockedReason?: string; readonly nowMs?: number
+  readonly trial?: boolean; readonly text: string; readonly blockedReason?: string; readonly nowMs?: number
 }
 export type AppendClusterLiveEventInput = Omit<ClusterLiveEvent, 'id' | 'at'> & {
   readonly id?: string; readonly at?: number
@@ -180,7 +181,7 @@ export class AssistantClusterStore {
         `SELECT ${NODE_COLUMNS} FROM assistant_cluster_nodes WHERE user_id=? ORDER BY is_hub DESC, created_at ASC, id ASC`,
       )
       .all(userId)
-    return rows.map((row) => decodeNode(row, today))
+    return rows.filter(row => row.pauseSource !== 'archive').map((row) => decodeNode(row, today))
   }
 
   getEdge(userId: string, edgeId: string): ClusterEdge | undefined {
@@ -200,7 +201,8 @@ export class AssistantClusterStore {
   listOutgoingEdges(userId: string, fromNodeId: string): ClusterEdge[] {
     return this.db
       .prepare<[string, string], RawEdgeRow>(
-        `SELECT ${EDGE_COLUMNS} FROM assistant_cluster_edges WHERE user_id=? AND from_node_id=? ORDER BY created_at ASC, id ASC`,
+        `SELECT ${EDGE_COLUMNS} FROM assistant_cluster_edges WHERE user_id=? AND from_node_id=?
+           AND to_node_id NOT IN (SELECT id FROM assistant_cluster_nodes WHERE user_id=assistant_cluster_edges.user_id AND pause_source='archive') ORDER BY created_at ASC, id ASC`,
       )
       .all(userId, fromNodeId)
       .map(decodeEdge)
@@ -217,7 +219,7 @@ export class AssistantClusterStore {
 
   listRunningNodes(nowMs = this.now()): Array<{ userId: string; node: ClusterNode }> {
     const rows = this.db
-      .prepare<[], RawNodeRow>(`SELECT ${NODE_COLUMNS} FROM assistant_cluster_nodes WHERE status='running' ORDER BY updated_at ASC, id ASC`)
+      .prepare<[], RawNodeRow>(`SELECT ${NODE_COLUMNS} FROM assistant_cluster_nodes WHERE status='running' OR (status='paused' AND active_job_id IS NOT NULL) ORDER BY updated_at ASC, id ASC`)
       .all()
     return this.decodeMultiUserNodes(rows, nowMs)
   }
@@ -226,7 +228,7 @@ export class AssistantClusterStore {
     const rows = this.db
       .prepare<[number], RawNodeRow>(
         `SELECT ${NODE_COLUMNS} FROM assistant_cluster_nodes
-         WHERE status IN ('sleep', 'error') AND schedule_mode='interval'
+         WHERE status IN ('sleep', 'error', 'running') AND schedule_mode='interval'
            AND next_run_at IS NOT NULL AND next_run_at <= ?
          ORDER BY next_run_at ASC, id ASC`,
       )
@@ -234,16 +236,18 @@ export class AssistantClusterStore {
     return this.decodeMultiUserNodes(rows, nowMs)
   }
 
-  deferNodeNextRun(userId: string, nodeId: string, nextRunAt: number, nowMs = this.now()): void {
-    this.db
-      .prepare("UPDATE assistant_cluster_nodes SET next_run_at=?, updated_at=? WHERE user_id=? AND id=? AND schedule_mode='interval'")
-      .run(nextRunAt, nowMs, userId, nodeId)
+  deferNodeNextRun(userId: string, nodeId: string, nextRunAt: number, nowMs = this.now(), expected?: number): boolean {
+    const res = this.db
+      .prepare("UPDATE assistant_cluster_nodes SET next_run_at=?, schedule_anchor=COALESCE(schedule_anchor,next_run_at) WHERE user_id=? AND id=? AND schedule_mode='interval' AND status!='paused' AND (? IS NULL OR next_run_at=?)")
+      .run(nextRunAt, userId, nodeId, expected ?? null, expected ?? null)
+    if (res.changes) this.bumpRevision(userId, nowMs)
+    return res.changes > 0
   }
 
   resetOrphanRunningNode(userId: string, nodeId: string, nowMs = this.now()): ClusterNode | undefined {
     const row = this.getRawNode(userId, nodeId)
     if (!row || row.status !== 'running' || row.activeJobId) return undefined
-    const nextRunAt = row.scheduleMode === 'interval' ? nowMs + row.intervalHours * HOUR_MS : null
+    const nextRunAt = row.nextRunAt
     const logsJson = prependNodeLog(row.logsJson, {
       id: `log-${randomUUID().slice(0, 8)}`,
       at: nowMs,
@@ -314,7 +318,9 @@ export class AssistantClusterStore {
         `SELECT ${NODE_COLUMNS} FROM assistant_cluster_nodes WHERE user_id=? ORDER BY is_hub DESC, created_at ASC, id ASC`,
       )
       .all(userId)
-    const nodes = nodeRows.map((row) =>
+    const archivedNodes = nodeRows.filter(row => row.pauseSource === 'archive').map(({id, name}) => ({id, name}))
+    const hidden = new Set(archivedNodes.map(n => n.id))
+    const nodes = nodeRows.filter(row => !hidden.has(row.id)).map((row) =>
       decodeNode(row, today, opts?.approvals?.get(row.id) ?? null, opts?.approvalCounts?.get(row.id)),
     )
     const eventRows = this.db
@@ -329,7 +335,8 @@ export class AssistantClusterStore {
       ok: true,
       revision: meta.revision,
       nodes,
-      edges: this.listEdges(userId),
+      archivedNodes,
+      edges: this.listEdges(userId).filter(e => !hidden.has(e.fromNodeId) && !hidden.has(e.toNodeId)),
       recentEvents: eventRows.map(decodeEvent),
       templates: CLUSTER_DEFAULT_TEMPLATES,
       stats: computeClusterStats(nodes, opts?.totalApprovalCount),
@@ -423,24 +430,24 @@ export class AssistantClusterStore {
     }
   }
 
-  patchNode(userId: string, nodeId: string, patch: PatchClusterNodeRequest): ClusterNode {
+  patchNode(userId: string, nodeId: string, patch: PatchClusterNodeRequest, groupPause = false): ClusterNode {
     this.ensureHub(userId)
     const existing = this.getNode(userId, nodeId)
     if (!existing) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
     const nowMs = this.now()
-    const next = resolvePatchNodeValues(existing, patch, nowMs)
+    const next = resolveDutyPatch(existing, patch, nowMs, groupPause)
     this.db
       .prepare(
         `UPDATE assistant_cluster_nodes
          SET name=?, role=?, icon=?, target_agent_id=?, model_tier=?, model=?, duty=?, memory=?,
              x=?, y=?, status=?, schedule_mode=?, interval_hours=?, next_run_at=?,
-             max_wakes_per_day=?, updated_at=?
+             max_wakes_per_day=?, pause_source=?, schedule_anchor=?, updated_at=?
          WHERE user_id=? AND id=?`,
       )
       .run(
         next.name, next.role, next.icon, next.targetAgentId, next.modelTier, next.model, next.duty,
         next.memory, next.x, next.y, next.status, next.scheduleMode, next.intervalHours, next.nextRunAt,
-        next.maxWakesPerDay, nowMs, userId, nodeId,
+        next.maxWakesPerDay, next.pauseSource, next.scheduleAnchor, nowMs, userId, nodeId,
       )
     this.bumpRevision(userId, nowMs)
     return this.getNode(userId, nodeId)!
@@ -452,6 +459,7 @@ export class AssistantClusterStore {
     const existing = this.getNode(userId, nodeId)
     if (!existing) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
     if (existing.isHub) throw new AssistantError(400, 'CLUSTER_HUB_IMMUTABLE')
+    if (existing.activeJobId) throw new AssistantError(409, 'CLUSTER_NODE_BUSY')
     const nowMs = this.now()
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM assistant_cluster_edges WHERE user_id=? AND (from_node_id=? OR to_node_id=?)').run(userId, nodeId, nodeId)
@@ -552,7 +560,7 @@ export class AssistantClusterStore {
     if (!row) throw new AssistantError(404, 'CLUSTER_NODE_NOT_FOUND')
 
     const nextWakesToday = (row.wakesDayKey === today ? row.wakesToday : 0) + 1
-    const nextRunAt = row.scheduleMode === 'interval' ? nowMs + row.intervalHours * HOUR_MS : row.nextRunAt
+    const nextRunAt = row.nextRunAt
     const logsJson = prependNodeLog(row.logsJson, {
       id: `log-${randomUUID().slice(0, 8)}`,
       at: nowMs,
@@ -565,7 +573,7 @@ export class AssistantClusterStore {
     this.db
       .prepare(
         `UPDATE assistant_cluster_nodes
-         SET status='running', active_job_id=?, active_run_id=?, last_run_id=COALESCE(?, last_run_id),
+         SET status=CASE WHEN status='paused' THEN 'paused' ELSE 'running' END, active_job_id=?, active_run_id=?, last_run_id=COALESCE(?, last_run_id),
              last_model=COALESCE(?, last_model), active_hop_depth=?, live_bubble=?,
              wakes_today=?, wakes_day_key=?, next_run_at=?, logs_json=?, updated_at=?
          WHERE user_id=? AND id=?`,
@@ -586,13 +594,8 @@ export class AssistantClusterStore {
     const nextActiveJobId = input.jobId && row.activeJobId && row.activeJobId !== input.jobId ? row.activeJobId : null
     const stale = nextActiveJobId !== null
     const nextStatus: ClusterNodeStatus = row.status === 'paused' ? 'paused' : stale ? 'running' : input.status
-    const nextRunAt = stale
-      ? row.nextRunAt
-      : nextStatus === 'paused'
-        ? null
-        : row.scheduleMode === 'interval'
-          ? nowMs + row.intervalHours * HOUR_MS
-          : null
+    // The scheduler owns its clock. Manual, upstream and slow runs must not move it.
+    const nextRunAt = nextStatus === 'paused' ? null : row.nextRunAt
     const summary = input.summary.slice(0, 2000)
     const logKind: ClusterNodeLogEntry['kind'] = input.status === 'error' ? 'error' : input.silent ? 'silent' : 'done'
     const logsJson = prependNodeLog(row.logsJson, {
@@ -653,7 +656,7 @@ export class AssistantClusterStore {
       },
       ...safeParseJsonArray<ClusterEdgeHistoryEntry>(row.historyJson),
     ].slice(0, MAX_EDGE_HISTORY)
-    const nextLastFiredAt = input.blockedReason ? row.lastFiredAt : nowMs
+    const nextLastFiredAt = input.blockedReason || input.trial ? row.lastFiredAt : nowMs
     this.db
       .prepare('UPDATE assistant_cluster_edges SET last_fired_at=?, history_json=?, updated_at=? WHERE user_id=? AND id=?')
       .run(nextLastFiredAt, JSON.stringify(nextHistory), nowMs, userId, edgeId)

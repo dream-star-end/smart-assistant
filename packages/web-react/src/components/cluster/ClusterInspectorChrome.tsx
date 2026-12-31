@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 export function formatClusterTime(at?: number | null): string {
   if (!at) return "暂无";
   try {
-    return new Date(at).toLocaleTimeString("zh-CN", {
+    return new Date(at).toLocaleString("zh-CN", {
+      month: "2-digit", day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -36,7 +37,7 @@ export function InspectorShell({
         data-testid="cluster-inspector"
         aria-label={ariaLabel}
         onPointerDown={(e) => e.stopPropagation()}
-        className="oc-sheet-in-bottom md:oc-sheet-in-right fixed inset-x-2 bottom-2 top-auto z-40 flex max-h-[72dvh] w-auto flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface/95 shadow-pop backdrop-blur-md md:absolute md:inset-x-auto md:bottom-20 md:right-3 md:top-16 md:z-30 md:max-h-none md:w-[340px] md:max-w-[calc(100vw-24px)]"
+        className="oc-sheet-in-bottom md:oc-sheet-in-right fixed inset-x-2 bottom-2 top-auto z-40 flex max-h-[72dvh] w-auto flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface/95 shadow-pop backdrop-blur-md md:absolute md:inset-x-auto md:bottom-20 md:right-3 md:top-16 md:z-30 md:max-h-none md:w-[392px] md:max-w-[calc(100vw-24px)]"
       >
         {children}
       </aside>

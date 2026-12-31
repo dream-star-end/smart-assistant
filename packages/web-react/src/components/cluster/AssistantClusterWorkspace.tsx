@@ -28,6 +28,7 @@ import { ClusterCreateNodeModal } from "./ClusterCreateNodeModal";
 import { ClusterEdgeCanvas, type ClusterEdgeCanvasHandle, type DraftLinkPreview } from "./ClusterEdgeCanvas";
 import { ClusterInspector } from "./ClusterInspector";
 import { ClusterNodeCard } from "./ClusterNodeCard";
+import { ClusterOverview, DutyNav, type DutyView } from "./ClusterOverview";
 import { ClusterTopBar } from "./ClusterTopBar";
 import type { Point, ViewportTransform } from "./clusterGeometry";
 import { useClusterAssistantChat } from "./useClusterAssistantChat";
@@ -68,6 +69,7 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
 
 interface ClusterShortcutConfig {
   enabled: boolean;
+  inCanvas: boolean;
   hasDraftLink: boolean;
   createModalOpen: boolean;
   selectedNodeId: string | null;
@@ -78,8 +80,6 @@ interface ClusterShortcutConfig {
   onCloseCreateModal: () => void;
   onCloseInspector: () => void;
   onCloseAssistantPanel: () => void;
-  onDeleteEdge: (edgeId: string) => void;
-  onDeleteNode: (nodeId: string) => void;
   onFitView: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -102,20 +102,6 @@ function handleEscapeKey(e: KeyboardEvent, p: ClusterShortcutConfig) {
   }
 }
 
-function handleDeleteKey(e: KeyboardEvent, p: ClusterShortcutConfig) {
-  if (p.selectedEdgeId) {
-    e.preventDefault();
-    p.onDeleteEdge(p.selectedEdgeId);
-    return;
-  }
-  if (!p.selectedNodeId) return;
-  const node = p.nodesById.get(p.selectedNodeId);
-  if (node && !node.isHub) {
-    e.preventDefault();
-    p.onDeleteNode(node.id);
-  }
-}
-
 function useClusterKeyboardShortcuts(params: ClusterShortcutConfig) {
   const paramsRef = useRef(params);
   paramsRef.current = params;
@@ -125,18 +111,18 @@ function useClusterKeyboardShortcuts(params: ClusterShortcutConfig) {
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const p = paramsRef.current;
+      if (e.defaultPrevented || document.querySelector('[role="alertdialog"],[role="dialog"],dialog[open]') && !p.createModalOpen) return;
       if (e.key === "Escape") {
         handleEscapeKey(e, p);
         return;
       }
-      if (isEditableKeyboardTarget(e.target) || p.createModalOpen) return;
+      if (!p.inCanvas || isEditableKeyboardTarget(e.target) || p.createModalOpen || p.assistantPanelOpen ||
+          p.selectedNodeId || p.selectedEdgeId || (e.target instanceof HTMLElement && e.target.closest("button"))) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.code === "Space" || e.key === " ") {
         e.preventDefault();
         p.onSpacePanningChange(true);
-      } else if (e.key === "Delete" || e.key === "Backspace") {
-        handleDeleteKey(e, p);
       } else if (e.key === "f" || e.key === "F" || e.key === "0") {
         e.preventDefault();
         p.onFitView();
@@ -232,11 +218,9 @@ function ClusterWorldNodes(props: {
   draggingNodeId: string | null;
   draftLink: DraftLinkPreview | null;
   hubReplyBubble: string | null;
-  busyApprovalId: string | null;
   onNodePointerDown: (nodeId: string, e: ReactPointerEvent<HTMLElement>) => void;
   onLinkHandlePointerDown: (nodeId: string, e: ReactPointerEvent<HTMLButtonElement>) => void;
   onSelectNode: (nodeId: string) => void;
-  onResolveApproval: (confirmationId: string, action: "confirm" | "cancel") => void;
 }) {
   const { transform } = props;
   return (
@@ -261,11 +245,9 @@ function ClusterWorldNodes(props: {
               isDragging={props.draggingNodeId === node.id}
               isLinkTarget={props.draftLink?.hoverTargetNodeId === node.id}
               isLinkingFromHere={props.draftLink?.fromNodeId === node.id}
-              busyApprovalId={props.busyApprovalId}
               onPointerDownNode={props.onNodePointerDown}
               onPointerDownLinkHandle={props.onLinkHandlePointerDown}
               onSelectNode={props.onSelectNode}
-              onResolveApproval={props.onResolveApproval}
             />
           );
         })}
@@ -332,14 +314,12 @@ function ClusterCanvasViewport(props: {
         draggingNodeId={canvas.draggingNodeId}
         draftLink={canvas.draftLink}
         hubReplyBubble={ws.hubReplyBubble}
-        busyApprovalId={ws.busyApprovalId}
         onNodePointerDown={canvas.handleNodePointerDown}
         onLinkHandlePointerDown={canvas.handleLinkHandlePointerDown}
         onSelectNode={(id) => {
           ws.setSelectedNodeId(id);
           ws.setSelectedEdgeId(null);
         }}
-        onResolveApproval={(id, action) => void ws.handleResolveApproval(id, action)}
       />
       <WorkspaceStatusOverlay
         loading={ws.loading}
@@ -366,6 +346,7 @@ function buildSelectionChip(
 }
 
 interface ClusterWorkspaceOverlaysProps {
+  inCanvas: boolean;
   auth: AuthSession;
   models?: readonly PublicModel[];
   ws: ReturnType<typeof useClusterWorkspaceState>;
@@ -393,22 +374,25 @@ function ClusterWorkspaceOverlays(props: ClusterWorkspaceOverlaysProps) {
 
   return (
     <>
-      <ClusterZoomControls
+      {ws.confirmElement}
+      {props.inCanvas && <ClusterZoomControls
         scale={props.scale}
         busyAction={ws.busyAction}
         onZoomIn={props.onZoomIn}
         onZoomOut={props.onZoomOut}
         onFitView={props.onFitView}
         onRelayout={hubOnly ? undefined : props.onRelayout}
-      />
+      />}
       <ClusterInspector
         auth={auth}
         node={selectedNode}
         edge={selectedEdge}
+        edges={ws.snapshot?.edges ?? []}
+        onLink={(from, to) => void ws.handleCreateEdge(from, to)}
         nodesById={nodesById}
         models={models}
         snapshotRevision={ws.snapshot?.revision ?? 0}
-        busy={ws.busyAction}
+        busy={ws.busyAction || !!ws.busyApprovalId || !!ws.error}
         onClose={closeInspector}
         onPatchNode={ws.handlePatchNode}
         onWakeNode={ws.handleWakeNode}
@@ -416,8 +400,14 @@ function ClusterWorkspaceOverlays(props: ClusterWorkspaceOverlaysProps) {
         onDeleteNode={ws.handleDeleteNode}
         onResolveApproval={ws.handleResolveApproval}
         onPatchEdge={ws.handlePatchEdge}
-        onTestEdge={ws.handleTestEdge}
-        onDeleteEdge={ws.handleDeleteEdge}
+        onTestEdge={async id => {
+          if (await ws.confirm({ title: "试跑下游岗位？", confirmText: "确认试跑",
+            body: "将实际唤醒下游，计入今日次数，可能消耗模型额度。不占用正式连线冷却时间。" })) await ws.handleTestEdge(id);
+        }}
+        onDeleteEdge={async id => {
+          if (await ws.confirm({ title: "断开这条连线？", danger: true, confirmText: "断开连线",
+            body: "将停止后续交接，并清除该连线的历史记录。" })) await ws.handleDeleteEdge(id);
+        }}
         onApplySnapshot={ws.applySnapshot}
         onShowToast={ws.showToast}
       />
@@ -460,7 +450,7 @@ function ClusterWorkspaceOverlays(props: ClusterWorkspaceOverlaysProps) {
         templates={templates}
         nodes={nodes}
         models={models}
-        busy={ws.busyAction}
+        busy={ws.busyAction || !!ws.error}
         onClose={() => ws.setCreateModalOpen(false)}
         onRecruitTemplate={ws.handleRecruitTemplate}
         onCreateCustom={ws.handleCreateCustomNode}
@@ -473,6 +463,7 @@ function useClusterController(
   auth: AuthSession | null,
   containerRef: RefObject<HTMLDivElement | null>,
   canvasRef: RefObject<ClusterEdgeCanvasHandle | null>,
+  inCanvas: boolean,
 ) {
   const [spacePanning, setSpacePanning] = useState(false);
   const canvasSyncRef = useRef<{
@@ -506,7 +497,7 @@ function useClusterController(
     snapshotRef: ws.snapshotRef,
     hubReplyBubble: ws.hubReplyBubble,
     spacePanning,
-    enabled: Boolean(auth),
+    enabled: Boolean(auth) && inCanvas,
     onSelectNode: (id) => {
       ws.setSelectedNodeId(id);
       ws.setSelectedEdgeId(null);
@@ -563,7 +554,9 @@ export function AssistantClusterWorkspace({
 }: AssistantClusterWorkspaceProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<ClusterEdgeCanvasHandle | null>(null);
-  const { ws, canvas, spacePanning, setSpacePanning } = useClusterController(auth, containerRef, canvasRef);
+  const [view, setView] = useState<DutyView>("overview");
+  const inCanvas = view === "canvas";
+  const { ws, canvas, spacePanning, setSpacePanning } = useClusterController(auth, containerRef, canvasRef, inCanvas);
   const { nodes, edges, nodesById, selectedNode, selectedEdge, effectivePositions } =
     useClusterDerivedState(ws, canvas.localPositions);
   const assistant = useClusterAssistantChat({
@@ -578,15 +571,17 @@ export function AssistantClusterWorkspace({
   const zoomIn = () => canvas.zoomByCenter(1.18);
   const zoomOut = () => canvas.zoomByCenter(1 / 1.18);
   const fitView = () => canvas.fitNodesInView(nodes, effectivePositions);
+  const fitNodes = canvas.fitNodesInView;
+  useEffect(() => {
+    if (inCanvas && ws.snapshotRef.current) fitNodes(ws.snapshotRef.current.nodes);
+  }, [inCanvas, fitNodes, ws.snapshotRef]);
 
   useClusterKeyboardShortcuts({
-    enabled: Boolean(auth), hasDraftLink: Boolean(canvas.draftLink),
+    enabled: Boolean(auth), inCanvas, hasDraftLink: Boolean(canvas.draftLink),
     createModalOpen: ws.createModalOpen, selectedNodeId: ws.selectedNodeId,
     selectedEdgeId: ws.selectedEdgeId, assistantPanelOpen: assistant.panelOpen, nodesById,
     onCancelDraftLink: canvas.cancelDraftLink, onCloseCreateModal: () => ws.setCreateModalOpen(false),
     onCloseInspector: closeInspector, onCloseAssistantPanel: assistant.closePanel,
-    onDeleteEdge: (edgeId) => void ws.handleDeleteEdge(edgeId),
-    onDeleteNode: (nodeId) => void ws.handleDeleteNode(nodeId),
     onFitView: fitView, onZoomIn: zoomIn, onZoomOut: zoomOut, onSpacePanningChange: setSpacePanning,
   });
 
@@ -594,6 +589,26 @@ export function AssistantClusterWorkspace({
 
   const hubOnly = Boolean(ws.snapshot && nodes.length <= 1);
   const allPaused = areAllNonHubNodesPaused(nodes);
+  const openCreate = () => {
+    if (ws.error || !ws.snapshot) {
+      ws.showToast("请先刷新集群状态", "warning");
+      return;
+    }
+    ws.setCreateModalOpen(true);
+  };
+  const overview = ws.snapshot && {
+    snapshot: ws.snapshot, view, syncedAt: ws.syncedAt, error: ws.error, busy: ws.busyAction || !!ws.error,
+    onView: (next: DutyView) => {
+      closeInspector();
+      canvas.cancelDraftLink();
+      setSpacePanning(false);
+      setView(next);
+    },
+    onNode: (id: string) => { ws.setSelectedNodeId(id); ws.setSelectedEdgeId(null); },
+    onEdge: (id: string) => { ws.setSelectedEdgeId(id); ws.setSelectedNodeId(null); },
+    onCreate: openCreate, onRefresh: () => void ws.refreshSnapshot(true),
+    onRestore: (id: string) => void ws.handleUndoDelete(id), onPurge: (id: string) => void ws.handlePurge(id),
+  };
 
   return (
     <div
@@ -609,13 +624,17 @@ export function AssistantClusterWorkspace({
         assistantOpen={assistant.panelOpen}
         assistantStreaming={assistant.liveEnabled && assistant.isStreaming}
         onBack={onBack}
-        onOpenCreateModal={() => ws.setCreateModalOpen(true)}
-        onRelayout={() => void ws.handleRelayoutCluster()}
-        onTogglePauseAll={() => void ws.handleTogglePauseAll(allPaused)}
+        onOpenCreateModal={openCreate}
+        onRelayout={inCanvas ? () => void ws.handleRelayoutCluster() : undefined}
+        onTogglePauseAll={!ws.snapshot || ws.error || (allPaused && !nodes.some(n => n.pauseSource === "group")) ? undefined :
+          () => void ws.handleTogglePauseAll(allPaused)}
         onRefresh={() => void ws.refreshSnapshot(true)}
         onToggleAssistant={assistant.togglePanel}
       />
-      <ClusterCanvasViewport
+      {overview && <DutyNav {...overview} />}
+      {!overview && <WorkspaceStatusOverlay loading={ws.loading} error={ws.error} hasSnapshot={false} onRetry={() => void ws.refreshSnapshot(true)} />}
+      {overview && !inCanvas && <ClusterOverview key={view} {...overview} />}
+      {inCanvas && <ClusterCanvasViewport
         containerRef={containerRef}
         canvasRef={canvasRef}
         ws={ws}
@@ -624,8 +643,9 @@ export function AssistantClusterWorkspace({
         edges={edges}
         effectivePositions={effectivePositions}
         spacePanning={spacePanning}
-      />
+      />}
       <ClusterWorkspaceOverlays
+        inCanvas={inCanvas}
         auth={auth}
         models={models}
         ws={ws}

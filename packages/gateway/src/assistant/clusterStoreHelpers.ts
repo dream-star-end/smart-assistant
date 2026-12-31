@@ -57,6 +57,8 @@ export const HOUR_MS = 3_600_000
 const NODE_MODEL_RE = /^[a-zA-Z0-9._:/-]+$/
 
 export const CLUSTER_NODE_MIGRATIONS: ReadonlyArray<readonly [string, string]> = [
+  ['pause_source', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN pause_source TEXT'],
+  ['schedule_anchor', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN schedule_anchor INTEGER'],
   ['active_hop_depth', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN active_hop_depth INTEGER NOT NULL DEFAULT 0'],
   ['model', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN model TEXT'],
   ['active_run_id', 'ALTER TABLE assistant_cluster_nodes ADD COLUMN active_run_id TEXT'],
@@ -67,7 +69,7 @@ export const CLUSTER_NODE_MIGRATIONS: ReadonlyArray<readonly [string, string]> =
 
 export const NODE_COLUMNS = `user_id AS userId, id, name, role, icon, is_hub AS isHub,
   target_agent_id AS targetAgentId, model_tier AS modelTier, model, duty, memory, x, y, status,
-  schedule_mode AS scheduleMode, interval_hours AS intervalHours, next_run_at AS nextRunAt,
+  pause_source AS pauseSource, schedule_anchor AS scheduleAnchor, schedule_mode AS scheduleMode, interval_hours AS intervalHours, next_run_at AS nextRunAt,
   wakes_today AS wakesToday, wakes_day_key AS wakesDayKey, max_wakes_per_day AS maxWakesPerDay,
   active_job_id AS activeJobId, active_run_id AS activeRunId, active_hop_depth AS activeHopDepth,
   live_bubble AS liveBubble, last_summary AS lastSummary, last_run_at AS lastRunAt,
@@ -137,6 +139,8 @@ export interface RawNodeRow extends ClusterNodeWebhookRawRow {
   role: string
   icon: ClusterNodeIcon
   isHub: number
+  pauseSource: ClusterNode['pauseSource']
+  scheduleAnchor: number | null
   targetAgentId: string
   modelTier: ClusterModelTier
   model: string | null
@@ -418,7 +422,7 @@ export function computeClusterStats(
   let wakesToday = 0
   let dailyBudgetCap = 0
   for (const node of nodes) {
-    if (node.status === 'running') activeCount++
+    if (node.activeJobId || node.status === 'running') activeCount++
     else if (node.status === 'sleep') sleepingCount++
     else if (node.status === 'paused') pausedCount++
     else if (node.status === 'approval') approvalCount += node.pendingApprovalCount ?? 1
@@ -564,6 +568,8 @@ export function decodeNode(
     role: row.role,
     icon: row.icon,
     isHub: row.isHub === 1,
+    pauseSource: row.pauseSource,
+    scheduleAnchor: row.scheduleAnchor,
     targetAgentId: row.targetAgentId,
     modelTier: row.modelTier,
     model: row.model ?? null,
@@ -729,7 +735,7 @@ function resolvePatchedScheduleAndStatus(
     return { status, nextRunAt: scheduleMode === 'interval' ? nowMs + intervalHours * HOUR_MS : null }
   }
   if (existing.status === 'paused') return { status: 'paused', nextRunAt: null }
-  const changed = patch.scheduleMode !== undefined || patch.intervalHours !== undefined
+  const changed = patch.scheduleMode !== undefined || patch.intervalHours !== undefined || patch.scheduleAnchor !== undefined
   const nextRunAt = changed
     ? scheduleMode === 'interval'
       ? nowMs + intervalHours * HOUR_MS
@@ -749,6 +755,9 @@ export function resolvePatchNodeValues(
   if (existing.isHub && patch.paused === true) {
     throw new AssistantError(400, 'CLUSTER_HUB_IMMUTABLE')
   }
+  if (patch.scheduleAnchor !== undefined && patch.scheduleAnchor !== null &&
+      (!Number.isSafeInteger(patch.scheduleAnchor) || patch.scheduleAnchor < nowMs - HOUR_MS ||
+        patch.scheduleAnchor > nowMs + 24 * HOUR_MS)) throw new AssistantError(400, 'INVALID_SCHEDULE_ANCHOR')
   const scheduleMode =
     patch.scheduleMode !== undefined ? normalizeScheduleMode(patch.scheduleMode) : existing.scheduleMode
   const intervalHours = normalizeInterval(patch.intervalHours, existing.intervalHours)

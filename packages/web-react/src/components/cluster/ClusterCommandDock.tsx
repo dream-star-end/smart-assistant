@@ -1,4 +1,3 @@
-import type { CreateClusterNodeRequest } from "@openclaude/protocol/browser";
 import {
   LayoutGrid,
   Link2,
@@ -17,7 +16,7 @@ export interface ClusterToastState {
   readonly id: number;
   readonly tone: "info" | "success" | "warning" | "error";
   readonly message: string;
-  readonly undoBlueprint?: CreateClusterNodeRequest;
+  readonly archiveId?: string;
 }
 
 export interface ClusterSelectionChip {
@@ -57,9 +56,9 @@ export function ClusterZoomControls({
     <div
       data-testid="cluster-zoom-controls"
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute bottom-36 right-3 z-20 flex items-center gap-0.5 rounded-xl border border-border-strong bg-surface/92 p-1 shadow-soft backdrop-blur-md sm:bottom-4 sm:left-3 sm:right-auto"
+      className="absolute bottom-24 right-3 z-20 flex items-center gap-0.5 rounded-xl border border-border-strong bg-surface/92 p-1 shadow-soft backdrop-blur-md sm:bottom-4 sm:left-3 sm:right-auto"
     >
-      <div className="hidden items-center gap-0.5 sm:flex">
+      <div className="flex items-center gap-0.5">
         <button
           type="button"
           aria-label="缩小画布"
@@ -242,7 +241,7 @@ export function ClusterCommandDock({
             data-testid="cluster-command-send-btn"
             disabled={!value.trim() || busy}
             aria-label="发送给个人助理"
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-accent px-3 text-meta font-medium text-accent-fg transition-colors hover:bg-accent-strong disabled:opacity-40"
+            className="inline-flex h-11 shrink-0 items-center gap-1 rounded-xl sm:h-8 bg-accent px-3 text-meta font-medium text-accent-fg transition-colors hover:bg-accent-strong disabled:opacity-40"
           >
             <Send className="h-3.5 w-3.5" />
             <span>{busy ? "执行中…" : "发送"}</span>
@@ -271,14 +270,14 @@ export function ClusterToast({
       className={`animate-pop absolute left-1/2 top-32 z-40 flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2.5 rounded-xl border px-3.5 py-2 text-meta font-medium shadow-pop sm:top-16 ${TOAST_TONE_CLASSES[toast.tone]}`}
     >
       <span className="min-w-0 break-words">{toast.message}</span>
-      {toast.undoBlueprint && (
+      {toast.archiveId && (
         <button
           type="button"
           onClick={onUndo}
           className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-accent px-2 py-0.5 text-caption font-medium text-accent-fg hover:bg-accent-strong"
         >
           <RotateCcw className="h-3 w-3" />
-          <span>撤销重建</span>
+          <span>撤销移除</span>
         </button>
       )}
       <button

@@ -37,6 +37,7 @@ export interface ClusterCommandDeps {
 }
 
 export interface ClusterPromptWakeOptions extends WakeClusterNodeRequest {
+  readonly trial?: boolean
   readonly hopDepth?: number
   readonly rootChainId?: string
   readonly upstreamSummary?: string
@@ -132,7 +133,7 @@ export function classifyJobOutcome(outcome: ClusterOutcomeInput): {
   const succeeded =
     outcome.state === 'completed' || outcome.state === 'done' || outcome.state === 'succeeded'
   const rawSummary = (outcome.summary ?? '').trim()
-  const silent = succeeded && (rawSummary.length === 0 || /\bHEARTBEAT_OK\b/i.test(rawSummary))
+  const silent = succeeded && (rawSummary.length === 0 || /^HEARTBEAT_OK(?:（无实质变化）)?[。.!！]?$/i.test(rawSummary))
   if (succeeded) {
     return { succeeded: true, silent, summary: silent ? 'HEARTBEAT_OK（无实质变化）' : rawSummary }
   }
@@ -170,6 +171,7 @@ export interface ClusterEdgeCascadeDeps {
   readonly store: AssistantClusterStore
   readonly wakeNode: (userId: string, nodeId: string, input: ClusterPromptWakeOptions) => Promise<unknown>
   readonly emitPush?: (userId: string, jobId?: string) => void
+  readonly hubBlocked?: (reason: string) => void
   readonly warn?: (error: unknown) => void
 }
 
@@ -240,9 +242,14 @@ export async function cascadeClusterOutgoingEdges(
   for (const edge of deps.store.listOutgoingEdges(userId, nodeId)) {
     if (edge.trigger === 'non_silent' && silent) continue
     const target = checkEdgeGuardrails(deps, userId, edge, nodeName, hopDepth, nowMs, runId)
-    if (!target) continue
+    if (!target) {
+      if (edge.toNodeId === CLUSTER_HUB_NODE_ID && !silent && hopDepth + 1 <= edge.maxHops) {
+        deps.hubBlocked?.(deps.store.getEdge(userId, edge.id)?.history[0]?.blockedReason ?? '下游不可用')
+      }
+      continue
+    }
     try {
-      await deps.wakeNode(userId, edge.toNodeId, {
+      const receipt = await deps.wakeNode(userId, edge.toNodeId, {
         reason: `来自「${nodeName}」的「${edge.label}」接力（第 ${hopDepth + 1} 跳）`,
         hopDepth: hopDepth + 1,
         rootChainId,
@@ -251,7 +258,13 @@ export async function cascadeClusterOutgoingEdges(
         edgeLabel: edge.label,
         triggerKind: 'edge',
       })
+      if (receipt && typeof receipt === 'object' && 'approvalPending' in receipt && receipt.approvalPending) {
+        recordEdgeBlock(deps, userId, edge, edge.label, '等待用户审批', '交接待审批', nowMs, target.id, runId)
+        continue
+      }
     } catch (err) {
+      recordEdgeBlock(deps, userId, edge, edge.label, '下游未能启动', '交接未能启动', nowMs, target.id)
+      if (target.isHub && !silent) deps.hubBlocked?.('下游未能启动')
       if (runId) {
         deps.store.appendRunStep(userId, runId, {
           kind: 'edge_out', at: nowMs, label: `触发下游「${target.name}」失败`, status: 'error',
@@ -364,19 +377,19 @@ function handleSeedCommand(deps: ClusterCommandDeps, userId: string): AssistantC
 
 function handlePauseAllCommand(deps: ClusterCommandDeps, userId: string): AssistantClusterMutateResponse {
   const nodes = deps.store.listNodes(userId).filter((n) => !n.isHub && n.status !== 'paused')
-  for (const node of nodes) deps.store.patchNode(userId, node.id, { paused: true })
+  for (const node of nodes) deps.store.patchNode(userId, node.id, { paused: true }, true)
   const reply =
     nodes.length > 0
-      ? `已暂停 ${nodes.length} 个常驻岗位，当前零自动唤醒消耗。`
+      ? `已暂停 ${nodes.length} 个岗位的后续唤醒；在途任务继续收尾，总控不受影响。`
       : '所有常驻岗位当前均已处于暂停状态。'
   return finalizeReply(deps, userId, reply)
 }
 
 function handleResumeAllCommand(deps: ClusterCommandDeps, userId: string): AssistantClusterMutateResponse {
-  const nodes = deps.store.listNodes(userId).filter((n) => !n.isHub && n.status === 'paused')
+  const nodes = deps.store.listNodes(userId).filter((n) => !n.isHub && n.status === 'paused' && n.pauseSource === 'group')
   for (const node of nodes) deps.store.patchNode(userId, node.id, { paused: false })
   const reply =
-    nodes.length > 0 ? `已恢复 ${nodes.length} 个常驻岗位待命。` : '当前没有处于暂停状态的岗位。'
+    nodes.length > 0 ? `已恢复 ${nodes.length} 个批量暂停的岗位，单独暂停的岗位未动。` : '没有批量暂停的岗位；请在岗位详情中单独恢复。'
   return finalizeReply(deps, userId, reply)
 }
 
@@ -581,8 +594,11 @@ function handleNodeStateCommand(
     const matched = findNodeByNameOrId(deps.store.listNodes(userId), deleteMatch[1]!.trim())
     if (!matched) return finalizeReply(deps, userId, `未找到名为「${deleteMatch[1]!.trim()}」的节点。`)
     if (matched.isHub) return finalizeReply(deps, userId, '总控「个人助理」不可删除。')
-    deps.store.deleteNode(userId, matched.id)
-    return finalizeReply(deps, userId, `已删除常驻岗位「${matched.name}」及其关联连线。`)
+    if (deps.getSnapshot(userId).nodes.some(n => n.id === matched.id && n.approval)) {
+      return finalizeReply(deps, userId, '请先处理该岗位的待拍板请求。')
+    }
+    deps.store.patchNode(userId, matched.id, { archived: true })
+    return finalizeReply(deps, userId, `已将「${matched.name}」移入回收站，连线与历史均保留。`)
   }
   return undefined
 }

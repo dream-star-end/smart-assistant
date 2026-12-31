@@ -576,7 +576,7 @@ export interface ClusterWebhookFlowDeps {
   readonly wakeNode: (
     userId: string,
     nodeId: string,
-    input: { prompt: string; reason: string; triggerKind: 'webhook' },
+    input: { prompt: string; reason: string; triggerKind: 'webhook'; trial?: boolean },
   ) => Promise<{
     jobId?: string
     runId?: string
@@ -724,30 +724,9 @@ export async function runClusterWebhookTest(
     knownSecret: secret ?? undefined,
     isTest: true,
   })
-  let wakeRes: Awaited<ReturnType<ClusterWebhookFlowDeps['wakeNode']>>
-  try {
-    wakeRes = await deps.wakeNode(userId, node.id, {
-      prompt,
-      reason: `Webhook 测试触发：${payloadPreview.slice(0, 80)}`,
-      triggerKind: 'webhook',
-    })
-  } catch (err) {
-    const isBlocked = err instanceof AssistantError && (err.status === 409 || err.status === 429)
-    deps.recordNodeWebhookOutcome(userId, node.id, {
-      status: isBlocked ? 'blocked' : 'error',
-      error: err instanceof Error ? err.message : String(err),
-      knownSecret: secret ?? undefined,
-      nowMs,
-    })
-    deps.emitPush?.(userId)
-    throw err
-  }
-
-  deps.recordNodeWebhookOutcome(userId, node.id, {
-    status: 'ok',
-    incrementFireCount: true,
-    updateLastFiredAt: true,
-    nowMs,
+  // Trial records must not replace the last real ingress result, fire count or cooldown.
+  const wakeRes = await deps.wakeNode(userId, node.id, {
+    prompt, reason: `Webhook 测试触发：${payloadPreview.slice(0, 80)}`, triggerKind: 'webhook', trial: true,
   })
   deps.appendNodeLog(userId, node.id, 'webhook', `Webhook 测试事件：${payloadPreview}`, nowMs)
   deps.emitPush?.(userId, wakeRes.jobId)

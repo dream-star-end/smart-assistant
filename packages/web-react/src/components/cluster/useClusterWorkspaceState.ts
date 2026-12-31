@@ -3,7 +3,6 @@ import {
   type AssistantClusterMutateResponse,
   type AssistantClusterSnapshot,
   type ClusterLiveEvent,
-  type ClusterNode,
   type ClusterTemplate,
   type CreateClusterNodeRequest,
   type PatchClusterEdgeRequest,
@@ -33,6 +32,7 @@ import {
   testClusterEdge,
   wakeClusterNode,
 } from "../../lib/assistantClusterApi";
+import { useConfirm } from "../ui/ConfirmDialog";
 import { onAssistantInflightPush } from "../../lib/assistantPush";
 import type { AuthSession } from "../../lib/types";
 import type { ClusterToastState } from "./ClusterCommandDock";
@@ -44,7 +44,7 @@ const WS_REFRESH_DEBOUNCE_MS = 180;
 type ShowToastFn = (
   message: string,
   tone?: ClusterToastState["tone"],
-  undoBlueprint?: CreateClusterNodeRequest,
+  archiveId?: string,
 ) => void;
 type RunMutationFn = (
   task: () => Promise<AssistantClusterMutateResponse>,
@@ -57,23 +57,6 @@ function extractErrorMessage(err: unknown, fallback: string): string {
     if (msg) return msg;
   }
   return fallback;
-}
-
-function buildNodeUndoBlueprint(target: ClusterNode): CreateClusterNodeRequest {
-  return {
-    name: target.name,
-    role: target.role,
-    icon: target.icon,
-    targetAgentId: target.targetAgentId,
-    modelTier: target.modelTier,
-    model: target.model ?? undefined,
-    duty: target.duty,
-    x: target.x,
-    y: target.y,
-    scheduleMode: target.scheduleMode,
-    intervalHours: target.intervalHours,
-    maxWakesPerDay: target.maxWakesPerDay,
-  };
 }
 
 function emitFreshEdgeFireParticles(
@@ -111,13 +94,13 @@ function useClusterFeedback() {
   const bubbleTimerRef = useRef<number | null>(null);
   const nextToastIdRef = useRef(1);
 
-  const showToast: ShowToastFn = useCallback((message, tone, undoBlueprint) => {
+  const showToast: ShowToastFn = useCallback((message, tone, archiveId) => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    setToast({ id: nextToastIdRef.current++, tone: tone ?? "info", message, undoBlueprint });
+    setToast({ id: nextToastIdRef.current++, tone: tone ?? "info", message, archiveId });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, undoBlueprint ? 7000 : 4200);
+    }, archiveId ? 7000 : 4200);
   }, []);
 
   const flashHubBubble = useCallback((text: string) => {
@@ -176,11 +159,13 @@ function useClusterPushAndVisibility(
     };
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibilityChange);
+      window.addEventListener("online", onVisibilityChange);
     }
     return () => {
       unsubscribe();
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
+        window.removeEventListener("online", onVisibilityChange);
       }
       if (wsDebounceTimerRef.current !== null) {
         window.clearTimeout(wsDebounceTimerRef.current);
@@ -230,6 +215,7 @@ function useClusterSnapshotSync(params: {
   const [snapshot, setSnapshot] = useState<AssistantClusterSnapshot | null>(null);
   const [loading, setLoading] = useState<boolean>(Boolean(auth));
   const [error, setError] = useState<string | null>(null);
+  const [syncedAt, setSyncedAt] = useState<number | null>(null);
 
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
@@ -239,6 +225,7 @@ function useClusterSnapshotSync(params: {
   const prevNodeCountRef = useRef<number | null>(null);
   const latestRevisionRef = useRef(-1);
   const inFlightRef = useRef(false);
+  const generation = useRef(0);
   const pendingRefreshRef = useRef(false);
 
   const applySnapshot = useCallback(
@@ -249,6 +236,7 @@ function useClusterSnapshotSync(params: {
       const nodeCountIncreased = prevCount !== null && next.nodes.length > prevCount;
       prevNodeCountRef.current = next.nodes.length;
       setSnapshot(next);
+      setSyncedAt(Date.now());
       setError(null);
       seenEventsRef.current = emitFreshEdgeFireParticles(
         next.recentEvents,
@@ -273,14 +261,19 @@ function useClusterSnapshotSync(params: {
         return;
       }
       inFlightRef.current = true;
+      const owner = generation.current;
       try {
-        applySnapshot(await fetchClusterSnapshot(auth));
-        if (showNotice) showToast("集群状态已同步", "info");
+        const next = await fetchClusterSnapshot(auth);
+        if (owner !== generation.current) return;
+        const applied = applySnapshot(next);
+        if (showNotice && applied) showToast("集群状态已同步", "info");
       } catch (err) {
+        if (owner !== generation.current) return;
         const msg = extractErrorMessage(err, "加载常驻集群失败");
         setError(msg);
         if (showNotice) showToast(msg, "error");
       } finally {
+        if (owner !== generation.current) return;
         inFlightRef.current = false;
         setLoading(false);
         if (pendingRefreshRef.current) {
@@ -294,6 +287,9 @@ function useClusterSnapshotSync(params: {
 
   useEffect(() => {
     latestRevisionRef.current = -1;
+    setSnapshot(null);
+    setSyncedAt(null);
+    setError(null);
     pendingRefreshRef.current = false;
     prevNodeCountRef.current = null;
     if (!auth) {
@@ -306,6 +302,10 @@ function useClusterSnapshotSync(params: {
     initialFitRef.current = false;
     seenEventsRef.current.clear();
     void refreshSnapshot(false);
+    return () => {
+      generation.current++;
+      inFlightRef.current = false;
+    };
   }, [auth, refreshSnapshot]);
 
   useClusterPushAndVisibility(auth, refreshSnapshot);
@@ -315,7 +315,7 @@ function useClusterSnapshotSync(params: {
     showToast,
   );
 
-  return { snapshot, snapshotRef, loading, error, busyAction, applySnapshot, refreshSnapshot, runMutation };
+  return { snapshot, snapshotRef, loading, error, syncedAt, busyAction, applySnapshot, refreshSnapshot, runMutation };
 }
 
 function useNodePositionCommit(params: {
@@ -458,26 +458,42 @@ function useNodeDeleteAndApprovalOps(params: {
     params;
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
 
+  const [confirm, confirmElement] = useConfirm();
   const handleDeleteNode = useCallback(
     async (nodeId: string) => {
       if (!auth) return;
       const target = snapshotRef.current?.nodes.find((n) => n.id === nodeId);
       if (!target || target.isHub) return;
-      const res = await runMutation(() => deleteClusterNode(auth, nodeId));
+      if (target.activeJobId || target.approval || target.status === "running") {
+        showToast("请先处理待拍板事项或等待当前任务结束。", "warning");
+        return;
+      }
+      const links = snapshotRef.current?.edges.filter(e => e.fromNodeId === nodeId || e.toNodeId === nodeId).length ?? 0;
+      if (!(await confirm({ title: `将「${target.name}」移入回收站？`, danger: true, confirmText: "移入回收站",
+        body: `暂停后续唤醒和 ${links} 条相关连线，保留记忆、历史与今日计数。恢复后仍为暂停状态。` }))) return;
+      const res = await runMutation(() => patchClusterNode(auth, nodeId, { archived: true }));
       if (res) {
         setSelectedNodeId((prev) => (prev === nodeId ? null : prev));
-        showToast(`已删除节点「${target.name}」`, "warning", buildNodeUndoBlueprint(target));
+        showToast(`「${target.name}」已移入回收站`, "warning", target.id);
       }
     },
-    [auth, runMutation, setSelectedNodeId, showToast, snapshotRef],
+    [auth, confirm, runMutation, setSelectedNodeId, showToast, snapshotRef],
   );
 
-  const handleUndoDelete = useCallback(async () => {
-    const bp = toastRef.current?.undoBlueprint;
-    if (!auth || !bp) return;
+  const handleUndoDelete = useCallback(async (archiveId?: string) => {
+    const id = archiveId ?? toastRef.current?.archiveId;
+    if (!auth || !id || !snapshotRef.current?.archivedNodes?.some(n => n.id === id)) return;
     dismissToast();
-    await runMutation(() => createClusterNode(auth, bp), { successMessage: `已重建恢复「${bp.name}」` });
-  }, [auth, dismissToast, runMutation, toastRef]);
+    await runMutation(() => patchClusterNode(auth, id, { archived: false }), { successMessage: "原岗位已恢复，仍为暂停状态" });
+  }, [auth, dismissToast, runMutation, snapshotRef, toastRef]);
+
+  const handlePurge = async (id: string) => {
+    const target = snapshotRef.current?.archivedNodes?.find(n => n.id === id);
+    if (!auth || !target || !(await confirm({ danger: true, title: `永久删除「${target.name}」？`,
+      body: "将一并清除连线、记忆、外部触发配置和运行记录。此操作无法撤销。", confirmText: "永久删除" }))) return;
+    if (!snapshotRef.current?.archivedNodes?.some(n => n.id === id)) return;
+    await runMutation(() => deleteClusterNode(auth, id), { successMessage: "已永久删除" });
+  };
 
   const handleResolveApproval = useCallback(
     async (confirmationId: string, action: "confirm" | "cancel") => {
@@ -496,7 +512,7 @@ function useNodeDeleteAndApprovalOps(params: {
     [auth, refreshSnapshot, showToast],
   );
 
-  return { busyApprovalId, handleDeleteNode, handleUndoDelete, handleResolveApproval };
+  return { busyApprovalId, handleDeleteNode, handleUndoDelete, handlePurge, confirm, confirmElement, handleResolveApproval };
 }
 
 function useClusterEdgeOps(params: {
@@ -508,7 +524,7 @@ function useClusterEdgeOps(params: {
   setSelectedNodeId: Dispatch<SetStateAction<string | null>>;
   setSelectedEdgeId: Dispatch<SetStateAction<string | null>>;
 }) {
-  const { auth, snapshotRef, canvasRef, runMutation, showToast, setSelectedNodeId, setSelectedEdgeId } = params;
+  const { auth, runMutation, showToast, setSelectedNodeId, setSelectedEdgeId } = params;
 
   const handleCreateEdge = useCallback(
     async (fromNodeId: string, toNodeId: string) => {
@@ -542,19 +558,12 @@ function useClusterEdgeOps(params: {
   const handleTestEdge = useCallback(
     async (edgeId: string) => {
       if (!auth) return;
-      const edge = snapshotRef.current?.edges.find((e) => e.id === edgeId);
-      if (edge) {
-        canvasRef.current?.spawnParticle({
-          fromNodeId: edge.fromNodeId,
-          toNodeId: edge.toNodeId,
-          edgeId: edge.id,
-          label: edge.label || "测试交接",
-          tone: "accent",
-        });
-      }
-      await runMutation(() => testClusterEdge(auth, edgeId), { successMessage: "已发送测试交接信号" });
+      const res = await runMutation(() => testClusterEdge(auth, edgeId));
+      if (!res) return;
+      if (res.approvalPending) showToast("测试需等待审批，尚未运行", "warning");
+      else showToast("已启动测试，不占用正式连线冷却时间", "success");
     },
-    [auth, canvasRef, runMutation, snapshotRef],
+    [auth, runMutation, showToast],
   );
 
   const handleDeleteEdge = useCallback(
@@ -598,7 +607,7 @@ function useClusterCreateNodeOps(params: {
             connectToNodeId: CLUSTER_HUB_NODE_ID,
             edgeLabel: tpl.defaultEdgeLabel,
           }),
-        { successMessage: `已招入「${tpl.name}」` },
+        { successMessage: `已招入「${tpl.name}」，默认按需唤醒，请设置巡检时间` },
       );
       if (res) {
         setCreateModalOpen(false);
@@ -615,7 +624,7 @@ function useClusterCreateNodeOps(params: {
     async (req: CreateClusterNodeRequest): Promise<boolean> => {
       if (!auth) return false;
       const res = await runMutation(() => createClusterNode(auth, req), {
-        successMessage: `已创建节点「${req.name}」`,
+        successMessage: `已创建「${req.name}」，请检查触发方式与汇报对象`,
       });
       if (!res) return false;
       setCreateModalOpen(false);

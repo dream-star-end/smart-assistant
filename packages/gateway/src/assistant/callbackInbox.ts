@@ -229,6 +229,8 @@ export class AssistantCallbackInbox {
         payload_json TEXT NOT NULL, created_at INTEGER NOT NULL, delivered_at INTEGER, read_at INTEGER,
         UNIQUE(user_id, origin_session_key, job_id, terminal_version)
       );
+      CREATE INDEX IF NOT EXISTS assistant_cluster_receipts ON assistant_callback_inbox(user_id, id DESC)
+        WHERE job_id GLOB 'cluster-notify-*';
       CREATE INDEX IF NOT EXISTS assistant_pending ON assistant_callback_inbox(user_id, state, id);
       CREATE INDEX IF NOT EXISTS assistant_office_topic_v1
         ON assistant_callback_inbox(user_id,origin_session_key,${officeTopic},created_at DESC,id DESC)
@@ -695,6 +697,19 @@ export class AssistantCallbackInbox {
       'SELECT 1 AS n FROM assistant_callback_inbox WHERE user_id=? AND job_id=? LIMIT 1',
     ).get(userId, jobId)
     return Boolean(row)
+  }
+
+  // Only expose delivery metadata, never callback bodies, recipients or external delivery claims.
+  clusterReceipts(userId: string) {
+    return this.db.prepare<[string], {
+      id: number; jobId: string; state: 'pending' | 'delivered' | 'read'
+      createdAt: number; readAt: number | null; deliveredAt: number | null; quiet: number
+    }>(`SELECT id, job_id AS jobId, state, created_at AS createdAt, read_at AS readAt,
+             delivered_at AS deliveredAt, notify_policy='quiet_pill' AS quiet
+        FROM assistant_callback_inbox WHERE user_id=? AND job_id GLOB 'cluster-notify-*'
+        ORDER BY id DESC LIMIT 30`).all(userId).map(({jobId, quiet, ...row}) => ({
+      ...row, nodeId: jobId.slice('cluster-notify-'.length, jobId.lastIndexOf('-')), quiet: !!quiet,
+    }))
   }
 
   enqueueCallback(input: CallbackInput) {

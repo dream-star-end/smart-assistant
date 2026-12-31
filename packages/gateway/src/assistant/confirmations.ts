@@ -139,6 +139,7 @@ async function resolveClusterConfirmationApprove(
   try {
     const woke = await io.cluster.wakeConfirmedNode(userId, nodeId, {
       prompt: record.request.goal,
+      ...(record.operationId.startsWith(`cluster:${nodeId}:trial:`) ? { trial: true } : {}),
       reason: verbalApproval ? `口头确认放行：${verbalApproval.quote.slice(0, 80)}` : '已拍板放行高风险唤醒',
     })
     io.inbox.recordMetric({ userId, event: 'confirmations_approved', jobId: woke.jobId || confirmationId })

@@ -314,7 +314,12 @@ export function ClusterEdgeInspector({
   onDeleteEdge,
 }: ClusterEdgeInspectorProps) {
   const fromName = nodesById.get(edge.fromNodeId)?.name ?? edge.fromNodeId;
-  const toName = nodesById.get(edge.toNodeId)?.name ?? edge.toNodeId;
+  const target = nodesById.get(edge.toNodeId);
+  const toName = target?.name ?? edge.toNodeId;
+  const hold = !target ? "下游不可用" : target.status === "paused" ? "下游已暂停" :
+    target.approval ? "下游待审批" : target.activeJobId || target.status === "running" ? "下游正在执行" :
+    target.wakesToday >= target.maxWakesPerDay ? "下游今日已达限" : null;
+  const cooldownUntil = (edge.lastFiredAt ?? 0) + edge.cooldownMinutes * 60_000;
 
   return (
     <InspectorShell ariaLabel="连线检查器" onClose={onClose}>
@@ -327,6 +332,12 @@ export function ClusterEdgeInspector({
       />
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 [scrollbar-width:thin]">
+        <section className="space-y-1 rounded-xl border border-border bg-bg/60 p-3 text-meta" aria-label="连线检查">
+          <p className="font-medium">连线检查 · 不唤醒岗位</p>
+          <p className={hold ? "text-warning" : "text-muted"}>{hold ?? "下游可接收任务，尚未试跑"}</p>
+          {cooldownUntil > Date.now() && <p className="text-warning">正式交接冷却至 {formatClusterTime(cooldownUntil)}</p>}
+          <p className="text-caption text-muted">试跑会使用下游 1 次唤醒，不占用正式冷却时间。</p>
+        </section>
         <EdgeSettingsForm edge={edge} busy={busy} onPatchEdge={onPatchEdge} />
         <EdgeHistorySection history={edge.history} />
       </div>
@@ -334,7 +345,7 @@ export function ClusterEdgeInspector({
       <div className="flex items-center gap-2 border-t border-border bg-surface px-4 py-2.5">
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || !!hold}
           onClick={() => void onTestEdge(edge.id)}
           className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-meta font-medium text-accent-fg hover:bg-accent-strong disabled:opacity-45"
         >
