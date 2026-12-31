@@ -117,8 +117,15 @@ export class AntigravityLocalRouteProxy {
     }
     forwardHeaders.connection = 'close'
 
+    let rejectedUpload = false
     const upstream = postLocalRoute(targetUrl, req.method, forwardHeaders,
       (upRes) => {
+        if (upRes.statusCode === 413) {
+          rejectedUpload = true
+          req.unpipe(upstream)
+          req.resume()
+          upRes.once('error', () => { if (!res.writableFinished) res.destroy() })
+        }
         const resHeaders: Record<string, string | string[]> = { connection: 'close' }
         for (const [k, v] of Object.entries(upRes.headers)) {
           const lower = k.toLowerCase()
@@ -130,6 +137,8 @@ export class AntigravityLocalRouteProxy {
       },
     )
     upstream.once('error', () => {
+      // A write error after an early rejection must not erase the 413 body.
+      if (rejectedUpload) return
       if (!res.headersSent) {
         res.writeHead(502, { 'content-type': 'application/json', connection: 'close' })
         res.end('{"error":{"code":"ANTIGRAVITY_ROUTE_PROXY_UPSTREAM_FAILED"}}')

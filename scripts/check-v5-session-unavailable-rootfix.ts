@@ -1241,11 +1241,12 @@ await runTapProof({
     'terminal-response-only survives SQLite reopen (3 terminal frames, one delivery/settlement)',
     'native-only survives SQLite reopen (1 terminal frames, one delivery/settlement)',
     'native-only survives SQLite reopen (3 terminal frames, one delivery/settlement)',
+    'completed Studio export survives a masked generation 413 (one CLI, no resubmit, durable partial answer)',
   ],
   label: 'antigravity-durable-delivery',
   timeoutMs: 120_000,
 })
-console.log('[antigravity-durable-delivery] PASS — executed terminal/native fallback, one subprocess/side effect/settlement and durable SQLite reopen')
+console.log('[antigravity-durable-delivery] PASS — terminal/native fallback and Studio partial delivery after masked 413, one side effect/settlement and durable SQLite reopen')
 
 // INC-20261112-AGY-ROUTE-LIFETIME: actual adapter/process keepalive and Stop.
 await runTapProof({

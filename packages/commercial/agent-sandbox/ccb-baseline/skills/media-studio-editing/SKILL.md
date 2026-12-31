@@ -38,7 +38,7 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 2. **波形静音与峰值量化**：对每个待剪视频镜头、口播音轨与配乐轨运行 `oc-studio analyze <pid> --node <nid> --json`（或 `--blob-sha <sha>`），获取毫秒级 `durationSec`、分辨率、`hasAudio`、首尾静音区间（`leadingSilenceSec` / `trailingSilenceSec`）、人声活跃段（`speechSegments`）、局部能量峰值时间戳（`peakTimestampsSec`）与保守建议入出点（`suggestedTrim`）。
 3. **原生视频看片听音审片（首选）+ 抽帧兜底**：下载粗剪或单镜 MP4 后，结合 `analyze` 坐标直接看片听音：
    - **Codex 通道**：先调 `video_understanding.get_metadata` 取 `source_ref`，再调 `video_understanding.video_view(modalities=["frames","audio"])` 审看起尾废帧、转场顿挫并**直接听音排查 J/L-cut 抢拍、口播吞字、截断爆音与 BGM 压人声**；
-   - **Antigravity / Gemini 通道**：直接用 `read_file`（传 `VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看画面与听音轨；
+   - **Antigravity / Gemini 通道**：先跑 `oc-studio review-copy <原片路径> --json`，仅对返回的 `reviewPath` 使用 `read_file`（`VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看画面与听音轨。不要把多段视频或大原片塞入同一会话；副本生成失败或上下文很长时改用 `oc-studio analyze` + 多点抽帧。若复核中断，交付本轮合成成功的原片并说明未完成的检查，禁止重生成或声称已验收；
    - **精查单帧细节 / 无原生视频工具兜底**：用 `oc-studio extract-frame <pid> --video-node <nid> --position first|last --offset-sec 0.08 --download` 抽帧目视核查。
    - **未执行 `analyze` + 原生视频审片（或抽帧/转写）前，严禁声称“已看过画面/听过音频”或凭空捏造卡点秒数。**
 
@@ -75,7 +75,7 @@ tags: [reference-for:media-studio, 剪辑, 视频剪辑, 后期精剪, 音画混
 
 ### Step 5：原生视听验收与抽帧精查交付
 
-成片落盘后、回复用户前，**必须完成「波形量化 + 原生视频看片听音」验收闭环**（Codex 通道用 `video_understanding.get_metadata` + `video_view(modalities=["frames","audio"])`；Antigravity/Gemini 通道用 `read_file(VideoOptions, ContentLayers: ["frames", "audio"])`），并用 `oc-studio extract-frame` 精查单帧细节（无原生视频工具通道则必抽 3–5 个关键时间点目视兜底）：
+成片落盘后、回复用户前，**必须完成「波形量化 + 原生视频看片听音」验收闭环**（Codex 通道用 `video_understanding.get_metadata` + `video_view(modalities=["frames","audio"])`；Antigravity/Gemini 通道只对 `oc-studio review-copy` 的 `reviewPath` 使用 `read_file(VideoOptions, ContentLayers: ["frames", "audio"])`），并用 `oc-studio extract-frame` 精查单帧细节（无原生视频工具通道则必抽 3–5 个关键时间点目视兜底）：
 - **画面连续性与包装安全区**：片头起幅/标题卡无黑帧与中文乱码、硬切/溶叠接缝无重复帧顿挫、跨镜 `grade` 影调统一、动态包装卡与烧录短句字幕无叠字遮挡、片尾收束无尾帧畸变；
 - **原生听音专项排查**：实听全片音轨，确认 **J/L-cut 声画衔接自然无抢拍、口播字头字尾清晰无吞字、音频入出点无截断爆音（click/pop）、BGM 闪避柔和不压人声**，且音画总时长吻合。
 

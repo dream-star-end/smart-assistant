@@ -10,6 +10,8 @@ import { Agent as HttpAgent, createServer, request as httpRequest } from 'node:h
 import type { AddressInfo } from 'node:net'
 import { describe, test } from 'node:test'
 import { bindRouteTrace } from '../relayTrace.js'
+import { ANTIGRAVITY_GENERATE_BODY_BYTES } from '@openclaude/protocol'
+import { AntigravityLocalRouteProxy } from '../engine/antigravity/localRouteProxy.js'
 
 import {
   V5_ANTIGRAVITY_RELAY_PREFIX,
@@ -209,6 +211,53 @@ describe('v5AntigravityRelay local gateway', () => {
   })
 })
 
+
+test('chunked generation counts the wire bytes, without forwarding an over-limit chunk or losing the 413', { timeout: 30_000 }, async () => {
+  const token = '9'.repeat(64)
+  let failures = 0
+  const release = bindRouteTrace(token, undefined, () => { failures++ })
+  const sizes: number[] = []
+  const egress = createServer((req, res) => {
+    let bytes = 0
+    req.on('error', () => { /* locally rejected partial request */ })
+    req.on('data', chunk => { bytes += chunk.length })
+    req.on('end', () => { sizes.push(bytes); res.end('ok') })
+  })
+  const port = await listen(egress)
+  const relay = createServer((req, res) => {
+    void handleV5AntigravityRelayLocal(req, res, {
+      masterBaseUrl: 'http://127.0.0.1:' + port, containerToken: 'fixture',
+    })
+  })
+  const local = await listen(relay)
+  const proxy = await AntigravityLocalRouteProxy.start(
+    'http://127.0.0.1:' + local + V5_ANTIGRAVITY_RELAY_PREFIX + '/route/' + token,
+  )
+  const url = proxy.baseUrl + '/v1internal:streamGenerateContent?alt=sse'
+  const send = (bytes: number) => new Promise<number>((resolve, reject) => {
+    const req = httpRequest(url, { method: 'POST' }, res => {
+      res.resume()
+      res.once('end', () => resolve(res.statusCode!))
+    })
+    req.on('error', reject)
+    req.write(Buffer.alloc(bytes - 1))
+    req.end('!')
+  })
+  try {
+    assert.equal(await send(ANTIGRAVITY_GENERATE_BODY_BYTES), 200)
+    assert.equal(failures, 0)
+    assert.equal(await send(ANTIGRAVITY_GENERATE_BODY_BYTES + 1), 413)
+    assert.equal(failures, 1)
+    assert.equal(await send(11), 200)
+    assert.deepEqual(sizes, [ANTIGRAVITY_GENERATE_BODY_BYTES, 11])
+  } finally {
+    release()
+    proxy.close()
+    relay.closeAllConnections()
+    egress.closeAllConnections()
+    await Promise.all([close(relay), close(egress)])
+  }
+})
 
 describe('P1 local relay lifecycle and safe diagnostics', () => {
   test('logs request/trace/rpc/status but never credentials, body or URL', async () => {

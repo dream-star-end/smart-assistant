@@ -152,6 +152,7 @@ export interface TurnContext {
   turnReapTag: string
   /** Ends this turn's route-token trace binding for the container relay (OCV5-595). */
   releaseRelayTrace: (() => void) | null
+  generationTooLarge?: boolean
   sawOutput: boolean
   terminal: boolean
   deliveredSuccess: boolean
@@ -258,7 +259,12 @@ export function antigravityNodeOptions(raw: string | undefined): string {
   return ensureDefaultMaxOldSpaceSize(raw)
 }
 
+export const ANTIGRAVITY_BODY_REJECTED = 'PAYLOAD_TOO_LARGE: Antigravity generation request exceeds the relay limit'
+
 export function normalizeAntigravityErrorDetail(detail: string): string {
+  if (/\bBODY_TOO_LARGE\b|\brequest failed \(code 413\)|\bHTTP(?:\/\d(?:\.\d)?)? 413\b/i.test(detail)) {
+    return ANTIGRAVITY_BODY_REJECTED
+  }
   if (detail.startsWith('ANTIGRAVITY_START_OBSERVATION_FAILED:')) return detail
   if (/\btimeout waiting for cascade to start running\b/i.test(detail)) {
     return `ANTIGRAVITY_START_OBSERVATION_FAILED: ${detail}`
@@ -473,6 +479,7 @@ export function classifyAntigravityTurnError(
   if (ctx.interrupted && ctx.interruptReason === 'user') {
     return classifyAntigravityError('Antigravity turn cancelled')
   }
+  if (ctx.errorDetail === ANTIGRAVITY_BODY_REJECTED) return classifyAntigravityError(ctx.errorDetail)
   const resultId = ctx.resultConversationId?.trim() || null
   const initMismatch =
     Boolean(resultId && ctx.initConversationId) && resultId !== ctx.initConversationId

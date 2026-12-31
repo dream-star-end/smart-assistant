@@ -11,9 +11,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
-import { ANTIGRAVITY_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
+import { ANTIGRAVITY_GENERATE_BODY_BYTES, ANTIGRAVITY_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
 import { createLogger, type Logger } from './logger.js'
-import { routeRelayTrace } from './telemetry/relayBindings.js'
+import { routeRelayBinding, routeRelayTrace } from './telemetry/relayBindings.js'
 import { isLoopbackRemoteAddress } from './v3CodexRelay.js'
 
 export const V5_ANTIGRAVITY_RELAY_PREFIX = ANTIGRAVITY_RELAY_PREFIX
@@ -77,6 +77,20 @@ function headersFor(req: IncomingMessage, token: string, pathname: string): Head
   return headers
 }
 
+// Preserve backpressure for normal uploads. For chunked requests the byte that
+// crosses the limit must never reach egress, where an early close can race fetch.
+async function* boundedGeneration(req: IncomingMessage, overflow: () => void) {
+  let bytes = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length
+    if (bytes > ANTIGRAVITY_GENERATE_BODY_BYTES) {
+      overflow()
+      throw new Error('PAYLOAD_TOO_LARGE')
+    }
+    yield chunk
+  }
+}
+
 export async function handleV5AntigravityRelayLocal(
   req: IncomingMessage,
   res: ServerResponse,
@@ -95,7 +109,8 @@ export async function handleV5AntigravityRelayLocal(
     return
   }
   const requestId = randomUUID()
-  const traceId = routeRelayTrace(parsed.pathname)
+  const binding = routeRelayBinding(parsed.pathname)
+  const traceId = binding?.traceId
   const rpc = /\/v1internal:([A-Za-z]{1,64})$/.exec(parsed.pathname)?.[1] ?? 'unknown'
   const startedAt = performance.now()
   const stage = (name: string, statusCode?: number): void => {
@@ -116,11 +131,45 @@ export async function handleV5AntigravityRelayLocal(
   }
   req.once('aborted', onAborted)
   res.once('close', onClose)
+  const generation = req.method === 'POST' && (rpc === 'streamGenerateContent' || rpc === 'generateContent')
+  let oversized = false
+  const noteOverflow = () => {
+    oversized = true
+    // Only the streaming model call may determine the parent turn's failure.
+    if (rpc === 'streamGenerateContent') binding?.onGenerationTooLarge?.()
+  }
+  const rejectOversize = () => {
+    stage('body_too_large', 413)
+    req.resume()
+    if (!res.destroyed && !res.headersSent) sendJson(res, 413, {
+      error: { code: 'BODY_TOO_LARGE', message: 'PAYLOAD_TOO_LARGE' },
+    })
+  }
   stage('request_received')
   try {
     if (req.destroyed || req.aborted || res.destroyed) {
       stage('downstream_closed')
       return
+    }
+    if (generation && Number(req.headers['content-length']) > ANTIGRAVITY_GENERATE_BODY_BYTES) {
+      noteOverflow()
+      // The persistent CLI's proxy is still writing a fixed-length body. An
+      // immediate close can win the race against its response and cause EPIPE.
+      // Give only this loopback writer bounded grace. Never buffer bytes or
+      // wait for EOF on the chunked path (the sender may await rejection).
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer)
+          req.off('end', finish)
+          req.off('close', finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, 1500)
+        req.once('end', finish)
+        req.once('close', finish)
+        req.resume()
+      })
+      return rejectOversize()
     }
     const headers = headersFor(req, cfg.containerToken, parsed.pathname)
     headers.set('x-request-id', requestId)
@@ -135,12 +184,15 @@ export async function handleV5AntigravityRelayLocal(
             ? undefined
             // Fetch cancels its upload iterator on an early upstream rejection.
             // Do not let iterator.return() destroy the CLI socket before its 413.
-            : (req.iterator({ destroyOnReturn: false }) as unknown as BodyInit),
+            : ((generation && req.headers['content-length'] === undefined
+              ? boundedGeneration(req, noteOverflow)
+              : req.iterator({ destroyOnReturn: false })) as unknown as BodyInit),
         duplex: 'half',
         signal: controller.signal,
       },
     )
     stage('headers_received', upstream.status)
+    if (generation && upstream.status === 413) noteOverflow()
     if (res.destroyed) {
       await upstream.body?.cancel()
       return
@@ -190,6 +242,7 @@ export async function handleV5AntigravityRelayLocal(
     })
   } catch (err) {
     if (controller.signal.aborted) return
+    if (oversized && !res.headersSent) return rejectOversize()
     stage('relay_failed')
     if (res.headersSent) {
       res.destroy(err instanceof Error ? err : undefined)

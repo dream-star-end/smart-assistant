@@ -18,6 +18,7 @@
  *     settlement sees it, and reports upstream status to the pool.
  */
 import { randomUUID } from 'node:crypto'
+import { ANTIGRAVITY_GENERATE_BODY_BYTES } from '@openclaude/protocol'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Dispatcher, request } from 'undici'
 import { sendAntigravityRelay } from '../transport/providerRelay.js'
@@ -108,7 +109,6 @@ const METADATA_METHODS = new Set([
   'retrieveUserQuotaSummary',
   'writeTrajectoryAcls',
 ])
-const MAX_GENERATE_BODY = 32 * 1024 * 1024
 /** Title + agent call run together; Antigravity native swarm workers can run
  * many parallel turns on the same route (each still strictly reserved against
  * route.budgetCredits atomically below). Override via `OC_ANTIGRAVITY_MAX_INFLIGHT_PER_ROUTE`
@@ -587,7 +587,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
     if (method === 'POST') {
       try {
         stage('body_read_started')
-        body = await readLimited(req, generate ? MAX_GENERATE_BODY : MAX_METADATA_BODY)
+        body = await readLimited(req, generate ? ANTIGRAVITY_GENERATE_BODY_BYTES : MAX_METADATA_BODY)
         stage('body_read_complete')
       } catch (err) {
         const oversized = err instanceof AntigravityBodyTooLargeError

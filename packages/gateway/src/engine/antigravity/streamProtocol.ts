@@ -14,7 +14,7 @@ import { reconcileAndCleanupNativeSwarmOnTurnEndAsync } from '../antigravitySwar
 import { isSwarmActivatingToolCall } from '../antigravitySwarmFormat.js'
 import { THINKING_STEP_TYPES, appendAntigravityThinking, extractDirectThinkingDelta } from './thinkingWatcher.js'
 import {
-  ANTIGRAVITY_ERROR_STEP, BOUNDED_FILE_TOOLS, BUDGET_EXHAUSTED_RE, CLI_STDERR_ERROR_RE,
+  ANTIGRAVITY_BODY_REJECTED, ANTIGRAVITY_ERROR_STEP, BOUNDED_FILE_TOOLS, BUDGET_EXHAUSTED_RE, CLI_STDERR_ERROR_RE,
   CONVERSATION_ID_RE, EMPTY_RUN_RE, EMPTY_SIGNALS, QUOTA_RE, REQUEST_ID_RE, RESULT_SETTLE_MS,
   SOFT_DENY_RE, STALE_ERROR_EXIT_WAIT_MS, SWARM_NATIVE_TOOLS,
   asText, attachAntigravityOcpSummary, authError, buildAntigravityErrorEvent, buildAntigravityFinalEvent,
@@ -760,7 +760,15 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
       ? 'Antigravity turn cancelled'
       : 'Antigravity turn interrupted by system'
   }
-  if (ctx.errorDetail !== null) ctx.errorDetail = normalizeAntigravityErrorDetail(ctx.errorDetail)
+  // The CLI can wrap a rejected upload as a 502 or a later conversation mismatch.
+  // A successful answer or a user stop must still win over a failed auxiliary call.
+  if (!ctx.interrupted && ctx.errorDetail !== null) {
+    ctx.errorDetail = ctx.generationTooLarge
+      ? ANTIGRAVITY_BODY_REJECTED
+      : normalizeAntigravityErrorDetail(ctx.errorDetail)
+  }
+  const sizeError = ctx.errorDetail === ANTIGRAVITY_BODY_REJECTED
+    ? { errorClass: 'request_too_large' as const } : {}
   const ocpError = classifyAntigravityTurnError(ctx)
   log.info('antigravity turn delivery', {
     sessionKey: host.sessionKey,
@@ -792,11 +800,12 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
   const finalSwarmPhase: SwarmPhase = ctx.interrupted ? 'interrupted' : isError ? 'error' : 'completed'
   host.commitTerminalSwarmBoard(ctx, finalSwarmPhase, { emitEvent: true, readDisk: true })
   ctx.params.sessionTotals.turns += 1
-  if (isError) ctx.params.onEvent(buildAntigravityErrorEvent(ctx.errorDetail!, ocpError))
+  if (isError) ctx.params.onEvent({ ...buildAntigravityErrorEvent(ctx.errorDetail!, ocpError), ...sizeError })
   const usage = usageSnapshotOf(ctx)
   emitExternalBilling(ctx, isError, usage, host)
   ctx.params.onEvent(buildAntigravityFinalEvent({ ...usage, stopReason, cost: 0 }, ocpError))
   ctx.resolveSummary(attachAntigravityOcpSummary({
+    ...sizeError,
     usage: { cost: 0, ...usage },
     lastCallContextTokens: ctx.lastPrompt?.tokens ?? 0,
     assistantText: ctx.assistantText,

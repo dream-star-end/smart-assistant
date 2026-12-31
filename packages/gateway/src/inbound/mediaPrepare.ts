@@ -404,7 +404,7 @@ export function buildVideoAttachmentHint(opts: {
     return '如果当前工具列表中有视频理解工具（如 `video_understanding.get_metadata` 与 `video_understanding.video_view`），请先调用 `get_metadata` 获取 `source_ref`，再调用 `video_view` 分析视频画面与音频；若当前通道未提供该工具，请告知用户视频文件已保存，路径如上。'
   }
   if (opts.engineId === 'antigravity') {
-    return '如果当前工具列表支持直接读取视频（如 `read_file` 的 `VideoOptions`），请直接读取视频路径分析画面与音频；若当前通道不支持或读取失败，请告知用户视频文件已保存，路径如上。'
+    return '如果当前工具列表支持直接读取视频（如 `read_file` 的 `VideoOptions`），先执行 `oc-studio review-copy <视频路径> --json`，只读取返回的 `reviewPath` 分析画面与音频，原片不改动。长上下文或失败时改用多点抽帧和音轨分析，不要重复整片读取；无法分析时如实告知。'
   }
   return '当前没有视频理解工具。告知用户视频文件已保存,路径如上。'
 }

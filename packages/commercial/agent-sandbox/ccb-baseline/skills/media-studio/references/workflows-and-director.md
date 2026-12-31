@@ -277,7 +277,7 @@
   1. 确认 `compose_cut` 节点或 `export` 任务的 `status === "succeeded"`，检查返回 `outputData.qa` / `durationMs` 与音画时长一致，绝不把 `queued` / `running` 说成已完成。
   2. 通过 `--download` 或 `oc-studio download <blobSha>` 将 MP4（及 `"srt"` 模式下的 `srtSha`）落盘至 `/home/agent/.openclaude/generated/studio-<sha12>.mp4`（自动校验 SHA-256），并按当前运行通道执行**三档视频审片协议**：
      - **Codex 通道（含 `video_understanding`）**：调用 `video_understanding.get_metadata` 获取 `source_ref`，再调 `video_understanding.video_view(modalities=["frames","audio"])` 审看连续动作、首尾废帧与音画同步；
-     - **Antigravity / Gemini 通道**：直接用 `read_file`（传 `VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看画面与听音轨；
+     - **Antigravity / Gemini 通道**：先跑 `oc-studio review-copy <原片路径> --json`，仅对返回的 `reviewPath` 使用 `read_file`（`VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看画面与听音轨。不要把多段视频或大原片塞入同一会话；副本生成失败或上下文很长时改用 `oc-studio analyze` + 多点抽帧。若复核中断，交付本轮合成成功的原片并说明未完成的检查，禁止重生成或声称已验收；
      - **其他无原生视频工具通道**：使用 `oc-studio analyze` + 多点 `oc-studio extract-frame` 抽帧目视核查。
   3. 在给用户的最终回复正文中直接附上**裸绝对路径**（例如 `/home/agent/.openclaude/generated/studio-a1b2c3d4e5f6.mp4`），严禁使用 `/tmp` 路径或 `![]()` Markdown 图片语法。
   4. 在普通对话或 `studio-director` 会话中，同步输出填有真实 `projectId`、`blobSha`、`takeId` 的 `studio_project_card` 供用户一键跳回画布精剪。

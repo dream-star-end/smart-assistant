@@ -539,7 +539,9 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     ctx.workspaceCwd = cwdDecision.cwd
     ctx.routeToken = route.routeToken
     ctx.routeRenewAt = Date.now()
-    ctx.releaseRelayTrace = bindRouteTrace(route.routeToken, this.traceId)
+    ctx.releaseRelayTrace = bindRouteTrace(route.routeToken, this.traceId, () => {
+      if (!ctx.terminal) ctx.generationTooLarge = true
+    })
     ctx.timing.once('slot_wait')
     await awaitLocalAntigravitySwarmSlotIfActive({
       compactionMode: readOnly ? undefined : ctx.params.antigravitySwarmCompaction?.appliedMode,
