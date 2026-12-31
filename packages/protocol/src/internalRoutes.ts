@@ -70,6 +70,8 @@ export const ZCODE_RELAY_PREFIX = '/internal/v5/zcode-relay'
  * loopback 转发到 master/egress,由 internalAntigravityRelay 换上账号的全权限令牌。
  */
 export const ANTIGRAVITY_RELAY_PREFIX = '/internal/v5/antigravity-relay'
+/** Serialized generation envelope, including history and base64 media. Both hops enforce it. */
+export const ANTIGRAVITY_GENERATE_BODY_BYTES = 32 * 1024 * 1024
 export const PROMPT_QUEUE_MUTATION_PATH = '/internal/v5/prompt-queue/mutation'
 export const PROMPT_QUEUE_SNAPSHOT_PATH = '/internal/v5/prompt-queue/snapshot'
 export const PROMPT_QUEUE_DETAIL_PATH = '/internal/v5/prompt-queue/detail'

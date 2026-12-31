@@ -2,6 +2,7 @@
 export {
   bindRouteTrace,
   routeRelayTrace,
+  routeRelayBinding,
   bindCodexThreadTrace,
   adoptCodexTurnTrace,
   codexRelayTrace,

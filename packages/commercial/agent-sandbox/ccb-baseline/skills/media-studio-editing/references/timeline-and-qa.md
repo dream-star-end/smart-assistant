@@ -205,7 +205,7 @@ oc-studio workflow run <pid> --mode single --node <真实compose_cut节点UUID> 
 ### 4.1 首选：原生视频看片听音审片
 
 1. **Codex 通道（含 `video_understanding`）**：对落盘的 `/home/agent/.openclaude/generated/studio-<sha12>.mp4` 先调 `video_understanding.get_metadata` 获取 `source_ref`，再调 `video_understanding.video_view(modalities=["frames","audio"])` 连续审看画面与听音轨。
-2. **Antigravity / Gemini 通道**：直接调用 `read_file`（传 `VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看成片画面并听音轨。
+2. **Antigravity / Gemini 通道**：先跑 `oc-studio review-copy <原片路径> --json`，仅对返回的 `reviewPath` 使用 `read_file`（`VideoOptions`，`ContentLayers: ["frames", "audio"]`）实看画面与听音轨。不要把多段视频或大原片塞入同一会话；副本生成失败或上下文很长时改用 `oc-studio analyze` + 多点抽帧。若复核中断，交付本轮合成成功的原片并说明未完成的检查，禁止重生成或声称已验收。
 3. **原生听音必查四项（纯抽帧无法替代）**：
    - **J/L-cut 抢拍**：下一句口播或先导音是否过早撞上上一句尾字，或画面切镜与气口错拍；
    - **口播吞字**：`audioTracks[].inSec`/`outSec` 裁剪是否切掉字头声母或尾音韵母；

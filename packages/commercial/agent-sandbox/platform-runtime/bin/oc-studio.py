@@ -523,7 +523,28 @@ def collect_download_shas(
     return shas
 
 
-def emit(data: dict, summary: str, as_json: bool) -> None:
+def final_receipt(downloads: list, results: list) -> str | None:
+    """One checksum-verified download of the current, QA-passed cut, never a shot."""
+    downloaded = {d["sha"] for d in downloads if d.get("mime") == "video/mp4"
+                  and Path(d["path"]).name == f'studio-{d["sha"][:12]}.mp4'}
+    cuts = {r["blobSha"] for r in results if r.get("blobSha") in downloaded
+            and (r.get("qa") or {}).get("passed") is True}
+    return next(iter(cuts)) if len(cuts) == 1 else None
+
+
+def workflow_final_receipt(view: dict, downloads: list, targets: list | None) -> str | None:
+    return final_receipt(downloads, [
+        n.get("outputData") or {} for n in (view.get("workflow") or {}).get("nodes") or []
+        if n.get("kind") == "compose_cut" and n.get("status") == "succeeded" and not n.get("stale")
+        and (targets is None or n.get("id") in targets)
+    ])
+
+
+def emit(data: dict, summary: str, as_json: bool, *, final_sha: str | None = None) -> None:
+    if final_sha:
+        # Keep the receipt ahead of potentially large workflow details.
+        data = {"studioFinalSha256": final_sha, **data}
+        summary = f"studioFinalSha256={final_sha}\n" + summary
     if as_json:
         print(json.dumps(data, ensure_ascii=False))
     else:
@@ -871,7 +892,8 @@ def cmd_workflow(ns: argparse.Namespace) -> None:
         lines = [f"runId={run_res.get('runId')} queued={len(run_res.get('queuedNodeIds') or [])}"]
         for d in out.get("downloads") or []:
             lines.append(d["path"])
-        emit(out, "\n".join(lines), ns.json)
+        receipt = workflow_final_receipt(view, out["downloads"], target_ids) if ns.download else None
+        emit(out, "\n".join(lines), ns.json, final_sha=receipt)
 
 
 def cmd_image(ns: argparse.Namespace) -> None:
@@ -1448,7 +1470,8 @@ def cmd_wait(ns: argparse.Namespace) -> None:
         lines.append(f"node={ns.node} runId={ns.run_id}" if ns.run_id else f"node={ns.node} current selection")
     for d in out.get("downloads") or []:
         lines.append(d["path"])
-    emit(out, "\n".join(lines), ns.json)
+    receipt = workflow_final_receipt(view, out["downloads"], [ns.node] if ns.node else None) if ns.download and not ns.asset else None
+    emit(out, "\n".join(lines), ns.json, final_sha=receipt)
 
 
 def cmd_export(ns: argparse.Namespace) -> None:
@@ -1478,13 +1501,73 @@ def cmd_export(ns: argparse.Namespace) -> None:
     lines = [f"projectId={ns.project_id} export={json.dumps(res, ensure_ascii=False)}"]
     for d in out.get("downloads") or []:
         lines.append(d["path"])
-    emit(out, "\n".join(lines), ns.json)
+    receipt = final_receipt(out["downloads"], [result]) if ns.download else None
+    emit(out, "\n".join(lines), ns.json, final_sha=receipt)
 
 
 def cmd_download(ns: argparse.Namespace) -> None:
     target_dir = resolve_out_dir(ns.out_dir)
     info = download_blob(ns.sha, target_dir, ns.filename)
     emit(info, info["path"], ns.json)
+
+
+# Leave room for history and tools: 6 MiB becomes 8 MiB base64 on the wire.
+REVIEW_BYTES = 6 * 1024 * 1024
+
+
+def _review_probe(path: Path) -> tuple[float, bool]:
+    probe = subprocess.run([
+        "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm",
+        "-show_entries", "format=duration:stream=codec_type", "-of", "json", str(path),
+    ], capture_output=True, timeout=15, check=True)
+    data = json.loads(probe.stdout)
+    streams = {s["codec_type"] for s in data["streams"]}
+    duration = float(data["format"]["duration"])
+    if "video" not in streams or not 0 < duration < float("inf"):
+        raise ValueError("not a timed video")
+    return duration, "audio" in streams
+
+
+def cmd_review_copy(ns: argparse.Namespace) -> None:
+    target = None
+    try:
+        src = Path(ns.file).expanduser().resolve(strict=True)
+        if not src.is_file() or src.suffix.lower() not in (".mp4", ".mov", ".webm"):
+            raise ValueError("invalid source")
+        duration, audio = _review_probe(src)
+        if src.stat().st_size <= REVIEW_BYTES:
+            preview = src
+        else:
+            # Leave headroom for the muxer, VBV burst and AAC overhead.
+            rate = min(1800, int(REVIEW_BYTES * 8 * 0.82 / duration / 1000) - (96 if audio else 0))
+            if rate < 160:
+                raise ValueError("use targeted frame review")
+            with tempfile.NamedTemporaryFile(prefix="studio-review-", suffix=".mp4",
+                                             dir=Path.cwd(), delete=False) as fh:
+                target = Path(fh.name)
+            subprocess.run([
+                "ffmpeg", "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file",
+                "-format_whitelist", "mov,matroska,webm", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?",
+                "-map_metadata", "-1", "-vf",
+                "fps=12,scale=854:854:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-pix_fmt", "yuv420p",
+                "-b:v", f"{rate}k", "-maxrate", f"{rate}k", "-bufsize", f"{rate}k",
+                "-c:a", "aac", "-ac", "2", "-b:a", "96k", "-fs", str(REVIEW_BYTES), str(target),
+            ], timeout=120, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            actual, has_audio = _review_probe(target)
+            if abs(actual - duration) > 0.2 or audio != has_audio or target.stat().st_size > REVIEW_BYTES:
+                raise ValueError("incomplete preview")
+            preview = target
+        result = {"reviewPath": str(preview), "originalPath": str(src), "bytes": preview.stat().st_size,
+                  "durationSec": duration, "hasAudio": audio}
+        emit(result, f"审片专用（勿交付副本）：{preview}", ns.json)
+        target = None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        raise StudioFailure("STUDIO_REVIEW_COPY_UNAVAILABLE",
+                            "无法生成完整限长审片副本。改用 analyze 和多点抽帧，不要重做或整片重传。") from exc
+    finally:
+        if target is not None:
+            target.unlink(missing_ok=True)
 
 
 def cmd_analyze(ns: argparse.Namespace) -> None:
@@ -2078,6 +2161,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.add_argument("--name")
     p.set_defaults(func=cmd_upload)
+
+    p = subparsers.add_parser("review-copy", parents=[common], help="Prepare a byte-bounded local review video (no provider calls)")
+    p.add_argument("file", help="MP4, MOV or WebM source; keep the original for delivery")
+    p.set_defaults(func=cmd_review_copy)
 
     p = subparsers.add_parser("analyze", parents=[common], help="Analyze media probe info & audio envelope trim points (0 credits)")
     p.add_argument("project_id")

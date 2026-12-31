@@ -14,6 +14,7 @@ import { log } from '../sessionManagerLog.js'
 import { canRetryAttemptErrorSummary } from '../sessionTurnCancel.js'
 import { SESSION_PERSIST_QUEUED_NOTICE } from './sessionUtils.js'
 import { persistCompletedTurnResult } from './turnCompletedPersist.js'
+import { withStudioCutOnFailure } from './studioFinalDelivery.js'
 import {
   SafeCcbContextRebuildRetryError,
   TRANSIENT_RETRY_ERROR_CODES,
@@ -146,7 +147,13 @@ async function handlePostTurnProviderRecovery(
   result: TurnSummary | null,
 ): Promise<string> {
   const { session, traceId } = params
-  if (session.providerTag === 'grok' && !session.runner.nativeSessionId) {
+  const errorClass = result?.errorClass ?? deps.classifyRunError(result?.errorDetail).code
+  // A resumed native trajectory would carry the same binary on every future
+  // turn. Keep the platform history and rebuild only on the next user send.
+  const oversizedTrajectory = session.providerTag === 'antigravity' && !session.runner.executionBackend &&
+    result?.errorClass === 'request_too_large' && result.isError && result.stopReason === 'error'
+  if (oversizedTrajectory) session.runner.clearSessionId?.()
+  if (oversizedTrajectory || (session.providerTag === 'grok' && !session.runner.nativeSessionId)) {
     deps.forgetResumeEntry(session.sessionKey)
     session.ccbSessionId = null
     session._historicalContextInjected = false
@@ -155,7 +162,6 @@ async function handlePostTurnProviderRecovery(
     session._contextRebuildNotice = 'native-resume-loss'
     deps.saveResumeMap()
   }
-  const errorClass = result?.errorClass ?? deps.classifyRunError(result?.errorDetail).code
   if (
     errorClass === 'model_config_changed_retry_turn' ||
     (result && deps.classifyRunError(result.assistantText).code === 'model_config_changed_retry_turn')
@@ -692,6 +698,9 @@ export async function finalizeTurnAttempt(
   terminalOverride = applyEmptyOutputOverrides({
     state, params, deps, result, signals, isSlashCommand, terminalOverride,
   })
+  if (result?.isError && !terminalOverride && !state.requestedTerminal) {
+    result = await withStudioCutOnFailure(params, result)
+  }
   const persisted = result
     ? await persistCompletedTurnResult({ state, params, deps, result, terminalOverride })
     : {

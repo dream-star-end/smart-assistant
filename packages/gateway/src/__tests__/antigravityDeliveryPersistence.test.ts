@@ -9,6 +9,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -38,6 +39,8 @@ await mkdir(process.env.HOME!, { recursive: true })
 const { paths, getSessionsDb, closeSessionsDb, upsertClientSession, getClientSession } =
   await import('@openclaude/storage')
 const { SessionManager } = await import('../sessionManager.js')
+const { handleV5AntigravityRelayLocal } = await import('../v5AntigravityRelay.js')
+const { ANTIGRAVITY_GENERATE_BODY_BYTES, supportsAutomaticTurnRecovery } = await import('@openclaude/protocol')
 const { AntigravityAdapter } = await import('../engine/antigravityAdapter.js')
 const { setV3MasterSinkSingleton, getV3MasterSinkOrNull } = await import('../v3MasterSink.js')
 const { prepareAntigravityNativeTrajectory, recoverAntigravityNativeTrajectory, ANTIGRAVITY_NATIVE_CLI_SHA256 } =
@@ -91,6 +94,23 @@ process.stdin.on('data', chunk => {
     tool_info: { name: 'run_command', parameters: { CommandLine: 'append isolated side effect' } } }
   emit({ event: 'step_update', step_update: { ...tool, state: 'ACTIVE' } })
   fs.appendFileSync(__dirname + '/effects.txt', 'effect\\n')
+  if (f.studio) {
+    fs.writeFileSync(f.studio.file, 'isolated studio output')
+    emit({ event: 'step_update', step_update: { ...tool, state: 'DONE', tool_info: { ...tool.tool_info,
+      output: JSON.stringify({ studioFinalSha256: f.studio.digest, projectId: 'p' }) } } })
+    const req = require('node:http').request(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse',
+      { method: 'POST', headers: { 'content-length': f.studio.limit + 1 } }, res => {
+        res.resume()
+        res.on('end', () => {
+          fs.writeFileSync(__dirname + '/http.txt', String(res.statusCode))
+          // Simulate a CLI which drops the original status and only reports socket failure.
+          emit({ event: 'result', result: { conversation_id: f.id, status: 'ERROR',
+            error: 'request failed (code 502): ANTIGRAVITY_ROUTE_PROXY_UPSTREAM_FAILED', num_turns: 1 } })
+        })
+      })
+    req.end(Buffer.alloc(f.studio.limit + 1, 65))
+    return
+  }
   emit({ event: 'step_update', step_update: { ...tool, state: 'DONE', tool_info: { ...tool.tool_info, output: 'effect written' } } })
   if (f.native) {
     // Exact exported descriptor, real protobuf encoding and real SQLite. Only
@@ -311,5 +331,76 @@ for (const deliveryMode of ['terminal-response-only', 'native-only'] as const) f
     }
   })
 }
+
+test('completed Studio export survives a masked generation 413 (one CLI, no resubmit, durable partial answer)', { timeout: 30_000 }, async () => {
+  const token = 'e'.repeat(64)
+  let egressCalls = 0
+  const server = createServer((req, res) => {
+    void handleV5AntigravityRelayLocal(req, res, {
+      masterBaseUrl: 'http://127.0.0.1:1', containerToken: 'fixture',
+    }, { fetchImpl: async () => { egressCalls++; return new Response('unexpected') } })
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address()
+  assert.ok(addr && typeof addr === 'object')
+  const dir = await mkdtemp(path.join(root, 'export-'))
+  const fake = path.join(dir, 'fake-studio.cjs')
+  const digest = sha256('isolated studio output')
+  const file = path.join(paths.generatedDir, 'studio-' + digest.slice(0, 12) + '.mp4')
+  await mkdir(paths.generatedDir, { recursive: true })
+  await writeFile(fake, FAKE_CLI)
+  await chmod(fake, 0o755)
+  setEnv('OC_ANTIGRAVITY_CLI_BIN', fake)
+  await writeFile(path.join(dir, 'fixture.json'), JSON.stringify({
+    id: CONVERSATION_ID, studio: { file, digest, limit: ANTIGRAVITY_GENERATE_BODY_BYTES },
+  }))
+  const peerId = 'agy-export-size'
+  const userId = 'agy-persistence-owner'
+  await upsertClientSession({
+    id: peerId, userId, agentId: 'main', title: peerId, pinned: false,
+    createdAt: 1000, lastAt: 1000, updatedAt: 1000,
+    messages: [{ id: 'user-export', role: 'user', text: '导出视频', ts: 1000 }],
+  })
+  const adapter = new AntigravityAdapter({
+    sessionKey: 'agent:main:webchat:dm:' + peerId, agentId: 'main', agentBaseDir: dir,
+    config: configStub(), model: MODEL, effortLevel: 'high',
+  })
+  adapter.setAntigravityRoute({
+    baseUrl: 'http://127.0.0.1:' + addr.port + '/internal/v5/antigravity-relay/route/' + token,
+    routeToken: token, accessToken: 'fixture', accessTokenExpiresAt: '2099-01-01T00:00:00Z',
+  })
+  const sm = new SessionManager(configStub())
+  const events: SessionStreamEvent[] = []
+  try {
+    const session = makeTurnSession(adapter, peerId)
+    await runPrivateOneTurn(sm, session, events)
+    assert.equal(session._forceHistoricalContextOnFirstTurn, true, 'next user send must not replay the binary')
+    await adapter.waitForOutputDrain()
+    await sm.awaitPendingPersistence()
+    assert.equal(await readFile(path.join(dir, 'http.txt'), 'utf8'), '413')
+    assert.equal(egressCalls, 0)
+    assert.equal(await readFile(path.join(dir, 'effects.txt'), 'utf8'), 'effect\n')
+    const errors = events.filter(e => e.kind === 'error')
+    assert.equal(errors.length, 1)
+    assert.equal(errors[0]?.errorClass, 'request_too_large')
+    assert.equal(supportsAutomaticTurnRecovery(errors[0]!.errorClass!), false)
+    assert.equal(events.filter(e => e.kind === 'external_billing' && e.status === 'error').length, 1)
+    assert.equal(events.filter(e => e.kind === 'block' && e.block.kind === 'text' && e.block.text.includes(file)).length, 1)
+    await closeSessionsDb()
+    const refreshed = await getClientSession(peerId, userId)
+    assert.ok(refreshed)
+    const delivered = refreshed.messages.filter((m): m is Record<string, unknown> =>
+      typeof m === 'object' && m !== null && 'role' in m && m.role === 'assistant' &&
+      'text' in m && typeof m.text === 'string' && m.text.includes(file))
+    assert.equal(delivered.length, 1)
+    assert.equal(delivered[0]?.status, 'crashed')
+    assert.match(String(delivered[0]?.text), /后续检查未完成/)
+  } finally {
+    await adapter.shutdown()
+    await sm.awaitPendingPersistence()
+    server.closeAllConnections()
+    server.close()
+  }
+})
 
 })

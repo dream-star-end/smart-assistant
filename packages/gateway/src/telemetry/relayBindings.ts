@@ -33,7 +33,11 @@ const limits = createLimitRegistry({
 const MAX_CODEX_TURNS = limits.resolve('gateway.relay.recent_turns')
 const MAX_TURN_METADATA_CHARS = limits.resolve('gateway.relay.metadata_chars')
 
-const routeTokens = new Map<string, { traceId: string }>()
+interface RouteBinding {
+  traceId?: string
+  onGenerationTooLarge?: () => void
+}
+const routeTokens = new Map<string, RouteBinding>()
 const codexThreads = new Map<string, { traceId: string; turnId?: string }>()
 const codexTurns = new Map<string, string>()
 
@@ -44,13 +48,15 @@ function validTraceId(traceId: string | undefined): string | undefined {
 }
 
 /** Per-turn CLI start: requests on this route token belong to `traceId` until the returned release. */
-export function bindRouteTrace(routeToken: string, traceId: string | undefined): () => void {
+export function bindRouteTrace(
+  routeToken: string, traceId: string | undefined, onGenerationTooLarge?: () => void,
+): () => void {
   const trace = validTraceId(traceId)
-  if (trace === undefined) {
+  if (trace === undefined && !onGenerationTooLarge) {
     routeTokens.delete(routeToken)
     return () => {}
   }
-  const entry = { traceId: trace }
+  const entry = { traceId: trace, onGenerationTooLarge }
   routeTokens.set(routeToken, entry)
   return () => {
     if (routeTokens.get(routeToken) === entry) routeTokens.delete(routeToken)
@@ -58,9 +64,13 @@ export function bindRouteTrace(routeToken: string, traceId: string | undefined):
 }
 
 /** The trace for a token-bound relay request path (`…/route/<token>/…`), if its turn is running. */
-export function routeRelayTrace(pathname: string): string | undefined {
+export function routeRelayBinding(pathname: string): Readonly<RouteBinding> | undefined {
   const m = /\/route\/([0-9a-f]{64})(?:\/|$)/.exec(pathname)
-  return m ? routeTokens.get(m[1]!)?.traceId : undefined
+  return m ? routeTokens.get(m[1]!) : undefined
+}
+
+export function routeRelayTrace(pathname: string): string | undefined {
+  return routeRelayBinding(pathname)?.traceId
 }
 
 /** Codex, before `turn/start`: the thread's next turn belongs to `traceId` until the returned release. */

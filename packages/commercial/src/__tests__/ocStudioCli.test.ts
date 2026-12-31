@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -31,14 +31,14 @@ interface RunOut {
   stderr: string
 }
 
-function runCli(args: string[], env: Record<string, string | undefined>): Promise<RunOut> {
+function runCli(args: string[], env: Record<string, string | undefined>, cwd?: string): Promise<RunOut> {
   return new Promise((resolveDone, reject) => {
     const merged: NodeJS.ProcessEnv = { ...process.env }
     for (const [k, v] of Object.entries(env)) {
       if (v === undefined) delete merged[k]
       else merged[k] = v
     }
-    const child = spawn('python3', [CLI_PATH, ...args], { env: merged })
+    const child = spawn('python3', [CLI_PATH, ...args], { env: merged, cwd })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (c) => {
@@ -278,6 +278,42 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
   after(async () => {
     await new Promise<void>((r) => srv.close(() => r()))
     await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  test('review-copy enforces byte, duration and audio invariants offline and never replaces the original', async () => {
+    const dir = join(tmpDir, 'local-review')
+    await mkdir(dir)
+    const source = join(dir, 'cut.mp4')
+    const bytes = Buffer.alloc(6 * 1024 * 1024 + 1, 1)
+    await writeFile(source, bytes)
+    const env = { PATH: dir + ':' + process.env.PATH }
+    await writeFile(join(dir, 'ffprobe'), `#!/bin/sh
+for path do :; done
+case "$path" in
+  *studio-review-*) echo "$PROBE" ;;
+  *) echo '{"streams":[{"codec_type":"video"},{"codec_type":"audio"}],"format":{"duration":"25.5"}}' ;;
+esac
+`, { mode: 0o755 })
+    await writeFile(join(dir, 'ffmpeg'), `#!/bin/sh
+for path do :; done
+if [ "$TOO_LARGE" = yes ]; then cp "$SOURCE" "$path"; else printf 'preview' > "$path"; fi
+`, { mode: 0o755 })
+    const run = (duration: number, audio = true, large = false) => runCli(['review-copy', source, '--json'], {
+      ...env, SOURCE: source, TOO_LARGE: large ? 'yes' : 'no',
+      PROBE: JSON.stringify({ streams: (audio ? ['video', 'audio'] : ['video']).map(codec_type => ({ codec_type })), format: { duration } }),
+    }, dir)
+    const success = await run(25.5)
+    assert.equal(success.code, 0, success.stderr)
+    const view = JSON.parse(success.stdout)
+    assert.equal(view.bytes, 7)
+    assert.equal(view.hasAudio, true)
+    assert.notEqual(view.reviewPath, source)
+    for (const failure of [await run(12), await run(25.5, false), await run(25.5, true, true)]) {
+      assert.equal(failure.code, 1)
+      assert.equal(JSON.parse(failure.stderr).code, 'STUDIO_REVIEW_COPY_UNAVAILABLE')
+    }
+    assert.deepEqual(await readFile(source), bytes)
+    assert.equal((await readdir(dir)).filter(f => f.startsWith('studio-review-')).length, 1)
   })
 
   test('fails with structured JSON stderr when missing container auth', async () => {

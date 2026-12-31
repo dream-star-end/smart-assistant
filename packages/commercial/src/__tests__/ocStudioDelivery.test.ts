@@ -115,6 +115,7 @@ test('delivery: --node and --nodes both wait for all ordered targets, not unrela
     assert.equal(r.code, 0, JSON.stringify(r.json))
     assert.equal(state.polls, 2)
     assert.deepEqual(state.downloads, [sha('source'), sha('current')])
+    assert.equal(r.json.studioFinalSha256, undefined, 'a video shot is not a finished cut')
     const files = r.json.downloads as { path: string }[]
     assert.deepEqual(await readFile(files[1]!.path), bytes.current)
   }
@@ -229,12 +230,14 @@ test('delivery: DAG export waits for its cut, not an unrelated completed take', 
     const v = view(status, runId)
     const b = v.workflow.nodes[1]!
     b.kind = 'compose_cut'
-    Object.assign(b.outputData!, { resolution: '1080p', subtitles: 'burn' })
+    Object.assign(b.outputData!, { resolution: '1080p', subtitles: 'burn', qa: { passed: true } })
     return { ...v, takes: [{ id: 'old', ownerKind: 'final', status: 'succeeded', blobSha: sha('previous') }] }
   }
   state.exportReply = { queued: true, nodeId: 'B', runId: 'now' }
   state.views = [cut('queued'), cut('succeeded')]
-  assert.equal((await invoke('export', 'p', '--download')).code, 0)
+  const exported = await invoke('export', 'p', '--download')
+  assert.equal(exported.code, 0)
+  assert.equal(exported.json.studioFinalSha256, sha('current'))
   assert.deepEqual(state.downloads, [sha('current')])
   state.downloads = []
   for (const bad of [cut('failed'), cut('succeeded', 'another')]) {
