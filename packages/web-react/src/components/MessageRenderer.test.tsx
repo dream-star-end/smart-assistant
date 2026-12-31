@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createSession, type ChatMessage } from "../lib/chat/model";
 import type { OutboundMessageWire } from "../lib/chat/frames";
 import { applyOutboundMessage } from "../lib/chat/reducer";
@@ -1964,34 +1965,115 @@ describe("MessageList 归档显式分页(§4/§5)", () => {
     expect(screen.queryByRole("button", { name: "加载更早的处理步骤" })).toBeNull();
   });
 
-  test("更早步骤加载失败时才出现重试，点击再请求一次", async () => {
-    const onLoadOlderLiveUnits = vi.fn(async () => ({ ok: false, error: true, hasMore: true }));
-    render(
+  describe("本轮更早步骤补载", () => {
+    type Page = { ok: boolean; error?: boolean; hasMore: boolean };
+    const failed = { ok: false, error: true, hasMore: true };
+    const loaded = { ok: true, hasMore: false };
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+    const tick = async (ms = 0) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    };
+    const loader = () => screen.queryByTestId("older-live-steps-loader");
+    const list = (onLoadOlderLiveUnits: () => Promise<Page>, liveUnitsCursor = "u:10", sessionId = "s-live-retry") => (
       <MessageList
         processDisclosure
+        sessionId={sessionId}
         messages={[
-          mk("user", { id: "u-fail", text: "失败" }),
-          mk("tool", { id: "tool-fail", toolName: "Bash", text: "false", output: "no", _completed: true }),
+          mk("user", { id: "u-live", text: "继续" }),
+          mk("tool", { id: "tool-live", toolName: "Bash", text: "pwd", output: "ok", _completed: true }),
         ]}
-        sending={false}
+        sending
         cb={{}}
         onRespondPermission={() => {}}
         archive={{
-          hasMore: false,
-          loading: false,
-          error: false,
-          onLoadOlder: () => {},
-          liveHasMoreBefore: true,
-          liveUnitsCursor: "u:10",
-          onLoadOlderLiveUnits,
+          ...noArchive, onLoadOlder: () => {}, liveHasMoreBefore: true, liveUnitsCursor, onLoadOlderLiveUnits,
         }}
-      />,
+      />
     );
-    await waitFor(() => expect(screen.getByRole("button", { name: "加载失败，点击重试" })).toBeTruthy());
-    expect(onLoadOlderLiveUnits).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("button", { name: "加载更早的处理步骤" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "加载失败，点击重试" }));
-    await waitFor(() => expect(onLoadOlderLiveUnits).toHaveBeenCalledTimes(2));
+
+    test("更早步骤加载失败时才出现重试，点击再请求一次", async () => {
+      let finish!: (page: Page) => void;
+      const load = vi.fn(async (): Promise<Page> => failed);
+      render(list(load));
+      await tick();
+      await tick(1_499);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(loader()).toBeNull();
+      await tick(1);
+      await tick(5_000);
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText("加载失败，点击重试")).toBeNull();
+      expect(screen.queryByRole("button", { name: "加载更早的处理步骤" })).toBeNull();
+      const toggle = screen.getByTestId("process-toggle");
+      expect(within(screen.getByTestId("process-stages")).getByRole("button", { name: "重试加载更早步骤" })).toBeEnabled();
+      fireEvent.click(toggle);
+      expect(loader()).toBeNull();
+      fireEvent.click(toggle);
+      load.mockImplementationOnce(() => new Promise<Page>((resolve) => { finish = resolve; }));
+      const retry = screen.getByRole("button", { name: "重试加载更早步骤" });
+      fireEvent.click(retry);
+      expect(retry).toBeDisabled();
+      expect(retry).toHaveAccessibleName("正在加载更早步骤…");
+      fireEvent.click(retry);
+      await act(async () => { finish(loaded); });
+      await tick(5_000);
+      expect(load).toHaveBeenCalledTimes(3);
+      expect(loader()).toBeNull();
+    });
+
+    test("短暂失败后自动补齐，全程不显示重试入口", async () => {
+      const load = vi.fn(async (): Promise<Page> => loaded).mockResolvedValueOnce(failed);
+      render(list(load));
+      await tick();
+      expect(loader()).toBeNull();
+      await tick(1_500);
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(loader()).toBeNull();
+    });
+
+    test("严格模式不重复发起请求，切换会话后同名游标不继承旧页的失败", async () => {
+      let finish!: (page: Page) => void;
+      const old = vi.fn(() => new Promise<Page>((resolve) => { finish = resolve; }));
+      const next = vi.fn(async () => loaded);
+      const view = render(<StrictMode>{list(old)}</StrictMode>);
+      expect(old).toHaveBeenCalledTimes(1);
+      view.rerender(<StrictMode>{list(next, "u:10", "other")}</StrictMode>);
+      await tick();
+      expect(next).toHaveBeenCalledTimes(1);
+      await act(async () => { finish(failed); });
+      await tick(5_000);
+      expect(old).toHaveBeenCalledTimes(1);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(loader()).toBeNull();
+    });
+
+    test("过期响应不重试也不误报加载失败", async () => {
+      const load = vi.fn(async () => ({ ok: false, hasMore: true }));
+      render(list(load));
+      await tick();
+      await tick(5_000);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(loader()).toBeNull();
+    });
+
+    test.each([1, 2])("失败 %i 次后游标更新，旧重试与提示不影响新页", async (attempts) => {
+      const oldPage = vi.fn(async () => failed);
+      const nextPage = vi.fn(async () => loaded);
+      const view = render(list(oldPage));
+      await tick();
+      if (attempts === 2) await tick(1_500);
+      expect(oldPage).toHaveBeenCalledTimes(attempts);
+      expect(Boolean(loader())).toBe(attempts === 2);
+      view.rerender(list(nextPage, "u:5"));
+      await tick();
+      expect(nextPage).toHaveBeenCalledTimes(1);
+      expect(loader()).toBeNull();
+      await tick(5_000);
+      expect(oldPage).toHaveBeenCalledTimes(attempts);
+      expect(nextPage).toHaveBeenCalledTimes(1);
+      expect(loader()).toBeNull();
+    });
   });
 
   test("既有更早对话又有本轮未加载步骤时，顶部按钮只翻对话", async () => {

@@ -1,4 +1,4 @@
-import { Info, RotateCcw } from "lucide-react";
+import { ChevronUp, Info, RotateCcw } from "lucide-react";
 import { memo, useLayoutEffect, useRef, type MutableRefObject, type ReactNode } from "react";
 import { mountedAnswers } from "./answerHandoff";
 import type { ChatMessage } from "../../../lib/chat/model";
@@ -327,19 +327,23 @@ export function OlderLiveStepsLoader({
   onClick: () => void;
 }) {
   if (!liveHasMore || !liveAttention) return null;
+  const Icon = liveAttention === "error" ? RotateCcw : ChevronUp;
   return (
-    <div className="flex justify-center pb-2" data-testid="older-live-steps-loader">
+    <div data-testid="older-live-steps-loader">
       <button
         type="button"
         onClick={onClick}
         disabled={liveUnitsBusy}
         aria-busy={liveUnitsBusy}
-        className="oc-btn-tactile oc-btn-secondary-craft inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-surface px-3.5 py-1 text-caption font-medium text-muted shadow-soft transition-colors hover:border-border-strong hover:text-fg disabled:cursor-default disabled:opacity-60 [@media(hover:none)]:min-h-11 [@media(hover:none)]:py-2.5"
+        className="flex min-h-11 items-center gap-2 rounded-md text-left text-meta text-faint transition-colors enabled:hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default sm:min-h-8 [@media(hover:none)]:min-h-11"
       >
+        <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+          {liveUnitsBusy ? <Spinner size={13} /> : <Icon size={13} strokeWidth={1.65} />}
+        </span>
         {liveUnitsBusy
-          ? <><Spinner size={12} /> 加载中…</>
+          ? "正在加载更早步骤…"
           : liveAttention === "error"
-            ? <span className="text-danger">加载失败，点击重试</span>
+            ? "重试加载更早步骤"
             : "加载更早的处理步骤"}
       </button>
     </div>
