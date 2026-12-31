@@ -2403,12 +2403,15 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
     installation_policy: 'AVAILABLE', creator_account_user_id: 'private', release,
   }
   const skill = { plugin_id: id, name: 'design', skill_md_contents: '# Draw a graphic', private: 'private' }
+  const inventoryUrl = 'https://chatgpt.com/backend-api/ps/plugins/installed?scope=GLOBAL&limit=200&includeDisplayAssets=false'
+  const empty = { plugins: [], pagination: { next_page_token: null } }
 
   async function start(opts: { prod?: boolean; disabled?: boolean; user?: number; stale?: boolean } = {}) {
     const user = opts.user ?? 3
     const calls: string[] = []
     const tokens: Buffer[] = []
-    const result = { detail: detail as unknown, skill: skill as unknown, status: 200, networkError: false }
+    const result = { detail: detail as unknown, skill: skill as unknown, inventory: empty as unknown,
+      inventoryStatus: 200, status: 200, networkError: false }
     const events: Record<string, unknown>[] = []
     const logger = (await import('../logging/logger.js')).createLogger({
       level: 'warn', out: line => events.push(JSON.parse(line)),
@@ -2441,8 +2444,11 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
         assert.equal(init?.body, undefined)
         calls.push(String(url))
         if (result.networkError) throw new Error('private diagnostic ' + synthetic)
-        return new Response(JSON.stringify(String(url).endsWith(id) ? result.detail : result.skill), {
-          status: result.status, headers: { 'content-type': 'application/json', 'set-cookie': 'private' },
+        const inventory = String(url) === inventoryUrl
+        const payload = inventory ? result.inventory : String(url).endsWith(id) ? result.detail : result.skill
+        return new Response(JSON.stringify(payload), {
+          status: inventory ? result.inventoryStatus : result.status,
+          headers: { 'content-type': 'application/json', 'set-cookie': 'private' },
         })
       }) as typeof fetch,
     })
@@ -2473,6 +2479,62 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
     }
   })
 
+  test('ON_INSTALL guides preserve the policy without installing or disclosing account inventory', async t => {
+    const ctx = await start()
+    t.after(ctx.close)
+    const entry = { ...detail, authentication_policy: 'ON_INSTALL', discoverability: 'LISTED' }
+    ctx.result.detail = entry
+    ctx.result.inventory = { ...empty, plugins: [{ id: 'private-other-plugin', enabled: false }] }
+    const read = await ctx.get(id)
+    assert.equal(read.status, 200)
+    const projected = await read.json() as typeof detail
+    assert.equal(projected.authentication_policy, 'ON_INSTALL')
+    assert.ok(!JSON.stringify(projected).includes('private'))
+    ctx.result.skill = { ...skill, status: 'ENABLED' }
+    assert.equal((await ctx.get(id + '/skills/design')).status, 200)
+    assert.deepEqual(await (await ctx.get('installed?scope=GLOBAL&limit=200')).json(), empty)
+    assert.equal(ctx.calls.filter(url => url === inventoryUrl).length, 2)
+    assert.ok(ctx.calls.every(url => !url.includes('download') && !url.includes('private')))
+  })
+
+  test('account opt-outs filter metadata and are checked again before the skill GET', async t => {
+    const ctx = await start()
+    t.after(ctx.close)
+    const entry = { ...detail, authentication_policy: 'ON_INSTALL', enabled: true,
+      release: { ...release, skills: [...release.skills, { name: 'second', description: 'Alternative' }] } }
+    ctx.result.detail = entry
+    ctx.result.inventory = { ...empty, plugins: [{ ...entry, disabled_skill_names: ['second'] }] }
+    const projected = await (await ctx.get(id)).json() as typeof detail
+    assert.deepEqual(projected.release.skills.map(s => s.name), ['design'])
+    for (const patch of [
+      { disabled_skill_names: ['design'] }, { enabled: false }, { enabled: undefined },
+      { status: 'DISABLED_BY_ADMIN' }, { disabled_skill_names: 'design' }, { disabled_skill_names: [null] },
+      { disabled_reason: 'plan_not_eligible' }, { scope: 'WORKSPACE' }, { name: 'wrong' },
+    ]) {
+      ctx.result.inventory = { ...empty, plugins: [{ ...entry, ...patch }] }
+      assert.equal((await ctx.get(id + '/skills/design')).status, 403)
+    }
+    assert.ok(ctx.calls.every(url => !url.includes('/skills/')))
+  })
+
+  test('incomplete opt-out lookup is not treated as an empty installation list', async t => {
+    const ctx = await start()
+    t.after(ctx.close)
+    for (const page of [
+      {}, { plugins: [] }, { ...empty, plugins: [{}] }, { ...empty, plugins: null },
+      { ...empty, plugins: [{ ...detail, enabled: true }, { ...detail, enabled: true }] },
+      { ...empty, pagination: { next_page_token: 'private' } },
+    ]) {
+      ctx.result.inventory = page
+      assert.equal((await ctx.get(id + '/skills/design')).status, 403)
+    }
+    ctx.result.inventoryStatus = 403
+    assert.equal((await ctx.get(id + '/skills/design')).status, 403)
+    assert.equal(ctx.events.at(-1)?.reason, 'inventory_http')
+    assert.ok(!JSON.stringify([ctx.calls, ctx.events]).includes('private'))
+    assert.ok(ctx.calls.every(url => !url.includes('/skills/')))
+  })
+
   test('server-only SVG diagnostics distinguish the failing boundary, without escaping through response or logs', async t => {
     const ctx = await start()
     t.after(ctx.close)
@@ -2490,7 +2552,7 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
         assert.ok(!JSON.stringify([ctx.events, raw]).includes(value))
       }
     }
-    ctx.result.detail = { ...detail, authentication_policy: 'ON_INSTALL' }
+    ctx.result.detail = { ...detail, authentication_policy: 'UNKNOWN' }
     await denied('auth_policy')
     ctx.result.detail = { ...detail, release: { ...release, interface: { developer_name: 'private' } } }
     await denied('publisher')
@@ -2500,7 +2562,7 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
     await denied('transport')
   })
 
-  test('detail and skill use only bound credentials, enforce approval again and do not enumerate installs', async t => {
+  test('detail and skill use only bound credentials, enforce approval again and expose no inventory endpoint', async t => {
     const ctx = await start()
     t.after(ctx.close)
     const res = await ctx.get(id)
@@ -2518,7 +2580,7 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
     assert.deepEqual(await installed.json(), { plugins: [], pagination: { next_page_token: null } })
     assert.ok(ctx.tokens.length === 2 && ctx.tokens.every(b => b.every(v => v === 0)))
     const target = 'https://chatgpt.com/backend-api/ps/plugins/' + id
-    assert.deepEqual(ctx.calls, [target, target, target + '/skills/design'])
+    assert.deepEqual(ctx.calls, [target, inventoryUrl, target, inventoryUrl, target + '/skills/design'])
   })
 
   test('reject cross-user, commercial, unbound, off, mistyped and mutating requests without an upstream call', async t => {
@@ -2546,7 +2608,11 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
     t.after(ctx.close)
     for (const patch of [
       { id: 'other' }, { status: 'DISABLED_BY_ADMIN' }, { disabled_reason: 'plan_not_eligible' },
-      { installation_policy: 'NOT_AVAILABLE' }, { authentication_policy: 'ON_INSTALL' },
+      { installation_policy: 'NOT_AVAILABLE' }, { authentication_policy: undefined }, { authentication_policy: 'UNKNOWN' },
+      { discoverability: 'PRIVATE' }, { discoverability: 'UNLISTED' },
+      { authentication_policy: 'ON_INSTALL', must_show_installation_interstitial: true },
+      { authentication_policy: 'ON_INSTALL', release: { ...release, app_ids: ['other'] } },
+      { release: { ...release, skills: [{ ...release.skills[0], status: 'DISABLED' }] } },
       { scope: 'USER' }, { must_show_installation_interstitial: true },
       { release: { ...release, interface: { developer_name: 'other' } } },
       { release: { ...release, app_ids: ['other'] } }, { release: { ...release, hooks: ['hook'] } },
@@ -2562,7 +2628,8 @@ describe('personal SVG & 3D Design: fixed, public, read-only projections', () =>
     assert.ok(ctx.calls.every(url => url.endsWith(id)))
     for (const patch of [
       { plugin_id: 'other' }, { name: 'other' }, { skill_md_contents: 'https://example.invalid/?signature=private' },
-      { skill_md_contents: 'x'.repeat(600_000) },
+      { status: 'DISABLED' }, { enabled: false }, { disabled_reason: 'plan_not_eligible' },
+      { skill_md_contents: '图'.repeat(22_000) }, { skill_md_contents: 'x'.repeat(600_000) },
     ]) {
       ctx.result.skill = { ...skill, ...patch }
       assert.equal((await ctx.get(id + '/skills/design')).status, 403)
