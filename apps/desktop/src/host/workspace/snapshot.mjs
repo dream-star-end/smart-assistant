@@ -1,8 +1,10 @@
 import { execFile as defaultExecFile } from 'node:child_process'
+import { realpath } from 'node:fs/promises'
+import path from 'node:path'
 
-function runGit(execFile, args) {
+function runGit(execFile, args, env) {
   return new Promise((resolve) => {
-    execFile('git', args, { timeout: 8_000, windowsHide: true }, (error, stdout, stderr) => {
+    execFile('git', args, { timeout: 8_000, windowsHide: true, env }, (error, stdout, stderr) => {
       if (error && (error.code === 'ENOENT' || error.code === 127)) {
         resolve({ ok: false, warning: 'git-not-found', stdout: '', stderr: String(stderr || '') })
         return
@@ -32,14 +34,28 @@ export async function snapshotWorkspace(workspacePath, options = {}) {
   }
   const execFile = options.execFile || defaultExecFile
   const now = options.now || (() => new Date())
-  const git = (args) => runGit(execFile, ['-C', workspacePath, ...args])
+  // Never discover the parent repository or borrow the launching shell's refs.
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) {
+    if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(key)) delete env[key]
+  }
+  const git = (args) => runGit(execFile, ['-C', workspacePath, '--git-dir=.git', ...args], env)
 
-  const inside = await git(['rev-parse', '--is-inside-work-tree'])
+  const inside = await git(['rev-parse', '--is-inside-work-tree', '--absolute-git-dir'])
   if (inside.warning === 'git-not-found') {
     return { ok: false, warning: 'git-not-found' }
   }
-  if (!inside.ok || inside.stdout !== 'true') {
+  const [inTree, gitDir] = inside.stdout.split(/\r?\n/)
+  if (!inside.ok || inTree !== 'true' || !gitDir) {
     return { ok: false, warning: 'not-a-git-repository' }
+  }
+  // A .git link may alias another checkout. Linked worktrees instead have
+  // their own worktrees/<name> metadata and remain supported.
+  if (path.basename(gitDir).toLowerCase() === '.git') {
+    const root = await realpath(workspacePath).catch(() => null)
+    if (!root || path.relative(path.join(root, '.git'), gitDir) !== '') {
+      return { ok: false, warning: 'not-a-git-repository' }
+    }
   }
 
   const beforeHead = await git(['rev-parse', 'HEAD'])
