@@ -558,6 +558,26 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
     return {"lines": lines, "nextNativeState": state, "immediateControlReplies": immediate}
 
 
+def _turn_error_code(error: Any) -> str:
+    """Mirror engineCodexError's deterministic tags, never relay provider prose or arbitrary codes."""
+    info = error.get("codexErrorInfo") if isinstance(error, dict) else None
+    if isinstance(info, dict):
+        tags = [key for key, value in info.items() if value is not False]
+        tags.extend(info.get(key) for key in ("type", "kind", "code"))
+    else:
+        tags = [info]
+    codes = set()
+    for tag in tags:
+        if not isinstance(tag, str):
+            continue
+        normalized = re.sub(r"[-_\s]+", "", tag).lower()
+        if normalized in ("usagelimitexceeded", "usagelimitreached"):
+            codes.add("RATE_LIMITED")
+        elif normalized == "modelnotfound":
+            codes.add("MODEL_NOT_FOUND")
+    return codes.pop() if len(codes) == 1 else "CODEX_TURN_FAILED"
+
+
 def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict[str, Any]:
     state = dict(native_state)
     frame = strict_json(raw_frame)
@@ -721,8 +741,13 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                     "itemType": str(itype or "unknown")[:120],
                 }
             )
-        elif itype == "contextCompaction" and method == "item/completed":
-            presentation.append({"kind": "compaction"})
+        elif itype == "contextCompaction":
+            if method == "item/completed":
+                state.pop("compacting", None)
+                presentation.append({"kind": "compaction"})
+            elif not state.get("compacting"):
+                state["compacting"] = True
+                presentation.append({"kind": "status", "code": "compacting"})
         elif itype == "mcpToolCall":
             if item.get("server") != BRIDGE_SERVER:
                 security_events.append(
@@ -821,8 +846,9 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
             "status": mapped,
         }
         if mapped == "error":
-            term_ev["errorCode"] = "CODEX_TURN_FAILED"
+            term_ev["errorCode"] = _turn_error_code(turn_obj.get("error"))
         security_events.append(term_ev)
+        state.pop("compacting", None)
         state["activeTurnId"] = None
 
     elif any(method == pfx or method.startswith(pfx) for pfx in DISALLOWED_NOTIFICATION_PREFIXES):
