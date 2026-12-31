@@ -492,35 +492,30 @@ export function ProcessDisclosure<T>({
       {/* 收起时不挂任何隐藏水合节点:>1 MiB 定位桩的正文只在展开(本层或阶段详情)后按原规则
           取——尾部直接取,其余进视口 600px 再取。此前收起态也会把首屏尾部的定位桩塞进 1px
           隐藏容器立即下载并整段渲染,看不见却付全部流量与解析成本。 */}
-      {(olderSteps || open) ? (
-          <div
-            className={open ? "oc-codex-rail oc-reveal relative mt-1.5 pb-1" : "oc-rail relative mt-1 space-y-0.5 pb-1"}
-            data-testid={open ? "process-stages" : "process-older-steps"}
-          >
-            {olderSteps ? <div className={open ? "pb-1" : "pb-1 pl-9"}>{olderSteps}</div> : null}
-            {open ? (
-              <ProcessStages
-                sections={sections}
-                active={active}
-                currentIndex={currentIndex}
-                live={live}
-                toolsSettled={toolsSettled}
-                runningFor={runningFor}
-                waiting={waiting}
-                waitingMs={waitingMs}
-                stepTimings={stepTimings}
-                lastItemKey={lastItemKey}
-                detailOpen={detailOpen}
-                setDetailOpen={setDetailOpen}
-                renderItem={renderItem}
-                keyOf={keyOf}
-                messagesOf={messagesOf}
-                onFirstTextPaint={onFirstTextPaint}
-                tokenUsageOf={tokenUsageOf}
-              />
-            ) : null}
-          </div>
-        ) : null}
+      {open ? (
+        <div className="oc-codex-rail oc-reveal relative mt-1.5 pb-1" data-testid="process-stages">
+          {olderSteps}
+          <ProcessStages
+            sections={sections}
+            active={active}
+            currentIndex={currentIndex}
+            live={live}
+            toolsSettled={toolsSettled}
+            runningFor={runningFor}
+            waiting={waiting}
+            waitingMs={waitingMs}
+            stepTimings={stepTimings}
+            lastItemKey={lastItemKey}
+            detailOpen={detailOpen}
+            setDetailOpen={setDetailOpen}
+            renderItem={renderItem}
+            keyOf={keyOf}
+            messagesOf={messagesOf}
+            onFirstTextPaint={onFirstTextPaint}
+            tokenUsageOf={tokenUsageOf}
+          />
+        </div>
+      ) : null}
     </section>
     </StepTimingContext.Provider>
   );

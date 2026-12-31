@@ -4,6 +4,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -37,64 +38,6 @@ import {
 } from "./types";
 import { captureLiveUnitsAnchor, paintViewportHeight } from "./viewportScrollEffects";
 
-type LiveUnitsAutoFillParams = {
-  liveHasMore: boolean;
-  liveAttention: "error" | "cap" | null;
-  setLiveUnitsAttention: Dispatch<SetStateAction<{ session?: string; kind: "error" | "cap" } | null>>;
-  archive: MessageListArchive | null | undefined;
-  sessionId: string | undefined;
-  requestedLiveCursorRef: MutableRefObject<string | null>;
-  liveAutoPagesRef: MutableRefObject<{ session?: string; count: number }>;
-  requestOlderLiveUnits: () =>
-    | false
-    | Promise<
-        | undefined
-        | {
-            ok?: boolean;
-            hasMore?: boolean;
-            error?: boolean;
-            inflight?: boolean;
-          }
-      >;
-};
-
-function useLiveUnitsAutoFillEffect(params: LiveUnitsAutoFillParams): void {
-  const {
-    liveHasMore, liveAttention, setLiveUnitsAttention, archive,
-    sessionId, requestedLiveCursorRef, liveAutoPagesRef, requestOlderLiveUnits,
-  } = params;
-  useEffect(() => {
-    if (!liveHasMore) {
-      if (liveAttention) setLiveUnitsAttention(null);
-      return;
-    }
-    if (liveAttention) return;
-    const cursor = archive?.liveUnitsCursor;
-    if (typeof cursor !== "string" || cursor.length === 0 || archive?.loading) return;
-    const mark = `${sessionId ?? ""}\0${cursor}`;
-    if (requestedLiveCursorRef.current === mark) return;
-    if (liveAutoPagesRef.current.count >= LIVE_UNITS_AUTO_PAGE_CAP) {
-      setLiveUnitsAttention({ session: sessionId, kind: "cap" });
-      return;
-    }
-    const pending = requestOlderLiveUnits();
-    if (pending === false) return;
-    requestedLiveCursorRef.current = mark;
-    liveAutoPagesRef.current.count += 1;
-    void pending.then((result) => {
-      if (!result || result.inflight || requestedLiveCursorRef.current !== mark) return;
-      if (result.error || result.ok === false) {
-        requestedLiveCursorRef.current = null;
-        setLiveUnitsAttention({ session: sessionId, kind: "error" });
-      }
-    });
-  }, [
-    liveHasMore, liveAttention, setLiveUnitsAttention,
-    archive?.liveUnitsCursor, archive?.loading, sessionId,
-    requestedLiveCursorRef, liveAutoPagesRef, requestOlderLiveUnits,
-  ]);
-}
-
 export type ArchiveAndLiveUnitsPagingParams = {
   archive: MessageListArchive | null | undefined;
   safeMessages: ChatMessage[];
@@ -113,10 +56,8 @@ export type ArchiveAndLiveUnitsPagingParams = {
   setWindowVersion: Dispatch<SetStateAction<number>>;
 };
 
-function useManualArchivePaging(
-  params: ArchiveAndLiveUnitsPagingParams,
-  archiveQueueTokenRef: MutableRefObject<number>,
-) {
+function useManualArchivePaging(params: ArchiveAndLiveUnitsPagingParams) {
+  const archiveQueueTokenRef = useRef(0);
   const {
     archive, safeMessages, pagingGeneration, processPaging, scrollParent,
     itemCountRef, startOverrideRef, pendingExpandCorrectionRef,
@@ -179,38 +120,58 @@ function useManualArchivePaging(
   return { legacyArchivedRemaining, hasOlderHistory, archiveQueued, requestOlderArchive, expandLocalWindow };
 }
 
-function useLiveUnitsAutoPaging(
-  params: ArchiveAndLiveUnitsPagingParams,
-  archiveQueueTokenRef: MutableRefObject<number>,
-) {
+const LIVE_STEPS_RETRY_DELAY_MS = 1_500;
+type LivePagePhase = "loading" | "backoff" | "retry" | "error" | "cap" | "manual" | "settled";
+
+function useLiveUnitsAutoPaging(params: ArchiveAndLiveUnitsPagingParams) {
   const {
     archive, processPaging, sessionId, scrollParent, followBottomRefBox,
     viewportPreserveLockRef, liveUnitsHoldRef, liveUnitsSettleRef, setWindowVersion,
   } = params;
-  const liveQueuedRef = useRef(false);
-  const [liveUnitsBusy, setLiveUnitsBusy] = useState(false);
-  const requestedLiveCursorRef = useRef<string | null>(null);
-  const liveAutoPagesRef = useRef<{ session?: string; count: number }>({ count: 0 });
-  const [liveUnitsAttention, setLiveUnitsAttention] = useState<{
-    session?: string;
-    kind: "error" | "cap";
-  } | null>(null);
-
   const liveHasMore = archive?.liveHasMoreBefore === true;
-  const liveAttention = liveUnitsAttention && liveUnitsAttention.session === sessionId
-    ? liveUnitsAttention.kind
-    : null;
-  if (liveAutoPagesRef.current.session !== sessionId) {
-    liveAutoPagesRef.current = { session: sessionId, count: 0 };
-  }
+  const cursor = liveHasMore ? archive.liveUnitsCursor : null;
+  // 流式刷新会重建 archive；只在会话、历史代次或游标变化时换页，旧页的提示不能跟过去。
+  const page = useMemo(() => ({ sessionId, processPaging, cursor }), [sessionId, processPaging, cursor]);
+  const [status, setStatus] = useState<{ page: typeof page; phase: LivePagePhase }>();
+  const phase = status?.page === page ? status.phase : null;
+  const pending = useRef<typeof page | null>(null);
+  const autoPages = useRef(0);
+  const mounted = useRef(false);
 
-  const requestOlderLiveUnits = useCallback(() => {
-    if (!archive?.onLoadOlderLiveUnits || !liveHasMore || archive.loading || liveQueuedRef.current) {
-      return false as const;
+  useEffect(() => {
+    mounted.current = true;
+    // 严格模式重放同一挂载时复用在途页；切换会话或更换历史代次才释放旧页。
+    if (pending.current?.processPaging !== processPaging || pending.current.sessionId !== sessionId) {
+      autoPages.current = 0;
+      pending.current = null;
+      if (liveUnitsHoldRef.current) {
+        liveUnitsHoldRef.current = null;
+        viewportPreserveLockRef.current = false;
+      }
     }
-    liveQueuedRef.current = true;
-    setLiveUnitsBusy(true);
-    const token = ++archiveQueueTokenRef.current;
+    return () => { mounted.current = false; };
+  }, [sessionId, processPaging, liveUnitsHoldRef, viewportPreserveLockRef]);
+
+  // 退避期间不占用滚动锚点。仅唤醒原页，由下方 effect 读取最新回调和归档忙态。
+  useEffect(() => {
+    if (phase !== "backoff") return;
+    const timer = window.setTimeout(() => {
+      setStatus((prev) => prev?.page === page ? { page, phase: "retry" } : prev);
+    }, LIVE_STEPS_RETRY_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [page, phase]);
+
+  const requestOlderLiveUnits = useCallback((mode: "auto" | "retry" | "manual") => {
+    if (!page.cursor || !archive?.onLoadOlderLiveUnits || archive.loading || pending.current === page) return;
+    if (mode === "auto") {
+      if (autoPages.current >= LIVE_UNITS_AUTO_PAGE_CAP) {
+        setStatus({ page, phase: "cap" });
+        return;
+      }
+      autoPages.current += 1;
+    }
+    pending.current = page;
+    setStatus({ page, phase: mode === "manual" ? "manual" : "loading" });
     const following = followBottomRefBox.current?.current === true;
     if (!following) viewportPreserveLockRef.current = true;
     liveUnitsHoldRef.current = {
@@ -218,50 +179,43 @@ function useLiveUnitsAutoPaging(
       epoch: processPaging.interactionVersion(),
       anchor: !following && scrollParent ? captureLiveUnitsAnchor(scrollParent) : null,
     };
-    return Promise.resolve(archive.onLoadOlderLiveUnits())
-      .then((result) => result ?? undefined)
-      .finally(() => {
-      if (archiveQueueTokenRef.current !== token) return;
-      const hold = liveUnitsHoldRef.current;
+    const settle = (failed: boolean) => {
+      if (!mounted.current || pending.current !== page) return;
+      pending.current = null;
+      liveUnitsSettleRef.current = liveUnitsHoldRef.current;
       liveUnitsHoldRef.current = null;
-      liveUnitsSettleRef.current = hold;
-      liveQueuedRef.current = false;
-      setLiveUnitsBusy(false);
+      const next = !failed ? "settled" : mode === "auto" ? "backoff" : "error";
+      setStatus((prev) => prev?.page === page ? { page, phase: next } : prev);
       setWindowVersion((value) => value + 1);
-    });
+    };
+    // useChatSocket 也会对已过期的响应返回 ok:false；只有明确的 error 才是加载失败。
+    void Promise.resolve(archive.onLoadOlderLiveUnits()).then(
+      (result) => settle(Boolean(result && !result.inflight && result.error)),
+      () => settle(true),
+    );
   }, [
-    archive, liveHasMore, scrollParent, processPaging, archiveQueueTokenRef,
-    followBottomRefBox, viewportPreserveLockRef, liveUnitsHoldRef, liveUnitsSettleRef, setWindowVersion,
+    archive, page, scrollParent, processPaging, followBottomRefBox,
+    viewportPreserveLockRef, liveUnitsHoldRef, liveUnitsSettleRef, setWindowVersion,
   ]);
 
-  useLiveUnitsAutoFillEffect({
-    liveHasMore, liveAttention, setLiveUnitsAttention, archive,
-    sessionId, requestedLiveCursorRef, liveAutoPagesRef, requestOlderLiveUnits,
-  });
+  useEffect(() => {
+    if (phase === null) requestOlderLiveUnits("auto");
+    else if (phase === "retry") requestOlderLiveUnits("retry");
+  }, [phase, requestOlderLiveUnits]);
 
-  const handleManualOlderLiveSteps = () => {
-    if (liveAttention === "error") {
-      requestedLiveCursorRef.current = null;
-      setLiveUnitsAttention(null);
-      return;
-    }
-    const pending = requestOlderLiveUnits();
-    if (pending === false) return;
-    void pending.then((result) => {
-      if (!result || result.inflight) return;
-      if (result.error || result.ok === false) {
-        setLiveUnitsAttention({ session: sessionId, kind: "error" });
-      }
-    });
+  const liveAttention: "error" | "cap" | null =
+    phase === "manual" || phase === "error" ? "error" : phase === "cap" ? "cap" : null;
+  return {
+    liveHasMore,
+    liveUnitsBusy: phase === "manual" || archive?.loading === true,
+    liveAttention,
+    handleManualOlderLiveSteps: () => requestOlderLiveUnits("manual"),
   };
-
-  return { liveHasMore, liveUnitsBusy, liveAttention, handleManualOlderLiveSteps };
 }
 
 export function useArchiveAndLiveUnitsPaging(params: ArchiveAndLiveUnitsPagingParams) {
-  const archiveQueueTokenRef = useRef(0);
-  const manual = useManualArchivePaging(params, archiveQueueTokenRef);
-  const live = useLiveUnitsAutoPaging(params, archiveQueueTokenRef);
+  const manual = useManualArchivePaging(params);
+  const live = useLiveUnitsAutoPaging(params);
   return { ...manual, ...live };
 }
 
