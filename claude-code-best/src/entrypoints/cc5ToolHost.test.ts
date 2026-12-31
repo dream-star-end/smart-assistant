@@ -4,11 +4,13 @@ import {
   applyCc5StandbyEnvOverrides,
   boundCc5ToolResultSize,
   createCc5ToolDispatcher,
+  isCc5AssistantOrchestratorEnv,
   isCc5ToolConcurrencySafe,
   isCc5ToolHostCommand,
   isCc5ToolHostStandbyCommand,
   parseCc5BindProfileRequest,
   parseCc5HostProfile,
+  selectCc5HostTools,
 } from './cc5ToolHost.js'
 
 const session = 'd71e4679-e7df-482a-a129-a998a8f51f7e'
@@ -787,4 +789,65 @@ test('bind_profile request parser and env override sanitizer enforce closed boun
   ]) {
     assert.throws(() => parseCc5BindProfileRequest(bad), /REJECTED/)
   }
+})
+
+test('assistant orchestrator strips native tools and lists all MCP tools eagerly without SearchExtraTools deadlock', () => {
+  const standbyEnv: NodeJS.ProcessEnv = {}
+  applyCc5StandbyEnvOverrides(
+    {
+      OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1',
+      ENABLE_SEARCH_EXTRA_TOOLS: 'false',
+      CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1',
+    },
+    standbyEnv,
+  )
+  assert.equal(isCc5AssistantOrchestratorEnv(standbyEnv), true)
+  assert.equal(standbyEnv.ENABLE_SEARCH_EXTRA_TOOLS, 'false')
+  assert.equal(isCc5AssistantOrchestratorEnv({}), false)
+
+  const assembled = [
+    { name: 'Bash', isMcp: false },
+    { name: 'Read', isMcp: false },
+    { name: 'Agent', isMcp: false },
+    { name: 'SearchExtraTools', isMcp: false },
+    { name: 'ExecuteExtraTool', isMcp: false },
+    { name: 'mcp__openclaude-memory__assistant_cluster_get', isMcp: true },
+    { name: 'mcp__openclaude-memory__assistant_cluster_mutate', isMcp: true },
+    { name: 'mcp__openclaude-memory__assistant_cluster_operate', isMcp: true },
+    { name: 'mcp__openclaude-memory__assistant_dispatch_async', isMcp: true },
+    { name: 'mcp__openclaude-memory__assistant_worker_status', isMcp: true },
+  ]
+  const isDeferred = (t: { readonly name: string; readonly isMcp?: boolean }) => t.isMcp === true
+
+  const orch = selectCc5HostTools(assembled, {
+    assistantOrchestrator: true,
+    toolSearch: false,
+    isDeferredTool: isDeferred,
+    searchToolName: 'SearchExtraTools',
+  })
+  assert.deepEqual(
+    orch.tools.map(t => t.name),
+    [
+      'mcp__openclaude-memory__assistant_cluster_get',
+      'mcp__openclaude-memory__assistant_cluster_mutate',
+      'mcp__openclaude-memory__assistant_cluster_operate',
+      'mcp__openclaude-memory__assistant_dispatch_async',
+      'mcp__openclaude-memory__assistant_worker_status',
+    ],
+  )
+  assert.deepEqual(
+    orch.listedTools.map(t => t.name),
+    orch.tools.map(t => t.name),
+  )
+
+  const normal = selectCc5HostTools(assembled, {
+    assistantOrchestrator: false,
+    toolSearch: true,
+    isDeferredTool: isDeferred,
+    searchToolName: 'SearchExtraTools',
+  })
+  assert.deepEqual(
+    normal.listedTools.map(t => t.name),
+    ['Bash', 'Read', 'SearchExtraTools', 'ExecuteExtraTool'],
+  )
 })

@@ -172,3 +172,42 @@ test('invalid settings, corrupt manifest and missing required native tools block
     assert.deepEqual(await readdir(workspaceDir), [])
   }
 })
+
+test('remote tool lane env isolates assistant orchestrator and forwards eager MCP flags via standby bind', async t => {
+  const { registerAssistantOrchestratorChecker } = await import('../engine/assistantOrchestratorHook.js')
+  const { computeStandbyEnvOverrides } = await import('../execEnv/remoteToolHost.js')
+  const { buildStandbyBaseEnv } = await import('../execEnv/remoteToolHostPool.js')
+  const { workspaceDir } = await fixture(t)
+  const orchKey = 'agent:main:webchat:dm:web-assistant-remote-1'
+  const normalKey = 'agent:main:webchat:dm:web-normal-remote-1'
+  registerAssistantOrchestratorChecker(key => key === orchKey)
+  t.after(() => registerAssistantOrchestratorChecker(null))
+
+  const baseCommon = {
+    promptOnly: false,
+    refreshMcpCaller() {},
+    async refreshBrokerHook() {},
+    revokeBrokerHook() {},
+    cleanup() {},
+    build: async () => ({ mcpConfigFile: '/tmp/mcp.json', settingsFile: '/tmp/settings.json' }),
+  }
+  const orchLane = await prepareLaneToolContext({
+    ...baseCommon,
+    opts: { config, agentId: 'main', agentBaseDir: workspaceDir, sessionKey: orchKey },
+  })
+  assert.equal(orchLane.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR, '1')
+  assert.equal(orchLane.env.ENABLE_SEARCH_EXTRA_TOOLS, 'false')
+  assert.equal(orchLane.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL, '1')
+
+  const overrides = computeStandbyEnvOverrides(buildStandbyBaseEnv({}), orchLane.env)
+  assert.equal(overrides.OPENCLAUDE_ASSISTANT_ORCHESTRATOR, '1')
+  assert.equal(overrides.ENABLE_SEARCH_EXTRA_TOOLS, 'false')
+  assert.equal(overrides.CLAUDE_CODE_DISABLE_ADVISOR_TOOL, '1')
+
+  const normalLane = await prepareLaneToolContext({
+    ...baseCommon,
+    opts: { config, agentId: 'main', agentBaseDir: workspaceDir, sessionKey: normalKey },
+  })
+  assert.equal(normalLane.env.OPENCLAUDE_ASSISTANT_ORCHESTRATOR, undefined)
+  assert.equal(normalLane.env.ENABLE_SEARCH_EXTRA_TOOLS, undefined)
+})

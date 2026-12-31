@@ -1086,8 +1086,36 @@ test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatT
     swarmMcpKey: '',
     agentToolsets: ['a', 'b'],
   })
+  const fpOrch = computeLaneToolCatalogFingerprint({
+    supportsVision: true,
+    swarmMcpKey: '',
+    agentToolsets: ['a', 'b'],
+    assistantOrchestrator: true,
+  })
   assert.equal(fpA, fpB, 'toolsets order should normalize identically')
   assert.notEqual(fpA, fpC, 'vision change must invalidate fingerprint')
+  assert.notEqual(fpA, fpOrch, 'assistant orchestrator mode flip must invalidate fingerprint')
+
+  const { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS } = await import('@openclaude/protocol')
+  const { cc5ToolNamingNotice } = await import('../../execEnv/remoteToolCatalog.js')
+  const orchCatalog = compileCc5ToolCatalog(
+    ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS.map((name) => ({
+      name: `mcp__openclaude-memory__${name}`,
+      description: `tool ${name}`,
+      inputSchema: { type: 'object' },
+    })),
+  )
+  const orchValues = new Set(Object.values(orchCatalog.clientNameByRemoteName))
+  assert.equal(orchValues.has('mcp__openclaude-memory__assistant_cluster_get'), true)
+  assert.equal(orchValues.has('mcp__openclaude-memory__assistant_cluster_mutate'), true)
+  assert.equal(orchValues.has('mcp__openclaude-memory__assistant_cluster_operate'), true)
+  assert.equal(orchValues.has('SearchExtraTools'), false)
+  assert.equal(orchValues.has('ExecuteExtraTool'), false)
+  const orchNotice = cc5ToolNamingNotice(orchCatalog, '/tmp')
+  assert.equal(orchNotice.includes('SearchExtraTools'), false)
+  assert.equal(orchNotice.includes('ExecuteExtraTool'), false)
+  assert.match(orchNotice, /mcp__openclaude-memory__assistant_cluster_get/)
+  assert.match(orchNotice, /mcp__openclaude-memory__assistant_cluster_operate/)
 
   const compiled = compileCc5ToolCatalog([
     { name: 'Read', description: 'Read file', inputSchema: { type: 'object' } },

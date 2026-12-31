@@ -8,6 +8,7 @@ import type { Cc5HostProfile } from '../../execEnv/remoteToolCatalog.js'
 import type { LearningContextPaths } from '../../learningContextBuilder.js'
 import { CCB_PLATFORM_DISALLOWED_TOOLS, type SubprocessRunnerOpts } from '../../subprocessSpawnConfig.js'
 import { systemHelpEnvironment } from '../../contracts/engineSystemHelp.js'
+import { isRegisteredAssistantOrchestrator } from '../assistantOrchestratorHook.js'
 
 export function buildRemoteToolLaneEnv(input: {
   opts: SubprocessRunnerOpts
@@ -25,6 +26,10 @@ export function buildRemoteToolLaneEnv(input: {
   }
 } {
   const laneEnv = remoteToolLaneInheritance()
+  const assistantOrchestrator = isRegisteredAssistantOrchestrator(input.opts.sessionKey)
+  if (!assistantOrchestrator) {
+    Reflect.deleteProperty(laneEnv, 'OPENCLAUDE_ASSISTANT_ORCHESTRATOR')
+  }
   Object.assign(laneEnv, {
     OC_SESSION_KEY: input.opts.sessionKey,
     OPENCLAUDE_SESSION_KEY: input.opts.sessionKey,
@@ -36,6 +41,13 @@ export function buildRemoteToolLaneEnv(input: {
     IS_SANDBOX: '1',
     CLAUDE_CODE_DISABLE_CRON: '1',
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    ...(assistantOrchestrator
+      ? {
+          ENABLE_SEARCH_EXTRA_TOOLS: 'false',
+          OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1',
+          CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1',
+        }
+      : {}),
   })
   return {
     env: laneEnv,

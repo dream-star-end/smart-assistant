@@ -15,6 +15,7 @@ import {
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { TurnParams } from '../engine/engineAdapter.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
+import { isRegisteredAssistantOrchestrator } from '../engine/assistantOrchestratorHook.js'
 import { createLogger } from '../logger.js'
 import { promptPrivacyFingerprint } from '../contracts/enginePromptPrivacy.js'
 import type { IntelligentUiApplied } from '../promptSlots.js'
@@ -357,6 +358,7 @@ export class RemoteContainerLane {
       supportsVision,
       swarmMcpKey: this.currentRemoteSwarmMcpKey(),
       agentToolsets: this.opts.agentToolsets,
+      assistantOrchestrator: isRegisteredAssistantOrchestrator(this.opts.sessionKey),
     })
     return this.currentComputerPort() ? `${fingerprint}|desktop-computer` : fingerprint
   }
