@@ -3,11 +3,10 @@
 # slot service as fd 3 (sd_listen_fds). A deploy starts the idle slot, waits for its private
 # health port, then closes the old slot's listener and lets its service drain in the background,
 # so new container calls never meet a closed port. 172.31.0.1 lives on a Docker bridge: start
-# after Docker and allow binding before the address exists.
+# early with FreeBind. The socket precedes sockets.target and must not wait on network or Docker
+# (ordered after basic.target). The service owns those dependencies and receives the bound FD.
 [Unit]
 Description=OpenClaude v5 Egress shared listener (slot %i)
-After=network.target docker.service
-Wants=docker.service
 Conflicts=openclaude-v5-egress.service
 
 [Socket]

@@ -1092,6 +1092,7 @@ case "${exe} $*" in *"$POISON"*) exit 41;; esac
   const body = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts["test:v5:ops"];
   const cache = "python3 scripts/__tests__/v5CommercialLocalGateCache.test.py";
   const recovery = [
+    "python3 scripts/__tests__/v5CommercialEgressBoot.test.py",
     "python3 scripts/__tests__/v5CommercialEgressRecovery.test.py",
     "node --import tsx --test scripts/__tests__/v5-selfhost-chat-ingress.test.mjs",
     "node --test scripts/__tests__/v5ValidationJourney.test.mjs scripts/__tests__/v5ValidationScopeShell.test.mjs",
