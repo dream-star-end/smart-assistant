@@ -281,6 +281,8 @@ export type ChatMessage = {
   _source?: "server" | "local";
   /** Applied from GET view=units; prepend-dedupe key is `id`. */
   _liveUnit?: boolean;
+  /** Bounds of a folded text unit, NOT proof that it contains every intervening delta. */
+  _liveTextSpan?: { first: number; last: number };
   _payloadRef?: { recordId: string; streamKey: string; frameSeq: number; sha256?: string };
   preview?: string;
   /**

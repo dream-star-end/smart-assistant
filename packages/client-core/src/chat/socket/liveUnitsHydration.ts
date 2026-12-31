@@ -100,9 +100,13 @@ export function resetOwnerLocalRowsInSession(
       preserveStreamingPointer,
     ),
   );
+  // An in-flight pointer can exist before its row is published. Keep that
+  // pointer, but never keep writing to a hydrated thought removed by reset.
   if (!preserveStreamingPointer) {
     sess._streamingAssistant =
       streamingAssistant && sess.messages.includes(streamingAssistant) ? streamingAssistant : null;
+  }
+  if (!preserveStreamingPointer || streamingThinking?._liveUnit) {
     sess._streamingThinking =
       streamingThinking && sess.messages.includes(streamingThinking) ? streamingThinking : null;
   }
@@ -111,7 +115,11 @@ export function resetOwnerLocalRowsInSession(
   rebuildIndexes(sess);
 }
 
-function deduplicateLocalRowsAgainstIncomingUnits(sess: ChatSession, units: LiveUnit[]): void {
+function deduplicateLocalRowsAgainstIncomingUnits(
+  sess: ChatSession,
+  units: LiveUnit[],
+  olderPackThrough?: number,
+): void {
   const incomingIds = new Set<string>();
   const incomingBlockIds = new Set<string>();
   for (const unit of units) {
@@ -122,7 +130,15 @@ function deduplicateLocalRowsAgainstIncomingUnits(sess: ChatSession, units: Live
   }
   sess.messages = sess.messages.filter((message) => {
     if (message._source === "server" || typeof message._turnTapeId === "string") return true;
-    if (incomingIds.has(message.id)) return false;
+    if (incomingIds.has(message.id)) {
+      // The snapshot can win the race, too. The same-stream resume cursor
+      // stays at max(local, pack); replacing a newer row would lose its tail
+      // permanently because catch-up deltas below that cursor are ignored.
+      return olderPackThrough !== undefined &&
+        (message.role === "assistant" || message.role === "thinking") &&
+        ((message._payloadRef?.frameSeq ?? 0) > olderPackThrough ||
+          Object.keys(message._appliedFrameSeqs ?? {}).some((key) => Number(key) > olderPackThrough));
+    }
     if (typeof message.blockId === "string" && incomingBlockIds.has(message.blockId)) return false;
     return true;
   });
@@ -155,7 +171,9 @@ export function applyLiveUnitsToSession(
       ctx.resetOwnerLocalRows(sess, resetClientMessageIds, liveProcessOwnersFromUnits(units));
     }
   } else {
-    deduplicateLocalRowsAgainstIncomingUnits(sess, units);
+    const olderPack = resume?.streamKey && resume.streamKey === sess._snapshotStream?.streamKey &&
+      getFrameSeqCursor(sess._lastFrameSeqByKey, sess._lastFrameSeq, resume.sessionKey) > resume.frameSeq;
+    deduplicateLocalRowsAgainstIncomingUnits(sess, units, olderPack ? resume.frameSeq : undefined);
   }
   sess.messages = prependLiveUnitMessages(sess.messages, mapped);
   restoreLiveUnitStreamingState(sess, units);
@@ -288,6 +306,38 @@ function advanceDurableJournalCursorForRecord(
   });
 }
 
+/**
+ * A full owner rebuild may follow a view=units hydration queued ahead of it.
+ * The retained streaming row is then cumulative, not a raw row with an exact
+ * per-frame fence. Rebuild it from the journal in order (including any holes
+ * or truncated previews), rather than appending replayed deltas to its body.
+ * Never discard the prefix for a tail-only page or a different message.
+ */
+function releaseReplayedTextUnit(
+  sess: ChatSession,
+  owners: readonly string[],
+  frames: readonly DurableLiveFrame[],
+): void {
+  const row = sess._streamingAssistant;
+  const span = row?._liveTextSpan;
+  const owner = row?._turnOwnerId ?? row?._clientMessageId;
+  if (!row || !span || !owner || !owners.includes(owner) || isFrozenLiveTarget(row)) return;
+  const stream = row._payloadRef?.streamKey ?? sess._snapshotStream?.streamKey;
+  let sawStart = false;
+  for (const { payload, streamKey, clientMessageId } of frames) {
+    if (!isOutboundFrame(payload) || payload.type !== "outbound.message" || payload.peer?.id !== sess.id) continue;
+    if ((payload.clientMessageId ?? clientMessageId) !== owner || payload.cronJob) continue;
+    if (!Array.isArray(payload.blocks) || !payload.blocks.some(
+      (b) => b?.kind === "text" && !b.parentToolUseId && (!b.messageId || b.messageId === row.id),
+    )) continue;
+    if (payload.frameSeq === span.first) sawStart = true;
+    if ((stream && streamKey !== stream) || (sawStart && payload.frameSeq === span.last)) {
+      sess._streamingAssistant = null;
+      return;
+    }
+  }
+}
+
 export function applyDurableLiveFramesToSession(
   ctx: SocketCtx,
   sessId: string,
@@ -299,6 +349,7 @@ export function applyDurableLiveFramesToSession(
   if (!sess) return;
   const preReset = sess.messages.slice();
   if (resetClientMessageIds.length > 0) {
+    releaseReplayedTextUnit(sess, resetClientMessageIds, frames);
     resetSessionKeysForRebuildFrames(ctx, sess, frames);
     ctx.resetOwnerLocalRows(sess, resetClientMessageIds, liveProcessOwnersFromFrames(frames));
   }
