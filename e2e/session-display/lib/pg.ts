@@ -61,6 +61,27 @@ function sqlText(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+/** Fresh, single-turn session. A replay creating a second dispatch must not pass by picking the latest. */
+export function readReconcileDispatch(userId: string, sessionId: string) {
+  if (!/^[1-9][0-9]*$/.test(userId)) throw new Error('[pg] invalid reconcile user id');
+  const rows: Array<{
+    id: string; attempt: number; model: string; status: string; outcome: string | null; finalized: boolean;
+  }> = JSON.parse(queryScalar(`
+    SELECT COALESCE(json_agg(row_to_json(x)), '[]')::text FROM (
+      SELECT d.dispatch_id::text AS id, d.attempt_no AS attempt, d.model, d.status, d.outcome,
+             EXISTS (
+               SELECT 1 FROM client_session_turn_tapes t
+                WHERE t.session_id=d.session_id AND t.dispatch_id=d.dispatch_id
+                  AND t.attempt_no=d.attempt_no AND t.finalized_at IS NOT NULL
+             ) AS finalized
+        FROM turn_dispatches d
+       WHERE d.user_id=${userId} AND d.session_id=${sqlText(sessionId)}
+    ) x
+  `));
+  if (rows.length > 1) throw new Error('[pg] duplicate dispatch after reload');
+  return rows[0] ?? null;
+}
+
 /** 发布门最终权威：该用例 exact session 产生了 turn，且每个 durable dispatch 都是固定模型。 */
 export function assertSessionDispatchModel(userId: string, sessionId: string, model: string): void {
   if (!/^[1-9][0-9]*$/.test(userId)) throw new Error(`[pg] invalid user id ${userId}`);
