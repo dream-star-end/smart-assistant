@@ -46,7 +46,7 @@ import {
   type PreparedLocalFallbackTransport,
 } from "../userChatBridgeRemotePoolSeal.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
-import { resolveTurnExecution } from "./authorityCatalog.js";
+import { descriptorForSelectedBackend, resolveTurnExecution } from "./authorityCatalog.js";
 import {
   beginCronOriginClaim,
   ensureDispatchHeartbeat,
@@ -287,6 +287,7 @@ export function signAuthorityBundle(
   authorityTurnId?: string,
   executionBackend?: RemoteExecutionBackend,
   poolMigration?: AuthorityPoolMigrationGrant,
+  verifiedVision?: RemoteExecutionBackend,
 ): ModelAuthorityBundle {
   if (
     ctx.authorityDeps === undefined ||
@@ -301,7 +302,7 @@ export function signAuthorityBundle(
     connectionChallenge: ctx.containerChallenge,
     canonicalModel: exec.canonicalModel,
     engine: exec.engine,
-    executionDescriptor: exec.descriptor,
+    executionDescriptor: descriptorForSelectedBackend(exec, executionBackend, verifiedVision),
     auxModels: executionBackend ? [] : exec.auxModels,
     ...(executionBackend ? { executionBackend } : {}),
     ...(poolMigration ? { poolMigration } : {}),
@@ -433,8 +434,8 @@ export interface SealAuthorityFieldsArgs {
   onLocalFallbackCommitted?: (h: LocalFallbackCommittedHandle) => void;
 }
 
-// The gateway also validates raw native fields. Downgrade before Persistent admission
-// and again at signing in case placement or the enriched frame changed.
+// Drop only out-of-scope carryover (e.g. automatic recovery). A valid interactive
+// request that loses a capability after selection must not follow this path.
 export function shouldDropRemoteCodexEffort(frame: Readonly<Record<string, unknown>>): boolean {
   if (frame.effortLevel !== 'ultra' && frame.effortLevel !== 'persistent') return false
   const content = frame.content as { imageEdit?: unknown; recovery?: { automatic?: unknown } } | undefined
@@ -457,7 +458,9 @@ export function withRemoteCodexTurnOptions(
       exec.upstreamModelId !== base || frame.model !== exec.canonicalModel) return null;
   if (shouldDropRemoteCodexEffort(frame)) return exec
   const native = frame.effortLevel === 'ultra' || frame.effortLevel === 'persistent' ? frame.effortLevel : null
-  if (native && !options[native]) return exec
+  // The picker clears unsupported preferences before sending. An exact native
+  // option still on an eligible wire turn is a requirement, not a suggestion.
+  if (native && !options[native]) return null
   const tier = resolveEffectiveTurnServiceTier({
     model: exec.canonicalModel, serviceTier: frame.serviceTier,
     agentId: typeof frame.agentId === "string" ? frame.agentId : "main",
@@ -508,7 +511,8 @@ export async function sealAuthorityFieldsOrReject(
     });
     const admitted = options && withRemoteCodexTurnOptions(exec, frame, options);
     if (!admitted || ctx.cleaned) {
-      return reject("MODEL_NOT_AVAILABLE", "当前远端模型无法执行所选参数，请刷新模型列表后重试。", "remote_codex_option_unavailable");
+      const option = frame.effortLevel === 'ultra' ? 'Ultra' : frame.effortLevel === 'persistent' ? '持续模式' : '所选速度'
+      return reject("MODEL_NOT_AVAILABLE", `当前远端模型暂时无法使用${option}，本轮未启动。请刷新模型列表后重试。`, "remote_codex_option_unavailable");
     }
     // An unchanged execution has no native option bound: ordinary fallback is safe.
     advancedRemoteCodex = admitted !== exec
@@ -549,6 +553,8 @@ export async function sealAuthorityFieldsOrReject(
   const isDesktop = Boolean(ctx.endpoint?.desktop);
   const desktopPublicKeyring = isDesktop ? ctx.authorityDeps?.signer?.publicKeyringEnv() : undefined;
   const prepareLocal = isDesktop ? undefined : args.prepareLocalFallbackTransport
+  let verifiedVision: RemoteExecutionBackend | undefined;
+  const selectBackend = deps.cc5BackendSelector;
   const sealed = await resolveRemotePoolBackendAndSeal({
     uid: Number(ctx.uid),
     containerId: ctx.containerId,
@@ -565,7 +571,9 @@ export async function sealAuthorityFieldsOrReject(
     ...(isDesktop ? { isDesktop: true } : {}),
     ...(desktopPublicKeyring ? { publicKeyring: desktopPublicKeyring } : {}),
     log: args.log,
-    cc5BackendSelector: deps.cc5BackendSelector,
+    cc5BackendSelector: selectBackend && exec.legacyCodexVisionTwin
+      ? input => selectBackend({ ...input, onVerifiedVision: backend => { verifiedVision = backend; } })
+      : selectBackend,
     crossPoolFallbackSelector: isDesktop || advancedRemoteCodex ? undefined : deps.crossPoolFallbackSelector,
     returnToRemoteGrantResolver: deps.returnToRemoteGrantResolver,
     forcedLocalMigrationResolver: isDesktop || advancedRemoteCodex ? undefined : deps.forcedLocalMigrationResolver,
@@ -588,7 +596,7 @@ export async function sealAuthorityFieldsOrReject(
       : undefined,
     readEpochAtSign: ctx.readEpochAtSign,
     signAuthorityBundle: (ex, brId, atId, eb, pm) =>
-      signAuthorityBundle(ctx, ex, brId, atId, eb, pm),
+      signAuthorityBundle(ctx, ex, brId, atId, eb, pm, verifiedVision),
     reject,
   })
   return sealed && dropNative ? { ...sealed, ...clearedOptions } : sealed

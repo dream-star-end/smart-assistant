@@ -67,6 +67,7 @@ export function __createNonRootRemoteLaneRuntimeForTests(input: {
   return createNonRootRemoteLaneRuntimeWithOwnership({ ...input, ownership: DEFAULT_LANE_OWNERSHIP })
 }
 
+export { selectedLaneBackend } from './remotePool/laneRuntime.js'
 export {
   CC5_CONTAINER_MOUNT,
   REMOTE_LANE_PEER_RELEASE_UNPROVEN,

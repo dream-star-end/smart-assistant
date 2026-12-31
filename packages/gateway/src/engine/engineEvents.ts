@@ -254,7 +254,11 @@ export type EngineContentEvent =
  * tool.called 指标),sessionManager 在 _runOneTurn 里就地消费,不进 outbound 流。
  */
 export type EngineEvent =
-  | EngineContentEvent
+  | Exclude<EngineContentEvent, { kind: 'call_usage' }>
+  | (Extract<EngineContentEvent, { kind: 'call_usage' }> & {
+      /** Internal only: still account for this call, but a newer prompt was already observed. */
+      readonly preserveContextWatermark?: true
+    })
   | { kind: 'tool_use_detected'; tool: DetectedToolUse }
   | { kind: 'tool_result_detected'; result: DetectedToolResult }
 

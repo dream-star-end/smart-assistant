@@ -158,6 +158,26 @@ test('malformed, legacy and misplaced profiles cannot fall through to normal ini
     assert.throws(() => isCc5ToolHostCommand(args), /REJECTED/)
 })
 
+test('only an advisor parent lists the connected platform consult tool eagerly', () => {
+  const config = parseCc5HostProfile({ ...profile, advisorParent: true })
+  assert.equal(config.advisorParent, true)
+  for (const invalid of [false, 'true', 1, null]) {
+    assert.throws(() => parseCc5HostProfile({ ...profile, advisorParent: invalid }), /REJECTED/)
+  }
+  const consult = { name: 'mcp__openclaude-memory__consult_advisor', isMcp: true }
+  const other = { name: 'mcp__other__consult_advisor', isMcp: true }
+  const search = {
+    toolSearch: true,
+    assistantOrchestrator: false,
+    isDeferredTool: () => true,
+    searchToolName: 'SearchExtraTools',
+  }
+  const advisor = { ...search, advisorParent: config.advisorParent }
+  assert.deepEqual(selectCc5HostTools([consult, other], advisor).listedTools, [consult])
+  assert.deepEqual(selectCc5HostTools([other], advisor).listedTools, [])
+  assert.deepEqual(selectCc5HostTools([consult, other], search).listedTools, [])
+})
+
 test('the host profile is closed, versioned and absolute', () => {
   assert.deepEqual(parseCc5HostProfile(profile), profile)
   assert.deepEqual(

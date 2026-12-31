@@ -144,6 +144,13 @@ describe('OCV5-915 P3-1: UnifiedPlacementRouter Selection, Parity Gate & Billing
         requiredCapabilities: { reasoningEffort: 'max', serviceTier },
       })
     assert.equal(admits(pro), true)
+    const profile = { reg, canonicalModel, upstreamModelId: model, probeSnapshot: pro }
+    assert.equal(doesRemoteProfileSatisfyCapabilities({
+      ...profile, requiredCapabilities: { readOnly: true, consultTurn: true },
+    }), true)
+    assert.equal(doesRemoteProfileSatisfyCapabilities({
+      ...profile, requiredCapabilities: { hermeticNoTools: true },
+    }), false)
     assert.equal(admits({ ...pro, planType: 'plus' }, 'fast'), true)
     assert.equal(admits({ ...pro, planType: 'plus' }), false)
     assert.equal(admits({ ...pro, cliVersion: '0.169.9' }, 'fast'), false)

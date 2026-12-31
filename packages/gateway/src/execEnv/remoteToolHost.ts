@@ -145,6 +145,7 @@ export function computeStandbyEnvOverrides(
 async function writeHostProfileAsync(profilePath: string, profile: Cc5HostProfile): Promise<void> {
   const body = JSON.stringify({
     version: 1,
+    ...(profile.advisorParent ? { advisorParent: true } : {}),
     cwd: profile.cwd,
     mcpConfigPath: profile.mcpConfigPath,
     settingsPath: profile.settingsPath,

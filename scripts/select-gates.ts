@@ -504,6 +504,7 @@ export const GATE_RULES: GateRule[] = [
     comment: "OCV5-847/849/859/947/1193: 改动治理快门脚本或并发调度器自身时跑整条秒级只读 check:governance:fast。",
     match: (f) =>
       f === "scripts/run-governance-fast.ts" ||
+      f === "scripts/check-pool-behavior.ts" ||
       f === "scripts/check-ddl-audit-premerge.ts" ||
       f === "scripts/check-docs-links.ts" ||
       f === "scripts/check-ui-hard-gates.ts" ||

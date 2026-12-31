@@ -4,6 +4,7 @@
  * active turn poll loop, concurrent tool pump, and broker/host tool delivery.
  */
 import {
+  isRemoteDriverChildSessionKey,
   remoteCodexBaseId,
   remoteCanonicalSha256,
   type AuthorityKeyring,
@@ -14,6 +15,8 @@ import {
   type RemotePendingToolRequest,
 } from '@openclaude/protocol'
 import type { TurnParams } from '../engine/engineAdapter.js'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../contracts/engineCollaboration.js'
+import type { RemoteConsultBinding } from '../callerIdentity.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import {
   isAllowedInReadOnlyTurn,
@@ -78,16 +81,18 @@ export interface LaneToolCatalogFingerprintInput {
   readonly assistantOrchestrator?: boolean
 }
 
+/** Preserve toolset boundaries: a single name may contain a comma. */
+export function laneToolsetsKey(toolsets: readonly string[] | undefined): string {
+  return JSON.stringify([...(toolsets ?? [])].sort())
+}
+
 /** Deterministic cache key for container-side ToolHost + compiled `Cc5ToolCatalog` reuse. */
 export function computeLaneToolCatalogFingerprint(
   input: LaneToolCatalogFingerprintInput,
 ): string {
   const visionFlag =
     input.supportsVision === true ? '1' : input.supportsVision === false ? '0' : 'u'
-  const toolsetsKey =
-    Array.isArray(input.agentToolsets) && input.agentToolsets.length > 0
-      ? [...input.agentToolsets].sort().join(',')
-      : ''
+  const toolsetsKey = laneToolsetsKey(input.agentToolsets)
   const orchestratorFlag = input.assistantOrchestrator ? '1' : '0'
   return `v:${visionFlag}|s:${input.swarmMcpKey}|t:${toolsetsKey}|o:${orchestratorFlag}`
 }
@@ -186,6 +191,7 @@ export interface ValidatedLaneTurnSubmission {
   readonly payload: ModelAuthorityPayload
   readonly prompt: string
   readonly readOnly: boolean
+  readonly consult?: Readonly<RemoteConsultBinding>
   readonly codexTurnEffort?: 'ultra' | 'persistent'
   readonly serviceTier?: 'standard' | 'fast' | 'ultrafast'
   readonly content?: readonly RemoteDriverTurnContentBlock[]
@@ -194,6 +200,7 @@ export interface ValidatedLaneTurnSubmission {
 export function validateLaneTurnSubmission(input: {
   readonly params: TurnParams
   readonly hermeticNoTools?: boolean
+  readonly parent?: Pick<EngineCreateOpts, 'agentId' | 'sessionKey' | 'delegationDepth' | 'advisorExecutionLock'>
   readonly failure?: Error
   readonly isStopping: boolean
   readonly keyring: AuthorityKeyring
@@ -201,10 +208,23 @@ export function validateLaneTurnSubmission(input: {
   readonly backend: RemoteDriverExecutionBackend
   readonly seenAuthorityTurnIds: Set<string>
 }): ValidatedLaneTurnSubmission {
-  remotePoolNeed(
-    !input.params.consultTurn && !input.hermeticNoTools,
-    'REMOTE_READ_ONLY_OR_CONSULT_UNSUPPORTED',
-  )
+  // V4 never runs a locked/no-tools advisor child. A top-level parent can
+  // request consultation only through the local, authenticated ToolHost.
+  remotePoolNeed(!input.hermeticNoTools && !input.parent?.advisorExecutionLock, 'REMOTE_ADAPTER_PROFILE_UNSUPPORTED')
+  const { consultTurn } = input.params
+  if (consultTurn !== undefined) {
+    const parent = input.parent
+    remotePoolNeed(
+      parent && parent.sessionKey === input.binding.sessionKey &&
+        REMOTE_DRIVER_CONTRACT.authorityCapabilities[input.binding.authorityEngine]?.supportsAdvisor === true &&
+        !input.params.collabAgentPolicy && !input.params.antigravitySwarmCompaction?.swarmMode &&
+        isTopLevelCollabAgent(parent.agentId) && isTopLevelInteractiveSessionKey(parent.sessionKey) &&
+        !isRemoteDriverChildSessionKey(parent.sessionKey) && (parent.delegationDepth ?? 0) === 0 &&
+        Number.isSafeInteger(consultTurn?.turnIndex) && consultTurn.turnIndex > 0 &&
+        typeof consultTurn.configVersion === 'string' && consultTurn.configVersion.trim().length > 0,
+      'REMOTE_CONSULT_PARENT_INVALID',
+    )
+  }
   remotePoolNeed(!input.failure, input.failure?.message ?? 'REMOTE_LANE_FENCED')
   remotePoolNeed(!input.isStopping, 'REMOTE_LANE_CLOSED')
   const authority = input.params.modelAuthority?.authorityEnvelope
@@ -243,6 +263,10 @@ export function validateLaneTurnSubmission(input: {
     payload,
     prompt,
     readOnly: input.params.readOnly === true,
+    ...(consultTurn ? { consult: Object.freeze({
+      turnKey, turnIndex: consultTurn.turnIndex, configVersion: consultTurn.configVersion,
+      traceId: input.params.traceId,
+    }) } : {}),
     ...(codexTurnEffort ? { codexTurnEffort } : {}),
     ...(serviceTier !== undefined ? { serviceTier } : {}),
     ...(content !== undefined ? { content } : {}),

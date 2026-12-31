@@ -5,7 +5,7 @@
  * single-turn execution to `remoteTurnExecutor`.
  */
 import { desktopComputerTurnSettings, desktopNativeProbeSettings, remoteRelayHttpSettings } from '../gatewayRuntimeSettings.js'
-import { refreshScopedMcpCaller } from '../callerIdentity.js'
+import { isValidConsultReceipt, refreshScopedMcpCaller } from '../callerIdentity.js'
 import { randomUUID } from 'node:crypto'
 import {
   parseRemoteDriverExecutionBackend, remoteCanonicalSha256,
@@ -34,7 +34,7 @@ import {
   type RemoteContainerTurnOutcome, type RemoteTurnHandlers,
 } from './remoteToolHostLifecycle.js'
 import {
-  computeLaneToolCatalogFingerprint, executePreparedRemoteTurn, preheatLaneToolCatalog,
+  computeLaneToolCatalogFingerprint, executePreparedRemoteTurn, laneToolsetsKey, preheatLaneToolCatalog,
   resolveCachedWireToolsAndInstructions, validateLaneTurnSubmission,
   type LaneWirePromptCache, type ValidatedLaneTurnSubmission,
 } from './remoteTurnExecutor.js'
@@ -68,7 +68,7 @@ export class RemoteContainerLane {
 
   private host?: LaneToolHost
   private cleanupContext?: () => void
-  private refreshMcpCaller?: (traceId?: string) => void
+  private refreshMcpCaller?: PlatformToolContext['refreshMcpCaller']
   private refreshBrokerHook?: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>
   private revokeBrokerHook?: () => void
   private toolsInitFromPreheat = false
@@ -109,7 +109,7 @@ export class RemoteContainerLane {
   constructor(opts: EngineCreateOpts, laneOptions: RemoteContainerLaneOptions = {}) {
     const scope = parseRemoteDriverExecutionBackend(opts.executionBackend)
     remotePoolNeed(scope.sessionKey === opts.sessionKey, 'REMOTE_BINDING_SCOPE_MISMATCH')
-    this.opts = opts
+    this.opts = { ...opts, agentToolsets: opts.agentToolsets?.slice() }
     this.laneOptions = laneOptions
     this.backend = scope
     const desktop = desktopNativeProbeSettings()
@@ -201,10 +201,12 @@ export class RemoteContainerLane {
     })
   }
 
+  get toolsets(): string[] | undefined {
+    return this.opts.agentToolsets?.slice()
+  }
+
   setToolsets(toolsets: string[] | undefined): void {
-    const prev = this.opts.agentToolsets ? [...this.opts.agentToolsets].sort().join(',') : ''
-    const next = toolsets ? [...toolsets].sort().join(',') : ''
-    if (prev !== next) {
+    if (laneToolsetsKey(this.opts.agentToolsets) !== laneToolsetsKey(toolsets)) {
       this.opts.agentToolsets = toolsets ? [...toolsets] : undefined
       if (this.promptInitialized) this.promptRefreshRequired = true
     }
@@ -360,6 +362,8 @@ export class RemoteContainerLane {
       agentToolsets: this.opts.agentToolsets,
       assistantOrchestrator: isRegisteredAssistantOrchestrator(this.opts.sessionKey),
     })
+    // Never overwrite a previous actor's immutable consult caller file.
+    if (this.activeTurn?.consult) return `${fingerprint}|advisor:${this.activeTurn.authorityTurnId}`
     return this.currentComputerPort() ? `${fingerprint}|desktop-computer` : fingerprint
   }
 
@@ -385,6 +389,9 @@ export class RemoteContainerLane {
     // Do not reuse the old catalog, or forget its host before proof arrives.
     this.appliedToolCatalogFingerprint = undefined
     this.defaultBroker?.dispose('tools_reset')
+    if (this.defaultBroker && this.selfhostBrokerBinding?.broker === this.defaultBroker) {
+      this.selfhostBrokerBinding = undefined
+    }
     this.defaultBroker = undefined
     await this.host?.close()
     this.host = undefined
@@ -412,6 +419,7 @@ export class RemoteContainerLane {
       const fingerprintAtBuild = this.computeCurrentToolCatalogFingerprint(supportsVision)
       try {
         const init = await initializeLaneToolHostAndCatalog({
+          advisorParent: this.activeTurn?.consult !== undefined,
           computerPort: this.currentComputerPort(),
           opts: this.opts,
           laneOptions: this.laneOptions,
@@ -473,6 +481,7 @@ export class RemoteContainerLane {
     return validateLaneTurnSubmission({
       params,
       hermeticNoTools: this.opts.hermeticNoTools,
+      parent: isRegisteredAssistantOrchestrator(this.opts.sessionKey) ? undefined : this.opts,
       failure: this.failure,
       isStopping: this.retiring,
       keyring: this.connection.keyring,
@@ -490,6 +499,7 @@ export class RemoteContainerLane {
       readonly payload: ModelAuthorityPayload
       readonly prompt: string
       readonly effort?: string
+      readonly consult?: ValidatedLaneTurnSubmission['consult']
       readonly codexTurnEffort?: ValidatedLaneTurnSubmission['codexTurnEffort']
       readonly serviceTier?: 'standard' | 'fast' | 'ultrafast'
       readonly content?: readonly RemoteDriverTurnContentBlock[]
@@ -504,6 +514,7 @@ export class RemoteContainerLane {
       payload: validated.payload,
       lease: { leaseEnvelope: validated.lease },
       readOnly: Boolean(validated.readOnly),
+      ...(validated.consult ? { consult: { ...validated.consult } } : {}),
       onPermission: handlers.onPermissionRequest,
       dispatched: false,
       cancelRequested: false,
@@ -566,7 +577,8 @@ export class RemoteContainerLane {
             turn.payload.executionDescriptor.supportsVision,
             this.stagedPromptPrivacy,
           )
-          refreshScopedMcpCaller(this.refreshMcpCaller)
+          remotePoolNeed(this.activeTurn === turn, 'REMOTE_CONSULT_TURN_STALE')
+          this.refreshTurnCaller()
           await this.refreshBrokerHook?.({ force: true, readOnly: this.activeTurn?.readOnly })
         },
         sendInterrupt: (activeTurn) => this.sendInterrupt(activeTurn),
@@ -584,10 +596,28 @@ export class RemoteContainerLane {
     } finally {
       this.pendingTurns.delete(turn)
       turn.stopLease?.()
-      this.revokeBrokerHook?.()
-      if (this.activeTurn === turn) this.activeTurn = undefined
+      if (this.activeTurn === turn) {
+        try {
+          this.revokeBrokerHook?.()
+        } catch {
+          this.fence('REMOTE_TOOL_CALLER_REVOCATION_FAILED')
+        }
+        this.activeTurn = undefined
+      }
       releaseMutex()
     }
+  }
+
+  private refreshTurnCaller(): void {
+    const consult = this.activeTurn?.consult
+    if (!consult) {
+      refreshScopedMcpCaller(this.refreshMcpCaller)
+      return
+    }
+    const receipt = this.refreshMcpCaller?.(consult.traceId, consult)
+    remotePoolNeed(isValidConsultReceipt(receipt) && (!consult.receipt || receipt === consult.receipt),
+      'REMOTE_CONSULT_CALLER_UNAVAILABLE')
+    consult.receipt = receipt
   }
 
   private async prepareCatalogAndPromptForTurn(
@@ -618,7 +648,7 @@ export class RemoteContainerLane {
     // Tool hosts may have preheated outside a turn, or survived a prior turn.
     // Rotate both the MCP caller and the ToolBroker hook token in the local host
     // so every turn binds to its live SystemHelp attempt without restarting cc5-toolhost.
-    refreshScopedMcpCaller(this.refreshMcpCaller)
+    this.refreshTurnCaller()
     const forceBrokerHookRefresh = hadToolsBefore || this.toolsInitFromPreheat
     this.toolsInitFromPreheat = false
     await this.refreshBrokerHook?.({

@@ -376,7 +376,7 @@ export function createRemoteRelayClient(
     throw new Error('REMOTE_RELAY_SECRET_REQUIRED')
   }
 
-  async function callRpc<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  async function callRpc<T>(path: string, body: Record<string, unknown>, onVision?: (backend: T) => void): Promise<T> {
     const send = (timeoutMs: number) => sendUnixHttpWithConnectRetry({
       socketPath,
       secret,
@@ -399,6 +399,7 @@ export function createRemoteRelayClient(
       if (admission) Object.assign(error, { relayAdmissionHandled: true })
       throw error
     }
+    if (admission && obj.verifiedVision === true) onVision?.(obj.result as T)
     return obj.result as T
   }
 
@@ -460,10 +461,11 @@ export function createRemoteRelayClient(
       })
     },
 
-    async ensureLane(request: RemoteLaneRequest): Promise<RemoteExecutionBackend> {
+    async ensureLane(request: RemoteLaneRequest, onVision?: (backend: RemoteExecutionBackend) => void): Promise<RemoteExecutionBackend> {
       const result = await callRpc<RemoteExecutionBackend>(
         REMOTE_RELAY_PATHS.ensureLane,
-        buildEnsureLanePayload(request),
+        { ...buildEnsureLanePayload(request), ...(onVision ? { includeVision: true } : {}) },
+        onVision,
       )
       if (!result || typeof result !== 'object' || Array.isArray(result)) {
         throw new Error('REMOTE_LANE_UNAVAILABLE')

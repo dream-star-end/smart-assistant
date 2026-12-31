@@ -196,7 +196,9 @@ export function deriveLogicalModelCapabilityFromCatalogEntry(
     supportedServiceTiers: Object.freeze(extractSupportedServiceTiers(entry)),
     supportsReadOnly: readOnly,
     supportsConsultTurn: readOnly,
-    supportsHermeticNoTools: readOnly,
+    // V4 supports an advisor *parent* via the container MCP. The isolated
+    // no-tools child must be admitted separately on an eligible local path.
+    supportsHermeticNoTools: readOnly && entry.placement !== 'remote_pool',
     supportsSwarm: SWARM_SUPPORT_BY_ENGINE[authEngine],
     supportsAdaptiveThinking: entry.capabilityProfile.ccb.supportsThinking === true,
     contextWindow: entry.contextWindow ?? null,

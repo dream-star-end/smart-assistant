@@ -1057,6 +1057,9 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
     assert.ok(b.stdout.split("\n").some(line => line.startsWith("node --test ") && line.split(" ").includes(file)), file);
   }
   regressions.push(
+    ["1/3", "scripts/agent-remote/tests"],
+    ["3/3", "scripts/__tests__/checkPoolBehavior.test.ts"],
+    ["3/3", "scripts/__tests__/dualPoolParityAndR8R11.test.ts"],
     ["1/3", "scripts/__tests__/kernelReleaseClosure.test.ts"],
     ["2/3", "scripts/__tests__/systemFencingProofDiagnostics.test.ts"],
     ["2/3", "scripts/__tests__/selfhostSourcePin.node-test.mjs"],

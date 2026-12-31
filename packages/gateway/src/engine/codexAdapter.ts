@@ -46,7 +46,7 @@ import type { IntelligentUiApplied } from '../promptSlots.js'
 import type { CcbMessageParser, TurnResult } from '../ccbMessageParser.js'
 import { openTurnExecution } from './turnStreamOwner.js'
 import { buildCodexLaunchOverrides } from '../codexLaunchOverrides.js'
-import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from './turnCredit.js'
+import { CREDIT_EXHAUSTED_TERMINAL, CreditBudgetGuard } from './turnCredit.js'
 import { createLogger } from '../logger.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import { SubprocessRunner, type SdkMessage, type UsageAttributionTag } from '../subprocessRunner.js'
@@ -258,12 +258,8 @@ function buildTurnSummary(result: TurnResult, ctx: CodexTurnContext): TurnSummar
       thinkingSegments: result.thinkingSegments,
       tools: result.tools,
       runtimeEvents: result.runtimeEvents,
-      stopReason: 'error',
+      ...CREDIT_EXHAUSTED_TERMINAL,
       numTurns: result.numTurns,
-      isError: true,
-      errorKind: 'other',
-      errorClass: 'insufficient_credits',
-      errorDetail: CREDIT_EXHAUSTED_DETAIL,
       staleResumeId: false,
       phantomSignals: { ...CODEX_PHANTOM_SIGNALS },
     }
@@ -979,7 +975,7 @@ registerEngineRemoteContext('codex', async ({ opts, promptPolicy, promptOnly }) 
   }
   let env: NodeJS.ProcessEnv
   let cleanup: () => void
-  let refreshMcpCaller: ((traceId?: string) => void) | undefined
+  let refreshMcpCaller: import('../callerIdentity.js').RemoteMcpCallerRefresh | undefined
   let refreshBrokerHook:
     | ((opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>)
     | undefined

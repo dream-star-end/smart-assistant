@@ -1195,9 +1195,25 @@ export class SubprocessRunner extends EventEmitter {
       opts: this.opts,
       promptOnly,
       build: () => this.buildLearningContext(null, true, promptOnly, remoteOpts?.supportsVision),
-      refreshMcpCaller: traceId => this.refreshDelegateContext(traceId),
+      refreshMcpCaller: (traceId, consult) => {
+        if (!consult) {
+          this.refreshDelegateContext(traceId)
+          return
+        }
+        if (!this.delegateContextFile) throw new Error('REMOTE_CONSULT_CALLER_UNAVAILABLE')
+        this.setConsultTurn(consult)
+        this.consultTurnReceipt = consult.receipt
+        this.refreshDelegateContext(traceId)
+        return this.consultTurnReceipt
+      },
       refreshBrokerHook: opts => this.refreshRemoteTurnBrokerHook(opts),
-      revokeBrokerHook: () => this.revokeTurnBrokerHook(),
+      revokeBrokerHook: () => {
+        this.revokeTurnBrokerHook()
+        if (this.consultTurnBinding && this.delegateContextFile) {
+          this.setConsultTurn(undefined)
+          rmSync(this.delegateContextFile, { force: true })
+        }
+      },
       cleanup: () => this.cleanupSessionDir(),
     })
   }

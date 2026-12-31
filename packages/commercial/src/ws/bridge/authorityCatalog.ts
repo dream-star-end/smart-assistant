@@ -1,4 +1,5 @@
-import { grokExecutionUpstream, modelReasoningPolicy, remoteCodexBaseId, turnLanePolicy, type ModelExecutionDescriptor } from "@openclaude/protocol";
+import { hasSelectedCodexVision, isLegacyCodexVisionTwin } from "../../account-pool/codexRemoteProfile.js";
+import { type RemoteExecutionBackend, grokExecutionUpstream, modelReasoningPolicy, remoteCodexBaseId, turnLanePolicy, type ModelExecutionDescriptor } from "@openclaude/protocol";
 import {
   platformAuxModels,
   type ModelCatalogCache,
@@ -70,6 +71,20 @@ export function toProtocolDescriptor(d: CatalogExecutionDescriptor): ModelExecut
   };
 }
 
+/** A receipt applies only to the exact backend object returned by this admission;
+ * no pooling, fallback, generation change or projected picker flag can transfer it. */
+export function descriptorForSelectedBackend(
+  exec: ResolvedTurnExecution,
+  backend?: RemoteExecutionBackend,
+  verifiedVision?: RemoteExecutionBackend,
+): ModelExecutionDescriptor {
+  const d = exec.descriptor;
+  if (!exec.legacyCodexVisionTwin || !hasSelectedCodexVision(backend, verifiedVision) ||
+      exec.placement !== "remote_pool" || !exec.upstreamModelId ||
+      exec.upstreamModelId !== remoteCodexBaseId(exec.canonicalModel)) return d;
+  return { ...d, supportsVision: true, capabilityProfile: { ...d.capabilityProfile, supportsVision: true } };
+}
+
 export async function resolveTurnExecution(
   catalog: ModelCatalogCache,
   modelIdOrAlias: string,
@@ -83,6 +98,7 @@ export async function resolveTurnExecution(
     canonicalModel: descriptor.canonicalModel,
     engine: descriptor.engine,
     descriptor: toProtocolDescriptor(descriptor),
+    ...(isLegacyCodexVisionTwin(descriptor) ? { legacyCodexVisionTwin: true, upstreamModelId: descriptor.upstreamModelId } : {}),
     pricing,
     billingRevision: snapshot.billingRevision,
     auxModels: engineUsesAnthropicAuxModels(descriptor.engine) ? platformAuxModels(snapshot) : [],

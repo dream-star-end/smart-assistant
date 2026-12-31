@@ -556,8 +556,11 @@ export async function createRemoteRelayRpcServer(
             sendJson(res, 503, { ok: false, error: serializeRpcError(new Error('REMOTE_POOL_DRAINING_RETRY_LATER')) })
             return
           }
-          const backend = await runtime.ensureLane(laneReq)
-          sendJson(res, 200, { ok: true, result: backend })
+          // Additive reply metadata: old peers continue to use the unchanged backend.
+          let verified: unknown
+          const backend = await runtime.ensureLane(laneReq,
+            body.includeVision === true ? selected => { verified = selected } : undefined)
+          sendJson(res, 200, { ok: true, result: backend, ...(verified === backend ? { verifiedVision: true } : {}) })
           return
         }
 

@@ -30,8 +30,10 @@ import {
 import type { TurnParams } from '../../engine/engineAdapter.js'
 import type { EngineEvent } from '../../engine/engineEvents.js'
 import type { EngineCreateOpts } from '../../engine/registry.js'
-import { CreditBudgetGuard } from '../../execEnv/creditBudget.js'
+import { CreditBudgetGuard, CREDIT_EXHAUSTED_DETAIL } from '../../execEnv/creditBudget.js'
+import { _setPlatformPricingLookupForTests } from '../../usageCost.js'
 import {
+  applyPresentationItemEvent,
   applyTextDeltaEvent,
   applyToolCallObservedStarted,
   applyUsageSecurityEvent,
@@ -848,5 +850,65 @@ test('OCV5-1729: RemoteEngineAdapter reconciles dangling tools on cancel/shutdow
       const errIdx = events.findIndex((e) => e.kind === 'error')
       assert.ok(lastResultIdx >= 0 && errIdx > lastResultIdx, 'tool_result blocks emit before error event')
     }
+  }
+})
+
+test('pool behavior: exhausted budget is not a user cancel in summary, terminal and usage sideband', async (t) => {
+  _setPlatformPricingLookupForTests(async () => ({
+    inputPerMtok: '100', outputPerMtok: '1000', cacheReadPerMtok: '10',
+    cacheWritePerMtok: '0', multiplier: '1.000',
+  }))
+  t.after(() => _setPlatformPricingLookupForTests(null))
+  for (const exhausted of [true, false]) {
+    const events: EngineEvent[] = []
+    const billing: { status: string; terminalCode?: string }[] = []
+    let stopped = false
+    const creditGuard = new CreditBudgetGuard({
+      budgetFen: exhausted ? 1n : undefined, modelId: () => 'gpt-6.3-astra-remote',
+      composeAgentMultiplier: false, isLive: () => true, onExhausted: () => { stopped = true },
+    })
+    creditGuard.observe({ inputTokens: 1_000_000, outputTokens: 50 })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(stopped, exhausted)
+    const receipt = makeReceipt({
+      engineId: 'codex', driverId: 'codex', nativeStatus: 'interrupted', status: 'error',
+      usage: { inputTokens: 1_000_000, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    })
+    const summary = settleTurnWithReceipt({
+      receipt, params: makeTurnParams(events), durationMs: 16, userCancelled: !exhausted,
+      billingMode: 'engine-reported', engineSessionId: 'session',
+      currentThreadBaseline: rawUsageFromCounters({}),
+      state: createAdapterTurnStreamState(rawUsageFromCounters({})),
+      creditGuard, commitSwarmBoard: () => {}, emitBilling: event => billing.push(event),
+      onThreadBaselineUpdate: () => {},
+    })
+    assert.equal(summary.isError, true)
+    assert.equal(summary.stopReason, exhausted ? 'error' : 'aborted')
+    assert.equal(summary.errorClass, exhausted ? 'insufficient_credits' : undefined)
+    assert.equal(summary.terminalReason, exhausted ? undefined : 'aborted_streaming')
+    assert.equal(summary.usage.inputTokens, receipt.usage.inputTokens)
+    assert.equal(receipt.nativeStatus, 'interrupted')
+    assert.equal(billing.length, 1)
+    assert.equal(billing[0]?.status, exhausted ? 'success' : 'error')
+    assert.equal(billing[0]?.terminalCode, exhausted ? undefined : 'USER_CANCELLED')
+    const error = events.find(e => e.kind === 'error')
+    assert.equal(error?.error, exhausted ? CREDIT_EXHAUSTED_DETAIL : 'Turn cancelled by user')
+  }
+})
+
+test('pool behavior: compaction status is balanced on completion and does not survive an error', () => {
+  for (const terminal of ['compaction', 'error'] as const) {
+    const events: EngineEvent[] = []
+    const params = makeTurnParams(events)
+    const state = createAdapterTurnStreamState(rawUsageFromCounters({}))
+    const emit = (item: Parameters<typeof applyPresentationItemEvent>[0]['item']) =>
+      applyPresentationItemEvent({
+        item, state, engineName: 'codex', nativeId: null, requestId: params.requestId, onEvent: params.onEvent,
+      })
+    emit({ kind: 'status', code: 'compacting' })
+    emit({ kind: 'status', code: 'compacting' })
+    emit({ kind: terminal })
+    assert.deepEqual(events.filter(e => e.kind === 'turn_status').map(e => e.status), ['compacting', null])
+    assert.equal(events.filter(e => e.kind === 'context_compacted').length, terminal === 'compaction' ? 1 : 0)
   }
 })

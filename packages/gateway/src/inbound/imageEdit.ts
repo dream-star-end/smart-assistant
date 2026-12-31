@@ -6,7 +6,7 @@ import { access, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import sharp from 'sharp'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
-import { isCodexEngineModel, type OutboundMessage } from '@openclaude/protocol'
+import { isCodexEngineModel, remoteCodexBaseId, type OutboundMessage } from '@openclaude/protocol'
 import { paths, type AgentDef } from '@openclaude/storage'
 import {
   isOutpaintAspect,
@@ -340,7 +340,14 @@ export async function runInboundImageEdit(opts: {
     rejectEdit('任务标识无效')
     return false
   }
-  if (!isCodexEngineModel(opts.safeModel ?? opts.effectiveAgent.model ?? '')) {
+  const model = opts.safeModel ?? opts.effectiveAgent.model ?? ''
+  // Image input is not a grant for the account-bound editing relay. Do not
+  // report a route restriction as a bad mask, or silently switch paid routes.
+  if (remoteCodexBaseId(model)) {
+    opts.rejectFrame('远端模型暂不支持圈选修改或扩图。请切换到有图片编辑权限的本地 Codex 后重试。')
+    return false
+  }
+  if (!isCodexEngineModel(model)) {
     rejectEdit('当前模型不支持 Image 2 精确修改')
     return false
   }

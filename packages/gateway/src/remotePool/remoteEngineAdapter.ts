@@ -22,6 +22,8 @@ import {
   type RemoteSecurityEvent,
 } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
+import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import { isStandbyCc5ToolHostEnabled, prewarmStandbyCc5ToolHost } from '../execEnv/standbyPrewarm.js'
 import { CreditBudgetGuard } from '../execEnv/creditBudget.js'
 import type {
@@ -41,7 +43,7 @@ import { isDesktopExecEnvEnabled } from './remoteToolHostLifecycle.js'
 import { resolveRemoteDriverCapabilities } from './driverContract.js'
 import {
   DEFAULT_PHANTOM_SIGNALS, ZERO_RAW_USAGE, applyPresentationItemEvent, applyTextDeltaEvent,
-  applyToolCallObservedStarted, applyUsageSecurityEvent, clonePartialSnapshotFromState,
+  applyToolCallObservedStarted, applyUsageSecurityEvent, clearRemoteCompacting, clonePartialSnapshotFromState,
   reconcileUnsubmittedObservedTools,
   completeAdapterToolResult, createAdapterTurnStreamState, formatOrthogonalCapsuleToken,
   markAdapterToolExecuting, parseOrthogonalResumeToken, rawUsageFromCounters,
@@ -62,6 +64,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
   private readonly lane: RemoteContainerLane
   private readonly _agentId: string
+  private goalPrompt = ''
   private readonly _engineSessionId: string
   private readonly _initialResumeNativeId?: string
   private _nativeId: string | null
@@ -69,7 +72,6 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   private _spawnEmitted = false
   private _model: string | undefined
   private _effortLevel: string | undefined
-  private _toolsets: string[] | undefined
   private _executionTarget: ExecutionTarget = { kind: 'local' }
   private _shuttingDown = false
   private _threadCumulativeBaseline: RawUsageCounters = { ...ZERO_RAW_USAGE }
@@ -112,7 +114,6 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     this._capsuleDigest = parsedResume?.capsuleDigest ?? null
     this._model = opts.model
     this._effortLevel = opts.effortLevel
-    this._toolsets = opts.agentToolsets
 
     this.lane = new RemoteContainerLane(
       { ...opts, resumeSessionId: parsedResume?.nativeSessionId },
@@ -189,6 +190,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       'REMOTE_TURN_BACKEND_MISMATCH',
     )
     const preValidated = this.lane.isBindingLoaded ? this.lane.validateTurnSubmission(params) : undefined
+    // Snapshot before lazy lane startup. Never put user-authored goals in cached instructions.
+    const goal = isCcbSlashCommandPrompt(params.input) ? '' : this.goalPrompt
     this.lastActivityAt = Date.now()
 
     const state = createAdapterTurnStreamState(this._threadCumulativeBaseline)
@@ -263,6 +266,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       opts?: { readonly includeExecuting?: boolean },
     ): void => {
       if (finalized) return
+      clearRemoteCompacting(state, emitEvent)
       reconcileTerminalDanglingTools(opts?.includeExecuting ?? false)
       state.pendingToolCalls = 0
       modelProgress.finalize()
@@ -403,6 +407,20 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           }
           remotePoolNeed(this.lane.binding.canonicalModel === this._model, 'REMOTE_MODEL_BINDING_MISMATCH')
           validated = this.lane.validateTurnSubmission(params)
+        }
+        // Validate the original input first (including the empty-prompt guard). Text and
+        // multimodal drivers consume different fields; keep the same goal in either path.
+        if (goal) {
+          const content = validated.content?.slice()
+          if (content) {
+            // Keep full-size block lists valid, and preserve image identity for the
+            // materializer's optional/inferred-MIME markers.
+            const index = content.findIndex(block => block.type === 'text')
+            const block = content[index]
+            if (block?.type === 'text') content[index] = { type: 'text', text: `${goal}\n\n${block.text}` }
+            else content.unshift({ type: 'text', text: goal })
+          }
+          validated = { ...validated, prompt: `${goal}\n\n${validated.prompt}`, content }
         }
         const effectiveServiceTier =
           validated.serviceTier ??
@@ -744,18 +762,24 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
   setTraceId(_traceId: string | undefined): void {}
 
-  async setGoalState(_goal: GoalStateSnapshot | null): Promise<void> {}
+  async setGoalState(goal: GoalStateSnapshot | null): Promise<void> {
+    // A repository parent can differ from the actual peer. Bind to the signed DM
+    // session, never a parent/delegate's ID. Paused/cleared snapshots remove the hint.
+    this.goalPrompt = goal && this.executionBackend.sessionKey === `agent:${this._agentId}:webchat:dm:${goal.sessionId}`
+      ? renderCcbGoalPrompt(goal)
+      : ''
+  }
 
   updateConfig(config: OpenClaudeConfig): void {
     this.lane.updateConfig(config)
   }
 
   setToolsets(toolsets: string[] | undefined): void {
-    this._toolsets = toolsets
+    this.lane.setToolsets(toolsets)
   }
 
   get toolsets(): string[] | undefined {
-    return this._toolsets
+    return this.lane.toolsets
   }
 
   setExecutionTarget(target: ExecutionTarget): void {

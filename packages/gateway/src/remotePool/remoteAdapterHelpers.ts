@@ -19,7 +19,7 @@ export {
   parseOrthogonalResumeToken,
   type ParsedOrthogonalResumeToken,
 } from '@openclaude/protocol/collaboration'
-import { CREDIT_EXHAUSTED_DETAIL, type CreditBudgetGuard } from '../execEnv/creditBudget.js'
+import { CREDIT_EXHAUSTED_DETAIL, CREDIT_EXHAUSTED_TERMINAL, type CreditBudgetGuard } from '../execEnv/creditBudget.js'
 import { computerActionPreview } from '../execEnv/desktopComputer.js'
 import { buildCodexBillingEvent } from '../engine/codexAdapter.js'
 import type { EngineCapabilities, TurnParams } from '../engine/engineAdapter.js'
@@ -273,11 +273,13 @@ export interface AdapterTurnStreamState {
   readonly emittedToolResultIds: Set<string>
   readonly executingToolCallIds: Set<string>
   usageSequence: number
+  latestPromptStep?: { readonly scopeId: string; readonly step: number }
   readonly observedAtUsageSeq: Map<string, number>
   readonly runtimeEvents: DurableRuntimeEvent[]
   readonly pendingPresentationThinkingDeltas: string[]
   readonly streamDeduper: SingleTrackStreamDeduper
   pendingToolCalls: number
+  compacting?: boolean
   presentationErrorText?: string
   presentationErrorCode?: string
   terminalErrorCode?: string
@@ -548,7 +550,27 @@ export function applyUsageSecurityEvent(input: {
         totalTokens: deltaTotal,
       },
     }
-    params.onEvent({ kind: 'call_usage', call: callUsage })
+    // AGY v1 reports cumulative usage in DONE arrival order. Only the new
+    // scoped -step-N ID attests to a step; legacy -sN may be a synthetic count.
+    // Keep all samples and net usage independent of the last-prompt watermark.
+    let preserveContextWatermark = false
+    if (payload.semanticsId === 'antigravity-stream-json-v1' && deltaInput + deltaCacheRead > 0) {
+      const prefix = `${payload.scopeId}-step-`
+      const step = Number(payload.sampleId.slice(prefix.length))
+      if (Number.isSafeInteger(step) && step >= 0 && payload.sampleId === `${prefix}${step}`) {
+        const last = state.latestPromptStep
+        preserveContextWatermark = last?.scopeId === payload.scopeId && last.step >= step
+        if (!preserveContextWatermark) state.latestPromptStep = { scopeId: payload.scopeId, step }
+      } else {
+        // No order can be proved across an unindexed prompt.
+        state.latestPromptStep = undefined
+      }
+    }
+    params.onEvent({
+      kind: 'call_usage',
+      call: callUsage,
+      ...(preserveContextWatermark ? { preserveContextWatermark: true as const } : {}),
+    })
   }
 
   const nextTurnNet = sumNormalizedUsageScopes(state.latestUsageByScope)
@@ -703,6 +725,12 @@ export function applyTextDeltaEvent(input: {
   params.onEvent({ kind: 'block', block })
 }
 
+export function clearRemoteCompacting(state: AdapterTurnStreamState, emit: TurnParams['onEvent']): void {
+  if (!state.compacting) return
+  state.compacting = false
+  emit({ kind: 'turn_status', status: null })
+}
+
 export function applyPresentationItemEvent(input: {
   readonly item: RemotePresentationItem
   readonly engineName: string
@@ -714,6 +742,7 @@ export function applyPresentationItemEvent(input: {
   readonly onEvent: TurnParams['onEvent']
 }): void {
   const { item, state } = input
+  if (item.kind === 'compaction' || item.kind === 'error') clearRemoteCompacting(state, input.onEvent)
   if (
     (item.kind === 'thinking_delta' || item.kind === 'text_delta') &&
     typeof item.text === 'string' &&
@@ -745,6 +774,8 @@ export function applyPresentationItemEvent(input: {
       }
     }
   } else if (item.kind === 'status' && item.code === 'compacting') {
+    if (state.compacting) return
+    state.compacting = true
     input.onEvent({ kind: 'turn_status', status: 'compacting' })
   } else if (item.kind === 'compaction') {
     ensureStreamDeduper(state).onBarrier()
@@ -821,6 +852,7 @@ function emitReceiptTerminalEvent(input: {
     input.params.onEvent({
       kind: 'error',
       error: CREDIT_EXHAUSTED_DETAIL,
+      errorClass: CREDIT_EXHAUSTED_TERMINAL.errorClass,
       errorCode: 'engine_error',
     })
     return
@@ -862,6 +894,7 @@ function emitReceiptTerminalEvent(input: {
 }
 
 function emitReceiptBillingIfEnabled(input: {
+  readonly creditExhausted: boolean
   readonly billingMode: EngineCapabilities['billingMode']
   readonly receipt: RemoteReceiptV4
   readonly durationMs: number
@@ -889,6 +922,7 @@ function emitReceiptBillingIfEnabled(input: {
       input.engineSessionId,
       input.params.turnKey,
       input.params.usageAttribution,
+      { creditExhausted: input.creditExhausted },
     ),
   )
 }
@@ -911,8 +945,10 @@ export interface SettleTurnWithReceiptInput {
 
 export function settleTurnWithReceipt(input: SettleTurnWithReceiptInput): TurnSummary {
   const { receipt, state, params, creditGuard } = input
+  clearRemoteCompacting(state, params.onEvent)
   const isInterrupted = receipt.nativeStatus === 'interrupted' || input.userCancelled
-  const isError = receipt.status === 'error' || isInterrupted
+  const creditExhausted = creditGuard.isExhausted
+  const isError = creditExhausted || receipt.status === 'error' || isInterrupted
   reconcileUnsubmittedObservedTools({
     state,
     params,
@@ -944,6 +980,7 @@ export function settleTurnWithReceipt(input: SettleTurnWithReceiptInput): TurnSu
       : 'completed'
   input.commitSwarmBoard(finalSwarmPhase)
   emitReceiptBillingIfEnabled({
+    creditExhausted,
     billingMode: input.billingMode,
     receipt,
     durationMs: input.durationMs,
@@ -965,7 +1002,7 @@ export function settleTurnWithReceipt(input: SettleTurnWithReceiptInput): TurnSu
     receipt,
     totalTokens,
     params,
-    creditExhausted: creditGuard.isExhausted,
+    creditExhausted,
     isInterrupted,
     isError,
     rawErrorText,
@@ -989,10 +1026,10 @@ export function settleTurnWithReceipt(input: SettleTurnWithReceiptInput): TurnSu
     tools: snapshotSettledTurnTools(state.toolsById, isInterrupted),
     runtimeEvents: state.runtimeEvents.map((e) => structuredClone(e)),
     stopReason: isInterrupted ? 'aborted' : isError ? null : 'end_turn',
-    ...(isInterrupted ? { terminalReason: 'aborted_streaming' } : {}),
+    ...(isInterrupted && !creditExhausted ? { terminalReason: 'aborted_streaming' } : {}),
     numTurns: 1,
     isError,
-    ...(isError && !isInterrupted
+    ...(creditExhausted ? CREDIT_EXHAUSTED_TERMINAL : isError && !isInterrupted
       ? {
           errorKind: isAuthError ? ('auth' as const) : ('other' as const),
           ...(resolvedErrorClass !== undefined ? { errorClass: resolvedErrorClass } : {}),

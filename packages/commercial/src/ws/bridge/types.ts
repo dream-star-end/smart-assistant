@@ -74,6 +74,8 @@ export interface ResolvedTurnExecution {
   upstreamModelId?: string | null;
   engine: ModelAuthorityEngine;
   descriptor: ModelExecutionDescriptor;
+  /** Internal hint only; an actual V4 lane receipt is still required at signing. */
+  legacyCodexVisionTwin?: true;
   pricing: ModelPricing;
   billingRevision: string;
   auxModels: string[];

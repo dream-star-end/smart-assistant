@@ -56,6 +56,21 @@ import {
   doesLiveLaneSatisfyCapabilities,
 } from './laneRuntimeTypes.js'
 import { remotePoolBackendOf } from './types.js'
+import { isVisionTransportSupportedForDriver } from './driverContract.js'
+
+/** Keep the proof and the exact backend together; no extra database read on a warm turn. */
+export function selectedLaneBackend(
+  lane: Pick<ActiveLane, 'binding' | 'verifiedProbe' | 'canonicalModel'>,
+  requestedModel: string,
+  onVision?: (backend: RemoteExecutionBackend) => void,
+): RemoteExecutionBackend {
+  const backend = remotePoolBackendOf(lane.binding)
+  if (onVision && lane.canonicalModel === requestedModel && lane.binding.canonicalModel === requestedModel &&
+      lane.verifiedProbe?.driverVersion === backend.driverVersion &&
+      isVisionTransportSupportedForDriver(backend.driverId, backend.authorityEngine) &&
+      doesLiveLaneSatisfyCapabilities(lane, { needsVision: true })) onVision(backend)
+  return backend
+}
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 
@@ -468,7 +483,7 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
     return sockExists && bindingExists
   }
 
-  async ensureLane(request: RemoteLaneRequest): Promise<RemoteExecutionBackend> {
+  async ensureLane(request: RemoteLaneRequest, onVision?: (backend: RemoteExecutionBackend) => void): Promise<RemoteExecutionBackend> {
     await this.initPromise
     let container = this.containers.get(request.containerDbId)
     if (!container || container.state !== 'active' || !container.dockerId) {
@@ -506,7 +521,7 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
       }
       return resolved
     })
-    return remotePoolBackendOf(lane.binding)
+    return selectedLaneBackend(lane, request.canonicalModel, onVision)
   }
 
   private async ensureLaneSerializedAsync(
