@@ -87,6 +87,8 @@ export interface ComposerPlusMenuProps {
   onAppDraft?: (brief: string) => void;
   /** 当前已启用的插件 / Remote MCP / 连接器摘要（收敛至「使用插件」二级面板）。 */
   activePlugins?: readonly ComposerActivePluginSummary[];
+  /** Route eligibility only; account and enabled skills are checked when this submenu opens. */
+  studioEligible?: boolean;
   /** 已加载的专家目录（用于「使用专家」二级面板首帧零闪烁展示）。 */
   knownAgents?: readonly Agent[];
   /** 当前会话激活的专家 id。 */

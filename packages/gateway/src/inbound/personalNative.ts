@@ -25,3 +25,16 @@ export function allowsPersonalNative({ frame, session, turnOpts, authority }: Pe
     session.runner.engineId === 'codex' && !authority?.executionBackend &&
     (!authority || authority.engine === 'codex') && turnOpts.safeCodexRoute?.requiresOpenaiAuth === true
 }
+
+// Derive suggestions only from an admitted web user's own text. A callback
+// delivered to their DM, a masked continuation, or a file by itself is not
+// an instruction to look up a guide.
+export function allowsAutoNative(turn: PersonalNativeTurn): boolean {
+  const { frame, turnOpts, session } = turn
+  const { text, displayText } = frame.content
+  return typeof text === 'string' && !!text.trim() && (displayText == null || displayText === text) &&
+    /^(?:webh?|prompt-queue):/.test(frame.idempotencyKey) &&
+    !/^(?:sta-cb-|lsc-|cron-)/.test(frame.clientMessageId ?? '') &&
+    allowsPersonalNative(turn) && turnOpts.inboundCollabMode === 'solo' && session.agentId === 'main' &&
+    !turnOpts.swarmMode && !turnOpts.safeExpertTeam
+}

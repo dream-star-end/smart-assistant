@@ -25,6 +25,7 @@ import {
 import type { AuthSession } from "../../../lib/types";
 import { StatusDot, type StatusTone, Switch, useHeaderSlot } from "../../ui";
 import { PluginBrandIcon } from "./PluginBrandIcon";
+import { StudioExampleCards, type StudioExample } from "./StudioExamples";
 import {
   type PluginContractDisclosure,
   buildPluginContractDisclosure,
@@ -67,8 +68,10 @@ export interface PluginStoreDetailProps {
   onBack: () => void;
   /** Toggle plugin enablement */
   onToggleEnabled?: (enabled: boolean) => void;
-  /** Clicking a sample prompt card sends/prefills it in chat */
+  /** Prefill a chat draft; only the user submits it. */
   onAskInChat?: (text: string) => void;
+  /** Only supplied by StoreSkillPlugin for a verified, active studio skill. */
+  studioExamples?: readonly StudioExample[];
   /** Optional top notice (e.g., disabled note or preference warning) */
   notice?: ReactNode;
   /** Management slot (ProviderCard / RuntimePluginCard / LocalPluginDetail / RemoteMcp detail controls) */
@@ -103,6 +106,7 @@ function readSlotAuth(slot: HTMLElement | null): AuthSession | null {
 
 type PluginSamplePromptsSectionProps = {
   samplePrompts: PluginStoreMeta["samplePrompts"];
+  studioExamples?: readonly StudioExample[];
   connected: boolean;
   enabled: boolean;
   allowConnect: boolean;
@@ -114,6 +118,7 @@ type PluginSamplePromptsSectionProps = {
 
 function PluginSamplePromptsSection({
   samplePrompts,
+  studioExamples,
   connected,
   enabled,
   allowConnect,
@@ -139,7 +144,9 @@ function PluginSamplePromptsSection({
         )}
       </div>
       <div className="mt-3 flex flex-col gap-2.5">
-        {samplePrompts.map((item) => {
+        {studioExamples && onAskInChat ? (
+          <StudioExampleCards examples={studioExamples} onAskInChat={onAskInChat} />
+        ) : samplePrompts.map((item) => {
           const promptText = formatPluginPromptText(item);
           const promptKey = `${item.mention}:${item.prompt}`;
           const canTryNow = connected && enabled && Boolean(onAskInChat);
@@ -227,6 +234,7 @@ export function PluginStoreDetail({
   onBack,
   onToggleEnabled,
   onAskInChat,
+  studioExamples,
   notice,
   managementContent,
   defaultManagementOpen = false,
@@ -304,7 +312,9 @@ export function PluginStoreDetail({
 
   const allowConnect = canConnect ?? Boolean(onPrimaryAction);
   const [developerMode] = useDeveloperMode();
-  const firstPrompt = meta.samplePrompts[0];
+  const examples = connected && enabled && enablementKnown && !toggling && !installing && onAskInChat
+    ? studioExamples : undefined;
+  const firstPrompt = examples?.[0] ?? meta.samplePrompts[0];
   const fallbackUsePrompt = `帮我用 ${meta.displayName} 处理一个任务`;
   const showInstallCta = (!connected || !enabled) && allowConnect && Boolean(onPrimaryAction);
   const showUseInChatCta = connected && enabled && Boolean(onAskInChat);
@@ -732,7 +742,8 @@ export function PluginStoreDetail({
 
       {/* 💡 试试这样问我 */}
       <PluginSamplePromptsSection
-        samplePrompts={meta.samplePrompts}
+        samplePrompts={examples ?? meta.samplePrompts}
+        studioExamples={examples}
         connected={connected}
         enabled={enabled}
         allowConnect={allowConnect}

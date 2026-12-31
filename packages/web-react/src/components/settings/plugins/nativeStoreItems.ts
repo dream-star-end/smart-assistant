@@ -1,5 +1,6 @@
 import type { CodexNativePlugin } from "@openclaude/protocol";
 import { getPluginStoreMeta, type PluginStoreSectionId } from "../../../lib/pluginStoreCatalog";
+import { studioPluginLabels } from "../../../lib/studioPluginLabels";
 import type { StoreHomeItem } from "./PluginStoreCards";
 
 export type NativeStoreItem = StoreHomeItem & { nativePlugin: CodexNativePlugin };
@@ -59,13 +60,16 @@ function project(p: CodexNativePlugin): NativeStoreItem {
   const supported = installablePlugin(p);
   const mcpReview = !p.installed && !supported && discoverableSkillMcpPlugin(p);
   const key = `native:${p.name}`;
-  const [title, description, ...tags] = listings.get(p.name) ?? [p.title || p.name, p.description || p.title];
+  const studio = p.source === "clarvy-studio" ? studioPluginLabels.get(p.name) : undefined;
+  const [title, description, ...tags] = studio
+    ? [studio.title, studio.description, ...studio.tags]
+    : listings.get(p.name) ?? [p.title || p.name, p.description || p.title];
   // Avoid inheriting a connector's brand, permissions or example commands on slug collision.
   const base = getPluginStoreMeta(key, {
     label: title,
     description,
     section: sectionFor(p.category),
-    developer: "技能包",
+    developer: studio ? "从简 · 本地技能包" : "技能包",
     connectActionLabel: "安装",
   });
   return {

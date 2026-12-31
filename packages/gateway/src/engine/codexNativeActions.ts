@@ -5,6 +5,7 @@ import {
   MARKET, NATIVE_NAME, NativeFailure, localMarket, plain, readNativeDetail, readSkills, record, rows, stale,
   type NativePaths,
 } from './codexNativeCatalog.js'
+import { STUDIO } from './codexNativeStudio.js'
 import { bumpCodexNativeGeneration } from './codexNativeGeneration.js'
 import type { CodexNativeRpc } from './codexNativeRpc.js'
 
@@ -66,7 +67,7 @@ export async function applyNativeAction(rpc: CodexNativeRpc, paths: NativePaths,
       if (action.enabled === row.skill.enabled) stale()
       if (row.pluginId) {
         const plugin = (await localMarket(rpc, paths)).entries.get(row.pluginId.split('@')[0])
-        if (!plugin || plugin.id !== row.pluginId || plugin.enabled !== true || plugin.installed !== true) stale()
+        if (!plugin || plugin.id !== row.pluginId || plugin.raw.enabled !== true || plugin.raw.installed !== true) stale()
       }
       attempted = true
       const result = record(await rpc('skills/config/write', { path: row.path, enabled: action.enabled }))
@@ -75,11 +76,10 @@ export async function applyNativeAction(rpc: CodexNativeRpc, paths: NativePaths,
         uncertain()
       }
     } else {
-      const { detail, params } = await readNativeDetail(rpc, paths, action.name)
+      const { detail, params, pluginId, source } = await readNativeDetail(rpc, paths, action.name)
       const p = detail.plugin
       if (action.revision !== detail.revision || (action.action === 'install') === p.installed) stale()
       const uninstall = action.action === 'uninstall'
-      const pluginId = p.name + '@' + MARKET
       if (action.action === 'enable' || action.action === 'disable') {
         const value = action.action === 'enable'
         if (value === p.enabled) stale()
@@ -89,7 +89,7 @@ export async function applyNativeAction(rpc: CodexNativeRpc, paths: NativePaths,
           keyPath: 'plugins."' + pluginId + '".enabled', value,
         }))
         const active = (await readSkills(rpc, paths)).items.some(v => v.pluginId === pluginId)
-        const entry = (await localMarket(rpc, paths)).entries.get(p.name)
+        const entry = (await localMarket(rpc, paths)).byId.get(pluginId)
         if (result.status !== 'ok' || entry?.installed !== true || entry.enabled !== value || active !== value) uncertain()
         bumpCodexNativeGeneration()
         return { ok: true } as const
@@ -102,17 +102,18 @@ export async function applyNativeAction(rpc: CodexNativeRpc, paths: NativePaths,
         if (action.action === 'update' && (!p.installedVersion || p.installedVersion === p.version)) stale()
         attempted = true
         await rpc('plugin/install', params)
-        if (p.hasMcp || detail.mcpServers.length > 0) {
+        if (source === MARKET && (p.hasMcp || detail.mcpServers.length > 0)) {
           await stripCachedMcpDefinitions(join(paths.home, 'plugins/cache', MARKET, p.name, p.version))
         }
       }
       const list = await readSkills(rpc, paths)
-      const entry = (await localMarket(rpc, paths)).entries.get(p.name)
+      const entry = (await localMarket(rpc, paths)).byId.get(pluginId)
       const active = list.items.filter(v => v.pluginId === pluginId)
       if (uninstall) {
         if (entry?.installed !== false || active.length) uncertain()
       } else if (entry?.installed !== true || entry.enabled !== true || !active.length ||
-        active.some(v => !v.path.startsWith(paths.home + '/plugins/cache/' + MARKET + '/' + p.name + '/' + p.version + '/'))) {
+        active.some(v => (source === STUDIO && !v.skill.toggleable) ||
+          !v.path.startsWith(paths.home + '/plugins/cache/' + source + '/' + p.name + '/' + p.version + '/'))) {
         uncertain()
       }
     }

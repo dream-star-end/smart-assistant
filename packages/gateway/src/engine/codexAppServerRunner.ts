@@ -10,6 +10,8 @@ import {
 } from './codexLifecycle.js'
 export { readLatestCodexNativeHandoff } from './codexLifecycle.js'
 import { inlineAudioUrls } from './codexAudioInput.js'
+import { studioTurnPin, type StudioPin } from './codexStudioInput.js'
+import { isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
 import { CodexNativeContext } from './codexNativeContext.js'
 import { getCodexNativeGeneration } from './codexNativeGeneration.js'
 import { withFreshPromptPrivacy } from './runnerPromptConsent.js'
@@ -299,6 +301,7 @@ interface QueuedTurn {
   prompt: string
   imageUrls: readonly string[]
   audioUrls: readonly string[]
+  studio?: StudioPin
   resolve: () => void
   reject: (err: Error) => void
   /** PR2 v1.0.66 — server-owned per-turn id 从 sessionManager.submit() 透传过来。
@@ -735,6 +738,12 @@ export class CodexAppServerRunner extends EventEmitter {
       this.spawnedProviderSignature === this.codexRouteSignature()
   }
 
+  private studioRouteReady(): boolean {
+    return isEngineLocalTurnExempt() && this.codexRouteConfig?.requiresOpenaiAuth === true &&
+      this.isLocalToolLane() && this.opts.agentId === 'main' && !this.opts.delegationDepth &&
+      !this.advisorReadOnly && this.spawnedProviderSignature === this.codexRouteSignature()
+  }
+
   private routeOrCatalogChanged(): boolean {
     if (this.spawnedProviderSignature !== null && this.spawnedProviderSignature !== this.codexRouteSignature()) {
       return true
@@ -1138,6 +1147,7 @@ export class CodexAppServerRunner extends EventEmitter {
         imageUrls: inlineImageUrls(textOrBlocks),
         audioUrls: !readOnly && Array.isArray(textOrBlocks) && this.allowsAudioInput()
           ? inlineAudioUrls(textOrBlocks) : [],
+        studio: readOnly ? undefined : studioTurnPin(textOrBlocks),
         resolve,
         reject,
         requestId,
@@ -1180,6 +1190,7 @@ export class CodexAppServerRunner extends EventEmitter {
         turn.imageUrls,
         turn.program,
         turn.audioUrls,
+        turn.studio,
       )
       turn.resolve()
     } catch (err) {
@@ -1734,6 +1745,7 @@ export class CodexAppServerRunner extends EventEmitter {
     imageUrls: readonly string[] = [],
     program?: CodexTurnProgram,
     audioUrls: readonly string[] = [],
+    studio?: StudioPin,
   ): Promise<void> {
     return runTurnImpl.call(
       this as unknown as CodexTurnExecutionHost,
@@ -1747,6 +1759,7 @@ export class CodexAppServerRunner extends EventEmitter {
       imageUrls,
       program,
       audioUrls,
+      studio,
     )
   }
 

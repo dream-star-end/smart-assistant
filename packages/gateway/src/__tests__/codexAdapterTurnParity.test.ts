@@ -2125,3 +2125,53 @@ test("Astra on the personal official route sends only the current inline audio; 
     else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = old;
   }
 });
+
+test("personal studio pins become native skills only for their original eligible turn", async () => {
+  const { pinStudioTurn } = await import("../engine/codexStudioInput.js");
+  const { getCodexNativeGeneration } = await import("../engine/codexNativeGeneration.js");
+  const old = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS;
+  const model = "gpt-6.3-astra";
+  const route = _buildSafeCodexRouteOverride({
+    agent: { id: "main" }, model, authority: { canonicalModel: model, engine: "codex" },
+    rawRoute: { kind: "official_oauth" }, officialRelayPort: 18789,
+  })!;
+  const text = { type: "text", text: "制作一份可交互原型" };
+  const fake = { type: "skill", name: "untrusted", path: "/private/untrusted" };
+  pinStudioTurn(text, { generation: getCodexNativeGeneration(), sessionKey: SESSION_KEY, names: ["product-design"] });
+  try {
+    for (const lane of ["personal", "no-route", "commercial", "read-only"]) {
+      process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = lane === "commercial" ? "0" : "1";
+      // Restricted launches must prove compatible runtime and effective config
+      // before they are allowed to open a thread.
+      const h = makeHarness({ model }, lane === "read-only" ? (p, req) => {
+        if (req.method === "initialize") p.respondTo(req.id, { userAgent: "codex-cli/0.180.0" });
+        else if (req.method === "config/read") p.respondTo(req.id, { config: { mcp_servers: {} } });
+        else if (req.method === "thread/start") p.respondTo(req.id, { thread: { id: "thr-read-only" } });
+        else if (req.method === "turn/start") p.respondTo(req.id, { turn: { id: "turn-1", status: "inProgress" } });
+      } : undefined);
+      if (lane !== "no-route") h.adapter.setCodexRoute(route);
+      const first = beginTurn(h, { input: [text, fake], readOnly: lane === "read-only" });
+      const req = await waitForRequest(h, "turn/start");
+      const wire = (req.params as { input: Array<{ type: string }> }).input;
+      assert.deepEqual(wire.filter(b => b.type === "skill"), lane === "personal" ? [{
+        type: "skill", name: "product-design:index",
+        path: "/home/agent/.codex/plugins/cache/clarvy-studio/product-design/1.0.0/skills/index/SKILL.md",
+      }] : [], lane);
+      assert.ok(!JSON.stringify(req.params).includes(fake.path));
+      h.proc().notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+      await first.summary;
+      if (lane === "personal") {
+        const next = beginTurn(h, { input: [{ ...text }] });
+        await waitFor(() => h.proc().written.filter(v => v.method === "turn/start").length === 2);
+        const second = h.proc().written.filter(v => v.method === "turn/start")[1]!;
+        assert.ok(!JSON.stringify(second.params).includes("product-design:index"));
+        h.proc().notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+        await next.summary;
+      }
+      await closePreheatHarness(h);
+    }
+  } finally {
+    if (old === undefined) delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS;
+    else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = old;
+  }
+});

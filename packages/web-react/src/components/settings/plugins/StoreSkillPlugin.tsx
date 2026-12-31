@@ -1,9 +1,11 @@
 import type { CodexNativeAction, CodexNativeDetail, CodexNativeSkill } from "@openclaude/protocol";
 import { useNativeRead, type usePersonalCatalog } from "../../../hooks/useCodexNative";
 import { codexNativeApi } from "../../../lib/api/codexNativeApi";
+import { studioPluginLabels } from "../../../lib/studioPluginLabels";
 import type { AuthSession } from "../../../lib/types";
 import { Alert, Badge, Button, CopyChip, ListSkeleton, Switch } from "../../ui";
 import { PluginStoreDetail } from "./PluginStoreDetail";
+import { studioExamples } from "./StudioExamples";
 import { attachedSkillCopy } from "./attachedSkillCopy";
 import { type NativeStoreItem, installablePlugin } from "./nativeStoreItems";
 
@@ -24,7 +26,7 @@ export function reviewStorePlugin(
   void changes.review(item.key, async (signal) => {
     const fresh = detail ?? await codexNativeApi.read(auth, signal, "detail", expected.name);
     const p = fresh.plugin;
-    if (p.name !== expected.name || p.installed !== expected.installed || p.enabled !== expected.enabled ||
+    if (p.name !== expected.name || p.source !== expected.source || p.installed !== expected.installed || p.enabled !== expected.enabled ||
         p.version !== expected.version || p.installedVersion !== expected.installedVersion ||
         !fresh.revision || (action === "install") === p.installed ||
         (action === "enable" && p.enabled) || (action === "disable" && !p.enabled) ||
@@ -53,12 +55,17 @@ export function reviewStorePlugin(
   });
 }
 
-function Skills({ skills, changes, active }: { skills: CodexNativeSkill[]; changes: Changes; active: boolean }) {
+function Skills({ skills, changes, active, studioName }: {
+  skills: CodexNativeSkill[]; changes: Changes; active: boolean; studioName?: string;
+}) {
   return (
     <div className="divide-y divide-border">
       {skills.map((skill) => {
         const label = skill.enabled ? "停用" : "启用";
-        const copy = skill.scope === "plugin" ? attachedSkillCopy.get(skill.name) : undefined;
+        const studio = studioName && skill.scope === "plugin" && skill.name === `${studioName}:index`
+          ? studioPluginLabels.get(studioName) : undefined;
+        const copy = studio ? [studio.title, studio.description]
+          : skill.scope === "plugin" ? attachedSkillCopy.get(skill.name) : undefined;
         const [title, description] = copy ?? [skill.name, skill.description];
         const canCopy = active && skill.enabled;
         return (
@@ -108,11 +115,18 @@ export function StoreSkillPlugin({
   onAskInChat?: (text: string) => void;
 }) {
   const result = useNativeRead(auth, "detail", changes.revision, true, item.nativePlugin.name);
-  const detail = result.data;
+  const detail = result.data?.plugin.source === item.nativePlugin.source && result.data?.plugin.name === item.nativePlugin.name
+    ? result.data : undefined;
   const p = detail?.plugin ?? item.nativePlugin;
   const eligible = detail && supported(detail);
   const installed = p.installed;
   const enabled = installed && p.enabled;
+  const studio = p.source === "clarvy-studio";
+  const canTry = enabled && eligible && (!studio || (
+    !changes.busy && p.studioReady === true && detail.skills.some(
+      (s) => s.scope === "plugin" && s.name === `${p.name}:index` && s.enabled,
+    )
+  ));
   const hasUpdate = enabled && eligible && p.installedVersion && p.installedVersion !== p.version;
   const submit = (action: PackageAction) => {
     if (detail) reviewStorePlugin(auth, item, changes, action, detail);
@@ -125,7 +139,7 @@ export function StoreSkillPlugin({
           ? `含独立 MCP 服务（${detail.mcpServers.join("、")}），需先确认连接方式和授权。`
           : "插件当前不可直接安装，请刷新列表。")
       : null);
-  const message = changes.issue || unavailable;
+  const message = changes.issue || unavailable || (result.data && !detail ? "目录已改变，请刷新后重试。" : null);
   return (
     <PluginStoreDetail
       slug={item.key}
@@ -141,7 +155,8 @@ export function StoreSkillPlugin({
       primaryActionLabel="安装插件"
       canConnect={!!eligible && !installed}
       onPrimaryAction={() => submit("install")}
-      onAskInChat={enabled && eligible ? onAskInChat : undefined}
+      onAskInChat={canTry ? onAskInChat : undefined}
+      studioExamples={studio && canTry ? studioExamples(p.name) : undefined}
       onBack={onBack}
       notice={message && (
         <Alert tone="warning" density="compact" action={
@@ -162,7 +177,7 @@ export function StoreSkillPlugin({
             )}
           </div>
           {installed && !eligible && <p className="text-meta text-muted">此插件暂不支持重新安装，可停用或卸载。</p>}
-          <Skills skills={detail.skills} changes={changes} active={enabled && !!eligible} />
+          <Skills skills={detail.skills} changes={changes} active={enabled && !!eligible} studioName={studio ? p.name : undefined} />
         </div>
       ) : result.loading ? <ListSkeleton /> : null}
     />

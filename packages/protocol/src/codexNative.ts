@@ -1,5 +1,9 @@
 /** Personal Codex management. No filesystem paths, bearer tokens or generic RPC parameters cross the bridge. */
 export type CodexNativePlugin = {
+  /** Only set for the reviewed local adapters. Catalog labels alone confer no access. */
+  source?: 'clarvy-studio'
+  /** Both the plugin and its single verified entry skill are currently enabled. */
+  studioReady?: boolean
   name: string
   title: string
   description: string

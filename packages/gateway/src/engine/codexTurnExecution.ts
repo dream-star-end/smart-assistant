@@ -12,6 +12,7 @@ import {
   turnErrorSemantics,
 } from '@openclaude/protocol'
 import { codexTurnProgram, type CodexCompletion, type CodexTurnProgram } from './codexTurnProgram.js'
+import { studioSkillInputs, type StudioPin } from './codexStudioInput.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
 import {
   buildCodexTurnPolicyParams,
@@ -135,6 +136,7 @@ export interface CodexTurnExecutionHost {
   settleAllPendingUserInputs: CodexAppServerRunner['settleAllPendingUserInputs']
   resetCallUsageAttribution: CodexAppServerRunner['resetCallUsageAttribution']
   audioRouteReady: CodexAppServerRunner['audioRouteReady']
+  studioRouteReady: CodexAppServerRunner['studioRouteReady']
   routeOrCatalogChanged: CodexAppServerRunner['routeOrCatalogChanged']
   preheatSignature: CodexAppServerRunner['preheatSignature']
   _currentRepoSnapshot: CodexAppServerRunner['_currentRepoSnapshot']
@@ -373,6 +375,12 @@ function sendTurnStart(
   if (imageUrls.length && Array.isArray(params.input)) {
     params.input = [...params.input, ...program.images(imageUrls)]
   }
+  // Resolve only the current turn's reviewed local skills. A queued turn that
+  // changed route, process or catalog continues normally without stale pins.
+  if (request.studio && !request.readOnly && checkedProc && checkedProc === host.proc &&
+      !checkedProc.killed && checkedModel === host.opts.model && host.studioRouteReady() && Array.isArray(params.input)) {
+    params.input = [...params.input, ...studioSkillInputs(request.studio, host.opts.sessionKey)]
+  }
   return host.runWithTurnTrace(host.threadId, turnTraceId, () =>
     host.sendRequest('turn/start', params),
   )
@@ -459,11 +467,12 @@ export async function runTurn(
   imageUrls: readonly string[] = [],
   program: CodexTurnProgram = codexTurnProgram,
   audioUrls: readonly string[] = [],
+  studio?: StudioPin,
 ): Promise<void> {
   const timing = captureTurnTiming(this, traceId)
   if (this._preheatPromise) await this._preheatPromise.catch(() => {})
   const request = {
-    prompt, requestId, collabAgentPolicy, readOnly, turnServiceTier, imageUrls, audioUrls, program,
+    prompt, requestId, collabAgentPolicy, readOnly, turnServiceTier, imageUrls, audioUrls, program, studio,
     ...timing,
   }
   const { turnTraceId, startedAt } = timing

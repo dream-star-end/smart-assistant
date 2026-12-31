@@ -51,7 +51,7 @@ import * as finalizeStage from './inbound/finalizeInbound.js'
 import { runInboundImageEdit } from './inbound/imageEdit.js'
 import { createLeaderStreamController, createLiveWechatChannel } from './inbound/leaderStream.js'
 import { prepareAssistantMedia } from './inbound/assistantMedia.js'
-import { officialSvgContext } from './inbound/officialSvg.js'
+import { prepareStudioTurn } from './inbound/studioTurn.js'
 import { prepareCodexAudio } from './inbound/codexAudio.js'
 import { formatSavedMediaPrompt, prepareInboundMedia } from './inbound/mediaPrepare.js'
 import * as precheckStage from './inbound/precheck.js'
@@ -537,14 +537,12 @@ export async function dispatchInbound(
         assistantImages: assistantMedia?.images, codexAudio: codexAudio?.blocks,
         expertTeam: turnOpts.safeExpertTeam,
       })
-      // An explicitly tagged, read-only guide belongs to this request, not
-      // finalText, the transcript snapshot or the shared system prompt.
-      if (!adapter && !assistantMedia && !swarmPayload.remoteCoordinatorReadOnly && rawUserText.trimStart().startsWith('@')) {
-        const guide = await officialSvgContext({ frame: extFrame, session, turnOpts, authority: turnAuthority })
-        if (guide) {
-          const input = swarmPayload.payload
-          swarmPayload.payload = typeof input === 'string' ? input + '\n\n' + guide : [...input, { type: 'text', text: guide }]
-        }
+      // Native skill selections are single-turn, never the transcript,
+      // frozen system prompt, attachment text or a user's account settings.
+      if (!adapter && !assistantMedia && !swarmPayload.remoteCoordinatorReadOnly && rawUserText.trim()) {
+        swarmPayload.payload = await prepareStudioTurn(
+          { frame: extFrame, session, turnOpts, authority: turnAuthority }, mediaPrep.savedMedia, swarmPayload.payload,
+        )
       }
       const taskType = preambleStage.stashSessionTurnState({
         host: this, session, sessionKey, agent, effectiveAgent: turnOpts.effectiveAgent, adapter,
