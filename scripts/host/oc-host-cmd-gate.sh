@@ -938,6 +938,18 @@ _note_ts_cli() {
     *' -b '*|*' --build '*|*'packages/web-react'*|*'--max-old-space-size'*|*'--max_old_space_size'*)
       if (( _TS_BUILD == 0 )); then _TS_BUILD=1; fi ;;
   esac
+  # A single-project check can reach the commercial graph without -b.
+  # Reserve only: do not set _TSC_PROJECT, raise the heap or allow pairing.
+  (( _TS_BUILD == 0 )) || return 0
+  local prev="" arg
+  for arg in "$@"; do
+    if [[ ( "$prev" == -p || "$prev" == --project ) &&
+          "$arg" =~ (^|/)packages/(commercial|cli)(/tsconfig\.json|/)?$ ]]; then
+      _TS_BUILD=1
+      return 0
+    fi
+    prev="$arg"
+  done
 }
 # Shared option/subcommand scanner for package runners (npm / bun / pnpm / yarn).
 # Respects `--` as end-of-options (positional arguments after `--` are STILL captured!).
