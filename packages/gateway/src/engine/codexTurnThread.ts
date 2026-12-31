@@ -365,31 +365,29 @@ export function initializeTurn(host: CodexTurnExecutionHost, request: TurnReques
   return { observeFirstDelta, repoSnap, effectiveCwd, retryState, owner }
 }
 
-function shouldReplaceProcess(
+function processReplacementReason(
   host: CodexTurnExecutionHost,
   { readOnly }: TurnRequest,
   { repoSnap, effectiveCwd }: ReturnType<typeof initializeTurn>,
   assistantOrchestrator: boolean,
   managed: boolean,
   wantNativeMultiAgent: boolean,
-): boolean {
+) {
   const prevAssistantOrchestrator =
     host.cachedOverrides !== null
       ? Boolean(host.cachedOverrides.assistantOrchestrator)
       : spawnedAssistantOrchestratorByHost.get(host)
-  return Boolean(
-    host.proc &&
-    !host.proc.killed &&
-    ((host.spawnedAdvisorReadOnly !== null && host.spawnedAdvisorReadOnly !== readOnly) ||
-      (!managed &&
-        host.spawnedNativeMultiAgent !== null &&
-        host.spawnedNativeMultiAgent !== wantNativeMultiAgent) ||
-      (prevAssistantOrchestrator !== undefined &&
-        prevAssistantOrchestrator !== assistantOrchestrator) ||
-      host.routeOrCatalogChanged() ||
-      (host._preheatedSignature !== null &&
-        host._preheatedSignature !== host.preheatSignature(repoSnap, effectiveCwd)))
-  )
+  if (!host.proc || host.proc.killed) return null
+  if (host.spawnedAdvisorReadOnly !== null && host.spawnedAdvisorReadOnly !== readOnly) return 'read_only'
+  if (!managed && host.spawnedNativeMultiAgent !== null && host.spawnedNativeMultiAgent !== wantNativeMultiAgent) {
+    return 'native_policy'
+  }
+  if (prevAssistantOrchestrator !== undefined && prevAssistantOrchestrator !== assistantOrchestrator) return 'orchestrator'
+  if (host.routeOrCatalogChanged()) return 'route_or_catalog'
+  if (host._preheatedSignature !== null && host._preheatedSignature !== host.preheatSignature(repoSnap, effectiveCwd)) {
+    return 'preheat_signature'
+  }
+  return null
 }
 
 export async function prepareTurn(
@@ -414,11 +412,15 @@ export async function prepareTurn(
     delegationDepth: host.opts.delegationDepth,
   })
   owner.wantNativeMultiAgent = wantNativeMultiAgent
-  if (shouldReplaceProcess(host, request, setup, assistantOrchestrator, managed, wantNativeMultiAgent)) {
+  const replacementReason = processReplacementReason(host, request, setup, assistantOrchestrator, managed, wantNativeMultiAgent)
+  let replacementMs: number | undefined
+  if (replacementReason) {
+    const startedAt = performance.now()
     const queuedTurns = host.queue
     host.queue = []
     try {
       await host.shutdown()
+      replacementMs = performance.now() - startedAt
       effectiveCwd = host._applyRepoBindingFromSnapshot(repoSnap)
     } finally {
       if (queuedTurns.length > 0) {
@@ -444,6 +446,7 @@ export async function prepareTurn(
     traceId: turnTraceId,
     threadId: host.threadId,
     stage: 'engine_ready',
+    ...(replacementReason ? { replacementReason, replacementMs } : {}),
     preheatedProcessClaimed: reusedProcess && host._preheatedSignature !== null,
     reusedProcess,
     elapsedMs: performance.now() - timingStartedAt,

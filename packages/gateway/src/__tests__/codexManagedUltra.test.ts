@@ -8,7 +8,7 @@ import { NativeRuns } from '../engine/nativeRuns.js'
 import { isCodexManagedProbeModel, modelReasoningPolicy } from '@openclaude/protocol'
 import { buildCodexTurnPolicyParams } from '../engine/codexAdvisorReadOnly.js'
 import { CodexAppServerRunner } from '../engine/codexAppServerRunner.js'
-import { collabAgentInput } from '../engine/codexAppServerProtocol.js'
+import { collabAgentInput, log as timingLog } from '../engine/codexAppServerProtocol.js'
 import { selectIsolatedUltra } from '../engine/codexManagedTurn.js'
 import { isolatedOffer, isolatedUltraRoute, isolatedWorkerHome, ultraInCatalogue,
   ultraThreadParams, ultraTurnParams } from '../engine/codexManagedUltra.js'
@@ -192,7 +192,11 @@ test('the personal chat frame scopes Ultra to one eligible local turn only', () 
   assert.ok(!eligible('gpt-6.3-astra', {}, { engine: 'codex', executionBackend: { kind: 'remote' } }))
 }))
 
-test('personal local Ultra opts into native multi-agent v2 only on eligible Ultra turns and recycles across transitions', () => personal(async () => {
+test('personal local Ultra opts into native multi-agent v2 only on eligible Ultra turns and recycles across transitions', t => personal(async () => {
+  const timing: Array<Record<string, unknown>> = []
+  t.mock.method(timingLog, 'info', (message: string, fields: Record<string, unknown>) => {
+    if (message === 'codex_turn_timing' && fields?.stage === 'engine_ready') timing.push(fields)
+  })
   for (const model of ['gpt-6.3-astra', 'gpt-6.3-astra-400k', 'gpt-6.3-astra-1m', 'gpt-6.2-sol']) {
     assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: true }), true)
     assert.equal(allowsLocalUltraNativeMultiAgent({ model, ultra: false }), false)
@@ -307,6 +311,12 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
     await runner.submit('back to max', randomUUID())
     assert.equal(spawns.length, 3)
     assert.deepEqual(inputs.map(s => s.writableEnded), [true, true, false])
+    assert.deepEqual(timing.map(e => e.replacementReason), [undefined, 'native_policy', undefined, 'native_policy'])
+    assert.deepEqual(timing.map(e => e.reusedProcess), [false, false, true, false])
+    for (const event of timing) {
+      if (event.replacementReason) assert.ok(typeof event.replacementMs === 'number' && event.replacementMs >= 0)
+      else assert.equal(event.replacementMs, undefined)
+    }
     assert.ok(spawns[2]!.includes('agents.enabled=false'))
     assert.ok(spawns[2]!.includes('features.multi_agent=false'))
     assert.ok(spawns[2]!.includes('features.multi_agent_v2=false'))

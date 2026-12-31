@@ -270,3 +270,13 @@ test('null catalog context_window still bounds history transport for every nativ
   assert.equal(resolveModelHistoryContextWindow(undefined, 'cursor'), null)
   assert.equal(resolveModelHistoryContextWindow(0, 'cursor'), null)
 })
+
+test('history token estimate counts Unicode scalars and lone surrogate units exactly as string iteration', () => {
+  const parts = ['a', '\n', '\x00', '\x7F', '\x80', '世', '👋', '𝄞', '\uD800', '\uDC00', '\uDBFF', '\uDFFF', '\u0301']
+  const inputs = ['', 'abcde', '测试文档🙂', ...parts.flatMap(a => parts.map(b => `0${a}${b}xyz`))]
+  for (const input of inputs) {
+    const symbols = [...input]
+    const ascii = symbols.filter(ch => ch.codePointAt(0)! < 128).length
+    assert.equal(estimateModelHistoryTokens(input), Math.ceil(ascii / 4) + (symbols.length - ascii))
+  }
+})
