@@ -7,7 +7,7 @@
   "ocDevWt.test.ts": "存量：开发工具与 CI 调度专项，未纳入统一测试入口",
   "ocGovernorVoucherAutoDiscover.test.ts": "存量：开发工具与 CI 调度专项，未纳入统一测试入口",
   "opsCiRemediation.test.ts": "存量：开发工具与 CI 调度专项，未纳入统一测试入口",
-  "testMutexTrainPriority.test.py": "存量：开发工具与 CI 调度专项，未纳入统一测试入口",
+  "testMutexTrainPriority.test.py": "v5HostAdmission 只执行大项目预约用例；其余列车、锁和调度回归仍需专项全量运行",
   "v5-selfhost-dual-slot-gate.test.sh": "存量：自用版部署与宿主运维专项，未纳入统一测试入口",
   "v5-selfhost-frontdoor.test.mjs": "存量：自用版部署与宿主运维专项，未纳入统一测试入口",
   "v5-selfhost-qos-install.test.sh": "存量：自用版部署与宿主运维专项，未纳入统一测试入口",

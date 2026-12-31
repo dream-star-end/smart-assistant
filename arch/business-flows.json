@@ -1928,7 +1928,8 @@
         "scripts/__tests__/v5WorktreeNew.test.ts",
         "scripts/__tests__/checkScriptTestOrphan.test.ts",
         "scripts/__tests__/checkDebtTtl.test.ts",
-        "scripts/__tests__/testMutexTrainPriority.test.py"
+        "scripts/__tests__/testMutexTrainPriority.test.py",
+        "scripts/__tests__/v5HostAdmission.test.ts"
       ],
       "targets": [
         "path-replay",

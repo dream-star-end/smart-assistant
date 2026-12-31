@@ -145,3 +145,16 @@ test('deploy admission rejection occurs after CI and before lease acquisition or
   status(idle, 0)
   assert.equal(String(idle.stdout), 'CI\nEGRESS\nLEASE\nBUILD\n')
 })
+
+// Keep the explicit-project regression in v5-ops without running the entire
+// scheduling suite on every PR. The Python fixture owns its locks, DB and mock compiler.
+test('selfhost admission reserves explicit large projects without granting a larger heap or pairing', () => {
+  const result = spawnSync('python3', [
+    '-I', '-B', path.join(root, 'scripts/__tests__/testMutexTrainPriority.test.py'),
+    'TrainPriority.test_explicit_large_project_reserves_without_heap_or_pair_promotion',
+  ], { cwd: root, encoding: 'utf8', timeout: 60_000 })
+  status(result, 0)
+  // unittest also exits successfully for zero tests or a skip.
+  assert.match(result.stderr, /^Ran 1 test in /m)
+  assert.match(result.stderr, /^OK$/m)
+})
