@@ -37,6 +37,42 @@ test('prose-only managed skills handle aliases without suggesting a vendor on in
   assert.equal(await offered('供应商的报价、库存对不上，并非云主机', row), false)
 })
 
+test('a cold fuzzy cutoff keeps positive scope matches among late roots and folded topics only', async t => {
+  const filler = Array.from({ length: 65 }, (_, i) => ({ name: `other-${i}`, description: '无关' }))
+  const learned = {
+    name: 'vendor-price', learned: true,
+    description: '核对 AcmeVPS 动态云主机商城的公开规格、库存、首购与续费报价，处理配置页金额不一致。',
+  }
+  const catalog = {
+    skills: [...filler, learned, { name: 'fuzzy-only', description: '云服务器的标价和下单页收费' }],
+    topics: [
+      { name: 'cloud-guide', description: '适用对象：云主机；触发：配置页；排除：酒店' },
+      { name: 'hotel-guide', description: '适用对象：酒店；触发：报价' },
+    ],
+    directory: '',
+  }
+  for (const [query, expectMatch] of [
+    ['云服务器的标价和下单页收费不一样，帮我核对', true],
+    ['帮我核对供应商的报价和库存', false],
+    ['校对「云服务器的标价和下单页收费不一样」', false],
+    ['核对报价和配置页，并非云主机', false],
+  ] as const) {
+    const recall = new AstraTurnRecall()
+    const release = await recall.bind(query, false, async () => null)
+    let now = 0
+    const clock = t.mock.method(performance, 'now', () => (now += 6))
+    try {
+      const output = recall.append('', catalog)
+      assert.equal(output.includes('vendor-price —'), expectMatch)
+      assert.equal(output.includes('cloud-guide —'), expectMatch)
+      assert.doesNotMatch(output, /fuzzy-only|hotel-guide/)
+    } finally {
+      clock.mock.restore()
+      release?.()
+    }
+  }
+})
+
 test('proofreading and exclusion do not inject an adjacent tool or erase the real work order', async () => {
   const post = { name: 'draft-post', description: '创建博客投稿到社区，写博客草稿' }
   assert.equal(await offered('校对「写一篇博客投稿到社区」这句话', post), false)
