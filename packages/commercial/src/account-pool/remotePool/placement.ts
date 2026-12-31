@@ -30,7 +30,12 @@ import {
 import { configRegistry } from '../../configRegistry/index.js'
 import { isCommercialDeployment } from '../../configRegistry/modelAvailability.js'
 import { getPool } from '../../db/index.js'
-import { remoteNodeExecKeyDir } from '../remoteBrainPool.js'
+import {
+  remoteNodeExecKeyDir,
+  resolveRemoteV4ExecKeyAndKnownHosts,
+  type ResolvedRemoteV4ExecKeyPair,
+} from '../remoteBrainPool.js'
+export { resolveRemoteV4ExecKeyAndKnownHosts, type ResolvedRemoteV4ExecKeyPair }
 import {
   defaultRemotePythonPath,
   isValidRemoteCliPath,
@@ -122,6 +127,7 @@ export interface PlaceRemoteDriverLaneInput {
 export interface PlaceRemoteDriverLaneOptions {
   readonly pool?: Pool
   readonly registryPath?: string
+  readonly keyDir?: string
   readonly drainGate?: RemoteReleaseDrainCoordinator
   readonly maxProbeAgeMs?: number
   readonly ttlMs?: number
@@ -674,13 +680,17 @@ export async function placeRemoteDriverLane(
         expiresAt,
       })
 
-      const execDir = remoteNodeExecKeyDir(String(selectedRow.key_id))
+      const { keyPath, knownHostsPath } = resolveRemoteV4ExecKeyAndKnownHosts(
+        String(selectedRow.key_id),
+        reg.driverId,
+        options.keyDir,
+      )
       const sshTarget: RemotePoolSshTarget = Object.freeze({
         host: String(selectedRow.ssh_host),
         port: Number(selectedRow.ssh_port ?? 22),
         user: String(selectedRow.ssh_user),
-        keyPath: resolveRemoteDriverV4ExecKeyPath(String(selectedRow.key_id), reg.driverId),
-        knownHostsPath: join(execDir, 'known_hosts'),
+        keyPath,
+        knownHostsPath,
         controllerSha256: reg.controllerSha256,
         taskRootPrefix,
         upstreamModel,
@@ -741,6 +751,13 @@ export async function placeRemoteDriverLane(
           ...manifestDriverCtx,
           // Commercial nodes must use the commissioned account and paths, never caller overrides.
           ...(isCommercialDeployment() ? {} : input.driverContext),
+        }
+        if (mergedDriverContext.cliPath !== undefined) {
+          need(
+            typeof mergedDriverContext.cliPath === 'string' &&
+              isValidRemoteCliPath(mergedDriverContext.cliPath, nodeOs, resolvedHome),
+            'REMOTE_NODE_CLI_PATH_INVALID',
+          )
         }
         if (reg.driverId === 'cc' && !mergedDriverContext.bridgeFiles) {
           mergedDriverContext.bridgeFiles = defaultNodeCtx.bridgeFiles

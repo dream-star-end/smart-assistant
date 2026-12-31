@@ -48,11 +48,15 @@ def compute_bundle_stamp(*, agent_remote_dir: Optional[Path] = None) -> Dict[str
         22,
         agent_remote_dir=agent_remote_dir,
     )
-    stamp_material = {
+    stamp_material: Dict[str, Any] = {
         "controllerSha256": payload["controllerSha256"],
         "coreDigest": payload["coreDigest"],
         "driverDigests": payload["driverDigests"],
     }
+    if payload.get("hostdSha256"):
+        stamp_material["hostdSha256"] = payload["hostdSha256"]
+    if payload.get("ocBridgeDigest"):
+        stamp_material["ocBridgeDigest"] = payload["ocBridgeDigest"]
     bundle_stamp = hashlib.sha256(
         json.dumps(stamp_material, sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -62,6 +66,39 @@ def compute_bundle_stamp(*, agent_remote_dir: Optional[Path] = None) -> Dict[str
         "coreDigest": payload["coreDigest"],
         "driverDigests": payload["driverDigests"],
     }
+
+
+def _resolve_guard_ssh_port(node: Dict[str, Any], port: int) -> int:
+    raw = node.get("guardSshPort")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return port
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid guardSshPort: {raw!r}")
+    try:
+        guard_port = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid guardSshPort: {raw!r}") from exc
+    if not (1 <= guard_port <= 65535):
+        raise ValueError(f"Invalid guardSshPort: {guard_port!r} (expected 1..65535)")
+    return guard_port
+
+
+def compute_node_config_stamp(node: Dict[str, Any]) -> str:
+    """Hash per-node install parameters so config edits always trigger re-sync."""
+    port = int(node.get("port") or 22)
+    guard_port = _resolve_guard_ssh_port(node, port)
+    material = {
+        "host": str(node.get("host") or "").strip(),
+        "port": port,
+        "guardSshPort": guard_port,
+        "sshUser": str(node.get("sshUser") or "box").strip(),
+        "nodeOs": str(node.get("nodeOs") or "auto").strip().lower(),
+        "pythonPath": str(node.get("pythonPath") or "").strip(),
+        "sourceIps": [str(ip).strip() for ip in (node.get("sourceIps") or []) if str(ip).strip()],
+        "probePublicKey": str(node.get("probePublicKey") or "").strip(),
+        "noInstallHostd": bool(node.get("noInstallHostd", False)),
+    }
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def validate_node_allowed(node: Dict[str, Any]) -> None:
@@ -108,6 +145,9 @@ def build_install_command(
         "--ssh-user",
         ssh_user,
     ]
+    if node.get("guardSshPort") is not None and str(node.get("guardSshPort")).strip() != "":
+        guard_port = _resolve_guard_ssh_port(node, port)
+        cmd.extend(["--guard-ssh-port", str(guard_port)])
     for ip in node.get("sourceIps") or []:
         ip_str = str(ip).strip()
         if ip_str:
@@ -128,6 +168,12 @@ def build_install_command(
         cmd.append("--prepare-host-keys")
     else:
         raise ValueError("Node entry requires 'keyId' (for --prepare-host-keys) or explicit 'publicKey'")
+
+    probe_public_key = str(node.get("probePublicKey") or "").strip()
+    if probe_public_key:
+        cmd.extend(["--probe-public-key", probe_public_key])
+    if bool(node.get("noInstallHostd")):
+        cmd.append("--no-install-hostd")
 
     if "additionalMasters" in node:
         masters = _load_installer_module().normalize_additional_masters(node["additionalMasters"], public_key)
@@ -272,6 +318,19 @@ def sync_nodes(
         prev_entry = state["nodes"].get(label) or {}
         if not isinstance(prev_entry, dict):
             prev_entry = {}
+        try:
+            guard_port = _resolve_guard_ssh_port(node, port)
+            config_stamp = compute_node_config_stamp(node)
+        except ValueError as exc:
+            has_failures = True
+            results.append({
+                "label": label,
+                "host": host,
+                "status": "failed",
+                "ok": False,
+                "error": str(exc),
+            })
+            continue
         # Changes or removal of a shared master's key/IP must not wait for a bundle bump.
         # Avoid re-installing existing, unshared nodes merely because they lack this stamp.
         access_stamp = None
@@ -282,6 +341,7 @@ def sync_nodes(
         is_up_to_date = (
             prev_entry.get("bundleStamp") == bundle_stamp
             and prev_entry.get("accessStamp") == access_stamp
+            and prev_entry.get("configStamp") == config_stamp
             and prev_entry.get("host") in (None, host)
             and prev_entry.get("port") in (None, port)
             and prev_entry.get("sshUser") in (None, ssh_user)
@@ -363,9 +423,11 @@ def sync_nodes(
             "label": label,
             "host": host,
             "port": port,
+            "guardSshPort": guard_port,
             "sshUser": ssh_user,
             "bundleStamp": bundle_stamp,
             "accessStamp": access_stamp,
+            "configStamp": config_stamp,
             "controllerSha256": stamp_info["controllerSha256"],
             "coreDigest": stamp_info["coreDigest"],
             "driverDigests": stamp_info["driverDigests"],

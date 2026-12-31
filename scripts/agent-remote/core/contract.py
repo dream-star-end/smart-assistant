@@ -84,6 +84,12 @@ def short_tmux_tmp_dir(root: Path) -> Path:
     return Path(f"/tmp/octm-{os.getuid()}-{digest}")
 
 
+def short_bridge_sock_dir(root: Path) -> Path:
+    resolved = root.resolve()
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:10]
+    return Path(f"/tmp/ocbr-{os.getuid()}-{digest}")
+
+
 def need(condition: Any, code: str = "REMOTE_DRIVER_CONTRACT_INVALID") -> None:
     if not condition:
         raise ValueError(code)
@@ -761,6 +767,23 @@ def validate_launch_spec(raw: Any, root: Path) -> Dict[str, Any]:
         need(forbidden_env not in env, "REMOTE_LAUNCH_ENV_FORBIDDEN")
 
     resolved_root = root.resolve()
+    if "OC_BOX_BRIDGE_SOCK" in env:
+        bsock_raw = env["OC_BOX_BRIDGE_SOCK"]
+        short_bdir = short_bridge_sock_dir(resolved_root)
+        bsock_path = Path(bsock_raw)
+        need(
+            isinstance(bsock_raw, str)
+            and "\x00" not in bsock_raw
+            and "\r" not in bsock_raw
+            and "\n" not in bsock_raw
+            and bsock_path.is_absolute()
+            and ".." not in bsock_raw.split("/")
+            and len(bsock_raw.encode("utf-8")) <= 100
+            and bsock_path.name in ("b.sock", "bridge.sock")
+            and bsock_path.parent
+            in {resolved_root / "run", short_bdir, Path("/private" + str(short_bdir))},
+            "REMOTE_LAUNCH_ENV_INVALID",
+        )
     cwd = Path(raw["cwd"])
     need(cwd == resolved_root / "cwd", "REMOTE_LAUNCH_CWD_OUTSIDE_ROOT")
     need(isinstance(raw["policySha256"], str) and SHA256_RE.fullmatch(raw["policySha256"]), "REMOTE_LAUNCH_POLICY_INVALID")
@@ -805,10 +828,12 @@ def validate_launch_spec(raw: Any, root: Path) -> Dict[str, Any]:
             short_dir,
             Path("/private" + str(short_dir)),
         }
+        required_sc_keys = {"tmuxTmpDir", "tmuxSocketLabel", "sessions"}
+        allowed_sc_keys = required_sc_keys | {"bridgeSockDir"}
         tmux_dir_raw = sc.get("tmuxTmpDir") if isinstance(sc, dict) else None
         need(
             isinstance(sc, dict)
-            and set(sc.keys()) == {"tmuxTmpDir", "tmuxSocketLabel", "sessions"}
+            and required_sc_keys <= set(sc.keys()) <= allowed_sc_keys
             and isinstance(tmux_dir_raw, str)
             and "\x00" not in tmux_dir_raw
             and Path(tmux_dir_raw) in allowed_tmux_dirs
@@ -819,6 +844,19 @@ def validate_launch_spec(raw: Any, root: Path) -> Dict[str, Any]:
             and all(isinstance(s, str) and IDENT_RE.fullmatch(s) for s in sc["sessions"]),
             "REMOTE_LAUNCH_STOP_CHECKS_INVALID",
         )
+        if "bridgeSockDir" in sc and sc["bridgeSockDir"] is not None:
+            bdir_raw = sc["bridgeSockDir"]
+            short_bdir = short_bridge_sock_dir(resolved_root)
+            allowed_bridge_dirs = {
+                short_bdir,
+                Path("/private" + str(short_bdir)),
+            }
+            need(
+                isinstance(bdir_raw, str)
+                and "\x00" not in bdir_raw
+                and Path(bdir_raw) in allowed_bridge_dirs,
+                "REMOTE_LAUNCH_STOP_CHECKS_INVALID",
+            )
 
     out = dict(raw)
     out["argvSha256"] = remote_canonical_sha256(argv)

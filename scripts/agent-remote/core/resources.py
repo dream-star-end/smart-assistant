@@ -11,6 +11,7 @@ Generalized from `remote-engine-resources.py`:
 """
 from __future__ import annotations
 
+import calendar
 import contextlib
 import errno
 import fcntl
@@ -19,13 +20,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Dict, Iterator, List, Optional, Set
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
@@ -309,6 +311,93 @@ def darwin_pgid_alive(pgid: int) -> bool:
         raise
 
 
+def _parse_lstart_utc_epoch(raw: str) -> Optional[int]:
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        parsed = time.strptime(text, "%a %b %d %H:%M:%S %Y")
+        epoch = int(calendar.timegm(parsed))
+        return epoch if epoch > 0 else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def darwin_process_start_identity(pid: int) -> Optional[str]:
+    need(isinstance(pid, int) and not isinstance(pid, bool) and pid > 1)
+    ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
+    try:
+        res = subprocess.run(
+            [ps_bin, "-o", "lstart=", "-p", str(pid)],
+            env={"PATH": "/bin:/usr/bin", "LC_ALL": "C", "TZ": "UTC"},
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    val = res.stdout.strip()
+    return val if val else None
+
+
+def darwin_pgid_matches_identity(pgid: int, expected_identity: Optional[str]) -> bool:
+    """True iff `pgid` is alive AND matches `expected_identity` (prevents signaling a reused PGID)."""
+    need(isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1)
+    if not darwin_pgid_alive(pgid):
+        return False
+    if not expected_identity or not isinstance(expected_identity, str):
+        return True
+    leader_id = darwin_process_start_identity(pgid)
+    if leader_id is not None:
+        return leader_id == expected_identity
+    if not darwin_pgid_has_processes(pgid):
+        return False
+    expected_epoch = _parse_lstart_utc_epoch(expected_identity)
+    ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
+    try:
+        res = subprocess.run(
+            [ps_bin, "-axo", "pgid=,uid=,lstart="],
+            env={"PATH": "/bin:/usr/bin", "LC_ALL": "C", "TZ": "UTC"},
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if res.returncode != 0:
+        return False
+    target_pgid = str(pgid)
+    my_uid = str(os.getuid())
+    for line in res.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or parts[0] != target_pgid or parts[1] != my_uid:
+            continue
+        if expected_epoch is None:
+            return True
+        member_epoch = _parse_lstart_utc_epoch(parts[2])
+        if member_epoch is not None and member_epoch >= expected_epoch - 2:
+            return True
+    return False
+
+
+def darwin_ps_process_table() -> List[Tuple[int, int, int, int]]:
+    ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
+    res = _run_darwin_cmd(ps_bin, "-axo", "pid=,ppid=,pgid=,rss=")
+    need(res.returncode == 0, "REMOTE_RESOURCE_STATE_UNKNOWN")
+    rows: List[Tuple[int, int, int, int]] = []
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 4:
+            continue
+        if all(p.isdigit() for p in parts):
+            rows.append((int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]) * 1024))
+    return rows
+
+
 def darwin_pgid_rss_map() -> Dict[int, int]:
     ps_bin = "/bin/ps" if os.path.isfile("/bin/ps") else "ps"
     res = _run_darwin_cmd(ps_bin, "-axo", "pgid=,rss=")
@@ -323,6 +412,123 @@ def darwin_pgid_rss_map() -> Dict[int, int]:
             rss_bytes = int(parts[1]) * 1024
             totals[pg] = totals.get(pg, 0) + rss_bytes
     return totals
+
+
+def darwin_tmux_pane_pids(tmux_tmp_dir: str, socket_label: str = "oc-box") -> Set[int]:
+    if not isinstance(tmux_tmp_dir, str) or not tmux_tmp_dir:
+        return set()
+    if not isinstance(socket_label, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", socket_label):
+        return set()
+    sock_file = Path(tmux_tmp_dir) / f"tmux-{os.getuid()}" / socket_label
+    try:
+        if not sock_file.exists():
+            return set()
+    except OSError:
+        return set()
+    tmux_bin = shutil.which("tmux", path=DARWIN_SYSTEM_PATH) or "tmux"
+    try:
+        res = subprocess.run(
+            [tmux_bin, "-L", socket_label, "list-panes", "-a", "-F", "#{pane_pid}"],
+            env={
+                "PATH": DARWIN_SYSTEM_PATH,
+                "HOME": str(Path.home()),
+                "TMUX_TMPDIR": tmux_tmp_dir,
+                "LC_ALL": "C",
+                "LANG": "C",
+            },
+            text=True,
+            capture_output=True,
+            timeout=2.0,
+            check=False,
+        )
+        if res.returncode != 0:
+            return set()
+        pids: Set[int] = set()
+        for line in res.stdout.splitlines():
+            tok = line.strip()
+            if tok.isdigit():
+                pid_val = int(tok)
+                if pid_val > 1:
+                    pids.add(pid_val)
+        return pids
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return set()
+
+
+def _collect_descendant_pids(root_pids: Set[int], children_by_ppid: Dict[int, List[int]]) -> Set[int]:
+    collected: Set[int] = set()
+    stack = list(root_pids)
+    while stack:
+        cur = stack.pop()
+        if cur in collected or cur <= 1:
+            continue
+        collected.add(cur)
+        for child in children_by_ppid.get(cur, ()):
+            if child not in collected:
+                stack.append(child)
+    return collected
+
+
+def _build_ps_index(
+    proc_table: List[Tuple[int, int, int, int]],
+) -> Tuple[Dict[int, int], Dict[int, List[int]], Dict[int, Set[int]]]:
+    rss_by_pid: Dict[int, int] = {}
+    children_by_ppid: Dict[int, List[int]] = {}
+    pids_by_pgid: Dict[int, Set[int]] = {}
+    for pid, ppid, pgid, rss_bytes in proc_table:
+        rss_by_pid[pid] = rss_bytes
+        children_by_ppid.setdefault(ppid, []).append(pid)
+        pids_by_pgid.setdefault(pgid, set()).add(pid)
+    return rss_by_pid, children_by_ppid, pids_by_pgid
+
+
+def darwin_scope_memory_current(
+    entry: Dict[str, Any],
+    *,
+    proc_table: Optional[List[Tuple[int, int, int, int]]] = None,
+    counted_pids: Optional[Set[int]] = None,
+) -> int:
+    pgid = entry.get("pgid")
+    if not (isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1):
+        return 0
+    if proc_table is None:
+        proc_table = darwin_ps_process_table()
+    rss_by_pid, children_by_ppid, pids_by_pgid = _build_ps_index(proc_table)
+    scope_pids: Set[int] = set(pids_by_pgid.get(pgid, ()))
+    tmux_tmp_dir = entry.get("tmuxTmpDir")
+    if isinstance(tmux_tmp_dir, str) and tmux_tmp_dir:
+        sock_label = str(entry.get("tmuxSocketLabel") or "oc-box")
+        pane_pids = darwin_tmux_pane_pids(tmux_tmp_dir, sock_label)
+        if pane_pids:
+            scope_pids |= _collect_descendant_pids(pane_pids, children_by_ppid)
+    total = 0
+    for pid in scope_pids:
+        if counted_pids is not None:
+            if pid in counted_pids:
+                continue
+            counted_pids.add(pid)
+        total += rss_by_pid.get(pid, 0)
+    return total
+
+
+def darwin_slice_memory_current(slice_unit: str) -> int:
+    cur_boot = boot_id()
+    proc_table = darwin_ps_process_table()
+    counted_pids: Set[int] = set()
+    total_rss = 0
+    for sf in _darwin_scopes_dir().glob("*.json"):
+        entry = _read_private_json(sf)
+        if entry.get("slice") != slice_unit or entry.get("bootId") != cur_boot:
+            continue
+        pgid = entry.get("pgid")
+        if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1:
+            if darwin_pgid_matches_identity(pgid, entry.get("startIdentity")):
+                total_rss += darwin_scope_memory_current(
+                    entry,
+                    proc_table=proc_table,
+                    counted_pids=counted_pids,
+                )
+    return total_rss
 
 
 def darwin_pgid_has_processes(pgid: int) -> bool:
@@ -366,6 +572,9 @@ def register_darwin_scope(
     *,
     pgid: Optional[int] = None,
     sentinel_dir: Optional[Path] = None,
+    start_identity: Optional[str] = None,
+    tmux_tmp_dir: Optional[str] = None,
+    tmux_socket_label: Optional[str] = None,
 ) -> Dict[str, Any]:
     need(
         isinstance(unit, str)
@@ -393,6 +602,7 @@ def register_darwin_scope(
         and st.st_ino > 0
     )
     cur_boot = boot_id()
+    resolved_identity = start_identity if isinstance(start_identity, str) and start_identity.strip() else darwin_process_start_identity(resolved_pgid)
     entry: Dict[str, Any] = {
         "unit": unit,
         "slice": slice_name,
@@ -406,6 +616,12 @@ def register_darwin_scope(
         "dev": int(st.st_dev),
         "inode": int(st.st_ino),
     }
+    if resolved_identity:
+        entry["startIdentity"] = resolved_identity
+    if isinstance(tmux_tmp_dir, str) and tmux_tmp_dir.strip():
+        entry["tmuxTmpDir"] = tmux_tmp_dir.strip()
+        if isinstance(tmux_socket_label, str) and tmux_socket_label.strip():
+            entry["tmuxSocketLabel"] = tmux_socket_label.strip()
     atomic(scopes_dir / (unit + ".json"), json.dumps(entry, sort_keys=True))
     return entry
 
@@ -465,19 +681,7 @@ def state(unit: str) -> Dict[str, str]:
             if not slice_file.exists():
                 return inactive
             cur = _read_private_json(slice_file)
-            cur_boot = boot_id()
-            rss_map = darwin_pgid_rss_map()
-            seen_pgids: Set[int] = set()
-            total_rss = 0
-            for sf in _darwin_scopes_dir().glob("*.json"):
-                entry = _read_private_json(sf)
-                if entry.get("slice") != unit or entry.get("bootId") != cur_boot:
-                    continue
-                pgid = entry.get("pgid")
-                if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1 and pgid not in seen_pgids:
-                    if darwin_pgid_alive(pgid):
-                        seen_pgids.add(pgid)
-                        total_rss += rss_map.get(pgid, 0)
+            total_rss = darwin_slice_memory_current(unit)
             return {
                 "LoadState": "loaded",
                 "ActiveState": "active",
@@ -498,13 +702,14 @@ def state(unit: str) -> Dict[str, str]:
                 "TasksMax": "128",
             }
         pgid = entry.get("pgid")
-        if not (isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1) or not darwin_pgid_alive(pgid):
+        if not (isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1) or not darwin_pgid_matches_identity(
+            pgid, entry.get("startIdentity")
+        ):
             return {
                 **inactive,
                 "MemoryMax": str(entry.get("memoryMax", "0")),
                 "TasksMax": "128",
             }
-        rss_map = darwin_pgid_rss_map()
         return {
             "LoadState": "loaded",
             "ActiveState": "active",
@@ -512,7 +717,7 @@ def state(unit: str) -> Dict[str, str]:
             "FragmentPath": str(scope_file),
             "ControlGroup": f"/darwin.slice/{entry['slice']}/{unit}",
             "MemoryMax": str(entry.get("memoryMax", "0")),
-            "MemoryCurrent": str(rss_map.get(pgid, 0)),
+            "MemoryCurrent": str(darwin_scope_memory_current(entry)),
             "TasksMax": "128",
         }
     r = systemctl(
@@ -987,7 +1192,13 @@ def stop_unit(unit: str, *, cleanup_sentinel: bool = False) -> None:
         entry = _read_private_json(scope_file)
         if entry.get("bootId") == boot_id():
             pgid = entry.get("pgid")
-            if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1:
+            expected_identity = entry.get("startIdentity")
+            if (
+                isinstance(pgid, int)
+                and not isinstance(pgid, bool)
+                and pgid > 1
+                and darwin_pgid_matches_identity(pgid, expected_identity)
+            ):
                 try:
                     os.killpg(pgid, signal.SIGTERM)
                 except ProcessLookupError:
@@ -995,9 +1206,13 @@ def stop_unit(unit: str, *, cleanup_sentinel: bool = False) -> None:
                 except PermissionError:
                     raise RuntimeError("REMOTE_SCOPE_STOP_UNKNOWN") from None
                 term_deadline = time.monotonic() + 0.3
-                while time.monotonic() < term_deadline and darwin_pgid_has_live_processes(pgid):
+                while (
+                    time.monotonic() < term_deadline
+                    and darwin_pgid_matches_identity(pgid, expected_identity)
+                    and darwin_pgid_has_live_processes(pgid)
+                ):
                     time.sleep(0.02)
-                if darwin_pgid_has_live_processes(pgid):
+                if darwin_pgid_matches_identity(pgid, expected_identity) and darwin_pgid_has_live_processes(pgid):
                     try:
                         os.killpg(pgid, signal.SIGKILL)
                     except ProcessLookupError:
@@ -1005,10 +1220,17 @@ def stop_unit(unit: str, *, cleanup_sentinel: bool = False) -> None:
                     except PermissionError:
                         raise RuntimeError("REMOTE_SCOPE_STOP_UNKNOWN") from None
                     kill_deadline = time.monotonic() + 2.0
-                    while time.monotonic() < kill_deadline and darwin_pgid_has_live_processes(pgid):
+                    while (
+                        time.monotonic() < kill_deadline
+                        and darwin_pgid_matches_identity(pgid, expected_identity)
+                        and darwin_pgid_has_live_processes(pgid)
+                    ):
                         time.sleep(0.02)
                 need(
-                    not darwin_pgid_has_live_processes(pgid),
+                    not (
+                        darwin_pgid_matches_identity(pgid, expected_identity)
+                        and darwin_pgid_has_live_processes(pgid)
+                    ),
                     "REMOTE_SCOPE_STOP_UNKNOWN",
                 )
         scope_file.unlink(missing_ok=True)
@@ -1062,7 +1284,7 @@ def reconcile() -> Dict[str, Any]:
                     and isinstance(pgid, int)
                     and not isinstance(pgid, bool)
                     and pgid > 1
-                    and darwin_pgid_alive(pgid)
+                    and darwin_pgid_matches_identity(pgid, entry.get("startIdentity"))
                 )
                 if alive:
                     active_scopes.append(unit)

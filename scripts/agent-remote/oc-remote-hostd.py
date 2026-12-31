@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from typing import Any, Dict, List, Optional
 
 _DARWIN_PROBE_PGIDS: Dict[str, int] = {}
@@ -106,7 +107,7 @@ def _process_start_ticks() -> str:
     try:
         out = subprocess.check_output(
             [ps_bin, "-o", "lstart=", "-p", str(os.getpid())],
-            env={"PATH": "/bin:/usr/bin", "LC_ALL": "C", "LANG": "C"},
+            env={"PATH": "/bin:/usr/bin", "LC_ALL": "C", "TZ": "UTC"},
             stderr=subprocess.DEVNULL,
             timeout=5.0,
             text=True,
@@ -121,31 +122,41 @@ def _process_start_ticks() -> str:
     return str(max(1, int(time.time() * 100)))
 
 
+def _macos_cc_keychain_service(
+    profile_name: str = "default",
+    cfg_dir: Optional[pathlib.Path] = None,
+) -> Optional[str]:
+    """Exact Claude Code macOS Keychain service name (mirrors macOsKeychainHelpers.ts & host.py)."""
+    if profile_name == "default":
+        return "Claude Code-credentials"
+    if cfg_dir is None:
+        return None
+    norm = unicodedata.normalize("NFC", str(cfg_dir))
+    suffix = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:8]
+    return f"Claude Code-credentials-{suffix}"
+
+
 def _has_macos_cc_keychain_credentials(
     profile_name: str = "default",
     cfg_dir: Optional[pathlib.Path] = None,
 ) -> bool:
     """Check Claude Code macOS Keychain existence without ever printing or reading secrets."""
-    services = ["Claude Code-credentials"]
-    if profile_name != "default" and cfg_dir is not None:
-        suffix = hashlib.sha256(str(cfg_dir).encode("utf-8")).hexdigest()[:8]
-        services = [f"Claude Code-credentials-{suffix}"]
+    svc = _macos_cc_keychain_service(profile_name, cfg_dir)
+    if not svc:
+        return False
     security_bin = "/usr/bin/security" if os.path.isfile("/usr/bin/security") else "security"
-    for svc in services:
-        try:
-            res = subprocess.run(
-                [security_bin, "find-generic-password", "-s", svc],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5.0,
-                check=False,
-            )
-            if res.returncode == 0:
-                return True
-        except Exception:
-            continue
-    return False
+    try:
+        res = subprocess.run(
+            [security_bin, "find-generic-password", "-s", svc],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5.0,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
 
 
 def resolve_binary_path(binary: str, home: Optional[pathlib.Path] = None) -> Optional[str]:
@@ -373,7 +384,88 @@ def codex_reconcile_probe_locked(codex_home):
     finally: os.close(gate)
 
 
-CODEX_NATIVE_BINARY = pathlib.Path('/usr/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex')
+_DEFAULT_LINUX_CODEX_NATIVE_BINARY = pathlib.Path(
+    '/usr/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex'
+)
+CODEX_NATIVE_BINARY = _DEFAULT_LINUX_CODEX_NATIVE_BINARY
+_MACHO_MAGICS = (
+    b'\xcf\xfa\xed\xfe',
+    b'\xfe\xed\xfa\xcf',
+    b'\xca\xfe\xba\xbe',
+    b'\xbe\xba\xfe\xca',
+    b'\xce\xfa\xed\xfe',
+    b'\xfe\xed\xfa\xce',
+)
+
+
+def _is_macho_binary(path: pathlib.Path) -> bool:
+    try:
+        with path.open('rb') as f:
+            head = f.read(4)
+        return head in _MACHO_MAGICS
+    except OSError:
+        return False
+
+
+def resolve_codex_native_binary(exe_path: Optional[str] = None) -> pathlib.Path:
+    """Resolve the platform-appropriate Codex native binary (supports Darwin arm64/x64 & Linux)."""
+    if not _is_darwin():
+        return CODEX_NATIVE_BINARY
+    if CODEX_NATIVE_BINARY != _DEFAULT_LINUX_CODEX_NATIVE_BINARY:
+        return CODEX_NATIVE_BINARY
+
+    arch = platform.machine().lower()
+    if arch in ('arm64', 'aarch64'):
+        npm_pkg = 'codex-darwin-arm64'
+        triple = 'aarch64-apple-darwin'
+    else:
+        npm_pkg = 'codex-darwin-x64'
+        triple = 'x86_64-apple-darwin'
+
+    candidates: List[pathlib.Path] = []
+    exe_resolved: Optional[pathlib.Path] = None
+    if exe_path:
+        try:
+            exe_resolved = pathlib.Path(exe_path).resolve()
+            cur = exe_resolved.parent
+            for _ in range(4):
+                candidates.append(cur / 'node_modules' / '@openai' / npm_pkg / 'vendor' / triple / 'bin' / 'codex')
+                candidates.append(cur / 'vendor' / triple / 'bin' / 'codex')
+                candidates.append(cur.parent / npm_pkg / 'vendor' / triple / 'bin' / 'codex')
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
+        except OSError:
+            exe_resolved = None
+
+    home = pathlib.Path.home()
+    for base in (
+        pathlib.Path('/opt/homebrew/lib/node_modules'),
+        pathlib.Path('/usr/local/lib/node_modules'),
+        home / '.npm-global' / 'lib' / 'node_modules',
+    ):
+        candidates.append(base / '@openai' / 'codex' / 'node_modules' / '@openai' / npm_pkg / 'vendor' / triple / 'bin' / 'codex')
+        candidates.append(base / '@openai' / npm_pkg / 'vendor' / triple / 'bin' / 'codex')
+
+    seen: set[str] = set()
+    for cand in candidates:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            resolved = cand.resolve()
+            if resolved.is_file() and os.access(str(resolved), os.X_OK):
+                return resolved
+        except OSError:
+            continue
+
+    if exe_resolved is not None and exe_resolved.is_file() and os.access(str(exe_resolved), os.X_OK):
+        if _is_macho_binary(exe_resolved):
+            return exe_resolved
+
+    return pathlib.Path('/opt/homebrew/lib/node_modules/@openai/codex/node_modules/@openai') / npm_pkg / 'vendor' / triple / 'bin' / 'codex'
+
 
 def codex_execution_snapshot(codex_home, exe_path, models):
     """Read-only provisioning material, never auth.json; unavailable is not fabricated readiness."""
@@ -388,21 +480,12 @@ def codex_execution_snapshot(codex_home, exe_path, models):
             if len(data) != st.st_size: raise ValueError('CODEX_SNAPSHOT_UNAVAILABLE')
             return data
         finally: os.close(fd)
-    try:
-        native = CODEX_NATIVE_BINARY
-        catalog = json.loads(read(codex_home / 'models_cache.json', 4 * 1024 * 1024))
-        raw = catalog.get('models')
-        if not isinstance(raw, list): raise ValueError('CODEX_SNAPSHOT_UNAVAILABLE')
-        ids = {m['upstream_model_id'] for m in models}
-        selected = [m for m in raw if isinstance(m, dict) and m.get('slug') in ids]
-        if len(selected) != len(ids) or {m['slug'] for m in selected} != ids:
-            raise ValueError('CODEX_SNAPSHOT_UNAVAILABLE')
-        # CLI is the installed symlink, but only its resolved regular file is read.
-        cli_sha = hashlib.sha256(read(pathlib.Path(exe_path).resolve(), 4 * 1024 * 1024)).hexdigest()
-        fd = os.open(native, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    def sha256_regular_file(path, limit=512 * 1024 * 1024):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= 512 * 1024 * 1024:
+            if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= limit:
                 raise ValueError('CODEX_SNAPSHOT_UNAVAILABLE')
             digest = hashlib.sha256(); size = 0
             while True:
@@ -412,10 +495,24 @@ def codex_execution_snapshot(codex_home, exe_path, models):
                 if size > st.st_size: raise ValueError('CODEX_SNAPSHOT_UNAVAILABLE')
                 digest.update(chunk)
             after = os.fstat(fd)
-            if size != st.st_size or (st.st_size,st.st_mtime_ns,st.st_ctime_ns) != (after.st_size,after.st_mtime_ns,after.st_ctime_ns):
+            if size != st.st_size or (st.st_size, st.st_mtime_ns, st.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
                 raise ValueError('CODEX_SNAPSHOT_UNAVAILABLE')
-            native_sha = digest.hexdigest()
+            return digest.hexdigest()
         finally: os.close(fd)
+
+    try:
+        native = resolve_codex_native_binary(exe_path)
+        catalog = json.loads(read(codex_home / 'models_cache.json', 4 * 1024 * 1024))
+        raw = catalog.get('models')
+        if not isinstance(raw, list): raise ValueError('CODEX_SNAPSHOT_UNAVAILABLE')
+        ids = {m['upstream_model_id'] for m in models}
+        selected = [m for m in raw if isinstance(m, dict) and m.get('slug') in ids]
+        if len(selected) != len(ids) or {m['slug'] for m in selected} != ids:
+            raise ValueError('CODEX_SNAPSHOT_UNAVAILABLE')
+        # CLI may be a symlink to either a small JS wrapper or a large macOS Mach-O native binary.
+        cli_sha = sha256_regular_file(pathlib.Path(exe_path).resolve(), 512 * 1024 * 1024)
+        native_target = native.resolve() if _is_darwin() else native
+        native_sha = sha256_regular_file(native_target, 512 * 1024 * 1024)
         controller_sha = hashlib.sha256(read(pathlib.Path(__file__).resolve().parent / 'drivers' / 'codex.py', 256 * 1024)).hexdigest()
         return {'version': 1, 'modelList': [m['native'] for m in models], 'modelCatalog': {'models': selected},
                 'cliSha256': cli_sha, 'nativeSha256': native_sha, 'controllerSha256': controller_sha}, None

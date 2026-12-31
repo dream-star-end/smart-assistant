@@ -61,6 +61,7 @@ from core.contract import (  # noqa: E402
     is_sandbox_path,
     load_driver,
     need,
+    short_bridge_sock_dir,
     short_tmux_tmp_dir,
     validate_decode_batch,
     validate_encode_batch,
@@ -71,7 +72,7 @@ from core.contract import (  # noqa: E402
 # Unified TS/Python single-source contract revision pinned into controller bundle SHA256.
 _CONTRACT_SCHEMA_VERSION = CONTRACT_SCHEMA_VERSION
 # Bump when core/* sibling modules change so nodes install a side-by-side controller bundle dir.
-_CORE_BUNDLE_REV = 6
+_CORE_BUNDLE_REV = 7
 DARWIN_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 LINUX_PATH = "/usr/bin:/bin"
 
@@ -143,6 +144,66 @@ def _ensure_tmux_tmp_dir(root: Path, spec: Dict[str, Any]) -> None:
         and not (st.st_mode & 0o077),
         "REMOTE_DIR_UNSAFE",
     )
+
+
+def _ensure_bridge_sock_dir(root: Path, spec: Dict[str, Any]) -> None:
+    sc = spec.get("stopChecks")
+    if not isinstance(sc, dict):
+        return
+    bdir_raw = sc.get("bridgeSockDir")
+    if not isinstance(bdir_raw, str) or not bdir_raw:
+        return
+    bdir = Path(bdir_raw)
+    short_dir = short_bridge_sock_dir(root)
+    need(
+        bdir in (short_dir, Path("/private" + str(short_dir))),
+        "REMOTE_LAUNCH_STOP_CHECKS_INVALID",
+    )
+    bdir.mkdir(mode=0o700, parents=False, exist_ok=True)
+    st = bdir.lstat()
+    need(
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid == os.getuid()
+        and not (st.st_mode & 0o077),
+        "REMOTE_DIR_UNSAFE",
+    )
+
+
+def _cleanup_bridge_sock_dir(root: Path) -> None:
+    if not (root / "LAUNCH.json").exists():
+        return
+    try:
+        spec = strict_json(read_private(root / "LAUNCH.json"))
+    except Exception:  # noqa: BLE001
+        return
+    sc = spec.get("stopChecks")
+    if not isinstance(sc, dict):
+        return
+    bdir_raw = sc.get("bridgeSockDir")
+    if not isinstance(bdir_raw, str) or not bdir_raw:
+        return
+    bdir = Path(bdir_raw)
+    short_dir = short_bridge_sock_dir(root)
+    if bdir not in (short_dir, Path("/private" + str(short_dir))):
+        return
+    try:
+        st = bdir.lstat()
+    except OSError:
+        return
+    if not (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not (st.st_mode & 0o077)):
+        return
+    for name in ("b.sock", "bridge.sock"):
+        sp = bdir / name
+        try:
+            sst = sp.lstat()
+            if stat.S_ISSOCK(sst.st_mode) and sst.st_uid == os.getuid():
+                sp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        bdir.rmdir()
+    except OSError:
+        pass
 
 
 def sync_dir(path: Path) -> None:
@@ -582,10 +643,33 @@ def start_scope_process(
         if resources.is_darwin():
             extra_env = {k: v for k, v in os.environ.items() if k.startswith("OC_REMOTE_")} if sandbox else None
             env = _host_base_env(extra_env)
+            tmux_tmp_dir: Optional[str] = None
+            tmux_socket_label: Optional[str] = None
+            if role == "app" and (root / "LAUNCH.json").exists():
+                try:
+                    launch_doc = strict_json(read_private(root / "LAUNCH.json"))
+                    sc = launch_doc.get("stopChecks")
+                    if isinstance(sc, dict):
+                        if isinstance(sc.get("tmuxTmpDir"), str) and sc["tmuxTmpDir"]:
+                            tmux_tmp_dir = sc["tmuxTmpDir"]
+                        if isinstance(sc.get("tmuxSocketLabel"), str) and sc["tmuxSocketLabel"]:
+                            tmux_socket_label = sc["tmuxSocketLabel"]
+                except Exception:  # noqa: BLE001
+                    pass
             proc = subprocess.Popen(worker_argv, cwd=root, env=env, start_new_session=True, **streams)
             pgid = proc.pid
             try:
-                entry = resources.register_darwin_scope(unit, c["slice"], c[role], proc.pid, pgid=pgid)
+                start_identity = resources.darwin_process_start_identity(pgid)
+                entry = resources.register_darwin_scope(
+                    unit,
+                    c["slice"],
+                    c[role],
+                    proc.pid,
+                    pgid=pgid,
+                    start_identity=start_identity,
+                    tmux_tmp_dir=tmux_tmp_dir,
+                    tmux_socket_label=tmux_socket_label,
+                )
                 scope_doc = {
                     "unit": unit,
                     "bootId": entry["bootId"],
@@ -596,6 +680,8 @@ def start_scope_process(
                     "dev": entry["dev"],
                     "inode": entry["inode"],
                 }
+                if entry.get("startIdentity"):
+                    scope_doc["startIdentity"] = entry["startIdentity"]
                 record_exclusive(root / f"{role.upper()}-SCOPE.json", scope_doc)
                 scopes_dir = root / "scopes"
                 scopes_dir.mkdir(mode=0o700, parents=False, exist_ok=True)
@@ -708,6 +794,7 @@ def worker_entry(root: Path, role: str) -> int:
     spec = verify_provisioned_spec(root, m)
     if role == "app":
         _ensure_tmux_tmp_dir(root, spec)
+        _ensure_bridge_sock_dir(root, spec)
         if spec.get("folderTrust"):
             apply_folder_trust(spec["folderTrust"])
     os.chdir(spec["cwd"])
@@ -781,22 +868,32 @@ def _stop_role_scope(root: Path, role: str) -> None:
             pgid = sdata.get("pgid")
             if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1:
                 if resources.is_darwin() and resources._fake_systemd_dir() is None:
-                    try:
-                        os.killpg(pgid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                    except PermissionError:
-                        raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE") from None
-                    term_deadline = time.monotonic() + 0.3
-                    while time.monotonic() < term_deadline and resources.darwin_pgid_has_live_processes(pgid):
-                        time.sleep(0.02)
-                    if resources.darwin_pgid_has_live_processes(pgid):
+                    need(sdata.get("bootId") == boot_id(), "REMOTE_STOP_UNKNOWN")
+                    expected_identity = sdata.get("startIdentity")
+                    if resources.darwin_pgid_matches_identity(pgid, expected_identity):
                         try:
-                            os.killpg(pgid, signal.SIGKILL)
+                            os.killpg(pgid, signal.SIGTERM)
                         except ProcessLookupError:
                             pass
                         except PermissionError:
                             raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE") from None
+                        term_deadline = time.monotonic() + 0.3
+                        while (
+                            time.monotonic() < term_deadline
+                            and resources.darwin_pgid_matches_identity(pgid, expected_identity)
+                            and resources.darwin_pgid_has_live_processes(pgid)
+                        ):
+                            time.sleep(0.02)
+                        if (
+                            resources.darwin_pgid_matches_identity(pgid, expected_identity)
+                            and resources.darwin_pgid_has_live_processes(pgid)
+                        ):
+                            try:
+                                os.killpg(pgid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            except PermissionError:
+                                raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE") from None
                 else:
                     try:
                         os.killpg(pgid, signal.SIGKILL)
@@ -808,6 +905,7 @@ def _stop_role_scope(root: Path, role: str) -> None:
 def stop_app_scope_only(root: Path) -> None:
     _stop_tmux_checks(root)
     _stop_role_scope(root, "app")
+    _cleanup_bridge_sock_dir(root)
 
 
 def stop_scopes(root: Path, m: Dict[str, Any]) -> None:
@@ -820,6 +918,7 @@ def stop_scopes(root: Path, m: Dict[str, Any]) -> None:
     _stop_tmux_checks(root)
     for role in ("app", "socket"):
         _stop_role_scope(root, role)
+    _cleanup_bridge_sock_dir(root)
 
 
 def _prove_role_stopped(root: Path, m: Dict[str, Any], role: str) -> Optional[Dict[str, Any]]:
@@ -837,15 +936,20 @@ def _prove_role_stopped(root: Path, m: Dict[str, Any], role: str) -> Optional[Di
     if use_darwin:
         need(isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1, "REMOTE_STOP_UNKNOWN")
     if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1:
-        try:
-            os.killpg(pgid, 0)
-            raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE")
-        except ProcessLookupError:
+        expected_identity = data.get("startIdentity") if use_darwin else None
+        if use_darwin and expected_identity and not resources.darwin_pgid_matches_identity(pgid, expected_identity):
+            # Original process has exited; any process currently holding `pgid` has a different start identity.
             pass
-        except PermissionError:
-            raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE") from None
-        if use_darwin:
-            need(not resources.darwin_pgid_has_processes(pgid), "REMOTE_STOP_PROCESS_STILL_ALIVE")
+        else:
+            try:
+                os.killpg(pgid, 0)
+                raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE")
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                raise ValueError("REMOTE_STOP_PROCESS_STILL_ALIVE") from None
+            if use_darwin:
+                need(not resources.darwin_pgid_has_processes(pgid), "REMOTE_STOP_PROCESS_STILL_ALIVE")
     st_map = resources.state(data["unit"])
     need(
         st_map.get("ActiveState") in ("inactive", "failed") and not st_map.get("ControlGroup"),
@@ -884,21 +988,46 @@ def _prove_role_stopped(root: Path, m: Dict[str, Any], role: str) -> Optional[Di
     return {**data, "populated": 0, "domainRemoved": not cg_path.exists()}
 
 
+_TMUX_STOPPED_STDERR_TOKENS = (
+    "no server running",
+    "can't find session",
+    "error connecting",
+    "no such file or directory",
+)
+_TMUX_ERROR_STDERR_TOKENS = (
+    "permission denied",
+    "operation not permitted",
+)
+
+
 def _prove_tmux_stopped(root: Path) -> None:
     if (root / "LAUNCH.json").exists():
         spec = strict_json(read_private(root / "LAUNCH.json"))
         sc = spec.get("stopChecks")
         if isinstance(sc, dict) and Path(sc["tmuxTmpDir"]).exists():
             tmux_path = _host_path()
-            tmux_bin = shutil.which("tmux", path=tmux_path) or "tmux"
+            tmux_bin = shutil.which("tmux", path=tmux_path)
+            if not tmux_bin:
+                raise ValueError("REMOTE_STOP_TMUX_CHECK_FAILED")
             for sess in sc["sessions"]:
-                r = subprocess.run(
-                    [tmux_bin, "-L", sc["tmuxSocketLabel"], "has-session", "-t", "=" + sess],
-                    env={"PATH": tmux_path, "TMUX_TMPDIR": sc["tmuxTmpDir"]},
-                    capture_output=True,
-                    timeout=5,
-                )
+                try:
+                    r = subprocess.run(
+                        [tmux_bin, "-L", sc["tmuxSocketLabel"], "has-session", "-t", "=" + sess],
+                        env={"PATH": tmux_path, "TMUX_TMPDIR": sc["tmuxTmpDir"]},
+                        capture_output=True,
+                        timeout=5,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    raise ValueError("REMOTE_STOP_TMUX_CHECK_FAILED") from None
                 need(r.returncode != 0, "REMOTE_STOP_TMUX_SESSION_ALIVE")
+                stderr_raw = r.stderr.decode("utf-8", errors="replace") if isinstance(r.stderr, bytes) else (r.stderr or "")
+                stderr_lower = stderr_raw.lower()
+                if any(bad in stderr_lower for bad in _TMUX_ERROR_STDERR_TOKENS):
+                    raise ValueError("REMOTE_STOP_TMUX_CHECK_FAILED")
+                need(
+                    any(ok in stderr_lower for ok in _TMUX_STOPPED_STDERR_TOKENS),
+                    "REMOTE_STOP_TMUX_CHECK_FAILED",
+                )
 
 
 def prove_stopped(root: Path, m: Dict[str, Any]) -> Dict[str, Any]:

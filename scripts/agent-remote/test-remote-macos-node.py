@@ -1267,5 +1267,864 @@ class DarwinInstallerHostAndHostdTests(unittest.TestCase):
         self.assertEqual(res["python_path"], sys.executable)
 
 
+class DarwinHardeningAuditTests(unittest.TestCase):
+    def test_12_reverse_tunnel_guard_ssh_port_and_sync_config_rehash(self) -> None:
+        installer = _load_module("install_v4_node_hardening", SCRIPT_DIR / "install-v4-node.py")
+        sync_mod = _load_module("sync_v4_nodes_hardening", SCRIPT_DIR / "sync-v4-nodes.py")
+
+        # 1) --port 22022 with --guard-ssh-port 22 writes sshPort=22 into guard.json while sshPort=22022 stays for transport
+        payload = installer.build_bundle_payload(
+            "alice",
+            ["127.0.0.1"],
+            22022,
+            node_os="darwin",
+            python_path="/opt/homebrew/bin/python3",
+            guard_ssh_port=22,
+        )
+        self.assertEqual(payload["sshPort"], 22022)
+        self.assertEqual(payload["guardSshPort"], 22)
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-rtunnel-") as td:
+            td_path = Path(td)
+            res = installer.install_bundle_locally(payload, td_path / "bundle")
+            self.assertEqual(res["guardSshPort"], 22)
+            g_cfg = json.loads((Path(res["bundleRoot"]) / "core" / "guard.json").read_text(encoding="utf-8"))
+            self.assertEqual(g_cfg["sshPort"], 22)
+            self.assertEqual(g_cfg["sourceIps"], ["127.0.0.1"])
+
+            # known_hosts entry uses --port (22022), NOT guard_ssh_port (22)
+            kh_path = td_path / "known_hosts"
+            fake_host_pub = "ssh-ed25519 " + base64.b64encode(b"H" * 32).decode("ascii")
+            with mock.patch.object(installer.os, "chown"):
+                fp = installer.update_known_hosts(kh_path, "127.0.0.1", 22022, fake_host_pub)
+            self.assertTrue(fp.startswith("SHA256:"))
+            self.assertIn("[127.0.0.1]:22022 ssh-ed25519 ", kh_path.read_text(encoding="utf-8"))
+
+            # Reject invalid port / guardSshPort
+            with self.assertRaises(ValueError):
+                installer.build_bundle_payload("alice", ["127.0.0.1"], 22022, guard_ssh_port=0)
+            with self.assertRaises(ValueError):
+                installer.build_bundle_payload("alice", ["127.0.0.1"], 22022, guard_ssh_port=70000)
+
+            # guard.py accepts reverse tunnel SSH_CONNECTION local port 22 against guard.json sshPort=22 and rejects 22022 / invalid sshPort
+            ctrl_path = Path(res["controllerPath"])
+            orig_cmd = " ".join(
+                guard.quote(x)
+                for x in [
+                    "/opt/homebrew/bin/python3",
+                    "-I",
+                    "-B",
+                    str(ctrl_path),
+                    "preflight",
+                    "/Users/alice/oc-remotedrv-rtunnel000000000001",
+                ]
+            )
+            fake_pw = SimpleNamespace(pw_name="alice", pw_dir="/Users/alice")
+            fake_stat = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644, st_size=512, st_nlink=1)
+            fake_dir_stat = SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
+            exec_calls = []
+
+            def run_guard_with(cfg_dict, ssh_conn):
+                cfg_bytes = json.dumps(cfg_dict).encode("utf-8")
+                with (
+                    mock.patch.object(guard.sys, "argv", ["guard.py"]),
+                    mock.patch.object(guard.os, "isatty", return_value=False),
+                    mock.patch.object(guard.os, "open", return_value=99),
+                    mock.patch.object(guard.os, "fstat", return_value=fake_stat),
+                    mock.patch.object(guard.os, "read", return_value=cfg_bytes),
+                    mock.patch.object(guard.os, "close"),
+                    mock.patch.object(guard.os, "getuid", return_value=501),
+                    mock.patch.object(guard.os, "geteuid", return_value=501),
+                    mock.patch.object(guard.pwd, "getpwuid", return_value=fake_pw),
+                    mock.patch.object(guard, "verified_argv", return_value=["/opt/homebrew/bin/python3", "-I", "-B", str(ctrl_path), "preflight", "/Users/alice/oc-remotedrv-rtunnel000000000001"]),
+                    mock.patch.object(guard.os, "execve", side_effect=lambda exe, argv, env: exec_calls.append((exe, argv, env))),
+                    mock.patch.dict(os.environ, {"SSH_CONNECTION": ssh_conn, "SSH_ORIGINAL_COMMAND": orig_cmd}, clear=True),
+                ):
+                    guard.main()
+
+            run_guard_with(g_cfg, "127.0.0.1 54321 127.0.0.1 22")
+            self.assertEqual(len(exec_calls), 1)
+            with self.assertRaises(ValueError):
+                run_guard_with(g_cfg, "127.0.0.1 54321 127.0.0.1 22022")
+            with self.assertRaises(ValueError):
+                run_guard_with({**g_cfg, "sshPort": 0}, "127.0.0.1 54321 127.0.0.1 0")
+            with self.assertRaises(ValueError):
+                run_guard_with({**g_cfg, "sshPort": True}, "127.0.0.1 54321 127.0.0.1 True")
+
+        # 2) sync-v4-nodes.py forwards --guard-ssh-port and re-syncs whenever ANY config field changes
+        fake_pub = "ssh-ed25519 " + base64.b64encode(b"P" * 32).decode("ascii")
+        base_node = {
+            "label": "mac-tunnel-dev",
+            "host": "127.0.0.1",
+            "port": 22022,
+            "guardSshPort": 22,
+            "sshUser": "alice",
+            "sourceIps": ["127.0.0.1"],
+            "publicKey": fake_pub,
+            "adminSsh": "ssh -p 22022 alice@127.0.0.1",
+            "useSudo": True,
+            "nodeOs": "darwin",
+            "pythonPath": "/opt/homebrew/bin/python3",
+        }
+        cmd = sync_mod.build_install_command(base_node)
+        self.assertIn("--port", cmd)
+        self.assertEqual(cmd[cmd.index("--port") + 1], "22022")
+        self.assertIn("--guard-ssh-port", cmd)
+        self.assertEqual(cmd[cmd.index("--guard-ssh-port") + 1], "22")
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-sync-cfg-") as td:
+            cfg_path = Path(td) / "nodes.json"
+            state_path = Path(td) / "state.json"
+            calls = []
+
+            def runner(c):
+                calls.append(c)
+                return 0, json.dumps({"ok": True}), ""
+
+            node = dict(base_node)
+            cfg_path.write_text(json.dumps({"nodes": [node]}), encoding="utf-8")
+            rc, summary = sync_mod.sync_nodes(cfg_path, state_path, installer_runner=runner)
+            self.assertEqual(rc, 0)
+            self.assertEqual(summary["results"][0]["status"], "synced")
+
+            # Unchanged config skips
+            rc, summary = sync_mod.sync_nodes(cfg_path, state_path, installer_runner=runner)
+            self.assertEqual(summary["results"][0]["status"], "skipped_up_to_date")
+
+            # Mutating each tracked field individually MUST trigger re-sync
+            mutations = [
+                ("guardSshPort", 2222),
+                ("nodeOs", "auto"),
+                ("pythonPath", "/usr/bin/python3"),
+                ("sourceIps", ["127.0.0.1", "10.0.0.5"]),
+                ("port", 22023),
+                ("sshUser", "bob"),
+            ]
+            for field, new_val in mutations:
+                node[field] = new_val
+                cfg_path.write_text(json.dumps({"nodes": [node]}), encoding="utf-8")
+                rc, summary = sync_mod.sync_nodes(cfg_path, state_path, installer_runner=runner)
+                self.assertEqual(rc, 0, f"failed on mutation {field}")
+                self.assertEqual(
+                    summary["results"][0]["status"],
+                    "synced",
+                    f"expected re-sync when {field} changed",
+                )
+
+    def test_13_installer_unified_hostd_ocbridge_probe_key_sudo_trust_and_early_host_key(self) -> None:
+        installer = _load_module("install_v4_node_unified", SCRIPT_DIR / "install-v4-node.py")
+        hostd = _load_module("oc_remote_hostd_unified", SCRIPT_DIR / "oc-remote-hostd.py")
+
+        v4_pub = "ssh-ed25519 " + base64.b64encode(b"V" * 32).decode("ascii")
+        probe_pub = "ssh-ed25519 " + base64.b64encode(b"R" * 32).decode("ascii")
+
+        # 1) Payload bundles oc-remote-hostd.py + oc-bridge plugin files matching hostd digest
+        payload = installer.build_bundle_payload(
+            "alice",
+            ["127.0.0.1"],
+            22022,
+            node_os="darwin",
+            python_path="/opt/homebrew/bin/python3",
+            guard_ssh_port=22,
+            probe_public_key=probe_pub,
+        )
+        self.assertIn("hostdScriptB64", payload)
+        self.assertEqual(
+            base64.b64decode(payload["hostdScriptB64"]),
+            (SCRIPT_DIR / "oc-remote-hostd.py").read_bytes(),
+        )
+        self.assertEqual(set(payload["ocBridgeFiles"].keys()), set(installer.OC_BRIDGE_PLUGIN_FILES))
+        self.assertEqual(payload["probePublicKey"].split()[-1], "oc-rpool-probe")
+
+        # Verify bundled ocBridgeDigest matches oc-remote-hostd.compute_oc_bridge_digest()
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-bridge-dig-") as td:
+            fake_home = Path(td)
+            mod_root = fake_home / ".openclaude" / "box-bridge-mod" / "oc-bridge"
+            for rel, spec in payload["ocBridgeFiles"].items():
+                dst = mod_root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(base64.b64decode(spec["b64"]))
+            self.assertEqual(hostd.compute_oc_bridge_digest(fake_home), payload["ocBridgeDigest"])
+
+        # --no-install-hostd omits hostdScriptB64 and probePublicKey
+        no_hostd_payload = installer.build_bundle_payload(
+            "alice", ["127.0.0.1"], 22, install_hostd=False, probe_public_key=probe_pub
+        )
+        self.assertNotIn("hostdScriptB64", no_hostd_payload)
+        self.assertNotIn("probePublicKey", no_hostd_payload)
+
+        # 2) REMOTE_INSTALL_SCRIPT validates /etc/ssh/ssh_host_ed25519_key.pub BEFORE touching /opt/openclaude or authorized_keys
+        script = installer.REMOTE_INSTALL_SCRIPT
+        compile(script, "<REMOTE_INSTALL_SCRIPT>", "exec")
+        self.assertLess(
+            script.index("/etc/ssh/ssh_host_ed25519_key.pub"),
+            script.index('base_root = pathlib.Path("/opt/openclaude/remote-driver")'),
+        )
+        self.assertLess(
+            script.index("/etc/ssh/ssh_host_ed25519_key.pub"),
+            script.index("_update_user_authorized_keys_unprivileged"),
+        )
+        # Red control: missing host key aborts before any directory creation
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-earlykey-") as td:
+            missing = Path(td) / "missing_host_ed25519.pub"
+            with self.assertRaises(RuntimeError):
+                installer.read_and_validate_host_ed25519_pub(missing)
+            bad = Path(td) / "bad_host_ed25519.pub"
+            bad.write_text("ssh-rsa AAAAshort\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                installer.read_and_validate_host_ed25519_pub(bad)
+            good = Path(td) / "good_host_ed25519.pub"
+            good.write_text("ssh-ed25519 " + base64.b64encode(b"K" * 32).decode("ascii") + " root@mac\n", encoding="utf-8")
+            self.assertTrue(installer.read_and_validate_host_ed25519_pub(good).startswith("ssh-ed25519 "))
+
+        # 3) Privileged --use-sudo Darwin bootstrap prefers root-owned /usr/bin/python3 and never silently runs Homebrew as root
+        sudo_no_py = installer.build_remote_bootstrap_command(True, "darwin", "", "print(1)")
+        self.assertIn("st_uid==0", sudo_no_py)
+        self.assertIn("sudo -n /usr/bin/python3", sudo_no_py)
+        self.assertIn("NO_ROOT_OWNED_DARWIN_PYTHON3", sudo_no_py)
+        self.assertNotIn("/opt/homebrew/bin/python3", sudo_no_py)
+
+        sudo_explicit_brew = installer.build_remote_bootstrap_command(
+            True, "darwin", "/opt/homebrew/bin/python3", "print(1)"
+        )
+        self.assertLess(
+            sudo_explicit_brew.index("sudo -n /usr/bin/python3"),
+            sudo_explicit_brew.index("sudo -n /opt/homebrew/bin/python3"),
+        )
+        self.assertIn("WARNING:", sudo_explicit_brew)
+        self.assertIn(">&2", sudo_explicit_brew)
+
+        # 4) Execute the exact on-node user writer slice from REMOTE_INSTALL_SCRIPT to verify:
+        #    - ~/.openclaude/bin/oc-remote-hostd.py installed with mode 0700
+        #    - authorized_keys gets BOTH oc-rpool-v4 AND oc-rpool-probe (with no-port-forwarding)
+        #    - idempotent re-run preserves unrelated keys and never duplicates or breaks oc-rpool-v4
+        access_writer = script[script.index("guard_py = str(") : script.index("if pw.pw_uid != 0:")]
+        managed_re_line = next(ln for ln in script.splitlines() if ln.startswith("MANAGED_V4_CMD_RE = "))
+        harness = (
+            "import base64, hashlib, ipaddress, json, os, pathlib, pwd, re, stat, sys\n"
+            "req = json.load(sys.stdin)\n"
+            'resolved_python = req["pythonPath"]\n'
+            'user_home = pathlib.Path(req["userHome"])\n'
+            'bundle_root = pathlib.Path(req["bundleRoot"])\n'
+            'pubkey_line = req["publicKey"]\n'
+            'guard_cfg = {"version": 4}\n'
+            "pw = pwd.getpwuid(os.getuid())\n"
+            "def install_file(dst, raw, mode):\n"
+            "    dst.write_bytes(raw)\n"
+            "    dst.chmod(mode)\n"
+            + managed_re_line
+            + "\n"
+        )
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-userinst-") as td:
+            td_path = Path(td)
+            user_home = td_path / "alice"
+            user_home.mkdir(mode=0o700)
+            (user_home / ".ssh").mkdir(mode=0o700)
+            ak = user_home / ".ssh" / "authorized_keys"
+            ak.write_text("ssh-ed25519 AAAAunrelated user@laptop\n", encoding="utf-8")
+            ak.chmod(0o600)
+            bundle_root = td_path / "bundle"
+            (bundle_root / "core").mkdir(parents=True)
+            (bundle_root / "core" / "guard.py").write_text("# guard\n", encoding="utf-8")
+
+            req_doc = {
+                "userHome": str(user_home),
+                "bundleRoot": str(bundle_root),
+                "publicKey": v4_pub,
+                "probePublicKey": probe_pub,
+                "hostdScriptB64": payload["hostdScriptB64"],
+                "additionalMasters": [],
+                "pythonPath": "/opt/homebrew/bin/python3",
+            }
+            for _run in range(2):
+                subprocess.run(
+                    [sys.executable, "-I", "-B", "-c", harness + access_writer + "\n_update_user_authorized_keys_unprivileged()"],
+                    input=json.dumps(req_doc),
+                    text=True,
+                    check=True,
+                    timeout=10,
+                )
+            hostd_dst = user_home / ".openclaude" / "bin" / "oc-remote-hostd.py"
+            self.assertTrue(hostd_dst.is_file())
+            self.assertEqual(stat.S_IMODE(hostd_dst.lstat().st_mode), 0o700)
+            self.assertEqual(hostd_dst.read_bytes(), (SCRIPT_DIR / "oc-remote-hostd.py").read_bytes())
+
+            lines = ak.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertEqual(lines[0], "ssh-ed25519 AAAAunrelated user@laptop")
+            self.assertTrue(lines[1].endswith(" oc-rpool-v4"))
+            self.assertIn("no-port-forwarding", lines[1])
+            self.assertTrue(lines[2].endswith(" oc-rpool-probe"))
+            self.assertIn(f'command="/opt/homebrew/bin/python3 {hostd_dst} --serve-mux"', lines[2])
+            self.assertIn("no-port-forwarding", lines[2])
+
+            # Reject duplicate key used for both v4 and probe
+            with self.assertRaises(ValueError):
+                installer.build_updated_authorized_keys([], "/opt/openclaude/remote-driver/x/core/guard.py", v4_pub, probe_pubkey=v4_pub)
+
+            # 5) Auto-discovery of <key-dir>/<key-id>/id_ed25519.pub and --port vs --guard-ssh-port split in CLI main()
+            fake_key_dir = td_path / "keys"
+            (fake_key_dir / "mac1").mkdir(parents=True)
+            (fake_key_dir / "mac1" / "id_ed25519.pub").write_text(probe_pub + " mac1@probe\n", encoding="utf-8")
+            captured_stdin = {}
+
+            def fake_subproc_run(cmd, **kwargs):
+                captured_stdin["cmd"] = cmd
+                captured_stdin["payload"] = json.loads(kwargs["input"])
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "bundleRoot": "/opt/openclaude/remote-driver/abc",
+                            "controllerPath": "/opt/openclaude/remote-driver/abc/core/controller.py",
+                            "guardPath": "/opt/openclaude/remote-driver/abc/core/guard.py",
+                            "preservedAuthorizedKeyLines": 1,
+                            "hostEd25519Pub": "ssh-ed25519 " + base64.b64encode(b"H" * 32).decode("ascii"),
+                            "nodeOs": "darwin",
+                            "homeDir": "/Users/alice",
+                            "pythonPath": "/opt/homebrew/bin/python3",
+                            "guardSshPort": 22,
+                        }
+                    )
+                    + "\n",
+                    "",
+                )
+
+            cli_argv = [
+                "install-v4-node.py",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "22022",
+                "--guard-ssh-port",
+                "22",
+                "--ssh-user",
+                "alice",
+                "--source-ip",
+                "127.0.0.1",
+                "--key-dir",
+                str(fake_key_dir),
+                "--key-id",
+                "mac1",
+                "--public-key",
+                v4_pub,
+                "--admin-ssh",
+                "ssh -p 22022 alice@127.0.0.1",
+                "--use-sudo",
+                "--node-os",
+                "darwin",
+                "--python-path",
+                "/opt/homebrew/bin/python3",
+            ]
+            with (
+                mock.patch.object(installer.sys, "argv", cli_argv),
+                mock.patch.object(installer.subprocess, "run", side_effect=fake_subproc_run),
+            ):
+                rc = installer.main()
+            self.assertEqual(rc, 0)
+            self.assertEqual(captured_stdin["payload"]["sshPort"], 22022)
+            self.assertEqual(captured_stdin["payload"]["guardSshPort"], 22)
+            self.assertEqual(captured_stdin["payload"]["probePublicKey"].split()[1], probe_pub.split()[1])
+            self.assertIn("hostdScriptB64", captured_stdin["payload"])
+            self.assertIn("ocBridgeFiles", captured_stdin["payload"])
+
+    def test_14_long_username_bridge_sock_shortening_host_validation_and_policy_invariance(self) -> None:
+        proof_doc = json.loads((SCRIPT_DIR / "conformance" / "sandbox-red-proof.json").read_text(encoding="utf-8"))
+        expected_cc_policy = proof_doc["drivers"]["cc"]["policySha256"]
+        host_mod = _load_module("box_bridge_host_short", REPO_ROOT / "packages" / "gateway" / "box-bridge-mod" / "host.py")
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-u32-") as td:
+            # 32-char macOS username + realistic generation dir -> <root>/run/bridge.sock exceeds 100 bytes
+            user32 = "u" + "a" * 31
+            long_root = Path(td) / "Users" / user32 / "oc-remotedrv-cc-0123456789abcdef0123456789abcdef-g1"
+            long_root.mkdir(mode=0o700, parents=True)
+            self.assertGreater(len(f"{long_root}/run/bridge.sock".encode("utf-8")), 100)
+
+            cli = _make_fake_cc_cli(Path(td))
+            cli_sha = contract.file_sha256(cli)
+            bridge_files = {
+                "host.py": base64.b64encode(b"print('host')\n").decode("ascii"),
+                "mod/oc-bridge/.claude-plugin/plugin.json": base64.b64encode(b"{}").decode("ascii"),
+                "mod/oc-bridge/hooks/hooks.json": base64.b64encode(b"{}").decode("ascii"),
+                "mod/oc-bridge/hooks/register.ts": base64.b64encode(b"// r").decode("ascii"),
+                "mod/oc-bridge/hooks/frames.ts": base64.b64encode(b"// f").decode("ascii"),
+            }
+            verified_probe = {
+                "schemaVersion": 4,
+                "engineId": "cc",
+                "driverId": "cc",
+                "driverVersion": "1.0.0",
+                "source": "claude-control:initialize",
+                "freshness": "cli-observed",
+                "authPresent": True,
+                "accountObserved": True,
+                "cliVersion": "2.1.316",
+                "cliSha256": cli_sha,
+                "models": [
+                    {
+                        "upstreamModelId": "claude-sonnet-4-6",
+                        "displayName": "Sonnet 4.6",
+                        "supportedEfforts": ["low", "medium", "high"],
+                        "defaultEffort": "medium",
+                        "supportsAdaptiveThinking": True,
+                        "supportsVision": True,
+                    }
+                ],
+                "rawResponseSha256": "a" * 64,
+                "observedAt": "2026-12-31T00:00:00Z",
+            }
+            with mock.patch.dict(os.environ, {"OC_REMOTE_TEST_FAKE_DARWIN": "1"}):
+                spec = cc.launch_spec(
+                    {
+                        "root": str(long_root),
+                        "operationId": "op-long-u32-01",
+                        "model": "claude-sonnet-4-6",
+                        "cliPath": str(cli),
+                        "accountHome": f"/Users/{user32}",
+                        "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
+                        "tools": SAMPLE_TOOLS,
+                        "bridgeFiles": bridge_files,
+                    },
+                    verified_probe,
+                )
+            validated = contract.validate_launch_spec(spec, long_root)
+            expected_bdir = str(contract.short_bridge_sock_dir(long_root))
+            expected_bsock = f"{expected_bdir}/b.sock"
+            self.assertEqual(validated["environment"]["OC_BOX_BRIDGE_SOCK"], expected_bsock)
+            self.assertEqual(validated["stopChecks"]["bridgeSockDir"], expected_bdir)
+            self.assertLessEqual(len(expected_bsock.encode("utf-8")), 100)
+            # Red line: policySha256 unchanged byte-for-byte
+            self.assertEqual(validated["policySha256"], expected_cc_policy)
+
+            # Linux short path does NOT inject OC_BOX_BRIDGE_SOCK or bridgeSockDir (zero regression)
+            short_root = Path(td) / "r1"
+            short_root.mkdir(mode=0o700)
+            with mock.patch.dict(os.environ, {"OC_REMOTE_TEST_FAKE_DARWIN": "0"}):
+                short_spec = cc.launch_spec(
+                    {
+                        "root": str(short_root),
+                        "operationId": "op-short-linux-01",
+                        "model": "claude-sonnet-4-6",
+                        "cliPath": str(cli),
+                        "accountHome": "/home/box",
+                        "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
+                        "tools": SAMPLE_TOOLS,
+                        "bridgeFiles": bridge_files,
+                    },
+                    verified_probe,
+                )
+            self.assertNotIn("OC_BOX_BRIDGE_SOCK", short_spec["environment"])
+            self.assertNotIn("bridgeSockDir", short_spec["stopChecks"])
+            self.assertEqual(short_spec["policySha256"], expected_cc_policy)
+
+            # Red controls: tampered bridgeSockDir / OC_BOX_BRIDGE_SOCK rejected by contract
+            bad_sc = json.loads(json.dumps(spec))
+            bad_sc["stopChecks"]["bridgeSockDir"] = f"/tmp/ocbr-{os.getuid()}-0000000000"
+            with self.assertRaisesRegex(ValueError, "REMOTE_LAUNCH_STOP_CHECKS_INVALID"):
+                contract.validate_launch_spec(bad_sc, long_root)
+
+            bad_env = json.loads(json.dumps(spec))
+            bad_env["environment"]["OC_BOX_BRIDGE_SOCK"] = "/tmp/evil.sock"
+            with self.assertRaisesRegex(ValueError, "REMOTE_LAUNCH_ENV_INVALID"):
+                contract.validate_launch_spec(bad_env, long_root)
+
+            # controller._ensure_bridge_sock_dir creates 0700 dir; host.py accepts valid OC_BOX_BRIDGE_SOCK & rejects unsafe ones
+            run_dir = long_root / "run"
+            run_dir.mkdir(mode=0o700)
+            try:
+                controller._ensure_bridge_sock_dir(long_root, validated)
+                bst = Path(expected_bdir).lstat()
+                self.assertTrue(stat.S_ISDIR(bst.st_mode))
+                self.assertEqual(stat.S_IMODE(bst.st_mode), 0o700)
+
+                with mock.patch.dict(os.environ, {"OC_BOX_BRIDGE_SOCK": expected_bsock}):
+                    h = host_mod.Host(str(run_dir), "sess-short", "/opt/homebrew/bin/claude", [])
+                    self.assertEqual(h.sock_path, expected_bsock)
+                # build_launch_env passes OC_BOX_PYTHON (non-empty absolute path) and OC_BRIDGE_SOCK
+                env_list = host_mod.build_launch_env(
+                    f"/Users/{user32}", str(run_dir), "default", darwin=True, sock_path=expected_bsock
+                )
+                self.assertIn(f"OC_BOX_PYTHON={sys.executable}", env_list)
+                self.assertIn(f"OC_BRIDGE_SOCK={expected_bsock}", env_list)
+                # Linux env also injects OC_BOX_PYTHON
+                linux_env = host_mod.build_launch_env("/home/box", "/tmp/r", "default", darwin=False)
+                self.assertIn(f"OC_BOX_PYTHON={sys.executable}", linux_env)
+
+                # Red controls on host.resolve_bridge_sock_path: group-writable dir, symlink dir, >100B, foreign dir
+                os.chmod(expected_bdir, 0o755)
+                with self.assertRaises(ValueError):
+                    host_mod.resolve_bridge_sock_path(str(run_dir), expected_bsock)
+                os.chmod(expected_bdir, 0o700)
+
+                with self.assertRaises(ValueError):
+                    host_mod.resolve_bridge_sock_path(str(run_dir), "/tmp/not-allowed/b.sock")
+                with self.assertRaises(ValueError):
+                    host_mod.resolve_bridge_sock_path(str(run_dir), f"{expected_bdir}/" + "x" * 90)
+                sym_sock = Path(expected_bdir) / "sym.sock"
+                sym_sock.symlink_to("/tmp/target")
+                with self.assertRaises(ValueError):
+                    host_mod.resolve_bridge_sock_path(str(run_dir), str(sym_sock))
+                sym_sock.unlink()
+
+                # controller._cleanup_bridge_sock_dir removes socket and short dir cleanly
+                (long_root / "LAUNCH.json").write_text(json.dumps(validated), encoding="utf-8")
+                (long_root / "LAUNCH.json").chmod(0o600)
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    s.bind(expected_bsock)
+                finally:
+                    s.close()
+                controller._cleanup_bridge_sock_dir(long_root)
+                self.assertFalse(Path(expected_bsock).exists())
+                self.assertFalse(Path(expected_bdir).exists())
+            finally:
+                shutil.rmtree(expected_bdir, ignore_errors=True)
+
+        # Verify register.ts uses OC_BOX_PYTHON, OC_BRIDGE_SOCK, and reports tap failure via sj.result(reason: 'error')
+        reg_src = (REPO_ROOT / "packages" / "gateway" / "box-bridge-mod" / "oc-bridge" / "hooks" / "register.ts").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("OC_BOX_PYTHON", reg_src)
+        self.assertIn("OC_BRIDGE_SOCK", reg_src)
+        self.assertIn("argv: [pythonBin, `${dir}/tap.py`, sock]", reg_src)
+        self.assertIn("reason: 'error'", reg_src)
+        self.assertIn("tap spawn failed", reg_src)
+        self.assertIn("tap exited unexpectedly", reg_src)
+
+    def test_15_darwin_pgid_reuse_no_miskill_tmux_stop_fail_closed_and_tmux_rss(self) -> None:
+        test_boot_id = "abcdef12-3456-4789-9abc-def012345678"
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-pgidreuse-") as td:
+            sdir = Path(td)
+            res_root = sdir / "resources"
+            lane_root = sdir / "lane"
+            lane_root.mkdir(mode=0o700)
+            env_patch = {
+                "OC_REMOTE_RESOURCE_ROOT": str(res_root),
+                "OC_REMOTE_TEST_FAKE_DARWIN": "1",
+                "OC_REMOTE_TEST_BOOT_ID": test_boot_id,
+            }
+            # 1) PGID reuse protection: innocent sleeper holds PGID P, recorded startIdentity differs -> MUST NOT be killed!
+            innocent = subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", "import time; time.sleep(30)"],
+                start_new_session=True,
+            )
+            try:
+                with mock.patch.dict(os.environ, env_patch, clear=False):
+                    os.environ.pop("OC_REMOTE_TEST_FAKE_SYSTEMD_DIR", None)
+                    c = resources.ensure_slice("cc")
+                    unit = "oc-cc-app-11223344556677889900aabb.scope"
+                    fake_old_identity = "Mon Jan 01 00:00:00 2020"
+                    entry = resources.register_darwin_scope(
+                        unit,
+                        c["slice"],
+                        c["app"],
+                        innocent.pid,
+                        pgid=innocent.pid,
+                        start_identity=fake_old_identity,
+                    )
+                    self.assertFalse(resources.darwin_pgid_matches_identity(innocent.pid, fake_old_identity))
+                    self.assertTrue(
+                        resources.darwin_pgid_matches_identity(
+                            innocent.pid, resources.darwin_process_start_identity(innocent.pid)
+                        )
+                    )
+                    manifest = {
+                        "version": 4,
+                        "driverId": "cc",
+                        "engineId": "cc",
+                        "driverDigest": "a" * 64,
+                        "operationId": "op-reuse-1",
+                        "runId": "run-reuse-1",
+                        "generation": "1",
+                        "profileId": "ebc80fa6-0348-49a3-b1c1-8a08017114d6",
+                        "authEpoch": "ep-1",
+                    }
+                    binding = controller.binding_fields(manifest)
+                    (lane_root / "APP-STARTING.json").write_text(
+                        json.dumps({"unit": unit, "bootId": test_boot_id, **binding}), encoding="utf-8"
+                    )
+                    (lane_root / "APP-STARTING.json").chmod(0o600)
+                    scope_doc = {
+                        "unit": unit,
+                        "bootId": test_boot_id,
+                        **binding,
+                        "cgroup": entry["cgroup"],
+                        "cgroupPath": entry["sentinelDir"],
+                        "pgid": innocent.pid,
+                        "dev": entry["dev"],
+                        "inode": entry["inode"],
+                        "startIdentity": fake_old_identity,
+                    }
+                    (lane_root / "APP-SCOPE.json").write_text(json.dumps(scope_doc), encoding="utf-8")
+                    (lane_root / "APP-SCOPE.json").chmod(0o600)
+
+                    controller._stop_role_scope(lane_root, "app")
+                    time.sleep(0.05)
+                    # Innocent process MUST remain alive!
+                    self.assertIsNone(innocent.poll(), "Reused PGID process was mistakenly killed!")
+                    # And _prove_role_stopped proves original process exited cleanly!
+                    proved = controller._prove_role_stopped(lane_root, manifest, "app")
+                    self.assertIsNotNone(proved)
+                    self.assertTrue(proved["domainRemoved"])
+                    self.assertIsNone(innocent.poll())
+            finally:
+                if innocent.poll() is None:
+                    try:
+                        os.killpg(innocent.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    innocent.wait(timeout=5)
+
+            # 2) _prove_tmux_stopped distinguishes no-server/missing-session vs tmux failure/missing/permission error
+            tmux_dir = lane_root / "tmux"
+            tmux_dir.mkdir(mode=0o700)
+            launch_spec = {
+                "stopChecks": {
+                    "tmuxTmpDir": str(tmux_dir),
+                    "tmuxSocketLabel": "oc-box",
+                    "sessions": ["oc-ar-test01"],
+                }
+            }
+            (lane_root / "LAUNCH.json").write_text(json.dumps(launch_spec), encoding="utf-8")
+            (lane_root / "LAUNCH.json").chmod(0o600)
+
+            with mock.patch.object(controller.shutil, "which", return_value="/opt/homebrew/bin/tmux"):
+                for ok_stderr in (
+                    b"no server running on /tmp/x/oc-box\n",
+                    b"can't find session: oc-ar-test01\n",
+                    b"error connecting to /tmp/x/oc-box (No such file or directory)\n",
+                ):
+                    with mock.patch.object(
+                        controller.subprocess,
+                        "run",
+                        return_value=subprocess.CompletedProcess(["tmux"], 1, b"", ok_stderr),
+                    ):
+                        controller._prove_tmux_stopped(lane_root)
+
+                # Session still alive (rc=0) -> REMOTE_STOP_TMUX_SESSION_ALIVE
+                with mock.patch.object(
+                    controller.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(["tmux"], 0, b"", b""),
+                ):
+                    with self.assertRaisesRegex(ValueError, "REMOTE_STOP_TMUX_SESSION_ALIVE"):
+                        controller._prove_tmux_stopped(lane_root)
+
+                # Permission denied or unexpected error -> REMOTE_STOP_TMUX_CHECK_FAILED
+                for bad_stderr in (
+                    b"error connecting to /tmp/x/oc-box (Permission denied)\n",
+                    b"dyld: Library not loaded\n",
+                    b"",
+                ):
+                    with mock.patch.object(
+                        controller.subprocess,
+                        "run",
+                        return_value=subprocess.CompletedProcess(["tmux"], 1, b"", bad_stderr),
+                    ):
+                        with self.assertRaisesRegex(ValueError, "REMOTE_STOP_TMUX_CHECK_FAILED"):
+                            controller._prove_tmux_stopped(lane_root)
+
+                # Subprocess OSError -> REMOTE_STOP_TMUX_CHECK_FAILED
+                with mock.patch.object(controller.subprocess, "run", side_effect=OSError("exec fail")):
+                    with self.assertRaisesRegex(ValueError, "REMOTE_STOP_TMUX_CHECK_FAILED"):
+                        controller._prove_tmux_stopped(lane_root)
+
+            # Missing tmux binary -> REMOTE_STOP_TMUX_CHECK_FAILED
+            with mock.patch.object(controller.shutil, "which", return_value=None):
+                with self.assertRaisesRegex(ValueError, "REMOTE_STOP_TMUX_CHECK_FAILED"):
+                    controller._prove_tmux_stopped(lane_root)
+
+            # 3) Darwin slice memory accounting includes tmux session tree RSS with timeout fallback
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                os.environ.pop("OC_REMOTE_TEST_FAKE_SYSTEMD_DIR", None)
+                c = resources.ensure_slice("cc")
+                unit_rss = "oc-cc-app-aabbccdd1122334455667788.scope"
+                tmux_sock_dir = tmux_dir / f"tmux-{os.getuid()}"
+                tmux_sock_dir.mkdir(mode=0o700, parents=True)
+                (tmux_sock_dir / "oc-box").write_text("", encoding="utf-8")
+
+                # Mock process table: scope pgid=5000 (10 MiB), tmux pane=6000 (200 MiB) + child=6001 (150 MiB), unrelated=7000 (500 MiB)
+                mib = 1024 * 1024
+                fake_table = [
+                    (5000, 1, 5000, 10 * mib),
+                    (6000, 1, 6000, 200 * mib),
+                    (6001, 6000, 6000, 150 * mib),
+                    (7000, 1, 7000, 500 * mib),
+                ]
+                with (
+                    mock.patch.object(resources, "darwin_process_start_identity", return_value="Thu Dec 31 01:00:00 2026"),
+                    mock.patch.object(resources, "darwin_pgid_matches_identity", return_value=True),
+                    mock.patch.object(resources, "darwin_ps_process_table", return_value=fake_table),
+                    mock.patch.object(
+                        resources.subprocess,
+                        "run",
+                        return_value=subprocess.CompletedProcess(["tmux"], 0, "6000\n", ""),
+                    ),
+                ):
+                    resources.register_darwin_scope(
+                        unit_rss,
+                        c["slice"],
+                        c["app"],
+                        5000,
+                        pgid=5000,
+                        start_identity="Thu Dec 31 01:00:00 2026",
+                        tmux_tmp_dir=str(tmux_dir),
+                        tmux_socket_label="oc-box",
+                    )
+                    slice_mem = resources.darwin_slice_memory_current(c["slice"])
+                    self.assertEqual(slice_mem, (10 + 200 + 150) * mib)
+
+                # Timeout in tmux list-panes falls back cleanly without raising
+                with mock.patch.object(
+                    resources.subprocess,
+                    "run",
+                    side_effect=subprocess.TimeoutExpired(["tmux"], 2.0),
+                ):
+                    self.assertEqual(resources.darwin_tmux_pane_pids(str(tmux_dir), "oc-box"), set())
+
+    def test_16_mcp_socket_utc_start_ticks_keychain_parity_and_darwin_codex_snapshot(self) -> None:
+        host_mod = _load_module("box_bridge_host_kc", REPO_ROOT / "packages" / "gateway" / "box-bridge-mod" / "host.py")
+        hostd = _load_module("oc_remote_hostd_kc", SCRIPT_DIR / "oc-remote-hostd.py")
+
+        # 1) mcp_socket.process_start_ticks forces TZ=UTC + LC_ALL=C and is timezone-invariant
+        seen_envs = []
+
+        def fake_ps(cmd, **kwargs):
+            seen_envs.append((cmd, kwargs.get("env")))
+            return subprocess.CompletedProcess(cmd, 0, "Thu Dec 31 01:23:45 2026\n", "")
+
+        with mock.patch.object(mcp_socket.subprocess, "run", side_effect=fake_ps):
+            t_utc = mcp_socket.process_start_ticks(os.getpid(), darwin=True)
+        self.assertEqual(len(seen_envs), 1)
+        self.assertEqual(seen_envs[0][1].get("TZ"), "UTC")
+        self.assertEqual(seen_envs[0][1].get("LC_ALL"), "C")
+        self.assertEqual(t_utc, mcp_socket.parse_darwin_lstart_ticks("Thu Dec 31 01:23:45 2026"))
+
+        # Real /bin/ps call gives identical ticks under two different local timezones
+        with mock.patch.dict(os.environ, {"TZ": "America/Los_Angeles"}):
+            t_la = mcp_socket.process_start_ticks(os.getpid(), darwin=True)
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Taipei"}):
+            t_tw = mcp_socket.process_start_ticks(os.getpid(), darwin=True)
+        self.assertEqual(t_la, t_tw)
+        self.assertTrue(t_la.isdigit() and int(t_la) > 0)
+
+        # etime fallback parser
+        self.assertEqual(mcp_socket.parse_darwin_etime_seconds("02:30"), 150)
+        self.assertEqual(mcp_socket.parse_darwin_etime_seconds("01:02:03"), 3723)
+        self.assertEqual(mcp_socket.parse_darwin_etime_seconds("2-01:02:03"), 2 * 86400 + 3723)
+
+        # 2) Named profile Keychain parity between oc-remote-hostd.py and box-bridge-mod/host.py
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-kcparity-") as td:
+            home = Path(td)
+            (home / ".claude" / "projects").mkdir(parents=True)
+            cfg_work = home / ".claude-work"
+            cfg_work.mkdir(mode=0o700)
+            (cfg_work / "projects").symlink_to(home / ".claude" / "projects")
+            # No .credentials.json on disk (macOS Keychain-only login)
+            svc_host = host_mod.macos_cc_keychain_service(str(cfg_work))
+            svc_hostd = hostd._macos_cc_keychain_service("work", cfg_work)
+            self.assertEqual(svc_host, svc_hostd)
+            self.assertEqual(
+                svc_host,
+                "Claude Code-credentials-" + hashlib.sha256(str(cfg_work).encode("utf-8")).hexdigest()[:8],
+            )
+            # NFD vs NFC normalization matches on both sides
+            nfd_path = "/Users/caf\u0065\u0301/.claude-work"
+            nfc_path = "/Users/caf\u00e9/.claude-work"
+            self.assertEqual(host_mod.macos_cc_keychain_service(nfd_path), host_mod.macos_cc_keychain_service(nfc_path))
+            self.assertEqual(
+                host_mod.macos_cc_keychain_service(nfd_path),
+                hostd._macos_cc_keychain_service("work", Path(nfd_path)),
+            )
+
+            # On Darwin, profile_safe passes when Keychain has the exact service (without -w)
+            kc_calls = []
+
+            def fake_security(cmd, **kwargs):
+                kc_calls.append((cmd, kwargs))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(host_mod.subprocess, "run", side_effect=fake_security):
+                self.assertTrue(host_mod.profile_safe(str(cfg_work), str(home), darwin=True))
+            self.assertEqual(len(kc_calls), 1)
+            self.assertNotIn("-w", kc_calls[0][0])
+            self.assertIn(svc_host, kc_calls[0][0])
+            self.assertEqual(kc_calls[0][1].get("stdout"), subprocess.DEVNULL)
+
+            # On Linux (darwin=False), missing .credentials.json STILL fails closed
+            self.assertFalse(host_mod.profile_safe(str(cfg_work), str(home), darwin=False))
+            # On Darwin when Keychain misses (rc=44), fails closed
+            with mock.patch.object(
+                host_mod.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["security"], 44),
+            ):
+                self.assertFalse(host_mod.profile_safe(str(cfg_work), str(home), darwin=True))
+
+        # 3) Darwin Codex native binary resolution (arm64 / x64 / large Mach-O >4 MiB)
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-codexmac-") as td:
+            root = Path(td)
+            # arm64 npm layout relative to exe_path
+            arm_pkg = root / "node_modules" / "@openai" / "codex"
+            arm_cli = arm_pkg / "bin" / "codex.js"
+            arm_cli.parent.mkdir(parents=True)
+            arm_cli.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+            arm_cli.chmod(0o755)
+            arm_native = (
+                arm_pkg / "node_modules" / "@openai" / "codex-darwin-arm64" / "vendor" / "aarch64-apple-darwin" / "bin" / "codex"
+            )
+            arm_native.parent.mkdir(parents=True)
+            arm_native.write_bytes(b"\xcf\xfa\xed\xfe" + b"A" * 1024)
+            arm_native.chmod(0o755)
+
+            with (
+                mock.patch.object(hostd, "_is_darwin", return_value=True),
+                mock.patch.object(hostd.platform, "machine", return_value="arm64"),
+            ):
+                self.assertEqual(hostd.resolve_codex_native_binary(str(arm_cli)), arm_native.resolve())
+
+            # x86_64 npm layout
+            x64_native = (
+                arm_pkg / "node_modules" / "@openai" / "codex-darwin-x64" / "vendor" / "x86_64-apple-darwin" / "bin" / "codex"
+            )
+            x64_native.parent.mkdir(parents=True)
+            x64_native.write_bytes(b"\xcf\xfa\xed\xfe" + b"X" * 1024)
+            x64_native.chmod(0o755)
+            with (
+                mock.patch.object(hostd, "_is_darwin", return_value=True),
+                mock.patch.object(hostd.platform, "machine", return_value="x86_64"),
+            ):
+                self.assertEqual(hostd.resolve_codex_native_binary(str(arm_cli)), x64_native.resolve())
+
+            # Large (>4 MiB) standalone Mach-O binary succeeds in codex_execution_snapshot
+            codex_home = root / "codex-home"
+            codex_home.mkdir(mode=0o700)
+            (codex_home / "models_cache.json").write_text(
+                json.dumps({"models": [{"slug": "gpt-6.3-astra", "tool_mode": "direct"}]}),
+                encoding="utf-8",
+            )
+            big_macho = root / "standalone" / "codex"
+            big_macho.parent.mkdir(parents=True)
+            big_bytes = b"\xcf\xfa\xed\xfe" + (b"\x00" * (5 * 1024 * 1024))
+            big_macho.write_bytes(big_bytes)
+            big_macho.chmod(0o755)
+            with (
+                mock.patch.object(hostd, "_is_darwin", return_value=True),
+                mock.patch.object(hostd.platform, "machine", return_value="arm64"),
+            ):
+                snap, err = hostd.codex_execution_snapshot(
+                    codex_home,
+                    str(big_macho),
+                    [{"upstream_model_id": "gpt-6.3-astra", "native": {"id": "gpt-6.3-astra"}}],
+                )
+            self.assertIsNone(err)
+            self.assertIsNotNone(snap)
+            expected_big_sha = hashlib.sha256(big_bytes).hexdigest()
+            self.assertEqual(snap["cliSha256"], expected_big_sha)
+            self.assertEqual(snap["nativeSha256"], expected_big_sha)
+
+
 if __name__ == "__main__":
     unittest.main()

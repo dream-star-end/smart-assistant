@@ -292,7 +292,7 @@ describe('OCV5-721 P1: Remote Brain Pool, CC Interactive Guard & Model Suffix Pr
       keyId: 'oc-remote-pool-key-1',
     })
     assert.ok(cmd.includes('/home/box/.openclaude/bin/oc-remote-hostd.py --serve-mux'))
-    assert.ok(cmd.includes('no-pty,no-agent-forwarding,no-X11-forwarding,no-user-rc'))
+    assert.ok(cmd.includes('no-pty,no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-user-rc'))
   })
 
   it('oc-remote-hostd.py --probe and --self-check execute cleanly and enforce CC interactive mode', () => {
