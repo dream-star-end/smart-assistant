@@ -130,6 +130,9 @@ test('request context observation preserves bytes and logs only fixed numeric su
   assert.deepEqual(result, source)
   assert.equal(events.length, 1)
   assert.equal(events[0].stage, 'request_context')
+  assert.equal(events[0].bodyBytes, source.length)
+  const work = events[0].tapWorkMs
+  assert.ok(typeof work === 'number' && Number.isFinite(work) && work >= 0)
   assert.equal(events[0].toolCount, 1)
   assert.equal(events[0].requestedServiceTier, 'ultrafast')
   assert.ok(Number(events[0].developerTokensEstimate) > 0)
@@ -225,4 +228,86 @@ test('oversize response.completed still extracts trailing deeply-nested usage wi
   assert.equal(usageEv.reasoningTokens, 30)
   assert.equal(usageEv.responseModel, 'gpt-6.3-astra')
   assert.equal(usageEv.responseServiceTier, 'priority')
+})
+
+test('fragmented SSE data only measures the completed prefix a bounded number of times', async t => {
+  const value = { type: 'response.output_text.delta', delta: '中🙂x'.repeat(480) }
+  const source = Buffer.from(`data: ${JSON.stringify(value)}\r\n\r\n`)
+  const chunks: Buffer[] = []
+  for (let i = 0; i < source.length; i += 31) chunks.push(source.subarray(i, i + 31))
+  const events: TimingFields[] = []
+  const measure = t.mock.method(Buffer, 'byteLength')
+  const output = await through(chunks, codexResponseTiming(e => events.push(e)))
+  const rescans = measure.mock.calls.filter(({ arguments: [text] }) =>
+    typeof text === 'string' && text.startsWith('data:') && text.length > 31,
+  ).length
+  measure.mock.restore()
+  assert.deepEqual(output, source)
+  assert.deepEqual(events.map(e => e.stage), ['first_body', 'first_text_delta'])
+  assert.ok(rescans <= 4, `measured a growing prefix ${rescans} times`)
+})
+
+test('fragmented SSE preserves byte overflow, partial forwarding and the terminal budget fence', async () => {
+  const line = Buffer.from(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: '中🙂'.repeat(18) })}`)
+  const terminal = Buffer.from('data: {"type":"response.completed","response":{"usage":{"input_tokens":15}}}\n\n')
+  for (const limit of [line.length, line.length - 1]) {
+    const parts: Buffer[] = []
+    const events: TimingFields[] = []
+    let pending = false
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const tap = codexResponseTiming(e => {
+      events.push(e)
+      if (e.stage === 'usage') pending = true
+    }, () => 1, 0, limit, false, flushing => !flushing && pending ? wait : undefined)
+    tap.on('data', (part: Buffer) => parts.push(part))
+    const done = new Promise<void>((resolve, reject) => {
+      tap.once('end', resolve)
+      tap.once('error', reject)
+    })
+    for (const byte of line) tap.write(Buffer.from([byte]))
+    assert.deepEqual(Buffer.concat(parts), line)
+    assert.equal(events.some(e => e.stage === 'sse_observation_skipped'), limit < line.length)
+    tap.write(Buffer.from('\r\n\r\n'))
+    assert.equal(events.some(e => e.stage === 'first_text_delta'), limit === line.length)
+    tap.end(terminal)
+    assert.equal(pending, true)
+    const leading = Buffer.concat([line, Buffer.from('\r\n\r\n')])
+    assert.deepEqual(Buffer.concat(parts), leading)
+    release()
+    await done
+    assert.deepEqual(Buffer.concat(parts), Buffer.concat([leading, terminal]))
+  }
+})
+
+test('personal fetch milestones survive fragmentation, are not deltas and never expose arbitrary labels', async () => {
+  for (const personal of [false, true]) {
+    for (const kind of ['reasoning', 'message', 'function_call', 'PRIVATE_ITEM']) {
+      const rows: TimingFields[] = []
+      const request = Buffer.from(JSON.stringify({ reasoning: { effort: kind === 'reasoning' ? 'ultra' : 'PRIVATE_EFFORT' } }))
+      const tap = codexRequestTiming(row => rows.push(row), () => 2, 1, undefined, undefined, personal)
+      assert.deepEqual(await through([request], tap), request)
+      assert.equal(rows[0].requestEffort, personal ? kind === 'reasoning' ? 'ultra' : null : undefined)
+      assert.equal(rows[0].elapsedMs, 1)
+      let tick = 10
+      const wire = Buffer.from([
+        { type: 'response.created', response: { status: 'in_progress' } },
+        { type: 'response.output_item.added', item: { type: kind } },
+        { type: 'response.output_item.added', item: { type: 'message' } },
+        { type: 'response.output_text.delta', delta: 'PRIVATE_TEXT' },
+        { type: 'response.completed', response: { usage: { input_tokens: 3 } } },
+      ].map(ev => `data: ${JSON.stringify(ev)}\r\n\r\n`).join(''))
+      assert.deepEqual(await through([...wire].map(b => Buffer.from([b])),
+        codexResponseTiming(row => rows.push(row), () => ++tick, 10, undefined, false, undefined, personal)), wire)
+      assert.deepEqual(rows.map(row => row.stage), ['request_context', 'first_body', 'first_text_delta', 'usage'])
+      for (const row of rows.slice(2)) {
+        assert.equal(row.createdMs, personal ? 2 : undefined)
+        assert.equal(row.firstItemMs, personal ? 3 : undefined)
+        assert.equal(row.firstItemKind, personal ? kind === 'PRIVATE_ITEM' ? 'other' : kind : undefined)
+      }
+      assert.equal(rows[2].elapsedMs, personal ? 4 : 2)
+      assert.equal(rows[3].inputTokens, 3)
+      assert.doesNotMatch(JSON.stringify(rows), /PRIVATE/)
+    }
+  }
 })

@@ -80,6 +80,12 @@ function observedServiceTier(value: unknown): string | null {
   return typeof value === 'string' && OBSERVED_SERVICE_TIERS.has(value) ? value : null
 }
 
+// Only a fixed diagnostic label; never echo model-supplied or user-supplied text.
+function effortLabel(raw: unknown): string | null {
+  return typeof raw === 'string' && ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(raw)
+    ? raw : null
+}
+
 function obj(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : {}
@@ -119,14 +125,18 @@ export function codexRequestTiming(
     },
     flush(callback) {
       replay?.finish()
+      const tapStart = performance.now()
       try {
         if (skipped) emit(observe, { stage: 'request_context_skipped', elapsedMs: now() - startedAt })
         else {
           const request = obj(JSON.parse(Buffer.concat(chunks).toString('utf8')))
           const input = Array.isArray(request.input) ? request.input : []
           const fields: TimingFields = {
-            stage: 'request_context', elapsedMs: now() - startedAt,
-            ...(observeUsage ? { usageBodyHint: codexSampleHint(obj(request.client_metadata)['x-codex-turn-metadata']) } : {}),
+            stage: 'request_context', elapsedMs: now() - startedAt, bodyBytes: size,
+            ...(observeUsage ? {
+              usageBodyHint: codexSampleHint(obj(request.client_metadata)['x-codex-turn-metadata']),
+              requestEffort: effortLabel(obj(request.reasoning).effort),
+            } : {}),
             instructionsTokensEstimate: tokens(request.instructions),
             toolsTokensEstimate: tokens(request.tools),
             toolCount: Array.isArray(request.tools) ? request.tools.length : 0,
@@ -145,6 +155,8 @@ export function codexRequestTiming(
               ? rawRole : value.type === 'function_call_output' ? 'tool' : 'other'
             fields[`${role}TokensEstimate`] = Number(fields[`${role}TokensEstimate`]) + tokens(item)
           }
+          // Synchronous parsing and estimates only, not upload time or the upstream wait.
+          fields.tapWorkMs = Math.round((performance.now() - tapStart) * 100) / 100
           emit(observe, fields)
         }
       } catch { emit(observe, { stage: 'request_context_unavailable', elapsedMs: now() - startedAt }) }
@@ -237,6 +249,7 @@ export function codexResponseTiming(
 ): Transform {
   const decoder = new StringDecoder('utf8')
   let buffer = ''
+  let bufferedBytes = 0
   let skipping = false
   let skippedTail = ''
   const seen = new Set<string>()
@@ -244,10 +257,16 @@ export function codexResponseTiming(
   // from a billing system. Never promote a disconnect or a CLI interrupt.
   let created: string | undefined
   let ambiguous = false
+  // Relative to fetch, not added to header/TTFT. Piggyback on existing
+  // diagnostics: neither a created event nor a reasoning item is text.
+  const milestones: TimingFields = {}
   const once = (stage: string): void => {
     if (seen.has(stage)) return
     seen.add(stage)
-    emit(observe, { stage, elapsedMs: now() - startedAt })
+    emit(observe, {
+      stage, elapsedMs: now() - startedAt,
+      ...(stage === 'first_text_delta' || stage === 'first_reasoning_delta' ? milestones : {}),
+    })
   }
   const framed = nativeEvidence === 'framed'
   const oversized: TimingFields = observeUsage ? { usageAmountState: 'unobserved_oversize' } : {}
@@ -271,6 +290,14 @@ export function codexResponseTiming(
             (!created && (value.type !== 'response.created' || obj(value.response).status !== 'in_progress'))) {
           ambiguous = true
         }
+      }
+      if (observeUsage && delimited && value.type === 'response.created' && milestones.createdMs === undefined) {
+        milestones.createdMs = now() - startedAt
+      }
+      if (observeUsage && delimited && value.type === 'response.output_item.added' && milestones.firstItemMs === undefined) {
+        const kind = obj(value.item).type
+        milestones.firstItemMs = now() - startedAt
+        milestones.firstItemKind = kind === 'reasoning' || kind === 'message' || kind === 'function_call' ? kind : 'other'
       }
       if (typeof value.delta === 'string' && value.delta.trim().length > 0) {
         if (value.type === 'response.output_text.delta') once('first_text_delta')
@@ -303,6 +330,7 @@ export function codexResponseTiming(
         const fields = obj(obj(usage.attribution).request_fields)
         emit(observe, {
           ...proof,
+          ...milestones,
           ...(observeUsage
             ? delimited ? codexObservedUsage(value.type, value.response) : { usageAmountState: 'unobserved_partial' }
             : {}),
@@ -321,6 +349,13 @@ export function codexResponseTiming(
   }
   const consume = (text: string): void => {
     buffer += text
+    // Every separator ends with LF. For a long, fragmented JSON line,
+    // count only the new complete UTF-8 characters from StringDecoder.
+    // Never postpone overflow handling or delay forwarding a partial chunk.
+    if (!skipping && !text.includes('\n')) {
+      bufferedBytes += Buffer.byteLength(text)
+      if (bufferedBytes <= limit) return
+    }
     let separator: RegExpExecArray | null
     while ((separator = /\r?\n\r?\n/.exec(buffer))) {
       const block = buffer.slice(0, separator.index)
@@ -355,7 +390,8 @@ export function codexResponseTiming(
       skipping = false
       skippedTail = ''
     }
-    if (Buffer.byteLength(buffer) > limit) {
+    bufferedBytes = Buffer.byteLength(buffer)
+    if (bufferedBytes > limit) {
       if (framed) ambiguous = true
       skippedTail = (skippedTail + buffer).slice(-SKIPPED_USAGE_TAIL_CHARS)
       // Retain separator lookbehind, never a partial content event.

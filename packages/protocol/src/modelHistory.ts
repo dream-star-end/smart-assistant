@@ -656,9 +656,15 @@ export function modelHistoryRoleLabel(role: ModelHistorySemanticRole): string {
 export function estimateModelHistoryTokens(text: string): number {
   let ascii = 0
   let nonAscii = 0
-  for (const char of text) {
-    if (char.codePointAt(0)! <= 0x7f) ascii += 1
-    else nonAscii += 1
+  // This estimate runs synchronously on the streaming request's final
+  // chunk. Avoid allocating a one-character string for each code point.
+  for (let i = 0; i < text.length; i++) {
+    const point = text.codePointAt(i)!
+    if (point <= 0x7f) ascii += 1
+    else {
+      nonAscii += 1
+      if (point > 0xffff) i += 1
+    }
   }
   return Math.ceil(ascii / 4) + nonAscii
 }
