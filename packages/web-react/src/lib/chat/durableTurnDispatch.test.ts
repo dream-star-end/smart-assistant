@@ -847,8 +847,11 @@ describe("retryMessage clientMessageId 分流 (RFC §5)", () => {
       sessId: "s1",
       agentId: "main",
       text: "会丢的消息",
+      draftChatProjectId: "chat-project-first",
       replyTo,
     });
+    const first = ws.sent.map((raw) => JSON.parse(raw)).find((f) => f.type === "inbound.message");
+    expect(first.draftChatProjectId).toBe("chat-project-first");
     const s = sock.sessions.get("s1")!;
     const userMsg = s.messages.find((m) => m.role === "user")!;
     const oldId = userMsg.id;
@@ -877,6 +880,7 @@ describe("retryMessage clientMessageId 分流 (RFC §5)", () => {
     const inbound = ws.sent.map((raw) => JSON.parse(raw)).find((f) => f.type === "inbound.message");
     expect(inbound.clientMessageId).toBe(userMsg.id);
     expect(inbound.clientMessageId).not.toBe(oldId);
+    expect(inbound.draftChatProjectId).toBe("chat-project-first");
     expect(inbound.replyToId).toBe(replyTo.messageId);
     expect(inbound.content).toEqual({
       text: "会丢的消息",

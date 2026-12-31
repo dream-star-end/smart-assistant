@@ -131,3 +131,36 @@ test('a candidate cannot survive a new submit, an index revocation or a stopped 
   stop = true
   assert.equal(await last.verify(), false)
 })
+
+test('5.3: a project rule is tied to its official version and the originating project, not a loose body', async t => {
+  const original = globalThis.fetch
+  let origin = projectId
+  t.after(() => { globalThis.fetch = original })
+  globalThis.fetch = async () => Response.json({ ok: true, scopes: {
+    [peerId]: { bound: true, boardProjectId: projectId },
+    'rule-source': { bound: true, boardProjectId: origin },
+  } })
+  const slug = 'budget53.md'
+  const created = await ledger.createCandidate({
+    projectId, slug, actor: 'agent:main', auto: true, sourceAgent: 'main',
+    sourceSession: 'agent:main:webchat:dm:rule-source',
+    content: '---\nname: 交付规范\ntype: project\ndescription: 多项交付约定\n---\n' +
+      '- **预算报告**：预算金额统一使用万元。\n\nBodySentinel\n',
+  })
+  assert.ok(created.ok && created.official)
+  const turn = begin()
+  t.after(() => turn.end())
+  const lookup = async () => (await taskProjectCandidates(sessionId, '请验证项目预算报告的金额', () => true, binding))
+    .find(x => x.row.file === `project:${slug}`)
+  const item = await lookup()
+  assert.ok(item?.clause)
+  assert.match(item.row.hook, /预算金额统一使用万元/)
+  assert.doesNotMatch(JSON.stringify(item), /BodySentinel/)
+  assert.equal(await item.verify(), true)
+  origin = other
+  assert.equal(await item.verify(), false)
+  assert.equal(await lookup(), undefined)
+  origin = projectId
+  await writeFile(dir.officialFile(slug), 'new bytes')
+  assert.equal(await item.verify(), false)
+})

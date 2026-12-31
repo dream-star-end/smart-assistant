@@ -225,6 +225,9 @@ export interface MarkdownSearchHit {
 }
 
 export interface MarkdownSearchResult {
+  /** Verified pre-grouping evidence. Only Core's optional judge consumes
+   * these; they are never a display page or an independent admission. */
+  coreSignals?: MarkdownSearchHit[]
   cloudEmbedded?: number
   hits: MarkdownSearchHit[]
   mode: 'hybrid' | 'bm25' | 'vector'
@@ -1868,6 +1871,8 @@ export class MarkdownHybridIndex {
 
     return {
       hits: finalHits,
+      ...(semantic && !semantic.incomplete && scope.startsWith('core:') && groupByFile
+        ? { coreSignals: chunkHits } : {}),
       mode,
       bm25Count: bm25Rows.length,
       vecCount: vecRows.length,

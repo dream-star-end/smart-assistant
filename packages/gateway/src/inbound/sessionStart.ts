@@ -175,10 +175,17 @@ export async function startInboundSession(opts: {
     ...(cronBoardOverride ? { boardProjectId: cronBoardOverride } : {}),
     ...(typeof frame._chatProjectId === 'string' ? { chatProjectId: frame._chatProjectId } : {}),
   })
-  if (chatWorkspace.unavailable) {
+  // Binding can change between admission and this lookup. The browser's
+  // intent is only a fence, never the source of a workspace or permission.
+  const draft = frame.draftChatProjectId
+  // undefined: feature off (use master receipt). null: explicitly unbound
+  // after admission (do NOT fall back to a stale master receipt).
+  const current = chatWorkspace.chatProjectId === undefined ? frame._chatProjectId : chatWorkspace.chatProjectId
+  const changed = draft !== undefined && current !== draft
+  if (chatWorkspace.unavailable || changed) {
     host.log.warn('project context unavailable; turn held', {
       sessionKey,
-      reason: chatWorkspace.unavailable,
+      reason: chatWorkspace.unavailable ?? 'draft_project_changed',
       ...(chatWorkspace.unavailableCode ? { errorCode: chatWorkspace.unavailableCode } : {}),
       traceId: turnTraceId,
     })

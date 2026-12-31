@@ -53,7 +53,7 @@ function ensureTable(db: Database.Database) {
   db.exec('CREATE TABLE IF NOT EXISTS skill_learning_local (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL)')
 }
 
-function read(db: Database.Database): LearningState {
+export function currentLearningState(db: Database.Database): LearningState {
   const unified = unifiedSkillLearning()
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_learning_local'").get()) {
     if (!unified) return initial()
@@ -88,7 +88,7 @@ function read(db: Database.Database): LearningState {
 }
 
 export async function learningSnapshot(): Promise<LearningState> {
-  return read(await getSessionsDb())
+  return currentLearningState(await getSessionsDb())
 }
 
 export function invalidLearning(conflict = false): Error {
@@ -99,12 +99,12 @@ export function invalidLearning(conflict = false): Error {
 // Do not hold a SQLite lock during filesystem reads, rendering, or tool work.
 // Only the last filesystem publication runs inside the synchronous commit.
 // Neither proposals nor their verification text are retained in the ledger.
-export async function managedPublisher(generation: string, name: string, base: string | null) {
+export async function managedPublisher(generation: string, name: string, base: string | null, current: () => boolean = () => true) {
   const db = await getSessionsDb()
   const subject = fingerprint('private', name)
   return (raw: string, publish: () => void): boolean => db.transaction(() => {
-    const state = read(db)
-    if (!state.enabled || state.autoMaintain !== true || state.generation !== generation ||
+    const state = currentLearningState(db)
+    if (!current() || !state.enabled || state.autoMaintain !== true || state.generation !== generation ||
       (state.managed?.[subject] ?? null) !== base) return false
     state.managed ??= {}
     state.managed[subject] = fingerprint(raw)
@@ -118,12 +118,16 @@ export async function managedPublisher(generation: string, name: string, base: s
 export async function changeLearning(
   edit: (state: LearningState) => boolean,
   management = false,
+  clearMethods = false,
 ): Promise<LearningState | undefined> {
   const db = await getSessionsDb()
   if (management) ensureTable(db)
   return db.transaction(() => {
-    const state = read(db)
+    const state = currentLearningState(db)
     if (!edit(state)) return undefined
+    if (clearMethods && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_project_methods'").get()) {
+      db.prepare('DELETE FROM skill_project_methods').run()
+    }
     state.revision++
     if (management) {
       state.since = Date.now()

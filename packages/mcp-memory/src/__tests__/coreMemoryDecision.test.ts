@@ -159,6 +159,9 @@ test('confirmed live hit beats archive; rejecting unrelated active hits opens ar
   const fallbackHit = await read(topic)
   assert.equal(decisions.length, 1)
   assert.equal(fallbackHit.telemetry?.policyReason, 'archived_fallback_hit')
+  assert.equal(fallbackHit.telemetry?.coreOrigin, 'archive')
+  assert.equal(fallbackHit.telemetry?.coreDecision?.stage, 'rejected')
+  assert.match(fallbackHit.content[0]!.text, /Historical evidence only/)
   assert.match(fallbackHit.content[0]!.text, /past\.md/)
   const args = { agentId: 'sample', sessionEnv: env, query: topic, hybridIndexOptions: { disableLocalModel: true } }
   assert.match((await handleCoreSearch(args)).content[0]!.text, /past\.md/)

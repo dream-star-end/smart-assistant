@@ -34,6 +34,8 @@ export const AUTO_DREAM_LIMIT_IDS = {
   proposalMaxBodyChars: 'auto_dream.proposal.max_body_chars',
   proposalMaxTotalBodyChars: 'auto_dream.proposal.max_total_body_chars',
   reportMaxSummaryChars: 'auto_dream.report.max_summary_chars',
+  previewMs: 'auto_dream.queue.preview_ms',
+  previewRows: 'auto_dream.queue.preview_rows',
   runMaxDurationMs: 'auto_dream.run.max_duration_ms',
 } as const
 
@@ -253,6 +255,18 @@ export const AUTO_DREAM_LIMITS: readonly LimitDeclaration[] = Object.freeze([
     owner: 'gateway-memory',
     tunable: false,
     value: 1_000,
+  }),
+  Object.freeze({
+    id: AUTO_DREAM_LIMIT_IDS.previewMs,
+    domain: 'auto_dream.queue', tier: 'L2_budget', unit: 'ms', owner: 'gateway-memory',
+    rationale: 'Partial status instead of waiting for slow scope discovery in memory settings',
+    onHit: 'backpressure', tunable: true, value: 1_000,
+  }),
+  Object.freeze({
+    id: AUTO_DREAM_LIMIT_IDS.previewRows,
+    domain: 'auto_dream.queue', tier: 'L2_budget', unit: 'rows', owner: 'gateway-memory',
+    rationale: 'Bound metadata-only FTS address lookup in settings; never cap the worker by this window',
+    onHit: 'backpressure', tunable: true, value: 2_048,
   }),
   Object.freeze({
     id: AUTO_DREAM_LIMIT_IDS.runMaxDurationMs,

@@ -1,4 +1,6 @@
 import type { Pool, PoolClient } from "pg";
+import { isAssistantPrimarySessionId, isCanonicalSessionId } from "@openclaude/protocol";
+import { patchSessionMetadataInTx } from "../sessionMetadataApproval.js";
 import type { ClientSession, MessageLike } from "@openclaude/storage";
 import { ensureAuthzEpochRow } from "../revocationEpochStore.js";
 import type { AdmitDispatchInput, AdmitDispatchResult } from "../../dispatch/turnDispatchStore.js";
@@ -235,11 +237,31 @@ async function checkExclusiveSessionLock(
   return pending.rows.length ? { kind: "session_busy" } : null;
 }
 
+type DraftSession = Pick<AdmitUserTurnInput, "uid" | "sessionUserId" | "sessionId" | "agentId" | "draftChatProjectId">;
+class DraftProjectUnavailable extends Error {}
+// withTx commits ordinary return values. An append refusal must roll back the
+// draft's binding and asset move too, but preserve the original error code.
+class DraftAppendRejected extends Error {
+  constructor(readonly result: PgAppendCoreResult) { super(result.reason); }
+}
+
 async function ensureInitialSessionRow(
   client: PoolClient,
-  input: AdmitUserTurnInput,
+  input: DraftSession,
   message: MessageLike,
 ): Promise<void> {
+  const { draftChatProjectId: project, sessionId, sessionUserId: owner } = input;
+  if (project !== undefined) {
+    // Lock the live project BEFORE the session (same order as project deletion).
+    // Never infer a board id from a client-supplied chat project.
+    if (owner !== `c:${input.uid}` || !isCanonicalSessionId(sessionId) ||
+        isAssistantPrimarySessionId(sessionId) || !isCanonicalSessionId(project)) throw new DraftProjectUnavailable();
+    const owned = await client.query(
+      "SELECT 1 FROM chat_projects WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE",
+      [project, owner],
+    );
+    if (!owned.rowCount) throw new DraftProjectUnavailable();
+  }
   const firstUserText = typeof message.text === "string" ? message.text : "";
   const initialTitle =
     firstUserText.length > 50 ? `${firstUserText.slice(0, 50)}…` : firstUserText || "新会话";
@@ -253,6 +275,20 @@ async function ensureInitialSessionRow(
     // P0 §2.4 #16: initialize session_agent_epoch row when creating a new session.
     await ensureAuthzEpochRow(client, "session", input.sessionId);
   }
+  if (project === undefined) return;
+  // The parallel PUT or a pre-message Goal/GitHub action may have created a
+  // shell. Same-project retransmits are harmless; NEVER move an existing chat.
+  const row = (await client.query<{ project_id: string | null; empty: boolean }>(
+    `SELECT project_id, (message_count=0 AND archived_count=0 AND next_seq=1
+                         AND messages='[]' AND archived_through_seq=0) AS empty
+       FROM client_sessions WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE`,
+    [sessionId, owner],
+  )).rows[0];
+  if (row?.project_id === project) return;
+  if (!row?.empty || row.project_id !== null) throw new DraftProjectUnavailable();
+  // Reuse the metadata writer so any pre-uploaded project assets move too.
+  const bound = await patchSessionMetadataInTx(client, sessionId, owner, { projectId: project });
+  if (!bound.ok) throw new DraftProjectUnavailable();
 }
 
 function mapAppendRejection(appended: PgAppendCoreResult): AdmitUserTurnResult | null {
@@ -345,6 +381,9 @@ async function admitUserTurnInTx(
       rootClientMessageId: input.recovery.rootClientMessageId,
     });
   }
+  if (input.draftChatProjectId !== undefined && (input.recovery || input.exclusiveSession)) {
+    throw new DraftProjectUnavailable();
+  }
   let message = input.message;
   if (input.exclusiveSession) {
     const busyOrGone = await checkExclusiveSessionLock(client, input);
@@ -367,6 +406,7 @@ async function admitUserTurnInTx(
     deps,
   );
   const rejected = mapAppendRejection(appended);
+  if (rejected && input.draftChatProjectId !== undefined) throw new DraftAppendRejected(appended);
   if (rejected) return rejected;
 
   const anchorSeq = typeof appended.seq === "number" ? BigInt(appended.seq) : null;
@@ -408,6 +448,8 @@ async function admitUserTurnImpl(
       ),
     );
   } catch (error) {
+    if (error instanceof DraftProjectUnavailable) return { kind: "project_context_unavailable" };
+    if (error instanceof DraftAppendRejected) return mapAppendRejection(error.result)!;
     if (error instanceof RecoveryJobAdmissionConflict) {
       return { kind: "recovery_conflict", reason: error.reason };
     }
@@ -485,10 +527,25 @@ export function createPgDispatchAdmissionStore(
   ctx: PgSessionsCtx,
 ): Pick<
   DispatchAdmissionBackend,
-  "admitUserTurn" | "getTurnTapeStateByDispatch" | "recoverInterruptedAdmission"
+  "admitUserTurn" | "persistProjectDraft" | "getTurnTapeStateByDispatch" | "recoverInterruptedAdmission"
 > {
   const admissionRestartDeps = buildAdmissionRestartDeps(ctx.options);
   return {
+    async persistProjectDraft(input) {
+      const sessionUserId = `c:${input.uid}`;
+      try {
+        return await withTx(ctx.pool, async (client) => {
+          await ensureInitialSessionRow(client, { ...input, sessionUserId }, input.message);
+          const appended = await pgAppendServerAuthoredCore(client, input.sessionId, sessionUserId, input.message, ctx.deps);
+          if (mapAppendRejection(appended)) throw new DraftAppendRejected(appended);
+          return appended;
+        });
+      } catch (error) {
+        if (error instanceof DraftProjectUnavailable) return { applied: false, reason: "project_context_unavailable" };
+        if (error instanceof DraftAppendRejected) return error.result;
+        throw error;
+      }
+    },
     admitUserTurn(input: AdmitUserTurnInput): Promise<AdmitUserTurnResult> {
       return admitUserTurnImpl(ctx, input);
     },

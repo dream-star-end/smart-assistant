@@ -1,4 +1,5 @@
 import { parse as parseYaml } from 'yaml'
+import { skillApplicability } from '@openclaude/protocol'
 import {
   MAX_SKILL_NAME_LENGTH,
   SKILL_PRIORITY_MAX,
@@ -117,6 +118,7 @@ export function searchSkillMetadata(
 
   const compactQuery = compactSearchText(q)
   const maxResults = boundedSearchLimit(limit)
+  const applies = skillApplicability(query)
   const results: SkillSearchResult[] = []
 
   for (const skill of skillList) {
@@ -126,6 +128,14 @@ export function searchSkillMetadata(
     const related = (skill.related_skills ?? []).map(normalizeSearchText)
     const matched = new Set<string>()
     let score = 0
+    if (name !== q && !tags.includes(`alias:${q}`)) {
+      const scope = applies(skill.description, tags.includes('auto-maintained'))
+      if (scope === false) continue
+      if (scope) {
+        matched.add('scope')
+        score += 32
+      }
+    }
 
     if (name === q) {
       score += 100

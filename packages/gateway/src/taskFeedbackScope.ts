@@ -67,6 +67,22 @@ export async function authorizeFeedback(s: FeedbackScope) {
   return stillPersonal(s) ? makeFeedbackGrant(s, policy) : undefined
 }
 
+export async function sourcePeers(s: FeedbackScope, wanted: Set<string>, after: number) {
+  const peers = new Map([[s.session, s.peer]])
+  if (wanted.size > 1 || !wanted.has(s.session)) {
+    const db = await getSessionsDb()
+    const rows = db.prepare(`SELECT peer_id FROM sessions_meta
+      WHERE agent_id=? AND channel='webchat' AND last_at>=? ORDER BY last_at DESC LIMIT 4096`)
+      .all(s.agent, after) as { peer_id: string }[]
+    for (const { peer_id: peer } of rows) {
+      const key = feedbackSession(s.owner, peer)
+      if (wanted.has(key) && isCanonicalSessionId(peer)) peers.set(key, peer)
+      if (peers.size >= Math.min(64, wanted.size + Number(!wanted.has(s.session)))) break
+    }
+  }
+  return peers
+}
+
 // Reconstruct peers from existing metadata only. Never read transcripts.
 // A missing source or an unavailable verifier is not a usable prior. A
 // confirmed deletion/rebind also retires the old evidence against late writes.
@@ -76,18 +92,7 @@ export async function confirmedFeedback(
   if (!events.length) return []
   if (s.channel !== 'webchat') return events.filter(e => e.session === s.session)
   const wanted = new Set(events.map(e => e.session))
-  const peers = new Map([[s.session, s.peer]])
-  if (wanted.size > 1 || !wanted.has(s.session)) {
-    const db = await getSessionsDb()
-    const rows = db.prepare(`SELECT peer_id FROM sessions_meta
-      WHERE agent_id=? AND channel='webchat' AND last_at>=? ORDER BY last_at DESC LIMIT 4096`)
-      .all(s.agent, now - 90 * 86_400_000) as { peer_id: string }[]
-    for (const { peer_id: peer } of rows) {
-      const key = feedbackSession(s.owner, peer)
-      if (wanted.has(key) && isCanonicalSessionId(peer)) peers.set(key, peer)
-      if (peers.size >= Math.min(64, wanted.size + Number(!wanted.has(s.session)))) break
-    }
-  }
+  const peers = await sourcePeers(s, wanted, now - 90 * 86_400_000)
   const membership = await verify([...peers.values()], s.owner)
   if (!membership) return []
   const authorized = (peer: string) => membership.get(peer)?.boardProjectId === s.board

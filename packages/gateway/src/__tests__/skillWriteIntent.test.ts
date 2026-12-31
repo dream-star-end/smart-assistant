@@ -200,3 +200,86 @@ test('private proposals require active registration, current signed caller and p
     assert.deepEqual(written, ['my-method'])
   } finally { setSkillMaintenanceGrant(undefined) }
 })
+
+test('only a subsequent verified read of the same input clears a failed tool; terminal and cancellation win', async () => {
+  const { setSkillMaintenanceGrant, finishSkillMaintenance } = await import('../contracts/skillMaintenance.js')
+  const { validMethod } = await import('@openclaude/storage')
+  const stages: string[] = []
+  let writes = 0
+  const proposal = { description: '校验版本', body: '先核对状态，再打开同一条版本记录。', verification: '两次回读状态均与版本一致' }
+  setSkillMaintenanceGrant({
+    generation: 'two', validate: validMethod, maintain: async () => { writes++; return 'created' },
+    observe: stage => { stages.push(stage) },
+  })
+  const call = (id: string, at: number, error: boolean) => ({
+    toolUseId: id, blockId: id, toolName: 'Read', inputJson: { file_path: 'build.txt' }, inputPreview: 'same',
+    completed: true, isError: error, ts: at + 1, arrivedAt: at, output: '', durationMs: 1,
+  })
+  const fail = call('first', 30, true)
+  const retry = call('retry', 34, false)
+  type Tool = NonNullable<Parameters<typeof finishSkillMaintenance>[2]>[number]
+  const blocked: Array<readonly Tool[] | null> = [
+    null, [fail], [fail, { ...retry, inputJson: { file_path: 'other' } }],
+    [fail, { ...retry, completed: false }], [fail, call('parallel', 30, false)],
+    [{ ...fail, toolName: 'Write' }, { ...retry, toolName: 'Write' }],
+    [fail, { ...retry, inputTruncated: true }], [fail, { ...retry, terminationReason: 'cancelled' }],
+    [fail, { ...retry, terminationReason: 'timeout' }], [fail, { ...retry, terminationReason: 'signal' }],
+    ...['cat x; rm y', 'git diff --output proof', 'npm run test:publish', 'rg --pre script x'].map(command =>
+      [fail, retry].map(t => ({ ...t, toolName: 'Bash', inputJson: { command } }))),
+  ]
+  async function run(tools: readonly Tool[] | null, stop = false) {
+    const task = start('复核版本记录')
+    assert.equal(await task.request('learn', { proposal }), 200)
+    finishSkillMaintenance(task.scope(), task.session, tools)
+    if (stop) task.session._externalTurnAbort?.abort()
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  try {
+    for (const tools of blocked) await run(tools)
+    await run([fail, retry], true)
+    assert.equal(writes, 0)
+    await run([fail, retry])
+    assert.equal(writes, 1)
+    assert.deepEqual(stages.slice(-4), ['eligible', 'proposed', 'recovered', 'created'])
+  } finally { setSkillMaintenanceGrant(undefined) }
+})
+
+test('project proposals support only the scoped read path; project changes never fall back to personal writes', async () => {
+  const { setSkillMaintenanceGrant, finishSkillMaintenance } = await import('../contracts/skillMaintenance.js')
+  const { validMethod } = await import('@openclaude/storage')
+  const proposal = { description: '项目回执归因', body: '核对同批回执的项目版本。', verification: '校验两批回执，无跨批次混入' }
+  const projectId = 'aaaa0000-0000-0000-1111-222200000000'
+  let method = ''
+  let personal = 0
+  setSkillMaintenanceGrant({
+    generation: 'project', validate: validMethod, maintain: async () => { personal++ },
+    project: (s, current) => s.projectId === projectId && s.turnChatProjectId === 'chat' ? {
+      publish: async p => { if (current()) method = p.body; return 'created' },
+      read: async () => method,
+    } : undefined,
+  })
+  function create() {
+    return start('核验本项目回执', { session: { projectId, turnChatProjectId: 'chat' } })
+  }
+  try {
+    const moved = create()
+    assert.equal(await moved.request('learn', { proposal }), 403)
+    assert.equal(await moved.request('learn', { projectId, proposal }), 200)
+    moved.session.projectId = undefined
+    finishSkillMaintenance(moved.scope(), moved.session)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(method, '')
+    const a = create()
+    assert.equal(await a.request('create', { projectId }), 403)
+    assert.equal(await a.request('learn', { projectId, proposal }), 200)
+    finishSkillMaintenance(a.scope(), a.session)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(method, proposal.body)
+    const b = create()
+    const request = () => b.request('method-view', { projectId, value: 'my-method', consume: false })
+    assert.equal(await request(), 200)
+    b.session.turnChatProjectId = 'elsewhere'
+    assert.equal(await request(), 403)
+    assert.equal(personal, 0)
+  } finally { setSkillMaintenanceGrant(undefined) }
+})

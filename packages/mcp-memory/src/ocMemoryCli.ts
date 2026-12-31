@@ -207,6 +207,8 @@ async function observeMemoryResult(input: {
         semanticBackend: telemetry.semanticBackend,
         fallbackReason: telemetry.fallbackReason,
         qmd: telemetry.qmd,
+        coreOrigin: telemetry.coreOrigin,
+        coreDecision: telemetry.coreDecision,
       } : undefined,
     })
   } catch {

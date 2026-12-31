@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   canEmbedMemoryText, isMemoryExpired, memoryCalendarDate, MEMORY_FILE_RE,
-  MemoryDir, parseMemoryAceMeta, parseMemoryFrontmatter, scanMemoryContent,
+  MemoryDir, memoryClauseHints, parseMemoryAceMeta, parseMemoryFrontmatter, scanMemoryContent,
 } from '@openclaude/storage'
 import { readTurnContext } from './contextFacade.js'
 import { digest, recallPointer } from './contracts/engineRecallTopic.js'
@@ -12,9 +12,12 @@ import { memoryControls } from './contracts/featurePorts.js'
 import type { AgentSession } from './sessionTypes.js'
 import type { TaskRanking } from './taskMemoryRanking.js'
 import { taskProjectCandidates } from './taskProjectRecall.js'
+import { contextFeature } from './settings/contextGovernance.js'
 
 export type TaskSource = {
   row: Candidate
+  /** Local attribution only. The judge does not see how a hint was nominated. */
+  clause?: boolean
   facet: ReturnType<TaskRanking['facet']>
   verify(): Promise<boolean>
 }
@@ -31,6 +34,7 @@ async function coreSources(session: AgentSession, query: string, live: () => boo
   const index = context.sources.find(s => s.kind === 'core-index')?.content
   if (!index) return []
   const rank = memoryRanker(query)
+  const expanded = contextFeature('memory53Ranking')
   const files = new Set<string>()
   for (const line of index.split('\n')) {
     const match = recallPointer.exec(line)
@@ -46,8 +50,12 @@ async function coreSources(session: AgentSession, query: string, live: () => boo
     if (fm.type !== 'user' && fm.type !== 'feedback' && fm.type !== 'reference') return
     if (parseMemoryAceMeta(fm).status === 'superseded' || isMemoryExpired(fm.expires, memoryCalendarDate())) return
     const title = fm.name?.trim()
-    const hook = fm.description?.trim()
-    if (!title || !hook || !canEmbedMemoryText(title) || !canEmbedMemoryText(hook)) return
+    const summary = fm.description?.trim()
+    if (!title || !summary || !canEmbedMemoryText(title) || !canEmbedMemoryText(summary)) return
+    // One query-specific projection per note: preserve the cold embedding budget
+    // for other sources. Never append a raw chunk, an inferred label or a path.
+    const clause = expanded ? memoryClauseHints(note.content, query)[0] : undefined
+    const hook = clause ?? summary
     const meta = await stat(join(dir.dirPath(), file), { bigint: true })
     const feedbackVersion = digest(`${note.version}:${meta.ino}:${meta.ctimeNs}`)
     const verify = async () => {
@@ -59,7 +67,7 @@ async function coreSources(session: AgentSession, query: string, live: () => boo
       return live() && origin.sourceSessionVerified === true
     }
     return {
-      row: { file, title, hook, rank: rank(title, hook), feedbackVersion },
+      row: { file, title, hook, rank: rank(title, hook), feedbackVersion }, clause: !!clause,
       facet: fm.type === 'user' ? 'preference' : fm.type === 'feedback' ? 'correction' : 'reference',
       verify,
     }
@@ -74,8 +82,8 @@ async function coreSources(session: AgentSession, query: string, live: () => boo
 }
 
 /** Both readers see only this submit's live scope. The project path never
- * searches unbound history and the Core path never loads document bodies into
- * the ranking payload. Keep a representation from each lane on a cold cache. */
+ * searches unbound history. Ranking gets a checked rule or metadata, never a
+ * raw body. Keep a representation from each lane on a cold cache. */
 export async function taskRecallSources(session: AgentSession, query: string, live: () => boolean) {
   const [personal, board] = await Promise.all([
     coreSources(session, query, live).catch(() => []),

@@ -70,7 +70,7 @@ import {
 import { SearchBudget } from './searchBudget.js'
 import { explicitGeminiPages } from './geminiMarkdown.js'
 import { archiveEvidence } from './coreArchiveEvidence.js'
-import { coreSemanticPage } from './coreMemoryDecision.js'
+import { coreSemanticPage, type CoreDecisionTrace } from './coreMemoryDecision.js'
 import {
   MarkdownHybridIndex,
   type MarkdownHybridIndexOptions,
@@ -95,6 +95,8 @@ export interface MemoryToolResult {
     fallbackReason?: string | null
     qmd?: { syncMs: number; searchMs: number; embeddedChunks: number; vecCount: number }
     snapshotMs?: number
+    coreDecision?: CoreDecisionTrace
+    coreOrigin?: 'current' | 'archive' | 'mixed' | 'none'
     sessionVectors?: { contributed: number; embedded: number }
   }
 }
@@ -608,7 +610,16 @@ interface CoreSearchArgs extends InteractiveSearch {
 }
 
 export async function handleCoreSearch(args: CoreSearchArgs): Promise<MemoryToolResult> {
-  return guardedSearch('core', args, budget => searchCore(args, budget))
+  return guardedSearch('core', args, async budget => {
+    const result = await searchCore(args, budget)
+    const t = result.telemetry
+    if (t && (t.outcome === 'hit' || t.outcome === 'no_match')) {
+      t.coreOrigin = t.policyReason === 'archived_fallback_hit' ? 'archive'
+        : t.policyReason === 'weak_lexical_with_archived' ? 'mixed'
+          : t.outcome === 'hit' ? 'current' : 'none'
+    }
+    return result
+  })
 }
 
 /** Ranking may outlive an edit, deletion or pause. Re-open only the sources
@@ -727,7 +738,7 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
       `No safe Core memories match "${query}".`,
       '',
       'Archived memories that match this topic (previously auto-archived; can be restored anytime via Archived Records or `/api/agents/:id/memory/archive/restore`):',
-      ...(strict ? ['Historical evidence only. Do not apply retired instructions as current decisions.'] : []),
+      'Historical evidence only. Do not apply retired instructions as current decisions.',
       ...archivedHits.map(
         (h) => `- **${h.title}** (${h.target}) — ${h.snippet || h.description || h.reason} (id: ${h.id})`,
       ),
@@ -846,7 +857,7 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
     })
   }
   const page = hits.slice(offset, offset + limit)
-  const hybridDiag = { ...hybridDiagOf(hybridResult), snapshotMs }
+  const hybridDiag = { ...hybridDiagOf(hybridResult), snapshotMs, coreDecision: semanticPage?.trace }
   const retrievalMode: 'lexical' | 'semantic' | 'hybrid' = usedHybridVector
     ? hybridResult && hybridResult.bm25Count > 0
       ? 'hybrid'
@@ -952,12 +963,40 @@ interface ProjectSearchArgs extends InteractiveSearch {
   today?: string
 }
 
-export async function handleProjectSearch(args: ProjectSearchArgs): Promise<MemoryToolResult> {
-  return guardedSearch('project', args, budget => searchProject(args, budget))
+function projectScopeDenied() {
+  return toolError('Project search requires the current turn’s project scope.', {
+    outcome: 'denied', policyReason: 'project_source_changed',
+  })
 }
 
-async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Promise<MemoryToolResult> {
-  const projectId = (args.projectId || currentProjectId() || '').trim().toLowerCase()
+export async function handleProjectSearch(args: ProjectSearchArgs): Promise<MemoryToolResult> {
+  return guardedSearch('project', args, async budget => {
+    // The shell need not inherit the MCP server's project environment.
+    // A scoped connection must never borrow the process's ambient board.
+    const env = args.sessionEnv
+    const managed = isManagedAgentRuntime(undefined, env)
+    const key = managed ? policySessionKey(env) : undefined
+    const lease = key ? await readMemoryTurnPolicy(key) : undefined
+    const bound = () => currentProjectId(env)?.trim().toLowerCase()
+    const initial = bound()
+    const projectId = args.projectId?.trim().toLowerCase() || lease?.boardProjectId || initial || ''
+    if ((managed && !lease?.allowed) || (initial && initial !== projectId) ||
+        (lease?.boardProjectId && lease.boardProjectId !== projectId)) return projectScopeDenied()
+    const current = async () => {
+      if (initial !== bound()) return false
+      if (!key) return !managed
+      if (key !== policySessionKey(env)) return false
+      const now = await readMemoryTurnPolicy(key)
+      return now.allowed && now.boardProjectId === lease?.boardProjectId
+    }
+    const result = await searchProject(args, projectId, current, budget)
+    return await current() ? result : projectScopeDenied()
+  })
+}
+
+async function searchProject(
+  args: ProjectSearchArgs, projectId: string, current: () => Promise<boolean>, budget?: SearchBudget,
+): Promise<MemoryToolResult> {
   if (!projectId) return toolError('project-search requires --project UUID or OPENCLAUDE_PROJECT_ID', {
     outcome: 'error', policyReason: 'project_missing_id',
   })
@@ -1014,9 +1053,7 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
     }
 
     const filterCurrentProjectFiles = async (selected: Set<string>): Promise<Set<string> | null> => {
-      if (await memorySearchPolicyError('core', args.sessionEnv)) return null
-      const bound = currentProjectId(args.sessionEnv)
-      if (bound && bound !== projectId) return null
+      if (!await current()) return null
       const valid = new Set<string>()
       if (!selected.size) return valid
       const originals = officialRows.filter(row => selected.has(dir.officialFile(row.slug)))
@@ -1118,21 +1155,9 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
     // Only the visible page and the telemetry key leave this process.
     // Reverify those files against the ledger; if a file was legitimately updated
     // in flight, refresh its verified content in-memory instead of failing with isError.
-    const revoked = await memorySearchPolicyError('core', args.sessionEnv)
-    if (revoked) return revoked
-    const bound = currentProjectId(args.sessionEnv)
-    if (bound && bound !== projectId) {
-      return toolError('Project scope changed during search; retry for current results.', {
-        outcome: 'error', policyReason: 'project_source_changed',
-      })
-    }
     const exposed = new Set([hits[0]!.path, ...page.map(hit => hit.path)])
     const validExposed = await filterCurrentProjectFiles(exposed)
-    if (validExposed === null) {
-      return toolError('Project memory access revoked during search.', {
-        outcome: 'denied', policyReason: 'project_source_changed',
-      })
-    }
+    if (validExposed === null) return projectScopeDenied()
     let finalPage = page
     let topHit: (typeof hits)[number] | undefined = hits[0]
     if (validExposed.size !== exposed.size) {

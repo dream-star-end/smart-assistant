@@ -55,11 +55,29 @@ const cues = {
   money: /万元|金额单位/u,
 }
 
-function observableKind(hook: string, actual: { json: boolean; table: boolean; money: boolean; lines: number }): Kind | undefined {
+// Only the standalone native component is evidence. Examples, code blocks,
+// incomplete previews and malformed row widths stay unknown. No cells leave
+// this process and a native table never satisfies a Markdown-specific rule.
+function nativeTable(text: string) {
+  const block = /^\x60{3}ui\n([^\x60]+)\n\x60{3}$/u.exec(text)
+  if (!block) return false
+  try {
+    const { type, columns, rows } = JSON.parse(block[1]!)
+    if (type !== 'table' || !Array.isArray(columns) || !columns.length || !Array.isArray(rows) || !rows.length) return false
+    return columns.every(x => typeof (x?.label ?? x) === 'string' && (x?.label ?? x).trim()) &&
+      rows.every(row => Array.isArray(row) && row.length === columns.length &&
+        row.some(v => typeof v === 'number' || (typeof v === 'string' && v.trim())))
+  } catch {
+    return false
+  }
+}
+
+function observableKind(hook: string, actual: { json: boolean; table: boolean; native: boolean; money: boolean; lines: number }): Kind | undefined {
   const rule = hook.slice(0, 220).replace(/\s+/gu, '')
   if (/不|别|禁止|避免|而非|示例|例如|除非|可以|或者|[“「]/u.test(rule)) return
   if (actual.json && /(?:输出|返回|格式为)JSON(?![a-z])/iu.test(rule)) return 'json'
   if (actual.table && /(?:用|以|输出|返回|格式为)(?:Markdown)?表格/iu.test(rule)) return 'table'
+  if (actual.native && !/markdown/iu.test(rule) && /(?:用|以|输出|返回|格式为)(?:UI|交互式)?表格/iu.test(rule)) return 'table'
   if (actual.money && /金额(?:单位|统一)?(?:以|用|使用|为|[:：])万元/u.test(rule)) return 'money'
   const count = /(?:只写|仅写|固定|恰好|严格)(\d{1,3})行/u.exec(rule)
   if (count && Number(count[1]) === actual.lines) return 'lines'
@@ -75,6 +93,7 @@ function measure(rows: readonly Candidate[], answer: string, query: string): Mat
   const facts = {
     lines,
     json: isJsonAnswer(text),
+    native: nativeTable(text),
     table: tableBody.test(text) && !text.includes('~~~') && !text.includes('\x60\x60\x60'),
     money: /\d\s*万元/u.test(text) && !/\d\s*(?:元|亿元|美元)/u.test(text),
   }

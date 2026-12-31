@@ -15,7 +15,7 @@ import type { ModelSwitchCostService } from "../../billing/modelSwitchCost.js";
 import type { PreCheckRedis } from "../../billing/preCheck.js";
 import type { PricingCache } from "../../billing/pricing.js";
 import type { NodeAgentTarget } from "../../compute-pool/nodeAgentClient.js";
-import type { AdmitUserTurnInput, AdmitUserTurnResult } from "../../db/sessions/types.js";
+import type { AdmitUserTurnInput, AdmitUserTurnResult, DispatchAdmissionBackend } from "../../db/sessions/types.js";
 import type { Logger } from "../../logging/logger.js";
 import type { SystemHelpIdentityScope } from "../../system-assistant/helpGrant.js";
 import type { AgentModelResolver } from "../agentModelAuthority.js";
@@ -213,6 +213,7 @@ export interface UserChatBridgeDeps {
     timeUsedSeconds?: number;
     engineUpdatedAt?: string;
   }) => Promise<unknown>;
+  persistProjectDraft?: DispatchAdmissionBackend["persistProjectDraft"];
   persistMasterUserMessage?: (
     uid: bigint,
     sessionId: string,

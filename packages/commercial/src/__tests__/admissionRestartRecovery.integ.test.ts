@@ -955,3 +955,144 @@ test('OCV5-887 P1-07: restart & checkpoint recovery preserve tri-state swarmMode
   assert.equal(ckptLegacyToolJob.recoveryMode, 'checkpoint')
   assert.equal(ckptLegacyToolJob.request.swarmMode, true, 'legacy checkpoint whose own tape ran SwarmBoard infers swarmMode: true')
 })
+
+// Memory 5.3: the real admission transaction, not the eventual sidebar PATCH,
+// must make the owner's project and board visible before the first dispatch.
+test('project draft: first send and a pre-existing empty shell bind atomically, including ACK loss and desktop', async t => {
+  if (fixture.skipIfUnavailable(t)) return
+  const { attachMasterTurnState } = await import('../ws/bridge/masterTurnState.js')
+  const owner = `c:${uid}`
+  const project = await backend.createChatProject(owner, { name: 'Draft scope', reserveBoard: true, instructions: 'first instruction' })
+  assert.ok(project.ok)
+  const draftChatProjectId = project.project.id
+  const board = (await getPool().query('SELECT board_project_id FROM chat_projects WHERE id=$1', [draftChatProjectId])).rows[0].board_project_id
+  assert.ok(board && board !== draftChatProjectId)
+  for (const kind of ['ws-first', 'put-first', 'desktop'] as const) {
+    const id = `web-${kind}`
+    const shell = { id, userId: owner, agentId: 'main', title: 'draft', pinned: false,
+      createdAt: Date.now(), lastAt: Date.now(), updatedAt: Date.now(), messages: [] }
+    if (kind === 'put-first') await backend.upsertClientSession(shell)
+    const frames: { type: string }[] = []
+    const submitted = {
+      type: 'inbound.message', agentId: 'main', peer: { id, kind: 'dm' }, channel: 'webchat',
+      clientMessageId: `cm-${kind}`, idempotencyKey: `web:cm-${kind}:0`, ts: Date.now(),
+      model: 'gpt-6-sol', content: { text: 'start with the right context' }, draftChatProjectId,
+    }
+    const ctx = {
+      uid, connId: randomUUID(), containerId: 511, containerHasDurableDispatch: kind !== 'desktop',
+      userWs: { readyState: 1, send: (data: string) => frames.push(JSON.parse(data)) },
+      endpoint: kind === 'desktop' ? { desktop: {} } : {},
+      admittedDispatches: new Map(), enrichmentDispatches: new Map(), enrichmentDeadlineChecks: new WeakMap(),
+      preparedEnrichmentFrames: new WeakMap(), cleaned: false,
+      shared: { config: { promptQueuePreparationTimeoutMs: 60_000 }, deps: {
+        admitUserTurn: backend.admitUserTurn, persistProjectDraft: backend.persistProjectDraft,
+        loadSessionChatProjectId: async () => (await backend.getChatProjectBindBySessionId(id))?.chatProjectId,
+      } },
+    } as unknown as Parameters<typeof attachMasterTurnState>[0]
+    const sent = await attachMasterTurnState(ctx, submitted, null)
+    assert.ok(sent, JSON.stringify(frames))
+    const bind = await backend.getChatProjectBindBySessionId(id)
+    assert.equal(bind?.boardProjectId, board)
+    assert.equal(bind?.chatProjectId, draftChatProjectId)
+    assert.equal(bind?.instructions, 'first instruction')
+    assert.equal(sent._chatProjectId, draftChatProjectId, 'only the master-attested binding is used')
+    if (kind === 'ws-first') await backend.upsertClientSession(shell)
+    const retry = await attachMasterTurnState(ctx, submitted, null)
+    if (kind !== 'desktop') assert.equal(retry, null, 'ACK loss does not forward the same durable turn twice')
+    assert.equal((await backend.getChatProjectBindBySessionId(id))?.chatProjectId, draftChatProjectId)
+    assert.equal((await backend.getClientSession(id, owner))?.messages.length, 1)
+    for (const state of ctx.enrichmentDispatches.values()) if (state.timer) clearTimeout(state.timer)
+  }
+})
+
+test('project draft: changed, removed and foreign bindings never move a chat or admit an unbound user row', async t => {
+  if (fixture.skipIfUnavailable(t)) return
+  const owner = `c:${uid}`
+  const first = await backend.createChatProject(owner, { name: 'First' })
+  const second = await backend.createChatProject(owner, { name: 'Second' })
+  const foreign = await backend.createChatProject('c:9999999', { name: 'Other owner' })
+  assert.ok(first.ok && second.ok && foreign.ok)
+  const submit = (id: string, draftChatProjectId?: string) => backend.admitUserTurn({
+    uid, sessionId: id, sessionUserId: owner, clientMessageId: sourceId, agentId: 'main', model: 'gpt-6-sol',
+    draftChatProjectId, requestHash: computeDispatchRequestHash({ text: 'first' }),
+    billingRequestId: randomUUID().replaceAll('-', ''), dispatchId: randomUUID(), ownerId: 'first-send',
+    agentContainerId: 511, runtimeKind: 'docker', message: { id: sourceId, role: 'user', text: 'first', ts: Date.now() },
+  })
+  const denied = { kind: 'project_context_unavailable' }
+  assert.deepEqual(await submit('web-foreign', foreign.project.id), denied)
+  assert.equal(await backend.getClientSession('web-foreign', owner), null)
+  assert.equal((await submit('web-global')).kind, 'admitted')
+  assert.deepEqual(await submit('web-global', first.project.id), denied)
+  assert.equal(await backend.getChatProjectBindBySessionId('web-global'), null)
+  const competing = await Promise.all([first.project.id, second.project.id].map(id => submit('web-race', id)))
+  assert.deepEqual(competing.map(r => r.kind).sort(), ['admitted', 'project_context_unavailable'])
+  const winner = competing[0].kind === 'admitted' ? first.project.id : second.project.id
+  assert.equal((await backend.getChatProjectBindBySessionId('web-race'))?.chatProjectId, winner)
+  assert.equal((await backend.getClientSession('web-race', owner))?.messages.length, 1)
+  assert.ok((await backend.deleteChatProject(owner, winner)).ok)
+  assert.deepEqual(await submit('web-deleted', winner), denied)
+  assert.equal(await backend.getClientSession('web-deleted', owner), null)
+  assert.equal((await getPool().query("SELECT count(*)::int AS n FROM turn_dispatches WHERE user_id=$1", [uid])).rows[0].n, 2)
+})
+
+test('project draft: storage refusal rolls back the binding for both desktop and durable admission', async t => {
+  if (fixture.skipIfUnavailable(t)) return
+  const owner = `c:${uid}`
+  const created = await backend.createChatProject(owner, { name: 'Rollback' })
+  assert.ok(created.ok)
+  await backend.upsertClientSession({ id: sessionId, userId: owner, agentId: 'main', title: 'draft',
+    pinned: false, createdAt: Date.now(), lastAt: Date.now(), updatedAt: Date.now(), messages: [] })
+  // Existing sidecar disagrees with this oversized input. Append returns a
+  // non-throwing rejection after project metadata has been written in-tx.
+  await getPool().query(`INSERT INTO client_session_user_payloads
+    (session_id,user_id,msg_id,payload,text_payload,content_sha256,payload_bytes,created_at)
+    VALUES ($1,$2,$3,$4,'x',$5,1,1)`, [sessionId, owner, sourceId, Buffer.from('x'), '0'.repeat(64)])
+  const input = { uid, sessionId, agentId: 'main', draftChatProjectId: created.project.id,
+    message: { id: sourceId, role: 'user' as const, text: 'x'.repeat(300_000), ts: Date.now() } }
+  assert.deepEqual(await backend.persistProjectDraft!(input), { applied: false, reason: 'malformed' })
+  assert.equal(await backend.getChatProjectBindBySessionId(sessionId), null)
+  assert.deepEqual(await backend.admitUserTurn({ ...input, sessionUserId: owner, clientMessageId: sourceId,
+    requestHash: computeDispatchRequestHash({ text: input.message.text }), model: 'gpt-6-sol',
+    billingRequestId: randomUUID().replaceAll('-', ''), dispatchId: randomUUID(), ownerId: 'first-send',
+    agentContainerId: 511, runtimeKind: 'docker',
+  }), { kind: 'append_error', reason: 'malformed' })
+  assert.equal(await backend.getChatProjectBindBySessionId(sessionId), null)
+  assert.equal((await backend.getClientSession(sessionId, owner))?.messages.length, 0)
+})
+
+test('project draft: unbinding between admission and enrichment terminates before forwarding even to an old gateway', { timeout: 15_000 }, async t => {
+  if (fixture.skipIfUnavailable(t)) return
+  const { attachMasterTurnState } = await import('../ws/bridge/masterTurnState.js')
+  const owner = `c:${uid}`
+  const project = await backend.createChatProject(owner, { name: 'Before handoff' })
+  assert.ok(project.ok)
+  const frames: { type: string; code?: string; clientMessageId?: string }[] = []
+  let drained!: () => void
+  const terminal = new Promise<void>(resolve => { drained = resolve })
+  const ctx = {
+    uid, connId: randomUUID(), containerId: 511, containerHasDurableDispatch: true,
+    userWs: { readyState: 1, send: (data: string) => frames.push(JSON.parse(data)) },
+    endpoint: {}, admittedDispatches: new Map(), enrichmentDispatches: new Map(),
+    enrichmentDeadlineChecks: new WeakMap(), preparedEnrichmentFrames: new WeakMap(),
+    cronOriginClaimWaiters: new Map(), checkDrainComplete: drained, cleaned: false,
+    shared: { config: { promptQueuePreparationTimeoutMs: 60_000 }, deps: {
+      pgPool: getPool(), admitUserTurn: backend.admitUserTurn,
+      loadSessionChatProjectId: async () => {
+        await backend.patchClientSessionMeta(sessionId, owner, { projectId: null })
+        return (await backend.getChatProjectBindBySessionId(sessionId))?.chatProjectId ?? null
+      },
+    } },
+  } as unknown as Parameters<typeof attachMasterTurnState>[0]
+  const sent = await attachMasterTurnState(ctx, {
+    type: 'inbound.message', agentId: 'main', peer: { id: sessionId, kind: 'dm' }, channel: 'webchat',
+    clientMessageId: sourceId, idempotencyKey: `web:${sourceId}:0`, ts: Date.now(),
+    model: 'gpt-6-sol', content: { text: 'owner moved the chat' }, draftChatProjectId: project.project.id,
+  }, null)
+  assert.equal(sent, null)
+  assert.equal(frames.at(-1)?.code, 'project_context_unavailable')
+  assert.equal(frames.at(-1)?.clientMessageId, sourceId)
+  await terminal
+  assert.equal(await backend.getChatProjectBindBySessionId(sessionId), null)
+  assert.deepEqual((await getPool().query('SELECT status, failure_code FROM turn_dispatches WHERE session_id=$1', [sessionId])).rows,
+    [{ status: 'terminal', failure_code: 'project_context_unavailable' }])
+})

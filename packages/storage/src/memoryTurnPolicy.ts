@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { paths } from './paths.js'
+import { BOARD_PROJECT_ID_RE } from './sessionProjectRules.js'
 import { managedRuntimeFlag, storagePolicyHomes } from './storageRuntimeSettings.js'
 
 export const MEMORY_TURN_POLICY_TTL_MS = 120_000
@@ -29,6 +30,8 @@ export type MemoryTurnPolicyReason =
 export interface MemoryTurnPolicyDecision {
   allowed: boolean
   reason: MemoryTurnPolicyReason
+  /** Only the admitted turn supplies the board. Never inherit a parent's scope. */
+  boardProjectId?: string
 }
 
 interface MemoryTurnPolicyRecord extends MemoryTurnPolicyDecision {
@@ -164,6 +167,8 @@ export async function writeMemoryTurnPolicy(
     schemaVersion: 1,
     allowed: decision.allowed,
     reason: decision.reason,
+    ...(!isStickyDeny(decision) && decision.boardProjectId && BOARD_PROJECT_ID_RE.test(decision.boardProjectId)
+      ? { boardProjectId: decision.boardProjectId.toLowerCase() } : {}),
     expiresAt: now + MEMORY_TURN_POLICY_TTL_MS,
   }
   try {
@@ -187,6 +192,9 @@ export async function readMemoryTurnPolicy(
     if (expired) {
       // Expiry / a broken timestamp must not lift an explicit deny.
       return isStickyDeny(decision) ? decision : { ...DEFAULT_MEMORY_SEARCH_POLICY }
+    }
+    if (!isStickyDeny(decision) && typeof parsed.boardProjectId === 'string' && BOARD_PROJECT_ID_RE.test(parsed.boardProjectId)) {
+      return { ...decision, boardProjectId: parsed.boardProjectId.toLowerCase() }
     }
     return decision
   } catch {

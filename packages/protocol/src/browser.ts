@@ -10,6 +10,8 @@ export * from './idleRecoveryError.js'
  * runtimes and reads the live-units flag lazily. Here the flag always takes an explicit projection.
  */
 export { PERSONAL_CHAT_PLATFORMS, PERSONAL_CHAT_LABELS, PersonalChatContext } from './personalChatContext.js'
+export { type ContextFeature, resolveContextFeature } from './contextGovernance.js'
+export { skillApplicability, skillRequestSubject } from './skillApplicability.js'
 export * from './frames.js'
 export { createPresentOptionsCodec, PRESENT_OPTIONS_LIMITS, type PresentOption, type PresentOptionsPayload } from './presentOptions.js'
 export * from './swarm.js'

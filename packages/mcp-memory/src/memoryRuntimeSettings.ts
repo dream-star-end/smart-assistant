@@ -5,9 +5,14 @@
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { scrubToolBrokerEnv } from '@openclaude/protocol/portable'
+import { resolveContextFeature, scrubToolBrokerEnv } from '@openclaude/protocol/portable'
 
 type MemoryEnv = Readonly<NodeJS.ProcessEnv>
+
+// Connection-local in shared daemons. Never borrow another caller's rollout.
+export function expandedCoreRanking(env: MemoryEnv = process.env): boolean {
+  return resolveContextFeature('memory53Ranking', env.OC_CONTEXT_GOVERNANCE)
+}
 
 /** Only the sessionContext allowlist participates in the daemon fingerprint. */
 export function daemonFingerprintSettings(

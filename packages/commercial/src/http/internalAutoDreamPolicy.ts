@@ -23,6 +23,7 @@ function send(res: ServerResponse, status: number, body: unknown, requestId: str
 /** Container-authenticated, identity-derived effective Auto-Dream policy. */
 export function makeAutoDreamPolicyHandler(deps: {
   identityRepo: ContainerIdentityRepo
+  selfhost?: boolean
 }): AutoDreamPolicyHandler {
   return async (req, res, ctx) => {
     setSecurityHeaders(res)
@@ -43,7 +44,9 @@ export function makeAutoDreamPolicyHandler(deps: {
       throw err
     }
     try {
-      send(res, 200, await getAutoDreamPolicy(identity.userId), requestId)
+      const policy = await getAutoDreamPolicy(identity.userId)
+      send(res, 200, deps.selfhost && policy.enabled && policy.mode === 'legacy_memory_v1'
+        ? { ...policy, projectAgeFallback: true } : policy, requestId)
     } catch {
       // Policy is fail-closed: the container treats any non-2xx/malformed
       // response as disabled and never starts a paid background call.

@@ -188,6 +188,16 @@ export type AutoDreamReportResponse = {
   mode?: "legacy_memory_v1" | "optimizer_v2";
   startedAt?: string;
   pendingSessions: number;
+  /** A bounded preview; never promise how many conversations the next run will use. */
+  pendingVerification?: boolean;
+  excludedSources?: number;
+  unpairedSources?: number;
+  sourceBreakdown?: {
+    unknownOwnerOrDeleted: number;
+    unsupported: number;
+    scopeMismatch: number;
+    legacyWithoutSource: number;
+  };
   lastReport?: AutoDreamLastReport;
 };
 

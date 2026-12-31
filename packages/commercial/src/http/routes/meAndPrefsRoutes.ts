@@ -148,7 +148,9 @@ export async function serveGetMyPreferences(
   sendJson(res, 200, {
     ...snap,
     features: {
-      auto_dream: deps.isSelfhostV5 === true ? { ...autoDream, enhanced_available: true } : autoDream,
+      auto_dream: deps.isSelfhostV5 === true ? {
+        ...autoDream, enhanced_available: true, project_age_fallback: !autoDream.optimizer_enabled,
+      } : autoDream,
       intelligent_ui: intelligentUiFeatureView(snap.prefs),
       input_prediction: inputPredictionFeatureView(snap.prefs),
       prompt_privacy: promptPrivacy,
@@ -233,7 +235,9 @@ export async function servePatchMyPreferences(
     sendJson(res, 200, {
       ...snap,
       features: {
-        auto_dream: deps.isSelfhostV5 === true ? { ...autoDream, enhanced_available: true } : autoDream,
+        auto_dream: deps.isSelfhostV5 === true ? {
+          ...autoDream, enhanced_available: true, project_age_fallback: !autoDream.optimizer_enabled,
+        } : autoDream,
         intelligent_ui: intelligentUiFeatureView(snap.prefs),
         input_prediction: inputPredictionFeatureView(snap.prefs),
         prompt_privacy: promptPrivacy,

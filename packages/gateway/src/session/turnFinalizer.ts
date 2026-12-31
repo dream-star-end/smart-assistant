@@ -712,7 +712,9 @@ export async function finalizeTurnAttempt(
   deliverFinalClientOutcome({ state, params, deps, result, terminalOverride, ...persisted })
   if (state.mcpCallerScope && persisted.persistenceAcknowledged && !persisted.terminalErrorForClient &&
       !terminalOverride && !state.requestedTerminal && result && !result.isError && result.errorDetail === undefined &&
-      result.stopReason !== 'interrupted' && !result.tools.some(tool => tool.isError || tool.completed === false)) {
-    finishSkillMaintenance(state.mcpCallerScope, params.session)
+      result.stopReason !== 'interrupted') {
+    finishSkillMaintenance(state.mcpCallerScope, params.session, result.tools)
+  } else {
+    finishSkillMaintenance(state.mcpCallerScope, params.session, null)
   }
 }

@@ -166,6 +166,9 @@ function MemoryActivity({ auth, agentId, files = [], onOpenMemory, onOpenChange 
       ) : (
         <EmptyState icon={Sparkles} title="暂无学习记录" hint="自动记住的新内容会显示在这里。" />
       )}
+      {reportState === "ready" && dream?.pendingVerification && (
+        <p className="mt-2 text-meta text-muted">部分对话尚待核实，暂不计入整理范围。</p>
+      )}
     </div>
   );
 }

@@ -33,6 +33,7 @@ export async function sourceAllowed(
   preloadedMasterScopes?: MasterDreamScopeMap,
 ): Promise<boolean> {
   if (trigger.projectId && !isProjectContextEnabled()) return false
+  if (trigger.fromQueue && (!source.peerId || source.channel !== 'webchat')) return false
   if (!source.peerId) return source.channel !== 'webchat' || !masterChannelEndpoint()
   if (preloadedMasterScopes) {
     return matchMasterScope(preloadedMasterScopes.get(source.peerId), trigger)
@@ -50,6 +51,7 @@ export async function sourceAllowed(
 
 export async function prepareExcerpts(
   trigger: AutoDreamTrigger, sources: QueuePage['sources'], locateTurns: QueuePage['locateTurns'],
+  minimum = 1,
 ) {
   const excerpts: Excerpt[] = []
   const reviewed: ReviewSlice[] = []
@@ -67,6 +69,16 @@ export async function prepareExcerpts(
   for (const source of sources) {
     if (masterScopes === null && source.peerId) continue
     if (await sourceAllowed(source, trigger, masterScopes ?? undefined)) eligible.push(source)
+  }
+  // A moved or unowned session must not accelerate other sessions' learning,
+  // or repeatedly scan their FTS history just because a raw counter is high.
+  const direct = !trigger.fromQueue && !trigger.markerSeq
+  const eligibleSessions = new Set(eligible.map(row => row.id))
+  if (direct) eligibleSessions.add(trigger.sessionKey)
+  if (eligibleSessions.size < minimum) return {
+    excerpts, reviewed, selected, userSlices, scan: {
+      unavailable: masterScopes === null, eligible: eligible.length, missing: 0, changed: 0, distinct: 0,
+    },
   }
   const read = await locateTurns(eligible.map(row => row.seq))
   let missing = 0
@@ -104,10 +116,11 @@ export async function prepareExcerpts(
   }
   // Compatibility for direct, in-process callers without a persisted marker.
   // Never acknowledge a different event for an unbound trigger.
-  if (!trigger.markerSeq && seenSessions.size < maxCount && !selected.some((s) => s.id === trigger.sessionKey)) {
+  if (direct && seenSessions.size < maxCount && !selected.some((s) => s.id === trigger.sessionKey)) {
     add(trigger.sessionKey, trigger.channel, trigger.userText, trigger.assistantText)
   }
   return { excerpts, reviewed, selected, userSlices, scan: {
     unavailable: masterScopes === null, eligible: eligible.length, missing, changed,
+    distinct: new Set(excerpts.map(row => row.sessionKey)).size,
   } }
 }

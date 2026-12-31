@@ -240,6 +240,13 @@ test('local tool host inheritance preserves explicit overrides and strips Node p
 test('personalMemoryBridgeSettings projects only non-secret personal memory config keys', async () => {
   const { personalMemoryBridgeSettings } = await import('../gatewayRuntimeSettings.js')
   assert.deepEqual(personalMemoryBridgeSettings({}), {})
+  assert.deepEqual(personalMemoryBridgeSettings({
+    OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', EMBEDDING_PROVIDER: 'gemini',
+    OC_CONTEXT_GOVERNANCE: 'memory53Ranking=off,other=private',
+  }), {
+    OC_SELFHOST_ENGINE_LOCAL_TURNS: '1', EMBEDDING_PROVIDER: 'gemini',
+    OC_CONTEXT_GOVERNANCE: 'memory53Ranking=off',
+  })
   assert.deepEqual(
     personalMemoryBridgeSettings({
       OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',

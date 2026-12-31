@@ -59,6 +59,7 @@ const NON_ADMITTED_ERROR_MAP: Readonly<Record<string, [string, string]>> = {
   manual_hold: ["TURN_MANUAL_HOLD", "正在人工核对，请稍后"],
   immutable_conflict: ["TURN_IMMUTABLE_CONFLICT", "message content changed for the same id"],
   session_busy: ["TURN_IN_FLIGHT", "another turn is already running in this session"],
+  project_context_unavailable: ["project_context_unavailable", "无法确认对话所属项目，请刷新后重试。"],
 };
 
 export function sendAdmissionAck(
@@ -616,11 +617,12 @@ async function persistLegacyUserMessage(
   peerId: string,
   clientMessageId: string,
   message: ReturnType<typeof buildMasterUserMessage>,
+  draft: { agentId: string; draftChatProjectId: string } | undefined,
   recoveryJob: ClaimedRecoveryJob | undefined,
   turnLog: Logger | null,
   onReject?: (code: string) => void,
 ): Promise<{ ok: true; workspaceMode: SessionWorkspaceMode | null } | { ok: false }> {
-  const persist = ctx.shared.deps.persistMasterUserMessage!;
+  const { persistMasterUserMessage, persistProjectDraft } = ctx.shared.deps;
   let persisted = false;
   let newlyApplied = false;
   let lastReason: string | undefined;
@@ -629,7 +631,9 @@ async function persistLegacyUserMessage(
     if (delayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
     if (ctx.cleaned) return { ok: false };
     try {
-      const result = await persist(ctx.uid, peerId, message);
+      const result = draft
+        ? await persistProjectDraft!({ ...draft, uid: ctx.uid, sessionId: peerId, message })
+        : await persistMasterUserMessage!(ctx.uid, peerId, message);
       if (result.applied || result.reason === "already_exists") {
         workspaceMode = parseSessionWorkspaceMode(result.workspaceMode);
         persisted = true;
@@ -644,6 +648,11 @@ async function persistLegacyUserMessage(
     }
   }
   if (!persisted) {
+    if (lastReason === "project_context_unavailable") {
+      onReject?.(lastReason);
+      sendErrorFrame(ctx.userWs, lastReason, "无法确认对话所属项目，请刷新后重试。", { peerId, clientMessageId });
+      return { ok: false };
+    }
     const deleted = lastReason === "session_deleted";
     onReject?.(deleted ? "SESSION_DELETED" : "SESSION_PERSIST_UNAVAILABLE");
     turnLog?.warn("user-chat-bridge: persist user row before forward failed", {
@@ -699,6 +708,7 @@ async function admitDurableUserTurn(args: {
     admit = await ctx.shared.deps.admitUserTurn!({
       uid: ctx.uid,
       sessionUserId: `c:${ctx.uid.toString()}`,
+      ...(typeof frameObj.draftChatProjectId === "string" ? { draftChatProjectId: frameObj.draftChatProjectId } : {}),
       sessionId: peerId,
       clientMessageId,
       agentId: admitAgentId,
@@ -812,12 +822,16 @@ export async function admitOrPersistUserMessage(args: {
   if (args.useDispatchAdmission && args.ctx.shared.deps.admitUserTurn) {
     return admitDurableUserTurn({ ...args, message });
   }
-  if (args.ctx.shared.deps.persistMasterUserMessage) {
+  const { agentId, draftChatProjectId } = args.frameObj;
+  if (args.ctx.shared.deps.persistMasterUserMessage || typeof draftChatProjectId === "string") {
     const res = await persistLegacyUserMessage(
       args.ctx,
       args.peerId,
       args.clientMessageId,
       message,
+      typeof draftChatProjectId === "string"
+        ? { draftChatProjectId, agentId: typeof agentId === "string" && agentId ? agentId : "main" }
+        : undefined,
       args.recoveryJob,
       args.turnLog,
       args.onReject,

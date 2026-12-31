@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { it } from 'node:test'
 
 import { Gateway } from '../server.js'
+import { startInboundSession } from '../inbound/sessionStart.js'
 
 const PEER = 'wsess-start-reject'
 const KEY = `agent:main:webchat:dm:${PEER}`
@@ -85,4 +86,39 @@ it('an internal caller (cron, delegate callback) still gets the throw it retries
   const { delivered, gw } = makeGateway(new Error('CC5_BACKEND_REQUIRES_NEW_SESSION'))
   await assert.rejects(gw.dispatchInbound(frame()), /CC5_BACKEND_REQUIRES_NEW_SESSION/)
   assert.deepEqual(delivered, [])
+})
+
+it('a project draft is never dispatched as global when the admission binding is gone', async () => {
+  const { delivered, gw, submitted } = makeGateway(new Error('a stale project must not reach getOrCreate'))
+  await gw._dispatchAdmittedClientTurn({ ...frame(), draftChatProjectId: 'moved-project' })
+  assert.equal(submitted(), 0)
+  assert.equal(delivered[0]?.code, 'project_context_unavailable')
+  assert.equal(delivered[0]?.clientMessageId, 'm-start-reject-1')
+  assert.equal(delivered.at(-1)?.isFinal, true)
+})
+
+it('project drafts use a master receipt only if project lookup is disabled, not if explicitly unbound', async () => {
+  for (const chatProjectId of [null, 'other', 'mine', undefined]) {
+    let rejected = ''
+    let starts = 0
+    const result = await startInboundSession({
+      frame: { ...frame(), draftChatProjectId: 'mine', _chatProjectId: 'mine' },
+      sessionKey: KEY, turnTraceId: 'test',
+      turnOpts: { effectiveAgent: { id: 'main' }, activeUserId: '1' },
+      deliverEarlyReject: ({ code }: { code: string }) => { rejected = code },
+      host: {
+        sessions: { getOrCreate: async () => { starts++; return {} } },
+        log: { warn: () => {} },
+      },
+      deps: {
+        resolveChatRunWorkspace: async () => ({ chatProjectId, projectId: null }),
+        createRunContextDescriptor: () => ({}), webchatRunId: () => 'test',
+        localExecutionOverride: () => ({}), getDispatchContext: () => undefined,
+      },
+    } as unknown as Parameters<typeof startInboundSession>[0])
+    const allowed = chatProjectId === 'mine' || chatProjectId === undefined
+    assert.equal(result.ok, allowed)
+    assert.equal(starts, allowed ? 1 : 0)
+    assert.equal(rejected, allowed ? '' : 'project_context_unavailable')
+  }
 })

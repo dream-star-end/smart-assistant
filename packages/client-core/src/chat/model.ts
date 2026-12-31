@@ -310,6 +310,8 @@ export type ChatMessage = {
   _continuationOfTurnKey?: string;
   // ── user ──
   status?: UserMsgStatus;
+  /** Exact local first-send intent; not a session-wide routing default. */
+  _draftChatProjectId?: string;
   /** Turn-start client viewport device class paired with `inbound.message.clientDeviceClass` (OCV5-1154). */
   _clientDeviceClass?: "desktop" | "tablet" | "mobile";
   /** Browser-only lock (`_steerClaimed`) & persisted idempotency key (`_steerPendingKey`, OCV5-945 B11). */

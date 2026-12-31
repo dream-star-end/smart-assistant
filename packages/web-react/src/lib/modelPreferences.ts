@@ -90,6 +90,7 @@ export type AutoDreamFeatureView = {
   minimum_plan_code: string;
   min_interval_hours: number;
   min_new_sessions: number;
+  project_age_fallback?: true;
 };
 
 /** preferences 快照 → 内层 prefs（兼容 {prefs,updated_at} 包裹 / 平铺历史形态）。 */
@@ -131,6 +132,7 @@ export function extractAutoDreamFeature(snap: unknown): AutoDreamFeatureView | n
     minimum_plan_code: row.minimum_plan_code,
     min_interval_hours: row.min_interval_hours,
     min_new_sessions: row.min_new_sessions,
+    ...(row.project_age_fallback === true ? { project_age_fallback: true } : {}),
   };
 }
 

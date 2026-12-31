@@ -3,6 +3,7 @@ import { sha256Hex } from '@openclaude/kernel'
 export interface RecallSkill {
   name: string
   description: string
+  learned?: boolean
   deliveryHint?: string
 }
 

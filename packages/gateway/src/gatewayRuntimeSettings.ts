@@ -555,7 +555,7 @@ export function resolveDelegateJobsDbPath(env: NodeJS.ProcessEnv = process.env):
   return join(home, 'delegate-jobs.db')
 }
 
-import { MEMBER_DELEGATIONS_PER_TURN_DEFAULT, readServerFeatures } from '@openclaude/protocol/portable'
+import { MEMBER_DELEGATIONS_PER_TURN_DEFAULT, readServerFeatures, resolveContextFeature } from '@openclaude/protocol/portable'
 
 // Bind the gateway singleton once, not a snapshot. Every reservation sees the
 // current Master value (including LKG), then the live environment and protocol default.
@@ -667,6 +667,8 @@ export function personalMemoryBridgeSettings(env: Env = process.env): Record<str
   const out: Record<string, string> = {
     OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
     EMBEDDING_PROVIDER: 'gemini',
+    ...(!resolveContextFeature('memory53Ranking', env.OC_CONTEXT_GOVERNANCE)
+      ? { OC_CONTEXT_GOVERNANCE: 'memory53Ranking=off' } : {}),
   }
   for (const key of [
     'EMBEDDING_MODEL',

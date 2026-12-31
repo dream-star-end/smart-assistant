@@ -10,6 +10,7 @@ import type { Candidate } from './engine/semanticIndex.js'
 import { managedPendingOwner, fetchMasterAutoDreamScopesChecked } from './ocDreamScopeClient.js'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
 import { contextFacadeSettings } from './settings/sessionPolicy.js'
+import { contextFeature } from './settings/contextGovernance.js'
 
 /** The resident submitter supplies its admitted session, never model arguments. */
 export interface TaskProjectBinding {
@@ -19,7 +20,7 @@ export interface TaskProjectBinding {
   userId?: string | null
 }
 
-type ProjectCandidate = { row: Candidate; verify: () => Promise<boolean> }
+type ProjectCandidate = { row: Candidate; clause: boolean; verify: () => Promise<boolean> }
 const { isProjectContextRuntimeEnabled } = bindProjectReader(storage, runtimeConfigClient)
 
 // Legacy denotes the current gateway's storage layout, NOT permission to load a
@@ -59,25 +60,26 @@ function sourcePeer(note: ProjectMemoryOfficialRow) {
   return isCanonicalSessionId(peer) ? peer : undefined
 }
 
-async function readSummary(dir: storage.ProjectMemoryDir, note: ProjectMemoryOfficialRow) {
+async function readSummary(dir: storage.ProjectMemoryDir, note: ProjectMemoryOfficialRow, query?: string) {
   const read = await dir.readOfficial(note.slug, note.contentSha256)
   if (!read || !storage.canEmbedMemoryText(read.content)) return
   const { fm } = storage.parseMemoryFrontmatter(read.content)
   if (storage.isMemoryExpired(fm.expires, storage.memoryCalendarDate()) ||
       storage.parseMemoryAceMeta(fm).status === 'superseded') return
-  // readOfficial.description can be the first *body* line. Only explicit
-  // frontmatter may become a scoring or decision input.
+  // readOfficial.description can be an arbitrary body line. Never use that
+  // fallback; a rule must pass the local standalone clause filter.
   const title = fm.name?.trim()
   const hook = fm.description?.trim() ?? ''
   if (!title || !storage.canEmbedMemoryText(title) || (hook && !storage.canEmbedMemoryText(hook))) return
   const peer = fm.source === 'auto' ? sourcePeer(note) : undefined
   if (fm.source === 'auto' && !peer) return
-  return { title, hook, peer }
+  const clause = query && hook && fm.type === 'project' ? storage.memoryClauseHints(read.content, query)[0] : undefined
+  return { title, hook: clause ?? hook, clause: !!clause, peer }
 }
 
 /** Batch verification for each actual page, not a cache across model calls.
  * A file changed between scoring and delivery cannot borrow its old score. */
-function verifier(authority: GatewayContextAuthority, board: string, peer: string, live: () => boolean) {
+function verifier(authority: GatewayContextAuthority, board: string, peer: string, live: () => boolean, query?: string) {
   const dir = new storage.ProjectMemoryDir(board, authority.mode === 'formal'
     ? storage.createAuthorityPaths(authority.root) : storage.paths)
   const check = async (notes: ProjectMemoryOfficialRow[]) => {
@@ -86,7 +88,7 @@ function verifier(authority: GatewayContextAuthority, board: string, peer: strin
     const scopes = await fetchMasterAutoDreamScopesChecked(ids, authority.domainId)
     const bound = (id: string) => scopes?.get(id)?.boardProjectId === board
     if (!live() || !bound(peer)) return []
-    const files = await Promise.all(notes.map(note => readSummary(dir, note)))
+    const files = await Promise.all(notes.map(note => readSummary(dir, note, query)))
     if (!live()) return []
     const fresh = await official(authority, board, notes.map(note => note.slug))
     const bySlug = new Map(fresh.map(row => [row.slug, row]))
@@ -138,7 +140,10 @@ export async function taskProjectCandidates(
     if (!live() || membership?.get(peer)?.boardProjectId !== board) return []
     const notes = await official(authority, board)
     const rank = memoryRanker(query)
-    const read = verifier(authority, board, peer, live)
+    const read = verifier(authority, board, peer, live, contextFeature('memory53Ranking') ? query : undefined)
+    // Later checks re-read the same ledger-bound content and version; no need
+    // to re-extract the clause or retain its source body inside the callback.
+    const verify = verifier(authority, board, peer, live)
     const rows: ProjectCandidate[] = []
     for (let i = 0; i < notes.length && live(); i += 64) {
       const page = notes.slice(i, i + 64).filter(eligible)
@@ -152,7 +157,8 @@ export async function taskProjectCandidates(
             file: `project:${note.slug}`, title, hook, rank: rank(title, hook),
             feedbackVersion: digest(JSON.stringify([note.eventId, note.version, note.contentSha256])),
           },
-          verify: async () => !!(await read(note).catch(() => undefined)),
+          clause: file.clause,
+          verify: async () => !!(await verify(note).catch(() => undefined)),
         })
       })
     }

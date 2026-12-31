@@ -1,6 +1,7 @@
 import { WebSocket } from "ws";
 import {
   formatMessageReplyPrompt,
+  isCanonicalSessionId,
   isClientMessageId,
   isCodexEngineModel,
   isCursorContextTier,
@@ -190,17 +191,18 @@ async function resolveSessionWorkspaceMode(
 }
 
 /**
- * Desktop turns carry the session's chat project so the device can run it in
- * the local folder bound to that project. A failed read only costs the folder
- * (the device falls back to its default directory), never the turn.
+ * Desktop uses this for the local project folder. Drafts also carry an
+ * authoritative receipt to gateways where cloud project context is disabled.
+ * Always read the owner's binding, never echo a client-provided project id.
  */
-async function loadDesktopChatProjectId(
+async function loadAttestedChatProjectId(
   ctx: BridgeConnectionCtx,
   peerId: string,
   turnLog: Logger | null,
+  projectDraft: boolean,
 ): Promise<string | null> {
   const load = ctx.shared.deps.loadSessionChatProjectId;
-  if (!ctx.endpoint?.desktop || !load) return null;
+  if ((!ctx.endpoint?.desktop && !projectDraft) || !load) return null;
   try {
     return await load(ctx.uid, peerId);
   } catch (err) {
@@ -287,10 +289,23 @@ async function enrichWorkspaceHistoryAndGoal(args: {
       ctx, args.sessionWorkspaceMode, peerId, clientMessageId, admittedRef.current, turnLog, onReject,
     );
     if (wsMode === null) return null;
-    const hist = await loadHistoryForTurn(
-      ctx, frameObj, peerId, clientMessageId, args.historyModel, args.currentUserText, turnLog,
-    );
+    const [hist, chatProjectId] = await Promise.all([
+      loadHistoryForTurn(ctx, frameObj, peerId, clientMessageId, args.historyModel, args.currentUserText, turnLog),
+      loadAttestedChatProjectId(ctx, peerId, turnLog, frameObj.draftChatProjectId !== undefined),
+    ]);
     if (admittedRef.current !== null && !isEnriching(admittedRef.current)) return null;
+    // Older gateways do not know the draft fence. Never forward if an
+    // explicit move, deletion or failed lookup invalidated the admission.
+    if (frameObj.draftChatProjectId !== undefined && frameObj.draftChatProjectId !== chatProjectId) {
+      const code = "project_context_unavailable";
+      onReject?.(code);
+      const state = admittedRef.current;
+      admittedRef.current = null;
+      if ((!state || terminalizeEnrichmentDispatch(ctx, state, code)) && !ctx.cleaned) {
+        sendErrorFrame(ctx.userWs, code, "无法确认对话所属项目，请刷新后重试。", { peerId, clientMessageId });
+      }
+      return null;
+    }
     if (!hist.ok && admittedRef.current !== null) {
       onReject?.("HISTORY_ENRICHMENT_UNAVAILABLE");
       const state = admittedRef.current;
@@ -318,7 +333,6 @@ async function enrichWorkspaceHistoryAndGoal(args: {
     let enriched: Record<string, unknown> = { ...frameObj, _workspaceMode: wsMode };
     const snapshot = personalChatContext(ctx.uid, ctx.userWs, frameObj, peerId, ctx.shared.deps.channelStates, ctx.shared.deps.channelHealth);
     if (snapshot) enriched._chatAppsContext = snapshot;
-    const chatProjectId = await loadDesktopChatProjectId(ctx, peerId, turnLog);
     if (chatProjectId) enriched._chatProjectId = chatProjectId;
     Reflect.deleteProperty(enriched, "_masterHistoricalMessages");
     Reflect.deleteProperty(enriched, CROSS_POOL_CHECKPOINT_FIELD);
@@ -503,6 +517,16 @@ export async function attachMasterTurnState(
   const { frameContent, rawRecovery, recovery, replyTo, currentUserText } = parseInboundTurnContent(frameObj);
   const useDispatchAdmission =
     ctx.containerHasDurableDispatch && ctx.shared.deps.admitUserTurn !== undefined;
+  // This intent is never a project authority. Reject unsupported/malformed
+  // admissions instead of accidentally running the first turn as global.
+  if (frameObj.draftChatProjectId !== undefined && (
+    !isCanonicalSessionId(frameObj.draftChatProjectId) || rawRecovery !== undefined || !clientMessageId ||
+    !persistUserRow || (!useDispatchAdmission && !ctx.shared.deps.persistProjectDraft)
+  )) {
+    onReject?.("project_context_unavailable");
+    sendErrorFrame(ctx.userWs, "project_context_unavailable", "无法确认对话所属项目，请刷新后重试。", { peerId, clientMessageId });
+    return null;
+  }
   let validatedRecovery: AdmitUserTurnInput["recovery"];
   if (rawRecovery !== undefined) {
     const check = validateRecoveryMetadata(frameObj, recovery, peerId, clientMessageId, recoveryJob);
@@ -532,7 +556,7 @@ export async function attachMasterTurnState(
   }
   let admittedThisFrame = adopted.state;
   let sessionWorkspaceMode: SessionWorkspaceMode | null = null;
-  if (persistUserRow && clientMessageId !== null && (useDispatchAdmission || ctx.shared.deps.persistMasterUserMessage)) {
+  if (persistUserRow && clientMessageId !== null && (useDispatchAdmission || ctx.shared.deps.persistMasterUserMessage || frameObj.draftChatProjectId !== undefined)) {
     const admitRes = await admitOrPersistUserMessage({
       ctx, frameObj, frameContent, recovery, replyTo, peerId, clientMessageId,
       traceId, useDispatchAdmission, validatedRecovery, recoveryJob, turnLog, onReject,

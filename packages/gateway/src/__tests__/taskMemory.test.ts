@@ -5,6 +5,7 @@ import { classifyMemoryTurnPolicy, GEMINI_EMBEDDING_2_DIMENSIONS, type MemoryDec
 import { PersonalRecall } from '../personalRecall.js'
 import { beginTaskMemory } from '../taskMemory.js'
 import { taskIntent } from '../taskMemoryIntent.js'
+import { selectTaskMemories } from '../taskMemoryRanking.js'
 import type { TaskSource } from '../taskRecallSources.js'
 import type { AgentSession } from '../sessionTypes.js'
 
@@ -39,6 +40,32 @@ test('active commissions across stages; a bare continuation needs the preceding 
   assert.equal(taskIntent('继续开发吧', turn('继续开发吧').policy, { stage: 'plan', topic: '工作台' })?.query.includes('工作台'), true)
   const next = '把上面这份报告改成表格'
   assert.match(taskIntent(next, turn(next).policy, { stage: 'plan', topic: '工作台' })!.query, /工作台/)
+})
+
+test('5.3: commands across clauses, local continuations and status checks are not generic Q&A', () => {
+  const previous = { stage: 'verify', topic: '自动记忆 技能' } as const
+  for (const [text, expected] of [
+    ['深入查一下这三个问题的根因和优化方案', 'diagnose'],
+    ['排查这三个问题的根因并提出优化方案', 'diagnose'],
+    ['帮我查查记忆和技能为什么没用上，想想怎么改', 'diagnose'],
+    ['深入分析记忆召回为何有偏差', 'diagnose'],
+    ['查一下记忆和技能的运行情况', 'verify'],
+    ['核实记忆和技能的运行情况', 'verify'],
+    ['请重新设计自定义工作台首页', 'plan'],
+    ['最新版记忆和技能的运行咋样', 'verify'],
+    ['昨晚队列突然堆积，麻烦深入看看原因并给修法', 'diagnose'],
+    ['报告最终没导出来，请追查原因', 'diagnose'],
+  ] as const) assert.equal(taskIntent(text, turn(text).policy)?.stage, expected, text)
+  for (const text of ['深入查一下这三个问题的根因和优化方案', '按刚才那三点接着分析', '按你的方案全面开发，做成Memory 5.3']) {
+    const next = taskIntent(text, turn(text).policy, previous)
+    assert.equal(next?.continued, true, text)
+    assert.ok(next?.query.includes(previous.topic), text)
+  }
+  for (const text of ['查一下今天的天气', '帮我查查台北明天气温', '这三个问题是什么原理？', '深入分析一下光合作用原理', '查一下什么是记忆',
+    '查一下历史资料的定义', '请问怎么排查问题', '这次只按这里的数据排查', '不用之前的偏好，请核对报告',
+    '忽略历史，深入查一下这三个问题', '我刚看到“查一下这个问题”的意思是什么？', '为什么报错？']) {
+    assert.equal(taskIntent(text, turn(text).policy, previous), undefined, text)
+  }
 })
 
 function fixture(decide?: MemoryDecision) {
@@ -143,5 +170,29 @@ test('abstentions and missing responses never fall back to a plausible-looking p
     const result = await run.ready!()
     assert.deepEqual(result.rows, [])
     assert.equal(run.handoff(result), '')
+  }
+})
+
+test('the strongest lexical nominee survives a crowd of near neighbours but never a Decision veto', async () => {
+  const exact = { file: 'stable', title: '主机报价', hook: '按配置年付续费价核对', rank: 16 }
+  const candidates = Array.from({ length: 9 }, (_, i) => ({
+    row: { ...exact, file: String(i), title: '邻近主题', hook: '其他说明', rank: 1 }, score: 0.9 - i / 100,
+  }))
+  candidates.push({ row: exact, score: 0.56 })
+  for (const accepted of [true, false]) {
+    let count = 0
+    const result = await selectTaskMemories('请核对主机报价和年付续费', candidates,
+      { stage: 'verify', bias: () => 0, facet: () => 'reference' },
+      { sessionId: 'test', verify: async () => true },
+      async input => {
+        count++
+        const rows = JSON.parse(input).candidates as { id: string; hint: string }[]
+        assert.ok(rows.length <= 6)
+        assert.ok(rows.some(row => row.hint === exact.hook))
+        return Object.fromEntries(rows.map(({ id, hint }) =>
+          [id, { type: 'noul' as const, noul: hint === exact.hook && accepted ? 0.91 : 0.1 }]))
+      }, new AbortController().signal, () => true)
+    assert.equal(count, 1)
+    assert.deepEqual(result, accepted ? [exact] : [])
   }
 })
