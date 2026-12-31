@@ -424,7 +424,7 @@ describe('dispatchStudioRoute', () => {
     const track = { id: 't1', title: 'Easy Lemon', metadata: { bpm: 'source', moods: 'guessed' } }
     providers = {
       get: (id: string) =>
-        id === 'music-catalog'
+        id === 'music-catalog' || id === 'music-mine'
           ? {
               id,
               kind: 'music',
@@ -449,7 +449,13 @@ describe('dispatchStudioRoute', () => {
         '247',
         { text: 'snow', moods: ['宁静', '温暖'], bpmMin: 60, vocals: false },
       ])
+      const personal = await fetch(`${base}/music/search?provider=music-mine&origin=user-generated`, {
+        headers: { authorization: auth },
+      })
+      assert.equal(personal.status, 200)
+      assert.deepEqual(searched[1], ['247', { origin: 'user-generated' }])
       for (const [q, status] of [
+        ['provider=music-mine&origin=other', 400],
         ['provider=gpt-image', 400],
         ['provider=nope', 400],
         ['provider=music-catalog&bpmMin=5', 400],

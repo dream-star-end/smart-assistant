@@ -11,6 +11,8 @@ import type { AuthSession } from '../../../lib/types'
 
 export interface PagedSearch {
   tracks: MusicTrack[] | null
+  catalogEmpty?: boolean
+  failed: boolean
   next: string | null
   loading: boolean
   loadingMore: boolean
@@ -23,9 +25,12 @@ export function usePagedSearch(
   providerId: string,
   query: MusicQuery,
   onError: (err: unknown) => void,
+  onReset: () => void,
   debounceMs = 0,
 ): PagedSearch {
   const [tracks, setTracks] = useState<MusicTrack[] | null>(null)
+  const [catalogEmpty, setCatalogEmpty] = useState<boolean>()
+  const [failed, setFailed] = useState(false)
   const [next, setNext] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -42,21 +47,24 @@ export function usePagedSearch(
     const mine = ++gen.current
     nextRef.current = null
     setNext(null)
+    setTracks(null)
+    setFailed(false)
+    setLoading(true)
     pageBusy.current = false
     setLoadingMore(false)
     const timer = window.setTimeout(() => {
-      setLoading(true)
       studioApi
         .musicSearch(auth, providerId, query)
         .then((r) => {
           if (gen.current !== mine) return
           setTracks(r.tracks)
+          setCatalogEmpty(r.catalogEmpty)
           nextRef.current = r.next ? { gen: mine, cursor: r.next } : null
           setNext(r.next)
         })
         .catch((err) => {
           if (gen.current !== mine) return
-          setTracks((cur) => cur ?? [])
+          setFailed(true)
           errRef.current(err)
         })
         .finally(() => {
@@ -67,8 +75,9 @@ export function usePagedSearch(
       window.clearTimeout(timer)
       // A query change (or unmount) invalidates everything still in flight.
       gen.current += 1
+      onReset()
     }
-  }, [auth, providerId, key, debounceMs, tick])
+  }, [auth, providerId, key, debounceMs, tick, onReset])
 
   const more = useCallback(() => {
     const page = nextRef.current
@@ -95,5 +104,5 @@ export function usePagedSearch(
   }, [auth, providerId, key])
 
   const reload = useCallback(() => setTick((t) => t + 1), [])
-  return { tracks, next, loading, loadingMore, more, reload }
+  return { tracks, catalogEmpty, failed, next, loading, loadingMore, more, reload }
 }

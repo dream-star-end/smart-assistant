@@ -2,7 +2,7 @@
 // BPM ("跟随镜头节奏" suggests a band from the cut) and vocals; only commercially usable tracks
 // exist in the catalog, so "只看可商用" is a fixed fact, not a switch.
 
-import { Activity, Check, Lock, Search, SlidersHorizontal } from 'lucide-react'
+import { Activity, ArrowRight, Check, Lock, Search, SlidersHorizontal } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 import {
@@ -79,12 +79,15 @@ function Range(props: {
 export function LibrarySearch(props: {
   auth: AuthSession
   providerId: string
+  catalogEmpty?: boolean
+  onMine?: () => void
   tempo: { min: number; max: number; avgSec: number } | null
   inUseSha: string | null
   busy: boolean
   preview: Preview
   onUse: (track: MusicTrack) => void
   onFocus: (track: MusicTrack) => void
+  onReset: () => void
   onError: (err: unknown) => void
 }) {
   const [text, setText] = useState('')
@@ -114,13 +117,31 @@ export function LibrarySearch(props: {
     props.providerId,
     query,
     props.onError,
+    props.onReset,
     SEARCH_DEBOUNCE_MS,
   )
   const tracks = search.tracks ?? []
-  const loading = search.loading
+  const loading = search.loading || (search.tracks === null && !search.failed)
   const toggle = (list: string[], v: string) =>
     list.includes(v) ? list.filter((x) => x !== v) : [...list, v]
   const followTempo = props.tempo && bpm[0] === props.tempo.min && bpm[1] === props.tempo.max
+
+  // An empty result for the default instrumental filter need not mean the catalog is empty.
+  if (!tracks.length && !search.failed && (search.catalogEmpty ?? props.catalogEmpty)) {
+    return (
+      <div className="st-card st-music-ai">
+        <h3 className="st-h3">曲库暂无曲目</h3>
+        {props.onMine && (
+          <>
+            <p className="st-cap">可以从自己的音乐中选择，或上传有权使用的音频。</p>
+            <button type="button" className="st-btn" onClick={props.onMine}>
+              去我的音乐 <ArrowRight />
+            </button>
+          </>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="st-lib">
@@ -238,14 +259,20 @@ export function LibrarySearch(props: {
       </div>
       <div className="st-row st-lib-count">
         <b>
-          {loading && tracks.length === 0
-            ? '正在搜索…'
-            : `${tracks.length}${search.next ? '+' : ''} 首符合`}
+          {search.failed
+            ? '搜索失败'
+            : loading && tracks.length === 0
+              ? '正在搜索…'
+              : `${tracks.length}${search.next ? '+' : ''} 首符合`}
         </b>
         <span className="st-cap">BPM 未知的曲目不会出现在 BPM 区间筛选里</span>
       </div>
       <div className="st-col st-lib-list" aria-busy={loading}>
-        {tracks.length === 0 && !loading ? (
+        {search.failed ? (
+          <button type="button" className="st-btn st-lib-next" onClick={search.reload}>
+            重新搜索
+          </button>
+        ) : tracks.length === 0 && !loading ? (
           <div className="st-card st-lib-empty st-cap">没有符合的曲目，放宽一点筛选条件试试。</div>
         ) : null}
         {tracks.map((t) => (

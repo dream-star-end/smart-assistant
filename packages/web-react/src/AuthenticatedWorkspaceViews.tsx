@@ -182,8 +182,15 @@ export function renderAuthenticatedWorkspace(
     ],
   );
 
+  // Never send to the blank draft while a deep link is still being resolved.
+  // Warm transcript refreshes, new chats and running turns keep their existing behavior.
+  const awaitingOwner = !demo && !assistantMode && !activeId &&
+    Boolean(session.workspace.pendingRouteSession || sessionList.autoSelectPending);
+  const coldHistory = !demo && !assistantMode && Boolean(activeId) && !sending &&
+    (loadingHistory || historySurface === "skeleton" || historySurface === "error");
   const guardAndSend = useCallback<ComponentProps<typeof AppChatViewport>["guardAndSend"]>(
     (text, media, replyTo, target, roundtableHandoff, persistentTurn, receiptProposalId) => {
+      if (awaitingOwner || coldHistory) return false;
       siteAuth.flushActiveReferral(authRef);
       const prompt = receiptProposalId ? confirmationFollowup(text, receiptProposalId) : text;
       return backgroundTurn.guardSend(text, media, () =>
@@ -191,7 +198,7 @@ export function renderAuthenticatedWorkspace(
           replyTo, target, roundtableHandoff, persistentTurn),
       );
     },
-    [siteAuth.flushActiveReferral, authRef, backgroundTurn.guardSend, composerSend.send],
+    [awaitingOwner, coldHistory, siteAuth.flushActiveReferral, authRef, backgroundTurn.guardSend, composerSend.send],
   );
 
   const retryErrorSend = useCallback(
@@ -372,6 +379,7 @@ export function renderAuthenticatedWorkspace(
       openPluginsManage={demo ? undefined : openPluginsManage}
       onOpenPluginAuth={demo ? undefined : handleOpenPluginAuthForAgent}
       sessions={sessions} activeId={activeId} activeSess={activeSess} projects={projects}
+      awaitingOwner={awaitingOwner} coldHistory={coldHistory}
       draftProjectId={draftProjectId} setDraftProject={setDraftProject} openProject={openProject}
       models={models} lockedModels={lockedModels} modelId={catalog.modelId}
       modelsLoading={catalog.modelsLoading} modelSwitchPreparing={catalog.modelSwitchPreparing}

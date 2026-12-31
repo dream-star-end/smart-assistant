@@ -154,6 +154,7 @@ export class MediaProviderError extends Error {
 
 /** OCV5-591 M1 — what a music source can be searched by (MUSIC-PLAN §2). */
 export interface MusicQuery {
+  origin?: 'user-upload' | 'user-generated'
   text?: string
   moods?: string[]
   genres?: string[]
@@ -175,13 +176,14 @@ export interface MusicTrack {
   moods: string[]
   genres: string[]
   vocals: boolean
-  license: 'CC0-1.0' | 'CC-BY-3.0' | 'CC-BY-4.0' | 'PIXABAY-CL' | 'USER-STATEMENT'
+  license: 'CC0-1.0' | 'CC-BY-3.0' | 'CC-BY-4.0' | 'PIXABAY-CL' | 'USER-STATEMENT' | 'AI-GENERATED'
   licenseUrl: string | null
   attributionRequired: boolean
   attributionText: string
   landingUrl: string | null
   /** Where the track came from (incompetech, openverse, user-upload, …). */
   origin: string
+  sourceProjectTitle?: string
   /** Blob to preview (playable through a blob ticket). */
   previewSha: string
   /** How far BPM and moods can be trusted: from the source, measured by us, or our guess. */
@@ -192,6 +194,8 @@ export interface MusicTrack {
 }
 
 export interface MusicSearchResult {
+  /** Empty catalog vs. no matches for the selected filters. */
+  catalogEmpty?: boolean
   tracks: MusicTrack[]
   next: string | null
 }

@@ -183,6 +183,8 @@ export type ComposerProps = {
   stopping?: boolean;
   onStop?: () => void;
   disabled?: boolean;
+  /** Selected, account-owned draft only. No dispatch, queueing or implicit confirmation. */
+  draftOnly?: boolean;
   banner?: ReactNode;
   placeholder?: string;
   onUpload?: (file: File, onProgress?: (sent: number, total: number) => void) => Promise<MediaRef>;
@@ -637,6 +639,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const showRunningSend = Boolean(busy && !stopping && hasRunningDraft);
   const showPrimaryStop = Boolean(busy && !stopping && !hasRunningDraft);
   const canSend =
+    !props.draftOnly &&
     (hasText || doneMedia.length > 0 || hasMountedContext) &&
     !uploading &&
     !attachFailed &&
@@ -655,7 +658,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   latestSubmitRef.current = [value, attachments, draftKey, replyTo, submitOwnerKey, revision];
   const actionReply = useSystemActionReply(
     props.systemActionSessionId, currentAgentId, props.sessionMessages, value,
-    !disabled && !assistantMode && !busy && !stopping && !submitting &&
+    !disabled && !props.draftOnly && !assistantMode && !busy && !stopping && !submitting &&
       !swarmMode && !goalDraftActive && !editingInfo && !roundtableHandoff && !hasMountedContext &&
       !replyTo && !attachments.length && !build.app && !build.website,
   );
@@ -663,7 +666,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
 
   useDesktopComputerInput({
     owner: props.computerInput,
-    disabled: Boolean(disabled || stopping || submitting || actionReply.pending || voiceState !== "idle" || composing),
+    disabled: Boolean(disabled || props.draftOnly || stopping || submitting || actionReply.pending || voiceState !== "idle" || composing),
     occupied: Boolean(value || attachments.length || replyTo || hasMountedContext ||
       goalDraftActive || editingInfo || roundtableHandoff || build.app || build.website),
     busy: Boolean(busy),
@@ -903,7 +906,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         <ComposerInputRow
           textareaRef={ref}
           value={value}
-          disabled={disabled}
+          disabled={disabled && !props.draftOnly}
           editingInfo={editingInfo}
           slashOpen={slashOpen}
           slashMenuId={slashMenuId}

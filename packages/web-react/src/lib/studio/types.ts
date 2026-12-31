@@ -200,6 +200,9 @@ export interface ProviderInfo {
   state: ProviderState
   reason?: string
   models: ProviderModel[]
+  /** Curated music catalog only; independent of the current filters. */
+  trackCount?: number
+  empty?: boolean
 }
 
 export interface ProviderKindView {

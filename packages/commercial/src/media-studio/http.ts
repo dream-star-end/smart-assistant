@@ -8,7 +8,7 @@
  *   DELETE /api/studio/projects/:id
  *   POST   /api/studio/projects/:id/pause|resume|cancel
  *   POST   /api/studio/projects/:id/uploads          raw body, Content-Type + Content-Length
- *   GET    /api/studio/music/search?provider=&text=&moods=&genres=&bpmMin=&bpmMax=&minSec=&maxSec=&vocals=&cursor=
+ *   GET    /api/studio/music/search?provider=&origin=&text=&moods=&genres=&bpmMin=&bpmMax=&minSec=&maxSec=&vocals=&cursor=
  *   POST   /api/studio/music/tracks?title=&rights=own_or_licensed[&note=]   raw audio body (My Music)
  *   POST   /api/studio/projects/:id/music            {providerId, trackId} → a free music take
  *   PUT    /api/studio/projects/:id/music/edit       trim / place / loop / fades / ducking
@@ -40,11 +40,12 @@ import {
   UUID,
   bodyRecord,
   isHttpDisconnected,
+  parseMusicQuery,
   notFound,
 } from './httpContext.js'
 import { uploadMusic, uploadProjectAsset } from './httpUploads.js'
 import { matchWorkflowRoute } from './httpWorkflow.js'
-import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
+import { MEDIA_KINDS, MEDIA_SELECTION_KEYS } from './providers/types.js'
 import {
   STUDIO_UPLOAD_MAX_BYTES,
   type StudioHttpDeps,
@@ -114,50 +115,6 @@ const BLOB_RE = /^\/blobs\/([0-9a-f]{64})(\/ticket)?$/
 const PROJECT_MUSIC_RE = new RegExp(`^/projects/(${UUID})/music(/edit)?$`)
 const ANNOTATION_RE = new RegExp(`^/annotations/(${UUID})(?:/(send|apply|reject))?$`)
 
-/** Music search query from the URL (OCV5-591 M1); bad numbers are refused, not ignored. */
-function musicQuery(params: URLSearchParams): MusicQuery {
-  const n = (k: string, lo: number, hi: number) => {
-    const v = params.get(k)
-    if (v === null || v === '') return undefined
-    const x = Number(v)
-    if (!Number.isFinite(x) || x < lo || x > hi)
-      throw new HttpError(400, 'BAD_REQUEST', `${k} must be ${lo}..${hi}`)
-    return x
-  }
-  const list = (k: string) => {
-    const v = params.get(k)
-    return v
-      ? v
-          .split(',')
-          .map((s) => s.trim())
-          .filter((s) => s && s.length <= 20)
-          .slice(0, 12)
-      : undefined
-  }
-  const vocals = params.get('vocals')
-  const text = params.get('text')?.slice(0, 100) || undefined
-  const moods = list('moods')
-  const genres = list('genres')
-  const bpmMin = n('bpmMin', 20, 300)
-  const bpmMax = n('bpmMax', 20, 300)
-  const minSec = n('minSec', 0, 1800)
-  const maxSec = n('maxSec', 0, 1800)
-  const limit = n('limit', 1, 50)
-  const cursor = params.get('cursor')?.slice(0, 32) || undefined
-  return {
-    ...(text ? { text } : {}),
-    ...(moods ? { moods } : {}),
-    ...(genres ? { genres } : {}),
-    ...(bpmMin !== undefined ? { bpmMin } : {}),
-    ...(bpmMax !== undefined ? { bpmMax } : {}),
-    ...(minSec !== undefined ? { minSec } : {}),
-    ...(maxSec !== undefined ? { maxSec } : {}),
-    ...(vocals === 'true' || vocals === 'false' ? { vocals: vocals === 'true' } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(cursor ? { cursor } : {}),
-  }
-}
-
 /** Accept either flat draft fields or a settings envelope; never forward server-owned settings. */
 function projectFields(body: Record<string, unknown>): Record<string, unknown> {
   const { settings, ...fields } = body
@@ -215,7 +172,7 @@ async function searchMusic({ studio, user, res, url }: StudioRequest): Promise<v
     throw new HttpError(400, 'BAD_REQUEST', 'provider is not a music source')
   if (source.status(user).state !== 'ready')
     throw new HttpError(409, 'STUDIO_MUSIC_UNAVAILABLE', 'this music source is not available')
-  sendJson(res, 200, await source.search(user, musicQuery(url.searchParams)))
+  sendJson(res, 200, await source.search(user, parseMusicQuery(url.searchParams)))
 }
 
 async function handleProjectMusic(

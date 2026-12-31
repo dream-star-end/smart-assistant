@@ -5,7 +5,7 @@
 
 import type { ProvidersView, StudioProjectView, StudioTake } from './types'
 
-export type MusicLicense = 'CC0-1.0' | 'CC-BY-3.0' | 'CC-BY-4.0' | 'PIXABAY-CL' | 'USER-STATEMENT'
+export type MusicLicense = 'CC0-1.0' | 'CC-BY-3.0' | 'CC-BY-4.0' | 'PIXABAY-CL' | 'USER-STATEMENT' | 'AI-GENERATED'
 
 export interface MusicTrack {
   id: string
@@ -22,16 +22,19 @@ export interface MusicTrack {
   attributionText: string
   landingUrl: string | null
   origin: string
+  sourceProjectTitle?: string
   previewSha: string
   metadata: { bpm: 'source' | 'measured' | 'unknown'; moods: 'source' | 'guessed' | 'unknown' }
 }
 
 export interface MusicSearchResult {
   tracks: MusicTrack[]
+  catalogEmpty?: boolean
   next: string | null
 }
 
 export interface MusicQuery {
+  origin?: 'user-upload' | 'user-generated'
   text?: string
   moods?: string[]
   genres?: string[]
@@ -195,6 +198,8 @@ export function licenseLabel(l: MusicLicense | undefined): string {
       return 'CC BY 4.0'
     case 'PIXABAY-CL':
       return 'Pixabay 许可'
+    case 'AI-GENERATED':
+      return 'AI 生成'
     case 'USER-STATEMENT':
       return '自有 / 已获授权'
     default:

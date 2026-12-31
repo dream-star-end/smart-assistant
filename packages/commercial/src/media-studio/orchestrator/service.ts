@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 
 import { HttpError } from '../../http/util.js'
 import { ComposeSpecError, type MusicEdit, validateMusicEdit } from '../compose/spec.js'
+import { getOwnedTrack } from '../music/ownerTracks.js'
 import { voiceCustomOn } from '../providers/adapters/minimaxSpeech.js'
 import { studioFlowChannel } from '../providers/flowCapabilities.js'
 import type { MediaRequest } from '../providers/types.js'
@@ -447,7 +448,7 @@ export function makeOrchestratorApi(
           )
           if (!found.rowCount) throw notFound()
         } else if (source.adapter === 'user-library') {
-          if (!UUID_RE.test(trackId)) throw notFound()
+          if (!UUID_RE.test(trackId) || !(await getOwnedTrack(c, userId, trackId))) throw notFound()
         }
         const outcome = await dispatchRequest(
           c,

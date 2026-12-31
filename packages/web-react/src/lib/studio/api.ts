@@ -325,6 +325,7 @@ export const studioApi = {
   /** OCV5-593 FE-5: search one music source (the curated catalog or My Music). */
   musicSearch: (auth: AuthSession, provider: string, q: MusicQuery) => {
     const p = new URLSearchParams({ provider })
+    if (q.origin) p.set('origin', q.origin)
     if (q.text?.trim()) p.set('text', q.text.trim())
     if (q.moods?.length) p.set('moods', q.moods.join(','))
     if (q.genres?.length) p.set('genres', q.genres.join(','))

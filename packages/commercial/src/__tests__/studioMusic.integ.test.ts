@@ -199,6 +199,7 @@ describe('studio music sources (OCV5-591 M1)', () => {
     const titles = async (q: Parameters<typeof search>[1]) =>
       (await search(ALICE, q)).tracks.map((x) => x.title)
 
+    assert.equal((await search(ALICE, { text: 'no results' })).catalogEmpty, false)
     assert.deepEqual(await titles({}), ['Easy Lemon', 'Handel Largo'])
     assert.deepEqual(await titles({ moods: ['宁静'] }), ['Easy Lemon'])
     assert.deepEqual(await titles({ text: 'lemon' }), ['Easy Lemon'])
@@ -346,8 +347,150 @@ describe('studio music sources (OCV5-591 M1)', () => {
       )
       return r.rows[0]
     }
-    assert.deepEqual(await run(other), { status: 'failed', code: 'TRACK_UNAVAILABLE' })
+    await assert.rejects(run(other), { status: 404 })
+    // The worker also rejects a foreign id independently of HTTP admission.
+    await assert.rejects(
+      providers.get('music-mine')!.run(
+        {
+          userId: BigInt(other),
+          execRequestId: 'foreign',
+          maxCostCredits: 0n,
+          signal: new AbortController().signal,
+          readInput: async () => assert.fail('must not read'),
+        },
+        { op: 'music.fetch', trackId },
+      ),
+      { code: 'TRACK_UNAVAILABLE' },
+    )
     assert.deepEqual(await run(owner), { status: 'succeeded', code: null })
+  })
+
+  test('generated music is reusable across owned projects only; placement and fetch are not new generations', async (t) => {
+    if (skip(t)) return
+    const { blobs, exec, api, providers } = await setup()
+    const owner = await user()
+    const other = await user()
+    const store = new StudioStore(getPool())
+    const from = await store.createProject(owner, { title: 'Source project' })
+    const to = await store.createProject(owner, { title: 'Destination' })
+    const theirs = await store.createProject(other, {})
+    const catalog = providers.get('music-catalog')!.search!
+    assert.equal((await catalog({ id: owner }, { vocals: false })).catalogEmpty, true)
+
+    // Re-create the persisted output shapes without invoking a generation provider.
+    const create = async (
+      op: string,
+      status = 'succeeded',
+      extra = {},
+      ownerId: string = randomUUID(),
+    ) => {
+      const id = randomUUID()
+      const { sha } = await blobs.put({
+        userId: BigInt(owner),
+        mime: 'audio/wav',
+        maxBytes: 64,
+        source: Buffer.from(`RIFF fixture ${id}`),
+        ref: { kind: 'take', id },
+      })
+      if (op === 'creative.music') {
+        await query(
+          `INSERT INTO studio_assets(id,project_id,user_id,kind,name,blob_sha,meta)
+             VALUES ($1,$2,$3,'reference','Director track',$4,'{"source":"director_tools","job":{"kind":"music"}}')`,
+          [ownerId, from.id, owner, sha],
+        )
+      }
+      await query(
+        `INSERT INTO studio_takes(id, project_id, owner_kind, owner_id, version, provider,
+                                   op, status, blob_sha, meta)
+           VALUES ($1,$2,$3,$4,1,'studio-creative',$5,$6,$7,$8::jsonb)`,
+        [
+          id,
+          from.id,
+          ownerId === from.id ? 'music' : 'bible',
+          ownerId,
+          op,
+          status,
+          sha,
+          JSON.stringify({ durationMs: 12468, ...extra }),
+        ],
+      )
+      return { id, sha, ownerId }
+    }
+    const original = await create('creative.music')
+    const canvas = await create('music.generate')
+    await create('music.generate', 'succeeded', { creativeAssetId: original.ownerId }, from.id)
+    await create('music.fetch')
+    await create('creative.voice')
+    await create('music.generate', 'failed')
+    const stale = await create('music.generate')
+    await blobs.dropRefs(BigInt(owner), { kind: 'take', id: stale.id })
+    const uploadId = randomUUID()
+    const upload = await blobs.put({
+      userId: BigInt(owner),
+      mime: 'audio/wav',
+      maxBytes: 64,
+      source: Buffer.from('RIFF upload'),
+      ref: { kind: 'upload', id: uploadId },
+    })
+    await store.addUserTrack(owner, {
+      id: uploadId,
+      title: 'Uploaded',
+      blobSha: upload.sha,
+      mime: 'audio/wav',
+      rights: { statement: 'own_or_licensed' },
+    })
+    const mine = providers.get('music-mine')!.search!
+    const me = { id: owner }
+    const page = await mine(me, { limit: 2 })
+    assert.ok(page.next)
+    const last = await mine(me, { limit: 2, cursor: page.next })
+    assert.equal(last.next, null)
+    assert.deepEqual(
+      [...page.tracks, ...last.tracks].map((x) => x.id).sort(),
+      [original.id, canvas.id, uploadId].sort(),
+    )
+    const generated = await mine(me, { origin: 'user-generated', minSec: 12 })
+    assert.equal(generated.tracks.length, 2)
+    for (const track of generated.tracks) {
+      assert.equal(track.sourceProjectTitle, 'Source project')
+      assert.equal(track.durationMs, 12468)
+      assert.equal(track.license, 'AI-GENERATED')
+      assert.equal(track.origin, 'user-generated')
+      assert.ok(await blobs.open(BigInt(owner), track.previewSha))
+      assert.equal(await blobs.open(BigInt(other), track.previewSha), null)
+    }
+    assert.deepEqual(
+      (await mine(me, { origin: 'user-upload' })).tracks.map((x) => x.id),
+      [uploadId],
+    )
+    assert.deepEqual(
+      (await mine(me, { text: 'Director' })).tracks.map((x) => x.id),
+      [original.id],
+    )
+    assert.deepEqual((await mine({ id: other }, {})).tracks, [])
+    const body = { providerId: 'music-mine', trackId: original.id }
+    await assert.rejects(api.selectMusic(other, theirs.id, body), { status: 404 })
+    await assert.rejects(api.selectMusic(owner, to.id, { ...body, trackId: stale.id }), {
+      status: 404,
+    })
+    await api.selectMusic(owner, to.id, body)
+    const [task] = await claimStudioTasks(getPool(), { owner: 'A', limit: 1, museOnline: false })
+    await executeTask(exec, task!, new AbortController().signal)
+    const take = await query(
+      `SELECT t.blob_sha, t.meta->'license'->>'source' AS source, t.meta->'track'->>'title' AS title,
+              t.cost_credits::text AS cost
+       FROM studio_takes t JOIN studio_projects p ON p.settings->>'musicTakeId'=t.id::text
+       WHERE p.id=$1 AND t.status='succeeded'`,
+      [to.id],
+    )
+    assert.deepEqual(take.rows, [
+      { blob_sha: original.sha, source: 'user-generated', title: 'Director track', cost: '0' },
+    ])
+    assert.equal((await mine(me, {})).tracks.length, 3)
+    await store.deleteProject(owner, from.id)
+    assert.deepEqual((await mine(me, { origin: 'user-generated' })).tracks, [])
+    await assert.rejects(api.selectMusic(owner, to.id, body), { status: 404 })
+    assert.ok(await blobs.open(BigInt(owner), original.sha), 'the destination has its own take ref')
   })
 
   test('the music edit is validated before it is stored', async (t) => {

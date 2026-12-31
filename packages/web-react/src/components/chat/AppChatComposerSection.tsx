@@ -12,7 +12,7 @@ import type { AssistantPendingDecisionsState } from "../../hooks/useAssistantPen
 import { useModelSwitchQuoting } from "../../hooks/sessionModelSwitchHelpers";
 import { type ExecutionEnv, isModelIdRemotePool, isRemotePoolModel } from "../../lib/modelExecutionEnv";
 import { desktopDeviceName, queueExecutionHandoff } from "../../lib/sessionExecution";
-import { Button, useToast } from "../ui";
+import { Button, Spinner, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 const ActivePluginsBridge = createRetryableLazy(() => import("./ActivePluginsBridge"));
 import type { AssistantBrowserTakeoverTarget } from "./AssistantBrowserTakeoverModal";
@@ -414,6 +414,12 @@ export function AppChatComposerSection(
   const { latestSwarm, latestCard, openBoard } = props.swarmUi;
   const [activePlugins, setActivePlugins] = useState<ActivePluginSummary[]>([]);
   const assistantMode = props.assistant.enabled;
+  // Only the account-scoped text field can open during an initial runtime check.
+  // Uploads, commands, dispatch, subscription and permission gates stay in force.
+  const checking = gated && !demo && !assistantMode && props.assistant.ready && Boolean(activeId && props.user?.id) &&
+    (props.gatePhase.kind === "idle" || props.gatePhase.kind === "checking");
+  const syncing = (props.coldHistory && props.historySurface !== "error") ||
+    (checking && props.historyLoading);
   const handlers = buildComposerHandlers(props);
   const environmentPreparing = !demo && chat.provisioning;
   const recentSessions = useMemo(
@@ -622,6 +628,16 @@ export function AppChatComposerSection(
           />
         </div>
       )}
+      {syncing && (
+        <output
+          data-testid="history-sync-status"
+          className="mx-auto mb-2 flex max-w-3xl items-center gap-1.5 px-4 text-meta text-muted sm:px-5"
+          aria-live="polite"
+        >
+          <Spinner size={14} className="motion-reduce:animate-none" />
+          正在同步历史消息
+        </output>
+      )}
       <Composer
         computerInput={execution && userId && props.auth && props.agent.id === "main" &&
           !props.activeExpertTeam && !props.loadingHistory && !props.modelSwitchPreparing &&
@@ -656,7 +672,8 @@ export function AppChatComposerSection(
         busy={props.sending}
         stopping={activeSess?._recoveryStatus?.kind === "stopping"}
         onStop={props.stopTurn}
-        disabled={gated || !props.assistant.ready}
+        disabled={gated || !props.assistant.ready || props.awaitingOwner}
+        draftOnly={checking || props.coldHistory}
         environmentPreparing={!assistantMode && environmentPreparing}
         banner={buildMobileConnBanner(bannerProps)}
         placeholder={

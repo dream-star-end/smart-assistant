@@ -41,14 +41,14 @@
       "sourceHash": "59de290a7aee7a1afbf630f495a8b7a8ac1cb89d337df1478b571d1a3327cddf"
     },
     "chat-basics": {
-      "contentHash": "e9e96a3e7440d16170d583c315a8a7f0713726ec96b7aed56b51428bd656e202",
-      "contentVersion": 25,
+      "contentHash": "fc49740280e828fe8c2e57027cd309942d430b281a9a18ba2f61f79fbd9f745c",
+      "contentVersion": 26,
       "entryIdentityHash": "c2066b207f6edcf696a45bf5e0d37d90a469cf9e4cb78fba2535944ef4d7d5a8",
       "mediaHash": "c499b1db8bcebaffaec1ad215c73f62adfc4326ac5c135c6a49c657fcdfb059a",
       "mediaKey": "chat-basics",
       "mediaVersion": 5,
       "registryHash": "343b05739f30ffb4df16583570adcf768ad03a8f0df19d80097465aec77dc35f",
-      "sourceHash": "bde58b8e7394207ad206c3c67a760e9e731ad9d5d4337750cba07dde4f4fa871"
+      "sourceHash": "f8345025778810eed83238e779cb9601d7c0df3508f463dc89207dd04065f853"
     },
     "connectors": {
       "contentHash": "1d959237aec4fa4411b16f90d7659e65cb632de892df4acb5bc96ddaad4b53a5",
