@@ -647,7 +647,7 @@ export async function handleConsultAdvisor(
   if (!isAdvisorConsultParentEngine(parent.providerTag)) {
     return this.sendError(res, 409, ADVISOR_CONSULT_PARENT_REASON)
   }
-  if (parent._currentTurnKey !== claims.turnKey) {
+  if (parent._currentTurnKey !== claims.turnKey || parent._advisorTurn.configVersion !== claims.configVersion) {
     return this.sendError(res, 409, '原回合已结束，不能再发起新的顾问咨询')
   }
   if (String(parent.userId ?? '') && String(parent.userId) !== userId) {

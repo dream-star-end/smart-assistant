@@ -45,6 +45,7 @@ const RAW_CORE_GATES: readonly RawGateSpec[] = [
   ['hard-limits', 'scripts/check-hard-limits.ts', ['--enforce'], true],
   ['ocp-protocol', 'scripts/check-ocp-protocol.ts', ['--strict']],
   ['route-sync', 'scripts/check-v5-route-sync.ts'],
+  ['pool-behavior', 'scripts/check-pool-behavior.ts'],
   ['system-capability-parity', 'scripts/check-system-capability-parity.ts'],
 ]
 

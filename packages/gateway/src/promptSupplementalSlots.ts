@@ -44,7 +44,7 @@ export function sanitizeUnavailableMcpClaims(
 }
 
 export function buildToolsSlot(
-  ctx: Pick<PromptSlotContext, 'availableMcpTools' | 'provider' | 'capabilities'> = {},
+  ctx: Pick<PromptSlotContext, 'availableMcpTools' | 'provider' | 'capabilities' | 'toolPolicyProfile'> = {},
 ): PromptSlot {
   const lines = [
     '# 学习系统',
@@ -87,7 +87,7 @@ export function buildToolsSlot(
       '跨任务重复 ≥2 次是线索，不是门槛。先 `skill_search(query)` 查重。仅本轮平台提示已开启自动维护时用 `skill_learn` 提议已验证的可复用方法，不按业务类型区分。手动 `skill_save` / `skill_delete` 仅本人明确要求时使用。隐私、token、临时路径和个案禁止建 Skill。',
     )
   }
-  if (resolvePromptSlotProfile(ctx.provider, ctx.capabilities) !== 'ccb') {
+  if ((ctx.toolPolicyProfile ?? resolvePromptSlotProfile(ctx.provider, ctx.capabilities)) !== 'ccb') {
     const { webSearchTools, fileRecoveryHint } = resolveEngineToolsPromptDialect(ctx.provider)
     lines.push('', '## 联网检索纪律', '',
       `外部/实时事实（新闻、行情、政策、网页、文献、统计）先实查(${webSearchTools})，不凭记忆；中文主题优先中文检索，标来源 URL 与数据时间。失败换路径、关键词或语言再试。`,

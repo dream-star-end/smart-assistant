@@ -15,6 +15,7 @@ export interface Cc5HostTool {
 
 /** Tool sources of the container tool host: the same files a local chat's CLI is started with. */
 export interface Cc5HostProfile {
+  readonly advisorParent?: true
   cwd: string
   mcpConfigPath: string | null
   settingsPath: string | null

@@ -386,6 +386,7 @@ export async function selectMasterCc5Backend(
     slotGroupSessionKey?: string
     isDesktop?: boolean
     publicKeyring?: string
+    onVerifiedVision?: (backend: RemoteExecutionBackend) => void
   },
   selfhost: boolean,
   env: Cc5PolicyEnvironment,
@@ -421,7 +422,7 @@ export async function selectMasterCc5Backend(
   }
   let backend: RemoteExecutionBackend
   try {
-    backend = await runtime.ensureLane(laneRequest)
+    backend = await runtime.ensureLane(laneRequest, input.onVerifiedVision)
   } catch (err) {
     const canLazyActivateDesktop =
       input.isDesktop === true &&
@@ -443,7 +444,7 @@ export async function selectMasterCc5Backend(
     } catch {
       // Another concurrent turn may have activated this desktop container; retry ensureLane once.
     }
-    backend = await runtime.ensureLane(laneRequest)
+    backend = await runtime.ensureLane(laneRequest, input.onVerifiedVision)
   }
   if (
     (!selfhost && backend.kind !== 'remote-driver-v4') ||

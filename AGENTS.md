@@ -19,6 +19,8 @@
 
 普通修复可自由使用 `fix(v5):` / `bug(v5):`，默认不再强制要求 `Incident:` trailer（已有登记事故的回归断言仍由 `npm run check:v5:incidents` 守卫）。
 
+**同型号双池行为**：本地与 remote-driver-v4 是执行位置，不是两份产品。公共能力优先改共享层。新增回合字段、引擎能力或适配器接口时，在 `scripts/check-pool-behavior.ts` 标明负责的场景并补双端测试；故意受限的能力验明确拒绝或安全替代，禁止为了对齐解除授权、削弱本地。运行 `npm run check:pool-behavior`；发布后不能把本地回落当作远端实证。见 [双池验收](docs/V5_POOL_BEHAVIOR.md)。
+
 ## 2. 十大北极星红线（一句话钩子）
 
 - **P1 强模型主权**：主脑、`/btw`、Cron、`ai_review` 严禁黑盒降级弱模型，不写死思考深度（`npm run check:no-weak-downgrade`）。
@@ -40,7 +42,7 @@
 - **单主干路由与双环境隔离铁律**：`CLAUDE.md`（`dogfood`/`prod`/客户端 Tag 轨隔离、Worktree、只读诊断边界与商业版 dx P0 紧急通道）
 - **全仓文档总导航与架构总览**：`docs/README.md` | `docs/ARCHITECTURE.md`（历史文档归档见 `docs/archive/README.md`）
 - **包级高频技术不变量**：`packages/web-react/AGENTS.md` | `packages/commercial/AGENTS.md` | `packages/gateway/AGENTS.md`
-- **本地默认保命快门**：`npm run check:governance:fast` — 默认执行 **10 项纯机械 `core` 保命门（0 LLM 调用）**（`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`、`incremental-hygiene`、`config-registry`、`hard-limits`、`ocp-protocol`；权威清单以 `scripts/run-governance-fast.ts` 为准，`ddl-audit-premerge` 及原治理/棘轮/A0/Steward/trailer 门已移入 `--legacy-all` 异步体检）；主干 CI 权威清单见 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）。
+- **本地默认保命快门**：`npm run check:governance:fast` — 默认执行 **纯机械 `core` 门（0 LLM 调用）**（`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`、`incremental-hygiene`、`config-registry`、`hard-limits`、`ocp-protocol`、`route-sync`、`system-capability-parity`、`pool-behavior`；权威清单以 `scripts/run-governance-fast.ts` 为准，`ddl-audit-premerge` 及原治理/棘轮/A0/Steward/trailer 门已移入 `--legacy-all` 异步体检）；主干 CI 权威清单见 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）。
 
 ## 4. 单主干、Worktree 与诊断只读边界（BLOCKING）
 

@@ -189,7 +189,8 @@ function deriveModelCapabilityFromProbe(
     supportedServiceTiers: Object.freeze(supportedServiceTiers),
     supportsReadOnly: true,
     supportsConsultTurn: true,
-    supportsHermeticNoTools: true,
+    // A V4 ToolHost can consult but cannot execute a hermetic child.
+    supportsHermeticNoTools: false,
     supportsSwarm: true,
     supportsAdaptiveThinking,
   })

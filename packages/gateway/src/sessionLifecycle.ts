@@ -1254,7 +1254,12 @@ export async function prepareModelSwitch(
           : session._lastNativeCompactionSummary
             ? { summaryText: session._lastNativeCompactionSummary }
             : undefined
-    } else if (!supportsNativeCompact || compactMode === 'none') {
+    } else if (
+      !supportsNativeCompact || compactMode === 'none' ||
+      (compactMode === 'rpc_handoff' && session.runner.executionBackend?.kind === 'remote-driver-v4')
+    ) {
+      // V4 can report native context compactions without exporting a node's
+      // rollout. Only fall back when there is no native method, never on RPC failure.
       artifact = await buildModelSwitchCheckpointHandoff(session, engine, opts)
     }
     if (!artifact?.summaryText?.trim())

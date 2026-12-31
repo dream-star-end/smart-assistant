@@ -181,7 +181,8 @@ export interface RemoteLaneRuntimePort {
       readonly peerCleanup?: () => Promise<boolean>
     },
   ): Promise<void>
-  ensureLane(request: RemoteLaneRequest): Promise<RemoteExecutionBackend>
+  /** An optional local receipt, never a capability on the backend wire object. */
+  ensureLane(request: RemoteLaneRequest, onVision?: (backend: RemoteExecutionBackend) => void): Promise<RemoteExecutionBackend>
   releaseChat(uid: number, chatId: string): Promise<void>
   releaseSessionKey?(
     uid: number,
@@ -292,7 +293,7 @@ const LANE_EFFORT_SET: ReadonlySet<string> = new Set<string>(PLATFORM_REASONING_
  * absent, malformed, or lacks any requested capability (such as `needsVision`).
  */
 export function doesLiveLaneSatisfyCapabilities(
-  lane: ActiveLane,
+  lane: Pick<ActiveLane, 'binding' | 'verifiedProbe' | 'canonicalModel'>,
   requiredCapabilities: RequiredTurnCapabilities | undefined,
 ): boolean {
   if (!requiredCapabilities || Object.keys(requiredCapabilities).length === 0) {

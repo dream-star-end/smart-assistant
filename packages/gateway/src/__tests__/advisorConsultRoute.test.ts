@@ -342,6 +342,18 @@ describe('advisor consult route lifecycle', () => {
     assert.equal(rec.billingRequestId, REQUEST_ID)
   })
 
+  it('refuses a stale advisor selection even if the parent turn key is unchanged', async () => {
+    const { gw, billing } = await makeGateway()
+    const headers = consultHeaders()
+    gw.sessions.getByKey(PARENT_KEY)._advisorTurn = {
+      advisorModel: 'other-model', configVersion: 'v1:advisor:other-model',
+    }
+    const result = await http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why?' }, headers)
+    assert.equal(result.status, 409)
+    assert.equal(billing.admits.length, 0)
+    assert.equal(gw._spawnCount ?? 0, 0)
+  })
+
   it('reuses the same invocation without a second admit', async () => {
     const { gw, billing } = await makeGateway()
     const headers = consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-reuse-1' })

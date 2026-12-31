@@ -15,6 +15,13 @@ import { turnPricing } from '../subprocessSpawnConfig.js'
 
 export const CREDIT_EXHAUSTED_DETAIL = 'INSUFFICIENT_CREDITS: credit budget exhausted'
 
+// A budget interrupt ends the turn with a top-up error, not a user cancellation.
+// Keep the public terminal identical across native and bridged execution.
+export const CREDIT_EXHAUSTED_TERMINAL = {
+  stopReason: 'error', isError: true, errorKind: 'other',
+  errorClass: 'insufficient_credits', errorDetail: CREDIT_EXHAUSTED_DETAIL,
+} as const
+
 export function parseCreditBudgetFen(raw: unknown): bigint | undefined {
   if (typeof raw === 'bigint') {
     return raw >= 0n ? raw : undefined

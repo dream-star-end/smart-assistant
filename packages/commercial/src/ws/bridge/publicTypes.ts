@@ -98,6 +98,7 @@ export interface UserChatBridgeDeps {
     systemPromptSha256?: string;
     isDesktop?: boolean;
     publicKeyring?: string;
+    onVerifiedVision?: (backend: RemoteExecutionBackend) => void;
   }) => Promise<RemoteExecutionBackend | undefined>;
   crossPoolFallbackSelector?: RemotePoolSealDeps<SealExecLike>["crossPoolFallbackSelector"];
   returnToRemoteGrantResolver?: RemotePoolSealDeps<SealExecLike>["returnToRemoteGrantResolver"];

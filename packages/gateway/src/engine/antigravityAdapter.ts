@@ -19,7 +19,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
-import { antigravityCliModelId, type GoalStateSnapshot } from '@openclaude/protocol'
+import { antigravityCliModelId, DEFAULT_PROMPT_PRIVACY, effectivePromptPrivacy, type GoalStateSnapshot, type PromptPrivacyPolicy } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import { observeForcedUnattendedPermissionMode, type EngineAdapter, type EngineCapabilities, type EngineTurnRun, type PermissionModeDegradationNotice, type TurnParams } from './engineAdapter.js'
@@ -36,6 +36,7 @@ import { LocalTurnHints } from './localTurnHints.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
+import { promptPrivacyFingerprint } from '../contracts/enginePromptPrivacy.js'
 import { bindRouteTrace } from '../telemetry/relayBindings.js'
 import {
   ANTIGRAVITY_PREAMBLE, antigravityRoot, antigravitySessionBrainDir,
@@ -150,6 +151,8 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
   private traceId: string | undefined
   private drain: Promise<void> = Promise.resolve()
   private platformGoal: GoalStateSnapshot | null = null
+  private promptPolicy: PromptPrivacyPolicy = DEFAULT_PROMPT_PRIVACY
+  private appliedPrivacy = promptPrivacyFingerprint(DEFAULT_PROMPT_PRIVACY, undefined)
   private readonly composeCache = new AntigravityComposeCache()
   private persistentProc: AntigravityPersistentProcess | null = null
   private preheatInFlight: Promise<void> | null = null
@@ -631,7 +634,9 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
     const memFp = launchPrompts.memoryFingerprint(this.opts.agentId, this.opts.sessionKey)
     const openClaudeHome = dirname(antigravityRoot())
+    const promptPolicy = this.promptPolicy
     const cacheFingerprint = buildComposePlatformFingerprint({
+      promptPolicy,
       assetPaths: paths,
       openClaudeHome,
       agentId: this.opts.agentId,
@@ -668,7 +673,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     }
     try {
       const { platform, persistRunContextSnapshot } = await launchPrompts.native({
-        engine: 'antigravity', opts: this.opts, model, repoSnapshot, availableMcpTools,
+        engine: 'antigravity', opts: this.opts, model, repoSnapshot, availableMcpTools, promptPolicy,
       })
       const runContextKey = createHash('sha256')
         .update(
@@ -719,7 +724,11 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
         contentSha256,
         totalBytes,
       }
-      this.composeCache.set(cacheFingerprint, result)
+      // A timed-out preheat must not replace the next turn's authorized cache.
+      if (this.promptPolicy === promptPolicy) {
+        this.appliedPrivacy = promptPrivacyFingerprint(promptPolicy, this.opts.sessionId)
+        this.composeCache.set(cacheFingerprint, result)
+      }
       return result
     } catch {
       if (this.opts.identityCompat?.assets) throw new Error('COMPAT_CONFIG_CONFLICT: identity prompt assembly failed')
@@ -777,6 +786,16 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     this.currentEffort = level
   }
   get effortLevel(): string | undefined { return this.currentEffort }
+  get promptPolicyFingerprint(): string { return this.appliedPrivacy }
+  setPromptPrivacy(policy: PromptPrivacyPolicy): void {
+    // Admission is serialized. Never let an overlapping preheat retire a live turn.
+    if (this.active && !this.active.terminal && !this.active.abandoned) throw new Error('SESSION_BUSY')
+    this.promptPolicy = effectivePromptPrivacy(policy, this.opts.sessionId)
+  }
+  clearPromptPrivacy(): void { this.promptPolicy = DEFAULT_PROMPT_PRIVACY }
+  assertPromptPrivacyStopped(): void {
+    if (this.isRunning || this.hasWarmProcess) throw new Error('助手隐私刷新仍在等待旧进程终结，请稍后重试。')
+  }
   setTraceId(traceId: string | undefined): void { this.traceId = traceId }
   setGoalState(goal: GoalStateSnapshot | null): Promise<void> {
     this.platformGoal = goal ? structuredClone(goal) : null

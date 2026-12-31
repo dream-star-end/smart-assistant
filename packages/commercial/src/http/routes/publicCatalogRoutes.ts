@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { findRouteProviderForModel, turnLanePolicy } from "@openclaude/protocol";
-import { readRemoteCodexOptions } from "../../account-pool/codexRemoteProfile.js";
+import { isLegacyCodexVisionTwin, readRemoteCodexOptions } from "../../account-pool/codexRemoteProfile.js";
 import { isCommercialRemotePoolEnabled, resolveRemotePoolV4Gate } from "../../account-pool/remotePool/remotePoolV4Gate.js";
 import { getPool } from "../../db/index.js";
 import { projectLockedModels, projectPublicModels } from "../../billing/modelPublicProjection.js";
@@ -130,6 +130,20 @@ function parseExecutionEnvQuery(req: IncomingMessage): "desktop" | "cloud" | nul
   }
 }
 
+/** Call only after user/placement filtering. A picker hint is never a turn grant. */
+export async function annotateVerifiedRemoteCodex(
+  pool: ReturnType<typeof getPool>, snapshot: ModelCatalogSnapshot,
+  twins: ReturnType<typeof projectPublicModels>,
+): Promise<void> {
+  const vision = new Set<string>();
+  const options = await readRemoteCodexOptions(pool, twins.map(m => m.id), id => vision.add(id));
+  for (const model of twins) {
+    const supported = options.get(model.id);
+    if (supported) model.remote_codex_options = supported;
+    if (vision.has(model.id) && isLegacyCodexVisionTwin(snapshot.resolve(model.id))) model.supports_vision = true;
+  }
+}
+
 export async function serveListPublicModels(
   req: IncomingMessage,
   res: ServerResponse,
@@ -156,11 +170,7 @@ export async function serveListPublicModels(
       const twins = projectedModels.filter(m => turnLanePolicy(m.engine).remoteCodexOptions && m.placement === "remote_pool" && !m.degraded);
       if (twins.length) {
         try {
-          const options = await readRemoteCodexOptions(getPool(), twins.map(m => m.id));
-          for (const model of twins) {
-            const supported = options.get(model.id);
-            if (supported) model.remote_codex_options = supported;
-          }
+          await annotateVerifiedRemoteCodex(getPool(), snapshot, twins);
         } catch (err) {
           rootLogger.child({ subsys: "publicModels" }).warn("remote_codex_options_unavailable", { err });
         }

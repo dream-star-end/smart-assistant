@@ -52,13 +52,13 @@ export function commercialRemoteLanes(
     },
     bindCreated: (handle, id) => ownerOf(handle).bindCreated(handle, id),
     activate: (handle, id) => ownerOf(handle).activate(handle, id),
-    async ensureLane(request) {
+    async ensureLane(request, onVision) {
       if (!request.canonicalModel) throw new Error('REMOTE_LANE_UNAVAILABLE')
       const shard = await admit(request.uid, request.canonicalModel)
       const existing = owners.get(request.containerDbId)
       if (!shard || (existing && existing !== shard)) throw new Error('REMOTE_LANE_UNAVAILABLE')
       // A successor slot can adopt a binding only from the same UID's private root.
-      const backend = await shard.ensureLane(request)
+      const backend = await shard.ensureLane(request, onVision)
       if (backend.kind !== 'remote-driver-v4') throw new Error('REMOTE_LANE_UNAVAILABLE')
       owners.set(request.containerDbId, shard)
       return backend

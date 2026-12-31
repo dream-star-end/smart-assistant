@@ -145,6 +145,7 @@ export function selectCc5HostTools<T extends { readonly name: string; readonly i
   assembledTools: readonly T[],
   opts: {
     readonly assistantOrchestrator: boolean
+    readonly advisorParent?: boolean
     readonly toolSearch: boolean
     readonly isDeferredTool: (tool: T) => boolean
     readonly searchToolName: string
@@ -167,6 +168,7 @@ export function selectCc5HostTools<T extends { readonly name: string; readonly i
         tool =>
           !opts.isDeferredTool(tool) ||
           tool.name === opts.searchToolName ||
+          (opts.advisorParent && tool.name === 'mcp__openclaude-memory__consult_advisor') ||
           CC5_EAGER_MCP_TOOLS.has(tool.name),
       )
     : nonInteractive.filter(tool => tool.name !== opts.searchToolName)
@@ -177,6 +179,7 @@ function requireHost(value: unknown): asserts value {
   if (!value) throw new Error('CC5_TOOL_HOST_REQUEST_REJECTED')
 }
 export interface Cc5HostProfile {
+  advisorParent?: true
   version: 1
   cwd: string
   mcpConfigPath: string | null
@@ -195,8 +198,10 @@ function readAbsolutePath(value: unknown): string | null {
 export function parseCc5HostProfile(value: unknown): Cc5HostProfile {
   requireHost(value && typeof value === 'object' && !Array.isArray(value))
   const profile = value as Record<string, unknown>
+  const advisorParent = Object.hasOwn(profile, 'advisorParent')
+  requireHost(!advisorParent || profile.advisorParent === true)
   requireHost(
-    Object.keys(profile).sort().join(',') === PROFILE_KEYS &&
+    Object.keys(profile).sort().join(',') === (advisorParent ? `advisorParent,${PROFILE_KEYS}` : PROFILE_KEYS) &&
       profile.version === 1,
   )
   requireHost(typeof profile.cwd === 'string' && isAbsolute(profile.cwd))
@@ -212,6 +217,7 @@ export function parseCc5HostProfile(value: unknown): Cc5HostProfile {
   requireHost(Buffer.byteLength(JSON.stringify(profile)) <= MAX_PROFILE_BYTES)
   return {
     version: 1,
+    ...(advisorParent ? { advisorParent: true as const } : {}),
     cwd: profile.cwd as string,
     mcpConfigPath: readAbsolutePath(profile.mcpConfigPath),
     settingsPath: readAbsolutePath(profile.settingsPath),
@@ -861,6 +867,7 @@ async function bootCc5ToolHostWithProfile(
         'cc5-tool-host',
       )
   const { tools, listedTools } = selectCc5HostTools(assembledTools, {
+    advisorParent: profile.advisorParent,
     assistantOrchestrator,
     toolSearch,
     isDeferredTool,
