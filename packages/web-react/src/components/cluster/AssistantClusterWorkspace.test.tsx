@@ -833,23 +833,29 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
           : n,
       ),
     };
-    const fetchMock = vi.spyOn(clusterApi, "fetchClusterSnapshot").mockResolvedValue(enriched);
+    // 发出请求不代表保存完成。逐次放行回执，验证忙态和下一步操作之间的边界。
+    let saved = enriched;
+    let finishPatch!: () => void;
+    const fetchMock = vi.spyOn(clusterApi, "fetchClusterSnapshot").mockImplementation(async () => saved);
     const patchMock = vi.spyOn(clusterApi, "patchClusterNode").mockImplementation(
-      async (_auth, nodeId, patch) => ({
-        ok: true,
-        snapshot: {
-          ...enriched,
-          revision: enriched.revision + 1,
-          nodes: enriched.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
-        },
-      }),
+      async (_auth, nodeId, patch) => {
+        await new Promise<void>((resolve) => {
+          finishPatch = resolve;
+        });
+        saved = {
+          ...saved,
+          revision: saved.revision + 1,
+          nodes: saved.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
+        };
+        return { ok: true as const, snapshot: saved };
+      },
     );
-    const wakeMock = vi.spyOn(clusterApi, "wakeClusterNode").mockResolvedValue({
+    const wakeMock = vi.spyOn(clusterApi, "wakeClusterNode").mockImplementation(async () => ({
       ok: true,
       approvalPending: true,
       confirmationId: "conf-wake-1",
-      snapshot: { ...enriched, revision: enriched.revision + 2 },
-    });
+      snapshot: saved,
+    }));
 
     render(<AssistantClusterWorkspace auth={auth} />);
     const stewardCard = await screen.findByTestId("cluster-node-n-steward");
@@ -880,8 +886,17 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
       });
     });
 
+    const editMemory = () => within(inspector).getByRole("button", { name: "编辑记忆" });
+    expect(editMemory()).toBeDisabled();
+    await act(async () => {
+      finishPatch();
+    });
+    expect(within(inspector).getByRole("heading", { name: "财务与合规管家" })).toBeInTheDocument();
+    expect(inspector).toHaveTextContent("财务 · 预算与审批守门");
+    expect(editMemory()).toBeEnabled();
+
     // Edit memory.
-    fireEvent.click(within(inspector).getByRole("button", { name: "编辑记忆" }));
+    fireEvent.click(editMemory());
     fireEvent.change(within(inspector).getByLabelText("岗位记忆"), {
       target: { value: "仅提醒超过 50 元的异常支出" },
     });
@@ -892,13 +907,19 @@ describe("AssistantClusterWorkspace 常驻集群画布工作台", () => {
       });
     });
 
-    // Wake returning approvalPending triggers warning toast + snapshot refresh.
-    fireEvent.click(within(inspector).getByRole("button", { name: "立即唤醒" }));
+    const wake = () => within(inspector).getByRole("button", { name: "立即唤醒" });
+    expect(wake()).toBeDisabled();
+    await act(async () => {
+      finishPatch();
+    });
+    expect(within(inspector).getByText("仅提醒超过 50 元的异常支出")).toBeInTheDocument();
+    expect(wake()).toBeEnabled();
+
+    // Wait for the approval feedback, not the preceding save toast.
+    fireEvent.click(wake());
     await waitFor(() => {
       expect(wakeMock).toHaveBeenCalledWith(auth, "n-steward", { reason: "manual_wake" });
-    });
-    expect(await screen.findByTestId("cluster-toast")).toHaveTextContent("拍板");
-    await waitFor(() => {
+      expect(screen.getByTestId("cluster-toast")).toHaveTextContent("拍板");
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
   });
